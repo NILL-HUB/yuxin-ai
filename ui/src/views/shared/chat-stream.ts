@@ -46,12 +46,7 @@ type StreamEventData = {
   confidence?: number
   occurrences?: number
   status?: string
-  // 多智能体子任务规划（subtask_started 事件）
-  execution_mode?: string
-  aggregation_strategy?: string
-  task_count?: number
-  items?: SubtaskPlanItem[]
-  // 子任务完成（subtask_completed 事件）
+  // 子任务协议事件（subtask_*）：仅协议面保留，用户面进度由 tool_input.progress 承载
   agent_id?: string
   answer_preview?: string
   errors?: string[]
@@ -78,32 +73,37 @@ export type ChatThought = {
   created_at: number
 }
 
-// 多智能体子任务规划项（subtask_started 事件 items 数组元素）
-export type SubtaskPlanItem = {
-  task_id: string
-  title: string
-  description: string
-  depends_on: string[]
-  execution_order: number
-  agent_id: string
-  tools: string[]
-  risk_level: string
-  timeout_seconds?: number
+/** 用户面任务进度载荷（agent_progress 事件的 tool_input.progress）。
+ *
+ * 由后端 `internal/core/agent/user_progress.py` 单点构造：口语化步骤清单、
+ * 智能体卡片 roster 与实时明细、工具中文名与状态，均走这一份契约。 */
+export type TaskProgressPayload = {
+  stage: string
+  status: string
+  event_id?: string
+  tool_label?: string
+  agent_id?: string
+  agent_name?: string
+  steps?: Array<{ text?: string, status?: string }>
+  agents?: Array<{ id?: string, name?: string, order?: number }>
+  reason?: string
+  text?: string
+  duration_ms?: number
 }
 
-// 子任务执行进度跟踪（subtask_started 初始化，subtask_completed 更新）
-export type SubtaskProgress = {
-  task_id: string
-  title: string
-  status: 'pending' | 'running' | 'completed' | 'failed'
-  agent_id: string
-  answer_preview?: string
-  confidence?: number
-  errors?: string[]
-  timeout_seconds?: number
-  last_activity_at?: number
-  stall_warning?: boolean
-  timed_out?: boolean
+/** 从 thought 中解析用户面进度载荷（非进度事件返回 null）。 */
+export const parseTaskProgressPayload = (
+  thought: Pick<ChatThought, 'event' | 'tool_input'>,
+): TaskProgressPayload | null => {
+  if (String(thought.event ?? '') !== QueueEvent.agentProgress) {
+    return null
+  }
+  const toolInput = (thought.tool_input || {}) as Record<string, unknown>
+  const progress = toolInput.progress
+  if (!progress || typeof progress !== 'object' || Array.isArray(progress)) {
+    return null
+  }
+  return progress as TaskProgressPayload
 }
 
 // 多智能体结果合成元数据（agent_message 事件附加字段）
@@ -142,15 +142,6 @@ export type StreamState = {
   toolConfirmationPrompt?: ToolConfirmationPrompt | null
   // 机密记忆读取确认（memory_confirmation_required 事件，随流开始时到达）
   memoryConfirmationPrompt?: MemoryConfirmationPrompt | null
-  // 多智能体子任务进度（subtask_started 初始化，subtask_completed 更新）
-  subtasks?: SubtaskProgress[] | null
-  // 任务规划元数据（subtask_started 事件携带）
-  taskPlan?: {
-    execution_mode: string
-    aggregation_strategy: string
-    reason: string
-    task_count: number
-  } | null
   // 结果合成元数据（agent_message 事件附加）
   synthesisMeta?: SynthesisMeta | null
 }
@@ -240,11 +231,21 @@ const extractConfirmationId = (text: unknown): string => {
   return match?.[1] ?? ''
 }
 
-const buildThought = (data: StreamEventData, position: number): ChatThought => {
+// 事件名解析：payload 内 event 优先（历史回放/App 链路自带），否则用 SSE 事件行的名字
+// （单/多智能体执行器的 payload 不含 event 字段）。统一在此解析，避免实时流与刷新后
+// 行为不一致——按 event 过滤的渲染（深度轨迹 / 产物 / 任务进度）依赖它。
+const resolveThoughtEvent = (data: StreamEventData, eventName?: string): string =>
+  String(data.event ?? eventName ?? '')
+
+const buildThought = (
+  data: StreamEventData,
+  position: number,
+  eventName?: string,
+): ChatThought => {
   return {
     id: String(data.id ?? ''),
     position,
-    event: String(data.event ?? ''),
+    event: resolveThoughtEvent(data, eventName),
     thought: String(data.thought ?? ''),
     observation: String(data.observation ?? ''),
     tool: String(data.tool ?? ''),
@@ -258,16 +259,16 @@ const upsertThought = (
   thoughts: ChatThought[],
   data: StreamEventData,
   nextState: StreamState,
-  options: { appendThought: boolean },
+  options: { appendThought: boolean, eventName?: string },
 ) => {
-  const { appendThought } = options
+  const { appendThought, eventName } = options
   const eventId = String(data.id ?? '')
-  const event = String(data.event ?? '')
+  const event = resolveThoughtEvent(data, eventName)
 
   // 修复 ID 覆盖：如果 id 为空，直接 push 新 thought，避免 findIndex 匹配到空 id 的条目导致覆盖
   if (!eventId) {
     nextState.position += 1
-    thoughts.push(buildThought(data, nextState.position))
+    thoughts.push(buildThought(data, nextState.position, eventName))
     return
   }
 
@@ -275,14 +276,14 @@ const upsertThought = (
 
   if (thoughtIdx === -1) {
     nextState.position += 1
-    thoughts.push(buildThought(data, nextState.position))
+    thoughts.push(buildThought(data, nextState.position, eventName))
     return
   }
 
   const previous = thoughts[thoughtIdx]
   thoughts[thoughtIdx] = {
     ...previous,
-    ...buildThought(data, previous.position),
+    ...buildThought(data, previous.position, eventName),
     thought: appendThought
       ? `${previous.thought}${String(data.thought ?? '')}`
       : String(data.thought ?? previous.thought ?? ''),
@@ -321,7 +322,7 @@ export const applyChatStreamEvent = (
     // 只有当 payload 携带 thought 内容时才创建/更新 thought 条目
     // 真流式 token 事件只有 answer 字段，没有 thought，不应创建空 thought
     if (data.thought) {
-      upsertThought(thoughts, data, nextState, { appendThought: true })
+      upsertThought(thoughts, data, nextState, { appendThought: true, eventName: event })
     }
     // 后端 AGENT_MESSAGE 事件 payload 使用 'answer' 字段（新契约，所有执行器遵循）
     // 旧测试 / 历史数据可能使用 'thought' 字段，两者兼容：优先 answer，回退 thought
@@ -342,7 +343,7 @@ export const applyChatStreamEvent = (
     }
     shouldRefreshOutputParts = true
   } else if (event === QueueEvent.agentAction) {
-    upsertThought(thoughts, data, nextState, { appendThought: false })
+    upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
     // os_file_task 已移出高风险名单（写前快照兜底、免确认），此分支仅为历史确认卡片回填保留
     if (nextState.toolConfirmationPrompt && data.tool === 'os_file_task' && data.observation) {
       nextState.toolConfirmationPrompt.execution_summary = String(data.observation)
@@ -366,15 +367,19 @@ export const applyChatStreamEvent = (
       message.artifacts = mergeChatArtifacts(message.artifacts, toolArtifacts)
       shouldRefreshOutputParts = true
     }
+  } else if (event === QueueEvent.agentProgress) {
+    // 用户面任务进度：与 agent_action 同 event_id 原地更新（running → success/error），
+    // 不追加新条目，避免同一步骤在时间线里出现两行
+    upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
   } else if (event === QueueEvent.deepThinking) {
-    upsertThought(thoughts, data, nextState, { appendThought: true })
+    upsertThought(thoughts, data, nextState, { appendThought: true, eventName: event })
   } else if (
     event === QueueEvent.deepStep ||
     event === QueueEvent.deepComplete
   ) {
-    upsertThought(thoughts, data, nextState, { appendThought: false })
+    upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
   } else if (event === QueueEvent.deepArtifactCreated) {
-    upsertThought(thoughts, data, nextState, { appendThought: false })
+    upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
     const toolInput = (data.tool_input && typeof data.tool_input === 'object')
       ? data.tool_input as Record<string, unknown>
       : {}
@@ -383,7 +388,7 @@ export const applyChatStreamEvent = (
   } else if (event === QueueEvent.agentEnd) {
     return { state: nextState, didUpdate: false }
   } else if (event === QueueEvent.agentThought) {
-    upsertThought(thoughts, data, nextState, { appendThought: false })
+    upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
   } else if (event === QueueEvent.deepThinkingProposal) {
     nextState.deepThinkingProposal = {
       reason: String(data.reason ?? ''),
@@ -414,58 +419,15 @@ export const applyChatStreamEvent = (
       message: String(data?.message ?? ''),
     }
     return { state: nextState, didUpdate: true }
-  } else if (event === QueueEvent.subtaskStarted) {
-    // 多智能体任务分解：subtask_started 事件携带完整任务规划
-    // 初始化 subtasks 数组，每个子任务初始状态为 pending
-    const items = Array.isArray(data.items) ? data.items : []
-    const subtasks: SubtaskProgress[] = items.map((item) => ({
-      task_id: String(item?.task_id ?? ''),
-      title: String(item?.title ?? ''),
-      status: 'pending' as const,
-      agent_id: String(item?.agent_id ?? ''),
-      timeout_seconds: Number(item?.timeout_seconds ?? 0) || 0,
-    }))
-    nextState.subtasks = subtasks
-    nextState.taskPlan = {
-      execution_mode: String(data.execution_mode ?? ''),
-      aggregation_strategy: String(data.aggregation_strategy ?? ''),
-      reason: String(data.reason ?? ''),
-      task_count: Number(data.task_count ?? 0) || 0,
-    }
-    return { state: nextState, didUpdate: true }
-  } else if (event === QueueEvent.subtaskRunning) {
-    // 单个子任务开始执行：更新对应 task 状态为 running
-    const taskId = String(data.task_id ?? '')
-    const currentSubtasks = nextState.subtasks ?? []
-    nextState.subtasks = currentSubtasks.map((subtask) => {
-      if (subtask.task_id !== taskId) {
-        return subtask
-      }
-      return {
-        ...subtask,
-        status: 'running' as const,
-      }
-    })
-    return { state: nextState, didUpdate: true }
-  } else if (event === QueueEvent.subtaskCompleted) {
-    // 单个子任务完成：更新对应 task 状态
-    const taskId = String(data.task_id ?? '')
-    const status: SubtaskProgress['status'] = data.status === 'failed' ? 'failed' : 'completed'
-    const errors = Array.isArray(data.errors) ? data.errors.map(String) : []
-    const currentSubtasks = nextState.subtasks ?? []
-    nextState.subtasks = currentSubtasks.map((subtask) => {
-      if (subtask.task_id !== taskId) {
-        return subtask
-      }
-      return {
-        ...subtask,
-        status,
-        answer_preview: String(data.answer_preview ?? ''),
-        confidence: Number(data.confidence ?? 0) || 0,
-        errors,
-      }
-    })
-    return { state: nextState, didUpdate: true }
+  } else if (
+    event === QueueEvent.subtaskStarted ||
+    event === QueueEvent.subtaskRunning ||
+    event === QueueEvent.subtaskCompleted
+  ) {
+    // 子任务看板事件：用户面进度已统一由 agent_progress 承载（派发卡片 + 卡片内明细），
+    // 这些事件只保留在协议面（服务端 /subtasks 实时状态查询仍读它）。
+    // 这里显式识别并忽略，避免落到通用分支污染 agent_thoughts。
+    return { state: nextState, didUpdate: false }
   } else if (event === QueueEvent.toolConfirmationRequired) {
     nextState.toolConfirmationPrompt = {
       id: String(data.confirmation_id ?? extractConfirmationId(data.observation) ?? ''),
@@ -491,7 +453,7 @@ export const applyChatStreamEvent = (
     return { state: nextState, didUpdate: true }
   } else {
     nextState.position += 1
-    thoughts.push(buildThought(data, nextState.position))
+    thoughts.push(buildThought(data, nextState.position, event))
   }
 
   const normalizedLatency = toPositiveNumber(

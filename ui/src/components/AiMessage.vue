@@ -19,6 +19,7 @@ import ChatVideoGallery from './ChatVideoGallery.vue'
 import { useArtifactBackfillStore } from '@/stores/artifact-backfill'
 import DeepAgentTimeline from './DeepAgentTimeline.vue'
 import DeepThinkingPanel from './DeepThinkingPanel.vue'
+import TaskProgressTimeline from './TaskProgressTimeline.vue'
 import AiThinkingState from './ai-chat-ui/AiThinkingState.vue'
 import AiStreamingText from './ai-chat-ui/AiStreamingText.vue'
 import { QueueEvent } from '@/config'
@@ -80,7 +81,9 @@ const props = defineProps({
   always_show_actions: { type: Boolean, default: false, required: false },
   audio_stream_id: { type: String, default: '', required: false },
   invoke_from: { type: String, default: '', required: false },
-  show_technical_details: { type: Boolean, default: true, required: false },
+  // 用户面默认隐藏技术细节（CoT / 英文工具名 / 工具参数 / 原始结果）：用户只看任务进度叙述。
+  // 管理端调试面（如 PreviewDebugChat 的 adminMode）显式传 true。
+  show_technical_details: { type: Boolean, default: false, required: false },
 })
 const emits = defineEmits(['selectSuggestedQuestion'])
 const { t } = useI18n()
@@ -212,6 +215,13 @@ const deepTimelineThoughts = computed(() => {
       QueueEvent.deepComplete,
       QueueEvent.deepArtifactCreated,
     ].includes(String(t.event ?? '')),
+  ) as Record<string, unknown>[]
+})
+
+/** 用户面任务进度事件（口语化步骤 / 智能体卡片明细） */
+const taskProgressThoughts = computed(() => {
+  return props.agent_thoughts.filter(
+    (t: Record<string, unknown>) => String(t.event ?? '') === QueueEvent.agentProgress,
   ) as Record<string, unknown>[]
 })
 
@@ -364,13 +374,19 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         :follow_latest_thought="props.agent_thought_follow_latest"
       />
       <div class="w-full max-w-full min-w-0 flex flex-col gap-1">
-        <!-- 正在思考角标提示（仅无思考框时显示，避免与 AgentThought 重复） -->
+        <!-- 正在思考角标提示：用户面在产出正文前的等待反馈（"小钰正在思考"） -->
         <div
-          v-if="props.loading && !hasRenderableAnswer && !hasThoughtContent"
+          v-if="props.loading && !hasRenderableAnswer"
           class="aicss-message-thinking self-start"
         >
-          <ai-thinking-state :label="t('chat.thought.thinking')" compact />
+          <ai-thinking-state :label="t('chat.progress.thinking')" compact />
         </div>
+        <!-- 任务进度：用户面唯一进度面（口语化步骤 + 多智能体卡片明细），
+             不随 show_technical_details 隐藏——技术细节是给管理端的，进度是给用户的 -->
+        <task-progress-timeline
+          :thoughts="taskProgressThoughts"
+          :loading="props.loading"
+        />
         <!-- AI消息（仅在无思考框且无答案时显示加载动画，避免与思考框重复） -->
         <div
           v-if="props.loading && !hasRenderableAnswer && !hasThoughtContent"

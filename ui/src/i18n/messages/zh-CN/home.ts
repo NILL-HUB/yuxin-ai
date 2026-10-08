@@ -1,17 +1,5 @@
 export default  {
     greetingFallback: '朋友',
-    orchestration: {
-      taskPlan: '任务计划',
-      synthesis: '结果汇总',
-      subtaskStatus: {
-        pending: '待执行',
-        running: '执行中',
-        completed: '已完成',
-        failed: '失败',
-      },
-      subtaskTimedOut: '子任务已超时',
-      subtaskStalled: '子任务长时间无响应',
-    },
     hero: {
       titlePrefix: '你的专属',
       titleAccent: 'AI 原生应用',

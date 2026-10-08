@@ -184,7 +184,7 @@ describe('AiMessage.vue', () => {
     expect(wrapper.text()).toContain('先分析约束，再拆解步骤')
   })
 
-  it('shows reasoning details and metrics by default on user-facing surfaces', () => {
+  it('hides technical details and metrics by default on user-facing surfaces', () => {
     const wrapper = mountAiMessage({
       latency: 1.8,
       // 2026-10-07 起消息底部展示「本次消耗算力值」（credits），旧的 X Tokens 已下线
@@ -207,9 +207,63 @@ describe('AiMessage.vue', () => {
       ],
     })
 
+    // 用户面默认不渲染技术细节（CoT / 深度轨迹 / 耗时算力），只渲染任务进度
+    expect(wrapper.find('.deep-agent-timeline').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('拆解任务')
+    expect(wrapper.text()).not.toContain('123')
+  })
+
+  it('shows technical details when the admin surface opts in', () => {
+    const wrapper = mountAiMessage({
+      latency: 1.8,
+      credits: 123,
+      show_technical_details: true,
+      agent_thoughts: [
+        {
+          id: 'step-1',
+          event: QueueEvent.deepStep,
+          thought: '内部推理步骤',
+          tool: 'write_todos',
+          tool_input: {
+            timeline: {
+              step_type: 'plan',
+              status: 'success',
+              title: '拆解任务',
+              detail: '内部推理步骤',
+            },
+          },
+        },
+      ],
+    })
+
     expect(wrapper.find('.deep-agent-timeline').exists()).toBe(true)
     expect(wrapper.text()).toContain('123')
     expect(wrapper.text()).toContain('1.80')
+  })
+
+  it('renders the user-facing task progress timeline for agent_progress events', () => {
+    const wrapper = mountAiMessage({
+      answer: '',
+      loading: true,
+      agent_thoughts: [
+        {
+          id: 'progress-1',
+          event: QueueEvent.agentProgress,
+          tool: 'search_knowledge_base',
+          tool_input: {
+            progress: {
+              stage: 'tool',
+              status: 'running',
+              event_id: 'progress-1',
+              tool_label: '知识库检索',
+            },
+          },
+        },
+      ],
+    })
+
+    expect(wrapper.find('[data-test="task-progress-timeline"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('知识库检索')
   })
 
   it('renders image and artifact parts from the unified multimodal output protocol', async () => {

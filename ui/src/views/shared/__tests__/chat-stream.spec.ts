@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { QueueEvent } from '@/config'
 import {
   applyChatStreamEvent,
+  parseTaskProgressPayload,
   mergeChatHistoryMessages,
   withChatRenderId,
   type StreamEventResponse,
@@ -645,242 +646,170 @@ describe('chat-stream', () => {
     expect(result.state.toolConfirmationPrompt?.execution_summary).toBe('清理完成，释放 1.2GB')
   })
 
-  it('initializes subtasks and taskPlan on subtask_started event', () => {
+  it('ignores subtask board events (progress 由 agent_progress 承载)', () => {
     const message = createMessage()
     const state = createState()
-    const event: StreamEventResponse = {
-      event: QueueEvent.subtaskStarted,
-      data: {
-        id: 'msg-1',
-        message_id: 'msg-1',
-        conversation_id: 'conv-1',
-        execution_mode: 'multi_agent_parallel',
-        aggregation_strategy: 'summarize',
-        reason: 'complex_query',
-        task_count: 2,
-        items: [
-          {
-            task_id: 'subtask_a',
-            title: '搜索资料',
-            description: '查找相关文档',
-            depends_on: [],
-            execution_order: 0,
-            agent_id: 'agent_search',
-            tools: ['search'],
-            risk_level: 'safe',
-            timeout_seconds: 30,
-          },
-          {
-            task_id: 'subtask_b',
-            title: '生成总结',
-            description: '整合资料生成总结',
-            depends_on: ['subtask_a'],
-            execution_order: 1,
-            agent_id: 'agent_writer',
-            tools: [],
-            risk_level: 'safe',
-          },
-        ],
+    const events: StreamEventResponse[] = [
+      {
+        event: QueueEvent.subtaskStarted,
+        data: {
+          id: 'msg-1',
+          message_id: 'msg-1',
+          conversation_id: 'conv-1',
+        },
       },
+      {
+        event: QueueEvent.subtaskRunning,
+        data: { id: 'msg-1', task_id: 'subtask_a', status: 'running' },
+      },
+      {
+        event: QueueEvent.subtaskCompleted,
+        data: { id: 'subtask_a', task_id: 'subtask_a', status: 'completed' },
+      },
+    ]
+
+    for (const event of events) {
+      const result = applyChatStreamEvent(message, event, state)
+      // 看板事件只保留在协议面（/subtasks 查询），不再驱动用户面渲染
+      expect(result.didUpdate).toBe(false)
     }
-
-    const result = applyChatStreamEvent(message, event, state)
-
-    expect(result.didUpdate).toBe(true)
-    expect(result.state.subtasks).toHaveLength(2)
-    expect(result.state.subtasks?.[0]).toEqual({
-      task_id: 'subtask_a',
-      title: '搜索资料',
-      status: 'pending',
-      agent_id: 'agent_search',
-      timeout_seconds: 30,
-    })
-    expect(result.state.subtasks?.[1].status).toBe('pending')
-    expect(result.state.taskPlan).toEqual({
-      execution_mode: 'multi_agent_parallel',
-      aggregation_strategy: 'summarize',
-      reason: 'complex_query',
-      task_count: 2,
-    })
-    // subtask_started 不应该污染 agent_thoughts
+    // 关键：不能落到通用分支污染 agent_thoughts
     expect(message.agent_thoughts).toHaveLength(0)
   })
 
-  it('updates subtask status to running on subtask_running event', () => {
+  it('upserts agent_progress by event id without duplicating rows', () => {
     const message = createMessage()
-    let state = createState()
-    const startedResult = applyChatStreamEvent(
-      message,
-      {
-        event: QueueEvent.subtaskStarted,
-        data: {
-          id: 'msg-1',
-          message_id: 'msg-1',
-          conversation_id: 'conv-1',
-          execution_mode: 'multi_agent_parallel',
-          aggregation_strategy: 'concat',
-          reason: 'complex_query',
-          task_count: 1,
-          items: [
-            {
-              task_id: 'subtask_a',
-              title: '搜索资料',
-              description: '',
-              depends_on: [],
-              execution_order: 0,
-              agent_id: 'agent_search',
-              tools: [],
-              risk_level: 'safe',
-            },
-          ],
-        },
-      },
-      state,
-    )
-    state = startedResult.state
-
-    const result = applyChatStreamEvent(
-      message,
-      {
-        event: QueueEvent.subtaskRunning,
-        data: {
-          id: 'msg-1',
-          task_id: 'subtask_a',
-          agent_id: 'agent_search',
+    const state = createState()
+    const baseData = {
+      id: 'progress-1',
+      message_id: 'msg-1',
+      conversation_id: 'conv-1',
+      tool: 'search_knowledge_base',
+      tool_input: {
+        progress: {
+          stage: 'tool',
           status: 'running',
-          conversation_id: 'conv-1',
-          message_id: 'msg-1',
+          event_id: 'progress-1',
+          tool_label: '知识库检索',
         },
       },
+    }
+
+    const running = applyChatStreamEvent(
+      message,
+      { event: QueueEvent.agentProgress, data: { ...baseData } },
       state,
     )
+    expect(running.didUpdate).toBe(true)
+    expect(message.agent_thoughts).toHaveLength(1)
 
-    expect(result.didUpdate).toBe(true)
-    expect(result.state.subtasks?.[0].status).toBe('running')
+    const success = applyChatStreamEvent(
+      message,
+      {
+        event: QueueEvent.agentProgress,
+        data: {
+          ...baseData,
+          tool_input: {
+            progress: {
+              stage: 'tool',
+              status: 'success',
+              event_id: 'progress-1',
+              tool_label: '知识库检索',
+              duration_ms: 1200,
+            },
+          },
+        },
+      },
+      running.state,
+    )
+
+    expect(success.didUpdate).toBe(true)
+    // 同一 event_id 原地更新：不新增条目
+    expect(message.agent_thoughts).toHaveLength(1)
+    const progress = parseTaskProgressPayload(message.agent_thoughts[0])
+    expect(progress?.status).toBe('success')
+    expect(progress?.tool_label).toBe('知识库检索')
   })
 
-  it('updates subtask status to completed on subtask_completed event', () => {
+  it('keeps dispatch roster and agent card details from agent_progress', () => {
     const message = createMessage()
-    let state = createState()
-    // 先发 subtask_started 初始化
-    const startedResult = applyChatStreamEvent(
+    const state = createState()
+    const dispatch = applyChatStreamEvent(
       message,
       {
-        event: QueueEvent.subtaskStarted,
+        event: QueueEvent.agentProgress,
         data: {
-          id: 'msg-1',
+          id: 'dispatch-1',
           message_id: 'msg-1',
           conversation_id: 'conv-1',
-          execution_mode: 'multi_agent_parallel',
-          aggregation_strategy: 'summarize',
-          reason: 'complex_query',
-          task_count: 1,
-          items: [
-            {
-              task_id: 'subtask_a',
-              title: '搜索资料',
-              description: '',
-              depends_on: [],
-              execution_order: 0,
-              agent_id: 'agent_search',
-              tools: [],
-              risk_level: 'safe',
+          tool: '',
+          tool_input: {
+            progress: {
+              stage: 'dispatch',
+              status: 'success',
+              event_id: 'dispatch-1',
+              agents: [
+                { id: 'task-1', name: '资料检索', order: 0 },
+                { id: 'task-2', name: '内容撰写', order: 1 },
+              ],
             },
-          ],
+          },
         },
       },
       state,
     )
-    state = startedResult.state
-
-    // 再发 subtask_completed 更新状态
-    const result = applyChatStreamEvent(
+    const agentRunning = applyChatStreamEvent(
       message,
       {
-        event: QueueEvent.subtaskCompleted,
+        event: QueueEvent.agentProgress,
         data: {
-          id: 'subtask_a',
-          task_id: 'subtask_a',
-          conversation_id: 'conv-1',
-          message_id: 'msg-1',
-          agent_id: 'agent_search',
-          status: 'completed',
-          confidence: 0.92,
-          answer_preview: '搜索完成，找到 3 个相关文档',
-          errors: [],
-        },
-      },
-      state,
-    )
-
-    expect(result.didUpdate).toBe(true)
-    expect(result.state.subtasks).toHaveLength(1)
-    expect(result.state.subtasks?.[0]).toEqual({
-      task_id: 'subtask_a',
-      title: '搜索资料',
-      status: 'completed',
-      agent_id: 'agent_search',
-      answer_preview: '搜索完成，找到 3 个相关文档',
-      confidence: 0.92,
-      errors: [],
-      timeout_seconds: 0,
-    })
-  })
-
-  it('marks subtask as failed when status is failed', () => {
-    const message = createMessage()
-    let state = createState()
-    const startedResult = applyChatStreamEvent(
-      message,
-      {
-        event: QueueEvent.subtaskStarted,
-        data: {
-          id: 'msg-1',
+          id: 'agent-card-1',
           message_id: 'msg-1',
           conversation_id: 'conv-1',
-          execution_mode: 'multi_agent_parallel',
-          aggregation_strategy: 'summarize',
-          reason: '',
-          task_count: 1,
-          items: [
-            {
-              task_id: 'subtask_x',
-              title: '执行失败的任务',
-              description: '',
-              depends_on: [],
-              execution_order: 0,
-              agent_id: 'agent_x',
-              tools: [],
-              risk_level: 'safe',
+          tool: '',
+          tool_input: {
+            progress: {
+              stage: 'agent',
+              status: 'running',
+              event_id: 'agent-card-1',
+              agent_id: 'task-1',
+              agent_name: '资料检索',
             },
-          ],
+          },
         },
       },
-      state,
+      dispatch.state,
     )
-    state = startedResult.state
-
-    const result = applyChatStreamEvent(
+    applyChatStreamEvent(
       message,
       {
-        event: QueueEvent.subtaskCompleted,
+        event: QueueEvent.agentProgress,
         data: {
-          id: 'subtask_x',
-          task_id: 'subtask_x',
-          conversation_id: 'conv-1',
+          id: 'agent-detail-1',
           message_id: 'msg-1',
-          agent_id: 'agent_x',
-          status: 'failed',
-          confidence: 0,
-          answer_preview: '',
-          errors: ['tool_invocation_timeout'],
+          conversation_id: 'conv-1',
+          tool: 'web_search',
+          tool_input: {
+            progress: {
+              stage: 'tool',
+              status: 'success',
+              event_id: 'agent-detail-1',
+              agent_id: 'task-1',
+              tool_label: '统一网页搜索',
+            },
+          },
         },
       },
-      state,
+      agentRunning.state,
     )
 
-    expect(result.state.subtasks?.[0].status).toBe('failed')
-    expect(result.state.subtasks?.[0].errors).toEqual(['tool_invocation_timeout'])
+    const payloads = message.agent_thoughts
+      .map((thought) => parseTaskProgressPayload(thought))
+      .filter((payload): payload is NonNullable<typeof payload> => payload !== null)
+    expect(payloads.map((payload) => payload.stage)).toEqual(['dispatch', 'agent', 'tool'])
+    expect(payloads[0].agents).toHaveLength(2)
+    expect(payloads[2].agent_id).toBe('task-1')
+    expect(payloads[2].tool_label).toBe('统一网页搜索')
   })
 
   it('extracts synthesis_meta from agent_message event', () => {

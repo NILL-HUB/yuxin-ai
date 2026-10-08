@@ -1,17 +1,5 @@
 export default  {
     greetingFallback: 'friend',
-    orchestration: {
-      taskPlan: 'Task plan',
-      synthesis: 'Result synthesis',
-      subtaskStatus: {
-        pending: 'Pending',
-        running: 'Running',
-        completed: 'Completed',
-        failed: 'Failed',
-      },
-      subtaskTimedOut: 'Subtask timed out',
-      subtaskStalled: 'Subtask has no recent activity',
-    },
     hero: {
       titlePrefix: 'Your dedicated',
       titleAccent: 'AI-native app',

@@ -3,7 +3,8 @@ import { computed } from 'vue'
 
 const props = withDefaults(
   defineProps<{
-    text: string
+    /** 流式文本；省略时只渲染光标（调用方已有 markdown 渲染层，避免重复输出裸文本） */
+    text?: string
     streaming?: boolean
     streamStep?: number
   }>(),

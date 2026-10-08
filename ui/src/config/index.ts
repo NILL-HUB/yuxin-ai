@@ -177,6 +177,8 @@ export const QueueEvent = {
   agentThought: 'agent_thought',
   agentMessage: 'agent_message',
   agentAction: 'agent_action',
+  // 用户面任务进度（口语化步骤 / 智能体卡片实时明细）；载荷在 tool_input.progress
+  agentProgress: 'agent_progress',
   datasetRetrieval: 'dataset_retrieval',
   deepThinking: 'deep_thinking',       // 深度思考规划事件
   deepStep: 'deep_step',

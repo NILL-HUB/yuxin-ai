@@ -51,11 +51,4 @@ describe('Home models', () => {
     expect(source).not.toContain('raw_agent_outputs')
     expect(source).not.toContain('internal_notes')
   })
-
-  it('should define phase 6 orchestration labels in all locales', () => {
-    expect(zhCN.home.orchestration.taskPlan).toBe('任务计划')
-    expect(zhCN.home.orchestration.synthesis).toBe('结果汇总')
-    expect(enUS.home.orchestration.taskPlan).toBe('Task plan')
-    expect(enUS.home.orchestration.synthesis).toBe('Result synthesis')
-  })
 })

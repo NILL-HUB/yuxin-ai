@@ -4,7 +4,6 @@ import AiMessage from '@/components/AiMessage.vue'
 import BillingUsageIndicator from '@/components/BillingUsageIndicator.vue'
 import ChatComposer from '@/components/ChatComposer.vue'
 import DesktopDevicePanel from '@/components/DesktopDevicePanel.vue'
-import SubtaskProgressPanel from '@/components/SubtaskProgressPanel.vue'
 import ToolConfirmationCard from '@/components/ToolConfirmationCard.vue'
 import MemoryConfirmationCard from '@/components/MemoryConfirmationCard.vue'
 import RealtimeVoiceDock from '@/components/RealtimeVoiceDock.vue'
@@ -70,7 +69,6 @@ import {
   applyChatStreamEvent,
   withChatRenderId,
   type ToolConfirmationPrompt,
-  type SubtaskProgress,
   type StreamMessage,
   type StreamState,
   type StreamEventResponse,
@@ -211,8 +209,6 @@ const memoryConfirmationLoading = ref(false)
 // 最近一次用户提问（文本 + 图片）：确认读取机密记忆后自动重发上一问时复用既有发送链路
 const lastUserMessage = ref<{ query: string; image_urls: string[] } | null>(null)
 const scheduleSuggestion = ref<ScheduleSuggestion | null>(null)
-const subtaskProgress = ref<SubtaskProgress[] | null>(null)
-const subtaskTaskPlan = ref<StreamState['taskPlan'] | null>(null)
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -1166,8 +1162,6 @@ const handleSubmit = async () => {
     memoryConfirmationPrompt.value = null
   }
   scheduleSuggestion.value = null
-  subtaskProgress.value = null
-  subtaskTaskPlan.value = null
   stopAudioStream()
 
   // 5.4 往消息列表中添加基础人类消息
@@ -1227,13 +1221,6 @@ const handleSubmit = async () => {
 
         const streamResult = applyChatStreamEvent(currentMessage, event_response, streamState)
         streamState = streamResult.state
-
-        if (streamResult.state.subtasks !== undefined) {
-          subtaskProgress.value = streamResult.state.subtasks
-        }
-        if (streamResult.state.taskPlan !== undefined) {
-          subtaskTaskPlan.value = streamResult.state.taskPlan
-        }
 
         if (event_response?.event === QueueEvent.scheduleSuggestion) {
           scheduleSuggestion.value = event_response.data as ScheduleSuggestion
@@ -1544,8 +1531,6 @@ const handleVoiceTurnStart = async (text: string) => {
   }
   lastUserMessage.value = { query: queryText, image_urls: [] }
   scheduleSuggestion.value = null
-  subtaskProgress.value = null
-  subtaskTaskPlan.value = null
   stopAudioStream()
 
   messages.value.unshift(
@@ -1593,13 +1578,6 @@ const handleVoiceStreamEvent = (payload: { event: string; data: Record<string, u
     voiceStreamState.value,
   )
   voiceStreamState.value = streamResult.state
-
-  if (streamResult.state.subtasks !== undefined) {
-    subtaskProgress.value = streamResult.state.subtasks
-  }
-  if (streamResult.state.taskPlan !== undefined) {
-    subtaskTaskPlan.value = streamResult.state.taskPlan
-  }
 
   if (message_id.value === '' && streamResult.state.message_id) {
     task_id.value = streamResult.state.task_id
@@ -2040,15 +2018,6 @@ onUnmounted(() => {
           class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"
         >
           <BillingUsageIndicator :events="billingEvents" :session-total="sessionCredits" />
-        </div>
-        <div
-          v-if="subtaskProgress && subtaskProgress.length > 0"
-          class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"
-        >
-          <SubtaskProgressPanel
-            :subtasks="subtaskProgress"
-            :task-plan="subtaskTaskPlan"
-          />
         </div>
         <div class="w-full max-w-[860px] mx-auto px-2 sm:px-4">
           <DesktopDevicePanel />
