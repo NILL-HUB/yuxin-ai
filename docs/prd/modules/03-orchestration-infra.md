@@ -691,3 +691,51 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 接口契约（路径 / 入参 / 返回字段 / 枚举取值）见 [审计日志 API](../../api/audit-log-api.md)。
 
+
+### 15.7 用户面任务进度叙述层（agent_progress，2026-10-09 新增）
+
+**目标**：用户面只展示「任务执行步骤」——口语化中文、实时进度、多智能体卡片明细；思维链（CoT）、英文工具名、工具参数与原始返回结果只服务管理端/调试面。为此新增**用户面进度的单一权威事件** `agent_progress`（`QueueEvent.AGENT_PROGRESS`）。
+
+**单一权威入口**：`api/internal/core/agent/user_progress.py`
+
+- `resolve_tool_label(tool_name, tool=None)`：工具名 → 用户可读中文名，优先级为 工具对象 `metadata`（`display_label` / `tool_title` / `binding_label`，覆盖 skill/MCP/CLI）→ `BuiltinProviderManager` 内置工具注册表 `label` 反查 → 系统内部工具映射表（`write_todos`→任务清单、`search_knowledge_base`→知识库检索、`execute`→执行代码 等）→ 名称本身含中文则原样 → 兜底「工具」。**绝不回退英文原名**（英文名不得进入用户面文案）。
+- `build_progress_thought()` 及各 stage 便捷构造（plan/dispatch/tool/subagent/agent/memory）+ `stamp_agent_progress()`（子代理事件打归属）+ `build_plan_progress_from_routing()`（指挥官计划 → 步骤清单）+ `build_deep_step_progress_thought()`（deep 步骤镜像）。
+
+**载荷契约**（承载在既有 JSONB `tool_input.progress`，不改模型、不写迁移）：
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `stage` | `plan` / `dispatch` / `tool` / `subagent` / `agent` / `memory` | 进度阶段 |
+| `status` | `pending` / `running` / `success` / `error` | 同一 `event_id` 原地更新（running → 终态） |
+| `event_id` | UUID 字符串 | 稳定分组键；载荷内自带，落库刷新后前端仍能合并同一事件的多行 |
+| `tool_label` | 中文名 | 由 `resolve_tool_label` 解析 |
+| `agent_id` / `agent_name` | 子任务 id / 标题 | 多智能体卡片归属 |
+| `steps` | `[{text, status}]` | 任务拆解清单 |
+| `agents` | `[{id, name, order}]` | 派发 roster（卡片列表初始化） |
+| `reason` | `blocked` / `cancelled` / `timeout` / `redirected` / `interrupted` / `replayed` / `error` | 终态原因，前端映射为口语化说明 |
+| `text` / `duration_ms` | 字符串 / 整数 | 子任务结果摘要、单步耗时 |
+
+**发射点接线**（逐个点名入口）：
+
+| 发射点 | 覆盖进度 |
+| --- | --- |
+| `FunctionCallAgent._tools_node` | 每次工具调用先发 `tool/running`，再按分支更新终态：成功/失败、危险工具拦截（`blocked`）、确认机制不可用（`blocked`）、用户取消（`cancelled`）、授权超时（`timeout`）、执行中纠正（`redirected`）、崩溃重放（`replayed`）、进程中断（`interrupted`） |
+| `FunctionCallAgent` / `ReACTAgent` 的 `_long_term_memory_recall_node` | `memory` 阶段 |
+| `DeepTimelineMiddleware.publish_step` | deep 步骤镜像为 `plan`/`tool`/`subagent` 进度（`state_backend`、`reflection`（非 write_todos）、`artifact` 等内部步骤返回 `None` 不发布） |
+| `SingleAgentExecutor.execute` | 指挥官计划（`task_plan_summary.agents[].title`）→ `plan` 步骤清单 |
+| `MultiAgentExecutor.execute` | 派发 roster → `dispatch`（多智能体路径的「任务拆解」即这份清单，不再单独发 plan） |
+| `MultiAgentExecutor._SubtaskTaskExecutor` | 每个智能体卡片生命周期（`agent` running → success/error，含结果摘要）+ 子代理进度打归属后转发 |
+| `DirectAnswerExecutor._execute_tool_calls` | 直接回答路径的工具 `running` → `success`/`error` |
+
+**SSE 与落库**：
+
+- `SingleAgentExecutor._thought_to_realtime_sse` 显式放行 `AGENT_PROGRESS`（该事件的 `thought`/`observation`/`tool` 可能全为空，若走「空事件过滤」会被静默丢弃）；App/OpenAPI/WebApp 三条链路的 `model_dump(include=...)` 白名单已含 `tool_input`，自动透传。
+- 落库白名单两处新增 `AGENT_PROGRESS`：`ConversationService.save_agent_thoughts`、`PublicAgentA2AService._save_public_agent_thoughts`（不落库则刷新后用户面进度整段丢失）。
+- 多智能体路径：子代理原始事件（含 `agent_message` 正文）**不再进入主流**（避免把子任务草稿混进主答案气泡，主答案只由合成结果产出），但**全量进 `collected_thoughts` 落库**供管理端查看。
+
+**前端**：
+
+- `ui/src/components/TaskProgressTimeline.vue`（`AiMessage` 内渲染，i18n 段 `chat.progress.*`）：任务拆解清单 + 主智能体步骤 + 智能体卡片列表（卡片内是该智能体的实时明细）；按 `progress.event_id` 合并同一事件的多行（实时 running→success 与刷新后的历史多行都合并）。
+- `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹/耗时算力指标），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
+- 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
+- 旧页面级子任务看板 `SubtaskProgressPanel.vue` 及其状态（`StreamState.subtasks` / `taskPlan`）已删除；`subtask_started/running/completed` 事件仅保留在协议面（`GET /subtasks/<request_id>` 实时状态查询），前端显式识别并忽略，不再落进 `agent_thoughts`。
