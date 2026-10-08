@@ -1,0 +1,270 @@
+"""用户面任务进度叙述层（唯一权威）单测。
+
+覆盖：工具中文名解析优先级、步骤归一、各 stage 的载荷构造、深度步骤镜像的
+内部步骤过滤、子智能体归属打标。
+"""
+
+import uuid
+from types import SimpleNamespace
+
+from internal.core.agent.entities.queue_entity import QueueEvent
+from internal.core.agent.user_progress import (
+    ProgressStage,
+    ProgressStatus,
+    build_agent_progress_thought,
+    build_deep_step_progress_thought,
+    build_dispatch_progress_thought,
+    build_memory_progress_thought,
+    build_plan_progress_from_routing,
+    build_plan_progress_thought,
+    build_progress_thought,
+    build_tool_progress_thought,
+    is_progress_thought,
+    normalize_plan_steps,
+    resolve_task_uuid,
+    resolve_tool_label,
+    stamp_agent_progress,
+)
+
+
+def _progress(thought):
+    return thought.tool_input["progress"]
+
+
+class TestResolveToolLabel:
+    def test_prefers_tool_metadata_label(self):
+        tool = SimpleNamespace(metadata={"binding_label": "谷歌Serper搜索"})
+        assert resolve_tool_label("web_search", tool) == "谷歌Serper搜索"
+
+    def test_falls_back_to_internal_map_for_system_tools(self):
+        assert resolve_tool_label("search_knowledge_base") == "知识库检索"
+        assert resolve_tool_label("write_todos") == "任务清单"
+
+    def test_keeps_cjk_registered_names(self):
+        assert resolve_tool_label("天气查询") == "天气查询"
+
+    def test_never_falls_back_to_english_name(self):
+        # 英文工具名不得泄漏到用户面
+        assert resolve_tool_label("some_unknown_tool") == "工具"
+        assert resolve_tool_label("") == "工具"
+
+
+class TestNormalizePlanSteps:
+    def test_normalizes_todo_status(self):
+        steps = normalize_plan_steps([
+            {"title": "查资料", "status": "in_progress"},
+            {"content": "写报告", "status": "completed"},
+            "补充说明",
+        ])
+        assert steps == [
+            {"text": "查资料", "status": "running"},
+            {"text": "写报告", "status": "success"},
+            {"text": "补充说明", "status": "pending"},
+        ]
+
+    def test_returns_empty_for_non_list(self):
+        assert normalize_plan_steps(None) == []
+        assert normalize_plan_steps("查资料") == []
+
+
+class TestBuildProgressThought:
+    def test_carries_stage_status_and_event_id(self):
+        task_id = uuid.uuid4()
+        thought = build_progress_thought(
+            task_id=task_id,
+            stage=ProgressStage.TOOL,
+            status=ProgressStatus.RUNNING,
+            tool_name="search_knowledge_base",
+        )
+        payload = _progress(thought)
+        assert thought.event == QueueEvent.AGENT_PROGRESS
+        assert payload["stage"] == "tool"
+        assert payload["status"] == "running"
+        assert payload["tool_label"] == "知识库检索"
+        # 载荷内自带稳定分组键（落库后刷新也能按它合并）
+        assert payload["event_id"] == str(thought.id)
+        assert thought.tool == "search_knowledge_base"
+
+    def test_tool_progress_reuses_given_event_id(self):
+        event_id = uuid.uuid4()
+        running = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=event_id,
+            tool_name="web_search",
+            status=ProgressStatus.RUNNING,
+        )
+        success = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=event_id,
+            tool_name="web_search",
+            status=ProgressStatus.SUCCESS,
+            duration_ms=1200,
+        )
+        assert running.id == success.id == event_id
+        assert _progress(success)["duration_ms"] == 1200
+
+    def test_dispatch_roster_and_agent_lifecycle(self):
+        task_id = uuid.uuid4()
+        dispatch = build_dispatch_progress_thought(
+            task_id=task_id,
+            agents=[{"id": "t1", "name": "资料检索", "order": 0}],
+        )
+        assert _progress(dispatch)["stage"] == "dispatch"
+        assert _progress(dispatch)["agents"] == [{"id": "t1", "name": "资料检索", "order": 0}]
+
+        agent = build_agent_progress_thought(
+            task_id=task_id,
+            agent_id="t1",
+            agent_name="资料检索",
+            status=ProgressStatus.RUNNING,
+        )
+        assert _progress(agent)["stage"] == "agent"
+        assert _progress(agent)["agent_id"] == "t1"
+
+    def test_memory_and_plan_stages(self):
+        task_id = uuid.uuid4()
+        memory = build_memory_progress_thought(task_id=task_id)
+        assert _progress(memory)["stage"] == "memory"
+        assert _progress(memory)["status"] == "success"
+
+        plan = build_plan_progress_thought(
+            task_id=task_id,
+            steps=[{"text": "查资料", "status": "pending"}],
+        )
+        assert _progress(plan)["stage"] == "plan"
+        assert _progress(plan)["steps"] == [{"text": "查资料", "status": "pending"}]
+
+
+class TestPlanProgressFromRouting:
+    def test_builds_steps_from_conductor_plan(self):
+        thought = build_plan_progress_from_routing(
+            {
+                "task_plan_summary": {
+                    "agents": [
+                        {"task_id": "t1", "title": "资料检索"},
+                        {"task_id": "t2", "title": "内容撰写"},
+                    ]
+                }
+            },
+            task_id=uuid.uuid4(),
+        )
+        assert thought is not None
+        assert [step["text"] for step in _progress(thought)["steps"]] == ["资料检索", "内容撰写"]
+
+    def test_returns_none_without_steps(self):
+        # direct_answer 等无计划场景不发布空进度
+        assert build_plan_progress_from_routing(None, task_id=uuid.uuid4()) is None
+        assert build_plan_progress_from_routing(
+            {"task_plan_summary": {"agents": []}}, task_id=uuid.uuid4()
+        ) is None
+
+
+class TestDeepStepMirror:
+    def test_mirrors_tool_step(self):
+        step_id = uuid.uuid4()
+        thought = build_deep_step_progress_thought(
+            task_id=uuid.uuid4(),
+            step_id=step_id,
+            step_type="tool",
+            status="start",
+            tool="execute",
+            tool_input={"command": "python run.py"},
+        )
+        assert thought is not None
+        assert thought.id == step_id
+        payload = _progress(thought)
+        assert payload["stage"] == "tool"
+        assert payload["status"] == "running"
+        assert payload["tool_label"] == "执行代码"
+
+    def test_maps_todo_plan_steps(self):
+        thought = build_deep_step_progress_thought(
+            task_id=uuid.uuid4(),
+            step_id=uuid.uuid4(),
+            step_type="plan",
+            status="success",
+            tool="write_todos",
+            tool_input={"todos": [{"title": "查资料", "status": "pending"}]},
+        )
+        assert thought is not None
+        assert _progress(thought)["stage"] == "plan"
+        assert _progress(thought)["steps"] == [{"text": "查资料", "status": "pending"}]
+
+    def test_subagent_stage(self):
+        thought = build_deep_step_progress_thought(
+            task_id=uuid.uuid4(),
+            step_id=uuid.uuid4(),
+            step_type="subagent",
+            status="success",
+            tool="task",
+        )
+        assert thought is not None
+        assert _progress(thought)["stage"] == "subagent"
+
+    def test_skips_internal_steps(self):
+        for step_type, tool in (
+            ("reflection", "task"),
+            ("artifact", "write_file"),
+            ("tool", "state_backend"),
+        ):
+            assert build_deep_step_progress_thought(
+                task_id=uuid.uuid4(),
+                step_id=uuid.uuid4(),
+                step_type=step_type,
+                status="success",
+                tool=tool,
+            ) is None
+
+    def test_final_todo_snapshot_still_mirrors_as_plan(self):
+        # reflection + write_todos 是「待办最终快照」，属于用户面步骤清单，不能当内部步骤丢掉
+        thought = build_deep_step_progress_thought(
+            task_id=uuid.uuid4(),
+            step_id=uuid.uuid4(),
+            step_type="reflection",
+            status="success",
+            tool="write_todos",
+            tool_input={"todos": [{"title": "查资料", "status": "completed"}]},
+        )
+        assert thought is not None
+        assert _progress(thought)["stage"] == "plan"
+        assert _progress(thought)["steps"] == [{"text": "查资料", "status": "success"}]
+
+
+class TestStampAgentProgress:
+    def test_stamps_agent_attribution(self):
+        thought = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=uuid.uuid4(),
+            tool_name="web_search",
+            status=ProgressStatus.RUNNING,
+        )
+        stamped = stamp_agent_progress(thought, agent_id="t1", agent_name="资料检索")
+        payload = _progress(stamped)
+        assert payload["agent_id"] == "t1"
+        assert payload["agent_name"] == "资料检索"
+        # 原事件不被就地修改（子代理事件可能同时被落库）
+        assert "agent_id" not in _progress(thought)
+
+    def test_ignores_non_progress_events(self):
+        from internal.core.agent.entities.queue_entity import AgentThought
+
+        thought = AgentThought(
+            id=uuid.uuid4(),
+            task_id=uuid.uuid4(),
+            event=QueueEvent.AGENT_MESSAGE,
+            answer="子代理草稿",
+        )
+        assert stamp_agent_progress(thought, agent_id="t1") is thought
+        assert not is_progress_thought(thought)
+        assert is_progress_thought(
+            build_memory_progress_thought(task_id=uuid.uuid4())
+        )
+
+
+class TestResolveTaskUuid:
+    def test_keeps_uuid_and_hashes_others(self):
+        value = uuid.uuid4()
+        assert resolve_task_uuid(str(value)) == value
+        first = resolve_task_uuid("message-1")
+        assert first == resolve_task_uuid("message-1")
+        assert first != resolve_task_uuid("message-2")

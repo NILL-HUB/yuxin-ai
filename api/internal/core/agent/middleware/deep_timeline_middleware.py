@@ -17,6 +17,7 @@ from langgraph.types import Command
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.core.agent.entities.tool_policy_entity import ToolPolicy
+from internal.core.agent.user_progress import build_deep_step_progress_thought
 
 
 def _stringify(value: Any, default: str = "") -> str:
@@ -39,11 +40,18 @@ class DeepTimelineMiddleware(AgentMiddleware):
         task_id: UUID,
         publisher: Callable[[UUID, AgentThought], None],
         tool_policy: ToolPolicy | None = None,
+        tools: list[Any] | None = None,
     ) -> None:
         super().__init__()
         self.task_id = task_id
         self.publisher = publisher
         self.tool_policy = tool_policy or ToolPolicy()
+        # 工具对象表：用于用户面进度解析工具中文名（metadata.label 优先级最高）
+        self._tools_by_name = {
+            str(getattr(tool, "name", "") or ""): tool
+            for tool in (tools or [])
+            if getattr(tool, "name", "")
+        }
         self._tool_steps: dict[str, UUID] = {}
         self._latest_todo_step_id: UUID | None = None
         self._latest_todos: list[dict[str, Any]] = []
@@ -84,6 +92,19 @@ class DeepTimelineMiddleware(AgentMiddleware):
                 latency=latency,
             ),
         )
+        # 用户面进度镜像（唯一权威构造）：同一 step_id 原地更新，前端在任务进度里
+        # 展示口语化步骤；路由决策/反思归档/产物收集等内部步骤返回 None 不发布。
+        progress_thought = build_deep_step_progress_thought(
+            task_id=self.task_id,
+            step_id=step_id,
+            step_type=step_type,
+            status=status,
+            tool=tool,
+            tool_obj=self._tools_by_name.get(tool),
+            tool_input=payload,
+        )
+        if progress_thought is not None:
+            self.publisher(self.task_id, progress_thought)
 
     def publish_artifact(
         self,

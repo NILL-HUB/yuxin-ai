@@ -14,6 +14,7 @@ from internal.core.agent.entities.agent_entity import (
     get_max_iteration_response,
 )
 from internal.core.agent.entities.queue_entity import QueueEvent, AgentThought
+from internal.core.agent.user_progress import build_memory_progress_thought
 from internal.core.agent.usage_utils import normalize_usage_text
 from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.exception import FailException
@@ -39,6 +40,11 @@ class ReACTAgent(FunctionCallAgent):
                 event=QueueEvent.LONG_TERM_MEMORY_RECALL.value,
                 observation=long_term_memory,
             ))
+            # 用户面进度：记忆召回也属于用户可见的任务步骤
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                build_memory_progress_thought(task_id=state["task_id"]),
+            )
 
         # 3.检测是否支持AGENT_THOUGHT，如果不支持，则使用没有工具描述的prompt
         user_memory = state.get("user_memory", "") or ""

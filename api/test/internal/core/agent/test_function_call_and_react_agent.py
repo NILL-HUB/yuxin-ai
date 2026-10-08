@@ -609,10 +609,24 @@ def test_function_call_agent_tools_node_and_conditions_should_cover_branches():
     result = agent._tools_node({"task_id": task_id, "messages": [ai_message]})
 
     assert len(result["messages"]) == 2
-    assert [thought.event for _, thought in agent.agent_queue_manager.published] == [
+    published = [thought for _, thought in agent.agent_queue_manager.published]
+    # 技术事件（管理端/调试面）保持原有事件类型序列
+    assert [
+        thought.event for thought in published if thought.event != QueueEvent.AGENT_PROGRESS
+    ] == [
         QueueEvent.AGENT_ACTION,
         QueueEvent.DATASET_RETRIEVAL,
     ]
+    # 用户面进度：每个工具各一条 running + 一条终态（同一 id 原地更新），且带中文标签
+    progress = [thought for thought in published if thought.event == QueueEvent.AGENT_PROGRESS]
+    assert [thought.tool_input["progress"]["status"] for thought in progress] == [
+        "running",
+        "success",
+        "running",
+        "error",
+    ]
+    assert len({str(thought.id) for thought in progress}) == 2
+    assert all(thought.tool_input["progress"].get("tool_label") for thought in progress)
     assert FunctionCallAgent._tools_condition({"messages": [ai_message]}) == "tools"
     assert FunctionCallAgent._tools_condition({"messages": [AIMessage(content="done")]}) == "__end__"
     assert FunctionCallAgent._preset_operation_condition({"messages": [AIMessage(content="stop")]}) == "__end__"
@@ -1004,8 +1018,12 @@ def test_function_call_agent_tools_node_should_use_configured_tool_policy():
     assert failure_task_id == task_id
     assert "custom_hard_fail_tool" in failure_context
     assert isinstance(failure_error, RuntimeError)
-    first_event = agent.agent_queue_manager.published[0][1]
-    assert first_event.event == QueueEvent.DATASET_RETRIEVAL
+    first_technical_event = next(
+        thought
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event != QueueEvent.AGENT_PROGRESS
+    )
+    assert first_technical_event.event == QueueEvent.DATASET_RETRIEVAL
 
 
 def test_function_call_agent_tools_node_os_file_task_executes_without_confirmation(monkeypatch):

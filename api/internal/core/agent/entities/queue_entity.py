@@ -9,6 +9,11 @@ class QueueEvent(str, Enum):
     AGENT_THOUGHT = "agent_thought"  # 智能体观察事件
     AGENT_MESSAGE = "agent_message"  # 智能体消息事件
     AGENT_ACTION = "agent_action"  # 智能体动作
+    # 用户可见任务进度事件（用户面唯一权威）：口语化步骤/智能体卡片实时明细。
+    # 技术事件（agent_thought 的 CoT、agent_action 的参数与原始结果、deep_step 的
+    # technical_detail）只服务管理端/调试面，用户面不再渲染。载荷见
+    # internal/core/agent/user_progress.py（tool_input.progress）。
+    AGENT_PROGRESS = "agent_progress"
     DATASET_RETRIEVAL = "dataset_retrieval"  # 知识库检索事件
     DEEP_THINKING = "deep_thinking"  # 深度思考规划事件（DeepAgent 专用）
     DEEP_STEP = "deep_step"  # 深度思考时间线步骤事件

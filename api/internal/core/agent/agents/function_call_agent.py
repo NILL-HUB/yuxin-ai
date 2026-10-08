@@ -19,6 +19,11 @@ from internal.core.agent.entities.agent_entity import (
 from internal.core.agent.entities.sandbox_policy_entity import SandboxPolicy
 from internal.core.agent.entities.tool_policy_entity import ToolPolicy
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.core.agent.user_progress import (
+    ProgressStatus,
+    build_memory_progress_thought,
+    build_tool_progress_thought,
+)
 from internal.core.agent.adapters.hermes.midturn_redirect import (
     consume_redirect as _consume_redirect,
     build_redirect_decision as _build_redirect_decision,
@@ -116,6 +121,11 @@ class FunctionCallAgent(BaseAgent):
                 event=QueueEvent.LONG_TERM_MEMORY_RECALL.value,
                 observation=long_term_memory,
             ))
+            # 用户面进度：记忆召回也属于用户可见的任务步骤
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                build_memory_progress_thought(task_id=state["task_id"]),
+            )
 
         # 2.构建预设消息列表，并将preset_prompt+long_term_memory+user_memory填充到系统消息中
         user_memory = state.get("user_memory", "") or ""
@@ -423,6 +433,31 @@ class FunctionCallAgent(BaseAgent):
         """给最终输出留一个可覆写的后处理钩子。"""
         return content
 
+    def _publish_tool_progress(
+        self,
+        state: AgentState,
+        event_id,
+        tool_call: dict,
+        *,
+        status: str,
+        tool: Any = None,
+        reason: str = "",
+        duration_ms: int = 0,
+    ) -> None:
+        """发布用户面工具步骤进度（与 agent_action 同 event_id，原地更新 running→success/error）。"""
+        self.agent_queue_manager.publish(
+            state["task_id"],
+            build_tool_progress_thought(
+                task_id=state["task_id"],
+                event_id=event_id,
+                tool_name=str(tool_call.get("name") or ""),
+                tool=tool,
+                status=status,
+                reason=reason,
+                duration_ms=duration_ms,
+            ),
+        )
+
     def _tools_node(self, state: AgentState) -> AgentState:
         """工具执行节点"""
         # 1.将工具列表转换成字典，便于调用指定的工具
@@ -452,6 +487,16 @@ class FunctionCallAgent(BaseAgent):
             id = uuid.uuid4()
             start_at = time.perf_counter()
             confirmation_id = ""
+            # 用户面进度：本轮已决定调用该工具，先上「进行中」（后续所有分支——成功/
+            # 失败/被拦截/取消/超时/纠正/重放——都以同一 event_id 更新为终态），
+            # 保证前端进度行状态机统一为 running → success/error。
+            self._publish_tool_progress(
+                state,
+                id,
+                tool_call,
+                status=ProgressStatus.RUNNING,
+                tool=tools_by_name.get(tool_call["name"]),
+            )
 
             # 4.0 崩溃恢复重放/核实（进程级 checkpoint 登记表）：
             # - 已登记 done（崩溃前执行完）：不重放执行，直接重放登记的结果；
@@ -485,6 +530,16 @@ class FunctionCallAgent(BaseAgent):
                     tool_input=tool_call["args"],
                     latency=(time.perf_counter() - start_at),
                 ))
+                # 用户面进度：崩溃重放（未重复执行）也应在步骤流中体现为已完成
+                self._publish_tool_progress(
+                    state,
+                    id,
+                    tool_call,
+                    status=ProgressStatus.SUCCESS,
+                    tool=tools_by_name.get(tool_call["name"]),
+                    reason="replayed",
+                    duration_ms=int((time.perf_counter() - start_at) * 1000),
+                )
                 continue
 
             if self._is_crash_interrupted_tool(tool_call):
@@ -517,8 +572,21 @@ class FunctionCallAgent(BaseAgent):
                     tool_input=tool_call["args"],
                     latency=(time.perf_counter() - start_at),
                 ))
+                # 用户面进度：上次执行被进程中断，结果未知，需要核实
+                self._publish_tool_progress(
+                    state,
+                    id,
+                    tool_call,
+                    status=ProgressStatus.ERROR,
+                    tool=tools_by_name.get(tool_call["name"]),
+                    reason="interrupted",
+                    duration_ms=int((time.perf_counter() - start_at) * 1000),
+                )
                 continue
 
+            tool: Any = None
+            invoke_started_at: float | None = None
+            tool_failed = False
             try:
                 # 5.获取工具并调用工具
                 tool = self._resolve_tool(tool_call["name"], tools_by_name, tools_by_alias)
@@ -536,6 +604,16 @@ class FunctionCallAgent(BaseAgent):
                         tool_input=tool_call["args"],
                         latency=(time.perf_counter() - start_at),
                     ))
+                    # 用户面进度：被安全策略拦截，未执行
+                    self._publish_tool_progress(
+                        state,
+                        id,
+                        tool_call,
+                        status=ProgressStatus.ERROR,
+                        tool=tool,
+                        reason="blocked",
+                        duration_ms=int((time.perf_counter() - start_at) * 1000),
+                    )
                     messages.append(ToolMessage(
                         tool_call_id=tool_call["id"],
                         content=tool_result,
@@ -587,6 +665,16 @@ class FunctionCallAgent(BaseAgent):
                                 tool_input=tool_call["args"],
                                 latency=(time.perf_counter() - start_at),
                             ))
+                            # 用户面进度：确认机制不可用，按安全默认拦截
+                            self._publish_tool_progress(
+                                state,
+                                id,
+                                tool_call,
+                                status=ProgressStatus.ERROR,
+                                tool=tool,
+                                reason="blocked",
+                                duration_ms=int((time.perf_counter() - start_at) * 1000),
+                            )
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -638,6 +726,16 @@ class FunctionCallAgent(BaseAgent):
                                 execution_summary="用户已取消执行",
                                 latency=(time.perf_counter() - start_at),
                             ))
+                            # 用户面进度：用户主动取消
+                            self._publish_tool_progress(
+                                state,
+                                id,
+                                tool_call,
+                                status=ProgressStatus.ERROR,
+                                tool=tool,
+                                reason="cancelled",
+                                duration_ms=int((time.perf_counter() - start_at) * 1000),
+                            )
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -667,6 +765,16 @@ class FunctionCallAgent(BaseAgent):
                                 execution_summary="等待用户确认超时，已按安全默认取消执行",
                                 latency=(time.perf_counter() - start_at),
                             ))
+                            # 用户面进度：等待授权超时，按安全默认取消
+                            self._publish_tool_progress(
+                                state,
+                                id,
+                                tool_call,
+                                status=ProgressStatus.ERROR,
+                                tool=tool,
+                                reason="timeout",
+                                duration_ms=int((time.perf_counter() - start_at) * 1000),
+                            )
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -695,6 +803,16 @@ class FunctionCallAgent(BaseAgent):
                                 execution_summary=redirect_message,
                                 latency=(time.perf_counter() - start_at),
                             ))
+                            # 用户面进度：用户纠正指令，本次工具调用被放弃
+                            self._publish_tool_progress(
+                                state,
+                                id,
+                                tool_call,
+                                status=ProgressStatus.ERROR,
+                                tool=tool,
+                                reason="redirected",
+                                duration_ms=int((time.perf_counter() - start_at) * 1000),
+                            )
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -702,6 +820,9 @@ class FunctionCallAgent(BaseAgent):
                             ))
                             continue
                         authorized_tools.append(tool_call["name"])
+
+                # 用户面进度：开始执行该工具（完成后以同一 event_id 原地更新为 success/error）
+                invoke_started_at = time.perf_counter()
 
                 # 登记工具执行开始（running）：进程在此之后崩溃时，恢复流程能识别
                 # 「工具已发起但结果未知」，由 LLM 核实后决策，而非盲目重放。
@@ -738,9 +859,24 @@ class FunctionCallAgent(BaseAgent):
                         tool_result,
                     )
             except LookupError as e:
+                tool_failed = True
                 tool_result = str(e)
             except Exception as e:
+                tool_failed = True
                 if tool_policy.is_hard_fail_tool(tool_call["name"]):
+                    self._publish_tool_progress(
+                        state,
+                        id,
+                        tool_call,
+                        status=ProgressStatus.ERROR,
+                        tool=tool,
+                        reason="error",
+                        duration_ms=(
+                            int((time.perf_counter() - invoke_started_at) * 1000)
+                            if invoke_started_at is not None
+                            else 0
+                        ),
+                    )
                     self.agent_queue_manager.publish_failure(
                         state["task_id"],
                         e,
@@ -749,6 +885,22 @@ class FunctionCallAgent(BaseAgent):
                     raise
                 # 6.添加错误工具信息
                 tool_result = f"工具执行出错: {str(e)}"
+
+            # 用户面进度：工具执行结果（与上面 running 同一 event_id）
+            if tool_failed or invoke_started_at is not None:
+                self._publish_tool_progress(
+                    state,
+                    id,
+                    tool_call,
+                    status=ProgressStatus.ERROR if tool_failed else ProgressStatus.SUCCESS,
+                    tool=tool,
+                    reason="error" if tool_failed else "",
+                    duration_ms=(
+                        int((time.perf_counter() - invoke_started_at) * 1000)
+                        if invoke_started_at is not None
+                        else 0
+                    ),
+                )
 
             public_tool_result = tool_result
             prompt_lease = None

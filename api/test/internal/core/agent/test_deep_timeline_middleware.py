@@ -223,3 +223,56 @@ def test_wrap_tool_call_should_treat_write_file_errors_as_recoverable_warning():
     assert final_event.tool_input["timeline"]["recoverable"] is True
     assert final_event.tool_input["timeline"]["recovered"] is False
     assert final_event.tool_input["timeline"]["result_preview"] == "protocol mismatch"
+
+
+def test_publish_step_should_mirror_user_progress():
+    """深度步骤统一出口同时镜像用户面进度（口语化步骤），内部步骤不镜像。"""
+    published = []
+    middleware = DeepTimelineMiddleware(
+        task_id=uuid4(),
+        publisher=lambda tid, thought: published.append(thought),
+        tools=[SimpleNamespace(name="web_search", metadata={"binding_label": "谷歌Serper搜索"})],
+    )
+    step_id = uuid4()
+
+    middleware.publish_step(
+        step_id=step_id,
+        step_type="tool",
+        status="start",
+        title="调用工具：web_search",
+        detail="正在搜索",
+        tool="web_search",
+    )
+
+    progress = [
+        thought for thought in published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+    ]
+    assert len(progress) == 1
+    assert progress[0].id == step_id
+    payload = progress[0].tool_input["progress"]
+    assert payload["stage"] == "tool"
+    assert payload["status"] == "running"
+    # 工具中文名走工具对象 metadata（不落英文原名）
+    assert payload["tool_label"] == "谷歌Serper搜索"
+
+    # 内部步骤（反思归档 / 产物收集 / 状态后端）不产生用户面进度
+    before = len([t for t in published if t.event == QueueEvent.AGENT_PROGRESS])
+    middleware.publish_step(
+        step_id=uuid4(),
+        step_type="reflection",
+        status="success",
+        title="待办事项归档",
+        detail="",
+        tool="task",
+    )
+    middleware.publish_step(
+        step_id=uuid4(),
+        step_type="tool",
+        status="success",
+        title="状态持久化",
+        detail="",
+        tool="state_backend",
+    )
+    after = len([t for t in published if t.event == QueueEvent.AGENT_PROGRESS])
+    assert after == before
