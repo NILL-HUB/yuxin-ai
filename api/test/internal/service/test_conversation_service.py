@@ -255,6 +255,49 @@ class TestConversationServiceSaveAgentThoughts:
         assert all(item.get("thought") != "Orchestrator routing decision" for item in created)
 
 
+    def test_should_persist_agent_progress_thoughts(self, monkeypatch):
+        """用户面任务进度必须落库，否则刷新后步骤清单/智能体卡片整段丢失。"""
+        conversation = SimpleNamespace(id=uuid4(), is_new=False, name="自定义", summary="")
+        message = SimpleNamespace(id=uuid4(), query="hello", answer="", invoke_from=InvokeFrom.ASSISTANT_AGENT.value)
+        service = _build_service(monkeypatch, conversation, message)
+        created = []
+        monkeypatch.setattr(
+            service,
+            "create",
+            lambda *_args, **_kwargs: created.append(_kwargs) or SimpleNamespace(),
+        )
+        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
+
+        from internal.core.agent.user_progress import (
+            ProgressStatus,
+            build_tool_progress_thought,
+        )
+
+        progress = build_tool_progress_thought(
+            task_id=message.id,
+            event_id=uuid4(),
+            tool_name="search_knowledge_base",
+            status=ProgressStatus.SUCCESS,
+        )
+        service.save_agent_thoughts(
+            account_id=uuid4(),
+            app_id=uuid4(),
+            app_config={"long_term_memory": {"enable": False}},
+            conversation_id=conversation.id,
+            message_id=message.id,
+            agent_thoughts=[progress],
+            routing_decision=None,
+        )
+
+        persisted = [
+            item for item in created
+            if item.get("event") == QueueEvent.AGENT_PROGRESS.value
+        ]
+        assert len(persisted) == 1
+        assert persisted[0]["tool_input"]["progress"]["tool_label"] == "知识库检索"
+
+
 class TestConversationServiceBasics:
     @pytest.fixture
     def app_ctx(self, app):

@@ -313,7 +313,6 @@ class TestMultiAgentExecutor:
         )
         executor = _SubtaskTaskExecutor(
             host=host,
-            event_emitter=None,
             sse_queue=object(),
             conversation_id="c1",
             message_id="m1",
@@ -356,7 +355,6 @@ class TestMultiAgentExecutor:
         )
         executor = _SubtaskTaskExecutor(
             host=host,
-            event_emitter=None,
             sse_queue=object(),
             conversation_id="c1",
             message_id="m1",
@@ -405,7 +403,6 @@ class TestMultiAgentExecutor:
         sse_queue = _ListQueue()
         executor = _SubtaskTaskExecutor(
             host=self._subtask_host([_FakeTool("host_tool")], _resolver),
-            event_emitter=None,
             sse_queue=sse_queue,
             conversation_id="c1",
             message_id="m1",
@@ -453,7 +450,6 @@ class TestMultiAgentExecutor:
 
         executor = _SubtaskTaskExecutor(
             host=self._subtask_host([_FakeTool("host_tool")], _broken_resolver),
-            event_emitter=None,
             sse_queue=_ListQueue(),
             conversation_id="c1",
             message_id="m1",

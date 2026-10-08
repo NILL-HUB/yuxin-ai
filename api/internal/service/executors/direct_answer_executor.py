@@ -5,6 +5,12 @@ import uuid
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from internal.core.agent.entities.queue_entity import QueueEvent
+from internal.core.agent.user_progress import (
+    ProgressStage,
+    ProgressStatus,
+    build_progress_thought,
+    resolve_task_uuid,
+)
 from internal.core.agent.usage_utils import _extract_cached, charge_for_feature
 from internal.service.language_model_service import LanguageModelService
 from internal.service.memory.llm_activity_probe import LLMActivityProbe
@@ -165,6 +171,7 @@ class DirectAnswerExecutor:
     def _execute_tool_calls(self, tool_calls, message_id, conversation_id):
         """执行工具调用并 yield 事件；返回追加到 messages 的 tool 结果消息列表。"""
         tool_messages = []
+        task_uuid = resolve_task_uuid(message_id)
         for call in tool_calls:
             tool_name = call.get("name", "")
             call_id = call.get("id", "") or f"call_{int(time.time() * 1000)}"
@@ -173,7 +180,21 @@ class DirectAnswerExecutor:
             except Exception:
                 arguments = {}
             tool = self._find_tool(tool_name)
+            # 用户面进度：开始执行（与完成事件同一 id，前端原地更新）
+            progress_id = uuid.uuid4()
+            yield self._progress_sse(
+                task_uuid,
+                progress_id,
+                tool_name,
+                tool,
+                ProgressStatus.RUNNING,
+                message_id,
+                conversation_id,
+            )
+            invoke_started_at = time.perf_counter()
+            failed = False
             if tool is None:
+                failed = True
                 result = f"工具不存在: {tool_name}"
             else:
                 try:
@@ -181,7 +202,19 @@ class DirectAnswerExecutor:
                     result = str(result or "")
                 except Exception as e:
                     logger.warning("工具执行失败 name=%s", tool_name, exc_info=True)
+                    failed = True
                     result = f"工具执行失败: {e}"
+            # 用户面进度：执行结果
+            yield self._progress_sse(
+                task_uuid,
+                progress_id,
+                tool_name,
+                tool,
+                ProgressStatus.ERROR if failed else ProgressStatus.SUCCESS,
+                message_id,
+                conversation_id,
+                duration_ms=int((time.perf_counter() - invoke_started_at) * 1000),
+            )
             tool_messages.append({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -209,6 +242,48 @@ class DirectAnswerExecutor:
             yield f"event: {event}\ndata:{json.dumps(thought_payload, ensure_ascii=False)}\n\n"
             self._record_thought(thought_payload)
         return tool_messages
+
+    def _progress_sse(
+        self,
+        task_uuid,
+        progress_id,
+        tool_name: str,
+        tool,
+        status: ProgressStatus,
+        message_id: str,
+        conversation_id: str,
+        duration_ms: int = 0,
+    ) -> str:
+        """用户面工具进度：构造 → 落库集合 → SSE 字符串（direct_answer 路径内部格式）。"""
+        thought = build_progress_thought(
+            task_id=task_uuid,
+            event_id=progress_id,
+            stage=ProgressStage.TOOL,
+            status=status,
+            tool_name=tool_name,
+            tool=tool,
+            reason="error" if status == ProgressStatus.ERROR else "",
+            duration_ms=duration_ms,
+        )
+        payload = {
+            "id": str(thought.id),
+            "task_id": str(thought.task_id),
+            "event": QueueEvent.AGENT_PROGRESS.value,
+            "thought": "",
+            "observation": "",
+            "tool": thought.tool or "",
+            "tool_input": thought.tool_input or {},
+            "answer": "",
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "latency": 0,
+            "total_token_count": 0,
+        }
+        self._record_thought(payload)
+        return (
+            f"event: {QueueEvent.AGENT_PROGRESS.value}\n"
+            f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
+        )
 
     def _record_thought(self, payload: dict) -> None:
         for idx, item in enumerate(self.collected_thoughts):

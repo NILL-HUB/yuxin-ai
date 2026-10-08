@@ -882,6 +882,7 @@ class PublicAgentA2AService(BaseService):
                 QueueEvent.AGENT_THOUGHT.value,
                 QueueEvent.AGENT_MESSAGE.value,
                 QueueEvent.AGENT_ACTION.value,
+                QueueEvent.AGENT_PROGRESS.value,
                 QueueEvent.DATASET_RETRIEVAL.value,
                 QueueEvent.DEEP_THINKING.value,
                 QueueEvent.DEEP_STEP.value,

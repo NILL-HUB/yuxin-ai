@@ -10,10 +10,20 @@ import json
 import logging
 import queue
 import threading
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.core.agent.user_progress import (
+    ProgressStatus,
+    build_agent_progress_thought,
+    build_dispatch_progress_thought,
+    is_progress_thought,
+    resolve_task_uuid,
+    stamp_agent_progress,
+)
 from internal.entity.execution_orchestration_entity import TaskPlan, TaskPlanItem
 from internal.lib.runtime_context import run_in_app_context
 from internal.service.agent_task_executor import AgentTaskExecutor
@@ -34,6 +44,14 @@ _MULTI_AGENT_MODES = {
     "multi_agent_parallel",
     "multi_agent_sequential",
 }
+
+# 智能体卡片明细里展示的完成摘要长度上限（避免把整段答案铺进卡片）
+_AGENT_PREVIEW_LIMIT = 120
+
+
+def _agent_card_event_id(message_id: str, task_id: str) -> UUID:
+    """某个智能体卡片的稳定事件 id（running 与 success/error 原地更新同一卡片）。"""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"agent-card:{message_id}:{task_id}")
 
 
 @dataclass
@@ -80,35 +98,28 @@ class MultiAgentExecutor:
                     logger.debug("注册取消令牌失败", exc_info=True)
             # 先下发完整任务规划，前端据此初始化子任务看板
             yield self._subtask_plan_sse(plan, conversation_id, message_id)
+            # 用户面进度：派发了哪几个智能体（前端据此初始化智能体卡片列表）。
+            # 多智能体路径的「任务拆解」即这份派发清单，故不再单独发 plan 步骤。
+            dispatch_thought = build_dispatch_progress_thought(
+                task_id=resolve_task_uuid(message_id),
+                agents=[
+                    {
+                        "id": item.task_id,
+                        "name": item.title,
+                        "order": item.execution_order,
+                    }
+                    for item in plan.items
+                ],
+            )
+            self.collected_thoughts.append(dispatch_thought)
+            yield self._progress_sse(dispatch_thought, conversation_id, message_id)
 
             sse_queue: "queue.Queue[Any]" = queue.Queue()
-            stream_state = {"has_streamed_answer": False}
-
-            def _event_emitter(thought: AgentThought) -> None:
-                """AgentTaskExecutor 实时回调：把 thought 转 SSE 并放入队列。"""
-                try:
-                    self.collected_thoughts.append(thought)
-                    event_name = getattr(thought, "event", "") or ""
-                    if hasattr(event_name, "value"):
-                        event_name = event_name.value
-                    if (
-                        event_name == QueueEvent.AGENT_MESSAGE.value
-                        and getattr(thought, "answer", "")
-                    ):
-                        stream_state["has_streamed_answer"] = True
-                    sse = SingleAgentExecutor._thought_to_realtime_sse(
-                        thought, conversation_id, message_id
-                    )
-                    if sse:
-                        sse_queue.put(sse)
-                except Exception:
-                    logger.debug("实时 SSE 转换失败", exc_info=True)
 
             def _run_coordinator() -> None:
                 try:
                     task_executor = _SubtaskTaskExecutor(
                         host=self,
-                        event_emitter=_event_emitter,
                         sse_queue=sse_queue,
                         conversation_id=conversation_id,
                         message_id=message_id,
@@ -166,8 +177,6 @@ class MultiAgentExecutor:
                 )
                 for result in results:
                     yield self._billing_delta_sse(result, conversation_id, message_id)
-                if final_answer:
-                    stream_state["has_streamed_answer"] = True
                 yield self._message_sse(
                     final_answer,
                     synthesis_meta,
@@ -303,6 +312,17 @@ class MultiAgentExecutor:
             "visible_sources": sources,
             "user_warnings": warnings,
         }
+
+    @staticmethod
+    def _progress_sse(
+        thought: AgentThought,
+        conversation_id: str,
+        message_id: str,
+    ) -> str:
+        """用户面进度事件 → SSE（复用单智能体执行器的统一转换）。"""
+        return SingleAgentExecutor._thought_to_realtime_sse(
+            thought, conversation_id, message_id
+        )
 
     @staticmethod
     def _subtask_plan_sse(plan: TaskPlan, conversation_id: str, message_id: str) -> str:
@@ -467,22 +487,51 @@ class MultiAgentExecutor:
 
 
 class _SubtaskTaskExecutor:
-    """ExecutionCoordinator 的 TaskExecutor 适配：每个子任务包一层实时事件。"""
+    """ExecutionCoordinator 的 TaskExecutor 适配：每个子任务包一层实时事件。
+
+    子代理事件分两路处理（用户面/技术面分离）：
+
+    - **技术面**：子代理全部 ``AgentThought`` 原样进 ``host.collected_thoughts``
+      落库，供管理端/调试面查看（CoT、工具参数、原始结果都在这里）。
+    - **用户面**：只放行 ``agent_progress``，打上智能体归属后转 SSE —— 前端在
+      该智能体的卡片里显示实时明细。子代理的 ``agent_message``（正文 chunk）
+      **不再进入主流**，避免把子任务草稿混进主答案气泡（主答案只由合成结果产出）。
+    """
 
     def __init__(
         self,
         *,
         host: MultiAgentExecutor,
-        event_emitter,
         sse_queue: "queue.Queue[Any]",
         conversation_id: str,
         message_id: str,
     ):
         self.host = host
-        self.event_emitter = event_emitter
         self.sse_queue = sse_queue
         self.conversation_id = conversation_id
         self.message_id = message_id
+
+    def _emit_agent_progress(
+        self,
+        item: TaskPlanItem,
+        *,
+        status: ProgressStatus,
+        text: str = "",
+    ) -> None:
+        """智能体卡片生命周期进度（running → success/error，同一 event_id 原地更新）。"""
+        thought = build_agent_progress_thought(
+            task_id=resolve_task_uuid(self.message_id),
+            event_id=_agent_card_event_id(self.message_id, item.task_id),
+            agent_id=item.task_id,
+            agent_name=item.title,
+            status=status,
+            text=text,
+        )
+        sse = MultiAgentExecutor._progress_sse(
+            thought, self.conversation_id, self.message_id
+        )
+        if sse:
+            self.sse_queue.put(sse)
 
     def _resolve_llm_for_item(self, item: TaskPlanItem):
         """子任务独立配模：item.model_tier 非空且非默认档时按档位实例化；失败/缺失回退 host.llm。"""
@@ -534,6 +583,7 @@ class _SubtaskTaskExecutor:
                     self.message_id,
                 )
             )
+            self._emit_agent_progress(item, status=ProgressStatus.RUNNING)
 
             def _event_emitter_with_activity(thought: AgentThought) -> None:
                 if self.host.subtask_registry is not None:
@@ -544,8 +594,21 @@ class _SubtaskTaskExecutor:
                         )
                     except Exception:
                         pass
-                if self.event_emitter is not None:
-                    self.event_emitter(thought)
+                # 技术面：全量落库（管理端/调试面）
+                self.host.collected_thoughts.append(thought)
+                # 用户面：仅进度事件外发，并打上智能体归属
+                if not is_progress_thought(thought):
+                    return
+                stamped = stamp_agent_progress(
+                    thought,
+                    agent_id=item.task_id,
+                    agent_name=item.title,
+                )
+                sse = MultiAgentExecutor._progress_sse(
+                    stamped, self.conversation_id, self.message_id
+                )
+                if sse:
+                    self.sse_queue.put(sse)
 
             task_executor = AgentTaskExecutor(
                 agent_class=self.host.agent_class,
@@ -580,6 +643,12 @@ class _SubtaskTaskExecutor:
                     self.message_id,
                 )
             )
+            errors = list(result.get("errors") or [])
+            self._emit_agent_progress(
+                item,
+                status=ProgressStatus.ERROR if errors else ProgressStatus.SUCCESS,
+                text=self._result_preview(result),
+            )
             return result
         except Exception as e:  # noqa: BLE001
             logger.warning("子任务执行失败: %s", e, exc_info=True)
@@ -599,4 +668,15 @@ class _SubtaskTaskExecutor:
                     self.message_id,
                 )
             )
+            self._emit_agent_progress(item, status=ProgressStatus.ERROR)
             return result
+
+    @staticmethod
+    def _result_preview(result: dict) -> str:
+        """子任务结果摘要（卡片完成态的明细行，超长截断）。"""
+        answer = str(result.get("answer") or "").strip().replace("\n", " ")
+        if not answer:
+            return ""
+        if len(answer) <= _AGENT_PREVIEW_LIMIT:
+            return answer
+        return answer[:_AGENT_PREVIEW_LIMIT] + "…"

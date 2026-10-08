@@ -6,6 +6,10 @@ import uuid
 from dataclasses import dataclass, field
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.core.agent.user_progress import (
+    build_plan_progress_from_routing,
+    resolve_task_uuid,
+)
 from internal.entity.execution_orchestration_entity import (
     TaskPlan,
     TaskPlanItem,
@@ -75,6 +79,20 @@ class SingleAgentExecutor:
                     self.subtask_registry.register_cancel_token(message_id, self.cancel_token)
                 except Exception:
                     logger.debug("注册取消令牌失败", exc_info=True)
+
+            # 用户面进度：任务拆解（指挥官计划 → 步骤清单）。同时纳入
+            # collected_thoughts，保证刷新页面后仍能从落库事件恢复步骤清单。
+            plan_progress = build_plan_progress_from_routing(
+                routing_decision,
+                task_id=resolve_task_uuid(message_id),
+            )
+            if plan_progress is not None:
+                self.collected_thoughts.append(plan_progress)
+                plan_sse = self._thought_to_realtime_sse(
+                    plan_progress, conversation_id, message_id
+                )
+                if plan_sse:
+                    yield plan_sse
 
             # 通过线程 + queue.Queue 让 coordinator.execute() 在后台执行，
             # 主线程实时消费 agent.stream() 产出的 AgentThought 并 yield SSE
@@ -264,6 +282,9 @@ class SingleAgentExecutor:
 
         - ``AGENT_MESSAGE``：实时转发（LLM 流式 token），让前端能看到逐字输出
           answer 字段携带 chunk 文本，前端 chat-stream.ts 会累加到 message.answer
+        - ``AGENT_PROGRESS``：用户面任务进度（口语化步骤/智能体明细），**必须放行**：
+          它对用户可见但 thought/observation/tool 可能全为空，若走下方「空事件过滤」
+          会被静默丢弃，导致用户面完全看不到进度
         - 跳过 ``AGENT_END`` / ``PING``：``AGENT_END`` 由本执行器在末尾统一发出
         - 其余事件（如 ``agent_thought`` / ``agent_action`` / ``dataset_retrieval`` /
           ``long_term_memory_recall`` / ``deep_step`` / ``deep_complete`` / ``deep_artifact_created`` /
@@ -286,8 +307,12 @@ class SingleAgentExecutor:
         answer = getattr(thought, "answer", "") or ""
 
         # AGENT_MESSAGE 事件：即使 thought_text 为空也转发（可能携带 token 统计）
+        # AGENT_PROGRESS 事件：载荷在 tool_input.progress，故不参与「空事件过滤」
         # 其他事件：仅转发有内容的事件，避免空事件污染前端
-        if event_value != QueueEvent.AGENT_MESSAGE.value:
+        if event_value not in (
+            QueueEvent.AGENT_MESSAGE.value,
+            QueueEvent.AGENT_PROGRESS.value,
+        ):
             if not (thought_text or observation or tool_name):
                 return None
 

@@ -346,11 +346,14 @@ class ConversationService(BaseService):
         # 3.循环遍历所有的智能体推理过程执行存储操作
         for agent_thought in agent_thoughts:
             # 4.存储长期记忆召回、推理、消息、动作、知识库检索等步骤
+            # 注意：AGENT_PROGRESS 为用户面任务进度（步骤清单/智能体卡片明细），
+            # 必须落库，否则刷新页面后用户面的进度叙述会整段丢失。
             if agent_thought.event in [
                 QueueEvent.LONG_TERM_MEMORY_RECALL.value,
                 QueueEvent.AGENT_THOUGHT.value,
                 QueueEvent.AGENT_MESSAGE.value,
                 QueueEvent.AGENT_ACTION.value,
+                QueueEvent.AGENT_PROGRESS.value,
                 QueueEvent.DATASET_RETRIEVAL.value,
                 QueueEvent.DEEP_THINKING.value,
                 QueueEvent.DEEP_STEP.value,
