@@ -58,6 +58,7 @@ import 'github-markdown-css'
 import FilingIcon from '@/assets/images/FilingIcon.png'
 import { useGetCurrentUser } from '@/hooks/use-account'
 import { redirectToLogin } from '@/utils/login-redirect'
+import { shouldBlockSubmit } from '@/views/pages/home-stream-round'
 import {
   HOME_NEW_CONVERSATION_QUERY_KEY,
   hasHomeNewConversationQuery,
@@ -209,6 +210,15 @@ const memoryConfirmationLoading = ref(false)
 // 最近一次用户提问（文本 + 图片）：确认读取机密记忆后自动重发上一问时复用既有发送链路
 const lastUserMessage = ref<{ query: string; image_urls: string[] } | null>(null)
 const scheduleSuggestion = ref<ScheduleSuggestion | null>(null)
+// 流式轮次标识：只有「当前展示的轮次」可以写 UI。
+// 用户切换/新建会话时旧轮次可能仍在后台收尾（stop 是异步的），它的 SSE 事件不得再
+// 写入新会话的界面；后端仍会照常执行与落库，切回旧会话时从历史恢复。
+let streamRequestSequence = 0
+// 语音轮次占用的标识（与文本轮次共用同一 activeStreamRequestId 命名空间）
+let voiceStreamRequestId = 0
+const activeStreamRequestId = ref(0)
+// 活跃轮次所属会话：用于「能否发送」的判定——同一会话内禁止并发，切到别的会话可发
+const activeStreamConversationId = ref('')
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -586,6 +596,9 @@ watch(
     if (normalizedConversationId === oldConversationId) return
 
     selectedConversationId.value = normalizedConversationId
+    // 切走时放弃展示旧轮次（不停止后端任务）：其事件不再写入新会话界面，
+    // 新会话可以立即提问；切回旧会话时从历史恢复完整内容。
+    abandonActiveStream()
     if (hasHomeNewConversationQuery(route.query)) return
     if (!isAuthenticated.value || !isHomeRoute.value) return
 
@@ -738,6 +751,22 @@ const handleStop = async () => {
   await handleStopAssistantAgentChat(task_id.value)
 }
 
+/** 放弃展示当前流式轮次（切换/新建会话时调用）。
+ *
+ * 旧轮次可能仍在后台收尾（stop 是异步的），放弃展示后它的 SSE 事件不再写 UI，
+ * 也不会再占用「当前会话能否发送」的判定；后端仍会照常执行与落库，
+ * 切回旧会话时从历史恢复。返回是否确实放弃了一个活跃轮次。
+ */
+const abandonActiveStream = (): boolean => {
+  if (activeStreamRequestId.value === 0) return false
+  activeStreamRequestId.value = 0
+  activeStreamConversationId.value = ''
+  isStreamingResponse.value = false
+  stopAutoScrollObserver()
+  stopAutoScrollTicker()
+  return true
+}
+
 const clearHomeNewConversationQuery = async () => {
   if (!hasHomeNewConversationQuery(route.query)) return
   await router.replace({
@@ -774,9 +803,14 @@ const startNewAssistantConversation = async (
     }
 
     await handleStop()
+    // 停止是异步的：立刻放弃旧轮次的 UI 展示，避免它在切换过程中继续写新会话界面
+    const abandonedRound = abandonActiveStream()
     await handleDeleteAssistantAgentConversation({
       showSuccess: options.showSuccess,
     })
+    if (abandonedRound) {
+      Message.info(t('home.messages.previousRoundStoppedForNewConversation'))
+    }
 
     selectedConversationId.value = ''
     currentConversationName.value = ''
@@ -1135,8 +1169,15 @@ const handleSubmit = async () => {
     return
   }
 
-  // 5.2 检测上次提问是否结束，如果没结束不能发起新提问
-  if (assistantAgentChatLoading.value) {
+  // 5.2 检测上次提问是否结束：仅在**当前会话**仍有未结束的轮次时拦截。
+  // 用户切换/新建会话后，上一轮仍在后台收尾（已放弃展示），不应阻塞新会话的提问
+  // （历史行为：全局 loading 单值 → 上一轮不结束则全站发不出消息）。
+  if (shouldBlockSubmit({
+    isChatLoading: assistantAgentChatLoading.value,
+    activeRequestId: activeStreamRequestId.value,
+    activeConversationId: activeStreamConversationId.value,
+    selectedConversationId: selectedConversationId.value,
+  })) {
     Message.warning(t('home.messages.pendingQueryWarning'))
     return
   }
@@ -1200,6 +1241,10 @@ const handleSubmit = async () => {
     billingEvents: [],
   }
   const requestStartAt = Date.now()
+  // 本轮次标识：回调与收尾都据此判定「本轮是否仍属于当前展示的会话」
+  const requestId = ++streamRequestSequence
+  activeStreamRequestId.value = requestId
+  activeStreamConversationId.value = selectedConversationId.value
   isStreamingResponse.value = true
   const humanQuery = query.value
   const humanImageUrls = image_urls.value
@@ -1216,6 +1261,9 @@ const handleSubmit = async () => {
       humanImageUrls,
       selectedConversationId.value,
       (event_response) => {
+        // 已放弃展示的轮次（用户切换/新建了会话）：忽略 UI 更新，避免旧轮次的事件
+        // 写进新会话的消息；后端仍会执行并落库，切回旧会话时从历史恢复。
+        if (activeStreamRequestId.value !== requestId) return
         const currentMessage = messages.value[0] as StreamMessage | undefined
         if (!currentMessage) return
 
@@ -1233,6 +1281,9 @@ const handleSubmit = async () => {
           const latestConversationId = normalizeConversationId(streamResult.state.conversation_id)
           if (latestConversationId) {
             selectedConversationId.value = latestConversationId
+            // 首轮由服务端创建会话：同步活跃轮次的会话归属，
+            // 保证同一会话内仍然禁止并发（否则会被误判为"已切换会话"而放行）
+            activeStreamConversationId.value = latestConversationId
             void syncRouteConversationId(latestConversationId)
             void loadSelectedConversationName(latestConversationId)
             emitRecentConversationsRefresh()
@@ -1253,21 +1304,27 @@ const handleSubmit = async () => {
       },
     )
   } finally {
-    isStreamingResponse.value = false
-    stopAutoScrollObserver()
-    stopAutoScrollTicker()
-    const requestDurationMs = Math.max(Date.now() - requestStartAt, 0)
-    normalizeMessageMetrics(messages.value[0] as MessageMetrics, requestDurationMs)
+    // 仅当本轮仍是当前展示的轮次时才收尾 UI（被放弃展示的旧轮次不得复位新轮次的状态）
+    const isActiveRound = activeStreamRequestId.value === requestId
+    if (isActiveRound) {
+      activeStreamRequestId.value = 0
+      activeStreamConversationId.value = ''
+      isStreamingResponse.value = false
+      stopAutoScrollObserver()
+      stopAutoScrollTicker()
+      const requestDurationMs = Math.max(Date.now() - requestStartAt, 0)
+      normalizeMessageMetrics(messages.value[0] as MessageMetrics, requestDurationMs)
+    }
     // 「允许读取 → 重发上一问」这一轮流结束后，收起已允许态提示卡片；
     // 若本轮又命中了新的机密记忆，卡片已是新的 pending 态，保持不变。
-    if (memoryConfirmationPrompt.value?.status === 'confirmed') {
+    if (isActiveRound && memoryConfirmationPrompt.value?.status === 'confirmed') {
       memoryConfirmationPrompt.value = null
     }
   }
 
   // 聊天响应完成后，重新加载消息以确保数据同步
   // 注意：这个操作应该在 finally 块外执行，避免错误被吞掉
-  if (message_id.value && selectedConversationId.value) {
+  if (message_id.value && selectedConversationId.value && activeStreamRequestId.value === 0) {
     try {
       await reloadAssistantMessages(true, selectedConversationId.value)
     } catch (error) {
@@ -1355,7 +1412,13 @@ const handleDismissToolConfirmation = () => {
 const handleAllowMemoryConfirmation = async () => {
   const prompt = memoryConfirmationPrompt.value
   if (!prompt) return
-  if (assistantAgentChatLoading.value) {
+  // 与 handleSubmit 同一判定：仅当当前会话仍有活跃轮次时才算「上一问未结束」
+  if (shouldBlockSubmit({
+    isChatLoading: assistantAgentChatLoading.value,
+    activeRequestId: activeStreamRequestId.value,
+    activeConversationId: activeStreamConversationId.value,
+    selectedConversationId: selectedConversationId.value,
+  })) {
     Message.warning(t('home.messages.pendingQueryWarning'))
     return
   }
@@ -1520,6 +1583,10 @@ const handleVoiceTurnStart = async (text: string) => {
 
   voiceStreaming.value = true
   voiceMessageStarted.value = true
+  // 语音轮次同样占用「活跃轮次」标识：切会话时其事件不再写入新界面
+  voiceStreamRequestId = ++streamRequestSequence
+  activeStreamRequestId.value = voiceStreamRequestId
+  activeStreamConversationId.value = selectedConversationId.value
   isStreamingResponse.value = true
   suggested_questions.value = []
   message_id.value = ''
@@ -1569,6 +1636,8 @@ const handleVoiceTurnStart = async (text: string) => {
 
 const handleVoiceStreamEvent = (payload: { event: string; data: Record<string, unknown> }) => {
   if (!voiceStreaming.value || !voiceStreamState.value) return
+  // 已放弃展示的轮次（用户切换了会话）：忽略 UI 更新，避免污染新会话界面
+  if (activeStreamRequestId.value !== voiceStreamRequestId) return
   const currentMessage = messages.value[0] as StreamMessage | undefined
   if (!currentMessage) return
 
@@ -1607,12 +1676,20 @@ const handleVoiceStreamEvent = (payload: { event: string; data: Record<string, u
 
 const handleVoiceTurnComplete = async () => {
   const completedMessageId = message_id.value
+  const isActiveRound = (
+    voiceStreamRequestId !== 0
+    && activeStreamRequestId.value === voiceStreamRequestId
+  )
   voiceStreaming.value = false
   voiceMessageStarted.value = false
-  isStreamingResponse.value = false
   voiceStreamState.value = null
-  stopAutoScrollObserver()
-  stopAutoScrollTicker()
+  if (isActiveRound) {
+    activeStreamRequestId.value = 0
+    activeStreamConversationId.value = ''
+    isStreamingResponse.value = false
+    stopAutoScrollObserver()
+    stopAutoScrollTicker()
+  }
   try {
     if (completedMessageId && selectedConversationId.value) {
       await reloadAssistantMessages(true, selectedConversationId.value)
@@ -1629,10 +1706,18 @@ watch(voiceMode, (active) => {
   if (!active) {
     stopAudioStream()
     if (voiceStreaming.value) {
+      const isActiveRound = (
+        voiceStreamRequestId !== 0
+        && activeStreamRequestId.value === voiceStreamRequestId
+      )
       voiceStreaming.value = false
       voiceMessageStarted.value = false
-      isStreamingResponse.value = false
       voiceStreamState.value = null
+      if (isActiveRound) {
+        activeStreamRequestId.value = 0
+        activeStreamConversationId.value = ''
+        isStreamingResponse.value = false
+      }
     }
   }
 })

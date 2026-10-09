@@ -769,3 +769,22 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 | `agent_end` → 流关闭（持久化尾巴） | 39.6s（更早版本 300s 仍未关闭） | **0.24s** |
 
 **回归测试**：`test_conversation_service_state_machine.py` 的参考模型按新契约重写（摘要/命名各 0~1 次、message 统计一次），事件池补入 `AGENT_PROGRESS`；新增合并单测 `test_should_merge_streaming_message_chunks_into_single_row`（同 id 三块 → 1 行、answer 拼接、统计取末条、其他事件不动）；新增落库用例 `test_should_persist_agent_progress_thoughts`。
+
+### 15.9 切换/新建会话不再被上一轮阻塞（前端轮次隔离，2026-10-09）
+
+**症状**：上一轮未结束时，用户点「新建会话」再提问，仍被提示「上一次提问还未结束，请稍等」；切换会话后旧轮次的 SSE 事件还会继续写入新会话的界面。
+
+**根因（前端两处）**：
+
+1. `assistantAgentChatLoading` 是**全局单值**——只要有一轮在跑，全站 `handleSubmit` 都被拦（与"哪个会话"无关）。
+2. 流式回调只取 `messages.value[0]`（当前会话的首条消息）写入，**没有轮次/会话归属判定**；用户切走会话后，旧轮次的事件会污染新会话的消息。
+
+**修复**：
+
+- 新增**轮次标识**：每次发起（文本或语音）分配 `activeStreamRequestId`，并记录该轮所属会话 `activeStreamConversationId`；回调与收尾都据此判定「本轮是否仍属于当前展示的会话」，被放弃展示的轮次不再写 UI（后端仍照常执行并落库，切回旧会话时从历史恢复）。首轮由服务端创建会话后同步会话归属，保证**同一会话内仍禁止并发**。
+- 判定收敛为单一权威纯函数 `shouldBlockSubmit`（`ui/src/views/pages/home-stream-round.ts`）：`isChatLoading && activeRequestId !== 0 && activeConversationId === selectedConversationId`。`handleSubmit` 与「允许读取记忆后自动重发上一问」共用它。
+- 切换会话：`abandonActiveStream()`（放弃展示，**不停止**后端任务）；新建/清空会话：既有 `handleStop()` + 放弃展示 + 提示 `home.messages.previousRoundStoppedForNewConversation`（中英同步）。
+- `useAssistantAgentChat` 的 `loading` 由布尔改为**并发计数**（`activeRequestCount > 0`），避免旧轮次结束把新轮次的 loading 提前清掉。
+- 语音轮次同样纳入该机制（`voiceStreamRequestId`），语音进行中切换会话不再污染界面。
+
+**回归测试**：`ui/src/views/pages/__tests__/home-stream-round.spec.ts` 覆盖 5 个场景（无轮次 / 同会话拦截 / 切到别的会话放行 / 新建会话放行 / 已放弃轮次放行）。

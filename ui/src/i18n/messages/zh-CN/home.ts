@@ -51,6 +51,7 @@ export default  {
       clearConversationFailed: '清空会话失败，请重试',
       emptyQueryWarning: '用户提问不能为空',
       pendingQueryWarning: '上一次提问还未结束，请稍等',
+      previousRoundStoppedForNewConversation: '上一轮尚未结束，已为你停止并开启新会话',
       imageUnsupportedWarning: '当前辅助 Agent 不支持图片输入，请移除图片后重试',
       startRecordingSuccess: '开始录音',
       recordingFailed: '录音失败，请检查麦克风权限后重试',

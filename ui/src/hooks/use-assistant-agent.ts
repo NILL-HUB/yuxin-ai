@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   assistantAgentChat,
@@ -18,7 +18,10 @@ import { mergeChatHistoryMessages } from '@/views/shared/chat-stream'
 import { Message } from '@arco-design/web-vue'
 export const useAssistantAgentChat = () => {
   // 1.定义自定义hooks所需数据
-  const loading = ref(false)
+  // 并发轮次计数：用户可以在上一轮仍在后台执行时切到新会话继续提问（见 HomeView 的
+  // 轮次隔离），用计数而非布尔，避免旧轮次结束把新轮次的 loading 提前清掉。
+  const activeRequestCount = ref(0)
+  const loading = computed(() => activeRequestCount.value > 0)
   const route = useRoute()
 
   // 2.定义辅助Agent会话处理器
@@ -33,7 +36,7 @@ export const useAssistantAgentChat = () => {
     const rawDeviceId = route.query.device_id
     const deviceId = typeof rawDeviceId === 'string' ? rawDeviceId : undefined
     try {
-      loading.value = true
+      activeRequestCount.value += 1
       await assistantAgentChat(
         query,
         image_urls,
@@ -42,7 +45,7 @@ export const useAssistantAgentChat = () => {
         deviceId,
       )
     } finally {
-      loading.value = false
+      activeRequestCount.value = Math.max(activeRequestCount.value - 1, 0)
     }
   }
 

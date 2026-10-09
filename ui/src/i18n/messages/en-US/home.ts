@@ -52,6 +52,7 @@ export default  {
       clearConversationFailed: 'Failed to clear the conversation. Please try again.',
       emptyQueryWarning: 'Please enter a question',
       pendingQueryWarning: 'The previous question is still running. Please wait.',
+      previousRoundStoppedForNewConversation: 'The previous round was still running; it has been stopped for the new conversation',
       imageUnsupportedWarning:
         'This helper agent does not support image input. Remove the image and try again.',
       startRecordingSuccess: 'Recording started',
