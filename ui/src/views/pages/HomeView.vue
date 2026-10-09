@@ -54,7 +54,7 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import 'github-markdown-css'
+import 'github-markdown-css/github-markdown-light.css'
 import FilingIcon from '@/assets/images/FilingIcon.png'
 import { useGetCurrentUser } from '@/hooks/use-account'
 import { redirectToLogin } from '@/utils/login-redirect'

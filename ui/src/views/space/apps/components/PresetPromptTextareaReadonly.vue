@@ -2,7 +2,7 @@
 import { ref, computed } from 'vue'
 import { useMarkdownRenderer } from '@/hooks/use-markdown-renderer'
 import { useI18n } from 'vue-i18n'
-import 'github-markdown-css'
+import 'github-markdown-css/github-markdown-light.css'
 import 'highlight.js/styles/github.css'
 
 // 只读版本的人设与回复逻辑组件，支持编辑、对比、预览三种模式

@@ -24,7 +24,7 @@ import AiThinkingState from './ai-chat-ui/AiThinkingState.vue'
 import AiStreamingText from './ai-chat-ui/AiStreamingText.vue'
 import { QueueEvent } from '@/config'
 import { getActivePinia } from 'pinia'
-import 'github-markdown-css'
+import 'github-markdown-css/github-markdown-light.css'
 import 'highlight.js/styles/github.css'
 
 const {

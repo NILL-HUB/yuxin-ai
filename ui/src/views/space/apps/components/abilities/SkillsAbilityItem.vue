@@ -11,7 +11,7 @@ import { getSkill } from '@/services/skill'
 import { getAdminSkill } from '@/services/admin-skills'
 import { useI18n } from 'vue-i18n'
 import { getStoreCategoryDisplayName } from '@/utils/store-display'
-import 'github-markdown-css'
+import 'github-markdown-css/github-markdown-light.css'
 import SkillsMarketplacePickerModal from './SkillsMarketplacePickerModal.vue'
 
 type SkillBindingForm = SkillBinding

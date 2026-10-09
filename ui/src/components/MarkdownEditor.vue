@@ -2,7 +2,7 @@
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMarkdownRenderer } from '@/hooks/use-markdown-renderer'
-import 'github-markdown-css'
+import 'github-markdown-css/github-markdown-light.css'
 import 'highlight.js/styles/github.css'
 
 const props = defineProps({

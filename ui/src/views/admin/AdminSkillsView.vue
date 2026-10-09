@@ -9,7 +9,7 @@ import ResourceCardDescription from '@/components/ResourceCardDescription.vue'
 import { useMarkdownRenderer } from '@/hooks/use-markdown-renderer'
 import { getErrorMessage } from '@/utils/error'
 import { formatTimestampShort } from '@/utils/time-formatter'
-import 'github-markdown-css'
+import 'github-markdown-css/github-markdown-light.css'
 import type { GetSkillsWithPageRequest, SkillPackage } from '@/models/skill'
 import {
   deleteAdminSkill,

@@ -4,7 +4,7 @@ import { Message } from '@arco-design/web-vue'
 import { codeAssistantChat } from '@/services/ai'
 import { useMarkdownRenderer } from '@/hooks/use-markdown-renderer'
 import { getErrorMessage } from '@/utils/error'
-import 'github-markdown-css'
+import 'github-markdown-css/github-markdown-light.css'
 import 'highlight.js/styles/github.css'
 import { useI18n } from 'vue-i18n'
 

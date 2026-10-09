@@ -2,7 +2,7 @@
   -ms-text-size-adjust: 100%;
   -webkit-text-size-adjust: 100%;
   margin: 0;
-  color: #101828;
+  color: var(--color-fg-default);
   background-color: var(--color-canvas-default);
   font-size: 14px !important;
   font-weight: 400;
@@ -76,7 +76,7 @@
 
 .markdown-body a {
   background-color: transparent;
-  color: #155eef;
+  color: var(--color-accent-fg);
   text-decoration: none;
 }
 
@@ -303,7 +303,7 @@
 .markdown-body blockquote {
   margin: 0;
   padding: 0 8px;
-  border-left: 2px solid #2970ff;
+  border-left: 2px solid var(--color-accent-emphasis);
 }
 
 .markdown-body ol,
@@ -707,7 +707,7 @@
 .markdown-body .highlight pre,
 .markdown-body pre {
   padding: 16px;
-  background: #fff;
+  background: var(--color-canvas-subtle);
   overflow: auto;
   font-size: 85%;
   line-height: 1.45;
@@ -964,5 +964,25 @@
 }
 
 .markdown-body .react-syntax-highlighter-line-number {
-  color: #d0d5dd;
+  color: var(--color-fg-subtle);
+}
+
+/* 深色主题（barbie-dark）下的 markdown 变量：表格/代码块/引用/边框跟随**应用主题**。
+   历史缺陷（2026-10-09 实测）：此前只有 :root 一套浅色变量，且 github-markdown-css
+   默认导入是 auto 模式（@media prefers-color-scheme），导致 markdown 配色只跟系统
+   深浅色、不跟应用主题——浅色主题下系统为深色时表格会变黑，反之亦然。 */
+[data-theme="barbie-dark"] {
+  color-scheme: dark;
+  --color-fg-default: #e6edf3;
+  --color-fg-muted: #8b949e;
+  --color-fg-subtle: #6e7681;
+  --color-canvas-default: transparent;
+  --color-canvas-subtle: #161b22;
+  --color-border-default: #30363d;
+  --color-border-muted: #21262d;
+  --color-neutral-muted: rgba(110, 118, 129, 0.4);
+  --color-accent-fg: #2f81f7;
+  --color-accent-emphasis: #1f6feb;
+  --color-attention-subtle: rgba(187, 128, 9, 0.15);
+  --color-danger-fg: #f85149;
 }

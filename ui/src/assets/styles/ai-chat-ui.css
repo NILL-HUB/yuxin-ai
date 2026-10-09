@@ -43,7 +43,7 @@
   --aicss-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
 }
 
-[data-theme="dark"] {
+[data-theme="barbie-dark"] {
   --aicss-bg: #0b0d12;
   --aicss-bg-subtle: #111318;
   --aicss-surface: #17181d;
