@@ -109,6 +109,14 @@
     0 4px 10px rgba(0, 0, 0, 0.4),
     0 0 0 0.5px rgba(255, 255, 255, 0.1),
     0 20px 48px rgba(0, 0, 0, 0.32);
+  /* 语义色（暗色变体；浅色兜底在 ai-chat-ui.css 的 :root）
+     —— 自 ai-chat-ui.css 的旧 barbie-dark 块收敛而来，避免两处并存 */
+  --aicss-success: #34d399;
+  --aicss-success-soft: rgba(52, 211, 153, 0.14);
+  --aicss-warning: #fbbf24;
+  --aicss-warning-soft: rgba(251, 191, 36, 0.14);
+  --aicss-danger: #f87171;
+  --aicss-danger-soft: rgba(248, 113, 113, 0.14);
 }
 
 /* ---------- Arco 主色链（必须定义在 body 层） ----------

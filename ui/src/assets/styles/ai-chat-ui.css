@@ -43,38 +43,9 @@
   --aicss-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
 }
 
-[data-theme="barbie-dark"] {
-  --aicss-bg: #0b0d12;
-  --aicss-bg-subtle: #111318;
-  --aicss-surface: #17181d;
-  --aicss-surface-2: #1f2128;
-  --aicss-surface-3: #272a32;
-  --aicss-border: #2a2d35;
-  --aicss-border-strong: #363a44;
-  --aicss-text: #f2f4f8;
-  --aicss-text-2: #d7dbe2;
-  --aicss-muted: #9aa3b2;
-  --aicss-subtle: #6d7685;
-  --aicss-accent: #60a5fa;
-  --aicss-accent-soft: rgba(96, 165, 250, 0.14);
-  --aicss-accent-text: #93c5fd;
-  --aicss-violet: #a78bfa;
-  --aicss-violet-soft: rgba(167, 139, 250, 0.14);
-  --aicss-success: #34d399;
-  --aicss-success-soft: rgba(52, 211, 153, 0.14);
-  --aicss-warning: #fbbf24;
-  --aicss-warning-soft: rgba(251, 191, 36, 0.14);
-  --aicss-danger: #f87171;
-  --aicss-danger-soft: rgba(248, 113, 113, 0.14);
-  --aicss-shadow-card:
-    0 1px 2px rgba(0, 0, 0, 0.32),
-    0 0 0 0.5px rgba(255, 255, 255, 0.08),
-    0 8px 24px rgba(0, 0, 0, 0.22);
-  --aicss-shadow-elevated:
-    0 2px 4px rgba(0, 0, 0, 0.4),
-    0 0 0 0.5px rgba(255, 255, 255, 0.1),
-    0 18px 44px rgba(0, 0, 0, 0.32);
-}
+/* 暗色（barbie-dark）token 定义已收敛至 `ui/src/theme/theme.css` 的
+   `[data-theme="barbie-dark"]` 块（单一权威，含语义色 success/warning/danger）。
+   此处不再重复定义，避免两处并存靠加载顺序决定胜负。 */
 
 .aicss-shimmer {
   color: transparent;
