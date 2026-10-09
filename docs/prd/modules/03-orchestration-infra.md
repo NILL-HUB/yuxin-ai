@@ -733,10 +733,11 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 落库白名单两处新增 `AGENT_PROGRESS`：`ConversationService.save_agent_thoughts`、`PublicAgentA2AService._save_public_agent_thoughts`（不落库则刷新后用户面进度整段丢失）。
 - 多智能体路径：子代理原始事件（含 `agent_message` 正文）**不再进入主流**（避免把子任务草稿混进主答案气泡，主答案只由合成结果产出），但**全量进 `collected_thoughts` 落库**供管理端查看。
 
-**前端**：
+**前端**（2026-10-09 起改为 ZCode 风格内联折叠卡，见 §15.10）：
 
-- `ui/src/components/TaskProgressTimeline.vue`（`AiMessage` 内渲染，i18n 段 `chat.progress.*`）：任务拆解清单 + 主智能体步骤 + 智能体卡片列表（卡片内是该智能体的实时明细）；按 `progress.event_id` 合并同一事件的多行（实时 running→success 与刷新后的历史多行都合并）。
-- `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹/耗时算力指标），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
+- 数据装配单一权威 `ui/src/views/shared/chat-progress.ts`（`collectProgressEntries` 按 `progress.event_id` 合并同一事件的多行 + `groupProgressEntries` 归组）；
+  渲染由对话 UI 组件层 `ui/src/components/chat/ChatProgressCards.vue` 承担（任务清单卡 / 工具调用卡 / 子代理卡 / 记忆行）。
+- `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
 - 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
 - 旧页面级子任务看板 `SubtaskProgressPanel.vue` 及其状态（`StreamState.subtasks` / `taskPlan`）已删除；`subtask_started/running/completed` 事件仅保留在协议面（`GET /subtasks/<request_id>` 实时状态查询），前端显式识别并忽略，不再落进 `agent_thoughts`。
 
@@ -788,3 +789,30 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 语音轮次同样纳入该机制（`voiceStreamRequestId`），语音进行中切换会话不再污染界面。
 
 **回归测试**：`ui/src/views/pages/__tests__/home-stream-round.spec.ts` 覆盖 5 个场景（无轮次 / 同会话拦截 / 切到别的会话放行 / 新建会话放行 / 已放弃轮次放行）。
+
+
+### 15.10 对话 UI 对齐 ZCode：统一交互与组件抽象（2026-10-09）
+
+**目标**：把 ZCode 的对话交互逻辑与视觉层次复刻进**所有**对话入口（`HomeView` / `PreviewDebugChat` / `MyAppChatPanel` / `PublicPreviewDebugChat` / `IndexView` / `AdminAppPromptCompareView`），并抽象为统一可复用组件——入口零改动，改造共用组件即全站统一。
+
+**组件层**（`ui/src/components/chat/`）：
+
+| 组件 | 职责 |
+| --- | --- |
+| `ChatCollapsibleCard.vue` | 折叠卡基座：状态点 + 图标 + 标题 + 摘要 + 耗时 + chevron；`defaultOpen` 支持运行中自动展开。视觉与动效集中在此，业务卡只填内容 |
+| `ChatToolCallCard.vue` | 工具调用卡：中文工具名 + 口语化状态 + 耗时；`technical`（管理端）时展开区显示参数/原始结果 |
+| `ChatAgentCard.vue` | 子代理卡：任务名 + 状态标签 + 卡内实时明细 + 完成摘要（运行中默认展开） |
+| `ChatTodoCard.vue` | 任务清单卡：步骤勾选态（待执行/进行中/已完成） |
+| `ChatProgressCards.vue` | 装配器：进度条目 → 上述卡片（归组逻辑在 `chat-progress.ts`） |
+
+**交互与视觉对齐点**：
+
+- 助手回复**无气泡**直出 markdown（`AiMessage` 去玻璃拟态）；用户消息为中性 token 气泡（`HumanMessage` 去硬编码粉色 rgba/渐变/blur）。
+- 思考/工具/子代理/任务清单均为**内联可折叠卡**（默认折叠、一行摘要、点击展开）；运行中的卡片自动展开显示实时明细。
+- 输入区改为 ZCode 布局（`ChatComposer`）：容器内自上而下 = 附件预览 → 文本域 → 工具行（左：上传/语音/清空；右：发送）；**流式中发送按钮变停止**（`streaming` prop + `@stop` 事件），各入口的页面级「停止响应」按钮块随之移除。
+- 助手消息底部元信息（耗时/算力）常显（小字 muted），不再随技术细节开关隐藏。
+- 颜色/圆角/动效一律走 `--aicss-*` token（历史硬编码玻璃样式在 `HomeView` / `PreviewDebugChat` 的覆盖块一并清除）。
+
+**被取代的实现（已删除）**：`TaskProgressTimeline.vue`（渲染改由 `ChatProgressCards` 承担）、`AiMessage` 的 `.glass-message-bubble` / `.aicss-message-bubble` 气泡实现、各入口的 `.glass-message-bubble` 样式覆盖块、未使用的 `stop*ChatLoading` 变量。
+
+**回归测试**：`chat-progress.spec.ts`（合并/归组）、`ChatProgressCards.spec.ts`（卡片渲染与折叠交互 9 例）、`ChatComposer.spec.ts`（停止按钮 2 例）、`AiMessage` / `HumanMessage` spec 按新契约更新。
