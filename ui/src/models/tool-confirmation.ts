@@ -22,6 +22,10 @@ export type ToolConfirmation = {
   spent_credits: number
   reason: string
   execution_summary?: string
+  // 审批中心上下文（可空）：来源会话/消息与兜底取消期限
+  conversation_id?: string | null
+  message_id?: string | null
+  expires_at?: string | null
   created_at: string
   updated_at: string
 }

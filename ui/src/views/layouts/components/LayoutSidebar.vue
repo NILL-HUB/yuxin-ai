@@ -95,6 +95,13 @@ const navSections = computed<SidebarNavSection[]>(() => [
         icon: 'icon-computer',
         active: route.path.startsWith('/devices'),
       },
+      {
+        key: 'approvals',
+        label: t('layout.sidebar.approvals'),
+        to: '/approvals',
+        icon: 'icon-check-circle',
+        active: route.path.startsWith('/approvals'),
+      },
     ],
   },
   {

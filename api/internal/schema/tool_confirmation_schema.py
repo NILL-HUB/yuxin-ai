@@ -66,6 +66,10 @@ class ToolConfirmationResp(Schema):
     impact_scope = fields.String()
     rollback_strategy = fields.String()
     audit_hint = fields.String()
+    # 审批中心上下文（可空）：来源会话/消息与兜底取消期限
+    conversation_id = fields.String(allow_none=True)
+    message_id = fields.String(allow_none=True)
+    expires_at = fields.DateTime(allow_none=True)
     created_at = fields.DateTime()
     updated_at = fields.DateTime()
 

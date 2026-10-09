@@ -8,6 +8,7 @@ import space from './space'
 import userRecycleBin from './userRecycleBin'
 import fileCenter from './fileCenter'
 import devices from './devices'
+import approvals from './approvals'
 import myApps from './myApps'
 import home from './home'
 import studio from './studio'
@@ -40,6 +41,7 @@ export default {
   userRecycleBin,
   fileCenter,
   devices,
+  approvals,
   myApps,
   home,
   studio,

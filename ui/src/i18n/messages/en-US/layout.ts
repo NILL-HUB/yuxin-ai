@@ -19,6 +19,7 @@ export default  {
       fileCenter: 'File Center',
       recycleBin: 'Recycle Bin',
       devices: 'My Devices',
+      approvals: 'Approvals',
       studio: 'Creation Studio',
       store: 'App Store',
       schedules: 'Scheduled Tasks',

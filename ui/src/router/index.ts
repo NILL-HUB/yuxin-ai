@@ -50,6 +50,12 @@ const router = createRouter({
           meta: { requiresAuth: true },
         },
         {
+          path: 'approvals',
+          name: 'user-approvals',
+          component: () => import('@/views/space/approvals/ListView.vue'),
+          meta: { requiresAuth: true },
+        },
+        {
           path: 'schedules/runs/:task_id',
           name: 'user-schedules-runs',
           component: () => import('@/views/space/schedules/RunsView.vue'),

@@ -19,6 +19,7 @@ export default  {
       fileCenter: '文件中心',
       recycleBin: '回收站',
       devices: '我的设备',
+      approvals: '审批中心',
       studio: '创作工作室',
       store: '应用商店',
       schedules: '定时任务',
