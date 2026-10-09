@@ -150,6 +150,36 @@ body[data-theme="barbie-dark"] {
   color-scheme: dark;
 }
 
+/* ---------- Arco 语义 token 桥接（背景/文字/边框/填充） ----------
+   Arco 组件（表格 td、下拉/Select 弹层、Modal、Tooltip 等）默认读
+   `--color-bg-*` / `--color-text-*` / `--color-border-*` / `--color-fill-*`，
+   arco.css 在 body 层给出中性值（浅色纯白、暗色中性灰）——不覆盖时这些
+   组件会与项目主题（barbie 粉调）脱节（表现为「表格/卡片主题色反了」）。
+   此处桥接到 `--aicss-*`（已按主题定义，深浅色自动跟随）。
+   选择器用 `html[data-theme] body`（特异度 0,1,2），高于 arco 的
+   `body`（0,0,1）与 `body[arco-theme='dark']`（0,1,1），保证覆盖生效。 */
+html[data-theme] body {
+  --color-bg-1: var(--aicss-bg);
+  --color-bg-2: var(--aicss-surface);
+  --color-bg-3: var(--aicss-surface-2);
+  --color-bg-4: var(--aicss-surface-3);
+  --color-bg-5: var(--aicss-surface-3);
+  --color-bg-white: var(--aicss-surface);
+  --color-bg-popup: var(--aicss-surface);
+  --color-text-1: var(--aicss-text);
+  --color-text-2: var(--aicss-text-2);
+  --color-text-3: var(--aicss-muted);
+  --color-text-4: var(--aicss-subtle);
+  --color-border-1: var(--aicss-border);
+  --color-border-2: var(--aicss-border);
+  --color-border-3: var(--aicss-border-strong);
+  --color-border-4: var(--aicss-border-strong);
+  --color-fill-1: var(--aicss-surface-2);
+  --color-fill-2: var(--aicss-surface-2);
+  --color-fill-3: var(--aicss-surface-3);
+  --color-fill-4: var(--aicss-surface-3);
+}
+
 /* ============================================================
    全局 Arco 组件主题联动（不限作用域，用户端全页面生效）
    随 --aicss-* 变量自动跟随主题，无需逐组件覆盖
