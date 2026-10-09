@@ -12,6 +12,7 @@ export default  {
       stopRecord: 'Stop recording',
       transcribing: 'Transcribing',
       sendMessage: 'Send message',
+      stopResponse: 'Stop generating',
     },
     messages: {
       humanCopied: 'User message copied',
@@ -55,6 +56,12 @@ export default  {
     },
     resource: {
       noDescription: 'No description',
+    },
+    cards: {
+      expand: 'Expand',
+      collapse: 'Collapse',
+      agentFallback: 'Sub-agent',
+      todoSummary: '{done}/{total} done',
     },
     progress: {
       title: 'Task progress',

@@ -12,6 +12,7 @@ export default  {
       stopRecord: '停止录音',
       transcribing: '正在转写',
       sendMessage: '发送消息',
+      stopResponse: '停止生成',
     },
     messages: {
       humanCopied: '用户消息已复制',
@@ -53,6 +54,12 @@ export default  {
     },
     resource: {
       noDescription: '暂无描述',
+    },
+    cards: {
+      expand: '展开',
+      collapse: '收起',
+      agentFallback: '子智能体',
+      todoSummary: '已完成 {done}/{total}',
     },
     progress: {
       title: '任务进度',
