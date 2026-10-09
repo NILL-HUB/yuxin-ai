@@ -21,6 +21,7 @@ from internal.core.agent.user_progress import (
     build_agent_progress_thought,
     build_dispatch_progress_thought,
     is_progress_thought,
+    is_user_interactive_thought,
     resolve_task_uuid,
     stamp_agent_progress,
 )
@@ -596,7 +597,18 @@ class _SubtaskTaskExecutor:
                         pass
                 # 技术面：全量落库（管理端/调试面）
                 self.host.collected_thoughts.append(thought)
-                # 用户面：仅进度事件外发，并打上智能体归属
+                # 用户面：进度事件 + **用户可交互事件**（审批/记忆确认卡片）外发；
+                # 其余原始事件（子代理正文、CoT、工具技术细节）不外发，避免污染主流。
+                # 历史缺陷：只放行进度事件时，子代理内的 tool_confirmation_required 被
+                # 静默丢弃 → 沙箱等高风险工具触发的审批卡片不弹，用户只看到「确认机制
+                # 不可用，已阻止执行」。
+                if is_user_interactive_thought(thought):
+                    sse = MultiAgentExecutor._progress_sse(
+                        thought, self.conversation_id, self.message_id
+                    )
+                    if sse:
+                        self.sse_queue.put(sse)
+                    return
                 if not is_progress_thought(thought):
                     return
                 stamped = stamp_agent_progress(

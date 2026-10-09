@@ -821,3 +821,26 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 **被取代的实现（已删除）**：`TaskProgressTimeline.vue`（渲染改由 `ChatProgressCards` 承担）、`AiMessage` 的 `.glass-message-bubble` / `.aicss-message-bubble` 气泡实现、各入口的 `.glass-message-bubble` 样式覆盖块、未使用的 `stop*ChatLoading` 变量。
 
 **回归测试**：`chat-progress.spec.ts`（合并/归组）、`ChatProgressCards.spec.ts`（卡片渲染与折叠交互 9 例）、`ChatComposer.spec.ts`（停止按钮 2 例）、`AiMessage` / `HumanMessage` spec 按新契约更新。
+
+### 15.11 沙箱/高风险工具审批链路复通（2026-10-09 实测修复）
+
+**用户现象**：让小钰做多智能体任务时，沙箱（`execute_code`）无法回显；Agent 提示"沙箱被安全策略拦截"，**审批卡片也没有弹出**，机制形同不可用。
+
+**端到端实测（容器内真实账号 + 自动确认）暴露三层根因，均已修复**：
+
+| # | 根因 | 证据 | 修复 |
+| --- | --- | --- | --- |
+| 1 | **迁移未落库**：迁移图 62 节点环（见 §15.8 与迁移守卫）→ `tool_confirmation` 缺 `conversation_id/message_id/expires_at` → `_create_tool_confirmation` 插入报 `UndefinedColumn` → 走「确认机制不可用，已阻止执行」兜底 | 容器日志 `psycopg2.errors.UndefinedColumn ... does not exist` @ `function_call_agent._create_tool_confirmation` | 迁移改唯一 id 并落库（`e1f2a3b4c5d6 -> b7e3f1a9c4d2`，§15.8 已记录） |
+| 2 | **多智能体路径丢弃审批事件**：为去技术噪音只放行 `agent_progress`，子代理的 `tool_confirmation_required` 被静默过滤 → 即使审批创建成功也不弹卡 | 代码路径 `_SubtaskTaskExecutor._event_emitter_with_activity` | 新增 `is_user_interactive_thought`（`user_progress.py`，单一权威）：审批/记忆确认事件在多智能体路径**必须外发**（回归测试 `test_confirmation_required_from_subtask_is_forwarded`） |
+| 3 | **确认接口 500**：`confirm()` 走 `BaseService.auto_commit`，退出时归还 scoped session；在 `to_thread` 里查询、回到事件循环再 `dump()` → ORM 对象 detached → 属性访问抛错（**业务已写入 confirmed 但响应 500**） | 实测 `POST /tool-confirmations/<id>/confirm` → 500 + traceback（`attributes.py __get__`） | 新增 `_dump_confirmation_in_thread`（`knowledge_mcp_routes.py`）：**查询与序列化留在同一线程**，5 个审批路由（list/get/create/confirm/cancel）统一改用它 |
+
+**顺带修复的体验缺陷**（同一轮实测发现）：
+
+- **拒绝后不再重复等 600s**：模型被拒会重试同一工具，每次重新创建审批并等待授权——实测把一轮拖到 **1256s（21 分钟）**。现 `AgentState.denied_tools` 记录本轮已取消/超时的工具，重试时直接跳过并回灌「本轮已被取消，请换方案或告知用户」（回归测试 `test_function_call_agent_should_not_reask_denied_tool`）。
+- **审批记录补齐来源上下文**：`_create_tool_confirmation` 现在写入 `conversation_id`（走 `_resolve_tool_session_context`）与 `message_id`（`task_id`）——此前两列恒空，审批中心/深链无法关联会话与消息。
+- **轮询退避 + 归还 session**：审批等待的轮询前 30s 保持 1s（用户通常立刻点确认），之后退避到最多 5s（600s 窗口的 DB 查询从 600 次降到约 150 次）；并用 `app_session_scope()` 保证线程退出归还 session（仓库既有约定：不归还会让连接停在 idle in transaction 直至池耗尽）。
+- **ASGI 线程池显式放大**：`asgi_app` 启动钩子把默认 executor 设为 24（默认 `min(32, cpu+4)` 在本机 8 核仅 12）；SSE 长任务单帧会长时间占用一个 `to_thread` 线程（审批等待/深链路/沙箱），放大后普通请求不再被长任务饿死；24 < DB 连接池 30，避免「线程数超过连接数」的必然等待。
+
+**实测结果（修复后，容器内真实链路）**：审批事件到达前端 → 自动确认 **HTTP 200 / 1.1s**（修复前 500 或 30s+）→ 工具执行 → 流 **25.5s 正常结束**；审批记录 `conversation_id/message_id` 均非空。
+
+**同批前端修复**：助手消息底部的耗时与算力**只在任务完成后回显一次**（流式期间不显示）——此前耗时随每个事件更新，观感像"从任务开始就跳秒"，用户在长任务里无法判断还要等多久（见 §15.10）。

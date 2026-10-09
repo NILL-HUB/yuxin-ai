@@ -39,6 +39,29 @@ async def _resolve_confirmation_actor():
     return await _resolve_account()
 
 
+def _dump_confirmation_in_thread(fn):
+    """在线程内完成查询 + 序列化。
+
+    `ToolConfirmationService` 走 `BaseService.auto_commit`，退出时归还（remove）
+    scoped session；若在 `to_thread` 里查询、回到事件循环线程再 `dump()`，ORM 对象
+    已 detached → 属性访问抛错 → **业务成功但响应 500**（实测：确认写入 confirmed
+    后接口返回 500）。因此查询与序列化必须留在同一线程内完成。
+    """
+
+    def _run():
+        from internal.schema.tool_confirmation_schema import (
+            ToolConfirmationListResp,
+            ToolConfirmationResp,
+        )
+
+        result = fn()
+        if isinstance(result, list):
+            return ToolConfirmationListResp().dump({"items": result, "total": len(result)})
+        return ToolConfirmationResp().dump(result)
+
+    return _run
+
+
 def register_routes(quart_app):
     global _registered
     if _registered:
@@ -194,16 +217,12 @@ def register_routes(quart_app):
         from internal.schema.tool_confirmation_schema import ToolConfirmationListResp
         from internal.service.tool_confirmation_service import ToolConfirmationService
 
-        confirmations = await _to_thread(
-            _get_service(ToolConfirmationService).list_confirmations,
-            account=account,
-            status=request.args.get("status") or "",
-        )
-        return _ok(
-            ToolConfirmationListResp().dump(
-                {"items": confirmations, "total": len(confirmations)}
+        return _ok(await _to_thread(_dump_confirmation_in_thread(
+            lambda: _get_service(ToolConfirmationService).list_confirmations(
+                account=account,
+                status=request.args.get("status") or "",
             )
-        )
+        )))
 
     @quart_app.get("/tool-confirmations/<uuid:confirmation_id>")
     async def async_tool_confirmation_get(confirmation_id) -> Response:
@@ -215,12 +234,11 @@ def register_routes(quart_app):
         from internal.schema.tool_confirmation_schema import ToolConfirmationResp
         from internal.service.tool_confirmation_service import ToolConfirmationService
 
-        confirmation = await _to_thread(
-            _get_service(ToolConfirmationService).get_confirmation,
-            confirmation_id,
-            account,
-        )
-        return _ok(ToolConfirmationResp().dump(confirmation))
+        return _ok(await _to_thread(_dump_confirmation_in_thread(
+            lambda: _get_service(ToolConfirmationService).get_confirmation(
+                confirmation_id, account
+            )
+        )))
 
     @quart_app.post("/tool-confirmations")
     async def async_tool_confirmation_create() -> Response:
@@ -241,22 +259,22 @@ def register_routes(quart_app):
                 data={"tool_name": ["tool_name 不能为空"]},
                 status=400,
             )
-        confirmation = await _to_thread(
-            _get_service(ToolConfirmationService).create_confirmation,
-            account=account,
-            tool_name=tool_name,
-            risk_level=str(payload.get("risk_level") or ""),
-            tool_input=payload.get("tool_input"),
-            spent_credits=payload.get("spent_credits"),
-            reason=str(payload.get("reason") or ""),
-            target_system=str(payload.get("target_system") or ""),
-            target_environment=str(payload.get("target_environment") or ""),
-            execution_summary=str(payload.get("execution_summary") or ""),
-            impact_scope=str(payload.get("impact_scope") or ""),
-            rollback_strategy=str(payload.get("rollback_strategy") or ""),
-            audit_hint=str(payload.get("audit_hint") or ""),
-        )
-        return _ok(ToolConfirmationResp().dump(confirmation))
+        return _ok(await _to_thread(_dump_confirmation_in_thread(
+            lambda: _get_service(ToolConfirmationService).create_confirmation(
+                account=account,
+                tool_name=tool_name,
+                risk_level=str(payload.get("risk_level") or ""),
+                tool_input=payload.get("tool_input"),
+                spent_credits=payload.get("spent_credits"),
+                reason=str(payload.get("reason") or ""),
+                target_system=str(payload.get("target_system") or ""),
+                target_environment=str(payload.get("target_environment") or ""),
+                execution_summary=str(payload.get("execution_summary") or ""),
+                impact_scope=str(payload.get("impact_scope") or ""),
+                rollback_strategy=str(payload.get("rollback_strategy") or ""),
+                audit_hint=str(payload.get("audit_hint") or ""),
+            )
+        )))
 
     @quart_app.post("/tool-confirmations/<uuid:confirmation_id>/confirm")
     async def async_tool_confirmation_confirm(confirmation_id) -> Response:
@@ -268,12 +286,11 @@ def register_routes(quart_app):
         from internal.schema.tool_confirmation_schema import ToolConfirmationResp
         from internal.service.tool_confirmation_service import ToolConfirmationService
 
-        confirmation = await _to_thread(
-            _get_service(ToolConfirmationService).confirm,
-            confirmation_id,
-            account,
-        )
-        return _ok(ToolConfirmationResp().dump(confirmation))
+        return _ok(await _to_thread(_dump_confirmation_in_thread(
+            lambda: _get_service(ToolConfirmationService).confirm(
+                confirmation_id, account
+            )
+        )))
 
     @quart_app.post("/tool-confirmations/<uuid:confirmation_id>/cancel")
     async def async_tool_confirmation_cancel(confirmation_id) -> Response:
@@ -285,12 +302,11 @@ def register_routes(quart_app):
         from internal.schema.tool_confirmation_schema import ToolConfirmationResp
         from internal.service.tool_confirmation_service import ToolConfirmationService
 
-        confirmation = await _to_thread(
-            _get_service(ToolConfirmationService).cancel,
-            confirmation_id,
-            account,
-        )
-        return _ok(ToolConfirmationResp().dump(confirmation))
+        return _ok(await _to_thread(_dump_confirmation_in_thread(
+            lambda: _get_service(ToolConfirmationService).cancel(
+                confirmation_id, account
+            )
+        )))
 
     @quart_app.post("/tool-confirmations/<uuid:confirmation_id>/redirect")
     async def async_tool_confirmation_redirect(confirmation_id) -> Response:

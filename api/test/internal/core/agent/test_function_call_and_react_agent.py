@@ -967,6 +967,72 @@ def test_function_call_agent_tools_node_should_resolve_common_agent_aliases():
     assert "mcp__12306-mcp__12306_mcp_query_ticket_price" in published_observation
 
 
+def test_function_call_agent_should_not_reask_denied_tool(monkeypatch):
+    """审批被取消后，同一工具在本轮内不再弹卡、不再等待（模型重试也不重复等 600s）。
+
+    历史缺陷：模型被拒后会重试，每次重新创建审批并等待 600s，实测把一轮拖到 21 分钟。
+    """
+    class _EmailTool:
+        name = "send_email"
+
+        def __init__(self):
+            self.invocations = []
+
+        def invoke(self, args):
+            self.invocations.append(args)
+            return json.dumps({"ok": True})
+
+    tool = _EmailTool()
+    agent = _new_function_call_agent(_NodeLLM(features=[]), _build_agent_config(tools=[tool]))
+    confirmation_calls = []
+    monkeypatch.setattr(
+        agent,
+        "_create_tool_confirmation",
+        lambda *_a, **_k: confirmation_calls.append(1) or {"id": str(uuid4()), "status": "pending"},
+    )
+    monkeypatch.setattr(agent, "_wait_for_confirmation", lambda *_a, **_k: "cancelled")
+    monkeypatch.setattr(agent, "_update_confirmation_summary", lambda *_a, **_k: None)
+
+    state = {
+        "task_id": uuid4(),
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "call-1", "name": "send_email", "args": {"to": "a@b.c"}}],
+            )
+        ],
+    }
+
+    first = agent._tools_node(state)
+    assert "send_email" in first["denied_tools"]
+    assert len(confirmation_calls) == 1
+    assert tool.invocations == []
+
+    # 模型重试同一工具：直接拒绝，不再创建审批、不再等待
+    state_retry = {
+        "task_id": state["task_id"],
+        "denied_tools": first["denied_tools"],
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "call-2", "name": "send_email", "args": {"to": "a@b.c"}}],
+            )
+        ],
+    }
+    second = agent._tools_node(state_retry)
+
+    assert len(confirmation_calls) == 1  # 未再次弹卡
+    assert tool.invocations == []        # 未执行
+    assert "本轮已被用户取消" in second["messages"][0].content
+    confirmation_events = [
+        thought
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.TOOL_CONFIRMATION_REQUIRED
+    ]
+    # 第一次调用产生两条同 id 事件（pending → cancelled 原地更新）；第二次调用不再新增
+    assert len(confirmation_events) == 2
+
+
 def test_function_call_agent_tools_node_should_use_configured_tool_policy():
     class _Tool:
         def __init__(self, name, result=None, error=None):

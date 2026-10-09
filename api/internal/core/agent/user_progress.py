@@ -437,3 +437,18 @@ def stamp_agent_progress(
 def is_progress_thought(thought: AgentThought) -> bool:
     """判断事件是否为用户进度事件。"""
     return str(getattr(thought.event, "value", thought.event) or "") == QueueEvent.AGENT_PROGRESS.value
+
+
+# 用户可交互事件（非技术细节）：多智能体路径过滤子代理原始事件时必须放行，
+# 否则审批卡片/记忆确认在子代理内被静默丢弃（历史缺陷：沙箱工具触发审批时
+# 卡片不弹，用户只看到「确认机制不可用，已阻止执行」）。
+_USER_INTERACTIVE_EVENTS: frozenset[str] = frozenset({
+    QueueEvent.TOOL_CONFIRMATION_REQUIRED.value,
+    QueueEvent.MEMORY_CONFIRMATION_REQUIRED.value,
+})
+
+
+def is_user_interactive_thought(thought: AgentThought) -> bool:
+    """判断事件是否需要到达用户界面（审批/记忆确认等交互卡片）。"""
+    event = str(getattr(thought.event, "value", thought.event) or "")
+    return event in _USER_INTERACTIVE_EVENTS

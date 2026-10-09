@@ -230,6 +230,66 @@ class TestMultiAgentUserProgress:
         assert QueueEvent.AGENT_MESSAGE in collected_events
         assert QueueEvent.AGENT_PROGRESS in collected_events
 
+    def test_confirmation_required_from_subtask_is_forwarded(self):
+        """子代理内的审批事件必须外发：否则沙箱等高风险工具的审批卡片不弹。
+
+        历史缺陷：多智能体路径只放行 agent_progress，子代理的
+        tool_confirmation_required 被静默丢弃 → 用户只看到「确认机制不可用，已阻止执行」。
+        """
+        from internal.entity.execution_orchestration_entity import TaskPlanItem
+
+        host = _host()
+        sse_queue = _ListQueue()
+        task_executor = _SubtaskTaskExecutor(
+            host=host,
+            sse_queue=sse_queue,
+            conversation_id="c1",
+            message_id=str(uuid4()),
+        )
+        item = TaskPlanItem(task_id="t1", title="代码计算", description="算 1..100 的和")
+
+        confirmation_thought = AgentThought(
+            id=uuid4(),
+            task_id=uuid4(),
+            event=QueueEvent.TOOL_CONFIRMATION_REQUIRED,
+            thought="高风险工具 execute_code 需要用户授权后才能执行。",
+            observation="确认ID: 11111111-2222-3333-4444-555555555555。",
+            tool="execute_code",
+            tool_input={"code": "print(sum(range(1, 101)))"},
+            confirmation_id="11111111-2222-3333-4444-555555555555",
+            confirmation_status="pending",
+        )
+
+        def _emitter_side_effect(_item, context=None):
+            emitter = mock_class.call_args.kwargs["event_emitter"]
+            emitter(confirmation_thought)
+            return {
+                "agent_id": "t1",
+                "task_id": "t1",
+                "answer": "5050",
+                "errors": [],
+                "warnings": [],
+                "sources": [],
+                "confidence": 1.0,
+            }
+
+        with patch(
+            "internal.service.executors.multi_agent_executor.AgentTaskExecutor"
+        ) as mock_class:
+            mock_class.return_value.execute.side_effect = _emitter_side_effect
+            task_executor.execute(item)
+
+        forwarded = [
+            item_
+            for item_ in sse_queue.items
+            if isinstance(item_, str)
+            and item_.startswith(f"event: {QueueEvent.TOOL_CONFIRMATION_REQUIRED.value}")
+        ]
+        assert len(forwarded) == 1
+        payload = _parse_payload(forwarded[0])
+        assert payload["confirmation_id"] == "11111111-2222-3333-4444-555555555555"
+        assert payload["tool"] == "execute_code"
+
     def test_failed_subtask_emits_error_card(self):
         from internal.entity.execution_orchestration_entity import TaskPlanItem
 

@@ -85,3 +85,6 @@ class AgentState(MessagesState):
     pending_skill_prompts: list[dict[str, Any]]  # 已按需加载、等待在本轮注入的 prompt-only skill 正文
     user_memory: str  # 用户长期记忆召回内容
     authorized_tools: list[str] = Field(default_factory=list)  # 用户本轮已授权的高风险工具
+    # 本轮已被用户取消 / 等待超时的高风险工具：再次调用时不再弹审批卡、不再等 600s
+    # （历史缺陷：模型被拒后会重试，每次重新等待授权，实测把一轮拖到 21 分钟）
+    denied_tools: list[str] = Field(default_factory=list)

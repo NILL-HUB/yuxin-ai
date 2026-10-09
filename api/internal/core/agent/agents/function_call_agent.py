@@ -482,6 +482,7 @@ class FunctionCallAgent(BaseAgent):
         }
         loaded_skill_prompt_keys = set(state.get("loaded_skill_prompt_keys") or [])
         authorized_tools = list(state.get("authorized_tools") or [])
+        denied_tools = list(state.get("denied_tools") or [])
         for tool_call in tool_calls:
             # 4.创建智能体动作事件id并记录开始时间
             id = uuid.uuid4()
@@ -621,6 +622,38 @@ class FunctionCallAgent(BaseAgent):
                     ))
                     continue
 
+                # 本轮已被用户取消/等待超时的工具：不再重复弹审批卡与等待（模型常被拒后重试，
+                # 历史缺陷：每次重试都重新等待 600s，实测一轮被拖到 21 分钟）
+                if tool_call["name"] in denied_tools:
+                    tool_result = (
+                        f"高风险工具 {tool_call['name']} 在本轮已被用户取消或授权超时，"
+                        "本次未再请求授权。请改用无需授权的方案，或直接告知用户需要授权后再试。"
+                    )
+                    self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                        id=id,
+                        task_id=state["task_id"],
+                        event=QueueEvent.AGENT_ACTION.value,
+                        observation=tool_result,
+                        tool=tool_call["name"],
+                        tool_input=tool_call["args"],
+                        latency=(time.perf_counter() - start_at),
+                    ))
+                    self._publish_tool_progress(
+                        state,
+                        id,
+                        tool_call,
+                        status=ProgressStatus.ERROR,
+                        tool=tool,
+                        reason="cancelled",
+                        duration_ms=int((time.perf_counter() - start_at) * 1000),
+                    )
+                    messages.append(ToolMessage(
+                        tool_call_id=tool_call["id"],
+                        content=tool_result,
+                        name=tool_call["name"],
+                    ))
+                    continue
+
                 # requires_confirmation 按入参分档：computer_action 的纯观察动作
                 # （screenshot/capture/list_*）零写入零焦点影响，免确认不弹窗，
                 # 避免 GUI 任务每一步观察都被确认打断。
@@ -736,6 +769,9 @@ class FunctionCallAgent(BaseAgent):
                                 reason="cancelled",
                                 duration_ms=int((time.perf_counter() - start_at) * 1000),
                             )
+                            # 登记「本轮已拒绝」：模型重试时不再弹卡/不再等 600s
+                            if tool_call["name"] not in denied_tools:
+                                denied_tools.append(tool_call["name"])
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -775,6 +811,9 @@ class FunctionCallAgent(BaseAgent):
                                 reason="timeout",
                                 duration_ms=int((time.perf_counter() - start_at) * 1000),
                             )
+                            # 登记「本轮已拒绝」：模型重试时不再弹卡/不再等 600s
+                            if tool_call["name"] not in denied_tools:
+                                denied_tools.append(tool_call["name"])
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -968,6 +1007,7 @@ class FunctionCallAgent(BaseAgent):
             "messages": messages,
             "pending_skill_prompts": pending_skill_prompts,
             "authorized_tools": authorized_tools,
+            "denied_tools": denied_tools,
             "loaded_skill_prompt_keys": list(loaded_skill_prompt_keys),
         }
 
@@ -1118,12 +1158,26 @@ class FunctionCallAgent(BaseAgent):
             tool_name = tool_call.get("name", "")
             is_sensitive = tool_name in {"send_email", "send_sms"}
             risk_level = "sensitive" if is_sensitive else "high"
+            state_dict = state if isinstance(state, dict) else {}
             account_id = (
                 getattr(self.agent_config, "user_id", None)
-                or getattr(state, "user_id", None)
-                or getattr(state, "account_id", None)
+                or state_dict.get("user_id")
+                or state_dict.get("account_id")
             )
             tool_input = dict(tool_call.get("args", {}) or {})
+            # 来源上下文：审批中心/深链需要（迁移新增列 conversation_id/message_id，
+            # 此前一直为空 → 审批记录无法关联会话与消息）。message_id 用 task_id
+            # （助手链路 task_id 即 message.id），conversation_id 走统一的会话解析。
+            conversation_id_text, _turn = self._resolve_tool_session_context(state)
+            message_id_value = state_dict.get("task_id")
+            from uuid import UUID as _UUID
+
+            def _to_uuid_or_none(value):
+                try:
+                    return _UUID(str(value)) if value else None
+                except (ValueError, TypeError):
+                    return None
+
             with db.sync_auto_commit() as session:
                 confirmation = ToolConfirmation(
                     owner_account_id=account_id,
@@ -1132,6 +1186,8 @@ class FunctionCallAgent(BaseAgent):
                     tool_input=tool_input,
                     status="pending",
                     spent_credits=0,
+                    conversation_id=_to_uuid_or_none(conversation_id_text),
+                    message_id=_to_uuid_or_none(message_id_value),
                     reason=f"Agent 调用高风险工具 {tool_name}，等待用户确认",
                     # 兜底取消期限：到期仍未决由定时任务取消（绝不自动继续）
                     expires_at=datetime.now(UTC).replace(tzinfo=None)
@@ -1174,10 +1230,17 @@ class FunctionCallAgent(BaseAgent):
             if poll_interval is not None
             else self._CONFIRMATION_POLL_INTERVAL_SECONDS
         )
+        from internal.lib.runtime_context import app_session_scope
+
+        wait_started_at = time.monotonic()
         while True:
             status = "pending"
             try:
-                with db.sync_auto_commit() as session:
+                # 轮询用 app_session_scope（退出必归还 session）：本函数在 to_thread
+                # 线程里每秒查询，跨线程的 scoped session 若不归还，连接会长期挂在池里
+                # （与仓库既有注释同源：「线程退出若不 db.session.remove()，连接会停在
+                # idle in transaction 直至连接池耗尽」）。
+                with app_session_scope(), db.sync_auto_commit() as session:
                     # 会话配置了 expire_on_commit=False，同一 scoped session 复用时会
                     # 命中旧身份映射；强制过期后再查询，才能读到用户刚提交的确认状态。
                     expire_all = getattr(session, "expire_all", None)
@@ -1204,6 +1267,10 @@ class FunctionCallAgent(BaseAgent):
                 return _build_redirect_decision(redirect_message)
             if time.monotonic() >= deadline:
                 return "timeout"
+            # 前 30 秒保持 1s 轮询（用户通常立刻点确认，保证响应及时）；
+            # 之后退避到最多 5s——长等待期（上限 600s）把 DB 查询从 600 次降到约 150 次。
+            if time.monotonic() - wait_started_at > 30:
+                interval = min(interval * 1.5, 5.0)
             time.sleep(interval)
 
     def _update_confirmation_summary(
@@ -1216,9 +1283,10 @@ class FunctionCallAgent(BaseAgent):
         """把执行结果/超时状态写回确认记录，供轮询与审计使用。"""
         try:
             from internal.extension.database_extension import db
+            from internal.lib.runtime_context import app_session_scope
             from internal.model.tool_confirmation import ToolConfirmation
 
-            with db.sync_auto_commit() as session:
+            with app_session_scope(), db.sync_auto_commit() as session:
                 confirmation = (
                     session.query(ToolConfirmation)
                     .filter_by(id=confirmation_id)

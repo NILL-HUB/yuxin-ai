@@ -8,6 +8,19 @@ from internal.core.agent.agents.function_call_agent import FunctionCallAgent
 from internal.extension.database_extension import db
 
 
+@contextmanager
+def _fake_app_session_scope():
+    """单测替身：生产路径用 app_session_scope 归还 session（需 app context），
+    单测无 app context，退化为直接进入（查询用 db.sync_auto_commit 替身）。"""
+    yield None
+
+
+def _patch_session_scope(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "internal.lib.runtime_context.app_session_scope", _fake_app_session_scope
+    )
+
+
 class _QueryStub:
     def __init__(self, *, one_or_none_result=None):
         self._one_or_none_result = one_or_none_result
@@ -52,11 +65,13 @@ class TestToolConfirmationIntegration:
             yield session
 
         monkeypatch.setattr(db, "sync_auto_commit", _fake_auto_commit)
+        _patch_session_scope(monkeypatch)
         monkeypatch.setattr(
             "internal.core.agent.agents.function_call_agent._consume_redirect",
             lambda _cid: "只清理回收站",
         )
         agent = SimpleNamespace(
+            _resolve_tool_session_context=lambda _state: ("", ""),
             _CONFIRMATION_WAIT_SECONDS=10,
             _CONFIRMATION_POLL_INTERVAL_SECONDS=0.01,
             _update_confirmation_summary=lambda *_a, **_kw: None,
@@ -80,9 +95,13 @@ class TestToolConfirmationIntegration:
             yield session
 
         monkeypatch.setattr(db, "sync_auto_commit", _fake_auto_commit)
+        _patch_session_scope(monkeypatch)
         user_id = uuid4()
-        agent = SimpleNamespace(agent_config=SimpleNamespace(user_id=user_id))
-        state = SimpleNamespace(user_id=None, account_id=None)
+        agent = SimpleNamespace(
+            agent_config=SimpleNamespace(user_id=user_id),
+            _resolve_tool_session_context=lambda _state: ("", ""),
+        )
+        state = {"user_id": None, "account_id": None}
         tool_call = {
             "name": "send_email",
             "args": {"to": "a@b.c", "subject": "hi"},
@@ -116,7 +135,9 @@ class TestToolConfirmationIntegration:
             yield session
 
         monkeypatch.setattr(db, "sync_auto_commit", _fake_auto_commit)
+        _patch_session_scope(monkeypatch)
         agent = SimpleNamespace(
+            _resolve_tool_session_context=lambda _state: ("", ""),
             _CONFIRMATION_WAIT_SECONDS=10,
             _CONFIRMATION_POLL_INTERVAL_SECONDS=0.01,
         )
@@ -140,7 +161,9 @@ class TestToolConfirmationIntegration:
             yield session
 
         monkeypatch.setattr(db, "sync_auto_commit", _fake_auto_commit)
+        _patch_session_scope(monkeypatch)
         agent = SimpleNamespace(
+            _resolve_tool_session_context=lambda _state: ("", ""),
             _CONFIRMATION_WAIT_SECONDS=10,
             _CONFIRMATION_POLL_INTERVAL_SECONDS=0.01,
         )
@@ -171,7 +194,9 @@ class TestToolConfirmationIntegration:
             yield _SessionStub()
 
         monkeypatch.setattr(db, "sync_auto_commit", _fake_auto_commit)
+        _patch_session_scope(monkeypatch)
         agent = SimpleNamespace(
+            _resolve_tool_session_context=lambda _state: ("", ""),
             _CONFIRMATION_WAIT_SECONDS=10,
             _CONFIRMATION_POLL_INTERVAL_SECONDS=0.01,
         )

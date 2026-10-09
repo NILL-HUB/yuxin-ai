@@ -37,6 +37,25 @@ from internal.extension.socketio_extension import resolve_cors_settings
 logger = logging.getLogger(__name__)
 
 quart_app = Quart(__name__, static_folder=None)
+
+
+@quart_app.before_serving
+async def _configure_asgi_executor() -> None:
+    """放大 asyncio 默认线程池（长任务不饿死普通请求）。
+
+    SSE 长任务（审批等待、深链路、沙箱/浏览器执行）的「单帧」会长时间占用一个
+    ``asyncio.to_thread`` 线程（``support._sse_response`` 每帧一个 to_thread 任务，
+    单帧上限 ``SSE_MAX_FRAME_SECONDS``）。默认池只有 ``min(32, cpu+4)``（本机 8 核 = 12），
+    多任务并发时普通请求会在池里排队。这里显式放大到 24：**低于 DB 连接池
+    （SQLALCHEMY_POOL_SIZE=30）**，避免「线程数超过连接数」造成的必然等待。
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=24, thread_name_prefix="asgi-worker")
+    )
+
 quart_app.config.from_mapping(flask_app.config)
 
 # 阶段 2.3：将 Quart 请求的同步字段注入请求作用域（internal.context.request / g /
