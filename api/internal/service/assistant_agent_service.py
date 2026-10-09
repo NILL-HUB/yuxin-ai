@@ -609,6 +609,7 @@ class AssistantAgentService(BaseService):
         distant_summary="", user_memory_text="", invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
         checkpoint_thread_id: str = "",
+        pre_authorized_tools: list[str] | None = None,
     ):
         """single_agent / deep_thinking 路径：经 ExecutionCoordinatorService 编排单 Agent。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -640,6 +641,9 @@ class AssistantAgentService(BaseService):
                 runtime_flask_app=current_app._get_current_object(),
                 language_model_service=self.language_model_service,
                 tools=tools,
+                # 审批挂起-复活（阶段 2）上下文：会话/消息定位 + 预授权工具
+                conversation_id=conversation.id,
+                pre_authorized_tools=list(pre_authorized_tools or []),
             )
             # 进程级 checkpoint：调用方（如定时任务/后台执行）传入稳定 thread_id
             # 时启用 LangGraph checkpoint 持久化，崩溃后同 thread 续跑
@@ -1904,7 +1908,7 @@ class AssistantAgentService(BaseService):
         )
 
     def chat(self, req: AssistantAgentChat, account: Account, invoke_from: str | None = None,
-             checkpoint_thread_id: str = "") -> Generator:
+             checkpoint_thread_id: str = "", pre_authorized_tools: list[str] | None = None) -> Generator:
         """传递query与账号实现与辅助Agent进行会话
 
         Args:
@@ -2195,6 +2199,7 @@ class AssistantAgentService(BaseService):
                 invoke_from=invoke_from,
                 cancel_token=cancel_token,
                 checkpoint_thread_id=checkpoint_thread_id,
+                pre_authorized_tools=pre_authorized_tools,
             )
         finally:
             # 客户端断开（GeneratorExit）或正常结束时终止后台 agent 线程，避免空烧 token

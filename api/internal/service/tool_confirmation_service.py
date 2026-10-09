@@ -82,6 +82,37 @@ def notify_confirmation_required(confirmation: "ToolConfirmation") -> None:
         logger.warning("审批通知发送失败", exc_info=True)
 
 
+def extract_user_query_from_state(state) -> str:
+    """从 Agent 执行态取最近一条用户消息文本（复活续跑指令的上下文来源）。"""
+    try:
+        messages = list((state or {}).get("messages") or []) if isinstance(state, dict) else []
+        for message in reversed(messages):
+            content = getattr(message, "content", None)
+            if content and "human" in type(message).__name__.lower():
+                return str(content)[:2000]
+    except Exception:
+        pass
+    return ""
+
+
+def build_resume_context(*, thread_id: str = "", user_query: str = "") -> dict:
+    """复活轨道上下文（阶段 2）。
+
+    - ``thread_id``：进程级 checkpoint 线程标识（会话开启 checkpoint 时可据此续跑、不重放已完成工具）；
+    - ``user_query``：触发该轮的用户原始诉求，复活指令据此延续任务语义；
+    - ``suspended``：**由挂起实现置 True**（阶段 2b 的最后一块）。当前恒为 False，
+      因此复活分发器不会被触发——与现有「Agent 阻塞等待确认」行为并存时，
+      杜绝同一工具被重复执行（双保险：开关默认关 + 未挂起）。
+
+    挂起实现与创建路径共用本函数，保持单一事实源。
+    """
+    return {
+        "suspended": False,
+        "thread_id": str(thread_id or ""),
+        "user_query": str(user_query or "")[:2000],
+    }
+
+
 def notify_confirmation_resolved(confirmation: "ToolConfirmation", *, status: str) -> None:
     """审批决议通知（仅 WS，不发推送）：其他端据此收起确认卡、刷新审批中心。"""
     try:
@@ -169,6 +200,14 @@ class ToolConfirmationService(BaseService):
             )
         self._dispatch_lifecycle_event("tool.confirmed", confirmation, account)
         notify_confirmation_resolved(confirmation, status="confirmed")
+        # 阶段 2 轨道（默认惰性）：挂起态确认后尝试续跑。未启用/未挂起/异常都跳过，
+        # 不影响确认本身；与现有「Agent 阻塞等待」并存时由双保险杜绝重复执行。
+        try:
+            from internal.service.approval_resume_service import ApprovalResumeService
+
+            ApprovalResumeService(db=self.db).maybe_resume(confirmation)
+        except Exception:
+            logger.warning("审批续跑分发调用失败（不影响确认）", exc_info=True)
         return confirmation
 
     def cancel(self, confirmation_id, account: Account) -> ToolConfirmation:

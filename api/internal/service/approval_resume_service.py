@@ -1,0 +1,147 @@
+"""审批确认后的「续跑」分发（阶段 2 轨道的复活半）。
+
+见计划 `docs/superpowers/plans/2026-10-04-approval-center-stage1.md` 阶段 2。
+
+**触发双保险**（杜绝同一工具重复执行）：
+1. 开关 `approval_suspend_resume.enabled`（admin 全局控制配置优先、env 兜底、默认关）；
+2. 该确认 `resume_context.suspended` 为真（**由挂起实现置位**，阶段 2b 的最后一块）。
+
+挂起实现落地前条件 2 恒不成立，本服务**恒为惰性**——与现有「Agent 阻塞等待确认」
+行为并存也不会重复执行。续跑方式：以「内部续跑指令」重入 `AssistantAgentService.chat()`，
+并注入 `pre_authorized_tools=[已确认工具]` 使 Agent 直接执行；会话若开启
+LangGraph checkpoint（`agent_checkpoint` 全局控制配置），同 thread_id 续跑不重放已完成工具。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from typing import Any
+
+from injector import inject
+
+from pkg.sqlalchemy import SQLAlchemy
+from .base_service import BaseService
+
+logger = logging.getLogger(__name__)
+
+FLAG_SECTION = "approval_suspend_resume"
+ENV_FLAG = "APPROVAL_SUSPEND_RESUME_ENABLED"
+_TRUTHY = ("1", "true", "yes", "on")
+
+
+def _build_resume_req(conversation_id: str, directive: str):
+    """构造 chat() 所需的 duck-type 请求（字段对象带 .data，与路由层一致）。"""
+    from types import SimpleNamespace
+
+    def _field(raw, default=None):
+        return SimpleNamespace(data=raw if raw is not None else default)
+
+    return SimpleNamespace(
+        query=_field(directive),
+        conversation_id=_field(conversation_id),
+        image_urls=_field([]),
+        confirm_deep_thinking=_field(False),
+        device_id=None,
+    )
+
+
+@inject
+class ApprovalResumeService(BaseService):
+    """审批续跑分发：条件双保险，任何异常都不上抛（确认本身已完成）。"""
+
+    def __init__(self, db: SQLAlchemy = None):
+        self.db = db
+
+    @staticmethod
+    def _truthy(value) -> bool:
+        if isinstance(value, bool):
+            return value
+        return str(value or "").strip().lower() in _TRUTHY
+
+    def is_enabled(self) -> bool:
+        """开关读取：admin 全局控制配置优先、env 兜底、默认关（fail-safe 为关）。"""
+        try:
+            from internal.service.global_control_config_service import (
+                GlobalControlConfigService,
+            )
+
+            cfg = GlobalControlConfigService().get_config(FLAG_SECTION) or {}
+            if "enabled" in cfg:
+                return self._truthy(cfg.get("enabled"))
+        except Exception:
+            logger.debug("读取审批续跑开关失败，回退 env", exc_info=True)
+        return self._truthy(os.getenv(ENV_FLAG))
+
+    def maybe_resume(self, confirmation: Any) -> dict:
+        """确认后尝试续跑；条件不足即跳过。返回 {resumed, reason}。"""
+        try:
+            context = dict(getattr(confirmation, "resume_context", None) or {})
+            if not self._truthy(context.get("suspended")):
+                return {"resumed": False, "reason": "not_suspended"}
+            if not self.is_enabled():
+                return {"resumed": False, "reason": "disabled"}
+            conversation_id = str(getattr(confirmation, "conversation_id", "") or "").strip()
+            tool_name = str(getattr(confirmation, "tool_name", "") or "").strip()
+            if not conversation_id or not tool_name:
+                return {"resumed": False, "reason": "missing_context"}
+            directive = self.build_directive(
+                tool_name=tool_name, user_query=str(context.get("user_query") or "")
+            )
+            self._dispatch(
+                confirmation,
+                conversation_id=conversation_id,
+                tool_name=tool_name,
+                directive=directive,
+            )
+            return {"resumed": True}
+        except Exception:
+            logger.warning("审批续跑分发失败", exc_info=True)
+            return {"resumed": False, "reason": "error"}
+
+    @staticmethod
+    def build_directive(*, tool_name: str, user_query: str = "") -> str:
+        """续跑指令：延续原任务语义，并声明该工具已获授权（不再重复弹确认）。"""
+        query = str(user_query or "").strip()
+        if query:
+            return (
+                f"（系统）用户已在审批中心确认执行 `{tool_name}`，请继续完成上一轮未完成的任务。"
+                f"原始诉求：{query[:200]}"
+            )
+        return f"（系统）用户已在审批中心确认执行 `{tool_name}`，请继续完成上述任务。"
+
+    def _dispatch(
+        self,
+        confirmation: Any,
+        *,
+        conversation_id: str,
+        tool_name: str,
+        directive: str,
+    ) -> None:
+        """后台线程重入 chat()（内部续跑指令 + 预授权工具），消费生成器驱动整轮执行。"""
+        account_id = getattr(confirmation, "owner_account_id", None)
+
+        def _run() -> None:
+            try:
+                from internal.lib.runtime_context import app_session_scope
+
+                with app_session_scope():
+                    from app.http.module import injector
+                    from internal.model import Account
+                    from internal.service.assistant_agent_service import (
+                        AssistantAgentService,
+                    )
+
+                    service = injector.get(AssistantAgentService)
+                    account = service.get(Account, account_id)
+                    if account is None:
+                        logger.warning("审批续跑跳过：账号不存在 account=%s", account_id)
+                        return
+                    req = _build_resume_req(conversation_id, directive)
+                    for _event in service.chat(req, account, pre_authorized_tools=[tool_name]):
+                        pass
+                    logger.info("审批续跑完成 conversation=%s tool=%s", conversation_id, tool_name)
+            except Exception:
+                logger.warning("审批续跑执行失败 conversation=%s", conversation_id, exc_info=True)
+
+        threading.Thread(target=_run, daemon=True).start()

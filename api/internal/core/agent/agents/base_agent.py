@@ -18,6 +18,20 @@ from internal.lib.runtime_context import session_scope
 from .agent_queue_manager import AgentQueueManager
 
 
+def merge_authorized_tools(input_authorized, pre_authorized) -> list[str]:
+    """合并「本轮已授权工具」与「预授权工具」（审批确认后续跑注入），去重保序。
+
+    预授权来源：用户已在审批中心确认过的工具（ApprovalResumeService 续跑时经
+    AgentConfig.pre_authorized_tools 注入），使 Agent 直接执行、不再重复弹确认。
+    """
+    merged: list[str] = []
+    for name in list(input_authorized or []) + list(pre_authorized or []):
+        text = str(name or "").strip()
+        if text and text not in merged:
+            merged.append(text)
+    return merged
+
+
 class BaseAgent(Serializable, Runnable):
     """基于Runnable的基础智能体基类"""
     name: str = "default_agent"  # 添加默认名称
@@ -148,7 +162,9 @@ class BaseAgent(Serializable, Runnable):
         input["history"] = input.get("history", [])
         input["iteration_count"] = input.get("iteration_count", 0)
         input["pending_skill_prompts"] = input.get("pending_skill_prompts", [])
-        input["authorized_tools"] = input.get("authorized_tools", [])
+        input["authorized_tools"] = merge_authorized_tools(
+            input.get("authorized_tools"), getattr(self.agent_config, "pre_authorized_tools", None)
+        )
 
         # 3.创建子线程并执行；子线程不会继承 Flask app context，因此需要在运行时显式补上下文
         runtime_flask_app = getattr(self.agent_config, "runtime_flask_app", None)
@@ -209,7 +225,9 @@ class BaseAgent(Serializable, Runnable):
         input["history"] = input.get("history", [])
         input["iteration_count"] = input.get("iteration_count", 0)
         input["pending_skill_prompts"] = input.get("pending_skill_prompts", [])
-        input["authorized_tools"] = input.get("authorized_tools", [])
+        input["authorized_tools"] = merge_authorized_tools(
+            input.get("authorized_tools"), getattr(self.agent_config, "pre_authorized_tools", None)
+        )
 
         # 3.先创建异步队列，确保后续节点 publish 的事件都能被异步消费捕获
         self._agent_queue_manager._get_or_create_async_queue(input["task_id"])

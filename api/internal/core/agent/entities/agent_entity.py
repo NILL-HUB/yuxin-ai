@@ -60,6 +60,13 @@ class AgentConfig(BaseModel):
     # ainvoke 即从最后 checkpoint 续跑（进程级断点续传）。
     checkpoint_thread_id: str = ""
 
+    # —— 审批挂起-复活（阶段 2）上下文 ——
+    # 会话标识：审批记录来源定位与复活重建的输入（assistant_agent 服务可注入；
+    # 未注入时由编排层经 checkpoint_thread_id `conv:<id>` 兜底解析）
+    conversation_id: UUID | None = None
+    # 预授权工具：确认后续跑时注入，让 Agent 直接执行已确认的工具（不再重复弹确认）
+    pre_authorized_tools: list[str] = Field(default_factory=list)
+
     # 运行时 Flask application，用于线程内补充 app context（如附件持久化）
     runtime_flask_app: Any = None
 

@@ -1152,6 +1152,8 @@ class FunctionCallAgent(BaseAgent):
             from internal.model.tool_confirmation import ToolConfirmation
             from internal.service.tool_confirmation_service import (
                 CONFIRMATION_RETENTION_DAYS,
+                build_resume_context,
+                extract_user_query_from_state,
                 notify_confirmation_required,
             )
 
@@ -1189,6 +1191,12 @@ class FunctionCallAgent(BaseAgent):
                     conversation_id=_to_uuid_or_none(conversation_id_text),
                     message_id=_to_uuid_or_none(message_id_value),
                     reason=f"Agent 调用高风险工具 {tool_name}，等待用户确认",
+                    # 复活轨道上下文（阶段 2）：suspended 由挂起实现置 True，
+                    # 当前恒 False → 复活分发器惰性，不改变现有等待语义
+                    resume_context=build_resume_context(
+                        thread_id=str(getattr(self.agent_config, "checkpoint_thread_id", "") or ""),
+                        user_query=extract_user_query_from_state(state),
+                    ),
                     # 兜底取消期限：到期仍未决由定时任务取消（绝不自动继续）
                     expires_at=datetime.now(UTC).replace(tzinfo=None)
                     + timedelta(days=CONFIRMATION_RETENTION_DAYS),
