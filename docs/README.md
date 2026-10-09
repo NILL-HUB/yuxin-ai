@@ -61,6 +61,7 @@
   - [L2 全模态（说话人切分/OCR 块）实现计划](superpowers/plans/2026-09-24-kb-l2-omni-diarization.md)：未实现
   - [Qwen 多模态插件 + 助手 Omni 计划](superpowers/plans/2026-09-24-qwen-mm-plugins-assistant-omni.md)：未实现
   - [管理端 Agent 治理设计](superpowers/specs/2026-09-15-admin-agent-governance-design.md)：P1–P5 核心已落地；`apply_draft` 前端页、`verify_principal_token` 消费方、`EntityResolver` 接线三处仍未闭合
+  - [文件中心 × 知识库：产物可检索化](superpowers/plans/file-center-knowledge-fusion.md)：在既有分工（D2 互见只读）之上补「生成产物自动入『我的资产』知识库 → 可被 Agent 检索」；**方案设计，未实现**（D2 亦未落地）
 
 > **归档判定**：计划/规格对应的功能已落地，或已被后续方案取代、或对应模块已下线，即移入 `docs/archive/superpowers-plans/`、`docs/archive/superpowers-specs/`，避免留在外面误导 Agent。当前仍留在 `superpowers/` 的均为未完成/在途项。
 > **2026-10-03 归档**：CLI 工具池（source_type=cli）、管理端 CLI 管理页相关 2 计划 + 2 规格，以及 MCP 配置表单化（批次 1）设计，均已落地并归档（见 `archive/superpowers-{plans,specs}/`）。
