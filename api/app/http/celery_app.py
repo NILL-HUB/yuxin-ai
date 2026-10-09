@@ -100,6 +100,7 @@ TASK_MODULES = [
     "internal.task.knowledge_indexing_tasks",
     "internal.task.knowledge_l2_tasks",
     "internal.task.recycle_bin_tasks",
+    "internal.task.tool_confirmation_tasks",
     "internal.task.auto_renewal_tasks",
     "internal.task.external_data_source_tasks",
     "internal.task.chunked_upload_tasks",
@@ -125,6 +126,7 @@ import internal.task.recycle_bin_tasks as _task_recycle  # noqa: F401,E402
 import internal.task.auto_renewal_tasks as _task_auto_renewal  # noqa: F401,E402
 import internal.task.external_data_source_tasks as _task_external_ds  # noqa: F401,E402
 import internal.task.chunked_upload_tasks as _task_chunked_upload  # noqa: F401,E402
+import internal.task.tool_confirmation_tasks as _task_tool_confirmation  # noqa: F401,E402
 import internal.task.render_tasks as _task_render  # noqa: F401,E402
 import internal.task.video_edit_tasks as _task_video_edit  # noqa: F401,E402
 import internal.task.media_fetch_tasks as _task_media_fetch  # noqa: F401,E402
@@ -164,6 +166,11 @@ beat_schedule.update(
         "chunked-upload-stale-cleanup": {
             "task": "internal.task.chunked_upload_tasks.cleanup_stale_chunk_sessions",
             "schedule": crontab(minute=45),  # 每小时 45 分清理残留分片
+            "args": [],
+        },
+        "tool-confirmation-stale-scan": {
+            "task": "internal.task.tool_confirmation_tasks.scan_stale_confirmations",
+            "schedule": crontab(minute=20),  # 每小时 20 分取消到期未决的待审批（绝不自动继续）
             "args": [],
         },
     }

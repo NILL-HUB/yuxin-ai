@@ -1106,8 +1106,14 @@ class FunctionCallAgent(BaseAgent):
         tool_policy: ToolPolicy,
     ) -> dict[str, Any] | None:
         try:
+            from datetime import UTC, datetime, timedelta
+
             from internal.extension.database_extension import db
             from internal.model.tool_confirmation import ToolConfirmation
+            from internal.service.tool_confirmation_service import (
+                CONFIRMATION_RETENTION_DAYS,
+                notify_confirmation_required,
+            )
 
             tool_name = tool_call.get("name", "")
             is_sensitive = tool_name in {"send_email", "send_sms"}
@@ -1127,8 +1133,16 @@ class FunctionCallAgent(BaseAgent):
                     status="pending",
                     spent_credits=0,
                     reason=f"Agent 调用高风险工具 {tool_name}，等待用户确认",
+                    # 兜底取消期限：到期仍未决由定时任务取消（绝不自动继续）
+                    expires_at=datetime.now(UTC).replace(tzinfo=None)
+                    + timedelta(days=CONFIRMATION_RETENTION_DAYS),
                 )
                 session.add(confirmation)
+            # 审批通知（WS + 系统推送，带深链）：让用户尽早看到待审批；失败不影响主流程
+            try:
+                notify_confirmation_required(confirmation)
+            except Exception:
+                logger.warning("审批通知发送失败（不影响确认创建）", exc_info=True)
             return {"id": str(confirmation.id), "status": confirmation.status}
         except Exception:
             logger.exception("创建高风险工具确认记录失败: tool=%s", tool_call.get("name", ""))

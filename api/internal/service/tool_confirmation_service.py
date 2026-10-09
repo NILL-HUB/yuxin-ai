@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 import logging
 import os
 import threading
+from datetime import UTC, datetime, timedelta
 
 from injector import inject
 
@@ -14,6 +15,89 @@ from .base_service import BaseService
 
 
 logger = logging.getLogger(__name__)
+
+# 兜底取消期限：到期仍未决的 pending 记录由定时任务置为 cancelled。
+# 语义边界（用户明确要求）：**绝不"超时自动继续"**，只可能超时取消；
+# Agent 的实际等待窗口远短于该期限（等不到就按安全默认处理），此期限用于清理残留记录。
+CONFIRMATION_RETENTION_DAYS = 7
+
+# 审批事件名（WS / 推送共用；前端审批中心与确认卡据此刷新）
+CONFIRMATION_REQUIRED_EVENT = "tool_confirmation_required"
+CONFIRMATION_RESOLVED_EVENT = "tool_confirmation_resolved"
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def notify_confirmation_required(confirmation: "ToolConfirmation") -> None:
+    """审批创建后的最佳努力通知：WS（App 内实时） + 系统推送（离线可达，带深链）。
+
+    失败只记录、不上抛——确认的主链路是「DB 记录 + Agent 轮询状态」，
+    通知只是让用户更快看到。深链以 confirmation_id 为准，不依赖会话上下文。
+    """
+    try:
+        owner_id = getattr(confirmation, "owner_account_id", None)
+        confirmation_id = str(getattr(confirmation, "id", "") or "")
+        if not owner_id or not confirmation_id:
+            return
+        summary = str(
+            getattr(confirmation, "execution_summary", "")
+            or getattr(confirmation, "reason", "")
+            or ""
+        )
+        payload = {
+            "type": "tool_confirmation",
+            "confirmation_id": confirmation_id,
+            "tool_name": str(getattr(confirmation, "tool_name", "") or ""),
+            "risk_level": str(getattr(confirmation, "risk_level", "") or ""),
+            "summary": summary[:200],
+            "conversation_id": str(getattr(confirmation, "conversation_id", "") or ""),
+            "deep_link": f"/approvals?confirmation_id={confirmation_id}",
+        }
+        try:
+            from internal.lib.websocket_manager import ws_manager
+
+            ws_manager.emit_to_account(owner_id, CONFIRMATION_REQUIRED_EVENT, payload)
+        except Exception:
+            logger.debug("审批 WS 通知失败", exc_info=True)
+        try:
+            from app.http.module import injector
+            from internal.service.push_service import PushGatewayService
+
+            injector.get(PushGatewayService).notify_account(
+                owner_id,
+                title=f"需要你确认：{payload['tool_name'] or '高风险操作'}",
+                body=payload["summary"] or "Agent 正在等待你的确认后继续执行。",
+                data={
+                    "type": "tool_confirmation",
+                    "confirmation_id": confirmation_id,
+                    "conversation_id": payload["conversation_id"],
+                    "deep_link": payload["deep_link"],
+                },
+            )
+        except Exception:
+            logger.debug("审批系统推送失败", exc_info=True)
+    except Exception:
+        logger.warning("审批通知发送失败", exc_info=True)
+
+
+def notify_confirmation_resolved(confirmation: "ToolConfirmation", *, status: str) -> None:
+    """审批决议通知（仅 WS，不发推送）：其他端据此收起确认卡、刷新审批中心。"""
+    try:
+        owner_id = getattr(confirmation, "owner_account_id", None)
+        confirmation_id = str(getattr(confirmation, "id", "") or "")
+        if not owner_id or not confirmation_id:
+            return
+        from internal.lib.websocket_manager import ws_manager
+
+        ws_manager.emit_to_account(
+            owner_id,
+            CONFIRMATION_RESOLVED_EVENT,
+            {"confirmation_id": confirmation_id, "status": status},
+        )
+    except Exception:
+        logger.debug("审批决议通知失败", exc_info=True)
 
 
 @inject
@@ -39,12 +123,19 @@ class ToolConfirmationService(BaseService):
         impact_scope: str = "",
         rollback_strategy: str = "",
         audit_hint: str = "",
+        conversation_id=None,
+        message_id=None,
+        expires_in_days: int | None = None,
+        notify: bool = True,
     ) -> ToolConfirmation:
         if not audit_hint:
             audit_hint = build_non_interruptible_write_audit_hint(
                 risk_level=risk_level, tool_input=tool_input
             )
-        return self.create(
+        retention_days = (
+            int(expires_in_days) if expires_in_days is not None else CONFIRMATION_RETENTION_DAYS
+        )
+        confirmation = self.create(
             ToolConfirmation,
             owner_account_id=account.id,
             tool_name=tool_name,
@@ -59,7 +150,13 @@ class ToolConfirmationService(BaseService):
             impact_scope=impact_scope,
             rollback_strategy=rollback_strategy,
             audit_hint=audit_hint,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            expires_at=_utcnow_naive() + timedelta(days=max(1, retention_days)),
         )
+        if notify:
+            notify_confirmation_required(confirmation)
+        return confirmation
 
     def confirm(self, confirmation_id, account: Account) -> ToolConfirmation:
         confirmation = self._get_owned_confirmation(confirmation_id, account)
@@ -71,6 +168,7 @@ class ToolConfirmationService(BaseService):
                 confirmation, account, action="confirm", decision="approved"
             )
         self._dispatch_lifecycle_event("tool.confirmed", confirmation, account)
+        notify_confirmation_resolved(confirmation, status="confirmed")
         return confirmation
 
     def cancel(self, confirmation_id, account: Account) -> ToolConfirmation:
@@ -83,6 +181,7 @@ class ToolConfirmationService(BaseService):
                 confirmation, account, action="cancel", decision="cancelled"
             )
         self._dispatch_lifecycle_event("tool.cancelled", confirmation, account)
+        notify_confirmation_resolved(confirmation, status="cancelled")
         return confirmation
 
     def _dispatch_lifecycle_event(
@@ -136,6 +235,37 @@ class ToolConfirmationService(BaseService):
             )
         except Exception:
             logger.warning("记录工具确认审计日志失败", exc_info=True)
+
+    def expire_stale_confirmations(self, limit: int = 200) -> dict:
+        """兜底扫描：把到期仍未决的 pending 记录置为 cancelled（定时任务调用）。
+
+        语义边界：**绝不自动继续**——超时只取消；用户在审批中心/会话里重新发起即可。
+        逐个取消（而非批量 UPDATE）以便逐条广播决议事件，让各端收起确认卡。
+        """
+        now = _utcnow_naive()
+        rows = (
+            self.db.session.query(ToolConfirmation)
+            .filter(
+                ToolConfirmation.status == "pending",
+                ToolConfirmation.expires_at.isnot(None),
+                ToolConfirmation.expires_at <= now,
+            )
+            .order_by(ToolConfirmation.expires_at.asc())
+            .limit(max(1, int(limit)))
+            .all()
+        )
+        expired = 0
+        for row in rows:
+            try:
+                current_reason = str(row.reason or "")
+                self.update(row, status="cancelled", reason=(current_reason + "（审批超时自动取消）")[:2000])
+                notify_confirmation_resolved(row, status="cancelled")
+                expired += 1
+            except Exception:
+                logger.warning("审批超时取消失败 confirmation=%s", getattr(row, "id", ""), exc_info=True)
+        if expired:
+            logger.info("审批兜底扫描完成 expired=%s scanned=%s", expired, len(rows))
+        return {"expired": expired, "scanned": len(rows)}
 
     def list_confirmations(
         self,

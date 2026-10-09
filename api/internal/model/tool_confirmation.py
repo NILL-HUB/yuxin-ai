@@ -17,6 +17,8 @@ class ToolConfirmation(Base):
         PrimaryKeyConstraint("id", name="pk_tool_confirmation_id"),
         Index("tool_confirmation_owner_status_idx", "owner_account_id", "status"),
         Index("tool_confirmation_tool_name_idx", "tool_name"),
+        # 兜底扫描（到期自动取消）走该复合索引
+        Index("tool_confirmation_status_expires_idx", "status", "expires_at"),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
@@ -37,6 +39,13 @@ class ToolConfirmation(Base):
     impact_scope = Column(Text, nullable=True, server_default=text("''::text"))
     rollback_strategy = Column(Text, nullable=True, server_default=text("''::text"))
     audit_hint = Column(Text, nullable=True, server_default=text("''::text"))
+    # —— 审批中心 / 挂起-复活（P1）上下文 ——
+    # 触发该确认的会话与消息（可空：非会话路径或历史记录）；审批中心据此展示来源，
+    # 推送深链以 confirmation_id 为准（不依赖会话上下文）。
+    conversation_id = Column(UUID, nullable=True)
+    message_id = Column(UUID, nullable=True)
+    # 兜底取消期限：到期仍未决的 pending 由定时任务置为 cancelled（不自动继续）。
+    expires_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"), server_onupdate=text("CURRENT_TIMESTAMP(0)"), default=_utcnow_naive)
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 
