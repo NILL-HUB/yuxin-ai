@@ -572,6 +572,26 @@ def register_routes(quart_app):
             return _sse_response(response)
         return _ok(response.data)
 
+    @quart_app.post("/my/apps/<uuid:app_id>/chat/<uuid:task_id>/stop")
+    async def async_stop_my_app_chat(app_id, task_id) -> Response:
+        """async 停止「我的应用」会话（与 /my/apps/<app_id>/chat 同一道使用权校验）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.app_debug_service import AppDebugService
+        from internal.service.my_app_service import MyAppService
+
+        await _to_thread(_get_service(MyAppService).get_user_app, account.id, app_id)
+        await _to_thread(
+            _get_service(AppDebugService).stop_debug_chat,
+            app_id,
+            task_id,
+            account,
+            skip_owner_check=True,
+        )
+        return _ok_msg("停止我的应用会话成功")
+
     @quart_app.get("/web-apps/<string:token>")
     async def async_get_web_app(token) -> Response:
         """async 根据 token 获取 WebApp 基础信息（需登录）。"""

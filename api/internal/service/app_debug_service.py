@@ -479,10 +479,27 @@ class AppDebugService(BaseService):
             user_memory=user_memory_text,
         )
 
-    def stop_debug_chat(self, app_id: UUID, task_id: UUID, account: Account) -> None:
-        """根据传递的应用id+任务id+账号，停止某个应用的调试会话，中断流式事件"""
+    def stop_debug_chat(
+        self,
+        app_id: UUID,
+        task_id: UUID,
+        account: Account,
+        *,
+        skip_owner_check: bool = False,
+    ) -> None:
+        """根据传递的应用id+任务id+账号，停止某个应用的调试会话，中断流式事件。
+
+        ``skip_owner_check``：「我的应用」路径使用（用户对已添加的 fork 应用有使用权，
+        但不是应用所有者）——与 ``debug_chat`` 的同名参数对称，这里只校验应用存在性，
+        使用权校验由路由层的 ``MyAppService.get_user_app`` 完成。
+        """
         # 1.获取应用信息并校验权限
-        self.app_service.get_app(app_id, account)
+        if skip_owner_check:
+            app = self.app_service.get(App, app_id)
+            if app is None:
+                raise NotFoundException("该应用不存在，请核实后重试")
+        else:
+            self.app_service.get_app(app_id, account)
 
         # 2.调用智能体队列管理器停止特定任务
         AgentQueueManager.set_stop_flag(task_id, InvokeFrom.DEBUGGER.value, account.id)

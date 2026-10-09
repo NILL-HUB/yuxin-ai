@@ -4124,8 +4124,8 @@ class _FakeSseAppDebugService:
     def delete_debug_conversation(self, app_id, account):
         pass
 
-    def stop_debug_chat(self, app_id, task_id, account):
-        pass
+    def stop_debug_chat(self, app_id, task_id, account, *, skip_owner_check=False):
+        self.calls.append(("stop_debug_chat", str(task_id), skip_owner_check))
 
     def stop_prompt_compare_chat(self, app_id, task_id, account):
         pass
@@ -4753,4 +4753,34 @@ class TestAsgiWebAppOpenApi:
         assert resp.status_code == 200
         assert resp.mimetype == "text/event-stream"
         assert my_app_service.calls[0][0] == "user"
+
+    def test_my_app_chat_stop_uses_usage_check_and_skips_owner_check(self, monkeypatch):
+        """停止「我的应用」会话：与 chat 同一道使用权校验，停止侧跳过所有者校验。
+
+        历史缺口：/my/apps 只有 chat 没有 stop，面板流式中无法停止（只能禁用发送）；
+        而 /apps/<id>/.../stop 会走 get_app 所有者校验，fork 应用的使用者会 403。
+        """
+        account, _, my_app_service = self._setup(monkeypatch)
+        app_id = uuid4()
+        task_id = uuid4()
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/my/apps/{app_id}/chat/{task_id}/stop?account_id={account.id}",
+                    json={},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        assert payload["code"] == "success"
+        # 使用权校验（用户对已添加的 fork 应用）
+        assert my_app_service.calls[0] == ("user", account.id, app_id)
+        # 停止侧跳过所有者校验，且 task_id 透传正确
+        from internal.service.app_debug_service import AppDebugService
+
+        debug_service = support._get_service(AppDebugService)
+        assert ("stop_debug_chat", str(task_id), True) in debug_service.calls
 
