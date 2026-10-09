@@ -24,4 +24,30 @@ export default {
   confirmSuccess: 'Confirmed',
   cancelSuccess: 'Cancelled',
   highlightHint: 'Opened from a push notification',
+  // ---- Status tabs & history ----
+  tabs: {
+    pending: 'Pending',
+    confirmed: 'Approved',
+    cancelled: 'Cancelled',
+    all: 'All',
+  },
+  statusPending: 'Pending',
+  statusConfirmed: 'Approved',
+  statusCancelled: 'Cancelled',
+  emptyPending: 'No pending approvals',
+  emptyHistory: 'No records yet',
+  autoRefreshHint: 'The pending list refreshes every 15 seconds',
+  // ---- Execution details (before deciding) ----
+  details: 'Execution details',
+  toolInput: 'Arguments',
+  targetSystem: 'Target system',
+  targetEnvironment: 'Target environment',
+  impactScope: 'Impact scope',
+  rollbackStrategy: 'Rollback strategy',
+  auditHint: 'Audit hint',
+  spentCredits: 'Credits',
+  // ---- Time & navigation ----
+  expiresIn: '{time} left',
+  expired: 'Expired',
+  gotoConversation: 'View source conversation',
 }

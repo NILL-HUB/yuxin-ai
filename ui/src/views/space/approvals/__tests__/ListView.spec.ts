@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ApprovalsListView from '@/views/space/approvals/ListView.vue'
+import type { ToolConfirmation } from '@/models/tool-confirmation'
 
 const mocks = vi.hoisted(() => ({
   getToolConfirmations: vi.fn(),
@@ -9,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   routeQuery: {} as Record<string, unknown>,
+  routerPush: vi.fn(),
 }))
 
 vi.mock('@/services/tool-confirmation', () => ({
@@ -26,6 +28,7 @@ vi.mock('@arco-design/web-vue', () => ({
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: mocks.routeQuery }),
+  useRouter: () => ({ push: mocks.routerPush }),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -35,11 +38,30 @@ vi.mock('vue-i18n', () => ({
         'approvals.title': 'Approvals',
         'approvals.subtitle': 'sub',
         'approvals.refresh': 'Refresh',
-        'approvals.empty': 'No pending approvals',
+        'approvals.emptyPending': 'No pending approvals',
+        'approvals.emptyHistory': 'No records yet',
         'approvals.emptyHint': 'hint',
+        'approvals.tabs.pending': 'Pending',
+        'approvals.tabs.confirmed': 'Approved',
+        'approvals.tabs.cancelled': 'Cancelled',
+        'approvals.tabs.all': 'All',
+        'approvals.autoRefreshHint': 'auto',
+        'approvals.statusPending': 'Pending',
+        'approvals.statusConfirmed': 'Approved',
+        'approvals.statusCancelled': 'Cancelled',
+        'approvals.details': 'Execution details',
+        'approvals.toolInput': 'Arguments',
+        'approvals.targetSystem': 'Target system',
+        'approvals.targetEnvironment': 'Target environment',
+        'approvals.impactScope': 'Impact scope',
+        'approvals.rollbackStrategy': 'Rollback strategy',
+        'approvals.auditHint': 'Audit hint',
+        'approvals.spentCredits': 'Credits',
         'approvals.createdAt': 'Requested',
         'approvals.expiresAt': 'Expires',
-        'approvals.conversation': 'Conversation',
+        'approvals.expiresIn': 'left',
+        'approvals.expired': 'Expired',
+        'approvals.gotoConversation': 'View source conversation',
         'approvals.confirm': 'Confirm',
         'approvals.cancel': 'Cancel',
         'approvals.confirmed': 'Confirmed',
@@ -55,49 +77,52 @@ vi.mock('vue-i18n', () => ({
 }))
 
 const buttonStub = {
-  props: ['loading', 'status', 'size', 'type'],
+  props: ['loading', 'status', 'size', 'type', 'variant', 'iconOnly', 'disabled', 'title'],
   emits: ['click'],
-  template: '<button type="button" @click="$emit(\'click\')"><slot /></button>',
+  template: '<button type="button" @click="$emit(\'click\')"><slot /><slot name="icon" /></button>',
 }
 
-const popconfirmStub = {
-  props: ['content'],
-  emits: ['ok'],
-  template:
-    '<span class="popconfirm"><slot /><button class="popconfirm-ok" type="button" @click="$emit(\'ok\')">ok</button></span>',
+const globalStubs = {
+  'a-button': buttonStub,
+  'a-spin': { template: '<div><slot /></div>' },
+  'a-tag': { template: '<span class="arco-tag"><slot /></span>' },
+  'a-tabs': { template: '<div class="a-tabs"><slot /></div>' },
+  'a-tab-pane': {
+    props: ['title'],
+    template: '<div class="a-tab-pane">{{ title }}<slot /></div>',
+  },
+  'a-modal': {
+    props: ['visible'],
+    template: '<div v-if="visible" class="a-modal"><slot /></div>',
+  },
 }
 
-const renderView = async (items = [], query: Record<string, unknown> = {}) => {
+const renderView = async (items: ToolConfirmation[] = [], query: Record<string, unknown> = {}) => {
   mocks.routeQuery = query
   mocks.getToolConfirmations.mockResolvedValue({ data: items })
   mocks.postToolConfirmationConfirm.mockResolvedValue({ data: {} })
   mocks.postToolConfirmationCancel.mockResolvedValue({ data: {} })
 
   const wrapper = mount(ApprovalsListView, {
-    global: {
-      stubs: {
-        'a-button': buttonStub,
-        'a-spin': { template: '<div><slot /></div>' },
-        'a-tag': { template: '<span class="arco-tag"><slot /></span>' },
-        'a-popconfirm': popconfirmStub,
-      },
-    },
+    global: { stubs: globalStubs },
   })
   await flushPromises()
   return wrapper
 }
 
-const pendingItem = {
+const pendingItem: ToolConfirmation = {
   id: 'conf-1',
   tool_name: 'os_terminal',
-  risk_level: 'high' as const,
-  tool_input: {},
-  status: 'pending' as const,
-  spent_credits: 0,
+  risk_level: 'high',
+  tool_input: { command: 'rm -rf /tmp/x' },
+  status: 'pending',
+  spent_credits: 3,
   reason: 'Agent 调用高风险工具',
   execution_summary: '执行命令',
-  conversation_id: null,
-  expires_at: '2026-10-11T00:00:00',
+  target_system: '本机终端',
+  conversation_id: 'conv-1',
+  conversation_name: '测试会话',
+  expires_at: '2099-10-11T00:00:00',
   created_at: '2026-10-04T00:00:00',
   updated_at: '2026-10-04T00:00:00',
 }
@@ -107,13 +132,18 @@ describe('ApprovalsListView', () => {
     vi.clearAllMocks()
   })
 
-  it('loads pending approvals and renders them', async () => {
+  it('loads pending approvals and renders them with tabs', async () => {
     const wrapper = await renderView([pendingItem])
 
     expect(mocks.getToolConfirmations).toHaveBeenCalledWith('pending')
     expect(wrapper.text()).toContain('os_terminal')
     expect(wrapper.text()).toContain('执行命令')
     expect(wrapper.text()).toContain('Requested')
+    // 状态标签页与自动刷新提示
+    expect(wrapper.text()).toContain('Pending')
+    expect(wrapper.text()).toContain('Approved')
+    expect(wrapper.text()).toContain('All')
+    expect(wrapper.text()).toContain('auto')
   })
 
   it('shows empty state without pending items', async () => {
@@ -128,6 +158,29 @@ describe('ApprovalsListView', () => {
     expect(wrapper.text()).toContain('From push')
   })
 
+  it('renders execution details (arguments and target)', async () => {
+    const wrapper = await renderView([pendingItem])
+
+    expect(wrapper.text()).toContain('Execution details')
+    expect(wrapper.text()).toContain('Arguments')
+    expect(wrapper.text()).toContain('rm -rf /tmp/x')
+    expect(wrapper.text()).toContain('Target system')
+    expect(wrapper.text()).toContain('本机终端')
+  })
+
+  it('jumps to the source conversation when its name is shown', async () => {
+    const wrapper = await renderView([pendingItem])
+
+    const link = wrapper.findAll('button').find((b) => b.text().includes('View source conversation'))
+    expect(link).toBeTruthy()
+    await link!.trigger('click')
+
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      path: '/home',
+      query: { conversation_id: 'conv-1' },
+    })
+  })
+
   it('confirms an approval and removes it from the list', async () => {
     const wrapper = await renderView([pendingItem])
 
@@ -140,10 +193,18 @@ describe('ApprovalsListView', () => {
     expect(wrapper.text()).not.toContain('os_terminal')
   })
 
-  it('cancels an approval via popconfirm', async () => {
+  it('cancels an approval via the confirm modal', async () => {
     const wrapper = await renderView([pendingItem])
 
-    await wrapper.find('.popconfirm-ok').trigger('click')
+    // 列表内「取消操作」→ 打开确认弹窗
+    const cancelButton = wrapper.findAll('button').find((button) => button.text() === 'Cancel')
+    await cancelButton!.trigger('click')
+    await flushPromises()
+
+    // 弹窗内确认按钮（AppConfirmModal 的确认按钮同样使用 approvals.cancel 文案）
+    const modalButton = wrapper.findAll('.a-modal button').find((b) => b.text() === 'Cancel')
+    expect(modalButton).toBeTruthy()
+    await modalButton!.trigger('click')
     await flushPromises()
 
     expect(mocks.postToolConfirmationCancel).toHaveBeenCalledWith('conf-1')
@@ -154,14 +215,7 @@ describe('ApprovalsListView', () => {
   it('reports load failures', async () => {
     mocks.getToolConfirmations.mockRejectedValue(new Error('boom'))
     const wrapper = mount(ApprovalsListView, {
-      global: {
-        stubs: {
-          'a-button': buttonStub,
-          'a-spin': { template: '<div><slot /></div>' },
-          'a-tag': { template: '<span class="arco-tag"><slot /></span>' },
-          'a-popconfirm': popconfirmStub,
-        },
-      },
+      global: { stubs: globalStubs },
     })
     await flushPromises()
 

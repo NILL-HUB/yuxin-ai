@@ -316,7 +316,28 @@ class ToolConfirmationService(BaseService):
         )
         if status:
             query = query.filter(ToolConfirmation.status == status)
-        return query.order_by(ToolConfirmation.created_at.desc()).all()
+        rows = query.order_by(ToolConfirmation.created_at.desc()).all()
+        self._attach_conversation_names(rows)
+        return rows
+
+    def _attach_conversation_names(self, rows) -> None:
+        """给审批记录附来源会话名（供审批中心展示「来自哪个会话」）。
+
+        轻量附加属性：schema 层按属性读取，不改表结构；会话已删时为空串。
+        """
+        conv_ids = [c.conversation_id for c in rows if c.conversation_id]
+        if not conv_ids:
+            return
+        from internal.model import Conversation
+
+        name_map = {
+            cid: name
+            for cid, name in self.db.session.query(Conversation.id, Conversation.name)
+            .filter(Conversation.id.in_(conv_ids))
+            .all()
+        }
+        for c in rows:
+            setattr(c, "conversation_name", name_map.get(c.conversation_id) or "")
 
     def get_confirmation(
         self,

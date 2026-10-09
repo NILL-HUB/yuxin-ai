@@ -24,4 +24,30 @@ export default {
   confirmSuccess: '确认成功',
   cancelSuccess: '已取消',
   highlightHint: '来自推送的待审批',
+  // ---- 状态标签页与历史 ----
+  tabs: {
+    pending: '待处理',
+    confirmed: '已批准',
+    cancelled: '已取消',
+    all: '全部',
+  },
+  statusPending: '待处理',
+  statusConfirmed: '已批准',
+  statusCancelled: '已取消',
+  emptyPending: '当前没有待审批事项',
+  emptyHistory: '暂无相关记录',
+  autoRefreshHint: '待处理列表每 15 秒自动刷新',
+  // ---- 执行详情（批准前供判断）----
+  details: '执行详情',
+  toolInput: '执行参数',
+  targetSystem: '目标系统',
+  targetEnvironment: '目标环境',
+  impactScope: '影响范围',
+  rollbackStrategy: '回滚策略',
+  auditHint: '审计提示',
+  spentCredits: '额度消耗',
+  // ---- 时间与跳转 ----
+  expiresIn: '剩余 {time}',
+  expired: '已过期',
+  gotoConversation: '查看来源会话',
 }
