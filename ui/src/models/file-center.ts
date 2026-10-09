@@ -10,6 +10,10 @@ export interface FileCenterEntry {
   origin: string | null
   /** 文件的后端访问 URL（目录为 null） */
   url: string | null
+  /** 文件大小（字节；目录为 null） */
+  size?: number | null
+  /** 入树时间（ISO 字符串） */
+  created_at?: string | null
 }
 
 export interface FileCenterChildren {
@@ -27,6 +31,10 @@ export interface FileCenterAllFile {
   organized: boolean
   /** 文件的后端访问 URL */
   url: string | null
+  /** 文件大小（字节） */
+  size?: number | null
+  /** 入树时间（ISO 字符串） */
+  created_at?: string | null
 }
 
 export interface FileCenterAllFilesPage {

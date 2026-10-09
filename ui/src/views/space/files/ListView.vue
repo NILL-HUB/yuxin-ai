@@ -20,6 +20,7 @@ import {
   listAllFileCenterFiles,
   listFileCenterEntries,
   updateFileCenterEntry,
+  uploadFileCenterFile,
 } from '@/services/file-center'
 import type { FileCenterAllFile, FileCenterEntry } from '@/models/file-center'
 import { getErrorMessage } from '@/utils/error'
@@ -79,6 +80,49 @@ const openEntry = (entry: FileCenterEntry) => {
     openFile(entry)
   }
 }
+
+/* ---------------- 上传（当前目录） ---------------- */
+
+const uploadInputRef = ref<HTMLInputElement | null>(null)
+const uploading = ref(false)
+
+const triggerUpload = () => {
+  uploadInputRef.value?.click()
+}
+
+const onUploadPicked = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  // 复位以允许连续选择同一个文件
+  input.value = ''
+  if (!file) return
+  uploading.value = true
+  try {
+    await uploadFileCenterFile(file, currentParentId.value)
+    Message.success(t('fileCenter.uploadSuccess'))
+    refresh()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('fileCenter.uploadFailed')))
+  } finally {
+    uploading.value = false
+  }
+}
+
+/* ---------------- 搜索（前端过滤当前视图） ---------------- */
+
+const searchWord = ref('')
+
+const filteredEntries = computed(() => {
+  const keyword = searchWord.value.trim().toLowerCase()
+  if (!keyword) return entries.value
+  return entries.value.filter((entry) => entry.name.toLowerCase().includes(keyword))
+})
+
+const filteredAllFiles = computed(() => {
+  const keyword = searchWord.value.trim().toLowerCase()
+  if (!keyword) return allFiles.value
+  return allFiles.value.filter((file) => file.name.toLowerCase().includes(keyword))
+})
 
 /* ---------------- 全部文件（平铺分页） ---------------- */
 
@@ -290,7 +334,24 @@ onMounted(() => {
             </template>
           </nav>
           <div class="file-toolbar__actions">
-            <AppButton variant="primary" size="small" @click="onCreateFolder">
+            <input
+              ref="uploadInputRef"
+              type="file"
+              class="file-upload-input"
+              @change="onUploadPicked"
+            />
+            <a-input-search
+              v-model="searchWord"
+              :placeholder="t('fileCenter.searchPlaceholder')"
+              size="small"
+              class="file-search"
+              allow-clear
+            />
+            <AppButton variant="primary" size="small" :loading="uploading" @click="triggerUpload">
+              <template #icon><icon-upload /></template>
+              {{ t('fileCenter.upload') }}
+            </AppButton>
+            <AppButton variant="outline" size="small" @click="onCreateFolder">
               <template #icon><icon-folder-add /></template>
               {{ t('fileCenter.newFolder') }}
             </AppButton>
@@ -307,14 +368,16 @@ onMounted(() => {
         </div>
 
         <a-spin :loading="loading" class="file-spin">
-          <div v-if="entries.length" class="file-grid">
+          <div v-if="filteredEntries.length" class="file-grid">
             <FileCard
-              v-for="entry in entries"
+              v-for="entry in filteredEntries"
               :key="entry.id"
               :name="entry.name"
               :is-folder="entry.is_folder"
               :source="entry.source"
               :url="entry.url"
+              :size="entry.size"
+              :created-at="entry.created_at"
               @click="openEntry(entry)"
               @rename="onRename(entry)"
               @move="onMove(entry)"
@@ -325,12 +388,12 @@ onMounted(() => {
           <AppEmpty
             v-else-if="!loading"
             variant="page"
-            :title="t('fileCenter.empty')"
-            :hint="t('fileCenter.emptyBrowseHint')"
+            :title="searchWord ? t('fileCenter.searchEmpty') : t('fileCenter.empty')"
+            :hint="searchWord ? '' : t('fileCenter.emptyBrowseHint')"
           >
             <template #icon><icon-folder /></template>
             <template #actions>
-              <AppButton variant="primary" @click="onCreateFolder">
+              <AppButton v-if="!searchWord" variant="primary" @click="onCreateFolder">
                 <template #icon><icon-folder-add /></template>
                 {{ t('fileCenter.newFolder') }}
               </AppButton>
@@ -341,14 +404,36 @@ onMounted(() => {
 
       <!-- 全部文件：平铺分页 -->
       <a-tab-pane key="all" :title="t('fileCenter.tabs.all')">
+        <div class="file-toolbar">
+          <a-input-search
+            v-model="searchWord"
+            :placeholder="t('fileCenter.searchPlaceholder')"
+            size="small"
+            class="file-search"
+            allow-clear
+          />
+          <div class="file-toolbar__actions">
+            <AppButton
+              variant="outline"
+              size="small"
+              icon-only
+              :title="t('fileCenter.refresh')"
+              @click="loadAllFiles"
+            >
+              <template #icon><icon-refresh /></template>
+            </AppButton>
+          </div>
+        </div>
         <a-spin :loading="allLoading" class="file-spin">
-          <div v-if="allFiles.length" class="file-grid">
+          <div v-if="filteredAllFiles.length" class="file-grid">
             <FileCard
-              v-for="item in allFiles"
+              v-for="item in filteredAllFiles"
               :key="item.entry_id"
               :name="item.name"
               :source="item.source"
               :url="item.url"
+              :size="item.size"
+              :created-at="item.created_at"
               :show-ops="false"
               @click="openFile(item)"
             />
@@ -357,8 +442,8 @@ onMounted(() => {
           <AppEmpty
             v-else-if="!allLoading"
             variant="page"
-            :title="t('fileCenter.empty')"
-            :hint="t('fileCenter.emptyAllHint')"
+            :title="searchWord ? t('fileCenter.searchEmpty') : t('fileCenter.empty')"
+            :hint="searchWord ? '' : t('fileCenter.emptyAllHint')"
           >
             <template #icon><icon-folder /></template>
           </AppEmpty>
@@ -447,6 +532,17 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 隐藏的原生文件选择器（由「上传文件」按钮触发） */
+.file-upload-input {
+  display: none;
+}
+
+/* 搜索框（工具栏内定宽，窄屏自适应） */
+.file-search {
+  width: 200px;
+  max-width: 40vw;
 }
 
 .file-breadcrumb {

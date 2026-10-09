@@ -7,6 +7,7 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import moment from 'moment'
 import AppButton from '@/components/AppButton.vue'
 import AppCard from '@/components/AppCard.vue'
 import AppTag from '@/components/AppTag.vue'
@@ -20,8 +21,12 @@ const props = withDefaults(
     url?: string | null
     /** 是否展示重命名/移动/删除操作（「全部文件」视图不展示） */
     showOps?: boolean
+    /** 文件大小（字节；目录为 null） */
+    size?: number | null
+    /** 入树时间（ISO 字符串） */
+    createdAt?: string | null
   }>(),
-  { isFolder: false, source: 'upload', url: null, showOps: true },
+  { isFolder: false, source: 'upload', url: null, showOps: true, size: null, createdAt: null },
 )
 
 const emit = defineEmits<{ (e: 'rename'): void; (e: 'move'): void; (e: 'delete'): void }>()
@@ -56,6 +61,23 @@ const canUseThumb = computed(
   () => !props.isFolder && !!props.url && isImageName(props.name) && !thumbFailed.value,
 )
 const iconName = computed(() => (props.isFolder ? 'icon-folder' : fileIconName(props.name)))
+
+/** 人类可读文件大小（B / KB / MB / GB） */
+const sizeText = computed(() => {
+  if (props.isFolder || props.size === null || props.size === undefined) return ''
+  const bytes = Number(props.size)
+  if (!Number.isFinite(bytes) || bytes < 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+})
+
+/** 入树时间（简短展示） */
+const timeText = computed(() => {
+  if (!props.createdAt) return ''
+  return moment(props.createdAt).format('MM-DD HH:mm')
+})
 </script>
 
 <template>
@@ -77,6 +99,8 @@ const iconName = computed(() => (props.isFolder ? 'icon-folder' : fileIconName(p
     </template>
     <template #meta>
       <AppTag variant="brand" size="small">{{ sourceText }}</AppTag>
+      <span v-if="sizeText" class="file-card__meta-text">{{ sizeText }}</span>
+      <span v-if="timeText" class="file-card__meta-text">{{ timeText }}</span>
     </template>
     <template v-if="showOps" #actions>
       <AppButton
@@ -128,6 +152,11 @@ const iconName = computed(() => (props.isFolder ? 'icon-folder' : fileIconName(p
 
 .file-card__icon {
   font-size: 34px;
+  color: var(--aicss-muted);
+}
+
+.file-card__meta-text {
+  font-size: 11px;
   color: var(--aicss-muted);
 }
 

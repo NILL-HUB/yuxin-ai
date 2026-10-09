@@ -77,3 +77,19 @@ export const importFileCenterUpload = async (
   })
   return response.data
 }
+
+/**
+ * 用户主动上传文件到文件中心（挂入指定目录；同级重名自动加序号后缀）。
+ */
+export const uploadFileCenterFile = async (
+  file: File,
+  parentId: string | null = null,
+): Promise<FileCenterEntry> => {
+  const formData = new FormData()
+  formData.append('file', file)
+  if (parentId) formData.append('parent_id', parentId)
+  const response = await post<BaseResponse<FileCenterEntry>>('/space/files/upload', {
+    body: formData,
+  })
+  return response.data
+}
