@@ -8,14 +8,14 @@
 设计：docs/superpowers/specs/2026-10-03-mobile-remote-control-multi-device-design.md §4.6
 计划：docs/superpowers/plans/2026-10-04-approval-center-stage1.md
 
-Revision ID: f5a6b7c8d9e0
+Revision ID: b7e3f1a9c4d2
 Revises: e1f2a3b4c5d6
 """
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
 
-revision = "f5a6b7c8d9e0"
+revision = "b7e3f1a9c4d2"
 down_revision = "e1f2a3b4c5d6"
 branch_labels = None
 depends_on = None
