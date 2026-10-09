@@ -448,7 +448,10 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         <!-- 消息展示与操作 -->
         <div class="flex items-center justify-between gap-3">
           <!-- 消息数据额外展示 -->
-          <a-space class="chat-ai-message__meta">
+          <!-- 元信息：耗时与算力**仅在任务完成后回显一次**（流式期间不显示，
+               避免"从任务开始就跳秒"的观感——用户在长任务里盯着一个不断增长的
+               数字，无法判断还要等多久；完成后给出确定的总耗时才有意义）。 -->
+          <a-space v-if="!props.loading" class="chat-ai-message__meta">
             <template #split>
               <a-divider direction="vertical" class="m-0" />
             </template>

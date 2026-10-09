@@ -211,6 +211,20 @@ describe('AiMessage.vue', () => {
     expect(wrapper.text()).toContain('1.80')
   })
 
+  it('shows the latency only after the round completes (no live ticking)', async () => {
+    const wrapper = mountAiMessage({
+      answer: '',
+      latency: 1.2,
+      loading: true,
+    })
+
+    // 流式期间不显示耗时（避免"从任务开始跳秒"）
+    expect(wrapper.text()).not.toContain('1.20')
+
+    await wrapper.setProps({ loading: false, latency: 8.4 })
+    expect(wrapper.text()).toContain('8.40')
+  })
+
   it('shows technical details when the admin surface opts in', () => {
     const wrapper = mountAiMessage({
       latency: 1.8,
