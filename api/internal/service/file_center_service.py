@@ -49,20 +49,25 @@ class FileCenterService:
         `list_children` 保留纯 ORM 语义供 Agent 工具使用；本方法供 HTTP 层使用。
         """
         entries = self.list_children(account_id, parent_id=parent_id)
-        url_map = self._file_url_map(e.upload_file_id for e in entries)
-        return [
-            {
-                "id": e.id,
-                "parent_id": e.parent_id,
-                "name": e.name,
-                "is_folder": bool(e.is_folder),
-                "upload_file_id": e.upload_file_id,
-                "source": e.source,
-                "origin": e.origin,
-                "url": url_map.get(str(e.upload_file_id)) if e.upload_file_id else None,
-            }
-            for e in entries
-        ]
+        info_map = self._file_info_map(e.upload_file_id for e in entries)
+        items = []
+        for e in entries:
+            info = info_map.get(str(e.upload_file_id)) if e.upload_file_id else None
+            items.append(
+                {
+                    "id": e.id,
+                    "parent_id": e.parent_id,
+                    "name": e.name,
+                    "is_folder": bool(e.is_folder),
+                    "upload_file_id": e.upload_file_id,
+                    "source": e.source,
+                    "origin": e.origin,
+                    "url": (info or {}).get("url"),
+                    "size": (info or {}).get("size"),
+                    "created_at": e.created_at,
+                }
+            )
+        return items
 
     def list_all_files(self, *, account_id, page: int = 1, page_size: int = 20) -> dict:
         """「全部文件」视图：账号下已入树的文件节点（分页）。"""
@@ -81,19 +86,23 @@ class FileCenterService:
             .limit(page_size)
             .all()
         )
-        url_map = self._file_url_map(row.upload_file_id for row in rows)
-        items = [
-            {
-                "entry_id": str(row.id),
-                "upload_file_id": str(row.upload_file_id) if row.upload_file_id else None,
-                "name": row.name,
-                "source": row.source,
-                "origin": row.origin,
-                "organized": True,
-                "url": url_map.get(str(row.upload_file_id)) if row.upload_file_id else None,
-            }
-            for row in rows
-        ]
+        info_map = self._file_info_map(row.upload_file_id for row in rows)
+        items = []
+        for row in rows:
+            info = info_map.get(str(row.upload_file_id)) if row.upload_file_id else None
+            items.append(
+                {
+                    "entry_id": str(row.id),
+                    "upload_file_id": str(row.upload_file_id) if row.upload_file_id else None,
+                    "name": row.name,
+                    "source": row.source,
+                    "origin": row.origin,
+                    "organized": True,
+                    "url": (info or {}).get("url"),
+                    "size": (info or {}).get("size"),
+                    "created_at": row.created_at,
+                }
+            )
         return {
             "items": items,
             "total": total,
@@ -325,24 +334,50 @@ class FileCenterService:
             ),
         }
 
+    def upload_and_import(self, account, *, file, parent_id=None) -> FileCenterEntry:
+        """用户主动上传：物理落库（含配额校验）并挂入文件中心指定目录。
+
+        与 `save_generated_asset`（Agent 产物写入）互补：本方法是**用户在文件中心
+        手动上传**的统一入口。重名自动加序号后缀（`name(1).ext`），不打断上传。
+        """
+        if self.storage is None:
+            raise ValidateErrorException("存储服务不可用")
+        if parent_id is not None:
+            self._get_owned_entry(account.id, parent_id, expect_folder=True)
+        upload_file = self.storage.upload_file(file, account=account)
+        name = self._dedupe_name(account.id, parent_id, upload_file.name)
+        return self.import_upload_file(
+            account.id,
+            upload_file_id=upload_file.id,
+            parent_id=parent_id,
+            name=name,
+            source="upload",
+        )
+
     # ------------------------------------------------------------------ #
     #  内部工具
     # ------------------------------------------------------------------ #
-    def _file_url_map(self, upload_file_ids) -> dict:
-        """批量把 upload_file id 映射为可访问 URL；生成失败的项为 None。"""
-        url_map: dict = {}
+    def _file_info_map(self, upload_file_ids) -> dict:
+        """批量把 upload_file id 映射为 {url, size, mime_type}；生成失败的 url 为 None。
+
+        一次查询同时供列表展示（大小/类型）与打开（URL），避免两次查表。
+        """
+        info_map: dict = {}
         ids = [i for i in upload_file_ids if i]
         if not ids or self.storage is None:
-            return url_map
+            return info_map
         rows = db.session.query(UploadFile).filter(UploadFile.id.in_(ids)).all()
         for row in rows:
             try:
-                url_map[str(row.id)] = self.storage.get_file_url(
-                    row.key, download_name=row.name
-                )
+                url = self.storage.get_file_url(row.key, download_name=row.name)
             except Exception:
-                url_map[str(row.id)] = None
-        return url_map
+                url = None
+            info_map[str(row.id)] = {
+                "url": url,
+                "size": int(row.size or 0),
+                "mime_type": row.mime_type or "",
+            }
+        return info_map
 
     def _recycle_file(
         self, account_id, entry: FileCenterEntry, deleted_by_type: str, retention_days
@@ -431,6 +466,32 @@ class FileCenterService:
             query = query.filter(FileCenterEntry.id != exclude_id)
         if query.one_or_none() is not None:
             raise ValidateErrorException("同级已存在同名节点")
+
+    def _dedupe_name(self, account_id, parent_id, name: str) -> str:
+        """同级重名时生成 `name(1).ext` 形式的新名称（上传场景不打断用户）。"""
+
+        def occupied(candidate: str) -> bool:
+            query = db.session.query(FileCenterEntry.id).filter(
+                FileCenterEntry.account_id == account_id,
+                FileCenterEntry.name == candidate,
+            )
+            if parent_id is None:
+                query = query.filter(FileCenterEntry.parent_id.is_(None))
+            else:
+                query = query.filter(FileCenterEntry.parent_id == parent_id)
+            return query.first() is not None
+
+        base = self._validate_name(name)
+        if not occupied(base):
+            return base
+        stem, dot, ext = base.rpartition(".")
+        if not dot:  # 无扩展名：整体当主名
+            stem, ext = base, ""
+        for i in range(1, 100):
+            candidate = f"{stem}({i}).{ext}" if ext else f"{stem}({i})"
+            if not occupied(candidate):
+                return candidate
+        raise ValidateErrorException("同名文件过多，请先整理目录后再上传")
 
     def _assert_not_cycle(self, entry: FileCenterEntry, new_parent_id) -> None:
         """沿 new_parent_id 向上回溯，若遇到 entry 自身即为成环。"""

@@ -187,3 +187,45 @@ def register_routes(quart_app):
         except ValidateErrorException as exc:
             return a._json_resp(code="validate_error", message=str(exc), status=400)
         return a._ok(FileCenterEntrySchema().dump(entry))
+
+    @quart_app.post("/space/files/upload")
+    async def file_center_upload():
+        """用户主动上传文件到文件中心（multipart：file + 可选 parent_id）。
+
+        与 `/upload-files/*`（管理员专用通用上传）不同：本端点归属用户端，
+        物理落库走 `RuntimeStorageProxy`（含配额校验），并挂入虚拟目录树。
+        重名自动加序号后缀，不打断上传。
+        """
+        from quart import request
+
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.schema.file_center_schema import FileCenterEntrySchema
+        from internal.service.file_center_service import FileCenterService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+
+        files = await request.files
+        file = files.get("file")
+        if file is None or not file.filename:
+            return a._json_resp(
+                code="validate_error",
+                message="请选择要上传的文件",
+                data={"file": ["请选择要上传的文件"]},
+                status=400,
+            )
+        form = await request.form
+        parent_id = _uuid_arg(form.get("parent_id"))
+        try:
+            entry = await a._to_thread(
+                lambda: a._get_service(FileCenterService).upload_and_import(
+                    account, file=file, parent_id=parent_id
+                )
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        return a._ok(FileCenterEntrySchema().dump(entry))

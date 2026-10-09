@@ -9,6 +9,15 @@ def _field(data, key, default=None):
     return getattr(data, key, default)
 
 
+def _iso(value):
+    """datetime → ISO8601 字符串（供前端 moment 解析）；已是字符串时原样返回。"""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
 class FileCenterEntrySchema(Schema):
     id = fields.String()
     parent_id = fields.String(allow_none=True)
@@ -18,6 +27,9 @@ class FileCenterEntrySchema(Schema):
     source = fields.String()
     origin = fields.String(allow_none=True)
     url = fields.String(allow_none=True)
+    # 文件大小（字节；目录为 None）与入树时间
+    size = fields.Integer(allow_none=True)
+    created_at = fields.String(allow_none=True)
 
     @pre_dump
     def process_data(self, data, **kwargs):
@@ -33,6 +45,8 @@ class FileCenterEntrySchema(Schema):
             "source": _field(data, "source") or "upload",
             "origin": _field(data, "origin"),
             "url": _field(data, "url"),
+            "size": _field(data, "size"),
+            "created_at": _iso(_field(data, "created_at")),
         }
 
 
