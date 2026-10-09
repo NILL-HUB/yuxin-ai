@@ -298,6 +298,70 @@ class TestConversationServiceSaveAgentThoughts:
         assert persisted[0]["tool_input"]["progress"]["tool_label"] == "知识库检索"
 
 
+    def test_should_merge_streaming_message_chunks_into_single_row(self, monkeypatch):
+        """流式回答的同 id 分块合并为一行：answer 拼接、统计取末条、其余事件不动。
+
+        历史缺陷：438 条 chunk 逐条落库（每条带完整 messages JSONB + 单条 commit）
+        使流末尾延迟约 39s，前端一直停在「回答中」。
+        """
+        conversation = SimpleNamespace(id=uuid4(), is_new=False, name="自定义", summary="")
+        message = SimpleNamespace(id=uuid4(), query="hello", answer="", invoke_from=InvokeFrom.ASSISTANT_AGENT.value)
+        service = _build_service(monkeypatch, conversation, message)
+        created = []
+        monkeypatch.setattr(
+            service,
+            "create",
+            lambda *_args, **_kwargs: created.append(_kwargs) or SimpleNamespace(),
+        )
+        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
+
+        stream_id = uuid4()
+        action_thought = AgentThought(
+            id=uuid4(),
+            task_id=uuid4(),
+            event=QueueEvent.AGENT_ACTION.value,
+            tool="web_search",
+            observation="ok",
+        )
+        chunks = [
+            AgentThought(
+                id=stream_id,
+                task_id=uuid4(),
+                event=QueueEvent.AGENT_MESSAGE.value,
+                answer=part,
+                message=[{"role": "assistant", "content": part}],
+                answer_token_count=index,
+            )
+            for index, part in enumerate(["你", "好", "，我是小钰"], start=1)
+        ]
+
+        service.save_agent_thoughts(
+            account_id=uuid4(),
+            app_id=uuid4(),
+            app_config={"long_term_memory": {"enable": False}},
+            conversation_id=conversation.id,
+            message_id=message.id,
+            agent_thoughts=[action_thought, *chunks],
+            routing_decision=None,
+        )
+
+        message_rows = [
+            item for item in created
+            if item.get("event") == QueueEvent.AGENT_MESSAGE.value
+        ]
+        assert len(message_rows) == 1
+        assert message_rows[0]["answer"] == "你好，我是小钰"
+        assert message_rows[0]["answer_token_count"] == 3
+        assert message_rows[0]["message"] == [{"role": "assistant", "content": "，我是小钰"}]
+        # 其他事件逐条保留
+        assert [item.get("event") for item in created if item.get("event") == QueueEvent.AGENT_ACTION.value] == [
+            QueueEvent.AGENT_ACTION.value
+        ]
+        # 未流式输出时用合并后的完整文本兜底回填
+        assert message.answer == "你好，我是小钰"
+
+
 class TestConversationServiceBasics:
     @pytest.fixture
     def app_ctx(self, app):

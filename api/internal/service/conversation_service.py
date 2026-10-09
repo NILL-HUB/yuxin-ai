@@ -42,6 +42,52 @@ from internal.service.system_prompt_library_service import SystemPromptLibrarySe
 logger = logging.getLogger(__name__)
 
 
+def _merge_streaming_message_thoughts(
+    agent_thoughts: list[AgentThought],
+) -> list[AgentThought]:
+    """同一 id 的流式 AGENT_MESSAGE 分块合并为一条（落库专用）。
+
+    流式回答的每个 token chunk 都是一条 AGENT_MESSAGE，且每条都携带**完整 messages
+    JSONB**。逐条落库 = 数百次「带大 JSONB 的单条 commit」（实测 438 条 chunk ≈ 39s
+    流末尾延迟，前端表现为「回答已完整却一直停在回答中」）。
+
+    前端实时流本就是按 ``id + event`` upsert 合并（见 chat-stream.ts 的 upsertThought），
+    落库合并后历史回放与实时一致：每轮 LLM 输出 = 一条「回复」步骤，answer 为拼接全文。
+
+    非 AGENT_MESSAGE 事件、以及无 id 的事件原样保留（顺序不变）。
+    """
+    merged: list[AgentThought] = []
+    position_by_id: dict[str, int] = {}
+    for thought in agent_thoughts:
+        event = str(getattr(thought.event, "value", thought.event) or "")
+        thought_id = str(getattr(thought, "id", "") or "")
+        if event != QueueEvent.AGENT_MESSAGE.value or not thought_id:
+            merged.append(thought)
+            continue
+        existing = position_by_id.get(thought_id)
+        if existing is None:
+            position_by_id[thought_id] = len(merged)
+            merged.append(thought)
+            continue
+        previous = merged[existing]
+        merged[existing] = previous.model_copy(update={
+            "answer": f"{previous.answer or ''}{thought.answer or ''}",
+            "thought": f"{previous.thought or ''}{thought.thought or ''}",
+            # messages JSONB 只保留最后一条（chunk 之间只有累积差异，取末条即完整上下文）
+            "message": thought.message or previous.message,
+            "message_token_count": thought.message_token_count,
+            "message_unit_price": thought.message_unit_price,
+            "message_price_unit": thought.message_price_unit,
+            "answer_token_count": thought.answer_token_count,
+            "answer_unit_price": thought.answer_unit_price,
+            "answer_price_unit": thought.answer_price_unit,
+            "total_token_count": thought.total_token_count,
+            "total_price": thought.total_price,
+            "latency": thought.latency or previous.latency,
+        })
+    return merged
+
+
 @inject
 @dataclass
 class ConversationService(BaseService):
@@ -320,8 +366,13 @@ class ConversationService(BaseService):
     ):
         """存储智能体推理步骤消息"""
         # 1.定义变量存储推理位置及总耗时
+        # 计费/耗时口径用**原始事件列表**计算（与历史一致，不因落库合并而变化）
         position = 0
         usage_summary = summarize_agent_thoughts(agent_thoughts)
+        # 落库用合并后的列表：同一 id 的流式 AGENT_MESSAGE 分块合并为一条
+        # （流式回答每个 token chunk 一条，长回答数百条；逐条落库 = 数百次带完整
+        #  messages JSONB 的单条 commit，实测 438 条 ≈ 39s 流末尾延迟）
+        persisted_thoughts = _merge_streaming_message_thoughts(agent_thoughts)
 
         # 2.在子线程中重新查询conversation以及message，确保对象会被子线程的会话管理到
         conversation = self.get(Conversation, conversation_id)
@@ -344,7 +395,9 @@ class ConversationService(BaseService):
             return
 
         # 3.循环遍历所有的智能体推理过程执行存储操作
-        for agent_thought in agent_thoughts:
+        # last_message_thought：最后一条 AGENT_MESSAGE（循环外统一更新消息统计，见第 8 步）
+        last_message_thought: AgentThought | None = None
+        for agent_thought in persisted_thoughts:
             # 4.存储长期记忆召回、推理、消息、动作、知识库检索等步骤
             # 注意：AGENT_PROGRESS 为用户面任务进度（步骤清单/智能体卡片明细），
             # 必须落库，否则刷新页面后用户面的进度叙述会整段丢失。
@@ -400,53 +453,12 @@ class ConversationService(BaseService):
                 # 是单条分块或空 answer 的 token 统计事件，逐条覆盖会互相抹除导致
                 # 落库残缺/为空（历史缺陷：deep agent 输出 2000+ 字，落库只剩 4 字）。
                 # 因此仅当 message.answer 尚未被外层写入（为空）时才用本事件内容兜底回填。
-                has_answer_payload = bool(
-                    agent_thought.answer is not None
-                    and str(agent_thought.answer) != ""
-                )
-                current_answer = str(getattr(message, "answer", "") or "")
-                effective_answer = agent_thought.answer if has_answer_payload else None
-                answer_will_override = (
-                    has_answer_payload and not current_answer
-                )
-                # 8.更新消息信息
-                logging.info(f"Updating message {message_id} with answer: {agent_thought.answer}")
-                update_kwargs: dict[str, Any] = {
-                    "message_token_count": agent_thought.message_token_count,
-                    "message_unit_price": agent_thought.message_unit_price,
-                    "message_price_unit": agent_thought.message_price_unit,
-                    "answer_token_count": agent_thought.answer_token_count,
-                    "answer_unit_price": agent_thought.answer_unit_price,
-                    "answer_price_unit": agent_thought.answer_price_unit,
-                    "total_token_count": usage_summary.total_token_count,
-                    "total_price": usage_summary.total_price,
-                    "latency": usage_summary.latency,
-                }
-                # 消息上下文（messages JSON）有值时随事件更新（与历史行为一致）
-                if getattr(agent_thought, "message", None):
-                    update_kwargs["message"] = agent_thought.message
-                if answer_will_override:
-                    # 仅当 message.answer 尚未被外层写入（为空）时用本事件内容兜底回填，
-                    # 避免分块/统计事件覆盖外层已聚合写入的完整长文
-                    update_kwargs["answer"] = effective_answer
-                self.update(message, **update_kwargs)
-
-                # 9.检测是否开启长期记忆
-                if (app_config.get("long_term_memory") or {}).get("enable", False):
-                    self._generate_summary_and_update(
-                        conversation_id=conversation_id,
-                        query=message.query,
-                        answer=message.answer,
-                        account_id=account_id,
-                    )
-
-                # 10.处理生成新会话名称（兜底处理首轮异常导致名称未更新）
-                if conversation.is_new or conversation.name == "New Conversation":
-                    self._generate_conversation_name_and_update(
-                        conversation_id=conversation.id,
-                        query=message.query,
-                        account_id=account_id,
-                    )
+                #
+                # 逐条 UPDATE 无意义且昂贵：流式回答每个 token chunk 都是一条 AGENT_MESSAGE
+                # （长回答数百条），逐条 update 会产生数百次 UPDATE（叠加 expire_on_commit
+                # 后的重新 SELECT，实测约 580 次 DB 往返、近 40s 流末尾延迟）。
+                # 这里只记录最后一条，循环外统一更新一次（后写覆盖前写，与逐条更新等价）。
+                last_message_thought = agent_thought
 
             # 11.判断是否为停止或者错误，如果是则需要更新消息状态
             if agent_thought.event in [QueueEvent.TIMEOUT.value, QueueEvent.STOP.value, QueueEvent.ERROR.value]:
@@ -456,6 +468,62 @@ class ConversationService(BaseService):
                     error=agent_thought.observation,
                 )
                 break
+
+        # 8.统一更新消息统计信息（AGENT_MESSAGE 的最后一条 + 整轮 usage 汇总），每轮一次
+        if last_message_thought is not None:
+            has_answer_payload = bool(
+                last_message_thought.answer is not None
+                and str(last_message_thought.answer) != ""
+            )
+            current_answer = str(getattr(message, "answer", "") or "")
+            update_kwargs: dict[str, Any] = {
+                "message_token_count": last_message_thought.message_token_count,
+                "message_unit_price": last_message_thought.message_unit_price,
+                "message_price_unit": last_message_thought.message_price_unit,
+                "answer_token_count": last_message_thought.answer_token_count,
+                "answer_unit_price": last_message_thought.answer_unit_price,
+                "answer_price_unit": last_message_thought.answer_price_unit,
+                "total_token_count": usage_summary.total_token_count,
+                "total_price": usage_summary.total_price,
+                "latency": usage_summary.latency,
+            }
+            # 消息上下文（messages JSON）有值时随事件更新（与历史行为一致）
+            if getattr(last_message_thought, "message", None):
+                update_kwargs["message"] = last_message_thought.message
+            if has_answer_payload and not current_answer:
+                # 仅当 message.answer 尚未被外层写入（为空）时用事件内容兜底回填，
+                # 避免分块/统计事件覆盖外层已聚合写入的完整长文
+                update_kwargs["answer"] = last_message_thought.answer
+            logging.info(
+                "Updating message %s with answer length: %s",
+                message_id,
+                len(str(update_kwargs.get("answer") or "")),
+            )
+            self.update(message, **update_kwargs)
+
+        # 12.长期记忆汇总与会话命名：每轮各执行一次（**必须在 thought 循环之外**）
+        # 历史缺陷：这两步原先放在循环内的 AGENT_MESSAGE 分支里，而流式回答的每个 token
+        # chunk 都是一条 AGENT_MESSAGE（长回答可达数百条）——等于每轮对话触发数百次摘要
+        # LLM 调用（实测 163 条 chunk ≈ 5 分钟），流末尾长时间不结束，前端一直停在
+        # 「回答中」（用户观感：回答已完整但光标一直闪、无法发起新提问）。
+        # 命名同理：一旦命名调用失败，conversation.name 不变，会逐条 chunk 重试。
+        # 语义不变：摘要/名称只依赖 query + 最终 answer + 既有 summary，与具体 thought 无关；
+        # 且仅在**本轮确有回答**（存在 AGENT_MESSAGE）时才做——无回答的轮次（纯错误/中断）
+        # 本就没有可摘要内容，避免白调 LLM。
+        if last_message_thought is not None:
+            if (app_config.get("long_term_memory") or {}).get("enable", False):
+                self._generate_summary_and_update(
+                    conversation_id=conversation_id,
+                    query=message.query,
+                    answer=message.answer,
+                    account_id=account_id,
+                )
+            if conversation.is_new or conversation.name == "New Conversation":
+                self._generate_conversation_name_and_update(
+                    conversation_id=conversation.id,
+                    query=message.query,
+                    account_id=account_id,
+                )
 
         if usage_summary.total_token_count > 0 and self.credit_service is not None:
             self.credit_service.consume_for_message(

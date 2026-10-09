@@ -18,6 +18,7 @@ _CREATE_EVENTS = {
     QueueEvent.AGENT_THOUGHT.value,
     QueueEvent.AGENT_MESSAGE.value,
     QueueEvent.AGENT_ACTION.value,
+    QueueEvent.AGENT_PROGRESS.value,
     QueueEvent.DATASET_RETRIEVAL.value,
 }
 _TERMINAL_EVENTS = {
@@ -30,6 +31,7 @@ _RANDOM_EVENT_POOL = [
     QueueEvent.AGENT_THOUGHT.value,
     QueueEvent.AGENT_MESSAGE.value,
     QueueEvent.AGENT_ACTION.value,
+    QueueEvent.AGENT_PROGRESS.value,
     QueueEvent.DATASET_RETRIEVAL.value,
     QueueEvent.AGENT_END.value,
     QueueEvent.PING.value,
@@ -129,14 +131,19 @@ def _simulate_expected_state(
     conversation_is_new: bool,
     conversation_name: str,
 ) -> _ExpectedState:
+    """参考模型：与 save_agent_thoughts 的现行契约逐条对齐。
+
+    现行契约（2026-10-09 性能修复后）：
+    - AGENT_MESSAGE 的统计更新**每轮一次**（取最后一条 chunk），而非逐条 update；
+    - 长期记忆汇总 / 会话命名**每轮各一次**，且都在 thought 循环之外。
+    历史缺陷：这两步原在循环内逐条 AGENT_MESSAGE 执行，长回答（数百 chunk）会触发
+    数百次摘要 LLM 调用，流末尾数分钟不结束（前端一直停在「回答中」）。
+    """
     create_count = 0
-    message_answers: list[str] = []
-    message_count = 0
-    summary_count = 0
-    rename_count = 0
+    saw_agent_message = False
+    last_answer: str | None = None
     terminal_status = None
     terminal_error = ""
-    current_name = conversation_name
 
     for thought in agent_thoughts:
         event = thought.event
@@ -145,22 +152,30 @@ def _simulate_expected_state(
             create_count += 1
 
         if event == QueueEvent.AGENT_MESSAGE.value:
-            message_answers.append(thought.answer)
-            message_count += 1
-            if long_term_memory_enabled:
-                summary_count += 1
-            if conversation_is_new or current_name == "New Conversation":
-                rename_count += 1
-                if not conversation_is_new:
-                    current_name = "Renamed Topic"
+            saw_agent_message = True
+            last_answer = thought.answer
 
         if event in _TERMINAL_EVENTS:
             terminal_status = event
             terminal_error = thought.observation
             break
 
+    message_answers: list[str] = []
+    if saw_agent_message and str(last_answer or "") != "":
+        # 仅当 message.answer 尚为空时兜底回填（首写胜出语义），此处初始为空故会回填一次
+        message_answers.append(str(last_answer))
+
     total_latency = summarize_agent_thoughts(agent_thoughts).latency
-    message_latencies = [total_latency] * message_count
+    message_latencies = [total_latency] * len(message_answers)
+    summary_count = 1 if (saw_agent_message and long_term_memory_enabled) else 0
+    rename_count = (
+        1
+        if (
+            saw_agent_message
+            and (conversation_is_new or conversation_name == "New Conversation")
+        )
+        else 0
+    )
 
     return _ExpectedState(
         create_count=create_count,

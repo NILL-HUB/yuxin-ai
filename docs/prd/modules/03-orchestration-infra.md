@@ -739,3 +739,33 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹/耗时算力指标），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
 - 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
 - 旧页面级子任务看板 `SubtaskProgressPanel.vue` 及其状态（`StreamState.subtasks` / `taskPlan`）已删除；`subtask_started/running/completed` 事件仅保留在协议面（`GET /subtasks/<request_id>` 实时状态查询），前端显式识别并忽略，不再落进 `agent_thoughts`。
+
+### 15.8 流末尾持久化 N× 缺陷修复（2026-10-09，前端「卡在回答中」）
+
+**症状**（用户实测）：回答内容已完整显示，但消息底部光标一直闪、输入区仍显示"回答中"、无法发起新提问；切换会话后光标消失但仍卡在回答中（全局 loading 未复位）。等价于 **SSE 流迟迟不关闭**——前端 `handleStream` 只在响应体结束时 resolve，`loading` 也就一直为 true。
+
+**复现与取证**：容器内以真实账号发起带工具的请求，`curl --max-time 300` 到点仍未收到流关闭（退出码 28）；同时 DB 里该消息已落库（`status=normal`、`latency≈40s`）——说明业务流已跑完，卡的是**流末尾的持久化**。
+
+**根因**：`ConversationService.save_agent_thoughts` 的 thought 循环内存在 4 处「按流式 chunk 逐条执行」的 N× 开销。流式回答的每个 token chunk 都是一条 `AGENT_MESSAGE`（长回答数百条），于是：
+
+| # | 缺陷 | 代价（实测） |
+| --- | --- | --- |
+| 1 | 每条 chunk 触发一次「会话摘要」LLM 调用（`_generate_summary_and_update` 在循环内） | 163 条 chunk ≈ 5 分钟；581 条更长 |
+| 2 | 「会话命名」同样在循环内（`conversation.name` 未变时逐条重试，命名失败即 N× 重试） | 同量级 |
+| 3 | 每条 chunk 一次 `update(message, ...)`（叠加 `expire_on_commit` 后的重新 SELECT） | 数百次 DB 往返 |
+| 4 | 每条 chunk 一次 INSERT，且每条携带**完整 messages JSONB** | 438 条 ≈ 39s |
+
+**修复**：
+
+1. **摘要/命名移出循环**，每轮各执行一次；且仅在**本轮确有回答**（存在 `AGENT_MESSAGE`）时执行——无回答的轮次（纯错误/中断）本就没有可摘要内容，不再白调 LLM。
+2. **message 统计统一更新一次**：循环内只记录最后一条 `AGENT_MESSAGE`，循环外一次 `update`（取末条统计字段 + 整轮 `usage_summary`），保留「answer 首写胜出」的兜底回填语义。
+3. **落库合并**：新增 `_merge_streaming_message_thoughts`，把同一 `id` 的流式 `AGENT_MESSAGE` 分块合并为一条（answer/thought 拼接、messages JSONB 取末条、统计取末条），非 `AGENT_MESSAGE` 事件与无 id 事件原样保留、顺序不变。与前端实时流 `upsertThought`（按 `id + event` 合并）语义一致，历史回放因此与实时一致：**每轮 LLM 输出 = 一条「回复」步骤**。
+4. **计费/耗时口径不变**：`summarize_agent_thoughts` 与 `message.latency` 仍用**原始事件列表**计算，落库合并不影响计费。
+
+**实测结果**（同一账号、同类带工具请求，容器内计时）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `agent_end` → 流关闭（持久化尾巴） | 39.6s（更早版本 300s 仍未关闭） | **0.24s** |
+
+**回归测试**：`test_conversation_service_state_machine.py` 的参考模型按新契约重写（摘要/命名各 0~1 次、message 统计一次），事件池补入 `AGENT_PROGRESS`；新增合并单测 `test_should_merge_streaming_message_chunks_into_single_row`（同 id 三块 → 1 行、answer 拼接、统计取末条、其他事件不动）；新增落库用例 `test_should_persist_agent_progress_thoughts`。
