@@ -30,6 +30,17 @@ def main() -> int:
     load_project_env, app, db = _load_runtime_dependencies()
     load_project_env()
 
+    # 迁移图前置检查走单一权威守卫（git 跟踪文件为准）：重复 id / 悬空 / 环 / head 数量。
+    # 历史事故：新迁移复用已被占用的 revision id → 两条链串成 62 节点环 → 0 head，
+    # 本脚本此前只断言 len(heads)==1，报错信息无法定位（现直接打印可操作报告）。
+    from internal.migration.graph_guard import format_report, load_tracked_graph
+
+    graph = load_tracked_graph()
+    if graph is None:
+        raise RuntimeError("无法读取 git 跟踪的迁移文件（graph_guard.load_tracked_graph 返回 None）")
+    if not graph.healthy:
+        raise RuntimeError("迁移图不健康，已阻止真库升级：\n" + format_report(graph))
+
     script = ScriptDirectory(str(MIGRATION_DIR))
     heads = script.get_heads()
     if len(heads) != 1:

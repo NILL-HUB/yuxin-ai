@@ -4,77 +4,102 @@
 `o9d0e1f2a3b4`，在开发机（该文件恰好存在）不报错，但全新 clone / CI 上
 `alembic upgrade head` 会因 "Revision ... is not present" 直接崩溃。
 
-因此本测试以 **git 跟踪的文件** 为准重建迁移图（而非磁盘上的全部文件），
-断言：无悬空 down_revision、且只有一个 head。
+因此本测试以 **git 跟踪的文件** 为准重建迁移图（而非磁盘上的全部文件），断言：
+无重复 revision id、无悬空 down_revision、无环、且只有一个 head。
+
+图分析与报告由 `internal.migration.graph_guard`（单一权威）提供——本文件只做断言，
+不再自带正则/建图实现（避免两套图分析漂移）。
 """
 from __future__ import annotations
 
-import re
-import subprocess
-from pathlib import Path
-
 import pytest
 
-API_ROOT = Path(__file__).resolve().parents[3]
-REPO_ROOT = API_ROOT.parent
-VERSIONS_RELATIVE = "api/internal/migration/versions"
-
-_REVISION = re.compile(r"^revision(?:\s*:\s*[^=]+)?\s*=\s*[\"']([^\"']+)[\"']", re.M)
-_DOWN_REVISION = re.compile(r"^down_revision(?:\s*:\s*[^=]+)?\s*=\s*(.+)$", re.M)
-
-
-def _tracked_version_files() -> list[str] | None:
-    """返回 git 跟踪的迁移文件（仓库根相对路径）；非 git 仓库或缺少 git 时返回 None。"""
-    try:
-        result = subprocess.run(
-            ["git", "ls-files", VERSIONS_RELATIVE],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return [line.strip() for line in result.stdout.splitlines() if line.strip().endswith(".py")]
+from internal.migration.graph_guard import (
+    MigrationGraph,
+    assert_graph_healthy,
+    format_report,
+    load_tracked_graph,
+    parse_migrations,
+)
 
 
-def _build_graph(paths: list[Path]) -> tuple[dict[str, str], list[str]]:
-    revisions: dict[str, str] = {}
-    down_revisions: list[str] = []
-    for path in paths:
-        content = path.read_text(encoding="utf-8")
-        revision_match = _REVISION.search(content)
-        if revision_match is not None:
-            revisions[revision_match.group(1)] = path.name
-        down_match = _DOWN_REVISION.search(content)
-        if down_match is not None:
-            down_revisions.extend(re.findall(r"[\"']([^\"']+)[\"']", down_match.group(1)))
-    return revisions, down_revisions
-
-
-def test_tracked_migration_graph_has_no_dangling_down_revision():
-    """每个 down_revision 都必须能在 git 跟踪的迁移文件中找到定义方。"""
-    tracked = _tracked_version_files()
-    if tracked is None:
+def _load_graph() -> MigrationGraph:
+    graph = load_tracked_graph()
+    if graph is None:
         pytest.skip("当前环境不可用 git，跳过基于跟踪文件的迁移图校验")
+    return graph
 
-    revisions, down_revisions = _build_graph([REPO_ROOT / name for name in tracked])
-    assert revisions, "未解析到任何迁移 revision"
 
-    dangling = sorted({value for value in down_revisions if value not in revisions})
-    assert dangling == [], (
-        f"以下 down_revision 指向未被 git 跟踪的迁移，全新 clone 上 alembic 会崩溃：{dangling}"
-    )
+def test_tracked_migration_graph_is_healthy():
+    """git 跟踪的迁移图必须：无重复 id、无悬空引用、无环、恰好一个 head。
+
+    历史事故（2026-10-09）：新迁移复用了已被占用的 revision id `f5a6b7c8d9e0`，
+    两条链被串成 62 节点环 → 0 个 head → `alembic upgrade head` 崩溃、
+    新迁移长期无法落库（DB 的 alembic_version 停在旧 head）。
+    """
+    graph = _load_graph()
+    assert_graph_healthy(graph)
+
+
+def test_tracked_migration_graph_has_no_duplicate_revision_ids():
+    """重复 revision id 必须单独报出（它是「假 head / 成环」最隐蔽的成因）。"""
+    graph = _load_graph()
+    assert graph.duplicates == {}, format_report(graph)
 
 
 def test_tracked_migration_graph_has_single_head():
     """git 跟踪的迁移图必须只有一个 head，否则 `alembic upgrade head` 会报多 head。"""
-    tracked = _tracked_version_files()
-    if tracked is None:
-        pytest.skip("当前环境不可用 git，跳过基于跟踪文件的迁移图校验")
+    graph = _load_graph()
+    assert len(graph.heads) == 1, format_report(graph)
 
-    revisions, down_revisions = _build_graph([REPO_ROOT / name for name in tracked])
-    heads = sorted(name for name in revisions if name not in down_revisions)
-    assert len(heads) == 1, f"期望恰好一个迁移 head，实际为 {heads}"
+
+# ── 守卫自身的检测能力（合成图，不依赖真实仓库状态）─────────────────────────
+
+def _source(revision: str, down: str | None) -> str:
+    return f'revision = "{revision}"\ndown_revision = {down!r}\n'
+
+
+def test_guard_detects_duplicate_revision_id():
+    graph = parse_migrations({
+        "a1_old.py": _source("dup123", "root"),
+        "b1_new.py": _source("dup123", "head9"),
+        "root.py": _source("root", None),
+        "head9.py": _source("head9", "root"),
+    })
+
+    assert graph.duplicates == {"dup123": ["a1_old.py", "b1_new.py"]}
+    assert not graph.healthy
+    assert "重复 revision id" in format_report(graph)
+
+
+def test_guard_detects_cycle():
+    graph = parse_migrations({
+        "a.py": _source("a", "b"),
+        "b.py": _source("b", "a"),
+    })
+
+    assert graph.cycles, format_report(graph)
+    assert graph.heads == []
+    assert "环" in format_report(graph)
+
+
+def test_guard_detects_dangling_down_revision():
+    graph = parse_migrations({
+        "a.py": _source("a", "missing_rev"),
+    })
+
+    assert graph.dangling == ["missing_rev"]
+    assert "悬空 down_revision" in format_report(graph)
+
+
+def test_guard_accepts_multi_parent_merge_and_single_head():
+    graph = parse_migrations({
+        "root.py": _source("root", None),
+        "left.py": _source("left", "root"),
+        "right.py": _source("right", "root"),
+        "merge.py": 'revision = "merge"\ndown_revision = ("left", "right")\n',
+    })
+
+    assert graph.healthy
+    assert graph.heads == ["merge"]
+    assert format_report(graph).startswith("✓ 迁移图健康")

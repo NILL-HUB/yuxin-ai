@@ -79,7 +79,7 @@
 | builtin 工具 | `.py` + `.yaml` + `providers.yaml` 登记 **+ 运行时挂载点** | 只有工具文件与登记 |
 | 新路由 | 路由函数 **+ 在 `register_routes` 中注册** + 调用方 | 只有路由函数 |
 | 新配置项 | admin 可编辑入口 **+ 运行时读取点** | 只有表字段 |
-| 新迁移 | `down_revision` 必须指向**已被 git 跟踪**的迁移文件（悬空引用会让全新 clone / CI 上 `alembic upgrade head` 直接崩溃，而本机因文件恰好存在而不报错）；分支合并后必须收敛为**单 head** | 指向未跟踪的迁移文件；多分支各留一个 head |
+| 新迁移 | `down_revision` 必须指向**已被 git 跟踪**的迁移文件（悬空引用会让全新 clone / CI 上 `alembic upgrade head` 直接崩溃，而本机因文件恰好存在而不报错）；**`revision` id 必须全局唯一**（复用已被占用的 id 会让引用该 id 的既有迁移改指新迁移 → 两条链串成环 → **0 个 head**，`alembic upgrade head` 既不升级也不报错、新迁移静默不落库：2026-10-09 事故即 `f5a6b7c8d9e0` 被 siliconflow_tts 与审批迁移同时占用，形成 62 节点环，DB 的 `alembic_version` 长期停在旧 head）；分支合并后必须收敛为**单 head**。守卫为**单一权威** `api/internal/migration/graph_guard.py`（重复 id / 悬空 / 环 / 单 head 四项检测 + 可操作报告），由 `test/internal/migration/test_migration_graph_integrity.py` 与 `api/scripts/verify_migration_upgrade.py` 复用——**禁止再写第二套图分析** | 指向未跟踪的迁移文件；多分支各留一个 head；**revision id 撞车**（最隐蔽：成环后 alembic 静默不升级，表现为「迁移写了但 DB 没变」） |
 
 - **用调用方搜索验证，不要只信单测**：对新符号在全仓搜引用（排除 `api/test/**` 与文档），若命中只有「定义处」与「测试处」，即为断链。**单测全绿不代表能跑起来。**
 - **中间层核对字段透传**：新增字段若需跨层（服务 → 聚合 → 工具 → 前端）传递，逐层确认未被丢弃；聚合/序列化处「只挑几个字段」的白名单式赋值是丢字段高发点。同理，过滤条件必须确保**每个检索分支都受约束**，不得有分支绕过。
