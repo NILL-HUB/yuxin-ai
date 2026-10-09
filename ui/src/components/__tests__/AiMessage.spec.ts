@@ -83,31 +83,28 @@ describe('AiMessage.vue', () => {
     expect(wrapper.find('.avatar-stub').attributes('data-image-url')).toBeUndefined()
   })
 
-  it('constrains the answer bubble to the available chat column width', () => {
+  it('renders the answer as bubble-less markdown constrained by the chat column', () => {
     const wrapper = mountAiMessage({
       answer: '这是一段非常长的 AI 输出内容 '.repeat(20),
     })
 
     const root = wrapper.get('.group')
-    const bubble = wrapper.get('.message-bubble-content')
-    const bubbleClasses = bubble.classes()
+    const body = wrapper.get('.chat-ai-message__body')
 
     expect(root.classes()).toEqual(expect.arrayContaining(['max-w-full', 'min-w-0']))
-    expect(bubbleClasses).toContain('message-bubble-content')
-    expect(bubbleClasses).toContain('markdown-body')
-    expect(bubbleClasses).not.toContain('max-w-[600px]')
+    // 对齐 ZCode：助手回复无气泡（无玻璃/背景容器），只保留 markdown 正文层
+    expect(body.classes()).toContain('markdown-body')
+    expect(wrapper.find('.glass-message-bubble').exists()).toBe(false)
   })
 
-  it('uses the same width contract for the loading bubble', () => {
+  it('shows a lightweight loading row (no bubble) before the answer arrives', () => {
     const wrapper = mountAiMessage({
       answer: '',
       loading: true,
     })
 
-    const bubble = wrapper.get('.message-bubble-content')
-
-    expect(bubble.classes()).toContain('message-bubble-content')
-    expect(bubble.classes()).not.toContain('max-w-[600px]')
+    expect(wrapper.find('.chat-ai-message__loading').exists()).toBe(true)
+    expect(wrapper.find('.glass-message-bubble').exists()).toBe(false)
   })
 
   it('renders the deep agent timeline when deep step thoughts exist', () => {
@@ -207,10 +204,11 @@ describe('AiMessage.vue', () => {
       ],
     })
 
-    // 用户面默认不渲染技术细节（CoT / 深度轨迹 / 耗时算力），只渲染任务进度
+    // 用户面默认不渲染技术细节（CoT / 深度轨迹），但保留耗时与算力元信息（ZCode 同款小字行）
     expect(wrapper.find('.deep-agent-timeline').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('拆解任务')
-    expect(wrapper.text()).not.toContain('123')
+    expect(wrapper.text()).toContain('123')
+    expect(wrapper.text()).toContain('1.80')
   })
 
   it('shows technical details when the admin surface opts in', () => {
@@ -241,7 +239,7 @@ describe('AiMessage.vue', () => {
     expect(wrapper.text()).toContain('1.80')
   })
 
-  it('renders the user-facing task progress timeline for agent_progress events', () => {
+  it('renders user-facing progress cards for agent_progress events', () => {
     const wrapper = mountAiMessage({
       answer: '',
       loading: true,
@@ -262,7 +260,7 @@ describe('AiMessage.vue', () => {
       ],
     })
 
-    expect(wrapper.find('[data-test="task-progress-timeline"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="chat-progress-cards"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('知识库检索')
   })
 

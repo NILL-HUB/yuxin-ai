@@ -19,7 +19,7 @@ import ChatVideoGallery from './ChatVideoGallery.vue'
 import { useArtifactBackfillStore } from '@/stores/artifact-backfill'
 import DeepAgentTimeline from './DeepAgentTimeline.vue'
 import DeepThinkingPanel from './DeepThinkingPanel.vue'
-import TaskProgressTimeline from './TaskProgressTimeline.vue'
+import ChatProgressCards from './chat/ChatProgressCards.vue'
 import AiThinkingState from './ai-chat-ui/AiThinkingState.vue'
 import AiStreamingText from './ai-chat-ui/AiStreamingText.vue'
 import { QueueEvent } from '@/config'
@@ -218,7 +218,7 @@ const deepTimelineThoughts = computed(() => {
   ) as Record<string, unknown>[]
 })
 
-/** 用户面任务进度事件（口语化步骤 / 智能体卡片明细） */
+/** 用户面任务进度事件（口语化步骤 / 智能体卡片明细），装配逻辑见 chat-progress.ts */
 const taskProgressThoughts = computed(() => {
   return props.agent_thoughts.filter(
     (t: Record<string, unknown>) => String(t.event ?? '') === QueueEvent.agentProgress,
@@ -328,20 +328,20 @@ const handleMarkdownClick = async (event: MouseEvent) => {
     <!-- 左侧图标 -->
     <a-avatar
       v-if="avatarText"
-      :size="36"
-      class="shrink-0 text-sm bg-brand"
+      :size="28"
+      class="shrink-0 text-xs bg-brand"
     >
       {{ avatarText }}
     </a-avatar>
-    <a-avatar v-else-if="props.app?.icon" :size="36" shape="circle" class="shrink-0" :image-url="props.app?.icon" />
-    <a-avatar v-else :size="36" shape="circle" class="shrink-0 bg-brand">
+    <a-avatar v-else-if="props.app?.icon" :size="28" shape="circle" class="shrink-0" :image-url="props.app?.icon" />
+    <a-avatar v-else :size="28" shape="circle" class="shrink-0 bg-brand">
       <icon-apps />
     </a-avatar>
     <!-- 右侧名称与消息 -->
     <div class="flex-1 min-w-0 max-w-full flex flex-col items-start gap-2">
-      <!-- 应用名称 -->
-      <div class="flex items-center gap-2">
-        <div class="text-gray-700 font-bold text-sm">{{ props.app?.name }}</div>
+      <!-- 身份行：小头像 + 名称（对齐 ZCode：助手消息无气泡，身份信息轻量） -->
+      <div class="chat-ai-message__identity">
+        <div class="chat-ai-message__name">{{ props.app?.name }}</div>
         <a-tag
           v-if="props.invoke_from === 'schedule'"
           size="small"
@@ -381,16 +381,17 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         >
           <ai-thinking-state :label="t('chat.progress.thinking')" compact />
         </div>
-        <!-- 任务进度：用户面唯一进度面（口语化步骤 + 多智能体卡片明细），
-             不随 show_technical_details 隐藏——技术细节是给管理端的，进度是给用户的 -->
-        <task-progress-timeline
+        <!-- 任务进度：用户面唯一进度面（ZCode 风格内联折叠卡：任务清单 / 工具步骤 /
+             子代理卡片）。不随 show_technical_details 隐藏——技术细节是给管理端的，
+             进度是给用户的；技术细节开启时卡片展开区额外显示参数与原始结果。 -->
+        <chat-progress-cards
           :thoughts="taskProgressThoughts"
-          :loading="props.loading"
+          :technical="props.show_technical_details"
         />
         <!-- AI消息（仅在无思考框且无答案时显示加载动画，避免与思考框重复） -->
         <div
           v-if="props.loading && !hasRenderableAnswer && !hasThoughtContent"
-          class="message-bubble-content glass-message-bubble aicss-message-bubble aicss-message-bubble--loading"
+          class="chat-ai-message__loading"
         >
           <dot-flashing class="aicss-dot-flashing" />
         </div>
@@ -398,12 +399,13 @@ const handleMarkdownClick = async (event: MouseEvent) => {
           <template v-for="part in renderedTextParts" :key="part.key">
             <div
               :class="[
-                'message-bubble-content glass-message-bubble markdown-body aicss-message-bubble transition-all duration-300',
+                'chat-ai-message__body markdown-body',
+                props.message_class,
                 isCurrentPlaying ? 'ai-message-playing' : '',
               ]"
               @click="handleMarkdownClick"
             >
-              <div class="aicss-message-bubble__body" v-html="part.html"></div>
+              <div class="chat-ai-message__body-inner" v-html="part.html"></div>
               <!-- 流式期仅显示光标：不传 :text——该组件会把 text 原样输出（裸 markdown），
                    与上方 v-html 渲染层叠加显示造成「格式全掉成裸 MD」的观感
                    （2026-10-07 实测）。内容展示统一由 renderedTextParts 的 markdown 层负责。 -->
@@ -446,7 +448,7 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         <!-- 消息展示与操作 -->
         <div class="flex items-center justify-between gap-3">
           <!-- 消息数据额外展示 -->
-          <a-space v-if="props.show_technical_details" class="text-xs">
+          <a-space class="chat-ai-message__meta">
             <template #split>
               <a-divider direction="vertical" class="m-0" />
             </template>
@@ -499,68 +501,66 @@ const handleMarkdownClick = async (event: MouseEvent) => {
 </template>
 
 <style scoped>
-.glass-message-bubble {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--aicss-surface) 72%, transparent) 0%,
-    color-mix(in srgb, var(--aicss-surface-2) 58%, transparent) 100%
-  );
-  backdrop-filter: blur(30px);
-  -webkit-backdrop-filter: blur(30px);
-  border: 1.5px solid color-mix(in srgb, var(--aicss-surface) 70%, transparent);
-  box-shadow:
-    0 8px 32px var(--aicss-accent-soft),
-    inset 0 1px 0 color-mix(in srgb, var(--aicss-surface) 88%, transparent),
-    inset 0 -1px 0 color-mix(in srgb, var(--aicss-bg) 24%, transparent);
+.chat-ai-message__identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-ai-message__name {
+  color: var(--aicss-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+/* 助手正文：无气泡直出 markdown（对齐 ZCode），宽度撑满内容列 */
+.chat-ai-message__body {
+  width: 100%;
+  min-width: 0;
   color: var(--aicss-text);
-  position: relative;
-  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.72;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.aicss-message-bubble {
-  border-radius: 12px !important;
-  box-shadow: var(--aicss-shadow-card) !important;
-  background: linear-gradient(
-    180deg,
-    var(--aicss-surface) 0%,
-    var(--aicss-surface-2) 100%
-  ) !important;
-  border: 1px solid var(--aicss-border-strong) !important;
-  padding: 18px 20px !important;
-  color: var(--aicss-text) !important;
-  overflow-wrap: anywhere !important;
+.chat-ai-message__body-inner {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.aicss-message-bubble--loading {
-  min-height: 44px !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: flex-start !important;
-  padding: 14px 18px !important;
-}
-
-.aicss-message-bubble__body {
-  min-width: 0 !important;
-  color: var(--aicss-text) !important;
-  overflow-wrap: anywhere !important;
-  word-break: break-word !important;
-}
-
-.aicss-message-bubble__body :deep(p),
-.aicss-message-bubble__body :deep(ul),
-.aicss-message-bubble__body :deep(ol),
-.aicss-message-bubble__body :deep(pre),
-.aicss-message-bubble__body :deep(blockquote) {
+.chat-ai-message__body :deep(p),
+.chat-ai-message__body :deep(ul),
+.chat-ai-message__body :deep(ol),
+.chat-ai-message__body :deep(pre),
+.chat-ai-message__body :deep(blockquote) {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
 
-.aicss-message-bubble__body :deep(pre) {
+.chat-ai-message__body :deep(pre) {
   overflow-x: auto;
 }
 
-.aicss-message-bubble__body :deep(code) {
+.chat-ai-message__body :deep(code) {
   overflow-wrap: anywhere;
+}
+
+.chat-ai-message__loading {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+}
+
+.chat-ai-message__meta {
+  font-size: 12px;
+  color: var(--aicss-muted);
+}
+
+.chat-ai-message__meta :deep(.arco-divider-vertical) {
+  margin: 0;
+  border-color: var(--aicss-border);
 }
 
 .aicss-message-thinking {
@@ -582,11 +582,6 @@ const handleMarkdownClick = async (event: MouseEvent) => {
   --dot-color: var(--aicss-accent);
 }
 
-.message-bubble-content {
-  width: fit-content;
-  max-width: min(600px, 100%);
-  min-width: 0;
-}
 
 .message-artifact-card {
   width: min(420px, 100%);
@@ -627,15 +622,6 @@ const handleMarkdownClick = async (event: MouseEvent) => {
 
 .message-gallery-card {
   width: min(560px, 100%);
-}
-
-.glass-message-bubble::before {
-  content: none;
-}
-
-.glass-message-bubble:hover {
-  border-color: var(--aicss-border-strong);
-  box-shadow: var(--aicss-shadow-elevated);
 }
 
 .glass-suggestion-bubble {

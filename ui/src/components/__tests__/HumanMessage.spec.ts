@@ -38,16 +38,16 @@ describe('HumanMessage.vue', () => {
       },
     })
 
-  it('constrains the message bubble to the available chat column width', () => {
+  it('renders a token-based bubble constrained by the chat column width', () => {
     const wrapper = mountHumanMessage()
 
-    const bubble = wrapper.get('.message-bubble-content')
-    const bubbleClasses = bubble.classes()
+    const bubble = wrapper.get('.chat-user-message__bubble')
 
     expect(wrapper.get('.justify-end').classes()).toEqual(
       expect.arrayContaining(['max-w-full', 'min-w-0']),
     )
-    expect(bubbleClasses).toContain('message-bubble-content')
-    expect(bubbleClasses).not.toContain('max-w-[600px]')
+    expect(bubble.classes()).toContain('chat-user-message__bubble')
+    // 历史缺陷：气泡曾硬编码粉色玻璃拟态（rgba/渐变/blur），违反主题 token 规范
+    expect(wrapper.find('.glass-message-bubble').exists()).toBe(false)
   })
 })

@@ -93,12 +93,16 @@ export type TaskProgressPayload = {
 
 /** 从 thought 中解析用户面进度载荷（非进度事件返回 null）。 */
 export const parseTaskProgressPayload = (
-  thought: Pick<ChatThought, 'event' | 'tool_input'>,
+  thought: { event?: unknown, tool_input?: unknown },
 ): TaskProgressPayload | null => {
   if (String(thought.event ?? '') !== QueueEvent.agentProgress) {
     return null
   }
-  const toolInput = (thought.tool_input || {}) as Record<string, unknown>
+  const toolInput = (
+    thought.tool_input && typeof thought.tool_input === 'object'
+      ? thought.tool_input
+      : {}
+  ) as Record<string, unknown>
   const progress = toolInput.progress
   if (!progress || typeof progress !== 'object' || Array.isArray(progress)) {
     return null

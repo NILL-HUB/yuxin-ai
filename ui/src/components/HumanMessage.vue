@@ -34,9 +34,8 @@ const handleCopyHumanMessage = async () => {
     <div class="flex max-w-full min-w-0 items-start gap-2 group">
       <!-- 左侧昵称与消息 -->
       <div class="flex min-w-0 max-w-full flex-col items-end gap-2">
-        <!-- 账号昵称 -->
-        <div class="flex items-center gap-2">
-          <div class="text-text font-bold text-right text-sm">{{ props.account?.name }}</div>
+        <!-- 账号昵称（小字 muted，与助手身份行同一密度） -->
+        <div class="chat-user-message__identity">
           <a-tag
             v-if="props.invoke_from === 'schedule'"
             size="small"
@@ -45,12 +44,11 @@ const handleCopyHumanMessage = async () => {
           >
             {{ t('chat.schedules.task') }}
           </a-tag>
+          <div class="chat-user-message__name">{{ props.account?.name }}</div>
         </div>
-        <!-- 人类消息 -->
+        <!-- 用户消息：中性色气泡（token 化，对齐 ZCode 的克制视觉） -->
         <div class="flex max-w-full min-w-0 flex-col items-end gap-1">
-          <div
-            class="message-bubble-content glass-message-bubble px-4 py-3 rounded-2xl break-all transition-all duration-300"
-          >
+          <div class="chat-user-message__bubble">
             <a-image v-for="(image_url, idx) in props.image_urls" :key="idx" :src="String(image_url)" />
             {{ props.query }}
           </div>
@@ -63,50 +61,39 @@ const handleCopyHumanMessage = async () => {
         </div>
       </div>
       <!-- 右侧头像 -->
-      <a-avatar :size="36" shape="circle" class="shrink-0" :image-url="getUserAvatarUrl(props.account?.avatar, props.account?.name)" />
+      <a-avatar :size="28" shape="circle" class="shrink-0" :image-url="getUserAvatarUrl(props.account?.avatar, props.account?.name)" />
     </div>
   </div>
 </template>
 
 <style scoped>
-.glass-message-bubble {
-  background: linear-gradient(135deg, rgba(255, 250, 252, 0.55) 0%, rgba(255, 240, 246, 0.4) 100%);
-  backdrop-filter: blur(30px);
-  -webkit-backdrop-filter: blur(30px);
-  border: 1.5px solid rgba(255, 255, 255, 0.7);
-  box-shadow:
-    0 8px 32px rgba(233, 30, 99, 0.15),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.06);
-  color: var(--aicss-text);
-  position: relative;
-  overflow: hidden;
+.chat-user-message__identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.message-bubble-content {
+.chat-user-message__name {
+  color: var(--aicss-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: right;
+}
+
+/* 用户消息气泡：中性次级底色 + 1px 描边，无渐变/玻璃/重阴影（对齐 ZCode） */
+.chat-user-message__bubble {
   width: fit-content;
   max-width: min(600px, 100%);
   min-width: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--aicss-border);
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: var(--aicss-surface-2);
+  color: var(--aicss-text);
+  font-size: 14px;
+  line-height: 1.66;
   overflow-wrap: anywhere;
-}
-
-.glass-message-bubble::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0) 100%);
-  pointer-events: none;
-}
-
-.glass-message-bubble:hover {
-  background: linear-gradient(135deg, rgba(255, 250, 252, 0.65) 0%, rgba(255, 240, 246, 0.5) 100%);
-  border-color: rgba(238, 185, 205, 0.85);
-  box-shadow:
-    0 12px 40px rgba(233, 30, 99, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.08);
+  word-break: break-word;
 }
 </style>
