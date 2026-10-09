@@ -145,7 +145,7 @@ const {
   loadDebugConversationMessages,
 } = useGetDebugConversationMessagesWithPage({ admin: props.adminMode })
 const { loading: debugChatLoading, handleDebugChat } = useDebugChat({ admin: props.adminMode })
-const { loading: stopDebugChatLoading, handleStopDebugChat } = useStopDebugChat({
+const { handleStopDebugChat } = useStopDebugChat({
   admin: props.adminMode,
 })
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
@@ -856,15 +856,6 @@ onUnmounted(() => {
               </dynamic-scroller-item>
             </template>
           </dynamic-scroller>
-          <!-- 停止调试会话 -->
-          <div v-if="task_id && debugChatLoading" class="h-[50px] flex items-center justify-center">
-            <a-button :loading="stopDebugChatLoading" class="rounded-lg px-2" @click="handleStop">
-              <template #icon>
-                <icon-poweroff />
-              </template>
-              停止响应
-            </a-button>
-          </div>
         </div>
         <!-- 对话列表为空时展示的对话开场白 -->
         <div
@@ -924,6 +915,7 @@ onUnmounted(() => {
               :clear-loading="deleteDebugConversationLoading"
               :upload-loading="uploadFileLoading"
               :submit-loading="debugChatLoading"
+              :streaming="debugChatLoading"
               :audio-to-text-loading="audioToTextLoading"
               :is-recording="isRecording"
               :clear-title="t('appStudio.debug.clearSession')"
@@ -940,6 +932,7 @@ onUnmounted(() => {
               "
               @start-record="handleStartRecord"
               @stop-record="handleStopRecord"
+              @stop="handleStop"
               @submit="handleSubmit"
             />
           </div>
@@ -957,9 +950,9 @@ onUnmounted(() => {
 <style scoped>
 .space-apps-debug-chat {
   background:
-    radial-gradient(circle at top left, rgba(255, 250, 252, 0.82), transparent 32%),
+    radial-gradient(circle at top left, var(--aicss-accent-soft), transparent 32%),
     radial-gradient(circle at 82% 12%, rgba(255, 158, 197, 0.28), transparent 26%),
-    linear-gradient(180deg, rgba(255, 250, 252, 0.88) 0%, rgba(255, 240, 246, 0.8) 52%, rgba(253, 242, 246, 0.86) 100%);
+    linear-gradient(180deg, var(--aicss-surface) 0%, var(--aicss-surface-2) 100%);
 }
 
 .space-apps-debug-chat__ambient {
@@ -967,34 +960,12 @@ onUnmounted(() => {
 }
 
 .space-apps-debug-chat__veil {
-  background:
-    radial-gradient(circle at 50% 0%, rgba(255, 250, 252, 0.68) 0%, rgba(233, 30, 99, 0.05) 34%, rgba(233, 30, 99, 0.02) 60%, rgba(255, 250, 252, 0.18) 100%),
-    linear-gradient(180deg, rgba(255, 250, 252, 0.28) 0%, rgba(255, 250, 252, 0.08) 100%);
+  background: var(--aicss-bg-subtle);
 }
 
 .space-apps-debug-chat__surface {
   backdrop-filter: blur(14px) saturate(1.06);
   -webkit-backdrop-filter: blur(14px) saturate(1.06);
-}
-
-:deep(.space-apps-debug-chat .glass-message-bubble) {
-  background: linear-gradient(135deg, rgba(255, 250, 252, 0.74) 0%, rgba(255, 240, 246, 0.62) 100%) !important;
-  border-color: rgba(255, 250, 252, 0.9) !important;
-  box-shadow:
-    0 10px 28px rgba(233, 30, 99, 0.08),
-    inset 0 1px 0 rgba(255, 250, 252, 0.95),
-    inset 0 -1px 0 rgba(255, 250, 252, 0.4) !important;
-  backdrop-filter: blur(18px) saturate(1.08) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(1.08) !important;
-}
-
-:deep(.space-apps-debug-chat .glass-message-bubble:hover) {
-  background: linear-gradient(135deg, rgba(255, 250, 252, 0.82) 0%, rgba(255, 240, 246, 0.72) 100%) !important;
-  border-color: rgba(255, 250, 252, 0.96) !important;
-  box-shadow:
-    0 14px 36px rgba(233, 30, 99, 0.1),
-    inset 0 1px 0 rgba(255, 250, 252, 1),
-    inset 0 -1px 0 rgba(255, 250, 252, 0.5) !important;
 }
 
 :deep(.space-apps-debug-chat .glass-suggestion-bubble) {

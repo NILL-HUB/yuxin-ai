@@ -1,4 +1,11 @@
 <script setup lang="ts">
+/**
+ * 对话输入区（所有对话入口共用）。
+ *
+ * 布局对齐 ZCode：容器内自上而下 = 附件预览 → 文本域 → 工具行
+ * （左：上传 / 语音 / 清空；右：发送，流式中变停止）。
+ * 视觉一律走主题 token（--aicss-*），无玻璃/渐变/硬编码色值。
+ */
 import { computed, ref, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -31,6 +38,10 @@ const props = defineProps({
   audioToTextLoading: { type: Boolean, default: false },
   isRecording: { type: Boolean, default: false },
   isInputBreathing: { type: Boolean, default: false },
+  /** 流式生成中：发送按钮变为停止按钮 */
+  streaming: { type: Boolean, default: false },
+  /** 流式中是否允许发送（默认不允许，交由停止按钮） */
+  allowSubmitWhileStreaming: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -41,6 +52,7 @@ const emit = defineEmits([
   'start-record',
   'stop-record',
   'submit',
+  'stop',
   'input',
   'keydown',
   'focus',
@@ -53,6 +65,7 @@ const isFocused = ref(false)
 const isDragOver = ref(false)
 const localTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const localFileInputRef = ref<HTMLInputElement | null>(null)
+
 const isCompact = computed(() => props.size === 'compact')
 const canUploadImages = computed(() => props.showUploadButton && !props.uploadDisabled)
 const resolvedPlaceholder = computed(() => props.placeholder || t('chat.composer.placeholder'))
@@ -60,67 +73,20 @@ const resolvedUploadDisabledTitle = computed(
   () => props.uploadDisabledTitle || t('chat.composer.uploadDisabled'),
 )
 const resolvedClearTitle = computed(() => props.clearTitle || t('chat.composer.clearConversation'))
+const isStopMode = computed(() => props.streaming && !props.allowSubmitWhileStreaming)
+const canSubmit = computed(() => (isStopMode.value ? true : !props.submitLoading))
 
-const rootClass = computed(() => {
-  if (!props.showClearButton) return 'w-full'
+const shellClass = computed(() => [
+  'chat-composer__shell',
+  {
+    'chat-composer__shell--compact': isCompact.value,
+    'chat-composer__shell--focused': isFocused.value,
+    'chat-composer__shell--drag-over': isDragOver.value && canUploadImages.value,
+    'chat-composer__shell--breathing': props.isInputBreathing,
+  },
+])
 
-  return isCompact.value
-    ? 'grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-2.5'
-    : 'grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-3'
-})
-
-const clearButtonClass = computed(() => {
-  return [
-    'chat-composer-clear-btn',
-    isCompact.value ? 'h-9 w-9 rounded-xl' : 'h-10 w-10 rounded-xl',
-    props.clearDisabled || props.clearLoading
-      ? 'chat-composer-clear-btn--disabled'
-      : 'chat-composer-clear-btn--active',
-  ]
-})
-
-const shellClass = computed(() => {
-  return [
-    'chat-composer-shell',
-    isCompact.value
-      ? 'chat-composer-shell--compact rounded-xl px-3 py-2'
-      : 'rounded-2xl px-3 sm:px-4 py-2.5',
-    {
-      'chat-composer-shell--breathing': props.isInputBreathing,
-      'chat-composer-shell--focused': isFocused.value,
-      'chat-composer-shell--drag-over': isDragOver.value && canUploadImages.value,
-      'chat-composer-shell--with-images': props.showImagePreviews && props.imageUrls.length > 0,
-    },
-  ]
-})
-
-const inputRowClass = computed(() => {
-  return props.showUploadButton
-    ? 'grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center'
-    : 'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center'
-})
-
-const actionButtonClass = computed(() => {
-  return [
-    'chat-composer-action-btn',
-    isCompact.value ? 'h-8 w-8 rounded-[10px]' : 'h-10 w-10 rounded-xl',
-  ]
-})
-
-const textareaClass = computed(() => {
-  return [
-    'chat-composer-textarea',
-    isCompact.value ? 'chat-composer-textarea--compact' : 'chat-composer-textarea--default',
-  ]
-})
-
-const trailingActionsClass = computed(() => {
-  return ['flex shrink-0 items-center self-center', isCompact.value ? 'gap-1' : 'gap-1.5']
-})
-
-const previewSizeClass = computed(() => {
-  return isCompact.value ? 'h-9 w-9 rounded-lg' : 'h-10 w-10 rounded-lg'
-})
+const iconSizeClass = computed(() => (isCompact.value ? 'h-4 w-4' : 'h-[18px] w-[18px]'))
 
 const assignTextareaRef = (element: unknown) => {
   localTextareaRef.value = element as HTMLTextAreaElement | null
@@ -189,49 +155,18 @@ const handleBlur = (event: FocusEvent) => {
   isFocused.value = false
   emit('blur', event)
 }
+
+const handleSubmitClick = () => {
+  if (isStopMode.value) {
+    emit('stop')
+    return
+  }
+  emit('submit')
+}
 </script>
 
 <template>
-  <div :class="rootClass">
-    <button
-      v-if="showClearButton"
-      type="button"
-      :disabled="clearDisabled || clearLoading"
-      :class="clearButtonClass"
-      :title="resolvedClearTitle"
-      @click="$emit('clear')"
-    >
-      <svg
-        v-if="!clearLoading"
-        :class="isCompact ? 'h-4 w-4' : 'h-5 w-5'"
-        fill="none"
-        stroke="currentColor"
-        viewBox="0 0 24 24"
-      >
-        <path
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          stroke-width="2"
-          d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-        />
-      </svg>
-      <svg
-        v-else
-        :class="['animate-spin', isCompact ? 'h-4 w-4' : 'h-5 w-5']"
-        viewBox="0 0 24 24"
-        fill="none"
-      >
-        <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
-        <path
-          class="opacity-90"
-          d="M21 12a9 9 0 0 0-9-9"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-        />
-      </svg>
-    </button>
-
+  <div class="chat-composer" data-test="chat-composer">
     <div
       :class="shellClass"
       @click="focusTextarea"
@@ -240,120 +175,78 @@ const handleBlur = (event: FocusEvent) => {
       @dragleave.prevent="handleDragLeave"
       @drop.prevent="handleDrop"
     >
+      <!-- 附件预览（图片缩略图 + 移除） -->
       <div
         v-if="showImagePreviews && imageUrls.length > 0"
-        class="flex flex-wrap items-center gap-2"
+        class="chat-composer__attachments"
       >
         <div
           v-for="(imageUrl, index) in imageUrls"
           :key="`${imageUrl}-${index}`"
-          :class="['chat-composer-image', previewSizeClass]"
+          class="chat-composer__attachment"
         >
-          <img :src="imageUrl" alt="" class="h-full w-full object-cover" />
+          <img :src="imageUrl" alt="" />
           <button
             type="button"
-            class="chat-composer-image-remove"
+            class="chat-composer__attachment-remove"
             :title="t('chat.composer.removeImage')"
             @click.stop="$emit('remove-image', index)"
           >
-            <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M6 18L18 6M6 6l12 12"
-              />
+            <svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
         </div>
       </div>
 
-      <div :class="[inputRowClass, isCompact ? 'gap-1.5' : 'gap-2']">
-        <button
-          v-if="showUploadButton"
-          type="button"
-          :disabled="uploadLoading || uploadDisabled"
-          :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadImage')"
-          :aria-label="t('chat.composer.uploadImage')"
-          :class="[
-            actionButtonClass,
-            'text-muted hover:bg-white/20 hover:text-text disabled:opacity-60',
-          ]"
-          @click.stop="handleUpload"
-        >
-          <svg
-            v-if="!uploadLoading"
-            :class="isCompact ? 'h-4 w-4' : 'h-5 w-5'"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M12 4v16m8-8H4"
-            />
-          </svg>
-          <svg
-            v-else
-            :class="['animate-spin', isCompact ? 'h-4 w-4' : 'h-5 w-5']"
-            viewBox="0 0 24 24"
-            fill="none"
-          >
-            <circle
-              class="opacity-25"
-              cx="12"
-              cy="12"
-              r="9"
-              stroke="currentColor"
-              stroke-width="2"
-            />
-            <path
-              class="opacity-90"
-              d="M21 12a9 9 0 0 0-9-9"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
-        </button>
+      <!-- 文本域 -->
+      <textarea
+        :ref="assignTextareaRef"
+        :value="modelValue"
+        rows="1"
+        class="chat-composer__textarea"
+        :placeholder="resolvedPlaceholder"
+        @input="handleInput"
+        @keydown="$emit('keydown', $event)"
+        @focus="handleFocus"
+        @blur="handleBlur"
+      />
 
-        <input
-          type="file"
-          :ref="assignFileInputRef"
-          accept="image/*"
-          :disabled="uploadDisabled"
-          class="hidden"
-          @change="$emit('file-change', $event)"
-        />
-
-        <textarea
-          :ref="assignTextareaRef"
-          :value="modelValue"
-          rows="1"
-          :class="textareaClass"
-          :placeholder="resolvedPlaceholder"
-          @input="handleInput"
-          @keydown="$emit('keydown', $event)"
-          @focus="handleFocus"
-          @blur="handleBlur"
-        />
-
-        <div :class="trailingActionsClass">
+      <!-- 工具行：左（上传 / 语音 / 清空）· 右（发送 / 停止） -->
+      <div class="chat-composer__toolbar">
+        <div class="chat-composer__toolbar-group">
           <button
-            v-if="showVoiceButton && !audioToTextLoading && !isRecording"
+            v-if="showUploadButton"
             type="button"
-            :class="[actionButtonClass, 'text-muted hover:bg-white/20 hover:text-text']"
-            :title="t('chat.composer.startRecord')"
-            @click.stop="$emit('start-record')"
+            :disabled="uploadLoading || uploadDisabled"
+            :title="uploadDisabled ? resolvedUploadDisabledTitle : t('chat.composer.uploadImage')"
+            :aria-label="t('chat.composer.uploadImage')"
+            class="chat-composer__icon-btn"
+            @click.stop="handleUpload"
           >
             <svg
-              :class="isCompact ? 'h-4 w-4' : 'h-5 w-5'"
+              v-if="!uploadLoading"
+              :class="iconSizeClass"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
             >
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+            </svg>
+            <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
+              <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
+              <path class="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+
+          <button
+            v-if="showVoiceButton && !audioToTextLoading && !isRecording"
+            type="button"
+            class="chat-composer__icon-btn"
+            :title="t('chat.composer.startRecord')"
+            @click.stop="$emit('start-record')"
+          >
+            <svg :class="iconSizeClass" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <rect x="9" y="3" width="6" height="11" rx="3" stroke-width="1.9" />
               <path
                 stroke-linecap="round"
@@ -363,67 +256,80 @@ const handleBlur = (event: FocusEvent) => {
               />
             </svg>
           </button>
-
           <button
             v-else-if="showVoiceButton && isRecording"
             type="button"
-            :class="[
-              actionButtonClass,
-              'animate-pulse text-red-500 hover:bg-red-50/60 hover:text-red-600',
-            ]"
+            class="chat-composer__icon-btn chat-composer__icon-btn--recording"
             :title="t('chat.composer.stopRecord')"
             @click.stop="$emit('stop-record')"
           >
-            <svg :class="isCompact ? 'h-4 w-4' : 'h-5 w-5'" fill="currentColor" viewBox="0 0 24 24">
+            <svg :class="iconSizeClass" fill="currentColor" viewBox="0 0 24 24">
               <path d="M6 4h12v12H6z" />
             </svg>
           </button>
-
           <button
             v-else-if="showVoiceButton"
             type="button"
             disabled
-            :class="[actionButtonClass, 'cursor-wait text-muted']"
+            class="chat-composer__icon-btn"
             :title="t('chat.composer.transcribing')"
           >
-            <svg
-              :class="['animate-spin', isCompact ? 'h-4 w-4' : 'h-5 w-5']"
-              viewBox="0 0 24 24"
-              fill="none"
-            >
-              <circle
-                class="opacity-25"
-                cx="12"
-                cy="12"
-                r="9"
-                stroke="currentColor"
-                stroke-width="2"
-              />
-              <path
-                class="opacity-90"
-                d="M21 12a9 9 0 0 0-9-9"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-              />
+            <svg :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
+              <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
+              <path class="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
             </svg>
           </button>
 
           <button
+            v-if="showClearButton"
             type="button"
-            :disabled="submitLoading"
-            :class="[
-              actionButtonClass,
-              'text-brand-text hover:bg-brand-soft hover:text-brand-text disabled:opacity-50',
-            ]"
-            :title="t('chat.composer.sendMessage')"
-            :aria-label="t('chat.composer.sendMessage')"
-            @click.stop="$emit('submit')"
+            :disabled="clearDisabled || clearLoading"
+            class="chat-composer__icon-btn"
+            :title="resolvedClearTitle"
+            @click.stop="$emit('clear')"
           >
-            <svg :class="isCompact ? 'h-4 w-4' : 'h-5 w-5'" fill="currentColor" viewBox="0 0 24 24">
+            <svg
+              v-if="!clearLoading"
+              :class="iconSizeClass"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
               <path
-                d="M16.6915026,12.4744748 L3.50612381,13.2599618 C3.19218622,13.2599618 3.03521743,13.4170592 3.03521743,13.5741566 L1.15159189,20.0151496 C0.8376543,20.8006365 0.99,21.89 1.77946707,22.52 C2.41,22.99 3.50612381,23.1 4.13399899,22.8429026 L21.714504,14.0454487 C22.6563168,13.5741566 23.1272231,12.6315722 22.9702544,11.6889879 L4.13399899,1.16346272 C3.34915502,0.9 2.40734225,1.00636533 1.77946707,1.4776575 C0.994623095,2.10604706 0.837654326,3.0486314 1.15159189,3.99701575 L3.03521743,10.4380088 C3.03521743,10.5951061 3.19218622,10.7522035 3.50612381,10.7522035 L16.6915026,11.5376905 C16.6915026,11.5376905 17.1624089,11.5376905 17.1624089,12.0089827 C17.1624089,12.4744748 16.6915026,12.4744748 16.6915026,12.4744748 Z"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.9"
+                d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
               />
+            </svg>
+            <svg v-else :class="[iconSizeClass, 'animate-spin']" viewBox="0 0 24 24" fill="none">
+              <circle class="opacity-25" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" />
+              <path class="opacity-90" d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="chat-composer__toolbar-group">
+          <button
+            type="button"
+            :disabled="!canSubmit"
+            class="chat-composer__submit-btn"
+            :class="{ 'chat-composer__submit-btn--stop': isStopMode }"
+            :title="isStopMode ? t('chat.composer.stopResponse') : t('chat.composer.sendMessage')"
+            :aria-label="isStopMode ? t('chat.composer.stopResponse') : t('chat.composer.sendMessage')"
+            :data-test="isStopMode ? 'chat-composer-stop' : 'chat-composer-send'"
+            @click.stop="handleSubmitClick"
+          >
+            <svg
+              v-if="isStopMode"
+              :class="iconSizeClass"
+              fill="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+            </svg>
+            <svg v-else :class="iconSizeClass" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M12 19V5m0 0l-6 6m6-6l6 6" />
             </svg>
           </button>
         </div>
@@ -433,236 +339,218 @@ const handleBlur = (event: FocusEvent) => {
 </template>
 
 <style scoped>
-.chat-composer-shell {
+.chat-composer {
+  width: 100%;
   min-width: 0;
-  min-height: 56px;
+}
+
+.chat-composer__shell {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: var(--aicss-surface);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  min-width: 0;
+  padding: 10px 12px;
   border: 1px solid var(--aicss-border-strong);
-  position: relative;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 -1px 0 rgba(15, 23, 42, 0.03),
-    var(--aicss-shadow-card);
-  transition: all 0.3s ease;
-}
-
-.chat-composer-shell::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 18px;
-  right: 18px;
-  height: 2px;
-  border-radius: 2px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--aicss-accent) 58%, transparent),
-    color-mix(in srgb, var(--aicss-violet) 44%, transparent),
-    transparent
-  );
-  opacity: 0.7;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.chat-composer-shell > * {
-  position: relative;
-  z-index: 1;
-}
-
-.chat-composer-shell--compact {
-  min-height: 50px;
-  gap: 6px;
-}
-
-.chat-composer-shell--with-images {
-  min-height: auto;
-}
-
-.chat-composer-shell:focus-within,
-.chat-composer-shell--focused {
+  border-radius: 14px;
   background: var(--aicss-surface);
-  border-color: color-mix(in srgb, var(--aicss-accent) 55%, var(--aicss-border-strong));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    inset 0 -1px 0 rgba(15, 23, 42, 0.04),
-    0 0 0 4px color-mix(in srgb, var(--aicss-accent) 10%, transparent),
-    var(--aicss-shadow-elevated);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.chat-composer-shell--drag-over {
-  background: color-mix(in srgb, var(--aicss-accent-soft) 70%, var(--aicss-surface));
-  border-color: color-mix(in srgb, var(--aicss-accent) 62%, var(--aicss-border-strong));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    inset 0 -1px 0 rgba(15, 23, 42, 0.04),
-    0 0 0 4px color-mix(in srgb, var(--aicss-accent) 12%, transparent),
-    var(--aicss-shadow-elevated);
+.chat-composer__shell--compact {
+  padding: 8px 10px;
+  gap: 6px;
+  border-radius: 12px;
 }
 
-.chat-composer-shell--breathing {
-  animation: chat-composer-breathe 1.4s ease-in-out infinite;
+.chat-composer__shell--focused {
+  border-color: var(--aicss-accent);
+  box-shadow: 0 0 0 3px var(--aicss-accent-soft);
 }
 
-.chat-composer-clear-btn {
-  display: inline-flex;
+.chat-composer__shell--drag-over {
+  border-color: var(--aicss-accent);
+  background: var(--aicss-accent-soft);
+}
+
+.chat-composer__shell--breathing {
+  animation: chat-composer-breathe 2.4s ease-in-out infinite;
+}
+
+.chat-composer__attachments {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border: 1px solid transparent;
-  transition: all 0.3s ease;
+  gap: 8px;
 }
 
-.chat-composer-clear-btn--active {
+.chat-composer__attachment {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--aicss-border);
+  border-radius: var(--aicss-radius-sm, 8px);
+  overflow: hidden;
   background: var(--aicss-surface-2);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  border-color: var(--aicss-border);
-  color: var(--aicss-muted);
 }
 
-.chat-composer-clear-btn--active:hover {
-  background: var(--aicss-danger-soft);
-  color: var(--aicss-danger);
-  border-color: color-mix(in srgb, var(--aicss-danger) 34%, var(--aicss-border));
-  box-shadow: 0 8px 20px color-mix(in srgb, var(--aicss-danger) 12%, transparent);
+.chat-composer__attachment img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
-.chat-composer-clear-btn--disabled {
-  background: var(--aicss-bg-subtle);
-  border-color: var(--aicss-border);
-  color: var(--aicss-subtle);
-  cursor: not-allowed;
-  opacity: 0.72;
-}
-
-.chat-composer-action-btn {
+.chat-composer__attachment-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
-  transition:
-    color 0.2s ease,
-    background-color 0.2s ease,
-    box-shadow 0.2s ease,
-    transform 0.2s ease;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--aicss-bg) 78%, transparent);
+  color: var(--aicss-text);
+  cursor: pointer;
 }
 
-.chat-composer-action-btn:disabled {
-  cursor: not-allowed;
+.chat-composer__attachment-remove:hover {
+  background: var(--aicss-danger);
+  color: var(--aicss-surface);
 }
 
-.chat-composer-textarea {
+.chat-composer__textarea {
   width: 100%;
   min-width: 0;
+  max-height: 180px;
   margin: 0;
+  padding: 2px 2px 0;
   border: 0;
   background: transparent;
   color: var(--aicss-text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
   resize: none;
   outline: none;
   caret-color: var(--aicss-accent);
   overflow-y: auto;
   overscroll-behavior: contain;
+  field-sizing: content;
 }
 
-.chat-composer-textarea--default {
-  min-height: 36px;
+.chat-composer__shell--compact .chat-composer__textarea {
   max-height: 120px;
-  padding: 7px 0;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13.5px;
 }
 
-.chat-composer-textarea--compact {
-  min-height: 32px;
-  max-height: 96px;
-  padding: 5px 0;
-  font-size: 13px;
-  line-height: 1.45;
+.chat-composer__textarea::placeholder {
+  color: var(--aicss-muted);
 }
 
-.chat-composer-textarea::placeholder {
-  color: var(--aicss-subtle);
+.chat-composer__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
-.chat-composer-textarea:focus {
-  outline: none;
-  box-shadow: none;
+.chat-composer__toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
-.chat-composer-textarea::-webkit-scrollbar {
-  width: 4px;
-}
-
-.chat-composer-textarea::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.chat-composer-textarea::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--aicss-accent) 26%, transparent);
-  border-radius: 2px;
-}
-
-.chat-composer-textarea::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--aicss-accent) 42%, transparent);
-}
-
-.chat-composer-image {
-  position: relative;
-  overflow: hidden;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-bg-subtle);
-  box-shadow: var(--aicss-shadow-card);
-}
-
-.chat-composer-image-remove {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
+.chat-composer__icon-btn {
   display: inline-flex;
-  height: 18px;
-  width: 18px;
   align-items: center;
   justify-content: center;
-  border-radius: 9999px;
-  background: rgba(15, 23, 42, 0.72);
-  color: #fff;
-  transition: background-color 0.2s ease;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--aicss-muted);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
 }
 
-.chat-composer-image-remove:hover {
-  background: rgba(15, 23, 42, 0.88);
+.chat-composer__icon-btn:hover:not(:disabled) {
+  background: var(--aicss-surface-2);
+  color: var(--aicss-text);
+}
+
+.chat-composer__icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chat-composer__icon-btn--recording {
+  color: var(--aicss-danger);
+  animation: chat-composer-recording 1.2s ease-in-out infinite;
+}
+
+.chat-composer__submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: var(--aicss-accent);
+  color: var(--aicss-surface);
+  cursor: pointer;
+  transition: background 0.16s ease, opacity 0.16s ease;
+}
+
+.chat-composer__submit-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--aicss-accent) 86%, var(--aicss-text));
+}
+
+.chat-composer__submit-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-composer__submit-btn--stop {
+  background: var(--aicss-danger);
+}
+
+.chat-composer__submit-btn--stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--aicss-danger) 86%, var(--aicss-text));
 }
 
 @keyframes chat-composer-breathe {
-  0% {
-    background: var(--aicss-surface);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.88),
-      inset 0 -1px 0 rgba(15, 23, 42, 0.04),
-      var(--aicss-shadow-card);
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--aicss-accent-soft);
   }
   50% {
-    background: color-mix(in srgb, var(--aicss-accent-soft) 34%, var(--aicss-surface));
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.96),
-      inset 0 -1px 0 rgba(15, 23, 42, 0.04),
-      0 0 0 5px color-mix(in srgb, var(--aicss-accent) 8%, transparent),
-      var(--aicss-shadow-elevated);
+    box-shadow: 0 0 0 4px var(--aicss-accent-soft);
   }
+}
+
+@keyframes chat-composer-recording {
+  0%,
   100% {
-    background: var(--aicss-surface);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.88),
-      inset 0 -1px 0 rgba(15, 23, 42, 0.04),
-      var(--aicss-shadow-card);
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-composer__shell--breathing,
+  .chat-composer__icon-btn--recording {
+    animation: none;
   }
 }
 </style>

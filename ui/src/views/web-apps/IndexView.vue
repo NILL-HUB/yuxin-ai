@@ -113,7 +113,7 @@ const {
 } = useGetConversationMessagesWithPage()
 const { handleUpdateConversationIsPinned } = useUpdateConversationIsPinned()
 const { loading: webAppChatLoading, handleWebAppChat } = useWebAppChat()
-const { loading: stopWebAppChatLoading, handleStopWebAppChat } = useStopWebAppChat()
+const { handleStopWebAppChat } = useStopWebAppChat()
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
 const can_image_input = computed(() => {
   if (web_app.value) {
@@ -855,15 +855,6 @@ onUnmounted(() => {
             </dynamic-scroller-item>
           </template>
         </dynamic-scroller>
-        <!-- 停止调试会话 -->
-        <div v-if="task_id && webAppChatLoading" class="h-[50px] flex items-center justify-center">
-          <a-button :loading="stopWebAppChatLoading" class="rounded-lg px-2" @click="handleStop">
-            <template #icon>
-              <icon-poweroff />
-            </template>
-            停止响应
-          </a-button>
-        </div>
       </div>
       <!-- 对话列表为空时展示的对话开场白 -->
       <div
@@ -920,6 +911,7 @@ onUnmounted(() => {
             :show-voice-button="can_speech_to_text"
             :upload-loading="uploadFileLoading"
             :submit-loading="webAppChatLoading"
+            :streaming="webAppChatLoading"
             :audio-to-text-loading="audioToTextLoading"
             :is-recording="isRecording"
             :is-input-breathing="isInputBreathing"
@@ -937,6 +929,7 @@ onUnmounted(() => {
             "
             @start-record="handleStartRecord"
             @stop-record="handleStopRecord"
+            @stop="handleStop"
             @submit="handleSubmit"
           />
         </div>

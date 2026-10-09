@@ -26,7 +26,6 @@ const mocks = vi.hoisted(() => ({
   debugChatLoading: { value: false },
   deleteDebugConversationLoading: { value: false },
   getDebugConversationMessagesWithPageLoading: { value: false },
-  stopDebugChatLoading: { value: false },
   audioToTextLoading: { value: false },
   isRecording: { value: false },
   uploadFileLoading: { value: false },
@@ -146,7 +145,6 @@ vi.mock('@/hooks/use-app', async () => {
       loadDebugConversationMessages: mocks.loadDebugConversationMessages,
     }),
     useStopDebugChat: () => ({
-      loading: mocks.stopDebugChatLoading,
       handleStopDebugChat: mocks.handleStopDebugChat,
     }),
   }
@@ -206,7 +204,6 @@ describe('PreviewDebugChat', () => {
     mocks.debugChatLoading.value = false
     mocks.deleteDebugConversationLoading.value = false
     mocks.getDebugConversationMessagesWithPageLoading.value = false
-    mocks.stopDebugChatLoading.value = false
     mocks.audioToTextLoading.value = false
     mocks.isRecording.value = false
     mocks.uploadFileLoading.value = false

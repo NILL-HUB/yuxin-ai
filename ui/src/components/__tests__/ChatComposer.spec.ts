@@ -47,7 +47,7 @@ describe('ChatComposer.vue', () => {
       },
     })
 
-    const shell = wrapper.get('.chat-composer-shell')
+    const shell = wrapper.get('.chat-composer__shell')
     const file = new File(['image-bytes'], 'dragged.png', { type: 'image/png' })
 
     await shell.trigger('dragover', {
@@ -55,7 +55,7 @@ describe('ChatComposer.vue', () => {
         files: [file],
       },
     })
-    expect(shell.classes()).toContain('chat-composer-shell--drag-over')
+    expect(shell.classes()).toContain('chat-composer__shell--drag-over')
 
     await shell.trigger('drop', {
       dataTransfer: {
@@ -70,4 +70,29 @@ describe('ChatComposer.vue', () => {
     })
     expect(((emitted?.[0]?.[0] as Event).target as { files?: File[] }).files?.[0]).toBe(file)
   })
+
+  it('turns the submit button into a stop button while streaming', async () => {
+    const wrapper = mount(ChatComposer, {
+      props: { modelValue: 'hi', streaming: true },
+    })
+
+    const stopButton = wrapper.get('[data-test="chat-composer-stop"]')
+    expect(stopButton.attributes('title')).toContain('停止生成')
+
+    await stopButton.trigger('click')
+    expect(wrapper.emitted('stop')).toHaveLength(1)
+    expect(wrapper.emitted('submit')).toBeUndefined()
+  })
+
+  it('keeps sending available while streaming when explicitly allowed', async () => {
+    const wrapper = mount(ChatComposer, {
+      props: { modelValue: 'hi', streaming: true, allowSubmitWhileStreaming: true },
+    })
+
+    const sendButton = wrapper.get('[data-test="chat-composer-send"]')
+    await sendButton.trigger('click')
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+    expect(wrapper.emitted('stop')).toBeUndefined()
+  })
 })
+

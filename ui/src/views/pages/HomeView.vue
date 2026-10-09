@@ -282,10 +282,7 @@ const {
   loadAssistantAgentCapabilities,
 } = useGetAssistantAgentCapabilities()
 const { loading: assistantAgentChatLoading, handleAssistantAgentChat } = useAssistantAgentChat()
-const {
-  loading: stopAssistantAgentChatLoading,
-  handleStopAssistantAgentChat, //
-} = useStopAssistantAgentChat()
+const { handleStopAssistantAgentChat } = useStopAssistantAgentChat()
 const {
   loading: getAssistantAgentMessagesWithPageLoading,
   messages,
@@ -1885,7 +1882,7 @@ onUnmounted(() => {
               :loading="item.id === message_id && assistantAgentChatLoading"
               :latency="item.latency"
               :total_token_count="item.total_token_count"
-              message_class="glass-message-bubble bg-surface/50 backdrop-blur-md border border-border-c/60 text-text px-4 py-3 rounded-2xl break-all w-fit max-w-full shadow-lg shadow-[var(--aicss-shadow-card)]"
+              message_class="max-w-full"
               agent_thought_variant="inline"
               :agent_thought_default_visible="item.id === message_id && isStreamingResponse"
               :agent_thought_follow_latest="item.id === message_id && isStreamingResponse"
@@ -1964,22 +1961,6 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
-        <!-- 停止调试会话 -->
-        <div
-          v-if="task_id && assistantAgentChatLoading"
-          class="h-[50px] flex items-center justify-center"
-        >
-          <a-button
-            :loading="stopAssistantAgentChatLoading"
-            class="rounded-lg px-2"
-            @click="handleStop"
-          >
-            <template #icon>
-              <icon-poweroff />
-            </template>
-            {{ t('home.messages.stopResponse') }}
-          </a-button>
-        </div>
       </div>
       <!-- 对话列表为空时展示的对话开场白 -->
       <div
@@ -2017,7 +1998,7 @@ onUnmounted(() => {
             :show_agent_thought="false"
             :always_show_actions="true"
             :suggested_questions="opening_questions"
-            message_class="glass-message-bubble bg-surface/50 backdrop-blur-xl border border-border-c/80 text-text px-4 py-3 rounded-2xl break-all w-fit max-w-full shadow-xl shadow-[var(--aicss-shadow-card)]"
+            message_class="max-w-full"
             @select-suggested-question="handleSubmitQuestion"
           />
         </div>
@@ -2119,11 +2100,13 @@ onUnmounted(() => {
               :clear-loading="deleteAssistantAgentConversationLoading"
               :upload-loading="uploadFileLoading"
               :submit-loading="assistantAgentChatLoading"
+              :streaming="assistantAgentChatLoading && activeStreamRequestId !== 0"
               :audio-to-text-loading="audioToTextLoading"
               :is-recording="isRecording"
               :is-input-breathing="isInputBreathing"
               :clear-title="t('home.messages.clearConversation')"
               :placeholder="t('home.messages.sendPlaceholder')"
+              @stop="handleStop"
               @clear="handleClearConversation"
               @upload="handleTriggerFileInput"
               @file-change="(event) => handleFileChange(event)"
@@ -2204,18 +2187,6 @@ onUnmounted(() => {
 <style scoped>
 .home-page {
   background: var(--aicss-bg);
-}
-
-/* 玻璃样式 */
-.glass-message-bubble {
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--aicss-surface) 45%, transparent);
-}
-
-.home-chat-thread :deep(.glass-message-bubble),
-.home-chat-empty-state :deep(.glass-message-bubble) {
-  max-width: min(680px, 100%) !important;
 }
 
 .human-nav-preview-bubble {

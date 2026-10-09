@@ -382,21 +382,6 @@ watch(
             @dismiss="handleDismissToolConfirmation"
           />
         </div>
-        <div
-          v-if="loading && taskId"
-          class="h-[50px] flex items-center justify-center"
-        >
-          <a-button
-            :loading="stopLoading"
-            class="rounded-lg px-2"
-            @click="handleStop"
-          >
-            <template #icon>
-              <icon-poweroff />
-            </template>
-            {{ t('publicApps.debug.stopResponse') }}
-          </a-button>
-        </div>
         <div class="px-6 pt-4">
           <chat-composer
             v-model="query"
@@ -413,6 +398,7 @@ watch(
             :clear-loading="false"
             :upload-loading="uploadFileLoading"
             :submit-loading="loading"
+            :streaming="loading && !!taskId"
             :audio-to-text-loading="audioToTextLoading"
             :is-recording="isRecording"
             :clear-title="t('publicApps.debug.clearSession')"
@@ -425,6 +411,7 @@ watch(
             @remove-image="(index) => { image_urls.splice(index, 1) }"
             @start-record="() => {}"
             @stop-record="() => {}"
+            @stop="handleStop"
             @submit="handleSubmit"
           />
         </div>
