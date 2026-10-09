@@ -850,7 +850,10 @@ def _is_user_api_blocked(path: str, method: str = "GET") -> bool:
     ):
         return True
     if normalized.startswith("/tool-confirmations") and not (
-        normalized.endswith("/confirm")
+        # 列表放行：审批中心（用户端）用它列出**自己的**待审批与历史；
+        # service 层按 owner_account_id 强制过滤，不存在越权面。
+        normalized == "/tool-confirmations"
+        or normalized.endswith("/confirm")
         or normalized.endswith("/cancel")
         or normalized.endswith("/redirect")
         or (
