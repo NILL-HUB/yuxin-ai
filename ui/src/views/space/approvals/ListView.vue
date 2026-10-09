@@ -185,8 +185,7 @@ const statusParam = computed(() =>
 const load = async () => {
   loading.value = true
   try {
-    const resp = await getToolConfirmations(statusParam.value)
-    items.value = resp.data || []
+    items.value = await getToolConfirmations(statusParam.value)
   } catch {
     Message.error(t('approvals.loadFailed'))
   } finally {

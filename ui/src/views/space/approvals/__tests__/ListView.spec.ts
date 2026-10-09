@@ -99,7 +99,7 @@ const globalStubs = {
 
 const renderView = async (items: ToolConfirmation[] = [], query: Record<string, unknown> = {}) => {
   mocks.routeQuery = query
-  mocks.getToolConfirmations.mockResolvedValue({ data: items })
+  mocks.getToolConfirmations.mockResolvedValue(items)
   mocks.postToolConfirmationConfirm.mockResolvedValue({ data: {} })
   mocks.postToolConfirmationCancel.mockResolvedValue({ data: {} })
 
