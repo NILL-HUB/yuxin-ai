@@ -263,17 +263,6 @@ watch(
 
 // 9.页面DOM加载后加载数据
 onMounted(() => {
-  // 防御性清理：热重载/会话弹窗动画中断可能遗留 display:none 的空壳 modal wrapper，
-  // 它们不可见但会拦截页面点击，导致「弹窗关不掉只能刷新」。此处仅移除空壳容器，
-  // 不影响任何可见 UI 与正常弹窗生命周期。
-  requestAnimationFrame(() => {
-    document.querySelectorAll('.arco-modal-wrapper').forEach((wrapper) => {
-      const modal = wrapper.querySelector('.arco-modal')
-      if (!modal || getComputedStyle(modal).display === 'none') {
-        wrapper.remove()
-      }
-    })
-  })
   loadDatasets(true, search_word.value)
 })
 
