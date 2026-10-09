@@ -128,9 +128,8 @@ Electron 主进程（desktop/main.js，唯一入口）
   创建即通知（WS `tool_confirmation_required` + 系统推送，深链 `/approvals?confirmation_id=…`）；
   决议通知（WS `tool_confirmation_resolved`，多端收起）；兜底扫描 `scan_stale_confirmations`
   （beat 每小时 20 分，到期未决**只取消、绝不自动继续**）；前端 `/approvals` 审批中心页（确认/取消/深链高亮）。
-- **阶段 2（未实现，契约已预留）**：Agent 真正挂起-复活（弹窗后断活、确认后从检查点复活），
-  契约见 [计划](../../superpowers/plans/2026-10-04-approval-center-stage1.md)；
-  已知缺口：Agent 直建路径当前拿不到会话上下文（该两列为 NULL），阶段 2 需贯穿。
+- **阶段 2a 已落地（默认惰性，`eda1daf9`）**：复活轨道全量接线——`resume_context {suspended, thread_id, user_query}` 落库（迁移 `0f1e2d3c4b5a`）、预授权续跑（`ApprovalResumeService` 重入 `chat()` + `pre_authorized_tools`）、双保险开关 `approval_suspend_resume`（admin 配置优先、env 兜底、默认关）。
+- **剩余阶段 2b（未实现）**：挂起实现本身——`_wait_for_confirmation` 改为「登记 suspended → 结束本轮」；与开关必须原子推进。见 [计划](../../superpowers/plans/2026-10-04-approval-center-stage1.md)。
 
 ### 2. 服务器地址注入（server-config + /api/desktop-config）
 

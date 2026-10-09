@@ -22,6 +22,18 @@
 - **前端入口**：`/approvals` 审批中心页（待审批列表 + 确认/取消 + 跳转会话），
   复用既有 `ui/src/services/tool-confirmation.ts`；手机壳与 Web 壳同一套页面。
 
+## 阶段 2 进展
+
+- **阶段 2a 已落地（2026-10-04，`eda1daf9`）**：复活轨道全量接线、**默认惰性**——
+  `AgentConfig.conversation_id/pre_authorized_tools` + base_agent 预授权合并（`merge_authorized_tools`）；
+  `resume_context {suspended, thread_id, user_query}` 落库（迁移 `0f1e2d3c4b5a`，suspended 恒 False）；
+  `ApprovalResumeService`（双保险：开关 + suspended）在 `confirm()` 后触发续跑，后台线程重入
+  `chat()` 带内部续跑指令与预授权工具；`approval_suspend_resume.enabled` 默认关（env 兜底）。
+- **剩余（阶段 2b）**：挂起实现本身——把 `_wait_for_confirmation` 的「阻塞等待 + 到期按安全默认取消并继续」
+  改为「登记挂起（`resume_context.suspended=True`）→ 结束本轮（释放 worker/流）」；完成后开启开关即获得
+  完整的「断活-复活」。**开关与挂起必须原子推进**（只开开关不实现挂起不会触发续跑，安全但无效果）。
+- 建议：实现 2b 时同时开启 `agent_checkpoint`（全局控制配置）以获得"不重放已完成工具"的续跑语义。
+
 ## 阶段 2（接口契约预留，**未实现**）：Agent 真正挂起-复活
 
 目标：弹窗出现后 Agent **断活**（释放 worker/流），用户确认后从检查点**复活**，上下文与
