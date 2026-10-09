@@ -13,6 +13,8 @@ export default  {
       transcribing: '正在转写',
       sendMessage: '发送消息',
       stopResponse: '停止生成',
+      recordingStarted: '开始录音',
+      recordingFailed: '录音失败，请重试',
     },
     messages: {
       humanCopied: '用户消息已复制',

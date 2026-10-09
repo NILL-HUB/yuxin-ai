@@ -13,6 +13,8 @@ export default  {
       transcribing: 'Transcribing',
       sendMessage: 'Send message',
       stopResponse: 'Stop generating',
+      recordingStarted: 'Recording started',
+      recordingFailed: 'Recording failed, please retry',
     },
     messages: {
       humanCopied: 'User message copied',

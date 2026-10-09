@@ -810,6 +810,11 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 助手回复**无气泡**直出 markdown（`AiMessage` 去玻璃拟态）；用户消息为中性 token 气泡（`HumanMessage` 去硬编码粉色 rgba/渐变/blur）。
 - 思考/工具/子代理/任务清单均为**内联可折叠卡**（默认折叠、一行摘要、点击展开）；运行中的卡片自动展开显示实时明细。
 - 输入区改为 ZCode 布局（`ChatComposer`）：容器内自上而下 = 附件预览 → 文本域 → 工具行（左：上传/语音/清空；右：发送）；**流式中发送按钮变停止**（`streaming` prop + `@stop` 事件），各入口的页面级「停止响应」按钮块随之移除。
+- **「我的应用」面板补齐停止能力（2026-10-09）**：此前 `/my/apps` 只有 chat 没有 stop，面板流式中只能禁用发送。
+  - **实测结论**：应用调试侧的 `/apps/<app_id>/conversations/tasks/<task_id>/stop` 对普通用户返回 **403「该接口仅管理员可用」**（`app/http/support.py` 的 `_is_user_api_blocked` 把 `/apps/*` 用户端路径判为管理员专用），因此「我的应用」必须有自己的停止入口，不能复用调试侧路由。
+  - **新增** `POST /my/apps/<app_id>/chat/<task_id>/stop`：路由层 `MyAppService.get_user_app` 使用权校验（与 chat 同一道）+ `AppDebugService.stop_debug_chat(skip_owner_check=True)`（与 `debug_chat` 的同名参数对称，停止标志按 `InvokeFrom.DEBUGGER` + 当前用户 id 落 Redis）。
+  - 面板同时补齐：建议追问（并修复 `ChatMessageTimeline` 未向上转发 `selectSuggestedQuestion` 导致点击无反应——中间层丢事件）、图片输入、语音输入。
+  - 实测：容器内以真实账号 JWT 调用新接口 → `200 {"code":"success"}`；旧接口 → `403`。
 - 助手消息底部元信息（耗时/算力）常显（小字 muted），不再随技术细节开关隐藏。
 - 颜色/圆角/动效一律走 `--aicss-*` token（历史硬编码玻璃样式在 `HomeView` / `PreviewDebugChat` 的覆盖块一并清除）。
 

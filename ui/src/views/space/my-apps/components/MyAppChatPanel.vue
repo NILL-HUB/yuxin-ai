@@ -3,19 +3,26 @@
  * 我的应用 · 对话面板
  *
  * 直接复用现成的 agent 聊天框（ChatMessageTimeline + ChatComposer + AiMessage），
- * 与应用调试/商店预览保持一致的渲染能力（思考过程、产物、建议追问、工具确认）。
+ * 与应用调试/商店预览保持一致的渲染能力（思考过程、任务进度卡、产物、建议追问、
+ * 工具确认、停止生成、图片输入、语音输入）。
  *
  * 后端 agent = 用户长期记忆 + 该应用的工具插件/知识库/上下文
- * （由 `POST /my/apps/<app_id>/chat` → `AppDebugService.debug_chat` 提供）。
+ * （由 `POST /my/apps/<app_id>/chat` → `AppDebugService.debug_chat` 提供；
+ *  停止为 `POST /my/apps/<app_id>/chat/<task_id>/stop`，与 chat 同一道使用权校验）。
  */
 import ChatComposer from '@/components/ChatComposer.vue'
 import ChatMessageTimeline from '@/components/chat/ChatMessageTimeline.vue'
 import ToolConfirmationCard from '@/components/ToolConfirmationCard.vue'
+import { useGenerateSuggestedQuestions } from '@/hooks/use-ai'
+import { useAudioToText, waitForRef } from '@/hooks/use-audio'
+import { useChatImageUpload } from '@/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/hooks/use-chat-query-input'
-import { chatWithMyApp } from '@/services/my-apps'
+import { chatWithMyApp, stopMyAppChat } from '@/services/my-apps'
 import { postToolConfirmationCancel, postToolConfirmationConfirm } from '@/services/tool-confirmation'
+import { uploadImage } from '@/services/upload-file'
 import { useAccountStore } from '@/stores/account'
 import { Message } from '@arco-design/web-vue'
+import AudioRecorder from 'js-audio-recorder'
 import { computed, nextTick, onMounted, ref, watch, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -31,6 +38,12 @@ type MyAppChatMessage = RenderableStreamMessage & {
   query: string
   image_urls: string[]
   suggested_questions: string[]
+}
+
+type RecorderLike = {
+  start: () => Promise<unknown>
+  stop: () => void | Promise<unknown>
+  getWAVBlob: () => Blob
 }
 
 const props = defineProps({
@@ -60,9 +73,30 @@ const taskId = ref('')
 const conversationId = ref('')
 const toolConfirmationPrompt = ref<ToolConfirmationPrompt | null>(null)
 const timelineRef = ref<{ scrollToBottom?: () => void } | null>(null)
+const image_urls = ref<string[]>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const uploadFileLoading = ref(false)
+const isRecording = ref(false)
+const audioBlob = ref<Blob | null>(null)
+let recorder: RecorderLike | null = null
+
+const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
+const { loading: audioToTextLoading, text, handleAudioToText } = useAudioToText()
+const { triggerFileInput, handleFileChange } = useChatImageUpload({
+  imageUrls: image_urls,
+  uploadFileLoading,
+  fileInput,
+  uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
 
 const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
   queryTextareaRef.value = element
+}
+
+const setFileInputRef = (element: HTMLInputElement | null) => {
+  fileInput.value = element
 }
 
 const createStreamMessage = (queryText: string): MyAppChatMessage =>
@@ -77,7 +111,7 @@ const createStreamMessage = (queryText: string): MyAppChatMessage =>
       total_token_count: 0,
       agent_thoughts: [],
       query: queryText,
-      image_urls: [],
+      image_urls: [...image_urls.value],
       suggested_questions: [],
     },
     'my-app',
@@ -87,7 +121,9 @@ const resetConversation = () => {
   messages.value = []
   conversationId.value = ''
   toolConfirmationPrompt.value = null
+  suggested_questions.value = []
   query.value = ''
+  image_urls.value = []
 }
 
 const handleSubmit = async () => {
@@ -106,12 +142,15 @@ const handleSubmit = async () => {
     conversation_id: conversationId.value,
     billingEvents: [],
   }
+  const submitImageUrls = [...image_urls.value]
   query.value = ''
+  image_urls.value = []
+  suggested_questions.value = []
   loading.value = true
   try {
     await chatWithMyApp(
       String(props.app?.id),
-      { query: currentQuery, image_urls: [], conversation_id: conversationId.value },
+      { query: currentQuery, image_urls: submitImageUrls, conversation_id: conversationId.value },
       (eventResponse) => {
         const streamResult = applyChatStreamEvent(
           currentMessage,
@@ -137,6 +176,64 @@ const handleSubmit = async () => {
   } finally {
     loading.value = false
     taskId.value = ''
+  }
+
+  // 流结束后生成建议追问（与其他对话入口一致），挂到本轮消息上渲染
+  const completedMessageId = String(currentMessage.id || '')
+  if (completedMessageId) {
+    await handleGenerateSuggestedQuestions(completedMessageId)
+    if (suggested_questions.value.length > 0) {
+      currentMessage.suggested_questions = [...suggested_questions.value]
+    }
+  }
+}
+
+/** 停止生成：与 chat 同一道使用权校验（fork 应用的使用者也能停） */
+const handleStop = async () => {
+  if (!taskId.value || !loading.value) return
+  try {
+    await stopMyAppChat(String(props.app?.id), taskId.value)
+  } catch {
+    // 停止失败不阻塞用户：流会自行结束或超时
+  }
+}
+
+const handleSubmitQuestion = async (question: string) => {
+  query.value = question
+  await handleSubmit()
+}
+
+// 开始录音：先停止正在运行的响应（barge-in），再进入录音
+const handleStartRecord = async () => {
+  await handleStop()
+  await waitForRef(loading)
+
+  recorder = new AudioRecorder()
+  const currentRecorder = recorder
+  try {
+    isRecording.value = true
+    await currentRecorder.start()
+    Message.success(t('chat.composer.recordingStarted'))
+  } catch {
+    Message.error(t('chat.composer.recordingFailed'))
+    isRecording.value = false
+  }
+}
+
+// 停止录音：转写为文本填入输入框
+const handleStopRecord = async () => {
+  const currentRecorder = recorder
+  if (!currentRecorder) return
+  try {
+    await currentRecorder.stop()
+    audioBlob.value = currentRecorder.getWAVBlob()
+    await handleAudioToText(audioBlob.value)
+    query.value = text.value
+    await nextTick(() => adjustQueryTextareaHeight())
+  } catch {
+    Message.error(t('chat.composer.recordingFailed'))
+  } finally {
+    isRecording.value = false
   }
 }
 
@@ -208,6 +305,7 @@ onMounted(() => {
           :app="props.app"
           :loading="loading"
           :text-to-speech-enable="false"
+          @select-suggested-question="handleSubmitQuestion"
         />
       </div>
       <div
@@ -221,7 +319,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="w-full flex flex-col shrink-0 border-t border-border-c bg-surface/70 backdrop-blur">
+    <div class="w-full flex flex-col shrink-0 border-t border-border-c bg-surface">
       <div
         v-if="toolConfirmationPrompt"
         class="w-full max-w-[600px] mx-auto px-4 sm:px-6 pb-2 flex justify-center"
@@ -238,14 +336,27 @@ onMounted(() => {
           v-model="query"
           size="compact"
           :textarea-ref-setter="setQueryTextareaRef"
-          :show-upload-button="false"
-          :show-voice-button="false"
+          :file-input-ref-setter="setFileInputRef"
+          :image-urls="image_urls"
+          :show-image-previews="true"
+          :show-upload-button="true"
+          :show-voice-button="true"
           :show-clear-button="true"
           :clear-disabled="messages.length === 0"
+          :upload-loading="uploadFileLoading"
           :submit-loading="loading"
+          :streaming="loading"
+          :audio-to-text-loading="audioToTextLoading"
+          :is-recording="isRecording"
           :clear-title="t('myApps.clearSession')"
           :placeholder="t('myApps.inputPlaceholder')"
           @clear="resetConversation"
+          @stop="handleStop"
+          @upload="triggerFileInput"
+          @file-change="(event) => handleFileChange(event)"
+          @remove-image="(index) => { image_urls.splice(index, 1) }"
+          @start-record="handleStartRecord"
+          @stop-record="handleStopRecord"
           @input="() => adjustQueryTextareaHeight()"
           @keydown="(event) => handleQueryKeydown(event)"
           @submit="handleSubmit"

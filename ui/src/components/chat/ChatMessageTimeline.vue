@@ -36,6 +36,10 @@ const props = defineProps({
   textToSpeechEnable: { type: Boolean, default: true },
 })
 
+// 建议问题点击需向上转发：此前 AiMessage 的 selectSuggestedQuestion 事件在本层被丢弃，
+// 调用方（我的应用面板等）拿不到点击（历史缺陷：中间层丢事件）。
+const emit = defineEmits<{ (e: 'selectSuggestedQuestion', question: string): void }>()
+
 const scroller = ref<{ $el?: HTMLElement; scrollToBottom?: () => void } | null>(null)
 let scrollToBottomScheduled = false
 
@@ -111,6 +115,7 @@ defineExpose({ scrollToBottom })
             :loading="props.loading && item.id === props.messages[0]?.id"
             :latency="item.latency || 0"
             :total_token_count="item.total_token_count || 0"
+            @select-suggested-question="(question: string) => emit('selectSuggestedQuestion', question)"
           />
         </div>
       </dynamic-scroller-item>
