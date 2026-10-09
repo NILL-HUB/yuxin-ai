@@ -8,14 +8,14 @@
 计划：docs/superpowers/plans/2026-10-04-approval-center-stage1.md
 
 Revision ID: 0f1e2d3c4b5a
-Revises: f5a6b7c8d9e0
+Revises: b7e3f1a9c4d2
 """
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "0f1e2d3c4b5a"
-down_revision = "f5a6b7c8d9e0"
+down_revision = "b7e3f1a9c4d2"
 branch_labels = None
 depends_on = None
 

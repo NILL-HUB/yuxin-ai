@@ -481,6 +481,10 @@ class FunctionCallAgent(BaseAgent):
             if isinstance(item, dict)
         }
         loaded_skill_prompt_keys = set(state.get("loaded_skill_prompt_keys") or [])
+        # 会话级 checkpoint（thread_id = conv:<conversation_id>）会跨轮恢复 AgentState，
+        # 因此「本轮已授权 / 本轮已拒绝」必须绑定当轮 task_id（每轮唯一），
+        # 否则新一轮会继承上一轮的授权（安全）与拒绝（功能）——2026-10-09 浏览器实测。
+        current_task_marker = f"@{state.get('task_id') or ''}"
         authorized_tools = list(state.get("authorized_tools") or [])
         denied_tools = list(state.get("denied_tools") or [])
         for tool_call in tool_calls:
@@ -624,7 +628,7 @@ class FunctionCallAgent(BaseAgent):
 
                 # 本轮已被用户取消/等待超时的工具：不再重复弹审批卡与等待（模型常被拒后重试，
                 # 历史缺陷：每次重试都重新等待 600s，实测一轮被拖到 21 分钟）
-                if tool_call["name"] in denied_tools:
+                if f"{tool_call['name']}{current_task_marker}" in denied_tools:
                     tool_result = (
                         f"高风险工具 {tool_call['name']} 在本轮已被用户取消或授权超时，"
                         "本次未再请求授权。请改用无需授权的方案，或直接告知用户需要授权后再试。"
@@ -667,7 +671,8 @@ class FunctionCallAgent(BaseAgent):
                         tool_call["name"]
                     )
                     already_authorized = (
-                        tool_call["name"] in authorized_tools and not always_confirm
+                        f"{tool_call['name']}{current_task_marker}" in authorized_tools
+                        and not always_confirm
                     )
                     if (
                         not already_authorized
@@ -678,7 +683,9 @@ class FunctionCallAgent(BaseAgent):
                         )
                     ):
                         if not tool_policy.always_requires_confirmation(tool_call["name"]):
-                            authorized_tools.append(tool_call["name"])
+                            authorized_tools.append(
+                                f"{tool_call['name']}{current_task_marker}"
+                            )
                         already_authorized = True
                     if not already_authorized:
                         confirmation = self._create_tool_confirmation(
@@ -770,8 +777,9 @@ class FunctionCallAgent(BaseAgent):
                                 duration_ms=int((time.perf_counter() - start_at) * 1000),
                             )
                             # 登记「本轮已拒绝」：模型重试时不再弹卡/不再等 600s
-                            if tool_call["name"] not in denied_tools:
-                                denied_tools.append(tool_call["name"])
+                            denied_marker = f"{tool_call['name']}{current_task_marker}"
+                            if denied_marker not in denied_tools:
+                                denied_tools.append(denied_marker)
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -812,8 +820,9 @@ class FunctionCallAgent(BaseAgent):
                                 duration_ms=int((time.perf_counter() - start_at) * 1000),
                             )
                             # 登记「本轮已拒绝」：模型重试时不再弹卡/不再等 600s
-                            if tool_call["name"] not in denied_tools:
-                                denied_tools.append(tool_call["name"])
+                            denied_marker = f"{tool_call['name']}{current_task_marker}"
+                            if denied_marker not in denied_tools:
+                                denied_tools.append(denied_marker)
                             messages.append(ToolMessage(
                                 tool_call_id=tool_call["id"],
                                 content=tool_result,
@@ -858,7 +867,9 @@ class FunctionCallAgent(BaseAgent):
                                 name=tool_call["name"],
                             ))
                             continue
-                        authorized_tools.append(tool_call["name"])
+                        authorized_tools.append(
+                            f"{tool_call['name']}{current_task_marker}"
+                        )
 
                 # 用户面进度：开始执行该工具（完成后以同一 event_id 原地更新为 success/error）
                 invoke_started_at = time.perf_counter()

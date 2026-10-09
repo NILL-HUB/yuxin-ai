@@ -592,8 +592,26 @@ watch(
     const oldConversationId = normalizeConversationId(oldValue)
     if (normalizedConversationId === oldConversationId) return
 
+    // 空的 conversation_id 不代表「切换到别的会话」——清理 new_conversation 查询参数等
+    // 路由变化会把它删掉。直接忽略，避免误判为切走而放弃正在展示的轮次。
+    // 历史缺陷（2026-10-09 浏览器实测）：流中该参数被清空 → watcher 放弃本轮 →
+    // 后续 45 条正文事件全被轮次隔离拦掉，界面整段空白（后端落库却完整）。
+    if (!normalizedConversationId) return
+
     selectedConversationId.value = normalizedConversationId
-    // 切走时放弃展示旧轮次（不停止后端任务）：其事件不再写入新会话界面，
+    // 首轮由服务端创建会话后，本组件会 syncRouteConversationId 把 conversation_id 写回路由，
+    // 从而**再次触发本 watcher**。此时活跃轮次就属于这个会话，不能当作「切走」处理：
+    // 历史缺陷（2026-10-09 浏览器实测）：无条件 abandonActiveStream() 会把本轮自己放弃，
+    // 之后所有 SSE 事件被轮次隔离拦掉 → 审批卡片不弹、正文不出、进度消失。
+    const isOwnRoundRouteSync = (
+      activeStreamRequestId.value !== 0
+      && activeStreamConversationId.value === normalizedConversationId
+    )
+    if (isOwnRoundRouteSync) {
+      // 本轮消息由流式回调维护，这里不重载（重载会用历史覆盖流式中的消息对象）
+      return
+    }
+    // 切到别的会话：放弃展示旧轮次（不停止后端任务），其事件不再写入新会话界面，
     // 新会话可以立即提问；切回旧会话时从历史恢复完整内容。
     abandonActiveStream()
     if (hasHomeNewConversationQuery(route.query)) return

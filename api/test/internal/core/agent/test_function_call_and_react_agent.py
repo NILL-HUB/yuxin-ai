@@ -682,7 +682,10 @@ def test_function_call_agent_tools_node_should_authorize_high_risk_tool_then_exe
 
     assert len(tool.invocations) == 1
     assert tool.invocations[0] == {"to": "a@b.c", "subject": "hi"}
-    assert "send_email" in result["authorized_tools"]
+    # 授权登记绑定当轮 task_id（会话级 checkpoint 跨轮恢复时不得复用授权）
+    assert any(
+        entry.startswith("send_email@") for entry in result["authorized_tools"]
+    )
     confirmation_events = [
         thought
         for _, thought in agent.agent_queue_manager.published
@@ -732,7 +735,7 @@ def test_function_call_agent_tools_node_smart_approval_auto_approves(monkeypatch
     result = agent._tools_node(state)
 
     assert len(tool.calls) == 1
-    assert "send_email" in result["authorized_tools"]
+    assert any(entry.startswith("send_email@") for entry in result["authorized_tools"])
     assert not [
         thought
         for _, thought in agent.agent_queue_manager.published
@@ -857,9 +860,11 @@ def test_function_call_agent_tools_node_should_skip_authorization_when_already_a
         _NodeLLM(features=[]),
         _build_agent_config(tools=[tool]),
     )
+    round_task_id = uuid4()
     state = {
-        "task_id": uuid4(),
-        "authorized_tools": ["send_email"],
+        "task_id": round_task_id,
+        # 轮内已授权登记绑定当轮 task_id（会话级 checkpoint 跨轮恢复不得复用授权）
+        "authorized_tools": [f"send_email@{round_task_id}"],
         "messages": [
             AIMessage(
                 content="",
@@ -881,7 +886,7 @@ def test_function_call_agent_tools_node_should_skip_authorization_when_already_a
         thought.event == QueueEvent.TOOL_CONFIRMATION_REQUIRED
         for _, thought in agent.agent_queue_manager.published
     )
-    assert "send_email" in result["authorized_tools"]
+    assert any(entry.startswith("send_email@") for entry in result["authorized_tools"])
 
 
 def test_user_visible_os_file_result_should_strip_markdown_and_token():
@@ -1004,7 +1009,7 @@ def test_function_call_agent_should_not_reask_denied_tool(monkeypatch):
     }
 
     first = agent._tools_node(state)
-    assert "send_email" in first["denied_tools"]
+    assert any(entry.startswith("send_email@") for entry in first["denied_tools"])
     assert len(confirmation_calls) == 1
     assert tool.invocations == []
 
