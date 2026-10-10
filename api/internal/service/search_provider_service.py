@@ -14,7 +14,7 @@ import hashlib
 import logging
 from decimal import Decimal
 from typing import Any
-from uuid import NAMESPACE_DNS, UUID, uuid5
+from uuid import NAMESPACE_DNS, UUID, uuid4, uuid5
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,8 @@ SEARCH_MODEL_NAME = "web-search"
 SEARCH_SELL_PRICE_PER_CALL = "0.020000"
 # 搜索特性的 feature_key（billable 开关挂 public_ai_feature_config）
 SEARCH_FEATURE_KEY = "web_search"
+# 用量事件来源标识（billing_usage_event.source_type，供对账/毛利按能力聚合）
+SEARCH_USAGE_SOURCE = "web_search"
 # 流水描述
 SEARCH_CONSUME_DESCRIPTION = "网页搜索"
 
@@ -258,4 +260,48 @@ def charge_search(
     result["unit"] = plan.unit
     result["cost_credits"] = plan.cost_credits
     result["margin_credits"] = plan.margin_credits
+    _record_usage_event(
+        task_id=task_id,
+        model_id=model_id,
+        plan=plan,
+        charged_credits=result.get("actual_compute_units"),
+    )
     return result
+
+
+def _record_usage_event(*, task_id: str, model_id: str, plan, charged_credits) -> None:
+    """按次对账事件（billing_usage_event）：source_type='web_search'，quantity/unit 记通用计量。
+
+    与模型调用共用同一张对账表，使毛利（estimated − cost）可按能力聚合；
+    失败仅告警不影响主流程（扣费与流水已由 CreditTransaction 保障）。
+    """
+    from datetime import UTC, datetime
+
+    from internal.model.billing import BillingUsageEvent
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    try:
+        _session().add(
+            BillingUsageEvent(
+                # billing.py 各表 id/created_at 统一依赖 pg 服务端默认（uuid_generate_v4 /
+                # CURRENT_TIMESTAMP），无 Python 侧默认；此处显式赋值，保证 sqlite（测试）
+                # 与 pg（生产）行为一致
+                id=uuid4(),
+                created_at=now,
+                task_id=str(task_id or ""),
+                model_id=str(model_id),
+                source_type=SEARCH_USAGE_SOURCE,
+                billing_basis=plan.billing_basis,
+                quantity=plan.quantity,
+                unit=plan.unit,
+                is_estimated=False,
+                estimated_credits=plan.sell_credits,
+                actual_credits=int(charged_credits or 0),
+                cost_credits=plan.cost_credits,
+                moment=now,
+            )
+        )
+        _session().commit()
+    except Exception:
+        _session().rollback()
+        logger.warning("搜索对账事件写入失败 task_id=%s", task_id, exc_info=True)

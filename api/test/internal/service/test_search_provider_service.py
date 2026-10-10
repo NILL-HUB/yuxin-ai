@@ -157,6 +157,20 @@ def test_charge_search_charges_per_call_units_and_is_idempotent(model_pool_db, m
     assert result["quantity"] == 1
     assert result["unit"] == "call"
 
+    # 对账事件：与模型调用同表，source_type='web_search'，quantity/unit 记计量
+    from internal.model.billing import BillingUsageEvent
+
+    events = (
+        model_pool_db.session.query(BillingUsageEvent)
+        .filter_by(source_type="web_search")
+        .all()
+    )
+    assert len(events) == 1
+    assert events[0].quantity == 1
+    assert events[0].unit == "call"
+    assert events[0].estimated_credits == 2      # 售价 0.02 元 → 2 算力
+    assert events[0].cost_credits >= 1           # 成本 0.0036 元 → 1 算力（ceil）
+
     # 同一 idempotency 输入 → 同一 source_id（幂等键稳定）
     first_source_id = captured["source_id"]
     svc.charge_search(
