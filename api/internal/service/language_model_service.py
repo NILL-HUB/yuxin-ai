@@ -832,7 +832,7 @@ class LanguageModelService(BaseService):
         """从数据库查询 provider 凭证。"""
         from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
         from internal.model.model_provider_entity import ModelProviderConfig
-        from internal.service.admin_model_pool_service import _decrypt_key_value, normalize_provider_base_url
+        from internal.service.admin_model_pool_service import decrypt_key_value, normalize_provider_base_url
 
         if not provider and not model_type:
             return {}
@@ -864,7 +864,7 @@ class LanguageModelService(BaseService):
         ).first()
 
         return {
-            "api_key": _decrypt_key_value(key.key_value_encrypted),
+            "api_key": decrypt_key_value(key.key_value_encrypted),
             "base_url": (
                 normalize_provider_base_url(
                     provider_config.default_base_url,
@@ -1846,7 +1846,7 @@ class LanguageModelService(BaseService):
         from internal.core.language_model.model_class_registry import ModelClassRegistry
         from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
         from internal.model.model_provider_entity import ModelProviderConfig
-        from internal.service.admin_model_pool_service import _decrypt_key_value, normalize_provider_base_url
+        from internal.service.admin_model_pool_service import decrypt_key_value, normalize_provider_base_url
 
         model = self.db.session.query(ModelPoolConfig).filter(
             ModelPoolConfig.status == "active",
@@ -1871,7 +1871,7 @@ class LanguageModelService(BaseService):
         )
         kwargs = {
             "model": model.model_name,
-            "api_key": _decrypt_key_value(key.key_value_encrypted),
+            "api_key": decrypt_key_value(key.key_value_encrypted),
             "temperature": 1,
             # 输出长度上限优先取模型池配置，未配置时兜底 8000
             "max_tokens": (model.max_output_tokens or 0) or 8000,

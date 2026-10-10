@@ -22,7 +22,7 @@ from internal.service.desktop_device_service import (
     DesktopDeviceService,
     _utcnow_naive,
 )
-from internal.service.tool_credential_encryptor import _encrypt_value
+from internal.service.tool_credential_encryptor import encrypt_value
 
 
 class _QueryStub:
@@ -108,7 +108,7 @@ def test_register_updates_existing_device_idempotently():
         name="旧名",
         platform="win32",
         bridge_origin="http://old:1",
-        bridge_token_encrypted=_encrypt_value("old-token"),
+        bridge_token_encrypted=encrypt_value("old-token"),
         is_default=True,
         status="offline",
     )
@@ -150,7 +150,7 @@ def test_resolve_bridge_returns_decrypted_token():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9876/",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=True,
         status="online",
     )
@@ -190,7 +190,7 @@ def test_list_devices_masks_token():
         name="我的电脑",
         platform="win32",
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=True,
         status="online",
     )
@@ -210,7 +210,7 @@ def test_revoke_marks_device_revoked():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=True,
         status="online",
     )
@@ -309,7 +309,7 @@ def test_resolve_bridge_filters_by_heartbeat_lease():
         device_id="dev-1",
         account_id=uuid4(),
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=True,
         status="online",
         last_seen_at=_utcnow_naive(),
@@ -376,7 +376,7 @@ def test_update_device_renames_and_strips():
         name="旧名",
         platform="win32",
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=False,
         status="online",
     )
@@ -397,7 +397,7 @@ def test_update_device_sets_default_and_unsets_others():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=False,
         status="online",
     )
@@ -407,7 +407,7 @@ def test_update_device_sets_default_and_unsets_others():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9877",
-        bridge_token_encrypted=_encrypt_value("secret-token-2"),
+        bridge_token_encrypted=encrypt_value("secret-token-2"),
         is_default=True,
         status="online",
     )
@@ -430,7 +430,7 @@ def test_update_device_allows_unsetting_default():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=True,
         status="online",
     )
@@ -463,7 +463,7 @@ def test_update_device_rejects_overlong_name():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=False,
         status="online",
     )
@@ -480,7 +480,7 @@ def test_update_device_rejects_default_for_revoked_device():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9876",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         is_default=False,
         status="revoked",
     )
@@ -499,7 +499,7 @@ def test_resolve_bridge_for_returns_decrypted_token():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9877/",
-        bridge_token_encrypted=_encrypt_value("device-token"),
+        bridge_token_encrypted=encrypt_value("device-token"),
         is_default=False,
         status="online",
         last_seen_at=_utcnow_naive(),
@@ -524,7 +524,7 @@ def test_device_bindable_true_for_online_device():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9877",
-        bridge_token_encrypted=_encrypt_value("t"),
+        bridge_token_encrypted=encrypt_value("t"),
         is_default=False,
         status="online",
     )
@@ -540,7 +540,7 @@ def test_device_bindable_false_for_revoked_or_missing():
         name="",
         platform="",
         bridge_origin="http://host.docker.internal:9877",
-        bridge_token_encrypted=_encrypt_value("t"),
+        bridge_token_encrypted=encrypt_value("t"),
         is_default=False,
         status="revoked",
     )
@@ -628,7 +628,7 @@ def test_register_heartbeat_does_not_emit(monkeypatch):
     """心跳（已在线设备重复注册）不得每次广播，避免 60s 一次的通知噪音。"""
     device = DesktopDevice(
         device_id="dev-1", account_id=uuid4(), name="", platform="",
-        bridge_origin="http://h:1", bridge_token_encrypted=_encrypt_value("t"),
+        bridge_origin="http://h:1", bridge_token_encrypted=encrypt_value("t"),
         is_default=True, status="online",
     )
     emitted = _capture_device_emits(monkeypatch)
@@ -644,7 +644,7 @@ def test_register_heartbeat_does_not_emit(monkeypatch):
 def test_register_emits_when_transitioning_offline_to_online(monkeypatch):
     device = DesktopDevice(
         device_id="dev-1", account_id=uuid4(), name="", platform="",
-        bridge_origin="http://h:1", bridge_token_encrypted=_encrypt_value("t"),
+        bridge_origin="http://h:1", bridge_token_encrypted=encrypt_value("t"),
         is_default=True, status="offline",
     )
     emitted = _capture_device_emits(monkeypatch)
@@ -660,7 +660,7 @@ def test_register_emits_when_transitioning_offline_to_online(monkeypatch):
 def test_revoke_emits_revoked(monkeypatch):
     device = DesktopDevice(
         device_id="dev-1", account_id=uuid4(), name="", platform="",
-        bridge_origin="http://h:1", bridge_token_encrypted=_encrypt_value("t"),
+        bridge_origin="http://h:1", bridge_token_encrypted=encrypt_value("t"),
         is_default=True, status="online",
     )
     emitted = _capture_device_emits(monkeypatch)
@@ -678,7 +678,7 @@ def test_verify_bridge_token_accepts_matching_token():
         device_id="dev-1",
         account_id=uuid4(),
         bridge_origin="http://h:1",
-        bridge_token_encrypted=_encrypt_value("secret-token"),
+        bridge_token_encrypted=encrypt_value("secret-token"),
         status="online",
     )
     session = _SessionStub([_QueryStub(first_result=device)])
@@ -689,11 +689,11 @@ def test_verify_bridge_token_accepts_matching_token():
 def test_verify_bridge_token_rejects_wrong_revoked_or_missing():
     wrong = DesktopDevice(
         device_id="dev-1", account_id=uuid4(), bridge_origin="http://h:1",
-        bridge_token_encrypted=_encrypt_value("secret-token"), status="online",
+        bridge_token_encrypted=encrypt_value("secret-token"), status="online",
     )
     revoked = DesktopDevice(
         device_id="dev-1", account_id=uuid4(), bridge_origin="http://h:1",
-        bridge_token_encrypted=_encrypt_value("secret-token"), status="revoked",
+        bridge_token_encrypted=encrypt_value("secret-token"), status="revoked",
     )
 
     assert _service(_SessionStub([_QueryStub(first_result=wrong)])).verify_bridge_token("dev-1", "other") is False

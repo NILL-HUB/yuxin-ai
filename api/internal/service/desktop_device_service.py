@@ -17,7 +17,7 @@ from internal.exception import NotFoundException, ValidateErrorException
 from internal.model import DesktopDevice
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
-from .tool_credential_encryptor import _decrypt_value, _encrypt_value
+from .tool_credential_encryptor import decrypt_value, encrypt_value
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ class DesktopDeviceService(BaseService):
         if not bridge_token:
             raise ValidateErrorException("bridge_token 不能为空")
 
-        token_encrypted = _encrypt_value(bridge_token)
+        token_encrypted = encrypt_value(bridge_token)
         existing = (
             self.db.session.query(DesktopDevice)
             .filter(
@@ -165,7 +165,7 @@ class DesktopDeviceService(BaseService):
         if not device.bridge_origin or not device.bridge_token_encrypted:
             return None
         try:
-            token = _decrypt_value(device.bridge_token_encrypted)
+            token = decrypt_value(device.bridge_token_encrypted)
         except ValueError:
             logger.warning("桌面设备 token 解密失败 device=%s", device.device_id)
             return None
@@ -196,7 +196,7 @@ class DesktopDeviceService(BaseService):
         if not device.bridge_origin or not device.bridge_token_encrypted:
             return None
         try:
-            token = _decrypt_value(device.bridge_token_encrypted)
+            token = decrypt_value(device.bridge_token_encrypted)
         except ValueError:
             logger.warning("指定设备 token 解密失败 device=%s", device_id)
             return None
@@ -267,7 +267,7 @@ class DesktopDeviceService(BaseService):
         if device is None or device.status == "revoked" or not device.bridge_token_encrypted:
             return False
         try:
-            expected = _decrypt_value(device.bridge_token_encrypted)
+            expected = decrypt_value(device.bridge_token_encrypted)
         except ValueError:
             logger.warning("设备 token 解密失败 device=%s", device_id)
             return False

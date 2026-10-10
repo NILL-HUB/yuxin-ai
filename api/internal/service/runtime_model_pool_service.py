@@ -9,7 +9,7 @@ from injector import inject
 from internal.core.language_model.language_model_manager import LanguageModelManager
 from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig, ModelTierPolicy
 from internal.model.model_provider_entity import ModelProviderConfig
-from internal.service.admin_model_pool_service import _decrypt_key_value, CONTEXT_LESS_MODEL_TYPES, normalize_provider_base_url
+from internal.service.admin_model_pool_service import decrypt_key_value, CONTEXT_LESS_MODEL_TYPES, normalize_provider_base_url
 from pkg.sqlalchemy import SQLAlchemy
 
 logger = logging.getLogger(__name__)
@@ -207,7 +207,7 @@ class RuntimeModelPoolService:
         )
 
     def build_llm_config(self, model: ModelPoolConfig, key: ModelKeyConfig) -> dict[str, Any]:
-        api_key = _decrypt_key_value(key.key_value_encrypted)
+        api_key = decrypt_key_value(key.key_value_encrypted)
         parameters: dict[str, Any] = {}
         # 注入输出长度上限：按模型池配置的 max_output_tokens 限制单次生成长度，
         # 避免"只写总上限导致上下文爆掉"——输出侧独立受控

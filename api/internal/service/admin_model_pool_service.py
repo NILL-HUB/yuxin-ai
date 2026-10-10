@@ -69,13 +69,13 @@ def _load_fernet() -> Fernet:
 _FERNET = _load_fernet()
 
 
-def _encrypt_key_value(value: str) -> str:
+def encrypt_key_value(value: str) -> str:
     if not value:
         return ""
     return _FERNET.encrypt(value.encode("utf-8")).decode("utf-8")
 
 
-def _decrypt_key_value(token: str) -> str:
+def decrypt_key_value(token: str) -> str:
     if not token:
         return ""
     try:
@@ -177,6 +177,15 @@ class AdminModelPoolService:
             official=None,
             official_price_cap_ratio=self._config_cap_ratio(),
         )
+        # 按次计价双界（token 校验不覆盖此维度）：售价 ≥ 成本 × (1 + min_margin_ratio)
+        price_call = self._decimal(payload.get("price_per_call"))
+        cost_call = self._decimal(payload.get("cost_per_call"))
+        if price_call > 0 and cost_call > 0:
+            floor = cost_call * (Decimal("1") + self._config_min_margin_ratio())
+            if price_call < floor:
+                errors.append(
+                    f"按次售价 {price_call} 元/次 低于成本 {cost_call}×{Decimal('1') + self._config_min_margin_ratio()}，将亏损"
+                )
         if errors:
             raise FailException(message="；".join(errors))
 
@@ -313,6 +322,8 @@ class AdminModelPoolService:
             valley_input_cost_per_1k_tokens=self._decimal(payload.get("valley_input_cost_per_1k_tokens")),
             valley_output_cost_per_1k_tokens=self._decimal(payload.get("valley_output_cost_per_1k_tokens")),
             valley_input_cached_cost_per_1k_tokens=self._decimal(payload.get("valley_input_cached_cost_per_1k_tokens")),
+            price_per_call=self._decimal(payload.get("price_per_call")),
+            cost_per_call=self._decimal(payload.get("cost_per_call")),
             fallback_model_id=payload.get("fallback_model_id") or None,
             priority=int(payload.get("priority") or 0),
             embedding_dimension=embedding_dimension,
@@ -397,6 +408,10 @@ class AdminModelPoolService:
             model.valley_output_cost_per_1k_tokens = self._decimal(payload.get("valley_output_cost_per_1k_tokens"))
         if "valley_input_cached_cost_per_1k_tokens" in payload:
             model.valley_input_cached_cost_per_1k_tokens = self._decimal(payload.get("valley_input_cached_cost_per_1k_tokens"))
+        if "price_per_call" in payload:
+            model.price_per_call = self._decimal(payload.get("price_per_call"))
+        if "cost_per_call" in payload:
+            model.cost_per_call = self._decimal(payload.get("cost_per_call"))
         if "max_input_tokens" in payload:
             model.max_input_tokens = int(payload.get("max_input_tokens") or 0)
         if "max_output_tokens" in payload:
@@ -543,7 +558,7 @@ class AdminModelPoolService:
         key = ModelKeyConfig(
             provider=payload["provider"],
             key_alias=payload["key_alias"],
-            key_value_encrypted=_encrypt_key_value(payload.get("key_value") or ""),
+            key_value_encrypted=encrypt_key_value(payload.get("key_value") or ""),
             tenant_quota=self._decimal(payload.get("tenant_quota"), "0.0000"),
             status=payload.get("status") or "active",
             model_id=payload.get("model_id") or None,
@@ -562,7 +577,7 @@ class AdminModelPoolService:
         if "key_alias" in payload:
             key.key_alias = payload["key_alias"]
         if "key_value" in payload and payload["key_value"]:
-            key.key_value_encrypted = _encrypt_key_value(payload["key_value"])
+            key.key_value_encrypted = encrypt_key_value(payload["key_value"])
         if "tenant_quota" in payload:
             key.tenant_quota = self._decimal(payload.get("tenant_quota"), "0.0000")
         if "status" in payload:
@@ -883,7 +898,7 @@ class AdminModelPoolService:
         ).first()
         if key is None:
             return "", base_url
-        api_key = _decrypt_key_value(key.key_value_encrypted)
+        api_key = decrypt_key_value(key.key_value_encrypted)
         return api_key, base_url
 
     def _auto_probe_dimension(self, provider: str, model_name: str) -> int:
@@ -953,6 +968,8 @@ class AdminModelPoolService:
             "valley_input_cost_per_1k_tokens": f"{Decimal(str(model.valley_input_cost_per_1k_tokens or 0)):.6f}",
             "valley_output_cost_per_1k_tokens": f"{Decimal(str(model.valley_output_cost_per_1k_tokens or 0)):.6f}",
             "valley_input_cached_cost_per_1k_tokens": f"{Decimal(str(model.valley_input_cached_cost_per_1k_tokens or 0)):.6f}",
+            "price_per_call": f"{Decimal(str(model.price_per_call or 0)):.6f}",
+            "cost_per_call": f"{Decimal(str(model.cost_per_call or 0)):.6f}",
             "max_tokens": int((model.max_input_tokens or 0) + (model.max_output_tokens or 0)),
             "max_input_tokens": int(model.max_input_tokens or 0),
             "max_output_tokens": int(model.max_output_tokens or 0),
@@ -967,7 +984,7 @@ class AdminModelPoolService:
         }
 
     def _serialize_key(self, key: ModelKeyConfig) -> dict:
-        raw_value = _decrypt_key_value(key.key_value_encrypted)
+        raw_value = decrypt_key_value(key.key_value_encrypted)
         return {
             "id": str(key.id),
             "provider": key.provider,

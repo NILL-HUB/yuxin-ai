@@ -50,3 +50,26 @@ def test_accepts_multiple_candidate_names_for_aliases(monkeypatch):
     monkeypatch.setenv("RESOLVER_ALIAS_B", "b")
 
     assert resolver.get_tool_credential("RESOLVER_ALIAS_A", "RESOLVER_ALIAS_B") == "b"
+
+
+def test_placeholder_env_value_is_treated_as_missing(monkeypatch):
+    """占位符（.env.example 默认值）不得被当作真实凭证外发（历史：白打 401）。"""
+    monkeypatch.setenv("RESOLVER_PLACEHOLDER", "your-tavily-key-here")
+    monkeypatch.setenv("RESOLVER_REAL", "tvly-real-key")
+
+    assert resolver.get_tool_credential("RESOLVER_PLACEHOLDER", "RESOLVER_REAL") == "tvly-real-key"
+
+
+def test_returns_empty_when_all_candidates_are_placeholders(monkeypatch):
+    monkeypatch.setenv("RESOLVER_PH_A", "your-serpapi-key-here")
+    monkeypatch.setenv("RESOLVER_PH_B", "placeholder-xxx")
+
+    assert resolver.get_tool_credential("RESOLVER_PH_A", "RESOLVER_PH_B") == ""
+
+
+def test_setting_does_not_filter_placeholders(monkeypatch):
+    """设置类读取（超时/base_url 等）保持原语义：非空即返回，不做占位符判定。"""
+    monkeypatch.setenv("RESOLVER_SETTING_PH", "your-custom-value")
+
+    assert resolver.get_tool_setting("RESOLVER_SETTING_PH", default="fallback") == "your-custom-value"
+

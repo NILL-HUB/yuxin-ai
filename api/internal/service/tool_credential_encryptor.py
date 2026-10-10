@@ -1,16 +1,20 @@
-"""工具凭证加密服务（Fernet AES-256）。
+"""凭证加密服务（Fernet AES-256）—— 全仓凭证加解密/脱敏的**单一权威入口**。
 
-复用 ModelKeyConfig 的 Fernet 加密模式，为 api_tool.headers / mcp.headers /
-mcp.env / workflow 节点凭证 等敏感字段提供统一的加密/解密/脱敏能力。
+覆盖三类存储形态（业务表各自保留凭证列，本模块统一提供值级与字典级能力）：
+- 扁平 value：`encrypt_value` / `decrypt_value` / `mask_value`（如 bridge_token_encrypted、
+  model_key_config.key_value_encrypted 这类专用列）；
+- env 字典：`encrypt_env` / `decrypt_env` / `mask_env`（如 builtin_tool_provider.credentials、
+  sandbox_config.credentials、mcp env）；
+- 字段白名单字典：`encrypt_fields` / `decrypt_fields` / `mask_fields`（如 payment configs、
+  external_data_source config：仅对声明的敏感 key 处理，其余原样）；
+- headers 列表：`encrypt_headers` / `decrypt_headers` / `mask_headers`。
 
 设计要点：
 - 复用 MODEL_KEY_ENCRYPTION_KEY 环境变量（避免引入新密钥）
 - 若未配置则生成临时内存密钥并 WARNING（与 admin_model_pool_service 保持一致）
-- 加密粒度：对 JSONB 字段中的 value 子字段加密，保留 key 字段可读
-  例如 [{"key":"Authorization","value":"Bearer xxx"}] 加密后
-       [{"key":"Authorization","value_encrypted":"gAAAAA..."}]
-- 列表/详情 API 调用 mask_credentials 脱敏显示
-- 运行时调用 decrypt_credentials 还原真实值
+- 加密粒度：对 value 子字段加密，保留 key 字段可读
+- 列表/详情 API 调用 xx_mask_* 脱敏显示；运行时调用 xx_decrypt_* 还原真实值
+- 「是否已配置」的唯一判定实现为 `is_placeholder_secret`（占位符/空值均视为未配置）
 """
 from __future__ import annotations
 
@@ -52,7 +56,7 @@ def is_placeholder_secret(value: str | None) -> bool:
     """判断凭证**值**是否为空或占位符（视为「未配置」）。
 
     与 `_is_placeholder_key`（判断 Fernet 加密密钥）区分：本函数用于判断业务凭证值。
-    全仓唯一的占位符判定实现，供内置工具凭证与沙箱凭证共用。
+    全仓唯一的占位符判定实现，供内置工具凭证、沙箱凭证、工具凭证解析器共用。
     """
     text = str(value or "").strip().lower()
     if not text:
@@ -76,8 +80,8 @@ def load_fernet_from_env(env_name: str, component_name: str) -> Fernet:
             raise RuntimeError(
                 f"{env_name} 未配置（或为占位符），生产环境禁止使用临时/占位密钥加密凭证。"
                 "请配置有效 Fernet 密钥（生成方法: python -c "
-                '\"from cryptography.fernet import Fernet; '
-                'print(Fernet.generate_key().decode())\"）后重启服务。'
+                '"from cryptography.fernet import Fernet; '
+                'print(Fernet.generate_key().decode())"）后重启服务。'
             )
         raw_key = Fernet.generate_key().decode("utf-8")
         logger.warning(
@@ -102,24 +106,34 @@ def _load_fernet() -> Fernet:
 _FERNET = _load_fernet()
 
 
-def _encrypt_value(value: str) -> str:
+# 加密后字段在 JSONB 中的标记前缀，用于区分已加密和未加密的值
+# 采用 Fernet token 的特征前缀 "gAAAAA" 作为隐式标记（Fernet token 始终以此开头）
+_ENCRYPTED_PREFIX = "gAAAAA"
+
+
+def is_encrypted(value: str | None) -> bool:
+    """判断 value 是否已加密。"""
+    return bool(value) and isinstance(value, str) and value.startswith(_ENCRYPTED_PREFIX)
+
+
+def encrypt_value(value: str) -> str:
     """加密单个字符串值，返回 Fernet token 字符串。"""
     if not value:
         return ""
     return _FERNET.encrypt(value.encode("utf-8")).decode("utf-8")
 
 
-def _decrypt_value(token: str) -> str:
+def decrypt_value(token: str) -> str:
     """解密 Fernet token 字符串，失败抛 ValueError（让调用方感知密钥/数据问题）。"""
     if not token:
         return ""
     try:
         return _FERNET.decrypt(token.encode("utf-8")).decode("utf-8")
     except (InvalidToken, ValueError) as exc:
-        raise ValueError("工具凭证解密失败，可能密钥已变更或数据未迁移") from exc
+        raise ValueError("凭证解密失败，可能密钥已变更或数据未迁移") from exc
 
 
-def _mask_value(value: str) -> str:
+def mask_value(value: str) -> str:
     """脱敏显示：保留首尾 4 字符，中间用 * 替换。"""
     if not value:
         return ""
@@ -128,18 +142,11 @@ def _mask_value(value: str) -> str:
     return value[:4] + "*" * (len(value) - 8) + value[-4:]
 
 
-# 加密后字段在 JSONB 中的标记前缀，用于区分已加密和未加密的值
-# 采用 Fernet token 的特征前缀 "gAAAAA" 作为隐式标记（Fernet token 始终以此开头）
-_ENCRYPTED_PREFIX = "gAAAAA"
-
-
 def encrypt_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """加密 headers 列表中的 value 字段。
+    """加密 headers 列表中的 value 字段（幂等：已加密的 value 跳过并记 warning）。
 
     输入格式：[{"key": "Authorization", "value": "Bearer xxx"}]
     输出格式：[{"key": "Authorization", "value": "<encrypted>"}]
-
-    幂等性：若 value 已经是加密 token（以 _ENCRYPTED_PREFIX 开头），跳过并记 warning。
     """
     if not headers or not isinstance(headers, list):
         return []
@@ -153,7 +160,7 @@ def encrypt_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]
             if value.startswith(_ENCRYPTED_PREFIX):
                 logger.warning("encrypt_headers 收到已加密的 value，已跳过；请确认数据来源是否正确")
             else:
-                new_item["value"] = _encrypt_value(value)
+                new_item["value"] = encrypt_value(value)
         result.append(new_item)
     return result
 
@@ -172,7 +179,7 @@ def decrypt_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]
         new_item = dict(item)
         value = new_item.get("value")
         if isinstance(value, str) and value:
-            new_item["value"] = _decrypt_value(value)
+            new_item["value"] = decrypt_value(value)
         result.append(new_item)
     return result
 
@@ -191,19 +198,17 @@ def mask_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         new_item = dict(item)
         value = new_item.get("value")
         if isinstance(value, str) and value:
-            real_value = _decrypt_value(value)
-            new_item["value"] = _mask_value(real_value)
+            real_value = decrypt_value(value)
+            new_item["value"] = mask_value(real_value)
         result.append(new_item)
     return result
 
 
 def encrypt_env(env: dict[str, Any] | None) -> dict[str, Any]:
-    """加密 env 字典中的所有 value（MCP stdio 模式环境变量）。
+    """加密 env 字典中的所有 value（幂等：已加密的 value 跳过并记 warning）。
 
     输入格式：{"API_KEY": "sk-xxx", "DEBUG": "true"}
     输出格式：{"API_KEY": "<encrypted>", "DEBUG": "<encrypted>"}
-
-    幂等性：若 value 已是加密 token，跳过并记 warning。
     """
     if not env or not isinstance(env, dict):
         return {}
@@ -214,7 +219,7 @@ def encrypt_env(env: dict[str, Any] | None) -> dict[str, Any]:
                 logger.warning("encrypt_env 收到已加密的 value，已跳过；请确认数据来源是否正确")
                 result[key] = value
             else:
-                result[key] = _encrypt_value(value)
+                result[key] = encrypt_value(value)
         else:
             result[key] = value
     return result
@@ -230,7 +235,7 @@ def decrypt_env(env: dict[str, Any] | None) -> dict[str, Any]:
     result = {}
     for key, value in env.items():
         if isinstance(value, str) and value:
-            result[key] = _decrypt_value(value)
+            result[key] = decrypt_value(value)
         else:
             result[key] = value
     return result
@@ -246,23 +251,88 @@ def mask_env(env: dict[str, Any] | None) -> dict[str, Any]:
     result = {}
     for key, value in env.items():
         if isinstance(value, str) and value:
-            real_value = _decrypt_value(value)
-            result[key] = _mask_value(real_value)
+            real_value = decrypt_value(value)
+            result[key] = mask_value(real_value)
         else:
             result[key] = value
     return result
 
 
-def is_encrypted(value: str | None) -> bool:
-    """判断 value 是否已加密。"""
-    return bool(value) and isinstance(value, str) and value.startswith(_ENCRYPTED_PREFIX)
+def encrypt_fields(
+    values: dict[str, Any] | None,
+    *,
+    secret_keys: frozenset[str] | set[str],
+) -> dict[str, Any]:
+    """加密**指定敏感 key 集**的值（幂等：已加密的值跳过）；其余 key 原样保留。
+
+    用于「同一字典里少数 key 是敏感字段」的存储形态（payment configs、
+    external_data_source config 等），避免各 service 手写加密循环。
+    """
+    if not values or not isinstance(values, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key, value in values.items():
+        if key in secret_keys and isinstance(value, str) and value:
+            result[key] = value if is_encrypted(value) else encrypt_value(value)
+        else:
+            result[key] = value
+    return result
 
 
-def ensure_encrypted_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """幂等加密：确保 headers 中的 value 已加密（用于写入 DB 前）。"""
-    return encrypt_headers(headers)
+def decrypt_fields(
+    values: dict[str, Any] | None,
+    *,
+    secret_keys: frozenset[str] | set[str],
+    strict: bool = False,
+) -> dict[str, Any]:
+    """解密**指定敏感 key 集**；其余 key 原样保留。
+
+    - strict=False（默认，运行时读取）：仅解密「已加密」的值；未加密的（历史明文或迁移未覆盖）
+      原样保留，解密失败的降级为空串并告警 —— 不把仍在使用的明文误清空，也不把密文当明文外发；
+    - strict=True（网关调用前等要求凭证可用的场景）：所有非空值都必须解密成功，失败抛 ValueError。
+    """
+    if not values or not isinstance(values, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key, value in values.items():
+        if key not in secret_keys or not isinstance(value, str) or not value:
+            result[key] = value
+            continue
+        if strict:
+            result[key] = decrypt_value(value)
+            continue
+        if not is_encrypted(value):
+            result[key] = value
+            continue
+        try:
+            result[key] = decrypt_value(value)
+        except ValueError:
+            logger.warning("凭证字段解密失败 key=%s，已降级为空串", key)
+            result[key] = ""
+    return result
 
 
-def ensure_encrypted_env(env: dict[str, Any] | None) -> dict[str, Any]:
-    """幂等加密：确保 env 中的 value 已加密（用于写入 DB 前）。"""
-    return encrypt_env(env)
+def mask_fields(
+    values: dict[str, Any] | None,
+    *,
+    secret_keys: frozenset[str] | set[str],
+) -> dict[str, Any]:
+    """对**指定敏感 key 集**输出掩码（明文/密文均可处理）；其余 key 原样保留。
+
+    用于 admin 列表/详情展示，不区分存量明文与密文，一律脱敏。
+    """
+    if not values or not isinstance(values, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key, value in values.items():
+        if key in secret_keys and isinstance(value, str) and value:
+            real = value
+            if is_encrypted(value):
+                try:
+                    real = decrypt_value(value)
+                except ValueError:
+                    real = ""
+            result[key] = mask_value(real)
+        else:
+            result[key] = value
+    return result

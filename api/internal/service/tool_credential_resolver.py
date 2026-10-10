@@ -22,9 +22,25 @@ __all__ = ["get_tool_credential", "get_tool_setting"]
 
 
 def _read_first_non_empty(env_names: tuple[str, ...]) -> str:
+    """按候选名顺序返回第一个非空 env 值（不做占位符判定，供设置类读取）。"""
     for name in env_names:
         value = str(os.getenv(name, "") or "").strip()
         if value:
+            return value
+    return ""
+
+
+def _read_first_env_credential(env_names: tuple[str, ...]) -> str:
+    """按候选名顺序返回第一个「非空且非占位符」的 env 凭证。
+
+    与 admin 侧 `_is_env_configured` 同语义：`.env.example` 的 `your-*-key-here`
+    一类占位符视为未配置，避免把占位符当真实 key 发给上游（白打 401、日志噪音）。
+    """
+    from internal.service.tool_credential_encryptor import is_placeholder_secret
+
+    for name in env_names:
+        value = str(os.getenv(name, "") or "").strip()
+        if value and not is_placeholder_secret(value):
             return value
     return ""
 
@@ -49,13 +65,14 @@ def get_tool_credential(*env_names: str) -> str:
     """按候选名顺序返回第一个有值的凭证：**DB（admin 配置，解密）优先 → env 兜底**。
 
     支持同一凭证的历史别名（如 `ATLASCLOUD_API_KEY` / `ATLAS_CLOUD_API_KEY`）。
+    DB 路径不过滤占位符（admin 显式录入即视为有效）；env 兜底路径把占位符视为未配置。
     全部缺失返回空串（缺失语义由调用方决定，本模块不抛异常）。
     """
     for name in env_names:
         value = _read_from_db(name)
         if value:
             return value
-    return _read_first_non_empty(env_names)
+    return _read_first_env_credential(env_names)
 
 
 def get_tool_setting(*env_names: str, default: str = "") -> str:

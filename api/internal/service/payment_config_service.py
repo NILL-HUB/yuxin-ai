@@ -160,32 +160,26 @@ class PaymentConfigService:
             self.session.rollback()
 
     def decrypt_payload(self, config: PaymentProviderConfig) -> dict:
-        """解密密钥字段供网关适配器使用。"""
-        payload = dict(config.configs or {})
-        for key, value in list(payload.items()):
-            if key in SECRET_CONFIG_KEYS and isinstance(value, str) and value:
-                payload[key] = tool_credential_encryptor._decrypt_value(value)
-        return payload
+        """解密密钥字段供网关适配器使用（凭证不可解密时抛错，早暴露密钥/数据问题）。"""
+        return tool_credential_encryptor.decrypt_fields(
+            dict(config.configs or {}),
+            secret_keys=SECRET_CONFIG_KEYS,
+            strict=True,
+        )
 
     def _encrypt_payload(self, configs: dict) -> dict:
-        payload = {}
-        for key, value in dict(configs or {}).items():
-            if key not in (SECRET_CONFIG_KEYS | PLAIN_CONFIG_KEYS):
-                continue
-            if key in SECRET_CONFIG_KEYS and value:
-                payload[key] = tool_credential_encryptor._encrypt_value(str(value))
-            else:
-                payload[key] = value
-        return payload
+        """加密密钥字段（白名单外字段丢弃；幂等：已加密值跳过）。"""
+        filtered = {
+            key: (str(value) if key in SECRET_CONFIG_KEYS and value else value)
+            for key, value in dict(configs or {}).items()
+            if key in (SECRET_CONFIG_KEYS | PLAIN_CONFIG_KEYS)
+        }
+        return tool_credential_encryptor.encrypt_fields(filtered, secret_keys=SECRET_CONFIG_KEYS)
 
     def _sanitize(self, config: PaymentProviderConfig) -> dict:
-        payload = dict(config.configs or {})
-        sanitized = {}
-        for key, value in payload.items():
-            if key in SECRET_CONFIG_KEYS and isinstance(value, str) and value:
-                sanitized[key] = tool_credential_encryptor._mask_value(tool_credential_encryptor._decrypt_value(value))
-            else:
-                sanitized[key] = value
+        sanitized = tool_credential_encryptor.mask_fields(
+            dict(config.configs or {}), secret_keys=SECRET_CONFIG_KEYS
+        )
         return {
             "provider": config.provider,
             "name": config.name,

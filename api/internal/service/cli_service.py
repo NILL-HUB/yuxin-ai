@@ -18,7 +18,7 @@ from pkg.sqlalchemy import SQLAlchemy
 
 from internal.core.tools.mcp_tools.providers.mcp_tool_factory import McpToolFactory
 from internal.model.cli import CliProvider, CliTool
-from internal.service.tool_credential_encryptor import ensure_encrypted_env
+from internal.service.tool_credential_encryptor import encrypt_env
 
 # create_provider / update_provider 允许更新的字段（tool_schema 变更需重建 cli_tool）
 _UPDATABLE_FIELDS = (
@@ -107,7 +107,7 @@ class CliService:
             category=category,
             command=command,
             args=list(args or []),
-            env=self._encrypt_env(env or {}),
+            env=encrypt_env(env or {}),
             tool_schema=dict(tool_schema or {}),
             task_keywords=list(task_keywords or []),
             timeout_seconds=int(timeout_seconds or 30),
@@ -133,7 +133,7 @@ class CliService:
                 if key not in _UPDATABLE_FIELDS:
                     continue
                 if key == "env":
-                    setattr(provider, key, self._encrypt_env(value or {}))
+                    setattr(provider, key, encrypt_env(value or {}))
                 elif key == "args":
                     setattr(provider, key, list(value or []))
                 elif key == "task_keywords":
@@ -259,16 +259,3 @@ class CliService:
         if not bindings:
             return []
         return McpToolFactory().get_tools(bindings, mcp_tool_snapshots=None)
-
-    # ------------------------------------------------------------------ #
-    # 凭证
-    # ------------------------------------------------------------------ #
-
-    @staticmethod
-    def _encrypt_env(env: dict) -> dict:
-        """加密 CLI 环境变量。
-
-        加密失败必须**显式抛出**：静默返回空 env 会让管理员以为密钥已保存，
-        而子进程实际拿不到凭证（表现为"配置了却不生效"的难查故障）。
-        """
-        return ensure_encrypted_env(env)

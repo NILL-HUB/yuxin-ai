@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from internal.extension.database_extension import db
 from internal.model.push_channel import PushConfig
-from .tool_credential_encryptor import _decrypt_value, _encrypt_value
+from .tool_credential_encryptor import decrypt_value, encrypt_value
 
 # 密钥掩码：get_config 用它替换已设置的密文（前端提交该值表示“不修改”）
 MASK = "******"
@@ -105,7 +105,7 @@ class PushConfigService:
                 if key in incoming:
                     raw = str(incoming.get(key) or "").strip()
                     if raw and raw != MASK:
-                        current[key] = _encrypt_value(raw)
+                        current[key] = encrypt_value(raw)
             stored["getui"] = current
 
         if isinstance(payload.get("umeng"), dict):
@@ -120,7 +120,7 @@ class PushConfigService:
                 if key in incoming:
                     raw = str(incoming.get(key) or "").strip()
                     if raw and raw != MASK:
-                        current[key] = _encrypt_value(raw)
+                        current[key] = encrypt_value(raw)
             stored["umeng"] = current
 
         if stored.get("primary_provider") not in PROVIDERS:
@@ -162,6 +162,6 @@ class PushConfigService:
         if not raw:
             return ""
         try:
-            return _decrypt_value(raw)
+            return decrypt_value(raw)
         except Exception:
             return ""

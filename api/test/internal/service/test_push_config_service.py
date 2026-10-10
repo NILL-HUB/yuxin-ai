@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from internal.service.push_config_service import MASK, PushConfigService
-from internal.service.tool_credential_encryptor import _decrypt_value, _encrypt_value
+from internal.service.tool_credential_encryptor import decrypt_value, encrypt_value
 
 
 class _SessionStub:
@@ -34,8 +34,8 @@ def _service(configs=None):
 def test_get_config_masks_stored_secrets():
     service, _row, _session = _service(
         {
-            "getui": {"app_id": "app-1", "app_key": "key-1", "app_secret": _encrypt_value("as"), "master_secret": _encrypt_value("ms")},
-            "umeng": {"app_key": "uk", "app_master_secret": _encrypt_value("ums")},
+            "getui": {"app_id": "app-1", "app_key": "key-1", "app_secret": encrypt_value("as"), "master_secret": encrypt_value("ms")},
+            "umeng": {"app_key": "uk", "app_master_secret": encrypt_value("ums")},
             "primary_provider": "getui",
         }
     )
@@ -56,17 +56,17 @@ def test_update_config_encrypts_secrets_and_never_stores_plaintext():
 
     stored = row.configs["getui"]["master_secret"]
     assert stored != "plain-ms"
-    assert _decrypt_value(stored) == "plain-ms"
+    assert decrypt_value(stored) == "plain-ms"
     assert session.commits == 1
 
 
 def test_update_config_keeps_existing_secret_on_empty_or_mask():
-    service, row, _session = _service({"getui": {"master_secret": _encrypt_value("keep-me")}})
+    service, row, _session = _service({"getui": {"master_secret": encrypt_value("keep-me")}})
 
     service.update_config({"getui": {"master_secret": ""}})
     service.update_config({"getui": {"master_secret": MASK}})
 
-    assert _decrypt_value(row.configs["getui"]["master_secret"]) == "keep-me"
+    assert decrypt_value(row.configs["getui"]["master_secret"]) == "keep-me"
 
 
 def test_update_config_rejects_unknown_primary_provider():
@@ -89,7 +89,7 @@ def test_get_runtime_config_decrypts_and_fails_safe_on_corruption():
     service, _row, _session = _service(
         {
             "enabled": True,
-            "getui": {"app_id": "a", "master_secret": _encrypt_value("ms")},
+            "getui": {"app_id": "a", "master_secret": encrypt_value("ms")},
             "umeng": {"app_master_secret": "not-a-valid-ciphertext"},
         }
     )

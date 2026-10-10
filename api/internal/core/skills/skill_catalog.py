@@ -221,10 +221,10 @@ class SkillCatalogManager:
 
         if env_values:
             try:
-                from internal.service.tool_credential_encryptor import ensure_encrypted_env
+                from internal.service.tool_credential_encryptor import encrypt_env
 
                 bundle["__env__"] = json.dumps(
-                    ensure_encrypted_env(env_values),
+                    encrypt_env(env_values),
                     ensure_ascii=False,
                     sort_keys=True,
                 )

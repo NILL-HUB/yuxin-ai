@@ -16,7 +16,7 @@ from injector import inject
 
 from internal.exception import FailException, NotFoundException, ValidateErrorException
 from internal.model import SkillPackage
-from internal.service.tool_credential_encryptor import ensure_encrypted_env
+from internal.service.tool_credential_encryptor import encrypt_env
 from pkg.sqlalchemy import SQLAlchemy
 
 from .base_service import BaseService
@@ -292,7 +292,7 @@ class SkillImportService(BaseService):
 
         if env_values:
             bundle["__env__"] = json.dumps(
-                ensure_encrypted_env(env_values),
+                encrypt_env(env_values),
                 ensure_ascii=False,
                 sort_keys=True,
             )

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
-from internal.service.admin_model_pool_service import _decrypt_key_value, _encrypt_key_value
+from internal.service.admin_model_pool_service import decrypt_key_value, encrypt_key_value
 from internal.service.fallback_llm_wrapper import FallbackLLMWrapper
 from internal.service.runtime_model_pool_service import RuntimeModelPoolService
 
@@ -165,12 +165,12 @@ class TestFallbackLLMWrapper:
 
     def test_key_encryption_should_roundtrip_with_fernet_and_build_llm_config(self, model_pool_db):
         model = _make_model(model_pool_db, priority=10)
-        encrypted = _encrypt_key_value("sk-secret-123456")
+        encrypted = encrypt_key_value("sk-secret-123456")
         key = _make_key(model_pool_db, "openai", key_value_encrypted=encrypted)
 
         assert encrypted != "sk-secret-123456"
-        assert _decrypt_key_value(encrypted) == "sk-secret-123456"
-        assert _decrypt_key_value("not-a-fernet-token") == ""
+        assert decrypt_key_value(encrypted) == "sk-secret-123456"
+        assert decrypt_key_value("not-a-fernet-token") == ""
 
         svc = RuntimeModelPoolService(db=model_pool_db)
         config = svc.build_llm_config(model, key)

@@ -8,7 +8,7 @@ from sqlalchemy import text
 from internal.exception import FailException
 from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
 from internal.model.model_provider_entity import ModelProviderConfig
-from internal.service.admin_model_pool_service import AdminModelPoolService, _decrypt_key_value
+from internal.service.admin_model_pool_service import AdminModelPoolService, decrypt_key_value
 
 
 def _seed_provider(db, name="openai"):
@@ -81,7 +81,7 @@ class TestAdminModelPoolKeyEncryption:
 
         raw = model_pool_db.session.query(ModelKeyConfig).filter(ModelKeyConfig.id == UUID(created["id"])).one()
         assert raw.key_value_encrypted != "sk-real-secret-1234567890"
-        assert _decrypt_key_value(raw.key_value_encrypted) == "sk-real-secret-1234567890"
+        assert decrypt_key_value(raw.key_value_encrypted) == "sk-real-secret-1234567890"
         assert created["key_mask"].startswith("sk-r")
         assert "*" in created["key_mask"]
         assert created["key_mask"] != "sk-real-secret-1234567890"
@@ -117,7 +117,7 @@ class TestAdminModelPoolKeyEncryption:
         service.update_key(UUID(created["id"]), {"key_value": "sk-new-1234567890abcdef"})
 
         raw = model_pool_db.session.query(ModelKeyConfig).filter(ModelKeyConfig.id == UUID(created["id"])).one()
-        assert _decrypt_key_value(raw.key_value_encrypted) == "sk-new-1234567890abcdef"
+        assert decrypt_key_value(raw.key_value_encrypted) == "sk-new-1234567890abcdef"
         assert raw.key_value_encrypted != "sk-old-1234567890"
         assert Decimal(str(raw.tenant_quota)) == Decimal("10.0000")
 

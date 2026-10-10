@@ -233,7 +233,7 @@ def test_create_provider_encrypts_env(monkeypatch):
         calls.append(env)
         return {"API_KEY": "enc:xxx"}
 
-    monkeypatch.setattr(cli_service_module, "ensure_encrypted_env", _fake_ensure)
+    monkeypatch.setattr(cli_service_module, "encrypt_env", _fake_ensure)
 
     svc, _ = _service_with_fake_db()
     provider = svc.create_provider(
@@ -264,7 +264,7 @@ def test_create_provider_propagates_encryption_failure(monkeypatch):
     def _boom(env):
         raise ValueError("encryption unavailable")
 
-    monkeypatch.setattr(cli_service_module, "ensure_encrypted_env", _boom)
+    monkeypatch.setattr(cli_service_module, "encrypt_env", _boom)
 
     svc, _ = _service_with_fake_db()
     with pytest.raises(ValueError, match="encryption unavailable"):

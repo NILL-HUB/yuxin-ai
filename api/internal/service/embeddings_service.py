@@ -260,7 +260,7 @@ class EmbeddingsService:
             from internal.model.model_pool_entity import ModelPoolConfig, ModelKeyConfig
             from internal.model.model_provider_entity import ModelProviderConfig
             from internal.extension.database_extension import db
-            from internal.service.admin_model_pool_service import _decrypt_key_value, normalize_provider_base_url
+            from internal.service.admin_model_pool_service import decrypt_key_value, normalize_provider_base_url
 
             model = db.session.query(ModelPoolConfig).filter_by(
                 id=model_id_str, status="active", model_type="embedding"
@@ -291,7 +291,7 @@ class EmbeddingsService:
                 name=model.provider
             ).first()
 
-            api_key = _decrypt_key_value(key.key_value_encrypted)
+            api_key = decrypt_key_value(key.key_value_encrypted)
             base_url = (
                 normalize_provider_base_url(
                     provider_config.default_base_url,
