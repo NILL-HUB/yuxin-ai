@@ -47,6 +47,7 @@
 
 - [调研文档](research/)：外部项目调研（Hermes 等）与内部审计快照，结论供参考、不代表当前实现
   - [**AI 支付生态接入评估**](research/2026-10-02-ai-payment-ecosystem-access-assessment.md)：微信 AI 支付（SkillHub/SkillPay）与支付宝 Agent Pay 的准入门槛、技术集成路径、合规边界，以及钰我见「供给侧接入」落地建议（调研结论，未实现）
+  - [**用户视角全链路测试审计（2026-10-11）**](research/2026-10-11-user-perspective-e2e-findings.md)：以普通用户视角实测全链路（问答/联网搜索/记忆/定时任务/图片上传）+ admin 联动维护；**已修 1 个 P0**（审批确认/取消 500）与 3 项视觉配置缺陷；待修 5 项（视觉兜底 key 注入、Agent 无定时任务工具、env 覆盖 admin 配置、文档导出工具选择/审批文案、结构化输出 400 探测）
   - [**能力可用性与用户链路体检（Web 环境）**](research/2026-09-29-capability-and-user-path-audit.md)：**当前最优参考**——Web 环境「真能干什么/不能干什么」、云端与本地客户端依赖矩阵、生产就绪度缺陷清单与修复路径（含真实用户链路实测）
   - [渲染架构与多租户扩容方案评估](research/render-distribution-and-multi-tenant-scaling.md)：渲染算力成本模型、官方分布式方案、桌面端本机渲染可行性（设计稿）
   - [配置治理：admin 统一化审计清单](research/config-inventory.md)：env 读取点分级（已修复/死代码/合理保留/待评估），存储 configs 接入入口
