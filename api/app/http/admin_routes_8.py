@@ -1469,18 +1469,10 @@ def register_routes(quart_app):
         )
         return a._ok(result)
 
-    @quart_app.get("/admin/store/builtin-tools/<string:provider_name>/icon")
-    async def admin_store_builtin_tool_icon(provider_name):
-        from app.http import asgi_app as a
-
-        from internal.service import BuiltinToolService
-
-        icon, mimetype, icon_url = await a._to_thread(
-            a._get_service(BuiltinToolService).get_provider_icon, provider_name
-        )
-        if icon_url:
-            return a.Response("", status=302, headers={"Location": icon_url})
-        return a.Response(icon or b"", mimetype=mimetype or "image/png")
+    # 注：内置工具/技能图标曾在此处另开 admin 副本（/admin/store/*/icon）。
+    # 图标是**公共静态资源**（所有 realm 同一份字节，<img> 请求无法携带
+    # Authorization 头），admin 副本必然 401 裂图；已收敛到免鉴权的
+    # /builtin-tools/<provider>/icon 与 /skills/<id>/icon 单一入口。
 
     @quart_app.get("/admin/store/skills/categories")
     async def admin_store_skill_categories():
@@ -1537,19 +1529,6 @@ def register_routes(quart_app):
             a._get_service(SkillService).get_skill_package, skill_id
         )
         return a._ok(SkillPackageResp().dump(skill_package))
-
-    @quart_app.get("/admin/store/skills/<uuid:skill_id>/icon")
-    async def admin_store_skill_icon(skill_id):
-        from app.http import asgi_app as a
-
-        from internal.service.skill_service import SkillService
-
-        icon, mimetype, icon_url = await a._to_thread(
-            a._get_service(SkillService).get_skill_package_icon, skill_id
-        )
-        if icon_url:
-            return a.Response("", status=302, headers={"Location": icon_url})
-        return a.Response(icon or b"", mimetype=mimetype or "application/octet-stream")
 
     @quart_app.get("/admin/store/mcp-providers/categories")
     async def admin_store_mcp_categories():
