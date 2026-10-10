@@ -691,6 +691,31 @@ def register_routes(quart_app):
         icon = await a._to_thread(a._get_service(McpService).regenerate_icon_for_admin, provider_id)
         return a._ok({"icon": icon})
 
+    @quart_app.post("/admin/mcp/generate-icon-preview")
+    async def admin_mcp_generate_icon_preview():
+        """生成 MCP 图标预览（不落库）——admin 配置面专用（用户侧写端点已移除 2026-10-11）。"""
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.mcp_service import McpService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            return a._json_resp(
+                code="validate_error",
+                message="MCP 名称不能为空",
+                data={"name": ["MCP 名称不能为空"]},
+                status=400,
+            )
+        icon = await a._to_thread(
+            a._get_service(McpService).generate_icon_preview,
+            name,
+            str(payload.get("description") or ""),
+        )
+        return a._ok({"icon": icon})
+
     @quart_app.post("/admin/mcp/<uuid:provider_id>/publish")
     async def admin_publish_mcp_provider(provider_id):
         from app.http import asgi_app as a

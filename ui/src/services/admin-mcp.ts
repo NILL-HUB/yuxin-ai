@@ -64,6 +64,15 @@ export const regenerateAdminMcpIcon = (id: string) => {
 }
 
 /**
+ * 生成 MCP 图标预览（不落库）——admin 配置面专用（用户侧写端点已移除 2026-10-11）。
+ */
+export const generateAdminMcpIconPreview = (name: string, description: string) => {
+  return post<BaseResponse<{ icon: string }>>('/admin/mcp/generate-icon-preview', {
+    body: { name, description },
+  })
+}
+
+/**
  * 发布后台 MCP Provider 到广场（管理员视角，不校验账号归属）。
  */
 export const publishAdminMcp = (id: string) => {

@@ -1,12 +1,9 @@
-import { get, post } from '@/utils/request'
-import type { BaseResponse } from '@/models/base'
+import { get } from '@/utils/request'
 import type {
-  CreateMcpProviderRequest,
   GetMcpCategoriesResponse,
   GetMcpProviderResponse,
   GetMcpProvidersWithPageRequest,
   GetMcpProvidersWithPageResponse,
-  UpdateMcpProviderRequest,
 } from '@/models/mcp'
 
 export const getMcpCategories = () => {
@@ -37,34 +34,3 @@ export const getMcpProvider = (provider_id: string) => {
   return get<GetMcpProviderResponse>(`/mcp-providers/${provider_id}`)
 }
 
-export const createMcpProvider = (req: CreateMcpProviderRequest) => {
-  return post<BaseResponse<{ id: string }>>('/mcp-providers', { body: req })
-}
-
-export const updateMcpProvider = (provider_id: string, req: UpdateMcpProviderRequest) => {
-  return post<BaseResponse<Record<string, unknown>>>(`/mcp-providers/${provider_id}`, { body: req })
-}
-
-export const deleteMcpProvider = (provider_id: string, retentionDays?: number) => {
-  return post<BaseResponse<Record<string, unknown>>>(`/mcp-providers/${provider_id}/delete`, {
-    body: { retention_days: retentionDays },
-  })
-}
-
-export const publishMcpProvider = (provider_id: string) => {
-  return post<BaseResponse<Record<string, unknown>>>(`/mcp-providers/${provider_id}/publish`)
-}
-
-export const unpublishMcpProvider = (provider_id: string) => {
-  return post<BaseResponse<Record<string, unknown>>>(`/mcp-providers/${provider_id}/unpublish`)
-}
-
-export const regenerateMcpIcon = (provider_id: string) => {
-  return post<BaseResponse<{ icon: string }>>(`/mcp-providers/${provider_id}/regenerate-icon`)
-}
-
-export const generateMcpIconPreview = (name: string, description: string) => {
-  return post<BaseResponse<{ icon: string }>>('/mcp-providers/generate-icon-preview', {
-    body: { name, description },
-  })
-}

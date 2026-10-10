@@ -6,8 +6,7 @@ import IconUploadGenerator from '@/components/IconUploadGenerator.vue'
 import { useUploadImage } from '@/hooks/use-upload-file'
 import { getErrorMessage } from '@/utils/error'
 import { getStoreCategoryDisplayName } from '@/utils/store-display'
-import { getMcpCategories, getMcpProvider, createMcpProvider, updateMcpProvider, generateMcpIconPreview, regenerateMcpIcon } from '@/services/mcp'
-import { getAdminMcp, updateAdminMcp, regenerateAdminMcpIcon, createAdminMcp } from '@/services/admin-mcp'
+import { getAdminMcpCategories, getAdminMcp, updateAdminMcp, regenerateAdminMcpIcon, generateAdminMcpIconPreview, createAdminMcp } from '@/services/admin-mcp'
 import { mcpSchemaAssistantChat } from '@/services/ai'
 import type { McpCategory } from '@/models/mcp'
 import KeyValueEditor from '@/components/config-editors/KeyValueEditor.vue'
@@ -42,7 +41,6 @@ const props = defineProps({
   mcp_provider_id: { type: String, default: '', required: false },
   visible: { type: Boolean, required: true },
   callback: { type: Function, required: false },
-  adminMode: { type: Boolean, default: false, required: false },
 })
 
 const emits = defineEmits(['update:visible', 'update:mcp_provider_id'])
@@ -92,7 +90,7 @@ const hideModal = () => emits('update:visible', false)
 
 const loadCategories = async () => {
   try {
-    const res = await getMcpCategories()
+    const res = await getAdminMcpCategories()
     categories.value = res.data.categories || []
   } catch {
     categories.value = []
@@ -156,7 +154,7 @@ const loadProvider = async (providerId: string) => {
 
   loadingProvider.value = true
   try {
-    const res = props.adminMode ? await getAdminMcp(providerId) : await getMcpProvider(providerId)
+    const res = await getAdminMcp(providerId)
     applyMcpPayload(res.data)
   } catch (error: unknown) {
     Message.error(getErrorMessage(error, t('space.mcp.detailLoadFailed')))
@@ -182,16 +180,14 @@ const handleGenerateIcon = async () => {
     generateLoading.value = true
     if (isEditMode.value) {
       const providerId = props.mcp_provider_id
-      const res = props.adminMode
-        ? await regenerateAdminMcpIcon(providerId)
-        : await regenerateMcpIcon(providerId)
+      const res = await regenerateAdminMcpIcon(providerId)
       if (res.data.icon) {
         form.value.icon = res.data.icon
         form.value.fileList = [{ uid: '1', name: t('space.mcp.iconPlaceholder'), url: res.data.icon }]
         Message.success(t('space.mcp.iconGenerateSuccess'))
       }
     } else {
-      const res = await generateMcpIconPreview(form.value.name, form.value.description)
+      const res = await generateAdminMcpIconPreview(form.value.name, form.value.description)
       if (res.data.icon) {
         form.value.icon = res.data.icon
         form.value.fileList = [{ uid: '1', name: t('space.mcp.iconPlaceholder'), url: res.data.icon }]
@@ -296,18 +292,10 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
   submitLoading.value = true
   try {
     if (isEditMode.value) {
-      if (props.adminMode) {
-        await updateAdminMcp(props.mcp_provider_id, payload)
-      } else {
-        await updateMcpProvider(props.mcp_provider_id, payload)
-      }
+      await updateAdminMcp(props.mcp_provider_id, payload)
       Message.success(t('space.mcp.updateSuccess'))
     } else {
-      if (props.adminMode) {
-        await createAdminMcp(payload)
-      } else {
-        await createMcpProvider(payload)
-      }
+      await createAdminMcp(payload)
       Message.success(t('space.mcp.createSuccess'))
     }
     emits('update:visible', false)

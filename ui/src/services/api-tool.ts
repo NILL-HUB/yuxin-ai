@@ -1,12 +1,9 @@
-import { get, post } from '@/utils/request'
+import { get } from '@/utils/request'
 import {
-  type CreateApiToolProviderRequest,
   type GetApiToolProviderResponse,
   type GetApiToolProvidersWithPageResponse,
   type GetApiToolResponse,
-  type UpdateApiToolProviderRequest,
 } from '@/models/api-tool'
-import { type BaseResponse } from '@/models/base'
 
 // 获取自定义API列表分页数据
 export const getApiToolProvidersWithPage = (
@@ -19,35 +16,6 @@ export const getApiToolProvidersWithPage = (
   })
 }
 
-// 校验OpenAPI Schema数据
-export const validateOpenAPISchema = (openapi_schema: string) => {
-  return post<BaseResponse<Record<string, unknown>>>('/api-tools/validate-openapi-schema', {
-    body: { openapi_schema },
-  })
-}
-
-// 创建API工具提供者
-export const createApiToolProvider = (req: CreateApiToolProviderRequest) => {
-  return post<BaseResponse<Record<string, unknown>>>('/api-tools', {
-    body: req,
-  })
-}
-
-// 更新API工具提供者详情
-export const updateApiToolProvider = (provider_id: string, req: UpdateApiToolProviderRequest) => {
-  return post<BaseResponse<Record<string, unknown>>>(`/api-tools/${provider_id}`, {
-    body: req,
-  })
-}
-
-// 删除API工具提供者详情（进入回收站，可指定留存天数）
-export const deleteApiToolProvider = (provider_id: string, retentionDays?: number) => {
-  return post<BaseResponse<Record<string, unknown>>>(`/api-tools/${provider_id}/delete`, {
-    body: { retention_days: retentionDays },
-  })
-}
-
-// 获取API工具提供者详情
 export const getApiToolProvider = (provider_id: string) => {
   return get<GetApiToolProviderResponse>(`/api-tools/${provider_id}`)
 }
@@ -57,14 +25,3 @@ export const getApiTool = (provider_id: string, tool_name: string) => {
   return get<GetApiToolResponse>(`/api-tools/${provider_id}/tools/${tool_name}`)
 }
 
-// 重新生成插件图标
-export const regenerateIcon = (provider_id: string) => {
-  return post<BaseResponse<{ icon: string }>>(`/api-tools/${provider_id}/regenerate-icon`)
-}
-
-// 生成插件图标预览（不保存到插件）
-export const generateIconPreview = (name: string, description: string) => {
-  return post<BaseResponse<{ icon: string }>>(`/api-tools/generate-icon-preview`, {
-    body: { name, description },
-  })
-}
