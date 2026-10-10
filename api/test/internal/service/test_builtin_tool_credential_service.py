@@ -157,14 +157,20 @@ def test_dependency_status_missing_required_key(monkeypatch):
     assert result["missing"] == ["TAVILY_API_KEY"]
 
 
-def test_dependency_status_web_tools_always_ready(monkeypatch):
+def test_dependency_status_web_tools_has_no_credentials():
+    """web_tools 已无凭证需求（搜索凭证 2026-10-10 起归模型池 KEY 池）→ 恒 ready。"""
     svc = _service([_Provider("web_tools")])
-    for key in ("TAVILY_API_KEY", "EXA_API_KEY", "SERPAPI_API_KEY", "BRAVE_SEARCH_API_KEY"):
-        monkeypatch.delenv(key, raising=False)
     result = svc.dependency_status("web_tools")
-    # 键"任一即可" + ddgs 兜底 → 恒 ready
-    assert result["status"] == "ready"
-    assert len(result["missing"]) == 4
+    assert result == {"has_requirements": False, "status": "ready", "missing": []}
+
+
+def test_probe_web_tools_reports_no_requirements():
+    """web_tools 的 probe：无凭证需求 → ok 且带说明。"""
+    svc = _service([_Provider("web_tools")])
+    result = svc.probe_provider("web_tools")
+    assert result["ok"] is True
+    assert result["missing"] == []
+    assert "模型池" in result["note"]
 
 
 def test_placeholder_env_treated_as_not_configured(monkeypatch):

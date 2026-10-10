@@ -7,7 +7,7 @@
   签名不变、缺失语义不变 → 业务代码零改动、DB 为空时行为与升级前逐字节一致。
 - **管理**：`list_providers` / `update_provider_credentials` / `probe_provider`（凭证齐备性检查）。
 
-「某 provider 需要哪些键」由代码（`PROVIDER_CREDENTIAL_KEYS`）声明——这是开发者定义
+「某 provider 需要哪些键」由代码声明（静态映射 + 搜索 provider 注册表派生）——这是开发者定义
 （工具实现读哪个 env），不是管理员配置，故不入库，避免冗余与漂移。
 """
 from __future__ import annotations
@@ -32,28 +32,34 @@ from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
 
-# 各内置工具 provider 需要的凭证键（env 名）——**以代码为准**（等于工具实现读取的 env 名，
-# 实测来源：`grep get_tool_credential api/internal/core/tools/builtin_tools`）。
-PROVIDER_CREDENTIAL_KEYS: dict[str, list[str]] = {
-    "web_tools": ["TAVILY_API_KEY", "EXA_API_KEY", "SERPAPI_API_KEY", "BRAVE_SEARCH_API_KEY"],
-    "tavily": ["TAVILY_API_KEY"],
-    "serpapi": ["SERPAPI_API_KEY"],
-    "google": ["SERPER_API_KEY"],
-    "x_search": ["XAI_API_KEY"],
-    "newsapi": ["NEWSAPI_API_KEY"],
-    "gaode": ["GAODE_API_KEY"],
-    "openweathermap": ["OPENWEATHERMAP_API_KEY"],
-    "wolframalpha": ["WOLFRAM_ALPHA_APPID"],
-    "github": ["GITHUB_ACCESS_TOKEN"],
-    "baidu": ["BAIDU_TRANSLATE_APP_ID", "BAIDU_TRANSLATE_SECRET_KEY"],
-    "stability": ["STABILITY_API_KEY"],
-    "atlascloud_image": ["ATLASCLOUD_API_KEY"],
-    "atlascloud_video": ["ATLASCLOUD_API_KEY"],
-    "bailian_video_tools": ["DASHSCOPE_API_KEY"],
-    "browser_automation": ["BROWSER_AUTOMATION_URL", "BROWSER_AUTOMATION_TOKEN"],
-    "computer_control": ["COMPUTER_CONTROL_URL", "COMPUTER_CONTROL_TOKEN"],
-    "host_os": ["OS_AUTOMATION_URL", "OS_AUTOMATION_TOKEN"],
+# 各内置工具 provider 需要的凭证键（env 名）——**以代码为准**（等于工具实现读取的 env 名）。
+# 注意：搜索类（`web_tools`）的凭证**不在此体系**——2026-10-10 起搜索供应商的 API key
+# 归 KEY 池（`model_key_config`，与模型 KEY 同一 Fernet 体系），在 admin 模型池/KEY 页配置；
+# `web_tools` 因此无凭证需求（`dependency_status` 恒 ready）。
+_CREDENTIAL_KEYS_STATIC: dict[str, tuple[str, ...]] = {
+    "tavily": ("TAVILY_API_KEY",),
+    "serpapi": ("SERPAPI_API_KEY",),
+    "google": ("SERPER_API_KEY",),
+    "x_search": ("XAI_API_KEY",),
+    "newsapi": ("NEWSAPI_API_KEY",),
+    "gaode": ("GAODE_API_KEY",),
+    "openweathermap": ("OPENWEATHERMAP_API_KEY",),
+    "wolframalpha": ("WOLFRAM_ALPHA_APPID",),
+    "github": ("GITHUB_ACCESS_TOKEN",),
+    "baidu": ("BAIDU_TRANSLATE_APP_ID", "BAIDU_TRANSLATE_SECRET_KEY"),
+    "stability": ("STABILITY_API_KEY",),
+    "atlascloud_image": ("ATLASCLOUD_API_KEY",),
+    "atlascloud_video": ("ATLASCLOUD_API_KEY",),
+    "bailian_video_tools": ("DASHSCOPE_API_KEY",),
+    "browser_automation": ("BROWSER_AUTOMATION_URL", "BROWSER_AUTOMATION_TOKEN"),
+    "computer_control": ("COMPUTER_CONTROL_URL", "COMPUTER_CONTROL_TOKEN"),
+    "host_os": ("OS_AUTOMATION_URL", "OS_AUTOMATION_TOKEN"),
 }
+
+
+def credential_keys_map() -> dict[str, tuple[str, ...]]:
+    """provider → 所需凭证键（env 名）。搜索类（web_tools）无凭证需求，不在表中。"""
+    return dict(_CREDENTIAL_KEYS_STATIC)
 
 
 def _is_env_configured(env_name: str) -> bool:
@@ -88,9 +94,9 @@ class BuiltinToolCredentialService(BaseService):
         if not isinstance(token, str) or not token:
             return ""
         try:
-            from internal.service.tool_credential_encryptor import _decrypt_value
+            from internal.service.tool_credential_encryptor import decrypt_value
 
-            return _decrypt_value(token) or ""
+            return decrypt_value(token) or ""
         except Exception:
             logging.exception("内置工具凭证解密失败 provider=%s key=%s", row.name, name)
             return ""
@@ -114,7 +120,7 @@ class BuiltinToolCredentialService(BaseService):
         """列出"有凭证需求"的 provider 及其各键的配置状态（掩码，不回明文）。"""
         rows = {row.name: row for row in self.db.session.query(BuiltinToolProvider).all()}
         result: list[dict[str, Any]] = []
-        for provider_name, keys in sorted(PROVIDER_CREDENTIAL_KEYS.items()):
+        for provider_name, keys in sorted(credential_keys_map().items()):
             row = rows.get(provider_name)
             stored = dict(row.credentials or {}) if row is not None and isinstance(row.credentials, dict) else {}
             masked: dict[str, str] = {}
@@ -144,7 +150,7 @@ class BuiltinToolCredentialService(BaseService):
     def update_provider_credentials(self, provider_name: str, values: dict[str, Any] | None) -> dict[str, Any]:
         """设置/更新某 provider 的凭证（加密入库）；空字符串表示清除该键。"""
         name = str(provider_name or "").strip()
-        allowed = PROVIDER_CREDENTIAL_KEYS.get(name)
+        allowed = credential_keys_map().get(name)
         if allowed is None:
             raise NotFoundException(f"该 provider 无可用凭证键: {name}")
         row = self.db.session.query(BuiltinToolProvider).filter_by(name=name).one_or_none()
@@ -170,21 +176,17 @@ class BuiltinToolCredentialService(BaseService):
         """凭证齐备性检查：逐键判断 DB/env 是否有值，返回缺失清单。
 
         说明：这是**凭证齐备性**检查（不发起外网调用）；真正的端到端连通性
-        由管理员在对话中实际调用工具验证。
+        由管理员在对话中实际调用工具验证。无凭证需求的 provider（如 web_tools，
+        其搜索凭证 2026-10-10 起归模型池 KEY 池）恒 ok。
         """
         name = str(provider_name or "").strip()
-        keys = PROVIDER_CREDENTIAL_KEYS.get(name)
-        if keys is None:
-            raise NotFoundException(f"该 provider 无可用凭证键: {name}")
+        keys = credential_keys_map().get(name, ())
         missing = [key for key in keys if not self._is_configured(key)]
-        # web_tools 的键"任一即可"且有免费 DuckDuckGo 兜底 → 恒 ok
-        optional_provider = name == "web_tools"
-        ok = optional_provider or not missing
         return {
-            "ok": ok,
+            "ok": not missing,
             "provider": name,
             "missing": missing,
-            "note": "web_tools 无任何 key 时回退免费 DuckDuckGo" if optional_provider else "",
+            "note": "该 provider 无凭证需求（搜索凭证在模型池 KEY 池配置）" if not keys else "",
         }
 
     def _is_configured(self, env_name: str) -> bool:
@@ -201,18 +203,14 @@ class BuiltinToolCredentialService(BaseService):
     def dependency_status(self, provider_name: str) -> dict[str, Any]:
         """计算某 provider 的凭证依赖状态（供内置工具列表标记 `not_configured`）。
 
-        - 未声明凭证需求的 provider → `has_requirements=False, status=ready`
-        - `web_tools` 允许全部缺失（免费 DuckDuckGo 兜底）→ 仍视为 ready，但保留 missing 供展示
+        - 未声明凭证需求的 provider（如 `web_tools`：搜索凭证在模型池 KEY 池）
+          → `has_requirements=False, status=ready`
         - 其余任一必需键缺失 → `status=not_configured`
         """
         name = str(provider_name or "").strip()
-        keys = PROVIDER_CREDENTIAL_KEYS.get(name)
+        keys = credential_keys_map().get(name, ())
         if not keys:
             return {"has_requirements": False, "status": "ready", "missing": []}
         missing = [key for key in keys if not self._is_configured(key)]
-        # web_tools 的键是"任一即可"的候选（且始终有免费 DuckDuckGo 兜底）→ 恒为 ready，
-        # missing 仅作信息展示，不得据此标 not_configured。
-        if name == "web_tools":
-            return {"has_requirements": True, "status": "ready", "missing": missing}
         status = "not_configured" if missing else "ready"
         return {"has_requirements": True, "status": status, "missing": missing}

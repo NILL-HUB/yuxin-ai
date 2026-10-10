@@ -178,6 +178,15 @@ def run_startup_sync_initialization() -> None:
         except Exception:
             logging.exception("启动时初始化存储配置失败")
 
+    # 启动时确保搜索供应商行存在（model_type='web_search'；按次计价，凭证在 KEY 池）
+    if os.getenv("MODE", "api") != "celery":
+        try:
+            from internal.service import search_provider_service
+
+            search_provider_service.ensure_provider_rows()
+        except Exception:
+            logging.exception("启动时初始化搜索供应商失败")
+
     # 启动时确保全局控制配置默认行存在
     if os.getenv("MODE", "api") != "celery":
         try:

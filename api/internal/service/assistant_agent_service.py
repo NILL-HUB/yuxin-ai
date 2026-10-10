@@ -1171,6 +1171,8 @@ class AssistantAgentService(BaseService):
             logger.warning("构建 A2A 出站工具失败，不影响其他工具", exc_info=True)
 
         # 网页工具：Agent 可搜索网页并读取正文用于调研/总结。
+        # web_search 注入计费上下文（account_id 决定扣谁；message_id 作计费幂等键前缀）；
+        # web_extract 无需凭证与计费，直接构建。
         if self.app_config_service is not None:
             try:
                 for tool_name in ("web_search", "web_extract"):
@@ -1178,7 +1180,16 @@ class AssistantAgentService(BaseService):
                         "web_tools",
                         tool_name,
                     )
-                    if web_tool_factory is not None:
+                    if web_tool_factory is None:
+                        continue
+                    if tool_name == "web_search":
+                        tools.append(
+                            web_tool_factory(
+                                account_id=str(account_id),
+                                task_id=message_id or "",
+                            )
+                        )
+                    else:
                         tools.append(web_tool_factory())
             except Exception:
                 logger.warning("构建网页工具失败，不影响其他工具", exc_info=True)

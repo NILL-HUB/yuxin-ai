@@ -1,6 +1,6 @@
 name: web_search
 label: 统一网页搜索
-description: 统一网页搜索工具，按 Tavily/Exa/SerpAPI/Brave/DuckDuckGo 多提供商自动降级选择。
+description: 统一网页搜索工具：供应商（开关/优先级/按次价格）与 API key 在 admin 模型池配置，按优先级自动降级。
 params: []
 task_keywords:
   - 搜索
