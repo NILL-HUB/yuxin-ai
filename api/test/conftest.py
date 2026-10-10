@@ -160,6 +160,7 @@ CREATE TABLE model_provider_config (
     background VARCHAR(32) NOT NULL DEFAULT '#FFFFFF',
     default_base_url VARCHAR(512) NOT NULL,
     supported_model_types TEXT NOT NULL DEFAULT '["chat"]',
+    extra_headers TEXT NOT NULL DEFAULT '{}',
     status VARCHAR(32) NOT NULL DEFAULT 'active',
     updated_at DATETIME NOT NULL,
     created_at DATETIME NOT NULL

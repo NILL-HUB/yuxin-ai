@@ -21,6 +21,7 @@ type ProviderRecord = {
   default_base_url: string
   is_full_url?: boolean
   supported_model_types: string[]
+  extra_headers?: Record<string, string>
   model_count: number
   status: string
   created_at?: number
@@ -74,6 +75,7 @@ const form = ref({
   default_base_url: '',
   is_full_url: false,
   supported_model_types: [] as string[],
+  extra_headers: '',
   status: 'active',
 })
 
@@ -100,6 +102,7 @@ const resetForm = () => {
     default_base_url: '',
     is_full_url: false,
     supported_model_types: [],
+    extra_headers: '',
     status: 'active',
   }
 }
@@ -121,6 +124,10 @@ const openEdit = (provider: ProviderRecord) => {
     default_base_url: provider.default_base_url || '',
     is_full_url: Boolean(provider.is_full_url),
     supported_model_types: [...(provider.supported_model_types || [])],
+    // 回填为 JSON 文本（含 {session_id} 占位符原样展示，便于管理员核对）
+    extra_headers: Object.keys(provider.extra_headers || {}).length
+      ? JSON.stringify(provider.extra_headers, null, 2)
+      : '',
     status: provider.status || 'active',
   }
   modalVisible.value = true
@@ -320,6 +327,14 @@ onMounted(loadAll)
           <a-select v-model="form.supported_model_types" multiple allow-search :placeholder="t('admin.modelProviders.supportedModelTypes')">
             <a-option v-for="mt in ALL_MODEL_TYPES" :key="mt" :value="mt">{{ mt }}</a-option>
           </a-select>
+        </a-form-item>
+        <a-form-item :label="t('admin.modelProviders.extraHeaders')" field="extra_headers">
+          <a-textarea
+            v-model="form.extra_headers"
+            :placeholder="t('admin.modelProviders.extraHeadersPlaceholder')"
+            :auto-size="{ minRows: 2, maxRows: 5 }"
+          />
+          <div class="mt-1 text-xs text-gray-500">{{ t('admin.modelProviders.extraHeadersHint') }}</div>
         </a-form-item>
         <a-form-item :label="t('admin.modelProviders.status')" field="status">
           <a-select v-model="form.status">

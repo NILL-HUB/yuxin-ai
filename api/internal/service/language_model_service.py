@@ -1,7 +1,6 @@
 import logging
 import os
 import tiktoken
-import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from collections.abc import Callable
@@ -74,10 +73,15 @@ def _ensure_app_context():
 # "2" 对应标准型（原 "standard"）
 _DEFAULT_FALLBACK_TIER = "2"
 
-# opencode.ai（Zen/Go 网关）会话标识：网关要求 `x-opencode-session` 做路由与提示缓存
-# 优化，缺失时部分端点直接 400 `MissingSessionID`（2026-10-07 实测：opencode 月订阅
-# 模型因此整体不可用）。同一进程内稳定即可命中同节点缓存，无需跨进程一致。
-_OPENCODE_SESSION_ID = f"yujianwo-{uuid.uuid4().hex[:16]}"
+# 供应商网关「会话标识」的取值来源（provider extra_headers 的 {session_id} 占位符）：
+# 部分网关要求稳定会话头做路由与提示缓存亲和（如 opencode 的 x-opencode-session，
+# 缺失时端点直接 400 MissingSessionID，2026-10-07 实测）。
+# 取值按 **APP_ENV 级稳定**（重启不变，避免每次重启丢网关侧缓存亲和；同环境多实例
+# 共用同一标识是期望行为——它们访问同一网关与缓存池）。可用 PROVIDER_SESSION_ID 显式覆盖。
+_PROVIDER_SESSION_ID = (
+    os.getenv("PROVIDER_SESSION_ID", "").strip()
+    or f"yujianwo-{os.getenv('APP_ENV') or 'default'}"
+)
 # 历史软超时常量，已废弃：_build_soft_timeout_model 不再压缩 timeout，
 # LLM 死机检测完全由 LLMActivityProbe 活跃探针接管（60s 无 token 产出才判定死机）
 _RUNTIME_FALLBACK_SOFT_TIMEOUT_SECONDS = 30.0
@@ -1052,7 +1056,7 @@ class LanguageModelService(BaseService):
 
     def _instantiate_model(self, model_config: dict[str, Any], attribute_overrides: dict[str, Any] | None = None, *, use_async_class: bool = False) -> BaseLanguageModel:
         """严格按模型配置实例化语言模型（同步/异步由 use_async_class 决定）。"""
-        _, model_entity, model_class = self._load_model_components(model_config, use_async_class=use_async_class)
+        provider_entity, model_entity, model_class = self._load_model_components(model_config, use_async_class=use_async_class)
         normalized_model_config = deepcopy(model_config or {})
         attributes = deepcopy(getattr(model_entity, "attributes", {}) or {})
         if attribute_overrides:
@@ -1093,11 +1097,16 @@ class LanguageModelService(BaseService):
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
         )
-        # opencode 网关路由/缓存所需的稳定会话标识（缺失即 400 MissingSessionID）
-        if str(normalized_model_config.get("provider", "")).strip().lower() == "opencode":
-            attributes["default_headers"].setdefault(
-                "x-opencode-session", _OPENCODE_SESSION_ID
-            )
+        # provider 级自定义请求头（model_provider_config.extra_headers，admin 可配）：
+        # 补充进 default_headers（模型级同名头优先，故用 setdefault）；值中的
+        # {session_id} 替换为进程级稳定会话标识。供应商特殊头在配置中声明，
+        # 不再为新供应商加代码分支（替代历史上的 `provider == "opencode"` 硬编码）。
+        for header_name, header_value in dict(getattr(provider_entity, "extra_headers", None) or {}).items():
+            if not header_name:
+                continue
+            if isinstance(header_value, str) and "{session_id}" in header_value:
+                header_value = header_value.replace("{session_id}", _PROVIDER_SESSION_ID)
+            attributes["default_headers"].setdefault(header_name, header_value)
         instance = model_class(
             **attributes,
             **parameters,

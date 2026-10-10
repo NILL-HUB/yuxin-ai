@@ -6,7 +6,7 @@ from uuid import UUID
 
 from injector import inject
 
-from internal.exception import ConflictException, NotFoundException
+from internal.exception import ConflictException, NotFoundException, ValidateErrorException
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
 from internal.model.model_pool_entity import ModelPoolConfig
@@ -105,6 +105,32 @@ class AdminModelProviderService:
     # 创建/更新/删除
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _normalize_extra_headers(value) -> dict:
+        """校验并归一化 provider 级自定义请求头。
+
+        接受对象或 JSON 字符串（前端 textarea 用 JSON 文本），输出 string→string 扁平映射；
+        值支持 {session_id} 占位符（运行时替换为进程级稳定会话标识）。
+        """
+        import json as _json
+
+        if value in (None, ""):
+            return {}
+        data = value
+        if isinstance(value, str):
+            try:
+                data = _json.loads(value)
+            except (ValueError, TypeError) as exc:
+                raise ValidateErrorException("extra_headers 不是合法 JSON") from exc
+        if not isinstance(data, dict):
+            raise ValidateErrorException("extra_headers 必须是对象（请求头键值对）")
+        normalized: dict[str, str] = {}
+        for key, item in data.items():
+            header = str(key or "").strip()
+            if header:
+                normalized[header] = "" if item is None else str(item)
+        return normalized
+
     def create_provider(self, payload: dict) -> dict:
         name = (payload.get("name") or "").strip()
         if not name:
@@ -124,6 +150,7 @@ class AdminModelProviderService:
             default_base_url=payload.get("default_base_url") or "",
             is_full_url=bool(payload.get("is_full_url", False)),
             supported_model_types=payload.get("supported_model_types") or ["chat"],
+            extra_headers=self._normalize_extra_headers(payload.get("extra_headers")),
             status=payload.get("status") or "active",
         )
         self.session.add(provider)
@@ -149,6 +176,8 @@ class AdminModelProviderService:
             provider.is_full_url = bool(payload["is_full_url"])
         if "supported_model_types" in payload:
             provider.supported_model_types = payload["supported_model_types"] or ["chat"]
+        if "extra_headers" in payload:
+            provider.extra_headers = self._normalize_extra_headers(payload["extra_headers"])
         if "status" in payload:
             provider.status = payload["status"]
         provider.updated_at = self._now()
@@ -228,6 +257,7 @@ class AdminModelProviderService:
             "default_base_url": provider.default_base_url,
             "is_full_url": bool(getattr(provider, "is_full_url", False)),
             "supported_model_types": provider.supported_model_types or [],
+            "extra_headers": dict(getattr(provider, "extra_headers", None) or {}),
             "status": provider.status,
             "model_count": model_count,
             "created_at": self._timestamp(provider.created_at),

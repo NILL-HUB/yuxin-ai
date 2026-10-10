@@ -10,6 +10,10 @@ export default  {
       fullUrlHint:
         '启用后 Base URL 需填写完整接口地址（含 /chat/completions），系统会自动剥离路径避免重复追加',
       supportedModelTypes: '支持的模型类型',
+      extraHeaders: '自定义请求头（JSON）',
+      extraHeadersPlaceholder: '以 JSON 对象填写请求头，例如 x-opencode-session',
+      extraHeadersHint:
+        '调用该供应商的所有模型时自动附带（模型级同名头优先）；值支持 session_id 占位符（系统替换为稳定会话标识，供网关路由/缓存亲和）',
       status: '状态',
       modelCount: '模型数量',
       active: '启用',

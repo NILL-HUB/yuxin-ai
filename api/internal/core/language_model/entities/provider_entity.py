@@ -15,3 +15,6 @@ class ProviderEntity(BaseModel):
     background: str = "#FFFFFF"
     default_base_url: str = ""
     supported_model_types: list[str] = Field(default_factory=list)
+    # provider 级自定义请求头（调用该 provider 的所有模型时合并进 default_headers；
+    # 值支持 {session_id} 占位符）——见 ModelProviderConfig.extra_headers
+    extra_headers: dict[str, str] = Field(default_factory=dict)

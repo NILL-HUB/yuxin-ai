@@ -11,6 +11,10 @@ export default  {
       fullUrlHint:
         'When enabled, Base URL must be a full endpoint (including /chat/completions); the system strips the path suffix to avoid duplication',
       supportedModelTypes: 'Supported Model Types',
+      extraHeaders: 'Custom Request Headers (JSON)',
+      extraHeadersPlaceholder: 'Provide headers as a JSON object, e.g. x-opencode-session',
+      extraHeadersHint:
+        'Attached to every model call of this provider (model-level headers take precedence); values support the session_id placeholder (replaced with a stable session id for gateway routing/cache affinity)',
       status: 'Status',
       modelCount: 'Model Count',
       active: 'Active',

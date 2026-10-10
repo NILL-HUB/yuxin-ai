@@ -30,6 +30,8 @@ class CreateAdminModelProviderReq(Form):
     supported_model_types = ListField(
         StringField("supported_model_types", validators=[Optional(), AnyOf(MODEL_TYPES)])
     )
+    # JSON 文本（请求头键值对；值支持 {session_id} 占位符），service 层解析校验
+    extra_headers = StringField("extra_headers", default="", validators=[Optional(), Length(max=4096)])
     status = StringField("status", default="active", validators=[Optional(), AnyOf(PROVIDER_STATUSES)])
 
 
@@ -43,6 +45,8 @@ class UpdateAdminModelProviderReq(Form):
     supported_model_types = ListField(
         StringField("supported_model_types", validators=[Optional(), AnyOf(MODEL_TYPES)])
     )
+    # JSON 文本（请求头键值对；值支持 {session_id} 占位符），service 层解析校验
+    extra_headers = StringField("extra_headers", default="", validators=[Optional(), Length(max=4096)])
     status = StringField("status", validators=[Optional(), AnyOf(PROVIDER_STATUSES)])
 
 
@@ -60,6 +64,7 @@ class AdminModelProviderResp(Schema):
     default_base_url = fields.String()
     is_full_url = fields.Boolean()
     supported_model_types = fields.List(fields.String())
+    extra_headers = fields.Dict()
     status = fields.String()
     model_count = fields.Integer()
     created_at = fields.Integer()

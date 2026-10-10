@@ -272,3 +272,38 @@ class TestBuildModelEntityPricingMetadata:
             "output_cost": 0.0,
             "input_cached_cost": 0.0,
         }
+
+
+def test_build_provider_entity_passes_extra_headers():
+    """extra_headers 从 DB 记录透传到领域对象（provider 级自定义请求头配置化）。"""
+    manager = LanguageModelManager()
+    config = MagicMock()
+    config.name = "opencode"
+    config.label = "OpenCode"
+    config.description = ""
+    config.icon = ""
+    config.background = "#FFFFFF"
+    config.default_base_url = "https://opencode.ai/zen/go/v1"
+    config.is_full_url = False
+    config.supported_model_types = ["chat"]
+    config.extra_headers = {"x-opencode-session": "{session_id}"}
+
+    entity = manager._build_provider_entity(config)
+
+    assert entity.extra_headers == {"x-opencode-session": "{session_id}"}
+
+
+def test_build_provider_entity_defaults_extra_headers_to_empty():
+    manager = LanguageModelManager()
+    config = MagicMock()
+    config.name = "p"
+    config.label = "P"
+    config.description = ""
+    config.icon = ""
+    config.background = "#FFFFFF"
+    config.default_base_url = "https://x/v1"
+    config.is_full_url = False
+    config.supported_model_types = ["chat"]
+    config.extra_headers = None
+
+    assert manager._build_provider_entity(config).extra_headers == {}

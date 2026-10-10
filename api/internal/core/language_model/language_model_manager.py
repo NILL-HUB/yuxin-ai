@@ -257,6 +257,7 @@ class LanguageModelManager(BaseModel):
                 is_full_url=bool(getattr(config, "is_full_url", False)),
             ),
             supported_model_types=config.supported_model_types or ["chat"],
+            extra_headers=dict(getattr(config, "extra_headers", None) or {}),
         )
 
     def _build_model_entity(

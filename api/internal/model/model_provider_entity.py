@@ -42,6 +42,11 @@ class ModelProviderConfig(Base):
     # 运行时转换为 langchain 所需的 base_url（去掉尾部路径后缀）；false 时填到 /v1 级
     is_full_url = Column(Boolean, nullable=False, server_default=text("false"))
     supported_model_types = Column(JSONB, nullable=False, server_default=text("'[\"chat\"]'::jsonb"))
+    # provider 级自定义请求头（admin 可配）：调用该 provider 的所有模型时合并进
+    # default_headers（模型级同名头优先）；值支持 {session_id} 占位符（进程级稳定会话标识，
+    # 供网关路由/缓存亲和，如 opencode 的 x-opencode-session）。
+    # 供应商特殊头在此声明，不为新供应商改代码（替代历史上的 provider 硬编码分支）。
+    extra_headers = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     status = Column(String(32), nullable=False, server_default=text("'active'::character varying"))
     updated_at = Column(
         DateTime,
