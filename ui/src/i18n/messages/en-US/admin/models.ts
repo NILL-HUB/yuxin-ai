@@ -58,6 +58,8 @@ export default  {
         outputPrice: 'Output sell price (CNY/M)',
         inputCost: 'Input cost (CNY/M)',
         outputCost: 'Output cost (CNY/M)',
+        pricePerCall: 'Sell price per call (CNY)',
+        costPerCall: 'Cost per call (CNY)',
         maxTokens: 'Max tokens',
         maxInputTokens: 'Max input tokens',
         maxOutputTokens: 'Max output tokens',
@@ -73,6 +75,9 @@ export default  {
       },
       groups: {
         sellPrice: 'Sell price & cost base (sell CNY/M · cost CNY/M)',
+        perCallPrice: 'Per-call pricing (sell CNY/call · cost CNY/call)',
+        perCallPriceDesc:
+          'Per-call models (image/video/audio generation, etc.) and search providers (web_search) are billed per call; sell price is charged per call, cost is used for reconciliation and margin only',
         sellPriceDesc:
           'Sell price is the CNY charged per M tokens (includes margin); cost is the actual per-M cost in CNY, used for reconciliation and margin only, never charged to users',
         costBase: 'Cost Base',
@@ -302,6 +307,7 @@ export default  {
         asr: 'ASR',
         rerank: 'Rerank',
         visual_embedding: 'Visual Embedding',
+        web_search: 'Web Search',
       },
       compatibleApiOptions: {
         openai: 'OpenAI Compatible',

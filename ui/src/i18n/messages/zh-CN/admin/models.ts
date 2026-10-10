@@ -57,6 +57,8 @@ export default  {
         outputPrice: '输出售价（元/M）',
         inputCost: '输入成本（元/M）',
         outputCost: '输出成本（元/M）',
+        pricePerCall: '每次售价（元/次）',
+        costPerCall: '每次成本（元/次）',
         maxTokens: '最大 Tokens',
         maxInputTokens: '最大输入 Tokens',
         maxOutputTokens: '最大输出 Tokens',
@@ -72,6 +74,9 @@ export default  {
       },
       groups: {
         sellPrice: '销售定价与成本基准（售价 元/M · 成本 元/M）',
+        perCallPrice: '按次计价（售价 元/次 · 成本 元/次）',
+        perCallPriceDesc:
+          '按次形态模型（图片/视频/语音等）与搜索供应商（web_search）按每次调用计费；售价为用户每次消耗的人民币金额，成本仅用于对账与毛利',
         sellPriceDesc:
           '售价为用户每 M token 消耗的人民币金额（含毛利）；成本为每 M token 实际成本（元），仅用于对账与毛利、不参与用户扣费',
         costBase: '成本基准',
@@ -297,6 +302,7 @@ export default  {
         asr: '语音识别',
         rerank: '重排序',
         visual_embedding: '视觉编码',
+        web_search: '网页搜索',
       },
       compatibleApiOptions: {
         openai: 'OpenAI 兼容',

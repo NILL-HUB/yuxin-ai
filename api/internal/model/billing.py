@@ -252,7 +252,10 @@ class BillingUsageEvent(Base):
     # 计费时点（用于峰谷时段判定）
     moment = Column(DateTime, nullable=True)
     output_tokens = Column(Integer, nullable=False, server_default=text("0"))
-    # billing_basis: provider_usage / tiktoken_estimate
+    # 通用计量（按次计价场景）：quantity=1 且 unit='call'/'image' 等；token 事件保持 0/空串
+    quantity = Column(Integer, nullable=False, server_default=text("0"))
+    unit = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    # billing_basis: provider_usage / tiktoken_estimate / per_call
     billing_basis = Column(String(64), nullable=False, server_default=text("''::character varying"))
     # is_estimated: 真实 usage 缺失、用估算兜底时为 true
     is_estimated = Column(Boolean, nullable=False, server_default=text("false"))

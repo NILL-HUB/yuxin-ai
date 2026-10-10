@@ -1,9 +1,11 @@
 """定价引擎：系统内唯一计价入口。
 
-售价/成本列口径均为 人民币元 / 1k token（后台按真实金额配置）：
-扣费算力 = Σ tokens × 售价(元/1k) ÷ 1000 × credits_per_yuan（向上取整）
-成本算力 = Σ tokens × 成本(元/1k) ÷ 1000 × credits_per_yuan
-毛利算力 = 扣费算力 − 成本算力
+两种计价模式（同一入口，按数据自动选择）：
+1. **按 token**（chat / embedding / rerank 等）：售价/成本列口径为 人民币元/1k token，
+   扣费算力 = Σ tokens × 售价(元/1k) ÷ 1000 × credits_per_yuan（向上取整）；
+2. **按次**（image_generation / video_generation / tts / asr / ocr / web_search 等）：
+   `price_per_call > 0` 时生效，扣费算力 = price_per_call(元/次) × quantity × credits_per_yuan，
+   忽略 token 价格列；billing_basis='per_call'。
 
 模型未配置售价时回退全局汇率（credits_per_1k_tokens）作为兜底。
 """
@@ -12,7 +14,7 @@ import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -40,6 +42,24 @@ class BillingPlan:
     price_tier: str | None = None   # "peak" / "valley" / None
     sell_cached_input_per_1k: float = 0.0
     cost_cached_input_per_1k: float = 0.0
+    # 按次计价计量（billing_basis='per_call' 时非零）：quantity>0 且 unit 为 call/image/video/...
+    quantity: int = 0
+    unit: str = ""
+
+
+# 按次形态模型的计量单位（用量事件 unit 列口径标注；未列出的按次模型回落 'call'）
+_PER_CALL_UNITS = {
+    "image_generation": "image",
+    "video_generation": "video",
+    "tts": "tts",
+    "asr": "asr",
+    "ocr": "ocr",
+    "web_search": "call",
+}
+
+
+def _per_call_unit(model_type: str | None) -> str:
+    return _PER_CALL_UNITS.get(str(model_type or ""), "call")
 
 
 def _in_days(spec: str, weekday: str) -> bool:
@@ -106,13 +126,40 @@ class PricingEngine:
         return "valley"
 
     def plan_usage(self, model_id: str, *, input_tokens: int, output_tokens: int,
-                   cached_input_tokens: int = 0, moment=None) -> BillingPlan:
+                   cached_input_tokens: int = 0, moment=None, quantity: int = 1) -> BillingPlan:
         input_tokens = max(int(input_tokens or 0), 0)
         output_tokens = max(int(output_tokens or 0), 0)
         cached_input_tokens = max(int(cached_input_tokens or 0), 0)
         model = self._load_model(model_id)
         credits_per_1k = self._config("credits_per_1k_tokens", self.DEFAULT_CREDITS_PER_1K)
         credits_per_yuan = self._config("credits_per_yuan", self.DEFAULT_CREDITS_PER_YUAN)
+
+        # 按次计价分支：price_per_call > 0 时忽略 token 价格列
+        # （按次形态模型：image/video/tts/asr/ocr；搜索供应商：web_search）
+        # 全程用 Decimal 计算再取整：浮点会引入误差导致 ceil 多进位
+        # （如 0.1×3×100 浮点得 30.000000000000004 → ceil 成 31）。
+        if model is not None:
+            price_dec = Decimal(str(getattr(model, "price_per_call", 0) or 0))
+            if price_dec > 0:
+                qty = max(int(quantity or 1), 1)
+                cost_dec = Decimal(str(getattr(model, "cost_per_call", 0) or 0))
+                cpy = Decimal(str(credits_per_yuan))
+                sell_call = int((price_dec * qty * cpy).to_integral_value(rounding=ROUND_CEILING))
+                cost_call = int((cost_dec * qty * cpy).to_integral_value(rounding=ROUND_CEILING))
+                plan = BillingPlan(
+                    sell_credits=max(sell_call, 0),
+                    cost_credits=max(cost_call, 0),
+                    margin_credits=sell_call - cost_call,
+                    billing_basis="per_call",
+                    quantity=qty,
+                    unit=_per_call_unit(getattr(model, "model_type", None)),
+                )
+                logger.info(
+                    "pricing_engine per_call model_id=%s quantity=%d unit=%s "
+                    "sell_credits=%d cost_credits=%d",
+                    model_id or "", qty, plan.unit, plan.sell_credits, plan.cost_credits,
+                )
+                return plan
 
         enabled_pv = bool(getattr(model, "peak_valley_enabled", False))
         enabled_cache = bool(getattr(model, "cache_pricing_enabled", False))

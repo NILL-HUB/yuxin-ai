@@ -48,6 +48,10 @@ class ModelPoolConfig(Base):
     # 成本基准（每 1k token 人民币）：仅用于对账/毛利/告警，不参与用户扣费
     input_cost_per_1k_tokens = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
     output_cost_per_1k_tokens = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
+    # 按次计价（元/次）：按次形态模型（image_generation / video_generation / tts / asr / ocr）
+    # 与搜索供应商（model_type=web_search）使用；>0 时计价引擎走按次分支，忽略 token 价格列
+    price_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
+    cost_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
     # 峰谷计价开关：开启后按 peak_windows 分时段计费
     peak_valley_enabled = Column(Boolean, nullable=False, server_default=text("false"))
     # 缓存计价开关：开启后缓存命中 token 按缓存价计费

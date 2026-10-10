@@ -5,13 +5,10 @@ from wtforms import BooleanField, IntegerField, StringField
 from wtforms.validators import AnyOf, InputRequired, Length, Optional
 
 from internal.schema import ListField
+# 模型类型枚举单一权威在 admin_model_pool_schema（此处仅转出，避免两处硬编码漂移）
+from internal.schema.admin_model_pool_schema import MODEL_TYPES  # noqa: F401
 
 PROVIDER_STATUSES = ["active", "disabled"]
-MODEL_TYPES = [
-    "chat", "embedding", "multimodal",
-    "image_generation", "video_generation", "ocr", "tts", "asr", "rerank",
-    "visual_embedding",
-]
 COMPATIBLE_APIS = ["openai", "claude"]
 
 

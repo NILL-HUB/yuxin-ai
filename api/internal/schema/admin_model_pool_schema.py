@@ -13,6 +13,8 @@ MODEL_TYPES = [
     "chat", "embedding", "multimodal",
     "image_generation", "video_generation", "ocr", "tts", "asr", "rerank",
     "visual_embedding",
+    # 搜索供应商（按次计价的能力行；执行适配器见 web_search.SEARCH_PROVIDER_ADAPTERS）
+    "web_search",
 ]
 COMPATIBLE_APIS = ["openai", "claude"]
 
@@ -62,6 +64,9 @@ class CreateAdminModelReq(Form):
     valley_input_cost_per_1k_tokens = StringField("valley_input_cost_per_1k_tokens", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_output_cost_per_1k_tokens = StringField("valley_output_cost_per_1k_tokens", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_input_cached_cost_per_1k_tokens = StringField("valley_input_cached_cost_per_1k_tokens", default="0.000000", validators=[Optional(), Length(max=32)])
+    # 按次计价（元/次）：按次形态模型（image/video/tts/asr/ocr）与搜索供应商（web_search）
+    price_per_call = StringField("price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    cost_per_call = StringField("cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     # embedding_dimension 由后端自动探测（调用 API 探测实际维度），不接受前端传入
 
 
@@ -97,6 +102,9 @@ class UpdateAdminModelReq(Form):
     valley_input_cost_per_1k_tokens = StringField("valley_input_cost_per_1k_tokens", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_output_cost_per_1k_tokens = StringField("valley_output_cost_per_1k_tokens", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_input_cached_cost_per_1k_tokens = StringField("valley_input_cached_cost_per_1k_tokens", default="0.000000", validators=[Optional(), Length(max=32)])
+    # 按次计价（元/次）：按次形态模型（image/video/tts/asr/ocr）与搜索供应商（web_search）
+    price_per_call = StringField("price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    cost_per_call = StringField("cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     # embedding_dimension 由后端自动探测，不接受前端传入
 
 
@@ -188,6 +196,8 @@ class AdminModelResp(Schema):
     valley_input_cost_per_1k_tokens = fields.String()
     valley_output_cost_per_1k_tokens = fields.String()
     valley_input_cached_cost_per_1k_tokens = fields.String()
+    price_per_call = fields.String()
+    cost_per_call = fields.String()
     embedding_dimension = fields.Integer(allow_none=True)
     created_at = fields.Integer(allow_none=True)
     updated_at = fields.Integer(allow_none=True)

@@ -409,3 +409,72 @@ def test_plan_usage_survives_failed_transaction_with_logs(caplog):
     assert plan.billing_basis == "global_rate"
     assert plan.sell_credits == 1
     assert any("pricing_engine savepoint_begin_failed" in r.getMessage() for r in caplog.records)
+
+# ─── 按次计价（price_per_call > 0，服务模态模型与搜索供应商）──────────────────
+
+def _call_model(price_per_call=Decimal("0.010000"), cost_per_call=Decimal("0.003600"),
+                model_type="web_search"):
+    model = _model(in_price=Decimal("0"), out_price=Decimal("0"), price=Decimal("0"))
+    model.price_per_call = price_per_call
+    model.cost_per_call = cost_per_call
+    model.model_type = model_type
+    return model
+
+
+def test_plan_usage_per_call_pricing():
+    """price_per_call > 0 → 按次计价；sell = ceil(单价 × 次数 × credits_per_yuan)。"""
+    engine = _engine(model=_call_model())
+    plan = engine.plan_usage("search-1", input_tokens=0, output_tokens=0)
+    # 0.01 元/次 × 1 × 100 = 1 算力
+    assert plan.sell_credits == 1
+    # 成本 0.0036 × 100 = 0.36 → ceil = 1（既有 ceil 口径，成本侧同为整数算力）
+    assert plan.cost_credits == 1
+    assert plan.billing_basis == "per_call"
+    assert plan.quantity == 1
+    assert plan.unit == "call"
+
+
+def test_plan_usage_per_call_quantity_multiplier():
+    """quantity>1（如一次生成多张图）按倍数计费，单位随模型类型映射。"""
+    engine = _engine(model=_call_model(price_per_call=Decimal("0.100000"), model_type="image_generation"))
+    plan = engine.plan_usage("img-1", input_tokens=0, output_tokens=0, quantity=3)
+    # 0.1 × 3 × 100 = 30 算力
+    assert plan.sell_credits == 30
+    assert plan.quantity == 3
+    assert plan.unit == "image"
+
+
+def test_plan_usage_per_call_ignores_token_prices():
+    """配了按次价时忽略 token 价格列（即使 token 价也配置了）。"""
+    model = _model()  # token 价 in=1.2 / out=4.8
+    model.price_per_call = Decimal("0.050000")
+    model.cost_per_call = Decimal("0")
+    model.model_type = "web_search"
+    engine = _engine(model=model)
+    plan = engine.plan_usage("s-1", input_tokens=10000, output_tokens=10000)
+    # 若按 token 价会是 ceil((10000×1.2+10000×4.8)/1000×100)=6000；按次则 = 0.05×100 = 5
+    assert plan.sell_credits == 5
+    assert plan.billing_basis == "per_call"
+    assert plan.input_tokens == 0
+    assert plan.output_tokens == 0
+
+
+def test_plan_usage_zero_per_call_falls_back_to_token_pricing():
+    """price_per_call=0 → 回退 token 计价（对既有 chat 模型零影响）。"""
+    model = _model()
+    model.price_per_call = Decimal("0")
+    model.cost_per_call = Decimal("0")
+    model.model_type = "chat"
+    engine = _engine(model=model)
+    plan = engine.plan_usage("m-1", input_tokens=1500, output_tokens=500)
+    assert plan.billing_basis == "model_price"
+    assert plan.sell_credits == 420
+    assert plan.quantity == 0
+    assert plan.unit == ""
+
+
+def test_plan_usage_per_call_unit_defaults_to_call():
+    """未登记的按次模型类型回落 unit='call'。"""
+    engine = _engine(model=_call_model(model_type="some_new_type"))
+    plan = engine.plan_usage("x-1", input_tokens=0, output_tokens=0)
+    assert plan.unit == "call"

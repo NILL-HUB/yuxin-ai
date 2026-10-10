@@ -465,3 +465,78 @@ class TestCreditService:
         assert second["amount"] == first["amount"]
         assert second["amount"] == -3
         assert len(session.added) == 1
+
+# ─── consume_units：按算力直扣（按次计价场景）───────────────────────────────
+
+def _units_stubs(credit_account, membership, existing=None):
+    return [
+        _QueryStub(one_or_none_result=existing),                # existing consume（幂等）
+        _QueryStub(one_or_none_result=credit_account),          # credit account (locked)
+        _QueryStub(first_result=membership),                    # current membership
+    ]
+
+
+def test_consume_units_charges_directly_without_token_pricing():
+    """按算力直扣：不经 token 计价，流水 source/description 可指定（按次场景）。"""
+    account_id = uuid4()
+    source_id = uuid4()
+    credit_account = CreditAccount(
+        account_id=account_id, permanent_credit=100, quota_credit=0,
+        total_granted=100, total_consumed=0,
+    )
+    session = _SessionStub(_units_stubs(credit_account, _membership(account_id)))
+    service = CreditService(session=session)
+
+    result = service.consume_units(
+        account_id, source_id, compute_units=3, description="网页搜索", source="feature"
+    )
+
+    assert result["amount"] == -3
+    assert result["compute_units"] == 3
+    assert result["actual_compute_units"] == 3
+    assert result["insufficient"] is False
+    assert result["idempotent"] is False
+    transactions = [v for v in session.added if isinstance(v, CreditTransaction)]
+    assert len(transactions) == 1
+    assert transactions[0].source == "feature"
+    assert "网页搜索" in transactions[0].description
+
+
+def test_consume_units_is_idempotent_by_source_id():
+    """同一 (source, source_id) 重复调用只扣一次。"""
+    account_id = uuid4()
+    source_id = uuid4()
+    existing = _transaction(account_id, amount=-3, balance_after=97)
+    session = _SessionStub([_QueryStub(one_or_none_result=existing)])
+    service = CreditService(session=session)
+
+    result = service.consume_units(account_id, source_id, compute_units=3)
+
+    assert result["idempotent"] is True
+    assert result["amount"] == -3
+    assert not any(isinstance(v, CreditTransaction) for v in session.added)
+
+
+def test_consume_units_reports_insufficient_when_balance_exhausted():
+    """余额耗尽：insufficient=True 且文案提示充值（与消息扣费语义一致）。"""
+    account_id = uuid4()
+    credit_account = CreditAccount(
+        account_id=account_id, permanent_credit=1, quota_credit=0,
+        total_granted=1, total_consumed=0,
+    )
+    session = _SessionStub(_units_stubs(credit_account, None))  # 无会员 → 套餐额度不可用
+    service = CreditService(session=session)
+
+    result = service.consume_units(account_id, uuid4(), compute_units=5, description="网页搜索")
+
+    assert result["insufficient"] is True
+    assert result["reason"] == "credits_exhausted"
+    assert result["actual_compute_units"] == 1
+    transactions = [v for v in session.added if isinstance(v, CreditTransaction)]
+    assert "充值" in transactions[0].description
+
+
+def test_consume_units_zero_units_skipped():
+    service = CreditService(session=_SessionStub())
+    result = service.consume_units(uuid4(), uuid4(), compute_units=0)
+    assert result == {"skipped": True, "reason": "zero_units"}

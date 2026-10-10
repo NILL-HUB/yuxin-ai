@@ -44,6 +44,8 @@ type ModelRecord = {
   model_type?: string
   compatible_api?: string
   embedding_dimension?: number
+  price_per_call?: string
+  cost_per_call?: string
   peak_valley_enabled?: boolean
   cache_pricing_enabled?: boolean
   peak_windows?: string
@@ -97,12 +99,16 @@ const { t } = useI18n()
 const ALL_MODEL_TYPES = [
   'chat', 'embedding', 'multimodal',
   'image_generation', 'video_generation', 'ocr', 'tts', 'asr', 'rerank',
-  'visual_embedding',
+  'visual_embedding', 'web_search',
 ]
 const COMPATIBLE_APIS = ['openai', 'claude']
 // 无上下文概念的模型类型：不展示也不校验 max_tokens
 const CONTEXT_LESS_MODEL_TYPES = [
-  'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'visual_embedding',
+  'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'visual_embedding', 'web_search',
+]
+// 按次计价形态：展示 price_per_call / cost_per_call（元/次），忽略 token 价格列
+const PER_CALL_MODEL_TYPES = [
+  'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'web_search',
 ]
 // 上下文长度预设值，点击即填入；同时支持手动输入自定义值
 const MAX_TOKENS_PRESETS = [
@@ -799,6 +805,8 @@ const openCreateModel = () => {
     max_output_tokens: 4096,
     fallback_model_id: '',
     priority: 0,
+    price_per_call: 0,
+    cost_per_call: 0,
     model_type: 'chat',
     compatible_api: 'openai',
     embedding_dimension: 0,
@@ -845,6 +853,8 @@ const openEditModel = (model: ModelRecord) => {
     max_output_tokens: model.max_output_tokens,
     fallback_model_id: model.fallback_model_id || '',
     priority: model.priority ?? 0,
+    price_per_call: Number(model.price_per_call || 0) || 0,
+    cost_per_call: Number(model.cost_per_call || 0) || 0,
     model_type: model.model_type || 'chat',
     compatible_api: model.compatible_api || 'openai',
     embedding_dimension: Number(model.embedding_dimension || 0),
@@ -1329,6 +1339,24 @@ onMounted(() => {
         <a-form-item :label="t('admin.models.columns.capabilities')" field="capabilities">
           <a-input-tag v-model="modelForm.capabilities" :placeholder="t('admin.models.modelModal.placeholders.capabilities')" allow-clear />
         </a-form-item>
+        <div v-if="PER_CALL_MODEL_TYPES.includes(modelForm.model_type)" class="form-group">
+          <h4 class="form-group-title">{{ t('admin.models.groups.perCallPrice') }}</h4>
+          <p class="form-group-desc">{{ t('admin.models.groups.perCallPriceDesc') }}</p>
+          <div class="pricing-grid">
+            <div class="pricing-cell">
+              <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+              <a-input-number v-model="modelForm.price_per_call" name="price_per_call" :min="0" :precision="6" class="w-full">
+                <template #prefix><span class="text-gray-400">¥</span></template>
+              </a-input-number>
+            </div>
+            <div class="pricing-cell">
+              <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+              <a-input-number v-model="modelForm.cost_per_call" name="cost_per_call" :min="0" :precision="6" class="w-full">
+                <template #prefix><span class="text-gray-400">¥</span></template>
+              </a-input-number>
+            </div>
+          </div>
+        </div>
         <div v-if="!modelForm.peak_valley_enabled" class="form-group">
           <h4 class="form-group-title">{{ t('admin.models.groups.sellPrice') }}</h4>
           <p class="form-group-desc">{{ t('admin.models.groups.sellPriceDesc') }}</p>

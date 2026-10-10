@@ -106,17 +106,44 @@ class CreditService:
         if compute_units <= 0:
             return {"skipped": True, "reason": "zero_token_usage"}
 
-        existing_transaction = self._get_existing_message_consume(message_id)
+        result = self._consume_units_core(
+            account_id,
+            message_id,
+            compute_units=compute_units,
+            source="message",
+            description_fn=lambda r: self._build_consume_description(
+                token_count, compute_units, r, credits_per_1k
+            ),
+        )
+        result["token_count"] = int(token_count or 0)
+        result["credits_per_1k"] = credits_per_1k
+        result["billing_basis"] = billing_basis
+        result["cost_credits"] = price_detail.get("cost_credits")
+        result["margin_credits"] = price_detail.get("margin_credits")
+        return result
+
+    def _consume_units_core(
+        self,
+        account_id: UUID,
+        source_id: UUID,
+        *,
+        compute_units: int,
+        source: str,
+        description_fn,
+    ) -> dict:
+        """扣费内核（**唯一实现**）：幂等校验 → 套餐额度/永久算力扣减 → 流水写入。
+
+        调用方负责算出 compute_units（token 计价经 `_compute_units`；按次计价经
+        PricingEngine 按次分支）与描述文案（description_fn 在扣减后基于实际扣减结果生成）。
+        幂等键 = (source, source_id)。
+        """
+        existing_transaction = self._get_existing_consume(source, source_id)
         if existing_transaction is not None:
             return {
                 "id": str(existing_transaction.id),
                 "amount": int(existing_transaction.amount or 0),
                 "balance_after": int(existing_transaction.balance_after or 0),
                 "compute_units": compute_units,
-                "token_count": int(token_count or 0),
-                "billing_basis": billing_basis,
-                "cost_credits": price_detail.get("cost_credits"),
-                "margin_credits": price_detail.get("margin_credits"),
                 "idempotent": True,
             }
 
@@ -139,9 +166,9 @@ class CreditService:
             amount=-total_used,
             balance_after=after_available,
             transaction_type="consume",
-            source="message",
-            source_id=message_id,
-            description=self._build_consume_description(token_count, compute_units, result, credits_per_1k),
+            source=source,
+            source_id=source_id,
+            description=description_fn(result),
         )
         self.session.add(transaction)
         self._maybe_check_auto_renew(account_id)
@@ -151,18 +178,50 @@ class CreditService:
             "balance_after": after_available,
             "compute_units": compute_units,
             "actual_compute_units": total_used,
-            "token_count": int(token_count or 0),
             "quota_used": result["quota_used"],
             "permanent_used": result["permanent_used"],
             "insufficient": result["insufficient"],
             "reason": result.get("reason"),
             "before_available": before_available,
-            "credits_per_1k": credits_per_1k,
-            "billing_basis": billing_basis,
-            "cost_credits": price_detail.get("cost_credits"),
-            "margin_credits": price_detail.get("margin_credits"),
             "idempotent": False,
         }
+
+    def consume_units(
+        self,
+        account_id: UUID,
+        source_id: UUID,
+        *,
+        compute_units: int,
+        description: str = "",
+        source: str = "feature",
+    ) -> dict:
+        """按算力**直接**扣减（按次计价场景唯一入口：搜索、图片/视频生成等）。
+
+        与 `consume_for_message` 的区别：不经 token 计价——调用方已通过
+        PricingEngine 按次分支（`billing_basis='per_call'`）算出算力。
+        幂等键 = (source, source_id)；余额不足语义与消息扣费一致（insufficient）。
+        """
+        compute_units = int(compute_units or 0)
+        if compute_units <= 0:
+            return {"skipped": True, "reason": "zero_units"}
+        base_desc = description or "按次调用"
+
+        def _desc(result: dict) -> str:
+            total_used = result["quota_used"] + result["permanent_used"]
+            if result["insufficient"]:
+                return (
+                    f"{base_desc}消耗算力值：应扣 {compute_units}，"
+                    f"套餐额度与永久算力均已耗尽仅扣减 {total_used}，请充值算力"
+                )
+            return f"{base_desc}消耗算力值：扣减 {total_used}"
+
+        return self._consume_units_core(
+            account_id,
+            source_id,
+            compute_units=compute_units,
+            source=source,
+            description_fn=_desc,
+        )
 
     def consume_for_feature(
         self,
@@ -352,12 +411,13 @@ class CreditService:
             "reason": "credits_exhausted" if insufficient else None,
         }
 
-    def _get_existing_message_consume(self, message_id: UUID) -> CreditTransaction | None:
+    def _get_existing_consume(self, source: str, source_id: UUID) -> CreditTransaction | None:
+        """幂等查询：同一 (source, source_id) 的 consume 流水只应存在一条。"""
         return (
             self.session.query(CreditTransaction)
             .filter(
-                CreditTransaction.source == "message",
-                CreditTransaction.source_id == message_id,
+                CreditTransaction.source == source,
+                CreditTransaction.source_id == source_id,
                 CreditTransaction.transaction_type == "consume",
             )
             .one_or_none()
