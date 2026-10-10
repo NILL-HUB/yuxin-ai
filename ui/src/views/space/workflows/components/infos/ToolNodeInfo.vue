@@ -505,7 +505,7 @@ const handleSelectTool = async (provider_idx: number, tool_idx: number) => {
         id: builtinToolProvider.name,
         name: builtinToolProvider.name,
         label: builtinToolProvider.label,
-        icon: `${apiPrefix}${isAdminContext.value ? '/admin/store' : ''}/builtin-tools/${builtinToolProvider.name}/icon`,
+        icon: `${apiPrefix}/builtin-tools/${builtinToolProvider.name}/icon`,
         description: builtinToolProvider.description,
       },
       tool: {
@@ -1162,7 +1162,7 @@ onMounted(() => {
                     <a-avatar
                       :size="20"
                       shape="circle"
-                      :image-url="`${apiPrefix}${isAdminContext ? '/admin/store' : ''}/builtin-tools/${builtin_tool.name}/icon`"
+                      :image-url="`${apiPrefix}/builtin-tools/${builtin_tool.name}/icon`"
                     />
                     <div class="text-gray-900">{{ tool.label }}</div>
                   </div>

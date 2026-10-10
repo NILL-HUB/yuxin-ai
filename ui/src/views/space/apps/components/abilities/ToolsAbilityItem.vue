@@ -252,7 +252,7 @@ const handleShowToolInfoModal = async (idx: number) => {
       type: 'builtin_tool',
       provider: {
         id: builtin_tool.value.provider.name,
-        icon: `${apiPrefix}${isAdminContext.value ? '/admin/store' : ''}/builtin-tools/${builtin_tool.value.provider.name}/icon`,
+        icon: `${apiPrefix}/builtin-tools/${builtin_tool.value.provider.name}/icon`,
         name: builtin_tool.value.provider.name,
         label: builtin_tool.value.provider.label,
         description: builtin_tool.value.provider.description,
@@ -423,7 +423,7 @@ const handleSelectTool = async (provider_idx: number, tool_idx: number) => {
         id: builtinToolProvider.name,
         name: builtinToolProvider.name,
         label: builtinToolProvider.label,
-        icon: `${apiPrefix}${isAdminContext.value ? '/admin/store' : ''}/builtin-tools/${builtinToolProvider.name}/icon`,
+        icon: `${apiPrefix}/builtin-tools/${builtinToolProvider.name}/icon`,
         description: builtinToolProvider.description,
       },
       tool: {
@@ -833,7 +833,7 @@ onMounted(() => {
                     <a-avatar
                       :size="20"
                       shape="circle"
-                      :image-url="`${apiPrefix}${isAdminContext ? '/admin/store' : ''}/builtin-tools/${builtin_tool.name}/icon`"
+                      :image-url="`${apiPrefix}/builtin-tools/${builtin_tool.name}/icon`"
                     />
                     <div class="text-gray-900">{{ tool.label }}</div>
                   </div>

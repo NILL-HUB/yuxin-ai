@@ -71,8 +71,10 @@ const getTypeLabel = (value: string) => {
   return getStoreTypeDisplayName(value, locale.value as 'zh-CN' | 'en-US')
 }
 
+// 图标是公共静态资源：统一走免鉴权入口（<img> 无法携带 Authorization 头，
+// admin 副本必然 401 裂图；后端已收敛，不再提供 /admin/store/*/icon）
 const toolIconUrl = (providerName: string) =>
-  `${apiPrefix}${props.adminMode ? '/admin/store' : ''}/builtin-tools/${providerName}/icon`
+  `${apiPrefix}/builtin-tools/${providerName}/icon`
 
 // 2.页面DOM加载完毕时获取数据
 onMounted(() => {
