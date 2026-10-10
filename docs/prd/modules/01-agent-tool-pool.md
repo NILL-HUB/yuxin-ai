@@ -1195,6 +1195,12 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
     前端在卡片标红「依赖未配置」——避免"工具 `enabled=true` 却根本跑不通"的静默失效。
     **占位符 env（`.env.example` 默认值如 `your-tavily-key-here`）视为未配置**；`web_tools` 无凭证需求，恒为 `ready`。
   - 详见 [工具凭证收编 admin 设计](../../archive/superpowers-specs/2026-09-29-tool-provider-credential-admin-design.md)。
+- **供应商级请求头**（`model_provider_config.extra_headers`，2026-10-10 落地）：调用该 provider
+  的所有模型时合并进 `default_headers`（模型级同名头优先）；值支持 `{session_id}` 占位符
+  （进程级稳定会话标识，供网关路由/缓存亲和——如 opencode 的 `x-opencode-session`，
+  缺失时其 zen-go 端点直接 400 `MissingSessionID`）。
+  供应商特殊头在配置中声明（admin「模型供应商」页可编辑），**不再为新供应商加代码分支**
+  （替代历史上的 `provider == "opencode"` 硬编码）。
 - 新增「可路由」需求时，**不要**新建第二套 Key 表或第二个解析器（AGENTS.md「禁止新建平行机制」）。
   按需求二选一：① 凭证本身需要多 Key 轮换/额度/熔断（模型侧）→ 扩展 `model_key_config` 与
   `RuntimeModelPoolService`；② 多**供应商**之间做路由（搜索侧）→ 凭证仍归
@@ -1239,6 +1245,12 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 - **仍未实现**：按「免费额度优先 → 付费按单价」的分层路由与免费额度周期重置
   （KEY 池 `tenant_quota` 现为总量口径），见
   [搜索供应商联邦接入计划](../../superpowers/plans/2026-10-10-search-provider-federation.md)。
+- **独立搜索工具已收敛**（2026-10-10）：与新 `web_search` 功能重叠的独立工具
+  （`duckduckgo_search` / `serpapi_search` / `tavily_search` / `tavily_answer` / `google_serper`）
+  已在工具池置 `enabled=false`——消除 Agent 重复调用（实测同轮会同时调 `web_search` 与
+  `duckduckgo_search`）与"计费外搜索"（旧工具走工具凭证、不产生用户计费）。
+  **垂类搜索保留**：arxiv / newsapi / github / youtube / 高德 POI / wikipedia / x_search
+  （与通用网页搜索互补，维持工具凭证、平台承担成本）。
 
 ### 10.8 Scrapling 网页抓取（MCP stdio）
 
