@@ -20,7 +20,7 @@ import { resolveMcpSyncDescriptor, resolveMcpSyncNotice } from '@/utils/admin-mc
 import { getErrorMessage } from '@/utils/error'
 import { formatTimestampShort } from '@/utils/time-formatter'
 import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/utils/store-display'
-import CreateOrUpdateMcpModal from '@/views/space/mcp/components/CreateOrUpdateMcpModal.vue'
+import CreateOrUpdateMcpModal from '@/components/admin/CreateOrUpdateMcpModal.vue'
 import ImportMcpModal from '@/views/admin/mcp/ImportMcpModal.vue'
 import RecycleBinDeleteModal from '@/components/admin/RecycleBinDeleteModal.vue'
 import ResourceCardDescription from '@/components/ResourceCardDescription.vue'

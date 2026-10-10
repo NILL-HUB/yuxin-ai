@@ -127,7 +127,7 @@ const defaultApiToolPaginator = {
 const paginator = ref(defaultApiToolPaginator)
 
 /**
- * 统一的 API 工具 Provider 加载函数，与原 useGetApiToolProvidersWithPage 的 loadApiToolProviders 接口一致。
+ * 统一的 API 工具 Provider 加载函数（组件内自实现，不依赖已移除的 useGetApiToolProvidersWithPage hook）。
  * - admin 上下文：调用 listAdminApiTools → GET /admin/api-tools
  * - space 上下文：调用 getApiToolProvidersWithPage → GET /api-tools
  */

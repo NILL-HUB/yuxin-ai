@@ -20,7 +20,7 @@ vi.mock('vue-router', () => ({
   }),
 }))
 
-vi.mock('@/views/space/mcp/components/CreateOrUpdateMcpModal.vue', () => ({
+vi.mock('@/components/admin/CreateOrUpdateMcpModal.vue', () => ({
   default: {
     name: 'CreateOrUpdateMcpModal',
     props: ['visible', 'mcpProviderId', 'callback'],
