@@ -1183,18 +1183,64 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
   **2026-09-29 起收编为 admin 可配**：管理员在 `/admin/tools`「凭证配置」页签填写，加密入库
   `builtin_tool_provider.credentials`（键=env 名），运行时统一经 `get_tool_credential()`
   「DB 解密优先 → env 兜底」读取（DB 为空时行为与升级前逐字节一致）。
-  - 「某 provider 需要哪些键」由 `BuiltinToolCredentialService.PROVIDER_CREDENTIAL_KEYS` **代码声明**
-    （等于工具实现读取的 env 名），不入库，避免冗余与漂移。
-  - **仍不给工具凭证加熔断/配额**——无轮换需求，加了是过度设计。
+  - 「某 provider 需要哪些键」由 `BuiltinToolCredentialService.credential_keys_map()` **代码声明**
+    （等于工具实现读取的 env 名），不入库，避免冗余与漂移；搜索类（`web_tools`）**无凭证需求**
+    （其凭证 2026-10-10 起归模型池 KEY 池，见 §10.7），不在该表中。
+  - **仍不给普通工具凭证加熔断/配额**——单 Key 一一对应、无轮换需求，加了是过度设计。
+    搜索供应商是例外且**已落地**（2026-10-10）：其多供应商路由、免费额度（`tenant_quota`）、
+    熔断（`failure_count`）全部**复用模型池 KEY 池**（`model_key_config`），不新建第二套 Key 表，
+    也不新建独立策略表（§10.7）。
   - **依赖联动（P1-1）**：`BuiltinToolCredentialService.dependency_status` 按上述代码声明计算"依赖是否齐备"，
     内置工具列表（`BuiltinToolService.get_builtin_tools`）随之返回 `credential_status` / `credential_missing`，
     前端在卡片标红「依赖未配置」——避免"工具 `enabled=true` 却根本跑不通"的静默失效。
-    **占位符 env（`.env.example` 默认值如 `your-tavily-key-here`）视为未配置**；`web_tools` 因键"任一即可"+免费 ddgs 兜底恒为 `ready`。
+    **占位符 env（`.env.example` 默认值如 `your-tavily-key-here`）视为未配置**；`web_tools` 无凭证需求，恒为 `ready`。
   - 详见 [工具凭证收编 admin 设计](../../archive/superpowers-specs/2026-09-29-tool-provider-credential-admin-design.md)。
-- 新增「可路由」需求时，扩展 `model_key_config` 与 `RuntimeModelPoolService`，
-  **不要**新建第二套 Key 表或第二个解析器（AGENTS.md「禁止新建平行机制」）。
+- 新增「可路由」需求时，**不要**新建第二套 Key 表或第二个解析器（AGENTS.md「禁止新建平行机制」）。
+  按需求二选一：① 凭证本身需要多 Key 轮换/额度/熔断（模型侧）→ 扩展 `model_key_config` 与
+  `RuntimeModelPoolService`；② 多**供应商**之间做路由（搜索侧）→ 凭证仍归
+  `builtin_tool_provider.credentials`，路由策略进独立策略表（§10.7），配额/熔断状态机复用共享
+  `ProviderQuotaGuard`。
 
-### 10.7 Scrapling 网页抓取（MCP stdio）
+### 10.7 网页搜索供应商（模型池 · 按次计价 · KEY 池凭证）
+
+`web_search` 工具（`api/internal/core/tools/builtin_tools/providers/web_tools/web_search.py`）
+2026-10-10 起采用**三层结构**：
+
+| 层 | 承载物 | 内容 |
+| --- | --- | --- |
+| 配置层 | `model_pool_config`（`model_type='web_search'`） | 供应商开关/优先级（质量映射）/按次价格；6 家 seed（`search_provider_service.ensure_provider_rows`，启动幂等补齐） |
+| 凭证层 | `model_key_config`（KEY 池） | API key（Fernet）、免费额度（`tenant_quota`）、熔断（`failure_count`）、轮换（`used_credits` 升序） |
+| 执行层 | `SEARCH_PROVIDER_ADAPTERS`（代码） | HTTP 请求与字段归一化（`{title,url,snippet}`）；只登记已实装家 |
+
+已 seed 供应商：博查(50) / Tavily、SerpAPI(35) / Exa、Brave(30) / DuckDuckGo(20)，
+括号内为 `priority`（= 质量等级 ×10），降级按 priority 降序；统一售价 **0.02 元/次**，成本差异化（仅对账/毛利）。
+**统一售价理由**：用户不应感知后端用哪家搜索；算力粒度 1 算力=0.01 元，0.02 元与博查成本（0.0036→1 算力）留出可见毛利。
+
+- **按次计价（模型池一等能力，2026-10-10 落地）**：`price_per_call`/`cost_per_call`（元/次）；
+  `PricingEngine` 按次分支（`billing_basis='per_call'`，Decimal 计算防浮点进位）；图片/视频/TTS/ASR/OCR
+  等**模态模型同受益**（此前完全不计费，属既有成本漏洞；能力已就绪，价格数值待运营定档）。
+- **计费链路**：`web_search` 返回**非空结果**后经 `search_provider_service.charge_search`
+  → `PricingEngine` 按次分支 → `CreditService.consume_units`（按算力直扣，公共扣费内核
+  `_consume_units_core` 与消息扣费共用）；受 `public_ai_feature_config` 的 `billable`
+  （feature_key='web_search'，默认 True=用户承担）控制；零结果/失败不计费；幂等键=
+  `task_id:provider:sha1(query)`（同任务同查询只扣一次）。计费上下文由 agent 工具构建时注入
+  （`account_id` + `message_id`），参照 `browser_tool_factory(requester=...)` 模式。
+- **KEY 用量与熔断**：命中/零结果都记 KEY 用量（供应商调用已发生）；失败记 `failure_count`；
+  额度耗尽自动 `disabled` 不再被选中（KEY 池既有语义，未新建组件）。
+- **凭证迁移**：搜索凭证不再走 `builtin_tool_provider.credentials`（工具凭证页签已无搜索键，
+  `web_tools` 无凭证需求、`dependency_status` 恒 ready）；既有 env/工具凭证值由
+  `api/scripts/migrate_search_credentials.py` 一次性迁入 KEY 池（幂等）。
+- **占位符防护**：占位符 env（`your-*-key-here`）不再被当作真实 key 外发
+  （2026-10-10 修复；历史上会对占位符发请求白打 401）。
+- **待实装（三家国内供应商）**：百度千帆（`qianfan.baidubce.com/v2/ai_search/web_search`，Bearer，
+  单轮 query ≤72 字符，月免 1500 次）、火山豆包搜索（方舟 OpenAPI，月免 500 次）、
+  腾讯云联网搜索 wsa（`wsa.tencentcloudapi.com` Action=SearchPro，TC3 签名，产品已核实存在、
+  需控制台开通）——实装 = 补适配器 + 建模型池行 + KEY 池配 key，无结构改动。
+- **仍未实现**：按「免费额度优先 → 付费按单价」的分层路由与免费额度周期重置
+  （KEY 池 `tenant_quota` 现为总量口径），见
+  [搜索供应商联邦接入计划](../../superpowers/plans/2026-10-10-search-provider-federation.md)。
+
+### 10.8 Scrapling 网页抓取（MCP stdio）
 
 平台内置 Scrapling 抓取能力，作为 MCP 目录条目（`api/internal/core/tools/mcp_tools/providers/providers.yaml` 中的 `scrapling`）接通：
 
