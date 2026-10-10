@@ -247,6 +247,10 @@ class ToolConfirmationService(BaseService):
             self._record_audit(
                 confirmation, account, action="confirm", decision="approved"
             )
+        # auto_commit 归还 session 后原对象属性过期脱管：重新查询拿 attached 实例，
+        # 否则事件派发/续跑逻辑/路由层序列化访问属性会抛 DetachedInstanceError
+        # （业务已写入但 HTTP 500——2026-10-11 用户链路实测复现）
+        confirmation = self._get_owned_confirmation(confirmation_id, account)
         self._dispatch_lifecycle_event("tool.confirmed", confirmation, account)
         notify_confirmation_resolved(confirmation, status="confirmed")
         # 阶段 2 轨道（默认惰性）：挂起态确认后尝试续跑。未启用/未挂起/异常都跳过，
@@ -268,6 +272,8 @@ class ToolConfirmationService(BaseService):
             self._record_audit(
                 confirmation, account, action="cancel", decision="cancelled"
             )
+        # 同 confirm：重查询拿 attached 实例（避免路由层序列化 500）
+        confirmation = self._get_owned_confirmation(confirmation_id, account)
         self._dispatch_lifecycle_event("tool.cancelled", confirmation, account)
         notify_confirmation_resolved(confirmation, status="cancelled")
         return confirmation

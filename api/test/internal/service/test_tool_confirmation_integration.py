@@ -32,11 +32,15 @@ class _QueryStub:
 class _SessionStub:
     def __init__(self, queries=None):
         self._queries = list(queries or [])
+        self._last = self._queries[-1] if self._queries else None
 
     def query(self, *_args, **_kwargs):
         if self._queries:
-            return self._queries.pop(0)
-        return _QueryStub()
+            self._last = self._queries.pop(0)
+            return self._last
+        # 序列耗尽后重复最后一次结果（真实 DB 语义：同一行可重复查询），
+        # 兼容写方法 auto_commit 后重查（2026-10-11 confirm/cancel 修复配套）
+        return self._last or _QueryStub()
 
 
 @contextmanager

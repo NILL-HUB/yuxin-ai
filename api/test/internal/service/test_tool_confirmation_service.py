@@ -27,11 +27,16 @@ class _QueryStub:
 class _SessionStub:
     def __init__(self, queries=None):
         self._queries = list(queries or [])
+        self._last = self._queries[-1] if self._queries else None
 
     def query(self, *_args, **_kwargs):
         if self._queries:
-            return self._queries.pop(0)
-        return _QueryStub()
+            self._last = self._queries.pop(0)
+            return self._last
+        # 序列耗尽后重复最后一次结果：贴近真实 DB 语义（同一行可重复查询）。
+        # 兼容「写方法 auto_commit 后重新查询」的调用路径（2026-10-11 修复：confirm/cancel
+        # 提交后重查拿 attached 实例，避免路由层序列化 DetachedInstanceError → HTTP 500）。
+        return self._last or _QueryStub()
 
 
 @contextmanager
@@ -271,3 +276,44 @@ def test_confirm_run_os_task_should_mark_confirmed_and_leave_apply_to_waiting_ag
     assert confirmation.status == "confirmed"
     assert len(recorder.calls) == 1
     assert recorder.calls[0]["decision"] == "approved"
+
+
+def test_confirm_should_refetch_after_commit_for_serializable_return():
+    """回归（2026-10-11）：confirm/cancel 在 auto_commit 后必须重新查询。
+
+    背景：auto_commit 归还 session 后原对象属性过期脱管，路由层序列化访问属性抛
+    DetachedInstanceError（业务已写入但 HTTP 500）。修复 = 提交后重查返回 attached 实例。
+    本用例断言返回的是「重新查询」的实例，而非提交前的脱管对象。
+    """
+    account_id = uuid4()
+    cid = uuid4()
+    original = SimpleNamespace(id=cid, owner_account_id=account_id, status="pending")
+    refreshed = SimpleNamespace(id=cid, owner_account_id=account_id, status="confirmed")
+    session = _SessionStub([
+        _QueryStub(one_or_none_result=original),
+        _QueryStub(one_or_none_result=refreshed),
+    ])
+    service = ToolConfirmationService(db=_fake_db(session))
+
+    result = service.confirm(cid, SimpleNamespace(id=account_id))
+
+    assert result is refreshed
+    assert result.status == "confirmed"
+
+
+def test_cancel_should_refetch_after_commit_for_serializable_return():
+    """回归（2026-10-11）：cancel 同样需在提交后重查（同上）。"""
+    account_id = uuid4()
+    cid = uuid4()
+    original = SimpleNamespace(id=cid, owner_account_id=account_id, status="pending")
+    refreshed = SimpleNamespace(id=cid, owner_account_id=account_id, status="cancelled")
+    session = _SessionStub([
+        _QueryStub(one_or_none_result=original),
+        _QueryStub(one_or_none_result=refreshed),
+    ])
+    service = ToolConfirmationService(db=_fake_db(session))
+
+    result = service.cancel(cid, SimpleNamespace(id=account_id))
+
+    assert result is refreshed
+    assert result.status == "cancelled"
