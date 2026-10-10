@@ -225,3 +225,25 @@ def test_update_routing_confidence_rejects_non_numeric():
         _service().update_config(
             "routing_confidence", {"task_classification_min_confidence": True}
         )
+
+
+def test_approval_suspend_resume_section_registered_and_writable():
+    """阶段 2b 的挂起-复活开关：必须可经 admin 全局控制配置读写（否则页面开不了）。"""
+    assert "approval_suspend_resume" in SUPPORTED_SECTIONS
+    assert DEFAULT_CONFIGS["approval_suspend_resume"] == {"enabled": False}
+
+    svc = _service()
+    assert svc.get_config("approval_suspend_resume") == {"enabled": False}
+    cfg = svc.update_config("approval_suspend_resume", {"enabled": True})
+    assert cfg == {"enabled": True}
+    assert svc.get_config("approval_suspend_resume")["enabled"] is True
+
+
+def test_approval_suspend_resume_rejects_non_bool():
+    svc = _service()
+    try:
+        svc.update_config("approval_suspend_resume", {"enabled": "yes"})
+    except ValueError as exc:
+        assert "必须是布尔值" in str(exc)
+    else:  # pragma: no cover - 断言分支
+        raise AssertionError("非布尔值应被拒绝")

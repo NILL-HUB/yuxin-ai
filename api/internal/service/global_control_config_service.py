@@ -27,6 +27,10 @@ DEFAULT_CONFIGS: dict[str, dict] = {
     "runtime_fallback": {"enabled": True, "retry_attempts": 5},
     "media_fetch": {"enabled": False, "max_bytes_fallback": 536870912},
     "agent_checkpoint": {"enabled": False},
+    # 审批挂起-复活（阶段 2b）：开启后高风险工具等待窗口收窄为 30s 短宽限，
+    # 宽限内未决即登记挂起并结束本轮（释放 worker/流），用户确认后预授权续跑；
+    # 建议与 agent_checkpoint 同开（不重放已完成工具）。关闭时保持阻塞等待语义。
+    "approval_suspend_resume": {"enabled": False},
     "skill_catalog_sync": {"enabled": False},
     "image_request_policy": {"policy": "strict"},
     "vision_fallback": {"provider": "", "model": ""},
@@ -44,6 +48,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "runtime_fallback": {"enabled": bool, "retry_attempts": int},
     "media_fetch": {"enabled": bool, "max_bytes_fallback": int},
     "agent_checkpoint": {"enabled": bool},
+    "approval_suspend_resume": {"enabled": bool},
     "skill_catalog_sync": {"enabled": bool},
     "image_request_policy": {"policy": str},
     "vision_fallback": {"provider": str, "model": str},

@@ -1,7 +1,7 @@
 export default {
   title: 'Global Control Config',
   description:
-    'Centralized management of platform-wide behavior: model runtime fallback, external media fetching, conversation checkpoints, skill catalog sync, image request policy, vision fallback model, routing confidence gating, and desktop client connection and update pushing.',
+    'Centralized management of platform-wide behavior: model runtime fallback, external media fetching, conversation checkpoints, approval suspend & resume, skill catalog sync, image request policy, vision fallback model, routing confidence gating, and desktop client connection and update pushing.',
   loadFailed: 'Failed to load global control config',
   saved: 'Global control config saved',
   saveFailed: 'Failed to save global control config',
@@ -18,6 +18,11 @@ export default {
     agentCheckpoint: {
       title: 'Conversation Checkpoint',
       description: 'Controls whether conversation-level checkpoints are enabled for saving and restoring conversation state.',
+    },
+    approvalSuspendResume: {
+      title: 'Approval Suspend & Resume',
+      description:
+        'When enabled, a high-risk tool that waits past a short grace period suspends the turn (releasing execution resources) and the agent resumes automatically after you confirm in the Approval Center; when disabled, the original blocking wait is kept.',
     },
     skillCatalogSync: {
       title: 'Skill Catalog Sync',
@@ -48,6 +53,8 @@ export default {
   },
   fields: {
     enabled: 'Enabled',
+    approvalSuspendResumeHint:
+      'Recommended together with Conversation Checkpoint (resume without replaying completed tools). A turn suspends after at most 30 seconds of waiting for confirmation.',
     retryAttempts: 'Retry attempts',
     retryAttemptsHint: 'Times to retry failed model requests. Default: 5. Must be greater than 0.',
     retryAttemptsInvalid: 'Retry attempts must be greater than 0',

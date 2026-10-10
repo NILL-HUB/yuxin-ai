@@ -1,7 +1,7 @@
 export default {
   title: '全局控制配置',
   description:
-    '统一管理平台侧全局行为配置：模型运行时降级、外部素材获取、会话 Checkpoint、技能目录同步、图像请求策略与视觉兜底模型、路由决策置信度门控，以及桌面客户端连接与更新推送。',
+    '统一管理平台侧全局行为配置：模型运行时降级、外部素材获取、会话 Checkpoint、审批挂起-复活、技能目录同步、图像请求策略与视觉兜底模型、路由决策置信度门控，以及桌面客户端连接与更新推送。',
   loadFailed: '加载全局控制配置失败',
   saved: '全局控制配置已保存',
   saveFailed: '保存全局控制配置失败',
@@ -18,6 +18,11 @@ export default {
     agentCheckpoint: {
       title: '会话 Checkpoint',
       description: '控制会话级 Checkpoint 是否开启，用于会话状态保存与恢复。',
+    },
+    approvalSuspendResume: {
+      title: '审批挂起-复活',
+      description:
+        '开启后高风险工具等待确认超短宽限即挂起本轮（释放执行资源），你在审批中心确认后 Agent 自动继续；关闭时保持原阻塞等待行为。',
     },
     skillCatalogSync: {
       title: '技能目录同步',
@@ -47,6 +52,8 @@ export default {
   },
   fields: {
     enabled: '启用',
+    approvalSuspendResumeHint:
+      '建议与会话 Checkpoint 一同开启（续跑不重放已完成的工具）；开启后单轮等待确认最长 30 秒即挂起。',
     retryAttempts: '重连次数',
     retryAttemptsHint: '模型请求失败时自动重试的次数，默认 5 次，需大于 0。',
     retryAttemptsInvalid: '重连次数必须大于 0',

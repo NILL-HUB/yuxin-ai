@@ -19,6 +19,11 @@ export interface AgentCheckpointConfig {
   enabled: boolean
 }
 
+/** 审批挂起-复活配置（阶段 2b：宽限耗尽挂起本轮，确认后预授权续跑） */
+export interface ApprovalSuspendResumeConfig {
+  enabled: boolean
+}
+
 /** 技能目录同步配置 */
 export interface SkillCatalogSyncConfig {
   enabled: boolean
@@ -51,6 +56,7 @@ export interface GlobalControlConfigs {
   runtime_fallback: RuntimeFallbackConfig
   media_fetch: MediaFetchConfig
   agent_checkpoint: AgentCheckpointConfig
+  approval_suspend_resume: ApprovalSuspendResumeConfig
   skill_catalog_sync: SkillCatalogSyncConfig
   image_request_policy: ImageRequestPolicyConfig
   vision_fallback: VisionFallbackConfig

@@ -130,7 +130,7 @@ Electron 主进程（desktop/main.js，唯一入口）
   （beat 每小时 20 分，到期未决**只取消、绝不自动继续**）；前端 `/approvals` 审批中心页（确认/取消/深链高亮）。
 - **阶段 2a 已落地（默认惰性，`eda1daf9`）**：复活轨道全量接线——`resume_context {suspended, thread_id, user_query}` 落库（迁移 `0f1e2d3c4b5a`）、预授权续跑（`ApprovalResumeService` 重入 `chat()` + `pre_authorized_tools`）、双保险开关 `approval_suspend_resume`（admin 配置优先、env 兜底、默认关）。
 - **阶段 2b 已落地（2026-10-10，开关开启时生效）**：等待窗口收窄为 30s 短宽限；宽限内未决 → `mark_confirmation_suspended` 登记 `resume_context.suspended=True`（登记前重读状态收口竞态：用户已确认则就地执行，绝不「已确认又被挂起」）→ **结束本轮**（`_tools_after_condition` 条件边直达 END；当前与本批剩余未决 `tool_calls` 以 ToolMessage 闭合，避免悬空 tool_calls；进度行 `pending/reason=suspended`，用户可见暂停说明 + AGENT_END）。用户确认后由 2a 复活轨道以预授权续跑（`merge_authorized_tools` 按 `@{task_id}` 轮次作用域登记，不跨轮残留、不再重复弹卡）。开关关闭时逐字节保持原行为（600s 阻塞 + 超时安全默认取消并继续）。
-- **启用清单（原子推进）**：应用迁移 → 打开 `approval_suspend_resume.enabled`（建议同时开 `agent_checkpoint` 获得"不重放已完成工具"续跑）；真机全链路（挂起→推送→手机确认→复活）验证待做。见 [计划](../../superpowers/plans/2026-10-04-approval-center-stage1.md)「阶段 2b 落地记录」。
+- **启用清单（原子推进）**：**无需 DB 迁移**（审批线迁移已应用到 head，开关存 `global_control_config` 单行 JSONB，加键即用）→ 在 admin `/admin/global-control-config` 的「审批挂起-复活」卡片打开（已注册进配置白名单，保存即时生效、无需重启；建议同时开「会话 Checkpoint」获得"不重放已完成工具"续跑）；真机全链路（挂起→推送→手机确认→复活）验证待做。见 [计划](../../superpowers/plans/2026-10-04-approval-center-stage1.md)「阶段 2b 落地记录」。
 
 ### 2. 服务器地址注入（server-config + /api/desktop-config）
 

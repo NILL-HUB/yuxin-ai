@@ -29,6 +29,9 @@ const form = reactive({
   agent_checkpoint: {
     enabled: false,
   },
+  approval_suspend_resume: {
+    enabled: false,
+  },
   skill_catalog_sync: {
     enabled: false,
   },
@@ -72,6 +75,7 @@ const loadConfig = async () => {
     form.media_fetch.max_bytes_fallback_mb =
       Math.round((configs.media_fetch?.max_bytes_fallback ?? 536870912) / 1048576)
     form.agent_checkpoint.enabled = configs.agent_checkpoint?.enabled ?? false
+    form.approval_suspend_resume.enabled = configs.approval_suspend_resume?.enabled ?? false
     form.skill_catalog_sync.enabled = configs.skill_catalog_sync?.enabled ?? false
     form.image_request_policy.policy =
       configs.image_request_policy?.policy === 'auto_upgrade' ? 'auto_upgrade' : 'strict'
@@ -136,6 +140,9 @@ const handleSave = async () => {
       }),
       saveGlobalControlSection('agent_checkpoint', {
         enabled: form.agent_checkpoint.enabled,
+      }),
+      saveGlobalControlSection('approval_suspend_resume', {
+        enabled: form.approval_suspend_resume.enabled,
       }),
       saveGlobalControlSection('skill_catalog_sync', {
         enabled: form.skill_catalog_sync.enabled,
@@ -248,6 +255,20 @@ onMounted(loadConfig)
               <a-switch v-model="form.agent_checkpoint.enabled" />
             </a-form-item>
           </a-form>
+        </section>
+
+        <!-- 审批挂起-复活（阶段 2b） -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.approvalSuspendResume.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.approvalSuspendResume.description') }}</p>
+          </div>
+          <a-form :model="form.approval_suspend_resume" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.approval_suspend_resume.enabled" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.approvalSuspendResumeHint') }}</p>
         </section>
 
         <!-- 技能目录同步 -->

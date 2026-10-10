@@ -60,9 +60,16 @@
    `test_tool_confirmation_suspend.py`（4 例新增）覆盖开关两态、竞态、登记失败回退与
    结束本轮全部副作用。
 
-**启用清单（原子推进）**：① 应用迁移（`f5a6b7c8d9e0`/`0f1e2d3c4b5a` 已在链上）；
-② 打开 `approval_suspend_resume.enabled`；③ 建议同时打开 `agent_checkpoint`
+**启用清单（原子推进）**：① **无需再动 DB**——审批线全部迁移已应用
+（实测 `alembic current` = `0f1e2d3c4b5a` = `(head)`，`tool_confirmation` 表已含
+`conversation_id/message_id/expires_at/resume_context` 四列）；② 在 admin
+`/admin/global-control-config` 的「审批挂起-复活」卡片打开开关（该 section 已注册进
+`GlobalControlConfigService` 白名单，保存即时生效、无需重启——挂起判定与复活判定
+都是每次请求实时读配置）；③ 建议同开「会话 Checkpoint」
 （不重放已完成工具；不开也能续跑，靠 ToolMessage 闭合 + 续跑指令重规划）。
+开关本身**不需要数据库迁移**：它存在 `global_control_config` 单行 JSONB 里，加键即用；
+阶段 2b 挂起实现也未新增任何列。env 兜底 `APPROVAL_SUSPEND_RESUME_ENABLED` 仍可用
+（仅作应急，常规走 admin）。
 
 ## 阶段 2（原始接口契约预留，已全部落地）
 
