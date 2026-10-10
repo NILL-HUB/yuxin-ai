@@ -95,3 +95,6 @@ class AgentState(MessagesState):
     # 本轮已被用户取消 / 等待超时的高风险工具：再次调用时不再弹审批卡、不再等 600s
     # （历史缺陷：模型被拒后会重试，每次重新等待授权，实测把一轮拖到 21 分钟）
     denied_tools: list[str] = Field(default_factory=list)
+    # 阶段 2b 挂起标记：等待确认窗口耗尽且续跑功能开启时置 True，
+    # 工具节点据此结束本轮（释放 worker/流），不再回到 LLM 继续推理。
+    approval_suspended: bool = False

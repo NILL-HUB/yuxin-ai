@@ -36,6 +36,7 @@ const REASON_KEYS: Record<string, string> = {
   redirected: 'chat.progress.reason.redirected',
   interrupted: 'chat.progress.reason.interrupted',
   replayed: 'chat.progress.reason.replayed',
+  suspended: 'chat.progress.reason.suspended',
   error: 'chat.progress.reason.error',
 }
 

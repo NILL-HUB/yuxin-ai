@@ -84,6 +84,7 @@ export default  {
         redirected: 'adjusted to your new instruction',
         interrupted: 'interrupted last time and is being verified',
         replayed: 'reused the previous result',
+        suspended: 'waiting for your confirmation — the agent is paused',
         error: 'failed while running',
       },
       memoryRunning: 'Recalling relevant information',

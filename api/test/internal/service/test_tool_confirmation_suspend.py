@@ -202,3 +202,78 @@ def test_scan_task_delegates_to_service(monkeypatch):
     result = tool_confirmation_tasks.scan_stale_confirmations.run()
 
     assert result == {"expired": 1, "scanned": 3}
+
+
+def _patch_mark_session(monkeypatch, confirmation):
+    """替身：mark_confirmation_suspended 的 app_session_scope + sync_auto_commit。"""
+    from internal.extension.database_extension import db
+
+    @contextmanager
+    def _fake_app_session_scope():
+        yield None
+
+    @contextmanager
+    def _fake_auto_commit():
+        class _Query:
+            def filter_by(self, **_kwargs):
+                return self
+
+            def one_or_none(self):
+                return confirmation
+
+        yield SimpleNamespace(query=lambda _model: _Query())
+
+    monkeypatch.setattr("internal.lib.runtime_context.app_session_scope", _fake_app_session_scope)
+    monkeypatch.setattr(db, "sync_auto_commit", _fake_auto_commit)
+
+
+def test_mark_confirmation_suspended_sets_flag_and_keeps_context(monkeypatch):
+    confirmation = _confirmation(
+        status="pending",
+        resume_context={"suspended": False, "thread_id": "conv:abc", "user_query": "改配置"},
+    )
+    _patch_mark_session(monkeypatch, confirmation)
+
+    latest = tcs.mark_confirmation_suspended(str(confirmation.id))
+
+    assert latest == "suspended"
+    assert confirmation.resume_context["suspended"] is True
+    # 上下文沿用创建时的值，不被空参覆盖
+    assert confirmation.resume_context["thread_id"] == "conv:abc"
+    assert confirmation.resume_context["user_query"] == "改配置"
+
+
+def test_mark_confirmation_suspended_overrides_blank_fields_only(monkeypatch):
+    confirmation = _confirmation(
+        status="pending",
+        resume_context={"suspended": False, "thread_id": "", "user_query": ""},
+    )
+    _patch_mark_session(monkeypatch, confirmation)
+
+    latest = tcs.mark_confirmation_suspended(
+        str(confirmation.id), thread_id="conv:new", user_query="发邮件"
+    )
+
+    assert latest == "suspended"
+    assert confirmation.resume_context["thread_id"] == "conv:new"
+    assert confirmation.resume_context["user_query"] == "发邮件"
+
+
+def test_mark_confirmation_suspended_returns_latest_status_when_already_decided(monkeypatch):
+    """末次竞态：窗口耗尽的瞬间用户已确认——不得再挂起（否则重复执行风险）。"""
+    confirmation = _confirmation(
+        status="confirmed",
+        resume_context={"suspended": False, "thread_id": "", "user_query": ""},
+    )
+    _patch_mark_session(monkeypatch, confirmation)
+
+    latest = tcs.mark_confirmation_suspended(str(confirmation.id), thread_id="conv:x")
+
+    assert latest == "confirmed"
+    assert confirmation.resume_context["suspended"] is False
+
+
+def test_mark_confirmation_suspended_returns_empty_when_record_missing(monkeypatch):
+    _patch_mark_session(monkeypatch, None)
+
+    assert tcs.mark_confirmation_suspended(str(uuid4())) == ""

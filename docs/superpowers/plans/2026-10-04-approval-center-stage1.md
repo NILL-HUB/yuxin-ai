@@ -29,12 +29,42 @@
   `resume_context {suspended, thread_id, user_query}` 落库（迁移 `0f1e2d3c4b5a`，suspended 恒 False）；
   `ApprovalResumeService`（双保险：开关 + suspended）在 `confirm()` 后触发续跑，后台线程重入
   `chat()` 带内部续跑指令与预授权工具；`approval_suspend_resume.enabled` 默认关（env 兜底）。
-- **剩余（阶段 2b）**：挂起实现本身——把 `_wait_for_confirmation` 的「阻塞等待 + 到期按安全默认取消并继续」
-  改为「登记挂起（`resume_context.suspended=True`）→ 结束本轮（释放 worker/流）」；完成后开启开关即获得
-  完整的「断活-复活」。**开关与挂起必须原子推进**（只开开关不实现挂起不会触发续跑，安全但无效果）。
-- 建议：实现 2b 时同时开启 `agent_checkpoint`（全局控制配置）以获得"不重放已完成工具"的续跑语义。
+- **剩余（阶段 2b）**：已完成（2026-10-10）——挂起实现见下节「阶段 2b 落地记录」。
+- 建议：启用开关时同时开启 `agent_checkpoint`（全局控制配置）以获得"不重放已完成工具"的续跑语义。
 
-## 阶段 2（接口契约预留，**未实现**）：Agent 真正挂起-复活
+## 阶段 2b 落地记录（2026-10-10）
+
+**行为变更（仅开关开启时生效）**：`_wait_for_confirmation` 的阻塞窗口收窄为 30s 短宽限
+（`_CONFIRMATION_SUSPEND_GRACE_SECONDS`）；宽限内用户就地确认 → 照旧就地执行（快速路径不变）；
+宽限耗尽仍未决 → 登记 `resume_context.suspended=True` 并**结束本轮**（不再等满 600s 后按安全默认
+取消并继续）；用户确认后由 2a 的复活轨道以预授权续跑。**开关关闭时逐字节保持原行为**
+（600s 阻塞 + 超时安全默认取消）。
+
+落地要点（单点改造，无平行机制）：
+
+1. `tool_confirmation_service.mark_confirmation_suspended`：末次竞态收口——登记时重读状态，
+   仍 pending 才置 `suspended=True`（已确认/取消则返回该决议，调用方就地继续，**不会出现
+   「用户已确认又被挂起」**）；DB 异常返回空串 → 调用方回退既有 timeout 语义并记日志
+   （绝不留下"卡片还在但点了没反应"的悬空确认）。
+2. `FunctionCallAgent._tools_node` 挂起分支：不执行工具、不发授权（`authorized_tools` 不登记）、
+   为当前 + 本批全部剩余未决 `tool_calls` 闭合 `ToolMessage`（避免悬空 tool_calls 被复活轮
+   或严格供应商拒收）、进度行 `pending/reason=suspended`（前端文案"等待你确认，Agent 已暂停"）、
+   用户可见暂停说明（AGENT_MESSAGE）+ AGENT_END 收尾。
+3. 图结构：`tools → llm` 固定边改为条件边 `_tools_after_condition`（`approval_suspended`
+   为真 → `END`）；节点正常返回时显式复位该标记（checkpoint 会把标记带回后续轮）。
+4. 预授权按轮次作用域：`merge_authorized_tools(..., task_marker="@<task_id>")` 让预授权项以
+   「工具名@本轮task」登记——与工具节点本轮授权判定同口径，复活轮直接执行不再弹卡，
+   且授权不跨轮残留（`AgentConfig.pre_authorized_tools` 仅由复活分发器注入，无 HTTP 入口）。
+5. `AgentState.approval_suspended` 为唯一新增状态字段；测试
+   `test/internal/core/agent/test_approval_suspend_flow.py`（10 例）+
+   `test_tool_confirmation_suspend.py`（4 例新增）覆盖开关两态、竞态、登记失败回退与
+   结束本轮全部副作用。
+
+**启用清单（原子推进）**：① 应用迁移（`f5a6b7c8d9e0`/`0f1e2d3c4b5a` 已在链上）；
+② 打开 `approval_suspend_resume.enabled`；③ 建议同时打开 `agent_checkpoint`
+（不重放已完成工具；不开也能续跑，靠 ToolMessage 闭合 + 续跑指令重规划）。
+
+## 阶段 2（原始接口契约预留，已全部落地）
 
 目标：弹窗出现后 Agent **断活**（释放 worker/流），用户确认后从检查点**复活**，上下文与
 任务进度无损；无超时自动继续（spec §4.6）。预留契约（实现时按此落地，不新建平行机制）：
@@ -48,9 +78,18 @@
    （同文件单一改造点，含 `midturn_redirect` 语义收敛）；
 5. **通知与深链**：沿用本批事件与 `deep_link`。
 
-**已知缺口（阶段 2 必须补）**：Agent 直建路径（`_create_tool_confirmation`）当前
-**拿不到会话上下文**（`AgentState`/`AgentConfig` 无 conversation_id/message_id），本批该两列为
-NULL；阶段 2 需把会话上下文贯穿到创建点（或改由 service 统一创建）。
+**落地对照（2026-10-10）**：契约逐条对照实现——① 挂起载体复用 `tool_confirmation`
+（用 `resume_context` JSONB 承载，未新建表/字段）；② 状态机由「confirmation 行本身」
+承载（pending 保持 + `resume_context.suspended` 标记），`expires_at` 到期只取消（阶段 1 扫描）；
+③ 复活入口 = `confirm()` → `ApprovalResumeService.maybe_resume`（阶段 2a）→ 重入 `chat()`；
+④ 释放点 = `_wait_for_confirmation` 挂起分支（阶段 2b，见上节）；⑤ 通知/深链沿用阶段 1。
+`midturn_redirect` 交互：redirect 判定先于挂起判定（窗口内收到纠正即取消本次调用并重规划，
+与挂起互斥，测试覆盖）。
 
-**风险**：阶段 2 属执行模型级改造，需单独立项、独立回归（含确认等待窗口与
-`midturn_redirect` 的交互）。
+**已关闭的缺口**：Agent 直建路径的会话上下文已由并行工作补齐——`_create_tool_confirmation`
+经 `_resolve_tool_session_context` 写入 `conversation_id`；`message_id` 取自 `task_id`（助手链路
+task_id 即 message.id），复活分发所需的定位信息完整。
+
+**剩余风险/待验证**：真机全链路（挂起 → 推送 → 手机确认 → 复活续跑）需在开关开启后实测；
+`agent_checkpoint` 未开启时续跑为「弱续跑」（靠 ToolMessage 闭合 + 续跑指令重规划，
+已完成的非工具步骤不重放但 LLM 轮会重跑一次）。

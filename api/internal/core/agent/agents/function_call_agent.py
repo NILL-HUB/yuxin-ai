@@ -36,12 +36,31 @@ from internal.core.language_model.entities.model_entity import ModelFeature
 logger = logging.getLogger(__name__)
 
 
+def _confirmation_suspend_enabled() -> bool:
+    """续跑/挂起功能开关（admin 全局控制配置优先、env 兜底、默认关）。
+
+    读取失败一律视为关：保持既有「阻塞等待 + 超时按安全默认取消」语义不变。
+    模块级函数（同 _consume_redirect）：便于测试替身与代理对象调用。
+    """
+    try:
+        from internal.service.approval_resume_service import ApprovalResumeService
+
+        return ApprovalResumeService().is_enabled()
+    except Exception:
+        logger.debug("读取审批挂起开关失败，按关闭处理", exc_info=True)
+        return False
+
+
 class FunctionCallAgent(BaseAgent):
     """基于函数/工具调用的智能体"""
 
     _PROMPT_ONLY_SKILL_LOADER_PREFIX: ClassVar[str] = "skill_prompt__"
     _CONFIRMATION_WAIT_SECONDS: ClassVar[int] = 600
     _CONFIRMATION_POLL_INTERVAL_SECONDS: ClassVar[float] = 1.0
+    # 阶段 2b：续跑功能开启时，阻塞等待收窄为「短宽限」——弹窗出现后先给用户一次
+    # 就地确认的机会，宽限内未决即登记挂起并结束本轮（释放 worker/流），
+    # 由复活轨道在用户确认后以预授权续跑，绝不超时自动继续。
+    _CONFIRMATION_SUSPEND_GRACE_SECONDS: ClassVar[float] = 30.0
 
     def _build_agent(self) -> CompiledStateGraph:
         """构建LangGraph图结构编译程序"""
@@ -59,7 +78,8 @@ class FunctionCallAgent(BaseAgent):
         graph.add_conditional_edges("preset_operation", self._preset_operation_condition)
         graph.add_edge("long_term_memory_recall", "llm")
         graph.add_conditional_edges("llm", self._tools_condition)
-        graph.add_edge("tools", "llm")
+        # 工具节点后继路由：正常回 LLM 继续；挂起（等待审批）时结束本轮
+        graph.add_conditional_edges("tools", self._tools_after_condition)
 
         # 4.编译应用并返回（兼容 object.__new__ 构造的测试实例：agent_config 可能不存在）
         agent_config = getattr(self, "agent_config", None)
@@ -487,7 +507,7 @@ class FunctionCallAgent(BaseAgent):
         current_task_marker = f"@{state.get('task_id') or ''}"
         authorized_tools = list(state.get("authorized_tools") or [])
         denied_tools = list(state.get("denied_tools") or [])
-        for tool_call in tool_calls:
+        for call_index, tool_call in enumerate(tool_calls):
             # 4.创建智能体动作事件id并记录开始时间
             id = uuid.uuid4()
             start_at = time.perf_counter()
@@ -748,7 +768,85 @@ class FunctionCallAgent(BaseAgent):
                         decision = self._wait_for_confirmation(
                             confirmation_id,
                             account_id=account_id,
+                            state=state,
                         )
+                        if decision == "suspend":
+                            # 阶段 2b：登记挂起，收口本轮（不执行、不自动继续）。
+                            # 未决工具调用必须以 ToolMessage 闭合——否则留下悬空
+                            # tool_calls，复活轮或严格供应商会拒收该消息序列。
+                            messages.append(ToolMessage(
+                                tool_call_id=tool_call["id"],
+                                content=(
+                                    f"高风险工具 {tool_call['name']} 等待用户确认，"
+                                    "本轮已暂停执行（尚未执行）。"
+                                    "用户确认后将自动继续。"
+                                ),
+                                name=tool_call["name"],
+                            ))
+                            for pending_call in tool_calls[call_index + 1:]:
+                                messages.append(ToolMessage(
+                                    tool_call_id=pending_call["id"],
+                                    content=(
+                                        f"因前序工具等待用户确认、本轮已暂停，"
+                                        f"工具 {pending_call['name']} 未执行。"
+                                    ),
+                                    name=pending_call["name"],
+                                ))
+                            self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                                id=id,
+                                task_id=state["task_id"],
+                                event=QueueEvent.TOOL_CONFIRMATION_REQUIRED.value,
+                                thought="等待用户确认，Agent 已暂停本轮执行。",
+                                observation=(
+                                    f"高风险工具 {tool_call['name']} 等待用户确认，"
+                                    "本轮已暂停；确认后将自动继续。"
+                                ),
+                                tool=tool_call["name"],
+                                tool_input=tool_call["args"],
+                                confirmation_id=confirmation_id,
+                                # 确认记录仍为 pending：卡片保持可操作
+                                confirmation_status="pending",
+                                execution_summary="等待用户确认中，Agent 已暂停本轮",
+                                latency=(time.perf_counter() - start_at),
+                            ))
+                            # 用户面进度：挂起（等待你确认）——既非失败也非完成
+                            self._publish_tool_progress(
+                                state,
+                                id,
+                                tool_call,
+                                status=ProgressStatus.PENDING,
+                                tool=tool,
+                                reason="suspended",
+                                duration_ms=int((time.perf_counter() - start_at) * 1000),
+                            )
+                            notice = (
+                                f"该操作需要你的确认，我已暂停本轮执行。"
+                                f"请在审批中心确认 `{tool_call['name']}` 后，"
+                                "我会自动继续完成任务。"
+                            )
+                            self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                                id=uuid.uuid4(),
+                                task_id=state["task_id"],
+                                event=QueueEvent.AGENT_MESSAGE.value,
+                                thought="",
+                                message=messages_to_dict(state["messages"] + messages),
+                                answer=notice,
+                                latency=(time.perf_counter() - start_at),
+                            ))
+                            # AGENT_END：结束本轮流（释放 worker），复用最大迭代分支同款收尾
+                            self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                                id=uuid.uuid4(),
+                                task_id=state["task_id"],
+                                event=QueueEvent.AGENT_END.value,
+                            ))
+                            return {
+                                "messages": messages,
+                                "pending_skill_prompts": pending_skill_prompts,
+                                "authorized_tools": authorized_tools,
+                                "denied_tools": denied_tools,
+                                "loaded_skill_prompt_keys": list(loaded_skill_prompt_keys),
+                                "approval_suspended": True,
+                            }
                         if decision == "cancelled":
                             tool_result = (
                                 f"高风险工具 {tool_call['name']} 已被用户取消，未执行。"
@@ -1020,6 +1118,9 @@ class FunctionCallAgent(BaseAgent):
             "authorized_tools": authorized_tools,
             "denied_tools": denied_tools,
             "loaded_skill_prompt_keys": list(loaded_skill_prompt_keys),
+            # 显式复位：checkpoint 会把上轮的挂起标记带回本轮状态，
+            # 不复位会让续跑轮的正常工具执行被误判为挂起而提前收口
+            "approval_suspended": False,
         }
 
     @staticmethod
@@ -1230,20 +1331,30 @@ class FunctionCallAgent(BaseAgent):
         account_id=None,
         timeout_seconds: float | None = None,
         poll_interval: float | None = None,
+        state: AgentState | None = None,
     ) -> str:
-        """挂起等待用户在确认卡片上选择，超时按安全默认取消。
+        """挂起等待用户在确认卡片上选择。
 
-        pending=等待中，confirmed=用户已确认，cancelled=用户已取消，
-        timeout=等待超时（调用方按安全默认处理）。
+        返回值：pending 不会返回；confirmed=用户已确认，cancelled=用户已取消，
+        timeout=等待超时（调用方按安全默认取消并继续），suspend=已登记挂起
+        （阶段 2b，仅续跑功能开启时可能出现：调用方结束本轮，绝不自动继续）。
         """
         from internal.extension.database_extension import db
         from internal.model.tool_confirmation import ToolConfirmation
 
-        deadline = time.monotonic() + (
+        suspend_enabled = _confirmation_suspend_enabled()
+        effective_timeout = (
             timeout_seconds
             if timeout_seconds is not None
             else self._CONFIRMATION_WAIT_SECONDS
         )
+        if suspend_enabled:
+            # 挂起模式：阻塞窗口收窄为短宽限（弹窗后给用户一次就地确认的机会），
+            # 宽限内未决 → 登记挂起结束本轮，而不是继续等到 600s 再自动取消
+            effective_timeout = min(
+                effective_timeout, self._CONFIRMATION_SUSPEND_GRACE_SECONDS
+            )
+        deadline = time.monotonic() + effective_timeout
         interval = (
             poll_interval
             if poll_interval is not None
@@ -1285,12 +1396,60 @@ class FunctionCallAgent(BaseAgent):
                 )
                 return _build_redirect_decision(redirect_message)
             if time.monotonic() >= deadline:
+                if suspend_enabled:
+                    return self._suspend_confirmation(
+                        confirmation_id,
+                        account_id=account_id,
+                        state=state,
+                    )
                 return "timeout"
             # 前 30 秒保持 1s 轮询（用户通常立刻点确认，保证响应及时）；
             # 之后退避到最多 5s——长等待期（上限 600s）把 DB 查询从 600 次降到约 150 次。
             if time.monotonic() - wait_started_at > 30:
                 interval = min(interval * 1.5, 5.0)
             time.sleep(interval)
+
+    def _suspend_confirmation(
+        self,
+        confirmation_id: str,
+        *,
+        account_id=None,
+        state: AgentState | None = None,
+    ) -> str:
+        """登记挂起并返回调用方应执行的决议。
+
+        末次竞态收口：登记函数会重读状态——若等待窗口耗尽的瞬间用户已确认/取消，
+        返回该决议（就地继续），只有确实仍 pending 才返回 ``suspend``。
+        登记失败（DB 异常等）回退 ``timeout``（既有安全默认：取消并继续）并记日志。
+        """
+        from internal.service.tool_confirmation_service import (
+            extract_user_query_from_state,
+            mark_confirmation_suspended,
+        )
+
+        thread_id = str(getattr(self.agent_config, "checkpoint_thread_id", "") or "")
+        if not thread_id:
+            # 未启用进程级 checkpoint 时，登记会话标识作为复活上下文（弱续跑）
+            try:
+                conversation_id_text, _turn = self._resolve_tool_session_context(
+                    state if isinstance(state, dict) else {}
+                )
+            except Exception:
+                conversation_id_text = ""
+            thread_id = f"conv:{conversation_id_text}" if conversation_id_text else ""
+        latest = mark_confirmation_suspended(
+            confirmation_id,
+            thread_id=thread_id,
+            user_query=extract_user_query_from_state(state or {}),
+        )
+        if latest == "suspended":
+            return "suspend"
+        if latest in ("confirmed", "cancelled"):
+            return latest
+        logger.warning(
+            "登记审批挂起失败，回退超时安全默认: confirmation=%s", confirmation_id
+        )
+        return "timeout"
 
     def _update_confirmation_summary(
         self,
@@ -1585,6 +1744,19 @@ class FunctionCallAgent(BaseAgent):
             return "tools"
 
         return END
+
+    @classmethod
+    def _tools_after_condition(cls, state: AgentState) -> Literal["llm", "__end__"]:
+        """工具节点后继条件边（阶段 2b）。
+
+        等待审批窗口耗尽并登记挂起时，``approval_suspended`` 置位——
+        本轮到此结束（释放 worker/流），不再回 LLM 继续推理；
+        用户确认后由复活轨道以预授权续跑。未挂起时行为与原先的固定边完全一致。
+        """
+        if state.get("approval_suspended"):
+            return END
+
+        return "llm"
 
     @classmethod
     def _preset_operation_condition(cls, state: AgentState) -> Literal["long_term_memory_recall", "__end__"]:

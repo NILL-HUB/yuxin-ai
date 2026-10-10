@@ -82,6 +82,7 @@ export default  {
         redirected: '已按你的新指令调整',
         interrupted: '上次执行被中断，正在核实',
         replayed: '已沿用上次的执行结果',
+        suspended: '等待你确认，Agent 已暂停',
         error: '执行时出错了',
       },
       memoryRunning: '正在回忆相关信息',

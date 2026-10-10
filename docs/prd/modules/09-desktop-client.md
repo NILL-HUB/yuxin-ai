@@ -120,7 +120,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 - 测试：服务端 19 例（服务/处理器/路由/配置）+ 工具路由 7 例 + 桌面端 9 例；真机冒烟清单（启动桌面端 → Redis 出现 `device-link:*` → 服务端 `call_device` 收到回传）待执行。
 - **系统推送（个推为主、友盟为辅）服务端骨架已落地（2026-10-04）**：`push_config`（凭证 Fernet 加密/掩码）+ Provider 适配器与主备自动切换（个推 auth SHA256 签名、token 缓存与 10001 被动刷新；友盟 MD5 签名 unicast）+ 令牌注册接口（`POST /push/devices/register|unregister`）+ 调度结果事件接线（`schedule_execution_service._push_notification`）；admin 入口 `GET/PUT /admin/push-config` 与 `/test` 联调。移动端双 SDK 集成与厂商资质（企业认证/App 备案/软著）并行推进；admin 前端配置页 `/admin/push-config` 已落地（含联调测试）。新表需重启 `llmops-api`（或 `alembic upgrade head`）后生效。
 
-### 1f. 审批中心（阶段 1：可看可决可通知，2026-10-04 落地）
+### 1f. 审批中心（阶段 1/2a/2b 已落地：可看可决可通知 + 挂起-复活）
 
 - **背景**：审批后端链路本就可用（`GET /tool-confirmations?status=pending`、`POST /tool-confirmations/<id>/confirm|cancel`），
   Agent 的 `_wait_for_confirmation` 轮询该表 status；缺的是通知、来源上下文、兜底扫描与独立入口。
@@ -129,7 +129,8 @@ Electron 主进程（desktop/main.js，唯一入口）
   决议通知（WS `tool_confirmation_resolved`，多端收起）；兜底扫描 `scan_stale_confirmations`
   （beat 每小时 20 分，到期未决**只取消、绝不自动继续**）；前端 `/approvals` 审批中心页（确认/取消/深链高亮）。
 - **阶段 2a 已落地（默认惰性，`eda1daf9`）**：复活轨道全量接线——`resume_context {suspended, thread_id, user_query}` 落库（迁移 `0f1e2d3c4b5a`）、预授权续跑（`ApprovalResumeService` 重入 `chat()` + `pre_authorized_tools`）、双保险开关 `approval_suspend_resume`（admin 配置优先、env 兜底、默认关）。
-- **剩余阶段 2b（未实现）**：挂起实现本身——`_wait_for_confirmation` 改为「登记 suspended → 结束本轮」；与开关必须原子推进。见 [计划](../../superpowers/plans/2026-10-04-approval-center-stage1.md)。
+- **阶段 2b 已落地（2026-10-10，开关开启时生效）**：等待窗口收窄为 30s 短宽限；宽限内未决 → `mark_confirmation_suspended` 登记 `resume_context.suspended=True`（登记前重读状态收口竞态：用户已确认则就地执行，绝不「已确认又被挂起」）→ **结束本轮**（`_tools_after_condition` 条件边直达 END；当前与本批剩余未决 `tool_calls` 以 ToolMessage 闭合，避免悬空 tool_calls；进度行 `pending/reason=suspended`，用户可见暂停说明 + AGENT_END）。用户确认后由 2a 复活轨道以预授权续跑（`merge_authorized_tools` 按 `@{task_id}` 轮次作用域登记，不跨轮残留、不再重复弹卡）。开关关闭时逐字节保持原行为（600s 阻塞 + 超时安全默认取消并继续）。
+- **启用清单（原子推进）**：应用迁移 → 打开 `approval_suspend_resume.enabled`（建议同时开 `agent_checkpoint` 获得"不重放已完成工具"续跑）；真机全链路（挂起→推送→手机确认→复活）验证待做。见 [计划](../../superpowers/plans/2026-10-04-approval-center-stage1.md)「阶段 2b 落地记录」。
 
 ### 2. 服务器地址注入（server-config + /api/desktop-config）
 

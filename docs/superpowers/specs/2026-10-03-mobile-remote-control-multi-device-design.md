@@ -219,6 +219,7 @@ running ──触发高风险工具/需用户输入──▶ suspended（持久�
 - **设备网关（P1 核心）已落地（2026-10-04）**：`/device` 命名空间 + bridge_token 鉴权（`203f1ffc`）、`gateway_mode` 工具层路由（`2abeedff`）、桌面端网关客户端（`3775bdf1`）；三模式默认 `off` 零行为变化，公网部署置 `prefer`。真机冒烟（Redis `device-link:*` → `call_device` 回传）待执行。
 - **系统推送服务端骨架已落地（2026-10-04）**：`aa3cb83d`——`push_config` 单行 JSONB（凭证加密/掩码）+ 个推/友盟请求构造与主备自动切换+ 令牌注册接口 + 调度结果事件接线；移动端 SDK 集成与厂商资质并行，admin 前端卡片待补。
 - **审批阶段 1 已落地（2026-10-04）**：`bb474131`（通知/深链/兜底扫描，只取消不继续）+ `cc259f0c`（`/approvals` 审批中心页）；**阶段 2（Agent 真正挂起-复活）契约已预留、未实现**（见计划 `docs/superpowers/plans/2026-10-04-approval-center-stage1.md`）。
-- **审批阶段 2a（复活轨道）已落地（2026-10-04）**：`eda1daf9`——预授权续跑、`resume_context` 落库、双保险开关 `approval_suspend_resume`（默认关）；剩余阶段 2b（挂起实现：结束本轮并置 suspended）与开关启用需同批推进。
-- **未落地（P1/P2）**：审批挂起-复活、消息准入三途径、`execution_target` 调度、跨设备协作；推送的移动端 SDK 与 admin UI 详见计划 `docs/superpowers/plans/2026-10-04-push-channel-skeleton.md`。
+- **审批阶段 2a（复活轨道）已落地（2026-10-04）**：`eda1daf9`——预授权续跑、`resume_context` 落库、双保险开关 `approval_suspend_resume`（默认关）。
+- **审批阶段 2b（挂起实现）已落地（2026-10-10）**：开关开启时，等待窗口收窄为 30s 短宽限，宽限内未决 → 登记 `resume_context.suspended` 并**结束本轮**（释放 worker/流，`tools → llm` 改条件边 + 未决 tool_calls 以 ToolMessage 闭合）；用户确认后由 2a 复活轨道以预授权续跑、不再弹卡；登记前重读状态（用户已确认则就地执行，绝不「已确认又被挂起」）；开关关闭时行为不变。**启用为原子推进**：开关 + 建议同开 `agent_checkpoint`（详见计划「阶段 2b 落地记录」与「启用清单」）。真机全链路验证待做。
+- **未落地（P1/P2）**：消息准入三途径、`execution_target` 调度、跨设备协作（审批挂起-复活已落地，见上）；推送的移动端 SDK 与厂商资质详见计划 `docs/superpowers/plans/2026-10-04-push-channel-skeleton.md`。
 - 2026-10-03 更新：键鼠互斥按代码核实收敛为两条窄约束（§4.9）；推送确定为双通道 + admin 热切换（§4.7 / §6.1）；两项决策已记入 §7（#11 / #12）。

@@ -113,6 +113,55 @@ def build_resume_context(*, thread_id: str = "", user_query: str = "") -> dict:
     }
 
 
+def mark_confirmation_suspended(
+    confirmation_id: str,
+    *,
+    thread_id: str = "",
+    user_query: str = "",
+) -> str:
+    """挂起登记（阶段 2b）：置 ``resume_context.suspended=True``，Agent 据此结束本轮。
+
+    返回**登记时的最新状态**，供调用方收口竞态：
+
+    - ``"suspended"``：仍在 pending，已登记挂起，调用方应结束本轮（释放 worker/流）；
+    - ``"confirmed"`` / ``"cancelled"``：等待窗口耗尽的瞬间用户已作出决议，
+      调用方应按该决议继续（就地执行/取消），不得再挂起；
+    - ``""``：登记失败（DB 异常/记录缺失），调用方回退既有超时语义并记日志。
+
+    ``thread_id``/``user_query`` 为空时沿用创建时写入的上下文；两者与创建路径
+    共用 :func:`build_resume_context`，保证单一事实源。
+    """
+    try:
+        from internal.extension.database_extension import db
+        from internal.lib.runtime_context import app_session_scope
+        from internal.model.tool_confirmation import ToolConfirmation
+
+        with app_session_scope(), db.sync_auto_commit() as session:
+            confirmation = (
+                session.query(ToolConfirmation)
+                .filter_by(id=confirmation_id)
+                .one_or_none()
+            )
+            if confirmation is None:
+                return ""
+            latest_status = str(getattr(confirmation, "status", "") or "pending")
+            if latest_status != "pending":
+                return latest_status
+            context = dict(getattr(confirmation, "resume_context", None) or {})
+            merged = build_resume_context(
+                thread_id=str(thread_id or context.get("thread_id") or ""),
+                user_query=str(user_query or context.get("user_query") or ""),
+            )
+            merged["suspended"] = True
+            confirmation.resume_context = merged
+        return "suspended"
+    except Exception:
+        logger.warning(
+            "登记审批挂起失败: confirmation=%s", confirmation_id, exc_info=True
+        )
+        return ""
+
+
 def notify_confirmation_resolved(confirmation: "ToolConfirmation", *, status: str) -> None:
     """审批决议通知（仅 WS，不发推送）：其他端据此收起确认卡、刷新审批中心。"""
     try:
