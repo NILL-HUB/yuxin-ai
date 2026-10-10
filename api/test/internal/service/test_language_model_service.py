@@ -629,6 +629,14 @@ class TestLanguageModelService:
             monkeypatch=monkeypatch,
         )
         monkeypatch.setattr(service, "_get_config_value", lambda _key, default=None: default)
+        # 显式声明前提：strict 策略下拒绝图片。不 mock 时该方法会回落到真实 DB 的
+        # admin 配置（image_request_policy）——环境把 policy 调成 auto_upgrade 后
+        # 本用例会静默换分支而误红（2026-10-11 实测踩到）。
+        monkeypatch.setattr(
+            service,
+            "_resolve_image_request_policy",
+            lambda _entrypoint: LanguageModelService.IMAGE_REQUEST_POLICY_STRICT,
+        )
 
         with pytest.raises(ValidateErrorException) as exc:
             service.resolve_runtime_language_model(
