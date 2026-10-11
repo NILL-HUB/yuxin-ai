@@ -29,6 +29,7 @@ from pkg.paginator import Paginator
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 from .app_config_service import AppConfigService
+from .app_service import AppService
 from .credit_service import CreditService
 from .language_model_service import LanguageModelService
 from .public_agent_registry_service import PublicAgentRegistryService
@@ -44,6 +45,9 @@ class PublicAppService(BaseService):
     app_config_service: AppConfigService | None = None
     language_model_service: LanguageModelService | None = None
     public_agent_registry_service: PublicAgentRegistryService | None = None
+    # 发布副本复用 AppService 的既有发布链路（不另写一套"发布"逻辑）。
+    # 仅用于 fork 后把个人副本置为可用，见 `fork_public_app`。
+    app_service: AppService | None = None
 
     @classmethod
     def _enqueue_public_app_registry_sync(cls, app_id: UUID) -> None:
@@ -490,6 +494,31 @@ class PublicAppService(BaseService):
 
             # 9.更新应用的草稿配置ID
             new_app.draft_app_config_id = new_draft_config.id
+
+        # 10.发布个人副本（私有：share_to_square=False）
+        #
+        # 为什么 fork 必须发布：用户获取应用的唯一入口是「应用商店添加」，而
+        # `MyAppService.get_user_app` / `list_my_apps` 都要求 `status=published`
+        # （草稿态副本不可对话）。历史上 fork 只建草稿且**没有任何可达的发布入口**
+        # ——`POST /apps/<id>/publish` 是唯一调用方，而该路径对用户 JWT 被
+        # `_USER_API_BLOCKED_WRITE_PREFIXES`（"/apps"）封禁、对管理员 JWT 被
+        # `_resolve_account`（"管理员账号不可访问用户端接口"）拒绝，用户端也没有
+        # 发布按钮 ⇒ 添加成功却进不了「我的应用」、无法对话（2026-10-12 实测）。
+        # 个人副本是**使用物**而非管理物，复制即用才符合商店「添加成功」的语义。
+        #
+        # 走 `publish_draft_app_config` 而非自建发布逻辑：它同时生成运行时
+        # `app_config`、发布历史版本并同步公共索引（is_public=False 时索引侧
+        # `sync_public_app` 会移除，不会把私有副本泄漏到广场）。
+        if self.app_service is not None:
+            self.app_service.publish_draft_app_config(
+                new_app.id, account, share_to_square=False
+            )
+        else:
+            # 无 AppService（直接构造服务的测试场景）时如实告警：副本停留在草稿，
+            # 不可用。生产由 injector 注入，不会走到这里。
+            logging.warning(
+                "fork 未发布个人副本（缺少 AppService 依赖）: new_app_id=%s", new_app.id
+            )
 
         logging.info(f"应用已Fork: original_app_id={app_id}, new_app_id={new_app.id}, account_id={account.id}")
         return new_app

@@ -31,6 +31,32 @@ from internal.exception import NotFoundException, ValidateErrorException
 logger = logging.getLogger(__name__)
 
 
+def knowledge_base_binding_denial(kb: Any, current_account_id: Any) -> str | None:
+    """判断知识库**是否可被当前账号绑定/引用**；不可绑定时返回拒绝原因。
+
+    读写两条路径共用本判定（单一权威），避免「写路径宽松、读路径严格」的
+    静默不一致——历史缺陷：写路径只校验存在性与 enabled，跨账号绑定会被
+    「保存成功」，而读路径按归属剔除并**回写草稿**，管理员看到的绑定随即
+    消失（2026-10-12 实测：admin 把 A 账号的 user_content 库绑到 B 账号的
+    应用，POST 返回成功、GET 返回空列表，DB 里的值被读时清理抹掉）。
+
+    规则（与 `_process_and_validate_knowledge_base_ids` 一致）：
+    - system：enabled=True 即授权（由 admin 开关控制）；
+    - user_content / user_memory：`owner_account_id` 必须等于当前账号；
+    - tenant / project：当前未开放给用户端 App，一律拒绝。
+    """
+    from internal.entity.knowledge_entity import KnowledgeScope
+
+    scope = str(getattr(kb, "knowledge_scope", "") or "")
+    if scope == KnowledgeScope.SYSTEM.value:
+        return None
+    if scope in (KnowledgeScope.USER_CONTENT.value, KnowledgeScope.USER_MEMORY.value):
+        if str(getattr(kb, "owner_account_id", None) or "") == str(current_account_id or ""):
+            return None
+        return "该知识库属于其他账号，不能跨账号引用"
+    return f"该知识库作用域（{scope or '未知'}）未开放给应用引用"
+
+
 def call_config_loader(loader: Any, app: App, *, persist_changes: bool) -> dict[str, Any]:
     """调用 app 配置读取函数。
 
@@ -1025,28 +1051,13 @@ class AppConfigService(BaseService):
         ).all()
         kb_dict = {str(kb_record.id): kb_record for kb_record in kb_records}
 
-        # 3.权限校验：仅保留授权可引用的知识库
-        from internal.entity.knowledge_entity import KnowledgeScope
-
-        authorized_scopes = {
-            KnowledgeScope.SYSTEM.value,
-            KnowledgeScope.USER_CONTENT.value,
-            KnowledgeScope.USER_MEMORY.value,
-        }
+        # 3.权限校验：仅保留授权可引用的知识库（判定与写路径共用同一实现）
         validate_knowledge_base_ids: list[str] = []
         for kb_id in normalized_ids:
             kb = kb_dict.get(kb_id)
             if kb is None:
                 continue
-            # 拒绝未开放 scope
-            if kb.knowledge_scope not in authorized_scopes:
-                continue
-            # system 库：enabled=True 即授权（admin 控制）
-            if kb.knowledge_scope == KnowledgeScope.SYSTEM.value:
-                validate_knowledge_base_ids.append(kb_id)
-                continue
-            # user_content / user_memory 库：必须 owner == 当前用户
-            if str(kb.owner_account_id) != str(current_account_id or ""):
+            if knowledge_base_binding_denial(kb, current_account_id) is not None:
                 continue
             validate_knowledge_base_ids.append(kb_id)
 

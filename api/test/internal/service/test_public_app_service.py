@@ -156,6 +156,7 @@ def _build_service(
     builtin_provider_manager=None,
     language_model_service=None,
     public_agent_registry_service=None,
+    app_service=None,
 ):
     session = session or _QueueSession()
     return PublicAppService(
@@ -163,6 +164,7 @@ def _build_service(
         builtin_provider_manager=builtin_provider_manager or SimpleNamespace(get_provider=lambda _provider_id: None),
         language_model_service=language_model_service,
         public_agent_registry_service=public_agent_registry_service,
+        app_service=app_service,
     )
 
 
@@ -456,6 +458,67 @@ class TestPublicAppService:
         copied = service.fork_public_app(str(public_app.id), account)
 
         assert copied.name.endswith("(副本)")
+
+    def test_fork_should_publish_private_copy_so_it_is_immediately_usable(self, monkeypatch):
+        """fork 后必须发布个人副本，否则「我的应用」永远为空、无对话入口。
+
+        回归锁（2026-10-12 实测断链）：`fork_public_app` 曾只建草稿，而
+        `MyAppService.get_user_app` / `list_my_apps` 要求 `status=published`；
+        唯一的发布入口 `POST /apps/<id>/publish` 对用户 JWT 被
+        `_USER_API_BLOCKED_WRITE_PREFIXES` 封禁、对管理员 JWT 被
+        `_resolve_account` 拒绝 ⇒ 商店「添加成功」后应用不可用。
+        """
+        account = SimpleNamespace(id=uuid4())
+        app_config = SimpleNamespace(
+            model_config={"provider": "openai"},
+            dialog_round=3,
+            preset_prompt="prompt",
+            tools=[],
+            mcp_bindings=[],
+            workflows=[],
+            retrieval_config={},
+            long_term_memory={"enable": True},
+            opening_statement="hello",
+            opening_questions=["q1"],
+            speech_to_text={"enable": False},
+            text_to_speech={"enable": False},
+            suggested_after_answer={"enable": True},
+            review_config={"enable": False},
+        )
+        public_app = SimpleNamespace(
+            id=uuid4(),
+            is_public=True,
+            status=AppStatus.PUBLISHED.value,
+            view_count=1,
+            fork_count=2,
+            name="公共应用",
+            icon="https://x",
+            description="desc",
+            category=AppCategory.GENERAL.value,
+            tags=[AppCategory.GENERAL.value],
+            app_config=app_config,
+        )
+        session = _QueueSession([_Query(one_or_none_result=public_app)])
+        published = []
+
+        class _StubAppService:
+            def publish_draft_app_config(self, app_id, account, *, share_to_square=True):
+                published.append((str(app_id), share_to_square))
+                return SimpleNamespace(id=app_id)
+
+        service = _build_service(session=session, app_service=_StubAppService())
+        monkeypatch.setattr("internal.service.public_app_service.App", _FakeApp)
+        monkeypatch.setattr("internal.service.public_app_service.AppConfigVersion", _FakeAppConfigVersion)
+        monkeypatch.setattr(
+            service,
+            "update",
+            lambda target, **kwargs: target.__dict__.update(kwargs) or target,
+        )
+
+        copied = service.fork_public_app(str(public_app.id), account)
+
+        # 私有发布（share_to_square=False）：个人副本是使用物，不进广场
+        assert published == [(str(copied.id), False)]
 
     def test_fork_public_app_should_raise_for_invalid_or_unavailable_source(self, monkeypatch):
         account = SimpleNamespace(id=uuid4())

@@ -228,6 +228,7 @@ RAG 检索管线**已完整落地**，不再只是基础 CRUD：
 - 向量检索：`knowledge_vector_service.py` 负责向量化与相似度召回。
 - Rerank：`retrieval_service.py` 在召回后执行重排，provider rerank 不可用时走 LLM 兜底（`rerank_fallback`）。
 - App 绑定：早期文档提到的 `AppDatasetJoin` 关联表**不存在**，App 与知识库的绑定已改为 `AppConfig.knowledge_base_ids` 列。
+- **绑定授权规则（读写同源，2026-10-12 修复）**：`AppConfigService.knowledge_base_binding_denial` 是唯一判定——`system` 库 `enabled=True` 即可绑；`user_content` / `user_memory` 库要求 `owner_account_id == 应用归属账号`；`tenant` / `project` 库未开放给 App，一律拒绝。历史缺陷：**写路径只校验存在性与 enabled、读路径按归属剔除并回写草稿**，跨账号绑定「保存成功」后被读时静默抹掉（POST 成功、GET 空列表、无任何提示）；现写路径用同一判定显式报错（`以下知识库无法绑定：<名称>（该知识库属于其他账号，不能跨账号引用）`）。
 
 现有 TokenBufferMemory 仅是会话短期上下文裁剪（trim_messages strategy="last" max_tokens=2000），不是跨会话长期记忆。长期记忆已由第 16 章脑启发记忆系统完全接管，旧记忆系统代码（long_term_memory_service.py 的 MemoryCandidateExtractor / MemoryConfidenceTracker / UserMemoryConfirmationService）已删除。
 

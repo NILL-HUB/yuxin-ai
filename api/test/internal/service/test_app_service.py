@@ -11,6 +11,7 @@ from test.context import TestApp
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.entity.app_entity import AppConfigType, AppStatus
 from internal.entity.conversation_entity import InvokeFrom
+from internal.entity.knowledge_entity import KnowledgeScope
 from internal.entity.memory_recall_entity import MemoryRecallOutcome
 from internal.entity.audio_entity import ALLOWED_AUDIO_VOICES
 from internal.core.language_model.entities.model_entity import ModelParameterType
@@ -2931,7 +2932,14 @@ class TestAppServiceDraftConfigValidation:
         session = _ValidationSession(
             api_tool_results=[SimpleNamespace(id=uuid4()), None],
             workflow_records=[SimpleNamespace(id=workflow_ok)],
-            knowledge_base_records=[SimpleNamespace(id=dataset_ok)],
+            knowledge_base_records=[
+                SimpleNamespace(
+                    id=dataset_ok,
+                    name="ok-kb",
+                    knowledge_scope=KnowledgeScope.SYSTEM.value,
+                    owner_account_id=None,
+                )
+            ],
         )
         service = _build_validation_service(session=session)
         account = SimpleNamespace(id=uuid4())
@@ -2973,6 +2981,57 @@ class TestAppServiceDraftConfigValidation:
         assert validated["tools"][1]["tool_id"] == "api-ok"
         assert validated["workflows"] == [str(workflow_ok)]
         assert validated["knowledge_base_ids"] == [str(dataset_ok)]
+
+    def test_validate_should_reject_cross_account_knowledge_base_binding(self):
+        """跨账号引用必须**显式报错**，不得"保存成功"后被读路径静默抹掉。
+
+        回归锁（2026-10-12 实测缺陷）：写路径只校验存在性与 enabled，读路径
+        （`AppConfigService._process_and_validate_knowledge_base_ids`）按归属剔除
+        并回写草稿——管理员把 A 账号的 user_content 库绑到 B 账号的应用时，
+        POST 返回成功、GET 返回空列表，绑定凭空消失且无任何提示。
+        """
+        other_account_kb = uuid4()
+        session = _ValidationSession(
+            knowledge_base_records=[
+                SimpleNamespace(
+                    id=other_account_kb,
+                    name="别人的库",
+                    knowledge_scope=KnowledgeScope.USER_CONTENT.value,
+                    owner_account_id=uuid4(),
+                )
+            ],
+        )
+        service = _build_validation_service(session=session)
+
+        with pytest.raises(ValidateErrorException) as excinfo:
+            service._validate_draft_app_config(
+                {"knowledge_base_ids": [str(other_account_kb)]},
+                SimpleNamespace(id=uuid4()),
+            )
+
+        assert "无法绑定" in str(excinfo.value)
+
+    def test_validate_should_accept_own_account_knowledge_base(self):
+        """本人 user_content 库可绑定（读路径同规则放行，两侧一致）。"""
+        account = SimpleNamespace(id=uuid4())
+        own_kb = uuid4()
+        session = _ValidationSession(
+            knowledge_base_records=[
+                SimpleNamespace(
+                    id=own_kb,
+                    name="我的库",
+                    knowledge_scope=KnowledgeScope.USER_CONTENT.value,
+                    owner_account_id=account.id,
+                )
+            ],
+        )
+        service = _build_validation_service(session=session)
+
+        validated = service._validate_draft_app_config(
+            {"knowledge_base_ids": [str(own_kb)]}, account
+        )
+
+        assert validated["knowledge_base_ids"] == [str(own_kb)]
 
     @pytest.mark.parametrize(
         "payload",

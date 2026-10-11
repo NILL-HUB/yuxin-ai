@@ -1437,6 +1437,21 @@ class AppService(BaseService):
                 KnowledgeBase.enabled.is_(True),
             ).all()
             kb_id_sets = set([str(kb_record.id) for kb_record in kb_records])
+            # 归属/作用域校验：读路径（AppConfigService）会按同一规则剔除并回写
+            # 草稿，写路径若不校验，跨账号绑定会「保存成功」后被读时静默抹掉——
+            # 管理员看到绑定凭空消失，且没有任何错误提示（2026-10-12 实测）。
+            # 此处显式拒绝，判定与读路径共用 knowledge_base_binding_denial。
+            from internal.service.app_config_service import knowledge_base_binding_denial
+
+            denied = [
+                f"{kb_record.name or kb_record.id}（{reason}）"
+                for kb_record in kb_records
+                if (reason := knowledge_base_binding_denial(kb_record, account.id)) is not None
+            ]
+            if denied:
+                raise ValidateErrorException(
+                    "以下知识库无法绑定：" + "；".join(denied)
+                )
             draft_app_config["knowledge_base_ids"] = [
                 kb_id for kb_id in normalized_kb_ids if kb_id in kb_id_sets
             ]
