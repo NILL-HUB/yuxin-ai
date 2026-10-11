@@ -628,3 +628,61 @@ class TestOsTerminalKeywordCoverage:
         candidate = self._os_terminal_candidate()
         assert candidate["name"] == "os_terminal"
         assert candidate["task_keywords"]
+
+
+class TestWeakKeywordDoesNotStarveLlmFallback:
+    """宽松关键词命中不得挤占 LLM 语义兜底的名额。
+
+    设计意图（用户明确）：关键词快通道负责「零成本命中」，未命中/不足时由 LLM 语义兜底。
+    历史缺陷：description 子串（最宽松的一层）与 task_keywords/tool_name（高精度）混在同一个
+    预算里——宽松命中一旦占满 max_tools 就会**完全跳过 LLM**（`len(keyword_hits) >= max_tools`
+    即提前返回），语义兜底形同不存在；实测场景：max_tools=3 时两个关键词工具占位后，
+    真正的文档工具只剩 1 个语义名额甚至被挤掉。
+    """
+
+    def _candidates_with_weak_hits(self):
+        # 弱命中：查询前 12 字符出现在 description 里（Pass 3）
+        return [
+            _make_candidate(name="doc_tool", provider_id="doc", description="把内容导出成文档", task_keywords=[]),
+            _make_candidate(name="weak_a", provider_id="a", description="帮我做一份交付材料并发送", task_keywords=[]),
+            _make_candidate(name="weak_b", provider_id="b", description="帮我做一份交付材料并归档", task_keywords=[]),
+            _make_candidate(name="weak_c", provider_id="c", description="帮我做一份交付材料并备份", task_keywords=[]),
+        ]
+
+    def test_llm_still_runs_when_only_weak_hits(self):
+        """只有宽松命中时，仍必须调用 LLM（弱命中排在语义结果之后）。"""
+        mock_lms = MagicMock()
+        svc = _build_service(language_model_service=mock_lms)
+        candidates = self._candidates_with_weak_hits()
+        # 桩掉 LLM 选择：返回文档工具（模拟语义兜底的真实行为）
+        svc._select_with_llm = lambda *a, **kw: [
+            {
+                "source_type": "builtin",
+                "provider_id": "doc",
+                "tool_name": "doc_tool",
+                "reason": "llm_selected",
+                "match_type": "llm",
+            }
+        ]
+
+        result = svc.select_tools("帮我做一份交付材料并发送", candidates=candidates, max_tools=2)
+
+        # 语义结果必须在最前面（不被宽松命中挤掉）
+        assert result[0]["tool_name"] == "doc_tool"
+        assert result[0]["match_type"] == "llm"
+        assert len(result) == 2
+
+    def test_strong_hits_still_short_circuit_llm(self):
+        """高精度命中占满预算时保持零 LLM 调用（快通道价值不被削弱）。"""
+        mock_lms = MagicMock()
+        svc = _build_service(language_model_service=mock_lms)
+        svc._select_with_llm = MagicMock(side_effect=AssertionError("不应调用 LLM"))
+        candidates = [
+            _make_candidate(name="tool_a", task_keywords=["导出"]),
+            _make_candidate(name="tool_b", task_keywords=["导出"]),
+        ]
+
+        result = svc.select_tools("导出内容", candidates=candidates, max_tools=2)
+
+        assert [item["tool_name"] for item in result] == ["tool_a", "tool_b"]
+        svc._select_with_llm.assert_not_called()

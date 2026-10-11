@@ -85,28 +85,48 @@ class ToolSelectorService:
 
         # 2. 关键词快通道：优先匹配 task_keywords + tool_name + description 子串
         keyword_hits = self._fast_keyword_match(normalized_lower, all_candidates, max_tools=max_tools)
-        if keyword_hits:
-            # 关键词命中数已满足需求，直接返回（零 LLM 调用）
-            if len(keyword_hits) >= max_tools:
+        # 强弱分离：task_keywords / tool_name 命中是高精度（强）；description 子串是宽松兜底（弱）。
+        # 为什么必须区分：弱命中若占满 max_tools 会**完全跳过 LLM 语义兜底**
+        # （实测 max_tools=3、查询「天气查询后整理成交付材料」→ 两个天气工具被弱/强关键词占位，
+        # 语义通道只剩 1 个名额且补的是 web_search，真正的文档工具被挤掉）。
+        strong_hits = [h for h in keyword_hits if h.get("reason") != "description_substring_hit"]
+        weak_hits = [h for h in keyword_hits if h.get("reason") == "description_substring_hit"]
+
+        if strong_hits:
+            # 强命中已满足需求，直接返回（零 LLM 调用）
+            if len(strong_hits) >= max_tools:
                 logger.info(
                     "ToolSelector 关键词快通道命中已满 query=%s hits=%d",
-                    normalized_query[:50], len(keyword_hits),
+                    normalized_query[:50], len(strong_hits),
                 )
-                return keyword_hits[:max_tools]
+                return strong_hits[:max_tools]
 
-            # 关键词命中不足，继续 LLM 兜底补充（但避免重复选已命中的工具）
+            # 强命中不足，继续 LLM 兜底补充（排除已命中；弱命中排在 LLM 之后，不抢语义名额）
             logger.info(
-                "ToolSelector 关键词快通道部分命中 query=%s hits=%d，补充 LLM 选择",
-                normalized_query[:50], len(keyword_hits),
+                "ToolSelector 关键词快通道部分命中 query=%s strong=%d weak=%d，补充 LLM 选择",
+                normalized_query[:50], len(strong_hits), len(weak_hits),
             )
             llm_selected = self._select_with_llm(
                 normalized_query, all_candidates, max_tools=max_tools,
                 exclude_keys={self._candidate_key(h) for h in keyword_hits},
             )
-            merged = list(keyword_hits) + llm_selected
+            merged = list(strong_hits) + list(llm_selected) + list(weak_hits)
             return merged[:max_tools]
 
-        # 3. 关键词未命中，走 LLM 语义兜底（覆盖全 source_type）
+        if weak_hits:
+            # 只有宽松命中：仍以语义选择为主，弱命中只在预算有剩时补位
+            logger.info(
+                "ToolSelector 仅宽松关键词命中 query=%s weak=%d，LLM 语义选择优先",
+                normalized_query[:50], len(weak_hits),
+            )
+            llm_selected = self._select_with_llm(
+                normalized_query, all_candidates, max_tools=max_tools,
+                exclude_keys={self._candidate_key(h) for h in keyword_hits},
+            )
+            merged = list(llm_selected) + list(weak_hits)
+            return merged[:max_tools]
+
+        # 3. 关键词完全未命中，走 LLM 语义兜底（覆盖全 source_type）
         logger.info(
             "ToolSelector 关键词快通道未命中 query=%s，进入 LLM 语义选择",
             normalized_query[:50],

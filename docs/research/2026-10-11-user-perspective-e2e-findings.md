@@ -136,6 +136,35 @@ Agent 池（`ENABLE_AGENT_METADATA_ROUTING=true`）在路由日志里可见候�
 
 ---
 
+## 三·补4、第五轮：工具池「关键词 + LLM 语义兜底」专项核查
+
+用户追问「关键词未命中时不是会用 LLM 挑工具吗，为什么还是没命中文档工具」。核查结论：
+
+**机制本身在工作**（实测 6 类文档查询，`export_document` 均被关键词命中并排在首位；
+关键词完全未命中的查询如「帮我做一份交付材料，对方要能直接打印」→ LLM 语义兜底选出
+`export_document` + `docx` + `pdf`，`match_type=llm`）。
+
+**用户看到「没命中文档工具」的真实原因是两条**：
+
+1. **当时平台没有文档导出工具，只有 `docx` 提示词型技能**：`docx` 技能（`executor_type: prompt`）
+   的 `task_keywords` 是 `['Word','DOCX','Documents','Office','Productivity']`——「导出成 Word 文档」
+   会**关键词命中这个技能**，但提示词型技能的执行方式就是「教模型写脚本」，模型于是去沙箱跑
+   `execute_code`。**工具池命中了，只是命中的那个"工具"的实现本身就是跑脚本**——这正是
+   「有工具却一直在用沙箱」的观感来源。
+2. **宽松关键词命中会挤占 LLM 名额（已修）**：`description` 子串匹配（最宽松的一层）与
+   `task_keywords`/`tool_name`（高精度）共用一个预算，宽松命中一旦占满 `max_tools` 就
+   **完全跳过 LLM**（原实现 `len(keyword_hits) >= max_tools` 即提前返回）。
+   现按强弱分离：高精度命中占满预算时保持零 LLM 调用（快通道价值不变）；
+   强命中不足或只有宽松命中时，**LLM 语义选择优先**、宽松命中只在预算有剩时补位。
+   回归用例：`test_tool_selector_service.py::TestWeakKeywordDoesNotStarveLlmFallback`。
+
+**遗留（属成本档位，非机制缺陷）**：简单任务档 `max_tool_count=3`（`cost_policy_service`：
+简单 3 / 中等 6 / 复杂 10 / 低预算 4）。复合查询（如「查天气后整理成交付材料」）里两个天气
+工具占掉 2 个名额后，语义通道只剩 1 个——实测补的是 `web_search` 而非文档工具。
+若希望复合意图更稳，可上调简单档名额（需产品/成本权衡）。
+
+---
+
 ## 四、首轮待修复清单（**均已修复，保留为历史记录**；修复明细见 §三·补）
 
 ### P1-a：视觉兜底链路未注入 API key（图片功能最终不可用）
