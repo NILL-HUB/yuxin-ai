@@ -32,6 +32,7 @@ from internal.core.agent.usage_utils import normalize_usage_text
 from internal.exception import FailException
 from .base_agent import BaseAgent
 from internal.core.language_model.entities.model_entity import ModelFeature
+from internal.core.language_model.entities.model_entity import prune_message_images
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +224,9 @@ class FunctionCallAgent(BaseAgent):
         llm = self.llm
         pending_skill_prompts = self._deduplicate_pending_skill_prompts(state.get("pending_skill_prompts") or [])
         llm_messages = self._inject_pending_skill_prompts(state["messages"], pending_skill_prompts)
+        # 历史图片裁剪：checkpoint 会把历史轮次的图片块带进本轮，图片数随轮次累积
+        # 直到触发上游硬限制（实测 400 Too many images），故按「保留最近」统一裁剪
+        llm_messages = prune_message_images(llm_messages)
         try:
             from internal.core.agent.adapters.hermes.midturn_redirect import (
                 consume_request_redirect,

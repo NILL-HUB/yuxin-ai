@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, messages_to_dict
 from internal.core.agent.entities.agent_entity import AgentState, get_max_iteration_response
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.core.language_model.entities.model_entity import ModelFeature
+from internal.core.language_model.entities.model_entity import prune_message_images
 
 from .deep_thinking_agent import DeepThinkingAgent
 
@@ -63,7 +64,7 @@ class A2ADeepThinkingAgent(DeepThinkingAgent):
         saw_tool_calls = False
         buffered_text_chunks: list[str] = []
         try:
-            async for chunk in llm.astream(state["messages"]):
+            async for chunk in llm.astream(prune_message_images(state["messages"])):
                 if chunk is None:
                     continue
                 if gathered is None:

@@ -2,11 +2,79 @@ from urllib.parse import urlparse
 from abc import ABC
 from enum import Enum
 from typing import Any, Optional
+import logging
+
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 from langchain_core.language_models import BaseLanguageModel as LCBaseLanguageModel
 
 from internal.exception import FailException
+
+logger = logging.getLogger(__name__)
+
+# 单请求图片总量上限：上游网关对图片数有硬限制（实测 opencode 400 "Too many images > 64"），
+# 取 16 留足余量（本轮用户图片 + 历史回放 + 系统注入），避免一次上传过多图片让整轮失败。
+MAX_IMAGES_PER_REQUEST = 16
+
+# 历史消息中保留图片的条数上限：更早的消息降级为纯文本（保留「[图片]」占位）
+MAX_IMAGE_HISTORY_MESSAGES = 2
+
+# 图片块被省略后的文本占位（让模型知道这里曾有图片，而不是无端少了一段上下文）
+_IMAGE_OMITTED_PLACEHOLDER = "[图片]"
+
+
+def prune_message_images(
+    messages: list[Any],
+    *,
+    keep_last: int = MAX_IMAGE_HISTORY_MESSAGES,
+    max_images: int = MAX_IMAGES_PER_REQUEST,
+) -> list[Any]:
+    """按「只保留最近 keep_last 条消息的图片 + 图片总量 ≤ max_images」生成新的消息列表。
+
+    **为什么必须做**：会话级 checkpoint（`thread_id = conv:<conversation_id>`）会把历史轮次的
+    HumanMessage（含图片块）原样带进下一轮，图片数随轮次线性累积，最终触发上游硬限制
+    （实测 400 "Too many images in request: 104 > 64"）——用户只是多发了几张图，
+    整个对话就再也发不出消息。保留口径：最近的图最可能被用户指代（"刚才那张"），
+    更早的消息降级为纯文本 + `[图片]` 占位，语义与「图片已省略」一致。
+
+    不改动入参（LangGraph state 仍需保留原始消息供落库/回放），返回新列表。
+    """
+    if not messages:
+        return list(messages or [])
+    result = list(messages)
+    remaining = max(0, int(max_images))
+    keep_from = max(0, len(result) - max(0, int(keep_last)))
+    for index in range(len(result) - 1, -1, -1):
+        message = result[index]
+        content = getattr(message, "content", None)
+        if not isinstance(content, list):
+            continue
+        image_blocks = [
+            block for block in content if isinstance(block, dict) and block.get("type") == "image_url"
+        ]
+        if not image_blocks:
+            continue
+        if index >= keep_from and remaining > 0:
+            kept = image_blocks[:remaining]
+            remaining -= len(kept)
+            dropped = len(image_blocks) - len(kept)
+            if dropped <= 0:
+                continue
+            new_content = [
+                block for block in content
+                if not (isinstance(block, dict) and block.get("type") == "image_url")
+            ] + kept
+        else:
+            new_content = [
+                block for block in content
+                if not (isinstance(block, dict) and block.get("type") == "image_url")
+            ]
+        new_content.append({"type": "text", "text": _IMAGE_OMITTED_PLACEHOLDER})
+        try:
+            result[index] = message.model_copy(update={"content": new_content})
+        except Exception:  # pragma: no cover - 非 pydantic 消息对象时退化为原对象
+            logger.debug("消息图片裁剪跳过（对象不支持 model_copy）", exc_info=True)
+    return result
 
 
 class DefaultModelParameterName(str, Enum):
@@ -107,11 +175,24 @@ class BaseLanguageModel(LCBaseLanguageModel, ABC):
 
         # 2.存在图片输入并且支持多模态输入，则按照OpenAI规则转换成人类消息，如果模型有差异则直接继承重写
         #   链接: https://python.langchain.com/docs/how_to/multimodal_inputs/
+        #   这里是**所有入口**（助手/WebApp/OpenAPI/调试/A2A/直答）构造多模态消息的唯一出口，
+        #   图片总量上限在此统一收敛：上游网关对单请求图片数有硬限制（实测 opencode 返回
+        #   400 "Too many images in request: 72 > 64"），超限会让**整轮请求**失败。
+        normalized_urls = [url for url in image_urls if url]
+        if len(normalized_urls) > MAX_IMAGES_PER_REQUEST:
+            logger.warning(
+                "单请求图片数 %s 超过上限 %s，按上传顺序截断（丢弃较早图片）",
+                len(normalized_urls),
+                MAX_IMAGES_PER_REQUEST,
+            )
+            normalized_urls = normalized_urls[:MAX_IMAGES_PER_REQUEST]
+        if not normalized_urls:
+            return HumanMessage(content=query)
         return HumanMessage(content=[
             {"type": "text", "text": query},
             *[
                 {"type": "image_url", "image_url": {"url": _normalize_image_url_for_llm(image_url)}}
-                for image_url in image_urls
+                for image_url in normalized_urls
             ],
         ])
 

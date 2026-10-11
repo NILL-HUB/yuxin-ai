@@ -17,6 +17,7 @@ from internal.core.agent.entities.queue_entity import QueueEvent, AgentThought
 from internal.core.agent.user_progress import build_memory_progress_thought
 from internal.core.agent.usage_utils import normalize_usage_text
 from internal.core.language_model.entities.model_entity import ModelFeature
+from internal.core.language_model.entities.model_entity import prune_message_images
 from internal.exception import FailException
 from .function_call_agent import FunctionCallAgent
 
@@ -124,6 +125,8 @@ class ReACTAgent(FunctionCallAgent):
         llm = self.llm
         pending_skill_prompts = self._deduplicate_pending_skill_prompts(state.get("pending_skill_prompts") or [])
         llm_messages = self._inject_pending_skill_prompts(state["messages"], pending_skill_prompts)
+        # 历史图片裁剪：与 function_call_agent 同一口径（见 prune_message_images 文档）
+        llm_messages = prune_message_images(llm_messages)
 
         # 4.定义变量存储流式输出内容
         gathered = None

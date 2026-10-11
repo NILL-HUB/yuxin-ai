@@ -36,6 +36,12 @@ class TokenBufferMemory:
     # 智能压缩开关：超预算时优先用 LLM 压缩早期消息，而非直接丢弃
     ENABLE_SMART_COMPRESSION: ClassVar[bool] = True
 
+    # 历史图片回放上限（张）：上游（如 opencode 网关）对单请求图片数有硬限制
+    # （实测 400 "Too many images in request: 72 > 64"）。历史消息里的图片若不设上限，
+    # 会话越长每轮带图越多，最终必然让**所有**请求失败——用户只是多发了几张图，
+    # 整个对话就废了。故只回放最近的历史图片，且总量封顶（给本轮图片与系统注入留余量）。
+    MAX_HISTORY_IMAGES: ClassVar[int] = 8
+
     def _fallback_token_counter(self, messages: list[AnyMessage]) -> int:
         try:
             encoding = tiktoken.get_encoding("cl100k_base")
@@ -101,13 +107,15 @@ class TokenBufferMemory:
         ).order_by(desc("created_at")).limit(self.RECENT_MESSAGE_LIMIT).all()
         messages = list(reversed(messages))
 
+        # 历史图片预算按「由新到旧」分配：越近的图越可能被用户指代（"刚才那张"）。
+        # messages 为时间正序，故从尾部往前分配；预算耗尽后的旧消息只带文本。
+        image_budgets = self._allocate_history_image_budgets(messages)
         prompt_messages: list[AnyMessage] = []
-        for message in messages:
+        for index, message in enumerate(messages):
+            history_images = image_budgets.get(index, [])
             if self.model_instance is not None:
                 prompt_messages.extend([
-                    self.model_instance.convert_to_human_message(
-                        message.query, getattr(message, "image_urls", None)
-                    ),
+                    self.model_instance.convert_to_human_message(message.query, history_images),
                     AIMessage(content=message.answer),
                 ])
             else:
@@ -116,6 +124,25 @@ class TokenBufferMemory:
                     AIMessage(content=message.answer),
                 ])
         return prompt_messages
+
+    def _allocate_history_image_budgets(self, messages: list[Any]) -> dict[int, list[str]]:
+        """按「由新到旧」把历史图片预算分配给各条消息，返回 {消息下标: 要带的图片}。
+
+        单一实现：`extract_recent` 与 `get_history_prompt_messages` 共用同一口径，
+        避免两条路径各写一套预算逻辑（历史缺陷：图片数无上限 → 上游 400 整轮失败）。
+        """
+        budgets: dict[int, list[str]] = {}
+        remaining = self.MAX_HISTORY_IMAGES
+        for index in range(len(messages) - 1, -1, -1):
+            if remaining <= 0:
+                break
+            raw_images = [url for url in (getattr(messages[index], "image_urls", None) or []) if url]
+            if not raw_images:
+                continue
+            attached = raw_images[:remaining]
+            budgets[index] = attached
+            remaining -= len(attached)
+        return budgets
 
     def get_distant_summary(self, conversation) -> str:
         if conversation is None:
@@ -150,9 +177,12 @@ class TokenBufferMemory:
         messages = list(reversed(messages))
 
         prompt_messages = []
-        for message in messages:
+        image_budgets = self._allocate_history_image_budgets(messages)
+        for index, message in enumerate(messages):
             prompt_messages.extend([
-                self.model_instance.convert_to_human_message(message.query, message.image_urls),
+                self.model_instance.convert_to_human_message(
+                    message.query, image_budgets.get(index, [])
+                ),
                 AIMessage(content=message.answer),
             ])
 

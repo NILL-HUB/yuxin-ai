@@ -274,3 +274,113 @@ def test_smart_compress_amortizes_to_prefix(monkeypatch):
     assert summary == "压缩摘要"
     assert kept[-1] == messages[-1]
     assert len(kept) == 10
+
+
+class TestRequestImageLimit:
+    """单请求图片上限：所有入口构造多模态消息的唯一出口，必须统一截断。
+
+    上游网关对单请求图片数有硬限制（实测 opencode 400 "Too many images > 64"），
+    超限会让整轮请求失败；截断（保留上传顺序靠前的图片）优于整轮报错。
+    """
+
+    def _model(self):
+        """构造只用于验证 convert_to_human_message 的模型替身（无需真实推理实现）。"""
+        from types import SimpleNamespace
+
+        from internal.core.language_model.entities.model_entity import (
+            BaseLanguageModel,
+            ModelFeature,
+        )
+
+        model = SimpleNamespace(features=[ModelFeature.IMAGE_INPUT.value])
+        model.convert_to_human_message = (
+            lambda query, image_urls=None: BaseLanguageModel.convert_to_human_message(
+                model, query, image_urls
+            )
+        )
+        return model
+
+    def test_images_beyond_limit_are_truncated(self):
+        from internal.core.language_model.entities.model_entity import MAX_IMAGES_PER_REQUEST
+
+        model = self._model()
+        urls = [f"https://img/{index}.png" for index in range(MAX_IMAGES_PER_REQUEST + 5)]
+        message = model.convert_to_human_message("看图", urls)
+
+        image_chunks = [c for c in message.content if c.get("type") == "image_url"]
+        assert len(image_chunks) == MAX_IMAGES_PER_REQUEST
+        # 保留上传顺序靠前的图片
+        assert image_chunks[0]["image_url"]["url"].endswith("/0.png")
+
+    def test_images_within_limit_are_kept(self):
+        model = self._model()
+        urls = ["https://img/a.png", "https://img/b.png"]
+        message = model.convert_to_human_message("看图", urls)
+        image_chunks = [c for c in message.content if c.get("type") == "image_url"]
+        assert len(image_chunks) == 2
+
+    def test_empty_urls_fall_back_to_text_message(self):
+        """全是空串的图片列表不应构造出「只有文本块」的多模态消息。"""
+        model = self._model()
+        message = model.convert_to_human_message("看图", ["", None])
+        assert isinstance(message.content, str)
+        assert message.content == "看图"
+
+
+class TestPruneMessageImages:
+    """checkpoint 历史图片裁剪：会话级 checkpoint 会把历史轮次图片带进下一轮。
+
+    历史缺陷（真实用户链路）：连续发图几轮后，请求里的图片数线性累积
+    （实测 400 "Too many images in request: 104 > 64"），整个对话再也发不出消息。
+    """
+
+    def _human(self, text: str, images: list[str]):
+        from langchain_core.messages import HumanMessage
+
+        content = [{"type": "text", "text": text}]
+        content += [{"type": "image_url", "image_url": {"url": url}} for url in images]
+        return HumanMessage(content=content)
+
+    def test_only_recent_messages_keep_images(self):
+        from internal.core.language_model.entities.model_entity import (
+            MAX_IMAGE_HISTORY_MESSAGES,
+            prune_message_images,
+        )
+
+        messages = [self._human(f"第{i}轮", [f"https://img/{i}.png"]) for i in range(5)]
+        pruned = prune_message_images(messages)
+
+        def _images(message):
+            return [b for b in message.content if b.get("type") == "image_url"]
+
+        # 只有最近 MAX_IMAGE_HISTORY_MESSAGES 条保留图片
+        assert [_images(m) for m in pruned[-MAX_IMAGE_HISTORY_MESSAGES:]].count([]) == 0
+        assert all(_images(m) == [] for m in pruned[:-MAX_IMAGE_HISTORY_MESSAGES])
+        # 被省略处留下占位文本，上下文不静默缺失
+        assert any(
+            b.get("text") == "[图片]" for b in pruned[0].content if b.get("type") == "text"
+        )
+        # 原始消息不被修改（state 仍保留原始消息）
+        assert len([b for b in messages[0].content if b.get("type") == "image_url"]) == 1
+
+    def test_total_images_capped_across_kept_messages(self):
+        from internal.core.language_model.entities.model_entity import (
+            MAX_IMAGES_PER_REQUEST,
+            prune_message_images,
+        )
+
+        messages = [self._human(f"第{i}轮", [f"https://img/{i}-{n}.png" for n in range(10)]) for i in range(3)]
+        pruned = prune_message_images(messages)
+        total = sum(
+            len([b for b in m.content if b.get("type") == "image_url"]) for m in pruned
+        )
+        assert total <= MAX_IMAGES_PER_REQUEST
+
+    def test_text_only_messages_are_untouched(self):
+        from langchain_core.messages import HumanMessage
+
+        from internal.core.language_model.entities.model_entity import prune_message_images
+
+        messages = [HumanMessage(content="纯文本一"), HumanMessage(content="纯文本二")]
+        pruned = prune_message_images(messages)
+        assert [m.content for m in pruned] == ["纯文本一", "纯文本二"]

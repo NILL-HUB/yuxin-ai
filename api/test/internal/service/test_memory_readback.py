@@ -182,3 +182,64 @@ class TestRetrieveUserMemoryForChat:
         ).result(3)
         assert outcome.text == ""
         assert outcome.needs_confirmation is False
+
+
+class TestHistoryImageBudget:
+    """历史图片回放上限：上游对单请求图片数有硬限制，历史图片必须设预算。
+
+    历史缺陷（真实用户链路）：会话里发过若干张图后，每轮请求都把**全部**历史图片
+    重新带上，累计超过上游上限（实测 400 "Too many images in request: 72 > 64"）——
+    用户只是多发了几张图，整个对话就再也发不出消息。
+    """
+
+    def test_extract_recent_caps_history_images(self, monkeypatch):
+        from internal.core.memory.token_buffer_memory import TokenBufferMemory
+
+        class _FakeModel:
+            def convert_to_human_message(self, query, image_urls=None):
+                from langchain_core.messages import HumanMessage
+
+                return HumanMessage(content=f"{query}|imgs={len(image_urls or [])}")
+
+        class _Query:
+            def filter(self, *_a, **_k):
+                return self
+
+            def order_by(self, *_a, **_k):
+                return self
+
+            def limit(self, *_a, **_k):
+                return self
+
+            def all(self):
+                # DB 查询是 created_at desc（**最新在前**）：index 越小越新
+                return [
+                    SimpleNamespace(
+                        query=f"q{index}",
+                        answer=f"a{index}",
+                        image_urls=[f"https://img/{index}-{n}.png" for n in range(4)],
+                    )
+                    for index in range(5)
+                ]
+
+        class _Session:
+            def query(self, *_a, **_k):
+                return _Query()
+
+        memory = TokenBufferMemory(
+            db=SimpleNamespace(session=_Session()),
+            conversation=None,
+            model_instance=_FakeModel(),
+        )
+
+        messages = memory.extract_recent("conv-1")
+        human_messages = [m for m in messages if m.content.startswith("q")]
+        attached = sum(int(m.content.split("imgs=")[1]) for m in human_messages)
+
+        assert attached == TokenBufferMemory.MAX_HISTORY_IMAGES
+        # extract_recent 返回时间正序（最早 → 最新）；预算由新到旧分配：
+        # 最新两条各带 4 张（用满 8 张预算），更早的消息只带文本
+        assert human_messages[-1].content == "q0|imgs=4"  # 最新
+        assert human_messages[-2].content == "q1|imgs=4"
+        assert human_messages[0].content == "q4|imgs=0"  # 最早
+        assert human_messages[1].content == "q3|imgs=0"
