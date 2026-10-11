@@ -486,7 +486,15 @@ class VideoEditService:
 
         with tempfile.TemporaryDirectory(prefix="video-subtitle-asr-") as work:
             audio_path = os.path.join(work, f"{uuid4().hex}.wav")
-            extract_video_audio(str(source_path), audio_path)
+            try:
+                extract_video_audio(str(source_path), audio_path)
+            except RuntimeError as exc:
+                if "视频无音轨" in str(exc):
+                    raise VideoEditError(
+                        "该素材没有音轨，无法自动生成字幕：请改用带人声的素材，"
+                        "或在调用时显式提供字幕内容（cues）。"
+                    ) from exc
+                raise
             with open(audio_path, "rb") as fh:
                 content = fh.read()
 

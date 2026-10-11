@@ -116,23 +116,48 @@ class BoardToolExecutor:
         """
         if action == "list":
             service = self._builtin_tool_service()
-            items = service.get_builtin_tools()
+            # get_builtin_tools() 返回的是**按 provider 分组**的结构（provider 下嵌套 tools），
+            # 且凭证状态挂在 provider 级（credential_status/credential_missing）。
+            # 历史缺陷：此处按「扁平工具」读取（item.get("id")/enabled/source），
+            # 于是 id/enabled/source 全为 null、凭证状态整体丢失——Agent 拿到的是一份
+            # 无标识、无状态、无法据以决策的清单（用户实测：Agent 明确回复"字段全为 null，
+            # 我不能凭工具名猜哪些未配置"）。现按真实结构展开为「一工具一行」并带上
+            # provider 级凭证状态，让 Agent 能如实回答「哪些工具未配置凭证」。
+            providers = service.get_builtin_tools()
+            items: list[dict] = []
+            for provider in providers or []:
+                provider_name = str(provider.get("name") or "")
+                for tool in provider.get("tools") or []:
+                    items.append(
+                        {
+                            "provider": provider_name,
+                            "provider_label": provider.get("label") or provider_name,
+                            "name": tool.get("name"),
+                            "label": tool.get("label"),
+                            "description": tool.get("description") or "",
+                            "enabled": tool.get("enabled", True),
+                            "source": tool.get("source") or provider.get("source") or "",
+                            "credential_status": provider.get("credential_status") or "ready",
+                            "credential_missing": provider.get("credential_missing") or [],
+                            "has_credential_requirements": bool(
+                                provider.get("has_credential_requirements")
+                            ),
+                        }
+                    )
+            not_configured = sorted(
+                {
+                    item["provider"]
+                    for item in items
+                    if item["credential_status"] == "not_configured"
+                }
+            )
             return {
                 "board": "builtin_tool",
                 "action": "list",
                 "total": len(items),
-                "items": [
-                    {
-                        "id": item.get("id"),
-                        "provider": (item.get("provider") or {}).get("name")
-                        or item.get("provider_id"),
-                        "name": item.get("name"),
-                        "label": item.get("label"),
-                        "enabled": item.get("enabled"),
-                        "source": item.get("source"),
-                    }
-                    for item in items
-                ],
+                "provider_count": len(providers or []),
+                "not_configured_providers": not_configured,
+                "items": items,
             }
 
         if action == "update_enabled":

@@ -13,10 +13,14 @@ Quart async 端点（挂载到 asgi_app.quart_app）：
 以规避模块导入阶段的循环依赖。
 """
 
+import logging
 import json as _json
 import os as _os
 
 from quart import request
+
+logger = logging.getLogger(__name__)
+
 
 _registered = False
 
@@ -213,6 +217,27 @@ def _dump_draft(draft) -> dict:
         "status": draft.status,
         "created_at": datetime_to_timestamp(draft.created_at),
     }
+
+
+def _dump_agent_in_thread(agent, dump):
+    """写操作后的序列化：在**本线程内**重新查询 attached 实例再 dump。
+
+    为什么需要：写方法（create/update）在 ``auto_commit`` 归还 session 后，ORM 对象即脱管；
+    ``_to_thread`` 退出还会 remove session，此后在主线程访问 ``agent.updated_at`` 会抛
+    DetachedInstanceError → 业务已写入但接口 500（与审批确认/取消 P0 同型）。
+
+    查不到行时退回入参对象：仅出现在单测替身（无真实落库）或异常场景，
+    目的是让「序列化」这一步永远不成为 500 的来源（业务写入结果以服务层返回为准）。
+    """
+    from internal.extension.database_extension import db
+    from internal.model.admin_agent import AdminAgent
+
+    row = None
+    try:
+        row = db.session.query(AdminAgent).filter(AdminAgent.id == agent.id).one_or_none()
+    except Exception:
+        logger.warning("写操作后重新查询 Agent 失败，退回入参对象序列化", exc_info=True)
+    return dump(row if row is not None else agent)
 
 
 def _dump_agent(agent) -> dict:
@@ -962,13 +987,20 @@ def register_routes(quart_app):
                 budget_config=req.get("budget_config") or {},
             )
 
+        def _run_and_dump():
+            agent = _run()
+            # 提交后对象已脱管：必须在本线程内重新查询并序列化
+            return _dump_agent_in_thread(agent, _dump_agent)
+
         try:
-            agent = await a._to_thread(_run)
+            dumped = await a._to_thread(_run_and_dump)
         except ValueError as exc:
             # assert_grantable / _validate_policy 的拒绝（越界下放、非法自动化级别）
             return a._json_resp(code="validate_error", message=str(exc), status=400)
+        if dumped is None:
+            return a._json_resp(code="not_found", message="Agent 不存在", status=404)
         resp = AdminAgentResp()
-        return a._ok(resp.dump(_dump_agent(agent)))
+        return a._ok(resp.dump(dumped))
 
     @quart_app.patch("/admin/agents/<uuid:agent_id>")
     async def admin_agent_update(agent_id):
@@ -1012,16 +1044,23 @@ def register_routes(quart_app):
                 enabled=req.get("enabled"),
             )
 
+        def _run_and_dump():
+            agent = _run()
+            # 提交后对象已脱管：必须在本线程内重新查询并序列化
+            return _dump_agent_in_thread(agent, _dump_agent)
+
         try:
-            agent = await a._to_thread(_run)
+            dumped = await a._to_thread(_run_and_dump)
         except PermissionError as exc:
             return a._json_resp(code="forbidden", message=str(exc), status=403)
         except LookupError as exc:
             return a._json_resp(code="not_found", message=str(exc), status=404)
         except ValueError as exc:
             return a._json_resp(code="validate_error", message=str(exc), status=400)
+        if dumped is None:
+            return a._json_resp(code="not_found", message="Agent 不存在", status=404)
         resp = AdminAgentResp()
-        return a._ok(resp.dump(_dump_agent(agent)))
+        return a._ok(resp.dump(dumped))
 
     @quart_app.delete("/admin/agents/<uuid:agent_id>")
     async def admin_agent_delete(agent_id):

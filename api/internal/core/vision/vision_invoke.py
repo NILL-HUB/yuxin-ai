@@ -184,7 +184,13 @@ def extract_video_audio(video_path: str, target_path: str) -> str:
     try:
         subprocess.run(cmd, capture_output=True, timeout=_FRAME_TIMEOUT * 3, check=True)
     except subprocess.CalledProcessError as exc:
-        logger.warning("ffmpeg 抽音轨失败: %s", getattr(exc, "stderr", b"")[:200])
+        stderr = getattr(exc, "stderr", b"") or b""
+        detail = stderr.decode("utf-8", errors="replace")[:200] if isinstance(stderr, bytes) else str(stderr)[:200]
+        # 无音轨是**正常情形**（纯画面/静音视频）：用独立文案区分，调用方据此按 info 记日志，
+        # 不再与真实 ffmpeg 故障（编码损坏、二进制缺失）混为一谈，也不再打整段堆栈。
+        if "does not contain any stream" in detail or "Output file does not contain" in detail:
+            raise RuntimeError("视频无音轨") from exc
+        logger.warning("ffmpeg 抽音轨失败: %s", detail)
         raise RuntimeError("视频音轨抽取失败") from exc
     if not os.path.isfile(target_path):
         raise RuntimeError("视频音轨抽取未产出文件")

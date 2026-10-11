@@ -581,11 +581,17 @@ class KnowledgeMediaExtractorService(BaseService):
             audio_path = self._extract_audio_track(video_path)
             text, cues = self._transcribe_audio_file(audio_path)
             return str(text or "").strip(), list(cues or [])
-        except Exception:
-            logger.warning(
-                "视频音轨转写失败，降级为仅帧描述 file=%s",
-                getattr(upload_file, "name", None), exc_info=True,
-            )
+        except Exception as exc:
+            file_name = getattr(upload_file, "name", None)
+            if "视频无音轨" in str(exc):
+                # 静音视频是常见且正常的情形（纯画面/文字动画）：一行 info 足够，
+                # 打整段堆栈会让「降级成功」看起来像故障（排障时极易误判）。
+                logger.info("视频无音轨，降级为仅帧描述 file=%s", file_name)
+            else:
+                logger.warning(
+                    "视频音轨转写失败，降级为仅帧描述 file=%s",
+                    file_name, exc_info=True,
+                )
             return "", []
         finally:
             if audio_path:
