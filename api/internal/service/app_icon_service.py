@@ -8,6 +8,7 @@ from internal.entity.app_entity import AppStatus
 from internal.exception import NotFoundException, ForbiddenException, FailException
 from internal.lib.helper import generate_random_string
 from internal.model import App, Account
+from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 from .icon_generator_service import IconGeneratorService
 
@@ -18,6 +19,13 @@ logger = logging.getLogger(__name__)
 @inject
 @dataclass
 class AppIconService(BaseService):
+    # `db` 必须显式声明为 dataclass 字段：injector 只按字段注解构造，而
+    # `BaseService.db` 仅是**类注解**（不是字段），不声明就不会被注入 ⇒
+    # `self.db` / `self.get()` / `self.update()` 抛 AttributeError。
+    # 历史缺陷（2026-10-12 实测）：`POST /admin/apps/<id>/published-config/
+    # regenerate-web-app-token` 与 `POST .../regenerate-icon` 均 500
+    # （`'AppIconService' object has no attribute 'db'`）。
+    db: SQLAlchemy
     icon_generator_service: IconGeneratorService
 
     def regenerate_web_app_token(self, app_id: UUID, account: Account) -> str:
