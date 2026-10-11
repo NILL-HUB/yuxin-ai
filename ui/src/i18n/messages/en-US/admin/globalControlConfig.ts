@@ -45,6 +45,11 @@ export default {
       description:
         'Falls back to a conservative path when LLM routing/classification confidence is below the threshold (task classification falls back to keyword decision; intent recognition falls back to the default intent).',
     },
+    runtimeLimits: {
+      title: 'Runtime Limits & Scheduling',
+      description:
+        'Agent event-listen timeout, approval wait window and redirect validity, stale scheduled-run threshold, and the scheduling timezone (cron is interpreted in it).',
+    },
     desktopClient: {
       title: 'Desktop Client',
       description:
@@ -79,6 +84,16 @@ export default {
     routingConfidenceHint:
       'Range 0~1; 0 disables gating (keeps existing behavior). LLM results below the threshold are no longer trusted and fall back to the conservative path.',
     routingConfidenceInvalid: 'Confidence threshold must be between 0 and 1',
+    agentListenTimeoutSeconds: 'Agent listen timeout (seconds)',
+    toolConfirmationWaitSeconds: 'Approval wait window (seconds)',
+    midturnRedirectTtlSeconds: 'Redirect message TTL (seconds)',
+    scheduleStaleRunHours: 'Stale run threshold (hours)',
+    appTimezone: 'Scheduling timezone',
+    appTimezonePlaceholder: 'e.g. Asia/Shanghai',
+    runtimeLimitsHint:
+      'The approval wait window doubles as the validity of in-execution redirect messages; the stale-run threshold marks scheduled runs still running beyond it as failed.',
+    runtimeLimitInvalid: 'Runtime limits must be numbers greater than 0',
+    appTimezoneInvalid: 'Timezone must be an IANA name containing a slash, e.g. Asia/Shanghai',
     apiOrigin: 'Connection Address (API Server)',
     apiOriginPlaceholder: 'e.g. http://127.0.0.1 or https://your-domain.com',
     updateFeedUrl: 'Update package address',

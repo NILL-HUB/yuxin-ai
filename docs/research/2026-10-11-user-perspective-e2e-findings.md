@@ -8,8 +8,12 @@
 
 - **核心链路全部实测可用**：对话、联网搜索（带来源标注）、**记忆系统（写入/跨会话召回/偏好即时生效）**、
   定时任务（自然语言解析 + 排期）、图片上传（COS）。
-- **本轮修复 1 个 P0**（审批确认/取消 HTTP 500）+ **3 项配置缺陷**（视觉链路），已提交。
-- **待修复 5 项**（1 个 P1 功能断链：视觉兜底链路未注入 API key）。
+- **首轮修复 1 个 P0**（审批确认/取消 HTTP 500）+ **3 项配置缺陷**（视觉链路），已提交。
+- **第二轮（2026-10-11 下午）已修复全部遗留缺陷**，并额外发现并修复 1 个更深的视觉断链：
+  ① `DeepSeek-v4.1-flash` 上游实测**确有识图能力**，缺的是模型行 `capabilities` 里的视觉标签（配置）；
+  ② **当前轮上传的图片从未进入模型**——`AgentTaskExecutor` 把图片列表硬编码为空，
+  导致「首轮发图必丢、只有下一轮从历史读回才可见」（代码）。
+  详见 §3.1 与 §4 的「第二轮修复」。
 - 记忆系统的体验超出预期：写入→跨会话准确召回→新偏好**下一条即生效**，且回答风格自动切换。
 
 ## 二、实测通过的能力（附证据）
@@ -47,7 +51,52 @@
 
 修复后行为变化：用户发图**不再被直接拒绝**，系统正确走到视觉兜底模型（进入 P1-a 场景）。
 
-## 四、待修复缺陷清单
+## 三·补、第二轮修复（2026-10-11 下午，全部遗留项闭环）
+
+### 3.1 视觉链路：上游能力核实 + 两层真实缺陷
+
+**核实结论（实测）**：向两个上游直发含图请求，`deepseek-v4.1-flash` 均正确读出图片文字
+（commandcode `api.commandcode.ai/provider/v1` 与 opencode `opencode.ai/zen/go/v1`，
+响应均为「HELLO NILL - TEST IMAGE / Secret Code: ALPHA-2026」）——**模型本身有识图能力**，
+问题在平台侧的配置与代码。注意上游网关有 Cloudflare 风控，非浏览器 UA 会被拦（`error code: 1010`）。
+
+| 层 | 缺陷 | 修复 |
+|---|---|---|
+| 配置 | 两个 `deepseek-v4.1-flash` 模型行的 `capabilities` 无视觉关键词 → `ModelFeature.IMAGE_INPUT` 判定为假 → 带图请求被降级/拒绝 | 经 admin 接口为两行补 `vision` 标签（`PATCH /admin/models/<id>`，缓存自动失效） |
+| 代码① | `resolve_runtime_language_model` 的 auto_upgrade 分支用 `fallback_model_config` 构造兜底 LLM 时**未加载该模型 key** → 401 `You didn't provide an API key`（P1-a） | 兜底构造前调用 `_try_load_key_overrides_for_config(fallback_model_config)`，与主路径对称 |
+| 代码② | **当前轮图片从未进入模型**：`AgentTaskExecutor._run_once` 把 `convert_to_human_message(query, [])` 的图片列表**硬编码为空**；`SingleAgentExecutor`/`MultiAgentExecutor`/`DirectAnswerExecutor` 全链路都没有 `image_urls` 字段 | 新增 `image_urls` 并逐层透传（service → executor → AgentTaskExecutor → 首条 HumanMessage），direct_answer 同步支持多模态分块 |
+
+**实测验证**：新建用户 + 全新会话首轮发图 → 模型准确读出图片内容（含颜色与版式描述）；
+`AgentTaskExecutor` 回归测试钉住「本轮图片必须进入 HumanMessage、无图时保持空列表」。
+
+### 3.2 env → admin 覆盖点清理（P1-c 全景）
+
+审计结论：`global_control_config` 各 section 的消费者**已是 admin 权威**（env 仅在 DB 不可用时兜底），
+但视觉两项为「env 优先」且 Flask 配置默认值（`strict`）恒存在，使 admin 配置**永不可达**。已处理：
+
+| 项 | 处理 |
+|---|---|
+| `IMAGE_REQUEST_POLICY` / `VISION_FALLBACK_*` | 反转为 **admin 优先 → env 首启兜底 → 默认**；删除「入口级 env 前缀」覆盖（零生产使用） |
+| `LLM_REQUEST_TIMEOUT` | 反转：模型配置（admin 模型池 attributes）优先，env 仅兜底；删除「清除 request_timeout」的兼容逻辑 |
+| `GPT_TRANSCRIBE_ENABLED/MODEL` | 反转：admin 配置的 ASR 模型优先，env 仅首启兜底 |
+| `runtime_limits`（新板块） | `AGENT_LISTEN_TIMEOUT_SECONDS` / `TOOL_CONFIRMATION_WAIT_SECONDS` / `MIDTURN_REDIRECT_TTL_SECONDS` / `SCHEDULE_STALE_RUN_HOURS` / `APP_TIMEZONE` 五项 env-only 业务参数收编进 admin（含时区合法性校验 + 30s 进程内缓存 + admin 更新即失效） |
+| 死/误导 env | `.env.example` 删除 `SANDBOX_*`（5 项零读取）、`AGENT_CHECKPOINT_BY_CONVERSATION`；`docker-compose.yaml` 删除 `SKILL_CATALOG_SYNC_ENABLED`、`AGENT_CHECKPOINT_BY_CONVERSATION`（代码已不读取，属误导） |
+| 反向断链 | 回收站链路的 `OS_AUTOMATION_URL/TOKEN` 改走 `get_tool_credential`（admin 凭证优先），此前管理员在 `/admin/tools` 配的 host_os 凭证在这条链路上不生效 |
+
+未迁 admin 的项（需「admin 板块 + UI」成对交付，登记为待办）：`CONTEXT_COMPRESSION_*`（7 项，
+其中模型名应改为 admin 模型绑定）、`OUTBOUND_WEBHOOK_*`、`ALLOW_MOCK_PAYMENT`、`RENDER_*`、
+IM/OAuth 第三方凭证板块、`STORAGE_BACKEND` 历史归属后端、`DESKTOP_GATEWAY_MODE` 的 UI 暴露。
+
+### 3.3 其余缺陷修复
+
+| 编号 | 缺陷 | 修复 |
+|---|---|---|
+| P1-b | 对话内无法创建定时任务（`builtin_tool` 无定时类工具） | 新增 `schedule_tool` provider（`create_scheduled_task` / `list_scheduled_tasks`），四件套 + `providers.yaml` 登记 + 运行时挂载点；5 段 cron 自动补秒位；cron 可读化（`0 30 8 * * 1` → 「每周一 08:30」）。**入口：对话内直接说「每天 9 点…」** |
+| P2-a | 审批文案含 `execute_code` 等内部标识 | 新增「工具 → 用户可读动作」映射（如「在隔离环境中运行一段代码」），审批卡片/推送/审批中心统一以动作开头，工具名降级为括注；取消/超时文案同步用户化 |
+| P2-b | 结构化输出对无能力模型每次先 400 再降级（日志洪水） | 新增按模型（名 + base_url）的能力探测缓存（TTL 1h）：确认不支持后直接走 JSON 文本路径，不再重复发注定 400 的请求 |
+| P3 | 非法编码请求体返回 500 | 注册 `UnicodeDecodeError` 处理器 → 400 `invalid_encoding`，只记一条 warning（不再打整段堆栈） |
+
+## 四、首轮待修复清单（**均已修复，保留为历史记录**；修复明细见 §三·补）
 
 ### P1-a：视觉兜底链路未注入 API key（图片功能最终不可用）
 

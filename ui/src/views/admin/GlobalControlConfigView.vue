@@ -51,6 +51,13 @@ const form = reactive({
     task_classification_min_confidence: 0,
     intent_recognition_min_confidence: 0,
   },
+  runtime_limits: {
+    agent_listen_timeout_seconds: 86400,
+    tool_confirmation_wait_seconds: 1200,
+    midturn_redirect_ttl_seconds: 600,
+    schedule_stale_run_hours: 8,
+    app_timezone: 'Asia/Shanghai',
+  },
 })
 
 const apiOrigin = ref('')
@@ -87,6 +94,15 @@ const loadConfig = async () => {
       configs.routing_confidence?.task_classification_min_confidence ?? 0
     form.routing_confidence.intent_recognition_min_confidence =
       configs.routing_confidence?.intent_recognition_min_confidence ?? 0
+    form.runtime_limits.agent_listen_timeout_seconds =
+      configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
+    form.runtime_limits.tool_confirmation_wait_seconds =
+      configs.runtime_limits?.tool_confirmation_wait_seconds ?? 1200
+    form.runtime_limits.midturn_redirect_ttl_seconds =
+      configs.runtime_limits?.midturn_redirect_ttl_seconds ?? 600
+    form.runtime_limits.schedule_stale_run_hours =
+      configs.runtime_limits?.schedule_stale_run_hours ?? 8
+    form.runtime_limits.app_timezone = configs.runtime_limits?.app_timezone || 'Asia/Shanghai'
     apiOrigin.value = desktop.api_origin || ''
     updateFeedUrl.value = desktop.update_feed_url || ''
     updateEnabled.value = Boolean(desktop.update_enabled)
@@ -127,6 +143,20 @@ const handleSave = async () => {
     Message.error(t('admin.globalControlConfig.fields.routingConfidenceInvalid'))
     return
   }
+  const runtimeLimitKeys = [
+    'agent_listen_timeout_seconds',
+    'tool_confirmation_wait_seconds',
+    'midturn_redirect_ttl_seconds',
+    'schedule_stale_run_hours',
+  ] as const
+  if (runtimeLimitKeys.some((key) => !Number.isFinite(form.runtime_limits[key]) || form.runtime_limits[key] <= 0)) {
+    Message.error(t('admin.globalControlConfig.fields.runtimeLimitInvalid'))
+    return
+  }
+  if (!form.runtime_limits.app_timezone.trim().includes('/')) {
+    Message.error(t('admin.globalControlConfig.fields.appTimezoneInvalid'))
+    return
+  }
   saving.value = true
   try {
     await Promise.all([
@@ -163,6 +193,15 @@ const handleSave = async () => {
           form.routing_confidence.task_classification_min_confidence,
         intent_recognition_min_confidence:
           form.routing_confidence.intent_recognition_min_confidence,
+      }),
+      saveGlobalControlSection('runtime_limits', {
+        agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
+        tool_confirmation_wait_seconds: Math.round(
+          form.runtime_limits.tool_confirmation_wait_seconds,
+        ),
+        midturn_redirect_ttl_seconds: Math.round(form.runtime_limits.midturn_redirect_ttl_seconds),
+        schedule_stale_run_hours: Math.round(form.runtime_limits.schedule_stale_run_hours),
+        app_timezone: form.runtime_limits.app_timezone.trim(),
       }),
       saveDesktopClientConfig({
         api_origin: apiOrigin.value.trim(),
@@ -376,6 +415,71 @@ onMounted(loadConfig)
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.routingConfidenceHint') }}</p>
+        </section>
+
+        <!-- 运行时限额与调度 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.runtimeLimits.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.runtimeLimits.description') }}</p>
+          </div>
+          <a-form :model="form.runtime_limits" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentListenTimeoutSeconds')"
+              field="agent_listen_timeout_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.agent_listen_timeout_seconds"
+                :min="60"
+                :step="60"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolConfirmationWaitSeconds')"
+              field="tool_confirmation_wait_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.tool_confirmation_wait_seconds"
+                :min="60"
+                :step="60"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.midturnRedirectTtlSeconds')"
+              field="midturn_redirect_ttl_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.midturn_redirect_ttl_seconds"
+                :min="30"
+                :step="30"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.scheduleStaleRunHours')"
+              field="schedule_stale_run_hours"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.schedule_stale_run_hours"
+                :min="1"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.appTimezone')"
+              field="app_timezone"
+            >
+              <a-input
+                v-model="form.runtime_limits.app_timezone"
+                :placeholder="t('admin.globalControlConfig.fields.appTimezonePlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.runtimeLimitsHint') }}</p>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

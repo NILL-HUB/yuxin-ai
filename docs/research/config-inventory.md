@@ -1,6 +1,6 @@
 # 配置治理：admin 统一化审计清单
 
-> 状态：审计快照（非权威，代表 2026-09-22 排查时点；2026-09-23 按「全局控制配置」收编更新；2026-09-25 按「工具凭证收敛入口」收编更新；2026-09-29 按「沙箱配置中心」收编更新）。依据 AGENTS.md「系统配置统一走 admin 管理（强制规则）」执行。
+> 状态：审计快照（非权威，代表 2026-09-22 排查时点；2026-09-23 按「全局控制配置」收编更新；2026-09-25 按「工具凭证收敛入口」收编更新；2026-09-29 按「沙箱配置中心」收编更新；**2026-10-11 按「env 覆盖点清理」更新，见 F 节**）。依据 AGENTS.md「系统配置统一走 admin 管理（强制规则）」执行。
 > 分级：A=已修复 / B=死代码待清理 / C=合理保留 env / D=待评估是否迁 admin。
 
 ## 背景与结论
@@ -151,8 +151,8 @@
 | `RUNTIME_FALLBACK_RETRY_ATTEMPTS` | `language_model_service.py`（单模型/Key 运行时重连次数，默认 5） | 模型运行时降级调优参数 | `global_control_config` section `runtime_fallback`（retry_attempts） | ✅ 已迁移（读 `get_config("runtime_fallback")`，env 兜底） |
 | `RUNTIME_FALLBACK_ENABLE_POOL_CANDIDATES` | `language_model_service.py`（同档候选轮换，默认开） | 模型运行时降级开关 | `global_control_config` section `runtime_fallback`（enabled，默认 true 语义一致无需反转） | ✅ 已迁移 |
 | `SKILL_CATALOG_SYNC_ENABLED` | `app.py`（启动时是否把技能目录同步进知识库，默认关） | 启动行为开关 | `global_control_config` section `skill_catalog_sync`（enabled） | ✅ 已迁移（`_should_sync_skill_catalog_on_startup()` 读 `get_config("skill_catalog_sync")`，env 兜底） |
-| `IMAGE_REQUEST_POLICY` | `language_model_service._resolve_image_request_policy()`（图像生成请求在绑定模型不可用时的策略，默认 strict） | 模型运行时行为策略 | `global_control_config` section `image_request_policy`（policy：strict / auto_upgrade） | ✅ 已迁移（读 `get_config("image_request_policy")`，入口级/全局 env 仍优先） |
-| `VISION_FALLBACK_PROVIDER/MODEL` | `language_model_service._resolve_fallback_model_config()`（视觉兜底模型） | 模型运行时兜底参数 | `global_control_config` section `vision_fallback`（provider / model） | ✅ 已迁移（读 `get_config("vision_fallback")`，入口级/全局 env 仍优先） |
+| `IMAGE_REQUEST_POLICY` | `language_model_service._resolve_image_request_policy()`（带图请求在绑定模型不支持视觉时的策略，默认 strict） | 模型运行时行为策略 | `global_control_config` section `image_request_policy`（policy：strict / auto_upgrade） | ✅ **2026-10-11 已反转为 admin 优先**（原「入口级/全局 env 优先」会使 admin 配置永不可达，因 Flask 默认值 strict 恒存在）；入口级 env 前缀覆盖已删除 |
+| `VISION_FALLBACK_PROVIDER/MODEL` | `language_model_service._resolve_fallback_model_config()`（视觉兜底模型） | 模型运行时兜底参数 | `global_control_config` section `vision_fallback`（provider / model） | ✅ **2026-10-11 已反转为 admin 优先**（env 仅首启兜底）；入口级 env 前缀覆盖已删除 |
 
 ### D.2 结构性结论
 
@@ -201,3 +201,65 @@
   - 沙箱配置/凭证唯一权威读：`SandboxConfigService.resolve_runtime(capability)`（表优先 → 迁移期 env 兜底；凭证经 `resolve_credentials` 解密）→ `SandboxRuntime` → `build_sandbox_backend(runtime)`；消费方 `deep_thinking_agent` / `code_node` / `skill_executor` / `execute_code`
   - 工具凭证：`ToolCredentialResolver.get_tool_credential()`（DB 解密优先 → env 兜底）→ `BuiltinToolCredentialService.get_credential()`
 - 激活后端：`StorageConfigService.get_active_backend()`（表激活记录优先、env 兜底）
+
+
+## F. env 覆盖点清理与 runtime_limits 收编（2026-10-11）
+
+背景：用户实测发现「admin 改了策略运行时不生效」——`IMAGE_REQUEST_POLICY` 的读取优先级为
+「入口级 env > 全局 env > admin」，而 `config/default_config.py` 恒提供默认值 `strict`，
+使 `or _global_control_config(...)` 分支**永不可达**（admin 配置形同摆设）。本轮做全仓审计并按
+「admin 权威、env 仅首启兜底」统一整改。
+
+### F.1 优先级反转（A 级：已修）
+
+| env key | 读取点 | 原优先级 | 现优先级 |
+|---|---|---|---|
+| `IMAGE_REQUEST_POLICY` | `language_model_service._resolve_image_request_policy()` | 入口级 env > 全局 env > admin | **admin > 全局 env（兜底）> 默认 strict** |
+| `VISION_FALLBACK_PROVIDER` / `VISION_FALLBACK_MODEL` | `language_model_service._resolve_fallback_model_config()` | 入口级 env > 全局 env > admin | **admin > 全局 env（兜底）** |
+| `LLM_REQUEST_TIMEOUT` | `language_model_service._instantiate_model()` | env **覆盖**模型 attributes 的 timeout/request_timeout | **模型配置（admin 模型池）> env（兜底）> 内置 300s** |
+| `GPT_TRANSCRIBE_ENABLED` / `GPT_TRANSCRIBE_MODEL` | `audio_service._resolve_asr_model()` | env 开关压过 admin 配置的 ASR 模型 | **调用方显式 model > provider 协议 > admin 配置模型 > env（兜底）** |
+| `OS_AUTOMATION_URL` / `OS_AUTOMATION_TOKEN` | `recycle_bin_handlers._worker_recycle_endpoint()` | 裸读 env（admin 凭证不生效） | **`get_tool_credential`（admin 凭证优先 → env 兜底）**，与工具侧同源 |
+
+- 入口级 env 前缀覆盖（如 `ASSISTANT_AGENT_IMAGE_REQUEST_POLICY`）零生产使用，**已删除**（含 `_entrypoint_prefix` 辅助函数）；
+  `entrypoint` 参数保留为调用契约，并随能力描述回传（`capabilities.entrypoint`）供排障定位。
+
+### F.2 新收编 section：`runtime_limits`（A 级）
+
+| 原 env key | 语义 | 默认值 | 运行时读取点 |
+|---|---|---|---|
+| `AGENT_LISTEN_TIMEOUT_SECONDS` | Agent 事件监听超时（秒） | 86400 | `agent_queue_manager._read_listen_timeout_seconds()` |
+| `TOOL_CONFIRMATION_WAIT_SECONDS` | 高风险工具审批等待窗口（秒），同时作纠正消息 TTL | 1200 | `midturn_redirect._runtime_limit()` |
+| `MIDTURN_REDIRECT_TTL_SECONDS` | 按 request_id 暂存纠正消息的 TTL（秒） | 600 | 同上 |
+| `SCHEDULE_STALE_RUN_HOURS` | 定时任务僵尸 run 判定（小时） | 8 | `task/schedule_tasks.cleanup_stale_runs()` |
+| `APP_TIMEZONE` | 业务时区（cron 解释时区，IANA 名称） | Asia/Shanghai | `schedule_task_service._app_timezone()` |
+
+- 统一读取入口：`GlobalControlConfigService.get_runtime_limit(key)`（返回 `int | None`，None 表示 DB 不可用 → 调用方回退 env）；
+  带 30s 进程内缓存，`update_config("runtime_limits", ...)` 时立即失效。
+- admin 入口：`GET/PUT /admin/global-control-config`（系统配置 → 全局控制配置 → 运行时限额与调度卡片），
+  时区经 `ZoneInfo` 合法性校验（非法值会让定时任务直接崩，故拒绝保存）。
+- 遗留 env 兜底保留（DB 不可用时生效）；`.env.example` 中 `AGENT_LISTEN_TIMEOUT_SECONDS` 仍列示为兜底值。
+
+### F.3 死 env / 误导 env 清理（B 级）
+
+| 位置 | 内容 | 处置 |
+|---|---|---|
+| `api/.env.example` | `SANDBOX_PROFILE` / `SANDBOX_TEMPLATE_ALIAS` / `SANDBOX_FALLBACK_TEMPLATE_ALIAS` / `SANDBOX_TIMEOUT_SECONDS` / `SANDBOX_EXECUTE_TIMEOUT_SECONDS` | **删除**（零生产读取点，能力已被 `/admin/sandbox` 的 `sandbox_config` 完全覆盖；保留展示只会误导部署者） |
+| `api/.env.example` | `AGENT_CHECKPOINT_BY_CONVERSATION` | **删除**（代码已改读 admin `agent_checkpoint.enabled`，env 不再参与判定） |
+| `docker/docker-compose.yaml` | `SKILL_CATALOG_SYNC_ENABLED: 'true'` | **删除**（admin `skill_catalog_sync` 恒有默认值 False 并优先，该行不生效；如需开启请在 admin 配置） |
+| `docker/docker-compose.yaml` | `AGENT_CHECKPOINT_BY_CONVERSATION: '1'`（2 处） | **删除**（同上；当前 admin 已为 true，行为不变） |
+
+### F.4 未迁 admin 的项（D 级待办，需「admin 板块 + UI」成对交付）
+
+按 AGENTS.md「新配置项必须成对交付（admin 可编辑入口 + 运行时读取点）」，以下项尚未迁移，
+登记待办而非静默保留：
+
+| 类别 | env key | 归属建议 |
+|---|---|---|
+| 上下文压缩（7 项） | `CONTEXT_COMPRESSION_ENABLED` / `_MIN_TOKENS` / `_MIN_CHARS` / `_MODEL` / `_PROTECT_RECENT` / `_MAX_ITEMS` / `_MAX_LOG_LINES` | 新增 `context_compression` section；其中 `_MODEL` 应改为 admin 模型绑定（当前是裸模型名） |
+| 审批事件外推 | `OUTBOUND_WEBHOOK_URL` / `OUTBOUND_WEBHOOK_SECRET` | 新增 `outbound_webhook` section（secret 走 `tool_credential_encryptor` 加密入库） |
+| 支付风控 | `ALLOW_MOCK_PAYMENT` | 并入 `/admin/payment-config`（模拟支付开关属资损级，不宜留 env） |
+| 视频渲染 | `RENDER_LOCAL_ENABLED` / `RENDER_CLOUD_FALLBACK_ENABLED` / `RENDER_TIMEOUT_SEC` | 新增 `render` section；渲染 worker 独立部署，需注明生效边界（worker 重读配置的时机） |
+| 第三方凭证 | `FEISHU_*` / `LINE_*` / `WHATSAPP_*` / `DINGTALK_*` / `QQ_*` / `GITHUB_CLIENT_*` / `GOOGLE_CLIENT_*` | 新建「IM 通道配置」「OAuth 配置」板块（照 `mail_config` / `sms_config` 单行 JSONB + 加密凭证模式） |
+| 存储历史归属 | `STORAGE_BACKEND`（`runtime_storage_service` / `storage_migration_service` 的历史文件路由） | `/admin/storage` 增加 legacy backend 字段（违反「禁止在调用点读 STORAGE_BACKEND 做分发」，但需 admin 字段承接） |
+| 桌面网关模式 | `DESKTOP_GATEWAY_MODE` | 字段与 PUT 路由已存在，**UI 未暴露**（`GlobalControlConfigView.vue` 桌面段）→ 需补三态下拉 |
+| 其他 | `LOCAL_FOLDER_CONNECTOR_ALLOWED_ROOTS`（安全白名单）、`ASSISTANT_INTRO_PREWARM_ENABLED`（缓存预热开关） | 前者建议入外部数据源配置板块；后者入全局控制配置 |

@@ -52,6 +52,20 @@ export interface RoutingConfidenceConfig {
   intent_recognition_min_confidence: number
 }
 
+/** 运行时限额与调度配置（Agent 事件监听 / 审批等待 / 纠偏 TTL / 僵尸判定 / 调度时区） */
+export interface RuntimeLimitsConfig {
+  /** Agent 事件监听超时（秒） */
+  agent_listen_timeout_seconds: number
+  /** 高风险工具审批等待窗口（秒），同时作为纠正消息 TTL */
+  tool_confirmation_wait_seconds: number
+  /** 按执行 request_id 暂存的纠正消息 TTL（秒） */
+  midturn_redirect_ttl_seconds: number
+  /** 定时任务僵尸 run 判定阈值（小时） */
+  schedule_stale_run_hours: number
+  /** 业务时区（IANA 名称，cron 表达式按该时区解释） */
+  app_timezone: string
+}
+
 export interface GlobalControlConfigs {
   runtime_fallback: RuntimeFallbackConfig
   media_fetch: MediaFetchConfig
@@ -62,6 +76,7 @@ export interface GlobalControlConfigs {
   vision_fallback: VisionFallbackConfig
   model_key_pool: ModelKeyPoolConfig
   routing_confidence: RoutingConfidenceConfig
+  runtime_limits: RuntimeLimitsConfig
 }
 
 export const getGlobalControlConfigs = async (): Promise<GlobalControlConfigs> => {

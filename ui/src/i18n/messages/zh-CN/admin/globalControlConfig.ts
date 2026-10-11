@@ -45,6 +45,11 @@ export default {
       description:
         'LLM 路由/分类结果置信度低于阈值时回退保守路径（任务分类回退关键词判定、意图识别回退默认意图）。',
     },
+    runtimeLimits: {
+      title: '运行时限额与调度',
+      description:
+        'Agent 事件监听超时、审批等待窗口与纠偏时效、定时任务僵尸判定阈值，以及调度时区（cron 按该时区解释）。',
+    },
     desktopClient: {
       title: '桌面客户端',
       description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
@@ -78,6 +83,16 @@ export default {
     routingConfidenceHint:
       '取值范围 0~1，0 表示不门控（保持既有行为）。低于阈值的 LLM 结果不再被采信，改为回退保守路径。',
     routingConfidenceInvalid: '置信度阈值必须在 0 到 1 之间',
+    agentListenTimeoutSeconds: 'Agent 监听超时 (秒)',
+    toolConfirmationWaitSeconds: '审批等待窗口 (秒)',
+    midturnRedirectTtlSeconds: '纠偏消息有效期 (秒)',
+    scheduleStaleRunHours: '僵尸任务判定 (小时)',
+    appTimezone: '调度时区',
+    appTimezonePlaceholder: '如 Asia/Shanghai',
+    runtimeLimitsHint:
+      '审批等待窗口同时作为执行中纠正消息的有效期；僵尸任务判定小时数用于把超时仍 running 的定时任务记录标记为失败。',
+    runtimeLimitInvalid: '运行时限额必须为大于 0 的数值',
+    appTimezoneInvalid: '调度时区需为 IANA 名称（含斜杠，如 Asia/Shanghai）',
     apiOrigin: '连接地址（API 服务器）',
     apiOriginPlaceholder: '如 http://127.0.0.1 或 https://your-domain.com',
     updateFeedUrl: '更新包地址',
