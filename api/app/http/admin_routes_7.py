@@ -14,6 +14,7 @@ Quart async 端点（挂载到 asgi_app.quart_app）：
 """
 
 import logging
+from dataclasses import replace
 import json as _json
 import os as _os
 
@@ -646,6 +647,135 @@ def register_routes(quart_app):
             return a._json_resp(code="not_found", message="Agent 不存在", status=404)
         resp = AdminAgentDraftListResp()
         return a._ok(resp.dump(result))
+
+    @quart_app.post("/admin/agents/<uuid:agent_id>/drafts/<uuid:draft_id>/apply")
+    async def admin_agent_draft_apply(agent_id, draft_id):
+        """应用一条待批准变更草稿：**先记账、再执行板块动作**。
+
+        为什么需要这条路由：supervised 档的写动作会产出草稿，Agent 也会告诉管理员
+        「去审批界面点应用」——但此前只有「列出草稿」的接口，**没有应用/回滚入口**
+        （服务层 `AdminChangeDraftService.apply_draft` 零调用方），草稿永远无法生效，
+        supervised 写操作实际是死胡同（实测：草稿已生成、apply 请求 404）。
+
+        执行顺序与 `AdminAgentExecutionService` 一致：先 apply_draft 落台账（审计留痕），
+        再调板块实现体；板块校验失败时把可读原因返回（草稿已标记 applied，如需撤销用回滚）。
+        """
+        from app.http import asgi_app as a
+
+        admin, err = await a._resolve_admin_permission("agent_pool:manage")
+        if err is not None:
+            return err
+
+        from uuid import UUID
+
+        from internal.entity.admin_agent_entity import AutomationLevel
+        from internal.service.admin_agent_board_tools import BoardToolExecutor
+        from internal.service.admin_agent_service import AdminAgentService
+
+        admin_user_id = UUID(str(admin.get("id")))
+        admin_permissions = list(admin.get("permissions") or [])
+
+        def _run():
+            agent = a._get_service(AdminAgentService).get_agent(
+                agent_id=agent_id, admin_user_id=admin_user_id
+            )
+            if agent is None:
+                return None, None
+            draft = _build_draft_service(a).get_draft(draft_id)
+            # 归属隔离：只允许应用本 Agent 提议的草稿
+            if str((draft.impact or {}).get("agent_id") or "") not in ("", str(agent_id)):
+                raise PermissionError("该草稿不属于此 Agent")
+            if str(draft.status) != "pending":
+                raise ValueError(f"仅 pending 状态可应用，当前为 {draft.status}")
+            board = str((draft.impact or {}).get("board") or draft.policy_type or "")
+            action = str((draft.impact or {}).get("action") or "")
+            if not board or not action:
+                raise ValueError("草稿缺少 board/action 信息，无法执行")
+            payload = dict(draft.after_config or {})
+
+            # 身份与权限交集由服务层唯一权威构造（路由不重算三重交集）
+            principal = a._get_service(AdminAgentService).get_principal(
+                agent_id=agent_id,
+                admin_user_id=admin_user_id,
+                admin_permissions=admin_permissions,
+            )
+            if principal is None:
+                return None, None
+            # 人工「应用」即人工授权：本次按 autonomous 执行（不再二次转草稿）
+            principal = replace(
+                principal,
+                automation_policy={board: AutomationLevel.AUTONOMOUS},
+            )
+            applied = _build_draft_service(a).apply_draft(
+                draft_id=draft_id, applied_by=admin_user_id
+            )
+            result = BoardToolExecutor().execute(
+                principal, board=board, action=action, payload=payload
+            )
+            return _dump_draft(applied), result
+
+        try:
+            dumped, result = await a._to_thread(_run)
+        except PermissionError as exc:
+            return a._json_resp(code="forbidden", message=str(exc), status=403)
+        except LookupError as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        except Exception as exc:  # noqa: BLE001
+            from internal.exception import FailException, NotFoundException
+
+            if isinstance(exc, NotFoundException):
+                return a._json_resp(code="not_found", message=str(exc), status=404)
+            if isinstance(exc, FailException):
+                return a._json_resp(code="validate_error", message=str(exc), status=400)
+            raise
+        if dumped is None:
+            return a._json_resp(code="not_found", message="Agent 不存在", status=404)
+        return a._ok({"draft": dumped, "result": result})
+
+    @quart_app.post("/admin/agents/<uuid:agent_id>/drafts/<uuid:draft_id>/rollback")
+    async def admin_agent_draft_rollback(agent_id, draft_id):
+        """回滚一条已应用的变更草稿（标记 rolled_back，供审计追溯）。"""
+        from app.http import asgi_app as a
+
+        admin, err = await a._resolve_admin_permission("agent_pool:manage")
+        if err is not None:
+            return err
+
+        from uuid import UUID
+
+        from internal.service.admin_agent_service import AdminAgentService
+
+        admin_user_id = UUID(str(admin.get("id")))
+        payload = await request.get_json(force=True, silent=True) or {}
+        reason = str(payload.get("reason") or "").strip()
+
+        def _run():
+            agent = a._get_service(AdminAgentService).get_agent(
+                agent_id=agent_id, admin_user_id=admin_user_id
+            )
+            if agent is None:
+                return None
+            draft = _build_draft_service(a).get_draft(draft_id)
+            if str((draft.impact or {}).get("agent_id") or "") not in ("", str(agent_id)):
+                raise PermissionError("该草稿不属于此 Agent")
+            rolled = _build_draft_service(a).rollback_draft(
+                draft_id=draft_id, rolled_back_by=admin_user_id, reason=reason
+            )
+            return _dump_draft(rolled)
+
+        try:
+            dumped = await a._to_thread(_run)
+        except PermissionError as exc:
+            return a._json_resp(code="forbidden", message=str(exc), status=403)
+        except LookupError as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        if dumped is None:
+            return a._json_resp(code="not_found", message="Agent 不存在", status=404)
+        return a._ok(dumped)
 
     @quart_app.post("/admin/agents/<uuid:agent_id>/schedules")
     async def admin_agent_schedule_create(agent_id):

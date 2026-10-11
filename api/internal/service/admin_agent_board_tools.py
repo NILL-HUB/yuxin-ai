@@ -107,6 +107,41 @@ class BoardToolExecutor:
     # builtin_tool（P1b 端到端样板板块）
     # ------------------------------------------------------------------
 
+    def _resolve_builtin_tool_ref(self, payload: dict) -> str:
+        """把工具引用解析成 builtin_tool.id：接受 id，或按 name(+provider) 唯一定位。
+
+        为什么需要：Agent 的写动作 payload 常只有 name/provider（它按工具名思考），
+        而 `set_tool_enabled` 只认 id；不解析会让 supervised 草稿在「应用」时失败。
+        """
+        raw_id = str(payload.get("tool_id") or "").strip()
+        if raw_id:
+            return raw_id
+        name = str(payload.get("name") or "").strip()
+        provider = str(payload.get("provider") or "").strip()
+        if not name:
+            return ""
+        try:
+            from internal.extension.database_extension import db
+            from internal.model.builtin_tool import BuiltinTool, BuiltinToolProvider
+
+            query = db.session.query(BuiltinTool).filter(BuiltinTool.name == name)
+            if provider:
+                query = query.join(
+                    BuiltinToolProvider, BuiltinTool.provider_id == BuiltinToolProvider.id
+                ).filter(BuiltinToolProvider.name == provider)
+            rows = query.limit(5).all()
+        except Exception:
+            logger.warning("按名称解析内置工具失败 name=%s", name, exc_info=True)
+            return ""
+        if not rows:
+            raise FailException(f"找不到内置工具：{name}" + (f"（provider={provider}）" if provider else ""))
+        if len(rows) > 1:
+            # 同名多 provider：要求补 provider，避免误改
+            raise FailException(
+                f"工具名 {name} 对应多个 provider，请补充 provider 字段后再试"
+            )
+        return str(rows[0].id)
+
     def _do_builtin_tool(
         self, principal: AdminAgentPrincipal, *, action: str, payload: dict
     ) -> dict:
@@ -161,11 +196,19 @@ class BoardToolExecutor:
             }
 
         if action == "update_enabled":
-            tool_id = payload.get("tool_id")
             enabled = payload.get("enabled")
             # 入参校验必须**先于**任何有副作用的调用
-            if not tool_id or not isinstance(enabled, bool):
-                raise FailException("update_enabled 需要 tool_id 与布尔 enabled")
+            if not isinstance(enabled, bool):
+                raise FailException("update_enabled 需要布尔 enabled")
+            # 工具引用支持 id **或名称**：模型/管理员天然按名称说话（"停用短链接生成"），
+            # 而草稿里的 after_config 记的就是它当时给的 payload——只认 tool_id 会让
+            # 「Agent 提议 → 管理员点应用」在应用那一刻才因缺 tool_id 失败（实测草稿
+            # after_config={name, enabled, provider} 无 tool_id，应用必失败）。
+            tool_id = self._resolve_builtin_tool_ref(payload)
+            if not tool_id:
+                raise FailException(
+                    "update_enabled 需要 tool_id（工具 UUID）或可唯一定位的 name/provider"
+                )
             tool = self._builtin_tool_service().set_tool_enabled(
                 tool_id, enabled, set_custom_source=True
             )

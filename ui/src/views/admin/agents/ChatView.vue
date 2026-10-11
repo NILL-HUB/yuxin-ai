@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { Message } from '@arco-design/web-vue'
+import { getErrorMessage } from '@/utils/error'
 import { useRoute, useRouter } from 'vue-router'
 import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
@@ -20,6 +22,10 @@ import {
   type ConversationItem,
   type MemoryItem,
   type MemoryStats,
+  AgentDraft,
+  applyAgentDraft,
+  listAgentDrafts,
+  rollbackAgentDraft,
 } from '@/services/admin-agents'
 import {
   normalizeMemoryConfirmationPrompt,
@@ -46,6 +52,11 @@ const messagesLoading = ref(false)
 const input = ref('')
 const streaming = ref(false)
 const streamBuffer = ref<ChatMessage[]>([])
+
+// 待批准变更草稿：supervised 档的写动作在此人工「应用」后才真正生效
+const drafts = ref<AgentDraft[]>([])
+const draftsLoading = ref(false)
+const draftActionId = ref('')
 
 // 机密记忆读取确认（memory_confirmation_required 帧）：同用户端契约
 const memoryConfirmation = ref<MemoryConfirmationPrompt | null>(null)
@@ -312,10 +323,54 @@ const memoryStatItems = computed(() => [
   { label: t('admin.agents.skills'), value: memoryStats.value?.skills ?? '-' },
 ])
 
+const loadDrafts = async () => {
+  if (!agentId) return
+  draftsLoading.value = true
+  try {
+    drafts.value = await listAgentDrafts(agentId)
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.agents.draftsLoadFailed')))
+  } finally {
+    draftsLoading.value = false
+  }
+}
+
+const handleApplyDraft = async (draft: AgentDraft) => {
+  draftActionId.value = draft.id
+  try {
+    await applyAgentDraft(agentId, draft.id)
+    Message.success(t('admin.agents.draftApplied'))
+    await loadDrafts()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.agents.draftApplyFailed')))
+  } finally {
+    draftActionId.value = ''
+  }
+}
+
+const handleRollbackDraft = async (draft: AgentDraft) => {
+  draftActionId.value = draft.id
+  try {
+    await rollbackAgentDraft(agentId, draft.id)
+    Message.success(t('admin.agents.draftRolledBack'))
+    await loadDrafts()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.agents.draftRollbackFailed')))
+  } finally {
+    draftActionId.value = ''
+  }
+}
+
+const describeDraft = (draft: AgentDraft) => {
+  const board = String((draft.impact || {}).board || draft.policy_type || '')
+  const action = String((draft.impact || {}).action || '')
+  return `${board}${action ? '.' + action : ''}`
+}
+
 const formatTime = (value: number | null | undefined) => formatAgentTime(value)
 
 onMounted(async () => {
-  await Promise.all([loadAgent(), loadConversations(), loadMemory()])
+  await Promise.all([loadAgent(), loadConversations(), loadMemory(), loadDrafts()])
 })
 </script>
 
@@ -436,6 +491,45 @@ onMounted(async () => {
               <div v-for="item in memoryStatItems" :key="item.label" class="rounded-lg bg-slate-50 p-2 text-center">
                 <div class="text-lg font-semibold text-slate-900">{{ item.value }}</div>
                 <div class="text-[10px] text-slate-400">{{ item.label }}</div>
+              </div>
+            </div>
+          </a-spin>
+        </div>
+
+        <div class="mb-4 flex min-h-0 flex-col rounded-xl border border-slate-200 bg-white p-3">
+          <div class="mb-2 flex items-center justify-between">
+            <p class="text-xs font-semibold uppercase tracking-wide text-slate-400">{{ t('admin.agents.draftsTitle') }}</p>
+            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+              {{ drafts.length }}
+            </span>
+          </div>
+          <a-spin :loading="draftsLoading" style="width: 100%">
+            <a-empty v-if="!drafts.length" :description="t('admin.agents.draftsEmpty')" :image-simple="true" />
+            <div v-else class="space-y-2">
+              <div v-for="draft in drafts" :key="draft.id" class="rounded-lg bg-slate-50 p-2.5">
+                <div class="text-sm font-medium text-slate-800">{{ describeDraft(draft) }}</div>
+                <div class="mt-0.5 break-all text-xs text-slate-500">
+                  {{ JSON.stringify(draft.after_config) }}
+                </div>
+                <div class="mt-1 text-[10px] text-slate-400">{{ formatTime(draft.created_at) }}</div>
+                <div class="mt-2 flex gap-2">
+                  <a-button
+                    size="mini"
+                    type="primary"
+                    :loading="draftActionId === draft.id"
+                    @click="handleApplyDraft(draft)"
+                  >
+                    {{ t('admin.agents.draftApply') }}
+                  </a-button>
+                  <a-button
+                    size="mini"
+                    type="outline"
+                    :disabled="draftActionId === draft.id"
+                    @click="handleRollbackDraft(draft)"
+                  >
+                    {{ t('admin.agents.draftRollback') }}
+                  </a-button>
+                </div>
               </div>
             </div>
           </a-spin>

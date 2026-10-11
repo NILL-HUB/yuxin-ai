@@ -165,6 +165,27 @@ Agent 池（`ENABLE_AGENT_METADATA_ROUTING=true`）在路由日志里可见候�
 
 ---
 
+## 三·补5、第六轮：定时任务 / 视频剪辑 / admin 草稿链路（继续跑未覆盖测试）
+
+继续按「未覆盖清单」跑链路，又发现并修复 6 个真实缺陷：
+
+| # | 缺陷（实测证据） | 根因与修复 |
+|---|---|---|
+| 1 | **定时任务执行锁从未释放**（高危）：1 分钟任务跑一次后被锁占到 TTL 过期，期间每分钟的触发全部「正在执行中，跳过重入」；日任务当天不再执行 | `execute_task` 的 finally 调 `self._release_lock(lock_key, lock_token)`，而该方法是 staticmethod（签名含 `redis_client`）→ `TypeError` 被 except 吞成一条 warning，锁从未真正删除。已补 `self.redis_client` 实参；新增**行为级**回归（跑完/抛错两种情况都断言锁已删除）——既有测试只 inspect 源码文本，因此漏掉了签名错配。实测：清残留锁后 17:26 再次成功执行、17:27 又起新 run |
+| 2 | 视频剪辑：模型把知识库**名称**「成品库」当 UUID 传 → `invalid input syntax for type uuid: "成品库"` → **事务中止**（后续语句全部 InFailedSqlTransaction）→ 字幕任务不可读地失败 | 新增 `KnowledgeBaseService.resolve_kb_and_document_refs`（**UUID 与名称都接受**；同名时优先系统预置成品库；找不到给可读错误列可选项），四个视频编辑工具统一走 `_refs.resolve_refs`（单一实现）；任务侧 `_delegate` 异常先回滚事务，避免 aborted 事务连带失败 |
+| 3 | 静音视频的「无音轨」判定失效：字幕任务三连败并重试 | 判定只扫 stderr 前 200 字符，而 ffmpeg 先打一大段 banner、真正的 `does not contain any stream` 在末尾 → 漏判。改为扫**完整 stderr**（含 `matches no streams`），实测静音视频现返回「视频无音轨」 |
+| 4 | 视频剪辑异步任务失败**只进日志**：工具已回「已提交后台处理」，用户永远等不到结果也不知道原因 | 复用渲染链路的 `document_index_notification` 通道新增失败回告（`notify_video_edit_failed`），四个任务统一接入；可读原因出现在用户侧 |
+| 5 | **admin Agent 的 supervised 写操作是死胡同**：草稿能生成、能列出，但**没有「应用」入口**（`AdminChangeDraftService.apply_draft` 零调用方，apply 请求 404）——Agent 却告诉管理员「去审批界面点应用」 | 补 `POST /admin/agents/<id>/drafts/<draft_id>/apply`（先落台账再执行板块动作）与 `/rollback`；前端 admin Agent 对话页新增「待批准变更」面板（应用/回滚 + 双语文案）。实测闭环：草稿 applied + `url_shortener` 真被停用（`source=custom` 防 YAML 覆盖） |
+| 6 | 草稿 payload 缺 `tool_id`（Agent 只给 `name/provider`）→ 应用时必失败 | `update_enabled` 的工具引用改为**支持 id 或 name(+provider)**（唯一时解析，同名多 provider 要求补充）；实测按名称应用成功 |
+
+**顺带修复的用户可读性**：本机能力失败时桥返回裸 `unauthorized` → 翻译为「桌面端未连接或凭据已过期：请打开桌面端并登录…」（保留 `error_code=desktop_unauthorized` 与 `detail` 供排障）。
+
+**桌面端环境发现（非本次改动引入，需人工处理）**：客户端进程在运行且**库中 token 直连桥是通的**，但 `desktop_device.last_seen_at` 停在 00:44（租约 `DEVICE_ONLINE_TTL_SECONDS=180s`）→ 服务端判定离线 → 回退静态 token → 桥拒收。根因在客户端侧：`credential.bin` 不存在（safeStorage 持久化未成功）→ 重启后无凭证、不注册设备，需**在桌面端 GUI 登录一次**恢复（Agent 无法代做 GUI 登录）。
+
+**本轮完成的链路验证**：记忆（写入 / 清指针后的**真跨会话召回** / 机密确认卡片 / 敏感度落库）、定时任务真到点执行（含结果回投会话）、审批全链路（触发→挂起→审批中心确认→**复活续跑**并如实报告执行失败）、视频裁剪提交、admin Agent 自治读写（含草稿闭环）。
+
+---
+
 ## 四、首轮待修复清单（**均已修复，保留为历史记录**；修复明细见 §三·补）
 
 ### P1-a：视觉兜底链路未注入 API key（图片功能最终不可用）

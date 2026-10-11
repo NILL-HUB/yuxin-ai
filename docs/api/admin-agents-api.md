@@ -162,6 +162,32 @@ Agent 响应体（`AgentResp`）字段：
 
 ---
 
+## 4A. 草稿应用与回滚
+
+### `POST /admin/agents/<agent_id>/drafts/<draft_id>/apply`
+
+权限：`agent_pool:manage`
+
+应用一条 `pending` 草稿。**顺序固定：先 `apply_draft` 落台账（审计留痕），再执行板块动作**
+（与 `AdminAgentExecutionService` 的「先记账再执行」一致）；执行时该板块按 **autonomous** 处理
+（人工点「应用」即人工授权，不再二次转草稿）。
+
+- 归属隔离：仅可应用 `impact.agent_id` 为本 Agent 的草稿；
+- 工具引用支持 `tool_id` 或 `name(+provider)`（Agent 的草稿 payload 常只有名称）；
+- 板块校验失败返回 `400`（可读原因），草稿已标记 `applied`，如需撤销走回滚。
+
+**响应 `data`**：`{"draft": {…}, "result": {…板块动作返回…}}`
+
+**错误**：`403 forbidden`（非属主草稿）、`404 not_found`（Agent/草稿不存在）、`400 validate_error`（非 pending / 缺 board+action / 板块入参非法）。
+
+### `POST /admin/agents/<agent_id>/drafts/<draft_id>/rollback`
+
+权限：`agent_pool:manage`
+
+把 `applied` 草稿标记为 `rolled_back`（body 可带 `{"reason": "…"}`），供审计追溯。
+
+---
+
 ## 5. 待应用变更草稿
 
 ### `GET /admin/agents/<agent_id>/drafts`

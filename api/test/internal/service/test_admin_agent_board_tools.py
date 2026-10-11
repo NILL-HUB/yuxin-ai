@@ -236,23 +236,38 @@ class TestBoardToolPermissionGate:
 class TestBuiltinToolActionValidation:
     """板块实现体的入参校验必须在触碰真实依赖之前完成。"""
 
-    def test_update_enabled_requires_tool_id_and_bool(self):
+    def test_update_enabled_requires_bool_and_tool_ref(self):
+        """enabled 必须是布尔；工具引用支持 tool_id 或 name（模型常只给名称）。
+
+        历史缺陷：只认 tool_id，而 Agent 的草稿 payload 常是 {name, enabled, provider}
+        → supervised 草稿在「应用」那一刻才失败（实测）。
+        """
         from internal.service.admin_agent_board_tools import BoardToolExecutor
 
         executor = BoardToolExecutor()
-        with pytest.raises(FailException, match="tool_id"):
+        # 缺 enabled
+        with pytest.raises(FailException, match="enabled"):
             executor.execute(
                 _principal(policy={"builtin_tool": AutomationLevel.AUTONOMOUS}),
                 board="builtin_tool",
                 action="update_enabled",
                 payload={},
             )
-        with pytest.raises(FailException, match="tool_id"):
+        # enabled 非布尔
+        with pytest.raises(FailException, match="enabled"):
             executor.execute(
                 _principal(policy={"builtin_tool": AutomationLevel.AUTONOMOUS}),
                 board="builtin_tool",
                 action="update_enabled",
                 payload={"tool_id": "t1", "enabled": "yes"},
+            )
+        # 引用不可解析（既无 tool_id 也无 name）
+        with pytest.raises(FailException, match="tool_id"):
+            executor.execute(
+                _principal(policy={"builtin_tool": AutomationLevel.AUTONOMOUS}),
+                board="builtin_tool",
+                action="update_enabled",
+                payload={"enabled": True},
             )
 
     def test_update_metadata_requires_tool_id(self):

@@ -327,3 +327,146 @@ class TestDeleteEndpoint:
         resp, _ = _req("DELETE", f"/admin/agents/{uuid4()}")
 
         assert resp.status_code == 404
+
+
+class TestDraftApplyRoutes:
+    """变更草稿「应用/回滚」路由（supervised 写操作的实际生效入口）。
+
+    历史缺陷（真实链路实测）：`AdminChangeDraftService.apply_draft/rollback_draft` 有实现，
+    但**没有任何路由暴露**——Agent 产出的草稿只能列出、无法应用（apply 请求 404），
+    supervised 档写操作实际是死胡同。
+    """
+
+    def test_apply_maps_to_manage_permission(self):
+        assert (
+            support._admin_route_permission(
+                "POST", f"/admin/agents/{ADMIN_ID}/drafts/{ADMIN_ID}/apply"
+            )
+            == "agent_pool:manage"
+        )
+        assert (
+            support._admin_route_permission(
+                "POST", f"/admin/agents/{ADMIN_ID}/drafts/{ADMIN_ID}/rollback"
+            )
+            == "agent_pool:manage"
+        )
+
+    def test_apply_executes_board_action_after_marking_draft(self, monkeypatch):
+        """应用顺序必须是「先落台账、再执行板块动作」（审计顺序，与执行服务一致）。"""
+        admin_id = uuid4()
+        draft_id = uuid4()
+        calls: list[tuple] = []
+
+        class _AgentService:
+            @staticmethod
+            def get_agent(**_kwargs):
+                return SimpleNamespace(
+                    id=admin_id,
+                    name="运维 Agent",
+                    enabled=True,
+                    granted_permissions=["builtin_tool:update"],
+                    automation_policy={},
+                )
+
+            @staticmethod
+            def get_principal(**_kwargs):
+                from internal.entity.admin_agent_entity import AdminAgentPrincipal
+
+                return AdminAgentPrincipal(
+                    admin_user_id=admin_id,
+                    agent_id=admin_id,
+                    agent_name="运维 Agent",
+                    effective_permissions=frozenset({"builtin_tool:update"}),
+                    automation_policy={},
+                )
+
+        class _DraftService:
+            @staticmethod
+            def get_draft(_draft_id):
+                return SimpleNamespace(
+                    id=draft_id,
+                    policy_type="builtin_tool",
+                    status="pending",
+                    after_config={"name": "url_shortener", "enabled": False},
+                    impact={"board": "builtin_tool", "action": "update_enabled", "agent_id": str(admin_id)},
+                )
+
+            @staticmethod
+            def apply_draft(*, draft_id, applied_by):
+                calls.append(("apply", str(draft_id), str(applied_by)))
+                return SimpleNamespace(
+                    id=draft_id,
+                    policy_type="builtin_tool",
+                    target_id="",
+                    before_config={},
+                    after_config={},
+                    diff={},
+                    impact={},
+                    status="applied",
+                    created_at=datetime(2026, 1, 1),
+                )
+
+        class _BoardExecutor:
+            @staticmethod
+            def execute(principal, *, board, action, payload):
+                calls.append(("execute", board, action, dict(payload)))
+                return {"board": board, "action": action, "enabled": False}
+
+        monkeypatch.setattr(
+            "internal.service.admin_agent_service.AdminAgentService", _AgentService
+        )
+        monkeypatch.setattr(
+            "internal.service.admin_agent_board_tools.BoardToolExecutor", _BoardExecutor
+        )
+        monkeypatch.setattr(
+            "internal.service.admin_change_draft_service.AdminChangeDraftService",
+            _DraftService,
+        )
+        monkeypatch.setattr(support, "_resolve_admin_permission", _admin_ctx(admin_id, ["agent_pool:manage"]))
+        monkeypatch.setattr(
+            support,
+            "_get_service",
+            lambda cls: _DraftService() if "Draft" in cls.__name__ else _AgentService(),
+        )
+
+        resp, body = _req(
+            "POST", f"/admin/agents/{admin_id}/drafts/{draft_id}/apply", {}
+        )
+
+        assert resp.status_code == 200, body
+        assert body["data"]["result"]["enabled"] is False
+        assert [call[0] for call in calls] == ["apply", "execute"]
+        assert calls[1][1:] == ("builtin_tool", "update_enabled", {"name": "url_shortener", "enabled": False})
+
+    def test_apply_rejects_non_pending_draft(self, monkeypatch):
+        admin_id = uuid4()
+        draft_id = uuid4()
+
+        class _AgentService:
+            @staticmethod
+            def get_agent(**_kwargs):
+                return SimpleNamespace(id=admin_id, name="a", enabled=True, granted_permissions=[], automation_policy={})
+
+        class _DraftService:
+            @staticmethod
+            def get_draft(_draft_id):
+                return SimpleNamespace(
+                    id=draft_id, policy_type="builtin_tool", status="applied",
+                    after_config={}, impact={"board": "builtin_tool", "action": "update_enabled"},
+                )
+
+        monkeypatch.setattr("internal.service.admin_agent_service.AdminAgentService", _AgentService)
+        monkeypatch.setattr(
+            "internal.service.admin_change_draft_service.AdminChangeDraftService", _DraftService
+        )
+        monkeypatch.setattr(support, "_resolve_admin_permission", _admin_ctx(admin_id, ["agent_pool:manage"]))
+        monkeypatch.setattr(
+            support,
+            "_get_service",
+            lambda cls: _DraftService() if "Draft" in cls.__name__ else _AgentService(),
+        )
+
+        resp, body = _req("POST", f"/admin/agents/{admin_id}/drafts/{draft_id}/apply", {})
+
+        assert resp.status_code == 400
+        assert "pending" in body["message"]

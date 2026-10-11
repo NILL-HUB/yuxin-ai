@@ -170,6 +170,40 @@ export async function listMessages(conversationId: string): Promise<ChatMessage[
   return res.data.items || []
 }
 
+// ---------- 变更草稿（supervised 档写动作） ----------
+
+export interface AgentDraft {
+  id: string
+  policy_type: string
+  target_id: string
+  before_config: Record<string, unknown>
+  after_config: Record<string, unknown>
+  diff: Record<string, unknown>
+  impact: Record<string, unknown>
+  status: string
+  created_at: number
+}
+
+export async function listAgentDrafts(id: string): Promise<AgentDraft[]> {
+  const res = await get<Envelope<{ items: AgentDraft[] }>>(`/admin/agents/${id}/drafts`)
+  return res.data.items || []
+}
+
+/** 应用草稿：先落台账再执行板块动作（supervised 写操作的实际生效入口）。 */
+export async function applyAgentDraft(id: string, draftId: string): Promise<Record<string, unknown>> {
+  const res = await post<Envelope<{ draft: AgentDraft; result: Record<string, unknown> }>>(
+    `/admin/agents/${id}/drafts/${draftId}/apply`,
+    { body: {} },
+  )
+  return (res.data.result || {}) as Record<string, unknown>
+}
+
+export async function rollbackAgentDraft(id: string, draftId: string, reason = ''): Promise<void> {
+  await post<Envelope<AgentDraft>>(`/admin/agents/${id}/drafts/${draftId}/rollback`, {
+    body: { reason },
+  })
+}
+
 // ---------- 记忆 ----------
 
 export async function getMemoryStats(id: string): Promise<MemoryStats> {
