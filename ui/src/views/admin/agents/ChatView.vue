@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Message } from '@arco-design/web-vue'
-import { getErrorMessage } from '@/utils/error'
 import { useRoute, useRouter } from 'vue-router'
 import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
+import { getErrorMessage } from '@/utils/error'
 import MemoryConfirmationCard from '@/components/MemoryConfirmationCard.vue'
 import {
   cancelAgentMemoryConfirmation,
@@ -22,7 +21,7 @@ import {
   type ConversationItem,
   type MemoryItem,
   type MemoryStats,
-  AgentDraft,
+  type AgentDraft,
   applyAgentDraft,
   listAgentDrafts,
   rollbackAgentDraft,
@@ -31,7 +30,6 @@ import {
   normalizeMemoryConfirmationPrompt,
   type MemoryConfirmationPrompt,
 } from '@/models/memory-confirmation'
-import { getErrorMessage } from '@/utils/error'
 import { useAdminStore } from '@/stores/admin'
 import { httpCode } from '@/config'
 import { formatAgentTime } from '@/utils/admin-agent-display'

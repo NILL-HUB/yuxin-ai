@@ -237,7 +237,9 @@ UI 过滤只是体验，**不是安全边界**。三层各自独立成立：
 
 授权（9.1-9.4）解决「Agent 能不能碰」，执行层解决「碰的时候要不要等人」。
 
-**板块动作注册表**：`api/internal/core/admin_agent_boards.py` 是「板块动作 → 所需权限点」的**唯一事实源**（`BOARD_ACTIONS` / `resolve_action()` / `board_ids_of()` / `boards()`）。采用**显式登记制**：未声明的 `(board, action)` 一律抛 `ValueError`——工具内部按 action 分支，漏声明必须表现为明确报错而非静默放行。`BOARD_IDS` 由 `BOARD_ACTIONS` 派生，禁止手工维护两个清单。`is_write` 区分只读/写/删：**只读动作不进变更草稿**（否则 `supervised` 档的 Agent 连列表都查不了）。
+**板块动作注册表**：`api/internal/core/admin_agent_boards.py` 是「板块动作 → 所需权限点」的**唯一事实源**（`BOARD_ACTIONS` / `resolve_action()` / `board_ids_of()` / `boards()` / `actions_for_permissions()`）。采用**显式登记制**：未声明的 `(board, action)` 一律抛 `ValueError`——工具内部按 action 分支，漏声明必须表现为明确报错而非静默放行。`BOARD_IDS` 由 `BOARD_ACTIONS` 派生，禁止手工维护两个清单。`is_write` 区分只读/写/删：**只读动作不进变更草稿**（否则 `supervised` 档的 Agent 连列表都查不了）。
+
+**工具装配按权限过滤（2026-10-12 修复）**：`actions_for_permissions(effective_permissions)` 按生效权限筛出「板块 → 可用动作」，`build_board_tools` 与系统提示词变量 `{available_boards}` 同源使用它。**可下放权限点（`ASSIGNABLE_PERMISSIONS`，按 resource 前缀白名单）远多于已登记板块（`BOARD_ACTIONS`）**——不过滤时零授权 Agent 也会拿到全部板块工具，实测会宣称"我可用 builtin_tool 与 schedule_task 两个板块"并反复触发注定被拒的调用（审计表堆满 `.denied` 噪音）；提示词只报 `granted_permissions` 时同样与工具集自相矛盾。过滤是**纵深防御**：执行层仍按同一 `permission_code` 在四步的第 1 步再校验，漏筛只浪费一次调用、不会越权。前端在授权选择器上对无对应板块的权限点标注「暂未接入执行」（`permissionNotImplemented`，依据 `GET /admin/agents/boards` 的 `actions[].permission_code` 交集），避免管理员授了权却什么都不发生。
 
 **执行四步**（`AdminAgentExecutionService.run`，`api/internal/service/admin_agent_execution_service.py`）：
 

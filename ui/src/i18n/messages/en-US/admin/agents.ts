@@ -19,6 +19,7 @@ export default {
   permissions: 'Permissions',
   permissionsPlaceholder: 'Select permission points to delegate to the agent',
   noPermission: 'No grantable permission left (you have no delegatable permission)',
+  permissionNotImplemented: ' (not yet wired to execution)',
   automationPolicy: 'Automation Policy',
   automationLevel: 'Automation Level',
   levelSupervised: 'Supervised (requires human approval)',

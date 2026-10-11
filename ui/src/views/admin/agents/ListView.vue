@@ -14,6 +14,7 @@ import {
   type AdminAgent,
   type AssignablePermission,
   type AutomationLevel,
+  type BoardAction,
   type BudgetUsage,
 } from '@/services/admin-agents'
 import { getErrorMessage } from '@/utils/error'
@@ -31,6 +32,14 @@ const actionLoading = ref(false)
 const agents = ref<AdminAgent[]>([])
 const assignablePermissions = ref<AssignablePermission[]>([])
 const boards = ref<string[]>([])
+const boardActions = ref<BoardAction[]>([])
+
+// 已接入执行的权限点：只有这些授权后 Agent 才真的有对应工具可调。
+// 其余权限点属于「策略已放开、执行板块尚未登记」——授权后暂无效果，必须在
+// 选择器上标注，否则管理员会以为授了权 Agent 就能做（静默空配置）。
+const implementedPermissionCodes = computed(
+  () => new Set(boardActions.value.map((item) => item.permission_code)),
+)
 
 const formatTime = (value: number | null | undefined) => formatAgentTime(value)
 
@@ -77,7 +86,12 @@ const permissionGroups = computed(() => {
   return Object.entries(groups).map(([resource, items]) => ({
     isGroup: true,
     label: resource === 'other' ? t('admin.roles.otherPermission') : resourceLabel(resource),
-    options: items.map((item) => ({ value: item.code, label: item.name || item.code })),
+    options: items.map((item) => ({
+      value: item.code,
+      label: implementedPermissionCodes.value.has(item.code)
+        ? item.name || item.code
+        : `${item.name || item.code}${t('admin.agents.permissionNotImplemented')}`,
+    })),
   }))
 })
 
@@ -112,6 +126,7 @@ const loadMeta = async () => {
     const [permissions, catalog] = await Promise.all([listAssignablePermissions(), listBoards()])
     assignablePermissions.value = permissions
     boards.value = catalog.boards || []
+    boardActions.value = catalog.actions || []
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.agents.loadFailed')))
   }

@@ -1,7 +1,8 @@
 """板块工具的 LLM 适配测试（设计 §7.1）。
 
 不变量：
-- 工具数 == 已登记板块数（板块级聚合，不做端点级）；
+- 工具集合按 `principal.effective_permissions` 过滤：只有被授权的板块才出现，
+  每个板块只暴露被授权的动作（零授权 → 空工具列表）；
 - 工具名与 `BOARD_IDS` 一一对应，未登记板块不会出现；
 - 权限/未登记拒绝**不抛给 LLM**，而是返回可读 JSON（让模型据实回报管理员）；
 - 业务失败（`CustomException` 家族：板块未实现、目标不存在）同样必须返回
@@ -17,12 +18,16 @@ from internal.exception import FailException, NotFoundException
 from internal.service.admin_agent_chat_tools import build_board_tools
 
 
-def _principal():
+def _principal(permissions=None):
     return AdminAgentPrincipal(
         admin_user_id=uuid4(),
         agent_id=uuid4(),
         agent_name="运维 Agent",
-        effective_permissions=frozenset({"builtin_tool:read", "builtin_tool:update"}),
+        effective_permissions=frozenset(
+            permissions
+            if permissions is not None
+            else {"builtin_tool:read", "builtin_tool:update"}
+        ),
         automation_policy={"builtin_tool": AutomationLevel.SUPERVISED},
     )
 
@@ -44,12 +49,58 @@ class _StubExecution:
         return self._result
 
 
-def test_one_tool_per_registered_board():
-    from internal.core.admin_agent_boards import BOARD_IDS
+def test_only_granted_boards_are_exposed():
+    """只暴露被授权的板块——无权限的板块不出现在工具列表里。
 
+    回归锁（2026-10-12 实测缺陷）：装配曾对 `boards()` 全量生成工具，零授权
+    的 Agent 因此宣称"我可用 builtin_tool 与 schedule_task 两个板块"，并反复
+    触发注定被拒的调用（审计表堆满 denied）。
+    """
     tools = build_board_tools(_StubExecution(), _principal())
 
-    assert [t.name for t in tools] == [f"admin_{b}" for b in BOARD_IDS]
+    assert [t.name for t in tools] == ["admin_builtin_tool"]
+
+
+def test_zero_permissions_yields_no_tools():
+    """零授权 → 空工具列表（模型据此如实汇报无权限，而不是逐个试探）。"""
+    tools = build_board_tools(_StubExecution(), _principal(permissions=[]))
+
+    assert tools == []
+
+
+def test_full_permissions_expose_all_registered_boards():
+    from internal.core.admin_agent_boards import BOARD_ACTIONS, BOARD_IDS
+
+    tools = build_board_tools(
+        _StubExecution(),
+        _principal(permissions=[a.permission_code for a in BOARD_ACTIONS]),
+    )
+
+    assert sorted(t.name for t in tools) == sorted(f"admin_{b}" for b in BOARD_IDS)
+
+
+def test_actions_are_filtered_by_permission():
+    """只读权限的 Agent 不应看到写动作（否则会白跑一轮被拒）。"""
+    tools = {t.name: t for t in build_board_tools(_StubExecution(), _principal())}
+    schema = tools["admin_builtin_tool"].args_schema
+    action_field = schema.model_fields["action"]
+
+    assert "list" in action_field.description
+    assert "update_enabled" in action_field.description
+
+    readonly = {
+        t.name: t
+        for t in build_board_tools(
+            _StubExecution(), _principal(permissions=["builtin_tool:read"])
+        )
+    }
+    readonly_desc = readonly["admin_builtin_tool"].args_schema.model_fields[
+        "action"
+    ].description
+
+    assert "list" in readonly_desc
+    assert "update_enabled" not in readonly_desc
+    assert "update_metadata" not in readonly_desc
 
 
 def test_tool_forwards_board_action_and_payload():

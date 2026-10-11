@@ -62,6 +62,7 @@ class AdminAgentPromptService:
         variables: dict[str, str] = {
             "agent_name": principal.agent_name,
             "granted_permissions": self._format_permissions(principal),
+            "available_boards": self._format_available_boards(principal),
             "automation_policy": self._format_policy(principal),
         }
         return self._render_template(key, variables)
@@ -100,6 +101,26 @@ class AdminAgentPromptService:
     def _format_permissions(principal: AdminAgentPrincipal) -> str:
         codes = sorted(principal.effective_permissions)
         return "、".join(codes) if codes else "（无：管理员尚未下放任何权限）"
+
+    @staticmethod
+    def _format_available_boards(principal: AdminAgentPrincipal) -> str:
+        """列出**已接入执行**的板块与动作（工具装配的事实源同源）。
+
+        为什么要单列：可下放权限点（``ASSIGNABLE_PERMISSIONS``，按 resource 前缀
+        白名单，约 85 项）远多于已登记板块（``BOARD_ACTIONS``）。若只报
+        `granted_permissions`，Agent 会以为自己能做授权清单里的一切，而实际工具
+        列表里没有对应板块——提示词与工具集自相矛盾，模型会去猜板块名或谎报能力。
+        实测（2026-10-12）：零授权时 Agent 宣称"我可用 builtin_tool 与 schedule_task
+        两个板块"，只因工具装配未按权限过滤。
+        """
+        from internal.core.admin_agent_boards import actions_for_permissions
+
+        available = actions_for_permissions(principal.effective_permissions)
+        if not available:
+            return "（无：未授权任何已接入执行的板块，你只能如实汇报做不到）"
+        return "；".join(
+            f"{board}: {', '.join(actions)}" for board, actions in sorted(available.items())
+        )
 
     @staticmethod
     def _format_policy(principal: AdminAgentPrincipal) -> str:

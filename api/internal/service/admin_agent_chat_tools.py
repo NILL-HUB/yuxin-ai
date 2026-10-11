@@ -24,8 +24,7 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, create_model
 
-from internal.core.admin_agent_boards import board_ids_of
-from internal.core.admin_agent_boards import boards as _boards
+from internal.core.admin_agent_boards import actions_for_permissions
 from internal.entity.admin_agent_entity import AdminAgentPrincipal
 from internal.exception import CustomException
 
@@ -110,12 +109,18 @@ def _make_tool_class(board: str, actions: list[str]) -> type[BaseTool]:
 
 
 def build_board_tools(execution_service, principal: AdminAgentPrincipal) -> list[BaseTool]:
-    """为每个已登记板块构造一个绑定到该 principal 的工具。
+    """为每个**该 principal 有权限**的板块构造一个绑定到它的工具。
 
     工具实例持有 principal，因此**不能**跨 Agent 复用或缓存。
+
+    板块与动作都按 ``principal.effective_permissions`` 过滤（见
+    ``actions_for_permissions``）：零授权的 Agent 拿到的是**空工具列表**，
+    而不是一堆注定被拒的工具——模型据此如实汇报"无权限"，不会浪费轮次。
     """
     tools: list[BaseTool] = []
-    for board in _boards():
-        cls = _make_tool_class(board, board_ids_of(board))
+    for board, actions in actions_for_permissions(
+        principal.effective_permissions
+    ).items():
+        cls = _make_tool_class(board, actions)
         tools.append(cls(execution_service=execution_service, principal=principal))
     return tools

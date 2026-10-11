@@ -131,3 +131,23 @@ def board_ids_of(board: str) -> list[str]:
 def boards() -> tuple[str, ...]:
     """全部已登记板块。"""
     return BOARD_IDS
+
+
+def actions_for_permissions(effective_permissions) -> dict[str, list[str]]:
+    """按生效权限筛出「板块 → 可用动作」（工具装配的事实源）。
+
+    为什么必须筛：把无权限的板块/动作也暴露给模型，模型会据此误判自身能力
+    （实测：零授权时仍宣称"我可用 builtin_tool 与 schedule_task 两个板块"），
+    并反复触发注定被拒的调用——既浪费轮次，又在审计表里堆满 denied 噪音，
+    而管理员无从分辨"真的试过"与"根本无权试"。
+
+    过滤是**纵深防御**，不是唯一闸门：执行层仍按同一 ``permission_code``
+    再校验一次（``BoardToolExecutor.assert_allowed``），此处漏筛只会浪费一次
+    调用，不会越权。
+    """
+    granted = {str(code) for code in (effective_permissions or [])}
+    allowed: dict[str, list[str]] = {}
+    for declared in BOARD_ACTIONS:
+        if declared.permission_code in granted:
+            allowed.setdefault(declared.board, []).append(declared.action)
+    return {board: sorted(actions) for board, actions in allowed.items()}

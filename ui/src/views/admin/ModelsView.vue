@@ -221,6 +221,10 @@ const modelForm = ref({
   max_output_tokens: 0,
   fallback_model_id: '',
   priority: 0,
+  // 按次计价（元/次）：与 token 价格正交的独立形态（模态模型/搜索类模型用）。
+  // 不参与 PRICING_FIELD_KEYS 的 /M→/1k 换算，原值提交。
+  price_per_call: 0,
+  cost_per_call: 0,
   model_type: 'chat',
   compatible_api: 'openai',
   embedding_dimension: 0,

@@ -19,6 +19,7 @@ export default {
   permissions: '权限',
   permissionsPlaceholder: '选择要下放给 Agent 的权限点',
   noPermission: '当前无可用权限点（你已没有可下放的权限）',
+  permissionNotImplemented: '（暂未接入执行）',
   automationPolicy: '自动化策略',
   automationLevel: '自动化级别',
   levelSupervised: '监督（需人工授权）',
