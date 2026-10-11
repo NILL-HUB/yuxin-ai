@@ -335,3 +335,91 @@ class TestLockTokenAndRenewal:
         assert "renew_stop = threading.Event()" in src
         assert "schedule-lock-renew" in src
         assert _LOCK_RENEW_INTERVAL_SECONDS > 0
+
+
+class TestExecutionLockReleasedAfterRun:
+    """行为级回归：跑完一次任务后，执行锁必须真的被释放。
+
+    历史缺陷（真实链路实测）：`execute_task` 的 finally 调用 `self._release_lock(lock_key,
+    lock_token)`，而 `_release_lock` 是 staticmethod（签名含 redis_client）→ TypeError 被
+    except 吞成一条 warning，**锁从未释放**；此后每次触发都被"定时任务正在执行中，跳过重入"
+    拦掉，直到 8h TTL 过期——1 分钟任务卡死 8 小时，日任务当天不再执行。
+    既有测试只 inspect `_release_lock` 的源码文本，没有覆盖调用点，因此漏掉了这个签名错配。
+    """
+
+    def _service(self):
+        from internal.service.schedule_execution_service import ScheduleExecutionService
+
+        class _FakeRedis:
+            def __init__(self):
+                self.store: dict[str, str] = {}
+                self.eval_calls: list[tuple] = []
+
+            def set(self, key, value, nx=False, ex=None):
+                if nx and key in self.store:
+                    return None
+                self.store[key] = value
+                return True
+
+            def eval(self, script, numkeys, *args):
+                self.eval_calls.append((script, numkeys, args))
+                key, token = args[0], args[1]
+                if self.store.get(key) == token:
+                    self.store.pop(key, None)
+                    return 1
+                return 0
+
+            def expire(self, *_args, **_kwargs):
+                return True
+
+        # ScheduleExecutionService 是 @dataclass（非 pydantic）：直接构造并替换 redis
+        service = ScheduleExecutionService(db=SimpleNamespace(), redis_client=_FakeRedis())
+        return service
+
+    def test_lock_key_removed_after_successful_run(self, monkeypatch):
+        service = self._service()
+        task = SimpleNamespace(
+            id=uuid4(),
+            account_id=uuid4(),
+            task_type="assistant_chat",
+            admin_agent_id=None,
+            app_id=None,
+        )
+        monkeypatch.setattr(service, "_account_under_concurrency_limit", lambda _aid: True)
+        monkeypatch.setattr(service, "_create_run", lambda _t: SimpleNamespace(id=uuid4()))
+        monkeypatch.setattr(service, "_finish_run", lambda *a, **kw: None)
+        monkeypatch.setattr(service, "_run_assistant_chat", lambda _t: "ok")
+
+        run = service.execute_task(task)
+
+        assert run is not None
+        lock_key = f"schedule_task_lock:{task.id}"
+        # 关键断言：锁已被释放（修复前这里仍留有锁 → 后续触发全部被跳过）
+        assert lock_key not in service.redis_client.store
+        assert service.redis_client.eval_calls, "释放锁必须走 Lua 脚本按 token 比对"
+        _, numkeys, args = service.redis_client.eval_calls[0]
+        assert numkeys == 1
+        assert args[0] == lock_key
+
+    def test_lock_key_removed_even_when_run_raises(self, monkeypatch):
+        """执行抛错时同样必须释放锁，否则任务永久卡死。"""
+        service = self._service()
+        task = SimpleNamespace(
+            id=uuid4(),
+            account_id=uuid4(),
+            task_type="assistant_chat",
+            admin_agent_id=None,
+            app_id=None,
+        )
+        monkeypatch.setattr(service, "_account_under_concurrency_limit", lambda _aid: True)
+        monkeypatch.setattr(service, "_create_run", lambda _t: SimpleNamespace(id=uuid4()))
+        monkeypatch.setattr(service, "_finish_run", lambda *a, **kw: None)
+
+        def _boom(_t):
+            raise RuntimeError("execution failed")
+
+        monkeypatch.setattr(service, "_run_assistant_chat", _boom)
+
+        service.execute_task(task)
+
+        assert f"schedule_task_lock:{task.id}" not in service.redis_client.store

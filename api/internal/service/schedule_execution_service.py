@@ -175,7 +175,11 @@ class ScheduleExecutionService(BaseService):
             renew_stop.set()
             renew_thread.join(timeout=5)
             try:
-                self._release_lock(lock_key, lock_token)
+                # _release_lock 是 staticmethod，需要显式传 redis 客户端
+                # （历史缺陷：只传了 lock_key/lock_token → TypeError 被 except 吞掉，
+                # 锁从未真正释放 → 任务跑一次后被锁占到 TTL 过期，期间所有触发
+                # 都被"正在执行中"跳过：1 分钟任务卡死 8 小时，日任务当天不再执行）
+                self._release_lock(self.redis_client, lock_key, lock_token)
             except Exception:
                 logger.warning("释放定时任务执行锁失败 key=%s", lock_key, exc_info=True)
 

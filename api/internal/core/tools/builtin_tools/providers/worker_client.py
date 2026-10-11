@@ -173,7 +173,22 @@ def call_host_worker(
             error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
         except Exception:
             error_payload = {"error": str(exc)}
-        return {"ok": False, "error": error_payload.get("error", str(exc))}
+        raw_error = str(error_payload.get("error", str(exc)))
+        # 401/unauthorized 是可读性最差的一类失败：桥返回的裸 error 对用户毫无信息量
+        # （实测：设备心跳超出租约（180s）后服务端回退静态 token → 桥拒收 → 用户只看到
+        # "unauthorized"，既不知道是桌面端离线，也不知道该怎么办）。翻译成可操作提示，
+        # 同时保留原始错误码供排障。
+        if exc.code == 401 or raw_error.strip().lower() == "unauthorized":
+            return {
+                "ok": False,
+                "error": (
+                    "桌面端未连接或凭据已过期：请打开桌面端并登录（登录后设备会自动注册，"
+                    "约几秒后即可重试）；若桌面端刚重启，请稍候再试。"
+                ),
+                "error_code": "desktop_unauthorized",
+                "detail": raw_error,
+            }
+        return {"ok": False, "error": raw_error}
     except Exception as exc:
         # fallback 模式：仅对**网络类失败**（连接失败/超时等 OSError；HTTPError 已在上面
         # 单独处理、JSON 解析失败走 ValueError 不在此列）且设备链路在线时，经网关重试一次。
