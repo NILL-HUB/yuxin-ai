@@ -1,0 +1,12 @@
+name: list_scheduled_tasks
+label: 查看定时任务
+description: 列出当前用户的定时任务（名称、触发规则、下次执行时间、状态），用于确认已有任务或排查重复。
+params: []
+task_keywords:
+  - 定时任务
+  - 有哪些任务
+  - 任务列表
+  - 我设了什么
+  - 周期任务
+  - 任务状态
+  - 下次执行

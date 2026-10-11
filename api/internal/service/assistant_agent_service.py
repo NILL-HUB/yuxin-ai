@@ -1273,6 +1273,25 @@ class AssistantAgentService(BaseService):
             except Exception:
                 logger.warning("构建上传素材工具失败，不影响其他工具", exc_info=True)
 
+        # 定时任务工具：Agent 可在对话内为用户创建/查询定时任务（owner_type=user）。
+        # 账号随请求维度透传（与 create_knowledge_base 同一注入点），
+        # 工具内部据此加载 Account 并调用 ScheduleTaskService.create_task。
+        if self.app_config_service is not None:
+            for schedule_tool_name in ("create_scheduled_task", "list_scheduled_tasks"):
+                try:
+                    schedule_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
+                        "schedule_tool",
+                        schedule_tool_name,
+                    )
+                    if schedule_tool_factory is not None:
+                        tools.append(schedule_tool_factory(account_id=str(account_id)))
+                except Exception:
+                    logger.warning(
+                        "构建定时任务工具失败 name=%s，不影响其他工具",
+                        schedule_tool_name,
+                        exc_info=True,
+                    )
+
         # 视频渲染工具：Agent 可在对话内把脚本渲染成 MP4 并存入成品库。
         if self.app_config_service is not None:
             try:

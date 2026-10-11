@@ -144,3 +144,23 @@ class TestIntervalNextRun:
         assert service.describe_interval({"unit": "day", "every": 3, "hours": 2}) == "每 3 天 02:00"
         assert service.describe_interval({"unit": "hour", "every": 2, "minutes": 30}) == "每 2 小时 30 分"
         assert service.describe_interval({"unit": "minute", "every": 15}) == "每 15 分钟"
+
+
+class TestGuessHumanizedCron:
+    """cron 人类可读描述：定时任务列表页展示本字段，裸 cron 对用户无意义。"""
+
+    def test_common_shapes_are_described(self, service):
+        assert service._guess_humanized("0 30 8 * * 1") == "每周一 08:30"
+        assert service._guess_humanized("0 0 9 * * *") == "每天 09:00"
+        assert service._guess_humanized("0 0 18 * * 1-5") == "工作日 18:00"
+        assert service._guess_humanized("0 15 3 5 * *") == "每月 5 号 03:15"
+
+    def test_presets_keep_their_labels(self, service):
+        assert service._guess_humanized("0 0 0 * * *") == "每天 00:00:00"
+        assert service._guess_humanized("*/1 * * * * *") == "每秒"
+
+    def test_unknown_expression_returned_as_is(self, service):
+        """不臆测复杂表达式：无法识别时原样返回，避免给用户错误的时间描述。"""
+        assert service._guess_humanized("0 0 9 1,15 * *") == "0 0 9 1,15 * *"
+        assert service._guess_humanized("bad") == "bad"
+

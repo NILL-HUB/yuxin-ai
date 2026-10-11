@@ -66,7 +66,28 @@ def _utcnow_naive() -> datetime:
 
 
 def _app_timezone() -> ZoneInfo:
-    return ZoneInfo(os.getenv("APP_TIMEZONE", APP_DEFAULT_TIMEZONE))
+    """业务时区：admin runtime_limits.app_timezone 优先 → env APP_TIMEZONE 兜底 → 内置默认。
+
+    非法时区名一律回落默认，避免 cron 解释直接抛异常导致定时任务全线不可用。
+    """
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        configured = str(
+            GlobalControlConfigService().get_config("runtime_limits").get("app_timezone", "")
+            or ""
+        ).strip()
+        if configured:
+            return ZoneInfo(configured)
+    except Exception:
+        logger.debug("读取 admin 调度时区失败，回退 env", exc_info=True)
+    try:
+        return ZoneInfo(os.getenv("APP_TIMEZONE", APP_DEFAULT_TIMEZONE))
+    except Exception:
+        logger.warning("APP_TIMEZONE 非法，回退默认时区 %s", APP_DEFAULT_TIMEZONE)
+        return ZoneInfo(APP_DEFAULT_TIMEZONE)
 
 
 def _to_business_aware(dt: datetime) -> datetime:
@@ -413,10 +434,53 @@ class ScheduleTaskService(BaseService):
         )
 
     def _guess_humanized(self, cron_expression: str) -> str:
+        """把 cron 表达式转成人类可读描述（预设优先，其次常见形态，最后原样返回）。
+
+        用户在「定时任务」页看到的是本字段，裸 cron（如 `0 30 8 * * 1`）对用户
+        没有可读性；此处只覆盖高频形态，复杂表达式仍原样返回，不做臆测。
+        """
         for key, cron in self.PRESET_CRONS.items():
             if cron == cron_expression:
                 return self.PRESET_LABELS[key]
-        return cron_expression
+        humanized = self._describe_common_cron(cron_expression)
+        return humanized or cron_expression
+
+    @staticmethod
+    def _describe_common_cron(cron_expression: str) -> str:
+        """识别常见 cron 形态（秒 分 时 日 月 周），无法识别返回空串。"""
+        parts = str(cron_expression or "").strip().split()
+        if len(parts) != 6:
+            return ""
+        second, minute, hour, day, month, weekday = parts
+
+        def _fixed(value: str) -> int | None:
+            return int(value) if value.isdigit() else None
+
+        second_value = _fixed(second)
+        minute_value = _fixed(minute)
+        hour_value = _fixed(hour)
+        if second_value is None or second_value != 0:
+            return ""
+        clock = ""
+        if minute_value is not None and hour_value is not None:
+            clock = f"{hour_value:02d}:{minute_value:02d}"
+        elif minute_value is not None and hour == "*":
+            clock = f"每小时第 {minute_value} 分"
+
+        weekday_labels = {"0": "周日", "1": "周一", "2": "周二", "3": "周三", "4": "周四", "5": "周五", "6": "周六", "7": "周日"}
+        if day == "*" and month == "*" and weekday == "*" and clock:
+            return f"每天 {clock}"
+        if day == "*" and month == "*" and weekday.isdigit() and clock:
+            return f"每{weekday_labels.get(weekday, f'周{weekday}')} {clock}"
+        if day == "*" and month == "*" and weekday == "1-5" and clock:
+            return f"工作日 {clock}"
+        if day.isdigit() and month == "*" and weekday == "*" and clock:
+            return f"每月 {int(day)} 号 {clock}"
+        if day == "*" and month == "*" and weekday == "*" and not clock and minute == "*":
+            return "每分钟"
+        if hour == "*" and day == "*" and month == "*" and weekday == "*" and minute_value == 0 and second_value == 0:
+            return "每小时"
+        return ""
 
     def update_task(
         self,

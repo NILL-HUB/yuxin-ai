@@ -1317,6 +1317,52 @@ AssistantAgentService._build_assistant_runtime_tools(account_id)
 
 ---
 
+## 11A. 内置工具：定时任务创建与查询（schedule_tool）
+
+`schedule_tool` 是 builtin 来源的 provider，供首页助手（小钰）在对话内为用户创建/查询定时任务。
+**修复背景**：定时任务功能本身完整（`schedule_task` 表 + `/schedule-tasks` 全套 API + 自然语言解析），
+但 `builtin_tool` 表此前**没有任何定时/提醒类工具**——用户说「每天早上 9 点提醒我看新闻」时，
+Agent 只能当场执行一次，无法创建周期任务，「主动帮用户干活」在对话内不可达。
+
+### 11A.1 落点与注册
+
+| 项 | 值 |
+| --- | --- |
+| provider | `schedule_tool` |
+| 目录 | `api/internal/core/tools/builtin_tools/providers/schedule_tool/` |
+| 文件 | `__init__.py`、`schedule_task.py`（两个工具类 + 两个工厂）、`create_scheduled_task.yaml`、`list_scheduled_tasks.yaml`、`positions.yaml` |
+| providers.yaml 登记 | `category: automation` |
+| tool_id | `builtin:schedule_tool:create_scheduled_task`、`builtin:schedule_tool:list_scheduled_tasks` |
+| DB 同步 | 启动时由 `BuiltinToolSyncService.sync_yaml_to_db()` 以 `source=catalog` 写入镜像表 |
+| 运行时挂载点 | `AssistantAgentService._build_assistant_runtime_tools()`（与 `knowledge_base_tools` 同一注入点，`account_id` 随请求透传） |
+
+### 11A.2 两个工具与参数
+
+| 工具 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `create_scheduled_task` | 创建定时/周期/单次任务 | `name`、`prompt`（每次触发的完整需求）、`trigger_type`（`cron`/`interval`/`once`）、`cron_expression`、`interval_every` + `interval_unit`（`minute`/`hour`/`day`/`week`/`month`，可选 `interval_at_hour`/`interval_at_minute`/`interval_day_of_week`/`interval_day_of_month`）、`run_at`（ISO 8601，`once` 必填） |
+| `list_scheduled_tasks` | 列出当前账号任务（避免重复创建 / 回答「我有哪些定时任务」） | `status`（`active`/`paused`/`all`）、`limit` |
+
+- **cron 归一化**：平台要求 6 段（秒 分 时 日 月 周，`ScheduleTaskService.validate_cron`），
+  工具对业界习惯的 5 段（分 时 日 月 周）**自动补秒位 0**，避免模型按惯例书写直接失败。
+- **可读化**：`cron_humanized` 由 `ScheduleTaskService._guess_humanized` 生成（`0 30 8 * * 1` → 「每周一 08:30」、
+  `0 0 18 * * 1-5` → 「工作日 18:00」等常见形态），未识别时原样返回，不臆测。
+- 校验失败/服务异常一律返回 `{"ok": false, "error": "可读原因"}`，不抛 500；`prompt` 为空、缺失 account 均显式拒绝。
+
+### 11A.3 下游调用与归属
+
+`ScheduleTaskService.create_task(account, name, prompt, cron_expression, ..., owner_type="user", trigger_type=..., interval_config=..., run_at=...)`；
+`list_scheduled_tasks` 走 `ScheduleTaskService.list_tasks(account, page=1, page_size=limit, owner_type="user")`。
+任务归属**仅限当前登录用户**（`owner_type=user`），到点由 celery-beat 的 `run_scheduled_tasks` 派发执行。
+
+### 11A.4 测试与实测
+
+- 单测 `api/test/internal/core/tools/test_schedule_tool.py`：12 例（缺 prompt / cron 必填 / interval 单位非法 / once 缺 run_at / 缺账号 / cron 与 interval 与 once 三条成功路径 / 5 段归一化 / 服务异常降级 / 列表状态过滤）。
+- 实测（2026-10-11，真实用户链路）：对话内「帮我设置一个每周一早上8点半的提醒任务…」→ **一次工具调用**创建成功，
+  DB 记录 `0 30 8 * * 1`、`next_run_at` 正确换算为北京时间周一 08:30，`cron_humanized` 显示「每周一 08:30」。
+
+---
+
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：

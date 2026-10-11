@@ -1,0 +1,20 @@
+name: create_scheduled_task
+label: 创建定时任务
+description: 为用户创建定时/周期/单次任务，到点由助手自动执行指定需求（cron 为 6 段：秒 分 时 日 月 周；另支持固定间隔与单次执行）。
+params: []
+task_keywords:
+  - 定时
+  - 每天
+  - 每周
+  - 每月
+  - 每小时
+  - 提醒我
+  - 到点
+  - 定时任务
+  - 周期任务
+  - 自动执行
+  - 帮我盯着
+  - 每天都要
+  - schedule
+  - reminder
+  - cron

@@ -1,0 +1,343 @@
+"""创建定时任务工具（对话内创建）。
+
+小钰在对话里帮用户创建「定时/周期/单次」任务：校验参数后调用
+``ScheduleTaskService.create_task`` 落库（owner_type="user"），由
+celery-beat 的 ``run_scheduled_tasks`` 按 next_run_at 派发执行。
+
+account 获取方式与 ``create_knowledge_base`` / ``host_os`` 一致——由运行时挂载点
+通过工厂参数 ``account_id`` 注入当前账号，工具内部再用 ``AccountService`` 加载
+真实 ``Account`` 实例（服务层内部依赖 ``account.id``）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+from uuid import UUID
+
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+VALID_TRIGGER_TYPES = ("cron", "interval", "once")
+# 与 ScheduleTaskService.validate_interval_config 的 INTERVAL_UNITS 对齐
+VALID_INTERVAL_UNITS = ("minute", "hour", "day", "week", "month")
+
+
+def _load_account(account_id: Any):
+    """按账号 ID 加载真实 Account 实例，无法解析/不存在时返回 None。"""
+    normalized = str(account_id or "").strip()
+    if not normalized:
+        return None
+    try:
+        account_uuid = UUID(normalized)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    try:
+        from app.http.module import injector
+        from internal.service.account_service import AccountService
+
+        return injector.get(AccountService).get_account(account_uuid)
+    except Exception:
+        logger.warning("加载账号失败 account_id=%s", normalized, exc_info=True)
+        return None
+
+
+def _load_schedule_task_service():
+    from app.http.module import injector
+    from internal.service.schedule_task_service import ScheduleTaskService
+
+    return injector.get(ScheduleTaskService)
+
+
+def _normalize_cron_expression(raw: str) -> str:
+    """归一化 cron 表达式为平台要求的 6 段（秒 分 时 日 月 周）。
+
+    模型/用户常按业界习惯写 5 段（分 时 日 月 周），此处统一补上秒位 0，
+    避免「少一段」直接失败；段数既非 5 也非 6 时原样返回，交由服务层报错。
+    """
+    parts = str(raw or "").strip().split()
+    if len(parts) == 5:
+        return "0 " + " ".join(parts)
+    return " ".join(parts)
+
+
+def _build_interval_config(
+    *,
+    every: int,
+    unit: str,
+    at_hour: int | None,
+    at_minute: int | None,
+    day_of_week: int | None,
+    day_of_month: int | None,
+) -> dict:
+    """把工具参数映射为 ScheduleTaskService 期望的 interval_config 结构。"""
+    config: dict[str, Any] = {"every": int(every), "unit": unit}
+    if unit == "hour" and at_minute is not None:
+        config["minutes"] = int(at_minute)
+    if unit == "day" and at_hour is not None:
+        config["hours"] = int(at_hour)
+    if unit == "week" and day_of_week is not None:
+        config["day_of_week"] = int(day_of_week)
+    if unit == "month" and day_of_month is not None:
+        config["day_of_month"] = int(day_of_month)
+    return config
+
+
+class CreateScheduledTaskInput(BaseModel):
+    """创建定时任务的输入模型。"""
+
+    name: str = Field(..., description="任务名称，例如「每日行业新闻摘要」")
+    prompt: str = Field(
+        ...,
+        description=(
+            "每次触发时要交给助手执行的具体需求，需写成可直接执行的完整指令，"
+            "例如「搜索今天的 AI 行业新闻，汇总 3 条要点并发给我」"
+        ),
+    )
+    trigger_type: str = Field(
+        "cron",
+        description=(
+            "触发方式：cron=按 cron 表达式（需 cron_expression）；"
+            "interval=按固定间隔（需 interval_every 与 interval_unit）；"
+            "once=仅执行一次（需 run_at）"
+        ),
+    )
+    cron_expression: str = Field(
+        "",
+        description=(
+            "cron 表达式，仅在 trigger_type=cron 时必填。平台使用 6 段格式"
+            "（秒 分 时 日 月 周，按业务时区解释），例如「0 0 9 * * *」= 每天 09:00、"
+            "「0 30 8 * * 1」= 每周一 08:30、「0 0 18 * * 1-5」= 工作日 18:00；"
+            "若只写了 5 段（分 时 日 月 周）会自动补秒位 0"
+        ),
+    )
+    interval_every: int = Field(
+        0, description="间隔数量（正整数），仅在 trigger_type=interval 时必填"
+    )
+    interval_unit: str = Field(
+        "",
+        description=(
+            "间隔单位，可选 minute/hour/day/week/month，仅在 trigger_type=interval 时必填"
+        ),
+    )
+    interval_at_hour: int = Field(
+        -1, description="unit=day 时的触发小时（0-23），不传则默认 0 点"
+    )
+    interval_at_minute: int = Field(
+        -1, description="unit=hour 时的触发分钟（0-59），不传则默认 0 分"
+    )
+    interval_day_of_week: int = Field(
+        -1, description="unit=week 时的星期（1=周一 ~ 7=周日），不传则默认 1"
+    )
+    interval_day_of_month: int = Field(
+        -1, description="unit=month 时的日期（1-31），不传则默认 1"
+    )
+    run_at: str = Field(
+        "",
+        description=(
+            "单次执行时刻（ISO 8601，如 2026-10-12T09:00:00），仅在 trigger_type=once 时必填"
+        ),
+    )
+    description: str = Field("", description="任务备注，可选")
+
+
+class CreateScheduledTaskTool(BaseTool):
+    """在对话内为用户创建定时任务。"""
+
+    name: str = "create_scheduled_task"
+    description: str = (
+        "当用户要求「每天/每周/每月定时做某事」「到点提醒我」「N 小时后执行」时调用，"
+        "为用户创建定时任务。支持 cron 表达式、固定间隔（分钟/小时/天/周/月）与单次执行；"
+        "任务到点后由助手自动执行 prompt 描述的需求。"
+    )
+    args_schema: type[BaseModel] = CreateScheduledTaskInput
+    account_id: str = ""
+
+    def _run(
+        self,
+        name: str = "",
+        prompt: str = "",
+        trigger_type: str = "cron",
+        cron_expression: str = "",
+        interval_every: int = 0,
+        interval_unit: str = "",
+        interval_at_hour: int = -1,
+        interval_at_minute: int = -1,
+        interval_day_of_week: int = -1,
+        interval_day_of_month: int = -1,
+        run_at: str = "",
+        description: str = "",
+        **kwargs: Any,
+    ) -> str:
+        def _fail(message: str) -> str:
+            return json.dumps({"ok": False, "error": message}, ensure_ascii=False)
+
+        normalized_name = str(name or "").strip()
+        normalized_prompt = str(prompt or "").strip()
+        if not normalized_prompt:
+            return _fail("缺少任务需求（prompt），请说明每次触发要做什么")
+
+        normalized_trigger = str(trigger_type or "cron").strip().lower()
+        if normalized_trigger not in VALID_TRIGGER_TYPES:
+            return _fail(
+                f"不支持的触发方式：{normalized_trigger}，可选：{list(VALID_TRIGGER_TYPES)}"
+            )
+
+        interval_config: dict | None = None
+        normalized_cron = str(cron_expression or "").strip()
+        normalized_run_at = str(run_at or "").strip()
+        if normalized_trigger == "cron":
+            if not normalized_cron:
+                return _fail("按 cron 触发时必须提供 cron_expression（如「0 0 9 * * *」= 每天 09:00）")
+            normalized_cron = _normalize_cron_expression(normalized_cron)
+        elif normalized_trigger == "interval":
+            normalized_unit = str(interval_unit or "").strip().lower()
+            if normalized_unit not in VALID_INTERVAL_UNITS:
+                return _fail(
+                    f"间隔单位不合法：{normalized_unit or '（空）'}，可选：{list(VALID_INTERVAL_UNITS)}"
+                )
+            try:
+                every = int(interval_every)
+            except (TypeError, ValueError):
+                return _fail("间隔数量必须是正整数")
+            if every < 1:
+                return _fail("间隔数量必须是正整数")
+            interval_config = _build_interval_config(
+                every=every,
+                unit=normalized_unit,
+                at_hour=None if int(interval_at_hour) < 0 else int(interval_at_hour),
+                at_minute=None if int(interval_at_minute) < 0 else int(interval_at_minute),
+                day_of_week=None if int(interval_day_of_week) < 0 else int(interval_day_of_week),
+                day_of_month=None if int(interval_day_of_month) < 0 else int(interval_day_of_month),
+            )
+        else:  # once
+            if not normalized_run_at:
+                return _fail("单次任务必须提供 run_at（ISO 8601 时刻，如 2026-10-12T09:00:00）")
+
+        account_id = str(kwargs.get("account_id") or self.account_id or "").strip()
+        if not account_id:
+            return _fail("缺少当前账号信息，无法创建定时任务")
+        account = _load_account(account_id)
+        if account is None:
+            return _fail(f"账号不存在或不可用：{account_id}")
+
+        try:
+            service = _load_schedule_task_service()
+            task = service.create_task(
+                account,
+                normalized_name or "定时任务",
+                normalized_prompt,
+                normalized_cron,
+                description=str(description or "").strip(),
+                owner_type="user",
+                trigger_type=normalized_trigger,
+                interval_config=interval_config,
+                run_at=normalized_run_at or None,
+            )
+        except Exception as exc:
+            logger.warning(
+                "创建定时任务失败 account_id=%s trigger=%s", account_id, normalized_trigger, exc_info=True
+            )
+            return _fail(f"创建定时任务失败：{exc}")
+
+        return json.dumps(
+            {
+                "ok": True,
+                "task_id": str(getattr(task, "id", "")),
+                "name": getattr(task, "name", "") or normalized_name,
+                "trigger_type": getattr(task, "trigger_type", normalized_trigger),
+                "cron_expression": getattr(task, "cron_expression", "") or "",
+                "schedule_text": getattr(task, "cron_humanized", "") or "",
+                "next_run_at": str(getattr(task, "next_run_at", "") or ""),
+                "message": "定时任务已创建，可在「定时任务」页查看或调整",
+            },
+            ensure_ascii=False,
+        )
+
+
+class ListScheduledTasksInput(BaseModel):
+    """查询定时任务的输入模型。"""
+
+    status: str = Field(
+        "active",
+        description="筛选状态：active=启用中、paused=已暂停、all=全部，默认 active",
+    )
+    limit: int = Field(20, description="最多返回条数，默认 20")
+
+
+class ListScheduledTasksTool(BaseTool):
+    """列出当前用户的定时任务。"""
+
+    name: str = "list_scheduled_tasks"
+    description: str = (
+        "当用户询问「我有哪些定时任务」「定时任务都设了什么」或需要在创建前确认"
+        "是否重复时调用，返回当前账号的定时任务清单（名称、触发规则、下次执行时间、状态）。"
+    )
+    args_schema: type[BaseModel] = ListScheduledTasksInput
+    account_id: str = ""
+
+    def _run(self, status: str = "active", limit: int = 20, **kwargs: Any) -> str:
+        def _fail(message: str) -> str:
+            return json.dumps({"ok": False, "error": message}, ensure_ascii=False)
+
+        account_id = str(kwargs.get("account_id") or self.account_id or "").strip()
+        if not account_id:
+            return _fail("缺少当前账号信息，无法查询定时任务")
+        account = _load_account(account_id)
+        if account is None:
+            return _fail(f"账号不存在或不可用：{account_id}")
+
+        normalized_status = str(status or "active").strip().lower()
+        if normalized_status not in {"active", "paused", "all"}:
+            normalized_status = "active"
+        try:
+            normalized_limit = max(1, min(int(limit or 20), 100))
+        except (TypeError, ValueError):
+            normalized_limit = 20
+
+        try:
+            service = _load_schedule_task_service()
+            tasks, _total = service.list_tasks(
+                account,
+                1,
+                normalized_limit,
+                owner_type="user",
+            )
+        except Exception as exc:
+            logger.warning("查询定时任务失败 account_id=%s", account_id, exc_info=True)
+            return _fail(f"查询定时任务失败：{exc}")
+
+        items = []
+        for task in tasks or []:
+            task_status = getattr(task, "status", "") or ""
+            if normalized_status != "all" and task_status != normalized_status:
+                continue
+            items.append(
+                {
+                    "task_id": str(getattr(task, "id", "")),
+                    "name": getattr(task, "name", "") or "",
+                    "prompt": (getattr(task, "prompt", "") or "")[:200],
+                    "trigger_type": getattr(task, "trigger_type", "") or "",
+                    "schedule_text": getattr(task, "cron_humanized", "") or "",
+                    "status": task_status,
+                    "next_run_at": str(getattr(task, "next_run_at", "") or ""),
+                }
+            )
+        return json.dumps({"ok": True, "total": len(items), "tasks": items}, ensure_ascii=False)
+
+
+def create_scheduled_task(**kwargs: Any) -> BaseTool:
+    """工厂函数：返回创建定时任务的 LangChain 工具。"""
+    return CreateScheduledTaskTool(
+        account_id=str(kwargs.get("account_id") or "").strip(),
+    )
+
+
+def list_scheduled_tasks(**kwargs: Any) -> BaseTool:
+    """工厂函数：返回查询定时任务的 LangChain 工具。"""
+    return ListScheduledTasksTool(
+        account_id=str(kwargs.get("account_id") or "").strip(),
+    )
