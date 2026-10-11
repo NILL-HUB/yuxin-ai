@@ -96,6 +96,25 @@ IM/OAuth 第三方凭证板块、`STORAGE_BACKEND` 历史归属后端、`DESKTOP
 | P2-b | 结构化输出对无能力模型每次先 400 再降级（日志洪水） | 新增按模型（名 + base_url）的能力探测缓存（TTL 1h）：确认不支持后直接走 JSON 文本路径，不再重复发注定 400 的请求 |
 | P3 | 非法编码请求体返回 500 | 注册 `UnicodeDecodeError` 处理器 → 400 `invalid_encoding`，只记一条 warning（不再打整段堆栈） |
 
+## 三·补2、第三轮修复（2026-10-11 晚，继续实测驱动）
+
+在「继续跑未覆盖链路」过程中又发现并修复 6 个真实缺陷（全部为实测触发，非推测）：
+
+| # | 缺陷（实测证据） | 根因与修复 |
+|---|---|---|
+| 1 | 文档导出：Agent 只能在本机装依赖跑脚本 | 新增平台侧 `export_document`（docx/xlsx/pptx/pdf，开源库渲染）+ 挂载点 + 单测；实测三格式对话内导出成功并可下载校验 |
+| 2 | **上游 400 `Too many images in request: 104 > 64`**：会话发过几张图后，**整个对话再也发不出消息** | 两条路径都在无上限回放历史图片：①`TokenBufferMemory` 历史回放（按「由新到旧」预算封顶 8 张，单一实现供两条读取路径共用）；②**会话级 checkpoint 会把历史轮次的图片块带进下一轮**（`prune_message_images` 在三个 LLM 调用点统一裁剪：只保留最近 2 条消息的图片、总量 ≤16，其余降级为 `[图片]` 占位）；另在 `convert_to_human_message`（所有入口构造多模态消息的唯一出口）加单请求上限 16 张 |
+| 3 | 图片编辑：能力存在但**用户看不到图** | ①三个 qwen 图片工具各写一套返回值（文本/多行 URL），前端只认 `ok+artifacts` → 新增 `image_result.build_image_result` 统一信封（单一构造入口）；②`qwen_image_edit_2509` **未挂载**在助手运行时工具里、关键词也命中不到「帮我把它去掉」这类口语 → 固定挂载 + 补齐口语关键词；实测：对话内改图成功并返回图片卡片 |
+| 4 | 渲染纯画面视频时日志出现「视频音轨抽取失败」整段堆栈（**看起来像故障，实为正常降级**） | `extract_video_audio` 区分「视频无音轨」这一正常情形；视频解析按 info 记一行；字幕兜底给用户可读提示（原为裸 RuntimeError 文案） |
+| 5 | `PATCH /admin/agents/<id>` 授权 **500**（写成功、响应失败） | `auto_commit` 归还 session 后 ORM 对象脱管，路由跨线程 `_dump_agent` 访问 `updated_at` → DetachedInstanceError（与审批 P0 同型）；改为「同线程内重新查询 + 序列化」（create/update 两处） |
+| 6 | admin Agent 读到的内置工具清单**字段全为 null**（id/provider/enabled/source/凭证状态全丢） | `builtin_tool` 板按「扁平工具」读取，而 `BuiltinToolService.get_builtin_tools()` 返回的是**按 provider 分组**结构（凭证状态挂在 provider 级）→ 按真实结构展开为「一工具一行」并带上凭证状态；实测：Agent 现能如实回答「77 个工具中 33 个未配置凭证，缺哪些 key」 |
+| 7 | **画像库同步长期静默失效** | `profile_graph.sync_from_explicit_episodes` 的 Cypher 里用 `#` 作行注释（Cypher 只认 `//`）→ 查询恒语法错误、被 try/except 吞成一条 warning；已修 + 新增 `test_cypher_comment_guard.py` 全仓守卫（防复发） |
+
+**本轮未覆盖验证结论**：文档上传→对话引用（✅ 正确读出上传文件的三项事实）、图片编辑（✅ 改图并回传）、
+视频生成（✅ 8 秒竖屏渲染完成并入库成品库，无音轨视频不再报错）、admin Agent 自治（✅ 授权后读取真实平台状态并汇报）。
+
+---
+
 ## 四、首轮待修复清单（**均已修复，保留为历史记录**；修复明细见 §三·补）
 
 ### P1-a：视觉兜底链路未注入 API key（图片功能最终不可用）

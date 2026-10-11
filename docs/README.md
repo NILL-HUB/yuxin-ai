@@ -47,7 +47,7 @@
 
 - [调研文档](research/)：外部项目调研（Hermes 等）与内部审计快照，结论供参考、不代表当前实现
   - [**AI 支付生态接入评估**](research/2026-10-02-ai-payment-ecosystem-access-assessment.md)：微信 AI 支付（SkillHub/SkillPay）与支付宝 Agent Pay 的准入门槛、技术集成路径、合规边界，以及钰我见「供给侧接入」落地建议（调研结论，未实现）
-  - [**用户视角全链路测试审计（2026-10-11）**](research/2026-10-11-user-perspective-e2e-findings.md)：以普通用户视角实测全链路（问答/联网搜索/记忆/定时任务/图片上传）+ admin 联动维护；**全部缺陷已修复闭环**——审批 500（P0）、视觉链路两层断链（上游识图能力核实 + 当前轮图片未进模型）、Agent 定时任务工具、env 覆盖 admin 配置、结构化输出 400 探测、非法编码 400、审批文案用户化
+  - [**用户视角全链路测试审计（2026-10-11）**](research/2026-10-11-user-perspective-e2e-findings.md)：以普通用户视角实测全链路（问答/联网搜索/记忆/定时任务/图片上传）+ admin 联动维护；**全部缺陷已修复闭环**（三轮实测驱动）——审批 500（P0）、视觉链路两层断链、当前轮图片未进模型、**checkpoint 历史图片累积导致上游 400**、Agent 定时任务工具、**平台侧文档导出工具**、**图片编辑产物回传/挂载**、env 覆盖 admin 配置、画像库 Cypher 注释致静默失效、admin Agent 授权 500 与工具清单丢字段、结构化输出 400 探测、非法编码 400、审批文案用户化
   - [**能力可用性与用户链路体检（Web 环境）**](research/2026-09-29-capability-and-user-path-audit.md)：**当前最优参考**——Web 环境「真能干什么/不能干什么」、云端与本地客户端依赖矩阵、生产就绪度缺陷清单与修复路径（含真实用户链路实测）
   - [渲染架构与多租户扩容方案评估](research/render-distribution-and-multi-tenant-scaling.md)：渲染算力成本模型、官方分布式方案、桌面端本机渲染可行性（设计稿）
   - [配置治理：admin 统一化审计清单](research/config-inventory.md)：env 读取点分级（已修复/死代码/合理保留/待评估），存储 configs 接入入口；**F 节（2026-10-11）**记录 env 覆盖点清理（视觉/超时/转写优先级反转）、`runtime_limits` 收编、死 env 清理与未迁项待办
