@@ -147,22 +147,38 @@ class TestIntervalNextRun:
 
 
 class TestGuessHumanizedCron:
-    """cron 人类可读描述：定时任务列表页展示本字段，裸 cron 对用户无意义。"""
+    """cron 人类可读描述：定时任务列表页展示本字段，裸 cron 对用户无意义。
+
+    形态识别**单一权威**是 `ScheduleIntentParser.humanize`（预览接口
+    `POST /admin/schedule-tasks/humanize` 与落库字段同源）。历史缺陷：本方法
+    曾自带一份更弱的识别，不认 `*/N` 步长，导致预览说「每3分钟」而列表显示
+    裸 `0 */3 * * * *`。
+    """
 
     def test_common_shapes_are_described(self, service):
-        assert service._guess_humanized("0 30 8 * * 1") == "每周一 08:30"
-        assert service._guess_humanized("0 0 9 * * *") == "每天 09:00"
-        assert service._guess_humanized("0 0 18 * * 1-5") == "工作日 18:00"
-        assert service._guess_humanized("0 15 3 5 * *") == "每月 5 号 03:15"
+        assert service._guess_humanized("0 30 8 * * 1") == "每周一 08:30:00"
+        assert service._guess_humanized("0 0 9 * * *") == "每天 09:00:00"
+        assert service._guess_humanized("0 0 18 * * 1-5") == "每周一至周五 18:00:00"
+        assert service._guess_humanized("0 15 3 5 * *") == "每月5号 03:15:00"
+        assert service._guess_humanized("0 0 9 1,15 * *") == "每月1号、15号 09:00:00"
 
-    def test_presets_keep_their_labels(self, service):
+    def test_step_shapes_are_described(self, service):
+        """`*/N` 步长形态必须可读——Agent 自建周期任务最常用此形态。"""
+        assert service._guess_humanized("0 */3 * * * *") == "每3分钟"
+        assert service._guess_humanized("0 * * * * *") == "每分钟"
+        assert service._guess_humanized("*/1 * * * * *") == "每1秒"
         assert service._guess_humanized("0 0 0 * * *") == "每天 00:00:00"
-        assert service._guess_humanized("*/1 * * * * *") == "每秒"
 
-    def test_unknown_expression_returned_as_is(self, service):
-        """不臆测复杂表达式：无法识别时原样返回，避免给用户错误的时间描述。"""
-        assert service._guess_humanized("0 0 9 1,15 * *") == "0 0 9 1,15 * *"
+    def test_complex_expression_falls_back_to_next_runs(self, service):
+        """形态识别不了的表达式不再原样返回裸 cron，而是给出接下来 3 次执行时间。"""
+        described = service._guess_humanized("0 30 8 1-15 * *")
+        assert described.startswith("下次执行：")
+        assert described.count("、") == 2
+
+    def test_invalid_expression_returned_as_is(self, service):
+        """表达式非法时原样返回（不臆测、不抛错中断创建流程）。"""
         assert service._guess_humanized("bad") == "bad"
+        assert service._guess_humanized("") == ""
 
 class TestAppTimezoneFromAdminConfig:
     """业务时区读取：admin runtime_limits.app_timezone 优先（env 仅兜底）。"""

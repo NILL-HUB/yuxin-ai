@@ -61,6 +61,7 @@ class AdminAgentPromptService:
         key = str(prompt_key or "").strip() or DEFAULT_ADMIN_AGENT_PROMPT_KEY
         variables: dict[str, str] = {
             "agent_name": principal.agent_name,
+            "current_time": self._format_now(),
             "granted_permissions": self._format_permissions(principal),
             "available_boards": self._format_available_boards(principal),
             "automation_policy": self._format_policy(principal),
@@ -101,6 +102,31 @@ class AdminAgentPromptService:
     def _format_permissions(principal: AdminAgentPrincipal) -> str:
         codes = sorted(principal.effective_permissions)
         return "、".join(codes) if codes else "（无：管理员尚未下放任何权限）"
+
+    @staticmethod
+    def _format_now() -> str:
+        """当前时间（业务时区），供 Agent 做时间换算与定时安排。
+
+        为什么必须注入：定时任务只接受 **cron 表达式**（无相对时间语义），而
+        Agent 要在无人值守时"安排下次唤醒"就必须把"3 分钟后"换成绝对时刻——
+        不知道"现在几点"时该指令不可执行。实测（2026-10-12）：Agent 因缺时间
+        而拒绝建任务，回问管理员"告诉我当前时间，我自行 +3 分钟"。
+
+        时区复用 ``schedule_task_service._app_timezone()``（admin
+        `runtime_limits.app_timezone` → env `APP_TIMEZONE` → 内置默认），
+        与定时任务的调度时区**同一事实源**，不另建第二套解析。
+        """
+        from datetime import UTC, datetime
+
+        from internal.service.schedule_task_service import _app_timezone
+
+        try:
+            moment = datetime.now(UTC).astimezone(_app_timezone())
+        except Exception:
+            # 时区解析失败不得让整轮对话以 error 帧结束：回退 UTC 并如实标注
+            moment = datetime.now(UTC)
+        weekday = "周一周二周三周四周五周六周日"[moment.weekday() * 2 : moment.weekday() * 2 + 2]
+        return f"{moment.strftime('%Y-%m-%d %H:%M:%S')} {moment.tzname() or 'UTC'}（{weekday}）"
 
     @staticmethod
     def _format_available_boards(principal: AdminAgentPrincipal) -> str:

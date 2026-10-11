@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
@@ -172,12 +172,17 @@ class ScheduleIntentParser:
         dom_fixed = dom.isdigit() or ("," in dom and all(tok.isdigit() for tok in dom.split(",")))
         if all(is_num(tok) for tok in (second, minute, hour)) and dom_fixed and all_star(month, dow):
             return f"每月{self._dom_desc(dom)} {int(hour):02d}:{int(minute):02d}:{int(second):02d}"
-        # 兜底：接下来 3 次执行时间（UTC 转 Asia/Shanghai）
-        base = datetime.now(UTC).replace(tzinfo=None)
+        # 兜底：接下来 3 次执行时间（按**业务时区**解释 cron，与调度器同源）
+        #
+        # 历史缺陷：此处曾把 cron 当 UTC 解释、再把结果硬转 Asia/Shanghai，与
+        # 调度器 `ScheduleTaskService.compute_next_run_at`（`_to_business_aware`
+        # 后交 croniter）不一致——非上海时区的部署会显示错误的下次执行时间。
+        from internal.service.schedule_task_service import _app_timezone
+
+        base = datetime.now(UTC).astimezone(_app_timezone())
         iterator = croniter(cron_expression, base, second_at_beginning=True)
-        tz_shanghai = ZoneInfo("Asia/Shanghai")
         formatted = "、".join(
-            item.replace(tzinfo=timezone.utc).astimezone(tz_shanghai).strftime("%Y-%m-%d %H:%M:%S")
+            item.astimezone(_app_timezone()).strftime("%Y-%m-%d %H:%M:%S")
             for item in (iterator.get_next(datetime) for _ in range(3))
         )
         return f"下次执行：{formatted}"
