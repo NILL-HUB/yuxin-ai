@@ -12,7 +12,7 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from ._refs import resolve_refs
+from ._refs import resolve_kb_ref, resolve_refs
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +62,14 @@ class VideoConcatTool(BaseTool):
 
         # 引用解析：知识库支持 UUID 与名称；每个素材同样支持 id 与名称
         # （模型常直接给「成品库」「今天也要加油-8s竖屏」这类名称）
-        resolved_kb, ref_error = resolve_refs(account_id, knowledge_base_id, "")
+        #
+        # 知识库**单独**解析：本工具要拼的是列表、素材逐个再解析；若复用
+        # `resolve_refs`（它同时要求素材非空）并传空素材，第一步必然返回
+        # 「缺少素材信息」，工具恒失败（2026-10-12 实测）。
+        resolved_kb_id, ref_error = resolve_kb_ref(account_id, knowledge_base_id)
         if ref_error is not None:
             return ref_error
-        knowledge_base_id = str(resolved_kb[0])
+        knowledge_base_id = str(resolved_kb_id)
 
         ids = []
         for raw_ref in (document_ids or []):

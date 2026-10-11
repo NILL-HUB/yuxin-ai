@@ -92,6 +92,16 @@ class VideoReassembleTool(BaseTool):
                 return json.dumps({"ok": False, "error": "段落序号必须是整数（1-based）"}, ensure_ascii=False)
             if seg < 0:
                 return json.dumps({"ok": False, "error": "段落序号不能为负"}, ensure_ascii=False)
+            # 片段里的 document_id 同样必须归一为 UUID：模型天然写名称
+            # （"用 E2E拼接验证 的第 2 段替换"），直接下发会在 SQL 层触发
+            # `invalid input syntax for type uuid` 并中止事务，任务以不可读
+            # 方式失败（2026-10-12 实测）。此前只归一了主素材、漏了片段内引用。
+            resolved_clip, clip_error = resolve_refs(
+                account_id, knowledge_base_id, str(clip.get("document_id"))
+            )
+            if clip_error is not None:
+                return clip_error
+            clip["document_id"] = str(resolved_clip[1])
 
         try:
             async_result = _load_task().delay(

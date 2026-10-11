@@ -27,18 +27,40 @@ def _stub_ref_resolver(monkeypatch):
     `test_knowledge_base_service.py::TestResolveKbAndDocumentRefs` 覆盖；
     此处若不打桩，工具会在无 app context 的单测里因账号不可用而提前返回，
     把「工具自身校验」的断言全部掩盖掉。
+
+    **替身必须忠实于生产契约**：`resolve_refs` 在素材为空时返回可读错误
+    （生产实现如此），`resolve_kb_ref` 仅解析知识库。历史教训：替身曾写成
+    `lambda a, kb, doc: ((kb, doc), None)`——无视素材为空也"成功"，于是
+    `video_concat` 第一步传空素材必然失败的真实缺陷被单测掩盖（2026-10-12）。
     """
+    import json as _json
+
     import internal.core.tools.builtin_tools.providers.video_edit_tools._refs as refs
 
-    monkeypatch.setattr(
-        refs,
-        "resolve_refs",
-        lambda account_id, kb, doc: ((kb, doc), None),
-    )
+    def _fake_resolve_refs(account_id, kb, doc):
+        if not str(doc or "").strip():
+            return None, _json.dumps(
+                {"ok": False, "error": "缺少素材信息：请提供素材 id 或名称"},
+                ensure_ascii=False,
+            )
+        return (kb, doc), None
+
+    def _fake_resolve_kb_ref(account_id, kb):
+        if not str(kb or "").strip():
+            return None, _json.dumps(
+                {"ok": False, "error": "缺少知识库信息：请提供知识库 id 或名称"},
+                ensure_ascii=False,
+            )
+        return kb, None
+
+    monkeypatch.setattr(refs, "resolve_refs", _fake_resolve_refs)
+    monkeypatch.setattr(refs, "resolve_kb_ref", _fake_resolve_kb_ref)
     for module_name in ("video_trim", "video_concat", "video_subtitle", "video_reassemble"):
         module = importlib.import_module(f"{_PKG}.{module_name}")
         if hasattr(module, "resolve_refs"):
             monkeypatch.setattr(module, "resolve_refs", refs.resolve_refs)
+        if hasattr(module, "resolve_kb_ref"):
+            monkeypatch.setattr(module, "resolve_kb_ref", refs.resolve_kb_ref)
 
 
 def _capture_delay(monkeypatch, module):
@@ -161,6 +183,35 @@ def test_concat_tool_dispatches_in_order(monkeypatch):
     tool = video_concat.video_concat(account_id="acc")
     json.loads(tool._run(knowledge_base_id="kb", document_ids=["d3", "d1"], name="合片"))
     assert captured["args"][1] == ["d3", "d1"]
+
+
+def test_concat_tool_resolves_knowledge_base_without_document(monkeypatch):
+    """知识库解析不得要求同时给出素材——本工具要拼的是列表。
+
+    回归锁（2026-10-12 实测缺陷）：工具曾用 `resolve_refs(acc, kb, "")` 解析
+    知识库，而该入口在素材为空时返回「缺少素材信息」⇒ 拼接第一步必然失败，
+    工具恒不可用。既有单测因替身无视空素材而全绿。
+    """
+    captured = _capture_delay(monkeypatch, video_concat)
+    tool = video_concat.video_concat(account_id="acc")
+
+    payload = json.loads(
+        tool._run(knowledge_base_id="成品库", document_ids=["d1", "d2"], name="合片")
+    )
+
+    assert payload["ok"] is True
+    assert captured["args"][0] == "成品库"  # 知识库引用透传给任务
+    assert captured["args"][1] == ["d1", "d2"]
+
+
+def test_concat_tool_reports_unresolvable_knowledge_base():
+    """知识库解析失败时给可读错误，不派发任务。"""
+    tool = video_concat.video_concat(account_id="acc")
+
+    payload = json.loads(tool._run(knowledge_base_id="", document_ids=["d1", "d2"]))
+
+    assert payload["ok"] is False
+    assert "知识库" in payload["error"]
 
 
 def test_subtitle_tool_dispatches_none_cues_for_auto_generation(monkeypatch):
@@ -398,6 +449,67 @@ def test_reassemble_tool_dispatches_parsed_clips(monkeypatch):
     assert payload["task_id"] == "task-1"
     assert captured["args"][2] == [{"document_id": "doc-2", "segment_index": 2}], "clips 应解析为列表透传"
     assert captured["args"][3] == "重排"
+
+
+def test_reassemble_tool_resolves_clip_document_names(monkeypatch):
+    """片段内的 document_id 也必须归一：模型写名称，任务按 UUID 查询。
+
+    回归锁（2026-10-12 实测缺陷）：工具只归一了主素材，片段内引用原样下发，
+    SQL 层触发 `invalid input syntax for type uuid: "E2E拼接验证"` 并中止事务，
+    任务以不可读方式失败（`DataError`）。
+
+    替身把解析结果标记为 ``resolved:<name>``，用于证明片段内引用**确实过了
+    解析**（而非原样透传）。
+    """
+    captured = _capture_delay(monkeypatch, video_reassemble)
+    monkeypatch.setattr(
+        video_reassemble,
+        "resolve_refs",
+        lambda account_id, kb, doc: ((f"kb:{kb}", f"resolved:{doc}"), None),
+    )
+    tool = video_reassemble.video_reassemble(account_id="acc")
+
+    payload = json.loads(
+        tool._run(
+            knowledge_base_id="成品库", document_id="E2E拼接验证",
+            clips='[{"document_id": "E2E拼接验证", "segment_index": 2},'
+                  ' {"document_id": "今天也要加油-8s竖屏", "segment_index": 1}]',
+            name="重排",
+        )
+    )
+
+    assert payload["ok"] is True
+    assert captured["args"][1] == "resolved:E2E拼接验证", "主素材应归一"
+    assert [clip["document_id"] for clip in captured["args"][2]] == [
+        "resolved:E2E拼接验证",
+        "resolved:今天也要加油-8s竖屏",
+    ], "片段内引用必须逐个归一，不得原样透传"
+
+
+def test_reassemble_tool_reports_clip_reference_failure(monkeypatch):
+    """片段引用解析失败时给可读错误，不派发任务。"""
+    import json as _json
+
+    captured = _capture_delay(monkeypatch, video_reassemble)
+    monkeypatch.setattr(
+        video_reassemble,
+        "resolve_refs",
+        lambda account_id, kb, doc: (
+            (None, _json.dumps({"ok": False, "error": "找不到素材「x」"}, ensure_ascii=False))
+            if str(doc) == "x"
+            else ((kb, doc), None)
+        ),
+    )
+    tool = video_reassemble.video_reassemble(account_id="acc")
+
+    payload = json.loads(
+        tool._run(knowledge_base_id="kb", document_id="d",
+                  clips='[{"document_id": "x", "segment_index": 1}]')
+    )
+
+    assert payload["ok"] is False
+    assert "找不到素材" in payload["error"]
+    assert captured == {}, "解析失败不得派发任务"
 
 
 def test_reassemble_tool_forwards_chat_context_to_celery(monkeypatch):

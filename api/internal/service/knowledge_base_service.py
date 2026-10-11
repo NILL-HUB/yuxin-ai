@@ -172,39 +172,14 @@ class KnowledgeBaseService(BaseService):
         Raises:
             NotFoundException: 解析不到，异常文案列出可选项，便于模型自行纠正。
         """
-        kb_id = self._coerce_uuid(knowledge_base_ref)
-        if kb_id is not None:
-            base = self.get_user_content_base(kb_id, account)
-        else:
-            name = str(knowledge_base_ref or "").strip()
-            if not name:
-                raise NotFoundException("缺少知识库信息：请提供知识库 id 或名称")
-            candidates = (
-                self.db.session.query(KnowledgeBase)
-                .filter(
-                    KnowledgeBase.owner_account_id == account.id,
-                    KnowledgeBase.knowledge_scope == KnowledgeScope.USER_CONTENT.value,
-                    KnowledgeBase.name == name,
-                )
-                .all()
-            )
-            if not candidates:
-                raise NotFoundException(f"找不到知识库「{name}」：请确认名称，或直接提供知识库 id")
-            # 同名时优先系统预置成品库（created_from=render_output）
-            base = next(
-                (
-                    item for item in candidates
-                    if str(getattr(item, "created_from", "") or "") == KnowledgeCreatedFrom.RENDER_OUTPUT.value
-                ),
-                candidates[0],
-            )
+        base_id = self.resolve_knowledge_base_ref(account, knowledge_base_ref)
 
         doc_id = self._coerce_uuid(document_ref)
         if doc_id is not None:
             document = self.get(KnowledgeDocument, doc_id)
-            if document is None or str(document.knowledge_base_id) != str(base.id):
+            if document is None or str(document.knowledge_base_id) != str(base_id):
                 raise NotFoundException("素材不存在或不属于该知识库")
-            return base.id, document.id
+            return base_id, document.id
 
         doc_name = str(document_ref or "").strip()
         if not doc_name:
@@ -212,17 +187,59 @@ class KnowledgeBaseService(BaseService):
         document = (
             self.db.session.query(KnowledgeDocument)
             .filter(
-                KnowledgeDocument.knowledge_base_id == base.id,
+                KnowledgeDocument.knowledge_base_id == base_id,
                 KnowledgeDocument.name == doc_name,
             )
             .order_by(KnowledgeDocument.created_at.desc())
             .first()
         )
         if document is None:
+            base = self.get(KnowledgeBase, base_id)
             raise NotFoundException(
-                f"知识库「{base.name}」里找不到素材「{doc_name}」：请确认素材名称，或直接提供素材 id"
+                f"知识库「{getattr(base, 'name', base_id)}」里找不到素材「{doc_name}」："
+                "请确认素材名称，或直接提供素材 id"
             )
-        return base.id, document.id
+        return base_id, document.id
+
+    def resolve_knowledge_base_ref(self, account: Account, knowledge_base_ref) -> UUID:
+        """**仅**解析知识库引用（UUID 或名称）→ 归属校验后的 UUID。
+
+        与 `resolve_kb_and_document_refs` 拆开的原因：拼接（video_concat）等
+        场景只需要先确定知识库，素材是**列表**、逐个再解析；若复用「同时解析
+        素材」的入口并传空素材，会被素材分支的可读错误挡住，工具第一步必然
+        失败（2026-10-12 实测：`video_concat` 恒返回「缺少素材信息」）。
+        两条入口共用同一份知识库解析逻辑，不存在第二套实现。
+
+        Raises:
+            NotFoundException: 缺少引用、找不到、或非本人 user_content 库。
+        """
+        kb_id = self._coerce_uuid(knowledge_base_ref)
+        if kb_id is not None:
+            return self.get_user_content_base(kb_id, account).id
+
+        name = str(knowledge_base_ref or "").strip()
+        if not name:
+            raise NotFoundException("缺少知识库信息：请提供知识库 id 或名称")
+        candidates = (
+            self.db.session.query(KnowledgeBase)
+            .filter(
+                KnowledgeBase.owner_account_id == account.id,
+                KnowledgeBase.knowledge_scope == KnowledgeScope.USER_CONTENT.value,
+                KnowledgeBase.name == name,
+            )
+            .all()
+        )
+        if not candidates:
+            raise NotFoundException(f"找不到知识库「{name}」：请确认名称，或直接提供知识库 id")
+        # 同名时优先系统预置成品库（created_from=render_output）
+        base = next(
+            (
+                item for item in candidates
+                if str(getattr(item, "created_from", "") or "") == KnowledgeCreatedFrom.RENDER_OUTPUT.value
+            ),
+            candidates[0],
+        )
+        return base.id
 
     @staticmethod
     def _coerce_uuid(value) -> UUID | None:
