@@ -257,7 +257,8 @@ class TestAudioService:
 
         assert captured["kwargs"]["data"]["model"] == "OpenAI/whisper-large-v3"
 
-    def test_audio_to_text_should_use_gpt_transcribe_model_when_env_enabled(self, monkeypatch):
+    def test_audio_to_text_should_prefer_admin_configured_model_over_env(self, monkeypatch):
+        """admin 配置的 ASR 模型优先于 env 开关（2026-10-11 反转：原 env 覆盖 admin 配置）。"""
         monkeypatch.setenv("GPT_TRANSCRIBE_ENABLED", "1")
         service = _build_service()
         captured = {}
@@ -282,7 +283,30 @@ class TestAudioService:
 
         service.audio_to_text(audio)
 
-        assert captured["kwargs"]["data"]["model"] == "OpenAI/whisper-large-v3"
+        # _build_service 的凭证里已配置 ASR 模型（TeleAI/TeleSpeechASR）→ 以 admin 为准
+        assert captured["kwargs"]["data"]["model"] == "TeleAI/TeleSpeechASR"
+
+    def test_resolve_asr_model_priority_order(self, monkeypatch):
+        """ASR 模型解析优先级：显式 model > provider 协议 > admin 配置 > env 兜底 > 内置默认。"""
+        from internal.service.audio_service import AudioService
+
+        monkeypatch.delenv("GPT_TRANSCRIBE_ENABLED", raising=False)
+        monkeypatch.delenv("GPT_TRANSCRIBE_MODEL", raising=False)
+
+        # 调用方显式指定最高优先
+        assert AudioService._resolve_asr_model(
+            provider="SiliconFlow", model="explicit-model", configured_model="admin-model"
+        ) == "explicit-model"
+        # provider 即 OpenAI 转写协议：模型名取 env 或内置默认
+        assert AudioService._resolve_asr_model(provider="gpt_transcribe") == "OpenAI/whisper-large-v3"
+        # admin 配置优先于 env 兜底
+        assert AudioService._resolve_asr_model(configured_model="admin-model") == "admin-model"
+        # admin 未配置 + env 开关打开 → env 兜底
+        monkeypatch.setenv("GPT_TRANSCRIBE_ENABLED", "1")
+        assert AudioService._resolve_asr_model() == "OpenAI/whisper-large-v3"
+        # 都没配置 → 内置默认 ASR 模型
+        monkeypatch.delenv("GPT_TRANSCRIBE_ENABLED", raising=False)
+        assert AudioService._resolve_asr_model() == "TeleAI/TeleSpeechASR"
 
     def test_audio_to_text_should_respect_explicit_model(self, monkeypatch):
         service = _build_service()

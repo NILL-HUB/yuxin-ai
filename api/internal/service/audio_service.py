@@ -108,20 +108,27 @@ class AudioService(BaseService):
     ) -> str:
         """按 provider 解析 ASR 模型名。
 
-        显式 model 优先；provider 为 gpt_transcribe/gpt-transcribe 或环境变量
-        GPT_TRANSCRIBE_ENABLED 打开时使用 GPT_TRANSCRIBE_MODEL（默认
-        OpenAI/whisper-large-v3）；其余回落到凭证里配置的模型或默认模型。
+        优先级：调用方显式 model > provider=gpt_transcribe（协议即 OpenAI 转写，
+        模型名取 GPT_TRANSCRIBE_MODEL 或内置默认）> admin 凭证里配置的模型
+        （configured_model）> env 首启兜底（GPT_TRANSCRIBE_ENABLED + MODEL）
+        > 内置默认。
+
+        历史实现里 env 开关 GPT_TRANSCRIBE_ENABLED 优先于 admin 配置的模型，
+        会让管理员在 admin 改的 ASR 模型被 env 静默覆盖；现反转为 admin 优先，
+        env 仅作首启兜底（admin 未配置模型时）。
         """
         normalized_model = str(model or "").strip()
         if normalized_model:
             return normalized_model
         normalized_provider = str(provider or "").strip().lower().replace("-", "_")
-        if (
-            normalized_provider in _GPT_TRANSCRIBE_PROVIDERS
-            or AudioService._env_flag("GPT_TRANSCRIBE_ENABLED")
-        ):
+        if normalized_provider in _GPT_TRANSCRIBE_PROVIDERS:
             return os.getenv("GPT_TRANSCRIBE_MODEL", "").strip() or DEFAULT_GPT_TRANSCRIBE_MODEL
-        return str(configured_model or "").strip() or DEFAULT_ASR_MODEL
+        configured = str(configured_model or "").strip()
+        if configured:
+            return configured
+        if AudioService._env_flag("GPT_TRANSCRIBE_ENABLED"):
+            return os.getenv("GPT_TRANSCRIBE_MODEL", "").strip() or DEFAULT_GPT_TRANSCRIBE_MODEL
+        return DEFAULT_ASR_MODEL
 
     @staticmethod
     def _resolve_tts_model() -> str:

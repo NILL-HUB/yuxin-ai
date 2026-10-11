@@ -39,10 +39,32 @@ def _request_redis_key(request_id: str) -> str:
     return f"{_REQUEST_REDIRECT_PREFIX}{request_id}"
 
 
+def _runtime_limit(key: str, env_name: str, default: int) -> int:
+    """读运行时限额：admin runtime_limits 优先 → env 首启兜底 → 内置默认。"""
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        admin_value = GlobalControlConfigService.get_runtime_limit(key)
+        if admin_value is not None:
+            return admin_value
+    except Exception:
+        logger.debug("读取运行时限额失败，回退 env: key=%s", key, exc_info=True)
+    try:
+        return int(os.getenv(env_name, "") or default)
+    except (TypeError, ValueError):
+        return default
+
+
 def set_redirect(confirmation_id: str, message: str) -> bool:
     """写入纠正消息；返回是否写入成功（Redis 不可用时返回 False）。"""
     try:
-        ttl = int(os.getenv("TOOL_CONFIRMATION_WAIT_SECONDS", _DEFAULT_TTL_SECONDS) or _DEFAULT_TTL_SECONDS)
+        ttl = _runtime_limit(
+            "tool_confirmation_wait_seconds",
+            "TOOL_CONFIRMATION_WAIT_SECONDS",
+            _DEFAULT_TTL_SECONDS,
+        )
         _redis().setex(_redis_key(confirmation_id), max(60, ttl), message)
         return True
     except Exception:
@@ -66,12 +88,10 @@ def consume_redirect(confirmation_id: str) -> str:
 
 def set_request_redirect(request_id: str, message: str) -> bool:
     """按执行 request_id 暂存纠正消息，供 Agent 任意执行阶段轮前注入。"""
-    ttl = int(
-        os.getenv(
-            "MIDTURN_REDIRECT_TTL_SECONDS",
-            _DEFAULT_REQUEST_TTL_SECONDS,
-        )
-        or _DEFAULT_REQUEST_TTL_SECONDS
+    ttl = _runtime_limit(
+        "midturn_redirect_ttl_seconds",
+        "MIDTURN_REDIRECT_TTL_SECONDS",
+        _DEFAULT_REQUEST_TTL_SECONDS,
     )
     try:
         _redis().setex(_request_redis_key(request_id), max(30, ttl), message)

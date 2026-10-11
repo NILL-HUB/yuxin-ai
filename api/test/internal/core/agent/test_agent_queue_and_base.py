@@ -226,7 +226,13 @@ def test_agent_queue_manager_listen_should_yield_items_and_emit_ping(monkeypatch
 def test_agent_queue_manager_listen_should_emit_timeout_and_stop(monkeypatch):
     redis_client = _FakeRedis()
     monkeypatch.setattr("app.http.module.injector", _FakeInjector(redis_client))
-    monkeypatch.setenv("AGENT_LISTEN_TIMEOUT_SECONDS", "600")
+    # 等待窗口已收编 admin（runtime_limits.agent_listen_timeout_seconds，env 仅兜底），
+    # 单测显式钉住 600s，避免随部署配置变化（真实 admin 值 86400 会让 601s 不再超时）
+    monkeypatch.setattr(
+        AgentQueueManager,
+        "_read_listen_timeout_seconds",
+        classmethod(lambda cls: 600),
+    )
     manager = AgentQueueManager(user_id=uuid4(), invoke_from=InvokeFrom.WEB_APP)
     task_id = uuid4()
     manager.queue(task_id).put(None)

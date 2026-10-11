@@ -751,25 +751,21 @@ def _worker_recycle_endpoint(account_id: Any = None) -> tuple[str, str]:
     2. 静态 `DESKTOP_BRIDGE_URL` / `DESKTOP_BRIDGE_TOKEN` 回退；
     3. 兼容既有部署的 `OS_AUTOMATION_URL` / `OS_AUTOMATION_TOKEN`。
 
-    历史缺陷：本函数曾只读静态 env，导致「agent 删了本机文件 → 用户在平台回收站
-    里恢复/销毁」在纯动态注册（未配静态 env）场景下必然失败——功能入口存在、
-    执行路径却断。修复后与工具侧同源，不再出现两套解析不一致。
+    `OS_AUTOMATION_*` 静态回退统一走 `get_tool_credential`（admin 凭证优先 → env 兜底）：
+    此前裸读 env 会让管理员在 `/admin/tools` 为 host_os 配的凭证在这条链路上不生效。
+    `DESKTOP_BRIDGE_*` 静态回退已由 `resolve_desktop_bridge` 内部完成，此处不重复。
     """
-    import os as _os
-
     from internal.service.desktop_bridge_resolver import resolve_desktop_bridge
+    from internal.service.tool_credential_resolver import get_tool_credential
 
     resolved = resolve_desktop_bridge(account_id, purpose="/recycle")
     if resolved:
         origin, token = resolved
         return origin.rstrip("/") + "/recycle", token
 
-    bridge_url = _os.getenv("DESKTOP_BRIDGE_URL", "").strip()
-    bridge_token = _os.getenv("DESKTOP_BRIDGE_TOKEN", "").strip()
-    if bridge_url and bridge_token:
-        return bridge_url.rstrip("/") + "/recycle", bridge_token
-    endpoint = _os.getenv("OS_AUTOMATION_URL", "").strip()
-    token = _os.getenv("OS_AUTOMATION_TOKEN", "").strip()
+    # 兼容既有部署的 OS_AUTOMATION_* 命名（同一宿主 worker 端点）
+    endpoint = get_tool_credential("OS_AUTOMATION_URL")
+    token = get_tool_credential("OS_AUTOMATION_TOKEN")
     return endpoint.rstrip("/") + "/recycle" if endpoint else "", token
 
 

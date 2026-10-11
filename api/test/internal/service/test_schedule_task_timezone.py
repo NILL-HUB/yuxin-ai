@@ -164,3 +164,35 @@ class TestGuessHumanizedCron:
         assert service._guess_humanized("0 0 9 1,15 * *") == "0 0 9 1,15 * *"
         assert service._guess_humanized("bad") == "bad"
 
+class TestAppTimezoneFromAdminConfig:
+    """业务时区读取：admin runtime_limits.app_timezone 优先（env 仅兜底）。"""
+
+    def test_admin_timezone_wins_over_env(self, monkeypatch):
+        from internal.service import schedule_task_service as mod
+
+        monkeypatch.setattr(
+            "internal.service.global_control_config_service.GlobalControlConfigService.get_config",
+            lambda self, section: {"app_timezone": "UTC"} if section == "runtime_limits" else {},
+        )
+        monkeypatch.setenv("APP_TIMEZONE", "Asia/Tokyo")
+        assert str(mod._app_timezone()) == "UTC"
+
+    def test_invalid_admin_timezone_falls_back_to_env(self, monkeypatch):
+        from internal.service import schedule_task_service as mod
+
+        monkeypatch.setattr(
+            "internal.service.global_control_config_service.GlobalControlConfigService.get_config",
+            lambda self, section: {"app_timezone": "Not/AZone"} if section == "runtime_limits" else {},
+        )
+        monkeypatch.setenv("APP_TIMEZONE", "Asia/Tokyo")
+        assert str(mod._app_timezone()) == "Asia/Tokyo"
+
+    def test_invalid_env_timezone_falls_back_to_default(self, monkeypatch):
+        from internal.service import schedule_task_service as mod
+
+        monkeypatch.setattr(
+            "internal.service.global_control_config_service.GlobalControlConfigService.get_config",
+            lambda self, section: {},
+        )
+        monkeypatch.setenv("APP_TIMEZONE", "Not/AZone")
+        assert str(mod._app_timezone()) == mod.APP_DEFAULT_TIMEZONE

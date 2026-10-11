@@ -124,13 +124,26 @@ def cleanup_stale_runs(self):
     from internal.extension.database_extension import db
     from internal.model import ScheduleTaskRun
 
+    # 阈值读取：admin runtime_limits.schedule_stale_run_hours 优先 → env 首启兜底 → 8h
     stale_hours = 8
-    raw_hours = os.getenv("SCHEDULE_STALE_RUN_HOURS", "").strip()
-    if raw_hours:
-        try:
-            stale_hours = int(raw_hours)
-        except (TypeError, ValueError):
-            pass
+    admin_hours = None
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        admin_hours = GlobalControlConfigService.get_runtime_limit("schedule_stale_run_hours")
+    except Exception:
+        admin_hours = None
+    if admin_hours is not None:
+        stale_hours = admin_hours
+    else:
+        raw_hours = os.getenv("SCHEDULE_STALE_RUN_HOURS", "").strip()
+        if raw_hours:
+            try:
+                stale_hours = int(raw_hours)
+            except (TypeError, ValueError):
+                pass
 
     try:
         threshold = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=stale_hours)

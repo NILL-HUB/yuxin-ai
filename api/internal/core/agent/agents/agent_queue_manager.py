@@ -189,7 +189,24 @@ class AgentQueueManager:
 
     @classmethod
     def _read_listen_timeout_seconds(cls) -> int:
-        """读取监听超时时间，默认放宽到长任务可完成的范围。"""
+        """读取监听超时时间，默认放宽到长任务可完成的范围。
+
+        优先级：admin 全局控制配置 runtime_limits.agent_listen_timeout_seconds
+        > 环境变量 AGENT_LISTEN_TIMEOUT_SECONDS（首启兜底）> 内置默认。
+        """
+        try:
+            from internal.service.global_control_config_service import (
+                GlobalControlConfigService,
+            )
+
+            admin_value = GlobalControlConfigService.get_runtime_limit(
+                "agent_listen_timeout_seconds"
+            )
+        except Exception:
+            admin_value = None
+        if admin_value is not None:
+            return admin_value
+
         raw_value = str(os.getenv("AGENT_LISTEN_TIMEOUT_SECONDS", "")).strip()
         if not raw_value:
             return cls._DEFAULT_LISTEN_TIMEOUT_SECONDS

@@ -36,7 +36,6 @@ services:
       # HTTP 层已 100% 迁移到 Quart（uvicorn 多 worker 承载）
       ASGI_WORKER_AMOUNT: 2
       # HTTP 单栈：Quart（uvicorn）承载全部 HTTP，Http 容器仅作依赖宿主
-      SKILL_CATALOG_SYNC_ENABLED: 'true'
       MIGRATION_ENABLED: 'true'
       SYSTEM_ACCESS_WORKSPACE: /app/api/storage/system_access_workspace
       # kkFileView 预览：其服务端下载文件时使用的内网可达基础地址
@@ -46,10 +45,8 @@ services:
       # Redis 连接使用 Docker 服务名
       REDIS_HOST: llmops-redis
       REDIS_PORT: 6379
-      # 进程级 checkpoint：以会话维度启用 LangGraph Redis 断点续传 + 工具执行登记表
-      # （依赖 redis:8 内置 RediSearch FT.* 模块）。固化在此处（environment 优先于
-      # env_file），即使 api/.env 丢失或未配置该键也能稳定生效。
-      AGENT_CHECKPOINT_BY_CONVERSATION: '1'
+      # 进程级 checkpoint 的会话级开关已迁 admin（全局控制配置 agent_checkpoint.enabled），
+      # 不再经 env 注入（依赖 redis:8 内置 RediSearch FT.* 模块）。
       # Neo4j 连接（记忆系统 TKG）
       NEO4J_URI: bolt://llmops-neo4j:7687
       NEO4J_USER: ${NEO4J_USER:-neo4j}
@@ -104,8 +101,7 @@ services:
       # Redis 连接使用 Docker 服务名
       REDIS_HOST: llmops-redis
       REDIS_PORT: 6379
-      # 进程级 checkpoint：会话维度启用（与 llmops-api 一致）
-      AGENT_CHECKPOINT_BY_CONVERSATION: '1'
+      # 进程级 checkpoint 的会话级开关已迁 admin（与 llmops-api 一致）
       # Neo4j 连接（记忆系统 TKG）
       NEO4J_URI: bolt://llmops-neo4j:7687
       NEO4J_USER: ${NEO4J_USER:-neo4j}

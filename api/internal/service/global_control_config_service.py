@@ -35,6 +35,17 @@ DEFAULT_CONFIGS: dict[str, dict] = {
     "image_request_policy": {"policy": "strict"},
     "vision_fallback": {"provider": "", "model": ""},
     "model_key_pool": {"failure_threshold": 3, "cooldown_seconds": 300},
+    # 运行时限额与调度：Agent 事件监听 / 审批等待 / 纠偏时效 / 僵尸任务判定 / 调度时区。
+    # 这些参数原为 env-only（AGENT_LISTEN_TIMEOUT_SECONDS / TOOL_CONFIRMATION_WAIT_SECONDS /
+    # MIDTURN_REDIRECT_TTL_SECONDS / SCHEDULE_STALE_RUN_HOURS / APP_TIMEZONE），
+    # 2026-10-11 随「env 对 admin 覆盖点清理」收编进 admin（env 仅作首启兜底）。
+    "runtime_limits": {
+        "agent_listen_timeout_seconds": 86400,
+        "tool_confirmation_wait_seconds": 1200,
+        "midturn_redirect_ttl_seconds": 600,
+        "schedule_stale_run_hours": 8,
+        "app_timezone": "Asia/Shanghai",
+    },
     # 路由决策置信度门控：LLM 路由/分类结果置信度低于阈值时回退保守路径。
     # 默认 0.0 表示不门控（保持既有行为），由管理员按模型置信度分布调高后生效。
     "routing_confidence": {
@@ -53,6 +64,13 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "image_request_policy": {"policy": str},
     "vision_fallback": {"provider": str, "model": str},
     "model_key_pool": {"failure_threshold": int, "cooldown_seconds": int},
+    "runtime_limits": {
+        "agent_listen_timeout_seconds": int,
+        "tool_confirmation_wait_seconds": int,
+        "midturn_redirect_ttl_seconds": int,
+        "schedule_stale_run_hours": int,
+        "app_timezone": str,
+    },
     "routing_confidence": {
         "task_classification_min_confidence": float,
         "intent_recognition_min_confidence": float,
@@ -73,15 +91,55 @@ SUPPORTED_SECTIONS = frozenset(DEFAULT_CONFIGS)
 _POLICY_OPTIONS = {"strict", "auto_upgrade"}
 
 
+def _is_valid_timezone(name: str) -> bool:
+    """校验 IANA 时区名（调度 cron 解释依赖它，非法值会让定时任务直接崩）。"""
+    try:
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(str(name or "").strip())
+        return True
+    except Exception:
+        return False
+
+
 class GlobalControlConfigService:
     """全局控制配置：单行记录（id=1），configs JSONB 按 section 分组持久化。"""
+
+    # runtime_limits 的进程内短缓存：core 运行时（事件监听超时、纠偏 TTL、调度时区等）
+    # 读取频次高，避免每次调用都打一次 DB；admin 更新时立即失效。
+    _RUNTIME_LIMIT_CACHE_TTL = 30.0
+    _runtime_limit_cache: dict = {}
 
     def __init__(self, session=None):
         self.session = session or db.session
 
-    # ------------------------------------------------------------------
-    # 查询
-    # ------------------------------------------------------------------
+    @classmethod
+    def get_runtime_limit(cls, key: str) -> int | None:
+        """读取 runtime_limits 板块的整数项（admin 权威，>0 才有效）。
+
+        返回 None 表示「DB 不可用 / 该项无效」——由调用方回退 env 首启兜底或内置默认；
+        调度时区等非整数字段请直接 `get_config("runtime_limits")` 读取。
+        """
+        import time as _time
+
+        cached = cls._runtime_limit_cache.get(key)
+        now = _time.monotonic()
+        if cached is not None and (now - cached[1]) < cls._RUNTIME_LIMIT_CACHE_TTL:
+            return cached[0]
+        try:
+            value = cls().get_config("runtime_limits").get(key)
+            parsed = int(value)
+            if parsed <= 0:
+                return None
+        except Exception:
+            return None
+        cls._runtime_limit_cache[key] = (parsed, now)
+        return parsed
+
+    @classmethod
+    def _invalidate_runtime_limit_cache(cls) -> None:
+        cls._runtime_limit_cache.clear()
+
     def _row(self) -> GlobalControlConfig:
         row = self.session.query(GlobalControlConfig).filter(GlobalControlConfig.id == 1).one_or_none()
         if row is None:
@@ -147,6 +205,9 @@ class GlobalControlConfigService:
         if section == "image_request_policy" and cfg["policy"] not in _POLICY_OPTIONS:
             raise ValueError(f"图像请求策略仅支持: {'/'.join(sorted(_POLICY_OPTIONS))}")
 
+        if section == "runtime_limits" and not _is_valid_timezone(cfg["app_timezone"]):
+            raise ValueError(f"调度时区无效: {cfg['app_timezone']}（需 IANA 名称，如 Asia/Shanghai）")
+
         for key in _UNIT_INTERVAL_FIELDS.get(section, ()):
             if not 0.0 <= cfg[key] <= 1.0:
                 raise ValueError(f"{key} 必须在 0 到 1 之间")
@@ -156,6 +217,9 @@ class GlobalControlConfigService:
         all_configs[section] = cfg
         row.configs = all_configs
         self.session.commit()
+        # 运行时限额缓存立即失效，避免 admin 改完仍按旧值跑最多 30s
+        if section == "runtime_limits":
+            self._invalidate_runtime_limit_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 

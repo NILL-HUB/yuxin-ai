@@ -247,3 +247,82 @@ def test_approval_suspend_resume_rejects_non_bool():
         assert "必须是布尔值" in str(exc)
     else:  # pragma: no cover - 断言分支
         raise AssertionError("非布尔值应被拒绝")
+
+
+def test_runtime_limits_section_registered_with_defaults():
+    """运行时限额与调度（2026-10-11 从 env 收编）：section 与默认值必须与迁移前一致。"""
+    assert "runtime_limits" in SUPPORTED_SECTIONS
+    assert DEFAULT_CONFIGS["runtime_limits"] == {
+        "agent_listen_timeout_seconds": 86400,
+        "tool_confirmation_wait_seconds": 1200,
+        "midturn_redirect_ttl_seconds": 600,
+        "schedule_stale_run_hours": 8,
+        "app_timezone": "Asia/Shanghai",
+    }
+    assert _service().get_config("runtime_limits")["app_timezone"] == "Asia/Shanghai"
+
+
+def test_update_runtime_limits_accepts_valid_values():
+    svc = _service()
+    cfg = svc.update_config(
+        "runtime_limits",
+        {
+            "agent_listen_timeout_seconds": 3600,
+            "tool_confirmation_wait_seconds": 600,
+            "midturn_redirect_ttl_seconds": 300,
+            "schedule_stale_run_hours": 4,
+            "app_timezone": "UTC",
+        },
+    )
+    assert cfg["agent_listen_timeout_seconds"] == 3600
+    assert cfg["app_timezone"] == "UTC"
+    # 未提交的字段保持默认
+    assert svc.get_config("runtime_limits")["midturn_redirect_ttl_seconds"] == 300
+
+
+def test_update_runtime_limits_rejects_invalid_timezone():
+    import pytest
+
+    with pytest.raises(ValueError, match="调度时区无效"):
+        _service().update_config("runtime_limits", {"app_timezone": "Not/AZone"})
+
+
+def test_update_runtime_limits_rejects_non_positive_values():
+    import pytest
+
+    with pytest.raises(ValueError, match="必须大于 0"):
+        _service().update_config("runtime_limits", {"schedule_stale_run_hours": 0})
+
+
+def test_get_runtime_limit_reads_section_and_signals_missing(monkeypatch):
+    """core 运行时读取入口：有值时返回整数，DB 异常时返回 None（由调用方回退 env）。"""
+
+    class _Svc(GlobalControlConfigService):
+        def __init__(self):  # noqa: D107 - 测试替身不接 session
+            pass
+
+        def get_config(self, section):
+            if section == "runtime_limits":
+                return {"agent_listen_timeout_seconds": 120}
+            return {}
+
+    GlobalControlConfigService._runtime_limit_cache.clear()
+    monkeypatch.setattr(
+        GlobalControlConfigService,
+        "get_config",
+        _Svc.get_config,
+    )
+    assert GlobalControlConfigService.get_runtime_limit("agent_listen_timeout_seconds") == 120
+    assert GlobalControlConfigService.get_runtime_limit("not_a_key") is None
+    GlobalControlConfigService._runtime_limit_cache.clear()
+
+
+def test_get_runtime_limit_returns_none_when_db_unavailable(monkeypatch):
+    GlobalControlConfigService._runtime_limit_cache.clear()
+
+    def _boom(self, _section):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(GlobalControlConfigService, "get_config", _boom)
+    assert GlobalControlConfigService.get_runtime_limit("schedule_stale_run_hours") is None
+    GlobalControlConfigService._runtime_limit_cache.clear()

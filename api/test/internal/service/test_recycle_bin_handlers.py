@@ -147,18 +147,33 @@ class TestWorkerRecycleEndpointResolution:
         assert token == "dynamic-token"
         assert calls["account_id"] == "acct-1"
 
-    def test_falls_back_to_static_when_no_dynamic_device(self, monkeypatch):
+    def test_falls_back_to_unified_credential_entry_when_no_dynamic_device(self, monkeypatch):
+        """无动态设备时，静态回退必须走统一凭证入口（admin 优先 → env 兜底）。
+
+        历史缺陷：本函数裸读 env，管理员在 /admin/tools 为 host_os 配的凭证在这条链路上不生效。
+        """
         monkeypatch.setattr(
             "internal.service.desktop_bridge_resolver.resolve_desktop_bridge",
             lambda account_id=None, *, purpose="": None,
         )
-        monkeypatch.setenv("DESKTOP_BRIDGE_URL", "http://static:1")
-        monkeypatch.setenv("DESKTOP_BRIDGE_TOKEN", "static-token")
+        monkeypatch.setenv("OS_AUTOMATION_URL", "http://static:1")
+        monkeypatch.setenv("OS_AUTOMATION_TOKEN", "static-token")
+        called: list[str] = []
+
+        def _fake_get_tool_credential(name: str) -> str:
+            called.append(name)
+            return {"OS_AUTOMATION_URL": "http://static:1", "OS_AUTOMATION_TOKEN": "static-token"}.get(name, "")
+
+        monkeypatch.setattr(
+            "internal.service.tool_credential_resolver.get_tool_credential",
+            _fake_get_tool_credential,
+        )
 
         endpoint, token = handlers._worker_recycle_endpoint(account_id="acct-1")
 
         assert endpoint == "http://static:1/recycle"
         assert token == "static-token"
+        assert called == ["OS_AUTOMATION_URL", "OS_AUTOMATION_TOKEN"]
 
     def test_keeps_legacy_os_automation_fallback(self, monkeypatch):
         """无账号上下文时仍须保留既有 OS_AUTOMATION_* 兼容路径。"""
@@ -170,6 +185,11 @@ class TestWorkerRecycleEndpointResolution:
         monkeypatch.delenv("DESKTOP_BRIDGE_TOKEN", raising=False)
         monkeypatch.setenv("OS_AUTOMATION_URL", "http://legacy:8765")
         monkeypatch.setenv("OS_AUTOMATION_TOKEN", "legacy-token")
+        # 清掉 DB 侧可能存在的凭证（真实库已配 host_os 时会让断言读到 admin 值）
+        monkeypatch.setattr(
+            "internal.service.tool_credential_resolver._read_from_db",
+            lambda _name: "",
+        )
 
         endpoint, token = handlers._worker_recycle_endpoint()
 
