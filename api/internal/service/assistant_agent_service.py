@@ -81,6 +81,94 @@ from .subtask_registry_service import SubtaskRegistryService
 
 _INTERRUPTED_ANSWER_MARKER = "（用户打断了上一条回复，请等待新的指令）"
 
+# 按需挂载的内置工具（**不预挂载**）：每个请求都把它们塞进提示词会把 schema 撑到上万 token，
+# 而它们大多只在特定意图下才需要。它们仍会出现在「能力域目录」里（Agent 知道存在），
+# 需要时由 Agent 用 request_more_tools 申请挂载——届时经同一实例化路径注入同一套上下文，
+# 行为与预挂载完全一致。
+#
+# 判据：**几乎每个请求都会用到**（文件/搜索/沙箱/记忆/待办）才留在预挂载；
+# 其余一律按需。新增工具默认按需（无需改本表），只有确认"处处需要"才加入核心集。
+_ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
+    # 本机 OS：删除/快照/目录授权属特定意图（os_terminal / os_file_task 已覆盖日常读写）
+    ("host_os", "os_recycle_bin"),
+    ("host_os", "os_snapshot"),
+    ("host_os", "os_workspace_scope"),
+    # GUI / 浏览器自动化
+    ("computer_control", "computer_action"),
+    ("browser_automation", "browser_action"),
+    # 语音
+    ("audio_tools", "tts_speak"),
+    ("audio_tools", "audio_transcribe"),
+    # 视觉分析
+    ("vision_tools", "vision_analyze"),
+    # 知识库板块管理
+    ("knowledge_base_tools", "create_knowledge_base"),
+    ("knowledge_base_tools", "upload_to_knowledge_base"),
+    # 定时任务
+    ("schedule_tool", "create_scheduled_task"),
+    ("schedule_tool", "list_scheduled_tasks"),
+    # 文档导出 / 图片编辑 / 视频
+    ("document_tools", "export_document"),
+    ("qwen", "qwen_image_edit_2509"),
+    ("video_render_tools", "render_video"),
+    ("video_edit_tools", "video_trim"),
+    ("video_edit_tools", "video_concat"),
+    ("video_edit_tools", "video_subtitle"),
+    ("video_edit_tools", "video_reassemble"),
+    ("bailian_video_tools", "bailian_video_generate"),
+})
+
+
+def _is_prebound_builtin(provider_name: str, tool_name: str) -> bool:
+    """该内置工具是否预挂载（False = 仅进能力域目录，按需申请）。"""
+    return (str(provider_name), str(tool_name)) not in _ON_DEMAND_BUILTIN_TOOLS
+
+
+def _build_tool_context(
+    *,
+    account_id,
+    session_id: str = "",
+    conversation_turn: str = "",
+    message_id: str = "",
+    conversation_id: str = "",
+    device_id: str = "",
+) -> dict[str, str]:
+    """构造工具实例化上下文（预挂载与按需挂载**共用同一份**，保证行为一致）。
+
+    为什么必须共用：按需挂载（能力域目录 → request_more_tools 申请）走的是
+    `_load_non_mcp_tool` 通用路径；若它拿不到账号/设备/消息上下文，产物类工具
+    （导出文档、图片编辑、视频渲染）就无法把结果落进用户文件中心或回填原消息
+    ——"按需挂载"会静默降级为残废工具。
+    """
+    normalized_account = str(account_id or "")
+    return {
+        "account_id": normalized_account,
+        # requester 是 host_os / computer_control / browser_automation 家族的账号参数名
+        "requester": normalized_account,
+        "session_id": str(session_id or ""),
+        "conversation_turn": str(conversation_turn or ""),
+        "message_id": str(message_id or ""),
+        "conversation_id": str(conversation_id or ""),
+        "device_id": str(device_id or ""),
+    }
+
+
+def _filter_tool_factory_params(tool_factory, context: dict[str, str]) -> dict[str, str]:
+    """按工厂签名过滤上下文参数（只传它接受的键，避免 TypeError）。
+
+    工厂带 **kwargs 时 accepts_keyword 恒真 → 全量透传（工具自取所需），
+    这是既有 build_builtin_tool 的口径，此处只补"显式形参"这一层的过滤。
+    """
+    from internal.core.tools.builtin_tools.providers.builtin_provider_manager import (
+        accepts_keyword,
+    )
+
+    return {
+        key: value
+        for key, value in (context or {}).items()
+        if value and accepts_keyword(tool_factory, key)
+    }
+
 
 def _get_markdown_preset_prompt() -> str:
     """读取首页助手 Markdown 回复规范（系统提示词库可管理，YAML 兜底）。
@@ -486,7 +574,7 @@ class AssistantAgentService(BaseService):
                 account_id=account.id,
                 llm=llm,
                 tools=tools or [],
-                system_prompt_override=self._build_assistant_system_prompt(),
+                system_prompt_override=self._build_assistant_system_prompt(routing_decision),
                 user_memory_text=user_memory_text,
                 image_urls=req.image_urls.data,
             )
@@ -611,6 +699,7 @@ class AssistantAgentService(BaseService):
         cancel_token: CancelToken | None = None,
         checkpoint_thread_id: str = "",
         pre_authorized_tools: list[str] | None = None,
+        tool_context: dict[str, str] | None = None,
     ):
         """single_agent / deep_thinking 路径：经 ExecutionCoordinatorService 编排单 Agent。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -636,7 +725,7 @@ class AssistantAgentService(BaseService):
             agent_config_kwargs = dict(
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
-                preset_prompt=self._build_assistant_system_prompt(),
+                preset_prompt=self._build_assistant_system_prompt(routing_decision),
                 enable_long_term_memory=True,
                 enable_deep_thinking=should_deep_think,
                 runtime_flask_app=current_app._get_current_object(),
@@ -674,6 +763,7 @@ class AssistantAgentService(BaseService):
                 extra_tool_provider=self._build_extra_tool_provider(
                     account=account,
                     message_id=str(message.id),
+                    tool_context=tool_context,
                 ),
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
@@ -764,6 +854,7 @@ class AssistantAgentService(BaseService):
         self, req, account, conversation, message, routing_decision, llm, tools, history,
         distant_summary="", user_memory_text="", invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
+        tool_context: dict[str, str] | None = None,
     ):
         """multi_agent 路径：经 MultiAgentExecutor 按 TaskPlan 执行多个子任务。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -787,7 +878,7 @@ class AssistantAgentService(BaseService):
             agent_config = AgentConfig(
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
-                preset_prompt=self._build_assistant_system_prompt(),
+                preset_prompt=self._build_assistant_system_prompt(routing_decision),
                 enable_long_term_memory=True,
                 enable_deep_thinking=False,
                 runtime_flask_app=current_app._get_current_object(),
@@ -820,6 +911,7 @@ class AssistantAgentService(BaseService):
                 extra_tool_provider=self._build_extra_tool_provider(
                     account=account,
                     message_id=str(message.id),
+                    tool_context=tool_context,
                 ),
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
@@ -899,13 +991,85 @@ class AssistantAgentService(BaseService):
                 except Exception:
                     logger.warning("挂载 multi_agent collected_thoughts 到 message 失败（finally）", exc_info=True)
 
-    def _build_assistant_system_prompt(self) -> str:
-        """组装首页助手提示词：Markdown 规范 + 启用中的系统知识库内容。"""
+    def _build_assistant_system_prompt(self, routing_decision: dict | None = None) -> str:
+        """组装首页助手提示词：Markdown 规范 + 系统知识库 + 工具获取指引。
+
+        ``routing_decision`` 携带工具池产出的「近失候选 + 能力域目录」，据此追加
+        工具获取指引：让 Agent 知道"平台还有什么、怎么拿"，避免缺能力时用通用工具
+        （沙箱/终端）绕远路，也让工具预算从"硬天花板"变成"软提示"。
+        """
         preset = _get_markdown_preset_prompt()
+        parts = [preset]
         system_knowledge = _get_system_knowledge_context(self.db)
-        if not system_knowledge:
-            return preset
-        return f"{preset}\n\n## 系统知识库（必须遵守）\n{system_knowledge}".strip()
+        if system_knowledge:
+            parts.append(f"## 系统知识库（必须遵守）\n{system_knowledge}")
+        tool_awareness = self._build_tool_awareness_section(routing_decision)
+        if tool_awareness:
+            parts.append(tool_awareness)
+        return "\n\n".join(part for part in parts if part).strip()
+
+    @staticmethod
+    def _build_tool_awareness_section(routing_decision: dict | None) -> str:
+        """把工具池的「近失候选 + 能力域目录」渲染成提示词片段（无内容时返回空串）。
+
+        三块内容：
+        1. 近失候选：与本请求语义相关、但本轮未挂载的工具（一行一条，含用途）；
+        2. 能力域目录：平台全部能力的域级索引（域 + 数量 + 代表工具名）；
+        3. 使用纪律：优先原生工具；未挂载的用 request_more_tools 按能力申请。
+
+        为什么值得花这几百 token：工具池每轮只挂载极少数工具，Agent 看不到全貌时，
+        遇到"没挂载的能力"会用通用工具硬做（历史案例：导出 Word 走沙箱跑脚本）。
+        """
+        if not isinstance(routing_decision, dict):
+            return ""
+        tool_subset = routing_decision.get("tool_subset") or {}
+        if not isinstance(tool_subset, dict):
+            return ""
+
+        lines: list[str] = []
+        near_miss_lines = []
+        for item in (tool_subset.get("near_miss_tools") or [])[:8]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("tool_name") or "").strip()
+            if not name:
+                continue
+            desc = str(item.get("description") or "").strip()
+            near_miss_lines.append(f"- {name}：{desc}" if desc else f"- {name}")
+        if near_miss_lines:
+            lines.append("### 本次相关的其他工具（尚未挂载，需要时申请）")
+            lines.extend(near_miss_lines)
+
+        index_lines = []
+        for item in (tool_subset.get("capability_index") or [])[:40]:
+            if not isinstance(item, dict):
+                continue
+            domain = str(item.get("domain") or "").strip()
+            if not domain:
+                continue
+            names = [str(name) for name in (item.get("names") or []) if str(name).strip()]
+            count = int(item.get("count") or 0)
+            sample = "、".join(names[:4])
+            index_lines.append(
+                f"- {domain}（{count} 个）：{sample}" if sample else f"- {domain}（{count} 个）"
+            )
+        if index_lines:
+            lines.append("### 平台能力域（每个域下还有更多工具，需要时按能力描述申请）")
+            lines.extend(index_lines)
+
+        if not lines:
+            return ""
+
+        guidance = (
+            "### 工具使用纪律\n"
+            "1. 完成任务优先用**平台原生工具**；存在对应原生工具时，不要改用通用工具"
+            "（沙箱/终端）自己写脚本绕远路。\n"
+            "2. 上面列出的工具**本轮未挂载**：需要时用 `request_more_tools` 按能力描述申请"
+            "（例如「把内容导出成 Word」），申请到的工具在后续轮次即可直接调用。\n"
+            "3. 已挂载的工具直接调用，无需申请。\n"
+            "4. 确实没有对应能力时如实告知用户缺什么，不要用近似工具假装完成。"
+        )
+        return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
 
     def _start_user_memory_recall(
         self,
@@ -1091,7 +1255,7 @@ class AssistantAgentService(BaseService):
                             tool_name,
                         )
                     )
-                    if os_tool_factory is not None:
+                    if os_tool_factory is not None and _is_prebound_builtin("host_os", tool_name):
                         tools.append(
                             os_tool_factory(
                                 requester=str(account_id),
@@ -1115,53 +1279,6 @@ class AssistantAgentService(BaseService):
                     tools.append(fc_tool_factory(requester=str(account_id)))
             except Exception:
                 logger.warning("构建文件中心工具失败，不影响其他工具", exc_info=True)
-
-        # 计算机控制：按 requester（账号）动态解析该账号已注册的桌面设备 bridge，
-        # 解决桌面端随机 token 无法静态配置到服务端的断链问题。未注册在线设备时
-        # _call_worker 会回退静态环境变量并给出明确错误。高风险，仍需用户逐次确认。
-        if self.app_config_service is not None:
-            try:
-                cc_tool_factory = (
-                    self.app_config_service.builtin_provider_manager.get_tool(
-                        "computer_control",
-                        "computer_action",
-                    )
-                )
-                if cc_tool_factory is not None:
-                    tools.append(cc_tool_factory(requester=str(account_id), device_id=device_id))
-            except Exception:
-                logger.warning("构建计算机控制工具失败，不影响其他工具", exc_info=True)
-
-        # 浏览器自动化：与 computer_control 同一注入点（requester=账号），
-        # 让 browser_action 经 resolve_desktop_bridge 解析本账号已注册设备；
-        # 未注册时回退 BROWSER_AUTOMATION_URL/TOKEN 并给出明确错误。高风险，需逐次确认。
-        if self.app_config_service is not None:
-            try:
-                browser_tool_factory = (
-                    self.app_config_service.builtin_provider_manager.get_tool(
-                        "browser_automation",
-                        "browser_action",
-                    )
-                )
-                if browser_tool_factory is not None:
-                    tools.append(browser_tool_factory(requester=str(account_id), device_id=device_id))
-            except Exception:
-                logger.warning("构建浏览器自动化工具失败，不影响其他工具", exc_info=True)
-
-        # 语音工具：Agent 可朗读回复或转写语音输入。
-        if self.app_config_service is not None:
-            try:
-                for tool_name in ("tts_speak", "audio_transcribe"):
-                    audio_tool_factory = (
-                        self.app_config_service.builtin_provider_manager.get_tool(
-                            "audio_tools",
-                            tool_name,
-                        )
-                    )
-                    if audio_tool_factory is not None:
-                        tools.append(audio_tool_factory())
-            except Exception:
-                logger.warning("构建语音工具失败，不影响其他工具", exc_info=True)
 
         # A2A 出站工具：Agent 可主动调用外部 A2A 对端。
         try:
@@ -1223,18 +1340,6 @@ class AssistantAgentService(BaseService):
             except Exception:
                 logger.warning("构建代码执行工具失败，不影响其他工具", exc_info=True)
 
-        # 视觉分析工具：复用公共 AI 的 vision_analyze 功能模型。
-        if self.app_config_service is not None:
-            try:
-                vision_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                    "vision_tools",
-                    "vision_analyze",
-                )
-                if vision_tool_factory is not None:
-                    tools.append(vision_tool_factory())
-            except Exception:
-                logger.warning("构建视觉分析工具失败，不影响其他工具", exc_info=True)
-
         # 任务清单工具：Agent 在多步任务中维护待办。
         if self.app_config_service is not None:
             try:
@@ -1246,144 +1351,6 @@ class AssistantAgentService(BaseService):
                     tools.append(todo_tool_factory())
             except Exception:
                 logger.warning("构建任务清单工具失败，不影响其他工具", exc_info=True)
-
-        # 知识库工具：Agent 可在对话内为用户创建知识库板块。
-        # 账号随请求维度透传（与 os_file_task / computer_action 同一注入点），
-        # 工具内部据此加载 Account 并调用 KnowledgeBaseService.create_user_content_base。
-        if self.app_config_service is not None:
-            try:
-                kb_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                    "knowledge_base_tools",
-                    "create_knowledge_base",
-                )
-                if kb_tool_factory is not None:
-                    tools.append(kb_tool_factory(account_id=str(account_id)))
-            except Exception:
-                logger.warning("构建知识库工具失败，不影响其他工具", exc_info=True)
-
-        # 小钰帮传：Agent 在对话内把平台已有文件建档进用户知识库。
-        if self.app_config_service is not None:
-            try:
-                upload_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                    "knowledge_base_tools",
-                    "upload_to_knowledge_base",
-                )
-                if upload_tool_factory is not None:
-                    tools.append(upload_tool_factory(account_id=str(account_id)))
-            except Exception:
-                logger.warning("构建上传素材工具失败，不影响其他工具", exc_info=True)
-
-        # 定时任务工具：Agent 可在对话内为用户创建/查询定时任务（owner_type=user）。
-        # 账号随请求维度透传（与 create_knowledge_base 同一注入点），
-        # 工具内部据此加载 Account 并调用 ScheduleTaskService.create_task。
-        if self.app_config_service is not None:
-            for schedule_tool_name in ("create_scheduled_task", "list_scheduled_tasks"):
-                try:
-                    schedule_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                        "schedule_tool",
-                        schedule_tool_name,
-                    )
-                    if schedule_tool_factory is not None:
-                        tools.append(schedule_tool_factory(account_id=str(account_id)))
-                except Exception:
-                    logger.warning(
-                        "构建定时任务工具失败 name=%s，不影响其他工具",
-                        schedule_tool_name,
-                        exc_info=True,
-                    )
-
-        # 文档导出工具：Agent 可在对话内把内容导出为 Word/Excel/PPT/PDF。
-        # 渲染在平台侧完成（用户电脑无需装任何依赖），产物进文件中心「产物/」。
-        if self.app_config_service is not None:
-            try:
-                export_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                    "document_tools",
-                    "export_document",
-                )
-                if export_tool_factory is not None:
-                    tools.append(export_tool_factory(account_id=str(account_id)))
-            except Exception:
-                logger.warning("构建文档导出工具失败，不影响其他工具", exc_info=True)
-
-        # 图片编辑工具：Agent 可在对话内改图（去掉元素/换背景/加文字），
-        # 渲染在平台侧完成并把结果图回传为产物卡片。
-        # 与视频编辑工具同一范式：核心用户场景固定挂载，不依赖工具选择器关键词命中
-        # （历史缺陷：只靠关键词选择时「帮我把它去掉」这类口语根本命中不到，Agent 转而
-        # 用 execute_code 在沙箱里硬做，触发审批且结果不可控）。
-        if self.app_config_service is not None:
-            try:
-                image_edit_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                    "qwen",
-                    "qwen_image_edit_2509",
-                )
-                if image_edit_factory is not None:
-                    tools.append(image_edit_factory(account_id=str(account_id)))
-            except Exception:
-                logger.warning("构建图片编辑工具失败，不影响其他工具", exc_info=True)
-
-        # 视频渲染工具：Agent 可在对话内把脚本渲染成 MP4 并存入成品库。
-        if self.app_config_service is not None:
-            try:
-                render_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                    "video_render_tools",
-                    "render_video",
-                )
-                if render_tool_factory is not None:
-                    tools.append(
-                        render_tool_factory(
-                            account_id=str(account_id),
-                            message_id=message_id,
-                            conversation_id=conversation_id,
-                        )
-                    )
-            except Exception:
-                logger.warning("构建视频渲染工具失败，不影响其他工具", exc_info=True)
-
-        # 视频编辑工具（裁剪/拼接/加字幕）：Agent 可在对话内改细节并存入成品库。
-        # 依赖当前账号（素材归属校验 + 成品库归属），故必须在此显式挂载并注入 account_id
-        # ——`_load_non_mcp_tool` 那条通用路径是空参实例化，拿不到账号。
-        # message_id/conversation_id 用于任务完成后把成品回填到原消息（对话内成片预览）。
-        if self.app_config_service is not None:
-            for edit_tool_name in ("video_trim", "video_concat", "video_subtitle", "video_reassemble"):
-                try:
-                    edit_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                        "video_edit_tools",
-                        edit_tool_name,
-                    )
-                    if edit_tool_factory is not None:
-                        tools.append(
-                            edit_tool_factory(
-                                account_id=str(account_id),
-                                message_id=message_id,
-                                conversation_id=conversation_id,
-                            )
-                        )
-                except Exception:
-                    logger.warning(
-                        "构建视频编辑工具失败 name=%s，不影响其他工具",
-                        edit_tool_name,
-                        exc_info=True,
-                    )
-
-        # 百炼 AI 视频生成工具：从文字描述直接出片（文生视频/图生视频）。
-        # 与渲染/剪辑同一范式：Celery 异步执行、产物存成品库、完成后回填消息。
-        # 凭证（DASHSCOPE_API_KEY）走统一入口，admin 可配；未配置时工具返回可读错误。
-        if self.app_config_service is not None:
-            try:
-                bailian_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
-                    "bailian_video_tools",
-                    "bailian_video_generate",
-                )
-                if bailian_tool_factory is not None:
-                    tools.append(
-                        bailian_tool_factory(
-                            account_id=str(account_id),
-                            message_id=message_id,
-                            conversation_id=conversation_id,
-                        )
-                    )
-            except Exception:
-                logger.warning("构建百炼视频生成工具失败，不影响其他工具", exc_info=True)
 
         # 外部素材获取工具：把公开视频/音频链接下载入库。默认关闭，管理员在
         # admin 全局控制配置开启 media_fetch 开关后才挂载（挂载点读取该配置，注入 enabled）。
@@ -1504,7 +1471,13 @@ class AssistantAgentService(BaseService):
 
         return _resolve
 
-    def _build_extra_tool_provider(self, *, account, message_id: str):
+    def _build_extra_tool_provider(
+        self,
+        *,
+        account,
+        message_id: str,
+        tool_context: dict[str, str] | None = None,
+    ):
         """构造 request_more_tools 的 provider（子代理执行中按需追加工具）。
 
         复用主链路唯一入口，不引入第二套实现：
@@ -1542,6 +1515,8 @@ class AssistantAgentService(BaseService):
                     routing_decision={"tool_subset": tool_subset},
                     account_id=str(account.id),
                     message_id=message_id,
+                    # 与预挂载同一上下文：按需申请到的产物类工具也能拿到账号/设备/消息
+                    tool_context=tool_context,
                 )
             except Exception:
                 logger.warning("申请追加工具挂载失败", exc_info=True)
@@ -1553,8 +1528,12 @@ class AssistantAgentService(BaseService):
             ]
             if not added:
                 return "申请的候选工具均已挂载，无新增工具。", []
-            names = "、".join(getattr(t, "name", "") for t in added[:10])
-            return f"已追加 {len(added)} 个工具：{names}。请继续完成任务。", added
+            # 带用途回传（模型据此判断工具是否真的够用；只有名字时它无从判断）
+            described = "；".join(
+                f"{getattr(t, 'name', '')}（{(getattr(t, 'description', '') or '')[:50]}）"
+                for t in added[:10]
+            )
+            return f"已追加 {len(added)} 个工具：{described}。请继续完成任务。", added
 
         return _provide
 
@@ -1565,6 +1544,7 @@ class AssistantAgentService(BaseService):
         routing_decision: dict | None,
         account_id: str,
         message_id: str,
+        tool_context: dict[str, str] | None = None,
     ) -> list[BaseTool]:
         """按 PRD 架构接通工具挂载：读取 tool_subset 决策，与固有工具合并治理。
 
@@ -1664,7 +1644,9 @@ class AssistantAgentService(BaseService):
 
         # 2. 加载非 MCP 工具（builtin / api_tool / knowledge）
         for descriptor in non_mcp_descriptors:
-            loaded = self._load_non_mcp_tool(descriptor, account_id=account_id)
+            loaded = self._load_non_mcp_tool(
+                descriptor, account_id=account_id, tool_context=tool_context
+            )
             if isinstance(loaded, list):
                 extra_tools.extend(loaded)
             elif loaded is not None:
@@ -1697,7 +1679,13 @@ class AssistantAgentService(BaseService):
         )
         return merged
 
-    def _load_non_mcp_tool(self, descriptor, *, account_id: str = "") -> BaseTool | list[BaseTool] | None:
+    def _load_non_mcp_tool(
+        self,
+        descriptor,
+        *,
+        account_id: str = "",
+        tool_context: dict[str, str] | None = None,
+    ) -> BaseTool | list[BaseTool] | None:
         """根据 RuntimeToolDescriptor 加载 builtin/api_tool/knowledge/skill 类型的 LangChain 工具。
 
         - builtin: 通过 ``builtin_provider_manager.get_tool(provider_name, tool_name)`` 加载
@@ -1754,8 +1742,14 @@ class AssistantAgentService(BaseService):
                 if builtin_tool_cls is None:
                     logger.warning("builtin 工具未找到: provider=%s tool=%s", provider_name, tool_name)
                     return None
-                # 产物类工具（图片/视频/沙箱产物）靠 account_id 把结果落进文件中心
-                return build_builtin_tool(builtin_tool_cls, account_id=account_id)
+                # 产物类工具（图片/视频/沙箱产物）靠 account_id 把结果落进文件中心；
+                # 其余上下文（device_id/session_id/message_id/conversation_id/requester）
+                # 按工厂签名过滤后透传——与预挂载路径同一口径，按需挂载不再"残废"。
+                return build_builtin_tool(
+                    builtin_tool_cls,
+                    account_id=account_id,
+                    params=_filter_tool_factory_params(builtin_tool_cls, tool_context or {}),
+                )
 
             if source_type in ("api", "api_tool"):
                 # api 工具 ID 格式: "api_tool:{api_tool_uuid}"
@@ -2140,6 +2134,14 @@ class AssistantAgentService(BaseService):
         # 平台会话维度上下文随请求绑定：session_id=conversation_id，
         # conversation_turn=该用户消息轮次边界（conversation_id:message_id），
         # 供 os_file_task/os_snapshot 写前快照标记与 rollback_turn 按轮回滚。
+        tool_context = _build_tool_context(
+            account_id=account.id,
+            session_id=str(conversation.id),
+            conversation_turn=f"{conversation.id}:{message.id}",
+            message_id=str(message.id),
+            conversation_id=str(conversation.id),
+            device_id=bound_device_id,
+        )
         prebound_tools = self._build_assistant_runtime_tools(
             account.id,
             invoke_from=invoke_from,
@@ -2156,6 +2158,7 @@ class AssistantAgentService(BaseService):
             routing_decision=routing_decision,
             account_id=str(account.id),
             message_id=str(message.id),
+            tool_context=tool_context,
         )
 
         # 7.构建辅助Agent专用智能体。根据路由决策的 execution_mode 选择执行路径：
@@ -2204,6 +2207,7 @@ class AssistantAgentService(BaseService):
                         user_memory_text=user_memory_text,
                         invoke_from=invoke_from,
                         cancel_token=cancel_token,
+                        tool_context=tool_context,
                     )
                 finally:
                     self._terminate_agent_if_running(message.id, account.id)
@@ -2261,6 +2265,7 @@ class AssistantAgentService(BaseService):
                 invoke_from=invoke_from,
                 cancel_token=cancel_token,
                 checkpoint_thread_id=checkpoint_thread_id,
+                tool_context=tool_context,
                 pre_authorized_tools=pre_authorized_tools,
             )
         finally:

@@ -902,10 +902,16 @@ class TestAssistantAgentService:
         assert calls == [("客服助手", "面向工单场景自动答疑", account_id)]
         assert "应用名称: 客服助手" in result
 
-    def test_build_assistant_runtime_tools_should_include_upload_to_knowledge_base(
+    def test_build_assistant_runtime_tools_should_not_prebound_on_demand_tools(
         self, monkeypatch
     ):
-        """挂载点应把 upload_to_knowledge_base 注入对话工具列表并透传 account_id。"""
+        """按需工具（如 upload_to_knowledge_base）**不再预挂载**：预挂载只留核心集。
+
+        为什么改口径：预挂载 36 个工具的 JSON schema 约 1.3 万 token，每轮都在提示词里；
+        现改为「核心集预挂载 + 其余进能力域目录、由 Agent 用 request_more_tools 按需申请」
+        （按需挂载走 _load_non_mcp_tool 同一实例化路径，注入同一套上下文）。
+        本用例钉住"不在预挂载列表"这一新契约，避免有人又把它塞回预挂载。
+        """
         service = self._build_service()
         account_id = uuid4()
         kb_tool_factories = {
@@ -945,7 +951,10 @@ class TestAssistantAgentService:
         with flask_app.app_context():
             tools = service._build_assistant_runtime_tools(account_id)
 
-        assert "upload-tool" in [getattr(tool, "name", str(tool)) for tool in tools]
+        names = [getattr(tool, "name", str(tool)) for tool in tools]
+        assert "upload-tool" not in names
+        # 核心集仍在（本机读写/文件中心/搜索/沙箱/待办/记忆/技能详情）
+        assert "search-tool" in names
 
     def test_build_assistant_runtime_tools_should_include_global_mcp_bindings(self, monkeypatch):
         service = self._build_service()
@@ -1649,7 +1658,7 @@ class TestAssistantAgentService:
         )
 
         service = self._build_service()
-        monkeypatch.setattr(service, "_build_assistant_system_prompt", lambda: "")
+        monkeypatch.setattr(service, "_build_assistant_system_prompt", lambda *_a, **_k: "")
         monkeypatch.setattr(service, "_write_memory_from_conversation", _empty_memory)
         monkeypatch.setattr(service, "get", lambda *_a, **_k: None)
 

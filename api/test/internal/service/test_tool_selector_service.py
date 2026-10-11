@@ -686,3 +686,88 @@ class TestWeakKeywordDoesNotStarveLlmFallback:
 
         assert [item["tool_name"] for item in result] == ["tool_a", "tool_b"]
         svc._select_with_llm.assert_not_called()
+
+
+class TestNearMissAndNativeFirst:
+    """近失候选披露 + 原生工具优先（第五轮：工具获取架构）。
+
+    背景：工具池每轮只挂载极少数工具，Agent 看不到"平台还有什么"时，
+    缺能力不会去申请，而是用通用工具（沙箱/终端）绕远路。
+    """
+
+    def test_ranking_splits_selected_and_near_miss(self):
+        svc = _build_service(language_model_service=MagicMock())
+        svc._select_with_llm = lambda *a, **kw: [
+            {
+                "source_type": "builtin",
+                "provider_id": f"p{i}",
+                "tool_name": f"tool_{i}",
+                "reason": "x",
+                "match_type": "llm",
+            }
+            for i in range(8)
+        ]
+        candidates = [
+            _make_candidate(name=f"tool_{i}", provider_id=f"p{i}", description="d")
+            for i in range(8)
+        ]
+
+        result = svc.select_tools_with_ranking("随便问点什么内容", candidates=candidates, max_tools=3)
+
+        assert [t["tool_name"] for t in result["selected"]] == ["tool_0", "tool_1", "tool_2"]
+        # 近失候选 = 排名紧随其后但未挂载的（仅披露，带 near_miss 标记）
+        assert [t["tool_name"] for t in result["near_miss"]][:3] == ["tool_3", "tool_4", "tool_5"]
+        assert all(t["match_type"] == "near_miss" for t in result["near_miss"])
+
+    def test_select_tools_still_returns_plain_list(self):
+        """旧契约（只返回选中列表）保持兼容：select_tools 是薄包装。"""
+        svc = _build_service(language_model_service=MagicMock())
+        svc._select_with_llm = lambda *a, **kw: [
+            {
+                "source_type": "builtin",
+                "provider_id": "p",
+                "tool_name": "tool_a",
+                "reason": "x",
+                "match_type": "llm",
+            }
+        ]
+        candidates = [_make_candidate(name="tool_a", provider_id="p")]
+
+        result = svc.select_tools("随便问点什么内容", candidates=candidates, max_tools=3)
+
+        assert isinstance(result, list)
+        assert [t["tool_name"] for t in result] == ["tool_a"]
+
+    def test_native_tool_ranks_before_prompt_skill(self):
+        """同能力时原生工具排在**提示词型技能**之前。
+
+        提示词型技能（executor_type=prompt）没有执行体，本质是"教模型自己写脚本"，
+        模型照做就落到沙箱/本机命令——历史观感「有原生工具却一直用沙箱」。
+        """
+        svc = _build_service(language_model_service=MagicMock())
+        svc._select_with_llm = lambda *a, **kw: [
+            {
+                "source_type": "skill",
+                "provider_id": "skill-docx",
+                "tool_name": "docx",
+                "reason": "x",
+                "match_type": "llm",
+                "executor_type": "prompt",
+            },
+            {
+                "source_type": "builtin",
+                "provider_id": "document_tools",
+                "tool_name": "export_document",
+                "reason": "x",
+                "match_type": "llm",
+                "executor_type": "",
+            },
+        ]
+        candidates = [
+            _make_candidate(source_type="skill", name="docx", provider_id="skill-docx"),
+            _make_candidate(source_type="builtin", name="export_document", provider_id="document_tools"),
+        ]
+
+        result = svc.select_tools_with_ranking("导出成 Word", candidates=candidates, max_tools=2)
+
+        assert [t["tool_name"] for t in result["selected"]] == ["export_document", "docx"]

@@ -542,15 +542,21 @@ class OrchestratorService:
                 logger.warning("工具候选收集失败，使用空候选列表: %s", exc, exc_info=True)
 
         # 工具选择器：关键词快通道 + LLM 语义兜底（覆盖全 source_type）
+        # 同时产出「近失候选」与「能力域目录」：两者随子集一起回传，由入口拼进系统提示词，
+        # 让 Agent 知道"平台还有什么、怎么拿"（否则缺能力时只会用通用工具绕远路）。
+        near_miss: list[dict] = []
         if query and self.tool_selector_service is not None and candidates:
             try:
-                selected = self.tool_selector_service.select_tools(
+                ranked = self.tool_selector_service.select_tools_with_ranking(
                     query, candidates=candidates, max_tools=effective_max,
                 )
+                selected = ranked.get("selected") or []
+                near_miss = ranked.get("near_miss") or []
                 if selected:
-                    return self._merge_llm_selection_with_ranked(
+                    subset = self._merge_llm_selection_with_ranked(
                         candidates, selected, max_tools=effective_max,
                     )
+                    return self._attach_tool_awareness(subset, candidates, near_miss)
                 # 选择器返回空（如 query="你好"），回退到默认排序
                 logger.info(
                     "工具选择器返回空列表，回退默认排序 query=%s",
@@ -560,9 +566,58 @@ class OrchestratorService:
                 logger.warning("工具选择异常，回退到默认排序: %s", exc, exc_info=True)
 
         # fallback: 默认排序（无查询感知）
-        return self.tool_subset_builder.build_ranked_subset(
+        subset = self.tool_subset_builder.build_ranked_subset(
             candidates, max_tool_count=effective_max
         )
+        return self._attach_tool_awareness(subset, candidates, near_miss)
+
+    def _attach_tool_awareness(
+        self,
+        subset: dict,
+        candidates: list,
+        near_miss: list[dict],
+    ) -> dict:
+        """把「近失候选 + 能力域目录」附加到工具子集（供入口拼进系统提示词）。
+
+        单一实现：主链路与 multi_agent 子任务自检索共用 build_tool_subset，
+        两条路径都自动获得同一份披露内容，不需要各自拼装。
+        """
+        result = dict(subset or {})
+        result["near_miss_tools"] = [
+            {
+                "source_type": str(item.get("source_type", "")),
+                "tool_name": str(item.get("tool_name", "")),
+                "reason": str(item.get("reason", "")),
+                "description": self._candidate_brief_description(candidates, item),
+            }
+            for item in (near_miss or [])
+        ]
+        if hasattr(self.tool_subset_builder, "build_capability_index"):
+            try:
+                result["capability_index"] = self.tool_subset_builder.build_capability_index(candidates)
+            except Exception:
+                logger.warning("构建能力域目录失败（不影响工具选择）", exc_info=True)
+                result["capability_index"] = []
+        else:
+            result["capability_index"] = []
+        return result
+
+    @staticmethod
+    def _candidate_brief_description(candidates: list, item: dict) -> str:
+        """取近失候选的一行描述（截断，供提示词披露）。"""
+        source_type = str(item.get("source_type", ""))
+        provider_id = str(item.get("provider_id", ""))
+        tool_name = str(item.get("tool_name", ""))
+        for candidate in candidates or []:
+            if not isinstance(candidate, dict):
+                continue
+            if (
+                str(candidate.get("source_type", "")) == source_type
+                and str(candidate.get("provider_id", "")) == provider_id
+                and str(candidate.get("name", "")) == tool_name
+            ):
+                return str(candidate.get("description") or "")[:60].replace("\n", " ")
+        return ""
 
     def _merge_llm_selection_with_ranked(
         self,

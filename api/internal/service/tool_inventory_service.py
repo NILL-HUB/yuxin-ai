@@ -526,6 +526,13 @@ class ToolCandidateCollector:
                 "task_keywords": list(package.task_keywords or []) + [
                     str(c) for c in (package.capabilities or []) if c
                 ],
+                # 技能分类（如「协作」「开发」「GitHub」）：能力域目录按它分组，
+                # 否则 150+ 技能会挤成一行「技能」，Agent 无法据此定位
+                "category": str(getattr(package, "category", "") or "").strip(),
+                # 执行类型：prompt = 提示词型技能（本质是"教模型自己写脚本/按步骤做"，
+                # 常落到沙箱或本机命令），scf = 可执行型（真在沙箱里跑实现）。
+                # 供选择器在**同能力**时让原生工具优先（提示词型技能会让"有原生工具却绕远路"）。
+                "executor_type": str(getattr(package, "executor_type", "") or ""),
             })
         return result
 
@@ -743,6 +750,51 @@ class ToolRanker:
 @inject
 @dataclass
 class CrossPoolToolSubsetBuilder:
+    @staticmethod
+    def build_capability_index(candidates: list[dict[str, object]]) -> list[dict[str, object]]:
+        """把候选工具按「能力域」聚合成目录索引（供系统提示词披露平台能力全貌）。
+
+        域口径（按来源取最贴近用户理解的分组键）：
+        - builtin / api_tool → provider 名（如「文档工具」「千问图像」「高德工具包」）
+        - skill → 技能分类（如「协作」「办公」）；缺分类时退回「技能」
+        - mcp → MCP 服务名；workflow → 「工作流」；cli → 「命令行工具」
+
+        为什么需要：工具池每轮只挂载极少数工具，Agent 看不到"平台还有什么"，
+        于是缺能力时不会去申请，而是用通用工具（沙箱/终端）绕远路。
+        本索引以「域 + 数量 + 代表工具名」一行一条披露，约几百 token 覆盖全部候选。
+        """
+        buckets: dict[str, dict[str, object]] = {}
+        for candidate in candidates or []:
+            if not isinstance(candidate, dict):
+                continue
+            source_type = str(candidate.get("source_type") or "").lower()
+            if source_type in ("builtin", "builtin_tool", "api", "api_tool"):
+                domain = str(candidate.get("provider_name") or candidate.get("provider_id") or "内置工具")
+            elif source_type == "skill":
+                metadata = candidate.get("metadata") or {}
+                domain = (
+                    str(candidate.get("category") or "").strip()
+                    or str(metadata.get("category") or "").strip()
+                    or "技能"
+                )
+            elif source_type == "mcp":
+                domain = str(candidate.get("provider_name") or "MCP 服务")
+            elif source_type == "workflow":
+                domain = "工作流"
+            elif source_type == "cli":
+                domain = "命令行工具"
+            elif source_type == "knowledge":
+                domain = "知识库"
+            else:
+                domain = "其他工具"
+            bucket = buckets.setdefault(domain, {"domain": domain, "count": 0, "names": []})
+            bucket["count"] = int(bucket["count"]) + 1
+            name = str(candidate.get("name") or "").strip()
+            if name and len(bucket["names"]) < 4:  # 每域最多列 4 个代表工具名
+                bucket["names"].append(name)
+
+        return sorted(buckets.values(), key=lambda item: (-int(item["count"]), str(item["domain"])))
+
     collector: ToolCandidateCollector
     policy_filter: ToolPolicyFilter
 

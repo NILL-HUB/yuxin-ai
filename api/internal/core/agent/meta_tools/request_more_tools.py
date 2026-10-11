@@ -42,10 +42,11 @@ def build_request_more_tools_tool(provider: RequestMoreToolsProvider) -> Structu
         func=_run,
         name=REQUEST_MORE_TOOLS_NAME,
         description=(
-            "当现有工具不足以完成当前子任务时，用本工具按能力描述申请追加工具。"
-            "query 描述你需要的工具能力（如「企业工商信息查询」）；"
-            "它会返回新挂载的工具清单，若当前工具池无匹配能力则明确告知缺什么。"
-            "不要用它替代对现有工具的正常调用。"
+            "按能力描述检索平台工具目录，并把匹配到的工具挂载到本轮（后续轮次即可直接调用）。"
+            "当需要的工具不在你当前的工具列表里时用它申请——例如「把内容导出成 Word」"
+            "「查企业工商信息」「裁剪视频」。query 用**能力描述**而不是工具名；"
+            "返回新挂载的工具清单（含用途），若平台没有对应能力会明确告知缺什么。"
+            "已挂载的工具直接调用，不要用它替代正常调用。"
         ),
         args_schema=_RequestMoreToolsArgs,
     )

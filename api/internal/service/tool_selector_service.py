@@ -61,6 +61,28 @@ class ToolSelectorService:
         candidates: list[dict[str, object]] | None = None,
         max_tools: int = 5,
     ) -> list[dict[str, str]]:
+        """按查询语义选择工具（只返回挂载用的选中列表）。"""
+        return self.select_tools_with_ranking(
+            query, candidates=candidates, max_tools=max_tools,
+        ).get("selected", [])
+
+    def select_tools_with_ranking(
+        self,
+        query: str,
+        *,
+        candidates: list[dict[str, object]] | None = None,
+        max_tools: int = 5,
+        near_miss_limit: int = 6,
+    ) -> dict[str, list[dict[str, str]]]:
+        """选择工具，并额外返回「近失候选」（语义排名紧随其后但未挂载的工具）。
+
+        为什么要披露近失候选：只挂载 top-N 时，Agent 看不到"平台还有什么"，
+        缺能力时不会申请，而是用通用工具（沙箱/终端）绕远路。近失候选以一行一条
+        附在系统提示词里（约百 token），让预算从"硬天花板"变成"软提示"。
+
+        Returns:
+            {"selected": [...挂载用...], "near_miss": [...仅披露...]}
+        """
         """根据查询语义选择最相关的工具（方案A：关键词优先 + LLM 兜底）。
 
         Args:
@@ -73,7 +95,7 @@ class ToolSelectorService:
             - match_type: "keyword"（关键词命中）或 "llm"（LLM 语义选择）
         """
         if not query or not query.strip():
-            return []
+            return {"selected": [], "near_miss": []}
 
         normalized_query = query.strip()
         normalized_lower = normalized_query.lower()
@@ -81,7 +103,7 @@ class ToolSelectorService:
         # 1. 规范化候选列表（全 source_type，不再过滤 builtin）
         all_candidates = self._normalize_candidates(candidates)
         if not all_candidates:
-            return []
+            return {"selected": [], "near_miss": []}
 
         # 2. 关键词快通道：优先匹配 task_keywords + tool_name + description 子串
         keyword_hits = self._fast_keyword_match(normalized_lower, all_candidates, max_tools=max_tools)
@@ -93,45 +115,49 @@ class ToolSelectorService:
         weak_hits = [h for h in keyword_hits if h.get("reason") == "description_substring_hit"]
 
         if strong_hits:
-            # 强命中已满足需求，直接返回（零 LLM 调用）
             if len(strong_hits) >= max_tools:
                 logger.info(
                     "ToolSelector 关键词快通道命中已满 query=%s hits=%d",
                     normalized_query[:50], len(strong_hits),
                 )
-                return strong_hits[:max_tools]
+                ordered = self._prioritize_native_tools(strong_hits)
+                return self._split_selection(ordered, max_tools, near_miss_limit)
 
-            # 强命中不足，继续 LLM 兜底补充（排除已命中；弱命中排在 LLM 之后，不抢语义名额）
             logger.info(
                 "ToolSelector 关键词快通道部分命中 query=%s strong=%d weak=%d，补充 LLM 选择",
                 normalized_query[:50], len(strong_hits), len(weak_hits),
             )
             llm_selected = self._select_with_llm(
-                normalized_query, all_candidates, max_tools=max_tools,
+                normalized_query, all_candidates,
+                max_tools=max_tools + max(0, near_miss_limit),
                 exclude_keys={self._candidate_key(h) for h in keyword_hits},
             )
             merged = list(strong_hits) + list(llm_selected) + list(weak_hits)
-            return merged[:max_tools]
+            return self._split_selection(self._prioritize_native_tools(merged), max_tools, near_miss_limit)
 
         if weak_hits:
-            # 只有宽松命中：仍以语义选择为主，弱命中只在预算有剩时补位
             logger.info(
                 "ToolSelector 仅宽松关键词命中 query=%s weak=%d，LLM 语义选择优先",
                 normalized_query[:50], len(weak_hits),
             )
             llm_selected = self._select_with_llm(
-                normalized_query, all_candidates, max_tools=max_tools,
+                normalized_query, all_candidates,
+                max_tools=max_tools + max(0, near_miss_limit),
                 exclude_keys={self._candidate_key(h) for h in keyword_hits},
             )
             merged = list(llm_selected) + list(weak_hits)
-            return merged[:max_tools]
+            return self._split_selection(self._prioritize_native_tools(merged), max_tools, near_miss_limit)
 
         # 3. 关键词完全未命中，走 LLM 语义兜底（覆盖全 source_type）
         logger.info(
             "ToolSelector 关键词快通道未命中 query=%s，进入 LLM 语义选择",
             normalized_query[:50],
         )
-        return self._select_with_llm(normalized_query, all_candidates, max_tools=max_tools)
+        selected = self._select_with_llm(
+            normalized_query, all_candidates,
+            max_tools=max_tools + max(0, near_miss_limit),
+        )
+        return self._split_selection(self._prioritize_native_tools(selected), max_tools, near_miss_limit)
 
     # ------------------------------------------------------------------
     # 关键词快通道
@@ -184,6 +210,7 @@ class ToolSelectorService:
                         "tool_name": str(cand.get("tool_name", "")),
                         "reason": f"keyword_hit:{kw}",
                         "match_type": "keyword",
+                        "executor_type": str(cand.get("executor_type", "") or ""),
                     })
                     if len(hits) >= min(max_tools, _MAX_KEYWORD_HITS):
                         return hits
@@ -234,6 +261,39 @@ class ToolSelectorService:
                         return hits
 
         return hits
+
+    @staticmethod
+    def _prioritize_native_tools(hits: list[dict[str, str]]) -> list[dict[str, str]]:
+        """同能力时让**原生工具**排在提示词型技能之前（稳定排序，不打乱各自内部顺序）。
+
+        为什么：`executor_type=prompt` 的技能没有真实执行体，本质是"教模型自己写脚本"，
+        模型照做就落到沙箱/本机命令（实测：说「导出成 Word」命中 docx 提示词技能，
+        Agent 于是用 execute_code 绕远路，而平台其实有原生 export_document）。
+        原生工具（builtin/api_tool/mcp/workflow/cli）与可执行型技能（scf）保持在前。
+        """
+        def _rank(item: dict[str, str]) -> int:
+            if str(item.get("source_type", "")).lower() != "skill":
+                return 0
+            if str(item.get("executor_type", "")).lower() == "prompt":
+                return 2
+            return 1
+
+        return sorted(hits, key=_rank)
+
+    @staticmethod
+    def _split_selection(
+        hits: list[dict[str, str]],
+        max_tools: int,
+        near_miss_limit: int,
+    ) -> dict[str, list[dict[str, str]]]:
+        """按预算切分为「挂载用」与「仅披露」两段（近失候选带 near_miss 标记）。"""
+        limit = max(0, int(max_tools))
+        selected = list(hits[:limit])
+        remainder = list(hits[limit:limit + max(0, int(near_miss_limit))])
+        near_miss = [
+            {**item, "match_type": "near_miss"} for item in remainder
+        ]
+        return {"selected": selected, "near_miss": near_miss}
 
     @staticmethod
     def _candidate_key(cand: dict[str, object]) -> str:
@@ -457,6 +517,8 @@ class ToolSelectorService:
                 "tool_name": tool_name,
                 "reason": str(item.get("reason", "")),
                 "match_type": "llm",
+                # 技能执行类型随结果透传（原生工具优先排序据此判定）
+                "executor_type": str((candidate_map.get(key) or {}).get("executor_type", "") or ""),
             })
             if len(result) >= max_tools:
                 break
