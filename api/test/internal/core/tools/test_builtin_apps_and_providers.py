@@ -216,8 +216,12 @@ def test_qwen_image_tool_should_persist_generated_image_url(monkeypatch):
     assert captured["url"].startswith("https://temporary.example.com/output.png")
     assert captured["source"] == "qwen-image"
     assert captured["account_id"] == "acc-1"
-    assert "https://cos.example.com/generated.png" in result
-    assert "图片已持久化保存" in result
+    # 产物回传改为统一 JSON 信封（前端据此渲染图片卡片）：
+    # 历史缺陷是纯文本多行 URL，前端只认 ok+artifacts，导致「生成成功但用户看不到图」
+    payload = json.loads(result)
+    assert payload["ok"] is True
+    assert payload["artifacts"][0]["url"] == "https://cos.example.com/generated.png"
+    assert payload["artifact"]["url"] == "https://cos.example.com/generated.png"
 
 
 def test_qwen_image_tool_should_raise_when_persistence_failed(monkeypatch):

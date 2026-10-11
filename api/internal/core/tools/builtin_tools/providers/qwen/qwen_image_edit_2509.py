@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from internal.exception import FailException
 from internal.lib.helper import add_attribute
 from internal.service.language_model_service import LanguageModelService
+from ..image_result import build_image_result
 from .image_persistence import persist_remote_image
 
 
@@ -73,37 +74,28 @@ def _edit_image(prompt: str, image: str, image2: str = "", image3: str = "", **k
         if "images" not in data or len(data["images"]) == 0:
             raise FailException("图像编辑失败：未返回图像数据")
 
-        result_lines = [
-            f"✓ 成功编辑图像",
-            f"模型: Qwen/Qwen-Image-Edit-2509",
-            f"输入图片数: {image_count}",
-            f"推理步数: {num_inference_steps}",
-            f"CFG系数: {cfg}",
-            ""
-        ]
-
-        # 添加图片信息
-        for idx, img in enumerate(data["images"], 1):
-            img_url = persist_remote_image(
-                img.get("url", ""),
-                source="qwen-image-edit-2509",
-                account_id=kwargs.get("account_id"),
+        # 逐张持久化到平台存储（原图可能过期），再走统一产物信封回传
+        image_urls: list[str] = []
+        for img in data["images"]:
+            image_urls.append(
+                persist_remote_image(
+                    img.get("url", ""),
+                    source="qwen-image-edit-2509",
+                    account_id=kwargs.get("account_id"),
+                )
             )
-            result_lines.append(f"输出图片 {idx}:")
-            result_lines.append(f"  URL: {img_url}")
-            result_lines.append("  提示: 图片已持久化保存，可直接访问和引用")
-            result_lines.append("")
 
-        # 添加时间信息
-        if "timings" in data:
-            timings = data["timings"]
-            result_lines.append(f"生成耗时: {timings.get('inference', 'N/A')}秒")
-
-        # 添加种子信息
-        if "seed" in data:
-            result_lines.append(f"随机种子: {data['seed']}")
-
-        return "\n".join(result_lines)
+        timings = data.get("timings") or {}
+        return build_image_result(
+            [{"url": url} for url in image_urls],
+            model="Qwen/Qwen-Image-Edit-2509",
+            message=f"已按要求完成图像编辑（输入 {image_count} 张图），结果图可直接查看或下载。",
+            extra={
+                "inference_seconds": timings.get("inference"),
+                "seed": data.get("seed"),
+                "input_image_count": image_count,
+            },
+        )
     except requests.exceptions.Timeout as e:
         raise FailException("图像编辑超时：请求时间过长，请稍后重试") from e
     except requests.exceptions.HTTPError as e:

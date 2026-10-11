@@ -1305,6 +1305,22 @@ class AssistantAgentService(BaseService):
             except Exception:
                 logger.warning("构建文档导出工具失败，不影响其他工具", exc_info=True)
 
+        # 图片编辑工具：Agent 可在对话内改图（去掉元素/换背景/加文字），
+        # 渲染在平台侧完成并把结果图回传为产物卡片。
+        # 与视频编辑工具同一范式：核心用户场景固定挂载，不依赖工具选择器关键词命中
+        # （历史缺陷：只靠关键词选择时「帮我把它去掉」这类口语根本命中不到，Agent 转而
+        # 用 execute_code 在沙箱里硬做，触发审批且结果不可控）。
+        if self.app_config_service is not None:
+            try:
+                image_edit_factory = self.app_config_service.builtin_provider_manager.get_tool(
+                    "qwen",
+                    "qwen_image_edit_2509",
+                )
+                if image_edit_factory is not None:
+                    tools.append(image_edit_factory(account_id=str(account_id)))
+            except Exception:
+                logger.warning("构建图片编辑工具失败，不影响其他工具", exc_info=True)
+
         # 视频渲染工具：Agent 可在对话内把脚本渲染成 MP4 并存入成品库。
         if self.app_config_service is not None:
             try:

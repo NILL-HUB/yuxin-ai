@@ -1,0 +1,106 @@
+"""图片类工具的统一产物回传信封。
+
+**为什么需要**：图片生成/编辑工具此前各写一套返回值——有的只回「✓ 成功编辑图像」，
+有的把 URL 拼成多行文本。前端只认「JSON 且 ok=true 且带 artifact/artifacts」的产物约定
+（见 `internal/lib/helper.py::_extract_artifacts_from_observation`），于是图片虽然生成成功、
+也持久化到了 COS，**用户侧却看不到图**（只有一段文字/链接，没有图片卡片，也无法进文件中心）。
+
+本模块是该约定的**唯一构造入口**：图片类工具把已持久化的图片传进来，得到统一的 JSON 字符串。
+新工具一律走这里，不要再各写返回值（否则「图片回传」会再次分叉）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+def build_image_result(
+    images: list[dict[str, Any]],
+    *,
+    model: str = "",
+    message: str = "",
+    extra: dict[str, Any] | None = None,
+    error: str = "",
+) -> str:
+    """构造图片类工具的返回值（统一 JSON 信封）。
+
+    Args:
+        images: 已持久化的图片，每项至少含 `url`，可选 `name` / `size` / `mime_type` / `extension`
+        model: 模型标识（如 `Qwen/Qwen-Image-Edit-2509`），仅作展示与排障
+        message: 给用户/模型的可读结论（缺省时按图片数生成）
+        extra: 额外字段（耗时、种子等），平铺进返回体
+        error: 失败原因；非空时返回 `ok=false`（不构造 artifacts）
+    """
+    if error:
+        payload: dict[str, Any] = {"ok": False, "error": error}
+        if model:
+            payload["model"] = model
+        return json.dumps(payload, ensure_ascii=False)
+
+    artifacts: list[dict[str, Any]] = []
+    for index, image in enumerate(images or [], start=1):
+        url = str((image or {}).get("url") or "").strip()
+        if not url:
+            logger.warning("图片产物缺少 url，已跳过回传（第 %s 张）", index)
+            continue
+        artifact: dict[str, Any] = {
+            "name": str((image or {}).get("name") or "").strip() or f"image-{index}.png",
+            "url": url,
+        }
+        for key in ("id", "size", "mime_type", "extension"):
+            value = (image or {}).get(key)
+            if value not in (None, "", 0):
+                artifact[key] = value
+        artifacts.append(artifact)
+
+    if not artifacts:
+        return json.dumps(
+            {"ok": False, "error": error or "图片生成完成但没有可用的图片地址"},
+            ensure_ascii=False,
+        )
+
+    payload = {
+        "ok": True,
+        "model": model,
+        "count": len(artifacts),
+        "message": message or f"已生成 {len(artifacts)} 张图片，可直接查看或下载。",
+        "artifacts": artifacts,
+    }
+    # 单图场景同时给 artifact（既有约定优先读 artifact，双写保证两条提取路径都能命中）
+    if len(artifacts) == 1:
+        payload["artifact"] = artifacts[0]
+    if extra:
+        payload.update({key: value for key, value in extra.items() if value is not None})
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def persist_and_build_result(
+    image_urls: list[str],
+    *,
+    persist,
+    source: str,
+    model: str = "",
+    message: str = "",
+    account_id: Any = None,
+    extra: dict[str, Any] | None = None,
+    error: str = "",
+) -> str:
+    """先逐张持久化再构造回传信封（`persist` 为持久化函数，保持各 provider 复用同一实现）。"""
+    persisted: list[dict[str, Any]] = []
+    for index, raw_url in enumerate(image_urls or [], start=1):
+        url = str(raw_url or "").strip()
+        if not url:
+            continue
+        try:
+            stored_url = persist(url, source=source, account_id=account_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("图片持久化失败（第 %s 张），回退原始地址: %s", index, exc)
+            stored_url = url
+        persisted.append({"url": str(stored_url or url), "name": f"{source}-{index}.png"})
+    return build_image_result(
+        persisted, model=model, message=message, extra=extra, error=error
+    )
