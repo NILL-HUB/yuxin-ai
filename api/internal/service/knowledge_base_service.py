@@ -151,6 +151,89 @@ class KnowledgeBaseService(BaseService):
             created_from=created_from,
         )
 
+    def resolve_kb_and_document_refs(
+        self,
+        account: Account,
+        knowledge_base_ref,
+        document_ref,
+    ) -> tuple[UUID, UUID]:
+        """把「知识库 + 素材」引用解析为 UUID：**UUID 与名称都接受**。
+
+        为什么需要（真实链路实测）：模型/用户天然按名称说话（"成品库"），而下游
+        任务按 UUID 查询——把名称当 UUID 传会触发
+        `invalid input syntax for type uuid: "成品库"`，且该错误会**中止事务**，
+        后续语句全部 `InFailedSqlTransaction`，整个任务以不可读的方式失败。
+
+        解析口径：
+        - 知识库：合法 UUID → 校验归属；否则按名称在该账号的 user_content 库中查找
+          （多个同名时优先系统预置成品库，避免误用用户手建的同名普通库）。
+        - 素材：合法 UUID → 校验归属该库；否则按名称在该库内查找（取最新一条）。
+
+        Raises:
+            NotFoundException: 解析不到，异常文案列出可选项，便于模型自行纠正。
+        """
+        kb_id = self._coerce_uuid(knowledge_base_ref)
+        if kb_id is not None:
+            base = self.get_user_content_base(kb_id, account)
+        else:
+            name = str(knowledge_base_ref or "").strip()
+            if not name:
+                raise NotFoundException("缺少知识库信息：请提供知识库 id 或名称")
+            candidates = (
+                self.db.session.query(KnowledgeBase)
+                .filter(
+                    KnowledgeBase.owner_account_id == account.id,
+                    KnowledgeBase.knowledge_scope == KnowledgeScope.USER_CONTENT.value,
+                    KnowledgeBase.name == name,
+                )
+                .all()
+            )
+            if not candidates:
+                raise NotFoundException(f"找不到知识库「{name}」：请确认名称，或直接提供知识库 id")
+            # 同名时优先系统预置成品库（created_from=render_output）
+            base = next(
+                (
+                    item for item in candidates
+                    if str(getattr(item, "created_from", "") or "") == KnowledgeCreatedFrom.RENDER_OUTPUT.value
+                ),
+                candidates[0],
+            )
+
+        doc_id = self._coerce_uuid(document_ref)
+        if doc_id is not None:
+            document = self.get(KnowledgeDocument, doc_id)
+            if document is None or str(document.knowledge_base_id) != str(base.id):
+                raise NotFoundException("素材不存在或不属于该知识库")
+            return base.id, document.id
+
+        doc_name = str(document_ref or "").strip()
+        if not doc_name:
+            raise NotFoundException("缺少素材信息：请提供素材 id 或名称")
+        document = (
+            self.db.session.query(KnowledgeDocument)
+            .filter(
+                KnowledgeDocument.knowledge_base_id == base.id,
+                KnowledgeDocument.name == doc_name,
+            )
+            .order_by(KnowledgeDocument.created_at.desc())
+            .first()
+        )
+        if document is None:
+            raise NotFoundException(
+                f"知识库「{base.name}」里找不到素材「{doc_name}」：请确认素材名称，或直接提供素材 id"
+            )
+        return base.id, document.id
+
+    @staticmethod
+    def _coerce_uuid(value) -> UUID | None:
+        """把值转成 UUID；不是合法 UUID（如名称）时返回 None。"""
+        if isinstance(value, UUID):
+            return value
+        try:
+            return UUID(str(value or "").strip())
+        except (ValueError, TypeError, AttributeError):
+            return None
+
     def get_or_create_render_output_base(self, account: Account) -> KnowledgeBase:
         """取当前账号的系统预置成品库，不存在则幂等创建。
 

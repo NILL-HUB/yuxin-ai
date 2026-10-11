@@ -12,6 +12,8 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from ._refs import resolve_refs
+
 logger = logging.getLogger(__name__)
 
 
@@ -58,7 +60,19 @@ class VideoConcatTool(BaseTool):
                 {"ok": False, "error": "缺少知识库信息：需要 knowledge_base_id"}, ensure_ascii=False
             )
 
-        ids = [str(i).strip() for i in (document_ids or []) if str(i).strip()]
+        # 引用解析：知识库支持 UUID 与名称；每个素材同样支持 id 与名称
+        # （模型常直接给「成品库」「今天也要加油-8s竖屏」这类名称）
+        resolved_kb, ref_error = resolve_refs(account_id, knowledge_base_id, "")
+        if ref_error is not None:
+            return ref_error
+        knowledge_base_id = str(resolved_kb[0])
+
+        ids = []
+        for raw_ref in (document_ids or []):
+            resolved_doc, doc_error = resolve_refs(account_id, knowledge_base_id, str(raw_ref))
+            if doc_error is not None:
+                return doc_error
+            ids.append(str(resolved_doc[1]))
         if len(ids) < 2:
             return json.dumps(
                 {"ok": False, "error": "拼接至少需要两段视频素材"}, ensure_ascii=False

@@ -17,6 +17,8 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from ._refs import resolve_refs
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,11 +63,19 @@ class VideoReassembleTool(BaseTool):
         account_id = str(kwargs.get("account_id") or self.account_id or "").strip()
         if not account_id:
             return json.dumps({"ok": False, "error": "缺少当前账号信息，无法编排"}, ensure_ascii=False)
+        # 存在性校验先行（零 DB 成本）：缺参直接给可读错误，不进入解析与派发
         if not str(knowledge_base_id or "").strip() or not str(document_id or "").strip():
             return json.dumps(
                 {"ok": False, "error": "缺少知识库或素材信息：需要 knowledge_base_id 与 document_id"},
                 ensure_ascii=False,
             )
+
+        # 引用解析：UUID 与名称都接受（模型常直接给「成品库」这类名称；
+        # 名称当 UUID 传会中止事务并让整条任务以不可读方式失败——历史实测缺陷）
+        resolved, ref_error = resolve_refs(account_id, knowledge_base_id, document_id)
+        if ref_error is not None:
+            return ref_error
+        knowledge_base_id, document_id = resolved
 
         try:
             parsed = json.loads(str(clips or "").strip() or "[]")

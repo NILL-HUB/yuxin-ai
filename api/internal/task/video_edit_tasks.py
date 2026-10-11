@@ -39,18 +39,88 @@ def _load_account(account_id: str):
     return injector.get(AccountService).get_account(UUID(str(account_id)))
 
 
-def _delegate(self, action: str, fn):
-    """统一的重试/异常分层。业务失败不重试，其余交给 Celery 重试。"""
+def _delegate(self, action: str, fn, *, notify=None):
+    """统一的重试/异常分层。业务失败不重试，其余交给 Celery 重试。
+
+    ``notify`` 为失败回告回调（签名 ``notify(error_message: str) -> None``）：
+    异步任务的失败此前**只进日志**——工具已回「已提交后台处理」，用户等到的却是
+    永远没有结果（实测：字幕任务因素材无音轨失败，用户在对话里一无所知）。
+    这里复用渲染链路的同一条通知通道把可读原因回告用户。
+    """
     from internal.service.video_edit_service import VideoEditError
 
     try:
         return fn()
-    except VideoEditError:
+    except VideoEditError as exc:
         logger.warning("视频编辑业务失败 action=%s", action, exc_info=True)
+        _safe_notify_failure(notify, str(exc))
         raise
     except Exception as exc:
         logger.exception("视频编辑失败 action=%s，将重试", action)
+        # 事务卫生：SQL 失败会让事务进入 aborted 状态，不回滚则**重试与后续查询**
+        # 全部撞 `current transaction is aborted`（实测：一次 uuid 解析失败把整条字幕
+        # 任务带崩，报错信息只剩 InFailedSqlTransaction，掩盖了真正原因）。
+        _rollback_session()
         raise self.retry(exc=exc)
+
+
+def _rollback_session() -> None:
+    """尽力回滚当前会话事务（失败忽略：回滚本身不应再抛错）。"""
+    try:
+        from internal.extension.database_extension import db
+
+        rollback = getattr(db.session, "rollback", None)
+        if callable(rollback):
+            rollback()
+    except Exception:
+        logger.debug("回滚会话失败（忽略）", exc_info=True)
+
+
+def _safe_notify_failure(notify, message: str) -> None:
+    """调用失败回告回调；回调缺失或抛错都不影响任务本身的结果（尽力而为）。"""
+    if notify is None:
+        return
+    try:
+        notify(str(message or "视频处理失败"))
+    except Exception:
+        logger.warning("视频编辑失败回告失败（忽略）", exc_info=True)
+
+
+def notify_video_edit_failed(
+    *, account_id: str, name: str, error_message: str, tool: str,
+) -> None:
+    """把视频编辑的业务失败回告给用户（复用渲染链路的 document_index_notification 通道）。
+
+    为什么必须做：工具层是「已提交后台处理」的异步语义，失败只进日志的话用户永远等不到
+    结果、也不知道为什么——本函数让失败以可读文案出现在用户侧。
+    """
+    try:
+        from uuid import UUID
+
+        from app.http.module import injector
+        from internal.lib.websocket_manager import ws_manager
+        from internal.schema.document_index_notification_schema import (
+            DocumentIndexNotificationSchema,
+        )
+        from internal.service.notification_service import NotificationService
+
+        notification = injector.get(NotificationService).create_notification(
+            user_id=UUID(str(account_id)),
+            dataset_id=UUID(int=0),
+            document_id=UUID(int=0),
+            document_name=name or "视频处理",
+            segment_count=0,
+            index_duration=0.0,
+            status="error",
+            error_message=str(error_message or "视频处理失败")[:500],
+        )
+        payload = DocumentIndexNotificationSchema().dump(notification)
+        ws_manager.emit_notification_to_user(
+            str(account_id), payload, event="document_index_notification"
+        )
+        logger.info("视频编辑失败已回告 account_id=%s tool=%s", account_id, tool)
+    except Exception:
+        logger.warning("视频编辑失败回告推送失败 account_id=%s", account_id, exc_info=True)
 
 
 def _notify_artifact(
@@ -108,7 +178,12 @@ def video_trim_task(
             segment_index=int(segment_index or 0) if int(segment_index or 0) > 0 else None,
         )
 
-    result = _delegate(self, "trim", _run)
+    result = _delegate(
+        self, "trim", _run,
+        notify=lambda message: notify_video_edit_failed(
+            account_id=account_id, name=name, error_message=message, tool="video_trim",
+        ),
+    )
     _notify_artifact(
         account_id=account_id, message_id=message_id, conversation_id=conversation_id,
         result=result, tool="video_trim",
@@ -136,7 +211,12 @@ def video_concat_task(
             document_ids=list(document_ids or []), name=name,
         )
 
-    result = _delegate(self, "concat", _run)
+    result = _delegate(
+        self, "concat", _run,
+        notify=lambda message: notify_video_edit_failed(
+            account_id=account_id, name=name, error_message=message, tool="video_concat",
+        ),
+    )
     _notify_artifact(
         account_id=account_id, message_id=message_id, conversation_id=conversation_id,
         result=result, tool="video_concat",
@@ -169,7 +249,12 @@ def video_subtitle_task(
             document_id=document_id, cues=list(cues or []) or None, name=name,
         )
 
-    result = _delegate(self, "subtitle", _run)
+    result = _delegate(
+        self, "subtitle", _run,
+        notify=lambda message: notify_video_edit_failed(
+            account_id=account_id, name=name, error_message=message, tool="video_subtitle",
+        ),
+    )
     _notify_artifact(
         account_id=account_id, message_id=message_id, conversation_id=conversation_id,
         result=result, tool="video_subtitle",
@@ -203,7 +288,12 @@ def video_reassemble_task(
             document_id=document_id, clips=list(clips or []), name=name,
         )
 
-    result = _delegate(self, "reassemble", _run)
+    result = _delegate(
+        self, "reassemble", _run,
+        notify=lambda message: notify_video_edit_failed(
+            account_id=account_id, name=name, error_message=message, tool="video_reassemble",
+        ),
+    )
     _notify_artifact(
         account_id=account_id, message_id=message_id, conversation_id=conversation_id,
         result=result, tool="video_reassemble",

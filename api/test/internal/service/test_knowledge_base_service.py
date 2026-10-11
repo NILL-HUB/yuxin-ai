@@ -195,3 +195,120 @@ def test_create_base_should_persist_operation_context_in_settings(monkeypatch):
     kwargs = created[0][1]
     assert kwargs["operation_context"] == "user"
     assert kwargs["settings"]["operation_context"] == "user"
+
+
+class TestResolveKbAndDocumentRefs:
+    """知识库/素材引用解析：UUID 与**名称**都接受。
+
+    真实链路实测缺陷：模型把知识库名称「成品库」当 knowledge_base_id 传进视频字幕任务
+    → 任务侧按 UUID 查询触发 `invalid input syntax for type uuid: "成品库"`，
+    且该错误**中止事务**（后续语句全部 InFailedSqlTransaction），整条任务以不可读方式失败。
+    """
+
+    def _service(self, *, bases, documents):
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+
+        class _Query:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def filter(self, *_a, **_k):
+                return self
+
+            def filter_by(self, *_a, **_k):
+                return self
+
+            def order_by(self, *_a, **_k):
+                return self
+
+            def all(self):
+                return list(self._rows)
+
+            def first(self):
+                return self._rows[0] if self._rows else None
+
+            def one_or_none(self):
+                return self._rows[0] if self._rows else None
+
+        class _Session:
+            def query(self, model):
+                name = getattr(model, "__name__", "")
+                return _Query(documents if name == "KnowledgeDocument" else bases)
+
+        service = KnowledgeBaseService.__new__(KnowledgeBaseService)
+        service.db = SimpleNamespace(session=_Session())
+
+        def _get(model, _id):
+            name = getattr(model, "__name__", "")
+            rows = documents if name == "KnowledgeDocument" else bases
+            for row in rows:
+                if str(getattr(row, "id", "")) == str(_id):
+                    return row
+            return None
+
+        service.get = _get
+        return service
+
+    def test_resolves_by_name_with_render_output_priority(self):
+        from internal.entity.knowledge_entity import KnowledgeCreatedFrom
+
+        kb_id = uuid4()
+        doc_id = uuid4()
+        bases = [
+            SimpleNamespace(id=uuid4(), name="成品库", created_from="", knowledge_scope="user_content"),
+            SimpleNamespace(
+                id=kb_id, name="成品库",
+                created_from=KnowledgeCreatedFrom.RENDER_OUTPUT.value,
+                knowledge_scope="user_content",
+            ),
+        ]
+        documents = [SimpleNamespace(id=doc_id, name="今天也要加油-8s竖屏", knowledge_base_id=kb_id)]
+        service = self._service(bases=bases, documents=documents)
+
+        resolved_kb, resolved_doc = service.resolve_kb_and_document_refs(
+            SimpleNamespace(id=uuid4()), "成品库", "今天也要加油-8s竖屏"
+        )
+
+        # 同名时优先系统预置成品库（created_from=render_output），不误用用户手建同名库
+        assert resolved_kb == kb_id
+        assert resolved_doc == doc_id
+
+    def test_resolves_by_uuid(self):
+        kb_id = uuid4()
+        doc_id = uuid4()
+        bases = [SimpleNamespace(id=kb_id, name="素材库", knowledge_scope="user_content")]
+        documents = [SimpleNamespace(id=doc_id, name="a.mp4", knowledge_base_id=kb_id)]
+        service = self._service(bases=bases, documents=documents)
+
+        resolved_kb, resolved_doc = service.resolve_kb_and_document_refs(
+            SimpleNamespace(id=uuid4()), str(kb_id), str(doc_id)
+        )
+
+        assert (resolved_kb, resolved_doc) == (kb_id, doc_id)
+
+    def test_unknown_kb_name_raises_readable_error(self):
+        service = self._service(bases=[], documents=[])
+
+        with pytest.raises(Exception) as exc:
+            service.resolve_kb_and_document_refs(SimpleNamespace(id=uuid4()), "不存在的库", "x")
+
+        assert "找不到知识库" in str(exc.value)
+
+    def test_unknown_document_name_raises_readable_error(self):
+        kb_id = uuid4()
+        bases = [SimpleNamespace(id=kb_id, name="成品库", knowledge_scope="user_content")]
+        service = self._service(bases=bases, documents=[])
+
+        with pytest.raises(Exception) as exc:
+            service.resolve_kb_and_document_refs(SimpleNamespace(id=uuid4()), "成品库", "没有的素材")
+
+        assert "找不到素材" in str(exc.value)
+
+    def test_non_uuid_string_is_not_treated_as_uuid(self):
+        """核心回归：名称绝不能被当作 UUID 直接进查询（那会中止事务）。"""
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+
+        assert KnowledgeBaseService._coerce_uuid("成品库") is None
+        assert KnowledgeBaseService._coerce_uuid("") is None
+        assert KnowledgeBaseService._coerce_uuid(None) is None
+        assert KnowledgeBaseService._coerce_uuid(str(uuid4())) is not None

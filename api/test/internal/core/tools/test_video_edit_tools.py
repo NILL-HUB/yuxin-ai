@@ -19,6 +19,28 @@ video_subtitle = importlib.import_module(f"{_PKG}.video_subtitle")
 video_reassemble = importlib.import_module(f"{_PKG}.video_reassemble")
 
 
+@pytest.fixture(autouse=True)
+def _stub_ref_resolver(monkeypatch):
+    """工具单测聚焦「参数解析/派发/错误可读化」，引用解析打桩为恒等映射。
+
+    真实解析（UUID 与名称、同名优先成品库、找不到给可读错误）由
+    `test_knowledge_base_service.py::TestResolveKbAndDocumentRefs` 覆盖；
+    此处若不打桩，工具会在无 app context 的单测里因账号不可用而提前返回，
+    把「工具自身校验」的断言全部掩盖掉。
+    """
+    import internal.core.tools.builtin_tools.providers.video_edit_tools._refs as refs
+
+    monkeypatch.setattr(
+        refs,
+        "resolve_refs",
+        lambda account_id, kb, doc: ((kb, doc), None),
+    )
+    for module_name in ("video_trim", "video_concat", "video_subtitle", "video_reassemble"):
+        module = importlib.import_module(f"{_PKG}.{module_name}")
+        if hasattr(module, "resolve_refs"):
+            monkeypatch.setattr(module, "resolve_refs", refs.resolve_refs)
+
+
 def _capture_delay(monkeypatch, module):
     captured = {}
 
