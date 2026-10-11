@@ -876,6 +876,8 @@ L2 让素材「能被精细修改」，与 L1「能被找到」互补。
 
 **工具挂载点**：`assistant_agent_service._build_assistant_runtime_tools`（与 `render_video` 同处，注入 `account_id` 用于素材归属校验与成品库归属，并注入 `message_id` / `conversation_id` 供成片回填，见 §11.16）。
 
+**引用归一（2026-10-12 修复，四个工具共用）**：知识库与素材引用**同时接受 UUID 与名称**，全部经 `KnowledgeBaseService` 解析后才是 UUID——模型天然按名称说话，名称当 UUID 传会在 SQL 层触发 `invalid input syntax for type uuid` 并中止事务，任务以不可读方式失败。归一入口：`resolve_knowledge_base_ref`（**仅**知识库）与 `resolve_kb_and_document_refs`（知识库 + 单个素材），工具侧对应 `_refs.resolve_kb_ref` / `_refs.resolve_refs`。历史缺陷两处：①`video_concat` 用「同时解析素材」的入口传空素材解析知识库，第一步恒失败（工具完全不可用）；②`video_reassemble` 只归一知识库与主素材，**`clips[].document_id` 原样下发**，以名称编排必崩（`DataError`）。现拼接用 `resolve_kb_ref` 单独解析知识库、素材逐个解析；重组的每个片段也逐个归一，解析失败给可读错误且不派发任务。
+
 **产物默认存入成品库**（`store_render_output`），并在对话内直接成片预览——见 §11.16。
 
 ### 11.16 对话内成片预览（已落地）
