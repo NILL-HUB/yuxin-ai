@@ -138,7 +138,9 @@ class TestAuthNegativePaths:
             ("GET", "/openapi/api-keys"),
             ("GET", "/platform/00000000-0000-0000-0000-000000000011/wechat-config"),
             ("GET", "/routing-logs/summary"),
-            ("GET", "/tool-confirmations"),
+            # 注意：/tool-confirmations 不在此列——审批中心（用户端）需要它列出自己的
+            # 待审批与历史（service 层按 owner_account_id 强制过滤），故已显式放行；
+            # 语义钉在下方 test_user_token_should_allow_own_tool_confirmations。
             (
                 "GET",
                 "/conversations/00000000-0000-0000-0000-000000000011/variables",
@@ -238,3 +240,34 @@ class TestAuthNegativePaths:
 
         assert resp.status_code == 401
         assert payload["code"] == "unauthorized"
+
+
+    def test_user_token_should_allow_own_tool_confirmations(self, monkeypatch):
+        """用户端审批中心：普通用户 JWT 必须能列出**自己的**审批记录。
+
+        与拦截清单相反的方向：`/tool-confirmations` 曾被误列入「用户端已收敛接口」，
+        导致审批页 403；service 层已按 owner_account_id 强制过滤，不存在越权面。
+        """
+        account = SimpleNamespace(
+            id=HOME_ACCOUNT_ID,
+            is_authenticated=True,
+            name="tester",
+            email="tester@example.com",
+        )
+        monkeypatch.setattr(
+            JwtService,
+            "parse_token",
+            lambda token: {"sub": str(HOME_ACCOUNT_ID)},
+        )
+        monkeypatch.setattr(support, "_load_account", lambda _aid: account)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    "/tool-confirmations",
+                    headers={"Authorization": "Bearer user-token"},
+                )
+                return resp
+
+        resp = asyncio.run(_run())
+        assert resp.status_code != 403

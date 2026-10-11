@@ -835,7 +835,7 @@ def test_function_call_agent_tools_node_should_stop_when_user_cancels(monkeypatc
     result = agent._tools_node(state)
 
     assert tool.invocations == []
-    assert "已被用户取消" in result["messages"][0].content
+    assert "已按你的选择取消" in result["messages"][0].content
     confirmation_events = [
         thought
         for _, thought in agent.agent_queue_manager.published
@@ -1028,7 +1028,7 @@ def test_function_call_agent_should_not_reask_denied_tool(monkeypatch):
 
     assert len(confirmation_calls) == 1  # 未再次弹卡
     assert tool.invocations == []        # 未执行
-    assert "本轮已被用户取消" in second["messages"][0].content
+    assert "已被用户取消或授权超时" in second["messages"][0].content
     confirmation_events = [
         thought
         for _, thought in agent.agent_queue_manager.published

@@ -121,6 +121,21 @@ async def _handle_custom_exception(error: CustomException) -> Response:
     return response
 
 
+@quart_app.errorhandler(UnicodeDecodeError)
+async def _handle_unicode_decode_error(_error: UnicodeDecodeError) -> Response:
+    """请求体编码非法（残缺字节 / 非 UTF-8 客户端）返回 400，而非 500。
+
+    客户端编码问题不应记为服务端错误：此前会以 500 + 整段堆栈进日志，
+    既误导排障，也让调用方误以为服务故障。
+    """
+    logger.warning("请求体编码非法（需 UTF-8）: %s %s", request.method, request.path)
+    return _support._err(
+        "invalid_encoding",
+        "请求体编码非法，请使用 UTF-8 编码提交（含中文时请显式 UTF-8）",
+        400,
+    )
+
+
 @quart_app.after_request
 async def _add_cors_headers(response: Response) -> Response:
     origins, supports_credentials = resolve_cors_settings(quart_app.config)

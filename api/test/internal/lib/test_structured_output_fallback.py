@@ -122,3 +122,45 @@ def test_fallback_runnable_can_be_composed_in_lcel_chain():
 
     assert callable(chain.invoke)
     assert isinstance(runnable, StructuredOutputFallbackRunnable)
+
+
+def test_unsupported_verdict_is_cached_and_skips_native_retry():
+    """能力探测缓存：同一模型确认不支持后，后续调用不再重复发注定 400 的原生请求。"""
+    from internal.lib import structured_output as mod
+
+    class _CountingLLM(_FakeUnsupportedStructuredLLM):
+        def __init__(self):
+            self.structured_attempts = 0
+
+        def with_structured_output(self, *_args, **_kwargs):
+            self.structured_attempts += 1
+            return super().with_structured_output(*_args, **_kwargs)
+
+    mod._unsupported_cache.clear()
+    llm = _CountingLLM()
+    runnable = with_structured_output_fallback(llm, _ConversationInfo)
+
+    first = runnable.invoke("总结一下")
+    second = runnable.invoke("再总结一下")
+
+    assert first.name == "测试会话"
+    assert second.name == "测试会话"
+    # 首次探测 1 次原生尝试；第二次直接走 JSON 文本路径，不再尝试原生
+    assert llm.structured_attempts == 1
+    mod._unsupported_cache.clear()
+
+
+def test_cache_key_separates_models():
+    """不同模型各自独立判定，避免一个模型的不支持结论污染另一个模型。"""
+    from internal.lib import structured_output as mod
+
+    class _LLM:
+        def __init__(self, model_name, base_url):
+            self.model_name = model_name
+            self.openai_api_base = base_url
+
+    key_a = mod._model_cache_key(_LLM("deepseek-v4.1-flash", "https://opencode.ai/zen/go/v1"))
+    key_b = mod._model_cache_key(_LLM("gpt-4o-mini", "https://api.openai.com/v1"))
+    key_a2 = mod._model_cache_key(_LLM("deepseek-v4.1-flash", "https://opencode.ai/zen/go/v1"))
+    assert key_a != key_b
+    assert key_a == key_a2

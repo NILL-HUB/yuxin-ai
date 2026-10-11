@@ -650,8 +650,9 @@ class FunctionCallAgent(BaseAgent):
                 # 历史缺陷：每次重试都重新等待 600s，实测一轮被拖到 21 分钟）
                 if f"{tool_call['name']}{current_task_marker}" in denied_tools:
                     tool_result = (
-                        f"高风险工具 {tool_call['name']} 在本轮已被用户取消或授权超时，"
-                        "本次未再请求授权。请改用无需授权的方案，或直接告知用户需要授权后再试。"
+                        f"本轮该操作（{self._describe_tool_action(tool_call['name'])}）"
+                        "已被用户取消或授权超时，本次未再请求授权。"
+                        "请改用无需授权的方案，或直接告知用户需要授权后再试。"
                     )
                     self.agent_queue_manager.publish(state["task_id"], AgentThought(
                         id=id,
@@ -746,17 +747,18 @@ class FunctionCallAgent(BaseAgent):
                             tool_call["name"],
                             tool_call["args"],
                         )
+                        # 用户面文案以「可读动作」为主（工具名属技术细节），
+                        # 确认ID 仍保留在 observation 中供前端兜底解析（见 chat-stream.ts）。
+                        action_label = self._describe_tool_action(tool_call["name"])
                         self.agent_queue_manager.publish(state["task_id"], AgentThought(
                             id=id,
                             task_id=state["task_id"],
                             event=QueueEvent.TOOL_CONFIRMATION_REQUIRED.value,
-                            thought=(
-                                f"高风险工具 {tool_call['name']} 需要用户授权后才能执行。"
-                            ),
+                            thought=f"需要你确认：{action_label}。",
                             observation=(
-                                f"高风险工具 {tool_call['name']} 需要用户授权后才能执行。"
+                                f"需要你确认：{action_label}（工具：{tool_call['name']}）。"
                                 f"确认ID: {confirmation_id}。"
-                                "授权后 Agent 才会继续执行，并会在执行前给出可读计划。"
+                                "确认后我会继续执行，并在执行前给出可读计划。"
                             ),
                             tool=tool_call["name"],
                             tool_input=tool_call["args"],
@@ -849,7 +851,7 @@ class FunctionCallAgent(BaseAgent):
                             }
                         if decision == "cancelled":
                             tool_result = (
-                                f"高风险工具 {tool_call['name']} 已被用户取消，未执行。"
+                                f"已按你的选择取消：{self._describe_tool_action(tool_call['name'])}（未执行）。"
                             )
                             self.agent_queue_manager.publish(state["task_id"], AgentThought(
                                 id=id,
@@ -891,8 +893,7 @@ class FunctionCallAgent(BaseAgent):
                                 status="cancelled",
                             )
                             tool_result = (
-                                f"高风险工具 {tool_call['name']} 等待用户确认超时，"
-                                "已按安全默认取消执行。"
+                                f"等待确认超时，已按安全默认取消：{self._describe_tool_action(tool_call['name'])}（未执行）。"
                             )
                             self.agent_queue_manager.publish(state["task_id"], AgentThought(
                                 id=id,
@@ -1145,13 +1146,52 @@ class FunctionCallAgent(BaseAgent):
 
     @staticmethod
     def _build_confirmation_summary(tool_name: str, tool_input: dict[str, Any]) -> str:
-        """生成用户可见的授权摘要，避免把原始 Markdown/JSON 直接铺到卡片上。"""
+        """生成用户可见的授权摘要，避免把原始 Markdown/JSON 直接铺到卡片上。
+
+        文案以「用户能看懂的动作」为主（工具名属技术细节，仅作括注），
+        避免直接抛 execute_code / computer_action 一类内部标识给普通用户。
+        """
         if tool_name == "os_workspace_scope":
             path = str((tool_input or {}).get("path") or "").strip()
             reason = str((tool_input or {}).get("reason") or "").strip()
             summary = f"Agent 申请本会话内访问目录：{path}"
             return f"{summary}（原因：{reason}）" if reason else summary
-        return f"请求授权调用高风险工具 {tool_name}，授权后 Agent 才会继续执行。"
+        action = FunctionCallAgent._describe_tool_action(tool_name)
+        return f"需要你授权：{action}（工具：{tool_name}），授权后我会继续执行。"
+
+    # 高风险工具的「用户可读动作」表：用户看到的是要发生什么，而不是内部工具名。
+    # 未登记的工具走通用文案，不臆测具体行为。
+    # 必须是 ClassVar：本类继承 pydantic BaseModel，裸 dict 类属性会被当成字段。
+    _TOOL_ACTION_LABELS: ClassVar[dict[str, str]] = {
+        "execute_code": "在隔离环境中运行一段代码",
+        "computer_action": "操作你的电脑（鼠标、键盘或应用窗口）",
+        "browser_action": "在你的浏览器里自动操作网页",
+        "computer_control": "控制你的电脑",
+        "browser_automation": "在你的浏览器里自动操作网页",
+        "os_workspace_scope": "访问本机指定目录",
+        "os_file_task": "整理你电脑上的文件",
+        "os_recycle_bin": "操作你电脑的回收站",
+        "os_snapshot": "为你电脑上的文件创建快照（可回滚）",
+        "send_email": "发送邮件",
+        "send_sms": "发送短信",
+        "execute_sql": "在数据库上执行语句",
+        "execute_shell": "在你电脑上执行系统命令",
+        "deploy_application": "部署应用",
+        "delete_resource": "删除资源",
+        "modify_billing": "修改计费配置",
+        "transfer_funds": "发起资金转账",
+        "drop_table": "删除数据库表",
+        "format_disk": "格式化磁盘",
+    }
+
+    @classmethod
+    def _describe_tool_action(cls, tool_name: str) -> str:
+        """把工具名翻译成用户可读动作；未登记时返回通用描述。"""
+        normalized = str(tool_name or "").strip()
+        label = cls._TOOL_ACTION_LABELS.get(normalized)
+        if label:
+            return label
+        return "执行一项需要你确认的操作"
 
     @staticmethod
     def _build_user_visible_tool_result(tool_name: str, serialized_result: str) -> str:
@@ -1302,7 +1342,7 @@ class FunctionCallAgent(BaseAgent):
                     spent_credits=0,
                     conversation_id=_to_uuid_or_none(conversation_id_text),
                     message_id=_to_uuid_or_none(message_id_value),
-                    reason=f"Agent 调用高风险工具 {tool_name}，等待用户确认",
+                    reason=f"等待你确认：{self._describe_tool_action(tool_name)}",
                     # 复活轨道上下文（阶段 2）：suspended 由挂起实现置 True，
                     # 当前恒 False → 复活分发器惰性，不改变现有等待语义
                     resume_context=build_resume_context(

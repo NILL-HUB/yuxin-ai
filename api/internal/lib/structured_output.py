@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+import time
 from typing import Any, AsyncIterator, Iterator
 
 from langchain_core.messages import (
@@ -34,6 +36,57 @@ _UNSUPPORTED_PATTERNS = (
     "unavailable",
     "not implemented",
 )
+
+# 能力探测缓存：同一模型一旦确认不支持原生结构化输出，后续调用直接走 JSON 文本路径。
+# 为什么需要：原生尝试注定 400，每次重试都会多打一次上游请求 + 一条 WARNING（日志洪水），
+# 并让调用方多等一个来回。缓存带 TTL，避免上游后来支持了却永久走降级路径。
+_UNSUPPORTED_CACHE_TTL_SECONDS = 3600
+_UNSUPPORTED_CACHE_MAX_ENTRIES = 512
+_unsupported_cache: dict[str, float] = {}
+_unsupported_cache_lock = threading.Lock()
+
+
+def _model_cache_key(llm: Any) -> str:
+    """构造模型标识（模型名 + base_url），供结构化输出能力缓存使用。"""
+    model_name = (
+        getattr(llm, "model_name", "")
+        or getattr(llm, "model", "")
+        or ""
+    )
+    base_url = (
+        getattr(llm, "openai_api_base", "")
+        or getattr(llm, "base_url", "")
+        or ""
+    )
+    return f"{type(llm).__name__}:{model_name}:{base_url}"
+
+
+def _is_known_unsupported(llm: Any) -> bool:
+    """该模型是否已被探测为「不支持原生结构化输出」（TTL 内）。"""
+    key = _model_cache_key(llm)
+    now = time.monotonic()
+    with _unsupported_cache_lock:
+        marked_at = _unsupported_cache.get(key)
+        if marked_at is None:
+            return False
+        if (now - marked_at) >= _UNSUPPORTED_CACHE_TTL_SECONDS:
+            _unsupported_cache.pop(key, None)
+            return False
+        return True
+
+
+def _mark_unsupported(llm: Any) -> None:
+    """记录「该模型不支持原生结构化输出」，后续调用跳过注定失败的原生尝试。"""
+    key = _model_cache_key(llm)
+    now = time.monotonic()
+    with _unsupported_cache_lock:
+        if len(_unsupported_cache) >= _UNSUPPORTED_CACHE_MAX_ENTRIES:
+            # 容量保护：清掉已过期项，仍超限则整体清空（缓存只是优化，非正确性依赖）
+            for stale_key in [k for k, ts in _unsupported_cache.items() if (now - ts) >= _UNSUPPORTED_CACHE_TTL_SECONDS]:
+                _unsupported_cache.pop(stale_key, None)
+            if len(_unsupported_cache) >= _UNSUPPORTED_CACHE_MAX_ENTRIES:
+                _unsupported_cache.clear()
+        _unsupported_cache[key] = now
 
 
 def _is_unsupported_structured_error(exc: Exception) -> bool:
@@ -227,23 +280,26 @@ class StructuredOutputFallbackRunnable(Runnable[Any, BaseModel]):
     def invoke(self, input_value: Any, config: Any | None = None, **kwargs: Any) -> Any:
         del config, kwargs
 
-        try:
-            if self.include_raw:
-                structured = self.llm.with_structured_output(
-                    self.response_model,
-                    include_raw=True,
+        if not _is_known_unsupported(self.llm):
+            try:
+                if self.include_raw:
+                    structured = self.llm.with_structured_output(
+                        self.response_model,
+                        include_raw=True,
+                    )
+                else:
+                    structured = self.llm.with_structured_output(self.response_model)
+                return structured.invoke(input_value)
+            except Exception as exc:
+                if not _is_unsupported_structured_error(exc):
+                    raise
+                _mark_unsupported(self.llm)
+                logger.warning(
+                    "结构化输出不被当前模型支持，降级为 JSON 文本解析"
+                    "（后续调用直接走降级路径）: model=%s error=%s",
+                    getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
+                    exc,
                 )
-            else:
-                structured = self.llm.with_structured_output(self.response_model)
-            return structured.invoke(input_value)
-        except Exception as exc:
-            if not _is_unsupported_structured_error(exc):
-                raise
-            logger.warning(
-                "结构化输出不被当前模型支持，降级为 JSON 文本解析: model=%s error=%s",
-                getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
-                exc,
-            )
 
         messages = _coerce_messages(input_value)
         prompt = messages if isinstance(messages, str) else messages
@@ -262,25 +318,28 @@ class StructuredOutputFallbackRunnable(Runnable[Any, BaseModel]):
     def stream(self, input_value: Any, config: Any | None = None, **kwargs: Any) -> Iterator[Any]:
         del config, kwargs
 
-        try:
-            if self.include_raw:
-                structured = self.llm.with_structured_output(
-                    self.response_model,
-                    include_raw=True,
+        if not _is_known_unsupported(self.llm):
+            try:
+                if self.include_raw:
+                    structured = self.llm.with_structured_output(
+                        self.response_model,
+                        include_raw=True,
+                    )
+                else:
+                    structured = self.llm.with_structured_output(self.response_model)
+                for chunk in structured.stream(input_value):
+                    yield chunk
+                return
+            except Exception as exc:
+                if not _is_unsupported_structured_error(exc):
+                    raise
+                _mark_unsupported(self.llm)
+                logger.warning(
+                    "结构化流式输出不被当前模型支持，降级为 JSON 文本流解析"
+                    "（后续调用直接走降级路径）: model=%s error=%s",
+                    getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
+                    exc,
                 )
-            else:
-                structured = self.llm.with_structured_output(self.response_model)
-            for chunk in structured.stream(input_value):
-                yield chunk
-            return
-        except Exception as exc:
-            if not _is_unsupported_structured_error(exc):
-                raise
-            logger.warning(
-                "结构化流式输出不被当前模型支持，降级为 JSON 文本流解析: model=%s error=%s",
-                getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
-                exc,
-            )
 
         messages = _coerce_messages(input_value)
         if isinstance(messages, str):
@@ -298,23 +357,26 @@ class StructuredOutputFallbackRunnable(Runnable[Any, BaseModel]):
     async def ainvoke(self, input_value: Any, config: Any | None = None, **kwargs: Any) -> Any:
         del config, kwargs
 
-        try:
-            if self.include_raw:
-                structured = self.llm.with_structured_output(
-                    self.response_model,
-                    include_raw=True,
+        if not _is_known_unsupported(self.llm):
+            try:
+                if self.include_raw:
+                    structured = self.llm.with_structured_output(
+                        self.response_model,
+                        include_raw=True,
+                    )
+                else:
+                    structured = self.llm.with_structured_output(self.response_model)
+                return await structured.ainvoke(input_value)
+            except Exception as exc:
+                if not _is_unsupported_structured_error(exc):
+                    raise
+                _mark_unsupported(self.llm)
+                logger.warning(
+                    "结构化输出不被当前模型支持（async），降级为 JSON 文本解析"
+                    "（后续调用直接走降级路径）: model=%s error=%s",
+                    getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
+                    exc,
                 )
-            else:
-                structured = self.llm.with_structured_output(self.response_model)
-            return await structured.ainvoke(input_value)
-        except Exception as exc:
-            if not _is_unsupported_structured_error(exc):
-                raise
-            logger.warning(
-                "结构化输出不被当前模型支持（async），降级为 JSON 文本解析: model=%s error=%s",
-                getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
-                exc,
-            )
 
         messages = _coerce_messages(input_value)
         if isinstance(messages, str):
@@ -337,25 +399,28 @@ class StructuredOutputFallbackRunnable(Runnable[Any, BaseModel]):
     ) -> AsyncIterator[Any]:
         del config, kwargs
 
-        try:
-            if self.include_raw:
-                structured = self.llm.with_structured_output(
-                    self.response_model,
-                    include_raw=True,
+        if not _is_known_unsupported(self.llm):
+            try:
+                if self.include_raw:
+                    structured = self.llm.with_structured_output(
+                        self.response_model,
+                        include_raw=True,
+                    )
+                else:
+                    structured = self.llm.with_structured_output(self.response_model)
+                async for chunk in structured.astream(input_value):
+                    yield chunk
+                return
+            except Exception as exc:
+                if not _is_unsupported_structured_error(exc):
+                    raise
+                _mark_unsupported(self.llm)
+                logger.warning(
+                    "结构化流式输出不被当前模型支持（async），降级为 JSON 文本流解析"
+                    "（后续调用直接走降级路径）: model=%s error=%s",
+                    getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
+                    exc,
                 )
-            else:
-                structured = self.llm.with_structured_output(self.response_model)
-            async for chunk in structured.astream(input_value):
-                yield chunk
-            return
-        except Exception as exc:
-            if not _is_unsupported_structured_error(exc):
-                raise
-            logger.warning(
-                "结构化流式输出不被当前模型支持（async），降级为 JSON 文本流解析: model=%s error=%s",
-                getattr(self.llm, "model_name", getattr(self.llm, "model", "?")),
-                exc,
-            )
 
         messages = _coerce_messages(input_value)
         if isinstance(messages, str):
