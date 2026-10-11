@@ -115,6 +115,27 @@ IM/OAuth 第三方凭证板块、`STORAGE_BACKEND` 历史归属后端、`DESKTOP
 
 ---
 
+## 三·补3、第四轮：审批链路专项（用户提问驱动）
+
+用户问「为什么每个任务都要审批」后做的专项排查与整改（**审批只针对 11 个高风险工具**，
+其余工具从不弹卡；实测审批记录只落在 execute_code / computer_action / browser_action / run_os_task 上）。
+
+| # | 发现 | 处置 |
+|---|---|---|
+| 1 | **智能审批（免确认）功能形同虚设**：管理端建策略时 `tool_name` 存**显示名**（「高德天气查询」）、`tool_id` 才是工具代码（`gaode_weather`），而运行时用工具代码只匹配 `tool_name` → 高风险工具（英文代码名）的策略**永不命中**（实测 `should_auto_approve('gaode_weather')=False`，用中文显示名查才 True） | `SmartApprovalPolicyService` 改为 **tool_name / tool_id 双列匹配**；新增断言匹配列的回归用例 |
+| 2 | 沙箱跑代码需审批（用户判断：跑在沙箱里不污染本地，应直接放行） | 按 admin 既有治理机制为 `execute_code` 建策略（`require_confirmation=false`）→ 智能审批自动放行；**危险容器命令仍拦截**（`--privileged`/宿主挂载等）。实测：沙箱跑 Python 一次通过、无审批卡 |
+| 3 | **路由日志 `tool_candidates` 列恒为空**（用户据此怀疑「工具池没生效」） | 实为**观测缺陷**：该列只由 `decide()` 内 finalize 写，而助手链路收尾会再 finalize 一次（不传这些字段）→ 列恒空；`routing_decision` 里的 `tool_subset` 一直是有的（实测 3 个工具）。已在收尾 finalize 补写 `tool_candidates / filtered_out_tools / agent_candidates / task_classification`；实测现在能看到真实选择结果（如 `['python-debugpy','execute_code','wolframalpha_query']`） |
+| 4 | `create_pending` 的 `message_id` 空串 → `invalid input syntax for type uuid: ""` → 整条路由日志创建失败并打堆栈 warning | 空串归一为 None |
+| 5 | 审批中心无限累积历史（**已决议记录永不删除**，实测残留 8 月老记录，用户反馈「很杂乱」） | 兜底扫描任务内新增留存清理：已决议记录超 30 天物理删除（决议留痕在 `tool_invocation_audit`，不丢审计）；本次另按用户要求清掉 49 条 `run_os_task` 历史记录 |
+
+**关于「工具池/Agent 池是否生效」的结论**：两者都生效——工具池（`ENABLE_TOOL_POOL_RETRIEVAL=true`）
+实测能为「导出成 Word」选出 `export_document`、为沙箱任务选出 `execute_code`；
+Agent 池（`ENABLE_AGENT_METADATA_ROUTING=true`）在路由日志里可见候选与计划。
+之前「文档任务一直用沙箱」的真实原因是：**当时没有专用工具**（本轮才补 export_document 与图片编辑），
+且补上后未固定挂载、口语关键词命中不到；工具池是「给候选 + 由模型选择」，不是硬路由。
+
+---
+
 ## 四、首轮待修复清单（**均已修复，保留为历史记录**；修复明细见 §三·补）
 
 ### P1-a：视觉兜底链路未注入 API key（图片功能最终不可用）

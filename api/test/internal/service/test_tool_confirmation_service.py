@@ -317,3 +317,74 @@ def test_cancel_should_refetch_after_commit_for_serializable_return():
 
     assert result is refreshed
     assert result.status == "cancelled"
+
+
+class _DeleteQueryStub:
+    """记录 delete 调用并返回受影响行数的查询替身（用于留存清理用例）。"""
+
+    def __init__(self, deleted: int):
+        self._deleted = deleted
+        self.filtered = False
+
+    def filter(self, *_args, **_kwargs):
+        self.filtered = True
+        return self
+
+    def delete(self, **_kwargs):
+        return self._deleted
+
+
+class _DeleteSessionStub:
+    def __init__(self, deleted: int):
+        self.query_stub = _DeleteQueryStub(deleted)
+        self.committed = 0
+
+    def query(self, *_args, **_kwargs):
+        return self.query_stub
+
+    def commit(self):
+        self.committed += 1
+
+    def rollback(self):
+        pass
+
+
+def test_purge_resolved_history_deletes_old_records():
+    """超期已决议记录必须物理清理。
+
+    历史缺陷：兜底扫描只取消「到期未决」的 pending，**已决议记录永不删除**——
+    审批中心无限累积（实测残留 8 月的老记录，用户反馈「很杂乱」）。决议留痕在
+    审计表（tool_invocation_audit），清理不丢审计。
+    """
+    session = _DeleteSessionStub(deleted=12)
+    service = ToolConfirmationService(db=SimpleNamespace(session=session))
+
+    purged = service._purge_resolved_history()
+
+    assert purged == 12
+    assert session.query_stub.filtered is True
+    assert session.committed == 1
+
+
+def test_purge_resolved_history_swallows_errors():
+    """清理失败不得影响兜底扫描主流程（只记日志并回滚）。"""
+
+    class _BoomSession(_DeleteSessionStub):
+        def query(self, *_args, **_kwargs):
+            raise RuntimeError("db down")
+
+    session = _BoomSession(deleted=0)
+    service = ToolConfirmationService(db=SimpleNamespace(session=session))
+
+    assert service._purge_resolved_history() == 0
+
+
+def test_retention_window_constant_is_documented():
+    from internal.service.tool_confirmation_service import (
+        CONFIRMATION_HISTORY_RETENTION_DAYS,
+        CONFIRMATION_RETENTION_DAYS,
+    )
+
+    # 待决有效期与已决议展示留存是两个不同语义，必须都显式定义
+    assert CONFIRMATION_RETENTION_DAYS == 7
+    assert CONFIRMATION_HISTORY_RETENTION_DAYS == 30

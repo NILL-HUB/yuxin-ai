@@ -29,10 +29,16 @@ class RoutingLogService(BaseService):
         编排开始时调用，获取 routing_log_id 供 _emit 追加离散事件。
         编排完成后通过 finalize 更新为最终状态。
         """
+        # message_id 归一：RequestContextBuilder 会把缺失值转成空串，而 uuid 列不接受 ''
+        # （历史缺陷：无 message_id 的决策在 create 时抛 InvalidTextRepresentation，
+        # 整条 routing_log 创建失败并打出堆栈 warning，路由日志出现整段空白）
+        normalized_message_id = message_id
+        if isinstance(normalized_message_id, str):
+            normalized_message_id = normalized_message_id.strip() or None
         return self.create(
             RoutingLog,
             account_id=account_id,
-            message_id=message_id,
+            message_id=normalized_message_id,
             routing_decision={"status": "pending"},
             agent_candidates=[],
             filtered_out_agents=[],

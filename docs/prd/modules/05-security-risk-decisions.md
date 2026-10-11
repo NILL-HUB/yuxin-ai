@@ -7,6 +7,25 @@
 
 ---
 
+## 审批（工具确认）机制速查
+
+**只有高风险工具需要审批**，清单在 `internal/core/agent/entities/tool_policy_entity.py`
+（代码常量，admin 不可改）：`send_email` / `send_sms` / `execute_sql` / `deploy_application` /
+`delete_resource` / `modify_billing` / `transfer_funds` / `execute_code` / `browser_action` /
+`computer_action` / `os_workspace_scope`；危险工具（`drop_table`/`format_disk`/`execute_shell`）
+永不放行。其余工具（搜索、知识库、文件中心、文档导出、图片/视频、定时任务…）**从不弹卡**。
+
+- **授权粒度**：登记为 `工具名@当轮task_id`——同一轮内同一工具只问一次，**新消息（新一轮）重新问**
+  （防止上一轮授权被新指令复用）；`os_workspace_scope`（申请访问电脑目录）**每次必问**，因为
+  「批准目录 A ≠ 批准目录 B」；`computer_action` 的纯观察动作（截图/列窗口）免问。
+- **免确认（智能审批）**：管理员在「工具治理」把某工具标为 `require_confirmation=false` 后自动放行；
+  查询按 **tool_name / tool_id 双列**匹配（策略行 tool_name 存显示名、tool_id 存工具代码），
+  危险容器命令（`--privileged`、宿主网络/挂载根目录等）即使标了免确认也**仍拦截**。
+- **等待与挂起**：默认阻塞等待 600s；`approval_suspend_resume` 开启时等待窗口收窄为 30s，
+  未决即登记挂起结束本轮（释放资源），用户确认后经「复活轨道」以预授权续跑（不重放已完成工具）。
+- **留存**：待决有效期 7 天（超时只取消、**绝不自动继续**）；已决议记录展示留存 30 天，
+  超期由兜底扫描（`scan_stale_confirmations`，beat 每小时）物理清理；决议留痕在审计表。
+
 ## 20. 安全要求
 
 ### 20.1 权限边界

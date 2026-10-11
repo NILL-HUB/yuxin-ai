@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 # 语义边界（用户明确要求）：**绝不"超时自动继续"**，只可能超时取消；
 # Agent 的实际等待窗口远短于该期限（等不到就按安全默认处理），此期限用于清理残留记录。
 CONFIRMATION_RETENTION_DAYS = 7
+# 已决议（confirmed/cancelled）审批记录的**展示**留存窗口：超期即物理清理。
+# 为什么需要：兜底扫描此前只取消「到期未决」的 pending，**已决议记录永不删除**——
+# 审批中心会无限累积历史（实测残留 8 月的老记录，用户反馈「很杂乱」）。
+# 决议留痕本身另有审计表（tool_invocation_audit），故此处清理不丢审计。
+CONFIRMATION_HISTORY_RETENTION_DAYS = 30
 
 # 审批事件名（WS / 推送共用；前端审批中心与确认卡据此刷新）
 CONFIRMATION_REQUIRED_EVENT = "tool_confirmation_required"
@@ -331,10 +336,12 @@ class ToolConfirmationService(BaseService):
             logger.warning("记录工具确认审计日志失败", exc_info=True)
 
     def expire_stale_confirmations(self, limit: int = 200) -> dict:
-        """兜底扫描：把到期仍未决的 pending 记录置为 cancelled（定时任务调用）。
+        """兜底扫描（定时任务调用）：① 到期未决 → 取消；② 超期已决议 → 物理清理。
 
         语义边界：**绝不自动继续**——超时只取消；用户在审批中心/会话里重新发起即可。
         逐个取消（而非批量 UPDATE）以便逐条广播决议事件，让各端收起确认卡。
+        清理只针对**已决议且超期**的记录（见 CONFIRMATION_HISTORY_RETENTION_DAYS），
+        决议留痕在审计表，不因清理而丢失。
         """
         now = _utcnow_naive()
         rows = (
@@ -357,9 +364,37 @@ class ToolConfirmationService(BaseService):
                 expired += 1
             except Exception:
                 logger.warning("审批超时取消失败 confirmation=%s", getattr(row, "id", ""), exc_info=True)
-        if expired:
-            logger.info("审批兜底扫描完成 expired=%s scanned=%s", expired, len(rows))
-        return {"expired": expired, "scanned": len(rows)}
+        purged = self._purge_resolved_history()
+        if expired or purged:
+            logger.info(
+                "审批兜底扫描完成 expired=%s scanned=%s purged=%s",
+                expired, len(rows), purged,
+            )
+        return {"expired": expired, "scanned": len(rows), "purged": purged}
+
+    def _purge_resolved_history(self) -> int:
+        """物理清理超期的已决议记录（保留最近 CONFIRMATION_HISTORY_RETENTION_DAYS 天）。"""
+        try:
+            cutoff = _utcnow_naive() - timedelta(days=CONFIRMATION_HISTORY_RETENTION_DAYS)
+            deleted = (
+                self.db.session.query(ToolConfirmation)
+                .filter(
+                    ToolConfirmation.status.in_(("confirmed", "cancelled")),
+                    ToolConfirmation.created_at < cutoff,
+                )
+                .delete(synchronize_session=False)
+            )
+            self.db.session.commit()
+            return int(deleted or 0)
+        except Exception:
+            logger.warning("清理超期审批记录失败", exc_info=True)
+            rollback = getattr(self.db.session, "rollback", None)
+            if callable(rollback):
+                try:
+                    rollback()
+                except Exception:
+                    logger.debug("清理失败后的回滚也失败（忽略）", exc_info=True)
+            return 0
 
     def list_confirmations(
         self,

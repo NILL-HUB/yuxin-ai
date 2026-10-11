@@ -72,10 +72,19 @@ class SmartApprovalPolicyService:
         if command and self.contains_dangerous_container_command(command):
             return False
         try:
+            from sqlalchemy import or_
+
             policy = (
                 self.db.session.query(ToolGovernancePolicy)
                 .filter(
-                    ToolGovernancePolicy.tool_name == normalized,
+                    # tool_name 与 tool_id 双列匹配：管理端建策略时 tool_name 存的是**显示名**
+                    # （如「高德天气查询」），tool_id 才是工具代码（gaode_weather）；
+                    # 运行时拿到的永远是工具代码。历史缺陷：只比 tool_name →
+                    # 高风险工具（英文代码名）的策略**永不命中**，免确认配置形同虚设。
+                    or_(
+                        ToolGovernancePolicy.tool_name == normalized,
+                        ToolGovernancePolicy.tool_id == normalized,
+                    ),
                     ToolGovernancePolicy.enabled.is_(True),
                     ToolGovernancePolicy.require_confirmation.is_(False),
                 )

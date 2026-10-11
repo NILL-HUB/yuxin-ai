@@ -161,7 +161,8 @@ def test_expire_stale_confirmations_cancels_and_notifies(monkeypatch):
 
     result = service.expire_stale_confirmations()
 
-    assert result == {"expired": 2, "scanned": 2}
+    # purged 为同一次兜底扫描里的留存清理计数（已决议记录超期物理删除）
+    assert result == {"expired": 2, "scanned": 2, "purged": 0}
     assert all(kw["status"] == "cancelled" for _row, kw in updates)
     assert all("审批超时自动取消" in kw["reason"] for _row, kw in updates)
     assert [status for _c, status in resolved] == ["cancelled", "cancelled"]

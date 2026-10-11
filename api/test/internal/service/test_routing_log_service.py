@@ -340,3 +340,26 @@ def test_trend_returns_points_with_utc_timestamps():
     assert point["total_credits"] == 40
     assert point["avg_latency_ms"] == 250.0
     assert point["timestamp"] == int(ts.replace(tzinfo=UTC).timestamp())
+
+
+def test_create_pending_normalizes_blank_message_id_to_none(monkeypatch):
+    """message_id 为空串时必须归一为 None。
+
+    历史缺陷：RequestContextBuilder 把缺失的 message_id 转成空串，直传 uuid 列会抛
+    `InvalidTextRepresentation: invalid input syntax for type uuid: ""` —— 整条 routing_log
+    创建失败并打出堆栈 warning（无 message_id 的决策在路由日志里整段空白）。
+    """
+    captured: dict = {}
+
+    def _fake_create(_model, **fields):
+        captured.update(fields)
+        return SimpleNamespace(id="log-1")
+
+    service = RoutingLogService(db=SimpleNamespace())
+    monkeypatch.setattr(service, "create", _fake_create)
+
+    service.create_pending(account_id="acc-1", user_query="q", message_id="   ")
+    assert captured["message_id"] is None
+
+    service.create_pending(account_id="acc-1", user_query="q", message_id="25176a33-5454-4ca7-b762-85853a4e98fe")
+    assert captured["message_id"] == "25176a33-5454-4ca7-b762-85853a4e98fe"

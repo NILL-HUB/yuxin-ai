@@ -2535,6 +2535,25 @@ class AssistantAgentService(BaseService):
                 model_selection=model_selection,
                 tool_pool_hits=tool_pool_hits,
                 agent_pool_hits=agent_pool_hits,
+                # 编排侧字段在此补写：这些列此前只由 decide() 内的 finalize 写，
+                # 而助手链路收尾会再 finalize 一次（该次不传这些字段）——实测这些列恒为空，
+                # 管理端「路由日志」里看起来像「工具池/Agent 池没生效」（假象）。
+                # 收尾时按决策原值补写，保证列表页与详情页口径一致。
+                tool_candidates=selected_tools,
+                filtered_out_tools=tool_subset.get("filtered_out_tools") or [],
+                agent_candidates=selected_agents,
+                filtered_out_agents=agent_subset.get("filtered_out_agents") or [],
+                knowledge_hits=[],
+                task_classification={
+                    "intent": decision.get("intent", ""),
+                    "complexity": decision.get("complexity", ""),
+                    "execution_mode": decision.get("execution_mode", ""),
+                    "risk_level": decision.get("risk_level", ""),
+                    "needs_tools": decision.get("needs_tools"),
+                    "needs_agent": decision.get("needs_agent"),
+                    "needs_multi_agent": decision.get("needs_multi_agent"),
+                    "needs_deep_thinking": decision.get("needs_deep_thinking"),
+                },
             )
         except Exception:
             logger.warning("更新路由日志执行结果失败", exc_info=True)
