@@ -1,0 +1,19 @@
+name: export_document
+label: 导出文档
+description: 把内容导出为 Word/Excel/PPT/PDF 并存入文件中心（平台侧渲染，无需用户装依赖）。
+params: []
+task_keywords:
+  - 导出
+  - 生成文档
+  - 生成报告
+  - Word
+  - Excel
+  - PPT
+  - PDF
+  - 文档
+  - 表格文件
+  - 演示文稿
+  - 存成文件
+  - 下载
+  - docx
+  - xlsx

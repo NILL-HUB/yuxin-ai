@@ -236,6 +236,13 @@
   background: "#E8F5FF"
   category: automation
   created_at: 1789300000
+- name: document_tools
+  label: 文档工具
+  description: 文档导出能力，支持 Agent 在对话内把内容导出为 Word/Excel/PPT/PDF 并存入文件中心。
+  icon: ""
+  background: "#EAF6EE"
+  category: tool
+  created_at: 1789400000
 - name: video_render_tools
   label: 视频渲染工具
   description: 视频渲染能力，支持 Agent 在对话内把视频脚本渲染为 MP4 并存入成品库。

@@ -1292,6 +1292,19 @@ class AssistantAgentService(BaseService):
                         exc_info=True,
                     )
 
+        # 文档导出工具：Agent 可在对话内把内容导出为 Word/Excel/PPT/PDF。
+        # 渲染在平台侧完成（用户电脑无需装任何依赖），产物进文件中心「产物/」。
+        if self.app_config_service is not None:
+            try:
+                export_tool_factory = self.app_config_service.builtin_provider_manager.get_tool(
+                    "document_tools",
+                    "export_document",
+                )
+                if export_tool_factory is not None:
+                    tools.append(export_tool_factory(account_id=str(account_id)))
+            except Exception:
+                logger.warning("构建文档导出工具失败，不影响其他工具", exc_info=True)
+
         # 视频渲染工具：Agent 可在对话内把脚本渲染成 MP4 并存入成品库。
         if self.app_config_service is not None:
             try:

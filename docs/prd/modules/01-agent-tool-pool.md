@@ -1363,6 +1363,36 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 ---
 
+## 11B. 内置工具：文档导出（document_tools/export_document）
+
+`export_document` 把 Markdown 内容导出为 Word / Excel / PPT / PDF 并存入用户文件中心「产物/」。
+**修复背景（用户实测）**：用户说「导出成 Word 文档」时，Agent 只能走 `os_terminal` 在**用户电脑上**
+`pip install python-docx` 再跑脚本——触发高危审批、依赖用户机器环境、失败率高；平台上没有任何
+文档导出能力可用。
+
+| 项 | 值 |
+| --- | --- |
+| provider | `document_tools`（`category: tool`） |
+| 目录 | `api/internal/core/tools/builtin_tools/providers/document_tools/` |
+| 服务实现 | `api/internal/service/document_export_service.py`（渲染 + 入库） |
+| 运行时挂载点 | `AssistantAgentService._build_assistant_runtime_tools()`（`account_id` 随请求透传） |
+| 入库入口 | `FileCenterService.save_generated_asset`（与沙箱产物、图片/视频产物同一入口，无平行存储路径） |
+| 依赖 | 开源库：`python-docx` / `openpyxl` / `python-pptx` / `reportlab`（MIT/BSD；PDF 用 reportlab 内置 CJK 字体 STSong-Light） |
+
+- 渲染口径：Markdown 轻量解析（标题 / 段落 / 列表 / 表格 / 代码块 / 引用）→ 各格式渲染器；
+  docx 显式设置 `w:eastAsia` 中文字体（否则 Word 中文字形回退）；xlsx 每个表格一张工作表
+  （工作表名按 Excel 限制清洗、表头加粗冻结）；pptx 以 `##` 为分页单位；pdf 走 reportlab。
+- 格式别名（word/excel/ppt/csv…）归一以 `document_export_service.FORMAT_ALIASES` 为唯一权威；
+  标题与正文首行重复时由 `drop_title_duplicate` 统一去重（四种格式共享同一口径）。
+- 产物回传：返回 `ok + artifacts` JSON 信封，前端在对话内直接给出下载卡片。
+- 实测（真实用户链路）：对话内「导出成 Word/Excel/PDF」三格式均生成成功（37KB/5KB/2.6KB），
+  下载校验为有效 docx（可被 python-docx 正常解析）。
+
+**注意（版权）**：ZCode 自带文档技能为**专有许可（仅个人/教育/非商业）**，不可复制进本项目；
+本工具只用其底层同款开源库自行实现。
+
+---
+
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：

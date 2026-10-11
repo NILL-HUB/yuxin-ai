@@ -233,6 +233,8 @@ openpyxl
 pandas
 python-docx
 python-pptx
+# PDF 导出（平台侧文档导出工具用；BSD 许可，含内置 CJK 字体 STSong-Light）
+reportlab>=4.0
 networkx
 mcp>=2.0.0,<3
 croniter>=2.0.0

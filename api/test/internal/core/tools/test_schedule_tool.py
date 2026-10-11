@@ -187,3 +187,96 @@ def test_create_scheduled_task_normalizes_five_field_cron(monkeypatch):
 def test_normalize_cron_expression_keeps_six_field_unchanged():
     assert mod._normalize_cron_expression("0 30 8 * * 1") == "0 30 8 * * 1"
     assert mod._normalize_cron_expression("bad expr") == "bad expr"
+
+
+# ---------------------------------------------------------------------------
+# 文档导出工具（document_tools/export_document）：与定时任务工具同一接线范式
+# ---------------------------------------------------------------------------
+def _export_tool(monkeypatch, *, result=None, capture=None):
+    """构造文档导出工具替身：桩掉服务层，验证工具自身的校验与透传。"""
+    # 注意用 importlib 取**模块**：provider 包的 __init__ 里 export_document 是工厂函数，
+    # `import ... as x` 会拿到函数而非模块（同名遮蔽），与 test_create_knowledge_base_tool 同范式
+    import importlib
+
+    exp_module = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.document_tools.export_document"
+    )
+    from internal.service.document_export_service import DocumentExportResult
+
+    account_id = str(uuid4())
+    default_result = DocumentExportResult(
+        ok=True,
+        file_id="file-1",
+        name="季度报告.docx",
+        size=2048,
+        url="https://cdn.example.com/季度报告.docx",
+        folder="产物",
+    )
+
+    class _Service:
+        @staticmethod
+        def export(account_id_arg, *, title, content, fmt, filename):
+            if capture is not None:
+                capture.update(
+                    {
+                        "account_id": str(account_id_arg),
+                        "title": title,
+                        "content": content,
+                        "fmt": fmt,
+                        "filename": filename,
+                    }
+                )
+            return result if result is not None else default_result
+
+    monkeypatch.setattr(exp_module, "_load_document_export_service", lambda: _Service())
+    return exp_module.export_document(account_id=account_id), account_id
+
+
+def test_export_document_requires_content(monkeypatch):
+    tool, _ = _export_tool(monkeypatch)
+    payload = json.loads(tool._run(title="标题", content=""))
+    assert payload["ok"] is False
+    assert "content" in payload["error"]
+
+
+def test_export_document_rejects_unknown_format(monkeypatch):
+    tool, _ = _export_tool(monkeypatch)
+    payload = json.loads(tool._run(title="标题", content="正文", format="rtf"))
+    assert payload["ok"] is False
+    assert "不支持的导出格式" in payload["error"]
+
+
+def test_export_document_passes_alias_format_to_service(monkeypatch):
+    """别名（word/excel/ppt）由服务层统一归一；工具只把原值透传。"""
+    capture: dict = {}
+    tool, account_id = _export_tool(monkeypatch, capture=capture)
+    payload = json.loads(tool._run(title="报告", content="正文", format="Word"))
+
+    assert payload["ok"] is True
+    assert capture["fmt"] == "word"
+    assert capture["account_id"] == account_id
+    assert payload["artifacts"][0]["url"].startswith("https://")
+    assert payload["artifacts"][0]["name"] == "季度报告.docx"
+
+
+def test_export_document_missing_account_is_rejected(monkeypatch):
+    import importlib
+
+    exp_module = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.document_tools.export_document"
+    )
+    tool = exp_module.export_document()
+    payload = json.loads(tool._run(title="标题", content="正文"))
+    assert payload["ok"] is False
+    assert "账号" in payload["error"]
+
+
+def test_export_document_surfaces_service_error(monkeypatch):
+    from internal.service.document_export_service import DocumentExportResult
+
+    tool, _ = _export_tool(
+        monkeypatch, result=DocumentExportResult(ok=False, error="内容里没有表格，无法导出 Excel")
+    )
+    payload = json.loads(tool._run(title="标题", content="正文", format="xlsx"))
+    assert payload["ok"] is False
+    assert "没有表格" in payload["error"]
