@@ -39,7 +39,7 @@ class DirectAnswerExecutor:
     # 工具调用最大轮数（首轮可能出工具，随后带工具结果再请求，最多再请求 2 次）
     MAX_TOOL_ROUNDS = 2
 
-    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text=""):
+    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text="", image_urls=None):
         self.language_model_service = language_model_service
         self.credit_service = credit_service
         self.account_id = account_id
@@ -51,6 +51,8 @@ class DirectAnswerExecutor:
         self.system_prompt_override = system_prompt_override
         # 外层召回的长期记忆文本：拼进 system prompt，避免 direct_answer 路径"失忆"
         self.user_memory_text = str(user_memory_text or "").strip()
+        # 本轮用户图片输入：直答路径同样要把图片带给模型（否则带图提问只剩文字）
+        self.image_urls = list(image_urls or [])
         # 流式调用后填充，供外层做计费和持久化
         self.last_answer = ""
         self.last_token_usage = None
@@ -82,6 +84,23 @@ class DirectAnswerExecutor:
                 f"{system_prompt}\n\n<用户长期记忆>\n{self.user_memory_text}\n</用户长期记忆>"
             )
         return system_prompt
+
+    def _build_user_content(self, query: str, llm):
+        """构造 user 消息内容：带图且模型支持视觉时返回多模态分块，否则返回纯文本。
+
+        复用模型实例的 convert_to_human_message（内建 ModelFeature.IMAGE_INPUT 判定与
+        URL 规范化），模型不支持视觉时该函数自然回退为纯文本，不做二次能力判断。
+        """
+        image_urls = [url for url in (self.image_urls or []) if url]
+        if not image_urls:
+            return query
+        convert = getattr(llm, "convert_to_human_message", None)
+        if callable(convert):
+            try:
+                return convert(query, image_urls).content
+            except Exception:
+                logger.warning("图片消息构造失败，回退纯文本", exc_info=True)
+        return query
 
     def _build_tool_schemas(self):
         """把 langchain BaseTool 列表转换为 OpenAI 工具 schema；失败项跳过。"""
@@ -330,7 +349,7 @@ class DirectAnswerExecutor:
             messages = (
                 [{"role": "system", "content": system_prompt}]
                 + (history or [])
-                + [{"role": "user", "content": query}]
+                + [{"role": "user", "content": self._build_user_content(query, reasoning_llm)}]
             )
             tool_schemas = self._build_tool_schemas()
 
@@ -472,7 +491,7 @@ class DirectAnswerExecutor:
 
             messages = (
                 [SystemMessage(content=self._system_prompt_with_memory())]
-                + [HumanMessage(content=query)]
+                + [HumanMessage(content=self._build_user_content(query, llm))]
             )
             # 使用流式调用，收集完整 answer 和 token 用量
             answer_parts = []

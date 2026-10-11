@@ -50,6 +50,8 @@ class SingleAgentExecutor:
     llm: object = None
     history: list = field(default_factory=list)
     query: str = ""
+    # 本轮用户图片输入，透传给 AgentTaskExecutor 拼进首条 HumanMessage
+    image_urls: list = field(default_factory=list)
     long_term_memory: str = ""
     user_memory: str = ""
     # 收集流式期间的 AgentThought 对象，供外层持久化（修复 reload 丢失根因）
@@ -129,6 +131,7 @@ class SingleAgentExecutor:
                         llm=self.llm,
                         history=self.history or [],
                         query=query,
+                        image_urls=self.image_urls or [],
                         long_term_memory=self.long_term_memory,
                         user_memory=self.user_memory,
                         event_emitter=_event_emitter,

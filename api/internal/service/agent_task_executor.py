@@ -35,6 +35,7 @@ class AgentTaskExecutor:
         llm=None,
         history=None,
         query="",
+        image_urls=None,
         long_term_memory="",
         user_memory="",
         event_emitter: Optional[Callable[[AgentThought], None]] = None,
@@ -48,6 +49,9 @@ class AgentTaskExecutor:
         self.llm = llm
         self.history = history or []
         self.query = query
+        # 本轮用户上传的图片：必须随首个 HumanMessage 进入模型，
+        # 否则带图提问只有「下一轮从历史消息读回图片」才能被看到（首轮必然丢图）。
+        self.image_urls = list(image_urls or [])
         self.long_term_memory = long_term_memory
         self.user_memory = user_memory
         # 实时事件回调：每次从 agent.stream() 收到 AgentThought 时调用一次
@@ -182,7 +186,7 @@ class AgentTaskExecutor:
                 "messages": [
                     self.llm.convert_to_human_message(
                         self._resolve_query(item, context),
-                        [],
+                        self.image_urls,
                     )
                 ],
                 "history": self.history,

@@ -1074,21 +1074,18 @@ class LanguageModelService(BaseService):
                 if name in allowed_parameter_names
             }
         # 构造原生模型实例（如 ChatOpenAI）
-        # 注入 LLM_REQUEST_TIMEOUT 超时配置（原 providers/_defaults.py 能力迁移至此）
         # 网络层兜底超时：探针每 60s 检测一次 token 活性，httpx 流式模式下每个 chunk
-        # 会重置 read timeout，因此 300s 仅在模型完全静默时触发，作为探针的最后一道防线
-        # LLM_REQUEST_TIMEOUT 环境变量优先于模型 attributes 中的 request_timeout，
-        # 避免数据库中遗留的短超时（如 30s）导致深度思考模型被误杀
-        raw_timeout = os.getenv("LLM_REQUEST_TIMEOUT", "").strip()
-        if raw_timeout:
+        # 会重置 read timeout，因此该值仅在模型完全静默时触发，作为探针的最后一道防线。
+        # 优先级：模型配置（admin 模型池 attributes 的 timeout/request_timeout）>
+        # 环境变量 LLM_REQUEST_TIMEOUT（首启兜底）> 内置 300s。
+        # 历史实现为 env 优先并清除 request_timeout，会让管理员在模型配置里设的超时
+        # 被 env 静默覆盖（与「系统配置统一走 admin」冲突），已反转为模型配置优先。
+        if attributes.get("timeout") is None and attributes.get("request_timeout") is None:
+            raw_timeout = os.getenv("LLM_REQUEST_TIMEOUT", "").strip()
             try:
-                attributes["timeout"] = float(raw_timeout)
-                # 清除 request_timeout，避免与 timeout 冲突
-                attributes.pop("request_timeout", None)
+                attributes["timeout"] = float(raw_timeout) if raw_timeout else 300.0
             except (TypeError, ValueError):
-                pass
-        elif attributes.get("timeout") is None and attributes.get("request_timeout") is None:
-            attributes["timeout"] = 300.0
+                attributes["timeout"] = 300.0
         # 注入浏览器 UA：部分供应商网关（如 Cloudflare 风控）会拦截 Python-urllib 等
         # 默认 UA 并返回 403/1010，带浏览器 UA 可正常访问（实测 opencode.ai 必需）
         attributes.setdefault("default_headers", {})
@@ -1155,59 +1152,44 @@ class LanguageModelService(BaseService):
             "model": str(normalized_model_config.get("model", "")).strip(),
         }
 
-    @classmethod
-    def _entrypoint_prefix(cls, entrypoint: str) -> str:
-        """将入口名字转换成环境变量前缀。"""
-        normalized_entrypoint = str(entrypoint or "").strip().upper()
-        if normalized_entrypoint == "":
-            return ""
-        return f"{normalized_entrypoint}_"
+    def _resolve_image_request_policy(self) -> str:
+        """解析图片请求策略。
 
-    def _resolve_image_request_policy(self, entrypoint: str) -> str:
-        """解析入口对应的图片请求策略。
+        优先级：admin 全局控制配置 image_request_policy.policy > 环境变量
+        IMAGE_REQUEST_POLICY（首启兜底）> 默认 strict。
 
-        优先级：入口级环境变量 > 全局环境变量 > admin 全局控制配置
-        image_request_policy.policy > 默认 strict。
+        历史实现为「环境变量优先」，导致管理员在 admin 改策略后运行时不生效
+        （Flask 配置默认值 "strict" 会一直压住 admin 配置）；按「系统配置统一走
+        admin」规则反转为 admin 优先，env 仅作首启兜底。
         """
-        entrypoint_prefix = self._entrypoint_prefix(entrypoint)
-        policy = str(
-            self._get_config_value(
-                f"{entrypoint_prefix}IMAGE_REQUEST_POLICY",
-                self._get_config_value("IMAGE_REQUEST_POLICY", ""),
-            )
-            or _global_control_config("image_request_policy").get("policy", "")
-            or self.IMAGE_REQUEST_POLICY_STRICT
+        admin_policy = str(
+            _global_control_config("image_request_policy").get("policy", "") or ""
         ).strip().lower()
-        if policy not in {self.IMAGE_REQUEST_POLICY_STRICT, self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE}:
-            return self.IMAGE_REQUEST_POLICY_STRICT
-        return policy
+        if admin_policy in {self.IMAGE_REQUEST_POLICY_STRICT, self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE}:
+            return admin_policy
+        env_policy = str(self._get_config_value("IMAGE_REQUEST_POLICY", "") or "").strip().lower()
+        if env_policy in {self.IMAGE_REQUEST_POLICY_STRICT, self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE}:
+            return env_policy
+        return self.IMAGE_REQUEST_POLICY_STRICT
 
     def _resolve_fallback_model_config(
         self,
         requested_model_config: dict[str, Any],
-        entrypoint: str,
     ) -> dict[str, Any] | None:
-        """解析入口对应的视觉兜底模型配置。
+        """解析视觉兜底模型配置。
 
-        优先级：入口级环境变量 > 全局环境变量 > admin 全局控制配置
-        vision_fallback（provider/model）。
+        优先级：admin 全局控制配置 vision_fallback（provider/model）> 环境变量
+        VISION_FALLBACK_PROVIDER/MODEL（首启兜底）。
         """
-        entrypoint_prefix = self._entrypoint_prefix(entrypoint)
         vision_cfg = _global_control_config("vision_fallback")
         provider_name = str(
-            self._get_config_value(
-                f"{entrypoint_prefix}VISION_FALLBACK_PROVIDER",
-                self._get_config_value("VISION_FALLBACK_PROVIDER", ""),
-            )
-            or vision_cfg.get("provider", "")
+            vision_cfg.get("provider", "")
+            or self._get_config_value("VISION_FALLBACK_PROVIDER", "")
             or ""
         ).strip()
         model_name = str(
-            self._get_config_value(
-                f"{entrypoint_prefix}VISION_FALLBACK_MODEL",
-                self._get_config_value("VISION_FALLBACK_MODEL", ""),
-            )
-            or vision_cfg.get("model", "")
+            vision_cfg.get("model", "")
+            or self._get_config_value("VISION_FALLBACK_MODEL", "")
             or ""
         ).strip()
         if provider_name == "" or model_name == "":
@@ -1230,11 +1212,16 @@ class LanguageModelService(BaseService):
         reason_code: str = "",
         fallback_model_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """构建统一的运行时能力描述。"""
+        """构建统一的运行时能力描述。
+
+        ``entrypoint`` 随能力一并回传（该能力报告所属的调用入口），供前端/排障
+        定位「哪个入口的模型能力与图片策略」；图片策略本身已收敛为 admin 单点配置，
+        不再按入口读环境变量。
+        """
         effective_model_entity = self._get_model_entity_or_none(effective_model_config)
         requested_model_entity = self._get_model_entity_or_none(requested_model_config)
         fallback_model_entity = self._get_model_entity_or_none(fallback_model_config)
-        policy = self._resolve_image_request_policy(entrypoint)
+        policy = self._resolve_image_request_policy()
 
         effective_features = list(getattr(effective_model_entity, "features", []) or [])
         requested_features = list(getattr(requested_model_entity, "features", []) or [])
@@ -1265,6 +1252,7 @@ class LanguageModelService(BaseService):
             message = "当前模型不支持图片输入"
 
         return {
+            "entrypoint": str(entrypoint or "").strip(),
             "requested_model": self._normalize_model_ref(requested_model_config),
             "effective_model": self._normalize_model_ref(effective_model_config),
             "features": effective_features,
@@ -1299,7 +1287,7 @@ class LanguageModelService(BaseService):
     ) -> dict[str, Any]:
         """描述入口在当前模型配置下的有效能力。"""
         normalized_model_config = deepcopy(model_config or {}) or self.get_default_model_config()
-        fallback_model_config = self._resolve_fallback_model_config(normalized_model_config, entrypoint)
+        fallback_model_config = self._resolve_fallback_model_config(normalized_model_config)
         effective_model_config = normalized_model_config
         resolution_action = "passthrough"
 
@@ -1345,7 +1333,7 @@ class LanguageModelService(BaseService):
         供 asyncio 执行链路使用（解析逻辑与同步路径完全一致）。
         """
         normalized_model_config = deepcopy(model_config or {}) or self.get_default_model_config()
-        fallback_model_config = self._resolve_fallback_model_config(normalized_model_config, entrypoint)
+        fallback_model_config = self._resolve_fallback_model_config(normalized_model_config)
         image_urls = image_urls or []
 
         try:
@@ -1428,11 +1416,16 @@ class LanguageModelService(BaseService):
                 resolution_action="passthrough",
             )
 
-        if self._resolve_image_request_policy(entrypoint) == self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE and fallback_model_config:
+        if self._resolve_image_request_policy() == self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE and fallback_model_config:
+            fallback_key_overrides = self._try_load_key_overrides_for_config(fallback_model_config)
             if use_async_class:
-                fallback_llm = self._instantiate_async_language_model(fallback_model_config)
+                fallback_llm = self._instantiate_async_language_model(
+                    fallback_model_config, attribute_overrides=fallback_key_overrides
+                )
             else:
-                fallback_llm = self._instantiate_language_model(fallback_model_config)
+                fallback_llm = self._instantiate_language_model(
+                    fallback_model_config, attribute_overrides=fallback_key_overrides
+                )
             if ModelFeature.IMAGE_INPUT.value in fallback_llm.features:
                 capabilities = self._build_capabilities(
                     requested_model_config=normalized_model_config,
@@ -1452,9 +1445,9 @@ class LanguageModelService(BaseService):
                 )
 
         reason_code = "IMAGE_INPUT_UNSUPPORTED"
-        if self._resolve_image_request_policy(entrypoint) == self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE and not fallback_model_config:
+        if self._resolve_image_request_policy() == self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE and not fallback_model_config:
             reason_code = "VISION_FALLBACK_NOT_CONFIGURED"
-        elif self._resolve_image_request_policy(entrypoint) == self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE:
+        elif self._resolve_image_request_policy() == self.IMAGE_REQUEST_POLICY_AUTO_UPGRADE:
             reason_code = "VISION_FALLBACK_UNSUPPORTED"
 
         capabilities = self._build_capabilities(

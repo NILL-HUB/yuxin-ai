@@ -488,6 +488,7 @@ class AssistantAgentService(BaseService):
                 tools=tools or [],
                 system_prompt_override=self._build_assistant_system_prompt(),
                 user_memory_text=user_memory_text,
+                image_urls=req.image_urls.data,
             )
             # 真流式改造：直接 yield from executor.stream()，LLM 生成时即可逐 token yield
             # 绕过 coordinator.execute() 的同步收集，避免"等完整答案再假分块"的延迟
@@ -664,6 +665,7 @@ class AssistantAgentService(BaseService):
                 llm=llm,
                 history=history or [],
                 query=req.query.data,
+                image_urls=req.image_urls.data,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
                 subtask_registry=self.subtask_registry_service,
@@ -804,6 +806,7 @@ class AssistantAgentService(BaseService):
                 llm=llm,
                 history=history or [],
                 query=req.query.data,
+                image_urls=req.image_urls.data,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
                 subtask_registry=self.subtask_registry_service,

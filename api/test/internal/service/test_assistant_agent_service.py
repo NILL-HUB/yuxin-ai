@@ -1653,7 +1653,8 @@ class TestAssistantAgentService:
         monkeypatch.setattr(service, "_write_memory_from_conversation", _empty_memory)
         monkeypatch.setattr(service, "get", lambda *_a, **_k: None)
 
-        req = SimpleNamespace(query=SimpleNamespace(data="你好"))
+        # req 桩需带 image_urls：生产 req 由 marshmallow 校验，该字段恒存在
+        req = SimpleNamespace(query=SimpleNamespace(data="你好"), image_urls=SimpleNamespace(data=[]))
         account = SimpleNamespace(id=uuid4())
         conversation = SimpleNamespace(id=uuid4())
         message = SimpleNamespace(id=uuid4())

@@ -79,6 +79,72 @@ def test_execute_success_returns_expected_dict():
     assert "latency" in result["metadata"]
 
 
+def test_execute_passes_current_turn_image_urls_to_human_message():
+    """本轮图片必须随首条 HumanMessage 进入模型（历史缺陷：硬编码空列表导致首轮必然丢图）。"""
+    human_message = MagicMock(name="human_message")
+    llm = MagicMock()
+    llm.convert_to_human_message.return_value = human_message
+
+    thought = MagicMock()
+    thought.answer = "答案"
+    thought.event = "agent_end"
+    thought.total_token_count = 0
+    thought.total_price = 0.0
+    thought.latency = 0.0
+
+    agent = MagicMock()
+    agent.stream.return_value = iter([thought])
+    agent_class = MagicMock(return_value=agent)
+
+    executor = AgentTaskExecutor(
+        agent_class=agent_class,
+        agent_config={"k": "v"},
+        tools=[],
+        llm=llm,
+        history=[],
+        query="这张图里写了什么",
+        image_urls=["https://example.com/cat.png"],
+    )
+
+    item = TaskPlanItem(task_id="task-img", title="看图", description="这张图里写了什么")
+    executor.execute(item)
+
+    assert llm.convert_to_human_message.call_args.args[1] == ["https://example.com/cat.png"]
+    stream_input = agent.stream.call_args.args[0]
+    assert stream_input["messages"] == [human_message]
+
+
+def test_execute_without_images_keeps_empty_image_list():
+    """无图请求保持空列表语义，避免误把历史图片塞进本轮消息。"""
+    llm = MagicMock()
+    llm.convert_to_human_message.return_value = MagicMock(name="human_message")
+
+    thought = MagicMock()
+    thought.answer = "答案"
+    thought.event = "agent_end"
+    thought.total_token_count = 0
+    thought.total_price = 0.0
+    thought.latency = 0.0
+
+    agent = MagicMock()
+    agent.stream.return_value = iter([thought])
+    agent_class = MagicMock(return_value=agent)
+
+    executor = AgentTaskExecutor(
+        agent_class=agent_class,
+        agent_config={"k": "v"},
+        tools=[],
+        llm=llm,
+        history=[],
+        query="纯文本提问",
+    )
+
+    item = TaskPlanItem(task_id="task-txt", title="文本", description="纯文本提问")
+    executor.execute(item)
+
+    assert llm.convert_to_human_message.call_args.args[1] == []
+
+
 def test_execute_exception_returns_error_dict_without_raising():
     agent_class = MagicMock(side_effect=RuntimeError("boom"))
     llm = MagicMock()

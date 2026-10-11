@@ -596,14 +596,13 @@ class TestLanguageModelService:
             "get_default_model_config",
             classmethod(lambda cls: {"provider": "default", "model": "default-model"}),
         )
+        # admin 全局控制配置是唯一权威：策略与兜底模型均来自 admin
         monkeypatch.setattr(
-            service,
-            "_get_config_value",
-            lambda key, default=None: {
-                "IMAGE_REQUEST_POLICY": "auto_upgrade",
-                "VISION_FALLBACK_PROVIDER": "openai",
-                "VISION_FALLBACK_MODEL": "gpt-4o-mini",
-            }.get(key, default),
+            "internal.service.language_model_service._global_control_config",
+            lambda section: {
+                "image_request_policy": {"policy": "auto_upgrade"},
+                "vision_fallback": {"provider": "openai", "model": "gpt-4o-mini"},
+            }.get(section, {}),
         )
 
         resolution = service.resolve_runtime_language_model(
@@ -615,6 +614,42 @@ class TestLanguageModelService:
         assert resolution.llm.model == "gpt-4o-mini"
         assert resolution.resolution_action == "auto_upgrade"
         assert resolution.capabilities["image_input"]["via_fallback"] is True
+
+    def test_admin_image_policy_should_override_env(self, monkeypatch):
+        """admin 策略优先于环境变量（历史缺陷：env 默认值 strict 一直压住 admin 配置）。"""
+        service = _build_service(manager=SimpleNamespace())
+        monkeypatch.setattr(
+            "internal.service.language_model_service._global_control_config",
+            lambda section: {"policy": "auto_upgrade"} if section == "image_request_policy" else {},
+        )
+        monkeypatch.setattr(
+            service,
+            "_get_config_value",
+            lambda key, default=None: "strict" if key == "IMAGE_REQUEST_POLICY" else default,
+        )
+
+        assert (
+            service._resolve_image_request_policy()
+            == LanguageModelService.IMAGE_REQUEST_POLICY_AUTO_UPGRADE
+        )
+
+    def test_env_image_policy_used_only_when_admin_missing(self, monkeypatch):
+        """admin 未配置时环境变量作首启兜底生效。"""
+        service = _build_service(manager=SimpleNamespace())
+        monkeypatch.setattr(
+            "internal.service.language_model_service._global_control_config",
+            lambda _section: {},
+        )
+        monkeypatch.setattr(
+            service,
+            "_get_config_value",
+            lambda key, default=None: "auto_upgrade" if key == "IMAGE_REQUEST_POLICY" else default,
+        )
+
+        assert (
+            service._resolve_image_request_policy()
+            == LanguageModelService.IMAGE_REQUEST_POLICY_AUTO_UPGRADE
+        )
 
     def test_resolve_runtime_language_model_should_raise_when_image_input_not_supported(self, monkeypatch):
         text_model_entity = SimpleNamespace(
@@ -635,7 +670,7 @@ class TestLanguageModelService:
         monkeypatch.setattr(
             service,
             "_resolve_image_request_policy",
-            lambda _entrypoint: LanguageModelService.IMAGE_REQUEST_POLICY_STRICT,
+            lambda: LanguageModelService.IMAGE_REQUEST_POLICY_STRICT,
         )
 
         with pytest.raises(ValidateErrorException) as exc:

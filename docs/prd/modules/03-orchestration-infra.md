@@ -369,6 +369,21 @@ ConductorService.plan
 
 **子任务上下文**：`ExecutionCoordinatorService._build_upstream_context` 为每个子任务构建上游结果上下文；`AgentTaskExecutor._resolve_query` 在存在 `upstream_results` 时，将上游子任务输出拼接到 `item.description`（或原始 query）之后，实现串行链路的信息传递。
 
+**本轮图片输入贯通（2026-10-11 修复）**：带图请求的 `image_urls` 此前**只到消息落库为止**——
+`AgentTaskExecutor._run_once` 构造首条 `HumanMessage` 时把图片列表硬编码为 `[]`，且
+`SingleAgentExecutor` / `MultiAgentExecutor` / `DirectAnswerExecutor` 均无 `image_urls` 字段，
+导致「首轮发图必然丢图、只有下一轮从历史消息（`TokenBufferMemory.extract_recent` 读 `message.image_urls`）
+读回时才可能被模型看到」。现已按「service → executor → AgentTaskExecutor → 首条 HumanMessage」
+逐层透传：`image_urls` 由 `assistant_agent_service` 随请求注入三个执行器，`AgentTaskExecutor`
+转交 `llm.convert_to_human_message(query, image_urls)`（该函数内建 `ModelFeature.IMAGE_INPUT`
+判定，模型不支持视觉时自然回落为纯文本）；`DirectAnswerExecutor` 经 `_build_user_content`
+把多模态分块同时用于原生 client 与 langchain 两条调用路径。多智能体场景下同一批图片随每个
+子任务的 HumanMessage 一并下发（图片与文字同属任务输入）。回归测试：
+`api/test/internal/service/test_agent_task_executor.py`（本轮图片进入消息 / 无图保持空列表）。
+
+**能力描述回传入口**：`_build_capabilities` 产出的能力字典新增 `entrypoint` 字段（该能力报告所属
+调用入口），便于前端与排障定位「哪个入口的模型能力与图片策略」；图片策略本身已收敛为 admin 单点配置。
+
 #### 13.3.1 定时任务执行可靠性（长任务治理）
 
 > **现状说明（同步于可靠性改造）**：首页助手/应用的定时任务（ScheduleTask）由 Celery 驱动：`internal.task.schedule_tasks.run_scheduled_tasks`（celery-beat 每分钟扫描）与 `schedule_task_execute`（真正执行，独立任务）解耦；`ScheduleExecutionService.execute_task`（`internal/service/schedule_execution_service.py`）以任务归属用户身份走完整编排链。

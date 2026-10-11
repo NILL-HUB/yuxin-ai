@@ -65,6 +65,9 @@ class MultiAgentExecutor:
     llm: object = None
     history: list = field(default_factory=list)
     query: str = ""
+    # 本轮用户图片输入：随每个子任务的 HumanMessage 一起带给模型
+    # （图片与文字同为任务输入，子代理同样需要看到）
+    image_urls: list = field(default_factory=list)
     long_term_memory: str = ""
     user_memory: str = ""
     subtask_registry: object = None
@@ -629,6 +632,7 @@ class _SubtaskTaskExecutor:
                 llm=self._resolve_llm_for_item(item),
                 history=self.host.history or [],
                 query=item.description or self.host.query,
+                image_urls=getattr(self.host, "image_urls", None) or [],
                 long_term_memory=self.host.long_term_memory,
                 user_memory=self.host.user_memory,
                 event_emitter=_event_emitter_with_activity,
