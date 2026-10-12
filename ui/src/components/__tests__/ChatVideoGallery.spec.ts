@@ -3,7 +3,15 @@ import { mount } from '@vue/test-utils'
 
 import ChatVideoGallery from '../ChatVideoGallery.vue'
 
-const mountGallery = (videos: Array<Record<string, unknown>> = []) =>
+// 与组件 defineProps 的 videos 契约保持一致（ChatVideo[]）
+type ChatVideoFixture = {
+  name?: string
+  url: string
+  mime_type?: string
+  extension?: string
+}
+
+const mountGallery = (videos: ChatVideoFixture[] = []) =>
   mount(ChatVideoGallery, {
     props: { videos },
     global: {

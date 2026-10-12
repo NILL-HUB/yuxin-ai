@@ -141,11 +141,16 @@ describe('AdminPushConfigView', () => {
 
   it('loads config and defaults test channel to primary provider', async () => {
     const wrapper = await renderView({ primary_provider: 'umeng' })
+    // script setup 的内部状态不在组件实例类型里，测试显式断言到实际形态
+    const vm = wrapper.vm as unknown as {
+      form: { enabled: boolean; primary_provider: string }
+      testProvider: string
+    }
 
     expect(mocks.getPushConfig).toHaveBeenCalledOnce()
-    expect(wrapper.vm.form.enabled).toBe(true)
-    expect(wrapper.vm.form.primary_provider).toBe('umeng')
-    expect(wrapper.vm.testProvider).toBe('umeng')
+    expect(vm.form.enabled).toBe(true)
+    expect(vm.form.primary_provider).toBe('umeng')
+    expect(vm.testProvider).toBe('umeng')
   })
 
   it('saves config keeping masked secrets untouched', async () => {

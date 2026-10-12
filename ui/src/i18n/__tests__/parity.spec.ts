@@ -147,7 +147,10 @@ describe('i18n message value compilability', () => {
         locale,
         fallbackLocale: locale,
         messages: { [locale]: messages } as never,
-      })
+      }) as unknown as { global: { t: (key: string) => string } }
+      // ↑ vue-i18n 的 t() 是重载泛型，会按字典 schema 推导键类型；整本字典体量大使 TS
+      // 在访问 i18n.global.t 时触发「类型实例化过深」（TS2589）。本守卫只验证值能否被
+      // 消息编译器解析，因此把实例收窄到运行时签名。
       const paths: string[] = []
       collectLeafPaths(messages, '', paths)
       const failures: string[] = []

@@ -65,7 +65,8 @@ const handleDelete = async () => {
   }
 }
 
-const formatTime = (sec: number) => {
+// 片段 start_sec/end_sec 在契约里可选（见 GetKnowledgeSegmentsWithPageResponse），空值按 0 展示
+const formatTime = (sec?: number) => {
   const total = Math.max(0, Math.floor(Number(sec) || 0))
   const m = Math.floor(total / 60)
     .toString()

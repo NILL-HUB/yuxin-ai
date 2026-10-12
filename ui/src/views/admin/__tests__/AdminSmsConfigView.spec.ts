@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AdminSmsConfigView from '@/views/admin/AdminSmsConfigView.vue'
+import type { SmsConfigPayload } from '@/services/admin-message-config'
+
+type SmsConfigVm = {
+  form: SmsConfigPayload
+  $nextTick: () => Promise<void>
+}
 
 const mocks = vi.hoisted(() => ({
   getSmsConfig: vi.fn(),
@@ -133,9 +139,14 @@ const renderView = async (configs = {}) => {
   return wrapper
 }
 
-const setProvider = async (wrapper: ReturnType<typeof renderView> extends Promise<infer T> ? T : never, value: string) => {
-  wrapper.vm.form.provider = value
-  await wrapper.vm.$nextTick()
+const setProvider = async (
+  wrapper: ReturnType<typeof renderView> extends Promise<infer T> ? T : never,
+  value: SmsConfigPayload['provider'],
+) => {
+  // script setup 的内部状态不在组件实例类型里，测试显式断言到实际形态
+  const vm = wrapper.vm as unknown as SmsConfigVm
+  vm.form.provider = value
+  await vm.$nextTick()
 }
 
 describe('AdminSmsConfigView', () => {
@@ -146,9 +157,10 @@ describe('AdminSmsConfigView', () => {
   it('loads and backfills the form on mount', async () => {
     const wrapper = await renderView()
     const inputs = wrapper.findAll('input')
+    const vm = wrapper.vm as unknown as SmsConfigVm
 
     expect(mocks.getSmsConfig).toHaveBeenCalled()
-    expect(wrapper.vm.form.provider).toBe('aliyun')
+    expect(vm.form.provider).toBe('aliyun')
     expect(inputs.some((input) => input.element.value === 'AKID')).toBe(true)
     expect(inputs.some((input) => input.element.value === 'SMS_1')).toBe(true)
   })

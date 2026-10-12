@@ -165,8 +165,10 @@ const tabsStub = {
       const title = target.getAttribute('data-title') || ''
       const key = tabKeyByTitle[title]
       if (!key) return
-      this.$emit('change', key)
-      this.$emit('update:activeKey', key)
+      // options 式 stub 的 this 类型不含组件实例成员，显式断言出 $emit
+      const emit = (this as unknown as { $emit: (name: string, value: string) => void }).$emit
+      emit('change', key)
+      emit('update:activeKey', key)
     },
   },
 }

@@ -29,7 +29,8 @@ describe('resolveBindingCredentials', () => {
 
     const result = resolveBindingCredentials(payload)
 
-    expect(String(result.env.ARK_API_KEY)).not.toContain('*')
+    const env = result.env as Record<string, unknown>
+    expect(String(env.ARK_API_KEY)).not.toContain('*')
   })
 
   it('falls back to the top-level value when the binding has none', () => {

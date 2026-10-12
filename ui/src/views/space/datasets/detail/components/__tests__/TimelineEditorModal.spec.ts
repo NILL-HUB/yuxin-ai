@@ -4,7 +4,51 @@ import { createI18n } from 'vue-i18n'
 
 import TimelineEditorModal from '../TimelineEditorModal.vue'
 import * as services from '@/services/knowledge-base'
-import * as arco from '@arco-design/web-vue'
+import type {
+  GetKnowledgeDocumentsWithPageResponse,
+  GetKnowledgeSegmentsWithPageResponse,
+} from '@/models/knowledge-base'
+
+// 片段/文档 fixture 与接口响应里 list 元素的真实契约对齐（仅覆盖测试关心的字段）
+type SegmentFixture = GetKnowledgeSegmentsWithPageResponse['data']['list'][number]
+type DocumentFixture = GetKnowledgeDocumentsWithPageResponse['data']['list'][number]
+
+const segmentFixture = (
+  id: string,
+  position: number,
+  overrides: Partial<SegmentFixture> = {},
+): SegmentFixture => ({
+  id,
+  knowledge_base_id: 'kb-1',
+  knowledge_document_id: 'doc-1',
+  position,
+  content: '',
+  keywords: [],
+  character_count: 0,
+  token_count: 0,
+  hit_count: 0,
+  enabled: true,
+  status: 'completed',
+  updated_at: 1700000000,
+  created_at: 1700000000,
+  ...overrides,
+})
+
+const documentFixture = (
+  id: string,
+  name: string,
+  overrides: Partial<DocumentFixture> = {},
+): DocumentFixture => ({
+  id,
+  name,
+  media_type: 'video',
+  character_count: 0,
+  status: 'completed',
+  error: '',
+  updated_at: 1700000000,
+  created_at: 1700000000,
+  ...overrides,
+})
 
 vi.mock('@/services/knowledge-base')
 vi.mock('@arco-design/web-vue', () => ({
@@ -64,17 +108,29 @@ const stubs = {
 }
 
 const timelineSegments = [
-  { id: 's1', position: 1, content: '第一段', source: 'vision_timeline', start_sec: 0, end_sec: 5, frame_url: 'https://cos/f1.jpg', speech_text: '台词一' },
-  { id: 's2', position: 2, content: '第二段', source: 'vision_timeline', start_sec: 5, end_sec: 10, frame_url: 'https://cos/f2.jpg', speech_text: '台词二' },
-  { id: 's3', position: 3, content: '第三段', source: 'vision_timeline', start_sec: 10, end_sec: 15, frame_url: 'https://cos/f3.jpg', speech_text: '台词三' },
+  segmentFixture('s1', 1, { content: '第一段', source: 'vision_timeline', start_sec: 0, end_sec: 5, frame_url: 'https://cos/f1.jpg', speech_text: '台词一' }),
+  segmentFixture('s2', 2, { content: '第二段', source: 'vision_timeline', start_sec: 5, end_sec: 10, frame_url: 'https://cos/f2.jpg', speech_text: '台词二' }),
+  segmentFixture('s3', 3, { content: '第三段', source: 'vision_timeline', start_sec: 10, end_sec: 15, frame_url: 'https://cos/f3.jpg', speech_text: '台词三' }),
 ]
 
 const paginator = { current_page: 1, page_size: 20, total_page: 1, total_record: 1 }
 
+const segmentsResponse = (list: SegmentFixture[]) => ({
+  code: 'success',
+  message: '',
+  data: { list, paginator },
+})
+
+const documentsResponse = (list: DocumentFixture[]) => ({
+  code: 'success',
+  message: '',
+  data: { list, paginator },
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.getKnowledgeSegmentsWithPage.mockResolvedValue({ data: { list: timelineSegments, paginator } })
-  mocks.getKnowledgeDocumentsWithPage.mockResolvedValue({ data: { list: [], paginator } })
+  mocks.getKnowledgeSegmentsWithPage.mockResolvedValue(segmentsResponse(timelineSegments))
+  mocks.getKnowledgeDocumentsWithPage.mockResolvedValue(documentsResponse([]))
   mocks.reassembleKnowledgeDocument.mockResolvedValue({ data: { task_id: 't1' }, message: '', code: 'success' })
 })
 
@@ -122,23 +178,23 @@ describe('TimelineEditorModal', () => {
   })
 
   it('替换流程：选择素材 → 选择段落 → clip 更新为替换素材', async () => {
-    mocks.getKnowledgeDocumentsWithPage.mockResolvedValue({
-      data: {
-        list: [
-          { id: 'repl-1', name: '替换源.mp4', media_type: 'video', status: 'completed', character_count: 0 },
-        ],
-        paginator,
-      },
-    })
-    mocks.getKnowledgeSegmentsWithPage.mockResolvedValueOnce({ data: { list: timelineSegments, paginator } }) // 主文档
-      .mockResolvedValueOnce({
-        data: {
-          list: [
-            { id: 'r1', position: 1, content: '替换段', source: 'vision_timeline', start_sec: 2, end_sec: 7, frame_url: '', speech_text: '替换台词' },
-          ],
-          paginator,
-        },
-      })
+    mocks.getKnowledgeDocumentsWithPage.mockResolvedValue(
+      documentsResponse([documentFixture('repl-1', '替换源.mp4')]),
+    )
+    mocks.getKnowledgeSegmentsWithPage.mockResolvedValueOnce(segmentsResponse(timelineSegments)) // 主文档
+      .mockResolvedValueOnce(
+        segmentsResponse([
+          segmentFixture('r1', 1, {
+            knowledge_document_id: 'repl-1',
+            content: '替换段',
+            source: 'vision_timeline',
+            start_sec: 2,
+            end_sec: 7,
+            frame_url: '',
+            speech_text: '替换台词',
+          }),
+        ]),
+      )
     const wrapper = mount(TimelineEditorModal, {
       props,
       global: { plugins: [i18n], stubs },

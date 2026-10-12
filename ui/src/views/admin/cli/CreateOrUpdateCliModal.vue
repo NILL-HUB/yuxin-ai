@@ -233,7 +233,7 @@ const handleSave = async () => {
     :footer="false"
     @cancel="emit('update:visible', false)"
   >
-    <a-form layout="vertical">
+    <a-form :model="form" layout="vertical">
       <h4 class="section-title">{{ t('admin.adminCli.modal.basicSection') }}</h4>
       <div class="grid grid-cols-2 gap-3">
         <a-form-item :label="t('admin.adminCli.modal.name')">

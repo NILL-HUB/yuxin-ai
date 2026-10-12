@@ -50,3 +50,13 @@ export type PrepareRegisterResponse = BaseResponse<Record<string, never>>
 export type VerifyRegisterResponse = BaseResponse<LoginAuthorizationData>
 
 export type VerifyLoginChallengeResponse = BaseResponse<LoginAuthorizationData>
+
+// 登录挑战验证码发送/重发响应数据：
+// 后端 send_login_challenge_code 返回 challenge_id / 实际发送通道 / 目标掩码（如邮箱或手机号的脱敏展示）
+export type LoginChallengeCodeData = {
+  challenge_id: string
+  channel: string
+  masked: string
+}
+
+export type LoginChallengeCodeResponse = BaseResponse<LoginChallengeCodeData>

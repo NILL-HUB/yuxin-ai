@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { CREDENTIAL_STORAGE_KEY } from '@/utils/auth'
+import { CREDENTIAL_STORAGE_KEY, type CredentialLike } from '@/utils/auth'
 import { restoreCredentialFromDesktop, syncCredentialToDesktop } from '@/utils/desktop-credential-sync'
 import storage from '@/utils/storage'
 
@@ -38,15 +38,15 @@ describe('desktop credential sync', () => {
     await restoreCredentialFromDesktop()
 
     expect(bridge.getCredential).not.toHaveBeenCalled()
-    expect(storage.get(CREDENTIAL_STORAGE_KEY, null)?.access_token).toBe('local-token')
+    expect(storage.get<CredentialLike | null>(CREDENTIAL_STORAGE_KEY, null)?.access_token).toBe('local-token')
   })
 
   it('restores token from desktop bridge and treats it as long-lived', async () => {
     await restoreCredentialFromDesktop()
 
-    const credential = storage.get(CREDENTIAL_STORAGE_KEY, null)
-    expect(credential.access_token).toBe('desktop-token')
-    expect(credential.expire_at).toBeGreaterThan(Math.floor(Date.now() / 1000))
+    const credential = storage.get<CredentialLike | null>(CREDENTIAL_STORAGE_KEY, null)
+    expect(credential?.access_token).toBe('desktop-token')
+    expect(credential?.expire_at).toBeGreaterThan(Math.floor(Date.now() / 1000))
   })
 
   it('keeps local expire_at when restoring an expired-flagged credential', async () => {
@@ -55,9 +55,9 @@ describe('desktop credential sync', () => {
 
     await restoreCredentialFromDesktop()
 
-    const credential = storage.get(CREDENTIAL_STORAGE_KEY, null)
-    expect(credential.access_token).toBe('desktop-token')
-    expect(credential.expire_at).toBeGreaterThan(Math.floor(Date.now() / 1000))
+    const credential = storage.get<CredentialLike | null>(CREDENTIAL_STORAGE_KEY, null)
+    expect(credential?.access_token).toBe('desktop-token')
+    expect(credential?.expire_at).toBeGreaterThan(Math.floor(Date.now() / 1000))
   })
 
   it('does not restore when the desktop has no stored token', async () => {
@@ -65,7 +65,7 @@ describe('desktop credential sync', () => {
 
     await restoreCredentialFromDesktop()
 
-    expect(storage.get(CREDENTIAL_STORAGE_KEY, null)).toBeNull()
+    expect(storage.get<CredentialLike | null>(CREDENTIAL_STORAGE_KEY, null)).toBeNull()
   })
 
   it('sets credential in the desktop bridge on update', async () => {

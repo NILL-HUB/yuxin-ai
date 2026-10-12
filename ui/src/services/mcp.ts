@@ -6,6 +6,8 @@ import type {
   GetMcpProvidersWithPageResponse,
 } from '@/models/mcp'
 
+const storePrefix = (admin: boolean) => (admin ? '/admin/store' : '')
+
 export const getPublicMcpCategories = (admin = false) => {
   return get<GetMcpCategoriesResponse>(`${storePrefix(admin)}/mcp-providers/categories`)
 }

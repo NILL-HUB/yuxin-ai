@@ -2,7 +2,7 @@ import { get, post } from '@/utils/request'
 import { getCredentialSessionId, getStoredCredential } from '@/utils/auth'
 import { type BaseResponse } from '@/models/base'
 import {
-  type LoginAuthorizationData,
+  type LoginChallengeCodeResponse,
   type LoginMethodsResponse,
   type PasswordLoginResponse,
   type RegisterInviteInfoResponse,
@@ -128,7 +128,7 @@ export const verifyLoginChallenge = (challenge_id: string, code: string, channel
 export const resendLoginChallenge = (challenge_id: string, channel = '') => {
   const body: Record<string, string> = { challenge_id }
   if (channel) body.channel = channel
-  return post<BaseResponse<Record<string, unknown>>>(`/auth/login-challenge/resend`, {
+  return post<LoginChallengeCodeResponse>(`/auth/login-challenge/resend`, {
     body,
   })
 }

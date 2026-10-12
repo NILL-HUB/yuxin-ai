@@ -1,8 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import enUS from '@/i18n/messages/en-US'
-import zhCN from '@/i18n/messages/zh-CN'
 import type { HomeIntentData } from '@/models/home'
 
 const readHomeModel = () =>
@@ -36,6 +34,10 @@ const orchestrationData: HomeIntentData = {
     visible_sources: [],
     user_warnings: [],
   },
+  matched_agent_pools: [],
+  matched_tool_pools: [],
+  recommended_agents: [],
+  recommended_tools: [],
 }
 
 describe('Home models', () => {

@@ -25,12 +25,16 @@ const testing = ref(false)
 const testTo = ref('')
 const testResult = ref<{ ok: boolean; detail?: string } | null>(null)
 
-const toggleTls = (checked: boolean) => {
+// Arco Switch 的 change 事件值为 string | number | boolean（取决于 checkedValue 配置），
+// 此处按布尔语义消费（v-model 绑定的是布尔字段，默认 checkedValue 即布尔）
+const toggleTls = (value: string | number | boolean) => {
+  const checked = Boolean(value)
   form.use_tls = checked
   if (checked) form.use_ssl = false
 }
 
-const toggleSsl = (checked: boolean) => {
+const toggleSsl = (value: string | number | boolean) => {
+  const checked = Boolean(value)
   form.use_ssl = checked
   if (checked) form.use_tls = false
 }

@@ -23,8 +23,10 @@ export interface CliProvider {
   tool_count: number
 }
 
-/** POST/PUT 请求体；PUT 仅处理传入字段（env 未传即保持原值） */
-export interface CliProviderPayload {
+/** POST/PUT 请求体；PUT 仅处理传入字段（env 未传即保持原值）。
+ *  用 type 别名而非 interface：request 的 body 收 Record<string, unknown>，
+ *  interface 无隐式索引签名无法赋值（同 admin-skills.ts 的 payload 约定）。 */
+export type CliProviderPayload = {
   name?: string
   label?: string
   description?: string

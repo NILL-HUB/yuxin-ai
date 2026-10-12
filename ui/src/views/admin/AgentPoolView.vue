@@ -12,6 +12,7 @@ import {
   updateAgentPoolConfig,
 } from '@/services/admin-agent-pool'
 import { listAdminApps, updateAdminAppMetadata, type AdminAppRecord } from '@/services/admin-apps'
+import type { AgentMetadata } from '@/models/app'
 import { getErrorMessage } from '@/utils/error'
 import GovernanceModeBanner from '@/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/stores/admin'
@@ -66,7 +67,12 @@ const PRIMARY_POOL_OPTIONS = [
   'customer_service',
   'internal_admin',
 ] as const
-const DEFAULT_ROUTE_FIELDS = { primary_pool: 'general', risk_level: 'safe', routing_priority: 50 }
+// 默认路由治理字段：risk_level 必须与 AgentMetadata['risk_level'] 一致（提交时写入 App.agent_metadata）
+const DEFAULT_ROUTE_FIELDS: {
+  primary_pool: string
+  risk_level: AgentMetadata['risk_level']
+  routing_priority: number
+} = { primary_pool: 'general', risk_level: 'safe', routing_priority: 50 }
 
 // ==================== 标签 & 颜色映射 ====================
 
@@ -244,16 +250,16 @@ const openEdit = (config: AgentPoolConfig) => {
   // 路由治理字段从 App.agent_metadata 预填（apps 为 loadAdminApps 结果，包含 agent_metadata）；
   // 若对应 app 不在已加载列表，回退默认值。
   const app = apps.value.find((a) => a.id === config.app_id)
-  const appMeta = app?.agent_metadata || {}
+  const appMeta: Partial<AgentMetadata> = app?.agent_metadata || {}
   form.value = {
     app_id: config.app_id,
     enabled: config.enabled,
     cost_level: (metadata.cost_level as string) || 'medium',
     capabilities: [...((metadata.capabilities as string[]) || [])],
     task_types: [...((metadata.task_types as string[]) || [])],
-    primary_pool: (appMeta.primary_pool as string) || DEFAULT_ROUTE_FIELDS.primary_pool,
-    risk_level: (appMeta.risk_level as string) || DEFAULT_ROUTE_FIELDS.risk_level,
-    routing_priority: (appMeta.routing_priority as number) ?? DEFAULT_ROUTE_FIELDS.routing_priority,
+    primary_pool: appMeta.primary_pool || DEFAULT_ROUTE_FIELDS.primary_pool,
+    risk_level: appMeta.risk_level || DEFAULT_ROUTE_FIELDS.risk_level,
+    routing_priority: appMeta.routing_priority ?? DEFAULT_ROUTE_FIELDS.routing_priority,
   }
   modalVisible.value = true
 }
@@ -288,12 +294,14 @@ const submit = async () => {
     if (form.value.app_id) {
       const app = apps.value.find((a) => a.id === form.value.app_id)
       const baseMetadata = app?.agent_metadata || {}
+      // 归属 App 不在已加载列表时只提交三个治理字段；后端对 agent_metadata 整体归一化
+      // （缺失字段回填默认值），因此按「部分字段」提交是可接受的，此处断言对齐服务声明。
       await updateAdminAppMetadata(form.value.app_id, {
         ...baseMetadata,
         primary_pool: form.value.primary_pool,
         risk_level: form.value.risk_level,
         routing_priority: form.value.routing_priority,
-      })
+      } as AgentMetadata)
     }
 
     modalVisible.value = false

@@ -218,18 +218,20 @@ describe('AdminMailConfigView', () => {
     const wrapper = await renderView()
     const switches = wrapper.findAll('.arco-switch')
     const sslSwitch = switches[1]
+    // script setup 的内部状态不在组件实例类型里，测试显式断言到实际形态
+    const vm = wrapper.vm as unknown as { form: { use_tls: boolean; use_ssl: boolean } }
 
     await sslSwitch.trigger('click')
     await flushPromises()
 
-    expect(wrapper.vm.form.use_tls).toBe(false)
-    expect(wrapper.vm.form.use_ssl).toBe(true)
+    expect(vm.form.use_tls).toBe(false)
+    expect(vm.form.use_ssl).toBe(true)
 
     const tlsSwitch = wrapper.findAll('.arco-switch')[0]
     await tlsSwitch.trigger('click')
     await flushPromises()
 
-    expect(wrapper.vm.form.use_tls).toBe(true)
-    expect(wrapper.vm.form.use_ssl).toBe(false)
+    expect(vm.form.use_tls).toBe(true)
+    expect(vm.form.use_ssl).toBe(false)
   })
 })
