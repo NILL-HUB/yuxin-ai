@@ -340,7 +340,8 @@ class TestRoutePolicy:
                 ["profile", "episodes", "knowledge", "themes"],
                 True,
             ),
-            ("数据库索引", "factual", ["knowledge"], True),  # 默认 FACTUAL 0.5 → 深检
+            # FACTUAL 现含 profile/episodes（事实型提问常关于用户自己），默认 0.5 → 深检
+            ("数据库索引", "factual", ["profile", "episodes", "knowledge"], True),
         ],
     )
     def test_rule_routing(self, query, intent, views, prefer_deep):

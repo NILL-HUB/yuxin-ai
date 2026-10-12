@@ -200,7 +200,10 @@ class PolicyRouter:
             ``["knowledge"]``，保证任何意图都有可检索的视图集。
         """
         mapping: dict[ConversationIntent, list[str]] = {
-            ConversationIntent.FACTUAL: ["knowledge"],
+            # FACTUAL 补 profile/episodes：事实型提问常**关于用户自己**
+            # （"我的车牌尾号是多少""我喜欢什么样的回答风格"），只查 knowledge
+            # 视图会漏掉画像与情景记忆（2026-10-12 实测：深检 0 条，仅靠摘要兜底）。
+            ConversationIntent.FACTUAL: ["profile", "episodes", "knowledge"],
             ConversationIntent.TEMPORAL: ["episodes"],
             ConversationIntent.RELATIONAL: ["relations"],
             ConversationIntent.ACTION: ["profile", "skills"],

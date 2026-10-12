@@ -552,6 +552,12 @@ class ColdStorageEntry(BaseModel):
 > - 视图子集经 `RetrievalOptions.view_names` 下推到**四个召回分支**（TKG 标签谓词 /
 >   pgvector `user_memory.memory_type` / Community 标签 / 图扩展节点标签），**不允许任何分支绕过**；
 >   `view_names` 为空 = 不限视图（与接线前行为一致），非法视图名 fail-closed。
+> - **意图 → 视图映射**（`PolicyRouter.select_views`，检索视图限制的唯一事实源）：
+>   greeting=`profile`；temporal=`episodes`；relational=`relations`；action=`profile,skills`；
+>   reflection=`profile,episodes,knowledge,themes`；meta=全部视图；
+>   **factual=`profile,episodes,knowledge`**（2026-10-12 起纳入 profile/episodes——事实型提问
+>   常**关于用户自己**：「我的车牌尾号是多少」「我喜欢什么样的回答风格」；只查 knowledge
+>   会让深检 0 条、仅靠摘要兜底）。
 > - `PREDEFINED_VIEWS` 的标签/边名已**照实**取自真实 schema（`migration/neo4j_init.cypher` +
 >   各写入点）：profile=`User/Trait/Preference`、episodes=`Episode`、skills=`Skill`、
 >   relations=`Entity`、knowledge=`SemanticMemory`、themes=`Community`（**新增第 6 个视图**，

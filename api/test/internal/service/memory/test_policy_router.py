@@ -49,11 +49,16 @@ class TestPolicyRouterRuleClassify:
 
 
 class TestPolicyRouterSelectViews:
-    def test_factual_returns_knowledge(self):
+    def test_factual_includes_profile_and_episodes(self):
+        """事实型提问常关于用户自己：除 knowledge 外必须覆盖 profile/episodes。
+
+        历史缺口（2026-10-12）：「我喜欢什么样的回答风格」被分为 factual →
+        只查 knowledge → 深检 0 条，用户画像/情景里的答案取不到。
+        """
         router = PolicyRouter(llm_available=False)
         intent = IntentClassification(intent=ConversationIntent.FACTUAL, confidence=0.5)
         views = router.select_views(intent, "user1")
-        assert views == ["knowledge"]
+        assert views == ["profile", "episodes", "knowledge"]
 
     def test_meta_returns_all_views(self):
         router = PolicyRouter(llm_available=False)
