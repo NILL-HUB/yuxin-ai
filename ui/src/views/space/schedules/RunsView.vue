@@ -110,7 +110,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="schedule-runs-page mx-auto w-full max-w-4xl p-6">
+  <div class="schedule-runs-page mx-auto h-full min-h-0 w-full max-w-4xl overflow-y-auto p-6">
     <!-- 顶栏 -->
     <div class="mb-5 flex items-center gap-3 flex-wrap">
       <a-button class="rounded-lg" @click="goBack">{{ t('space.schedules.back') }}</a-button>

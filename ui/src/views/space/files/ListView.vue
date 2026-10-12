@@ -306,7 +306,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="file-center-page">
+  <div class="file-center-page h-full min-h-0 overflow-y-auto">
     <a-tabs v-model:active-key="activeView" class="file-center-tabs">
       <!-- 我的文件：目录浏览 -->
       <a-tab-pane key="browse" :title="t('fileCenter.tabs.browse')">

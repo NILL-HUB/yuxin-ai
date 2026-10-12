@@ -317,7 +317,7 @@ onMounted(() => {
 
 <template>
   <!-- 页面根：文档流滚动（内容对齐画布原型内容区） -->
-  <div class="recycle-mock min-h-full w-full overflow-y-auto">
+  <div class="recycle-mock h-full min-h-0 w-full overflow-y-auto">
     <div class="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:px-10 lg:py-10">
       <!-- 页头 -->
       <header>
