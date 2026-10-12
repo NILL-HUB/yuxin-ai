@@ -343,24 +343,39 @@ class AssistantAgentService(BaseService):
         account: Account,
         conversation_id: UUID | None = None,
         sync_active: bool = False,
-        allowed_invoke_from: str | None = None,
+        allowed_invoke_from: set[str] | None = None,
     ) -> Conversation:
-        """解析并返回辅助Agent会话，必要时同步账号当前会话指针"""
+        """解析并返回辅助Agent会话，必要时同步账号当前会话指针。
+
+        ``allowed_invoke_from`` 是**允许集合**（默认只允许助手主会话
+        ``assistant_agent``）。为什么要放开到 ``schedule``：定时任务执行产生的
+        会话需要能被打开查看与继续对话（用户在聚合卡里点进某次执行），而这类
+        会话的 ``invoke_from`` 是 ``schedule`` —— 此前用**全等**判定，导致
+        `/assistant-agent/messages` 读不到、`/assistant-agent/chat` 也发不进去。
+
+        ``sync_active`` 只对**助手主会话**生效：定时任务会话是"执行现场"，把它
+        设为账号当前助手会话会让用户回到首页时落进定时会话里。
+        """
         if conversation_id is None:
             return self._get_or_create_assistant_agent_conversation(account)
 
+        allowed = allowed_invoke_from or {InvokeFrom.ASSISTANT_AGENT.value}
         conversation = self.get(Conversation, conversation_id)
         if (
             not conversation
             or conversation.created_by != account.id
             or conversation.is_deleted
-            or conversation.invoke_from != (allowed_invoke_from or InvokeFrom.ASSISTANT_AGENT.value)
+            or conversation.invoke_from not in allowed
         ):
             raise NotFoundException(
                 f"该{ASSISTANT_AGENT_DISPLAY_NAME}会话不存在或已被删除，请核实后重试"
             )
 
-        if sync_active and account.assistant_agent_conversation_id != conversation.id:
+        if (
+            sync_active
+            and conversation.invoke_from == InvokeFrom.ASSISTANT_AGENT.value
+            and account.assistant_agent_conversation_id != conversation.id
+        ):
             self.update(account, assistant_agent_conversation_id=conversation.id)
 
         return conversation
@@ -1975,11 +1990,22 @@ class AssistantAgentService(BaseService):
         assistant_agent_id = resolve_assistant_agent_app_id(self.db)
 
         # 2.获取当前会话信息（支持按conversation_id切换）
+        #    允许集合含 schedule：定时任务会话可被打开并继续对话（用户在聚合卡里
+        #    点进某次执行），续聊时新消息仍归属该会话。
         conversation = self._resolve_assistant_agent_conversation(
             account=account,
             conversation_id=self._resolve_conversation_id(req.conversation_id.data),
             sync_active=True,
-            allowed_invoke_from=invoke_from,
+            allowed_invoke_from={
+                InvokeFrom.ASSISTANT_AGENT.value,
+                InvokeFrom.SCHEDULE.value,
+            },
+        )
+        # 2.0 生效来源**以会话自身为准**：续聊定时任务会话时，新消息仍标记为
+        #     schedule（与同会话既有消息一致）。若沿用调用方传入的来源，同一会话
+        #     会混入两种来源，导致"定时任务"标签、检索过滤与列表归属判断互相矛盾。
+        invoke_from = (
+            conversation.invoke_from or invoke_from or InvokeFrom.ASSISTANT_AGENT.value
         )
 
         # 2.1 会话级设备绑定：请求显式携带 device_id 时更新绑定（空串=解绑，缺省=不改动），
@@ -2812,10 +2838,16 @@ class AssistantAgentService(BaseService):
     ) -> tuple[list[Message], Paginator]:
         """根据传递的请求+账号获取与辅助Agent对话的消息分页列表"""
         # 1.获取会话信息（支持按conversation_id切换）
+        #    允许集合含 schedule：定时任务会话要能被打开查看（用户在聚合卡里点进
+        #    某次执行看上下文）。此前用全等判定，这些会话读不出任何消息。
         conversation = self._resolve_assistant_agent_conversation(
             account=account,
             conversation_id=self._resolve_conversation_id(req.conversation_id.data),
             sync_active=False,
+            allowed_invoke_from={
+                InvokeFrom.ASSISTANT_AGENT.value,
+                InvokeFrom.SCHEDULE.value,
+            },
         )
 
         # 2. 构建分页器并构建过滤条件

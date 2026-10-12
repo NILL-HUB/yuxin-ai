@@ -628,6 +628,7 @@ class TestAssistantAgentService:
         assert result is conversation
         assert updates == []
 
+
     def test_resolve_assistant_agent_conversation_should_raise_when_invalid(
         self, monkeypatch
     ):
@@ -1380,7 +1381,9 @@ class TestAssistantAgentService:
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
         _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
-        conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
+        conversation = SimpleNamespace(
+            id=uuid4(), summary="历史摘要", invoke_from=InvokeFrom.ASSISTANT_AGENT.value
+        )
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
             query=SimpleNamespace(data="帮我创建一个客服Agent"),
@@ -1518,7 +1521,9 @@ class TestAssistantAgentService:
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
         _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
-        conversation = SimpleNamespace(id=uuid4(), summary="")
+        conversation = SimpleNamespace(
+            id=uuid4(), summary="", invoke_from=InvokeFrom.ASSISTANT_AGENT.value
+        )
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
             query=SimpleNamespace(data="Python 中 list 和 tuple 有什么区别？"),
@@ -1712,7 +1717,9 @@ class TestAssistantAgentService:
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
         _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
-        conversation = SimpleNamespace(id=uuid4(), summary="")
+        conversation = SimpleNamespace(
+            id=uuid4(), summary="", invoke_from=InvokeFrom.ASSISTANT_AGENT.value
+        )
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
             query=SimpleNamespace(data="评估迁移到 gRPC 的利弊"),
@@ -1795,7 +1802,9 @@ class TestAssistantAgentService:
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
         _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
-        conversation = SimpleNamespace(id=uuid4(), summary="")
+        conversation = SimpleNamespace(
+            id=uuid4(), summary="", invoke_from=InvokeFrom.ASSISTANT_AGENT.value
+        )
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
             query=SimpleNamespace(data="随便问个问题"),
@@ -1860,7 +1869,9 @@ class TestAssistantAgentService:
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
         _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
-        conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
+        conversation = SimpleNamespace(
+            id=uuid4(), summary="历史摘要", invoke_from=InvokeFrom.ASSISTANT_AGENT.value
+        )
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
             query=SimpleNamespace(data="请分析这张图"),
@@ -1994,7 +2005,9 @@ class TestAssistantAgentService:
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
         _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
-        conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
+        conversation = SimpleNamespace(
+            id=uuid4(), summary="历史摘要", invoke_from=InvokeFrom.ASSISTANT_AGENT.value
+        )
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
             query=SimpleNamespace(data="帮我生成一个可下载的需求文档"),
@@ -2087,7 +2100,9 @@ class TestAssistantAgentService:
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
         _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
-        conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
+        conversation = SimpleNamespace(
+            id=uuid4(), summary="历史摘要", invoke_from=InvokeFrom.ASSISTANT_AGENT.value
+        )
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
             query=SimpleNamespace(data="请使用护肤智能体回答我油痘肌该怎么护肤"),
@@ -2693,3 +2708,72 @@ def test_checkpoint_by_conversation_should_fallback_to_off_on_error(monkeypatch)
     monkeypatch.setattr(module, "injector", SimpleNamespace(get=_boom))
 
     assert aas._is_checkpoint_by_conversation_enabled() is False
+
+    # ── 定时任务会话的读取与续聊放行（2026-10-12）─────────────────────────
+    # 背景：这类会话的 `invoke_from` 是 `schedule`，而解析函数此前用**全等**判定、
+    # 默认只允许 `assistant_agent` —— 于是 `/assistant-agent/messages` 读不出、
+    # `/assistant-agent/chat` 也发不进去，会话成了"打不开的死记录"。
+
+    def _schedule_conversation_stub(self, account, *, invoke_from: str):
+        return SimpleNamespace(
+            id=uuid4(),
+            created_by=account.id,
+            is_deleted=False,
+            invoke_from=invoke_from,
+        )
+
+    def test_schedule_conversation_is_rejected_by_default(self, monkeypatch):
+        """不显式放开时仍拒绝 schedule 会话（默认集合只含 assistant_agent）。"""
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4(), assistant_agent_conversation_id=None)
+        conversation = self._schedule_conversation_stub(account, invoke_from=InvokeFrom.SCHEDULE.value)
+        monkeypatch.setattr(service, "get", lambda *_args, **_kwargs: conversation)
+
+        with pytest.raises(NotFoundException):
+            service._resolve_assistant_agent_conversation(
+                account=account, conversation_id=conversation.id
+            )
+
+    def test_schedule_conversation_allowed_when_explicitly_listed(self, monkeypatch):
+        """显式放开 schedule 后可解析（读消息与续聊的准入）。"""
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4(), assistant_agent_conversation_id=None)
+        conversation = self._schedule_conversation_stub(account, invoke_from=InvokeFrom.SCHEDULE.value)
+        monkeypatch.setattr(service, "get", lambda *_args, **_kwargs: conversation)
+
+        result = service._resolve_assistant_agent_conversation(
+            account=account,
+            conversation_id=conversation.id,
+            allowed_invoke_from={
+                InvokeFrom.ASSISTANT_AGENT.value,
+                InvokeFrom.SCHEDULE.value,
+            },
+        )
+
+        assert result is conversation
+
+    def test_sync_active_does_not_hijack_pointer_for_schedule_conversation(self, monkeypatch):
+        """★ sync_active 不得把账号「当前助手会话」切到定时执行现场。
+
+        否则用户续聊一次定时任务会话后，回到首页会直接落进那条定时会话。
+        """
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4(), assistant_agent_conversation_id=uuid4())
+        conversation = self._schedule_conversation_stub(account, invoke_from=InvokeFrom.SCHEDULE.value)
+        monkeypatch.setattr(service, "get", lambda *_args, **_kwargs: conversation)
+        updates = []
+        monkeypatch.setattr(
+            service, "update", lambda target, **kwargs: updates.append((target, kwargs))
+        )
+
+        service._resolve_assistant_agent_conversation(
+            account=account,
+            conversation_id=conversation.id,
+            sync_active=True,
+            allowed_invoke_from={
+                InvokeFrom.ASSISTANT_AGENT.value,
+                InvokeFrom.SCHEDULE.value,
+            },
+        )
+
+        assert updates == [], "定时任务会话不应改写账号助手会话指针"
