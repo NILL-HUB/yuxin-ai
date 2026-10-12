@@ -27,9 +27,13 @@ WORKDIR /app/api
 # **slim 镜像两者都没有**，缺了不会报错退出，而是**静默不渲染字幕**
 # （实测：退出码 0、无异常，但画面与源帧逐像素相同）。
 # 故这里显式安装 fontconfig + DejaVu 字体，避免该静默失效。
+# **必须同时装中文字体（fonts-noto-cjk）**：只有 DejaVu 时 libass 找不到汉字字形，
+# 会把每个汉字渲染成"豆腐块"（□）——退出码仍为 0、字幕条位置正确但内容不可读。
+# 2026-10-13 实测：小钰产出的抄经短视频字幕整条方块化，根因即本镜像缺中文字体
+# （渲染镜像 Dockerfile.render 早已装 fonts-noto-cjk，业务 worker 未装）。
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libmagic1 curl tzdata \
-        fontconfig fonts-dejavu-core \
+        fontconfig fonts-dejavu-core fonts-noto-cjk \
         libglib2.0-0 libnss3 libnspr4 libdbus-1-3 libatk1.0-0 \
         libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 \
         libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 \

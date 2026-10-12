@@ -180,6 +180,22 @@ class VideoEditService:
                 "请安装字体包（如 fonts-dejavu-core）后重试。"
             )
 
+        # 中文字形单独校验：只有 DejaVu 等无 CJK 覆盖的字体时，libass 会把汉字
+        # 渲染成"豆腐块"（□）——退出码 0、字幕条位置正确，但内容不可读（2026-10-13
+        # 实测小钰抄经短视频字幕整条方块化）。按语言探测比按字体名探测稳：
+        # fontconfig 装了任何中文字体（Noto CJK / 文泉驿…）都能通过。
+        try:
+            zh_result = subprocess.run(
+                [fc_list, ":lang=zh"], capture_output=True, timeout=30, check=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise VideoEditError(f"中文字体探测失败：{exc}") from exc
+        if not (zh_result.stdout or b"").strip():
+            raise VideoEditError(
+                "容器内没有中文字体（fc-list :lang=zh 为空），中文字幕会渲染成方块。"
+                "请在镜像中安装 fonts-noto-cjk 后重试（见 api/Dockerfile）。"
+            )
+
     def burn_subtitles(
         self,
         *,

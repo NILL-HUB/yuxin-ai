@@ -600,3 +600,38 @@ def test_trim_document_by_segment_index_out_of_range(tmp_path, monkeypatch):
             account="acc", knowledge_base_id="kb-1", document_id="doc-1",
             start_sec=0.0, end_sec=1.0, name="x", segment_index=99,
         )
+
+def test_assert_fonts_available_rejects_when_no_cjk_font(monkeypatch):
+    """只有 DejaVu（无中文字形）时必须拦下：否则汉字会渲染成"豆腐块"。
+
+    回归守卫（2026-10-13 实测）：api 镜像只装 fonts-dejavu-core，小钰产出的抄经
+    短视频字幕整条方块化——退出码 0、字幕条位置正确，但内容不可读，比"没字幕"
+    更难发现。守卫按语言探测（fc-list :lang=zh）。
+    """
+    svc = _svc_raw(monkeypatch)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/fc-list")
+
+    class _R:
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    def _fake_run(cmd, *a, **k):
+        # 普通 fc-list 有字体；:lang=zh 为空 → 无中文字体
+        if any(":lang=zh" in str(item) for item in cmd):
+            return _R(b"")
+        return _R(b"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf: DejaVu Sans:style=Book\n")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    with pytest.raises(VideoEditError, match="中文字体"):
+        svc._assert_fonts_available()
+
+
+def test_assert_fonts_available_passes_with_cjk_font(monkeypatch):
+    svc = _svc_raw(monkeypatch)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/fc-list")
+
+    class _R:
+        stdout = b"/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc: Noto Serif CJK SC:style=Bold\n"
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _R())
+    svc._assert_fonts_available()  # 不应抛错
