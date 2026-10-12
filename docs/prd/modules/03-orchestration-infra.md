@@ -736,8 +736,17 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 **单一权威入口**：`api/internal/core/agent/user_progress.py`
 
-- `resolve_tool_label(tool_name, tool=None)`：工具名 → 用户可读中文名，优先级为 工具对象 `metadata`（`display_label` / `tool_title` / `binding_label`，覆盖 skill/MCP/CLI）→ `BuiltinProviderManager` 内置工具注册表 `label` 反查 → 系统内部工具映射表（`write_todos`→任务清单、`search_knowledge_base`→知识库检索、`execute`→执行代码 等）→ 名称本身含中文则原样 → 兜底「工具」。**绝不回退英文原名**（英文名不得进入用户面文案）。
-- `build_progress_thought()` 及各 stage 便捷构造（plan/dispatch/tool/subagent/agent/memory）+ `stamp_agent_progress()`（子代理事件打归属）+ `build_plan_progress_from_routing()`（指挥官计划 → 步骤清单）+ `build_deep_step_progress_thought()`（deep 步骤镜像）。
+- `resolve_tool_label(tool_name, tool=None)`：工具名 → 用户可读中文名，优先级为 工具对象 `metadata`（`display_label` / `tool_title` / `binding_label`，覆盖 skill/MCP/CLI）→ `BuiltinProviderManager` 内置工具注册表 `label` 反查（`todo` → 任务清单）→ 系统内部工具映射表（`search_knowledge_base`→知识库检索、`execute`→执行代码、deepagents 库内置 `task`/`write_file` 等）→ 名称本身含中文则原样 → 兜底「工具」。**绝不回退英文原名**（英文名不得进入用户面文案）。
+- `build_progress_thought()` 及各 stage 便捷构造（plan/dispatch/tool/subagent/agent/memory）+ `stamp_agent_progress()`（子代理事件打归属）+ `build_deep_step_progress_thought()`（deep 步骤镜像）+ `build_plan_progress_from_todo_result()` / `build_plan_final_snapshot()`（任务拆解卡的唯一生产者，见下）。
+
+**「任务拆解」卡单一权威（2026-10-12 修复）**：`stage=plan` 的载荷只由 **`todo` 工具的执行结果**驱动，不允许再有第二个生产者。
+
+- 为什么：历史实现有两条供给链且都不产生完成态——① `SingleAgentExecutor` 把指挥官计划（`task_plan_summary.agents[].title`）发成静态 plan 快照，步骤没有状态字段、只发一次，永远停在「待执行」；② deepagents 库内置 `write_todos` 的镜像链路按工具名 `write_todos` 匹配，而本仓库实际注册的待办工具是 `todo`（DB 实测 `todo` 34 次 / `write_todos` 0 次），镜像永不触发。两者叠加的结果是「目标已完成、卡片仍显示 0/N」（2026-10-12 用户报告）。静态快照与 todo 镜像还会各自生成一张卡（两张卡并行）。
+- 收敛动作：删除静态 plan 快照发射点（`SingleAgentExecutor` 不再发 plan）；库内置 `TodoListMiddleware` 经官方 `HarnessProfile.excluded_middleware` 排除（`deep_thinking_agent._exclude_deepagents_todo_middleware`），待办工具唯一权威 = 仓库 `todo`（深度模式对未挂载它的应用链补齐，见 `_build_todo_tool_if_missing`）；`system_prompts.yaml` 与前端 `DeepAgentTimeline` 的 `write_todos` 文案同步改为 `todo`。
+- 身份与更新：`resolve_plan_event_id(task_id)` 给出**同一任务内稳定**的 `event_id`——todo 结果镜像与收尾快照共享它，前端按 `event_id` 原地合并为**一张卡**；空步骤（解析失败 / 全为取消项 / 深度路由决策步骤 / todo 的 start 步骤）返回 `None`，**绝不发布空载荷**（空载荷会清空同 id 的已有卡片）。
+- 数据源：按**工具结果**（`{"ok":true,"todos":[{id,content,status}]}`，`parse_todo_tool_result` 解析）而不是调用参数——merge 语义下参数只含增量项，按参数渲染会丢清单里的其它项。
+- 收尾语义（两条路径共用 `finalize_todo_items`）：LLM 给出最终回答（`FunctionCallAgent._llm_node`）或深度执行 `publish_complete`（`DeepTimelineMiddleware._publish_final_todo_snapshot`）时，把待办统一标记为已完成（`error` / `cancelled` 保留）；`cancelled` 项不进卡片。
+- 状态别名归一（`normalize_todo_status`）是单一权威：`normalize_plan_steps`、深度中间件、收尾快照三处共用，不再各自维护别名表。
 
 **载荷契约**（承载在既有 JSONB `tool_input.progress`，不改模型、不写迁移）：
 
@@ -757,10 +766,11 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 | 发射点 | 覆盖进度 |
 | --- | --- |
-| `FunctionCallAgent._tools_node` | 每次工具调用先发 `tool/running`，再按分支更新终态：成功/失败、危险工具拦截（`blocked`）、确认机制不可用（`blocked`）、用户取消（`cancelled`）、授权超时（`timeout`）、执行中纠正（`redirected`）、崩溃重放（`replayed`）、进程中断（`interrupted`） |
+| `FunctionCallAgent._tools_node` | 每次工具调用先发 `tool/running`，再按分支更新终态：成功/失败、危险工具拦截（`blocked`）、确认机制不可用（`blocked`）、用户取消（`cancelled`）、授权超时（`timeout`）、执行中纠正（`redirected`）、崩溃重放（`replayed`）、进程中断（`interrupted`）；**`todo` 成功执行后追加 `plan` 卡镜像**（结果全量 + 稳定 `event_id`），并把待办写回 `AgentState.todo_steps` 供收尾 |
+| `FunctionCallAgent._llm_node`（最终回答分支） | `plan` 收尾快照：把 `todo_steps` 统一标记为已完成（`error` / `cancelled` 保留） |
 | `FunctionCallAgent` / `ReACTAgent` 的 `_long_term_memory_recall_node` | `memory` 阶段 |
-| `DeepTimelineMiddleware.publish_step` | deep 步骤镜像为 `plan`/`tool`/`subagent` 进度（`state_backend`、`reflection`（非 write_todos）、`artifact` 等内部步骤返回 `None` 不发布） |
-| `SingleAgentExecutor.execute` | 指挥官计划（`task_plan_summary.agents[].title`）→ `plan` 步骤清单 |
+| `DeepTimelineMiddleware.publish_step` | deep 步骤镜像为 `plan`/`tool`/`subagent` 进度（`state_backend`、`reflection`（非 todo 快照）、`artifact` 等内部步骤返回 `None` 不发布）；`todo` 成功步骤的载荷携带**结果全量清单**（merge 语义下参数只是增量，不能作卡片数据源），`start` 步骤不产出 plan |
+| `DeepTimelineMiddleware.publish_complete` | `plan` 收尾快照（`_publish_final_todo_snapshot`，与 FunctionCallAgent 共用 `finalize_todo_items`） |
 | `MultiAgentExecutor.execute` | 派发 roster → `dispatch`（多智能体路径的「任务拆解」即这份清单，不再单独发 plan） |
 | `MultiAgentExecutor._SubtaskTaskExecutor` | 每个智能体卡片生命周期（`agent` running → success/error，含结果摘要）+ 子代理进度打归属后转发 |
 | `DirectAnswerExecutor._execute_tool_calls` | 直接回答路径的工具 `running` → `success`/`error` |
