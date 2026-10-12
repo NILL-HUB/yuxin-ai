@@ -461,3 +461,24 @@ def test_invalidate_agent_curated_writes_pg_owner_predicate(monkeypatch):
     assert update_sqls, "应下推 UPDATE user_memory"
     assert "owner_type" in update_sqls[0], "PG 失效必须带主体类型谓词"
     assert "owner_account_id" in update_sqls[0]
+
+
+def test_write_agent_curated_episode_sets_is_active(monkeypatch):
+    """agent_curated 情景必须写 is_active=true。
+
+    图谱接口按 ``n.is_active = true`` 过滤、召回按 ``is_active <> false`` 过滤：
+    漏写 is_active 会让用户显式「记住」的记忆在**图谱里不可见**（2026-10-12 实测：
+    7 条 curated 记忆全部缺席图谱，而系统写入路径都带 is_active）。
+    """
+    writer, driver = _writer_with_driver(monkeypatch)
+    monkeypatch.setattr(writer, "_embed_content", lambda content: [0.1] * 8)
+    monkeypatch.setattr(writer, "_upsert_vector", lambda **kw: str(kw["forced_memory_id"]))
+
+    result = writer.write_agent_curated(
+        owner_key=MemoryOwnerKey.for_user(uuid4()), content="用户的车：深空灰 Tesla Model Y"
+    )
+
+    assert result is not None
+    cypher, _params = driver.calls[0]
+    assert "Episode:MemoryNode" in cypher
+    assert "is_active: true" in cypher

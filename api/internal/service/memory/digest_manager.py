@@ -243,6 +243,7 @@ class DigestManager:
               AND e.explicit_category IS NOT NULL
               AND coalesce(e.sensitivity, 'normal') <> 'confidential'
               AND e.t_invalidated_at IS NULL
+              AND e.is_active <> false
               AND (e.status IS NULL OR NOT (e.status IN ['superseded', 'deprecated']))
             RETURN e.explicit_category AS category,
                    e.explicit_polarity AS polarity,
@@ -330,6 +331,7 @@ class DigestManager:
             MATCH (e:Entity)
             WHERE {owner.neo4j_filter_condition("e")}
               AND e.type IN ['person', 'profile', 'user']
+              AND e.is_active <> false
             RETURN e.name AS name, e.summary AS summary
             LIMIT $limit
             """
@@ -388,6 +390,7 @@ class DigestManager:
             MATCH (s:Skill)
             WHERE {owner.neo4j_filter_condition("s")}
               AND s.status = 'active'
+              AND s.is_active <> false
             RETURN s.name AS name, s.description AS description,
                    s.use_count AS use_count
             ORDER BY s.maturity DESC, s.use_count DESC
@@ -592,6 +595,7 @@ class DigestManager:
             WHERE {owner.neo4j_filter_condition("e")}
               AND (e.storage_tier IS NULL OR e.storage_tier IN ['hot', 'warm'])
               AND coalesce(e.sensitivity, 'normal') <> 'confidential'
+              AND e.is_active <> false
             RETURN e.summary AS summary, e.content AS content, e.created_at AS created_at
             ORDER BY e.created_at DESC
             LIMIT $limit
@@ -642,6 +646,7 @@ class DigestManager:
             MATCH (e:Entity)
             WHERE {owner.neo4j_filter_condition("e")}
               AND e.type IN ['task', 'todo']
+              AND e.is_active <> false
             RETURN e.name AS name, e.summary AS summary
             LIMIT $limit
             """

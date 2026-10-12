@@ -215,8 +215,8 @@ class StorageTier(enum.IntEnum):
 
 HebbianDecay 仅负责权重计算与层级迁移，节点删除/编辑由图可视化界面触发，分以下三种策略：
 
-- **软删除**（用户在图可视化界面点"删除"）：Neo4j `is_active=false` + 清空 `user_memory.embedding` 列 + Redis 清缓存。节点保留在图中但变灰，不参与检索，可恢复。
-- **彻底删除**（用户点"彻底删除"）：Neo4j `DETACH DELETE` + 删除 `user_memory` 行。不可恢复。
+- **软删除**（用户在图可视化界面点"删除"）：先入平台回收站快照（可恢复）→ Neo4j `is_active=false` + `deleted_at` → 删除 `user_memory` 投影行 → Redis 清缓存 → 重同步派生画像。图谱接口按 `is_active = true` 过滤，节点不再出现在图中，也不参与检索。
+- **彻底删除**（用户点"彻底删除"）：Neo4j `DETACH DELETE` + 删除 `user_memory` 行。不可恢复（同样触发派生画像重同步）。
 - **编辑**：创建新节点 + 旧节点 `t_invalidated_at=now` + 虚线关联。
 
 软删除的记忆 30 天后自动彻底清理（由 Celery 周期任务执行）。
@@ -2050,12 +2050,26 @@ recent=1`；走 `POST /admin/memory/gdpr-delete` 清除后归零。契约见
 
 | 操作 | 行为 | 图上效果 |
 |---|---|---|
-| 删除（软删除） | Neo4j `is_active=false` + 清空 `user_memory.embedding` 列 + Redis 清缓存 | 节点变灰，不参与检索，保留在图中可恢复 |
-| 彻底删除 | Neo4j `DETACH DELETE` + 删除 `user_memory` 行 | 节点和关联边从图中消失，不可恢复 |
+| 删除（软删除） | 先入平台回收站快照（`recycle_bin`，默认 30 天）→ Neo4j `is_active=false` + `deleted_at` → **删除** `user_memory` 投影行（向量分表 CASCADE）→ Redis 清缓存 → 重同步派生画像 | 节点从图谱/检索中消失（图谱接口按 `is_active = true` 过滤），回收站内可恢复 |
+| 彻底删除 | Neo4j `DETACH DELETE` + 删除 `user_memory` 行（同样触发派生画像重同步） | 节点和关联边从图中消失，不可恢复 |
 | 降低权重 | 手动触发 HebbianDecay 强制降级 | 节点缩小，颜色变灰 |
 | 编辑内容 | 创建新节点 + 旧节点 `t_invalidated_at=now` | 旧节点变灰，新节点出现，有"更新自"虚线 |
 
 软删除的记忆 30 天后自动彻底清理。
+
+> **读取侧 `is_active` 覆盖（2026-10-12 修复）**：软删必须让记忆在所有读取路径消失，否则「删了还在」。
+> 现已覆盖：召回四通道（TKG / pgvector / 图扩展 / Community，`is_active <> false`）、图谱接口
+> （`is_active = true`）、Digest 的近期事件 / 待办任务 / 实体画像 / 显式陈述四段查询、画像节点渲染
+> （`get_profile_text`）。历史缺口：Digest 的这几段只按 `storage_tier`/`type` 过滤，实测软删 113 条情景后
+> 摘要仍渲染出已删内容。
+>
+> **派生画像不得比来源活得久**：Trait/Preference 由显式陈述 Episode 派生，删除记忆时
+> `MemoryGovernor` 会重同步画像；`sync_from_explicit_episodes` 同时把「sources 非空且无一来源仍活跃」
+> 的陈旧画像节点标记 `is_active=false`（保守口径：无 sources 的历史节点不动）。
+>
+> **写入侧 `is_active` 必须显式写**：系统写入路径（Episode/Entity）与 `profile_graph` 都带
+> `is_active: true`；`write_agent_curated`（Agent「记住」路径）此前漏写 → 用户显式记住的记忆
+> 在图谱里不可见（图谱接口按 `= true` 过滤，NULL 不命中）。
 
 ### 性能保障
 

@@ -220,6 +220,12 @@ class ProfileGraphService:
         traits = 0
         preferences = 0
         linked = 0
+        # 本次同步的活跃来源情景集：用于收尾清理「来源全失效」的陈旧画像节点
+        active_episode_ids = {
+            str(record.get("node_id") or record.get("id") or "")
+            for record in records
+            if str(record.get("node_id") or record.get("id") or "")
+        }
         with driver.session() as session:
             for (node_type, node_key), bucket in buckets.items():
                 try:
@@ -264,6 +270,34 @@ class ProfileGraphService:
                         exc_info=True,
                     )
                     errors.append(f"link:{node_key}")
+
+            # 陈旧画像清理：来源情景全部失效（软删/作废）的 Trait/Preference 必须一起失效，
+            # 否则已删除的记忆会通过画像节点继续出现在 Digest 里（2026-10-12 实测：
+            # 删掉 113 条情景后，画像仍渲染出「每天22:00汇总…」等已删内容）。
+            # 保守口径：只处理 sources 非空且**无一来源仍在活跃集**的节点——
+            # 无 sources 的历史节点不动，避免误伤。
+            try:
+                session.run(
+                    f"""
+                    MATCH (n)
+                    WHERE {owner.neo4j_filter_condition("n")}
+                      AND (n:Trait OR n:Preference)
+                      AND n.is_active <> false
+                      AND size(coalesce(n.sources, [])) > 0
+                      AND all(src IN coalesce(n.sources, []) WHERE NOT src IN $active_ids)
+                    SET n.is_active = false,
+                        n.archived_at = datetime()
+                    """,
+                    **owner.neo4j_props(),
+                    active_ids=sorted(active_episode_ids),
+                ).consume()
+            except Exception:
+                logger.warning(
+                    "sync_from_explicit_episodes: 陈旧画像清理失败 user=%s",
+                    user_id,
+                    exc_info=True,
+                )
+                errors.append("stale_profile_prune")
 
         result["traits"] = traits
         result["preferences"] = preferences

@@ -1330,7 +1330,8 @@ class LedgerWriter:
                     source: 'agent_curated',
                     memory_type: $memory_type,
                     sensitivity: $sensitivity,
-                    sensitivity_types: $sensitivity_types
+                    sensitivity_types: $sensitivity_types,
+                    is_active: true
                 }})
                 RETURN e.node_id AS node_id
                 """

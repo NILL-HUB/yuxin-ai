@@ -142,6 +142,10 @@ class MemoryGovernor:
             # Redis 清理缓存
             self._clear_user_cache(owner_key)
 
+            # 派生画像同步：Trait/Preference 的来源情景被删后必须一起失效，否则已删记忆
+            # 会通过画像节点继续出现在 Digest（见 profile_graph 的陈旧画像清理）
+            self._sync_profile_after_delete(owner_key)
+
             self._log_audit("SOFT_DELETE_MEMORY", owner_key, memory_id=memory_id, success=True)
             return True
         except Exception:
@@ -239,6 +243,9 @@ class MemoryGovernor:
 
             # Redis 清理缓存
             self._clear_user_cache(owner_key)
+
+            # 派生画像同步（与软删同一语义：派生节点不得比来源活得久）
+            self._sync_profile_after_delete(owner_key)
 
             self._log_audit("HARD_DELETE_MEMORY", owner_key, memory_id=memory_id, success=True)
             return True
@@ -515,6 +522,28 @@ class MemoryGovernor:
                 "_delete_all_pgvector_rows: 删除失败 owner=%s", owner_key, exc_info=True
             )
             return 0
+
+    def _sync_profile_after_delete(self, owner_key: str) -> None:
+        """记忆删除后重同步派生画像（best-effort，失败仅告警）。
+
+        画像（Trait/Preference）由显式陈述情景派生；来源情景删除后若不重同步，
+        画像会继续渲染已删内容（2026-10-12 实测泄漏）。只对用户主体执行——
+        画像/Digest 是用户面读路径。
+        """
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey, MemoryOwnerType
+
+            if MemoryOwnerKey.parse(owner_key).owner_type is not MemoryOwnerType.USER:
+                return
+            from internal.service.memory.profile_graph import ProfileGraphService
+
+            ProfileGraphService(neo4j_driver=self._get_driver()).sync_from_explicit_episodes(
+                owner_key
+            )
+        except Exception:
+            logger.warning(
+                "_sync_profile_after_delete: 画像重同步失败 owner=%s", owner_key, exc_info=True
+            )
 
     def _clear_user_cache(self, owner_key: str) -> None:
         """清理主体相关 Redis 缓存。

@@ -75,6 +75,7 @@ USER_CASES = [
           AND e.explicit_category IS NOT NULL
           AND coalesce(e.sensitivity, 'normal') <> 'confidential'
           AND e.t_invalidated_at IS NULL
+          AND e.is_active <> false
           AND (e.status IS NULL OR NOT (e.status IN ['superseded', 'deprecated']))
         RETURN e.explicit_category AS category,
                e.explicit_polarity AS polarity,
@@ -90,6 +91,7 @@ USER_CASES = [
         MATCH (e:Entity)
         WHERE e.user_id = $user_id
           AND e.type IN ['person', 'profile', 'user']
+          AND e.is_active <> false
         RETURN e.name AS name, e.summary AS summary
         LIMIT $limit
         """,
@@ -100,6 +102,7 @@ USER_CASES = [
         MATCH (s:Skill)
         WHERE s.user_id = $user_id
           AND s.status = 'active'
+          AND s.is_active <> false
         RETURN s.name AS name, s.description AS description,
                s.use_count AS use_count
         ORDER BY s.maturity DESC, s.use_count DESC
@@ -113,6 +116,7 @@ USER_CASES = [
         WHERE e.user_id = $user_id
           AND (e.storage_tier IS NULL OR e.storage_tier IN ['hot', 'warm'])
           AND coalesce(e.sensitivity, 'normal') <> 'confidential'
+          AND e.is_active <> false
         RETURN e.summary AS summary, e.content AS content, e.created_at AS created_at
         ORDER BY e.created_at DESC
         LIMIT $limit
@@ -124,6 +128,7 @@ USER_CASES = [
         MATCH (e:Entity)
         WHERE e.user_id = $user_id
           AND e.type IN ['task', 'todo']
+          AND e.is_active <> false
         RETURN e.name AS name, e.summary AS summary
         LIMIT $limit
         """,
