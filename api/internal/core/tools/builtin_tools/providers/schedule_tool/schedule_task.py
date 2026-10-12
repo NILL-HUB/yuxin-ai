@@ -329,6 +329,131 @@ class ListScheduledTasksTool(BaseTool):
         return json.dumps({"ok": True, "total": len(items), "tasks": items}, ensure_ascii=False)
 
 
+class UpdateScheduledTaskInput(BaseModel):
+    """修改定时任务的输入模型。
+
+    只有显式给出的字段才会被修改（未给/空串表示保持原值），避免模型"顺手"把
+    没提到的字段清空。
+    """
+
+    task_id: str = Field(..., description="要修改的任务 id（先用 list_scheduled_tasks 获取）")
+    name: str = Field("", description="新的任务名称；留空表示不改")
+    prompt: str = Field("", description="新的执行内容；留空表示不改")
+    cron_expression: str = Field(
+        "",
+        description="新的 cron 表达式（6 段：秒 分 时 日 月 周）；留空表示不改。只改内容不改频率时留空",
+    )
+    enabled: bool | None = Field(
+        None, description="启用/停用该任务；留空表示不改"
+    )
+
+
+class UpdateScheduledTaskTool(BaseTool):
+    """修改当前用户已有的定时任务（改内容 / 改频率 / 启停）。"""
+
+    name: str = "update_scheduled_task"
+    description: str = (
+        "当用户要求**调整已有定时任务**时调用：改执行内容、改执行频率（cron）、"
+        "改名或启用/停用。只能改用户自己的任务。"
+        "纪律：① 改之前先用 list_scheduled_tasks 确认目标任务的 id 与现状；"
+        "② 只传需要改的字段（未传的字段保持不变）；"
+        "③ 改完向用户复述「改前 → 改后」并说明下次执行时间。"
+    )
+    args_schema: type[BaseModel] = UpdateScheduledTaskInput
+    account_id: str = ""
+
+    def _run(
+        self,
+        task_id: str = "",
+        name: str = "",
+        prompt: str = "",
+        cron_expression: str = "",
+        enabled: bool | None = None,
+        **kwargs: Any,
+    ) -> str:
+        def _fail(message: str) -> str:
+            return json.dumps({"ok": False, "error": message}, ensure_ascii=False)
+
+        account_id = str(kwargs.get("account_id") or self.account_id or "").strip()
+        if not account_id:
+            return _fail("缺少当前账号信息，无法修改定时任务")
+        normalized_task_id = str(task_id or "").strip()
+        if not normalized_task_id:
+            return _fail("缺少任务 id：请先用 list_scheduled_tasks 查出要修改的任务")
+        account = _load_account(account_id)
+        if account is None:
+            return _fail(f"账号不存在或不可用：{account_id}")
+
+        # 归一：空串/纯空白视为"不改"
+        normalized_cron = _normalize_cron_expression(str(cron_expression or "")) if str(cron_expression or "").strip() else ""
+        updates: dict[str, Any] = {}
+        if str(name or "").strip():
+            updates["name"] = str(name).strip()
+        if str(prompt or "").strip():
+            updates["prompt"] = str(prompt).strip()
+        if normalized_cron:
+            updates["cron_expression"] = normalized_cron
+        if enabled is not None:
+            updates["enabled"] = bool(enabled)
+        if not updates:
+            return _fail("没有需要修改的字段：请给出新的名称、内容、cron 或启用状态")
+
+        try:
+            service = _load_schedule_task_service()
+            task = service.get_task(UUID(normalized_task_id), account, owner_type="user")
+            if task is None:
+                return _fail("定时任务不存在，或不属于当前账号")
+            before = {
+                "name": getattr(task, "name", "") or "",
+                "prompt": (getattr(task, "prompt", "") or "")[:200],
+                "cron_expression": getattr(task, "cron_expression", "") or "",
+                "cron_humanized": getattr(task, "cron_humanized", "") or "",
+                "enabled": bool(getattr(task, "enabled", False)),
+            }
+            updated = service.update_task(
+                UUID(normalized_task_id),
+                account,
+                owner_type="user",
+                **updates,
+            )
+        except ValueError:
+            return _fail("任务 id 格式不正确（需要 UUID）")
+        except Exception as exc:
+            logger.warning("修改定时任务失败 task_id=%s", normalized_task_id, exc_info=True)
+            return _fail(f"修改定时任务失败：{exc}")
+
+        after = {
+            "name": getattr(updated, "name", "") or "",
+            "prompt": (getattr(updated, "prompt", "") or "")[:200],
+            "cron_expression": getattr(updated, "cron_expression", "") or "",
+            "cron_humanized": getattr(updated, "cron_humanized", "") or "",
+            "enabled": bool(getattr(updated, "enabled", False)),
+            "next_run_at": str(getattr(updated, "next_run_at", "") or ""),
+        }
+        return json.dumps(
+            {"ok": True, "task_id": normalized_task_id, "before": before, "after": after},
+            ensure_ascii=False,
+        )
+
+    async def _arun(
+        self,
+        task_id: str = "",
+        name: str = "",
+        prompt: str = "",
+        cron_expression: str = "",
+        enabled: bool | None = None,
+        **kwargs: Any,
+    ) -> str:
+        return self._run(
+            task_id=task_id,
+            name=name,
+            prompt=prompt,
+            cron_expression=cron_expression,
+            enabled=enabled,
+            **kwargs,
+        )
+
+
 def create_scheduled_task(**kwargs: Any) -> BaseTool:
     """工厂函数：返回创建定时任务的 LangChain 工具。"""
     return CreateScheduledTaskTool(
@@ -339,5 +464,12 @@ def create_scheduled_task(**kwargs: Any) -> BaseTool:
 def list_scheduled_tasks(**kwargs: Any) -> BaseTool:
     """工厂函数：返回查询定时任务的 LangChain 工具。"""
     return ListScheduledTasksTool(
+        account_id=str(kwargs.get("account_id") or "").strip(),
+    )
+
+
+def update_scheduled_task(**kwargs: Any) -> BaseTool:
+    """工厂函数：返回修改定时任务的 LangChain 工具。"""
+    return UpdateScheduledTaskTool(
         account_id=str(kwargs.get("account_id") or "").strip(),
     )

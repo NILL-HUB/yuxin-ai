@@ -1,0 +1,17 @@
+name: update_scheduled_task
+label: 修改定时任务
+description: 修改用户已有的定时任务（执行内容、cron 频率、名称、启停）。改前先查清目标，改后复述「改前 → 改后」。
+params: []
+task_keywords:
+  - 改成
+  - 修改定时
+  - 改一下任务
+  - 换个时间
+  - 调整频率
+  - 改成每天
+  - 改成每周
+  - 停用任务
+  - 启用任务
+  - 不用再提醒
+  - 改任务内容
+  - update schedule

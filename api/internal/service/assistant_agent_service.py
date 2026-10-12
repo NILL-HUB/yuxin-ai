@@ -107,6 +107,7 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     # 定时任务
     ("schedule_tool", "create_scheduled_task"),
     ("schedule_tool", "list_scheduled_tasks"),
+    ("schedule_tool", "update_scheduled_task"),
     # 文档导出 / 图片编辑 / 视频
     ("document_tools", "export_document"),
     ("qwen", "qwen_image_edit_2509"),

@@ -1,2 +1,3 @@
 - create_scheduled_task
 - list_scheduled_tasks
+- update_scheduled_task

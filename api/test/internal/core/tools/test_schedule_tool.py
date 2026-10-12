@@ -280,3 +280,114 @@ def test_export_document_surfaces_service_error(monkeypatch):
     payload = json.loads(tool._run(title="标题", content="正文", format="xlsx"))
     assert payload["ok"] is False
     assert "没有表格" in payload["error"]
+
+
+# =========================================================
+# update_scheduled_task（对话内「改进任务」，2026-10-12）
+# =========================================================
+
+
+def _update_tool(monkeypatch, *, service, account=True):
+    account_obj = SimpleNamespace(id=uuid4()) if account else None
+    monkeypatch.setattr(mod, "_load_account", lambda _account_id: account_obj)
+    monkeypatch.setattr(mod, "_load_schedule_task_service", lambda: service)
+    return mod.update_scheduled_task(account_id=str(account_obj.id) if account_obj else "")
+
+
+def _fake_update_service(capture):
+    """桩服务：记录 get_task/update_task 的入参，并返回"改后"的任务。"""
+
+    def _get_task(task_id, account, owner_type="user"):
+        return SimpleNamespace(
+            id=task_id,
+            name="旧名",
+            prompt="旧内容",
+            cron_expression="0 * * * * *",
+            cron_humanized="每分钟",
+            enabled=True,
+        )
+
+    def _update_task(task_id, account, owner_type="user", **updates):
+        capture["updates"] = updates
+        capture["task_id"] = task_id
+        return SimpleNamespace(
+            id=task_id,
+            name=updates.get("name", "旧名"),
+            prompt=updates.get("prompt", "旧内容"),
+            cron_expression=updates.get("cron_expression", "0 * * * * *"),
+            cron_humanized="每5分钟",
+            enabled=updates.get("enabled", True),
+            next_run_at="2026-10-12 02:00:00",
+        )
+
+    return SimpleNamespace(get_task=_get_task, update_task=_update_task)
+
+
+def test_update_scheduled_task_requires_task_id(monkeypatch):
+    tool = _update_tool(monkeypatch, service=SimpleNamespace())
+    payload = json.loads(tool._run(task_id="", prompt="x"))
+    assert payload["ok"] is False
+    assert "任务 id" in payload["error"]
+
+
+def test_update_scheduled_task_rejects_empty_update(monkeypatch):
+    """没有任何待改字段时显式报错，不产生"空更新"的假成功。"""
+    tool = _update_tool(monkeypatch, service=SimpleNamespace())
+    payload = json.loads(tool._run(task_id=str(uuid4())))
+    assert payload["ok"] is False
+    assert "没有需要修改的字段" in payload["error"]
+
+
+def test_update_scheduled_task_only_passes_given_fields(monkeypatch):
+    """只传显式给出的字段：未提到的字段不得被清空（避免模型顺手抹掉内容）。"""
+    capture = {}
+    tool = _update_tool(monkeypatch, service=_fake_update_service(capture))
+
+    payload = json.loads(tool._run(task_id=str(uuid4()), enabled=False))
+
+    assert payload["ok"] is True
+    assert capture["updates"] == {"enabled": False}
+
+
+def test_update_scheduled_task_reports_before_and_after(monkeypatch):
+    """改后必须回「改前 → 改后」，让 Agent 能如实复述变更。"""
+    capture = {}
+    tool = _update_tool(monkeypatch, service=_fake_update_service(capture))
+
+    payload = json.loads(
+        tool._run(
+            task_id=str(uuid4()),
+            prompt="新内容",
+            cron_expression="0 */5 * * * *",
+        )
+    )
+
+    assert payload["ok"] is True
+    assert payload["before"]["cron_humanized"] == "每分钟"
+    assert payload["after"]["cron_humanized"] == "每5分钟"
+    assert payload["after"]["prompt"] == "新内容"
+    assert capture["updates"]["cron_expression"] == "0 */5 * * * *"
+
+
+def test_update_scheduled_task_normalizes_five_field_cron(monkeypatch):
+    """5 段 cron 自动补秒位（与创建工具同一归一入口）。"""
+    capture = {}
+    tool = _update_tool(monkeypatch, service=_fake_update_service(capture))
+
+    json.loads(tool._run(task_id=str(uuid4()), cron_expression="*/5 * * * *"))
+
+    assert capture["updates"]["cron_expression"] == "0 */5 * * * *"
+
+
+def test_update_scheduled_task_rejects_bad_task_id(monkeypatch):
+    tool = _update_tool(monkeypatch, service=_fake_update_service({}))
+    payload = json.loads(tool._run(task_id="not-a-uuid", prompt="x"))
+    assert payload["ok"] is False
+    assert "UUID" in payload["error"]
+
+
+def test_update_scheduled_task_missing_account_is_rejected(monkeypatch):
+    tool = _update_tool(monkeypatch, service=SimpleNamespace(), account=False)
+    payload = json.loads(tool._run(task_id=str(uuid4()), prompt="x"))
+    assert payload["ok"] is False
+    assert "账号" in payload["error"]

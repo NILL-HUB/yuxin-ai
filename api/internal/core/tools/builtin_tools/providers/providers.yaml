@@ -231,7 +231,7 @@
   created_at: 1789100000
 - name: schedule_tool
   label: 定时任务
-  description: 定时/周期/单次任务管理能力，支持 Agent 在对话内为用户创建与查询定时任务。
+  description: 定时/周期/单次任务管理能力，支持 Agent 在对话内为用户创建、查询与修改定时任务。
   icon: ""
   background: "#E8F5FF"
   category: automation
