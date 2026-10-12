@@ -41,6 +41,12 @@ export default  {
       poolOwnershipHint:
         'Primary pool, risk level, routing priority and enabled status are maintained in Agent Pool config.',
       goToAgentPool: 'Go to Agent Pool config',
+      regenerateIcon: 'Regenerate icon',
+      regenerateIconHint:
+        'Regenerate the icon from the app name and description and save it (the only reachable entry point)',
+      regenerateIconSuccess: 'Icon regenerated',
+      regenerateIconEmpty: 'The icon generator returned nothing; check the icon generator config',
+      regenerateIconFailed: 'Failed to regenerate icon',
       poolFields: {
         primaryPool: 'Primary Pool',
         riskLevel: 'Risk Level',

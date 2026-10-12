@@ -3,9 +3,15 @@ import { useGetDraftAppConfig } from '@/hooks/use-app'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getAdminApp, getAdminAppDraftConfig } from '@/services/admin-apps'
+import { Message } from '@arco-design/web-vue'
+import {
+  getAdminApp,
+  getAdminAppDraftConfig,
+  regenerateAdminAppIcon,
+} from '@/services/admin-apps'
 import type { AdminAppRecord } from '@/services/admin-apps'
 import type { DraftAppConfigForm } from '@/models/app'
+import { getErrorMessage } from '@/utils/error'
 import AgentAppAbility from '@/views/space/apps/components/AgentAppAbility.vue'
 import WorkflowAppAbility from '@/views/space/apps/components/WorkflowAppAbility.vue'
 import ModelConfig from '@/views/space/apps/components/ModelConfig.vue'
@@ -106,6 +112,29 @@ onMounted(async () => {
   await refreshDraftAppConfig()
 })
 
+// 图标重生成（管理端唯一入口）：用户端 /apps/<id>/regenerate-icon 对两种 JWT 都不可达
+const iconRegenerating = ref(false)
+const handleRegenerateIcon = async () => {
+  const appId = String(route.params?.app_id ?? '')
+  if (!appId) return
+  iconRegenerating.value = true
+  try {
+    const resp = await regenerateAdminAppIcon(appId)
+    const icon = resp.data?.icon
+    if (icon) {
+      localApp.value = { ...(localApp.value as AdminAppRecord), icon }
+      Message.success(t('admin.apps.regenerateIconSuccess'))
+    } else {
+      // 生成器返回空串表示"未能生成"（图标生成是可选能力，不算失败）
+      Message.warning(t('admin.apps.regenerateIconEmpty'))
+    }
+  } catch (error: unknown) {
+    Message.error(getErrorMessage(error, t('admin.apps.regenerateIconFailed')))
+  } finally {
+    iconRegenerating.value = false
+  }
+}
+
 watch(
   () => [draftAppConfigForm.value.model_config?.provider, draftAppConfigForm.value.model_config?.model],
   async (newValue, oldValue) => {
@@ -124,6 +153,18 @@ watch(
         <!-- 顶部标题 -->
         <div class="flex items-center h-16 border-b p-4 gap-4">
           <div class="text-lg text-gray-700">{{ t('appStudio.detail.title') }}</div>
+          <!-- 图标重生成：管理端唯一入口（用户端同名端点对两种 JWT 都不可达） -->
+          <a-tooltip v-if="isAdminContext" :content="t('admin.apps.regenerateIconHint')">
+            <a-button
+              size="small"
+              type="text"
+              :loading="iconRegenerating"
+              @click="handleRegenerateIcon"
+            >
+              <template #icon><icon-refresh /></template>
+              {{ t('admin.apps.regenerateIcon') }}
+            </a-button>
+          </a-tooltip>
           <!-- LLM模型配置 -->
           <model-config :dialog_round="draftAppConfigForm.dialog_round"
             v-model:model_config="draftAppConfigForm.model_config" :app_id="String(route.params?.app_id)" />

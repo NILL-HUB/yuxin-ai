@@ -231,6 +231,55 @@ def register_routes(quart_app):
         )
         return a._ok_msg("更新应用草稿配置成功")
 
+    @quart_app.post("/admin/apps/<uuid:app_id>/regenerate-icon")
+    async def admin_app_regenerate_icon(app_id):
+        """重新生成应用图标（管理端入口）。
+
+        为什么补这个端点：用户端 `POST /apps/<id>/regenerate-icon` 对用户 JWT 被
+        `_USER_API_BLOCKED_WRITE_PREFIXES`（"/apps"）封禁、对管理员 JWT 被
+        `_resolve_account`（"管理员账号不可访问用户端接口"）拒绝，管理端此前没有
+        替代入口 ⇒ 图标重生成**完全不可达**（2026-10-12 实测）。
+        """
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        from internal.service import AppService
+
+        icon = await a._to_thread(
+            a._get_service(AppService).regenerate_icon_for_admin, app_id
+        )
+        return a._ok({"icon": icon})
+
+    @quart_app.post("/admin/apps/generate-icon-preview")
+    async def admin_app_generate_icon_preview():
+        """生成应用图标预览（不落库）——admin 配置面专用（与 MCP 的预览端点同约定）。"""
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        from internal.service import AppService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            return a._json_resp(
+                code="validate_error",
+                message="name不能为空",
+                data={"name": ["name不能为空"]},
+                status=400,
+            )
+        icon = await a._to_thread(
+            a._get_service(AppService).generate_icon_preview_for_admin,
+            name,
+            str(payload.get("description") or ""),
+        )
+        return a._ok({"icon": icon})
+
     @quart_app.get("/admin/apps/<uuid:app_id>/published-config")
     async def admin_app_get_published_config(app_id):
         from app.http import asgi_app as a

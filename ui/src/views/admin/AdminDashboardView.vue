@@ -8,6 +8,7 @@ import { getAdminDashboardSummary } from '@/services/admin-dashboard'
 import { getErrorMessage } from '@/utils/error'
 import { formatTimestampShort } from '@/utils/time-formatter'
 import { semanticLabel } from '@/utils/semantic-labels'
+import { buildTrendPolyline, toFiniteNumber } from '@/utils/trend-polyline'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -73,32 +74,27 @@ const TREND_H = 160
 const TREND_PAD_X = 8
 const TREND_PAD_Y = 16
 
-const buildTrendPolyline = (values: number[]) => {
-  if (!values.length) return ''
-  const max = Math.max(...values)
-  const min = Math.min(...values)
-  const span = max - min || 1
-  const stepX = (TREND_W - TREND_PAD_X * 2) / Math.max(values.length - 1, 1)
-  return values
-    .map((value, index) => {
-      const x = TREND_PAD_X + index * stepX
-      const y = TREND_H - TREND_PAD_Y - ((value - min) / span) * (TREND_H - TREND_PAD_Y * 2)
-      return `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`
-    })
-    .join(' ')
-}
+// 折线坐标构造与数值归一收敛在 utils/trend-polyline（可单测的纯函数）：
+// 序列里任何非数字都会让 SVG points 出现 NaN，浏览器直接拒绝渲染该属性。
+const trendPolylineOf = (values: Array<number | null | undefined>) =>
+  buildTrendPolyline(values, {
+    width: TREND_W,
+    height: TREND_H,
+    padX: TREND_PAD_X,
+    padY: TREND_PAD_Y,
+  })
 
 const trendRequestsLine = computed(() => {
-  return buildTrendPolyline(summary.value.routingTrend.map((point) => point.request_count))
+  return trendPolylineOf(summary.value.routingTrend.map((point) => point?.request_count))
 })
 
 const trendFallbackLine = computed(() => {
-  return buildTrendPolyline(summary.value.routingTrend.map((point) => point.fallback_count))
+  return trendPolylineOf(summary.value.routingTrend.map((point) => point?.fallback_count))
 })
 
 const trendLabels = computed(() => {
   const format = (timestamp: number) => {
-    const date = new Date(timestamp * 1000)
+    const date = new Date(toFiniteNumber(timestamp) * 1000)
     return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
   }
   const points = summary.value.routingTrend
@@ -106,18 +102,21 @@ const trendLabels = computed(() => {
   const stepX = (TREND_W - TREND_PAD_X * 2) / Math.max(points.length - 1, 1)
   return points.map((point, index) => ({
     x: TREND_PAD_X + index * stepX,
-    label: format(point.timestamp),
+    label: format(point?.timestamp),
   }))
 })
 
 const routingTrendPeak = computed(() => {
   const points = summary.value.routingTrend
   if (!points.length) return 0
-  return Math.max(...points.map((point) => point.request_count))
+  return Math.max(...points.map((point) => toFiniteNumber(point?.request_count)))
 })
 
 const routingTrendTotal = computed(() => {
-  return summary.value.routingTrend.reduce((total, point) => total + point.request_count, 0)
+  return summary.value.routingTrend.reduce(
+    (total, point) => total + toFiniteNumber(point?.request_count),
+    0,
+  )
 })
 
 const auditActionLabel = (action: string) => {

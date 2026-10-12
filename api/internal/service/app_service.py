@@ -1029,6 +1029,26 @@ class AppService(BaseService):
     def generate_icon_preview(self, name: str, description: str) -> str:
         return self.app_icon_service.generate_icon_preview(name, description)
 
+    def regenerate_icon_for_admin(self, app_id: UUID) -> str:
+        """管理员重新生成应用图标（不校验账号归属）。
+
+        为什么需要 admin 版本：用户端 `POST /apps/<id>/regenerate-icon` 对用户
+        JWT 被 `_USER_API_BLOCKED_WRITE_PREFIXES`（"/apps"）封禁、对管理员 JWT 被
+        `_resolve_account`（"管理员账号不可访问用户端接口"）拒绝，且管理端此前
+        没有任何替代入口 ⇒ 图标重生成**完全不可达**（2026-10-12 实测）。
+        图标生成走 `AppIconService` 的同一实现，此处只解决"谁来调用"。
+        """
+        app = self._get_app_for_admin(app_id)
+        icon = self.app_icon_service.generate_icon_preview(
+            app.name, app.description or ""
+        )
+        self.update(app, icon=icon)
+        return icon
+
+    def generate_icon_preview_for_admin(self, name: str, description: str) -> str:
+        """管理员预览图标（不落库），与 MCP 的 admin 预览端点同一约定。"""
+        return self.app_icon_service.generate_icon_preview(name, description)
+
     def _validate_draft_app_config(
         self,
         draft_app_config: dict[str, Any],

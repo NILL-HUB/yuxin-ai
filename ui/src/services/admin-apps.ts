@@ -217,6 +217,25 @@ export const regenerateAdminAppWebAppToken = (appId: string) => {
 }
 
 /**
+ * 重新生成应用图标（落库）。
+ *
+ * 用户端 `POST /apps/<id>/regenerate-icon` 对用户 JWT 被封禁、对管理员 JWT 被拒，
+ * 管理端此前没有替代入口，图标重生成完全不可达；本接口是唯一入口。
+ */
+export const regenerateAdminAppIcon = (appId: string) => {
+  return post<BaseResponse<{ icon: string }>>(`/admin/apps/${appId}/regenerate-icon`)
+}
+
+/**
+ * 生成图标预览（不落库）——用于新建/编辑应用时先看效果。
+ */
+export const generateAdminAppIconPreview = (name: string, description: string) => {
+  return post<BaseResponse<{ icon: string }>>('/admin/apps/generate-icon-preview', {
+    body: { name, description },
+  })
+}
+
+/**
  * 获取后台应用的微信公众号发布配置信息。
  */
 export const getAdminAppWechatConfig = (appId: string) => {

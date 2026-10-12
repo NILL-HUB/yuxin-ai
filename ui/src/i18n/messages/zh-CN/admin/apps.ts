@@ -38,6 +38,11 @@ export default  {
       enabledNo: '停用',
       poolOwnershipHint: '主池、风险等级、路由优先级与启用状态请在 Agent 池配置中维护。',
       goToAgentPool: '前往 Agent 池配置',
+      regenerateIcon: '重新生成图标',
+      regenerateIconHint: '按应用名称与描述重新生成图标并保存（管理端唯一入口）',
+      regenerateIconSuccess: '图标已重新生成',
+      regenerateIconEmpty: '图标生成器未返回结果，请检查图标生成配置',
+      regenerateIconFailed: '重新生成图标失败',
       poolFields: {
         primaryPool: '主池',
         riskLevel: '风险等级',
