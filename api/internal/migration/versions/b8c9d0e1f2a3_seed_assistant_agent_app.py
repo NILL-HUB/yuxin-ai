@@ -43,10 +43,14 @@ def upgrade():
         return
     conn.execute(
         sa.text(
+            # created_at / updated_at **必须显式给出**：这两列在模型上有 server_default，
+            # 但**空库**按迁移链建表时并不带 default（历史迁移与模型的漂移），
+            # 缺省会直接 NotNullViolation —— 即"生产首次部署会崩"。显式传 now()
+            # 让两种库（已建库 / 空库）结果一致，不依赖列 default。
             "INSERT INTO app (id, account_id, name, icon, description, status, "
-            "app_type, is_public, tags, agent_metadata) "
+            "app_type, is_public, tags, agent_metadata, created_at, updated_at) "
             "VALUES (uuid_generate_v4(), NULL, :name, '', :description, 'draft', "
-            "'chatbot', false, '[]'::jsonb, '{}'::jsonb)"
+            "'chatbot', false, '[]'::jsonb, '{}'::jsonb, now(), now())"
         ),
         {"name": APP_NAME, "description": APP_DESCRIPTION},
     )

@@ -436,6 +436,29 @@ ConductorService.plan
 - **编排层安全续跑（AgentTaskExecutor）**：Agent 执行中出现 ERROR/TIMEOUT/STOP 终态失败事件（metadata.terminal_failure）且**未调用任何工具**（tool_calls 为空，无副作用）时，`AgentTaskExecutor.execute` 用同一份完整上下文（history + query + 记忆，`state["messages"]` 累积含全部历史）自动续跑一次——覆盖「LLM 调用在模型池全部故障后短暂恢复」等 proxy 耗尽候选的极端场景。一旦执行中已调用过工具（存在副作用）则不续跑，避免副作用重复执行。
 - **进程崩溃（worker 被杀/滚动更新）**：若启用进程级 checkpoint（见 §12.1.1.2），Redis 中的节点边界状态保留；恢复进程以同一 thread_id（会话维度）执行时，`has_pending_checkpoint()` 判定存在 pending 节点，`resume()` 从断点续跑（不重放已提交工具/LLM 轮）。未启用时，同会话重发请求会作为全新执行处理（消息追加、从头规划）。
 
+#### 13.3.2 定时任务会话的归属、聚合与续聊（2026-10-12）
+
+> **现状说明**：每次定时任务执行都会新建一条 `invoke_from='schedule'` 的独立会话（承载编排链的消息落库与计费）。此前**会话与任务之间没有任何关联**——`schedule_task_run.message_id` 列存在却从未写入、也没有 `conversation_id`，`conversation` 也无任务字段，于是这些会话只能逐条堆在会话列表里、无法归属到任务，且前端对 `invoke_from='schedule'` **无条件拦截打开**（提示"不可打开"），实测单账号可达数十条。
+
+**数据关联**（迁移 `c9d0e1f2a3b5`）：`conversation` 增两列 —— `schedule_task_id`（任务归属，聚合与"点进任务"的主键）与 `schedule_trigger_type`（**触发类型快照**）。快照为何必须冗余：`once` 任务执行后任务与运行记录会被**物理删除**（进回收站 7 天），届时 JOIN 不到任务、无法再判断来源类型，而"单次任务不进列表"恰恰依赖该判断。索引 `conversation_schedule_task_idx(created_by, invoke_from, schedule_task_id)`。**不加** `schedule_task_run.conversation_id`：会话侧已自包含，双写会造出两份可漂移的关联。
+
+**聚合与展示**：
+
+| 能力 | 实现 | 要点 |
+| --- | --- | --- |
+| 按任务聚合 | `GET /conversations/schedule-groups`（`ConversationService.list_schedule_groups`） | 过滤三条件：有 `schedule_task_id`、`trigger_type <> 'once'`（**单次任务不进列表**）、未删除；返回任务名/频率/是否仍启用/执行次数/最近执行 + **按业务时区分组**的日期列表（每天 count + 当天最近会话 id） |
+| 某天执行明细 | `GET /conversations/schedule-groups/<task_id>/runs?date=` | 含 `conversation_id`（前端据此进入上下文续聊）+ 问/答摘要；消息批量取，无 N+1 |
+| 日期切分时区 | 复用 `schedule_task_service._app_timezone()` | 与调度同源；用 UTC 切分会把晚间执行划到前一天 |
+| 历史孤儿 | 迁移**不回溯** | 改造前 270 条会话两列为 NULL → 不进聚合列表；`/conversations/recent` 与搜索亦不再返回逐条 schedule 会话（改由任务卡承载）。数据保留、不删除 |
+| 前端展示 | `components/chat/ScheduleGroupCard.vue` | 任务卡 → 展开日期 → 展开当天执行（惰性加载）→ 点某次进会话。**三处入口共用同一组件**（侧边栏 / 最近对话弹窗 / 会话搜索页），避免"一处改了另两处没改"的不一致 |
+
+**续聊准入**（`assistant_agent_service`）：`_resolve_assistant_agent_conversation` 的 `allowed_invoke_from` 由**全等**改为**允许集合**（默认 `{assistant_agent}`），读消息与 `chat()` 显式放开到 `{assistant_agent, schedule}`。两条不变量：
+
+- **消息来源以会话自身为准**（`conversation.invoke_from or 入参`）：续聊定时任务会话时新消息仍标记 `schedule`，否则同一会话混两种来源，会让"定时任务"标签、检索过滤与列表归属判断互相矛盾；
+- **`sync_active` 仅对助手主会话生效**：定时任务会话是执行现场，不得改写账号的当前助手会话指针（否则用户续聊一次、回首页就落进定时会话）。
+
+**改进任务**：新增 builtin 工具 `update_scheduled_task`（`schedule_tool`，服务层 `ScheduleTaskService.update_task` 早已齐备，此前只缺工具入口）——支持改 `name` / `prompt` / `cron_expression` / `enabled`；**只传显式给出的字段**（未提到的字段不得被清空）；cron 复用创建工具的归一入口；返回 `before/after` 供 Agent 复述"改前 → 改后"。工具描述内置纪律：改前先 `list_scheduled_tasks` 确认目标。
+
 ### 13.4 硬约束校验与回退
 
 指挥官输出后经 `ConductorPlanValidator.validate()` 校验，失败时回退 `single_agent` 模式：
