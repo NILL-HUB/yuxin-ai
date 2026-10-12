@@ -111,15 +111,27 @@ class ClusterSubgraphResp(Schema):
 
 
 class MemoryDetailResp(Schema):
-    """单条记忆详情响应。"""
+    """单条记忆详情响应。
+
+    字段口径：情景（episode）的可读信息在 `content`；实体（entity）**没有
+    content**，它的可读信息在 `name` / `summary` / `entity_type`——两者都要
+    返回，前端才能按节点类型渲染出可读详情（历史缺陷：只回 content，
+    实体详情恒为空）。
+    """
 
     memory_id = fields.String()
     content = fields.String()
+    name = fields.String(allow_none=True)
+    summary = fields.String(allow_none=True)
+    entity_type = fields.String(allow_none=True)
     memory_type = fields.String(allow_none=True)
     confidence = fields.Integer(allow_none=True)
     source_conversation_id = fields.String(allow_none=True)
     created_at = fields.String(allow_none=True)
     last_accessed_at = fields.String(allow_none=True)
+    # 权重缺失语义为"未衰减"，服务端兜底 1.0 后下发（前端据此显示 HOT/WARM/COLD）
+    weight = fields.Float(allow_none=True)
+    tier = fields.String(allow_none=True)
     related = fields.List(fields.Dict())
 
 

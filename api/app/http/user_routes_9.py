@@ -657,11 +657,17 @@ def register_routes(quart_app):
                 return a._ok({})
 
             node = _neo4j_to_json_safe(record.get("n", {}))
+            # 关联节点必须带可读标识：只回 node_id 时前端只能显示 UUID 片段，
+            # 用户看到的就是"一串看不懂的 id"。实体给 name、情景给 content 摘要。
             related = [
                 {
                     "node_id": str(r.get("node", {}).get("id", "")),
                     "weight": _neo4j_to_json_safe(r.get("weight", 0.0)),
                     "relation": r.get("relation", ""),
+                    "name": str(r.get("node", {}).get("name", "") or ""),
+                    "summary": str(r.get("node", {}).get("summary", "") or ""),
+                    "content": str(r.get("node", {}).get("content", "") or ""),
+                    "memory_type": str(r.get("node", {}).get("memory_type", "") or ""),
                 }
                 for r in (record.get("related") or [])
                 if r.get("node") is not None
@@ -669,11 +675,21 @@ def register_routes(quart_app):
             resp_data = MemoryDetailResp().dump({
                 "memory_id": node.get("id", ""),
                 "content": node.get("content", ""),
+                # 实体节点没有 content（设计上 content 仅情景可能有），
+                # 它的可读信息在 name/summary/type —— 不返回就等于前端只能显示空。
+                "name": node.get("name", ""),
+                "summary": node.get("summary", ""),
+                "entity_type": node.get("type", ""),
                 "memory_type": node.get("memory_type"),
                 "confidence": node.get("confidence"),
                 "source_conversation_id": node.get("source_conversation_id"),
                 "created_at": node.get("created_at", ""),
-                "last_accessed_at": node.get("last_accessed_at", ""),
+                # 节点的时间属性是 `last_accessed`（全库 1228 个节点有值）；
+                # 读 `last_accessed_at` 会恒为空，导致前端"更新于"只能回退到创建时间。
+                "last_accessed_at": node.get("last_accessed") or node.get("last_accessed_at", ""),
+                # weight 缺失语义为"未衰减"，兜底 1.0，避免前端把权重显示成 0.00
+                "weight": 1.0 if node.get("weight") is None else node.get("weight"),
+                "tier": node.get("tier", ""),
                 "related": related,
             })
             return a._ok(resp_data)

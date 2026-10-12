@@ -23,6 +23,45 @@ logger = logging.getLogger(__name__)
 _LLM_TIMEOUT_SECONDS = 30.0
 
 
+# 实体名黑名单：**对话角色与通用指代**在知识图谱里没有记忆价值，而 LLM 从
+# `User: ... Assistant: ...` 这类对话文本里会稳定地把它们抽成"实体"
+# （实测 785 个实体节点中 user/User 29 个、assistant 18 个、用户 10 个）。
+# 它们既不可检索、又让图谱看起来"一堆看不懂的东西"，故在**抽取出口**统一剔除。
+# 只剔除明确的角色/指代噪音，不剔除概念词（如"长期记忆""身份信息"）。
+_ENTITY_NAME_DENYLIST = frozenset({
+    "user", "assistant", "system", "ai", "bot", "human", "agent",
+    "用户", "助手", "系统", "机器人", "我", "你", "他", "她", "它",
+    "我们", "你们", "他们", "本人", "对方",
+})
+
+# 实体名长度上限：超长多半是 LLM 把整句话当成了实体名
+_ENTITY_NAME_MAX_LENGTH = 40
+
+
+def normalize_entity_name(name: str) -> str:
+    """归一实体名：去首尾空白与包裹引号（LLM 常给实体名套引号）。"""
+    cleaned = str(name or "").strip()
+    for left, right in (('"', '"'), ("'", "'"), ("「", "」"), ("“", "”")):
+        if len(cleaned) >= 2 and cleaned.startswith(left) and cleaned.endswith(right):
+            cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def is_meaningful_entity_name(name: str) -> bool:
+    """实体名是否值得入库：非空、不超长、不是对话角色/指代、含实际字符。
+
+    为什么必须过滤：写入侧原本**零过滤**，LLM 抽什么就写什么，于是
+    `user` / `Assistant` / `用户` 这类角色标记占满图谱，用户看到的就是
+    "实体存了一堆看不懂的东西"。
+    """
+    if not name or len(name) > _ENTITY_NAME_MAX_LENGTH:
+        return False
+    if name.lower() in _ENTITY_NAME_DENYLIST:
+        return False
+    # 纯标点/空白（如 "---"、"..."）没有实体语义
+    return any(ch.isalnum() or "\u4e00" <= ch <= "\u9fff" for ch in name)
+
+
 # ============================================================
 # LLM 结构化输出辅助模型
 # ============================================================
@@ -117,22 +156,10 @@ class MemoryEntityExtractor:
             logger.warning("实体/关系抽取失败，返回空列表", exc_info=True)
             return [], []
 
-        entities = [
-            {
-                "name": e.name,
-                "type": e.type or "unknown",
-                "summary": e.summary or "",
-            }
-            for e in result.entities
-        ]
-        relations = [
-            {
-                "subject": r.subject,
-                "relation": r.relation,
-                "object": r.object,
-            }
-            for r in result.relations
-        ]
+        # 出口归一 + 去噪：写什么由这里定，而不是由 LLM 抽到什么定
+        entities, relations = self._normalize_extraction(
+            result.entities, result.relations
+        )
 
         if max_entities is not None and len(entities) > max_entities:
             entities = entities[:max_entities]
@@ -144,6 +171,51 @@ class MemoryEntityExtractor:
                 if r["subject"] in valid_names and r["object"] in valid_names
             ][:max_entities]
 
+        return entities, relations
+
+    @staticmethod
+    def _normalize_extraction(
+        raw_entities: list[_EntityItem], raw_relations: list[_RelationItem]
+    ) -> tuple[list[dict], list[dict]]:
+        """归一实体名、剔除噪音实体、按名去重，并丢弃指向被剔除实体的关系。
+
+        去重口径：同名（大小写不敏感、去首尾空白）视为同一实体，保留**信息更全**
+        的一条（summary/type 非空优先）——LLM 常把同一实体抽多次，重复写会让
+        `MERGE` 反复命中同一节点却携带不同质量的摘要。
+        """
+        by_key: dict[str, dict] = {}
+        for item in raw_entities:
+            name = normalize_entity_name(item.name)
+            if not is_meaningful_entity_name(name):
+                continue
+            key = name.lower()
+            candidate = {
+                "name": name,
+                "type": (item.type or "unknown").strip() or "unknown",
+                "summary": (item.summary or "").strip(),
+            }
+            existing = by_key.get(key)
+            if existing is None:
+                by_key[key] = candidate
+                continue
+            # 合并：优先保留带 summary 的、type 更具体的
+            if not existing["summary"] and candidate["summary"]:
+                existing["summary"] = candidate["summary"]
+            if existing["type"] in ("", "unknown") and candidate["type"] not in ("", "unknown"):
+                existing["type"] = candidate["type"]
+
+        entities = list(by_key.values())
+        kept_names = {item["name"].lower() for item in entities}
+        relations = [
+            {
+                "subject": normalize_entity_name(r.subject),
+                "relation": (r.relation or "").strip(),
+                "object": normalize_entity_name(r.object),
+            }
+            for r in raw_relations
+            if normalize_entity_name(r.subject).lower() in kept_names
+            and normalize_entity_name(r.object).lower() in kept_names
+        ]
         return entities, relations
 
     def generate_summary(self, text: str) -> str:

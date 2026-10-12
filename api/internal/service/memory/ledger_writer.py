@@ -691,6 +691,7 @@ class LedgerWriter:
             source: $source,
             tier: 'hot',
             storage_tier: 'hot',
+            weight: 1.0,
             memory_type: 'episode',
             created_at: $now,
             updated_at: $now,
@@ -767,14 +768,28 @@ class LedgerWriter:
                       e.summary = $summary,
                       e.tier = 'hot',
                       e.storage_tier = 'hot',
+                      e.weight = 1.0,
                       e.memory_type = 'entity',
                       e.created_at = $now,
                       e.updated_at = $now,
                       e.last_accessed = $now,
                       e.access_count = 0,
                       e.is_active = true
+        // ON MATCH 必须回填缺失字段：ON CREATE 只写一次，若首次抽取的
+        // summary 为空 / type 缺失（LLM 抽取失败或只给了 name），该实体就会
+        // 永久停留在空值——历史上 785 个实体节点里 34 个 summary 为空、
+        // 34 个 type=unknown，全部是"永不修正"造成的。回填只在**当前值为空**
+        // 时生效，不覆盖已有的有效信息。
         ON MATCH SET e.last_accessed = $now,
-                     e.access_count = e.access_count + 1
+                     e.access_count = coalesce(e.access_count, 0) + 1,
+                     e.weight = coalesce(e.weight, 1.0),
+                     e.updated_at = $now,
+                     e.summary = CASE
+                       WHEN coalesce(e.summary, '') = '' AND $summary <> '' THEN $summary
+                       ELSE e.summary END,
+                     e.type = CASE
+                       WHEN coalesce(e.type, '') IN ['', 'unknown'] AND $type NOT IN ['', 'unknown'] THEN $type
+                       ELSE e.type END
         RETURN e.node_id AS node_id
         """
         params = {

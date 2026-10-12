@@ -9,7 +9,13 @@
     - 系统路径：对话后自动提取，source="system"
     - Agent 路径：Agent 调用本工具主动记录，source="agent_curated"
 
-配额控制：每会话最多 memory_add_max_per_session 次（默认 5），通过 Redis 计数。
+配额控制：**按账号**计数，24 小时滑动窗口内最多 `memory_add_max_per_session`
+次（默认 5），通过 Redis 计数（键 `memory:agent_curated:quota:<account_id>`，
+`INCR` 后设 86400s TTL）。
+
+> 键名与配置项名沿用历史的 `per_session`，但**语义是账号级、24 小时窗口**：
+> Redis 键不含会话维度，跨会话共用同一计数器（同一账号换会话不会重置）。
+> 历史注释曾写"会话级"，与实现不符，已按实现修正。
 
 设计参考: docs/prd/memory-system/03-consolidation-skill-policy-api.md §2.5
 """
@@ -25,7 +31,7 @@ from internal.lib.runtime_context import app_session_scope
 
 logger = logging.getLogger(__name__)
 
-# 会话级配额 Redis 键前缀
+# 账号级配额 Redis 键前缀（键只有 account_id，不含会话维度）
 _QUOTA_KEY_PREFIX = "memory:agent_curated:quota:"
 
 
@@ -60,9 +66,12 @@ class MemoryRemoveInput(BaseModel):
 
 
 def _check_quota(account_id: Any) -> bool:
-    """检查会话级配额（每会话最多 memory_add_max_per_session 次）。
+    """检查配额：**账号级** 24 小时窗口内最多 `memory_add_max_per_session` 次。
 
-    通过 Redis 计数，TTL=24h（会话级）。降级时允许通过。
+    通过 Redis `INCR` + `EXPIRE 86400` 计数（首次自增时设 TTL）。降级时允许通过。
+
+    键只有 `account_id`、**不含会话维度**，因此同一账号跨会话共用计数器，
+    换会话不会重置——注释里的"会话级"是历史遗留的错误描述。
 
     注意：本函数不自行进入 app context——它只被 `MemoryAddTool._run` 在
     `app_session_scope()` 内部调用；若在此再套一层，退出时会提前
@@ -80,7 +89,7 @@ def _check_quota(account_id: Any) -> bool:
         key = f"{_QUOTA_KEY_PREFIX}{account_id}"
         current = redis_client.incr(key)
         if current == 1:
-            redis_client.expire(key, 86400)  # 24h TTL
+            redis_client.expire(key, 86400)  # 24h 窗口（账号级）
         return current <= max_per_session
     except Exception:
         logger.warning("_check_quota: 配额检查失败，降级允许", exc_info=True)
@@ -96,7 +105,7 @@ class MemoryAddTool(BaseTool):
     description: str = (
         "主动记录用户的重要信息到长期记忆。"
         "适用于：用户明确表达的偏好/习惯/目标、重要事实、需要记住的约定。"
-        "不要记录琐碎或临时的信息。每会话有次数限制，请谨慎使用。"
+        "不要记录琐碎或临时的信息。每天有次数限制，请谨慎使用。"
     )
     args_schema: type[BaseModel] = MemoryAddInput
 

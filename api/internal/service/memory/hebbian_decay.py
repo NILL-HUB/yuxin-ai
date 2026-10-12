@@ -296,16 +296,26 @@ class HebbianDecay:
                 if record is None:
                     return 0.0
 
-                current_weight = record.get("weight", 1.0)
+                # `weight` 在历史节点上普遍缺失（写入链路此前只写 tier/storage_tier，
+                # 从不写 weight）——Neo4j 返回的是**值为 None 的键**，`record.get`
+                # 的默认值不会生效，于是 `None * (1 - factor)` 抛 TypeError 并被
+                # 外层 except 吞掉，手动降权对绝大多数记忆**恒失败**（返回 0.0）。
+                # 缺失语义即"满分未衰减"，兜底 1.0。
+                raw_weight = record.get("weight")
+                current_weight = 1.0 if raw_weight is None else float(raw_weight)
                 new_weight = current_weight * (1.0 - decay_factor)
-                new_weight = max(0.0, new_weight)
+                new_weight = max(0.0, min(1.0, new_weight))
 
                 # 写入新权重
+                #
+                # 时间戳写 `last_accessed`（写入链路与图谱/详情读取的**唯一**
+                # 属性名）；历史上这里写的是 `last_accessed_at`，全库 0 个节点
+                # 有该属性——即这次写入从未被任何读取方看到。
                 session.run(
                     """
                     MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity) AND (n.node_id = $memory_id OR n.id = $memory_id)
                     SET n.weight = $new_weight,
-                        n.last_accessed_at = datetime()
+                        n.last_accessed = datetime()
                     """,
                     memory_id=memory_id,
                     new_weight=new_weight,

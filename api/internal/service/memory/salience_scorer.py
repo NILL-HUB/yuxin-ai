@@ -13,7 +13,8 @@
                           非显式=0.0，拉高路径=0.8，快路径不进入本评分器）
 
 四个 LLM 因子通过 ``concurrent.futures.ThreadPoolExecutor`` 并行计算，
-单因子异常时降级为默认值 (0.5) 并记录 warning 日志。
+单因子异常时降级为默认值 (0.0，即不贡献分数) 并记录 warning 日志——
+"算不出来"不等于"中等重要"，否则 LLM 一抖动就会把每个回合判成值得摘要保存。
 
 explicitness 因子由调用方（MemoryWriteService）传入，本评分器不负责检测。
 """
@@ -79,7 +80,13 @@ class _OutcomeImpactAnalysis(BaseModel):
 
 
 # 降级默认值
-_DEFAULT_FACTOR_SCORE = 0.5
+#
+# 取 0.0 而非"中间值 0.5"：因子算不出来时**没有证据**表明该事件重要，
+# 就应贡献 0 分，让总分反映"真实证据"而不是"假设的中等显著性"。
+# 历史值 0.5 × 权重合计 1.0 = 0.5 > summary 阈值 0.3 —— 只要 LLM 抖动，
+# 每个回合都会被判为 SUMMARY 并落一条 Episode（本文件 `_safe_factor_result`
+# 的注释一直写着"降级时不写入记忆（宁可不写也不写垃圾）"，代码却与注释相反）。
+_DEFAULT_FACTOR_SCORE = 0.0
 _DEGRADED_REASON = "LLM调用失败，降级为默认值"
 
 # 单因子 LLM 调用超时（秒）—— DeepSeek-V4-Flash 实际响应 5-15s，需留足时间避免误降级
@@ -172,13 +179,21 @@ class SalienceScorer:
         )
 
     def route(self, total_score: float) -> WritePath:
-        """根据综合得分决定写入路径。"""
+        """根据综合得分决定写入路径。
+
+        **低于 sketch 阈值即拒绝写入**——这一档必须有，否则 `WritePath.REJECT`
+        是不可达枚举，任何低分事件都会落一条草稿节点（实测：情景记忆被
+        "每次助手回复"灌满）。阈值键缺失时按内置默认补齐，兼容旧配置。
+        """
         thresholds = settings.salience.thresholds
+        sketch_threshold = thresholds.get("sketch", 0.15)
         if total_score > thresholds["full"]:
             return WritePath.FULL
         if total_score > thresholds["summary"]:
             return WritePath.SUMMARY
-        return WritePath.SKETCH
+        if total_score > sketch_threshold:
+            return WritePath.SKETCH
+        return WritePath.REJECT
 
     def _compute_total(self, factors: ScoreFactors) -> float:
         """六因子加权求和。"""
@@ -338,9 +353,11 @@ class SalienceScorer:
     def _safe_factor_result(
         self, future: concurrent.futures.Future, factor_name: str
     ) -> tuple[float, str]:
-        """安全获取因子计算结果，探针终止或异常时降级为默认值 (0.5)。
+        """安全获取因子计算结果，探针终止或异常时降级为默认值（0.0 = 不贡献分数）。
 
-        降级时不写入记忆（宁可不写也不写垃圾）。
+        降级时不写入记忆（宁可不写也不写垃圾）：默认分 0.0 让总分回落到
+        sketch 阈值以下 → `route()` 返回 REJECT。若某个因子正常返回，
+        其余因子降级也不会把结果拖到误写——分数只反映"有证据的部分"。
         """
         from internal.service.memory.llm_activity_probe import LLMActivityTimeoutError
 
