@@ -449,11 +449,17 @@ class TestPublicAgentA2AService:
 
     def test_convert_public_agent_route_to_tool_should_capture_app_context(self, monkeypatch):
         flask_app = TestApp(__name__)
-        flask_app.config["ASSISTANT_AGENT_ID"] = "assistant-app-id"
         caller_account_id = uuid4()
+        assistant_app_id = uuid4()
         captured = {}
         service = _build_service()
 
+        # 助手应用 id 由**权威解析器**提供（不再直读 env `ASSISTANT_AGENT_ID`：
+        # 该 env 在生产曾是悬空 id，直读会让"排除助手自身"形同虚设）。
+        monkeypatch.setattr(
+            "internal.service.public_agent_a2a_service.try_resolve_assistant_agent_app_id",
+            lambda _db: assistant_app_id,
+        )
         monkeypatch.setattr(
             service,
             "route_public_agents",
@@ -467,7 +473,7 @@ class TestPublicAgentA2AService:
 
         assert result == {"delegated_results": []}
         assert captured["caller_account_id"] == caller_account_id
-        assert captured["assistant_agent_id"] == "assistant-app-id"
+        assert captured["assistant_agent_id"] == str(assistant_app_id)
         assert captured["flask_app"] is flask_app
 
     def test_convert_public_agent_route_to_tool_should_reenter_app_context(self, monkeypatch):

@@ -751,11 +751,10 @@ class ConversationService(BaseService):
             )
         }
 
-        # 添加assistant_agent的应用id
-        assistant_agent_id = current_app.config.get("ASSISTANT_AGENT_ID")
-        for message in message_by_conversation.values():
-            if message.invoke_from == InvokeFrom.ASSISTANT_AGENT.value and assistant_agent_id:
-                app_ids.add(assistant_agent_id)
+        # 注：这里曾把 env `ASSISTANT_AGENT_ID` 加进 app_ids 富化 app_map，但组装
+        # （`_build_recent_conversation_results`）的 assistant_agent 分支用的是常量
+        # `ASSISTANT_AGENT_DISPLAY_NAME`、根本不查 app_map —— 属**死富化**，且该 env
+        # 值在生产是悬空 id。已随幽灵 app 根治一并删除。
 
         apps = (
             self.db.session.query(App)
@@ -772,7 +771,6 @@ class ConversationService(BaseService):
             conversation_map,
             app_map,
             account,
-            assistant_agent_id,
         )
 
     def _build_recent_conversation_results(
@@ -781,7 +779,6 @@ class ConversationService(BaseService):
         conversation_map: dict,
         app_map: dict,
         account: Account,
-        assistant_agent_id: str | None,
     ) -> list[dict]:
         """组装最近会话响应列表（纯逻辑，不依赖 app context）。"""
         results = []
@@ -842,7 +839,6 @@ class ConversationService(BaseService):
         self,
         account: Account,
         limit: int = 20,
-        assistant_agent_id: str | None = None,
     ) -> list[dict]:
         """异步版本：async session 直查最近会话列表，不占用工作线程。
 
@@ -943,10 +939,6 @@ class ConversationService(BaseService):
                     InvokeFrom.SERVICE_API.value,
                 )
             }
-            if assistant_agent_id:
-                for message in message_by_conversation.values():
-                    if message.invoke_from == InvokeFrom.ASSISTANT_AGENT.value:
-                        app_ids.add(assistant_agent_id)
 
             app_map = {}
             if app_ids:
@@ -962,7 +954,6 @@ class ConversationService(BaseService):
             conversation_map,
             app_map,
             account,
-            assistant_agent_id,
         )
 
     def get_message(self, message_id: UUID, account: Account) -> Message:
@@ -1353,10 +1344,9 @@ class ConversationService(BaseService):
             if message.invoke_from == InvokeFrom.DEBUGGER.value and message.app_id is not None
         }
 
-        # 添加assistant_agent的应用id
-        assistant_agent_id = current_app.config.get("ASSISTANT_AGENT_ID")
-        if assistant_agent_id:
-            app_ids.add(assistant_agent_id)
+        # 注：同 `get_recent_conversations`，这里曾把 env `ASSISTANT_AGENT_ID`
+        # 加进 app_ids —— 组装时 assistant_agent 分支用常量名、不查 app_map，
+        # 属死富化且该 env 值在生产是悬空 id，已随幽灵 app 根治删除。
 
         apps = (
             self.db.session.query(App)

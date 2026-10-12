@@ -254,8 +254,8 @@ class _FakeConversationService:
         self.raise_account = raise_account
         self.calls = []
 
-    async def get_recent_conversations_async(self, account, limit=20, assistant_agent_id=None):
-        self.calls.append((account, limit, assistant_agent_id))
+    async def get_recent_conversations_async(self, account, limit=20):
+        self.calls.append((account, limit))
         return self._results
 
 
@@ -268,9 +268,8 @@ class TestAsgiRecentConversations:
         monkeypatch.setattr(support, "_load_account", lambda _aid: account)
         _mock_resolve_account(monkeypatch, account)
         monkeypatch.setattr(support, "_get_conversation_service", lambda: fake_service)
-        monkeypatch.setattr("app.http.conversation_routes.flask_app", SimpleNamespace(
-            config={"ASSISTANT_AGENT_ID": "agent-1"},
-        ))
+        # 路由不再直读 env `ASSISTANT_AGENT_ID`（助手应用 id 走权威解析器），
+        # 故此处无需再 patch `conversation_routes.flask_app`。
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
@@ -286,7 +285,6 @@ class TestAsgiRecentConversations:
         assert len(payload["data"]) == 1
         assert payload["data"][0]["name"] == "会话A"
         assert fake_service.calls[0][1] == 5
-        assert fake_service.calls[0][2] == "agent-1"
 
     def test_invalid_account_id_returns_400(self, monkeypatch):
         async def _run():

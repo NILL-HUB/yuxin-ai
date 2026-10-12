@@ -20,6 +20,9 @@ from internal.exception import NotFoundException, ValidateErrorException
 from internal.lib.helper import build_input_parts, build_output_payload
 from internal.lib.runtime_context import session_scope
 from internal.model import App, Conversation, Message, MessageAgentThought
+from internal.service.assistant_agent_resolver import (
+    try_resolve_assistant_agent_app_id,
+)
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.usage_utils import summarize_agent_thoughts
 from sqlalchemy import desc
@@ -62,9 +65,11 @@ class PublicAgentA2AService(BaseService):
         tool_description = SystemPromptLibraryService().get_prompt_or_default(
             "public_agent_route_tool_description"
         )
-        assistant_agent_id = ""
-        if flask_app is not None:
-            assistant_agent_id = str(flask_app.config.get("ASSISTANT_AGENT_ID", "")).strip()
+        # 排除助手自身：委派检索时不能把助手应用当成"公共 Agent"再委派给自己。
+        # 助手应用 id 统一走权威解析（`assistant_agent_resolver`），不再直读 env
+        # `ASSISTANT_AGENT_ID` —— 该 env 在生产曾是悬空 id，直读会让排除列表形同
+        # 虚设（拿一个不存在的 id 去排除）。解析失败返回 None，退化为"不排除"。
+        assistant_agent_id = str(try_resolve_assistant_agent_app_id(self.db) or "")
 
         class PublicAgentRouteInput(BaseModel):
             """公共Agent路由工具输入结构"""
@@ -109,9 +114,11 @@ class PublicAgentA2AService(BaseService):
         if not normalized_query:
             return {"matches": [], "delegated_results": [], "message": "用户问题为空，无法委派公共Agent"}
 
-        resolved_assistant_agent_id = str(assistant_agent_id or "").strip()
-        if not resolved_assistant_agent_id and has_app_context():
-            resolved_assistant_agent_id = str(current_app.config.get("ASSISTANT_AGENT_ID", "")).strip()
+        # 兜底同样走权威解析（不直读 env）：工具构造时已解析一次，这里只在
+        # 未传入时补一次，避免闭包变量为空导致排除失效。
+        resolved_assistant_agent_id = str(
+            assistant_agent_id or try_resolve_assistant_agent_app_id(self.db) or ""
+        ).strip()
         matches = self.public_agent_registry_service.search_public_apps(
             query=normalized_query,
             limit=limit,

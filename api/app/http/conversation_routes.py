@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from quart import Response, request
 
 from app.http import support as _support
-from app.http.app import app as flask_app
 from app.http.support import (
     _err,
     _field,
@@ -46,11 +45,13 @@ def register_routes(quart_app):
         except ValueError:
             limit = 20
 
-        assistant_agent_id = flask_app.config.get("ASSISTANT_AGENT_ID") or None
+        # 注：这里曾把 env `ASSISTANT_AGENT_ID` 作为参数透传给 service —— 该参数
+        # 在 service 内只用于"死富化"（组装器不消费），且生产 env 值是悬空 id。
+        # 已随幽灵 app 根治删除：助手身份的展示名由 `ASSISTANT_AGENT_DISPLAY_NAME`
+        # 常量提供，助手应用 id 的解析统一走 `assistant_agent_resolver`。
         results = await _get_conversation_service().get_recent_conversations_async(
             account,
             limit=limit,
-            assistant_agent_id=assistant_agent_id,
         )
         return _ok(results)
 

@@ -32,6 +32,25 @@ def _null_context():
     yield
 
 
+def _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id):
+    """把助手应用 id 钉成指定值，隔离权威解析器。
+
+    这些用例用 mock db 构造，而助手应用 id 现由 `assistant_agent_resolver`
+    **按名称查 DB** 解析（mock db 里没有该应用），env `ASSISTANT_AGENT_ID`
+    仅作"指向真实应用"的兜底。故显式钉住，避免用例依赖"env 兜底指向空气
+    也能用"这一已被移除的行为（见幽灵 app 根治）。
+    """
+    targets = (
+        # 模块级 import 已绑定引用，需逐个替换
+        "internal.service.assistant_agent_service.resolve_assistant_agent_app_id",
+        "internal.service.schedule_execution_service.resolve_assistant_agent_app_id",
+        # `internal.model.account` 在函数内 import，patch 解析器模块即可覆盖
+        "internal.service.assistant_agent_resolver.resolve_assistant_agent_app_id",
+    )
+    for target in targets:
+        monkeypatch.setattr(target, lambda _db=None: assistant_agent_id)
+
+
 class _QueryStub:
     def __init__(self, *, all_result=None):
         self._all_result = all_result if all_result is not None else []
@@ -1360,6 +1379,7 @@ class TestAssistantAgentService:
     ):
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
+        _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
         conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
@@ -1497,6 +1517,7 @@ class TestAssistantAgentService:
     ):
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
+        _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
         conversation = SimpleNamespace(id=uuid4(), summary="")
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
@@ -1690,6 +1711,7 @@ class TestAssistantAgentService:
         """指挥官判定 deep_thinking 时自动执行深度思考（不再发 proposal 等用户确认）。"""
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
+        _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
         conversation = SimpleNamespace(id=uuid4(), summary="")
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
@@ -1772,6 +1794,7 @@ class TestAssistantAgentService:
     ):
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
+        _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
         conversation = SimpleNamespace(id=uuid4(), summary="")
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
@@ -1836,6 +1859,7 @@ class TestAssistantAgentService:
     ):
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
+        _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
         conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
@@ -1969,6 +1993,7 @@ class TestAssistantAgentService:
         """用户开关 confirm_deep_thinking 不再强制深度思考（无指挥官时回退普通单 agent）。"""
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
+        _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
         conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
@@ -2061,6 +2086,7 @@ class TestAssistantAgentService:
     ):
         assistant_agent_id = uuid4()
         app.config["ASSISTANT_AGENT_ID"] = assistant_agent_id
+        _pin_assistant_agent_app_id(monkeypatch, assistant_agent_id)
         conversation = SimpleNamespace(id=uuid4(), summary="历史摘要")
         account = SimpleNamespace(id=uuid4(), assistant_agent_conversation=conversation)
         req = SimpleNamespace(
