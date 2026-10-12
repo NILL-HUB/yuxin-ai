@@ -2,7 +2,9 @@
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { XIAOYU_NAME } from '@/config/brand'
-import type { RecentConversation } from '@/models/conversation'
+import type { RecentConversation, ScheduleGroup } from '@/models/conversation'
+import ScheduleGroupCard from '@/components/chat/ScheduleGroupCard.vue'
+import { getScheduleGroups } from '@/services/conversation'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -20,6 +22,26 @@ const { t } = useI18n()
 
 const router = useRouter()
 const isHovering = ref(false)
+
+// 定时任务聚合卡：这些会话不再逐条出现在最近列表里（后端按任务聚合）
+const scheduleGroups = ref<ScheduleGroup[]>([])
+
+const loadScheduleGroups = async () => {
+  try {
+    const resp = await getScheduleGroups()
+    scheduleGroups.value = resp.data || []
+  } catch (error) {
+    scheduleGroups.value = []
+    console.error('Failed to load schedule groups:', error)
+  }
+}
+
+/** 点某次执行 → 进入该会话（可读历史、继续对话） */
+const openScheduleRun = (conversationId: string) => {
+  if (!conversationId) return
+  void router.push({ path: '/home', query: { conversation_id: conversationId } })
+  window.dispatchEvent(new CustomEvent('recent-conversations:hide'))
+}
 let hoverTimeout: ReturnType<typeof setTimeout> | null = null
 
 // 格式化相对时间
@@ -81,11 +103,6 @@ const handleMouseLeave = () => {
 // 处理卡片点击
 const handleCardClick = async (conversation: RecentConversation) => {
   if (hoverTimeout) clearTimeout(hoverTimeout)
-  if (conversation.invoke_from === 'schedule') {
-    Message.info(t('chat.schedules.conversationNotOpenable'))
-    window.dispatchEvent(new CustomEvent('recent-conversations:hide'))
-    return
-  }
   if (conversation.source_type === 'assistant_agent') {
     await router.push({
       path: '/home',
@@ -100,7 +117,7 @@ const handleCardClick = async (conversation: RecentConversation) => {
       },
     })
   } else if (conversation.source_type === 'app_debugger' && conversation.app_id) {
-    Message.info(t('chat.schedules.conversationNotOpenable'))
+    Message.info(t('chat.debugConversationNotOpenable'))
   }
   window.dispatchEvent(new CustomEvent('recent-conversations:hide'))
 }
@@ -114,7 +131,8 @@ const goToConversationHistory = async () => {
 
 // 监听按钮离开事件
 onMounted(() => {
-  // 不需要额外的事件监听，Popover 自己管理状态
+  // 不需要额外的事件监听，Popover 自己管理状态；只加载定时任务聚合卡
+  void loadScheduleGroups()
 })
 
 onUnmounted(() => {
@@ -152,6 +170,22 @@ onUnmounted(() => {
 
     <!-- 对话列表 -->
     <div v-else class="flex-1 min-h-0 overflow-y-auto">
+      <!-- 定时任务：按任务聚合为卡片（与侧边栏/搜索页同组件，保证三处一致） -->
+      <div v-if="scheduleGroups.length" class="border-b border-border-c px-2 py-2">
+        <div class="mb-1 px-1 text-xs font-medium text-subtle">
+          {{ t('chat.schedules.task') }}
+        </div>
+        <div class="flex flex-col gap-0.5">
+          <schedule-group-card
+            v-for="group in scheduleGroups"
+            :key="group.schedule_task_id"
+            :group="group"
+            dense
+            @open-conversation="openScheduleRun"
+          />
+        </div>
+      </div>
+
       <div
         v-for="conversation in displayConversations"
         :key="conversation.id"

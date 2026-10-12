@@ -23,10 +23,21 @@ export default  {
       copyFailed: '复制失败',
       aiGeneratedDisclaimer: '内容由 AI 生成，无法确保真实准确，仅供参考',
     },
+    // 应用调试会话的上下文属于「应用编排」，不在会话列表里打开
+    debugConversationNotOpenable: '应用调试会话请在「应用编排」中打开',
     schedules: {
       shortLabel: '定时',
       task: '定时任务',
-      conversationNotOpenable: '定时任务会话为自动执行，不可打开',
+      // 定时任务会话不再逐条展示、也不再"不可打开"：按任务聚合为卡片，
+      // 展开日期 → 点某次执行即可进入会话看上下文并继续对话。
+      untitledTask: '未命名任务',
+      runCount: '已执行 {count} 次',
+      dateCount: '{count} 次',
+      taskDeleted: '任务已删除',
+      taskPaused: '已暂停',
+      noRunsYet: '暂无执行记录',
+      loading: '加载中…',
+      loadRunsFailed: '加载执行记录失败',
     },
     markdown: {
       placeholder: '请输入内容，支持 Markdown 格式',

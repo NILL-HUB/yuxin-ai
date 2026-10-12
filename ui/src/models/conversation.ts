@@ -41,7 +41,9 @@ export type GetConversationMessagesWithPageResponse = BasePaginatorResponse<{
 export type RecentConversation = {
   id: string
   name: string
-  source_type: 'assistant_agent' | 'app_debugger' | 'public_app' | 'schedule'
+  // 后端 `/conversations/recent` 与搜索**不再返回逐条 schedule 会话**（改为按任务
+  // 聚合，见 `ScheduleGroup`），故此处不再包含 'schedule'。
+  source_type: 'assistant_agent' | 'app_debugger' | 'public_app'
   invoke_from?: string
   app_id: string
   app_name: string
@@ -55,3 +57,42 @@ export type RecentConversation = {
 }
 
 export type GetRecentConversationsResponse = BaseResponse<RecentConversation[]>
+
+/**
+ * 定时任务会话的**按天**分组（后端 `GET /conversations/schedule-groups`）。
+ *
+ * `latest_conversation_id` 是该天最近一次执行的会话 id —— 点进去即可看上下文、
+ * 继续对话（服务端已放开定时任务会话的读取与续聊）。
+ */
+export type ScheduleGroupDate = {
+  date: string
+  count: number
+  latest_conversation_id: string
+}
+
+/** 一个定时任务的聚合卡：任务信息 + 执行次数 + 按天分组。 */
+export type ScheduleGroup = {
+  schedule_task_id: string
+  task_name: string
+  trigger_type: string
+  cron_humanized: string
+  enabled: boolean
+  /** 任务已被删除（名称回退会话名），卡片据此提示 */
+  task_deleted: boolean
+  run_count: number
+  last_run_at: number
+  dates: ScheduleGroupDate[]
+}
+
+export type GetScheduleGroupsResponse = BaseResponse<ScheduleGroup[]>
+
+/** 某次执行明细（`GET /conversations/schedule-groups/<task_id>/runs`）。 */
+export type ScheduleGroupRun = {
+  conversation_id: string
+  name: string
+  created_at: number
+  human_message: string
+  ai_message: string
+}
+
+export type GetScheduleGroupRunsResponse = BaseResponse<ScheduleGroupRun[]>

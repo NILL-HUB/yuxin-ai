@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { RecentConversation } from '@/models/conversation'
+import type { RecentConversation, ScheduleGroup } from '@/models/conversation'
 import { useDeleteConversation, useGetRecentConversations } from '@/hooks/use-conversation'
 import { useCredentialStore } from '@/stores/credential'
 import { isCredentialLoggedIn } from '@/utils/auth'
 import UpdateConversationNameModal from '@/views/layouts/components/UpdateConversationNameModal.vue'
 import UserRecycleBinDeleteModal from '@/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import ScheduleGroupCard from '@/components/chat/ScheduleGroupCard.vue'
+import { getScheduleGroups } from '@/services/conversation'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -170,6 +172,31 @@ const recentConversationsLimit = ref(DEFAULT_RECENT_CONVERSATIONS_LIMIT)
 const hasMoreRecentConversations = ref(true)
 const recentConversationsBottomLocked = ref(false)
 
+// 定时任务：按任务聚合的卡片（后端 `/conversations/schedule-groups`）。
+// 这些会话不再逐条出现在最近列表里，改由本列表以任务为单位展示。
+const scheduleGroups = ref<ScheduleGroup[]>([])
+
+const loadScheduleGroups = async () => {
+  if (!isLoggedIn.value) {
+    scheduleGroups.value = []
+    return
+  }
+  try {
+    const resp = await getScheduleGroups()
+    scheduleGroups.value = resp.data || []
+  } catch (error) {
+    // 聚合卡是增强项：失败时不影响会话列表本身，仅记日志
+    scheduleGroups.value = []
+    console.error('Failed to load schedule groups:', error)
+  }
+}
+
+/** 点某次执行 → 进入该会话（可读历史、继续对话） */
+const openScheduleRun = async (conversationId: string) => {
+  if (!conversationId) return
+  await router.push({ path: '/home', query: { conversation_id: conversationId } })
+}
+
 // 2.定义加载最近会话列表函数
 const loadRecentConversations = async (reset = false) => {
   if (!isLoggedIn.value) {
@@ -232,10 +259,8 @@ const loadMoreRecentConversations = async () => {
 const changeConversation = async (conversation: RecentConversation) => {
   if (!conversation.id) return
 
-  if (conversation.invoke_from === 'schedule') {
-    Message.info(t('chat.schedules.conversationNotOpenable'))
-    return
-  }
+  // 定时任务会话已不再逐条出现在本列表（后端改为按任务聚合，见 ScheduleGroupCard），
+  // 故此处不再需要 schedule 分支。
 
   if (conversation.source_type === 'assistant_agent') {
     await router.push({
@@ -257,7 +282,9 @@ const changeConversation = async (conversation: RecentConversation) => {
   }
 
   if (conversation.source_type === 'app_debugger' && conversation.app_id) {
-    Message.info(t('chat.schedules.conversationNotOpenable'))
+    // 调试会话的上下文属于「应用编排」，不在会话列表里直接打开
+    // （原文案误用了定时任务的提示语，场景不符）
+    Message.info(t('chat.debugConversationNotOpenable'))
     return
   }
 }
@@ -338,6 +365,7 @@ const deleteRecentConversation = (conversation: RecentConversation) => {
 
 const handleRecentConversationsRefresh = () => {
   void loadRecentConversations()
+  void loadScheduleGroups()
 }
 
 const handleRecentConversationsScroll = (event: Event) => {
@@ -404,6 +432,8 @@ watch(
 onMounted(() => {
   if (typeof window === 'undefined') return
   window.addEventListener('recent-conversations:refresh', handleRecentConversationsRefresh)
+  // 首次加载定时任务聚合卡（与最近会话并行，互不阻塞）
+  void loadScheduleGroups()
 })
 
 onUnmounted(() => {
@@ -475,6 +505,18 @@ onUnmounted(() => {
           <div class="flex-1 h-px bg-surface-2"></div>
         </div>
 
+        <!-- 定时任务：按任务聚合为卡片（展开日期 → 点某次执行进会话）。
+             与逐条会话列表并列展示，三处入口（侧边栏/弹窗/搜索页）共用同一组件。 -->
+        <div v-if="scheduleGroups.length" class="flex flex-col gap-0.5 pb-1">
+          <schedule-group-card
+            v-for="group in scheduleGroups"
+            :key="group.schedule_task_id"
+            :group="group"
+            dense
+            @open-conversation="openScheduleRun"
+          />
+        </div>
+
         <div v-if="recentConversations.length === 0" class="text-xs text-subtle px-2 py-1">
           {{ $t('layout.sidebar.noRecentConversations') }}
         </div>
@@ -486,24 +528,12 @@ onUnmounted(() => {
             @click="() => changeConversation(conversation)"
           >
             <div class="flex-1 min-w-0 flex items-center gap-1.5">
-              <icon-schedule
-                v-if="conversation.invoke_from === 'schedule'"
-                class="text-orange-400 group-hover:text-current shrink-0"
-              />
               <icon-message
-                v-else-if="conversation.source_type === 'assistant_agent'"
+                v-if="conversation.source_type === 'assistant_agent'"
                 class="text-subtle group-hover:text-current shrink-0"
               />
               <icon-apps v-else class="text-subtle group-hover:text-current shrink-0" />
               <div class="flex-1 line-clamp-1 break-all">{{ conversation.name }}</div>
-              <a-tag
-                v-if="conversation.invoke_from === 'schedule'"
-                size="small"
-                color="orange"
-                class="shrink-0 !mr-0"
-              >
-                {{ t('chat.schedules.shortLabel') }}
-              </a-tag>
             </div>
             <a-dropdown position="br">
               <a-button

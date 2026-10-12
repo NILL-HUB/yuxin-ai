@@ -21,13 +21,20 @@ const mocks = vi.hoisted(() => ({
   handleDeleteConversation: vi.fn(),
 }))
 
-vi.mock('vue-router', () => ({
-  useRoute: () => mocks.route,
-  useRouter: () => ({
-    push: mocks.routerPush,
-    replace: mocks.routerReplace,
-  }),
-}))
+// 用 importOriginal 保留 vue-router 的真实导出：定时任务聚合卡经
+// `services/conversation → utils/request → router` 间接引用 `createRouter`，
+// 只 mock 部分导出会让该链路在加载期崩掉（组件本身确实依赖 router）。
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => mocks.route,
+    useRouter: () => ({
+      push: mocks.routerPush,
+      replace: mocks.routerReplace,
+    }),
+  }
+})
 
 vi.mock('@/stores/credential', () => ({
   useCredentialStore: () => ({
@@ -35,9 +42,14 @@ vi.mock('@/stores/credential', () => ({
   }),
 }))
 
-vi.mock('@/utils/auth', () => ({
-  isCredentialLoggedIn: () => mocks.loggedIn,
-}))
+// 同样保留真实导出：聚合卡的 service 链路会取访问令牌
+vi.mock('@/utils/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/auth')>()
+  return {
+    ...actual,
+    isCredentialLoggedIn: () => mocks.loggedIn,
+  }
+})
 
 vi.mock('@/utils/admin-auth', () => ({
   getStoredAdminCredential: () => ({ access_token: mocks.adminLoggedIn ? 'admin-token' : '', expire_at: mocks.adminLoggedIn ? 1893456000 : 0 }),

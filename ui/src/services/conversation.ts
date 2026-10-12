@@ -4,6 +4,8 @@ import type {
   GetConversationMessagesWithPageRequest,
   GetConversationMessagesWithPageResponse,
   GetRecentConversationsResponse,
+  GetScheduleGroupRunsResponse,
+  GetScheduleGroupsResponse,
 } from '@/models/conversation'
 import type { BaseResponse } from '@/models/base'
 
@@ -59,4 +61,24 @@ export const getRecentConversations = (limit: number = 20) => {
   return get<GetRecentConversationsResponse>(`/conversations/recent`, {
     params: { limit },
   })
+}
+
+/**
+ * 定时任务会话**按任务聚合**（任务卡 + 按天分组的日期列表）。
+ *
+ * 与 `getRecentConversations` 的分工：后者是"最近会话混排"（助手/调试/公开应用
+ * 逐条），定时任务会话不再逐条出现在其中，改由本接口以任务为单位聚合展示。
+ */
+export const getScheduleGroups = (limit: number = 50) => {
+  return get<GetScheduleGroupsResponse>(`/conversations/schedule-groups`, {
+    params: { limit },
+  })
+}
+
+/** 某定时任务的执行明细（可按业务时区日期过滤）；含进入该次执行会话的 id。 */
+export const getScheduleGroupRuns = (taskId: string, date: string = '', limit: number = 100) => {
+  return get<GetScheduleGroupRunsResponse>(
+    `/conversations/schedule-groups/${taskId}/runs`,
+    { params: { date, limit } },
+  )
 }

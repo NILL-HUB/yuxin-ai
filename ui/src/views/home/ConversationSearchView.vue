@@ -17,6 +17,9 @@ import { useI18n } from 'vue-i18n'
 import UpdateConversationNameModal from '@/views/layouts/components/UpdateConversationNameModal.vue'
 import UserRecycleBinDeleteModal from '@/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import { searchConversations, type SearchConversation } from '@/services/conversation-search'
+import ScheduleGroupCard from '@/components/chat/ScheduleGroupCard.vue'
+import { getScheduleGroups } from '@/services/conversation'
+import type { ScheduleGroup } from '@/models/conversation'
 import { useGetRecentConversations, useDeleteConversation } from '@/hooks/use-conversation'
 import type { RecentConversation } from '@/models/conversation'
 
@@ -26,7 +29,6 @@ type ViewConversation = {
   name: string
   appName?: string
   agentName?: string
-  isSchedule?: boolean
   matchedFields: string[]
   question?: string
   answer?: string
@@ -47,6 +49,26 @@ const searchQuery = ref('')
 const loading = ref(false)
 const searchResults = ref<ViewConversation[]>([])
 const recentConversationsView = ref<ViewConversation[]>([])
+
+// 定时任务：按任务聚合的卡片（后端 `/conversations/schedule-groups`）。
+// 这些会话不再逐条出现在最近列表/搜索结果里，改由任务卡承载。
+const scheduleGroups = ref<ScheduleGroup[]>([])
+
+const loadScheduleGroups = async () => {
+  try {
+    const resp = await getScheduleGroups()
+    scheduleGroups.value = resp.data || []
+  } catch (error) {
+    scheduleGroups.value = []
+    console.error('Failed to load schedule groups:', error)
+  }
+}
+
+/** 点某次执行 → 进入该会话（可读历史、继续对话） */
+const openScheduleRun = (conversationId: string) => {
+  if (!conversationId) return
+  void router.push({ path: '/home', query: { conversation_id: conversationId } })
+}
 
 const updateConversationNameVisible = ref(false)
 const updateConversationNameId = ref('')
@@ -99,7 +121,6 @@ watch(hookDeleteLoading, (v) => {
 /** 接口会话 → 视图对象 */
 const mapToView = (item: SearchConversation | RecentConversation): ViewConversation => {
   const sourceType = item.source_type
-  const isSchedule = sourceType === 'schedule' || item.invoke_from === 'schedule'
   const fields: string[] = []
   const src = item as SearchConversation
   if (Array.isArray(src.matched_fields)) {
@@ -112,7 +133,6 @@ const mapToView = (item: SearchConversation | RecentConversation): ViewConversat
     name: item.name,
     appName: item.app_name || undefined,
     agentName: item.agent_name || undefined,
-    isSchedule,
     matchedFields: fields,
     matchFields: fields,
     question: src.human_message || undefined,
@@ -260,10 +280,6 @@ const hasOtherMatches = (conv: ViewConversation) =>
 // ---------- 跳转 ----------
 const openConversation = (conv: ViewConversation) => {
   if (!conv.id) return
-  if (conv.invokeFrom === 'schedule' || conv.isSchedule || conv.sourceType === 'schedule') {
-    // 定时任务会话不可从普通会话页打开
-    return
-  }
   if (conv.sourceType === 'assistant_agent') {
     void router.push({ path: '/home', query: { conversation_id: conv.id } })
     return
@@ -306,6 +322,8 @@ const requestDelete = (conv: ViewConversation) => {
 // ---------- 初始化 ----------
 onMounted(() => {
   void loadRecent(20)
+  // 定时任务聚合卡与最近会话并行加载，互不阻塞
+  void loadScheduleGroups()
 })
 </script>
 
@@ -360,6 +378,22 @@ onMounted(() => {
 
         <!-- 无关键词：最近会话 -->
         <div v-else-if="normalizedQuery === ''">
+          <!-- 定时任务：按任务聚合为卡片（与侧边栏/弹窗同组件，保证三处一致） -->
+          <div v-if="scheduleGroups.length" class="mb-5">
+            <div class="mb-2 flex items-center gap-2">
+              <icon-schedule class="h-4 w-4 text-brand" />
+              <h2 class="search-subtitle text-lg font-bold">{{ t('chat.schedules.task') }}</h2>
+            </div>
+            <div class="flex flex-col gap-1">
+              <schedule-group-card
+                v-for="group in scheduleGroups"
+                :key="group.schedule_task_id"
+                :group="group"
+                @open-conversation="openScheduleRun"
+              />
+            </div>
+          </div>
+
           <div class="mb-4 flex items-center gap-2">
             <icon-history class="h-4 w-4 text-brand" />
             <h2 class="search-subtitle text-lg font-bold">最近对话</h2>
@@ -494,13 +528,6 @@ onMounted(() => {
                 class="inline-flex items-center rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium text-text-2"
                 v-html="highlightText(conv.agentName)"
               />
-              <span
-                v-if="conv.isSchedule"
-                class="inline-flex items-center gap-1 rounded-full bg-brand px-2.5 py-0.5 text-xs font-medium text-white"
-              >
-                <icon-schedule class="h-3 w-3" />
-                定时
-              </span>
             </div>
           </article>
         </div>

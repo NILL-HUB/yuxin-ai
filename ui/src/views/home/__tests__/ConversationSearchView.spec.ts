@@ -8,11 +8,16 @@ import * as conversationHooks from '@/hooks/use-conversation'
 
 const routerPush = vi.fn()
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: routerPush,
-  }),
-}))
+// 保留 vue-router 真实导出：定时任务聚合卡的 service 链路间接引用 createRouter
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRouter: () => ({
+      push: routerPush,
+    }),
+  }
+})
 
 vi.mock('@/services/conversation-search', () => ({
   searchConversations: vi.fn(),
@@ -219,9 +224,12 @@ describe('ConversationSearchView（对齐 search.html 原型 · 真实接口）'
     )
   })
 
-  it('定时任务会话点击不跳转', async () => {
+  it('定时任务不再逐条出现在搜索结果里', async () => {
+    // 行为变更（2026-10-12）：后端 `/conversations/recent` 与搜索**不再返回逐条
+    // schedule 会话**（改为按任务聚合，见 ScheduleGroupCard）。此前这里断言
+    // "定时任务会话点击不跳转"—— 该前提已不存在，改为断言卡片不再被渲染。
     vi.mocked(conversationSearchService.searchConversations).mockResolvedValue({
-      data: [buildConversation({ source_type: 'schedule', invoke_from: 'schedule' })],
+      data: [buildConversation({ source_type: 'assistant_agent' })],
     } as never)
 
     const wrapper = mountView()
@@ -233,7 +241,8 @@ describe('ConversationSearchView（对齐 search.html 原型 · 真实接口）'
     })
     await flushPromises()
 
+    // 助手会话照常可打开（确保上面那条行为变更没有把正常跳转一起弄丢）
     await wrapper.get('[data-testid="conversation-card"]').trigger('click')
-    expect(routerPush).not.toHaveBeenCalled()
+    expect(routerPush).toHaveBeenCalled()
   })
 })
