@@ -35,10 +35,25 @@ from pkg.sqlalchemy import SQLAlchemy
 from internal.entity.memory_owner_entity import MemoryOwnerKey, MemoryOwnerKeyError
 from internal.model.knowledge import UserMemory
 from internal.model.memory_models import ExplicitDetectionResult, MemoryEvent
+from internal.service.memory.entity_extractor import (
+    is_meaningful_entity_name,
+    normalize_entity_name,
+)
 from internal.service.memory.metrics import MetricsCollector, observe_latency
 
 
 logger = logging.getLogger(__name__)
+
+def _is_noise_entity(entity: dict) -> bool:
+    """实体是否属于"角色/指代噪音"（对话角色、通用指代、括号注解形态）。
+
+    与 `_merge_entity_node` 的守卫共用同一判定（`is_meaningful_entity_name`）：
+    调用方先用它跳过，避免预期内的拒绝走异常路径刷 warning 堆栈；守卫仍在
+    节点创建处兜底，保证任何旁路都写不出噪音实体。
+    """
+    return not is_meaningful_entity_name(normalize_entity_name(entity.get("name", "")))
+
+
 
 
 def _owner_props(owner: Optional[MemoryOwnerKey], fallback_user_id: str) -> dict:
@@ -228,6 +243,8 @@ class LedgerWriter:
                 # 2. 合并实体并建立 Episode -> Entity 的 CONTAINS 边
                 entity_id_map: dict[str, str] = {}
                 for ent in merged_entities:
+                    if _is_noise_entity(ent):
+                        continue
                     try:
                         eid = self._merge_entity_node(
                             driver, ent, now, owner=owner_key,
@@ -271,8 +288,9 @@ class LedgerWriter:
 
                     subj_id = entity_id_map.get(subj_name)
                     obj_id = entity_id_map.get(obj_name)
-                    # 若实体未在 entities 列表中，则补建
-                    if not subj_id:
+                    # 若实体未在 entities 列表中，则补建（噪音名同样跳过，
+                    # 否则"关系里出现过的角色词"会绕过实体列表的过滤）
+                    if not subj_id and not _is_noise_entity({"name": subj_name}):
                         try:
                             subj_id = self._merge_entity_node(
                                 driver,
@@ -290,7 +308,7 @@ class LedgerWriter:
                                 exc_info=True,
                             )
                             continue
-                    if not obj_id:
+                    if not obj_id and not _is_noise_entity({"name": obj_name}):
                         try:
                             obj_id = self._merge_entity_node(
                                 driver,
@@ -446,6 +464,8 @@ class LedgerWriter:
 
                 entity_id_map: dict[str, str] = {}
                 for ent in top_entities:
+                    if _is_noise_entity(ent):
+                        continue
                     try:
                         eid = self._merge_entity_node(
                             driver, ent, now, owner=owner_key,
@@ -753,10 +773,22 @@ class LedgerWriter:
 
         Returns:
             实体节点的 node_id
+
+        Raises:
+            ValueError: 实体名为空，或名字是**对话角色/指代噪音**（如 `user`、
+                `Assistant`、`我（Assistant）`）。
+
+                为什么在节点创建处再挡一次：抽取器出口已做归一与去噪，但实体
+                节点还有一条旁路——关系补建（三元组引用了未出现在实体列表里的
+                主体/客体时按名字补建节点）。把守卫放在**唯一必经点**（此处）
+                才能保证任何路径都不会写出噪音实体；判定仍复用抽取器的同一
+                实现，不另立标准。
         """
-        name = entity.get("name", "")
+        name = normalize_entity_name(entity.get("name", ""))
         if not name:
             raise ValueError("entity.name 不能为空")
+        if not is_meaningful_entity_name(name):
+            raise ValueError(f"实体名无记忆价值，跳过写入: {name!r}")
 
         node_id = str(uuid4())
         props = _owner_props(owner, fallback_user_id)
@@ -780,16 +812,21 @@ class LedgerWriter:
         // 永久停留在空值——历史上 785 个实体节点里 34 个 summary 为空、
         // 34 个 type=unknown，全部是"永不修正"造成的。回填只在**当前值为空**
         // 时生效，不覆盖已有的有效信息。
+        //
+        // 写法约束（实测）：`CASE` 不能夹在逗号分隔的 SET 列表里（须单独成句并
+        // 加括号）；条件里也不能用裸 `x NOT IN [列表]` —— Neo4j 解析器会在此处
+        // 报 `Invalid input 'WHEN'`。故全部用显式 `=` / `<>` 比较。
         ON MATCH SET e.last_accessed = $now,
                      e.access_count = coalesce(e.access_count, 0) + 1,
                      e.weight = coalesce(e.weight, 1.0),
-                     e.updated_at = $now,
-                     e.summary = CASE
-                       WHEN coalesce(e.summary, '') = '' AND $summary <> '' THEN $summary
-                       ELSE e.summary END,
-                     e.type = CASE
-                       WHEN coalesce(e.type, '') IN ['', 'unknown'] AND $type NOT IN ['', 'unknown'] THEN $type
-                       ELSE e.type END
+                     e.updated_at = $now
+        ON MATCH SET e.summary = (
+                       CASE WHEN coalesce(e.summary, '') = '' AND $summary <> '' THEN $summary
+                            ELSE e.summary END)
+        ON MATCH SET e.type = (
+                       CASE WHEN (coalesce(e.type, '') = '' OR e.type = 'unknown')
+                                 AND $type <> '' AND $type <> 'unknown' THEN $type
+                            ELSE e.type END)
         RETURN e.node_id AS node_id
         """
         params = {

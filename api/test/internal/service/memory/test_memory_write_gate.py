@@ -92,7 +92,22 @@ class TestEntityNameNormalization:
 
     @pytest.mark.parametrize(
         "name",
-        ["user", "User", "ASSISTANT", "system", "用户", "助手", "我", "你", "", "---", "x" * 41],
+        [
+            "user",
+            "User",
+            "ASSISTANT",
+            "system",
+            "用户",
+            "助手",
+            "我",
+            "你",
+            "",
+            "---",
+            "x" * 41,
+            # 括号注解形态：LLM 给角色加括号补充（实测存在此类节点）
+            "我（Assistant）",
+            "用户(User)",
+        ],
     )
     def test_noise_names_are_rejected(self, name):
         assert is_meaningful_entity_name(normalize_entity_name(name)) is False

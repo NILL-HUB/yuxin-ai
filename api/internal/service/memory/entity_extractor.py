@@ -47,6 +47,17 @@ def normalize_entity_name(name: str) -> str:
     return cleaned
 
 
+def _strip_parenthetical(name: str) -> str:
+    """去掉括号补充（中英文括号）后的主干：`我（Assistant）` → `我`。
+
+    LLM 给角色/指代加括号注解是常见形态（实测存在 `我（Assistant）`
+    这类节点），只判原始串会漏过黑名单。
+    """
+    import re
+
+    return re.sub(r"[（(][^）)]*[）)]", "", name).strip()
+
+
 def is_meaningful_entity_name(name: str) -> bool:
     """实体名是否值得入库：非空、不超长、不是对话角色/指代、含实际字符。
 
@@ -56,7 +67,8 @@ def is_meaningful_entity_name(name: str) -> bool:
     """
     if not name or len(name) > _ENTITY_NAME_MAX_LENGTH:
         return False
-    if name.lower() in _ENTITY_NAME_DENYLIST:
+    candidates = {name.lower(), _strip_parenthetical(name).lower()}
+    if any(candidate in _ENTITY_NAME_DENYLIST for candidate in candidates):
         return False
     # 纯标点/空白（如 "---"、"..."）没有实体语义
     return any(ch.isalnum() or "\u4e00" <= ch <= "\u9fff" for ch in name)
