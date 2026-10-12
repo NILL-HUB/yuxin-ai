@@ -70,10 +70,9 @@ const getAiMessagePreview = (conversation: RecentConversation) => {
   return message.length > 50 ? `${message.substring(0, 50)}...` : message
 }
 
+// 注：不再有 schedule 分支 —— 定时任务会话已不再逐条出现在本列表
+// （后端按任务聚合，见 ScheduleGroupCard）
 const getConversationSourceLabel = (conversation: RecentConversation) => {
-  if (conversation.invoke_from === 'schedule') {
-    return t('chat.schedules.task')
-  }
   if (conversation.source_type === 'assistant_agent') {
     return conversation.agent_name || XIAOYU_NAME
   }
@@ -195,12 +194,8 @@ onUnmounted(() => {
         <!-- 对话头部 -->
         <div class="flex items-start gap-2 mb-2">
           <div class="shrink-0 mt-0.5">
-            <icon-schedule
-              v-if="conversation.invoke_from === 'schedule'"
-              class="w-4 h-4 text-orange-400"
-            />
             <icon-message
-              v-else-if="conversation.source_type === 'assistant_agent'"
+              v-if="conversation.source_type === 'assistant_agent'"
               class="w-4 h-4 text-muted"
             />
             <icon-apps v-else class="w-4 h-4 text-muted" />
@@ -210,14 +205,6 @@ onUnmounted(() => {
               <div class="font-medium text-sm text-text truncate">
                 {{ conversation.name }}
               </div>
-              <a-tag
-                v-if="conversation.invoke_from === 'schedule'"
-                size="small"
-                color="orange"
-                class="shrink-0 !mr-0"
-              >
-                {{ t('chat.schedules.shortLabel') }}
-              </a-tag>
             </div>
             <div class="text-xs text-muted mt-0.5">
               {{ getConversationSourceLabel(conversation) }}
