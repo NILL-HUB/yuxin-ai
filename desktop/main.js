@@ -28,6 +28,8 @@ const { createDeviceGateway } = require('./device-gateway')
 let mainWindow = null
 let workers = new Map()
 let bridgeServer = null
+// 桥是否成功绑定端口（listen 的 error 处理据此拒绝注册设备凭据）
+let bridgeBound = false
 let tray = null
 let deviceHeartbeatTimer = null
 let isQuitting = false
@@ -151,7 +153,17 @@ function startWorker(name, env) {
     console.log(`[desktop] ${name} worker exited: ${code}`)
     workers.delete(name)
     if (!isQuitting) {
-      notify(`${name} worker 已退出`, code ? `异常退出（code ${code}），功能可能不可用` : '已停止运行')
+      // 异常退出最常见的原因是**端口被残留进程占用**（上一次运行留下的孤儿
+      // worker 会继续占着 8765-8768）：此时桥仍会把请求转发到那个旧 worker，
+      // 而旧 worker 持有上一轮的随机 token ⇒ 本机能力全部 401，界面却看不出异常。
+      // 因此这里必须给出可操作的处置，而不是笼统的「功能可能不可用」。
+      notify(
+        `${name} worker 已退出`,
+        code
+          ? `异常退出（code ${code}）。若本机文件/终端/浏览器能力一直不可用，` +
+            `通常是残留进程占用了端口——请关闭所有桌面端窗口后重新打开一个。`
+          : '已停止运行',
+      )
     }
   })
   workers.set(name, child)
@@ -337,6 +349,9 @@ async function registerThisDevice({ silent = false } = {}) {
   // 该接口同时承担**心跳**职责：定时重复调用以刷新服务端 last_seen_at，
   // 使服务端能在本机关机/休眠后将其判为离线，不再向已离线的设备派发任务。
   if (!bridgeAccessInfo || !credentialStore) return { ok: false, reason: 'not_ready' }
+  // 桥未绑定成功时**绝不注册**：注册会把「没人能连上的 token」写进服务端，
+  // 让本机能力永久 401 且无任何用户可见症状（见桥 listen 的 error 处理注释）。
+  if (!bridgeBound) return { ok: false, reason: 'bridge_not_bound' }
   const accessToken = credentialStore.load()
   if (!accessToken) return { ok: false, reason: 'no_credential' }
   const cfg = syncConfig()
@@ -579,7 +594,28 @@ app.whenReady().then(async () => {
     renderPort,
     renderToken: tokens.render,
   })
+  // 桥必须**确认绑上端口**后才允许注册设备。
+  //
+  // 历史缺陷（2026-10-12 实测）：`listen` 没有任何 `error` 处理。当机器上已有
+  // 另一个桌面端实例占着 9876 时，本实例 listen 异步失败（EADDRINUSE）却继续
+  // 运行，并照常把自己的随机 token 注册到服务端 —— 服务端于是持有「谁都连不上
+  // 的 token」：真正的桥仍是旧实例（旧 token），所有本机能力调用永久 401，
+  // 而客户端界面完全正常（已登录、窗口在、心跳在刷）。用户侧表现为
+  // 「桌面端明明登录了却一直说未连接/凭据过期」，极难自查。
+  //
+  // 处置：绑定失败即把 bridgeAccessInfo 置空（registerThisDevice 的前置守卫会
+  // 直接返回 not_ready，不再污染服务端凭据），并给出可操作的提示。
+  bridgeBound = false
+  bridgeServer.on('error', (err) => {
+    const reason = err && err.code === 'EADDRINUSE'
+      ? '端口已被另一个桌面端实例占用'
+      : `监听失败（${err && err.code ? err.code : err}）`
+    console.error(`[desktop] 本机能力桥启动失败：${reason}，本次不注册设备凭据`)
+    bridgeAccessInfo = null
+    notify('本机能力未启动', `${reason}。请关闭多余的桌面端窗口，只保留一个后重启。`)
+  })
   bridgeServer.listen(Number(process.env.DESKTOP_BRIDGE_PORT || 9876), '127.0.0.1', () => {
+    bridgeBound = true
     console.log('[desktop] local capability bridge listening on 127.0.0.1:9876')
   })
 
@@ -592,7 +628,11 @@ app.whenReady().then(async () => {
     token: tokens.bridge,
   }
   console.log(`[desktop] device_id=${bridgeAccessInfo.deviceId} bridge_origin=${bridgeAccessInfo.origin}`)
-  void registerThisDevice()
+  // 等一次事件循环：若 listen 立即失败，上面的 error 处理已把 bridgeAccessInfo
+  // 置空，此处的注册会自然跳过（守卫 `if (!bridgeAccessInfo) return not_ready`）。
+  setImmediate(() => {
+    void registerThisDevice()
+  })
 
   ipcMain.on('desktop:get-config-sync', (event) => {
     event.returnValue = syncConfig()
