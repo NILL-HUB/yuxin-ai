@@ -17,7 +17,12 @@ from langgraph.types import Command
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.core.agent.entities.tool_policy_entity import ToolPolicy
-from internal.core.agent.user_progress import build_deep_step_progress_thought
+from internal.core.agent.user_progress import (
+    build_deep_step_progress_thought,
+    finalize_todo_items,
+    normalize_todo_status,
+    parse_todo_tool_result,
+)
 
 
 def _stringify(value: Any, default: str = "") -> str:
@@ -238,36 +243,7 @@ class DeepTimelineMiddleware(AgentMiddleware):
         return uuid.uuid4()
 
     @staticmethod
-    def _normalize_todo_status(status: Any) -> str:
-        normalized = str(status or "").strip().lower().replace("-", "_").replace(" ", "_")
-        aliases = {
-            "completed": "completed",
-            "complete": "completed",
-            "done": "completed",
-            "success": "completed",
-            "succeeded": "completed",
-            "finished": "completed",
-            "error": "error",
-            "failed": "error",
-            "fail": "error",
-            "failure": "error",
-            "in_progress": "in_progress",
-            "progress": "in_progress",
-            "running": "in_progress",
-            "working": "in_progress",
-            "doing": "in_progress",
-            "start": "in_progress",
-            "pending": "pending",
-            "todo": "pending",
-            "to_do": "pending",
-            "wait": "pending",
-            "waiting": "pending",
-            "not_started": "pending",
-        }
-        return aliases.get(normalized, "pending")
-
-    @classmethod
-    def _normalize_todo_items(cls, todos: Any) -> list[dict[str, Any]]:
+    def _normalize_todo_items(todos: Any) -> list[dict[str, Any]]:
         if not isinstance(todos, list):
             return []
 
@@ -289,7 +265,7 @@ class DeepTimelineMiddleware(AgentMiddleware):
                     **todo,
                     "content": content or title,
                     "title": title or content,
-                    "status": cls._normalize_todo_status(todo.get("status")),
+                    "status": normalize_todo_status(todo.get("status")),
                     "position": index,
                 })
                 continue
@@ -304,25 +280,25 @@ class DeepTimelineMiddleware(AgentMiddleware):
                 })
         return normalized_todos
 
-    def _remember_todos(self, *, step_id: UUID, tool_args: dict[str, Any]) -> None:
-        todos = self._normalize_todo_items(tool_args.get("todos", []))
-        if not todos:
+    def _remember_todos(self, *, step_id: UUID, todos: list[dict[str, Any]]) -> None:
+        """记录最新待办（来源为 **todo 工具结果**的权威全量清单，供收尾快照收尾）。
+
+        为什么不是调用参数：merge 语义下参数只含增量项，按参数记录会丢掉清单里
+        未在本次调用中出现的其它项。
+        """
+        items = self._normalize_todo_items(todos)
+        if not items:
             return
         self._latest_todo_step_id = step_id
-        self._latest_todos = todos
+        self._latest_todos = items
 
     def _publish_final_todo_snapshot(self) -> None:
         if not self._latest_todo_step_id or not self._latest_todos:
             return
 
-        finalized_todos = []
-        for todo in self._latest_todos:
-            status = self._normalize_todo_status(todo.get("status"))
-            final_status = "error" if status == "error" else "completed"
-            finalized_todos.append({
-                **todo,
-                "status": final_status,
-            })
+        # 收尾归一（error/cancelled 保留、其余→completed）由 user_progress 单一权威提供，
+        # 与 FunctionCallAgent 的收尾快照共用同一语义。
+        finalized_todos = finalize_todo_items(self._latest_todos)
 
         snapshot_step_id = uuid.uuid5(
             uuid.NAMESPACE_URL,
@@ -339,7 +315,7 @@ class DeepTimelineMiddleware(AgentMiddleware):
                 f"{index + 1}. {todo.get('content') or todo.get('title') or ''} [{todo.get('status')}]"
                 for index, todo in enumerate(finalized_todos)
             ),
-            tool="write_todos",
+            tool="todo",
             tool_input={
                 "todos": finalized_todos,
                 "timeline": {
@@ -352,7 +328,9 @@ class DeepTimelineMiddleware(AgentMiddleware):
 
     @staticmethod
     def _classify_tool(tool_name: str) -> tuple[str, str]:
-        if tool_name == "write_todos":
+        # 待办唯一权威 = 仓库 todo 工具（库内置 write_todos 已被排除，见
+        # deep_thinking_agent._exclude_deepagents_todo_middleware）
+        if tool_name == "todo":
             return "plan", "拆解任务"
         if tool_name == "task":
             return "subagent", "调用子任务"
@@ -364,13 +342,14 @@ class DeepTimelineMiddleware(AgentMiddleware):
 
     @staticmethod
     def _build_start_detail(tool_name: str, args: dict[str, Any]) -> str:
-        if tool_name == "write_todos":
+        if tool_name == "todo":
             todos = args.get("todos", [])
             if isinstance(todos, list) and todos:
                 titles = [
-                    str(item.get("title", "")).strip()
+                    str(item.get("content") or item.get("title") or "").strip()
                     for item in todos
-                    if isinstance(item, dict) and str(item.get("title", "")).strip()
+                    if isinstance(item, dict)
+                    and str(item.get("content") or item.get("title") or "").strip()
                 ]
                 if titles:
                     return "已规划任务：" + " / ".join(titles[:8])
@@ -471,14 +450,20 @@ class DeepTimelineMiddleware(AgentMiddleware):
             )
             raise
 
-        result_preview = self._extract_result_content(result)[:1200]
+        full_result = self._extract_result_content(result)
+        result_preview = full_result[:1200]
         status = "error" if isinstance(result, ToolMessage) and getattr(result, "status", "") == "error" else "success"
         error_kind = ""
         if recoverable and status == "error":
             status = "warning"
             error_kind = "protocol_error"
-        if status == "success" and tool_name == "write_todos":
-            self._remember_todos(step_id=step_id, tool_args=tool_args)
+        # 任务拆解卡：todo 成功执行后，把**结果中的全量清单**（合并后的权威状态）
+        # 记入最新待办（供收尾快照）并写入步骤载荷（plan 镜像按载荷里的 todos 渲染；
+        # 调用参数在 merge 语义下只是增量，不能作为卡片数据源）。
+        todo_items: list[dict[str, Any]] = []
+        if status == "success" and tool_name == "todo":
+            todo_items = parse_todo_tool_result(full_result)
+            self._remember_todos(step_id=step_id, todos=todo_items)
 
         publish_title = title
         publish_detail = result_preview or preview or f"{title}完成"
@@ -496,6 +481,7 @@ class DeepTimelineMiddleware(AgentMiddleware):
             tool=tool_name,
             tool_input={
                 **tool_args,
+                **({"todos": todo_items} if todo_items else {}),
                 "timeline": self._build_tool_timeline_metadata(
                     phase="success" if status == "success" else "warning",
                     preview=preview,
@@ -585,14 +571,20 @@ class DeepTimelineMiddleware(AgentMiddleware):
             )
             raise
 
-        result_preview = self._extract_result_content(result)[:1200]
+        full_result = self._extract_result_content(result)
+        result_preview = full_result[:1200]
         status = "error" if isinstance(result, ToolMessage) and getattr(result, "status", "") == "error" else "success"
         error_kind = ""
         if recoverable and status == "error":
             status = "warning"
             error_kind = "protocol_error"
-        if status == "success" and tool_name == "write_todos":
-            self._remember_todos(step_id=step_id, tool_args=tool_args)
+        # 任务拆解卡：todo 成功执行后，把**结果中的全量清单**（合并后的权威状态）
+        # 记入最新待办（供收尾快照）并写入步骤载荷（plan 镜像按载荷里的 todos 渲染；
+        # 调用参数在 merge 语义下只是增量，不能作为卡片数据源）。
+        todo_items: list[dict[str, Any]] = []
+        if status == "success" and tool_name == "todo":
+            todo_items = parse_todo_tool_result(full_result)
+            self._remember_todos(step_id=step_id, todos=todo_items)
 
         publish_title = title
         publish_detail = result_preview or preview or f"{title}完成"
@@ -610,6 +602,7 @@ class DeepTimelineMiddleware(AgentMiddleware):
             tool=tool_name,
             tool_input={
                 **tool_args,
+                **({"todos": todo_items} if todo_items else {}),
                 "timeline": self._build_tool_timeline_metadata(
                     phase="success" if status == "success" else "warning",
                     preview=preview,

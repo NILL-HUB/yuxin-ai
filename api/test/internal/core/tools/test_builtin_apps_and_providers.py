@@ -104,7 +104,7 @@ def test_gaode_weather_tool_should_cover_timeout_and_missing_city(monkeypatch):
 
 def test_current_time_tool_and_factory_should_work():
     tool = CurrentTimeTool()
-    result = tool._run()
+    result = tool._run(timezone_offset=8)
     # 返回格式为 "本地时间(UTC+8): YYYY-MM-DD HH:MM:SS\nUTC时间: YYYY-MM-DD HH:MM:SS UTC"
     first_line, second_line = result.splitlines()
     assert first_line.startswith("本地时间(UTC+8): ")
@@ -112,8 +112,15 @@ def test_current_time_tool_and_factory_should_work():
     local_time = first_line.split("): ", 1)[1]
     assert len(local_time) == 19
     assert local_time[4] == "-" and local_time[7] == "-"
-    assert asyncio.run(tool._arun())[:19] == result[:19]
+    assert asyncio.run(tool._arun(timezone_offset=8))[:19] == result[:19]
     assert isinstance(current_time(), CurrentTimeTool)
+    # 默认时区 = 业务时区（admin runtime_limits → env → 内置默认），与定时任务调度同源
+    from internal.core.agent.business_time import business_utc_offset_hours
+
+    offset = business_utc_offset_hours()
+    assert tool._run().splitlines()[0].startswith(
+        f"本地时间(UTC{'+' if offset >= 0 else ''}{offset}): "
+    )
 
 
 def test_builtin_tool_factories_should_construct_wrapped_tools(monkeypatch):

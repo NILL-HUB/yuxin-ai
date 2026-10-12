@@ -60,17 +60,33 @@ class DirectAnswerExecutor:
         self.collected_thoughts: list[dict] = []
 
     def _resolve_system_prompt(self) -> str:
-        """从系统提示词库读取可管理的 direct_answer system prompt，未配置时回退 YAML 内置默认。"""
+        """从系统提示词库读取可管理的 direct_answer system prompt，未配置时回退 YAML 内置默认。
+
+        时间注入：三个分支（外部 override / 提示词库 / YAML 兜底）统一追加
+        ``current_time_context`` 区段——直答路径通常没有可调用工具，模型不知道
+        当前时间时会凭训练知识臆测日期（用户端幻觉，2026-10-12）。
+        """
         if self.system_prompt_override:
-            return self.system_prompt_override
+            return self._with_current_time(self.system_prompt_override)
         try:
-            return SystemPromptLibraryService().get_prompt_or_default("direct_answer_system_prompt")
+            prompt = SystemPromptLibraryService().get_prompt_or_default("direct_answer_system_prompt")
         except Exception:
             logger.debug("读取系统提示词失败，回退 YAML 默认", exc_info=True)
             # YAML 兜底（数据文件，非代码硬编码）
-            return SystemPromptLibraryService().load_yaml_prompts().get(
+            prompt = SystemPromptLibraryService().load_yaml_prompts().get(
                 "direct_answer_system_prompt", ""
             )
+        return self._with_current_time(prompt)
+
+    @staticmethod
+    def _with_current_time(system_prompt: str) -> str:
+        """在系统提示词末尾追加时间注入区段（文案单一源：系统提示词库 current_time_context）。"""
+        from internal.core.agent.business_time import build_current_time_context
+
+        context = build_current_time_context()
+        if not context:
+            return system_prompt
+        return f"{system_prompt}\n\n{context}" if system_prompt else context
 
     def _system_prompt_with_memory(self) -> str:
         """在 system prompt 末尾拼接召回的长期记忆（无记忆时原样返回）。

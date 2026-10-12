@@ -1,7 +1,8 @@
 """单智能体执行器 / 直接回答执行器的用户面进度接线。
 
-覆盖：任务拆解（指挥官计划 → plan 进度）与 AGENT_PROGRESS 的 SSE 放行，
-以及 direct_answer 路径工具进度的 running → success/error。
+覆盖：任务拆解卡不再由执行器发静态快照（单一生产者 = todo 工具，见
+user_progress 的 plan 系列构造）与 AGENT_PROGRESS 的 SSE 放行，以及
+direct_answer 路径工具进度的 running → success/error。
 """
 
 import json
@@ -43,7 +44,12 @@ def _routing_decision():
 
 
 class TestSingleAgentPlanProgress:
-    def test_plan_progress_streamed_and_collected(self):
+    def test_no_static_plan_snapshot_streamed(self):
+        """任务拆解卡单一生产者 = todo 工具：执行器不再发静态 plan 快照。
+
+        历史缺陷（2026-10-12）：指挥官计划被发成一张永远停在「待执行」的卡片，
+        与 todo 镜像形成两张卡的平行机制。
+        """
         executor = SingleAgentExecutor(agent_class=MagicMock(), llm=MagicMock())
         message = _msg()
 
@@ -61,24 +67,10 @@ class TestSingleAgentPlanProgress:
                 routing_decision=_routing_decision(),
             ))
 
-        progress = [
-            _parse_payload(e)["tool_input"]["progress"] for e in events
-            if e.startswith("event: agent_progress")
-        ]
-        assert progress == [{
-            "stage": "plan",
-            "status": "success",
-            "event_id": progress[0]["event_id"],
-            "steps": [
-                {"text": "资料检索", "status": "pending"},
-                {"text": "内容撰写", "status": "pending"},
-            ],
-        }]
-        # 落库集合包含该进度，刷新后步骤清单仍在
-        assert any(
-            thought.event == QueueEvent.AGENT_PROGRESS
-            for thought in executor.collected_thoughts
-        )
+        assert [
+            e for e in events
+            if e.startswith("event: agent_progress") and '"stage": "plan"' in e
+        ] == []
 
     def test_no_plan_progress_without_steps(self):
         executor = SingleAgentExecutor(agent_class=MagicMock(), llm=MagicMock())

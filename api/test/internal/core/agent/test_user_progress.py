@@ -4,6 +4,7 @@
 内部步骤过滤、子智能体归属打标。
 """
 
+import json
 import uuid
 from types import SimpleNamespace
 
@@ -15,12 +16,14 @@ from internal.core.agent.user_progress import (
     build_deep_step_progress_thought,
     build_dispatch_progress_thought,
     build_memory_progress_thought,
-    build_plan_progress_from_routing,
+    build_plan_final_snapshot,
+    build_plan_progress_from_todo_result,
     build_plan_progress_thought,
     build_progress_thought,
     build_tool_progress_thought,
     is_progress_thought,
     normalize_plan_steps,
+    resolve_plan_event_id,
     resolve_task_uuid,
     resolve_tool_label,
     stamp_agent_progress,
@@ -38,7 +41,7 @@ class TestResolveToolLabel:
 
     def test_falls_back_to_internal_map_for_system_tools(self):
         assert resolve_tool_label("search_knowledge_base") == "知识库检索"
-        assert resolve_tool_label("write_todos") == "任务清单"
+        assert resolve_tool_label("task") == "子任务"
 
     def test_keeps_cjk_registered_names(self):
         assert resolve_tool_label("天气查询") == "天气查询"
@@ -135,30 +138,6 @@ class TestBuildProgressThought:
         assert _progress(plan)["steps"] == [{"text": "查资料", "status": "pending"}]
 
 
-class TestPlanProgressFromRouting:
-    def test_builds_steps_from_conductor_plan(self):
-        thought = build_plan_progress_from_routing(
-            {
-                "task_plan_summary": {
-                    "agents": [
-                        {"task_id": "t1", "title": "资料检索"},
-                        {"task_id": "t2", "title": "内容撰写"},
-                    ]
-                }
-            },
-            task_id=uuid.uuid4(),
-        )
-        assert thought is not None
-        assert [step["text"] for step in _progress(thought)["steps"]] == ["资料检索", "内容撰写"]
-
-    def test_returns_none_without_steps(self):
-        # direct_answer 等无计划场景不发布空进度
-        assert build_plan_progress_from_routing(None, task_id=uuid.uuid4()) is None
-        assert build_plan_progress_from_routing(
-            {"task_plan_summary": {"agents": []}}, task_id=uuid.uuid4()
-        ) is None
-
-
 class TestDeepStepMirror:
     def test_mirrors_tool_step(self):
         step_id = uuid.uuid4()
@@ -216,13 +195,13 @@ class TestDeepStepMirror:
             ) is None
 
     def test_final_todo_snapshot_still_mirrors_as_plan(self):
-        # reflection + write_todos 是「待办最终快照」，属于用户面步骤清单，不能当内部步骤丢掉
+        # reflection + todo 是「待办最终快照」，属于用户面步骤清单，不能当内部步骤丢掉
         thought = build_deep_step_progress_thought(
             task_id=uuid.uuid4(),
             step_id=uuid.uuid4(),
             step_type="reflection",
             status="success",
-            tool="write_todos",
+            tool="todo",
             tool_input={"todos": [{"title": "查资料", "status": "completed"}]},
         )
         assert thought is not None
@@ -268,3 +247,96 @@ class TestResolveTaskUuid:
         first = resolve_task_uuid("message-1")
         assert first == resolve_task_uuid("message-1")
         assert first != resolve_task_uuid("message-2")
+
+
+class TestPlanCardAuthority:
+    """任务拆解卡单一权威：todo 工具结果镜像 + 稳定 event_id + 收尾语义。
+
+    2026-10-12 缺陷：plan 卡只由路由快照供给（步骤无状态、只发一次），
+    todo 结果只产出 tool 事件 → 卡片永远停在「已完成 0/N」。
+    """
+
+    def test_plan_updates_share_stable_event_id(self):
+        """todo 镜像 / 收尾快照共享同一 event_id（前端原地合并为一张卡）。"""
+        task_id = uuid.uuid4()
+        todo_mirror = build_plan_progress_from_todo_result(
+            task_id=task_id,
+            result={"ok": True, "todos": [{"content": "查资料", "status": "completed"}]},
+        )
+        final = build_plan_final_snapshot(
+            task_id=task_id,
+            todos=[{"content": "查资料", "status": "in_progress"}],
+        )
+        event_ids = {_progress(item)["event_id"] for item in (todo_mirror, final)}
+        assert event_ids == {str(resolve_plan_event_id(task_id))}
+
+    def test_todo_result_mirror_renders_full_list(self):
+        """镜像按结果全量渲染：merge 语义下调用参数只含增量项，不能作数据源。"""
+        thought = build_plan_progress_from_todo_result(
+            task_id=uuid.uuid4(),
+            result=json.dumps(
+                {
+                    "ok": True,
+                    "todos": [
+                        {"id": "t-1", "content": "规划", "status": "completed"},
+                        {"id": "t-2", "content": "执行", "status": "in_progress"},
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+        )
+        assert _progress(thought)["stage"] == "plan"
+        assert _progress(thought)["steps"] == [
+            {"text": "规划", "status": "success"},
+            {"text": "执行", "status": "running"},
+        ]
+
+    def test_todo_result_mirror_returns_none_without_items(self):
+        task_id = uuid.uuid4()
+        for payload in (
+            "",
+            "not json",
+            json.dumps({"ok": False, "error": "board_id 不能为空"}),
+            json.dumps({"ok": True, "todos": []}),
+            json.dumps({"ok": True, "todos": [{"content": "已取消", "status": "cancelled"}]}),
+        ):
+            assert build_plan_progress_from_todo_result(task_id=task_id, result=payload) is None
+
+    def test_cancelled_items_dropped_from_steps(self):
+        thought = build_plan_progress_from_todo_result(
+            task_id=uuid.uuid4(),
+            result={
+                "ok": True,
+                "todos": [
+                    {"content": "保留", "status": "pending"},
+                    {"content": "取消", "status": "cancelled"},
+                ],
+            },
+        )
+        assert _progress(thought)["steps"] == [{"text": "保留", "status": "pending"}]
+
+    def test_final_snapshot_keeps_error_and_cancelled(self):
+        """收尾：error/cancelled 保留，其余一律已完成（两条路径共用语义）。"""
+        thought = build_plan_final_snapshot(
+            task_id=uuid.uuid4(),
+            todos=[
+                {"content": "完成", "status": "in_progress"},
+                {"content": "失败", "status": "failed"},
+                {"content": "取消", "status": "cancelled"},
+            ],
+        )
+        assert _progress(thought)["steps"] == [
+            {"text": "完成", "status": "success"},
+            {"text": "失败", "status": "error"},
+        ]
+
+    def test_empty_steps_are_never_published(self):
+        """空步骤不发布：plan 卡共享稳定 event_id，空载荷会清空已有卡片。"""
+        assert build_deep_step_progress_thought(
+            task_id=uuid.uuid4(),
+            step_id=uuid.uuid4(),
+            step_type="plan",
+            status="success",
+            tool_input={"route": {}},
+        ) is None
+        assert build_plan_final_snapshot(task_id=uuid.uuid4(), todos=[]) is None

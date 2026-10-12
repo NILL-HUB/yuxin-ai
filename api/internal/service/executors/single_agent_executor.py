@@ -6,10 +6,6 @@ import uuid
 from dataclasses import dataclass, field
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
-from internal.core.agent.user_progress import (
-    build_plan_progress_from_routing,
-    resolve_task_uuid,
-)
 from internal.entity.execution_orchestration_entity import (
     TaskPlan,
     TaskPlanItem,
@@ -82,19 +78,10 @@ class SingleAgentExecutor:
                 except Exception:
                     logger.debug("注册取消令牌失败", exc_info=True)
 
-            # 用户面进度：任务拆解（指挥官计划 → 步骤清单）。同时纳入
-            # collected_thoughts，保证刷新页面后仍能从落库事件恢复步骤清单。
-            plan_progress = build_plan_progress_from_routing(
-                routing_decision,
-                task_id=resolve_task_uuid(message_id),
-            )
-            if plan_progress is not None:
-                self.collected_thoughts.append(plan_progress)
-                plan_sse = self._thought_to_realtime_sse(
-                    plan_progress, conversation_id, message_id
-                )
-                if plan_sse:
-                    yield plan_sse
+            # 「任务拆解」卡单一生产者 = todo 工具（见 user_progress 的 plan 系列构造）。
+            # 指挥官计划不再发静态 plan 快照：其步骤没有状态跟踪，只会永远停在
+            # 「待执行」，与真实完成度脱节（2026-10-12 缺陷），且与 todo 镜像形成
+            # 两张卡的平行机制。
 
             # 通过线程 + queue.Queue 让 coordinator.execute() 在后台执行，
             # 主线程实时消费 agent.stream() 产出的 AgentThought 并 yield SSE

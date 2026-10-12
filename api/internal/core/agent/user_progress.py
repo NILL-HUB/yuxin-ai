@@ -32,6 +32,7 @@ reason 走通用失败文案。
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -52,8 +53,8 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 # 注意：provider 内置工具**不在此表**——它们的权威中文名在注册表 label，
 # 由 _builtin_tool_label 统一反查，避免在此重复维护。
 _INTERNAL_TOOL_LABELS: dict[str, str] = {
-    # deepagents 内置工具
-    "write_todos": "任务清单",
+    # deepagents 内置工具（待办唯一权威是仓库 todo 工具，其中文名在注册表 label；
+    # 库内置 write_todos 已被排除，见 deep_thinking_agent._exclude_deepagents_todo_middleware）
     "task": "子任务",
     "execute": "执行代码",
     "write_file": "写入文件",
@@ -106,20 +107,49 @@ _DEEP_STEP_STATUS_MAP: dict[str, str] = {
     "warning": ProgressStatus.ERROR.value,
 }
 
-# 待办状态 → 用户进度状态
+# 待办状态别名 → 规范态（单一权威：normalize_plan_steps / 深度时间线中间件 /
+# 收尾快照三处共用，禁止各自再维护一份别名表）
+_TODO_STATUS_ALIASES: dict[str, str] = {
+    "completed": "completed",
+    "complete": "completed",
+    "done": "completed",
+    "success": "completed",
+    "succeeded": "completed",
+    "finished": "completed",
+    "error": "error",
+    "failed": "error",
+    "fail": "error",
+    "failure": "error",
+    "in_progress": "in_progress",
+    "progress": "in_progress",
+    "running": "in_progress",
+    "working": "in_progress",
+    "doing": "in_progress",
+    "start": "in_progress",
+    "cancelled": "cancelled",
+    "canceled": "cancelled",
+    "pending": "pending",
+    "todo": "pending",
+    "to_do": "pending",
+    "wait": "pending",
+    "waiting": "pending",
+    "not_started": "pending",
+}
+
+# 规范态 → 用户进度状态（cancelled 由 normalize_plan_steps 提前跳过，此处仅兜底）
 _TODO_STATUS_MAP: dict[str, str] = {
     "completed": ProgressStatus.SUCCESS.value,
-    "complete": ProgressStatus.SUCCESS.value,
-    "done": ProgressStatus.SUCCESS.value,
-    "success": ProgressStatus.SUCCESS.value,
-    "succeeded": ProgressStatus.SUCCESS.value,
     "in_progress": ProgressStatus.RUNNING.value,
-    "progress": ProgressStatus.RUNNING.value,
-    "running": ProgressStatus.RUNNING.value,
     "error": ProgressStatus.ERROR.value,
-    "failed": ProgressStatus.ERROR.value,
-    "failure": ProgressStatus.ERROR.value,
+    "pending": ProgressStatus.PENDING.value,
+    "cancelled": ProgressStatus.PENDING.value,
 }
+
+
+def normalize_todo_status(status: Any) -> str:
+    """待办状态别名 → 规范态（pending/in_progress/completed/error/cancelled）。"""
+    normalized = str(status or "").strip().lower().replace("-", "_").replace(" ", "_")
+    return _TODO_STATUS_ALIASES.get(normalized, "pending")
 
 
 def _metadata_label(tool: Any) -> str:
@@ -183,7 +213,11 @@ def resolve_task_uuid(value: Any) -> UUID:
 
 
 def normalize_plan_steps(todos: Any) -> list[dict[str, Any]]:
-    """待办列表 → 用户进度步骤（[] 表示无有效步骤）。"""
+    """待办列表 → 用户进度步骤（[] 表示无有效步骤）。
+
+    取消项（cancelled）不进步骤清单：它已不属于当前计划，而卡片状态机只有
+    待执行/进行中/已完成/失败四态，落成「待执行」会误导用户。
+    """
     steps: list[dict[str, Any]] = []
     if not isinstance(todos, list):
         return steps
@@ -192,8 +226,10 @@ def normalize_plan_steps(todos: Any) -> list[dict[str, Any]]:
             text = str(
                 item.get("title") or item.get("content") or item.get("description") or ""
             ).strip()
-            raw_status = str(item.get("status") or "").strip().lower()
-            status = _TODO_STATUS_MAP.get(raw_status, ProgressStatus.PENDING.value)
+            canonical_status = normalize_todo_status(item.get("status"))
+            if canonical_status == "cancelled":
+                continue
+            status = _TODO_STATUS_MAP[canonical_status]
         else:
             text = str(item or "").strip()
             status = ProgressStatus.PENDING.value
@@ -276,23 +312,97 @@ def build_plan_progress_thought(
     )
 
 
-def build_plan_progress_from_routing(
-    routing_decision: Any,
+def resolve_plan_event_id(task_id: UUID) -> UUID:
+    """任务拆解卡的事件 id（同一 task 的所有 plan 更新共享它）。
+
+    路由计划快照、todo 工具结果镜像、收尾快照三处共用：若各用独立 id，前端会把
+    每次更新渲染成一张新卡；共享后始终一张、内容原地替换（合并语义见
+    ``ui/src/views/shared/chat-progress.ts`` 的 event_id 归组）。
+    """
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"plan:{task_id}")
+
+
+def parse_todo_tool_result(result: Any) -> list[dict[str, Any]]:
+    """todo 工具结果 → 待办项列表（单一解析权威，两条执行路径共用）。
+
+    结果形如 ``{"ok": true, "todos": [{id, content, status}], "summary": {...}}``
+    （JSON 字符串或 dict）。为什么按**结果**而不是调用参数镜像：merge 语义下参数
+    只含增量项，按参数渲染会丢失清单里的其它项，结果才是合并后的权威全量。
+    解析失败 / ``ok=false`` / 无 todos 时返回 []。
+    """
+    payload = result
+    if isinstance(payload, str):
+        text = payload.strip()
+        if not text:
+            return []
+        try:
+            payload = json.loads(text)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return []
+    if not isinstance(payload, dict):
+        return []
+    if payload.get("ok") is False:
+        return []
+    todos = payload.get("todos")
+    if not isinstance(todos, list):
+        return []
+    return [item for item in todos if isinstance(item, dict)]
+
+
+def build_plan_progress_from_todo_result(
     *,
     task_id: UUID,
+    result: Any,
 ) -> Optional[AgentThought]:
-    """指挥官计划（``task_plan_summary.agents[].title``）→ 用户面任务拆解进度。
+    """todo 工具结果 → 任务拆解卡进度（与路由快照共享同一 event_id，原地更新）。
 
-    单一权威入口：任何路径要展示「任务拆解」都从这里构造，避免各处自行解析
-    路由决策结构。无有效步骤（如 direct_answer）时返回 None，调用方不发布事件。
+    返回 None 表示无有效待办（解析失败 / 全为取消项）——调用方**不得**发布空事件：
+    空载荷会清空共享同一 event_id 的已有卡片。
     """
-    summary = (routing_decision or {}).get("task_plan_summary") or {}
-    if not isinstance(summary, dict):
-        return None
-    steps = normalize_plan_steps(summary.get("agents") or [])
+    steps = normalize_plan_steps(parse_todo_tool_result(result))
     if not steps:
         return None
-    return build_plan_progress_thought(task_id=task_id, steps=steps)
+    return build_plan_progress_thought(
+        task_id=task_id,
+        event_id=resolve_plan_event_id(task_id),
+        status=ProgressStatus.SUCCESS,
+        steps=steps,
+    )
+
+
+def finalize_todo_items(todos: Any) -> list[dict[str, Any]]:
+    """收尾快照：error / cancelled 保留，其余待办一律标记为已完成。
+
+    与深度路径既有「待办事项最终快照」同一语义（两条路径共用，避免各写一套）：
+    任务正常收尾即计划完成；模型普遍只写一次清单、不逐项回写状态，若不收尾，
+    卡片会永远停在「待执行」（2026-10-12 缺陷）。
+    """
+    if not isinstance(todos, list):
+        return []
+    finalized: list[dict[str, Any]] = []
+    for item in todos:
+        if not isinstance(item, dict):
+            continue
+        canonical_status = normalize_todo_status(item.get("status"))
+        status = canonical_status if canonical_status in {"error", "cancelled"} else "completed"
+        finalized.append({**item, "status": status})
+    return finalized
+
+
+def build_plan_final_snapshot(*, task_id: UUID, todos: Any) -> Optional[AgentThought]:
+    """任务收尾 → 任务拆解卡最终快照（与 todo 结果镜像共享同一 event_id，原地更新）。
+
+    返回 None 表示无有效待办，调用方不发布事件（空载荷会清空已有卡片）。
+    """
+    steps = normalize_plan_steps(finalize_todo_items(todos))
+    if not steps:
+        return None
+    return build_plan_progress_thought(
+        task_id=task_id,
+        event_id=resolve_plan_event_id(task_id),
+        status=ProgressStatus.SUCCESS,
+        steps=steps,
+    )
 
 
 def build_dispatch_progress_thought(
@@ -389,14 +499,22 @@ def build_deep_step_progress_thought(
     tool_name = str(tool or "")
     todos = (tool_input or {}).get("todos") if isinstance(tool_input, dict) else None
 
-    # 任务拆解（write_todos 的规划步骤与最终快照都归入 plan 检查清单）
-    if tool_name == "write_todos" or step_type_value == "plan":
+    # 任务拆解（todo 工具调用与最终快照都归入 plan 检查清单；共享同一 event_id 原地更新）
+    if tool_name == "todo" or step_type_value == "plan":
+        # todo 的 start 步骤只带调用参数（merge 语义下是增量项），不作卡片数据源：
+        # 成功步骤才携带结果全量（见 DeepTimelineMiddleware.wrap_tool_call）
+        if tool_name == "todo" and str(status or "") == "start":
+            return None
         steps = normalize_plan_steps(todos)
+        if not steps:
+            # 空步骤不发布：plan 卡共享稳定 event_id，空载荷会把已有卡片清空
+            # （如深度路由决策步骤、todo 调用被拒或结果解析失败）
+            return None
         return build_plan_progress_thought(
             task_id=task_id,
-            event_id=step_id,
+            event_id=resolve_plan_event_id(task_id),
             status=status_value,
-            steps=steps or None,
+            steps=steps,
         )
 
     # 与用户任务无关的内部步骤：路由决策、反思归档、产物收集

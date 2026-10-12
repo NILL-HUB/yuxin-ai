@@ -7,6 +7,19 @@ from internal.service.executors.direct_answer_executor import DirectAnswerExecut
 from internal.service.system_prompt_library_service import SystemPromptLibraryService
 
 SYSTEM_PROMPT = "system-prompt"
+TIME_CONTEXT = "## 当前时间（重要）\n- 当前时间：2026-10-12 20:00:00 CST（周一）"
+# 直答路径统一追加时间上下文（文案单一源：系统提示词库 current_time_context）
+EXPECTED_SYSTEM = f"{SYSTEM_PROMPT}\n\n{TIME_CONTEXT}"
+
+
+def _patch_prompts():
+    """按 prompt_key 返回不同内容（避免所有 key 都返回同一份文本）。"""
+
+    def _fake_prompt(*args, **_kwargs):
+        key = args[0] if args and isinstance(args[0], str) else ""
+        return TIME_CONTEXT if key == "current_time_context" else SYSTEM_PROMPT
+
+    return patch.object(SystemPromptLibraryService, "get_prompt_or_default", side_effect=_fake_prompt)
 
 
 class _FakeDelta:
@@ -50,7 +63,7 @@ class TestDirectAnswerExecutor:
         ]
         executor = self._build_executor(llm)
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             events = list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         assert len(events) == 2
@@ -66,7 +79,7 @@ class TestDirectAnswerExecutor:
 
         llm.client.create.assert_called_once()
         invoked_messages = llm.client.create.call_args.kwargs["messages"]
-        assert invoked_messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
+        assert invoked_messages[0] == {"role": "system", "content": EXPECTED_SYSTEM}
         assert invoked_messages[-1] == {"role": "user", "content": "你好"}
 
     def test_stream_success_includes_history_messages(self):
@@ -78,12 +91,12 @@ class TestDirectAnswerExecutor:
             {"role": "assistant", "content": "上一轮回答"},
         ]
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             list(executor.stream(query="继续", history=history, conversation_id="c", message_id="m"))
 
         invoked_messages = llm.client.create.call_args.kwargs["messages"]
         assert len(invoked_messages) == 4
-        assert invoked_messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
+        assert invoked_messages[0] == {"role": "system", "content": EXPECTED_SYSTEM}
         assert invoked_messages[1] is history[0]
         assert invoked_messages[2] is history[1]
         assert invoked_messages[3] == {"role": "user", "content": "继续"}
@@ -94,7 +107,7 @@ class TestDirectAnswerExecutor:
         llm.client.create.return_value = [_FakeChunk(content="好的")]
         executor = DirectAnswerExecutor(llm=llm, user_memory_text="用户偏好简洁回答")
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         invoked_system = llm.client.create.call_args.kwargs["messages"][0]["content"]
@@ -108,11 +121,11 @@ class TestDirectAnswerExecutor:
         llm.client.create.return_value = [_FakeChunk(content="好的")]
         executor = DirectAnswerExecutor(llm=llm, user_memory_text="   ")
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         invoked_system = llm.client.create.call_args.kwargs["messages"][0]["content"]
-        assert invoked_system == SYSTEM_PROMPT
+        assert invoked_system == EXPECTED_SYSTEM
 
     def test_execute_should_inject_user_memory_into_system_prompt(self):
         """direct_answer 的 coordinator execute 路径同样必须注入长期记忆"""
@@ -121,7 +134,7 @@ class TestDirectAnswerExecutor:
         executor = DirectAnswerExecutor(llm=llm, user_memory_text="用户偏好简洁回答")
         item = SimpleNamespace(description="你好", task_id="task-1", title="标题")
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             executor.execute(item)
 
         invoked_system = llm.stream.call_args.args[0][0].content
@@ -134,7 +147,7 @@ class TestDirectAnswerExecutor:
         llm.client.create.side_effect = RuntimeError("模型调用失败")
         executor = self._build_executor(llm)
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             events = list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         assert len(events) == 1
@@ -152,7 +165,7 @@ class TestDirectAnswerExecutor:
         llm.client.create.return_value = [_FakeChunk(content="好的")]
         executor = self._build_executor(llm)
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         kwargs = llm.client.create.call_args.kwargs
@@ -168,7 +181,7 @@ class TestDirectAnswerExecutor:
         ]
         executor = self._build_executor(llm)
 
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             events = list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         assert any(e.startswith(f"event: {QueueEvent.AGENT_MESSAGE.value}") for e in events)
@@ -206,7 +219,7 @@ class TestDirectAnswerExecutor:
         ]
         executor = self._build_executor(llm)
         # 无 usage chunk 时 last_token_usage 应为 None，且不抛异常
-        with patch.object(SystemPromptLibraryService, "get_prompt_or_default", return_value=SYSTEM_PROMPT):
+        with _patch_prompts():
             list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
         assert executor.last_answer == "好的"
         assert executor.last_token_usage is None

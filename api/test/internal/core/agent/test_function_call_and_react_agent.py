@@ -1500,3 +1500,90 @@ def test_react_agent_long_term_memory_recall_should_raise_for_odd_history():
             }
         )
     assert agent.agent_queue_manager.errors[-1][1] == "智能体历史消息列表格式错误"
+
+
+def test_function_call_agent_tools_node_should_mirror_todo_result_into_plan_card():
+    """todo 是产品内待办唯一权威：执行结果镜像为「任务拆解」plan 进度并写回 state。
+
+    2026-10-12 缺陷：非深度路径此前完全没有 todo 结果 → plan 镜像的接线，
+    任务拆解卡永远停在「已完成 0/N」。
+    """
+
+    class _TodoTool:
+        name = "todo"
+
+        def invoke(self, _args):
+            return json.dumps(
+                {
+                    "ok": True,
+                    "todos": [
+                        {"id": "t-1", "content": "规划", "status": "completed"},
+                        {"id": "t-2", "content": "执行", "status": "pending"},
+                    ],
+                    "summary": {"total": 2, "pending": 1, "in_progress": 0, "completed": 1, "cancelled": 0},
+                },
+                ensure_ascii=False,
+            )
+
+    config = _build_agent_config(tools=[_TodoTool()])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    task_id = uuid4()
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[{"id": "1", "name": "todo", "args": {"board_id": "default"}}],
+    )
+
+    result = agent._tools_node({"task_id": task_id, "messages": [ai_message]})
+
+    # 权威全量清单写回 state，供最终回答时收尾
+    assert result["todo_steps"] == [
+        {"id": "t-1", "content": "规划", "status": "completed"},
+        {"id": "t-2", "content": "执行", "status": "pending"},
+    ]
+    plan_events = [
+        thought
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+        and thought.tool_input["progress"]["stage"] == "plan"
+    ]
+    assert len(plan_events) == 1
+    progress = plan_events[0].tool_input["progress"]
+    assert progress["steps"] == [
+        {"text": "规划", "status": "success"},
+        {"text": "执行", "status": "pending"},
+    ]
+
+
+def test_function_call_agent_llm_node_should_finalize_todo_plan_card(monkeypatch):
+    """最终回答时把任务拆解卡收口：error/cancelled 保留，其余一律已完成。"""
+    monkeypatch.setattr(
+        "internal.core.agent.agents.function_call_agent.tiktoken.get_encoding",
+        lambda _name: _FakeEncoding(),
+    )
+    config = _build_agent_config()
+    llm = _NodeLLM(features=[], stream_chunks=[_Chunk("done")])
+    agent = _new_function_call_agent(llm, config)
+    task_id = uuid4()
+    state = {
+        "task_id": task_id,
+        "messages": [HumanMessage(content="q")],
+        "iteration_count": 0,
+        "todo_steps": [
+            {"id": "t-1", "content": "规划", "status": "in_progress"},
+            {"id": "t-2", "content": "失败项", "status": "error"},
+        ],
+    }
+
+    _run_llm_node(agent, state)
+
+    plan_events = [
+        thought
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+        and thought.tool_input["progress"]["stage"] == "plan"
+    ]
+    assert len(plan_events) == 1
+    assert plan_events[0].tool_input["progress"]["steps"] == [
+        {"text": "规划", "status": "success"},
+        {"text": "失败项", "status": "error"},
+    ]

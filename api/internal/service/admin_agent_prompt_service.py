@@ -114,19 +114,13 @@ class AdminAgentPromptService:
 
         时区复用 ``schedule_task_service._app_timezone()``（admin
         `runtime_limits.app_timezone` → env `APP_TIMEZONE` → 内置默认），
-        与定时任务的调度时区**同一事实源**，不另建第二套解析。
+        与定时任务的调度时区**同一事实源**，不另建第二套解析；实现委托
+        ``internal.core.agent.business_time.format_current_time``（单一权威），
+        与用户端 Agent 提示词注入、``current_time`` 工具同源。
         """
-        from datetime import UTC, datetime
+        from internal.core.agent.business_time import format_current_time
 
-        from internal.service.schedule_task_service import _app_timezone
-
-        try:
-            moment = datetime.now(UTC).astimezone(_app_timezone())
-        except Exception:
-            # 时区解析失败不得让整轮对话以 error 帧结束：回退 UTC 并如实标注
-            moment = datetime.now(UTC)
-        weekday = "周一周二周三周四周五周六周日"[moment.weekday() * 2 : moment.weekday() * 2 + 2]
-        return f"{moment.strftime('%Y-%m-%d %H:%M:%S')} {moment.tzname() or 'UTC'}（{weekday}）"
+        return format_current_time()
 
     @staticmethod
     def _format_available_boards(principal: AdminAgentPrincipal) -> str:

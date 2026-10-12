@@ -11,6 +11,7 @@ from langchain_core.messages import messages_to_dict
 from langgraph.constants import END
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from internal.core.agent.business_time import build_current_time_context
 from internal.core.agent.entities.agent_entity import (
     AgentState,
     get_agent_system_prompt_template,
@@ -22,7 +23,10 @@ from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.core.agent.user_progress import (
     ProgressStatus,
     build_memory_progress_thought,
+    build_plan_final_snapshot,
+    build_plan_progress_from_todo_result,
     build_tool_progress_thought,
+    parse_todo_tool_result,
 )
 from internal.core.agent.adapters.hermes.midturn_redirect import (
     consume_redirect as _consume_redirect,
@@ -164,11 +168,15 @@ class FunctionCallAgent(BaseAgent):
             else "agent_system_prompt_template_no_tools"
         )
         preset_messages = [
-            SystemMessage(get_agent_system_prompt_template(prompt_template_key).format(
-                preset_prompt=self.agent_config.preset_prompt,
-                long_term_memory=long_term_memory,
-                user_memory=user_memory,
-            ))
+            SystemMessage(
+                get_agent_system_prompt_template(prompt_template_key).format(
+                    preset_prompt=self.agent_config.preset_prompt,
+                    long_term_memory=long_term_memory,
+                    user_memory=user_memory,
+                )
+                + "\n\n"
+                + build_current_time_context()
+            )
         ]
 
         # 3.将短期历史消息添加到消息列表中
@@ -388,6 +396,16 @@ class FunctionCallAgent(BaseAgent):
         final_content = self._finalize_llm_output(state, "".join(buffered_text_chunks))
         final_content = self._postprocess_llm_output(state, final_content)
 
+        # 任务拆解卡收尾：与深度路径「待办事项最终快照」同一语义（error/cancelled
+        # 保留、其余→已完成）。模型普遍只写一次清单、不逐项回写状态，不收尾卡片会
+        # 永远停在「待执行」（2026-10-12 缺陷）。
+        final_plan = build_plan_final_snapshot(
+            task_id=state["task_id"],
+            todos=state.get("todo_steps") or [],
+        )
+        if final_plan is not None:
+            self.agent_queue_manager.publish(state["task_id"], final_plan)
+
         if buffered_text_chunks:
             # 流式 chunk 已通过上面的循环实时推送，这里只发一条空 answer 的 AGENT_MESSAGE
             # 用于 token 统计和触发 AGENT_END（避免前端重复累加完整 answer）
@@ -511,6 +529,9 @@ class FunctionCallAgent(BaseAgent):
         current_task_marker = f"@{state.get('task_id') or ''}"
         authorized_tools = list(state.get("authorized_tools") or [])
         denied_tools = list(state.get("denied_tools") or [])
+        # 本轮最新待办（todo 工具结果的权威全量清单）：写回 state，最终回答时据此
+        # 把「任务拆解」卡收口为已完成（与深度路径最终快照同语义）
+        todo_steps = list(state.get("todo_steps") or [])
         for call_index, tool_call in enumerate(tool_calls):
             # 4.创建智能体动作事件id并记录开始时间
             id = uuid.uuid4()
@@ -1055,6 +1076,19 @@ class FunctionCallAgent(BaseAgent):
                     ),
                 )
 
+            # 任务拆解卡：todo 是产品内待办唯一权威，成功执行后按**结果中的全量清单**
+            # （合并后的权威状态）镜像 plan 进度，并记录供本轮收尾快照收口。
+            if not tool_failed and tool_call["name"] == "todo":
+                latest_todo_items = parse_todo_tool_result(tool_result)
+                if latest_todo_items:
+                    todo_steps = latest_todo_items
+                    plan_thought = build_plan_progress_from_todo_result(
+                        task_id=state["task_id"],
+                        result=tool_result,
+                    )
+                    if plan_thought is not None:
+                        self.agent_queue_manager.publish(state["task_id"], plan_thought)
+
             public_tool_result = tool_result
             prompt_lease = None
             if self._is_prompt_only_skill_loader_tool(tool_call["name"]):
@@ -1123,6 +1157,7 @@ class FunctionCallAgent(BaseAgent):
             "authorized_tools": authorized_tools,
             "denied_tools": denied_tools,
             "loaded_skill_prompt_keys": list(loaded_skill_prompt_keys),
+            "todo_steps": todo_steps,
             # 显式复位：checkpoint 会把上轮的挂起标记带回本轮状态，
             # 不复位会让续跑轮的正常工具执行被误判为挂起而提前收口
             "approval_suspended": False,

@@ -98,3 +98,6 @@ class AgentState(MessagesState):
     # 阶段 2b 挂起标记：等待确认窗口耗尽且续跑功能开启时置 True，
     # 工具节点据此结束本轮（释放 worker/流），不再回到 LLM 继续推理。
     approval_suspended: bool = False
+    # 本轮最新待办（todo 工具结果的权威全量清单）：LLM 给出最终回答时据此把
+    # 「任务拆解」卡收口为已完成（error/cancelled 保留），与深度路径最终快照同语义。
+    todo_steps: list[dict[str, Any]] = Field(default_factory=list)

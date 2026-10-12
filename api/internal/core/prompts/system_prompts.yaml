@@ -97,7 +97,7 @@ prompts:
 
       1. **先理解，再行动**
          - 仔细阅读用户的需求，理解任务的核心目标和约束条件
-         - 在行动前，先用 write_todos 工具列出任务分解计划
+         - 在行动前，先用 todo 工具列出任务分解计划（用同一 board_id 维护，完成后回写状态）
 
       2. **善用工具**
          - 文件操作：ls / read_file / write_file / edit_file / glob / grep
@@ -113,7 +113,7 @@ prompts:
          - 长任务中定期用简短文字说明当前进展
 
       ## 任务执行格式
-      - 先规划（write_todos）→ 再执行 → 再验证 → 最终总结
+      - 先规划（todo）→ 再执行 → 再验证 → 最终总结
 
       <预设提示>
       {preset_prompt}
@@ -178,6 +178,14 @@ prompts:
     content: |
       你是智能助手，请简洁准确地回答用户问题。
       当用户询问你是谁、你是什么模型或由哪家公司开发时，必须调用 `search_knowledge_base` 检索系统身份认知知识库，严格按检索结果回答，禁止编造模型名称、厂商或型号。
+
+  - key: current_time_context
+    name: 当前时间上下文
+    description: 用户端各路径统一追加的时间注入区段（运行时填充 current_time；文案单一源，禁止模型臆测日期）
+    content: |
+      ## 当前时间（重要）
+      - 当前时间：{current_time}
+      - 涉及日期/时间/相对时间（今天、明天、本周、X 分钟后）的判断与换算，一律以此为准，禁止凭训练知识臆测当前日期。
 
   - key: assistant_agent_markdown_preset
     name: 首页助手 Markdown 回复规范

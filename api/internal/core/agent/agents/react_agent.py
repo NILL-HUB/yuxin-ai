@@ -8,6 +8,7 @@ import tiktoken
 from langchain_core.messages import SystemMessage, messages_to_dict, HumanMessage, RemoveMessage, AIMessage
 from langchain_core.tools import render_text_description_and_args
 
+from internal.core.agent.business_time import build_current_time_context
 from internal.core.agent.entities.agent_entity import (
     AgentState,
     get_agent_system_prompt_template,
@@ -51,21 +52,29 @@ class ReACTAgent(FunctionCallAgent):
         user_memory = state.get("user_memory", "") or ""
         if ModelFeature.AGENT_THOUGHT.value not in (getattr(self.llm, "features", None) or []):
             preset_messages = [
-                SystemMessage(get_agent_system_prompt_template("agent_system_prompt_template").format(
-                    preset_prompt=self.agent_config.preset_prompt,
-                    long_term_memory=long_term_memory,
-                    user_memory=user_memory,
-                ))
+                SystemMessage(
+                    get_agent_system_prompt_template("agent_system_prompt_template").format(
+                        preset_prompt=self.agent_config.preset_prompt,
+                        long_term_memory=long_term_memory,
+                        user_memory=user_memory,
+                    )
+                    + "\n\n"
+                    + build_current_time_context()
+                )
             ]
         else:
             # 4.支持智能体推理，则使用REACT模板并添加工具描述
             preset_messages = [
-                SystemMessage(get_agent_system_prompt_template("react_agent_system_prompt_template").format(
-                    preset_prompt=self.agent_config.preset_prompt,
-                    long_term_memory=long_term_memory,
-                    user_memory=user_memory,
-                    tool_description=render_text_description_and_args(self.agent_config.tools),
-                ))
+                SystemMessage(
+                    get_agent_system_prompt_template("react_agent_system_prompt_template").format(
+                        preset_prompt=self.agent_config.preset_prompt,
+                        long_term_memory=long_term_memory,
+                        user_memory=user_memory,
+                        tool_description=render_text_description_and_args(self.agent_config.tools),
+                    )
+                    + "\n\n"
+                    + build_current_time_context()
+                )
             ]
 
         # 5.将短期历史消息添加到消息列表中

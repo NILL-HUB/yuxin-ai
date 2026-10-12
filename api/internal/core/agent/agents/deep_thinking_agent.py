@@ -20,6 +20,7 @@ from langgraph.graph.state import CompiledStateGraph
 from internal.context import is_active_app
 
 from internal.core.agent.agents.function_call_agent import FunctionCallAgent
+from internal.core.agent.business_time import build_current_time_context
 from internal.core.agent.agents.deep_thinking_utils import (
     build_completion_summary,
     build_document_fragment_stem,
@@ -59,6 +60,72 @@ from internal.core.agent.usage_utils import track_language_model_usage
 from internal.lib.runtime_context import session_scope, to_thread_in_app_context
 
 logger = logging.getLogger(__name__)
+
+
+def _build_todo_tool_if_missing(tools: list[Any]) -> Any | None:
+    """深度模式统一提供平台待办工具（提示词承诺了 todo，运行时必须给）。
+
+    应用链的工具列表来自应用配置（默认不含 todo），而 ``deep_thinking_system_prompt``
+    明确要求"先用 todo 工具列出任务分解计划"——提示词承诺工具、运行时没有工具，模型
+    会编造调用或放弃规划。深度模式本就是平台管理的执行模式（库还会注入文件/子任务
+    工具），故在此补齐；助手链已在白名单挂载，检测到即跳过。
+    """
+    if any(str(getattr(tool, "name", "")) == "todo" for tool in tools):
+        return None
+    try:
+        from app.http.module import injector  # noqa: PLC0415
+        from internal.core.tools.builtin_tools.providers import (  # noqa: PLC0415
+            BuiltinProviderManager,
+        )
+
+        factory = injector.get(BuiltinProviderManager).get_tool("todo_tool", "todo")
+    except Exception:
+        logger.warning("构建 todo 工具失败，深度模式将缺少待办能力", exc_info=True)
+        return None
+    if factory is None:
+        return None
+    try:
+        return factory()
+    except Exception:
+        logger.warning("实例化 todo 工具失败，深度模式将缺少待办能力", exc_info=True)
+        return None
+
+
+def _exclude_deepagents_todo_middleware(model: Any) -> None:
+    """禁用 deepagents 内置 TodoListMiddleware（待办单一权威 = 仓库 todo 工具）。
+
+    deepagents 的 ``create_deep_agent`` 会**无条件**注入 TodoListMiddleware，向模型
+    额外暴露 ``write_todos`` 工具与一段 todo 系统提示词；本仓库另有内置工具 ``todo``
+    （builtin_tool 登记、非深度/深度两条路径都可用）。两套并存会让模型二选一——
+    实测模型总是调用 ``todo``（DB 34 次 vs ``write_todos`` 0 次），而进度镜像按
+    ``write_todos`` 匹配，导致「任务拆解」卡永不更新（2026-10-12 缺陷）。
+
+    经官方 HarnessProfile.excluded_middleware 移除：TodoListMiddleware 不在库的
+    ``_REQUIRED_MIDDLEWARE`` 清单内（仅 Filesystem/SubAgent 必需），且库会用
+    ``_verify_excluded_middleware_coverage`` 校验排除项确实命中（未命中即 fail-loud）。
+    注册键取模型解析出的 provider（库的 profile 解析顺序为 provider:model → provider），
+    使该 provider 下所有模型统一生效。
+    """
+    from deepagents import HarnessProfile, register_harness_profile  # noqa: PLC0415
+
+    provider = ""
+    try:
+        # _get_ls_params 是 langchain 模型的统一元信息接口（库自身解析 provider 也走它）
+        ls_params = model._get_ls_params() or {}
+        provider = str(ls_params.get("ls_provider") or "").strip()
+    except Exception:
+        provider = ""
+    if not provider:
+        logger.warning(
+            "无法解析模型 provider，deepagents 内置 TodoListMiddleware 未能排除："
+            "模型将同时看到 write_todos 与仓库 todo 两个待办工具（model=%s）",
+            type(model).__name__,
+        )
+        return
+    register_harness_profile(
+        provider,
+        HarnessProfile(excluded_middleware={"TodoListMiddleware"}),
+    )
 
 
 __all__ = [
@@ -1920,6 +1987,8 @@ class DeepThinkingAgent(FunctionCallAgent):
             long_term_memory=long_term_memory,
             user_memory=user_memory,
         )
+        # 时间注入（单一文案源，与 admin Agent 提示词、current_time 工具同一时区事实源）
+        system_prompt += "\n\n" + build_current_time_context()
         from internal.service.system_prompt_library_service import SystemPromptLibraryService
         constraints_template = SystemPromptLibraryService().get_prompt_or_default(
             "deep_thinking_run_constraints"
@@ -1932,9 +2001,15 @@ class DeepThinkingAgent(FunctionCallAgent):
             system_prompt += "\n- 当前未提供沙箱执行能力，不要调用 execute 解决任务。"
 
         deepagent_model = self._resolve_deepagents_model()
+        # 待办单一权威：排除库内置 write_todos（详见函数 docstring）
+        _exclude_deepagents_todo_middleware(deepagent_model)
+        deep_tools = list(self.agent_config.tools)
+        todo_tool = _build_todo_tool_if_missing(deep_tools)
+        if todo_tool is not None:
+            deep_tools.append(todo_tool)
         deep_agent = create_deep_agent(
             model=deepagent_model,
-            tools=list(self.agent_config.tools),
+            tools=deep_tools,
             system_prompt=system_prompt,
             backend=backend,
             middleware=[timeline],

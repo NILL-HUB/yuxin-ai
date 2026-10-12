@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -85,25 +86,43 @@ def test_wrap_tool_call_should_use_injected_tool_policy_for_image_results():
 
 
 def test_publish_complete_should_finalize_latest_todos():
-    """深度执行结束时，应把最终 todo 快照作为独立事件发布。"""
+    """深度执行结束时，应把最终 todo 快照作为独立事件发布。
+
+    待办清单来源是 **todo 工具结果**（合并后的权威全量），不是调用参数——
+    merge 语义下参数只含增量项，按参数收尾会丢项（2026-10-12 缺陷修复）。
+    """
     published = []
     middleware = DeepTimelineMiddleware(task_id=uuid4(), publisher=lambda tid, thought: published.append(thought))
     request = SimpleNamespace(
         tool_call={
             "id": "todo-call-1",
-            "name": "write_todos",
+            "name": "todo",
             "args": {
+                "board_id": "default",
                 "todos": [
-                    {"content": "规划章节", "status": "completed"},
-                    {"content": "生成 Markdown 文件", "status": "in_progress"},
-                    {"content": "最终检查", "status": "pending"},
+                    {"id": "t-1", "content": "规划章节", "status": "completed"},
                 ],
+                "merge": True,
             },
         }
     )
 
     def handler(_request):
-        return ToolMessage(content="Updated todo list", tool_call_id="todo-call-1")
+        return ToolMessage(
+            content=json.dumps(
+                {
+                    "ok": True,
+                    "todos": [
+                        {"id": "t-1", "content": "规划章节", "status": "completed"},
+                        {"id": "t-2", "content": "生成 Markdown 文件", "status": "in_progress"},
+                        {"id": "t-3", "content": "最终检查", "status": "pending"},
+                    ],
+                    "summary": {"total": 3, "pending": 1, "in_progress": 1, "completed": 1, "cancelled": 0},
+                },
+                ensure_ascii=False,
+            ),
+            tool_call_id="todo-call-1",
+        )
 
     middleware.wrap_tool_call(request, handler)
     middleware.publish_complete(
@@ -114,7 +133,7 @@ def test_publish_complete_should_finalize_latest_todos():
 
     todo_events = [
         event for event in published
-        if event.event == QueueEvent.DEEP_STEP and event.tool == "write_todos"
+        if event.event == QueueEvent.DEEP_STEP and event.tool == "todo"
     ]
     assert len(todo_events) == 3
     process_todo_event = todo_events[1]
@@ -276,3 +295,47 @@ def test_publish_step_should_mirror_user_progress():
     )
     after = len([t for t in published if t.event == QueueEvent.AGENT_PROGRESS])
     assert after == before
+
+
+def test_todo_success_payload_carries_result_todos_for_plan_card():
+    """todo 成功步骤的载荷携带**结果全量**（plan 镜像按载荷 todos 渲染）。
+
+    merge 语义下调用参数只含增量项；若按参数渲染，任务拆解卡会丢掉清单里的
+    其它项。start 步骤不产出 plan 进度（增量不作为卡片数据源）。
+    """
+    published = []
+    middleware = DeepTimelineMiddleware(task_id=uuid4(), publisher=lambda tid, thought: published.append(thought))
+    request = SimpleNamespace(
+        tool_call={
+            "id": "todo-call-3",
+            "name": "todo",
+            "args": {"board_id": "default", "todos": [{"id": "t-1", "status": "completed"}], "merge": True},
+        }
+    )
+    full_todos = [
+        {"id": "t-1", "content": "规划", "status": "completed"},
+        {"id": "t-2", "content": "执行", "status": "pending"},
+    ]
+
+    def handler(_request):
+        return ToolMessage(
+            content=json.dumps({"ok": True, "todos": full_todos, "summary": {}}, ensure_ascii=False),
+            tool_call_id="todo-call-3",
+        )
+
+    middleware.wrap_tool_call(request, handler)
+
+    deep_steps = [event for event in published if event.event == QueueEvent.DEEP_STEP]
+    assert [event.tool_input["timeline"]["status"] for event in deep_steps] == ["start", "success"]
+    assert [item["id"] for item in deep_steps[-1].tool_input["todos"]] == ["t-1", "t-2"]
+
+    plan_events = [
+        event for event in published
+        if event.event == QueueEvent.AGENT_PROGRESS
+        and event.tool_input["progress"]["stage"] == "plan"
+    ]
+    assert len(plan_events) == 1
+    assert plan_events[0].tool_input["progress"]["steps"] == [
+        {"text": "规划", "status": "success"},
+        {"text": "执行", "status": "pending"},
+    ]

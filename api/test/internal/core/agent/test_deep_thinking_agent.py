@@ -3039,3 +3039,75 @@ class TestBaiduCfcSandboxIntegration:
         """真实沙箱：sandbox_id 应为非空字符串。"""
         assert isinstance(sandbox.id, str)
         assert len(sandbox.id) > 0
+
+
+class TestDeepagentsTodoMiddlewareExclusion:
+    """待办单一权威：库内置 TodoListMiddleware 必须被 HarnessProfile 排除。
+
+    否则模型会同时看到 write_todos（库）与 todo（仓库）两个待办工具，
+    进度镜像只认后者，任务拆解卡永不更新（2026-10-12 缺陷）。
+    """
+
+    def test_registers_exclusion_for_model_provider(self):
+        from deepagents.profiles.harness.harness_profiles import _harness_profile_for_model
+
+        from internal.core.agent.agents.deep_thinking_agent import (
+            _exclude_deepagents_todo_middleware,
+        )
+
+        class _FakeModel:
+            def _get_ls_params(self):
+                return {"ls_provider": "zcode-test-provider"}
+
+        model = _FakeModel()
+        _exclude_deepagents_todo_middleware(model)
+
+        resolved = _harness_profile_for_model(model, None)
+        assert "TodoListMiddleware" in resolved.excluded_middleware
+
+    def test_warns_when_provider_unresolvable(self, caplog):
+        from internal.core.agent.agents.deep_thinking_agent import (
+            _exclude_deepagents_todo_middleware,
+        )
+
+        class _NoProviderModel:
+            def _get_ls_params(self):
+                raise RuntimeError("no ls params")
+
+        with caplog.at_level("WARNING"):
+            _exclude_deepagents_todo_middleware(_NoProviderModel())
+        assert any("TodoListMiddleware" in record.message for record in caplog.records)
+
+
+class TestDeepModeTodoToolMounting:
+    """深度模式必须提供 todo 工具（提示词承诺了它；应用链默认不挂载）。"""
+
+    def test_builds_tool_when_missing_and_skips_when_present(self, monkeypatch):
+        from internal.core.agent.agents.deep_thinking_agent import (
+            _build_todo_tool_if_missing,
+        )
+
+        class _Manager:
+            def get_tool(self, provider, name):
+                assert (provider, name) == ("todo_tool", "todo")
+                return lambda: SimpleNamespace(name="todo")
+
+        monkeypatch.setattr("app.http.module.injector.get", lambda _cls: _Manager())
+
+        tool = _build_todo_tool_if_missing([])
+        assert getattr(tool, "name", "") == "todo"
+        # 已在工具列表（助手链白名单挂载）时不重复添加
+        assert _build_todo_tool_if_missing([SimpleNamespace(name="todo")]) is None
+
+    def test_returns_none_when_factory_unavailable(self, monkeypatch, caplog):
+        from internal.core.agent.agents.deep_thinking_agent import (
+            _build_todo_tool_if_missing,
+        )
+
+        def _boom(_cls):
+            raise RuntimeError("injector unavailable")
+
+        monkeypatch.setattr("app.http.module.injector.get", _boom)
+        with caplog.at_level("WARNING"):
+            assert _build_todo_tool_if_missing([]) is None
+        assert any("todo 工具" in record.message for record in caplog.records)
