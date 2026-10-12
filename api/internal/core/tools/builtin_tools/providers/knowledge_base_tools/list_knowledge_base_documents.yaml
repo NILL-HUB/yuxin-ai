@@ -1,0 +1,28 @@
+name: list_knowledge_base_documents
+label: 查看知识库素材
+description: 列出知识库（素材库/成品库）里的素材清单与时间线段落（序号/起止秒/画面摘要）。剪辑、拼接、加字幕、重排前必须先用它拿到真实素材名或 id，禁止猜名。
+params:
+- name: knowledge_base_id
+  label: 知识库
+  type: string
+  required: true
+- name: search
+  label: 名称过滤
+  type: string
+  required: false
+- name: limit
+  label: 返回条数上限
+  type: number
+  required: false
+- name: with_segments
+  label: 附带时间线段落
+  type: boolean
+  required: false
+task_keywords:
+- 列出素材
+- 看素材
+- 素材清单
+- 有哪些素材
+- 知识库里的素材
+- 素材列表
+- 查看素材

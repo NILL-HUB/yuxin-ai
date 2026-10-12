@@ -1447,6 +1447,42 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 ---
 
+## 11C. 内置工具：查看知识库素材（list_knowledge_base_documents）+ 字幕中文字体
+
+### 11C.1 为什么必须有「列素材」入口（2026-10-13 实测）
+
+视频剪辑四件套（`video_trim` / `video_concat` / `video_subtitle` / `video_reassemble`）都要求传
+**素材名或 id**（`video_trim` 还要 `segment_index` 选段），而此前**没有任何工具能列出知识库里的素材**：
+实测让小钰剪一条抄经短视频时，它只能**猜**素材名（`MV_20260922_01.mp4` 等），`video_concat`
+连续 4 次返回「找不到素材」，迭代耗尽后以「当前Agent迭代次数已超过限制」收场——整条剪辑链路不可达。
+
+| 项 | 值 |
+| --- | --- |
+| provider | `knowledge_base_tools` |
+| 文件 | `list_knowledge_base_documents.py` / `.yaml` + `positions.yaml` 登记 + `__init__.py` 导出 |
+| tool_id | `builtin:knowledge_base_tools:list_knowledge_base_documents` |
+| 挂载 | 助手 `_ON_DEMAND_BUILTIN_TOOLS`（按需申请；工具描述明确"剪辑前必须先用它拿真实名称"） |
+| 返回 | 素材名/id/媒体类型/大小 + **每个素材的时间线段落**（`segment_index`、起止秒、画面/语音摘要）——视频段落的 `vision_timeline` 元数据自带画面描述，模型据此按内容选段 |
+
+**账号注入（易漏的接线点）**：`build_builtin_tool` 只负责把 `account_id` 传进**工厂**，工厂必须
+显式转发到工具实例（`ListKnowledgeBaseDocumentsTool(account_id=...)`）——否则工具挂载成功却恒报
+「缺少账号信息」（实测踩中；与 `create_knowledge_base` / `video_*` 工厂同一约定，已加回归测试）。
+
+### 11C.2 中文字幕字体（api 镜像必须装 fonts-noto-cjk）
+
+`video_subtitle` 用 ffmpeg `subtitles` 滤镜（libass）烧字幕，字体缺失有两级后果：
+
+| 缺失情况 | 现象 | 守卫 |
+| --- | --- | --- |
+| 完全无字体 / 无 fontconfig | 退出码 0 但**画面与源帧逐像素相同**（静默不渲染） | `fc-list` 非空校验（既有） |
+| 只有 DejaVu 等无 CJK 覆盖的字体 | 汉字渲染成**豆腐块（□）**：字幕条位置正确、内容不可读 | 新增 `fc-list :lang=zh` 非空校验（按语言探测，装任何中文字体都能过） |
+
+**实测**：api 镜像此前只装 `fonts-dejavu-core`（渲染镜像 `Dockerfile.render` 早已装 `fonts-noto-cjk`），
+小钰产出的抄经短视频字幕整条方块化；补装 `fonts-noto-cjk` 后重烧即恢复正常（业务 worker 承担
+视频剪辑任务，故字体必须装在 **api 镜像**，而非仅渲染镜像）。
+
+---
+
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：

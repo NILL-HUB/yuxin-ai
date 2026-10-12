@@ -104,6 +104,7 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     # 知识库板块管理
     ("knowledge_base_tools", "create_knowledge_base"),
     ("knowledge_base_tools", "upload_to_knowledge_base"),
+    ("knowledge_base_tools", "list_knowledge_base_documents"),
     # 定时任务
     ("schedule_tool", "create_scheduled_task"),
     ("schedule_tool", "list_scheduled_tasks"),
