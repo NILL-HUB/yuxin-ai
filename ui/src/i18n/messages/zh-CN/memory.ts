@@ -49,21 +49,32 @@ export default  {
     deleteConfirmDescription: '删除后该记忆将无法恢复，如需临时关闭请使用编辑中的启用开关。',
     deleteConfirmContent: '确定删除这条记忆吗？删除后无法恢复。',
     confirmDeleteCandidate: '确定确认这条候选记忆吗？',
+    // 记忆类型取值对齐**实际数据模型**（Neo4j MemoryNode.memory_type 与
+    // pgvector user_memory.memory_type）：episode/entity/semantic 是系统写入的
+    // 三类节点，preference/habit/identity/goal/capability 是 Agent 策展写入的类型。
+    // 历史字典只写了 profile/relationship/event/project/secret——这些**没有任何
+    // 写入点**，导致图谱与详情把 entity/episode 显示成裸键名。
     memoryType: {
-      profile: '个人资料',
+      episode: '情景记忆',
+      entity: '实体记忆',
+      semantic: '语义记忆',
       preference: '偏好',
-      relationship: '关系',
-      event: '事件',
-      project: '项目',
-      secret: '机密',
+      habit: '习惯',
+      identity: '身份',
+      goal: '目标',
+      capability: '能力',
+      community: '社区',
     },
     memoryTypeDesc: {
-      profile: '用户的基本身份信息，如姓名、职业等',
-      preference: '用户喜好与习惯，如语言、风格偏好',
-      relationship: '用户与他人或事物的关联关系',
-      event: '发生过的具体事件或时间节点',
-      project: '用户参与的项目或长期目标',
-      secret: '敏感信息，使用时需格外谨慎',
+      episode: '一段对话或事件的经过记录',
+      entity: '从对话中抽取的人物、地点、产品等实体',
+      semantic: '由多条相似情景巩固而来的稳定事实',
+      preference: '用户明确表达的喜好，如语言、风格偏好',
+      habit: '用户反复出现的行为习惯',
+      identity: '用户的基本身份信息，如姓名、职业等',
+      goal: '用户的目标或长期诉求',
+      capability: '用户具备或需要的技能能力',
+      community: '由多条记忆聚类形成的主题社区',
     },
     confidenceLevel: {
       1: '1 星',

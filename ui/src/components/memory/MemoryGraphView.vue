@@ -47,6 +47,27 @@ const truncateContent = (content: string, maxLen: number = 30) => {
   return content.length > maxLen ? content.slice(0, maxLen) + '…' : content
 }
 
+/**
+ * 节点可读标题：按节点类型取字段。
+ *
+ * 实体节点**没有** `content` 属性（可读信息在 `name`/`summary`），只用
+ * `content` 渲染会得到空标签——图谱里"一堆没有名字的节点"正是这么来的；
+ * 情景节点反过来只有 `content`。
+ */
+const nodeTitle = (node: MemoryNode, maxLen: number = 30) => {
+  const text = node.name || node.content || node.summary || ''
+  return truncateContent(text, maxLen)
+}
+
+/** 节点详情正文：实体给"名称：描述"，情景给正文。 */
+const nodeBody = (node: MemoryNode) => {
+  if (node.memory_type === 'entity' || (!node.content && node.name)) {
+    if (node.name && node.summary) return `${node.name}：${node.summary}`
+    return node.name || node.summary || ''
+  }
+  return node.content || node.summary || ''
+}
+
 // 构建 ECharts 图谱配置
 const buildChartOption = () => {
   if (!props.subgraph || !props.subgraph.nodes) {
@@ -55,7 +76,8 @@ const buildChartOption = () => {
 
   const nodes = props.subgraph.nodes.map((node: MemoryNode) => ({
     id: node.id,
-    name: truncateContent(node.content),
+    // 实体用 name、情景用 content——只取 content 会让实体节点没有标签
+    name: nodeTitle(node),
     symbolSize: Math.max(20, Math.min(60, 20 + (node.weight || 0) * 40)),
     itemStyle: {
       color: TYPE_COLORS[node.memory_type] || '#f8bbd0',
@@ -98,9 +120,12 @@ const buildChartOption = () => {
           const rawData = (params.data as { rawData?: MemoryNode } | undefined)?.rawData
           if (rawData) {
             const node = rawData as MemoryNode
+            const entityType = node.type
+              ? `<span style="color:#f8bbd0;font-size:12px;margin-left:6px">${node.type}</span>`
+              : ''
             return `<div style="max-width:300px">
-              <div style="font-weight:600;margin-bottom:4px;color:#ff9ec5">${typeLabel(node.memory_type)}</div>
-              <div style="color:#ffe0ec">${node.content}</div>
+              <div style="font-weight:600;margin-bottom:4px;color:#ff9ec5">${typeLabel(node.memory_type)}${entityType}</div>
+              <div style="color:#ffe0ec">${nodeBody(node)}</div>
               <div style="color:#f8bbd0;font-size:12px;margin-top:4px">
                 weight: ${node.weight?.toFixed(2) ?? '-'} | tier: ${node.tier ?? '-'}
               </div>

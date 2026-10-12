@@ -1,11 +1,20 @@
 // 记忆图谱前端类型定义
 
 // 记忆节点
+// 可读标识按节点类型取：情景（episode）用 content，实体（entity）用 name/summary
+// ——实体节点**没有** content 属性，只用 content 渲染会得到空节点（历史缺陷）。
 export type MemoryNode = {
   id: string
   memory_type: string
   content: string
+  /** 实体节点的名称（如 "GPT"、"杭州"）；情景节点为空 */
+  name?: string
+  /** 实体节点的简要描述 */
+  summary?: string
+  /** 实体的业务类型（如 "产品"、"人物"、"地点"） */
+  type?: string
   confidence: number
+  /** 0-1 权重；缺失语义为"未衰减"（服务端兜底 1.0） */
   weight: number
   tier: 'HOT' | 'WARM' | 'COLD'
   is_active: boolean
@@ -45,21 +54,36 @@ export type ClusterSubgraph = {
 }
 
 // 关联节点
+// 除 id 外必须带可读标识，否则 UI 只能显示 UUID 片段（用户看到的是"看不懂的 id"）
 export type RelatedNode = {
   node_id: string
   weight: number
   relation: string
+  name?: string
+  summary?: string
+  content?: string
+  memory_type?: string
 }
 
 // 记忆详情
+// 情景（episode）读 content；实体（entity）读 name/summary/entity_type
 export type MemoryDetail = {
   memory_id: string
   content: string
+  /** 实体节点名称；情景节点为空 */
+  name?: string
+  /** 实体节点描述 */
+  summary?: string
+  /** 实体业务类型（如 "产品"、"地点"） */
+  entity_type?: string
   memory_type?: string
   confidence?: number
   source_conversation_id?: string
   created_at?: string
   last_accessed_at?: string
+  /** 0-1 权重；服务端兜底 1.0 */
+  weight?: number
+  tier?: string
   related: RelatedNode[]
 }
 

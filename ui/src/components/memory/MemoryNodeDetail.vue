@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import moment from 'moment'
-import type { MemoryDetail } from '@/models/memory-graph'
+import type { MemoryDetail, RelatedNode } from '@/models/memory-graph'
 
 const props = defineProps<{
   detail: MemoryDetail | null
@@ -22,13 +22,38 @@ const { t } = useI18n()
 
 const hasDetail = computed(() => props.detail && props.detail.memory_id)
 
+/**
+ * 详情正文：情景（episode）读 `content`；实体（entity）**没有 content**，
+ * 它的可读信息在 `name` / `summary`。历史缺陷：面板只渲染 `content`，
+ * 实体详情因此恒为空（用户看到"实体存了一堆空值"）。
+ */
+const detailBody = computed(() => {
+  const detail = props.detail
+  if (!detail) return ''
+  if (detail.content) return detail.content
+  if (detail.name && detail.summary) return `${detail.name}：${detail.summary}`
+  return detail.name || detail.summary || ''
+})
+
+/** 详情标题：实体用名称，情景用正文首句兜底。 */
+const detailTitle = computed(() => {
+  const detail = props.detail
+  if (!detail) return ''
+  if (detail.name) return detail.name
+  const text = detail.content || detail.summary || ''
+  return text.length > 24 ? `${text.slice(0, 24)}…` : text
+})
+
 // 降权滑杆（本地态；点击应用后把因子抛给父组件执行）
 const decayFactor = ref(0.5)
-const decayPreview = computed(() => {
-  const base = props.detail?.weight !== undefined ? props.detail.weight : null
-  if (base === null) return 0.5
-  return Math.max(0, Math.min(1, base * (1 - decayFactor.value)))
+// 权重缺失语义为"未衰减"：服务端已兜底 1.0，这里再兜一层防旧响应
+const currentWeight = computed(() => {
+  const value = props.detail?.weight
+  return typeof value === 'number' && Number.isFinite(value) ? value : 1
 })
+const decayPreview = computed(() =>
+  Math.max(0, Math.min(1, currentWeight.value * (1 - decayFactor.value))),
+)
 const applyDecay = () => {
   emit('decay', Math.round(decayFactor.value * 100) / 100)
 }
@@ -63,10 +88,13 @@ const timeAgo = (value?: string) => {
   return formatTime(value)
 }
 
-// 关联节点文案（没有内容只有 id 时截断 id）
-const relatedLabel = (id: string) => {
-  if (id.length > 18) return `${id.slice(0, 10)}…${id.slice(-4)}`
-  return id
+// 关联节点文案：优先用节点自身的可读标识（实体 name / 情景 content 摘要），
+// 没有才退回截断 id——只显示 id 时用户看到的是"一串看不懂的 UUID 片段"。
+const relatedLabel = (rel: RelatedNode) => {
+  const readable = rel.name || rel.summary || rel.content || ''
+  if (readable) return readable.length > 18 ? `${readable.slice(0, 18)}…` : readable
+  const id = rel.node_id
+  return id.length > 18 ? `${id.slice(0, 10)}…${id.slice(-4)}` : id
 }
 
 const handleEdit = () => emit('edit')
@@ -92,19 +120,23 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
       <div v-if="hasDetail" class="flex h-full flex-col">
         <!-- 头部：标题 + 类型胶囊 -->
         <div class="flex items-start justify-between gap-3">
-          <div>
-            <h3 class="detail-title text-lg font-bold tracking-tight">记忆详情</h3>
-            <p class="mt-1 text-xs text-muted">{{ typeLabel(detail!.memory_type) }}<template v-if="detail!.confidence !== undefined && detail!.confidence !== null"> · {{ formatConfidence(detail!.confidence) }} 置信</template></p>
+          <div class="min-w-0">
+            <h3 class="detail-title text-lg font-bold tracking-tight">{{ detailTitle || '记忆详情' }}</h3>
+            <p class="mt-1 text-xs text-muted">
+              {{ typeLabel(detail!.memory_type) }}
+              <template v-if="detail!.entity_type"> · {{ detail!.entity_type }}</template>
+              <template v-if="detail!.confidence !== undefined && detail!.confidence !== null"> · {{ formatConfidence(detail!.confidence) }} 置信</template>
+            </p>
           </div>
-          <span class="detail-type-pill" :class="detail!.weight && detail!.weight > 0.7 ? 'pill-hot' : detail!.weight && detail!.weight > 0.35 ? 'pill-warm' : 'pill-cold'">
+          <span class="detail-type-pill" :class="currentWeight > 0.7 ? 'pill-hot' : currentWeight > 0.35 ? 'pill-warm' : 'pill-cold'">
             <span class="pill-dot"></span>
-            {{ detail!.weight && detail!.weight > 0.7 ? 'HOT' : detail!.weight && detail!.weight > 0.35 ? 'WARM' : 'COLD' }}
+            {{ currentWeight > 0.7 ? 'HOT' : currentWeight > 0.35 ? 'WARM' : 'COLD' }}
           </span>
         </div>
 
-        <!-- 记忆内容 -->
+        <!-- 记忆内容：情景给正文，实体给"名称：描述" -->
         <div class="detail-content mt-4">
-          <p class="text-sm leading-relaxed text-text-2">{{ detail!.content }}</p>
+          <p class="text-sm leading-relaxed text-text-2">{{ detailBody || '（无正文）' }}</p>
         </div>
 
         <!-- 元信息行 -->
@@ -123,7 +155,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
           </p>
           <p class="flex items-center gap-2">
             <icon-safe class="detail-meta-ico shrink-0" />
-            权重：<span class="detail-weight">{{ (detail!.weight ?? 0).toFixed(2) }}</span>
+            权重：<span class="detail-weight">{{ currentWeight.toFixed(2) }}</span>
           </p>
         </div>
 
@@ -168,7 +200,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
               class="related-chip"
               @click="handleSelectRelated(rel.node_id)"
             >
-              {{ relatedLabel(rel.node_id) }}
+              {{ relatedLabel(rel) }}
               <span class="related-w">w{{ rel.weight?.toFixed(2) ?? '-' }}</span>
             </button>
           </div>

@@ -54,9 +54,10 @@ vi.mock('vue-i18n', () => ({
         'memory.graph.selectClusterHint': '点击上方分类查看记忆子图',
         'memory.graph.totalNodes': `共 ${params?.count ?? 0} 条记忆`,
         'memory.graph.lastUpdated': '最近更新',
-        'memory.memoryType.profile': '个人资料',
+        'memory.memoryType.entity': '实体记忆',
+        'memory.memoryType.episode': '情景记忆',
         'memory.memoryType.preference': '偏好',
-        'memory.memoryTypeDesc.profile': '用户的基本身份信息',
+        'memory.memoryTypeDesc.entity': '从对话中抽取的人物、地点、产品等实体',
       }
       return map[key] ?? key
     },
