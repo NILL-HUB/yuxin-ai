@@ -112,7 +112,7 @@ class TestEntityNameNormalization:
     def test_noise_names_are_rejected(self, name):
         assert is_meaningful_entity_name(normalize_entity_name(name)) is False
 
-    @pytest.mark.parametrize("name", ["GPT", "杭州", "钰心智能科技有限公司", "PostgreSQL"])
+    @pytest.mark.parametrize("name", ["GPT", "杭州", "示例科技股份有限公司", "PostgreSQL"])
     def test_real_entities_are_kept(self, name):
         assert is_meaningful_entity_name(normalize_entity_name(name)) is True
 

@@ -302,7 +302,8 @@ watch(settingModalVisible, async (visible) => {
             class="h-10 flex items-center justify-between w-full gap-1.5 pb-0"
           >
             <div class="flex items-center justify-start flex-1 min-w-0 overflow-hidden pl-1">
-              <IconYujianwo type="character" :size="130" class="shrink-0" />
+              <!-- size 是环形图标边长，品牌名文本按比例跟随（不再是位图 logo） -->
+              <IconYujianwo type="character" :size="28" class="shrink-0" />
             </div>
             <ThemeSwitch class="!h-7 !w-7 !text-[13px]" />
           </div>
