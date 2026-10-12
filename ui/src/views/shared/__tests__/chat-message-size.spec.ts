@@ -14,7 +14,7 @@ describe('chat-message-size', () => {
           id: 'thought-1',
           event: 'deepStep',
           thought: '正在整理步骤',
-          tool: 'write_todos',
+          tool: 'todo',
           tool_input: {
             timeline: {
               title: '整理步骤',
@@ -36,7 +36,7 @@ describe('chat-message-size', () => {
           id: 'thought-1',
           event: 'deepStep',
           thought: '正在整理更完整的步骤说明',
-          tool: 'write_todos',
+          tool: 'todo',
           tool_input: {
             timeline: {
               title: '整理步骤',

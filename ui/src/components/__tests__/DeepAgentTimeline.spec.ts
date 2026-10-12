@@ -152,7 +152,7 @@ describe('DeepAgentTimeline.vue', () => {
           id: 'todo-step-1',
           event: QueueEvent.deepStep,
           thought: '待办事项已完成',
-          tool: 'write_todos',
+          tool: 'todo',
           tool_input: {
             todos: [
               { content: '规划章节结构', status: 'completed' },

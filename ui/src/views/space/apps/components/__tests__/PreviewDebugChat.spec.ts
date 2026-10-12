@@ -313,7 +313,7 @@ describe('PreviewDebugChat', () => {
             event: 'deepStep',
             thought: '正在整理步骤',
             observation: '',
-            tool: 'write_todos',
+            tool: 'todo',
             tool_input: {
               timeline: {
                 title: '整理步骤',

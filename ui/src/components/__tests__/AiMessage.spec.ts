@@ -115,7 +115,7 @@ describe('AiMessage.vue', () => {
           id: 'step-1',
           event: QueueEvent.deepStep,
           thought: '已规划任务：收集景点 / 规划行程',
-          tool: 'write_todos',
+          tool: 'todo',
           tool_input: {
             timeline: {
               step_type: 'plan',
@@ -191,7 +191,7 @@ describe('AiMessage.vue', () => {
           id: 'step-1',
           event: QueueEvent.deepStep,
           thought: '内部推理步骤',
-          tool: 'write_todos',
+          tool: 'todo',
           tool_input: {
             timeline: {
               step_type: 'plan',
@@ -235,7 +235,7 @@ describe('AiMessage.vue', () => {
           id: 'step-1',
           event: QueueEvent.deepStep,
           thought: '内部推理步骤',
-          tool: 'write_todos',
+          tool: 'todo',
           tool_input: {
             timeline: {
               step_type: 'plan',

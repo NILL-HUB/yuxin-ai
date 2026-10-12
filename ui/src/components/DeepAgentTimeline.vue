@@ -251,7 +251,7 @@ const timelineItems = computed<TimelineItem[]>(() => {
       outputEmpty,
       stateLabel: getStateLabel(status, errorKind, recovered, recoverable),
       todos,
-      showTodos: tool === 'write_todos' && todos.length > 0,
+      showTodos: tool === 'todo' && todos.length > 0,
       todoCount: todos.length,
     }
   }).sort((left, right) => left.position - right.position)
