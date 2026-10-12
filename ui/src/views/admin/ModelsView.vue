@@ -162,6 +162,17 @@ const models = ref<ModelRecord[]>([])
 const keys = ref<ModelKeyRecord[]>([])
 const tiers = ref<TierPolicy[]>([])
 
+type PoolPaginator = {
+  total_record: number
+  total_page: number
+  current_page: number
+  page_size: number
+}
+
+/** 模型/密钥两表各自的分页状态（此前固定第 1 页，超出 page_size 的记录不可见）。 */
+const modelPaginator = ref<PoolPaginator>({ total_record: 0, total_page: 0, current_page: 1, page_size: 50 })
+const keyPaginator = ref<PoolPaginator>({ total_record: 0, total_page: 0, current_page: 1, page_size: 50 })
+
 // 模型列表档位筛选：空字符串表示"全部档位"
 const filterTier = ref('')
 
@@ -749,18 +760,20 @@ const loadAll = async () => {
   loading.value = true
   try {
     const [modelResult, keyResult, tierResult, optionsResult] = await Promise.all([
-      listModels({ current_page: 1, page_size: 50 }),
-      listModelKeys({ current_page: 1, page_size: 50 }),
+      listModels({ current_page: modelPaginator.value.current_page, page_size: modelPaginator.value.page_size }),
+      listModelKeys({ current_page: keyPaginator.value.current_page, page_size: keyPaginator.value.page_size }),
       listTierPolicies(),
       listProviderOptions(),
     ]) as [
-      { data?: { list?: ModelRecord[] } },
-      { data?: { list?: ModelKeyRecord[] } },
+      { data?: { list?: ModelRecord[]; paginator?: PoolPaginator } },
+      { data?: { list?: ModelKeyRecord[]; paginator?: PoolPaginator } },
       { data?: { list?: TierPolicy[] } },
       { data?: { options?: ProviderOption[] } },
     ]
     models.value = modelResult.data?.list || []
+    if (modelResult.data?.paginator) modelPaginator.value = modelResult.data.paginator
     keys.value = keyResult.data?.list || []
+    if (keyResult.data?.paginator) keyPaginator.value = keyResult.data.paginator
     tiers.value = tierResult.data?.list || []
     providerOptions.value = optionsResult.data?.options || []
   } catch (error) {
@@ -768,6 +781,34 @@ const loadAll = async () => {
   } finally {
     loading.value = false
   }
+}
+
+/**
+ * 模型表翻页 / 调整每页条数。
+ */
+const handleModelPageChange = async (page: number) => {
+  modelPaginator.value.current_page = page
+  await loadAll()
+}
+
+const handleModelPageSizeChange = async (size: number) => {
+  modelPaginator.value.page_size = size
+  modelPaginator.value.current_page = 1
+  await loadAll()
+}
+
+/**
+ * 密钥表翻页 / 调整每页条数。
+ */
+const handleKeyPageChange = async (page: number) => {
+  keyPaginator.value.current_page = page
+  await loadAll()
+}
+
+const handleKeyPageSizeChange = async (size: number) => {
+  keyPaginator.value.page_size = size
+  keyPaginator.value.current_page = 1
+  await loadAll()
 }
 
 const openCreateModel = () => {
@@ -1198,6 +1239,20 @@ onMounted(() => {
             </table>
           </div>
         </a-spin>
+        <div class="mt-3 flex justify-end">
+          <a-pagination
+            v-if="modelPaginator.total_record > 0"
+            :current="modelPaginator.current_page"
+            :page-size="modelPaginator.page_size"
+            :total="modelPaginator.total_record"
+            size="small"
+            show-total
+            show-page-size
+            :page-size-options="[20, 50, 100]"
+            @change="handleModelPageChange"
+            @page-size-change="handleModelPageSizeChange"
+          />
+        </div>
       </a-tab-pane>
 
       <a-tab-pane key="keys" :title="t('admin.models.tabs.apiKeys')">
@@ -1243,6 +1298,20 @@ onMounted(() => {
             </table>
           </div>
         </a-spin>
+        <div class="mt-3 flex justify-end">
+          <a-pagination
+            v-if="keyPaginator.total_record > 0"
+            :current="keyPaginator.current_page"
+            :page-size="keyPaginator.page_size"
+            :total="keyPaginator.total_record"
+            size="small"
+            show-total
+            show-page-size
+            :page-size-options="[20, 50, 100]"
+            @change="handleKeyPageChange"
+            @page-size-change="handleKeyPageSizeChange"
+          />
+        </div>
       </a-tab-pane>
 
       <a-tab-pane key="tiers" :title="t('admin.models.tabs.modelTiers')">

@@ -122,6 +122,20 @@ const handlePreviewStore = () => {
   window.open('/store/public-apps', '_blank')
 }
 
+/**
+ * 翻页 / 调整每页条数：同步分页状态并重新拉取（此前页面只固定在第一页）。
+ */
+const handlePageChange = async (page: number) => {
+  paginator.value.current_page = page
+  await loadApps()
+}
+
+const handlePageSizeChange = async (size: number) => {
+  paginator.value.page_size = size
+  paginator.value.current_page = 1
+  await loadApps()
+}
+
 onMounted(() => {
   void loadApps()
 })
@@ -216,8 +230,22 @@ onMounted(() => {
       <p class="mt-2 text-sm text-slate-500">{{ emptyDescription }}</p>
     </section>
 
-    <footer class="text-xs text-slate-400">
-      {{ t('admin.storeOps.total', { count: paginator.total_record }) }}
+    <footer class="flex flex-wrap items-center justify-between gap-3">
+      <span class="text-xs text-slate-400">
+        {{ t('admin.storeOps.total', { count: paginator.total_record }) }}
+      </span>
+      <a-pagination
+        v-if="paginator.total_record > 0"
+        :current="paginator.current_page"
+        :page-size="paginator.page_size"
+        :total="paginator.total_record"
+        size="small"
+        show-total
+        show-page-size
+        :page-size-options="[20, 50, 100]"
+        @change="handlePageChange"
+        @page-size-change="handlePageSizeChange"
+      />
     </footer>
   </section>
 </template>

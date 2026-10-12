@@ -191,6 +191,23 @@ const handleSearch = async () => {
 }
 
 /**
+ * 翻页：同步请求参数并重新拉取（此前页面只固定在第一页，分页状态形同虚设）。
+ */
+const handlePageChange = async (page: number) => {
+  filters.value.current_page = page
+  await loadProviders()
+}
+
+/**
+ * 调整每页条数：回到第一页重新拉取。
+ */
+const handlePageSizeChange = async (size: number) => {
+  filters.value.page_size = size
+  filters.value.current_page = 1
+  await loadProviders()
+}
+
+/**
  * 切换分类筛选并重新拉取列表。
  */
 const handleCategoryChange = async (category: string) => {
@@ -558,8 +575,22 @@ onMounted(async () => {
       <p class="mt-2 text-sm text-slate-500">{{ emptyDescription }}</p>
     </section>
 
-    <footer class="text-xs text-slate-400">
-      {{ t('admin.mcpAdmin.total', { count: paginator.total_record }) }}
+    <footer class="flex flex-wrap items-center justify-between gap-3">
+      <span class="text-xs text-slate-400">
+        {{ t('admin.mcpAdmin.total', { count: paginator.total_record }) }}
+      </span>
+      <a-pagination
+        v-if="paginator.total_record > 0"
+        :current="paginator.current_page"
+        :page-size="paginator.page_size"
+        :total="paginator.total_record"
+        size="small"
+        show-total
+        show-page-size
+        :page-size-options="[20, 50, 100]"
+        @change="handlePageChange"
+        @page-size-change="handlePageSizeChange"
+      />
     </footer>
 
     <a-drawer

@@ -135,7 +135,8 @@ describe('AdminSkillsView', () => {
           updated_at: 1710003600,
         },
       ],
-      paginator: { total_record: 1, total_page: 1, current_page: 1, page_size: 20 },
+      // 假后端应回显请求的 page_size（组件首次加载请求 100）——组件现在以响应 paginator 为准
+      paginator: { total_record: 1, total_page: 1, current_page: 1, page_size: 100 },
     })
 
     const wrapper = mount(AdminSkillsView, {

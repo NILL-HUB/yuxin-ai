@@ -36,6 +36,10 @@ const categories = ref<McpCategory[]>([])
 const providers = ref<McpProvider[]>([])
 const selectedCategory = ref('all')
 const searchWord = ref('')
+// 无限滚动分页：与商店技能/应用列表同一模式（此前固定第 1 页，超 50 条不可见）
+const page = ref(1)
+const pageSize = ref(50)
+const hasMore = ref(true)
 const showDetailVisible = ref(false)
 const detailLoading = ref(false)
 const activeProvider = ref<McpProvider | null>(null)
@@ -116,18 +120,27 @@ const loadCategories = async () => {
 }
 
 const loadProviders = async () => {
+  if (loading.value) return
+  if (!hasMore.value && page.value > 1) return
+
   loading.value = true
   try {
     const res = await getPublicMcpProvidersWithPage(
       {
-        current_page: 1,
-        page_size: 50,
+        current_page: page.value,
+        page_size: pageSize.value,
         search_word: searchWord.value.trim(),
         category: selectedCategory.value === 'all' ? '' : selectedCategory.value,
       },
       props.adminMode,
     )
-    providers.value = res.data.list || []
+    const list = res.data.list || []
+    if (page.value === 1) {
+      providers.value = list
+    } else {
+      providers.value.push(...list)
+    }
+    hasMore.value = page.value < (res.data.paginator?.total_page ?? 1)
   } catch (error: unknown) {
     Message.error(getErrorMessage(error, t('store.mcp.loadFailed')))
   } finally {
@@ -135,13 +148,36 @@ const loadProviders = async () => {
   }
 }
 
-const handleSearch = async () => {
+/**
+ * 回到第一页重新加载（筛选变化 / 上架动作后调用，避免残留在已滚动的页码上）。
+ */
+const refreshProviders = async () => {
+  page.value = 1
+  hasMore.value = true
   await loadProviders()
+}
+
+/**
+ * 滚动到底自动加载下一页（无限滚动，与商店技能/应用列表同一模式）。
+ */
+const handleScroll = (event: Event) => {
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  const { scrollTop, scrollHeight, clientHeight } = target
+  if (scrollTop + clientHeight >= scrollHeight - 10) {
+    if (loading.value || !hasMore.value) return
+    page.value += 1
+    void loadProviders()
+  }
+}
+
+const handleSearch = async () => {
+  await refreshProviders()
 }
 
 const handleCategoryChange = async (category: string) => {
   selectedCategory.value = category
-  await loadProviders()
+  await refreshProviders()
 }
 
 const loadProviderDetail = async (providerKey: string) => {
@@ -167,7 +203,7 @@ const handlePublish = async (provider: McpProvider) => {
   try {
     await publishAdminMcp(provider.id)
     Message.success(t('admin.storeOps.publishSuccess'))
-    await loadProviders()
+    await refreshProviders()
   } catch (error: unknown) {
     Message.error(getErrorMessage(error, t('admin.storeOps.publishFailed')))
   }
@@ -177,7 +213,7 @@ const handleUnpublish = async (provider: McpProvider) => {
   try {
     await unpublishAdminMcp(provider.id)
     Message.success(t('admin.storeOps.unpublishSuccess'))
-    await loadProviders()
+    await refreshProviders()
   } catch (error: unknown) {
     Message.error(getErrorMessage(error, t('admin.storeOps.unpublishFailed')))
   }
@@ -232,7 +268,11 @@ onMounted(async () => {
       </div>
 
       <card-grid-skeleton v-if="loading && providers.length === 0" :count="8" />
-      <div v-else class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide">
+      <div
+        v-else
+        class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-hide"
+        @scroll="handleScroll"
+      >
         <a-row :gutter="[16, 16]">
           <a-col v-for="provider in providers" :key="provider.provider_key" :xs="24" :sm="12" :md="8" :lg="6" :xl="6">
             <a-card
