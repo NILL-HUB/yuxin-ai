@@ -85,22 +85,6 @@ class GetRecentConversationsReq(Form):
     ])
 
 
-class GetRecentConversationsResp(Schema):
-    """获取最近会话列表响应结构体"""
-    id = fields.UUID(dump_default="")
-    name = fields.String(dump_default="")
-    source_type = fields.String(dump_default="")
-    invoke_from = fields.String(dump_default="")
-    app_id = fields.UUID(dump_default="")
-    app_name = fields.String(dump_default="")
-    message_id = fields.UUID(dump_default="")
-    is_active = fields.Boolean(dump_default=False)
-    latest_message_at = fields.Integer(dump_default=0)
-    created_at = fields.Integer(dump_default=0)
-    human_message = fields.String(dump_default="")
-    ai_message = fields.String(dump_default="")
-
-
 class SearchConversationsReq(Form):
     """搜索会话请求结构体"""
     query = StringField("query", default="", validators=[

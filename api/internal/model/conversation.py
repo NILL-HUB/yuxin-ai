@@ -32,6 +32,13 @@ class Conversation(Base):
         PrimaryKeyConstraint("id", name="pk_conversation_id"),
         Index("conversation_app_id_idx", "app_id"),
         Index("conversation_created_by_idx", "created_by"),
+        # 定时任务聚合查询（按账号 + 来源 + 任务分组）走本索引
+        Index(
+            "conversation_schedule_task_idx",
+            "created_by",
+            "invoke_from",
+            "schedule_task_id",
+        ),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
@@ -43,6 +50,14 @@ class Conversation(Base):
     is_pinned = Column(Boolean, nullable=False, server_default=text("false"))  # 是否置顶
     is_deleted = Column(Boolean, nullable=False, server_default=text("false"))  # 是否删除
     invoke_from = Column(String(255), nullable=False, server_default=text("''::character varying"))  # 调用来源
+    # 定时任务会话的任务归属（invoke_from='schedule' 时写入；其他来源为 NULL）。
+    # 用途：会话列表按任务聚合、点进某次执行看上下文。历史孤儿会话为 NULL。
+    schedule_task_id = Column(UUID, nullable=True)
+    # 任务触发类型的**快照**（once / cron / interval）。为什么要冗余存：
+    # once 任务执行后**任务与运行记录会被物理删除**（回收站 7 天），届时 JOIN
+    # 不到任务、无法再判断"这条会话来自单次任务"，而"单次任务不进会话列表"
+    # 恰恰依赖该判断。快照让会话自包含，不依赖任务仍然存在。
+    schedule_trigger_type = Column(String(32), nullable=True)
     # 会话绑定的桌面设备（desktop_device.device_id；NULL=按「默认设备 > 最近在线」自动解析）。
     # 手机/Web 显式选择设备后写入；显式清空（空串）表示解绑回自动解析。
     desktop_device_id = Column(String(128), nullable=True)

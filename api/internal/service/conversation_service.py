@@ -33,7 +33,7 @@ from internal.core.agent.usage_utils import (
     _UsageTrackingHandler,
 )
 from internal.extension.async_database_extension import async_db
-from internal.model import App, Conversation, Message, MessageAgentThought, Account
+from internal.model import App, Conversation, Message, MessageAgentThought, Account, ScheduleTask
 from internal.model.billing import CreditTransaction
 from internal.schema.conversation_schema import GetConversationMessagesWithPageReq
 from internal.exception import NotFoundException
@@ -86,6 +86,27 @@ def _merge_streaming_message_thoughts(
             "latency": thought.latency or previous.latency,
         })
     return merged
+
+
+def _schedule_business_timezone():
+    """定时任务会话的日期分组时区：与**调度时区同源**。
+
+    直接复用 `schedule_task_service._app_timezone()`（admin
+    `runtime_limits.app_timezone` → env → 默认），不另建一套时区解析 ——
+    任务按该时区触发，日期分组必须用同一时区，否则晚间执行会被划到前一天。
+    """
+    from internal.service.schedule_task_service import _app_timezone
+
+    return _app_timezone()
+
+
+def _business_date_key(moment, tz) -> str:
+    """UTC naive（系统存储语义）→ 业务时区日期键 ``YYYY-MM-DD``。"""
+    if moment is None:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(tz).strftime("%Y-%m-%d")
 
 
 @inject
@@ -687,7 +708,8 @@ class ConversationService(BaseService):
                     [
                         InvokeFrom.ASSISTANT_AGENT.value,
                         InvokeFrom.DEBUGGER.value,
-                        InvokeFrom.SCHEDULE.value,
+                        # 定时任务会话**不再逐条进最近列表**：它们按任务聚合展示
+                        # （`list_schedule_groups`），逐条列出会把列表灌满且无法归属。
                     ]
                 ),
                 Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
@@ -787,10 +809,9 @@ class ConversationService(BaseService):
             if not conversation:
                 continue
 
+            # 定时任务会话不进入本列表（查询侧已排除），故不再有 "schedule" 分支
             source_type = (
-                "schedule"
-                if message.invoke_from == InvokeFrom.SCHEDULE.value
-                else "assistant_agent"
+                "assistant_agent"
                 if message.invoke_from == InvokeFrom.ASSISTANT_AGENT.value
                 else "public_app"
                 if message.invoke_from == InvokeFrom.SERVICE_API.value
@@ -804,8 +825,6 @@ class ConversationService(BaseService):
             if source_type == "assistant_agent":
                 agent_name = ASSISTANT_AGENT_DISPLAY_NAME
                 is_active = account.assistant_agent_conversation_id == conversation.id
-            elif source_type == "schedule":
-                app_id = str(message.app_id) if message.app_id else ""
             else:
                 app = app_map.get(message.app_id)
                 if not app:
@@ -865,7 +884,7 @@ class ConversationService(BaseService):
                                 [
                                     InvokeFrom.ASSISTANT_AGENT.value,
                                     InvokeFrom.DEBUGGER.value,
-                                    InvokeFrom.SCHEDULE.value,
+                                    # 同同步版：定时任务会话不进最近列表（改按任务聚合）
                                 ]
                             ),
                             Message.status.in_(
@@ -955,6 +974,183 @@ class ConversationService(BaseService):
             app_map,
             account,
         )
+
+    # ------------------------------------------------------------------
+    # 定时任务会话：按任务聚合 + 按天展开
+    # ------------------------------------------------------------------
+
+    def list_schedule_groups(
+        self,
+        account: Account,
+        *,
+        limit: int = 50,
+        max_conversations: int = 2000,
+    ) -> list[dict]:
+        """把该账号的定时任务会话**按任务聚合**成任务卡（含按天分组的日期列表）。
+
+        为什么按任务聚合而不是逐条列出：每次执行都会新建一条独立会话，逐条展示
+        会把会话列表灌满（实测单账号可达数十条），而它们都是"自动执行"的记录，
+        逐条列出既不可读也无法归属。聚合后一条任务一行，展开按天看执行历史。
+
+        过滤口径（三个条件缺一不可）：
+        - ``schedule_task_id IS NOT NULL``：本次改造前的历史会话没有任务归属
+          （孤儿），不进聚合列表（数据保留、不删除）；
+        - ``schedule_trigger_type <> 'once'``：**单次任务不进列表**（用户要求），
+          用快照判断而非 JOIN —— once 任务执行后任务与运行记录会被物理删除；
+        - ``is_deleted = false``。
+
+        日期按**业务时区**分组（与调度时区同源），因为任务本身按业务时区触发，
+        用 UTC 切分会把晚间执行划到前一天。
+
+        Returns:
+            任务卡列表，按最近执行时间倒序。每项含任务信息、执行次数与 ``dates``
+            （``{date, count, latest_conversation_id}``，按日期倒序）。
+        """
+        from internal.entity.schedule_task_entity import ScheduleTaskStatus
+        from internal.service.schedule_task_service import TRIGGER_TYPE_ONCE
+
+        rows = (
+            self.db.session.query(Conversation)
+            .filter(
+                Conversation.created_by == account.id,
+                Conversation.invoke_from == InvokeFrom.SCHEDULE.value,
+                Conversation.schedule_task_id.isnot(None),
+                func.coalesce(Conversation.schedule_trigger_type, "")
+                != TRIGGER_TYPE_ONCE,
+                Conversation.is_deleted == False,
+            )
+            .order_by(desc(Conversation.created_at))
+            .limit(max(1, min(max_conversations, 10000)))
+            .all()
+        )
+        if not rows:
+            return []
+
+        grouped: OrderedDict[str, list[Conversation]] = OrderedDict()
+        for conversation in rows:
+            grouped.setdefault(str(conversation.schedule_task_id), []).append(conversation)
+
+        task_ids = list(grouped.keys())[: max(1, min(limit, 200))]
+        task_records = (
+            self.db.session.query(ScheduleTask)
+            .filter(ScheduleTask.id.in_([UUID(tid) for tid in task_ids]))
+            .all()
+        )
+        task_map = {str(task.id): task for task in task_records}
+
+        tz = _schedule_business_timezone()
+        results: list[dict] = []
+        for task_id in task_ids:
+            conversations = grouped[task_id]
+            task = task_map.get(task_id)
+            # 任务已被删除：名称回退到会话名（会话名由任务 prompt 派生，仍是可读标题）
+            task_name = (getattr(task, "name", "") or "") or (
+                conversations[0].name or ""
+            )
+            dates: OrderedDict[str, dict] = OrderedDict()
+            for conversation in conversations:  # 已按时间倒序
+                date_key = _business_date_key(conversation.created_at, tz)
+                bucket = dates.get(date_key)
+                if bucket is None:
+                    dates[date_key] = {
+                        "date": date_key,
+                        "count": 1,
+                        # 该天最近一条（列表已倒序，首见即最近）
+                        "latest_conversation_id": str(conversation.id),
+                    }
+                    continue
+                bucket["count"] += 1
+            results.append(
+                {
+                    "schedule_task_id": task_id,
+                    "task_name": task_name,
+                    "trigger_type": conversations[0].schedule_trigger_type or "",
+                    "cron_humanized": (getattr(task, "cron_humanized", "") or ""),
+                    "enabled": bool(
+                        task is not None
+                        and getattr(task, "enabled", False)
+                        and getattr(task, "status", "") == ScheduleTaskStatus.ACTIVE.value
+                    ),
+                    "task_deleted": task is None,
+                    "run_count": len(conversations),
+                    "last_run_at": datetime_to_timestamp(conversations[0].created_at),
+                    "dates": list(dates.values()),
+                }
+            )
+        return results
+
+    def list_schedule_group_runs(
+        self,
+        account: Account,
+        schedule_task_id: UUID,
+        *,
+        date: str = "",
+        limit: int = 100,
+    ) -> list[dict]:
+        """某任务（可选某一天）的执行明细：每次执行一条，含问/答摘要与会话 id。
+
+        会话 id 是**进入该次执行上下文的入口**（前端点进去即可读历史、继续对话）。
+        ``date`` 为空时返回该任务最近若干次执行；给定 ``date``（``YYYY-MM-DD``，
+        业务时区）时只返回当天。
+        """
+        filters = [
+            Conversation.created_by == account.id,
+            Conversation.invoke_from == InvokeFrom.SCHEDULE.value,
+            Conversation.schedule_task_id == schedule_task_id,
+            Conversation.is_deleted == False,
+        ]
+        conversations = (
+            self.db.session.query(Conversation)
+            .filter(*filters)
+            .order_by(desc(Conversation.created_at))
+            .limit(max(1, min(limit * 5, 2000)))
+            .all()
+        )
+        if not conversations:
+            return []
+
+        tz = _schedule_business_timezone()
+        wanted = str(date or "").strip()
+        if wanted:
+            conversations = [
+                item
+                for item in conversations
+                if _business_date_key(item.created_at, tz) == wanted
+            ][:limit]
+        else:
+            conversations = conversations[:limit]
+        if not conversations:
+            return []
+
+        # 批量取每个会话的最新一条消息（问 + 答摘要），避免 N+1
+        conversation_ids = [item.id for item in conversations]
+        messages = (
+            self.db.session.query(Message)
+            .filter(
+                Message.conversation_id.in_(conversation_ids),
+                Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
+                Message.is_deleted == False,
+            )
+            .order_by(desc(Message.created_at))
+            .all()
+        )
+        latest_by_conversation: dict[str, Message] = {}
+        for message in messages:
+            latest_by_conversation.setdefault(str(message.conversation_id), message)
+
+        results = []
+        for conversation in conversations:
+            message = latest_by_conversation.get(str(conversation.id))
+            results.append(
+                {
+                    "conversation_id": str(conversation.id),
+                    "name": conversation.name,
+                    "created_at": datetime_to_timestamp(conversation.created_at),
+                    "human_message": (getattr(message, "query", "") or "")[:200],
+                    "ai_message": (getattr(message, "answer", "") or "")[:200],
+                }
+            )
+        return results
 
     def get_message(self, message_id: UUID, account: Account) -> Message:
         """根据传递的消息id+账号，获取指定的消息"""
@@ -1245,7 +1441,7 @@ class ConversationService(BaseService):
                     [
                         InvokeFrom.ASSISTANT_AGENT.value,
                         InvokeFrom.DEBUGGER.value,
-                        InvokeFrom.SCHEDULE.value,
+                        # 定时任务会话不进搜索结果（与最近列表一致，改按任务聚合）
                     ]
                 ),
                 Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
@@ -1276,7 +1472,7 @@ class ConversationService(BaseService):
                     [
                         InvokeFrom.ASSISTANT_AGENT.value,
                         InvokeFrom.DEBUGGER.value,
-                        InvokeFrom.SCHEDULE.value,
+                        # 定时任务会话不进搜索结果（与最近列表一致，改按任务聚合）
                     ]
                 ),
                 Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
@@ -1363,11 +1559,10 @@ class ConversationService(BaseService):
             latest_message = latest_message_by_conversation.get(conversation.id)
             matched_message_entry = matched_message_by_conversation.get(conversation.id)
             preview_message = matched_message_entry["message"] if matched_message_entry else latest_message
+            # 定时任务会话不进搜索结果（查询侧已排除），故不再有 "schedule" 分支
             source_type = (
                 "assistant_agent"
                 if latest_message is None or latest_message.invoke_from == InvokeFrom.ASSISTANT_AGENT.value
-                else "schedule"
-                if latest_message.invoke_from == InvokeFrom.SCHEDULE.value
                 else "app_debugger"
             )
             app_id = ""

@@ -395,7 +395,7 @@ end
             raise NotFoundException("任务归属用户不存在")
 
         # 定时任务使用独立会话执行，避免污染用户真实会话
-        conversation = self._create_schedule_conversation(account)
+        conversation = self._create_schedule_conversation(account, schedule_task)
         original_conversation_id = account.assistant_agent_conversation_id
         try:
             assistant_service = current_app.injector.get(AssistantAgentService)
@@ -430,14 +430,23 @@ end
             except Exception:
                 logger.warning("恢复账号助手会话指针失败 account_id=%s", account.id, exc_info=True)
 
-    def _create_schedule_conversation(self, account: Account) -> Conversation:
-        """创建定时任务专用会话（归属用户但独立于其真实会话，invoke_from=schedule 与正常对话区分）"""
+    def _create_schedule_conversation(
+        self, account: Account, schedule_task: ScheduleTask
+    ) -> Conversation:
+        """创建定时任务专用会话（归属用户但独立于其真实会话，invoke_from=schedule 与正常对话区分）。
+
+        同时写入**任务归属**与**触发类型快照**（见 `Conversation` 模型注释）：
+        前者让会话列表能按任务聚合，后者让"单次任务不进列表"在任务被物理删除后
+        仍可判断。历史会话（本次改造前）两列为 NULL，属孤儿，聚合查询会跳过。
+        """
         assistant_agent_id = resolve_assistant_agent_app_id(self.db)
         return self.create(
             Conversation,
             app_id=assistant_agent_id,
             name="定时任务",
             invoke_from=InvokeFrom.SCHEDULE.value,
+            schedule_task_id=schedule_task.id,
+            schedule_trigger_type=str(schedule_task.trigger_type or ""),
             created_by=account.id,
         )
 

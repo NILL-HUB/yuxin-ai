@@ -55,6 +55,57 @@ def register_routes(quart_app):
         )
         return _ok(results)
 
+    @quart_app.get("/conversations/schedule-groups")
+    async def async_schedule_conversation_groups() -> Response:
+        """定时任务会话**按任务聚合**：任务卡（名称/频率/执行次数）+ 按天分组的日期列表。
+
+        为什么独立于 `/conversations/recent`：后者是"最近会话混排"语义（助手/调试/
+        公开应用逐条），而定时任务会话需要**按任务归属聚合**才可读。两者数据形态
+        不同，混在一起会破坏各自语义。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        raw_limit = request.args.get("limit") or 50
+        try:
+            limit = max(1, min(int(raw_limit), 200))
+        except ValueError:
+            limit = 50
+
+        results = await _to_thread(
+            _get_conversation_service().list_schedule_groups,
+            account,
+            limit=limit,
+        )
+        return _ok(results)
+
+    @quart_app.get("/conversations/schedule-groups/<uuid:task_id>/runs")
+    async def async_schedule_conversation_group_runs(task_id) -> Response:
+        """某定时任务的执行明细（可按业务时区日期过滤）。
+
+        ``date``（``YYYY-MM-DD``）为空时返回最近若干次执行。每项含 ``conversation_id``
+        —— 前端据此进入该次执行的上下文（读历史 + 继续对话）。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        raw_limit = request.args.get("limit") or 100
+        try:
+            limit = max(1, min(int(raw_limit), 200))
+        except ValueError:
+            limit = 100
+
+        results = await _to_thread(
+            _get_conversation_service().list_schedule_group_runs,
+            account,
+            task_id,
+            date=request.args.get("date") or "",
+            limit=limit,
+        )
+        return _ok(results)
+
     @quart_app.get("/conversations/<uuid:conversation_id>/messages")
     async def async_conversation_messages(conversation_id) -> Response:
         """async 会话消息分页：async session 直查，不占用工作线程。"""
