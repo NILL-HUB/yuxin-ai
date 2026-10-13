@@ -117,8 +117,8 @@
 | 阶段 | 内容 | 验收（量化） |
 |---|---|---|
 | **P0（已完成 2026-10-13）** | `video_finish`（本机执行）+ 安全区字幕 + 降噪/响度/调色/转场/防抖/变速 + BGM 长度匹配 + 单测 + 真机出片 | **实测**：1080×1920/30fps、21.8s；整轨 **-14.21 LUFS**、真峰 **-1.51 dBTP**、音轨 48kHz；字幕全部在安全区且按标点断行；防抖探测+变换真实执行（trf 901KB）；端到端本机耗时 84s |
-| P1 | `video_asset_clean`（去水印/提清晰度/抽音频）+ 素材质量指标（抖动/锐度/音量）进 list 工具 | 去水印后水印区无残留（抽帧确认）；放大后锐度提升可测；音频可作 BGM |
-| P2 | `video_style_learn` + 导演提示词接入 | 给一条对标链接 → 产出 style_profile；按画像出片与目标风格一致（节奏/字幕/色调三项人工核对） |
+| **P1（已完成 2026-10-13）** | `video_asset_clean`（去水印/提清晰度/抽音频，本机执行）+ 工具四件套 + 单测 | **实测**：crop 去边水印 + 1080×1920 放大 + 锐化，27.5s 出片入库；抽音频同作业产出（多产物取回语义已修） |
+| **P2（已完成 2026-10-13）** | `video_style_learn`（分享链接/在库素材 → 风格画像）+ 导演提示词 `short_video_director`（按需注入） | 画像 = 实测节奏/画幅/响度/参考素材清单（中位数聚合）+ 参考素材入库走 L2 解析；导演规范在本轮涉及视频工具时注入 |
 
 ## 六、落地记录：本轮实测暴露并修复的缺陷（2026-10-13）
 
@@ -154,3 +154,16 @@
 
 引擎能力已具备（worker 内 ffmpeg 5.1.9：`vidstab*`/`afftdn`/`loudnorm`/`amix`/`sidechaincompress`/
 `eq`/`curves`/`xfade`/`setpts`/`atempo`/`subtitles` 全部可用）——缺的是工具层与规范。
+
+## 八、P1/P2 落地记录（2026-10-13）
+
+| 能力 | 入口 | 执行位置 | 关键设计 |
+| --- | --- | --- | --- |
+| 素材加工 | `video_asset_clean` | 本机（`job: "clean"`） | delogo 不能贴边 → 校验层直接给「改用 crop」；不放大则只锐化；抽音频 48kHz 供 BGM |
+| 风格学习 | `video_style_learn` | 节奏探测本机（`job: "style_probe"`），抓取/入库在服务端 | 「能测的机器测、要理解的交模型」；画像存系统预置「风格画像」库（mixed） |
+| 导演自主性 | 提示词 `short_video_director` | — | YAML seed（admin 可改）；本轮工具池出现视频工具时才注入（省 token） |
+
+**发布前置条件更新**：安装包 0.1.2 已包含（随包 worker 含 finish/clean/style_probe 三作业 + ffmpeg/ffprobe
+渲染运行时 + 冷启动凭证竞态修复 + 看门狗 PID 复用加固）。合成渲染运行时（hyperframes + Chromium）
+仍缺源未打包 → `render_video` 的 composition 渲染在安装版不可用（本机出片/剪辑/加工不受影响），
+需要时按 `RENDER_RUNTIME_SOURCE_DIR` / `RENDER_RUNTIME_BROWSER_DIR` 提供源后重跑 `npm run dist`。

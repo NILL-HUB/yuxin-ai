@@ -1546,6 +1546,63 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 成片取回被拒 | `/artifact` 只认渲染前缀，精修目录是 `hf-local-finish-*` | 前缀收敛 `_WORK_DIR_PREFIXES` + 4 例单测 |
 
 ---
+## 11E. 内置工具：素材加工 `video_asset_clean`（去水印 / 提清晰度 / 抽音频）
+
+用户原话：「网上找到的素材需要去水印，然后提升清晰度」「音频也需要根据视频长度进行选择性
+片段裁剪使用」。前者由本工具完成；后者由 `video_finish` 的 BGM 按成片长度 atrim/循环完成，
+本工具负责**把音频从素材里抽出来**（48kHz m4a，可直接当 BGM）。
+
+| 项 | 值 |
+| --- | --- |
+| provider | `video_edit_tools`（第六件） |
+| 执行位置 | **用户电脑**（与成片精修同通道：`job: "clean"`）。放大与去水印都要重编码整条素材，属重任务 |
+| 命令构造 | `api/internal/core/video/ffmpeg_asset.py`（纯函数 + 校验） |
+| 落库 | 默认回**素材同库**（`store_local_artifact(base=...)`）；可指定 `target_knowledge_base_id` |
+
+**两条去水印通道**（工具会提前给出可读错误，不把 ffmpeg 原始报错甩给用户）：
+
+| 水印位置 | 通道 | 约束 |
+| --- | --- | --- |
+| 画面内部 | `delogo` 插值抹除 | **不能贴边**（ffmpeg 报 `Logo area is outside of the frame`）→ 校验层直接拒绝并建议改用 crop |
+| 贴边 | `crop` 裁掉边条 | 裁后至少 64px |
+
+**提清晰度**：`scale`（lanczos）+ `unsharp`；不放大时只做锐化（放大是重活，非必要不做）。
+`width/height`（目标尺寸）与 `scale`（倍率）二选一。
+
+**多产物清理语义**（2026-10-13 实测缺陷）：素材加工同时产出视频与音频、放在同一工作目录，
+而 `/artifact` 原本「取走即清理目录」→ 先取视频后音频被一起删掉（`产物不存在或已被清理`）。
+现由调用方通过 `cleanup: false` 延后清理（最后一个产物取走时才清目录）。
+
+## 11F. 内置工具：风格学习 `video_style_learn`（对标账号 → 风格画像）
+
+用户原话：「用户给出分享链接，小钰可以自己去学习目标账号的剪辑风格和内容风格，然后根据
+用户提供的主题主动完成内容的创作」。工具按「**能测的机器测、要理解的交模型**」分层：
+
+| 层 | 内容 | 谁来做 |
+| --- | --- | --- |
+| 可测量 | 节奏（切点密度/平均镜头长度）、画幅/帧率、时长、响度、抽帧 | 本工具：**本机执行**（切点检测要完整解码整条参考视频，属重任务；`job: "style_probe"`） |
+| 要理解 | 文案风格、内容结构（钩子/价值点/CTA）、字幕视觉样式 | 参考视频入库后走既有 L2 解析（ASR 转写 + 视觉时间线）；字幕样式可对抽帧用 `vision_analyze` |
+
+- 命令与画像组装：`api/internal/core/video/ffmpeg_style.py`（切点解析 / 节奏归纳 / 画像聚合 / Markdown 渲染，均纯函数）。
+- 聚合口径：节奏取**中位数**（不被一条异常样本带偏）、画幅取众数、响度取中位数。
+- 输入两种：`link`（分享链接/直链，best-effort 解析 `playAddr`/`url_list`/`og:video`/`<video src>`；抓不到时给可读提示，
+  不瞎猜）或 `document_ids`（已在库参考素材）。
+- 产物：`style_profile`（JSON + Markdown 文档，含 JSON 代码块便于程序化复用）+ 参考素材，
+  统一存入**系统预置「风格画像」库**（`get_or_create_style_profile_base`，mixed 类型：素材库多为
+  video 板块（硬约束只允许视频扩展名），画像 .md 会被拒；成品库又禁止上传，故按需建 mixed 库）。
+
+### 11F.1 导演提示词 `short_video_director`（按需注入）
+
+提示词内容存 `api/internal/core/prompts/system_prompts.yaml`（YAML seed，admin 可改），
+覆盖六条纪律：先看素材再动手（禁止猜素材名）、素材缺什么自己去补（找/生成 + 去水印加工）、
+成片硬指标（每段 2–5s、转场 0.3–0.5s、字幕 ≤14 字、-14 LUFS、BGM -18dB ducking、钩子 3 秒内）、
+有风格画像就按画像来、重任务在用户电脑上跑、交付要说清做了什么。
+
+**注入条件**（`assistant_agent_service._build_director_section`）：本轮工具池**选中或近失**的工具名
+命中视频工具集合（`_VIDEO_TOOL_NAMES`）时才追加——导演规范有几百字，与视频无关的对话不该背上这份 token。
+代码只负责「什么时候注入」，内容归提示词库。
+
+---
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：

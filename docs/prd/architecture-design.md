@@ -1014,6 +1014,31 @@ api/internal/core/prompts/
 4. 查询失败时调用方使用兜底 prompt（如 `_FALLBACK_CONDUCTOR_PROMPT`）
 
 
+## 25A. 登录会话策略：按客户端类型隔离（2026-10-13）
+
+**问题**：登录签发此前是「一次登录吊销该账号全部会话」——网页端登录会把桌面端顶下线，桌面端随即
+`设备注册失败: http_401`，本机能力（文件/终端/浏览器/视频出片）整条不可用，而客户端界面看不出异常。
+
+**现策略**：会话表 `account_session.client_type`（`web` / `desktop` / `mobile`）承担隔离维度——
+
+| 项 | 规则 |
+| --- | --- |
+| 类型来源（单一权威） | `AccountService._resolve_client_type()`：显式头 `X-Client-Type`（白名单）> User-Agent 推断（Electron→desktop；Android/iPhone/iPad→mobile）> `web`。与 `_resolve_client_ip/_resolve_user_agent` 同处实现 |
+| 登录吊销 | 按类型收窄：只顶掉**同类型**的旧会话；同环境内仍是单会话（网页重登顶掉网页、桌面重登顶掉桌面） |
+| 设备管理页「退出其它设备」 | 不传 `client_type` → 保持吊销**全部**会话的显式语义 |
+| 桌面端注入 | Electron 主进程 `webRequest.onBeforeSendHeaders` 单点注入 `X-Client-Type: desktop`（前端与网页共用同一份 UI，无需改造）；CORS 允许头同步放行 |
+| 手机端 | Capacitor WebView 的 UA 命中 Android/iPhone → 推断为 `mobile`，无需改造 |
+
+迁移 `b91ffaac5f5a`（新增列 + 复合索引 + 按 UA 回填存量：含 Electron 判为 desktop，其余 web）。
+
+**连带修复**（同批，桌面端 0.1.2）：
+
+- **冷启动清凭证竞态**：界面首批请求可能早于「主进程凭证回填 localStorage」，无 token 收到 401 即触发
+  登出 → 把主进程 safeStorage 里**有效**的凭证删除并吊销本机设备。现改为「先回填凭证再挂载界面」，
+  且**无 token 的 401 不清凭证**（语义边界：只有确实带了 token 的 401 才代表凭证失效）。
+- **worker 孤儿占端口**：宿主被杀后 Windows 复用其 PID，看门狗只认 PID 会永远判「宿主存活」→ worker
+  永不自退并占住 8765-8769，后续实例被迫漂移端口。现按「PID + 宿主镜像路径」双重校验。
+
 ## 26. 已确认决策与后续讨论点
 
 > 内容已拆分至子文档，本节为标题索引。
