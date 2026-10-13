@@ -398,3 +398,37 @@ def test_finish_escapes_subtitle_path():
     )
     graph = cmd[cmd.index("-filter_complex") + 1]
     assert "subtitles=filename='C\:/w/sub.ass'" in graph, graph
+
+
+# ── 调色预设别名归一（2026-10-13 实测：模型写 "warm" 被拒 → 整链卡死） ──────
+
+
+def test_grade_aliases_normalize_natural_wording():
+    """模型写自然说法（warm/暖/冷调…）应被归一为规范预设，而不是直接拒绝。"""
+    from internal.core.video.ffmpeg_finish import normalize_plan
+
+    for raw, expected in (
+        ("warm", "warm_soft"),
+        ("Warm_Soft", "warm_soft"),
+        ("暖调", "warm_soft"),
+        ("clean", "clean_cool"),
+        ("冷调", "clean_cool"),
+        ("鲜艳", "vivid"),
+        ("不调色", "none"),
+    ):
+        plan = normalize_plan({
+            "clips": [{"document_id": "d1", "in_sec": 0, "out_sec": 3, "grade": raw}],
+        })
+        assert plan["clips"][0]["grade"] == expected, raw
+
+
+def test_unknown_grade_still_rejected_with_readable_message():
+    """真正非法的值仍要拦下（并给出可选值），避免静默产出错误风格。"""
+    import pytest
+
+    from internal.core.video.ffmpeg_finish import normalize_plan
+
+    with pytest.raises(ValueError, match="grade 非法"):
+        normalize_plan({
+            "clips": [{"document_id": "d1", "in_sec": 0, "out_sec": 3, "grade": "赛博朋克"}],
+        })

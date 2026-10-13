@@ -42,6 +42,18 @@ __all__ = [
     "atempo_chain",
 ]
 
+# 调色预设别名 → 规范值（**单一权威**：模型常写自然说法，如 "warm"/"暖"）。
+# 2026-10-13 实测：小钰写 `grade: "warm"` 被严格校验拒绝，它没有改就重试到迭代超限，
+# 整条出片链路因此卡死。风格枚举属「意图明确、写法自由」的一类，宜归一而非硬拒。
+GRADE_ALIASES: dict[str, str] = {
+    "warm": "warm_soft", "warmsoft": "warm_soft", "暖": "warm_soft", "暖调": "warm_soft",
+    "soft": "warm_soft", "温馨": "warm_soft",
+    "cool": "clean_cool", "coolclean": "clean_cool", "冷": "clean_cool", "冷调": "clean_cool",
+    "clean": "clean_cool", "清爽": "clean_cool",
+    "vivid": "vivid", "鲜艳": "vivid", "饱和": "vivid", "高饱和": "vivid",
+    "none": "none", "无": "none", "原色": "none", "不调色": "none",
+}
+
 # 调色预设：仅用 eq/colorbalance（轻量、可叠加、不引入 LUT 文件依赖）
 GRADE_PRESETS: dict[str, str] = {
     "none": "",
@@ -119,7 +131,11 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
             raise ValueError(
                 f"clips[{index}].speed 需在 {_SPEED_MIN}–{_SPEED_MAX} 之间"
             )
-        grade = str(raw.get("grade") or "none").strip() or "none"
+        grade_raw = str(raw.get("grade") or "none").strip() or "none"
+        # 先按别名归一（大小写/下划线不敏感），再做严格校验
+        grade = GRADE_ALIASES.get(
+            grade_raw.lower().replace("_", "").replace("-", ""), grade_raw
+        )
         if grade not in GRADE_PRESETS:
             raise ValueError(
                 f"clips[{index}].grade 非法：{grade}（可选 {sorted(GRADE_PRESETS)}）"
