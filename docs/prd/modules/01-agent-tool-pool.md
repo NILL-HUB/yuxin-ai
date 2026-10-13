@@ -1511,6 +1511,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | composition 渲染 `render_video` | 用户电脑（既有） | Node + Chromium + ffmpeg；**云端回退默认关** |
 | 裁剪 `video_trim` / 拼接 `video_concat` / 时间线重建 `video_reassemble` | 服务端 Celery | **流拷贝**（`-c copy`，秒级 IO，不重编码）：下放本机反而要把同一份素材先送设备再传回，带宽更贵 |
 | 语音转写 ASR / 视觉解析（L2 与 `vision_analyze`） | 服务端 Celery | 模型只部署在服务端，属平台既有能力 |
+| AI 视频生成 `bailian_video_generate` | 服务端 Celery（**异步提交 + 轮询回调**，见 §11F.2） | 第三方云 API，本机无法替代；长等待已消除，worker 只做秒级提交与秒级查状态 |
 
 **字幕烧录本机化的附带收益**：libass 缺字体时**静默不渲染**（退出码仍为 0）的假成功风险，
 从「服务端镜像是否装了 fonts-noto-cjk」变为「设备字体 + 本机自检」——worker 会渲染一帧
@@ -1610,6 +1611,28 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - 产物：`style_profile`（JSON + Markdown 文档，含 JSON 代码块便于程序化复用）+ 参考素材，
   统一存入**系统预置「风格画像」库**（`get_or_create_style_profile_base`，mixed 类型：素材库多为
   video 板块（硬约束只允许视频扩展名），画像 .md 会被拒；成品库又禁止上传，故按需建 mixed 库）。
+
+### 11F.2 第三方长任务的异步化：提交 + 轮询回调（2026-10-13）
+
+**判据**：任何「等第三方出结果」的调用都不得占着线程等——长等待一律拆成
+「秒级提交 → 落库 → 周期轮询 → 完成后回调（入库 + 回填对话消息）」。
+
+| 能力 | 旧形态（问题） | 现形态 |
+| --- | --- | --- |
+| AI 视频生成 `bailian_video_generate` | `bl video generate --download` 同步轮询，**一个 Celery worker 被绑住最长 55 分钟**（实测峰值排队约 25 分钟） | `--async` 提交（实测 **0.6~0.8s** 返回 task_id）→ 落 `ai_video_job` → beat 每分钟 `poll_ai_video_jobs` 查状态（实测 **0.8s/次**）→ `succeeded` 才 `bl video download` 取件入库并回填 |
+
+实现要点（都在 `internal/service/bailian_video_service.py` + `internal/task/bailian_video_tasks.py`）：
+
+- **状态机**：`submitted → running → succeeded | failed | expired`；超过 3 小时未完成判 `expired` 并通知
+  （不再「永远等一个不来的结果」）；失败与超期都走既有通知通道回告用户可读原因。
+- **轮询租约**：`updated_at` 20s 内的作业本轮跳过，beat 重叠执行时不重复查询/重复下载。
+- **单作业异常隔离**：一个作业查询失败只回滚该次事务，不阻断同批其它作业。
+- **重复提交防护**：`(provider, task_id)` 部分唯一索引；冲突时回滚并复用既有作业（不重复计费/重复回填）。
+- **可恢复**：作业落库而非只放 Redis——进程重启后未完成作业仍会被轮询到。
+- **CLI 输出解析必须按括号深度扫描**（实测缺陷）：真实 `bl video task get --output json` 是**多行** JSON，
+  成功结果还含嵌套对象；用正则（且漏 DOTALL）会解析失败 → 状态永远判成 unknown → **永不下载**。
+- **裸状态码要转人话**：百炼对不存在的任务返回 `task_status: UNKNOWN`，直出用户只会看到 "UNKNOWN"，
+  现映射为「任务在百炼侧不存在或状态未知（可能已过期）」。
 
 ### 11F.1 导演提示词 `short_video_director`（按需注入）
 

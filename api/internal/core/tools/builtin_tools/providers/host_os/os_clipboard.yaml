@@ -1,0 +1,13 @@
+name: os_clipboard
+label: 本机剪贴板
+description: 读取本机系统剪贴板（用户刚复制的内容，直接整理不用再粘贴一遍），或把整理好的文本写入剪贴板供用户随后粘贴。
+params: []
+task_keywords:
+  - 剪贴板
+  - 复制
+  - 粘贴
+  - 我刚复制
+  - 复制的内容
+  - clipboard
+  - copy
+  - paste

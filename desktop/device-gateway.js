@@ -21,6 +21,7 @@ const ALLOWED_DISPATCH_PURPOSES = new Set([
   '/recycle',
   '/snapshot',
   '/exec',
+  '/system',
   '/browser',
   '/control',
   '/render',

@@ -3,3 +3,6 @@
 - os_snapshot
 - os_terminal
 - os_workspace_scope
+- os_system_inspect
+- os_clipboard
+- os_notify

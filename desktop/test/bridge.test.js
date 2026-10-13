@@ -151,6 +151,30 @@ test('bridge forwards /exec to os worker /exec with worker token', async () => {
   }
 })
 
+test('bridge forwards /system to os worker /system with worker token', async () => {
+  let seen = null
+  const { server, port } = await stubWorker('{}', (call) => {
+    seen = call
+  })
+  const bridge = createBridge({
+    token: 'secret',
+    systemPort: port,
+    systemToken: 'os-token',
+  })
+  const bridgePort = await listen(bridge)
+  try {
+    const result = await request(bridgePort, '/system', 'secret')
+    assert.equal(result.status, 200)
+    assert.ok(seen, '请求应被转发到 worker')
+    assert.equal(seen.path, '/system')
+    assert.equal(seen.authorization, 'Bearer os-token')
+    assert.deepEqual(seen.body, {})
+  } finally {
+    bridge.close()
+    server.close()
+  }
+})
+
 test('bridge forwards /render to render worker with worker token', async () => {
   let seen = null
   const { server, port } = await stubWorker('{}', (call) => {

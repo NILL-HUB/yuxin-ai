@@ -1,0 +1,14 @@
+name: os_notify
+label: 本机通知
+description: 在用户电脑上弹出 Windows 系统通知（标题+正文）；用于长任务完成后提醒用户，用户离开电脑回来也能看到。
+params: []
+task_keywords:
+  - 通知
+  - 提醒
+  - 弹窗
+  - 完成后提醒
+  - 跑完告诉我
+  - 导出完
+  - notify
+  - notification
+  - reminder

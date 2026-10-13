@@ -23,6 +23,11 @@ function createBridge(options = {}) {
       token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
       path: '/exec',
     },
+    '/system': {
+      port: Number(options.systemPort || process.env.OS_AUTOMATION_PORT || 8765),
+      token: options.systemToken || process.env.OS_AUTOMATION_TOKEN || '',
+      path: '/system',
+    },
     '/browser': {
       port: Number(options.browserPort || process.env.BROWSER_AUTOMATION_PORT || 8766),
       token: options.browserToken || process.env.BROWSER_AUTOMATION_TOKEN || '',

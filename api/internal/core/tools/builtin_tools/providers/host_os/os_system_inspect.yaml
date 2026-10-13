@@ -1,0 +1,24 @@
+name: os_system_inspect
+label: 本机系统信息
+description: 查询本机进程列表（按内存/CPU/名称排序）、显示器布局与 DPI 缩放、注册表读取（子键/值）；用于排查电脑卡顿/谁占内存、多屏坐标与缩放、查系统配置与开机自启动项。全部只读，不改系统状态。
+params: []
+task_keywords:
+  - 进程
+  - 任务管理器
+  - 占内存
+  - 内存占用
+  - 吃CPU
+  - 卡顿
+  - 卡死
+  - 显示器
+  - 屏幕
+  - 分辨率
+  - 缩放
+  - DPI
+  - 多屏
+  - 副屏
+  - 注册表
+  - 自启动
+  - process
+  - display
+  - registry

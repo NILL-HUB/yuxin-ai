@@ -107,6 +107,10 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("host_os", "os_recycle_bin"),
     ("host_os", "os_snapshot"),
     ("host_os", "os_workspace_scope"),
+    # 本机系统能力（进程/显示器/注册表读、剪贴板、系统通知）
+    ("host_os", "os_system_inspect"),
+    ("host_os", "os_clipboard"),
+    ("host_os", "os_notify"),
     # GUI / 浏览器自动化
     ("computer_control", "computer_action"),
     ("browser_automation", "browser_action"),

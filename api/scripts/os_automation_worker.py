@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -2839,6 +2840,385 @@ def _exec_operation(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# /system 端点：系统信息与系统操作（进程 / 显示器 / 注册表 / 剪贴板 / 通知）
+#
+# 安全模型：
+# - 只读 op（process_list / display_info / registry_get / registry_list /
+#   clipboard_get）无副作用，免确认；
+# - 写 op（process_kill / registry_set / registry_delete / clipboard_set）由
+#   平台侧工具确认卡把关，worker 侧再对不可恢复操作做 fail-closed 守卫
+#   （关键系统进程黑名单、注册表敏感区域黑名单），命中即拒绝执行；
+# - Windows 专属 op 在非 Windows 主机返回结构化错误（不在启动期硬依赖）。
+# ──────────────────────────────────────────────────────────────────────────────
+
+# 关键系统进程：终止会直接导致系统不稳定/崩溃，一律拒绝（名称不区分大小写）
+_SYSTEM_PROTECTED_PROCESSES = frozenset({
+    "system", "system idle process", "registry", "memory compression",
+    "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe",
+    "lsass.exe", "lsaiso.exe", "fontdrvhost.exe", "dwm.exe",
+})
+
+# 注册表敏感区域：写入/删除一律拒绝（路径子串，大小写不敏感）
+_REGISTRY_WRITE_DENY_SUBSTRINGS = (
+    "\\sam",            # 账户数据库
+    "\\security",       # 安全策略
+    "\\lsa",            # 本地安全机构
+    "\\winlogon",       # 登录外壳/劫持高发点
+    "\\image file execution options",  # IFEO 劫持高发点
+    "\\currentversion\\policies",      # 系统策略（应走管理渠道）
+)
+
+_REGISTRY_WRITE_ALLOWED_HKLM_PREFIXES = ("software",)
+
+
+def _system_require_windows() -> dict[str, Any] | None:
+    """Windows 专属 op 的平台守卫（非 Windows 主机返回结构化错误）。"""
+    if os.name != "nt":
+        return {"ok": False, "error": "该操作仅支持 Windows 主机"}
+    return None
+
+
+def _system_process_list(payload: dict[str, Any]) -> dict[str, Any]:
+    """列出本机进程（只读）：name_filter 子串过滤，sort_by=memory/cpu/name，limit<=50。"""
+    try:
+        import psutil
+    except Exception:
+        return {"ok": False, "error": "缺少 psutil 依赖（进程能力不可用）"}
+
+    sort_by = str(payload.get("sort_by") or "memory").strip().lower()
+    if sort_by not in {"memory", "cpu", "name"}:
+        sort_by = "memory"
+    try:
+        limit = int(payload.get("limit") or 20)
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, 50))
+    name_filter = str(payload.get("name_filter") or "").strip().lower()
+
+    rows: list[dict[str, Any]] = []
+    try:
+        # cpu_percent 首次调用恒为 0：先对全部进程预热，再间隔采样取值
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                proc.cpu_percent(None)
+            except Exception:
+                continue
+        time.sleep(0.2)
+        for proc in psutil.process_iter(["pid", "name", "memory_info"]):
+            try:
+                name = str(proc.info.get("name") or "")
+                if name_filter and name_filter not in name.lower():
+                    continue
+                memory_info = proc.info.get("memory_info")
+                rows.append({
+                    "pid": int(proc.info.get("pid") or 0),
+                    "name": name,
+                    "cpu_percent": round(float(proc.cpu_percent(None) or 0.0), 1),
+                    "memory_mb": round((getattr(memory_info, "rss", 0) or 0) / (1024 * 1024), 1),
+                })
+            except Exception:
+                continue
+    except Exception as exc:
+        return {"ok": False, "error": f"读取进程列表失败: {exc}"}
+
+    if sort_by == "name":
+        rows.sort(key=lambda row: row["name"].lower())
+    elif sort_by == "cpu":
+        rows.sort(key=lambda row: row["cpu_percent"], reverse=True)
+    else:
+        rows.sort(key=lambda row: row["memory_mb"], reverse=True)
+    return {"ok": True, "processes": rows[:limit], "total": len(rows), "sort_by": sort_by}
+
+
+def _system_display_info(payload: dict[str, Any]) -> dict[str, Any]:
+    """报告显示器布局与 DPI（只读）。"""
+    del payload
+    guard = _system_require_windows()
+    if guard:
+        return guard
+    import ctypes
+    from ctypes import wintypes
+
+    # best-effort：让枚举结果使用物理像素坐标（与截图/交互坐标一致；失败忽略）
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+
+    user32 = ctypes.windll.user32
+    shcore = getattr(ctypes.windll, "shcore", None)
+
+    class RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", wintypes.LONG),
+            ("top", wintypes.LONG),
+            ("right", wintypes.LONG),
+            ("bottom", wintypes.LONG),
+        ]
+
+    class MONITORINFOEXW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", RECT),
+            ("rcWork", RECT),
+            ("dwFlags", wintypes.DWORD),
+            ("szDevice", wintypes.WCHAR * 32),
+        ]
+
+    monitors: list[dict[str, Any]] = []
+    monitor_enum_proc = ctypes.WINFUNCTYPE(
+        ctypes.c_int, wintypes.HANDLE, wintypes.HDC, ctypes.POINTER(RECT), wintypes.LPARAM
+    )
+
+    def _collect(hmonitor, _hdc, _rect, _lparam):
+        info = MONITORINFOEXW()
+        info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+        if not user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+            return 1
+        dpi_x = 96
+        if shcore is not None:
+            try:
+                dx, dy = wintypes.UINT(), wintypes.UINT()
+                if shcore.GetDpiForMonitor(hmonitor, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0 and dx.value:
+                    dpi_x = int(dx.value)
+            except Exception:
+                pass
+        bounds = info.rcMonitor
+        work = info.rcWork
+        monitors.append({
+            "index": len(monitors),
+            "device": str(info.szDevice),
+            "primary": bool(info.dwFlags & 1),
+            "resolution": f"{bounds.right - bounds.left}x{bounds.bottom - bounds.top}",
+            "bounds": {
+                "left": bounds.left,
+                "top": bounds.top,
+                "right": bounds.right,
+                "bottom": bounds.bottom,
+            },
+            "work_area": {
+                "left": work.left,
+                "top": work.top,
+                "right": work.right,
+                "bottom": work.bottom,
+            },
+            "effective_dpi": dpi_x,
+            "scale": round(dpi_x / 96.0, 2),
+        })
+        return 1
+
+    try:
+        user32.EnumDisplayMonitors(None, None, monitor_enum_proc(_collect), 0)
+    except Exception as exc:
+        return {"ok": False, "error": f"读取显示器信息失败: {exc}"}
+    return {"ok": True, "monitors": monitors, "count": len(monitors)}
+
+
+def _registry_hive_value(name: str):
+    """解析 hive 名到 winreg 常量（仅 Windows；调用方需先过平台守卫）。"""
+    import winreg
+
+    hives = {
+        "HKCU": winreg.HKEY_CURRENT_USER,
+        "HKLM": winreg.HKEY_LOCAL_MACHINE,
+    }
+    return hives.get(str(name or "").strip().upper())
+
+
+def _registry_value_to_json(value: Any) -> Any:
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    return value
+
+
+def _registry_type_name(value_type: int) -> str:
+    import winreg
+
+    for name in (
+        "REG_SZ", "REG_EXPAND_SZ", "REG_BINARY", "REG_DWORD",
+        "REG_QWORD", "REG_MULTI_SZ", "REG_NONE",
+    ):
+        if getattr(winreg, name, None) == value_type:
+            return name
+    return f"UNKNOWN({value_type})"
+
+
+def _system_registry_get(payload: dict[str, Any]) -> dict[str, Any]:
+    """读取注册表单个值（只读）。"""
+    guard = _system_require_windows()
+    if guard:
+        return guard
+    import winreg
+
+    hive = _registry_hive_value(str(payload.get("hive") or "HKCU"))
+    if hive is None:
+        return {"ok": False, "error": "hive 仅支持 HKCU/HKLM"}
+    path = str(payload.get("path") or "").strip()
+    if not path:
+        return {"ok": False, "error": "path 不能为空"}
+    name = str(payload.get("name") or "").strip()
+    try:
+        with winreg.OpenKey(hive, path, 0, winreg.KEY_READ) as key:
+            value, value_type = winreg.QueryValueEx(key, name)
+    except FileNotFoundError:
+        return {"ok": True, "exists": False}
+    except OSError as exc:
+        return {"ok": False, "error": f"读取注册表失败: {exc}"}
+    return {
+        "ok": True,
+        "exists": True,
+        "value": _registry_value_to_json(value),
+        "type": _registry_type_name(value_type),
+    }
+
+
+def _system_registry_list(payload: dict[str, Any]) -> dict[str, Any]:
+    """列出注册表键的子键与值（只读，单键上限 200 条）。"""
+    guard = _system_require_windows()
+    if guard:
+        return guard
+    import winreg
+
+    hive = _registry_hive_value(str(payload.get("hive") or "HKCU"))
+    if hive is None:
+        return {"ok": False, "error": "hive 仅支持 HKCU/HKLM"}
+    path = str(payload.get("path") or "").strip()
+    if not path:
+        return {"ok": False, "error": "path 不能为空"}
+
+    subkeys: list[str] = []
+    values: list[dict[str, Any]] = []
+    try:
+        with winreg.OpenKey(hive, path, 0, winreg.KEY_READ) as key:
+            index = 0
+            while len(subkeys) < 200:
+                try:
+                    subkeys.append(winreg.EnumKey(key, index))
+                except OSError:
+                    break
+                index += 1
+            index = 0
+            while len(values) < 200:
+                try:
+                    value_name, value, value_type = winreg.EnumValue(key, index)
+                except OSError:
+                    break
+                values.append({
+                    "name": str(value_name),
+                    "type": _registry_type_name(value_type),
+                    "value": _registry_value_to_json(value),
+                })
+                index += 1
+    except FileNotFoundError:
+        return {"ok": True, "exists": False, "subkeys": [], "values": []}
+    except OSError as exc:
+        return {"ok": False, "error": f"读取注册表失败: {exc}"}
+    return {"ok": True, "exists": True, "subkeys": subkeys, "values": values}
+
+
+def _system_clipboard_get(payload: dict[str, Any]) -> dict[str, Any]:
+    """读取系统剪贴板文本（只读；内容会进入对话上下文）。"""
+    del payload
+    try:
+        import pyperclip
+    except Exception:
+        return {"ok": False, "error": "缺少剪贴板依赖（pyperclip）"}
+    try:
+        text = str(pyperclip.paste() or "")
+    except Exception as exc:
+        return {"ok": False, "error": f"读取剪贴板失败: {exc}"}
+    return {"ok": True, "text": text, "length": len(text)}
+
+
+def _system_clipboard_set(payload: dict[str, Any]) -> dict[str, Any]:
+    """写入系统剪贴板文本（上限 10000 字符）。"""
+    text = str(payload.get("text") or "")
+    if not text:
+        return {"ok": False, "error": "text 不能为空"}
+    if len(text) > 10000:
+        return {"ok": False, "error": "text 超长（上限 10000 字符）"}
+    try:
+        import pyperclip
+    except Exception:
+        return {"ok": False, "error": "缺少剪贴板依赖（pyperclip）"}
+    try:
+        pyperclip.copy(text)
+    except Exception as exc:
+        return {"ok": False, "error": f"写入剪贴板失败: {exc}"}
+    return {"ok": True, "length": len(text)}
+
+
+def _system_notify(payload: dict[str, Any]) -> dict[str, Any]:
+    """发送 Windows 系统通知（toast）。文本经 base64 传递，避免 PowerShell 引号与编码坑。"""
+    guard = _system_require_windows()
+    if guard:
+        return guard
+    title = str(payload.get("title") or "").strip() or "钰见我"
+    message = str(payload.get("message") or "").strip()
+    if not message:
+        return {"ok": False, "error": "message 不能为空"}
+    title = title[:64]
+    message = message[:256]
+    title_b64 = base64.b64encode(title.encode("utf-8")).decode("ascii")
+    message_b64 = base64.b64encode(message.encode("utf-8")).decode("ascii")
+    script = (
+        "$ErrorActionPreference='Stop';"
+        f"$title=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{title_b64}'));"
+        f"$msg=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{message_b64}'));"
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
+        "$tpl=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
+        "[Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
+        "$texts=$tpl.GetElementsByTagName('text');"
+        "$texts.Item(0).AppendChild($tpl.CreateTextNode($title)) | Out-Null;"
+        "$texts.Item(1).AppendChild($tpl.CreateTextNode($msg)) | Out-Null;"
+        "$toast=New-Object Windows.UI.Notifications.ToastNotification $tpl;"
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('钰见我').Show($toast);"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            timeout=20,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"发送系统通知失败: {exc}"}
+    if proc.returncode != 0:
+        stderr = (proc.stderr or b"").decode("utf-8", "replace").strip()[:300]
+        return {"ok": False, "error": f"发送系统通知失败: {stderr or f'退出码 {proc.returncode}'}"}
+    return {"ok": True}
+
+
+def _system_operation(payload: dict[str, Any]) -> dict[str, Any]:
+    op = str(payload.get("op") or "").strip().lower()
+    if op == "process_list":
+        return _system_process_list(payload)
+    if op == "display_info":
+        return _system_display_info(payload)
+    if op == "registry_get":
+        return _system_registry_get(payload)
+    if op == "registry_list":
+        return _system_registry_list(payload)
+    if op == "clipboard_get":
+        return _system_clipboard_get(payload)
+    if op == "clipboard_set":
+        return _system_clipboard_set(payload)
+    if op == "notify":
+        return _system_notify(payload)
+    return {
+        "ok": False,
+        "error": (
+            "op 必须为 process_list/display_info/registry_get/registry_list/"
+            "clipboard_get/clipboard_set/notify"
+        ),
+    }
+
+
 class OsAutomationHandler(BaseHTTPRequestHandler):
     server_version = "YujianwoOSAutomation/0.1"
 
@@ -2890,7 +3270,7 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path not in {"/file", "/recycle", "/snapshot", "/exec"}:
+        if parsed.path not in {"/file", "/recycle", "/snapshot", "/exec", "/system"}:
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
         if not self._authorized():
@@ -2918,6 +3298,10 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/exec":
                 result = _exec_operation(payload)
+                self._send_json(200, result)
+                return
+            if parsed.path == "/system":
+                result = _system_operation(payload)
                 self._send_json(200, result)
                 return
         except Exception as exc:

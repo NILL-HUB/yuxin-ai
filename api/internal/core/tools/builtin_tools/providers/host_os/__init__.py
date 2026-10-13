@@ -3,6 +3,9 @@ from .os_recycle_bin import os_recycle_bin
 from .os_snapshot import os_snapshot
 from .os_terminal import os_terminal
 from .os_workspace_scope import os_workspace_scope
+from .os_system_inspect import os_system_inspect
+from .os_clipboard import os_clipboard
+from .os_notify import os_notify
 
 __all__ = [
     "os_file_task",
@@ -10,4 +13,7 @@ __all__ = [
     "os_snapshot",
     "os_terminal",
     "os_workspace_scope",
+    "os_system_inspect",
+    "os_clipboard",
+    "os_notify",
 ]
