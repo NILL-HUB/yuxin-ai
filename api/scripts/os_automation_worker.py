@@ -2859,15 +2859,15 @@ _SYSTEM_PROTECTED_PROCESSES = frozenset({
     "lsass.exe", "lsaiso.exe", "fontdrvhost.exe", "dwm.exe",
 })
 
-# 注册表敏感区域：写入/删除一律拒绝（路径子串，大小写不敏感）
-_REGISTRY_WRITE_DENY_SUBSTRINGS = (
-    "\\sam",            # 账户数据库
-    "\\security",       # 安全策略
-    "\\lsa",            # 本地安全机构
-    "\\winlogon",       # 登录外壳/劫持高发点
-    "\\image file execution options",  # IFEO 劫持高发点
-    "\\currentversion\\policies",      # 系统策略（应走管理渠道）
-)
+# 注册表敏感区域：写入/删除一律拒绝（按**路径段**精确匹配，避免 "Samsung" 被 "sam" 子串误伤）
+_REGISTRY_WRITE_DENY_SEGMENTS = frozenset({
+    "sam",                            # 账户数据库
+    "security",                       # 安全策略
+    "lsa",                            # 本地安全机构
+    "winlogon",                       # 登录外壳 / 劫持高发点
+    "image file execution options",   # IFEO 劫持高发点
+    "policies",                       # 系统/用户策略（应走管理渠道）
+})
 
 _REGISTRY_WRITE_ALLOWED_HKLM_PREFIXES = ("software",)
 
@@ -3194,16 +3194,198 @@ def _system_notify(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True}
 
 
+def _process_kill_block_reason(pid: int, name: str) -> str:
+    """进程终止守卫：返回拒绝原因（空字符串=放行）。fail-closed。
+
+    保护对象：PID 0/4（系统空闲与内核）、worker 自身、worker 父进程（桌面端宿主）、
+    受保护名单内的系统关键进程（终止会直接导致系统不稳定）。
+    """
+    if pid in (0, 4):
+        return "系统关键进程（PID 0/4，终止会导致系统不稳定）"
+    if pid == os.getpid():
+        return "本机 worker 自身进程"
+    if pid == os.getppid():
+        return "桌面端宿主进程（worker 的父进程）"
+    if str(name or "").strip().lower() in _SYSTEM_PROTECTED_PROCESSES:
+        return f"系统关键进程（受保护名单: {name}）"
+    return ""
+
+
+def _registry_write_block_reason(hive_name: str, path: str) -> str:
+    """注册表写入/删除守卫：返回拒绝原因（空字符串=放行）。fail-closed。
+
+    规则：敏感路径段（SAM/SECURITY/Lsa/Winlogon/IFEO/Policies）一律拒绝；
+    HKLM 仅允许 Software 子树；HKCU 允许（用户级配置）。
+    """
+    normalized = str(path or "").strip().replace("/", "\\")
+    if not normalized:
+        return "path 不能为空"
+    segments = [seg.strip().lower() for seg in normalized.split("\\") if seg.strip()]
+    for segment in segments:
+        if segment in _REGISTRY_WRITE_DENY_SEGMENTS:
+            return f"注册表敏感区域（{segment}）禁止写入"
+    hive = str(hive_name or "").strip().upper()
+    if hive == "HKCU":
+        return ""
+    if hive == "HKLM":
+        if segments and segments[0] in _REGISTRY_WRITE_ALLOWED_HKLM_PREFIXES:
+            return ""
+        return "HKLM 仅允许写入 Software 子树"
+    return "hive 仅支持 HKCU/HKLM"
+
+
+def _system_process_kill(payload: dict[str, Any]) -> dict[str, Any]:
+    """终止进程（平台侧确认后调用；worker 侧对关键进程 fail-closed 拒绝）。"""
+    try:
+        import psutil
+    except Exception:
+        return {"ok": False, "error": "缺少 psutil 依赖（进程能力不可用）"}
+
+    raw_pid = payload.get("pid")
+    name = str(payload.get("name") or "").strip()
+    force = bool(payload.get("force"))
+    if raw_pid in (None, "") and not name:
+        return {"ok": False, "error": "pid 或 name 必须提供其一"}
+
+    targets: list[Any] = []
+    try:
+        if raw_pid not in (None, ""):
+            try:
+                targets.append(psutil.Process(int(raw_pid)))
+            except psutil.NoSuchProcess:
+                return {"ok": False, "error": f"进程不存在: PID {raw_pid}"}
+        else:
+            for proc in psutil.process_iter(["pid", "name"]):
+                try:
+                    if str(proc.info.get("name") or "").lower() == name.lower():
+                        targets.append(proc)
+                except Exception:
+                    continue
+            if not targets:
+                return {"ok": False, "error": f"未找到名为 {name} 的进程"}
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "pid 必须为整数"}
+    except Exception as exc:
+        return {"ok": False, "error": f"定位进程失败: {exc}"}
+
+    killed: list[dict[str, Any]] = []
+    blocked: list[dict[str, Any]] = []
+    for proc in targets:
+        try:
+            target_pid = int(proc.pid)
+            target_name = str(proc.name() or "")
+        except Exception:
+            continue
+        reason = _process_kill_block_reason(target_pid, target_name)
+        if reason:
+            blocked.append({"pid": target_pid, "name": target_name, "reason": reason})
+            continue
+        try:
+            if force:
+                proc.kill()
+            else:
+                proc.terminate()
+            killed.append({"pid": target_pid, "name": target_name})
+        except Exception as exc:
+            blocked.append({"pid": target_pid, "name": target_name, "reason": f"终止失败: {exc}"})
+
+    if not killed:
+        return {
+            "ok": False,
+            "blocked": True,
+            "reason": "所有目标进程均被守卫拒绝或终止失败",
+            "blocked_targets": blocked,
+        }
+    return {"ok": True, "killed": killed, "blocked_targets": blocked}
+
+
+def _system_registry_set(payload: dict[str, Any]) -> dict[str, Any]:
+    """写入/更新注册表值（平台侧确认后调用；worker 侧守卫 fail-closed）。"""
+    guard = _system_require_windows()
+    if guard:
+        return guard
+    import winreg
+
+    hive_name = str(payload.get("hive") or "HKCU")
+    path = str(payload.get("path") or "").strip()
+    name = str(payload.get("name") or "")
+    value_type_name = str(payload.get("type") or "REG_SZ").strip().upper()
+
+    reason = _registry_write_block_reason(hive_name, path)
+    if reason:
+        return {"ok": False, "blocked": True, "reason": reason}
+    hive = _registry_hive_value(hive_name)
+    if hive is None:
+        return {"ok": False, "error": "hive 仅支持 HKCU/HKLM"}
+
+    supported_types = {
+        "REG_SZ": (winreg.REG_SZ, str),
+        "REG_EXPAND_SZ": (winreg.REG_EXPAND_SZ, str),
+        "REG_DWORD": (winreg.REG_DWORD, int),
+        "REG_QWORD": (winreg.REG_QWORD, int),
+    }
+    if value_type_name not in supported_types:
+        return {"ok": False, "error": "type 仅支持 REG_SZ/REG_EXPAND_SZ/REG_DWORD/REG_QWORD"}
+    reg_type, caster = supported_types[value_type_name]
+    try:
+        cast_value = caster(payload.get("value"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": f"value 与类型 {value_type_name} 不匹配"}
+    try:
+        with winreg.CreateKeyEx(hive, path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, name, 0, reg_type, cast_value)
+    except OSError as exc:
+        return {"ok": False, "error": f"写入注册表失败: {exc}"}
+    return {"ok": True, "hive": hive_name.strip().upper(), "path": path, "name": name, "type": value_type_name}
+
+
+def _system_registry_delete(payload: dict[str, Any]) -> dict[str, Any]:
+    """删除注册表值或空键（不递归；平台侧确认后调用，worker 侧守卫 fail-closed）。"""
+    guard = _system_require_windows()
+    if guard:
+        return guard
+    import winreg
+
+    hive_name = str(payload.get("hive") or "HKCU")
+    path = str(payload.get("path") or "").strip()
+    name = str(payload.get("name") or "")
+
+    reason = _registry_write_block_reason(hive_name, path)
+    if reason:
+        return {"ok": False, "blocked": True, "reason": reason}
+    hive = _registry_hive_value(hive_name)
+    if hive is None:
+        return {"ok": False, "error": "hive 仅支持 HKCU/HKLM"}
+
+    try:
+        if name:
+            with winreg.OpenKey(hive, path, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, name)
+            return {"ok": True, "deleted": "value", "path": path, "name": name}
+        winreg.DeleteKey(hive, path)
+        return {"ok": True, "deleted": "key", "path": path}
+    except FileNotFoundError:
+        return {"ok": True, "deleted": "none", "reason": "目标不存在（已幂等）"}
+    except OSError as exc:
+        return {"ok": False, "error": f"删除注册表失败: {exc}（非空键需先删除其子键与值，本工具不递归）"}
+
+
 def _system_operation(payload: dict[str, Any]) -> dict[str, Any]:
     op = str(payload.get("op") or "").strip().lower()
     if op == "process_list":
         return _system_process_list(payload)
+    if op == "process_kill":
+        return _system_process_kill(payload)
     if op == "display_info":
         return _system_display_info(payload)
     if op == "registry_get":
         return _system_registry_get(payload)
     if op == "registry_list":
         return _system_registry_list(payload)
+    if op == "registry_set":
+        return _system_registry_set(payload)
+    if op == "registry_delete":
+        return _system_registry_delete(payload)
     if op == "clipboard_get":
         return _system_clipboard_get(payload)
     if op == "clipboard_set":
@@ -3213,8 +3395,8 @@ def _system_operation(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": False,
         "error": (
-            "op 必须为 process_list/display_info/registry_get/registry_list/"
-            "clipboard_get/clipboard_set/notify"
+            "op 必须为 process_list/process_kill/display_info/registry_get/registry_list/"
+            "registry_set/registry_delete/clipboard_get/clipboard_set/notify"
         ),
     }
 

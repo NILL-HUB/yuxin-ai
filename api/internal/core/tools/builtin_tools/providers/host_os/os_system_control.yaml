@@ -1,0 +1,19 @@
+name: os_system_control
+label: 本机系统操作
+description: 终止本机进程、写入/删除注册表值（高风险写操作，每次调用需用户确认）；关键系统进程与注册表敏感区域（SAM/SECURITY/Winlogon/IFEO/Policies 等）由 worker 侧守卫 fail-closed 拒绝。只读查询请用 os_system_inspect。
+params: []
+task_keywords:
+  - 结束进程
+  - 关掉进程
+  - 杀进程
+  - 终止进程
+  - 关闭程序
+  - 强制关闭
+  - 改注册表
+  - 写注册表
+  - 删除注册表
+  - 关掉自启动
+  - 开机自启动
+  - kill
+  - terminate
+  - registry

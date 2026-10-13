@@ -133,3 +133,90 @@ def test_clipboard_get_returns_error_when_dependency_missing(monkeypatch):
     result = _system_clipboard_get({})
     assert result["ok"] is False
     assert "pyperclip" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# 终止进程：守卫（fail-closed）与真跑（容器内可用）
+# ---------------------------------------------------------------------------
+
+
+def test_process_kill_block_reason_protects_system_processes():
+    from scripts.os_automation_worker import _process_kill_block_reason
+
+    assert _process_kill_block_reason(0, "x")
+    assert _process_kill_block_reason(4, "System")
+    assert _process_kill_block_reason(os.getpid(), "python")
+    assert _process_kill_block_reason(os.getppid(), "bash")
+    assert _process_kill_block_reason(1234, "csrss.exe")
+    assert _process_kill_block_reason(1234, "LSASS.EXE")
+    assert _process_kill_block_reason(1234, "chrome.exe") == ""
+
+
+def test_registry_write_guard_uses_path_segments():
+    from scripts.os_automation_worker import _registry_write_block_reason
+
+    # 放行：HKCU 非敏感段、HKLM\Software（含 Samsung——段精确匹配不误伤 "sam"）
+    assert _registry_write_block_reason("HKCU", "Software\\Demo") == ""
+    assert _registry_write_block_reason("HKLM", "Software\\Demo") == ""
+    assert _registry_write_block_reason("HKLM", "Software\\Samsung\\Config") == ""
+    # 拒绝：敏感路径段
+    assert _registry_write_block_reason(
+        "HKCU", "Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"
+    )
+    assert _registry_write_block_reason("HKLM", "SAM\\SAM")
+    assert _registry_write_block_reason("HKLM", "Software\\Policies")
+    assert _registry_write_block_reason(
+        "HKLM", "Software\\Microsoft\\Windows\\CurrentVersion\\Image File Execution Options"
+    )
+    # 拒绝：HKLM 非 Software 子树
+    assert _registry_write_block_reason("HKLM", "SYSTEM\\CurrentControlSet\\Services")
+    # 拒绝：非法 hive / 空路径
+    assert _registry_write_block_reason("HKXX", "Software")
+    assert _registry_write_block_reason("HKCU", "")
+
+
+def test_system_process_kill_blocks_self():
+    from scripts.os_automation_worker import _system_process_kill
+
+    result = _system_process_kill({"pid": os.getpid()})
+
+    assert result["ok"] is False
+    assert result["blocked"] is True
+    assert result["blocked_targets"][0]["pid"] == os.getpid()
+
+
+def test_system_process_kill_kills_child_process():
+    import subprocess
+
+    from scripts.os_automation_worker import _system_process_kill
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        result = _system_process_kill({"pid": child.pid, "force": True})
+        assert result["ok"] is True
+        assert result["killed"][0]["pid"] == child.pid
+        child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_system_process_kill_missing_pid_returns_error():
+    from scripts.os_automation_worker import _system_process_kill
+
+    result = _system_process_kill({"pid": 99999999})
+    assert result["ok"] is False
+    assert "不存在" in result["error"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="平台守卫仅在非 Windows 生效")
+def test_registry_write_ops_return_guard_on_non_windows():
+    from scripts.os_automation_worker import _system_registry_delete, _system_registry_set
+
+    for func, payload in (
+        (_system_registry_set, {"path": "Software\\Demo", "name": "X", "value": "1"}),
+        (_system_registry_delete, {"path": "Software\\Demo", "name": "X"}),
+    ):
+        result = func(payload)
+        assert result["ok"] is False, func.__name__
+        assert "仅支持 Windows" in result["error"], func.__name__
