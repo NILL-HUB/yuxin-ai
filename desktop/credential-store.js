@@ -22,7 +22,10 @@ function createCredentialStore({ filePath, safeStorage } = {}) {
     try {
       const buf = fs.readFileSync(target)
       return storage.decryptString(buf)
-    } catch {
+    } catch (err) {
+      // 静默返回 null 会让「桌面端明明登录了却一直说未连接」无从排查
+      // （2026-10-14 实测：注册被 no_credential 跳过，日志里一行线索都没有）。
+      console.warn(`[desktop] 读取本机凭证失败（按未登录处理）: ${err && err.message ? err.message : err}`)
       return null
     }
   }

@@ -295,6 +295,27 @@ function syncConfig() {
 // 设备心跳间隔：服务端按 last_seen_at 判定租约（DEVICE_ONLINE_TTL_SECONDS = 180s），
 // 本值须显著小于服务端租约；改动时需与服务端 desktop_device_service.py 同步核对。
 const DEVICE_HEARTBEAT_INTERVAL_MS = 60_000
+// 瞬时失败（超时/网络抖动）的快速重试间隔：60s 心跳 + 服务端 300s 租约虽能容忍偶发
+// 失败，但服务端忙碌导致的一次超时会让本机能力在最长 60s 内保持「离线」；补一次 10s
+// 重试可显著缩短窗口。仅对瞬时原因重试（401/无凭证重试无意义，等用户重新登录）。
+const DEVICE_HEARTBEAT_RETRY_MS = 10_000
+const DEVICE_TRANSIENT_FAILURES = new Set(['timeout', 'network_error'])
+let deviceHeartbeatRetryTimer = null
+
+function scheduleDeviceHeartbeatRetry() {
+  if (deviceHeartbeatRetryTimer) return
+  deviceHeartbeatRetryTimer = setTimeout(() => {
+    deviceHeartbeatRetryTimer = null
+    void registerThisDevice({ silent: true })
+  }, DEVICE_HEARTBEAT_RETRY_MS)
+  if (typeof deviceHeartbeatRetryTimer.unref === 'function') deviceHeartbeatRetryTimer.unref()
+}
+
+function clearDeviceHeartbeatRetry() {
+  if (!deviceHeartbeatRetryTimer) return
+  clearTimeout(deviceHeartbeatRetryTimer)
+  deviceHeartbeatRetryTimer = null
+}
 
 function startDeviceHeartbeat() {
   if (deviceHeartbeatTimer) return
@@ -306,6 +327,7 @@ function startDeviceHeartbeat() {
 }
 
 function stopDeviceHeartbeat() {
+  clearDeviceHeartbeatRetry()
   if (!deviceHeartbeatTimer) return
   clearInterval(deviceHeartbeatTimer)
   deviceHeartbeatTimer = null
@@ -353,15 +375,31 @@ async function registerThisDevice({ silent = false } = {}) {
   // 解决「随机 token 无法与静态 DESKTOP_BRIDGE_* 对齐」的断链问题。
   // 该接口同时承担**心跳**职责：定时重复调用以刷新服务端 last_seen_at，
   // 使服务端能在本机关机/休眠后将其判为离线，不再向已离线的设备派发任务。
-  if (!bridgeAccessInfo || !credentialStore) return { ok: false, reason: 'not_ready' }
+  //
+  // 所有前置守卫都必须**留下可读日志**：静默 early-return 正是「桌面端在线却一直
+  // 说未连接」这类故障长期查不出的原因（2026-10-14 实测：注册被静默跳过，
+  // 服务端一直持有上一轮旧 bridge token，本机能力全 401 而日志里一行线索都没有）。
+  if (!bridgeAccessInfo || !credentialStore) {
+    console.warn('[desktop] 设备注册跳过: 桥信息/凭证存储未就绪（bridgeAccessInfo 或 credentialStore 为空）')
+    return { ok: false, reason: 'not_ready' }
+  }
   // 桥未绑定成功时**绝不注册**：注册会把「没人能连上的 token」写进服务端，
   // 让本机能力永久 401 且无任何用户可见症状（见桥 listen 的 error 处理注释）。
-  if (!bridgeBound) return { ok: false, reason: 'bridge_not_bound' }
+  if (!bridgeBound) {
+    console.warn('[desktop] 设备注册跳过: 本机能力桥尚未绑定端口')
+    return { ok: false, reason: 'bridge_not_bound' }
+  }
   const accessToken = credentialStore.load()
-  if (!accessToken) return { ok: false, reason: 'no_credential' }
+  if (!accessToken) {
+    console.warn('[desktop] 设备注册跳过: 本机无登录凭证（请在本客户端登录）')
+    return { ok: false, reason: 'no_credential' }
+  }
   const cfg = syncConfig()
   const apiBase = cfg && cfg.apiBase
-  if (!apiBase) return { ok: false, reason: 'no_api_base' }
+  if (!apiBase) {
+    console.warn('[desktop] 设备注册跳过: 服务端地址未解析（server-config 未就绪）')
+    return { ok: false, reason: 'no_api_base' }
+  }
   const result = await registerDevice({
     apiBase,
     accessToken,
@@ -373,6 +411,10 @@ async function registerThisDevice({ silent = false } = {}) {
   })
   if (!result.ok) {
     console.warn(`[desktop] 设备注册失败: ${result.reason}`)
+    // 瞬时失败（超时/网络抖动）：10s 后补一次，缩短服务端判离线窗口
+    if (DEVICE_TRANSIENT_FAILURES.has(result.reason)) {
+      scheduleDeviceHeartbeatRetry()
+    }
     // 凭证失效是**用户必须知道**的故障：不提示的话，界面一切正常，只有本机能力
     // （文件/终端/浏览器/出片）持续不可用，用户无从自查（2026-10-13 实测：
     // 网页端登录把桌面端会话顶掉 → http_401，日志里只有一行 warning）。
@@ -387,6 +429,7 @@ async function registerThisDevice({ silent = false } = {}) {
     }
   } else {
     credentialInvalidNotified = false
+    clearDeviceHeartbeatRetry()
     if (!silent) console.log('[desktop] 设备注册成功')
     startDeviceHeartbeat()
     startDeviceGateway()
@@ -546,6 +589,13 @@ app.whenReady().then(async () => {
   // 解析 worker 端口：优先环境变量，其次默认值；被占用则自动顺延，
   // 避免与 Docker 容器映射（8766/8767）等冲突导致 worker 绑定失败。
   // 串行探测并互相排除已分配端口，避免两个 worker 顺延到同一端口。
+  //
+  // workerPorts 是**本次运行实际端口**的唯一权威：桥（云端调用路径）与本地 IPC
+  // （回收站/浏览器/计算机控制）都必须读它。历史缺陷（2026-10-13 实测）：本地 IPC
+  // 直接读 `process.env.X_PORT || 默认值`，当首选端口被残留 worker 占用、本实例顺延到
+  // 8769+ 时，本地调用仍打向被占用的首选端口 → 命中**旧实例的孤儿 worker**（持有上一轮
+  // token）→ 全部 401，而云端经桥调用却正常，用户侧表现为「界面里本机能力时好时坏」。
+  const workerPorts = {}
   const preferOsPort = Number(process.env.OS_AUTOMATION_PORT || 8765)
   const preferBrowserPort = Number(process.env.BROWSER_AUTOMATION_PORT || 8766)
   const preferComputerPort = Number(process.env.COMPUTER_CONTROL_PORT || 8767)
@@ -554,6 +604,10 @@ app.whenReady().then(async () => {
   const browserPort = await probePort(preferBrowserPort, 50, new Set([osPort]))
   const computerPort = await probePort(preferComputerPort, 50, new Set([osPort, browserPort]))
   const renderPort = await probePort(preferRenderPort, 50, new Set([osPort, browserPort, computerPort]))
+  workerPorts.os = osPort
+  workerPorts.browser = browserPort
+  workerPorts.computer = computerPort
+  workerPorts.render = renderPort
   if (osPort !== preferOsPort) {
     console.log(`[desktop] os worker 端口 ${preferOsPort} 被占用，改用 ${osPort}`)
   }
@@ -651,9 +705,16 @@ app.whenReady().then(async () => {
   bridgeServer.listen(Number(process.env.DESKTOP_BRIDGE_PORT || 9876), '127.0.0.1', () => {
     bridgeBound = true
     console.log('[desktop] local capability bridge listening on 127.0.0.1:9876')
+    // 桥**确认绑定后**才注册设备（bridgeBound 是 registerThisDevice 的前置守卫）。
+    //
+    // 历史缺陷（2026-10-14 实测）：此前用 setImmediate 立即触发注册，早于 listen 回调，
+    // 被 `bridge_not_bound` 守卫**静默拦下且没有任何重试**；心跳又只在注册成功后才启动，
+    // 于是「已登录用户冷启动」这条路径永远不注册——服务端一直持有上一轮的旧 bridge token，
+    // 本机能力（出片/文件/终端）整条不可用，而客户端界面完全正常。注册必须由绑定成功驱动。
+    void registerThisDevice()
   })
 
-  // 记录本机 bridge 访问信息，供登录后注册到服务端（账号维度动态解析）。
+  // 记录本机 bridge 访问信息，供注册到服务端（账号维度动态解析）。
   bridgeAccessInfo = {
     deviceId: loadOrCreateDeviceId({ filePath: deviceIdFilePath }),
     origin: resolveBridgePublicOrigin({
@@ -662,11 +723,6 @@ app.whenReady().then(async () => {
     token: tokens.bridge,
   }
   console.log(`[desktop] device_id=${bridgeAccessInfo.deviceId} bridge_origin=${bridgeAccessInfo.origin}`)
-  // 等一次事件循环：若 listen 立即失败，上面的 error 处理已把 bridgeAccessInfo
-  // 置空，此处的注册会自然跳过（守卫 `if (!bridgeAccessInfo) return not_ready`）。
-  setImmediate(() => {
-    void registerThisDevice()
-  })
 
   ipcMain.on('desktop:get-config-sync', (event) => {
     event.returnValue = syncConfig()
@@ -736,23 +792,25 @@ app.whenReady().then(async () => {
     return result
   })
 
+  // 本地 IPC 一律读 workerPorts（本次运行实际端口），不读 env/默认值——
+  // 首选端口被占用时本实例已顺延，读 env 会打到别的实例的残留 worker（见上方注释）。
   ipcMain.handle('recycle:list', (_event, payload) =>
-    callLocalWorker(`http://127.0.0.1:${process.env.OS_AUTOMATION_PORT || '8765'}/recycle`, tokens.os, {
+    callLocalWorker(`http://127.0.0.1:${workerPorts.os}/recycle`, tokens.os, {
       ...payload,
       op: 'list',
     }),
   )
   ipcMain.handle('recycle:restore', (_event, payload) =>
-    callLocalWorker(`http://127.0.0.1:${process.env.OS_AUTOMATION_PORT || '8765'}/recycle`, tokens.os, {
+    callLocalWorker(`http://127.0.0.1:${workerPorts.os}/recycle`, tokens.os, {
       ...payload,
       op: 'restore',
     }),
   )
   ipcMain.handle('browser:action', (_event, payload) =>
-    callLocalWorker(`http://127.0.0.1:${process.env.BROWSER_AUTOMATION_PORT || '8766'}/browser`, tokens.browser, payload),
+    callLocalWorker(`http://127.0.0.1:${workerPorts.browser}/browser`, tokens.browser, payload),
   )
   ipcMain.handle('computer:control', (_event, payload) =>
-    callLocalWorker(`http://127.0.0.1:${process.env.COMPUTER_CONTROL_PORT || '8767'}/control`, tokens.computer, payload),
+    callLocalWorker(`http://127.0.0.1:${workerPorts.computer}/control`, tokens.computer, payload),
   )
   ipcMain.handle('wake:status', () => {
     const child = workers.get('wake')
