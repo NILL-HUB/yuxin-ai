@@ -65,6 +65,7 @@
   - [管理端 Agent 治理设计](superpowers/specs/2026-09-15-admin-agent-governance-design.md)：P1–P5 核心已落地；`apply_draft` 前端页、`verify_principal_token` 消费方、`EntityResolver` 接线三处仍未闭合
   - [文件中心 × 知识库：产物可检索化](superpowers/plans/file-center-knowledge-fusion.md)：在既有分工（D2 互见只读）之上补「生成产物自动入『我的资产』知识库 → 可被 Agent 检索」；**方案设计，未实现**（D2 亦未落地）
   - [搜索供应商联邦接入与智能路由计划](superpowers/plans/2026-10-10-search-provider-federation.md)：搜索供应商纳入模型池（`model_type='web_search'`，配置/价格/优先级）+ KEY 池凭证（额度/熔断/轮换复用）+ 按次计价能力（`price_per_call`，模态模型同受益）+ 用户按次计费（`feature_key='web_search'`）；**两步方案已落地（2026-10-10）**——博查已实战计费、6 家供应商 seed 完毕、凭证迁移完成；仍待做：8 个模态模型按次价格数值定档、百度/火山/腾讯云三家实装
+  - [桌面系统能力内化（自研）实施计划](superpowers/plans/2026-10-13-internalize-desktop-system-tools.md)：把 Windows-MCP 能力矩阵中的自研缺口（进程/注册表/剪贴板/通知/显示器/等待UI条件/批量填选）抽入 `host_os`（4 个新工具）+ `computer_action`（3 个新动作），复用既有安全模型；不引入第三方依赖、重叠不重复；**待审核，未实施**
 
 > **归档判定**：计划/规格对应的功能已落地，或已被后续方案取代、或对应模块已下线，即移入 `docs/archive/superpowers-plans/`、`docs/archive/superpowers-specs/`，避免留在外面误导 Agent。当前仍留在 `superpowers/` 的均为未完成/在途项。
 > **2026-10-03 归档**：CLI 工具池（source_type=cli）、管理端 CLI 管理页相关 2 计划 + 2 规格，以及 MCP 配置表单化（批次 1）设计，均已落地并归档（见 `archive/superpowers-{plans,specs}/`）。
