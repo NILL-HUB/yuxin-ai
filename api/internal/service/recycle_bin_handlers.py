@@ -251,8 +251,7 @@ def physical_delete_knowledge_base(resource_id) -> None:
     )
     for segment in segments:
         try:
-            from internal.service.knowledge_vector_service import KnowledgeVectorService
-            KnowledgeVectorService().remove_segment(segment)
+            _get_knowledge_vector_service().remove_segment(segment)
         except Exception as exc:
             logger.warning("清理知识库向量失败 segment=%s: %s", segment.id, exc)
     docs = (
@@ -367,8 +366,7 @@ def physical_delete_system_prompt(prompt_key: str) -> None:
     )
     for segment in segments:
         try:
-            from internal.service.knowledge_vector_service import KnowledgeVectorService
-            KnowledgeVectorService().remove_segment(segment)
+            _get_knowledge_vector_service().remove_segment(segment)
         except Exception as exc:
             logger.warning("清理提示词向量失败 segment=%s: %s", segment.id, exc)
     db.session.query(KnowledgeSegment).filter(
@@ -490,8 +488,7 @@ def physical_delete_knowledge_document(resource_id) -> None:
     )
     for segment in segments:
         try:
-            from internal.service.knowledge_vector_service import KnowledgeVectorService
-            KnowledgeVectorService().remove_segment(segment)
+            _get_knowledge_vector_service().remove_segment(segment)
         except Exception as exc:
             logger.warning("清理文档向量失败 segment=%s: %s", segment.id, exc)
     upload_file_id = getattr(doc, "upload_file_id", None)

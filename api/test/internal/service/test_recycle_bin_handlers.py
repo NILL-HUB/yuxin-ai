@@ -701,3 +701,59 @@ def test_purge_resource_routes_account(monkeypatch):
     monkeypatch.setattr(handlers, "purge_account", lambda s: called.append("account"))
     handlers.purge_resource("account", {})
     assert called == ["account"]
+
+
+# ---------------------------------------------------------------------------
+# 向量清理必须走 DI 助手（2026-10-13 实测：无参构造被静默吞掉 → 向量残留）
+#
+# 背景：physical_delete_* 三处调用点曾写 `KnowledgeVectorService()`——该类由
+# injector 注入（embeddings_service / db 必填），无参构造抛 TypeError，被
+# `except Exception: logger.warning` 吞掉：删除文档/知识库/数据源时**向量永不清理**，
+# 只在日志留一行 warning。同模块已有 `_get_knowledge_vector_service()` 正确入口，
+# 本组用例锁定「三处都走它」。
+# ---------------------------------------------------------------------------
+
+
+def test_physical_delete_knowledge_base_uses_di_vector_service(monkeypatch):
+    removed = []
+
+    class _Segment:
+        id = "seg-1"
+
+    class _Q:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def filter(self, *_a, **_k):
+            return self
+
+        def all(self):
+            return self._rows
+
+        def delete(self, *_a, **_k):
+            return 0
+
+    class _Session:
+        def query(self, model, *_a, **_k):
+            cls = getattr(model, "class_", model)
+            name = getattr(cls, "__name__", "")
+            if name == "KnowledgeSegment":
+                return _Q([_Segment()])
+            return _Q([])
+
+        def delete(self, *_a, **_k):
+            pass
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(handlers, "db", SimpleNamespace(session=_Session()))
+    monkeypatch.setattr(
+        handlers,
+        "_get_knowledge_vector_service",
+        lambda: SimpleNamespace(remove_segment=lambda seg: removed.append(seg.id)),
+    )
+
+    handlers.physical_delete_knowledge_base("kb-1")
+
+    assert removed == ["seg-1"], "删知识库必须经 DI 助手清向量（无参构造会被静默吞掉）"
