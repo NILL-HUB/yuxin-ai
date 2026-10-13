@@ -153,11 +153,17 @@ class AccountSession(Base):
         Index("account_session_account_id_idx", "account_id"),
         Index("account_session_revoked_at_idx", "revoked_at"),
         Index("account_session_expires_at_idx", "expires_at"),
+        Index("account_session_account_client_idx", "account_id", "client_type"),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
     account_id = Column(UUID, nullable=False)
     user_agent = Column(String(1024), nullable=False, server_default=text("''::character varying"))
+    # 客户端类型（web / desktop / mobile）：登录吊销按它**分环境隔离**——网页登录不再
+    # 顶掉桌面端会话（否则桌面端设备注册 401、本机能力整条不可用；见 account_service._resolve_client_type）
+    client_type = Column(
+        String(32), nullable=False, server_default=text("'web'::character varying")
+    )
     last_login_ip = Column(String(255), nullable=False, server_default=text("''::character varying"))
     last_active_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
     expires_at = Column(DateTime, nullable=False)

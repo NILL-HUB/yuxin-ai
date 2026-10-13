@@ -491,13 +491,29 @@ app.whenReady().then(async () => {
       const requestOrigin = details.requestHeaders?.['Origin'] || details.requestHeaders?.['origin'] || 'null'
       responseHeaders['Access-Control-Allow-Origin'] = [requestOrigin]
       responseHeaders['Access-Control-Allow-Credentials'] = ['true']
-      responseHeaders['Access-Control-Allow-Headers'] = ['Content-Type, Authorization, X-Account-Id']
+      responseHeaders['Access-Control-Allow-Headers'] = [
+        'Content-Type, Authorization, X-Account-Id, X-Client-Type',
+      ]
       responseHeaders['Access-Control-Allow-Methods'] = ['GET, POST, PUT, PATCH, DELETE, OPTIONS']
     }
     if (details.method === 'OPTIONS' && matchesApi) {
       return callback({ responseHeaders, statusLine: 'HTTP/1.1 204 No Content', statusCode: 204 })
     }
     callback({ responseHeaders })
+  })
+
+  // 桌面端请求统一打上 `X-Client-Type: desktop` 标记：服务端据此把登录会话**按环境隔离**
+  // （网页登录只顶掉其它网页会话，不再把桌面端顶下线——否则本机能力整条 401）。
+  // 注入放在主进程单点，前端（与网页共用同一份 UI）无需改造。
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    const apiOrigin = resolveCorsOrigin()
+    const requestUrl = details.url || ''
+    if (apiOrigin && requestUrl.toLowerCase().startsWith(apiOrigin.toLowerCase())) {
+      const headers = { ...details.requestHeaders }
+      headers['X-Client-Type'] = 'desktop'
+      return callback({ requestHeaders: headers })
+    }
+    callback({ requestHeaders: details.requestHeaders })
   })
 
   const tokens = {

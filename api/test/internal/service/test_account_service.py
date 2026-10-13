@@ -449,13 +449,13 @@ class TestAccountService:
         monkeypatch.setattr(
             service,
             "create_account_session",
-            lambda _account: new_session,
+            lambda _account, **_kw: new_session,
         )
         monkeypatch.setattr(service, "update", lambda target, **kwargs: target)
         monkeypatch.setattr(
             service,
             "revoke_other_account_sessions",
-            lambda target, current_session_id: revoke_calls.append(
+            lambda target, current_session_id, **_kw: revoke_calls.append(
                 (target, current_session_id)
             ),
         )
@@ -485,7 +485,7 @@ class TestAccountService:
         monkeypatch.setattr(
             service,
             "create_account_session",
-            lambda _account: SimpleNamespace(id=new_session_id, account_id=account.id),
+            lambda _account, **_kw: SimpleNamespace(id=new_session_id, account_id=account.id),
         )
         monkeypatch.setattr(service, "update", lambda target, **kwargs: target)
         monkeypatch.setattr(
@@ -522,7 +522,7 @@ class TestAccountService:
         account = SimpleNamespace(id=uuid4())
         update_calls = []
 
-        def _raise_session_error(_account):
+        def _raise_session_error(_account, **_kw):
             raise SQLAlchemyError("account_session unavailable")
 
         monkeypatch.setattr(service, "create_account_session", _raise_session_error)
@@ -2778,3 +2778,130 @@ class TestVerifyEmail:
 
         with pytest.raises(FailException, match="尚未填写邮箱"):
             service.verify_email(SimpleNamespace(id=uuid4(), email=""), code="123456")
+
+
+# ---------------------------------------------------------------------------
+# 登录会话按客户端类型隔离（2026-10-13）
+#
+# 背景：此前任何一次登录都 revoke 掉该账号**全部**会话 → 网页登录把桌面端顶下线，
+# 桌面端随后 `设备注册失败: http_401`，本机能力（文件/终端/浏览器/出片）整条不可用。
+# 现按 web / desktop / mobile 分环境隔离：同环境内仍单会话，跨环境互不影响。
+# ---------------------------------------------------------------------------
+
+
+class TestClientTypeResolution:
+    def test_header_wins_and_is_whitelisted(self):
+        app = TestApp(__name__)
+        with app.test_request_context(headers={"X-Client-Type": "desktop"}):
+            assert _AccountService._resolve_client_type() == "desktop"
+        with app.test_request_context(headers={"X-Client-Type": "Desktop"}):
+            assert _AccountService._resolve_client_type() == "desktop"
+        # 非法值不生效，退回 UA 推断（无 UA → web）
+        with app.test_request_context(headers={"X-Client-Type": "hacker"}):
+            assert _AccountService._resolve_client_type() == "web"
+
+    def test_infers_from_user_agent_when_header_absent(self):
+        app = TestApp(__name__)
+        cases = {
+            "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Electron/32.0.0": "desktop",
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36": "mobile",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)": "mobile",
+            "Mozilla/5.0 (Windows NT 10.0) Chrome/130.0": "web",
+        }
+        for ua, expected in cases.items():
+            with app.test_request_context(headers={"User-Agent": ua}):
+                assert _AccountService._resolve_client_type() == expected, ua
+
+    def test_defaults_to_web_without_request_context(self):
+        assert _AccountService._resolve_client_type() == "web"
+
+
+class TestSessionIsolationByClientType:
+    def _service_with_sessions(self, sessions, monkeypatch):
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        monkeypatch.setattr(
+            service, "get_account_sessions_by_account_id", lambda _account_id: sessions
+        )
+        revoked = []
+        monkeypatch.setattr(
+            service, "update", lambda target, **kwargs: revoked.append(target) or target
+        )
+        return service, revoked
+
+    def test_revoke_scoped_to_same_client_type(self, monkeypatch):
+        """网页登录只顶掉其它网页会话，桌面端/手机端会话保持有效。"""
+        account = SimpleNamespace(id=uuid4())
+        current = SimpleNamespace(id=uuid4(), client_type="web", revoked_at=None, expires_at=None)
+        other_web = SimpleNamespace(id=uuid4(), client_type="web", revoked_at=None, expires_at=None)
+        desktop = SimpleNamespace(id=uuid4(), client_type="desktop", revoked_at=None, expires_at=None)
+        mobile = SimpleNamespace(id=uuid4(), client_type="mobile", revoked_at=None, expires_at=None)
+
+        service, revoked = self._service_with_sessions(
+            [current, other_web, desktop, mobile], monkeypatch
+        )
+
+        count = service.revoke_other_account_sessions(
+            account, current.id, client_type="web"
+        )
+
+        assert count == 1
+        assert revoked == [other_web], "只有同类会话应被吊销"
+
+    def test_revoke_without_client_type_keeps_revoke_all_semantics(self, monkeypatch):
+        """设备管理页「退出其它设备」显式语义：不传 client_type 时吊销全部。"""
+        account = SimpleNamespace(id=uuid4())
+        current = SimpleNamespace(id=uuid4(), client_type="web", revoked_at=None, expires_at=None)
+        desktop = SimpleNamespace(id=uuid4(), client_type="desktop", revoked_at=None, expires_at=None)
+        mobile = SimpleNamespace(id=uuid4(), client_type="mobile", revoked_at=None, expires_at=None)
+
+        service, revoked = self._service_with_sessions([current, desktop, mobile], monkeypatch)
+
+        assert service.revoke_other_account_sessions(account, current.id) == 2
+        assert {str(item.id) for item in revoked} == {str(desktop.id), str(mobile.id)}
+
+    def test_legacy_session_without_client_type_is_not_revoked_by_scoped_call(self, monkeypatch):
+        """迁移前的历史行（无 client_type 属性）不得被同类吊销误伤。"""
+        account = SimpleNamespace(id=uuid4())
+        current = SimpleNamespace(id=uuid4(), client_type="web", revoked_at=None, expires_at=None)
+        legacy = SimpleNamespace(id=uuid4(), revoked_at=None, expires_at=None)
+
+        service, revoked = self._service_with_sessions([current, legacy], monkeypatch)
+
+        assert service.revoke_other_account_sessions(account, current.id, client_type="web") == 0
+        assert revoked == []
+
+
+def test_issue_credential_writes_client_type_and_scopes_revocation(monkeypatch):
+    """登录签发：会话行写入本次请求的 client_type，吊销也按它收窄。"""
+    from flask import request  # noqa: F401  (TestApp 请求上下文由下方提供)
+
+    session_row = SimpleNamespace(id=uuid4(), account_id=uuid4())
+    captured = {}
+
+    service = _new_account_service(
+        db=_DBStub(_SessionStub({})),
+        jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+    )
+    account = SimpleNamespace(id=session_row.account_id)
+
+    def _create(_account, *, client_type=None):
+        captured["created_client_type"] = client_type
+        return session_row
+
+    def _revoke(_account, current_session_id, *, client_type=None):
+        captured["revoked"] = (str(current_session_id), client_type)
+        return 1
+
+    monkeypatch.setattr(service, "create_account_session", _create)
+    monkeypatch.setattr(service, "revoke_other_account_sessions", _revoke)
+    monkeypatch.setattr(service, "update", lambda target, **kwargs: target)
+
+    app = TestApp(__name__)
+    with app.test_request_context(headers={"X-Client-Type": "desktop"}):
+        service.issue_credential(account, skip_login_alert=True, revoke_previous_sessions=True)
+
+    assert captured["created_client_type"] == "desktop"
+    assert captured["revoked"] == (str(session_row.id), "desktop")

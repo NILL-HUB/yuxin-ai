@@ -46,6 +46,8 @@ class AccountService(BaseService):
     MAX_LOGIN_FAILURE_PER_EMAIL = 5
     MAX_LOGIN_FAILURE_PER_IP = 20
     SESSION_EXPIRE_DAYS = 30
+    # 客户端类型白名单（登录会话按它分环境隔离吊销；见 _resolve_client_type）
+    CLIENT_TYPES = ("web", "desktop", "mobile")
     SESSION_TOUCH_INTERVAL_SECONDS = 5 * 60
     LOGIN_HISTORY_LIMIT = 20
     LOGIN_CHALLENGE_TTL_SECONDS = 10 * 60
@@ -141,6 +143,29 @@ class AccountService(BaseService):
         if not has_request_context():
             return "unknown"
         return (request.headers.get("User-Agent") or "").strip() or "unknown"
+
+    @classmethod
+    def _resolve_client_type(cls) -> str:
+        """解析本次请求的**客户端类型**（web / desktop / mobile），用于登录会话隔离。
+
+        优先级：显式请求头 `X-Client-Type`（桌面客户端由主进程注入；见 desktop/main.js）
+        > User-Agent 推断（Electron→desktop；Android/iPhone/iPad→mobile）> `web`。
+
+        为什么需要它：登录吊销此前是「一次登录吊销全部会话」，导致网页登录把桌面端顶下线
+        （桌面端随后 `设备注册失败: http_401`，本机能力整条不可用）。按客户端类型隔离后，
+        同一账号在网页 / 桌面 / 手机各自登录互不影响，**同一环境内**仍保持单会话。
+        """
+        raw = ""
+        if has_request_context():
+            raw = (request.headers.get("X-Client-Type") or "").strip().lower()
+        if raw in cls.CLIENT_TYPES:
+            return raw
+        ua = cls._resolve_user_agent().lower()
+        if "electron" in ua:
+            return "desktop"
+        if any(token in ua for token in ("android", "iphone", "ipad", "mobile")):
+            return "mobile"
+        return "web"
 
     @classmethod
     def _resolve_local_ip_location(cls, client_ip: str) -> str:
@@ -634,14 +659,17 @@ class AccountService(BaseService):
             kwargs["username"] = self._validate_username(kwargs["username"])
         return self.create(Account, **kwargs)
 
-    def create_account_session(self, account: Account) -> AccountSession:
-        """创建新的账号登录会话。"""
+    def create_account_session(
+        self, account: Account, *, client_type: str | None = None
+    ) -> AccountSession:
+        """创建新的账号登录会话（client_type 决定它与哪些会话互斥，见 _resolve_client_type）。"""
         now = self._now()
         return self.create(
             AccountSession,
             id=uuid4(),
             account_id=account.id,
             user_agent=self._resolve_user_agent(),
+            client_type=client_type or self._resolve_client_type(),
             last_login_ip=self._resolve_client_ip(),
             last_active_at=now,
             expires_at=now + timedelta(days=self.SESSION_EXPIRE_DAYS),
@@ -734,11 +762,12 @@ class AccountService(BaseService):
         expire_at_dt = now + timedelta(days=self.SESSION_EXPIRE_DAYS)
         client_ip = self._resolve_client_ip()
         user_agent = self._resolve_user_agent()
+        client_type = self._resolve_client_type()
         is_new_session = session is None
 
         if session is None:
             try:
-                session = self.create_account_session(account)
+                session = self.create_account_session(account, client_type=client_type)
             except SQLAlchemyError as e:
                 self._log_session_storage_warning("创建", e)
                 session = None
@@ -748,6 +777,7 @@ class AccountService(BaseService):
                 self.update(
                     session,
                     user_agent=user_agent,
+                    client_type=client_type,
                     last_login_ip=client_ip,
                     last_active_at=now,
                     expires_at=expire_at_dt,
@@ -757,7 +787,10 @@ class AccountService(BaseService):
                 self._log_session_storage_warning("刷新", e)
                 session = None
             if session is not None and revoke_previous_sessions:
-                self.revoke_other_account_sessions(account, session.id)
+                # 按客户端类型隔离吊销：网页登录只顶掉其它网页会话，不影响桌面端/手机端
+                self.revoke_other_account_sessions(
+                    account, session.id, client_type=client_type
+                )
 
         expire_at = int(expire_at_dt.replace(tzinfo=UTC).timestamp())
         payload = {
@@ -1062,8 +1095,15 @@ class AccountService(BaseService):
         self,
         account: Account,
         current_session_id: UUID | str | None,
+        *,
+        client_type: str | None = None,
     ) -> int:
-        """撤销当前账号除当前设备外的所有有效会话。"""
+        """撤销当前账号除当前会话外的有效会话。
+
+        `client_type` 非空时**只撤销同类型的会话**（登录路径传入，实现 web/desktop/mobile
+        分环境隔离——网页登录不再把桌面端顶下线）；为空时撤销全部（设备管理页「退出其它
+        设备」的显式语义，保持既有行为）。
+        """
         if not current_session_id:
             raise FailException("当前登录凭证较旧，请重新登录后再管理设备")
 
@@ -1074,6 +1114,8 @@ class AccountService(BaseService):
             if account_session.revoked_at is not None:
                 continue
             if account_session.expires_at and account_session.expires_at < self._now():
+                continue
+            if client_type and str(getattr(account_session, "client_type", "") or "") != client_type:
                 continue
             self.update(account_session, revoked_at=self._now())
             revoked_count += 1

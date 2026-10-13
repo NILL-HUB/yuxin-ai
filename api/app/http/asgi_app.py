@@ -147,7 +147,7 @@ async def _add_cors_headers(response: Response) -> Response:
         "true" if supports_credentials else "false"
     )
     response.headers["Access-Control-Allow-Headers"] = (
-        "Content-Type, Authorization, X-Account-Id"
+        "Content-Type, Authorization, X-Account-Id, X-Client-Type"
     )
     response.headers["Access-Control-Allow-Methods"] = (
         "GET, POST, PUT, PATCH, DELETE, OPTIONS"
