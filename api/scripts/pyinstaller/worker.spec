@@ -29,6 +29,8 @@ for _pkg in (
     'mouseinfo',
     'pyperclip',
     'PIL',
+    # os worker /system 端点（进程列表/终止）延迟 import 的进程库
+    'psutil',
 ):
     _d, _b, _h = collect_all(_pkg)
     _computer_datas += _d

@@ -109,6 +109,14 @@ MCP 管理链路此前**无一端到端可用**；四处断链被替身测试掩
 
 ## 7. 生产化建议（愿景，未实现）
 
+> **2026-10-13 更新**：后续已选择并落地「**能力内化自研**」路线（见
+> [08-os-automation.md](../prd/modules/08-os-automation.md)「系统能力内化」节 与
+> [归档计划](../archive/superpowers-plans/2026-10-13-internalize-desktop-system-tools.md)）：
+> 缺口能力已做成自研 `host_os` 4 工具 + `computer_action` 5 动作，在用户桌面客户端体系内运行；
+> 本仓库的 Windows-MCP provider 仅保留为**开发机自测通道**，不参与用户侧交付。
+> 下列建议保留，作为「若未来仍需接入第三方形态」时的参考；其中第 2 条（白名单收敛与
+> 高风险审批）在内化路线中已由 `os_system_control` 的确认卡 + worker 侧守卫实现。
+
 1. 由**用户电脑上的桌面客户端**托管 windows-mcp（或等价能力），经设备网关/bridge 按账号路由，
    避免"Agent 操作服务器宿主机"；需评估 Python 运行时随包分发。
 2. 工具白名单默认收敛（排除 PowerShell/Registry/Process kill），高风险工具走平台审批链。

@@ -262,6 +262,32 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   并以 `![screenshot](url)` 内联（`image_result_tool_names` 已含 `computer_action`，
   base64 不进工具结果）。
 
+- 2026-10-13 系统能力内化（Windows-MCP 能力矩阵抽入自研，P0–P4 已落地）：
+  - `host_os` 新增 4 个工具（按需挂载，关键词命中）：
+    - `os_system_inspect`（只读 · medium）：`process_list`（psutil，按内存/CPU/名称排序）、
+      `display_info`（ctypes 枚举多屏 + DPI/缩放）、`registry_get` / `registry_list`（winreg）；
+    - `os_system_control`（写 · high + **每次调用确认**）：`process_kill`、
+      `registry_set` / `registry_delete`；worker 侧 fail-closed 守卫——关键系统进程
+      （PID 0/4、worker 自身与父进程、csrss/winlogon/lsass 等）拒绝终止；注册表按
+      **路径段**精确匹配拒绝敏感区域（SAM/SECURITY/Lsa/Winlogon/IFEO/Policies），
+      HKLM 仅允许 Software 子树，删键不递归；
+    - `os_clipboard`（剪贴板读/写 · medium）；`os_notify`（系统 toast · safe，独立成工具
+      避免被 control 的确认卡连坐）。
+    - 通道：os worker 新增 `/system` 端点（op 分派）；桌面桥与设备网关白名单已加
+      `/system` 路由——**需随桌面端发版生效**（旧版客户端返回 not_found）。
+  - `computer_action` 动作集 15 → 20：
+    - `wait_for`（等界面条件：text_exists/element_exists/window_exists，worker 轮询
+      `get_window_state` 的 query 投影与 `list_windows`，命中回执 matched_state）；
+    - `multi_select` / `multi_edit`（批量点选/填表，≤20 项，逐项回执 items/partial，
+      单项失败不中断；`press_ctrl` 仅 pyautogui 后端支持）；
+    - `focus_window` / `resize_window`（包装 cua `bring_to_front` 与 `set_window_frame`；
+      resize 缺省字段自动取 `list_windows` 的 bounds 当前值）；
+    - `type` 补 `clear` / `press_enter`；修复 `drag` 的 from_element 假支持（此前被校验
+      "接受"但静默丢弃，现显式拒绝"仅支持坐标"）。
+  - 真机验证（2026-10-13，宿主机；cua daemon 0.26.1）：`/system` 全 op 通过
+    （进程排行/显示器/注册表读写删闭环/剪贴板往返/通知），`wait_for` 命中（attempts=1）
+    与超时路径正确。
+
 ### 第三方桌面自动化 MCP（Windows-MCP，可选形态 · 实验/开发机）
 
 2026-10-13 接入 [CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)（MIT）作为

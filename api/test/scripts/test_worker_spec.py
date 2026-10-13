@@ -25,3 +25,9 @@ def test_spec_keeps_cua_driver_client():
     """既有登记不能被误删。"""
     text = SPEC.read_text(encoding="utf-8")
     assert "'scripts.cua_driver_client'" in text
+
+
+def test_spec_collects_psutil_for_system_endpoint():
+    """os worker /system 端点对 psutil 延迟 import，静态分析扫不到，必须显式 collect。"""
+    text = SPEC.read_text(encoding="utf-8")
+    assert "'psutil'" in text
