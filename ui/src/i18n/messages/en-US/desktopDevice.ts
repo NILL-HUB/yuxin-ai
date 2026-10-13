@@ -7,6 +7,8 @@ export default  {
     updateChecking: 'Checking for updates…',
     updateUnavailable: 'Updates unavailable (no update service configured)',
     updateCheckFailed: 'Failed to check for updates',
+    updateDisabled: 'Update push is off (an admin can enable it)',
+    updateCheckTimeout: 'Update check timed out, please try again later',
     updateUpToDate: 'You are up to date',
     updateFound: 'Version {version} is available, downloading in background',
     updateDownloaded: 'Update ready, installs on next launch',

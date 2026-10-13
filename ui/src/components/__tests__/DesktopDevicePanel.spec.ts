@@ -149,6 +149,41 @@ describe('DesktopDevicePanel', () => {
     expect(wrapper.text()).not.toContain('已是最新版本')
   })
 
+  it('shows disabled note when update pushing is off', async () => {
+    // 2026-10-13 修复回归：管理员未开启推送时主进程回推 disabled 终态，
+    // 手动检查必须给出明确文案，而不是静默停在「正在检查更新」
+    const wrapper = shallowMount(DesktopDevicePanel, {
+      global: { stubs: { 'a-button': ButtonStub, 'a-switch': SwitchStub } },
+    })
+    await flushPromises()
+
+    updateStatusHandler?.({ status: 'disabled', manual: true })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('更新推送未开启')
+  })
+
+  it('falls back to a timeout note when no terminal status arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = shallowMount(DesktopDevicePanel, {
+        global: { stubs: { 'a-button': ButtonStub, 'a-switch': SwitchStub } },
+      })
+      await flushPromises()
+
+      await wrapper.findAll('button')[1].trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('正在检查更新')
+
+      vi.advanceTimersByTime(26 * 1000)
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('检查更新超时')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('disposes the update status subscription on unmount', async () => {
     const wrapper = shallowMount(DesktopDevicePanel, {
       global: { stubs: { 'a-button': ButtonStub, 'a-switch': SwitchStub } },

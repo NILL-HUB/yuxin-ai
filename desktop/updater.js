@@ -17,6 +17,39 @@ const MANIFEST_TIMEOUT_MS = 8000
 let manualCheckPending = false
 let periodicTimer = null
 
+// 模块级状态出口：setupUpdater 注入后，**所有提前返回路径也必须回推终态**。
+// 2026-10-13 实测缺陷：update_enabled=false（默认值）时手动检查被静默跳过，
+// 前端等不到 desktop:update-status 事件 → 按钮永久停在「正在检查更新」。
+let statusSink = null
+
+// 手动检查看门狗：electron-updater 在网络挂起等场景下可能长时间无任何终态事件，
+// 到点按失败回推，保证 UI 一定能收敛。
+let manualCheckTimeoutMs = 20 * 1000
+let manualCheckWatchdog = null
+
+function clearManualWatchdog() {
+  if (manualCheckWatchdog) {
+    clearTimeout(manualCheckWatchdog)
+    manualCheckWatchdog = null
+  }
+}
+
+function emitStatus(status, payload = {}) {
+  if (statusSink) statusSink(status, payload)
+}
+
+function armManualWatchdog() {
+  clearManualWatchdog()
+  manualCheckWatchdog = setTimeout(() => {
+    manualCheckWatchdog = null
+    if (manualCheckPending) {
+      manualCheckPending = false
+      emitStatus('error', { manual: true, reason: 'timeout' })
+    }
+  }, manualCheckTimeoutMs)
+  if (typeof manualCheckWatchdog.unref === 'function') manualCheckWatchdog.unref()
+}
+
 // 由 main.js 注入：返回当前 API base（syncConfig().apiBase）。
 // updater 不直接依赖 server-config，便于单测注入替身。
 let apiBaseResolver = null
@@ -72,6 +105,8 @@ async function fetchUpdateManifest() {
 }
 
 function setupUpdater({ onStatus, onError, onProgress } = {}) {
+  // 先挂状态出口：即使更新器缺失（autoUpdater=null），checkForUpdates 的终态回推也要有接收方
+  statusSink = typeof onStatus === 'function' ? onStatus : null
   if (!autoUpdater) return null
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
@@ -79,18 +114,23 @@ function setupUpdater({ onStatus, onError, onProgress } = {}) {
     onStatus && onStatus('checking', { manual: manualCheckPending }),
   )
   autoUpdater.on('update-available', (info) => {
+    clearManualWatchdog()
     onStatus && onStatus('available', { manual: manualCheckPending, ...pickUpdateInfo(info) })
     manualCheckPending = false
   })
   autoUpdater.on('update-not-available', () => {
+    clearManualWatchdog()
     onStatus && onStatus('not-available', { manual: manualCheckPending })
     manualCheckPending = false
   })
   autoUpdater.on('download-progress', (progress) => onProgress && onProgress(progress))
   autoUpdater.on('update-downloaded', (info) => {
+    clearManualWatchdog()
     onStatus && onStatus('downloaded', { manual: manualCheckPending, ...pickUpdateInfo(info) })
+    manualCheckPending = false
   })
   autoUpdater.on('error', (err) => {
+    clearManualWatchdog()
     onError && onError(err)
     // 失败也要回推给 UI：否则按钮会停在「正在检查」无从知晓结果
     onStatus && onStatus('error', { manual: manualCheckPending })
@@ -100,11 +140,18 @@ function setupUpdater({ onStatus, onError, onProgress } = {}) {
 }
 
 async function checkForUpdates({ manual = false } = {}) {
-  if (!autoUpdater) return
+  if (!autoUpdater) {
+    // 无可用更新器（electron-updater 缺失）：同样必须有终态，不能静默返回
+    emitStatus('error', { manual, reason: 'updater_disabled' })
+    return
+  }
   // 先问服务端「是否允许推送」：admin 关闭后新版本不会到达任何客户端。
   const manifest = await fetchUpdateManifest()
   if (manifest && manifest.enabled === false) {
     manualCheckPending = false
+    // 管理员未开启推送：**手动检查**必须给出明确终态（此前静默跳过 → UI 卡在「正在检查」）；
+    // 自动巡检保持静默（无 UI 消费方，且每天都会触发，回推只会变噪音）。
+    if (manual) emitStatus('disabled', { manual: true })
     return
   }
   // 管理员配置了更新包地址则覆盖打包内置 feed，便于随时切换托管位置。
@@ -116,9 +163,13 @@ async function checkForUpdates({ manual = false } = {}) {
     }
   }
   manualCheckPending = manual
+  if (manual) armManualWatchdog()
   autoUpdater.checkForUpdatesAndNotify().catch((err) => {
     console.warn(`[desktop] check for updates failed: ${err && err.message}`)
+    clearManualWatchdog()
     manualCheckPending = false
+    // error 事件通常已回推；promise 直接 reject 而未触发事件时这里兜底，避免 UI 卡住
+    emitStatus('error', { manual, reason: 'check_failed' })
   })
 }
 
@@ -146,4 +197,11 @@ module.exports = {
   normalizeReleaseNotes,
   fetchUpdateManifest,
   autoUpdater,
+  // 测试注入点（生产不调用）：替换 autoUpdater 与看门狗时长，便于覆盖终态回推与超时路径
+  __setAutoUpdater: (mock) => {
+    autoUpdater = mock
+  },
+  __setManualCheckTimeoutMs: (ms) => {
+    manualCheckTimeoutMs = Number(ms) || manualCheckTimeoutMs
+  },
 }

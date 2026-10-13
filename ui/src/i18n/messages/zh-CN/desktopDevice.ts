@@ -7,6 +7,8 @@ export default  {
     updateChecking: '正在检查更新…',
     updateUnavailable: '更新不可用（未配置更新服务）',
     updateCheckFailed: '检查更新失败',
+    updateDisabled: '更新推送未开启（管理员可在后台开启）',
+    updateCheckTimeout: '检查更新超时，请稍后重试',
     updateUpToDate: '已是最新版本',
     updateFound: '发现新版本 {version}，正在后台下载',
     updateDownloaded: '更新已就绪，下次启动自动安装',

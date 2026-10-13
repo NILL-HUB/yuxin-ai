@@ -197,7 +197,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 **推送门控与 admin 检查（2026-09-30 新增）**：更新是否下发由 **admin 决定**，而非「上传即生效」。
 
 - 配置落库 `desktop_client_config`（复用既有单行 JSONB，**未新建平行表**）：`update_feed_url`（更新包目录地址）、`update_enabled`（推送开关）；admin 入口为「全局控制配置 → 桌面客户端」卡片（`GlobalControlConfigView.vue`）。
-- **客户端运行时读取点**：公开接口 `GET /desktop/update-manifest`（`desktop_routes.py`）返回 `{ enabled, feed_url }`；`updater.js` 的 `checkForUpdates` 在检查前先拉取该清单——`enabled=false` 时静默跳过，`feed_url` 非空时 `autoUpdater.setFeedURL({ provider: 'generic', url })` 覆盖打包内置 feed（便于随时切换托管位置）。接口不可达时按既有行为降级（用打包内置 feedUrl），不倒退。
+- **客户端运行时读取点**：公开接口 `GET /desktop/update-manifest`（`desktop_routes.py`）返回 `{ enabled, feed_url }`；`updater.js` 的 `checkForUpdates` 在检查前先拉取该清单——`feed_url` 非空时 `autoUpdater.setFeedURL({ provider: 'generic', url })` 覆盖打包内置 feed（便于随时切换托管位置）。接口不可达时按既有行为降级（用打包内置 feedUrl），不倒退。**`enabled=false` 的处理（2026-10-13 修复）**：自动巡检静默跳过（无 UI 消费方、每天触发，回推只会变噪音）；**手动检查必须回推 `disabled` 终态**——此前两种场景都静默返回，手动点「检查更新」后前端等不到 `desktop:update-status` 事件，按钮**永久停在「正在检查更新」**（用户实测缺陷）。同时补了手动检查看门狗（20s 无终态按失败回推）与前端兜底超时（25s），保证 UI 在任何异常路径都能收敛。
 - **admin 检查更新**：`POST /admin/desktop-update/check`（权限 `system_config:manage`）由服务端拉取 `${update_feed_url}/latest.yml` 并解析（版本号 / 更新内容 / 发布时间），供管理员在开启推送前核对上游是否已有版本——读的是客户端将要读的同一份 `latest.yml`。
 - **兼容性**：门控只对**已升级到本版**的客户端生效；旧版客户端仍直连打包内置 feed（`package.json` 的 `publish.url`），不受开关约束，需覆盖升级后纳入管控。
 
@@ -212,7 +212,11 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 **未签名的影响**：`signAndEditExecutable: false` 时安装会触发 SmartScreen「未知发布者」警告。内部合伙人规模下手动分发可以接受，但要实现静默自动更新，代码签名基本是前提。
 
-**部署前提（代码之外）**：更新包目录需由运维托管（nginx location 或对象存储）并可从公网读取，目录中须含 `latest.yml` 与安装包。目录地址不再写死在代码里——改用 admin 的 `update_feed_url` 指向任意可达位置即可；但**目录本身**仍需部署。截至 2026-09-30 实测 `https://openllm.cloud/desktop-updates/latest.yml` 返回错误页，说明该目录尚未部署或未配好路由——这是整条更新链路上唯一不在代码内的环节。
+**部署前提（代码之外）**：更新包目录需由运维托管（nginx location 或对象存储）并可从公网读取，目录中须含 `latest.yml` 与安装包。目录地址不再写死在代码里——改用 admin 的 `update_feed_url` 指向任意可达位置即可；但**目录本身**仍需部署。
+
+**⚠️ SPA fallback 假 200 坑（2026-10-13 实测）**：`https://openllm.cloud` 是平台自己的前端站点，所有未匹配路径会**回落成 SPA 的 index.html 并返回 HTTP 200**——因此 `curl -w "%{http_code}" https://openllm.cloud/desktop-updates/latest.yml` 会看到 200，但响应体是 HTML 而非 YAML（实测确认）。`electron-updater` 拉到这种"latest.yml"会因解析失败报错（表现为「检查更新失败」）。部署该目录时必须：① 在 nginx 中为 `/desktop-updates/` 配置**独立静态 location（含 `autoindex off` 亦可）并置于 SPA fallback 之前**，或在对象存储另开一个无 fallback 的桶/目录；② 用 `curl -s <feed>/latest.yml | head` **验证响应体是 YAML**（以 `version:` 开头），不要只看 HTTP 状态码；③ 也可用 admin 的 `POST /admin/desktop-update/check` 复验（它按同一路径解析 YAML，解析失败即是目录没配好）。
+
+仓库内 `desktop/dist-nsis/` 已有历史产物（0.1.0 / 0.1.1 / 0.1.2 的 `*.exe` + `.blockmap` + `latest.yml`）；当前 `desktop/package.json` 版本为 **0.1.3**，发版时按「发布步骤」重新 `npm run dist` 并按上述第 ② 条自检上传。**结论：整条更新链路（构建产物、门控接口、admin 配置与检查、客户端检查/下载/安装）均已在代码内就绪，唯一代码之外的环节是"在已有站点/对象存储上把 3 个文件放到一个无 SPA fallback 的可公网读取目录"。**
 
 ## 验证
 

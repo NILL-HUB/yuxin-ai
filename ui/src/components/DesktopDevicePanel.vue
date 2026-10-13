@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 
 type WorkerInfo = { running: boolean; pid?: number; version?: string | null }
-type UpdateStatus = 'checking' | 'available' | 'not-available' | 'downloaded' | 'error'
+type UpdateStatus = 'checking' | 'available' | 'not-available' | 'downloaded' | 'error' | 'disabled'
 type UpdatePayload = {
   status: UpdateStatus
   version?: string | null
@@ -37,10 +37,27 @@ const updating = ref(false)
 const updateNote = ref('')
 let disposeUpdateStatus: (() => void) | null = null
 
+// 检查更新的前端兜底：主进程若因异常/网络挂起未回推终态，25s 后本地重置文案，
+// 保证按钮不会永久停在「正在检查更新」（双保险，主进程侧已有看门狗与终态回推）。
+const UPDATE_CHECK_TIMEOUT_MS = 25 * 1000
+let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
+const updatePending = ref(false)
+
+const clearUpdateCheckTimer = () => {
+  if (updateCheckTimer) {
+    clearTimeout(updateCheckTimer)
+    updateCheckTimer = null
+  }
+}
+
 // 「检查更新」按钮的即时反馈：主进程按状态广播 desktop:update-status，
 // 这里映射为文案——否则按钮会永远停在「正在检查」。
 const applyUpdateStatus = (payload: UpdatePayload) => {
   if (!payload || !payload.status) return
+  if (payload.status !== 'checking') {
+    updatePending.value = false
+    clearUpdateCheckTimer()
+  }
   switch (payload.status) {
     case 'checking':
       updateNote.value = t('desktopDevice.updateChecking')
@@ -54,6 +71,10 @@ const applyUpdateStatus = (payload: UpdatePayload) => {
     case 'not-available':
       // 自动巡检每天都会 not-available，仅手动检查才提示「已是最新」，避免噪音
       if (payload.manual) updateNote.value = t('desktopDevice.updateUpToDate')
+      break
+    case 'disabled':
+      // 管理员未开启更新推送：手动检查时明确告知，而非静默无响应
+      updateNote.value = t('desktopDevice.updateDisabled')
       break
     case 'error':
       updateNote.value = t('desktopDevice.updateCheckFailed')
@@ -143,16 +164,29 @@ const toggleLaunchAtLogin = async () => {
 const checkUpdate = async () => {
   if (!desktopApi || updating.value) return
   updating.value = true
+  updatePending.value = true
   updateNote.value = t('desktopDevice.updateChecking')
+  clearUpdateCheckTimer()
+  updateCheckTimer = setTimeout(() => {
+    updateCheckTimer = null
+    if (updatePending.value) {
+      updatePending.value = false
+      updateNote.value = t('desktopDevice.updateCheckTimeout')
+    }
+  }, UPDATE_CHECK_TIMEOUT_MS)
   try {
     const result = await desktopApi.checkForUpdates()
     if (!result?.ok) {
+      updatePending.value = false
+      clearUpdateCheckTimer()
       updateNote.value =
         result?.reason === 'updater_disabled' ? t('desktopDevice.updateUnavailable') : t('desktopDevice.updateCheckFailed')
       return
     }
     // 成功时结果由 desktop:update-status 事件回填（已订阅），此处不再覆盖为「正在检查」
   } catch {
+    updatePending.value = false
+    clearUpdateCheckTimer()
     updateNote.value = t('desktopDevice.updateCheckFailed')
   } finally {
     updating.value = false
@@ -161,6 +195,7 @@ const checkUpdate = async () => {
 
 onUnmounted(() => {
   if (disposeUpdateStatus) disposeUpdateStatus()
+  clearUpdateCheckTimer()
 })
 </script>
 
