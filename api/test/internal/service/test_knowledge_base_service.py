@@ -312,3 +312,50 @@ class TestResolveKbAndDocumentRefs:
         assert KnowledgeBaseService._coerce_uuid("") is None
         assert KnowledgeBaseService._coerce_uuid(None) is None
         assert KnowledgeBaseService._coerce_uuid(str(uuid4())) is not None
+
+
+# ---------------------------------------------------------------------------
+# 风格画像库按需创建（2026-10-13 实测：首次使用即 NameError）
+#
+# 背景：`get_or_create_style_profile_base` 在「库不存在 → 创建」分支里用了
+# `logger.info`，而该模块当时**没有模块级 logger** → 首次调用（也是最常见的首次
+# 使用路径）直接抛 NameError，整条风格学习链路失败。本组用例锁定该分支可执行。
+# ---------------------------------------------------------------------------
+
+
+def test_get_or_create_style_profile_base_creates_when_missing(monkeypatch):
+    from uuid import uuid4
+
+    from internal.entity.knowledge_entity import KnowledgeBaseType
+    from internal.service import knowledge_base_service as module
+
+    service = module.KnowledgeBaseService.__new__(module.KnowledgeBaseService)
+    created = {}
+
+    class _Query:
+        def filter_by(self, **kwargs):
+            created["filter"] = kwargs
+            return self
+
+        def one_or_none(self):
+            return None
+
+    class _Session:
+        def query(self, *_a, **_k):
+            return _Query()
+
+    service.db = SimpleNamespace(session=_Session())
+    account = SimpleNamespace(id=uuid4())
+
+    def _create(model, **kwargs):
+        created["kwargs"] = kwargs
+        return SimpleNamespace(id=uuid4(), name=kwargs.get("name"))
+
+    monkeypatch.setattr(service, "create", _create, raising=False)
+
+    knowledge_base = service.get_or_create_style_profile_base(account)
+
+    assert knowledge_base is not None
+    assert created["kwargs"]["name"] == module.STYLE_PROFILE_BASE_NAME
+    assert created["kwargs"]["base_type"] == KnowledgeBaseType.MIXED.value
+    assert created["kwargs"]["owner_account_id"] == account.id

@@ -9,6 +9,10 @@ from sqlalchemy import desc, asc, func
 from sqlalchemy.exc import IntegrityError
 from werkzeug.datastructures import FileStorage
 
+# 模块级 logger：新增代码不得直接使用未定义的 logger（2026-10-13 实测：首次创建
+# 风格画像库即报 name 'logger' is not defined，整条风格学习链路在首次使用时必失败）
+logger = logging.getLogger(__name__)
+
 from internal.entity.dataset_entity import DocumentStatus
 from internal.entity.knowledge_entity import (
     DocumentMediaType,
