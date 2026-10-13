@@ -274,8 +274,12 @@ class VideoEditService:
             docs.append(doc)
         return docs
 
-    def _store_output(self, *, account: Any, video_path: Path, name: str) -> dict:
-        """把剪辑产物写入成品库（复用 KB-P3.7 的 store_render_output）。
+    def _store_output(
+        self, *, account: Any, video_path: Path, name: str, base: Any = None
+    ) -> dict:
+        """把剪辑产物写入知识库（默认成品库；`base` 可指定，用于把加工后的素材放回素材库）。
+
+        复用 KB-P3.7 的 `store_render_output`（系统写入路径，含索引）。
 
         返回 `document_id` 与可播放的 `artifact`——后者是「对话内成片预览」
         的载荷来源（缺它则前端只能显示一条无链接的提示）。
@@ -285,7 +289,7 @@ class VideoEditService:
 
         service = injector.get(KnowledgeBaseService)
         document = service.store_render_output(
-            account=account, video_path=video_path, name=name
+            account=account, video_path=video_path, name=name, base=base
         )
         result = {"document_id": str(document.id)}
         artifact = service.build_output_artifact(document)
@@ -558,16 +562,126 @@ class VideoEditService:
             "name": str(name or normalized["output"]["name"] or "成片").strip(),
         }
 
-    def store_local_artifact(
-        self, *, account: Any, content: bytes, name: str
+    def store_uploaded_bytes(
+        self, *, account: Any, base: Any, name: str, content: bytes
     ) -> dict[str, Any]:
-        """把本机回传的成片字节写入成品库（与既有渲染产物同一落库链路）。"""
+        """把字节内容作为**普通素材**上传进知识库（走用户上传路径，触发索引/L2 解析）。
+
+        与 `store_local_artifact` 的区别：后者是「渲染产物」语义（走 store_render_output），
+        本方法是「用户素材」语义（走 upload_document）——风格学习的参考视频与画像文档
+        都属于后者：参考视频需要 L2 解析（ASR 转写 + 视觉时间线）才能支撑内容风格分析。
+        """
+        from io import BytesIO
+
+        from werkzeug.datastructures import FileStorage
+
+        from app.http.module import injector
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+
         if not content:
-            raise VideoEditError("本机回传的成片为空")
+            raise VideoEditError("上传内容为空")
+        service = injector.get(KnowledgeBaseService)
+        file = FileStorage(stream=BytesIO(content), filename=name or "upload.bin")
+        document = service.upload_document(base.id, file, account)
+        result: dict[str, Any] = {"document_id": str(document.id)}
+        artifact = service.build_output_artifact(document)
+        if artifact:
+            result["artifact"] = artifact
+        return result
+
+    def build_style_payload(
+        self,
+        *,
+        account: Any,
+        knowledge_base_id: str,
+        document_ids: list[str] | None = None,
+        link: str = "",
+        frames: int = 3,
+        scene_threshold: float = 0.25,
+    ) -> dict[str, Any]:
+        """组装风格探测负载（本机执行）：把参考素材解析成直链。
+
+        两种输入：① 已在知识库里的参考素材（document_ids）；② 外部链接（link，已由
+        调用方下载入库后再传 document_ids）。本方法只认 **document_ids**——下载与入库
+        由工具层完成，服务端在这里只做「引用 → 签名直链」。
+        """
+        account_id = str(getattr(account, "id", "") or "")
+        payloads: list[dict[str, Any]] = []
+        for ref in document_ids or []:
+            kb_uuid, doc_uuid = self._resolve_item_refs(
+                account_id=account_id,
+                kb_ref=str(knowledge_base_id or "").strip(),
+                document_ref=str(ref),
+            )
+            docs = self._load_source_documents(
+                account=account, knowledge_base_id=kb_uuid, document_ids=[doc_uuid]
+            )
+            if not docs:
+                raise VideoEditError(f"参考素材不存在：document_id={ref}")
+            payloads.append(
+                {
+                    "document_id": str(docs[0].id),
+                    "name": str(getattr(docs[0], "name", "") or ""),
+                    "source": self._document_download_url(docs[0]),
+                }
+            )
+        return {
+            "samples": payloads,
+            "link": str(link or ""),
+            "frames": int(frames or 3),
+            "scene_threshold": float(scene_threshold or 0.25),
+        }
+
+    def build_clean_payload(
+        self,
+        *,
+        account: Any,
+        knowledge_base_id: str,
+        document_id: str,
+        ops: dict[str, Any],
+        extract_audio: bool = False,
+        name: str = "",
+    ) -> dict[str, Any]:
+        """组装**本机执行**所需的素材加工负载：源直链 + 加工计划。
+
+        服务端只解析引用与签名直链；画面尺寸探测、裁切/水印框校验、重编码都在
+        用户设备上完成（`ffmpeg_asset` 的纯函数由 worker 调用）。
+        """
+        account_id = str(getattr(account, "id", "") or "")
+        kb_uuid, doc_uuid = self._resolve_item_refs(
+            account_id=account_id,
+            kb_ref=str(knowledge_base_id or "").strip(),
+            document_ref=str(document_id or "").strip(),
+        )
+        docs = self._load_source_documents(
+            account=account, knowledge_base_id=kb_uuid, document_ids=[doc_uuid]
+        )
+        if not docs:
+            raise VideoEditError(f"素材不存在：document_id={document_id}")
+        source_url = self._document_download_url(docs[0])
+        return {
+            "source": source_url,
+            "ops": dict(ops or {}),
+            "extract_audio": bool(extract_audio),
+            "name": str(name or "").strip() or "素材加工",
+        }
+
+    def store_local_artifact(
+        self, *, account: Any, content: bytes, name: str, base: Any = None
+    ) -> dict[str, Any]:
+        """把本机回传的产物字节写入知识库（默认成品库；`base` 可指定目标知识库）。
+
+        `base` 用于素材加工：去水印/提清晰度/抽音频的产物应回到**用户素材库**，
+        便于直接当剪辑素材或 BGM 复用（而非混进成品库）。
+        """
+        if not content:
+            raise VideoEditError("本机回传的产物为空")
         with tempfile.TemporaryDirectory(prefix="video-finish-store-") as work:
             target = Path(work) / "output.mp4"
             target.write_bytes(content)
-            return self._store_output(account=account, video_path=target, name=name)
+            return self._store_output(
+                account=account, video_path=target, name=name, base=base
+            )
 
     # ── 自动字幕：时间轴解析 ─────────────────────────────────────────────
 

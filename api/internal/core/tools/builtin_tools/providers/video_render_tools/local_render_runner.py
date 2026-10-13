@@ -27,7 +27,13 @@ from internal.service.desktop_bridge_resolver import resolve_desktop_bridge
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["render_on_local_device", "finish_on_local_device", "fetch_local_artifact"]
+__all__ = [
+    "render_on_local_device",
+    "finish_on_local_device",
+    "clean_on_local_device",
+    "style_probe_on_local_device",
+    "fetch_local_artifact",
+]
 
 # 渲染是分钟级长任务，超时必须显著大于服务端 CLI 超时（RENDER_TIMEOUT_SEC，默认 1800s）
 _LOCAL_RENDER_TIMEOUT_SEC = 1900
@@ -125,11 +131,139 @@ def _post_artifact(*, endpoint: str, token: str, payload: dict) -> dict:
         return json.loads(raw or "{}")
 
 
-def fetch_local_artifact(*, account_id: Any, artifact_path: str) -> dict[str, Any]:
+def clean_on_local_device(
+    *, clean_payload: dict, account_id: Any, name: str = ""
+) -> dict[str, Any]:
+    """素材加工（去水印/提清晰度/抽音频）**在用户本机执行**（与渲染/精修同通道）。
+
+    与成片精修同理：放大与去水印都要重编码整条素材，属重任务，一律外部化到用户设备。
+
+    负载形状（服务端组装）::
+
+        {"job": "clean",
+         "clean": {"source": <素材直链>, "ops": <normalize_clean_ops 输入>,
+                   "extract_audio": bool, "name": <成品名>},
+         "name": <成品名>}
+
+    返回 ``{ok, path, size_bytes, name, audio_path?, audio_size_bytes?, audio_name?}``；
+    通道不可用时带 ``unavailable=True``。
+    """
+    resolved = resolve_desktop_bridge(account_id, purpose="/render")
+    if not resolved:
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": "未找到可用的桌面设备（请启动桌面客户端后重试）",
+        }
+
+    bridge_url, bridge_token = resolved
+    endpoint = _normalize_text(bridge_url).rstrip("/") + "/render"
+    payload = {"job": "clean", "clean": clean_payload, "name": _normalize_text(name)}
+
+    try:
+        result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
+    except urllib.error.HTTPError as exc:
+        try:
+            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except Exception:
+            error_payload = {"error": str(exc)}
+        if exc.code in {401, 502, 503, 504}:
+            return {
+                "ok": False,
+                "unavailable": True,
+                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+            }
+        return {"ok": False, "error": error_payload.get("error", str(exc))}
+    except Exception as exc:  # noqa: BLE001
+        logger.info("调用本机 worker 失败（按通道不可用处理）: %s", exc)
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": f"无法连接本机渲染服务：{exc}",
+        }
+
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error") or "本机素材加工失败"}
+
+    return {
+        "ok": True,
+        "path": result.get("path", ""),
+        "size_bytes": int(result.get("size_bytes") or 0),
+        "name": result.get("name") or name or "素材加工",
+        "audio_path": result.get("audio_path", ""),
+        "audio_size_bytes": int(result.get("audio_size_bytes") or 0),
+        "audio_name": result.get("audio_name") or "",
+        "audio_error": result.get("audio_error", ""),
+    }
+
+
+def style_probe_on_local_device(
+    *, style_payload: dict, account_id: Any
+) -> dict[str, Any]:
+    """风格探测**在用户本机执行**（切点检测要完整解码整条参考视频，属重任务）。
+
+    负载形状::
+
+        {"job": "style_probe",
+         "style": {"source": <参考视频直链>, "scene_threshold": 0.25, "frames": 3}}
+
+    返回 ``{ok, metrics, frames}``（帧为 base64，随响应回传，无大文件）；通道不可用时带
+    ``unavailable=True``。
+    """
+    resolved = resolve_desktop_bridge(account_id, purpose="/render")
+    if not resolved:
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": "未找到可用的桌面设备（请启动桌面客户端后重试）",
+        }
+
+    bridge_url, bridge_token = resolved
+    endpoint = _normalize_text(bridge_url).rstrip("/") + "/render"
+    payload = {"job": "style_probe", "style": style_payload}
+
+    try:
+        result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
+    except urllib.error.HTTPError as exc:
+        try:
+            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except Exception:
+            error_payload = {"error": str(exc)}
+        if exc.code in {401, 502, 503, 504}:
+            return {
+                "ok": False,
+                "unavailable": True,
+                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+            }
+        return {"ok": False, "error": error_payload.get("error", str(exc))}
+    except Exception as exc:  # noqa: BLE001
+        logger.info("调用本机 worker 失败（按通道不可用处理）: %s", exc)
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": f"无法连接本机渲染服务：{exc}",
+        }
+
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error") or "本机风格探测失败"}
+
+    return {
+        "ok": True,
+        "metrics": result.get("metrics") or {},
+        "frames": result.get("frames") or [],
+    }
+
+
+def fetch_local_artifact(
+    *, account_id: Any, artifact_path: str, cleanup: bool = True
+) -> dict[str, Any]:
     """取回本机渲染产物字节（经 bridge `/artifact` 路由）。
 
     约定：bridge 侧实现 `/artifact` → render worker 的 `POST /artifact`，
-    入参 {"path": ...}，返回 {"ok": True, "name": ..., "content_base64": ...}。
+    入参 {"path": ..., "cleanup": bool}，返回 {"ok": True, "name": ..., "content_base64": ...}。
+
+    `cleanup=False` 用于**多产物作业**：先取视频时保留工作目录，等音频取走后再清理
+    （否则先取的产物会把同目录的其它产物一起删掉）。
     """
     resolved = resolve_desktop_bridge(account_id, purpose="/artifact")
     if not resolved:
@@ -145,7 +279,7 @@ def fetch_local_artifact(*, account_id: Any, artifact_path: str) -> dict[str, An
         result = _post_artifact(
             endpoint=endpoint,
             token=bridge_token,
-            payload={"path": _normalize_text(artifact_path)},
+            payload={"path": _normalize_text(artifact_path), "cleanup": bool(cleanup)},
         )
     except Exception as exc:  # noqa: BLE001
         return {

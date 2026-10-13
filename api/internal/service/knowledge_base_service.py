@@ -47,6 +47,8 @@ from .retrieval_service import RetrievalService
 
 # 系统预置成品库的固定名称（每用户唯一，系统托管，禁止手动上传）
 RENDER_OUTPUT_BASE_NAME = "成品库"
+# 风格画像库（mixed）：对标账号的画像与参考素材归集处（按需创建，见 get_or_create_style_profile_base）
+STYLE_PROFILE_BASE_NAME = "风格画像"
 
 
 @inject
@@ -250,6 +252,44 @@ class KnowledgeBaseService(BaseService):
             return UUID(str(value or "").strip())
         except (ValueError, TypeError, AttributeError):
             return None
+
+    def get_or_create_style_profile_base(self, account: Account) -> KnowledgeBase:
+        """取/建当前账号的「风格画像」库（mixed：容纳 .md 画像与参考视频）。
+
+        为什么单独建库：素材库多为 video 板块（硬约束只允许视频扩展名），而画像要存
+        .md 文档——混着放会被 `_assert_media_type_allowed` 拒绝；成品库又禁止上传。
+        故按需建一个 mixed 库，参考视频与画像都归集在这里。
+
+        定位方式：按 (owner, 名称, mixed) 查。与成品库不同，这里**不要求**系统不变量
+        ——用户若已自建同名 mixed 库，复用它也符合直觉（画像本就是用户可见、可编辑的）。
+        """
+        existing = (
+            self.db.session.query(KnowledgeBase)
+            .filter_by(
+                owner_account_id=account.id,
+                name=STYLE_PROFILE_BASE_NAME,
+                base_type=KnowledgeBaseType.MIXED.value,
+            )
+            .one_or_none()
+        )
+        if existing is not None:
+            return existing
+        knowledge_base = self.create(
+            KnowledgeBase,
+            name=STYLE_PROFILE_BASE_NAME,
+            description="系统预置：对标账号的剪辑风格画像与参考素材（可编辑）",
+            knowledge_scope=KnowledgeScope.USER_CONTENT.value,
+            base_type=KnowledgeBaseType.MIXED.value,
+            partition_mode=PartitionMode.NONE.value,
+            owner_account_id=account.id,
+            owner_admin_user_id=None,
+            operation_context=OperationContext.USER.value,
+            visibility_scope=VisibilityScope.PRIVATE.value,
+            created_from=KnowledgeCreatedFrom.MANUAL_UPLOAD.value,
+            settings={"operation_context": OperationContext.USER.value},
+        )
+        logger.info("已创建风格画像库 account=%s kb=%s", account.id, knowledge_base.id)
+        return knowledge_base
 
     def get_or_create_render_output_base(self, account: Account) -> KnowledgeBase:
         """取当前账号的系统预置成品库，不存在则幂等创建。

@@ -311,8 +311,8 @@ def test_tool_yamls_declare_expected_shape():
         assert isinstance(data["task_keywords"], list) and data["task_keywords"]
 
 
-def test_positions_yaml_lists_all_five_tools():
-    """positions.yaml 是 provider 内工具的**顺序权威**：五件套（含成片精修 video_finish）都要在册。"""
+def test_positions_yaml_lists_all_tools():
+    """positions.yaml 是 provider 内工具的**顺序权威**：全部工具都要在册。"""
     from pathlib import Path
 
     import yaml
@@ -325,6 +325,8 @@ def test_positions_yaml_lists_all_five_tools():
         "video_subtitle",
         "video_reassemble",
         "video_finish",
+        "video_asset_clean",
+        "video_style_learn",
     }
 
 
@@ -401,6 +403,8 @@ def test_provider_loader_discovers_all_tools():
         "video_subtitle",
         "video_reassemble",
         "video_finish",
+        "video_asset_clean",
+        "video_style_learn",
     }
     assert set(provider.tool_func_map) == expected
     for name in expected:
@@ -537,3 +541,60 @@ def test_reassemble_tool_forwards_chat_context_to_celery(monkeypatch):
     )
     assert captured["kwargs"]["message_id"] == "msg-1"
     assert captured["kwargs"]["conversation_id"] == "conv-1"
+
+# ── 素材加工 / 风格学习：接线与账号注入（2026-10-13） ──────────────────────
+#
+# 与 video_finish 同一约定：`build_builtin_tool` 只把 account_id 传进**工厂**，
+# 工厂必须显式转发到工具实例，否则工具挂载成功却恒报「缺少账号信息」。
+
+
+def test_asset_clean_factory_forwards_account_id():
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_asset_clean import (
+        video_asset_clean,
+    )
+
+    tool = video_asset_clean(account_id="acc-1", message_id="m1", conversation_id="c1")
+    assert tool.account_id == "acc-1"
+    assert tool.message_id == "m1"
+    assert tool.conversation_id == "c1"
+
+
+def test_style_learn_factory_forwards_account_id():
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        video_style_learn,
+    )
+
+    tool = video_style_learn(account_id="acc-2")
+    assert tool.account_id == "acc-2"
+
+
+def test_asset_clean_requires_account():
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_asset_clean import (
+        video_asset_clean,
+    )
+
+    payload = json.loads(video_asset_clean()._run(knowledge_base_id="kb", document_id="d"))
+    assert payload["ok"] is False
+    assert "账号" in payload["error"]
+
+
+def test_style_learn_requires_account():
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        video_style_learn,
+    )
+
+    payload = json.loads(video_style_learn()._run(link="https://example.com/v"))
+    assert payload["ok"] is False
+    assert "账号" in payload["error"]
+
+
+def test_style_learn_resolves_direct_mp4_without_fetching_page():
+    """直链（.mp4）不需要抓页面：直接返回该链接（避免无谓网络请求）。"""
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        resolve_video_urls,
+    )
+
+    assert resolve_video_urls("https://cdn.example.com/a.mp4?x=1") == [
+        "https://cdn.example.com/a.mp4?x=1"
+    ]
+    assert resolve_video_urls("not-a-url") == []

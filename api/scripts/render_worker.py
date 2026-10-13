@@ -132,7 +132,14 @@ def _cleanup_dir(path: str) -> None:
 # 「产物路径不在允许范围内」——新增作业类型时只需在这里加前缀，无第二处。
 _RENDER_WORK_PREFIX = "hf-local-render-"
 _FINISH_WORK_PREFIX = "hf-local-finish-"
-_WORK_DIR_PREFIXES: tuple[str, ...] = (_RENDER_WORK_PREFIX, _FINISH_WORK_PREFIX)
+_CLEAN_WORK_PREFIX = "hf-local-clean-"
+_STYLE_WORK_PREFIX = "hf-local-style-"
+_WORK_DIR_PREFIXES: tuple[str, ...] = (
+    _RENDER_WORK_PREFIX,
+    _FINISH_WORK_PREFIX,
+    _CLEAN_WORK_PREFIX,
+    _STYLE_WORK_PREFIX,
+)
 _DEFAULT_WORK_DIR_TTL_SEC = 24 * 3600
 
 
@@ -432,12 +439,271 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _probe_fps(ffprobe_exe: str, path: str) -> int:
+    """探测视频帧率（取分子/分母并四舍五入）；失败返回 0。"""
+    try:
+        result = subprocess.run(
+            [
+                ffprobe_exe, "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=r_frame_rate",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                path,
+            ],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        raw = (result.stdout or "").strip()
+        if "/" in raw:
+            num, den = raw.split("/", 1)
+            return int(round(float(num) / float(den))) if float(den) else 0
+        return int(round(float(raw))) if raw else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _probe_dimensions(ffprobe_exe: str, path: str) -> tuple[int, int]:
+    """探测视频宽高；失败返回 (0, 0)（调用方据此报可读错误）。"""
+    try:
+        result = subprocess.run(
+            [
+                ffprobe_exe, "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                path,
+            ],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        parts = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+        if len(parts) >= 2:
+            return int(parts[0]), int(parts[1])
+    except Exception:  # noqa: BLE001
+        pass
+    return 0, 0
+
+
+def _run_clean(payload: dict[str, Any]) -> dict[str, Any]:
+    """素材加工作业（**本机执行**）：去水印 / 提清晰度 / 抽音频。
+
+    为什么在本机：放大与去水印都要重编码整条素材（分钟级、吃 CPU），与成片精修同属
+    重任务，按既定架构一律外部化到用户设备。
+
+    负载形状（服务端组装）::
+
+        {"job": "clean",
+         "clean": {"source": <素材直链>, "ops": {crop/delogo/scale/width/sharpen},
+                   "extract_audio": bool, "name": <成品名>}}
+
+    返回 ``{ok, path, size_bytes, name, audio_path?, audio_size_bytes?, audio_name?}``
+    ——产物只回传路径与体积，由服务端经 `/artifact` 取回（与 finish 同约定）。
+    """
+    from internal.core.video.ffmpeg_asset import (
+        build_clean_command,
+        build_extract_audio_command,
+        normalize_clean_ops,
+        validate_against_frame,
+    )
+
+    clean = payload.get("clean")
+    if not isinstance(clean, dict):
+        return {"ok": False, "error": "clean 必须是对象"}
+    source_url = str(clean.get("source") or "").strip()
+    if not source_url:
+        return {"ok": False, "error": "clean.source 不能为空"}
+
+    ffmpeg_exe = _env("HYPERFRAMES_FFMPEG_PATH")
+    ffprobe_exe = _env("HYPERFRAMES_FFPROBE_PATH")
+    if not ffmpeg_exe or not ffprobe_exe:
+        return {
+            "ok": False,
+            "error": "本机缺少 ffmpeg/ffprobe（HYPERFRAMES_FFMPEG_PATH / "
+            "HYPERFRAMES_FFPROBE_PATH 未配置）",
+        }
+
+    name = str(payload.get("name") or clean.get("name") or "素材加工").strip() or "素材加工"
+    work_dir = Path(tempfile.mkdtemp(prefix=_CLEAN_WORK_PREFIX))
+    try:
+        source = work_dir / "source"
+        _download_asset(source_url, source)
+        src_width, src_height = _probe_dimensions(ffprobe_exe, str(source))
+        if not src_width or not src_height:
+            return {"ok": False, "error": "无法读取素材画面尺寸（文件损坏或不是视频）"}
+
+        ops = normalize_clean_ops(clean.get("ops"))
+        validate_against_frame(ops, src_width=src_width, src_height=src_height)
+
+        output = work_dir / "cleaned.mp4"
+        cmd = build_clean_command(
+            ffmpeg_exe, source=str(source), output=str(output), ops=ops,
+            src_width=src_width, src_height=src_height,
+        )
+        proc = subprocess.run(cmd, capture_output=True, timeout=2400, check=False)
+        if proc.returncode != 0 or not output.is_file():
+            stderr_text = (proc.stderr or b"").decode("utf-8", errors="replace")
+            detail = " | ".join(
+                line.strip()
+                for line in stderr_text.splitlines()
+                if any(key in line for key in ("Error", "Invalid", "No such", "failed"))
+            )[:300] or stderr_text[-200:]
+            return {"ok": False, "error": f"素材加工失败：{detail}"}
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "path": str(output),
+            "size_bytes": output.stat().st_size,
+            "name": name,
+            "source_width": src_width,
+            "source_height": src_height,
+        }
+
+        if bool(clean.get("extract_audio")):
+            audio_out = work_dir / "audio.m4a"
+            audio_cmd = build_extract_audio_command(
+                ffmpeg_exe, source=str(output), output=str(audio_out)
+            )
+            audio_proc = subprocess.run(audio_cmd, capture_output=True, timeout=1200, check=False)
+            if audio_proc.returncode != 0 or not audio_out.is_file():
+                # 抽音频失败不否定素材加工本身：返回已完成的视频 + 可读原因
+                detail = (audio_proc.stderr or b"").decode("utf-8", errors="replace")[-200:]
+                result["audio_error"] = f"抽取音频失败：{detail}"
+            else:
+                result["audio_path"] = str(audio_out)
+                result["audio_size_bytes"] = audio_out.stat().st_size
+                result["audio_name"] = f"{name}-音频"
+    except Exception as exc:  # noqa: BLE001 - worker 边界必须转成 JSON 错误
+        logger.warning("本机素材加工失败: %s", exc, exc_info=True)
+        _cleanup_dir(str(work_dir))
+        return {"ok": False, "error": f"本机素材加工失败：{exc}"}
+
+    # 成功：保留 work_dir；调用方经 /artifact 取回后由 _read_artifact 清理
+    return result
+
+
+def _run_style_probe(payload: dict[str, Any]) -> dict[str, Any]:
+    """风格探测作业（**本机执行**）：切点节奏 + 画幅/帧率/时长/响度 + 抽帧。
+
+    为什么在本机：切点检测要**完整解码**整条参考视频（与成片精修同级 CPU 开销），
+    按既定架构一律外部化到用户设备。产物是**指标 + 少量抽帧图**（base64，几百 KB），
+    不走 `/artifact`（没有大文件回传需求）。
+
+    负载形状::
+
+        {"job": "style_probe",
+         "style": {"source": <参考视频直链>, "scene_threshold": 0.25, "frames": 3}}
+
+    返回 ``{ok, metrics: {...}, frames: [{time, mime, content_base64}]}``。
+    """
+    from internal.core.video.ffmpeg_finish import (
+        build_loudness_analysis_command,
+        parse_loudness_json,
+    )
+    from internal.core.video.ffmpeg_style import (
+        build_frame_extract_command,
+        build_scene_probe_command,
+        parse_scene_times,
+        summarize_rhythm,
+    )
+
+    style = payload.get("style")
+    if not isinstance(style, dict):
+        return {"ok": False, "error": "style 必须是对象"}
+    source_url = str(style.get("source") or "").strip()
+    if not source_url:
+        return {"ok": False, "error": "style.source 不能为空"}
+
+    ffmpeg_exe = _env("HYPERFRAMES_FFMPEG_PATH")
+    ffprobe_exe = _env("HYPERFRAMES_FFPROBE_PATH")
+    if not ffmpeg_exe or not ffprobe_exe:
+        return {
+            "ok": False,
+            "error": "本机缺少 ffmpeg/ffprobe（HYPERFRAMES_FFMPEG_PATH / "
+            "HYPERFRAMES_FFPROBE_PATH 未配置）",
+        }
+
+    frame_count = max(1, min(6, int(style.get("frames") or 3)))
+    threshold = float(style.get("scene_threshold") or 0.25)
+    work_dir = Path(tempfile.mkdtemp(prefix=_STYLE_WORK_PREFIX))
+    try:
+        source = work_dir / "source"
+        _download_asset(source_url, source)
+
+        duration = _probe_seconds(ffprobe_exe, str(source))
+        width, height = _probe_dimensions(ffprobe_exe, str(source))
+        if not width or not height:
+            return {"ok": False, "error": "无法读取参考视频画面尺寸（文件损坏或不是视频）"}
+        fps = _probe_fps(ffprobe_exe, str(source))
+
+        scene_proc = subprocess.run(
+            build_scene_probe_command(ffmpeg_exe, source=str(source), threshold=threshold),
+            capture_output=True, timeout=1800, check=False,
+        )
+        cut_times = parse_scene_times(
+            (scene_proc.stderr or b"").decode("utf-8", errors="replace")
+        )
+        rhythm = summarize_rhythm(cut_times, duration)
+
+        loudness_proc = subprocess.run(
+            build_loudness_analysis_command(ffmpeg_exe, source=str(source)),
+            capture_output=True, timeout=600, check=False,
+        )
+        loudness = parse_loudness_json(
+            (loudness_proc.stderr or b"").decode("utf-8", errors="replace")
+        )
+
+        frames: list[dict[str, Any]] = []
+        if duration > 0:
+            for index in range(frame_count):
+                # 均匀取样，避开首尾各 5%（片头片尾常是黑场/logo）
+                ratio = 0.05 + (0.9 * (index + 0.5) / frame_count)
+                at = max(0.0, duration * ratio)
+                frame_file = work_dir / f"frame-{index}.png"
+                proc = subprocess.run(
+                    build_frame_extract_command(
+                        ffmpeg_exe, source=str(source), time_sec=at, output=str(frame_file)
+                    ),
+                    capture_output=True, timeout=120, check=False,
+                )
+                if proc.returncode == 0 and frame_file.is_file():
+                    frames.append(
+                        {
+                            "time": round(at, 2),
+                            "mime": "image/png",
+                            "content_base64": base64.b64encode(
+                                frame_file.read_bytes()
+                            ).decode("ascii"),
+                        }
+                    )
+
+        return {
+            "ok": True,
+            "metrics": {
+                "duration": round(float(duration or 0), 2),
+                "width": width,
+                "height": height,
+                "fps": fps,
+                "loudness_lufs": loudness,
+                **rhythm,
+            },
+            "frames": frames,
+        }
+    except Exception as exc:  # noqa: BLE001 - worker 边界必须转成 JSON 错误
+        logger.warning("本机风格探测失败: %s", exc, exc_info=True)
+        return {"ok": False, "error": f"本机风格探测失败：{exc}"}
+    finally:
+        # 风格探测不留待取回产物：抽帧已随响应回传，工作目录可直接清理
+        _cleanup_dir(str(work_dir))
+
+
 def _read_artifact(payload: dict[str, Any]) -> dict[str, Any]:
     """读取本机作业产物（仅限本 worker 的临时工作目录，防止任意路径读取）。
 
     安全边界：产物路径必须位于系统临时目录下，且其所在目录名以
-    `_WORK_DIR_PREFIXES` 之一开头（渲染 / 成片精修），否则拒绝——避免该端点
+    `_WORK_DIR_PREFIXES` 之一开头（渲染 / 成片精修 / 素材加工），否则拒绝——避免该端点
     被用作任意文件读取。
+
+    清理语义：默认取走即清理工作目录；**多产物作业**（素材加工同时产出视频与音频）
+    由调用方在前几个产物上传 `cleanup: false`，最后一个再清理（2026-10-13 实测：
+    取走视频即清目录，音频随之被删 → 「产物不存在或已被清理」）。
     """
     raw_path = str(payload.get("path") or "").strip()
     if not raw_path:
@@ -453,8 +719,10 @@ def _read_artifact(payload: dict[str, Any]) -> dict[str, Any]:
     safe_name = _SAFE_NAME_RE.sub("_", artifact.name) or "render-output.mp4"
     with open(artifact, "rb") as fh:
         content = fh.read()
-    # 产物已取走，清理渲染临时目录，避免用户设备上残留
-    _cleanup_dir(str(artifact.parent))
+    # 产物已取走：默认清理工作目录，避免用户设备上残留；多产物作业由调用方
+    # 通过 cleanup=false 延后清理（否则先取的产物会把同目录的其它产物一起删掉）
+    if bool(payload.get("cleanup", True)):
+        _cleanup_dir(str(artifact.parent))
     return {
         "ok": True,
         "name": safe_name,
@@ -485,9 +753,17 @@ class _Handler(BaseHTTPRequestHandler):
         if route == "/artifact":
             self._json_response(_read_artifact(payload))
             return
-        # 作业分流：composition=HyperFrames 渲染；finish=成片精修（同通道、同鉴权）
-        if str(payload.get("job") or "").strip() == "finish":
+        # 作业分流：composition=HyperFrames 渲染；finish=成片精修；clean=素材加工
+        # （同通道、同鉴权；作业类型是**唯一分流依据**）
+        job = str(payload.get("job") or "").strip()
+        if job == "finish":
             self._json_response(_run_finish(payload))
+            return
+        if job == "clean":
+            self._json_response(_run_clean(payload))
+            return
+        if job == "style_probe":
+            self._json_response(_run_style_probe(payload))
             return
         self._json_response(_run_render(payload))
 

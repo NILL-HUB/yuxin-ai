@@ -290,3 +290,43 @@ def test_sweep_removes_aged_finish_dirs(tmp_path):
 
     assert removed == [str(stale)]
     assert not stale.exists()
+
+
+# ── 多产物作业的清理语义（2026-10-13 实测缺陷） ──────────────────────────────
+#
+# 背景：素材加工同时产出视频与音频，放在同一工作目录。此前 /artifact 取走即清理
+# 目录 → 先取视频后，音频随之被删（「产物不存在或已被清理」）。
+# 现由调用方通过 cleanup=false 延后清理。
+
+
+def test_read_artifact_keeps_work_dir_when_cleanup_false(tmp_path, monkeypatch):
+    monkeypatch.setattr(render_worker.tempfile, "gettempdir", lambda: str(tmp_path))
+    work = tmp_path / f"{render_worker._CLEAN_WORK_PREFIX}multi"
+    work.mkdir()
+    video = work / "cleaned.mp4"
+    audio = work / "audio.m4a"
+    video.write_bytes(b"video")
+    audio.write_bytes(b"audio")
+
+    first = render_worker._read_artifact({"path": str(video), "cleanup": False})
+    assert first["ok"] is True
+    assert work.exists(), "cleanup=false 时不得清理工作目录（否则同目录其它产物被删）"
+    assert audio.exists()
+
+    second = render_worker._read_artifact({"path": str(audio), "cleanup": True})
+    assert second["ok"] is True
+    assert not work.exists(), "最后一个产物取走后应清理工作目录"
+
+
+def test_read_artifact_defaults_to_cleanup(tmp_path, monkeypatch):
+    """不传 cleanup 时保持既有语义：取走即清理（单产物作业不受影响）。"""
+    monkeypatch.setattr(render_worker.tempfile, "gettempdir", lambda: str(tmp_path))
+    work = tmp_path / f"{render_worker._FINISH_WORK_PREFIX}single"
+    work.mkdir()
+    output = work / "output.mp4"
+    output.write_bytes(b"x")
+
+    result = render_worker._read_artifact({"path": str(output)})
+
+    assert result["ok"] is True
+    assert not work.exists()

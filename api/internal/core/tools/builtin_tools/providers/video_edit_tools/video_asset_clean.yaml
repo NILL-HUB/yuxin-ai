@@ -1,0 +1,38 @@
+name: video_asset_clean
+label: 素材加工（去水印/提清晰度/抽音频）
+description: 在本机加工素材：去水印（画面内 delogo / 贴边 crop）、提升清晰度（lanczos 放大 + 锐化）、抽取音频（48kHz，可当 BGM）。产物存入指定知识库（默认与素材同库）。
+params:
+- name: knowledge_base_id
+  label: 素材所在知识库
+  type: string
+  required: true
+- name: document_id
+  label: 要加工的素材（文件名或 UUID）
+  type: string
+  required: true
+- name: ops
+  label: 加工计划（JSON 字符串：crop/delogo/width/height/scale/sharpen）
+  type: string
+  required: false
+- name: extract_audio
+  label: 同时抽取音频（48kHz m4a）
+  type: boolean
+  required: false
+- name: target_knowledge_base_id
+  label: 产物落库知识库（默认与素材同库）
+  type: string
+  required: false
+- name: name
+  label: 产物名称
+  type: string
+  required: false
+task_keywords:
+- 去水印
+- 水印
+- 提清晰度
+- 清晰度
+- 抽音频
+- 提取音频
+- 提取音乐
+- 去logo
+- clean
