@@ -143,8 +143,8 @@ class _FakeAdminMcpService:
         self.calls.append(("categories",))
         return [{"id": "general", "name": "通用", "priority": 1, "background": ""}]
 
-    def create_mcp_provider(self, req):
-        self.calls.append(("create", req.name.data))
+    def create_mcp_provider(self, req, account):
+        self.calls.append(("create", req.name.data, account.id))
         return SimpleNamespace(id=uuid4())
 
     def get_mcp_provider_for_admin(self, provider_id):
@@ -204,20 +204,22 @@ class _FakeAdminMcpImportService:
     def __init__(self):
         self.calls = []
 
-    def import_from_mcp_json(self, config_json, overwrite=False):
-        self.calls.append(("mcp_json", config_json, overwrite))
+    def import_from_mcp_json(self, config_json, account_id=None, *, overwrite=False):
+        self.calls.append(("mcp_json", config_json, overwrite, account_id))
         return {"imported": [{"name": "server-a"}], "skipped": [], "failed": []}
 
     def preview_tools_from_url(self, url, headers=None, transport="http"):
         self.calls.append(("preview", url, headers, transport))
         return {"tools": [{"name": "tool-a", "label": "", "description": ""}], "server_info": {}}
 
-    def import_from_url(self, url, name, description, headers, transport="http", category="other", icon=""):
-        self.calls.append(("import_url", url, name, headers, transport, category))
+    def import_from_url(
+        self, url, name, description, headers, account_id=None, *, transport="http", category="other", icon=""
+    ):
+        self.calls.append(("import_url", url, name, headers, transport, category, account_id))
         return SimpleNamespace(id=uuid4())
 
-    def import_from_json(self, config_json, overwrite=False):
-        self.calls.append(("import_json", config_json, overwrite))
+    def import_from_json(self, config_json, account_id, *, overwrite=False):
+        self.calls.append(("import_json", config_json, overwrite, account_id))
         return {"imported": [{"name": "server-a"}], "skipped": [], "failed": []}
 
 
@@ -229,6 +231,20 @@ def _mock_resolve_account(monkeypatch, account):
 
     monkeypatch.setattr(support, "_resolve_account", _fake_resolve_account)
     return account
+
+
+def _mock_admin_permission(monkeypatch, *, account_id):
+    """模拟管理员 JWT：返回带 account_id 的 admin dict（供 _resolve_admin_account 解析归属账号）。"""
+
+    async def _fake_resolve_admin_permission(permission_code=None):
+        return {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "roles": ["super_admin"],
+            "permissions": ["*"],
+            "account_id": account_id,
+        }, None
+
+    monkeypatch.setattr(support, "_resolve_admin_permission", _fake_resolve_admin_permission)
 
 
 def _setup(monkeypatch):
@@ -251,6 +267,8 @@ def _setup(monkeypatch):
     }
     monkeypatch.setattr(support, "_get_service", lambda cls: services.get(cls))
     _mock_resolve_account(monkeypatch, account)
+    # 管理端创建类资源走 _resolve_admin_account：admin 绑定账号 → _load_account（已在上面替换）
+    _mock_admin_permission(monkeypatch, account_id=str(account.id))
     return account, skill_service, skill_import_service, mcp_service, mcp_import_service
 
 
@@ -569,7 +587,7 @@ class TestAdminMcpRoutes:
         assert mcp_service.calls[0] == ("categories",)
 
     def test_import_mcp_json(self, monkeypatch):
-        _, _, _, _, mcp_import_service = _setup(monkeypatch)
+        account, _, _, _, mcp_import_service = _setup(monkeypatch)
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
@@ -584,6 +602,7 @@ class TestAdminMcpRoutes:
         assert payload["data"]["imported"][0]["name"] == "server-a"
         assert mcp_import_service.calls[0][0] == "mcp_json"
         assert mcp_import_service.calls[0][2] is True
+        assert mcp_import_service.calls[0][3] == account.id
 
     def test_import_mcp_json_requires_config(self, monkeypatch):
         _setup(monkeypatch)
@@ -617,7 +636,7 @@ class TestAdminMcpRoutes:
         assert mcp_import_service.calls[0][3] == "http"
 
     def test_import_mcp_url(self, monkeypatch):
-        _, _, _, _, mcp_import_service = _setup(monkeypatch)
+        account, _, _, _, mcp_import_service = _setup(monkeypatch)
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
@@ -633,6 +652,7 @@ class TestAdminMcpRoutes:
         assert mcp_import_service.calls[0][0] == "import_url"
         assert mcp_import_service.calls[0][1] == "https://example.com/mcp"
         assert mcp_import_service.calls[0][2] == "远程MCP"
+        assert mcp_import_service.calls[0][6] == account.id
 
     def test_import_mcp_url_requires_name(self, monkeypatch):
         _setup(monkeypatch)
@@ -651,7 +671,7 @@ class TestAdminMcpRoutes:
         assert payload["message"] == "MCP 名称不能为空"
 
     def test_import_mcp_json_config(self, monkeypatch):
-        _, _, _, _, mcp_import_service = _setup(monkeypatch)
+        account, _, _, _, mcp_import_service = _setup(monkeypatch)
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
@@ -665,9 +685,10 @@ class TestAdminMcpRoutes:
         assert resp.status_code == 200
         assert payload["data"]["imported"][0]["name"] == "server-a"
         assert mcp_import_service.calls[0][0] == "import_json"
+        assert mcp_import_service.calls[0][3] == account.id
 
     def test_create_mcp_provider(self, monkeypatch):
-        _, _, _, mcp_service, _ = _setup(monkeypatch)
+        account, _, _, mcp_service, _ = _setup(monkeypatch)
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
@@ -680,7 +701,21 @@ class TestAdminMcpRoutes:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
         assert "id" in payload["data"]
-        assert mcp_service.calls[0] == ("create", "MCP-A")
+        assert mcp_service.calls[0] == ("create", "MCP-A", account.id)
+
+    def test_create_mcp_provider_requires_admin_account(self, monkeypatch):
+        """管理员未绑定账号时拒绝创建归属资源（403），不落库无归属孤儿。"""
+        _setup(monkeypatch)
+        _mock_admin_permission(monkeypatch, account_id=None)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post("/admin/mcp", json={"name": "MCP-A", "description": "desc"})
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 403
+        assert payload["message"] == "当前管理员未绑定账号，无法创建归属资源"
 
     def test_create_mcp_provider_requires_name(self, monkeypatch):
         _setup(monkeypatch)

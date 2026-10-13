@@ -226,6 +226,10 @@ async def _resolve_admin_operator():
     return await _support._resolve_admin_operator()
 
 
+async def _resolve_admin_account():
+    return await _support._resolve_admin_account()
+
+
 def _field(raw, default=None):
     return _support._field(raw, default)
 

@@ -28,6 +28,7 @@ from internal.exception import ValidateErrorException
 from internal.model import Account, McpProvider
 from internal.schema.mcp_schema import CreateMcpProviderReq, UpdateMcpProviderReq
 from internal.service.mcp_service import McpService
+from internal.service.tool_credential_encryptor import encrypt_headers
 from pkg.sqlalchemy import SQLAlchemy
 
 logger = logging.getLogger(__name__)
@@ -111,8 +112,9 @@ class McpImportService:
         return account
 
     def _has_mcp_provider_table(self) -> bool:
+        """同 McpService：元数据检查必须走同步引擎（async engine 不支持 inspect）。"""
         try:
-            return inspect(self.db.engine).has_table(McpProvider.__tablename__)
+            return inspect(self.db.sync_engine).has_table(McpProvider.__tablename__)
         except Exception:
             return False
 
@@ -278,7 +280,9 @@ class McpImportService:
                 f"预览仅支持 http/sse/streamable_http transport，当前: {normalized_transport}"
             )
 
-        headers_list = _convert_headers_to_list(headers) if headers else []
+        # 工厂侧对 binding.headers 一律走 decrypt_headers，输入必须是密文形态；
+        # 先做幂等加密（明文→加密、密文→跳过），使预览与运行时（headers 存密文）同构。
+        headers_list = encrypt_headers(_convert_headers_to_list(headers)) if headers else []
         # 构造临时 binding 用于调用 McpToolFactory
         binding = {
             "name": "_preview",

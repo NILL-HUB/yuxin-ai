@@ -65,9 +65,17 @@ class McpService(BaseService):
         return base64.urlsafe_b64decode(f"{normalized}{padding}".encode("utf-8")).decode("utf-8")
 
     def _has_mcp_provider_table(self) -> bool:
+        """MCP provider 表是否已迁移就绪（用于兼容未执行迁移的库）。
+
+        元数据检查必须走**同步引擎**（`db.sync_engine`，psycopg2，无需事件循环）：
+        async engine 不支持 `inspect`（抛 NoInspectionAvailable），此前误用
+        `db.engine` 使检查恒为 False——创建接口被误拦为"表未初始化"，列表接口
+        静默降级为仅 catalog。检查异常时 fail-closed（视为未迁移），与历史语义一致。
+        """
         try:
-            return inspect(self.db.engine).has_table(McpProvider.__tablename__)
-        except Exception:
+            return inspect(self.db.sync_engine).has_table(McpProvider.__tablename__)
+        except Exception as exc:
+            logging.warning("检查 mcp_provider 表是否存在失败: %s", exc)
             return False
 
     @staticmethod
@@ -469,6 +477,12 @@ class McpService(BaseService):
 
         synced = self._upsert_mcp_tools(provider, result.tools)
         status = "ready" if result.tools else "empty"
+        # 工具池（_collect_mcp_tools）依赖 provider.tool_names 发现 MCP 工具：
+        # 首次同步自动声明工具清单；已有值视为人工维护，不覆盖。
+        if result.tools and not (provider.tool_names or []):
+            provider.tool_names = [
+                str(tool.get("name")) for tool in result.tools if str(tool.get("name") or "").strip()
+            ]
         self._set_provider_sync(provider, status, "")
         return {"synced": synced, "status": status, "error": ""}
 

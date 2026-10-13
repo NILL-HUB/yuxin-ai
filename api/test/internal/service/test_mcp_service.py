@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from types import SimpleNamespace
+from uuid import uuid4
 
 from sqlalchemy.exc import ProgrammingError
 
@@ -175,3 +176,89 @@ def test_get_mcp_providers_with_page_should_return_empty_when_paginate_raises_mi
     assert providers == []
     assert paginator.total_record == 0
     assert paginator.total_page == 0
+
+
+# --------------------------------------------------------------------------- #
+#  sync_mcp_tools：首次同步回填 provider.tool_names（工具池发现依赖该字段）
+# --------------------------------------------------------------------------- #
+
+
+def _build_sync_service(*, provider, tools):
+    service = McpService(
+        db=SimpleNamespace(
+            session=SimpleNamespace(
+                query=lambda *_args, **_kwargs: SimpleNamespace(
+                    filter=lambda *_args, **_kwargs: SimpleNamespace(first=lambda: provider)
+                )
+            )
+        ),
+        mcp_provider_manager=SimpleNamespace(),
+        icon_generator_service=SimpleNamespace(),
+    )
+    service._provider_to_binding = lambda _provider: {"name": "demo"}  # type: ignore[method-assign]
+    service._tool_factory = SimpleNamespace(
+        probe_remote_tool_definitions=lambda _binding: SimpleNamespace(
+            error=None, reason_code=None, tools=tools
+        )
+    )
+    service._upsert_mcp_tools = lambda _provider, _tools: len(_tools)  # type: ignore[method-assign]
+    sync_calls = []
+    service._set_provider_sync = (  # type: ignore[method-assign]
+        lambda _provider, status, error: sync_calls.append((status, error))
+    )
+    return service, sync_calls
+
+
+def test_sync_should_backfill_tool_names_when_empty():
+    provider = SimpleNamespace(id=uuid4(), tool_names=[])
+    service, sync_calls = _build_sync_service(provider=provider, tools=[{"name": "Click"}, {"name": "Type"}])
+
+    result = service.sync_mcp_tools(provider.id)
+
+    assert provider.tool_names == ["Click", "Type"]
+    assert result == {"synced": 2, "status": "ready", "error": ""}
+    assert sync_calls == [("ready", "")]
+
+
+def test_sync_should_not_override_existing_tool_names():
+    provider = SimpleNamespace(id=uuid4(), tool_names=["Manual"])
+    service, _ = _build_sync_service(provider=provider, tools=[{"name": "Click"}])
+
+    service.sync_mcp_tools(provider.id)
+
+    assert provider.tool_names == ["Manual"]
+
+
+def test_sync_with_empty_tools_should_not_backfill():
+    provider = SimpleNamespace(id=uuid4(), tool_names=[])
+    service, _ = _build_sync_service(provider=provider, tools=[])
+
+    result = service.sync_mcp_tools(provider.id)
+
+    assert provider.tool_names == []
+    assert result["status"] == "empty"
+
+
+# --------------------------------------------------------------------------- #
+#  _has_mcp_provider_table：元数据检查必须走同步引擎（async engine 不支持 inspect）
+# --------------------------------------------------------------------------- #
+
+
+def test_has_mcp_provider_table_should_inspect_sync_engine(monkeypatch):
+    probed = []
+    import internal.service.mcp_service as mcp_service_module
+
+    class _Inspector:
+        def has_table(self, name):
+            probed.append(name)
+            return True
+
+    monkeypatch.setattr(mcp_service_module, "inspect", lambda engine: _Inspector())
+    service = McpService(
+        db=SimpleNamespace(sync_engine=object()),
+        mcp_provider_manager=SimpleNamespace(),
+        icon_generator_service=SimpleNamespace(),
+    )
+
+    assert service._has_mcp_provider_table() is True
+    assert probed == ["mcp_provider"]

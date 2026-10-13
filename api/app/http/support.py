@@ -461,6 +461,30 @@ async def _resolve_admin_operator():
     return SimpleNamespace(id=admin.get("id")), None
 
 
+async def _resolve_admin_account():
+    """解析当前管理员**绑定的用户端账号**（管理端创建需落库归属的资源时使用）。
+
+    管理员账号与用户端账号解耦：管理端创建的共享资源（如 MCP provider）需要
+    记录归属账号，应取 `admin_user.account_id` 对应账号，而不是借用任意用户账号，
+    更不能用 `_SystemBorneAccount`（`.id` 为 None，会把资源写成无归属孤儿）。
+    未绑定账号的管理员拒绝创建，并给出明确错误。
+    """
+    admin, err = await _resolve_admin_permission(None)
+    if err is not None:
+        return None, err
+    account_id = admin.get("account_id")
+    if not account_id:
+        return None, _err("forbidden", "当前管理员未绑定账号，无法创建归属资源", 403)
+    try:
+        account = await asyncio.to_thread(_load_account, UUID(str(account_id)))
+    except Exception:
+        logger.exception("加载管理员绑定账号失败: account_id=%s", account_id)
+        account = None
+    if account is None:
+        return None, _err("account_not_found", "管理员绑定账号不存在", 404)
+    return account, None
+
+
 _ADMIN_PUBLIC_PATHS = frozenset({"/admin/auth/login"})
 _ADMIN_AUTH_ONLY_PATHS = frozenset(
     {

@@ -407,7 +407,8 @@ def register_routes(quart_app):
     @quart_app.post("/admin/mcp/import-mcp-json")
     async def admin_import_mcp_json():
         from app.http import asgi_app as a
-        account, err = await a._resolve_admin_operator()
+        # 导入即创建资源，同样需要管理员绑定账号作为归属（见 create 路由说明）
+        account, err = await a._resolve_admin_account()
         if err is not None:
             return err
         from internal.service.mcp_import_service import McpImportService
@@ -424,6 +425,7 @@ def register_routes(quart_app):
         result = await a._to_thread(
             a._get_service(McpImportService).import_from_mcp_json,
             config_json,
+            account_id=account.id,
             overwrite=bool(data.get("overwrite", False)),
         )
         await _record_mutation_audit(
@@ -461,7 +463,8 @@ def register_routes(quart_app):
     @quart_app.post("/admin/mcp/import-url")
     async def admin_import_mcp_url():
         from app.http import asgi_app as a
-        account, err = await a._resolve_admin_operator()
+        # 导入即创建资源，同样需要管理员绑定账号作为归属（见 create 路由说明）
+        account, err = await a._resolve_admin_account()
         if err is not None:
             return err
         from internal.service.mcp_import_service import McpImportService
@@ -489,6 +492,7 @@ def register_routes(quart_app):
             name,
             str(data.get("description") or ""),
             data.get("headers") or [],
+            account_id=account.id,
             transport=str(data.get("transport") or "http"),
             category=str(data.get("category") or "other"),
             icon=str(data.get("icon") or ""),
@@ -504,7 +508,8 @@ def register_routes(quart_app):
     @quart_app.post("/admin/mcp/import-json")
     async def admin_import_mcp_json_config():
         from app.http import asgi_app as a
-        account, err = await a._resolve_admin_operator()
+        # 导入即创建资源，同样需要管理员绑定账号作为归属（见 create 路由说明）
+        account, err = await a._resolve_admin_account()
         if err is not None:
             return err
         from internal.service.mcp_import_service import McpImportService
@@ -521,6 +526,7 @@ def register_routes(quart_app):
         result = await a._to_thread(
             a._get_service(McpImportService).import_from_json,
             config_json,
+            account.id,
             overwrite=bool(data.get("overwrite", False)),
         )
         await _record_mutation_audit(
@@ -533,7 +539,8 @@ def register_routes(quart_app):
     @quart_app.post("/admin/mcp")
     async def admin_create_mcp_provider():
         from app.http import asgi_app as a
-        account, err = await a._resolve_admin_operator()
+        # 创建资源需要落库归属账号：取管理员绑定的用户端账号（与用户端账号解耦，见 support 说明）
+        account, err = await a._resolve_admin_account()
         if err is not None:
             return err
         from internal.service.mcp_service import McpService
@@ -572,7 +579,7 @@ def register_routes(quart_app):
             timeout_seconds=a._field(data.get("timeout_seconds"), 30),
             task_keywords=a._field(data.get("task_keywords") or []),
         )
-        provider = await a._to_thread(a._get_service(McpService).create_mcp_provider, req)
+        provider = await a._to_thread(a._get_service(McpService).create_mcp_provider, req, account)
         await _record_mutation_audit(
             action="mcp.create",
             resource_type="mcp",
