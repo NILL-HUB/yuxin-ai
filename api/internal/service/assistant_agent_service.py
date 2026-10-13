@@ -88,6 +88,20 @@ _INTERRUPTED_ANSWER_MARKER = "（用户打断了上一条回复，请等待新�
 #
 # 判据：**几乎每个请求都会用到**（文件/搜索/沙箱/记忆/待办）才留在预挂载；
 # 其余一律按需。新增工具默认按需（无需改本表），只有确认"处处需要"才加入核心集。
+# 视频创作相关工具名：出现即注入「短视频导演规范」（见 _build_director_section）
+_VIDEO_TOOL_NAMES = frozenset(
+    {
+        "video_finish",
+        "video_asset_clean",
+        "video_style_learn",
+        "video_trim",
+        "video_concat",
+        "video_subtitle",
+        "video_reassemble",
+        "render_video",
+    }
+)
+
 _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     # 本机 OS：删除/快照/目录授权属特定意图（os_terminal / os_file_task 已覆盖日常读写）
     ("host_os", "os_recycle_bin"),
@@ -118,6 +132,8 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("video_edit_tools", "video_subtitle"),
     ("video_edit_tools", "video_reassemble"),
     ("video_edit_tools", "video_finish"),
+    ("video_edit_tools", "video_asset_clean"),
+    ("video_edit_tools", "video_style_learn"),
     ("bailian_video_tools", "bailian_video_generate"),
 })
 
@@ -1024,7 +1040,44 @@ class AssistantAgentService(BaseService):
         tool_awareness = self._build_tool_awareness_section(routing_decision)
         if tool_awareness:
             parts.append(tool_awareness)
+        director = self._build_director_section(routing_decision)
+        if director:
+            parts.append(director)
         return "\n\n".join(part for part in parts if part).strip()
+
+    @staticmethod
+    def _build_director_section(routing_decision: dict | None) -> str:
+        """本轮涉及视频创作时追加「短视频导演规范」（提示词库 seed：short_video_director）。
+
+        为什么按需追加：导演规范有几百字，与视频无关的对话（问答/文档/检索）不该背上
+        这份 token。判据是**工具池本轮选中或近失的工具名**——视频工具在轮次里出现，
+        就说明视频能力确实在场上（用户要出片，或小钰正考虑用视频工具）。
+        提示词内容存 YAML/知识库（admin 可改），代码只负责「什么时候注入」。
+        """
+        if not isinstance(routing_decision, dict):
+            return ""
+        tool_subset = routing_decision.get("tool_subset") or {}
+        if not isinstance(tool_subset, dict):
+            return ""
+        names = {
+            str(item.get("tool_name") or "").strip()
+            for item in (tool_subset.get("selected_tools") or [])
+            if isinstance(item, dict)
+        }
+        names |= {
+            str(item.get("tool_name") or "").strip()
+            for item in (tool_subset.get("near_miss_tools") or [])
+            if isinstance(item, dict)
+        }
+        if not (names & _VIDEO_TOOL_NAMES):
+            return ""
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        prompt = SystemPromptLibraryService().get_prompt_or_default("short_video_director")
+        if not prompt:
+            return ""
+        header = "## 短视频导演规范（本轮涉及视频创作，必须遵守）"
+        return header + chr(10) + prompt.strip()
 
     @staticmethod
     def _build_tool_awareness_section(routing_decision: dict | None) -> str:

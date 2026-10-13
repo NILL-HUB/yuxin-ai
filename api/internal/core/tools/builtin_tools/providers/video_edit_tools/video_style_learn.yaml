@@ -1,0 +1,37 @@
+name: video_style_learn
+label: 风格学习（对标账号/参考素材 → 风格画像）
+description: 给一条分享链接或已在库的参考素材，产出剪辑风格画像（节奏/画幅/响度/参考素材），参考视频自动入库并做转写与视觉解析；画像存入「风格画像」库，供按主题创作时对齐风格。
+params:
+- name: link
+  label: 分享链接或视频直链
+  type: string
+  required: false
+- name: document_ids
+  label: 已在库的参考素材（文件名或 UUID，逗号分隔）
+  type: string
+  required: false
+- name: knowledge_base_id
+  label: 参考素材所在知识库
+  type: string
+  required: false
+- name: target_knowledge_base_id
+  label: 画像与参考素材落库知识库（默认系统预置「风格画像」库）
+  type: string
+  required: false
+- name: sample_count
+  label: 抓取条数（1~5，默认 3）
+  type: number
+  required: false
+- name: name
+  label: 画像名称
+  type: string
+  required: false
+task_keywords:
+- 风格学习
+- 学习风格
+- 对标
+- 对标账号
+- 剪辑风格
+- 内容风格
+- 模仿风格
+- style
