@@ -27,20 +27,14 @@ depends_on = None
 
 def upgrade() -> None:
     conn = op.get_bind()
-    # 先删工具行（可能被 app_config.tools 以名称字符串引用——按名称清掉这类残留引用），
-    # 再删 provider 行，避免留下指向已下线工具的悬空配置。
-    tool_rows = conn.execute(
+    # 先删工具行、再删 provider 行（按 name 子查询，避免把 uuid 数组传参——PG 下
+    # `= ANY(:ids)` 会因类型推断报 "No operator matches"）。
+    conn.execute(
         sa.text(
-            "SELECT id FROM builtin_tool WHERE provider_id IN "
+            "DELETE FROM builtin_tool WHERE provider_id IN "
             "(SELECT id FROM builtin_tool_provider WHERE name = 'dalle')"
         )
-    ).fetchall()
-    tool_ids = [str(row[0]) for row in tool_rows]
-    if tool_ids:
-        conn.execute(
-            sa.text("DELETE FROM builtin_tool WHERE id = ANY(:ids)"),
-            {"ids": tool_ids},
-        )
+    )
     conn.execute(sa.text("DELETE FROM builtin_tool_provider WHERE name = 'dalle'"))
 
 

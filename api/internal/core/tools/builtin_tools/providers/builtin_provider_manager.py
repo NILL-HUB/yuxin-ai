@@ -115,21 +115,35 @@ class BuiltinProviderManager(BaseModel):
             raise RuntimeError("DB 中无 builtin_tool_provider 记录，回退到 YAML 加载")
 
         for idx, provider in enumerate(providers):
-            # 构造 ProviderEntity（与 YAML 结构一致）
-            provider_entity = ProviderEntity(
-                name=provider.name,
-                label=provider.label,
-                description=provider.description,
-                icon=provider.icon,
-                background=provider.background,
-                category=provider.category,
-                created_at=_to_timestamp(provider.created_at),
-            )
-            provider_obj = Provider(
-                name=provider.name,
-                position=idx + 1,
-                provider_entity=provider_entity,
-            )
+            # 构造 ProviderEntity（与 YAML 结构一致）。
+            #
+            # 单 provider 失败**不得拖垮整批**：ProviderEntity 会按名字去读本地
+            # `providers/<name>/positions.yaml`，而 DB 行可能比代码库旧（工具已下线、
+            # 目录已删，同步服务只增不删）——实测该 FileNotFoundError 会让「从 DB 加载」
+            # 整体失败、连累所有内置工具。这里逐 provider 兜底：缺目录的记警告并跳过，
+            # 其余照常加载（下线的 provider 由迁移清理，不靠这里静默容错长期兜着）。
+            try:
+                provider_entity = ProviderEntity(
+                    name=provider.name,
+                    label=provider.label,
+                    description=provider.description,
+                    icon=provider.icon,
+                    background=provider.background,
+                    category=provider.category,
+                    created_at=_to_timestamp(provider.created_at),
+                )
+                provider_obj = Provider(
+                    name=provider.name,
+                    position=idx + 1,
+                    provider_entity=provider_entity,
+                )
+            except Exception:
+                logger.warning(
+                    "内置 provider %s 的本地代码目录缺失/损坏，已跳过（请确认是否已下线并清理 DB 行）",
+                    provider.name,
+                    exc_info=True,
+                )
+                continue
 
             # 加载该 provider 下所有工具
             tools = (

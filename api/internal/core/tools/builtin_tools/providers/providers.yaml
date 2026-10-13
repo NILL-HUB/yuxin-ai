@@ -19,13 +19,6 @@
   background: "#FFFFFF"
   category: search
   created_at: 1722498386
-- name: dalle
-  label: DALLE
-  description: DALLE是一个文生图工具
-  icon: icon.png
-  background: "#E5E7EB"
-  category: image
-  created_at: 1722498386
 - name: gaode
   label: 高德工具包
   description: 内置了高德天气预报、路径规划、POI搜索、地理编码等功能

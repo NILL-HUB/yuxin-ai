@@ -120,6 +120,16 @@
 | 路由提示词 | `api/internal/core/prompts/routing/conductor.yaml` | 工具选择措辞由「向量索引」改为「工具选择服务（ToolSelectorService）」——`AgentToolFinder` + `resource_vector_index` 已删除，原措辞会误导指挥官 |
 | 运行时元工具 | `api/internal/core/agent/meta_tools/request_more_tools.py` | `request_more_tools`：不属于 builtin provider 注册体系（无需 `.yaml` / `providers.yaml`），由 `assistant_agent_service._build_extra_tool_provider` 运行时注入，复用 `build_tool_subset` + `RuntimeToolMountService`，不经指挥官 |
 
+## B2e. 内置工具下线：旧版 DALLE（2026-10-14）
+
+| 文件 / 表 | 符号 | 处置与依据 |
+|---|---|---|
+| `api/internal/core/tools/builtin_tools/providers/dalle/`（`dalle3.py` / `.yaml` / `positions.yaml` / `_asset`） | `dalle3` 工厂 + `Dalle3ArgsSchema` | **已删除**。它直接依赖裸 `OPENAI_API_KEY` 环境变量（违反「系统配置统一走 admin」），运行时必抛 `openai.OpenAIError: The api_key client option must be set`；图像生成已由模型池驱动的 `qwen_image_text_to_image` / `atlascloud_gpt_image_2_*` 承担（属平行机制）。危害实证：小钰自主出片时选中它、加载即失败，一次任务里白耗 4 次迭代 |
+| `providers/providers.yaml` 的 `- name: dalle` 条目 | — | **已删除**（provider 注册表） |
+| `builtin_tool_provider` / `builtin_tool` 中的 `dalle` / `dalle3` 行 | — | 迁移 `e9a0b1c2d3f4_remove_legacy_dalle_provider.py` 显式清理（同步服务只增不删，不写迁移 DB 会留孤儿行、选择器仍可选） |
+| `system_prompts.yaml`（`react_agent_system_prompt_template`）里的 `dalle` 调用示例 | — | 改为 `qwen_image_text_to_image`（示例不得引用已下线工具） |
+| `IconGeneratorService` 的 DALLE 兜底步 | — | **保留**：它是图标生成功能（服务端能力，非 Agent 工具池）的降级链末位，且有 feature 开关门控；与本次下线的 Agent 工具不同层 |
+
 ## C. 合理保留 env（密钥 / 部署基础设施 / 迁移脚本）
 
 - **第三方凭据与密钥**：按两类口径处理——
