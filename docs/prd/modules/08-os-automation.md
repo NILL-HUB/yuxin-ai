@@ -262,6 +262,33 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   并以 `![screenshot](url)` 内联（`image_result_tool_names` 已含 `computer_action`，
   base64 不进工具结果）。
 
+### 第三方桌面自动化 MCP（Windows-MCP，可选形态 · 实验/开发机）
+
+2026-10-13 接入 [CursorTouch/Windows-MCP](https://github.com/CursorTouch/Windows-MCP)（MIT）作为
+**平台 MCP 体系内的可选 provider**（DB 级 `mcp_provider`，`is_public=true`），与自研 worker 体系并行、互不替代：
+
+- **形态**：宿主机（Windows）以 `uvx windows-mcp serve` 运行 streamable-http 服务，
+  配置固化于 `~/.windows-mcp/config.toml`（`transport=streamable-http` / `host=127.0.0.1` /
+  `port=8790` / `stateless_http=true` / Bearer `auth_key`）；平台侧 provider 记录
+  `url=http://host.docker.internal:8790/mcp`，headers 含 `Authorization: Bearer <key>`（加密入库）
+  与 `Host: 127.0.0.1:8790`（通过服务端 DNS-rebinding 白名单，FastMCP 的 TrustedHost 校验按去端口主机名匹配）。
+- **工具集（实测 20 个）**：`Snapshot` / `Screenshot` / `Click` / `Type` / `Scroll` / `Move` /
+  `Shortcut` / `Wait` / `WaitFor` / `App` / `PowerShell` / `FileSystem` / `Registry` / `Process` /
+  `Clipboard` / `Notification` / `DisplayInventory` / `Scrape` / `MultiSelect` / `MultiEdit`。
+- **入口**：admin `/admin/mcp` 可见可管（同步/探测/下架）；首页助手经工具池按
+  `task_keywords`（桌面/鼠标/键盘/截图/注册表/进程/剪贴板等）动态发现；App 侧可经 MCP 绑定能力挂载。
+- **与自研 host_os / computer_action 的边界**（治理矩阵见上节）：
+  - 自研是**生产形态**：安全根 + 会话工作区授权 + 写前快照/回滚 + 删除进回收站 + 删除命令硬阻断 +
+    cua-driver 后台不抢焦点；
+  - Windows-MCP 是**无护栏的通用桌面自动化**：PowerShell/Registry/Process kill 等价宿主机全权限，
+    鼠标键盘为前台真实操作；仅建议在开发机/受控环境启用，并按需用 `--tools`/`--exclude-tools`
+    收敛工具白名单（如排除 `PowerShell,Registry`）。
+  - 增量能力（自研当前无对应工具）：`WaitFor`（轮询 UI 条件）、`Registry`、`Process`、`Clipboard`、
+    `Notification`、`DisplayInventory`（多屏/DPI 元数据）、`MultiSelect`/`MultiEdit`（批量表单）。
+- **生产化路径（愿景，未实现）**：由用户电脑上的桌面客户端托管该 MCP（而非服务器宿主机），
+  经设备网关/bridge 按账号路由；届时需评估 Python 运行时随包分发与工具白名单策略。
+- 接入操作记录、能力对照与风险评估见 [docs/research/2026-10-13-windows-mcp-integration.md](../../../research/2026-10-13-windows-mcp-integration.md)。
+
 ## 验证
 
 单元测试：
