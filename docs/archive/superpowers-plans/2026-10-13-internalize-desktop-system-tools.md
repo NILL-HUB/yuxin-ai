@@ -1,6 +1,7 @@
 # 桌面系统能力内化(自研)实施计划
 
-> 状态:**待审核**(未开始实施)。把 Windows-MCP 能力矩阵中的增量抽入自研工具链,
+> 状态:**已实施（2026-10-13，P0–P4 全部落地并归档）**——落地记录与差异见文末 §11。
+> 把 Windows-MCP 能力矩阵中的增量抽入自研工具链,
 > 不引入第三方运行时依赖;重叠能力不重复实现,"有优点的重叠项"按 §1.3 补足。
 > 调研依据:docs/research/2026-10-13-windows-mcp-integration.md + 本轮两路只读调研(见 §10)。
 
@@ -176,3 +177,26 @@
   (`internal/model/tool_governance_entity.py:35-47`)、预挂载元组(`assistant_agent_service.py:1313-1339`)、
   按需表(`:105-138`)、候选收集(`tool_inventory_service.py:289-334`)、桌面桥(`desktop/bridge.js:5-46`)、
   网关白名单(`desktop/device-gateway.js:20-30`)。
+
+## 11. 落地记录（2026-10-13）
+
+- **P0**：os worker `/system` 端点（op 分派）+ `os_system_inspect` / `os_clipboard` /
+  `os_notify`（四件套 + 按需挂载）+ 桌面桥/设备网关 `/system` 路由；真机 5 项通过
+  （进程排行/显示器 2560x1440@1.25/注册表读取/剪贴板中文往返/系统通知）。
+- **P1**：`os_system_control`（process_kill / registry_set / registry_delete）+
+  fail-closed 守卫（进程名单、注册表路径段匹配）+ ToolPolicy high + always_confirm；
+  真机通过（守卫三正例 / HKCU 写读删闭环无残留 / 杀测试进程 / 自我保护）。
+- **P2**：`computer_action` 新增 `wait_for` / `multi_select` / `multi_edit` /
+  `focus_window` / `resize_window`（15→20 动作）；`type` 补 `clear`/`press_enter`；
+  `drag` 的 from_element 假支持改为显式拒绝；清理死代码 `_cua_targeted`；
+  真机 wait_for 命中（attempts=1）与超时路径。
+- **P4（提前完成）**：探测 cua-driver 0.26.1 后确认底层具备——`focus_window` 包装
+  `bring_to_front`、`resize_window` 包装 `set_window_frame`（缺省字段自动取
+  `list_windows` 的 `bounds` 当前值合并；真机核对 bounds 结构为 {x,y,width,height}）。
+- **P3**：`worker.spec` collect_all 与 `requirements-workers.txt` 增加 psutil；
+  08-os-automation 文档同步；全量相关回归通过。
+- **与计划的差异**：① `press_ctrl`（Ctrl 组合多选）在 cua 后端不可实现（其 press_key
+  无按住语义），仅 pyautogui 后端支持，cua 后端显式拒绝并给出引导；② P4 由"待探测"
+  变为"已实现"（成本极低，直接随 P2 交付）。
+- **已知边界（如实记录）**：新工具与动作依赖**新版桌面客户端**（worker 端点 + 桥 +
+  网关三处），旧版客户端调用返回 not_found；桌面端包体积将随 psutil 增加（极小）。
