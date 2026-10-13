@@ -1960,6 +1960,9 @@ class AssistantAgentService(BaseService):
                     "url": getattr(provider, "url", ""),
                     "command": getattr(provider, "command", ""),
                     "transport": getattr(provider, "transport", "http"),
+                    # 加密值：工厂运行时解密。此前缺失导致带鉴权/自定义头的 MCP
+                    # 经工具池动态挂载时加载 0 工具（2026-10-13 修复）。
+                    "headers": list(getattr(provider, "headers", None) or []),
                     "tool_names": list(provider.tool_names or []),
                     "args": list(getattr(provider, "args", None) or []),
                     "env": dict(getattr(provider, "env", None) or {}),

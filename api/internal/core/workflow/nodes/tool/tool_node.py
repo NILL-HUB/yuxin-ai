@@ -1,6 +1,8 @@
 import json
+import logging
 import time
 from typing import Optional, Any
+
 from pydantic import PrivateAttr
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
@@ -13,6 +15,8 @@ from internal.exception import FailException, NotFoundException
 from internal.model import ApiTool
 from .tool_entity import ToolNodeData
 
+
+logger = logging.getLogger(__name__)
 
 # 嵌套 workflow / agent_binding 的最大递归深度，防止无限嵌套
 MAX_NESTED_DEPTH = 8
@@ -230,25 +234,38 @@ class ToolNode(BaseNode):
     def _build_mcp_binding(self) -> dict[str, Any]:
         """从 node_data 构造 MCP binding 字典。
 
-        优先使用 meta 中的完整 binding；否则用 provider_id/tool_id 拼装最小 binding。
+        权威来源是 McpService 按 provider_key 解析的**完整** binding（url/transport/
+        headers 等，headers 为加密值由工厂运行时解密）；解析失败才回退 meta/最小 binding。
+        meta 仅用于补齐选择信息（tool_names）——前端 ToolSelection 不含 binding 详情，
+        旧实现"meta 优先"在此场景下会得到缺 url/headers 的 binding，使工作流 MCP 节点
+        对带鉴权 MCP 不可用（2026-10-13 修复）。
         """
+        from app.http.module import injector
+        from internal.service.mcp_service import McpService
+
         meta = self.node_data.meta or {}
-        if isinstance(meta, dict) and meta.get("url") or meta.get("command"):
-            # meta 已含完整 binding 信息（前端保存的 ToolSelection）
+        binding: dict[str, Any] = {}
+        if self.node_data.provider_id:
+            resolved = None
+            try:
+                resolved = injector.get(McpService).get_binding_by_provider_key(self.node_data.provider_id)
+            except Exception:
+                logger.warning(
+                    "工作流 MCP 节点按 provider_key 解析 binding 失败: %s",
+                    self.node_data.provider_id,
+                    exc_info=True,
+                )
+            if resolved:
+                binding = dict(resolved)
+        if not binding and isinstance(meta, dict):
             binding = dict(meta)
-            # 补齐 provider_key / tool_names 以便 McpToolFactory 识别
-            if self.node_data.provider_id and not binding.get("provider_key"):
-                binding["provider_key"] = self.node_data.provider_id
-            if self.node_data.tool_id:
-                tool_names = binding.get("tool_names") or []
-                if self.node_data.tool_id not in tool_names:
-                    binding["tool_names"] = [self.node_data.tool_id]
-            return binding
-        # 最小 binding：仅含 provider_key + tool_name，需调用方在 meta 补全 url/transport
-        binding = {"provider_key": self.node_data.provider_id, "name": self.node_data.provider_id}
+        # 补齐 provider_key / tool_names 以便 McpToolFactory 识别
+        if self.node_data.provider_id and not binding.get("provider_key"):
+            binding["provider_key"] = self.node_data.provider_id
         if self.node_data.tool_id:
-            binding["tool_names"] = [self.node_data.tool_id]
-        binding.update(meta)
+            tool_names = binding.get("tool_names") or []
+            if self.node_data.tool_id not in tool_names:
+                binding["tool_names"] = [self.node_data.tool_id]
         return binding
 
     def _invoke_knowledge_tool(self, inputs_dict: dict[str, Any], config: Optional[RunnableConfig]) -> Any:

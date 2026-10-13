@@ -104,7 +104,7 @@ class OsRecycleBinTool(BaseTool):
             "keyword": _normalize_text(kwargs.get("keyword")),
             "task_id": _normalize_text(kwargs.get("task_id")),
             "reason": _normalize_text(kwargs.get("reason")),
-            "retention_days": int(kwargs.get("retention_days") or 7),
+            "retention_days": int(kwargs.get("retention_days") or 30),
             "working_dir": _normalize_text(kwargs.get("working_dir")),
             "requester": _normalize_text(kwargs.get("requester") or self.requester),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),

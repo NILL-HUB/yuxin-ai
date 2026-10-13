@@ -141,7 +141,7 @@ class TestToolNodeMcp:
     """mcp 工具节点：延迟加载 McpToolFactory。"""
 
     def test_mcp_node_invokes_mcp_tool(self, monkeypatch):
-        """mcp 节点通过 McpToolFactory 加载工具并执行。"""
+        """mcp 节点：binding 以 provider_key 回查的**完整** binding 为准（含加密 headers）。"""
         invoked = {"binding": None}
 
         class _McpTool:
@@ -157,6 +157,17 @@ class TestToolNodeMcp:
                 invoked["binding"] = bindings[0] if bindings else {}
                 return [_McpTool()]
 
+        resolved_binding = {
+            "name": "github-mcp",
+            "url": "https://resolved.example.com/mcp",
+            "transport": "streamable_http",
+            "headers": [{"key": "Authorization", "value": "gAAAAA-encrypted"}],
+            "tool_names": ["create_issue", "list_issues"],
+        }
+        mcp_service_stub = SimpleNamespace(
+            get_binding_by_provider_key=lambda key: resolved_binding if key == "github" else None
+        )
+        monkeypatch.setattr("app.http.module.injector", _InjectorStub({"McpService": mcp_service_stub}))
         monkeypatch.setattr(
             "internal.core.tools.mcp_tools.providers.McpToolFactory",
             _McpFactoryStub,
@@ -166,15 +177,54 @@ class TestToolNodeMcp:
             "mcp",
             provider_id="github",
             tool_id="create_issue",
-            meta={"url": "https://mcp.example.com", "transport": "streamable_http"},
+            # meta 是陈旧值：旧实现 meta 优先会用它，新实现以回查结果为准纠正
+            meta={"url": "https://stale.example.com", "transport": "streamable_http"},
         )
         node = ToolNode(node_data=node_data)
 
         result = node.invoke({"inputs": {}, "outputs": {}, "node_results": []})
         assert result["node_results"][0].outputs["text"] == "mcp-result"
-        # binding 从 meta + provider_id + tool_id 构建
-        assert invoked["binding"]["url"] == "https://mcp.example.com"
+        assert invoked["binding"]["url"] == "https://resolved.example.com/mcp"
+        assert invoked["binding"]["headers"][0]["key"] == "Authorization"
         assert invoked["binding"]["provider_key"] == "github"
+        assert invoked["binding"]["tool_names"] == ["create_issue", "list_issues"]
+
+    def test_mcp_node_falls_back_to_meta_when_provider_key_unresolved(self, monkeypatch):
+        """provider_key 无法解析（无 DB 记录 / 目录不存在）时回退 meta（旧行为兼容）。"""
+        invoked = {"binding": None}
+
+        class _McpTool:
+            def invoke(self, inputs):
+                return "mcp-result"
+
+        class _McpFactoryStub:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def get_tools(self, bindings, mcp_tool_snapshots=None):
+                invoked["binding"] = bindings[0] if bindings else {}
+                return [_McpTool()]
+
+        monkeypatch.setattr(
+            "app.http.module.injector",
+            _InjectorStub({"McpService": SimpleNamespace(get_binding_by_provider_key=lambda key: None)}),
+        )
+        monkeypatch.setattr(
+            "internal.core.tools.mcp_tools.providers.McpToolFactory",
+            _McpFactoryStub,
+        )
+
+        node_data = _make_node_data(
+            "mcp",
+            provider_id="gone-remote",
+            tool_id="create_issue",
+            meta={"url": "https://legacy.example.com/mcp", "transport": "streamable_http"},
+        )
+        node = ToolNode(node_data=node_data)
+
+        node.invoke({"inputs": {}, "outputs": {}, "node_results": []})
+        assert invoked["binding"]["url"] == "https://legacy.example.com/mcp"
+        assert invoked["binding"]["provider_key"] == "gone-remote"
         assert "create_issue" in invoked["binding"]["tool_names"]
 
     def test_mcp_node_raises_when_no_tools_loaded(self, monkeypatch):

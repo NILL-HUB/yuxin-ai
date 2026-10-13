@@ -113,6 +113,33 @@ class McpService(BaseService):
         except Exception:
             return "catalog", normalized
 
+    def get_binding_by_provider_key(self, provider_key: str) -> dict[str, Any] | None:
+        """按 provider_key 解析运行时 binding（headers/env 为加密值，工厂侧解密）。
+
+        支持三种 key 形态：`db::<uuid>`、裸 uuid、`catalog::<encoded>`（目录型）。
+        供"仅有 provider_key"的调用方（工作流 MCP 节点等）补全完整 binding——
+        此前这类调用方各自拼最小 binding（缺 url/headers），带鉴权 MCP 不可用。
+        """
+        provider_type, raw_key = self._parse_provider_key(provider_key)
+        if provider_type == "db":
+            try:
+                provider_uuid = UUID(str(raw_key))
+            except Exception:
+                return None
+            provider = (
+                self.db.session.query(McpProvider).filter(McpProvider.id == provider_uuid).one_or_none()
+            )
+            if not provider:
+                return None
+            return self._provider_to_binding(provider)
+        catalog_provider = self.mcp_provider_manager.get_provider(raw_key)
+        if not catalog_provider:
+            return None
+        entity = getattr(catalog_provider, "provider_entity", None)
+        if entity is None:
+            return None
+        return self._provider_to_binding(entity)
+
     def _resolve_catalog_provider(self, source_key_or_name: str) -> McpCatalogProvider | None:
         normalized = _normalize_text(source_key_or_name)
         if not normalized:
@@ -330,7 +357,7 @@ class McpService(BaseService):
             "published_at": datetime_to_timestamp(published_at),
             "created_at": datetime_to_timestamp(created_at),
             "updated_at": datetime_to_timestamp(updated_at),
-            "tool_count": 0,
+            "tool_count": len(tool_names or []),
             "tools": [],
             "binding": binding,
             "task_keywords": list(task_keywords or []),
@@ -518,10 +545,10 @@ class McpService(BaseService):
         }
 
     def _provider_to_binding(self, provider: McpProvider) -> dict[str, Any]:
-        """将 McpProvider 实体转换为 McpToolFactory 期望的 binding dict。"""
+        """将 McpProvider 实体（或目录 provider_entity）转换为 McpToolFactory 期望的 binding dict。"""
         return {
             "name": provider.name,
-            "label": provider.label,
+            "label": getattr(provider, "label", "") or provider.name,
             "description": provider.description,
             "transport": normalize_mcp_transport(provider.transport) or "streamable_http",
             "url": provider.url,
@@ -531,9 +558,9 @@ class McpService(BaseService):
             "env": provider.env or {},
             "timeout_seconds": provider.timeout_seconds or 30,
             "tool_names": provider.tool_names or [],
-            "tool_schema": provider.tool_schema or {},
-            "source_key": provider.source_key,
-            "source_type": provider.source_type,
+            "tool_schema": getattr(provider, "tool_schema", None) or {},
+            "source_key": getattr(provider, "source_key", ""),
+            "source_type": getattr(provider, "source_type", ""),
             "enabled": True,
         }
 

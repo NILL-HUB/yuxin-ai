@@ -262,3 +262,69 @@ def test_has_mcp_provider_table_should_inspect_sync_engine(monkeypatch):
 
     assert service._has_mcp_provider_table() is True
     assert probed == ["mcp_provider"]
+
+
+# --------------------------------------------------------------------------- #
+#  get_binding_by_provider_key：仅有 provider_key 的调用方补全完整 binding
+#  （工作流 MCP 节点等；2026-10-13 修复 headers 缺失导致的加载失败）
+# --------------------------------------------------------------------------- #
+
+
+def test_get_binding_by_provider_key_resolves_db_provider():
+    provider = SimpleNamespace(
+        name="demo", label="Demo", description="d", transport="streamable_http",
+        url="https://x/mcp", command="",
+        headers=[{"key": "Authorization", "value": "gAAAAA-encrypted"}],
+        args=[], env={}, timeout_seconds=30, tool_names=["t"], tool_schema={},
+        source_key="", source_type="custom",
+    )
+    db = SimpleNamespace(
+        session=SimpleNamespace(
+            query=lambda *_a, **_k: SimpleNamespace(
+                filter=lambda *_a, **_k: SimpleNamespace(one_or_none=lambda: provider)
+            )
+        )
+    )
+    service = McpService(
+        db=db, mcp_provider_manager=SimpleNamespace(), icon_generator_service=SimpleNamespace()
+    )
+
+    binding = service.get_binding_by_provider_key(f"db::{uuid4()}")
+
+    assert binding is not None
+    assert binding["url"] == "https://x/mcp"
+    assert binding["headers"] == [{"key": "Authorization", "value": "gAAAAA-encrypted"}]
+    assert binding["tool_names"] == ["t"]
+
+
+def test_get_binding_by_provider_key_resolves_catalog_provider():
+    entity = SimpleNamespace(
+        name="cat", label="Cat", description="d", transport="sse", url="https://c/sse",
+        command="", headers=[], args=[], env={}, timeout_seconds=30,
+        tool_names=[], source_key="k", source_type="catalog",
+    )
+    manager = SimpleNamespace(
+        get_provider=lambda name: SimpleNamespace(provider_entity=entity) if name == "cat" else None
+    )
+    service = McpService(
+        db=SimpleNamespace(session=SimpleNamespace()),
+        mcp_provider_manager=manager,
+        icon_generator_service=SimpleNamespace(),
+    )
+
+    binding = service.get_binding_by_provider_key("cat")  # 非 uuid → catalog 形态
+
+    assert binding is not None
+    assert binding["url"] == "https://c/sse"
+    assert binding["tool_schema"] == {}
+
+
+def test_get_binding_by_provider_key_returns_none_for_unknown_key():
+    manager = SimpleNamespace(get_provider=lambda name: None)
+    service = McpService(
+        db=SimpleNamespace(session=SimpleNamespace()),
+        mcp_provider_manager=manager,
+        icon_generator_service=SimpleNamespace(),
+    )
+
+    assert service.get_binding_by_provider_key("does-not-exist") is None
