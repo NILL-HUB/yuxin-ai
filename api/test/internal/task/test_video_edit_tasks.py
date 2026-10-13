@@ -43,11 +43,19 @@ def _install_service(monkeypatch, *, result=None, error=None):
                 raise error
             return result or {"document_id": "d1"}
 
-        def subtitle_document(self, **kw):
+        def build_subtitle_payload(self, **kw):
             calls.update(kw)
             if error is not None:
                 raise error
-            return result or {"document_id": "d1"}
+            return {
+                "source": "https://cdn/x.mp4",
+                "srt": "1" + chr(10),
+                "name": kw.get("name") or "n",
+            }
+
+        def store_local_artifact(self, **kw):
+            calls["stored_name"] = kw.get("name")
+            return {"document_id": "d1"}
 
         def reassemble_document(self, **kw):
             calls.update(kw)
@@ -118,11 +126,72 @@ def test_concat_task_passes_document_ids_through(monkeypatch):
     assert calls["document_ids"] == ["d1", "d2"]
 
 
-def test_subtitle_task_passes_cues(monkeypatch):
+def test_subtitle_task_orchestrates_local_burn(monkeypatch):
+    """字幕任务：服务端只构造负载，**烧录派到用户电脑**，取回后落库。
+
+    2026-10-13 按「重任务只在用户设备执行」调整——烧录要重编码整条视频，
+    且设备自带中文字体（服务端不再依赖镜像 fonts-noto-cjk）。
+    """
     calls = _install_service(monkeypatch)
     cues = [{"start": 0.0, "end": 1.0, "text": "hi"}]
-    _invoke(video_edit_tasks.video_subtitle_task, _FakeSelf(), "kb", "doc", cues, "n", "acc")
-    assert calls["cues"] == cues
+
+    from internal.core.tools.builtin_tools.providers.video_render_tools import (
+        local_render_runner,
+    )
+
+    burned = {}
+
+    def _fake_burn(*, subtitle_payload, account_id, name=""):
+        burned["payload"] = subtitle_payload
+        burned["account_id"] = account_id
+        return {"ok": True, "path": "/tmp/out.mp4", "size_bytes": 10, "name": name}
+
+    def _fake_fetch(*, account_id, artifact_path, cleanup=True):
+        burned["fetched"] = artifact_path
+        return {"ok": True, "name": "out.mp4", "content": b"bytes"}
+
+    monkeypatch.setattr(local_render_runner, "burn_subtitles_on_local_device", _fake_burn)
+    monkeypatch.setattr(local_render_runner, "fetch_local_artifact", _fake_fetch)
+
+    out = _invoke(
+        video_edit_tasks.video_subtitle_task, _FakeSelf(), "kb", "doc", cues, "n", "acc"
+    )
+
+    assert calls["cues"] == cues                      # 时间轴交给服务端解析
+    assert burned["payload"]["source"] == "https://cdn/x.mp4"
+    assert burned["fetched"] == "/tmp/out.mp4"        # 本机产物被取回
+    assert calls["stored_name"] == "n"                # 取回后落库
+    assert out == {"document_id": "d1"}
+
+
+def test_subtitle_task_reports_readable_error_when_device_offline(monkeypatch):
+    """桌面端离线：报可读原因（不静默失败、不退回服务端烧录）。"""
+    _install_service(monkeypatch)
+
+    from internal.core.tools.builtin_tools.providers.video_render_tools import (
+        local_render_runner,
+    )
+
+    monkeypatch.setattr(
+        local_render_runner,
+        "burn_subtitles_on_local_device",
+        lambda **_kw: {"ok": False, "unavailable": True, "error": "未找到可用的桌面设备"},
+    )
+    notified = []
+    monkeypatch.setattr(
+        video_edit_tasks, "notify_video_edit_failed",
+        lambda **kw: notified.append(kw.get("error_message", "")),
+    )
+
+    import pytest
+
+    from internal.service.video_edit_service import VideoEditError
+
+    with pytest.raises(VideoEditError, match="桌面客户端"):
+        _invoke(
+            video_edit_tasks.video_subtitle_task, _FakeSelf(), "kb", "doc", None, "n", "acc"
+        )
+    assert any("桌面客户端" in m for m in notified)
 
 
 def test_tasks_are_registered_in_celery_task_modules():

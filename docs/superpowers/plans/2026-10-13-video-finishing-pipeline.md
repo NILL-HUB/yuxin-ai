@@ -167,3 +167,16 @@
 渲染运行时 + 冷启动凭证竞态修复 + 看门狗 PID 复用加固）。合成渲染运行时（hyperframes + Chromium）
 仍缺源未打包 → `render_video` 的 composition 渲染在安装版不可用（本机出片/剪辑/加工不受影响），
 需要时按 `RENDER_RUNTIME_SOURCE_DIR` / `RENDER_RUNTIME_BROWSER_DIR` 提供源后重跑 `npm run dist`。
+
+## 九、执行位置复核（2026-10-13 追问「线程阻塞的重型任务是否都下放」）
+
+逐项实测后的划分与理由见 [工具池 §11D.0](../../prd/modules/01-agent-tool-pool.md)。要点：
+
+- **本机**：成片精修 / 素材加工 / 字幕烧录（本轮新下放）/ 风格探测 / composition 渲染。
+- **服务端**：裁剪·拼接·时间线重建（**流拷贝**，非重编码——下放反而更贵）、ASR 与视觉解析
+  （模型只在服务端）。
+- **默认关闭**：composition 渲染的云端回退（`RENDER_CLOUD_FALLBACK_ENABLED` 默认 false），
+  避免桌面端离线时把 Node + Chromium + ffmpeg 静默压到常驻服务器。
+- **已知边界（未改）**：`bailian_video_generate` 用 CLI 子进程同步等待（超时上限 3300s），
+  会占用一个 API 线程；算力在阿里云侧、本机无法替代，若要彻底消除需把该工具改成
+  「提交任务 + 轮询/回填」的异步形态（待排期）。

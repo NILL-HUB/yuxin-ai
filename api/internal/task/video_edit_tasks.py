@@ -1,7 +1,13 @@
-"""视频轻量剪辑的 Celery 任务（trim / concat / subtitle）。
+"""视频轻量剪辑的 Celery 任务（trim / concat / subtitle / reassemble）。
 
 薄委托范式（与 knowledge_l2_tasks 一致）：任务体只做「取 service + 委托 + 重试」，
 业务全在 VideoEditService。
+
+**执行位置**（2026-10-13 按「重任务只在用户设备执行」重新划线）：
+- `subtitle`：烧录要**重编码整条视频** → 本机执行（Celery 只做编排：构造负载 →
+  桌面 bridge → 取回产物 → 落库 → 回填消息）。保持异步，用户不必等。
+- `trim` / `concat` / `reassemble`：**流拷贝**（`-c copy`，秒级 IO，不重编码）→ 留服务端，
+  避免把同一份素材先送到设备再传回来（带宽更贵），且不占 API 线程。
 
 重试语义分层：
 - `VideoEditError` 是业务失败（参数非法 / 素材不存在 / 字幕为空），**不重试**，
@@ -235,18 +241,46 @@ def video_subtitle_task(
     name: str, account_id: str,
     message_id: str = "", conversation_id: str = "",
 ):
-    """给库内视频烧录字幕并存入成品库，完成后回填到原对话消息。
+    """给库内视频烧录字幕并存入成品库，完成后回填到原对话消息（**烧录在用户电脑上执行**）。
 
     `cues` 为 None / 空列表时由 service 自动生成时间轴（复用已留存 ASR 时间轴，
     缺失则重跑 ASR）——这是「用户只说『给这个视频加字幕』」的正常路径。
+
+    为什么烧录下放本机：字幕必须重编码才能烧进画面（无法 copy），属重任务；
+    且设备自带中文字体，服务端不再依赖镜像里的 fonts-noto-cjk。
+    Celery 仍保留异步语义（工具立刻返回「已提交」，完成后回填消息），只是把**算力**挪到设备。
     """
     service = _load_service()
     account = _load_account(account_id)
 
     def _run():
-        return service.subtitle_document(
+        from internal.core.tools.builtin_tools.providers.video_render_tools.local_render_runner import (
+            burn_subtitles_on_local_device,
+            fetch_local_artifact,
+        )
+        from internal.service.video_edit_service import VideoEditError
+
+        payload = service.build_subtitle_payload(
             account=account, knowledge_base_id=knowledge_base_id,
             document_id=document_id, cues=list(cues or []) or None, name=name,
+        )
+        local = burn_subtitles_on_local_device(
+            subtitle_payload=payload, account_id=account_id, name=payload["name"]
+        )
+        if not local.get("ok"):
+            if local.get("unavailable"):
+                raise VideoEditError(
+                    f"{local.get('error')}。字幕烧录要重编码整条视频，只在你自己的电脑上执行；"
+                    "请打开桌面客户端后重试。"
+                )
+            raise VideoEditError(local.get("error") or "本机字幕烧录失败")
+        fetched = fetch_local_artifact(
+            account_id=account_id, artifact_path=str(local.get("path") or "")
+        )
+        if not fetched.get("ok"):
+            raise VideoEditError(f"取回本机字幕视频失败：{fetched.get('error')}")
+        return service.store_local_artifact(
+            account=account, content=fetched["content"], name=payload["name"]
         )
 
     result = _delegate(

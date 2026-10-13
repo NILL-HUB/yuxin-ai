@@ -1496,6 +1496,26 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 计划校验/命令构造 | `api/internal/core/video/ffmpeg_finish.py`（纯函数，单测覆盖） |
 | 挂载 | 助手 `_ON_DEMAND_BUILTIN_TOOLS`（预挂载，与其它剪辑工具一致） |
 
+### 11D.0 全链路执行位置划分（2026-10-13 定稿）
+
+**判据**：凡「重编码 / 多路合成 / 渲染」类任务一律在用户电脑执行；凡「流拷贝 / 元数据 / IO」类
+留服务端 Celery（更省带宽，且不占 API 线程）。**composition 渲染的云端回退默认关闭**
+（`RENDER_CLOUD_FALLBACK_ENABLED` 默认 false）——服务器不再承接 Node + Chromium + ffmpeg。
+
+| 任务 | 执行位置 | 理由 |
+| --- | --- | --- |
+| 成片精修 `video_finish` | 用户电脑（`job: finish`） | 多路解码 + 两次编码 + 防抖 |
+| 素材加工 `video_asset_clean` | 用户电脑（`job: clean`） | 去水印/放大都要重编码 |
+| 字幕烧录 `video_subtitle` | 用户电脑（`job: subtitle`） | 烧录必须重编码；且设备自带中文字体（服务端不再依赖 fonts-noto-cjk） |
+| 风格探测 `video_style_learn` | 用户电脑（`job: style_probe`） | 切点检测要完整解码整条参考视频 |
+| composition 渲染 `render_video` | 用户电脑（既有） | Node + Chromium + ffmpeg；**云端回退默认关** |
+| 裁剪 `video_trim` / 拼接 `video_concat` / 时间线重建 `video_reassemble` | 服务端 Celery | **流拷贝**（`-c copy`，秒级 IO，不重编码）：下放本机反而要把同一份素材先送设备再传回，带宽更贵 |
+| 语音转写 ASR / 视觉解析（L2 与 `vision_analyze`） | 服务端 Celery | 模型只部署在服务端，属平台既有能力 |
+
+**字幕烧录本机化的附带收益**：libass 缺字体时**静默不渲染**（退出码仍为 0）的假成功风险，
+从「服务端镜像是否装了 fonts-noto-cjk」变为「设备字体 + 本机自检」——worker 会渲染一帧
+带字幕与不带字幕的对照图并比对字节，不一致才认为烧录生效，否则返回可读错误。
+
 ### 11D.1 执行位置：**在用户电脑上跑，不在服务器**
 
 精修是重任务（多路素材解码 + 两次编码 + 防抖分析）。实测把 5 路 1440×2560 的 filtergraph 塞进

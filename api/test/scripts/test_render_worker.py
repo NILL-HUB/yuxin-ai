@@ -330,3 +330,68 @@ def test_read_artifact_defaults_to_cleanup(tmp_path, monkeypatch):
 
     assert result["ok"] is True
     assert not work.exists()
+
+
+# ── 字幕烧录作业（2026-10-13：烧录下放本机 + 字体自检） ─────────────────────
+
+
+def test_run_subtitle_validates_payload():
+    assert render_worker._run_subtitle({})["error"] == "subtitle 必须是对象"
+    assert "source" in render_worker._run_subtitle({"subtitle": {"srt": "x"}})["error"]
+    assert "srt" in render_worker._run_subtitle({"subtitle": {"source": "http://x"}})["error"]
+
+
+def test_subtitle_render_is_visible_detects_silent_no_render(tmp_path, monkeypatch):
+    """libass 找不到字体时**不报错**、字幕静默不渲染（产物与源帧逐像素相同）——
+    自检必须把它判为「不可见」，从而给出可读错误而不是假成功。"""
+    class _Proc:
+        returncode = 0
+
+        def __init__(self, output):
+            self._output = output
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_run(cmd, **_kw):
+        output = cmd[-1]
+        # 两次渲染产出**完全相同**的帧 → 模拟「字幕没渲染进去」
+        Path(output).write_bytes(b"same-bytes")
+        return _Proc(output)
+
+    monkeypatch.setattr(render_worker.subprocess, "run", fake_run)
+    assert (
+        render_worker._subtitle_render_is_visible(
+            "ffmpeg", source="/w/in.mp4", srt_path="/w/s.srt", work_dir=tmp_path
+        )
+        is False
+    )
+
+
+def test_subtitle_render_is_visible_passes_when_pixels_differ(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def fake_run(cmd, **_kw):
+        calls["n"] += 1
+        Path(cmd[-1]).write_bytes(b"plain" if calls["n"] == 1 else b"burned")
+        return type("P", (), {"returncode": 0})()
+
+    monkeypatch.setattr(render_worker.subprocess, "run", fake_run)
+    assert (
+        render_worker._subtitle_render_is_visible(
+            "ffmpeg", source="/w/in.mp4", srt_path="/w/s.srt", work_dir=tmp_path
+        )
+        is True
+    )
+
+
+def test_worker_dispatch_handles_subtitle_job():
+    """作业分流必须认识 subtitle（否则会落到 composition 分支并报 composition 错误）。"""
+    import inspect
+
+    source = inspect.getsource(render_worker._Handler.do_POST)
+    assert '"subtitle"' in source
+    assert "_run_subtitle" in source

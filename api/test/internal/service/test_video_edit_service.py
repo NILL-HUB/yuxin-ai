@@ -8,10 +8,9 @@ import pytest
 from internal.service.video_edit_service import VideoEditService, VideoEditError
 
 
-def _service(monkeypatch, *, run_result=None, run_error=None, duration=10.0, fonts=True):
+def _service(monkeypatch, *, run_result=None, run_error=None, duration=10.0):
     """构造绕过 DI 的服务实例，并替换 ffmpeg 执行与时长探测。
 
-    fonts=True 时 stub 掉字体探测（真实环境无字体时该探测会正确拦下字幕烧录）。
     """
     svc = VideoEditService.__new__(VideoEditService)
     calls = []
@@ -25,8 +24,6 @@ def _service(monkeypatch, *, run_result=None, run_error=None, duration=10.0, fon
     monkeypatch.setattr(svc, "_run_ffmpeg", fake_run)
     monkeypatch.setattr(svc, "_probe_duration", lambda p: duration)
     monkeypatch.setattr(svc, "_resolve_exe", lambda: "ffmpeg")
-    if fonts:
-        monkeypatch.setattr(svc, "_assert_fonts_available", lambda: None)
     return svc, calls
 
 
@@ -126,40 +123,6 @@ def test_concat_missing_source_raises(tmp_path, monkeypatch):
             source_paths=[tmp_path / "a.mp4", tmp_path / "b.mp4"],
             output_path=tmp_path / "o.mp4",
         )
-
-
-def test_burn_subtitles_writes_srt_then_executes(tmp_path, monkeypatch):
-    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
-    _touch_ok(src)
-    svc, calls = _service(monkeypatch)
-    captured = {}
-
-    def fake_run(cmd, timeout):
-        calls.append(cmd)
-        srt_path = Path(str(cmd[cmd.index("-vf") + 1]).split("'")[1].replace("\\:", ":"))
-        captured["srt"] = srt_path.read_text(encoding="utf-8")
-        _touch_ok(out)
-        return None
-
-    monkeypatch.setattr(svc, "_run_ffmpeg", fake_run)
-
-    svc.burn_subtitles(
-        source_path=src, output_path=out,
-        cues=[{"start": 0.0, "end": 1.0, "text": "你好"}],
-    )
-
-    assert "你好" in captured["srt"]
-    assert "00:00:00,000 --> 00:00:01,000" in captured["srt"]
-
-
-def test_burn_subtitles_rejects_empty_cues(tmp_path, monkeypatch):
-    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
-    _touch_ok(src)
-    svc, _ = _service(monkeypatch)
-    with pytest.raises(VideoEditError, match="字幕内容为空"):
-        svc.burn_subtitles(source_path=src, output_path=out, cues=[])
-
-
 def _edit_service(monkeypatch, *, docs, downloads_ok=True):
     """构造带素材下载与入库替身的服务。"""
     svc = VideoEditService.__new__(VideoEditService)
@@ -238,26 +201,6 @@ def test_concat_documents_preserves_input_order(tmp_path, monkeypatch):
     # 顺序必须严格按调用方给定（不能按 id 排序或去重）
     assert len(captured["paths"]) == 3
     assert len(set(captured["paths"])) == 3
-
-
-def test_subtitle_document_burns_and_stores(tmp_path, monkeypatch):
-    doc = _fake_doc("doc-1")
-    svc = _edit_service(monkeypatch, docs=[doc])
-
-    def fake_burn(**kw):
-        Path(kw["output_path"]).write_bytes(b"o" * 4096)
-        return Path(kw["output_path"])
-
-    monkeypatch.setattr(svc, "burn_subtitles", fake_burn)
-    monkeypatch.setattr(svc, "_store_output", lambda **kw: {"document_id": "sd"})
-
-    result = svc.subtitle_document(
-        account="acc", knowledge_base_id="kb-1", document_id="doc-1",
-        cues=[{"start": 0, "end": 1, "text": "hi"}], name="字幕成品",
-    )
-    assert result["document_id"] == "sd"
-
-
 def test_download_failure_is_wrapped(tmp_path, monkeypatch):
     doc = _fake_doc("doc-1")
     svc = _edit_service(monkeypatch, docs=[doc], downloads_ok=False)
@@ -294,60 +237,6 @@ def test_temp_dir_is_cleaned_after_success(monkeypatch):
 # 背景：本项目历史上认定「ASR 只返回纯文本、无时间戳」，故字幕时间轴被强制
 # 由调用方提供。实测证明该结论错误——SiliconFlow ASR 在 verbose_json 下返回
 # segments[{start,end,text}]，因此可以自动生成字幕。
-
-
-def test_resolve_cues_prefers_explicit_input(monkeypatch):
-    """显式传入时必须原样使用，不触碰库内留存与 ASR。"""
-    svc = VideoEditService.__new__(VideoEditService)
-    given = [{"start": 0.0, "end": 1.0, "text": "hi"}]
-    monkeypatch.setattr(svc, "_load_stored_cues", lambda doc: [{"start": 9, "end": 10, "text": "stored"}])
-    monkeypatch.setattr(
-        svc, "_transcribe_source",
-        lambda p: (_ for _ in ()).throw(AssertionError("不应重跑 ASR")),
-    )
-
-    result = svc._resolve_cues(document=SimpleNamespace(id="d"), source_path="s.mp4", cues=given)
-
-    assert result == given
-
-
-def test_resolve_cues_reuses_stored_timeline_without_rerunning_asr(monkeypatch):
-    """库内已留存时间轴时应零 ASR 成本复用（这是最常见的自动字幕路径）。"""
-    svc = VideoEditService.__new__(VideoEditService)
-    stored = [{"start": 0.0, "end": 2.0, "text": "留存"}]
-    monkeypatch.setattr(svc, "_load_stored_cues", lambda doc: stored)
-    monkeypatch.setattr(
-        svc, "_transcribe_source",
-        lambda p: (_ for _ in ()).throw(AssertionError("不应重跑 ASR")),
-    )
-
-    result = svc._resolve_cues(document=SimpleNamespace(id="d"), source_path="s.mp4", cues=None)
-
-    assert result == stored
-
-
-def test_resolve_cues_falls_back_to_rerunning_asr(monkeypatch):
-    """未留存时间轴（老素材）时才重跑 ASR——兜底而非默认。"""
-    svc = VideoEditService.__new__(VideoEditService)
-    monkeypatch.setattr(svc, "_load_stored_cues", lambda doc: [])
-    generated = [{"start": 0.0, "end": 2.0, "text": "重跑"}]
-    monkeypatch.setattr(svc, "_transcribe_source", lambda p: generated)
-
-    result = svc._resolve_cues(document=SimpleNamespace(id="d"), source_path="s.mp4", cues=None)
-
-    assert result == generated
-
-
-def test_resolve_cues_raises_when_nothing_available(monkeypatch):
-    """既无留存、重跑也无结果时必须报可读错误，不能烧出无字幕成品。"""
-    svc = VideoEditService.__new__(VideoEditService)
-    monkeypatch.setattr(svc, "_load_stored_cues", lambda doc: [])
-    monkeypatch.setattr(svc, "_transcribe_source", lambda p: [])
-
-    with pytest.raises(VideoEditError, match="未能生成字幕时间轴"):
-        svc._resolve_cues(document=SimpleNamespace(id="d"), source_path="s.mp4", cues=None)
-
-
 def test_load_stored_cues_sorts_by_start_and_skips_timeline_less_segments(monkeypatch):
     """跨片段合并后必须按时间排序；无时间轴的片段（如帧描述）必须被跳过。"""
     from types import SimpleNamespace as NS
@@ -365,36 +254,6 @@ def test_load_stored_cues_sorts_by_start_and_skips_timeline_less_segments(monkey
     result = svc._load_stored_cues(NS(id="doc-1"))
 
     assert [cue["text"] for cue in result] == ["前", "后"]
-
-
-def test_subtitle_document_auto_generates_when_cues_absent(tmp_path, monkeypatch):
-    """端到端（服务层）：不传 cues 时也能完成烧录并入库。"""
-    doc = _fake_doc("doc-1")
-    svc = _edit_service(monkeypatch, docs=[doc])
-    burned = {}
-
-    def fake_burn(**kw):
-        burned["cues"] = kw["cues"]
-        Path(kw["output_path"]).write_bytes(b"o" * 4096)
-        return Path(kw["output_path"])
-
-    monkeypatch.setattr(svc, "burn_subtitles", fake_burn)
-    monkeypatch.setattr(
-        svc, "_load_stored_cues",
-        lambda d: [{"start": 0.0, "end": 1.0, "text": "自动生成"}],
-    )
-    monkeypatch.setattr(svc, "_store_output", lambda **kw: {"document_id": "auto"})
-
-    result = svc.subtitle_document(
-        account="acc", knowledge_base_id="kb-1", document_id="doc-1",
-        cues=None, name="自动字幕成品",
-    )
-
-    assert result["document_id"] == "auto"
-    assert burned["cues"] == [{"start": 0.0, "end": 1.0, "text": "自动生成"}]
-
-
-
 # ── 字体前置校验（真机实测发现的静默失效防护） ────────────────────────────
 #
 # 背景：api 镜像（python slim）**没有 fontconfig 配置与任何字体**。
@@ -407,54 +266,6 @@ def _svc_raw(monkeypatch):
     svc = VideoEditService.__new__(VideoEditService)
     monkeypatch.setattr(svc, "_resolve_exe", lambda: "ffmpeg")
     return svc
-
-
-def test_assert_fonts_available_rejects_when_fc_list_missing(monkeypatch):
-    svc = _svc_raw(monkeypatch)
-    monkeypatch.setattr("shutil.which", lambda name: None)
-    with pytest.raises(VideoEditError, match="fontconfig"):
-        svc._assert_fonts_available()
-
-
-def test_assert_fonts_available_rejects_when_no_fonts(monkeypatch):
-    svc = _svc_raw(monkeypatch)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/fc-list")
-
-    class _R:
-        stdout = b"   \n  "
-
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _R())
-    with pytest.raises(VideoEditError, match="没有任何可用字体"):
-        svc._assert_fonts_available()
-
-
-def test_assert_fonts_available_passes_when_fonts_present(monkeypatch):
-    svc = _svc_raw(monkeypatch)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/fc-list")
-
-    class _R:
-        stdout = b"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf: DejaVu Sans:style=Book\n"
-
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _R())
-    svc._assert_fonts_available()  # 不应抛错
-
-
-def test_burn_subtitles_blocks_when_fonts_missing(tmp_path, monkeypatch):
-    """缺字体时必须在起 ffmpeg 之前拦下——否则会产出「没字幕的假成品」。"""
-    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
-    _touch_ok(src)
-    svc, calls = _service(monkeypatch, fonts=False)
-    monkeypatch.setattr("shutil.which", lambda name: None)
-
-    with pytest.raises(VideoEditError, match="fontconfig"):
-        svc.burn_subtitles(
-            source_path=src, output_path=out,
-            cues=[{"start": 0.0, "end": 1.0, "text": "hi"}],
-        )
-    # 关键断言：不应消耗一次 ffmpeg 调用（校验在之前）
-    assert calls == []
-
-
 # ── 时间线段落选段（KB-P4.5 衔接）：video_trim 按段落序号定位裁剪区间 ──
 #
 # 背景：KB-P4.5 起 L1 视频解析把「批次化时间线叙述」段落写入
@@ -601,37 +412,90 @@ def test_trim_document_by_segment_index_out_of_range(tmp_path, monkeypatch):
             start_sec=0.0, end_sec=1.0, name="x", segment_index=99,
         )
 
-def test_assert_fonts_available_rejects_when_no_cjk_font(monkeypatch):
-    """只有 DejaVu（无中文字形）时必须拦下：否则汉字会渲染成"豆腐块"。
-
-    回归守卫（2026-10-13 实测）：api 镜像只装 fonts-dejavu-core，小钰产出的抄经
-    短视频字幕整条方块化——退出码 0、字幕条位置正确，但内容不可读，比"没字幕"
-    更难发现。守卫按语言探测（fc-list :lang=zh）。
-    """
-    svc = _svc_raw(monkeypatch)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/fc-list")
-
-    class _R:
-        def __init__(self, stdout):
-            self.stdout = stdout
-
-    def _fake_run(cmd, *a, **k):
-        # 普通 fc-list 有字体；:lang=zh 为空 → 无中文字体
-        if any(":lang=zh" in str(item) for item in cmd):
-            return _R(b"")
-        return _R(b"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf: DejaVu Sans:style=Book\n")
-
-    monkeypatch.setattr(subprocess, "run", _fake_run)
-    with pytest.raises(VideoEditError, match="中文字体"):
-        svc._assert_fonts_available()
 
 
-def test_assert_fonts_available_passes_with_cjk_font(monkeypatch):
-    svc = _svc_raw(monkeypatch)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/fc-list")
+# ---------------------------------------------------------------------------
+# 字幕负载构造（2026-10-13：烧录下放本机，服务端只解析引用/时间轴 + 渲染 SRT）
+#
+# 时间轴三级来源与原 `_resolve_cues` 同口径（显式 cues > 复用入库 ASR 时间轴 >
+# 兜底重跑 ASR），现内联在 build_subtitle_payload 里，故在此覆盖。
+# ---------------------------------------------------------------------------
 
-    class _R:
-        stdout = b"/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc: Noto Serif CJK SC:style=Bold\n"
 
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _R())
-    svc._assert_fonts_available()  # 不应抛错
+def _stub_subtitle_payload_deps(svc, monkeypatch, *, stored=None, asr=None, asr_error=None):
+    monkeypatch.setattr(
+        svc, "_resolve_item_refs", lambda **_kw: ("kb-1", "doc-1")
+    )
+    monkeypatch.setattr(
+        svc, "_load_source_documents",
+        lambda **_kw: [SimpleNamespace(id="doc-1", name="素材.mp4")],
+    )
+    monkeypatch.setattr(
+        svc, "_document_download_url", lambda _doc: "https://cdn/source.mp4"
+    )
+    monkeypatch.setattr(svc, "_load_stored_cues", lambda _doc: list(stored or []))
+
+    def _asr(_path):
+        if asr_error is not None:
+            raise asr_error
+        return list(asr or [])
+
+    monkeypatch.setattr(svc, "_transcribe_source", _asr)
+    monkeypatch.setattr(svc, "_prepare_source_file", lambda _doc, _work: Path("src.mp4"))
+
+
+def test_build_subtitle_payload_prefers_explicit_cues(monkeypatch):
+    svc, _ = _service(monkeypatch)
+    _stub_subtitle_payload_deps(svc, monkeypatch, stored=[{"start": 9, "end": 10, "text": "旧"}])
+    cues = [{"start": 0.0, "end": 1.0, "text": "新字幕"}]
+
+    payload = svc.build_subtitle_payload(
+        account=SimpleNamespace(id="acc"), knowledge_base_id="kb", document_id="doc",
+        cues=cues, name="成品",
+    )
+
+    assert payload["source"] == "https://cdn/source.mp4"
+    assert "新字幕" in payload["srt"]
+    assert "旧" not in payload["srt"]
+    assert payload["name"] == "成品"
+
+
+def test_build_subtitle_payload_reuses_stored_timeline(monkeypatch):
+    svc, _ = _service(monkeypatch)
+    _stub_subtitle_payload_deps(
+        svc, monkeypatch, stored=[{"start": 0.0, "end": 2.0, "text": "复用时间轴"}],
+        asr_error=AssertionError("不应重跑 ASR"),
+    )
+
+    payload = svc.build_subtitle_payload(
+        account=SimpleNamespace(id="acc"), knowledge_base_id="kb", document_id="doc",
+        cues=None, name="",
+    )
+
+    assert "复用时间轴" in payload["srt"]
+    assert payload["name"] == "字幕视频"
+
+
+def test_build_subtitle_payload_falls_back_to_asr(monkeypatch):
+    svc, _ = _service(monkeypatch)
+    _stub_subtitle_payload_deps(
+        svc, monkeypatch, stored=[], asr=[{"start": 0.0, "end": 1.5, "text": "重跑结果"}]
+    )
+
+    payload = svc.build_subtitle_payload(
+        account=SimpleNamespace(id="acc"), knowledge_base_id="kb", document_id="doc",
+        cues=None, name="n",
+    )
+
+    assert "重跑结果" in payload["srt"]
+
+
+def test_build_subtitle_payload_raises_readable_error_when_no_timeline(monkeypatch):
+    svc, _ = _service(monkeypatch)
+    _stub_subtitle_payload_deps(svc, monkeypatch, stored=[], asr=[])
+
+    with pytest.raises(VideoEditError, match="未能生成字幕时间轴"):
+        svc.build_subtitle_payload(
+            account=SimpleNamespace(id="acc"), knowledge_base_id="kb", document_id="doc",
+            cues=None, name="",
+        )

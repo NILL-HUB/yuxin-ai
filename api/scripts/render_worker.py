@@ -134,11 +134,13 @@ _RENDER_WORK_PREFIX = "hf-local-render-"
 _FINISH_WORK_PREFIX = "hf-local-finish-"
 _CLEAN_WORK_PREFIX = "hf-local-clean-"
 _STYLE_WORK_PREFIX = "hf-local-style-"
+_SUBTITLE_WORK_PREFIX = "hf-local-subtitle-"
 _WORK_DIR_PREFIXES: tuple[str, ...] = (
     _RENDER_WORK_PREFIX,
     _FINISH_WORK_PREFIX,
     _CLEAN_WORK_PREFIX,
     _STYLE_WORK_PREFIX,
+    _SUBTITLE_WORK_PREFIX,
 )
 _DEFAULT_WORK_DIR_TTL_SEC = 24 * 3600
 
@@ -579,6 +581,124 @@ def _run_clean(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _subtitle_render_is_visible(
+    ffmpeg_exe: str, *, source: str, srt_path: str, work_dir: Path
+) -> bool:
+    """抽帧比对：烧字幕后的帧必须与源帧**不同**。
+
+    为什么必须验：libass 找不到字体时**不报错退出**，而是静默跳过字幕渲染——
+    产物与源帧逐像素相同、退出码仍是 0（仓库内既有实测缺陷）。这种「假成功」比
+    失败更危险（用户以为加了字幕，实际没有）。这里用 1 帧比对把它变成可读错误。
+    """
+    from internal.core.video.ffmpeg_edit import build_subtitle_command
+
+    probe_srt = work_dir / "probe.srt"
+    # 用 chr(10) 拼 SRT：避免转义层把换行吃掉（本文件多处同因踩过）
+    nl = chr(10)
+    probe_srt.write_text(
+        nl.join(["1", "00:00:00,000 --> 00:00:09,000", "字幕渲染自检 ABC 123", ""]),
+        encoding="utf-8",
+    )
+    plain = work_dir / "probe-plain.png"
+    burned = work_dir / "probe-burned.png"
+    try:
+        for output, srt in ((plain, None), (burned, str(probe_srt))):
+            cmd = [
+                ffmpeg_exe, "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", "1", "-i", str(source), "-frames:v", "1",
+            ]
+            if srt:
+                cmd += ["-vf", f"subtitles='{srt.replace(chr(92), '/').replace(':', chr(92) + ':')}'"]
+            cmd += ["-update", "1", str(output)]
+            proc = subprocess.run(cmd, capture_output=True, timeout=300, check=False)
+            if proc.returncode != 0 or not output.is_file():
+                return True  # 探测本身失败时按「无法判定」处理，不阻断出片
+        return plain.read_bytes() != burned.read_bytes()
+    except Exception:  # noqa: BLE001
+        return True
+    finally:
+        for f in (probe_srt, plain, burned):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
+def _run_subtitle(payload: dict[str, Any]) -> dict[str, Any]:
+    """字幕烧录作业（**本机执行**）：烧录必须重编码整条视频，属重任务。
+
+    服务端只做「引用解析 + 时间轴解析（含 ASR 复用）+ SRT 渲染」，本机负责烧录与
+    字体可用性自检（设备自带中文字体，服务端不再依赖镜像里的 fonts-noto-cjk）。
+
+    负载形状::
+
+        {"job": "subtitle",
+         "subtitle": {"source": <素材直链>, "srt": <SRT 文本>, "name": <成品名>}}
+    """
+    from internal.core.video.ffmpeg_edit import build_subtitle_command
+
+    subtitle = payload.get("subtitle")
+    if not isinstance(subtitle, dict):
+        return {"ok": False, "error": "subtitle 必须是对象"}
+    source_url = str(subtitle.get("source") or "").strip()
+    srt_text = str(subtitle.get("srt") or "").strip()
+    if not source_url:
+        return {"ok": False, "error": "subtitle.source 不能为空"}
+    if not srt_text:
+        return {"ok": False, "error": "subtitle.srt 不能为空"}
+
+    ffmpeg_exe = _env("HYPERFRAMES_FFMPEG_PATH")
+    if not ffmpeg_exe:
+        return {
+            "ok": False,
+            "error": "本机缺少 ffmpeg（HYPERFRAMES_FFMPEG_PATH 未配置）",
+        }
+
+    name = str(payload.get("name") or subtitle.get("name") or "字幕视频").strip() or "字幕视频"
+    work_dir = Path(tempfile.mkdtemp(prefix=_SUBTITLE_WORK_PREFIX))
+    try:
+        source = work_dir / "source"
+        _download_asset(source_url, source)
+        srt_path = work_dir / "subtitle.srt"
+        srt_path.write_text(srt_text, encoding="utf-8")
+
+        output = work_dir / "subtitled.mp4"
+        cmd = build_subtitle_command(
+            ffmpeg_exe, source=str(source), output=str(output), srt_path=str(srt_path)
+        )
+        proc = subprocess.run(cmd, capture_output=True, timeout=2400, check=False)
+        if proc.returncode != 0 or not output.is_file():
+            stderr_text = (proc.stderr or b"").decode("utf-8", errors="replace")
+            detail = " | ".join(
+                line.strip()
+                for line in stderr_text.splitlines()
+                if any(key in line for key in ("Error", "Invalid", "No such", "failed"))
+            )[:300] or stderr_text[-200:]
+            return {"ok": False, "error": f"字幕烧录失败：{detail}"}
+
+        if not _subtitle_render_is_visible(
+            ffmpeg_exe, source=str(source), srt_path=str(srt_path), work_dir=work_dir
+        ):
+            return {
+                "ok": False,
+                "error": (
+                    "字幕没有渲染进画面：本机 libass 找不到可用字体（含中文字体）。"
+                    "请安装中文字体后重试（Windows 一般自带微软雅黑）。"
+                ),
+            }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("本机字幕烧录失败: %s", exc, exc_info=True)
+        _cleanup_dir(str(work_dir))
+        return {"ok": False, "error": f"本机字幕烧录失败：{exc}"}
+
+    return {
+        "ok": True,
+        "path": str(output),
+        "size_bytes": output.stat().st_size,
+        "name": name,
+    }
+
+
 def _run_style_probe(payload: dict[str, Any]) -> dict[str, Any]:
     """风格探测作业（**本机执行**）：切点节奏 + 画幅/帧率/时长/响度 + 抽帧。
 
@@ -764,6 +884,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if job == "style_probe":
             self._json_response(_run_style_probe(payload))
+            return
+        if job == "subtitle":
+            self._json_response(_run_subtitle(payload))
             return
         self._json_response(_run_render(payload))
 

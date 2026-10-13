@@ -29,7 +29,6 @@ from internal.core.video.ffmpeg_finish import (
 )
 from internal.core.video.ffmpeg_edit import (
     build_concat_command,
-    build_subtitle_command,
     build_trim_command,
     render_srt,
 )
@@ -156,88 +155,6 @@ class VideoEditService:
                 detail = (exc.stderr or b"").decode("utf-8", errors="replace")[:200]
                 raise VideoEditError(f"拼接失败：{detail or exc}") from exc
         return self._ensure_output(out)
-
-    def _assert_fonts_available(self) -> None:
-        """校验容器内有可用字体（字幕烧录的**前置硬条件**）。
-
-        为什么必须显式校验：libass 找不到字体时**不会报错退出**，
-        而是静默跳过字幕渲染——实测产物与源帧逐像素完全相同、退出码仍是 0。
-        这种「假成功」比失败更危险（用户以为加了字幕，实际没有）。
-        故在烧录前用 fc-list 探一次，缺失时给可读错误。
-        """
-        import shutil
-
-        fc_list = shutil.which("fc-list")
-        if not fc_list:
-            raise VideoEditError(
-                "容器缺少 fontconfig（fc-list 不可用），无法烧录字幕。"
-                "请在镜像中安装 fontconfig + 字体（见 api/Dockerfile 的说明）。"
-            )
-        try:
-            result = subprocess.run(
-                [fc_list], capture_output=True, timeout=30, check=False
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise VideoEditError(f"字体探测失败：{exc}") from exc
-        if not (result.stdout or b"").strip():
-            raise VideoEditError(
-                "容器内没有任何可用字体，字幕无法烧录（libass 会静默跳过）。"
-                "请安装字体包（如 fonts-dejavu-core）后重试。"
-            )
-
-        # 中文字形单独校验：只有 DejaVu 等无 CJK 覆盖的字体时，libass 会把汉字
-        # 渲染成"豆腐块"（□）——退出码 0、字幕条位置正确，但内容不可读（2026-10-13
-        # 实测小钰抄经短视频字幕整条方块化）。按语言探测比按字体名探测稳：
-        # fontconfig 装了任何中文字体（Noto CJK / 文泉驿…）都能通过。
-        try:
-            zh_result = subprocess.run(
-                [fc_list, ":lang=zh"], capture_output=True, timeout=30, check=False
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise VideoEditError(f"中文字体探测失败：{exc}") from exc
-        if not (zh_result.stdout or b"").strip():
-            raise VideoEditError(
-                "容器内没有中文字体（fc-list :lang=zh 为空），中文字幕会渲染成方块。"
-                "请在镜像中安装 fonts-noto-cjk 后重试（见 api/Dockerfile）。"
-            )
-
-    def burn_subtitles(
-        self,
-        *,
-        source_path: str | Path,
-        output_path: str | Path,
-        cues: list[dict[str, Any]],
-    ) -> Path:
-        """把字幕烧录进画面（subtitles 滤镜，需重编码）。"""
-        source = self._ensure_source(source_path)
-        out = Path(output_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-
-        try:
-            srt_text = render_srt(cues)
-        except ValueError as exc:
-            # 统一成 VideoEditError，工具层只需处理一种异常
-            raise VideoEditError(str(exc)) from exc
-
-        # 前置校验：缺字体时 libass 会静默不渲染（退出码仍为 0），必须先拦下
-        self._assert_fonts_available()
-
-        with tempfile.TemporaryDirectory(prefix="video-subtitle-") as work:
-            srt_path = Path(work) / "subtitle.srt"
-            # 必须 UTF-8 无 BOM：带 BOM 时 libass 会把首行时间码读坏
-            srt_path.write_text(srt_text, encoding="utf-8")
-            try:
-                cmd = build_subtitle_command(
-                    self._resolve_exe(),
-                    source=str(source), output=str(out), srt_path=str(srt_path),
-                )
-                self._run_ffmpeg(cmd, _EDIT_TIMEOUT_SEC)
-            except subprocess.CalledProcessError as exc:
-                logger.warning("字幕烧录失败 source=%s", source, exc_info=True)
-                detail = (exc.stderr or b"").decode("utf-8", errors="replace")[:200]
-                raise VideoEditError(f"字幕烧录失败：{detail or exc}") from exc
-        return self._ensure_output(out)
-
     # ── 编排层：document → 下载 → 剪辑 → 成品库 ───────────────────────────
 
     def _download_source(self, key: str, dest: str) -> None:
@@ -436,32 +353,6 @@ class VideoEditService:
                 output = work_dir / "output.mp4"
                 self.concat(source_paths=pieces, output_path=output)
             return self._store_output(account=account, video_path=output, name=name)
-
-    def subtitle_document(
-        self, *, account: Any, knowledge_base_id: str, document_id: str,
-        cues: list[dict[str, Any]] | None, name: str,
-    ) -> dict:
-        """给库内视频烧录字幕并存入成品库。
-
-        `cues` 缺省（None/空）时**自动生成时间轴**：优先复用素材入库时留存的
-        ASR 时间轴，缺失才重跑一次 ASR（见 `_resolve_cues`）。
-        """
-        docs = self._load_source_documents(
-            account=account, knowledge_base_id=knowledge_base_id, document_ids=[document_id]
-        )
-        if not docs:
-            raise VideoEditError(f"素材不存在：document_id={document_id}")
-
-        with tempfile.TemporaryDirectory(prefix="video-edit-") as work:
-            work_dir = Path(work)
-            source = self._prepare_source_file(docs[0], work_dir)
-            output = work_dir / "output.mp4"
-            resolved = self._resolve_cues(
-                document=docs[0], source_path=source, cues=cues,
-            )
-            self.burn_subtitles(source_path=source, output_path=output, cues=resolved)
-            return self._store_output(account=account, video_path=output, name=name)
-
     # ── 成片精修（编辑计划 → 一次编码出片）─────────────────────────────
 
     @staticmethod
@@ -630,6 +521,54 @@ class VideoEditService:
             "link": str(link or ""),
             "frames": int(frames or 3),
             "scene_threshold": float(scene_threshold or 0.25),
+        }
+
+    def build_subtitle_payload(
+        self,
+        *,
+        account: Any,
+        knowledge_base_id: str,
+        document_id: str,
+        cues: list[dict[str, Any]] | None,
+        name: str = "",
+    ) -> dict[str, Any]:
+        """组装**本机执行**所需的字幕烧录负载：源直链 + SRT 文本。
+
+        服务端负责「引用解析 + 时间轴解析（复用入库时的 ASR 时间轴，缺失才重跑 ASR）+
+        SRT 渲染」；**烧录（重编码）在本机执行**——设备自带中文字体，服务端不再依赖
+        镜像里的 fonts-noto-cjk。
+        """
+        account_id = str(getattr(account, "id", "") or "")
+        kb_uuid, doc_uuid = self._resolve_item_refs(
+            account_id=account_id,
+            kb_ref=str(knowledge_base_id or "").strip(),
+            document_ref=str(document_id or "").strip(),
+        )
+        docs = self._load_source_documents(
+            account=account, knowledge_base_id=kb_uuid, document_ids=[doc_uuid]
+        )
+        if not docs:
+            raise VideoEditError(f"素材不存在：document_id={document_id}")
+        document = docs[0]
+        # 时间轴：显式 cues > 复用入库时的 ASR 时间轴（零成本）> 兜底重跑 ASR
+        # （ASR 依赖服务端模型，属平台既有能力，不在「视频加工重活」范畴）
+        if cues:
+            resolved_cues = list(cues)
+        else:
+            resolved_cues = self._load_stored_cues(document)
+            if not resolved_cues:
+                with tempfile.TemporaryDirectory(prefix="video-subtitle-cues-") as work:
+                    source = self._prepare_source_file(document, Path(work))
+                    resolved_cues = self._transcribe_source(source)
+        if not resolved_cues:
+            raise VideoEditError(
+                "未能生成字幕时间轴：素材未留存语音时间戳，重新识别也未返回带时间轴的结果。"
+                "请确认素材含清晰人声，或在调用时显式提供 cues。"
+            )
+        return {
+            "source": self._document_download_url(document),
+            "srt": render_srt(resolved_cues),
+            "name": str(name or "").strip() or "字幕视频",
         }
 
     def build_clean_payload(
@@ -809,36 +748,3 @@ class VideoEditService:
             target["start_sec"], target["end_sec"], target.get("anchor_text", ""),
         )
         return float(target["start_sec"]), float(target["end_sec"])
-
-    def _resolve_cues(
-        self, *, document: Any, source_path: str | Path,
-        cues: list[dict[str, Any]] | None,
-    ) -> list[dict[str, Any]]:
-        """确定最终字幕条目：显式传入优先，否则自动生成。
-
-        自动生成的两级来源（先便宜后昂贵）：
-        1. 复用 L1 落库的 ASR 时间轴（零额外 ASR 成本）；
-        2. 兜底重跑 ASR（素材入库时未留存时间轴，或素材并非视频）。
-        """
-        if cues:
-            return list(cues)
-
-        stored = self._load_stored_cues(document)
-        if stored:
-            logger.info(
-                "复用已留存 ASR 时间轴 document_id=%s cue_count=%s",
-                getattr(document, "id", None), len(stored),
-            )
-            return stored
-
-        generated = self._transcribe_source(source_path)
-        if not generated:
-            raise VideoEditError(
-                "未能生成字幕时间轴：素材未留存语音时间戳，重新识别也未返回带时间轴的结果。"
-                "请确认素材含清晰人声，或在调用时显式提供 cues。"
-            )
-        logger.info(
-            "重跑 ASR 生成字幕时间轴 document_id=%s cue_count=%s",
-            getattr(document, "id", None), len(generated),
-        )
-        return generated

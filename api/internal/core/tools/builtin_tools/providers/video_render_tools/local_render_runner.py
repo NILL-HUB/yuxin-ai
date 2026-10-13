@@ -32,6 +32,7 @@ __all__ = [
     "finish_on_local_device",
     "clean_on_local_device",
     "style_probe_on_local_device",
+    "burn_subtitles_on_local_device",
     "fetch_local_artifact",
 ]
 
@@ -251,6 +252,65 @@ def style_probe_on_local_device(
         "ok": True,
         "metrics": result.get("metrics") or {},
         "frames": result.get("frames") or [],
+    }
+
+
+def burn_subtitles_on_local_device(
+    *, subtitle_payload: dict, account_id: Any, name: str = ""
+) -> dict[str, Any]:
+    """字幕烧录**在用户本机执行**（烧录必须重编码整条视频，属重任务）。
+
+    负载形状::
+
+        {"job": "subtitle",
+         "subtitle": {"source": <素材直链>, "srt": <SRT 文本>, "name": <成品名>},
+         "name": <成品名>}
+
+    本机侧还会做**字体可用性自检**（libass 找不到字体时静默不渲染、退出码仍为 0——
+    仓库内既有实测缺陷），不可见即返回可读错误。
+    """
+    resolved = resolve_desktop_bridge(account_id, purpose="/render")
+    if not resolved:
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": "未找到可用的桌面设备（请启动桌面客户端后重试）",
+        }
+
+    bridge_url, bridge_token = resolved
+    endpoint = _normalize_text(bridge_url).rstrip("/") + "/render"
+    payload = {"job": "subtitle", "subtitle": subtitle_payload, "name": _normalize_text(name)}
+
+    try:
+        result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
+    except urllib.error.HTTPError as exc:
+        try:
+            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except Exception:
+            error_payload = {"error": str(exc)}
+        if exc.code in {401, 502, 503, 504}:
+            return {
+                "ok": False,
+                "unavailable": True,
+                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+            }
+        return {"ok": False, "error": error_payload.get("error", str(exc))}
+    except Exception as exc:  # noqa: BLE001
+        logger.info("调用本机 worker 失败（按通道不可用处理）: %s", exc)
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": f"无法连接本机渲染服务：{exc}",
+        }
+
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error") or "本机字幕烧录失败"}
+
+    return {
+        "ok": True,
+        "path": result.get("path", ""),
+        "size_bytes": int(result.get("size_bytes") or 0),
+        "name": result.get("name") or name or "字幕视频",
     }
 
 

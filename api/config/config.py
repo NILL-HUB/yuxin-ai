@@ -234,12 +234,18 @@ class Config:
         # 渲染执行目标：本机优先（把重负载算力外部化到用户设备，平台只管轻量内容）。
         # 本机不可用时是否回退云端 Celery render 队列——云端链路完整保留，
         # 用该开关控制是否启用，便于未来随时接通。
+        #
+        # **默认关闭云端回退**（2026-10-13 调整，原默认 true）：composition 渲染要在
+        # 服务器上跑 Node + Chromium + ffmpeg，是整套链路里最重的一类任务——桌面端离线时
+        # 静默回退会把常驻服务器打满（历史上 5.8G 宿主已被同类 filtergraph SIGKILL 过）。
+        # 架构约定：**重任务只在用户设备执行**，通道不可用就如实报错让用户打开桌面端。
+        # 需要临时接通云端链路时显式设置 RENDER_CLOUD_FALLBACK_ENABLED=true。
         self.RENDER_LOCAL_ENABLED = (
             (_get_env("RENDER_LOCAL_ENABLED") or "true").strip().lower()
             not in {"false", "0", "no", "off"}
         )
         self.RENDER_CLOUD_FALLBACK_ENABLED = (
-            (_get_env("RENDER_CLOUD_FALLBACK_ENABLED") or "true").strip().lower()
+            (_get_env("RENDER_CLOUD_FALLBACK_ENABLED") or "false").strip().lower()
             not in {"false", "0", "no", "off"}
         )
 

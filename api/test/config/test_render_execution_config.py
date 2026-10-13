@@ -14,9 +14,20 @@ def _load_config_with(monkeypatch, **env):
     return module.Config()
 
 
-def test_defaults_local_first_and_cloud_fallback_on(monkeypatch):
+def test_defaults_local_first_and_cloud_fallback_off(monkeypatch):
+    """默认：本机优先，**云端回退关闭**（2026-10-13 调整）。
+
+    理由：composition 渲染要在服务器上跑 Node + Chromium + ffmpeg，是整套链路里最重的
+    一类任务；桌面端离线时静默回退会把常驻服务器打满。架构约定「重任务只在用户设备执行」，
+    故默认 false，需要时显式开启。
+    """
     conf = _load_config_with(monkeypatch)
     assert conf.RENDER_LOCAL_ENABLED is True
+    assert conf.RENDER_CLOUD_FALLBACK_ENABLED is False
+
+
+def test_cloud_fallback_can_be_explicitly_enabled(monkeypatch):
+    conf = _load_config_with(monkeypatch, RENDER_CLOUD_FALLBACK_ENABLED="true")
     assert conf.RENDER_CLOUD_FALLBACK_ENABLED is True
 
 

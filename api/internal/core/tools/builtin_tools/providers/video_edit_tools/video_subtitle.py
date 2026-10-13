@@ -54,6 +54,8 @@ class VideoSubtitleTool(BaseTool):
         "当用户要求给视频加字幕/烧字幕/配字幕时调用。"
         "默认自动识别素材语音并生成带时间轴的字幕后烧录进画面；"
         "如需人工指定文案，可额外传入带时间轴的字幕条目（start/end 秒 + 文本）。"
+        "烧录需重编码整条视频，**在你自己的电脑上执行**（桌面端离线时任务会报可读错误，"
+        "不会在服务器上跑）。"
     )
     args_schema: type[BaseModel] = VideoSubtitleInput
     account_id: str = ""
