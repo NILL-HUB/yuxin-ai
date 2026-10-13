@@ -78,7 +78,8 @@ const buildChartOption = () => {
     id: node.id,
     // 实体用 name、情景用 content——只取 content 会让实体节点没有标签
     name: nodeTitle(node),
-    symbolSize: Math.max(20, Math.min(60, 20 + (node.weight || 0) * 40)),
+    // 最小尺寸抬高：力导向布局每次随机，节点过小会导致"点了没点中"的体感（像点不开）
+    symbolSize: Math.max(30, Math.min(64, 26 + (node.weight || 0) * 40)),
     itemStyle: {
       color: TYPE_COLORS[node.memory_type] || '#f8bbd0',
       shadowBlur: 6,

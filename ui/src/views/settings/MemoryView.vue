@@ -163,7 +163,10 @@ const handleSelectRelated = (nodeId: string) => {
 // 编辑记忆
 const handleEdit = () => {
   if (!nodeDetail.value) return
-  editContent.value = nodeDetail.value.content
+  // 实体节点没有 content（可读信息在 name/summary）——只取 content 会让编辑框空白，
+  // 与详情面板同一口径地回退（保存在后端统一走编辑接口）
+  editContent.value =
+    nodeDetail.value.content || nodeDetail.value.summary || nodeDetail.value.name || ''
   editModalVisible.value = true
 }
 
@@ -952,6 +955,10 @@ watch(
   border-radius: var(--aicss-radius);
   background: var(--aicss-surface);
   box-shadow: var(--aicss-shadow-card);
+  /* 长内容（实测最长约 2000 字）不得把卡片撑高失衡：限定高度，超长部分在卡片内滚动
+     （配合 MemoryNodeDetail 的 .detail-scroll：min-height:0 + overflow-y:auto） */
+  max-height: 660px;
+  overflow: hidden;
 }
 .mem-detail-card :deep(.detail-shell) {
   height: 100%;

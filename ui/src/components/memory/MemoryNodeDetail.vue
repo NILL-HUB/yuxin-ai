@@ -115,7 +115,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
       <p class="mt-1 text-xs">{{ t('memory.graph.selectNodeHint') }}</p>
     </div>
 
-    <a-spin v-else :loading="loading" class="block flex-1">
+    <a-spin v-else :loading="loading" class="block flex-1 detail-scroll">
       <!-- 详情 -->
       <div v-if="hasDetail" class="flex h-full flex-col">
         <!-- 头部：标题 + 类型胶囊 -->
@@ -234,6 +234,15 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
   color: var(--aicss-text);
   font-family: var(--aicss-font-serif, Georgia, 'Songti SC', serif);
   letter-spacing: -0.01em;
+  /* 长名称/长词不撑破头部（与正文同一策略） */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* 内容超长时面板内部滚动：flex 子项要能滚动必须 min-height:0，
+   否则长正文（实测最长 ~2000 字）会把卡片撑破、按钮被挤出可视区 */
+.detail-shell :deep(.detail-scroll) {
+  min-height: 0;
+  overflow-y: auto;
 }
 .detail-empty-ico {
   display: inline-flex;
@@ -291,6 +300,9 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
 .detail-content p {
   color: var(--aicss-text-2);
   line-height: 1.75;
+  /* 长 URL / 无空格长串断行，避免直接出框 */
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .detail-meta-ico {
