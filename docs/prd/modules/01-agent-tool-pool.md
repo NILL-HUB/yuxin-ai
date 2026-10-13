@@ -1483,6 +1483,69 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 ---
 
+## 11D. 内置工具：成片精修 `video_finish`（重任务下放到用户电脑）
+
+`video_concat` 只能「原样拼接」，实测交付的成片不可发布（首帧虚焦、段间响度差 30dB、字幕出框、
+无 BGM/调色/变速/防抖）。`video_finish` 让模型只写**编辑计划**（用哪段、取哪几秒、什么风格），
+由确定性引擎一次出合格成片——与 `render_video` 的 composition 同一哲学：**模型不拼 ffmpeg 命令**。
+
+| 项 | 值 |
+| --- | --- |
+| provider | `video_edit_tools`（第五件：`video_trim` / `video_concat` / `video_subtitle` / `video_reassemble` / `video_finish`） |
+| 文件 | `video_finish.py` / `.yaml` + `positions.yaml` 登记 + `__init__.py` 导出 |
+| 计划校验/命令构造 | `api/internal/core/video/ffmpeg_finish.py`（纯函数，单测覆盖） |
+| 挂载 | 助手 `_ON_DEMAND_BUILTIN_TOOLS`（预挂载，与其它剪辑工具一致） |
+
+### 11D.1 执行位置：**在用户电脑上跑，不在服务器**
+
+精修是重任务（多路素材解码 + 两次编码 + 防抖分析）。实测把 5 路 1440×2560 的 filtergraph 塞进
+5.8G 宿主容器会被 SIGKILL（退出码 -9）。因此链路固定为：
+
+```
+小钰 → video_finish 工具（服务端）
+   ├─ VideoEditService.build_finish_payload：解析素材引用 → 签名直链 → 渲染 ASS 字幕（**只编排**）
+   ├─ finish_on_local_device → resolve_desktop_bridge(account_id) → 桌面 bridge(9876) /render
+   ├─ 用户电脑 scripts/render_worker.py：下载素材 → 逐段归一 → 装配 → 成片级响度归一（本机 CPU 出片）
+   └─ fetch_local_artifact（/artifact）→ VideoEditService.store_local_artifact → 成品库
+```
+
+**通道不可用时不回退云端**：工具返回可读提示「成片精修是重任务，默认只在你自己的电脑上执行
+（避免占满服务器）；请打开桌面客户端后重试，或先用 video_trim / video_concat 做轻量剪辑」。
+（云端 `VideoEditService.finish_video` 旧路径已于 2026-10-13 删除——零生产调用方，属死代码。）
+
+### 11D.2 流水线三个阶段（内存与画质的权衡）
+
+| 阶段 | 内容 | 为什么 |
+| --- | --- | --- |
+| 逐段归一 | `vidstabdetect` → `vidstabtransform`+`unsharp` → trim 掐头去尾 → 变速（setpts+atempo）→ 统一规格 → 调色 → 音频高通/`afftdn` 降噪/段间响度对齐 | 防抖与规格统一各只做一次；单段内存峰值低 |
+| 装配 | `xfade` 转场 + 首尾 `fade` → 安全区字幕（显式 ASS）→ `acrossfade` → BGM（取片段/循环 + `sidechaincompress` 侧链压低 + `amix`）→ 真峰护栏 `alimiter` | 一次编码完成全部合成 |
+| 成片级响度归一 | 实测 I/TP → 确定性线性增益 `volume` + `alimiter` → `-ar 48000`；`-c:v copy` | 段间对齐与 BGM 混音都会改变整体响度，只有成片后可测；视频流复制、只重编码音频（21.8s 片 <3s） |
+
+**响度为何不用 loudnorm**：单遍 loudnorm 只是近似（实测 -12.19 LUFS，偏目标 1.8dB）；改用
+`measured_*` 两遍后，高动态范围素材（原声近静音 + BGM 音乐，LRA≈21.9）会让 loudnorm 落
+**Dynamic 模式并拒绝衰减**（二次应用仍停在 -11.85）。故收敛为确定性公式：
+`gain = min(target_LUFS − measured_I, target_TP − measured_TP)`——同时满足响度与真峰两个约束。
+
+### 11D.3 本机侧的前置条件（缺一不可）
+
+| 依赖 | 说明 |
+| --- | --- |
+| 桌面端在线 | 设备注册（`desktop_device`，心跳租约 180s）→ `resolve_desktop_bridge` 才能解析出 bridge 地址与 token |
+| 本机 ffmpeg/ffprobe | 随包 `resources/render-runtime/`（打包用 `npm run stage:render`）；dev 模式经 `HYPERFRAMES_FFMPEG_PATH` / `HYPERFRAMES_FFPROBE_PATH` 注入 |
+| 随包 worker 版本 | `resources/yujianwo-worker/yujianwo-worker.exe` 必须**包含 finish 作业**（`_run_finish`）；旧包会返回误导性错误 → 发布前重建 worker 与安装包 |
+
+### 11D.4 实测缺陷守卫（2026-10-13，均已在真机复现后修复）
+
+| 缺陷 | 根因 | 守卫 |
+| --- | --- | --- |
+| 防抖**静默失效** | `vidstabdetect=...:result=C:/Users/...`：滤镜里 `:` 是选项分隔符，Windows 盘符路径裸写必解析失败；worker 捕获异常后跳过 | `_filter_path()` 统一转义（三处滤镜路径共用）+ 4 例单测 |
+| 音轨 96kHz | loudnorm 内部 192k 处理，链路未回落 | 装配/归一两条命令显式 `-ar 48000` + 单测断言 |
+| 响度 -11.85 | loudnorm Dynamic 模式拒绝衰减 | 确定性线性增益 + 3 例单测 |
+| 变速片段被截断 | `_clip_duration` 对已变速的实测时长再除一次 speed | `test_clip_duration_is_post_speed_probe` |
+| 字幕切断词 | 14 字硬换行 | 标点优先换行 + 3 例单测 |
+| 成片取回被拒 | `/artifact` 只认渲染前缀，精修目录是 `hf-local-finish-*` | 前缀收敛 `_WORK_DIR_PREFIXES` + 4 例单测 |
+
+---
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：
