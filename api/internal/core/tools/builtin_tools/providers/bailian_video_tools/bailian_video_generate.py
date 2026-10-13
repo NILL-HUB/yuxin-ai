@@ -127,7 +127,8 @@ class BailianVideoGenerateTool(BaseTool):
                 "ok": True,
                 "dispatched": True,
                 "task_id": str(getattr(async_result, "id", "")),
-                "message": "AI 视频生成已提交后台处理（数分钟到半小时），完成后会自动存入成品库并在对话中展示",
+                "message": "AI 视频生成已提交（异步任务：服务器只提交不等待），"
+                    "数分钟到半小时出片，完成后自动存入成品库并在对话中展示；失败也会在对话里给出原因",
             },
             ensure_ascii=False,
         )

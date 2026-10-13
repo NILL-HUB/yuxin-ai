@@ -1631,6 +1631,14 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - **可恢复**：作业落库而非只放 Redis——进程重启后未完成作业仍会被轮询到。
 - **CLI 输出解析必须按括号深度扫描**（实测缺陷）：真实 `bl video task get --output json` 是**多行** JSON，
   成功结果还含嵌套对象；用正则（且漏 DOTALL）会解析失败 → 状态永远判成 unknown → **永不下载**。
+- **下载参数是 `--out` 不是 `--output`**（实测缺陷）：`--output` 是全局格式开关，传它会报
+  `Missing required flag: --out`——这类「接口臆造」只有真机调用才能发现，单测只能覆盖我们自己写的参数名。
+- **改状态前必须重新查询作业对象**（实测缺陷，最隐蔽）：`store_render_output` 等 BaseService 方法内部
+  走 `auto_commit()`，提交后会 **remove scoped session**；先前查到的 job 实例随即变成 detached，
+  此后的 `job.status = ...` + `commit()` **静默写不进库** → 作业永远停在 running、每分钟重复下载并
+  重复入库（实测产生 9 份重复成品）。修法与 `BaseService.update` 的「先重新 attach」同源。
+- **下载失败按次数预算收敛**（`_DOWNLOAD_MAX_ATTEMPTS=3`）：百炼已出片后的取件失败多为网络抖动，
+  可自愈；但硬错误（参数/权限）不再无限重试——否则用户要等 3 小时超期才收到失败。
 - **裸状态码要转人话**：百炼对不存在的任务返回 `task_status: UNKNOWN`，直出用户只会看到 "UNKNOWN"，
   现映射为「任务在百炼侧不存在或状态未知（可能已过期）」。
 

@@ -153,6 +153,14 @@ beat_schedule.update(
             "schedule": crontab(minute=30),  # 每小时 30 分兜底扫描
             "args": [],
         },
+        "ai-video-job-poll": {
+            # 百炼视频生成的**轮询回调**：每次只做秒级状态查询，成功后下载入库并回填消息。
+            # 为什么用 beat 而不是在任务里等：旧实现同步轮询会把一个 worker 绑住 25~55 分钟
+            # （第三方长等待 = 线程被占死）；异步化后长等待彻底消失。
+            "task": "internal.task.bailian_video_tasks.poll_ai_video_jobs",
+            "schedule": crontab(minute="*"),  # 每分钟一次
+            "args": [],
+        },
         "schedule-stale-run-cleanup": {
             "task": "internal.task.schedule_tasks.cleanup_stale_runs",
             "schedule": crontab(minute="*/15"),  # 每 15 分钟清理僵尸 running 记录
