@@ -44,12 +44,18 @@ DEFAULT_PORT = 8767
 MAX_TEXT_LENGTH = 2000
 MAX_COORDINATE = 100000
 MAX_ACTIONS = 50
+MAX_MULTI_TARGETS = 20
 
-# 前台全局模拟动作（pyautogui 后端）
-_FOREGROUND_ACTIONS = frozenset({"move", "click", "scroll", "type", "press", "hotkey", "screenshot"})
-# 仅 cua-driver 提供的能力（后台 / 应用管理 / 元素树）
+# 前台全局模拟动作（pyautogui 后端也能执行）
+_FOREGROUND_ACTIONS = frozenset(
+    {"move", "click", "scroll", "type", "press", "hotkey", "screenshot", "multi_select", "multi_edit"}
+)
+# 仅 cua-driver 提供的能力（后台 / 应用管理 / 元素树 / 条件等待 / 窗口控制）
 _CUA_ONLY_ACTIONS = frozenset(
-    {"capture", "list_apps", "list_windows", "launch_app", "double_click", "right_click", "drag", "set_value"}
+    {
+        "capture", "list_apps", "list_windows", "launch_app", "double_click", "right_click", "drag", "set_value",
+        "wait_for", "focus_window", "resize_window",
+    }
 )
 _ALLOWED_ACTIONS = _FOREGROUND_ACTIONS | _CUA_ONLY_ACTIONS
 _ALLOWED_KEYS = frozenset(
@@ -85,14 +91,6 @@ def _resolve_backend(explicit: str = "") -> str:
         except Exception:  # noqa: BLE001 - 探测失败按不可用处理
             logger.warning("cua-driver daemon 探测失败，回退 pyautogui", exc_info=True)
     return "pyautogui"
-
-
-def _cua_targeted(raw: dict[str, Any]) -> bool:
-    """该动作是否带 cua 定向参数（pid/window_id/element_index/element_token）。"""
-    return any(
-        raw.get(key) not in (None, "")
-        for key in ("pid", "window_id", "element_index", "element_token")
-    )
 
 
 def _validate_actions(actions: Any) -> tuple[list[dict[str, Any]], str]:
@@ -139,6 +137,14 @@ def _validate_actions(actions: Any) -> tuple[list[dict[str, Any]], str]:
                     item["button"] = str(raw.get("button") or "left").lower()
                     item["clicks"] = max(int(raw.get("clicks") or 1), 1)
         elif action == "drag":
+            if (
+                raw.get("from_element") is not None
+                or raw.get("from_element_token")
+                or raw.get("to_element") is not None
+                or raw.get("to_element_token")
+            ):
+                # 此前 from_element 被校验"接受"但实际被丢弃（静默无效）；改为显式拒绝，避免假支持
+                return [], "drag 仅支持坐标（from_x/from_y/to_x/to_y）；元素拖拽暂不支持"
             for coord_key in ("from_x", "from_y", "to_x", "to_y"):
                 if raw.get(coord_key) is None:
                     continue
@@ -146,10 +152,8 @@ def _validate_actions(actions: Any) -> tuple[list[dict[str, Any]], str]:
                     item[coord_key] = int(raw[coord_key])
                 except (TypeError, ValueError):
                     return [], f"drag 的 {coord_key} 需要整数"
-            if not any(k in item for k in ("from_x", "to_x")) and not (
-                raw.get("from_element") is not None or raw.get("from_element_token")
-            ):
-                return [], "drag 需要 from/to 坐标或元素"
+            if not any(k in item for k in ("from_x", "to_x")):
+                return [], "drag 需要 from/to 坐标"
         elif action == "set_value":
             if raw.get("value") is None:
                 return [], "set_value 需要 value"
@@ -172,6 +176,9 @@ def _validate_actions(actions: Any) -> tuple[list[dict[str, Any]], str]:
             if len(text) > MAX_TEXT_LENGTH:
                 return [], f"text 超过长度上限 {MAX_TEXT_LENGTH}"
             item["text"] = text
+            # 对齐 Windows-MCP 的 Type 优点：clear=先清空再输入，press_enter=输入后回车提交
+            item["clear"] = bool(raw.get("clear"))
+            item["press_enter"] = bool(raw.get("press_enter"))
         elif action == "press":
             key = str(raw.get("key") or "").strip().lower()
             if key not in _ALLOWED_KEYS:
@@ -194,6 +201,78 @@ def _validate_actions(actions: Any) -> tuple[list[dict[str, Any]], str]:
             # cua：绑定窗口的元素树 + 截图（可选仅元素树 / 仅截图）
             item["include_screenshot"] = raw.get("include_screenshot", True)
             item["include_accessibility_tree"] = raw.get("include_accessibility_tree", True)
+        elif action == "wait_for":
+            condition = str(raw.get("condition") or "").strip().lower()
+            if condition not in {"text_exists", "element_exists", "window_exists"}:
+                return [], "wait_for 的 condition 必须为 text_exists/element_exists/window_exists"
+            wait_text = str(raw.get("text") or "").strip()
+            if not wait_text:
+                return [], "wait_for 需要 text（等待出现的文本/元素名/窗口标题片段）"
+            item["condition"] = condition
+            item["text"] = wait_text[:200]
+            try:
+                item["timeout"] = max(1, min(int(raw.get("timeout") or 20), 60))
+            except (TypeError, ValueError):
+                return [], "wait_for 的 timeout 需要整数秒"
+            try:
+                item["interval"] = max(0.2, min(float(raw.get("interval") or 0.5), 2.0))
+            except (TypeError, ValueError):
+                return [], "wait_for 的 interval 需要数值秒"
+            if condition in {"text_exists", "element_exists"} and item.get("pid") in (None, "") and item.get("window_id") in (None, ""):
+                return [], "wait_for 的元素条件需要 pid 或 window_id（先用 capture/list_windows 定位窗口）"
+        elif action in {"multi_select", "multi_edit"}:
+            targets = raw.get("targets")
+            if not isinstance(targets, list) or not targets:
+                return [], f"{action} 需要 targets 列表"
+            if len(targets) > MAX_MULTI_TARGETS:
+                return [], f"{action} 的 targets 数量超过上限 {MAX_MULTI_TARGETS}"
+            normalized_targets: list[dict[str, Any]] = []
+            for target_index, target in enumerate(targets):
+                if not isinstance(target, dict):
+                    return [], f"{action} targets[{target_index}] 必须是对象"
+                entry: dict[str, Any] = {}
+                if target.get("element_index") is not None:
+                    entry["element_index"] = target["element_index"]
+                elif target.get("element_token"):
+                    entry["element_token"] = str(target["element_token"])
+                else:
+                    try:
+                        entry["x"] = int(target.get("x"))
+                        entry["y"] = int(target.get("y"))
+                    except (TypeError, ValueError):
+                        return [], (
+                            f"{action} targets[{target_index}] 需要 element_index/element_token 或整数 x/y"
+                        )
+                if action == "multi_edit":
+                    target_text = str(target.get("text") or "")
+                    if not target_text:
+                        return [], f"multi_edit targets[{target_index}] 需要 text"
+                    if len(target_text) > MAX_TEXT_LENGTH:
+                        return [], f"multi_edit targets[{target_index}] 的 text 超过长度上限"
+                    entry["text"] = target_text
+                normalized_targets.append(entry)
+            item["targets"] = normalized_targets
+            if action == "multi_select":
+                item["press_ctrl"] = bool(raw.get("press_ctrl"))
+            else:
+                item["clear"] = bool(raw.get("clear"))
+        elif action == "focus_window":
+            if item.get("pid") in (None, ""):
+                return [], "focus_window 需要 pid"
+        elif action == "resize_window":
+            if item.get("pid") in (None, "") or item.get("window_id") in (None, ""):
+                return [], "resize_window 需要 pid 与 window_id（先用 list_windows 获取）"
+            frame_fields: dict[str, int] = {}
+            for frame_key in ("x", "y", "width", "height"):
+                if raw.get(frame_key) is None:
+                    continue
+                try:
+                    frame_fields[frame_key] = int(raw[frame_key])
+                except (TypeError, ValueError):
+                    return [], f"resize_window 的 {frame_key} 需要整数"
+            if not frame_fields:
+                return [], "resize_window 需要至少一个目标字段（x/y/width/height）"
+            item["frame"] = frame_fields
         normalized.append(item)
     return normalized, ""
 
@@ -207,6 +286,179 @@ def _cua_args(item: dict[str, Any], *, extra: dict[str, Any] | None = None) -> d
     if extra:
         args.update(extra)
     return args
+
+
+def _wait_for_cua(item: dict[str, Any]) -> dict[str, Any]:
+    """等待界面条件（cua 后端）：worker 内轮询，命中即返回。
+
+    - text_exists / element_exists：get_window_state(query=…) 投影，返回元素非空即命中
+    - window_exists：list_windows 按窗口标题子串匹配
+    轮询总时长受 timeout 约束（≤60s），单次 cua 调用自带 60s 上限。
+    """
+    import time as _time
+
+    condition = item["condition"]
+    needle = item["text"].lower()
+    timeout = float(item.get("timeout") or 20)
+    interval = float(item.get("interval") or 0.5)
+    deadline = _time.monotonic() + timeout
+    attempts = 0
+    last_error = ""
+    while True:
+        attempts += 1
+        matched_state: dict[str, Any] = {}
+        satisfied = False
+        if condition == "window_exists":
+            outcome = cua_driver_client.call_tool("list_windows", {})
+            if outcome.get("ok"):
+                for window in (outcome.get("result") or {}).get("windows") or []:
+                    title = str(window.get("title") or window.get("name") or "")
+                    if needle in title.lower():
+                        satisfied = True
+                        matched_state = {
+                            "window_title": title,
+                            "window_id": window.get("window_id"),
+                            "pid": window.get("pid"),
+                        }
+                        break
+            else:
+                last_error = outcome.get("error") or "list_windows 失败"
+        else:
+            outcome = cua_driver_client.call_tool(
+                "get_window_state",
+                _cua_args(item, extra={"include_screenshot": False, "query": item["text"]}),
+            )
+            if outcome.get("ok"):
+                payload = outcome.get("result") or {}
+                elements = payload.get("elements") or []
+                returned = payload.get("returned_element_count")
+                count = int(returned) if isinstance(returned, int) else len(elements)
+                if count > 0:
+                    satisfied = True
+                    first = elements[0] if elements else {}
+                    matched_state = {
+                        "element_index": first.get("element_index"),
+                        "label": first.get("label"),
+                        "role": first.get("role"),
+                    }
+            else:
+                last_error = outcome.get("error") or "get_window_state 失败"
+        if satisfied:
+            return {
+                "ok": True,
+                "result": {
+                    "matched": True,
+                    "condition": condition,
+                    "attempts": attempts,
+                    "matched_state": matched_state,
+                },
+            }
+        if _time.monotonic() >= deadline:
+            result: dict[str, Any] = {"matched": False, "condition": condition, "attempts": attempts}
+            if last_error:
+                result["last_error"] = last_error
+            return {
+                "ok": False,
+                "error": f"等待超时（{timeout:g}s）：{condition} 未满足",
+                "result": result,
+            }
+        _time.sleep(min(interval, max(0.0, deadline - _time.monotonic())))
+
+
+def _cua_target_args(item: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
+    """批量动作的单项 cua 目标参数：元素寻址优先，否则坐标。"""
+    extra: dict[str, Any] = {}
+    if target.get("element_index") is not None:
+        extra["element_index"] = target["element_index"]
+    elif target.get("element_token"):
+        extra["element_token"] = target["element_token"]
+    else:
+        extra["x"] = target["x"]
+        extra["y"] = target["y"]
+    return _cua_args(item, extra=extra)
+
+
+def _multi_select_cua(item: dict[str, Any]) -> dict[str, Any]:
+    """批量选择：逐项点击并返回逐项回执（单项失败不中断）。"""
+    if item.get("press_ctrl"):
+        return {
+            "ok": False,
+            "error": (
+                "cua 后端暂不支持 press_ctrl（Ctrl 组合多选：其 press_key 无按住语义）；"
+                "复选框/按钮等逐项选择请用 press_ctrl=false"
+            ),
+        }
+    items: list[dict[str, Any]] = []
+    for index, target in enumerate(item["targets"]):
+        outcome = cua_driver_client.call_tool("click", _cua_target_args(item, target))
+        record: dict[str, Any] = {"index": index, "ok": bool(outcome.get("ok"))}
+        if not outcome.get("ok"):
+            record["error"] = outcome.get("error") or "click 失败"
+        items.append(record)
+    success_count = sum(1 for record in items if record["ok"])
+    return {
+        "ok": success_count > 0,
+        "result": {
+            "items": items,
+            "selected_count": success_count,
+            "requested_count": len(items),
+            "partial": success_count != len(items),
+        },
+        **({"error": "全部目标选择失败"} if success_count == 0 else {}),
+    }
+
+
+def _multi_edit_cua(item: dict[str, Any]) -> dict[str, Any]:
+    """批量填写：逐项定位并输入文本，返回逐项回执（单项失败不中断）。"""
+    items: list[dict[str, Any]] = []
+    for index, target in enumerate(item["targets"]):
+        args = _cua_target_args(item, target)
+        if item.get("clear"):
+            cua_driver_client.call_tool("hotkey", _cua_args(item, extra={"keys": ["ctrl", "a"]}))
+        outcome = cua_driver_client.call_tool("type_text", {**args, "text": target["text"]})
+        record: dict[str, Any] = {"index": index, "ok": bool(outcome.get("ok"))}
+        if not outcome.get("ok"):
+            record["error"] = outcome.get("error") or "type_text 失败"
+        items.append(record)
+    success_count = sum(1 for record in items if record["ok"])
+    return {
+        "ok": success_count > 0,
+        "result": {
+            "items": items,
+            "filled_count": success_count,
+            "requested_count": len(items),
+            "partial": success_count != len(items),
+        },
+        **({"error": "全部目标填写失败"} if success_count == 0 else {}),
+    }
+
+
+def _resize_window_cua(item: dict[str, Any]) -> dict[str, Any]:
+    """调整窗口位置/尺寸：先取当前 frame 合并缺省字段，再交给 set_window_frame（带几何读回验证）。"""
+    pid = item["pid"]
+    window_id = item["window_id"]
+    frame = dict(item.get("frame") or {})
+    missing = [key for key in ("x", "y", "width", "height") if key not in frame]
+    if missing:
+        outcome = cua_driver_client.call_tool("list_windows", {"pid": pid})
+        if not outcome.get("ok"):
+            return {"ok": False, "error": outcome.get("error") or "list_windows 失败（无法获取当前窗口位置）"}
+        current: dict[str, Any] = {}
+        for window in (outcome.get("result") or {}).get("windows") or []:
+            if int(window.get("window_id") or 0) == int(window_id):
+                current = window.get("frame") or window.get("bounds") or {}
+                break
+        for key in missing:
+            if key not in current:
+                return {
+                    "ok": False,
+                    "error": f"无法确定窗口的 {key}（list_windows 未返回），请在动作参数中显式提供",
+                }
+            frame[key] = current[key]
+    return cua_driver_client.call_tool(
+        "set_window_frame",
+        {"pid": pid, "window_id": window_id, **frame},
+    )
 
 
 def _run_cua_action(item: dict[str, Any]) -> dict[str, Any]:
@@ -261,7 +513,13 @@ def _run_cua_action(item: dict[str, Any]) -> dict[str, Any]:
             extra["by"] = item["by"]
         return cua_driver_client.call_tool(f"scroll_{direction}", _cua_args(item, extra=extra))
     if action == "type":
-        return cua_driver_client.call_tool("type_text", _cua_args(item, extra={"text": item["text"]}))
+        if item.get("clear"):
+            # cua 无"清空输入框"原语：定向 Ctrl+A 全选后由 type_text 覆盖
+            cua_driver_client.call_tool("hotkey", _cua_args(item, extra={"keys": ["ctrl", "a"]}))
+        outcome = cua_driver_client.call_tool("type_text", _cua_args(item, extra={"text": item["text"]}))
+        if item.get("press_enter") and outcome.get("ok"):
+            cua_driver_client.call_tool("press_key", _cua_args(item, extra={"key": "enter"}))
+        return outcome
     if action == "press":
         return cua_driver_client.call_tool("press_key", _cua_args(item, extra={"key": item["key"]}))
     if action == "hotkey":
@@ -270,6 +528,16 @@ def _run_cua_action(item: dict[str, Any]) -> dict[str, Any]:
         return cua_driver_client.call_tool("set_value", _cua_args(item, extra={"value": item["value"]}))
     if action == "screenshot":
         return cua_driver_client.call_tool("get_desktop_state", {})
+    if action == "wait_for":
+        return _wait_for_cua(item)
+    if action == "multi_select":
+        return _multi_select_cua(item)
+    if action == "multi_edit":
+        return _multi_edit_cua(item)
+    if action == "focus_window":
+        return cua_driver_client.call_tool("bring_to_front", _cua_args(item))
+    if action == "resize_window":
+        return _resize_window_cua(item)
     return {"ok": False, "error": f"cua 后端不支持的动作: {action}"}
 
 
@@ -303,6 +571,11 @@ def _run_actions_cua(actions: list[dict[str, Any]]) -> dict[str, Any]:
                 "pid", "window_id", "running", "active", "name", "bundle_id",
                 "windows", "apps", "processes",
                 "width", "height", "screen_width", "screen_height",
+                # P2 新动作回执：等待条件 / 批量结果 / 窗口控制
+                "matched", "condition", "attempts", "matched_state",
+                "items", "selected_count", "filled_count", "requested_count", "partial",
+                "previous_fg_hwnd", "now_fg_hwnd",
+                "frame", "geometry", "verified_geometry",
             ):
                 if key in payload:
                     record[key] = payload[key]
@@ -351,8 +624,55 @@ def _run_actions_pyautogui(actions: list[dict[str, Any]]) -> dict[str, Any]:
                 pyautogui.scroll(item["amount"])
                 results.append({"action": action, "ok": True, "backend": "pyautogui"})
             elif action == "type":
+                if item.get("clear"):
+                    pyautogui.hotkey("ctrl", "a")
+                    pyautogui.press("delete")
                 pyautogui.typewrite(item["text"], interval=0.01)
+                if item.get("press_enter"):
+                    pyautogui.press("enter")
                 results.append({"action": action, "ok": True, "backend": "pyautogui"})
+            elif action == "multi_select":
+                targets = item["targets"]
+                for target in targets:
+                    if "x" not in target:
+                        return {
+                            "ok": False,
+                            "error": "pyautogui 后端仅支持坐标 targets（元素寻址需 cua-driver 后端）",
+                            "backend": "pyautogui",
+                            "results": results,
+                        }
+                if item.get("press_ctrl"):
+                    pyautogui.keyDown("ctrl")
+                try:
+                    for target in targets:
+                        pyautogui.click(target["x"], target["y"])
+                finally:
+                    if item.get("press_ctrl"):
+                        pyautogui.keyUp("ctrl")
+                results.append({
+                    "action": action, "ok": True, "backend": "pyautogui",
+                    "selected_count": len(targets), "requested_count": len(targets), "partial": False,
+                })
+            elif action == "multi_edit":
+                targets = item["targets"]
+                for target in targets:
+                    if "x" not in target:
+                        return {
+                            "ok": False,
+                            "error": "pyautogui 后端仅支持坐标 targets（元素寻址需 cua-driver 后端）",
+                            "backend": "pyautogui",
+                            "results": results,
+                        }
+                for target in targets:
+                    pyautogui.click(target["x"], target["y"])
+                    if item.get("clear"):
+                        pyautogui.hotkey("ctrl", "a")
+                        pyautogui.press("delete")
+                    pyautogui.typewrite(target["text"], interval=0.01)
+                results.append({
+                    "action": action, "ok": True, "backend": "pyautogui",
+                    "filled_count": len(targets), "requested_count": len(targets), "partial": False,
+                })
             elif action == "press":
                 pyautogui.press(item["key"])
                 results.append({"action": action, "ok": True, "backend": "pyautogui"})

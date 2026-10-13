@@ -81,3 +81,216 @@ def test_click_action_accepts_element_index_without_coordinates():
 def test_launch_app_requires_target():
     _, error = _validate_actions([{"action": "launch_app"}])
     assert "launch_app" in error
+
+
+# ---------------------------------------------------------------------------
+# P2 新动作：wait_for / multi_select / multi_edit / focus_window / resize_window
+# ---------------------------------------------------------------------------
+
+
+def test_wait_for_requires_condition_and_text():
+    _, error = _validate_actions([{"action": "wait_for", "text": "登录"}])
+    assert "condition" in error
+    _, error = _validate_actions([{"action": "wait_for", "condition": "text_exists"}])
+    assert "text" in error
+
+
+def test_wait_for_element_condition_requires_window_target_and_clamps():
+    _, error = _validate_actions([{"action": "wait_for", "condition": "text_exists", "text": "登录"}])
+    assert "pid" in error
+
+    actions, error = _validate_actions([
+        {"action": "wait_for", "condition": "text_exists", "text": "登录", "pid": 1, "timeout": 500, "interval": 5},
+    ])
+    assert error == ""
+    assert actions[0]["timeout"] == 60
+    assert actions[0]["interval"] == 2.0
+
+
+def test_wait_for_window_condition_does_not_require_pid():
+    actions, error = _validate_actions([
+        {"action": "wait_for", "condition": "window_exists", "text": "记事本"},
+    ])
+    assert error == ""
+    assert actions[0]["condition"] == "window_exists"
+
+
+def test_multi_select_validates_targets():
+    _, error = _validate_actions([{"action": "multi_select"}])
+    assert "targets" in error
+    _, error = _validate_actions([{"action": "multi_select", "targets": [{"x": 1}]}])
+    assert "targets[0]" in error
+
+    actions, error = _validate_actions([
+        {"action": "multi_select", "pid": 1, "targets": [{"element_index": 3}, {"x": 10, "y": 20}]},
+    ])
+    assert error == ""
+    assert actions[0]["targets"][0] == {"element_index": 3}
+    assert actions[0]["targets"][1] == {"x": 10, "y": 20}
+
+
+def test_multi_select_rejects_too_many_targets():
+    targets = [{"x": i, "y": i} for i in range(21)]
+    _, error = _validate_actions([{"action": "multi_select", "targets": targets}])
+    assert "上限" in error
+
+
+def test_multi_edit_requires_text_per_target():
+    _, error = _validate_actions([{"action": "multi_edit", "targets": [{"x": 1, "y": 2}]}])
+    assert "text" in error
+
+    actions, error = _validate_actions([
+        {"action": "multi_edit", "clear": True, "targets": [{"element_index": 3, "text": "张三"}]},
+    ])
+    assert error == ""
+    assert actions[0]["targets"][0] == {"element_index": 3, "text": "张三"}
+    assert actions[0]["clear"] is True
+
+
+def test_focus_and_resize_window_validation():
+    _, error = _validate_actions([{"action": "focus_window"}])
+    assert "pid" in error
+    _, error = _validate_actions([{"action": "focus_window", "pid": 5}])
+    assert error == ""
+
+    _, error = _validate_actions([{"action": "resize_window", "pid": 5}])
+    assert "window_id" in error
+    _, error = _validate_actions([{"action": "resize_window", "pid": 5, "window_id": 6}])
+    assert "至少一个" in error
+    actions, error = _validate_actions([
+        {"action": "resize_window", "pid": 5, "window_id": 6, "width": 1280, "height": 720},
+    ])
+    assert error == ""
+    assert actions[0]["frame"] == {"width": 1280, "height": 720}
+
+
+def test_drag_rejects_element_targets_explicitly():
+    """此前 from_element 被"接受但丢弃"（静默无效）；现在显式拒绝，避免假支持。"""
+    _, error = _validate_actions([
+        {"action": "drag", "from_element": 3, "to_x": 100, "to_y": 200},
+    ])
+    assert "仅支持坐标" in error
+
+
+def test_type_normalizes_clear_and_press_enter():
+    actions, error = _validate_actions([
+        {"action": "type", "text": "你好", "clear": True, "press_enter": True},
+    ])
+    assert error == ""
+    assert actions[0]["clear"] is True
+    assert actions[0]["press_enter"] is True
+
+
+def test_multi_select_cua_executes_and_aggregates(monkeypatch):
+    """cua 后端：逐项点击 + 聚合回执（单项失败不中断）。"""
+    calls = []
+
+    def fake_call_tool(tool, args):
+        calls.append((tool, args))
+        if args.get("element_index") == 2:
+            return {"ok": False, "error": "元素失效"}
+        return {"ok": True, "result": {}}
+
+    monkeypatch.setattr(ccw.cua_driver_client, "call_tool", fake_call_tool)
+    outcome = ccw._multi_select_cua({
+        "action": "multi_select", "pid": 9, "window_id": 8,
+        "targets": [{"element_index": 1}, {"element_index": 2}, {"x": 10, "y": 20}],
+        "press_ctrl": False,
+    })
+
+    assert outcome["ok"] is True
+    assert outcome["result"]["selected_count"] == 2
+    assert outcome["result"]["partial"] is True
+    assert outcome["result"]["items"][1]["ok"] is False
+    assert [call[0] for call in calls] == ["click", "click", "click"]
+    assert calls[0][1]["pid"] == 9 and calls[0][1]["element_index"] == 1
+    assert calls[2][1]["x"] == 10
+
+
+def test_multi_select_cua_rejects_press_ctrl():
+    outcome = ccw._multi_select_cua({
+        "action": "multi_select", "targets": [{"x": 1, "y": 2}], "press_ctrl": True,
+    })
+    assert outcome["ok"] is False
+    assert "press_ctrl" in outcome["error"]
+
+
+def test_wait_for_cua_matches_element_projection(monkeypatch):
+    """wait_for：get_window_state(query) 投影非空即命中。"""
+
+    def fake_call_tool(tool, args):
+        assert tool == "get_window_state"
+        assert args["query"] == "登录"
+        assert args["include_screenshot"] is False
+        return {
+            "ok": True,
+            "result": {
+                "elements": [{"element_index": 4, "label": "登录", "role": "Button"}],
+                "returned_element_count": 1,
+                "total_element_count": 88,
+            },
+        }
+
+    monkeypatch.setattr(ccw.cua_driver_client, "call_tool", fake_call_tool)
+    outcome = ccw._wait_for_cua({
+        "action": "wait_for", "condition": "text_exists", "text": "登录",
+        "pid": 1, "window_id": 2, "timeout": 5, "interval": 0.2,
+    })
+
+    assert outcome["ok"] is True
+    assert outcome["result"]["matched"] is True
+    assert outcome["result"]["matched_state"]["element_index"] == 4
+
+
+def test_wait_for_cua_timeout(monkeypatch):
+    def fake_call_tool(tool, args):
+        return {"ok": True, "result": {"elements": [], "returned_element_count": 0}}
+
+    monkeypatch.setattr(ccw.cua_driver_client, "call_tool", fake_call_tool)
+    outcome = ccw._wait_for_cua({
+        "action": "wait_for", "condition": "text_exists", "text": "永不出现",
+        "pid": 1, "timeout": 1, "interval": 0.2,
+    })
+
+    assert outcome["ok"] is False
+    assert outcome["result"]["matched"] is False
+
+
+def test_focus_window_cua_calls_bring_to_front(monkeypatch):
+    calls = []
+
+    def fake_call_tool(tool, args):
+        calls.append((tool, args))
+        return {"ok": True, "result": {"previous_fg_hwnd": 1, "now_fg_hwnd": 2}}
+
+    monkeypatch.setattr(ccw.cua_driver_client, "call_tool", fake_call_tool)
+    outcome = ccw._run_cua_action({"action": "focus_window", "pid": 5, "window_id": 6})
+
+    assert outcome["ok"] is True
+    assert calls == [("bring_to_front", {"pid": 5, "window_id": 6})]
+
+
+def test_resize_window_cua_merges_current_bounds(monkeypatch):
+    """缺省字段从 list_windows 的 bounds（{x,y,width,height}，真机实测结构）取当前值后合并。"""
+    calls = []
+
+    def fake_call_tool(tool, args):
+        calls.append((tool, args))
+        if tool == "list_windows":
+            return {
+                "ok": True,
+                "result": {"windows": [{"window_id": 6, "pid": 5, "bounds": {"x": 10, "y": 20, "width": 800, "height": 600}}]},
+            }
+        return {"ok": True, "result": {"verified_geometry": {"x": 10, "y": 20, "width": 1280, "height": 720}}}
+
+    monkeypatch.setattr(ccw.cua_driver_client, "call_tool", fake_call_tool)
+    outcome = ccw._resize_window_cua({
+        "action": "resize_window", "pid": 5, "window_id": 6, "frame": {"width": 1280, "height": 720},
+    })
+
+    assert outcome["ok"] is True
+    assert calls[0][0] == "list_windows"
+    assert calls[1] == (
+        "set_window_frame",
+        {"pid": 5, "window_id": 6, "width": 1280, "height": 720, "x": 10, "y": 20},
+    )

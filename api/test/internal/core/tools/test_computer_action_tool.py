@@ -150,6 +150,16 @@ def test_computer_action_contract_exposes_cua_observability():
         "verified",
         "escalation",
         "return_base64",
+        # P2 新动作契约
+        "wait_for",
+        "text_exists",
+        "multi_select",
+        "multi_edit",
+        "targets",
+        "press_ctrl",
+        "focus_window",
+        "resize_window",
+        "press_enter",
     ):
         assert token in description, f"actions 描述缺少能力 token: {token}"
 
