@@ -7,8 +7,15 @@
 这与同层其它 33 个 provider 的约定一致（见 video_render_tools/__init__.py）。
 """
 from .video_concat import video_concat
+from .video_finish import video_finish
 from .video_reassemble import video_reassemble
 from .video_subtitle import video_subtitle
 from .video_trim import video_trim
 
-__all__ = ["video_concat", "video_reassemble", "video_subtitle", "video_trim"]
+__all__ = [
+    "video_concat",
+    "video_finish",
+    "video_reassemble",
+    "video_subtitle",
+    "video_trim",
+]

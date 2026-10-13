@@ -1,0 +1,29 @@
+name: video_finish
+label: 成片精修
+description: 按编辑计划把多段素材剪成一条可发布的短视频：掐头去尾、变速、调色、防抖、转场、降噪、段间响度对齐（-14 LUFS）、BGM 混音（原声侧链压低）与安全区字幕，一次编码完成并存成品库。
+params:
+- name: knowledge_base_id
+  label: 素材知识库
+  type: string
+  required: true
+- name: plan
+  label: 编辑计划（JSON 对象：clips/transitions/audio/subtitles/output）
+  type: string
+  required: true
+- name: name
+  label: 成品名称
+  type: string
+  required: false
+task_keywords:
+- 精修
+- 成片
+- 剪成片
+- 出一条
+- 出片
+- 调色
+- 加BGM
+- 配乐
+- 防抖
+- 转场
+- 掐头去尾
+- finish

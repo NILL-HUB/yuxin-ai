@@ -27,7 +27,7 @@ from internal.service.desktop_bridge_resolver import resolve_desktop_bridge
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["render_on_local_device", "fetch_local_artifact"]
+__all__ = ["render_on_local_device", "finish_on_local_device", "fetch_local_artifact"]
 
 # 渲染是分钟级长任务，超时必须显著大于服务端 CLI 超时（RENDER_TIMEOUT_SEC，默认 1800s）
 _LOCAL_RENDER_TIMEOUT_SEC = 1900
@@ -164,4 +164,71 @@ def fetch_local_artifact(*, account_id: Any, artifact_path: str) -> dict[str, An
         "ok": True,
         "name": result.get("name") or "render-output.mp4",
         "content": content,
+    }
+
+
+def finish_on_local_device(
+    *, finish_payload: dict, account_id: Any, name: str = ""
+) -> dict[str, Any]:
+    """成片精修**在用户本机执行**（经桌面 bridge，与渲染同通道）。
+
+    为什么必须走本机：精修是重任务（多路素材解码 + 两次编码 + 防抖），设计上把重
+    算力外部化到用户设备（云端常驻只做轻量内容）。实测把 5 路 1440×2560 的 filter
+    graph 塞进 5.8G 宿主服务端会被 SIGKILL——本机执行是架构要求，不是优化项。
+
+    负载形状（服务端组装）::
+
+        {"job": "finish",
+         "finish": {"plan": <normalize_plan 输出>, "clips": [<素材 URL>...],
+                    "bgm": <音频/视频 URL 或空>, "ass": <ASS 字幕文本或空>},
+         "name": <成品名>}
+
+    返回 ``{ok, path, size_bytes, name}``；通道不可用时带 ``unavailable=True``。
+    """
+    resolved = resolve_desktop_bridge(account_id, purpose="/render")
+    if not resolved:
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": "未找到可用的桌面设备（请启动桌面客户端后重试）",
+        }
+
+    bridge_url, bridge_token = resolved
+    endpoint = _normalize_text(bridge_url).rstrip("/") + "/render"
+    payload = {
+        "job": "finish",
+        "finish": finish_payload,
+        "name": _normalize_text(name),
+    }
+
+    try:
+        result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
+    except urllib.error.HTTPError as exc:
+        try:
+            error_payload = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except Exception:
+            error_payload = {"error": str(exc)}
+        if exc.code in {401, 502, 503, 504}:
+            return {
+                "ok": False,
+                "unavailable": True,
+                "error": f"本机执行通道不可用（HTTP {exc.code}）：{error_payload.get('error', '')}",
+            }
+        return {"ok": False, "error": error_payload.get("error", str(exc))}
+    except Exception as exc:  # noqa: BLE001 - 网络层失败统一按通道不可用处理
+        logger.info("调用本机 worker 失败（按通道不可用处理）: %s", exc)
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": f"无法连接本机渲染服务：{exc}",
+        }
+
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error") or "本机成片精修失败"}
+
+    return {
+        "ok": True,
+        "path": result.get("path", ""),
+        "size_bytes": int(result.get("size_bytes") or 0),
+        "name": result.get("name") or name or "成片",
     }

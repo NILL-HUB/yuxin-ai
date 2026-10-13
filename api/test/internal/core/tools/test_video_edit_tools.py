@@ -311,14 +311,21 @@ def test_tool_yamls_declare_expected_shape():
         assert isinstance(data["task_keywords"], list) and data["task_keywords"]
 
 
-def test_positions_yaml_lists_all_four_tools():
+def test_positions_yaml_lists_all_five_tools():
+    """positions.yaml 是 provider 内工具的**顺序权威**：五件套（含成片精修 video_finish）都要在册。"""
     from pathlib import Path
 
     import yaml
 
     base = Path(video_trim.__file__).parent
     names = yaml.safe_load((base / "positions.yaml").read_text(encoding="utf-8"))
-    assert set(names) == {"video_trim", "video_concat", "video_subtitle", "video_reassemble"}
+    assert set(names) == {
+        "video_trim",
+        "video_concat",
+        "video_subtitle",
+        "video_reassemble",
+        "video_finish",
+    }
 
 
 # ── Task 6：provider 登记与运行时挂载（接线回归） ──────────────────────────

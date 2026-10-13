@@ -117,6 +117,7 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("video_edit_tools", "video_concat"),
     ("video_edit_tools", "video_subtitle"),
     ("video_edit_tools", "video_reassemble"),
+    ("video_edit_tools", "video_finish"),
     ("bailian_video_tools", "bailian_video_generate"),
 })
 

@@ -228,3 +228,65 @@ def test_main_ignores_sweep_failure(monkeypatch):
         render_worker.main()
 
     assert served["n"] == 1, "清扫失败仍应继续启动 worker"
+
+
+# ── /artifact 取回路径校验（两类作业前缀） ─────────────────────────────────
+#
+# 背景（2026-10-13 实测断链）：/artifact 的路径校验只认渲染前缀，成片精修
+# 的工作目录是 hf-local-finish-*，取回被拒「产物路径不在允许范围内」。
+# 前缀收敛为单一权威 _WORK_DIR_PREFIXES，以下用例锁定两类作业都被放行、
+# 其他目录仍被拒绝。
+
+
+def test_read_artifact_accepts_render_work_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(render_worker.tempfile, "gettempdir", lambda: str(tmp_path))
+    work = tmp_path / render_worker._RENDER_WORK_PREFIX
+    work.mkdir()
+    output = work / "output.mp4"
+    output.write_bytes(b"video-bytes")
+
+    result = render_worker._read_artifact({"path": str(output)})
+
+    assert result["ok"] is True
+    assert result["size_bytes"] == len(b"video-bytes")
+
+
+def test_read_artifact_accepts_finish_work_dir(tmp_path, monkeypatch):
+    """成片精修产物（hf-local-finish-）必须能被取回——回归守卫。"""
+    monkeypatch.setattr(render_worker.tempfile, "gettempdir", lambda: str(tmp_path))
+    work = tmp_path / f"{render_worker._FINISH_WORK_PREFIX}abc123"
+    work.mkdir()
+    output = work / "output.mp4"
+    output.write_bytes(b"finished")
+
+    result = render_worker._read_artifact({"path": str(output)})
+
+    assert result["ok"] is True, result.get("error")
+    assert result["name"] == "output.mp4"
+
+
+def test_read_artifact_rejects_foreign_dir(tmp_path, monkeypatch):
+    """非本 worker 工作目录的文件不可读（任意文件读取防护）。"""
+    monkeypatch.setattr(render_worker.tempfile, "gettempdir", lambda: str(tmp_path))
+    outside = tmp_path / "user-documents"
+    outside.mkdir()
+    secret = outside / "output.mp4"
+    secret.write_bytes(b"secret")
+
+    result = render_worker._read_artifact({"path": str(secret)})
+
+    assert result["ok"] is False
+    assert "允许范围" in result["error"]
+
+
+def test_sweep_removes_aged_finish_dirs(tmp_path):
+    """成片精修残留目录同样要被超龄清扫覆盖（否则 %TEMP% 只涨不落）。"""
+    now = 1_000_000.0
+    stale = _mk_work_dir(tmp_path, f"{render_worker._FINISH_WORK_PREFIX}old", age_sec=25 * 3600, now=now)
+
+    removed = render_worker.sweep_stale_work_dirs(
+        now=now, ttl_sec=24 * 3600, tmp_root=str(tmp_path)
+    )
+
+    assert removed == [str(stale)]
+    assert not stale.exists()

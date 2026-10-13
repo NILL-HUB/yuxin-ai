@@ -11,6 +11,7 @@ subtitle 的重编码也仅对短视频耗时明显；故由 Celery 的 max_retr
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -22,6 +23,10 @@ from uuid import uuid4
 
 from injector import inject
 
+from internal.core.video.ffmpeg_finish import (
+    normalize_plan,
+    render_ass,
+)
 from internal.core.video.ffmpeg_edit import (
     build_concat_command,
     build_subtitle_command,
@@ -452,6 +457,117 @@ class VideoEditService:
             )
             self.burn_subtitles(source_path=source, output_path=output, cues=resolved)
             return self._store_output(account=account, video_path=output, name=name)
+
+    # ── 成片精修（编辑计划 → 一次编码出片）─────────────────────────────
+
+    @staticmethod
+    def _readable_ref_error(err: Any) -> str:
+        """`_refs` 返回的错误是可读 JSON 信封，取出其中 error 文案。"""
+        try:
+            payload = json.loads(str(err))
+            return str(payload.get("error") or err)
+        except Exception:  # noqa: BLE001
+            return str(err)
+
+    def _resolve_item_refs(
+        self, *, account_id: str, kb_ref: str, document_ref: str
+    ) -> tuple[str, str]:
+        """（知识库, 素材）引用 → UUID 元组。
+
+        复用 `_refs.resolve_refs`（与四个既有剪辑工具同一权威，含归属校验）：
+        模型/用户天然按名称说话（"抄经佛歌素材库"、"MV_20260922_145004561.mp4"），
+        服务层此前只接受 UUID，把名称当 UUID 会触发
+        `invalid input syntax for type uuid`（2026-10-13 实测）。
+        """
+        from internal.core.tools.builtin_tools.providers.video_edit_tools._refs import (
+            resolve_refs,
+        )
+
+        resolved, err = resolve_refs(account_id, kb_ref, document_ref)
+        if err is not None:
+            raise VideoEditError(self._readable_ref_error(err))
+        kb_uuid, doc_uuid = resolved  # type: ignore[misc]
+        return str(kb_uuid), str(doc_uuid)
+
+    def _document_download_url(self, doc: Any) -> str:
+        """素材的可下载直链（本机 worker 据此落地素材）。"""
+        from app.http.module import injector
+        from internal.service.storage.runtime_storage_service import RuntimeStorageProxy
+
+        upload_file = getattr(doc, "upload_file", None)
+        key = getattr(upload_file, "key", "") if upload_file else ""
+        if not key:
+            raise VideoEditError(f"素材不存在或缺少存储对象：document_id={getattr(doc, 'id', '')}")
+        return injector.get(RuntimeStorageProxy).get_file_url(key)
+
+    def build_finish_payload(
+        self, *, account: Any, knowledge_base_id: str, plan: dict[str, Any], name: str = "",
+    ) -> dict[str, Any]:
+        """组装**本机执行**所需的精修负载：计划 + 素材直链 + ASS 字幕文本。
+
+        服务端只做编排（解析引用、签名 URL、渲染 ASS）——重活（解码/编码/防抖/混音）
+        在用户设备的 render worker 上执行（与 composition 渲染同通道）。
+        段间响度增益由 worker 侧测量（服务端无需下载素材）。
+        """
+        normalized = normalize_plan(plan)
+        account_id = str(getattr(account, "id", "") or "")
+        default_kb = str(knowledge_base_id or "").strip()
+
+        clip_urls: list[str] = []
+        for clip in normalized["clips"]:
+            kb_uuid, doc_uuid = self._resolve_item_refs(
+                account_id=account_id,
+                kb_ref=str(clip.get("knowledge_base_id") or default_kb),
+                document_ref=clip["document_id"],
+            )
+            docs = self._load_source_documents(
+                account=account, knowledge_base_id=kb_uuid, document_ids=[doc_uuid]
+            )
+            if not docs:
+                raise VideoEditError(f"素材不存在：document_id={clip['document_id']}")
+            clip_urls.append(self._document_download_url(docs[0]))
+
+        bgm_url = ""
+        bgm_plan = normalized["audio"]["bgm"]
+        if bgm_plan:
+            kb_uuid, doc_uuid = self._resolve_item_refs(
+                account_id=account_id,
+                kb_ref=str(bgm_plan.get("knowledge_base_id") or default_kb),
+                document_ref=bgm_plan["document_id"],
+            )
+            docs = self._load_source_documents(
+                account=account, knowledge_base_id=kb_uuid, document_ids=[doc_uuid]
+            )
+            if not docs:
+                raise VideoEditError(f"BGM 素材不存在：document_id={bgm_plan['document_id']}")
+            bgm_url = self._document_download_url(docs[0])
+
+        ass_text = ""
+        if normalized["subtitles"]["cues"]:
+            ass_text = render_ass(
+                normalized["subtitles"]["cues"],
+                width=normalized["output"]["width"],
+                height=normalized["output"]["height"],
+            )
+
+        return {
+            "plan": normalized,
+            "clips": clip_urls,
+            "bgm": bgm_url,
+            "ass": ass_text,
+            "name": str(name or normalized["output"]["name"] or "成片").strip(),
+        }
+
+    def store_local_artifact(
+        self, *, account: Any, content: bytes, name: str
+    ) -> dict[str, Any]:
+        """把本机回传的成片字节写入成品库（与既有渲染产物同一落库链路）。"""
+        if not content:
+            raise VideoEditError("本机回传的成片为空")
+        with tempfile.TemporaryDirectory(prefix="video-finish-store-") as work:
+            target = Path(work) / "output.mp4"
+            target.write_bytes(content)
+            return self._store_output(account=account, video_path=target, name=name)
 
     # ── 自动字幕：时间轴解析 ─────────────────────────────────────────────
 
