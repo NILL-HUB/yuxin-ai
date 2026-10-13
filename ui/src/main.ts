@@ -7,6 +7,7 @@ import router from '@/router'
 import { installArco } from '@/plugins/arco'
 import { AUTH_REQUIRED_EVENT } from '@/utils/request'
 import { redirectToLogin } from '@/utils/login-redirect'
+import { restoreCredentialFromDesktop } from '@/utils/desktop-credential-sync'
 
 import '@arco-design/web-vue/dist/arco.css'
 import '@/assets/styles/main.css'
@@ -31,5 +32,12 @@ if (typeof window !== 'undefined') {
     redirectToLogin()
   })
 }
+
+// 桌面端：**先把主进程 safeStorage 里的凭证回填进 localStorage，再挂载应用**。
+// 否则首批页面请求会带空 token 发出 → 401 → 触发登出逻辑把主进程里**有效的**凭证
+// 一并清除并吊销本机设备（2026-10-13 实测：冷启动后 credential.bin 被删、设备变
+// revoked，用户表现为「桌面端一直未登录 / 本机能力不可用」）。
+// 网页端 resolveDesktopBridge() 返回 null，此处为空操作。
+await restoreCredentialFromDesktop()
 
 app.mount('#app')

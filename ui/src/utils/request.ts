@@ -152,8 +152,13 @@ const emitAuthRequired = (redirect: string) => {
   )
 }
 
-const handleUnauthorized = (clearCredential: () => void) => {
-  clearCredential()
+const handleUnauthorized = (clearCredential: () => void, hadToken = true) => {
+  // 只有**确实带了 token** 的请求收到 401 才说明凭证失效；无 token 的 401 只是
+  // 「尚未登录」，此时清凭证会把桌面端主进程 safeStorage 里的**有效**凭证一并
+  // 删掉并吊销本机设备（2026-10-13 实测冷启动竞态：UI 首批请求早于凭证回填）。
+  if (hadToken) {
+    clearCredential()
+  }
   const currentRoute = router.currentRoute.value
   emitAuthRequired(currentRoute.fullPath)
 }
@@ -324,8 +329,8 @@ const baseFetch = async <T>(url: string, fetchOptions: FetchOptionType): Promise
     if (json.code === httpCode.unauthorized) {
       const routeName = String(router.currentRoute.value.name || '')
       if (shouldPromptLoginForMethod(method, routeName)) {
-        handleUnauthorized(clearCredential)
-      } else {
+        handleUnauthorized(clearCredential, Boolean(accessToken))
+      } else if (accessToken) {
         clearCredential()
       }
       throw createRequestError({
@@ -547,7 +552,7 @@ const doSseFetch = async <TData, TResponse>(
   const response = await globalThis.fetch(requestUrl, requestInit)
 
   if (response.status === 401) {
-    handleUnauthorized(clearCredential)
+    handleUnauthorized(clearCredential, Boolean(accessToken))
     throw createRequestError({
       message: 'unauthorized',
       code: httpCode.unauthorized,
@@ -559,7 +564,7 @@ const doSseFetch = async <TData, TResponse>(
   if (contentType?.includes('application/json')) {
     const json: unknown = await response.json()
     if (isApiResponse(json) && json.code === httpCode.unauthorized) {
-      handleUnauthorized(clearCredential)
+      handleUnauthorized(clearCredential, Boolean(accessToken))
       throw createRequestError({
         message: 'unauthorized',
         code: json.code,

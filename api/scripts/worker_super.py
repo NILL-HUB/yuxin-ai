@@ -38,6 +38,8 @@ _SERVICE_SUPPORTS_HOST_PORT = frozenset(("os", "browser", "computer", "render"))
 # Electron 主进程启动 worker 时注入自身 PID；worker 周期性检测该宿主是否存活，
 # 宿主退出（正常退出/被杀/崩溃）即自杀，避免 worker 进程树散落残留。
 HOST_PID_ENV = "YUJIANWO_HOST_PID"
+# 宿主可执行文件路径：与 PID 一起校验，防 PID 复用导致看门狗失效（孤儿 worker 占端口）
+HOST_EXE_ENV = "YUJIANWO_HOST_EXE"
 _WATCHDOG_INTERVAL_SECONDS = 3.0
 
 
@@ -52,13 +54,39 @@ def _parse_host_pid() -> int | None:
     return pid if pid > 0 else None
 
 
-def _pid_exists(pid: int) -> bool:
-    """跨平台判断 PID 对应的进程是否存在。
+def _windows_image_path(pid: int) -> str:
+    """取该 PID 的可执行文件全路径；取不到返回空串（Windows）。"""
+    import ctypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = ctypes.windll.kernel32.OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+    )
+    if not handle:
+        return ""
+    try:
+        size = ctypes.c_ulong(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(
+            handle, 0, buffer, ctypes.byref(size)
+        )
+        return buffer.value if ok else ""
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def _pid_exists(pid: int, *, expected_image: str = "") -> bool:
+    """跨平台判断 PID 对应的进程是否存在（可选：校验镜像路径，防 PID 复用误判）。
 
     Windows 的 os.kill(pid, 0) 语义与 POSIX 不同：它不会"仅探活"，对已结束
     进程也不报错，无法用于存活检测。OpenProcess 对已结束进程仍可返回句柄
     （进程对象尚在），需再以 GetExitCodeProcess 判断：退出码为
     STILL_ACTIVE(259) 才视为存活。
+
+    `expected_image`：**防 PID 复用**——宿主进程退出后其 PID 可能被系统立刻
+    分配给新进程，此时"存活"判定会永远为真，看门狗失效、worker 变孤儿并占住
+    端口（2026-10-13 实测：宿主被杀后 3 个 worker 残留占用 8765-8769）。
+    给出期望镜像路径时，路径不符即视为宿主已死。
     """
     if os.name == "nt":
         import ctypes
@@ -74,9 +102,25 @@ def _pid_exists(pid: int) -> bool:
             code = ctypes.c_ulong()
             if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return False
-            return code.value == STILL_ACTIVE
+            if code.value != STILL_ACTIVE:
+                return False
         finally:
             ctypes.windll.kernel32.CloseHandle(handle)
+        if expected_image:
+            actual = _windows_image_path(pid)
+            if actual and os.path.normcase(actual) != os.path.normcase(expected_image):
+                return False
+        return True
+    if expected_image:
+        try:
+            # 两侧都做 realpath：/proc/<pid>/exe 解析软链（如 python -> python3.12），
+            # 而调用方给的 sys.executable/process.execPath 可能仍带软链名
+            actual = os.path.realpath(f"/proc/{pid}/exe")
+            expected = os.path.realpath(expected_image)
+            if actual and os.path.normcase(actual) != os.path.normcase(expected):
+                return False
+        except OSError:
+            return False
     try:
         os.kill(pid, 0)
     except OSError:
@@ -85,8 +129,8 @@ def _pid_exists(pid: int) -> bool:
 
 
 def _host_alive(host_pid: int) -> bool:
-    """宿主存活判断：PID 存在即视为存活。"""
-    return _pid_exists(host_pid)
+    """宿主存活判断：PID 存在**且镜像路径一致**才算存活（防 PID 复用误判）。"""
+    return _pid_exists(host_pid, expected_image=os.environ.get(HOST_EXE_ENV, "").strip())
 
 
 def _start_host_watchdog(host_pid: int) -> None:

@@ -35,6 +35,8 @@ let deviceHeartbeatTimer = null
 let isQuitting = false
 
 let credentialStore = null
+// 凭证失效提示只发一次（心跳每 60s 重试，避免通知刷屏）
+let credentialInvalidNotified = false
 let desktopRuntimeConfig = null
 let desktopConfigCache = null
 let serverConfigCachePath = null
@@ -139,7 +141,10 @@ function startWorker(name, env) {
       ...env,
       // 宿主存活看门狗：worker 周期性检测 Electron 主进程 PID，
       // 主进程退出（正常/被杀/崩溃）即自杀，避免进程树残留。
+      // 同时传宿主可执行文件路径：Windows 会复用 PID，只认 PID 会把「别人」
+      // 当成宿主继续活着（2026-10-13 实测：宿主被杀后 3 个 worker 变孤儿并占住端口）。
       YUJIANWO_HOST_PID: String(process.pid),
+      YUJIANWO_HOST_EXE: process.execPath,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -368,7 +373,20 @@ async function registerThisDevice({ silent = false } = {}) {
   })
   if (!result.ok) {
     console.warn(`[desktop] 设备注册失败: ${result.reason}`)
+    // 凭证失效是**用户必须知道**的故障：不提示的话，界面一切正常，只有本机能力
+    // （文件/终端/浏览器/出片）持续不可用，用户无从自查（2026-10-13 实测：
+    // 网页端登录把桌面端会话顶掉 → http_401，日志里只有一行 warning）。
+    // 心跳每 60s 重试一次，故提示只发一次，避免刷屏。
+    if (result.reason === 'http_401' && !credentialInvalidNotified) {
+      credentialInvalidNotified = true
+      notify(
+        '桌面端登录已失效',
+        '本机登录凭证已失效（通常是该账号在网页端或其它设备重新登录过）。' +
+          '请在本客户端重新登录，本机能力（文件/终端/浏览器/视频出片）才能恢复。',
+      )
+    }
   } else {
+    credentialInvalidNotified = false
     if (!silent) console.log('[desktop] 设备注册成功')
     startDeviceHeartbeat()
     startDeviceGateway()

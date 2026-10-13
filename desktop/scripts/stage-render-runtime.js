@@ -301,41 +301,68 @@ function main() {
     )
   }
 
-  if (!sourceDir || !fs.existsSync(sourceDir)) {
+  // 两个**独立能力部件**，各自决定暂存或跳过；「已提供源但不合格」一律直接报错终止
+  // （保留原有强校验意图：不产出一个「点了就失败」的安装包）。
+  //
+  //   1) 合成渲染运行时 = hyperframes node_modules + Chromium —— **不可拆**：
+  //      CLI 缺 Chromium 起不来，反之亦然。判据取 hyperframes 源目录；
+  //      它存在就要求 Chromium 必须提供（缺则报错），它缺失就整体跳过并告警。
+  //   2) ffmpeg/ffprobe —— 本机出片/剪辑的唯一依赖，**独立**。
+  //
+  // 为什么必须支持部分暂存（2026-10-13 实测缺陷）：此前 hyperframes 源缺失就整体 return，
+  // **连带跳过 ffmpeg** —— 安装包因此连 ffmpeg 都没有，本机出片/渲染整条静默不可用。
+  const staged = []
+  const skipped = []
+
+  // 1) 合成渲染运行时（node_modules 裁剪/overlay + Chromium 整目录）
+  const nodeModules = sourceDir ? path.join(sourceDir, 'node_modules') : ''
+  const hasCompositionSource = Boolean(nodeModules && fs.existsSync(nodeModules))
+  if (!hasCompositionSource) {
     console.warn(
-      '[stage-render-runtime] 未找到渲染运行时源目录（RENDER_RUNTIME_SOURCE_DIR）；' +
-        '跳过捆绑，本机渲染将不可用（云端回退仍可用）。',
+      `[stage-render-runtime] 跳过合成渲染运行时（hyperframes + Chromium；` +
+        `RENDER_RUNTIME_SOURCE_DIR=${sourceDir || '(未设置)'}）：` +
+        '合成渲染（render_video）将不可用，本机出片/剪辑不受影响。',
     )
-    return
+    skipped.push('composition-runtime')
+    if (browserDirOrExe) {
+      console.warn(
+        '[stage-render-runtime] 已提供 RENDER_RUNTIME_BROWSER_DIR 但无 hyperframes 源，Chromium 一并跳过。',
+      )
+    }
+  } else {
+    const stagedModules = path.join(targetDir, 'node_modules')
+    const copied = copyDir(nodeModules, stagedModules)
+    console.log(`[stage-render-runtime] node_modules 已暂存（${copied} 个文件，含 onnxruntime-node）`)
+
+    pruneOnnxPlatforms(path.join(stagedModules, 'onnxruntime-node'))
+    pruneForeignPlatformPackages(stagedModules)
+    if (win32ModulesDir) {
+      overlayWin32Packages(stagedModules, win32ModulesDir)
+    }
+    _assertWin32Packages(stagedModules)
+    // 同组部件：有 hyperframes 就必须有 Chromium（stageBrowser 对缺失/不完整直接报错）
+    stageBrowser(targetDir, browserDirOrExe)
+    staged.push('composition-runtime')
   }
 
-  const nodeModules = path.join(sourceDir, 'node_modules')
-  if (!fs.existsSync(nodeModules)) {
-    console.warn(`[stage-render-runtime] ${sourceDir} 内无 node_modules，跳过`)
-    return
+  // 2) ffmpeg + ffprobe（自包含且成对，坑 3）——独立部件
+  if (!ffmpegPath || !ffprobePath) {
+    console.warn(
+      '[stage-render-runtime] 跳过 ffmpeg/ffprobe（RENDER_RUNTIME_FFMPEG_PATH / ' +
+        'RENDER_RUNTIME_FFPROBE_PATH 未设置）：**本机渲染与成片精修都会不可用**，' +
+        '请在打包机上提供自包含的 Windows 构建后重跑。',
+    )
+    skipped.push('ffmpeg')
+  } else {
+    stageFfmpeg(targetDir, ffmpegPath, ffprobePath, { skipProbe })
+    staged.push('ffmpeg')
   }
-
-  // 1) node_modules（含 onnxruntime 裁剪 + win32 原生包 overlay）
-  const stagedModules = path.join(targetDir, 'node_modules')
-  const copied = copyDir(nodeModules, stagedModules)
-  console.log(`[stage-render-runtime] node_modules 已暂存（${copied} 个文件，含 onnxruntime-node）`)
-
-  pruneOnnxPlatforms(path.join(stagedModules, 'onnxruntime-node'))
-  pruneForeignPlatformPackages(stagedModules)
-  if (win32ModulesDir) {
-    overlayWin32Packages(stagedModules, win32ModulesDir)
-  }
-  _assertWin32Packages(stagedModules)
-
-  // 2) Chromium（整目录，坑 2）
-  stageBrowser(targetDir, browserDirOrExe)
-
-  // 3) ffmpeg + ffprobe（自包含且成对，坑 3）
-  stageFfmpeg(targetDir, ffmpegPath, ffprobePath, { skipProbe })
 
   // 4) 记录来源与版本（便于与容器比对；计划 §0.5.2 的 MANIFEST 约定）
   const manifest = {
     stagedFrom: { sourceDir, win32ModulesDir, browserDirOrExe, ffmpegPath, ffprobePath },
+    stagedParts: staged,
+    skippedParts: skipped,
     targetPlatform: TARGET_PLATFORM,
     onnxruntimePlatformsKept: TARGET_ORT_PLATFORMS,
     versions: {
@@ -355,8 +382,9 @@ function main() {
   )
   fs.writeFileSync(
     path.join(targetDir, 'SOURCE.txt'),
-    `Staged from ${sourceDir}\n` +
-      `hyperframes + Chromium + ffmpeg/ffprobe + onnxruntime-node\n` +
+    `Staged from ${sourceDir || '(hyperframes 源缺失)'}\n` +
+      `staged parts : ${staged.join(', ') || '(无)'}\n` +
+      `skipped parts: ${skipped.join(', ') || '(无)'}\n` +
       `target platform: ${TARGET_PLATFORM} (win32 native packages overlaid)\n` +
       `onnxruntime platforms kept: ${TARGET_ORT_PLATFORMS.join(',')}\n` +
       `ffmpeg : ${manifest.versions.ffmpeg}\n` +
@@ -364,7 +392,10 @@ function main() {
       `chromium: ${manifest.versions.chromium}\n`,
     'utf-8',
   )
-  console.log(`[stage-render-runtime] done → ${targetDir}`)
+  console.log(
+    `[stage-render-runtime] done → ${targetDir}（已暂存: ${staged.join(', ') || '无'}；` +
+      `跳过: ${skipped.join(', ') || '无'}）`,
+  )
 }
 
 if (require.main === module) {

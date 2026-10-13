@@ -280,3 +280,55 @@ test('_isForeignPlatformDir keeps target platform and platform-free packages', (
   assert.equal(_isForeignPlatformDir('sharp-win32-x64'), false)
   assert.equal(_isForeignPlatformDir('colour'), false)
 })
+
+// ── 部分暂存（2026-10-13 实测缺陷守卫） ────────────────────────────────────
+//
+// 背景：此前 hyperframes 源目录缺失就整体 return，**连带跳过 ffmpeg** —— 而本机出片/
+// 剪辑只依赖 ffmpeg/ffprobe，导致安装包连 ffmpeg 都没有、本机能力静默不可用。
+// 现三个部件各自独立：源缺失 → 告警跳过；源存在但不合格 → 直接报错。
+
+test('stages ffmpeg even when hyperframes source is absent', () => {
+  const target = mkTmp('stage-rr-partial-')
+  const src = mkTmp('stage-src-ff-')
+  fs.writeFileSync(path.join(src, 'ffmpeg.exe'), 'ff')
+  fs.writeFileSync(path.join(src, 'ffprobe.exe'), 'fp')
+  try {
+    const out = runScript({
+      STAGE_TARGET_DIR: target,
+      // 故意不提供 RENDER_RUNTIME_SOURCE_DIR（hyperframes 源缺失）
+      RENDER_RUNTIME_FFMPEG_PATH: path.join(src, 'ffmpeg.exe'),
+      RENDER_RUNTIME_FFPROBE_PATH: path.join(src, 'ffprobe.exe'),
+    })
+    assert.ok(fs.existsSync(path.join(target, 'ffmpeg.exe')), 'ffmpeg 必须被暂存')
+    assert.ok(fs.existsSync(path.join(target, 'ffprobe.exe')), 'ffprobe 必须被暂存')
+    const manifest = JSON.parse(fs.readFileSync(path.join(target, 'MANIFEST.json'), 'utf-8'))
+    assert.deepStrictEqual(manifest.stagedParts, ['ffmpeg'])
+    assert.ok(manifest.skippedParts.includes('composition-runtime'))
+    assert.match(out, /跳过/)
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true })
+    fs.rmSync(src, { recursive: true, force: true })
+  }
+})
+
+test('warns loudly (not silently) when ffmpeg source is absent', () => {
+  const target = mkTmp('stage-rr-noff-')
+  try {
+    const res = spawnSync(process.execPath, [SCRIPT], {
+      env: {
+        ...process.env,
+        STAGE_TARGET_DIR: target,
+        RENDER_RUNTIME_SOURCE_DIR: '',
+        RENDER_RUNTIME_FFMPEG_PATH: '',
+        RENDER_RUNTIME_FFPROBE_PATH: '',
+      },
+      encoding: 'utf-8',
+    })
+    assert.strictEqual(res.status, 0, '缺 ffmpeg 源不应阻断打包（但必须告警）')
+    assert.match(res.stdout + res.stderr, /本机渲染与成片精修都会不可用/)
+    const manifest = JSON.parse(fs.readFileSync(path.join(target, 'MANIFEST.json'), 'utf-8'))
+    assert.ok(manifest.skippedParts.includes('ffmpeg'))
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true })
+  }
+})

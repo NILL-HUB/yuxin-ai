@@ -32,13 +32,28 @@ describe('desktop credential sync', () => {
     expect(bridge.setCredential).not.toHaveBeenCalled()
   })
 
-  it('skips restore when local credential already exists', async () => {
-    storage.set(CREDENTIAL_STORAGE_KEY, { access_token: 'local-token', expire_at: 0 })
+  it('overrides a stale local token with the desktop credential', async () => {
+    // 实测死循环：localStorage 残留旧 token（多已被吊销）→ UI 用它发请求 → 401 →
+    // 反过来清掉主进程里有效的新凭证。故主进程凭证为准，不一致即覆盖。
+    storage.set(CREDENTIAL_STORAGE_KEY, { access_token: 'stale-local-token', expire_at: 0 })
+    bridge.getCredential.mockResolvedValueOnce('desktop-token')
 
     await restoreCredentialFromDesktop()
 
-    expect(bridge.getCredential).not.toHaveBeenCalled()
-    expect(storage.get<CredentialLike | null>(CREDENTIAL_STORAGE_KEY, null)?.access_token).toBe('local-token')
+    expect(storage.get<CredentialLike | null>(CREDENTIAL_STORAGE_KEY, null)?.access_token).toBe(
+      'desktop-token',
+    )
+  })
+
+  it('is idempotent when local token equals the desktop credential', async () => {
+    storage.set(CREDENTIAL_STORAGE_KEY, { access_token: 'desktop-token', expire_at: 123 })
+    bridge.getCredential.mockResolvedValueOnce('desktop-token')
+
+    await restoreCredentialFromDesktop()
+
+    const credential = storage.get<CredentialLike | null>(CREDENTIAL_STORAGE_KEY, null)
+    expect(credential?.access_token).toBe('desktop-token')
+    expect(credential?.expire_at).toBe(123)  // 未被改写
   })
 
   it('restores token from desktop bridge and treats it as long-lived', async () => {

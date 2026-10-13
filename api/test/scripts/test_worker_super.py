@@ -190,3 +190,40 @@ def test_render_supports_host_port_injection():
     from scripts.worker_super import _SERVICE_SUPPORTS_HOST_PORT
 
     assert "render" in _SERVICE_SUPPORTS_HOST_PORT
+
+
+# ── 宿主看门狗：防 PID 复用（2026-10-13 实测孤儿 worker） ────────────────────
+#
+# 背景：宿主 Electron 被杀后，Windows 可能立刻把它的 PID 分配给新进程，看门狗只认
+# PID 就会一直判「宿主还活着」→ worker 永不自退、残留占住 8765-8769 端口，后续
+# 实例被迫漂移端口。加固：PID 存活之外再校验**宿主镜像路径**。
+
+
+def test_pid_exists_with_wrong_expected_image_is_false():
+    """当前进程存活，但给出的期望镜像路径不符 → 必须判为「宿主已死」。"""
+    assert worker_super._pid_exists(os.getpid()) is True
+    assert (
+        worker_super._pid_exists(
+            os.getpid(), expected_image=r"C:\definitely\not\this\exe.exe"
+        )
+        is False
+    )
+
+
+def test_pid_exists_with_matching_expected_image_is_true():
+    """期望镜像路径与真实一致（Windows 取镜像路径、POSIX 取 /proc/<pid>/exe）→ 存活。"""
+    import sys as _sys
+
+    real = _sys.executable or ""
+    if not real:
+        pytest.skip("当前解释器路径不可得")
+    assert worker_super._pid_exists(os.getpid(), expected_image=real) is True
+
+
+def test_host_alive_uses_host_exe_env(monkeypatch):
+    """_host_alive 读取 YUJIANWO_HOST_EXE 并交给镜像校验（不符即视为宿主已死）。"""
+    monkeypatch.setenv(worker_super.HOST_EXE_ENV, r"C:\stale\electron.exe")
+    assert worker_super._host_alive(os.getpid()) is False
+
+    monkeypatch.delenv(worker_super.HOST_EXE_ENV, raising=False)
+    assert worker_super._host_alive(os.getpid()) is True

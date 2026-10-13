@@ -16,15 +16,18 @@ const resolveDesktopBridge = (): DesktopCredentialBridge | null => {
   return bridge
 }
 
-// localStorage 内没有本地凭证（access_token 为空），但主进程 safeStorage 存有 token 时回填。
+// 桌面端凭证回填：**主进程 safeStorage 里的 token 是桌面端的权威**（设备注册与本机能力都用它）。
 // 回填直接写 localStorage，不走 store.update，避免把过期语义不完整的 token 再次同步回主进程造成幂等回环。
+//
+// 三种情形（2026-10-13 实测补全第三种）：
+//   1. 本地无 token → 回填；
+//   2. 本地 token 与主进程一致 → 不动作（幂等）；
+//   3. 本地 token 与主进程**不一致** → 以主进程为准覆盖。否则 UI 会一直拿旧 token 发请求，
+//      而旧 token 往往已被吊销 → 401 → 反过来把主进程里**有效的新凭证**清掉并吊销本机设备，
+//      用户表现为「桌面端反复未登录、本机能力不可用」（实测死循环，localStorage 残留旧 token 触发）。
 export const restoreCredentialFromDesktop = async (): Promise<void> => {
   const bridge = resolveDesktopBridge()
   if (!bridge) return
-
-  const current = storage.get(CREDENTIAL_STORAGE_KEY, null) as CredentialLike | null
-  const currentToken = String(current?.access_token || '').trim()
-  if (currentToken) return
 
   let token: string | null = null
   try {
@@ -34,6 +37,10 @@ export const restoreCredentialFromDesktop = async (): Promise<void> => {
   }
   const accessToken = String(token || '').trim()
   if (!accessToken) return
+
+  const current = storage.get(CREDENTIAL_STORAGE_KEY, null) as CredentialLike | null
+  const currentToken = String(current?.access_token || '').trim()
+  if (currentToken === accessToken) return
 
   const expireAt = Number(current?.expire_at || 0)
   storage.set(CREDENTIAL_STORAGE_KEY, {
