@@ -395,8 +395,15 @@ def test_provider_loader_discovers_all_tools():
         logging.disable(logging.NOTSET)
 
     assert provider is not None, "provider 未被管理器发现"
-    assert set(provider.tool_func_map) == {"video_trim", "video_concat", "video_subtitle", "video_reassemble"}
-    for name in ("video_trim", "video_concat", "video_subtitle", "video_reassemble"):
+    expected = {
+        "video_trim",
+        "video_concat",
+        "video_subtitle",
+        "video_reassemble",
+        "video_finish",
+    }
+    assert set(provider.tool_func_map) == expected
+    for name in expected:
         assert callable(provider.tool_func_map[name]), f"{name} 工厂函数不可调用"
 
 
