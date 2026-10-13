@@ -188,6 +188,19 @@ def call_host_worker(
                 "error_code": "desktop_unauthorized",
                 "detail": raw_error,
             }
+        # 404/not_found：桥或 worker 不含该路由——最常见成因是**桌面端版本较旧**
+        # （新能力需随客户端发版生效；旧版 bridge/网关对未知 purpose 直接拒收）。
+        # 翻译成可操作的升级提示，避免用户只看到裸的 not_found。
+        if exc.code == 404 or raw_error.strip().lower() == "not_found" or "不支持的指令类型" in raw_error:
+            return {
+                "ok": False,
+                "error": (
+                    "当前桌面客户端版本较旧，暂不支持该能力：请更新桌面端后再试"
+                    "（更新随客户端安装包发布，无需其他操作）。"
+                ),
+                "error_code": "desktop_outdated",
+                "detail": raw_error,
+            }
         return {"ok": False, "error": raw_error}
     except Exception as exc:
         # fallback 模式：仅对**网络类失败**（连接失败/超时等 OSError；HTTPError 已在上面
