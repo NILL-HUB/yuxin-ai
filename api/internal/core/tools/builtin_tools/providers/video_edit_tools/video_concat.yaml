@@ -1,6 +1,6 @@
 name: video_concat
 label: 拼接视频
-description: 把知识库里的多段视频按指定顺序拼成一段，并自动存入成品库。
+description: 把知识库里的多段视频按指定顺序拼成一段，并自动存入成品库。本工具只做原样拼接（不调色/不防抖/不加 BGM）；要做可发布的成片请用 video_finish。
 params:
 - name: knowledge_base_id
   label: 知识库
@@ -21,3 +21,7 @@ task_keywords:
 - 串视频
 - 合成一段
 - concat
+- 拼接
+- 合并
+- 接起来
+- 连起来

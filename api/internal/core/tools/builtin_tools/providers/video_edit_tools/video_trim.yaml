@@ -1,6 +1,6 @@
 name: video_trim
 label: 裁剪视频
-description: 把知识库里的视频按时间区间或第几段内容时间线裁出一段，并自动存入成品库。
+description: 把知识库里的视频按时间区间或第几段内容时间线裁出一段，并自动存入成品库。本工具只做单一裁剪；要做可发布的成片（多段+转场+调色+防抖+BGM+字幕一次完成）请用 video_finish。
 params:
 - name: knowledge_base_id
   label: 知识库
@@ -37,3 +37,7 @@ task_keywords:
 - 裁第几段
 - 按段裁剪
 - trim
+- 剪掉
+- 去掉开头
+- 去掉结尾
+- 切一段

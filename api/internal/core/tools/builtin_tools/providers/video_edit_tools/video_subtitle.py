@@ -56,6 +56,7 @@ class VideoSubtitleTool(BaseTool):
         "如需人工指定文案，可额外传入带时间轴的字幕条目（start/end 秒 + 文本）。"
         "烧录需重编码整条视频，**在你自己的电脑上执行**（桌面端离线时任务会报可读错误，"
         "不会在服务器上跑）。"
+        "**本工具只做单一加字幕**——若同时还要掐头去尾/转场/调色/BGM，请改用 video_finish 一次成片。"
     )
     args_schema: type[BaseModel] = VideoSubtitleInput
     account_id: str = ""

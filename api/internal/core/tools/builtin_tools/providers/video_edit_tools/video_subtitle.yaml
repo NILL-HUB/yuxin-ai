@@ -1,6 +1,6 @@
 name: video_subtitle
 label: 视频加字幕
-description: 给知识库里的视频烧录字幕。默认自动识别语音生成时间轴，也可传入带时间轴的字幕条目覆盖；完成后自动存入成品库。
+description: 给知识库里的视频烧录字幕。默认自动识别语音生成时间轴，也可传入带时间轴的字幕条目覆盖；完成后自动存入成品库。本工具只做单一加字幕；若同时还要掐头去尾/转场/调色/BGM，请用 video_finish 一次成片。
 params:
 - name: knowledge_base_id
   label: 知识库
@@ -24,3 +24,6 @@ task_keywords:
 - 配字幕
 - 字幕
 - subtitle
+- 配上字幕
+- 上字幕
+- 打字幕

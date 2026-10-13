@@ -22,10 +22,12 @@ from .tool_credential_encryptor import decrypt_value, encrypt_value
 logger = logging.getLogger(__name__)
 
 # 设备租约阈值：`last_seen_at` 超过该秒数即视为离线，不再参与 bridge 解析。
-# 约束：必须显著大于桌面端心跳间隔（客户端 main.js 为 60s），以容忍网络抖动
-# 与短时休眠；当前取 3 个心跳周期。判定为**读时计算**（见 _effective_status），
-# 不写库、不依赖后台任务，避免心跳中断时的写放大。
-DEVICE_ONLINE_TTL_SECONDS = 180
+# 约束：必须显著大于桌面端心跳间隔（客户端 main.js 为 60s），以容忍网络抖动、
+# 短时休眠，以及**服务端忙碌时心跳超时**（2026-10-13 实测：一次多代理出片任务期间
+# API 线程繁忙，客户端心跳连续超时 → 3 个周期后设备被判离线 → 本机工具报
+# 「未找到可用的桌面设备」，而客户端其实一直在线）。故取 5 个心跳周期。
+# 判定为**读时计算**（见 _effective_status），不写库、不依赖后台任务。
+DEVICE_ONLINE_TTL_SECONDS = 300
 
 
 def _utcnow_naive() -> datetime:

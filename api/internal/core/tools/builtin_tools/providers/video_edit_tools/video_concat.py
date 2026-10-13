@@ -38,6 +38,8 @@ class VideoConcatTool(BaseTool):
     description: str = (
         "当用户要求把多段视频拼成一段/合并视频/串起来时调用。"
         "按传入的素材顺序拼接，产物存入成品库。"
+        "**本工具只做原样拼接**（不调色/不防抖/不加 BGM/不掐头去尾）——"
+        "要做「可发布的成片」（多段+转场+调色+防抖+BGM+字幕一次完成），请改用 video_finish。"
     )
     args_schema: type[BaseModel] = VideoConcatInput
     account_id: str = ""

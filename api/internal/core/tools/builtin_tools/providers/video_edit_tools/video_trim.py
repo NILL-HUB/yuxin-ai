@@ -46,6 +46,7 @@ class VideoTrimTool(BaseTool):
         "可传入素材所在知识库与视频 id + 手填起止秒数，"
         "或传 segment_index（1-based）按该素材的第几段内容时间线裁剪；"
         "系统会裁剪并存入成品库。"
+        "**本工具只做单一裁剪**——要做「可发布的成片」（多段+转场+调色+防抖+BGM+字幕一次完成），请改用 video_finish。"
     )
     args_schema: type[BaseModel] = VideoTrimInput
     account_id: str = ""

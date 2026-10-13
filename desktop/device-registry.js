@@ -6,7 +6,9 @@ const crypto = require('node:crypto')
 // 桌面端 bridge 的默认对外地址：服务端（Docker 容器）经 host.docker.internal
 // 可达宿主机回环。非容器部署可用 DESKTOP_BRIDGE_PUBLIC_ORIGIN 覆盖为 127.0.0.1。
 const DEFAULT_BRIDGE_PUBLIC_ORIGIN = 'http://host.docker.internal:9876'
-const REGISTER_TIMEOUT_MS = 8000
+// 注册/心跳超时：8s 在服务端忙碌（长任务/多代理编排）时几乎必然超时，
+// 连续超时会让服务端把设备判离线（本机能力整条不可用）。放宽到 20s。
+const REGISTER_TIMEOUT_MS = 20000
 
 function loadOrCreateDeviceId({ filePath } = {}) {
   if (!filePath) return ''

@@ -771,3 +771,70 @@ class TestNearMissAndNativeFirst:
         result = svc.select_tools_with_ranking("导出成 Word", candidates=candidates, max_tools=2)
 
         assert [t["tool_name"] for t in result["selected"]] == ["export_document", "docx"]
+
+
+# ---------------------------------------------------------------------------
+# 关键词命中按具体度排序（2026-10-13 实测断链）
+#
+# 背景：关键词通道此前「凑满 max_tools 即返回」，而候选池顺序与语义无关——外部 AI 生成
+# 工具的泛化关键词「视频」先占满名额，真正的专用工具（video_subtitle 的「字幕」明明命中）
+# 被挤出。实测后果：小钰拿不到剪辑工具、按需申请也被同一逻辑挡住 → 整条出片链路不可达。
+# ---------------------------------------------------------------------------
+
+
+def _cand(name, keywords, *, source_type="builtin", description=""):
+    """构造候选：字段名与采集器一致（工具名在 `name`，归一化即读它）。"""
+    return {
+        "source_type": source_type,
+        "provider_id": "p1",
+        "name": name,
+        "task_keywords": keywords,
+        "description": description,
+    }
+
+
+def test_specific_keyword_beats_generic_one_for_limited_slots():
+    from internal.service.tool_selector_service import ToolSelectorService
+
+    selector = ToolSelectorService.__new__(ToolSelectorService)
+    candidates = selector._normalize_candidates([
+        # 池内顺序刻意把泛化工具排在前面（复现真实候选池顺序）
+        _cand("atlascloud_text_to_video", ["视频"], source_type="mcp"),
+        _cand("atlascloud_image_to_video", ["视频"], source_type="mcp"),
+        _cand("atlascloud_ref_to_video", ["视频"], source_type="mcp"),
+        _cand("youtube_search", ["视频"], source_type="mcp"),
+        _cand("video_finish", ["剪一条", "短视频", "成片"]),
+        _cand("video_subtitle", ["字幕", "配字幕"]),
+    ])
+
+    hits = selector._fast_keyword_match(
+        "帮我剪一条20秒短视频并配上字幕", candidates, max_tools=5
+    )
+    picked = [h["tool_name"] for h in hits]
+
+    assert "video_finish" in picked, "更具体的「剪一条/短视频」必须挤进名额"
+    assert "video_subtitle" in picked, "「字幕」命中不应被泛化「视频」挤出"
+
+
+def test_equal_specificity_keeps_pool_order():
+    """同具体度保持池内相对顺序（稳定排序，避免抖动）。"""
+    from internal.service.tool_selector_service import ToolSelectorService
+
+    selector = ToolSelectorService.__new__(ToolSelectorService)
+    candidates = selector._normalize_candidates([
+        _cand("first_tool", ["字幕"]),
+        _cand("second_tool", ["字幕"]),
+    ])
+    # 查询需 ≥ _MIN_QUERY_LEN_FOR_KEYWORD(4) 才启用关键词通道
+    hits = selector._fast_keyword_match("给视频加字幕", candidates, max_tools=5)
+    assert [h["tool_name"] for h in hits] == ["first_tool", "second_tool"]
+
+
+def test_internal_score_field_is_not_leaked():
+    """排序用的内部字段 `_kw_len` 不得泄漏给调用方。"""
+    from internal.service.tool_selector_service import ToolSelectorService
+
+    selector = ToolSelectorService.__new__(ToolSelectorService)
+    candidates = selector._normalize_candidates([_cand("video_finish", ["剪一条"])])
+    hits = selector._fast_keyword_match("剪一条短视频", candidates, max_tools=5)
+    assert hits and "_kw_len" not in hits[0]

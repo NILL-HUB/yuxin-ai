@@ -191,6 +191,17 @@ class ToolSelectorService:
         hits: list[dict[str, str]] = []
         seen_keys: set[str] = set()
 
+        # 关键词在候选池内的出现次数（document frequency）：用于「稀有度」排序。
+        # 泛化词（如「视频」被多个外部生成工具共享）df 高 → 具体度低；专用词（如「字幕」
+        # 只属于字幕工具）df 低 → 具体度高。见 _rank_keyword_hits。
+        keyword_df: dict[str, int] = {}
+        for cand in candidates:
+            kws = cand.get("task_keywords") or []
+            if not isinstance(kws, list):
+                continue
+            for kw in {str(k).lower() for k in kws if isinstance(k, str) and len(k) >= 2}:
+                keyword_df[kw] = keyword_df.get(kw, 0) + 1
+
         # Pass 1: task_keywords 精确匹配（最高优先级）
         for cand in candidates:
             task_keywords = cand.get("task_keywords") or []
@@ -211,9 +222,10 @@ class ToolSelectorService:
                         "reason": f"keyword_hit:{kw}",
                         "match_type": "keyword",
                         "executor_type": str(cand.get("executor_type", "") or ""),
+                        # 具体度：命中关键词的长度 + 池内稀有度（见 _rank_keyword_hits）
+                        "_kw_len": len(kw),
+                        "_kw": kw.lower(),
                     })
-                    if len(hits) >= min(max_tools, _MAX_KEYWORD_HITS):
-                        return hits
                     break  # 同一工具只命中一次
 
         # Pass 2: tool_name 直接出现
@@ -232,9 +244,8 @@ class ToolSelectorService:
                     "tool_name": tool_name,
                     "reason": f"tool_name_hit:{tool_name}",
                     "match_type": "keyword",
+                    "_kw_len": len(tool_name),  # 工具名命中：具体度按名字长度
                 })
-                if len(hits) >= min(max_tools, _MAX_KEYWORD_HITS):
-                    return hits
 
         # Pass 3: description 子串匹配（最宽松，仅当查询足够长时启用）
         if len(query_lower) >= _MIN_DESC_SUBSTRING_LEN:
@@ -256,11 +267,40 @@ class ToolSelectorService:
                         "tool_name": str(cand.get("tool_name", "")),
                         "reason": "description_substring_hit",
                         "match_type": "keyword",
+                        "_kw_len": 1,  # 描述兜底命中：最低具体度
                     })
-                    if len(hits) >= min(max_tools, _MAX_KEYWORD_HITS):
-                        return hits
 
-        return hits
+        return self._rank_keyword_hits(hits, max_tools=max_tools, keyword_df=keyword_df)
+
+    @staticmethod
+    def _rank_keyword_hits(
+        hits: list[dict[str, str]], *, max_tools: int, keyword_df: dict[str, int] | None = None
+    ) -> list[dict[str, str]]:
+        """关键词命中按**具体度**排序后截断（同一工具去重已在收集阶段完成）。
+
+        为什么必须排序而不是「先到先得」：关键词通道此前一旦凑满 `max_tools` 就返回，
+        而候选池顺序与语义无关——泛化关键词（如外部 AI 生成工具的「视频」）会先占满名额，
+        把真正的专用工具挤出去。实测（2026-10-13）：「帮我剪一条短视频并配上字幕」选出的
+        全是 atlascloud_*（文生视频）与 youtube_search，`video_subtitle` 的「字幕」明明命中
+        却进不来 → 小钰拿不到剪辑工具、连按需申请也被同一逻辑挡住，最终无法出片。
+        现按「命中关键词长度」降序（越长越具体），同长度再按**池内稀有度**（df 越小越具体，
+        IDF 思路）：泛化词「视频」被多个外部生成工具共享，不该挤掉只属于字幕工具的「字幕」。
+        """
+        ordered = sorted(
+            hits,
+            key=lambda item: (
+                -int(item.get("_kw_len") or 0),
+                keyword_df.get(str(item.get("_kw") or ""), 0),
+            ),
+        )
+        limit = min(max_tools, _MAX_KEYWORD_HITS)
+        result = []
+        for item in ordered[:limit]:
+            cleaned = dict(item)
+            cleaned.pop("_kw_len", None)
+            cleaned.pop("_kw", None)
+            result.append(cleaned)
+        return result
 
     @staticmethod
     def _prioritize_native_tools(hits: list[dict[str, str]]) -> list[dict[str, str]]:
