@@ -423,6 +423,28 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
             retry_attempts=self._retry_attempts,
         )
 
+    def apply_temperature(self, value: float) -> None:
+        """把 temperature 应用到**被包装的主模型**（代理自身不持有该字段）。
+
+        为什么需要：调用方（如公开 Agent 二次筛选）需要 temperature=0 让路由决策稳定，
+        但代理是 pydantic 模型——直接 `proxy.temperature = 0` 会抛
+        `"RuntimeFallbackLanguageModelProxy" object has no field "temperature"`，
+        且 `hasattr` 判不出（包装对象的 `__getattr__` 对配置键返回 None，
+        实测该判断为 True 却赋值必炸）。故由代理自己下沉到主模型，作为唯一入口。
+        """
+        for attr in ("_primary_model", "_model"):
+            inner = getattr(self, attr, None)
+            if inner is None:
+                continue
+            fields = getattr(type(inner), "model_fields", {}) or {}
+            if "temperature" not in fields:
+                continue
+            try:
+                inner.temperature = value
+            except Exception:
+                logger.warning("设置模型 temperature 失败（忽略，不影响调用）", exc_info=True)
+            return
+
     def _call_method_with_fallback(self, method_name: str, *args, **kwargs):
         input_value = args[0] if args else kwargs.get("input")
         # 1) 当前模型/Key 按预算重连

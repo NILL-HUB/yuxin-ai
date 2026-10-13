@@ -1088,3 +1088,46 @@ class TestRuntimeFallbackConfigRead:
         self._stub_injector(monkeypatch, None)
         monkeypatch.delenv("RUNTIME_FALLBACK_ENABLE_POOL_CANDIDATES", raising=False)
         assert service._runtime_fallback_candidate_enabled() is True
+
+
+# ── 代理模型的生成参数下沉（2026-10-14 实测：公开 Agent 二次筛选整条失败） ──
+#
+# 背景：调用方写 `if hasattr(llm, "temperature"): llm.temperature = 0`——代理是 pydantic
+# 模型，包装对象的 __getattr__ 对配置键返回 None 使 hasattr 为 True，赋值却抛
+# "RuntimeFallbackLanguageModelProxy object has no field temperature"，
+# 于是「公开Agent二次筛选」每次都失败（日志 ERROR + 路由退化为不过滤）。
+
+
+class TestApplyTemperatureOnProxy:
+    def _proxy(self) -> RuntimeFallbackLanguageModelProxy:
+        inner = ChatOpenAI(model="gpt-4o-mini", api_key="test-key", temperature=0.7)
+        return RuntimeFallbackLanguageModelProxy.from_model(
+            inner,
+            fallback_loader=lambda: inner,
+            requested_model_config={},
+            runtime_fallback_enabled=False,
+        )
+
+    def test_apply_temperature_sinks_to_wrapped_model(self):
+        proxy = self._proxy()
+        proxy.apply_temperature(0)
+        assert getattr(proxy._primary_model, "temperature") == 0
+
+    def test_direct_assignment_still_raises_so_callers_must_not_do_it(self):
+        """守卫历史写法：hasattr 为 True 但直接赋值必抛——调用方不得再用 hasattr 判断。"""
+        proxy = self._proxy()
+        assert hasattr(proxy, "temperature") is True
+        with pytest.raises(ValueError):
+            proxy.temperature = 0
+
+    def test_apply_temperature_is_safe_when_inner_lacks_field(self):
+        class _Bare:
+            pass
+
+        proxy = RuntimeFallbackLanguageModelProxy.from_model(
+            _Bare(),
+            fallback_loader=lambda: _Bare(),
+            requested_model_config={},
+            runtime_fallback_enabled=False,
+        )
+        proxy.apply_temperature(0)  # 不抛即可

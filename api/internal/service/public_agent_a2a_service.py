@@ -252,8 +252,18 @@ class PublicAgentA2AService(BaseService):
             # admin 配置（此前用 load_default_language_model，既不可配也无从观测）。
             # fallback_tier 同为默认档 "2"，与旧行为一致。
             llm = LanguageModelService.get_feature_model("public_agent_router")
-            if hasattr(llm, "temperature"):
-                llm.temperature = 0
+            # temperature=0 让路由决策稳定。注意**不能用 hasattr + 直接赋值**：包装代理
+            # （RuntimeFallbackLanguageModelProxy）的 __getattr__ 会对配置键返回 None 使
+            # hasattr 为 True，但赋值必抛 "object has no field"（实测整条筛选失败）。
+            # 代理自己负责下沉到主模型，见 apply_temperature。
+            apply_temperature = getattr(llm, "apply_temperature", None)
+            if callable(apply_temperature):
+                apply_temperature(0)
+            elif "temperature" in (getattr(type(llm), "model_fields", {}) or {}):
+                try:
+                    llm.temperature = 0
+                except Exception:  # noqa: BLE001 - 生成参数不生效不应阻断筛选
+                    logging.warning("公开Agent路由模型 temperature 设置失败（忽略）", exc_info=True)
 
             class PublicAgentSelectionOutput(BaseModel):
                 """公开Agent筛选输出结构"""
