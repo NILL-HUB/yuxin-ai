@@ -523,6 +523,16 @@ class ColdStorageEntry(BaseModel):
 >   `TOPIC_OF`/`MEMBER_OF` 边拉起，形成「主题→成员」间接证据链；
 > - Community 节点不带 `:MemoryNode` 标签，不参与 memoryFullText 召回，无重复。
 
+> **全文查询串清洗注记（2026-10-14 已落地）**：`db.index.fulltext.queryNodes()` 走 **Lucene 语法**，
+> 而三处调用（`_tkg_recall` 的 `memoryFullText`、`_community_recall` 的 `communityFullText`、
+> `EntityResolver._retrieve_candidates` 的 `entityFullText`）此前都直接绑定**用户原文**——原文里的
+> `：`/`（）`/`/`/`1)` 会被当成查询语法，索引报 `52U00 Could not parse the given fulltext search
+> query`，整条 BM25 召回静默返回空（只留一行 warning，记忆召回质量悄悄下降、无用户可见症状）。
+>
+> 现由单一入口 `internal/service/memory/fulltext_query.py::sanitize_fulltext_query()` 统一清洗：
+> 按「字母/数字/汉字/下划线」切词元 → 空格连接（Lucene 默认 OR）→ 词元数 ≤24、单词元 ≤32 字符；
+> 清洗后为空则**跳过该检索分支**（空查询同样会报解析错误）。三处调用点均改为绑定清洗后的串。
+
 > **主体化检索注记（P3b, 2026-09 已落地）**：检索的三路召回一律按**主体身份**过滤，
 > 用户端与 admin 端逐层切分、互不串扰（`MemoryRetriever.retrieve(query, owner_key, options)`）：
 >

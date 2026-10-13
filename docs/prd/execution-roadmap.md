@@ -540,6 +540,26 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | **P1-1 工具 enabled × 依赖联动**（✅ 2026-09-29 已完成）：新增 `BuiltinToolCredentialService.dependency_status`，按代码声明的 `PROVIDER_CREDENTIAL_KEYS` 计算依赖；`builtin_tool_provider` 加 `credentials`（迁移 `m7c8d9e0f1a2`）与 `/admin/tools`「凭证配置」页签；内置工具列表返回 `credential_status`/`credential_missing`，前端在卡片上标红「依赖未配置」；**占位符 env 视为未配置**。 | 实测 36 provider：13 个（tavily/google/gaode/newsapi/x_search/baidu…）→ `not_configured`（其 env 仅占位符）；`web_tools` 因"任一即可 + 免费 ddgs 兜底"保持 `ready`；`time` 无要求 → `ready` | ✅ 已完成 |
 | **P1-2 用户链路冒烟测试纳入 CI**：现有测试均为系统性单点/组合 API，P0-1 正因缺此测试长期潜伏 | — | ⛔ 待处理 |
 
+### VIDEO-P1 短视频自主出片要素与链路加固（2026-10-14 完成）
+
+> 用户原话：「视频并没有其他要素，标题字幕，画中画内容，恰当的BGM，纯用的原声裁剪，这不符合一个
+> 合格视频的规范，并且实际上小钰应该先去学习正确的视频风格然后再开始剪」。详见
+> [modules/01-agent-tool-pool.md §11D.5/§11D.6/§11F.1/§11G](./modules/01-agent-tool-pool.md)。
+
+| 任务 | 交付 | 验证 |
+| --- | --- | --- |
+| 成片必备要素：开场大标题 | `render_ass` 双样式 ASS（`Title`：7% 高/顶部居中/半透明底框/≤8 字/layer=1）+ `normalize_cue_role` 别名归一 + **`normalize_plan` 透传 `role`**（丢字段守卫） | 2 例单测；真机成片 1s 帧可见顶部大字「抄经静心」 |
+| 成片必备要素：画中画/贴纸 | `plan.overlays`（锚点/宽度/时间窗/透明度，最多 6 个）+ worker 下载 + 滤镜链（`stream_loop`/`setpts`/`overlay enable`/`eof_action=pass`），叠加在字幕之前 | 6 例单测 + 2 例 worker 单测；真机成片含右上标题卡（0–3s）与右下笔烛（6–11s） |
+| 成片必备要素：BGM | 抽出的音频以 `media_type=audio` 入库（`.m4a`）；导演规范要求「用户没说不要就必须有」 | 3 例单测；真机成片 BGM 文档（audio/已完成）被计划引用，成片 **-14.51 LUFS / TP -1.51** |
+| 先学风格再剪 | 导演提示词重排 1–7 条（第 2 条「先学风格，再动手剪」：查画像库 → 有对标链接则 `video_style_learn` → 都没有按平台默认规范） | 提示词已同步 DB（`ensure_seed_prompts`），7 条编号无重复 |
+| 素材自主补齐可用 | 生成资产落库收敛为单一入口（返回 `url/id/…`，artifact 透传 `id`）；板块类型拒绝文案补 mixed 指引；下线废弃 `dalle` provider（含迁移 `e9a0b1c2d3f4`） | 9 个生成类工具迁移 + 10 例单测；真机：生成图 → `upload_to_knowledge_base` → `document_id` → 画中画全链打通 |
+| 桌面通道可靠性 | 注册移入 bridge `listen` 回调（修「已登录冷启动永不注册」竞态）；`workerPorts` 单一权威（本地 IPC 不再打到孤儿 worker）；守卫静默失败补日志；瞬时失败 10s 快速重试 | 桌面 99 项测试全绿（含 4 项端口/注册接线守卫）；真机日志确认「设备注册成功」 |
+| 记忆召回加固 | Lucene 查询串统一清洗（`sanitize_fulltext_query`），修「用户原文含 `：（）/` 导致 BM25 召回静默返回空」 | 5 例单测；修复后日志不再出现 `52U00` 解析失败 |
+| 其他连带修复 | `BuiltinProviderManager` 逐 provider 兜底（一行陈旧数据不再拖垮全部内置工具）；`RuntimeFallbackLanguageModelProxy.apply_temperature`（修公开 Agent 二次筛选整条失败） | 3 例单测；真机 A2A 筛选返回正常结果 |
+
+**真机验收成片**：`抄经静心-竖屏成片`（成品库，1080×1920/30fps/21.2s，含大标题 + 两处画中画 +
+底部字幕 + BGM，-14.51 LUFS / 真峰 -1.51 dBTP）。
+
 ### FIX-P0（第三轮修复，已完成）
 
 | 任务 | 文件 | 状态 |

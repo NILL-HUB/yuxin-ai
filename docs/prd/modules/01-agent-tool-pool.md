@@ -1551,9 +1551,10 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 | 依赖 | 说明 |
 | --- | --- |
-| 桌面端在线 | 设备注册（`desktop_device`，心跳租约 180s）→ `resolve_desktop_bridge` 才能解析出 bridge 地址与 token |
+| 桌面端在线 | 设备注册（`desktop_device`，心跳租约 **300s**＝5 个心跳周期）→ `resolve_desktop_bridge` 才能解析出 bridge 地址与 token |
 | 本机 ffmpeg/ffprobe | 随包 `resources/render-runtime/`（打包用 `npm run stage:render`）；dev 模式经 `HYPERFRAMES_FFMPEG_PATH` / `HYPERFRAMES_FFPROBE_PATH` 注入 |
 | 随包 worker 版本 | `resources/yujianwo-worker/yujianwo-worker.exe` 必须**包含 finish 作业**（`_run_finish`）；旧包会返回误导性错误 → 发布前重建 worker 与安装包 |
+| 注册必须真的发生 | 桌面端 `registerThisDevice()` 的**唯一触发点**是 bridge `listen` 回调（绑定成功才注册）。历史上用 `setImmediate` 提前触发 → 被 `bridge_not_bound` 守卫静默拦下且**无重试**，服务端一直持有上一轮旧 bridge token → 本机能力全 401（见 §11D.5） |
 
 ### 11D.4 实测缺陷守卫（2026-10-13，均已在真机复现后修复）
 
@@ -1565,6 +1566,37 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 变速片段被截断 | `_clip_duration` 对已变速的实测时长再除一次 speed | `test_clip_duration_is_post_speed_probe` |
 | 字幕切断词 | 14 字硬换行 | 标点优先换行 + 3 例单测 |
 | 成片取回被拒 | `/artifact` 只认渲染前缀，精修目录是 `hf-local-finish-*` | 前缀收敛 `_WORK_DIR_PREFIXES` + 4 例单测 |
+
+### 11D.5 成片必备要素：开场大标题 / 画中画 / BGM（2026-10-14 落地）
+
+用户原话：「视频并没有其他要素，标题字幕，画中画内容，恰当的BGM，纯用的原声裁剪，
+这不符合一个合格视频的规范」。引擎补齐三层要素，**全部由计划驱动**（模型只写字段）：
+
+| 要素 | 计划字段 | 引擎实现（`ffmpeg_finish.py`） |
+| --- | --- | --- |
+| 开场大标题 | `subtitles.cues[].role = "title"` | `render_ass` 输出**双样式 ASS**：`Title`（约 7% 高、顶部居中 Alignment=8、`BorderStyle=3` 半透明底框、行宽 ≤8 字、layer=1 压普通字幕之上）+ `Default`（底部字幕）。`normalize_cue_role()` 归一别名（标题/大标题/开场/hook→title） |
+| 画中画 / 贴纸 | `overlays[{document_id,start,end,width,anchor,margin,opacity}]` | 输入 `-stream_loop -1` 铺满时间窗 → `scale=W:-2`（+ `colorchannelmixer=aa` 透明度）→ `format=yuva420p` → `setpts=PTS-STARTPTS+start/TB` → `overlay=x:y:enable='between(t,start,end)':eof_action=pass`。锚点五选一（`top_left/top_right/bottom_left/bottom_right/center`，默认 bottom_right）由 `_overlay_position` 保证不越界；最多 6 个、最小宽度 60px。**叠加在字幕之前**（字幕恒在最上层） |
+| BGM | `audio.bgm{document_id,gain_db,duck,loop,in_sec,fade_out_sec}` | 既有链路（`atrim` 按成片时长 + `sidechaincompress` 侧链压低 + `amix` + 尾部 fade）。**导演规范要求：用户没说不要就必须有 BGM**，禁止只留原声 |
+
+**丢字段守卫**：`normalize_plan` 必须把 `role` 透传到归一后的 cues——`build_finish_payload` 是拿
+归一结果去 `render_ass` 的，中间层丢 `role` 会让「模型写了 role=title、成片没有大标题」静默发生
+（实测命中）。守卫用例：`test_normalize_plan_preserves_cue_role` + `test_render_ass_emits_title_style_on_top_layer`。
+
+**真机验收（2026-10-14）**：小钰自主完成 5 段抄经素材 → 生成/入库两张图（标题卡 + 画中画）→
+`video_asset_clean` 抽出 BGM 音轨 → `video_finish` 一次出片；成片 1080×1920/30fps/21.2s，
+含开场大标题（顶部大字）、两处画中画（右上标题卡 0–3s、右下笔烛 6–11s）、底部字幕，
+**-14.51 LUFS / 真峰 -1.51 dBTP**（规格 -14 / ≤-1.5）。
+
+### 11D.6 实测缺陷守卫（2026-10-14，自主出片链路）
+
+| 缺陷 | 根因 | 守卫 |
+| --- | --- | --- |
+| 成片无大标题（计划里有） | `normalize_plan` 只保留 cue 的 start/end/text，**丢弃 `role`** → `render_ass` 永远走 Default 样式 | role 透传 + 2 例单测（含 layer/Alignment/BorderStyle 断言） |
+| 生成的图**用不上**（画中画无料） | 图片工具只回 URL，**丢掉 UploadFile.id** → `upload_to_knowledge_base`（认 file_id）无法建档 | 生成资产落库收敛为单一入口 `generated_asset_persistence.persist_remote_asset`（返回 `url/id/name/mime_type/extension`，与 artifact 契约同形）+ `build_image_result`/`build_video_result` 透传 `id` |
+| 抽出的音频解析报错 | 音频被标成 `media_type=video`（`.mp4`），L1 对它做**抽帧** → ffmpeg 失败、status=error | `store_render_output`/`store_local_artifact` 支持 `media_type=audio`（`.m4a` + `audio/mp4`）；`video_asset_clean` 抽音频显式传 `audio` |
+| 图片/音频放不进素材库 | 素材库是 `video` 板块（硬约束只允许视频扩展名），png/m4a 被拒 | 导演规范明确「生成/下载的图片、抽出的音频放进 **mixed** 板块库（可 `create_knowledge_base` 新建「视频创作素材」）」；板块拒绝文案补「改用混合板块」的可执行提示 |
+| 小钰选中已废弃的 `dalle3` | 旧版 DALLE 工具要求裸 `OPENAI_API_KEY` 环境变量（违反配置走 admin），加载即抛错，白耗迭代 | **下线该 provider**（代码目录 + `providers.yaml` + 迁移 `e9a0b1c2d3f4` 清理 DB 行，同步服务只增不删故必须写迁移） |
+| 桌面端在线却「本机能力不可用」 | ① 注册用 `setImmediate` 早于 bridge `listen` 回调 → 被守卫静默拦下且无重试；② 本地 IPC 读 env/默认端口，而 worker 因端口被占已顺延 → 打到**旧实例的孤儿 worker**（旧 token） | 注册移入 `listen` 回调；`workerPorts` 作为本次运行实际端口的**单一权威**（本地 IPC 全部改读它）；所有前置守卫补可读日志（静默 early-return 是本类故障长期查不出的原因）；瞬时失败（timeout/network_error）10s 快速重试 |
 
 ---
 ## 11E. 内置工具：素材加工 `video_asset_clean`（去水印 / 提清晰度 / 抽音频）
@@ -1579,6 +1611,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 执行位置 | **用户电脑**（与成片精修同通道：`job: "clean"`）。放大与去水印都要重编码整条素材，属重任务 |
 | 命令构造 | `api/internal/core/video/ffmpeg_asset.py`（纯函数 + 校验） |
 | 落库 | 默认回**素材同库**（`store_local_artifact(base=...)`）；可指定 `target_knowledge_base_id` |
+| 音频入库标记 | `extract_audio` 的产物以 **`media_type=audio` + `.m4a` + `audio/mp4`** 入库（2026-10-14 修复：此前标成 video，L1 对它做抽帧 → ffmpeg 失败、文档 `status=error`，素材库里全是坏音轨） |
 
 **两条去水印通道**（工具会提前给出可读错误，不把 ffmpeg 原始报错甩给用户）：
 
@@ -1645,13 +1678,51 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 ### 11F.1 导演提示词 `short_video_director`（按需注入）
 
 提示词内容存 `api/internal/core/prompts/system_prompts.yaml`（YAML seed，admin 可改），
-覆盖六条纪律：先看素材再动手（禁止猜素材名）、素材缺什么自己去补（找/生成 + 去水印加工）、
-成片硬指标（每段 2–5s、转场 0.3–0.5s、字幕 ≤14 字、-14 LUFS、BGM -18dB ducking、钩子 3 秒内）、
-有风格画像就按画像来、重任务在用户电脑上跑、交付要说清做了什么。
+覆盖七条纪律（2026-10-14 重排为 1–7）：
+
+| # | 纪律 | 要点 |
+| --- | --- | --- |
+| 1 | 先看素材，再动手 | 用 `list_knowledge_base_documents` 拿真实名称与片段信息，禁止猜素材名 |
+| 2 | **先学风格，再动手剪** | 创作前先查「风格画像」库；用户给了对标链接/提到自己账号 → 先 `video_style_learn` 产出画像再剪；都没给 → 按第 4 条平台默认规范剪，不空等 |
+| 3 | 素材缺什么自己去补 | 库内找不到 → `web_search`/`media_fetch` 取回并**先加工**（去水印/提清晰度/抽音频）；**落库要选对板块**（纯 video 板块拒收 png/音频 → 放 mixed 库，可 `create_knowledge_base` 新建「视频创作素材」）；图片产物的 `artifact.id` 用 `upload_to_knowledge_base` 建档拿到 document_id |
+| 4 | 成片硬指标 | **必备要素**：① 开场大标题（`role: "title"`，≤8 字，前 3 秒）② BGM（没说不要就必须有，禁止只留原声）③ 画中画/贴纸（`overlays` 至少一处）；另含每段 2–5s、转场 0.3–0.5s、20–40s、字幕 ≤14 字、统一调色、-14 LUFS |
+| 5 | 重任务在用户电脑上跑 | 通道不可用时如实告知用户打开桌面端，不硬做 |
+| 6 | **检索要少而准（省迭代）** | 清单拿到即够用，不反复检索——历史实测因反复检索把迭代预算耗光、成片反而没出来 |
+| 7 | 交付说明 | 用了哪些素材、做了什么处理、成片时长与入库位置 |
 
 **注入条件**（`assistant_agent_service._build_director_section`）：本轮工具池**选中或近失**的工具名
 命中视频工具集合（`_VIDEO_TOOL_NAMES`）时才追加——导演规范有几百字，与视频无关的对话不该背上这份 token。
-代码只负责「什么时候注入」，内容归提示词库。
+代码只负责「什么时候注入」，内容归提示词库（DB 侧由 `SystemPromptLibraryService.ensure_seed_prompts()` 同步，
+双源保护：admin 改过的 `source=custom` 不被 YAML 覆盖）。
+
+---
+## 11G. 生成类媒体资产的落库与产物契约（2026-10-14 收敛为单一权威）
+
+**背景（平行机制清理）**：图片/视频生成工具此前各有各的落库实现——qwen 侧
+`qwen/image_persistence.py` 与 atlascloud 侧 `atlascloud_shared._persist_remote_asset` 两份几乎
+相同的代码，且都**只返回 URL**、丢掉 `UploadFile.id`；atlascloud 的视频工具更是返回**纯文本行**
+（不满足前端产物约定）。后果：产物在对话里只有链接、没有可引用的文件 id，
+`upload_to_knowledge_base`（认 `file_id`）无法把生成图建档 → `video_finish` 的 `overlays`
+（画中画/贴纸）拿不到 `document_id`，自主出片链路断在这里（真机验收实测）。
+
+| 项 | 值 |
+| --- | --- |
+| 落库唯一入口 | `providers/generated_asset_persistence.py`：`persist_remote_asset(url, source=…, kind=…, account_id=…)` |
+| 返回契约 | `{url, id, name, mime_type, extension}`——`id` 即 UploadFile 主键，**与产物 artifact 同形**，可直透传 |
+| 图片信封 | `providers/image_result.build_image_result`（`persist_and_build_result` 亦走同一落库入口） |
+| 视频信封 | `providers/video_result.build_video_result`（与图片信封同约定：`ok + artifacts`，单产物双写 `artifact`） |
+| 消费方 | qwen 3 个图像工具 + atlascloud 2 图 4 视频工具（共 9 个），全部改为「落库 → 信封」两步，无各自实现 |
+| 删除项 | `qwen/image_persistence.py`、`atlascloud_shared` 内的 `_persist_remote_asset` / `_guess_extension`（改为 re-export 唯一入口）；旧版 `dalle` provider（代码 + `providers.yaml` + 迁移 `e9a0b1c2d3f4` 清 DB 行） |
+
+**为什么下线 `dalle`**：它直接依赖裸 `OPENAI_API_KEY` 环境变量（违反「系统配置统一走 admin」），
+运行时必抛 `openai.OpenAIError: The api_key client option must be set`；图像生成已由模型池驱动的
+`qwen_image_text_to_image` / `atlascloud_gpt_image_2_*` 承担。危害实证：小钰自主出片时选中
+`builtin:dalle:dalle3`、加载即失败，同类失败在一次任务里出现 4 次，白耗迭代。
+`builtin_tool_sync_service.sync_yaml_to_db()` **只增不删**，故 DB 行必须由迁移显式清理。
+
+**同族加固**：`BuiltinProviderManager._load_from_db()` 逐 provider 兜底——DB 行对应的本地代码目录
+缺失时记警告并跳过该 provider，不再让一行陈旧数据拖垮**全部**内置工具加载（实测该 FileNotFoundError
+曾让「从 DB 加载」整体失败）。
 
 ---
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
