@@ -327,6 +327,13 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
             bgm_path = work_dir / "bgm-source"
             _download_asset(str(finish["bgm"]), bgm_path)
 
+        # 贴纸/画中画素材（与 plan.overlays 一一对应）
+        overlay_paths: list[str] = []
+        for index, url in enumerate(finish.get("overlays") or []):
+            dest = work_dir / f"overlay-{index}"
+            _download_asset(str(url), dest)
+            overlay_paths.append(str(dest))
+
         ass_path: Path | None = None
         if str(finish.get("ass") or "").strip():
             ass_path = work_dir / "subtitle.ass"
@@ -385,6 +392,7 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
             srt_path=str(ass_path) if ass_path else None,
             bgm_path=str(bgm_path) if bgm_path else None,
             bgm_gain_db=bgm_gain_db,
+            overlay_paths=overlay_paths,
         )
         proc = subprocess.run(assemble_cmd, capture_output=True, timeout=2400, check=False)
         if proc.returncode != 0 or not output_path.is_file():

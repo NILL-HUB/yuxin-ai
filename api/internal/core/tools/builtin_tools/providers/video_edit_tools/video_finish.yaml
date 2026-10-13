@@ -7,7 +7,7 @@ params:
   type: string
   required: true
 - name: plan
-  label: 编辑计划（JSON 对象：clips/transitions/audio/subtitles/output）
+  label: 编辑计划（JSON 对象：clips/transitions/overlays/audio/subtitles/output；字幕条目可带 role=title 作为开场大标题）
   type: string
   required: true
 - name: name
@@ -38,3 +38,7 @@ task_keywords:
 - 视频号
 - 小红书
 - 配上字幕
+- 画中画
+- 贴纸
+- 开场标题
+- 大字标题

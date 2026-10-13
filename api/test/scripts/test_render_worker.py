@@ -395,3 +395,116 @@ def test_worker_dispatch_handles_subtitle_job():
     source = inspect.getsource(render_worker._Handler.do_POST)
     assert '"subtitle"' in source
     assert "_run_subtitle" in source
+
+
+# ── 成片作业的画中画/贴纸素材（2026-10-14：覆盖层下放本机） ─────────────────
+
+
+def test_run_finish_downloads_overlays_and_passes_paths(monkeypatch, tmp_path):
+    """plan.overlays 对应的素材必须逐个下载并按序传给 build_finish_command——
+    漏传会让「计划里有画中画、成片里没有」静默发生。"""
+    monkeypatch.setenv("HYPERFRAMES_FFMPEG_PATH", "ffmpeg")
+    monkeypatch.setenv("HYPERFRAMES_FFPROBE_PATH", "ffprobe")
+
+    downloaded: list[str] = []
+
+    def fake_download(url, dest):
+        downloaded.append(str(url))
+        Path(dest).write_bytes(b"asset")
+
+    monkeypatch.setattr(render_worker, "_download_asset", fake_download)
+    monkeypatch.setattr(render_worker, "_measure_loudness", lambda exe, src: -14.0)
+    monkeypatch.setattr(render_worker, "_probe_seconds", lambda exe, src: 3.0)
+
+    def fake_normalize_command(exe, *, source, output, clip, width, height, fps,
+                               transform_file=None):
+        return ["ffmpeg", "-y", str(output)]
+
+    import internal.core.video.ffmpeg_finish as ffmpeg_finish_mod
+    monkeypatch.setattr(ffmpeg_finish_mod, "build_clip_normalize_command", fake_normalize_command)
+
+    captured: dict = {}
+
+    def fake_finish_command(exe, **kwargs):
+        captured.update(kwargs)
+        Path(kwargs["output"]).write_bytes(b"FINISHED")
+        return ["ffmpeg", "-y", str(kwargs["output"])]
+
+    monkeypatch.setattr(ffmpeg_finish_mod, "build_finish_command", fake_finish_command)
+    # 响度测量遍走假 run（stderr 无 JSON → 跳过第二遍归一，保留装配产物）
+    def fake_run(cmd, **kw):
+        # 归一/装配步骤以「输出文件存在」判定成功——假 run 需落盘占位
+        target = str(cmd[-1])
+        if not target.startswith("-"):
+            Path(target).write_bytes(b"step")
+        return type("P", (), {"returncode": 0, "stderr": b""})()
+
+    monkeypatch.setattr(render_worker.subprocess, "run", fake_run)
+    monkeypatch.setattr(render_worker, "_probe_dimensions", lambda *a, **k: (1080, 1920), raising=False)
+
+    payload = {
+        "finish": {
+            "plan": {
+                "clips": [{"document_id": "d1", "in_sec": 0, "out_sec": 3}],
+                "output": {"width": 1080, "height": 1920, "fps": 30},
+                "overlays": [
+                    {"document_id": "s1", "start": 0, "end": 2, "width": 240,
+                     "anchor": "top_left"},
+                ],
+            },
+            "clips": ["http://x/clip1.mp4"],
+            "overlays": ["http://x/sticker.png"],
+            "ass": "",
+        },
+        "name": "overlay-test",
+    }
+    result = render_worker._run_finish(payload)
+    assert result["ok"] is True, result
+    assert "http://x/sticker.png" in downloaded
+    assert len(captured["overlay_paths"]) == 1
+    assert captured["overlay_paths"][0].endswith("overlay-0")
+
+
+def test_run_finish_without_overlays_passes_empty_list(monkeypatch):
+    """无 overlays 的计划：overlay_paths 传空列表（与 plan 长度一致），不报错。"""
+    monkeypatch.setenv("HYPERFRAMES_FFMPEG_PATH", "ffmpeg")
+    monkeypatch.setenv("HYPERFRAMES_FFPROBE_PATH", "ffprobe")
+    monkeypatch.setattr(render_worker, "_download_asset",
+                        lambda url, dest: Path(dest).write_bytes(b"asset"))
+    monkeypatch.setattr(render_worker, "_measure_loudness", lambda exe, src: -14.0)
+    monkeypatch.setattr(render_worker, "_probe_seconds", lambda exe, src: 3.0)
+    import internal.core.video.ffmpeg_finish as ffmpeg_finish_mod
+    monkeypatch.setattr(
+        ffmpeg_finish_mod, "build_clip_normalize_command",
+        lambda exe, *, source, output, clip, width, height, fps, transform_file=None:
+        ["ffmpeg", "-y", str(output)],
+    )
+    captured: dict = {}
+
+    def fake_finish_command(exe, **kwargs):
+        captured.update(kwargs)
+        Path(kwargs["output"]).write_bytes(b"FIN")
+        return ["ffmpeg", "-y", str(kwargs["output"])]
+
+    monkeypatch.setattr(ffmpeg_finish_mod, "build_finish_command", fake_finish_command)
+    def fake_run(cmd, **kw):
+        # 归一/装配步骤以「输出文件存在」判定成功——假 run 需落盘占位
+        target = str(cmd[-1])
+        if not target.startswith("-"):
+            Path(target).write_bytes(b"step")
+        return type("P", (), {"returncode": 0, "stderr": b""})()
+
+    monkeypatch.setattr(render_worker.subprocess, "run", fake_run)
+    payload = {
+        "finish": {
+            "plan": {
+                "clips": [{"document_id": "d1", "in_sec": 0, "out_sec": 3}],
+                "output": {"width": 1080, "height": 1920, "fps": 30},
+            },
+            "clips": ["http://x/clip1.mp4"],
+            "ass": "",
+        },
+    }
+    result = render_worker._run_finish(payload)
+    assert result["ok"] is True, result
+    assert captured["overlay_paths"] == []

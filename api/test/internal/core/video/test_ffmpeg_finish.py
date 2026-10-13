@@ -432,3 +432,147 @@ def test_unknown_grade_still_rejected_with_readable_message():
         normalize_plan({
             "clips": [{"document_id": "d1", "in_sec": 0, "out_sec": 3, "grade": "赛博朋克"}],
         })
+
+
+# ── 开场大标题（Title 双样式 ASS）与画中画覆盖层（2026-10-14 自主性优化） ────
+#
+# 背景：此前成片只有底部字幕、无开场大字标题、无画中画/贴纸层，且抽出音频被标成
+# video——不符合合格短视频规范。本轮给成片引擎补两层：cue.role=title → Title 样式；
+# plan.overlays → 叠加层（锚点定位 + 时间窗 + 循环铺满）。
+
+
+class TestCueRoleAndTitleStyle:
+    def test_cue_role_aliases(self):
+        from internal.core.video.ffmpeg_finish import normalize_cue_role
+
+        assert normalize_cue_role("title") == "title"
+        assert normalize_cue_role("标题") == "title"
+        assert normalize_cue_role("大标题") == "title"
+        assert normalize_cue_role("hook") == "title"
+        assert normalize_cue_role("字幕") == "subtitle"
+        assert normalize_cue_role("旁白") == "subtitle"
+        assert normalize_cue_role(None) == "subtitle"
+        assert normalize_cue_role("whatever") == "subtitle"
+
+    def test_normalize_plan_preserves_cue_role(self):
+        """守卫丢字段断链：role 必须穿过 normalize_plan（render_ass 靠它分流样式）。"""
+        plan = normalize_plan(_plan(
+            subtitles={"cues": [
+                {"start": 0, "end": 3, "text": "抄经静心", "role": "标题"},
+                {"start": 3, "end": 8, "text": "加入钰字辈合伙人"},
+            ]},
+        ))
+        cues = plan["subtitles"]["cues"]
+        assert cues[0]["role"] == "title"
+        assert cues[1]["role"] == "subtitle"
+
+    def test_render_ass_emits_title_style_on_top_layer(self):
+        ass = render_ass(
+            [
+                {"start": 0, "end": 3, "text": "抄经，一场静心", "role": "title"},
+                {"start": 3, "end": 8, "text": "加入钰字辈合伙人"},
+            ],
+            width=1080, height=1920,
+        )
+        assert "Style: Title," in ass
+        title_lines = [l for l in ass.splitlines() if ",Title," in l and l.startswith("Dialogue:")]
+        default_lines = [l for l in ass.splitlines() if ",Default," in l and l.startswith("Dialogue:")]
+        assert len(title_lines) == 1 and len(default_lines) == 1
+        # Title 用 layer=1（压在普通字幕之上）、顶部居中（Alignment=8）、大字（1920×7%≈134）
+        assert title_lines[0].startswith("Dialogue: 1,")
+        style_line = [l for l in ass.splitlines() if l.startswith("Style: Title,")][0]
+        fields = style_line.split(",")
+        assert int(fields[2]) == 134  # Fontsize ≈ 1920×7%
+        assert fields[18] == "8"      # Alignment 顶部居中
+        assert fields[15] == "3"      # BorderStyle=3（铺底框）
+
+    def test_title_wraps_at_8_chars(self):
+        ass = render_ass(
+            [{"start": 0, "end": 3, "text": "钰字辈合伙人女性共创平台欢迎你", "role": "title"}],
+            width=1080, height=1920,
+        )
+        dialogue = [l for l in ass.splitlines() if l.startswith("Dialogue:")][0]
+        body = dialogue.rsplit(",,", 1)[1]
+        assert len(body.split(chr(92) + "N")[0]) == 8
+
+
+class TestOverlayLayer:
+    def test_normalize_plan_overlays_defaults_and_validation(self):
+        plan = normalize_plan(_plan(overlays=[
+            {"document_id": "sticker1", "start": 2, "end": 6, "width": 300},
+        ]))
+        overlay = plan["overlays"][0]
+        assert overlay["anchor"] == "bottom_right"  # 缺省锚点
+        assert overlay["margin"] == 40
+        assert overlay["opacity"] == 1.0
+        assert overlay["width"] == 300
+
+    def test_overlay_width_minimum_and_max_count(self):
+        with pytest.raises(ValueError, match="width 至少"):
+            normalize_plan(_plan(overlays=[
+                {"document_id": "s", "start": 0, "end": 2, "width": 10},
+            ]))
+        with pytest.raises(ValueError, match="最多 6 个"):
+            normalize_plan(_plan(overlays=[
+                {"document_id": f"s{i}", "start": 0, "end": 2, "width": 200}
+                for i in range(7)
+            ]))
+
+    def test_overlay_position_anchors(self):
+        from internal.core.video.ffmpeg_finish import _overlay_position
+
+        ov = {"width": 200, "margin": 40, "anchor": "bottom_right"}
+        assert _overlay_position(ov, width=1080, height=1920) == (840, 1680)
+        ov["anchor"] = "top_left"
+        assert _overlay_position(ov, width=1080, height=1920) == (40, 40)
+        ov["anchor"] = "top_right"
+        assert _overlay_position(ov, width=1080, height=1920) == (840, 40)
+        ov["anchor"] = "center"
+        assert _overlay_position(ov, width=1080, height=1920) == (440, 860)
+        # 显式 x/y 优先于锚点
+        ov_xy = {"width": 200, "x": 111, "y": 222}
+        assert _overlay_position(ov_xy, width=1080, height=1920) == (111, 222)
+
+    def test_build_finish_command_overlay_chain(self):
+        plan = normalize_plan(_plan(overlays=[
+            {"document_id": "sticker1", "start": 2.0, "end": 6.0, "width": 300,
+             "anchor": "bottom_right"},
+        ]))
+        cmd = build_finish_command(
+            "ffmpeg", clip_paths=["/w/c1.mp4", "/w/c2.mp4"], clip_durations=[5.0, 5.0],
+            plan=plan, output="/w/out.mp4",
+            srt_path="/w/sub.ass", overlay_paths=["/w/ov0.png"],
+        )
+        # 覆盖层输入：循环铺满可见时间段
+        joined = " ".join(cmd)
+        assert "-stream_loop -1 -i /w/ov0.png" in joined, joined
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        # 缩放 + 时间对齐（贴纸 0 时刻 → 成片 start）+ 时间窗可见 + 结束后透传
+        assert "scale=300:-2" in graph
+        assert "setpts=PTS-STARTPTS+2.000/TB" in graph
+        assert "overlay=x=740:y=1580" in graph  # 1080-300-40, 1920-300-40
+        assert "enable='between(t,2.000,6.000)'" in graph
+        assert "eof_action=pass" in graph
+
+    def test_overlay_paths_must_match_plan(self):
+        plan = normalize_plan(_plan(overlays=[
+            {"document_id": "s1", "start": 0, "end": 2, "width": 200},
+        ]))
+        with pytest.raises(ValueError, match="一一对应"):
+            build_finish_command(
+                "ffmpeg", clip_paths=["/w/c1.mp4"], clip_durations=[5.0],
+                plan=plan, output="/w/out.mp4",
+            )
+
+    def test_overlay_sits_below_subtitles(self):
+        """字幕必须最后叠加（在最上层）：overlay 标签出现早于 subtitles 标签。"""
+        plan = normalize_plan(_plan(overlays=[
+            {"document_id": "s1", "start": 0, "end": 2, "width": 200},
+        ]))
+        cmd = build_finish_command(
+            "ffmpeg", clip_paths=["/w/c1.mp4", "/w/c2.mp4"], clip_durations=[5.0, 5.0],
+            plan=plan, output="/w/out.mp4",
+            srt_path="/w/sub.ass", overlay_paths=["/w/ov0.png"],
+        )
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        assert graph.index("overlay=") < graph.index("subtitles=filename=")

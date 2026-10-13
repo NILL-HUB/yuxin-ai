@@ -37,6 +37,7 @@ __all__ = [
     "compute_subtitle_style",
     "render_ass",
     "normalize_plan",
+    "normalize_cue_role",
     "parse_loudness_json",
     "parse_loudness_report",
     "atempo_chain",
@@ -74,6 +75,13 @@ _SAMPLE_RATE = 48000
 
 # 短视频平台安全区经验值（视频号/小红书底部 UI 会遮挡约 12% 高度）
 _SUBTITLE_FONT_RATIO = 0.032  # FontSize ≈ 输出高度 × 3.2%
+# 开场标题（hook 大字）比例：约 7% 高度、顶部居中、半透明底框（短视频开场 3 秒的常规做法）
+_TITLE_FONT_RATIO = 0.07
+_TITLE_MARGIN_V_RATIO = 0.10
+_TITLE_MAX_CHARS = 8
+# 贴纸/画中画：数量与最小宽度（防越界与滥用）
+_MAX_OVERLAYS = 6
+_OVERLAY_MIN_WIDTH = 60
 _SUBTITLE_MARGIN_V_RATIO = 0.12
 _SUBTITLE_MARGIN_H_RATIO = 0.06
 
@@ -198,7 +206,57 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
         end = float(cue.get("end") or 0.0)
         if end <= start:
             raise ValueError(f"subtitles.cues[{index}] 结束时间必须晚于开始时间")
-        normalized_cues.append({"start": start, "end": end, "text": text})
+        # role 必须透传：render_ass 按它分流 Title（开场大字）/ Default 两种样式；
+        # 这里丢弃会导致「模型写了 role=title 但成片没有大标题」（丢字段断链）。
+        normalized_cues.append(
+            {"start": start, "end": end, "text": text, "role": normalize_cue_role(cue.get("role"))}
+        )
+
+    # 注意：上面的 clips 循环把 raw 复用成了最后一个 clip，这里必须读函数入参 plan
+    overlays_raw = plan.get("overlays") or []
+    if isinstance(overlays_raw, dict):
+        overlays_raw = [overlays_raw]
+    if not isinstance(overlays_raw, list):
+        raise ValueError("overlays 必须是数组（每项 {document_id,start,end,width,anchor}）")
+    if len(overlays_raw) > _MAX_OVERLAYS:
+        raise ValueError(f"贴纸/画中画最多 {_MAX_OVERLAYS} 个（收到 {len(overlays_raw)}）")
+    overlays: list[dict[str, Any]] = []
+    for index, item in enumerate(overlays_raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"overlays[{index}] 必须是对象")
+        document_id = str(item.get("document_id") or "").strip()
+        if not document_id:
+            raise ValueError(f"overlays[{index}].document_id 不能为空")
+        try:
+            start = float(item.get("start") or 0.0)
+            end = float(item.get("end") or 0.0)
+            overlay_width = int(item.get("width") or 0)
+        except (TypeError, ValueError):
+            raise ValueError(f"overlays[{index}] 的 start/end/width 必须是数字") from None
+        if end <= start:
+            raise ValueError(f"overlays[{index}] 的 end 必须晚于 start")
+        if overlay_width < _OVERLAY_MIN_WIDTH:
+            raise ValueError(
+                f"overlays[{index}].width 至少 {_OVERLAY_MIN_WIDTH}px（收到 {overlay_width}）"
+            )
+        anchor_name = str(item.get("anchor") or "bottom_right").strip().lower()
+        if anchor_name not in _OVERLAY_ANCHORS:
+            anchor_name = "bottom_right"  # 未知锚点按右下（与 _overlay_position 同口径）
+        try:
+            opacity = float(item.get("opacity") if item.get("opacity") is not None else 1.0)
+        except (TypeError, ValueError):
+            opacity = 1.0
+        overlays.append({
+            "document_id": document_id,
+            "start": max(0.0, start),
+            "end": end,
+            "width": overlay_width,
+            "anchor": anchor_name,
+            "margin": max(0, int(item.get("margin") or 40)),
+            "opacity": max(0.05, min(1.0, opacity)),
+            "x": item.get("x"),
+            "y": item.get("y"),
+        })
 
     output = plan.get("output") or {}
     width = int(output.get("width") or 1080)
@@ -212,6 +270,7 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
     return {
         "clips": clips,
         "transitions": {"type": transition_type, "duration_sec": duration},
+        "overlays": overlays,
         "audio": {
             "loudness_lufs": loudness,
             "denoise": bool(audio.get("denoise", True)),
@@ -318,6 +377,23 @@ def compute_subtitle_style(width: int, height: int) -> str:
     )
 
 
+# cue.role → ASS 样式名（单一权威：渲染与校验共用；别名/大小写不敏感）
+_CUE_ROLE_ALIASES = {
+    "subtitle": "subtitle", "字幕": "subtitle", "正文": "subtitle", "旁白": "subtitle",
+    "title": "title", "标题": "title", "大标题": "title", "开场": "title", "hook": "title",
+}
+
+
+def normalize_cue_role(value: Any) -> str:
+    """cue.role 归一；未知值按 subtitle 处理（不阻断出片）。
+
+    为什么容忍别名：模型常写「标题/大标题/hook」这类自然说法，硬拒只会让它重试到迭代超限
+    （与调色预设别名同一教训）。
+    """
+    raw = str(value or "").strip().lower().replace("_", "").replace("-", "")
+    return _CUE_ROLE_ALIASES.get(raw, "subtitle")
+
+
 def render_ass(
     cues: list[dict[str, Any]],
     *,
@@ -337,6 +413,9 @@ def render_ass(
     font_size = max(24, int(round(height * _SUBTITLE_FONT_RATIO)))
     margin_v = max(40, int(round(height * _SUBTITLE_MARGIN_V_RATIO)))
     margin_h = max(24, int(round(width * _SUBTITLE_MARGIN_H_RATIO)))
+    # 开场标题（hook 大字）：约 7% 高度、顶部居中、半透明底框——短视频开场 3 秒的常规做法
+    title_size = max(40, int(round(height * _TITLE_FONT_RATIO)))
+    title_margin_v = max(60, int(round(height * _TITLE_MARGIN_V_RATIO)))
     header = "\n".join(
         [
             "[Script Info]",
@@ -353,6 +432,10 @@ def render_ass(
             "Style: Default,"
             f"{font_name},{font_size},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
             f"-1,0,0,0,100,100,0,0,1,3,1,2,{margin_h},{margin_h},{margin_v},1",
+            # 开场标题：加粗大字、顶部居中、半透明黑底框（对齐=8 顶部居中，BorderStyle=3 铺底框）
+            "Style: Title,"
+            f"{font_name},{title_size},&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
+            f"-1,0,0,0,100,100,2,0,3,4,1,8,{margin_h},{margin_h},{title_margin_v},1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -367,8 +450,14 @@ def render_ass(
         end = _ass_timestamp(float(cue.get("end") or 0.0))
         if end == start:
             continue
+        role = normalize_cue_role(cue.get("role"))
+        if role == "title":
+            # 标题走 Title 样式（大字 + 顶部底框），行宽更紧；layer=1 保证压在字幕之上
+            style, limit, layer = "Title", min(max_chars_per_line, _TITLE_MAX_CHARS), 1
+        else:
+            style, limit, layer = "Default", max_chars_per_line, 0
         lines.append(
-            f"Dialogue: 0,{start},{end},Default,,0,0,0,,{_wrap_cjk(text, max_chars_per_line)}"
+            f"Dialogue: {layer},{start},{end},{style},,0,0,0,,{_wrap_cjk(text, limit)}"
         )
     return "\n".join(lines) + "\n"
 
@@ -571,6 +660,37 @@ def build_loudness_normalize_command(
     ]
 
 
+_OVERLAY_ANCHORS = ("top_left", "top_right", "bottom_left", "bottom_right", "center")
+
+
+def _overlay_position(overlay: dict[str, Any], *, width: int, height: int) -> tuple[int, int]:
+    """计算贴纸左上角坐标：显式 x/y 优先，否则按锚点 + 边距推导。
+
+    为什么提供锚点：模型按像素写坐标很容易算错（画面尺寸/贴纸尺寸都要心里有数）；
+    写 `anchor: "bottom_right"` 则语义明确、不会越界（锚点算法保证在画面内）。
+    """
+    if overlay.get("x") is not None and overlay.get("y") is not None:
+        x = max(0, min(int(width - 1), int(overlay["x"])))
+        y = max(0, min(int(height - 1), int(overlay["y"])))
+        return x, y
+    anchor = str(overlay.get("anchor") or "bottom_right").strip().lower()
+    if anchor not in _OVERLAY_ANCHORS:
+        anchor = "bottom_right"
+    margin = max(0, int(overlay.get("margin") or 40))
+    # 贴纸宽度已知、高度按等比（scale=-2）——这里用宽度保守估算占位高度
+    ow = int(overlay["width"])
+    oh = ow  # 保守：按方形估位，避免底部/右侧越界
+    if anchor == "top_left":
+        return margin, margin
+    if anchor == "top_right":
+        return max(0, width - ow - margin), margin
+    if anchor == "bottom_left":
+        return margin, max(0, height - oh - margin)
+    if anchor == "center":
+        return max(0, (width - ow) // 2), max(0, (height - oh) // 2)
+    return max(0, width - ow - margin), max(0, height - oh - margin)
+
+
 def build_finish_command(
     ffmpeg_exe: str,
     *,
@@ -581,6 +701,7 @@ def build_finish_command(
     srt_path: str | None = None,
     bgm_path: str | None = None,
     bgm_gain_db: float = 0.0,
+    overlay_paths: list[str] | None = None,
 ) -> list[str]:
     """装配成片（一次编码）：转场 + 首尾 fade + 安全区字幕 + 音频拼接 + BGM 混音 + 响度归一。
 
@@ -604,11 +725,20 @@ def build_finish_command(
     inputs: list[str] = []
     for path in clip_paths:
         inputs += ["-i", str(path)]
+    overlay_plan = list(plan.get("overlays") or [])
+    overlay_paths = list(overlay_paths or [])
+    if len(overlay_paths) != len(overlay_plan):
+        raise ValueError("overlay_paths 必须与 plan.overlays 一一对应")
+    overlay_input_index: list[int] = []
+    for path in overlay_paths:
+        # 循环铺满其可见时间段（图片=单帧循环，视频=循环播放）；音频丢弃
+        inputs += ["-stream_loop", "-1", "-i", str(path)]
+        overlay_input_index.append(len(clip_paths) + len(overlay_input_index))
     bgm_input_index = None
     if bgm_path:
         if audio_plan["bgm"] and audio_plan["bgm"]["loop"]:
             inputs += ["-stream_loop", "-1"]
-        bgm_input_index = len(clip_paths)
+        bgm_input_index = len(clip_paths) + len(overlay_input_index)
         inputs += ["-i", str(bgm_path)]
 
     filters: list[str] = []
@@ -638,6 +768,29 @@ def build_finish_command(
         f"fade=t=out:st={tail_start:.3f}:d={_TAIL_FADE_SEC}[vout]"
     )
     video_out = "vout"
+
+    # 画中画/贴纸层：在**字幕之前**叠加（字幕始终在最上层，避免被贴纸压住）
+    for index, overlay in enumerate(overlay_plan):
+        input_index = overlay_input_index[index]
+        x, y = _overlay_position(overlay, width=width, height=height)
+        chain = [f"scale={int(overlay['width'])}:-2"]
+        opacity = float(overlay.get("opacity") or 1.0)
+        if opacity < 0.999:
+            chain.append(f"colorchannelmixer=aa={opacity:.2f}")
+        # 时间对齐：贴纸自身的 0 时刻对应成片 start；只在其时间段内可见
+        chain += [
+            "format=yuva420p",
+            f"setpts=PTS-STARTPTS+{float(overlay['start']):.3f}/TB",
+        ]
+        filters.append(f"[{input_index}:v]" + ",".join(chain) + f"[ovl{index}]")
+        label = f"vovl{index}"
+        filters.append(
+            f"[{video_out}][ovl{index}]overlay=x={x}:y={y}"
+            f":enable='between(t,{float(overlay['start']):.3f},{float(overlay['end']):.3f})'"
+            f":eof_action=pass[{label}]"
+        )
+        video_out = label
+
     if srt_path:
         # 显式 ASS（PlayRes=输出尺寸，见 render_ass）：字号/边距/换行全部确定性，
         # 不再走 force_style（其 FontSize 以脚本默认 PlayRes 为基准，实测字幕爆框）

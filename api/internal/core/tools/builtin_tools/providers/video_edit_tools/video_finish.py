@@ -53,8 +53,11 @@ class VideoFinishInput(BaseModel):
         description=(
             "编辑计划：{clips:[{document_id,in_sec,out_sec,speed,stabilize,denoise,grade}],"
             " transitions:{type,duration_sec},"
+            " overlays:[{document_id,start,end,width,anchor,margin,opacity}]"
+            "（画中画/贴纸层；anchor 取 top_left/top_right/bottom_left/bottom_right/center）,"
             " audio:{loudness_lufs,denoise,highpass_hz,bgm:{document_id,gain_db,duck,loop,in_sec,fade_out_sec}},"
-            " subtitles:{cues:[{start,end,text}],safe_area},"
+            " subtitles:{cues:[{start,end,text,role}],safe_area}"
+            "（role=title 的条目渲染为开场大标题，其余为底部字幕）,"
             " output:{width,height,fps,name}}"
         ),
     )
@@ -72,6 +75,10 @@ class VideoFinishTool(BaseTool):
         "计划里只写「用哪段、取哪几秒、什么风格」，不要写 ffmpeg 命令。"
         "成片规范：每段 2–5 秒且首尾干净；转场 0.3–0.5 秒；字幕每行 ≤14 字；"
         "全片统一调色预设；BGM 默认 -18dB + ducking；整片 20–40 秒。"
+        "**合格成片还应包含**：① 开场 3 秒内的大标题（subtitles.cues 里给该条加 role=title，"
+        "顶部大字带底框）；② BGM（用户没说不要就必须有；可用 video_asset_clean 从素材抽音频）；"
+        "③ 需要贴纸/画中画/表情包时用 overlays 叠加（anchor 指定位置、width 指定宽度、"
+        "start/end 指定出现时间窗）。"
     )
     args_schema: type[BaseModel] = VideoFinishInput
     account_id: str = ""
