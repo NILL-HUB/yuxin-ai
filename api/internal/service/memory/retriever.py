@@ -70,6 +70,8 @@ from internal.service.memory.metrics import MetricsCollector
 
 logger = logging.getLogger(__name__)
 
+from internal.service.memory.fulltext_query import sanitize_fulltext_query
+
 
 @dataclass
 class RetrievalRoute:
@@ -666,6 +668,12 @@ class MemoryRetriever:
         if view_filter is not None and not view_filter[0]:
             return []  # 视图限制下无允许标签（全部非法视图名）→ fail-closed
 
+        # Lucene 查询串必须清洗：用户原文里的 `：`/`（）`/`/` 等会让索引解析失败
+        # （实测 52U00 → 整条 BM25 召回静默返回空）。无有效词元时直接跳过本分支。
+        lucene_query = sanitize_fulltext_query(query)
+        if not lucene_query:
+            return []
+
         try:
             owner = MemoryOwnerKey.parse(owner_key)
             label_clause = self._view_label_clause("node", view_filter)
@@ -696,7 +704,7 @@ class MemoryRetriever:
             with driver.session() as session:
                 result = session.run(
                     cypher,
-                    {"query": query, "top_k": top_k, **owner.neo4j_props(), **time_binds},
+                    {"query": lucene_query, "top_k": top_k, **owner.neo4j_props(), **time_binds},
                 )
                 records = list(result)
 
@@ -914,6 +922,10 @@ class MemoryRetriever:
         if driver is None:
             return []
 
+        lucene_query = sanitize_fulltext_query(query)
+        if not lucene_query:
+            return []
+
         try:
             owner = MemoryOwnerKey.parse(owner_key)
             time_clause = ""
@@ -940,7 +952,7 @@ class MemoryRetriever:
             with driver.session() as session:
                 result = session.run(
                     cypher,
-                    {"query": query, "top_k": top_k, **owner.neo4j_props(), **time_binds},
+                    {"query": lucene_query, "top_k": top_k, **owner.neo4j_props(), **time_binds},
                 )
                 records = list(result)
 

@@ -35,6 +35,8 @@ from pkg.sqlalchemy import SQLAlchemy
 
 logger = logging.getLogger(__name__)
 
+from internal.service.memory.fulltext_query import sanitize_fulltext_query
+
 
 class _LLMJudgeResult(BaseModel):
     """LLM 实体同一性判定结构化输出。"""
@@ -206,7 +208,12 @@ class EntityResolver:
                         "fulltext_score": 0.0,
                     }
 
-                # 全文索引补充（按主体归属过滤确保多用户隔离）
+                # 全文索引补充（按主体归属过滤确保多用户隔离）。
+                # 查询串必须走统一清洗：Lucene 语法字符（括号/冒号等）会让索引解析失败，
+                # 实体名里带「（某某）」这类注释时尤其常见。
+                lucene_query = sanitize_fulltext_query(entity_name)
+                if not lucene_query:
+                    raise ValueError("实体名清洗后为空，跳过全文补充")
                 try:
                     fulltext_result = session.run(
                         "CALL db.index.fulltext.queryNodes('entityFullText', $query) "
@@ -215,7 +222,7 @@ class EntityResolver:
                         "AND node.is_active = true "
                         "RETURN node.node_id AS node_id, node.name AS name, "
                         "node.summary AS summary, score",
-                        query=entity_name,
+                        query=lucene_query,
                         **owner_binds,
                     )
                     for row in fulltext_result:
