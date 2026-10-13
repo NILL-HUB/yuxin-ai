@@ -5,6 +5,7 @@ from internal.exception import FailException
 from internal.lib.helper import add_attribute
 
 from ..atlascloud_shared import persist_remote_video, submit_generation_task, wait_for_prediction
+from ..video_result import build_video_result
 
 
 class AtlasCloudViduQ3TurboTextToVideoArgsSchema(BaseModel):
@@ -96,29 +97,28 @@ def _generate_video(
     if not outputs:
         raise FailException("视频生成失败：未返回视频结果")
 
-    result_lines = [
-        "✓ 成功生成视频",
-        f"模型: {model}",
-        f"分辨率: {normalized_resolution}",
-        f"时长: {normalized_duration} 秒",
-        f"比例: {normalized_aspect_ratio}",
-        f"运动幅度: {normalized_movement_amplitude}",
-        f"音频: {'是' if bool(generate_audio) else '否'}",
-        f"BGM: {'是' if bool(bgm) else '否'}",
-        f"种子: {normalized_seed}",
-        "",
-    ]
-
-    for idx, video_url in enumerate(outputs, 1):
-        persisted_url = persist_remote_video(
+    assets = [
+        persist_remote_video(
             video_url,
             source="atlascloud-vidu-q3-turbo",
+            account_id=kwargs.get("account_id"),
         )
-        result_lines.append(f"视频 {idx}:")
-        result_lines.append(f"  URL: {persisted_url}")
-        result_lines.append("")
-
-    return "\n".join(result_lines).rstrip()
+        for video_url in outputs
+    ]
+    return build_video_result(
+        assets,
+        model=model,
+        message=(
+            f"已生成视频（{normalized_resolution}，{normalized_duration} 秒，"
+            f"{normalized_aspect_ratio}）。"
+        ),
+        extra={
+            "resolution": normalized_resolution,
+            "duration": normalized_duration,
+            "aspect_ratio": normalized_aspect_ratio,
+            "seed": normalized_seed,
+        },
+    )
 
 
 @add_attribute("args_schema", AtlasCloudViduQ3TurboTextToVideoArgsSchema)

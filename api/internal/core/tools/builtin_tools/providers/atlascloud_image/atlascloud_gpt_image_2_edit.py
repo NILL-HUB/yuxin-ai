@@ -10,6 +10,7 @@ from ..atlascloud_shared import (
     submit_generation_task,
     wait_for_prediction,
 )
+from ..image_result import build_image_result
 
 
 class AtlasCloudGPTImage2EditArgsSchema(BaseModel):
@@ -72,26 +73,24 @@ def _edit_image(
     if not outputs:
         raise FailException("图像编辑失败：未返回图像结果")
 
-    result_lines = [
-        "✓ 成功编辑图片",
-        f"模型: {model}",
-        f"尺寸: {normalized_size}",
-        f"质量: {normalized_quality}",
-        f"保留细节: {'是' if bool(input_fidelity) else '否'}",
-        "",
-    ]
-
-    for idx, image_url in enumerate(outputs, 1):
-        persisted_url = persist_remote_image(
+    assets = [
+        persist_remote_image(
             image_url,
             source="atlascloud-gpt-image-2-edit",
             account_id=kwargs.get("account_id"),
         )
-        result_lines.append(f"结果图片 {idx}:")
-        result_lines.append(f"  URL: {persisted_url}")
-        result_lines.append("")
-
-    return "\n".join(result_lines).rstrip()
+        for image_url in outputs
+    ]
+    return build_image_result(
+        assets,
+        model=model,
+        message=f"已按要求完成图像编辑（尺寸 {normalized_size}，质量 {normalized_quality}）。",
+        extra={
+            "size": normalized_size,
+            "quality": normalized_quality,
+            "input_fidelity": bool(input_fidelity),
+        },
+    )
 
 
 @add_attribute("args_schema", AtlasCloudGPTImage2EditArgsSchema)

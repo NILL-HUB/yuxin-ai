@@ -5,6 +5,7 @@ from internal.exception import FailException
 from internal.lib.helper import add_attribute
 
 from ..atlascloud_shared import persist_remote_image, submit_generation_task, wait_for_prediction
+from ..image_result import build_image_result
 
 
 class AtlasCloudGPTImage2TextToImageArgsSchema(BaseModel):
@@ -52,25 +53,20 @@ def _generate_image(prompt: str, size: str = "1024x1024", quality: str = "medium
     if not outputs:
         raise FailException("图像生成失败：未返回图像结果")
 
-    result_lines = [
-        "✓ 成功生成图片",
-        f"模型: {model}",
-        f"尺寸: {normalized_size}",
-        f"质量: {normalized_quality}",
-        "",
-    ]
-
-    for idx, image_url in enumerate(outputs, 1):
-        persisted_url = persist_remote_image(
+    assets = [
+        persist_remote_image(
             image_url,
             source="atlascloud-gpt-image-2-text-to-image",
             account_id=kwargs.get("account_id"),
         )
-        result_lines.append(f"图片 {idx}:")
-        result_lines.append(f"  URL: {persisted_url}")
-        result_lines.append("")
-
-    return "\n".join(result_lines).rstrip()
+        for image_url in outputs
+    ]
+    return build_image_result(
+        assets,
+        model=model,
+        message=f"已按描述生成图片（尺寸 {normalized_size}，质量 {normalized_quality}）。",
+        extra={"size": normalized_size, "quality": normalized_quality},
+    )
 
 
 @add_attribute("args_schema", AtlasCloudGPTImage2TextToImageArgsSchema)

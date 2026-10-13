@@ -499,3 +499,87 @@ def test_build_subtitle_payload_raises_readable_error_when_no_timeline(monkeypat
             account=SimpleNamespace(id="acc"), knowledge_base_id="kb", document_id="doc",
             cues=None, name="",
         )
+
+
+# ── 音频产物入库标记（2026-10-13 实测：抽出音频被标成 video → 模型当画面素材） ──
+
+
+def test_store_local_artifact_audio_uses_m4a_and_media_type(monkeypatch):
+    """抽出的音频必须以 .m4a + media_type=audio 入库（BGM 素材可被检索/识别）。"""
+    svc = VideoEditService.__new__(VideoEditService)
+    captured = {}
+
+    def fake_store_output(*, account, video_path, name, base=None, media_type="video"):
+        captured["suffix"] = Path(video_path).suffix
+        captured["media_type"] = media_type
+        captured["bytes"] = Path(video_path).read_bytes()
+        return {"document_id": "doc-1"}
+
+    monkeypatch.setattr(svc, "_store_output", fake_store_output)
+    result = svc.store_local_artifact(
+        account=SimpleNamespace(id="acc-1"),
+        content=b"audio-bytes",
+        name="佛歌片段",
+        media_type="audio",
+    )
+    assert result["document_id"] == "doc-1"
+    assert captured["suffix"] == ".m4a"
+    assert captured["media_type"] == "audio"
+    assert captured["bytes"] == b"audio-bytes"
+
+
+def test_store_local_artifact_defaults_to_video(monkeypatch):
+    svc = VideoEditService.__new__(VideoEditService)
+    captured = {}
+
+    def fake_store_output(*, account, video_path, name, base=None, media_type="video"):
+        captured["suffix"] = Path(video_path).suffix
+        captured["media_type"] = media_type
+        return {"document_id": "doc-2"}
+
+    monkeypatch.setattr(svc, "_store_output", fake_store_output)
+    svc.store_local_artifact(account=SimpleNamespace(id="acc-1"), content=b"v", name="成片")
+    assert captured["suffix"] == ".mp4"
+    assert captured["media_type"] == "video"
+
+
+def test_store_render_output_audio_sets_audio_media_type(monkeypatch):
+    """知识库服务层：store_render_output(media_type=audio) 的 mime 与文档标记同源。"""
+    from internal.service.knowledge_base_service import KnowledgeBaseService
+
+    svc = KnowledgeBaseService.__new__(KnowledgeBaseService)
+    captured = {}
+
+    class FakeCos:
+        def upload_bytes(self, *, filename, content, account_id, mime_type, allow_overflow):
+            captured["mime_type"] = mime_type
+            captured["allow_overflow"] = allow_overflow
+            return SimpleNamespace(id="f-1")
+
+    class FakeBase:
+        id = "kb-1"
+
+    monkeypatch.setattr(svc, "_get_cos_service", lambda: FakeCos())
+    monkeypatch.setattr(svc, "create", lambda model, **kw: captured.update(kw) or SimpleNamespace(id="doc-9"))
+    monkeypatch.setattr(
+        svc,
+        "_get_knowledge_indexing_service",
+        lambda: SimpleNamespace(build_document=lambda *a, **k: None),
+    )
+
+    import tempfile
+    from pathlib import Path as _P
+
+    with tempfile.TemporaryDirectory() as work:
+        path = _P(work) / "bgm.m4a"
+        path.write_bytes(b"audio")
+        doc = svc.store_render_output(
+            account=SimpleNamespace(id="acc-1"),
+            video_path=path,
+            name="BGM",
+            base=FakeBase(),
+            media_type="audio",
+        )
+    assert doc.id == "doc-9"
+    assert captured["mime_type"] == "audio/mp4"
+    assert captured["media_type"] == "audio"

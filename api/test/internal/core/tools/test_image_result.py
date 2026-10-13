@@ -61,27 +61,36 @@ def test_extra_fields_are_flattened():
     assert payload["input_image_count"] == 2
 
 
-def test_persist_and_build_result_falls_back_to_original_url():
-    calls: list[str] = []
+def test_persist_and_build_result_carries_file_id_and_falls_back(monkeypatch):
+    """产物必须带 `id`（UploadFile 主键）：小钰靠它把生成图建档入知识库当画中画素材；
+    持久化失败时回退原始地址（仍要有图可看）。"""
+    from internal.core.tools.builtin_tools.providers import generated_asset_persistence
 
-    def _persist(url, *, source, account_id=None):
-        calls.append(url)
+    def _fake_persist(url, *, source, account_id=None, **kwargs):
         if url.endswith("bad.png"):
             raise RuntimeError("storage down")
-        return f"https://cos/{url.rsplit('/', 1)[-1]}"
+        return {
+            "url": f"https://cos/{url.rsplit('/', 1)[-1]}",
+            "id": "uf-123",
+            "name": "qwen-image_abc.png",
+            "extension": "png",
+        }
+
+    monkeypatch.setattr(generated_asset_persistence, "persist_remote_image", _fake_persist)
 
     payload = json.loads(
         persist_and_build_result(
             ["https://up/good.png", "https://up/bad.png"],
-            persist=_persist,
             source="qwen-image-edit-2509",
             model="Qwen/Qwen-Image-Edit-2509",
             account_id="acc-1",
         )
     )
 
-    assert calls == ["https://up/good.png", "https://up/bad.png"]
     assert [item["url"] for item in payload["artifacts"]] == [
         "https://cos/good.png",
         "https://up/bad.png",
     ]
+    # 成功落库的那张带 file_id（→ artifact.id）；失败回退的那张没有 id
+    assert payload["artifacts"][0]["id"] == "uf-123"
+    assert "id" not in payload["artifacts"][1]

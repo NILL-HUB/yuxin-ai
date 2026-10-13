@@ -192,7 +192,13 @@ class VideoEditService:
         return docs
 
     def _store_output(
-        self, *, account: Any, video_path: Path, name: str, base: Any = None
+        self,
+        *,
+        account: Any,
+        video_path: Path,
+        name: str,
+        base: Any = None,
+        media_type: str = "video",
     ) -> dict:
         """把剪辑产物写入知识库（默认成品库；`base` 可指定，用于把加工后的素材放回素材库）。
 
@@ -206,7 +212,8 @@ class VideoEditService:
 
         service = injector.get(KnowledgeBaseService)
         document = service.store_render_output(
-            account=account, video_path=video_path, name=name, base=base
+            account=account, video_path=video_path, name=name, base=base,
+            media_type=media_type,
         )
         result = {"document_id": str(document.id)}
         artifact = service.build_output_artifact(document)
@@ -437,6 +444,22 @@ class VideoEditService:
                 raise VideoEditError(f"BGM 素材不存在：document_id={bgm_plan['document_id']}")
             bgm_url = self._document_download_url(docs[0])
 
+        overlay_urls: list[str] = []
+        for index, overlay in enumerate(normalized.get("overlays") or []):
+            kb_uuid, doc_uuid = self._resolve_item_refs(
+                account_id=account_id,
+                kb_ref=str(overlay.get("knowledge_base_id") or default_kb),
+                document_ref=overlay["document_id"],
+            )
+            docs = self._load_source_documents(
+                account=account, knowledge_base_id=kb_uuid, document_ids=[doc_uuid]
+            )
+            if not docs:
+                raise VideoEditError(
+                    f"贴纸/画中画素材不存在：document_id={overlay['document_id']}"
+                )
+            overlay_urls.append(self._document_download_url(docs[0]))
+
         ass_text = ""
         if normalized["subtitles"]["cues"]:
             ass_text = render_ass(
@@ -449,6 +472,7 @@ class VideoEditService:
             "plan": normalized,
             "clips": clip_urls,
             "bgm": bgm_url,
+            "overlays": overlay_urls,
             "ass": ass_text,
             "name": str(name or normalized["output"]["name"] or "成片").strip(),
         }
@@ -606,7 +630,13 @@ class VideoEditService:
         }
 
     def store_local_artifact(
-        self, *, account: Any, content: bytes, name: str, base: Any = None
+        self,
+        *,
+        account: Any,
+        content: bytes,
+        name: str,
+        base: Any = None,
+        media_type: str = "video",
     ) -> dict[str, Any]:
         """把本机回传的产物字节写入知识库（默认成品库；`base` 可指定目标知识库）。
 
@@ -616,10 +646,13 @@ class VideoEditService:
         if not content:
             raise VideoEditError("本机回传的产物为空")
         with tempfile.TemporaryDirectory(prefix="video-finish-store-") as work:
-            target = Path(work) / "output.mp4"
+            # 扩展名随媒体类型：音频存 .m4a（标成 .mp4 会让下游把它当视频素材）
+            suffix = "m4a" if str(media_type) == "audio" else "mp4"
+            target = Path(work) / f"output.{suffix}"
             target.write_bytes(content)
             return self._store_output(
-                account=account, video_path=target, name=name, base=base
+                account=account, video_path=target, name=name, base=base,
+                media_type=media_type,
             )
 
     # ── 自动字幕：时间轴解析 ─────────────────────────────────────────────

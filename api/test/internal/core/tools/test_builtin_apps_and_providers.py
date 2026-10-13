@@ -6,7 +6,6 @@ import pytest
 from langchain_core.tools import StructuredTool
 
 from internal.exception import FailException
-from internal.core.tools.builtin_tools.providers.dalle.dalle3 import Dalle3ArgsSchema, dalle3
 from internal.core.tools.builtin_tools.providers.atlascloud_video.atlascloud_seedance_2_0 import (
     atlascloud_seedance_2_0_text_to_video,
 )
@@ -127,7 +126,6 @@ def test_builtin_tool_factories_should_construct_wrapped_tools(monkeypatch):
     google_module = importlib.import_module("internal.core.tools.builtin_tools.providers.google.google_serper")
     ddg_module = importlib.import_module("internal.core.tools.builtin_tools.providers.duckduckgo.duckduckgo_search")
     wiki_module = importlib.import_module("internal.core.tools.builtin_tools.providers.wikipedia.wikipedia_search")
-    dalle_module = importlib.import_module("internal.core.tools.builtin_tools.providers.dalle.dalle3")
     captured = {}
 
     class _FakeGoogleWrapper:
@@ -148,33 +146,19 @@ def test_builtin_tool_factories_should_construct_wrapped_tools(monkeypatch):
         def __init__(self, **kwargs):
             captured["wiki"] = kwargs
 
-    class _FakeDalleWrapper:
-        def __init__(self, **kwargs):
-            captured["dalle_wrapper"] = kwargs
-
-    class _FakeDalleTool:
-        def __init__(self, **kwargs):
-            captured["dalle_tool"] = kwargs
-
     monkeypatch.setattr(google_module, "GoogleSerperAPIWrapper", _FakeGoogleWrapper)
     monkeypatch.setattr(google_module, "GoogleSerperRun", _FakeGoogleRun)
     monkeypatch.setattr(ddg_module, "DuckDuckGoSearchRun", _FakeDDGRun)
     monkeypatch.setattr(wiki_module, "WikipediaAPIWrapper", _FakeWikipediaWrapper)
     monkeypatch.setattr(wiki_module, "WikipediaQueryRun", _FakeWikipediaRun)
-    monkeypatch.setattr(dalle_module, "DallEAPIWrapper", _FakeDalleWrapper)
-    monkeypatch.setattr(dalle_module, "OpenAIDALLEImageGenerationTool", _FakeDalleTool)
 
     google_serper()
     duckduckgo_search()
     wikipedia_search()
-    dalle3(size="1024x1024")
 
     assert captured["google"]["args_schema"] is GoogleSerperArgsSchema
     assert captured["ddg"]["args_schema"] is DDGInput
     assert isinstance(captured["wiki"]["api_wrapper"], _FakeWikipediaWrapper)
-    assert captured["dalle_wrapper"]["model"] == "dall-e-3"
-    assert captured["dalle_wrapper"]["size"] == "1024x1024"
-    assert captured["dalle_tool"]["args_schema"] is Dalle3ArgsSchema
 
 
 def test_gaode_weather_factory_should_return_tool_instance():
@@ -212,10 +196,15 @@ def test_qwen_image_tool_should_persist_generated_image_url(monkeypatch):
     monkeypatch.setattr(
         qwen_module,
         "persist_remote_image",
-        lambda image_url, source, account_id=None: captured.update(
+        lambda image_url, source, account_id=None, **kwargs: captured.update(
             {"url": image_url, "source": source, "account_id": account_id}
         )
-        or "https://cos.example.com/generated.png",
+        or {
+            "url": "https://cos.example.com/generated.png",
+            "id": "uf-42",
+            "name": "qwen-image_abc.png",
+            "extension": "png",
+        },
     )
 
     result = _generate_image("上海初夏旅行穿搭", account_id="acc-1")
@@ -229,6 +218,8 @@ def test_qwen_image_tool_should_persist_generated_image_url(monkeypatch):
     assert payload["ok"] is True
     assert payload["artifacts"][0]["url"] == "https://cos.example.com/generated.png"
     assert payload["artifact"]["url"] == "https://cos.example.com/generated.png"
+    # file_id 必须透传成 artifact.id：小钰靠它把生成图建档入知识库当画中画素材
+    assert payload["artifact"]["id"] == "uf-42"
 
 
 def test_qwen_image_tool_should_raise_when_persistence_failed(monkeypatch):

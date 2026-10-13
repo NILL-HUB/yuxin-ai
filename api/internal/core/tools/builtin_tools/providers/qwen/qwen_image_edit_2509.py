@@ -5,7 +5,7 @@ from internal.exception import FailException
 from internal.lib.helper import add_attribute
 from internal.service.language_model_service import LanguageModelService
 from ..image_result import build_image_result
-from .image_persistence import persist_remote_image
+from ..generated_asset_persistence import persist_remote_image
 
 
 class QwenImageEdit2509ArgsSchema(BaseModel):
@@ -75,9 +75,9 @@ def _edit_image(prompt: str, image: str, image2: str = "", image3: str = "", **k
             raise FailException("图像编辑失败：未返回图像数据")
 
         # 逐张持久化到平台存储（原图可能过期），再走统一产物信封回传
-        image_urls: list[str] = []
+        assets: list[dict] = []
         for img in data["images"]:
-            image_urls.append(
+            assets.append(
                 persist_remote_image(
                     img.get("url", ""),
                     source="qwen-image-edit-2509",
@@ -87,7 +87,7 @@ def _edit_image(prompt: str, image: str, image2: str = "", image3: str = "", **k
 
         timings = data.get("timings") or {}
         return build_image_result(
-            [{"url": url} for url in image_urls],
+            assets,
             model="Qwen/Qwen-Image-Edit-2509",
             message=f"已按要求完成图像编辑（输入 {image_count} 张图），结果图可直接查看或下载。",
             extra={

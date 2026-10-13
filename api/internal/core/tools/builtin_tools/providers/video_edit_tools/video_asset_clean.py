@@ -223,6 +223,8 @@ class VideoAssetCleanTool(BaseTool):
                         content=audio_fetched["content"],
                         name=str(local.get("audio_name") or f"{clean_payload['name']}-音频"),
                         base=base,
+                        # 音频必须标 audio：否则会被当视频素材（实测缺陷）
+                        media_type="audio",
                     )
                     payload["audio_document_id"] = audio_stored.get("document_id")
                 except Exception as exc:  # noqa: BLE001

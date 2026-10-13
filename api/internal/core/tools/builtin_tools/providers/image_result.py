@@ -81,7 +81,6 @@ def build_image_result(
 def persist_and_build_result(
     image_urls: list[str],
     *,
-    persist,
     source: str,
     model: str = "",
     message: str = "",
@@ -89,18 +88,33 @@ def persist_and_build_result(
     extra: dict[str, Any] | None = None,
     error: str = "",
 ) -> str:
-    """先逐张持久化再构造回传信封（`persist` 为持久化函数，保持各 provider 复用同一实现）。"""
+    """先逐张持久化（统一走 generated_asset_persistence）再构造回传信封。
+
+    产物必须带 `id`（UploadFile 主键）：小钰要把它建档入知识库当画中画/贴纸素材，
+    而 `upload_to_knowledge_base` 只认 file_id——丢 id 会让「生成的图用不上」。
+    """
+    from .generated_asset_persistence import persist_remote_image
+
     persisted: list[dict[str, Any]] = []
     for index, raw_url in enumerate(image_urls or [], start=1):
         url = str(raw_url or "").strip()
         if not url:
             continue
         try:
-            stored_url = persist(url, source=source, account_id=account_id)
+            asset = persist_remote_image(url, source=source, account_id=account_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图片持久化失败（第 %s 张），回退原始地址: %s", index, exc)
-            stored_url = url
-        persisted.append({"url": str(stored_url or url), "name": f"{source}-{index}.png"})
+            asset = {"url": url, "name": f"{source}-{index}.png"}
+        item: dict[str, Any] = {
+            "url": str(asset.get("url") or url),
+            "name": str(asset.get("name") or f"{source}-{index}.png"),
+        }
+        if asset.get("id"):
+            item["id"] = str(asset["id"])
+        for key in ("mime_type", "extension"):
+            if asset.get(key):
+                item[key] = asset[key]
+        persisted.append(item)
     return build_image_result(
         persisted, model=model, message=message, extra=extra, error=error
     )

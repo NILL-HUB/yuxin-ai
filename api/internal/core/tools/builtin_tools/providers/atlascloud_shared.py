@@ -1,14 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
 import time
-import uuid
-from urllib.parse import urlparse
 
 import requests
 
-from internal.core.ports.storage_port import ObjectStoragePort
 from internal.exception import FailException
 from internal.service.tool_credential_resolver import get_tool_credential, get_tool_setting
 
@@ -230,132 +226,10 @@ def _extract_output_urls(node: object) -> list[str]:
     return deduplicated
 
 
-def _guess_extension(asset_url: str, content_type: str, *, kind: str) -> str:
-    """根据 URL 或内容类型猜测文件扩展名。"""
-    parsed = urlparse(str(asset_url or ""))
-    extension = os.path.splitext(parsed.path)[1].strip().lower().lstrip(".")
-
-    if kind == "video":
-        allowed_extensions = {"mp4", "webm", "mov", "mkv", "avi", "gif"}
-        default_extension = "mp4"
-    else:
-        allowed_extensions = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif"}
-        default_extension = "png"
-
-    if extension in allowed_extensions:
-        return extension
-
-    normalized_content_type = str(content_type or "").lower()
-    if "svg" in normalized_content_type and "svg" in allowed_extensions:
-        return "svg"
-    if "jpeg" in normalized_content_type or "jpg" in normalized_content_type:
-        return "jpg"
-    if "png" in normalized_content_type:
-        return "png"
-    if "webp" in normalized_content_type and "webp" in allowed_extensions:
-        return "webp"
-    if "gif" in normalized_content_type and "gif" in allowed_extensions:
-        return "gif"
-    if "bmp" in normalized_content_type and "bmp" in allowed_extensions:
-        return "bmp"
-    if "avif" in normalized_content_type and "avif" in allowed_extensions:
-        return "avif"
-    if "mp4" in normalized_content_type:
-        return "mp4"
-    if "webm" in normalized_content_type:
-        return "webm"
-    if "quicktime" in normalized_content_type or "mov" in normalized_content_type:
-        return "mov"
-    if "x-msvideo" in normalized_content_type or "avi" in normalized_content_type:
-        return "avi"
-    if "matroska" in normalized_content_type or "mkv" in normalized_content_type:
-        return "mkv"
-
-    return default_extension
-
-
-def _persist_remote_asset(
-    asset_url: str,
-    *,
-    source: str,
-    folder: str,
-    kind: str,
-    storage_port: ObjectStoragePort | None = None,
-    account_id=None,
-) -> str:
-    """下载 Atlas Cloud 生成的远程资源并保存。
-
-    提供 ``account_id`` 时建 UploadFile 记录并入文件中心（`产物/`，计配额）；
-    未提供时维持原行为（只落对象、不建记录）。
-    """
-    if not asset_url:
-        raise FailException("Atlas Cloud 生成失败：未返回资源 URL")
-
-    response = requests.get(asset_url, timeout=120)
-    response.raise_for_status()
-
-    extension = _guess_extension(
-        asset_url,
-        response.headers.get("Content-Type", ""),
-        kind=kind,
-    )
-    filename = f"{source}_{uuid.uuid4().hex}.{extension}"
-    if account_id:
-        from app.http.module import injector
-        from internal.service.file_center_service import FileCenterService
-
-        return injector.get(FileCenterService).save_generated_asset(
-            account_id,
-            filename=filename,
-            content=response.content,
-            folder=folder,
-        )["url"]
-    if storage_port is not None:
-        return storage_port.upload_bytes_without_record(
-            filename=filename,
-            content=response.content,
-            folder=folder,
-        )
-    from app.http.module import injector
-    from internal.service.storage.runtime_storage_service import RuntimeStorageProxy
-    return injector.get(RuntimeStorageProxy).upload_bytes_without_record(
-        filename=filename,
-        content=response.content,
-        folder=folder,
-    )
-
-
-def persist_remote_image(
-    image_url: str,
-    *,
-    source: str,
-    storage_port: ObjectStoragePort | None = None,
-    account_id=None,
-) -> str:
-    """下载图像并保存到 COS。"""
-    return _persist_remote_asset(
-        image_url,
-        source=source,
-        folder="generated-images",
-        kind="image",
-        storage_port=storage_port,
-        account_id=account_id,
-    )
-
-
-def persist_remote_video(
-    video_url: str,
-    *,
-    source: str,
-    storage_port: ObjectStoragePort | None = None,
-    account_id=None,
-) -> str:
-    """下载视频并保存到 COS。"""
-    return _persist_remote_asset(
-        video_url,
-        source=source,
-        folder="generated-videos",
-        kind="video",
-        storage_port=storage_port,
-        account_id=account_id,
-    )
+# 生成资产落库（下载 → 存储 → 文件中心记录）统一走 providers/generated_asset_persistence.py
+# （单一权威）。此处 re-export 保持既有导入路径可用，禁止再在本文件内另写一份实现。
+from .generated_asset_persistence import (  # noqa: E402  (re-export)
+    guess_asset_extension as _guess_extension,
+    persist_remote_image,
+    persist_remote_video,
+)

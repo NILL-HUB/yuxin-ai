@@ -5,7 +5,7 @@ from internal.exception import FailException
 from internal.lib.helper import add_attribute
 from internal.service.language_model_service import LanguageModelService
 from ..image_result import build_image_result
-from .image_persistence import persist_remote_image
+from ..generated_asset_persistence import persist_remote_image
 
 
 class QwenImageTextToImageArgsSchema(BaseModel):
@@ -63,9 +63,9 @@ def _generate_image(prompt: str, **kwargs) -> str:
         if "images" not in data or len(data["images"]) == 0:
             raise FailException("图像生成失败：未返回图像数据")
 
-        image_urls: list[str] = []
+        assets: list[dict] = []
         for img in data["images"]:
-            image_urls.append(
+            assets.append(
                 persist_remote_image(
                     img.get("url", ""),
                     source="qwen-image",
@@ -75,7 +75,7 @@ def _generate_image(prompt: str, **kwargs) -> str:
 
         timings = data.get("timings") or {}
         return build_image_result(
-            [{"url": url} for url in image_urls],
+            assets,
             model="Qwen/Qwen-Image",
             message="已按描述生成图片，可直接查看或下载。",
             extra={"inference_seconds": timings.get("inference"), "seed": data.get("seed")},

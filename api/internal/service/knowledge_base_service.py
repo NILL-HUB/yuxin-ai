@@ -478,13 +478,18 @@ class KnowledgeBaseService(BaseService):
         video_path,
         name: str,
         base: KnowledgeBase | None = None,
+        media_type: str = DocumentMediaType.VIDEO.value,
     ) -> KnowledgeDocument:
-        """把渲染成品写入成品库并建索引（设计 §4）。
+        """把渲染/加工产物写入知识库并建索引（设计 §4）。
 
         这是**系统写入**路径，供渲染链路调用，因此**不**经过
         `_assert_not_render_output_base`（那条只拦用户手动上传）。
 
-        步骤：取/建成品库 → MP4 落 COS → 建 KnowledgeDocument → 触发索引。
+        `media_type` 决定素材类型标记：默认 video；**抽出的音频必须传 audio**
+        （2026-10-13 实测缺陷：音频被标成 video，模型据此把音频当画面素材用，
+        也看不出素材库里哪些是可作 BGM 的音频）。
+
+        步骤：取/建目标库 → 文件落 COS → 建 KnowledgeDocument → 触发索引。
         索引不可省：不建索引的成品检索不到，「可复用」即落空。
         """
         path = Path(video_path)
@@ -496,11 +501,12 @@ class KnowledgeBaseService(BaseService):
         content = path.read_bytes()
         # 成品是系统写入，按设计 §6.3 走「宽让」配额：剩余 > 0 即放行（允许溢出），
         # 避免因配额差一点让整轮渲染白干；恰好为 0 仍拒绝。
+        mime_type = "audio/mp4" if media_type == DocumentMediaType.AUDIO.value else "video/mp4"
         upload_file = self._get_cos_service().upload_bytes(
             filename=path.name,
             content=content,
             account_id=account.id,
-            mime_type="video/mp4",
+            mime_type=mime_type,
             allow_overflow=True,
         )
 
@@ -514,7 +520,7 @@ class KnowledgeBaseService(BaseService):
             source_id=str(upload_file.id),
             upload_file_id=upload_file.id,
             partition_id=None,
-            media_type=DocumentMediaType.VIDEO.value,
+            media_type=media_type,
             parse_profile={},
             metadata_={
                 "upload_file_id": str(upload_file.id),
@@ -606,7 +612,13 @@ class KnowledgeBaseService(BaseService):
         if normalized not in allowed:
             raise ValidateErrorException(
                 f"当前知识库不允许上传 .{normalized} 文件",
-                {"file": [f"板块类型 {base_type} 允许的扩展名：{'/'.join(allowed)}"]},
+                {
+                    "file": [
+                        f"板块类型 {base_type} 允许的扩展名：{'/'.join(allowed)}",
+                        "如需在同一库混放视频/音频/图片素材（剪辑素材、BGM、贴纸/画中画），"
+                        "请改用 mixed（混合）板块的知识库，或新建混合库后再上传。",
+                    ]
+                },
             )
 
     def assert_upload_allowed(self, knowledge_base_id, extension: str, account: Account) -> KnowledgeBase:
