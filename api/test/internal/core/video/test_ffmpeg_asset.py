@@ -32,7 +32,9 @@ def test_crop_delogo_scale_sharpen_chain():
     vf = cmd[cmd.index("-vf") + 1]
     assert "crop=iw-4-0:ih-0-120:4:0" in vf
     assert "delogo=x=20:y=40:w=260:h=90" in vf
-    assert "scale=1080:1920:flags=lanczos" in vf
+    # 保比例缩放 + 补边（避免硬缩拉伸画面）
+    assert "scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos" in vf
+    assert "pad=1080:1920:(ow-iw)/2:(oh-ih)/2" in vf
     assert "unsharp=5:5:0.8" in vf
     # 素材加工不改声音：音频直接复制，避免无谓的有损重编码
     assert cmd[cmd.index("-c:a") + 1] == "copy"

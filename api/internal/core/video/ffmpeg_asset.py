@@ -178,8 +178,14 @@ def build_clean_command(
     for box in normalized["delogo"]:
         filters.append(f"delogo=x={box['x']}:y={box['y']}:w={box['w']}:h={box['h']}")
     if normalized["width"]:
+        # 保比例缩放 + 补边（与出片管线的「统一规格」同一惯例）：直接 scale=W:H 会拉伸
+        # ——实测 1440x2560 裁掉下边 90 后为 1440x2470，硬缩到 1080x1920 会横向压 3.5%。
         filters.append(
-            f"scale={normalized['width']}:{normalized['height']}:flags=lanczos"
+            f"scale={normalized['width']}:{normalized['height']}"
+            ":force_original_aspect_ratio=decrease:flags=lanczos"
+        )
+        filters.append(
+            f"pad={normalized['width']}:{normalized['height']}:(ow-iw)/2:(oh-ih)/2"
         )
     elif normalized["scale"]:
         filters.append(f"scale=iw*{normalized['scale']:.4f}:ih*{normalized['scale']:.4f}:flags=lanczos")
