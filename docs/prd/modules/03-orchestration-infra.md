@@ -892,3 +892,28 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 **实测结果（修复后，容器内真实链路）**：审批事件到达前端 → 自动确认 **HTTP 200 / 1.1s**（修复前 500 或 30s+）→ 工具执行 → 流 **25.5s 正常结束**；审批记录 `conversation_id/message_id` 均非空。
 
 **同批前端修复**：助手消息底部的耗时与算力**只在任务完成后回显一次**（流式期间不显示）——此前耗时随每个事件更新，观感像"从任务开始就跳秒"，用户在长任务里无法判断还要等多久（见 §15.10）。
+
+### 15.12 短信审批通道（腾讯云，2026-10-14 新增）
+
+**定位 = 决策与反馈通道**（不是"又一条推送"，也不是短信聊天）：审批创建时除 WS 与系统推送外，向已绑定手机号发送**模板化短信**（含短码），用户可直接回复 **`Y{短码}` / `N{短码}`** 决议，或回复自由文本作为「意见/指示」注入助手会话——对未安装 App 的用户，这是唯一低门槛的触达与输入面。
+
+**下行（出站）**：
+
+- 接入点：`notify_confirmation_required`（WS / 系统推送之外的第三通道）；`SmsNotifyService.notify_confirmation` 四重门控——通道配置（`sms_config.provider` + `notification_template_code`）× 用户开关（`account.sms_notify_enabled`，**默认开**）× 手机号已验证 × 24 小时频控（`tool_confirmation.sms_notified_at` 计数，上限 5 条）——任一不满足即跳过（best-effort，失败只记录，发送成功才写频控锚点）；
+- 模板（需向运营商报备；「回复 Y/N」交互引导文案属审核灰区，**须先试审**）：`【钰见我】您有一项操作待确认：{1}。编号 {2}，回复 Y{2} 同意、N{2} 拒绝。`
+- **短码 = 审批 uuid hex 前 6 位**（账号维度匹配；模板要求回复带短码，避免多待决并存时误批）。
+
+**上行（入站）**：`POST /sms/tx-callback/<callback_secret>`（腾讯云「回复回调配置」，每腾讯云账号仅 1 个 URL；路径密钥由 admin 短信配置自动生成、常数时间比较）→ `SmsReplyService.handle_inbound`：
+
+1. **决议**（`同意/拒绝/Y/N + 6 位短码`，大小写不敏感）→ 按手机号反查账号 → 短码精确匹配 pending 审批 → 复用 `ToolConfirmationService.confirm/cancel`（幂等）；**回复裸 Y 不决议任何一条**（防「在等 A 却批了 B」）；
+2. **自由文本** → 作为「来自短信的意见/指示」注入助手会话（`InvokeFrom.SMS`，后台守护线程，仿 `ApprovalResumeService._dispatch`；会话来源按 chat 的归一策略标记）。
+
+**配置与安全**：`sms_config`（admin 短信配置页扩展）新增 `notification_template_code` 与 `callback_secret`；`access_key/access_secret` 对齐 push_config——**落库 Fernet、admin 读取固定哨兵掩码（回传不覆盖）、历史明文兼容读取**；腾讯云必填 `SmsSdkAppId`（此前构建器恒空、模板参数写死单 `{code}`，均已修复为多变量）。推送通道同时收敛为 `_PUSH_PROVIDERS` 注册表（单一权威，哨兵测试防漂移）。
+
+**注册强制手机号**：功能开关 `AUTH_REQUIRE_PHONE_AT_REGISTER`（admin 功能开关页；**默认关**——保持开发测试通道现状，生产开启）。开启时 `direct` / 邮箱码两条注册通道经**单一入口** `AccountService.ensure_registration_phone_requirement` 强制「有效手机号 + 注册验证码（`PHONE_REGISTER_SCENE`）+ 未被占用」，建号即写 `phone_verified_at`；组合校验要求先启用 `AUTH_PHONE_ENABLED`。
+
+**用户开关**：审批中心页头「短信通知」开关（**默认开启、可关闭**；手机 APP 审批页将来复用同一接口 `POST /account/sms-notify`）。
+
+**上线前置（代码之外）**：① 腾讯云短信开通（企业实名）+ 签名/通知模板报备（**先提交"回复 Y/N"文案试审**；被拒则退化为"请到 App 处理"模板，上行能力不受影响）；② 控制台配置回复回调 URL（`https://<域名>/api/sms/tx-callback/<secret>`，须公网可达）；③ admin 填凭证与模板 ID 并打开开关；④ 存量手机号覆盖率低（当前 92 账号仅 1 个绑定手机号），需配合绑定引导；⑤ 前端注册表单补手机号+验证码字段（后端已就绪）。
+
+**频控红线与选型依据**（2026-10-14 调研）：同一手机号 **2 条/天**（腾讯云默认）是硬天花板——逐事件推送必被运营商拦截，故只做审批级低频事件；**阿里云国内短信无上行 API**（选型腾讯云的决定性理由，上行回调每账号限 1 个 URL）；工信部 **74 号令（2026-05-01 施行）**要求商业性短信留存同意证据与唯一退订文案「拒收请回复 R」；自由文本下行在模板报备制下无合规落点（半双工设计：用户可自由说，系统只能模板化说）。
