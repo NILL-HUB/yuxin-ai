@@ -1615,3 +1615,57 @@ def test_observe_tool_output_injection_is_silent_for_ordinary_output():
     FunctionCallAgent._observe_tool_output_injection(
         output=object(), tool_name="probe", task_id=""
     )
+
+
+def test_failed_tool_should_disclose_same_family_alternatives():
+    """失败换同类（披露式）：同族工具被披露，跨族不相关工具不出现。"""
+    from types import SimpleNamespace
+
+    tools = [
+        SimpleNamespace(name="video_concat", description="拼接多个视频片段"),
+        SimpleNamespace(name="video_trim", description="裁剪视频片段"),
+        SimpleNamespace(name="video_finish", description="成片精修，多路合成"),
+        SimpleNamespace(name="web_search", description="联网搜索网页信息"),
+    ]
+    agent = _new_function_call_agent(
+        _NodeLLM(features=[]), _build_agent_config(tools=tools)
+    )
+
+    result = agent._append_alternative_tool_hint("工具执行出错: 找不到素材", "video_concat")
+
+    assert "可尝试的同类工具" in result
+    assert "video_trim" in result or "video_finish" in result
+    assert "web_search" not in result
+
+
+def test_failed_tool_without_alternatives_returns_original_result():
+    from types import SimpleNamespace
+
+    tools = [
+        SimpleNamespace(name="video_concat", description="拼接多个视频片段"),
+        SimpleNamespace(name="web_search", description="联网搜索网页信息"),
+    ]
+    agent = _new_function_call_agent(
+        _NodeLLM(features=[]), _build_agent_config(tools=tools)
+    )
+
+    original = "工具执行出错: xxx"
+    assert agent._append_alternative_tool_hint(original, "video_concat") == original
+
+
+def test_same_family_alternatives_skip_skill_prompt_loaders():
+    """同类披露不推荐技能指引加载器（加载器不是任务的替代执行路径）。"""
+    from types import SimpleNamespace
+
+    tools = [
+        SimpleNamespace(name="skill__gh__pr", description="GitHub PR 工具"),
+        SimpleNamespace(name="skill_prompt__gh", description="GitHub 技能指引加载器"),
+        SimpleNamespace(name="skill__gh__issue", description="GitHub issue 工具"),
+    ]
+    agent = _new_function_call_agent(
+        _NodeLLM(features=[]), _build_agent_config(tools=tools)
+    )
+
+    result = agent._append_alternative_tool_hint("工具执行出错: api 限流", "skill__gh__pr")
+    assert "skill__gh__issue" in result
+    assert "skill_prompt__gh" not in result

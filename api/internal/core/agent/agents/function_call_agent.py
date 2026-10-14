@@ -1092,6 +1092,15 @@ class FunctionCallAgent(BaseAgent):
                 # 6.添加错误工具信息
                 tool_result = f"工具执行出错: {str(e)}"
 
+            if tool_failed:
+                # 失败换同类（披露式）：附上本轮已挂载的同类工具，让模型下一轮有依据
+                # 换工具，而不是反复调用同一个失败工具（实测案例：同一失败工具连调
+                # 4 次把迭代预算耗尽）。只披露、不自动替换——是否该换依赖任务语义，
+                # 交模型判断；且替代从**已挂载**工具中选，零新增权限面。
+                tool_result = self._append_alternative_tool_hint(
+                    str(tool_result), str(tool_call.get("name") or "")
+                )
+
             # 用户面进度：工具执行结果（与上面 running 同一 event_id）
             if tool_failed or invoke_started_at is not None:
                 self._publish_tool_progress(
@@ -1728,6 +1737,106 @@ class FunctionCallAgent(BaseAgent):
         if len(parts) == 3:
             return parts[2]
         return normalized.replace("-", "_").replace(" ", "_")
+
+    # ------------------------------------------------------------------
+    # 失败换同类（披露式）
+    # ------------------------------------------------------------------
+
+    _MAX_ALTERNATIVE_TOOLS: ClassVar[int] = 2
+    _ALTERNATIVE_DESC_CHARS: ClassVar[int] = 40
+    _CROSS_FAMILY_SIMILARITY_THRESHOLD: ClassVar[float] = 0.25
+
+    def _append_alternative_tool_hint(self, tool_result: str, failed_name: str) -> str:
+        """失败结果追加同类工具披露（找不到同类时原样返回）。"""
+        alternatives = self._find_alternative_tools(failed_name)
+        if not alternatives:
+            return tool_result
+        rendered = "；".join(
+            f"{name}（{desc}）" if desc else name for name, desc in alternatives
+        )
+        return f"{tool_result}\n可尝试的同类工具（本轮已挂载）：{rendered}"
+
+    def _find_alternative_tools(self, failed_name: str) -> list[tuple[str, str]]:
+        """在已挂载工具中找与失败工具同类的替代（族前缀 + 字符 bigram 相似度）。
+
+        为什么限定在**已挂载**工具：它们已过治理/权限校验、可直接调用，替换不引入
+        新的授权面；未挂载的同类工具走「按能力申请」（request_more_tools）路径，
+        不在本披露范围。族前缀示例：`video_trim`→`video`、`skill__x__y`→`skill__x`、
+        `mcp__provider__tool`→`mcp__provider`。
+        """
+        tools = [
+            tool
+            for tool in (getattr(self.agent_config, "tools", None) or [])
+            if tool is not None
+        ]
+        if len(tools) <= 1:
+            return []
+
+        failed_name = str(failed_name or "")
+        failed_family = self._tool_name_family(failed_name)
+        failed_tool = next(
+            (
+                tool
+                for tool in tools
+                if str(getattr(tool, "name", "") or "") == failed_name
+            ),
+            None,
+        )
+        failed_text = self._tool_similarity_text(failed_tool, failed_name)
+
+        scored: list[tuple[float, str, str]] = []
+        for tool in tools:
+            name = str(getattr(tool, "name", "") or "")
+            if (
+                not name
+                or name == failed_name
+                or name.startswith(self._PROMPT_ONLY_SKILL_LOADER_PREFIX)
+            ):
+                continue
+            same_family = bool(failed_family) and self._tool_name_family(name) == failed_family
+            similarity = self._char_bigram_similarity(
+                failed_text, self._tool_similarity_text(tool, name)
+            )
+            if not same_family and similarity < self._CROSS_FAMILY_SIMILARITY_THRESHOLD:
+                continue
+            score = (1.0 if same_family else 0.0) + similarity
+            description = str(getattr(tool, "description", "") or "")
+            scored.append((score, name, description[: self._ALTERNATIVE_DESC_CHARS]))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [(name, desc) for _, name, desc in scored[: self._MAX_ALTERNATIVE_TOOLS]]
+
+    @staticmethod
+    def _tool_name_family(name: str) -> str:
+        """工具名的族前缀（命名族相同视为强同类）。"""
+        text = str(name or "")
+        if "__" in text:
+            parts = text.split("__")
+            return "__".join(parts[:2]) if len(parts) >= 2 else text
+        return text.split("_", 1)[0] if "_" in text else ""
+
+    @staticmethod
+    def _tool_similarity_text(tool: Any, fallback_name: str) -> str:
+        if tool is None:
+            return fallback_name
+        name = str(getattr(tool, "name", "") or fallback_name)
+        description = str(getattr(tool, "description", "") or "")
+        return f"{name} {description}"
+
+    @staticmethod
+    def _char_bigram_similarity(left: str, right: str) -> float:
+        """字符 bigram Jaccard 相似度（中英混合文本通用的轻量口径）。"""
+
+        def _bigrams(text: str) -> set[str]:
+            compact = re.sub(r"[^0-9a-zA-Z\u4e00-\u9fff]+", "", text or "")
+            if len(compact) < 2:
+                return {compact} if compact else set()
+            return {compact[i : i + 2] for i in range(len(compact) - 1)}
+
+        left_set, right_set = _bigrams(left), _bigrams(right)
+        if not left_set or not right_set:
+            return 0.0
+        return len(left_set & right_set) / len(left_set | right_set)
 
     @staticmethod
     def _observe_tool_output_injection(*, output: Any, tool_name: str, task_id: str) -> None:
