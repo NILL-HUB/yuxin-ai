@@ -1696,6 +1696,24 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 双源保护：admin 改过的 `source=custom` 不被 YAML 覆盖）。
 
 ---
+## 11F9. 平台工具面：登录态 / 我的作品 / 草稿 / 发布（2026-10-14）
+
+| 工具 | 作用 | 关键语义 |
+| --- | --- | --- |
+| `platform_login` | 查平台登录态 | 未登录给「桌面扫码」可执行指引 + `user_action`（对话内卡片） |
+| `platform_my_works` | 读**自己账号**的作品链接 | 设备端带登录态浏览、服务端解析；未登录 `login_required`（不静默抓公开内容） |
+| `platform_save_draft` | 成片 → 待发布草稿 | 标题/正文/话题/封面；改内容即回 draft（支持"让小钰改进"） |
+| `platform_list_drafts` | 草稿列表 | 按平台/状态过滤，发布前确认目标 |
+| `platform_publish` | 审批后发布 | **高风险 + 每次必确认**；默认**半自动**（填好内容停在发布按钮前） |
+
+- 登录态：`platform_session`（加密存储、脱敏接口、桌面 persist 分区复用）；判据是
+  **页面 URL 是否仍在登录页**（实测未登录也会下发会话 cookie，不能用 cookie 判登录）。
+- 发布执行：桌面端 `/platform action=publish` → 打开发布页 → CDP `DOM.setFileInputFiles`
+  塞入**本机成片**（无需下载）→ 填标题/正文（话题 `#话题` 追加）→ 默认不点发布。
+  选择器集中在 `desktop/platform-works.js::PUBLISH_CONFIGS`（页面变化只改一处）。
+- 草稿文件位置：成片在**本地知识库**时只在用户电脑上（`platform_draft.local_path`），
+  云端库时走文档 `document_id`；草稿本身不复制文件。
+
 ## 11G0. 知识库存储位置（本地 / 云端）与产物落本机（2026-10-14）
 
 用户需求：「用户可以自己选择是存本地还是存云端，存本地则不需要消耗云端存储容量；
