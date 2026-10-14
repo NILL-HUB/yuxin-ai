@@ -89,6 +89,12 @@ export type TaskProgressPayload = {
   reason?: string
   text?: string
   duration_ms?: number
+  /** 工具声明的「需要用户当场做的动作」（如平台登录扫码）→ 对话内渲染成可点击卡片 */
+  user_action?: {
+    type?: string
+    platform?: string
+    platform_name?: string
+  }
 }
 
 /** 从 thought 中解析用户面进度载荷（非进度事件返回 null）。 */

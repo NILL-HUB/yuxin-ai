@@ -76,6 +76,12 @@ class PlatformMyWorksTool(BaseTool):
             )
 
         if not result.get("ok"):
+            # 未登录：带上 user_action，让对话内直接出现「打开登录」卡片（无需用户找入口）
+            if result.get("login_required"):
+                result["user_action"] = {
+                    "type": "platform_login",
+                    "platform": str(result.get("platform") or platform or "").strip(),
+                }
             return json.dumps(result, ensure_ascii=False)
 
         works = list(result.get("works") or [])[: max(1, min(50, int(limit or 10)))]

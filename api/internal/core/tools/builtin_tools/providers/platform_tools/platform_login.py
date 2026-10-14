@@ -102,6 +102,13 @@ class PlatformLoginTool(BaseTool):
         }
         if pending:
             names = "、".join(item["name"] for item in pending)
+            # 声明「需要用户当场做一个动作」：前端在**对话内**渲染成可点击卡片
+            # （不必让用户自己去面板里找入口）。首个未登录平台即动作目标。
+            payload["user_action"] = {
+                "type": "platform_login",
+                "platform": pending[0]["platform"],
+                "platform_name": pending[0]["name"],
+            }
             payload["action_required"] = (
                 f"{names} 尚未登录：请在**桌面客户端**打开「平台登录」并扫码（手机 App 扫码即可），"
                 "登录态会保存在你的电脑上并复用；登录完成后再让我继续。"

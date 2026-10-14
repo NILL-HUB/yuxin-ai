@@ -485,8 +485,13 @@ class FunctionCallAgent(BaseAgent):
         tool: Any = None,
         reason: str = "",
         duration_ms: int = 0,
+        user_action: dict | None = None,
     ) -> None:
-        """发布用户面工具步骤进度（与 agent_action 同 event_id，原地更新 running→success/error）。"""
+        """发布用户面工具步骤进度（与 agent_action 同 event_id，原地更新 running→success/error）。
+
+        `user_action`：工具结果里声明的「需要用户当场做的动作」透传到进度载荷，
+        前端渲染成对话内可点击卡片（如平台登录扫码）。
+        """
         self.agent_queue_manager.publish(
             state["task_id"],
             build_tool_progress_thought(
@@ -497,8 +502,35 @@ class FunctionCallAgent(BaseAgent):
                 status=status,
                 reason=reason,
                 duration_ms=duration_ms,
+                user_action=user_action,
             ),
         )
+
+    @staticmethod
+    def _extract_user_action(tool_result: Any) -> dict | None:
+        """从工具结果 JSON 里取 `user_action`（通用约定，不针对具体工具）。
+
+        约定：工具结果若含 `{"user_action": {"type": "...", ...}}`，视为「需要用户做一个动作」，
+        由本方法提升到进度载荷 → 前端在对话内渲染成可操作卡片。工具侧只负责声明，
+        不在结果里塞 UI 细节（前端按 type 决定渲染）。
+        """
+        if not isinstance(tool_result, str):
+            return None
+        text = tool_result.strip()
+        if not text.startswith("{"):
+            return None
+        try:
+            import json as _json
+
+            payload = _json.loads(text)
+        except Exception:  # noqa: BLE001 - 非 JSON 结果没有动作声明
+            return None
+        if not isinstance(payload, dict):
+            return None
+        action = payload.get("user_action")
+        if isinstance(action, dict) and str(action.get("type") or "").strip():
+            return action
+        return None
 
     def _tools_node(self, state: AgentState) -> AgentState:
         """工具执行节点"""
@@ -1074,6 +1106,9 @@ class FunctionCallAgent(BaseAgent):
                         if invoke_started_at is not None
                         else 0
                     ),
+                    # 工具声明「需要用户做个动作」（如平台登录）→ 提升到进度载荷，
+                    # 前端渲染成对话内可点击卡片
+                    user_action=self._extract_user_action(tool_result),
                 )
 
             # 任务拆解卡：todo 是产品内待办唯一权威，成功执行后按**结果中的全量清单**
