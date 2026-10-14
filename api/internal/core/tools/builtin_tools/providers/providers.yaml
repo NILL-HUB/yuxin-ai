@@ -215,6 +215,13 @@
   background: "#F1F5F9"
   category: search
   created_at: 1789000000
+- name: platform_tools
+  label: 内容平台
+  description: 内容平台（小红书等）登录态：查状态、引导扫码登录
+  icon: icon.png
+  background: "#FDE68A"
+  category: other
+  created_at: 1722498386
 - name: knowledge_base_tools
   label: 知识库工具
   description: 知识库板块管理能力，支持 Agent 在对话内为用户创建素材/资料库板块。

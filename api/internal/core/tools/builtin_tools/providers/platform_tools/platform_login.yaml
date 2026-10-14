@@ -1,0 +1,17 @@
+name: platform_login
+label: 平台登录态
+description: 查看内容平台（小红书等）登录状态；未登录时给出「在桌面客户端扫码登录」的可执行指引。
+params:
+- name: platform
+  label: 平台（xhs=小红书，留空=全部）
+  type: string
+  required: false
+task_keywords:
+- 小红书登录
+- 平台登录
+- 扫码登录
+- 登录状态
+- 我的账号
+- 发布到小红书
+- 平台账号
+- platform login
