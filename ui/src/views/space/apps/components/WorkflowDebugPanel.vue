@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
+import { formatDuration } from '@/utils/duration'
 import { useDebugWorkflowApp } from '@/hooks/use-app'
 
 // 1.组件类型定义
@@ -64,7 +65,7 @@ const nodeStatusColorMap: Record<string, string> = {
 const totalElapsedDisplay = computed(() => {
   const val = workflowState.value.total_elapsed
   if (val === undefined || val === null) return '-'
-  return `${val.toFixed(3)}s`
+  return formatDuration(val, t)
 })
 
 const nodeCountDisplay = computed(() => {
@@ -224,9 +225,10 @@ const formatJson = (obj: unknown): string => {
   }
 }
 
+// 耗时统一走 utils/duration.ts 权威实现（秒源；禁止自写 `${val.toFixed(3)}s`）
 const formatElapsed = (val?: number): string => {
   if (val === undefined || val === null) return '-'
-  return `${val.toFixed(3)}s`
+  return formatDuration(Number(val), t)
 }
 
 // 9.弹窗关闭时重置状态

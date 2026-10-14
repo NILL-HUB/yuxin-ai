@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDuration } from '@/utils/duration'
 import { useGetWorkflowRuns } from '@/hooks/use-workflow-run'
 import type { WorkflowRun, WorkflowRunStatus, WorkflowTriggerSource } from '@/models/workflow-run'
 import WorkflowRunReplayPanel from './WorkflowRunReplayPanel.vue'
@@ -36,10 +37,10 @@ const triggerLabelKey: Record<WorkflowTriggerSource, string> = {
   api: 'appStudio.debug.executionHistory.trigger.api',
 }
 
-// 5.格式化耗时（秒）
+// 5.格式化耗时（秒，统一走 utils/duration.ts 权威实现）
 const formatElapsed = (val: number | undefined | null): string => {
   if (val === undefined || val === null) return '-'
-  return `${Number(val).toFixed(3)}s`
+  return formatDuration(Number(val), t)
 }
 
 // 6.格式化创建时间（ISO 字符串）

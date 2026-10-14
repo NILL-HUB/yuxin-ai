@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDuration } from '@/utils/duration'
 import {
   useGetWorkflowNodeExecutions,
   useGetWorkflowRun,
@@ -87,7 +88,7 @@ const formatJson = (obj: unknown): string => {
 
 const formatElapsed = (val: number | undefined | null): string => {
   if (val === undefined || val === null) return '-'
-  return `${Number(val).toFixed(3)}s`
+  return formatDuration(Number(val), t)
 }
 
 const formatCreatedAt = (val: string | null | undefined): string => {
