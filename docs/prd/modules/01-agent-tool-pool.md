@@ -615,6 +615,37 @@ Agent 池第一阶段复用现有 App：
 
 按需语义（消费端既有行为）：正文只注入**当前轮**（`SystemMessage` 插在既有系统消息之后）、按 `skill_id/source_key` 身份键去重、轮次结束自动回收——**不常驻上下文**。scf 技能仍走 `SkillToolFactory` 执行体路径，两者按 `executor_type` 分流。
 
+### 9A.6 向量召回通道（LLM 选择前缩窄候选，2026-10-15）
+
+工具选择链路的第三通道：**走 LLM 语义选择前**，先用 embedding 相似度把候选缩到 top-K（`ToolSelectorService._narrow_candidates_by_vector`）——全量候选（当前 ~285）进 LLM prompt 既贵又稀释注意力；缩窄后模型在更小的集合里精挑，选择更准、成本更低。关键词直接命中的请求不触发（零额外开销）。
+
+| 项 | 值 |
+| --- | --- |
+| 位置 | `_select_with_llm` 内、构造工具清单文本之前（缩窄只影响「LLM 看到的候选」，关键词通道与最终挂载不受影响） |
+| 配置 | admin「全局控制配置 → 工具选择器」（`tool_selector` section）：`vector_recall_enabled`（默认开）+ `vector_top_k`（**默认 80**）；30s 进程内缓存、更新即时失效 |
+| embedding | 复用平台 embedding（模型池 `model_type=embedding`）+ `CacheBackedEmbeddings`（Redis 缓存，描述不变不重算） |
+| 失败语义 | fail-open：embedding 不可用/任何异常 → 回退全量候选（工具选择链路永不因向量通道降级） |
+| 评估 | `api/scripts/evaluate_tool_recall.py`（`--golden` 人工标注集 / 历史日志模式；历史模式受"真实调用以预挂载为主 + skill·MCP 运行时名口径不同"限制，多数样本不可评估） |
+
+**top_k 默认 80 的依据（golden 集实测 k 曲线，2026-10-15，候选池 281 个）**：
+
+| top_k | recall（11 条明确任务标注中相关工具仍保留） |
+| --- | --- |
+| 40 | 54.5% |
+| **80** | **90.9%** |
+| 160 | 90.9% |
+| 280（全量） | 100%（上限自检） |
+
+即在"省掉 71% 候选、保住九成相关工具"处取工作点；`recall@40` 仅 54.5% 说明**缩到 40 会丢掉近半明确相关工具**（采样漏召回样例：`video_*` 被 MultiEdit/Clipboard 等短名 skill 挤出 top-10）——这正是"向量缩窄不能过小"的实证，也提示当前 embedding 对"中文任务 query → 工具描述"的语义桥接质量有限。若发现相关工具被缩掉：调大 `vector_top_k` 或关闭通道。
+
+### 9A.7 失败换同类（披露式，2026-10-15）
+
+工具执行失败时，失败结果自动附上**本轮已挂载工具中的同类替代**（`FunctionCallAgent._append_alternative_tool_hint`），让模型下一轮有依据换工具，而不是反复调用同一个失败工具（实测案例：同一失败工具连调 4 次把迭代预算耗尽）。
+
+- **同类判定**：工具名族前缀（`video_trim`→`video`、`skill__x__y`→`skill__x`、`mcp__p__t`→`mcp__p`）为强信号；跨族按字符 bigram 相似度 ≥0.25 兜底；最多披露 2 个、描述截断 40 字符。
+- **只披露、不自动替换**：是否该换依赖任务语义，交模型判断；替代从**已挂载**工具中选——已过治理/权限校验，零新增授权面（未挂载的同类走 `request_more_tools` 申请路径）。
+- 技能指引加载器（`skill_prompt__*`）不参与推荐（加载器不是任务的替代执行路径）。
+
 ---
 
 ## 9B. 工具结果压缩（防上下文被大结果撑爆，2026-10-14 收编 admin）

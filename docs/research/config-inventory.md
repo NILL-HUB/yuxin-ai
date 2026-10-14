@@ -145,6 +145,14 @@
 | `RuntimeToolCallRequest` / `RuntimeToolCallResult`（`runtime_tool_entity.py`） | **已删除**（随服务一并成为孤儿，零其他引用）；`RuntimeToolDescriptor` 保留（核心描述符） |
 | 增量修复 | `PromptInjectionDetector.SYSTEM_OVERRIDE_PATTERNS` 的 ignore 模式放宽为可插入 0-3 词（原只认 `ignore previous instructions` 紧邻形态，实测漏报最常见句式 `Ignore all previous instructions`） |
 
+## B2g. 新增 admin 配置与工具选择增强（2026-10-15）
+
+| 项 | 内容 | 运行时读取点 / 入口 |
+|---|---|---|
+| 新配置 section | `tool_selector`：`vector_recall_enabled`（默认开）+ `vector_top_k`（**默认 80**，依据 golden 集 k 曲线：recall@40=54.5% → recall@80=90.9%） | `tool_selector_service._get_vector_recall_settings`（admin 权威 → 内置默认；section 走 30s 进程内缓存、admin 更新即时失效） |
+| 工具选择器向量召回通道 | LLM 语义选择前用 embedding 缩窄候选（fail-open 回退全量）；embedding 复用模型池 + `CacheBackedEmbeddings`（Redis 缓存） | `ToolSelectorService._narrow_candidates_by_vector`；评估脚本 `api/scripts/evaluate_tool_recall.py` |
+| 失败换同类（披露式） | 工具执行失败时附「已挂载同类替代」（族前缀 + bigram 相似度，≤2 个），只披露不自动替换 | `FunctionCallAgent._append_alternative_tool_hint`（`_tools_node` 失败分支） |
+
 ## C. 合理保留 env（密钥 / 部署基础设施 / 迁移脚本）
 
 - **第三方凭据与密钥**：按两类口径处理——
