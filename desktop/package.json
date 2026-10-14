@@ -1,6 +1,6 @@
 {
   "name": "yujianwo-desktop",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "钰见我 Windows 桌面端：Web UI + 本地 Worker（OS/回收站/浏览器/计算机/唤醒词）",
   "main": "main.js",
@@ -42,7 +42,9 @@
       "updater.js",
       "window-state.js",
       "render-runtime.js",
-      "render-worker.js"
+      "render-worker.js",
+      "platform-login.js",
+      "platform-works.js"
     ],
     "extraResources": [
       {
