@@ -6,6 +6,7 @@ import { restoreCredentialFromDesktop } from '@/utils/desktop-credential-sync'
 import DefaultLayout from '@/views/layouts/DefaultLayout.vue'
 import BlankLayout from '@/views/layouts/BlankLayout.vue'
 import AdminLayout from '@/layouts/AdminLayout.vue'
+import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
 
 // 桌面端（Electron 内嵌，经 window.__DESKTOP_CONFIG__ 标记）以自定义协议/hash 加载，
 // history 路由在 file:// 或自定义协议下无法依赖服务器 rewrite，改用 hash history。
@@ -147,6 +148,42 @@ const router = createRouter({
           path: 'membership',
           name: 'membership-index',
           component: () => import('@/views/membership/MembershipView.vue'),
+        },
+      ],
+    },
+    {
+      // 移动端（独立布局壳，与桌面 DefaultLayout 互不影响）。
+      // 入口：Capacitor 原生壳启动 / 显式 ?shell=mobile（见 use-mobile-shell）。
+      path: '/m/onboarding',
+      name: 'mobile-onboarding',
+      component: () => import('@/mobile/MobileOnboarding.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/m',
+      component: () => import('@/mobile/MobileShell.vue'),
+      meta: { requiresAuth: true },
+      children: [
+        { path: '', redirect: '/m/sessions' },
+        {
+          path: 'sessions',
+          name: 'mobile-sessions',
+          component: () => import('@/mobile/MobileSessions.vue'),
+        },
+        {
+          path: 'notifications',
+          name: 'mobile-notifications',
+          component: () => import('@/mobile/MobileNotifications.vue'),
+        },
+        {
+          path: 'devices',
+          name: 'mobile-devices',
+          component: () => import('@/mobile/MobileDevices.vue'),
+        },
+        {
+          path: 'mine',
+          name: 'mobile-mine',
+          component: () => import('@/mobile/MobileMine.vue'),
         },
       ],
     },
@@ -654,6 +691,12 @@ export const getAdminAuthGuardRedirect = ({
 router.beforeEach(async (to) => {
   const adminStore = useAdminStore()
   const path = to.fullPath
+
+  // 移动壳入口：Capacitor 原生环境或显式 `?shell=mobile` 打开应用根路径时，
+  // 进入移动端界面（/m/* 布局独立于 DefaultLayout，桌面端行为不变）。
+  if (path === '/' && shouldUseMobileShell()) {
+    return { path: '/m/sessions' as const }
+  }
 
   // 桌面端启动回填：localStorage 无凭证但主进程 safeStorage 存有 token 时，
   // 在首次路由守卫内恢复登录态（仅第一次导航 await，后续导航该 Promise 已 resolve，近乎零开销）。

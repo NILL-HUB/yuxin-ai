@@ -29,6 +29,7 @@ import login from './login'
 import semantic from './semantic'
 import desktopTitleBar from './desktopTitleBar'
 import configEditors from './configEditors'
+import mobile from './mobile'
 
 export default {
   common,
@@ -62,4 +63,5 @@ export default {
   semantic,
   desktopTitleBar,
   configEditors,
+  mobile,
 }
