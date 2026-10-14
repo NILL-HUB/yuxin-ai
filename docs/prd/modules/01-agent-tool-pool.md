@@ -1696,6 +1696,28 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 双源保护：admin 改过的 `source=custom` 不被 YAML 覆盖）。
 
 ---
+## 11G0. 知识库存储位置（本地 / 云端）与产物落本机（2026-10-14）
+
+用户需求：「用户可以自己选择是存本地还是存云端，存本地则不需要消耗云端存储容量；
+小钰干活时也能读这个标识」。
+
+- **建库**：`create_knowledge_base` 新增 `storage_location`（cloud 默认 / local）；
+  Web 建库请求同样支持（`create_user_content_base_with_req` 透传）。
+- **可见性**：`list_knowledge_base_documents` 返回 `knowledge_base.storage_location`；
+  本机任务据此直接用本机路径，省一次上传+下载。
+- **产物落本机**：目标库为本地库时，`video_finish` / `video_asset_clean`
+  **跳过 `/artifact` 取回**（不把成片读回服务端），改为：
+  取设备本地库根目录（bridge `/localfile op=root`）→ 作为 `persist_dir` 交给 worker
+  → worker 把产物（含抽出的音频）复制到稳定目录 → 服务端登记
+  `upload_file{storage_backend='desktop_local', key=稳定路径, device_id}`。
+  **工作目录不能直接登记**：它在 %TEMP% 下、24h 后被清扫（登记它文件一天后消失）。
+- **读取**：解析取字节的唯一入口 `_download_to` 按 `storage_backend` 分派，
+  `desktop_local` 走设备通道按需拉取（原文件不上云）；桌面离线给可读错误。
+- **删除与配额**：销毁走本机回收站（可恢复）；本地文件从未计入云端配额，销毁时**不释放**
+  （否则配额被算少）。
+- **设备通道**：bridge `/localfile`（Electron 主进程进程内处理；`op=root|read|delete`），
+  **只允许用户「文档/钰见我本地素材」根目录内的路径**（防被当成任意文件读取）。
+
 ## 11G. 生成类媒体资产的落库与产物契约（2026-10-14 收敛为单一权威）
 
 **背景（平行机制清理）**：图片/视频生成工具此前各有各的落库实现——qwen 侧
