@@ -966,12 +966,17 @@ class KnowledgeBaseService(BaseService):
         settings["icon"] = req.icon.data
 
         # 4.更新基础字段（不修改 embedding_model_id）
-        self.update(
-            knowledge_base,
-            name=req.name.data,
-            description=req.description.data or "",
-            settings=settings,
-        )
+        # 存储位置允许建后切换：**只影响后续产物落点**，不搬既有文件
+        # （切到本地后旧云端文件仍在云端；切回云端后本地文件仍需用户自行处理）。
+        update_fields: dict = {
+            "name": req.name.data,
+            "description": req.description.data or "",
+            "settings": settings,
+        }
+        requested_location = self._req_value(req, "storage_location", "")
+        if requested_location in {member.value for member in StorageLocation}:
+            update_fields["storage_location"] = requested_location
+        self.update(knowledge_base, **update_fields)
 
         return knowledge_base
 

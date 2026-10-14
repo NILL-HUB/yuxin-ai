@@ -53,6 +53,13 @@ class CreateKnowledgeBaseReq(Form):
     # embedding_model_id 由后端自动选择（维度优先+健康度），用户不能自选
     # 避免维度错位导致整个知识库向量失效
 
+    # 存储位置：cloud（云端，默认）| local（用户本机磁盘，不占云端容量）
+    storage_location = StringField(
+        "storage_location",
+        default="cloud",
+        validators=[Optional(), AnyOf(["cloud", "local"], message="存储位置仅支持 cloud / local")],
+    )
+
 
 class UpdateKnowledgeBaseReq(Form):
     """更新知识库请求"""
@@ -69,6 +76,15 @@ class UpdateKnowledgeBaseReq(Form):
         Optional(),
         Length(max=2000, message="知识库描述长度不能超过2000字符"),
     ])
+
+    # 存储位置：cloud（云端，默认）| local（用户本机磁盘，不占云端容量）
+    # 允许建后切换：从云端切到本地**不会**自动搬文件（仅影响后续产物落点），
+    # 切到云端后既有本地文件仍需用户自行处理——接口语义需在 UI 说明。
+    storage_location = StringField(
+        "storage_location",
+        default="cloud",
+        validators=[Optional(), AnyOf(["cloud", "local"], message="存储位置仅支持 cloud / local")],
+    )
     # embedding_model_id 不允许用户端修改，避免维度错位导致整个知识库向量失效
     # 如需切换 embedding 模型，需 admin 端通过同维度切换接口操作
 
