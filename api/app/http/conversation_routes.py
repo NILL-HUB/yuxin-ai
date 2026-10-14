@@ -49,11 +49,31 @@ def register_routes(quart_app):
         # 在 service 内只用于"死富化"（组装器不消费），且生产 env 值是悬空 id。
         # 已随幽灵 app 根治删除：助手身份的展示名由 `ASSISTANT_AGENT_DISPLAY_NAME`
         # 常量提供，助手应用 id 的解析统一走 `assistant_agent_resolver`。
+        #
+        # `device_id`（可选）：移动端「按执行位置分区」——`cloud` 仅云端会话；
+        # 具体设备 id 仅该设备会话；不传保持既有混排（桌面端行为不变）。
         results = await _get_conversation_service().get_recent_conversations_async(
             account,
             limit=limit,
+            device_scope=request.args.get("device_id") or None,
         )
         return _ok(results)
+
+    @quart_app.get("/conversations/placements")
+    async def async_conversation_placements() -> Response:
+        """移动端会话入口：按执行位置聚合「有会话的」位置（云端置顶）。
+
+        只有产生过会话的位置才出现（自动绑定但没用过的设备不出现）；
+        清空某位置全部会话后该位置自动消失；计数与位置过滤后的列表口径一致。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        items = await _to_thread(
+            _get_conversation_service().get_conversation_placements, account
+        )
+        return _ok(items)
 
     @quart_app.get("/conversations/schedule-groups")
     async def async_schedule_conversation_groups() -> Response:

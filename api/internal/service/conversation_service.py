@@ -33,7 +33,15 @@ from internal.core.agent.usage_utils import (
     _UsageTrackingHandler,
 )
 from internal.extension.async_database_extension import async_db
-from internal.model import App, Conversation, Message, MessageAgentThought, Account, ScheduleTask
+from internal.model import (
+    App,
+    Conversation,
+    DesktopDevice,
+    Message,
+    MessageAgentThought,
+    Account,
+    ScheduleTask,
+)
 from internal.model.billing import CreditTransaction
 from internal.schema.conversation_schema import GetConversationMessagesWithPageReq
 from internal.exception import NotFoundException
@@ -694,8 +702,30 @@ class ConversationService(BaseService):
         # 2.校验通过返回会话d
         return conversation
 
-    def get_recent_conversations(self, account: Account, limit: int = 20) -> list[dict]:
-        """获取当前账号最近会话列表（包含辅助Agent与应用调试会话）"""
+    @staticmethod
+    def _device_scope_filters(device_scope: str | None) -> list:
+        """位置过滤条件（供 recent 系列复用）。
+
+        - 空 / None：不过滤（保持既有混排语义）；
+        - `"cloud"`：仅云端会话（`desktop_device_id IS NULL`）；
+        - 具体设备 id：仅该设备上的会话。
+        """
+        scope = str(device_scope or "").strip()
+        if not scope:
+            return []
+        if scope.lower() == "cloud":
+            return [Conversation.desktop_device_id.is_(None)]
+        return [Conversation.desktop_device_id == scope]
+
+    def get_recent_conversations(
+        self, account: Account, limit: int = 20, device_scope: str | None = None
+    ) -> list[dict]:
+        """获取当前账号最近会话列表（包含辅助Agent与应用调试会话）。
+
+        `device_scope`：移动端「按执行位置分区」的过滤——
+        `"cloud"` 仅云端会话（`desktop_device_id IS NULL`）；具体设备 id 仅该设备
+        会话；空/None 保持既有混排语义（向后兼容）。
+        """
         safe_limit = max(1, min(limit, 1000))
         message_scan_limit = max(80, safe_limit * 30)
 
@@ -758,6 +788,7 @@ class ConversationService(BaseService):
                     | (Conversation.invoke_from == InvokeFrom.SERVICE_API.value)
                 ),
                 ~Conversation.is_deleted,
+                *self._device_scope_filters(device_scope),
             )
             .all()
         )
@@ -858,16 +889,17 @@ class ConversationService(BaseService):
         self,
         account: Account,
         limit: int = 20,
+        device_scope: str | None = None,
     ) -> list[dict]:
         """异步版本：async session 直查最近会话列表，不占用工作线程。
 
         async 数据库未启用时降级到同步实现（asyncio.to_thread 线程池执行），
-        保证在任何部署形态下都可用。
+        保证在任何部署形态下都可用。`device_scope` 语义同同步版。
         """
         session = async_db.session_factory()
         if session is None:
             return await to_thread_in_app_context(
-                self.get_recent_conversations, account, limit
+                self.get_recent_conversations, account, limit, device_scope
             )
 
         safe_limit = max(1, min(limit, 1000))
@@ -943,6 +975,7 @@ class ConversationService(BaseService):
                                 )
                             ),
                             ~Conversation.is_deleted,
+                            *self._device_scope_filters(device_scope),
                         )
                     )
                 ).all()
@@ -974,6 +1007,99 @@ class ConversationService(BaseService):
             app_map,
             account,
         )
+
+    def get_conversation_placements(self, account: Account) -> list[dict]:
+        """按执行位置聚合「有会话的」位置（移动端会话入口用）。
+
+        规则（与产品确认一致）：
+        - **只有产生过会话的位置才出现**——自动发现/刚绑定但没用过的设备不出现；
+        - 清空某位置全部会话后该位置自然消失（每次实时聚合，无缓存）；
+        - **云端置顶**，设备按最近活跃降序。
+
+        口径与 `get_recent_conversations` 严格一致（统计有有效消息且答案非空的
+        会话，含公开广场会话），保证入口上的计数与点进去看到的列表一致。
+        """
+        valid_message = (
+            self.db.session.query(Message.conversation_id)
+            .filter(
+                Message.conversation_id == Conversation.id,
+                Message.status.in_(
+                    [MessageStatus.STOP.value, MessageStatus.NORMAL.value]
+                ),
+                Message.answer != "",
+                ~Message.is_deleted,
+            )
+            .exists()
+        )
+        rows = (
+            self.db.session.query(
+                Conversation.desktop_device_id,
+                func.count(Conversation.id).label("conv_count"),
+                func.max(Conversation.updated_at).label("last_active_at"),
+            )
+            .filter(
+                Conversation.created_by == account.id,
+                Conversation.invoke_from.in_(
+                    [
+                        InvokeFrom.ASSISTANT_AGENT.value,
+                        InvokeFrom.DEBUGGER.value,
+                        InvokeFrom.SERVICE_API.value,
+                    ]
+                ),
+                ~Conversation.is_deleted,
+                valid_message,
+            )
+            .group_by(Conversation.desktop_device_id)
+            .all()
+        )
+        if not rows:
+            return []
+
+        device_ids = [row.desktop_device_id for row in rows if row.desktop_device_id]
+        name_map: dict = {}
+        if device_ids:
+            name_map = {
+                device.device_id: device.name
+                for device in self.db.session.query(DesktopDevice)
+                .filter(
+                    DesktopDevice.account_id == account.id,
+                    DesktopDevice.device_id.in_(device_ids),
+                )
+                .all()
+            }
+
+        items: list[dict] = []
+        for row in rows:
+            if row.desktop_device_id:
+                items.append(
+                    {
+                        "type": "device",
+                        "device_id": row.desktop_device_id,
+                        # 设备已被移除时原名不可得，前端以「未知设备」兜底
+                        "name": name_map.get(row.desktop_device_id) or "",
+                        "count": int(row.conv_count or 0),
+                        "last_active_at": datetime_to_timestamp(row.last_active_at),
+                    }
+                )
+            else:
+                items.append(
+                    {
+                        "type": "cloud",
+                        "device_id": None,
+                        "name": None,
+                        "count": int(row.conv_count or 0),
+                        "last_active_at": datetime_to_timestamp(row.last_active_at),
+                    }
+                )
+
+        # 云端置顶（只要有会话）；其余按最近活跃降序
+        items.sort(
+            key=lambda item: (
+                0 if item["type"] == "cloud" else 1,
+                -(item["last_active_at"] or 0),
+            )
+        )
+        return items
 
     # ------------------------------------------------------------------
     # 定时任务会话：按任务聚合 + 按天展开
