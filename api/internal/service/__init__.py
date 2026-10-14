@@ -43,6 +43,7 @@ from .analysis_service import AnalysisService
 from .web_app_service import WebAppService
 from .audio_service import AudioService
 from .platform_service import PlatformService
+from .platform_session_service import PlatformSessionService
 from .wechat_service import WechatService
 from .icon_generator_service import IconGeneratorService
 from .public_agent_a2a_service import PublicAgentA2AService
@@ -121,6 +122,7 @@ __all__ = [
     "WebAppService",
     "AudioService",
     "PlatformService",
+    "PlatformSessionService",
     "WechatService",
     "IconGeneratorService",
     "PublicAgentA2AService",

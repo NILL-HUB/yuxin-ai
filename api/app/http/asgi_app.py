@@ -277,6 +277,7 @@ from app.http.user_recycle_bin_routes import register_routes as _register_user_r
 from app.http.chunked_upload_routes import register_routes as _register_chunked_upload_routes
 from app.http.file_center_routes import register_routes as _register_file_center_routes
 from app.http.push_routes import register_routes as _register_push_routes
+from app.http.platform_session_routes import register_routes as _register_platform_session_routes
 
 _register_admin_routes_1(quart_app)
 _register_admin_routes_2(quart_app)
@@ -306,6 +307,7 @@ _register_user_recycle_bin_routes(quart_app)
 _register_chunked_upload_routes(quart_app)
 _register_file_center_routes(quart_app)
 _register_push_routes(quart_app)
+_register_platform_session_routes(quart_app)
 
 
 # Socket.IO（ASGI 模式）：/socket.io/* 由 AsyncServer 处理，其余 HTTP 透传 quart_app。
