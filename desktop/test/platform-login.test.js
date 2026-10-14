@@ -136,3 +136,46 @@ test('二维码定位脚本：按元素 rect 裁剪（取不到则回退整窗�
   assert.ok(script.includes('rect.width >= 80'))
   assert.ok(works.QR_SELECTORS.length >= 5)
 })
+
+// ── 登录判据必须是 URL 层，不能用 cookie（2026-10-14 实测缺陷） ────────────────
+//
+// 实测：小红书**未登录也会下发 `web_session`**（访客会话），把它当"已登录"会一进页面
+// 就误判成功 → 窗口秒关、上报匿名登录态，用户没扫码却显示"登录成功"。
+
+test('未登录的登录页必须判为「未完成」（URL 含 /login）', () => {
+  assert.equal(works.isLoginUrl('https://www.xiaohongshu.com/login?redirectPath=%2Fexplore'), true)
+  assert.equal(works.isLoginUrl('https://creator.xiaohongshu.com/login?redirectReason=401'), true)
+  assert.equal(
+    works.isLoginStateResolved({
+      url: 'https://www.xiaohongshu.com/login?redirectPath=x',
+      hasQr: true,
+      hasLoginForm: true,
+    }),
+    false,
+  )
+})
+
+test('离开登录页且二维码/登录表单消失才算「离开登录态」（充分性另由作品页校验）', () => {
+  assert.equal(
+    works.isLoginStateResolved({ url: 'https://www.xiaohongshu.com/explore', hasQr: false, hasLoginForm: false }),
+    true,
+  )
+  // 还在登录页但二维码没了（例如二维码刷新中）→ 不算完成
+  assert.equal(
+    works.isLoginStateResolved({ url: 'https://www.xiaohongshu.com/login', hasQr: false, hasLoginForm: true }),
+    false,
+  )
+  // 已离开登录页但页面还挂着登录表单（渲染未稳定）→ 不算完成
+  assert.equal(
+    works.isLoginStateResolved({ url: 'https://www.xiaohongshu.com/explore', hasQr: false, hasLoginForm: true }),
+    false,
+  )
+  assert.equal(works.isLoginStateResolved(null), false)
+})
+
+test('登录态信号脚本读 URL / 二维码 / 登录表单', () => {
+  const script = works.buildLoginStateScript()
+  assert.ok(script.includes('location.href'))
+  assert.ok(script.includes('qrcode'))
+  assert.ok(script.includes('扫码登录'))
+})

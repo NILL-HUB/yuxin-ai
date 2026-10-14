@@ -38,7 +38,10 @@ class PlatformSpec:
     name: str
     login_url: str
     home_url: str
-    # 出现任一即视为「已登录」的 cookie 名（由桌面端在 persist 分区里检查）
+    # **仅作参考**的 cookie 名（例如排查"登录态是否带上了"），**不得作为登录判据**：
+    # 实测（2026-10-14）小红书未登录也会下发 web_session（访客会话），拿 cookie 名判定会
+    # 一进页面就误判成功。登录判据由桌面端按**页面 URL 是否仍在登录页**判定，并用作品页
+    # 实证校验（见 desktop/platform-works.js::isLoginStateResolved）。
     login_cookie_names: tuple[str, ...]
     # 采集登录态时需要带上的 cookie 域（按后缀匹配）
     cookie_domains: tuple[str, ...]

@@ -29,13 +29,14 @@ const {
   buildLoginWindowOptions,
   buildStorageState,
   filterPlatformCookies,
-  isLoggedIn,
   resolvePlatformPartition,
 } = require('./platform-login')
 const {
   buildExtractionScript,
+  buildLoginStateScript,
   buildQrRectScript,
   collectNoteLinks,
+  isLoginStateResolved,
   looksLikeLoginRequired,
   resolveWorksUrls,
 } = require('./platform-works')
@@ -348,11 +349,49 @@ async function openPlatformLoginWindow(platformKey, { wait = true } = {}) {
       resolve(finish({ ok: false, platform: key, logged_in: false, reason: 'window_closed' }))
     })
 
+    // 登录成功的**实证校验**：用同一登录态打开作品页，确认不再被 302 到登录页。
+    // 那正是后续真正要用的能力——验过才算成功，避免「显示已登录但读不到作品」。
+    const verifyLoggedIn = async () => {
+      const worksUrls = resolveWorksUrls(key)
+      if (worksUrls.length === 0) return true
+      const probe = new BrowserWindow({
+        show: false,
+        webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      })
+      try {
+        await probe.loadURL(worksUrls[0])
+        await new Promise((resolve) => setTimeout(resolve, 2500))
+        const raw = await probe.webContents.executeJavaScript(buildLoginStateScript(), true)
+        const state = JSON.parse(raw || '{}')
+        const ok = !isLoginStateResolved({ ...state, hasQr: false, hasLoginForm: false })
+        return !isLoginStateResolved(state)
+      } catch (err) {
+        console.warn(`[desktop] 登录校验失败（按未登录处理）: ${err && err.message}`)
+        return false
+      } finally {
+        if (!probe.isDestroyed()) probe.destroy()
+      }
+    }
+
+    let resolvedStreak = 0
     const poll = async () => {
       if (settled || win.isDestroyed()) return
       try {
+        // 判据：页面是否仍在登录页（URL 层）——**不看 cookie**（实测未登录也有 web_session）
+        const rawState = await win.webContents.executeJavaScript(buildLoginStateScript(), true)
+        const state = JSON.parse(rawState || '{}')
+        if (!isLoginStateResolved(state)) {
+          resolvedStreak = 0
+          return
+        }
+        resolvedStreak += 1
+        // 连续两次离开登录页再校验，避开扫码后的瞬时跳转
+        if (resolvedStreak < 2) return
+        if (!(await verifyLoggedIn())) {
+          resolvedStreak = 0
+          return
+        }
         const all = await win.webContents.session.cookies.get({})
-        if (!isLoggedIn(all, spec.login_cookie_names)) return
         const scoped = filterPlatformCookies(all, spec.cookie_domains)
         let localStorageEntries = []
         try {
@@ -429,12 +468,9 @@ async function fetchPlatformWorks(payload) {
   if (urls.length === 0) return { ok: false, error: `unsupported_platform:${platform}` }
 
   const partition = resolvePlatformPartition(platform)
-  const ses = session.fromPartition(partition)
-  const existing = await ses.cookies.get({})
-  const loginCookieNames = (payload && payload.login_cookie_names) || []
-  if (loginCookieNames.length > 0 && !isLoggedIn(existing, loginCookieNames)) {
-    return { ok: false, error: 'login_required', platform }
-  }
+  // 不做 cookie 预检：实测未登录也会下发会话 cookie（小红书 web_session），cookie 名不是
+  // 登录判据。统一改为「加载作品页 → 看是否被 302 到登录页 / 是否出现登录表单」——
+  // 与登录窗口用同一套权威信号（platform-works.isLoginStateResolved）。
 
   const win = new BrowserWindow({
     show: false,
@@ -457,8 +493,15 @@ async function fetchPlatformWorks(payload) {
         const raw = await win.webContents.executeJavaScript(buildExtractionScript(), true)
         const extraction = JSON.parse(raw || '{}')
         const noteLinks = collectNoteLinks(extraction)
+        // 权威判据：被 302 到登录页，或页面呈现登录表单 → 需要登录（不看 cookie）
+        const stateRaw = await win.webContents.executeJavaScript(buildLoginStateScript(), true)
+        const state = JSON.parse(stateRaw || '{}')
+        if (!isLoginStateResolved(state) && noteLinks.length === 0) {
+          attempts.push({ url, status: 'login_required', landed: String(state.url || '') })
+          continue
+        }
         if (looksLikeLoginRequired(extraction.text) && noteLinks.length === 0) {
-          attempts.push({ url, status: 'login_required' })
+          attempts.push({ url, status: 'login_required', signal: 'login_text' })
           continue
         }
         if (noteLinks.length > 0 || extraction.ssr) {

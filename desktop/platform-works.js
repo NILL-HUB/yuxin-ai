@@ -28,6 +28,50 @@ function resolveWorksUrls(platform) {
   return PLATFORM_WORKS_URLS[key] || []
 }
 
+/** 登录页 URL 特征：未登录访问平台页面会被 302 到这些路径（实测小红书 explore /
+ *  创作平台都会跳 /login?redirectPath=… 或 ?redirectReason=401）。 */
+const LOGIN_URL_MARKERS = ['/login', '/signin', '/passport']
+
+/**
+ * 判断当前是否仍在登录页（URL 层面）。
+ *
+ * **为什么不用 cookie 判定**：实测（2026-10-14）小红书**未登录也会下发 `web_session`**
+ * （访客会话），拿 cookie 名当"已登录"会一进页面就误判成功、窗口秒关、上报匿名登录态
+ * ——用户明明没扫码却显示"登录成功"。URL 是否还在登录页是平台自己给出的权威信号。
+ */
+function isLoginUrl(url) {
+  const text = String(url || '').toLowerCase()
+  if (!text) return false
+  return LOGIN_URL_MARKERS.some((marker) => text.includes(marker))
+}
+
+/** 页面内执行的「登录态信号」脚本：URL / 二维码 / 登录表单（返回 JSON 字符串）。 */
+function buildLoginStateScript() {
+  return `(() => {
+    const out = { url: location.href, hasQr: false, hasLoginForm: false };
+    try {
+      out.hasQr = Boolean(document.querySelector('img[src*="qrcode"], canvas[class*="qr"], [class*="qrcode"]'));
+    } catch (e) {}
+    try {
+      const text = (document.body ? document.body.innerText : '').slice(0, 3000);
+      out.hasLoginForm = /扫码登录|手机号登录|发送验证码|新用户可直接登录/.test(text);
+    } catch (e) {}
+    return JSON.stringify(out);
+  })()`
+}
+
+/**
+ * 是否已离开登录页（登录成功的**必要条件**，非充分条件）。
+ *
+ * 充分性由调用方再叠一层「实证校验」：用同一登录态打开作品页，确认不再被 302 到登录页
+ * ——那正是后续真正要用的能力，验过才算成功（避免又出现「显示已登录但读不到作品」）。
+ */
+function isLoginStateResolved(state) {
+  if (!state) return false
+  if (isLoginUrl(state.url)) return false
+  return !state.hasQr && !state.hasLoginForm
+}
+
 /** 二维码元素候选选择器（按平台常见实现；取不到则回退整窗截图）。 */
 const QR_SELECTORS = [
   'img[src*="qrcode"]',
@@ -113,7 +157,11 @@ function collectNoteLinks(extraction) {
 
 module.exports = {
   PLATFORM_WORKS_URLS,
+  LOGIN_URL_MARKERS,
   QR_SELECTORS,
+  buildLoginStateScript,
+  isLoginUrl,
+  isLoginStateResolved,
   buildQrRectScript,
   resolveWorksUrls,
   buildExtractionScript,
