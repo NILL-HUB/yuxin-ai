@@ -137,7 +137,10 @@ def register_routes(quart_app):
             req = SimpleNamespace(
                 current_page=_field(int(request.args.get("current_page") or 1), 1),
                 page_size=_field(int(request.args.get("page_size") or 20), 20),
-                created_at=_field(request.args.get("created_at"), None),
+                # 游标必须转 int：query 参数天生是字符串，"0" 为真值会让
+                # service 走 created_at 分支并以字符串调用 fromtimestamp 直接 500
+                # （表现为「打开任意历史会话的消息列表都打不开」）。
+                created_at=_field(int(request.args.get("created_at") or 0), 0),
             )
         except ValueError:
             return _err("invalid_param", "current_page/page_size 必须为整数", 400)
