@@ -22,6 +22,7 @@ class InvokeFrom(str, Enum):
     DEBUGGER = "debugger"  # 调试页面
     ASSISTANT_AGENT = "assistant_agent"  # 辅助Agent调用
     SCHEDULE = "schedule"  # 定时任务调用（与正常对话/日志区分）
+    SMS = "sms"  # 短信上行注入（腾讯云回复回调；会话内按 chat 归一策略标记）
 
 
 class MessageStatus(str, Enum):
