@@ -646,6 +646,20 @@ class KnowledgeBaseService(BaseService):
         if not key:
             return {}
 
+        # **本地知识库**（desktop_local）：文件在用户电脑上，服务端**无法生成可访问 URL**——
+        # 如实返回"本地文件"标记（含本机路径与设备），由前端/桌面端决定怎么呈现，
+        # 而不是去存储代理里找一个不存在的后端（那会抛异常，把整条回填链路打断）。
+        backend = (getattr(upload_file, "storage_backend", "") or "").strip()
+        if backend == "desktop_local":
+            return {
+                "name": str(getattr(document, "name", "") or ""),
+                "local": True,
+                "local_path": key,
+                "device_id": str(getattr(upload_file, "device_id", "") or ""),
+                "size": int(getattr(upload_file, "size", 0) or 0),
+                "mime_type": str(getattr(upload_file, "mime_type", "") or ""),
+            }
+
         try:
             url = self._get_cos_service().get_file_url(key)
         except Exception:
@@ -1169,7 +1183,10 @@ class KnowledgeBaseService(BaseService):
             upload = uploads.get(str(document.upload_file_id or ""))
             if upload is not None:
                 key = str(getattr(upload, "key", "") or "")
-                if key:
+                # 本地知识库：文件在用户电脑上，服务端给不出播放直链——跳过（不报错刷日志），
+                # 由前端按 storage_location 呈现"本地文件"
+                backend = (getattr(upload, "storage_backend", "") or "").strip()
+                if key and backend != "desktop_local":
                     try:
                         playback_url = cos_service.get_file_url(key) or ""
                     except Exception:
