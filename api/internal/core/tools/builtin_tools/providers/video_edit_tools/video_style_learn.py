@@ -30,13 +30,15 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-# 分享页里视频直链的常见特征（抖音/小红书/视频号/通用 og:video）
+# 分享页里视频直链的常见特征（抖音/小红书/视频号/通用 og:video）。
+# 捕获值可能是被 JSON/JS 转义过的 URL（`\u002F` 等），故按「引号内任意非引号串」捕获，
+# 再交给 `_normalize_candidate_url` 归一——只有归一后确为 http(s) 的才采用。
 _VIDEO_URL_PATTERNS = (
-    re.compile(r'"(?:playAddr|play_addr|masterUrl|master_url)"\s*:\s*"(https?://[^"]+)"'),
-    re.compile(r'"(?:url_list|urlList)"\s*:\s*\[\s*"(https?://[^"]+)"'),
-    re.compile(r'<meta[^>]+property="og:video(?::url)?"[^>]+content="(https?://[^"]+)"'),
-    re.compile(r'<video[^>]+src="(https?://[^"]+)"'),
-    re.compile(r'(https?://[^\s"\'<>]+\.mp4[^\s"\'<>]*)'),
+    re.compile(r'"(?:playAddr|play_addr|masterUrl|master_url|downloadAddr)"\s*:\s*"([^"]+)"'),
+    re.compile(r'"(?:url_list|urlList|backupUrls)"\s*:\s*\[\s*"([^"]+)"'),
+    re.compile(r'<meta[^>]+property="og:video(?::url)?"[^>]+content="([^"]+)"'),
+    re.compile(r'<video[^>]+src="([^"]+)"'),
+    re.compile(r'(https?://[^\s"\'<>\\]+\.mp4[^\s"\'<>\\]*)'),
 )
 _MAX_DOWNLOAD_BYTES = 120 * 1024 * 1024  # 单条参考视频上限（防误抓超大文件）
 _SHARE_UA = (
@@ -69,12 +71,35 @@ def _fetch_text(url: str, *, timeout: int = 20) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _normalize_candidate_url(raw: str, *, scheme: str = "https") -> str:
+    """把分享页里捕获到的 URL 片段归一为可下载的直链。
+
+    分享页的 URL 常被 JSON/JS 转义后再嵌进 HTML，实测（小红书 2026-10-14）为
+    `"masterUrl":"http:\\u002F\\u002Fsns-video-qc.xhscdn.com\\u002F...mp4?sign=..."`——
+    斜杠是 `\\u002F`、与号是 `\\u0026`，直接拿正则找 `https?://` 会**一条都匹配不到**
+    （旧写法只做 `\\u0026`/`\\/` 替换，前提是正则先匹配上，顺序反了）。
+    这里统一：任意 `\\uXXXX` → 对应字符；`\\/` → `/`；HTML 实体 `&amp;` → `&`；
+    `//host/...` 补协议。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    text = text.replace("\\/", "/").replace("&amp;", "&")
+    if text.startswith("//"):
+        text = f"{scheme}:{text}"
+    if not text.lower().startswith(("http://", "https://")):
+        return ""
+    return text
+
+
 def resolve_video_urls(link: str, *, limit: int = 5) -> list[str]:
     """从分享链接解析出视频直链（best-effort，纯函数便于单测）。
 
     - 直链（.mp4）直接返回；
-    - 分享页：抓 HTML 后按常见特征提取（`playAddr` / `url_list` / `og:video` /
-      `<video src>` / 裸 .mp4）；
+    - 分享页：抓 HTML 后按常见特征提取（`playAddr` / `masterUrl` / `url_list` /
+      `og:video` / `<video src>` / 裸 .mp4），捕获值经 `_normalize_candidate_url` 归一
+      （处理 `\\u002F` 等转义；小红书等 SSR 页面即靠这一步命中）；
     - 抓不到时返回空列表——调用方给出可读提示（不要瞎猜链接）。
     """
     normalized = str(link or "").strip()
@@ -94,11 +119,10 @@ def resolve_video_urls(link: str, *, limit: int = 5) -> list[str]:
     found: list[str] = []
     for pattern in _VIDEO_URL_PATTERNS:
         for match in pattern.finditer(html):
-            candidate = match.group(1).replace("\\u0026", "&").replace("\\/", "/")
-            if candidate.startswith("//"):
-                candidate = f"{parsed.scheme}:{candidate}"
-            if candidate not in found:
-                found.append(candidate)
+            candidate = _normalize_candidate_url(match.group(1), scheme=parsed.scheme)
+            if not candidate or candidate in found:
+                continue
+            found.append(candidate)
             if len(found) >= limit:
                 return found
     return found

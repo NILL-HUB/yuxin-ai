@@ -598,3 +598,70 @@ def test_style_learn_resolves_direct_mp4_without_fetching_page():
         "https://cdn.example.com/a.mp4?x=1"
     ]
     assert resolve_video_urls("not-a-url") == []
+
+
+# ── 分享页 URL 转义还原（2026-10-14 实测：小红书链接一条都解析不出） ─────────────
+#
+# 背景：小红书笔记页把 SSR 状态嵌进 HTML，URL 里的斜杠是 `\u002F`、与号是 `\u0026`：
+#   "masterUrl":"http:\u002F\u002Fsns-video-qc.xhscdn.com\u002F...mp4?sign=..."
+# 旧实现的正则要求捕获值以字面 `http://` 开头 → 永远匹配不到（只在匹配后才做替换，
+# 顺序反了）→ resolve_video_urls 返回空、工具报「解析不出直链」。
+
+
+_BS = chr(92)
+
+_ESCAPED_PAGE = (
+    '<script>window.__INITIAL_STATE__={"video":{"media":{"stream":{"h264":[{"masterUrl":'
+    '"http:' + _BS + 'u002F' + _BS + 'u002Fsns-video-qc.xhscdn.com' + _BS + 'u002Fstream' + _BS + 'u002F1' + _BS + 'u002Fa.mp4'
+    '?sign=abc' + _BS + 'u0026t=1","backupUrls":["http:' + _BS + 'u002F' + _BS + 'u002Fsns-bak-v6.xhscdn.com' + _BS + 'u002Fb.mp4"]'
+    '}]}}}}</script>'
+)
+
+
+def test_style_learn_resolves_escaped_master_url(monkeypatch):
+    """SSR 里被 unicode 转义的 masterUrl 必须能解析出来（小红书路径）。"""
+    import importlib
+
+    # 注意：包 __init__ 里的 `video_style_learn` 是**工厂函数**，要拿模块必须 import_module
+    mod = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn"
+    )
+
+    monkeypatch.setattr(mod, "_fetch_text", lambda url, timeout=20: _ESCAPED_PAGE)
+
+    urls = mod.resolve_video_urls("https://xhslink.cn/o/TestShortLink", limit=5)
+
+    assert "http://sns-video-qc.xhscdn.com/stream/1/a.mp4?sign=abc&t=1" in urls
+    assert "http://sns-bak-v6.xhscdn.com/b.mp4" in urls
+
+
+def test_style_learn_ignores_non_http_candidates(monkeypatch):
+    """归一后不是 http(s) 的候选必须丢弃（防止把相对路径/JS 片段当直链）。"""
+    import importlib
+
+    # 注意：包 __init__ 里的 `video_style_learn` 是**工厂函数**，要拿模块必须 import_module
+    mod = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn"
+    )
+
+    page = (
+        '<script>{"masterUrl":"' + _BS + 'u002Frelative' + _BS + 'u002Fpath.mp4",'
+        '"playAddr":"blob:https://x/y"}</script>'
+    )
+    monkeypatch.setattr(mod, "_fetch_text", lambda url, timeout=20: page)
+
+    assert mod.resolve_video_urls("https://example.com/share", limit=5) == []
+
+
+def test_normalize_candidate_url_variants():
+    from internal.core.tools.builtin_tools.providers.video_edit_tools.video_style_learn import (
+        _normalize_candidate_url,
+    )
+
+    assert _normalize_candidate_url("//cdn.x/a.mp4") == "https://cdn.x/a.mp4"
+    # 真实的转义形态是「两个 /」（协议的双斜杠都被转义）；单斜杠不是合法 URL
+    assert _normalize_candidate_url("http:" + _BS + "u002F" + _BS + "u002Fa.mp4") == "http://a.mp4"
+    assert _normalize_candidate_url("http:" + _BS + "u002Fa.mp4") == ""
+    assert _normalize_candidate_url("https://a/b.mp4?a=1&amp;b=2") == "https://a/b.mp4?a=1&b=2"
+    assert _normalize_candidate_url("javascript:alert(1)") == ""
+    assert _normalize_candidate_url("") == ""
