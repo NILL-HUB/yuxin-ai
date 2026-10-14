@@ -27,6 +27,7 @@ const ALLOWED_DISPATCH_PURPOSES = new Set([
   '/render',
   '/artifact',
   '/platform',
+  '/localfile',
 ])
 
 /** 指数退避：1s → 2s → 4s …，封顶 60s。 */

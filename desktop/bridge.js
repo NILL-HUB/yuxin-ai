@@ -54,6 +54,10 @@ function createBridge(options = {}) {
   if (typeof options.platformHandler === 'function') {
     targets['/platform'] = { handler: options.platformHandler }
   }
+  // 本地知识库文件：产物落稳定目录 / 解析按需读取 / 删除移入回收站
+  if (typeof options.localFileHandler === 'function') {
+    targets['/localfile'] = { handler: options.localFileHandler }
+  }
 
   return http.createServer((req, res) => {
     const target = targets[req.url && req.url.split('?')[0]]

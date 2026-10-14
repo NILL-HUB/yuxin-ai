@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy import inspect
 
+from internal.exception import FailException
 from internal.extension.database_extension import db
 from internal.model import (
     Account,
@@ -616,10 +617,34 @@ def _purge_storage_targets(targets: list[dict[str, Any]], log_label: str) -> Non
 
     for data in unique:
         backend = (data.get("storage_backend") or "local").strip() or "local"
+        if backend == "desktop_local":
+            # 本地知识库：文件在用户电脑上 → 经设备通道移入**本机回收站**（可恢复），
+            # 不走对象存储删除。桌面离线时抛错保持 pending（与"对象删除失败需重试"同语义）。
+            from internal.service.local_kb_storage_service import delete_local_kb_file
+
+            result = delete_local_kb_file(
+                account_id=data.get("account_id"),
+                path=str(data.get("key") or ""),
+                device_id=str(data.get("device_id") or ""),
+            )
+            if not result.get("ok"):
+                raise FailException(
+                    f"销毁本地文件失败（{result.get('error') or '未知原因'}）："
+                    "该文件在你的电脑上，需桌面客户端在线才能删除"
+                )
+            logger.info(
+                "回收站销毁%s本地文件（已移入本机回收站）path=%s", log_label, data.get("key")
+            )
+            continue
         _delete_object(backend, data["key"])
         logger.info("回收站销毁%s存储文件 key=%s backend=%s", log_label, data["key"], backend)
 
     for data in unique:
+        backend = (data.get("storage_backend") or "").strip()
+        if backend == "desktop_local":
+            # 本地文件**从未计入云端配额**（登记时不上传、不 consume）→ 销毁时不得释放，
+            # 否则会把账号已用容量算少（配额统计被破坏）。
+            continue
         _release_storage_quota(data)
 
 

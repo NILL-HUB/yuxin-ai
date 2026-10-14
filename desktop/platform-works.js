@@ -72,6 +72,22 @@ function isLoginStateResolved(state) {
   return !state.hasQr && !state.hasLoginForm
 }
 
+// ── 本地知识库目录（文件只存在用户电脑上的那类库） ────────────────────────────
+//
+// 服务端登记「本机路径」时，路径必须指向**稳定目录**：渲染 worker 的产物在 %TEMP%
+// 下（24h 后清扫），登记它等于让文件一天后消失。故由桌面端给出并创建统一根目录。
+
+/** 本地知识库根目录名（放在用户「文档」下，用户可见、可自行整理/备份）。 */
+const LOCAL_KB_DIR_NAME = '钰见我本地素材'
+
+/** 从 Documents 路径拼出本地库根目录（纯函数，便于单测）。 */
+function resolveLocalKbRoot(documentsDir) {
+  const base = String(documentsDir || '').trim().replace(/[\/]+$/, '')
+  if (!base) return ''
+  const sep = base.includes('\\') ? '\\' : '/'
+  return `${base}${sep}${LOCAL_KB_DIR_NAME}`
+}
+
 /** 二维码元素候选选择器（按平台常见实现；取不到则回退整窗截图）。 */
 const QR_SELECTORS = [
   'img[src*="qrcode"]',
@@ -157,6 +173,8 @@ function collectNoteLinks(extraction) {
 
 module.exports = {
   PLATFORM_WORKS_URLS,
+  LOCAL_KB_DIR_NAME,
+  resolveLocalKbRoot,
   LOGIN_URL_MARKERS,
   QR_SELECTORS,
   buildLoginStateScript,

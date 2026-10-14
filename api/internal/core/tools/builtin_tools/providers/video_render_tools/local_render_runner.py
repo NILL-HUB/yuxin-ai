@@ -133,7 +133,7 @@ def _post_artifact(*, endpoint: str, token: str, payload: dict) -> dict:
 
 
 def clean_on_local_device(
-    *, clean_payload: dict, account_id: Any, name: str = ""
+    *, clean_payload: dict, account_id: Any, name: str = "", persist_dir: str = ""
 ) -> dict[str, Any]:
     """素材加工（去水印/提清晰度/抽音频）**在用户本机执行**（与渲染/精修同通道）。
 
@@ -160,6 +160,9 @@ def clean_on_local_device(
     bridge_url, bridge_token = resolved
     endpoint = _normalize_text(bridge_url).rstrip("/") + "/render"
     payload = {"job": "clean", "clean": clean_payload, "name": _normalize_text(name)}
+    # 本地知识库：产物落到设备上的稳定目录（工作目录会被清扫，不能长期登记）
+    if str(persist_dir or "").strip():
+        payload["persist_dir"] = str(persist_dir).strip()
 
     try:
         result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
@@ -362,7 +365,7 @@ def fetch_local_artifact(
 
 
 def finish_on_local_device(
-    *, finish_payload: dict, account_id: Any, name: str = ""
+    *, finish_payload: dict, account_id: Any, name: str = "", persist_dir: str = ""
 ) -> dict[str, Any]:
     """成片精修**在用户本机执行**（经桌面 bridge，与渲染同通道）。
 
@@ -394,6 +397,9 @@ def finish_on_local_device(
         "finish": finish_payload,
         "name": _normalize_text(name),
     }
+    # 本地知识库：要求产物落到设备上的稳定目录（worker 工作目录会被清扫，不能长期登记）
+    if str(persist_dir or "").strip():
+        payload["persist_dir"] = str(persist_dir).strip()
 
     try:
         result = _post_render(endpoint=endpoint, token=bridge_token, payload=payload)
@@ -425,4 +431,6 @@ def finish_on_local_device(
         "path": result.get("path", ""),
         "size_bytes": int(result.get("size_bytes") or 0),
         "name": result.get("name") or name or "成片",
+        # 搬运到本地库目录失败时如实回报（调用方据此提示，不假成功）
+        "persist_error": str(result.get("persist_error") or ""),
     }

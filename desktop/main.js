@@ -38,6 +38,7 @@ const {
   collectNoteLinks,
   isLoginStateResolved,
   looksLikeLoginRequired,
+  resolveLocalKbRoot,
   resolveWorksUrls,
 } = require('./platform-works')
 
@@ -461,6 +462,73 @@ async function openPlatformLoginWindow(platformKey, { wait = true } = {}) {
  * 为什么用 Electron 自带窗口而不是本机 Playwright：① 登录态就在 `persist:` 分区里，直接复用，
  * 不必把 cookie 往返传递；② 打包版 worker 不含 Playwright，这样零额外依赖。
  */
+/**
+ * 本地知识库文件操作（服务端经 bridge `/localfile` 调用）。
+ *
+ * 用途：**本地库**（storage_location=local）的文件只存在于用户电脑上，服务端：
+ * - 需要「产物放哪」时取根目录（`op=root`，桌面端创建并返回，服务端据此传给渲染 worker）；
+ * - 需要解析/预览时按需读取字节（`op=read`，见后续）；
+ * - 删除时移入本机回收站（`op=delete`）。
+ *
+ * 安全边界：根目录固定在用户「文档」下（用户可见、可自行整理），且**只允许该根目录内**
+ * 的路径——服务端登记的本机路径都来自这里，越界请求一律拒绝（防被当成任意文件读取）。
+ */
+async function handleLocalFileRequest(payload) {
+  const op = String((payload && payload.op) || '').trim().toLowerCase()
+  const root = resolveLocalKbRoot(app.getPath('documents'))
+  if (!root) return { ok: false, error: 'documents_dir_unavailable' }
+
+  if (op === 'root') {
+    try {
+      fs.mkdirSync(root, { recursive: true })
+    } catch (err) {
+      return { ok: false, error: `创建本地库目录失败：${err && err.message}` }
+    }
+    return { ok: true, root, device_id: bridgeAccessInfo ? bridgeAccessInfo.deviceId : '' }
+  }
+
+  const targetPath = String((payload && payload.path) || '').trim()
+  if (!targetPath) return { ok: false, error: 'path_required' }
+  const normalizedRoot = path.resolve(root)
+  const normalizedTarget = path.resolve(targetPath)
+  const insideRoot =
+    normalizedTarget === normalizedRoot ||
+    normalizedTarget.startsWith(normalizedRoot + path.sep)
+  if (!insideRoot) {
+    // 越界：本地库只允许访问统一根目录内的文件（服务端登记的路径都来自这里）
+    return { ok: false, error: 'path_outside_local_kb_root' }
+  }
+
+  if (op === 'read') {
+    try {
+      const stat = fs.statSync(normalizedTarget)
+      if (!stat.isFile()) return { ok: false, error: 'not_a_file' }
+      const content = fs.readFileSync(normalizedTarget)
+      return {
+        ok: true,
+        path: normalizedTarget,
+        size_bytes: content.length,
+        content_base64: content.toString('base64'),
+      }
+    } catch (err) {
+      return { ok: false, error: `读取失败：${err && err.message}` }
+    }
+  }
+
+  if (op === 'delete') {
+    // 移入本机回收站而非物理删除：与 os 工具同语义，用户可恢复
+    try {
+      if (!fs.existsSync(normalizedTarget)) return { ok: true, removed: false }
+      await shell.trashItem(normalizedTarget)
+      return { ok: true, removed: true }
+    } catch (err) {
+      return { ok: false, error: `移入回收站失败：${err && err.message}` }
+    }
+  }
+
+  return { ok: false, error: `unsupported_op:${op}` }
+}
+
 async function fetchPlatformWorks(payload) {
   const platform = String((payload && payload.platform) || '').trim().toLowerCase()
   const urls = resolveWorksUrls(platform)
@@ -1074,6 +1142,8 @@ app.whenReady().then(async () => {
   bridgeServer = createBridge({
     // 平台页面抓取：需要 Electron 的 persist 分区，故由主进程进程内处理（不转发 worker）
     platformHandler: (payload) => fetchPlatformWorks(payload),
+    // 本地知识库文件（产物落到稳定目录 / 解析时按需读取 / 删除移入回收站）
+    localFileHandler: (payload) => handleLocalFileRequest(payload),
     token: tokens.bridge,
     filePort: osPort,
     fileToken: tokens.os,

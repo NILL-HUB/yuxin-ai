@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import tempfile
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -232,6 +233,26 @@ def _run_render(payload: dict[str, Any]) -> dict[str, Any]:
         "size_bytes": artifact.stat().st_size,
         "name": name,
     }
+
+
+def _persist_to_local_dir(source: Path, persist_dir: str, name: str) -> tuple[str, int]:
+    """把产物复制到用户本机的**本地库目录**，返回 (稳定路径, 字节数)。
+
+    为什么必须搬：工作目录在用户 %TEMP% 下（`hf-local-*`，24h 后由清扫任务删除）。
+    **本地知识库**登记的是"文件在用户电脑上的路径"，指向临时目录会让文件一天后消失
+    （实测风险点）。搬到稳定目录后，该路径可长期复用（预览/发布/再次剪辑都靠它）。
+    """
+    target_dir = Path(persist_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r'[\/:*?"<>|]+', "_", str(name or "artifact")).strip() or "artifact"
+    suffix = source.suffix or ".mp4"
+    if not safe_name.lower().endswith(suffix.lower()):
+        safe_name = f"{safe_name}{suffix}"
+    target = target_dir / safe_name
+    if target.exists():
+        target = target_dir / f"{Path(safe_name).stem}-{uuid.uuid4().hex[:8]}{suffix}"
+    shutil.copy2(source, target)
+    return str(target), target.stat().st_size
 
 
 def _download_asset(url: str, dest: Path) -> None:
@@ -440,7 +461,29 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
         _cleanup_dir(str(work_dir))
         return {"ok": False, "error": f"本机成片精修失败: {exc}"}
 
-    # 成功：保留 work_dir；调用方经 /artifact 取回后由 _read_artifact 清理
+    # 成功：保留 work_dir；调用方经 /artifact 取回后由 _read_artifact 清理。
+    # persist_dir 非空 = 产物要进「本地知识库」：搬到稳定目录并把该路径回给服务端登记
+    # （工作目录会被清扫，不能作为长期路径）。
+    persist_dir = str(payload.get("persist_dir") or "").strip()
+    if persist_dir:
+        try:
+            persisted_path, persisted_size = _persist_to_local_dir(output_path, persist_dir, name)
+        except Exception as exc:  # noqa: BLE001 - 搬运失败不否定已出的成片
+            logger.warning("产物搬运到本地库目录失败: %s", exc, exc_info=True)
+            return {
+                "ok": True,
+                "path": str(output_path),
+                "size_bytes": output_path.stat().st_size,
+                "name": name,
+                "persist_error": f"搬运到本地库目录失败：{exc}",
+            }
+        return {
+            "ok": True,
+            "path": persisted_path,
+            "size_bytes": persisted_size,
+            "name": name,
+            "work_path": str(output_path),
+        }
     return {
         "ok": True,
         "path": str(output_path),
@@ -585,7 +628,29 @@ def _run_clean(payload: dict[str, Any]) -> dict[str, Any]:
         _cleanup_dir(str(work_dir))
         return {"ok": False, "error": f"本机素材加工失败：{exc}"}
 
-    # 成功：保留 work_dir；调用方经 /artifact 取回后由 _read_artifact 清理
+    # 成功：保留 work_dir；调用方经 /artifact 取回后由 _read_artifact 清理。
+    # persist_dir 非空 = 产物要进「本地知识库」：搬到稳定目录（含抽出的音频）再回报。
+    persist_dir = str(payload.get("persist_dir") or "").strip()
+    if persist_dir:
+        try:
+            persisted_path, persisted_size = _persist_to_local_dir(
+                Path(result["path"]), persist_dir, name
+            )
+            result["work_path"] = result["path"]
+            result["path"] = persisted_path
+            result["size_bytes"] = persisted_size
+            audio_path = str(result.get("audio_path") or "")
+            if audio_path and Path(audio_path).is_file():
+                audio_persisted, audio_size = _persist_to_local_dir(
+                    Path(audio_path),
+                    persist_dir,
+                    str(result.get("audio_name") or f"{name}-音频"),
+                )
+                result["audio_path"] = audio_persisted
+                result["audio_size_bytes"] = audio_size
+        except Exception as exc:  # noqa: BLE001 - 搬运失败不否定已完成的加工
+            logger.warning("加工产物搬运到本地库目录失败: %s", exc, exc_info=True)
+            result["persist_error"] = f"搬运到本地库目录失败：{exc}"
     return result
 
 

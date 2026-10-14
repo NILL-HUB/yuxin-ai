@@ -126,11 +126,40 @@ class VideoFinishTool(BaseTool):
         except ValueError as exc:  # normalize_plan 的可读校验错误
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
+        # 目标库是本地库时：先取设备上的本地库根目录，作为 persist_dir 交给 worker，
+        # 让产物**落到稳定目录**（worker 的临时工作目录会被清扫，不能作为长期路径）。
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.local_kb_storage_service import resolve_local_kb_root
+        from app.http.module import injector as _injector
+
+        persist_dir = ""
+        local_device_id = ""
+        try:
+            target_base = _injector.get(KnowledgeBaseService).get_or_create_render_output_base(account)
+            if str(getattr(target_base, "storage_location", "") or "cloud") == "local":
+                root_result = resolve_local_kb_root(account_id=account_id)
+                if not root_result.get("ok"):
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "error": (
+                                f"{root_result.get('error')}。"
+                                "（本地知识库的成片保存在你的电脑上，需要桌面客户端在线）"
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+                persist_dir = str(root_result.get("root") or "")
+                local_device_id = str(root_result.get("device_id") or "")
+        except Exception:  # noqa: BLE001 - 解析失败按云端路径处理
+            logger.warning("解析本地库根目录失败（按云端路径处理）", exc_info=True)
+
         # **本机执行**（与 composition 渲染同通道）：重活不上服务器
         local = finish_on_local_device(
             finish_payload=finish_payload,
             account_id=account_id,
             name=finish_payload["name"],
+            persist_dir=persist_dir,
         )
         if not local.get("ok"):
             if local.get("unavailable"):
@@ -174,7 +203,7 @@ class VideoFinishTool(BaseTool):
                     name=finish_payload["name"],
                     base=target_base,
                     device_local_path=str(local.get("path") or ""),
-                    device_id=str(getattr(device, "device_id", "") or ""),
+                    device_id=local_device_id or str(getattr(device, "device_id", "") or ""),
                     size_bytes=int(local.get("size_bytes") or 0),
                 )
             except Exception as exc:  # noqa: BLE001

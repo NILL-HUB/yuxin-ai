@@ -161,8 +161,35 @@ class KnowledgeMediaExtractorService(BaseService):
         return []
 
     def _download_to(self, upload_file: UploadFile, temp_dir: str) -> str:
-        """从对象存储下载素材到临时目录，返回本地路径。"""
-        file_path = os.path.join(temp_dir, os.path.basename(upload_file.key) or "material.bin")
+        """把素材取到临时目录，返回本地路径。
+
+        **两条来源**（按 `storage_backend` 分派，这是取字节的唯一入口）：
+        - `desktop_local`（本地知识库）：文件只在用户电脑上 → **按需从本机拉取**字节，
+          解析完即弃（派生文本/帧留云端，原文件不上云）；
+        - 其它（cos/local 等云端后端）：走既有对象存储下载。
+        """
+        backend = (getattr(upload_file, "storage_backend", "") or "").strip()
+        file_path = os.path.join(
+            temp_dir, os.path.basename(str(upload_file.key or "")) or "material.bin"
+        )
+        if backend == "desktop_local":
+            from internal.service.local_kb_storage_service import read_local_kb_file
+
+            account_id = getattr(upload_file, "account_id", None)
+            fetched = read_local_kb_file(
+                account_id=account_id,
+                path=str(upload_file.key or ""),
+                device_id=str(getattr(upload_file, "device_id", "") or ""),
+            )
+            if not fetched.get("ok"):
+                # 桌面离线/文件被用户移走：给可读错误，不静默失败
+                raise FailException(
+                    f"本地素材无法读取（{fetched.get('error') or '未知原因'}）："
+                    "该文件保存在你的电脑上，请确认桌面客户端在线且文件未被移动"
+                )
+            with open(file_path, "wb") as fh:
+                fh.write(fetched["content"])
+            return file_path
         self.cos_service.download_file(upload_file.key, file_path)
         return file_path
 

@@ -142,10 +142,56 @@ class VideoAssetCleanTool(BaseTool):
         except ValueError as exc:  # normalize_clean_ops 的可读校验错误
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
+        # 产物落库目标库先解析（**必须在本地库判断之前**：顺序反了会因 base 未定义
+        # 被下面的 except 静默吞掉，导致本地库静默回退云端）
+        try:
+            base = _load_knowledge_base(
+                account, target_knowledge_base_id or knowledge_base_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("解析产物落库知识库失败", exc_info=True)
+            return json.dumps(
+                {"ok": False, "error": f"产物落库知识库不可用：{exc}"}, ensure_ascii=False
+            )
+
+        # 目标库是本地库时：先取设备上的本地库根目录，作为 persist_dir 交给 worker，
+        # 让产物落到**稳定目录**（worker 临时工作目录会被清扫，不能作为长期路径）。
+        from internal.service.local_kb_storage_service import resolve_local_kb_root
+
+        persist_dir = ""
+        local_device_id = ""
+        try:
+            if str(getattr(base, "storage_location", "") or "cloud") == "local":
+                root_result = resolve_local_kb_root(account_id=account_id)
+                if not root_result.get("ok"):
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "error": (
+                                f"{root_result.get('error')}。"
+                                "（本地知识库的素材保存在你的电脑上，需要桌面客户端在线）"
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+                persist_dir = str(root_result.get("root") or "")
+                local_device_id = str(root_result.get("device_id") or "")
+        except Exception as exc:  # noqa: BLE001
+            # 本地库场景下取不到根目录 = 无法保证产物长期可用 → 如实报错，不静默回退云端
+            logger.warning("解析本地库根目录失败", exc_info=True)
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": f"本地知识库需要桌面客户端在线（取本机目录失败：{exc}）",
+                },
+                ensure_ascii=False,
+            )
+
         local = clean_on_local_device(
             clean_payload=clean_payload,
             account_id=account_id,
             name=clean_payload["name"],
+            persist_dir=persist_dir,
         )
         if not local.get("ok"):
             if local.get("unavailable"):
@@ -162,17 +208,6 @@ class VideoAssetCleanTool(BaseTool):
             return json.dumps(
                 {"ok": False, "error": local.get("error") or "本机素材加工失败"},
                 ensure_ascii=False,
-            )
-
-        # 产物落库：默认回到素材同库（便于当剪辑素材/BGM 直接复用）
-        try:
-            base = _load_knowledge_base(
-                account, target_knowledge_base_id or knowledge_base_id
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("解析产物落库知识库失败", exc_info=True)
-            return json.dumps(
-                {"ok": False, "error": f"产物落库知识库不可用：{exc}"}, ensure_ascii=False
             )
 
         # **本地库**（目标库 storage_location=local）：加工产物已在本机，直接登记本机路径，
@@ -192,7 +227,7 @@ class VideoAssetCleanTool(BaseTool):
                     name=clean_payload["name"],
                     base=base,
                     device_local_path=str(local.get("path") or ""),
-                    device_id=str(getattr(device, "device_id", "") or ""),
+                    device_id=local_device_id or str(getattr(device, "device_id", "") or ""),
                     size_bytes=int(local.get("size_bytes") or 0),
                 )
             except Exception as exc:  # noqa: BLE001
