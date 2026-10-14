@@ -32,6 +32,12 @@ const {
   isLoggedIn,
   resolvePlatformPartition,
 } = require('./platform-login')
+const {
+  buildExtractionScript,
+  collectNoteLinks,
+  looksLikeLoginRequired,
+  resolveWorksUrls,
+} = require('./platform-works')
 
 let mainWindow = null
 let workers = new Map()
@@ -367,6 +373,78 @@ async function openPlatformLoginWindow(platformKey) {
     if (typeof pollTimer.unref === 'function') pollTimer.unref()
   })
   return result
+}
+
+/**
+ * 平台页面抓取（**带登录态分区**在用户电脑上执行）。
+ *
+ * 服务端经 bridge `/platform` 调用（见 bridge.js 的进程内 handler 支持）；返回**原始信号**
+ * （链接/标题/页面文本/SSR 状态），由服务端解析——客户端是编译产物，页面结构一变就要发包，
+ * 把解析留在服务端可以随改随生效。
+ *
+ * 为什么用 Electron 自带窗口而不是本机 Playwright：① 登录态就在 `persist:` 分区里，直接复用，
+ * 不必把 cookie 往返传递；② 打包版 worker 不含 Playwright，这样零额外依赖。
+ */
+async function fetchPlatformWorks(payload) {
+  const platform = String((payload && payload.platform) || '').trim().toLowerCase()
+  const urls = resolveWorksUrls(platform)
+  if (!platform) return { ok: false, error: 'platform_required' }
+  if (urls.length === 0) return { ok: false, error: `unsupported_platform:${platform}` }
+
+  const partition = resolvePlatformPartition(platform)
+  const ses = session.fromPartition(partition)
+  const existing = await ses.cookies.get({})
+  const loginCookieNames = (payload && payload.login_cookie_names) || []
+  if (loginCookieNames.length > 0 && !isLoggedIn(existing, loginCookieNames)) {
+    return { ok: false, error: 'login_required', platform }
+  }
+
+  const win = new BrowserWindow({
+    show: false,
+    width: 1280,
+    height: 900,
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  try {
+    const attempts = []
+    for (const url of urls) {
+      try {
+        await win.loadURL(url)
+        // 等 SPA 拉数据（登录态页面普遍是异步渲染）
+        await new Promise((resolve) => setTimeout(resolve, 3500))
+        const raw = await win.webContents.executeJavaScript(buildExtractionScript(), true)
+        const extraction = JSON.parse(raw || '{}')
+        const noteLinks = collectNoteLinks(extraction)
+        if (looksLikeLoginRequired(extraction.text) && noteLinks.length === 0) {
+          attempts.push({ url, status: 'login_required' })
+          continue
+        }
+        if (noteLinks.length > 0 || extraction.ssr) {
+          return {
+            ok: true,
+            platform,
+            source_url: url,
+            note_links: noteLinks,
+            titles: extraction.titles || [],
+            page_text: extraction.text || '',
+            ssr: extraction.ssr || null,
+            attempts,
+          }
+        }
+        attempts.push({ url, status: 'no_notes_found' })
+      } catch (err) {
+        attempts.push({ url, status: 'load_failed', error: err && err.message ? err.message : String(err) })
+      }
+    }
+    return { ok: false, error: 'no_notes_found', platform, attempts }
+  } finally {
+    if (!win.isDestroyed()) win.destroy()
+  }
 }
 
 async function clearPlatformSession(platformKey) {
@@ -861,6 +939,8 @@ app.whenReady().then(async () => {
   )
 
   bridgeServer = createBridge({
+    // 平台页面抓取：需要 Electron 的 persist 分区，故由主进程进程内处理（不转发 worker）
+    platformHandler: (payload) => fetchPlatformWorks(payload),
     token: tokens.bridge,
     filePort: osPort,
     fileToken: tokens.os,

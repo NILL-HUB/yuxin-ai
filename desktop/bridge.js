@@ -50,6 +50,11 @@ function createBridge(options = {}) {
     },
   }
 
+  // 进程内处理器路由：需要 Electron 能力（登录态分区）的抓取由主进程处理，不转发 worker。
+  if (typeof options.platformHandler === 'function') {
+    targets['/platform'] = { handler: options.platformHandler }
+  }
+
   return http.createServer((req, res) => {
     const target = targets[req.url && req.url.split('?')[0]]
     if (!target) {
@@ -66,8 +71,34 @@ function createBridge(options = {}) {
     }
     const chunks = []
     req.on('data', (chunk) => chunks.push(chunk))
-    req.on('end', () => {
+    req.on('end', async () => {
       const body = Buffer.concat(chunks)
+      // 进程内处理器：需要 Electron 能力（如带登录态分区打开平台页面）的路由由主进程直接处理，
+      // 不转发给 worker——worker 是独立进程，拿不到 Electron 的 persist 分区。
+      if (typeof target.handler === 'function') {
+        let payload = {}
+        try {
+          payload = body.length ? JSON.parse(body.toString('utf-8')) : {}
+        } catch (error) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ ok: false, error: 'invalid_json' }))
+          return
+        }
+        try {
+          const result = await target.handler(payload)
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify(result == null ? { ok: true } : result))
+        } catch (error) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: error && error.message ? error.message : 'handler_failed',
+            }),
+          )
+        }
+        return
+      }
       const upstream = http.request(
         {
           host: '127.0.0.1',

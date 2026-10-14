@@ -87,3 +87,43 @@ test('登录窗口为竖版小窗且不可最大化', () => {
   assert.ok(options.width < options.height)
   assert.equal(options.maximizable, false)
 })
+
+// ── 平台页面抓取（带登录态分区在用户电脑上执行） ──────────────────────────────
+const works = require('../platform-works')
+
+test('工作台 URL 只对已接入平台给出（未知平台返回空）', () => {
+  assert.ok(works.resolveWorksUrls('xhs').length >= 1)
+  assert.ok(works.resolveWorksUrls('xhs')[0].includes('creator.xiaohongshu.com'))
+  assert.deepEqual(works.resolveWorksUrls('weibo'), [])
+  assert.deepEqual(works.resolveWorksUrls(''), [])
+})
+
+test('笔记链接归一：只留 id 形态正确的 explore 链接并去重', () => {
+  const extraction = {
+    links: [
+      'https://www.xiaohongshu.com/explore/6acdf671000000001802a5aa?xsec_token=AB',
+      'https://www.xiaohongshu.com/explore/6acdf671000000001802a5aa',
+      'https://www.xiaohongshu.com/discovery/item/6acdf671000000001802a5ab',
+      'https://www.xiaohongshu.com/user/profile/others',
+      'https://example.com/explore/6acdf671000000001802a5ac',
+    ],
+  }
+  assert.deepEqual(works.collectNoteLinks(extraction), [
+    'https://www.xiaohongshu.com/explore/6acdf671000000001802a5aa',
+    'https://www.xiaohongshu.com/explore/6acdf671000000001802a5ab',
+  ])
+})
+
+test('登录引导文案识别（用于判定「需要登录」而不是「没有作品」）', () => {
+  assert.equal(works.looksLikeLoginRequired('请先登录后查看'), true)
+  assert.equal(works.looksLikeLoginRequired('扫码登录小红书'), true)
+  assert.equal(works.looksLikeLoginRequired('我的笔记 共 12 篇'), false)
+  assert.equal(works.looksLikeLoginRequired(''), false)
+})
+
+test('提取脚本是可执行的 JS 片段（返回 JSON 字符串）', () => {
+  const script = works.buildExtractionScript()
+  assert.ok(script.startsWith('(() =>'))
+  assert.ok(script.includes('__INITIAL_STATE__'))
+  assert.ok(script.includes('JSON.stringify(out)'))
+})
