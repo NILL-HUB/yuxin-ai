@@ -1149,6 +1149,15 @@ class FunctionCallAgent(BaseAgent):
                 serialized_tool_result,
             )
 
+            # 工具输出注入观测（外发内容入上下文前的隐患采集）：命中只记日志，
+            # 不修改内容、不拦截调用——关键词式检测误报会打断正常任务（用户可能
+            # 确实要求处理含「ignore previous instructions」字样的文本）。
+            self._observe_tool_output_injection(
+                output=serialized_tool_result,
+                tool_name=str(tool_call.get("name") or ""),
+                task_id=str(state.get("task_id") or ""),
+            )
+
             # 7.将工具消息添加到消息列表中
             messages.append(ToolMessage(
                 tool_call_id=tool_call["id"],
@@ -1719,6 +1728,29 @@ class FunctionCallAgent(BaseAgent):
         if len(parts) == 3:
             return parts[2]
         return normalized.replace("-", "_").replace(" ", "_")
+
+    @staticmethod
+    def _observe_tool_output_injection(*, output: Any, tool_name: str, task_id: str) -> None:
+        """工具输出注入观测入口（仅日志；失败静默，不影响工具结果流转）。
+
+        接线说明：``internal/security/tool_call_guard.scan_tool_output_for_injection``
+        是唯一实现；主链路在此处收口。升级为「内容标注/拦截」前须先积累误报数据。
+        """
+        try:
+            from internal.security.tool_call_guard import scan_tool_output_for_injection
+
+            severity = scan_tool_output_for_injection(
+                output=output, tool_name=tool_name, task_id=task_id
+            )
+            if severity:
+                logger.warning(
+                    "工具输出检出疑似提示注入特征: tool=%s severity=%s task_id=%s",
+                    tool_name,
+                    severity,
+                    task_id,
+                )
+        except Exception:
+            logger.debug("工具输出注入观测跳过", exc_info=True)
 
     @classmethod
     def _is_prompt_only_skill_loader_tool(cls, tool_name: str | None) -> bool:

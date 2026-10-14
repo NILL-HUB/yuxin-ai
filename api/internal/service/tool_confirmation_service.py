@@ -8,8 +8,8 @@ from injector import inject
 
 from internal.exception import NotFoundException
 from internal.model import Account, ToolConfirmation
+from internal.security.tool_call_guard import build_non_interruptible_write_audit_hint
 from internal.service.tool_invocation_audit_service import ToolInvocationAuditService
-from internal.service.tool_invoker_service import build_non_interruptible_write_audit_hint
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 

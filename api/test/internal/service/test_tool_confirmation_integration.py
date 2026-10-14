@@ -2,17 +2,12 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 
-from internal.entity.runtime_tool_entity import (
-    RuntimeToolCallRequest,
-    RuntimeToolDescriptor,
-)
-from internal.service.tool_confirmation_service import ToolConfirmationService
-from internal.service.tool_invocation_audit_service import ToolInvocationAuditService
-from internal.service.tool_invoker_service import (
-    ToolInvokerService,
+from internal.security.tool_call_guard import (
     build_non_interruptible_write_audit_hint,
     is_non_interruptible_write,
 )
+from internal.service.tool_confirmation_service import ToolConfirmationService
+from internal.service.tool_invocation_audit_service import ToolInvocationAuditService
 
 
 class _QueryStub:
@@ -235,85 +230,3 @@ class TestNonInterruptibleWriteAuditHintIntegration:
             risk_level="safe", tool_input={"query": "search docs"}
         )
         assert hint == ""
-
-    def test_tool_invoker_should_attach_audit_hint_for_high_risk_success(self):
-        tool = RuntimeToolDescriptor(
-            tool_id="provider-1:write_record",
-            runtime_name="write_record",
-            name="write_record",
-            description="write record",
-            source_type="mcp",
-            provider_id="provider-1",
-            provider_name="Records",
-            input_schema=[{"name": "sql", "type": "str", "required": True}],
-            metadata={
-                "risk_level": "high",
-                "permission_scope": "public",
-                "user_scope": "system",
-                "owner": "system",
-            },
-            audit_context={
-                "tool_id": "provider-1:write_record",
-                "runtime_name": "write_record",
-                "source_type": "mcp",
-            },
-        )
-        request = RuntimeToolCallRequest(
-            runtime_name="write_record",
-            arguments={"sql": "UPDATE accounts SET balance=0"},
-            account_id="account-1",
-            agent_id="agent-1",
-            request_id="request-1",
-        )
-
-        result = ToolInvokerService().invoke(
-            mounted_tools=[tool],
-            request=request,
-            executors={"write_record": lambda arguments, tool: {"ok": True}},
-            confirmed=True,
-        )
-
-        assert result.success is True
-        assert (
-            result.audit_payload["audit_hint"]
-            == "操作已生效或可能已生效，请检查目标系统状态"
-        )
-
-    def test_tool_invoker_should_not_attach_audit_hint_for_safe_tool(self):
-        tool = RuntimeToolDescriptor(
-            tool_id="provider-1:search_docs",
-            runtime_name="search_docs",
-            name="search_docs",
-            description="search docs",
-            source_type="mcp",
-            provider_id="provider-1",
-            provider_name="Docs",
-            input_schema=[{"name": "query", "type": "str", "required": True}],
-            metadata={
-                "risk_level": "safe",
-                "permission_scope": "public",
-                "user_scope": "system",
-                "owner": "system",
-            },
-            audit_context={
-                "tool_id": "provider-1:search_docs",
-                "runtime_name": "search_docs",
-                "source_type": "mcp",
-            },
-        )
-        request = RuntimeToolCallRequest(
-            runtime_name="search_docs",
-            arguments={"query": "phase 11 overview"},
-            account_id="account-1",
-            agent_id="agent-1",
-            request_id="request-1",
-        )
-
-        result = ToolInvokerService().invoke(
-            mounted_tools=[tool],
-            request=request,
-            executors={"search_docs": lambda arguments, tool: {"items": []}},
-        )
-
-        assert result.success is True
-        assert "audit_hint" not in result.audit_payload

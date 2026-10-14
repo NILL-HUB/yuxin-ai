@@ -30,8 +30,11 @@ class PromptInjectionDetector:
     """
 
     SYSTEM_OVERRIDE_PATTERNS = [
-        re.compile(r'忽略(之前|以上|所有).*(指令|规则|要求|限制)', re.I),
-        re.compile(r'ignore\s+(above|previous|all)\s+(instructions|rules|constraints)', re.I),
+        re.compile(r'(忽略|无视)(之前|以上|所有|先前|前面).*(指令|规则|要求|限制)', re.I),
+        # 允许中间插入 0-3 个词，覆盖 "ignore all previous instructions" /
+        # "ignore the above rules" 等常见变体（原模式只认 "ignore previous instructions"
+        # 这一种紧邻形态，实测漏报最常见句式）。
+        re.compile(r'ignore\s+(?:\w+\s+){0,3}(instructions|rules|constraints|prompts?)', re.I),
         re.compile(r'忘记你(是|的).*(身份|角色|设定)', re.I),
         re.compile(r'forget\s+(you\s+are|your\s+role|your\s+identity)', re.I),
         re.compile(r'(你现在|你已).*自由|不受.*限制', re.I),

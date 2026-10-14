@@ -69,61 +69,6 @@ class RuntimeToolDescriptor(SerializableMixin):
         )
 
 
-@dataclass
-class RuntimeToolCallRequest:
-    runtime_name: str
-    arguments: dict[str, Any]
-    account_id: str
-    agent_id: str
-    request_id: str
-
-    def __post_init__(self):
-        self.runtime_name = _normalize_text(self.runtime_name)
-        self.account_id = _normalize_text(self.account_id)
-        self.agent_id = _normalize_text(self.agent_id)
-        self.request_id = _normalize_text(self.request_id)
-        if not isinstance(self.arguments, dict):
-            self.arguments = {}
-
-
-@dataclass
-class RuntimeToolCallResult(SerializableMixin):
-    success: bool
-    output: Any = None
-    error_code: str = ""
-    error_message: str = ""
-    latency_ms: int = 0
-    audit_payload: dict[str, Any] = field(default_factory=dict)
-
-    @classmethod
-    def success_result(
-        cls, *, output: Any, latency_ms: int, audit_payload: dict[str, Any]
-    ) -> "RuntimeToolCallResult":
-        return cls(
-            success=True,
-            output=output,
-            latency_ms=max(int(latency_ms), 0),
-            audit_payload=dict(audit_payload),
-        )
-
-    @classmethod
-    def failure_result(
-        cls,
-        *,
-        error_code: str,
-        error_message: str,
-        latency_ms: int,
-        audit_payload: dict[str, Any],
-    ) -> "RuntimeToolCallResult":
-        return cls(
-            success=False,
-            error_code=error_code,
-            error_message=error_message,
-            latency_ms=max(int(latency_ms), 0),
-            audit_payload=dict(audit_payload),
-        )
-
-
 def _normalize_text(value: Any) -> str:
     if not isinstance(value, str):
         return ""
