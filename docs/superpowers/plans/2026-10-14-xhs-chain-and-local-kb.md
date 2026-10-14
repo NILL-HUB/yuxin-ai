@@ -151,6 +151,28 @@
    新实例打印「本机能力桥启动失败：端口已被另一个桌面端实例占用，本次不注册设备凭据」。
    调试前先确认只有一个实例（`Get-NetTCPConnection -LocalPort 9876`）。
 
+## 预览与编辑：外部服务下线 + 开源组件选型（2026-10-14）
+
+**已做**：下线 kkfileview（用户侧零依赖，只有 admin 存储页的 iframe 在用），换成自研
+`FilePreviewPanel.vue`（图片/音视频原生标签；docx/xlsx/pptx/pdf 走 `@vue-office/*`；
+文本内联；旧格式给下载）。顺带消除一个**未鉴权 SSRF**（实测可用内部地址让它抓内网）。
+
+**候选开源组件（GitHub 实测数据，2026-10-14）**——按「嵌入我们的 UI」还是「当工具后端」分：
+
+| 场景 | 候选 | 星标 / 许可 | 接入方式 |
+| --- | --- | --- | --- |
+| 文档预览（只读） | `501351981/vue-office` | 5.7k / MIT | **已接入**（Vue 3 组件） |
+| 文档/表格**编辑** | `dream-num/univer` | 22.6k / Apache-2.0 | 可嵌入 UI；另有 MCP server，可作为 Agent 工具 |
+| PDF | `mozilla/pdf.js` | 54k / Apache-2.0 | 已由 vue-office 间接使用 |
+| 图片编辑（PS 类） | `nhn/tui.image-editor`（7.7k / MIT）、`viliusle/miniPaint`（3.5k）、`fabricjs/fabric.js`（31.5k / MIT） | — | 浏览器侧交互修图（去水印/贴纸/裁剪的手动微调） |
+| 视频编辑（剪映类） | `OpenCut-app/OpenCut`（94k / MIT）、`remotion-dev/remotion`（64k / 自定义许可，商用需注意） | — | OpenCut 可作可视化编辑器；Remotion 与「计划式出片」同构，可作模板化渲染后端 |
+| 桌面视频剪辑 | `kdenlive`（5.8k / GPL）、`shotcut`（15.4k / GPL） | — | **GPL 不宜嵌进商业前端**，只能作为用户本机外部工具调用 |
+
+**取向**：预览/编辑一律走**浏览器侧开源组件**（可主题化、可编程、能读本机文件）；
+需要"整产品"的能力（如完整 Office 协同）才考虑服务端方案，且逐个核对许可与体积。
+视频出片仍以既有 `video_finish`（ffmpeg 计划式）为主，Remotion/OpenCut 作为后续
+"可视化编辑"与"模板化渲染"的候选，不替换现有单一权威链路。
+
 ## 风险
 
 1. **平台风控**：自动化读取/发布可能触发验证码或封号 → 走桌面端真实环境、限频、失败如实报错；开关交用户。
