@@ -210,7 +210,7 @@ describe('AiMessage.vue', () => {
     expect(wrapper.find('.deep-agent-timeline').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('拆解任务')
     expect(wrapper.text()).toContain('123')
-    expect(wrapper.text()).toContain('1.80')
+    expect(wrapper.text()).toContain('1秒')
   })
 
   it('shows a live elapsed timer while the round is running, then the authoritative latency once it completes', async () => {
@@ -231,12 +231,12 @@ describe('AiMessage.vue', () => {
 
       // 完成后切换为服务端权威总耗时，秒表停走且不再显示
       await wrapper.setProps({ loading: false, latency: 8.4 })
-      expect(wrapper.text()).toContain('8.40')
+      expect(wrapper.text()).toContain('8秒')
       expect(wrapper.text()).not.toContain('3秒')
 
       await vi.advanceTimersByTimeAsync(2000)
       await nextTick()
-      expect(wrapper.text()).toContain('8.40')
+      expect(wrapper.text()).toContain('8秒')
       expect(wrapper.text()).not.toContain('5秒')
     } finally {
       vi.useRealTimers()
@@ -268,7 +268,7 @@ describe('AiMessage.vue', () => {
 
     expect(wrapper.find('.deep-agent-timeline').exists()).toBe(true)
     expect(wrapper.text()).toContain('123')
-    expect(wrapper.text()).toContain('1.80')
+    expect(wrapper.text()).toContain('1秒')
   })
 
   it('renders user-facing progress cards for agent_progress events', () => {

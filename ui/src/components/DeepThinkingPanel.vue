@@ -10,6 +10,7 @@
  */
 import { computed, ref, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDuration } from '@/utils/duration'
 
 const props = defineProps({
   /** 思考内容文本（流式累积） */
@@ -31,7 +32,7 @@ const isFinished = computed(() => !props.loading && props.latency > 0)
 const toggleLabel = computed(() =>
   isExpanded.value
     ? isFinished.value ? t('chat.deepThinking.collapse') : t('chat.deepThinking.thinking')
-    : t('chat.deepThinking.finished', { latency: props.latency.toFixed(1) }),
+    : t('chat.deepThinking.finished', { latency: formatDuration(props.latency, t) }),
 )
 
 /** 内容区 class */
@@ -92,7 +93,7 @@ watch(isFinished, (finished) => {
       <!-- 右：latency + 折叠箭头 -->
       <div class="flex items-center gap-1.5 shrink-0 ml-2">
         <span v-if="isFinished" class="text-[10px] text-violet-400/80">
-          {{ latency.toFixed(1) }}s
+          {{ formatDuration(latency, t) }}
         </span>
         <svg
           :class="['h-3.5 w-3.5 text-gray-400 transition-transform duration-200', isExpanded ? 'rotate-180' : '']"

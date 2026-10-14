@@ -1,11 +1,13 @@
 export default  {
     duration: {
       seconds: '{value}秒',
-      minutes: '{value}分钟',
+      minutes: '{value}分',
+      minutesSeconds: '{minutes}分{seconds}秒',
       hours: '{value}小时',
+      hoursMinutes: '{hours}小时{minutes}分',
+      hoursMinutesSeconds: '{hours}小时{minutes}分{seconds}秒',
       days: '{value}天',
-      liveSeconds: '{value}秒',
-      liveMinutesSeconds: '{minutes}分{seconds}秒',
+      daysHours: '{days}天{hours}小时',
     },
     credential: {
       configured: '已配置',

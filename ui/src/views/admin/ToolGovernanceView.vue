@@ -14,6 +14,7 @@ import {
 } from '@/services/admin-tool-governance'
 import { getErrorMessage } from '@/utils/error'
 import { semanticLabel } from '@/utils/semantic-labels'
+import { formatMilliseconds } from '@/utils/duration'
 import GovernanceModeBanner from '@/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/stores/admin'
 
@@ -63,6 +64,10 @@ const VISIBILITIES = ['private', 'tenant', 'public']
 const INVOCATION_STATUSES = ['success', 'failed', 'blocked', 'timeout']
 
 const { t } = useI18n()
+
+// 工具执行耗时：毫秒 → 统一「秒」口径（utils/duration.ts 单一权威实现）
+const formatLatency = (value: number | undefined | null) =>
+  value == null ? '-' : formatMilliseconds(Number(value), t)
 const adminStore = useAdminStore()
 
 // 写操作需 tool_governance:manage；仅具 tool_governance:read 的角色（如 viewer）只读浏览
@@ -542,7 +547,7 @@ onMounted(loadAll)
                       </a-tooltip>
                     </a-tag>
                   </td>
-                  <td class="p-3">{{ log.duration_ms ?? '-' }}</td>
+                  <td class="p-3">{{ formatLatency(log.duration_ms) }}</td>
                   <td class="p-3 text-gray-500">{{ log.error_message || '-' }}</td>
                   <td class="p-3">{{ formatTimestamp(log.created_at) }}</td>
                 </tr>

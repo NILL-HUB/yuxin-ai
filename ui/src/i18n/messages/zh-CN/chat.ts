@@ -134,7 +134,6 @@ export default  {
         agentAction: '调用工具',
         agentMessage: '回复',
         deepThinking: '深度思考',
-        deepThinkingTooltip: '深度思考规划过程',
         fallback: '运行步骤',
       },
     },

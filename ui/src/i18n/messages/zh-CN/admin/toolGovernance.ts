@@ -24,7 +24,7 @@ export default  {
         status: '状态',
         actions: '操作',
         caller: '调用者',
-        duration: '耗时(ms)',
+        duration: '耗时',
         errorMessage: '错误信息',
         time: '时间',
         invocationStatus: '调用状态',

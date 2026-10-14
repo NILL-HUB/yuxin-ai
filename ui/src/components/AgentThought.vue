@@ -5,7 +5,6 @@ import { copyTextToClipboard } from '@/utils/clipboard'
 import { Message } from '@arco-design/web-vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatDuration } from '@/utils/duration'
 import AiToolCallState from './ai-chat-ui/AiToolCallState.vue'
 import type { AiToolRow } from './ai-chat-ui/types'
 
@@ -27,17 +26,6 @@ const { t } = useI18n()
 const visible = ref(props.default_visible)
 const containerRef = ref<HTMLElement | null>(null)
 const activeThoughtKeys = ref<(string | number)[]>([])
-
-// 流式期间（loading 或 follow_latest_thought 为 true）强制展开所有思考项，
-// 保证推理过程逐 token 实时可见；用户手动折叠/展开后恢复正常交互。
-// 不依赖 syncLatestThought 的 watch 时序，避免流式早期 follow 状态
-// 尚未建立（item.id === message_id 未匹配）时卡片保持折叠。
-const _effectiveActiveKeys = computed(() => {
-  if (props.loading || props.follow_latest_thought) {
-    return thoughtItems.value.map((item) => getThoughtKey(item))
-  }
-  return activeThoughtKeys.value
-})
 
 // 手动展开/收起整个卡片：展开时把所有思考项一起展开，方便查看完整推理
 const handleToggle = () => {
@@ -197,12 +185,6 @@ const latestThoughtKey = computed(() => {
   if (thoughtItems.value.length === 0) return ''
   return String(getThoughtKey(thoughtItems.value[thoughtItems.value.length - 1]))
 })
-const _isInlineVariant = computed(() => props.variant === 'inline')
-
-const _isLatestThought = (agentThought: Record<string, unknown>) => {
-  return String(getThoughtKey(agentThought)) === latestThoughtKey.value
-}
-
 const containerClass = computed(() => {
   return 'agent-thought aicss-agent-thought max-w-full min-w-0 flex flex-col gap-2 transition-all duration-300'
 })
@@ -257,49 +239,6 @@ const getThoughtContent = (agentThought: Record<string, unknown>) => {
   }
   // 工具调用 / 记忆召回 / 数据检索：兼容 observation / result / output
   return String(agentThought?.observation || agentThought?.result || agentThought?.output || '').trim()
-}
-
-const _formatToolInput = (toolInput: unknown) => {
-  if (!toolInput) return ''
-  if (typeof toolInput === 'string') {
-    try {
-      const parsed = JSON.parse(toolInput)
-      return JSON.stringify(parsed).slice(0, 120)
-    } catch {
-      return toolInput.slice(0, 120)
-    }
-  }
-  try {
-    return JSON.stringify(toolInput).slice(0, 120)
-  } catch {
-    return String(toolInput).slice(0, 120)
-  }
-}
-
-const _getThoughtLatency = (agentThought: Record<string, unknown>) => {
-  const raw = Number(agentThought?.latency)
-  if (!Number.isFinite(raw) || raw <= 0) return '0.00s'
-  return formatDuration(raw, t)
-}
-
-const _getThoughtTitle = (event: string) => {
-  if (event === QueueEvent.longTermMemoryRecall) return t('chat.thought.events.longTermMemoryRecall')
-  if (event === QueueEvent.agentThought) return t('chat.thought.events.agentThought')
-  if (event === QueueEvent.datasetRetrieval) return t('chat.thought.events.datasetRetrieval')
-  if (event === QueueEvent.agentAction) return t('chat.thought.events.agentAction')
-  if (event === QueueEvent.agentMessage) return t('chat.thought.events.agentMessage')
-  if (event === QueueEvent.deepThinking) return t('chat.thought.events.deepThinking')
-  return t('chat.thought.events.fallback')
-}
-
-const _getThoughtTitleTooltip = (event: string) => {
-  if (event === QueueEvent.longTermMemoryRecall) return t('chat.thought.events.longTermMemoryRecall')
-  if (event === QueueEvent.agentThought) return t('chat.thought.events.agentThought')
-  if (event === QueueEvent.datasetRetrieval) return t('chat.thought.events.datasetRetrieval')
-  if (event === QueueEvent.agentAction) return t('chat.thought.events.agentAction')
-  if (event === QueueEvent.agentMessage) return t('chat.thought.events.agentMessage')
-  if (event === QueueEvent.deepThinking) return t('chat.thought.events.deepThinkingTooltip')
-  return t('chat.thought.events.fallback')
 }
 
 const scrollThoughtIntoView = (thoughtKey: string) => {

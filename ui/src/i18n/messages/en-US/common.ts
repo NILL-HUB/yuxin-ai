@@ -1,11 +1,13 @@
 export default  {
     duration: {
       seconds: '{value}s',
-      minutes: '{value} min',
-      hours: '{value} h',
-      days: '{value} d',
-      liveSeconds: '{value}s',
-      liveMinutesSeconds: '{minutes}m {seconds}s',
+      minutes: '{value}m',
+      minutesSeconds: '{minutes}m {seconds}s',
+      hours: '{value}h',
+      hoursMinutes: '{hours}h {minutes}m',
+      hoursMinutesSeconds: '{hours}h {minutes}m {seconds}s',
+      days: '{value}d',
+      daysHours: '{days}d {hours}h',
     },
     credential: {
       configured: 'Configured',

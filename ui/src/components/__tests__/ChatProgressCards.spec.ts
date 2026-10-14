@@ -59,7 +59,7 @@ describe('ChatProgressCards.vue', () => {
 
     const tool = wrapper.get('[data-test="chat-tool-call-card"]')
     expect(tool.text()).toContain('已使用知识库检索')
-    expect(tool.text()).toContain('1.2s')
+    expect(tool.text()).toContain('1秒')
   })
 
   it('shows the failure reason in plain language', () => {

@@ -36,6 +36,7 @@ const tValues: Record<string, string> = {
   'admin.routingLogs.total': '{count} records',
   'admin.routingLogs.credits': 'Total credits',
   'admin.routingLogs.avgLatency': 'Avg latency',
+  'common.duration.seconds': '{value}秒',
   'admin.routingLogs.filters': 'Filters',
   'admin.routingLogs.account': 'User',
   'admin.routingLogs.agent': 'Agent',
@@ -337,7 +338,7 @@ describe('RoutingLogsView', () => {
     expect(wrapper.text()).toContain('Success rate')
     expect(wrapper.text()).toContain('Fallback rate')
     expect(wrapper.text()).toContain('Avg latency')
-    expect(wrapper.text()).toContain('850 ms')
+    expect(wrapper.text()).toContain('0.85秒')
     expect(wrapper.text()).toContain('90.0%')
     expect(wrapper.text()).toContain('Last 30 days trend')
     expect(wrapper.text()).toContain('Intent distribution')

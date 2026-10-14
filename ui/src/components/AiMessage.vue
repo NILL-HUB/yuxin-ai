@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch, type PropType } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
-import { formatDuration, formatLiveDuration } from '@/utils/duration'
+import { formatDuration } from '@/utils/duration'
 import { useLiveElapsedSeconds } from '@/hooks/use-live-elapsed-seconds'
 import DotFlashing from '@/components/DotFlashing.vue'
 import { useAudioPlayer } from '@/hooks/use-audio'
@@ -448,8 +448,10 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         <div class="flex items-center justify-between gap-3">
           <!-- 消息数据额外展示 -->
           <!-- 元信息：耗时从需求发出起实时走表（2026-10-14 产品要求——长任务/卡住时
-               用户能看到 Agent 已工作多久，而不是完成后才知晓；每秒可见变化）；
-               任务完成后切换为服务端权威总耗时。算力仅完成后有数据。 -->
+               用户能看到 Agent 已工作多久，而不是完成后才知晓；每秒可见变化）。
+               进行中走表与完成后的权威耗时共用同一「时分秒」格式（utils/duration.ts
+               单一权威实现）：完成瞬间只换数值来源（墙钟读数 → 服务端 latency），
+               不做格式换算切换。算力仅完成后有数据。 -->
           <a-space class="chat-ai-message__meta">
             <template #split>
               <a-divider direction="vertical" class="m-0" />
@@ -457,7 +459,7 @@ const handleMarkdownClick = async (event: MouseEvent) => {
             <div class="flex items-center gap-1 text-gray-500">
               <icon-clock-circle v-if="props.loading" />
               <icon-check v-else />
-              {{ props.loading ? formatLiveDuration(liveElapsedSeconds, t) : formatDuration(safeLatency, t) }}
+              {{ formatDuration(props.loading ? liveElapsedSeconds : safeLatency, t) }}
             </div>
             <!-- 旧「X Tokens」为旧系统遗留，2026-10-07 改为展示算力消耗（仅最新一轮有数据；
                  历史消息的消耗待服务端补充后展示） -->

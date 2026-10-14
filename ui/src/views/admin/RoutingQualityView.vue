@@ -21,6 +21,7 @@ import {
 import PolicyChangePreviewModal from './routing-quality/PolicyChangePreviewModal.vue'
 import { getErrorMessage } from '@/utils/error'
 import { isUuidLike, semanticHint, semanticLabel, truncateId } from '@/utils/semantic-labels'
+import { formatMilliseconds } from '@/utils/duration'
 
 const { t } = useI18n()
 const loading = ref(false)
@@ -189,8 +190,9 @@ const formatRating = (value: number | undefined | null) =>
 const formatRate = (value: number | undefined | null) =>
   value == null ? '--' : `${(Number(value) * 100).toFixed(1)}%`
 
+// 毫秒 → 统一「秒」口径（utils/duration.ts 单一权威实现；禁止自写 `${value} ms`）
 const formatLatency = (value: number | undefined | null) =>
-  value == null ? '--' : `${Math.round(Number(value))} ms`
+  value == null ? '--' : formatMilliseconds(Number(value), t)
 
 const formatCost = (value: number | undefined | null) =>
   value == null ? '--' : Number(value).toFixed(2)

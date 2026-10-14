@@ -25,7 +25,7 @@ export default  {
         status: 'Status',
         actions: 'Actions',
         caller: 'Caller',
-        duration: 'Duration (ms)',
+        duration: 'Duration',
         errorMessage: 'Error Message',
         time: 'Time',
         invocationStatus: 'Invocation Status',

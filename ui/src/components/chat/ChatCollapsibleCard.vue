@@ -11,6 +11,8 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDuration } from '@/utils/duration'
+import { useLiveElapsedSeconds } from '@/hooks/use-live-elapsed-seconds'
 
 type CardStatus = 'pending' | 'running' | 'success' | 'error'
 type CardTone = 'neutral' | 'brand' | 'success' | 'danger'
@@ -65,11 +67,22 @@ const toggle = () => {
 
 const statusDotClass = computed(() => `chat-card__dot--${props.status}`)
 
+/** 运行中且后端未给耗时：实时走表（结束后冻结在最后读数，不换格式）。 */
+const liveElapsedSeconds = useLiveElapsedSeconds(
+  () => props.status === 'running' && Number(props.durationMs) <= 0,
+)
+
+// 耗时统一走 utils/duration.ts 的权威实现（禁止在此自写 `2.5s` / `1325ms`
+// 这类需要用户心算的格式；亚秒级由权威实现收束为 `0.03秒` 式读数）。
 const durationLabel = computed(() => {
   const ms = Number(props.durationMs)
-  if (!Number.isFinite(ms) || ms <= 0) return ''
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  return `${(ms / 1000).toFixed(1)}s`
+  if (Number.isFinite(ms) && ms > 0) {
+    return formatDuration(ms / 1000, t)
+  }
+  if (props.status === 'running' || liveElapsedSeconds.value > 0) {
+    return formatDuration(liveElapsedSeconds.value, t)
+  }
+  return ''
 })
 </script>
 

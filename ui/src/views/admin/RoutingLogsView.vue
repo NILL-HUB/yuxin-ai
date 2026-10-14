@@ -17,6 +17,7 @@ import type {
 } from '@/models/admin-routing-log'
 import { getErrorMessage } from '@/utils/error'
 import { formatTimestampLong } from '@/utils/time-formatter'
+import { formatMilliseconds } from '@/utils/duration'
 import {
   hasSemantic,
   isUuidLike,
@@ -213,8 +214,9 @@ const formatRate = (value: number | undefined | null) => {
   return `${(Number(value) * 100).toFixed(1)}%`
 }
 
+// 毫秒 → 统一「秒」口径（utils/duration.ts 单一权威实现；禁止自写 `${value} ms`）
 const formatLatency = (value: number | undefined | null) =>
-  value == null ? '--' : `${Math.round(Number(value))} ms`
+  value == null ? '--' : formatMilliseconds(Number(value), t)
 
 const formatNumber = (value: number | undefined | null) =>
   value == null ? '--' : Math.round(Number(value)).toLocaleString()
@@ -939,7 +941,7 @@ onMounted(() => {
             <span class="flex shrink-0 items-center gap-3 text-xs tabular-nums text-slate-400">
               <span>{{ formatCount(row.count) }}</span>
               <span>{{ formatNumber(row.credits) }}</span>
-              <span>{{ Math.round(row.avg_latency_ms || 0) }}ms</span>
+              <span>{{ formatLatency(row.avg_latency_ms || 0) }}</span>
             </span>
           </li>
         </ul>
@@ -1123,7 +1125,7 @@ onMounted(() => {
                     <span class="text-xs text-slate-500">{{ invokeFromLabel(log.invoke_from) }}</span>
                   </td>
                   <td class="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500">
-                    {{ log.latency_ms }} ms
+                    {{ formatLatency(log.latency_ms) }}
                   </td>
                   <td class="whitespace-nowrap px-4 py-3 tabular-nums text-slate-600">
                     {{ displayCost(log) }}
@@ -1278,7 +1280,7 @@ onMounted(() => {
           </div>
           <div class="rounded-lg border border-slate-200 p-4">
             <p class="text-xs text-slate-500">{{ t('admin.routingLogs.latency') }}</p>
-            <p class="mt-1 text-sm font-medium text-slate-800">{{ detailLog.latency_ms }} ms</p>
+            <p class="mt-1 text-sm font-medium text-slate-800">{{ formatLatency(detailLog.latency_ms) }}</p>
           </div>
           <div class="rounded-lg border border-slate-200 p-4">
             <p class="text-xs text-slate-500">{{ t('admin.routingLogs.credits') }}</p>

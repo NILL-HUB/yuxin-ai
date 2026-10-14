@@ -136,7 +136,6 @@ export default  {
         agentAction: 'Tool call',
         agentMessage: 'Reply',
         deepThinking: 'Deep thinking',
-        deepThinkingTooltip: 'Deep thinking planning process',
         fallback: 'Runtime step',
       },
     },

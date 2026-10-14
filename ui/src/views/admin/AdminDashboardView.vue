@@ -7,6 +7,7 @@ import type { AdminDashboardSummary } from '@/services/admin-dashboard'
 import { getAdminDashboardSummary } from '@/services/admin-dashboard'
 import { getErrorMessage } from '@/utils/error'
 import { formatTimestampShort } from '@/utils/time-formatter'
+import { formatMilliseconds } from '@/utils/duration'
 import { semanticLabel } from '@/utils/semantic-labels'
 import { buildTrendPolyline, toFiniteNumber } from '@/utils/trend-polyline'
 
@@ -56,6 +57,10 @@ const summary = ref<AdminDashboardSummary>({
 const adminPermissions = computed(() => adminStore.admin.permissions)
 
 const formatNumber = (value: number) => Number(value || 0).toLocaleString()
+
+// 平均延迟：毫秒 → 统一「秒」口径（utils/duration.ts 单一权威实现）
+const formatLatency = (value: number | undefined | null) =>
+  value == null ? '--' : formatMilliseconds(Number(value), t)
 
 const formatSize = (size: number) => {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -398,7 +403,7 @@ onMounted(() => {
           <div>
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.avgLatency') }}</p>
             <strong class="mt-1 block text-xl text-slate-900"
-              >{{ formatNumber(summary.routingStats.avg_latency_ms) }} ms</strong
+              >{{ formatLatency(summary.routingStats.avg_latency_ms) }}</strong
             >
           </div>
           <div>

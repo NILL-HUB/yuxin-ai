@@ -37,6 +37,7 @@ const tValues: Record<string, string> = {
   'admin.routingQuality.fallbackRate': 'Fallback rate',
   'admin.routingQuality.fallbackRateHint': 'Calls that fell back',
   'admin.routingQuality.avgLatency': 'Average latency',
+  'common.duration.seconds': '{value}秒',
   'admin.routingQuality.avgLatencyHint': 'Latency per call',
   'admin.routingQuality.avgCost': 'Average cost',
   'admin.routingQuality.avgCostHint': 'Credits per call',
@@ -160,7 +161,7 @@ describe('RoutingQualityView', () => {
     expect(wrapper.text()).toContain('100')
     expect(wrapper.text()).toContain('4.2')
     expect(wrapper.text()).toContain('20.0%')
-    expect(wrapper.text()).toContain('120 ms')
+    expect(wrapper.text()).toContain('0.12秒')
     expect(wrapper.text()).toContain('3.50')
     expect(wrapper.text()).toContain('问答')
     expect(wrapper.text()).toContain('编码')
