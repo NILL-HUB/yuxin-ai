@@ -32,13 +32,16 @@ const {
   resolvePlatformPartition,
 } = require('./platform-login')
 const {
+  buildCaptionWithTopics,
   buildExtractionScript,
   buildLoginStateScript,
   buildQrRectScript,
   collectNoteLinks,
+  describePublishResult,
   isLoginStateResolved,
   looksLikeLoginRequired,
   resolveLocalKbRoot,
+  resolvePublishConfig,
   resolveWorksUrls,
 } = require('./platform-works')
 
@@ -473,6 +476,149 @@ async function openPlatformLoginWindow(platformKey, { wait = true } = {}) {
  * 安全边界：根目录固定在用户「文档」下（用户可见、可自行整理），且**只允许该根目录内**
  * 的路径——服务端登记的本机路径都来自这里，越界请求一律拒绝（防被当成任意文件读取）。
  */
+/**
+ * 发布草稿到平台（**用户电脑上执行**，默认半自动）。
+ *
+ * 流程：打开发布页（登录态来自 persist 分区）→ 把**本机成片**塞进上传输入框
+ * （文件就在本机，无需下载）→ 填标题/正文（话题以 `#话题` 追加）→
+ * **默认停在发布按钮前**（`auto_submit=true` 才点）。返回截图供对话内确认。
+ *
+ * 为什么默认不点：平台对自动化发布有限制，账号风险应由用户决定（半自动是既定产品语义）。
+ */
+async function publishToPlatform(payload) {
+  const platform = String((payload && payload.platform) || '').trim().toLowerCase()
+  const config = resolvePublishConfig(platform)
+  if (!config) return { ok: false, error: `unsupported_platform:${platform}` }
+
+  const localPath = String((payload && payload.local_path) || '').trim()
+  if (!localPath) {
+    return { ok: false, error: 'draft_without_local_file: 该草稿没有本机成片路径，无法上传' }
+  }
+  try {
+    if (!fs.existsSync(localPath)) {
+      return { ok: false, error: `本机成片不存在（可能已被移动或删除）：${localPath}` }
+    }
+  } catch (err) {
+    return { ok: false, error: `检查本机成片失败：${err && err.message}` }
+  }
+
+  const partition = resolvePlatformPartition(platform)
+  const win = new BrowserWindow({
+    show: true, // 发布要用户看得见（半自动：他要在页面上确认后点发布）
+    width: 1280,
+    height: 900,
+    title: `${platform} 发布`,
+    webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
+  })
+  try {
+    await win.loadURL(config.publishUrl)
+    await new Promise((resolve) => setTimeout(resolve, 3500))
+
+    const stateRaw = await win.webContents.executeJavaScript(buildLoginStateScript(), true)
+    const state = JSON.parse(stateRaw || '{}')
+    if (String(state.url || '').includes('/login')) {
+      return { ok: false, error: 'login_required', attempts: [{ url: state.url }] }
+    }
+
+    // 1) 上传成片（文件在本机 → 直接 setInputFiles）
+    let uploaded = false
+    for (const selector of config.fileInputSelectors) {
+      try {
+        // Electron 没有 setInputFiles API → 走 CDP 的 DOM.setFileInputFiles（原生支持本机路径）
+        if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3')
+        const doc = await win.webContents.debugger.sendCommand('DOM.getDocument')
+        const node = await win.webContents.debugger.sendCommand('DOM.querySelector', {
+          nodeId: doc.root.nodeId,
+          selector,
+        })
+        if (node && node.nodeId) {
+          await win.webContents.debugger.sendCommand('DOM.setFileInputFiles', {
+            nodeId: node.nodeId,
+            files: [localPath],
+          })
+          uploaded = true
+          break
+        }
+      } catch (err) {
+        console.warn(`[desktop] 上传成片失败（选择器 ${selector}）: ${err && err.message}`)
+      }
+    }
+    if (!uploaded) {
+      return {
+        ok: false,
+        error: 'upload_failed: 没能把成片塞进上传框（发布页结构可能已变化，需要更新选择器）',
+      }
+    }
+    // 等平台处理上传（大文件较慢，给足时间；失败会被下面的填写步骤暴露）
+    await new Promise((resolve) => setTimeout(resolve, 12000))
+
+    // 2) 填标题 / 正文（正文追加话题）
+    const caption = buildCaptionWithTopics(payload && payload.caption, payload && payload.topics)
+    const fillScript = `(() => {
+      const out = { title: false, caption: false };
+      const setValue = (el, value) => {
+        if (!el) return false;
+        el.focus();
+        if (el.isContentEditable) { el.innerText = value; }
+        else { el.value = value; }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      };
+      for (const sel of ${JSON.stringify(config.titleSelectors)}) {
+        const el = document.querySelector(sel);
+        if (el) { out.title = setValue(el, ${JSON.stringify(String((payload && payload.title) || ''))}); break; }
+      }
+      for (const sel of ${JSON.stringify(config.captionSelectors)}) {
+        const el = document.querySelector(sel);
+        if (el) { out.caption = setValue(el, ${JSON.stringify(caption)}); break; }
+      }
+      return JSON.stringify(out);
+    })()`
+    const filled = JSON.parse((await win.webContents.executeJavaScript(fillScript, true)) || '{}')
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+
+    // 3) 默认**不点发布**；auto_submit 才点
+    let submitted = false
+    if (payload && payload.auto_submit) {
+      const clickScript = `(() => {
+        for (const sel of ${JSON.stringify(config.submitSelectors)}) {
+          const el = document.querySelector(sel);
+          if (el) { el.click(); return true; }
+        }
+        return false;
+      })()`
+      submitted = Boolean(await win.webContents.executeJavaScript(clickScript, true))
+      if (submitted) await new Promise((resolve) => setTimeout(resolve, 4000))
+    }
+
+    let screenshot = ''
+    try {
+      const image = await win.webContents.capturePage()
+      screenshot = image.toPNG().toString('base64')
+    } catch (err) {
+      console.warn(`[desktop] 发布页截图失败（忽略）: ${err && err.message}`)
+    }
+
+    const described = describePublishResult({
+      submitted,
+      url: win.webContents.getURL(),
+      autoSubmit: Boolean(payload && payload.auto_submit),
+    })
+    return {
+      ok: true,
+      ...described,
+      filled,
+      uploaded: true,
+      screenshot_base64: screenshot,
+      // 发布窗口保持打开：半自动时用户要在页面上点发布；用户自行关闭
+    }
+  } catch (err) {
+    if (!win.isDestroyed()) win.destroy()
+    return { ok: false, error: `发布流程失败：${err && err.message}` }
+  }
+}
+
 async function handleLocalFileRequest(payload) {
   const op = String((payload && payload.op) || '').trim().toLowerCase()
   const root = resolveLocalKbRoot(app.getPath('documents'))
@@ -1141,7 +1287,11 @@ app.whenReady().then(async () => {
 
   bridgeServer = createBridge({
     // 平台页面抓取：需要 Electron 的 persist 分区，故由主进程进程内处理（不转发 worker）
-    platformHandler: (payload) => fetchPlatformWorks(payload),
+    platformHandler: (payload) => {
+      const action = String((payload && payload.action) || 'my_works').trim().toLowerCase()
+      if (action === 'publish') return publishToPlatform(payload)
+      return fetchPlatformWorks(payload)
+    },
     // 本地知识库文件（产物落到稳定目录 / 解析时按需读取 / 删除移入回收站）
     localFileHandler: (payload) => handleLocalFileRequest(payload),
     token: tokens.bridge,

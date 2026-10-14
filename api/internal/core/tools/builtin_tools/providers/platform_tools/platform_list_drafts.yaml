@@ -1,0 +1,22 @@
+name: platform_list_drafts
+label: 发布草稿列表
+description: 查看平台发布草稿（标题/话题/状态/本机路径）。
+params:
+- name: platform
+  label: 平台过滤
+  type: string
+  required: false
+- name: status
+  label: 状态过滤（draft/published/failed）
+  type: string
+  required: false
+- name: limit
+  label: 条数上限
+  type: number
+  required: false
+task_keywords:
+- 我的草稿
+- 待发布的视频
+- 发出去没
+- 草稿列表
+- drafts

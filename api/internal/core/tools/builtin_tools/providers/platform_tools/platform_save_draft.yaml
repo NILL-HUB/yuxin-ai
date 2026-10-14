@@ -1,0 +1,38 @@
+name: platform_save_draft
+label: 保存发布草稿
+description: 把成片保存为平台发布草稿（标题/正文/话题/封面），可反复修改；成片仍在用户本机。
+params:
+- name: platform
+  label: 平台（xhs=小红书）
+  type: string
+  required: false
+- name: document_id
+  label: 成片文档 id
+  type: string
+  required: false
+- name: local_path
+  label: 本机路径（本地库成片）
+  type: string
+  required: false
+- name: title
+  label: 标题
+  type: string
+  required: false
+- name: caption
+  label: 正文
+  type: string
+  required: false
+- name: topics
+  label: 话题标签
+  type: string
+  required: false
+- name: draft_id
+  label: 更新既有草稿
+  type: string
+  required: false
+task_keywords:
+- 存草稿
+- 发布草稿
+- 待发布
+- 先存起来
+- save draft

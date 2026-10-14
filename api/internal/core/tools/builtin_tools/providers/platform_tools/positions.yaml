@@ -1,2 +1,5 @@
 - platform_login
 - platform_my_works
+- platform_save_draft
+- platform_list_drafts
+- platform_publish

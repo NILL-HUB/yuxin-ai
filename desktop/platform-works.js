@@ -72,6 +72,71 @@ function isLoginStateResolved(state) {
   return !state.hasQr && !state.hasLoginForm
 }
 
+// ── 发布页自动化（默认半自动：填好内容停在发布按钮前） ────────────────────────
+//
+// 设计取舍：平台发布页 DOM 变动频繁，选择器**集中在这里**并允许按平台覆盖
+// （服务端下发 platform_publish_config 时可覆盖），改动不必重新打包客户端。
+// 默认**不点发布**：平台对自动化发布有限制，账号风险应由用户决定（半自动）。
+
+/** 各平台发布页与选择器（xhs 为创作者中心发布页）。 */
+const PUBLISH_CONFIGS = {
+  xhs: {
+    publishUrl: 'https://creator.xiaohongshu.com/publish/publish?source=official',
+    // 上传入口：input[type=file]（小红书上传视频/图文都用它，accept 里含 video）
+    fileInputSelectors: ['input[type="file"][accept*="video"]', 'input[type="file"]'],
+    // 标题/正文输入（contenteditable 与 textarea 都覆盖）
+    titleSelectors: ['input[placeholder*="标题"]', 'input[placeholder*="填写标题"]'],
+    captionSelectors: [
+      'div[contenteditable="true"]',
+      'textarea[placeholder*="正文"]',
+      'textarea[placeholder*="描述"]',
+    ],
+    // 话题：正文里以 #话题 追加（各平台通用做法，避免依赖话题联想框）
+    topicPrefix: ' #',
+    // 发布按钮（**默认不点**；仅 auto_submit 时使用）
+    submitSelectors: ['button:has-text("发布")', 'button:has-text("提交")'],
+    // 已登录判据：URL 不含 /login（与登录态判据同源）
+  },
+}
+
+function resolvePublishConfig(platform) {
+  const key = String(platform || '').trim().toLowerCase()
+  return PUBLISH_CONFIGS[key] || null
+}
+
+/** 正文里追加话题（`#话题` 空格分隔）；去重、保持顺序。 */
+function buildCaptionWithTopics(caption, topics) {
+  const base = String(caption || '').trim()
+  const seen = new Set()
+  const tags = []
+  for (const raw of topics || []) {
+    const topic = String(raw || '').trim().replace(/^#+/, '')
+    if (!topic || seen.has(topic)) continue
+    seen.add(topic)
+    tags.push(`#${topic}`)
+  }
+  if (tags.length === 0) return base
+  return base ? `${base}
+${tags.join(' ')}` : tags.join(' ')
+}
+
+/** 发布页结果 → 服务端可读结论（半自动与自动两条路径）。 */
+function describePublishResult({ submitted, url, autoSubmit }) {
+  if (submitted) {
+    return {
+      submitted: true,
+      published_url: String(url || ''),
+      message: '已发布（你开启了自动点发布）',
+    }
+  }
+  return {
+    submitted: false,
+    message:
+      '内容已填好，**停在发布按钮前**：请在你的电脑上确认后点「发布」。'
+      + (autoSubmit ? '（本次自动点发布未成功，可能按钮选择器需要更新）' : ''),
+  }
+}
+
 // ── 本地知识库目录（文件只存在用户电脑上的那类库） ────────────────────────────
 //
 // 服务端登记「本机路径」时，路径必须指向**稳定目录**：渲染 worker 的产物在 %TEMP%
@@ -173,6 +238,10 @@ function collectNoteLinks(extraction) {
 
 module.exports = {
   PLATFORM_WORKS_URLS,
+  PUBLISH_CONFIGS,
+  buildCaptionWithTopics,
+  describePublishResult,
+  resolvePublishConfig,
   LOCAL_KB_DIR_NAME,
   resolveLocalKbRoot,
   LOGIN_URL_MARKERS,

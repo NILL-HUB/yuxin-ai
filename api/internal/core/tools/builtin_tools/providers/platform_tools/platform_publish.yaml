@@ -1,0 +1,18 @@
+name: platform_publish
+label: 发布到平台
+description: 把草稿发布到平台（需用户审批；默认半自动：填好内容停在发布按钮前）。
+params:
+- name: draft_id
+  label: 草稿 id
+  type: string
+  required: true
+- name: auto_submit
+  label: 自动点发布（默认否）
+  type: boolean
+  required: false
+task_keywords:
+- 发布到小红书
+- 帮我发布
+- 发出去
+- 发布视频
+- publish

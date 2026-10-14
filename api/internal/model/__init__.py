@@ -16,6 +16,7 @@ from .file_center_entry import FileCenterEntry
 from .workflow import Workflow, WorkflowResult, WorkflowVersion, WorkflowRun, WorkflowNodeExecution
 from .platform import WechatConfig, WechatEndUser, WechatMessage
 from .platform_session import PlatformSession
+from .platform_draft import PlatformDraft
 from .tag import Tag, AppTag, WorkflowTag
 from .tool_confirmation import ToolConfirmation
 from .cli import CliProvider, CliTool
@@ -62,6 +63,7 @@ __all__ = [
     "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "UserMemory", "ExternalDataSource",
     "ToolConfirmation",
     "PlatformSession",
+    "PlatformDraft",
     "App", "AppConfig", "AppConfigVersion",
     "ApiTool", "ApiToolProvider",
     "BuiltinTool", "BuiltinToolProvider",

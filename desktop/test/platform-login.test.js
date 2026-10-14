@@ -179,3 +179,50 @@ test('登录态信号脚本读 URL / 二维码 / 登录表单', () => {
   assert.ok(script.includes('qrcode'))
   assert.ok(script.includes('扫码登录'))
 })
+
+// ── 本地知识库根目录（产物登记的是长期路径，不能指向会被清扫的临时目录） ────────
+
+test('本地库根目录固定在用户「文档」下（可读可整理，且便于做越界校验）', () => {
+  const sep = String.fromCharCode(92)
+  const win = works.resolveLocalKbRoot(['C:', 'Users', 'me', 'Documents'].join(sep))
+  assert.ok(win.endsWith(sep + works.LOCAL_KB_DIR_NAME))
+  assert.ok(win.startsWith('C:'))
+
+  const posix = works.resolveLocalKbRoot('/home/me/Documents/')
+  assert.equal(posix, '/home/me/Documents/' + works.LOCAL_KB_DIR_NAME)
+
+  // 取不到 Documents 时返回空串（调用方据此拒绝，不静默落到别的目录）
+  assert.equal(works.resolveLocalKbRoot(''), '')
+})
+
+// ── 发布（默认半自动：填好内容停在发布按钮前） ──────────────────────────────
+
+test('正文追加话题：去 # 去重、保持顺序、空正文也能拼', () => {
+  assert.equal(
+    works.buildCaptionWithTopics('一笔一画', ['抄经', '#静心', '抄经']),
+    '一笔一画' + String.fromCharCode(10) + '#抄经 #静心',
+  )
+  assert.equal(works.buildCaptionWithTopics('', ['抄经']), '#抄经')
+  assert.equal(works.buildCaptionWithTopics('正文', []), '正文')
+})
+
+test('半自动语义：未点发布时明确告知「停在发布按钮前」', () => {
+  const semi = works.describePublishResult({ submitted: false, autoSubmit: false })
+  assert.equal(semi.submitted, false)
+  assert.ok(semi.message.includes('停在发布按钮前'))
+
+  const auto = works.describePublishResult({ submitted: true, url: 'https://x/1', autoSubmit: true })
+  assert.equal(auto.submitted, true)
+  assert.equal(auto.published_url, 'https://x/1')
+
+  // 开了自动点却没点上：如实说明可能需要更新选择器（不假称已发布）
+  const failedAuto = works.describePublishResult({ submitted: false, autoSubmit: true })
+  assert.ok(failedAuto.message.includes('选择器'))
+})
+
+test('发布配置只对已接入平台给出（未知平台拒绝）', () => {
+  const xhs = works.resolvePublishConfig('xhs')
+  assert.ok(xhs && xhs.publishUrl.includes('creator.xiaohongshu.com'))
+  assert.ok(xhs.fileInputSelectors.length >= 1)
+  assert.equal(works.resolvePublishConfig('weibo'), null)
+})

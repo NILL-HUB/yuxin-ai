@@ -31,12 +31,20 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "os_workspace_scope",
     # 本机系统写操作：终止进程 / 注册表写入与删除（不可恢复）
     "os_system_control",
+    # 对外发布（内容会公开到平台、账号风险由用户承担）：高风险
+    "platform_publish",
 )
 
 # 每次调用都必须用户确认的工具（不受「轮内已授权列表」与智能审批策略影响）：
 # 授权申请是不可复用的安全决策，批准目录 A 不等于批准目录 B；
 # 系统写操作同理——同意杀 A 进程不等于同意杀 B 进程，同意写键 A 不等于写键 B。
-_DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES = ("os_workspace_scope", "os_system_control")
+_DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES = (
+    "os_workspace_scope",
+    "os_system_control",
+    # 发布是**对外可见且不可撤回**的动作：每次都必须用户确认
+    # （同意发 A 条不等于同意发 B 条，与目录授权同源）
+    "platform_publish",
+)
 _DEFAULT_DANGEROUS_TOOL_NAMES = (
     "drop_table",
     "format_disk",
