@@ -39,7 +39,7 @@
           class="m-row__icon"
           :class="{ 'is-brand': item.type === 'cloud' }"
         />
-        <span class="m-row__label">{{ item.name || t('mobile.place.unknownDevice') }}</span>
+        <span class="m-row__label">{{ placeLabel(item) }}</span>
         <span class="m-row__value">
           {{ t('mobile.mine.sessionCount', { count: item.count }) }}
         </span>
@@ -95,6 +95,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAccountStore } from '@/stores/account'
 import { getConversationPlacements } from '@/services/conversation'
+import { getCurrentUser } from '@/services/account'
 import type { ConversationPlacement } from '@/services/conversation'
 import { useTheme } from '@/theme'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
@@ -111,12 +112,27 @@ const placements = ref<ConversationPlacement[]>([])
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
 
+/** 位置展示名：云端固定；设备取注册名，设备已移除时兜底「未知设备」。 */
+const placeLabel = (item: ConversationPlacement) =>
+  item.type === 'cloud' ? t('mobile.place.cloud') : item.name || t('mobile.place.unknownDevice')
+
 const loadPlacements = async () => {
   try {
     const resp = await getConversationPlacements()
     placements.value = resp.data || []
   } catch {
     placements.value = []
+  }
+}
+
+/** 账号资料兜底加载：凭证被重建（如重新登录）后本地资料可能为空。 */
+const ensureAccount = async () => {
+  if (accountStore.account.name) return
+  try {
+    const resp = await getCurrentUser()
+    if (resp.data) accountStore.update(resp.data as never)
+  } catch {
+    /* 拉取失败不阻断页面 */
   }
 }
 
@@ -137,7 +153,10 @@ const restartOnboarding = () => {
   void router.push({ path: '/m/onboarding' })
 }
 
-onMounted(loadPlacements)
+onMounted(() => {
+  void ensureAccount()
+  void loadPlacements()
+})
 </script>
 
 <style scoped>
