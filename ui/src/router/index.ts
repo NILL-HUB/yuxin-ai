@@ -697,10 +697,11 @@ router.beforeEach(async (to) => {
   const adminStore = useAdminStore()
   const path = to.fullPath
 
-  // 移动壳入口：Capacitor 原生环境或显式 `?shell=mobile` 打开应用根路径时，
-  // 进入移动端界面（/m/* 布局独立于 DefaultLayout，桌面端行为不变）。
-  if (path === '/' && shouldUseMobileShell()) {
-    return { path: '/m/sessions' as const }
+  // 移动壳入口：Capacitor 原生环境、**手机/平板浏览器（H5 免装直达）**或显式
+  // `?shell=mobile` 打开根路径/默认首页（/home）时，进入移动端界面；
+  // `?shell=desktop` 可强制留在桌面端。桌面浏览器行为不变。
+  if ((path === '/' || path === '/home') && shouldUseMobileShell()) {
+    return { path: '/m/chat' as const }
   }
 
   // 桌面端启动回填：localStorage 无凭证但主进程 safeStorage 存有 token 时，

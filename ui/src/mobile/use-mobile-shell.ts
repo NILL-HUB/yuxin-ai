@@ -63,13 +63,38 @@ export const useMobileShell = () => ({
 })
 
 /** Capacitor 原生壳（或显式 `?shell=mobile`）时应进入移动端界面。 */
+/** 移动端浏览器判定（H5 免装直达用；含 iPadOS 13+ 的 Macintosh 伪装）。 */
+export const isMobileUserAgent = (): boolean => {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  if (/Android|iPhone|iPod|Windows Phone|HarmonyOS|Mobile/i.test(ua)) return true
+  // iPadOS 13+ 桌面模式会伪装成 Macintosh：以触摸点数区分
+  return /Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1
+}
+
+/**
+ * 是否进入移动端界面。
+ *
+ * 优先级（先命中先返回）：
+ * 1. `?shell=desktop` / `?shell=mobile`：显式强制（桌面用户想在手机上用
+ *    桌面版、或想手动进移动版时使用）；
+ * 2. Capacitor 原生壳：始终移动端；
+ * 3. **手机/平板浏览器 UA：H5 免装直达**——用户不用装 App，安卓/iOS 打开
+ *    网址即用同一套移动端界面与功能。
+ */
 export const shouldUseMobileShell = (): boolean => {
+  let shell = ''
+  try {
+    shell = new URLSearchParams(window.location.search).get('shell') || ''
+  } catch {
+    shell = ''
+  }
+  if (shell === 'mobile') return true
+  if (shell === 'desktop') return false
+
   const capacitor = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
     .Capacitor
   if (capacitor?.isNativePlatform?.()) return true
-  try {
-    return new URLSearchParams(window.location.search).get('shell') === 'mobile'
-  } catch {
-    return false
-  }
+
+  return isMobileUserAgent()
 }

@@ -1,7 +1,7 @@
 # 移动端客户端（APP 标准与落地状态）
 
 > 更新日期：2026-10-14
-> 定位：**云端优先的对话入口 + 设备按需**——手机打开即对话（搜索/文档/生成/剪辑等云端能力全可达），涉及本机操作时按需切到某台设备，不做完整管理面移植。
+> 定位：**云端优先的对话入口 + 设备按需**（**H5 与 App 同源同功能**：免装即可跨 iOS/Android 使用）——手机打开即对话（搜索/文档/生成/剪辑等云端能力全可达），涉及本机操作时按需切到某台设备，不做完整管理面移植。
 > 主文档：[architecture-design.md](../architecture-design.md)
 > 相关模块：[09-desktop-client.md](./09-desktop-client.md)（设备宿主与网关）｜ 设计规格：[2026-10-03-mobile-remote-control-multi-device-design.md](../../superpowers/specs/2026-10-03-mobile-remote-control-multi-device-design.md) ｜ 落地计划：[mobile-app-landing.md](../../superpowers/plans/mobile-app-landing.md)
 
@@ -32,7 +32,12 @@
 
 ## 2. 技术形态
 
-- **路由**：独立 `/m/*`（布局壳 `MobileShell`，与桌面 `DefaultLayout` 互不影响）；入口为 Capacitor 原生环境或显式 `?shell=mobile`（路由守卫判定）。
+- **路由**：独立 `/m/*`（布局壳 `MobileShell`，与桌面 `DefaultLayout` 互不影响）。
+- **三种入口**（路由守卫按优先级判定）：① **手机/平板浏览器 UA → H5 免装直达**
+  （用户不装 App，安卓/iOS 打开网址即用同一套界面与功能；含 iPadOS 13+ 的
+  Macintosh 伪装识别）；② Capacitor 原生壳；③ 显式 `?shell=mobile`；
+  `?shell=desktop` 可强制留在桌面端。**H5 与 App 加载同一份前端**，因此内容与
+  功能完全一致（App 仅为容器）。
 - **复用**（逻辑层 100% 共用）：`services/`、`models/`、`i18n`、组件基座（AppButton/AppCard/…）、**对话组件层**（AiMessage/HumanMessage/ChatComposer/ChatProgressCards…）、共享流处理 `views/shared/chat-stream.ts`。
 - **两套导航**：`drawer`（左上角 ☰ 唤出抽屉）/ `tabs`（底部常驻四入口），偏好持久化于 `localStorage`；主题复用 `useTheme`（`barbie` / `barbie-dark`，与网页端同键持久化）。
 - **执行位置**：`useMobileShell().place` 单一状态——会话列表按 `place` 筛选；新会话的环境选择（`MobilePlacePicker`，列表与会话内共用）决定 `device_id`（云端=不绑设备）。
