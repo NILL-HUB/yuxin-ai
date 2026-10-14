@@ -1,13 +1,16 @@
 """短信审批通知服务（腾讯云）：审批创建后的短信通道。
 
-定位 = **决策通道**：只发「审批待决议」一类事件（低频、高价值、模板化），
+定位 = **提醒与决策通道**：只发「审批待决议」一类事件（低频、高价值、模板化），
 受「通道配置 × 用户开关 × 手机号已验证 × 24 小时频控」四重门控；
 任何失败只记录不抛出（通知是旁路能力，主链路是 DB 记录 + Agent 轮询状态）。
 
-短码安全：短码 = confirmation uuid 的 hex 前 6 位；短信模板要求用户回复
-``Y{短码}``/``N{短码}`` 精确匹配——多待决审批并存时回复裸 ``Y`` 不决议任何一条，
-避免「在等 A 却批了 B」的误批。频控锚点用 ``tool_confirmation.sms_notified_at``
-（24 小时窗口计数），天然可审计、进程重启不丢。
+**模板策略（与频控现实对齐——同一手机号日总量有限，不做逐事件轰炸）**：
+- 恰 1 条 pending → 单条模板（含「回复 Y 同意 / N 拒绝」引导）——回复零歧义，可快捷决议；
+- ≥2 条 pending → 聚合模板（「您有 N 项待确认，打开 App 处理」）——多条并存时快捷回复语义不明，
+  系统防呆不处理（见 sms_reply_service 零歧义决议）；聚合提醒不引导回复；
+- 聚合模板未配置 → 跳过（不降级用单条模板，避免变量错配）。
+
+频控锚点用 ``tool_confirmation.sms_notified_at``（24 小时窗口计数），天然可审计、进程重启不丢。
 """
 from __future__ import annotations
 
@@ -19,16 +22,9 @@ from internal.lib.helper import utc_now_naive
 
 logger = logging.getLogger(__name__)
 
-# 24 小时窗口内的发送上限（审批低频，上限仅防轰炸与投诉封号）
+# 24 小时窗口内的发送上限（审批低频；上限用于防轰炸与投诉封号）
 DEFAULT_DAILY_LIMIT = 5
-SHORT_CODE_LENGTH = 6
 SUMMARY_MAX_LENGTH = 20
-
-
-def short_code_for(confirmation_id: str) -> str:
-    """审批短码：uuid hex 前 6 位（小写）。按账号维度使用，单账号并发待决数极小，
-    碰撞概率可忽略；上行解析时以「手机号→账号」为域做匹配，跨账号不冲突。"""
-    return str(confirmation_id or "").replace("-", "")[:SHORT_CODE_LENGTH].lower()
 
 
 class SmsNotifyService:
@@ -69,6 +65,18 @@ class SmsNotifyService:
             .count()
         )
 
+    def _pending_count(self, account_id: Any) -> int:
+        from internal.model.tool_confirmation import ToolConfirmation
+
+        return (
+            self.session.query(ToolConfirmation)
+            .filter(
+                ToolConfirmation.owner_account_id == account_id,
+                ToolConfirmation.status == "pending",
+            )
+            .count()
+        )
+
     # ------------------------------------------------------------ 对外入口
 
     def notify_confirmation(self, confirmation: Any) -> dict:
@@ -105,24 +113,43 @@ class SmsNotifyService:
                 or getattr(confirmation, "tool_name", "")
                 or "一项操作"
             ).strip()
-            if len(summary) > SUMMARY_MAX_LENGTH:
-                summary = summary[: SUMMARY_MAX_LENGTH - 1] + "…"
-            short_code = short_code_for(confirmation_id)
 
             from internal.service.sms_service import SmsService
 
-            SmsService(session=self.session).send_notification(
-                phone, {"1": summary, "2": short_code}
-            )
+            sms = SmsService(session=self.session)
+            pending_count = self._pending_count(owner_id)
+            if pending_count <= 1:
+                # 单条待决：可快捷决议（回复零歧义，见 sms_reply_service）
+                if len(summary) > SUMMARY_MAX_LENGTH:
+                    summary = summary[: SUMMARY_MAX_LENGTH - 1] + "…"
+                sms.send_notification(phone, {"1": summary})
+                kind = "single"
+            else:
+                # 多条待决：聚合提醒（不引导快捷回复——多条并存回复语义不明，系统防呆不处理）
+                aggregate_template = str(
+                    sms.get_config().get("aggregate_template_code") or ""
+                ).strip()
+                if not aggregate_template:
+                    return {"ok": False, "skipped": True, "reason": "aggregate_template_missing"}
+                sms.send_notification(
+                    phone, {"1": str(pending_count)}, template_code=aggregate_template
+                )
+                kind = "aggregate"
 
-            # 发送成功才写频控锚点（失败可重试）
+            # 发送成功才写频控锚点（失败可重试；两种模板统一计入 24h 频控）
             try:
                 confirmation.sms_notified_at = utc_now_naive()
                 self.session.commit()
             except Exception:
                 self.session.rollback()
                 logger.debug("短信频控锚点写入失败", exc_info=True)
-            return {"ok": True, "skipped": False, "reason": "", "short_code": short_code}
+            return {
+                "ok": True,
+                "skipped": False,
+                "reason": "",
+                "kind": kind,
+                "pending_count": pending_count,
+            }
         except Exception as exc:
             logger.warning(
                 "审批短信通知失败 confirmation=%s", getattr(confirmation, "id", ""), exc_info=True

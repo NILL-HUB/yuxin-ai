@@ -38,8 +38,10 @@ DEFAULTS = {
     "region": "",
     "sdk_app_id": "",
     "verify_code_template": "",
-    # 通知模板（审批等下行；与验证码模板分开向运营商报备）
+    # 通知模板（审批等下行；与验证码模板分开向运营商报备）：
+    # notification=单条待决（含"回复 Y/N"引导）；aggregate=多条待决的聚合提醒
     "notification_template_code": "",
+    "aggregate_template_code": "",
     # 上行回复回调路径密钥（自生成；仅腾讯云支持上行接收）
     "callback_secret": "",
 }

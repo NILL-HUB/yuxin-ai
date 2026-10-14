@@ -1,10 +1,10 @@
-"""短信审批通知服务测试：四重门控（配置/开关/手机号/频控）、短码与发送参数。"""
+"""短信审批通知服务测试：四重门控 + 单条/聚合双模板策略。"""
 
 from datetime import datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
-from internal.service.sms_notify_service import SmsNotifyService, short_code_for
+from internal.service.sms_notify_service import SmsNotifyService
 
 
 def _account(**overrides):
@@ -29,7 +29,7 @@ def _confirmation(account, **overrides):
     return SimpleNamespace(**base)
 
 
-def _service(account, *, recent_sent=0, channel_ready=True):
+def _service(account, *, recent_sent=0, pending_count=1, channel_ready=True):
     session = SimpleNamespace(
         query=lambda *_a, **_k: SimpleNamespace(
             filter=lambda *_a, **_k: SimpleNamespace(one_or_none=lambda: account)
@@ -40,30 +40,35 @@ def _service(account, *, recent_sent=0, channel_ready=True):
     svc = SmsNotifyService(session=session)
     svc._channel_ready = lambda: (channel_ready, "" if channel_ready else "sms_not_configured")
     svc._recent_sent_count = lambda _owner: recent_sent
+    svc._pending_count = lambda _owner: pending_count
     return svc
 
 
-def _capture_send(monkeypatch):
+def _patch_sms(monkeypatch, *, aggregate_template="T-agg"):
     captured = {}
 
     def _fake_send(self, phone, params, *, template_code=""):
         captured["phone"] = phone
         captured["params"] = params
+        captured["template_code"] = template_code
         return {"provider": "tencent"}
 
+    monkeypatch.setattr(
+        "internal.service.sms_service.SmsService.get_config",
+        lambda self: {"aggregate_template_code": aggregate_template},
+    )
     monkeypatch.setattr("internal.service.sms_service.SmsService.send_notification", _fake_send)
     return captured
 
 
-def test_short_code_is_uuid_hex_prefix():
-    assert short_code_for("F0583CD1-91B8-4C2A-9F00-1234567890AB") == "f0583c"
-    assert short_code_for("") == ""
+# ---------------------------------------------------------------------------
+# 四重门控
+# ---------------------------------------------------------------------------
 
 
 def test_skips_when_channel_not_ready():
     account = _account()
-    svc = _service(account, channel_ready=False)
-    result = svc.notify_confirmation(_confirmation(account))
+    result = _service(account, channel_ready=False).notify_confirmation(_confirmation(account))
     assert result["skipped"] is True
     assert result["reason"] == "sms_not_configured"
 
@@ -94,31 +99,67 @@ def test_skips_when_rate_limited():
     assert result["reason"] == "rate_limited"
 
 
-def test_sends_with_short_code_and_marks_anchor(monkeypatch):
+# ---------------------------------------------------------------------------
+# 单条 / 聚合双模板策略
+# ---------------------------------------------------------------------------
+
+
+def test_single_pending_uses_single_template(monkeypatch):
+    """恰 1 条待决：单条模板（含「回复 Y/N」引导）——回复零歧义。"""
     account = _account()
     confirmation = _confirmation(account)
-    captured = _capture_send(monkeypatch)
+    captured = _patch_sms(monkeypatch)
 
-    result = _service(account).notify_confirmation(confirmation)
+    result = _service(account, pending_count=1).notify_confirmation(confirmation)
 
     assert result["ok"] is True
-    assert result["short_code"] == short_code_for(confirmation.id)
+    assert result["kind"] == "single"
+    assert result["pending_count"] == 1
     assert captured["phone"] == account.phone
-    assert captured["params"] == {"1": "删除 3 个旧文件", "2": result["short_code"]}
-    # 频控锚点：发送成功才写入
-    assert confirmation.sms_notified_at is not None
+    assert captured["params"] == {"1": "删除 3 个旧文件"}
+    assert captured["template_code"] == ""  # 用配置默认（notification_template_code）
+    assert confirmation.sms_notified_at is not None  # 频控锚点（发送成功才写）
 
 
-def test_summary_truncated_to_limit(monkeypatch):
+def test_single_template_truncates_summary(monkeypatch):
     account = _account()
     confirmation = _confirmation(account, execution_summary="非" * 50)
-    captured = _capture_send(monkeypatch)
+    captured = _patch_sms(monkeypatch)
 
-    result = _service(account).notify_confirmation(confirmation)
+    result = _service(account, pending_count=1).notify_confirmation(confirmation)
 
     assert result["ok"] is True
     assert captured["params"]["1"] == "非" * 19 + "…"
     assert len(captured["params"]["1"]) == 20
+
+
+def test_multiple_pending_uses_aggregate_template(monkeypatch):
+    """多条待决：聚合提醒（「您有 N 项待确认」）——不引导快捷回复（防呆）。"""
+    account = _account()
+    confirmation = _confirmation(account)
+    captured = _patch_sms(monkeypatch)
+
+    result = _service(account, pending_count=3).notify_confirmation(confirmation)
+
+    assert result["ok"] is True
+    assert result["kind"] == "aggregate"
+    assert captured["params"] == {"1": "3"}
+    assert captured["template_code"] == "T-agg"
+    assert confirmation.sms_notified_at is not None
+
+
+def test_aggregate_template_missing_skips(monkeypatch):
+    """聚合模板未配置时不降级用单条模板（变量错配），直接跳过。"""
+    account = _account()
+    confirmation = _confirmation(account)
+    captured = _patch_sms(monkeypatch, aggregate_template="")
+
+    result = _service(account, pending_count=3).notify_confirmation(confirmation)
+
+    assert result["skipped"] is True
+    assert result["reason"] == "aggregate_template_missing"
+    assert captured == {}
+    assert confirmation.sms_notified_at is None
 
 
 def test_send_failure_is_reported_not_raised(monkeypatch):
@@ -128,9 +169,13 @@ def test_send_failure_is_reported_not_raised(monkeypatch):
     def _boom(self, phone, params, *, template_code=""):
         raise RuntimeError("腾讯云短信失败: LimitExceeded")
 
+    monkeypatch.setattr(
+        "internal.service.sms_service.SmsService.get_config",
+        lambda self: {"aggregate_template_code": "T-agg"},
+    )
     monkeypatch.setattr("internal.service.sms_service.SmsService.send_notification", _boom)
 
-    result = _service(account).notify_confirmation(confirmation)
+    result = _service(account, pending_count=1).notify_confirmation(confirmation)
 
     assert result["ok"] is False
     assert "send_failed" in result["reason"]

@@ -1,37 +1,58 @@
 """短信上行处理服务：腾讯云回复回调的业务解析。
 
-两类语义（用户回复自由文本，系统应答受模板限制——半双工设计）：
-1. **决议**：``Y{短码}`` / ``N{短码}``（或「同意/拒绝 短码」，短码 = 审批 uuid hex 前 6 位）
-   → 匹配该账号 pending 审批 → 复用 ToolConfirmationService.confirm/cancel（幂等）；
-2. **意见/指示**：其余内容按"用户从短信发来的补充指示"注入助手会话
-   （后台线程执行，仿 ApprovalResumeService._dispatch；来源标记走 chat 的会话归一策略）。
+**零歧义决议（防呆在系统侧，用户不需要输短码）**：
+- 决议词（``Y/N/同意/拒绝/好/1/2``…）单独出现 → 视为对审批的决策；
+- 目标解析（**短信侧绝不猜「批哪条」**）：恰好一条 pending → 零歧义，执行；多条或零条 → **不处理**
+  （保持 pending，等待用户在 App 处理）——聚合提醒也不引导快捷回复，手快回错/回复不明都
+  **不会有副作用**；
+- 不像决议、也不像「意见」的内容（单字符/短乱码，如 "B"）→ **静默忽略，不注入会话**（不把噪音灌给小钰）。
 
-安全：短码必须精确匹配当前账号的 pending 审批——回复裸 ``Y`` 不决议任何一条，
-避免「在等 A 却批了 B」的误批；账号维度匹配（手机号 → 账号）。
+**意见注入（半双工）**：像用户意见/指示的文本 → 作为「来自短信的意见/指示」注入助手会话
+（后台守护线程，仿 ApprovalResumeService._dispatch）；系统对上行不逐条回短信（模板成本与频控）。
 """
 from __future__ import annotations
 
 import logging
-import re
 import threading
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# "同意 1a2b3c" / "y1a2b3c" / "拒绝 1a2b3c"（短码为 6 位 hex，大小写不敏感；允许逗号/空格分隔）
-_DECISION_PATTERN = re.compile(r"^\s*(同意|拒绝|y|n)\s*[,，]?\s*([0-9a-fA-F]{6})\s*$", re.IGNORECASE)
+# 决议词（规范化 = 去首尾空白与标点后小写；**单独出现**才算，避免把句子里的"好"当决议）
+_APPROVE_WORDS = frozenset({"y", "yes", "ok", "同意", "好", "行", "可以", "批准", "确认", "1"})
+_REJECT_WORDS = frozenset({"n", "no", "拒绝", "不行", "不要", "取消", "驳回", "2"})
+_STRIP_PUNCT = "。．.!！?？,，、;；:： \t\r\n"
 
-_APPROVE_WORDS = frozenset({"同意", "y", "yes", "是", "好", "可以"})
+
+def parse_decision(content: str) -> str | None:
+    """解析决议意图 → ``"confirm" | "cancel"``；不是决议词返回 None。"""
+    normalized = str(content or "").strip().strip(_STRIP_PUNCT).strip().lower()
+    if normalized in _APPROVE_WORDS:
+        return "confirm"
+    if normalized in _REJECT_WORDS:
+        return "cancel"
+    return None
 
 
-def parse_decision(content: str) -> tuple[str, str] | None:
-    """解析决议指令 → ``("confirm"|"cancel", short_code)``；非决议返回 None。"""
-    match = _DECISION_PATTERN.match(str(content or ""))
-    if not match:
-        return None
-    word = match.group(1).strip().lower()
-    action = "confirm" if word in _APPROVE_WORDS else "cancel"
-    return action, match.group(2).lower()
+def looks_like_message(content: str) -> bool:
+    """判断是否像「用户意见/指示」文本（只有像的才注入会话；防呆：不把 "B"/"x" 灌给小钰）。
+
+    保守规则：
+    - 含中文字符且长度 ≥3（"加汇总" ✓；单字 "改" ✗）；
+    - 纯 ASCII：多词（含空格）且长度 ≥6，或长度 ≥12（长串/URL）；
+    - 其余（单字符、短乱码、单 token 短词）→ 否。
+    """
+    text = str(content or "").strip()
+    if not text:
+        return False
+    has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
+    if has_cjk and len(text) >= 3:
+        return True
+    if (" " in text or "\t" in text) and len(text) >= 6:
+        return True
+    if len(text) >= 12:
+        return True
+    return False
 
 
 class SmsReplyService:
@@ -60,16 +81,22 @@ class SmsReplyService:
 
             decision = parse_decision(text)
             if decision is not None:
-                action, short_code = decision
-                return self._apply_decision(account, action, short_code)
-            return self._inject_message(account, text)
+                return self._apply_decision(account, decision)
+            if looks_like_message(text):
+                return self._inject_message(account, text)
+            # 防呆：既不是决议也不像意见（单字符/短乱码）→ 忽略，等待用户正确输入
+            logger.info(
+                "短信上行忽略（无法识别为决议或意见）account=%s len=%s", account.id, len(text)
+            )
+            return {"ok": False, "reason": "unrecognized_ignored"}
         except Exception as exc:
             logger.warning("短信上行处理失败", exc_info=True)
             return {"ok": False, "reason": f"error: {exc}"}
 
     # ------------------------------------------------------------ 决议
 
-    def _apply_decision(self, account: Any, action: str, short_code: str) -> dict:
+    def _resolve_decision_target(self, account: Any) -> tuple[Any | None, str]:
+        """零歧义决议目标（返回 ``(confirmation, "")`` 或 ``(None, reason)``）。"""
         from internal.model.tool_confirmation import ToolConfirmation
 
         pending = (
@@ -78,20 +105,21 @@ class SmsReplyService:
                 ToolConfirmation.owner_account_id == account.id,
                 ToolConfirmation.status == "pending",
             )
-            .order_by(ToolConfirmation.created_at.desc())
             .all()
         )
-        target = next(
-            (
-                row
-                for row in pending
-                if str(row.id).replace("-", "")[: len(short_code)].lower() == short_code
-            ),
-            None,
-        )
+        if not pending:
+            return None, "no_pending"
+        if len(pending) == 1:
+            return pending[0], ""  # 唯一待决 → 零歧义（回复必指它）
+        # 多条待决 → 一律不处理：短信侧不猜「批哪条」（聚合提醒也不引导回复），
+        # 等待用户在 App 处理；手快/回复不明不会有任何副作用。
+        return None, "ambiguous_multiple_pending"
+
+    def _apply_decision(self, account: Any, action: str) -> dict:
+        target, reason = self._resolve_decision_target(account)
         if target is None:
-            # 短码不匹配（过期/已决议/错码）：不误批，交由自由文本注入以外的静默处理
-            return {"ok": False, "reason": "short_code_no_match", "pending": len(pending)}
+            logger.info("短信决议未执行（%s）account=%s", reason, account.id)
+            return {"ok": False, "reason": reason}
 
         from app.http.module import injector
         from internal.service.tool_confirmation_service import ToolConfirmationService
@@ -102,10 +130,7 @@ class SmsReplyService:
         else:
             service.cancel(str(target.id), account)
         logger.info(
-            "短信决议完成 account=%s confirmation=%s action=%s",
-            account.id,
-            target.id,
-            action,
+            "短信决议完成 account=%s confirmation=%s action=%s", account.id, target.id, action
         )
         return {
             "ok": True,
