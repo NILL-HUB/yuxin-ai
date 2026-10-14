@@ -24,6 +24,12 @@ type DesktopApi = {
   wakeStatus: () => Promise<{ running: boolean }>
   wakeEnable: () => Promise<boolean>
   wakeDisable: () => Promise<boolean>
+  platformLogin: (platform: string) => Promise<{ ok: boolean; platform?: string; reason?: string }>
+  platformLogout: (platform: string) => Promise<{ ok: boolean; platform?: string; reason?: string }>
+  platformSessions: () => Promise<{
+    platforms?: Array<{ key: string; name: string }>
+    sessions?: Array<{ platform: string; name: string; enabled: boolean; logged_in: boolean; status: string }>
+  }>
 }
 const desktopApi = (window as unknown as { yujianwoDesktop?: DesktopApi }).yujianwoDesktop
 
@@ -42,6 +48,59 @@ let disposeUpdateStatus: (() => void) | null = null
 const UPDATE_CHECK_TIMEOUT_MS = 25 * 1000
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 const updatePending = ref(false)
+
+// 平台登录态（小红书等）：登录窗口由主进程打开（真实浏览器 + persist 分区），
+// 这里只负责触发与展示状态——服务端是登录态的唯一事实源（脱敏查询）。
+type PlatformSession = { platform: string; name: string; enabled: boolean; logged_in: boolean; status: string }
+const platformSessions = ref<PlatformSession[]>([])
+const platformBusy = ref('')
+const platformNote = ref('')
+
+const refreshPlatformSessions = async () => {
+  if (!desktopApi?.platformSessions) return
+  try {
+    const data = await desktopApi.platformSessions()
+    platformSessions.value = (data?.sessions || []).filter((item) => item.enabled)
+  } catch {
+    // 读取失败保持现状（登录态查询不是关键路径）
+  }
+}
+
+const loginPlatform = async (platform: string) => {
+  if (!desktopApi?.platformLogin) {
+    platformNote.value = t('desktopDevice.platformUnavailable')
+    return
+  }
+  platformBusy.value = platform
+  platformNote.value = t('desktopDevice.platformLoginOpening')
+  try {
+    const result = await desktopApi.platformLogin(platform)
+    if (result?.ok) {
+      platformNote.value = t('desktopDevice.platformLoginSuccess')
+    } else if (result?.reason === 'window_closed') {
+      platformNote.value = t('desktopDevice.platformLoginClosed')
+    } else {
+      platformNote.value = t('desktopDevice.platformLoginFailed', {
+        reason: result?.reason || 'unknown',
+      })
+    }
+  } finally {
+    platformBusy.value = ''
+    await refreshPlatformSessions()
+  }
+}
+
+const logoutPlatform = async (platform: string) => {
+  if (!desktopApi?.platformLogout) return
+  platformBusy.value = platform
+  try {
+    await desktopApi.platformLogout(platform)
+    platformNote.value = t('desktopDevice.platformLogoutDone')
+  } finally {
+    platformBusy.value = ''
+    await refreshPlatformSessions()
+  }
+}
 
 const clearUpdateCheckTimer = () => {
   if (updateCheckTimer) {
@@ -95,6 +154,7 @@ const loadRecycle = async () => {
 }
 
 onMounted(async () => {
+  void refreshPlatformSessions()
   if (!desktopApi) return
   // 订阅更新状态：让「检查更新」按钮即时显示结果（检查中/已是最新/发现新版本/已就绪/失败）
   if (desktopApi.onUpdateStatus) {
@@ -231,6 +291,44 @@ onUnmounted(() => {
         {{ t('desktopDevice.checkUpdate') }}
       </a-button>
       <span v-if="updateNote" class="text-[10px] text-gray-500">{{ updateNote }}</span>
+    </div>
+    <div v-if="platformSessions.length > 0" class="mt-2 rounded bg-white/60 px-2 py-1.5">
+      <div class="text-xs text-gray-500">{{ t('desktopDevice.platformSection') }}</div>
+      <div class="mt-1 flex flex-col gap-1">
+        <div
+          v-for="item in platformSessions"
+          :key="item.platform"
+          class="flex items-center justify-between gap-2 text-xs"
+        >
+          <span class="flex items-center gap-1">
+            <span class="font-medium">{{ item.name }}</span>
+            <span :class="item.logged_in ? 'text-green-600' : 'text-gray-400'">
+              {{ item.logged_in ? t('desktopDevice.platformLoggedIn') : t('desktopDevice.platformNotLoggedIn') }}
+            </span>
+            <span v-if="item.status === 'expired'" class="text-amber-600">
+              {{ t('desktopDevice.platformExpired') }}
+            </span>
+          </span>
+          <a-button
+            v-if="!item.logged_in"
+            size="mini"
+            :loading="platformBusy === item.platform"
+            @click="loginPlatform(item.platform)"
+          >
+            {{ t('desktopDevice.platformLogin') }}
+          </a-button>
+          <a-button
+            v-else
+            size="mini"
+            :loading="platformBusy === item.platform"
+            @click="logoutPlatform(item.platform)"
+          >
+            {{ t('desktopDevice.platformLogout') }}
+          </a-button>
+        </div>
+      </div>
+      <div class="mt-1 text-[10px] text-gray-500">{{ t('desktopDevice.platformHint') }}</div>
+      <div v-if="platformNote" class="mt-1 text-[10px] text-gray-500">{{ platformNote }}</div>
     </div>
     <div v-if="recycleItems.length > 0" class="mt-2">
       <div class="mb-1 text-xs text-gray-500">{{ t('desktopDevice.recoverable') }}</div>

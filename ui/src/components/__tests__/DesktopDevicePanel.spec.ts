@@ -25,6 +25,14 @@ const api = {
   wakeStatus: vi.fn().mockResolvedValue({ running: false }),
   wakeEnable: vi.fn().mockResolvedValue(true),
   wakeDisable: vi.fn().mockResolvedValue(true),
+  platformSessions: vi.fn().mockResolvedValue({
+    platforms: [{ key: 'xhs', name: '小红书' }],
+    sessions: [
+      { platform: 'xhs', name: '小红书', enabled: true, logged_in: false, status: 'none' },
+    ],
+  }),
+  platformLogin: vi.fn().mockResolvedValue({ ok: true, platform: 'xhs' }),
+  platformLogout: vi.fn().mockResolvedValue({ ok: true, platform: 'xhs' }),
   onUpdateStatus: vi.fn((callback: (payload: Record<string, unknown>) => void) => {
     updateStatusHandler = callback
     return updateStatusDispose
@@ -111,7 +119,13 @@ describe('DesktopDevicePanel', () => {
     })
     await flushPromises()
 
-    await wrapper.findAll('button')[2].trigger('click')
+    // 按文案选按钮，不用下标：面板新增区块（如平台登录）会改变按钮顺序，
+    // 下标选择会让无关改动把这条用例带崩（2026-10-14 实测）。
+    const restoreButton = wrapper
+      .findAll('button')
+      .find((node) => node.text().includes('恢复'))
+    expect(restoreButton).toBeTruthy()
+    await restoreButton!.trigger('click')
 
     expect(api.recycleRestore).toHaveBeenCalledWith({ entry_id: 'e1' })
   })
@@ -193,6 +207,27 @@ describe('DesktopDevicePanel', () => {
     wrapper.unmount()
 
     expect(updateStatusDispose).toHaveBeenCalled()
+  })
+
+  it('shows platform sign-in row and triggers desktop login', async () => {
+    const wrapper = shallowMount(DesktopDevicePanel, {
+      global: { stubs: { 'a-button': ButtonStub, 'a-switch': SwitchStub } },
+    })
+    await flushPromises()
+
+    expect(api.platformSessions).toHaveBeenCalled()
+    expect(wrapper.text()).toContain('小红书')
+    expect(wrapper.text()).toContain('未登录')
+
+    const loginButton = wrapper
+      .findAll('button')
+      .find((node) => node.text().includes('打开登录'))
+    expect(loginButton).toBeTruthy()
+    await loginButton!.trigger('click')
+    await flushPromises()
+
+    expect(api.platformLogin).toHaveBeenCalledWith('xhs')
+    expect(wrapper.text()).toContain('登录成功')
   })
 
   it('hides itself when desktop api is missing', async () => {
