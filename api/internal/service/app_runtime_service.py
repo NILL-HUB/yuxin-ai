@@ -36,6 +36,29 @@ from ..core.language_model.entities.model_entity import ModelFeature
 
 logger = logging.getLogger(__name__)
 
+# 已绑定技能正文注入 system prompt 的长度预算（防多技能绑定把每轮固定成本推高）：
+# 单技能正文与总附录各自封顶，超出按「头 70% + 尾 30%」截断并注明原始长度。
+SKILL_APPENDIX_MAX_CHARS_PER_SKILL = 4000
+SKILL_APPENDIX_MAX_TOTAL_CHARS = 12000
+
+
+def _clip_text_with_marker(text: str, max_chars: int, *, label: str) -> str:
+    """按「头 70% + 尾 30%」截断并注明原始长度；未超限时原样返回。"""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    head_size = int(max_chars * 0.7)
+    tail_size = max_chars - head_size
+    marker = f"\n...[技能{label}过长，已截断，原长度 {len(text)} 字符]...\n"
+    return f"{text[:head_size]}{marker}{text[-tail_size:]}"
+
+
+def _clip_skill_readme(readme: str, max_chars: int) -> str:
+    return _clip_text_with_marker(readme, max_chars, label="正文")
+
+
+def _clip_appendix_section(section: str, max_chars: int) -> str:
+    return _clip_text_with_marker(section, max_chars, label="附录段落")
+
 
 @inject
 @dataclass
@@ -90,11 +113,17 @@ class AppRuntimeService(BaseService):
 
     @staticmethod
     def build_skill_prompt_appendix(skill_bindings: list[dict[str, Any]] | None) -> str:
-        """把已绑定 Skill 的正文拼成一段额外提示词。"""
+        """把已绑定 Skill 的正文拼成一段额外提示词（带长度预算）。
+
+        预算意义：附录进的是每轮都带的 system prompt（固定成本）——多技能绑定 +
+        长 readme 会把每轮 token 推高且无法按需卸载。单技能与总附录各自封顶，
+        超出按「头 70% + 尾 30%」截断并注明原始长度（与工具结果截断同一口径）。
+        """
         if not isinstance(skill_bindings, list) or not skill_bindings:
             return ""
 
         sections: list[str] = []
+        total_chars = 0
         for binding in skill_bindings:
             if not isinstance(binding, dict):
                 continue
@@ -104,7 +133,14 @@ class AppRuntimeService(BaseService):
             if not readme:
                 continue
 
-            sections.append(f"### {title}\n{readme}")
+            section = f"### {title}\n{_clip_skill_readme(readme, SKILL_APPENDIX_MAX_CHARS_PER_SKILL)}"
+            remaining = SKILL_APPENDIX_MAX_TOTAL_CHARS - total_chars
+            if remaining <= 0:
+                break
+            if len(section) > remaining:
+                section = _clip_appendix_section(section, remaining)
+            sections.append(section)
+            total_chars += len(section)
 
         if not sections:
             return ""
