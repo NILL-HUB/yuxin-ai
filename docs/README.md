@@ -27,6 +27,7 @@
 - [OS 自动化与设备 Agent](prd/modules/08-os-automation.md)
 - [Windows 桌面客户端（设备 Agent 宿主壳）](prd/modules/09-desktop-client.md)
 - [沙箱运行时（admin 统一配置与多后端热切换）](prd/modules/10-sandbox-runtime.md)
+- [移动端客户端（APP 标准与落地状态）](prd/modules/11-mobile-client.md)：云端优先的对话入口 + 设备按需；会话列表（云端/设备混排 + 时间分区 + 位置与运行状态徽标 + 排序切换）、移动端专属消息流、环境选择式新建会话、新手引导（导航形态/主题）、会话板块（有会话的位置才出现）；**已落地并实测（2026-10-14 定稿）**
 
 ## 记忆系统
 
