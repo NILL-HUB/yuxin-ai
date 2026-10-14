@@ -50,6 +50,11 @@ from internal.service.system_prompt_library_service import SystemPromptLibrarySe
 logger = logging.getLogger(__name__)
 
 
+# 会话执行中标记的 Redis 键前缀（值为占位 "1"，TTL 见写入方）。
+# 单一权威：写入/清除在 assistant_agent_service.chat()，读取在 recent 的批量判定。
+CONVERSATION_RUNNING_KEY_PREFIX = "agent:conv-running:"
+
+
 def _merge_streaming_message_thoughts(
     agent_thoughts: list[AgentThought],
 ) -> list[AgentThought]:
@@ -703,6 +708,30 @@ class ConversationService(BaseService):
         return conversation
 
     @staticmethod
+    def _running_conversation_ids(conversation_ids) -> set:
+        """批量判断哪些会话正在执行（移动端会话列表的「运行中」徽标）。
+
+        信号由 `assistant_agent_service.chat()` 在流执行期间写入 Redis，
+        正常结束（含客户端断开）在 finally 立即清除；TTL 兜底防进程异常残留。
+        """
+        ids = [str(cid) for cid in conversation_ids if cid]
+        if not ids:
+            return set()
+        try:
+            from redis import Redis
+
+            from app.http.module import injector
+
+            redis = injector.get(Redis)
+            pipe = redis.pipeline()
+            for cid in ids:
+                pipe.exists(f"{CONVERSATION_RUNNING_KEY_PREFIX}{cid}")
+            return {cid for cid, hit in zip(ids, pipe.execute()) if hit}
+        except Exception:
+            logger.warning("查询会话执行态失败（降级为无运行中标记）", exc_info=True)
+            return set()
+
+    @staticmethod
     def _device_scope_filters(device_scope: str | None) -> list:
         """位置过滤条件（供 recent 系列复用）。
 
@@ -824,6 +853,7 @@ class ConversationService(BaseService):
             conversation_map,
             app_map,
             account,
+            running_ids=self._running_conversation_ids(conversation_map.keys()),
         )
 
     def _build_recent_conversation_results(
@@ -832,6 +862,7 @@ class ConversationService(BaseService):
         conversation_map: dict,
         app_map: dict,
         account: Account,
+        running_ids: set | None = None,
     ) -> list[dict]:
         """组装最近会话响应列表（纯逻辑，不依赖 app context）。"""
         results = []
@@ -876,6 +907,8 @@ class ConversationService(BaseService):
                     "agent_name": agent_name,
                     "message_id": str(message.id),
                     "is_active": is_active,
+                    # 是否正在执行（移动端会话列表的「运行中」徽标）
+                    "is_running": str(conversation.id) in (running_ids or set()),
                     # 执行位置标识（移动端对话页给每条会话标「云端/设备」）
                     "desktop_device_id": conversation.desktop_device_id,
                     "latest_message_at": datetime_to_timestamp(message.created_at),
@@ -1008,6 +1041,7 @@ class ConversationService(BaseService):
             conversation_map,
             app_map,
             account,
+            running_ids=self._running_conversation_ids(conversation_map.keys()),
         )
 
     def get_conversation_placements(self, account: Account) -> list[dict]:

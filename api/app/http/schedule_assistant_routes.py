@@ -18,6 +18,21 @@ from app.http.support import (
     _to_thread,
 )
 
+def _wrap_with_running_mark(iterator, service, conversation_id: str):
+    """SSE 生命周期的会话运行标记（先标记、finally 清除）。
+
+    覆盖 `AssistantAgentService.chat` 的全部执行分支；清除发生在流正常结束或
+    客户端断开（GeneratorExit）时，另有 TTL 兜底防进程异常。
+    """
+    if conversation_id:
+        service.mark_conversation_running(conversation_id)
+    try:
+        yield from iterator
+    finally:
+        if conversation_id:
+            service.unmark_conversation_running(conversation_id)
+
+
 _registered = False
 
 
@@ -581,11 +596,17 @@ def register_routes(quart_app):
             # 会话级设备绑定：缺省/None=不改动；空串=解绑；非空=绑定（归属校验在 service 层）
             device_id=_field(payload.get("device_id")),
         )
-        response = await _to_thread(
-            _get_service(AssistantAgentService).chat, req, account
-        )
+        service = _get_service(AssistantAgentService)
+        response = await _to_thread(service.chat, req, account)
         if _is_sync_iterator(response):
-            return _sse_response(response)
+            # 会话「运行中」标记：在 SSE 消费的生命周期内成对写入/清除，
+            # 覆盖 service 内的全部分支（direct_answer / 多智能体 / 单智能体…）；
+            # 首轮请求无 conversation_id（服务端随后建会话），不标记即可。
+            return _sse_response(
+                _wrap_with_running_mark(
+                    response, service, str(payload.get("conversation_id") or "").strip()
+                )
+            )
         return _ok(response.data)
 
     @quart_app.post("/assistant-agent/introduction")

@@ -2877,6 +2877,40 @@ class AssistantAgentService(BaseService):
         if token is not None:
             token.cancel()
 
+    def mark_conversation_running(self, conversation_id) -> None:
+        """标记会话进入执行（移动端会话列表「运行中」徽标的数据源）。
+
+        TTL 600s 兜底：进程异常退出等极端情况下最迟 10 分钟自动消失，
+        避免永久误报；正常结束（含客户端断开）由 finally 立即清除。
+        """
+        try:
+            from redis import Redis
+
+            from app.http.module import injector
+            from internal.service.conversation_service import (
+                CONVERSATION_RUNNING_KEY_PREFIX,
+            )
+
+            redis = injector.get(Redis)
+            redis.setex(f"{CONVERSATION_RUNNING_KEY_PREFIX}{conversation_id}", 600, "1")
+        except Exception:
+            logger.warning("标记会话执行中失败（不影响执行）", exc_info=True)
+
+    def unmark_conversation_running(self, conversation_id) -> None:
+        """清除会话执行标记（与 `mark_conversation_running` 成对）。"""
+        try:
+            from redis import Redis
+
+            from app.http.module import injector
+            from internal.service.conversation_service import (
+                CONVERSATION_RUNNING_KEY_PREFIX,
+            )
+
+            redis = injector.get(Redis)
+            redis.delete(f"{CONVERSATION_RUNNING_KEY_PREFIX}{conversation_id}")
+        except Exception:
+            logger.warning("清除会话执行标记失败（靠 TTL 兜底）", exc_info=True)
+
     def _terminate_agent_if_running(self, message_id: UUID, account_id: UUID) -> None:
         """SSE 客户端断开或正常结束时终止后台 agent 线程。
 
