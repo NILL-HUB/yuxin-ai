@@ -29,7 +29,6 @@ export type StorageMigrationFile = {
   storage_backend: string | null
   resolved_backend: string | null
   url: string | null
-  kkfileview_url: string | null
   source_type: string
   source_label: string
   duplicate_count: number

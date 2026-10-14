@@ -26,22 +26,6 @@ logger = logging.getLogger(__name__)
 _registered = False
 
 
-def _build_kkfileview_url(url):
-    """生成 kkFileView 在线预览地址（与 admin_storage_handler 逻辑一致）。"""
-    import base64
-    from urllib.parse import quote
-
-    if not url:
-        return None
-    if url.startswith(("http://", "https://")):
-        preview_file_url = url
-    else:
-        inner_host = (_os.getenv("KKFILEVIEW_FILE_HOST") or "http://llmops-nginx:80").rstrip("/")
-        preview_file_url = f"{inner_host}{url}"
-    encoded = base64.b64encode(preview_file_url.encode("utf-8")).decode("ascii")
-    return f"/kkfileview/onlinePreview?url={quote(encoded, safe='')}"
-
-
 def _local_file_exists(key) -> bool:
     """本地存储后端下判断文件实体是否仍存在。"""
     import os.path as _osp
@@ -63,7 +47,7 @@ def _build_file_items(
     sources=None,
     valid_ids=None,
 ):
-    """为迁移文件列表补充访问 URL 与 kkFileView 预览 URL。"""
+    """为迁移文件列表补充访问 URL（预览由前端自研组件按扩展名渲染，不再依赖外部预览服务）。"""
     from internal.lib.helper import datetime_to_timestamp
 
     dedupe_groups = dedupe_groups or {}
@@ -72,7 +56,6 @@ def _build_file_items(
     items = []
     for file in files:
         url = None
-        kkfileview_url = None
         file_id = str(file.id)
         group_key = (getattr(file, "hash", "") or "").strip() or (file.key or "")
         group = dedupe_groups.get(group_key) or {}
@@ -86,9 +69,6 @@ def _build_file_items(
             file_missing = file_id not in valid_ids
             if file_missing:
                 url = None
-                kkfileview_url = None
-            else:
-                kkfileview_url = _build_kkfileview_url(url)
         except Exception:
             pass
         in_use = False
@@ -114,7 +94,6 @@ def _build_file_items(
                 "storage_backend": getattr(file, "storage_backend", None),
                 "resolved_backend": resolved_backend,
                 "url": url,
-                "kkfileview_url": kkfileview_url,
                 "source_type": source.get("type", "unknown"),
                 "source_label": source.get("label", "直接上传 / 未知"),
                 "duplicate_count": int(group.get("size") or 1),

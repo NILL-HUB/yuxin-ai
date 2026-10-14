@@ -74,8 +74,7 @@ docker/
 | `llmops-celery-beat` | Celery Beat 定时调度（`MODE=celery-beat`） | `llmops-api:${IMAGE_VERSION:-0.1.0}` | - |
 | `llmops-redis` | 缓存与 Celery broker（`redis-server --requirepass`，密码来自 `api/.env` 的 `REDIS_PASSWORD`） | `redis:8-alpine` | `127.0.0.1:${REDIS_PORT:-16379}` |
 | `llmops-db` | PostgreSQL 18 + pgvector（向量检索），启动时执行 `postgres/init.sql` | `pgvector/pgvector:pg18` | `127.0.0.1:${POSTGRES_PORT:-5432}` |
-| `llmops-nginx` | 对外反向代理：`/api/`、`/api/socket.io/`、`/storage/local/`、`/kkfileview/` | `nginx:1.30-alpine` | `${NGINX_HTTP_PORT:-80}` / `${NGINX_HTTPS_PORT:-443}` |
-| `llmops-kkfileview` | kkFileView 多格式文件在线预览 | `keking/kkfileview:latest` | `127.0.0.1:${KKFILEVIEW_PORT:-8012}` |
+| `llmops-nginx` | 对外反向代理：`/api/`、`/api/socket.io/`、`/storage/local/` | `nginx:1.30-alpine` | `${NGINX_HTTP_PORT:-80}` / `${NGINX_HTTPS_PORT:-443}` |
 | `llmops-neo4j` | 记忆系统 TKG 时序知识图谱（含 APOC 插件） | `neo4j:2026-community` | `127.0.0.1:${NEO4J_HTTP_PORT:-7474}` / `127.0.0.1:${NEO4J_BOLT_PORT:-7687}` |
 | `llmops-minio` | 记忆系统对象存储 | `minio/minio` | `${MINIO_API_PORT:-9000}` / `${MINIO_CONSOLE_PORT:-9001}` |
 | `llmops-browser-worker` | 浏览器自动化 worker（**默认启动**；Web 端「内部浏览器」回退通道） | `llmops-worker:${IMAGE_VERSION:-0.1.0}` | `127.0.0.1:${BROWSER_AUTOMATION_PORT:-8766}` |

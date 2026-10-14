@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { apiPrefix } from '@/config'
+import FilePreviewPanel from '@/components/FilePreviewPanel.vue'
 import RecycleBinDeleteModal from '@/components/admin/RecycleBinDeleteModal.vue'
 import {
   activateStorageBackend,
@@ -351,21 +352,23 @@ const resolveFileUrl = (url: string | null) => {
   return `${origin}${url.startsWith('/') ? url : `/${url}`}`
 }
 
-// ==================== 文件预览（kkFileView） ====================
+// ==================== 文件预览（自研统一预览组件） ====================
+//
+// 2026-10-14：下线外部预览服务（kkFileView）。它是「服务端抓文件 → 转 HTML → iframe 整页」，
+// 界面不可主题化、无编程接口（拖时间轴/跳片段都做不到）、够不到用户本机文件，且实测是
+// **未鉴权的 SSRF 入口**（可用内部地址让它抓内网）。改为浏览器侧渲染：图片/音视频走原生标签，
+// docx/xlsx/pptx/pdf 走开源组件（@vue-office/*），文本类直接展示，其余给下载。
 const previewTarget = ref<StorageMigrationFile | null>(null)
-const previewIframeKey = ref(0)
-const previewLoaded = ref(false)
 
 const openPreview = (file: StorageMigrationFile) => {
   previewTarget.value = file
-  previewIframeKey.value = Date.now()
-  previewLoaded.value = false
 }
 
 const closePreview = () => {
   previewTarget.value = null
-  previewIframeKey.value = 0
 }
+
+const previewFileUrl = computed(() => resolveFileUrl(previewTarget.value?.url || ''))
 
 const downloadFile = (file: StorageMigrationFile) => {
   const url = resolveFileUrl(file.url)
@@ -632,7 +635,7 @@ onMounted(() => {
             </a-table-column>
             <a-table-column :title="t('admin.storage.migrateColActions')" :width="120" fixed="right">
               <template #cell="{ record }">
-                <a-button v-if="record.kkfileview_url" size="mini" type="text" @click="openPreview(record)">
+                <a-button v-if="record.url" size="mini" type="text" @click="openPreview(record)">
                   {{ t('admin.storage.preview') }}
                 </a-button>
                 <a-button v-if="record.url" size="mini" type="text" @click="downloadFile(record)">
@@ -647,7 +650,7 @@ onMounted(() => {
                 >
                   {{ t('common.actions.delete') }}
                 </a-button>
-                <span v-if="!record.url && !record.kkfileview_url" class="text-xs text-gray-300">-</span>
+                <span v-if="!record.url" class="text-xs text-gray-300">-</span>
               </template>
             </a-table-column>
           </template>
@@ -761,7 +764,7 @@ onMounted(() => {
       </p>
     </a-modal>
 
-    <!-- 文件预览弹窗（kkFileView 多格式在线预览） -->
+    <!-- 文件预览弹窗（自研统一预览：图片/音视频原生渲染，Office/PDF 走开源组件） -->
     <a-modal
       :visible="previewTarget !== null"
       :title="previewTarget ? previewTarget.name : ''"
@@ -786,20 +789,11 @@ onMounted(() => {
           </a-button>
         </div>
 
-        <div
-          v-if="previewTarget.kkfileview_url"
-          class="relative h-[70vh] overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
-        >
-          <a-spin v-if="!previewLoaded" class="absolute inset-0 z-10 flex items-center justify-center" />
-          <iframe
-            :key="previewIframeKey"
-            :src="previewTarget.kkfileview_url"
-            class="h-full w-full"
-            frameborder="0"
-            @load="previewLoaded = true"
-          />
-        </div>
-        <a-empty v-else :description="t('admin.storage.previewUnavailable')" class="py-16" />
+        <FilePreviewPanel
+          :url="previewFileUrl"
+          :name="previewTarget.name"
+          :extension="previewTarget.extension"
+        />
       </template>
     </a-modal>
 

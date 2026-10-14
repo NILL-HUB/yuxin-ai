@@ -20,6 +20,7 @@ import store from './store'
 import appStudio from './appStudio'
 import publicApps from './publicApps'
 import desktopDevice from './desktopDevice'
+import filePreview from './filePreview'
 import memory from './memory'
 import externalDataSource from './externalDataSource'
 import toolConfirmation from './toolConfirmation'
@@ -54,6 +55,7 @@ export default {
   appStudio,
   publicApps,
   desktopDevice,
+  filePreview,
   memory,
   externalDataSource,
   toolConfirmation,
