@@ -1,8 +1,13 @@
-"""工具选择器（方案A）：关键词快通道 + LLM 语义兜底。
+"""工具选择器（方案A）：关键词快通道 + 向量召回 + LLM 语义兜底。
 
 设计哲学：
 - 关键词优先（零成本，毫秒级）：匹配 task_keywords + tool_name + description 子串
-- LLM 兜底（覆盖模糊 query）：当关键词未命中或命中不足时，对全 source_type 候选做语义选择
+- 向量召回（2026-10-15 新增）：走 LLM 前先用 embedding 相似度把候选缩到 top-K——
+  全量候选（当前 ~285）进 LLM prompt 既贵又稀释注意力；缩窄后选择更准、成本更低。
+  embedding 走 Redis 缓存（CacheBackedEmbeddings），描述不变不重算；任何失败
+  自动回退全量候选（fail-open）。开关与 top_k 由 admin「全局控制配置 → 工具选择器」控制。
+- LLM 兜底（覆盖模糊 query）：当关键词未命中或命中不足时，对（缩窄后的）全 source_type
+  候选做语义选择
 - 全 source_type 覆盖：builtin + api_tool + mcp + skill + workflow + knowledge
 
 替代之前的 _filter_builtin_candidates 仅 builtin 过滤，让 MCP/Skill/Workflow
@@ -12,6 +17,8 @@
 """
 import json
 import logging
+import math
+from typing import Any
 
 from injector import inject
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -20,6 +27,38 @@ from .builtin_tool_service import BuiltinToolService
 from .language_model_service import LanguageModelService
 
 logger = logging.getLogger(__name__)
+
+# 向量召回的内置默认（admin 读不到时使用；admin tool_selector 板块同默认）。
+# top_k=80 依据 golden 集实测 k 曲线：recall@40=54.5% → recall@80=90.9%
+# （见 docs/prd/modules/01-agent-tool-pool.md §9A.6 与 scripts/evaluate_tool_recall.py）。
+_DEFAULT_VECTOR_RECALL_ENABLED = True
+_DEFAULT_VECTOR_TOP_K = 80
+
+
+def _get_vector_recall_settings() -> tuple[bool, int]:
+    """读取向量召回开关与 top_k（admin 权威 → 内置默认）。
+
+    读取失败（DB 不可用/异常）按内置默认处理——向量通道是增强项，不应因配置
+    读取问题让工具选择整体降级；真正的可用性判断在 _get_cached_embeddings。
+    """
+    try:
+        from .global_control_config_service import GlobalControlConfigService
+
+        section = GlobalControlConfigService.get_tool_selector()
+    except Exception:
+        section = None
+    if not isinstance(section, dict):
+        return _DEFAULT_VECTOR_RECALL_ENABLED, _DEFAULT_VECTOR_TOP_K
+    enabled = section.get("vector_recall_enabled", _DEFAULT_VECTOR_RECALL_ENABLED)
+    top_k = section.get("vector_top_k", _DEFAULT_VECTOR_TOP_K)
+    enabled = enabled if isinstance(enabled, bool) else _DEFAULT_VECTOR_RECALL_ENABLED
+    try:
+        top_k = int(top_k)
+    except (TypeError, ValueError):
+        top_k = _DEFAULT_VECTOR_TOP_K
+    if top_k <= 0:
+        top_k = _DEFAULT_VECTOR_TOP_K
+    return enabled, top_k
 
 # 关键词快速匹配的最小查询长度（短查询留给 LLM）
 _MIN_QUERY_LEN_FOR_KEYWORD = 4
@@ -50,9 +89,11 @@ class ToolSelectorService:
         self,
         builtin_tool_service: BuiltinToolService | None = None,
         language_model_service: LanguageModelService | None = None,
+        embeddings_service: Any | None = None,
     ):
         self.builtin_tool_service = builtin_tool_service
         self.language_model_service = language_model_service
+        self.embeddings_service = embeddings_service
 
     def select_tools(
         self,
@@ -371,6 +412,9 @@ class ToolSelectorService:
         if not llm_candidates:
             return []
 
+        # 向量召回通道：缩窄 LLM 候选集（fail-open，不可用时原样返回全量）
+        llm_candidates = self._narrow_candidates_by_vector(query, llm_candidates)
+
         # 构造工具列表文本（全 source_type）
         tools_text = self._format_tools_for_llm(llm_candidates)
         if not tools_text:
@@ -403,6 +447,101 @@ class ToolSelectorService:
         except Exception:
             logger.warning("LLM 工具选择失败，返回空列表", exc_info=True)
             return []
+
+    # ------------------------------------------------------------------
+    # 向量召回通道（2026-10-15）
+    # ------------------------------------------------------------------
+
+    def _narrow_candidates_by_vector(
+        self,
+        query: str,
+        candidates: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        """向量粗召回：把 LLM 候选缩到 top-K（未启用/失败时原样返回，fail-open）。
+
+        为什么在 LLM 选择前缩窄：全量候选（当前 ~285）进 LLM prompt 既贵又稀释
+        注意力；向量按语义相似度取出 top-K 后，LLM 在更小的集合里精挑——选择更准、
+        成本更低。缩窄只影响「LLM 看到的候选」，关键词通道与最终挂载不受影响；
+        若缩窄导致漏召回，管理员可在 admin 调大 top_k 或关闭该通道。
+        """
+        enabled, top_k = _get_vector_recall_settings()
+        if not enabled or top_k <= 0:
+            return candidates
+        if len(candidates) <= top_k:
+            return candidates
+
+        embeddings = self._get_cached_embeddings()
+        if embeddings is None:
+            return candidates
+
+        try:
+            candidate_vectors = embeddings.embed_documents(
+                [self._candidate_embedding_text(c) for c in candidates]
+            )
+            query_vector = embeddings.embed_query(query)
+            scored = sorted(
+                zip(candidates, candidate_vectors),
+                key=lambda item: self._cosine_similarity(query_vector, item[1]),
+                reverse=True,
+            )
+            narrowed = [candidate for candidate, _ in scored[:top_k]]
+            logger.info(
+                "ToolSelector 向量召回缩窄候选 query=%s candidates=%d->%d",
+                str(query or "")[:50], len(candidates), len(narrowed),
+            )
+            return narrowed
+        except Exception:
+            logger.warning("ToolSelector 向量召回失败，回退全量候选", exc_info=True)
+            return candidates
+
+    def _get_cached_embeddings(self) -> Any | None:
+        """获取带缓存的 embedding 实例。
+
+        来源：DI 注入优先（主链路）→ 容器获取兜底（home_service 等手工构造路径）。
+        任一环节不可用返回 None——调用方回退全量候选。
+        """
+        service = self.embeddings_service
+        if service is None:
+            try:
+                from app.http.module import injector
+
+                from .embeddings_service import EmbeddingsService
+
+                service = injector.get(EmbeddingsService)
+            except Exception:
+                logger.debug("ToolSelector embedding 服务不可用，向量召回跳过", exc_info=True)
+                return None
+        try:
+            return service.cache_backed_embeddings
+        except Exception:
+            logger.warning("ToolSelector 构建缓存 embedding 失败，向量召回跳过", exc_info=True)
+            return None
+
+    @staticmethod
+    def _candidate_embedding_text(candidate: dict[str, object]) -> str:
+        """候选的工具描述文本（向量化的输入口径）。"""
+        keywords = candidate.get("task_keywords") or []
+        parts = [
+            str(candidate.get("tool_name") or ""),
+            str(candidate.get("description") or ""),
+            " ".join(str(k) for k in keywords if k),
+            str(candidate.get("provider_name") or ""),
+        ]
+        return " ".join(part for part in parts if part).strip()
+
+    @staticmethod
+    def _cosine_similarity(left: Any, right: Any) -> float:
+        try:
+            left_values = [float(v) for v in left]
+            right_values = [float(v) for v in right]
+            dot = sum(a * b for a, b in zip(left_values, right_values))
+            left_norm = math.sqrt(sum(a * a for a in left_values))
+            right_norm = math.sqrt(sum(b * b for b in right_values))
+            if left_norm <= 0 or right_norm <= 0:
+                return 0.0
+            return dot / (left_norm * right_norm)
+        except Exception:
+            return 0.0
 
     # ------------------------------------------------------------------
     # 候选规范化

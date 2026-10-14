@@ -838,3 +838,164 @@ def test_internal_score_field_is_not_leaked():
     candidates = selector._normalize_candidates([_cand("video_finish", ["剪一条"])])
     hits = selector._fast_keyword_match("剪一条短视频", candidates, max_tools=5)
     assert hits and "_kw_len" not in hits[0]
+
+
+# ---------------------------------------------------------------------------
+# 向量召回通道（2026-10-15）
+# ---------------------------------------------------------------------------
+
+
+class _DeterministicEmbeddings:
+    """确定性替身：第 0 维 = 文本是否含目标词（模拟语义相近）。"""
+
+    def __init__(self, target: str = "视频") -> None:
+        self.target = target
+        self.doc_calls = 0
+
+    def _vec(self, text: str) -> list[float]:
+        return [1.0 if self.target in (text or "") else 0.0, 1.0]
+
+    def embed_documents(self, texts):
+        self.doc_calls += 1
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, query: str) -> list[float]:
+        return self._vec(query)
+
+
+def _service_with_embeddings(embeddings=None):
+    from types import SimpleNamespace
+
+    from internal.service.tool_selector_service import ToolSelectorService
+
+    service = ToolSelectorService.__new__(ToolSelectorService)
+    service.language_model_service = None
+    service.builtin_tool_service = None
+    service.embeddings_service = (
+        SimpleNamespace(cache_backed_embeddings=embeddings) if embeddings is not None else None
+    )
+    return service
+
+
+def _vector_candidates():
+    return [
+        {"source_type": "builtin", "provider_id": "p", "provider_name": "视频工具", "tool_name": "video_trim", "description": "裁剪视频片段", "task_keywords": []},
+        {"source_type": "builtin", "provider_id": "p", "provider_name": "工具", "tool_name": "tool_a", "description": "普通工具甲", "task_keywords": []},
+        {"source_type": "builtin", "provider_id": "p", "provider_name": "工具", "tool_name": "tool_b", "description": "普通工具乙", "task_keywords": []},
+        {"source_type": "builtin", "provider_id": "p", "provider_name": "视频工具", "tool_name": "video_concat", "description": "拼接视频片段", "task_keywords": []},
+        {"source_type": "builtin", "provider_id": "p", "provider_name": "工具", "tool_name": "tool_c", "description": "普通工具丙", "task_keywords": []},
+    ]
+
+
+def test_vector_recall_narrows_candidates_by_similarity(monkeypatch):
+    from internal.service import tool_selector_service as module
+
+    monkeypatch.setattr(module, "_get_vector_recall_settings", lambda: (True, 2))
+    embeddings = _DeterministicEmbeddings(target="视频")
+    service = _service_with_embeddings(embeddings)
+
+    narrowed = service._narrow_candidates_by_vector("帮我处理视频", _vector_candidates())
+
+    assert len(narrowed) == 2
+    # 语义相近（含"视频"）的两条排前面
+    assert {c["tool_name"] for c in narrowed} == {"video_trim", "video_concat"}
+    assert embeddings.doc_calls == 1
+
+
+def test_vector_recall_skips_when_candidates_under_top_k(monkeypatch):
+    from internal.service import tool_selector_service as module
+
+    monkeypatch.setattr(module, "_get_vector_recall_settings", lambda: (True, 40))
+    embeddings = _DeterministicEmbeddings()
+    service = _service_with_embeddings(embeddings)
+    candidates = _vector_candidates()
+
+    assert service._narrow_candidates_by_vector("短视频", candidates) is candidates
+    assert embeddings.doc_calls == 0
+
+
+def test_vector_recall_skips_when_disabled(monkeypatch):
+    from internal.service import tool_selector_service as module
+
+    monkeypatch.setattr(module, "_get_vector_recall_settings", lambda: (False, 2))
+    embeddings = _DeterministicEmbeddings()
+    service = _service_with_embeddings(embeddings)
+    candidates = _vector_candidates()
+
+    assert service._narrow_candidates_by_vector("短视频", candidates) is candidates
+    assert embeddings.doc_calls == 0
+
+
+def test_vector_recall_fails_open_when_embeddings_unavailable(monkeypatch):
+    from internal.service import tool_selector_service as module
+
+    monkeypatch.setattr(module, "_get_vector_recall_settings", lambda: (True, 2))
+    service = _service_with_embeddings(embeddings=None)
+
+    class _Boom:
+        def embed_documents(self, texts):
+            raise RuntimeError("embedding 服务故障")
+
+        def embed_query(self, query):
+            raise RuntimeError("embedding 服务故障")
+
+    service.embeddings_service = type("S", (), {"cache_backed_embeddings": _Boom()})()
+    candidates = _vector_candidates()
+
+    narrowed = service._narrow_candidates_by_vector("短视频", candidates)
+    assert narrowed == candidates  # fail-open：原样返回全量候选
+
+
+def test_vector_recall_settings_fall_back_to_defaults(monkeypatch):
+    from internal.service import tool_selector_service as module
+    from internal.service.global_control_config_service import GlobalControlConfigService
+
+    monkeypatch.setattr(
+        GlobalControlConfigService, "get_tool_selector", classmethod(lambda cls: None)
+    )
+    assert module._get_vector_recall_settings() == (True, 80)
+
+    monkeypatch.setattr(
+        GlobalControlConfigService,
+        "get_tool_selector",
+        classmethod(lambda cls: {"vector_recall_enabled": False, "vector_top_k": 12}),
+    )
+    assert module._get_vector_recall_settings() == (False, 12)
+
+    monkeypatch.setattr(
+        GlobalControlConfigService,
+        "get_tool_selector",
+        classmethod(lambda cls: {"vector_recall_enabled": "bad", "vector_top_k": 0}),
+    )
+    assert module._get_vector_recall_settings() == (True, 80)
+
+
+def test_cosine_similarity_basic_properties():
+    from internal.service.tool_selector_service import ToolSelectorService
+
+    assert ToolSelectorService._cosine_similarity([1, 0], [1, 0]) == 1.0
+    assert ToolSelectorService._cosine_similarity([1, 0], [0, 1]) == 0.0
+    assert ToolSelectorService._cosine_similarity([], [1]) == 0.0
+
+
+def test_selector_flow_narrows_before_llm(monkeypatch):
+    """接线验证：走 LLM 语义选择的路径必须先经过向量缩窄。"""
+    from unittest.mock import MagicMock
+
+    from internal.service.tool_selector_service import ToolSelectorService
+
+    llm_service = MagicMock()
+    service = ToolSelectorService(language_model_service=llm_service)
+    narrowed_calls: list[int] = []
+
+    def _spy(query, candidates):
+        narrowed_calls.append(len(candidates))
+        return candidates
+
+    monkeypatch.setattr(service, "_narrow_candidates_by_vector", _spy)
+    monkeypatch.setattr(service, "_invoke_with_probe", lambda *args, **kwargs: "")
+
+    candidates = [_make_candidate(name=f"tool_{i}", description=f"普通描述 {i}") for i in range(5)]
+    service.select_tools_with_ranking("随便问一个没有关键词的问题", candidates=candidates, max_tools=3)
+
+    assert narrowed_calls == [5], "LLM 选择前应先经过向量缩窄"

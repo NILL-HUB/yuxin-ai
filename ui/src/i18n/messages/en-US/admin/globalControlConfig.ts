@@ -55,6 +55,11 @@ export default {
       description:
         "Compression applied before long tool results enter the conversation context: oversized JSON arrays are sampled structurally, logs are folded by template, and overlong text is head/tail truncated. Prevents the context from being blown up by large results. Enabled by default.",
     },
+    toolSelector: {
+      title: 'Tool Selector (Vector Recall)',
+      description:
+        "Before the LLM picks tools, vector similarity narrows the candidate set to a configured size; fewer candidates make the model choose more accurately and cheaply. Enabled by default; falls back to the full candidate set when embeddings are unavailable.",
+    },
     desktopClient: {
       title: 'Desktop Client',
       description:
@@ -106,6 +111,11 @@ export default {
     contextCompressionHint:
       'Compression runs only when content exceeds both the char and token thresholds; error lines and statistics are preserved, which keeps more information than dropping content outright. When off, long tool results enter the context as-is.',
     contextCompressionInvalid: 'Compression thresholds must be numbers greater than 0',
+    vectorRecallEnabled: 'Enable vector recall',
+    vectorTopK: 'Candidate cap after narrowing (top-k)',
+    vectorRecallHint:
+      'Applies only when the LLM semantic selection runs (keyword hits cost nothing extra). If a wanted tool is missed, increase top-k or disable this channel.',
+    vectorTopKInvalid: 'The candidate cap must be greater than 0',
     apiOrigin: 'Connection Address (API Server)',
     apiOriginPlaceholder: 'e.g. http://127.0.0.1 or https://your-domain.com',
     updateFeedUrl: 'Update package address',

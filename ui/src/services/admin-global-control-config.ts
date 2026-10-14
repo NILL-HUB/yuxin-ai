@@ -65,6 +65,14 @@ export interface ContextCompressionConfig {
   max_log_lines: number
 }
 
+/** 工具选择器配置（向量召回：走 LLM 前按语义相似度缩窄候选集） */
+export interface ToolSelectorConfig {
+  /** 是否启用向量召回通道（embedding 不可用时自动回退全量候选） */
+  vector_recall_enabled: boolean
+  /** 缩窄后的候选条数上限 */
+  vector_top_k: number
+}
+
 /** 运行时限额与调度配置（Agent 事件监听 / 审批等待 / 纠偏 TTL / 僵尸判定 / 调度时区） */
 export interface RuntimeLimitsConfig {
   /** Agent 事件监听超时（秒） */
@@ -90,6 +98,7 @@ export interface GlobalControlConfigs {
   model_key_pool: ModelKeyPoolConfig
   routing_confidence: RoutingConfidenceConfig
   context_compression: ContextCompressionConfig
+  tool_selector: ToolSelectorConfig
   runtime_limits: RuntimeLimitsConfig
 }
 

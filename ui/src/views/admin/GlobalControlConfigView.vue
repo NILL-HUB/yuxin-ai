@@ -58,6 +58,10 @@ const form = reactive({
     max_items: 15,
     max_log_lines: 60,
   },
+  tool_selector: {
+    vector_recall_enabled: true,
+    vector_top_k: 80,
+  },
   runtime_limits: {
     agent_listen_timeout_seconds: 86400,
     tool_confirmation_wait_seconds: 1200,
@@ -106,6 +110,9 @@ const loadConfig = async () => {
     form.context_compression.min_tokens = configs.context_compression?.min_tokens ?? 250
     form.context_compression.max_items = configs.context_compression?.max_items ?? 15
     form.context_compression.max_log_lines = configs.context_compression?.max_log_lines ?? 60
+    form.tool_selector.vector_recall_enabled =
+      configs.tool_selector?.vector_recall_enabled ?? true
+    form.tool_selector.vector_top_k = configs.tool_selector?.vector_top_k ?? 80
     form.runtime_limits.agent_listen_timeout_seconds =
       configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
     form.runtime_limits.tool_confirmation_wait_seconds =
@@ -179,6 +186,13 @@ const handleSave = async () => {
     Message.error(t('admin.globalControlConfig.fields.contextCompressionInvalid'))
     return
   }
+  if (
+    !Number.isFinite(form.tool_selector.vector_top_k) ||
+    form.tool_selector.vector_top_k <= 0
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.vectorTopKInvalid'))
+    return
+  }
   saving.value = true
   try {
     await Promise.all([
@@ -222,6 +236,10 @@ const handleSave = async () => {
         min_tokens: Math.round(form.context_compression.min_tokens),
         max_items: Math.round(form.context_compression.max_items),
         max_log_lines: Math.round(form.context_compression.max_log_lines),
+      }),
+      saveGlobalControlSection('tool_selector', {
+        vector_recall_enabled: form.tool_selector.vector_recall_enabled,
+        vector_top_k: Math.round(form.tool_selector.vector_top_k),
       }),
       saveGlobalControlSection('runtime_limits', {
         agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
@@ -535,6 +553,26 @@ onMounted(loadConfig)
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.contextCompressionHint') }}</p>
+        </section>
+
+        <!-- 工具选择器（向量召回） -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.toolSelector.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.toolSelector.description') }}</p>
+          </div>
+          <a-form :model="form.tool_selector" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.vectorRecallEnabled')"
+              field="vector_recall_enabled"
+            >
+              <a-switch v-model="form.tool_selector.vector_recall_enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.vectorTopK')" field="vector_top_k">
+              <a-input-number v-model="form.tool_selector.vector_top_k" :min="1" :step="5" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.vectorRecallHint') }}</p>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

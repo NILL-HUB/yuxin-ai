@@ -55,6 +55,11 @@ export default {
       description:
         '工具返回的长内容进入对话上下文前的压缩：超长 JSON 数组按结构采样、日志按模板折叠、超长文本头尾截断，防止上下文被大结果撑爆。默认开启。',
     },
+    toolSelector: {
+      title: '工具选择器（向量召回）',
+      description:
+        '在 LLM 语义选择工具前，先用向量相似度把候选工具缩窄到指定条数；候选越少，模型选得越准、成本越低。默认开启，embedding 不可用时自动回退全量候选。',
+    },
     desktopClient: {
       title: '桌面客户端',
       description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
@@ -105,6 +110,11 @@ export default {
     contextCompressionHint:
       '内容超过字符与 Token 阈值才会压缩；压缩保留错误行与统计信息，比直接丢弃更完整。关闭后长工具结果将原样进入上下文。',
     contextCompressionInvalid: '压缩阈值必须为大于 0 的数值',
+    vectorRecallEnabled: '启用向量召回',
+    vectorTopK: '候选缩窄条数上限 (top-k)',
+    vectorRecallHint:
+      '仅在走 LLM 语义选择时生效（关键词直接命中时零开销）；若发现想要的工具没被选到，可调大 top-k 或关闭该通道。',
+    vectorTopKInvalid: '候选缩窄条数必须大于 0',
     apiOrigin: '连接地址（API 服务器）',
     apiOriginPlaceholder: '如 http://127.0.0.1 或 https://your-domain.com',
     updateFeedUrl: '更新包地址',

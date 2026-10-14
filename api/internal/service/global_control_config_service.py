@@ -9,6 +9,8 @@ admin「系统配置 → 全局控制配置」页面的数据源，承载系统�
 - ``vision_fallback``：视觉兜底模型（provider / model）
 - ``model_key_pool``：模型 Key 池熔断阈值（failure_threshold）与冷却恢复秒数（cooldown_seconds）
 - ``routing_confidence``：路由决策置信度门控阈值（阈值 ≤ 0 表示不门控）
+- ``context_compression``：工具结果压缩（默认启用；长 JSON/日志结构化压缩 + 超长截断）
+- ``tool_selector``：工具选择器向量召回（开关 + top_k；embedding 不可用时自动回退全量候选）
 
 与 desktop_client_config（桌面客户端连接）同款单行模式；字段白名单校验，
 未在默认配置中登记的 key 不入库。
@@ -62,6 +64,17 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "max_items": 15,
         "max_log_lines": 60,
     },
+    # 工具选择器：向量召回通道（2026-10-15）。
+    # 走 LLM 语义选择前，先用 embedding 相似度把候选缩到 top_k——281 个候选全量
+    # 进 LLM prompt 既贵又稀释注意力；缩窄后选择更准、成本更低（embedding 走
+    # Redis 缓存，描述不变不重算）。embedding 不可用时自动回退全量候选（fail-open）。
+    # top_k=80 依据 golden 集实测 k 曲线（11 条明确任务标注）：
+    # recall@40=54.5% → recall@80=90.9%（省 71% 候选、保住九成相关工具）。
+    # 若发现相关工具被缩掉，调大 top_k 或关闭通道（脚本：scripts/evaluate_tool_recall.py --golden）。
+    "tool_selector": {
+        "vector_recall_enabled": True,
+        "vector_top_k": 80,
+    },
 }
 
 # 各 section 字段类型约束（admin 更新时校验）
@@ -91,6 +104,10 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "min_tokens": int,
         "max_items": int,
         "max_log_lines": int,
+    },
+    "tool_selector": {
+        "vector_recall_enabled": bool,
+        "vector_top_k": int,
     },
 }
 
@@ -157,10 +174,27 @@ class GlobalControlConfigService:
     def _invalidate_runtime_limit_cache(cls) -> None:
         cls._runtime_limit_cache.clear()
 
-    # context_compression 的进程内短缓存（与 runtime_limits 同模式）：
-    # core 侧每次工具结果压缩都会读取，避免高频打 DB；admin 更新时立即失效。
-    _CONTEXT_COMPRESSION_CACHE_TTL = 30.0
+    # 分区配置的进程内短缓存（与 runtime_limits 同模式，读取逻辑收敛到下方 helper）：
+    # 热路径（工具结果压缩、工具选择器）每次读取都打 DB 不划算；admin 更新时立即失效。
+    _SECTION_CACHE_TTL = 30.0
     _context_compression_cache: dict = {}
+    _tool_selector_cache: dict = {}
+
+    @classmethod
+    def _get_section_cached(cls, section: str, cache: dict) -> dict | None:
+        """带 30s 进程内缓存的分区读取；None 表示 DB 不可用/读取失败。"""
+        import time as _time
+
+        cached = cache.get("value")
+        now = _time.monotonic()
+        if cached is not None and (now - cached[1]) < cls._SECTION_CACHE_TTL:
+            return cached[0]
+        try:
+            value = cls().get_config(section)
+        except Exception:
+            return None
+        cache["value"] = (value, now)
+        return value
 
     @classmethod
     def get_context_compression(cls) -> dict | None:
@@ -168,22 +202,23 @@ class GlobalControlConfigService:
 
         返回 None 表示 DB 不可用/读取失败——由调用方回退 env 首启兜底或内置默认。
         """
-        import time as _time
+        return cls._get_section_cached("context_compression", cls._context_compression_cache)
 
-        cached = cls._context_compression_cache.get("value")
-        now = _time.monotonic()
-        if cached is not None and (now - cached[1]) < cls._CONTEXT_COMPRESSION_CACHE_TTL:
-            return cached[0]
-        try:
-            value = cls().get_config("context_compression")
-        except Exception:
-            return None
-        cls._context_compression_cache["value"] = (value, now)
-        return value
+    @classmethod
+    def get_tool_selector(cls) -> dict | None:
+        """读取 tool_selector 板块（30s 进程内缓存，admin 权威）。
+
+        返回 None 表示 DB 不可用/读取失败——调用方按「向量召回不可用」fail-open。
+        """
+        return cls._get_section_cached("tool_selector", cls._tool_selector_cache)
 
     @classmethod
     def _invalidate_context_compression_cache(cls) -> None:
         cls._context_compression_cache.clear()
+
+    @classmethod
+    def _invalidate_tool_selector_cache(cls) -> None:
+        cls._tool_selector_cache.clear()
 
     def _row(self) -> GlobalControlConfig:
         row = self.session.query(GlobalControlConfig).filter(GlobalControlConfig.id == 1).one_or_none()
@@ -267,6 +302,8 @@ class GlobalControlConfigService:
             self._invalidate_runtime_limit_cache()
         if section == "context_compression":
             self._invalidate_context_compression_cache()
+        if section == "tool_selector":
+            self._invalidate_tool_selector_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 
