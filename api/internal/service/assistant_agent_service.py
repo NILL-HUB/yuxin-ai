@@ -1938,7 +1938,7 @@ class AssistantAgentService(BaseService):
             "version": version.version,
         }
         try:
-            return SkillToolFactory(SkillExecutor()).build_tools(
+            tools = SkillToolFactory(SkillExecutor()).build_tools(
                 package_payload,
                 manifest.get("tools") or [],
                 runtime_context={"account_id": account_id},
@@ -1946,6 +1946,32 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.warning("技能工具展开失败: source_key=%s", package.source_key, exc_info=True)
             return []
+
+        if tools:
+            return tools
+
+        # 仅 prompt-only 技能（executor_type=prompt）走「指引加载器」：这类技能本就
+        # 没有执行体（正文就是全部能力）。scf 技能无工具属**配置/同步问题**，返回空
+        # 让"未同步"暴露出来，不静默降级成另一种形态。
+        if str(getattr(package, "executor_type", "") or "").lower() != "prompt":
+            return []
+        from internal.core.skills import build_prompt_only_loader_tool, extract_skill_readme
+
+        loader = build_prompt_only_loader_tool(
+            skill_id=str(package.id),
+            source_key=str(package.source_key or ""),
+            name=str(package.name or ""),
+            label=str(package.label or ""),
+            description=str(package.description or ""),
+            category=str(getattr(package, "category", "") or ""),
+            readme=extract_skill_readme(
+                bundle=getattr(version, "bundle", None),
+                manifest=getattr(version, "manifest", None),
+                package_readme=getattr(package, "readme", "") or "",
+                fallback_description=getattr(package, "description", "") or "",
+            ),
+        )
+        return [loader] if loader is not None else []
 
     def _load_mcp_tools_by_provider_ids(
         self, account_id, provider_ids: set[str]

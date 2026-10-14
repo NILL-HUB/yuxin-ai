@@ -1213,23 +1213,16 @@ class SkillService(BaseService):
         package: SkillPackage,
         version_record: SkillPackageVersion | None,
     ) -> str:
-        if version_record and isinstance(version_record.bundle, dict):
-            for key in ("skill.md", "README.md", "readme.md"):
-                readme = _normalize_text(version_record.bundle.get(key))
-                if readme:
-                    return readme
+        # 提取口径的唯一实现在 core/skills/prompt_only_loader.extract_skill_readme
+        # （prompt-only 加载器与本服务共用，禁止两处各写一套）
+        from internal.core.skills import extract_skill_readme
 
-        if hasattr(package, "readme"):
-            readme = _normalize_text(getattr(package, "readme"))
-            if readme:
-                return readme
-
-        if version_record:
-            readme = _normalize_text(version_record.manifest.get("readme"))
-            if readme:
-                return readme
-
-        return _normalize_text(package.description)
+        return extract_skill_readme(
+            bundle=getattr(version_record, "bundle", None) if version_record else None,
+            manifest=getattr(version_record, "manifest", None) if version_record else None,
+            package_readme=getattr(package, "readme", "") or "",
+            fallback_description=getattr(package, "description", "") or "",
+        )
 
     def _resolve_icon_url(self, package: SkillPackage) -> str:
         icon = _normalize_text(package.icon)
