@@ -4,6 +4,8 @@ export default  {
       minutes: '{value} min',
       hours: '{value} h',
       days: '{value} d',
+      liveSeconds: '{value}s',
+      liveMinutesSeconds: '{minutes}m {seconds}s',
     },
     credential: {
       configured: 'Configured',

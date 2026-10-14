@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, ref, watch, type PropType } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
-import { formatDuration } from '@/utils/duration'
+import { formatDuration, formatLiveDuration } from '@/utils/duration'
+import { useLiveElapsedSeconds } from '@/hooks/use-live-elapsed-seconds'
 import DotFlashing from '@/components/DotFlashing.vue'
 import { useAudioPlayer } from '@/hooks/use-audio'
 import { useMarkdownRenderer } from '@/hooks/use-markdown-renderer'
@@ -292,10 +293,8 @@ const safeLatency = computed(() => {
   return Number.isFinite(value) && value >= 0 ? value : 0
 })
 
-const safeTotalTokenCount = computed(() => {
-  const value = Number(props.total_token_count)
-  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
-})
+/** 进行中实时秒表（loading 期间每秒走表）；完成后展示切回服务端权威 latency。 */
+const liveElapsedSeconds = useLiveElapsedSeconds(() => props.loading)
 
 const handlePlayAudio = async () => {
   if (props.message_id) {
@@ -448,20 +447,21 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         <!-- 消息展示与操作 -->
         <div class="flex items-center justify-between gap-3">
           <!-- 消息数据额外展示 -->
-          <!-- 元信息：耗时与算力**仅在任务完成后回显一次**（流式期间不显示，
-               避免"从任务开始就跳秒"的观感——用户在长任务里盯着一个不断增长的
-               数字，无法判断还要等多久；完成后给出确定的总耗时才有意义）。 -->
-          <a-space v-if="!props.loading" class="chat-ai-message__meta">
+          <!-- 元信息：耗时从需求发出起实时走表（2026-10-14 产品要求——长任务/卡住时
+               用户能看到 Agent 已工作多久，而不是完成后才知晓；每秒可见变化）；
+               任务完成后切换为服务端权威总耗时。算力仅完成后有数据。 -->
+          <a-space class="chat-ai-message__meta">
             <template #split>
               <a-divider direction="vertical" class="m-0" />
             </template>
             <div class="flex items-center gap-1 text-gray-500">
-              <icon-check />
-              {{ formatDuration(safeLatency, t) }}
+              <icon-clock-circle v-if="props.loading" />
+              <icon-check v-else />
+              {{ props.loading ? formatLiveDuration(liveElapsedSeconds, t) : formatDuration(safeLatency, t) }}
             </div>
             <!-- 旧「X Tokens」为旧系统遗留，2026-10-07 改为展示算力消耗（仅最新一轮有数据；
                  历史消息的消耗待服务端补充后展示） -->
-            <div v-if="props.credits >= 0" class="text-gray-500">
+            <div v-if="!props.loading && props.credits >= 0" class="text-gray-500">
               {{ t('billing.usage.messageTotal') }} {{ props.credits }} {{ t('billing.usage.unit') }}
             </div>
           </a-space>

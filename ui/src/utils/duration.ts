@@ -35,3 +35,26 @@ export const formatDuration = (seconds: number, t: DurationTranslate): string =>
   }
   return t(`common.duration.${unit}`, { value })
 }
+
+/**
+ * 「进行中」秒表格式化：任务未完成时的实时耗时展示（2026-10-14 产品要求）。
+ *
+ * 与 `formatDuration`（完成后静态展示，>=60s 进位为整分钟）不同：进行中的读数
+ * 必须每秒可见变化，否则长任务在用户眼里就像卡死。因此 1 分钟内用整数秒、
+ * 1 小时内用「X分Y秒」；小时级任务回落到静态分段（一小时以上逐秒读数已无意义，
+ * 与完成后的口径保持一致）。
+ */
+export const formatLiveDuration = (seconds: number, t: DurationTranslate): string => {
+  const raw = Number(seconds)
+  const value = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0
+  if (value >= SECONDS_PER_HOUR) {
+    return formatDuration(value, t)
+  }
+  if (value < SECONDS_PER_MINUTE) {
+    return t('common.duration.liveSeconds', { value })
+  }
+  return t('common.duration.liveMinutesSeconds', {
+    minutes: Math.floor(value / SECONDS_PER_MINUTE),
+    seconds: value % SECONDS_PER_MINUTE,
+  })
+}

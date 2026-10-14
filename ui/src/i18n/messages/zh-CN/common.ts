@@ -4,6 +4,8 @@ export default  {
       minutes: '{value}分钟',
       hours: '{value}小时',
       days: '{value}天',
+      liveSeconds: '{value}秒',
+      liveMinutesSeconds: '{minutes}分{seconds}秒',
     },
     credential: {
       configured: '已配置',

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { formatDuration, splitDuration } from '../duration'
+import { formatDuration, formatLiveDuration, splitDuration } from '../duration'
 
 const t = (key: string, named?: Record<string, unknown>) => {
   const unit = key.replace('common.duration.', '')
-  const label = { seconds: '秒', minutes: '分钟', hours: '小时', days: '天' }[unit] ?? unit
+  if (unit === 'liveMinutesSeconds') {
+    return `${named?.minutes ?? ''}分${named?.seconds ?? ''}秒`
+  }
+  const label = { seconds: '秒', minutes: '分钟', hours: '小时', days: '天', liveSeconds: '秒' }[unit] ?? unit
   return `${named?.value ?? ''}${label}`
 }
 
@@ -41,5 +44,30 @@ describe('formatDuration', () => {
     expect(formatDuration(60, t)).toBe('1分钟')
     expect(formatDuration(3725.18, t)).toBe('1小时')
     expect(formatDuration(172800, t)).toBe('2天')
+  })
+})
+
+describe('formatLiveDuration', () => {
+  it('ticks in whole seconds under one minute', () => {
+    expect(formatLiveDuration(0, t)).toBe('0秒')
+    expect(formatLiveDuration(1, t)).toBe('1秒')
+    expect(formatLiveDuration(12.9, t)).toBe('12秒')
+    expect(formatLiveDuration(59, t)).toBe('59秒')
+  })
+
+  it('keeps second-level motion after one minute (minutes + seconds)', () => {
+    expect(formatLiveDuration(60, t)).toBe('1分0秒')
+    expect(formatLiveDuration(83, t)).toBe('1分23秒')
+    expect(formatLiveDuration(3599, t)).toBe('59分59秒')
+  })
+
+  it('falls back to the static segment form for hour-scale runs', () => {
+    expect(formatLiveDuration(3600, t)).toBe('1小时')
+    expect(formatLiveDuration(3725, t)).toBe('1小时')
+  })
+
+  it('treats invalid input as zero seconds', () => {
+    expect(formatLiveDuration(Number.NaN, t)).toBe('0秒')
+    expect(formatLiveDuration(-5, t)).toBe('0秒')
   })
 })

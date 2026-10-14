@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { QueueEvent } from '@/config'
 
 import AiMessage from '../AiMessage.vue'
@@ -67,6 +68,7 @@ describe('AiMessage.vue', () => {
           'a-divider': true,
           'icon-apps': true,
           'icon-check': true,
+          'icon-clock-circle': true,
           'icon-copy': true,
           'icon-loading': true,
           'icon-pause': true,
@@ -211,18 +213,34 @@ describe('AiMessage.vue', () => {
     expect(wrapper.text()).toContain('1.80')
   })
 
-  it('shows the latency only after the round completes (no live ticking)', async () => {
-    const wrapper = mountAiMessage({
-      answer: '',
-      latency: 1.2,
-      loading: true,
-    })
+  it('shows a live elapsed timer while the round is running, then the authoritative latency once it completes', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountAiMessage({
+        answer: '',
+        latency: 0,
+        loading: true,
+      })
 
-    // 流式期间不显示耗时（避免"从任务开始跳秒"）
-    expect(wrapper.text()).not.toContain('1.20')
+      // 从需求发出即开始走表（任务卡住时用户能看到 Agent 已工作多久）
+      expect(wrapper.text()).toContain('0秒')
 
-    await wrapper.setProps({ loading: false, latency: 8.4 })
-    expect(wrapper.text()).toContain('8.40')
+      await vi.advanceTimersByTimeAsync(3000)
+      await nextTick()
+      expect(wrapper.text()).toContain('3秒')
+
+      // 完成后切换为服务端权威总耗时，秒表停走且不再显示
+      await wrapper.setProps({ loading: false, latency: 8.4 })
+      expect(wrapper.text()).toContain('8.40')
+      expect(wrapper.text()).not.toContain('3秒')
+
+      await vi.advanceTimersByTimeAsync(2000)
+      await nextTick()
+      expect(wrapper.text()).toContain('8.40')
+      expect(wrapper.text()).not.toContain('5秒')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows technical details when the admin surface opts in', () => {
