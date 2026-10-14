@@ -14,14 +14,18 @@
       <span class="m-iconbtn" aria-hidden="true" />
     </header>
 
-    <!-- 用户卡 -->
-    <div class="m-user">
+    <!-- 用户卡：会员标识 + 剩余算力；点击进入账号设置 -->
+    <button type="button" class="m-user" @click="goSettings">
       <span class="m-user__avatar">{{ accountInitial }}</span>
-      <div class="m-user__who">
-        <div class="m-user__name">{{ accountStore.account.name || '-' }}</div>
-        <div class="m-user__sub">{{ t('mobile.mine.memberHint') }}</div>
-      </div>
-    </div>
+      <span class="m-user__who">
+        <span class="m-user__name">{{ accountStore.account.name || '-' }}</span>
+        <span class="m-user__meta">
+          <span class="m-user__member">{{ membershipLabel }}</span>
+          <span v-if="creditsLabel" class="m-user__credits">{{ creditsLabel }}</span>
+        </span>
+      </span>
+      <icon-right class="m-user__chev" />
+    </button>
 
     <!-- 会话板块：云端置顶 + 有会话的设备；只列产生过会话的位置 -->
     <div class="m-sectitle">{{ t('mobile.mine.sessionsSection') }}</div>
@@ -96,6 +100,7 @@ import { useI18n } from 'vue-i18n'
 import { useAccountStore } from '@/stores/account'
 import { getConversationPlacements } from '@/services/conversation'
 import { getCurrentUser } from '@/services/account'
+import { getMembershipSummary } from '@/services/billing'
 import type { ConversationPlacement } from '@/services/conversation'
 import { useTheme } from '@/theme'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
@@ -109,6 +114,8 @@ const { nav, setNav, setPlace } = useMobileShell()
 const { isDark, toggleTheme } = useTheme()
 
 const placements = ref<ConversationPlacement[]>([])
+const membershipLabel = ref('')
+const creditsLabel = ref('')
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
 
@@ -123,6 +130,28 @@ const loadPlacements = async () => {
   } catch {
     placements.value = []
   }
+}
+
+/** 会员标识与剩余算力（与桌面端同源：服务端生效判定 + 算力账户余额）。 */
+const loadAccountSummary = async () => {
+  try {
+    const summary = await getMembershipSummary()
+    const membership = summary?.membership
+    membershipLabel.value =
+      membership?.is_active && membership.plan?.name
+        ? membership.plan.name
+        : t('mobile.mine.freeUser')
+    creditsLabel.value = t('mobile.mine.credits', {
+      n: Number(summary?.credit_account?.balance ?? 0).toLocaleString(),
+    })
+  } catch {
+    membershipLabel.value = t('mobile.mine.freeUser')
+    creditsLabel.value = ''
+  }
+}
+
+const goSettings = () => {
+  void router.push({ path: '/m/settings' })
 }
 
 /** 账号资料兜底加载：凭证被重建（如重新登录）后本地资料可能为空。 */
@@ -158,6 +187,7 @@ const restartOnboarding = () => {
 onMounted(() => {
   void ensureAccount()
   void loadPlacements()
+  void loadAccountSummary()
 })
 </script>
 
@@ -199,6 +229,10 @@ onMounted(() => {
 .m-iconbtn:hover { background: var(--aicss-surface-2); }
 
 .m-user {
+  appearance: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -207,6 +241,8 @@ onMounted(() => {
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
   border-radius: var(--aicss-radius);
+  width: calc(100% - 24px);
+  color: var(--aicss-text-2);
 }
 .m-user__avatar {
   width: 38px;
@@ -222,7 +258,16 @@ onMounted(() => {
 }
 .m-user__who { min-width: 0; }
 .m-user__name { font-weight: 500; }
-.m-user__sub { font-size: 11.5px; color: var(--aicss-muted); }
+.m-user__meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; flex-wrap: wrap; }
+.m-user__member {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent-text);
+}
+.m-user__credits { font-size: 11.5px; color: var(--aicss-muted); }
+.m-user__chev { color: var(--aicss-subtle); flex: 0 0 auto; margin-left: auto; }
 
 .m-sectitle {
   font-size: 12px;

@@ -190,6 +190,11 @@ const router = createRouter({
           name: 'mobile-mine',
           component: () => import('@/mobile/MobileMine.vue'),
         },
+        {
+          path: 'settings',
+          name: 'mobile-settings',
+          component: () => import('@/mobile/MobileSettings.vue'),
+        },
       ],
     },
     {
