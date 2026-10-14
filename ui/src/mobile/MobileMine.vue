@@ -137,12 +137,10 @@ const ensureAccount = async () => {
 }
 
 const openPlace = (item: ConversationPlacement) => {
-  setPlace(item.type === 'cloud' ? 'cloud' : item.device_id || 'cloud')
-  // 切换位置后进入消息流：打开该位置的最后一次会话
-  void router.push({
-    path: '/m/chat',
-    query: { device_id: item.type === 'cloud' ? '' : item.device_id || '' },
-  })
+  const scope = item.type === 'cloud' ? 'cloud' : item.device_id || 'cloud'
+  setPlace(scope)
+  // 进入该位置的会话列表（对话页按 place 筛选；全部=不带参数）
+  void router.push({ path: '/m/chat', query: { place: scope } })
 }
 
 const toggleNav = () => {

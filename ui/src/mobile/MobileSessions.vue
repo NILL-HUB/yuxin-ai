@@ -28,11 +28,17 @@
         class="m-conv"
         @click="openConversation(item)"
       >
-        <span class="m-conv__ico" :class="{ 'is-cloud': place === 'cloud' }">
+        <span class="m-conv__ico" :class="{ 'is-cloud': !item.desktop_device_id }">
           <icon-message />
         </span>
         <span class="m-conv__main">
-          <span class="m-conv__title">{{ displayName(item) }}</span>
+          <span class="m-conv__title-row">
+            <span class="m-conv__title">{{ displayName(item) }}</span>
+            <!-- 执行位置标识：云端 / 设备名（与「我的」板块的命名同源） -->
+            <span class="m-conv__place" :class="{ 'is-cloud': !item.desktop_device_id }">
+              {{ placeTag(item.desktop_device_id) }}
+            </span>
+          </span>
           <span class="m-conv__sub">{{ item.ai_message }}</span>
         </span>
         <span class="m-conv__time">{{ formatTime(item.latest_message_at) }}</span>
@@ -40,7 +46,9 @@
 
       <div v-if="!items.length" class="m-empty">
         <icon-message class="m-empty__icon" />
-        <p class="m-empty__title">{{ t('mobile.sessions.empty') }}</p>
+        <p class="m-empty__title">
+          {{ scopedPlace ? t('mobile.sessions.empty') : t('mobile.sessions.emptyAll') }}
+        </p>
         <p class="m-empty__hint">{{ t('mobile.sessions.emptyHint') }}</p>
       </div>
 
@@ -54,34 +62,47 @@
 
 <script setup lang="ts">
 /**
- * 移动端会话列表：**只显示当前位置（云端或某台设备）的会话**。
+ * 移动端会话列表（对话标签的主界面）。
  *
- * 位置由 `useMobileShell().place` 单一权威控制（与「我的 → 会话」板块同源）；
- * 数据走 `/conversations/recent?device_id=<cloud|设备id>`，与位置聚合计数口径一致。
+ * - 默认（无 `?place=`）：**云端与所有设备的会话统一排列**，每条带位置标识，
+ *   按时间（最新消息）倒序——与 ZCode 手机端的会话排列一致，只是我们的
+ *   排列跨设备/云端；
+ * - `?place=cloud|<device_id>`：只看该位置（「我的 → 会话」板块入口），
+ *   与默认列表共用同一组件与排序，避免两套列表。
+ *
+ * 位置标识的名称来自 `/conversations/placements`（与「我的」板块同源）。
  */
 import { computed, inject, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getConversationPlacements, getRecentConversations } from '@/services/conversation'
+import type { RecentConversation } from '@/models/conversation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 
-type RecentConversation = {
-  id: string
-  name: string
-  human_message: string
-  ai_message: string
-  latest_message_at: number
-}
-
 const { t } = useI18n()
+const route = useRoute()
 const router = useRouter()
 const context = inject(MOBILE_SHELL_CONTEXT, null)
 const openDrawer = context?.openDrawer
-const { nav, place } = useMobileShell()
+const { nav } = useMobileShell()
 
 const items = ref<RecentConversation[]>([])
 const loading = ref(false)
-const placeLabel = ref('')
+const deviceNames = ref<Record<string, string>>({})
+
+/** `?place=` 指定时的位置过滤；不指定 = 全部混排。 */
+const scopedPlace = computed(() => String(route.query.place || '').trim())
+
+const placeLabel = computed(() => {
+  const scope = scopedPlace.value
+  if (!scope) return ''
+  if (scope === 'cloud') return t('mobile.place.cloud')
+  return deviceNames.value[scope] || t('mobile.place.unknownDevice')
+})
+
+/** 每条会话的位置标识文案。 */
+const placeTag = (deviceId?: string | null) =>
+  deviceId ? deviceNames.value[deviceId] || t('mobile.place.unknownDevice') : t('mobile.place.cloud')
 
 const displayName = (item: RecentConversation) =>
   item.name || item.human_message || t('mobile.sessions.untitled')
@@ -100,20 +121,18 @@ const formatTime = (ts: number) => {
 const load = async () => {
   loading.value = true
   try {
-    // 位置名：云端固定文案；设备名从位置聚合里取（设备已移除则回落「未知设备」）
-    if (place.value === 'cloud') {
-      placeLabel.value = t('mobile.place.cloud')
-    } else {
-      try {
-        const resp = await getConversationPlacements()
-        const hit = (resp.data || []).find((p) => p.device_id === place.value)
-        placeLabel.value = hit?.name || t('mobile.place.unknownDevice')
-      } catch {
-        placeLabel.value = t('mobile.place.unknownDevice')
-      }
+    try {
+      const placementResp = await getConversationPlacements()
+      deviceNames.value = Object.fromEntries(
+        (placementResp.data || [])
+          .filter((p) => p.type === 'device' && p.device_id)
+          .map((p) => [String(p.device_id), p.name || '']),
+      )
+    } catch {
+      deviceNames.value = {}
     }
-    const resp = await getRecentConversations(50, place.value)
-    items.value = (resp.data || []) as RecentConversation[]
+    const resp = await getRecentConversations(50, scopedPlace.value || undefined)
+    items.value = resp.data || []
   } catch {
     items.value = []
   } finally {
@@ -122,16 +141,19 @@ const load = async () => {
 }
 
 const openConversation = (item: RecentConversation) => {
-  // 过渡：消息流复用桌面 HomeView（响应式部分适配）；移动端专属消息流见落地计划阶段 3+
-  void router.push({ path: '/home', query: { conversation_id: item.id } })
+  void router.push({ path: `/m/session/${item.id}` })
 }
 
 const startNew = () => {
-  void router.push({ path: '/home', query: { new: '1' } })
+  // 新会话：进入对应位置的空白消息流（云端 = 不绑设备）
+  void router.push({
+    path: '/m/session/new',
+    query: scopedPlace.value ? { device_id: scopedPlace.value } : {},
+  })
 }
 
 onMounted(load)
-watch(place, load)
+watch(() => route.query.place, load)
 </script>
 
 <style scoped>
@@ -178,11 +200,7 @@ watch(place, load)
 }
 .m-iconbtn:hover { background: var(--aicss-surface-2); }
 
-.m-state {
-  padding: 24px 16px;
-  color: var(--aicss-muted);
-  text-align: center;
-}
+.m-state { padding: 24px 16px; color: var(--aicss-muted); text-align: center; }
 
 .m-conv {
   appearance: none;
@@ -217,12 +235,33 @@ watch(place, load)
   border-color: transparent;
 }
 .m-conv__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.m-conv__title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .m-conv__title {
   color: var(--aicss-text);
   font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+.m-conv__place {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  line-height: 1.6;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border-strong);
+  color: var(--aicss-muted);
+  background: var(--aicss-surface-2);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-conv__place.is-cloud {
+  color: var(--aicss-accent-text);
+  background: var(--aicss-accent-soft);
+  border-color: transparent;
 }
 .m-conv__sub {
   font-size: 11.5px;
@@ -244,7 +283,7 @@ watch(place, load)
 }
 .m-empty__icon { font-size: 30px; color: var(--aicss-subtle); }
 .m-empty__title { color: var(--aicss-text); margin: 6px 0 0; }
-.m-empty__hint { font-size: 12px; margin: 0; }
+.m-empty__hint { font-size: 12px; margin: 0; line-height: 1.6; }
 
 .m-cta {
   appearance: none;

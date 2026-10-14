@@ -17,14 +17,15 @@ export default {
     unknownDevice: 'Unknown device',
   },
   chat: {
-    history: 'Chat history',
+    back: 'Back',
+    untitled: 'Chat',
+    emptyHintSimple: 'Say something and the agent gets to work.',
     newChat: 'New chat',
     placeholder: 'Message…',
     empty: 'No conversation yet',
-    emptyHint: 'Say something on {place} and the agent gets to work.',
-    switchHint: 'switch in Me',
   },
   sessions: {
+    emptyAll: 'No conversations yet',
     title: 'Chats',
     untitled: 'Untitled chat',
     empty: 'No chats in this location yet',

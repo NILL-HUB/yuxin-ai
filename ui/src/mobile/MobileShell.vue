@@ -83,10 +83,10 @@ const navItems = [
   { key: 'mine', label: 'mobile.shell.mine', to: '/m/mine', icon: 'icon-user' },
 ] as const
 
-// 「对话」域包含消息流与其历史列表，两者都视为同域高亮
+// 「对话」域含会话列表与消息流，两者同域高亮
 const isActive = (to: string) =>
   to === '/m/chat'
-    ? route.path.startsWith('/m/chat') || route.path.startsWith('/m/sessions')
+    ? route.path.startsWith('/m/chat') || route.path.startsWith('/m/session')
     : route.path.startsWith(to)
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))

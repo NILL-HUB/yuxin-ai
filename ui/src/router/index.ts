@@ -168,12 +168,12 @@ const router = createRouter({
         {
           path: 'chat',
           name: 'mobile-chat',
-          component: () => import('@/mobile/MobileChat.vue'),
+          component: () => import('@/mobile/MobileSessions.vue'),
         },
         {
-          path: 'sessions',
-          name: 'mobile-sessions',
-          component: () => import('@/mobile/MobileSessions.vue'),
+          path: 'session/:id',
+          name: 'mobile-session',
+          component: () => import('@/mobile/MobileChat.vue'),
         },
         {
           path: 'notifications',

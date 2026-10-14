@@ -876,6 +876,8 @@ class ConversationService(BaseService):
                     "agent_name": agent_name,
                     "message_id": str(message.id),
                     "is_active": is_active,
+                    # 执行位置标识（移动端对话页给每条会话标「云端/设备」）
+                    "desktop_device_id": conversation.desktop_device_id,
                     "latest_message_at": datetime_to_timestamp(message.created_at),
                     "created_at": datetime_to_timestamp(conversation.created_at),
                     "human_message": message.query,

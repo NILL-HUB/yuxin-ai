@@ -17,14 +17,15 @@ export default {
     unknownDevice: '未知设备',
   },
   chat: {
-    history: '会话历史',
+    back: '返回',
+    untitled: '会话',
+    emptyHintSimple: '说点什么，小钰就会开始干活。',
     newChat: '新会话',
     placeholder: '发消息…',
     empty: '还没有开始对话',
-    emptyHint: '在 {place} 说点什么，小钰就会开始干活。',
-    switchHint: '在「我的」切换',
   },
   sessions: {
+    emptyAll: '还没有任何会话',
     title: '会话',
     untitled: '未命名会话',
     empty: '这个位置还没有会话',

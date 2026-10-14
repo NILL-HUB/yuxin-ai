@@ -52,6 +52,8 @@ export type RecentConversation = {
   is_active: boolean
   latest_message_at: number
   created_at: number
+  /** 执行位置：NULL=云端；否则为设备 id（移动端会话列表的位置标识） */
+  desktop_device_id?: string | null
   human_message: string
   ai_message: string
 }

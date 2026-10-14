@@ -106,7 +106,7 @@ const load = async () => {
 
 const openDeviceSessions = (device: DesktopDeviceItem) => {
   setPlace(device.device_id)
-  void router.push({ path: '/m/sessions' })
+  void router.push({ path: '/m/chat', query: { place: device.device_id } })
 }
 
 onMounted(load)
