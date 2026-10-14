@@ -34,7 +34,14 @@ export default {
     thisWeek: '本周',
     earlier: '更早',
   },
+  picker: {
+    title: '选择执行环境',
+    subtitle: '新会话将在这个位置上执行，之后可在「我的 → 会话」里切换',
+    cloudHint: '云端能力：搜索 / 文档 / 生成 / 剪辑等',
+    noDevices: '还没有绑定设备——在电脑上登录桌面端后会自动出现在这里',
+  },
   sessions: {
+    newChat: '新建会话',
     sortLabel: '排序方式',
     sortByUpdated: '按更新时间',
     sortByCreated: '按创建时间',

@@ -34,7 +34,14 @@ export default {
     thisWeek: 'This week',
     earlier: 'Earlier',
   },
+  picker: {
+    title: 'Choose where it runs',
+    subtitle: 'The new chat runs on this location; switch later in Me → Chats',
+    cloudHint: 'Cloud: search / docs / generation / editing and more',
+    noDevices: 'No devices bound yet — sign in on the desktop app and it appears here',
+  },
   sessions: {
+    newChat: 'New chat',
     sortLabel: 'Sort',
     sortByUpdated: 'By updated',
     sortByCreated: 'By created',

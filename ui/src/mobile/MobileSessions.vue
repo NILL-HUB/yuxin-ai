@@ -25,6 +25,15 @@
       <button type="button" class="m-iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
         <icon-refresh />
       </button>
+      <!-- 新建会话：先选执行环境（云端 / 某台设备）再进入新会话 -->
+      <button
+        type="button"
+        class="m-iconbtn"
+        :aria-label="t('mobile.sessions.newChat')"
+        @click="pickerVisible = true"
+      >
+        <icon-plus />
+      </button>
     </header>
 
     <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
@@ -63,11 +72,9 @@
         <p class="m-empty__hint">{{ t('mobile.sessions.emptyHint') }}</p>
       </div>
 
-      <button type="button" class="m-cta" @click="startNew">
-        <icon-plus />
-        {{ t('mobile.sessions.newHere', { place: placeLabel || t('mobile.place.cloud') }) }}
-      </button>
     </template>
+
+    <MobilePlacePicker v-model:visible="pickerVisible" @select="onPickPlace" />
   </div>
 </template>
 
@@ -89,6 +96,7 @@ import { useI18n } from 'vue-i18n'
 import { getConversationPlacements, getRecentConversations } from '@/services/conversation'
 import type { RecentConversation } from '@/models/conversation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
+import MobilePlacePicker from './MobilePlacePicker.vue'
 
 type SessionItem = RecentConversation & { is_running?: boolean }
 
@@ -188,10 +196,13 @@ const openConversation = (item: SessionItem) => {
   void router.push({ path: `/m/session/${item.id}` })
 }
 
-const startNew = () => {
+const pickerVisible = ref(false)
+
+/** 选好执行环境后进入新会话（云端 = 不绑设备；设备 = 绑定该设备）。 */
+const onPickPlace = (payload: { type: 'cloud' | 'device'; deviceId: string }) => {
   void router.push({
     path: '/m/session/new',
-    query: scopedPlace.value ? { device_id: scopedPlace.value } : {},
+    query: payload.type === 'cloud' ? {} : { device_id: payload.deviceId },
   })
 }
 
@@ -359,20 +370,4 @@ watch(() => route.query.place, load)
 .m-empty__title { color: var(--aicss-text); margin: 6px 0 0; }
 .m-empty__hint { font-size: 12px; margin: 0; line-height: 1.6; }
 
-.m-cta {
-  appearance: none;
-  font: inherit;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  margin: 8px 12px 0;
-  padding: 11px;
-  border: 1px dashed var(--aicss-border-strong);
-  border-radius: var(--aicss-radius);
-  background: var(--aicss-surface);
-  color: var(--aicss-accent-text);
-  cursor: pointer;
-  font-size: 13.5px;
-}
 </style>

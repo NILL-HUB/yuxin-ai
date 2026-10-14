@@ -14,7 +14,7 @@
         type="button"
         class="m-iconbtn"
         :aria-label="t('mobile.chat.newChat')"
-        @click="startNew"
+        @click="pickerVisible = true"
       >
         <icon-plus />
       </button>
@@ -71,6 +71,8 @@
         @stop="stop"
       />
     </div>
+
+    <MobilePlacePicker v-model:visible="pickerVisible" @select="onPickPlace" />
   </div>
 </template>
 
@@ -97,6 +99,7 @@ import ChatComposer from '@/components/ChatComposer.vue'
 import { useAssistantAgentChat, useStopAssistantAgentChat } from '@/hooks/use-assistant-agent'
 import { useGetConversationMessagesWithPage } from '@/hooks/use-conversation'
 import { getConversationName } from '@/services/conversation'
+import MobilePlacePicker from './MobilePlacePicker.vue'
 import {
   applyChatStreamEvent,
   createChatRenderId,
@@ -251,9 +254,14 @@ const goBack = () => {
   void router.push({ path: '/m/chat' })
 }
 
-const startNew = () => {
-  // 新会话沿用进入本页时的位置（device_id 来自 query；云端 = 无）
-  void router.push({ path: '/m/session/new', query: route.query })
+const pickerVisible = ref(false)
+
+/** 会话内「新建会话」：与列表页一致，先选执行环境再进入。 */
+const onPickPlace = (payload: { type: 'cloud' | 'device'; deviceId: string }) => {
+  void router.push({
+    path: '/m/session/new',
+    query: payload.type === 'cloud' ? {} : { device_id: payload.deviceId },
+  })
 }
 
 onMounted(openSession)
