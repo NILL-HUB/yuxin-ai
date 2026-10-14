@@ -14,6 +14,9 @@ class _FakeSmsService:
     def get_config(self):
         return {"callback_secret": "secret-abc"}
 
+    def is_notification_ready(self):
+        return True
+
 
 class _FakeReplyService:
     def __init__(self):
@@ -98,3 +101,32 @@ def test_tolerates_alternate_field_names(monkeypatch):
     resp, payload = asyncio.run(_run())
     assert resp.status_code == 200
     assert reply_service.calls == [("13800000000", "改进一下")]
+
+
+def test_not_ready_channel_accepts_but_does_not_process(monkeypatch):
+    """未配置通知模板（通道未就绪）→ 不处理上行（「未配置即停机」，防验证码场景误开）。"""
+    reply_service = _FakeReplyService()
+
+    class _NotReadySmsService:
+        def get_config(self):
+            return {"callback_secret": "secret-abc"}
+
+        def is_notification_ready(self):
+            return False
+
+    services = {"SmsService": _NotReadySmsService(), "SmsReplyService": reply_service}
+    monkeypatch.setattr(support, "_get_service", lambda cls: services.get(cls.__name__))
+
+    async def _run():
+        async with asgi_app.quart_app.test_client() as client:
+            resp = await client.post(
+                "/sms/tx-callback/secret-abc",
+                json={"PhoneNumber": "13800000000", "ReplyContent": "Y"},
+            )
+            return resp, await resp.json
+
+    resp, payload = asyncio.run(_run())
+    assert resp.status_code == 200
+    assert payload["data"]["handled"] is False
+    assert payload["data"]["reason"] == "channel_disabled"
+    assert reply_service.calls == []

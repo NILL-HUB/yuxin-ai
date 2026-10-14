@@ -39,6 +39,16 @@ def register_routes(quart_app):
         from internal.lib.mask_utils import mask_phone
 
         account_service = _get_service(AccountService)
+        # 短信审批通道是否就绪（未配置即停机：就绪前审批页不显示短信开关，避免误导）
+        sms_notify_available = False
+        try:
+            from internal.service.sms_service import SmsService
+
+            sms_notify_available = await _to_thread(
+                _get_service(SmsService).is_notification_ready
+            )
+        except Exception:
+            sms_notify_available = False
         data = {
             "id": account.id,
             "name": account.name,
@@ -47,6 +57,7 @@ def register_routes(quart_app):
             "phone": mask_phone(account.phone),
             "phone_verified": account.phone_verified_at is not None,
             "sms_notify_enabled": bool(getattr(account, "sms_notify_enabled", True)),
+            "sms_notify_available": sms_notify_available,
             "avatar": account.avatar,
             "last_login_at": account.last_login_at,
             "last_login_ip": account.last_login_ip,

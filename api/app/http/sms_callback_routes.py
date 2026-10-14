@@ -41,6 +41,11 @@ def register_routes(quart_app):
             return a._json_resp(
                 code="forbidden", message="invalid callback secret", data=None, status=403
             )
+        # 「未配置即停机」：审批通道未就绪（未配置通知模板）时不处理任何上行，
+        # 防止"只配验证码"的场景意外打开决议/注入链路（就绪判据单一权威在 SmsService）
+        ready = await a._to_thread(a._get_service(SmsService).is_notification_ready)
+        if not ready:
+            return _ok({"accepted": True, "handled": False, "reason": "channel_disabled"})
 
         payload = await request.get_json(force=True, silent=True) or {}
         phone = str(

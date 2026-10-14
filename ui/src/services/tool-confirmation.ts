@@ -59,9 +59,18 @@ export const pollPendingConfirmations = (
  * 打开后：审批创建时除 WS/系统推送外，还会向已绑定手机号发送短信（带短码，
  * 可直接回复 Y{短码} / N{短码} 决议）。手机 APP 审批页复用同一接口。
  */
-export const getSmsNotifyPreference = async (): Promise<boolean> => {
-  const resp = await get<BaseResponse<{ sms_notify_enabled?: boolean }>>(`/account`)
-  return Boolean(resp.data?.sms_notify_enabled)
+export const getSmsNotifyPreference = async (): Promise<{
+  enabled: boolean
+  available: boolean
+}> => {
+  const resp = await get<
+    BaseResponse<{ sms_notify_enabled?: boolean; sms_notify_available?: boolean }>
+  >(`/account`)
+  return {
+    enabled: Boolean(resp.data?.sms_notify_enabled),
+    // 通道未就绪（未配置通知模板）时不显示开关——「未配置即停机」
+    available: Boolean(resp.data?.sms_notify_available),
+  }
 }
 
 export const updateSmsNotifyPreference = (enabled: boolean) => {

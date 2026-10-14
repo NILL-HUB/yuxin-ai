@@ -23,6 +23,8 @@ class GetCurrentUserResp(Schema):
     phone_verified = fields.Boolean(dump_default=False)
     # 短信审批通知开关（审批页可关；默认开启）
     sms_notify_enabled = fields.Boolean(dump_default=True)
+    # 短信审批通道是否就绪（未配置即停机：就绪前不显示开关）
+    sms_notify_available = fields.Boolean(dump_default=False)
     avatar = fields.String(dump_default="")
     last_login_at = fields.Integer(dump_default=0)
     last_login_ip = fields.String(dump_default="")

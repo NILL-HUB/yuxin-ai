@@ -64,7 +64,7 @@
   - [Qwen 多模态插件 + 助手 Omni 计划](superpowers/plans/2026-09-24-qwen-mm-plugins-assistant-omni.md)：未实现
   - [管理端 Agent 治理设计](superpowers/specs/2026-09-15-admin-agent-governance-design.md)：P1–P5 核心已落地；`apply_draft` 前端页、`verify_principal_token` 消费方、`EntityResolver` 接线三处仍未闭合
   - [文件中心 × 知识库：产物可检索化](superpowers/plans/file-center-knowledge-fusion.md)：在既有分工（D2 互见只读）之上补「生成产物自动入『我的资产』知识库 → 可被 Agent 检索」；**方案设计，未实现**（D2 亦未落地）
-  - [短信审批通道实施计划](superpowers/plans/2026-10-14-sms-approval-channel.md)：腾讯云短信作为「审批决策通道」（下行模板化审批通知+短码、上行 Y/N 决议与自由文本注入、四重门控与 24h 频控、审批页开关默认开可关）+ 注册强制手机号开关（默认关）；**代码侧已落地（2026-10-14，B1–B3）**——余腾讯云开通/模板报审（交互文案先试审）/回调 URL 与 admin 配置/前端注册表单手机号字段等上线前置
+  - [短信审批通道实施计划](superpowers/plans/2026-10-14-sms-approval-channel.md)：腾讯云短信作为「审批决策通道」（下行模板化审批通知+短码、上行 Y/N 决议与自由文本注入、四重门控与 24h 频控、审批页开关默认开可关）+ 注册强制手机号开关（默认关）；**代码侧已落地（2026-10-14，B1–B3）**——余腾讯云开通/模板报审（交互文案先试审）/回调 URL 与 admin 配置/前端注册表单手机号字段等上线前置；**当前已挂起待评估（未配置即停机：就绪判据=provider+通知模板，未就绪三层全静默）**
   - [搜索供应商联邦接入与智能路由计划](superpowers/plans/2026-10-10-search-provider-federation.md)：搜索供应商纳入模型池（`model_type='web_search'`，配置/价格/优先级）+ KEY 池凭证（额度/熔断/轮换复用）+ 按次计价能力（`price_per_call`，模态模型同受益）+ 用户按次计费（`feature_key='web_search'`）；**两步方案已落地（2026-10-10）**——博查已实战计费、6 家供应商 seed 完毕、凭证迁移完成；仍待做：8 个模态模型按次价格数值定档、百度/火山/腾讯云三家实装
 
 > **归档判定**：计划/规格对应的功能已落地，或已被后续方案取代、或对应模块已下线，即移入 `docs/archive/superpowers-plans/`、`docs/archive/superpowers-specs/`，避免留在外面误导 Agent。当前仍留在 `superpowers/` 的均为未完成/在途项。

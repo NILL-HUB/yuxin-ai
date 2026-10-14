@@ -38,14 +38,12 @@ class SmsNotifyService:
     # ------------------------------------------------------------ 门控
 
     def _channel_ready(self) -> tuple[bool, str]:
+        """通道就绪判据统一在 SmsService.is_notification_ready（provider + 通知模板）。"""
         try:
             from internal.service.sms_service import SmsService
 
-            cfg = SmsService(session=self.session).get_config()
-            if not cfg["provider"]:
+            if not SmsService(session=self.session).is_notification_ready():
                 return False, "sms_not_configured"
-            if not str(cfg.get("notification_template_code") or "").strip():
-                return False, "notification_template_missing"
             return True, ""
         except Exception:
             logger.warning("短信通道状态检查失败", exc_info=True)

@@ -302,7 +302,7 @@ def test_update_config_encrypts_secrets_and_masks_on_read():
     stored = session.row.configs
     assert str(stored["access_key"]).startswith("gAAAAA")  # 密文落库
     assert str(stored["access_secret"]).startswith("gAAAAA")
-    assert stored["callback_secret"]  # 上行回调路径密钥自动生成
+    assert stored["callback_secret"] == ""  # 仅验证码配置不生成回调密钥（通道未就绪，2026-10-14 挂起收口）
     assert svc.get_config()["access_key"] == "AK-123456789"  # 运行时解密
     masked = svc.get_masked_config()
     assert masked["access_key"] == "******"  # 固定哨兵掩码（与 push_config 同模式）
@@ -379,3 +379,27 @@ def test_send_notification_uses_configured_template():
     url, kwargs = fake_http.calls[-1]
     assert kwargs["data"]["TemplateCode"] == "T-notify"
     assert "abc123" in kwargs["data"]["TemplateParam"]
+
+
+def test_is_notification_ready_requires_provider_and_notification_template():
+    """审批通道就绪判据（单一权威）：provider + 通知模板；只配验证码不算就绪，
+    且回调密钥也在通道就绪后才生成（「未配置即停机」）。"""
+    from internal.service.sms_service import SmsService
+
+    session = _FakeSession()
+    svc = SmsService(session=session, http=_FakeHttp([]))
+    assert svc.is_notification_ready() is False
+
+    svc.update_config({
+        "provider": "aliyun",
+        "access_key": "AK",
+        "access_secret": "SK",
+        "sign_name": "S",
+        "verify_code_template": "T",
+    })
+    assert svc.is_notification_ready() is False
+    assert svc.get_config()["callback_secret"] == ""  # 仅验证码：不生成回调密钥
+
+    svc.update_config({"notification_template_code": "T-notify"})
+    assert svc.is_notification_ready() is True
+    assert svc.get_config()["callback_secret"]  # 通道就绪后才生成

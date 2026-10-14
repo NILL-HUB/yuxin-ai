@@ -9,7 +9,7 @@
         </p>
       </div>
       <div class="flex items-center gap-3">
-        <label class="flex items-center gap-1.5 text-xs text-muted">
+        <label v-if="smsNotifyAvailable" class="flex items-center gap-1.5 text-xs text-muted">
           {{ t('approvals.smsNotify') }}
           <a-switch
             v-model="smsNotifyEnabled"
@@ -197,16 +197,19 @@ const statusParam = computed(() =>
 )
 
 // ============ 短信通知开关（默认开启；变更即时落库，失败回滚） ============
+// 通道未就绪（未配置通知模板）时开关整体不显示——「未配置即停机」，避免误导
 const smsNotifyEnabled = ref(false)
+const smsNotifyAvailable = ref(false)
 const smsNotifyLoading = ref(true)
 const smsNotifySaving = ref(false)
 
 const loadSmsNotify = async () => {
   try {
-    smsNotifyEnabled.value = await getSmsNotifyPreference()
+    const pref = await getSmsNotifyPreference()
+    smsNotifyEnabled.value = pref.enabled
+    smsNotifyAvailable.value = pref.available
   } catch {
-    // 读取失败按「默认开启」展示：提醒语义上保守，避免用户误以为已关闭
-    smsNotifyEnabled.value = true
+    smsNotifyAvailable.value = false
   } finally {
     smsNotifyLoading.value = false
   }

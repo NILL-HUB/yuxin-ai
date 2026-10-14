@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   getToolConfirmations: vi.fn(),
   postToolConfirmationConfirm: vi.fn(),
   postToolConfirmationCancel: vi.fn(),
+  getSmsNotifyPreference: vi.fn().mockResolvedValue({ enabled: true, available: true }),
+  updateSmsNotifyPreference: vi.fn().mockResolvedValue({}),
   messageError: vi.fn(),
   messageSuccess: vi.fn(),
   routeQuery: {} as Record<string, unknown>,
@@ -17,6 +19,8 @@ vi.mock('@/services/tool-confirmation', () => ({
   getToolConfirmations: mocks.getToolConfirmations,
   postToolConfirmationConfirm: mocks.postToolConfirmationConfirm,
   postToolConfirmationCancel: mocks.postToolConfirmationCancel,
+  getSmsNotifyPreference: mocks.getSmsNotifyPreference,
+  updateSmsNotifyPreference: mocks.updateSmsNotifyPreference,
 }))
 
 vi.mock('@arco-design/web-vue', () => ({
@@ -72,6 +76,10 @@ vi.mock('vue-i18n', () => ({
         'approvals.riskMedium': 'Medium',
         'approvals.riskSensitive': 'Sensitive',
         'approvals.highlightHint': 'From push',
+        'approvals.smsNotify': 'SMS alerts',
+        'approvals.smsNotifyOn': 'on',
+        'approvals.smsNotifyOff': 'off',
+        'approvals.smsNotifyFailed': 'failed',
       })[key] ?? key,
   }),
 }))
@@ -220,5 +228,19 @@ describe('ApprovalsListView', () => {
     await flushPromises()
 
     expect(mocks.messageError).toHaveBeenCalledWith('Load failed')
+  })
+
+  it('shows the sms notify switch when the channel is ready', async () => {
+    const wrapper = await renderView([])
+
+    expect(wrapper.text()).toContain('SMS alerts')
+  })
+
+  it('hides the sms notify switch when the channel is not ready', async () => {
+    mocks.getSmsNotifyPreference.mockResolvedValueOnce({ enabled: true, available: false })
+
+    const wrapper = await renderView([])
+
+    expect(wrapper.text()).not.toContain('SMS alerts')
   })
 })

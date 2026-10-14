@@ -123,8 +123,13 @@ class SmsService:
             raise ValueError("开启短信需完整填写 access_key/access_secret/sign_name/验证码模板")
         if cfg["provider"] == "tencent" and not cfg["sdk_app_id"]:
             raise ValueError("腾讯云短信需填写 SmsSdkAppId（控制台短信应用 ID）")
-        if not cfg["callback_secret"]:
-            # 上行回复回调路径密钥：首次配置即生成（管理员复制到腾讯云控制台）
+        if (
+            not cfg["callback_secret"]
+            and cfg["provider"]
+            and str(cfg.get("notification_template_code") or "").strip()
+        ):
+            # 上行回复回调路径密钥：仅在**审批通道就绪**（provider + 通知模板）后生成——
+            # 只配验证码（无通知模板）时不生成，避免意外打开上行处理链路。
             cfg["callback_secret"] = secrets.token_urlsafe(24)
         row = self._row()
         row.configs = {
@@ -136,6 +141,25 @@ class SmsService:
     def is_configured(self) -> bool:
         cfg = self.get_config()
         return bool(cfg["provider"] and cfg["access_key"] and cfg["verify_code_template"])
+
+    def is_notification_ready(self) -> bool:
+        """审批通知通道是否就绪（短信审批功能的**单一启用判据**）。
+
+        就绪 = provider 已配置 + 通知模板已配置（``notification_template_code``）。
+        调用方：``SmsNotifyService``（下行四重门控）、回复回调路由（上行处理）、
+        ``GET /account`` 的 ``sms_notify_available``（审批页开关显隐）。
+
+        **未就绪时全链路静默（「未配置即停机，配置即启用」）**：只配置验证码
+        （无通知模板）不会触发任何审批短信与上行处理。
+        """
+        try:
+            cfg = self.get_config()
+        except Exception:
+            logger.warning("短信通知就绪检查失败", exc_info=True)
+            return False
+        return bool(cfg.get("provider")) and bool(
+            str(cfg.get("notification_template_code") or "").strip()
+        )
 
     def send_verification_code(self, phone: str, code: str) -> None:
         """发送短信验证码（供验证码统一入口调用）。"""
