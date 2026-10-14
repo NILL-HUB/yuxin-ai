@@ -599,6 +599,40 @@ Agent 池第一阶段复用现有 App：
   文件中心「产物/」并给出下载链接。
 - 能力域目录实测 54 个域（开发 36 / 协作 28 / 设计 21 / Atlas Cloud 视频 13 / GitHub 11 …）。
 
+### 9A.5 prompt-only 技能：指引加载器（按需注入，2026-10-14 补齐）
+
+`executor_type=prompt` 的技能没有执行体（正文 `skill.md` 是给模型的指引），此前**既无执行工具也无加载入口**——工具池选中后 `SkillToolFactory` 返回空（只展开 scf），正文在对话链路不可达；而 Agent 侧早已实现「加载器结果 → 当轮注入 → 身份去重 → 租约回收」的完整消费端（`FunctionCallAgent._tools_node` 的 `pending_skill_prompts` 链路 + `prompt_only_skill_wrapper` 包装文案），唯独缺生产端的加载器工具。
+
+2026-10-14 补齐生产端：选中后由 `assistant_agent_service._load_skill_tools` 构造指引加载器（`internal/core/skills/prompt_only_loader.build_prompt_only_loader_tool`）：
+
+| 项 | 值 |
+| --- | --- |
+| 工具名 | `skill_prompt__{source_key}`（非 `[a-zA-Z0-9_-]` 字符归一为 `_`，段长 ≤48） |
+| 描述 | 技能名 + 用途摘要（≤120 字符）＋「仅在任务匹配时调用、指引仅当前轮有效」 |
+| 无参数 | 调用即返回 `{prompt, lease_id, skill_id, source_key, ...}`；正文为空则不构造（返回空列表） |
+| 注入预算 | 正文超 8000 字符按「头 70% + 尾 30%」截断并注明原始长度（实测技能正文最大 ~10 万字符，不限长会撑爆单轮） |
+| 正文提取 | `prompt_only_loader.extract_skill_readme`（**唯一实现**；`SkillService._extract_skill_readme` 已委托它，禁止两处各写一套） |
+
+按需语义（消费端既有行为）：正文只注入**当前轮**（`SystemMessage` 插在既有系统消息之后）、按 `skill_id/source_key` 身份键去重、轮次结束自动回收——**不常驻上下文**。scf 技能仍走 `SkillToolFactory` 执行体路径，两者按 `executor_type` 分流。
+
+---
+
+## 9B. 工具结果压缩（防上下文被大结果撑爆，2026-10-14 收编 admin）
+
+工具返回的长内容（网页 JSON、MCP 大结果、沙箱日志）此前**没有任何生效的通用防护**：`context_compression` 层已实现但默认关闭，原兜底 `ToolInvokerService._truncate_tool_output`（12000 字符）随零调用方的孤儿服务一并清理。本次让压缩层真正生效：
+
+| 项 | 值 |
+| --- | --- |
+| 开关与阈值 | admin「全局控制配置 → 工具结果压缩」（`global_control_config` 的 `context_compression` section，**默认启用**）；env `CONTEXT_COMPRESSION_*` 降为首启兜底 |
+| 读取链 | `internal/core/context_compression/config.py`：admin（30s 进程内缓存）→ env → 内置默认；`_MODEL` 为死配置已删除 |
+| 压缩策略 | 长 JSON 数组按结构采样（schema + 首尾采样 + 统计 + **错误行全保留**）；日志按模板折叠（错误行与上下文保留）；普通长文本「头 70% + 尾 30%」截断 12000 字符；**压缩结果仍超 12000 字符时再截断**（`truncate_after_compress` —— 错误行极多等高熵内容压不动，无此收口时压缩路径自身会撑爆上下文） |
+| 接线点 | `FunctionCallAgent._tools_node`（每轮工具结果进 `ToolMessage` 前）与 `DirectAnswerExecutor`（`compress_dict_messages`） |
+| 失败语义 | fail-open：任何异常按未压缩处理；内容不足阈值（默认 1000 字符 / 250 tokens）直接透传 |
+
+**边界**：压缩是**有损**的（采样/截断）——「把整批数据塞进上下文让模型逐条处理」的用法不适用（此类任务应走代码/工具处理）；关闭或调阈值在 admin 板块即时生效。
+
+**同批安全观测接线**：`PromptInjectionDetector` 此前唯一接线点挂在已删除的孤儿服务上（等于未生效）。现由 `internal/security/tool_call_guard.scan_tool_output_for_injection` 统一承载，并在主链路工具结果入上下文前以**观测模式**接线——命中只记结构化日志，不改内容、不拦截（关键词式检测存在固有误报，先采数据再决定是否升级为标注/拦截）；同模块一并承载「不可中断写操作审计提示」（`build_non_interruptible_write_audit_hint`，消费方 `ToolConfirmationService`）。
+
 ---
 
 ## 10. 工具池设计

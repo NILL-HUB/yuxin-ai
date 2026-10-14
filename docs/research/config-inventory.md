@@ -130,6 +130,21 @@
 | `system_prompts.yaml`（`react_agent_system_prompt_template`）里的 `dalle` 调用示例 | — | 改为 `qwen_image_text_to_image`（示例不得引用已下线工具） |
 | `IconGeneratorService` 的 DALLE 兜底步 | — | **保留**：它是图标生成功能（服务端能力，非 Agent 工具池）的降级链末位，且有 feature 开关门控；与本次下线的 Agent 工具不同层 |
 
+## B2f. 死代码清理与安全接线：ToolInvokerService 孤儿服务（2026-10-14）
+
+**背景**：`api/internal/service/tool_invoker_service.py` 全仓零生产调用方（仅测试引用；
+`assistant_agent_service.py` 的注释亦已记录该服务是"挂在从不执行的地方"的孤儿）。清理时发现它
+承载着**两类独占能力**——不能只删不接：
+
+| 符号 | 处置与依据 |
+|---|---|
+| `ToolInvokerService`（`invoke` / `_failure` / `_security_error` / `_missing_required_arguments` / 审计私有方法） | **已删除**。风险拦截（dangerous 禁调 / high·sensitive 需确认 / owner scope）在真实链路已由挂载层 `ToolPolicyFilter` + 确认层 `ToolConfirmationService` 覆盖，删除不丢能力 |
+| `_truncate_tool_output`（12000 字符头尾截断） | **已删除**。职责由 `context_compression` 的 `truncate`/`truncate_after_compress` 接管（该层 2026-10-14 起默认启用，见 modules/01 §9B） |
+| `PromptInjectionDetector` 调用（`_security_error` 注入分支） | **已迁移并接线**：`internal/security/tool_call_guard.scan_tool_output_for_injection`，在 `FunctionCallAgent._tools_node` 工具结果入上下文前以**观测模式**接线（只记日志，不拦截——关键词检测误报会打断正常任务，先采数据） |
+| `build_non_interruptible_write_audit_hint` / `is_non_interruptible_write` / `NON_INTERRUPTIBLE_WRITE_*` | **已迁移**至 `internal/security/tool_call_guard.py`（唯一生产使用方 `ToolConfirmationService` 改从新位置导入） |
+| `RuntimeToolCallRequest` / `RuntimeToolCallResult`（`runtime_tool_entity.py`） | **已删除**（随服务一并成为孤儿，零其他引用）；`RuntimeToolDescriptor` 保留（核心描述符） |
+| 增量修复 | `PromptInjectionDetector.SYSTEM_OVERRIDE_PATTERNS` 的 ignore 模式放宽为可插入 0-3 词（原只认 `ignore previous instructions` 紧邻形态，实测漏报最常见句式 `Ignore all previous instructions`） |
+
 ## C. 合理保留 env（密钥 / 部署基础设施 / 迁移脚本）
 
 - **第三方凭据与密钥**：按两类口径处理——
@@ -265,7 +280,7 @@
 
 | 类别 | env key | 归属建议 |
 |---|---|---|
-| 上下文压缩（7 项） | `CONTEXT_COMPRESSION_ENABLED` / `_MIN_TOKENS` / `_MIN_CHARS` / `_MODEL` / `_PROTECT_RECENT` / `_MAX_ITEMS` / `_MAX_LOG_LINES` | 新增 `context_compression` section；其中 `_MODEL` 应改为 admin 模型绑定（当前是裸模型名） |
+| ~~上下文压缩（7 项）~~ **2026-10-14 已收编** | `CONTEXT_COMPRESSION_ENABLED` / `_MIN_TOKENS` / `_MIN_CHARS` / `_PROTECT_RECENT` / `_MAX_ITEMS` / `_MAX_LOG_LINES`（`_MODEL` 为**死配置**已删除——`get_model()` 全仓零调用） | 已新增 `context_compression` section（admin「全局控制配置 → 工具结果压缩」，默认启用）；运行时读取 admin → env 首启兜底 → 内置默认 |
 | 审批事件外推 | `OUTBOUND_WEBHOOK_URL` / `OUTBOUND_WEBHOOK_SECRET` | 新增 `outbound_webhook` section（secret 走 `tool_credential_encryptor` 加密入库） |
 | 支付风控 | `ALLOW_MOCK_PAYMENT` | 并入 `/admin/payment-config`（模拟支付开关属资损级，不宜留 env） |
 | 视频渲染 | `RENDER_LOCAL_ENABLED` / `RENDER_CLOUD_FALLBACK_ENABLED` / `RENDER_TIMEOUT_SEC` | 新增 `render` section；渲染 worker 独立部署，需注明生效边界（worker 重读配置的时机） |
