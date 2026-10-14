@@ -221,3 +221,13 @@ def test_send_test_validates_provider(monkeypatch, provider, expected):
     result = service.send_test(provider=provider, device_token="dt-1")
 
     assert result["ok"] is expected
+
+
+def test_push_provider_registry_matches_config_providers():
+    """发送注册表与配置层 PROVIDERS 必须一致（防止两处枚举漂移）。"""
+    from internal.service.push_config_service import PROVIDERS
+    from internal.service.push_service import _PUSH_PROVIDERS
+
+    assert set(_PUSH_PROVIDERS) == set(PROVIDERS)
+    for spec in _PUSH_PROVIDERS.values():
+        assert spec["required"] and spec["sender"]

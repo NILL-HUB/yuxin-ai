@@ -34,6 +34,22 @@ UMENG_SEND_URL = "https://msgapi.umeng.com/api/send"
 DEFAULT_TTL_MS = 2 * 60 * 60 * 1000
 
 
+# 推送通道注册表（单一权威）：凭证必填项 + 发送器方法名。
+# 主备候选/凭证校验/测试入口均从此表派生，不再散落 if/elif 硬编码；
+# 短信不是设备推送通道（手机号≠设备令牌），走独立的 sms_notify_service。
+# 与 PushConfigService.PROVIDERS 的一致性由 test_push_service 守卫断言。
+_PUSH_PROVIDERS: dict[str, dict[str, Any]] = {
+    "getui": {
+        "required": ("app_id", "app_key", "master_secret"),
+        "sender": "_send_getui",
+    },
+    "umeng": {
+        "required": ("app_key", "app_master_secret"),
+        "sender": "_send_umeng",
+    },
+}
+
+
 # ---------------------------------------------------------------------- 个推
 
 def sign_getui_auth(app_key: str, timestamp: str, master_secret: str) -> str:
@@ -163,11 +179,13 @@ class PushGatewayService(BaseService):
         if not tokens:
             return {"ok": True, "skipped": True, "reason": "no_device", "results": []}
 
-        primary = str(config.get("primary_provider") or "getui")
+        primary = str(config.get("primary_provider") or next(iter(_PUSH_PROVIDERS)))
         candidates = [primary]
         if config.get("fallback_enabled"):
-            fallback = "umeng" if primary == "getui" else "getui"
-            candidates.append(fallback)
+            # 备通道 = 注册表中第一个非主通道（未来新增通道自动纳入，无需改此处）
+            fallback = next((name for name in _PUSH_PROVIDERS if name != primary), "")
+            if fallback:
+                candidates.append(fallback)
 
         results: list[dict] = []
         for device in tokens:
@@ -195,8 +213,8 @@ class PushGatewayService(BaseService):
     def send_test(self, *, provider: str, device_token: str, title: str = "钰见我测试推送", body: str = "如果你收到这条消息，说明推送通道配置成功。") -> dict:
         """admin 联调入口：用当前配置向指定令牌发一条测试推送。"""
         provider = str(provider or "").strip().lower()
-        if provider not in ("getui", "umeng"):
-            return {"ok": False, "detail": "provider 只能是 getui / umeng"}
+        if provider not in _PUSH_PROVIDERS:
+            return {"ok": False, "detail": f"provider 只能是 {' / '.join(_PUSH_PROVIDERS)}"}
         config = PushConfigService().get_runtime_config()
         credentials = dict(config.get(provider) or {})
         if not self._credentials_ready(provider, credentials):
@@ -209,15 +227,10 @@ class PushGatewayService(BaseService):
     # ------------------------------------------------ 内部
 
     def _credentials_ready(self, provider: str, credentials: dict) -> bool:
-        if provider == "getui":
-            return bool(
-                credentials.get("app_id")
-                and credentials.get("app_key")
-                and credentials.get("master_secret")
-            )
-        if provider == "umeng":
-            return bool(credentials.get("app_key") and credentials.get("app_master_secret"))
-        return False
+        spec = _PUSH_PROVIDERS.get(provider)
+        if not spec:
+            return False
+        return all(credentials.get(key) for key in spec["required"])
 
     def _enabled_tokens(self, account_id: Any) -> list[dict]:
         rows = (
@@ -237,22 +250,33 @@ class PushGatewayService(BaseService):
         body: str,
         click_url: str,
     ) -> tuple[bool, str]:
-        try:
-            if provider == "getui":
-                return self._send_getui(credentials, device["token"], title=title, body=body, click_url=click_url)
-            if provider == "umeng":
-                url, body_str, _payload = build_umeng_unicast_request(
-                    credentials, device_token=device["token"], title=title, body=body
-                )
-                response = self._post_json(url, json.loads(body_str))
-                ret = str((response or {}).get("ret") or "")
-                if ret == "SUCCESS":
-                    return True, ""
-                return False, f"友盟返回 {ret or 'UNKNOWN'}: {str((response or {}).get('data') or '')[:200]}"
+        spec = _PUSH_PROVIDERS.get(provider)
+        if spec is None:
             return False, f"未知通道 {provider}"
+        try:
+            sender = getattr(self, spec["sender"])
+            return sender(credentials, device["token"], title=title, body=body, click_url=click_url)
         except Exception as exc:
             logger.warning("推送发送失败 provider=%s", provider, exc_info=True)
             return False, f"发送异常：{exc}"
+
+    def _send_umeng(
+        self,
+        credentials: dict,
+        token: str,
+        *,
+        title: str,
+        body: str,
+        click_url: str,
+    ) -> tuple[bool, str]:
+        url, body_str, _payload = build_umeng_unicast_request(
+            credentials, device_token=token, title=title, body=body
+        )
+        response = self._post_json(url, json.loads(body_str))
+        ret = str((response or {}).get("ret") or "")
+        if ret == "SUCCESS":
+            return True, ""
+        return False, f"友盟返回 {ret or 'UNKNOWN'}: {str((response or {}).get('data') or '')[:200]}"
 
     def _send_getui(self, credentials: dict, cid: str, *, title: str, body: str, click_url: str) -> tuple[bool, str]:
         token = self._getui_token(credentials)

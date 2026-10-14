@@ -1,4 +1,5 @@
 from sqlalchemy import (
+    Boolean,
     Column,
     UUID,
     String,
@@ -37,6 +38,8 @@ class Account(Base):
     email_verified_at = Column(DateTime, nullable=True)
     phone = Column(String(32), nullable=False, server_default=text("''::character varying"))
     phone_verified_at = Column(DateTime, nullable=True)
+    # 短信审批通知开关（审批页可关；默认开启——对用户无额外成本、只降低漏通知）
+    sms_notify_enabled = Column(Boolean, nullable=False, server_default=text("true"))
     avatar = Column(String(255), nullable=False, server_default=text("''::character varying"))
     password = Column(String(255), nullable=True, server_default=text("''::character varying"))
     password_salt = Column(String(255), nullable=True, server_default=text("''::character varying"))

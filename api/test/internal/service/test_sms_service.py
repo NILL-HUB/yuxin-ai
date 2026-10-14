@@ -251,3 +251,131 @@ def test_sms_service_send_test_unconfigured_raises():
     svc = SmsService(session=_FakeSession())
     with pytest.raises(RuntimeError, match="短信发送未配置"):
         svc.send_test(recipient="13800138000")
+
+
+# ---------------------------------------------------------------------------
+# 通知通道与配置安全（2026-10-14 短信审批通道）
+# ---------------------------------------------------------------------------
+
+
+def test_build_template_param_set_orders_numeric_keys():
+    """多变量通知模板：数字键按序对应 {1}{2}；单 code 键保持旧行为。"""
+    from internal.service.sms.tencent import _build_template_param_set
+
+    assert _build_template_param_set({"2": "b", "1": "a"}) == ["a", "b"]
+    assert _build_template_param_set({"code": "123456"}) == ["123456"]
+    assert _build_template_param_set({}) == [""]
+
+
+def test_tencent_request_uses_sdk_app_id_and_multi_vars():
+    from internal.service.sms.tencent import build_tencent_request
+
+    req = build_tencent_request(
+        access_key="ak",
+        access_secret="sk",
+        region="ap-guangzhou",
+        sign_name="钰见我",
+        phone="13800000000",
+        template_code="T1",
+        params={"1": "摘要", "2": "abc123"},
+        sdk_app_id="1400xxxx",
+    )
+    body = json.loads(req["body"])
+    assert body["SmsSdkAppId"] == "1400xxxx"
+    assert body["TemplateParamSet"] == ["摘要", "abc123"]
+
+
+def test_update_config_encrypts_secrets_and_masks_on_read():
+    """敏感字段落库加密、运行时解密、admin 读取掩码；callback_secret 自动生成。"""
+    from internal.service.sms_service import SmsService
+
+    session = _FakeSession()
+    svc = SmsService(session=session, http=_FakeHttp([]))
+    svc.update_config({
+        "provider": "aliyun",
+        "access_key": "AK-123456789",
+        "access_secret": "SK-987654321",
+        "sign_name": "钰见我",
+        "verify_code_template": "T1",
+    })
+
+    stored = session.row.configs
+    assert str(stored["access_key"]).startswith("gAAAAA")  # 密文落库
+    assert str(stored["access_secret"]).startswith("gAAAAA")
+    assert stored["callback_secret"]  # 上行回调路径密钥自动生成
+    assert svc.get_config()["access_key"] == "AK-123456789"  # 运行时解密
+    masked = svc.get_masked_config()
+    assert masked["access_key"] == "******"  # 固定哨兵掩码（与 push_config 同模式）
+    assert masked["callback_secret"] == stored["callback_secret"]  # 自生成路由段不掩码
+
+
+def test_update_config_ignores_mask_roundtrip():
+    """admin 回传掩码值时不得覆盖真实密钥。"""
+    from internal.service.sms_service import SmsService
+
+    session = _FakeSession()
+    svc = SmsService(session=session, http=_FakeHttp([]))
+    svc.update_config({
+        "provider": "aliyun",
+        "access_key": "AK-real-key",
+        "access_secret": "SK-real-key",
+        "sign_name": "S",
+        "verify_code_template": "T",
+    })
+    masked = svc.get_masked_config()
+    svc.update_config({"access_key": masked["access_key"]})
+    assert svc.get_config()["access_key"] == "AK-real-key"
+
+
+def test_update_config_requires_tencent_sdk_app_id():
+    from internal.service.sms_service import SmsService
+
+    session = _FakeSession()
+    svc = SmsService(session=session, http=_FakeHttp([]))
+    with pytest.raises(ValueError, match="SmsSdkAppId"):
+        svc.update_config({
+            "provider": "tencent",
+            "access_key": "AK",
+            "access_secret": "SK",
+            "sign_name": "S",
+            "verify_code_template": "T",
+        })
+
+
+def test_send_notification_requires_notification_template():
+    from internal.service.sms_service import SmsService
+
+    session = _FakeSession()
+    svc = SmsService(session=session, http=_FakeHttp([]))
+    svc.update_config({
+        "provider": "aliyun",
+        "access_key": "AK",
+        "access_secret": "SK",
+        "sign_name": "S",
+        "verify_code_template": "T",
+    })
+    with pytest.raises(RuntimeError, match="notification_template_code"):
+        svc.send_notification("13800000000", {"1": "x"})
+
+
+def test_send_notification_uses_configured_template():
+    from internal.service.sms_service import SmsService
+
+    fake_http = _FakeHttp([{"Code": "OK"}])
+    session = _FakeSession()
+    svc = SmsService(session=session, http=fake_http)
+    svc.update_config({
+        "provider": "aliyun",
+        "access_key": "AK",
+        "access_secret": "SK",
+        "sign_name": "S",
+        "verify_code_template": "T-verify",
+        "notification_template_code": "T-notify",
+    })
+
+    result = svc.send_notification("13800000000", {"1": "摘要", "2": "abc123"})
+
+    assert result["provider"] == "aliyun"
+    url, kwargs = fake_http.calls[-1]
+    assert kwargs["data"]["TemplateCode"] == "T-notify"
+    assert "abc123" in kwargs["data"]["TemplateParam"]

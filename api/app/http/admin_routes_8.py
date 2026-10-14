@@ -1814,7 +1814,8 @@ def register_routes(quart_app):
 
         from internal.service.sms_service import SmsService
 
-        cfg = await a._to_thread(a._get_service(SmsService).get_config)
+        # 掩码输出：access_key/access_secret 为密文/明文均不出管理接口（与 push-config 对齐）
+        cfg = await a._to_thread(a._get_service(SmsService).get_masked_config)
         return a._ok({"configs": cfg})
 
     @quart_app.put("/admin/sms-config")

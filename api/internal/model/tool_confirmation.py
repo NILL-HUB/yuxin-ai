@@ -46,6 +46,8 @@ class ToolConfirmation(Base):
     message_id = Column(UUID, nullable=True)
     # 兜底取消期限：到期仍未决的 pending 由定时任务置为 cancelled（不自动继续）。
     expires_at = Column(DateTime, nullable=True)
+    # 短信通知发送时间（频控锚点：24 小时窗口计数 + 审计；发送成功才写入）
+    sms_notified_at = Column(DateTime, nullable=True)
     # 挂起-复活（阶段 2）上下文：{suspended, thread_id, user_query}
     # suspended 由挂起实现置 True；复活分发器仅在 enabled 且 suspended 时触发（双保险）。
     resume_context = Column(JSONB, nullable=True)

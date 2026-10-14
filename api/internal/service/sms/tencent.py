@@ -18,6 +18,22 @@ def _hmac_sha256(key: bytes, msg: str) -> bytes:
     return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
 
 
+def _build_template_param_set(params: dict) -> list[str]:
+    """模板参数数组：腾讯云模板占位符 {1}{2}… 与本数组顺序一一对应。
+
+    数字键（"1"/"2"/…）按数值升序；其余键保持插入序（稳定排序）。
+    空参给 [""]（理论上腾讯云要求模板至少一个参数位）。
+    """
+    if not params:
+        return [""]
+
+    def _sort_key(item: tuple) -> tuple[int, int]:
+        key = str(item[0])
+        return (0, int(key)) if key.isdigit() else (1, 0)
+
+    return [str(value) for _, value in sorted(params.items(), key=_sort_key)]
+
+
 def build_tencent_request(
     *,
     access_key,
@@ -27,17 +43,22 @@ def build_tencent_request(
     phone,
     template_code,
     params: dict,
+    sdk_app_id: str = "",
 ) -> dict:
-    """构造腾讯云 SendSms 请求；返回 ``{"url", "headers", "body"}``。"""
+    """构造腾讯云 SendSms 请求；返回 ``{"url", "headers", "body"}``。
+
+    ``TemplateParamSet`` 按模板占位符顺序填充（支持多变量通知模板，
+    不再局限于单 ``code`` 参数）；``SmsSdkAppId`` 需在 admin 短信配置中填写。
+    """
     now = datetime.now(UTC)
     date = now.strftime("%Y-%m-%d")
     timestamp = str(int(now.timestamp()))
     payload_obj = {
         "PhoneNumberSet": [phone],
-        "SmsSdkAppId": "",
+        "SmsSdkAppId": sdk_app_id or "",
         "SignName": sign_name,
         "TemplateId": template_code,
-        "TemplateParamSet": [str(params.get("code", ""))],
+        "TemplateParamSet": _build_template_param_set(params),
         "SenderId": "",
     }
     body_str = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":"))

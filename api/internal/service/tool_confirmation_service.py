@@ -83,6 +83,15 @@ def notify_confirmation_required(confirmation: "ToolConfirmation") -> None:
             )
         except Exception:
             logger.debug("审批系统推送失败", exc_info=True)
+        # 短信通道（第三通道，腾讯云）：无 App 关键触达；受用户开关/手机号/频控/配置四重门控，
+        # 内部 best-effort（失败只记录）；上行短码决议见 sms_callback_routes
+        try:
+            from app.http.module import injector
+            from internal.service.sms_notify_service import SmsNotifyService
+
+            injector.get(SmsNotifyService).notify_confirmation(confirmation)
+        except Exception:
+            logger.debug("审批短信通知失败", exc_info=True)
     except Exception:
         logger.warning("审批通知发送失败", exc_info=True)
 

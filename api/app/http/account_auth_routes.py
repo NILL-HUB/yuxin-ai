@@ -46,6 +46,7 @@ def register_routes(quart_app):
             "email_verified": account.email_verified_at is not None,
             "phone": mask_phone(account.phone),
             "phone_verified": account.phone_verified_at is not None,
+            "sms_notify_enabled": bool(getattr(account, "sms_notify_enabled", True)),
             "avatar": account.avatar,
             "last_login_at": account.last_login_at,
             "last_login_ip": account.last_login_ip,
@@ -80,6 +81,26 @@ def register_routes(quart_app):
             new_password,
         )
         return _ok_msg("更新账号密码成功")
+
+    @quart_app.post("/account/sms-notify")
+    async def async_update_sms_notify() -> Response:
+        """更新短信通知开关（审批页：默认开启，可关闭；手机 APP 审批页复用同一接口）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            return _json_resp(
+                code="validate_error",
+                message="enabled 必须为布尔值",
+                data={"enabled": ["enabled 必须为布尔值"]},
+                status=400,
+            )
+        account_service = _get_service(AccountService)
+        await _to_thread(account_service.update, account, sms_notify_enabled=enabled)
+        return _ok({"sms_notify_enabled": enabled})
 
     @quart_app.post("/account/name")
     async def async_update_name() -> Response:

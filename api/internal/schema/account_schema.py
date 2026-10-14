@@ -21,6 +21,8 @@ class GetCurrentUserResp(Schema):
     email_verified = fields.Boolean(dump_default=False)
     phone = fields.String(dump_default="")
     phone_verified = fields.Boolean(dump_default=False)
+    # 短信审批通知开关（审批页可关；默认开启）
+    sms_notify_enabled = fields.Boolean(dump_default=True)
     avatar = fields.String(dump_default="")
     last_login_at = fields.Integer(dump_default=0)
     last_login_ip = fields.String(dump_default="")

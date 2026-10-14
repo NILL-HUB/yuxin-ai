@@ -1,10 +1,20 @@
 """短信发送服务：读取 sms_config（provider: aliyun/tencent），httpx 直连发送。
 
 配置以单行 JSONB 持久化（id=1），provider 为空表示通道未开启。
-阿里云响应 ``body.Code == "OK"`` 才算成功；腾讯云响应中不存在
-``body.Response.Error`` 才算成功。
+
+安全与字段约定（与 push_config 对齐）：
+- 敏感字段（access_key/access_secret）落库前 Fernet 加密、运行时解密（兼容历史明文），
+  admin 展示走 ``get_masked_config()``（掩码值回传不覆盖密文）；
+- ``callback_secret`` 为上行回复回调的路径密钥（首次配置自动生成），是自生成的路由段
+  而非第三方凭证——不掩码，管理员需将其复制到腾讯云控制台的「回复回调配置」。
+
+通道能力：验证码（verify_code_template）；通知类（notification_template_code，
+审批等下行短信，多变量模板）；上行接收（仅腾讯云，回复回调 → 回调路由）。
 """
 from __future__ import annotations
+
+import logging
+import secrets
 
 import httpx
 
@@ -12,6 +22,13 @@ from internal.extension.database_extension import db
 from internal.model.auth_channel_config import SmsConfig
 from internal.service.sms.aliyun import build_aliyun_request
 from internal.service.sms.tencent import build_tencent_request
+from internal.service.tool_credential_encryptor import (
+    decrypt_value,
+    encrypt_value,
+    is_encrypted,
+)
+
+logger = logging.getLogger(__name__)
 
 DEFAULTS = {
     "provider": "",
@@ -21,9 +38,16 @@ DEFAULTS = {
     "region": "",
     "sdk_app_id": "",
     "verify_code_template": "",
+    # 通知模板（审批等下行；与验证码模板分开向运营商报备）
+    "notification_template_code": "",
+    # 上行回复回调路径密钥（自生成；仅腾讯云支持上行接收）
+    "callback_secret": "",
 }
 
 VALID_PROVIDERS = ("", "aliyun", "tencent")
+# 第三方凭证类字段：落库加密、对外掩码
+SENSITIVE_KEYS = ("access_key", "access_secret")
+_MASK_SENTINEL = "******"
 
 
 class SmsService:
@@ -41,11 +65,39 @@ class SmsService:
             self.session.flush()
         return row
 
+    @staticmethod
+    def _decode_field(key: str, value: str) -> str:
+        """运行时读取：敏感字段解密（兼容历史明文；密钥不匹配时返回空串并告警）。"""
+        if key not in SENSITIVE_KEYS or not value:
+            return value
+        if not is_encrypted(value):
+            return value
+        try:
+            return decrypt_value(value)
+        except Exception:
+            logger.warning("短信配置字段解密失败（密钥变更？）key=%s", key)
+            return ""
+
     def get_config(self) -> dict:
+        """运行时配置（敏感字段已解密）。"""
         cfg = dict(DEFAULTS)
         row = self._row()
         if row.configs:
             cfg.update({k: v for k, v in row.configs.items() if k in DEFAULTS})
+        for key in SENSITIVE_KEYS:
+            cfg[key] = self._decode_field(key, str(cfg.get(key) or ""))
+        return cfg
+
+    def get_masked_config(self) -> dict:
+        """admin 展示配置：敏感字段以固定哨兵掩码。
+
+        与 PushConfigService 采用同一模式（固定 "******" 而非逐字符掩码）：
+        哨兵回传在 update_config 中不覆盖真实凭证，避免"掩码即覆盖"事故。
+        """
+        cfg = self.get_config()
+        for key in SENSITIVE_KEYS:
+            if cfg.get(key):
+                cfg[key] = _MASK_SENTINEL
         return cfg
 
     def update_config(self, payload: dict) -> dict:
@@ -54,8 +106,10 @@ class SmsService:
             if k not in payload:
                 continue
             val = payload[k]
-            if val is not None and str(val).strip() != "":
-                cfg[k] = str(val).strip()
+            text = str(val).strip() if val is not None else ""
+            if text == "" or text == _MASK_SENTINEL:
+                continue  # 空值/掩码回传不覆盖
+            cfg[k] = text
         if cfg["provider"] not in VALID_PROVIDERS:
             raise ValueError("provider 仅支持 aliyun/tencent")
         if cfg["provider"] and not (
@@ -65,10 +119,17 @@ class SmsService:
             and cfg["verify_code_template"]
         ):
             raise ValueError("开启短信需完整填写 access_key/access_secret/sign_name/验证码模板")
+        if cfg["provider"] == "tencent" and not cfg["sdk_app_id"]:
+            raise ValueError("腾讯云短信需填写 SmsSdkAppId（控制台短信应用 ID）")
+        if not cfg["callback_secret"]:
+            # 上行回复回调路径密钥：首次配置即生成（管理员复制到腾讯云控制台）
+            cfg["callback_secret"] = secrets.token_urlsafe(24)
         row = self._row()
-        row.configs = cfg
+        row.configs = {
+            k: (encrypt_value(v) if k in SENSITIVE_KEYS and v else v) for k, v in cfg.items()
+        }
         self.session.commit()
-        return cfg
+        return self.get_masked_config()
 
     def is_configured(self) -> bool:
         cfg = self.get_config()
@@ -85,6 +146,19 @@ class SmsService:
             template_code=cfg["verify_code_template"],
             params={"code": code},
         )
+
+    def send_notification(self, phone: str, params: dict, *, template_code: str = "") -> dict:
+        """发送通知类短信（多变量模板，如审批待决议）。
+
+        params 的数字键（"1"/"2"/…）按序对应腾讯云模板占位符 {1}{2}。
+        """
+        cfg = self.get_config()
+        code = (template_code or str(cfg.get("notification_template_code") or "")).strip()
+        if not self.is_configured():
+            raise RuntimeError("短信发送未配置，请联系管理员配置短信通道")
+        if not code:
+            raise RuntimeError("短信通知模板未配置（notification_template_code）")
+        return self._send(cfg, phone=phone, template_code=code, params=params)
 
     def _send(self, cfg: dict, *, phone: str, template_code: str, params: dict) -> dict:
         provider = cfg["provider"]
@@ -113,6 +187,7 @@ class SmsService:
                 phone=phone,
                 template_code=template_code,
                 params=params,
+                sdk_app_id=str(cfg.get("sdk_app_id") or ""),
             )
             resp = self._http.post(req["url"], headers=req["headers"], content=req["body"])
             body = resp.json()
