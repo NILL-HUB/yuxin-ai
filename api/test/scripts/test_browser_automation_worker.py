@@ -1,3 +1,5 @@
+import socket
+
 import pytest
 
 from scripts.browser_automation_worker import _run_playwright, _safe_url
@@ -32,3 +34,25 @@ def test_run_playwright_navigate_requires_url():
     result = _run_playwright({"action": "navigate"})
     assert result["ok"] is False
     assert "需要 url" in result["error"]
+
+
+# ── 代理 fake-IP 环境（2026-10-14 实测：开着 Clash 类代理时公网站点全被误拒） ──
+
+
+def test_safe_url_allows_fake_ip_range_used_by_proxies(monkeypatch):
+    """代理 fake-IP 段（198.18.0.0/15）必须放行：它不是真实可路由网段，
+    而 Python 的 ipaddress 会把它判成 is_private——不放行的话，代理环境下
+    **任何公网站点**都会被拒绝（浏览器工具整条不可用）。"""
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [(2, 1, 6, "", ("198.18.0.111", 443))],
+    )
+    assert _safe_url("https://example.com/path") == "https://example.com/path"
+
+
+def test_safe_url_rejects_unparseable_resolved_address(monkeypatch):
+    """解析结果不是合法 IP（DNS 劫持/异常返回）→ 拒绝（fail-closed，不给 SSRF 留缝）。"""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("x", 443))])
+    with pytest.raises(ValueError, match="解析异常"):
+        _safe_url("https://weird.example.com")

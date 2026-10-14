@@ -42,28 +42,61 @@ def _env(key: str, default: str = "") -> str:
     return str(os.environ.get(key, default) or "").strip()
 
 
+# 代理软件的 **fake-IP** 段（Clash/Surge 默认 198.18.0.0/15，RFC 2544 基准测试段）。
+# 实测（2026-10-14）：开着 fake-IP 代理的机器上，**任何域名**都解析到 198.18.x.x，
+# 而 Python 的 ipaddress 把它判为 is_private → 旧实现会把**所有公网站点**当成私网拒绝，
+# 浏览器工具在代理环境下整条不可用（症状：一律报「不允许访问私网地址」）。
+# 该段不是真实可路由网段（无代理时不可达，有代理时由本机代理解析），放行不构成 SSRF。
+_FAKE_IP_NETWORKS = (ipaddress.ip_network("198.18.0.0/15"),)
+
+
+def _is_fake_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip in network for network in _FAKE_IP_NETWORKS)
+
+
 def _safe_url(url: str) -> str:
-    """校验并规范化 URL，阻止 SSRF 到本机/私网。"""
+    """校验并规范化 URL，阻止 SSRF 到本机/私网。
+
+    判定顺序：字面本机地址 → 字面私网 IP → 域名解析后再查一遍（解析结果含私网即拒绝）。
+    代理 fake-IP 段（198.18.0.0/15）放行——见上方注释（否则代理环境下公网也不可用）。
+    解析出的地址**无法解析成 IP** 时按可疑处理（fail-closed）。
+    """
     parsed = urllib.parse.urlparse(str(url or "").strip())
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("仅支持 http/https URL")
     host = parsed.hostname.lower().rstrip(".")
+
+    def _assert_address_allowed(address: str) -> None:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError as exc:
+            # 解析结果不是合法 IP（DNS 劫持/异常返回）→ 拒绝，不给 SSRF 留缝
+            raise ValueError(f"目标地址解析异常，已拒绝：{address}") from exc
+        if _is_fake_ip(ip):
+            return
+        if ip.is_private or ip.is_loopback or ip.is_link_local:
+            raise ValueError("不允许访问私网地址")
+
     if host in {"localhost", "127.0.0.1", "::1"}:
         raise ValueError("不允许访问本机地址")
+
     try:
-        if ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback:
-            raise ValueError("不允许访问私网地址")
+        literal_ip = ipaddress.ip_address(host)
     except ValueError:
-        # 域名解析后再检查一次
-        try:
-            for info in socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80)):
-                ip = ipaddress.ip_address(info[4][0])
-                if ip.is_private or ip.is_loopback or ip.is_link_local:
-                    raise ValueError("不允许访问私网地址")
-        except ValueError:
-            raise
-        except Exception as exc:
-            raise ValueError(f"无法解析目标地址: {exc}")
+        literal_ip = None
+    if literal_ip is not None:
+        _assert_address_allowed(str(literal_ip))
+        return parsed.geturl()
+
+    # 域名：解析后再逐个检查
+    try:
+        infos = socket.getaddrinfo(
+            host, parsed.port or (443 if parsed.scheme == "https" else 80)
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"无法解析目标地址: {exc}") from exc
+    for info in infos:
+        _assert_address_allowed(str(info[4][0]))
     return parsed.geturl()
 
 
