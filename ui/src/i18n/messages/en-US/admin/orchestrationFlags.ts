@@ -47,6 +47,7 @@ export default  {
         ENABLE_DISTRIBUTION: 'Distribution system',
         AUTH_EMAIL_ENABLED: 'Email login/registration channel',
         AUTH_PHONE_ENABLED: 'Phone login/registration channel',
+        AUTH_REQUIRE_PHONE_AT_REGISTER: 'Require phone at registration',
         AUTH_LOGIN_CHALLENGE_ENABLED: 'New-IP login verification',
       },
       flagDesc: {
@@ -77,6 +78,8 @@ export default  {
           'Enables email+password login, email code login/registration/forgot-password/rebinding and challenge verification',
         AUTH_PHONE_ENABLED:
           'Enables phone+code login, phone code registration/binding and challenge verification',
+        AUTH_REQUIRE_PHONE_AT_REGISTER:
+          'Registration (direct or email-code) requires a phone number verified by registration SMS code; enable the phone channel first',
         AUTH_LOGIN_CHALLENGE_ENABLED:
           'Requires email or phone verification on new-IP login; accounts without a verified channel pass through and log a security event',
       },
@@ -112,6 +115,8 @@ export default  {
           'Login page shows "email code" method; registration page shows "email code registration"',
         AUTH_PHONE_ENABLED:
           'Login page shows "phone code" method; registration page shows "phone code registration"; security settings support phone binding',
+        AUTH_REQUIRE_PHONE_AT_REGISTER:
+          'Registration requires a phone number plus registration SMS code; requests without it are rejected',
         AUTH_LOGIN_CHALLENGE_ENABLED:
           'On new-IP login, sends a code via enabled and verified channels (email/phone); choose first when both are enabled',
       },
@@ -144,6 +149,8 @@ export default  {
           'Email verification codes are no longer used for login/registration/challenge; existing email still works for password login',
         AUTH_PHONE_ENABLED:
           'Phone verification codes are no longer used for login/registration/binding; bound phone still works as a password-login identifier',
+        AUTH_REQUIRE_PHONE_AT_REGISTER:
+          'Registration no longer requires a phone number (direct and email-code channels stay available)',
         AUTH_LOGIN_CHALLENGE_ENABLED:
           'New-IP login no longer requires secondary verification and passes through',
       },

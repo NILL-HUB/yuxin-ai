@@ -44,6 +44,7 @@ export default  {
         ENABLE_DISTRIBUTION: '分销系统',
         AUTH_EMAIL_ENABLED: '邮箱登录注册通道',
         AUTH_PHONE_ENABLED: '手机号登录注册通道',
+        AUTH_REQUIRE_PHONE_AT_REGISTER: '注册强制手机号',
         AUTH_LOGIN_CHALLENGE_ENABLED: '新IP登录二次验证',
       },
       flagDesc: {
@@ -65,6 +66,7 @@ export default  {
         ENABLE_DISTRIBUTION: '开启后注册邀请码必填且结算一级分佣；关闭后邀请码可选且不再产生新佣金',
         AUTH_EMAIL_ENABLED: '开启后支持邮箱+密码登录、邮箱验证码登录/注册/找回/换绑/挑战验证',
         AUTH_PHONE_ENABLED: '开启后支持手机号+验证码登录、手机号验证码注册/绑定/挑战验证',
+        AUTH_REQUIRE_PHONE_AT_REGISTER: '注册（直注册/邮箱码注册）必须填写手机号并通过注册验证码校验；需先开启手机号通道',
         AUTH_LOGIN_CHALLENGE_ENABLED:
           '开启后新IP登录需邮箱或手机号二次验证；无已验证通道的账户直接放行并记录安全日志',
       },
@@ -93,6 +95,7 @@ export default  {
         AUTH_EMAIL_ENABLED: '登录页出现"邮箱验证码"方式；注册页出现"邮箱验证码注册"',
         AUTH_PHONE_ENABLED:
           '登录页出现"手机验证码"方式；注册页出现"手机验证码注册"；安全设置支持手机号绑定',
+        AUTH_REQUIRE_PHONE_AT_REGISTER: '注册流程要求填写手机号+注册验证码；未提供将被拒绝',
         AUTH_LOGIN_CHALLENGE_ENABLED:
           '异地新IP登录时按已启用且已验证的通道（邮箱/手机）发送验证码；双通道时先选择',
       },
@@ -114,6 +117,7 @@ export default  {
         ENABLE_DISTRIBUTION: '注册时邀请码变为可选；已产生的佣金记录仍保留',
         AUTH_EMAIL_ENABLED: '登录/注册/挑战不再使用邮箱验证码；已存在邮箱仍可用于密码登录',
         AUTH_PHONE_ENABLED: '登录/注册/绑定不再使用手机号验证码；已绑定手机号仍可作为密码登录标识',
+        AUTH_REQUIRE_PHONE_AT_REGISTER: '注册恢复为不要求手机号（保持直注册/邮箱码注册现有多通道）',
         AUTH_LOGIN_CHALLENGE_ENABLED: '异地新IP登录不再二次验证，直接放行',
       },
       confirm: {

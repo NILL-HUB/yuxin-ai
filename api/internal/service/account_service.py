@@ -1409,23 +1409,46 @@ class AccountService(BaseService):
         normalized_email, _ = self._ensure_register_account_available(email, username)
         self.email_service.send_register_code(normalized_email)
 
-    def direct_register(self, username: str, password: str, invite_code: str = "") -> dict[str, Any]:
-        """直接注册（无需邮箱验证码）。"""
+    def direct_register(
+        self,
+        username: str,
+        password: str,
+        invite_code: str = "",
+        phone: str = "",
+        phone_code: str = "",
+    ) -> dict[str, Any]:
+        """直接注册（无需邮箱验证码；注册强制手机号开关开启时需手机号+注册验证码）。"""
         inviter = self._validate_invite_code(invite_code)
+        verified_phone = self.ensure_registration_phone_requirement(phone, phone_code)
         normalized_username = self._validate_username(username)
         if self.get_account_by_username(normalized_username):
             raise FailException("用户名已存在，请更换后重试", reason_code=self.ACCOUNT_EXISTS_REASON_CODE)
         account = self.create_account(
             username=normalized_username,
             name=normalized_username,
+            **(
+                {"phone": verified_phone, "phone_verified_at": self._now()}
+                if verified_phone
+                else {}
+            ),
         )
         self._bind_inviter_and_code(account, inviter, invite_code)
         self.update_password(password, account)
         return self.begin_login(account)
 
-    def register_by_email_code(self, email: str, password: str, code: str, username: str = "", invite_code: str = "") -> dict[str, Any]:
-        """校验注册验证码后创建账号并直接登录。"""
+    def register_by_email_code(
+        self,
+        email: str,
+        password: str,
+        code: str,
+        username: str = "",
+        invite_code: str = "",
+        phone: str = "",
+        phone_code: str = "",
+    ) -> dict[str, Any]:
+        """校验注册验证码后创建账号并直接登录（注册强制手机号开关开启时需手机号+注册验证码）。"""
         inviter = self._validate_invite_code(invite_code)
+        verified_phone = self.ensure_registration_phone_requirement(phone, phone_code)
         normalized_email, normalized_username = self._ensure_register_account_available(email, username)
 
         if not self.email_service.verify_register_code(normalized_email, code):
@@ -1436,6 +1459,11 @@ class AccountService(BaseService):
             email=normalized_email,
             username=normalized_username,
             name=display_name,
+            **(
+                {"phone": verified_phone, "phone_verified_at": self._now()}
+                if verified_phone
+                else {}
+            ),
         )
         self._bind_inviter_and_code(account, inviter, invite_code)
         self.update_password(password, account)
@@ -1609,6 +1637,31 @@ class AccountService(BaseService):
         if not account.email_verified_at:
             self.update(account, email_verified_at=self._now())
         return self._complete_login(account, challenge_policy="skip")
+
+    def ensure_registration_phone_requirement(self, phone: str, phone_code: str) -> str:
+        """注册手机号强制的**单一入口**（开关 AUTH_REQUIRE_PHONE_AT_REGISTER）。
+
+        开启时：要求有效手机号 + PHONE_REGISTER_SCENE 注册验证码 + 手机号未被占用，
+        校验通过返回归一化手机号；关闭（默认，保持开发测试便利）时为空操作返回 ""。
+        供 direct / 邮箱验证码两条建号通道调用（phone_register 通道天然满足）。
+        """
+        from internal.service.auth_switch_service import get_auth_switches
+
+        if not get_auth_switches()["AUTH_REQUIRE_PHONE_AT_REGISTER"]:
+            return ""
+        normalized_phone = self.normalize_phone(phone)
+        if not normalized_phone or not self.is_valid_phone(normalized_phone):
+            raise FailException("当前要求使用手机号注册，请填写有效的手机号", reason_code="PHONE_REQUIRED")
+        if self.get_account_by_phone(normalized_phone):
+            raise FailException("该手机号已注册，请直接登录或更换手机号", reason_code="PHONE_TAKEN")
+        code = str(phone_code or "").strip()
+        if not code:
+            raise FailException("当前要求使用手机号注册，请先获取并填写短信验证码", reason_code="PHONE_CODE_REQUIRED")
+        if not self.email_service.verify_code(
+            "", code, scene=self.email_service.PHONE_REGISTER_SCENE, contact=normalized_phone
+        ):
+            raise FailException("验证码错误或已过期")
+        return normalized_phone
 
     def phone_register(
         self,

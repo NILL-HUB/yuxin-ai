@@ -2,6 +2,10 @@ export default {
   title: 'Approvals',
   subtitle:
     'High-risk actions wait here for your decision: confirm to let the agent continue, cancel to skip the action (the agent never auto-continues).',
+  smsNotify: 'SMS alerts',
+  smsNotifyOn: 'SMS alerts enabled: approvals are also sent to your phone',
+  smsNotifyOff: 'SMS alerts disabled',
+  smsNotifyFailed: 'Failed to update SMS alert settings, please retry',
   refresh: 'Refresh',
   loading: 'Loading pending approvals…',
   empty: 'No pending approvals',

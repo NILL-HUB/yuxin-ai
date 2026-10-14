@@ -2,6 +2,10 @@ export default {
   title: '审批中心',
   subtitle:
     'Agent 执行高风险操作前会在这里等待你的确认：确认后继续执行，取消则跳过该操作（不会自动继续）。',
+  smsNotify: '短信通知',
+  smsNotifyOn: '已开启短信通知：审批会同步发到你的手机',
+  smsNotifyOff: '已关闭短信通知',
+  smsNotifyFailed: '短信通知设置失败，请稍后重试',
   refresh: '刷新',
   loading: '正在加载待审批…',
   empty: '当前没有待审批事项',

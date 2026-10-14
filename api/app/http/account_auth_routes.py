@@ -442,6 +442,8 @@ def register_routes(quart_app):
             username,
             password,
             str(payload.get("invite_code") or "").strip(),
+            phone=str(payload.get("phone") or "").strip(),
+            phone_code=str(payload.get("phone_code") or "").strip(),
         )
         return _ok(PasswordLoginResp().dump(credential))
 
@@ -468,6 +470,8 @@ def register_routes(quart_app):
             code,
             str(payload.get("username") or "").strip() or None,
             str(payload.get("invite_code") or "").strip(),
+            phone=str(payload.get("phone") or "").strip(),
+            phone_code=str(payload.get("phone_code") or "").strip(),
         )
         return _ok(PasswordLoginResp().dump(credential))
 

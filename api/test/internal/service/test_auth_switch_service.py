@@ -53,6 +53,8 @@ class TestGetAuthSwitches:
             "AUTH_EMAIL_ENABLED": True,
             "AUTH_PHONE_ENABLED": False,
             "AUTH_LOGIN_CHALLENGE_ENABLED": True,
+            # rows 未提供该 code → 按默认 False（注册强制手机号默认关）
+            "AUTH_REQUIRE_PHONE_AT_REGISTER": False,
         }
 
     def test_falls_back_to_defaults_when_row_missing(self, monkeypatch):
@@ -100,3 +102,31 @@ class TestValidateAuthSwitchCombination:
         assert validate_auth_switch_combination(
             {"AUTH_EMAIL_ENABLED": False, "AUTH_PHONE_ENABLED": False, "AUTH_LOGIN_CHALLENGE_ENABLED": False}
         ) is None
+
+
+class TestRequirePhoneCombination:
+    """注册强制手机号（AUTH_REQUIRE_PHONE_AT_REGISTER，2026-10-14）。"""
+
+    def test_default_is_off_and_code_registered(self):
+        assert "AUTH_REQUIRE_PHONE_AT_REGISTER" in AUTH_CODES
+        assert DEFAULTS["AUTH_REQUIRE_PHONE_AT_REGISTER"] is False
+
+    def test_requires_phone_channel_enabled(self):
+        message = validate_auth_switch_combination({
+            "AUTH_EMAIL_ENABLED": True,
+            "AUTH_PHONE_ENABLED": False,
+            "AUTH_LOGIN_CHALLENGE_ENABLED": False,
+            "AUTH_REQUIRE_PHONE_AT_REGISTER": True,
+        })
+        assert message and "手机号" in message
+
+    def test_passes_when_both_enabled(self):
+        assert (
+            validate_auth_switch_combination({
+                "AUTH_EMAIL_ENABLED": True,
+                "AUTH_PHONE_ENABLED": True,
+                "AUTH_LOGIN_CHALLENGE_ENABLED": False,
+                "AUTH_REQUIRE_PHONE_AT_REGISTER": True,
+            })
+            is None
+        )

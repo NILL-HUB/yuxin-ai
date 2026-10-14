@@ -8,9 +8,21 @@
           {{ t('approvals.autoRefreshHint') }}
         </p>
       </div>
-      <AppButton variant="secondary" size="small" :loading="loading" @click="load">
-        {{ t('approvals.refresh') }}
-      </AppButton>
+      <div class="flex items-center gap-3">
+        <label class="flex items-center gap-1.5 text-xs text-muted">
+          {{ t('approvals.smsNotify') }}
+          <a-switch
+            v-model="smsNotifyEnabled"
+            size="small"
+            :loading="smsNotifyLoading"
+            :disabled="smsNotifySaving"
+            @change="onSmsNotifyChange"
+          />
+        </label>
+        <AppButton variant="secondary" size="small" :loading="loading" @click="load">
+          {{ t('approvals.refresh') }}
+        </AppButton>
+      </div>
     </header>
 
     <!-- 状态标签页：待处理 / 已批准 / 已取消 / 全部 -->
@@ -161,9 +173,11 @@ import AppConfirmModal from '@/components/AppConfirmModal.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
 import AppTag from '@/components/AppTag.vue'
 import {
+  getSmsNotifyPreference,
   getToolConfirmations,
   postToolConfirmationCancel,
   postToolConfirmationConfirm,
+  updateSmsNotifyPreference,
 } from '@/services/tool-confirmation'
 import type { ToolConfirmation } from '@/models/tool-confirmation'
 
@@ -181,6 +195,36 @@ const activeStatus = ref<StatusTab>('pending')
 const statusParam = computed(() =>
   activeStatus.value === 'all' ? undefined : activeStatus.value,
 )
+
+// ============ 短信通知开关（默认开启；变更即时落库，失败回滚） ============
+const smsNotifyEnabled = ref(false)
+const smsNotifyLoading = ref(true)
+const smsNotifySaving = ref(false)
+
+const loadSmsNotify = async () => {
+  try {
+    smsNotifyEnabled.value = await getSmsNotifyPreference()
+  } catch {
+    // 读取失败按「默认开启」展示：提醒语义上保守，避免用户误以为已关闭
+    smsNotifyEnabled.value = true
+  } finally {
+    smsNotifyLoading.value = false
+  }
+}
+
+const onSmsNotifyChange = async (value: string | number | boolean) => {
+  const enabled = Boolean(value)
+  smsNotifySaving.value = true
+  try {
+    await updateSmsNotifyPreference(enabled)
+    Message.success(enabled ? t('approvals.smsNotifyOn') : t('approvals.smsNotifyOff'))
+  } catch {
+    smsNotifyEnabled.value = !enabled
+    Message.error(t('approvals.smsNotifyFailed'))
+  } finally {
+    smsNotifySaving.value = false
+  }
+}
 
 const load = async () => {
   loading.value = true
@@ -320,6 +364,7 @@ onMounted(() => {
   const q = String(route.query.confirmation_id || '').trim()
   if (q) highlightedId.value = q
   void load()
+  void loadSmsNotify()
   startAutoRefresh()
 })
 

@@ -52,3 +52,20 @@ export const pollPendingConfirmations = (
     window.clearInterval(timerId)
   }
 }
+
+/**
+ * 短信审批通知开关（审批页；默认开启、可关闭）。
+ *
+ * 打开后：审批创建时除 WS/系统推送外，还会向已绑定手机号发送短信（带短码，
+ * 可直接回复 Y{短码} / N{短码} 决议）。手机 APP 审批页复用同一接口。
+ */
+export const getSmsNotifyPreference = async (): Promise<boolean> => {
+  const resp = await get<BaseResponse<{ sms_notify_enabled?: boolean }>>(`/account`)
+  return Boolean(resp.data?.sms_notify_enabled)
+}
+
+export const updateSmsNotifyPreference = (enabled: boolean) => {
+  return post<BaseResponse<{ sms_notify_enabled: boolean }>>(`/account/sms-notify`, {
+    body: { enabled },
+  })
+}
