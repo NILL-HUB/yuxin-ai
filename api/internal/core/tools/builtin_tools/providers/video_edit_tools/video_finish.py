@@ -150,6 +150,48 @@ class VideoFinishTool(BaseTool):
                 ensure_ascii=False,
             )
 
+        # **本地库**（成品库/目标库 storage_location=local）：成片本来就在用户电脑上，
+        # 直接登记本机路径——不取回字节、不上传云端（用户要的「存本地不占云端容量」，
+        # 大文件也免去一次上传+一次下载）。
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from app.http.module import injector as _injector
+        from internal.service.desktop_device_service import DesktopDeviceService
+
+        target_base = None
+        try:
+            target_base = _injector.get(KnowledgeBaseService).get_or_create_render_output_base(account)
+        except Exception:  # noqa: BLE001 - 解析失败按云端路径处理
+            logger.warning("解析成品库失败（按云端路径处理）", exc_info=True)
+        if target_base is not None and str(getattr(target_base, "storage_location", "") or "cloud") == "local":
+            device = None
+            try:
+                device = _injector.get(DesktopDeviceService).resolve_active_device(account.id)
+            except Exception:  # noqa: BLE001
+                logger.warning("解析本机设备失败（device_id 留空）", exc_info=True)
+            try:
+                stored = service.store_local_artifact(
+                    account=account,
+                    name=finish_payload["name"],
+                    base=target_base,
+                    device_local_path=str(local.get("path") or ""),
+                    device_id=str(getattr(device, "device_id", "") or ""),
+                    size_bytes=int(local.get("size_bytes") or 0),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("本机成片登记到本地库失败", exc_info=True)
+                return json.dumps(
+                    {"ok": False, "error": f"成片已在本机生成，但登记到本地库失败：{exc}"},
+                    ensure_ascii=False,
+                )
+            payload = {"ok": True, "document_id": stored.get("document_id")}
+            if stored.get("artifact"):
+                payload["artifact"] = stored["artifact"]
+            payload["message"] = (
+                "成片已在你的电脑上完成，并作为**本地文件**登记（未上传云端，不占云端容量）"
+            )
+            payload["local_path"] = str(local.get("path") or "")
+            return json.dumps(payload, ensure_ascii=False)
+
         fetched = fetch_local_artifact(
             account_id=account_id, artifact_path=str(local.get("path") or "")
         )

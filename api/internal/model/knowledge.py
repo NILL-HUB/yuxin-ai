@@ -22,6 +22,7 @@ class KnowledgeBase(Base):
         Index("knowledge_base_target_tenant_idx", "target_tenant_id"),
         Index("knowledge_base_target_project_idx", "target_project_id"),
         Index("knowledge_base_base_type_idx", "base_type"),
+        Index("knowledge_base_storage_location_idx", "storage_location"),
         # 系统预置成品库每账号至多一个（部分唯一索引，只约束 render_output）
         Index(
             "knowledge_base_render_output_uniq",
@@ -37,6 +38,13 @@ class KnowledgeBase(Base):
     knowledge_scope = Column(String(64), nullable=False, server_default=text("'user_content'::character varying"))
     # 板块类型：决定允许上传的媒体类型（服务端硬约束）；存量库默认 mixed
     base_type = Column(String(32), nullable=False, server_default=text("'mixed'::character varying"))
+    # 存储位置：cloud（云端对象存储，默认）| local（用户本机磁盘，**不占云端容量**）。
+    # 为什么单独一维：base_type 管"允许什么媒体类型"，存储位置管"文件放哪"——
+    # 本地库的文件只存在于用户电脑上（走桌面端读写），服务端只存路径与元数据；
+    # 解析需要字节时按需从本机拉取（见 knowledge_media_extractor_service）。
+    storage_location = Column(
+        String(16), nullable=False, server_default=text("'cloud'::character varying")
+    )
     # 分区模式：none / date_month / date_day / custom
     partition_mode = Column(String(32), nullable=False, server_default=text("'none'::character varying"))
     owner_account_id = Column(UUID, ForeignKey("account.id"), nullable=True)

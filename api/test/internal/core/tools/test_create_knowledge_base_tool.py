@@ -176,3 +176,46 @@ def test_tool_reports_created_knowledge_base_id(monkeypatch):
     )
 
     assert result["knowledge_base_id"] == str(created.id)
+
+
+# ── 存储位置（cloud/local，2026-10-14 用户需求：本地库不占云端容量） ──────────────
+
+
+def test_create_knowledge_base_passes_storage_location(monkeypatch):
+    account = SimpleNamespace(id=uuid4())
+    service = _FakeKnowledgeBaseService()
+    _patch(monkeypatch, account=account, service=service)
+
+    payload = json.loads(
+        create_knowledge_base()._run(
+            name="视频创作素材-本机",
+            base_type="mixed",
+            storage_location="local",
+            account_id=str(uuid4()),
+        )
+    )
+
+    assert payload["ok"] is True
+    assert service.calls[0]["storage_location"] == "local"
+
+
+def test_create_knowledge_base_rejects_unknown_storage_location(monkeypatch):
+    _patch(monkeypatch, account=SimpleNamespace(id=uuid4()), service=_FakeKnowledgeBaseService())
+
+    payload = json.loads(
+        create_knowledge_base()._run(
+            name="x", storage_location="disk", account_id=str(uuid4())
+        )
+    )
+
+    assert payload["ok"] is False
+    assert "存储位置" in payload["error"]
+
+
+def test_create_knowledge_base_defaults_to_cloud(monkeypatch):
+    service = _FakeKnowledgeBaseService()
+    _patch(monkeypatch, account=SimpleNamespace(id=uuid4()), service=service)
+
+    json.loads(create_knowledge_base()._run(name="云端库", account_id=str(uuid4())))
+
+    assert service.calls[0]["storage_location"] == "cloud"

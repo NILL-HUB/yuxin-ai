@@ -197,6 +197,9 @@ class ListKnowledgeBaseDocumentsTool(BaseTool):
                         "id": str(kb_id),
                         "name": getattr(base, "name", "") or "",
                         "base_type": getattr(base, "base_type", "") or "",
+                        # 存储位置（cloud/local）：本地库的文件在用户电脑上、不占云端容量，
+                        # 小钰据此决定取料方式（本机任务直接吃本机路径，省一次往返）
+                        "storage_location": getattr(base, "storage_location", "") or "cloud",
                     },
                     "count": len(items),
                     "documents": items,

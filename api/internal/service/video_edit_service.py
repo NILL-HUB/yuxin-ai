@@ -199,6 +199,9 @@ class VideoEditService:
         name: str,
         base: Any = None,
         media_type: str = "video",
+        device_local_path: str = "",
+        device_id: str = "",
+        size_bytes: int = 0,
     ) -> dict:
         """把剪辑产物写入知识库（默认成品库；`base` 可指定，用于把加工后的素材放回素材库）。
 
@@ -214,6 +217,9 @@ class VideoEditService:
         document = service.store_render_output(
             account=account, video_path=video_path, name=name, base=base,
             media_type=media_type,
+            device_local_path=device_local_path,
+            device_id=device_id,
+            size_bytes=size_bytes,
         )
         result = {"document_id": str(document.id)}
         artifact = service.build_output_artifact(document)
@@ -633,16 +639,45 @@ class VideoEditService:
         self,
         *,
         account: Any,
-        content: bytes,
+        content: bytes = b"",
         name: str,
         base: Any = None,
         media_type: str = "video",
+        device_local_path: str = "",
+        device_id: str = "",
+        size_bytes: int = 0,
     ) -> dict[str, Any]:
-        """把本机回传的产物字节写入知识库（默认成品库；`base` 可指定目标知识库）。
+        """把本机回传的产物写入知识库（默认成品库；`base` 可指定目标知识库）。
 
         `base` 用于素材加工：去水印/提清晰度/抽音频的产物应回到**用户素材库**，
         便于直接当剪辑素材或 BGM 复用（而非混进成品库）。
+
+        **本地库（base.storage_location=local）**：产物本来就在用户电脑上，直接登记
+        `device_local_path`（不传云端、不占云端容量）；此时 `content` 可以为空——
+        调用方无需把大文件读回服务端。跨设备不可用、解析按需拉取，属既定取舍。
         """
+        is_local_target = (
+            str(getattr(base, "storage_location", "") or "cloud") == "local"
+        )
+        if is_local_target:
+            if not str(device_local_path or "").strip():
+                raise VideoEditError("本地库产物缺少本机路径（device_local_path）")
+            with tempfile.TemporaryDirectory(prefix="video-finish-store-") as work:
+                # 只为满足 store_render_output 的「路径存在」前置：登记的是本机真实路径，
+                # 这里建占位文件仅为通过校验，不读它的内容。
+                suffix = "m4a" if str(media_type) == "audio" else "mp4"
+                placeholder = Path(work) / f"output.{suffix}"
+                placeholder.write_bytes(b"")
+                return self._store_output(
+                    account=account,
+                    video_path=placeholder,
+                    name=name,
+                    base=base,
+                    media_type=media_type,
+                    device_local_path=str(device_local_path).strip(),
+                    device_id=device_id,
+                    size_bytes=size_bytes,
+                )
         if not content:
             raise VideoEditError("本机回传的产物为空")
         with tempfile.TemporaryDirectory(prefix="video-finish-store-") as work:

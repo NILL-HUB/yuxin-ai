@@ -583,3 +583,62 @@ def test_store_render_output_audio_sets_audio_media_type(monkeypatch):
     assert doc.id == "doc-9"
     assert captured["mime_type"] == "audio/mp4"
     assert captured["media_type"] == "audio"
+
+
+# ── 本地知识库产物：不传云端、只登记本机路径（2026-10-14 用户需求） ──────────────
+
+
+def test_store_local_artifact_to_local_base_records_device_path(monkeypatch):
+    """目标库是本地库时：**不读字节内容**，只把本机路径登记为 desktop_local 文件。"""
+    svc = VideoEditService.__new__(VideoEditService)
+    captured = {}
+
+    def fake_store_output(*, account, video_path, name, base=None, media_type="video",
+                          device_local_path="", device_id="", size_bytes=0):
+        captured.update(
+            device_local_path=device_local_path,
+            device_id=device_id,
+            size_bytes=size_bytes,
+            content_bytes=Path(video_path).read_bytes(),
+            media_type=media_type,
+        )
+        return {"document_id": "doc-local"}
+
+    monkeypatch.setattr(svc, "_store_output", fake_store_output)
+    result = svc.store_local_artifact(
+        account=SimpleNamespace(id="acc-1"),
+        name="成片（本地）",
+        base=SimpleNamespace(storage_location="local"),
+        device_local_path=r"D:\Users\me\Videos\成片.mp4",
+        device_id="dev-1",
+        size_bytes=20_000_000,
+    )
+
+    assert result["document_id"] == "doc-local"
+    assert captured["device_local_path"].endswith("成片.mp4")
+    assert captured["device_id"] == "dev-1"
+    assert captured["size_bytes"] == 20_000_000
+    # 关键：不把大文件读回服务端（占位文件为空）
+    assert captured["content_bytes"] == b""
+
+
+def test_store_local_artifact_to_local_base_requires_path(monkeypatch):
+    svc = VideoEditService.__new__(VideoEditService)
+    monkeypatch.setattr(svc, "_store_output", lambda **kw: {"document_id": "x"})
+    with pytest.raises(VideoEditError, match="本机路径"):
+        svc.store_local_artifact(
+            account=SimpleNamespace(id="acc-1"),
+            name="成片",
+            base=SimpleNamespace(storage_location="local"),
+        )
+
+
+def test_store_local_artifact_to_cloud_base_still_requires_bytes(monkeypatch):
+    svc = VideoEditService.__new__(VideoEditService)
+    monkeypatch.setattr(svc, "_store_output", lambda **kw: {"document_id": "x"})
+    with pytest.raises(VideoEditError, match="产物为空"):
+        svc.store_local_artifact(
+            account=SimpleNamespace(id="acc-1"),
+            name="成片",
+            base=SimpleNamespace(storage_location="cloud"),
+        )

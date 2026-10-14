@@ -78,6 +78,14 @@ class CreateKnowledgeBaseInput(BaseModel):
         ),
     )
     description: str = Field("", description="板块描述，可选")
+    storage_location: str = Field(
+        "cloud",
+        description=(
+            "存储位置：cloud（云端，默认，占云端容量、任何端可访问）或 "
+            "local（用户本机磁盘，不占云端容量，仅在该电脑上可用；"
+            "适合成片/草稿等大文件）"
+        ),
+    )
 
 
 class CreateKnowledgeBaseTool(BaseTool):
@@ -86,8 +94,9 @@ class CreateKnowledgeBaseTool(BaseTool):
     name: str = "create_knowledge_base"
     description: str = (
         "当用户明确要求创建/新建知识库、素材库、资料库板块时调用。"
-        "支持指定板块类型（document/image/video/audio/mixed）与分区模式"
-        "（none/date_month/date_day/custom），仅能为当前登录用户创建其私有板块。"
+        "支持指定板块类型（document/image/video/audio/mixed）、分区模式"
+        "（none/date_month/date_day/custom）与存储位置（cloud 云端 / local 用户本机磁盘，"
+        "后者不占云端容量），仅能为当前登录用户创建其私有板块。"
     )
     args_schema: type[BaseModel] = CreateKnowledgeBaseInput
     account_id: str = ""
@@ -98,6 +107,7 @@ class CreateKnowledgeBaseTool(BaseTool):
         base_type: str = "mixed",
         partition_mode: str = "none",
         description: str = "",
+        storage_location: str = "cloud",
         **kwargs: Any,
     ) -> str:
         normalized_name = str(name or "").strip()
@@ -115,6 +125,19 @@ class CreateKnowledgeBaseTool(BaseTool):
                     "error": (
                         f"不支持的板块类型：{normalized_base_type}，"
                         f"可选值：{list(VALID_BASE_TYPES)}"
+                    ),
+                },
+                ensure_ascii=False,
+            )
+
+        normalized_storage_location = str(storage_location or "cloud").strip().lower()
+        if normalized_storage_location not in {"cloud", "local"}:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": (
+                        f"不支持的存储位置：{normalized_storage_location}，"
+                        "可选值：cloud（云端，默认）/ local（用户本机磁盘，不占云端容量）"
                     ),
                 },
                 ensure_ascii=False,
@@ -156,6 +179,7 @@ class CreateKnowledgeBaseTool(BaseTool):
                 description=str(description or "").strip(),
                 base_type=normalized_base_type,
                 partition_mode=normalized_partition_mode,
+                storage_location=normalized_storage_location,
             )
         except Exception as exc:
             logger.warning("创建知识库失败 name=%s", normalized_name, exc_info=True)

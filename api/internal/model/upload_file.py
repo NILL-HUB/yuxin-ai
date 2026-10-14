@@ -34,6 +34,9 @@ class UploadFile(Base):
     mime_type = Column(String(255), nullable=False, server_default=text("''::character varying"))
     hash = Column(String(255), nullable=False, server_default=text("''::character varying"))
     storage_backend = Column(String(32), nullable=True)
+    # 文件所在设备（仅 desktop_local 用）：本地知识库的文件只存在于某台电脑上，
+    # 多设备时必须知道"该去哪台机器取"（与 desktop_device.device_id 对齐）
+    device_id = Column(String(128), nullable=True)
     updated_at = Column(
         DateTime,
         nullable=False,

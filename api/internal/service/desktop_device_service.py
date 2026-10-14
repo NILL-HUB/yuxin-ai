@@ -173,6 +173,25 @@ class DesktopDeviceService(BaseService):
             return None
         return str(device.bridge_origin).rstrip("/"), token
 
+    def resolve_active_device(self, account_id: UUID) -> DesktopDevice | None:
+        """解析该账号当前可用的设备行（与 resolve_bridge 同口径：默认设备 > 最近活跃，
+        且心跳在租约内）。
+
+        为什么单独暴露：**本地知识库**的文件只存在于某台电脑上，登记时必须知道
+        "文件在哪台机器上"（`upload_file.device_id`）——只拿 origin/token 不足以表达归属。
+        """
+        lease_threshold = _utcnow_naive() - timedelta(seconds=DEVICE_ONLINE_TTL_SECONDS)
+        return (
+            self.db.session.query(DesktopDevice)
+            .filter(
+                DesktopDevice.account_id == account_id,
+                DesktopDevice.status == "online",
+                DesktopDevice.last_seen_at >= lease_threshold,
+            )
+            .order_by(DesktopDevice.is_default.desc(), DesktopDevice.last_seen_at.desc())
+            .first()
+        )
+
     def resolve_bridge_for(self, account_id: UUID, device_id: str) -> tuple[str, str] | None:
         """解析**指定设备**的 bridge (origin, token)；不存在/非本人/离线返回 None。
 

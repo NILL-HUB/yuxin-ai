@@ -23,6 +23,7 @@ from internal.entity.knowledge_entity import (
     PartitionMode,
     VisibilityScope,
 )
+from internal.entity.storage_location_entity import StorageLocation
 from internal.entity.upload_file_entity import allowed_extensions_for_base_type, media_type_for_extension
 from internal.exception import ForbiddenException, FailException, NotFoundException, ValidateErrorException
 from internal.lib.helper import datetime_to_timestamp, escape_like_pattern
@@ -90,6 +91,7 @@ class KnowledgeBaseService(BaseService):
         description: str = "",
         base_type: str = KnowledgeBaseType.MIXED.value,
         partition_mode: str = PartitionMode.NONE.value,
+        storage_location: str = StorageLocation.CLOUD.value,
     ) -> KnowledgeBase:
         if operation_context != OperationContext.USER.value:
             raise ForbiddenException("用户资料库必须在普通用户上下文创建")
@@ -114,6 +116,7 @@ class KnowledgeBaseService(BaseService):
             created_from=created_from,
             base_type=base_type,
             partition_mode=partition_mode,
+            storage_location=storage_location,
         )
 
     def create_user_memory_base(
@@ -373,9 +376,15 @@ class KnowledgeBaseService(BaseService):
         created_from: str,
         base_type: str = KnowledgeBaseType.MIXED.value,
         partition_mode: str = PartitionMode.NONE.value,
+        storage_location: str = StorageLocation.CLOUD.value,
     ) -> KnowledgeBase:
         if not name or not name.strip():
             raise ValidateErrorException("知识库名称不能为空")
+        if storage_location not in {member.value for member in StorageLocation}:
+            raise ValidateErrorException(
+                f"不支持的存储位置：{storage_location}",
+                {"storage_location": [f"可选值：{[m.value for m in StorageLocation]}"]},
+            )
         duplicated = self.db.session.query(KnowledgeBase).filter_by(
             name=name,
             knowledge_scope=knowledge_scope,
@@ -391,6 +400,7 @@ class KnowledgeBaseService(BaseService):
             knowledge_scope=knowledge_scope,
             base_type=base_type,
             partition_mode=partition_mode,
+            storage_location=storage_location,
             owner_account_id=owner_account_id,
             owner_admin_user_id=owner_admin_user_id,
             operation_context=operation_context,
@@ -471,6 +481,68 @@ class KnowledgeBaseService(BaseService):
 
         return document
 
+    def _store_local_desktop_artifact(
+        self,
+        *,
+        account: Account,
+        knowledge_base: KnowledgeBase,
+        local_path: str,
+        name: str,
+        media_type: str,
+        device_id: str,
+        size_bytes: int,
+    ) -> KnowledgeDocument:
+        """登记「产物在用户电脑上」的文档记录（不传云端）。
+
+        只建 `upload_file{storage_backend='desktop_local', key=本机绝对路径, device_id}`
+        与文档记录（不触发云端索引——解析需要字节时按需从本机拉取，见 B3）。
+        """
+        path_text = str(local_path or "").strip()
+        if not path_text:
+            raise ValidateErrorException("本地库产物缺少本机路径，无法登记")
+        extension = path_text.rsplit(".", 1)[-1].lower() if "." in path_text else ""
+        upload_file = self.create(
+            UploadFile,
+            account_id=account.id,
+            name=name,
+            key=path_text,
+            size=int(size_bytes or 0),
+            extension=extension,
+            mime_type="audio/mp4" if media_type == DocumentMediaType.AUDIO.value else "video/mp4",
+            hash="",
+            storage_backend="desktop_local",
+            device_id=str(device_id or "").strip() or None,
+        )
+        document = self.create(
+            KnowledgeDocument,
+            knowledge_base_id=knowledge_base.id,
+            owner_account_id=account.id,
+            name=name,
+            content_type="document",
+            source_type=KnowledgeCreatedFrom.RENDER_OUTPUT.value,
+            source_id=str(upload_file.id),
+            upload_file_id=upload_file.id,
+            partition_id=None,
+            media_type=media_type,
+            parse_profile={},
+            metadata_={
+                "upload_file_id": str(upload_file.id),
+                "operation_context": OperationContext.USER.value,
+                "storage_location": StorageLocation.LOCAL.value,
+                "local_path": path_text,
+                "device_id": str(device_id or ""),
+            },
+            character_count=0,
+            status=DocumentStatus.COMPLETED.value,
+        )
+        logger.info(
+            "本地库产物已登记（未上传云端）kb=%s document=%s device=%s",
+            knowledge_base.id,
+            document.id,
+            device_id,
+        )
+        return document
+
     def store_render_output(
         self,
         *,
@@ -479,6 +551,9 @@ class KnowledgeBaseService(BaseService):
         name: str,
         base: KnowledgeBase | None = None,
         media_type: str = DocumentMediaType.VIDEO.value,
+        device_local_path: str = "",
+        device_id: str = "",
+        size_bytes: int = 0,
     ) -> KnowledgeDocument:
         """把渲染/加工产物写入知识库并建索引（设计 §4）。
 
@@ -497,6 +572,20 @@ class KnowledgeBaseService(BaseService):
             raise NotFoundException(f"渲染产物不存在：{path}")
 
         knowledge_base = base or self.get_or_create_render_output_base(account)
+
+        # **本地库**（storage_location=local）：产物已生成在用户电脑上，直接登记本机路径，
+        # **不上传云端**——这正是用户要的「存本地不占云端容量」；大文件（成片/草稿）也免去
+        # 一次上传+一次下载。代价：文件只在设备上，解析需按需拉取、跨设备不可用。
+        if (getattr(knowledge_base, "storage_location", "") or "cloud") == StorageLocation.LOCAL.value:
+            return self._store_local_desktop_artifact(
+                account=account,
+                knowledge_base=knowledge_base,
+                local_path=str(device_local_path or video_path),
+                name=(name or path.stem),
+                media_type=media_type,
+                device_id=device_id,
+                size_bytes=size_bytes,
+            )
 
         content = path.read_bytes()
         # 成品是系统写入，按设计 §6.3 走「宽让」配额：剩余 > 0 即放行（允许溢出），
@@ -775,6 +864,7 @@ class KnowledgeBaseService(BaseService):
             description=req.description.data or "",
             base_type=self._req_value(req, "base_type", KnowledgeBaseType.MIXED.value),
             partition_mode=self._req_value(req, "partition_mode", PartitionMode.NONE.value),
+            storage_location=self._req_value(req, "storage_location", StorageLocation.CLOUD.value),
         )
 
         # 2.将图标 URL 写入 settings JSONB 字段

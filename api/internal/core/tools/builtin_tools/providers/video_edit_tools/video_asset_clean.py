@@ -175,6 +175,47 @@ class VideoAssetCleanTool(BaseTool):
                 {"ok": False, "error": f"产物落库知识库不可用：{exc}"}, ensure_ascii=False
             )
 
+        # **本地库**（目标库 storage_location=local）：加工产物已在本机，直接登记本机路径，
+        # 不取回字节、不上传云端（省云端容量；大文件免去上传+下载往返）。
+        if str(getattr(base, "storage_location", "") or "cloud") == "local":
+            from app.http.module import injector as _injector
+            from internal.service.desktop_device_service import DesktopDeviceService
+
+            device = None
+            try:
+                device = _injector.get(DesktopDeviceService).resolve_active_device(account.id)
+            except Exception:  # noqa: BLE001
+                logger.warning("解析本机设备失败（device_id 留空）", exc_info=True)
+            try:
+                stored = service.store_local_artifact(
+                    account=account,
+                    name=clean_payload["name"],
+                    base=base,
+                    device_local_path=str(local.get("path") or ""),
+                    device_id=str(getattr(device, "device_id", "") or ""),
+                    size_bytes=int(local.get("size_bytes") or 0),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("加工产物登记到本地库失败", exc_info=True)
+                return json.dumps(
+                    {"ok": False, "error": f"产物已在本机生成，但登记到本地库失败：{exc}"},
+                    ensure_ascii=False,
+                )
+            payload_local: dict[str, Any] = {
+                "ok": True,
+                "document_id": stored.get("document_id"),
+                "message": "素材已加工完成并登记为**本地文件**（未上传云端，不占云端容量）",
+                "local_path": str(local.get("path") or ""),
+            }
+            if stored.get("artifact"):
+                payload_local["artifact"] = stored["artifact"]
+            if local.get("audio_path"):
+                payload_local["audio_local_path"] = str(local["audio_path"])
+                payload_local["audio_hint"] = (
+                    "音频也在本机（未上传）：需要当 BGM 时，把该路径作为本机任务输入即可"
+                )
+            return json.dumps(payload_local, ensure_ascii=False)
+
         audio_path = str(local.get("audio_path") or "")
         fetched = fetch_local_artifact(
             account_id=account_id,
