@@ -147,7 +147,7 @@ const finish = () => {
   setNav(pickedNav.value)
   setTheme(pickedTheme.value)
   completeOnboarding()
-  void router.replace({ path: '/m/sessions' })
+  void router.replace({ path: '/m/chat' })
 }
 
 onMounted(() => {

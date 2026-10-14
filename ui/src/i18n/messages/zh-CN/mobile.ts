@@ -16,6 +16,14 @@ export default {
     cloud: '云端',
     unknownDevice: '未知设备',
   },
+  chat: {
+    history: '会话历史',
+    newChat: '新会话',
+    placeholder: '发消息…',
+    empty: '还没有开始对话',
+    emptyHint: '在 {place} 说点什么，小钰就会开始干活。',
+    switchHint: '在「我的」切换',
+  },
   sessions: {
     title: '会话',
     untitled: '未命名会话',

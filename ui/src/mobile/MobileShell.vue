@@ -77,13 +77,17 @@ const drawerOpen = ref(false)
 provide(MOBILE_SHELL_CONTEXT, { openDrawer: () => (drawerOpen.value = true) })
 
 const navItems = [
-  { key: 'sessions', label: 'mobile.shell.sessions', to: '/m/sessions', icon: 'icon-message' },
+  { key: 'chat', label: 'mobile.shell.sessions', to: '/m/chat', icon: 'icon-message' },
   { key: 'notifications', label: 'mobile.shell.notifications', to: '/m/notifications', icon: 'icon-notification' },
   { key: 'devices', label: 'mobile.shell.devices', to: '/m/devices', icon: 'icon-computer' },
   { key: 'mine', label: 'mobile.shell.mine', to: '/m/mine', icon: 'icon-user' },
 ] as const
 
-const isActive = (to: string) => route.path.startsWith(to)
+// 「对话」域包含消息流与其历史列表，两者都视为同域高亮
+const isActive = (to: string) =>
+  to === '/m/chat'
+    ? route.path.startsWith('/m/chat') || route.path.startsWith('/m/sessions')
+    : route.path.startsWith(to)
 
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
 

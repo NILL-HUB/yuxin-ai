@@ -16,6 +16,14 @@ export default {
     cloud: 'Cloud',
     unknownDevice: 'Unknown device',
   },
+  chat: {
+    history: 'Chat history',
+    newChat: 'New chat',
+    placeholder: 'Message…',
+    empty: 'No conversation yet',
+    emptyHint: 'Say something on {place} and the agent gets to work.',
+    switchHint: 'switch in Me',
+  },
   sessions: {
     title: 'Chats',
     untitled: 'Untitled chat',

@@ -164,7 +164,12 @@ const router = createRouter({
       component: () => import('@/mobile/MobileShell.vue'),
       meta: { requiresAuth: true },
       children: [
-        { path: '', redirect: '/m/sessions' },
+        { path: '', redirect: '/m/chat' },
+        {
+          path: 'chat',
+          name: 'mobile-chat',
+          component: () => import('@/mobile/MobileChat.vue'),
+        },
         {
           path: 'sessions',
           name: 'mobile-sessions',

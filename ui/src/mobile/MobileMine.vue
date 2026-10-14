@@ -138,7 +138,11 @@ const ensureAccount = async () => {
 
 const openPlace = (item: ConversationPlacement) => {
   setPlace(item.type === 'cloud' ? 'cloud' : item.device_id || 'cloud')
-  void router.push({ path: '/m/sessions' })
+  // 切换位置后进入消息流：打开该位置的最后一次会话
+  void router.push({
+    path: '/m/chat',
+    query: { device_id: item.type === 'cloud' ? '' : item.device_id || '' },
+  })
 }
 
 const toggleNav = () => {
