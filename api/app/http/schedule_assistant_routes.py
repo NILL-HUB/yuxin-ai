@@ -1,4 +1,6 @@
 """定时任务与助手路由模块（从 asgi_app.py 拆分）：/schedule-tasks*、/assistant-agent*、/openapi/*。"""
+import logging
+import re
 from dataclasses import asdict
 from types import SimpleNamespace
 from uuid import UUID
@@ -18,19 +20,41 @@ from app.http.support import (
     _to_thread,
 )
 
-def _wrap_with_running_mark(iterator, service, conversation_id: str):
-    """SSE 生命周期的会话运行标记（先标记、finally 清除）。
+logger = logging.getLogger(__name__)
 
-    覆盖 `AssistantAgentService.chat` 的全部执行分支；清除发生在流正常结束或
-    客户端断开（GeneratorExit）时，另有 TTL 兜底防进程异常。
+_SSE_CONVERSATION_ID_PATTERN = re.compile(r'"conversation_id":\s*"([0-9a-fA-F-]{36})"')
+
+
+def _wrap_with_running_mark(iterator, service, conversation_id: str):
+    """SSE 生命周期的会话运行标记（覆盖 service 内全部分支）。
+
+    - 已有会话：进入流前即标记；
+    - **首轮（服务端新建会话）**：请求里没有 conversation_id，从流事件中
+      解析出服务端下发的会话 id 后补标记（首个携带 id 的事件通常是
+      agent_message / agent_end 之前的早期事件）；
+    - 清除：流正常结束或客户端断开（GeneratorExit）时立即清除，
+      另有 TTL 兜底防进程异常。
     """
-    if conversation_id:
-        service.mark_conversation_running(conversation_id)
+    marked_id = conversation_id or ""
+    if marked_id:
+        service.mark_conversation_running(marked_id)
     try:
-        yield from iterator
+        for chunk in iterator:
+            if not marked_id:
+                text = (
+                    chunk
+                    if isinstance(chunk, str)
+                    else chunk.decode("utf-8", "ignore") if isinstance(chunk, (bytes, bytearray)) else ""
+                )
+                if text:
+                    hit = _SSE_CONVERSATION_ID_PATTERN.search(text)
+                    if hit:
+                        marked_id = hit.group(1)
+                        service.mark_conversation_running(marked_id)
+            yield chunk
     finally:
-        if conversation_id:
-            service.unmark_conversation_running(conversation_id)
+        if marked_id:
+            service.unmark_conversation_running(marked_id)
 
 
 _registered = False
