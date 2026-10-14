@@ -103,6 +103,7 @@ export default  {
       toolRunning: '正在使用{tool}',
       actionLoginHint: '需要先登录{platform}，我才能读你账号里的作品（或帮你发布）。',
       actionLoginButton: '打开登录',
+      actionLoginQrAlt: '登录二维码',
       actionLoginOpening: '已打开登录窗口，请用手机 App 扫码…',
       actionLoginSuccess: '{platform} 已登录，我继续。',
       actionLoggedIn: '{platform} 已登录',
@@ -168,7 +169,7 @@ export default  {
     deepThinking: {
       collapse: '收起思考过程',
       thinking: '思考中...',
-      finished: '已深度思考 ({latency}s)',
+      finished: '已深度思考 ({latency})',
       waiting: '正在深度思考，请稍候...',
     },
     gallery: {

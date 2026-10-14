@@ -34,9 +34,18 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   clearCredential: () => ipcRenderer.invoke('desktop:clear-credential'),
   registerDevice: () => ipcRenderer.invoke('desktop:register-device'),
   // 平台登录态（小红书等）：扫码窗口采集 → 服务端加密存储；后续任务带登录态执行
-  platformLogin: (platform) => ipcRenderer.invoke('platform:login', { platform }),
+  // wait=false：打开即返回，调用方改为轮询登录态/二维码（对话内动作卡用）
+  platformLogin: (platform, options) =>
+    ipcRenderer.invoke('platform:login', { platform, wait: !(options && options.wait === false) }),
   platformLogout: (platform) => ipcRenderer.invoke('platform:logout', { platform }),
   platformSessions: () => ipcRenderer.invoke('platform:list'),
+  // 登录终态推送（登录成功 / 用户关闭窗口）：轮询看不到「窗口已关闭」这个终态
+  onPlatformLoginResult: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('platform:login-result', listener)
+    return () => ipcRenderer.removeListener('platform:login-result', listener)
+  },
   getWorkerVersions: () => ipcRenderer.invoke('desktop:worker-versions'),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('desktop:set-launch-at-login', enabled),
   getLaunchAtLogin: () => ipcRenderer.invoke('desktop:get-launch-at-login'),

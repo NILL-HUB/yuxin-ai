@@ -103,6 +103,8 @@ def test_save_session_upserts_existing_row():
         device_id="dev-old",
         last_verified_at=None,
         last_error="登录态已失效",
+        qr_image="",
+        qr_updated_at=None,
     )
     session = _SessionStub([_QueryStub(one_or_none_result=existing)])
 
@@ -156,6 +158,8 @@ def test_list_sessions_is_masked_and_includes_placeholders():
         device_id="dev-1",
         last_verified_at=None,
         last_error="",
+        qr_image="",
+        qr_updated_at=None,
     )
     session = _SessionStub([_QueryStub(all_result=[row])])
 
@@ -176,7 +180,7 @@ def test_list_sessions_is_masked_and_includes_placeholders():
 def test_mark_expired_and_touch_verified_semantics():
     row = SimpleNamespace(
         platform="xhs", status="active", storage_state_encrypted="gAAAA", device_id="d",
-        last_verified_at=None, last_error="",
+        last_verified_at=None, last_error="", qr_image="", qr_updated_at=None,
     )
     # 每次调用都会重新查一次行（服务内部 _get_row）→ 每次给一个 stub
     service = _service(
@@ -195,7 +199,7 @@ def test_mark_expired_and_touch_verified_semantics():
 def test_delete_session_removes_row():
     row = SimpleNamespace(
         platform="xhs", status="active", storage_state_encrypted="gAAAA", device_id="d",
-        last_verified_at=None, last_error="",
+        last_verified_at=None, last_error="", qr_image="", qr_updated_at=None,
     )
     session = _SessionStub([_QueryStub(one_or_none_result=row)])
     assert _service(session).delete_session(account_id=uuid4(), platform="xhs") is True
@@ -228,3 +232,40 @@ def test_platform_catalog_only_exposes_enabled_platforms():
     assert xhs["name"] == "小红书"
     assert xhs["login_url"].startswith("https://www.xiaohongshu.com")
     assert "web_session" in xhs["login_cookie_names"]
+
+
+# ── 登录二维码镜像（2026-10-14：让用户在对话内直接扫码） ──────────────────────
+
+_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
+
+
+def test_save_qr_allows_upload_before_login_and_is_returned_masked():
+    """允许「先有二维码后有登录态」：桌面端可能在用户扫码前就上报；二维码要给前端（供扫码）。"""
+    session = _SessionStub([_QueryStub(one_or_none_result=None)])
+    result = _service(session).save_session  # noqa: F841  (确保服务可构造)
+    service = _service(session)
+    saved = service.save_qr(account_id=uuid4(), platform="xhs", qr_image=_DATA_URL)
+
+    assert saved["qr_image"] == _DATA_URL
+    assert saved["logged_in"] is False  # 未完成登录前不算已登录
+    row = session.added[0]
+    assert row.qr_image == _DATA_URL
+    assert row.status == "expired"
+
+
+def test_save_qr_rejects_non_image_payload():
+    with pytest.raises(ValidateErrorException):
+        _service(_SessionStub()).save_qr(
+            account_id=uuid4(), platform="xhs", qr_image="https://example.com/qr.png"
+        )
+
+
+def test_clear_qr_removes_one_time_image():
+    row = SimpleNamespace(
+        platform="xhs", status="expired", storage_state_encrypted="", device_id="d",
+        last_verified_at=None, last_error="", qr_image=_DATA_URL, qr_updated_at=None,
+    )
+    service = _service(_SessionStub([_QueryStub(one_or_none_result=row)]))
+    service.clear_qr(account_id=uuid4(), platform="xhs")
+    assert row.qr_image == ""
+    assert row.qr_updated_at is None

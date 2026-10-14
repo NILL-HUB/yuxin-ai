@@ -48,18 +48,38 @@ describe('ChatToolCallCard user_action', () => {
     await button.trigger('click')
     await flushPromises()
 
-    expect(platformLogin).toHaveBeenCalledWith('xhs')
-    expect(wrapper.text()).toContain('小红书 已登录')
+    expect(platformLogin).toHaveBeenCalledWith('xhs', { wait: false })
+    // 非阻塞：点完只是「窗口已打开」，登录态等推送/轮询——卡片先提示扫码
+    expect(wrapper.text()).toContain('请用手机 App 扫码')
   })
 
   it('shows a readable note when the user closes the sign-in window', async () => {
-    platformLogin.mockResolvedValue({ ok: false, reason: 'window_closed' })
+    let pushResult: ((payload: Record<string, unknown>) => void) | null = null
+    Object.defineProperty(window, 'yujianwoDesktop', {
+      value: {
+        platformLogin,
+        platformSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+        onPlatformLoginResult: (cb: (payload: Record<string, unknown>) => void) => {
+          pushResult = cb
+          return () => {
+            pushResult = null
+          }
+        },
+      },
+      configurable: true,
+    })
+    platformLogin.mockResolvedValue({ ok: true, opened: true })
     const wrapper = mount(ChatToolCallCard, {
       props: { payload: payload({ type: 'platform_login', platform: 'xhs', platform_name: '小红书' }) },
       global: { stubs: { 'a-button': ButtonStub } },
     })
     await flushPromises()
     await wrapper.find('[data-test="chat-tool-call-action"] button').trigger('click')
+    await flushPromises()
+
+    // 关窗是终态：必须由推送告知（轮询只会一直看到「未登录」）
+    expect(pushResult).toBeTruthy()
+    pushResult!({ platform: 'xhs', logged_in: false, reason: 'window_closed' })
     await flushPromises()
 
     expect(wrapper.text()).toContain('已取消登录')
@@ -85,4 +105,55 @@ describe('ChatToolCallCard user_action', () => {
 
     expect(wrapper.find('[data-test="chat-tool-call-action"]').exists()).toBe(false)
   })
+})
+
+describe('ChatToolCallCard 二维码镜像', () => {
+  const sessions = vi.fn()
+  let loginPush: ((payload: Record<string, unknown>) => void) | null = null
+  beforeEach(() => {
+    vi.clearAllMocks()
+    loginPush = null
+    Object.defineProperty(window, 'yujianwoDesktop', {
+      value: {
+        platformLogin,
+        platformSessions: sessions,
+        onPlatformLoginResult: (cb: (payload: Record<string, unknown>) => void) => {
+          loginPush = cb
+          return () => {
+            loginPush = null
+          }
+        },
+      },
+      configurable: true,
+    })
+  })
+
+  it('shows the QR mirrored by the desktop and collapses after login', async () => {
+    platformLogin.mockResolvedValue({ ok: true, opened: true })
+    sessions.mockResolvedValue({
+      sessions: [
+        { platform: 'xhs', logged_in: false, qr_image: 'data:image/png;base64,AAA' },
+      ],
+    })
+    const wrapper = mount(ChatToolCallCard, {
+      props: { payload: payload({ type: 'platform_login', platform: 'xhs', platform_name: '小红书' }) },
+      global: { stubs: { 'a-button': ButtonStub } },
+    })
+    await flushPromises()
+    await wrapper.find('[data-test="chat-tool-call-action"] button').trigger('click')
+    await flushPromises()
+
+    // eslint-disable-next-line no-console
+    // 桌面端上报的二维码被镜像到对话内（用户直接扫卡片上的码）
+    const qr = wrapper.find('[data-test="chat-tool-call-qr"]')
+    expect(qr.exists()).toBe(true)
+    expect(qr.attributes('src')).toContain('data:image/png;base64')
+
+    // 登录成功由推送告知 → 收起二维码并给出结论
+    loginPush!({ platform: 'xhs', logged_in: true })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="chat-tool-call-qr"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('小红书 已登录')
+  }, 15000)
 })

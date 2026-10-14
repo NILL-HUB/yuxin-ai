@@ -137,6 +137,44 @@ def register_routes(quart_app):
             )
         return a._ok({"platform": platform, "removed": bool(removed)})
 
+    @quart_app.post("/platform-sessions/<string:platform>/qr")
+    async def async_save_platform_qr(platform: str) -> Response:
+        """桌面端上报登录二维码（data URL）或清除（{"clear": true}）。
+
+        为什么需要：用户在对话里被要求扫码时，二维码应当**就在眼前**（动作卡内），
+        而不是让他去别的窗口找。二维码是一次性临时图，登录完成/取消即清。
+        """
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        from internal.exception import ValidateErrorException
+        from internal.service import PlatformSessionService
+
+        service = a._get_service(PlatformSessionService)
+        try:
+            if payload.get("clear"):
+                await a._to_thread(service.clear_qr, account_id=account.id, platform=platform)
+                session = await a._to_thread(
+                    service.get_session, account_id=account.id, platform=platform
+                )
+                return a._ok(session)
+            image = str(payload.get("qr_image") or "").strip()
+            if not image:
+                return a._json_resp(
+                    code="validate_error", message="qr_image 不能为空", data={}, status=400
+                )
+            session = await a._to_thread(
+                service.save_qr, account_id=account.id, platform=platform, qr_image=image
+            )
+        except ValidateErrorException as exc:
+            return a._json_resp(
+                code="validate_error", message=str(exc.message), data={}, status=400
+            )
+        return a._ok(session)
+
     @quart_app.post("/platform-sessions/<string:platform>/expire")
     async def async_expire_platform_session(platform: str) -> Response:
         """标记登录态失效（带登录态执行的任务判定 401/跳登录页时调用）。"""

@@ -50,6 +50,11 @@ class PlatformSession(db.Model):
     storage_state_encrypted = Column(Text, nullable=False, server_default=text("''::text"))
     # 采集该登录态的桌面设备（多设备时必须知道会话在哪台机器上）
     device_id = Column(String(128), nullable=False, server_default=text("''::character varying"))
+    # 登录二维码（data URL 文本）：桌面端把登录窗口里的二维码截图上报，前端在**对话内**
+    # 直接展示让用户扫；登录成功/窗口关闭即清空。存文本而非对象存储：一次扫码的临时图，
+    # 不值得走资产链路（也避免用户扫码前就产生云端资产）。
+    qr_image = Column(Text, nullable=False, server_default=text("''::text"))
+    qr_updated_at = Column(DateTime, nullable=True)
     last_verified_at = Column(DateTime, nullable=True)
     last_error = Column(Text, nullable=False, server_default=text("''::text"))
     created_at = Column(

@@ -34,6 +34,7 @@ const {
 } = require('./platform-login')
 const {
   buildExtractionScript,
+  buildQrRectScript,
   collectNoteLinks,
   looksLikeLoginRequired,
   resolveWorksUrls,
@@ -226,6 +227,8 @@ async function callLocalWorker(baseUrl, token, payload) {
 // 采集到的 storage_state 加密上报服务端（/platform-sessions），后续「读自己作品 / 半自动发布」
 // 都在本机带登录态执行。判定与构造逻辑在 platform-login.js（纯函数，node --test 覆盖）。
 let platformLoginWindow = null
+// 二维码镜像刷新间隔：平台二维码通常 1~2 分钟过期，20s 一刷既能跟上轮换又不刷屏
+const PLATFORM_QR_REFRESH_INTERVAL_MS = 20_000
 
 async function fetchPlatformCatalog() {
   const accessToken = credentialStore ? credentialStore.load() : null
@@ -281,7 +284,7 @@ async function uploadPlatformSession(platform, storageState) {
  *
  * 返回 {ok, platform, logged_in, reason}；窗口被用户手动关闭视为取消（reason=window_closed）。
  */
-async function openPlatformLoginWindow(platformKey) {
+async function openPlatformLoginWindow(platformKey, { wait = true } = {}) {
   const key = String(platformKey || '').trim().toLowerCase()
   if (!key) return { ok: false, reason: 'platform_required' }
   if (platformLoginWindow && !platformLoginWindow.isDestroyed()) {
@@ -310,10 +313,18 @@ async function openPlatformLoginWindow(platformKey) {
 
   let settled = false
   let pollTimer = null
+  const broadcastLoginResult = (payload) => {
+    // 登录终态推送（与 desktop:update-status 同款模式）：轮询只能看到「还没登录」，
+    // 关闭窗口这个终态必须主动告知，否则卡片会一直转圈。
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('platform:login-result', payload)
+    }
+  }
   const finish = (result) => {
     if (settled) return
     settled = true
     if (pollTimer) clearInterval(pollTimer)
+    broadcastLoginResult(result)
     if (platformLoginWindow && !platformLoginWindow.isDestroyed()) {
       platformLoginWindow.close()
     }
@@ -321,8 +332,19 @@ async function openPlatformLoginWindow(platformKey) {
     return result
   }
 
-  const result = await new Promise((resolve) => {
+  let qrTimer = null
+  const stopQrLoop = () => {
+    if (qrTimer) clearInterval(qrTimer)
+    qrTimer = null
+    void uploadPlatformQr(key, '') // 窗口结束即清二维码（一次性临时图）
+  }
+
+  // wait=false：窗口在后台继续跑，调用方（对话内动作卡）改为轮询登录态与二维码。
+  // 为什么需要：阻塞到窗口关闭的返回值让「卡片里显示二维码」永远来不及——用户扫码期间
+  // 卡片拿不到任何信息；打开即返回 + 轮询才能让二维码在对话里实时可见。
+  const loginPromise = new Promise((resolve) => {
     win.on('closed', () => {
+      stopQrLoop()
       resolve(finish({ ok: false, platform: key, logged_in: false, reason: 'window_closed' }))
     })
 
@@ -359,6 +381,7 @@ async function openPlatformLoginWindow(platformKey) {
           )
           return
         }
+        stopQrLoop()
         resolve(finish({ ok: true, platform: key, logged_in: true, session: uploaded.data }))
       } catch (err) {
         console.warn(`[desktop] 平台登录轮询失败: ${err && err.message ? err.message : err}`)
@@ -371,8 +394,22 @@ async function openPlatformLoginWindow(platformKey) {
     })
     pollTimer = setInterval(() => void poll(), PLATFORM_LOGIN_POLL_INTERVAL_MS)
     if (typeof pollTimer.unref === 'function') pollTimer.unref()
+
+    // 二维码镜像：页面加载后先等一拍再采（二维码要等页面渲染出来），之后周期刷新
+    setTimeout(() => {
+      if (!win.isDestroyed()) void captureAndUploadQr(win, key)
+    }, 1500)
+    qrTimer = setInterval(() => {
+      if (!win.isDestroyed()) void captureAndUploadQr(win, key)
+    }, PLATFORM_QR_REFRESH_INTERVAL_MS)
+    if (typeof qrTimer.unref === 'function') qrTimer.unref()
   })
-  return result
+  if (!wait) {
+    // 立即返回：窗口与二维码采集在后台继续；登录完成/关闭由轮询方感知
+    void loginPromise
+    return { ok: true, platform: key, opened: true }
+  }
+  return await loginPromise
 }
 
 /**
@@ -444,6 +481,59 @@ async function fetchPlatformWorks(payload) {
     return { ok: false, error: 'no_notes_found', platform, attempts }
   } finally {
     if (!win.isDestroyed()) win.destroy()
+  }
+}
+
+async function uploadPlatformQr(platform, qrImage) {
+  const accessToken = credentialStore ? credentialStore.load() : null
+  const cfg = syncConfig()
+  const apiBase = cfg && cfg.apiBase
+  if (!accessToken || !apiBase) return { ok: false, reason: 'no_credential' }
+  try {
+    const resp = await fetch(
+      `${apiBase}/platform-sessions/${encodeURIComponent(platform)}/qr`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          'X-Client-Type': 'desktop',
+        },
+        body: JSON.stringify(qrImage ? { qr_image: qrImage } : { clear: true }),
+      },
+    )
+    const json = await resp.json().catch(() => null)
+    if (!resp.ok || !json || json.code !== 'success') {
+      return { ok: false, reason: (json && json.message) || `http_${resp.status}` }
+    }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, reason: err && err.message ? err.message : 'network_error' }
+  }
+}
+
+/**
+ * 采集登录窗口里的二维码并上报（前端在**对话内的动作卡**上直接展示让用户扫）。
+ *
+ * 为什么要把二维码镜像出去：用户在对话里被要求扫码时，二维码应当就在眼前，而不是让他
+ * 去别的窗口找。做法：先按元素 rect 定位二维码（`buildQrRectScript`），截屏后按该 rect
+ * 裁剪——整窗截图里二维码只占一小块，隔着屏幕扫「图里的图」成功率低。
+ * 二维码是一次性临时图：登录成功/窗口关闭即清除（服务端也只在窗口打开期间有值）。
+ */
+async function captureAndUploadQr(win, platform) {
+  try {
+    const raw = await win.webContents.executeJavaScript(buildQrRectScript(), true)
+    const rect = raw && raw !== 'null' ? JSON.parse(raw) : null
+    const image = await win.webContents.capturePage(
+      rect && rect.width > 0 && rect.height > 0 ? rect : undefined,
+    )
+    const png = image.toPNG()
+    if (!png || png.length === 0) return { ok: false, reason: 'empty_capture' }
+    const dataUrl = `data:image/png;base64,${png.toString('base64')}`
+    return await uploadPlatformQr(platform, dataUrl)
+  } catch (err) {
+    console.warn(`[desktop] 采集登录二维码失败（忽略，用户仍可在窗口内扫码）: ${err && err.message}`)
+    return { ok: false, reason: 'capture_failed' }
   }
 }
 
@@ -1032,7 +1122,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('desktop:register-device', () => registerThisDevice())
   // 平台登录态（小红书等）：打开扫码窗口 → 采集 storage_state → 加密上报服务端
   ipcMain.handle('platform:login', (_event, payload) =>
-    openPlatformLoginWindow(payload && payload.platform),
+    openPlatformLoginWindow(payload && payload.platform, {
+      wait: !(payload && payload.wait === false),
+    }),
   )
   ipcMain.handle('platform:logout', (_event, payload) =>
     clearPlatformSession(payload && payload.platform),

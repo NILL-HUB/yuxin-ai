@@ -5,7 +5,7 @@
  * 用户面只显示「中文工具名 + 口语化状态」（工具中文名由后端 `resolve_tool_label`
  * 解析，绝不回退英文原名）；管理端调试面传 `technical` 时展开区额外显示参数与原始结果。
  */
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatCollapsibleCard from './ChatCollapsibleCard.vue'
 import type { TaskProgressPayload } from '@/views/shared/chat-stream'
@@ -86,10 +86,17 @@ const technicalInput = computed(() => JSON.stringify(props.toolInput || {}, null
 //
 // 平台登录由**桌面端**打开真实浏览器窗口完成（登录态留在用户电脑上），前端只负责触发与展示。
 type PlatformDesktopBridge = {
-  platformLogin?: (platform: string) => Promise<{ ok: boolean; reason?: string }>
+  platformLogin?: (
+    platform: string,
+    options?: { wait?: boolean },
+  ) => Promise<{ ok: boolean; reason?: string; opened?: boolean }>
   platformSessions?: () => Promise<{
-    sessions?: Array<{ platform: string; logged_in: boolean }>
+    sessions?: Array<{ platform: string; logged_in: boolean; qr_image?: string }>
   }>
+  /** 登录终态推送（登录成功 / 用户关窗）——轮询看不到「窗口已关闭」 */
+  onPlatformLoginResult?: (
+    callback: (payload: { platform?: string; logged_in?: boolean; reason?: string }) => void,
+  ) => () => void
 }
 const desktopBridge = (window as unknown as { yujianwoDesktop?: PlatformDesktopBridge })
   .yujianwoDesktop
@@ -102,26 +109,81 @@ const actionPlatformName = computed(
 const actionBusy = ref(false)
 const actionNote = ref('')
 const actionDone = ref(false)
+// 二维码镜像：桌面端把登录窗口里的二维码上报到服务端，这里轮询取回并展示，
+// 用户直接在对话里扫；登录成功（或二维码消失）后收起。
+const actionQr = ref('')
+let actionPollTimer: ReturnType<typeof setInterval> | null = null
+
+const stopActionPoll = () => {
+  if (actionPollTimer) clearInterval(actionPollTimer)
+  actionPollTimer = null
+}
+
+const refreshActionState = async () => {
+  if (!desktopBridge?.platformSessions) return
+  try {
+    const data = await desktopBridge.platformSessions()
+    const row = (data?.sessions || []).find((item) => item.platform === actionPlatform.value)
+    if (!row) return
+    actionQr.value = String(row.qr_image || '')
+    if (row.logged_in) {
+      actionDone.value = true
+      actionNote.value = t('chat.progress.actionLoginSuccess', { platform: actionPlatformName.value })
+      stopActionPoll()
+    }
+  } catch {
+    // 轮询失败保持现状（不是关键路径）
+  }
+}
+
+let disposeLoginResult: (() => void) | null = null
+
+const startActionPoll = () => {
+  stopActionPoll()
+  void refreshActionState()
+  actionPollTimer = setInterval(() => void refreshActionState(), 5000)
+  if (!disposeLoginResult && desktopBridge?.onPlatformLoginResult) {
+    disposeLoginResult = desktopBridge.onPlatformLoginResult((payload) => {
+      if (String(payload?.platform || '') !== actionPlatform.value) return
+      stopActionPoll()
+      if (payload?.logged_in) {
+        actionDone.value = true
+        actionQr.value = ''
+        actionNote.value = t('chat.progress.actionLoginSuccess', {
+          platform: actionPlatformName.value,
+        })
+      } else if (payload?.reason === 'window_closed') {
+        actionQr.value = ''
+        actionNote.value = t('chat.progress.actionLoginClosed')
+      }
+    })
+  }
+}
 
 const canRunAction = computed(
   () => actionType.value === 'platform_login' && Boolean(desktopBridge?.platformLogin),
 )
 
+onUnmounted(() => {
+  stopActionPoll()
+  if (disposeLoginResult) disposeLoginResult()
+  disposeLoginResult = null
+})
+
 const runUserAction = async () => {
   if (!canRunAction.value || actionBusy.value) return
   actionBusy.value = true
   actionNote.value = t('chat.progress.actionLoginOpening')
+  // 非阻塞打开：窗口在后台跑，二维码与登录结果都由轮询感知——阻塞式返回会让
+  // 「卡片里显示二维码」永远来不及（用户扫码期间卡片拿不到任何信息）。
+  startActionPoll()
   try {
-    const result = await desktopBridge!.platformLogin!(actionPlatform.value)
-    if (result?.ok) {
-      actionDone.value = true
-      actionNote.value = t('chat.progress.actionLoginSuccess', { platform: actionPlatformName.value })
-    } else if (result?.reason === 'window_closed') {
-      actionNote.value = t('chat.progress.actionLoginClosed')
-    } else {
-      actionNote.value = t('chat.progress.actionLoginFailed', {
-        reason: result?.reason || 'unknown',
-      })
+    const result = await desktopBridge!.platformLogin!(actionPlatform.value, { wait: false })
+    if (!result?.ok) {
+      actionNote.value =
+        result?.reason === 'window_closed'
+          ? t('chat.progress.actionLoginClosed')
+          : t('chat.progress.actionLoginFailed', { reason: result?.reason || 'unknown' })
     }
   } catch {
     actionNote.value = t('chat.progress.actionLoginFailed', { reason: 'unknown' })
@@ -165,6 +227,13 @@ const runUserAction = async () => {
       >
         {{ t('chat.progress.actionLoginButton') }}
       </a-button>
+      <img
+        v-if="actionQr && !actionDone"
+        :src="actionQr"
+        class="chat-tool-call__action-qr"
+        data-test="chat-tool-call-qr"
+        :alt="t('chat.progress.actionLoginQrAlt')"
+      />
       <span v-if="actionNote" class="chat-tool-call__action-note">{{ actionNote }}</span>
       <span v-if="!canRunAction" class="chat-tool-call__action-note">
         {{ t('chat.progress.actionLoginDesktopOnly') }}
@@ -192,6 +261,15 @@ const runUserAction = async () => {
 .chat-tool-call__action-text {
   flex: 1 1 auto;
   min-width: 160px;
+}
+
+.chat-tool-call__action-qr {
+  flex: 1 1 100%;
+  width: 180px;
+  max-width: 60%;
+  margin: 0 auto;
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: #fff;
 }
 
 .chat-tool-call__action-note {

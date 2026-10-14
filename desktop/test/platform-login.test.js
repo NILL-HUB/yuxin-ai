@@ -127,3 +127,12 @@ test('提取脚本是可执行的 JS 片段（返回 JSON 字符串）', () => {
   assert.ok(script.includes('__INITIAL_STATE__'))
   assert.ok(script.includes('JSON.stringify(out)'))
 })
+
+test('二维码定位脚本：按元素 rect 裁剪（取不到则回退整窗）', () => {
+  const script = works.buildQrRectScript()
+  assert.ok(script.includes('getBoundingClientRect'))
+  assert.ok(script.includes('qrcode'))
+  // 过小的元素不算二维码（避免把图标当二维码裁出来）
+  assert.ok(script.includes('rect.width >= 80'))
+  assert.ok(works.QR_SELECTORS.length >= 5)
+})

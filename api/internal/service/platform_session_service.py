@@ -69,6 +69,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
 ENABLED_PLATFORMS: tuple[str, ...] = ("xhs",)
 
 _STORAGE_STATE_MAX_BYTES = 512 * 1024  # 登录态上限（防误传大对象）
+_QR_MAX_CHARS = 400 * 1024  # 二维码 data URL 上限（截图 PNG 一般 20~40KB）
 
 
 def get_platform_spec(platform: str) -> PlatformSpec:
@@ -151,6 +152,40 @@ class PlatformSessionService(BaseService):
             )
         return self.to_public_dict(row)
 
+    def save_qr(self, *, account_id: Any, platform: str, qr_image: str) -> dict[str, Any]:
+        """保存登录二维码（data URL 文本）。由桌面端在登录窗口打开期间周期上报。"""
+        spec = get_platform_spec(platform)
+        image = str(qr_image or "").strip()
+        if not image.startswith("data:image/"):
+            raise ValidateErrorException("二维码必须是 data URL 图片（data:image/...）")
+        if len(image) > _QR_MAX_CHARS:
+            raise ValidateErrorException("二维码图片过大，拒绝保存")
+        from internal.lib.helper import utc_now_naive
+
+        row = self._get_row(account_id, spec.key)
+        if row is None:
+            # 允许「先有二维码后有登录态」：桌面端可能在用户扫码前就上报
+            row = self.create(
+                PlatformSession,
+                owner_account_id=account_id,
+                platform=spec.key,
+                status="expired",  # 未完成登录前不算 active
+                storage_state_encrypted="",
+                qr_image=image,
+                qr_updated_at=utc_now_naive(),
+            )
+        else:
+            row = self.update(row, qr_image=image, qr_updated_at=utc_now_naive())
+        return self.to_public_dict(row)
+
+    def clear_qr(self, *, account_id: Any, platform: str) -> None:
+        """清除二维码（登录完成或用户取消时调用）——二维码是一次性的临时凭据，用完即清。"""
+        spec = get_platform_spec(platform)
+        row = self._get_row(account_id, spec.key)
+        if row is None or not row.qr_image:
+            return
+        self.update(row, qr_image="", qr_updated_at=None)
+
     def mark_expired(self, *, account_id: Any, platform: str, reason: str = "") -> None:
         """标记登录态失效（使用前校验失败时调用）。"""
         spec = get_platform_spec(platform)
@@ -213,6 +248,8 @@ class PlatformSessionService(BaseService):
                 "device_id": "",
                 "last_verified_at": None,
                 "last_error": "",
+                "qr_image": "",
+                "qr_updated_at": None,
             }
             if row is not None:
                 item.update(
@@ -224,6 +261,8 @@ class PlatformSessionService(BaseService):
                         if row.last_verified_at
                         else None,
                         "last_error": row.last_error or "",
+                        "qr_image": row.qr_image or "",
+                        "qr_updated_at": row.qr_updated_at.isoformat() if row.qr_updated_at else None,
                     }
                 )
             result.append(item)
@@ -251,7 +290,11 @@ class PlatformSessionService(BaseService):
 
     @staticmethod
     def to_public_dict(row: PlatformSession) -> dict[str, Any]:
-        """脱敏输出（**绝不回传 cookie/加密串**）。"""
+        """脱敏输出（**绝不回传 cookie/加密串**）。
+
+        例外：登录二维码（`qr_image`）是**给用户扫的公开图**，且仅在登录窗口打开期间存在，
+        登录完成即清空——它不是凭据本身，回传给前端才能让用户在对话内直接扫码。
+        """
         spec = PLATFORMS.get(row.platform)
         return {
             "platform": row.platform,
@@ -262,4 +305,6 @@ class PlatformSessionService(BaseService):
             "device_id": row.device_id or "",
             "last_verified_at": row.last_verified_at.isoformat() if row.last_verified_at else None,
             "last_error": row.last_error or "",
+            "qr_image": row.qr_image or "",
+            "qr_updated_at": row.qr_updated_at.isoformat() if row.qr_updated_at else None,
         }

@@ -105,6 +105,7 @@ export default  {
       toolRunning: 'Using {tool}',
       actionLoginHint: 'Sign in to {platform} first so I can read your own posts (or publish for you).',
       actionLoginButton: 'Open sign-in',
+      actionLoginQrAlt: 'Sign-in QR code',
       actionLoginOpening: 'Sign-in window opened — scan with your phone app…',
       actionLoginSuccess: 'Signed in to {platform}, continuing.',
       actionLoggedIn: '{platform} signed in',
@@ -170,7 +171,7 @@ export default  {
     deepThinking: {
       collapse: 'Collapse thinking',
       thinking: 'Thinking...',
-      finished: 'Deep thinking complete ({latency}s)',
+      finished: 'Deep thinking complete ({latency})',
       waiting: 'Deep thinking in progress. Please wait...',
     },
     gallery: {
