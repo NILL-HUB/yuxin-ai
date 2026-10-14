@@ -1,0 +1,89 @@
+const { test } = require('node:test')
+const assert = require('node:assert')
+
+const {
+  PLATFORM_PARTITION_PREFIX,
+  buildLoginWindowOptions,
+  buildStorageState,
+  filterPlatformCookies,
+  isLoggedIn,
+  resolvePlatformPartition,
+} = require('../platform-login')
+
+// 2026-10-14 新增：平台登录态采集（扫码登录窗口）的纯逻辑。
+// 判定条件/采集范围写错会直接导致「扫码成功却提示未登录」或「登录态不全、复用即失效」。
+
+test('分区名必须是 persist: 前缀（否则重启后登录态丢失）', () => {
+  assert.equal(resolvePlatformPartition('xhs'), `${PLATFORM_PARTITION_PREFIX}xhs`)
+  assert.equal(resolvePlatformPartition(' XHS '), `${PLATFORM_PARTITION_PREFIX}xhs`)
+  assert.throws(() => resolvePlatformPartition(''))
+})
+
+test('按关键 cookie 名判定登录（大小写不敏感）', () => {
+  const cookies = [{ name: 'a', value: '1' }, { name: 'WEB_SESSION', value: 'x' }]
+  assert.equal(isLoggedIn(cookies, ['web_session']), true)
+  assert.equal(isLoggedIn(cookies, ['sessionid']), false)
+  assert.equal(isLoggedIn([], ['web_session']), false)
+  // 未配置关键 cookie 名时不得误判为已登录（fail-closed）
+  assert.equal(isLoggedIn(cookies, []), false)
+  assert.equal(isLoggedIn(cookies, ['  ']), false)
+})
+
+test('只采集目标平台域的 cookie（后缀匹配，且剔除其它站点）', () => {
+  const cookies = [
+    { name: 'web_session', domain: '.xiaohongshu.com' },
+    { name: 'xhsTrackerId', domain: 'www.xiaohongshu.com' },
+    { name: 'sessionid', domain: '.douyin.com' },
+    { name: 'other', domain: '' },
+  ]
+  const kept = filterPlatformCookies(cookies, ['.xiaohongshu.com', 'www.xiaohongshu.com'])
+  assert.deepEqual(
+    kept.map((item) => item.name),
+    ['web_session', 'xhsTrackerId'],
+  )
+  assert.deepEqual(filterPlatformCookies(cookies, []), [])
+})
+
+test('storage_state 形状与 Playwright 对齐（cookies + origins/localStorage）', () => {
+  const state = buildStorageState(
+    [
+      {
+        name: 'web_session',
+        value: 'v',
+        domain: '.xiaohongshu.com',
+        path: '/',
+        expirationDate: 1893456000,
+        httpOnly: true,
+        secure: true,
+      },
+      { name: '', value: 'skip' },
+    ],
+    [{ origin: 'https://www.xiaohongshu.com', items: [['k', 'v'], ['bad']] }],
+  )
+  assert.equal(state.cookies.length, 1)
+  assert.deepEqual(state.cookies[0], {
+    name: 'web_session',
+    value: 'v',
+    domain: '.xiaohongshu.com',
+    path: '/',
+    expires: 1893456000,
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Lax',
+  })
+  assert.deepEqual(state.origins, [
+    { origin: 'https://www.xiaohongshu.com', localStorage: [{ name: 'k', value: 'v' }] },
+  ])
+})
+
+test('无过期时间的 cookie 用 -1（会话级）而不是 NaN', () => {
+  const state = buildStorageState([{ name: 'a', value: 'b', domain: '.x.com' }], [])
+  assert.equal(state.cookies[0].expires, -1)
+})
+
+test('登录窗口为竖版小窗且不可最大化', () => {
+  const options = buildLoginWindowOptions('小红书')
+  assert.equal(options.title, '小红书登录')
+  assert.ok(options.width < options.height)
+  assert.equal(options.maximizable, false)
+})

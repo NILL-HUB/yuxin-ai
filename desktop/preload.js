@@ -33,6 +33,10 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   setCredential: (token) => ipcRenderer.invoke('desktop:set-credential', token),
   clearCredential: () => ipcRenderer.invoke('desktop:clear-credential'),
   registerDevice: () => ipcRenderer.invoke('desktop:register-device'),
+  // 平台登录态（小红书等）：扫码窗口采集 → 服务端加密存储；后续任务带登录态执行
+  platformLogin: (platform) => ipcRenderer.invoke('platform:login', { platform }),
+  platformLogout: (platform) => ipcRenderer.invoke('platform:logout', { platform }),
+  platformSessions: () => ipcRenderer.invoke('platform:list'),
   getWorkerVersions: () => ipcRenderer.invoke('desktop:worker-versions'),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('desktop:set-launch-at-login', enabled),
   getLaunchAtLogin: () => ipcRenderer.invoke('desktop:get-launch-at-login'),

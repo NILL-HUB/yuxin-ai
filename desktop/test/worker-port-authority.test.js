@@ -64,3 +64,20 @@ test('设备注册由桥绑定成功驱动（不得早于 listen 回调）', () 
     '不得保留早于 listen 回调的 setImmediate 注册触发',
   )
 })
+
+test('平台登录接线：IPC + preload 暴露 + 持久分区（缺一即断链）', () => {
+  // 只写逻辑不接线是本仓库的高发失效模式：登录窗口能力必须能从 renderer 触发、
+  // 且分区名必须走 resolvePlatformPartition（persist: 前缀，否则重启后登录态丢失）。
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf-8')
+  assert.ok(source.includes("ipcMain.handle('platform:login'"), 'main.js 缺少 platform:login IPC')
+  assert.ok(source.includes("ipcMain.handle('platform:logout'"), 'main.js 缺少 platform:logout IPC')
+  assert.ok(source.includes('openPlatformLoginWindow'), 'main.js 未接 openPlatformLoginWindow')
+  assert.ok(source.includes('clearPlatformSession'), 'main.js 未接 clearPlatformSession')
+  assert.ok(
+    source.includes("partition,") || source.includes('partition:'),
+    '登录窗口必须绑定持久分区（否则登录态不落盘、无法复用）',
+  )
+  assert.ok(preload.includes('platformLogin:'), 'preload.js 未暴露 platformLogin')
+  assert.ok(preload.includes('platformLogout:'), 'preload.js 未暴露 platformLogout')
+  assert.ok(preload.includes('platformSessions:'), 'preload.js 未暴露 platformSessions')
+})

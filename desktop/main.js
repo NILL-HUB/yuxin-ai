@@ -24,6 +24,14 @@ const { createTray } = require('./tray')
 const { setupUpdater, configureUpdater, checkForUpdates, schedulePeriodicChecks, autoUpdater } = require('./updater')
 const { computeWindowOptions, loadState, saveState } = require('./window-state')
 const { createDeviceGateway } = require('./device-gateway')
+const {
+  PLATFORM_LOGIN_POLL_INTERVAL_MS,
+  buildLoginWindowOptions,
+  buildStorageState,
+  filterPlatformCookies,
+  isLoggedIn,
+  resolvePlatformPartition,
+} = require('./platform-login')
 
 let mainWindow = null
 let workers = new Map()
@@ -205,6 +213,193 @@ async function callLocalWorker(baseUrl, token, payload) {
   return response.json()
 }
 
+// ── 平台登录态采集（扫码登录窗口） ────────────────────────────────────────────
+//
+// 为什么由桌面端做：数据中心 IP + headless 浏览器是平台风控高危特征；本机是真实 IP +
+// 真实 Chromium，且 Electron 的 `persist:` 分区天然持久化登录态（重启后仍可复用）。
+// 采集到的 storage_state 加密上报服务端（/platform-sessions），后续「读自己作品 / 半自动发布」
+// 都在本机带登录态执行。判定与构造逻辑在 platform-login.js（纯函数，node --test 覆盖）。
+let platformLoginWindow = null
+
+async function fetchPlatformCatalog() {
+  const accessToken = credentialStore ? credentialStore.load() : null
+  const cfg = syncConfig()
+  const apiBase = cfg && cfg.apiBase
+  if (!accessToken || !apiBase) return null
+  try {
+    const resp = await fetch(`${apiBase}/platform-sessions`, {
+      headers: { Authorization: `Bearer ${accessToken}`, 'X-Client-Type': 'desktop' },
+    })
+    if (!resp.ok) return null
+    const json = await resp.json().catch(() => null)
+    return (json && json.data) || null
+  } catch (err) {
+    console.warn(`[desktop] 读取平台目录失败: ${err && err.message ? err.message : err}`)
+    return null
+  }
+}
+
+async function uploadPlatformSession(platform, storageState) {
+  const accessToken = credentialStore ? credentialStore.load() : null
+  const cfg = syncConfig()
+  const apiBase = cfg && cfg.apiBase
+  if (!accessToken || !apiBase) {
+    return { ok: false, reason: 'no_credential' }
+  }
+  try {
+    const resp = await fetch(`${apiBase}/platform-sessions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        'X-Client-Type': 'desktop',
+      },
+      body: JSON.stringify({
+        platform,
+        storage_state: storageState,
+        device_id: bridgeAccessInfo ? bridgeAccessInfo.deviceId : '',
+      }),
+    })
+    const json = await resp.json().catch(() => null)
+    if (!resp.ok || !json || json.code !== 'success') {
+      return { ok: false, reason: (json && json.message) || `http_${resp.status}` }
+    }
+    return { ok: true, data: json.data }
+  } catch (err) {
+    return { ok: false, reason: err && err.message ? err.message : 'network_error' }
+  }
+}
+
+/**
+ * 打开平台登录窗口：用户扫码 → 轮询检测关键 cookie → 采集 storage_state → 上报 → 关窗。
+ *
+ * 返回 {ok, platform, logged_in, reason}；窗口被用户手动关闭视为取消（reason=window_closed）。
+ */
+async function openPlatformLoginWindow(platformKey) {
+  const key = String(platformKey || '').trim().toLowerCase()
+  if (!key) return { ok: false, reason: 'platform_required' }
+  if (platformLoginWindow && !platformLoginWindow.isDestroyed()) {
+    platformLoginWindow.focus()
+    return { ok: false, reason: 'already_open' }
+  }
+  const catalog = await fetchPlatformCatalog()
+  const spec = catalog && (catalog.platforms || []).find((item) => item.key === key)
+  if (!spec) {
+    return { ok: false, reason: 'unknown_platform' }
+  }
+
+  const partition = resolvePlatformPartition(key)
+  const win = new BrowserWindow({
+    ...buildLoginWindowOptions(spec.name),
+    parent: mainWindow || undefined,
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  platformLoginWindow = win
+
+  let settled = false
+  let pollTimer = null
+  const finish = (result) => {
+    if (settled) return
+    settled = true
+    if (pollTimer) clearInterval(pollTimer)
+    if (platformLoginWindow && !platformLoginWindow.isDestroyed()) {
+      platformLoginWindow.close()
+    }
+    platformLoginWindow = null
+    return result
+  }
+
+  const result = await new Promise((resolve) => {
+    win.on('closed', () => {
+      resolve(finish({ ok: false, platform: key, logged_in: false, reason: 'window_closed' }))
+    })
+
+    const poll = async () => {
+      if (settled || win.isDestroyed()) return
+      try {
+        const all = await win.webContents.session.cookies.get({})
+        if (!isLoggedIn(all, spec.login_cookie_names)) return
+        const scoped = filterPlatformCookies(all, spec.cookie_domains)
+        let localStorageEntries = []
+        try {
+          const raw = await win.webContents.executeJavaScript(
+            `(() => { try { return JSON.stringify([[location.origin, Object.entries(localStorage)]]); } catch (e) { return '[]'; } })()`,
+            true,
+          )
+          localStorageEntries = (JSON.parse(raw || '[]') || []).map(([origin, items]) => ({
+            origin,
+            items,
+          }))
+        } catch (err) {
+          // localStorage 读不到不阻断：cookie 已足够支撑「读自己作品」，如实记录
+          console.warn(`[desktop] 读取 ${key} localStorage 失败（忽略）: ${err && err.message}`)
+        }
+        const storageState = buildStorageState(scoped, localStorageEntries)
+        const uploaded = await uploadPlatformSession(key, storageState)
+        if (!uploaded.ok) {
+          resolve(
+            finish({
+              ok: false,
+              platform: key,
+              logged_in: true,
+              reason: uploaded.reason || 'upload_failed',
+            }),
+          )
+          return
+        }
+        resolve(finish({ ok: true, platform: key, logged_in: true, session: uploaded.data }))
+      } catch (err) {
+        console.warn(`[desktop] 平台登录轮询失败: ${err && err.message ? err.message : err}`)
+      }
+    }
+
+    win.loadURL(spec.login_url).catch((err) => {
+      console.warn(`[desktop] 打开 ${key} 登录页失败: ${err && err.message}`)
+      resolve(finish({ ok: false, platform: key, logged_in: false, reason: 'load_failed' }))
+    })
+    pollTimer = setInterval(() => void poll(), PLATFORM_LOGIN_POLL_INTERVAL_MS)
+    if (typeof pollTimer.unref === 'function') pollTimer.unref()
+  })
+  return result
+}
+
+async function clearPlatformSession(platformKey) {
+  // 退出登录：删服务端记录 + 清本机持久分区（两处都要清，否则下次仍以旧登录态打开）
+  const key = String(platformKey || '').trim().toLowerCase()
+  if (!key) return { ok: false, reason: 'platform_required' }
+  const accessToken = credentialStore ? credentialStore.load() : null
+  const cfg = syncConfig()
+  const apiBase = cfg && cfg.apiBase
+  let serverOk = false
+  let serverReason = ''
+  if (accessToken && apiBase) {
+    try {
+      const resp = await fetch(`${apiBase}/platform-sessions/${encodeURIComponent(key)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}`, 'X-Client-Type': 'desktop' },
+      })
+      const json = await resp.json().catch(() => null)
+      serverOk = resp.ok && json && json.code === 'success'
+      if (!serverOk) serverReason = (json && json.message) || `http_${resp.status}`
+    } catch (err) {
+      serverReason = err && err.message ? err.message : 'network_error'
+    }
+  }
+  try {
+    const partition = resolvePlatformPartition(key)
+    await session.fromPartition(partition).clearStorageData()
+  } catch (err) {
+    console.warn(`[desktop] 清 ${key} 持久分区失败: ${err && err.message ? err.message : err}`)
+  }
+  return { ok: serverOk, platform: key, reason: serverReason }
+}
+
 function toDesktopConfig(serverCfg) {
   const serverCfgSafe = serverCfg || {}
   const origin = String(serverCfgSafe.api_origin || '').replace(/\/+$/, '')
@@ -292,7 +487,7 @@ function syncConfig() {
   return desktopConfigCache
 }
 
-// 设备心跳间隔：服务端按 last_seen_at 判定租约（DEVICE_ONLINE_TTL_SECONDS = 180s），
+// 设备心跳间隔：服务端按 last_seen_at 判定租约（DEVICE_ONLINE_TTL_SECONDS = 300s），
 // 本值须显著小于服务端租约；改动时需与服务端 desktop_device_service.py 同步核对。
 const DEVICE_HEARTBEAT_INTERVAL_MS = 60_000
 // 瞬时失败（超时/网络抖动）的快速重试间隔：60s 心跳 + 服务端 300s 租约虽能容忍偶发
@@ -755,6 +950,17 @@ app.whenReady().then(async () => {
   })
   // 供 renderer 在登录后主动触发设备注册（凭证同步为异步，避免竞态漏注册）。
   ipcMain.handle('desktop:register-device', () => registerThisDevice())
+  // 平台登录态（小红书等）：打开扫码窗口 → 采集 storage_state → 加密上报服务端
+  ipcMain.handle('platform:login', (_event, payload) =>
+    openPlatformLoginWindow(payload && payload.platform),
+  )
+  ipcMain.handle('platform:logout', (_event, payload) =>
+    clearPlatformSession(payload && payload.platform),
+  )
+  ipcMain.handle('platform:list', async () => {
+    const catalog = await fetchPlatformCatalog()
+    return catalog || { platforms: [], sessions: [] }
+  })
   ipcMain.handle('desktop:worker-versions', () => {
     const result = {}
     for (const [name, child] of workers.entries()) {
