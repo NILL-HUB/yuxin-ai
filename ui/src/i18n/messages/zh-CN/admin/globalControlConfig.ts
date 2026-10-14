@@ -50,6 +50,11 @@ export default {
       description:
         'Agent 事件监听超时、审批等待窗口与纠偏时效、定时任务僵尸判定阈值，以及调度时区（cron 按该时区解释）。',
     },
+    contextCompression: {
+      title: '工具结果压缩',
+      description:
+        '工具返回的长内容进入对话上下文前的压缩：超长 JSON 数组按结构采样、日志按模板折叠、超长文本头尾截断，防止上下文被大结果撑爆。默认开启。',
+    },
     desktopClient: {
       title: '桌面客户端',
       description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
@@ -93,6 +98,13 @@ export default {
       '审批等待窗口同时作为执行中纠正消息的有效期；僵尸任务判定小时数用于把超时仍 running 的定时任务记录标记为失败。',
     runtimeLimitInvalid: '运行时限额必须为大于 0 的数值',
     appTimezoneInvalid: '调度时区需为 IANA 名称（含斜杠，如 Asia/Shanghai）',
+    minChars: '触发压缩最小字符数',
+    minTokens: '触发压缩最小 Token 数',
+    maxItems: '数组采样条数上限',
+    maxLogLines: '日志模板行数上限',
+    contextCompressionHint:
+      '内容超过字符与 Token 阈值才会压缩；压缩保留错误行与统计信息，比直接丢弃更完整。关闭后长工具结果将原样进入上下文。',
+    contextCompressionInvalid: '压缩阈值必须为大于 0 的数值',
     apiOrigin: '连接地址（API 服务器）',
     apiOriginPlaceholder: '如 http://127.0.0.1 或 https://your-domain.com',
     updateFeedUrl: '更新包地址',

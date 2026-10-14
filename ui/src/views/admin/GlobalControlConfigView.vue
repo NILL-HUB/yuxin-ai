@@ -51,6 +51,13 @@ const form = reactive({
     task_classification_min_confidence: 0,
     intent_recognition_min_confidence: 0,
   },
+  context_compression: {
+    enabled: true,
+    min_chars: 1000,
+    min_tokens: 250,
+    max_items: 15,
+    max_log_lines: 60,
+  },
   runtime_limits: {
     agent_listen_timeout_seconds: 86400,
     tool_confirmation_wait_seconds: 1200,
@@ -94,6 +101,11 @@ const loadConfig = async () => {
       configs.routing_confidence?.task_classification_min_confidence ?? 0
     form.routing_confidence.intent_recognition_min_confidence =
       configs.routing_confidence?.intent_recognition_min_confidence ?? 0
+    form.context_compression.enabled = configs.context_compression?.enabled ?? true
+    form.context_compression.min_chars = configs.context_compression?.min_chars ?? 1000
+    form.context_compression.min_tokens = configs.context_compression?.min_tokens ?? 250
+    form.context_compression.max_items = configs.context_compression?.max_items ?? 15
+    form.context_compression.max_log_lines = configs.context_compression?.max_log_lines ?? 60
     form.runtime_limits.agent_listen_timeout_seconds =
       configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
     form.runtime_limits.tool_confirmation_wait_seconds =
@@ -157,6 +169,16 @@ const handleSave = async () => {
     Message.error(t('admin.globalControlConfig.fields.appTimezoneInvalid'))
     return
   }
+  const compressionNumbers = [
+    form.context_compression.min_chars,
+    form.context_compression.min_tokens,
+    form.context_compression.max_items,
+    form.context_compression.max_log_lines,
+  ]
+  if (compressionNumbers.some((value) => !Number.isFinite(value) || value <= 0)) {
+    Message.error(t('admin.globalControlConfig.fields.contextCompressionInvalid'))
+    return
+  }
   saving.value = true
   try {
     await Promise.all([
@@ -193,6 +215,13 @@ const handleSave = async () => {
           form.routing_confidence.task_classification_min_confidence,
         intent_recognition_min_confidence:
           form.routing_confidence.intent_recognition_min_confidence,
+      }),
+      saveGlobalControlSection('context_compression', {
+        enabled: form.context_compression.enabled,
+        min_chars: Math.round(form.context_compression.min_chars),
+        min_tokens: Math.round(form.context_compression.min_tokens),
+        max_items: Math.round(form.context_compression.max_items),
+        max_log_lines: Math.round(form.context_compression.max_log_lines),
       }),
       saveGlobalControlSection('runtime_limits', {
         agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
@@ -480,6 +509,32 @@ onMounted(loadConfig)
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.runtimeLimitsHint') }}</p>
+        </section>
+
+        <!-- 工具结果压缩 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.contextCompression.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.contextCompression.description') }}</p>
+          </div>
+          <a-form :model="form.context_compression" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.context_compression.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.minChars')" field="min_chars">
+              <a-input-number v-model="form.context_compression.min_chars" :min="100" :step="100" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.minTokens')" field="min_tokens">
+              <a-input-number v-model="form.context_compression.min_tokens" :min="1" :step="50" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.maxItems')" field="max_items">
+              <a-input-number v-model="form.context_compression.max_items" :min="1" :step="1" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.maxLogLines')" field="max_log_lines">
+              <a-input-number v-model="form.context_compression.max_log_lines" :min="1" :step="10" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.contextCompressionHint') }}</p>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

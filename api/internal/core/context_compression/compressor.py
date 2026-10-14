@@ -388,6 +388,36 @@ def _truncate_content(content: str, *, max_chars: int = DEFAULT_MAX_TOOL_RESULT_
     )
 
 
+def _cap_compressed_result(result: CompressionResult) -> CompressionResult:
+    """压缩结果仍超硬上限时再截断（头尾保留），保证最终产物 ≤ 上限。
+
+    为什么需要：结构化压缩对**高熵内容**可能压不动——JSON 数组压缩全量保留错误行、
+    日志折叠保留全部错误上下文；错误行极多时压缩结果可达数十 KB（实测 400 行普通
+    数组压后仍 17KB > 12KB 上限）。没有这层收口，压缩路径反而成为撑爆上下文的入口。
+    """
+    content = result.compressed_content
+    if len(content) <= DEFAULT_MAX_TOOL_RESULT_CHARS:
+        return result
+    head_size = int(DEFAULT_MAX_TOOL_RESULT_CHARS * 0.7)
+    tail_size = DEFAULT_MAX_TOOL_RESULT_CHARS - head_size
+    marker = "\n...[压缩结果仍过长，已截断；完整内容见工具原始输出]...\n"
+    capped = f"{content[:head_size]}{marker}{content[-tail_size:]}"
+    original_tokens = _approx_tokens(result.original_content)
+    capped_tokens = _approx_tokens(capped)
+    return CompressionResult(
+        original_content=result.original_content,
+        compressed_content=capped,
+        original_tokens=original_tokens,
+        compressed_tokens=capped_tokens,
+        tokens_saved=max(original_tokens - capped_tokens, 0),
+        savings_ratio=(
+            (original_tokens - capped_tokens) / original_tokens if original_tokens else 0.0
+        ),
+        transforms=[*result.transforms, "truncate_after_compress"],
+        was_compressed=True,
+    )
+
+
 def compress_content(
     content: str,
     *,
@@ -408,9 +438,9 @@ def compress_content(
 
     try:
         if _looks_like_json_array(content):
-            return _compress_json_array(content)
+            return _cap_compressed_result(_compress_json_array(content))
         if _looks_like_logs(content):
-            return _compress_logs(content)
+            return _cap_compressed_result(_compress_logs(content))
     except Exception as exc:
         logger.warning("context compression failed, using original content: %s", exc)
         _record(0, 0, was_compressed=False, error=True)

@@ -50,6 +50,11 @@ export default {
       description:
         'Agent event-listen timeout, approval wait window and redirect validity, stale scheduled-run threshold, and the scheduling timezone (cron is interpreted in it).',
     },
+    contextCompression: {
+      title: 'Tool Result Compression',
+      description:
+        "Compression applied before long tool results enter the conversation context: oversized JSON arrays are sampled structurally, logs are folded by template, and overlong text is head/tail truncated. Prevents the context from being blown up by large results. Enabled by default.",
+    },
     desktopClient: {
       title: 'Desktop Client',
       description:
@@ -94,6 +99,13 @@ export default {
       'The approval wait window doubles as the validity of in-execution redirect messages; the stale-run threshold marks scheduled runs still running beyond it as failed.',
     runtimeLimitInvalid: 'Runtime limits must be numbers greater than 0',
     appTimezoneInvalid: 'Timezone must be an IANA name containing a slash, e.g. Asia/Shanghai',
+    minChars: 'Min chars to trigger compression',
+    minTokens: 'Min tokens to trigger compression',
+    maxItems: 'Array sample item cap',
+    maxLogLines: 'Log template line cap',
+    contextCompressionHint:
+      'Compression runs only when content exceeds both the char and token thresholds; error lines and statistics are preserved, which keeps more information than dropping content outright. When off, long tool results enter the context as-is.',
+    contextCompressionInvalid: 'Compression thresholds must be numbers greater than 0',
     apiOrigin: 'Connection Address (API Server)',
     apiOriginPlaceholder: 'e.g. http://127.0.0.1 or https://your-domain.com',
     updateFeedUrl: 'Update package address',

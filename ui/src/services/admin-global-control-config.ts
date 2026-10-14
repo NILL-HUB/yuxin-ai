@@ -52,6 +52,19 @@ export interface RoutingConfidenceConfig {
   intent_recognition_min_confidence: number
 }
 
+/** 工具结果压缩配置（长 JSON/日志结构化压缩 + 超长文本头尾截断，防上下文被撑爆） */
+export interface ContextCompressionConfig {
+  enabled: boolean
+  /** 触发压缩的最小字符数 */
+  min_chars: number
+  /** 触发压缩的最小 token 数（估算） */
+  min_tokens: number
+  /** JSON 数组压缩时的采样条数上限 */
+  max_items: number
+  /** 日志压缩时的模板行数上限 */
+  max_log_lines: number
+}
+
 /** 运行时限额与调度配置（Agent 事件监听 / 审批等待 / 纠偏 TTL / 僵尸判定 / 调度时区） */
 export interface RuntimeLimitsConfig {
   /** Agent 事件监听超时（秒） */
@@ -76,6 +89,7 @@ export interface GlobalControlConfigs {
   vision_fallback: VisionFallbackConfig
   model_key_pool: ModelKeyPoolConfig
   routing_confidence: RoutingConfidenceConfig
+  context_compression: ContextCompressionConfig
   runtime_limits: RuntimeLimitsConfig
 }
 

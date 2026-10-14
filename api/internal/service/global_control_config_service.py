@@ -52,6 +52,16 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "task_classification_min_confidence": 0.0,
         "intent_recognition_min_confidence": 0.0,
     },
+    # 工具结果压缩（防上下文被大工具结果撑爆）：结构化压缩（JSON 数组采样 /
+    # 日志模板折叠）+ 超长文本头尾截断。默认**开启**——2026-10-14 前仅 env 且默认
+    # 关闭，防护长期未生效（原兜底 ToolInvoker 截断随孤儿服务删除）。开关收编 admin。
+    "context_compression": {
+        "enabled": True,
+        "min_chars": 1000,
+        "min_tokens": 250,
+        "max_items": 15,
+        "max_log_lines": 60,
+    },
 }
 
 # 各 section 字段类型约束（admin 更新时校验）
@@ -74,6 +84,13 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "routing_confidence": {
         "task_classification_min_confidence": float,
         "intent_recognition_min_confidence": float,
+    },
+    "context_compression": {
+        "enabled": bool,
+        "min_chars": int,
+        "min_tokens": int,
+        "max_items": int,
+        "max_log_lines": int,
     },
 }
 
@@ -139,6 +156,34 @@ class GlobalControlConfigService:
     @classmethod
     def _invalidate_runtime_limit_cache(cls) -> None:
         cls._runtime_limit_cache.clear()
+
+    # context_compression 的进程内短缓存（与 runtime_limits 同模式）：
+    # core 侧每次工具结果压缩都会读取，避免高频打 DB；admin 更新时立即失效。
+    _CONTEXT_COMPRESSION_CACHE_TTL = 30.0
+    _context_compression_cache: dict = {}
+
+    @classmethod
+    def get_context_compression(cls) -> dict | None:
+        """读取 context_compression 板块（30s 进程内缓存，admin 权威）。
+
+        返回 None 表示 DB 不可用/读取失败——由调用方回退 env 首启兜底或内置默认。
+        """
+        import time as _time
+
+        cached = cls._context_compression_cache.get("value")
+        now = _time.monotonic()
+        if cached is not None and (now - cached[1]) < cls._CONTEXT_COMPRESSION_CACHE_TTL:
+            return cached[0]
+        try:
+            value = cls().get_config("context_compression")
+        except Exception:
+            return None
+        cls._context_compression_cache["value"] = (value, now)
+        return value
+
+    @classmethod
+    def _invalidate_context_compression_cache(cls) -> None:
+        cls._context_compression_cache.clear()
 
     def _row(self) -> GlobalControlConfig:
         row = self.session.query(GlobalControlConfig).filter(GlobalControlConfig.id == 1).one_or_none()
@@ -220,6 +265,8 @@ class GlobalControlConfigService:
         # 运行时限额缓存立即失效，避免 admin 改完仍按旧值跑最多 30s
         if section == "runtime_limits":
             self._invalidate_runtime_limit_cache()
+        if section == "context_compression":
+            self._invalidate_context_compression_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 
