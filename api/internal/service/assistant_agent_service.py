@@ -126,6 +126,7 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("knowledge_base_tools", "list_knowledge_base_documents"),
     # 内容平台登录态（小红书等）：读自己作品 / 发布前置
     ("platform_tools", "platform_login"),
+    ("platform_tools", "platform_my_works"),
     # 定时任务
     ("schedule_tool", "create_scheduled_task"),
     ("schedule_tool", "list_scheduled_tasks"),

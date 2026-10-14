@@ -141,7 +141,14 @@ class VideoStyleLearnInput(BaseModel):
     """风格学习的输入模型。"""
 
     link: str = Field(
-        "", description="分享链接（作品页/主页）或视频直链；与 document_ids 至少给一个"
+        "", description="分享链接（作品页/主页）或视频直链；与 links / document_ids 至少给一个"
+    )
+    links: str = Field(
+        "",
+        description=(
+            "多个分享链接（逗号或换行分隔）；与 link 等价但可一次给多条"
+            "（如 platform_my_works 返回的作品链接列表）"
+        ),
     )
     document_ids: str = Field(
         "",
@@ -165,6 +172,7 @@ class VideoStyleLearnTool(BaseTool):
         "学习剪辑风格（**在你自己的电脑上做节奏分析**）：给一条分享链接或已在库的参考素材，"
         "产出「风格画像」——节奏（平均镜头长度/切点密度）、画幅/帧率、响度、参考素材清单，"
         "并把参考视频入库（自动转写与视觉解析，供后续归纳文案风格与结构）。"
+        "给多条链接（links）可一次学多个作品（如自己账号的最近几条）。"
         "产出的画像存入「风格画像」库；之后按用户主题创作时，用它设定 video_finish 的"
         "每段时长、转场、字幕节奏与调色，做到「像那个账号」。"
     )
@@ -176,6 +184,7 @@ class VideoStyleLearnTool(BaseTool):
     def _run(
         self,
         link: str = "",
+        links: str = "",
         document_ids: str = "",
         knowledge_base_id: str = "",
         target_knowledge_base_id: str = "",
@@ -237,14 +246,30 @@ class VideoStyleLearnTool(BaseTool):
         imported: list[str] = []
         link_error = ""
 
+        # 支持一次给多条链接：`links`（逗号/空白分隔）与 `link` 合并去重后逐条处理
+        raw_links: list[str] = []
         if str(link or "").strip():
-            urls = resolve_video_urls(str(link).strip(), limit=max(1, min(5, int(sample_count or 3))))
-            if not urls:
-                link_error = (
-                    "没能从该链接解析出视频直链（分享页需要登录态或结构变化）。"
-                    "可改用视频直链，或先把参考视频下载进知识库再用 document_ids 传入。"
-                )
-            for index, url in enumerate(urls, start=1):
+            raw_links.append(str(link).strip())
+        for item in re.split(r"[,\s]+", str(links or "")):
+            candidate = item.strip()
+            if candidate and candidate not in raw_links:
+                raw_links.append(candidate)
+        per_link_limit = max(1, min(5, int(sample_count or 3)))
+        if raw_links:
+            resolved_urls: list[str] = []
+            for one in raw_links:
+                found = resolve_video_urls(one, limit=per_link_limit)
+                if not found:
+                    link_error = (
+                        f"没能从链接解析出视频直链：{one}"
+                        "（分享页需要登录态或结构变化）。可改用视频直链，"
+                        "或先把参考视频下载进知识库再用 document_ids 传入。"
+                    )
+                    continue
+                for url in found:
+                    if url not in resolved_urls:
+                        resolved_urls.append(url)
+            for index, url in enumerate(resolved_urls, start=1):
                 try:
                     content = _download_bytes(url)
                     stored = service.store_uploaded_bytes(
@@ -273,7 +298,7 @@ class VideoStyleLearnTool(BaseTool):
                 account=account,
                 knowledge_base_id=base.id if imported else source_kb or base.id,
                 document_ids=probe_documents,
-                link=str(link or "").strip(),
+                link=(raw_links[0] if raw_links else ""),
             )
         except VideoEditError as exc:
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)

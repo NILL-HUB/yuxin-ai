@@ -104,3 +104,80 @@ def test_platform_filter_selects_single_platform(monkeypatch):
 
     assert payload["ok"] is True
     assert [item["platform"] for item in payload["sessions"]] == ["xhs"]
+
+
+# ── platform_my_works：抓自己账号作品（浏览在设备端、解析在服务端） ────────────
+
+works_module = importlib.import_module(
+    "internal.core.tools.builtin_tools.providers.platform_tools.platform_my_works"
+)
+
+
+def test_my_works_returns_links_and_next_step_hint(monkeypatch):
+    monkeypatch.setattr(works_module, "_load_account", lambda account_id: SimpleNamespace(id=uuid4()))
+
+    import internal.service.platform_works_service as works_service
+
+    monkeypatch.setattr(
+        works_service,
+        "fetch_platform_works",
+        lambda *, account_id, platform: {
+            "ok": True,
+            "platform": "xhs",
+            "platform_name": "小红书",
+            "works": [
+                {"note_id": "a" * 24, "url": f"https://www.xiaohongshu.com/explore/{'a' * 24}", "title": "开悟篇"},
+                {"note_id": "b" * 24, "url": f"https://www.xiaohongshu.com/explore/{'b' * 24}", "title": "抄经篇"},
+            ],
+            "note_count": 2,
+        },
+    )
+
+    payload = json.loads(works_module.platform_my_works()._run(platform="xhs", account_id=str(uuid4())))
+
+    assert payload["ok"] is True
+    assert payload["note_count"] == 2
+    assert payload["links"][0].startswith("https://www.xiaohongshu.com/explore/")
+    # 必须指向下一步（复用既有风格学习，不新建第二套）
+    assert "video_style_learn" in payload["hint"]
+
+
+def test_my_works_respects_limit(monkeypatch):
+    monkeypatch.setattr(works_module, "_load_account", lambda account_id: SimpleNamespace(id=uuid4()))
+    import internal.service.platform_works_service as works_service
+
+    monkeypatch.setattr(
+        works_service,
+        "fetch_platform_works",
+        lambda *, account_id, platform: {
+            "ok": True,
+            "platform": "xhs",
+            "works": [{"note_id": str(i), "url": f"https://www.xiaohongshu.com/explore/{i}"} for i in range(30)],
+        },
+    )
+
+    payload = json.loads(works_module.platform_my_works()._run(platform="xhs", limit=3, account_id=str(uuid4())))
+
+    assert payload["note_count"] == 3
+
+
+def test_my_works_passes_through_login_required(monkeypatch):
+    monkeypatch.setattr(works_module, "_load_account", lambda account_id: SimpleNamespace(id=uuid4()))
+    import internal.service.platform_works_service as works_service
+
+    monkeypatch.setattr(
+        works_service,
+        "fetch_platform_works",
+        lambda *, account_id, platform: {
+            "ok": False,
+            "platform": "xhs",
+            "login_required": True,
+            "error": "小红书 尚未登录（或登录已失效）：请在桌面客户端打开「平台登录」扫码后重试",
+        },
+    )
+
+    payload = json.loads(works_module.platform_my_works()._run(platform="xhs", account_id=str(uuid4())))
+
+    assert payload["ok"] is False
+    assert payload["login_required"] is True
+    assert "扫码" in payload["error"]

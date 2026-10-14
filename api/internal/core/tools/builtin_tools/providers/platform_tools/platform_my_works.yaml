@@ -1,0 +1,19 @@
+name: platform_my_works
+label: 我的平台作品
+description: 读取用户自己账号在某平台（如小红书）的作品列表（标题+链接），用于学自己账号的风格。
+params:
+- name: platform
+  label: 平台（xhs=小红书）
+  type: string
+  required: true
+- name: limit
+  label: 条数上限
+  type: number
+  required: false
+task_keywords:
+- 我的小红书作品
+- 我自己账号
+- 学我自己的风格
+- 我的作品列表
+- 账号作品
+- my works
