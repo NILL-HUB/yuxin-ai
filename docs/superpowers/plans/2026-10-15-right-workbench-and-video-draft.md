@@ -1,7 +1,10 @@
 # 右侧「工作台」面板 + 出片草稿化（实施计划）
 
-> 状态：**待审核**（2026-10-15 起草）。本计划把「右侧工作台面板」从设计取向落成实现，
-> 并将一键出片**工具化、碎片化**为「创建草稿 → 查看/编辑 → 渲染」的链路。
+> 状态：**已确认，一次性完整交付**（2026-10-15 用户指令：「功能要做就一次性做好做全，
+> 不要做个半成品丢哪里，然后搞的到处断链后面又得修修补补」——时间轴按**完整实现**（含
+> 拖拽编辑）并测试；文档/表格/PPT/PDF/图片/图片编辑的作业面**一并适配交付**）。
+> 本计划把「右侧工作台面板」从设计取向落成实现，并将一键出片**工具化、碎片化**为
+> 「创建草稿 → 查看/编辑 → 渲染」的链路。
 >
 > **依据（用户需求原文，2026-10-15）**：「右侧边栏是一个通用型的多功能侧边栏，未来所有大型
 > 可视化工作都应该在上面显示。小钰一键成片之后右边预览的不应该是成片，而是草稿，用户可以
@@ -113,6 +116,12 @@ video_draft_revision
 - 每一步编辑/渲染都写 message 的 thought（`video_draft_*` 事件）→ **对话内"有迹可循"**（小钰说
   「我把第 2 段从 8.2 秒剪到 5 秒」附变更摘要）。
 
+> **编排单一权威（本次先行的重构）**：`video_finish` 工具 `_run` 里的「build payload → 本机渲染 →
+> 落库（本地库登记本机路径 / 云端取回）」编排，将收敛为
+> `VideoEditService.render_finish_plan(account, knowledge_base_id, plan, name) -> dict`；
+> `video_finish` 工具与 `VideoDraftService.start_render` 共用它——避免两处各写一套渲染编排
+> （仓库「禁止平行机制」）。
+
 ### 3.3 工具（builtin 四件套 + 登记 + 助手挂载）
 
 | 工具 | 参数 | 说明 |
@@ -150,21 +159,50 @@ video_draft_revision
 - 打开协议：消费工具结果里的 `workbench` 载荷（与 `user_action` 同一提升路径）+ 手动浮标入口；
 - 状态持久化：当前打开的作业面记在会话内（切换对话保留/收起按实现成本取简单方案）。
 
-**（b）第一个作业面** `workbench/panels/VideoDraftPanel.vue`
+**（b）作业面 1：出片草稿** `workbench/panels/VideoDraftPanel.vue`（**时间轴完整实现**）
 
-- 顶部：标题、版本号（v3）、状态徽章（草稿/渲染中/已渲染/失败）、「渲染成片」按钮；
-- 主区（时间轴，只读第一版）：按 plan 渲染轨道条——片段轨（含 in/out/speed 标注）、字幕轨
-  （逐条 cue，`role=title` 用不同颜色）、贴纸/画中画轨、BGM 轨（整条 + gain 标注）；
-  点击条目 = 选中；
-- 参数面板（选中项可编辑）：片段（in/out/speed/grade/稳定/降噪）、字幕（文案/起止/role）、
-  贴纸（起止/宽/锚点/透明度）、BGM（gain/duck/fade）、输出（尺寸/fps/响度）；
-  改动 → 批量 `PATCH`（同一次交互合并 edits[]）；
-- 「让小钰改」：面板底部输入框（把指令作为对话消息发出 → 小钰用 `video_edit_draft` 改），
-  与小钰回复在同一条对话流里可见（有迹可循）；
+- 顶部：标题、版本号（v3）、状态徽章（草稿/渲染中/已渲染/失败）、「渲染成片」按钮、「保存」按钮（有未提交改动时高亮）；
+- **时间轴（拖拽编辑完整版）**：
+  - 轨道：片段轨（视频缩略块）、字幕轨（逐条 cue，`role=title` 独立配色）、贴纸/画中画轨、BGM 轨；
+  - **拖拽**：拖动片段块改**顺序**（move）；拖片段左右边界改 `in_sec/out_sec`；拖字幕条整体平移、拖两端改 `start/end`；拖贴纸块改 `start/end` 与横向位置；拖 BGM 块改 `in_sec`；
+  - 交互细节：拖动时显示时间刻度与吸附（0.1s 网格 + 相邻边界吸附）、越界时以边界为限实时夹紧（与 `normalize_plan` 同规则，不产生非法中间态）、`Esc` 取消本次拖拽、`Ctrl+Z` 撤销本次会话未保存的编辑（前端栈，最多 50 步）；
+  - 缩放：时间轴横向缩放（1x–8x，滑块 + `Ctrl+滚轮`）；指针位置播放头（预览定位用，不触发射）；
+  - 选中：点击块选中 → 参数面板同步；多选不做（避免半成品交互）。
+- 参数面板（选中项可编辑，与拖拽同一份 edits 缓冲）：片段（in/out/speed/grade/稳定/降噪）、字幕（文案/起止/role）、贴纸（起止/宽/锚点/透明度/边距）、BGM（gain/duck/fade/in）、输出（尺寸/fps/响度）；
+- **保存语义**：所有改动先进前端缓冲（草稿脏标记），「保存」一次性 `PATCH`（合并 edits → 一次版本 +1）；离开未保存时提示；保存后刷新版本号与历史；
+- 「让小钰改」：面板底部输入框（指令作为对话消息发出 → 小钰用 `video_edit_draft` 改同一草稿）；小钰改完工作台实时刷新（未保存的手动改动会被提示冲突，用户选择保留/放弃——不静默覆盖）；
 - 历史区：「版本历史」抽屉（v 列表 + 变更摘要 + 谁改的 + 回滚按钮）；
 - 实时同步：监听对话 SSE 的 `video_draft_*` 事件 → 刷新草稿。
 
-**（c）i18n**：zh/en 双份（`workbench.ts` 板块），parity 测试通过；组件走 `AppButton/AppCard/AppTag` 基座，不硬编码色值。
+**（c）作业面 2：文件预览（文档/表格/PPT/PDF/文本）** `workbench/panels/FileWorkbenchPanel.vue`
+
+- 复用 `FilePreviewPanel.vue`（docx/xlsx/pptx/pdf 走 `@vue-office/*`，图片/音视频原生标签，文本内联）；
+- **工作台适配优化**（本次交付）：
+  - 顶部工具条：文件名、类型徽标、页数/工作表信息（组件已解析出的元数据透出）、「下载原文件」「在文件中心打开」；
+  - 工作台大屏布局：预览区撑满右栏高度（`FilePreviewPanel` 增加 `fill` 模式：`h-full` + 内部滚动，不改 admin 现有用法）；
+  - 表格：工作表切换页签（@vue-office/excel 原生支持多 sheet，当前 admin 用法未暴露——补上）；
+  - PDF：翻页/缩放由组件原生控制，加键盘翻页（←/→）；
+  - 加载/失败态：统一骨架屏与可读失败提示（含「浏览器无法直接渲染」的旧格式分支）。
+- 打开方式：文件中心/对话产物点击 → 工作台（替代跳页）；小钰产物 `workbench={type:"file", document_id}`。
+
+**（d）作业面 3：图片查看** `workbench/panels/ImageViewPanel.vue`
+
+- 大图查看：适应窗口/1:1/放大缩小（滚轮）、拖拽平移、旋转查看（90° 步进，仅显示）、上一张/下一张（同消息/同目录多图）、下载；
+- 图片元信息条：尺寸/大小/格式；
+- 打开方式：图片产物点击 → 工作台；`workbench={type:"image", document_id}`。
+
+**（e）作业面 4：图片编辑** `workbench/panels/ImageEditPanel.vue`（自研 canvas 编辑器）
+
+- 能力（基础但完整，不做"半成品"）：**裁剪**（自由/常用比例）、**旋转/翻转**、**画笔**（粗细/颜色、可撤销）、**马赛克**（像素化笔刷）、**文字**（内容/字号/颜色/位置）、**贴纸/图片叠加**（从素材选图，缩放拖动）、撤销/重做（栈式）；
+- 保存：导出 PNG/JPG → 走 `store_uploaded_bytes`（用户上传语义）落文件中心，可再入知识库/用于图文卡片；
+- 打开方式：图片查看器「编辑」按钮 → 编辑器；也支持 `workbench={type:"image_edit", document_id}`；
+- 技术：自研（Canvas 2D 单层位图 + 操作栈模型），不引第三方编辑器——与「看源码学思路自己写」的取向一致、体积可控、样式可随主题；
+- **编辑与 AI 互补**：手动粗修（裁剪/遮挡/文字）交给本编辑器，生成式改图（去水印/扩图/改风格）仍走 `qwen_image_edit` 等 AI 工具；两条路径的产物都落文件中心（同一存储权威）。
+
+**（f）作业面注册表**：`workbench/registry.ts` 本次登记 `video_draft` / `file` / `image` / `image_edit` 四类；
+未来（图文卡片 `image_card`、发布实时画面 `publish_live`、多文件对照 `file_compare`）**只加注册项与现代组件，不改容器**。
+
+**（g）i18n**：zh/en 双份（`workbench.ts` 板块），parity 测试通过；组件走 `AppButton/AppCard/AppTag` 基座，不硬编码色值。
 
 ### 3.6 测试与验收
 
@@ -177,16 +215,16 @@ video_draft_revision
 
 ---
 
-## 4. Phase 2（本期不做，列出以确认边界）
+## 4. 本期不做（明确边界，避免误解为遗漏）
 
-1. **时间轴拖拽编辑**（拖片段边界/拖字幕条）——需要更强的交互与撤销栈，等 Phase 1 使用反馈；
-2. **低成本预览**：渲染前快速低清预览（`scale=-2:540 + ultrafast` 一次本机出片）或关键帧接触表；
-3. **`video_finish` 收敛**：改为 `video_create_draft + video_render_draft` 的快捷组合（保持提示词
-   兼容），引擎仍唯一；
-4. **发布链接线**：`video_render_draft` 产物一键转 `platform_draft`（草稿→发布草稿直连）；
-5. **旁白/声音分工**（联动调研 §4.1）：plan 增加 `audio_owner` 与旁白轨，为解说品类铺路。
+1. **低成本预览**：渲染前低清快速预览——渲染即真出片（本机快），需要更强算力优化时再补；
+2. **图文卡片 / 发布实时画面 / 多文件对照作业面**：容器与注册机制本次做**全**，这三类是后续
+   按注册表增量的业务面（调研 §11.2/§11.5 有蓝图）；
+3. **旁白/声音分工**（联动调研 §4.1）：plan 增加 `audio_owner` 与旁白轨，为解说品类铺路（下一批）；
+4. **`video_finish` 与草稿链的入口合并**：本次已将渲染编排收敛为
+   `VideoEditService.render_finish_plan`（单一权威、两入口共用），入口合并留待使用数据后决定。
 
-## 5. Phase 3（愿景）
+## 5. 工作台后续作业面（愿景，容器已支持）
 
 - 图文卡片作业面（复用本机 Chromium 渲染，调研 §11.2）；
 - 发布实时画面流作业面（调研 §11 的工作台设想）；
@@ -211,9 +249,12 @@ video_draft_revision
 | 步 | 内容 | 提交粒度 |
 | --- | --- | --- |
 | 1 | 迁移：`video_draft` + `video_draft_revision` | `feat(video): 出片草稿表与版本表` |
-| 2 | `VideoDraftService`（编辑原语/版本/回滚/渲染编排）+ 单测 | `feat(video): 草稿服务（路径编辑原语+版本化+渲染编排）` |
-| 3 | 工具四件套 + yaml/providers 登记 + 助手挂载 + 测试 | `feat(video): 出片草稿工具链（create/get/edit/render）` |
-| 4 | HTTP API + 所有权校验 + 测试 | `feat(video): 草稿 HTTP API` |
-| 5 | 前端：WorkbenchPanel 容器 + HomeView 接入 + 打开协议 | `feat(ui): 通用工作台面板容器` |
-| 6 | 前端：VideoDraftPanel（时间轴 + 参数面板 + 历史 + 渲染） | `feat(ui): 出片草稿工作台` |
-| 7 | 真机验收 + 文档同步（modules/01、docs/README 导航如需） | `docs: 同步工作台与出片草稿状态` |
+| 2 | `render_finish_plan` 编排抽到 `VideoEditService`（video_finish 改薄封装）+ 回归 | `refactor(video): 渲染编排收敛单一权威` |
+| 3 | `VideoDraftService`（编辑原语/版本/回滚/渲染编排）+ 单测 | `feat(video): 草稿服务（路径编辑原语+版本化+渲染编排）` |
+| 4 | 工具四件套 + yaml/providers 登记 + 助手挂载 + 测试 | `feat(video): 出片草稿工具链（create/get/edit/render）` |
+| 5 | HTTP API + 所有权校验 + 测试 | `feat(video): 草稿 HTTP API` |
+| 6 | 前端：WorkbenchPanel 容器 + registry + HomeView 接入 + 打开协议 | `feat(ui): 通用工作台面板容器` |
+| 7 | 前端：VideoDraftPanel 完整时间轴（拖拽/缩放/撤销/参数/历史/渲染）+ vitest | `feat(ui): 出片草稿工作台（完整时间轴）` |
+| 8 | 前端：FileWorkbenchPanel（文档/表格/PPT/PDF）+ ImageViewPanel + ImageEditPanel + vitest | `feat(ui): 文件预览/图片/图片编辑作业面` |
+| 9 | i18n zh/en + parity + 全量测试 | 并入各步提交 |
+| 10 | 真机验收 + 文档同步（modules/01、docs/README 导航如需） | `docs: 同步工作台与出片草稿状态` |
