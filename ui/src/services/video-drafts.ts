@@ -1,0 +1,104 @@
+import { get, patch, post } from '@/utils/request'
+import type { BaseResponse } from '@/models/base'
+
+/** 出片草稿的编辑计划（与后端 normalize_plan 同 schema，宽松类型便于透传展示） */
+export interface VideoDraftPlan {
+  clips?: Array<Record<string, unknown>>
+  transitions?: Record<string, unknown>
+  audio?: Record<string, unknown>
+  subtitles?: Record<string, unknown>
+  overlays?: Array<Record<string, unknown>>
+  output?: Record<string, unknown>
+}
+
+export interface VideoDraftRevision {
+  version: number
+  change_summary: string
+  edited_by: string
+  created_at: number
+}
+
+export interface VideoDraftPayload {
+  draft_id: string
+  title: string
+  version: number
+  /** draft / rendering / rendered / failed */
+  status: string
+  plan: VideoDraftPlan
+  summary: string
+  rendered_document_id: string
+  rendered_local_path: string
+  last_error: string
+  source_conversation_id?: string
+  created_at: number
+  updated_at: number
+  revisions?: VideoDraftRevision[]
+}
+
+/** 一条路径编辑（与后端编辑原语同契约） */
+export interface VideoDraftEdit {
+  path: string
+  op?: 'set' | 'append' | 'remove' | 'move'
+  value?: unknown
+  from?: number
+  to?: number
+}
+
+export interface ApplyEditsResult {
+  draft: VideoDraftPayload
+  change_summary: string
+}
+
+export interface RenderDraftResult {
+  render: Record<string, unknown>
+  draft: VideoDraftPayload
+}
+
+export const getVideoDraft = async (draftId: string): Promise<VideoDraftPayload> => {
+  const response = await get<BaseResponse<VideoDraftPayload>>(`/video-drafts/${draftId}`)
+  return response.data
+}
+
+export const listVideoDrafts = async (params?: {
+  status?: string
+  limit?: number
+}): Promise<VideoDraftPayload[]> => {
+  const query = new URLSearchParams()
+  if (params?.status) query.set('status', params.status)
+  if (params?.limit) query.set('limit', String(params.limit))
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  const response = await get<BaseResponse<{ drafts: VideoDraftPayload[] }>>(
+    `/video-drafts${suffix}`,
+  )
+  return response.data.drafts
+}
+
+export const patchVideoDraft = async (
+  draftId: string,
+  edits: VideoDraftEdit[],
+  changeSummary = '',
+): Promise<ApplyEditsResult> => {
+  const response = await patch<BaseResponse<ApplyEditsResult>>(`/video-drafts/${draftId}`, {
+    body: { edits, change_summary: changeSummary },
+  })
+  return response.data
+}
+
+export const renderVideoDraft = async (draftId: string): Promise<RenderDraftResult> => {
+  const response = await post<BaseResponse<RenderDraftResult>>(
+    `/video-drafts/${draftId}/render`,
+    { body: {} },
+  )
+  return response.data
+}
+
+export const rollbackVideoDraft = async (
+  draftId: string,
+  version: number,
+): Promise<VideoDraftPayload> => {
+  const response = await post<BaseResponse<VideoDraftPayload>>(
+    `/video-drafts/${draftId}/rollback`,
+    { body: { version } },
+  )
+  return response.data
+}

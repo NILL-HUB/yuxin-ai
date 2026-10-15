@@ -15,6 +15,8 @@ import { useGenerateSuggestedQuestions } from '@/hooks/use-ai'
 import { useGetHomeIntent } from '@/hooks/use-home'
 import { useChatImageUpload } from '@/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/hooks/use-chat-query-input'
+import WorkbenchPanel from '@/components/workbench/WorkbenchPanel.vue'
+import { openWorkbench, workbenchState } from '@/views/shared/workbench'
 import { useGetConversationName } from '@/hooks/use-conversation'
 import { getConversationCredits } from '@/services/conversation'
 import {
@@ -109,6 +111,14 @@ const {
   maxHeight: 220,
 })
 const fileInput = ref<HTMLInputElement | null>(null)
+// 工作台「让小钰改」：把指令填进主输入框（用户确认后发送），与对话同一入口
+const onWorkbenchCompose = (text: string) => {
+  query.value = String(text || '')
+  nextTick(() => {
+    queryTextareaRef.value?.focus()
+    adjustQueryTextareaHeight()
+  })
+}
 const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
   queryTextareaRef.value = element
 }
@@ -1828,6 +1838,7 @@ onUnmounted(() => {
   <div
     ref="homePageRef"
     class="home-page relative flex h-full min-h-0 w-full flex-col overflow-hidden"
+    :class="{ 'workbench-open': workbenchState.open }"
     @wheel="handleHomePageWheel"
   >
     <!-- AI 动态背景层 -->
@@ -1836,6 +1847,21 @@ onUnmounted(() => {
     </div>
 
     <!-- 内容层 -->
+    <!-- 右侧工作台（通用作业面容器）：工具声明 workbench 时自动打开；
+         关闭后浮标可再开（同一作业面幂等） -->
+    <WorkbenchPanel
+      v-if="workbenchState.open"
+      class="workbench-dock"
+      @compose="onWorkbenchCompose"
+    />
+    <button
+      v-else-if="workbenchState.payload"
+      type="button"
+      class="workbench-fab"
+      @click="openWorkbench(workbenchState.payload)"
+    >
+      {{ t('workbench.openFab') }}
+    </button>
     <div class="relative z-10 flex h-full min-h-0 w-full flex-col overflow-hidden">
       <div
         v-if="getAssistantAgentMessagesWithPageLoading && messages.length === 0"
@@ -2205,6 +2231,54 @@ onUnmounted(() => {
 <style scoped>
 .home-page {
   background: var(--aicss-bg);
+}
+
+/* 右侧工作台：宽屏并列（主内容让出 420px）；窄屏为覆盖式抽屉（主内容不让位） */
+.home-page {
+  transition: padding-right 0.2s ease-out;
+}
+
+.home-page.workbench-open {
+  padding-right: 420px;
+}
+
+.workbench-dock {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 420px;
+  z-index: 40;
+}
+
+.workbench-fab {
+  position: fixed;
+  right: 16px;
+  bottom: 112px;
+  z-index: 30;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border, #e5e7eb);
+  background: var(--aicss-card, #fff);
+  color: var(--aicss-text, #111827);
+  font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  cursor: pointer;
+}
+
+.workbench-fab:hover {
+  background: var(--aicss-surface-2, #f3f4f6);
+}
+
+@media (max-width: 1279px) {
+  .home-page.workbench-open {
+    padding-right: 0;
+  }
+
+  .workbench-dock {
+    width: min(92vw, 420px);
+    box-shadow: -12px 0 32px rgba(15, 23, 42, 0.16);
+  }
 }
 
 .human-nav-preview-bubble {

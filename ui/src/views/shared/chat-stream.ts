@@ -12,6 +12,7 @@ import {
   extractInlineImageUrls,
   mergeChatArtifacts,
 } from './chat-output'
+import { consumeWorkbenchDeclaration } from './workbench'
 
 type StreamEventData = {
   id?: string
@@ -94,6 +95,16 @@ export type TaskProgressPayload = {
     type?: string
     platform?: string
     platform_name?: string
+  }
+  /** 工具声明的「可视化作业面」（如出片草稿）→ 打开右侧工作台对应作业面 */
+  workbench?: {
+    type?: string
+    id?: string
+    title?: string
+    url?: string
+    name?: string
+    extension?: string
+    document_id?: string
   }
 }
 
@@ -381,6 +392,11 @@ export const applyChatStreamEvent = (
     // 用户面任务进度：与 agent_action 同 event_id 原地更新（running → success/error），
     // 不追加新条目，避免同一步骤在时间线里出现两行
     upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
+    // 工具声明的「可视化作业面」（如出片草稿）→ 打开右侧工作台（终态 + 同作业面幂等）
+    const progressPayload = parseTaskProgressPayload({ event, tool_input: data.tool_input })
+    if (progressPayload?.workbench) {
+      consumeWorkbenchDeclaration(progressPayload.workbench, progressPayload.status)
+    }
   } else if (event === QueueEvent.deepThinking) {
     upsertThought(thoughts, data, nextState, { appendThought: true, eventName: event })
   } else if (

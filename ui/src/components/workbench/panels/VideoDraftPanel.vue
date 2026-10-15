@@ -1,0 +1,749 @@
+<script setup lang="ts">
+/**
+ * 出片草稿作业面（右侧工作台第一个作业面）：完整时间轴编辑。
+ *
+ * 能做什么（用户需求 2026-10-15）：一键成片后预览的是**草稿**——在这里手动调整
+ * （拖动片段边界改 in/out、拖动排序、拖字幕/贴纸改时间、改 BGM 增益……），
+ * 或点「让小钰改」把指令发给小钰精调；确认后「渲染成片」。
+ *
+ * 编辑语义：
+ * - 所有拖拽/表单改动先进**本地副本**（plan），保存时与服务端基线对账生成
+ *   **最小路径编辑集**（`edits[]`）一次性提交（版本 +1，可回滚）；
+ * - 撤销栈在本地（Ctrl+Z），最多 50 步；未保存离开时提示。
+ */
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { Message } from '@arco-design/web-vue'
+import { getErrorMessage } from '@/utils/error'
+import {
+  getVideoDraft,
+  patchVideoDraft,
+  renderVideoDraft,
+  rollbackVideoDraft,
+  type VideoDraftEdit,
+  type VideoDraftPayload,
+  type VideoDraftPlan,
+} from '@/services/video-drafts'
+import type { WorkbenchPayload } from '@/views/shared/workbench'
+
+const props = defineProps<{ payload: WorkbenchPayload }>()
+const emit = defineEmits<{ (e: 'compose', text: string): void }>()
+const { t } = useI18n()
+
+type AnyRecord = Record<string, any>
+
+const draft = ref<VideoDraftPayload | null>(null)
+const plan = ref<AnyRecord>({})
+const basePlan = ref<AnyRecord>({})
+const loading = ref(false)
+const saving = ref(false)
+const rendering = ref(false)
+const errorText = ref('')
+const zoom = ref(2)
+const showHistory = ref(false)
+const askText = ref('')
+const undoStack = ref<string[]>([])
+const timelineRef = ref<HTMLElement | null>(null)
+const selection = ref<{ kind: '' | 'clip' | 'cue' | 'overlay' | 'bgm' | 'output'; index: number }>({
+  kind: '',
+  index: -1,
+})
+
+const deepClone = <T,>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T
+const round1 = (value: number) => Math.round(value * 10) / 10
+
+// ── 数据加载 ────────────────────────────────────────────────────────────────
+
+const load = async () => {
+  const draftId = String(props.payload.id || '')
+  if (!draftId) {
+    errorText.value = t('workbench.videoDraft.missingId')
+    return
+  }
+  loading.value = true
+  errorText.value = ''
+  try {
+    const data = await getVideoDraft(draftId)
+    draft.value = data
+    plan.value = deepClone(data.plan || {})
+    basePlan.value = deepClone(data.plan || {})
+    undoStack.value = []
+    selection.value = { kind: '', index: -1 }
+  } catch (error) {
+    errorText.value = getErrorMessage(error, t('workbench.videoDraft.loadFailed'))
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => {
+  void load()
+  window.addEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('pointermove', onPointerMove)
+})
+
+// ── 时间轴几何 ──────────────────────────────────────────────────────────────
+
+const clips = computed<AnyRecord[]>(() => (plan.value.clips as AnyRecord[]) || [])
+const cues = computed<AnyRecord[]>(
+  () => ((plan.value.subtitles?.cues as AnyRecord[]) || []),
+)
+const overlays = computed<AnyRecord[]>(() => (plan.value.overlays as AnyRecord[]) || [])
+const bgm = computed<AnyRecord | null>(() => plan.value.audio?.bgm || null)
+
+const clipDuration = (clip: AnyRecord) => {
+  const start = Number(clip.in_sec || 0)
+  const out = clip.out_sec == null ? start + 8 : Number(clip.out_sec)
+  const speed = Number(clip.speed || 1) || 1
+  return Math.max(0.2, (out - start) / speed)
+}
+const totalDuration = computed(() =>
+  clips.value.reduce((sum, clip) => sum + clipDuration(clip), 0),
+)
+const clipOffsets = computed(() => {
+  let acc = 0
+  return clips.value.map((clip) => {
+    const offset = acc
+    acc += clipDuration(clip)
+    return offset
+  })
+})
+const pxPerSec = computed(() => 8 * zoom.value)
+const trackWidth = computed(() => Math.max(320, totalDuration.value * pxPerSec.value))
+const timePercent = (seconds: number) => {
+  if (!totalDuration.value) return 0
+  return Math.min(100, Math.max(0, (seconds / totalDuration.value) * 100))
+}
+
+// ── 拖拽（pointer 事件；0.1s 网格吸附；越界实时夹紧，不产生非法中间态）───────
+
+type DragKind = 'clip' | 'cue' | 'overlay' | 'bgm'
+type DragMode = 'move' | 'left' | 'right'
+const dragState = ref<null | {
+  kind: DragKind
+  mode: DragMode
+  index: number
+  startX: number
+  origin: AnyRecord
+}>(null)
+
+const listOf = (kind: DragKind): AnyRecord[] => {
+  if (kind === 'clip') return clips.value
+  if (kind === 'cue') return cues.value
+  if (kind === 'overlay') return overlays.value
+  return bgm.value ? [bgm.value] : []
+}
+
+const pushUndo = () => {
+  undoStack.value.push(JSON.stringify(plan.value))
+  if (undoStack.value.length > 50) undoStack.value.shift()
+}
+
+const beginDrag = (event: PointerEvent, kind: DragKind, index: number, mode: DragMode) => {
+  if (event.button !== 0) return
+  const list = listOf(kind)
+  const origin = list[index]
+  if (!origin) return
+  pushUndo()
+  dragState.value = { kind, mode, index, startX: event.clientX, origin: deepClone(origin) }
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', endDrag, { once: true })
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+const onPointerMove = (event: PointerEvent) => {
+  const drag = dragState.value
+  if (!drag) return
+  const rawDelta = (event.clientX - drag.startX) / pxPerSec.value
+  const deltaSec = round1(rawDelta)
+  if (drag.kind === 'clip') {
+    if (drag.mode === 'move') reorderClipByPointer(event)
+    else applyClipEdge(drag, deltaSec)
+    return
+  }
+  const target = listOf(drag.kind)[drag.index]
+  if (!target) return
+  if (drag.kind === 'bgm') {
+    target.in_sec = round1(Math.max(0, Number(drag.origin.in_sec || 0) + deltaSec))
+    return
+  }
+  // cue / overlay
+  const start = Number(drag.origin.start || 0)
+  const end = Number(drag.origin.end || 0)
+  if (drag.mode === 'move') {
+    const span = Math.max(0.1, end - start)
+    const nextStart = Math.max(0, round1(start + deltaSec))
+    target.start = nextStart
+    target.end = round1(nextStart + span)
+  } else if (drag.mode === 'left') {
+    target.start = round1(Math.min(Math.max(0, start + deltaSec), end - 0.1))
+  } else {
+    target.end = round1(Math.max(start + 0.1, end + deltaSec))
+  }
+}
+
+const applyClipEdge = (drag: { origin: AnyRecord; index: number }, deltaSec: number) => {
+  const clip = clips.value[drag.index]
+  if (!clip) return
+  const speed = Number(drag.origin.speed || 1) || 1
+  const originIn = Number(drag.origin.in_sec || 0)
+  const originOut = drag.origin.out_sec == null ? originIn + 8 : Number(drag.origin.out_sec)
+  if (drag.mode === 'left') {
+    clip.in_sec = round1(Math.max(0, Math.min(originIn + deltaSec * speed, originOut - 0.2)))
+  } else {
+    clip.out_sec = round1(Math.max(originIn + 0.2, originOut + deltaSec * speed))
+  }
+}
+
+const reorderClipByPointer = (event: PointerEvent) => {
+  const drag = dragState.value
+  const rect = timelineRef.value?.getBoundingClientRect()
+  if (!drag || !rect || !clips.value.length) return
+  const pointerSec = (event.clientX - rect.left) / pxPerSec.value
+  let targetIndex = clips.value.length - 1
+  let acc = 0
+  for (let index = 0; index < clips.value.length; index += 1) {
+    const duration = clipDuration(clips.value[index])
+    if (pointerSec < acc + duration / 2) {
+      targetIndex = index
+      break
+    }
+    acc += duration
+  }
+  if (targetIndex !== drag.index) {
+    const [item] = clips.value.splice(drag.index, 1)
+    clips.value.splice(targetIndex, 0, item)
+    drag.index = targetIndex
+  }
+}
+
+const endDrag = () => {
+  window.removeEventListener('pointermove', onPointerMove)
+  dragState.value = null
+}
+
+// ── 撤销 ────────────────────────────────────────────────────────────────────
+
+const undo = () => {
+  const snapshot = undoStack.value.pop()
+  if (!snapshot) return
+  plan.value = JSON.parse(snapshot)
+  selection.value = { kind: '', index: -1 }
+}
+
+const onKeydown = (event: KeyboardEvent) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+    event.preventDefault()
+    undo()
+  }
+}
+
+// ── 保存（与服务端基线对账 → 最小路径编辑集）────────────────────────────────
+
+const buildEditsFromDiff = (base: AnyRecord, current: AnyRecord): VideoDraftEdit[] => {
+  const edits: VideoDraftEdit[] = []
+  const eq = (left: unknown, right: unknown) =>
+    JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
+
+  const diffArray = (path: string, baseArr: unknown, curArr: unknown) => {
+    const baseList = Array.isArray(baseArr) ? (baseArr as AnyRecord[]) : []
+    const curList = Array.isArray(curArr) ? (curArr as AnyRecord[]) : []
+    const identity = (item: AnyRecord) => String(item?.document_id ?? item?.text ?? '')
+    const sameShape =
+      baseList.length === curList.length &&
+      baseList.every(
+        (item, index) => identity(item) === identity(curList[index]) || eq(item, curList[index]),
+      )
+    if (!sameShape) {
+      edits.push({ path, value: curList })
+      return
+    }
+    curList.forEach((item, index) => {
+      if (!eq(item, baseList[index])) edits.push({ path: `${path}[${index}]`, value: item })
+    })
+  }
+
+  const diffObject = (path: string, baseObj: unknown, curObj: unknown) => {
+    const baseSource = (baseObj && typeof baseObj === 'object' ? baseObj : {}) as AnyRecord
+    const curSource = (curObj && typeof curObj === 'object' ? curObj : {}) as AnyRecord
+    const keys = new Set([...Object.keys(baseSource), ...Object.keys(curSource)])
+    keys.forEach((key) => {
+      const before = baseSource[key]
+      const after = curSource[key]
+      if (eq(before, after)) return
+      const childPath = path ? `${path}.${key}` : key
+      if (path === 'audio' && key === 'bgm') {
+        if (before == null || after == null) {
+          edits.push({ path: 'audio.bgm', value: after ?? null })
+        } else {
+          diffObject('audio.bgm', before, after)
+        }
+        return
+      }
+      if (after && typeof after === 'object' && !Array.isArray(after)) {
+        diffObject(childPath, before, after)
+        return
+      }
+      edits.push({ path: childPath, value: after ?? null })
+    })
+  }
+
+  diffArray('clips', base.clips, current.clips)
+  diffArray('subtitles.cues', base.subtitles?.cues, current.subtitles?.cues)
+  diffArray('overlays', base.overlays, current.overlays)
+  diffObject('transitions', base.transitions, current.transitions)
+  diffObject('audio', base.audio, current.audio)
+  diffObject('output', base.output, current.output)
+  return edits
+}
+
+const hasPendingChanges = computed(
+  () => buildEditsFromDiff(basePlan.value, plan.value).length > 0,
+)
+
+const save = async () => {
+  if (!draft.value || saving.value) return
+  const edits = buildEditsFromDiff(basePlan.value, plan.value)
+  if (!edits.length) {
+    Message.info(t('workbench.videoDraft.noChanges'))
+    return
+  }
+  saving.value = true
+  try {
+    const result = await patchVideoDraft(draft.value.draft_id, edits)
+    draft.value = { ...draft.value, ...result.draft }
+    plan.value = deepClone(result.draft.plan || {})
+    basePlan.value = deepClone(result.draft.plan || {})
+    undoStack.value = []
+    Message.success(t('workbench.videoDraft.saved', { version: result.draft.version }))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('workbench.videoDraft.saveFailed')))
+  } finally {
+    saving.value = false
+  }
+}
+
+// ── 渲染 / 回滚 / 让小钰改 ──────────────────────────────────────────────────
+
+const render = async () => {
+  if (!draft.value || rendering.value) return
+  if (hasPendingChanges.value) {
+    Message.warning(t('workbench.videoDraft.saveBeforeRender'))
+    return
+  }
+  rendering.value = true
+  try {
+    const result = await renderVideoDraft(draft.value.draft_id)
+    draft.value = { ...draft.value, ...result.draft }
+    if (result.render?.ok) {
+      Message.success(t('workbench.videoDraft.renderDone'))
+    } else {
+      Message.error(String(result.render?.error || t('workbench.videoDraft.renderFailed')))
+    }
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('workbench.videoDraft.renderFailed')))
+  } finally {
+    rendering.value = false
+  }
+}
+
+const rollback = async (version: number) => {
+  if (!draft.value) return
+  try {
+    const updated = await rollbackVideoDraft(draft.value.draft_id, version)
+    draft.value = { ...draft.value, ...updated }
+    plan.value = deepClone(updated.plan || {})
+    basePlan.value = deepClone(updated.plan || {})
+    showHistory.value = false
+    Message.success(t('workbench.videoDraft.rolledBack', { version }))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('workbench.videoDraft.rollbackFailed')))
+  }
+}
+
+const askAgent = () => {
+  const text = askText.value.trim()
+  if (!text) return
+  emit('compose', t('workbench.videoDraft.askTemplate', { instruction: text }))
+  askText.value = ''
+}
+
+// ── 选择与参数面板 ──────────────────────────────────────────────────────────
+
+const select = (kind: typeof selection.value.kind, index: number) => {
+  selection.value = { kind, index }
+}
+
+const selectedClip = computed(() =>
+  selection.value.kind === 'clip' ? clips.value[selection.value.index] : null,
+)
+const selectedCue = computed(() =>
+  selection.value.kind === 'cue' ? cues.value[selection.value.index] : null,
+)
+const selectedOverlay = computed(() =>
+  selection.value.kind === 'overlay' ? overlays.value[selection.value.index] : null,
+)
+
+const gradeOptions = ['none', 'warm_soft', 'clean_cool', 'vivid']
+const anchorOptions = ['top_left', 'top_right', 'bottom_left', 'bottom_right', 'center']
+
+const statusLabel = computed(() => {
+  const status = String(draft.value?.status || '')
+  const map: Record<string, string> = {
+    draft: t('workbench.videoDraft.statusDraft'),
+    rendering: t('workbench.videoDraft.statusRendering'),
+    rendered: t('workbench.videoDraft.statusRendered'),
+    failed: t('workbench.videoDraft.statusFailed'),
+  }
+  return map[status] || status
+})
+
+const fmt = (value: unknown, digits = 1) => {
+  const number = Number(value)
+  return Number.isFinite(number) ? number.toFixed(digits) : '—'
+}
+</script>
+
+<template>
+  <div class="vd-panel">
+    <p v-if="loading" class="vd-hint">{{ t('workbench.videoDraft.loading') }}</p>
+    <p v-else-if="errorText" class="vd-hint vd-hint-error">{{ errorText }}</p>
+
+    <template v-else-if="draft">
+      <!-- 顶部：标题 / 版本 / 状态 / 操作 -->
+      <div class="vd-toolbar">
+        <div class="vd-toolbar-main">
+          <span class="vd-version">v{{ draft.version }}</span>
+          <span class="vd-status" :data-status="draft.status">{{ statusLabel }}</span>
+          <span class="vd-summary" :title="draft.summary">{{ draft.summary }}</span>
+        </div>
+        <div class="vd-toolbar-actions">
+          <button
+            v-if="hasPendingChanges"
+            type="button"
+            class="vd-btn vd-btn-primary"
+            :disabled="saving"
+            @click="save"
+          >
+            {{ saving ? t('workbench.videoDraft.saving') : t('workbench.videoDraft.save') }}
+          </button>
+          <button
+            type="button"
+            class="vd-btn"
+            :disabled="!undoStack.length"
+            :title="t('workbench.videoDraft.undoHint')"
+            @click="undo"
+          >
+            {{ t('workbench.videoDraft.undo') }}
+          </button>
+          <button type="button" class="vd-btn" @click="showHistory = !showHistory">
+            {{ t('workbench.videoDraft.history') }}
+          </button>
+          <button
+            type="button"
+            class="vd-btn vd-btn-primary"
+            :disabled="rendering || draft.status === 'rendering'"
+            @click="render"
+          >
+            {{ rendering || draft.status === 'rendering'
+              ? t('workbench.videoDraft.rendering')
+              : t('workbench.videoDraft.render') }}
+          </button>
+        </div>
+      </div>
+      <p v-if="draft.last_error" class="vd-hint vd-hint-error">{{ draft.last_error }}</p>
+
+      <!-- 时间轴 -->
+      <div class="vd-timeline-head">
+        <span class="vd-track-label">{{ t('workbench.videoDraft.timeline') }}</span>
+        <span class="vd-duration">{{ t('workbench.videoDraft.approxSeconds', { seconds: fmt(totalDuration) }) }}</span>
+        <label class="vd-zoom">
+          <span>{{ t('workbench.videoDraft.zoom') }}</span>
+          <input v-model.number="zoom" type="range" min="1" max="8" step="0.5" />
+        </label>
+      </div>
+      <div ref="timelineRef" class="vd-timeline">
+        <div class="vd-track">
+          <span class="vd-track-name">{{ t('workbench.videoDraft.trackClips') }}</span>
+          <div class="vd-track-body" :style="{ width: trackWidth + 'px' }">
+            <div
+              v-for="(clip, index) in clips"
+              :key="`clip-${index}`"
+              class="vd-block vd-block-clip"
+              :class="{ selected: selection.kind === 'clip' && selection.index === index }"
+              :style="{
+                left: clipOffsets[index] * pxPerSec + 'px',
+                width: Math.max(24, clipDuration(clip) * pxPerSec) + 'px',
+              }"
+              @pointerdown="beginDrag($event, 'clip', index, 'move')"
+              @click="select('clip', index)"
+            >
+              <span class="vd-block-title">#{{ index + 1 }}</span>
+              <span class="vd-block-sub">{{ fmt(clipDuration(clip)) }}s · x{{ clip.speed ?? 1 }}</span>
+              <span
+                class="vd-handle vd-handle-left"
+                @pointerdown.stop="beginDrag($event, 'clip', index, 'left')"
+              />
+              <span
+                class="vd-handle vd-handle-right"
+                @pointerdown.stop="beginDrag($event, 'clip', index, 'right')"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="vd-track">
+          <span class="vd-track-name">{{ t('workbench.videoDraft.trackSubtitles') }}</span>
+          <div class="vd-track-body" :style="{ width: trackWidth + 'px' }">
+            <div
+              v-for="(cue, index) in cues"
+              :key="`cue-${index}`"
+              class="vd-block vd-block-cue"
+              :class="{
+                selected: selection.kind === 'cue' && selection.index === index,
+                title: String(cue.role || '') === 'title',
+              }"
+              :style="{
+                left: timePercent(Number(cue.start || 0)) + '%',
+                width: 'max(16px, ' + (Number(cue.end || 0) - Number(cue.start || 0)) * pxPerSec + 'px)',
+              }"
+              @pointerdown="beginDrag($event, 'cue', index, 'move')"
+              @click="select('cue', index)"
+            >
+              <span class="vd-block-title">{{ String(cue.text || '') }}</span>
+              <span class="vd-handle vd-handle-left" @pointerdown.stop="beginDrag($event, 'cue', index, 'left')" />
+              <span class="vd-handle vd-handle-right" @pointerdown.stop="beginDrag($event, 'cue', index, 'right')" />
+            </div>
+          </div>
+        </div>
+
+        <div class="vd-track">
+          <span class="vd-track-name">{{ t('workbench.videoDraft.trackOverlays') }}</span>
+          <div class="vd-track-body" :style="{ width: trackWidth + 'px' }">
+            <div
+              v-for="(overlay, index) in overlays"
+              :key="`overlay-${index}`"
+              class="vd-block vd-block-overlay"
+              :class="{ selected: selection.kind === 'overlay' && selection.index === index }"
+              :style="{
+                left: timePercent(Number(overlay.start || 0)) + '%',
+                width: 'max(16px, ' + (Number(overlay.end || 0) - Number(overlay.start || 0)) * pxPerSec + 'px)',
+              }"
+              @pointerdown="beginDrag($event, 'overlay', index, 'move')"
+              @click="select('overlay', index)"
+            >
+              <span class="vd-block-title">PiP #{{ index + 1 }}</span>
+              <span class="vd-handle vd-handle-left" @pointerdown.stop="beginDrag($event, 'overlay', index, 'left')" />
+              <span class="vd-handle vd-handle-right" @pointerdown.stop="beginDrag($event, 'overlay', index, 'right')" />
+            </div>
+          </div>
+        </div>
+
+        <div class="vd-track">
+          <span class="vd-track-name">{{ t('workbench.videoDraft.trackBgm') }}</span>
+          <div class="vd-track-body" :style="{ width: trackWidth + 'px' }">
+            <div
+              v-if="bgm"
+              class="vd-block vd-block-bgm"
+              :class="{ selected: selection.kind === 'bgm' }"
+              style="left: 0; right: 0"
+              @pointerdown="beginDrag($event, 'bgm', 0, 'move')"
+              @click="select('bgm', 0)"
+            >
+              <span class="vd-block-title">BGM {{ bgm.gain_db ?? -18 }}dB · in {{ fmt(bgm.in_sec) }}s</span>
+            </div>
+            <span v-else class="vd-track-empty">{{ t('workbench.videoDraft.noBgm') }}</span>
+          </div>
+        </div>
+      </div>
+      <p class="vd-tip">{{ t('workbench.videoDraft.dragHint') }}</p>
+
+      <!-- 参数面板 -->
+      <div class="vd-inspector">
+        <p v-if="!selection.kind" class="vd-hint">{{ t('workbench.videoDraft.selectHint') }}</p>
+
+        <template v-else-if="selectedClip">
+          <h4 class="vd-inspector-title">{{ t('workbench.videoDraft.clipTitle', { index: selection.index + 1 }) }}</h4>
+          <div class="vd-grid">
+            <label>in_sec<input v-model.number="selectedClip.in_sec" type="number" step="0.1" min="0" /></label>
+            <label>out_sec<input v-model.number="selectedClip.out_sec" type="number" step="0.1" min="0" /></label>
+            <label>speed<input v-model.number="selectedClip.speed" type="number" step="0.05" min="0.5" max="2" /></label>
+            <label>grade
+              <select v-model="selectedClip.grade">
+                <option v-for="option in gradeOptions" :key="option" :value="option">{{ option }}</option>
+              </select>
+            </label>
+            <label class="vd-check"><input v-model="selectedClip.stabilize" type="checkbox" />{{ t('workbench.videoDraft.stabilize') }}</label>
+            <label class="vd-check"><input v-model="selectedClip.denoise" type="checkbox" />{{ t('workbench.videoDraft.denoise') }}</label>
+          </div>
+          <button type="button" class="vd-btn vd-btn-danger" @click="clips.splice(selection.index, 1); select('', -1)">
+            {{ t('workbench.videoDraft.removeClip') }}
+          </button>
+        </template>
+
+        <template v-else-if="selectedCue">
+          <h4 class="vd-inspector-title">{{ t('workbench.videoDraft.cueTitle', { index: selection.index + 1 }) }}</h4>
+          <div class="vd-grid">
+            <label class="vd-wide">text<input v-model="selectedCue.text" type="text" /></label>
+            <label>start<input v-model.number="selectedCue.start" type="number" step="0.1" min="0" /></label>
+            <label>end<input v-model.number="selectedCue.end" type="number" step="0.1" min="0" /></label>
+            <label>role
+              <select v-model="selectedCue.role">
+                <option value="default">default</option>
+                <option value="title">title</option>
+              </select>
+            </label>
+          </div>
+          <button type="button" class="vd-btn vd-btn-danger" @click="cues.splice(selection.index, 1); select('', -1)">
+            {{ t('workbench.videoDraft.removeCue') }}
+          </button>
+        </template>
+
+        <template v-else-if="selectedOverlay">
+          <h4 class="vd-inspector-title">{{ t('workbench.videoDraft.overlayTitle', { index: selection.index + 1 }) }}</h4>
+          <div class="vd-grid">
+            <label>start<input v-model.number="selectedOverlay.start" type="number" step="0.1" min="0" /></label>
+            <label>end<input v-model.number="selectedOverlay.end" type="number" step="0.1" min="0" /></label>
+            <label>width<input v-model.number="selectedOverlay.width" type="number" step="10" min="60" /></label>
+            <label>margin<input v-model.number="selectedOverlay.margin" type="number" step="5" min="0" /></label>
+            <label>opacity<input v-model.number="selectedOverlay.opacity" type="number" step="0.05" min="0.05" max="1" /></label>
+            <label>anchor
+              <select v-model="selectedOverlay.anchor">
+                <option v-for="option in anchorOptions" :key="option" :value="option">{{ option }}</option>
+              </select>
+            </label>
+          </div>
+          <button type="button" class="vd-btn vd-btn-danger" @click="overlays.splice(selection.index, 1); select('', -1)">
+            {{ t('workbench.videoDraft.removeOverlay') }}
+          </button>
+        </template>
+
+        <template v-else-if="selection.kind === 'bgm' && bgm">
+          <h4 class="vd-inspector-title">{{ t('workbench.videoDraft.bgmTitle') }}</h4>
+          <div class="vd-grid">
+            <label>gain_db<input v-model.number="bgm.gain_db" type="number" step="1" min="-40" max="0" /></label>
+            <label>fade_out_sec<input v-model.number="bgm.fade_out_sec" type="number" step="0.5" min="0" /></label>
+            <label>in_sec<input v-model.number="bgm.in_sec" type="number" step="0.5" min="0" /></label>
+            <label class="vd-check"><input v-model="bgm.duck" type="checkbox" />{{ t('workbench.videoDraft.duck') }}</label>
+            <label class="vd-check"><input v-model="bgm.loop" type="checkbox" />{{ t('workbench.videoDraft.loop') }}</label>
+          </div>
+        </template>
+
+        <template v-else-if="selection.kind === 'output'">
+          <h4 class="vd-inspector-title">{{ t('workbench.videoDraft.outputTitle') }}</h4>
+          <div class="vd-grid">
+            <label>width<input v-model.number="plan.output.width" type="number" step="1" min="320" max="4096" /></label>
+            <label>height<input v-model.number="plan.output.height" type="number" step="1" min="320" max="4096" /></label>
+            <label>fps<input v-model.number="plan.output.fps" type="number" step="1" min="24" max="60" /></label>
+            <label>loudness_lufs<input v-model.number="plan.audio.loudness_lufs" type="number" step="0.5" min="-24" max="-8" /></label>
+          </div>
+        </template>
+      </div>
+
+      <button type="button" class="vd-output-link" @click="select('output', -1)">
+        {{ t('workbench.videoDraft.outputLink') }}
+      </button>
+
+      <!-- 让小钰改 -->
+      <div class="vd-ask">
+        <input
+          v-model="askText"
+          type="text"
+          :placeholder="t('workbench.videoDraft.askPlaceholder')"
+          @keydown.enter.prevent="askAgent"
+        />
+        <button type="button" class="vd-btn vd-btn-primary" :disabled="!askText.trim()" @click="askAgent">
+          {{ t('workbench.videoDraft.ask') }}
+        </button>
+      </div>
+
+      <!-- 版本历史（抽屉式浮层） -->
+      <div v-if="showHistory" class="vd-history">
+        <div class="vd-history-head">
+          <span>{{ t('workbench.videoDraft.historyTitle') }}</span>
+          <button type="button" class="vd-btn" @click="showHistory = false">{{ t('workbench.close') }}</button>
+        </div>
+        <ul>
+          <li v-for="revision in draft.revisions || []" :key="revision.version">
+            <span class="vd-history-version">v{{ revision.version }}</span>
+            <span class="vd-history-summary" :title="revision.change_summary">{{ revision.change_summary }}</span>
+            <span class="vd-history-by">{{ revision.edited_by }}</span>
+            <button
+              v-if="revision.version !== draft.version"
+              type="button"
+              class="vd-btn"
+              @click="rollback(revision.version)"
+            >
+              {{ t('workbench.videoDraft.rollback') }}
+            </button>
+          </li>
+        </ul>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.vd-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; font-size: 12.5px; color: var(--aicss-text, #111827); }
+.vd-hint { color: var(--aicss-text-2, #6b7280); padding: 12px 4px; }
+.vd-hint-error { color: var(--aicss-danger, #dc2626); }
+.vd-toolbar { display: flex; flex-direction: column; gap: 8px; }
+.vd-toolbar-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.vd-version { font-weight: 600; font-family: var(--aicss-font-mono, ui-monospace); }
+.vd-status { padding: 1px 8px; border-radius: 999px; background: var(--aicss-surface-2, #f3f4f6); color: var(--aicss-text-2, #6b7280); }
+.vd-status[data-status='rendered'] { background: var(--aicss-success-bg, #ecfdf5); color: var(--aicss-success, #059669); }
+.vd-status[data-status='failed'] { background: var(--aicss-danger-bg, #fef2f2); color: var(--aicss-danger, #dc2626); }
+.vd-status[data-status='rendering'] { background: var(--aicss-info-bg, #eff6ff); color: var(--aicss-accent, #2d6bff); }
+.vd-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--aicss-text-2, #6b7280); }
+.vd-toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.vd-btn { padding: 4px 10px; border-radius: 8px; border: 1px solid var(--aicss-border, #e5e7eb); background: var(--aicss-card, #fff); color: var(--aicss-text, #111827); cursor: pointer; font-size: 12px; }
+.vd-btn:hover { background: var(--aicss-surface-2, #f3f4f6); }
+.vd-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.vd-btn-primary { background: var(--aicss-accent, #2d6bff); border-color: var(--aicss-accent, #2d6bff); color: #fff; }
+.vd-btn-primary:hover { filter: brightness(1.05); background: var(--aicss-accent, #2d6bff); }
+.vd-btn-danger { color: var(--aicss-danger, #dc2626); border-color: var(--aicss-danger-border, #fecaca); background: transparent; }
+.vd-timeline-head { display: flex; align-items: center; gap: 10px; color: var(--aicss-text-2, #6b7280); }
+.vd-duration { font-family: var(--aicss-font-mono, ui-monospace); }
+.vd-zoom { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.vd-zoom input { width: 90px; }
+.vd-timeline { display: flex; flex-direction: column; gap: 6px; overflow-x: auto; padding-bottom: 4px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 10px; padding: 8px; }
+.vd-track { display: flex; align-items: stretch; gap: 6px; }
+.vd-track-name { width: 44px; flex: none; font-size: 11px; color: var(--aicss-text-2, #6b7280); padding-top: 3px; }
+.vd-track-body { position: relative; min-height: 24px; flex: none; }
+.vd-track-empty { color: var(--aicss-text-3, #9ca3af); font-size: 11px; line-height: 24px; }
+.vd-block { position: absolute; top: 0; height: 24px; border-radius: 6px; display: flex; align-items: center; gap: 4px; padding: 0 4px; overflow: hidden; cursor: grab; user-select: none; touch-action: none; }
+.vd-block.selected { outline: 2px solid var(--aicss-accent, #2d6bff); outline-offset: -1px; }
+.vd-block-clip { background: var(--aicss-accent-soft, #e8efff); border: 1px solid var(--aicss-accent-border, #c7d9ff); }
+.vd-block-cue { background: var(--aicss-success-bg, #ecfdf5); border: 1px solid var(--aicss-success-border, #a7f3d0); }
+.vd-block-cue.title { background: var(--aicss-warning-bg, #fffbeb); border-color: var(--aicss-warning-border, #fde68a); }
+.vd-block-overlay { background: var(--aicss-purple-bg, #f5f3ff); border: 1px solid var(--aicss-purple-border, #ddd6fe); }
+.vd-block-bgm { background: var(--aicss-info-bg, #eff6ff); border: 1px solid var(--aicss-accent-border, #c7d9ff); }
+.vd-block-title { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vd-block-sub { font-size: 10px; color: var(--aicss-text-2, #6b7280); white-space: nowrap; }
+.vd-handle { position: absolute; top: 0; width: 6px; height: 100%; cursor: ew-resize; }
+.vd-handle-left { left: 0; }
+.vd-handle-right { right: 0; }
+.vd-tip { color: var(--aicss-text-3, #9ca3af); font-size: 11px; }
+.vd-inspector { border-top: 1px solid var(--aicss-border, #e5e7eb); padding-top: 10px; }
+.vd-inspector-title { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; }
+.vd-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.vd-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--aicss-text-2, #6b7280); }
+.vd-grid input[type='number'], .vd-grid input[type='text'], .vd-grid select { padding: 4px 6px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 6px; background: var(--aicss-card, #fff); color: var(--aicss-text, #111827); font-size: 12px; }
+.vd-wide { grid-column: span 2; }
+.vd-check { flex-direction: row; align-items: center; gap: 5px; }
+.vd-ask { display: flex; gap: 6px; }
+.vd-ask input { flex: 1; padding: 6px 8px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 8px; font-size: 12px; }
+.vd-output-link { align-self: flex-start; border: none; background: none; color: var(--aicss-accent, #2d6bff); cursor: pointer; font-size: 12px; padding: 0; }
+.vd-history { position: absolute; right: 8px; bottom: 8px; width: min(92%, 360px); max-height: 60%; overflow: auto; background: var(--aicss-card, #fff); border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 12px; box-shadow: var(--aicss-shadow-card, 0 10px 30px rgba(15,23,42,.12)); padding: 10px; z-index: 5; }
+.vd-panel { position: relative; }
+.vd-history-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; }
+.vd-history ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.vd-history li { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.vd-history-version { font-family: var(--aicss-font-mono, ui-monospace); font-weight: 600; }
+.vd-history-summary { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--aicss-text-2, #6b7280); }
+.vd-history-by { color: var(--aicss-text-3, #9ca3af); font-size: 11px; }
+</style>

@@ -36,9 +36,16 @@ const props = withDefaults(
     extension?: string
     /** 文本类内容的行高上限（避免超长文本撑爆面板） */
     maxHeight?: string
+    /**
+     * 撑满容器模式（右侧工作台用）：根元素 h-full、内容区内部滚动；
+     * admin 存储页保持默认（maxHeight 限高）。
+     */
+    fill?: boolean
   }>(),
-  { url: '', name: '', extension: '', maxHeight: '70vh' },
+  { url: '', name: '', extension: '', maxHeight: '70vh', fill: false },
 )
+
+const contentHeight = computed(() => (props.fill ? '100%' : props.maxHeight))
 
 const { t } = useI18n()
 
@@ -101,31 +108,31 @@ watch(() => [props.url, kind.value], () => void loadText(), { immediate: true })
       <VueOfficeDocx
         v-else-if="kind === 'docx'"
         :src="url"
-        :style="{ height: maxHeight }"
+        :style="{ height: contentHeight }"
         class="file-preview__office"
       />
       <VueOfficeExcel
         v-else-if="kind === 'excel'"
         :src="url"
-        :style="{ height: maxHeight }"
+        :style="{ height: contentHeight }"
         class="file-preview__office"
       />
       <VueOfficePptx
         v-else-if="kind === 'pptx'"
         :src="url"
-        :style="{ height: maxHeight }"
+        :style="{ height: contentHeight }"
         class="file-preview__office"
       />
       <VueOfficePdf
         v-else-if="kind === 'pdf'"
         :src="url"
-        :style="{ height: maxHeight }"
+        :style="{ height: contentHeight }"
         class="file-preview__office"
       />
       <pre
         v-else-if="kind === 'text'"
         class="file-preview__text"
-        :style="{ maxHeight }"
+        :style="{ maxHeight: contentHeight }"
         data-test="file-preview-text"
       >{{ textError ? textError : textContent }}</pre>
       <div v-else class="file-preview__unsupported" data-test="file-preview-unsupported">
@@ -144,12 +151,14 @@ watch(() => [props.url, kind.value], () => void loadText(), { immediate: true })
   align-items: stretch;
   gap: 8px;
   min-height: 120px;
+  /* 工作台 fill 模式：撑满容器高度，内容区内部滚动 */
+  height: v-bind("fill ? '100%' : 'auto'");
 }
 
 .file-preview__image,
 .file-preview__video {
   max-width: 100%;
-  max-height: v-bind(maxHeight);
+  max-height: v-bind(contentHeight);
   margin: 0 auto;
   border-radius: var(--aicss-radius-sm, 8px);
   background: var(--aicss-surface-2);
