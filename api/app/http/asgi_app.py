@@ -279,6 +279,7 @@ from app.http.file_center_routes import register_routes as _register_file_center
 from app.http.push_routes import register_routes as _register_push_routes
 from app.http.sms_callback_routes import register_routes as _register_sms_callback_routes
 from app.http.platform_session_routes import register_routes as _register_platform_session_routes
+from app.http.video_draft_routes import register_routes as _register_video_draft_routes
 
 _register_admin_routes_1(quart_app)
 _register_admin_routes_2(quart_app)
@@ -310,6 +311,7 @@ _register_file_center_routes(quart_app)
 _register_push_routes(quart_app)
 _register_sms_callback_routes(quart_app)
 _register_platform_session_routes(quart_app)
+_register_video_draft_routes(quart_app)
 
 
 # Socket.IO（ASGI 模式）：/socket.io/* 由 AsyncServer 处理，其余 HTTP 透传 quart_app。

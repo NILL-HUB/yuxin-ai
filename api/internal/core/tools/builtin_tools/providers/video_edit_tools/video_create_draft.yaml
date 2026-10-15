@@ -1,0 +1,25 @@
+name: video_create_draft
+label: 创建出片草稿
+description: 把编辑计划持久化为可编辑草稿（不立即渲染）；只给知识库时自动生成朴素初稿（最近视频各取开头 8 秒，最多 6 段）。创建后可在右侧工作台调整或让小钰精调，确认后再渲染成片。
+params:
+- name: title
+  label: 草稿名称
+  type: string
+  required: false
+- name: knowledge_base_id
+  label: 素材知识库（名称或 UUID）
+  type: string
+  required: false
+- name: plan
+  label: 编辑计划（JSON 对象：clips/transitions/overlays/audio/subtitles/output）
+  type: string
+  required: false
+task_keywords:
+- 出草稿
+- 建草稿
+- 创建草稿
+- 先出草稿
+- 做个草稿
+- 剪辑草稿
+- 编辑草稿
+- draft

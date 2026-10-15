@@ -7,6 +7,12 @@
 这与同层其它 33 个 provider 的约定一致（见 video_render_tools/__init__.py）。
 """
 from .video_asset_clean import video_asset_clean
+from .video_draft_tools import (
+    video_create_draft,
+    video_edit_draft,
+    video_get_draft,
+    video_render_draft,
+)
 from .video_concat import video_concat
 from .video_finish import video_finish
 from .video_reassemble import video_reassemble
@@ -16,6 +22,10 @@ from .video_trim import video_trim
 
 __all__ = [
     "video_asset_clean",
+    "video_create_draft",
+    "video_edit_draft",
+    "video_get_draft",
+    "video_render_draft",
     "video_concat",
     "video_finish",
     "video_reassemble",

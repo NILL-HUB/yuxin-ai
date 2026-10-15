@@ -1,0 +1,14 @@
+name: video_render_draft
+label: 渲染草稿成片
+description: 把出片草稿渲染为成片（与 video_finish 同一渲染引擎；重活在用户电脑上执行，需桌面客户端在线）。渲染完成后草稿状态变为「已渲染」。
+params:
+- name: draft_id
+  label: 草稿 ID
+  type: string
+  required: true
+task_keywords:
+- 渲染草稿
+- 渲染成片
+- 生成成片
+- 出成片
+- 确认出片

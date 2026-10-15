@@ -1,0 +1,317 @@
+"""出片草稿服务单测（路径编辑原语 / 版本化 / 校验权威）。
+
+用户语义（2026-10-15）：一键成片后预览的应是**草稿**而非成片——可手动调整或让小钰
+精调微调；每一步有迹可循（版本历史）；精准调节参数（路径编辑原语）。
+"""
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from internal.exception import NotFoundException, ValidateErrorException
+from internal.service.video_draft_service import (
+    VideoDraftService,
+    apply_edit_to_plan,
+    summarize_plan,
+)
+
+
+# ──────────────────────────────────────────────────────────────────────────── #
+#  纯函数：路径编辑原语
+# ──────────────────────────────────────────────────────────────────────────── #
+
+
+def _plan() -> dict:
+    return {
+        "clips": [
+            {
+                "document_id": "d1", "in_sec": 0.0, "out_sec": 8.2, "speed": 1.0,
+                "grade": "warm_soft", "stabilize": False, "denoise": True,
+                "knowledge_base_id": "kb1",
+            },
+            {
+                "document_id": "d2", "in_sec": 1.0, "out_sec": 6.0, "speed": 1.0,
+                "grade": "warm_soft", "stabilize": False, "denoise": True,
+                "knowledge_base_id": "kb1",
+            },
+        ],
+        "transitions": {"type": "fade", "duration_sec": 0.4},
+        "audio": {
+            "loudness_lufs": -14.0,
+            "bgm": {
+                "document_id": "m1", "gain_db": -18.0, "duck": True, "loop": True,
+                "in_sec": 0.0, "fade_out_sec": 2.0, "knowledge_base_id": "kb1",
+            },
+        },
+        "subtitles": {
+            "cues": [
+                {"start": 0.5, "end": 2.0, "text": "开场", "role": "title"},
+                {"start": 3.0, "end": 5.0, "text": "正文", "role": "default"},
+            ]
+        },
+        "overlays": [],
+        "output": {"width": 1080, "height": 1920, "fps": 30, "name": "成片"},
+    }
+
+
+def test_set_scalar_path_updates_value_and_summary():
+    plan = _plan()
+    summary = apply_edit_to_plan(plan, {"path": "clips[1].out_sec", "value": 5.0})
+    assert plan["clips"][1]["out_sec"] == 5.0
+    assert "clips[1].out_sec" in summary and "5" in summary
+
+
+def test_set_nested_and_whole_array_paths():
+    plan = _plan()
+    apply_edit_to_plan(plan, {"path": "audio.bgm.gain_db", "value": -22})
+    assert plan["audio"]["bgm"]["gain_db"] == -22
+
+    new_clips = [{"document_id": "d9", "in_sec": 0, "out_sec": 3, "speed": 1.0,
+                  "grade": "none", "stabilize": False, "denoise": True,
+                  "knowledge_base_id": "kb1"}]
+    apply_edit_to_plan(plan, {"path": "clips", "value": new_clips})
+    assert len(plan["clips"]) == 1 and plan["clips"][0]["document_id"] == "d9"
+
+
+def test_set_subtitle_cue_element_and_text():
+    plan = _plan()
+    apply_edit_to_plan(plan, {"path": "subtitles.cues[1].text", "value": "新文案"})
+    assert plan["subtitles"]["cues"][1]["text"] == "新文案"
+
+    apply_edit_to_plan(
+        plan,
+        {"path": "subtitles.cues[0]", "value": {"start": 0, "end": 1, "text": "改", "role": "default"}},
+    )
+    assert plan["subtitles"]["cues"][0]["text"] == "改"
+
+
+def test_append_remove_move_array_ops():
+    plan = _plan()
+    summary = apply_edit_to_plan(
+        plan,
+        {"path": "clips", "op": "append", "value": {
+            "document_id": "d3", "in_sec": 0, "out_sec": 2, "speed": 1.0,
+            "grade": "none", "stabilize": False, "denoise": True, "knowledge_base_id": "kb1",
+        }},
+    )
+    assert len(plan["clips"]) == 3 and "新增一项" in summary
+
+    apply_edit_to_plan(plan, {"path": "subtitles.cues[0]", "op": "remove"})
+    assert len(plan["subtitles"]["cues"]) == 1
+    assert plan["subtitles"]["cues"][0]["text"] == "正文"
+
+    move_summary = apply_edit_to_plan(plan, {"path": "clips", "op": "move", "from": 0, "to": 2})
+    assert plan["clips"][2]["document_id"] == "d1"
+    assert "第 1 项移到第 3 位" in move_summary
+
+
+def test_invalid_paths_and_ops_rejected_with_readable_errors():
+    plan = _plan()
+    with pytest.raises(ValidateErrorException, match="非法的编辑路径"):
+        apply_edit_to_plan(plan, {"path": "clips[x].in_sec", "value": 1})
+    with pytest.raises(ValidateErrorException, match="编辑路径不存在"):
+        apply_edit_to_plan(plan, {"path": "clips[9].in_sec", "value": 1})
+    with pytest.raises(ValidateErrorException, match="不支持的编辑操作"):
+        apply_edit_to_plan(plan, {"path": "clips", "op": "explode"})
+    with pytest.raises(ValidateErrorException, match="remove 仅支持删除数组元素"):
+        apply_edit_to_plan(plan, {"path": "clips[0].speed", "op": "remove"})
+    with pytest.raises(ValidateErrorException, match="索引超出范围"):
+        apply_edit_to_plan(plan, {"path": "clips", "op": "move", "from": 0, "to": 9})
+    with pytest.raises(ValidateErrorException, match="append 的目标必须是数组"):
+        apply_edit_to_plan(plan, {"path": "clips[0].document_id", "op": "append", "value": "x"})
+
+
+def test_summarize_plan_reads_all_sections():
+    summary = summarize_plan(_plan())
+    assert "2 段" in summary and "约 13.2 秒" in summary  # 8.2 + 5.0
+    assert "字幕 2 条" in summary and "开场大标题" in summary
+    assert "BGM -18.0dB" in summary or "BGM -18dB" in summary
+    assert "调色 warm_soft" in summary
+
+
+# ──────────────────────────────────────────────────────────────────────────── #
+#  服务层（stub DB，沿用平台草稿测试的模式）
+# ──────────────────────────────────────────────────────────────────────────── #
+
+
+class _QueryStub:
+    def __init__(self, *, one_or_none_result=None, all_result=None):
+        self._one_or_none_result = one_or_none_result
+        self._all_result = all_result or []
+
+    def filter(self, *_a, **_k):
+        return self
+
+    def order_by(self, *_a, **_k):
+        return self
+
+    def limit(self, *_a, **_k):
+        return self
+
+    def one_or_none(self):
+        return self._one_or_none_result
+
+    def all(self):
+        return self._all_result
+
+
+class _SessionStub:
+    def __init__(self, queries=None):
+        self._queries = list(queries or [])
+        self.added = []
+
+    def query(self, *_a, **_k):
+        return self._queries.pop(0) if self._queries else _QueryStub()
+
+    def add(self, value):
+        self.added.append(value)
+
+
+class _DBStub:
+    def __init__(self, session):
+        self.session = session
+
+    @contextmanager
+    def auto_commit(self):
+        yield self.session
+
+
+def _service(session):
+    return VideoDraftService(db=_DBStub(session))
+
+
+def _draft_row(**overrides):
+    base = dict(
+        id=uuid4(),
+        owner_account_id=uuid4(),
+        title="抄经短片",
+        plan=_plan(),
+        version=1,
+        status="draft",
+        rendered_document_id=None,
+        rendered_local_path="",
+        last_error="",
+        source_conversation_id=None,
+        source_message_id=None,
+        created_at=None,
+        updated_at=None,
+    )
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_create_draft_injects_default_knowledge_base_and_validates():
+    session = _SessionStub()
+
+    class _DynamicQuery(_QueryStub):
+        def one_or_none(self_inner):
+            return next(item for item in session.added if hasattr(item, "title"))
+
+    # 写后重查：create 之后服务会再查一次（返回刚创建的行，模拟真实 DB 回读）
+    session._queries.append(_DynamicQuery())
+    service = _service(session)
+    plan = _plan()
+    plan["clips"][0]["knowledge_base_id"] = ""  # 缺省知识库 → 由服务注入
+    plan["audio"]["bgm"]["knowledge_base_id"] = ""
+
+    payload = service.create_draft(
+        account_id=uuid4(), title="", plan=plan, knowledge_base_id="kb-default"
+    )
+
+    assert payload["version"] == 1 and payload["status"] == "draft"
+    assert "2 段" in payload["summary"]
+    # 注入发生在服务内部的深拷贝上（不改调用方对象），落库行可见注入结果
+    draft_row = next(
+        item for item in session.added if getattr(item, "plan", None) and hasattr(item, "title")
+    )
+    assert draft_row.plan["clips"][0]["knowledge_base_id"] == "kb-default"
+    assert draft_row.plan["audio"]["bgm"]["knowledge_base_id"] == "kb-default"
+    # 已写入草稿行 + v1 revision
+    assert any(getattr(item, "version", None) == 1 for item in session.added)
+
+    with pytest.raises(ValidateErrorException, match="编辑计划不合法"):
+        _service(_SessionStub()).create_draft(account_id=uuid4(), plan={"clips": []}, knowledge_base_id="kb")
+    with pytest.raises(ValidateErrorException, match="plan 不能为空"):
+        _service(_SessionStub()).create_draft(account_id=uuid4(), plan={}, knowledge_base_id="kb")
+
+
+def test_apply_edits_bumps_version_and_records_revision():
+    row = _draft_row()
+    # 两次查询：开头取草稿 + 写后重查（同一行对象，version 已更新）
+    session = _SessionStub([
+        _QueryStub(one_or_none_result=row),
+        _QueryStub(one_or_none_result=row),
+    ])
+    result = _service(session).apply_edits(
+        account_id=row.owner_account_id,
+        draft_id=row.id,
+        edits=[{"path": "clips[1].out_sec", "value": 5.0}],
+        edited_by="user",
+    )
+
+    assert row.version == 2
+    assert row.plan["clips"][1]["out_sec"] == 5.0
+    assert result["draft"]["version"] == 2
+    assert "clips[1].out_sec" in result["change_summary"]
+    revision = next(item for item in session.added if hasattr(item, "edited_by"))
+    assert revision.version == 2 and revision.edited_by == "user"
+
+
+def test_apply_edits_rejects_while_rendering_and_on_bad_edit():
+    rendering = _draft_row(status="rendering")
+    with pytest.raises(ValidateErrorException, match="正在渲染中"):
+        _service(_SessionStub([_QueryStub(one_or_none_result=rendering)])).apply_edits(
+            account_id=rendering.owner_account_id, draft_id=rendering.id,
+            edits=[{"path": "clips[0].in_sec", "value": 1}],
+        )
+
+    row = _draft_row()
+    with pytest.raises(ValidateErrorException, match="edits\\[0\\]"):
+        _service(_SessionStub([_QueryStub(one_or_none_result=row)])).apply_edits(
+            account_id=row.owner_account_id, draft_id=row.id,
+            edits=[{"path": "clips[9].in_sec", "value": 1}],
+        )
+
+
+def test_apply_edits_normalizes_final_plan():
+    """编辑结果必须过 normalize_plan（唯一校验权威）：非法终态被拒。"""
+    row = _draft_row()
+    with pytest.raises(ValidateErrorException, match="编辑后的计划不合法"):
+        _service(_SessionStub([_QueryStub(one_or_none_result=row)])).apply_edits(
+            account_id=row.owner_account_id,
+            draft_id=row.id,
+            edits=[{"path": "clips", "value": []}],  # 空 clips → normalize_plan 拒绝
+        )
+
+
+def test_rollback_requires_existing_version_and_appends_new_version():
+    row = _draft_row(version=3)
+    revision_row = SimpleNamespace(version=1, plan=_plan(), change_summary="创建草稿")
+    # 三次查询：取草稿 + 目标版本 + 写后重查
+    session = _SessionStub([
+        _QueryStub(one_or_none_result=row),
+        _QueryStub(one_or_none_result=revision_row),
+        _QueryStub(one_or_none_result=row),
+    ])
+    payload = _service(session).rollback(
+        account_id=row.owner_account_id, draft_id=row.id, version=1
+    )
+    assert payload["version"] == 4  # 回滚也是新版本（历史保留）
+    assert any(
+        getattr(item, "change_summary", "") == "回滚到 v1" for item in session.added
+    )
+
+    with pytest.raises(NotFoundException, match="没有 v9 版本"):
+        _service(_SessionStub([
+            _QueryStub(one_or_none_result=_draft_row()),
+            _QueryStub(one_or_none_result=None),
+        ])).rollback(account_id=uuid4(), draft_id=uuid4(), version=9)
+
+
+def test_missing_or_foreign_draft_is_not_found():
+    with pytest.raises(NotFoundException):
+        _service(_SessionStub([_QueryStub(one_or_none_result=None)])).get_owned_row(
+            account_id=uuid4(), draft_id=uuid4()
+        )

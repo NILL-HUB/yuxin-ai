@@ -486,11 +486,14 @@ class FunctionCallAgent(BaseAgent):
         reason: str = "",
         duration_ms: int = 0,
         user_action: dict | None = None,
+        workbench: dict | None = None,
     ) -> None:
         """发布用户面工具步骤进度（与 agent_action 同 event_id，原地更新 running→success/error）。
 
         `user_action`：工具结果里声明的「需要用户当场做的动作」透传到进度载荷，
         前端渲染成对话内可点击卡片（如平台登录扫码）。
+        `workbench`：工具结果里声明的「可视化作业面」（如出片草稿）透传到进度载荷，
+        前端据此打开右侧工作台对应作业面。
         """
         self.agent_queue_manager.publish(
             state["task_id"],
@@ -503,16 +506,17 @@ class FunctionCallAgent(BaseAgent):
                 reason=reason,
                 duration_ms=duration_ms,
                 user_action=user_action,
+                workbench=workbench,
             ),
         )
 
     @staticmethod
-    def _extract_user_action(tool_result: Any) -> dict | None:
-        """从工具结果 JSON 里取 `user_action`（通用约定，不针对具体工具）。
+    def _extract_result_declaration(tool_result: Any, key: str) -> dict | None:
+        """从工具结果 JSON 里取一个声明字段（``user_action`` / ``workbench`` 通用约定）。
 
-        约定：工具结果若含 `{"user_action": {"type": "...", ...}}`，视为「需要用户做一个动作」，
-        由本方法提升到进度载荷 → 前端在对话内渲染成可操作卡片。工具侧只负责声明，
-        不在结果里塞 UI 细节（前端按 type 决定渲染）。
+        约定：工具结果若含 ``{key: {"type": "...", ...}}``，视为一条「工具声明」，
+        由调用方提升到进度载荷 → 前端按 type 渲染（对话内卡片 / 右侧工作台作业面）。
+        工具侧只负责声明，不塞 UI 细节。
         """
         if not isinstance(tool_result, str):
             return None
@@ -523,14 +527,34 @@ class FunctionCallAgent(BaseAgent):
             import json as _json
 
             payload = _json.loads(text)
-        except Exception:  # noqa: BLE001 - 非 JSON 结果没有动作声明
+        except Exception:  # noqa: BLE001 - 非 JSON 结果没有声明
             return None
         if not isinstance(payload, dict):
             return None
-        action = payload.get("user_action")
-        if isinstance(action, dict) and str(action.get("type") or "").strip():
-            return action
+        declaration = payload.get(key)
+        if isinstance(declaration, dict) and str(declaration.get("type") or "").strip():
+            return declaration
         return None
+
+    @classmethod
+    def _extract_user_action(cls, tool_result: Any) -> dict | None:
+        """从工具结果 JSON 里取 `user_action`（通用约定，不针对具体工具）。
+
+        约定：工具结果若含 `{"user_action": {"type": "...", ...}}`，视为「需要用户做一个动作」，
+        由本方法提升到进度载荷 → 前端在对话内渲染成可操作卡片。工具侧只负责声明，
+        不在结果里塞 UI 细节（前端按 type 决定渲染）。
+        """
+        return cls._extract_result_declaration(tool_result, "user_action")
+
+    @classmethod
+    def _extract_workbench(cls, tool_result: Any) -> dict | None:
+        """从工具结果 JSON 里取 `workbench`（通用约定，不针对具体工具）。
+
+        约定：工具结果若含 `{"workbench": {"type": "video_draft", "id": "...", ...}}`，
+        视为「本次产物有一个可视化作业面」→ 前端打开右侧工作台对应作业面
+        （与 user_action 同一条「工具声明 → 前端渲染」机制）。
+        """
+        return cls._extract_result_declaration(tool_result, "workbench")
 
     def _tools_node(self, state: AgentState) -> AgentState:
         """工具执行节点"""
@@ -1118,6 +1142,8 @@ class FunctionCallAgent(BaseAgent):
                     # 工具声明「需要用户做个动作」（如平台登录）→ 提升到进度载荷，
                     # 前端渲染成对话内可点击卡片
                     user_action=self._extract_user_action(tool_result),
+                    # 工具声明「可视化作业面」（如出片草稿）→ 前端打开右侧工作台
+                    workbench=self._extract_workbench(tool_result),
                 )
 
             # 任务拆解卡：todo 是产品内待办唯一权威，成功执行后按**结果中的全量清单**

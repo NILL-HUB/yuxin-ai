@@ -327,6 +327,11 @@ def test_positions_yaml_lists_all_tools():
         "video_finish",
         "video_asset_clean",
         "video_style_learn",
+        # 出片草稿链（2026-10-15）：创建/查看/路径编辑/渲染
+        "video_create_draft",
+        "video_get_draft",
+        "video_edit_draft",
+        "video_render_draft",
     }
 
 
@@ -405,6 +410,10 @@ def test_provider_loader_discovers_all_tools():
         "video_finish",
         "video_asset_clean",
         "video_style_learn",
+        "video_create_draft",
+        "video_get_draft",
+        "video_edit_draft",
+        "video_render_draft",
     }
     assert set(provider.tool_func_map) == expected
     for name in expected:

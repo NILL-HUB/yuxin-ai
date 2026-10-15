@@ -1,0 +1,27 @@
+name: video_edit_draft
+label: 精调出片草稿
+description: 按路径精调草稿参数（单段 in/out/speed/grade、单条字幕文案/起止、贴纸位置大小、BGM 增益、增删与重排片段），每次改动生成新版本、可回滚。
+params:
+- name: draft_id
+  label: 草稿 ID
+  type: string
+  required: true
+- name: edits
+  label: 编辑列表（JSON 数组 [{path, op?, value?, from?, to?}]）
+  type: string
+  required: true
+- name: change_summary
+  label: 变更摘要（缺省自动生成）
+  type: string
+  required: false
+task_keywords:
+- 改草稿
+- 调草稿
+- 精调
+- 微调视频
+- 剪短一点
+- 换顺序
+- 换一下顺序
+- 字幕改
+- 调节参数
+- 调一下

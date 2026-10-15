@@ -145,6 +145,12 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("video_edit_tools", "video_finish"),
     ("video_edit_tools", "video_asset_clean"),
     ("video_edit_tools", "video_style_learn"),
+    # 出片草稿链（创建/查看/路径编辑/渲染）：一键出片工具化、碎片化；
+    # 工作台可手动调整、小钰可精调，渲染与 video_finish 同引擎
+    ("video_edit_tools", "video_create_draft"),
+    ("video_edit_tools", "video_get_draft"),
+    ("video_edit_tools", "video_edit_draft"),
+    ("video_edit_tools", "video_render_draft"),
     ("bailian_video_tools", "bailian_video_generate"),
 })
 

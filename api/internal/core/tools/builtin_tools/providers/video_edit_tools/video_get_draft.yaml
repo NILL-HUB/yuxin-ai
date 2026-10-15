@@ -1,0 +1,18 @@
+name: video_get_draft
+label: 查看出片草稿
+description: 读取出片草稿的当前计划（clips/字幕/贴纸/BGM 全部参数）与版本历史。
+params:
+- name: draft_id
+  label: 草稿 ID
+  type: string
+  required: true
+- name: include_revisions
+  label: 包含版本历史
+  type: string
+  required: false
+task_keywords:
+- 看草稿
+- 查看草稿
+- 草稿状态
+- 草稿版本
+- 草稿里有什么

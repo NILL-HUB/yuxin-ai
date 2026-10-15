@@ -255,12 +255,17 @@ def build_progress_thought(
     text: str = "",
     duration_ms: int = 0,
     user_action: Optional[dict[str, Any]] = None,
+    workbench: Optional[dict[str, Any]] = None,
 ) -> AgentThought:
     """构造 ``agent_progress`` 事件（用户面进度的唯一构造入口）。
 
     ``user_action``：工具声明「需要用户当场做一个动作」（如平台登录扫码、授权目录）。
     载荷里带上后，前端把它渲染成**对话内可点击的卡片**，而不是让用户自己去找入口——
     这是「入口放在用户注意力所在处」的统一机制（见 docs/prd/modules/01-agent-tool-pool.md）。
+
+    ``workbench``：工具声明「本次产物有一个可视化作业面」（如出片草稿）。
+    载荷里带上后，前端打开**右侧工作台**对应作业面（长时/大面积作业的展示位，
+    与 user_action 同一条「工具声明 → 前端渲染」机制）。
     """
     thought_id = event_id or uuid.uuid4()
     progress: dict[str, Any] = {
@@ -292,6 +297,8 @@ def build_progress_thought(
         progress["duration_ms"] = int(duration_ms)
     if isinstance(user_action, dict) and str(user_action.get("type") or "").strip():
         progress["user_action"] = user_action
+    if isinstance(workbench, dict) and str(workbench.get("type") or "").strip():
+        progress["workbench"] = workbench
 
     return AgentThought(
         id=thought_id,
@@ -475,6 +482,7 @@ def build_tool_progress_thought(
     reason: str = "",
     duration_ms: int = 0,
     user_action: Optional[dict[str, Any]] = None,
+    workbench: Optional[dict[str, Any]] = None,
 ) -> AgentThought:
     """单步工具执行进度（running/success/error，同一 event_id 原地更新）。"""
     return build_progress_thought(
@@ -487,6 +495,7 @@ def build_tool_progress_thought(
         reason=reason,
         duration_ms=duration_ms,
         user_action=user_action,
+        workbench=workbench,
     )
 
 
