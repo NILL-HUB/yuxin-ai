@@ -1830,6 +1830,49 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 曾让「从 DB 加载」整体失败）。
 
 ---
+## 11H. 出片草稿链与右侧工作台（2026-10-15）
+
+**用户需求**：一键成片后预览的应是**草稿**而非成片——可手动调整或让小钰精调微调；出片工具化/碎片化，每一步有迹可循，可精准调节参数。
+
+### 11H.1 草稿 = 持久化的 plan（唯一 schema，渲染引擎唯一）
+
+| 项 | 值 |
+| --- | --- |
+| 表 | `video_draft`（plan/version/status/rendered_document_id/rendered_local_path/source_conversation_id…）+ `video_draft_revision`（仅追加的版本快照；迁移 `f4f797c6a068`，head 接 `6adf0187e95d`） |
+| plan schema | 直接使用 `normalize_plan`（`internal/core/video/ffmpeg_finish.py`）；**每次编辑后必须再过一次 normalize_plan**——唯一校验权威，模型/工作台/工具三种编辑入口共享 |
+| 渲染编排 | 收敛为 `VideoEditService.render_finish_plan(account, knowledge_base_id, plan, name)`：`video_finish` 工具（一次性出片）与 `VideoDraftService.start_render`（草稿渲染）共用（禁止平行实现） |
+| 写后重查（教训） | BaseService 的提交会 remove scoped session，写后实例可能 detached/expired——草稿服务的 create/edit/rollback/render 全部**写后重查**再构造载荷（与 §11F.2「改状态前必须重新查询作业对象」同源） |
+
+### 11H.2 工具四件套（路径编辑原语，"精准调节"的落点）
+
+| 工具 | 作用 | 要点 |
+| --- | --- | --- |
+| `video_create_draft` | 创建草稿（**不立即渲染**） | 给 plan；或只给 knowledge_base_id → 自动朴素初稿（该库最近视频各取开头 8 秒、最多 6 段；确定性规则、无 LLM） |
+| `video_get_draft` | 读草稿 + 版本历史 | 改前先看清现状 |
+| `video_edit_draft` | **路径编辑** `edits[]` | `set`（默认）/`append`/`remove`/`move`；path 如 `clips[1].out_sec`、`subtitles.cues[0].text`、`audio.bgm.gain_db`；顺序调整 `{path:'clips', op:'move', from:0, to:2}`。**禁止整份重写**（模型重写易丢字段——历史 `role` 丢失即此类） |
+| `video_render_draft` | 渲染成片 | 状态机 `rendering → rendered/failed`（同草稿并发保护）；产物落成品库/本地库 |
+
+- 每次编辑/回滚生成 revision（人话 `change_summary`，如「clips[0].out_sec：8 → 4」）→ 小钰可直接复述（**有迹可循**）；回滚 = 生成新版本（历史不删）。
+- HTTP（工作台用）：`GET /video-drafts`（列表）、`GET/PATCH /video-drafts/<id>`、`POST .../render`、`POST .../rollback`——与工具同走 `VideoDraftService`（单一权威，仅 owner 可见，他人一律 404）。
+- 工具返回均带 `workbench={type:"video_draft", id, title}` 载荷（打开协议见 11H.3）。
+
+### 11H.3 右侧「工作台」面板（通用容器 + 可注册作业面）
+
+- **定位**：通用多功能侧边栏——所有「大型可视化作业」都在上面展示；本次登记四类作业面，新增类型只加 registry 一项、**容器不改**。
+- **打开协议（与 `user_action` 同一机制）**：工具结果含 `workbench={type,id,...}` → `FunctionCallAgent._extract_workbench`（与 `_extract_user_action` 共用 `_extract_result_declaration`）→ `build_tool_progress_thought(workbench=...)` 进进度载荷 → 前端 `consumeWorkbenchDeclaration` 在**终态**打开（同作业面幂等，流式不抖动）。
+
+| 作业面 | 能力 | 关键实现 |
+| --- | --- | --- |
+| `video_draft` 出片草稿 | **完整时间轴**：拖片段边缘改 in/out、拖片段主体调顺序、拖字幕/贴纸改时间（0.1s 吸附、越界实时夹紧）、缩放（1–8x）、点击选中→参数面板精调、版本历史回滚、渲染、撤销（Ctrl+Z）、「让小钰改」（指令填进主输入框） | `ui/src/components/workbench/panels/VideoDraftPanel.vue`；保存=与服务端基线**对账生成最小 edits[]**（顺序/长度变化才整表 set） |
+| `file` 文件预览 | docx/xlsx/pptx/pdf/文本/音视频（工作台适配：工具条 + 下载 + 文件中心入口 + 撑满布局） | 复用 `FilePreviewPanel`（本次加 `fill` 模式；admin 用法不变） |
+| `image` 图片查看 | 缩放/旋转/翻转/平移/重置、多图浏览（`items`）、进编辑器 | `ImageViewPanel.vue` |
+| `image_edit` 图片编辑 | **自研 Canvas 编辑器**：裁剪/旋转/翻转/画笔/马赛克/文字、撤销/重做、下载 PNG、保存到文件中心 | `ImageEditPanel.vue`；base image + ops[] 重放（撤销=弹栈，内存友好）；与 AI 改图互补（手动粗修 vs 生成式改图） |
+
+- 布局：宽屏（≥1280px）主内容让出 420px 并列；窄屏覆盖式抽屉；关闭后浮标可再开。
+- 前端状态：`ui/src/views/shared/workbench.ts`（单例响应式）；载荷类型在 `chat-stream.ts` 的 `TaskProgressPayload`（新增 `workbench` 字段）。
+
+---
+
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：
