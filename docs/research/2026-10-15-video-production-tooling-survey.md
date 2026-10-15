@@ -217,9 +217,94 @@
 
 ---
 
-## 11. 来源
+## 11. 源码级实现蓝图（读源码 → 我们自己重写）
+
+> 定位：以下不是"引哪个库"，而是**逐项目读源码后提炼的实现思路**，供我们用自己的代码实现同等功能。所有方案均为独立实现（不复制任何项目代码），因此 license 仅影响"能否直接抄文件"，不影响本节方案。
+
+### 11.1 长转短 / 直播切片（读 hotclip `src/core` + autoclip `backend/`）
+
+**先看它的模块骨架**（hotclip `src/core` 约 60 个模块，是一份"专业切片工具需要什么"的完整清单）：
+
+| 层 | 它的模块 | 实现的本质 |
+|---|---|---|
+| 信号 | `signals.ts` / `danmaku.ts` / `emotion.ts` / `voice-emotion.ts` / `speech-activity.ts` / `audio-peaks.ts` | 把"哪段好看"变成可计算信号（多路加权） |
+| 镜头 | `shots.ts` / `reframe/` / `autozoom.ts` / `contact-sheet.ts` | 镜头切分、横转竖画幅重构、自动缩放、稀疏抽帧预览 |
+| 剪辑 | `cut.ts` / `edl.ts` / `gaps.ts` / `retakes.ts` / `fillers.ts` / `variants.ts` | **EDL（编辑决策表）**为中枢：去空隙/去口误/去口头禅/出多版本 |
+| 字幕 | `subtitle.ts` / `transcribe/` / `transcript-alignment.ts` / `subtitle-quality.ts` / `translate.ts` | 转写→对齐→质检→翻译 |
+| 包装 | `cover.ts` / `cover-ai.ts` / `cover-quality.ts` / `copy-templates.ts` / `content-lint.ts` | 封面生成**+封面质量评分**、标题文案模板+内容检查 |
+| 音频 | `bgm-ai.ts` / `sound-design.ts` / `speech-enhancement.ts` | BGM 匹配、音效设计、语音增强 |
+| 交付 | `export.ts` / `qa.ts` / `publish-pack.ts` / `jianying.ts` / `webhook.ts` | 导出中枢（91KB 巨型模块）、交付质检、**发布包**、剪映导出、回调 |
+| 工程 | `pipeline.ts` / `project-workspace.ts` / `session-checkpoint.ts` / `render-cache.ts` / `doctor.ts` | 流水线、工作区、断点续跑、渲染缓存、环境自检 |
+
+**关键洞察（与我们的同构性）**：hotclip 的架构 = **"信号（纯函数）→ 决策（EDL）→ 执行（ffmpeg）"**，与我们"模型只写计划（plan）→ 确定性引擎执行"完全同构。落地方式不是新引擎，而是：
+
+1. **信号层做成新工具**（如 `video_highlight_scan`）：输入素材 id，输出候选片段 + 分数 + 依据。写入我们已有的知识库元数据（类比 `vision_timeline`），供导演 Agent 选段。
+2. **plan schema 加 `clips` 字段**：`[{source_id, start, end, score, reason}]`，复用 `video_finish` 的现有执行引擎（它已经会做"计划→确定性 ffmpeg"）。
+3. **弹幕信号是一期做不了的差异化能力、二期做**：我们素材来自用户上传，多数无弹幕文件；B站录播/抖音录播场景才有。
+
+**弹幕热度算法——直接照着重写的核心设计**（hotclip `danmaku.ts`，13KB，纯函数可单测）：
+
+- **单条权重**：高能词表命中翻倍（哈哈/233/666/awsl/泪目/笑死/卧槽/连续问号感叹号…）；付费事件按档：SC=6、舰长=6、关注=2、礼物=1、点赞=1。
+- **滑窗统计**：10s 窗 / 5s 步长。
+- **三条防伪（这是我们自己写时务必照搬的三条思想）**：
+  1. **反刷屏**：同一发送者单窗贡献封顶（4，约两条高能弹幕量）——"一个人刷一百条不算全场沸腾"；无 uid 的旧格式 fail-open 不误伤。
+  2. **突发加成**：相对前一窗的热度跳升 ×0.5 计入得分——"爆点是突然炸"；全场持续温热时跳升为零、阈值又随基线抬高，不会被误圈。
+  3. **阈值自适应**：`max(全场中位数×2.5, 最小峰值量8)`——大主播弹幕海与小主播弹幕溪都能圈出各自的峰，无需按主播调参。
+- **并段与截断**：间隔 <12s 并段，按权重取前 12 段（"提示词别塞爆"），再按时间序输出。
+- **配套产物**：热度曲线（按全场最大值归一到 0..1，供工作台时间轴画图）；任何解析失败返回 null，**绝不拖垮检测**。
+- **数据源零配置发现**：视频旁同名 `.xml`（B站/录播姬格式，p 属性第 7 字段是 uid）→ 同名 `.jsonl`（抖音录制工具，`recvTimeSec` 字段）→ `{房间号}_danmaku.jsonl`；时间戳超出 48h 合理范围的一律丢弃（防纪元时间戳污染第 0 秒）。
+
+**我们可先做的轻量版**（无弹幕场景）：`audio-peaks`（音频能量峰）+ `speech-activity`（语音活动段）+ LLM 文本打分（把转写分块评分，autoclip 的"评分列表"）三路信号，其中"突发加成+自适应阈值"的算法思想同样适用（能量相对前窗跳升）。
+
+### 11.2 小红书图文（读 guizang-social-card-skill + xhs_content_agent）
+
+**guizang 的目录就是实现清单**（我们逐件重写）：
+
+| 它有什么 | 我们怎么写 |
+|---|---|
+| `assets/template-editorial-card.html` / `template-swiss-card.html`（各 28-30KB 单文件种子模板，CSS 变量 + `[data-theme]` + 3 种画板尺寸） | 自研同形态种子模板：1 个 HTML 骨架 + CSS 变量主题 + 版式 section 块；**画板尺寸**：小红书 3:4（1080×1440）为主，公众号 21:9 与 1:1 备用 |
+| 28 个版式骨架（Editorial 16 + Swiss 12）+ 10 套主题（**禁自定义 hex**） | 自研先做 6-8 个高频版式（封面/金句/清单/对比/数据/步骤）+ 3-5 套主题；同样禁止自由选色（收敛换稳定） |
+| `validate-social-deck.mjs`（Playwright 真实 DOM 测量 9 条规则：溢出/底部碰撞/字号下限/4 横带密度/行数上限/边距/视觉边界/标题间距） | 自研校验脚本：同一思路（用渲染器真实测量而非静态扫描）；可与我们 QC 量化（§4.2）共用一套 report 契约 |
+| `scripts/make-video-contact-sheet.py`（长视频稀疏抽帧拼图） | 我们已有抽帧能力，可直接写同功能脚本（供"选段预览"） |
+| 取图协议：用户图 → AI 生图 → 网络图源（Unsplash/Pexels/…），落本地 + 写 `SOURCES.md` | 我们已有 AI 生图；**补 Pexels/Unsplash 工具 + 来源登记**（授权可溯） |
+| 7 步工作流（Intake→Style→Layout→Asset→Compose&Render→Deliver→Iterate） | 我们的形态是"对话即创作"：把前 5 步做成**图文导演提示词 + 模板工具**，后 2 步是对话迭代循环 |
+
+**xhs_content_agent 的服务划分**（一个可参照的最小完备划分）：
+`local_site_crawler_service`（采集热门）→ `analysis_service`（爆款规律：关键词/标签/标题结构）→ `topic_service`（选题）→ `content_service`（文案：标题/正文/标签/互动语）→ `image_service`（配图）→ `publish_service`（发布，经 `mcp_client_service` 调 MCP）→ `feishu_service`（协作表格）。
+**映射到我们**：采集→复用 `media_fetch`/`platform_my_works`；分析→扩展现有"风格学习"到图文（标题结构/标签/正文节奏统计）；生成→图文导演提示词；配图→已有生图工具；发布→现有 `platform_tools` 小红书链路。
+
+### 11.3 剪映草稿导出（读 pyJianYingDraft 协议）
+
+- 它的核心是**草稿 JSON 协议**（`draft_content.json` / `draft_info.json`：轨道（track）→ 片段（segment）→ 素材（material）三层映射），库只是协议构造器。
+- 我们重写要点：**先定义一个中间时间线格式**（`timeline.json`：轨道 = 原片/旁白/BGM/字幕/叠层，片段含源时间+输出时间+参数），一次生成、多出口渲染（ffmpeg 是我们的第一出口，剪映草稿是第二出口）。video-recap-skills 正是这个结构（它的 `timeline.json` 直接就是剪映导出的来源）。
+- **风险自查**：剪映协议非公开且随版本变化——草稿生成必须是"附加产物"（失败不影响成片交付），并记录兼容版本。
+
+### 11.4 多平台发布（读 social-auto-upload 的选择器组织）
+
+- 它的本质是**每平台一个配置块**（上传入口/表单选择器/提交按钮/特殊处理），与我们已经有的 `desktop/platform-works.js::PUBLISH_CONFIGS` 同构。
+- 我们重写要点：为抖音/视频号各写一个 `PUBLISH_CONFIG`（打开发布页 → 塞文件（CDP `DOM.setFileInputFiles`）→ 填标题/正文/话题 → **停在发布按钮前**）；平台改版只改一处配置。
+- 保留半自动（用户点发布）：平台风控下全自动封号风险高，且与我们既有审批模式一致。
+
+### 11.5 源码阅读清单（后续深挖用）
+
+| 想学什么 | 去看 |
+|---|---|
+| 弹幕/能量信号算法 | hotclip `src/core/danmaku.ts`、`audio-peaks.ts`、`speech-activity.ts` |
+| EDL（编辑决策表）与剪辑执行 | hotclip `src/core/edl.ts`、`cut.ts`、`gaps.ts` |
+| 横转竖画幅重构 | hotclip `src/core/reframe/`、`autozoom.ts` |
+| 切片流水线编排 | hotclip `src/core/pipeline.ts`、`project-workspace.ts`；autoclip `backend/pipeline/`、`backend/core/` |
+| 长视频选段打分 | autoclip `backend/prompt/`、`backend/services/`、`skills/` |
+| 图文卡片模板与校验 | guizang `assets/template-*.html`、`validate-social-deck.mjs`、`references/layout-recipes.md`、`content-planning.md` |
+| 图文运营全流程 | xhs_content_agent `app/services/*.py`、`app/prompts/*.txt`、`mcp_server.py` |
+| 剪映草稿协议 | pyJianYingDraft（`src/` 下轨道/片段/素材构造） |
+| 多平台发布选择器 | social-auto-upload 各平台上传脚本 |
+
+---
+
+## 12. 来源
 
 - GitHub 搜索与仓库元数据（stars/license/最近提交）于 2026-10-15 采集（两轮：通用型 + 细分领域深挖）；
 - 已核对 README 关键段落：MoneyPrinterTurbo、video-recap-skills、video-subtitle-remover、guizang-social-card-skill；
-- license 结论按仓库 API 的 `license.spdx_id` 复核（**AGPL/无 license 项已单列，禁止引代码**）；
+- **已在源码级核对**：hotclip `src/core/`（模块清单 + `danmaku.ts` 全文）、autoclip `backend/` 与 `DESIGN.md`、xhs_content_agent `app/{services,prompts}/`、guizang `assets/` 与 `scripts/`、pyJianYingDraft 协议定位；
+- license 结论按仓库 API 的 `license.spdx_id` 复核；**§11 的实现蓝图均为独立重写方案，不复制任何项目代码**；
 - 本仓库现状以代码为准：`api/internal/core/video/`、`builtin_tools/providers/providers.yaml`、`desktop/platform-works.js`。
