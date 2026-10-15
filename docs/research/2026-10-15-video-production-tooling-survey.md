@@ -128,22 +128,98 @@
 
 ---
 
-## 8. 建议的落地顺序（决策用）
+## 8. 第二轮深挖：细分领域与小项目（2026-10-15 同日补调）
+
+**策略修正**：首轮按 stars 排序易命中"通用型大工具"；细分赛道（切片/图文运营/口播）的社区小项目垂直度更高。本轮降星数门槛（>20）、按领域关键词深搜，并**逐个复核 license**——发现一个关键规律：**垂直小项目 AGPL / 无 license 比例显著偏高，可"借设计"不可"引代码"**。
+
+### 8.1 长转短 / 切片 / 混剪（真人内容加工）
+
+| 项目 | Stars | License | 借鉴点 |
+|---|---|---|---|
+| [zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip) | 9.4k | **MIT** | 长视频（播客/访谈/课程）→ 短视频 + 字幕 + **封面 + 发布文案**；适配抖音/小红书/TikTok/Reels/YT Shorts——"一个链接一键出片"的完整产品闭环，可引代码 |
+| [xixihhhh/hotclip](https://github.com/xixihhhh/hotclip) | 331 | **AGPL-3.0** | 开源 Opus Clip 替代：**AI 高光金句 + 弹幕热度进爆点判断** + 横屏转竖屏；直播切片的关键信号"弹幕密度"我们没有——只借设计 |
+| [Geniusay/ChopperBot](https://github.com/Geniusay/ChopperBot) | — | — | 多平台直播（虎牙/斗鱼/抖音/B站/Twitch）智能切片 + 自动发布 + **切片标题/封面生成** |
+| [suifengqjn/videoWater](https://github.com/suifengqjn/videoWater) | — | — | 批量处理字段全景：码率/格式/字幕/水印/跑马灯/去水印/分辨率/倍速/分段/合成/镜像/BGM/画中画——**可作 `video_asset_clean` 的能力核对清单** |
+| [juneSir1/cxlaike-module-cxlaike](https://github.com/juneSir1/cxlaike-module-cxlaike) | — | — | 矩阵混剪：分钟级上千条**不重复**视频（防平台查重）+ 多账号分发——矩阵号场景的"消重"算法思路 |
+| [cacity/VideoHub](https://github.com/cacity/VideoHub) | — | — | 多平台下载 + Whisper 转写 + 字幕翻译润色 + 多模型配音 + 剧集批量 + **音乐卡点** |
+| [JollyToday/GhostCut](https://github.com/JollyToday/GhostCut-auto_video_translation) | — | — | 视频翻译配音：硬字幕翻译 + **回填样式**（跨境内容） |
+| [Agions/dramaxis 剧枢](https://github.com/Agions/dramaxis) | — | — | 多智能体影视叙事：素材拆条 + 6 智能体编导 + **剪映草稿导出** + 8 平台消重矩阵（印证剪映草稿与消重是行业标配） |
+
+### 8.2 口播 / 数字人
+
+| 项目 | 借鉴点 |
+|---|---|
+| [LuoGen-AI/LuoGen-agent](https://github.com/LuoGen-AI/LuoGen-agent) | **9 步爆款流水线**：对标文案提取 → 仿写 → 声音克隆 → 数字人口播 → 字幕 → BGM → 标题 → 封面 → 多平台发布——"对标复刻"的完整链路，与我们"风格学习"思路同构但覆盖到文案与声音 |
+| [xhongc/ai_story](https://github.com/xhongc/ai_story) | AI 短剧 / 漫剧自动化生成 |
+
+### 8.3 视频理解 / 二创辅助
+
+| 项目 | 借鉴点 |
+|---|---|
+| [JefferyHcool/BiliNote](https://github.com/JefferyHcool/BiliNote) | AI 视频笔记生成（视频 → 结构化笔记）——"看视频产出图文"的轻量入口 |
+| [songguoxs/seedance-prompt-skill](https://github.com/songguoxs/seedance-prompt-skill) | Seedance 2.0 视频提示词工程 skill——我们已有 atlascloud video 通道，提示词层可参考 |
+| [helloianneo/ian-xiaohei-illustrations](https://github.com/helloianneo/ian-xiaohei-illustrations) / [ian-handdrawn-ppt](https://github.com/helloianneo/ian-handdrawn-ppt) | 中文手绘配图 / PPT 图像生成 skill——**图文配图风格化**的 prompt 资产 |
+
+---
+
+## 9. 小红书图文创作专题（用户新增方向）
+
+> 目标：为"小红书图文笔记创作"找现成实现。结论：**它不是新链路，而是现有渲染能力的复用 + 一层版式模板与内容工作流**。
+
+### 9.1 参考实现盘点
+
+| 项目 | Stars | License | 可借鉴内容 |
+|---|---|---|---|
+| [op7418/guizang-social-card-skill](https://github.com/op7418/guizang-social-card-skill) | 7.5k | **AGPL-3.0**（网络服务也须开源） | **业界最完整的图文卡片方案**：28 版式骨架（Editorial 16 + Swiss 12）/ 10 主题预设（禁自定义 hex）/ 3 画板尺寸（3:4 1080×1440、21:9、1:1）/ Playwright 渲染 + **9 条版式校验规则**（溢出/碰撞/字号/密度/行数/边距/视觉边界/标题间距）/ 7 步工作流（Intake→Style→Layout→Asset→Compose&Render→Deliver→Iterate）/ 11 个品类路由（明确"哪些接、哪些不接"）——**设计全可借鉴，代码不可引用** |
+| [hl897tech/xhs_content_agent](https://github.com/hl897tech/xhs_content_agent) | 317 | **无 license** | 内容运营全流程**方法论**：Playwright 采集热门 → 爆款规律分析（关键词/标签/标题结构）→ 自动选题 → LLM 生成完整文案（标题/正文/标签/互动语）→ 配图 → 发布 |
+| [vivy-yi/xiaohongshu-skills](https://github.com/vivy-yi/xiaohongshu-skills) | — | — | 139 个运营技能（内容创作/账号运营/互动/数据/电商/规则/营销/增长 9 分类）——**技能内容库**，可作提示词资产参考 |
+| [Xiangyu-CAS/xiaohongshu-ops-skill](https://github.com/Xiangyu-CAS/xiaohongshu-ops-skill) | — | — | 运营助手：分析/选题/创作/复盘/复刻——"复刻"即对标笔记模仿 |
+| [white0dew/XiaohongshuSkills](https://github.com/white0dew/XiaohongshuSkills) | — | — | 发布/评论/检索 skill（形态与我们 skill 体系同构） |
+| [BetaStreetOmnis/xhs_ai_publisher](https://github.com/BetaStreetOmnis/xhs_ai_publisher) | — | — | 发布链路：登录态复用 + 预览发布 + 自动化浏览器 |
+| [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) | — | — | 小红书 MCP server（若需 MCP 形态的读写能力） |
+| [ziguishian/MxPage](https://github.com/ziguishian/MxPage) | — | — | 长图/详情页生成（商品主图 + 详情长图 + 小红书图文 + 批量生图） |
+| [palxiao/poster-design 迅排设计](https://github.com/palxiao/poster-design) | — | — | 在线图片编辑器（海报/长图/封面）——若做可视化微调可参考 |
+
+### 9.2 我们已有的底子（为什么说"只差一层模板与流程"）
+
+| 能力 | 现状 | 与图文的关系 |
+|---|---|---|
+| HTML → PNG 渲染 | `render_video` 的 HyperFrames（Node + Chromium，**本机渲染 worker 已就绪**） | 图文卡片 = 同一渲染链路的另一个出口（截图而非录帧）；**无需新引擎** |
+| 图片素材 | AI 生图（qwen/atlascloud/siliconflow/stability）+ 素材库 + 文件中心产物 | 配图来源齐备；**缺免费图源（Pexels/Unsplash，见 §3.1）** |
+| 发布通道 | `platform_tools` 小红书链路（登录态/草稿/发布，半自动） | 需确认图文笔记发布（多图 + 标题 + 正文 + 话题）的表单支持 |
+| 创作决策 | `short_video_director` 提示词 + 导演规范按需注入机制 | 可同构扩展"图文导演"（拆页/钩子/文案压缩——参考 guizang 的 content-planning.md 思路） |
+| 风格学习 | `video_style_learn`（对标账号 → 风格画像） | **扩展为"对标笔记风格学习"**（标题结构/标签/正文节奏）即得"复刻"能力 |
+
+### 9.3 建议的落地形态
+
+1. **模板层（自研）**：一套图文版式系统——种子 HTML 模板 + 主题变量 + 若干版式骨架（3:4 为主画板）。**不引 AGPL 代码**：布局思想（网格/字号对比/锚点色/文字压图避让）不受版权保护，样式与模板自研。
+2. **渲染层（复用）**：扩展现有本机渲染 worker，支持"HTML → 多张 PNG"出口；校验可借鉴 guizang 的 Playwright 真实 DOM 测量思路（溢出/字号下限/密度），与 §4.2 的交付 QC 同一哲学。
+3. **内容层（提示词 + 工作流）**：新增"图文导演"提示词（拆页结构、钩子、标题 ≤N 字、话题标签）；素材取用顺序沿用"用户图 → AI 生图 → 网络图源"；可选"对标笔记学习"（复用风格画像库）。
+4. **发布层（评估）**：确认 `platform_publish` 的图文能力（多图上传、标题/正文/话题字段），沿用"停在发布按钮前"的半自动确认。
+
+**明确不做**：不做可视化编辑器（迅排/MxPage 类）——与本平台"对话即创作"形态不符；排版自由交由模板收敛（guizang 的"不允许自定义 hex"哲学值得照抄）。
+
+---
+
+## 10. 建议的落地顺序（决策用，已并入图文方向）
 
 | 优先级 | 事项 | 预估 | 理由 |
 |---|---|---|---|
-| P1 | 免费素材源（Pexels/Pixabay） | 0.5 天 | 纯增量、合规增益、无结构改动 |
-| P1 | 剪映草稿导出（成片附产物） | 2-3 天 | 产品级增益：AI 出片 → 人工精修的闭环 |
+| P1 | 免费素材源（Pexels/Pixabay/Unsplash） | 0.5 天 | 视频与图文的共同缺口；合规增益、无结构改动 |
+| P1 | **小红书图文创作（模板 + 渲染出口 + 图文导演）** | 3-5 天 | 复用本机渲染链路；补齐"图文笔记"品类；发布侧确认多图表单 |
+| P1 | 剪映草稿导出（成片附产物） | 2-3 天 | 产品级增益：AI 出片 → 人工精修的闭环；行业标配（剧枢/video-recap 均已做） |
 | P2 | 多平台发布（抖音/视频号） | 1-2 天 | 复用既有 platform 链路，选择器集中在 PUBLISH_CONFIGS |
 | P2 | 声音分工 + 旁白驱动出片（解说品类） | 3-5 天 | 补"解说/口播成片"能力缺口；改动集中在 ffmpeg_finish 计划 schema |
-| P3 | 交付 QC 量化（PSNR/SSIM/full-decode） | 1 天 | 提升"合格化"验收可自动化程度 |
+| P3 | 长转短/切片（高光检测；弹幕热度信号） | 3-5 天 | 参考 autoclip（MIT 可引）；直播切片需先定"素材来源"（回放下载） |
+| P3 | 交付 QC 量化（PSNR/SSIM/full-decode） | 1 天 | 提升"合格化"验收可自动化程度；与图文版面校验同一哲学 |
 | P3 | 字幕区域检测（轻量版，复用 vision_analyze） | 1 天 | 二创/解说场景体验 |
 | 待评估 | 去水印模型升级（桌面端可选） | 需先定 GPU 前置 | 效果显著优于 delogo，但受硬件约束 |
 
 ---
 
-## 9. 来源
+## 11. 来源
 
-- GitHub 搜索与仓库元数据（stars/license/最近提交）于 2026-10-15 采集；
-- 各项目 README（MoneyPrinterTurbo 官方仓库 README、video-recap-skills README、video-subtitle-remover README）关键段落已核对；
+- GitHub 搜索与仓库元数据（stars/license/最近提交）于 2026-10-15 采集（两轮：通用型 + 细分领域深挖）；
+- 已核对 README 关键段落：MoneyPrinterTurbo、video-recap-skills、video-subtitle-remover、guizang-social-card-skill；
+- license 结论按仓库 API 的 `license.spdx_id` 复核（**AGPL/无 license 项已单列，禁止引代码**）；
 - 本仓库现状以代码为准：`api/internal/core/video/`、`builtin_tools/providers/providers.yaml`、`desktop/platform-works.js`。
