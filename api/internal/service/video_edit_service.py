@@ -483,6 +483,152 @@ class VideoEditService:
             "name": str(name or normalized["output"]["name"] or "成片").strip(),
         }
 
+    # ------------------------------------------------------------------ #
+    #  成片渲染编排（单一权威：video_finish 工具与出片草稿共用）
+    # ------------------------------------------------------------------ #
+    def render_finish_plan(
+        self,
+        *,
+        account: Any,
+        knowledge_base_id: str,
+        plan: dict,
+        name: str = "",
+    ) -> dict[str, Any]:
+        """「编辑计划 → 本机渲染 → 落库」的完整编排（不抛异常，失败返回可读 error）。
+
+        调用方：``video_finish`` 工具（一次性出片）与 ``VideoDraftService.start_render``
+        （草稿渲染）——两处共用这一份编排（禁止平行实现）。
+
+        返回 ``{ok: True, document_id, artifact?, local_path?, message}`` 或
+        ``{ok: False, error, unavailable?}``（unavailable=True 表示桌面端不可用，
+        调用方可给出「打开桌面客户端」的可读指引）。
+        """
+        from internal.core.tools.builtin_tools.providers.video_render_tools.local_render_runner import (
+            fetch_local_artifact,
+            finish_on_local_device,
+        )
+
+        try:
+            # 服务端只做编排：解析引用、签名素材直链、渲染 ASS 字幕
+            finish_payload = self.build_finish_payload(
+                account=account,
+                knowledge_base_id=str(knowledge_base_id or "").strip(),
+                plan=plan,
+                name=str(name or "").strip(),
+            )
+        except VideoEditError as exc:
+            return {"ok": False, "error": str(exc)}
+        except ValueError as exc:  # normalize_plan 的可读校验错误
+            return {"ok": False, "error": str(exc)}
+
+        # 目标库是本地库时：先取设备上的本地库根目录，作为 persist_dir 交给 worker，
+        # 让产物**落到稳定目录**（worker 的临时工作目录会被清扫，不能作为长期路径）。
+        from app.http.module import injector as _injector
+        from internal.service.knowledge_base_service import KnowledgeBaseService
+        from internal.service.local_kb_storage_service import resolve_local_kb_root
+
+        account_id = str(getattr(account, "id", "") or "")
+        persist_dir = ""
+        local_device_id = ""
+        try:
+            target_base = _injector.get(KnowledgeBaseService).get_or_create_render_output_base(account)
+            if str(getattr(target_base, "storage_location", "") or "cloud") == "local":
+                root_result = resolve_local_kb_root(account_id=account_id)
+                if not root_result.get("ok"):
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"{root_result.get('error')}。"
+                            "（本地知识库的成片保存在你的电脑上，需要桌面客户端在线）"
+                        ),
+                    }
+                persist_dir = str(root_result.get("root") or "")
+                local_device_id = str(root_result.get("device_id") or "")
+        except Exception:  # noqa: BLE001 - 解析失败按云端路径处理
+            logger.warning("解析本地库根目录失败（按云端路径处理）", exc_info=True)
+
+        # **本机执行**（与 composition 渲染同通道）：重活不上服务器
+        local = finish_on_local_device(
+            finish_payload=finish_payload,
+            account_id=account_id,
+            name=finish_payload["name"],
+            persist_dir=persist_dir,
+        )
+        if not local.get("ok"):
+            if local.get("unavailable"):
+                return {
+                    "ok": False,
+                    "unavailable": True,
+                    "error": (
+                        f"{local.get('error')}。成片精修是重任务，默认只在你自己的电脑上执行"
+                        "（避免占满服务器）；请在电脑上打开桌面客户端后重试，"
+                        "或先用 video_trim / video_concat 做轻量剪辑。"
+                    ),
+                }
+            return {"ok": False, "error": local.get("error") or "本机成片精修失败"}
+
+        # **本地库**（成品库/目标库 storage_location=local）：成片本来就在用户电脑上，
+        # 直接登记本机路径——不取回字节、不上传云端（免一次上传+一次下载）。
+        from internal.service.desktop_device_service import DesktopDeviceService
+
+        target_base = None
+        try:
+            target_base = _injector.get(KnowledgeBaseService).get_or_create_render_output_base(account)
+        except Exception:  # noqa: BLE001 - 解析失败按云端路径处理
+            logger.warning("解析成品库失败（按云端路径处理）", exc_info=True)
+        if target_base is not None and str(getattr(target_base, "storage_location", "") or "cloud") == "local":
+            device = None
+            try:
+                device = _injector.get(DesktopDeviceService).resolve_active_device(account.id)
+            except Exception:  # noqa: BLE001
+                logger.warning("解析本机设备失败（device_id 留空）", exc_info=True)
+            try:
+                stored = self.store_local_artifact(
+                    account=account,
+                    name=finish_payload["name"],
+                    base=target_base,
+                    device_local_path=str(local.get("path") or ""),
+                    device_id=local_device_id or str(getattr(device, "device_id", "") or ""),
+                    size_bytes=int(local.get("size_bytes") or 0),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("本机成片登记到本地库失败", exc_info=True)
+                return {
+                    "ok": False,
+                    "error": f"成片已在本机生成，但登记到本地库失败：{exc}",
+                }
+            payload: dict[str, Any] = {
+                "ok": True,
+                "document_id": stored.get("document_id"),
+                "message": "成片已在你的电脑上完成，并作为**本地文件**登记（未上传云端，不占云端容量）",
+                "local_path": str(local.get("path") or ""),
+            }
+            if stored.get("artifact"):
+                payload["artifact"] = stored["artifact"]
+            return payload
+
+        fetched = fetch_local_artifact(
+            account_id=account_id, artifact_path=str(local.get("path") or "")
+        )
+        if not fetched.get("ok"):
+            return {"ok": False, "error": f"取回本机成片失败：{fetched.get('error')}"}
+        try:
+            stored = self.store_local_artifact(
+                account=account, content=fetched["content"], name=finish_payload["name"]
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("本机成片落库失败", exc_info=True)
+            return {"ok": False, "error": f"成片已在本机生成，但存入成品库失败：{exc}"}
+
+        payload = {
+            "ok": True,
+            "document_id": stored.get("document_id"),
+            "message": "成片已在你的电脑上完成并存入成品库",
+        }
+        if stored.get("artifact"):
+            payload["artifact"] = stored["artifact"]
+        return payload
+
     def store_uploaded_bytes(
         self, *, account: Any, base: Any, name: str, content: bytes
     ) -> dict[str, Any]:
