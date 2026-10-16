@@ -107,6 +107,11 @@ def register_routes(quart_app):
 
     @quart_app.post("/video-drafts/<draft_id>/render")
     async def async_render_video_draft(draft_id) -> Response:
+        """提交草稿渲染（**异步**：置 rendering + 派发 Celery，立即返回）。
+
+        渲染在用户桌面端执行（分钟级）；前端据返回的 ``draft.status`` 轮询
+        ``GET /video-drafts/<id>``，rendering → rendered/failed。
+        """
         from app.http import asgi_app as a
 
         account, service, err = await _resolve_and_service()
@@ -120,14 +125,6 @@ def register_routes(quart_app):
             return a._json_resp(code="not_found", message=str(exc), data={}, status=404)
         except ValidateErrorException as exc:
             return a._json_resp(code="validate_error", message=str(exc), data={}, status=400)
-        render = result.get("render") or {}
-        if not render.get("ok"):
-            return a._json_resp(
-                code="render_failed",
-                message=str(render.get("error") or "渲染失败"),
-                data=result,
-                status=200,  # 状态已落在 draft.status=rendered/failed；前端据 draft 展示
-            )
         return a._ok(result)
 
     @quart_app.post("/video-drafts/<draft_id>/rollback")

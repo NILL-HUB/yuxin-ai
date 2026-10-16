@@ -338,8 +338,10 @@ class VideoRenderDraftTool(BaseTool):
 
     name: str = "video_render_draft"
     description: str = (
-        "把**出片草稿**渲染为成片（与 video_finish 同一渲染引擎；重活在你自己的电脑上执行，"
-        "需桌面客户端在线）。渲染完成后草稿状态变为「已渲染」；继续编辑会回到草稿态"
+        "把**出片草稿**提交渲染为成片（与 video_finish 同一渲染引擎；重活在你自己的电脑上"
+        "执行，需桌面客户端在线）。**异步**：调用后立即返回「已提交」，渲染在后台进行——"
+        "用 video_get_draft 查询进度（状态 rendering → rendered/failed），或在右侧工作台"
+        "实时查看；渲染中不要重复提交。继续编辑会回到草稿态"
         "（已渲染的成片仍在成品库，不会被覆盖）。"
     )
     account_id: str = ""
@@ -369,24 +371,18 @@ class VideoRenderDraftTool(BaseTool):
         except ValidateErrorException as exc:
             return _error(str(exc))
 
-        render = result.get("render") or {}
+        draft = result.get("draft") or {}
         payload: dict[str, Any] = {
-            "ok": bool(render.get("ok")),
-            "draft": result.get("draft"),
+            "ok": True,
+            "queued": True,
+            "draft": draft,
+            "status": draft.get("status") or "rendering",
+            "message": (
+                "已提交渲染（在你自己的电脑上执行，通常 1–3 分钟，重素材会更久）。"
+                "完成后草稿状态变为「已渲染」——用 video_get_draft 查询进度，"
+                "或在右侧工作台实时查看。"
+            ),
         }
-        if render.get("ok"):
-            payload.update(
-                {
-                    "document_id": render.get("document_id"),
-                    "message": render.get("message") or "成片已渲染完成",
-                }
-            )
-            if render.get("artifact"):
-                payload["artifact"] = render["artifact"]
-            if render.get("local_path"):
-                payload["local_path"] = render["local_path"]
-        else:
-            payload["error"] = render.get("error") or "渲染失败"
         return json.dumps(_workbench_payload(payload), ensure_ascii=False)
 
 

@@ -315,3 +315,89 @@ def test_missing_or_foreign_draft_is_not_found():
         _service(_SessionStub([_QueryStub(one_or_none_result=None)])).get_owned_row(
             account_id=uuid4(), draft_id=uuid4()
         )
+
+
+# ──────────────────────────────────────────────────────────────────────────── #
+#  渲染：提交 / 执行分离（异步语义——2026-10-16）
+# ──────────────────────────────────────────────────────────────────────────── #
+
+
+def test_start_render_marks_rendering_and_dispatches_task(monkeypatch):
+    """提交语义：置 rendering + 派发 Celery（派发点）+ 立即返回，不等待渲染。"""
+    import internal.task.video_edit_tasks as tasks
+
+    row = _draft_row()
+    session = _SessionStub([
+        _QueryStub(one_or_none_result=row),  # 取草稿
+        _QueryStub(one_or_none_result=row),  # 写后重查
+    ])
+    dispatched = []
+
+    class _TaskStub:
+        @staticmethod
+        def delay(draft_id, account_id):
+            dispatched.append((draft_id, account_id))
+
+    monkeypatch.setattr(tasks, "render_video_draft_task", _TaskStub)
+    result = _service(session).start_render(
+        account=SimpleNamespace(id=row.owner_account_id), draft_id=row.id
+    )
+
+    assert row.status == "rendering"
+    assert result["queued"] is True
+    assert result["draft"]["status"] == "rendering"
+    assert dispatched == [(str(row.id), str(row.owner_account_id))]
+
+
+def test_start_render_rejects_while_rendering_in_progress():
+    row = _draft_row(status="rendering")
+    session = _SessionStub([_QueryStub(one_or_none_result=row)])
+    with pytest.raises(ValidateErrorException, match="正在渲染中"):
+        _service(session).start_render(
+            account=SimpleNamespace(id=row.owner_account_id), draft_id=row.id
+        )
+
+
+def test_execute_render_updates_status_from_engine_result(monkeypatch):
+    """执行语义：ok → rendered + document_id；失败 → failed + last_error。"""
+    import internal.service.video_edit_service as edit_mod
+
+    class _EditServiceStub:
+        def __init__(self, result):
+            self._result = result
+
+        def render_finish_plan(self, **_kwargs):
+            return self._result
+
+    account = SimpleNamespace(id=uuid4())
+
+    # 成功路径
+    row = _draft_row(status="rendering")
+    session = _SessionStub([
+        _QueryStub(one_or_none_result=row),
+        _QueryStub(one_or_none_result=row),
+    ])
+    monkeypatch.setattr(
+        edit_mod, "VideoEditService",
+        lambda: _EditServiceStub(
+            {"ok": True, "document_id": "doc-1", "message": "成片已完成"}
+        ),
+    )
+    result = _service(session).execute_render(account=account, draft_id=row.id)
+    assert row.status == "rendered" and row.rendered_document_id == "doc-1"
+    assert result["render"]["ok"] is True
+
+    # 失败路径（设备离线）：状态置 failed，原因写入 last_error（工作台可见）
+    row2 = _draft_row(status="rendering")
+    session2 = _SessionStub([
+        _QueryStub(one_or_none_result=row2),
+        _QueryStub(one_or_none_result=row2),
+    ])
+    monkeypatch.setattr(
+        edit_mod, "VideoEditService",
+        lambda: _EditServiceStub({"ok": False, "error": "未找到可用的桌面设备"}),
+    )
+    result2 = _service(session2).execute_render(account=account, draft_id=row2.id)
+    assert row2.status == "failed"
+    assert "桌面设备" in row2.last_error
+    assert result2["render"]["ok"] is False

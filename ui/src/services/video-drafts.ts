@@ -50,7 +50,8 @@ export interface ApplyEditsResult {
 }
 
 export interface RenderDraftResult {
-  render: Record<string, unknown>
+  /** 异步提交语义：true=已派发渲染（后台进行，轮询 draft.status 看进度） */
+  queued: boolean
   draft: VideoDraftPayload
 }
 

@@ -246,3 +246,67 @@ def test_reassemble_task_name_is_stable():
     assert video_edit_tasks.video_reassemble_task.name == (
         "internal.task.video_edit_tasks.video_reassemble_task"
     )
+
+
+# ── 草稿渲染任务（2026-10-16：渲染异步化的任务体） ───────────────────── #
+
+
+def test_render_video_draft_task_delegates_to_execute_render(monkeypatch):
+    """任务体薄委托：取 service + 执行；成功路径不回告失败。"""
+    calls = {}
+
+    class _DraftServiceStub:
+        def execute_render(self, *, account, draft_id):
+            calls["draft_id"] = draft_id
+            calls["account"] = account
+            return {"render": {"ok": True}, "draft": {"status": "rendered", "title": "t"}}
+
+    monkeypatch.setattr(
+        video_edit_tasks, "_load_draft_service", lambda: _DraftServiceStub()
+    )
+
+    notified = []
+    monkeypatch.setattr(
+        video_edit_tasks, "notify_video_edit_failed",
+        lambda **kw: notified.append(kw),
+    )
+    monkeypatch.setattr(video_edit_tasks, "_load_account", lambda account_id: f"acc:{account_id}")
+
+    out = _invoke(video_edit_tasks.render_video_draft_task, _FakeSelf(), "draft-1", "acc-1")
+    assert out["render"]["ok"] is True
+    assert calls["draft_id"] == "draft-1" and calls["account"] == "acc:acc-1"
+    assert notified == []
+
+
+def test_render_video_draft_task_reports_failure_readably(monkeypatch):
+    """渲染失败（设备离线等）：经 notify_video_edit_failed 回告可读原因（用户在对话里也应收到）。"""
+    class _DraftServiceStub:
+        def execute_render(self, *, account, draft_id):
+            return {
+                "render": {"ok": False, "error": "未找到可用的桌面设备"},
+                "draft": {"status": "failed", "title": "抄经短片"},
+            }
+
+    monkeypatch.setattr(video_edit_tasks, "_load_draft_service", lambda: _DraftServiceStub())
+    notified = []
+    monkeypatch.setattr(
+        video_edit_tasks, "notify_video_edit_failed",
+        lambda **kw: notified.append(kw),
+    )
+    monkeypatch.setattr(video_edit_tasks, "_load_account", lambda account_id: account_id)
+
+    out = _invoke(video_edit_tasks.render_video_draft_task, _FakeSelf(), "draft-9", "acc-9")
+    assert out["render"]["ok"] is False
+    assert len(notified) == 1
+    assert notified[0]["tool"] == "video_render_draft"
+    assert "桌面设备" in notified[0]["error_message"]
+    assert notified[0]["name"] == "抄经短片"
+
+
+def test_render_video_draft_task_name_is_stable():
+    from internal.task import video_edit_tasks as mod
+
+    assert (
+        mod.render_video_draft_task.name
+        == "internal.task.video_edit_tasks.render_video_draft_task"
+    )

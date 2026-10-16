@@ -54,6 +54,54 @@ const round1 = (value: number) => Math.round(value * 10) / 10
 
 // ── 数据加载 ────────────────────────────────────────────────────────────────
 
+// 渲染是**异步**的（提交即返回，算力在用户桌面端，通常 1–3 分钟）：提交后按固定
+// 间隔轮询草稿状态，rendering → rendered/failed 即收敛。30 分钟上限兜底防泄漏。
+const RENDER_POLL_INTERVAL_MS = 4000
+const RENDER_POLL_MAX_MS = 30 * 60 * 1000
+let renderPollTimer: ReturnType<typeof setTimeout> | null = null
+
+const stopRenderPolling = () => {
+  if (renderPollTimer) {
+    clearTimeout(renderPollTimer)
+    renderPollTimer = null
+  }
+}
+
+const scheduleRenderPoll = (draftId: string, startedAt: number) => {
+  stopRenderPolling()
+  renderPollTimer = setTimeout(() => {
+    void pollRenderStatus(draftId, startedAt)
+  }, RENDER_POLL_INTERVAL_MS)
+}
+
+const pollRenderStatus = async (draftId: string, startedAt: number) => {
+  if (Date.now() - startedAt > RENDER_POLL_MAX_MS) {
+    // 超上限仍未收敛（极端情况）：停止轮询，保留 rendering 态让用户手动刷新/重试
+    rendering.value = false
+    stopRenderPolling()
+    return
+  }
+  try {
+    const fresh = await getVideoDraft(draftId)
+    draft.value = fresh
+    if (fresh.status === 'rendered') {
+      rendering.value = false
+      stopRenderPolling()
+      Message.success(t('workbench.videoDraft.renderDone'))
+      return
+    }
+    if (fresh.status === 'failed') {
+      rendering.value = false
+      stopRenderPolling()
+      Message.error(String(fresh.last_error || t('workbench.videoDraft.renderFailed')))
+      return
+    }
+  } catch {
+    // 单次轮询失败（网络抖动）不中断，下一轮继续
+  }
+  scheduleRenderPoll(draftId, startedAt)
+}
+
 const load = async () => {
   const draftId = String(props.payload.id || '')
   if (!draftId) {
@@ -69,6 +117,11 @@ const load = async () => {
     basePlan.value = deepClone(data.plan || {})
     undoStack.value = []
     selection.value = { kind: '', index: -1 }
+    // 打开时若草稿正在渲染（例如从对话里跳转过来）：恢复轮询进度
+    if (data.status === 'rendering') {
+      rendering.value = true
+      scheduleRenderPoll(draftId, Date.now())
+    }
   } catch (error) {
     errorText.value = getErrorMessage(error, t('workbench.videoDraft.loadFailed'))
   } finally {
@@ -83,6 +136,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointermove', onPointerMove)
+  stopRenderPolling()
 })
 
 // ── 时间轴几何 ──────────────────────────────────────────────────────────────
@@ -186,7 +240,10 @@ const onPointerMove = (event: PointerEvent) => {
   }
 }
 
-const applyClipEdge = (drag: { origin: AnyRecord; index: number }, deltaSec: number) => {
+const applyClipEdge = (
+  drag: { mode: DragMode; origin: AnyRecord; index: number },
+  deltaSec: number,
+) => {
   const clip = clips.value[drag.index]
   if (!clip) return
   const speed = Number(drag.origin.speed || 1) || 1
@@ -338,15 +395,12 @@ const render = async () => {
   rendering.value = true
   try {
     const result = await renderVideoDraft(draft.value.draft_id)
+    // 提交成功：服务端已置 rendering 并派发渲染任务（异步）
     draft.value = { ...draft.value, ...result.draft }
-    if (result.render?.ok) {
-      Message.success(t('workbench.videoDraft.renderDone'))
-    } else {
-      Message.error(String(result.render?.error || t('workbench.videoDraft.renderFailed')))
-    }
+    Message.info(t('workbench.videoDraft.renderQueued'))
+    scheduleRenderPoll(draft.value.draft_id, Date.now())
   } catch (error) {
     Message.error(getErrorMessage(error, t('workbench.videoDraft.renderFailed')))
-  } finally {
     rendering.value = false
   }
 }

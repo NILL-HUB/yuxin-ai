@@ -25,7 +25,13 @@ from celery import shared_task
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["video_concat_task", "video_subtitle_task", "video_trim_task", "video_reassemble_task"]
+__all__ = [
+    "video_concat_task",
+    "video_subtitle_task",
+    "video_trim_task",
+    "video_reassemble_task",
+    "render_video_draft_task",
+]
 
 
 def _load_service():
@@ -43,6 +49,14 @@ def _load_account(account_id: str):
     from internal.service.account_service import AccountService
 
     return injector.get(AccountService).get_account(UUID(str(account_id)))
+
+
+def _load_draft_service():
+    """延迟导入重依赖（与本模块其他任务同范式；测试替身经此注入）。"""
+    from app.http.module import injector
+    from internal.service.video_draft_service import VideoDraftService
+
+    return injector.get(VideoDraftService)
 
 
 def _delegate(self, action: str, fn, *, notify=None):
@@ -332,4 +346,39 @@ def video_reassemble_task(
         account_id=account_id, message_id=message_id, conversation_id=conversation_id,
         result=result, tool="video_reassemble",
     )
+    return result
+
+
+@shared_task(
+    name="internal.task.video_edit_tasks.render_video_draft_task",
+    bind=True,
+    max_retries=0,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    soft_time_limit=1800,  # 30 分钟：覆盖长片；渲染在用户桌面端执行，服务端只编排+等待
+)
+def render_video_draft_task(self, draft_id: str, account_id: str):
+    """草稿渲染（**算力在用户桌面端**，服务端经 bridge 编排并落库）。
+
+    与 video_subtitle 同为「Celery 编排 → 桌面 bridge → 落库」范式；差异在
+    **不重试**（max_retries=0）：渲染失败多为确定性原因（计划/素材/设备离线），
+    重试只是重复失败；用户在工作台可见 ``draft.last_error``，重按渲染即可。
+    失败同时经 ``notify_video_edit_failed`` 回告（用户可能在对话里而非工作台）。
+
+    重入安全：本任务不校验 draft.status（由 ``start_render`` 在提交时把关），
+    ``acks_late`` 重投时重复执行会覆盖成片——幂等。
+    """
+    service = _load_draft_service()
+    account = _load_account(account_id)
+
+    result = service.execute_render(account=account, draft_id=draft_id)
+    render = result.get("render") or {}
+    if not render.get("ok"):
+        draft = result.get("draft") or {}
+        notify_video_edit_failed(
+            account_id=account_id,
+            name=str(draft.get("title") or "出片草稿"),
+            error_message=str(render.get("error") or "渲染失败"),
+            tool="video_render_draft",
+        )
     return result

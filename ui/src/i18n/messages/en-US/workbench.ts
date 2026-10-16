@@ -28,6 +28,7 @@ export default {
     render: 'Render video',
     rendering: 'Rendering…',
     renderDone: 'Render finished',
+    renderQueued: 'Render queued (runs on your own computer, usually 1-3 minutes)',
     renderFailed: 'Render failed',
     saveBeforeRender: 'Save your changes before rendering',
     statusDraft: 'Draft',

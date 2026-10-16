@@ -514,16 +514,38 @@ class VideoDraftService(BaseService):
     # ── 渲染 ──────────────────────────────────────────────────────────── #
 
     def start_render(self, *, account: Any, draft_id: Any) -> dict[str, Any]:
-        """渲染草稿为成片（与 video_finish 工具共用 ``render_finish_plan``）。
+        """**提交**草稿渲染：校验 → 置 rendering → 派发 Celery → 立即返回（不等待）。
 
-        同步执行（工具调用即等待）；状态机保证同一草稿同时只有一个渲染。
+        渲染在用户桌面端执行（分钟级），服务端不再同步阻塞（历史缺陷：同步等待
+        62s+，前端统一超时 100s；并发渲染会占满 API 线程）。进度看
+        ``draft.status``（rendering → rendered/failed）；任务体见
+        ``internal/task/video_edit_tasks.render_video_draft_task``。
+        状态机保证同一草稿同时只有一个渲染（rendering 中拒绝重复提交）。
         """
-        from .video_edit_service import VideoEditService
-
         draft = self.get_owned_row(account_id=account.id, draft_id=draft_id)
         if draft.status == "rendering":
             raise ValidateErrorException("该草稿正在渲染中，请稍候")
         self.update(draft, status="rendering", last_error="")
+
+        # 延迟导入：服务层 import 期不引入 Celery 任务链
+        from internal.task.video_edit_tasks import render_video_draft_task
+
+        render_video_draft_task.delay(str(draft.id), str(account.id))
+
+        refreshed = self.get_owned_row(account_id=account.id, draft_id=draft_id)
+        return {"queued": True, "draft": self.build_payload(refreshed)}
+
+    def execute_render(self, *, account: Any, draft_id: Any) -> dict[str, Any]:
+        """**执行**草稿渲染（Celery 任务体调用；不供 HTTP 直接调用）。
+
+        与 ``video_finish`` 工具共用 ``render_finish_plan``（渲染引擎唯一）。
+        不抛异常：失败把可读原因写入 ``draft.last_error`` 并置 failed。
+        允许重入（status 已是 rendering 也可执行）——acks_late 重投场景下
+        渲染本身幂等（重复执行覆盖成片），status 校验由 start_render 把关。
+        """
+        from .video_edit_service import VideoEditService
+
+        draft = self.get_owned_row(account_id=account.id, draft_id=draft_id)
 
         # 渲染前自愈：历史草稿可能缺 items 级 kb（旧创建路径漏注入）——按素材真实归属
         # 补齐后渲染（不落库：自愈只补缺失引用字段，不改变用户可见的编辑语义）
