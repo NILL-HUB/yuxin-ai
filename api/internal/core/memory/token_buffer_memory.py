@@ -2,7 +2,6 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from injector import inject
 from langchain_core.messages import AnyMessage, AIMessage, HumanMessage, trim_messages
 from sqlalchemy import desc, func
 
@@ -18,7 +17,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-@inject
+# 不声明 @inject：本组件的依赖（conversation / model_instance / language_model_service）
+# 都是**运行态对象**，由调用方（各 service 的会话链路）手工构造传入，不存在也不应有
+# injector.get(TokenBufferMemory) 的构造路径；早前误加 @inject 会让 injector 把
+# `language_model_service: Any` 当作注入点（injector 不支持 Any 注入，DI 构造必然
+# TypeError）——去掉注解声明即消除该隐患。守卫：test_di_annotation_guard.py。
 @dataclass
 class TokenBufferMemory:
     """基于token计数的缓冲记忆组件，提供三层混合上下文管理策略"""

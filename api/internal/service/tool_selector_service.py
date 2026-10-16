@@ -24,6 +24,7 @@ from injector import inject
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from .builtin_tool_service import BuiltinToolService
+from .embeddings_service import EmbeddingsService
 from .language_model_service import LanguageModelService
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ class ToolSelectorService:
         self,
         builtin_tool_service: BuiltinToolService | None = None,
         language_model_service: LanguageModelService | None = None,
-        embeddings_service: Any | None = None,
+        embeddings_service: EmbeddingsService | None = None,
     ):
         self.builtin_tool_service = builtin_tool_service
         self.language_model_service = language_model_service
