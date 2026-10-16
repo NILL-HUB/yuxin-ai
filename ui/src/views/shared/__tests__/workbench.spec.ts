@@ -9,6 +9,7 @@ import {
   closeWorkbench,
   consumeWorkbenchDeclaration,
   openWorkbench,
+  openWorkbenchHome,
   workbenchState,
 } from '../workbench'
 
@@ -17,6 +18,15 @@ describe('workbench store', () => {
     closeWorkbench()
     workbenchState.payload = null
     workbenchState.activeKey = ''
+  })
+
+  it('home entry opens the drafts list without any payload', () => {
+    // 常驻浮标：无内存态作业面时打开「我的草稿」列表（入口永远可达——
+    // 2026-10-16 用户实测反馈：此前刷新页面后连入口都不存在）
+    expect(workbenchState.payload).toBeNull()
+    openWorkbenchHome()
+    expect(workbenchState.open).toBe(true)
+    expect(workbenchState.payload?.type).toBe('video_draft_list')
   })
 
   it('opens with a valid payload', () => {

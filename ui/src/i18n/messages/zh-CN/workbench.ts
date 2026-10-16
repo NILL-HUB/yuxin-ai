@@ -5,9 +5,20 @@ export default {
   openFab: '打开工作台',
   panels: {
     videoDraft: '出片草稿',
+    videoDraftList: '我的草稿',
     file: '文件预览',
     image: '图片查看',
     imageEdit: '图片编辑',
+  },
+  // 工作台首页「我的草稿」列表（常驻入口落点）
+  draftList: {
+    loading: '正在加载…',
+    loadFailed: '加载草稿列表失败',
+    refresh: '刷新',
+    empty: '还没有出片草稿',
+    emptyHint: '对小钰说「帮我做一条视频」，草稿会出现在这里',
+    create: '让小钰做一条',
+    createPrompt: '帮我做一条视频',
   },
   videoDraft: {
     loading: '正在加载草稿…',

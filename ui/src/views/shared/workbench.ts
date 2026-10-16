@@ -11,7 +11,7 @@
 import { reactive } from 'vue'
 
 export type WorkbenchPayload = {
-  /** 作业面类型（registry 键）：video_draft / file / image / image_edit */
+  /** 作业面类型（registry 键）：video_draft / video_draft_list / file / image / image_edit */
   type: string
   /** 作业面主键（草稿 id / 文档 id 等） */
   id?: string
@@ -50,6 +50,17 @@ export const openWorkbench = (payload: WorkbenchPayload | null | undefined) => {
 
 export const closeWorkbench = () => {
   workbenchState.open = false
+}
+
+/**
+ * 工作台「首页」作业面：最近草稿列表。
+ *
+ * 为什么需要（2026-10-16 用户实测反馈）：工作台此前只有「工具声明 → 自动打开」一条
+ * 入口，payload 又是内存态——刷新页面 / 从未触发过草稿时，右侧**连入口都不存在**
+ * （web 与桌面端共用同一 UI，两端都复现）。常驻入口在无作业面可恢复时打开本页。
+ */
+export const openWorkbenchHome = () => {
+  openWorkbench({ type: 'video_draft_list' })
 }
 
 /**

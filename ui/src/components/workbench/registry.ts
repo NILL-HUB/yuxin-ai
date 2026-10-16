@@ -17,6 +17,11 @@ export const WORKBENCH_PANELS: Record<string, WorkbenchPanelDef> = {
     titleKey: 'workbench.panels.videoDraft',
     component: () => import('./panels/VideoDraftPanel.vue'),
   },
+  // 工作台首页（常驻入口的落点）：最近草稿列表——无作业面可恢复时打开
+  video_draft_list: {
+    titleKey: 'workbench.panels.videoDraftList',
+    component: () => import('./panels/VideoDraftListPanel.vue'),
+  },
   file: {
     titleKey: 'workbench.panels.file',
     component: () => import('./panels/FileWorkbenchPanel.vue'),

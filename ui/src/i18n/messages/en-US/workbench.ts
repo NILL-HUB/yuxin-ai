@@ -5,9 +5,20 @@ export default {
   openFab: 'Open workbench',
   panels: {
     videoDraft: 'Video draft',
+    videoDraftList: 'My drafts',
     file: 'File preview',
     image: 'Image viewer',
     imageEdit: 'Image editor',
+  },
+  // Workbench home: recent drafts list (landing point of the always-on entry)
+  draftList: {
+    loading: 'Loading…',
+    loadFailed: 'Failed to load drafts',
+    refresh: 'Refresh',
+    empty: 'No video drafts yet',
+    emptyHint: 'Tell Xiaoyu "make me a video" — drafts will show up here',
+    create: 'Ask Xiaoyu to make one',
+    createPrompt: '帮我做一条视频',
   },
   videoDraft: {
     loading: 'Loading draft…',

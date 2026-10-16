@@ -16,7 +16,7 @@ import { useGetHomeIntent } from '@/hooks/use-home'
 import { useChatImageUpload } from '@/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/hooks/use-chat-query-input'
 import WorkbenchPanel from '@/components/workbench/WorkbenchPanel.vue'
-import { openWorkbench, workbenchState } from '@/views/shared/workbench'
+import { openWorkbench, openWorkbenchHome, workbenchState } from '@/views/shared/workbench'
 import { useGetConversationName } from '@/hooks/use-conversation'
 import { getConversationCredits } from '@/services/conversation'
 import {
@@ -118,6 +118,14 @@ const onWorkbenchCompose = (text: string) => {
     queryTextareaRef.value?.focus()
     adjustQueryTextareaHeight()
   })
+}
+// 常驻浮标：有内存态作业面则恢复它，否则打开「我的草稿」列表（入口永远可达）
+const onWorkbenchFab = () => {
+  if (workbenchState.payload) {
+    openWorkbench(workbenchState.payload)
+  } else {
+    openWorkbenchHome()
+  }
 }
 const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
   queryTextareaRef.value = element
@@ -1849,16 +1857,19 @@ onUnmounted(() => {
     <!-- 内容层 -->
     <!-- 右侧工作台（通用作业面容器）：工具声明 workbench 时自动打开；
          关闭后浮标可再开（同一作业面幂等） -->
+    <!-- 右侧工作台（通用作业面容器）：工具声明 workbench 时自动打开；
+         浮标**常驻**（无作业面可恢复时打开「我的草稿」列表）——此前 fab 依赖
+         内存态 payload，刷新页面后连入口都没有（2026-10-16 用户实测反馈） -->
     <WorkbenchPanel
       v-if="workbenchState.open"
       class="workbench-dock"
       @compose="onWorkbenchCompose"
     />
     <button
-      v-else-if="workbenchState.payload"
+      v-else
       type="button"
       class="workbench-fab"
-      @click="openWorkbench(workbenchState.payload)"
+      @click="onWorkbenchFab"
     >
       {{ t('workbench.openFab') }}
     </button>
