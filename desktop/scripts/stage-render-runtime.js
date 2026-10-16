@@ -318,10 +318,29 @@ function main() {
   const nodeModules = sourceDir ? path.join(sourceDir, 'node_modules') : ''
   const hasCompositionSource = Boolean(nodeModules && fs.existsSync(nodeModules))
   if (!hasCompositionSource) {
+    // 缺源默认**报错终止**（2026-10-16 治本）：静默跳过会产出"点了渲染就失败"的
+    // 安装包（历史事故：安装包 resources/render-runtime 只有 ffmpeg/ffprobe，
+    // 用户以为能出片、实际渲染链缺 CLI/Chromium）。只有显式声明接受降级包
+    // （ALLOW_MISSING_RENDER_RUNTIME=1）才允许跳过——淘汰"悄悄残废"的可能。
+    if (process.env.ALLOW_MISSING_RENDER_RUNTIME !== '1') {
+      throw new Error(
+        `[stage-render-runtime] 合成渲染运行时源缺失（hyperframes + Chromium）：` +
+          `RENDER_RUNTIME_SOURCE_DIR=${sourceDir || '(未设置)'}。\n` +
+          '  win32 取源（本机实测路径）：\n' +
+          '    1) hyperframes（含 win32 原生包）：\n' +
+          '       mkdir rr-src && cd rr-src && npm init -y && npm install hyperframes@0.8.42\n' +
+          '    2) Chromium（chrome-headless-shell 整目录，非单文件）：\n' +
+          '       取自本机 Playwright 缓存 %LOCALAPPDATA%/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-win64/\n' +
+          '    3) 重跑：\n' +
+          '       RENDER_RUNTIME_SOURCE_DIR=<rr-src> RENDER_RUNTIME_BROWSER_DIR=<chromium 目录> npm run stage:render\n' +
+          '  若本轮确实只要一个不含渲染能力的包：设 ALLOW_MISSING_RENDER_RUNTIME=1。',
+      )
+    }
     console.warn(
       `[stage-render-runtime] 跳过合成渲染运行时（hyperframes + Chromium；` +
         `RENDER_RUNTIME_SOURCE_DIR=${sourceDir || '(未设置)'}）：` +
-        '合成渲染（render_video）将不可用，本机出片/剪辑不受影响。',
+        '合成渲染（render_video）将不可用，本机出片/剪辑不受影响。' +
+        '（显式 ALLOW_MISSING_RENDER_RUNTIME=1，接受降级包）',
     )
     skipped.push('composition-runtime')
     if (browserDirOrExe) {
@@ -392,10 +411,36 @@ function main() {
       `chromium: ${manifest.versions.chromium}\n`,
     'utf-8',
   )
+  // 产物自验：stage「成功」但产物残缺同样会产出残废安装包（历史事故：安装包
+  // resources/render-runtime 只有 ffmpeg/ffprobe）。按已暂存部件逐项断言关键文件。
+  _assertStagedRuntime(targetDir, staged)
   console.log(
     `[stage-render-runtime] done → ${targetDir}（已暂存: ${staged.join(', ') || '无'}；` +
       `跳过: ${skipped.join(', ') || '无'}）`,
   )
+}
+
+function _assertStagedRuntime(targetDir, staged) {
+  const checks = []
+  if (staged.includes('composition-runtime')) {
+    checks.push(
+      ['hyperframes CLI', path.join(targetDir, 'node_modules', 'hyperframes', 'dist', 'cli.js')],
+      ['Chromium', path.join(targetDir, _withExe('chrome-headless-shell'))],
+    )
+  }
+  if (staged.includes('ffmpeg')) {
+    checks.push(
+      ['ffmpeg', path.join(targetDir, _withExe('ffmpeg'))],
+      ['ffprobe', path.join(targetDir, _withExe('ffprobe'))],
+    )
+  }
+  const missing = checks.filter(([, p]) => !fs.existsSync(p)).map(([name]) => name)
+  if (missing.length > 0) {
+    throw new Error(
+      `[stage-render-runtime] 产物自验失败，缺少：${missing.join('、')}` +
+        `（已暂存: ${staged.join(', ') || '无'}）——不要产出"点了渲染就失败"的安装包。`,
+    )
+  }
 }
 
 if (require.main === module) {

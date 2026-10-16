@@ -14,8 +14,15 @@ function _shimFileName() {
 
 function resolveRuntimePaths({ env, resourcesDir }) {
   const pick = (key) => String((env && env[key]) || '').trim()
-  // 随包分发：运行时固定在 resources/render-runtime/（见 §0.5.2）
-  const runtimeDir = path.join(resourcesDir, 'render-runtime')
+  // 运行时目录：默认随包分发（resources/render-runtime/，见 §0.5.2）；
+  // HYPERFRAMES_RUNTIME_DIR 可覆盖为任意目录——dev 模式（npm run dev）指向
+  // desktop/vendor/render-runtime/，与打包共用**同一份**运行时（单一权威），
+  // 避免"dev 缺运行时 → 手动往 Electron resources 塞副本"的治标做法
+  //（历史缺口：安装包因源缺失只含 ffmpeg/ffprobe，dev 又读不到打包路径）。
+  const runtimeDirOverride = pick('HYPERFRAMES_RUNTIME_DIR')
+  const runtimeDir = runtimeDirOverride
+    ? path.resolve(runtimeDirOverride)
+    : path.join(resourcesDir, 'render-runtime')
   const withExe = (name) =>
     process.platform === 'win32' ? `${name}.exe` : name
   return {

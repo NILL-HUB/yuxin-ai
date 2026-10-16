@@ -61,3 +61,32 @@ test('resolveRuntimePaths lets explicit env override bundled defaults', () => {
   assert.equal(paths.ffmpegPath, '/custom/ffmpeg')
   assert.equal(paths.ffprobePath, '/custom/ffprobe')
 })
+
+test('resolveRuntimePaths honors HYPERFRAMES_RUNTIME_DIR (dev 与打包共用同一份运行时)', () => {
+  const override = path.resolve('/dev/vendor/render-runtime')
+  const paths = resolveRuntimePaths({
+    env: { HYPERFRAMES_RUNTIME_DIR: '/dev/vendor/render-runtime' },
+    resourcesDir: '/res',
+  })
+  assert.equal(paths.runtimeDir, override, 'runtimeDir 应被覆盖')
+  assert.equal(
+    paths.cliJsPath,
+    path.join(override, 'node_modules', 'hyperframes', 'dist', 'cli.js'),
+    'cliJsPath 应随 runtimeDir 覆盖',
+  )
+  assert.ok(
+    paths.browserPath.startsWith(override),
+    '未显式覆盖的 browserPath 应落在被覆盖的 runtimeDir 内',
+  )
+})
+
+test('resolveRuntimePaths keeps per-binary env overrides above runtime dir', () => {
+  const paths = resolveRuntimePaths({
+    env: {
+      HYPERFRAMES_RUNTIME_DIR: '/dev/vendor/render-runtime',
+      HYPERFRAMES_FFMPEG_PATH: '/custom/ffmpeg',
+    },
+    resourcesDir: '/res',
+  })
+  assert.equal(paths.ffmpegPath, '/custom/ffmpeg', '单文件覆盖优先于目录覆盖')
+})

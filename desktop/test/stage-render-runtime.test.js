@@ -22,6 +22,10 @@ function makeSource({ withBrowser = true, withFfmpeg = true } = {}) {
   const nm = path.join(src, 'node_modules')
   fs.mkdirSync(nm, { recursive: true })
 
+  // hyperframes CLI（stage 产物自验要求 cli.js 存在；夹具给假文件）
+  fs.mkdirSync(path.join(nm, 'hyperframes', 'dist'), { recursive: true })
+  fs.writeFileSync(path.join(nm, 'hyperframes', 'dist', 'cli.js'), '//cli')
+
   // 容器来源的 linux 原生包（应被裁掉）
   fs.mkdirSync(path.join(nm, '@esbuild', 'linux-x64'), { recursive: true })
   fs.mkdirSync(path.join(nm, '@img', 'sharp-linux-x64'), { recursive: true })
@@ -71,15 +75,37 @@ test('stage script exists and is runnable', () => {
   assert.ok(fs.existsSync(SCRIPT), 'stage-render-runtime.js 不存在')
 })
 
-test('stage script skips gracefully when source is absent', () => {
-  // 源缺失时应打印提示并以 0 退出（不阻断打包），与 stage-cua-driver.js 一致
+test('stage script rejects by default when composition source is absent', () => {
+  // 2026-10-16 治本：缺源默认**报错退出**——静默跳过会产出"点了渲染就失败"的
+  // 安装包（历史事故：安装包 render-runtime 只有 ffmpeg/ffprobe）。
   const dir = mkTmp('stage-rr-')
   try {
     const res = spawnSync(process.execPath, [SCRIPT], {
       env: { ...process.env, RENDER_RUNTIME_SOURCE_DIR: dir, STAGE_TARGET_DIR: dir },
       encoding: 'utf-8',
     })
-    assert.strictEqual(res.status, 0, '源缺失时不应阻断打包')
+    assert.notStrictEqual(res.status, 0, '缺源必须阻断打包（默认）')
+    assert.match(res.stdout + res.stderr + '', /源缺失|RENDER_RUNTIME_SOURCE_DIR/)
+    assert.match(res.stdout + res.stderr + '', /ALLOW_MISSING_RENDER_RUNTIME/, '报错应给出显式降级开关')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('stage script skips gracefully only with explicit ALLOW_MISSING_RENDER_RUNTIME=1', () => {
+  // 显式接受降级包（如只出 UI-only 测试包）时才允许跳过
+  const dir = mkTmp('stage-rr-')
+  try {
+    const res = spawnSync(process.execPath, [SCRIPT], {
+      env: {
+        ...process.env,
+        RENDER_RUNTIME_SOURCE_DIR: dir,
+        STAGE_TARGET_DIR: dir,
+        ALLOW_MISSING_RENDER_RUNTIME: '1',
+      },
+      encoding: 'utf-8',
+    })
+    assert.strictEqual(res.status, 0, '显式降级时不应阻断打包')
     assert.match(res.stdout + res.stderr + '', /skip|跳过|未找到/i)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -295,7 +321,9 @@ test('stages ffmpeg even when hyperframes source is absent', () => {
   try {
     const out = runScript({
       STAGE_TARGET_DIR: target,
-      // 故意不提供 RENDER_RUNTIME_SOURCE_DIR（hyperframes 源缺失）
+      // 故意不提供 RENDER_RUNTIME_SOURCE_DIR（hyperframes 源缺失）；
+      // 缺源默认报错，这里显式接受降级包以验证"ffmpeg 独立暂存"能力本身
+      ALLOW_MISSING_RENDER_RUNTIME: '1',
       RENDER_RUNTIME_FFMPEG_PATH: path.join(src, 'ffmpeg.exe'),
       RENDER_RUNTIME_FFPROBE_PATH: path.join(src, 'ffprobe.exe'),
     })
@@ -321,6 +349,7 @@ test('warns loudly (not silently) when ffmpeg source is absent', () => {
         RENDER_RUNTIME_SOURCE_DIR: '',
         RENDER_RUNTIME_FFMPEG_PATH: '',
         RENDER_RUNTIME_FFPROBE_PATH: '',
+        ALLOW_MISSING_RENDER_RUNTIME: '1',
       },
       encoding: 'utf-8',
     })

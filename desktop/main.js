@@ -1275,6 +1275,18 @@ app.whenReady().then(async () => {
     userDataDir: app.getPath('userData'),
   })
 
+  // 渲染运行时缺失提前暴露（worker 只在真正渲染时报错——"点了渲染才知道缺依赖"体验差）。
+  // dev 指向 vendor/render-runtime/（package.json dev 脚本）、打包读 resources/render-runtime/。
+  if (!fs.existsSync(runtime.cliJsPath)) {
+    console.warn(
+      `[desktop] 渲染运行时缺失（${runtime.cliJsPath}）：本机渲染不可用。` +
+        '请运行 npm run stage:render 生成 desktop/vendor/render-runtime/，' +
+        '或用 HYPERFRAMES_RUNTIME_DIR 指向已有运行时目录。',
+    )
+  } else {
+    console.log(`[desktop] 渲染运行时就绪：${runtime.runtimeDir}`)
+  }
+
   startWorker(
     'render',
     buildRenderWorkerEnv({
