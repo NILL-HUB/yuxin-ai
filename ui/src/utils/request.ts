@@ -518,6 +518,7 @@ export const ssePost = async <TData = unknown, TResponse = unknown>(
         normalizedBody,
         onData,
         clearCredential,
+        accessToken,
       )
     } finally {
       clearTimeout(timer)
@@ -530,6 +531,7 @@ export const ssePost = async <TData = unknown, TResponse = unknown>(
     normalizedBody,
     onData,
     clearCredential,
+    accessToken,
   )
 }
 
@@ -539,6 +541,7 @@ const doSseFetch = async <TData, TResponse>(
   normalizedBody: BodyInit | null | undefined,
   onData: (data: StreamEventPayload<TData>) => void,
   clearCredential: () => void,
+  accessToken: string,
 ): Promise<TResponse | void> => {
   if (normalizedBody !== undefined) {
     requestInit.body = normalizedBody
