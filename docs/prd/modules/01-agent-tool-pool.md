@@ -1859,12 +1859,13 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 ### 11H.3 右侧「工作台」面板（通用容器 + 可注册作业面）
 
 - **定位**：通用多功能侧边栏——所有「大型可视化作业」都在上面展示；本次登记五类作业面，新增类型只加 registry 一项、**容器不改**。
-- **导航模型（2026-10-16 重构，参考 ZCode 侧栏）**：`workbenchState.stack` 为**导航栈**（末位=当前作业面）——`pushWorkbench` 压栈进入子页（我的草稿 → 草稿详情、图片查看器 → 图片编辑器），栈深 >1 时**统一头部**显示「返回」（`workbenchBack` 弹栈，栈底时关闭）；`openWorkbench`（工具声明/外部跳转）**重置栈**；`reopenWorkbench`（浮标点击）保留原层级恢复。**所有作业面共用同一头部**（返回/标题/关闭——面板不再自画头部），可读性基准：面板正文 13px / 次要信息 12.5px / 轨道块标题 12.5px、块高 28px、统一 12px 圆角与卡片间距（2026-10-16 用户反馈"可读性极差"后的全面升级）。
+- **导航模型（2026-10-16 重构，参考 ZCode 侧栏）**：`workbenchState.stack` 为**导航栈**（末位=当前作业面）——`pushWorkbench` 压栈进入子页（我的草稿 → 草稿详情、图片查看器 → 图片编辑器），栈深 >1 时**统一头部**显示「返回」（`workbenchBack` 弹栈，栈底时关闭）；`openWorkbench`（工具声明/外部跳转）**重置栈**；`reopenWorkbench`（浮标点击）保留原层级恢复。**所有作业面共用同一头部**（返回/标题/关闭——面板不再自画头部），可读性基准：面板正文 13px / 次要信息 12.5px / 轨道块标题 12.5px、块高 44px（画面轨道）、统一 12px 圆角与卡片间距（2026-10-16 用户反馈"可读性极差"后的全面升级）。
+- **画面轨道（2026-10-16 用户反馈"时间轴完全看不懂、只有小钰看得懂"）**：时间轴从纯色数据条升级为可视化画面——片段/贴纸块铺**素材封面帧**（`GET /documents/<document_id>/poster` → `DocumentPosterService`：视频 ffmpeg 抽首帧、图片直返原图、`storage/poster-cache/` 磁盘缓存；实测 13MB 素材首抽 1.6s、缓存命中 0.02s；只认 document_id，服务端按素材真实归属解析库——plan 里 items 级 kb 可能为空（模型漏填），要求调用方传 kb 会静默丢封面）。
 - **打开协议（与 `user_action` 同一机制）**：工具结果含 `workbench={type,id,...}` → `FunctionCallAgent._extract_workbench`（与 `_extract_user_action` 共用 `_extract_result_declaration`）→ `build_tool_progress_thought(workbench=...)` 进进度载荷 → 前端 `consumeWorkbenchDeclaration` 在**终态**打开（同作业面幂等，流式不抖动）。
 
 | 作业面 | 能力 | 关键实现 |
 | --- | --- | --- |
-| `video_draft` 出片草稿 | **完整时间轴**：拖片段边缘改 in/out、拖片段主体调顺序、拖字幕/贴纸改时间（0.1s 吸附、越界实时夹紧）、缩放（1–8x）、点击选中→参数面板精调、版本历史回滚、渲染（异步提交+轮询）、撤销（Ctrl+Z）、「让小钰改」（指令填进主输入框） | `ui/src/components/workbench/panels/VideoDraftPanel.vue`；保存=与服务端基线**对账生成最小 edits[]**（顺序/长度变化才整表 set） |
+| `video_draft` 出片草稿 | **画面时间轴**（2026-10-16 可视化重做：片段块 = 素材封面帧**胶片式平铺**、时间刻度尺、点击/拖动刻度定位**播放头**、选中片段出**大图预览卡**）+ 拖片段边缘改 in/out、拖主体调顺序、拖字幕/贴纸改时间（0.1s 吸附、块高 44px、手柄 12px 带 hover 亮条）、缩放（1–8x）、参数面板精调（含**删除该片段**）、版本历史回滚、渲染（异步提交+轮询）、撤销（Ctrl+Z）、「让小钰改」 | `ui/src/components/workbench/panels/VideoDraftPanel.vue`；封面走 `GET /documents/<document_id>/poster`（`DocumentPosterService`：视频首帧/图片原图 + 磁盘缓存，只认 doc id——plan 里 items 级 kb 可能为空）；保存=与服务端基线**对账生成最小 edits[]** |
 | `video_draft_list` 我的草稿（工作台首页） | 最近草稿列表（标题/状态徽标/摘要/版本），点击项切入对应草稿时间轴；空态含引导（一键把「帮我做一条视频」填进对话输入框）；刷新 | `VideoDraftListPanel.vue`——**常驻浮标在无作业面可恢复时的落点**（2026-10-16：此前 fab 依赖内存态 payload，刷新页面/从未触发过草稿时连入口都不存在，web 与桌面端同 UI 同复现） |
 | `file` 文件预览 | docx/xlsx/pptx/pdf/文本/音视频（工作台适配：工具条 + 下载 + 文件中心入口 + 撑满布局） | 复用 `FilePreviewPanel`（本次加 `fill` 模式；admin 用法不变） |
 | `image` 图片查看 | 缩放/旋转/翻转/平移/重置、多图浏览（`items`）、进编辑器 | `ImageViewPanel.vue` |

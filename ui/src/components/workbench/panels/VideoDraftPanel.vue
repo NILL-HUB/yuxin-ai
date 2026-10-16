@@ -15,6 +15,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/utils/error'
+import { useCredentialStore } from '@/stores/credential'
 import {
   getVideoDraft,
   patchVideoDraft,
@@ -29,6 +30,7 @@ import type { WorkbenchPayload } from '@/views/shared/workbench'
 const props = defineProps<{ payload: WorkbenchPayload }>()
 const emit = defineEmits<{ (e: 'compose', text: string): void }>()
 const { t } = useI18n()
+const credentialStore = useCredentialStore()
 
 type AnyRecord = Record<string, any>
 
@@ -39,7 +41,7 @@ const loading = ref(false)
 const saving = ref(false)
 const rendering = ref(false)
 const errorText = ref('')
-const zoom = ref(2)
+const zoom = ref(3)
 const showHistory = ref(false)
 const askText = ref('')
 const undoStack = ref<string[]>([])
@@ -117,6 +119,7 @@ const load = async () => {
     basePlan.value = deepClone(data.plan || {})
     undoStack.value = []
     selection.value = { kind: '', index: -1 }
+    void loadPosters()
     // 打开时若草稿正在渲染（例如从对话里跳转过来）：恢复轮询进度
     if (data.status === 'rendering') {
       rendering.value = true
@@ -137,6 +140,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointermove', onPointerMove)
   stopRenderPolling()
+  // 释放封面 object URL（避免内存泄漏）
+  Object.values(posterUrls.value).forEach((url) => URL.revokeObjectURL(url))
 })
 
 // ── 时间轴几何 ──────────────────────────────────────────────────────────────
@@ -170,6 +175,109 @@ const trackWidth = computed(() => Math.max(320, totalDuration.value * pxPerSec.v
 const timePercent = (seconds: number) => {
   if (!totalDuration.value) return 0
   return Math.min(100, Math.max(0, (seconds / totalDuration.value) * 100))
+}
+
+// ── 素材封面（时间轴可视化的画面层）────────────────────────────────────
+// 用户 2026-10-16：「时间轴完全看不懂、只有小钰看得懂怎么改」——纯色数据条升级
+// 为**画面轨道**：每个片段拉素材封面帧（视频首帧 / 图片原图；走 poster 接口，
+// 服务端磁盘缓存二次秒回），铺在时间轴块上。拉取失败**静默**（色块兜底，
+// 不阻塞编辑）。
+const posterUrls = ref<Record<string, string>>({})
+
+const fetchPosterBlobUrl = async (docId: string, at: number) => {
+  const token = String(credentialStore.credential.access_token || '').trim()
+  const response = await fetch(
+    `/api/documents/${encodeURIComponent(docId)}/poster?at=${at}`,
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  )
+  if (!response.ok) throw new Error(`poster ${response.status}`)
+  return URL.createObjectURL(await response.blob())
+}
+
+const loadPosters = async () => {
+  const tasks: Promise<void>[] = []
+  const pull = (key: string, item: AnyRecord, at: number) => {
+    // 只要求素材 id（服务端按真实归属解析知识库）——plan 里 items 级 kb 可能为空
+    const docId = String(item.document_id || '').trim()
+    if (!docId) return
+    tasks.push(
+      fetchPosterBlobUrl(docId, at)
+        .then((url) => {
+          posterUrls.value = { ...posterUrls.value, [key]: url }
+        })
+        .catch(() => {
+          // 封面失败静默：色块 + 文字兜底（编辑不受影响）
+        }),
+    )
+  }
+  // 视频片段：取该片段**起始处的画面**（in_sec 偏移一点，避开转场黑帧）
+  clips.value.forEach((clip, index) => pull(`clip:${index}`, clip, Number(clip.in_sec || 0) + 0.1))
+  // 贴纸/画中画：图片素材，原图即封面
+  overlays.value.forEach((overlay, index) => pull(`overlay:${index}`, overlay, 0))
+  await Promise.allSettled(tasks)
+}
+
+const posterStyle = (key: string) => {
+  const url = posterUrls.value[key]
+  return url ? { backgroundImage: `url("${url}")` } : {}
+}
+
+/** 选中项的封面键（用于参数面板上方的预览卡）。 */
+const selectedPosterKey = computed(() => {
+  if (selection.value.kind === 'clip' && selection.value.index >= 0) {
+    return `clip:${selection.value.index}`
+  }
+  if (selection.value.kind === 'overlay' && selection.value.index >= 0) {
+    return `overlay:${selection.value.index}`
+  }
+  return ''
+})
+
+// ── 时间刻度尺 + 播放头（剪映式定位）───────────────────────────────────
+const timelineStageRef = ref<HTMLElement | null>(null)
+const TRACK_LABEL_WIDTH = 52 // 与样式 .vd-track-name 宽度同源
+const TRACK_GAP = 6 // 与 .vd-track gap 同源
+const CONTENT_OFFSET = TRACK_LABEL_WIDTH + TRACK_GAP
+
+const playheadSec = ref<number | null>(null)
+
+const rulerTicks = computed(() => {
+  const duration = totalDuration.value
+  if (!duration) return [] as { sec: number; left: number; label: string }[]
+  const targetGap = 64 / pxPerSec.value
+  const step = [0.5, 1, 2, 5, 10, 15, 30, 60].find((candidate) => candidate >= targetGap) ?? 60
+  const ticks: { sec: number; left: number; label: string }[] = []
+  for (let sec = 0; sec <= duration + 0.0001; sec += step) {
+    ticks.push({
+      sec,
+      left: sec * pxPerSec.value,
+      label: `${fmt(sec, Number.isInteger(sec) ? 0 : 1)}s`,
+    })
+  }
+  return ticks
+})
+
+const playheadLeft = computed(() =>
+  playheadSec.value === null ? 0 : CONTENT_OFFSET + playheadSec.value * pxPerSec.value,
+)
+
+const seekFromClientX = (clientX: number) => {
+  const stage = timelineStageRef.value
+  if (!stage) return
+  const rect = stage.getBoundingClientRect()
+  const seconds = (clientX - rect.left - CONTENT_OFFSET) / pxPerSec.value
+  playheadSec.value = Math.min(Math.max(0, seconds), totalDuration.value)
+}
+
+const beginPlayheadDrag = (event: PointerEvent) => {
+  seekFromClientX(event.clientX)
+  const onMove = (moveEvent: PointerEvent) => seekFromClientX(moveEvent.clientX)
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
 }
 
 // ── 拖拽（pointer 事件；0.1s 网格吸附；越界实时夹紧，不产生非法中间态）───────
@@ -520,6 +628,21 @@ const fmt = (value: unknown, digits = 1) => {
           <input v-model.number="zoom" type="range" min="1" max="8" step="0.5" />
         </label>
       </div>
+      <div ref="timelineStageRef" class="vd-stage">
+        <!-- 时间刻度尺：点击/拖动定位播放头（不干扰块拖拽） -->
+        <div class="vd-ruler" @pointerdown.prevent="beginPlayheadDrag">
+          <span class="vd-ruler-pad" />
+          <div class="vd-ruler-body" :style="{ width: trackWidth + 'px' }">
+            <span
+              v-for="tick in rulerTicks"
+              :key="tick.sec"
+              class="vd-tick"
+              :style="{ left: tick.left + 'px' }"
+            >
+              {{ tick.label }}
+            </span>
+          </div>
+        </div>
       <div ref="timelineRef" class="vd-timeline">
         <div class="vd-track">
           <span class="vd-track-name">{{ t('workbench.videoDraft.trackClips') }}</span>
@@ -528,18 +651,22 @@ const fmt = (value: unknown, digits = 1) => {
               v-for="(clip, index) in clips"
               :key="`clip-${index}`"
               class="vd-block vd-block-clip"
-              :class="{ selected: selection.kind === 'clip' && selection.index === index }"
+              :class="{
+                selected: selection.kind === 'clip' && selection.index === index,
+                'has-poster': !!posterUrls[`clip:${index}`],
+              }"
               :style="{
                 left: clipOffsets[index] * pxPerSec + 'px',
-                width: Math.max(24, clipDuration(clip) * pxPerSec) + 'px',
+                width: Math.max(36, clipDuration(clip) * pxPerSec) + 'px',
+                ...posterStyle(`clip:${index}`),
               }"
               @pointerdown="beginDrag($event, 'clip', index, 'move')"
               @click="select('clip', index)"
             >
               <span class="vd-block-title">#{{ index + 1 }}</span>
-              <span class="vd-block-sub">
+              <span class="vd-block-tag">
                 {{ fmt(clipDuration(clip)) }}s<template v-if="Number(clip.speed ?? 1) !== 1">
-                  · ×{{ clip.speed }}</template>
+                  ×{{ clip.speed }}</template>
               </span>
               <span
                 class="vd-handle vd-handle-left"
@@ -585,15 +712,22 @@ const fmt = (value: unknown, digits = 1) => {
               v-for="(overlay, index) in overlays"
               :key="`overlay-${index}`"
               class="vd-block vd-block-overlay"
-              :class="{ selected: selection.kind === 'overlay' && selection.index === index }"
+              :class="{
+                selected: selection.kind === 'overlay' && selection.index === index,
+                'has-poster': !!posterUrls[`overlay:${index}`],
+              }"
               :style="{
                 left: timePercent(Number(overlay.start || 0)) + '%',
-                width: 'max(16px, ' + (Number(overlay.end || 0) - Number(overlay.start || 0)) * pxPerSec + 'px)',
+                width: 'max(36px, ' + (Number(overlay.end || 0) - Number(overlay.start || 0)) * pxPerSec + 'px)',
+                ...posterStyle(`overlay:${index}`),
               }"
               @pointerdown="beginDrag($event, 'overlay', index, 'move')"
               @click="select('overlay', index)"
             >
               <span class="vd-block-title">PiP #{{ index + 1 }}</span>
+              <span class="vd-block-tag">
+                {{ fmt(Number(overlay.end || 0) - Number(overlay.start || 0)) }}s
+              </span>
               <span class="vd-handle vd-handle-left" @pointerdown.stop="beginDrag($event, 'overlay', index, 'left')" />
               <span class="vd-handle vd-handle-right" @pointerdown.stop="beginDrag($event, 'overlay', index, 'right')" />
             </div>
@@ -617,9 +751,27 @@ const fmt = (value: unknown, digits = 1) => {
           </div>
         </div>
       </div>
+        <!-- 播放头（跨轨道竖线 + 时间气泡） -->
+        <div
+          v-if="playheadSec !== null"
+          class="vd-playhead"
+          :style="{ left: playheadLeft + 'px' }"
+        >
+          <span class="vd-playhead-label">{{ fmt(playheadSec) }}s</span>
+        </div>
+      </div>
       <p class="vd-tip">{{ t('workbench.videoDraft.dragHint') }}</p>
 
       <!-- 参数面板 -->
+      <!-- 选中素材预览卡：大图（「看得见」的编辑——用户 2026-10-16 反馈） -->
+      <div v-if="selectedPosterKey && posterUrls[selectedPosterKey]" class="vd-preview">
+        <img :src="posterUrls[selectedPosterKey]" alt="" class="vd-preview-img" />
+        <span class="vd-preview-meta">
+          {{ selection.kind === 'clip'
+            ? t('workbench.videoDraft.clipTitle', { index: selection.index + 1 })
+            : t('workbench.videoDraft.overlayTitle', { index: selection.index + 1 }) }}
+        </span>
+      </div>
       <div class="vd-inspector">
         <p v-if="!selection.kind" class="vd-hint">{{ t('workbench.videoDraft.selectHint') }}</p>
 
@@ -770,21 +922,46 @@ const fmt = (value: unknown, digits = 1) => {
 .vd-timeline { display: flex; flex-direction: column; gap: 6px; overflow-x: auto; padding-bottom: 4px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 10px; padding: 8px; }
 .vd-track { display: flex; align-items: stretch; gap: 6px; }
 .vd-track-name { width: 52px; flex: none; font-size: 12.5px; color: var(--aicss-text-2, #6b7280); padding-top: 5px; }
-.vd-track-body { position: relative; min-height: 28px; flex: none; }
-.vd-track-empty { color: var(--aicss-text-3, #9ca3af); font-size: 12.5px; line-height: 28px; }
-.vd-block { position: absolute; top: 0; height: 28px; border-radius: 8px; display: flex; align-items: center; gap: 4px; padding: 0 4px; overflow: hidden; cursor: grab; user-select: none; touch-action: none; }
+.vd-track-body { position: relative; min-height: 44px; flex: none; }
+.vd-track-empty { color: var(--aicss-text-3, #9ca3af); font-size: 12.5px; line-height: 44px; }
+.vd-block { position: absolute; top: 0; height: 44px; border-radius: 8px; display: flex; align-items: center; padding: 0 4px; overflow: hidden; cursor: grab; user-select: none; touch-action: none;
+  /* 剪映式「胶片条」：缩略图竖向填满、横向按比例重复平铺 */
+  background-size: auto 100%; background-repeat: repeat-x; background-position: left center; }
+/* 有封面：叠一层深色渐变让白字可读；无封面保持浅色块 + 深色字 */
+.vd-block.has-poster::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.02), rgba(0, 0, 0, 0.42)); pointer-events: none; }
 .vd-block.selected { outline: 2px solid var(--aicss-accent, #2d6bff); outline-offset: -1px; }
 .vd-block-clip { background: var(--aicss-accent-soft, #e8efff); border: 1px solid var(--aicss-accent-border, #c7d9ff); }
 .vd-block-cue { background: var(--aicss-success-bg, #ecfdf5); border: 1px solid var(--aicss-success-border, #a7f3d0); }
 .vd-block-cue.title { background: var(--aicss-warning-bg, #fffbeb); border-color: var(--aicss-warning-border, #fde68a); }
 .vd-block-overlay { background: var(--aicss-purple-bg, #f5f3ff); border: 1px solid var(--aicss-purple-border, #ddd6fe); }
 .vd-block-bgm { background: var(--aicss-info-bg, #eff6ff); border: 1px solid var(--aicss-accent-border, #c7d9ff); }
-.vd-block-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.vd-block-sub { font-size: 11.5px; color: var(--aicss-text-2, #6b7280); white-space: nowrap; }
-.vd-handle { position: absolute; top: 0; width: 6px; height: 100%; cursor: ew-resize; }
+.vd-block-title { position: relative; z-index: 1; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vd-block.has-poster .vd-block-title { color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65); }
+.vd-block-tag { position: absolute; right: 4px; bottom: 3px; z-index: 1; font-size: 10.5px; line-height: 1.5; padding: 0 5px; border-radius: 5px; background: rgba(255, 255, 255, 0.85); color: var(--aicss-text, #111827); white-space: nowrap; }
+.vd-block.has-poster .vd-block-tag { background: rgba(0, 0, 0, 0.52); color: #fff; }
+.vd-handle { position: absolute; top: 0; width: 12px; height: 100%; cursor: ew-resize; z-index: 2; }
+.vd-handle::after { content: ''; position: absolute; top: 5px; bottom: 5px; left: 50%; width: 3px; transform: translateX(-50%); border-radius: 2px; background: transparent; transition: background 0.12s ease; }
+.vd-block:hover .vd-handle::after, .vd-block.selected .vd-handle::after { background: rgba(255, 255, 255, 0.9); }
+.vd-block:not(.has-poster):hover .vd-handle::after, .vd-block:not(.has-poster).selected .vd-handle::after { background: var(--aicss-accent, #2d6bff); }
 .vd-handle-left { left: 0; }
 .vd-handle-right { right: 0; }
 .vd-tip { color: var(--aicss-text-2, #6b7280); font-size: 12.5px; line-height: 1.6; }
+
+/* ── 刻度尺 + 播放头（剪映式时间定位） ─────────────────────────────── */
+.vd-stage { position: relative; }
+.vd-ruler { display: flex; align-items: flex-end; gap: 6px; height: 20px; cursor: pointer; user-select: none; touch-action: none; }
+.vd-ruler-pad { width: 52px; flex: none; }
+.vd-ruler-body { position: relative; height: 100%; flex: none; }
+.vd-tick { position: absolute; bottom: 2px; transform: translateX(-50%); font-size: 10.5px; line-height: 1; color: var(--aicss-text-3, #9ca3af); white-space: nowrap; }
+.vd-tick::after { content: ''; position: absolute; left: 50%; top: calc(100% + 2px); width: 1px; height: 5px; background: var(--aicss-border, #e5e7eb); }
+.vd-playhead { position: absolute; top: 20px; bottom: 0; width: 2px; margin-left: -1px; background: var(--aicss-accent, #2d6bff); z-index: 3; pointer-events: none; opacity: 0.9; }
+.vd-playhead::before { content: ''; position: absolute; top: -1px; left: -4px; border: 5px solid transparent; border-top-color: var(--aicss-accent, #2d6bff); }
+.vd-playhead-label { position: absolute; top: -19px; left: 50%; transform: translateX(-50%); font-size: 10.5px; line-height: 1.6; padding: 0 6px; border-radius: 6px; background: var(--aicss-accent, #2d6bff); color: #fff; white-space: nowrap; }
+
+/* ── 选中素材预览卡（「看得见」的大图） ─────────────────────────────── */
+.vd-preview { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 10px; background: var(--aicss-surface-2, #f8fafc); }
+.vd-preview-img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: none; background: var(--aicss-fill-2, #f3f4f6); }
+.vd-preview-meta { font-size: 12.5px; font-weight: 600; color: var(--aicss-text, #111827); }
 .vd-inspector { border-top: 1px solid var(--aicss-border, #e5e7eb); padding-top: 10px; }
 .vd-inspector-title { margin: 0 0 10px; font-size: 13.5px; font-weight: 600; }
 .vd-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
