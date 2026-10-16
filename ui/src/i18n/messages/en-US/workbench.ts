@@ -40,6 +40,8 @@ export default {
     render: 'Render video',
     rendering: 'Rendering…',
     renderDone: 'Render finished',
+    monitorIdle: 'Drag the ruler below to scrub; the frame shows here',
+    monitorHint: 'No preview yet',
     renderQueued: 'Render queued (runs on your own computer, usually 1-3 minutes)',
     renderFailed: 'Render failed',
     saveBeforeRender: 'Save your changes before rendering',

@@ -43,3 +43,11 @@ def test_mime_maps_cover_video_and_image_essentials():
         assert _MIME_BY_EXT[ext].startswith("video/")
     for mime in ("image/jpeg", "image/png", "image/webp"):
         assert _EXT_BY_IMAGE_MIME[mime].startswith(".")
+
+
+def test_strip_frame_count_scales_with_duration_and_caps():
+    # 每秒 1 帧、向上取整、最多 12 帧（防超长片段把底图撑爆）
+    assert DocumentPosterService._strip_frame_count(0.3) == 1
+    assert DocumentPosterService._strip_frame_count(4.9) == 5
+    assert DocumentPosterService._strip_frame_count(5.0) == 5
+    assert DocumentPosterService._strip_frame_count(60.0) == 12

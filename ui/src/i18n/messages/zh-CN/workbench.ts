@@ -40,6 +40,8 @@ export default {
     render: '渲染成片',
     rendering: '渲染中…',
     renderDone: '成片已渲染完成',
+    monitorIdle: '拖动下方刻度尺选择位置，这里显示该时刻的画面',
+    monitorHint: '还没有预览画面',
     renderQueued: '已提交渲染（在你自己的电脑上执行，通常 1–3 分钟）',
     renderFailed: '渲染失败',
     saveBeforeRender: '有未保存的改动，请先保存再渲染',

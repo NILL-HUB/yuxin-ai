@@ -50,3 +50,31 @@ def register_routes(quart_app):
         # 封面内容不可变（同一素材同一时间点）：允许浏览器长缓存，减负
         response.headers["Cache-Control"] = "private, max-age=86400"
         return response
+
+    @quart_app.get("/documents/<document_id>/poster-strip")
+    async def async_document_poster_strip(document_id) -> Response:
+        """片段多帧胶片条（时间轴块底图）：?start=<秒>&duration=<秒>。"""
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service import DocumentPosterService
+
+        service = a._get_service(DocumentPosterService)
+        try:
+            content, mime = await a._to_thread(
+                service.get_or_render_strip,
+                account=account,
+                document_id=document_id,
+                start_sec=request.args.get("start", ""),
+                duration_sec=request.args.get("duration", ""),
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), data={}, status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), data={}, status=400)
+        response = Response(content, mimetype=mime)
+        response.headers["Cache-Control"] = "private, max-age=86400"
+        return response

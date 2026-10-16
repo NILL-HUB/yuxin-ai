@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 
 # 抽帧时间点（秒）：略大于 0，避开部分素材的首帧黑场
 DEFAULT_AT_SEC = 0.5
+# 胶片条（时间轴片段块的多帧底图）：每秒 1 帧、最多 12 帧（块宽有限，再密看不清）
+STRIP_FRAMES_PER_SEC = 1.0
+STRIP_MAX_FRAMES = 12
+# 胶片帧高（像素）：取块高 44 的 2 倍，高清屏下不糊
+STRIP_FRAME_HEIGHT = 88
 # 缓存目录：绝对定位到 api 根（service 文件位于 api/internal/service/），
 # 不依赖进程 cwd（api 容器 cd /app/api，celery 等入口未必一致）
 _API_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -114,6 +119,43 @@ class DocumentPosterService(BaseService):
             return content, "image/jpeg"
 
         raise ValidateErrorException("该素材类型不支持封面预览（仅图片/视频）")
+
+    def get_or_render_strip(
+        self,
+        *,
+        account: Any,
+        document_id: Any,
+        start_sec: Any,
+        duration_sec: Any,
+    ) -> tuple[bytes, str]:
+        """片段**多帧胶片条**（一张横向拼接长图；时间轴块底图 = 剪映式胶片）。
+
+        frames = min(12, ceil(duration))（每秒 1 帧）；ffmpeg `tile=Nx1` 一次
+        产出拼接图。仅视频素材支持（图片素材单帧即可——前端直接铺 poster）。
+        """
+        document, upload_file, key, mime = self._load_target(
+            account=account, document_id=document_id
+        )
+        if not mime.startswith("video/"):
+            raise ValidateErrorException("仅视频素材支持胶片条（图片请用 poster）")
+
+        start = self._normalize_at(start_sec)
+        try:
+            duration = float(duration_sec)
+        except (TypeError, ValueError):
+            duration = 0.0
+        duration = max(0.2, min(duration or 0.2, 600.0))
+        frames = self._strip_frame_count(duration)
+
+        cache_path = os.path.join(
+            _POSTER_CACHE_DIR, f"{document.id}_strip_{start}_{duration:.1f}_{frames}.jpg"
+        )
+        cached = self._read_cache(cache_path)
+        if cached is not None:
+            return cached, "image/jpeg"
+        content = self._extract_sprite(key=key, start=start, duration=duration, frames=frames)
+        self._write_cache(cache_path, content)
+        return content, "image/jpeg"
 
     # ── 内部 ──────────────────────────────────────────────────────────── #
 
@@ -222,6 +264,47 @@ class DocumentPosterService(BaseService):
         except Exception as exc:  # noqa: BLE001 - ffmpeg 各类失败统一可读化
             logger.warning("视频抽帧失败 key=%s at=%s", key, at, exc_info=True)
             raise ValidateErrorException(f"视频封面生成失败：{exc}") from exc
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    @staticmethod
+    def _strip_frame_count(duration_sec: float) -> int:
+        """胶片条帧数：每秒 1 帧向上取整，夹在 [1, STRIP_MAX_FRAMES]。"""
+        return max(1, min(STRIP_MAX_FRAMES, int(duration_sec * STRIP_FRAMES_PER_SEC + 0.999)))
+
+    def _extract_sprite(
+        self, *, key: str, start: float, duration: float, frames: int
+    ) -> bytes:
+        """多帧胶片：下载素材 → ffmpeg `tile=Nx1` 一次拼出长条图。"""
+        import subprocess
+
+        from app.http.module import injector
+        from internal.core.vision.vision_invoke import _resolve_ffmpeg_exe
+        from internal.service.storage.runtime_storage_service import RuntimeStorageProxy
+
+        work_dir = tempfile.mkdtemp(prefix="strip-")
+        local_video = os.path.join(work_dir, "src.mp4")
+        out_path = os.path.join(work_dir, "strip.jpg")
+        try:
+            injector.get(RuntimeStorageProxy).download_file(key, local_video)
+            fps = frames / duration
+            cmd = [
+                _resolve_ffmpeg_exe(),
+                "-y",
+                "-ss", f"{start:.3f}",
+                "-t", f"{duration:.3f}",
+                "-i", local_video,
+                "-vf", f"fps={fps:.6f},scale=-2:{STRIP_FRAME_HEIGHT},tile={frames}x1",
+                "-frames:v", "1",
+                "-q:v", "4",
+                out_path,
+            ]
+            subprocess.run(cmd, capture_output=True, timeout=120, check=True)
+            with open(out_path, "rb") as fh:
+                return fh.read()
+        except Exception as exc:  # noqa: BLE001 - ffmpeg 各类失败统一可读化
+            logger.warning("胶片条生成失败 key=%s start=%s dur=%s", key, start, duration, exc_info=True)
+            raise ValidateErrorException(f"胶片条生成失败：{exc}") from exc
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 

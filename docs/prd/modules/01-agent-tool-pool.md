@@ -1860,7 +1860,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 - **定位**：通用多功能侧边栏——所有「大型可视化作业」都在上面展示；本次登记五类作业面，新增类型只加 registry 一项、**容器不改**。
 - **导航模型（2026-10-16 重构，参考 ZCode 侧栏）**：`workbenchState.stack` 为**导航栈**（末位=当前作业面）——`pushWorkbench` 压栈进入子页（我的草稿 → 草稿详情、图片查看器 → 图片编辑器），栈深 >1 时**统一头部**显示「返回」（`workbenchBack` 弹栈，栈底时关闭）；`openWorkbench`（工具声明/外部跳转）**重置栈**；`reopenWorkbench`（浮标点击）保留原层级恢复。**所有作业面共用同一头部**（返回/标题/关闭——面板不再自画头部），可读性基准：面板正文 13px / 次要信息 12.5px / 轨道块标题 12.5px、块高 44px（画面轨道）、统一 12px 圆角与卡片间距（2026-10-16 用户反馈"可读性极差"后的全面升级）。
-- **画面轨道（2026-10-16 用户反馈"时间轴完全看不懂、只有小钰看得懂"）**：时间轴从纯色数据条升级为可视化画面——片段/贴纸块铺**素材封面帧**（`GET /documents/<document_id>/poster` → `DocumentPosterService`：视频 ffmpeg 抽首帧、图片直返原图、`storage/poster-cache/` 磁盘缓存；实测 13MB 素材首抽 1.6s、缓存命中 0.02s；只认 document_id，服务端按素材真实归属解析库——plan 里 items 级 kb 可能为空（模型漏填），要求调用方传 kb 会静默丢封面）。
+- **画面轨道 + 监视器（2026-10-16 用户反馈"时间轴完全看不懂、只有小钰看得懂"→"别丢半成品"）**：时间轴从纯色数据条升级为完整可视化——① **胶片条**：片段块底图走 `GET /documents/<id>/poster-strip`（ffmpeg `tile=Nx1` 一次拼出多帧长图，每秒 1 帧、上限 12 帧；贴纸块用 `poster` 单帧原图）；② **监视器**：时间轴上方 9:16 预览窗，播放头/刻度尺拖到哪、监视器显示该时刻画面（150ms 防抖 + 前端 `docId@at` 帧缓存 80 条 LRU；时间轴时刻 → 素材时刻按 `in_sec + 相对位置 × speed` 换算）；点选片段时播放头自动跳到该片段起点。服务 `DocumentPosterService`（`storage/poster-cache/` 磁盘缓存；实测 13MB 素材首抽 1.6s（冷启动一次 15s 后消除）、缓存命中 0.02s；**只认 document_id**——服务端按素材真实归属解析库，plan 里 items 级 kb 可能为空（模型漏填），要求调用方传 kb 会静默丢封面；ffmpeg 对 HTTPS 输入会 SIGSEGV，统一"下载后本地抽帧"）。
 - **打开协议（与 `user_action` 同一机制）**：工具结果含 `workbench={type,id,...}` → `FunctionCallAgent._extract_workbench`（与 `_extract_user_action` 共用 `_extract_result_declaration`）→ `build_tool_progress_thought(workbench=...)` 进进度载荷 → 前端 `consumeWorkbenchDeclaration` 在**终态**打开（同作业面幂等，流式不抖动）。
 
 | 作业面 | 能力 | 关键实现 |

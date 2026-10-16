@@ -119,7 +119,7 @@ const load = async () => {
     basePlan.value = deepClone(data.plan || {})
     undoStack.value = []
     selection.value = { kind: '', index: -1 }
-    void loadPosters()
+    void loadArtwork()
     // 打开时若草稿正在渲染（例如从对话里跳转过来）：恢复轮询进度
     if (data.status === 'rendering') {
       rendering.value = true
@@ -140,8 +140,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointermove', onPointerMove)
   stopRenderPolling()
-  // 释放封面 object URL（避免内存泄漏）
-  Object.values(posterUrls.value).forEach((url) => URL.revokeObjectURL(url))
+  // 释放封面/胶片/帧缓存 object URL（避免内存泄漏）
+  Object.values(clipStripUrls.value).forEach((url) => URL.revokeObjectURL(url))
+  Object.values(overlayPosterUrls.value).forEach((url) => URL.revokeObjectURL(url))
+  frameCache.forEach((url) => URL.revokeObjectURL(url))
+  frameCache.clear()
 })
 
 // ── 时间轴几何 ──────────────────────────────────────────────────────────────
@@ -182,56 +185,138 @@ const timePercent = (seconds: number) => {
 // 为**画面轨道**：每个片段拉素材封面帧（视频首帧 / 图片原图；走 poster 接口，
 // 服务端磁盘缓存二次秒回），铺在时间轴块上。拉取失败**静默**（色块兜底，
 // 不阻塞编辑）。
-const posterUrls = ref<Record<string, string>>({})
+// 片段 → **多帧胶片条**（时间轴底图，剪映式）；贴纸 → 单帧原图
+const clipStripUrls = ref<Record<number, string>>({})
+const overlayPosterUrls = ref<Record<number, string>>({})
+// 播放头回显帧的前端缓存（docId@at → objectURL；拖动反复经过同一位置不重复请求）
+const frameCache = new Map<string, string>()
+const FRAME_CACHE_LIMIT = 80
+// 播放头监视器：当前时刻的画面
+const previewFrameUrl = ref('')
 
-const fetchPosterBlobUrl = async (docId: string, at: number) => {
+const fetchDocumentBlobUrl = async (path: string) => {
   const token = String(credentialStore.credential.access_token || '').trim()
-  const response = await fetch(
-    `/api/documents/${encodeURIComponent(docId)}/poster?at=${at}`,
-    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
-  )
+  const response = await fetch(`/api${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
   if (!response.ok) throw new Error(`poster ${response.status}`)
   return URL.createObjectURL(await response.blob())
 }
 
-const loadPosters = async () => {
+const loadArtwork = async () => {
   const tasks: Promise<void>[] = []
-  const pull = (key: string, item: AnyRecord, at: number) => {
-    // 只要求素材 id（服务端按真实归属解析知识库）——plan 里 items 级 kb 可能为空
-    const docId = String(item.document_id || '').trim()
+  // 片段：多帧胶片条（覆盖源区间 [in_sec, out_sec]——speed 不影响帧区间）
+  clips.value.forEach((clip, index) => {
+    const docId = String(clip.document_id || '').trim()
     if (!docId) return
+    const start = Number(clip.in_sec || 0) + 0.1
+    const out = clip.out_sec == null ? start + 8 : Number(clip.out_sec)
+    const duration = Math.max(0.3, out - start)
     tasks.push(
-      fetchPosterBlobUrl(docId, at)
+      fetchDocumentBlobUrl(
+        `/documents/${encodeURIComponent(docId)}/poster-strip?start=${start.toFixed(2)}&duration=${duration.toFixed(2)}`,
+      )
         .then((url) => {
-          posterUrls.value = { ...posterUrls.value, [key]: url }
+          clipStripUrls.value = { ...clipStripUrls.value, [index]: url }
         })
         .catch(() => {
-          // 封面失败静默：色块 + 文字兜底（编辑不受影响）
+          // 失败静默：色块兜底（编辑不受影响）
         }),
     )
-  }
-  // 视频片段：取该片段**起始处的画面**（in_sec 偏移一点，避开转场黑帧）
-  clips.value.forEach((clip, index) => pull(`clip:${index}`, clip, Number(clip.in_sec || 0) + 0.1))
+  })
   // 贴纸/画中画：图片素材，原图即封面
-  overlays.value.forEach((overlay, index) => pull(`overlay:${index}`, overlay, 0))
+  overlays.value.forEach((overlay, index) => {
+    const docId = String(overlay.document_id || '').trim()
+    if (!docId) return
+    tasks.push(
+      fetchDocumentBlobUrl(`/documents/${encodeURIComponent(docId)}/poster?at=0`)
+        .then((url) => {
+          overlayPosterUrls.value = { ...overlayPosterUrls.value, [index]: url }
+        })
+        .catch(() => {}),
+    )
+  })
   await Promise.allSettled(tasks)
 }
 
-const posterStyle = (key: string) => {
-  const url = posterUrls.value[key]
+const stripStyle = (index: number) => {
+  const url = clipStripUrls.value[index]
   return url ? { backgroundImage: `url("${url}")` } : {}
 }
 
-/** 选中项的封面键（用于参数面板上方的预览卡）。 */
-const selectedPosterKey = computed(() => {
-  if (selection.value.kind === 'clip' && selection.value.index >= 0) {
-    return `clip:${selection.value.index}`
+const overlayStyle = (index: number) => {
+  const url = overlayPosterUrls.value[index]
+  return url ? { backgroundImage: `url("${url}")` } : {}
+}
+
+// ── 播放头监视器：拖到哪，看到哪（剪映式） ─────────────────────────────
+let previewTimer: ReturnType<typeof setTimeout> | null = null
+
+const trimFrameCache = () => {
+  while (frameCache.size > FRAME_CACHE_LIMIT) {
+    const oldestKey = frameCache.keys().next().value as string | undefined
+    if (oldestKey === undefined) break
+    const url = frameCache.get(oldestKey)
+    if (url) URL.revokeObjectURL(url)
+    frameCache.delete(oldestKey)
   }
-  if (selection.value.kind === 'overlay' && selection.value.index >= 0) {
-    return `overlay:${selection.value.index}`
+}
+
+const loadPreviewFrame = async () => {
+  const t = playheadSec.value
+  if (t === null) {
+    previewFrameUrl.value = ''
+    return
   }
-  return ''
-})
+  // 找当前时刻所在片段；落在时间轴最末尾时保持最后一段画面
+  let index = -1
+  for (let i = 0; i < clips.value.length; i += 1) {
+    const offset = clipOffsets.value[i] ?? 0
+    if (t >= offset && t < offset + clipDuration(clips.value[i])) {
+      index = i
+      break
+    }
+  }
+  if (index < 0 && clips.value.length > 0 && t >= totalDuration.value - 0.05) {
+    index = clips.value.length - 1
+  }
+  if (index < 0) {
+    previewFrameUrl.value = ''
+    return
+  }
+  const clip = clips.value[index]
+  const docId = String(clip.document_id || '').trim()
+  if (!docId) {
+    previewFrameUrl.value = ''
+    return
+  }
+  // 时间轴时刻 → 素材时刻（片段内相对位置 × speed + in_sec）
+  const within = Math.max(0, t - (clipOffsets.value[index] ?? 0))
+  const at = Number(clip.in_sec || 0) + within * (Number(clip.speed || 1) || 1)
+  const key = `${docId}@${at.toFixed(2)}`
+  const cached = frameCache.get(key)
+  if (cached) {
+    previewFrameUrl.value = cached
+    return
+  }
+  try {
+    const url = await fetchDocumentBlobUrl(
+      `/documents/${encodeURIComponent(docId)}/poster?at=${at.toFixed(2)}`,
+    )
+    frameCache.set(key, url)
+    trimFrameCache()
+    previewFrameUrl.value = url
+  } catch {
+    // 单帧失败静默：保留上一帧（拖动不中断）
+  }
+}
+
+const schedulePreviewFrame = () => {
+  if (previewTimer) clearTimeout(previewTimer)
+  previewTimer = setTimeout(() => {
+    void loadPreviewFrame()
+  }, 150)
+}
 
 // ── 时间刻度尺 + 播放头（剪映式定位）───────────────────────────────────
 const timelineStageRef = ref<HTMLElement | null>(null)
@@ -267,6 +352,7 @@ const seekFromClientX = (clientX: number) => {
   const rect = stage.getBoundingClientRect()
   const seconds = (clientX - rect.left - CONTENT_OFFSET) / pxPerSec.value
   playheadSec.value = Math.min(Math.max(0, seconds), totalDuration.value)
+  schedulePreviewFrame()
 }
 
 const beginPlayheadDrag = (event: PointerEvent) => {
@@ -538,6 +624,11 @@ const askAgent = () => {
 
 const select = (kind: typeof selection.value.kind, index: number) => {
   selection.value = { kind, index }
+  // 点选片段：播放头跳到该片段起点（监视器随即显示该片段画面——剪映式交互）
+  if (kind === 'clip' && index >= 0) {
+    playheadSec.value = clipOffsets.value[index] ?? 0
+    schedulePreviewFrame()
+  }
 }
 
 const selectedClip = computed(() =>
@@ -620,6 +711,17 @@ const fmt = (value: unknown, digits = 1) => {
       <p v-if="draft.last_error" class="vd-hint vd-hint-error">{{ draft.last_error }}</p>
 
       <!-- 时间轴 -->
+      <!-- 监视器：播放头拖到哪，看到哪（剪映式预览窗） -->
+      <div v-if="totalDuration > 0" class="vd-monitor">
+        <div class="vd-monitor-stage">
+          <img v-if="previewFrameUrl" :src="previewFrameUrl" alt="" class="vd-monitor-img" />
+          <span v-else class="vd-monitor-idle">{{ t('workbench.videoDraft.monitorIdle') }}</span>
+        </div>
+        <div class="vd-monitor-meta">
+          <span v-if="playheadSec !== null" class="vd-monitor-time">{{ fmt(playheadSec) }}s</span>
+          <span v-else class="vd-monitor-hint">{{ t('workbench.videoDraft.monitorHint') }}</span>
+        </div>
+      </div>
       <div class="vd-timeline-head">
         <span class="vd-track-label">{{ t('workbench.videoDraft.timeline') }}</span>
         <span class="vd-duration">{{ t('workbench.videoDraft.approxSeconds', { seconds: fmt(totalDuration) }) }}</span>
@@ -653,12 +755,12 @@ const fmt = (value: unknown, digits = 1) => {
               class="vd-block vd-block-clip"
               :class="{
                 selected: selection.kind === 'clip' && selection.index === index,
-                'has-poster': !!posterUrls[`clip:${index}`],
+                'has-poster': !!clipStripUrls[index],
               }"
               :style="{
                 left: clipOffsets[index] * pxPerSec + 'px',
                 width: Math.max(36, clipDuration(clip) * pxPerSec) + 'px',
-                ...posterStyle(`clip:${index}`),
+                ...stripStyle(index),
               }"
               @pointerdown="beginDrag($event, 'clip', index, 'move')"
               @click="select('clip', index)"
@@ -714,12 +816,12 @@ const fmt = (value: unknown, digits = 1) => {
               class="vd-block vd-block-overlay"
               :class="{
                 selected: selection.kind === 'overlay' && selection.index === index,
-                'has-poster': !!posterUrls[`overlay:${index}`],
+                'has-poster': !!overlayPosterUrls[index],
               }"
               :style="{
                 left: timePercent(Number(overlay.start || 0)) + '%',
                 width: 'max(36px, ' + (Number(overlay.end || 0) - Number(overlay.start || 0)) * pxPerSec + 'px)',
-                ...posterStyle(`overlay:${index}`),
+                ...overlayStyle(index),
               }"
               @pointerdown="beginDrag($event, 'overlay', index, 'move')"
               @click="select('overlay', index)"
@@ -763,15 +865,6 @@ const fmt = (value: unknown, digits = 1) => {
       <p class="vd-tip">{{ t('workbench.videoDraft.dragHint') }}</p>
 
       <!-- 参数面板 -->
-      <!-- 选中素材预览卡：大图（「看得见」的编辑——用户 2026-10-16 反馈） -->
-      <div v-if="selectedPosterKey && posterUrls[selectedPosterKey]" class="vd-preview">
-        <img :src="posterUrls[selectedPosterKey]" alt="" class="vd-preview-img" />
-        <span class="vd-preview-meta">
-          {{ selection.kind === 'clip'
-            ? t('workbench.videoDraft.clipTitle', { index: selection.index + 1 })
-            : t('workbench.videoDraft.overlayTitle', { index: selection.index + 1 }) }}
-        </span>
-      </div>
       <div class="vd-inspector">
         <p v-if="!selection.kind" class="vd-hint">{{ t('workbench.videoDraft.selectHint') }}</p>
 
@@ -959,9 +1052,14 @@ const fmt = (value: unknown, digits = 1) => {
 .vd-playhead-label { position: absolute; top: -19px; left: 50%; transform: translateX(-50%); font-size: 10.5px; line-height: 1.6; padding: 0 6px; border-radius: 6px; background: var(--aicss-accent, #2d6bff); color: #fff; white-space: nowrap; }
 
 /* ── 选中素材预览卡（「看得见」的大图） ─────────────────────────────── */
-.vd-preview { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 10px; background: var(--aicss-surface-2, #f8fafc); }
-.vd-preview-img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: none; background: var(--aicss-fill-2, #f3f4f6); }
-.vd-preview-meta { font-size: 12.5px; font-weight: 600; color: var(--aicss-text, #111827); }
+/* ── 监视器（播放头预览窗） ─────────────────────────────────────────── */
+.vd-monitor { display: flex; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 12px; background: var(--aicss-surface-2, #f8fafc); }
+.vd-monitor-stage { width: 92px; height: 164px; flex: none; border-radius: 8px; overflow: hidden; background: #0b1020; display: flex; align-items: center; justify-content: center; }
+.vd-monitor-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.vd-monitor-idle { font-size: 11px; color: rgba(255, 255, 255, 0.55); padding: 0 8px; text-align: center; line-height: 1.5; }
+.vd-monitor-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.vd-monitor-time { font-size: 16px; font-weight: 700; font-family: var(--aicss-font-mono, ui-monospace); color: var(--aicss-text, #111827); }
+.vd-monitor-hint { font-size: 12px; color: var(--aicss-text-2, #6b7280); }
 .vd-inspector { border-top: 1px solid var(--aicss-border, #e5e7eb); padding-top: 10px; }
 .vd-inspector-title { margin: 0 0 10px; font-size: 13.5px; font-weight: 600; }
 .vd-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
