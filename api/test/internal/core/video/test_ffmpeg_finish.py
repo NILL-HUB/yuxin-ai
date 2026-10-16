@@ -216,7 +216,11 @@ def test_build_loudness_analysis_command():
 
 
 def test_grade_presets_are_known_set():
-    assert set(GRADE_PRESETS) == {"none", "warm_soft", "clean_cool", "vivid"}
+    # 2026-10-16 扩展：+cinematic/mono/fresh/film（用户「剪辑效果差点意思」）
+    assert set(GRADE_PRESETS) == {
+        "none", "warm_soft", "clean_cool", "vivid",
+        "cinematic", "mono", "fresh", "film",
+    }
 
 
 class TestRenderAss:
@@ -576,3 +580,246 @@ class TestOverlayLayer:
         )
         graph = cmd[cmd.index("-filter_complex") + 1]
         assert graph.index("overlay=") < graph.index("subtitles=filename=")
+
+class TestSpeedCurveAndEffects:
+    """变速曲线 / 光流补帧 / 转场枚举（2026-10-16 用户需求：曲线变速 + 光流补帧 + 更多转场）。"""
+
+    def test_speed_curve_normalization_and_validation(self):
+        from internal.core.video.ffmpeg_finish import normalize_speed_curve
+
+        # 端点自动补齐（首点 pos>0 → 前插；末点 pos<1 → 后补）
+        points = normalize_speed_curve([{"pos": 0.3, "speed": 0.5}, {"pos": 0.8, "speed": 2.0}])
+        assert points[0] == {"pos": 0.0, "speed": 0.5}
+        assert points[-1] == {"pos": 1.0, "speed": 2.0}
+        # 乱序输入按 pos 排序
+        points = normalize_speed_curve(
+            [{"pos": 1.0, "speed": 2.0}, {"pos": 0.0, "speed": 1.0}]
+        )
+        assert [p["pos"] for p in points] == [0.0, 1.0]
+
+        for bad in (
+            [{"pos": 0, "speed": 1}],  # 少于 2 点
+            [{"pos": -0.1, "speed": 1}, {"pos": 1, "speed": 1}],
+            [{"pos": 0, "speed": 9}, {"pos": 1, "speed": 1}],
+            [{"pos": 0.5, "speed": 1}, {"pos": 0.5, "speed": 1}],  # 重复 pos
+            [{"pos": 0, "speed": "x"}, {"pos": 1, "speed": 1}],
+        ):
+            with pytest.raises(ValueError):
+                normalize_speed_curve(bad)
+
+    def test_curve_integral_constant_speed_matches_linear(self):
+        from internal.core.video.ffmpeg_finish import curve_output_time, normalize_speed_curve
+
+        # 常速曲线（两点同速）：F(t) = t / s —— 与解析解一致
+        curve = normalize_speed_curve([{"pos": 0.0, "speed": 2.0}, {"pos": 1.0, "speed": 2.0}])
+        assert curve_output_time(curve, 10.0, 4.0) == pytest.approx(2.0, rel=1e-6)
+
+    def test_curve_integral_slow_segment_extends_time(self):
+        from internal.core.video.ffmpeg_finish import curve_output_time, normalize_speed_curve
+
+        # 子弹时间：中段 0.5x 慢放——输出时长必须显著大于素材时长
+        curve = normalize_speed_curve(
+            [
+                {"pos": 0.0, "speed": 1.0},
+                {"pos": 0.4, "speed": 1.0},
+                {"pos": 0.6, "speed": 0.5},
+                {"pos": 1.0, "speed": 1.0},
+            ]
+        )
+        out_sec = curve_output_time(curve, 2.0, 2.0)
+        assert out_sec > 2.0  # 慢段必然拉长
+
+    def test_normalize_plan_accepts_curve_and_optical_flow(self):
+        normalized = normalize_plan(
+            _plan(
+                clips=[
+                    {
+                        "document_id": "d1",
+                        "in_sec": 0.0,
+                        "out_sec": 4.0,
+                        "speed_curve": [
+                            {"pos": 0.0, "speed": 1.0},
+                            {"pos": 0.5, "speed": 0.5},
+                            {"pos": 1.0, "speed": 1.0},
+                        ],
+                        "interpolate": "光流",
+                    }
+                ]
+            )
+        )
+        clip = normalized["clips"][0]
+        assert clip["speed"] == 1.0  # 曲线优先：固定 speed 归一
+        assert len(clip["speed_curve"]) == 3
+        assert clip["interpolate"] == "optical_flow"
+
+    def test_normalize_plan_rejects_curve_without_out_sec_and_bad_interpolate(self):
+        with pytest.raises(ValueError, match="out_sec 必填"):
+            normalize_plan(
+                _plan(
+                    clips=[
+                        {
+                            "document_id": "d1",
+                            "in_sec": 0.0,
+                            "speed_curve": [
+                                {"pos": 0.0, "speed": 1.0},
+                                {"pos": 1.0, "speed": 0.5},
+                            ],
+                        }
+                    ]
+                )
+            )
+        with pytest.raises(ValueError, match="interpolate 非法"):
+            normalize_plan(
+                _plan(clips=[{"document_id": "d1", "in_sec": 0, "out_sec": 3, "interpolate": "magic"}])
+            )
+
+    def test_transition_types_extended_with_aliases(self):
+        for transition, expected in (
+            ("叠化", "dissolve"),
+            ("slideleft", "slideleft"),
+            ("fadeblack", "fadeblack"),
+            ("", "fade"),
+        ):
+            normalized = normalize_plan(_plan(transitions={"type": transition, "duration_sec": 0.4}))
+            assert normalized["transitions"]["type"] == expected
+        with pytest.raises(ValueError, match="transitions.type 非法"):
+            normalize_plan(_plan(transitions={"type": "explode", "duration_sec": 0.4}))
+
+    def test_normalize_command_uses_filter_complex_for_curve(self):
+        from internal.core.video.ffmpeg_finish import normalize_speed_curve
+
+        curve = normalize_speed_curve(
+            [{"pos": 0.0, "speed": 1.0}, {"pos": 0.5, "speed": 0.5}, {"pos": 1.0, "speed": 1.0}]
+        )
+        cmd = build_clip_normalize_command(
+            "ffmpeg",
+            source="in.mp4",
+            output="out.mp4",
+            clip={
+                "document_id": "d", "in_sec": 0.0, "out_sec": 4.0, "speed": 1.0,
+                "speed_curve": curve, "interpolate": "none", "grade": "none",
+                "stabilize": False, "denoise": True, "gain_db": 0,
+            },
+            width=1080, height=1920, fps=30,
+        )
+        joined = " ".join(cmd)
+        assert "-filter_complex" in cmd and "-map" in cmd
+        assert "[vout]" in joined and "[aout]" in joined
+        assert "concat=n=" in joined  # 音频分段拼接
+        assert "atempo=" in joined
+        assert "setpts=(" in joined  # 曲线表达式
+        assert "lt(T\\," in joined  # filtergraph 逗号已转义（否则 No such filter）
+        assert "-vf" not in cmd  # 曲线走 filter_complex 路径
+
+    def test_normalize_command_injects_minterpolate(self):
+        cmd = build_clip_normalize_command(
+            "ffmpeg",
+            source="in.mp4",
+            output="out.mp4",
+            clip={
+                "document_id": "d", "in_sec": 0.0, "out_sec": 3.0, "speed": 0.5,
+                "speed_curve": None, "interpolate": "optical_flow", "grade": "none",
+                "stabilize": False, "denoise": True, "gain_db": 0,
+            },
+            width=1080, height=1920, fps=30,
+        )
+        joined = " ".join(cmd)
+        assert "minterpolate=fps=30" in joined and "mi_mode=mci" in joined
+
+    def test_real_ffmpeg_curve_duration_matches_integral(self):
+        """真实 ffmpeg 数值验证：子弹时间曲线的输出时长 == 积分推导（±0.25s）。
+
+        纯字符串断言无法证明表达式数学正确；本用例生成 2s testsrc 素材，
+        应用分段线性速度曲线，实测输出时长——锁死"表达式与音频分段共用同一
+        数学"的承诺。
+        """
+        import os
+        import subprocess
+        import tempfile
+
+        from internal.core.vision.vision_invoke import (
+            _resolve_ffmpeg_exe,
+            probe_duration_sec,
+        )
+        from internal.core.video.ffmpeg_finish import curve_output_time, normalize_speed_curve
+
+        exe = _resolve_ffmpeg_exe()
+        work = tempfile.mkdtemp(prefix="curve-test-")
+        src_video = os.path.join(work, "src.mp4")
+        subprocess.run(
+            [
+                exe, "-y",
+                "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                src_video,
+            ],
+            check=True, capture_output=True, timeout=120,
+        )
+        curve = normalize_speed_curve(
+            [
+                {"pos": 0.0, "speed": 1.0},
+                {"pos": 0.4, "speed": 1.0},
+                {"pos": 0.6, "speed": 0.5},
+                {"pos": 1.0, "speed": 1.0},
+            ]
+        )
+        expected = curve_output_time(curve, 2.0, 2.0)
+        out_video = os.path.join(work, "out.mp4")
+        cmd = build_clip_normalize_command(
+            exe,
+            source=src_video,
+            output=out_video,
+            clip={
+                "document_id": "d", "in_sec": 0.0, "out_sec": 2.0, "speed": 1.0,
+                "speed_curve": curve, "interpolate": "none", "grade": "none",
+                "stabilize": False, "denoise": False, "gain_db": 0,
+            },
+            width=320, height=240, fps=30,
+        )
+        subprocess.run(cmd, check=True, capture_output=True, timeout=180)
+        real_sec = probe_duration_sec(out_video)
+        assert real_sec > 0
+        assert abs(real_sec - expected) < 0.25, (
+            f"曲线输出时长 {real_sec:.2f}s 与积分推导 {expected:.2f}s 偏差过大"
+        )
+    def test_real_ffmpeg_optical_flow_render_succeeds(self):
+        """真实 ffmpeg：0.5x 慢放 + 光流补帧能渲染成功且时长正确（帧率补回目标）。
+
+        小尺寸（320×240/1s 源）跑真光流——minterpolate 是 CPU 光流、分钟级/1080p，
+        故此处只验证"链路可用 + 时长语义"；成片在用户桌面端执行（重任务外化）。
+        """
+        import os
+        import subprocess
+        import tempfile
+
+        from internal.core.vision.vision_invoke import _resolve_ffmpeg_exe, probe_duration_sec
+
+        exe = _resolve_ffmpeg_exe()
+        work = tempfile.mkdtemp(prefix="flow-test-")
+        src_video = os.path.join(work, "src.mp4")
+        subprocess.run(
+            [
+                exe, "-y",
+                "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=15",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                src_video,
+            ],
+            check=True, capture_output=True, timeout=120,
+        )
+        out_video = os.path.join(work, "out.mp4")
+        cmd = build_clip_normalize_command(
+            exe,
+            source=src_video,
+            output=out_video,
+            clip={
+                "document_id": "d", "in_sec": 0.0, "out_sec": 1.0, "speed": 0.5,
+                "speed_curve": None, "interpolate": "optical_flow", "grade": "cinematic",
+                "stabilize": False, "denoise": False, "gain_db": 0,
+            },
+            width=320, height=240, fps=30,
+        )
+        subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+        real_sec = probe_duration_sec(out_video)
+        assert real_sec == pytest.approx(2.0, abs=0.3), f"慢放 0.5x 输出应约 2s，实测 {real_sec:.2f}s"

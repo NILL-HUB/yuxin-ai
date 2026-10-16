@@ -29,6 +29,9 @@ from typing import Any
 
 __all__ = [
     "GRADE_PRESETS",
+    "build_speed_curve_setpts",
+    "curve_output_time",
+    "normalize_speed_curve",
     "build_clip_normalize_command",
     "build_finish_command",
     "build_loudness_analysis_command",
@@ -48,6 +51,10 @@ __all__ = [
 # 整条出片链路因此卡死。风格枚举属「意图明确、写法自由」的一类，宜归一而非硬拒。
 GRADE_ALIASES: dict[str, str] = {
     "warm": "warm_soft", "warmsoft": "warm_soft", "暖": "warm_soft", "暖调": "warm_soft",
+    "电影": "cinematic", "电影感": "cinematic", "cinematic": "cinematic",
+    "黑白": "mono", "mono": "mono", "grayscale": "mono",
+    "清新": "fresh", "fresh": "fresh",
+    "胶片": "film", "film": "film", "复古": "film",
     "soft": "warm_soft", "温馨": "warm_soft",
     "cool": "clean_cool", "coolclean": "clean_cool", "冷": "clean_cool", "冷调": "clean_cool",
     "clean": "clean_cool", "清爽": "clean_cool",
@@ -61,6 +68,11 @@ GRADE_PRESETS: dict[str, str] = {
     "warm_soft": "eq=brightness=0.02:contrast=1.04:saturation=1.05,colorbalance=rs=0.03:gs=0.01:bs=-0.02",
     "clean_cool": "eq=brightness=0.01:contrast=1.06:saturation=1.02,colorbalance=rs=-0.02:gs=0.0:bs=0.03",
     "vivid": "eq=contrast=1.08:saturation=1.15:brightness=0.01",
+    # 2026-10-16 扩展（用户「剪辑效果差点意思」）：电影感 / 黑白 / 清新 / 胶片
+    "cinematic": "eq=contrast=1.12:brightness=-0.01:saturation=0.92,colorbalance=rs=0.02:gs=0.0:bs=0.05",
+    "mono": "hue=s=0,eq=contrast=1.08",
+    "fresh": "eq=brightness=0.03:contrast=1.03:saturation=1.08,colorbalance=rs=-0.01:gs=0.01:bs=0.02",
+    "film": "eq=contrast=1.10:saturation=0.85:brightness=0.01,colorbalance=rs=0.04:gs=0.02:bs=-0.03",
 }
 
 _VIDEO_ENCODER = "libx264"
@@ -87,6 +99,162 @@ _SUBTITLE_MARGIN_H_RATIO = 0.06
 
 _SPEED_MIN = 0.25
 _SPEED_MAX = 4.0
+# 变速曲线点位上限（超过则拆分过碎、收益递减）
+_SPEED_CURVE_MAX_POINTS = 8
+# 补帧模式（none / optical_flow 光流插帧）
+_INTERPOLATE_MODES = ("none", "optical_flow")
+_INTERPOLATE_ALIASES = {
+    "none": "none", "": "none", "无": "none", "off": "none",
+    "optical_flow": "optical_flow", "opticalflow": "optical_flow",
+    "flow": "optical_flow", "光流": "optical_flow", "补帧": "optical_flow",
+    "interpolate": "optical_flow",
+}
+# 转场枚举（xfade 支持的常用集；别名归一否则严格拒绝）
+_TRANSITION_TYPES = (
+    "none", "fade", "dissolve", "fadeblack", "fadewhite",
+    "slideleft", "slideright", "slideup", "slidedown",
+    "circleopen", "circleclose", "radial",
+    "smoothleft", "smoothright", "pixelize", "wipeleft", "wiperight",
+)
+_TRANSITION_ALIASES = {
+    "": "fade", "淡入淡出": "fade", "叠化": "dissolve", "dissolve": "dissolve",
+    "黑场": "fadeblack", "fadeblack": "fadeblack",
+    "白场": "fadewhite", "fadewhite": "fadewhite",
+    "左滑": "slideleft", "slidleft": "slideleft", "slideleft": "slideleft",
+    "右滑": "slideright", "slideright": "slideright",
+    "上滑": "slideup", "slideup": "slideup",
+    "下滑": "slidedown", "slidedown": "slidedown",
+    "圆形打开": "circleopen", "circleopen": "circleopen",
+    "圆形关闭": "circleclose", "circleclose": "circleclose",
+    "径向": "radial", "radial": "radial",
+    "平滑左": "smoothleft", "smoothleft": "smoothleft",
+    "平滑右": "smoothright", "smoothright": "smoothright",
+    "像素化": "pixelize", "pixelize": "pixelize",
+    "擦除左": "wipeleft", "wipeleft": "wipeleft",
+    "擦除右": "wiperight", "wiperight": "wiperight",
+    "无": "none", "none": "none",
+}
+
+
+def normalize_speed_curve(curve_raw: Any) -> list[dict[str, float]] | None:
+    """校验并归一变速曲线（点位式）：[{pos: 0~1, speed: 0.25~4}]。
+
+    归一化动作：按 pos 排序、首尾补端点（缺 pos=0/1 时用最近点速度补齐）。
+    语义：**分段线性速度**——pos 之间的速度线性过渡（渲染端 setpts 分段积分
+    表达式实现；音频按同一边界分段 atempo，段边界精确对齐）。
+    """
+    if curve_raw is None:
+        return None
+    if not isinstance(curve_raw, list) or len(curve_raw) < 2:
+        raise ValueError("speed_curve 至少需要 2 个点位（[{pos, speed}, ...]）")
+    if len(curve_raw) > _SPEED_CURVE_MAX_POINTS:
+        raise ValueError(f"speed_curve 最多 {_SPEED_CURVE_MAX_POINTS} 个点位")
+    points: list[dict[str, float]] = []
+    for idx, item in enumerate(curve_raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"speed_curve[{idx}] 必须是对象")
+        try:
+            pos = float(item.get("pos"))
+            speed = float(item.get("speed"))
+        except (TypeError, ValueError):
+            raise ValueError(f"speed_curve[{idx}] 的 pos/speed 必须是数字") from None
+        if not (0.0 <= pos <= 1.0):
+            raise ValueError(f"speed_curve[{idx}].pos 需在 0–1 之间")
+        if not (_SPEED_MIN <= speed <= _SPEED_MAX):
+            raise ValueError(
+                f"speed_curve[{idx}].speed 需在 {_SPEED_MIN}–{_SPEED_MAX} 之间"
+            )
+        points.append({"pos": pos, "speed": speed})
+    points.sort(key=lambda point: point["pos"])
+    for prev, cur in zip(points, points[1:]):
+        if cur["pos"] - prev["pos"] < 1e-6:
+            raise ValueError("speed_curve 的 pos 必须严格递增（无重复点）")
+    if points[0]["pos"] > 1e-6:
+        points.insert(0, {"pos": 0.0, "speed": points[0]["speed"]})
+    if points[-1]["pos"] < 1.0 - 1e-6:
+        points.append({"pos": 1.0, "speed": points[-1]["speed"]})
+    return points
+
+
+def _curve_segment_integral(
+    points: list[dict[str, float]], idx: int, duration: float, local_sec: float | None = None
+) -> float:
+    """段 idx 从段起点积分到 local_sec 的输出时长（None=到段终点）。
+
+    **单一数学**：F(t)=∫du/s(u)，段内线性速度 s(u)=s_i+k·u →
+    k≈0 时 u/s_i，否则 ln((s_i+k·u)/s_i)/k。表达式生成（_expr_for_segment）、
+    音频分段时长（curve_output_time）、段平均速度推导共用本函数——防"表达式
+    与音频时长各算一套"的漂移（一致性由单测锁死）。
+    """
+    import math
+
+    seg_start = points[idx]["pos"] * duration
+    seg_end = points[idx + 1]["pos"] * duration
+    span = max(0.0, seg_end - seg_start)
+    local = span if local_sec is None else max(0.0, min(local_sec, span))
+    s0 = points[idx]["speed"]
+    s1 = points[idx + 1]["speed"]
+    k = (s1 - s0) / max(1e-9, span)
+    if abs(k) < 1e-9:
+        return local / s0
+    return math.log((s0 + k * local) / s0) / k
+
+
+def curve_output_time(points: list[dict[str, float]], duration: float, at_sec: float) -> float:
+    """分段线性速度曲线的**输出时间**（秒）：F(t) = ∫0^t du / s(u)。
+
+    供音频分段时长/段平均速度推导；与 setpts 表达式同一数学（见
+    `_curve_segment_integral`）。
+    """
+    if duration <= 0:
+        return at_sec
+    t = max(0.0, min(at_sec, duration))
+    acc = 0.0
+    for idx in range(len(points) - 1):
+        seg_start = points[idx]["pos"] * duration
+        if t <= seg_start:
+            break
+        acc += _curve_segment_integral(points, idx, duration, local_sec=t - seg_start)
+        if t <= points[idx + 1]["pos"] * duration:
+            break
+    return acc
+
+
+def build_speed_curve_setpts(points: list[dict[str, float]], duration: float) -> str:
+    """分段线性速度曲线 → setpts **表达式**（返回秒；调用方接 ``/TB``）。
+
+    段内速度 s(u)=s_i+k(u-t_i)：F(t) = C_i + ln(s(t)/s_i)/k（k≠0）或
+    C_i + (t-t_i)/s_i；嵌套 if 按段链式拼接，端点外按末段外推。
+    """
+    exprs: list[str] = []
+    constants: list[float] = [0.0]
+    for idx in range(len(points) - 1):
+        seg_start = points[idx]["pos"] * duration
+        seg_end = points[idx + 1]["pos"] * duration
+        s0 = points[idx]["speed"]
+        s1 = points[idx + 1]["speed"]
+        k = (s1 - s0) / max(1e-9, seg_end - seg_start)
+        const = constants[idx]
+        if abs(k) < 1e-9:
+            expr = f"{const:.6f}+(T-{seg_start:.6f})/{s0:.6f}"
+        else:
+            expr = (
+                f"{const:.6f}+log(({s0:.6f}+{k:.6f}*(T-{seg_start:.6f}))/{s0:.6f})/{k:.6f}"
+            )
+        exprs.append(expr)
+        constants.append(
+            float(constants[idx] + _curve_segment_integral(points, idx, duration))
+        )
+    # 链式 if：T < t1 ? e0 : (T < t2 ? e1 : ...)  （末段外推）
+    out = exprs[-1]
+    for idx in range(len(exprs) - 2, -1, -1):
+        seg_end = points[idx + 1]["pos"] * duration
+        out = f"if(lt(T,{seg_end:.6f}),{exprs[idx]},{out})"
+    # filtergraph 里逗号是**滤镜分隔符**：表达式内逗号必须转义（\,），否则
+    # ffmpeg 把 `lt(T,0.8)` 拆成两个滤镜并报 "No such filter"（实测 2026-10-16）
+    return out.replace(",", "\\,")
+
+
 _DEFAULT_TRANSITION_SEC = 0.35
 _DEFAULT_LOUDNESS = -14.0
 _HEAD_FADE_SEC = 0.6
@@ -135,9 +303,24 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
         if end is not None and end <= start:
             raise ValueError(f"clips[{index}].out_sec 必须大于 in_sec")
         speed = float(raw.get("speed") or 1.0)
-        if not (_SPEED_MIN <= speed <= _SPEED_MAX):
+        speed_curve = normalize_speed_curve(raw.get("speed_curve"))
+        if speed_curve is not None:
+            # 曲线优先：允许 out_sec 缺省（跑满整段素材）——但成片时长需可推导，
+            # 有曲线时要求 out_sec 明确（trim 区间=L，曲线 pos 才有基于的时长）
+            if end is None:
+                raise ValueError(
+                    f"clips[{index}] 使用 speed_curve 时 out_sec 必填（曲线需要明确素材区间）"
+                )
+            speed = 1.0  # 曲线与固定 speed 并存时曲线权威（归一为 1.0 消歧义）
+        elif not (_SPEED_MIN <= speed <= _SPEED_MAX):
             raise ValueError(
                 f"clips[{index}].speed 需在 {_SPEED_MIN}–{_SPEED_MAX} 之间"
+            )
+        interpolate_raw = str(raw.get("interpolate") or "none").strip().lower()
+        interpolate = _INTERPOLATE_ALIASES.get(interpolate_raw)
+        if interpolate is None:
+            raise ValueError(
+                f"clips[{index}].interpolate 非法：{interpolate_raw}（可选 none / optical_flow）"
             )
         grade_raw = str(raw.get("grade") or "none").strip() or "none"
         # 先按别名归一（大小写/下划线不敏感），再做严格校验
@@ -156,6 +339,8 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
                 "in_sec": max(0.0, start),
                 "out_sec": end,
                 "speed": speed,
+                "speed_curve": speed_curve,
+                "interpolate": interpolate,
                 "stabilize": bool(raw.get("stabilize", False)),
                 "denoise": bool(raw.get("denoise", True)),
                 "grade": grade,
@@ -163,9 +348,12 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
         )
 
     transitions = plan.get("transitions") or {}
-    transition_type = str(transitions.get("type") or "fade").strip() or "fade"
-    if transition_type not in {"fade", "none"}:
-        raise ValueError("transitions.type 仅支持 fade / none")
+    transition_type = str(transitions.get("type") or "fade").strip().lower() or "fade"
+    transition_type = _TRANSITION_ALIASES.get(transition_type, transition_type)
+    if transition_type not in _TRANSITION_TYPES:
+        raise ValueError(
+            f"transitions.type 非法：{transition_type}（可选 {sorted(_TRANSITION_TYPES)}）"
+        )
     duration = float(transitions.get("duration_sec") or _DEFAULT_TRANSITION_SEC)
     duration = max(0.0, min(duration, 1.0))
     if transition_type == "none":
@@ -565,6 +753,9 @@ def build_clip_normalize_command(
     speed = float(clip["speed"])
     start = float(clip["in_sec"])
     end = clip["out_sec"]
+    curve = clip.get("speed_curve") or None
+    span = (float(end) - start) if end is not None else 0.0
+    has_curve = bool(curve) and span > 0
     grade = GRADE_PRESETS.get(clip["grade"], "")
     trim_range = f":end={float(end):.3f}" if end is not None else ""
 
@@ -575,40 +766,87 @@ def build_clip_normalize_command(
             ":smoothing=15:zoom=2:optzoom=1,unsharp=5:5:0.6"
         )
     video.append(f"trim=start={start:.3f}{trim_range}")
-    video.append(
-        f"setpts=(PTS-STARTPTS)/{speed:.4f}" if speed != 1.0 else "setpts=PTS-STARTPTS"
-    )
+    if has_curve:
+        # 曲线变速：PTS 归零后按分段线性速度曲线的时间映射重写（表达式见
+        # build_speed_curve_setpts；音频同边界分段 atempo 对齐）
+        expr = build_speed_curve_setpts(curve, span)
+        video.append("setpts=PTS-STARTPTS")
+        video.append(f"setpts=({expr})/TB")
+    else:
+        video.append(
+            f"setpts=(PTS-STARTPTS)/{speed:.4f}" if speed != 1.0 else "setpts=PTS-STARTPTS"
+        )
     video += [
         f"scale={width}:{height}:force_original_aspect_ratio=decrease",
         "setsar=1",
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2",
         f"fps={fps}",
-        "format=yuv420p",
     ]
+    if clip.get("interpolate") == "optical_flow":
+        # 光流补帧（运动补偿插帧）：变速后帧率不足时补回目标帧率。CPU 开销大
+        # （分钟级）——渲染提示更久；ffmpeg 内置实现（无需外部模型）。
+        video.append(
+            f"minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
+        )
+    video += ["format=yuv420p"]
     if grade:
         video.append(grade)
 
-    audio: list[str] = [
-        f"atrim=start={start:.3f}{trim_range}",
-        "asetpts=PTS-STARTPTS",
-        atempo_chain(speed),
-    ]
+    audio_tail: list[str] = []
     if clip.get("denoise", True):
-        audio += ["highpass=f=80", "afftdn=nf=-25"]
+        audio_tail += ["highpass=f=80", "afftdn=nf=-25"]
     gain = float(clip.get("gain_db") or 0.0)
     if abs(gain) > 0.01:
-        audio.append(f"volume={gain:.2f}dB")
-    audio.append(f"aresample={_SAMPLE_RATE}")
+        audio_tail.append(f"volume={gain:.2f}dB")
+    audio_tail.append(f"aresample={_SAMPLE_RATE}")
 
-    return [
-        ffmpeg_exe, "-y", "-i", str(source),
-        "-vf", ",".join(video),
-        "-af", ",".join(audio),
+    encode_tail = [
         "-c:v", _VIDEO_ENCODER, "-preset", _NORMALIZE_PRESET, "-crf", _NORMALIZE_CRF,
         "-pix_fmt", "yuv420p",
         "-c:a", _AUDIO_ENCODER, "-b:a", _AUDIO_BITRATE, "-ar", str(_SAMPLE_RATE), "-ac", "2",
         "-movflags", "+faststart",
         str(output),
+    ]
+
+    if has_curve:
+        # 音频分段 atempo + concat（段边界=曲线点位；段平均速度=段素材时长/段输出时长，
+        # 与视频表达式共用 _curve_segment_integral 同一数学——边界精确对齐不跑调）
+        parts: list[str] = []
+        labels: list[str] = []
+        for idx in range(len(curve) - 1):
+            seg_start = start + curve[idx]["pos"] * span
+            seg_end = start + curve[idx + 1]["pos"] * span
+            out_secs = _curve_segment_integral(curve, idx, span)
+            if out_secs <= 1e-6 or seg_end - seg_start <= 1e-6:
+                continue
+            factor = (seg_end - seg_start) / out_secs
+            parts.append(
+                f"[0:a]atrim=start={seg_start:.3f}:end={seg_end:.3f},"
+                f"asetpts=PTS-STARTPTS,{atempo_chain(factor)}[aseg{idx}]"
+            )
+            labels.append(f"[aseg{idx}]")
+        parts.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1[acurve]")
+        parts.append(f"[acurve]{','.join(audio_tail)}[aout]")
+        filter_complex = ";".join([f"[0:v]{','.join(video)}[vout]", *parts])
+        return [
+            ffmpeg_exe, "-y", "-i", str(source),
+            "-filter_complex", filter_complex,
+            "-map", "[vout]", "-map", "[aout]",
+            *encode_tail,
+        ]
+
+    audio: list[str] = [
+        f"atrim=start={start:.3f}{trim_range}",
+        "asetpts=PTS-STARTPTS",
+        atempo_chain(speed),
+        *audio_tail,
+    ]
+
+    return [
+        ffmpeg_exe, "-y", "-i", str(source),
+        "-vf", ",".join(video),
+        "-af", ",".join(audio),
+        *encode_tail,
     ]
 
 
@@ -715,6 +953,12 @@ def build_finish_command(
     width = plan["output"]["width"]
     height = plan["output"]["height"]
     transition = plan["transitions"]["duration_sec"]
+    # 转场类型（xfade transition 名）：normalize 后是规范值；直接构造 plan 的
+    # 调用方（工具/测试）可能未归一——此处兜底再归一一次（别名表同源）
+    transition_type = str(plan["transitions"].get("type") or "fade").strip().lower() or "fade"
+    transition_type = _TRANSITION_ALIASES.get(transition_type, transition_type)
+    if transition_type not in _TRANSITION_TYPES:
+        transition_type = "fade"
     audio_plan = plan["audio"]
 
     durations = [_clip_duration(clip, dur) for clip, dur in zip(clips, clip_durations)]
@@ -749,7 +993,7 @@ def build_finish_command(
         for index in range(1, len(clips)):
             label = f"vx{index}"
             filters.append(
-                f"[{current}][{index}:v]xfade=transition=fade:duration={transition:.3f}"
+                f"[{current}][{index}:v]xfade=transition={transition_type}:duration={transition:.3f}"
                 f":offset={max(0.0, offset):.3f}[{label}]"
             )
             offset += durations[index] - transition
