@@ -581,7 +581,78 @@ const selectedOverlay = computed(() =>
   selection.value.kind === 'overlay' ? overlays.value[selection.value.index] : null,
 )
 
-const gradeOptions = ['none', 'warm_soft', 'clean_cool', 'vivid']
+const gradeOptions = [
+  'none',
+  'warm_soft',
+  'clean_cool',
+  'vivid',
+  'cinematic',
+  'mono',
+  'fresh',
+  'film',
+]
+
+// ── 变速曲线（子弹时间预设；写入 clip.speed_curve——与后端渲染同 schema）──
+// 点位式曲线编辑对小白过重：预设 + 三个参数（中心/时长/倍率）生成 6 个点位
+// （两端匀速 → 快速进入慢区 → 慢区 → 恢复匀速）。
+const bulletAt = ref(2.0) // 慢放中心（素材区间内，秒）
+const bulletDur = ref(1.2) // 慢放窗口时长（秒）
+const bulletFactor = ref(0.4) // 慢放倍率
+
+const curvePresetOf = (clip: AnyRecord) =>
+  Array.isArray(clip.speed_curve) && clip.speed_curve.length >= 2 ? 'bullet' : 'none'
+
+const applyCurvePreset = (preset: string) => {
+  const clip = selectedClip.value as AnyRecord | null
+  if (!clip) return
+  pushUndo()
+  if (preset === 'none') {
+    delete clip.speed_curve
+    return
+  }
+  const span = Math.max(0.4, Number(clip.out_sec || 0) - Number(clip.in_sec || 0))
+  const center = Math.min(Math.max(0.1, Number(bulletAt.value) || 0), span - 0.1)
+  const half = Math.max(0.1, (Number(bulletDur.value) || 0) / 2)
+  const p1 = Math.min(Math.max(0, (center - half) / span), 1)
+  const p2 = Math.min(Math.max(p1 + 0.02, (center + half) / span), 1)
+  const factor = Math.min(1, Math.max(0.25, Number(bulletFactor.value) || 0.4))
+  const ramp = Math.max(0.02, (p2 - p1) * 0.2)
+  clip.speed_curve = [
+    { pos: 0, speed: 1 },
+    { pos: Math.max(0, p1 - ramp), speed: 1 },
+    { pos: Math.min(p1 + ramp, (p1 + p2) / 2), speed: factor },
+    { pos: Math.max(p2 - ramp, (p1 + p2) / 2), speed: factor },
+    { pos: Math.min(1, p2 + ramp), speed: 1 },
+    { pos: 1, speed: 1 },
+  ]
+}
+
+const setInterpolate = (enabled: boolean) => {
+  const clip = selectedClip.value as AnyRecord | null
+  if (!clip) return
+  clip.interpolate = enabled ? 'optical_flow' : 'none'
+}
+
+// 转场枚举（与后端 _TRANSITION_TYPES 同源——预览对 fade 系/slide 系有近似）
+const transitionOptions = [
+  'fade',
+  'dissolve',
+  'fadeblack',
+  'fadewhite',
+  'slideleft',
+  'slideright',
+  'slideup',
+  'slidedown',
+  'circleopen',
+  'circleclose',
+  'radial',
+  'smoothleft',
+  'smoothright',
+  'pixelize',
+  'wipeleft',
+  'wiperight',
+  'none',
+]
 const anchorOptions = ['top_left', 'top_right', 'bottom_left', 'bottom_right', 'center']
 
 const statusLabel = computed(() => {
@@ -830,6 +901,27 @@ const fmt = (value: unknown, digits = 1) => {
                 <option v-for="option in gradeOptions" :key="option" :value="option">{{ option }}</option>
               </select>
             </label>
+            <label class="vd-wide">{{ t('workbench.videoDraft.curvePreset') }}
+              <select
+                :value="curvePresetOf(selectedClip)"
+                @change="applyCurvePreset(String(($event.target as HTMLSelectElement).value))"
+              >
+                <option value="none">{{ t('workbench.videoDraft.curveNone') }}</option>
+                <option value="bullet">{{ t('workbench.videoDraft.curveBullet') }}</option>
+              </select>
+            </label>
+            <template v-if="curvePresetOf(selectedClip) === 'bullet'">
+              <label>{{ t('workbench.videoDraft.bulletCenter') }}<input v-model.number="bulletAt" type="number" step="0.2" min="0" /></label>
+              <label>{{ t('workbench.videoDraft.bulletDuration') }}<input v-model.number="bulletDur" type="number" step="0.2" min="0.2" /></label>
+              <label>{{ t('workbench.videoDraft.bulletFactor') }}<input v-model.number="bulletFactor" type="number" step="0.05" min="0.25" max="1" /></label>
+            </template>
+            <label class="vd-check vd-wide" :title="t('workbench.videoDraft.opticalFlowHint')">
+              <input
+                type="checkbox"
+                :checked="selectedClip.interpolate === 'optical_flow'"
+                @change="setInterpolate(($event.target as HTMLInputElement).checked)"
+              />{{ t('workbench.videoDraft.opticalFlow') }}
+            </label>
             <label class="vd-check"><input v-model="selectedClip.stabilize" type="checkbox" />{{ t('workbench.videoDraft.stabilize') }}</label>
             <label class="vd-check"><input v-model="selectedClip.denoise" type="checkbox" />{{ t('workbench.videoDraft.denoise') }}</label>
           </div>
@@ -893,6 +985,14 @@ const fmt = (value: unknown, digits = 1) => {
             <label>height<input v-model.number="plan.output.height" type="number" step="1" min="320" max="4096" /></label>
             <label>fps<input v-model.number="plan.output.fps" type="number" step="1" min="24" max="60" /></label>
             <label>loudness_lufs<input v-model.number="plan.audio.loudness_lufs" type="number" step="0.5" min="-24" max="-8" /></label>
+            <label>{{ t('workbench.videoDraft.transition') }}
+              <select v-model="plan.transitions.type">
+                <option v-for="option in transitionOptions" :key="option" :value="option">
+                  {{ option }}
+                </option>
+              </select>
+            </label>
+            <label>{{ t('workbench.videoDraft.transitionDuration') }}<input v-model.number="plan.transitions.duration_sec" type="number" step="0.1" min="0.1" max="1" /></label>
           </div>
         </template>
       </div>

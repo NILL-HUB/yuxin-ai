@@ -29,6 +29,8 @@ import { useCredentialStore } from '@/stores/credential'
 import {
   clipDuration,
   clipOffsets,
+  clipSourceSpan,
+  curveSpeedAt,
   locateAt,
   sourceTimeAt,
   totalDuration,
@@ -81,6 +83,11 @@ const GRADE_FILTERS: Record<string, string> = {
   warm_soft: 'brightness(1.02) contrast(1.04) saturate(1.05) sepia(0.10)',
   clean_cool: 'brightness(1.01) contrast(1.06) saturate(1.02) hue-rotate(-6deg)',
   vivid: 'contrast(1.08) saturate(1.15) brightness(1.01)',
+  // 2026-10-16 扩展（与后端 GRADE_PRESETS 同批）：电影感/黑白/清新/胶片
+  cinematic: 'contrast(1.12) saturate(0.92) brightness(0.99) hue-rotate(6deg)',
+  mono: 'grayscale(1) contrast(1.08)',
+  fresh: 'brightness(1.03) contrast(1.03) saturate(1.08)',
+  film: 'contrast(1.10) saturate(0.85) brightness(1.01) sepia(0.12)',
 }
 const gradeOf = (clip: PlanClip | null) =>
   GRADE_FILTERS[String(clip?.grade || 'none')] ?? ''
@@ -177,12 +184,26 @@ const tick = () => {
 
   // 漂移校正（video 只是画面源；以 rAF 时钟为准）
   const el = activeVideo()
-  const expected = sourceTimeAt(clips.value[index], within)
-  if (el && !el.paused && Math.abs(el.currentTime - expected) > 0.25) {
-    try {
-      el.currentTime = expected
-    } catch {
-      /* 忽略 */
+  const clipNow = clips.value[index]
+  const expected = sourceTimeAt(clipNow, within)
+  if (el && !el.paused) {
+    // 变速曲线：playbackRate 跟随**瞬时速度**（段内线性），漂移阈值放宽——
+    // 曲线段里频繁 seek 会抖动，交给 playbackRate 平滑跟上
+    const curve = clipNow.speed_curve
+    const wantRate = curve && curve.length >= 2
+      ? curveSpeedAt(curve, clipSourceSpan(clipNow), expected - Number(clipNow.in_sec || 0))
+      : Number(clipNow.speed || 1) || 1
+    const rate = Math.min(16, Math.max(0.0625, wantRate))
+    if (Math.abs(el.playbackRate - rate) > 0.03) {
+      el.playbackRate = rate
+    }
+    const driftLimit = curve && curve.length >= 2 ? 0.5 : 0.25
+    if (Math.abs(el.currentTime - expected) > driftLimit) {
+      try {
+        el.currentTime = expected
+      } catch {
+        /* 忽略 */
+      }
     }
   }
 
@@ -204,6 +225,8 @@ const drawCover = (
   source: HTMLVideoElement | HTMLImageElement,
   alpha: number,
   filter: string,
+  offsetX = 0,
+  offsetY = 0,
 ) => {
   const sw = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth
   const sh = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight
@@ -213,7 +236,7 @@ const drawCover = (
   const dh = sh * scale
   ctx.globalAlpha = alpha
   ctx.filter = filter || 'none'
-  ctx.drawImage(source, (CANVAS_W - dw) / 2, (CANVAS_H - dh) / 2, dw, dh)
+  ctx.drawImage(source, (CANVAS_W - dw) / 2 + offsetX, (CANVAS_H - dh) / 2 + offsetY, dw, dh)
   ctx.filter = 'none'
   ctx.globalAlpha = 1
 }
@@ -294,23 +317,62 @@ const drawFrame = () => {
   if (index < 0) return
   const clip = clips.value[index]
   const el = activeVideo()
-  if (el && slotIndex[activeSlot] === index) {
-    drawCover(ctx, el, 1, gradeOf(clip))
-  }
-
-  // fade 转场：切换点后 transitionDuration 秒内与**旧槽（前一片段）**交叉淡出
-  const tType = String(transitions.value.type || 'fade')
+  const tType = String(transitions.value.type || 'fade').toLowerCase()
   const tDur = Number(transitions.value.duration_sec ?? 0.4) || 0.4
-  if (tType === 'fade' && switchBoundary >= 0) {
-    const sinceSwitch = seconds.value - switchBoundary
-    const other = idleVideo()
-    const otherIndex = slotIndex[activeSlot === 'a' ? 'b' : 'a']
-    if (sinceSwitch >= 0 && sinceSwitch < tDur && index > 0 && otherIndex === index - 1) {
-      if (other && other.readyState >= 2) {
-        drawCover(ctx, other, 1 - sinceSwitch / tDur, gradeOf(clips.value[index - 1]))
-      }
-    } else if (other && !other.paused && sinceSwitch >= tDur) {
+
+  // 转场窗口：切换点后 tDur 秒内且旧槽仍是前一片段（有旧帧可合成）
+  const other = idleVideo()
+  const otherIndex = slotIndex[activeSlot === 'a' ? 'b' : 'a']
+  const sinceSwitch = switchBoundary >= 0 ? seconds.value - switchBoundary : -1
+  const inTransition =
+    tType !== 'none' &&
+    sinceSwitch >= 0 &&
+    sinceSwitch < tDur &&
+    index > 0 &&
+    otherIndex === index - 1 &&
+    other !== null &&
+    other.readyState >= 2 &&
+    slotIndex[activeSlot] === index
+
+  if (!inTransition) {
+    if (el && slotIndex[activeSlot] === index) {
+      drawCover(ctx, el, 1, gradeOf(clip))
+    }
+    if (tType !== 'none' && sinceSwitch >= tDur && other && !other.paused) {
       other.pause() // 转场结束：释放旧槽（等下个片段预载复用）
+    }
+  } else {
+    const progress = Math.min(1, Math.max(0, sinceSwitch / tDur))
+    const prevGrade = gradeOf(clips.value[index - 1])
+    if (
+      tType === 'slideleft' ||
+      tType === 'slideright' ||
+      tType === 'slideup' ||
+      tType === 'slidedown'
+    ) {
+      // 滑动：旧帧打底，新帧从对应方向滑入
+      drawCover(ctx, other!, 1, prevGrade)
+      const dx = tType === 'slideleft' ? (1 - progress) * CANVAS_W : tType === 'slideright' ? -(1 - progress) * CANVAS_W : 0
+      const dy = tType === 'slideup' ? (1 - progress) * CANVAS_H : tType === 'slidedown' ? -(1 - progress) * CANVAS_H : 0
+      drawCover(ctx, el!, 1, gradeOf(clip), dx, dy)
+    } else if (tType === 'fadeblack' || tType === 'fadewhite') {
+      // 黑场/白场：前半淡到纯色（旧帧），后半从纯色淡出新帧
+      const isBlack = tType === 'fadeblack'
+      if (progress < 0.5) {
+        drawCover(ctx, other!, 1, prevGrade)
+        ctx.globalAlpha = progress * 2
+      } else {
+        drawCover(ctx, el!, 1, gradeOf(clip))
+        ctx.globalAlpha = (1 - progress) * 2
+      }
+      ctx.fillStyle = isBlack ? '#000000' : '#ffffff'
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H)
+      ctx.globalAlpha = 1
+    } else {
+      // fade / dissolve / 其余（circle/radial/pixelize/wipe 预览以**叠化**近似，
+      // 成片按 xfade 真效果呈现——预览近似是全局约定，见组件头注释）
+      drawCover(ctx, el!, 1, gradeOf(clip))
+      drawCover(ctx, other!, 1 - progress, prevGrade)
     }
   }
 
