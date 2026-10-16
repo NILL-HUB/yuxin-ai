@@ -267,6 +267,23 @@ class DocumentPosterService(BaseService):
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
+    def get_playback_url(self, *, account: Any, document_id: Any) -> dict[str, str]:
+        """素材**可播放直链**（签名 URL）——时间轴预览播放器的 <video>/<audio> 用它。
+
+        直连存储（不走服务端代理：素材 10MB+，代理每播一次都过服务器不划算）。
+        CORS 说明：`<video>` 播放跨域资源无需 CORS 头；canvas.drawImage 跨域
+        资源只会"污染画布"（不影响呈现，仅禁 readImageData/toBlob）——预览播放
+        两条路径都不需要改存储桶配置。
+        """
+        from app.http.module import injector
+        from internal.service.storage.runtime_storage_service import RuntimeStorageProxy
+
+        _document, _upload_file, key, mime = self._load_target(
+            account=account, document_id=document_id
+        )
+        url = injector.get(RuntimeStorageProxy).get_file_url(key)
+        return {"url": str(url), "mime": mime}
+
     @staticmethod
     def _strip_frame_count(duration_sec: float) -> int:
         """胶片条帧数：每秒 1 帧向上取整，夹在 [1, STRIP_MAX_FRAMES]。"""

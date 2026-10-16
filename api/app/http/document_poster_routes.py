@@ -51,6 +51,28 @@ def register_routes(quart_app):
         response.headers["Cache-Control"] = "private, max-age=86400"
         return response
 
+    @quart_app.get("/documents/<document_id>/play-url")
+    async def async_document_play_url(document_id) -> Response:
+        """素材可播放直链（签名 URL）——时间轴预览播放器用。"""
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service import DocumentPosterService
+
+        service = a._get_service(DocumentPosterService)
+        try:
+            payload = await a._to_thread(
+                service.get_playback_url, account=account, document_id=document_id
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), data={}, status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), data={}, status=400)
+        return a._ok(payload)
+
     @quart_app.get("/documents/<document_id>/poster-strip")
     async def async_document_poster_strip(document_id) -> Response:
         """片段多帧胶片条（时间轴块底图）：?start=<秒>&duration=<秒>。"""

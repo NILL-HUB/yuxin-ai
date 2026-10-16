@@ -26,6 +26,13 @@ import {
   type VideoDraftPlan,
 } from '@/services/video-drafts'
 import type { WorkbenchPayload } from '@/views/shared/workbench'
+import TimelinePreview from './TimelinePreview.vue'
+import {
+  clipDuration as planClipDuration,
+  clipOffsets as planClipOffsets,
+  totalDuration as planTotalDuration,
+  type PlanClip,
+} from '@/views/shared/video-plan'
 
 const props = defineProps<{ payload: WorkbenchPayload }>()
 const emit = defineEmits<{ (e: 'compose', text: string): void }>()
@@ -143,8 +150,6 @@ onBeforeUnmount(() => {
   // 释放封面/胶片/帧缓存 object URL（避免内存泄漏）
   Object.values(clipStripUrls.value).forEach((url) => URL.revokeObjectURL(url))
   Object.values(overlayPosterUrls.value).forEach((url) => URL.revokeObjectURL(url))
-  frameCache.forEach((url) => URL.revokeObjectURL(url))
-  frameCache.clear()
 })
 
 // ── 时间轴几何 ──────────────────────────────────────────────────────────────
@@ -156,23 +161,11 @@ const cues = computed<AnyRecord[]>(
 const overlays = computed<AnyRecord[]>(() => (plan.value.overlays as AnyRecord[]) || [])
 const bgm = computed<AnyRecord | null>(() => plan.value.audio?.bgm || null)
 
-const clipDuration = (clip: AnyRecord) => {
-  const start = Number(clip.in_sec || 0)
-  const out = clip.out_sec == null ? start + 8 : Number(clip.out_sec)
-  const speed = Number(clip.speed || 1) || 1
-  return Math.max(0.2, (out - start) / speed)
-}
-const totalDuration = computed(() =>
-  clips.value.reduce((sum, clip) => sum + clipDuration(clip), 0),
-)
-const clipOffsets = computed(() => {
-  let acc = 0
-  return clips.value.map((clip) => {
-    const offset = acc
-    acc += clipDuration(clip)
-    return offset
-  })
-})
+// 时间几何（片段时长/偏移/总长）走共用单一权威——预览播放器用同一实现，
+// 避免两处各写一份随时间换算漂移（详见 ui/src/views/shared/video-plan.ts）
+const clipDuration = (clip: AnyRecord) => planClipDuration(clip as PlanClip)
+const totalDuration = computed(() => planTotalDuration(clips.value as PlanClip[]))
+const clipOffsets = computed(() => planClipOffsets(clips.value as PlanClip[]))
 const pxPerSec = computed(() => 8 * zoom.value)
 const trackWidth = computed(() => Math.max(320, totalDuration.value * pxPerSec.value))
 const timePercent = (seconds: number) => {
@@ -188,11 +181,6 @@ const timePercent = (seconds: number) => {
 // 片段 → **多帧胶片条**（时间轴底图，剪映式）；贴纸 → 单帧原图
 const clipStripUrls = ref<Record<number, string>>({})
 const overlayPosterUrls = ref<Record<number, string>>({})
-// 播放头回显帧的前端缓存（docId@at → objectURL；拖动反复经过同一位置不重复请求）
-const frameCache = new Map<string, string>()
-const FRAME_CACHE_LIMIT = 80
-// 播放头监视器：当前时刻的画面
-const previewFrameUrl = ref('')
 
 const fetchDocumentBlobUrl = async (path: string) => {
   const token = String(credentialStore.credential.access_token || '').trim()
@@ -249,75 +237,6 @@ const overlayStyle = (index: number) => {
   return url ? { backgroundImage: `url("${url}")` } : {}
 }
 
-// ── 播放头监视器：拖到哪，看到哪（剪映式） ─────────────────────────────
-let previewTimer: ReturnType<typeof setTimeout> | null = null
-
-const trimFrameCache = () => {
-  while (frameCache.size > FRAME_CACHE_LIMIT) {
-    const oldestKey = frameCache.keys().next().value as string | undefined
-    if (oldestKey === undefined) break
-    const url = frameCache.get(oldestKey)
-    if (url) URL.revokeObjectURL(url)
-    frameCache.delete(oldestKey)
-  }
-}
-
-const loadPreviewFrame = async () => {
-  const t = playheadSec.value
-  if (t === null) {
-    previewFrameUrl.value = ''
-    return
-  }
-  // 找当前时刻所在片段；落在时间轴最末尾时保持最后一段画面
-  let index = -1
-  for (let i = 0; i < clips.value.length; i += 1) {
-    const offset = clipOffsets.value[i] ?? 0
-    if (t >= offset && t < offset + clipDuration(clips.value[i])) {
-      index = i
-      break
-    }
-  }
-  if (index < 0 && clips.value.length > 0 && t >= totalDuration.value - 0.05) {
-    index = clips.value.length - 1
-  }
-  if (index < 0) {
-    previewFrameUrl.value = ''
-    return
-  }
-  const clip = clips.value[index]
-  const docId = String(clip.document_id || '').trim()
-  if (!docId) {
-    previewFrameUrl.value = ''
-    return
-  }
-  // 时间轴时刻 → 素材时刻（片段内相对位置 × speed + in_sec）
-  const within = Math.max(0, t - (clipOffsets.value[index] ?? 0))
-  const at = Number(clip.in_sec || 0) + within * (Number(clip.speed || 1) || 1)
-  const key = `${docId}@${at.toFixed(2)}`
-  const cached = frameCache.get(key)
-  if (cached) {
-    previewFrameUrl.value = cached
-    return
-  }
-  try {
-    const url = await fetchDocumentBlobUrl(
-      `/documents/${encodeURIComponent(docId)}/poster?at=${at.toFixed(2)}`,
-    )
-    frameCache.set(key, url)
-    trimFrameCache()
-    previewFrameUrl.value = url
-  } catch {
-    // 单帧失败静默：保留上一帧（拖动不中断）
-  }
-}
-
-const schedulePreviewFrame = () => {
-  if (previewTimer) clearTimeout(previewTimer)
-  previewTimer = setTimeout(() => {
-    void loadPreviewFrame()
-  }, 150)
-}
-
 // ── 时间刻度尺 + 播放头（剪映式定位）───────────────────────────────────
 const timelineStageRef = ref<HTMLElement | null>(null)
 const TRACK_LABEL_WIDTH = 52 // 与样式 .vd-track-name 宽度同源
@@ -352,7 +271,9 @@ const seekFromClientX = (clientX: number) => {
   const rect = stage.getBoundingClientRect()
   const seconds = (clientX - rect.left - CONTENT_OFFSET) / pxPerSec.value
   playheadSec.value = Math.min(Math.max(0, seconds), totalDuration.value)
-  schedulePreviewFrame()
+  if (!syncingFromPreview) {
+    void previewRef.value?.seek(playheadSec.value)
+  }
 }
 
 const beginPlayheadDrag = (event: PointerEvent) => {
@@ -622,12 +543,31 @@ const askAgent = () => {
 
 // ── 选择与参数面板 ──────────────────────────────────────────────────────────
 
+// ── 预览播放器（连续播放）：与播放头双向联动 ─────────────────────────
+const previewRef = ref<InstanceType<typeof TimelinePreview> | null>(null)
+const previewPlaying = ref(false)
+// 播放器驱动播放头时置位，避免"更新播放头 → 再 seek 播放器"的回环
+let syncingFromPreview = false
+
+const onPreviewTime = (seconds: number) => {
+  syncingFromPreview = true
+  playheadSec.value = seconds
+  Promise.resolve().then(() => {
+    syncingFromPreview = false
+  })
+}
+
+const onTogglePlay = () => {
+  previewRef.value?.toggle()
+}
+
 const select = (kind: typeof selection.value.kind, index: number) => {
   selection.value = { kind, index }
-  // 点选片段：播放头跳到该片段起点（监视器随即显示该片段画面——剪映式交互）
+  // 点选片段：播放头跳到该片段起点 + 播放器定位显示该片段画面（剪映式交互）
   if (kind === 'clip' && index >= 0) {
-    playheadSec.value = clipOffsets.value[index] ?? 0
-    schedulePreviewFrame()
+    const target = clipOffsets.value[index] ?? 0
+    playheadSec.value = target
+    void previewRef.value?.seek(target)
   }
 }
 
@@ -711,15 +651,26 @@ const fmt = (value: unknown, digits = 1) => {
       <p v-if="draft.last_error" class="vd-hint vd-hint-error">{{ draft.last_error }}</p>
 
       <!-- 时间轴 -->
-      <!-- 监视器：播放头拖到哪，看到哪（剪映式预览窗） -->
+      <!-- 监视器：连续播放预览（canvas 实时合成）+ 控制列 -->
       <div v-if="totalDuration > 0" class="vd-monitor">
         <div class="vd-monitor-stage">
-          <img v-if="previewFrameUrl" :src="previewFrameUrl" alt="" class="vd-monitor-img" />
-          <span v-else class="vd-monitor-idle">{{ t('workbench.videoDraft.monitorIdle') }}</span>
+          <TimelinePreview
+            ref="previewRef"
+            :plan="plan"
+            @time="onPreviewTime"
+            @playing="(value) => (previewPlaying = value)"
+          />
         </div>
-        <div class="vd-monitor-meta">
-          <span v-if="playheadSec !== null" class="vd-monitor-time">{{ fmt(playheadSec) }}s</span>
-          <span v-else class="vd-monitor-hint">{{ t('workbench.videoDraft.monitorHint') }}</span>
+        <div class="vd-monitor-side">
+          <span class="vd-monitor-time">{{ fmt(playheadSec ?? 0) }}s</span>
+          <button
+            type="button"
+            class="vd-btn vd-btn-primary vd-monitor-play"
+            @click="onTogglePlay"
+          >
+            {{ previewPlaying ? t('workbench.videoDraft.pause') : t('workbench.videoDraft.play') }}
+          </button>
+          <span class="vd-monitor-hint">{{ t('workbench.videoDraft.monitorHint') }}</span>
         </div>
       </div>
       <div class="vd-timeline-head">
@@ -1053,13 +1004,12 @@ const fmt = (value: unknown, digits = 1) => {
 
 /* ── 选中素材预览卡（「看得见」的大图） ─────────────────────────────── */
 /* ── 监视器（播放头预览窗） ─────────────────────────────────────────── */
-.vd-monitor { display: flex; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 12px; background: var(--aicss-surface-2, #f8fafc); }
-.vd-monitor-stage { width: 92px; height: 164px; flex: none; border-radius: 8px; overflow: hidden; background: #0b1020; display: flex; align-items: center; justify-content: center; }
-.vd-monitor-img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.vd-monitor-idle { font-size: 11px; color: rgba(255, 255, 255, 0.55); padding: 0 8px; text-align: center; line-height: 1.5; }
-.vd-monitor-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.vd-monitor-time { font-size: 16px; font-weight: 700; font-family: var(--aicss-font-mono, ui-monospace); color: var(--aicss-text, #111827); }
-.vd-monitor-hint { font-size: 12px; color: var(--aicss-text-2, #6b7280); }
+.vd-monitor { display: flex; align-items: stretch; gap: 12px; padding: 10px; border: 1px solid var(--aicss-border, #e5e7eb); border-radius: 12px; background: var(--aicss-surface-2, #f8fafc); }
+.vd-monitor-stage { width: 152px; height: 270px; flex: none; border-radius: 8px; overflow: hidden; background: #0b1020; }
+.vd-monitor-side { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 10px; min-width: 0; }
+.vd-monitor-time { font-size: 20px; font-weight: 700; font-family: var(--aicss-font-mono, ui-monospace); color: var(--aicss-text, #111827); }
+.vd-monitor-play { padding: 7px 18px; font-size: 13px; }
+.vd-monitor-hint { font-size: 11.5px; line-height: 1.6; color: var(--aicss-text-2, #6b7280); }
 .vd-inspector { border-top: 1px solid var(--aicss-border, #e5e7eb); padding-top: 10px; }
 .vd-inspector-title { margin: 0 0 10px; font-size: 13.5px; font-weight: 600; }
 .vd-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
