@@ -177,13 +177,25 @@ class KnowledgeBaseService(BaseService):
         - 知识库：合法 UUID → 校验归属；否则按名称在该账号的 user_content 库中查找
           （多个同名时优先系统预置成品库，避免误用用户手建的同名普通库）。
         - 素材：合法 UUID → 校验归属该库；否则按名称在该库内查找（取最新一条）。
+        - 知识库引用**缺失** + 素材是 UUID：素材 id 全局唯一，按其真实归属定位知识库
+          （校验该库属于当前账号）。场景：模型手写计划时漏填 items 级
+          knowledge_base_id（2026-10-16 实测：画中画 overlay 缺 kb 导致草稿渲染失败）；
+          名称无法全局定位，故仅 UUID 素材支持该分支。
 
         Raises:
             NotFoundException: 解析不到，异常文案列出可选项，便于模型自行纠正。
         """
+        doc_id = self._coerce_uuid(document_ref)
+
+        if not str(knowledge_base_ref or "").strip() and doc_id is not None:
+            document = self.get(KnowledgeDocument, doc_id)
+            if document is None:
+                raise NotFoundException("素材不存在：请提供有效的素材 id")
+            base = self.get_user_content_base(document.knowledge_base_id, account)
+            return base.id, document.id
+
         base_id = self.resolve_knowledge_base_ref(account, knowledge_base_ref)
 
-        doc_id = self._coerce_uuid(document_ref)
         if doc_id is not None:
             document = self.get(KnowledgeDocument, doc_id)
             if document is None or str(document.knowledge_base_id) != str(base_id):

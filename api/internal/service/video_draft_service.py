@@ -19,13 +19,14 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from injector import inject
 
 from internal.core.video.ffmpeg_finish import normalize_plan
 from internal.exception import NotFoundException, ValidateErrorException
 from internal.lib.helper import datetime_to_timestamp
-from internal.model import VideoDraft, VideoDraftRevision
+from internal.model import KnowledgeDocument, VideoDraft, VideoDraftRevision
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -253,6 +254,38 @@ class VideoDraftService(BaseService):
     def __init__(self, db: SQLAlchemy = None):
         self.db = db
 
+    # ── 引用补齐（单一实现：创建 / 编辑 / 渲染三处共用） ────────────── #
+
+    def fill_missing_item_knowledge_base(self, plan: dict, default_kb: str = "") -> None:
+        """补齐 plan 里**缺失**的 items 级 knowledge_base_id（原地修改）。
+
+        引用点：clips / overlays / audio.bgm。模型手写计划时常漏 items 级 kb
+        （2026-10-16 实测：画中画 overlay 缺 kb → 渲染报「缺少知识库信息」、草稿置
+        failed）。补齐优先级：① 按 document_id 查素材**真实归属**——跨库混用是常态
+        （实测同一草稿 clip 在「抄经佛歌素材库」而画中画在「视频创作素材」库），用单一
+        默认库猜测注入会注错；② 查不到（非 UUID / 已删除）时退 ``default_kb``。
+        """
+        refs: list[dict] = [x for x in (plan.get("clips") or []) if isinstance(x, dict)]
+        refs.extend(x for x in (plan.get("overlays") or []) if isinstance(x, dict))
+        bgm = (plan.get("audio") or {}).get("bgm")
+        if isinstance(bgm, dict):
+            refs.append(bgm)
+
+        fallback = str(default_kb or "").strip()
+        for item in refs:
+            if str(item.get("knowledge_base_id") or "").strip():
+                continue
+            kb = ""
+            try:
+                doc_uuid = UUID(str(item.get("document_id") or "").strip())
+            except (ValueError, TypeError, AttributeError):
+                doc_uuid = None
+            if doc_uuid is not None:
+                doc = self.get(KnowledgeDocument, doc_uuid)
+                if doc is not None:
+                    kb = str(doc.knowledge_base_id or "")
+            item["knowledge_base_id"] = kb or fallback
+
     # ── 读取 ──────────────────────────────────────────────────────────── #
 
     def get_owned_row(self, *, account_id: Any, draft_id: Any) -> VideoDraft:
@@ -347,14 +380,7 @@ class VideoDraftService(BaseService):
         if not isinstance(plan, dict) or not plan:
             raise ValidateErrorException("plan 不能为空（至少需要 clips）")
         candidate = copy.deepcopy(plan)
-        default_kb = str(knowledge_base_id or "").strip()
-        if default_kb:
-            for clip in candidate.get("clips") or []:
-                if isinstance(clip, dict) and not str(clip.get("knowledge_base_id") or "").strip():
-                    clip["knowledge_base_id"] = default_kb
-            bgm = (candidate.get("audio") or {}).get("bgm")
-            if isinstance(bgm, dict) and not str(bgm.get("knowledge_base_id") or "").strip():
-                bgm["knowledge_base_id"] = default_kb
+        self.fill_missing_item_knowledge_base(candidate, knowledge_base_id)
 
         try:
             normalized = normalize_plan(candidate)
@@ -408,6 +434,9 @@ class VideoDraftService(BaseService):
                 summaries.append(apply_edit_to_plan(candidate, edit))
             except ValidateErrorException as exc:
                 raise ValidateErrorException(f"edits[{index}]：{exc}") from None
+
+        # 模型新增的引用（如 append overlays）可能漏 items 级 kb：按素材真实归属补齐
+        self.fill_missing_item_knowledge_base(candidate)
 
         try:
             normalized = normalize_plan(candidate)
@@ -496,10 +525,15 @@ class VideoDraftService(BaseService):
             raise ValidateErrorException("该草稿正在渲染中，请稍候")
         self.update(draft, status="rendering", last_error="")
 
+        # 渲染前自愈：历史草稿可能缺 items 级 kb（旧创建路径漏注入）——按素材真实归属
+        # 补齐后渲染（不落库：自愈只补缺失引用字段，不改变用户可见的编辑语义）
+        render_plan = copy.deepcopy(draft.plan or {})
+        self.fill_missing_item_knowledge_base(render_plan)
+
         result = VideoEditService().render_finish_plan(
             account=account,
             knowledge_base_id="",  # plan 自包含（创建时已注入缺省知识库）
-            plan=draft.plan or {},
+            plan=render_plan,
             name=draft.title or "",
         )
 
