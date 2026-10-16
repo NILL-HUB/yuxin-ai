@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { getDesktopDeviceId } from '@/config'
 import {
   assistantAgentChat,
   assistantAgentGenerateIntroduction,
@@ -33,8 +34,15 @@ export const useAssistantAgentChat = () => {
   ) => {
     // 会话级设备绑定（P0）：由设备列表页经 /home?device_id=… 下传；
     // 查询参数存在时随每次请求透传（空串=解绑），不存在时保持不改动。
+    // 桌面端**默认绑定本机**（2026-10-17）：桌面上的对话面向本机执行
+    // （渲染/文件/本机库产物落盘）；手机控制本机仍走显式选择设备。
     const rawDeviceId = route.query.device_id
-    const deviceId = typeof rawDeviceId === 'string' ? rawDeviceId : undefined
+    const deviceId =
+      typeof rawDeviceId === 'string'
+        ? rawDeviceId
+        : getDesktopDeviceId() !== ''
+          ? getDesktopDeviceId()
+          : undefined
     try {
       activeRequestCount.value += 1
       await assistantAgentChat(

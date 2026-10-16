@@ -77,6 +77,20 @@ type DesktopRuntimeConfig = {
   apiBase?: string
   socketUrl?: string
   socketPath?: string
+  /** 桌面环境标识 + 本机设备 id（桌面壳注入；web/手机为空） */
+  deviceId?: string
+}
+
+/** 本机设备 id（桌面端专属）；web/手机返回空串。
+
+**单一权威**：请求头 X-Device-Id（本地知识库=设备私有可见性）、创建本机库、
+对话默认绑定本机设备三处都从这里取值——散落读取会让“桌面环境判定”漂移。
+*/
+export const getDesktopDeviceId = (): string => {
+  if (typeof window === 'undefined') return ''
+  const cfg = (window as unknown as { __DESKTOP_CONFIG__?: DesktopRuntimeConfig })
+    .__DESKTOP_CONFIG__
+  return String(cfg?.deviceId || '').trim()
 }
 
 const resolveDesktopOverride = (): DesktopRuntimeConfig | null => {

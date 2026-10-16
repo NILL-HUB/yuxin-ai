@@ -162,7 +162,10 @@ class VideoAssetCleanTool(BaseTool):
         local_device_id = ""
         try:
             if str(getattr(base, "storage_location", "") or "cloud") == "local":
-                root_result = resolve_local_kb_root(account_id=account_id)
+                root_result = resolve_local_kb_root(
+                    account_id=account_id,
+                    explicit_root=str(getattr(base, "local_root", "") or ""),
+                )
                 if not root_result.get("ok"):
                     return json.dumps(
                         {

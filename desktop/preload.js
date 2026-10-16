@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   setCredential: (token) => ipcRenderer.invoke('desktop:set-credential', token),
   clearCredential: () => ipcRenderer.invoke('desktop:clear-credential'),
   registerDevice: () => ipcRenderer.invoke('desktop:register-device'),
+  // 目录选择器（创建本机知识库时选存储目录）
+  pickDirectory: () => ipcRenderer.invoke('desktop:pick-directory'),
   // 平台登录态（小红书等）：扫码窗口采集 → 服务端加密存储；后续任务带登录态执行
   // wait=false：打开即返回，调用方改为轮询登录态/二维码（对话内动作卡用）
   platformLogin: (platform, options) =>

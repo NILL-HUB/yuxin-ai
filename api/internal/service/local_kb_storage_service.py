@@ -58,8 +58,14 @@ def _resolve_endpoint(account_id: Any, *, device_id: str = "") -> tuple[str, str
     return str(bridge_url).rstrip("/") + "/localfile", bridge_token
 
 
-def resolve_local_kb_root(*, account_id: Any, device_id: str = "") -> dict[str, Any]:
+def resolve_local_kb_root(
+    *, account_id: Any, device_id: str = "", explicit_root: str = ""
+) -> dict[str, Any]:
     """取该设备上的本地库根目录（不存在时由桌面端创建）。
+
+    ``explicit_root``：该知识库的**自定义存储目录**（`knowledge_base.local_root`，
+    2026-10-17 用户设计：建本机库时可选）——非空时直接返回它（仍要求设备在线，
+    因为后续读写要经 bridge）；空时返回并创建桌面端默认根。
 
     Returns:
         `{ok, root, device_id}` 或 `{ok: False, unavailable|error}`。
@@ -75,6 +81,10 @@ def resolve_local_kb_root(*, account_id: Any, device_id: str = "") -> dict[str, 
             ),
         }
     endpoint, token = resolved
+    custom_root = str(explicit_root or "").strip()
+    if custom_root:
+        # 自定义根：不调 op=root（那是默认目录）；设备可达性已由 _resolve_endpoint 校验
+        return {"ok": True, "root": custom_root, "device_id": str(device_id or "").strip()}
     try:
         result = _post_local_file(
             endpoint=endpoint, token=token, payload={"op": "root"}, timeout=_DELETE_TIMEOUT_SEC
@@ -87,7 +97,9 @@ def resolve_local_kb_root(*, account_id: Any, device_id: str = "") -> dict[str, 
     return {"ok": True, "root": str(result.get("root") or ""), "device_id": str(result.get("device_id") or "")}
 
 
-def read_local_kb_file(*, account_id: Any, path: str, device_id: str = "") -> dict[str, Any]:
+def read_local_kb_file(
+    *, account_id: Any, path: str, device_id: str = "", root: str = ""
+) -> dict[str, Any]:
     """按需读取本地库文件字节（仅解析/预览等临时用途；原文件不上云）。"""
     target = str(path or "").strip()
     if not target:
@@ -104,7 +116,7 @@ def read_local_kb_file(*, account_id: Any, path: str, device_id: str = "") -> di
         result = _post_local_file(
             endpoint=endpoint,
             token=token,
-            payload={"op": "read", "path": target},
+            payload={"op": "read", "path": target, **({"root": root.strip()} if str(root or "").strip() else {})},
             timeout=_READ_TIMEOUT_SEC,
         )
     except Exception as exc:  # noqa: BLE001
@@ -122,7 +134,9 @@ def read_local_kb_file(*, account_id: Any, path: str, device_id: str = "") -> di
     return {"ok": True, "content": content, "size_bytes": len(content), "path": target}
 
 
-def delete_local_kb_file(*, account_id: Any, path: str, device_id: str = "") -> dict[str, Any]:
+def delete_local_kb_file(
+    *, account_id: Any, path: str, device_id: str = "", root: str = ""
+) -> dict[str, Any]:
     """删除本地库文件（移入**本机回收站**，用户可恢复）。"""
     target = str(path or "").strip()
     if not target:
@@ -135,7 +149,7 @@ def delete_local_kb_file(*, account_id: Any, path: str, device_id: str = "") -> 
         result = _post_local_file(
             endpoint=endpoint,
             token=token,
-            payload={"op": "delete", "path": target},
+            payload={"op": "delete", "path": target, **({"root": root.strip()} if str(root or "").strip() else {})},
             timeout=_DELETE_TIMEOUT_SEC,
         )
     except Exception as exc:  # noqa: BLE001

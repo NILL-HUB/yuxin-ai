@@ -126,6 +126,8 @@ export const useCreateOrUpdateKnowledgeBase = () => {
     partition_mode: 'none' as PartitionMode,
     // 存储位置：新建与更新都可选（后端支持建后切换——只影响后续新内容落点）
     storage_location: 'cloud' as 'cloud' | 'local',
+    // 本机库自定义存储目录（空=桌面端默认目录；桌面端创建时可选）
+    local_root: '',
   }
   const form = ref(defaultForm)
   const formRef = ref<InstanceType<typeof Form>>()
@@ -158,6 +160,7 @@ export const useCreateOrUpdateKnowledgeBase = () => {
           base_type: form.value.base_type,
           partition_mode: form.value.partition_mode,
           storage_location: form.value.storage_location,
+          local_root: form.value.storage_location === 'local' ? form.value.local_root : '',
         })
         Message.success(resp.message)
       }

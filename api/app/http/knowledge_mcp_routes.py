@@ -34,6 +34,21 @@ def _get_service(cls):
     return _support._get_service(cls)
 
 
+# 用户端知识库「单库路径」：/space/knowledge-bases/<uuid>[/...]（列表路径无 uuid，不匹配）
+import re as _re
+
+_KB_BASE_PATH_RE = _re.compile(r"^/space/knowledge-bases/([0-9a-fA-F-]{36})(?:/|$)")
+
+
+def _request_device_id() -> str:
+    """请求方设备标识（桌面端经 X-Device-Id 头自报；web/手机为空）。
+
+    本地知识库 = **设备私有**（2026-10-17 用户设计）：用户端按该头过滤可见性；
+    Agent 链路不走 HTTP（工具直查 service），跨设备访问不受此限制。
+    """
+    return str(request.headers.get("X-Device-Id") or "").strip()
+
+
 async def _resolve_confirmation_actor():
     """解析工具确认主体：统一要求登录（WebApp 游客通道已下线）。"""
     return await _resolve_account()
@@ -436,6 +451,38 @@ def register_routes(quart_app):
         )
         return _ok(summary)
 
+    @quart_app.before_request
+    async def _guard_kb_local_visibility():
+        """本地知识库**设备可见性**守门（只作用于用户端单库路径）。
+
+        规则（2026-10-17 用户设计）：`storage_location=local` 的库仅对其**归属
+        设备**可见——请求方设备（X-Device-Id）不匹配（含 web/手机无本机身份）
+        一律 404、不泄漏存在性；云端库不受限。Agent 链路（工具/检索）直查
+        service、不经本中间件——「手机端控制本机，小钰能找到本机内容」成立。
+        """
+        match = _KB_BASE_PATH_RE.match(request.path)
+        if not match:
+            return None
+        from internal.model import KnowledgeBase
+        from internal.service import KnowledgeBaseService
+
+        try:
+            base = await _to_thread(
+                _get_service(KnowledgeBaseService).get, KnowledgeBase, UUID(match.group(1))
+            )
+        except Exception:
+            # 解析失败一律放行到端点（由端点按既有鉴权/404 语义处理，避免误伤）
+            return None
+        if base is None:
+            return None
+        if str(getattr(base, "storage_location", "") or "cloud") != "local":
+            return None
+        device_id = _request_device_id()
+        owner_device = str(getattr(base, "local_device_id", "") or "")
+        if device_id and owner_device and device_id == owner_device:
+            return None
+        return _json_resp(code="not_found", message="知识库不存在", data={}, status=404)
+
     @quart_app.get("/space/knowledge-bases")
     async def async_get_knowledge_bases_with_page() -> Response:
         """async 获取用户端知识库分页列表。"""
@@ -452,7 +499,10 @@ def register_routes(quart_app):
             search_word=_field(request.args.get("search_word"), None),
         )
         knowledge_bases, paginator = await _to_thread(
-            _get_service(KnowledgeBaseService).list_user_content_bases, req, account
+            _get_service(KnowledgeBaseService).list_user_content_bases,
+            req,
+            account,
+            requester_device_id=_request_device_id(),
         )
         resp = GetKnowledgeBasesWithPageResp(many=True)
         return _ok({"list": resp.dump(knowledge_bases), "paginator": asdict(paginator)})
@@ -475,6 +525,15 @@ def register_routes(quart_app):
                 data={"name": ["知识库名称不能为空"]},
                 status=400,
             )
+        storage_location = str(payload.get("storage_location") or "cloud").strip().lower()
+        request_device_id = _request_device_id()
+        if storage_location == "local" and not request_device_id:
+            # 本机库必须知道"落在哪台设备"——web/手机无本机身份，不能建
+            return _err(
+                "validate_error",
+                "本机知识库需要桌面客户端在线创建（内容存在你的电脑上）",
+                400,
+            )
         req = SimpleNamespace(
             name=_field(name),
             description=_field(str(payload.get("description") or "")),
@@ -483,7 +542,10 @@ def register_routes(quart_app):
             partition_mode=_field(str(payload.get("partition_mode") or "none")),
             # 存储位置（cloud/local）：**必须透传**——service 读 req.storage_location，
             # 漏了这一层会静默落成默认 cloud（2026-10-17 实测：建"本机"库落成云端）
-            storage_location=_field(str(payload.get("storage_location") or "cloud")),
+            storage_location=_field(storage_location),
+            # 本地库：归属设备=创建方设备；自定义目录（空=桌面端默认根）
+            local_device_id=_field(request_device_id if storage_location == "local" else ""),
+            local_root=_field(str(payload.get("local_root") or "") if storage_location == "local" else ""),
         )
         await _to_thread(
             _get_service(KnowledgeBaseService).create_user_content_base_with_req,

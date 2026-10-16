@@ -533,7 +533,11 @@ class VideoEditService:
         try:
             target_base = _injector.get(KnowledgeBaseService).get_or_create_render_output_base(account)
             if str(getattr(target_base, "storage_location", "") or "cloud") == "local":
-                root_result = resolve_local_kb_root(account_id=account_id)
+                root_result = resolve_local_kb_root(
+                    account_id=account_id,
+                    # 库级自定义目录（建库时可选；空=桌面端默认根）
+                    explicit_root=str(getattr(target_base, "local_root", "") or ""),
+                )
                 if not root_result.get("ok"):
                     return {
                         "ok": False,

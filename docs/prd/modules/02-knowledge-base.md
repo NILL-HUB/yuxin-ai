@@ -1054,3 +1054,20 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 路由透传 + Resp 返回 + 前端模型（含请求类型）/列表徽标/创建与编辑弹窗/切换说明，
 并以真实链路验收（创建 local → 列表 local → 切换 cloud → 详情 cloud；弹窗回填
 local + 说明文案渲染）。
+### 12.1 设备归属与可见性（2026-10-17 用户设计，同一批落地）
+
+**语义**（用户原话归纳）：本地知识库 = **设备私有**——「换了设备之后就应该看不到了」；
+云端库全设备可见；**但**「在其他设备上控制当前设备工作时，Agent 是可以正常看见这些东西的」
+（手机端对本机下指令，小钰能找到本机内容）。
+
+| 维度 | 规则 | 实现 |
+| --- | --- | --- |
+| 数据 | `knowledge_base.local_device_id`（归属设备，空=遗留/云端）+ `local_root`（自定义目录）+ 索引 `local_device_id` | 迁移 `b7d1e2f3a4c5` |
+| 设备身份 | 桌面壳把 `deviceId` 注入 `window.__DESKTOP_CONFIG__`（`toDesktopConfig`）；前端所有请求带 **`X-Device-Id`** 头（`utils/request.ts` 三处 header 构造；取值收敛 `config.getDesktopDeviceId()` 单一权威） | web/手机无本机身份 ⇒ 无此头 |
+| UI 可见性 | **列表**：`storage_location != local OR local_device_id == 请求设备`（**空设备不放行任何本地库**——含归属为空的遗留库，防 `== ''` 误匹配）；**单库任意路径**：`before_request` 中间件按 `/space/knowledge-bases/<uuid>` 匹配 → 本地库设备不匹配即 404（不泄漏存在性） | `list_user_content_bases(requester_device_id=…)`；`_guard_kb_local_visibility` |
+| 创建 | 本机库**必须**带本机身份（`X-Device-Id` 为空 → 400「需在桌面客户端创建」）；归属设备=创建方设备；`local_root` 可选（桌面目录对话框，空=默认根） | 创建路由 + `local_device_id/local_root` 透传（service `_create_base` 落库） |
+| **Agent 视角** | **不经 HTTP**（工具/检索直查 service）——**跨设备可访问**：手机端会话绑定目标设备后，小钰能列出/检索/处理该设备的本地库与文件（bridge 按会话设备解析，`resolve_desktop_bridge(device_id=…)` 不回退） | 这正是「UI 过滤 vs Agent 可达」的分层——**刻意不做服务层全局限** |
+| 遗留数据 | 上线前的本地库（无归属）一次性回填为该账号**最近在线设备**；账号无设备记录则保持空（此后一律不可见，安全默认） | 迁移 `c8e2f3a4b5d6` |
+| 库级目录 | 落盘/读写以 `local_root` 为根：`resolve_local_kb_root(explicit_root=…)` 优先返回自定义根；bridge 的 read/delete 以 `payload.root`（缺省默认根）做**越界校验**——本地库文件永不越出其根 | `local_kb_storage_service`；调用方（渲染 persist_dir、资产清理）传 `base.local_root` |
+
+**端到端验收矩阵（真实 API，2026-10-17）**：web（无头）建本机库 → 拒绝；桌面设备建（带自定义目录）→ 成功且落库；桌面列表可见 2 个本机库 / web 列表可见 **0**；web 详情 **404** / 桌面详情 200；回填后老库对桌面可见、对 web 不可见。

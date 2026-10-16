@@ -45,6 +45,15 @@ class KnowledgeBase(Base):
     storage_location = Column(
         String(16), nullable=False, server_default=text("'cloud'::character varying")
     )
+    # 本机库的**归属设备**（2026-10-17 用户设计）：本地库 = 设备私有——用户端按请求
+    # 设备过滤可见性（换设备看不到）；Agent 经会话绑定设备仍可跨设备访问（"手机端
+    # 控制本机"时小钰能找到本机内容）。空串 = 未记录 / 云端库。
+    local_device_id = Column(
+        String(128), nullable=False, server_default=text("''::character varying")
+    )
+    # 本机库的自定义存储根目录（空串 = 桌面端默认根，见 local_kb_storage_service）。
+    # 桌面端读写该库文件时以它为根做越界校验（bridge 的 root 参数）。
+    local_root = Column(Text, nullable=False, server_default=text("''::text"))
     # 分区模式：none / date_month / date_day / custom
     partition_mode = Column(String(32), nullable=False, server_default=text("'none'::character varying"))
     owner_account_id = Column(UUID, ForeignKey("account.id"), nullable=True)

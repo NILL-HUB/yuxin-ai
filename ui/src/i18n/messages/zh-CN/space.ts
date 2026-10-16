@@ -196,6 +196,11 @@ export default  {
       local: '本机',
       localHint: '内容存在你自己的电脑上（需桌面客户端在线访问）',
       hint: '本机：新内容存到你电脑上，需要桌面客户端在线；切换只影响后续新内容，不搬动已有文件',
+      desktopOnly: '本机知识库需在桌面客户端创建（内容存在你的电脑上）',
+      dirLabel: '存储目录',
+      defaultDir: '默认目录（桌面端统一位置）',
+      pickDir: '选择目录',
+      resetDir: '恢复默认',
     },
       modal: {
         createTitle: '新建知识库',

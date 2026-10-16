@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, safeStorage, Notification, session, Menu, screen } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, safeStorage, Notification, session, Menu, screen, dialog } = require('electron')
 const { spawn, execSync } = require('child_process')
 const net = require('net')
 const crypto = require('crypto')
@@ -621,16 +621,20 @@ async function publishToPlatform(payload) {
 
 async function handleLocalFileRequest(payload) {
   const op = String((payload && payload.op) || '').trim().toLowerCase()
-  const root = resolveLocalKbRoot(app.getPath('documents'))
-  if (!root) return { ok: false, error: 'documents_dir_unavailable' }
+  const defaultRoot = resolveLocalKbRoot(app.getPath('documents'))
+  if (!defaultRoot) return { ok: false, error: 'documents_dir_unavailable' }
+  // 本机库可指定自定义存储目录（knowledge_base.local_root，2026-10-17）：
+  // payload.root 优先——越界校验与读写都以它为根；缺省用桌面端默认目录
+  const customRoot = String((payload && payload.root) || '').trim()
+  const root = customRoot || defaultRoot
 
   if (op === 'root') {
     try {
-      fs.mkdirSync(root, { recursive: true })
+      fs.mkdirSync(defaultRoot, { recursive: true })
     } catch (err) {
       return { ok: false, error: `创建本地库目录失败：${err && err.message}` }
     }
-    return { ok: true, root, device_id: bridgeAccessInfo ? bridgeAccessInfo.deviceId : '' }
+    return { ok: true, root: defaultRoot, device_id: resolveDesktopDeviceId() }
   }
 
   const targetPath = String((payload && payload.path) || '').trim()
@@ -825,6 +829,19 @@ async function clearPlatformSession(platformKey) {
   return { ok: serverOk, platform: key, reason: serverReason }
 }
 
+function resolveDesktopDeviceId() {
+  // 本机设备标识（同步可读）：bridgeAccessInfo 就绪后用它的值；preload 早期
+  // sendSync 阶段 bridgeAccessInfo 可能尚未初始化，直接读 device-id 文件兜底。
+  try {
+    if (bridgeAccessInfo && bridgeAccessInfo.deviceId) return bridgeAccessInfo.deviceId
+    const filePath = deviceIdFilePath || path.join(app.getPath('userData'), 'device-id')
+    return loadOrCreateDeviceId({ filePath }) || ''
+  } catch (err) {
+    console.warn(`[desktop] 解析本机 device_id 失败：${err && err.message}`)
+    return ''
+  }
+}
+
 function toDesktopConfig(serverCfg) {
   const serverCfgSafe = serverCfg || {}
   const origin = String(serverCfgSafe.api_origin || '').replace(/\/+$/, '')
@@ -836,6 +853,9 @@ function toDesktopConfig(serverCfg) {
     socketUrl: origin,
     socketPath: `${prefix}/socket.io`,
     appName: serverCfgSafe.app_name || '钰见我',
+    // 桌面环境标识 + 设备身份：前端据此（a）判定"可创建本机知识库"，
+    // （b）给请求带 X-Device-Id（本地库=设备私有可见性，2026-10-17）
+    deviceId: resolveDesktopDeviceId(),
   }
 }
 
@@ -1374,6 +1394,18 @@ app.whenReady().then(async () => {
     }
     return desktopConfigCache || cached
   })
+  // 目录选择器（创建本机知识库的"存储目录"用；桌面端专属能力）
+  ipcMain.handle('desktop:pick-directory', async () => {
+    const result = await dialog.showOpenDialog({
+      title: '选择知识库存储目录',
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return { ok: false, cancelled: true }
+    }
+    return { ok: true, path: result.filePaths[0] }
+  })
+
   ipcMain.handle('desktop:get-credential', () => (credentialStore ? credentialStore.load() : null))
   ipcMain.handle('desktop:set-credential', async (_event, token) => {
     if (credentialStore && typeof token === 'string' && token) {

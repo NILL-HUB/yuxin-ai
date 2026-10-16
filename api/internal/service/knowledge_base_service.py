@@ -6,6 +6,7 @@ from uuid import UUID
 from internal.context import current_app
 from injector import inject
 from sqlalchemy import desc, asc, func
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from werkzeug.datastructures import FileStorage
 
@@ -92,6 +93,8 @@ class KnowledgeBaseService(BaseService):
         base_type: str = KnowledgeBaseType.MIXED.value,
         partition_mode: str = PartitionMode.NONE.value,
         storage_location: str = StorageLocation.CLOUD.value,
+        local_device_id: str = "",
+        local_root: str = "",
     ) -> KnowledgeBase:
         if operation_context != OperationContext.USER.value:
             raise ForbiddenException("用户资料库必须在普通用户上下文创建")
@@ -117,6 +120,8 @@ class KnowledgeBaseService(BaseService):
             base_type=base_type,
             partition_mode=partition_mode,
             storage_location=storage_location,
+            local_device_id=local_device_id,
+            local_root=local_root,
         )
 
     def create_user_memory_base(
@@ -389,6 +394,8 @@ class KnowledgeBaseService(BaseService):
         base_type: str = KnowledgeBaseType.MIXED.value,
         partition_mode: str = PartitionMode.NONE.value,
         storage_location: str = StorageLocation.CLOUD.value,
+        local_device_id: str = "",
+        local_root: str = "",
     ) -> KnowledgeBase:
         if not name or not name.strip():
             raise ValidateErrorException("知识库名称不能为空")
@@ -418,6 +425,8 @@ class KnowledgeBaseService(BaseService):
             operation_context=operation_context,
             visibility_scope=visibility_scope,
             created_from=created_from,
+            local_device_id=str(local_device_id or "").strip(),
+            local_root=str(local_root or "").strip(),
             settings={"operation_context": operation_context},
         )
 
@@ -891,6 +900,9 @@ class KnowledgeBaseService(BaseService):
             base_type=self._req_value(req, "base_type", KnowledgeBaseType.MIXED.value),
             partition_mode=self._req_value(req, "partition_mode", PartitionMode.NONE.value),
             storage_location=self._req_value(req, "storage_location", StorageLocation.CLOUD.value),
+            # 本地库归属设备与自定义目录（2026-10-17 用户设计；设备为空时路由层已拒绝）
+            local_device_id=self._req_value(req, "local_device_id", ""),
+            local_root=self._req_value(req, "local_root", ""),
         )
 
         # 2.将图标 URL 写入 settings JSONB 字段
@@ -917,8 +929,15 @@ class KnowledgeBaseService(BaseService):
             self,
             req: GetKnowledgeBasesWithPageReq,
             account: Account,
+            requester_device_id: str = "",
     ) -> tuple[list[KnowledgeBase], Paginator]:
-        """分页查询当前用户的 user_content 知识库列表"""
+        """分页查询当前用户的 user_content 知识库列表。
+
+        **设备可见性（2026-10-17 用户设计）**：本地库 = 设备私有——只列给
+        「请求方设备 == 库归属设备」；云端库全设备可见。requester_device_id 为空
+        （web/手机等无本机身份）时本地库一律不列出（"换设备看不到"）。
+        Agent 侧不走本方法（工具直查，可跨设备访问——"手机控制本机"场景）。
+        """
         # 1.构建分页查询器
         paginator = Paginator(db=self.db, req=req)
 
@@ -927,6 +946,18 @@ class KnowledgeBaseService(BaseService):
             KnowledgeBase.owner_account_id == account.id,
             KnowledgeBase.knowledge_scope == KnowledgeScope.USER_CONTENT.value,
         ]
+        # 2.1 设备可见性过滤：云端放行；本地库须归属设备精确匹配——**空设备
+        # （web/手机）不放行任何本地库**（含归属为空的遗留库，避免 `== ''` 误匹配）
+        device = str(requester_device_id or "").strip()
+        if device:
+            filters.append(
+                or_(
+                    KnowledgeBase.storage_location != StorageLocation.LOCAL.value,
+                    KnowledgeBase.local_device_id == device,
+                )
+            )
+        else:
+            filters.append(KnowledgeBase.storage_location != StorageLocation.LOCAL.value)
         if req.search_word.data:
             filters.append(
                 KnowledgeBase.name.ilike(f"%{escape_like_pattern(req.search_word.data)}%")

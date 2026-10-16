@@ -13,6 +13,7 @@ import {
 } from '@/hooks/use-knowledge-base'
 import { deleteKnowledgeBase } from '@/services/knowledge-base'
 import AppTag from '@/components/AppTag.vue'
+import { getDesktopDeviceId } from '@/config'
 import RecycleBinDeleteModal from '@/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import ExternalDataSourceModal from './components/ExternalDataSourceModal.vue'
 import { useUploadImage } from '@/hooks/use-upload-file'
@@ -204,7 +205,28 @@ const handleUpdate = (dataset_id: string) => {
     // 存储位置可编辑（建后切换）：回填当前值供用户修改
     form.value.storage_location =
       (dataset.value.storage_location as 'cloud' | 'local') || 'cloud'
+    // 本机库目录仅展示（更新接口不改目录）
+    form.value.local_root = String((dataset.value as { local_root?: string }).local_root || '')
   })
+}
+
+// 「本机」知识库仅桌面端可建（内容存在本机；web/手机无本机身份，后端也会拒绝）
+const isDesktopEnv = computed(() => getDesktopDeviceId() !== '')
+
+// 选择本机库的自定义存储目录（桌面端目录对话框；取消则保持原值）
+const pickStorageDir = async () => {
+  const bridge = (
+    window as unknown as {
+      yujianwoDesktop?: {
+        pickDirectory?: () => Promise<{ ok: boolean; path?: string; cancelled?: boolean }>
+      }
+    }
+  ).yujianwoDesktop
+  if (!bridge?.pickDirectory) return
+  const result = await bridge.pickDirectory()
+  if (result?.ok && result.path) {
+    form.value.local_root = result.path
+  }
 }
 
 // 5.1 定义新建知识库处理器
@@ -220,6 +242,7 @@ const handleCreate = () => {
     form.value.base_type = 'mixed'
     form.value.partition_mode = 'none'
     form.value.storage_location = 'cloud'
+    form.value.local_root = ''
   })
 }
 
@@ -574,15 +597,43 @@ const handleCardClick = (datasetId: string) => {
               :placeholder="t('space.datasets.modal.descriptionPlaceholder')"
             />
           </a-form-item>
-          <!-- 存储位置：云端 / 本机（建后仍可切换——只影响后续新内容落点） -->
+          <!-- 存储位置：云端 / 本机（建后仍可切换——只影响后续新内容落点）；
+               「本机」仅桌面端可选（内容存在本机，web/手机无本机身份） -->
           <a-form-item field="storage_location" :label="t('space.datasets.storage.label')">
             <a-radio-group v-model="form.storage_location" data-testid="kb-storage-location">
               <a-radio value="cloud">{{ t('space.datasets.storage.cloud') }}</a-radio>
-              <a-radio value="local">{{ t('space.datasets.storage.local') }}</a-radio>
+              <a-radio value="local" :disabled="!isDesktopEnv">
+                {{ t('space.datasets.storage.local') }}
+              </a-radio>
             </a-radio-group>
             <template #extra>
-              <span class="dataset-storage-hint">{{ t('space.datasets.storage.hint') }}</span>
+              <span class="dataset-storage-hint">
+                {{ isDesktopEnv ? t('space.datasets.storage.hint') : t('space.datasets.storage.desktopOnly') }}
+              </span>
             </template>
+          </a-form-item>
+          <!-- 本机库存储目录：留空用默认目录；桌面端可选自定义目录 -->
+          <a-form-item
+            v-if="isDesktopEnv && form.storage_location === 'local'"
+            field="local_root"
+            :label="t('space.datasets.storage.dirLabel')"
+          >
+            <div class="dataset-storage-dir">
+              <span class="dataset-storage-dir-path" :title="form.local_root">
+                {{ form.local_root || t('space.datasets.storage.defaultDir') }}
+              </span>
+              <button type="button" class="kb-btn kb-btn-ghost" @click="pickStorageDir">
+                {{ t('space.datasets.storage.pickDir') }}
+              </button>
+              <button
+                v-if="form.local_root"
+                type="button"
+                class="kb-btn kb-btn-ghost"
+                @click="form.local_root = ''"
+              >
+                {{ t('space.datasets.storage.resetDir') }}
+              </button>
+            </div>
           </a-form-item>
           <!-- 板块类型：决定允许上传的媒体类型（服务端硬约束），仅新建时可选 -->
           <a-form-item field="base_type" :label="t('space.datasets.modal.baseTypeLabel')">
@@ -980,6 +1031,25 @@ const handleCardClick = (datasetId: string) => {
   font-size: 12px;
   color: var(--aicss-muted);
   line-height: 1.6;
+}
+.dataset-storage-dir {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dataset-storage-dir-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--aicss-text-2, #6b7280);
+  background: var(--aicss-surface-2, #f8fafc);
+  border: 1px solid var(--aicss-border, #e5e7eb);
+  border-radius: 8px;
+  padding: 6px 10px;
 }
 .dataset-meta {
   color: var(--aicss-muted);

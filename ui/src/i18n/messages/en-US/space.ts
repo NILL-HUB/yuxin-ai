@@ -202,6 +202,11 @@ export default  {
       local: 'On my computer',
       localHint: 'Stored on your own computer (desktop client must be online)',
       hint: 'Local: new content goes to your computer and needs the desktop client online; switching only affects new content, existing files stay where they are',
+      desktopOnly: 'Local knowledge bases must be created in the desktop client (content lives on your computer)',
+      dirLabel: 'Storage folder',
+      defaultDir: 'Default folder (desktop default location)',
+      pickDir: 'Choose folder',
+      resetDir: 'Use default',
     },
       modal: {
         createTitle: 'Create Dataset',

@@ -35,6 +35,8 @@ export type CreateKnowledgeBaseRequest = {
   partition_mode?: PartitionMode
   /** 存储位置（缺省 cloud）：local=内容存本机（需桌面客户端在线） */
   storage_location?: 'cloud' | 'local'
+  /** 本机库自定义存储目录（空=桌面端默认目录；仅创建、仅本机库） */
+  local_root?: string
 }
 
 // 更新知识库请求结构
