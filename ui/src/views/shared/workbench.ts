@@ -1,12 +1,15 @@
 /**
- * 工作台（右侧通用面板）状态：单例响应式，供任意入口打开/关闭作业面。
+ * 工作台（右侧通用多功能侧边栏）状态：单例响应式，供任意入口打开/导航作业面。
  *
- * 设计（2026-10-15 与用户确认）：
+ * 设计（2026-10-16 重构，参考 ZCode 侧栏模型）：
  * - 工作台是**通用容器**，所有「大型可视化作业」都在上面展示（出片草稿 / 文件预览 /
- *   图片查看与编辑 / 以及后续的图文卡片、发布实时画面等）；
+ *   图片查看与编辑 / 后续的文档·表格·PPT·PDF 预览等）；
+ * - **导航栈**：`stack` 末位为当前作业面，长度 >1 时容器头部显示「返回」——
+ *   「我的草稿 → 某草稿详情」这类层级导航用 `pushWorkbench` 压栈、`workbenchBack` 弹栈；
+ *   工具声明/外部跳转用 `openWorkbench`（**重置栈**，语义是"切到新作业"而非"进入子页"）；
  * - 打开协议与对话内 `user_action` 同一条机制：「工具声明 → 进度载荷 → 前端渲染」——
  *   工具结果含 `workbench={type,id,...}` 时，前端在**终态**自动打开对应作业面；
- * - 同作业面幂等：同一 type:id 已打开时不重开（只更新数据），避免流式期间抖动。
+ * - 同作业面幂等：栈顶已是该 type:id 时不重开（只更新数据），避免流式期间抖动。
  */
 import { reactive } from 'vue'
 
@@ -32,20 +35,61 @@ export type WorkbenchPayload = {
 
 export const workbenchState = reactive({
   open: false,
-  payload: null as WorkbenchPayload | null,
-  /** 已处理过的作业面键（type:id），用于「同作业面幂等」 */
-  activeKey: '',
+  /** 导航栈：末位为当前作业面；长度 > 1 表示容器头部应显示「返回」 */
+  stack: [] as WorkbenchPayload[],
 })
 
 const keyOf = (payload: WorkbenchPayload) =>
   `${String(payload.type || '')}:${String(payload.id || payload.document_id || '')}`
 
-/** 打开（或更新）工作台到指定作业面。 */
+/** 当前作业面（栈顶）；栈空返回 null。 */
+export const currentWorkbench = (): WorkbenchPayload | null =>
+  workbenchState.stack.length > 0
+    ? workbenchState.stack[workbenchState.stack.length - 1]
+    : null
+
+/** 栈顶作业面键（type:id）——「同作业面不重开」的判据。 */
+export const currentWorkbenchKey = (): string => {
+  const top = currentWorkbench()
+  return top ? keyOf(top) : ''
+}
+
+/** 是否可返回（栈深 > 1）。 */
+export const canWorkbenchBack = (): boolean => workbenchState.stack.length > 1
+
+/**
+ * **切到**指定作业面（重置导航栈）。
+ *
+ * 适用：工具声明（对话内自动打开）、外部跳转——语义是"展示这个作业"，
+ * 不保留来路（用户关掉/再开浮标不会回到上一个作业面）。
+ */
 export const openWorkbench = (payload: WorkbenchPayload | null | undefined) => {
   if (!payload || !String(payload.type || '').trim()) return
-  workbenchState.payload = { ...payload }
-  workbenchState.activeKey = keyOf(payload)
+  workbenchState.stack = [{ ...payload }]
   workbenchState.open = true
+}
+
+/**
+ * **进入**指定作业面（压栈，可返回）。
+ *
+ * 适用：层级导航——「我的草稿」列表点开某草稿、详情里再进子页（如素材预览）。
+ * 栈顶已是同一作业面时不重复压（幂等）。
+ */
+export const pushWorkbench = (payload: WorkbenchPayload | null | undefined) => {
+  if (!payload || !String(payload.type || '').trim()) return
+  const item = { ...payload }
+  if (workbenchState.open && currentWorkbenchKey() === keyOf(item)) return
+  workbenchState.stack = [...workbenchState.stack, item]
+  workbenchState.open = true
+}
+
+/** 返回上一层（弹栈）；已在栈底（无来路）时关闭工作台。 */
+export const workbenchBack = () => {
+  if (workbenchState.stack.length > 1) {
+    workbenchState.stack = workbenchState.stack.slice(0, -1)
+    return
+  }
+  workbenchState.open = false
 }
 
 export const closeWorkbench = () => {
@@ -53,11 +97,21 @@ export const closeWorkbench = () => {
 }
 
 /**
- * 工作台「首页」作业面：最近草稿列表。
+ * 重新打开工作台（**保留原导航栈**——浮标点击用：与关闭前的层级完全一致，
+ * 返回按钮该在还在）。栈为空时返回 false，由调用方决定打开默认页。
+ */
+export const reopenWorkbench = (): boolean => {
+  if (workbenchState.stack.length === 0) return false
+  workbenchState.open = true
+  return true
+}
+
+/**
+ * 工作台「首页」作业面：最近草稿列表（常驻入口的落点）。
  *
  * 为什么需要（2026-10-16 用户实测反馈）：工作台此前只有「工具声明 → 自动打开」一条
  * 入口，payload 又是内存态——刷新页面 / 从未触发过草稿时，右侧**连入口都不存在**
- * （web 与桌面端共用同一 UI，两端都复现）。常驻入口在无作业面可恢复时打开本页。
+ * （web 与桌面端共用同一 UI，两端都复现）。
  */
 export const openWorkbenchHome = () => {
   openWorkbench({ type: 'video_draft_list' })
@@ -66,7 +120,7 @@ export const openWorkbenchHome = () => {
 /**
  * 消费进度载荷里的 `workbench` 声明（chat 流事件处调用）。
  *
- * 规则：仅终态（success/error）打开；同作业面已打开时静默跳过（不抖动）。
+ * 规则：仅终态（success/error）打开；栈顶已是同一作业面时静默跳过（不抖动）。
  */
 export const consumeWorkbenchDeclaration = (
   workbench: unknown,
@@ -86,6 +140,6 @@ export const consumeWorkbenchDeclaration = (
     extension: String(candidate.extension || '').trim(),
     document_id: String(candidate.document_id || '').trim(),
   }
-  if (workbenchState.open && workbenchState.activeKey === keyOf(payload)) return
+  if (workbenchState.open && currentWorkbenchKey() === keyOf(payload)) return
   openWorkbench(payload)
 }

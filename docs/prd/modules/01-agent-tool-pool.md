@@ -1858,7 +1858,8 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 ### 11H.3 右侧「工作台」面板（通用容器 + 可注册作业面）
 
-- **定位**：通用多功能侧边栏——所有「大型可视化作业」都在上面展示；本次登记四类作业面，新增类型只加 registry 一项、**容器不改**。
+- **定位**：通用多功能侧边栏——所有「大型可视化作业」都在上面展示；本次登记五类作业面，新增类型只加 registry 一项、**容器不改**。
+- **导航模型（2026-10-16 重构，参考 ZCode 侧栏）**：`workbenchState.stack` 为**导航栈**（末位=当前作业面）——`pushWorkbench` 压栈进入子页（我的草稿 → 草稿详情、图片查看器 → 图片编辑器），栈深 >1 时**统一头部**显示「返回」（`workbenchBack` 弹栈，栈底时关闭）；`openWorkbench`（工具声明/外部跳转）**重置栈**；`reopenWorkbench`（浮标点击）保留原层级恢复。**所有作业面共用同一头部**（返回/标题/关闭——面板不再自画头部），可读性基准：面板正文 13px / 次要信息 12.5px / 轨道块标题 12.5px、块高 28px、统一 12px 圆角与卡片间距（2026-10-16 用户反馈"可读性极差"后的全面升级）。
 - **打开协议（与 `user_action` 同一机制）**：工具结果含 `workbench={type,id,...}` → `FunctionCallAgent._extract_workbench`（与 `_extract_user_action` 共用 `_extract_result_declaration`）→ `build_tool_progress_thought(workbench=...)` 进进度载荷 → 前端 `consumeWorkbenchDeclaration` 在**终态**打开（同作业面幂等，流式不抖动）。
 
 | 作业面 | 能力 | 关键实现 |

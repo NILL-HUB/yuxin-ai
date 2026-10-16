@@ -1,5 +1,6 @@
 export default {
   title: 'Workbench',
+  back: 'Back',
   close: 'Close',
   unknownPanel: 'Unknown workbench panel type',
   openFab: 'Open workbench',

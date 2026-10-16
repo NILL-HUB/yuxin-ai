@@ -16,7 +16,7 @@ import { useGetHomeIntent } from '@/hooks/use-home'
 import { useChatImageUpload } from '@/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/hooks/use-chat-query-input'
 import WorkbenchPanel from '@/components/workbench/WorkbenchPanel.vue'
-import { openWorkbench, openWorkbenchHome, workbenchState } from '@/views/shared/workbench'
+import { openWorkbenchHome, reopenWorkbench, workbenchState } from '@/views/shared/workbench'
 import { useGetConversationName } from '@/hooks/use-conversation'
 import { getConversationCredits } from '@/services/conversation'
 import {
@@ -119,11 +119,9 @@ const onWorkbenchCompose = (text: string) => {
     adjustQueryTextareaHeight()
   })
 }
-// 常驻浮标：有内存态作业面则恢复它，否则打开「我的草稿」列表（入口永远可达）
+// 常驻浮标：有未关闭的作业面（含层级）则原样恢复，否则打开「我的草稿」列表
 const onWorkbenchFab = () => {
-  if (workbenchState.payload) {
-    openWorkbench(workbenchState.payload)
-  } else {
+  if (!reopenWorkbench()) {
     openWorkbenchHome()
   }
 }

@@ -11,7 +11,7 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/utils/error'
 import { listVideoDrafts, type VideoDraftPayload } from '@/services/video-drafts'
-import { openWorkbench } from '@/views/shared/workbench'
+import { pushWorkbench } from '@/views/shared/workbench'
 
 const emit = defineEmits<{ (e: 'compose', text: string): void }>()
 const { t } = useI18n()
@@ -43,7 +43,8 @@ const load = async () => {
 }
 
 const openDraft = (draft: VideoDraftPayload) => {
-  openWorkbench({ type: 'video_draft', id: draft.draft_id, title: draft.title })
+  // 压栈式进入：容器头部出现「返回」，可回到本列表（导航栈协议见 workbench.ts）
+  pushWorkbench({ type: 'video_draft', id: draft.draft_id, title: draft.title })
 }
 
 const askToCreate = () => {
@@ -99,8 +100,8 @@ onMounted(() => {
 .vdl-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
+  gap: 10px;
+  padding: 14px;
   overflow-y: auto;
   height: 100%;
   min-height: 0;
@@ -115,13 +116,13 @@ onMounted(() => {
 }
 
 .vdl-count {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--aicss-text-secondary, #6b7280);
 }
 
 .vdl-btn {
-  padding: 3px 10px;
-  font-size: 12px;
+  padding: 5px 12px;
+  font-size: 12.5px;
   border-radius: 6px;
   border: 1px solid var(--aicss-border, #e5e7eb);
   background: var(--aicss-card, #fff);
@@ -151,7 +152,7 @@ onMounted(() => {
 }
 
 .vdl-hint {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--aicss-text-secondary, #6b7280);
 }
 
@@ -163,22 +164,23 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  padding: 18px 12px;
+  gap: 8px;
+  padding: 24px 18px;
   border: 1px dashed var(--aicss-border, #e5e7eb);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 
 .vdl-empty-title {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--aicss-text, #111827);
 }
 
 .vdl-empty-hint {
-  margin: 0 0 6px;
-  font-size: 12px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.6;
   color: var(--aicss-text-secondary, #6b7280);
 }
 
@@ -188,23 +190,26 @@ onMounted(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .vdl-item {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px;
+  gap: 6px;
+  padding: 12px 14px;
   border: 1px solid var(--aicss-border, #e5e7eb);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--aicss-card, #fff);
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
 }
 
 .vdl-item:hover {
   border-color: var(--aicss-accent, #2d6bff);
+  background: var(--aicss-surface-2, #f8fafc);
 }
 
 .vdl-item-head {
@@ -215,7 +220,7 @@ onMounted(() => {
 }
 
 .vdl-item-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--aicss-text, #111827);
   overflow: hidden;
@@ -225,8 +230,8 @@ onMounted(() => {
 
 .vdl-item-status {
   flex: none;
-  font-size: 11px;
-  padding: 1px 8px;
+  font-size: 11.5px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--aicss-fill-2, #f3f4f6);
   color: var(--aicss-text-secondary, #6b7280);
@@ -248,7 +253,8 @@ onMounted(() => {
 }
 
 .vdl-item-summary {
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--aicss-text-secondary, #6b7280);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -257,7 +263,7 @@ onMounted(() => {
 }
 
 .vdl-item-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--aicss-text-tertiary, #9ca3af);
 }
 </style>

@@ -8,7 +8,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/utils/error'
-import { openWorkbench, type WorkbenchPayload } from '@/views/shared/workbench'
+import { pushWorkbench, type WorkbenchPayload } from '@/views/shared/workbench'
 import { resolvePreviewSource, type PreviewSource } from './shared'
 
 const props = defineProps<{ payload: WorkbenchPayload }>()
@@ -135,7 +135,8 @@ const step = (delta: number) => {
 const editImage = () => {
   const target = current.value
   if (!target) return
-  openWorkbench({
+  // 压栈式进入编辑器：容器头部出现「返回」，可回到查看器
+  pushWorkbench({
     type: 'image_edit',
     id: String(props.payload.document_id || props.payload.id || target.url),
     document_id: String(props.payload.document_id || props.payload.id || ''),

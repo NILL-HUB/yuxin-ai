@@ -1,5 +1,6 @@
 export default {
   title: '工作台',
+  back: '返回',
   close: '关闭',
   unknownPanel: '未知的作业面类型',
   openFab: '打开工作台',
