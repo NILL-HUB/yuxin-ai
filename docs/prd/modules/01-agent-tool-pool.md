@@ -1871,6 +1871,26 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - 布局：宽屏（≥1280px）主内容让出 420px 并列；窄屏覆盖式抽屉；关闭后浮标可再开。
 - 前端状态：`ui/src/views/shared/workbench.ts`（单例响应式）；载荷类型在 `chat-stream.ts` 的 `TaskProgressPayload`（新增 `workbench` 字段）。
 
+### 11H.4 引用补齐与跨库素材解析（2026-10-16 真机联调修复）
+
+**背景**：桌面端完整用户链路联调（对话建草稿 → 工作台 → 拖拽 → 渲染）时，渲染被判 `failed`，last_error「缺少知识库信息：请提供知识库 id 或名称」。根因两层：① 模型手写 plan 时**漏填 items 级 `knowledge_base_id`**（本次是 2 个画中画 overlay），而 `start_render` 以空 kb 调 `render_finish_plan`（"plan 自包含"假设不成立）；② **跨库混用是常态**——同一草稿的 clip 在「抄经佛歌素材库」，画中画 `title_card.png` 却在「视频创作素材」库，用单一默认库**猜测注入会注错**（错误 kb 触发的是「素材不存在或不属于该知识库」，更误导）。
+
+| 修复点 | 位置 | 语义 |
+| --- | --- | --- |
+| 引用补齐（单一实现） | `VideoDraftService.fill_missing_item_knowledge_base(plan, default_kb)` | 只为**缺失**项补齐：① 按 `document_id` 查素材**真实归属**（跨库也正确）；② 查不到（非 UUID/已删除）退 `default_kb`。三处调用：`create_draft`（显式 kb 兜底）/ `apply_edits`（模型新增项）/ `start_render`（**渲染前自愈**，内存副本不落库——自愈不改变用户可见编辑语义） |
+| 解析侧兜底 | `KnowledgeBaseService.resolve_kb_and_document_refs` | 知识库引用**缺失** + 素材是 UUID → 按素材真实归属定位知识库（校验该库属于当前账号）；名称无法全局定位，故仅 UUID 素材支持该分支 |
+
+**真机验收（2026-10-16，全链路通过）**：
+
+- 对话：让小钰「用抄经佛歌素材库做 20 秒草稿」→ 自主申请到 `video_create_draft` 并落库（5 clips + 2 overlays）→ `workbench` 声明透传 SSE；
+- UI（Playwright 注入登录态）：工作台自动打开，四轨时间轴渲染（片段/字幕/贴纸/BGM）；
+- 拖拽 + 保存：首段 `5.4s → 0.2s`（指针拖拽右边缘）→ 保存 `v1 → v2`（对账生成最小 edits）；
+- 渲染：桌面端本机执行 **62 秒**（bridge `POST /render` → `POST /artifact` 均 200）→ 13.3MB mp4 落**成品库**；ffprobe 复验 1080×1920 / h264+aac / **时长 13.6s，与拖拽后计划一致**；抽帧可见开场大标题 + 右上画中画（`title_card.png`，来自另一库）+ `warm_soft` 调色。
+
+**DI 注入守卫（防同类事故复发）**：`internal/core/di_annotation_guard.py` + `test/internal/service/test_di_annotation_guard.py`——扫描全部 `@inject` 类的 `__init__` 参数与 dataclass 字段注解，禁止 `Any` 注入点。事故本体：`ToolSelectorService.embeddings_service: Any | None` 让 `injector.get()` 构造依赖时抛 `TypeError: Injecting Any is not supported`——**单测不触发**（单测直接构造服务对象、绕过 DI），但真实链路 `/assistant-agent/*`、`/conversations/*` 等整片 500。同批清掉 `TokenBufferMemory` 的误导性 `@inject`（其依赖 `conversation` / `model_instance` / `language_model_service` 全是运行态对象、由调用方手工构造，不存在 DI 构造路径；保留 `@inject` 只会让 `language_model_service: Any` 成为守卫报告的真实隐患）。
+
+**已知边界（未改，实测记录）**：`POST /video-drafts/<id>/render` 是**同步等待**（本次 62s 完成）；前端统一请求超时 `TIME_OUT=100s`（`ui/src/utils/request.ts`）——重素材/长片（渲染 >100s）会先撞前端超时，而服务端仍在渲染（状态最终会变 rendered/failed）。后续若出现长片场景，应把渲染改为"立即返回 + 状态轮询"（`draft.status` 已具备 `rendering` 态，轮询接口现成）。
+
 ---
 
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
