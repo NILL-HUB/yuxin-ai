@@ -1850,10 +1850,10 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | `video_create_draft` | 创建草稿（**不立即渲染**） | 给 plan；或只给 knowledge_base_id → 自动朴素初稿（该库最近视频各取开头 8 秒、最多 6 段；确定性规则、无 LLM） |
 | `video_get_draft` | 读草稿 + 版本历史 | 改前先看清现状 |
 | `video_edit_draft` | **路径编辑** `edits[]` | `set`（默认）/`append`/`remove`/`move`；path 如 `clips[1].out_sec`、`subtitles.cues[0].text`、`audio.bgm.gain_db`；顺序调整 `{path:'clips', op:'move', from:0, to:2}`。**禁止整份重写**（模型重写易丢字段——历史 `role` 丢失即此类） |
-| `video_render_draft` | 渲染成片 | 状态机 `rendering → rendered/failed`（同草稿并发保护）；产物落成品库/本地库 |
+| `video_render_draft` | **提交**渲染（异步） | 调用即返回「已提交」（置 `rendering` + 派发 Celery）；状态机 `rendering → rendered/failed`（同草稿并发保护）；产物落成品库/本地库。进度用 `video_get_draft` 查询（见 11H.4「渲染异步化」） |
 
 - 每次编辑/回滚生成 revision（人话 `change_summary`，如「clips[0].out_sec：8 → 4」）→ 小钰可直接复述（**有迹可循**）；回滚 = 生成新版本（历史不删）。
-- HTTP（工作台用）：`GET /video-drafts`（列表）、`GET/PATCH /video-drafts/<id>`、`POST .../render`、`POST .../rollback`——与工具同走 `VideoDraftService`（单一权威，仅 owner 可见，他人一律 404）。
+- HTTP（工作台用）：`GET /video-drafts`（列表）、`GET/PATCH /video-drafts/<id>`、`POST .../render`（**异步：提交即返回**，前端轮询草稿状态）、`POST .../rollback`——与工具同走 `VideoDraftService`（单一权威，仅 owner 可见，他人一律 404）。
 - 工具返回均带 `workbench={type:"video_draft", id, title}` 载荷（打开协议见 11H.3）。
 
 ### 11H.3 右侧「工作台」面板（通用容器 + 可注册作业面）
@@ -1889,7 +1889,14 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 **DI 注入守卫（防同类事故复发）**：`internal/core/di_annotation_guard.py` + `test/internal/service/test_di_annotation_guard.py`——扫描全部 `@inject` 类的 `__init__` 参数与 dataclass 字段注解，禁止 `Any` 注入点。事故本体：`ToolSelectorService.embeddings_service: Any | None` 让 `injector.get()` 构造依赖时抛 `TypeError: Injecting Any is not supported`——**单测不触发**（单测直接构造服务对象、绕过 DI），但真实链路 `/assistant-agent/*`、`/conversations/*` 等整片 500。同批清掉 `TokenBufferMemory` 的误导性 `@inject`（其依赖 `conversation` / `model_instance` / `language_model_service` 全是运行态对象、由调用方手工构造，不存在 DI 构造路径；保留 `@inject` 只会让 `language_model_service: Any` 成为守卫报告的真实隐患）。
 
-**已知边界（未改，实测记录）**：`POST /video-drafts/<id>/render` 是**同步等待**（本次 62s 完成）；前端统一请求超时 `TIME_OUT=100s`（`ui/src/utils/request.ts`）——重素材/长片（渲染 >100s）会先撞前端超时，而服务端仍在渲染（状态最终会变 rendered/failed）。后续若出现长片场景，应把渲染改为"立即返回 + 状态轮询"（`draft.status` 已具备 `rendering` 态，轮询接口现成）。
+**渲染异步化（2026-10-16 落地，替代此前的"同步等待 62s / 前端 100s 超时"边界）**：`POST /video-drafts/<id>/render` 与 `video_render_draft` 工具改为**提交即返回**（校验 + 置 `rendering` + 派发 Celery `render_video_draft_task`，默认 `celery` 队列、`acks_late`、不重试——渲染失败多为确定性，失败经既有 `notify_video_edit_failed` 回告）；`VideoDraftService` 拆分 `start_render`（提交）/ `execute_render`（任务体执行）。工作台按钮提交后每 4s 轮询 `GET /video-drafts/<id>`（30 分钟上限、卸载清理），`rendered/failed` 收敛；打开工作台时若草稿在渲染中自动恢复轮询。**渲染算力仍在用户桌面端**，服务端只做编排（解析引用/签素材直链/渲染 ASS）与状态机。
+
+**渲染运行时依赖根治（2026-10-16，替代"手动往 Electron resources 塞副本"的治标）**：
+
+- `desktop/vendor/render-runtime/` 为**单一权威**运行时目录（`node_modules`+hyperframes、Chromium 整目录、ffmpeg/ffprobe）——打包（electron-builder extraResources）与 dev 共用同一份：`package.json` 的 dev 脚本内置 `HYPERFRAMES_RUNTIME_DIR=./vendor/render-runtime`，`render-runtime.js` 支持该 env 覆盖（新增单测）。
+- `stage-render-runtime.js`：源缺失默认**报错退出**（显式 `ALLOW_MISSING_RENDER_RUNTIME=1` 才允许降级包）+ stage 后**产物自验**（cli.js / Chromium / ffmpeg / ffprobe 按已暂存部件逐项断言）——封死"静默产出残废安装包"（历史事故：安装包 render-runtime 只有 ffmpeg/ffprobe）。取源步骤（win32）写在报错信息与脚本头部。
+- `main.js`：运行时缺失在**启动时**就打显眼告警（不再等到点渲染才暴露）。
+- 云端渲染备用容器 `llmops-render-worker`（compose `profiles: ["cloud-render"]`，默认关）已停用：`docker update --restart=no` + `docker stop`——它此前靠 `restart: always` 随 Docker 自启至今，容易被误认为"渲染在服务器执行"；恢复：`docker start llmops-render-worker`（或 `--profile cloud-render up`）。
 
 ---
 
