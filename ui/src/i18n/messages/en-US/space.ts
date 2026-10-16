@@ -196,6 +196,13 @@ export default  {
         dateDay: 'Daily Partition',
         custom: 'Custom Partition',
       },
+    storage: {
+      label: 'Storage location',
+      cloud: 'Cloud',
+      local: 'On my computer',
+      localHint: 'Stored on your own computer (desktop client must be online)',
+      hint: 'Local: new content goes to your computer and needs the desktop client online; switching only affects new content, existing files stay where they are',
+    },
       modal: {
         createTitle: 'Create Dataset',
         updateTitle: 'Update Dataset',

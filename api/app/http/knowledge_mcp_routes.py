@@ -481,6 +481,9 @@ def register_routes(quart_app):
             icon=_field(str(payload.get("icon") or "")),
             base_type=_field(str(payload.get("base_type") or "mixed")),
             partition_mode=_field(str(payload.get("partition_mode") or "none")),
+            # 存储位置（cloud/local）：**必须透传**——service 读 req.storage_location，
+            # 漏了这一层会静默落成默认 cloud（2026-10-17 实测：建"本机"库落成云端）
+            storage_location=_field(str(payload.get("storage_location") or "cloud")),
         )
         await _to_thread(
             _get_service(KnowledgeBaseService).create_user_content_base_with_req,
@@ -520,6 +523,8 @@ def register_routes(quart_app):
             name=_field(str(payload.get("name") or "")),
             description=_field(str(payload.get("description") or "")),
             icon=_field(str(payload.get("icon") or "")),
+            # 存储位置可建后切换（只影响后续新内容落点）：空串=不改动（service 语义）
+            storage_location=_field(str(payload.get("storage_location") or "")),
         )
         await _to_thread(
             _get_service(KnowledgeBaseService).update_user_content_base,

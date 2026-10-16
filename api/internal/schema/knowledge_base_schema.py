@@ -104,6 +104,8 @@ class GetKnowledgeBaseResp(Schema):
     description = fields.String(dump_default="")
     base_type = fields.String(dump_default="mixed")
     partition_mode = fields.String(dump_default="none")
+    # 存储位置（cloud/local）：用户端「本机/云端」标识与切换的读路径
+    storage_location = fields.String(dump_default="cloud")
     document_count = fields.Integer(dump_default=0)
     character_count = fields.Integer(dump_default=0)
     embedding_model_id = fields.String(dump_default="")
@@ -119,6 +121,7 @@ class GetKnowledgeBaseResp(Schema):
             "description": data.description,
             "base_type": getattr(data, "base_type", None) or KnowledgeBaseType.MIXED.value,
             "partition_mode": getattr(data, "partition_mode", None) or PartitionMode.NONE.value,
+            "storage_location": getattr(data, "storage_location", None) or "cloud",
             "document_count": getattr(data, "document_count", 0) or 0,
             "character_count": getattr(data, "character_count", 0) or 0,
             "embedding_model_id": str(getattr(data, "embedding_model_id", "") or "") or "",
@@ -135,6 +138,8 @@ class GetKnowledgeBasesWithPageResp(Schema):
     description = fields.String(dump_default="")
     base_type = fields.String(dump_default="mixed")
     partition_mode = fields.String(dump_default="none")
+    # 存储位置（cloud/local）：用户端「本机/云端」标识与切换的读路径
+    storage_location = fields.String(dump_default="cloud")
     document_count = fields.Integer(dump_default=0)
     character_count = fields.Integer(dump_default=0)
     creator_name = fields.String(dump_default="")
@@ -153,6 +158,7 @@ class GetKnowledgeBasesWithPageResp(Schema):
             "description": data.description,
             "base_type": getattr(data, "base_type", None) or KnowledgeBaseType.MIXED.value,
             "partition_mode": getattr(data, "partition_mode", None) or PartitionMode.NONE.value,
+            "storage_location": getattr(data, "storage_location", None) or "cloud",
             "document_count": getattr(data, "document_count", 0) or 0,
             "character_count": getattr(data, "character_count", 0) or 0,
             "creator_name": owner_account.name if owner_account else "",

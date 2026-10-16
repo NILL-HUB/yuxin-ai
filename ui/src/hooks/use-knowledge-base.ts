@@ -124,6 +124,8 @@ export const useCreateOrUpdateKnowledgeBase = () => {
     base_type: 'mixed' as KnowledgeBaseType,
     // 分区模式：新建时选择，更新时不提交
     partition_mode: 'none' as PartitionMode,
+    // 存储位置：新建与更新都可选（后端支持建后切换——只影响后续新内容落点）
+    storage_location: 'cloud' as 'cloud' | 'local',
   }
   const form = ref(defaultForm)
   const formRef = ref<InstanceType<typeof Form>>()
@@ -144,6 +146,7 @@ export const useCreateOrUpdateKnowledgeBase = () => {
           icon: form.value.icon,
           name: form.value.name,
           description: form.value.description,
+          storage_location: form.value.storage_location,
         })
         Message.success(resp.message)
       } else {
@@ -154,6 +157,7 @@ export const useCreateOrUpdateKnowledgeBase = () => {
           description: form.value.description,
           base_type: form.value.base_type,
           partition_mode: form.value.partition_mode,
+          storage_location: form.value.storage_location,
         })
         Message.success(resp.message)
       }

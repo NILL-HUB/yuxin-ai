@@ -12,6 +12,7 @@ import {
   useRegenerateKnowledgeBaseIcon,
 } from '@/hooks/use-knowledge-base'
 import { deleteKnowledgeBase } from '@/services/knowledge-base'
+import AppTag from '@/components/AppTag.vue'
 import RecycleBinDeleteModal from '@/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import ExternalDataSourceModal from './components/ExternalDataSourceModal.vue'
 import { useUploadImage } from '@/hooks/use-upload-file'
@@ -200,6 +201,9 @@ const handleUpdate = (dataset_id: string) => {
     // 3.回填板块类型与分区模式（仅用于展示，提交时不发送）
     form.value.base_type = (dataset.value.base_type as KnowledgeBaseType) || 'mixed'
     form.value.partition_mode = (dataset.value.partition_mode as PartitionMode) || 'none'
+    // 存储位置可编辑（建后切换）：回填当前值供用户修改
+    form.value.storage_location =
+      (dataset.value.storage_location as 'cloud' | 'local') || 'cloud'
   })
 }
 
@@ -215,6 +219,7 @@ const handleCreate = () => {
     // 重置板块类型与分区模式为默认值
     form.value.base_type = 'mixed'
     form.value.partition_mode = 'none'
+    form.value.storage_location = 'cloud'
   })
 }
 
@@ -420,7 +425,21 @@ const handleCardClick = (datasetId: string) => {
                   {{ String(dataset.name || '?').trim().charAt(0) }}
                 </a-avatar>
                 <div class="min-w-0 flex-1">
-                  <div class="dataset-name line-clamp-1">{{ dataset.name }}</div>
+                  <div class="dataset-name-row">
+                    <span class="dataset-name line-clamp-1">{{ dataset.name }}</span>
+                    <AppTag
+                      v-if="dataset.storage_location === 'local'"
+                      variant="warning"
+                      size="small"
+                      class="dataset-storage-tag"
+                      :title="t('space.datasets.storage.localHint')"
+                    >
+                      {{ t('space.datasets.storage.local') }}
+                    </AppTag>
+                    <AppTag v-else variant="neutral" size="small" class="dataset-storage-tag">
+                      {{ t('space.datasets.storage.cloud') }}
+                    </AppTag>
+                  </div>
                   <div class="dataset-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                     <span>{{ dataset.document_count || 0 }} 文档</span>
                     <span class="meta-dot"></span>
@@ -554,6 +573,16 @@ const handleCardClick = (datasetId: string) => {
               :auto-size="{ minRows: 4, maxRows: 6 }"
               :placeholder="t('space.datasets.modal.descriptionPlaceholder')"
             />
+          </a-form-item>
+          <!-- 存储位置：云端 / 本机（建后仍可切换——只影响后续新内容落点） -->
+          <a-form-item field="storage_location" :label="t('space.datasets.storage.label')">
+            <a-radio-group v-model="form.storage_location" data-testid="kb-storage-location">
+              <a-radio value="cloud">{{ t('space.datasets.storage.cloud') }}</a-radio>
+              <a-radio value="local">{{ t('space.datasets.storage.local') }}</a-radio>
+            </a-radio-group>
+            <template #extra>
+              <span class="dataset-storage-hint">{{ t('space.datasets.storage.hint') }}</span>
+            </template>
           </a-form-item>
           <!-- 板块类型：决定允许上传的媒体类型（服务端硬约束），仅新建时可选 -->
           <a-form-item field="base_type" :label="t('space.datasets.modal.baseTypeLabel')">
@@ -932,10 +961,25 @@ const handleCardClick = (datasetId: string) => {
   color: #fff;
   font-weight: 600;
 }
+.dataset-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .dataset-name {
   color: var(--aicss-text);
   font-size: 15px;
   font-weight: 600;
+  min-width: 0;
+}
+.dataset-storage-tag {
+  flex: none;
+}
+.dataset-storage-hint {
+  font-size: 12px;
+  color: var(--aicss-muted);
+  line-height: 1.6;
 }
 .dataset-meta {
   color: var(--aicss-muted);

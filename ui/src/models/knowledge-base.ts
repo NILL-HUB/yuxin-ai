@@ -18,6 +18,8 @@ export type GetKnowledgeBasesWithPageResponse = BasePaginatorResponse<{
   creator_avatar: string
   base_type?: string
   partition_mode?: string
+  /** 存储位置：cloud=云端 / local=本机（用户电脑，需桌面客户端在线） */
+  storage_location?: string
   embedding_model_id?: string
   updated_at: number
   created_at: number
@@ -31,6 +33,8 @@ export type CreateKnowledgeBaseRequest = {
   description: string
   base_type?: KnowledgeBaseType
   partition_mode?: PartitionMode
+  /** 存储位置（缺省 cloud）：local=内容存本机（需桌面客户端在线） */
+  storage_location?: 'cloud' | 'local'
 }
 
 // 更新知识库请求结构
@@ -39,6 +43,8 @@ export type UpdateKnowledgeBaseRequest = {
   name: string
   icon: string
   description: string
+  /** 存储位置可建后切换：只影响后续新内容落点，不搬动已有文件 */
+  storage_location?: 'cloud' | 'local'
 }
 
 // 获取知识库详情响应结构
@@ -51,6 +57,8 @@ export type GetKnowledgeBaseResponse = BaseResponse<{
   character_count: number
   base_type?: string
   partition_mode?: string
+  /** 存储位置：cloud=云端 / local=本机（用户电脑，需桌面客户端在线） */
+  storage_location?: string
   embedding_model_id?: string
   updated_at: number
   created_at: number

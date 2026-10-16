@@ -190,6 +190,13 @@ export default  {
         dateDay: '按日分区',
         custom: '自定义分区',
       },
+    storage: {
+      label: '存储位置',
+      cloud: '云端',
+      local: '本机',
+      localHint: '内容存在你自己的电脑上（需桌面客户端在线访问）',
+      hint: '本机：新内容存到你电脑上，需要桌面客户端在线；切换只影响后续新内容，不搬动已有文件',
+    },
       modal: {
         createTitle: '新建知识库',
         updateTitle: '更新知识库',

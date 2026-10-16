@@ -1034,3 +1034,23 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 > [knowledge-base-product-form-design.md §5.3](../knowledge-base-product-form-design.md#53-素材获取外部媒体平台下载yt-dlp已落地kb-p6)）。
 
 
+## 12. 存储位置（云端 / 本机）标识与切换（2026-10-17 补全用户端）
+
+`knowledge_base.storage_location`（`cloud` / `local`，迁移 `e585dc8a32c1`）标记该库内容
+落在何处：**local = 用户自己的电脑**（内容存本机、需桌面客户端在线访问与处理；
+素材下载/渲染/产物落盘等链路依赖桌面端，见 §11 的本机执行约定）。
+
+| 环节 | 状态 |
+| --- | --- |
+| 数据与写路径 | ✓ 表字段 + 创建（`create_user_content_base(storage_location=…)`）/ 更新（**建后可变**） |
+| 读路径 | ✓ `GetKnowledgeBaseResp` / `GetKnowledgeBasesWithPageResp` 返回该字段 |
+| 用户端 UI | ✓ 知识库列表卡片「本机 / 云端」徽标（本机=warning 色 + tooltip「内容存在你自己的电脑上（需桌面客户端在线访问）」）；创建/编辑弹窗「存储位置」单选 + 语义说明文案 |
+| 切换语义 | **只影响后续新内容落点，不搬动已有文件**（切到本机后旧云端文件仍在云端；切回云端后本地文件需用户自行处理）——service 注释同口径 |
+
+**断链修复记录（2026-10-17）**：service 层早已支持 `storage_location`，但
+**创建/更新路由的 `SimpleNamespace` 漏透传该字段** → 建「本机」库静默落成 `cloud`
+（与「任务完成前的接线审查」的"中间层丢字段"同型失效）；同时两个 Resp schema 未声明
+该字段、前端模型与界面零实现（用户端完全看不到、也不能选）。本次一并补齐：
+路由透传 + Resp 返回 + 前端模型（含请求类型）/列表徽标/创建与编辑弹窗/切换说明，
+并以真实链路验收（创建 local → 列表 local → 切换 cloud → 详情 cloud；弹窗回填
+local + 说明文案渲染）。
