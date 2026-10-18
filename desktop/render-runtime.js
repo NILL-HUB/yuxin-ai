@@ -61,4 +61,30 @@ function ensureCliShim({ electronPath, cliJsPath, targetDir }) {
   return shimPath
 }
 
-module.exports = { resolveRuntimePaths, ensureCliShim, _shimFileName }
+/**
+ * 把随包分发的运行时目录挂到 PATH **前部**，供本机命令直接调用包内自带工具。
+ *
+ * 为什么不只是渲染内部的事：`ffmpeg/ffprobe` 随包分发，但**本机终端**（os_terminal）
+ * 的 PATH 里没有它们——2026-10-19 实测：小钰出片后想用 ffprobe 自检成片，
+ * 连续多次 `where/which ffprobe` 全部失败，撞到工具迭代上限中断、自检未完成。
+ * 运行时目录是唯一权威来源（resolveRuntimePaths 已解析），此处把它接进 PATH，
+ * 任何本机命令（含未来新增的随包 CLI）都自动可见，无需逐个写死路径。
+ *
+ * @param {object} args
+ * @param {object} args.env        基准环境（通常是 process.env）
+ * @param {string} args.runtimeDir 运行时目录（resolveRuntimePaths().runtimeDir）
+ * @returns {{PATH: string}} 只含需覆盖的键，交由调用方展开合并
+ */
+function withRuntimeOnPath({ env, runtimeDir }) {
+  const current = String((env && env.PATH) || '')
+  const dir = String(runtimeDir || '').trim()
+  if (!dir) return { PATH: current }
+  const parts = current.split(path.delimiter).filter(Boolean)
+  // 幂等：已在 PATH 中（dev 反复重启等）不重复前置
+  if (parts.some((part) => path.resolve(part) === path.resolve(dir))) {
+    return { PATH: current }
+  }
+  return { PATH: [dir, ...parts].join(path.delimiter) }
+}
+
+module.exports = { resolveRuntimePaths, ensureCliShim, withRuntimeOnPath, _shimFileName }

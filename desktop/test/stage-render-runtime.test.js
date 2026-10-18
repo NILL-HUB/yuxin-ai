@@ -339,6 +339,102 @@ test('stages ffmpeg even when hyperframes source is absent', () => {
   }
 })
 
+// ── 复用已暂存运行时（2026-10-19 实装） ────────────────────────────────────
+//
+// 背景：`npm run dist` 的 stage:render 步骤此前**要求每次都提供源**，本机源目录早已
+// 清掉（运行时只留在 vendor/render-runtime）→ 打包在 stage 步骤直接报错退出，明明
+// 目标目录里躺着一份完整可用的运行时。现补第三种状态：源缺失但目标**已有完整部件**
+// → 复用（产物照样含运行时，guard 本意不变）；半残的残留不算，仍按缺源处理。
+
+function makeStagedRuntime(dir) {
+  fs.mkdirSync(path.join(dir, 'node_modules', 'hyperframes', 'dist'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'node_modules', 'hyperframes', 'dist', 'cli.js'), '//cli')
+  fs.mkdirSync(path.join(dir, 'node_modules', '@esbuild', 'win32-x64'), { recursive: true })
+  fs.mkdirSync(path.join(dir, 'node_modules', '@img', 'sharp-win32-x64'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'chrome-headless-shell.exe'), 'exe')
+  fs.writeFileSync(path.join(dir, 'icudtl.dat'), 'icu')
+  fs.writeFileSync(path.join(dir, 'ffmpeg.exe'), 'ff')
+  fs.writeFileSync(path.join(dir, 'ffprobe.exe'), 'fp')
+}
+
+test('reuses an already staged complete runtime when sources are absent', () => {
+  const target = mkTmp('stage-rr-reuse-')
+  try {
+    makeStagedRuntime(target)
+    const out = runScript({
+      STAGE_TARGET_DIR: target,
+      RENDER_RUNTIME_SOURCE_DIR: '',
+      RENDER_RUNTIME_FFMPEG_PATH: '',
+      RENDER_RUNTIME_FFPROBE_PATH: '',
+    })
+    assert.match(out, /复用/)
+    const manifest = JSON.parse(fs.readFileSync(path.join(target, 'MANIFEST.json'), 'utf-8'))
+    assert.deepStrictEqual(manifest.reusedParts, ['composition-runtime', 'ffmpeg'])
+    assert.deepStrictEqual(manifest.stagedParts, ['composition-runtime', 'ffmpeg'])
+    assert.deepStrictEqual(manifest.skippedParts, [])
+    assert.ok(fs.existsSync(path.join(target, 'ffmpeg.exe')), '复用后 ffmpeg 必须仍在位')
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true })
+  }
+})
+
+test('partial residue does not count as reusable (still blocks by default)', () => {
+  // 只有 ffmpeg 没有 hyperframes/Chromium 的残留目录 = 历史事故里的残废包形态，
+  // 不能因为"目录非空"就放行
+  const target = mkTmp('stage-rr-residue-')
+  try {
+    fs.writeFileSync(path.join(target, 'ffmpeg.exe'), 'ff')
+    fs.writeFileSync(path.join(target, 'ffprobe.exe'), 'fp')
+    const res = spawnSync(process.execPath, [SCRIPT], {
+      env: {
+        ...process.env,
+        STAGE_TARGET_DIR: target,
+        RENDER_RUNTIME_SOURCE_DIR: '',
+        RENDER_RUNTIME_FFMPEG_PATH: '',
+        RENDER_RUNTIME_FFPROBE_PATH: '',
+      },
+      encoding: 'utf-8',
+    })
+    assert.notStrictEqual(res.status, 0, '半残残留必须仍然阻断打包')
+    assert.match(res.stdout + res.stderr + '', /源缺失|RENDER_RUNTIME_SOURCE_DIR/)
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true })
+  }
+})
+
+test('reuse carries provenance forward and a provided source overrides it', () => {
+  const target = mkTmp('stage-rr-prov-')
+  const src = mkTmp('stage-src-prov-')
+  const win32 = makeWin32Modules()
+  try {
+    makeStagedRuntime(target)
+    fs.writeFileSync(path.join(target, 'MANIFEST.json'), JSON.stringify({ stagedFrom: { sourceDir: 'D:/old-rr-src' } }))
+    // 第一轮：无源 → 复用，来源沿袭旧清单
+    runScript({ STAGE_TARGET_DIR: target, RENDER_RUNTIME_SOURCE_DIR: '' })
+    let manifest = JSON.parse(fs.readFileSync(path.join(target, 'MANIFEST.json'), 'utf-8'))
+    assert.strictEqual(manifest.stagedFrom.sourceDir, 'D:/old-rr-src', '复用必须沿袭旧来源')
+
+    // 第二轮：提供源 → 以源为准重暂存，来源更新
+    const { src: src2, browser } = makeSource()
+    runScript({
+      RENDER_RUNTIME_SOURCE_DIR: src2,
+      STAGE_TARGET_DIR: target,
+      RENDER_RUNTIME_WIN32_MODULES_DIR: win32,
+      RENDER_RUNTIME_BROWSER_DIR: browser,
+      RENDER_RUNTIME_FFMPEG_PATH: path.join(src2, 'ffmpeg.exe'),
+      RENDER_RUNTIME_FFPROBE_PATH: path.join(src2, 'ffprobe.exe'),
+    })
+    manifest = JSON.parse(fs.readFileSync(path.join(target, 'MANIFEST.json'), 'utf-8'))
+    assert.strictEqual(manifest.stagedFrom.sourceDir, src2, '提供源后不得再沿用旧来源')
+    assert.deepStrictEqual(manifest.reusedParts, [], '有源时不应有复用部件')
+    fs.rmSync(src2, { recursive: true, force: true })
+  } finally {
+    fs.rmSync(target, { recursive: true, force: true })
+    fs.rmSync(src, { recursive: true, force: true })
+    fs.rmSync(win32, { recursive: true, force: true })
+  }
+})
+
 test('warns loudly (not silently) when ffmpeg source is absent', () => {
   const target = mkTmp('stage-rr-noff-')
   try {

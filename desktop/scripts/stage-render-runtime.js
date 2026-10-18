@@ -32,7 +32,8 @@
 // NSIS 压缩后安装包增量约 220–260 MB。
 // 可选瘦身：locales/（42 MB）+ hyphen-data/ 实测非必需（渲染链路不读）。
 //
-// 源缺失时打印提示并跳过（不阻断打包），与 stage-cua-driver.js 行为一致。
+// 源缺失时的三种去向（2026-10-19）：目标目录已有**完整**部件 → 复用；否则默认
+// **报错终止**（避免静默产出残废包）；显式 ALLOW_MISSING_RENDER_RUNTIME=1 才允许跳过。
 
 const fs = require('node:fs')
 const path = require('node:path')
@@ -313,11 +314,24 @@ function main() {
   // **连带跳过 ffmpeg** —— 安装包因此连 ffmpeg 都没有，本机出片/渲染整条静默不可用。
   const staged = []
   const skipped = []
+  const reused = []
+  // 本轮未提供源、但目标目录里**已有**上一轮暂存的完整部件时，直接复用而不是报错：
+  // 打包产物照样含可用运行时，guard 的本意（不产出"点了渲染就失败"的包）依然成立。
+  // 复用只针对「无源」分支；提供了源就一律以源为准重新暂存（可更新运行时）。
+  const existing = _detectStagedParts(targetDir)
 
   // 1) 合成渲染运行时（node_modules 裁剪/overlay + Chromium 整目录）
   const nodeModules = sourceDir ? path.join(sourceDir, 'node_modules') : ''
   const hasCompositionSource = Boolean(nodeModules && fs.existsSync(nodeModules))
-  if (!hasCompositionSource) {
+  if (!hasCompositionSource && existing.includes('composition-runtime')) {
+    console.log(
+      `[stage-render-runtime] 复用已暂存的合成渲染运行时（${targetDir}；本轮未提供 ` +
+        'RENDER_RUNTIME_SOURCE_DIR，如需更新运行时请显式提供源后重跑）',
+    )
+    reused.push('composition-runtime')
+    staged.push('composition-runtime')
+    _assertWin32Packages(path.join(targetDir, 'node_modules'))
+  } else if (!hasCompositionSource) {
     // 缺源默认**报错终止**（2026-10-16 治本）：静默跳过会产出"点了渲染就失败"的
     // 安装包（历史事故：安装包 resources/render-runtime 只有 ffmpeg/ffprobe，
     // 用户以为能出片、实际渲染链缺 CLI/Chromium）。只有显式声明接受降级包
@@ -366,21 +380,48 @@ function main() {
 
   // 2) ffmpeg + ffprobe（自包含且成对，坑 3）——独立部件
   if (!ffmpegPath || !ffprobePath) {
-    console.warn(
-      '[stage-render-runtime] 跳过 ffmpeg/ffprobe（RENDER_RUNTIME_FFMPEG_PATH / ' +
-        'RENDER_RUNTIME_FFPROBE_PATH 未设置）：**本机渲染与成片精修都会不可用**，' +
-        '请在打包机上提供自包含的 Windows 构建后重跑。',
-    )
-    skipped.push('ffmpeg')
+    if (existing.includes('ffmpeg')) {
+      console.log(
+        `[stage-render-runtime] 复用已暂存的 ffmpeg/ffprobe（${targetDir}；本轮未提供 ` +
+          'RENDER_RUNTIME_FFMPEG_PATH / RENDER_RUNTIME_FFPROBE_PATH）',
+      )
+      reused.push('ffmpeg')
+      staged.push('ffmpeg')
+    } else {
+      console.warn(
+        '[stage-render-runtime] 跳过 ffmpeg/ffprobe（RENDER_RUNTIME_FFMPEG_PATH / ' +
+          'RENDER_RUNTIME_FFPROBE_PATH 未设置）：**本机渲染与成片精修都会不可用**，' +
+          '请在打包机上提供自包含的 Windows 构建后重跑。',
+      )
+      skipped.push('ffmpeg')
+    }
   } else {
     stageFfmpeg(targetDir, ffmpegPath, ffprobePath, { skipProbe })
     staged.push('ffmpeg')
   }
 
   // 4) 记录来源与版本（便于与容器比对；计划 §0.5.2 的 MANIFEST 约定）
+  // 复用部件的来源沿袭上一轮清单，避免把「复用」伪装成「本轮暂存」。
+  const manifestPath = path.join(targetDir, 'MANIFEST.json')
+  let prevManifest = {}
+  try {
+    prevManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
+  } catch {
+    // 首次暂存没有清单，属正常
+  }
+  const prevFrom = prevManifest.stagedFrom || {}
+  const _carry = (part, current, key) =>
+    current || (reused.includes(part) ? prevFrom[key] || '' : '')
   const manifest = {
-    stagedFrom: { sourceDir, win32ModulesDir, browserDirOrExe, ffmpegPath, ffprobePath },
+    stagedFrom: {
+      sourceDir: _carry('composition-runtime', sourceDir, 'sourceDir'),
+      win32ModulesDir: _carry('composition-runtime', win32ModulesDir, 'win32ModulesDir'),
+      browserDirOrExe: _carry('composition-runtime', browserDirOrExe, 'browserDirOrExe'),
+      ffmpegPath: _carry('ffmpeg', ffmpegPath, 'ffmpegPath'),
+      ffprobePath: _carry('ffmpeg', ffprobePath, 'ffprobePath'),
+    },
     stagedParts: staged,
+    reusedParts: reused,
     skippedParts: skipped,
     targetPlatform: TARGET_PLATFORM,
     onnxruntimePlatformsKept: TARGET_ORT_PLATFORMS,
@@ -395,14 +436,15 @@ function main() {
       'Windows 侧 Chromium/ffmpeg 为独立构建，版本号可能与容器不同（详见 plan §0.5.2）。',
   }
   fs.writeFileSync(
-    path.join(targetDir, 'MANIFEST.json'),
+    manifestPath,
     JSON.stringify(manifest, null, 2) + '\n',
     'utf-8',
   )
   fs.writeFileSync(
     path.join(targetDir, 'SOURCE.txt'),
-    `Staged from ${sourceDir || '(hyperframes 源缺失)'}\n` +
+    `Staged from ${manifest.stagedFrom.sourceDir || '(hyperframes 源缺失)'}\n` +
       `staged parts : ${staged.join(', ') || '(无)'}\n` +
+      `reused parts : ${reused.join(', ') || '(无)'}\n` +
       `skipped parts: ${skipped.join(', ') || '(无)'}\n` +
       `target platform: ${TARGET_PLATFORM} (win32 native packages overlaid)\n` +
       `onnxruntime platforms kept: ${TARGET_ORT_PLATFORMS.join(',')}\n` +
@@ -418,6 +460,21 @@ function main() {
     `[stage-render-runtime] done → ${targetDir}（已暂存: ${staged.join(', ') || '无'}；` +
       `跳过: ${skipped.join(', ') || '无'}）`,
   )
+}
+
+// 探测目标目录里**已有的**完整部件（判据与 _assertStagedRuntime 一致）——
+// 只认成对的完整部件，半残的残留一律不算，避免把残废包当成"可复用"。
+function _detectStagedParts(targetDir) {
+  const parts = []
+  const hasComposition =
+    fs.existsSync(path.join(targetDir, 'node_modules', 'hyperframes', 'dist', 'cli.js')) &&
+    fs.existsSync(path.join(targetDir, BROWSER_EXE))
+  if (hasComposition) parts.push('composition-runtime')
+  const hasFfmpeg =
+    fs.existsSync(path.join(targetDir, _withExe('ffmpeg'))) &&
+    fs.existsSync(path.join(targetDir, _withExe('ffprobe')))
+  if (hasFfmpeg) parts.push('ffmpeg')
+  return parts
 }
 
 function _assertStagedRuntime(targetDir, staged) {
@@ -451,6 +508,7 @@ module.exports = {
   main,
   checkFfmpegCapabilities,
   _isForeignPlatformDir,
+  _detectStagedParts,
   _resolveBrowserDir,
   _withExe,
 }

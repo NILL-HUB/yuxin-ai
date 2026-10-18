@@ -1261,33 +1261,14 @@ app.whenReady().then(async () => {
     console.log(`[desktop] render worker 端口 ${preferRenderPort} 被占用，改用 ${renderPort}`)
   }
 
-  startWorker('os', {
-    OS_AUTOMATION_TOKEN: tokens.os,
-    OS_AUTOMATION_PORT: String(osPort),
-    OS_AUTOMATION_SAFE_ROOT: process.env.OS_AUTOMATION_SAFE_ROOT || '',
-  })
-  startWorker('browser', {
-    BROWSER_AUTOMATION_TOKEN: tokens.browser,
-    BROWSER_AUTOMATION_PORT: String(browserPort),
-  })
-  // 先托管 cua-driver daemon 再起 computer worker：worker 启动后探测 daemon 可达时
-  // 自动选 cua 后端（后台定向控制，不抢焦点/不动真实光标）；不可用则回退 pyautogui。
-  const cuaExe = resolveCuaDriverExe()
-  void startCuaDriver().then((ok) => {
-    if (ok) console.log('[desktop] cua-driver daemon 就绪（后台计算机控制已启用）')
-    else if (!cuaExe) console.log('[desktop] cua-driver 未安装，计算机控制回退前台模式')
-  })
-  startWorker('computer', {
-    COMPUTER_CONTROL_TOKEN: tokens.computer,
-    COMPUTER_CONTROL_PORT: String(computerPort),
-    CUA_DRIVER_EXE: cuaExe,
-    YUJIANWO_RESOURCES_DIR: process.resourcesPath || '',
-  })
-
   // 渲染运行时：Node 用 Electron 内置的（经 shim 包装），Chromium/ffmpeg/ffprobe
   // 随安装包分发（resources/render-runtime/，见 §0.5.2）。缺失时 worker 返回可读错误而非崩溃。
   // 组装逻辑抽到 render-worker.js（不依赖 Electron），以便 node --test 覆盖这段接线。
+  //
+  // 位置必须在**四个 worker 启动之前**：os worker 的 PATH 要复用同一个 runtimeDir
+  //（见下方 runtimePathEnv——本机终端得能直接调用随包的 ffmpeg/ffprobe）。
   const { prepareRenderWorker, buildRenderWorkerEnv } = require('./render-worker')
+  const { withRuntimeOnPath } = require('./render-runtime')
   const { runtime, cliShim } = prepareRenderWorker({
     resourcesDir: process.resourcesPath,
     env: process.env,
@@ -1306,6 +1287,36 @@ app.whenReady().then(async () => {
   } else {
     console.log(`[desktop] 渲染运行时就绪：${runtime.runtimeDir}`)
   }
+
+  // 随包运行时目录进 PATH：本机终端可直接调用 ffmpeg/ffprobe 与随包 CLI。
+  // 缺了它，小钰出片后无法自检成片（2026-10-19 实测：反复调用均找不到 ffprobe，
+  // 撞到工具迭代上限中断，自检未完成）。
+  const runtimePathEnv = withRuntimeOnPath({ env: process.env, runtimeDir: runtime.runtimeDir })
+  console.log(`[desktop] 随包工具链已挂 PATH：${runtimePathEnv.PATH.split(path.delimiter)[0]}`)
+
+  startWorker('os', {
+    OS_AUTOMATION_TOKEN: tokens.os,
+    OS_AUTOMATION_PORT: String(osPort),
+    OS_AUTOMATION_SAFE_ROOT: process.env.OS_AUTOMATION_SAFE_ROOT || '',
+    ...runtimePathEnv,
+  })
+  startWorker('browser', {
+    BROWSER_AUTOMATION_TOKEN: tokens.browser,
+    BROWSER_AUTOMATION_PORT: String(browserPort),
+  })
+  // 先托管 cua-driver daemon 再起 computer worker：worker 启动后探测 daemon 可达时
+  // 自动选 cua 后端（后台定向控制，不抢焦点/不动真实光标）；不可用则回退 pyautogui。
+  const cuaExe = resolveCuaDriverExe()
+  void startCuaDriver().then((ok) => {
+    if (ok) console.log('[desktop] cua-driver daemon 就绪（后台计算机控制已启用）')
+    else if (!cuaExe) console.log('[desktop] cua-driver 未安装，计算机控制回退前台模式')
+  })
+  startWorker('computer', {
+    COMPUTER_CONTROL_TOKEN: tokens.computer,
+    COMPUTER_CONTROL_PORT: String(computerPort),
+    CUA_DRIVER_EXE: cuaExe,
+    YUJIANWO_RESOURCES_DIR: process.resourcesPath || '',
+  })
 
   startWorker(
     'render',

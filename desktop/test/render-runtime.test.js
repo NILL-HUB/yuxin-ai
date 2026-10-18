@@ -7,6 +7,7 @@ const path = require('node:path')
 const {
   resolveRuntimePaths,
   ensureCliShim,
+  withRuntimeOnPath,
   _shimFileName,
 } = require('../render-runtime')
 
@@ -89,4 +90,28 @@ test('resolveRuntimePaths keeps per-binary env overrides above runtime dir', () 
     resourcesDir: '/res',
   })
   assert.equal(paths.ffmpegPath, '/custom/ffmpeg', '单文件覆盖优先于目录覆盖')
+})
+
+// ── 随包工具链进 PATH（2026-10-19 实测缺陷守卫） ──────────────────────────
+//
+// 背景：ffmpeg/ffprobe 随包分发，但本机终端（os_terminal）的 PATH 里没有它们。
+// 小钰出片后想用 ffprobe 自检成片，连续 18 次找不到命令 → 撞工具迭代上限中断，
+// 自检未完成。修法：运行时目录（唯一权威来源）接进 os worker 的 PATH。
+
+test('withRuntimeOnPath prepends the bundled runtime dir', () => {
+  const runtimeDir = process.platform === 'win32' ? 'D:\\app\\resources\\render-runtime' : '/app/rr'
+  const env = { PATH: ['/usr/bin', '/bin'].join(path.delimiter) }
+  const out = withRuntimeOnPath({ env, runtimeDir })
+  const parts = out.PATH.split(path.delimiter)
+  assert.equal(parts[0], runtimeDir, '运行时目录必须在 PATH 最前（用户已有同名工具时以随包版本为准）')
+  assert.equal(parts.length, 3, '原有 PATH 条目必须全部保留')
+})
+
+test('withRuntimeOnPath is idempotent and tolerant of empty inputs', () => {
+  const runtimeDir = process.platform === 'win32' ? 'D:\\rr' : '/rr'
+  const once = withRuntimeOnPath({ env: { PATH: '/usr/bin' }, runtimeDir })
+  const twice = withRuntimeOnPath({ env: { PATH: once.PATH }, runtimeDir })
+  assert.equal(twice.PATH, once.PATH, '重复调用不得叠加同一目录')
+  assert.equal(withRuntimeOnPath({ env: {}, runtimeDir: '' }).PATH, '', '无运行时目录时不改动 PATH')
+  assert.equal(withRuntimeOnPath({ env: { PATH: '/usr/bin' }, runtimeDir: '' }).PATH, '/usr/bin')
 })
