@@ -302,6 +302,37 @@ class VideoDraftService(BaseService):
             raise NotFoundException("出片草稿不存在")
         return row
 
+    def _rendered_playback_url(self, draft: VideoDraft) -> str:
+        """成片的播放直链（无成片/本地库/解析失败一律返回空串，不抛异常）。
+
+        复用 `KnowledgeBaseService._enrich_document_previews`（知识库列表的同一注入器），
+        避免「草稿详情另写一套 URL 拼装」。
+        """
+        if not draft.rendered_document_id or not draft.owner_account_id:
+            return ""
+        try:
+            # 经 DI 容器取服务（KnowledgeBaseService 有多个注入依赖，不可直接构造）；
+            # 直链注入复用知识库列表的同一实现（单一权威，不另写一套 URL 拼装）
+            from app.http.module import injector
+            from internal.service.knowledge_base_service import KnowledgeBaseService
+
+            service = injector.get(KnowledgeBaseService)
+            document = (
+                self.db.session.query(KnowledgeDocument)
+                .filter(
+                    KnowledgeDocument.id == draft.rendered_document_id,
+                    KnowledgeDocument.owner_account_id == draft.owner_account_id,
+                )
+                .one_or_none()
+            )
+            if document is None:
+                return ""
+            service._enrich_document_previews([document])
+            return str(getattr(document, "playback_url", "") or "")
+        except Exception:  # noqa: BLE001 - 直链是附加信息，失败不影响草稿载荷
+            logger.warning("成片播放直链解析失败 draft=%s", draft.id, exc_info=True)
+            return ""
+
     def build_payload(
         self, draft: VideoDraft, *, include_revisions: bool = False
     ) -> dict[str, Any]:
@@ -318,6 +349,12 @@ class VideoDraftService(BaseService):
                 str(draft.rendered_document_id) if draft.rendered_document_id else ""
             ),
             "rendered_local_path": draft.rendered_local_path or "",
+            # 成片的可播放/可下载直链：**已渲染的草稿必须有它**。
+            # 2026-10-19 实测缺陷：载荷只给 document_id（云端库时连本地路径都没有），
+            # Agent 想核验成片时长时无从下手，转而用终端在**磁盘上全盘 find *.mp4**、
+            # 甚至按字节大小反查文件——13 分钟被搜盘耗尽，最终「未获确证」。
+            # 复用知识库同一注入器（单一权威），本地库拿不到直链时留空。
+            "rendered_url": self._rendered_playback_url(draft),
             "last_error": draft.last_error or "",
             "source_conversation_id": (
                 str(draft.source_conversation_id) if draft.source_conversation_id else ""

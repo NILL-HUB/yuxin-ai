@@ -10,7 +10,7 @@
 
 **「按你的要求自动学风格 → 自动做出成片」这条链已经能跑通，可以试了。**
 本轮以「桌面端在线」为环境重跑端到端验收：**14 项用例 PASS 14 / FAIL 0 / SKIP 0（164 秒）**；用户核心场景（一条消息：学风格 → 建草稿 → 出片 → 自检）**全自主走完并落库**。
-同时修掉了 5 个「会导致你以为它坏了」的具体断点（见 §四），其中 2 个正是让「出片后自检」中断的元凶。
+同时修掉 **9 类**「会让你以为它坏了」的断点（见 §四）——其中「本机终端找不到 ffprobe」「成片结果不带时长/分辨率」「转场重叠没被计入」「草稿没有成片直链」四项，正是让「出片后自检」要么中断、要么误判「未达标」、要么满盘找文件的元凶。
 
 **开始试之前请先读 §六（边界与注意事项）**——尤其是「小钰 会复用记忆里的草稿」与「需要桌面端在线」两条。
 
@@ -125,6 +125,13 @@ docker exec -e PYTHONPATH=/app/api -w /app/api llmops-api python scripts/e2e_acc
 - **修法**：① `estimate_output_seconds(plan)`（`ffmpeg_finish` 导出，与 `build_finish_command` 的 `total=sum−(n−1)×d` **同源公式**）；② 渲染结果新增 `planned_sec`，与实测 `duration_sec` 并列回给 Agent；③ `video_finish` 工具描述写明换算规则（要 15s、3 段、0.4s 转场 → 段窗口之和设 15.8s）。
 - **证据**：3 例单测（含「与真机 14.2 一致」用例）；工具描述已 YAML→DB 同步（`sync_yaml_to_db` 40 providers/100 tools/0 errors）。
 
+### 4.9 草稿载荷没有成片直链（Agent 被逼到**全盘搜盘**）
+
+- **现象**：#5 轮 804 秒里有 **22 次 `os_terminal`**，其中一次 `find /c/Users/Administrator /d -iname "*.mp4"` 跑了 **250 秒**、另一次 98 秒；还出现「按字节大小反查文件」（`-size 13046785c`）与读 `MANIFEST.json`。它有一个已渲染的草稿，但拿不到成片地址，于是满盘找文件。
+- **根因**：草稿载荷只给 `rendered_document_id`（云端库时连 `rendered_local_path` 也是空）——Agent 无从取到可访问地址，就直接**搜盘**。
+- **修法**：草稿载荷新增 `rendered_url`（复用知识库列表的**同一**播放直链注入器 `_enrich_document_previews`，不另写 URL 拼装；本地库取不到直链时留空，解析失败不影响载荷）。
+- **证据**：实测 4 个已渲染草稿均返回 COS 直链；+3 例单测（无成片留空 / 正常解析 / 解析异常不影响载荷），`test_video_draft_service.py` 18 例全绿。
+
 ---
 
 ## 五、用户核心场景实测：一条消息走完「学风格 → 出片 → 自检」
@@ -143,7 +150,10 @@ docker exec -e PYTHONPATH=/app/api -w /app/api llmops-api python scripts/e2e_aut
 | #2 | ~18min | — | **未跑完，我手动终止**（同期 API 因开发热重载重启过，无法判定它卡在哪一步；不作为结论） |
 | #3 | 1060s | 多智能体 | **中途 `opencode` key 过期 401 → 未产出**；本轮暴露 §4.1 第二层（档位模型未改绑）；工具序列里 **28 次 `request_more_tools`** |
 | #4 | 197s | 多智能体（草稿链） | 新建草稿 `2e1c0f6e` → 渲染 `f6d97d54` **入成品库**；Agent 自检后如实回答「**时长未达标，任务尚未完成**」——**判断正确**（见 §5.2） |
-| #5 | 见下 | 修复 §4.8 后复验 | 目标：计划阶段就把转场算进去，出片即达标 |
+| #5（修复 §4.8 后） | 804s | 多智能体 | **未出片**：子代理 t4 拿不到成片地址 → 22 次 `os_terminal` 满盘找文件（单次 250s）→ 结论「成片交付未获确证」。**这轮暴露 §4.9**（PATH 修复后它确实用上了 ffmpeg/ffprobe，但缺直链只能搜盘） |
+
+**五轮里「链路本身」的结论**：渲染与落库是可靠的（#1、#4 都真的出了片并入库）；不稳定的部分是**模型的路径选择**——任务越大越容易在多智能体之间反复打转（#3 的 28 次 `request_more_tools`、#5 的 22 次终端搜盘）。
+**这正是 §6.4 建议「一次只交代一件事」的原因。**
 
 ### 5.2 我自己用桌面端 ffprobe 复测成片（**旁路验证，不信 Agent 自述**）
 
@@ -161,8 +171,9 @@ docker exec -e PYTHONPATH=/app/api -w /app/api llmops-api python scripts/e2e_aut
 ### 5.3 修复后的能力（Agent 现在能自己算清、自己说清）
 
 - 成片结果直接带 `duration_sec`（实测）/`width`/`height`/`planned_sec`（按计划估算），Agent 不必另起 shell 反推；
+- **草稿载荷带 `rendered_url`**（成片直链）——不用再满盘找文件（§4.9）；
 - 工具描述写明换算规则，计划阶段即可把 `(段数−1)×转场` 加回去；
-- 本机终端能直接调用随包 `ffmpeg/ffprobe`，需要深挖时仍有兜底手段。
+- 本机终端能直接调用随包 `ffmpeg/ffprobe`（且能直接探 HTTP 上的成片地址），需要深挖时仍有兜底手段。
 
 ---
 
@@ -188,6 +199,7 @@ docker exec -e PYTHONPATH=/app/api -w /app/api llmops-api python scripts/e2e_aut
 实测同一条消息：最快的多智能体路径 **197s**，最慢的一轮 **1060s（17.7 分钟）**。耗时主要花在**模型迭代**上，而不是渲染（渲染本身 45–85s）——
 慢轮的工具序列里出现 **28 次 `request_more_tools`**（按需装载工具）与十几次草稿读取/微调。任务越含糊、越要求「自我质检并改到达标」，迭代越多。
 **建议**：一次让它干一件事（先出片、再说「把时长调到 15 秒」），比一口气交代五件事稳；长任务中途别急着判定「它卡住了」。
+**另一个实测现象**：给出本机终端后，它会**自己上终端折腾 ffmpeg/ffprobe**（#5 单条命令跑了 250s 做全盘 `find`）。这是能力不是 bug，但会吃掉时间——如果你看到它在搜盘，直接打断它并给一句「成片在成品库，用 `video_get_draft` 拿地址」会更省事。
 
 ### 6.5 MCP provider 连通性仍有失败
 
@@ -228,9 +240,9 @@ docker exec -e PYTHONPATH=/app/api -w /app/api llmops-api \
 ## 八、收尾自检（按仓库规则逐项回答）
 
 1. **影响面扫了哪些符号？有无旧契约调用方残留？**
-   `withRuntimeOnPath`（新增，唯一调用方 main.js）、`_probe_output_media`（新增，finish 三处成功返回）、`_media_info_of`（新增，`render_finish_plan` 两处返回）、`estimate_output_seconds`（新增，导出并有两处调用：`render_finish_plan` 与单测）、`_dedupe_name`（既有，新增产物入口一处调用）、`stage-render-runtime.js` 的复用分支与 `_detectStagedParts`（新增，导出供单测）；`video_finish.yaml` 描述（YAML→DB 已同步，40 providers/100 tools/0 errors）。旧契约是「字段更少」，新增字段向下兼容，无调用方因改名/改签名失配。
+   `withRuntimeOnPath`（新增，唯一调用方 main.js）、`_probe_output_media`（新增，finish 三处成功返回）、`_media_info_of`（新增，`render_finish_plan` 两处返回）、`estimate_output_seconds`（新增，导出并有两处调用：`render_finish_plan` 与单测）、`VideoDraftService._rendered_playback_url`（新增，`build_payload` 一处调用）、`_dedupe_name`（既有，新增产物入口一处调用）、`stage-render-runtime.js` 的复用分支与 `_detectStagedParts`（新增，导出供单测）、草稿载荷新增 `rendered_url` 字段（前端与工具都为**新增读取**，无旧契约破坏）；`video_finish.yaml` 描述（YAML→DB 已同步，40 providers/100 tools/0 errors）。旧契约是「字段更少」，新增字段向下兼容，无调用方因改名/改签名失配。
 2. **有没有孤儿代码？**
-   没有新增死函数/死分支。新增符号均有生产调用方与单测：桌面 +6 例（stage 3 / PATH 3）、渲染估算 +3 例；另跑既有套件 file_center 10 例、os_worker + os_terminal 38 例、UI 工作台/时间几何 70 例，全绿。`probe_desktop_shell.py` 与两个 `e2e_*.py` 是诊断/验收工具（与产品代码分离，不是死代码）。
+   没有新增死函数/死分支。新增符号均有生产调用方与单测：桌面 +6 例（stage 3 / PATH 3）、渲染估算 +3 例、草稿直链 +3 例；另跑既有套件 file_center 10 例、os_worker + os_terminal 38 例、video_draft 18 例、UI 工作台/时间几何 70 例，全绿。`probe_desktop_shell.py` 与两个 `e2e_*.py` 是诊断/验收工具（与产品代码分离，不是死代码）。
 3. **有没有连带断链/bug？怎么验证？**
    主动堵了两处「中间层丢字段」：`finish_on_local_device` 与 `render_finish_plan` 都显式透传新字段（草稿渲染链复用同一编排，同样受益）。验证方式为**真机出片 + 三份成片的 ffprobe 旁路复测**，不是仅凭「代码已写完」。
 4. **有没有套娃式兼容？**

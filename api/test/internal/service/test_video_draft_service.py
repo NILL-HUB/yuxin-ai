@@ -401,3 +401,51 @@ def test_execute_render_updates_status_from_engine_result(monkeypatch):
     assert row2.status == "failed"
     assert "桌面设备" in row2.last_error
     assert result2["render"]["ok"] is False
+
+
+# ── 成片播放直链（2026-10-19 实测缺陷守卫） ──────────────────────────────
+#
+# 背景：载荷只给 rendered_document_id（云端库时连本地路径都没有），Agent 想核验成片
+# 时无从下手——实测它转去用终端**全盘 find *.mp4**、按字节大小反查文件，13 分钟耗尽
+# 在搜盘上。修法：草稿载荷补 rendered_url（复用知识库同一注入器）。
+
+def test_build_payload_leaves_rendered_url_empty_without_output():
+    row = _draft_row()
+    payload = _service(_SessionStub()).build_payload(row)
+    assert payload["rendered_url"] == "", "未渲染的草稿不应给出直链"
+
+
+def test_build_payload_resolves_rendered_url(monkeypatch):
+    import app.http.module as module
+
+    document = SimpleNamespace(id=uuid4(), playback_url="")
+
+    class _KBStub:
+        def _enrich_document_previews(self, documents):  # noqa: D401 - 测试替身
+            for item in documents:
+                item.playback_url = "https://cdn.example.com/out.mp4"
+
+    class _InjectorStub:
+        def get(self, _cls):
+            return _KBStub()
+
+    monkeypatch.setattr(module, "injector", _InjectorStub())
+    session = _SessionStub([_QueryStub(one_or_none_result=document)])
+    row = _draft_row(status="rendered", rendered_document_id=document.id)
+    payload = _service(session).build_payload(row)
+    assert payload["rendered_url"] == "https://cdn.example.com/out.mp4"
+
+
+def test_build_payload_swallows_resolution_errors(monkeypatch):
+    import app.http.module as module
+
+    class _InjectorStub:
+        def get(self, _cls):
+            raise RuntimeError("DI 不可用")
+
+    monkeypatch.setattr(module, "injector", _InjectorStub())
+    session = _SessionStub([_QueryStub(one_or_none_result=None)])
+    row = _draft_row(status="rendered", rendered_document_id=uuid4())
+    payload = _service(session).build_payload(row)
+    assert payload["rendered_url"] == "", "直链是附加信息，解析失败不该影响载荷"
+    assert payload["draft_id"] == str(row.id)
