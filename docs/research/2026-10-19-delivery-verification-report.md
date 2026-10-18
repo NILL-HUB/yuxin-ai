@@ -51,7 +51,7 @@ docker exec -e PYTHONPATH=/app/api -w /app/api llmops-api python scripts/e2e_acc
 | A13 回收站接口 | 治理面 | ✅ 接口可用 |
 | A14 联网搜索凭证 | 供应商凭证就绪 | ✅ 状态 `ready` |
 
-**汇总：PASS 14 / FAIL 0 / SKIP 0 · 总耗时 164s**
+**汇总：PASS 14 / FAIL 0 / SKIP 0 · 总耗时 119s**（全部改动落地后的最后一次回归；`workbench` 声明=True——A4 确认打开了右侧工作台。此前几轮为 97–164s，差异来自模型路径选择）
 
 ### 3.1 中途一次「失败」其实是最有价值的一条观测
 
