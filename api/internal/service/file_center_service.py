@@ -319,7 +319,11 @@ class FileCenterService:
                 account_id,
                 upload_file_id=upload_file.id,
                 parent_id=parent_id,
-                name=upload_file.name,
+                # 生成的产物天然会重名（同一脚本反复跑、同一工具反复出片）。上传路径走
+                # _dedupe_name，Agent 产物路径此前漏了它——同级同名直接抛错并被下面
+                # 的 except 吞成 warning，产物在「产物/」里**静默消失**（2026-10-19 验收
+                # 实测：e2e_report.txt 第二次运行即命中）。与上传同语义自动改名，不打断。
+                name=self._dedupe_name(account_id, parent_id, upload_file.name),
                 source="artifact",
             )
         except Exception:
