@@ -152,18 +152,20 @@ test('dispatch reports failure when local bridge errors', async () => {
   assert.match(report.error, /HTTP 502/)
 })
 
-test('dispatch allows /cleanup and forwards it to the local bridge', async () => {
-  const { gateway, socket, fetchCalls } = buildEnv()
-  gateway.start()
-  socket.connect()
+test('dispatch allows disk tool routes (/cleanup /mover /defrag) and forwards them', async () => {
+  for (const purpose of ['/cleanup', '/mover', '/defrag']) {
+    const { gateway, socket, fetchCalls } = buildEnv()
+    gateway.start()
+    socket.connect()
 
-  await gateway.handleDispatch({ request_id: 'r5', purpose: '/cleanup', payload: { op: 'scan' } })
+    await gateway.handleDispatch({ request_id: `r-${purpose}`, purpose, payload: {} })
 
-  const localCall = fetchCalls.find((call) => call.url.startsWith('http://127.0.0.1'))
-  assert.ok(localCall, '/cleanup 应被转发到本地 bridge')
-  assert.match(localCall.url, /\/cleanup$/)
-  const report = JSON.parse(fetchCalls[fetchCalls.length - 1].init.body)
-  assert.equal(report.ok, true)
+    const localCall = fetchCalls.find((call) => call.url.startsWith('http://127.0.0.1'))
+    assert.ok(localCall, `${purpose} 应被转发到本地 bridge`)
+    assert.match(localCall.url, new RegExp(`${purpose.replace('/', '\\/')}$`))
+    const report = JSON.parse(fetchCalls[fetchCalls.length - 1].init.body)
+    assert.equal(report.ok, true)
+  }
 })
 
 test('dispatch reports failure when local bridge is unreachable', async () => {

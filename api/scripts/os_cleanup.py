@@ -352,7 +352,7 @@ def _is_protected_file(path: Path, category: CleanupCategory) -> bool:
     return False
 
 
-def _allocated_size(path: Path, st: os.stat_result) -> int:
+def allocated_size(path: Path, st: os.stat_result) -> int:
     """文件在磁盘上的实际占用（稀疏文件不能按逻辑大小统计）。
 
     Windows 用 GetCompressedFileSizeW（同时覆盖压缩与稀疏文件），失败回退 st_size；
@@ -405,7 +405,7 @@ def _iter_category_files(
             return
         if _match_file_patterns(root.name, category.file_patterns):
             counter[0] += 1
-            yield root, _allocated_size(root, st), st.st_mtime
+            yield root, allocated_size(root, st), st.st_mtime
         return
 
     if not root.is_dir():
@@ -444,7 +444,7 @@ def _iter_category_files(
             except OSError:
                 continue
             counter[0] += 1
-            yield Path(entry.path), _allocated_size(Path(entry.path), st), st.st_mtime
+            yield Path(entry.path), allocated_size(Path(entry.path), st), st.st_mtime
 
 
 def _match_file_patterns(name: str, patterns: tuple[str, ...]) -> bool:

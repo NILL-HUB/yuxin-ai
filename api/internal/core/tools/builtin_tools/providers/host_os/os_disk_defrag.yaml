@@ -1,0 +1,17 @@
+name: os_disk_defrag
+label: 本机磁盘整理
+description: 分析并整理本机磁盘碎片（Windows 官方 defrag）：analyze 只读给出碎片率/介质类型/建议，optimize（需管理员权限与确认）对固态盘重修剪、对机械盘整理。仅支持固定本地盘。
+params: []
+task_keywords:
+  - 碎片整理
+  - 磁盘整理
+  - 磁盘碎片
+  - 优化磁盘
+  - 优化硬盘
+  - 硬盘变慢
+  - 电脑变慢
+  - 机械盘
+  - 固态盘优化
+  - TRIM
+  - defrag
+  - 磁盘优化

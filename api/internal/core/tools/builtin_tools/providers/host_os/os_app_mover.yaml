@@ -1,0 +1,19 @@
+name: os_app_mover
+label: 本机软件搬家
+description: 把装在 C 盘的程序搬到其他盘释放系统盘空间（robocopy 复制 + 原路径 junction 链接，程序照常使用，可回滚）。系统区域/系统组件/被服务引用/运行中的程序会被拒绝；先 scan 只读列出候选，用户确认后 move，不满意可 rollback。
+params: []
+task_keywords:
+  - 软件搬家
+  - 搬到D盘
+  - 搬到其他盘
+  - 挪到别的盘
+  - 迁移软件
+  - 迁移游戏
+  - 移动安装目录
+  - C盘满了
+  - C盘空间不够
+  - 释放系统盘
+  - 换盘安装
+  - 游戏太占C盘
+  - app mover
+  - move app

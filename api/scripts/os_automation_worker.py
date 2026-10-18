@@ -3441,6 +3441,35 @@ def _cleanup_operation(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "error": "op 必须为 list/scan/clean"}
 
 
+def _mover_operation(payload: dict[str, Any]) -> dict[str, Any]:
+    """软件搬家端点：list_drives/scan/move/rollback/list_moves。
+
+    原理：robocopy 复制到目标盘 → 删除原目录 → 原路径建 junction（程序绝对路径不变）；
+    全过程记录 manifest 可回滚。move/rollback 需 confirm=true；系统区域、系统组件、
+    被服务引用的程序与运行中的程序一律拒绝。
+    """
+    try:
+        from scripts.os_app_mover import move_operation
+    except ImportError:  # 直接以脚本方式运行（非包导入）时的回退
+        from os_app_mover import move_operation  # type: ignore
+
+    return move_operation(payload)
+
+
+def _defrag_operation(payload: dict[str, Any]) -> dict[str, Any]:
+    """磁盘碎片整理端点：list_volumes/analyze/optimize/status。
+
+    走 Windows 官方 defrag.exe：analyze 只读（/A），optimize（/O 或 /D /X /K /L）
+    需管理员权限与 confirm=true；仅允许固定本地盘。
+    """
+    try:
+        from scripts.os_disk_defrag import defrag_operation
+    except ImportError:  # 直接以脚本方式运行（非包导入）时的回退
+        from os_disk_defrag import defrag_operation  # type: ignore
+
+    return defrag_operation(payload)
+
+
 class OsAutomationHandler(BaseHTTPRequestHandler):
     server_version = "YujianwoOSAutomation/0.1"
 
@@ -3492,7 +3521,9 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path not in {"/file", "/recycle", "/snapshot", "/exec", "/system", "/cleanup"}:
+        if parsed.path not in {
+            "/file", "/recycle", "/snapshot", "/exec", "/system", "/cleanup", "/mover", "/defrag",
+        }:
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
         if not self._authorized():
@@ -3528,6 +3559,14 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/cleanup":
                 result = _cleanup_operation(payload)
+                self._send_json(200, result)
+                return
+            if parsed.path == "/mover":
+                result = _mover_operation(payload)
+                self._send_json(200, result)
+                return
+            if parsed.path == "/defrag":
+                result = _defrag_operation(payload)
                 self._send_json(200, result)
                 return
         except Exception as exc:

@@ -114,6 +114,10 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("host_os", "os_notify"),
     # 本机磁盘清理（C 盘垃圾扫描 / 清理，清理为永久删除、逐次确认）
     ("host_os", "os_disk_cleanup"),
+    # 本机软件搬家（程序搬到其他盘 + junction 链接，可回滚）
+    ("host_os", "os_app_mover"),
+    # 本机磁盘整理（碎片分析与优化，走官方 defrag）
+    ("host_os", "os_disk_defrag"),
     # GUI / 浏览器自动化
     ("computer_control", "computer_action"),
     ("browser_automation", "browser_action"),

@@ -199,6 +199,32 @@ test('bridge forwards /cleanup to os worker /cleanup with worker token', async (
   }
 })
 
+test('bridge forwards /mover and /defrag to os worker with worker token', async () => {
+  for (const [route, optionKey] of [['/mover', 'moverPort'], ['/defrag', 'defragPort']]) {
+    let seen = null
+    const { server, port } = await stubWorker('{}', (call) => {
+      seen = call
+    })
+    const bridge = createBridge({
+      token: 'secret',
+      [optionKey]: port,
+      [`${route.slice(1)}Token`]: 'os-token',
+    })
+    const bridgePort = await listen(bridge)
+    try {
+      const result = await request(bridgePort, route, 'secret')
+      assert.equal(result.status, 200)
+      assert.ok(seen, `${route} 应被转发到 worker`)
+      assert.equal(seen.path, route)
+      assert.equal(seen.authorization, 'Bearer os-token')
+      assert.deepEqual(seen.body, {})
+    } finally {
+      bridge.close()
+      server.close()
+    }
+  }
+})
+
 test('bridge forwards /render to render worker with worker token', async () => {
   let seen = null
   const { server, port } = await stubWorker('{}', (call) => {

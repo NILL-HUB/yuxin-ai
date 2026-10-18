@@ -1,0 +1,111 @@
+"""本机软件搬家工具（写操作，高风险）：把装在 C 盘的程序搬到其他盘。
+
+原理：robocopy 复制到目标盘 → 删除原目录 → 原路径建 junction，
+程序绝对路径不变（注册表/服务/快捷方式无需改写）；可回滚。
+系统区域（Windows/WindowsApps/Package Cache）、系统组件与运行库、被服务引用的程序、
+正在运行的程序一律拒绝；扫描只读免确认，搬家与回滚逐次确认。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Literal
+
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel, Field
+
+from ..worker_client import call_host_worker
+
+
+logger = logging.getLogger(__name__)
+
+
+class OsAppMoverInput(BaseModel):
+    """本机软件搬家输入。"""
+
+    op: Literal["list_drives", "scan", "move", "rollback", "list_moves"] = Field(
+        ...,
+        description=(
+            "list_drives=列出可选的固定本地盘与剩余空间；"
+            "scan=只读扫描源盘上可搬家的程序（含体积、是否已是链接、是否在运行）；"
+            "move=执行搬家（需用户确认后传 confirm=true）；"
+            "rollback=按 move_id 撤销一次搬家；list_moves=查看历史搬家记录与当前链接状态"
+        ),
+    )
+    source_drive: str = Field("", description="op=scan 的源盘，如 C:（默认系统盘）")
+    install_dir: str = Field("", description="op=move 要搬家的程序安装目录（来自 scan 结果）")
+    target_root: str = Field(
+        "",
+        description="op=move 的目标目录，如 D:\\软件搬家目录（程序会搬到 <target_root>\\<程序目录名>）",
+    )
+    name: str = Field("", description="程序显示名（写入搬家记录，便于回滚识别）")
+    size_bytes: int = Field(0, ge=0, description="程序目录体积（来自 scan；用于目标盘空间校验）")
+    move_id: str = Field("", description="op=rollback 的搬家记录 ID")
+    confirm: bool = Field(False, description="op=move/rollback 必须为 true（且需先向用户展示 scan 结果并获得同意）")
+    task_id: str = Field("", description="关联任务 ID，用于审计")
+    requester: str = Field("", description="调用方账号 ID，用于审计")
+
+
+def _normalize_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _call_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    return call_host_worker(
+        payload,
+        purpose="/mover",
+        error_prefix="执行本机软件搬家失败",
+    )
+
+
+class OsAppMoverTool(BaseTool):
+    """本机软件搬家工具（扫描只读、搬家高风险）。"""
+
+    name: str = "os_app_mover"
+    description: str = (
+        "把装在 C 盘的程序搬到其他盘以释放系统盘空间（软件搬家）。"
+        "流程：op=list_drives 看目标盘空间 → op=scan 得到可搬家程序清单（体积/是否在运行）→ "
+        "用户同意后 op=move（confirm=true）执行；原路径会自动创建 junction，程序照常使用；"
+        "不满意可 op=rollback 搬回。系统区域、系统组件/运行库、被服务引用或正在运行的程序会被拒绝。"
+        "用户说「C 盘满了想把软件搬到D盘 / 软件搬家 / 把游戏挪到别的盘」时使用本工具。"
+    )
+    args_schema: type[BaseModel] = OsAppMoverInput
+    requester: str = ""
+    device_id: str = ""
+    session_id: str = ""
+
+    def _run(self, **kwargs: Any) -> str:
+        op = _normalize_text(kwargs.get("op") or "").lower()
+        if op not in {"list_drives", "scan", "move", "rollback", "list_moves"}:
+            return json.dumps(
+                {"ok": False, "error": "op 必须为 list_drives/scan/move/rollback/list_moves"},
+                ensure_ascii=False,
+            )
+        payload: dict[str, Any] = {
+            "op": op,
+            "source_drive": _normalize_text(kwargs.get("source_drive")),
+            "install_dir": _normalize_text(kwargs.get("install_dir")),
+            "target_root": _normalize_text(kwargs.get("target_root")),
+            "name": _normalize_text(kwargs.get("name")),
+            "size_bytes": int(kwargs.get("size_bytes") or 0),
+            "move_id": _normalize_text(kwargs.get("move_id")),
+            "confirm": bool(kwargs.get("confirm")),
+            "task_id": _normalize_text(kwargs.get("task_id")),
+            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
+            "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
+        }
+        return json.dumps(_call_worker(payload), ensure_ascii=False, default=str)
+
+    async def _arun(self, **kwargs: Any) -> str:
+        return self._run(**kwargs)
+
+
+def os_app_mover(**kwargs: Any) -> BaseTool:
+    """工厂函数：返回本机软件搬家工具。"""
+    return OsAppMoverTool(
+        requester=_normalize_text(kwargs.get("requester")),
+        device_id=_normalize_text(kwargs.get("device_id")),
+        session_id=_normalize_text(kwargs.get("session_id")),
+    )

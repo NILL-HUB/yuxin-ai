@@ -46,6 +46,9 @@ a = Analysis(
         'scripts.os_automation_worker',
         # C 盘清理引擎：被 os worker /cleanup 端点延迟导入，静态分析可能扫不到
         'scripts.os_cleanup',
+        # 软件搬家引擎（/mover 端点）与磁盘整理引擎（/defrag 端点）
+        'scripts.os_app_mover',
+        'scripts.os_disk_defrag',
         'scripts.browser_automation_worker',
         'scripts.computer_control_worker',
         # 本机渲染 worker：作为 render 子命令被 worker_super 动态导入

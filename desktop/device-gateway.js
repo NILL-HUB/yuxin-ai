@@ -23,6 +23,8 @@ const ALLOWED_DISPATCH_PURPOSES = new Set([
   '/exec',
   '/system',
   '/cleanup',
+  '/mover',
+  '/defrag',
   '/browser',
   '/control',
   '/render',

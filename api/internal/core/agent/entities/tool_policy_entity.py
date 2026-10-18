@@ -33,6 +33,10 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "os_system_control",
     # 本机磁盘清理：clean 为永久删除（scan/list 只读观察，见 requires_confirmation 豁免）
     "os_disk_cleanup",
+    # 本机软件搬家：move/rollback 会搬移程序目录并改链接（scan/list 只读观察豁免）
+    "os_app_mover",
+    # 本机磁盘整理：optimize 全盘重排（analyze/status 只读观察豁免）
+    "os_disk_defrag",
     # 对外发布（内容会公开到平台、账号风险由用户承担）：高风险
     "platform_publish",
 )
@@ -60,9 +64,13 @@ _COMPUTER_OBSERVATION_ACTIONS: frozenset[str] = frozenset(
     {"screenshot", "capture", "list_apps", "list_windows"}
 )
 
-# os_disk_cleanup 的纯观察动作：列分类 / 只读扫描——零写入，与文件读取同档（免确认）。
-# clean 会永久删除文件（不可恢复），仍按高风险逐次确认。
-_DISK_CLEANUP_OBSERVATION_OPS: frozenset[str] = frozenset({"list", "scan"})
+# 本机磁盘类工具的纯观察动作：只读、零写入，与文件读取同档（免确认）。
+# 对应的写动作（clean / move / rollback / optimize）仍按高风险逐次确认。
+_DISK_TOOL_OBSERVATION_OPS: dict[str, frozenset[str]] = {
+    "os_disk_cleanup": frozenset({"list", "scan"}),
+    "os_app_mover": frozenset({"list_drives", "scan", "list_moves"}),
+    "os_disk_defrag": frozenset({"list_volumes", "analyze", "status"}),
+}
 
 
 class ToolPolicy(BaseModel):
@@ -128,8 +136,9 @@ class ToolPolicy(BaseModel):
                 for action in actions
             ):
                 return False
-        if self._normalize_tool_name(tool_name) == "os_disk_cleanup":
+        observation_ops = _DISK_TOOL_OBSERVATION_OPS.get(self._normalize_tool_name(tool_name))
+        if observation_ops is not None:
             op = str((tool_input or {}).get("op") or "").strip().lower()
-            if op in _DISK_CLEANUP_OBSERVATION_OPS:
+            if op in observation_ops:
                 return False
         return True
