@@ -96,17 +96,17 @@ const title = computed(
 .wb-header {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  height: 48px;
+  gap: 4px;
+  padding: 0 10px 0 6px;
+  height: 42px;
   flex: none;
-  border-bottom: 1px solid var(--aicss-border, #e5e7eb);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
 
 .wb-title {
   flex: 1;
   min-width: 0;
-  font-size: 14.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
   color: var(--aicss-text, #111827);
@@ -119,10 +119,10 @@ const title = computed(
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   color: var(--aicss-text-2, #6b7280);
   background: transparent;
   cursor: pointer;
@@ -133,7 +133,7 @@ const title = computed(
 }
 
 .wb-icon-btn:hover {
-  background: var(--aicss-surface-2, #f3f4f6);
+  background: rgba(15, 23, 42, 0.06);
   color: var(--aicss-text, #111827);
 }
 
@@ -144,9 +144,9 @@ const title = computed(
 }
 
 .wb-empty {
-  padding: 24px;
-  font-size: 13.5px;
-  color: var(--aicss-text-2, #6b7280);
+  padding: 20px;
+  font-size: 12.5px;
+  color: var(--aicss-text-3, #9ca3af);
   text-align: center;
 }
 </style>
