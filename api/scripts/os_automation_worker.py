@@ -16,6 +16,10 @@
   （rm/del/rd/Remove-Item/…、含内联代码、脚本文件、管道到解释器等形态）一律拒绝
   并引导改用 os_recycle_bin——终端不得绕过"删除只进回收站"的治理。工作目录必须
   落在安全根内；子进程环境剥离 worker 自身 token；超时杀进程树、输出限长。
+- /cleanup 的 C 盘清理为**永久删除**（清理的目的就是释放空间），但边界收紧到
+  白名单根目录（临时/缓存/日志），并叠加时间阈值、保护扩展名、链接跳过与
+  只报告分类（pagefile/WinSxS/DriverStore/Windows.old/.NET 映像不提供删除）；
+  执行前必须 confirm=true，占用中的文件跳过而非强制解锁。
 - 默认只监听本机回环地址（127.0.0.1）；若需容器/跨机访问，显式以
   `--host 0.0.0.0` 或 `OS_AUTOMATION_HOST` 覆盖，并必须配置强 token。
 """
@@ -3401,6 +3405,42 @@ def _system_operation(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _cleanup_operation(payload: dict[str, Any]) -> dict[str, Any]:
+    """C 盘清理端点：list/scan/clean（白名单根目录 + 时间阈值 + 保护名单）。
+
+    删除为**永久删除**（清理的意义就是释放空间），因此仅允许清理下方登记的
+    临时/缓存/日志目录；用户文档目录、链接目录、保护扩展名一律跳过；
+    report_only 分类（pagefile/WinSxS/DriverStore/Windows.old/.NET 映像）只统计体积。
+    """
+    try:
+        from scripts.os_cleanup import clean_categories, list_categories, scan_categories
+    except ImportError:  # 直接以脚本方式运行（非包导入）时的回退
+        from os_cleanup import clean_categories, list_categories, scan_categories  # type: ignore
+
+    op = str(payload.get("op") or "").strip().lower()
+    categories = payload.get("categories") or []
+    if not isinstance(categories, list):
+        return {"ok": False, "error": "categories 必须为字符串数组"}
+    try:
+        min_age_hours = max(int(payload.get("min_age_hours") or 0), 0)
+        max_files = max(int(payload.get("max_files") or 200000), 1)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "min_age_hours/max_files 必须为整数"}
+    if op == "list":
+        return list_categories()
+    if op == "scan":
+        return scan_categories(categories, min_age_hours=min_age_hours)
+    if op == "clean":
+        if not bool(payload.get("confirm")):
+            return {"ok": False, "error": "clean 需要 confirm=true（请先 scan 并把清单交给用户确认）"}
+        return clean_categories(
+            categories,
+            min_age_hours=min_age_hours,
+            max_files=max_files,
+        )
+    return {"ok": False, "error": "op 必须为 list/scan/clean"}
+
+
 class OsAutomationHandler(BaseHTTPRequestHandler):
     server_version = "YujianwoOSAutomation/0.1"
 
@@ -3452,7 +3492,7 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path not in {"/file", "/recycle", "/snapshot", "/exec", "/system"}:
+        if parsed.path not in {"/file", "/recycle", "/snapshot", "/exec", "/system", "/cleanup"}:
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
         if not self._authorized():
@@ -3484,6 +3524,10 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/system":
                 result = _system_operation(payload)
+                self._send_json(200, result)
+                return
+            if parsed.path == "/cleanup":
+                result = _cleanup_operation(payload)
                 self._send_json(200, result)
                 return
         except Exception as exc:

@@ -7,6 +7,7 @@ from .os_system_inspect import os_system_inspect
 from .os_system_control import os_system_control
 from .os_clipboard import os_clipboard
 from .os_notify import os_notify
+from .os_disk_cleanup import os_disk_cleanup
 
 __all__ = [
     "os_file_task",
@@ -18,4 +19,5 @@ __all__ = [
     "os_system_control",
     "os_clipboard",
     "os_notify",
+    "os_disk_cleanup",
 ]

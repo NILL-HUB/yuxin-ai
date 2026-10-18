@@ -1,0 +1,21 @@
+name: os_disk_cleanup
+label: 本机磁盘清理
+description: 扫描并清理本机 C 盘垃圾（临时文件、浏览器缓存、软件缓存与日志、着色器缓存、崩溃转储、系统日志、缩略图缓存、更新缓存、最近使用痕迹、系统回收站）。先 scan 只读出清单，用户确认后 clean 永久删除；pagefile/WinSxS/DriverStore/Windows.old/.NET 映像只报告不删除。
+params: []
+task_keywords:
+  - C盘满了
+  - C盘清理
+  - 磁盘清理
+  - 清理垃圾
+  - 垃圾清理
+  - 空间不够
+  - 清理缓存
+  - 清缓存
+  - 释放空间
+  - 磁盘空间
+  - 临时文件
+  - 系统垃圾
+  - 电脑变慢
+  - 清理电脑
+  - disk cleanup
+  - free space
