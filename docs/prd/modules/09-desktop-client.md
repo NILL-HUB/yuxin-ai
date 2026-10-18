@@ -71,7 +71,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 - **桥路由**：`/render`（出片）、`/artifact`（取回产物字节）。
 - **硬依赖**：`HYPERFRAMES_BROWSER_PATH` / `HYPERFRAMES_FFMPEG_PATH` / `HYPERFRAMES_FFPROBE_PATH`，缺一即返回可读错误（`RenderEnvironmentError`）。**浏览器必须是能响应 `--version` 的构建（chrome-headless-shell）**，Electron 自带 `chrome.exe` 不可替代。
 - **Node 来源**：不要求用户安装 Node——`render-runtime.js` 的 `ensureCliShim` 在 `userData/render-runtime-bin/` 生成 `hyperframes.cmd`，用 `ELECTRON_RUN_AS_NODE=1` 把 Electron 内置 Node 包装为 CLI 入口（`HYPERFRAMES_CLI_BIN` 指向该 shim）。CLI 只接受单个可执行文件路径，故必须经 shim 两段式调用。
-- **运行时分发**：Chromium / ffmpeg / ffprobe / `node_modules`（含裁剪到 win32 的 `onnxruntime-node`）由 `desktop/scripts/stage-render-runtime.js` 暂存到 `vendor/render-runtime/`，electron-builder `extraResources` 落到安装包 `resources/render-runtime/`；源目录缺失时跳过捆绑（打印提示、不阻断打包），此时本机渲染不可用而云端回退仍可用。
+- **运行时分发**：Chromium / ffmpeg / ffprobe / `node_modules`（含裁剪到 win32 的 `onnxruntime-node`）由 `desktop/scripts/stage-render-runtime.js` 暂存到 `vendor/render-runtime/`，electron-builder `extraResources` 落到安装包 `resources/render-runtime/`。**源缺失时的三种去向（2026-10-19 定稿）**：① 目标目录**已有完整部件** → 直接**复用**（沿用上一轮 `MANIFEST.json` 的来源记录），不再要求每次都提供源——此前「必须每次提供源」导致 `npm run dist` 在 stage 步骤直接失败，而目标里明明躺着一份可用运行时；② 无源且目标残缺 → **报错终止**（避免静默产出"点了渲染就失败"的残废包，2026-10-16 治本）；③ 显式 `ALLOW_MISSING_RENDER_RUNTIME=1` 才允许跳过。半残的残留目录不算"可复用"（判据与 `_assertStagedRuntime` 一致：成对部件缺一即不算）。
 - **回传**：产物写在用户设备临时目录（`hf-local-render-` 前缀），服务端经 bridge `/artifact` 取回后复用 `KnowledgeBaseService.store_render_output` 入库；取回即清理该临时目录，不留残渣。
 - **安全**：仅接受 `Bearer RENDER_WORKER_TOKEN`（常量时间比对），未配置 token 直接拒绝启动；`/artifact` 只允许读取系统临时目录内 `hf-local-render-` 前缀路径，避免被当作任意文件读取端点。
 
@@ -177,7 +177,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 - UI 桌面版构建：`cd ui && npm run build:desktop`（`vite build --mode desktop`，`base:'./'`，产物 `ui/dist-desktop/`）；Web 部署仍用 `npm run build`（绝对路径 `dist/`），两者互不覆盖。
 - Worker exe（已装 PyInstaller 时）：`cd api/scripts/pyinstaller && pyinstaller --clean --noconfirm worker.spec`。
-- NSIS 安装包：`cd desktop && npm run dist`（自动先跑 `build:ui`、`stage:cua` 把 cua-driver 二进制 stage 到 `desktop/vendor/cua-driver/`、`stage:render` 把渲染运行时（`scripts/stage-render-runtime.js`，需 `RENDER_RUNTIME_SOURCE_DIR` 指向含 `node_modules`/Chromium/ffmpeg 的源目录）stage 到 `desktop/vendor/render-runtime/`；electron-builder 输出固定 `desktop/dist-nsis/`；`extraResources` 携带 `ui-dist`、`yujianwo-worker.exe`、`cua-driver/` 与 `render-runtime/`）。
+- NSIS 安装包：`cd desktop && npm run dist`（自动先跑 `build:ui`、`check:packaging`、`stage:cua` 把 cua-driver 二进制 stage 到 `desktop/vendor/cua-driver/`、`stage:render` 把渲染运行时（`scripts/stage-render-runtime.js`，源目录 `RENDER_RUNTIME_SOURCE_DIR` 提供时按其重暂存、未提供时复用目标目录里已有的完整部件）stage 到 `desktop/vendor/render-runtime/`；electron-builder 输出固定 `desktop/dist-nsis/`；`extraResources` 携带 `ui-dist`、`yujianwo-worker.exe`、`cua-driver/` 与 `render-runtime/`）。
 - 打包环境变量（NSIS 资源下载失败时）：`ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`。
 - 签名：`signAndEditExecutable: false`，正式发布需代码签名证书；`publish` 已指向 `https://openllm.cloud/desktop-updates`（generic provider），更新服务器目录需自行托管安装包与 `latest.yml`。
 

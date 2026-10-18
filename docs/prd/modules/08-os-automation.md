@@ -255,6 +255,15 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   **部署提示**：终端能力在 worker 侧（`os_automation_worker.py`），桌面端需更新到
   包含该版本的安装包（`yujianwo-worker.exe` 重新打包）后才可用；未更新时工具调用
   返回 404 `not_found`，`/health` 不含 `terminal_shells`。
+  **随包工具链已挂 PATH（2026-10-19）**：桌面端启动 os worker 时把**渲染运行时目录**
+  （`desktop/render-runtime.js` 的 `resolveRuntimePaths().runtimeDir`——打包为
+  `resources/render-runtime/`、dev 为 `vendor/render-runtime/`，单一权威来源）经
+  `withRuntimeOnPath` 前置进 `PATH`。于是本机命令可直接调用随包分发的 `ffmpeg` /
+  `ffprobe` / 其它随包 CLI，无需写死绝对路径。**为什么必须**：此前 Agent 出片后想用
+  `ffprobe` 自检成片，`where` / `which ffprobe` 连续失败（PATH 里没有），反复重试直至
+  撞上工具迭代上限中断，自检未完成——成片质量无法自我确认。子进程环境由
+  `_build_child_env()` 构造（只剥离平台 token、保留 PATH），故 gitbash 与 cmd 两种
+  shell 均可见。
 
 - 2026-09-24 契约扩展（observe-act 回路）：`computer_action` 动作集声明扩至 15
   （前台 7 + cua 8：`capture/list_apps/list_windows/launch_app/double_click/right_click/drag/set_value`），

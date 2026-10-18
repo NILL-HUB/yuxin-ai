@@ -526,6 +526,22 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 
 ## 3. 最新任务清单
 
+### ACCEPT-P1 端到端验收与交付（2026-10-19 完成）
+
+> 用户原话：「帮我把当前能做的都做好做完整，测好测完整，然后给我交付报告，然后我准备试试它能不能真的帮我根据我的要求自动学习并自动生产视频了」。
+> 报告（含全部证据与遗留边界）：[端到端验收与交付报告（2026-10-19）](../research/2026-10-19-delivery-verification-report.md)。
+
+| 任务 | 交付 | 验证 |
+| --- | --- | --- |
+| 验收基座 | 新增 `api/scripts/e2e_acceptance.py`（A1–A14 十四例，覆盖登录/知识库/设备/定时/回收站/搜索凭证/草稿/渲染/产物/计费/风格学习/沙箱产物）与 `api/scripts/e2e_auto_produce.py`（用户核心场景：一条消息学风格→出片→自检）、`api/scripts/probe_desktop_shell.py`（本机终端可见性探针） | **PASS 14 / FAIL 0 / SKIP 0（135s）**；场景脚本单条消息 302s 全自主出片并入库 |
+| 本机终端看不见随包工具链（新发现） | 桌面端启动 os worker 时经 `withRuntimeOnPath` 把渲染运行时目录前置进 `PATH`（`render-runtime.js` 单一权威）；os worker 启动点前移以复用同一 `runtimeDir` | 实测 `which ffprobe` / `where ffprobe` 均命中 `vendor/render-runtime/`；+3 例桌面单测 |
+| 成片结果不带时长/分辨率（新发现） | render worker 用已有 ffprobe 探测 `duration_sec/width/height`，`finish_on_local_device` → `render_finish_plan` **逐层透传**（白名单式重建是丢字段高发点） | 语法+单测；下一轮真机出片在工具结果中直接带回三项 |
+| 文件中心生成产物重名即静默消失（新发现） | `save_generated_asset` 补 `_dedupe_name`（与上传路径同语义，自动 `name(1).ext`） | 验收第二次运行复现后修复；`test_file_center_service.py` 10 例通过 |
+| 桌面端打包被 stage 卡死（新发现） | `stage-render-runtime.js` 增第三种去向：目标已有完整部件 → **复用**（沿袭上轮 MANIFEST 来源）；半残残留仍报错；显式 `ALLOW_MISSING_RENDER_RUNTIME=1` 才降级 | +3 例桌面单测；`npm run dist` 产出安装包 `钰见我 Setup 0.1.6.exe`（390MB，含新 worker 与 UI） |
+| 全站 LLM 供应商 key 过期 | 公共 AI 配置 26 行切到可用供应商（commandcode） | 修复前全站「未获得有效回答」，修复后对话/工具链正常 |
+| Celery 跑的是旧代码 | `docker restart llmops-celery`（dev_reload 崩溃后进程自 10-17 起未重启） | 渲染任务由「派发后不动」变为正常执行 |
+| 安装版 worker 过旧 | 重新打包 `yujianwo-worker.exe` + 安装包 | 渲染报 `composition 必须是对象` 的形态消失（dev 实测通过） |
+
 ### AUDIT-P0（能力与用户链路体检，待处理 —— 2026-09-29）
 
 > 来源：[能力可用性与用户链路体检（Web 环境）](../research/2026-09-29-capability-and-user-path-audit.md)。该文档以**真实用户请求**复核了各能力的落地状态，结论与 [product-vision.md](./product-vision.md) §三的若干「✅」**不一致**（详见体检文档 §5）。
@@ -534,7 +550,7 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | --- | --- | --- |
 | **P0-1 修复工具调用主干**（✅ 2026-09-29 已修复）：根因是**能力闸门脱钩**——模型的 `capabilities=[]` 且 `_CAPABILITY_LABEL_TO_FEATURE` 只认英文（中文"工具调用"被静默丢弃），`ModelFeature.TOOL_CALL` 丢失 → `FunctionCallAgent._llm_node` 跳过 `bind_tools` → 模型按 system prompt 指令编造 XML 工具调用并当正文泄漏。修复：A1 能力归一化支持中文；A2 模型能力数据补 `tool_call`；A3 4 个 routing feature 补绑模型；B4 路由统一走 `OrchestratorService.decide`；C7 输出口伪工具调用剥离（流式状态机）；C8 无工具时不注入工具指令。 | 真实请求实测：修复前落库 `<search_knowledge_base>…`、修复后落库正常 Markdown 且出现原生 `agent_thought`(tool_calls)、`web_search` 被真实调用 | ✅ 已完成 |
 | **P0-2 沙箱收敛至 admin 配置中心 + 多后端热切换**（✅ 2026-09-29 已完成）：把沙箱从「14 处散读 env / 5 文件 + 3 套并行机制 + 0 工厂」收编为**单一权威入口**——`sandbox_config` 表 + `SandboxConfigService.resolve_runtime`（唯一读）+ core 运行时注册表（TTL 10s）+ 后端工厂（`register_sandbox_backend` 为唯一扩展点）+ `/admin/sandbox`（overview/configs/activate/probe，权限 `sandbox:read|update`）；并按能力域 `code_interpreter`/`skill_exec`/`workflow_code` 拆分激活后端。附带安全修复（S5）：技能本地兜底执行默认关闭（`allow_local_exec`），开启后改为**受限子进程**（独立临时目录/进程组 + 子进程内 setrlimit + 最小化 env + 超时 killpg），不再在 API 进程内 `exec_module`、不再污染 `os.environ`；E2B 凭证改作用域注入。 | 迁移 `k5a6b7c8d9e0`（单 head）；收编后 `grep E2B_\|SANDBOX_ api/internal` 仅剩工厂/服务/后端 SDK 作用域；相关单测全绿；admin 端点真实 HTTP 验证（含白名单剥离 `E2B_API_KEY`） | ✅ 已完成，见 [modules/10-sandbox-runtime.md](./modules/10-sandbox-runtime.md) |
-| **P0-3 视频渲染**：`llmops-render-worker` 属 `cloud-render` profile 默认关闭 + 无在线桌面端 → `render_video` 必然失败 | compose profiles；`desktop_device` 无在线设备 | ⛔ 待处理 |
+| **P0-3 视频渲染**（✅ **2026-10-17 已解决**）：`llmops-render-worker` 属 `cloud-render` profile 默认关闭 + 无在线桌面端 → `render_video` 必然失败 | 收敛为「桌面端本机执行 + 异步化」：`POST /video-drafts/<id>/render` 提交即返回（Celery `render_video_draft_task` + 工作台轮询收敛）；桌面端渲染运行时补齐（`desktop/vendor/render-runtime` 单一权威 + stage 缺源报错/产物自验 + dev 直连）；cloud-render 容器已停用（`restart=no`，需要云端回退时再启）。真机验收：62s 出片 13.3MB 落成品库（ffprobe 1080×1920） | ✅ 已完成 |
 | **P0-4 SSE 流异常截断**（✅ 2026-09-29 已修复）：根因是 `_sse_response` **硬编码 `Connection: keep-alive` 响应头**，与显式 `Connection: close` 的客户端冲突，导致 uvicorn 结束响应时不回写分块终止符（`0\r\n\r\n`），客户端报 `incomplete chunked read`、服务端报 `ASGI callable returned without completing response`。修复：`support.py` 不再设置 `Connection`（交传输层按请求决定）。 | 原始 socket 实测：修复前 `ENDS_WITH_CHUNK_TERMINATOR=False`，修复后 keep-alive 与 close 两种场景均为 `True`；uvicorn 报错消失 | ✅ 已完成 |
 | **P0-5 MCP 全量不可用且失败被吞**（✅ 2026-09-29 已修复可见性）：同步失败此前被**两层静默吞掉**（`list_remote_tool_definitions` 异常返回 `[]`；create/update 调用方丢弃返回值）→ 管理员误以为配置成功。修复：新增不吞异常的 `probe_remote_tool_definitions`（区分 `request_failed`/`not_configured`/`missing_runtime`/`unsupported_transport`）；`mcp_provider` 新增 `sync_status`/`sync_error`/`last_synced_at`（迁移 `l6b7c8d9e0f1`）；新增 `POST /admin/mcp/<id>/sync`（回传真实结果）与 `/probe`；列表/详情暴露状态；前端加状态徽标 + 同步按钮。 | 实测：`cloudflare-docs` → `ready` 且**同步出 2 个工具**（此前 0）；`cloudflare-observability` → `failed`(401)、`github-remote` → `failed`(404) 且原因落库可见；9 个 stdio 型走 `npx`（重、易超时） | ✅ 已完成（可见性）；各 provider 连通性属数据/配置（401/404/超时），已可见待逐个修 |
 | **P1-1 工具 enabled × 依赖联动**（✅ 2026-09-29 已完成）：新增 `BuiltinToolCredentialService.dependency_status`，按代码声明的 `PROVIDER_CREDENTIAL_KEYS` 计算依赖；`builtin_tool_provider` 加 `credentials`（迁移 `m7c8d9e0f1a2`）与 `/admin/tools`「凭证配置」页签；内置工具列表返回 `credential_status`/`credential_missing`，前端在卡片上标红「依赖未配置」；**占位符 env 视为未配置**。 | 实测 36 provider：13 个（tavily/google/gaode/newsapi/x_search/baidu…）→ `not_configured`（其 env 仅占位符）；`web_tools` 因"任一即可 + 免费 ddgs 兜底"保持 `ready`；`time` 无要求 → `ready` | ✅ 已完成 |
