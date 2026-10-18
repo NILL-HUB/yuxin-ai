@@ -215,7 +215,10 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
 
 ## 平台工具
 
-内置 `host_os` provider（展示名"本机文件操作"）下四个工具已预挂载到首页助手（`assistant_agent_service`）：
+内置 `host_os` provider（展示名"本机文件操作"）下工具分两档挂载：**预挂载**（`os_file_task` /
+`os_recycle_bin` / `os_snapshot` / `os_terminal` / `os_workspace_scope`，模型直接可见）与
+**按需挂载**（`os_system_inspect` / `os_system_control` / `os_clipboard` / `os_notify` /
+`os_disk_cleanup`，关键词命中或 `request_more_tools` 申请）。
 
 > **命名说明**：该 provider 原名 `codex_os`，现目录与 provider name 均已更正为 `host_os`（`api/internal/core/tools/builtin_tools/providers/host_os/`，DB 侧由迁移 `q3d4e5f6a7b8` 迁移）。原 Codex CLI 链路（`run_os_task` 工具 + worker `/run` 端点 + `delete_guard`）已于 2026-09-08 **整体移除**，原因是 Codex 强依赖 OpenAI（ChatGPT 登录/API key + 地区限制），ToC 不可行且 Windows 沙箱为 experimental；DB 残留由迁移 `0a1b2c3d4e6f` 清理。现存三件套为**纯 Python 自研**（`os_automation_worker.py` 中已无任何 Codex 依赖），`providers.yaml` 描述即"纯 Python 实现，不依赖外部 CLI"。**不要把 `host_os` 理解为依赖 Codex。**
 
@@ -287,6 +290,27 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   - 真机验证（2026-10-13，宿主机；cua daemon 0.26.1）：`/system` 全 op 通过
     （进程排行/显示器/注册表读写删闭环/剪贴板往返/通知），`wait_for` 命中（attempts=1）
     与超时路径正确。
+
+- 2026-10-19 C 盘清理内化（逆向「极智 C 盘清理」→ 自研独立实现，不复制其规则数据）：
+  - 逆向方法与证据见 `docs/research/2026-10-19-cpanx-cleaner-reverse-engineering.md`：
+    规则库 `data/rubbish.dat` 为逐字节位移密码（按 `code % 8` 加固定偏移），已解密出
+    「软件安装信息（注册表 InstallLocation）+ 各软件缓存路径」的规则结构；系统垃圾分类由
+    引擎内置路径（`CleanerCore.dll`）、`scrule.dat` 过滤规则与真实扫描结果库
+    `%APPDATA%\LifeTech\Common\1\cleaner.db`（32.9 万条命中记录）交叉确认。
+  - `host_os` 新增 `os_disk_cleanup`（写 · high；`list` / `scan` 为只读观察动作**免确认**，
+    `clean` 为**永久删除**、逐次确认）：分类 = 用户临时文件 / 浏览器缓存 / 软件缓存与日志 /
+    着色器缓存 / 崩溃转储 / 系统日志 / Windows 更新缓存 / 缩略图缓存 / 最近使用痕迹 /
+    系统回收站；pagefile、WinSxS、DriverStore、Windows.old、.NET NativeImages 为
+    **report_only**（只统计体积，不提供删除入口）。
+  - 引擎 `api/scripts/os_cleanup.py`（纯标准库、独立实现）：白名单根目录 + 时间阈值
+    （临时 24h / 日志 168h，可按调用覆盖）+ 用户产物扩展名保护名单（.doc/.zip/.db/.mp4 等）+
+    symlink / junction 跳过 + 占用中文件跳过不强制解锁；体积按**磁盘实际占用**统计
+    （Windows `GetCompressedFileSizeW`），避免稀疏/超大缓存文件虚报可释放空间。
+  - 通道：os worker 新增 `/cleanup` 端点（op=list/scan/clean，`clean` 必须 `confirm=true`）；
+    桌面桥（`desktop/bridge.js`）与设备网关白名单已加 `/cleanup`；`worker.spec` 显式打包
+    `scripts.os_cleanup`——**需随桌面端发版生效**（旧版客户端返回 not_found）。
+  - 真机只读验证（2026-10-19，宿主机）：全部分类返回；用户临时文件 / 浏览器缓存 /
+    着色器缓存 / 崩溃转储 / 缩略图缓存 / 最近使用痕迹命中，report_only 项正确只报告。
 
 ### 第三方桌面自动化 MCP（Windows-MCP，可选形态 · 实验/开发机）
 
