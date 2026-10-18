@@ -433,4 +433,9 @@ def finish_on_local_device(
         "name": result.get("name") or name or "成片",
         # 搬运到本地库目录失败时如实回报（调用方据此提示，不假成功）
         "persist_error": str(result.get("persist_error") or ""),
+        # 成片元信息（worker 侧 ffprobe 探测）：必须逐层透传——Agent 的「时长/分辨率
+        # 硬约束」自检就靠它；白名单式重建返回体会在这里静默丢字段
+        "duration_sec": float(result.get("duration_sec") or 0.0),
+        "width": int(result.get("width") or 0),
+        "height": int(result.get("height") or 0),
     }

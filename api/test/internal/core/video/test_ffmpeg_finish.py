@@ -17,6 +17,7 @@ from internal.core.video.ffmpeg_finish import (
     build_loudness_normalize_command,
     build_stabilize_detect_command,
     compute_subtitle_style,
+    estimate_output_seconds,
     gain_for_loudness,
     normalize_plan,
     parse_loudness_json,
@@ -823,3 +824,43 @@ class TestSpeedCurveAndEffects:
         subprocess.run(cmd, check=True, capture_output=True, timeout=300)
         real_sec = probe_duration_sec(out_video)
         assert real_sec == pytest.approx(2.0, abs=0.3), f"慢放 0.5x 输出应约 2s，实测 {real_sec:.2f}s"
+
+
+class TestEstimateOutputSeconds:
+    """计划视角的成片时长估算（2026-10-19 真机缺陷守卫）。
+
+    实测：3 段共 15.0s + fade 0.4s 的成片是 **14.233s**——转场让相邻段各重叠 0.4s。
+    Agent 之前无从在计划阶段算清这件事，只好出片后用 ffprobe 反推、判「未达标」再重来。
+    """
+
+    def test_subtracts_transition_overlap(self):
+        plan = normalize_plan(_plan(
+            clips=[
+                {"document_id": "d1", "in_sec": 0.0, "out_sec": 5.0},
+                {"document_id": "d2", "in_sec": 0.0, "out_sec": 5.0},
+                {"document_id": "d3", "in_sec": 0.0, "out_sec": 5.0},
+            ],
+            transitions={"type": "fade", "duration_sec": 0.4},
+        ))
+        # 15.0 − 2×0.4 = 14.2（与真机 14.233 的差异来自源材质帧对齐）
+        assert estimate_output_seconds(plan) == pytest.approx(14.2, abs=0.01)
+
+    def test_speed_and_none_transition(self):
+        plan = normalize_plan(_plan(
+            clips=[
+                {"document_id": "d1", "in_sec": 0.0, "out_sec": 4.0, "speed": 2.0},  # 2.0s
+                {"document_id": "d2", "in_sec": 0.0, "out_sec": 3.0},                # 3.0s
+            ],
+            transitions={"type": "none", "duration_sec": 0.5},
+        ))
+        assert estimate_output_seconds(plan) == pytest.approx(5.0, abs=0.01)
+
+    def test_never_negative(self):
+        plan = normalize_plan(_plan(
+            clips=[
+                {"document_id": "d1", "in_sec": 0.0, "out_sec": 0.5},
+                {"document_id": "d2", "in_sec": 0.0, "out_sec": 0.5},
+            ],
+            transitions={"type": "fade", "duration_sec": 1.0},
+        ))
+        assert estimate_output_seconds(plan) == 0.0

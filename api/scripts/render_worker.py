@@ -476,6 +476,7 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
                 "size_bytes": output_path.stat().st_size,
                 "name": name,
                 "persist_error": f"搬运到本地库目录失败：{exc}",
+                **_probe_output_media(ffprobe_exe, str(output_path)),
             }
         return {
             "ok": True,
@@ -483,13 +484,40 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
             "size_bytes": persisted_size,
             "name": name,
             "work_path": str(output_path),
+            **_probe_output_media(ffprobe_exe, persisted_path),
         }
     return {
         "ok": True,
         "path": str(output_path),
         "size_bytes": output_path.stat().st_size,
         "name": name,
+        **_probe_output_media(ffprobe_exe, str(output_path)),
     }
+
+
+def _probe_output_media(ffprobe_exe: str, path: str) -> dict[str, Any]:
+    """成片元信息（时长 / 分辨率）——**上报而非闸门**：探测失败只丢字段。
+
+    为什么必须回传：Agent 的出片规范带硬约束（如「15 秒 ±0.5」），此前结果里只有
+    产物路径与体积，自检只能另外起 shell 跑 ffprobe——2026-10-19 实测本机 PATH 里
+    没有 ffprobe，Agent 反复重试直至撞上工具迭代上限中断，成片质量无法自我确认。
+    渲染本来就依赖 ffprobe（下方 _probe_seconds/_probe_dimensions），探测成本可忽略。
+    """
+    info: dict[str, Any] = {}
+    try:
+        seconds = _probe_seconds(ffprobe_exe, path)
+        if seconds > 0:
+            info["duration_sec"] = round(seconds, 3)
+    except Exception:  # noqa: BLE001 - 元信息探测失败不影响已出的成片
+        logger.warning("成片时长探测失败: %s", path, exc_info=True)
+    try:
+        width, height = _probe_dimensions(ffprobe_exe, path)
+        if width and height:
+            info["width"] = int(width)
+            info["height"] = int(height)
+    except Exception:  # noqa: BLE001
+        logger.warning("成片分辨率探测失败: %s", path, exc_info=True)
+    return info
 
 
 def _probe_fps(ffprobe_exe: str, path: str) -> int:

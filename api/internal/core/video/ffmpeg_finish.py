@@ -40,6 +40,7 @@ __all__ = [
     "compute_subtitle_style",
     "render_ass",
     "normalize_plan",
+    "estimate_output_seconds",
     "normalize_cue_role",
     "parse_loudness_json",
     "parse_loudness_report",
@@ -731,6 +732,35 @@ def _clip_duration(clip: dict[str, Any], probed_sec: float) -> float:
     会让 xfade offset 与 `-t` 都按更短的时长计算，变速片段的转场/结尾被截断）。
     """
     return max(0.05, float(probed_sec))
+
+
+def estimate_output_seconds(plan: dict[str, Any]) -> float:
+    """按**计划**估算成片时长（秒）：Σ段输出时长 − Σ转场重叠。
+
+    **计划里的段窗口之和 ≠ 成片时长**：xfade 转场让相邻段重叠 d 秒，n 段共吃掉
+    (n−1)×d。实测（2026-10-19）3 段共 15.0s + fade 0.4s → 成片 14.233s，Agent 据此判
+    「15±0.5 未达标」；有本估算放进渲染结果，它规划阶段就能把转场算进去。
+
+    与 `build_finish_command` 的 `total = sum(durations) - transition*(n-1)` **同源公式**，
+    差别只在段时长来源：渲染用**实测**的归一后片段时长，这里按 `in/out` 与 `speed` /
+    曲线推导——素材本身短于区间时实测会更短，故该值是**上界估算**（够用：让 Agent 算得清）。
+    """
+    clips = plan.get("clips") or []
+    total = 0.0
+    for clip in clips:
+        span = max(0.0, float(clip.get("out_sec") or 0.0) - float(clip.get("in_sec") or 0.0))
+        curve = normalize_speed_curve(clip.get("speed_curve"))
+        if curve:
+            total += curve_output_time(curve, span, span)
+            continue
+        speed = float(clip.get("speed") or 1.0) or 1.0
+        total += span / speed
+    transitions = plan.get("transitions") or {}
+    transition = float(transitions.get("duration_sec") or 0.0)
+    if str(transitions.get("type") or "").strip().lower() == "none":
+        transition = 0.0
+    total -= transition * max(0, len(clips) - 1)
+    return round(max(0.0, total), 3)
 
 
 def build_clip_normalize_command(

@@ -45,6 +45,24 @@ class VideoEditError(RuntimeError):
     """视频编辑失败。消息面向用户可直接展示，不进重试。"""
 
 
+def _media_info_of(local: dict[str, Any]) -> dict[str, Any]:
+    """透传 worker 探测到的成片元信息（时长/分辨率），供 Agent 自检与前端展示。
+
+    白名单式重建返回体是「丢字段」高发点：剥离了它们，Agent 只能另起 shell 跑
+    ffprobe 才能确认「15±0.5 秒」这类硬约束（2026-10-19 实测即因此反复重试）。
+    """
+    info: dict[str, Any] = {}
+    duration = float(local.get("duration_sec") or 0.0)
+    if duration > 0:
+        info["duration_sec"] = round(duration, 3)
+    width = int(local.get("width") or 0)
+    height = int(local.get("height") or 0)
+    if width and height:
+        info["width"] = width
+        info["height"] = height
+    return info
+
+
 @inject
 @dataclass
 class VideoEditService:
@@ -502,6 +520,10 @@ class VideoEditService:
         返回 ``{ok: True, document_id, artifact?, local_path?, message}`` 或
         ``{ok: False, error, unavailable?}``（unavailable=True 表示桌面端不可用，
         调用方可给出「打开桌面客户端」的可读指引）。
+
+        成功结果附带成片元信息：``duration_sec``/``width``/``height``（worker 实测）与
+        ``planned_sec``（按计划估算）——Agent 的「15±0.5 秒」类硬约束自检靠它们，
+        没有就只能另起 shell 反复试（历史缺陷见 2026-10-19 验收报告）。
         """
         from internal.core.tools.builtin_tools.providers.video_render_tools.local_render_runner import (
             fetch_local_artifact,
@@ -520,6 +542,12 @@ class VideoEditService:
             return {"ok": False, "error": str(exc)}
         except ValueError as exc:  # normalize_plan 的可读校验错误
             return {"ok": False, "error": str(exc)}
+
+        # 计划视角的成片时长（Σ段 − 转场重叠）：与实测 duration_sec 一起回给 Agent，
+        # 让它一眼看出「差多少、差在哪」（转场重叠是最常见的短于预期原因）。
+        from internal.core.video.ffmpeg_finish import estimate_output_seconds
+
+        planned_sec = estimate_output_seconds(finish_payload.get("plan") or {})
 
         # 目标库是本地库时：先取设备上的本地库根目录，作为 persist_dir 交给 worker，
         # 让产物**落到稳定目录**（worker 的临时工作目录会被清扫，不能作为长期路径）。
@@ -606,6 +634,8 @@ class VideoEditService:
                 "document_id": stored.get("document_id"),
                 "message": "成片已在你的电脑上完成，并作为**本地文件**登记（未上传云端，不占云端容量）",
                 "local_path": str(local.get("path") or ""),
+                **_media_info_of(local),
+                "planned_sec": planned_sec,
             }
             if stored.get("artifact"):
                 payload["artifact"] = stored["artifact"]
@@ -628,6 +658,8 @@ class VideoEditService:
             "ok": True,
             "document_id": stored.get("document_id"),
             "message": "成片已在你的电脑上完成并存入成品库",
+            **_media_info_of(local),
+            "planned_sec": planned_sec,
         }
         if stored.get("artifact"):
             payload["artifact"] = stored["artifact"]
