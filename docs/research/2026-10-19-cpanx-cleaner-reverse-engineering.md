@@ -76,12 +76,49 @@ Shenzhen Life Tech Ltd 等）、`path_prefix:[windir\]`、`names:[Microsoft (?:O
 同时也确认了它**会**把 `pagefile.sys`、`WinSxS`、`DriverStore\FileRepository`、
 `.NET NativeImages` 列为可清理项——这些属于高风险操作，本平台实现**不照搬**，只做体积报告。
 
+## 软件搬家与磁盘整理（同批逆向）
+
+### 软件搬家（`SCleanerCore.dll` + `scleaner.db`）
+
+- 实现证据：`SCleanerCore.dll` 内含 **`Robocopy.exe` 与 `"<src>" "<dst>" /E /COPYALL /R:3 /W:5`**
+  命令行——即"复制文件 + 保留 ACL"；另有 `compact.exe`（压缩功能）与 `MsiExec.exe /X`。
+- 真实搬家记录（`scleaner.db` → `d_move_sm_result`）：把「绝区零」从
+  `C:\Program Files\miHoYo Launcher`（71.5 GB）搬到 `D:/软件搬家目录-极智C盘清理/miHoYo Launcher`。
+- **原路径留 junction**：实测 `fsutil reparsepoint query "C:\Program Files\miHoYo Launcher"`
+  返回重解析标记 `0xA0000003`（IO_REPARSE_TAG_MOUNT_POINT，即目录联接），替换名指向
+  `\??\D:\软件搬家目录-极智C盘清理\miHoYo Launcher\`——程序绝对路径不变，因此注册表/服务/
+  快捷方式都无需改写。
+- **实测发现的隐患**：该 junction 的目标目录后来被清空，源路径成为**悬空链接**（`Test-Path`
+  为 False）——本平台实现因此把"悬空 junction"列为拒绝项（`scan` 标记、`move` 拒绝），
+  避免把坏链接当普通目录搬走。
+- `scrule.dat` 的 `s_mover_filter` 是搬家**安全判据**：签名白名单（Microsoft Windows /
+  Microsoft Corporation Publisher / Shenzhen Life Tech 等）、`path_prefix:[windir\]`、
+  `names:[Microsoft (?:Office|365).*]`、`min_exe_cnt:1`、`min_size:5242880`、
+  `is_only_sys_disk:true`——即"微软/自家签名的、位于 Windows 目录的、体积达标的程序"才允许搬家。
+
+### 磁盘碎片整理（`DefragCore.dll`）
+
+- 自研碎片引擎（"The defrag engine" / `DefragC.dll`），会写
+  `\??\<盘>\log\defragreport_<盘>.log`、`<盘>:\defragreport.{log,txt,htm,html}`；
+- 内部引用 `$Extend\$Reparse:$R` / `$Extend\$Reparse:$R:$INDEX_ALLOCATION` / `:$REPARSE_POINT`
+  与阈值常量 `UD_FRAGMENT_SIZE_THRESHOLD` / `UD_FRAGMENTS_THRESHOLD` / `UD_FRAGMENTATION_THRESHOLD`
+  ——说明它会分析 NTFS 重解析点（junction）元数据的碎片，并自带阈值判定；
+- 随包携带 `vssadmin.exe`（卷影副本相关处理）。
+
+本平台**不实现自研碎片引擎**（风险与收益不成比例），改为封装 **Windows 官方 `defrag.exe`**
+（`/A` 分析、`/O` 按介质自动优化、`/D` `/X` `/K` `/L` 显式模式），并保留"介质类型 + 碎片率"
+的解析与历史记录（见 `api/scripts/os_disk_defrag.py`）。
+
 ## 本平台落地（独立实现）
 
-见 `docs/prd/modules/08-os-automation.md` 的「2026-10-19 C 盘清理内化」小节与
-`api/scripts/os_cleanup.py`：白名单根目录 + 时间阈值 + 用户产物扩展名保护名单 +
-链接跳过 + 占用中跳过 + 体积按磁盘实际占用统计；`os_disk_cleanup` 工具
-（`list`/`scan` 只读免确认，`clean` 永久删除逐次确认）。
+见 `docs/prd/modules/08-os-automation.md` 的「2026-10-19 C 盘清理内化」与
+「2026-10-19 软件搬家与磁盘整理内化」小节，以及：
+
+- `api/scripts/os_cleanup.py` + `os_disk_cleanup` 工具：白名单根目录 + 时间阈值 + 用户产物
+  扩展名保护名单 + 链接跳过 + 占用中跳过 + 体积按磁盘实际占用统计；
+- `api/scripts/os_app_mover.py` + `os_app_mover` 工具：robocopy 复制 + junction + 可回滚，
+  系统区域/系统组件/被服务引用/运行中/悬空链接一律拒绝；
+- `api/scripts/os_disk_defrag.py` + `os_disk_defrag` 工具：封装官方 `defrag.exe` 做分析与优化。
 
 **未照搬的部分及原因**：
 

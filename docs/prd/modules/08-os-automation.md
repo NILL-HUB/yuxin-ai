@@ -218,7 +218,7 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
 内置 `host_os` provider（展示名"本机文件操作"）下工具分两档挂载：**预挂载**（`os_file_task` /
 `os_recycle_bin` / `os_snapshot` / `os_terminal` / `os_workspace_scope`，模型直接可见）与
 **按需挂载**（`os_system_inspect` / `os_system_control` / `os_clipboard` / `os_notify` /
-`os_disk_cleanup`，关键词命中或 `request_more_tools` 申请）。
+`os_disk_cleanup` / `os_app_mover` / `os_disk_defrag`，关键词命中或 `request_more_tools` 申请）。
 
 > **命名说明**：该 provider 原名 `codex_os`，现目录与 provider name 均已更正为 `host_os`（`api/internal/core/tools/builtin_tools/providers/host_os/`，DB 侧由迁移 `q3d4e5f6a7b8` 迁移）。原 Codex CLI 链路（`run_os_task` 工具 + worker `/run` 端点 + `delete_guard`）已于 2026-09-08 **整体移除**，原因是 Codex 强依赖 OpenAI（ChatGPT 登录/API key + 地区限制），ToC 不可行且 Windows 沙箱为 experimental；DB 残留由迁移 `0a1b2c3d4e6f` 清理。现存三件套为**纯 Python 自研**（`os_automation_worker.py` 中已无任何 Codex 依赖），`providers.yaml` 描述即"纯 Python 实现，不依赖外部 CLI"。**不要把 `host_os` 理解为依赖 Codex。**
 
@@ -311,6 +311,27 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
     `scripts.os_cleanup`——**需随桌面端发版生效**（旧版客户端返回 not_found）。
   - 真机只读验证（2026-10-19，宿主机）：全部分类返回；用户临时文件 / 浏览器缓存 /
     着色器缓存 / 崩溃转储 / 缩略图缓存 / 最近使用痕迹命中，report_only 项正确只报告。
+
+- 2026-10-19 软件搬家与磁盘整理内化（同一逆向批次，自研独立实现）：
+  - **`os_app_mover`（软件搬家 · high；`list_drives`/`scan`/`list_moves` 只读免确认，
+    `move`/`rollback` 逐次确认）**：把装在系统盘的程序搬到其他盘释放 C 盘空间。
+    实现 = `robocopy /E /COPYALL` 复制 → 删除原目录 → 原路径建 **junction**（程序绝对路径
+    不变，注册表/服务/快捷方式无需改写）→ 记录 manifest 可一键 `rollback` 搬回。
+    fail-closed 守卫：系统区域（Windows / WindowsApps / ProgramData\\Package Cache /
+    Common Files）、盘根与系统根目录、系统组件与运行库（VC++/.NET/SDK/Office）、
+    驱动与安全软件、反作弊（AntiCheat/EasyAntiCheat/BattlEye）、**被 Windows 服务
+    （ImagePath）引用的程序**、**正在运行的程序**、**悬空 junction**（目标已丢失）
+    一律拒绝；目标盘空间需 ≥ 体积 × 1.1，单次上限 500 GB；链接创建失败自动搬回原处。
+    真机扫描（本机）：51 个候选、82 个被拒；已搬过的程序正确识别为 `junction_ok`
+    （剪映/Photoshop/QQ/Trae 等），被服务引用（Docker/元宝/罗技）与反作弊/驱动项正确拒绝。
+  - **`os_disk_defrag`（磁盘整理 · high；`list_volumes`/`analyze`/`status` 只读免确认，
+    `optimize` 逐次确认）**：走 **Windows 官方 `defrag.exe`**（受支持、随系统更新、自带
+    介质感知）：`analyze` = `defrag /A /V` 只读解析碎片率与介质类型（SSD/HDD）并给建议；
+    `optimize` = `/O`（按介质自动：SSD 重修剪、HDD 整理）或显式 `/D` `/X` `/K` `/L`。
+    仅允许固定本地盘；需要管理员权限（非管理员返回可操作提示而非静默失败）；
+    每次执行记录 manifest（前后碎片率/耗时）供 `status` 查询。
+  - 通道：os worker 新增 `/mover` 与 `/defrag` 端点；桌面桥与设备网关白名单同步登记；
+    `worker.spec` 打包 `scripts.os_app_mover` / `scripts.os_disk_defrag`——**需随桌面端发版生效**。
 
 ### 第三方桌面自动化 MCP（Windows-MCP，可选形态 · 实验/开发机）
 
