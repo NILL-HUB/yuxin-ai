@@ -38,9 +38,9 @@ class ReadDocumentTool(BaseTool):
     name: str = "read_document"
     description: str = (
         "读取文件中心里办公文档的结构化内容：docx（段落与表格）、xlsx（工作表与单元格，"
-        "公式保留）、pptx（每页标题与正文文本）、文本类。返回内容、文件名、extension 与 "
-        "base_version（当前版本）；要修改请把 base_version 原样传给 edit_document。"
-        "PDF 暂不支持结构化读取。"
+        "公式保留）、pptx（每页标题与正文文本）、pdf（页数/每页尺寸与文本摘要）、文本类。"
+        "返回内容、文件名、extension 与 base_version（当前版本）；要修改请把 base_version "
+        "原样传给 edit_document。"
     )
     args_schema: type[BaseModel] = ReadDocumentInput
     account_id: str = ""

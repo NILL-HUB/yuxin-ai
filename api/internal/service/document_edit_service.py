@@ -19,6 +19,8 @@ import logging
 from typing import Any
 
 from internal.exception import ValidateErrorException
+# 与 PDF 导出共用同一 CJK 字体名（单一权威：reportlab 内置 CID 字体，无需外部字体文件）
+from internal.service.document_export_service import _PDF_CJK_FONT
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +31,11 @@ TEXT_EXTS = {
 }
 
 OFFICE_EXTS = {"docx", "xlsx", "pptx"}
-READABLE_EXTS = OFFICE_EXTS | TEXT_EXTS
-EDITABLE_EXTS = OFFICE_EXTS | TEXT_EXTS
+# PDF 支持页级操作 + 叠加文字（删除/重排/旋转/页眉页脚文字/元数据）；
+# 不支持修改正文文字（需商用栈，见 2026-10-19 评估文档）
+PDF_EXTS = {"pdf"}
+READABLE_EXTS = OFFICE_EXTS | PDF_EXTS | TEXT_EXTS
+EDITABLE_EXTS = OFFICE_EXTS | PDF_EXTS | TEXT_EXTS
 
 # 读取上限：防止超大文档撑爆模型上下文（截断在结构层显式标注）
 MAX_DOCX_PARAGRAPHS = 300
@@ -41,6 +46,8 @@ MAX_XLSX_SHEETS = 20
 MAX_XLSX_ROWS = 100
 MAX_XLSX_COLS = 30
 MAX_PPTX_SLIDES = 60
+MAX_PDF_PAGES = 100
+PDF_TEXT_POSITIONS = {"header", "footer", "center"}
 MAX_TEXT_CHARS = 200_000
 MAX_CELL_CHARS = 200
 
@@ -69,6 +76,8 @@ class DocumentEditService:
             return self._read_xlsx(content)
         if ext == "pptx":
             return self._read_pptx(content)
+        if ext == "pdf":
+            return self._read_pdf(content)
         if ext in TEXT_EXTS:
             text = content.decode("utf-8", errors="replace")
             truncated = len(text) > MAX_TEXT_CHARS
@@ -191,6 +200,33 @@ class DocumentEditService:
             "truncated": len(presentation.slides) > MAX_PPTX_SLIDES,
         }
 
+    def _read_pdf(self, content: bytes) -> dict[str, Any]:
+        """PDF 只读页概览：页数 / 每页尺寸与旋转 / 文本摘要（供页级编辑器列表）。"""
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(content))
+        pages = []
+        for index, page in enumerate(list(reader.pages)[:MAX_PDF_PAGES]):
+            try:
+                text = (page.extract_text() or "").strip()
+            except Exception:  # noqa: BLE001 - 个别页抽取失败不影响页概览
+                text = ""
+            pages.append(
+                {
+                    "index": index,
+                    "width": round(float(page.mediabox.width), 1),
+                    "height": round(float(page.mediabox.height), 1),
+                    "rotation": int(page.get("/Rotate", 0) or 0),
+                    "text_preview": text[:120],
+                }
+            )
+        return {
+            "kind": "pdf",
+            "page_count": len(reader.pages),
+            "pages": pages,
+            "truncated": len(reader.pages) > MAX_PDF_PAGES,
+        }
+
     # ------------------------------------------------------------------ #
     #  编辑
     # ------------------------------------------------------------------ #
@@ -209,6 +245,8 @@ class DocumentEditService:
             return self._edit_xlsx(content, ops)
         if ext == "pptx":
             return self._edit_pptx(content, ops)
+        if ext == "pdf":
+            return self._edit_pdf(content, ops)
         raise ValidateErrorException(f"暂不支持编辑该文件类型：{ext or '未知'}")
 
     # ---- 文本 ----
@@ -468,6 +506,123 @@ class DocumentEditService:
         buffer = io.BytesIO()
         presentation.save(buffer)
         return buffer.getvalue()
+
+    # ---- pdf（页级操作 + 叠加文字；不支持修改正文文字） ----
+
+    def _edit_pdf(self, content: bytes, ops: list[dict[str, Any]]) -> bytes:
+        from pypdf import PdfReader, PdfWriter
+
+        reader = PdfReader(io.BytesIO(content))
+        pages = list(reader.pages)
+        metadata: dict[str, str] = {}
+
+        for op in ops:
+            kind = _op_kind(op)
+            if kind == "delete_page":
+                index = int(op.get("page", -1))
+                if not (0 <= index < len(pages)):
+                    raise ValidateErrorException(
+                        f"页码越界：{index}（共 {len(pages)} 页）"
+                    )
+                pages.pop(index)
+            elif kind == "move_page":
+                source = int(op.get("from", -1))
+                target = int(op.get("to", -1))
+                if not (0 <= source < len(pages)) or not (0 <= target < len(pages)):
+                    raise ValidateErrorException(
+                        f"页码越界：from={source} to={target}（共 {len(pages)} 页）"
+                    )
+                pages.insert(target, pages.pop(source))
+            elif kind == "rotate_page":
+                index = int(op.get("page", -1))
+                degrees = int(op.get("degrees", 0))
+                if not (0 <= index < len(pages)):
+                    raise ValidateErrorException(
+                        f"页码越界：{index}（共 {len(pages)} 页）"
+                    )
+                if degrees % 90 != 0 or degrees == 0:
+                    raise ValidateErrorException("旋转角度必须是 90 的倍数（可为负）")
+                pages[index].rotate(degrees)
+            elif kind == "add_text":
+                index = int(op.get("page", -1))
+                if not (0 <= index < len(pages)):
+                    raise ValidateErrorException(
+                        f"页码越界：{index}（共 {len(pages)} 页）"
+                    )
+                self._merge_pdf_text_overlay(pages[index], op)
+            elif kind == "set_metadata":
+                for key in ("title", "author", "subject"):
+                    value = op.get(key)
+                    if value is not None:
+                        metadata[key] = str(value)
+            else:
+                raise ValidateErrorException(f"PDF 不支持的操作：{kind or '（空）'}")
+
+        writer = PdfWriter()
+        for page in pages:
+            writer.add_page(page)
+        if metadata:
+            info: dict[str, str] = {}
+            try:
+                for key, value in (reader.metadata or {}).items():
+                    info[str(key)] = str(value)
+            except Exception:  # noqa: BLE001 - 元数据读取失败不阻塞保存
+                info = {}
+            if "title" in metadata:
+                info["/Title"] = metadata["title"]
+            if "author" in metadata:
+                info["/Author"] = metadata["author"]
+            if "subject" in metadata:
+                info["/Subject"] = metadata["subject"]
+            try:
+                writer.add_metadata(info)
+            except Exception:  # noqa: BLE001
+                logger.warning("写入 PDF 元数据失败", exc_info=True)
+
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _merge_pdf_text_overlay(page: Any, op: dict[str, Any]) -> None:
+        """在页面固定位置叠加一行文字（页眉 / 页脚 / 居中），中文走 reportlab CID 字体。"""
+        from pypdf import PdfReader
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+        from reportlab.pdfgen import canvas as pdf_canvas
+
+        text = str(op.get("text") or "").strip()
+        if not text:
+            raise ValidateErrorException("add_text 需要非空 text")
+        position = str(op.get("position") or "footer").strip().lower()
+        if position not in PDF_TEXT_POSITIONS:
+            raise ValidateErrorException("position 仅支持 header / footer / center")
+        size = float(op.get("size") or 14)
+        try:
+            pdfmetrics.registerFont(UnicodeCIDFont(_PDF_CJK_FONT))
+        except Exception:  # noqa: BLE001 - 重复注册是幂等的
+            pass
+
+        width = float(page.mediabox.width)
+        height = float(page.mediabox.height)
+        if position == "header":
+            y = height - 40 - size
+        elif position == "center":
+            y = height / 2
+        else:
+            y = 36
+        text_width = pdfmetrics.stringWidth(text, _PDF_CJK_FONT, size)
+        x = max(24.0, (width - text_width) / 2)
+
+        buffer = io.BytesIO()
+        overlay_canvas = pdf_canvas.Canvas(buffer, pagesize=(width, height))
+        overlay_canvas.setFont(_PDF_CJK_FONT, size)
+        overlay_canvas.setFillGray(0.15)
+        overlay_canvas.drawString(x, y, text)
+        overlay_canvas.save()
+        buffer.seek(0)
+        overlay_page = PdfReader(buffer).pages[0]
+        page.merge_page(overlay_page)
 
     @staticmethod
     def _find_body_placeholder(slide: Any):

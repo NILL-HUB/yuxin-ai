@@ -18,6 +18,8 @@ import { Message } from '@arco-design/web-vue'
 import FilePreviewPanel from '@/components/FilePreviewPanel.vue'
 import SpreadsheetEditor from '@/components/workbench/editors/SpreadsheetEditor.vue'
 import SlidesEditor from '@/components/workbench/editors/SlidesEditor.vue'
+import DocxEditor from '@/components/workbench/editors/DocxEditor.vue'
+import PdfEditor from '@/components/workbench/editors/PdfEditor.vue'
 import {
   applyFileCenterOps,
   getFileCenterStructure,
@@ -37,7 +39,7 @@ const source = ref<PreviewSource | null>(null)
 const loading = ref(false)
 const errorText = ref('')
 
-type EditorMode = '' | 'text' | 'spreadsheet' | 'slides'
+type EditorMode = '' | 'text' | 'spreadsheet' | 'slides' | 'docx' | 'pdf'
 const editorMode = ref<EditorMode>('')
 const structureData = ref<Record<string, any> | null>(null)
 const structureBaseVersion = ref('')
@@ -48,7 +50,7 @@ const TEXT_EDIT_EXTS = [
   'txt', 'md', 'markdown', 'json', 'csv', 'log', 'yaml', 'yml', 'xml',
   'html', 'htm', 'js', 'ts', 'py', 'java', 'go', 'sql', 'sh', 'css',
 ]
-const VISUAL_EDIT_EXTS = ['xlsx', 'pptx']
+const VISUAL_EDIT_EXTS = ['xlsx', 'pptx', 'docx', 'pdf']
 
 const editContent = ref('')
 const saving = ref(false)
@@ -91,7 +93,10 @@ const enterEdit = async () => {
       const data = await getFileCenterStructure(entryId)
       structureData.value = data.structure
       structureBaseVersion.value = data.base_version
-      editorMode.value = extension.value === 'xlsx' ? 'spreadsheet' : 'slides'
+      if (extension.value === 'xlsx') editorMode.value = 'spreadsheet'
+      else if (extension.value === 'pptx') editorMode.value = 'slides'
+      else if (extension.value === 'docx') editorMode.value = 'docx'
+      else editorMode.value = 'pdf'
     } catch (error) {
       Message.error(getErrorMessage(error, t('workbench.file.loadFailed')))
     } finally {
@@ -222,7 +227,7 @@ const askAgent = () => {
           {{ restoring ? t('workbench.file.restoring') : t('workbench.file.restoreOriginal') }}
         </button>
       </template>
-      <template v-else-if="editorMode === 'spreadsheet' || editorMode === 'slides'">
+      <template v-else-if="editorMode !== ''">
         <button type="button" class="file-btn" :disabled="restoring" @click="restoreOriginal">
           {{ restoring ? t('workbench.file.restoring') : t('workbench.file.restoreOriginal') }}
         </button>
@@ -263,6 +268,21 @@ const askAgent = () => {
       <SlidesEditor
         v-else-if="editorMode === 'slides' && structureData"
         :structure="structureData"
+        :saving="saving"
+        @save="applyOps"
+        @cancel="cancelEdit"
+      />
+      <DocxEditor
+        v-else-if="editorMode === 'docx' && structureData"
+        :structure="structureData"
+        :saving="saving"
+        @save="applyOps"
+        @cancel="cancelEdit"
+      />
+      <PdfEditor
+        v-else-if="editorMode === 'pdf' && structureData"
+        :structure="structureData"
+        :url="source?.url || ''"
         :saving="saving"
         @save="applyOps"
         @cancel="cancelEdit"

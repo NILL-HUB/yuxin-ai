@@ -41,7 +41,9 @@ class EditDocumentInput(BaseModel):
             "append_paragraph{text} / set_table_cell{table_index,row,col,text}；"
             "pptx：set_slide_title{slide,text} / set_slide_bullets{slide,bullets[]} / "
             "set_shape_text{slide,shape_index,text} / add_slide{title,bullets[]?,layout?} / "
-            "delete_slide{slide}；文本：set_content{content} / replace{find,replace}。"
+            "delete_slide{slide}；pdf：delete_page{page} / move_page{from,to} / "
+            "rotate_page{page,degrees} / add_text{page,text,position:header|footer|center,size?} / "
+            "set_metadata{title?,author?,subject?}；文本：set_content{content} / replace{find,replace}。"
         ),
     )
     summary: str = Field("", description="可选：本次修改的一句话说明")
@@ -54,7 +56,8 @@ class EditDocumentTool(BaseTool):
     description: str = (
         "修改文件中心里的办公文档并保存为新版本（原始版本自动保留一版，可恢复）。"
         "必须先 read_document 读取内容并拿到 base_version，再按格式提供 ops。"
-        "支持 docx/xlsx/pptx/文本类；PDF 不支持。修改成功后右侧工作台会自动打开最新版本。"
+        "支持 docx/xlsx/pptx/文本类；PDF 支持页级操作与叠加文字（不支持修改正文文字）。"
+        "修改成功后右侧工作台会自动打开最新版本。"
     )
     args_schema: type[BaseModel] = EditDocumentInput
     account_id: str = ""

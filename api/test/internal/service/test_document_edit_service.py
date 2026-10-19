@@ -140,9 +140,9 @@ def test_edit_text_replace_and_set_content():
 def test_rejects_unsupported_type():
     svc = _svc()
     with pytest.raises(ValidateErrorException):
-        svc.read_structure("a.pdf", b"%PDF-1.4")
+        svc.read_structure("a.epub", b"epub")
     with pytest.raises(ValidateErrorException):
-        svc.apply_edits("a.pdf", b"%PDF-1.4", [{"op": "replace", "find": "a", "replace": "b"}])
+        svc.apply_edits("a.epub", b"epub", [{"op": "replace", "find": "a", "replace": "b"}])
 
 
 def test_rejects_unknown_op_and_empty_ops():
@@ -151,3 +151,63 @@ def test_rejects_unknown_op_and_empty_ops():
         svc.apply_edits("notes.md", b"x", [{"op": "unknown"}])
     with pytest.raises(ValidateErrorException):
         svc.apply_edits("notes.md", b"x", [])
+
+
+# ---- pdf：页级操作 + 叠加文字 ----
+
+
+def _make_pdf_bytes(page_count: int = 2) -> bytes:
+    from reportlab.pdfgen import canvas as pdf_canvas
+
+    buffer = io.BytesIO()
+    pdf = pdf_canvas.Canvas(buffer, pagesize=(595, 842))
+    for index in range(page_count):
+        pdf.drawString(72, 760, f"Page {index + 1} content")
+        pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()
+
+
+def test_read_pdf_structure():
+    structure = _svc().read_structure("报告.pdf", _make_pdf_bytes(2))
+
+    assert structure["kind"] == "pdf"
+    assert structure["page_count"] == 2
+    assert structure["pages"][0]["width"] == 595.0
+    assert "Page 1" in structure["pages"][0]["text_preview"]
+
+
+def test_edit_pdf_page_operations_and_overlay():
+    from pypdf import PdfReader
+
+    svc = _svc()
+    edited = svc.apply_edits(
+        "报告.pdf",
+        _make_pdf_bytes(3),
+        [
+            {"op": "delete_page", "page": 2},
+            {"op": "move_page", "from": 1, "to": 0},
+            {"op": "rotate_page", "page": 0, "degrees": 90},
+            {"op": "add_text", "page": 0, "text": "机密", "position": "footer"},
+            {"op": "set_metadata", "title": "测试标题", "author": "小钰"},
+        ],
+    )
+
+    reader = PdfReader(io.BytesIO(edited))
+    assert len(reader.pages) == 2
+    assert int(reader.pages[0].get("/Rotate", 0) or 0) == 90
+    assert reader.metadata.get("/Title") == "测试标题"
+    # 叠加文字后页面内容流不应为空（CID 字体的中文抽取依赖阅读器，不做文本断言）
+    assert reader.pages[0].get_contents() is not None
+
+
+def test_edit_pdf_rejects_out_of_range_and_bad_position():
+    svc = _svc()
+    with pytest.raises(ValidateErrorException):
+        svc.apply_edits("a.pdf", _make_pdf_bytes(1), [{"op": "delete_page", "page": 5}])
+    with pytest.raises(ValidateErrorException):
+        svc.apply_edits(
+            "a.pdf",
+            _make_pdf_bytes(1),
+            [{"op": "add_text", "page": 0, "text": "x", "position": "top-left"}],
+        )
