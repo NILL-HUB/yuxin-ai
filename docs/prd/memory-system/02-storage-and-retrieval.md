@@ -2028,8 +2028,13 @@ class DigestConfig(BaseModel):
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
-| `memory_stats(admin_user_id, agent_id=None)` | `{total_nodes, episodes, skills, recent_memories}` | Neo4j 按主体谓词计数 + 抽样最近 5 条 Episode（`ORDER BY n.updated_at DESC`） |
-| `list_memories(admin_user_id, agent_id=None, page, page_size)` | `{items: [{id, title, content, updated_at}], total}` | 分页 Episode，`title` 取节点 `summary` |
+| `memory_stats(admin_user_id, agent_id=None)` | `{total_nodes, episodes, diaries, skills, recent_memories}` | Neo4j 按主体谓词计数 + 抽样最近 5 条 Episode（`ORDER BY n.updated_at DESC`）。`total_nodes` **不含** `:Diary`；日记单独以 `diaries` 返回 |
+| `list_memories(admin_user_id, agent_id=None, page, page_size, memory_type="episode")` | `{items: [{id, title, content, updated_at}], total}` | `memory_type` 控制标签：`episode`（默认长期）/ `diary`（今天干了什么）/ `all`（两者）；未知值回落 `episode`。`title` 取节点 `summary` |
+
+**双维度（2026-10-20）**：长期记忆与日记在管理页分开查看——长期列表默认只看
+`:Episode`，日记切到 `type=diary` 看 `:Diary`（含 `day` 属性、30 天留存）。
+前端在 `ui/src/views/admin/agents/ChatView.vue` 的记忆面板提供单选切换，
+统计卡四格为「记忆节点 / 事件片段 / 日记 / 技能」。
 
 **主体与谓词**：一律走 `MemoryOwnerKey.for_admin(admin_user_id, agent_id=...)`——
 admin 没有 account，绝不能伪造 `for_user`。归属谓词由
@@ -2041,11 +2046,12 @@ admin 没有 account，绝不能伪造 `for_user`。归属谓词由
 **HTTP 入口**（`admin_routes_7.py`，`agent_pool:read`，先经 `get_agent` 归属校验）：
 
 - `GET /admin/agents/<agent_id>/memory/stats`
-- `GET /admin/agents/<agent_id>/memory/list?page=&page_size=`
+- `GET /admin/agents/<agent_id>/memory/list?page=&page_size=&type=episode|diary|all`
 
-真库实测：构造 admin+agent 主体 Episode 节点后 stats 返回 `total_nodes=1 / episodes=1 /
-recent=1`；走 `POST /admin/memory/gdpr-delete` 清除后归零。契约见
-[docs/api/admin-agents-api.md §9](../../api/admin-agents-api.md)。
+真库实测（2026-10-20）：某 admin+agent 主体 `list_memories(type=episode)=0 /
+type=diary=3 / type=all=3`，`memory_stats` 返回 `total_nodes=6（不含日记）/
+episodes=0 / diaries=3`；`POST /admin/memory/gdpr-delete` 按主体清除后归零。
+契约见 [docs/api/admin-agents-api.md §9](../../api/admin-agents-api.md)。
 
 ---
 

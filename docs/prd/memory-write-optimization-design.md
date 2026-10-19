@@ -10,6 +10,20 @@
 > | 定位 | 记忆系统写入路径的精确化改造设计 |
 > | 配套文档 | architecture-design.md（第 16 章脑启发记忆系统）<br>memory-system/01-data-models-and-write-path.md（数据模型与写入路径）<br>memory-system/02-storage-and-retrieval.md（存储层与读取路径）<br>memory-system/03-consolidation-skill-policy-api.md（巩固引擎、技能池、Policy 层与 API） |
 
+> **v2.1 实现更新（2026-10-20）**
+>
+> 本文档描述的是显式检测层的**设计动机与方案**；写入路由已按双维度重构，
+> 以下为当前代码事实（`memory_write_service.py` / `salience_scorer.py`）：
+>
+> - **非显式轮次不再评分**，直接写 **DIARY**（日记，不参与常规召回）；
+> - **SKETCH 档已删除**，`WritePath` 只剩 `FULL / SUMMARY / DIARY / REJECT`；
+>   显式陈述 0.15 < score ≤ 0.3 仍记 **SUMMARY**（低分也不丢）；
+> - **FULL / SUMMARY 都存提炼后的要点**，FULL 额外把原文留档到 `raw_content`；
+> - 六因子权重见 `memory_settings.SalienceConfig.weights`（emotion .20 / novelty .16 /
+>   goal_relevance .20 / outcome_impact .16 / rehearsal .08 / explicitness .20）。
+>
+> 下文 §1.1 的"核心缺陷"是**改造前**的历史问题记录；当前行为以本节与代码为准。
+
 ---
 
 ## 1. 背景与问题定义
@@ -89,15 +103,16 @@ class MemoryWriteService:
             )
         elif salience.write_path == WritePath.SUMMARY:
             await self._ledger_writer.write_summary_path(event, salience)
-        else:  # WritePath.SKETCH（LedgerWriter 方法名历史保留为 write_stats_path）
-            await self._ledger_writer.write_stats_path(event, salience)
+        else:  # WritePath.DIARY（非显式轮次不评分，直接走日记路径）
+            await self._ledger_writer.write_diary_path(event, diary_line)
 ```
 
 **关键点**：
 - 快路径（confidence ≥ 0.85）：绕过 SalienceScorer，直接 `LedgerWriter.write_full_path()` + 写时冲突检测
 - 拉高路径（0.5 ≤ confidence < 0.85）：走 SalienceScorer 6 因子评分，按路由写入
-- 未命中路径：走 SalienceScorer 6 因子评分（explicitness=0.0），按路由写入
-- 写时冲突检测只在 FULL 路径触发（SUMMARY/SKETCH 不需要，因为不会创建新的偏好记忆）
+- **非显式路径（2026-10-19 起）：不评分，直接写日记**（`write_diary_path`），
+  不再维护 SKETCH 统计路径
+- 写时冲突检测只在 FULL 路径触发（SUMMARY 不需要，因为不会创建新的偏好记忆）
 
 ### 2.3 核心原则
 

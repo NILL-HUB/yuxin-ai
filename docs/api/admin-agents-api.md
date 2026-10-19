@@ -396,16 +396,21 @@ admin 分支）。`budget_config` 未配置（空 dict）→ 恒放行。
 **响应 `data`**
 
 ```json
-{ "total_nodes": 12, "episodes": 9, "skills": 3, "recent_memories": [{ "id", "content", "created_at" }] }
+{ "total_nodes": 12, "episodes": 9, "diaries": 3, "skills": 3, "recent_memories": [{ "id", "content", "created_at" }] }
 ```
+
+`total_nodes` 不含 `:Diary`（日记是活动流水，不算长期记忆规模）；`diaries` 单独统计。
 
 实现：`api/internal/service/memory/admin_memory_read.py`。Neo4j 按归属属性
 （`admin_user_id` + `agent_id`）计数 + 抽样最近 Episode；**只读 + fail-open**
 （引擎不可用 / 异常一律返回空结构，管理页不 500）。
 
-### `GET /admin/agents/<agent_id>/memory/list?page=1&page_size=20`
+### `GET /admin/agents/<agent_id>/memory/list?page=1&page_size=20&type=episode`
 
-权限：`agent_pool:read` — 分页返回该主体 Episode 记忆。
+权限：`agent_pool:read` — 分页返回该主体的记忆。
+
+`type` 可选 `episode`（默认，长期记忆）/ `diary`（日记）/ `all`（两者）；
+未知值回落 `episode`。
 
 **响应 `data`**：`{ "items": [{ "id", "title", "content", "updated_at" }], "total": int }`
 （`title` 取节点 `summary`）。

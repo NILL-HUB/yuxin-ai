@@ -539,6 +539,18 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | 巩固修复 | GDS 聚类 → **实体重叠聚类**（SemanticMemory 此前恒 0）；`float(None)` 修复（层级衰减恢复）；日记 30 天留存清理 | 单测 + 真机数据核对 |
 | 数据迁移 | 迁移 `m9d1a2b3c4e5`（`episode_summary→diary`、`prefe→preference`）；脚本 `migrate_memory_diary.py`（图节点改标 `Diary` + 类型对齐） | 339 条摘要改标完成；图 `Episode 233 / Diary 339` |
 
+### MEMORY-P2 长期记忆要点化 + admin 记忆面板（2026-10-20 完成）
+
+> 用户要求：「用户明确说了就记住用户提到的内容核心点，不一定是全文，提炼要点即可，然后还有 admin 端的记忆系统，看看有没有跟着一起被修复」。
+
+| 任务 | 交付 | 验证 |
+| --- | --- | --- |
+| 只记要点 | `_write_full` / `_write_summary` 统一走 `generate_summary()`；**节点 content 与向量都用要点**；FULL 的原文只进 `raw_content`（不召回）；摘要为空时优先回退用户原话（`_points_fallback`） | 真机：显式陈述 → `content=项目代号「晨曦-20261020」；习惯用 Python 3.12 开发；每周五下午做代码评审。`，`raw_content` 为原句；SUMMARY 无 raw |
+| 提示词 | `memory_entity_summary_prompt` 改为「提炼用户提到的核心要点」（1~3 条短句、每条 ≤40 字、总长 ≤200 字、保留具体值、不复述助手解释） | 提示词库同步；真机摘要符合规则 |
+| 移除 SKETCH | `WritePath` 只剩 `FULL/SUMMARY/DIARY/REJECT`；显式 0.15<score≤0.3 仍记 SUMMARY；删除 `write_stats_path` / 实体计数与共现统计死代码；`memory_write_total` 埋点补到日记路径 | 记忆系统 454 例测试通过 |
+| 日记行修正 | 无 `metadata.query/answer` 时从 `User:/Assistant:`（含中文「用户：/助手：」）还原 | 真机：`用户：帮我把本周销售表格按金额排序；助手：已按金额降序排好，共 12 行。` |
+| admin 记忆面板 | `memory_stats` 增 `diaries`、`total_nodes` 不含 `:Diary`；`memory/list?type=episode|diary|all`；前端四格统计 + 长期/日记单选切换（i18n zh/en） | 真机：admin+agent 主体 `episode=0 / diary=3 / all=3`，`stats diaries=3`；i18n parity 7 例通过 |
+
 ### ORCHEST-P2 指挥官资源视野与子任务配模（2026-10-19 完成）
 
 > 用户原话：「在指挥官拆解完任务并开始选择 AGENT 派发的时候就应该能看到各个 AGENT 的能力标签，以及每个 AGENT 应该使用什么模型……指挥官应该从模型池里调一个擅长写代码的模型分配给这个 AGENT」。计划与执行记录见 [2026-10-19-model-and-tool-pool-convergence.md](../superpowers/plans/2026-10-19-model-and-tool-pool-convergence.md)。

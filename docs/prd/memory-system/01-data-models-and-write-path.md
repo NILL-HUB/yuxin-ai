@@ -13,6 +13,26 @@
 
 ---
 
+> **v5.5 实现更新（2026-10-20）— 长期记忆只存要点**
+>
+> - **FULL / SUMMARY 都存要点，不存全文**：`MemoryWriteService._write_full()` 与
+>   `_write_summary()` 统一调用 `entity_extractor.generate_summary()` 提炼「用户提到的
+>   核心要点」，**召回读取与向量嵌入都用要点**。FULL 额外把原文写入节点属性
+>   `raw_content`（仅审计/追溯，不参与召回、不进向量）；SUMMARY 不留原文。
+> - **提示词**：`memory_entity_summary_prompt` 已改为「提炼用户提到的核心要点」——
+>   1~3 条短句、每条 ≤40 字、总长 ≤200 字、保留具体值，不复述助手解释。
+> - **SKETCH 档已移除**：`WritePath` 只剩 `FULL / SUMMARY / DIARY / REJECT`。
+>   显式陈述 0.15 < score ≤ 0.3 仍记 **SUMMARY**（用户明确说了就不能丢），
+>   非显式低分直接 **REJECT**；`write_stats_path` 与实体计数/共现统计路径已删除。
+> - **管理端**：`GET /admin/agents/<id>/memory/list?type=episode|diary|all`；
+>   `memory_stats` 新增 `diaries`，`total_nodes` 不含 `:Diary`。
+>
+> 下文 §2.3 的 `python` 代码块是早期架构草图（`brain_memory` / 异步驱动），
+> **不代表当前实现**；当前签名与行为以 `api/internal/service/memory/ledger_writer.py`
+> 与 `memory_write_service.py` 为准。
+
+---
+
 ## 1. 数据模型
 
 ### 1.1 MemoryEvent -- 输入事件
@@ -581,9 +601,9 @@ Neo4j 走**属性级分离**谓词（`neo4j_filter_condition` / `neo4j_props`：
 |---|---|---|---|
 | 寒暄/致谢等无信息量轮次 | （跳过） | 不写 | — |
 | **非显式**（普通问答/任务执行） | **DIARY** | 日记（PG `memory_type='diary'` + 图 `:Diary`），只存一行活动摘要，**不抽实体/不生成向量** | ❌ 只有「时间/回顾类」提问按时间窗检索 |
-| **显式陈述** 且 score > 0.7（或 confidence ≥ 0.85 快路径） | FULL | 完整内容 + 向量 + `Episode` + 实体/关系 | ✅ 事实/情景检索 |
-| **显式陈述** 且 0.3 < score ≤ 0.7 | SUMMARY | 摘要 + 向量 + `Episode` + 精简实体 | ✅ |
-| 显式陈述 且 0.15 < score ≤ 0.3 | SKETCH | 仅更新实体计数，不留正文 | ❌ |
+| **显式陈述** 且 score > 0.7（或 confidence ≥ 0.85 快路径） | FULL | 要点（`content`）+ 原文留档（`raw_content`）+ 向量 + `Episode` + 实体/关系 | ✅ 事实/情景检索 |
+| **显式陈述** 且 0.3 < score ≤ 0.7 | SUMMARY | 要点 + 向量 + `Episode` + 精简实体（不留原文） | ✅ |
+| 显式陈述 且 0.15 < score ≤ 0.3 | SUMMARY | 同上——用户明确说了，低分也不能丢 | ✅ |
 | 显式陈述 且 score ≤ 0.15 | REJECT | 不写 | — |
 
 要点：
@@ -1066,7 +1086,7 @@ class SalienceScorer:
 
 ### 2.3 LedgerWriter
 
-权威账本层写入总控。根据写入路径（FULL / SUMMARY / STATS），将事件以不同粒度写入 Neo4j TKG 和 PostgreSQL pgvector 向量列。所有写入遵循 append-only 原则。
+权威账本层写入总控。根据写入路径（FULL / SUMMARY / DIARY），将事件以不同粒度写入 Neo4j TKG 和 PostgreSQL pgvector 向量列。所有写入遵循 append-only 原则。
 
 ```python
 """LedgerWriter -- 写入总控，负责将事件写入权威账本层
@@ -1097,7 +1117,7 @@ class LedgerWriter:
     """
     权威账本层写入总控。
 
-    根据写入路径（FULL / SUMMARY / STATS），将事件以不同粒度
+    根据写入路径（FULL / SUMMARY / DIARY），将事件以不同粒度
     写入 Neo4j TKG 和 PostgreSQL pgvector 向量列（user_memory.embedding）。
 
     Args:
@@ -1133,17 +1153,19 @@ class LedgerWriter:
         embedding: list[float],
     ) -> dict[str, Any]:
         """
-        完整路径写入：全量实体提取 + 完整关系三元组 + 完整内容嵌入。
+        完整路径写入：**要点** + 全量实体提取 + 完整关系三元组 + 原文留档。
 
         存储内容:
-            - Neo4j: Episode 节点 + 全量 Entity 节点 + 全量关系边
-            - PostgreSQL pgvector: 完整原始内容的嵌入向量（user_memory.embedding）
+            - Neo4j: Episode 节点（content=要点，raw_content=原文）+ 全量 Entity + 关系边
+            - PostgreSQL pgvector: **要点**的嵌入向量（user_memory.embedding）
 
         Args:
             event: 原始事件
             entities: LLM 提取的实体列表 [{name, type, summary}, ...]
             relations: LLM 提取的关系列表 [{subject, relation, object}, ...]
-            embedding: 事件内容的语义嵌入向量
+            embedding: **要点**的语义嵌入向量
+            summary: 提炼后的要点（当前实现由 `generate_summary` 生成，
+                为空时优先回退到用户原话）
 
         Returns:
             写入结果摘要 {episode_node_id, entity_count, edge_count, vector_id}
@@ -1184,12 +1206,13 @@ class LedgerWriter:
             )
             edge_count += 1
 
-        # 3. pgvector 写入完整内容嵌入到 user_memory.embedding 列
+        # 3. pgvector 写入**要点**嵌入到 user_memory.embedding 列
         await self._upsert_vector(
             point_id=str(episode_id),
             vector=embedding,
             payload={
-                "content": event.content,
+                "content": summary,
+                "raw_content": event.content,
                 "event_type": "episode",
                 "tier": "hot",
                 "timestamp": now.isoformat(),
@@ -1276,9 +1299,9 @@ class LedgerWriter:
             point_id=str(episode_id),
             vector=embedding,
             payload={
-                "content": summary,  # 摘要而非原文
-                "event_type": "episode_summary",
-                "tier": "warm",
+                "content": summary,  # 要点而非原文
+                "event_type": "episode",
+                "tier": "hot",
                 "timestamp": now.isoformat(),
                 "user_id": event.user_id,
                 "node_id": str(episode_id),
@@ -1293,54 +1316,17 @@ class LedgerWriter:
         }
 
     # --------------------------------------------------------
-    # 路径 C: 统计路径 (salience <= 0.3)
+    # 路径 C: 日记路径（当前实现：write_diary_path）
     # --------------------------------------------------------
-
-    async def write_stats_path(
-        self,
-        event: MemoryEvent,
-        entities: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        """
-        统计路径写入：仅更新实体访问计数器和共现统计。
-
-        存储内容:
-            - Neo4j: 仅更新已有 Entity 节点的属性（access_count +1）
-            - PostgreSQL pgvector: 不写入
-
-        设计意图:
-            低价值事件不占用向量存储空间，但仍维护实体级统计，
-            为后续技能涌现和统计挖掘保留信号。
-
-        Args:
-            event: 原始事件
-            entities: 提到的实体列表（仅更新计数）
-
-        Returns:
-            写入结果摘要
-        """
-        now = datetime.utcnow()
-        updated_count = 0
-
-        for entity in entities:
-            await self._increment_entity_access(entity["name"], now)
-            updated_count += 1
-
-        # 更新共现矩阵（实体对的共现计数 +1）
-        for i in range(len(entities)):
-            for j in range(i + 1, len(entities)):
-                await self._increment_cooccurrence(
-                    entities[i]["name"],
-                    entities[j]["name"],
-                    now,
-                )
-
-        # pgvector: 统计路径不写入向量
-
-        return {
-            "updated_entities": updated_count,
-            "vector_id": None,  # 统计路径不写入向量
-        }
+    #
+    # 日记不做 LLM 摘要、不抽实体、不生成向量，只写一行"今天干了什么"：
+    #   write_diary_path(*, event, content, owner_key=None)
+    #     -> {"memory_id", "diary_node_id", "day"}
+    # 图节点使用独立标签 :Diary（属性 day=YYYY-MM-DD），PG 行 memory_type='diary'；
+    # 不进入 episodes 视图，只有时间/回顾类提问按时间窗读取，30 天后清理。
+    #
+    # 原 SKETCH 统计路径（write_stats_path：只更新实体计数）已随 SKETCH 档一并删除
+    # （2026-10-20）——它只增计数不留内容，对"记住用户说的要点"没有贡献。
 
     # --------------------------------------------------------
     # Neo4j 内部方法
