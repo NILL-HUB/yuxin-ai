@@ -118,3 +118,42 @@ def test_result_synthesizer_should_pick_best_for_best_of_strategy():
 
     assert final["final_answer"] == "高置信结果。"
     assert final["confidence"] == 0.9
+
+
+def test_blocked_subtask_is_not_treated_as_a_successful_answer():
+    """子 Agent 如实上报「无法完成」时，最终答案必须如实说没做成。
+
+    历史缺陷（2026-10-19）：归一化丢 blocked/blocking_reason，合成器又把
+    「有 answer 且无 errors」当有效结果 → 用户看到的是"做完了",
+    而 answer 里其实写着「无法完成：…」。
+    """
+    final = ResultSynthesizerService().synthesize(
+        [
+            _result(
+                answer="无法完成：工具池里没有可用的视频渲染能力。",
+                blocked=True,
+                blocking_reason="工具池里没有可用的视频渲染能力",
+            )
+        ],
+        aggregation_strategy="concat",
+    )
+    assert "这次没能完成" in final["final_answer"]
+    assert "工具池里没有可用的视频渲染能力" in final["final_answer"]
+    assert "blocked:all_subtasks" in final["user_warnings"]
+
+
+def test_mixed_results_drop_blocked_and_keep_real_outputs():
+    final = ResultSynthesizerService().synthesize(
+        [
+            _result(task_id="t1", answer="第一段已完成。", confidence=0.9),
+            _result(
+                task_id="t2",
+                answer="无法完成：缺少导出工具。",
+                blocked=True,
+                blocking_reason="缺少导出工具",
+            ),
+        ],
+        aggregation_strategy="concat",
+    )
+    assert "第一段已完成" in final["final_answer"]
+    assert "这次没能完成" not in final["final_answer"], "还有成功结果时不该走「全部失败」文案"

@@ -9,6 +9,17 @@ from internal.service.tool_inventory_service import (
     with_runtime_fields,
 )
 
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _clear_tool_collect_cache():
+    """collect() 有 30s 进程内缓存；用伪 session 的用例必须每例清空（否则跨例串数据）。"""
+    ToolCandidateCollector.reset_collect_cache()
+    yield
+    ToolCandidateCollector.reset_collect_cache()
+
 ACCOUNT_ID = UUID("00000000-0000-0000-0000-000000000001")
 
 

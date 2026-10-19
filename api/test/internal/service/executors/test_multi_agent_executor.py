@@ -322,13 +322,17 @@ class TestMultiAgentExecutor:
         assert executor._resolve_llm_for_item(item) == "llm-3"
         assert resolved == ["3"]
 
+        # 2026-10-19 行为变更：tier 有值就**真的去取该档位模型**，不再把 "1" 当
+        # 「用宿主主模型」。宿主主模型是 admin 配的（可能是强模型），指挥官标了轻量档
+        # 却用强模型跑，既不省钱也不是指挥官的本意。
         default_item = TaskPlanItem(task_id="t2", title="t", model_tier="1")
-        assert executor._resolve_llm_for_item(default_item) == "host-llm"
+        assert executor._resolve_llm_for_item(default_item) == "llm-1"
 
+        # tier 为空才是「没有模型意图」→ 复用宿主主模型
         no_tier_item = TaskPlanItem(task_id="t3", title="t", model_tier="")
         assert executor._resolve_llm_for_item(no_tier_item) == "host-llm"
 
-        assert resolved == ["3"]
+        assert resolved == ["3", "1"]
 
     def test_resolve_llm_falls_back_to_host_on_tier_error(self, monkeypatch):
         from internal.entity.execution_orchestration_entity import TaskPlanItem

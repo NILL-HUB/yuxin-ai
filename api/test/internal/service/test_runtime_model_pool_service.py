@@ -327,3 +327,61 @@ class TestRuntimeModelPoolService:
         config = service.build_llm_config(model, key)
 
         assert config["parameters"] == {}
+
+
+class TestSelectModelByCapabilities:
+    """按能力挑模型（2026-10-19 新增：指挥官给子任务派「擅长该事的模型」）。
+
+    标签全部来自 admin `/admin/models` 的能力标签，代码不做模型白名单——
+    因此这里只验证「匹配与排序规则」，不验证具体模型名。
+    """
+
+    def _svc(self, db):
+        return _service(db)
+
+    def test_picks_model_with_matching_capability(self, model_pool_db):
+        db = model_pool_db
+        _make_model(db, provider="p1", model_name="plain", capabilities=["chat"])
+        coder = _make_model(db, provider="p2", model_name="coder", capabilities=["编程能力超强", "Tools"])
+        best, rest, reason = self._svc(db).select_model_by_capabilities(["编程"])
+        assert best is not None and best.model_name == "coder"
+        assert coder in [best, *rest]
+        assert "编程" in reason or "命中" in reason
+
+    def test_english_substring_matches_free_form_tags(self, model_pool_db):
+        db = model_pool_db
+        _make_model(db, provider="p1", model_name="plain", capabilities=["chat"])
+        _make_model(db, provider="p2", model_name="vibe", capabilities=["Vibe Coding", "1M"])
+        best, _, _ = self._svc(db).select_model_by_capabilities(["coding"])
+        assert best is not None and best.model_name == "vibe"
+
+    def test_more_hits_win_over_priority(self, model_pool_db):
+        db = model_pool_db
+        _make_model(db, provider="p1", model_name="one_hit", capabilities=["编程"], priority=100)
+        _make_model(db, provider="p2", model_name="two_hits", capabilities=["编程", "推理模型"], priority=1)
+        best, _, _ = self._svc(db).select_model_by_capabilities(["编程", "推理"])
+        assert best is not None and best.model_name == "two_hits", "命中更多能力的模型应胜出"
+
+    def test_returns_none_when_nothing_matches(self, model_pool_db):
+        db = model_pool_db
+        _make_model(db, provider="p1", model_name="plain", capabilities=["chat"])
+        best, rest, reason = self._svc(db).select_model_by_capabilities(["视频生成"])
+        assert best is None and rest == []
+        assert "无模型具备所需能力" in reason, "不许静默降级成随便给一个模型"
+
+    def test_empty_requirement_is_explicit(self, model_pool_db):
+        best, rest, reason = self._svc(model_pool_db).select_model_by_capabilities([])
+        assert best is None and rest == [] and "为空" in reason
+
+    def test_ignores_inactive_models(self, model_pool_db):
+        db = model_pool_db
+        _make_model(db, provider="p1", model_name="disabled_coder", capabilities=["编程"], status="disabled")
+        best, _, _ = self._svc(db).select_model_by_capabilities(["编程"])
+        assert best is None
+
+    def test_tier_filter_applies(self, model_pool_db):
+        db = model_pool_db
+        _make_model(db, provider="p1", model_name="t1_coder", capabilities=["编程"], tier="1")
+        _make_model(db, provider="p2", model_name="t2_coder", capabilities=["编程"], tier="2")
+        best, _, _ = self._svc(db).select_model_by_capabilities(["编程"], tier="2")
+        assert best is not None and best.model_name == "t2_coder"

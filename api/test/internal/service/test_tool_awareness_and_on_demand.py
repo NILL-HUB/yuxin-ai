@@ -80,36 +80,75 @@ class TestToolAwarenessSection:
         assert AssistantAgentService._build_tool_awareness_section({}) == ""
         assert AssistantAgentService._build_tool_awareness_section(self._decision()) == ""
 
-    def test_renders_near_miss_and_domains_with_guidance(self):
+    def test_renders_near_miss_and_full_catalog_with_guidance(self):
+        # 2026-10-19：披露从「域 + 4 个代表名」升级为「一行一个工具：名字 + 用途」
         section = AssistantAgentService._build_tool_awareness_section(
             self._decision(
+                selected_tools=[{"name": "web_search", "description": "联网搜索"}],
                 near_miss_tools=[
                     {"tool_name": "export_document", "description": "导出为 Word/Excel/PPT/PDF"},
                 ],
-                capability_index=[
-                    {"domain": "文档工具", "count": 1, "names": ["export_document"]},
-                    {"domain": "千问图像", "count": 3, "names": ["qwen_image_edit_2509"]},
+                tool_catalog=[
+                    {"name": "web_search", "description": "联网搜索", "domain": "web_tools"},
+                    {"name": "export_document", "description": "导出为 Word", "domain": "文档工具"},
+                    {"name": "qwen_image_edit_2509", "description": "图像编辑", "domain": "千问图像"},
                 ],
             )
         )
 
         assert "## 工具获取" in section
-        assert "export_document" in section
-        assert "文档工具（1 个）" in section
+        # 完整清单：每个工具一行，且带用途
+        assert "export_document：导出为 Word" in section
+        assert "qwen_image_edit_2509：图像编辑" in section
+        assert "#### 文档工具" in section, "按来源分组"
+        # 已挂载的要标出来，避免重复申请
+        assert "web_search（已挂载）" in section
         assert "request_more_tools" in section
-        # 纪律条款必须包含"优先原生工具"与"如实告知缺什么"
+        # 兜底链四步必须都在（申请 → 再申请 → 终端 → 无法完成）
         assert "原生工具" in section
-        assert "如实告知" in section
+        assert "os_terminal" in section
+        assert "无法完成" in section
 
-    def test_limits_domains_to_forty_lines(self):
+    def test_catalog_respects_admin_budget(self, monkeypatch):
+        """披露行数必须受 admin `model_routing` 预算约束（不再是代码里的 40 行字面量）。"""
+        monkeypatch.setattr(
+            AssistantAgentService,
+            "_tool_awareness_budget",
+            staticmethod(lambda: {
+                "tool_awareness_enabled": True,
+                "tool_awareness_max_tools": 5,
+                "tool_awareness_near_miss": 0,
+                "tool_awareness_desc_chars": 60,
+            }),
+        )
         section = AssistantAgentService._build_tool_awareness_section(
             self._decision(
-                capability_index=[
-                    {"domain": f"域{i}", "count": 1, "names": [f"t{i}"]} for i in range(60)
+                tool_catalog=[
+                    {"name": f"tool{i}", "description": "用途", "domain": f"域{i % 3}"}
+                    for i in range(20)
                 ]
             )
         )
-        assert section.count("- 域") == 40
+        assert section.count("：用途") == 5, "只应渲染预算内的 5 行"
+        assert "其余 15 个工具未列出" in section
+
+    def test_disabled_awareness_renders_nothing(self, monkeypatch):
+        monkeypatch.setattr(
+            AssistantAgentService,
+            "_tool_awareness_budget",
+            staticmethod(lambda: {
+                "tool_awareness_enabled": False,
+                "tool_awareness_max_tools": 120,
+                "tool_awareness_near_miss": 10,
+                "tool_awareness_desc_chars": 60,
+            }),
+        )
+        assert (
+            AssistantAgentService._build_tool_awareness_section(
+                self._decision(tool_catalog=[{"name": "x", "description": "y", "domain": "z"}])
+            )
+            == ""
+        )
 
 
 class TestOnDemandMountInjectsContext:

@@ -684,10 +684,15 @@ class TestAssistantAgentService:
             conversation_service=SimpleNamespace(),
             redis_client=SimpleNamespace(),
             language_model_service=SimpleNamespace(
+                # 2026-10-19：主模型解析改走 with_source（区分「admin 绑过」与「没绑」）
                 get_assistant_agent_model_config=lambda: {
                     "provider": "openai",
                     "model": "gpt-4o-mini",
                 },
+                get_assistant_agent_model_with_source=lambda: (
+                    {"provider": "openai", "model": "gpt-4o-mini"},
+                    "feature:assistant_agent",
+                ),
                 describe_runtime_capabilities=lambda model_config, entrypoint: capture.update(
                     {"model_config": model_config, "entrypoint": entrypoint}
                 )
@@ -1903,6 +1908,11 @@ class TestAssistantAgentService:
                     "provider": "openai",
                     "model": "gpt-4o-mini",
                 },
+                # 主模型解析改走 with_source（区分「admin 绑过」与「没绑」）
+                get_assistant_agent_model_with_source=lambda: (
+                    {"provider": "openai", "model": "gpt-4o-mini"},
+                    "feature:assistant_agent",
+                ),
                 resolve_runtime_language_model=lambda model_config, image_urls, entrypoint, **_kwargs: resolution_capture.update(
                     {
                         "model_config": model_config,
