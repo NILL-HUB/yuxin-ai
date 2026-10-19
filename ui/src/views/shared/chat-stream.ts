@@ -106,6 +106,81 @@ export type TaskProgressPayload = {
     extension?: string
     document_id?: string
   }
+  /** 工具声明的「磁盘作业面板」（清理 / 软件搬家 / 磁盘整理）→ 对话内渲染现状 + 操作卡 */
+  disk_card?: DiskCardPayload
+}
+
+/** 磁盘卡的一行（清理分类 / 搬家候选程序 / 卷 / 记录，按 kind 取用不同字段）。 */
+export type DiskCardItem = {
+  id?: string
+  label?: string
+  description?: string
+  risk?: string
+  report_only?: boolean
+  size_bytes?: number
+  files?: number
+  selected?: boolean
+  // mover 专用
+  name?: string
+  install_dir?: string
+  link_state?: string
+  running?: number
+  movable?: boolean
+  reason?: string
+}
+
+export type DiskCardDrive = {
+  drive?: string
+  free_bytes?: number
+  total_bytes?: number
+  is_system_drive?: boolean
+  filesystem?: string
+}
+
+export type DiskCardRun = {
+  drive?: string
+  mode?: string
+  started_at?: number
+  duration_seconds?: number
+  ok?: boolean
+  fragmentation_percent?: number | null
+}
+
+export type DiskCardMove = {
+  id?: string
+  name?: string
+  src?: string
+  dst?: string
+  size_bytes?: number
+  status?: string
+  link_state?: string
+}
+
+/** 磁盘作业卡载荷（后端工具声明 → 进度载荷 → 本类型 → ChatDiskToolCard 渲染）。 */
+export type DiskCardPayload = {
+  kind?: 'cleanup' | 'mover' | 'defrag' | string
+  op?: string
+  items?: DiskCardItem[]
+  rejected?: Array<{ name?: string; reason?: string }>
+  moves?: DiskCardMove[]
+  drives?: DiskCardDrive[]
+  volumes?: DiskCardDrive[]
+  runs?: DiskCardRun[]
+  total_bytes?: number
+  total_files?: number
+  free_bytes_before?: number
+  free_bytes_after?: number
+  result?: Record<string, unknown>
+  source_drive?: string
+  drive?: string
+  mode?: string
+  media_type?: string
+  recommendation?: string
+  fragmentation_percent?: number | null
+  duration_seconds?: number
+  volume?: { total_bytes?: number; free_bytes?: number; filesystem?: string }
+  is_admin?: boolean
+  needs_admin?: boolean
 }
 
 /** 从 thought 中解析用户面进度载荷（非进度事件返回 null）。 */

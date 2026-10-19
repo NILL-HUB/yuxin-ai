@@ -382,10 +382,13 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         </div>
         <!-- 任务进度：用户面唯一进度面（ZCode 风格内联折叠卡：任务清单 / 工具步骤 /
              子代理卡片）。不随 show_technical_details 隐藏——技术细节是给管理端的，
-             进度是给用户的；技术细节开启时卡片展开区额外显示参数与原始结果。 -->
+             进度是给用户的；技术细节开启时卡片展开区额外显示参数与原始结果。
+             磁盘作业卡（清理/搬家/整理）的操作按钮把用户选择变成一条对话指令发回，
+             与建议问题走同一条「点击 → 发送消息」链路。 -->
         <chat-progress-cards
           :thoughts="taskProgressThoughts"
           :technical="props.show_technical_details"
+          @send="(text: string) => emits('selectSuggestedQuestion', text)"
         />
         <!-- AI消息（仅在无思考框且无答案时显示加载动画，避免与思考框重复） -->
         <div

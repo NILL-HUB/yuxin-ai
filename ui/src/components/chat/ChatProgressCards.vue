@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import ChatTodoCard from './ChatTodoCard.vue'
 import ChatToolCallCard from './ChatToolCallCard.vue'
 import ChatAgentCard from './ChatAgentCard.vue'
+import ChatDiskToolCard from './ChatDiskToolCard.vue'
 import {
   collectProgressEntries,
   groupProgressEntries,
@@ -24,6 +25,9 @@ const props = withDefaults(
   }>(),
   { technical: false },
 )
+
+/** 磁盘卡按钮 → 一条对话指令（由上层转成用户消息发回给小钰）。 */
+const emit = defineEmits<{ (e: 'send', text: string): void }>()
 
 const { t } = useI18n()
 
@@ -66,12 +70,20 @@ const hasContent = computed(
       </div>
     </div>
 
-    <ChatToolCallCard
-      v-for="entry in grouped.mainStepEntries"
-      :key="entry.key"
-      :payload="entry.payload"
-      :technical="props.technical"
-    />
+    <!-- 磁盘作业卡：工具声明 disk_card 时，用带现状数据与操作按钮的卡片替代通用工具卡
+         （清理/搬家/整理三形态，见 ChatDiskToolCard）；按钮点击把用户选择变成一条对话指令发回。 -->
+    <template v-for="entry in grouped.mainStepEntries" :key="entry.key">
+      <ChatDiskToolCard
+        v-if="entry.payload.disk_card"
+        :payload="entry.payload"
+        @send="(text: string) => emit('send', text)"
+      />
+      <ChatToolCallCard
+        v-else
+        :payload="entry.payload"
+        :technical="props.technical"
+      />
+    </template>
 
     <ChatAgentCard
       v-for="card in grouped.agentCards"
