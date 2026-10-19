@@ -129,3 +129,38 @@ export const restoreFileCenterOriginal = async (
   )
   return response.data
 }
+
+/** 结构化读取结果（表格/幻灯片可视化编辑器用） */
+export type FileCenterStructure = {
+  entry_id: string
+  name: string
+  extension: string
+  base_version: string
+  structure: Record<string, unknown>
+}
+
+/**
+ * 读取办公文档的结构化内容（xlsx 工作表 / pptx 每页文本等，含当前版本 base_version）。
+ */
+export const getFileCenterStructure = async (
+  entryId: string,
+): Promise<FileCenterStructure> => {
+  const response = await get<BaseResponse<FileCenterStructure>>(
+    `/space/files/${entryId}/structure`,
+  )
+  return response.data
+}
+
+/**
+ * 应用结构化编辑操作（工作台可视化编辑器；服务端与 edit_document 工具同一引擎）。
+ */
+export const applyFileCenterOps = async (
+  entryId: string,
+  payload: { base_version: string; ops: Record<string, unknown>[] },
+): Promise<FileCenterEditResult> => {
+  const response = await post<BaseResponse<FileCenterEditResult>>(
+    `/space/files/${entryId}/ops`,
+    { body: JSON.stringify(payload) },
+  )
+  return response.data
+}

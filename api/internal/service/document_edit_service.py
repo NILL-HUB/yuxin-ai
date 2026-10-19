@@ -161,9 +161,18 @@ class DocumentEditService:
                 text = shape.text_frame.text.strip()
                 if not text:
                     continue
+                # role 供前端编辑器识别「标题 / 正文」占位符（0=标题，1=正文）
+                role = "other"
+                placeholder = getattr(shape, "placeholder_format", None)
+                if placeholder is not None:
+                    if placeholder.idx == 0:
+                        role = "title"
+                    elif placeholder.idx == 1:
+                        role = "body"
                 shapes.append(
                     {
                         "shape_index": shape_index,
+                        "role": role,
                         "name": getattr(shape, "name", ""),
                         "text": text[:MAX_CELL_CHARS * 10],
                     }

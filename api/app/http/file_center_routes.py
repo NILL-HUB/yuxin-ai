@@ -133,6 +133,84 @@ def register_routes(quart_app):
             return a._json_resp(code="validate_error", message=str(exc), status=400)
         return a._ok(FileCenterEntrySchema().dump(entry))
 
+    @quart_app.get("/space/files/<string:entry_id>/structure")
+    async def file_center_structure(entry_id):
+        """读取办公文档的结构化内容（工作台表格/幻灯片编辑器用；含 base_version）。"""
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.document_edit_service import DocumentEditService
+        from internal.service.file_center_service import FileCenterService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+
+        def _load():
+            record = a._get_service(FileCenterService).read_file_bytes(
+                account.id, UUID(entry_id)
+            )
+            structure = a._get_service(DocumentEditService).read_structure(
+                record["name"], record["content"]
+            )
+            return {
+                "entry_id": str(entry_id),
+                "name": record["name"],
+                "extension": record["extension"],
+                "base_version": record["upload_file_id"],
+                "structure": structure,
+            }
+
+        try:
+            result = await a._to_thread(_load)
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        return a._ok(result)
+
+    @quart_app.post("/space/files/<string:entry_id>/ops")
+    async def file_center_apply_ops(entry_id):
+        """应用结构化编辑操作（工作台可视化编辑器用；与 edit_document 工具同一引擎）。"""
+        from quart import request
+
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.document_edit_service import DocumentEditService
+        from internal.service.file_center_service import FileCenterService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        raw_body = await request.get_json(silent=True)
+        payload = raw_body if isinstance(raw_body, dict) else {}
+        ops = payload.get("ops")
+        if not isinstance(ops, list) or not ops:
+            return a._json_resp(
+                code="validate_error", message="ops 不能为空", data=None, status=400
+            )
+        base_version = str(payload.get("base_version") or "").strip()
+
+        def _apply():
+            file_center = a._get_service(FileCenterService)
+            record = file_center.read_file_bytes(account.id, UUID(entry_id))
+            edited = a._get_service(DocumentEditService).apply_edits(
+                record["name"], record["content"], ops
+            )
+            return file_center.save_file_bytes(
+                account.id,
+                UUID(entry_id),
+                content=edited,
+                base_version=base_version,
+            )
+
+        try:
+            result = await a._to_thread(_apply)
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        return a._ok(result)
+
     @quart_app.post("/space/files/<string:entry_id>/content")
     async def file_center_save_content(entry_id):
         """保存文本编辑为当前版本（双快照：原始版本保留、base_version 乐观锁防覆盖）。"""

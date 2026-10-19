@@ -299,3 +299,125 @@ def test_tool_closes_sandbox_even_when_command_raises(monkeypatch):
     assert "sandbox execute failed" in result["error"]
     assert backend.closed is True
 
+
+# ── 输入文件注入（文件中心 → 沙箱） ─────────────────────────────────────────
+
+
+class _InputFilesBackend:
+    """支持 upload_files 的假后端；不提供 download_files → 不触发产物回收，顺序干净。"""
+
+    def __init__(self, *args, **kwargs):
+        self.events: list[tuple[str, object]] = []
+
+    def upload_files(self, files):
+        self.events.append(("upload", list(files)))
+        return [SimpleNamespace(path=path, error=None) for path, _ in files]
+
+    def execute(self, command):
+        self.events.append(("execute", command))
+        return SimpleNamespace(exit_code=0, output="ok\n", truncated=False, error=None)
+
+    def close(self):
+        self.events.append(("close", None))
+
+
+def test_injects_file_center_inputs_before_execute(monkeypatch):
+    monkeypatch.setenv("ENABLE_CODE_EXECUTION_TOOL", "1")
+
+    import uuid
+
+    import app.http.module as http_module
+
+    module = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.code_execution_tool.execute_code"
+    )
+
+    holder: dict[str, object] = {}
+
+    class _Backend(_InputFilesBackend):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            holder["backend"] = self
+
+    monkeypatch.setattr(module, "_BACKEND_CLS", _Backend)
+
+    record = {
+        "name": "明细.xlsx",
+        "extension": "xlsx",
+        "upload_file_id": "u1",
+        "content": b"excel-bytes",
+    }
+    monkeypatch.setattr(
+        http_module.injector,
+        "get",
+        lambda cls: SimpleNamespace(read_file_bytes=lambda account_id, entry_uuid: record),
+    )
+
+    with _code_interpreter_runtime(enabled=True):
+        result = json.loads(
+            ExecuteCodeTool(account_id=str(uuid.uuid4()))._run(
+                command="ls inputs", input_files=[str(uuid.uuid4())]
+            )
+        )
+
+    assert result["ok"] is True
+    assert result["input_files"] == [
+        {
+            "path": "/home/user/inputs/明细.xlsx",
+            "name": "明细.xlsx",
+            "size": len(b"excel-bytes"),
+        }
+    ]
+    events = holder["backend"].events
+    assert events[0][0] == "upload"
+    assert events[0][1][0][0] == "/home/user/inputs/明细.xlsx"
+    assert events[1][0] == "execute"
+    assert events[-1][0] == "close"
+
+
+def test_input_files_require_upload_capability(monkeypatch):
+    monkeypatch.setenv("ENABLE_CODE_EXECUTION_TOOL", "1")
+
+    import uuid
+
+    class _NoUploadBackend:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def execute(self, command):
+            return SimpleNamespace(exit_code=0, output="", truncated=False, error=None)
+
+    module = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.code_execution_tool.execute_code"
+    )
+    monkeypatch.setattr(module, "_BACKEND_CLS", _NoUploadBackend)
+
+    with _code_interpreter_runtime(enabled=True):
+        result = json.loads(
+            ExecuteCodeTool(account_id=str(uuid.uuid4()))._run(
+                command="echo hi", input_files=[str(uuid.uuid4())]
+            )
+        )
+
+    assert result["ok"] is False
+    assert "不支持输入文件注入" in result["error"]
+
+
+def test_input_files_reject_invalid_entry_id(monkeypatch):
+    monkeypatch.setenv("ENABLE_CODE_EXECUTION_TOOL", "1")
+
+    module = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.code_execution_tool.execute_code"
+    )
+    monkeypatch.setattr(module, "_BACKEND_CLS", _InputFilesBackend)
+
+    with _code_interpreter_runtime(enabled=True):
+        result = json.loads(
+            ExecuteCodeTool(account_id="acc-1")._run(
+                command="echo hi", input_files=["not-a-uuid"]
+            )
+        )
+
+    assert result["ok"] is False
+    assert "entry_id" in result["error"]
+

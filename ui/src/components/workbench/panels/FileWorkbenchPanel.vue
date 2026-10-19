@@ -3,9 +3,11 @@
  * 文件作业面：文档 / 表格 / PPT / PDF / 文本 / 音视频 在工作台里预览与编辑。
  *
  * - 预览：复用 `FilePreviewPanel`（docx/xlsx/pptx/pdf 走 @vue-office，图片/音视频原生标签）。
- * - 编辑（双快照，2026-10-19）：文本类文件进入编辑模式；保存 = 更新当前版本
- *   （原始版本由后端首次编辑时自动留存一版，可「恢复原始版本」）；`base_version`
- *   乐观锁——小钰或用户别处改过时拒绝覆盖。
+ * - 编辑（双快照，2026-10-19）：
+ *   · 文本类 → 面板内 textarea；
+ *   · xlsx → 自研表格可视化编辑器（SpreadsheetEditor）；pptx → 自研幻灯片编辑器（SlidesEditor）
+ *     —— 两者保存时提交结构化 ops，由后端 DocumentEditService 应用（与「让小钰改」同一引擎）；
+ *   · 原始版本由后端首次编辑时自动留存一版，可「恢复原始版本」；`base_version` 乐观锁防覆盖。
  * - 让小钰改：emit compose（WorkbenchPanel 转发 → WorkbenchDock 交接；同页填输入框、
  *   跨页跳回对话页预填），与视频草稿同一范式。
  */
@@ -14,7 +16,11 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import FilePreviewPanel from '@/components/FilePreviewPanel.vue'
+import SpreadsheetEditor from '@/components/workbench/editors/SpreadsheetEditor.vue'
+import SlidesEditor from '@/components/workbench/editors/SlidesEditor.vue'
 import {
+  applyFileCenterOps,
+  getFileCenterStructure,
   restoreFileCenterOriginal,
   saveFileCenterContent,
 } from '@/services/file-center'
@@ -31,21 +37,28 @@ const source = ref<PreviewSource | null>(null)
 const loading = ref(false)
 const errorText = ref('')
 
+type EditorMode = '' | 'text' | 'spreadsheet' | 'slides'
+const editorMode = ref<EditorMode>('')
+const structureData = ref<Record<string, any> | null>(null)
+const structureBaseVersion = ref('')
+const loadingStructure = ref(false)
+
 // 可在工作台内直接编辑的文本扩展名（与后端 FileCenterService._TEXT_EDIT_EXTS 同源）
-const EDITABLE_EXTS = [
+const TEXT_EDIT_EXTS = [
   'txt', 'md', 'markdown', 'json', 'csv', 'log', 'yaml', 'yml', 'xml',
   'html', 'htm', 'js', 'ts', 'py', 'java', 'go', 'sql', 'sh', 'css',
 ]
+const VISUAL_EDIT_EXTS = ['xlsx', 'pptx']
 
-const editing = ref(false)
 const editContent = ref('')
 const saving = ref(false)
 const restoring = ref(false)
 const baseVersion = ref('')
 
+const extension = computed(() => String(source.value?.extension || '').toLowerCase())
 const editable = computed(() => {
-  const ext = String(source.value?.extension || '').toLowerCase()
-  return Boolean(props.payload.entry_id) && EDITABLE_EXTS.includes(ext)
+  if (!props.payload.entry_id) return false
+  return TEXT_EDIT_EXTS.includes(extension.value) || VISUAL_EDIT_EXTS.includes(extension.value)
 })
 
 const load = async () => {
@@ -70,6 +83,22 @@ watch(() => props.payload, load)
 
 const enterEdit = async () => {
   if (!source.value) return
+  if (VISUAL_EDIT_EXTS.includes(extension.value)) {
+    const entryId = String(props.payload.entry_id || '')
+    if (!entryId) return
+    loadingStructure.value = true
+    try {
+      const data = await getFileCenterStructure(entryId)
+      structureData.value = data.structure
+      structureBaseVersion.value = data.base_version
+      editorMode.value = extension.value === 'xlsx' ? 'spreadsheet' : 'slides'
+    } catch (error) {
+      Message.error(getErrorMessage(error, t('workbench.file.loadFailed')))
+    } finally {
+      loadingStructure.value = false
+    }
+    return
+  }
   try {
     const response = await fetch(source.value.url)
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -80,15 +109,17 @@ const enterEdit = async () => {
     }
     editContent.value = text
     baseVersion.value = String(props.payload.upload_file_id || '')
-    editing.value = true
+    editorMode.value = 'text'
   } catch (error) {
     Message.error(getErrorMessage(error, t('workbench.file.loadFailed')))
   }
 }
 
 const cancelEdit = () => {
-  editing.value = false
+  editorMode.value = ''
   editContent.value = ''
+  structureData.value = null
+  structureBaseVersion.value = ''
 }
 
 const applyEditResult = (result: {
@@ -103,8 +134,10 @@ const applyEditResult = (result: {
     extension: result.extension || source.value?.extension || '',
   }
   baseVersion.value = result.upload_file_id
-  editing.value = false
+  structureBaseVersion.value = result.upload_file_id
+  editorMode.value = ''
   editContent.value = ''
+  structureData.value = null
 }
 
 const saveEdit = async () => {
@@ -115,6 +148,25 @@ const saveEdit = async () => {
     const result = await saveFileCenterContent(entryId, {
       content: editContent.value,
       base_version: baseVersion.value,
+    })
+    applyEditResult(result)
+    Message.success(t('workbench.file.saved'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('workbench.file.saveConflict')))
+  } finally {
+    saving.value = false
+  }
+}
+
+/** 可视化编辑器保存：把改动 diff 出的结构化 ops 交给后端应用（与 edit_document 同一引擎） */
+const applyOps = async (ops: Record<string, unknown>[]) => {
+  const entryId = String(props.payload.entry_id || '')
+  if (!entryId || saving.value) return
+  saving.value = true
+  try {
+    const result = await applyFileCenterOps(entryId, {
+      base_version: structureBaseVersion.value || baseVersion.value,
+      ops,
     })
     applyEditResult(result)
     Message.success(t('workbench.file.saved'))
@@ -154,7 +206,7 @@ const askAgent = () => {
         {{ source?.name || props.payload.title || t('workbench.panels.file') }}
       </span>
       <span v-if="source?.extension" class="file-ext">{{ source.extension.toUpperCase() }}</span>
-      <template v-if="editing">
+      <template v-if="editorMode === 'text'">
         <button
           type="button"
           class="file-btn file-btn-primary"
@@ -166,6 +218,11 @@ const askAgent = () => {
         <button type="button" class="file-btn" :disabled="saving" @click="cancelEdit">
           {{ t('common.cancel') }}
         </button>
+        <button type="button" class="file-btn" :disabled="restoring" @click="restoreOriginal">
+          {{ restoring ? t('workbench.file.restoring') : t('workbench.file.restoreOriginal') }}
+        </button>
+      </template>
+      <template v-else-if="editorMode === 'spreadsheet' || editorMode === 'slides'">
         <button type="button" class="file-btn" :disabled="restoring" @click="restoreOriginal">
           {{ restoring ? t('workbench.file.restoring') : t('workbench.file.restoreOriginal') }}
         </button>
@@ -195,8 +252,23 @@ const askAgent = () => {
     <div class="file-body">
       <p v-if="loading" class="file-hint">{{ t('workbench.file.loading') }}</p>
       <p v-else-if="errorText" class="file-hint file-hint-error">{{ errorText }}</p>
+      <p v-else-if="loadingStructure" class="file-hint">{{ t('workbench.file.loading') }}</p>
+      <SpreadsheetEditor
+        v-else-if="editorMode === 'spreadsheet' && structureData"
+        :structure="structureData"
+        :saving="saving"
+        @save="applyOps"
+        @cancel="cancelEdit"
+      />
+      <SlidesEditor
+        v-else-if="editorMode === 'slides' && structureData"
+        :structure="structureData"
+        :saving="saving"
+        @save="applyOps"
+        @cancel="cancelEdit"
+      />
       <textarea
-        v-else-if="editing"
+        v-else-if="editorMode === 'text'"
         v-model="editContent"
         class="file-editor"
         spellcheck="false"

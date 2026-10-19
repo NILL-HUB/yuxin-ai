@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shlex
 from typing import Any
+from uuid import UUID
 
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
@@ -37,6 +39,11 @@ from internal.service.tool_credential_resolver import get_tool_setting
 logger = logging.getLogger(__name__)
 
 _ARTIFACT_FOLDER = "artifacts"
+
+# 输入文件注入目录：在产物根（*/artifacts、/mnt/data）之外，且写入发生在产物标记之前，
+# 不会被产物回收误收（E2B 系沙箱 home 为 /home/user）
+_INPUT_FILES_DIR = "/home/user/inputs"
+_MAX_INPUT_FILES = 10
 
 
 def _enabled() -> bool:
@@ -72,6 +79,14 @@ class ExecuteCodeInput(BaseModel):
         description="执行前由平台预取的平台工具调用，格式 [{\"name\": \"web_search\", \"arguments\": {...}}]。"
         "结果会以 TOOL_RESULTS_JSON 环境变量注入沙箱，脚本读取后继续编排。",
     )
+    input_files: list[str] = Field(
+        default_factory=list,
+        description=(
+            "可选：要送进沙箱处理的文件中心 entry_id 列表（≤10 个）。平台会先把这些文件写入"
+            "沙箱 /home/user/inputs/ 目录（文件名不变），脚本可直接读取；返回值 input_files "
+            "给出实际路径与大小。适合「读取用户上传的 Excel/CSV/图片并加工」这类场景。"
+        ),
+    )
 
 
 class ExecuteCodeTool(BaseTool):
@@ -83,13 +98,21 @@ class ExecuteCodeTool(BaseTool):
         "其他位置（如 /tmp、/mnt/data）新生成的文件也会被收集：执行结束后它们会自动"
         "存入文件中心并随返回值 artifacts 字段返回，无需把文件内容打印到 stdout。"
         "可通过 tool_calls 预取平台工具结果，脚本读取 TOOL_RESULTS_JSON 后继续编排，"
-        "避免多步 pipeline 反复占用模型上下文。默认未启用时需要管理员开启。"
+        "避免多步 pipeline 反复占用模型上下文。需要处理文件中心里的文件时，用 input_files "
+        "传 entry_id（≤10 个），平台会先写入沙箱 /home/user/inputs/ 并返回实际路径。"
+        "默认未启用时需要管理员开启。"
     )
     args_schema: type[BaseModel] = ExecuteCodeInput
     tool_registry: dict[str, Any] | None = None
     account_id: str = ""
 
-    def _run(self, command: str, tool_calls: list[dict] | None = None, **kwargs: Any) -> str:
+    def _run(
+        self,
+        command: str = "",
+        tool_calls: list[dict] | None = None,
+        input_files: list[str] | None = None,
+        **kwargs: Any,
+    ) -> str:
         normalized = str(command or "").strip()
         if not normalized:
             return json.dumps({"ok": False, "error": "命令不能为空"}, ensure_ascii=False)
@@ -122,6 +145,12 @@ class ExecuteCodeTool(BaseTool):
                 raise RuntimeError(
                     f"沙箱后端不可用：backend={runtime.backend} reason={runtime.reason}"
                 )
+            # 输入文件注入必须在产物标记之前：标记只认其后新增的文件（输入不会被回收）
+            injected_inputs = self._upload_input_files(
+                backend,
+                input_files or [],
+                account_id=str(self.account_id or "").strip(),
+            )
             artifact_roots = SandboxPolicy.build_fallback_artifact_roots("")
             collect_artifacts = bool(self.account_id) and _supports_artifact_collection(backend)
             marker_paths_by_root: dict[str, str] = {}
@@ -141,6 +170,8 @@ class ExecuteCodeTool(BaseTool):
                 "error": getattr(result, "error", None),
                 "tool_results": tool_results,
             }
+            if injected_inputs:
+                payload["input_files"] = injected_inputs
             if collect_artifacts:
                 artifacts, artifact_failures = self._collect_artifacts(
                     backend=backend,
@@ -157,6 +188,60 @@ class ExecuteCodeTool(BaseTool):
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
         finally:
             _close_backend(backend)
+
+    def _upload_input_files(
+        self, backend: Any, entry_ids: list[str], *, account_id: str
+    ) -> list[dict[str, Any]]:
+        """把文件中心的文件写入沙箱（在产物标记之前，避免被回收）。
+
+        文件统一落到 ``/home/user/inputs/<原文件名>``；仅支持具备 ``upload_files``
+        能力的沙箱后端（E2B 协议族）——不支持时明确报错，不静默跳过。
+        """
+        normalized = [str(item).strip() for item in (entry_ids or []) if str(item).strip()]
+        if not normalized:
+            return []
+        uploader = getattr(backend, "upload_files", None)
+        if not callable(uploader):
+            raise RuntimeError("当前沙箱后端不支持输入文件注入（需要可写文件的沙箱后端）")
+        if not account_id:
+            raise RuntimeError("缺少账号信息，无法从文件中心读取输入文件")
+
+        from app.http.module import injector
+
+        from internal.service.file_center_service import FileCenterService
+
+        file_center = injector.get(FileCenterService)
+        uploads: list[tuple[str, bytes]] = []
+        meta: list[dict[str, Any]] = []
+        for index, raw_id in enumerate(normalized[:_MAX_INPUT_FILES]):
+            try:
+                entry_uuid = UUID(raw_id)
+            except (ValueError, TypeError, AttributeError):
+                raise RuntimeError(
+                    f"input_files 第 {index + 1} 项不是有效 entry_id：{raw_id}"
+                ) from None
+            record = file_center.read_file_bytes(account_id, entry_uuid)
+            safe_name = (
+                os.path.basename(str(record.get("name") or "")).strip()
+                or f"input_{index + 1}"
+            )
+            safe_name = (
+                safe_name.replace("..", "_").replace("/", "_").replace("\\", "_")
+            )
+            path = f"{_INPUT_FILES_DIR}/{safe_name}"
+            content = record["content"]
+            uploads.append((path, content))
+            meta.append({"path": path, "name": safe_name, "size": len(content)})
+
+        responses = uploader(uploads)
+        failures = [
+            str(getattr(response, "error", "") or "")
+            for response in responses or []
+            if getattr(response, "error", None)
+        ]
+        if failures:
+            raise RuntimeError("输入文件注入失败：" + "; ".join(failures))
+        return meta
 
     def _collect_artifacts(
         self,
@@ -226,8 +311,19 @@ class ExecuteCodeTool(BaseTool):
                 )
         return results
 
-    async def _arun(self, command: str, tool_calls: list[dict] | None = None, **kwargs: Any) -> str:
-        return self._run(command=command, tool_calls=tool_calls, **kwargs)
+    async def _arun(
+        self,
+        command: str = "",
+        tool_calls: list[dict] | None = None,
+        input_files: list[str] | None = None,
+        **kwargs: Any,
+    ) -> str:
+        return self._run(
+            command=command,
+            tool_calls=tool_calls,
+            input_files=input_files,
+            **kwargs,
+        )
 
 
 def execute_code(**kwargs: Any) -> BaseTool:
