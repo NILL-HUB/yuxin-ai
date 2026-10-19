@@ -15,6 +15,37 @@ from pkg.sqlalchemy import SQLAlchemy
 logger = logging.getLogger(__name__)
 
 
+def _normalize_tag(value: Any) -> str:
+    """能力标签 → **规范词**（单一权威：`canonical_capability`，中英互通）。"""
+    from internal.core.language_model.language_model_manager import canonical_capability
+
+    return canonical_capability(str(value or ""))
+
+
+def _normalize_tags(values: Any) -> set[str]:
+    """一组能力标签归一化（丢弃空串）。"""
+    if isinstance(values, str):
+        values = [part for part in values.replace("，", ",").split(",")]
+    if not isinstance(values, (list, tuple, set)):
+        return set()
+    return {tag for tag in (_normalize_tag(item) for item in values) if tag}
+
+
+def _tag_matches(required: str, tag: str) -> bool:
+    """需求标签与模型标签是否匹配（**双方都已过 canonical_capability**）。
+
+    相等即中；否则允许**双向子串**（长度 ≥3 才认，防「推理」误配「推理模型」以外的噪声）——
+    规范词表已覆盖绝大多数中英写法，子串只作自由文本的兜底。
+    """
+    if not required or not tag:
+        return False
+    if required == tag:
+        return True
+    if len(required) < 3 or len(tag) < 3:
+        return False
+    return required in tag or tag in required
+
+
 @inject
 @dataclass
 class RuntimeModelPoolService:
@@ -109,6 +140,79 @@ class RuntimeModelPoolService:
 
         # 无 default_model 或 default_model 不在候选中，取排序后第一个
         return models[0], models[1:]
+
+    def select_model_by_capabilities(
+        self,
+        required: list[str] | tuple[str, ...] | None,
+        *,
+        model_type: str = "chat",
+        tier: str | None = None,
+    ) -> tuple[ModelPoolConfig | None, list[ModelPoolConfig], str]:
+        """按**能力标签**从模型池挑模型（admin 配置驱动，代码不写死"谁擅长什么"）。
+
+        与 `select_model_with_fallback` 的分工：后者回答「这个档位用哪个模型」（成本/优先级驱动），
+        本方法回答「这个任务需要什么能力、池里谁具备」（能力驱动）——用于指挥官给子任务
+        派模型（例：写代码的任务 → 挑标了「编程/Coding」的模型）。
+
+        匹配规则（标签全部来自 `/admin/models` 的能力标签，代码不做任何模型白名单）：
+        1. 归一化后比较（小写、去空格/下划线/连字符），并**双向子串**匹配——
+           需求写「编程」能命中标签「编程能力超强」，写「coding」能命中「Vibe Coding」；
+        2. 命中数优先；同命中数按 priority 降序 → 成本参考升序（与档位选择同口径）；
+        3. **一位都没命中就返回 (None, [], 原因)**：不许把「没有这个能力」静默降级成
+           「随便给一个模型」——由调用方决定是回退档位还是如实上报（可观测性优先）。
+
+        Returns:
+            (选中的模型, 其余候选, 选择说明)。说明串用于日志与排障，不面向用户。
+        """
+        wanted = _normalize_tags(required or [])
+        if not wanted:
+            return None, [], "required_capabilities 为空，未做能力匹配"
+        models = self.get_active_models(tier, model_type)
+        if not models:
+            return None, [], f"模型池无可用模型（tier={tier or '*'} type={model_type}）"
+
+        scored: list[tuple[int, ModelPoolConfig]] = []
+        for model in models:
+            tags = _normalize_tags(getattr(model, "capabilities", None) or [])
+            hits = sum(1 for req in wanted if any(_tag_matches(req, tag) for tag in tags))
+            if hits:
+                scored.append((hits, model))
+        if not scored:
+            return None, [], (
+                f"模型池中无模型具备所需能力 {sorted(wanted)}"
+                f"（候选 {len(models)} 个；可在 /admin/models 给模型补齐能力标签）"
+            )
+        scored.sort(
+            key=lambda item: (
+                -item[0],
+                -int(item[1].priority or 0),
+                self._cost_reference(item[1]),
+                item[1].created_at or self._now(),
+            )
+        )
+        best = scored[0][1]
+        rest = [model for _, model in scored[1:]] + [
+            model for model in models if model not in [m for _, m in scored]
+        ]
+        matched = [
+            tag for tag in (getattr(best, "capabilities", None) or [])
+            if any(_tag_matches(req, _normalize_tag(tag)) for req in wanted)
+        ]
+        return best, rest, (
+            f"按能力 {sorted(wanted)} 命中 {scored[0][0]} 项（标签 {matched}），"
+            f"从 {len(models)} 个候选中选中 {best.provider}/{best.model_name}"
+        )
+
+    def get_model(self, model_id: Any) -> ModelPoolConfig | None:
+        """按 id 取模型池记录（不存在返回 None）。"""
+        text = str(model_id or "").strip()
+        if not text:
+            return None
+        try:
+            return self._session().query(ModelPoolConfig).filter(ModelPoolConfig.id == text).one_or_none()
+        except Exception:
+            logger.warning("按 id 读取模型失败 id=%s", text, exc_info=True)
+            return None
 
     def get_keys_for_model(self, model_id: Any) -> list[ModelKeyConfig]:
         session = self._session()

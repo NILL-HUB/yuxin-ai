@@ -75,6 +75,42 @@ _CAPABILITY_SUBSTRING_HINTS: tuple[tuple[str, ModelFeature], ...] = (
 )
 
 
+# 能力域规范词表：**「擅长什么」的统一词汇**（供「按能力挑模型 / 按能力挑 Agent」使用）。
+# 为什么需要：能力标签是运营在后台手填的自由文本（实测「编程能力超强」「Vibe Coding」
+# 「深度推理模型」「1M上下文」混着写），而需求侧可能写中文或英文；没有共享规范词，
+# 能力匹配就只能相等匹配、必然挑不到模型。两侧都先过 canonical_capability 再比较。
+_CAPABILITY_DOMAIN_ALIASES: dict[str, str] = {
+    # 编程 / 代码 / 工程
+    "编程": "coding", "编程能力超强": "coding", "代码": "coding", "写代码": "coding",
+    "软件开发": "coding", "软件工程": "coding", "coding": "coding", "code": "coding",
+    "vibe coding": "coding", "vibecoding": "coding",
+    # 推理 / 思考（**必须整族写在这里**：只写「推理模型」会让「推理」「深度推理」落到
+    # feature 别名路径归成 agent_thought，同义的两个写法得到两个规范词 → 匹配数算错）
+    "推理": "reasoning", "推理模型": "reasoning", "深度推理": "reasoning",
+    "深度思考": "reasoning", "强推理": "reasoning", "推理能力": "reasoning", "思考": "reasoning",
+    # 长上下文 / 长文档
+    "长上下文": "long_context", "1m上下文": "long_context", "1m": "long_context",
+    "128k": "long_context", "长文本": "long_context", "长文档": "long_context",
+    "longcontext": "long_context",
+    # 写作 / 文案 / 创意
+    "写作": "writing", "文案": "writing", "文本创作": "writing", "文案能力": "writing",
+    # 翻译 / 多语言
+    "翻译": "translation", "多语言": "multilingual", "multilingual": "multilingual",
+    # 结构化输出
+    "json输出": "json_output", "结构化输出": "json_output", "json_output": "json_output",
+    # 生成类模态（按能力挑模态模型时用）
+    "文生视频": "text_to_video", "图生视频": "image_to_video", "视频生成": "video_generation",
+    "文生图": "text_to_image", "图片生成": "image_generation", "绘图": "image_generation",
+    "语音合成": "tts", "语音识别": "asr", "嵌入模型": "embedding", "重排序模型": "rerank",
+    "图像编辑": "image_edit", "抠图": "image_edit",
+}
+
+# 子串扫描顺序：长键优先（避免「推理」抢在「深度推理」前面命中）
+_DOMAIN_KEYS_BY_LENGTH: tuple[tuple[str, str], ...] = tuple(
+    sorted(_CAPABILITY_DOMAIN_ALIASES.items(), key=lambda item: -len(item[0]))
+)
+
+
 def _normalize_capability_to_feature(raw: str) -> ModelFeature | None:
     """将 capabilities 字符串归一化为 ModelFeature 枚举值，无法识别时返回 None。"""
     if not isinstance(raw, str):
@@ -94,6 +130,38 @@ def _normalize_capability_to_feature(raw: str) -> ModelFeature | None:
         if token in raw:
             return feature
     return None
+
+
+def canonical_capability(raw: str) -> str:
+    """能力标签 → **规范词**（中英互通、自由文本可识别）；识别不了返回归一化原串。
+
+    单一权威：能力词汇表就在本模块（与 `_CAPABILITY_LABEL_TO_FEATURE` 同源），
+    模型路由、Agent 匹配、指挥官提示词共用一份，禁止各写一套别名表。
+
+    归一顺序：精确域别名 → 既有 feature 别名（复用 26 条中英写法）→ 域别名子串
+    （长键优先）→ 既有中文复合词兜底 → 原串。
+    """
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip().lower()
+    for ch in (" ", "_", "-", "　"):
+        text = text.replace(ch, "")
+    if not text:
+        return ""
+    direct = _CAPABILITY_DOMAIN_ALIASES.get(text)
+    if direct:
+        return direct
+    feature_alias_key = raw.strip().lower().replace(" ", "_").replace("-", "_")
+    feature = _CAPABILITY_LABEL_TO_FEATURE.get(feature_alias_key)
+    if feature is not None:
+        return feature.value
+    for token, canonical in _DOMAIN_KEYS_BY_LENGTH:
+        if len(token) >= 2 and token in text:
+            return canonical
+    for token, feature in _CAPABILITY_SUBSTRING_HINTS:
+        if token in raw:
+            return feature.value
+    return text
 
 
 from pkg.sqlalchemy import SQLAlchemy

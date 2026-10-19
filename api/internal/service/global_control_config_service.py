@@ -75,6 +75,19 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "vector_recall_enabled": True,
         "vector_top_k": 80,
     },
+    # 模型路由与工具披露（2026-10-19 收编 admin：此前是代码里的字面量）。
+    # · assistant_fallback_tier：助手主模型**未在「公共 AI 配置」绑定**时走哪个档位
+    #   （原为 assistant_agent_service 里写死的 "3"）；绑定了就听绑定的，不读本项。
+    # · tool_awareness_*：给模型的工具披露预算（原为 `[:8]` / `[:40]` 字面量）。
+    #   披露太少 → 模型反复「申请—试探」（实测一轮 28 次申请），省下的 token 远不及
+    #   多轮往返烧掉的；把预算交给运营按 token 成本调，而不是写死在代码里。
+    "model_routing": {
+        "assistant_fallback_tier": "3",
+        "tool_awareness_enabled": True,
+        "tool_awareness_max_tools": 120,
+        "tool_awareness_near_miss": 10,
+        "tool_awareness_desc_chars": 60,
+    },
 }
 
 # 各 section 字段类型约束（admin 更新时校验）
@@ -108,6 +121,13 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "tool_selector": {
         "vector_recall_enabled": bool,
         "vector_top_k": int,
+    },
+    "model_routing": {
+        "assistant_fallback_tier": str,
+        "tool_awareness_enabled": bool,
+        "tool_awareness_max_tools": int,
+        "tool_awareness_near_miss": int,
+        "tool_awareness_desc_chars": int,
     },
 }
 
@@ -212,6 +232,22 @@ class GlobalControlConfigService:
         """
         return cls._get_section_cached("tool_selector", cls._tool_selector_cache)
 
+    # 模型路由与工具披露预算（30s 进程内缓存，与上同模式）
+    _model_routing_cache: dict = {}
+
+    @classmethod
+    def get_model_routing(cls) -> dict:
+        """读取 model_routing 板块（30s 进程内缓存，admin 权威，失败回内置默认）。
+
+        与工具选择器不同，这里**必须给出可用值**（读失败也返回默认），因为调用方要拿它
+        决定「主模型走哪个档位」「工具清单披露多少行」——缺值会导致行为不确定。
+        """
+        value = cls._get_section_cached("model_routing", cls._model_routing_cache)
+        merged = dict(DEFAULT_CONFIGS["model_routing"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
+
     @classmethod
     def _invalidate_context_compression_cache(cls) -> None:
         cls._context_compression_cache.clear()
@@ -219,6 +255,10 @@ class GlobalControlConfigService:
     @classmethod
     def _invalidate_tool_selector_cache(cls) -> None:
         cls._tool_selector_cache.clear()
+
+    @classmethod
+    def _invalidate_model_routing_cache(cls) -> None:
+        cls._model_routing_cache.clear()
 
     def _row(self) -> GlobalControlConfig:
         row = self.session.query(GlobalControlConfig).filter(GlobalControlConfig.id == 1).one_or_none()
@@ -304,6 +344,8 @@ class GlobalControlConfigService:
             self._invalidate_context_compression_cache()
         if section == "tool_selector":
             self._invalidate_tool_selector_cache()
+        if section == "model_routing":
+            self._invalidate_model_routing_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 

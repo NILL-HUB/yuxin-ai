@@ -38,6 +38,22 @@ _LEGACY_TIER_ALIASES = {
 # 此处仅保留模型绑定类 feature。
 _BUILTIN_FEATURES: list[dict[str, Any]] = [
     {
+        # 助手主回答模型（小钰的主 LLM）。2026-10-19 复核后重新登记进内置清单：
+        # DB 里**早有这一行**（由更早版本的清单或运维创建，feature_name=首页助手对话），
+        # 但内置清单里没有它 → 清单与 DB 漂移；`ensure_builtin_features` 只补不删，
+        # 故运行不受影响，但全新部署会缺这一行、也没人知道它归哪个板块。
+        # 真正修的是**解析优先级**：此前主模型由代码写死 `tier="3"`，档位池解析成功就
+        # 覆盖管理员的绑定；现改为「绑定即生效，未绑定才按 model_routing.assistant_fallback_tier
+        # 走档位池」。这里的目的只是让清单与 DB 一致。
+        "feature_key": "assistant_agent",
+        "feature_name": "首页助手对话",
+        "feature_category": "chat",
+        "feature_description": "首页助手（小钰）主对话模型：**在「公共 AI 配置」绑定后优先生效**；未绑定时按 global-control-config 的 model_routing.assistant_fallback_tier 走档位池",
+        "model_type": "chat",
+        "fallback_tier": "3",
+        "billable": False,     # 主对话按 token 计费，这里只负责选模型
+    },
+    {
         "feature_key": "conductor",
         "feature_name": "指挥官决策",
         "feature_category": "routing",

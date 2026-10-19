@@ -764,12 +764,17 @@ class LanguageModelService(BaseService):
 
     @classmethod
     def get_assistant_agent_model_config(cls) -> dict[str, Any]:
-        """返回辅助 Agent 的基础模型配置。
+        """返回辅助 Agent 的基础模型配置（保留旧签名；来源信息见 with_source 版本）。"""
+        return cls.get_assistant_agent_model_with_source()[0]
 
-        优先从公共 AI 功能配置获取模型（feature_key 依次尝试 assistant_agent → conductor，
-        因为指挥官是首要入口，其绑定的模型应被辅助 Agent 路径复用）；
-        未配置或不可用时回退到数据库中任意 active 模型（不再硬编码 tier="2"，
-        避免某个档位模型被禁用时直接报错阻断对话流程）。
+    @classmethod
+    def get_assistant_agent_model_with_source(cls) -> tuple[dict[str, Any], str]:
+        """辅助 Agent 主模型配置 **+ 来源**（`feature:assistant_agent`/`feature:conductor`/`default`）。
+
+        为什么要返回来源：主模型此前由代码硬编码 `tier="3"` 决定，池解析成功就**覆盖**
+        管理员在「公共 AI 配置」里绑的模型（2026-10-19 确认）。修法不是删掉档位兜底，
+        而是让调用方**分清「管理员绑过」与「没绑」**：绑过就听管理员的（不再传档位），
+        没绑才按 admin 配置的默认档位走池。来源串就是这个判据，调用方无需重复查库。
         """
         with _ensure_app_context():
             from app.http.module import injector
@@ -782,14 +787,17 @@ class LanguageModelService(BaseService):
             for feature_key in ("assistant_agent", "conductor"):
                 model_config = feature_svc.get_feature_model_config(feature_key)
                 if model_config is not None:
-                    return {
-                        "provider": model_config.provider,
-                        "model": model_config.model_name,
-                        "parameters": {},
-                    }
+                    return (
+                        {
+                            "provider": model_config.provider,
+                            "model": model_config.model_name,
+                            "parameters": {},
+                        },
+                        f"feature:{feature_key}",
+                    )
 
             # 2. 回退到数据库中任意 active 模型（不限制 tier）
-            return svc._load_default_model_config_from_db(tier=None)
+            return svc._load_default_model_config_from_db(tier=None), "default"
 
     def _load_default_model_config_from_db(self, tier: str | None = None) -> dict[str, Any]:
         """从数据库查询默认模型配置。
@@ -914,6 +922,69 @@ class LanguageModelService(BaseService):
     def get_chat_model_by_tier(cls, tier: str = "1"):
         """根据档位返回对应 LLM 实例。走完整的 compatible_api 分发链路。"""
         return cls._get_runtime_chat_model_by_tier(tier)
+
+    @classmethod
+    def get_chat_model_by_capabilities(cls, required: list[str] | tuple[str, ...] | None):
+        """按**能力**从模型池取 LLM 实例（用于指挥官给子任务派「擅长该事的模型」）。
+
+        与 `get_chat_model_by_tier` 的分工：档位回答「多贵」，能力回答「擅长什么」。
+        能力标签一律读 admin 模型池（`/admin/models`），代码不写死任何模型白名单。
+
+        Returns:
+            (llm, model_config, reason)；无匹配模型时 llm 为 None（调用方回退档位并记日志）。
+        """
+        with _ensure_app_context():
+            from app.http.module import injector
+            from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+
+            svc = injector.get(RuntimeModelPoolService)
+            model, _, reason = svc.select_model_by_capabilities(required, model_type="chat")
+            if model is None:
+                return None, None, reason
+            key = svc.select_key(model.id)
+            if key is None:
+                return None, model, f"{reason}；但该模型无可用 Key，未实例化"
+            try:
+                llm = cls._instantiate_model_from_pool_config(model)
+            except Exception:
+                logger.warning("按能力选中的模型实例化失败：%s", model.model_name, exc_info=True)
+                llm = None
+            return llm, model, reason
+
+    @classmethod
+    def get_chat_model_by_model_id(cls, model_id: Any):
+        """按模型池 **model_id** 取 LLM 实例（指挥官显式指定的模型走这条）。
+
+        只认池内 active 行；不存在/停用/无可用 Key 时返回 (None, reason)，
+        由调用方回退——绝不静默换成别的模型（"指定了却不是它"比"没指定"更难排查）。
+        """
+        with _ensure_app_context():
+            from app.http.module import injector
+            from internal.model.model_pool_entity import ModelPoolConfig
+            from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+
+            text = str(model_id or "").strip()
+            if not text:
+                return None, "model_id 为空"
+            svc = injector.get(LanguageModelService)
+            try:
+                target = (
+                    svc.db.session.query(ModelPoolConfig)
+                    .filter(str(ModelPoolConfig.id) == text, ModelPoolConfig.status == "active")
+                    .one_or_none()
+                )
+            except Exception:
+                target = None
+            if target is None:
+                return None, f"模型池中无 active 模型 id={text}"
+            pool_service = injector.get(RuntimeModelPoolService)
+            if pool_service.select_key(target.id) is None:
+                return None, f"模型 {target.model_name} 无可用 Key"
+            try:
+                return cls._instantiate_model_from_pool_config(target), ""
+            except Exception:
+                logger.warning("按 model_id 实例化失败 id=%s", text, exc_info=True)
+                return None, f"模型 {target.model_name} 实例化失败"
 
     @classmethod
     def _get_runtime_chat_model_by_tier(cls, tier: str, model_type: str | None = None):
@@ -1535,6 +1606,37 @@ class LanguageModelService(BaseService):
                            (model_config or {}).get("provider"), (model_config or {}).get("model"), exc)
             return None
 
+    @staticmethod
+    def _select_pool_candidate(pool_service, primary, fallback_candidates):
+        """在候选链里挑「有可用 Key」的模型，返回 (model, key) 或 (None, None)。
+
+        2026-10-19 两处收口：
+        ① **接线 `fallback_model_id`**：某模型无可用 Key 时，先按管理员在 `/admin/models`
+           配的「回退模型」再试一个（只跳一跳，防链环）。此前该字段只有后台在写、运行时
+           从不读取——管理员配了「A 不行自动换 B」却不生效。
+        ② **复用已查到的 Key**：原实现选中后又 `select_key` 一次（同一条查询做两遍）。
+        """
+        for candidate in [primary] + list(fallback_candidates):
+            key = pool_service.select_key(candidate.id)
+            if key is not None:
+                return candidate, key
+            fallback_id = str(getattr(candidate, "fallback_model_id", "") or "").strip()
+            if not fallback_id or fallback_id == str(candidate.id):
+                continue
+            fallback_model = pool_service.get_model(fallback_id)
+            if fallback_model is None or str(getattr(fallback_model, "status", "")) != "active":
+                continue
+            fallback_key = pool_service.select_key(fallback_model.id)
+            if fallback_key is None:
+                continue
+            logger.info(
+                "模型 %s 无可用 Key，按 fallback_model_id 切到 %s",
+                getattr(candidate, "model_name", ""),
+                getattr(fallback_model, "model_name", ""),
+            )
+            return fallback_model, fallback_key
+        return None, None
+
     def _try_resolve_pool_llm(self, tier: str, model_type: str | None = None) -> tuple[BaseLanguageModel, dict[str, Any]] | None:
         """尝试从 admin 模型池解析运行时模型与 Key，失败或无配置时返回 None。"""
         try:
@@ -1546,12 +1648,10 @@ class LanguageModelService(BaseService):
                 return None
             # 优先选择有可用 key 的模型：primary 无 key 时遍历候选链。
             # 全部无 key 时返回 None，交由上层走默认模型兜底路径，
-            # 避免实例化无 key 模型导致调用时返回非 JSON 报错
-            selected = None
-            for candidate in [primary] + list(fallback_candidates):
-                if pool_service.select_key(candidate.id) is not None:
-                    selected = candidate
-                    break
+            # 避免实例化无 key 模型导致调用时返回非 JSON 报错。
+            selected, selected_key = self._select_pool_candidate(
+                pool_service, primary, fallback_candidates
+            )
             if selected is None:
                 logger.warning("模型池 tier=%s 无可用 key 的模型，跳过池解析", tier)
                 return None
@@ -1560,7 +1660,7 @@ class LanguageModelService(BaseService):
                 "model": selected.model_name,
                 "parameters": {},
             }
-            key = pool_service.select_key(selected.id)
+            key = selected_key
             attribute_overrides: dict[str, Any] | None = None
             llm_parameters: dict[str, Any] = {}
             if key is not None:

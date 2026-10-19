@@ -1102,17 +1102,54 @@ class AssistantAgentService(BaseService):
         header = "## 短视频导演规范（本轮涉及视频创作，必须遵守）"
         return header + chr(10) + prompt.strip()
 
+    @classmethod
+    def _assistant_fallback_tier(cls) -> str:
+        """助手主模型**未绑定**时使用的档位（admin `model_routing` 配置，默认 "3"）。
+
+        取代此前写死在 `chat()` 里的 `tier="3"`：管理员可在
+        `/admin/global-control-config` 的「模型路由与工具披露」卡片调整。
+        """
+        try:
+            from internal.service.global_control_config_service import GlobalControlConfigService
+
+            tier = str(GlobalControlConfigService.get_model_routing().get("assistant_fallback_tier") or "").strip()
+            return tier or "3"
+        except Exception:
+            logger.warning("读取 assistant_fallback_tier 失败，回退默认档位 3", exc_info=True)
+            return "3"
+
     @staticmethod
-    def _build_tool_awareness_section(routing_decision: dict | None) -> str:
-        """把工具池的「近失候选 + 能力域目录」渲染成提示词片段（无内容时返回空串）。
+    def _tool_awareness_budget() -> dict:
+        """工具披露预算（admin `model_routing` 板块，30s 进程内缓存；失败回内置默认）。"""
+        defaults = {
+            "tool_awareness_enabled": True,
+            "tool_awareness_max_tools": 120,
+            "tool_awareness_near_miss": 10,
+            "tool_awareness_desc_chars": 60,
+        }
+        try:
+            from internal.service.global_control_config_service import GlobalControlConfigService
 
-        三块内容：
-        1. 近失候选：与本请求语义相关、但本轮未挂载的工具（一行一条，含用途）；
-        2. 能力域目录：平台全部能力的域级索引（域 + 数量 + 代表工具名）；
-        3. 使用纪律：优先原生工具；未挂载的用 request_more_tools 按能力申请。
+            cfg = GlobalControlConfigService.get_model_routing()
+            merged = dict(defaults)
+            for key in defaults:
+                if cfg.get(key) is not None:
+                    merged[key] = cfg[key]
+            return merged
+        except Exception:
+            logger.warning("读取 model_routing 配置失败，使用内置默认预算", exc_info=True)
+            return defaults
 
-        为什么值得花这几百 token：工具池每轮只挂载极少数工具，Agent 看不到全貌时，
-        遇到"没挂载的能力"会用通用工具硬做（历史案例：导出 Word 走沙箱跑脚本）。
+    @classmethod
+    def _build_tool_awareness_section(cls, routing_decision: dict | None) -> str:
+        """把工具池的「已挂载 + 完整可申请清单 + 使用纪律」渲染成提示词片段。
+
+        2026-10-19 重做（此前只给「近失 ≤8 行 + 能力域 ≤40 行」）：
+        - **完整清单**：一行一个工具「名字：用途」，按域分组，行数由 admin
+          `model_routing.tool_awareness_max_tools` 控制（默认 120）。理由：披露太少会让
+          模型「申请—试探—再用」，为省几百 token 多烧几轮对话（实测一轮 28 次申请）；
+        - **纪律块**收口成一条可执行链：原生工具 → 申请补充 → 通用终端兜底 →
+          都没有就**不执行**并如实回报（不许用近似工具假装完成）。
         """
         if not isinstance(routing_decision, dict):
             return ""
@@ -1120,48 +1157,81 @@ class AssistantAgentService(BaseService):
         if not isinstance(tool_subset, dict):
             return ""
 
+        budget = cls._tool_awareness_budget()
+        if not budget.get("tool_awareness_enabled", True):
+            return ""
+
+        desc_chars = int(budget.get("tool_awareness_desc_chars") or 60)
+        # selected_tools 是**候选字典**（含 name/description/domain），不是裸名字串
+        mounted: list[str] = []
+        for item in tool_subset.get("selected_tools") or []:
+            if isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+            else:
+                name = str(item or "").strip()
+            if name and name not in mounted:
+                mounted.append(name)
         lines: list[str] = []
+
         near_miss_lines = []
-        for item in (tool_subset.get("near_miss_tools") or [])[:8]:
+        for item in (tool_subset.get("near_miss_tools") or [])[: int(budget["tool_awareness_near_miss"])]:
             if not isinstance(item, dict):
                 continue
             name = str(item.get("tool_name") or "").strip()
             if not name:
                 continue
-            desc = str(item.get("description") or "").strip()
+            desc = str(item.get("description") or "").strip()[:desc_chars]
             near_miss_lines.append(f"- {name}：{desc}" if desc else f"- {name}")
         if near_miss_lines:
-            lines.append("### 本次相关的其他工具（尚未挂载，需要时申请）")
+            lines.append("### 与本请求最相关的未挂载工具（需要时优先申请这些）")
             lines.extend(near_miss_lines)
 
-        index_lines = []
-        for item in (tool_subset.get("capability_index") or [])[:40]:
+        # 完整目录：按域分组，一行一个「名字：用途」——模型据此判断"有没有能干这事的工具"，
+        # 而不是靠猜与试探。已挂载的标注出来，避免重复申请。
+        max_tools = int(budget.get("tool_awareness_max_tools") or 120)
+        mounted_set = set(mounted)
+        catalog = tool_subset.get("tool_catalog") or []
+        grouped: dict[str, list[str]] = {}
+        shown = 0
+        for item in catalog:
             if not isinstance(item, dict):
                 continue
-            domain = str(item.get("domain") or "").strip()
-            if not domain:
+            name = str(item.get("name") or "").strip()
+            if not name:
                 continue
-            names = [str(name) for name in (item.get("names") or []) if str(name).strip()]
-            count = int(item.get("count") or 0)
-            sample = "、".join(names[:4])
-            index_lines.append(
-                f"- {domain}（{count} 个）：{sample}" if sample else f"- {domain}（{count} 个）"
-            )
-        if index_lines:
-            lines.append("### 平台能力域（每个域下还有更多工具，需要时按能力描述申请）")
-            lines.extend(index_lines)
+            if shown >= max_tools:
+                break
+            desc = str(item.get("description") or "").strip()[:desc_chars]
+            marker = "（已挂载）" if name in mounted_set else ""
+            entry = f"- {name}{marker}：{desc}" if desc else f"- {name}{marker}"
+            grouped.setdefault(str(item.get("domain") or "其他工具"), []).append(entry)
+            shown += 1
+        if grouped:
+            lines.append("### 平台全部可用工具（按来源分组；申请后即可在后续轮次调用）")
+            for domain, entries in grouped.items():
+                lines.append(f"#### {domain}")
+                lines.extend(entries)
+            if len(catalog) > shown:
+                lines.append(f"（其余 {len(catalog) - shown} 个工具未列出，可直接按能力描述申请）")
 
         if not lines:
             return ""
 
+        if mounted:
+            lines.insert(0, "### 本轮已挂载（可直接调用）\n" + "、".join(mounted))
+
         guidance = (
-            "### 工具使用纪律\n"
+            "### 工具使用纪律（按顺序执行）\n"
             "1. 完成任务优先用**平台原生工具**；存在对应原生工具时，不要改用通用工具"
             "（沙箱/终端）自己写脚本绕远路。\n"
-            "2. 上面列出的工具**本轮未挂载**：需要时用 `request_more_tools` 按能力描述申请"
-            "（例如「把内容导出成 Word」），申请到的工具在后续轮次即可直接调用。\n"
-            "3. 已挂载的工具直接调用，无需申请。\n"
-            "4. 确实没有对应能力时如实告知用户缺什么，不要用近似工具假装完成。"
+            "2. 上面的清单里没有你需要的工具时，用 `request_more_tools` **按能力描述**申请"
+            "（例如「把内容导出成 Word」）；一次没申请到就换个说法再申请一次，"
+            "别重复申请同一个说法。\n"
+            "3. 申请两次仍没有合适工具时，才用通用手段兜底（`os_terminal` 执行命令、"
+            "`execute_code` 跑脚本）。\n"
+            "4. **仍然做不到就不要硬做**：如实说明缺什么能力、卡在哪一步，"
+            "并让回答中独立成行出现「无法完成：<原因>」，然后停止这条任务——"
+            "禁止用近似工具假装完成，也禁止反复重试同一件事。"
         )
         return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
 
@@ -1581,12 +1651,26 @@ class AssistantAgentService(BaseService):
         工具池无匹配能力时明确告知缺什么（承接原 handle_escalation 的缺能力告知语义）。
         """
 
+        # 同一轮执行内的「申请记忆」：同一句能力描述不再重复走选择器（省一次 LLM 调用），
+        # 也让模型知道"这句已经问过了、拿到的是这些"，避免它换着说法反复试探。
+        applied: dict[str, list[str]] = {}
+
         def _provide(query: str, reason: str, current_tools: list):
             description = (query or "").strip()
             if not description:
                 return "申请无效：请描述你需要的能力（例如「企业工商信息查询」）。", []
             if self.orchestrator_service is None:
                 return "当前环境不支持动态追加工具，请用现有工具尽力完成。", []
+            previous = applied.get(description)
+            if previous is not None:
+                mounted = "、".join(previous) if previous else "（无新增）"
+                return (
+                    f"这个能力你已经申请过（当时拿到：{mounted}）。"
+                    "已挂载的工具可直接调用；若仍不够，请换一种能力描述、"
+                    "或按「工具使用纪律」改用通用手段（os_terminal / execute_code），"
+                    "确实做不到就如实上报「无法完成：<原因>」。",
+                    [],
+                )
             # 单次追加上限：取保守默认值（编排层无档位信息时的口径）
             max_tools = 5
             try:
@@ -1599,8 +1683,12 @@ class AssistantAgentService(BaseService):
                 logger.warning("申请追加工具选择失败", exc_info=True)
                 return "申请追加工具失败，请继续用现有工具尽力完成。", []
             if not (tool_subset or {}).get("selected_tools"):
+                applied[description] = []
                 return (
-                    "当前工具池没有匹配该能力的工具，请说明缺少的能力或换一种方式完成。",
+                    "当前工具池没有匹配该能力的工具。按顺序处理："
+                    "① 换一个更通用的能力说法再申请一次；"
+                    "② 仍没有 → 用通用手段兜底（os_terminal 执行命令 / execute_code 跑脚本）；"
+                    "③ 都做不到 → 不要硬做，让回答里独立成行写「无法完成：<具体原因>」并停止这条任务。",
                     [],
                 )
             try:
@@ -1620,8 +1708,13 @@ class AssistantAgentService(BaseService):
                 tool for tool in loaded
                 if getattr(tool, "name", "") not in existing_names
             ]
+            added_names = [getattr(tool, "name", "") for tool in added]
+            applied[description] = added_names
             if not added:
-                return "申请的候选工具均已挂载，无新增工具。", []
+                return (
+                    "申请的候选工具均已挂载，无需重复申请；直接调用已挂载的同名工具即可。",
+                    [],
+                )
             # 带用途回传（模型据此判断工具是否真的够用；只有名字时它无从判断）
             described = "；".join(
                 f"{getattr(t, 'name', '')}（{(getattr(t, 'description', '') or '')[:50]}）"
@@ -2142,17 +2235,31 @@ class AssistantAgentService(BaseService):
 
         # 3.在落库前解析运行时模型能力，避免带图请求被静默降级
         if self.language_model_service is not None:
+            main_model_config, main_model_source = (
+                self.language_model_service.get_assistant_agent_model_with_source()
+            )
+            # 主模型**以 admin 配置为准**（2026-10-19 修）：
+            # · 管理员在「公共 AI 配置」绑过 assistant_agent / conductor → 用绑定的模型
+            #   （tier 传 None，禁止档位池覆盖管理员的选择）；
+            # · 没绑 → 按 admin 可配的默认档位走池（不再是代码里写死的 "3"）。
+            main_tier = None if main_model_source.startswith("feature:") else self._assistant_fallback_tier()
             model_resolution = self.language_model_service.resolve_runtime_language_model(
-                self.language_model_service.get_assistant_agent_model_config(),
+                main_model_config,
                 image_urls=req.image_urls.data,
                 entrypoint=LanguageModelService.ENTRYPOINT_ASSISTANT_AGENT,
-                tier="3",
+                tier=main_tier,
             )
             llm = model_resolution.llm
+            logger.info(
+                "助手主模型解析：source=%s tier=%s model=%s",
+                main_model_source,
+                main_tier or "(feature 绑定)",
+                str((getattr(model_resolution, "effective_model_config", None) or {}).get("model") or ""),
+            )
         else:
             # 兜底：language_model_service 未注入时走类方法获取默认模型
             model_resolution = None
-            llm = LanguageModelService.get_chat_model_by_tier("3")
+            llm = LanguageModelService.get_chat_model_by_tier(self._assistant_fallback_tier())
         resolved_model_name = ""
         if model_resolution is not None:
             effective_model_config = getattr(model_resolution, "effective_model_config", None) or {}

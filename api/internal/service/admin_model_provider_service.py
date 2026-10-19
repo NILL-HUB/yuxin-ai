@@ -265,23 +265,25 @@ class AdminModelProviderService:
         }
 
     def _invalidate_cache(self, provider_name: str) -> None:
-        """失效 LanguageModelManager 中的 provider 缓存"""
+        """失效 LanguageModelManager 中的 provider 缓存。
+
+        ⚠️ 用**应用级** injector：`Injector()` 会新建容器树，清不到运行中实例的缓存
+        （详见 `admin_model_pool_service._invalidate_model_cache` 的同类说明）。
+        """
         try:
+            from app.http.module import injector
             from internal.core.language_model.language_model_manager import LanguageModelManager
-            from injector import Injector
-            injector = Injector()
-            manager = injector.get(LanguageModelManager)
-            manager.invalidate_provider(provider_name)
+
+            injector.get(LanguageModelManager).invalidate_provider(provider_name)
         except Exception as e:
             logger.debug("缓存失效跳过（可能未初始化）: %s", e)
 
     def _invalidate_model_cache(self, provider_name: str, model_name: str) -> None:
-        """失效单个模型缓存"""
+        """失效单个模型缓存（同上：必须走应用级 injector）。"""
         try:
+            from app.http.module import injector
             from internal.core.language_model.language_model_manager import LanguageModelManager
-            from injector import Injector
-            injector = Injector()
-            manager = injector.get(LanguageModelManager)
-            manager.invalidate_model(provider_name, model_name)
+
+            injector.get(LanguageModelManager).invalidate_model(provider_name, model_name)
         except Exception as e:
             logger.debug("模型缓存失效跳过: %s", e)

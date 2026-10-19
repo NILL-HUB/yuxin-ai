@@ -739,15 +739,26 @@ class AdminModelPoolService:
         return model
 
     def _invalidate_model_cache(self, provider_name: str, model_name: str) -> None:
-        """失效 LanguageModelManager 中的 model 缓存"""
+        """失效 LanguageModelManager 中的 model 缓存。
+
+        ⚠️ 必须用**应用级** injector（`app.http.module.injector`）：python-injector 的
+        singleton 按 Injector 实例隔离，`Injector()` 会新建一棵容器树、拿到的是另一个
+        manager 实例——清的是它自己的缓存，运行中的那棵树不受影响（历史实现即如此，
+        导致「后台改完能力标签/模型配置，最多 60s 才生效」，还被误当成 TTL 的正常行为）。
+        """
         try:
+            from app.http.module import injector
             from internal.core.language_model.language_model_manager import LanguageModelManager
-            from injector import Injector
-            injector = Injector()
+
             manager = injector.get(LanguageModelManager)
             manager.invalidate_model(provider_name, model_name)
         except Exception:
-            pass
+            logger.warning(
+                "模型缓存主动失效失败（将依赖 60s TTL 兜底）provider=%s model=%s",
+                provider_name,
+                model_name,
+                exc_info=True,
+            )
 
     @staticmethod
     def _invalidate_embedding_caches() -> None:
