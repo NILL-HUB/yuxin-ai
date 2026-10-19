@@ -1,0 +1,14 @@
+name: edit_document
+label: 修改文档
+description: 修改文件中心的办公文档（Word/Excel/PPT/文本）并保存为新版本，原始版本自动保留。
+params: []
+task_keywords:
+  - 修改文档
+  - 改一下
+  - 把表格
+  - 改成
+  - 调整内容
+  - 更新文档
+  - 改 PPT
+  - 改 Excel
+  - 编辑文件

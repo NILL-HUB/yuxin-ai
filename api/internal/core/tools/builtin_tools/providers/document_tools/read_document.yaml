@@ -1,0 +1,12 @@
+name: read_document
+label: 读取文档结构
+description: 读取文件中心办公文档的结构化内容（docx 段落表格 / xlsx 单元格 / pptx 每页文本），返回 base_version 供修改。
+params: []
+task_keywords:
+  - 读取文档
+  - 看看文档
+  - 文档内容
+  - 表格内容
+  - PPT 内容
+  - 打开文件
+  - 修改前查看

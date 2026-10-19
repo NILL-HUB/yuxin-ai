@@ -266,6 +266,27 @@ class FileCenterService:
             text = "\n".join(text.splitlines()[:limit])
         return {"ok": True, "name": upload_file.name, "content": text}
 
+    def read_file_bytes(self, account_id, entry_id) -> dict:
+        """读取文件节点内容（工具/内部用）：返回 name / extension / 当前版本 / 原始字节。"""
+        entry = self._get_owned_entry(account_id, entry_id)
+        if entry.is_folder or not entry.upload_file_id:
+            raise ValidateErrorException("不是可读取的文件")
+        if self.storage is None:
+            raise ValidateErrorException("存储服务不可用")
+        upload_file = (
+            db.session.query(UploadFile)
+            .filter(UploadFile.id == entry.upload_file_id)
+            .one_or_none()
+        )
+        if upload_file is None:
+            raise NotFoundException("文件不存在")
+        return {
+            "name": upload_file.name,
+            "extension": (getattr(upload_file, "extension", "") or "").strip().lower(),
+            "upload_file_id": str(upload_file.id),
+            "content": self._read_upload_file_bytes(upload_file),
+        }
+
     # ------------------------------------------------------------------ #
     #  编辑（双快照：原始版本 + 最新版本各保留一份）
     # ------------------------------------------------------------------ #
@@ -306,20 +327,52 @@ class FileCenterService:
             raise ValidateErrorException(
                 f"该文件类型不支持在线编辑：{extension or '未知'}"
             )
+        return self.save_file_bytes(
+            account_id,
+            entry_id,
+            content=content.encode("utf-8"),
+            base_version=base_version,
+        )
+
+    def save_file_bytes(
+        self,
+        account_id,
+        entry_id,
+        *,
+        content: bytes,
+        base_version: str = "",
+    ) -> dict:
+        """保存编辑后的文件字节为当前版本（双快照模型；**内部受信入口**）。
+
+        不做文件类型白名单——类型边界由调用方（`DocumentEditService` /
+        `edit_document` 工具）负责；HTTP 用户端点仍走 `save_content`（文本白名单）。
+        """
+        entry = self._get_owned_entry(account_id, entry_id)
+        if entry.is_folder or not entry.upload_file_id:
+            raise ValidateErrorException("不是可编辑的文件")
+        if self.storage is None:
+            raise ValidateErrorException("存储服务不可用")
+        current = (
+            db.session.query(UploadFile)
+            .filter(UploadFile.id == entry.upload_file_id)
+            .one_or_none()
+        )
+        if current is None:
+            raise NotFoundException("文件不存在")
 
         normalized_base = str(base_version or "").strip()
         if not normalized_base:
-            raise ValidateErrorException("缺少 base_version（请刷新文件后重试）")
+            raise ValidateErrorException("缺少 base_version（请重新读取文件后重试）")
         if normalized_base != str(entry.upload_file_id):
-            raise ValidateErrorException("文件已被修改，请刷新后重试（避免覆盖较新的内容）")
+            raise ValidateErrorException("文件已被修改，请重新读取后重试（避免覆盖较新的内容）")
 
         return self._write_current_version(
             account_id,
             entry,
-            content=content.encode("utf-8"),
+            content=content,
             filename=current.name,
             mime_type=getattr(current, "mime_type", "") or None,
-            extension=extension,
+            extension=(getattr(current, "extension", "") or "").strip().lower(),
         )
 
     def restore_original(self, account_id, entry_id) -> dict:

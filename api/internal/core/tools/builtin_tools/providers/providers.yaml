@@ -238,7 +238,7 @@
   created_at: 1789300000
 - name: document_tools
   label: 文档工具
-  description: 文档导出能力，支持 Agent 在对话内把内容导出为 Word/Excel/PPT/PDF 并存入文件中心。
+  description: 文档能力：导出 Word/Excel/PPT/PDF；结构化读取与修改 docx/xlsx/pptx（原始版本保留一版）；产物均存入文件中心。
   icon: ""
   background: "#EAF6EE"
   category: tool

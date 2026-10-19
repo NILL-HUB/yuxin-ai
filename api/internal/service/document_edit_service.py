@@ -1,0 +1,475 @@
+"""办公文档结构化读取与编辑（平台侧，字节进出，无 DB 依赖）。
+
+供 ``read_document`` / ``edit_document`` 两个 builtin 工具使用：工具负责从文件中心
+取字节、把编辑结果写回为新的当前版本；本服务只做「字节 → 结构化视图」与
+「字节 + 操作列表 → 字节」。
+
+支持格式：
+- **docx**（python-docx）：段落（含样式名）与表格读取；替换文本 / 设段落 / 追加段落 / 设表格单元格
+- **xlsx**（openpyxl）：工作表与单元格读取（公式原样保留）；设单元格 / 设区域 / 追加行 / 加表 / 改名
+- **pptx**（python-pptx）：每页形状文本读取；设标题 / 设正文要点 / 设形状文本 / 加页 / 删页
+- **文本类**：整文替换 / 查找替换
+
+明确不支持：PDF 的结构化编辑（需商用栈，见 2026-10-19 评估文档）；xlsm 等带宏格式（openpyxl 读写会丢宏）。
+"""
+from __future__ import annotations
+
+import io
+import logging
+from typing import Any
+
+from internal.exception import ValidateErrorException
+
+logger = logging.getLogger(__name__)
+
+# 与前端 FilePreviewPanel / FileCenterService 同源（文本类）
+TEXT_EXTS = {
+    "txt", "md", "markdown", "json", "csv", "log", "yaml", "yml", "xml",
+    "html", "htm", "js", "ts", "py", "java", "go", "sql", "sh", "css",
+}
+
+OFFICE_EXTS = {"docx", "xlsx", "pptx"}
+READABLE_EXTS = OFFICE_EXTS | TEXT_EXTS
+EDITABLE_EXTS = OFFICE_EXTS | TEXT_EXTS
+
+# 读取上限：防止超大文档撑爆模型上下文（截断在结构层显式标注）
+MAX_DOCX_PARAGRAPHS = 300
+MAX_DOCX_TABLES = 20
+MAX_TABLE_ROWS = 50
+MAX_TABLE_COLS = 20
+MAX_XLSX_SHEETS = 20
+MAX_XLSX_ROWS = 100
+MAX_XLSX_COLS = 30
+MAX_PPTX_SLIDES = 60
+MAX_TEXT_CHARS = 200_000
+MAX_CELL_CHARS = 200
+
+
+def _extension_of(filename: str) -> str:
+    name = str(filename or "").strip().lower()
+    return name.rsplit(".", 1)[-1] if "." in name else ""
+
+
+def _op_kind(op: dict[str, Any]) -> str:
+    return str(op.get("op") or "").strip().lower()
+
+
+class DocumentEditService:
+    """办公文档结构化读取与编辑（无状态；字节进出）。"""
+
+    # ------------------------------------------------------------------ #
+    #  读取
+    # ------------------------------------------------------------------ #
+    def read_structure(self, filename: str, content: bytes) -> dict[str, Any]:
+        """把文件字节解析为结构化视图（供模型理解文件内容）。"""
+        ext = _extension_of(filename)
+        if ext == "docx":
+            return self._read_docx(content)
+        if ext == "xlsx":
+            return self._read_xlsx(content)
+        if ext == "pptx":
+            return self._read_pptx(content)
+        if ext in TEXT_EXTS:
+            text = content.decode("utf-8", errors="replace")
+            truncated = len(text) > MAX_TEXT_CHARS
+            return {
+                "kind": "text",
+                "truncated": truncated,
+                "content": text[:MAX_TEXT_CHARS],
+            }
+        raise ValidateErrorException(f"暂不支持读取该文件类型：{ext or '未知'}")
+
+    def _read_docx(self, content: bytes) -> dict[str, Any]:
+        from docx import Document
+
+        document = Document(io.BytesIO(content))
+        paragraphs = []
+        for index, paragraph in enumerate(document.paragraphs):
+            text = paragraph.text.strip()
+            if not text:
+                continue
+            style = getattr(getattr(paragraph, "style", None), "name", "") or ""
+            paragraphs.append(
+                {"index": index, "style": style, "text": text[:MAX_CELL_CHARS * 10]}
+            )
+        tables = []
+        for table_index, table in enumerate(document.tables[:MAX_DOCX_TABLES]):
+            rows = []
+            for row in table.rows[:MAX_TABLE_ROWS]:
+                rows.append(
+                    [cell.text.strip()[:MAX_CELL_CHARS] for cell in row.cells[:MAX_TABLE_COLS]]
+                )
+            tables.append(
+                {
+                    "index": table_index,
+                    "row_count": len(table.rows),
+                    "column_count": len(table.columns),
+                    "rows": rows,
+                }
+            )
+        return {
+            "kind": "docx",
+            "paragraph_count": len(document.paragraphs),
+            "paragraphs": paragraphs[:MAX_DOCX_PARAGRAPHS],
+            "tables": tables,
+            "truncated": len(paragraphs) > MAX_DOCX_PARAGRAPHS,
+        }
+
+    def _read_xlsx(self, content: bytes) -> dict[str, Any]:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(content), data_only=False)
+        sheets = []
+        for worksheet in workbook.worksheets[:MAX_XLSX_SHEETS]:
+            rows = []
+            max_row = min(int(worksheet.max_row or 0), MAX_XLSX_ROWS)
+            max_col = min(int(worksheet.max_column or 0), MAX_XLSX_COLS)
+            for row in worksheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
+                values: list[Any] = []
+                for cell in row:
+                    value = cell.value
+                    values.append(None if value is None else str(value)[:MAX_CELL_CHARS])
+                if any(value not in (None, "") for value in values):
+                    rows.append({"row": row[0].row, "values": values})
+            sheets.append(
+                {
+                    "name": worksheet.title,
+                    "row_count": worksheet.max_row,
+                    "column_count": worksheet.max_column,
+                    "rows": rows,
+                }
+            )
+        return {
+            "kind": "xlsx",
+            "sheet_count": len(workbook.worksheets),
+            "sheets": sheets,
+            "truncated": len(workbook.worksheets) > MAX_XLSX_SHEETS
+            or any(sheet["row_count"] > MAX_XLSX_ROWS for sheet in sheets),
+        }
+
+    def _read_pptx(self, content: bytes) -> dict[str, Any]:
+        from pptx import Presentation
+
+        presentation = Presentation(io.BytesIO(content))
+        slides = []
+        # python-pptx 的 Slides 不支持切片，先转 list 再截断
+        for slide_index, slide in enumerate(list(presentation.slides)[:MAX_PPTX_SLIDES]):
+            shapes = []
+            for shape_index, shape in enumerate(slide.shapes):
+                if not getattr(shape, "has_text_frame", False):
+                    continue
+                text = shape.text_frame.text.strip()
+                if not text:
+                    continue
+                shapes.append(
+                    {
+                        "shape_index": shape_index,
+                        "name": getattr(shape, "name", ""),
+                        "text": text[:MAX_CELL_CHARS * 10],
+                    }
+                )
+            slides.append(
+                {
+                    "index": slide_index,
+                    "layout": slide.slide_layout.name,
+                    "shapes": shapes,
+                }
+            )
+        return {
+            "kind": "pptx",
+            "slide_count": len(presentation.slides),
+            "slides": slides,
+            "truncated": len(presentation.slides) > MAX_PPTX_SLIDES,
+        }
+
+    # ------------------------------------------------------------------ #
+    #  编辑
+    # ------------------------------------------------------------------ #
+    def apply_edits(
+        self, filename: str, content: bytes, ops: list[dict[str, Any]] | None
+    ) -> bytes:
+        """按操作列表修改文件内容，返回新字节（不落库；调用方负责写回）。"""
+        ext = _extension_of(filename)
+        if not isinstance(ops, list) or not ops:
+            raise ValidateErrorException("ops 不能为空：请提供至少一个编辑操作")
+        if ext in TEXT_EXTS:
+            return self._edit_text(content, ops).encode("utf-8")
+        if ext == "docx":
+            return self._edit_docx(content, ops)
+        if ext == "xlsx":
+            return self._edit_xlsx(content, ops)
+        if ext == "pptx":
+            return self._edit_pptx(content, ops)
+        raise ValidateErrorException(f"暂不支持编辑该文件类型：{ext or '未知'}")
+
+    # ---- 文本 ----
+
+    def _edit_text(self, content: bytes, ops: list[dict[str, Any]]) -> str:
+        text = content.decode("utf-8", errors="replace")
+        for op in ops:
+            kind = _op_kind(op)
+            if kind == "set_content":
+                text = str(op.get("content") or "")
+            elif kind == "replace":
+                find = str(op.get("find") or "")
+                if not find:
+                    raise ValidateErrorException("replace 操作缺少 find")
+                replace = str(op.get("replace") or "")
+                count = int(op.get("count") or 0)
+                if count > 0:
+                    text = text.replace(find, replace, count)
+                else:
+                    text = text.replace(find, replace)
+            else:
+                raise ValidateErrorException(f"文本不支持的操作：{kind or '（空）'}")
+        return text
+
+    # ---- docx ----
+
+    def _edit_docx(self, content: bytes, ops: list[dict[str, Any]]) -> bytes:
+        from docx import Document
+
+        document = Document(io.BytesIO(content))
+        for op in ops:
+            kind = _op_kind(op)
+            if kind == "replace_text":
+                find = str(op.get("find") or "")
+                if not find:
+                    raise ValidateErrorException("replace_text 操作缺少 find")
+                replace = str(op.get("replace") or "")
+                hits = self._replace_in_docx(document, find, replace)
+                if hits == 0:
+                    raise ValidateErrorException(f"未找到要替换的文本：{find}")
+            elif kind == "set_paragraph":
+                index = int(op.get("index", -1))
+                if not (0 <= index < len(document.paragraphs)):
+                    raise ValidateErrorException(
+                        f"段落索引越界：{index}（共 {len(document.paragraphs)} 段）"
+                    )
+                self._set_paragraph_text(document.paragraphs[index], str(op.get("text") or ""))
+            elif kind == "append_paragraph":
+                document.add_paragraph(str(op.get("text") or ""))
+            elif kind == "set_table_cell":
+                table_index = int(op.get("table_index", -1))
+                if not (0 <= table_index < len(document.tables)):
+                    raise ValidateErrorException(
+                        f"表格索引越界：{table_index}（共 {len(document.tables)} 个表格）"
+                    )
+                table = document.tables[table_index]
+                row = int(op.get("row", -1))
+                col = int(op.get("col", -1))
+                if not (0 <= row < len(table.rows)) or not (0 <= col < len(table.columns)):
+                    raise ValidateErrorException(f"单元格越界：({row}, {col})")
+                table.cell(row, col).text = str(op.get("text") or "")
+            else:
+                raise ValidateErrorException(f"docx 不支持的操作：{kind or '（空）'}")
+        buffer = io.BytesIO()
+        document.save(buffer)
+        return buffer.getvalue()
+
+    def _replace_in_docx(self, document: Any, find: str, replace: str) -> int:
+        hits = 0
+        for paragraph in document.paragraphs:
+            if find in paragraph.text:
+                self._replace_in_paragraph(paragraph, find, replace)
+                hits += 1
+        for table in document.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    for paragraph in cell.paragraphs:
+                        if find in paragraph.text:
+                            self._replace_in_paragraph(paragraph, find, replace)
+                            hits += 1
+        return hits
+
+    @staticmethod
+    def _replace_in_paragraph(paragraph: Any, find: str, replace: str) -> None:
+        """优先 run 内替换（保留局部样式）；跨 run 时回退到段落级（保留首个 run 样式）。"""
+        replaced = False
+        for run in paragraph.runs:
+            if find in run.text:
+                run.text = run.text.replace(find, replace)
+                replaced = True
+        if replaced:
+            return
+        new_text = paragraph.text.replace(find, replace)
+        if paragraph.runs:
+            paragraph.runs[0].text = new_text
+            for run in paragraph.runs[1:]:
+                run.text = ""
+        else:
+            paragraph.add_run(new_text)
+
+    @staticmethod
+    def _set_paragraph_text(paragraph: Any, text: str) -> None:
+        if paragraph.runs:
+            paragraph.runs[0].text = text
+            for run in paragraph.runs[1:]:
+                run.text = ""
+        else:
+            paragraph.add_run(text)
+
+    # ---- xlsx ----
+
+    def _edit_xlsx(self, content: bytes, ops: list[dict[str, Any]]) -> bytes:
+        from openpyxl import load_workbook
+        from openpyxl.utils import column_index_from_string, get_column_letter
+
+        workbook = load_workbook(io.BytesIO(content), data_only=False)
+
+        def _sheet(target: dict[str, Any]):
+            name = str(target.get("sheet") or "").strip()
+            if name and name not in workbook.sheetnames:
+                raise ValidateErrorException(f"工作表不存在：{name}")
+            return workbook[name] if name else workbook.worksheets[0]
+
+        for op in ops:
+            kind = _op_kind(op)
+            if kind == "set_cell":
+                worksheet = _sheet(op)
+                cell = str(op.get("cell") or "").strip().upper()
+                if not cell:
+                    row = int(op.get("row", 0))
+                    col = int(op.get("col", 0))
+                    if row <= 0 or col <= 0:
+                        raise ValidateErrorException("set_cell 需要 cell（如 B3）或 row/col（1 起）")
+                    cell = f"{get_column_letter(col)}{row}"
+                worksheet[cell] = self._coerce_cell_value(op.get("value"))
+            elif kind == "set_range":
+                worksheet = _sheet(op)
+                start = str(op.get("start") or "A1").strip().upper()
+                values = op.get("values")
+                if not isinstance(values, list) or not values:
+                    raise ValidateErrorException("set_range 需要 values（二维数组）")
+                start_col = column_index_from_string(
+                    "".join(ch for ch in start if ch.isalpha()) or "A"
+                )
+                start_row = int("".join(ch for ch in start if ch.isdigit()) or "1")
+                for row_offset, row_values in enumerate(values):
+                    if not isinstance(row_values, list):
+                        raise ValidateErrorException("set_range 的 values 必须是二维数组")
+                    for col_offset, value in enumerate(row_values):
+                        worksheet.cell(
+                            row=start_row + row_offset,
+                            column=start_col + col_offset,
+                            value=self._coerce_cell_value(value),
+                        )
+            elif kind == "append_row":
+                worksheet = _sheet(op)
+                values = op.get("values")
+                if not isinstance(values, list):
+                    raise ValidateErrorException("append_row 需要 values 数组")
+                worksheet.append([self._coerce_cell_value(value) for value in values])
+            elif kind == "add_sheet":
+                name = str(op.get("name") or "").strip()
+                if not name:
+                    raise ValidateErrorException("add_sheet 需要 name")
+                if name in workbook.sheetnames:
+                    raise ValidateErrorException(f"工作表已存在：{name}")
+                workbook.create_sheet(title=name)
+            elif kind == "rename_sheet":
+                worksheet = _sheet(op)
+                new_name = str(op.get("new_name") or "").strip()
+                if not new_name:
+                    raise ValidateErrorException("rename_sheet 需要 new_name")
+                if new_name in workbook.sheetnames:
+                    raise ValidateErrorException(f"工作表已存在：{new_name}")
+                worksheet.title = new_name
+            else:
+                raise ValidateErrorException(f"xlsx 不支持的操作：{kind or '（空）'}")
+
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _coerce_cell_value(value: Any) -> Any:
+        """JSON 值直接写入；字符串保持字符串（避免把 "007" 变成数字）。"""
+        if isinstance(value, (int, float, bool)) or value is None:
+            return value
+        return str(value)
+
+    # ---- pptx ----
+
+    def _edit_pptx(self, content: bytes, ops: list[dict[str, Any]]) -> bytes:
+        from pptx import Presentation
+
+        presentation = Presentation(io.BytesIO(content))
+
+        def _slide(target: dict[str, Any]):
+            index = int(target.get("slide", -1))
+            if not (0 <= index < len(presentation.slides)):
+                raise ValidateErrorException(
+                    f"幻灯片索引越界：{index}（共 {len(presentation.slides)} 页）"
+                )
+            return presentation.slides[index]
+
+        for op in ops:
+            kind = _op_kind(op)
+            if kind == "set_slide_title":
+                slide = _slide(op)
+                title = slide.shapes.title
+                if title is None:
+                    raise ValidateErrorException("该页没有标题占位符")
+                title.text = str(op.get("text") or "")
+            elif kind == "set_slide_bullets":
+                slide = _slide(op)
+                body = self._find_body_placeholder(slide)
+                if body is None:
+                    raise ValidateErrorException("该页没有正文占位符")
+                bullets = op.get("bullets")
+                if not isinstance(bullets, list):
+                    raise ValidateErrorException("set_slide_bullets 需要 bullets 数组")
+                self._fill_bullets(body.text_frame, bullets)
+            elif kind == "set_shape_text":
+                slide = _slide(op)
+                shape_index = int(op.get("shape_index", -1))
+                shapes = list(slide.shapes)
+                if not (0 <= shape_index < len(shapes)):
+                    raise ValidateErrorException(f"形状索引越界：{shape_index}")
+                shape = shapes[shape_index]
+                if not getattr(shape, "has_text_frame", False):
+                    raise ValidateErrorException("目标形状不支持文本")
+                shape.text_frame.text = str(op.get("text") or "")
+            elif kind == "add_slide":
+                layout_index = int(op.get("layout", 1))
+                layouts = list(presentation.slide_layouts)
+                if not (0 <= layout_index < len(layouts)):
+                    raise ValidateErrorException(f"版式索引越界：{layout_index}")
+                slide = presentation.slides.add_slide(layouts[layout_index])
+                if slide.shapes.title is not None:
+                    slide.shapes.title.text = str(op.get("title") or "")
+                bullets = op.get("bullets")
+                if isinstance(bullets, list) and bullets:
+                    body = self._find_body_placeholder(slide)
+                    if body is not None:
+                        self._fill_bullets(body.text_frame, bullets)
+            elif kind == "delete_slide":
+                index = int(op.get("slide", -1))
+                if not (0 <= index < len(presentation.slides)):
+                    raise ValidateErrorException(
+                        f"幻灯片索引越界：{index}（共 {len(presentation.slides)} 页）"
+                    )
+                slide_id_list = presentation.slides._sldIdLst
+                slide_ids = list(slide_id_list)
+                slide_id_list.remove(slide_ids[index])
+            else:
+                raise ValidateErrorException(f"pptx 不支持的操作：{kind or '（空）'}")
+
+        buffer = io.BytesIO()
+        presentation.save(buffer)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _find_body_placeholder(slide: Any):
+        for placeholder in slide.placeholders:
+            if placeholder.placeholder_format.idx == 1:
+                return placeholder
+        return None
+
+    @staticmethod
+    def _fill_bullets(text_frame: Any, bullets: list[Any]) -> None:
+        text_frame.clear()
+        for index, bullet in enumerate(bullets):
+            paragraph = text_frame.paragraphs[0] if index == 0 else text_frame.add_paragraph()
+            paragraph.text = str(bullet)
