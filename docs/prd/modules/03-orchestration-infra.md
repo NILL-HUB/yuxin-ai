@@ -328,6 +328,14 @@ UI 展示原则：
 
 **主模型（小钰本体）的绑定优先级**：`public_ai_feature_config['assistant_agent']`（admin「公共 AI 配置」）**绑定即生效**；未绑定时才按 admin `global_control_config.model_routing.assistant_fallback_tier`（默认 `3`）走档位池。此前主模型由代码写死 `tier="3"`，档位池解析成功会**覆盖**管理员绑定（2026-10-19 修，`get_assistant_agent_model_with_source()` 负责区分「绑过」与「没绑」）。
 
+**同档位内的选择顺序（运营核对口径）**：`档位 → allowed_models 白名单 → default_model
+→ priority 降序 → 成本参考升序 → 创建时间`。成本参考 = `input_cost×3 + output_cost`
+（元/1k，**成本口径**，不是售价）；**成本只在同 priority 内比较**，且成本未配置（0/0）时
+按 `inf` 排在最后。每次选择会打一条 info（选中模型 + priority + 成本参考 + 候选数），
+若某档位**所有候选都未配置成本**则打 warning「成本排序未生效」——2026-10-19 实测现网
+在用对话模型的成本列全为 0，因此实际按 priority/创建时间选择；要让价格参与决策，
+需在 `/admin/models` 补齐成本列。
+
 **模型池「回退模型」已接线**：`model_pool_config.fallback_model_id` 从此真正被运行时消费——某模型无可用 Key 时先按它跳一跳（**单跳、防链环**）再走档位候选链；同时去掉选中模型后重复查询 Key 的一次冗余读（`LanguageModelService._select_pool_candidate`）。
 
 ### 13.1 执行模式

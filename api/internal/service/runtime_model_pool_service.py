@@ -117,29 +117,58 @@ class RuntimeModelPoolService:
 
         # 读取档位策略配置
         policy = self._get_tier_policy(tier)
-        if policy is None:
-            # 无策略配置，按原逻辑取 priority 最高的
-            return models[0], models[1:]
+        chosen: ModelPoolConfig | None = None
+        if policy is not None:
+            # 应用 allowed_models 白名单过滤（如果配置了非空白名单）
+            allowed = policy.allowed_models or []
+            if allowed:
+                # allowed_models 存储的是模型 ID 列表
+                allowed_set = {str(item) for item in allowed}
+                filtered = [m for m in models if str(m.id) in allowed_set]
+                if filtered:
+                    models = filtered
 
-        # 应用 allowed_models 白名单过滤（如果配置了非空白名单）
-        allowed = policy.allowed_models or []
-        if allowed:
-            # allowed_models 存储的是模型 ID 列表
-            allowed_set = {str(item) for item in allowed}
-            filtered = [m for m in models if str(m.id) in allowed_set]
-            if filtered:
-                models = filtered
+            # 优先使用 default_model（如果在白名单内且 active）
+            default_model_id = (policy.default_model or "").strip()
+            if default_model_id:
+                chosen = next((m for m in models if str(m.id) == default_model_id), None)
 
-        # 优先使用 default_model（如果在白名单内且 active）
-        default_model_id = (policy.default_model or "").strip()
-        if default_model_id:
-            for i, m in enumerate(models):
-                if str(m.id) == default_model_id:
-                    # 将默认模型移到首位
-                    return m, models[:i] + models[i + 1:]
+        if chosen is None:
+            # 无策略 / 无 default_model / default_model 不在候选中：取排序后第一个
+            chosen = models[0]
 
-        # 无 default_model 或 default_model 不在候选中，取排序后第一个
-        return models[0], models[1:]
+        # 每条路径都记录「为什么选它」与成本排序是否生效（运营核对同档位价差用）
+        self._log_selection(tier, chosen, models)
+        return chosen, [m for m in models if str(m.id) != str(chosen.id)]
+
+    def _log_selection(self, tier: str, chosen: ModelPoolConfig, candidates: list[ModelPoolConfig]) -> None:
+        """记录「为什么选它」与「成本排序是否真的生效」，便于运营核对同档位价格差。
+
+        排序链（2026-10-19 明确，也是回给运营的口径）：
+        档位 → allowed_models 白名单 → default_model → **priority 降序 → 成本参考升序 → 创建时间**。
+        成本参考 = input_cost×3 + output_cost（元/1k，成本口径，不是售价）。
+        **成本只在同 priority 内参与比较**；若候选的成本列全为 0，成本排序等同失效——
+        此时打 warning，提示去后台补齐成本价。
+        """
+        costs = [self._cost_reference(m) for m in candidates]
+        priced = [c for c in costs if c != float("inf")]
+        logger.info(
+            "模型池选择 tier=%s → %s/%s（priority=%s，成本参考=%.6g，候选=%d）",
+            tier,
+            chosen.provider,
+            chosen.model_name,
+            chosen.priority,
+            self._cost_reference(chosen),
+            len(candidates),
+        )
+        if not priced:
+            logger.warning(
+                "模型池 tier=%s 的所有候选（%d 个）都未配置成本价（input/output_cost_per_1k_tokens），"
+                "同档位内的成本排序**未生效**，实际按 priority/创建时间选择；"
+                "如需按价格选模型，请在 /admin/models 补齐成本列",
+                tier,
+                len(candidates),
+            )
 
     def select_model_by_capabilities(
         self,
@@ -201,6 +230,7 @@ class RuntimeModelPoolService:
         return best, rest, (
             f"按能力 {sorted(wanted)} 命中 {scored[0][0]} 项（标签 {matched}），"
             f"从 {len(models)} 个候选中选中 {best.provider}/{best.model_name}"
+            f"（priority={best.priority}，成本参考={self._cost_reference(best):.6g}）"
         )
 
     def get_model(self, model_id: Any) -> ModelPoolConfig | None:
