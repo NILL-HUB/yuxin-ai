@@ -18,6 +18,19 @@ import AgentThought from './AgentThought.vue'
 import ChatImageGallery from './ChatImageGallery.vue'
 import ChatVideoGallery from './ChatVideoGallery.vue'
 import { useArtifactBackfillStore } from '@/stores/artifact-backfill'
+import { openWorkbench } from '@/views/shared/workbench'
+
+/** 产物卡片「预览」：打开右侧工作台「文件」作业面（统一预览组件，按扩展名分派） */
+const openArtifactPreview = (part: { name?: string; url?: string; extension?: string }) => {
+  const url = String(part.url || '').trim()
+  if (!url) return
+  openWorkbench({
+    type: 'file',
+    url,
+    name: String(part.name || ''),
+    extension: String(part.extension || ''),
+  })
+}
 import DeepAgentTimeline from './DeepAgentTimeline.vue'
 import DeepThinkingPanel from './DeepThinkingPanel.vue'
 import ChatProgressCards from './chat/ChatProgressCards.vue'
@@ -436,14 +449,24 @@ const handleMarkdownClick = async (event: MouseEvent) => {
                 <span v-if="typeof part.size === 'number'">{{ part.size }} bytes</span>
                 <span v-else-if="part.mime_type">{{ part.mime_type }}</span>
               </div>
-              <a
-                class="message-artifact-card__link"
-                :href="part.url"
-                target="_blank"
-                rel="noreferrer"
-              >
-                {{ t('chat.deepTimeline.downloadAttachment') }}
-              </a>
+              <div class="message-artifact-card__actions">
+                <button
+                  v-if="part.url"
+                  type="button"
+                  class="message-artifact-card__link"
+                  @click="openArtifactPreview(part)"
+                >
+                  {{ t('chat.deepTimeline.previewAttachment') }}
+                </button>
+                <a
+                  class="message-artifact-card__link"
+                  :href="part.url"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {{ t('chat.deepTimeline.downloadAttachment') }}
+                </a>
+              </div>
             </div>
           </template>
         </template>
@@ -618,10 +641,24 @@ const handleMarkdownClick = async (event: MouseEvent) => {
   color: var(--aicss-muted);
 }
 
+.message-artifact-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .message-artifact-card__link {
   font-size: 13px;
   color: var(--aicss-accent-text);
   text-decoration: none;
+}
+
+button.message-artifact-card__link {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
 }
 
 .message-artifact-card__link:hover {

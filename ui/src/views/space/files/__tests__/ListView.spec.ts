@@ -43,6 +43,11 @@ const globalOptions = {
     'icon-file': true,
     'icon-file-image': true,
     'icon-file-pdf': true,
+    FilePreviewPanel: {
+      name: 'FilePreviewPanel',
+      props: ['url', 'name', 'extension', 'maxHeight'],
+      template: '<div class="stub-file-preview" :data-url="url" />',
+    },
   },
 }
 
@@ -151,5 +156,25 @@ describe('space/files/ListView.vue', () => {
     await flushPromises()
 
     expect(listAllFileCenterFiles).toHaveBeenCalled()
+  })
+
+  it('opens the unified preview modal on file card click instead of a new tab', async () => {
+    vi.mocked(listFileCenterEntries).mockResolvedValue({
+      items: [entryFile],
+      parent_id: null,
+    })
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    const wrapper = mount(ListView, { global: globalOptions })
+    await flushPromises()
+
+    await wrapper.find('.file-card').trigger('click')
+    await flushPromises()
+
+    const preview = wrapper.findComponent({ name: 'FilePreviewPanel' })
+    expect(preview.exists()).toBe(true)
+    expect(preview.props('url')).toBe('https://example.com/1')
+    expect(openSpy).not.toHaveBeenCalled()
+    openSpy.mockRestore()
   })
 })

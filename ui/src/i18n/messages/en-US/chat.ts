@@ -222,6 +222,7 @@ export default  {
       generatedImages: 'Generated images',
       imageCount: '{count} images',
       downloadAttachment: 'Download attachment',
+      previewAttachment: 'Preview',
       technicalDetails: 'View technical details',
       preview: 'Preview',
       commandPreview: 'Command preview',

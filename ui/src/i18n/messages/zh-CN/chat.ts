@@ -223,6 +223,7 @@ export default  {
       generatedImages: '生成图片',
       imageCount: '{count} 张',
       downloadAttachment: '下载附件',
+      previewAttachment: '预览',
       technicalDetails: '查看技术细节',
       preview: '预览',
       commandPreview: '命令预览',

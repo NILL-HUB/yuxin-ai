@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import { QueueEvent } from '@/config'
 
 import AiMessage from '../AiMessage.vue'
+import { workbenchState } from '@/views/shared/workbench'
 
 // AiMessage 用 requestAnimationFrame 节流 markdown 渲染（SSE 流式优化）。
 // jsdom 下 RAF 是异步的，测试同步查询会取到空列表，这里改为同步执行。
@@ -318,6 +319,32 @@ describe('AiMessage.vue', () => {
     expect(wrapper.find('.message-artifact-card').exists()).toBe(true)
     expect(wrapper.text()).toContain('plan.docx')
     expect(wrapper.text()).toContain('下载附件')
+  })
+
+  it('opens the file workbench from the artifact card preview action', async () => {
+    const wrapper = mountAiMessage({
+      answer: '已生成附件',
+      answer_parts: [
+        { type: 'artifact', url: 'https://example.com/plan.docx', name: 'plan.docx', extension: 'docx' },
+      ],
+    })
+
+    const previewButton = wrapper.get('button.message-artifact-card__link')
+    expect(previewButton.text()).toContain('预览')
+
+    await previewButton.trigger('click')
+
+    expect(workbenchState.open).toBe(true)
+    expect(workbenchState.stack[workbenchState.stack.length - 1]).toMatchObject({
+      type: 'file',
+      url: 'https://example.com/plan.docx',
+      name: 'plan.docx',
+      extension: 'docx',
+    })
+
+    // 单例状态复位，避免污染后续用例
+    workbenchState.open = false
+    workbenchState.stack = []
   })
 
   it('renders one unified gallery for images from different groups', async () => {
