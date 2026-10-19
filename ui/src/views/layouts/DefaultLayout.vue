@@ -5,12 +5,14 @@ import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useLogout } from '@/hooks/use-auth'
 import LayoutSidebar from './components/LayoutSidebar.vue'
+import WorkbenchDock from './components/WorkbenchDock.vue'
 import RecentConversationsGlobalPopover from './components/RecentConversationsGlobalPopover.vue'
 import { useGetCurrentUser } from '@/hooks/use-account'
 import { getMembershipSummary } from '@/services/billing'
 import { type MembershipSummary } from '@/models/billing'
 import { useCredentialStore } from '@/stores/credential'
 import { useAccountStore } from '@/stores/account'
+import { workbenchState } from '@/views/shared/workbench'
 import { isCredentialLoggedIn } from '@/utils/auth'
 import { redirectToLogin } from '@/utils/login-redirect'
 
@@ -469,12 +471,17 @@ watch(settingModalVisible, async (visible) => {
         minHeight: '0',
       }"
     >
-      <router-view v-slot="{ Component }">
-        <keep-alive include="HomeView">
-          <component :is="Component" :key="route.path" class="flex-1 min-h-0" />
-        </keep-alive>
-      </router-view>
+      <!-- 工作台打开时主内容让出 420px（窄屏为覆盖抽屉，不让位） -->
+      <div class="layout-main" :class="{ 'workbench-open': workbenchState.open }">
+        <router-view v-slot="{ Component }">
+          <keep-alive include="HomeView">
+            <component :is="Component" :key="route.path" class="flex-1 min-h-0" />
+          </keep-alive>
+        </router-view>
+      </div>
     </a-layout-content>
+    <!-- 全局右侧工作台（所有页面共享：文件中心等也可打开预览/编辑） -->
+    <WorkbenchDock />
     <!-- 设置模态窗 -->
     <setting-modal v-model:visible="settingModalVisible" :initial-tab="settingModalInitialTab" />
     <!-- 最近对话全局 Popover -->
@@ -492,6 +499,27 @@ watch(settingModalVisible, async (visible) => {
 </template>
 
 <style scoped>
+/* 主内容区的让位容器：工作台打开时右侧留出 420px（与 WorkbenchDock 宽度一致）；
+   窄屏（<1280）工作台为覆盖式抽屉，主内容不让位 */
+.layout-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  transition: padding-right 0.2s ease-out;
+}
+
+.layout-main.workbench-open {
+  padding-right: 420px;
+}
+
+@media (max-width: 1279px) {
+  .layout-main.workbench-open {
+    padding-right: 0;
+  }
+}
+
 .sidebar-sider {
   transition:
     width 1000ms cubic-bezier(0.4, 0, 0.2, 1),
