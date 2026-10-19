@@ -73,6 +73,7 @@ const form = reactive({
     tool_awareness_hard_ceiling: 400,
     tool_awareness_near_miss: 10,
     tool_awareness_desc_chars: 60,
+    context_prompt_max_chars: 200000,
   },
   runtime_limits: {
     agent_listen_timeout_seconds: 86400,
@@ -139,6 +140,8 @@ const loadConfig = async () => {
       configs.model_routing?.tool_awareness_near_miss ?? 10
     form.model_routing.tool_awareness_desc_chars =
       configs.model_routing?.tool_awareness_desc_chars ?? 60
+    form.model_routing.context_prompt_max_chars =
+      configs.model_routing?.context_prompt_max_chars ?? 200000
     form.runtime_limits.agent_listen_timeout_seconds =
       configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
     form.runtime_limits.tool_confirmation_wait_seconds =
@@ -275,6 +278,7 @@ const handleSave = async () => {
         tool_awareness_hard_ceiling: Math.round(form.model_routing.tool_awareness_hard_ceiling),
         tool_awareness_near_miss: Math.round(form.model_routing.tool_awareness_near_miss),
         tool_awareness_desc_chars: Math.round(form.model_routing.tool_awareness_desc_chars),
+        context_prompt_max_chars: Math.round(form.model_routing.context_prompt_max_chars),
       }),
       saveGlobalControlSection('runtime_limits', {
         agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
@@ -675,6 +679,17 @@ onMounted(loadConfig)
                 v-model="form.model_routing.tool_awareness_near_miss"
                 :min="0"
                 :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.contextPromptMaxChars')"
+              field="context_prompt_max_chars"
+            >
+              <a-input-number
+                v-model="form.model_routing.context_prompt_max_chars"
+                :min="20000"
+                :step="10000"
                 :precision="0"
               />
             </a-form-item>

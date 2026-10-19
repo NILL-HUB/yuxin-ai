@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -9,6 +10,27 @@ from typing import Any
 import tiktoken
 
 from internal.core.agent.entities.queue_entity import QueueEvent
+
+logger = logging.getLogger(__name__)
+
+
+def _log_call_usage(usage: dict | None) -> None:
+    """每次 LLM 调用记一条用量（评估「上下文重放」成本的最小可观测量）。
+
+    为什么在归一化入口打：所有 agent（单/多 agent、深度思考、direct_answer）的每次
+    模型调用都会经过 `extract_token_usage*`，这里一行日志即可还原「单次请求带了多少
+    上下文、一次任务打了几轮」——此前只能看到整条消息的合并总量，无法判断放大来自
+    历史重放还是工具往返。
+    """
+    if not usage:
+        return
+    logger.info(
+        "LLM 用量：prompt=%s completion=%s cached=%s total=%s",
+        usage.get("prompt_tokens", 0),
+        usage.get("completion_tokens", 0),
+        usage.get("cached_tokens", 0),
+        usage.get("total_tokens", 0),
+    )
 
 
 _ENCODING = tiktoken.get_encoding("cl100k_base")
@@ -235,22 +257,26 @@ def extract_token_usage(response) -> dict | None:
     metadata = getattr(response, "response_metadata", None) or {}
     usage = metadata.get("token_usage") or metadata.get("usage") or {}
     if usage:
-        return {
+        result = {
             "prompt_tokens": usage.get("prompt_tokens", usage.get("input_tokens", 0)),
             "completion_tokens": usage.get("completion_tokens", usage.get("output_tokens", 0)),
             "total_tokens": usage.get("total_tokens", 0),
             "cached_tokens": _extract_cached(usage),
         }
+        _log_call_usage(result)
+        return result
 
     # 2. 尝试 usage_metadata（LangChain v0.2+ AIMessage）
     usage_meta = getattr(response, "usage_metadata", None) or {}
     if usage_meta:
-        return {
+        result = {
             "prompt_tokens": usage_meta.get("input_tokens", 0),
             "completion_tokens": usage_meta.get("output_tokens", 0),
             "total_tokens": usage_meta.get("total_tokens", 0),
             "cached_tokens": _extract_cached(usage_meta),
         }
+        _log_call_usage(result)
+        return result
 
     return None
 
@@ -275,23 +301,27 @@ def extract_token_usage_from_stream(chunks: list) -> dict | None:
     # 1. 检查 usage_metadata
     usage_meta = getattr(last_chunk, "usage_metadata", None) or {}
     if usage_meta:
-        return {
+        result = {
             "prompt_tokens": usage_meta.get("input_tokens", 0),
             "completion_tokens": usage_meta.get("output_tokens", 0),
             "total_tokens": usage_meta.get("total_tokens", 0),
             "cached_tokens": _extract_cached(usage_meta),
         }
+        _log_call_usage(result)
+        return result
 
     # 2. 检查 response_metadata.token_usage
     metadata = getattr(last_chunk, "response_metadata", None) or {}
     usage = metadata.get("token_usage") or metadata.get("usage") or {}
     if usage:
-        return {
+        result = {
             "prompt_tokens": usage.get("prompt_tokens", usage.get("input_tokens", 0)),
             "completion_tokens": usage.get("completion_tokens", usage.get("output_tokens", 0)),
             "total_tokens": usage.get("total_tokens", 0),
             "cached_tokens": _extract_cached(usage),
         }
+        _log_call_usage(result)
+        return result
 
     return None
 

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from unittest.mock import MagicMock
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -1669,3 +1670,64 @@ def test_same_family_alternatives_skip_skill_prompt_loaders():
     result = agent._append_alternative_tool_hint("工具执行出错: api 限流", "skill__gh__pr")
     assert "skill__gh__issue" in result
     assert "skill_prompt__gh" not in result
+
+
+# ── 会话上下文串联修复（2026-10-19 成本事故） ─────────────────────────────
+#
+# 现象：启用会话级 checkpoint 后，每轮把「系统提示 + 历史」追加进同一个 state，
+# 下一轮 LLM 调用把**之前所有轮**（含工具调用/结果）一起发送。实测单次 prompt
+# 805 条消息 / 548k 字符 / ≈63.8 万 tokens，一条天气问答累计 258 万 tokens。
+
+def test_long_term_memory_recall_clears_previous_turns_messages():
+    """每轮开始必须清空上一轮遗留消息（只保留本轮 preset）。"""
+    from langgraph.graph.message import REMOVE_ALL_MESSAGES
+
+    agent = _new_function_call_agent(llm=MagicMock())
+    state = {
+        "task_id": uuid4(),
+        "messages": [HumanMessage(content="本轮提问", id="h-1")],
+        "history": [],
+        "long_term_memory": "",
+        "user_memory": "",
+    }
+    out = agent._long_term_memory_recall_node(state)
+    messages = out["messages"]
+    assert isinstance(messages[0], RemoveMessage)
+    assert messages[0].id == REMOVE_ALL_MESSAGES, "必须清空上一轮消息，而非只删当前 human"
+    assert isinstance(messages[1], SystemMessage)
+    assert isinstance(messages[-1], HumanMessage)
+    assert messages[-1].content == "本轮提问"
+
+
+def test_bound_prompt_messages_keeps_system_and_recent_tail():
+    from langchain_core.messages import ToolMessage
+
+    messages = [SystemMessage(content="S" * 50)]
+    messages += [HumanMessage(content=f"h{i}-" + "x" * 100) for i in range(10)]
+    trimmed, changed = FunctionCallAgent._bound_prompt_messages(messages, max_chars=400)
+    assert changed is True
+    assert isinstance(trimmed[0], SystemMessage), "系统提示必须保留"
+    assert trimmed[-1] is messages[-1], "最后一条必须保留"
+    assert sum(len(str(m.content)) for m in trimmed) <= 400
+    assert all(not isinstance(m, ToolMessage) for m in trimmed)
+
+
+def test_bound_prompt_messages_drops_orphan_tool_messages():
+    from langchain_core.messages import ToolMessage
+
+    messages = [
+        SystemMessage(content="sys"),
+        HumanMessage(content="q"),
+        AIMessage(content="", tool_calls=[{"name": "t", "args": {}, "id": "c1"}]),
+        ToolMessage(content="r" * 500, tool_call_id="c1"),
+        AIMessage(content="done"),
+    ]
+    trimmed, changed = FunctionCallAgent._bound_prompt_messages(messages, max_chars=300)
+    assert changed is True
+    assert not isinstance(trimmed[1], ToolMessage), "孤立的工具结果必须丢弃（上游会 400）"
+
+
+def test_bound_prompt_messages_noop_when_under_budget():
+    messages = [SystemMessage(content="sys"), HumanMessage(content="q")]
+    trimmed, changed = FunctionCallAgent._bound_prompt_messages(messages, max_chars=10000)
+    assert changed is False and trimmed is messages

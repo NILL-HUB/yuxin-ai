@@ -230,7 +230,9 @@ def test_resolve_checkpoint_config_should_prefer_stable_checkpoint_thread_id():
     )
     resolved = agent._resolve_checkpoint_config(None)
     assert resolved is not None
-    assert resolved["configurable"]["thread_id"] == "conv-123"
+    # 2026-10-19：线程标识追加 Agent 类型名——不同 Agent 图结构不同，共用 thread 会互相
+    # 恢复对方的状态（同一会话的普通轮 vs 深度思考轮曾共用 conv:<id>）
+    assert resolved["configurable"]["thread_id"] == f"conv-123:{agent.name}"
 
     # 显式传入的 thread_id 仍最高优先
     explicit = {"configurable": {"thread_id": "explicit-id"}}
@@ -243,3 +245,18 @@ def test_resolve_checkpoint_config_should_pass_through_when_disabled():
     assert agent._resolve_checkpoint_config(None) is None
     config = {"configurable": {"thread_id": "x"}}
     assert agent._resolve_checkpoint_config(config) is config
+
+
+def test_checkpoint_thread_is_isolated_per_agent_type():
+    """同一会话的不同 Agent 类型必须落在不同 checkpoint 线程（防跨模式串状态）。"""
+    agent_a, _ = _make_agent(
+        enable_checkpoint=True, config_overrides={"checkpoint_thread_id": "conv-1"}
+    )
+    agent_b, _ = _make_agent(
+        enable_checkpoint=True, config_overrides={"checkpoint_thread_id": "conv-1"}
+    )
+    agent_b.name = "deep_thinking_agent"
+    thread_a = agent_a._resolve_checkpoint_config(None)["configurable"]["thread_id"]
+    thread_b = agent_b._resolve_checkpoint_config(None)["configurable"]["thread_id"]
+    assert thread_a != thread_b
+    assert thread_a.startswith("conv-1:") and thread_b.startswith("conv-1:")

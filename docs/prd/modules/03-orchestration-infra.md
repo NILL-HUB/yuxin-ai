@@ -338,6 +338,41 @@ UI 展示原则：
 
 **模型池「回退模型」已接线**：`model_pool_config.fallback_model_id` 从此真正被运行时消费——某模型无可用 Key 时先按它跳一跳（**单跳、防链环**）再走档位候选链；同时去掉选中模型后重复查询 Key 的一次冗余读（`LanguageModelService._select_pool_candidate`）。
 
+### 13.0.1 上下文装配与会话级检查点（2026-10-19 成本事故修复）
+
+**每轮发给模型的上下文由谁决定**：
+1. `TokenBufferMemory` 组装短期历史（最近 20 条消息、按模型输入窗口的 30% 裁剪、
+   超预算优先 LLM 压缩），经 `history` 字段传入；
+2. `_long_term_memory_recall_node` 把「系统提示（身份/规则/工具清单 + 长期记忆）」+
+   `history` + 当前提问作为**本轮 preset**；
+3. `_llm_node` 发送 `state["messages"]`，并做两道裁剪：历史图片按预算裁剪、
+   **单次 prompt 字符安全阀**（`model_routing.context_prompt_max_chars`，默认 200k 字符；
+   超限保留系统提示与最近消息，丢弃开头的孤立工具结果——不切断工具调用组）。
+
+**事故与修复（会话上下文串联）**：启用会话级 checkpoint（`thread_id=conv:<id>`）后，
+recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，而 state 跨轮持久化 →
+每轮都往同一 state 再塞一份「系统提示 + 历史」，下一轮 LLM 调用把**之前所有轮**
+（含每次工具调用与工具结果）一并发送。实测：
+
+| | 单次 prompt | 消息条数 | 一条天气问答累计 |
+|---|---|---|---|
+| 修复前 | ≈638,128 tokens | 805 条 | 2,587,858 tokens / 2588 算力 |
+| 修复后 | ≈56,346 tokens | 42 条 | **57,206 tokens / 12 算力** |
+
+修复：recall 节点改为 `RemoveMessage(id=REMOVE_ALL_MESSAGES)` **清空上一轮**再写本轮 preset；
+同一轮内的工具循环与审批挂起-复活不受影响（复活是 `ainvoke(None)` 从断点继续）。
+
+**隔离边界（排查结论）**：
+- **会话之间**：`thread_id = conv:<conversation_id>:<agent_name>`——会话 id 隔离，且**按
+  Agent 类型再隔离**（FunctionCallAgent 与 DeepThinkingAgent 图结构不同，此前共用
+  `conv:<id>` 会互相恢复对方状态）；传入的 `conversation_id` 校验 `created_by == account`
+  与 `invoke_from` 白名单，不存在跨账号读取。
+- **子任务之间**：multi_agent 的 `AgentConfig` 不启用 checkpoint，子任务不共享状态。
+- **长期记忆**：按账号（owner）召回，**天生跨会话**——这是设计（记住用户偏好/经历），
+  但它会把其他会话沉淀的事实带回当前会话；若发现"答非当前会话内容"，先查记忆而非检查点。
+- 旧格式（无 `:<agent_name>` 后缀）的 checkpoint 键不再被读取，属历史残留（Redis 中
+  可后续清理）。
+
 ### 13.1 执行模式
 
 编排决策层输出 `execution_mode`（Conductor 侧为 `ConductorPlan.execution_mode`；旧链路为 `RoutingDecision.execution_mode`）：

@@ -92,7 +92,15 @@ class BaseAgent(Serializable, Runnable):
         ).strip()
         effective = dict(config or {})
         configurable = dict(effective.get("configurable") or {})
-        configurable["thread_id"] = stable_thread_id or str(uuid.uuid4())
+        thread_id = stable_thread_id or str(uuid.uuid4())
+        # 同一会话内**不同 Agent 类型必须分线程**：FunctionCallAgent 与 DeepThinkingAgent
+        # 的图结构不同（节点集合不一致），共用一个 thread_id 会互相恢复对方的状态
+        # （2026-10-19 排查：同一会话的普通轮与深度思考轮共用 conv:<id>，属跨模式串状态）。
+        # 追加 agent 名既隔离类型，又保证「同一类型崩溃后仍能续跑」。
+        agent_name = str(getattr(self, "name", "") or "").strip()
+        if stable_thread_id and agent_name:
+            thread_id = f"{stable_thread_id}:{agent_name}"
+        configurable["thread_id"] = thread_id
         effective["configurable"] = configurable
         return effective
 

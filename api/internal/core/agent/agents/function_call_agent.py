@@ -7,6 +7,7 @@ from typing import Literal, Any, ClassVar
 
 import tiktoken
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage, RemoveMessage, AIMessage
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langchain_core.messages import messages_to_dict
 from langgraph.constants import END
 from langgraph.graph import StateGraph
@@ -196,10 +197,70 @@ class FunctionCallAgent(BaseAgent):
         human_message = state["messages"][-1]
         preset_messages.append(HumanMessage(human_message.content))
 
-        # 7.处理预设消息，将预设消息添加到用户消息前，先去删除用户的原始消息，然后补充一个新的代替
+        # 7.处理预设消息：**清空上一轮遗留的消息**，只保留本轮（系统提示 + 历史 + 当前提问）。
+        #
+        # 2026-10-19 修复（成本事故）：启用会话级 checkpoint 后（thread_id=conv:<id>），
+        # 这里原来只 Remove 当前 human 消息、把 preset 追加进 state —— 而 state 是
+        # 跨轮持久化的，于是每轮都往同一个 state 里再塞一份「系统提示 + 历史」，
+        # 下一轮的 LLM 调用会把**之前所有轮**的消息（含工具调用与工具结果）一并发送。
+        # 实测：单次调用 805 条消息 / 548k 字符 / ≈63.8 万 tokens，一条天气问答累计
+        # 258 万 tokens（扣 2588 算力）。历史本该由 TokenBufferMemory 按预算裁剪后
+        # 经 `history` 注入，不应在 checkpoint 里重复堆叠。
+        #
+        # REMOVE_ALL_MESSAGES 清空后重新写入本轮消息：同一轮内的工具循环不受影响，
+        # 审批挂起-复活也不受影响（复活是 ainvoke(None) 从断点继续，不回退到本节点）。
         return {
-            "messages": [RemoveMessage(id=human_message.id), *preset_messages],
+            "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *preset_messages],
         }
+
+    @staticmethod
+    def _prompt_char_budget() -> int:
+        """单次 prompt 的字符安全阀（admin `model_routing.context_prompt_max_chars`）。
+
+        默认 200k 字符（≈70k tokens）：正常一轮（系统提示 + 工具清单 + 预算内历史 +
+        工具结果）约 60–100k 字符，远低于此值。它只在**单轮工具循环异常膨胀**时兜底，
+        不是精度裁剪线——超限时保留系统提示与最近消息，不切断工具调用组。
+        """
+        try:
+            from internal.service.global_control_config_service import GlobalControlConfigService
+
+            value = int(GlobalControlConfigService.get_model_routing().get("context_prompt_max_chars") or 0)
+            return value if value > 0 else 200_000
+        except Exception:
+            return 200_000
+
+    @staticmethod
+    def _bound_prompt_messages(messages: list[Any], *, max_chars: int) -> tuple[list[Any], bool]:
+        """把发给模型的 prompt 限制在 max_chars 内：**保留系统提示 + 最近消息**。
+
+        不切断工具调用组：若保留区以 ToolMessage 开头（其对应的 AI tool_calls 已被裁掉），
+        直接丢弃该条——孤立的工具结果会让上游 400（tool message without tool call）。
+
+        Returns: (裁剪后的消息, 是否发生了裁剪)
+        """
+        if not messages:
+            return messages, False
+        size_of = lambda m: len(str(getattr(m, "content", "") or ""))  # noqa: E731
+        if sum(size_of(m) for m in messages) <= max_chars:
+            return messages, False
+
+        head: list[Any] = [messages[0]] if isinstance(messages[0], SystemMessage) else []
+        rest = messages[1:] if head else list(messages)
+        kept: list[Any] = []
+        used = sum(size_of(m) for m in head)
+        for message in reversed(rest):
+            size = size_of(message)
+            if kept and used + size > max_chars:
+                break
+            kept.append(message)
+            used += size
+        kept.reverse()
+        # 丢弃开头的孤立 ToolMessage（其 AI tool_calls 已被裁掉）
+        while kept and isinstance(kept[0], ToolMessage):
+            kept.pop(0)
+        if not kept:
+            kept = [rest[-1]]
+        return head + kept, True
 
     async def _llm_node(self, state: AgentState) -> AgentState:
         """大语言模型节点（async：LLM 流式调用使用 astream，不阻塞事件循环）"""
@@ -235,6 +296,16 @@ class FunctionCallAgent(BaseAgent):
         # 历史图片裁剪：checkpoint 会把历史轮次的图片块带进本轮，图片数随轮次累积
         # 直到触发上游硬限制（实测 400 Too many images），故按「保留最近」统一裁剪
         llm_messages = prune_message_images(llm_messages)
+        # 单次 prompt 字符安全阀：单轮工具循环异常膨胀时兜底（正常轮次不会触发）
+        llm_messages, prompt_trimmed = self._bound_prompt_messages(
+            llm_messages, max_chars=self._prompt_char_budget()
+        )
+        if prompt_trimmed:
+            logger.warning(
+                "prompt 超过字符安全阀，已裁剪为最近消息：保留 %s 条（原始 state %s 条）",
+                len(llm_messages),
+                len(state.get("messages") or []),
+            )
         try:
             from internal.core.agent.adapters.hermes.midturn_redirect import (
                 consume_request_redirect,
@@ -2105,6 +2176,25 @@ class FunctionCallAgent(BaseAgent):
             input_token_count = len(encoding.encode(normalize_usage_text(state["messages"])))
             output_token_count = len(encoding.encode(normalize_usage_text(gathered)))
             cached_token_count = 0
+        # 上下文规模可观测：单次调用 prompt 过大是「历史/工具结果重放」的直接信号。
+        # 生产日志级别是 WARNING，故这里只在**超过阈值**时告警（不是每次调用都记）。
+        # 阈值 50k：正常单轮（系统提示 + 工具清单 + 最近上下文）约 10–25k。
+        if input_token_count > 50000:
+            prompt_messages = list(messages or [])
+            prompt_chars = [len(str(getattr(m, "content", "") or "")) for m in prompt_messages]
+            total_chars = sum(prompt_chars)
+            largest = max(prompt_chars) if prompt_chars else 0
+            logger.warning(
+                "单次 LLM 调用上下文偏大：prompt≈%s tokens（%s）；"
+                "实际 prompt 消息 %s 条 / %s 字符（最大单条 %s 字符）；"
+                "agent state 累计消息 %s 条。若持续出现，检查会话历史与工具结果重放",
+                input_token_count,
+                "provider 实测" if usage else "tiktoken 估算",
+                len(prompt_messages),
+                total_chars,
+                largest,
+                len(state.get("messages") or []),
+            )
         total_token_count = input_token_count + output_token_count
         total_price = (
             (input_token_count - cached_token_count) * input_price + output_token_count * output_price

@@ -92,6 +92,9 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "tool_awareness_hard_ceiling": 400,
         "tool_awareness_near_miss": 10,
         "tool_awareness_desc_chars": 60,
+        # 单次 prompt 字符安全阀（≈70k tokens）：只在单轮工具循环异常膨胀时兜底，
+        # 正常轮次约 60–100k 字符，不会触发；硬上限是因为失控上下文按 token 计费。
+        "context_prompt_max_chars": 200000,
     },
 }
 
@@ -135,6 +138,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "tool_awareness_hard_ceiling": int,
         "tool_awareness_near_miss": int,
         "tool_awareness_desc_chars": int,
+        "context_prompt_max_chars": int,
     },
 }
 
