@@ -372,7 +372,8 @@ P3c-4 边界的四项收口：记忆 GDPR 删除入口、Agent 预算闸门、�
 **验证**：真库实测（llmops-db/neo4j/api）——构造 admin+agent 主体 Episode 节点后，
 `GET /admin/agents/<id>/memory/stats` 返回 `total_nodes=1 / episodes=1 / recent=1`；
 `POST /admin/memory/gdpr-delete`（`subject_type=agent`）返回 `neo4j_nodes:1` 后
-stats 归零、Neo4j 计数 0。全量回归 **5272 passed / 13 skipped / 2 failed**（2 项环境性：
+stats 归零、Neo4j 计数 0。（注：该记录为当时口径；2026-10-20 起 `memory_stats` 增
+`diaries` 且 `total_nodes` 不含 `:Diary`，见 MEMORY-P2。）全量回归 **5272 passed / 13 skipped / 2 failed**（2 项环境性：
 `test_account_service` 邮箱通道 SMTP 未配置；`test_cold_storage_owner_scope::test_module_documents_unwired_status`
 为相对路径 cwd 依赖，`cd api` 后通过）。并行 KB-P5-A 遗留的
 `TestAdminSystemKnowledgeRoutes` / `TestAdminScheduleTask` mock 缺字段回归已随本批

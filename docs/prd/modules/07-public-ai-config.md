@@ -93,7 +93,7 @@
 | feature_key | 说明 |
 |---|---|
 | `memory_explicit_detection` | 显式记忆信号检测 |
-| `memory_salience_scoring` | 显著性五因子评分决定是否写入记忆 |
+| `memory_salience_scoring` | 显著性六因子评分决定显式内容写入 FULL 还是 SUMMARY（非显式走日记） |
 | `memory_entity_extraction` | 从消息中提取实体、关系、事实 |
 | `memory_entity_resolution` | 实体消解，统一同一实体的不同表述 |
 | `memory_write_conflict_resolution` | 写入时检测与已有记忆的冲突 |

@@ -624,7 +624,8 @@ Neo4j 走**属性级分离**谓词（`neo4j_filter_condition` / `neo4j_props`：
 
 ### 2.1 WritePath 枚举与 ScoreFactors
 
-写入路径枚举，由显著性评分决定存储策略；ScoreFactors 用于记录评分因子明细。
+写入路径枚举 `FULL / SUMMARY / DIARY / REJECT`，由「显式检测 + 显著性评分」决定；
+ScoreFactors 用于记录六因子明细。
 
 ```python
 """杏仁核显著性评分器 -- 写入路径的入口过滤器
@@ -662,10 +663,11 @@ logger = logging.getLogger(__name__)
 # ============================================================
 
 class WritePath(str, Enum):
-    """由显著性评分决定的写入路径"""
-    FULL = "full"          # 完整路径：全量存储
-    SUMMARY = "summary"    # 摘要路径：摘要存储
-    STATS = "stats"        # 统计路径：仅更新计数器
+    """由显式检测 + 显著性评分决定的写入路径（当前实现，2026-10-20）"""
+    FULL = "full"          # 长期：要点 + 原文留档
+    SUMMARY = "summary"    # 长期：要点
+    DIARY = "diary"        # 日记：今天干了什么（不参与常规召回）
+    REJECT = "reject"      # 不写
 
 
 # ============================================================
@@ -674,12 +676,13 @@ class WritePath(str, Enum):
 
 @dataclass
 class ScoreFactors:
-    """评分因子明细，用于调试和审计"""
+    """评分因子明细，用于调试和审计（当前实现为六因子）"""
     emotion_intensity: float = 0.0
     novelty: float = 0.0
     goal_relevance: float = 0.0
     outcome_impact: float = 0.0
     rehearsal_boost: float = 0.0
+    explicitness: float = 0.0  # 由 ExplicitStatementDetector 前置层传入
 
 
 # ============================================================
@@ -1488,36 +1491,9 @@ class LedgerWriter:
                 properties=props,
             )
 
-    async def _increment_entity_access(
-        self, entity_name: str, now: datetime,
-    ) -> None:
-        """增加指定实体的访问计数（统计路径用）"""
-        cypher = """
-        MATCH (e:Entity {name: $name})
-        SET e.access_count = e.access_count + 1,
-            e.last_accessed = $now
-        """
-        async with self._neo4j.session() as session:
-            await session.run(cypher, name=entity_name, now=now.isoformat())
-
-    async def _increment_cooccurrence(
-        self, entity_a: str, entity_b: str, now: datetime,
-    ) -> None:
-        """增加两个实体的共现计数（统计路径用）"""
-        cypher = """
-        MERGE (a:Entity {name: $name_a})
-        MERGE (b:Entity {name: $name_b})
-        MERGE (a)-[r:CO_OCCUR_WITH]->(b)
-        ON MATCH SET r.count = r.count + 1, r.last_seen = $now
-        ON CREATE SET r.count = 1, r.last_seen = $now, r.weight = 0.1
-        """
-        async with self._neo4j.session() as session:
-            await session.run(
-                cypher,
-                name_a=entity_a,
-                name_b=entity_b,
-                now=now.isoformat(),
-            )
+    # 原 _increment_entity_access / _increment_cooccurrence（统计路径用）
+    # 已随 SKETCH 档在 2026-10-20 删除；实体访问计数由 _merge_entity_node 的
+    # ON MATCH 分支维护，不再单独写 CO_OCCUR_WITH 共现边。
 
     # --------------------------------------------------------
     # pgvector 内部方法
@@ -2043,7 +2019,7 @@ nudge_model: str = "gpt-4o-mini"  # nudge 条件判定用轻量模型
 
 | 旧组件 | 替代物 | 说明 |
 |---|---|---|
-| MemoryCandidateExtractor | SalienceScorer | 从 LLM 二元判断升级为五因子量化评分 |
+| MemoryCandidateExtractor | SalienceScorer | 从 LLM 二元判断升级为六因子量化评分 |
 | MemoryConfidenceTracker | SalienceScorer + ConsolidationEngine | 计数累计被评分阈值替代；冲突解决由巩固引擎处理 |
 | UserMemoryConfirmationService | 已删除 | 不再需要逐条确认流程 |
 | MemoryCandidate 表 (PG) | 已删除 | 不再需要候选累计表 |

@@ -16,6 +16,13 @@
 > - **Digest 不再包含「最近 10 条 Episode」**：近期事件段改为一句指引（问「我今天做了什么」
 >   走 diary 视图）。原因：那些 Episode 是每条回复的摘要，与对话历史重复，且挤占召回预算。
 >
+> **v5.5 实现更新（2026-10-20）— 长期记忆只存要点**
+>
+> - Episode 的 `content` 与向量都是 `generate_summary()` 提炼的**要点**；FULL 的原文
+>   只写节点 `raw_content` 留档，**不参与召回、不进向量**（详见 01 的 v5.5 注）。
+> - 管理端读入口：`memory/list?type=episode|diary|all`；`memory_stats` 新增 `diaries`
+>   且 `total_nodes` 不含 `:Diary`（详见 §6.6）。
+>
 > **v5.1 设计更新（2026-07-09）**
 >
 > - **MemoryDigest 替代 token_buffer_memory 的记忆注入部分**：recent_messages 和 distant_summary 仍由对话管理负责，MemoryDigest 只负责记忆摘要部分。
@@ -1722,7 +1729,6 @@ class DigestConfig(BaseModel):
     max_tokens: int = Field(default=2000, ge=500, le=8000, description="Digest 最大 token 数")
     profile_max_items: int = Field(default=5, ge=1)
     skills_max_items: int = Field(default=10, ge=1)
-    events_max_items: int = Field(default=10, ge=1)
     tasks_max_items: int = Field(default=5, ge=1)
     # LLM
     render_model: str = Field(default="gpt-4o-mini")
@@ -1806,8 +1812,8 @@ class DigestConfig(BaseModel):
                     profile = await self._fetch_profile(user_id)
                     # 2. 技能
                     skills = await self._fetch_skills(user_id)
-                    # 3. 近期事件
-                    events = await self._fetch_recent_episodes(user_id)
+                    # 3. 近期事件（2026-10-19 起不再注入 Episode 摘要，改为一句日记指引）
+                    events = "（近期活动按时间记录在日记中；需要回顾时直接问「我今天/最近做了什么」）"
                     # 4. 待办
                     tasks = await self._fetch_tasks(user_id)
                     # 5. 渲染
@@ -1882,32 +1888,6 @@ class DigestConfig(BaseModel):
                                             f"使用: {r['use_count']}次)"
                                         )
                                         return "\n".join(lines)
-
-                            async def _fetch_recent_episodes(self, user_id: str) -> str:
-                                """
-                                从 Neo4j 获取近期 Episode。
-                                """
-                                cypher = """
-                                MATCH (e:Episode)-[:BELONGS_TO]->(u:User {id: $user_id})
-                                WHERE e.storage_tier IN ['HOT', 'WARM'] OR e.storage_tier IS NULL
-                                RETURN e.content AS content, e.created_at AS ts
-                                ORDER BY e.created_at DESC
-                                LIMIT $limit
-                                """
-                                async with self._neo4j.session() as session:
-                                    result = await session.run(
-                                        cypher, user_id=user_id, limit=self._config.events_max_items
-                                    )
-                                    records = await result.data()
-                                    if not records:
-                                        return "暂无近期事件"
-                                        lines = []
-                                        for r in records:
-                                            ts_str = (
-                                                r["ts"].strftime("%m-%d %H:%M") if r["ts"] else ""
-                                            )
-                                            lines.append(f"- [{ts_str}] {r['content'][:100]}")
-                                            return "\n".join(lines)
 
                                 async def _fetch_tasks(self, user_id: str) -> str:
                                     """

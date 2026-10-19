@@ -86,7 +86,7 @@ System 1 依赖预计算的 Views（Digest + Skills），确保大多数请求�
 
 | 小节 | 内容 | 子文档 |
 |---|---|---|
-| 16.5 写入路径 | SalienceScorer 五因子评分、LedgerWriter 双通道写入、TKG 实体消解 | [01-data-models-and-write-path.md](./01-data-models-and-write-path.md) |
+| 16.5 写入路径 | ExplicitStatementDetector 显式检测、SalienceScorer 六因子评分、LedgerWriter 三通道（FULL/SUMMARY/DIARY）写入、TKG 实体消解 | [01-data-models-and-write-path.md](./01-data-models-and-write-path.md) |
 | 16.6 存储层 | 四级存储分层、HebbianDecay 赫布权重衰减、冷存储与 Key 重建 | [02-storage-and-retrieval.md](./02-storage-and-retrieval.md) |
 | 16.7 读取路径 | 混合检索评分、SpreadActivation 图扩展激活、FunnelCompressor 五层漏斗压缩、DigestManager Memory Digest | [02-storage-and-retrieval.md](./02-storage-and-retrieval.md) |
 | 16.8 巩固引擎 | 五阶段巩固流程、冲突检测与事实失效、表征排斥 | [03-consolidation-skill-policy-api.md](./03-consolidation-skill-policy-api.md) |
@@ -176,14 +176,15 @@ System 1 依赖预计算的 Views（Digest + Skills），确保大多数请求�
 │  对话事件                                                            │
 │      │                                                              │
 │      ▼                                                              │
-│  SalienceScorer 评分（五因子）                                        │
+│  ExplicitStatementDetector 显式检测                                  │
 │      │                                                              │
-│      ├── score > 0.7  → FULL 自动写入                                │
-│      ├── 0.3 < score ≤ 0.7 → SUMMARY 自动写入                        │
-│      └── score ≤ 0.3  → 不写入（仅更新计数器）                         │
+│      ├── 非显式 → DIARY（日记，不参与常规召回）                        │
+│      └── 显式 → SalienceScorer 六因子评分                             │
+│              ├── score > 0.7 → FULL（要点 + 原文留档）                 │
+│              └── score ≤ 0.7 → SUMMARY（要点）                        │
 │      │                                                              │
 │      ▼                                                              │
-│  LedgerWriter → Neo4j TKG + PostgreSQL pgvector                      │
+│  LedgerWriter（三通道）→ Neo4j TKG + PostgreSQL pgvector              │
 │      │                                                              │
 │      ├── 四级存储 + HebbianDecay 衰减                                 │
 │      ├── ConsolidationEngine 定期整理（冲突检测/冗余合并/权重扫描）      │
@@ -277,7 +278,7 @@ DB 实际预置（11 个，全部 billable=false，model_type=chat）：
 | feature_key | 功能 |
 |---|---|
 | `memory_explicit_detection` | 显式记忆信号检测 |
-| `memory_salience_scoring` | 显著性五因子评分 |
+| `memory_salience_scoring` | 显著性六因子评分（仅显式内容；非显式直接进日记） |
 | `memory_entity_extraction` | 实体、关系、事实抽取 |
 | `memory_entity_resolution` | 实体消解 |
 | `memory_write_conflict_resolution` | 写入时冲突消解 |

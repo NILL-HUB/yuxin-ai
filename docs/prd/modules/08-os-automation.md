@@ -376,7 +376,7 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
     `Notification`、`DisplayInventory`（多屏/DPI 元数据）、`MultiSelect`/`MultiEdit`（批量表单）。
 - **生产化路径（愿景，未实现）**：由用户电脑上的桌面客户端托管该 MCP（而非服务器宿主机），
   经设备网关/bridge 按账号路由；届时需评估 Python 运行时随包分发与工具白名单策略。
-- 接入操作记录、能力对照与风险评估见 [docs/research/2026-10-13-windows-mcp-integration.md](../../../research/2026-10-13-windows-mcp-integration.md)。
+- 接入操作记录、能力对照与风险评估见 [docs/research/2026-10-13-windows-mcp-integration.md](../../research/2026-10-13-windows-mcp-integration.md)。
 
 ## 验证
 

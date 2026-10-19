@@ -2651,7 +2651,7 @@ async def prometheus_metrics() -> Response:
 
 | 旧组件 | 新组件 | 替代关系 | 说明 |
 |---|---|---|---|
-| MemoryCandidateExtractor | SalienceScorer | 完全替代 | LLM 二元判断 → 五因子量化评分 |
+| MemoryCandidateExtractor | SalienceScorer | 完全替代 | LLM 二元判断 → 六因子量化评分 |
 | MemoryConfidenceTracker | SalienceScorer（评分阈值）+ ConsolidationEngine（冲突整理） | 完全替代 | 计数累计 → 评分阈值；无冲突检测 → 五阶段巩固 |
 | UserMemoryConfirmationService | 已删除（不需要） | 完全删除 | 自动写入 + 事后图管理替代逐条确认 |
 | MemoryCandidate 表 (PG) | 已删除 | 完全删除 | 不再需要候选累计表 |
