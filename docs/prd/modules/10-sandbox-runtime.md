@@ -278,6 +278,17 @@ Admin 端与全部消费方自动识别新后端（前端按 `overview.backends`
   命令里完成」告知模型。
 - 产物收集是**增值能力而非主链路**：任何一步失败都不得让命令结果丢失。
 
+### 10.1 输入文件注入（文件中心 → 沙箱，2026-10-19）
+
+产物回收的反向链路：`execute_code` 的 `input_files`（文件中心 `entry_id` 列表，≤10 个）
+在执行前由平台写入沙箱 **`/home/user/inputs/<原文件名>`**，脚本可直接读取处理。
+
+- **顺序保证**：注入发生在 `prepare_artifact_markers` **之前**——产物标记只认其后新增的
+  文件，输入文件不会被误收为产物；注入目录本身也不在产物根（`*/artifacts`、`/mnt/data`）内。
+- **能力边界**：仅支持具备 `upload_files` 的沙箱后端（E2B 协议族）；不支持时明确报错
+  （不静默跳过）。文件名做 basename 与路径穿越清洗。
+- **返回**：工具结果 `input_files` 给出实际路径与大小，模型据此在命令里引用。
+
 > 前端与消息装配侧：`extract_output_artifacts`（`api/internal/lib/helper.py`）同时认
 > `artifact`（单条，兼容既有工具）与 `artifacts`（多条，本项目的新工具约定）；
 > 前端 `extractArtifactsFromToolObservation`（`ui/src/views/shared/chat-output.ts`）

@@ -472,6 +472,7 @@ Markdown 走对话同源渲染器；CSV/TSV 解析成表格；JSON 缩进格式�
 - 语义：任一时刻只保留**原始版本 + 最新版本**两份；首次编辑自动留存原始快照（`file_center_entry.original_upload_file_id`），中间修改版本静默清理（对象 + 记录 + 配额释放）。
 - 支持范围：**文本类**（前端编辑器 + `save_content` 文本白名单）；**docx/xlsx/pptx**（小钰结构化编辑，见下）；PDF 仍为只读预览（结构编辑需商用栈）。
 - 入口与端点：工作台「文件」面板「编辑」（需 payload 带 `entry_id`）→ 保存 `POST /space/files/<id>/content`（`base_version` = 打开时的 `upload_file_id`，乐观锁防覆盖）→「恢复原始版本」`POST /space/files/<id>/restore-original` →「让小钰改」（指令交回对话输入框，跨页经 compose store 交接）。
+- **手动可视化编辑（2026-10-19 自研扩展包，交互基准 Univer / PPTist）**：**xlsx** → `ui/src/components/workbench/editors/SpreadsheetEditor.vue`（多工作表标签 / 单元格选中与编辑 / 追加行，保存 diff 成 `set_cell` / `append_row`）；**pptx** → `SlidesEditor.vue`（页列表 / 标题 / 正文要点 / 加页 / 删页，保存 diff 成 `set_slide_*`）；两者经 `GET /space/files/<id>/structure` 读取 + `POST /space/files/<id>/ops` 保存，与「让小钰改」**同一引擎、同一版本链**。docx 手动编辑未做（由小钰改覆盖）。
 
 **小钰改（结构化编辑，2026-10-19）**：
 - 平台侧 `api/internal/service/document_edit_service.py`（纯字节进出、无 DB）：docx 段落/表格（replace_text / set_paragraph / append_paragraph / set_table_cell）；xlsx 单元格/区域（set_cell / set_range / append_row / add_sheet / rename_sheet）；pptx（set_slide_title / set_slide_bullets / set_shape_text / add_slide / delete_slide）；文本 set_content / replace。读取有截断上限（段落 300 / 表 20 / 行 100 / 页 60）。
