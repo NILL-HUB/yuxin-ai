@@ -449,10 +449,19 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 
 | 类型 | 渲染方式 |
 |---|---|
-| docx / xlsx / pptx / pdf | `@vue-office/docx`（docx-preview）/ `excel`（SheetJS）/ `pptx` / `pdf`（pdf.js）——**只读渲染，无编辑能力** |
+| docx / xlsx / pptx / pdf | `@vue-office/docx`（docx-preview）/ `excel`（SheetJS）/ `pptx` / `pdf`（pdf.js）——**只读渲染，无编辑能力**；三级降级：URL 直连 → 失败时 `fetch` 取 ArrayBuffer 重试 → 仍失败则显示错误原因 + 下载 |
+| Markdown（md/markdown） | 与对话**同源**的 `useMarkdownRenderer`（markdown-it + highlight.js + 仅允许 http/https 链接 + 代码复制按钮），不再显示源码标记 |
+| CSV / TSV | 解析成表格（支持引号包裹、引号内换行、`""` 转义；上限 200 行 × 30 列，超出提示） |
+| JSON | `JSON.parse` 后缩进格式化；解析失败按原文展示 |
+| 文本 / 代码 | `<pre>` 直出（截断 200KB，避免超长日志卡页） |
 | 图片 / 视频 / 音频 | 原生 `<img>` / `<video controls>` / `<audio controls>` |
-| 文本 / 代码 / JSON / CSV | `<pre>` 直出（截断 200KB，避免超长日志卡页） |
-| 其它（含旧格式 doc/xls/ppt） | 明确提示「浏览器无法直接渲染」+ 下载 |
+| 旧格式 doc/xls/ppt | 明确提示「旧版格式，请另存为 docx/xlsx/pptx 后预览」+ 下载 |
+| 其它 | 明确提示「浏览器无法直接渲染」+ 下载 |
+
+**格式适配补齐（2026-10-19）**：此前 Markdown 走 `<pre>` 直出（用户看到的是源码标记，反馈"打开预览全是标识符"）、
+CSV 不落表格、Office/PDF 渲染失败时是**空白面板**（无错误提示、无兜底）。本次统一按扩展名分派：
+Markdown 走对话同源渲染器；CSV/TSV 解析成表格；JSON 缩进格式化；Office/PDF 补 `rendered`/`error`
+状态与「URL → ArrayBuffer → 下载」三级降级；旧版 doc/xls/ppt 给「另存为新格式」指引。
 
 **当前挂载点（接线现状，2026-10-19）**：
 - ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成，COS 后端为匿名可访问裸 URL）；
@@ -461,8 +470,12 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 
 **编辑（双快照，2026-10-19 用户拍板）**：
 - 语义：任一时刻只保留**原始版本 + 最新版本**两份；首次编辑自动留存原始快照（`file_center_entry.original_upload_file_id`），中间修改版本静默清理（对象 + 记录 + 配额释放）。
-- 支持范围：文本类（txt/md/json/csv/代码等，前后端同一白名单 `_TEXT_EDIT_EXTS`）；办公二进制格式（docx/xlsx/pptx/pdf）仍为只读预览。
+- 支持范围：**文本类**（前端编辑器 + `save_content` 文本白名单）；**docx/xlsx/pptx**（小钰结构化编辑，见下）；PDF 仍为只读预览（结构编辑需商用栈）。
 - 入口与端点：工作台「文件」面板「编辑」（需 payload 带 `entry_id`）→ 保存 `POST /space/files/<id>/content`（`base_version` = 打开时的 `upload_file_id`，乐观锁防覆盖）→「恢复原始版本」`POST /space/files/<id>/restore-original` →「让小钰改」（指令交回对话输入框，跨页经 compose store 交接）。
+
+**小钰改（结构化编辑，2026-10-19）**：
+- 平台侧 `api/internal/service/document_edit_service.py`（纯字节进出、无 DB）：docx 段落/表格（replace_text / set_paragraph / append_paragraph / set_table_cell）；xlsx 单元格/区域（set_cell / set_range / append_row / add_sheet / rename_sheet）；pptx（set_slide_title / set_slide_bullets / set_shape_text / add_slide / delete_slide）；文本 set_content / replace。读取有截断上限（段落 300 / 表 20 / 行 100 / 页 60）。
+- 工具：`read_document`（entry_id → 结构 + `base_version`）→ `edit_document`（entry_id + base_version + ops → 新版本 + `workbench` 声明自动打开右侧预览）；写回走 `FileCenterService.save_file_bytes`（双快照 + 乐观锁）——**用户手动编辑与 Agent 编辑共用同一版本链与同一份当前版本**。
 
 **COS 桶 CORS 是硬前提（新环境部署必配）**：文档类预览组件内部用 `fetch` 读取文件字节，跨域依赖桶 CORS；未配置时 `OPTIONS` 预检返回 403、响应无 `Access-Control-Allow-Origin` → **表现为「只有媒体类文件能预览、文档类全部打不开」**（媒体用原生标签，不受 CORS 限制）。本环境桶已于 2026-10-19 配置（AllowedOrigin `*` / GET+HEAD / ExposeHeader `ETag, Content-Length, Content-Range, Accept-Ranges`）。排查方法：
 

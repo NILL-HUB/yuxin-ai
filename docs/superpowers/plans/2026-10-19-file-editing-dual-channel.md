@@ -110,6 +110,13 @@
 | 2.4 | 手动编辑器按格式扩展：优先 **xlsx**（先验证 Univer 免费版 xlsx 读写边界，不行则自研轻编辑）；pptx 评估 PPTist（AGPL 授权）；pdf 保持只读（后续 pdf.js 标注另立） | 详见评估文档 §4.3 |
 | 2.5 | （可选）沙箱「文件注入」上层接通（`upload_files` 暴露到 `execute_code`），支撑"小钰写脚本改文件"的备用路径 | 与产物回收对称 |
 
+**落地状态（2026-10-19）**：
+- 2.1 ✅ `DocumentEditService`（docx/xlsx/pptx/文本的结构化读取 + 编辑原语，纯字节进出）；读取有截断上限，PDF 明确拒绝；
+- 2.2 ✅ `read_document` / `edit_document` 工具（py/yaml/positions/providers.yaml 登记 + `assistant_agent_service` 挂载；启动同步已入库，`builtin_tool` 表可见）；`edit_document` 带 `workbench` 声明自动打开右侧预览；
+- 2.3 ✅ 前端「让小钰改」在阶段 1 已落地（compose 跨页 + 指令带文件名）；
+- 回归：后端 37 例（document_edit 8 + 工具 4 + file_center 14 + export 3 + provider 注册 8）；
+- **2.4（xlsx 手动编辑器 / Univer 验证）与 2.5（沙箱文件注入）未做**，按需排期——当前 xlsx/pptx 的修改由「小钰改」覆盖。
+
 ### 阶段 3：完整编辑（产品决策，不在本计划实现）
 
 WPS WebOffice（SaaS，750 元/月+并发）或 ONLYOFFICE（自部署 4GB 服务，单机 4C4G 放不下）——按评估文档结论先官后动。
