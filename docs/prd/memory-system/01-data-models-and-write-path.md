@@ -574,16 +574,29 @@ Neo4j 走**属性级分离**谓词（`neo4j_filter_condition` / `neo4j_props`：
 
 写入路径描述事件从 SalienceScorer 评分到 LedgerWriter 持久化的完整流程。**SalienceScorer 评分后根据分数自动决定写入路径，无需用户逐条确认**。写入完成后，用户可通过图可视化界面事后管理自己的记忆（查看、编辑、删除），详见 [02-storage-and-retrieval.md](./02-storage-and-retrieval.md) §图可视化。
 
-写入路径由显著性评分阈值决定：
+**双维度写入（2026-10-19 重构）**：记忆分成「**长期记忆**」与「**日记**」两个维度，
+写入路径由「是否用户显式陈述」+ 显著性评分共同决定：
 
-| 评分区间 | 写入路径 | 自动写入内容 |
-|---|---|---|
-| score > 0.7 | FULL | 完整内容 + 向量 + TKG 图节点（Episode + Entity + 关系边） |
-| 0.3 < score ≤ 0.7 | SUMMARY | 摘要 + 向量 + TKG 图节点（精简实体 + 主要关系） |
-| score ≤ 0.3 | STATS | 不写入向量与图节点，仅更新实体访问计数器和共现统计 |
+| 条件 | 写入路径 | 存储 | 是否参与常规召回 |
+|---|---|---|---|
+| 寒暄/致谢等无信息量轮次 | （跳过） | 不写 | — |
+| **非显式**（普通问答/任务执行） | **DIARY** | 日记（PG `memory_type='diary'` + 图 `:Diary`），只存一行活动摘要，**不抽实体/不生成向量** | ❌ 只有「时间/回顾类」提问按时间窗检索 |
+| **显式陈述** 且 score > 0.7（或 confidence ≥ 0.85 快路径） | FULL | 完整内容 + 向量 + `Episode` + 实体/关系 | ✅ 事实/情景检索 |
+| **显式陈述** 且 0.3 < score ≤ 0.7 | SUMMARY | 摘要 + 向量 + `Episode` + 精简实体 | ✅ |
+| 显式陈述 且 0.15 < score ≤ 0.3 | SKETCH | 仅更新实体计数，不留正文 | ❌ |
+| 显式陈述 且 score ≤ 0.15 | REJECT | 不写 | — |
+
+要点：
+- **非显式轮次不跑显著性评分**（省掉原先每轮 4 次 LLM：情绪/新颖/目标/结果），
+  直接写日记；评分只用于「显式内容该以多深的粒度进长期记忆」。
+- 日记有留存期（`consolidation.diary_retention_days`，默认 30 天），每日巩固顺手清理；
+  日记**不是**长期记忆的原料池，也不进入 Digest 的常规画像。
+- PG 与图的类型**同名**（`diary` / `episode`），不再出现"同一条记录两套类型"。
 
 核心组件：
-- **SalienceScorer**：计算五因子加权显著性得分，路由到写入路径
+- **ExplicitStatementDetector**：判断"用户是否显式陈述了自己"（决定长期/日记）
+- **SalienceScorer**：**六因子**加权显著性得分（emotion .20 / novelty .16 / goal .20 /
+  outcome .16 / rehearsal .08 / explicitness .20），只对显式内容运行，决定 FULL/SUMMARY
 - **LedgerWriter**：根据写入路径将事件以不同粒度写入 Neo4j TKG + PostgreSQL pgvector 向量列
 - **entity_resolution**：TKG 实体消解，融合向量 + BM25 + LLM 三信号判断新实体是创建还是合并
 

@@ -4,6 +4,19 @@
 
 ---
 
+> **v5.4 实现更新（2026-10-19）— 巩固链路修复与日记留存（以代码为准）**
+>
+> - **聚类不再依赖 GDS**：原 `_find_similar_cluster` 调用 `gds.similarity.jaccard`，
+>   而部署的 Neo4j **没有 GDS 插件** → 每次抛异常并回退到"前 50 字 CONTAINS" → 簇几乎
+>   凑不满 `semantic_min_examples` → **SemanticMemory 从未生成（实测 0 个）**。
+>   现改为**图内实体重叠聚类**（同一实体的 Episode 视为相关，共享实体 ≥2 才计入），
+>   不引入新依赖。
+> - **层级衰减修复**：`_query_user_edges` 的 `float(record.get("weight", 1.0))` 在
+>   Neo4j 返回 `weight: null` 时抛 `TypeError`，整条边被丢弃 → 阶段 3 扫不到边 →
+>   Episode 永远 hot（实测 552/572）。改为 `float(... or 1.0)` 后恢复降级。
+> - **日记留存**：每日巩固对每个主体调用 `purge_expired_diary`（PG + 图），
+>   删除超过 `diary_retention_days`（默认 30 天）的日记；日记不参与巩固聚类。
+>
 > **v5.1 设计更新（2026-07-09）**
 >
 > - **API 全面替换**：旧 API（/memory-candidates/*, /user/memory/*）被新 API 替代，不做向后兼容。

@@ -4,6 +4,18 @@
 >
 > **注意**：源文档存在换行符合并问题（所有换行符被替换为空格），导致代码块的缩进和分行可能不完美。代码逻辑和内容完整，但建议配合原始源文档阅读以获取最佳格式。
 
+> **v5.4 实现更新（2026-10-19）— 日记与长期记忆分离（以代码为准）**
+>
+> - **新增 `diary` 视图**（`PREDEFINED_VIEWS["diary"]`，图标签 `Diary`、PG `memory_type='diary'`）：
+>   记录"今天用户干了什么"的活动流水，**不参与事实/情景召回**。
+> - **意图映射**：`TEMPORAL` → `["diary","episodes"]`；`REFLECTION` → 增加 `diary`；
+>   `FACTUAL` 不含 diary（事实提问不再被活动流水污染）。
+> - **时间窗**：时间/回顾类提问按时间词收窄检索（今天=1 天、昨天=2、前天=3、本周/最近=7），
+>   由 `policy_router.resolve_time_window_days()` 给出、`retrieve_for_chat` 透传到
+>   `RetrievalOptions.time_range_days`。事实类提问**不加**时间窗。
+> - **Digest 不再包含「最近 10 条 Episode」**：近期事件段改为一句指引（问「我今天做了什么」
+>   走 diary 视图）。原因：那些 Episode 是每条回复的摘要，与对话历史重复，且挤占召回预算。
+>
 > **v5.1 设计更新（2026-07-09）**
 >
 > - **MemoryDigest 替代 token_buffer_memory 的记忆注入部分**：recent_messages 和 distant_summary 仍由对话管理负责，MemoryDigest 只负责记忆摘要部分。

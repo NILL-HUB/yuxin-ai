@@ -526,6 +526,19 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 
 ## 3. 最新任务清单
 
+### MEMORY-P1 记忆双维度重构（2026-10-19 完成）
+
+> 用户要求：「一种是用来记录今天用户干了什么的摘要型日记，一种是提炼核心高价值高显式的内容进入长期记忆，把整个记忆系统的完善好」。
+
+| 任务 | 交付 | 验证 |
+| --- | --- | --- |
+| 双维度写入 | 寒暄跳过；**非显式 → 日记**（一行活动摘要，不抽实体/不生成向量、不跑评分 LLM）；**显式 → 长期**（FULL/SUMMARY，按显著性决定粒度） | 真机：算术问答 → `diary`（day=当天）；显式陈述 → `Episode` + `preference` |
+| 成本门控 | 非显式轮次省掉原先每轮 4 次 LLM 评分；评分输入截断到 4k 字符；定时任务（`invoke_from=schedule`）只写日记 | 代码路径 + 单测 |
+| 召回分离 | 新增 `diary` 视图；`TEMPORAL→[diary,episodes]`、`REFLECTION` 增加 diary、`FACTUAL` 不含 diary；时间词收窄检索时间窗（今天/昨天/前天/本周） | 真机：「我今天做了什么」按时间返回；「上海天气」不再召回历史天气摘要 |
+| Digest 去重 | 去掉「最近 10 条 Episode」，只留一句日记指引 | 真机：Digest 245 字符，无对话摘要 |
+| 巩固修复 | GDS 聚类 → **实体重叠聚类**（SemanticMemory 此前恒 0）；`float(None)` 修复（层级衰减恢复）；日记 30 天留存清理 | 单测 + 真机数据核对 |
+| 数据迁移 | 迁移 `m9d1a2b3c4e5`（`episode_summary→diary`、`prefe→preference`）；脚本 `migrate_memory_diary.py`（图节点改标 `Diary` + 类型对齐） | 339 条摘要改标完成；图 `Episode 233 / Diary 339` |
+
 ### ORCHEST-P2 指挥官资源视野与子任务配模（2026-10-19 完成）
 
 > 用户原话：「在指挥官拆解完任务并开始选择 AGENT 派发的时候就应该能看到各个 AGENT 的能力标签，以及每个 AGENT 应该使用什么模型……指挥官应该从模型池里调一个擅长写代码的模型分配给这个 AGENT」。计划与执行记录见 [2026-10-19-model-and-tool-pool-convergence.md](../superpowers/plans/2026-10-19-model-and-tool-pool-convergence.md)。
