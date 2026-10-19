@@ -1,0 +1,7 @@
+source: pdfjs-dist@3.1.81 (mozilla/pdf.js, Apache-2.0)
+license: see LICENSE (pdfjs-dist), cmaps/LICENSE, standard_fonts/LICENSE_FOXIT, standard_fonts/LICENSE_LIBERATION
+cmaps: 168 .bcmap (+ LICENSE)
+standard_fonts: 20 files (14 .pfb + 4 .ttf + 2 license)
+purpose: CJK character maps and standard fonts for browser-side PDF preview
+update: download the matching pdfjs-dist package and replace cmaps/ + standard_fonts/,
+        then sync the expected counts in ui/scripts/verify-preview-assets.mjs

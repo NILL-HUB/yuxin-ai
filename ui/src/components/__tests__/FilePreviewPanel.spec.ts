@@ -13,7 +13,11 @@ const stubs = {
   VueOfficeDocx: { name: 'VueOfficeDocx', props: ['src'], template: '<div class="stub-docx" />' },
   VueOfficeExcel: { name: 'VueOfficeExcel', props: ['src'], template: '<div class="stub-excel" />' },
   VueOfficePptx: { name: 'VueOfficePptx', props: ['src'], template: '<div class="stub-pptx" />' },
-  VueOfficePdf: { name: 'VueOfficePdf', props: ['src'], template: '<div class="stub-pdf" />' },
+  VueOfficePdf: {
+    name: 'VueOfficePdf',
+    props: ['src', 'staticFileUrl'],
+    template: '<div class="stub-pdf" />',
+  },
 }
 
 const mountWith = (props: Record<string, unknown>, extraStubs: Record<string, unknown> = {}) =>
@@ -49,6 +53,14 @@ describe('FilePreviewPanel', () => {
     expect(mountWith({ extension: 'xlsx' }).find('.stub-excel').exists()).toBe(true)
     expect(mountWith({ extension: 'pptx' }).find('.stub-pptx').exists()).toBe(true)
     expect(mountWith({ extension: 'pdf' }).find('.stub-pdf').exists()).toBe(true)
+  })
+
+  it('points pdf.js CJK assets at the build-time injected /pdfjs/ path (no CDN)', () => {
+    // 中文 PDF 的 cmaps/standard_fonts 由 ui/scripts/prepare-preview-assets.mjs 在构建期注入
+    // public/pdfjs/；渲染器不得再回退到 unpkg CDN（离线/国内生产会缺字或空白）。
+    const wrapper = mountWith({ extension: 'pdf' })
+    const pdf = wrapper.findComponent({ name: 'VueOfficePdf' })
+    expect(pdf.props('staticFileUrl')).toBe('/pdfjs/')
   })
 
   it('renders plain text files inline (fetch + truncate) instead of downloading', async () => {

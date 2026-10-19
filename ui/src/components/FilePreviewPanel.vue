@@ -52,6 +52,14 @@ const props = withDefaults(
 
 const contentHeight = computed(() => (props.fill ? '100%' : props.maxHeight))
 
+/**
+ * PDF 中文渲染所需的字符映射表 / 标准字体由**构建期**注入（`ui/scripts/prepare-preview-assets.mjs`
+ * 从锁定版 pdfjs-dist 复制到 `public/pdfjs/`，随产物发布）。不让渲染器回退到 unpkg CDN：
+ * 离线/国内生产环境拉不到会表现为「PDF 空白或中文缺字」。
+ * 用 BASE_URL 兼容 web（`/`）与桌面端（`./`）两种构建。
+ */
+const pdfStaticFileUrl = `${String(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}pdfjs/`
+
 const { t } = useI18n()
 const { renderMarkdown, handleMarkdownCopyClick } = useMarkdownRenderer()
 
@@ -295,6 +303,7 @@ const onOfficeError = async (event: unknown) => {
           <VueOfficePdf
             v-else-if="kind === 'pdf'"
             :src="officeSource"
+            :static-file-url="pdfStaticFileUrl"
             :style="{ height: contentHeight }"
             class="file-preview__office"
             @rendered="onOfficeRendered"

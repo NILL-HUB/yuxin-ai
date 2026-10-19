@@ -463,6 +463,30 @@ CSV 不落表格、Office/PDF 渲染失败时是**空白面板**（无错误提�
 Markdown 走对话同源渲染器；CSV/TSV 解析成表格；JSON 缩进格式化；Office/PDF 补 `rendered`/`error`
 状态与「URL → ArrayBuffer → 下载」三级降级；旧版 doc/xls/ppt 给「另存为新格式」指引。
 
+**文档预览依赖的持久化注入（2026-10-19，避免每次部署重新做本地适配）**：
+`@vue-office/*` 四个渲染器随前端 bundle 打包，本身无 CDN 依赖；唯一的外部运行时依赖是
+pdf.js 的**中文字符映射表（cmaps）与标准字体**——其默认 `staticFileUrl` 指向
+`https://unpkg.com/pdfjs-dist@3.1.81/`，离线/国内生产环境拉不到会表现为「PDF 空白或中文缺字」。
+现改为**资产入库 + 构建期校验，零外部 CDN、零额外 npm 依赖**：
+
+- 资产随仓库持久化在 `ui/public/pdfjs/`（来源 **pdfjs-dist@3.1.81**，Apache-2.0；`cmaps/` 168 个
+  `.bcmap` + LICENSE，`standard_fonts/` 20 个文件；版本与来源见目录内 `SOURCE.txt` / `LICENSE`）；
+  `vite build` 会把 `public/` 原样复制进产物，无需构建期下载或复制脚本；
+- `ui/scripts/verify-preview-assets.mjs` 在 `prebuild` / `prebuild:desktop` / `prebuild-only` /
+  `preserve`（即 `npm run build`、`npm run build:desktop`、`npm run serve` 之前）校验资产数量与
+  关键文件（`Adobe-GB1-UCS2.bcmap`、LICENSE），**缺失/数量不符直接失败**——不让构建产出
+  "能打开但中文乱码"的镜像；
+- **刻意不引入 `pdfjs-dist` npm 依赖**：它带可选 `canvas` 原生模块（Node 24 无预编译包，
+  可能触发源码编译），会把部署重新拖回"环境适配"；资产直接入库最稳；
+- `FilePreviewPanel` 给 `VueOfficePdf` 传 `staticFileUrl = ${BASE_URL}pdfjs/`，兼容 web（`/`）
+  与桌面端构建（`./`）；
+- 产物自检：`dist/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap` 存在（169 个 cmaps 条目 + 20 个字体），
+  生产镜像内 `GET /pdfjs/cmaps/Adobe-GB1-UCS2.bcmap` 返回 200（非 SPA 兜底）。
+
+因此新环境部署只需 `npm install` + `npm run build`（`ui/Dockerfile` 已自动执行），**不再需要
+手工拷贝预览资产或联网拉 CDN**。升级 pdf.js 资产：下载对应版本 pdfjs-dist 覆盖
+`ui/public/pdfjs/{cmaps,standard_fonts}`，同步更新 `SOURCE.txt` 与校验脚本里的期望数量。
+
 **当前挂载点（接线现状，2026-10-19）**：
 - ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成，COS 后端为匿名可访问裸 URL）；
 - ✅ **用户侧右侧工作台「文件」作业面**（`FileWorkbenchPanel.vue`，registry `file`）：三个入口——① `export_document` 工具结果声明 `workbench={type:"file", url, entry_id, upload_file_id}`（导出完成自动打开）；② 文件中心列表点击（`openWorkbench`）；③ 对话内产物卡片「预览」。工作台容器已上提全局布局（`ui/src/views/layouts/components/WorkbenchDock.vue`，所有页面共用；窄屏为覆盖抽屉）；
