@@ -442,3 +442,26 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 - 数据契约：`ui/src/services/file-center.ts` 统一以 `BaseResponse<T>` 标注并解包 `response.data`（历史缺陷：曾直接返回整个响应体，页面读不到 `items` 长期空白，2026-10-04 修复）。
 
 **数据一致性**：账号删除走「回收站 + 留存期到期 `purge_account` 全量清空」，其清理清单已覆盖 `file_center_entry`；测试环境历史遗留的「账号已不存在」孤儿节点（2 条）已由迁移 `e2f3a4b5c6d7` 清理（幂等：按 `account` 行不存在判定，对生产同样安全）。
+
+### 17.15 文件预览（自研统一组件）
+
+**单一入口**：`ui/src/components/FilePreviewPanel.vue`——浏览器侧渲染，**零外部预览服务**（2026-10-14 下线 kkfileview：外部服务有 SSRF 风险、够不到用户本机文件、不可主题化）。
+
+| 类型 | 渲染方式 |
+|---|---|
+| docx / xlsx / pptx / pdf | `@vue-office/docx`（docx-preview）/ `excel`（SheetJS）/ `pptx` / `pdf`（pdf.js）——**只读渲染，无编辑能力** |
+| 图片 / 视频 / 音频 | 原生 `<img>` / `<video controls>` / `<audio controls>` |
+| 文本 / 代码 / JSON / CSV | `<pre>` 直出（截断 200KB，避免超长日志卡页） |
+| 其它（含旧格式 doc/xls/ppt） | 明确提示「浏览器无法直接渲染」+ 下载 |
+
+**当前挂载点（接线现状，2026-10-19 核查）**：
+- ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成，COS 后端为匿名可访问裸 URL）；
+- ⚠️ **用户侧右侧工作台「文件」作业面**：面板与注册已就绪（`FileWorkbenchPanel.vue`，registry `file`），但**当前无工具/入口声明 `workbench={type:"file"}`**——「会话内右侧边栏打开文档预览」链路**尚未接线**（打开协议见 `ui/src/views/shared/workbench.ts` 的 `consumeWorkbenchDeclaration`，目前仅视频草稿工具声明 workbench）；
+- ⚠️ **用户侧文件中心列表**（`ListView.vue`）：点击文件为 `window.open(url)` **新标签打开**（浏览器原生行为：图片/PDF 内联、docx/pptx 触发下载），未走统一预览组件。
+
+**COS 桶 CORS 是硬前提（新环境部署必配）**：文档类预览组件内部用 `fetch` 读取文件字节，跨域依赖桶 CORS；未配置时 `OPTIONS` 预检返回 403、响应无 `Access-Control-Allow-Origin` → **表现为「只有媒体类文件能预览、文档类全部打不开」**（媒体用原生标签，不受 CORS 限制）。本环境桶已于 2026-10-19 配置（AllowedOrigin `*` / GET+HEAD / ExposeHeader `ETag, Content-Length, Content-Range, Accept-Ranges`）。排查方法：
+
+```bash
+curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access-control
+# 无输出 = 浏览器跨域 fetch 会被拦截（文档预览不可用）；应有 Access-Control-Allow-Origin
+```

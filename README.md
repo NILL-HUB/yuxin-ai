@@ -60,7 +60,7 @@
 - **记忆系统**：Neo4j（TKG 时序知识图谱）、MinIO（对象存储）
 - **后端**：Python 3.12、Quart（ASGI / uvicorn）、SQLAlchemy、Celery、Celery Beat、Socket.IO、Redis、PostgreSQL（pgvector）
 - **前端**：Vue 3、JavaScript / TypeScript、Vite、TailwindCSS、Pinia、Vue Flow、Arco Design
-- **基础设施与交付**：Docker Compose、Nginx、kkFileView、OpenAPI、SSE
+- **基础设施与交付**：Docker Compose、Nginx、OpenAPI、SSE
 - **模型接入**：OpenAI、Atlas Cloud、DeepSeek、Grok、Google、月之暗面（Moonshot）、通义、文心、Ollama、智谱
 
 ### 供应商生态

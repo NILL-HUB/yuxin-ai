@@ -13,13 +13,13 @@
 
 ## 0. 一句话结论
 
-**4C4G 单机跑得起来，但很紧；拆机是更稳的选择**（前提：云端渲染启用）。稳态实测：**不含渲染**已约 3.57 G
-（celery 1.54 + api 1.0 + neo4j 0.81 + kkfileview 0.58 + 其余 0.24），已逼近 4G 上限；
-渲染（cgroup 实测峰值 0.9–1.4 G）再叠上去 → **总量 4.5–5.0 G**，超出 4G。
+**4C4G 单机跑得起来，但很紧；拆机是更稳的选择**（前提：云端渲染启用）。稳态实测：**不含渲染**已约 3.0 G
+（celery 1.54 + api 1.0 + neo4j 0.81 + 其余 0.24；较原始实测少 0.58 G——`kkfileview` 已于 2026-10-14 下线），
+已占 4G 上限的四分之三；渲染（cgroup 实测峰值 0.9–1.4 G）再叠上去 → **总量 3.9–4.4 G**，逼近 4G 上限。
 
 两条出路：
-1. **单机硬扛**：`celery -c 2`（省 ~0.6 G）+ 渲染严格串行 + 上传/L2 错峰 → 约 2.9 G，余量 ~1 G，
-   **可用但脆弱**，一次并发重活就可能 OOM；
+1. **单机硬扛**：`celery -c 2`（省 ~0.6 G）+ 渲染严格串行 + 上传/L2 错峰 → 约 2.4 G，余量 ~1.5 G，
+   **多数时段可用，但一次并发重活仍可能 OOM**；
 2. **拆机（推荐）**：把渲染 worker 移到第二台机器（见 §7.1）。
 
 > ✅ **好消息（实测修正）**：第二台**不需要 4C8G 那么贵**。曾经断言「2C2G 装不下渲染」，
@@ -41,7 +41,6 @@
 | --- | --- |
 | `llmops-render` | **3.47 GB** |
 | `llmops-worker`（browser/computer worker，二者**共用**同一镜像） | 1.8 GB |
-| `keking/kkfileview` | 1.6 GB |
 | `llmops-api` | 1.48 GB |
 | `llmops-ui-dev` | 1.06 GB |
 | `neo4j` | 637 MB |
@@ -50,7 +49,7 @@
 | `llmops-ui` | 102 MB |
 | `nginx` | 62 MB |
 
-**全量拉取 ≈ 10.8 GB。3 Mbps ≈ 366 KB/s → 约 8.4 小时**（且期间几乎无法提供正常服务）。
+**全量拉取 ≈ 9.2 GB。3 Mbps ≈ 366 KB/s → 约 7.3 小时**（且期间几乎无法提供正常服务）。
 
 > ⚠️ 注意：`llmops-worker`（1.8 GB）虽在表中单列，但 **browser 与 computer worker 共用它一份**，
 > 不重复计费。`llmops-ui-dev`（1.06 GB）为开发版 UI，生产用 `llmops-ui`（102 MB），可跳过。
@@ -59,7 +58,7 @@
 - **`llmops-render` 单独处理**：3.47 GB 是最大头；渲染已下放到用户本机，云端该服务**默认不启动**
   （`profiles: ["cloud-render"]`），故单机默认**根本不需要拉取它**——仅在需要云端渲染回退时才拉；
 - **在本地/其他机器 `docker save` → 上传 tar → `docker load`**，绕开逐层拉取；
-- **错峰拉取**：先跑基础设施（db/redis/neo4j/kkfileview），再逐个拉业务镜像。
+- **错峰拉取**：先跑基础设施（db/redis/neo4j），再逐个拉业务镜像。
 
 ### 1.2 low-memory 模式：触发条件、代价、以及**可覆盖**（实测）
 
@@ -141,7 +140,6 @@ raise the heap (NODE_OPTIONS=--max-old-space-size=8192) or pass --workers 1.
 | `llmops-celery` | 926 MB | **1.54 G** | 1.48 GB | **保留** | 核心业务异步任务；`-c 4` 的子进程会持续膨胀 |
 | `llmops-api` | 353 MB | **998 MB** | 1.48 GB | 保留 | 核心 |
 | `llmops-neo4j` | 738 MB | **808 MB** | 637 MB | **必须保留** | 记忆系统（TKG）底座；关闭则记忆系统不可用 |
-| `llmops-kkfileview` | 531 MB | **583 MB** | 1.6 GB | **必须保留** | 文档在线预览；关闭则文档系统预览不可用 |
 | `llmops-render-worker` | ~90 MB | **524 MB** | 3.47 GB | **默认不启动**（见 §3） | 视频出片；默认走用户本机，云端为接通后的回退通道（启用时 cgroup 峰值 0.9–1.4 G） |
 | `llmops-db`（pgvector） | 129 MB | **99 MB** | 445 MB | 保留 | 核心 |
 | `llmops-ui` | 47 MB | **66 MB** | 102 MB | 保留 | 生产用 nginx 静态版 |
@@ -151,20 +149,21 @@ raise the heap (NODE_OPTIONS=--max-old-space-size=8192) or pass --workers 1.
 | `llmops-browser-worker` | 6 MB | **17 MB** | 同上（共用同一镜像） | **保留** | 无桌面端用户的浏览器自动化回退通道 |
 | `llmops-nginx` | 5 MB | **7 MB** | 62 MB | 保留 | 入口 |
 
-**全部默认启动容器常驻合计（稳态，含 render 空闲）** ≈ **4.06 G**
-（celery 1.54 + api 0.998 + neo4j 0.808 + kkfileview 0.583 + render 空闲 0.524 + db 0.099 + ui 0.066 + beat 0.063 + redis 0.024 + browser 0.017 + nginx 0.007 ≈ 4.06 G）
+**全部默认启动容器常驻合计（稳态，含 render 空闲）** ≈ **3.48 G**
+（celery 1.54 + api 0.998 + neo4j 0.808 + render 空闲 0.524 + db 0.099 + ui 0.066 + beat 0.063 + redis 0.024 + browser 0.017 + nginx 0.007；
+较原始实测少 0.583 G——`kkfileview` 已于 2026-10-14 下线）
 
 > ⚠️ 上表含 `render` 空闲 524 MB。**默认形态下 render worker 不启动**（`profiles: ["cloud-render"]`），
-> 故实际常驻 ≈ **3.54 G**（见下）。接通云端渲染后才会回到 4.06 G。`computer worker` 默认关闭，
-> 上表与合计均**不含**它（显式启用后 +0.028 G，回到 4.09 / 3.57 G）。
+> 故实际常驻 ≈ **2.95 G**（见下）。接通云端渲染后才会回到 3.48 G。`computer worker` 默认关闭，
+> 上表与合计均**不含**它（显式启用后 +0.028 G，回到 3.51 / 2.98 G）。
 
-**其中不含 render 的基础服务** ≈ **3.54 G**。
+**其中不含 render 的基础服务** ≈ **2.95 G**。
 
-> 默认形态（云端 render worker 不启动）下，服务器只承担这 3.54 G；渲染走用户本机。
+> 默认形态（云端 render worker 不启动）下，服务器只承担这 2.95 G；渲染走用户本机。
 > 下面关于「渲染峰值叠加」的紧张测算，适用于**接通云端渲染**后的场景。
 
-> ⚠️ 渲染还没开始，**3.54 G 就已逼近 4G 上限**。渲染 peak 0.9–1.4 G 一旦叠加，
-> 总量直奔 4.5–5.0 G。因此 4C4G 单机**必须同时做两件事**：
+> ⚠️ 渲染还没开始，**2.95 G 就已占去 4G 上限的四分之三**。渲染 peak 0.9–1.4 G 一旦叠加，
+> 总量直奔 3.9–4.4 G。因此 4C4G 单机**必须同时做两件事**：
 > 1. `llmops-celery` 由默认 `-c 4` 降到 `-c 2`（省 ~0.6 G）；
 > 2. 渲染严格串行（闸门已保证并发=1）且不与大文件上传/L2 解析同时发生。
 >
@@ -187,14 +186,17 @@ raise the heap (NODE_OPTIONS=--max-old-space-size=8192) or pass --workers 1.
 > - 桌面端场景 → 靠桌面端自带 worker（且 cua-driver 提供后台定向控制）；
 > - 纯 Web 场景 → 浏览器自动化靠容器内 `BROWSER_AUTOMATION_URL`；电脑控制**无容器回退**（默认关闭），需引导安装桌面端。
 
-> ⚠️ **不要关 neo4j / kkfileview**。二者是功能必需项，不是可选组件：
+> ⚠️ **不要关 neo4j**。它是功能必需项：
 > - `neo4j` 是整个记忆系统 TKG 的存储底座（`ledger_writer` / `consolidation_engine` /
->   `degradation_manager` / `cold_storage_manager` / `spread_activation` 等 12+ 个模块依赖）；
-> - `kkfileview` 是文档在线预览的核心（`admin_routes_7` 生成预览地址）。
+>   `degradation_manager` / `cold_storage_manager` / `spread_activation` 等 12+ 个模块依赖）。
 >
-> 关闭它们省下的 ~1.27 G 换不来对等价值——会直接让记忆系统与文档预览不可用。二者在
+> 关闭它省下的 ~0.81 G 换不来对等价值——会直接让记忆系统不可用。它在
 > compose 中**默认启动**（无 profile）。真正省内存的杠杆是「主 worker 降并发」与
 > 「渲染走独立队列」，见 §3.3 与 §6。
+>
+> ℹ️ **原 `kkfileview` 已下线（2026-10-14）**：文档预览改为**浏览器侧自研渲染**
+> （`ui/src/components/FilePreviewPanel.vue`——docx/xlsx/pptx/pdf 走 `@vue-office`，
+> 媒体用原生标签），不再依赖外部预览服务，compose 已移除该服务（释放 ~0.58 G 内存与 1.6 GB 镜像）。
 
 > ⚠️ `llmops-celery` 稳态 **1.54 G**（冷启 926 MB），是**最大的可压缩项**。它承载全部
 > 业务异步任务（默认 `-c 4`，4 个子进程各约 300 MB 且会持续膨胀）。4C4G 上应降到
@@ -416,7 +418,7 @@ llmops-render-worker:
 cd docker
 
 # 1) 先起基础设施（先验证连通）
-docker compose up -d llmops-db llmops-redis llmops-neo4j llmops-kkfileview
+docker compose up -d llmops-db llmops-redis llmops-neo4j
 
 # 2) 业务镜像（3M 下建议逐个，耐心等）
 docker compose pull llmops-api llmops-ui llmops-nginx llmops-browser-worker
@@ -444,7 +446,7 @@ docker compose exec llmops-render-worker ffmpeg -version | head -1
 > 云端该服务加 `profiles: ["cloud-render"]` **默认不启动**。需要云端回退时，用
 > `docker compose --profile cloud-render up -d llmops-render-worker` 显式启用。
 
-**首台默认启动清单**：`llmops-api`、`llmops-celery`、`llmops-celery-beat`、`llmops-ui`、`llmops-nginx`、`llmops-db`、`llmops-redis`、`llmops-neo4j`、`llmops-kkfileview`、`llmops-browser-worker`。`llmops-render-worker`（`profiles: ["cloud-render"]`）与 `llmops-computer-worker`（`profiles: ["local-workers"]`）**均默认不启动**：前者仅在需要云端渲染回退时于首台或第二台显式启用，后者仅在需要容器内虚拟桌面通道时显式启用。
+**首台默认启动清单**：`llmops-api`、`llmops-celery`、`llmops-celery-beat`、`llmops-ui`、`llmops-nginx`、`llmops-db`、`llmops-redis`、`llmops-neo4j`、`llmops-browser-worker`。`llmops-render-worker`（`profiles: ["cloud-render"]`）与 `llmops-computer-worker`（`profiles: ["local-workers"]`）**均默认不启动**：前者仅在需要云端渲染回退时于首台或第二台显式启用，后者仅在需要容器内虚拟桌面通道时显式启用。
 
 ---
 
@@ -453,7 +455,7 @@ docker compose exec llmops-render-worker ffmpeg -version | head -1
 | # | 改动 | 类型 | 状态 |
 | --- | --- | --- | --- |
 | 1 | 主 worker 设 `CELERY_QUEUES` 排除 render | compose | ✅ 已落地（`celery,mail,consolidation`） |
-| 2 | `neo4j`/`kkfileview`/`browser-worker` 的 `profiles` 已回滚（功能必需，默认启动）；`computer-worker` 改为 `profiles: ["local-workers"]` **默认关闭** | compose | ✅ 2026-10 修正：容器内虚拟桌面操作不到用户真实电脑，「操作我的电脑」由桌面客户端承担（见 §2） |
+| 2 | `neo4j`/`browser-worker` 的 `profiles` 已回滚（功能必需，默认启动；其中 `kkfileview` 后续已于 2026-10-14 整体下线，见 #13）；`computer-worker` 改为 `profiles: ["local-workers"]` **默认关闭** | compose | ✅ 2026-10 修正：容器内虚拟桌面操作不到用户真实电脑，「操作我的电脑」由桌面客户端承担（见 §2） |
 | 3 | render worker 加 `deploy.resources.limits` + `NODE_OPTIONS` | compose | ✅ 已落地（cpus 2 / mem 2800M / V8 堆 2048） |
 | 4 | 每账号渲染并发上限 = 1 | 代码 | ✅ `RenderGuardService.MAX_CONCURRENT_RENDERS_PER_ACCOUNT` |
 | 5 | 渲染防重锁（Redis SETNX，脚本指纹） | 代码 | ✅ `RenderGuardService.admit` |
@@ -464,6 +466,7 @@ docker compose exec llmops-render-worker ffmpeg -version | head -1
 | 10 | `RENDER_TIMEOUT_SEC` 收紧 + Celery `soft_time_limit` | 配置+代码 | ✅ 900s / `soft_time_limit=1200s` |
 | 11 | 关闭 low-memory 降级 / 抬高 V8 堆 | 配置 | ⏳ **待定**（实测可快 31%、更省内存，见 §3.1.2；需先定 2-workers 策略） |
 | 12 | 云端 render worker 默认不启动（`profiles: ["cloud-render"]`），渲染下放到用户本机 | compose+代码 | ✅ 已落地（三级路由：本机优先 → 云端回退 → 报错；开关 `RENDER_LOCAL_ENABLED` / `RENDER_CLOUD_FALLBACK_ENABLED` 默认均 true） |
+| 13 | 下线 `llmops-kkfileview`（文档预览改浏览器侧自研渲染） | compose+前端 | ✅ 已落地（2026-10-14：`ui/src/components/FilePreviewPanel.vue` 取代 kkfileview——外部服务有 SSRF 风险且够不到用户本机文件；admin 存储页已切换；compose 移除该服务，释放 ~0.58 G 内存 / 1.6 GB 镜像） |
 
 **闸门实现载体**：`api/internal/service/render_guard_service.py`（`RenderGuardService`）。
 准入在派发端（`render_video._dispatch_render`），归还在任务开始/结束端（`render_tasks`），

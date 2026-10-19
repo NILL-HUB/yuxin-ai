@@ -14,7 +14,7 @@
 | 回收站 | `RecycleBinService` + 用户/管理员路由 + UI + Celery 到期销毁是**轮胎**；资源类型含 `upload_file` 等 |
 | 知识库/素材中心 | 文档 CRUD/分片上传/预览齐全；`KnowledgeDocument.upload_file_id` 指向底层文件 |
 | 渲染成品 | `KnowledgeBase.created_from=render_output`（成品库），经素材中心获得管理面 |
-| admin 存储文件面 | `GET /admin/storage/migration/files`（列表+来源标注+去重+kkfileview 预览）、`POST /admin/storage/files/delete`（→回收站） |
+| admin 存储文件面 | `GET /admin/storage/migration/files`（列表+来源标注+去重+预览；**预览原为 kkfileview，已于 2026-10-14 下线**，现由前端自研 `FilePreviewPanel` 浏览器侧渲染）、`POST /admin/storage/files/delete`（→回收站） |
 | 生成图片 | `image_persistence.persist_remote_image` 走 `upload_bytes_without_record`，**连 `UploadFile` 记录都不建** → 无列表/删除/配额 |
 | Agent 文本产物 | `deep_thinking_agent._upload_plain_text_artifact` 有 `UploadFile` 记录（`folder=artifacts`），**无用户列表接口** |
 | 沙箱产物 | 云侧无统一产物列表 |
@@ -129,7 +129,7 @@
 
 ### 4.7 前端
 
-- `/space/files`：左目录树 + 右文件列表；建目录 / 上传 / 重命名 / 移动 / 删除；文件预览复用 kkfileview（`/kkfileview/`）。
+- `/space/files`：左目录树 + 右文件列表；建目录 / 上传 / 重命名 / 移动 / 删除；文件预览走**统一预览组件**（原方案 kkfileview 已于 2026-10-14 下线——SSRF 风险且够不到本机文件；现为前端自研 `FilePreviewPanel` 浏览器侧渲染，docx/xlsx/pptx/pdf 用 `@vue-office`，媒体用原生标签，无外部预览服务）。
 - i18n 走 `ui/src/i18n/messages/{zh-CN,en-US}/`（zh/en 同步，parity 测试通过）。
 
 ### 4.8 分期
@@ -164,7 +164,7 @@
 | S3 | 回收站快照带路径 + 恢复回原目录 | 单测：删除→恢复回原目录；目录删除递归入站 |
 | S4 | Agent provider `file_center` + 挂载 | 挂载测试 + 真实调用：Agent 建目录/存产物/列文件 |
 | S5 | 产物收编（图片等建记录） | 生成图片在文件中心可见且计配额；对话内展示不回归 |
-| S6 | 前端 + i18n | parity 通过；树/列表/操作可用；kkfileview 预览可用 |
+| S6 | 前端 + i18n | parity 通过；树/列表/操作可用；预览可用（自研 `FilePreviewPanel`，2026-10-14 起取代 kkfileview） |
 | S7 | 文档同步 | `06-file-storage.md` 章节 + `docs/README.md` 登记 |
 
 **回归基线**：既有上传/知识库/回收站链路行为不变；`UploadFile` 结构不变。
@@ -239,3 +239,11 @@
 | 统一按钮组件 | `ui/src/components/AppButton.vue` | 全站按钮单一入口（variant/status/size/iconOnly），颜色与圆角全部取主题 token；约定见根目录 `AGENTS.md` |
 | 主题贯通修复 | `ui/src/theme/theme.css` | `--arcoblue-*` 下沉 body 层：先前定义在 html 层被 arco.css 的 body 定义覆盖，全站 Arco primary 组件显示默认蓝；修复后按钮/标签等恢复主题联动（浅色 233,30,99 / 暗色 255,0,127） |
 | 需登录侧 500 修复 | `api/app/http/support.py` | 有效 JWT 但账号已注销时 `_resolve_account` 原返回 `(None, None)` 致调用方 500，现返回 404 `account_not_found`（两处调用点） |
+
+## 12. 2026-10-14 预览方案变更（下线 kkfileview）
+
+| 交付 | 关键入口 | 说明 |
+|---|---|---|
+| 统一预览组件（自研） | `ui/src/components/FilePreviewPanel.vue` | 浏览器侧渲染，零外部预览服务：docx/xlsx/pptx/pdf 走 `@vue-office`（docx-preview / SheetJS / pptx / pdf.js 封装），图片/音视频原生标签，文本直出（截断 200KB），其余提示下载 |
+| 下线原因 | — | ① kkfileview 是服务端抓文件转 HTML，**够不到用户本机文件**（本地知识库/草稿在用户电脑上）；② 无鉴权的 SSRF 入口；③ 界面不可主题化、无可编程接口 |
+| 已切换的调用方 | `ui/src/views/admin/AdminStorageView.vue`（举预览弹窗） | 用户侧右侧工作台「文件」作业面复用同一组件；compose 已移除 `llmops-kkfileview` 服务（释放 ~0.58 G 内存、1.6 GB 镜像） |
