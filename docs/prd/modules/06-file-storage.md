@@ -429,7 +429,7 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 
 **服务与路由**：
 - 服务：`api/internal/service/file_center_service.py`（`list_children` / `list_all_files` / `mkdir` / `rename` / `move` / `import_upload_file` / `delete_node`）；
-- 路由：`api/app/http/file_center_routes.py` → `GET /space/files`、`GET /space/files/all`、`POST /space/files/folders`、`PATCH /space/files/<id>`、`DELETE /space/files/<id>`、`POST /space/files/import`；
+- 路由：`api/app/http/file_center_routes.py` → `GET /space/files`、`GET /space/files/all`、`POST /space/files/folders`、`PATCH /space/files/<id>`、`DELETE /space/files/<id>`、`POST /space/files/import`、`POST /space/files/<id>/content`（保存编辑）、`POST /space/files/<id>/restore-original`（恢复原始快照）；
 - 删除语义：文件节点入回收站（可恢复）；目录节点递归处理子树。
 
 **与知识库的关系**：`KnowledgeDocument.upload_file_id` 对应文件**不复制**，以 `origin=knowledge_base` 只读出现，删除受既有引用保护。
@@ -454,10 +454,15 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 | 文本 / 代码 / JSON / CSV | `<pre>` 直出（截断 200KB，避免超长日志卡页） |
 | 其它（含旧格式 doc/xls/ppt） | 明确提示「浏览器无法直接渲染」+ 下载 |
 
-**当前挂载点（接线现状，2026-10-19 核查）**：
+**当前挂载点（接线现状，2026-10-19）**：
 - ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成，COS 后端为匿名可访问裸 URL）；
-- ⚠️ **用户侧右侧工作台「文件」作业面**：面板与注册已就绪（`FileWorkbenchPanel.vue`，registry `file`），但**当前无工具/入口声明 `workbench={type:"file"}`**——「会话内右侧边栏打开文档预览」链路**尚未接线**（打开协议见 `ui/src/views/shared/workbench.ts` 的 `consumeWorkbenchDeclaration`，目前仅视频草稿工具声明 workbench）；
-- ⚠️ **用户侧文件中心列表**（`ListView.vue`）：点击文件为 `window.open(url)` **新标签打开**（浏览器原生行为：图片/PDF 内联、docx/pptx 触发下载），未走统一预览组件。
+- ✅ **用户侧右侧工作台「文件」作业面**（`FileWorkbenchPanel.vue`，registry `file`）：三个入口——① `export_document` 工具结果声明 `workbench={type:"file", url, entry_id, upload_file_id}`（导出完成自动打开）；② 文件中心列表点击（`openWorkbench`）；③ 对话内产物卡片「预览」。工作台容器已上提全局布局（`ui/src/views/layouts/components/WorkbenchDock.vue`，所有页面共用；窄屏为覆盖抽屉）；
+- ✅ **文件中心列表**（`ListView.vue`）：点击文件打开右侧工作台（不再 `window.open` 新标签）；页头展示存储用量（与知识库同一套 `StorageQuotaService`）。
+
+**编辑（双快照，2026-10-19 用户拍板）**：
+- 语义：任一时刻只保留**原始版本 + 最新版本**两份；首次编辑自动留存原始快照（`file_center_entry.original_upload_file_id`），中间修改版本静默清理（对象 + 记录 + 配额释放）。
+- 支持范围：文本类（txt/md/json/csv/代码等，前后端同一白名单 `_TEXT_EDIT_EXTS`）；办公二进制格式（docx/xlsx/pptx/pdf）仍为只读预览。
+- 入口与端点：工作台「文件」面板「编辑」（需 payload 带 `entry_id`）→ 保存 `POST /space/files/<id>/content`（`base_version` = 打开时的 `upload_file_id`，乐观锁防覆盖）→「恢复原始版本」`POST /space/files/<id>/restore-original` →「让小钰改」（指令交回对话输入框，跨页经 compose store 交接）。
 
 **COS 桶 CORS 是硬前提（新环境部署必配）**：文档类预览组件内部用 `fetch` 读取文件字节，跨域依赖桶 CORS；未配置时 `OPTIONS` 预检返回 403、响应无 `Access-Control-Allow-Origin` → **表现为「只有媒体类文件能预览、文档类全部打不开」**（媒体用原生标签，不受 CORS 限制）。本环境桶已于 2026-10-19 配置（AllowedOrigin `*` / GET+HEAD / ExposeHeader `ETag, Content-Length, Content-Range, Accept-Ranges`）。排查方法：
 

@@ -80,7 +80,7 @@
 | 0.3 | 对话内产物卡片加「预览」（推工作台），保留「下载附件」 | `AiMessage.vue` |
 | 0.4 | 回归：三类入口 + admin 弹窗（CORS 已修），含 i18n zh/en parity | 前端测试 |
 
-**落地状态（2026-10-19，`5d9852a1`）**：0.1 / 0.2a / 0.3 已落地——导出文档后右侧自动打开预览、文件中心点击进入统一预览弹窗（下载保留为弹窗按钮）、产物卡片「预览」直达工作台；新增回归：工具测试 3 例 + 前端组件 36 文件 221 例 + i18n parity 全绿。**0.2b 待做**（与阶段 1 同批）。
+**落地状态（2026-10-19）**：0.1 / 0.2a / 0.3 已落地（`5d9852a1`）；**0.2b 已落地**（`29601024`：工作台容器上提 `DefaultLayout` + compose 跨页交接，同时修复 `WorkbenchPanel` 未转发 compose 的既有断链）。文件中心点击现直接打开右侧工作台（0.2a 的页内弹窗已由该入口取代）。
 
 ### 阶段 1：编辑底座（双快照 + 保存回写 + 文本闭环；1–3 天）
 
@@ -91,6 +91,14 @@
 | 1.3 | 双快照计配额（两份均经既有 `upload_bytes`，天然享有；单文件最多 2 份占用） | 复用现状 |
 | 1.4 | 前端：工作台 `file` 面板对文本类开启编辑模式（复用仓库已有 `MarkdownEditor.vue`/代码编辑器 + 保存/恢复原始版本最小 UI） | `FileWorkbenchPanel.vue` |
 | 1.5 | 文件中心页补容量展示（复用 `UsagePanel` 接 `/storage-usage`） | `ListView.vue` |
+
+**落地状态（2026-10-19）**：
+- 1.1 ✅ `original_upload_file_id` 列 + 迁移 `n3c4d5e6f7a8`（本环境已执行，head 已更新）；
+- 1.2 ✅ `POST /space/files/<id>/content`（`base_version` 乐观锁；保存后静默清理中间版本）与 `POST /space/files/<id>/restore-original`；service 5 例单测（快照留存 / 冲突拒绝 / 中间版本清理+配额释放 / 非文本拒绝 / 恢复原始）；
+- 1.3 ✅ 两份均经 `upload_bytes` 计配额；中间版本清理时 `release_usage` 释放；
+- 1.4 ✅ 工作台 `file` 面板：文本编辑 / 保存 / 恢复原始 / 「让小钰改」（compose 跨页）；`export_document` 的 `workbench` 声明带 `entry_id` + `upload_file_id`；
+- 1.5 ✅ 文件中心页头容量展示（`GET /space/storage/usage`）；
+- 回归：后端 19 例（file_center + export）、前端 54 文件 338 例、i18n parity 全绿。
 
 ### 阶段 2：小钰改 + 按格式扩展（依赖阶段 1 的双快照底座）
 
