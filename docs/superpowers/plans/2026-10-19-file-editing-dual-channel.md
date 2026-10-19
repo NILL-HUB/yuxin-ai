@@ -75,9 +75,12 @@
 | # | 任务 | 落点 |
 |---|---|---|
 | 0.1 | `export_document` / 产物类工具结果声明 `workbench={type:"file", url, name, extension}` → 生成即自动打开右侧预览（与 video_draft 同模式） | 后端工具（`document_tools` 等） |
-| 0.2 | 文件中心列表点击改走工作台预览（`pushWorkbench`），"下载"独立保留 | `ListView.vue` +（如工作台容器不在该页）布局层接入 |
+| 0.2a | 文件中心列表点击改统一预览弹窗（FilePreviewPanel，与 admin 同款），「下载」独立保留 | `ListView.vue` |
+| 0.2b | 工作台容器上提布局层（现只挂 `HomeView`，`/files` 页打开它看不见）+ compose 跨页（非对话页点「让小钰改」→ 跳对话页并预填）——**阶段 1 前置**，服务于「从文件中心进编辑」路径 | `DefaultLayout.vue` / `HomeView.vue` / pending-compose 小 store |
 | 0.3 | 对话内产物卡片加「预览」（推工作台），保留「下载附件」 | `AiMessage.vue` |
-| 0.4 | 回归：三类入口 + admin 弹窗（本轮已修 CORS），含 i18n zh/en parity | 前端测试 |
+| 0.4 | 回归：三类入口 + admin 弹窗（CORS 已修），含 i18n zh/en parity | 前端测试 |
+
+**落地状态（2026-10-19，`5d9852a1`）**：0.1 / 0.2a / 0.3 已落地——导出文档后右侧自动打开预览、文件中心点击进入统一预览弹窗（下载保留为弹窗按钮）、产物卡片「预览」直达工作台；新增回归：工具测试 3 例 + 前端组件 36 文件 221 例 + i18n parity 全绿。**0.2b 待做**（与阶段 1 同批）。
 
 ### 阶段 1：编辑底座（双快照 + 保存回写 + 文本闭环；1–3 天）
 
