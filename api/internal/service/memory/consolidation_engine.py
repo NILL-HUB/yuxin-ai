@@ -32,6 +32,7 @@ from uuid import uuid4
 
 from internal.config.memory_settings import settings
 from internal.entity.memory_owner_entity import MemoryOwnerKey
+from internal.extension.database_extension import db
 from internal.model.memory_models import (
     ConsolidationConfig,
     ConsolidationPhase,
@@ -331,6 +332,55 @@ class ConsolidationEngine:
             "tier_migrations": tier_migrations,
         }
 
+    def purge_expired_diary(self, owner_key: str) -> dict:
+        """清理超过留存期的日记（PG + 图），返回 ``{"deleted_rows", "deleted_nodes"}``。
+
+        日记是"今天干了什么"的流水，按用户要求不进长期记忆；这里只做留存边界，
+        不影响 Episode/Semantic 等长期记忆。
+        """
+        from datetime import timedelta
+
+        from sqlalchemy import text as _sql_text
+
+        days = max(int(getattr(self._config, "diary_retention_days", 30) or 30), 1)
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        owner = MemoryOwnerKey.parse(owner_key)
+
+        deleted_rows = 0
+        try:
+            owner_where, owner_bind = owner.pg_sql_predicate("um")
+            deleted_rows = int(
+                db.session.execute(
+                    _sql_text(
+                        "DELETE FROM user_memory um "
+                        "WHERE um.memory_type = 'diary' AND um.created_at < :cutoff "
+                        f"AND {owner_where}"
+                    ),
+                    {**owner_bind, "cutoff": cutoff},
+                ).rowcount
+                or 0
+            )
+        except Exception:
+            logger.warning("purge_expired_diary: PG 清理失败", exc_info=True)
+
+        deleted_nodes = 0
+        driver = self._driver or self._get_driver()
+        if driver is not None:
+            try:
+                cypher = f"""
+                MATCH (d:Diary)
+                WHERE {owner.neo4j_filter_condition("d")}
+                  AND d.created_at < $cutoff
+                DETACH DELETE d
+                RETURN count(d) AS deleted
+                """
+                with driver.session() as session:
+                    record = session.run(cypher, {"cutoff": cutoff.isoformat()}).single()
+                    deleted_nodes = int((record or {}).get("deleted") or 0)
+            except Exception:
+                logger.warning("purge_expired_diary: 图节点清理失败", exc_info=True)
+        return {"deleted_rows": deleted_rows, "deleted_nodes": deleted_nodes}
+
     # =========================================================
     # Phase 4: 冗余合并
     # =========================================================
@@ -535,55 +585,47 @@ class ConsolidationEngine:
         episode: dict,
         similarity_threshold: float,
     ) -> list[dict]:
-        """查找与给定 Episode 相似的其他 Episode（Neo4j 向量相似度或内容匹配）。
+        """查找与给定 Episode 相似的同伴（**图内实体重叠**，不依赖 GDS）。
 
-        简化实现：使用 Neo4j 的点积相似度（若有向量索引）或内容关键词匹配。
+        2026-10-19 修复：原实现调用 `gds.similarity.jaccard`，而部署的 Neo4j 没有
+        安装 GDS 插件 → 每次抛异常 → 回退到「前 50 字 CONTAINS」→ 簇几乎凑不满
+        `semantic_min_examples` → **SemanticMemory 一条都没生成过**（实测 0 个），
+        且异常被吞成 warning，没有任何指标暴露"巩固在空转"。
+
+        现改用图里已经存在的结构：同一实体的多条 Episode 视为相关。共享实体数
+        ≥2 才计入（只共享一个泛化实体如"上海"不算），按共享数排序。这样不引入新依赖，
+        也不需要向量索引。
         """
         owner = MemoryOwnerKey.parse(owner_key)
         ep_id = episode.get("node_id", "")
         content = episode.get("content") or episode.get("summary") or ""
-
-        if not content:
+        if not ep_id:
             return [episode]
 
         try:
-            # 使用 Neo4j 向量相似度查询（如果节点有 embedding 属性）
             cypher = f"""
-            MATCH (e:Episode)
-            WHERE {owner.neo4j_filter_condition("e")}
-              AND e.node_id <> $ep_id
-              AND (e.storage_tier IS NULL OR e.storage_tier = 'hot')
-              AND e.is_active <> false
-              AND e.content IS NOT NULL
-            WITH e, gds.similarity.jaccard(
-                e.content, $content
-            ) AS similarity
-            WHERE similarity >= $threshold
-            RETURN e.node_id AS node_id,
-                   e.content AS content,
-                   e.summary AS summary,
-                   e.created_at AS created_at,
-                   e.weight AS weight,
-                   similarity
-            ORDER BY similarity DESC
+            MATCH (e:Episode {{node_id: $ep_id}})-[:CONTAINS]->(en:Entity)<-[:CONTAINS]-(peer:Episode)
+            WHERE {owner.neo4j_filter_condition("peer")}
+              AND peer.node_id <> $ep_id
+              AND (peer.storage_tier IS NULL OR peer.storage_tier = 'hot')
+              AND peer.is_active <> false
+            WITH peer, count(DISTINCT en) AS shared
+            WHERE shared >= 2
+            RETURN peer.node_id AS node_id,
+                   peer.content AS content,
+                   peer.summary AS summary,
+                   peer.created_at AS created_at,
+                   peer.weight AS weight,
+                   shared AS similarity
+            ORDER BY shared DESC, peer.created_at DESC
             LIMIT 10
             """
             with driver.session() as session:
-                result = session.run(
-                    cypher,
-                    {
-                        "ep_id": ep_id,
-                        "content": content[:500],
-                        "threshold": similarity_threshold * 0.5,  # 降低阈值因 Jaccard 较严格
-                        **owner.neo4j_props(),
-                    },
-                )
-                cluster = [dict(record) for record in result]
+                cluster = [dict(record) for record in session.run(cypher, {"ep_id": ep_id})]
         except Exception:
-            # GDS 不可用，降级为简单内容匹配
+            logger.warning("_find_similar_cluster: 实体重叠聚类失败，回退内容匹配", exc_info=True)
             cluster = self._fallback_content_match(driver, owner_key, ep_id, content)
 
-        # 将自身加入簇
         cluster.insert(0, episode)
         return cluster
 

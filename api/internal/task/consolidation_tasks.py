@@ -88,6 +88,21 @@ def run_daily_consolidation(self, user_ids: list[str] | None = None):
                         "run_daily_consolidation: 冷存储归档失败 owner=%s",
                         owner_key, exc_info=True,
                     )
+                # 日记留存清理（2026-10-19）：日记不参与长期召回，按留存期删除
+                try:
+                    purged = engine.purge_expired_diary(owner_key)
+                    if purged.get("deleted_rows") or purged.get("deleted_nodes"):
+                        logger.info(
+                            "run_daily_consolidation: owner=%s 日记清理 rows=%s nodes=%s",
+                            owner_key,
+                            purged.get("deleted_rows"),
+                            purged.get("deleted_nodes"),
+                        )
+                except Exception:
+                    logger.warning(
+                        "run_daily_consolidation: 日记清理失败 owner=%s",
+                        owner_key, exc_info=True,
+                    )
             except Exception as exc:
                 logger.warning(
                     "run_daily_consolidation: 用户 %s 巩固失败: %s",
