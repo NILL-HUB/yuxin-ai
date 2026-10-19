@@ -38,10 +38,12 @@ def _service(ledger):
     svc.ledger_writer = ledger
 
     class _Det:
-        is_explicit = False
+        # 2026-10-19 双维度：非显式轮次现在落日记（不写长期），本用例聚焦
+        # 「长期写入的 owner 透传」，故按**高置信显式陈述**构造（快路径 → FULL）。
+        is_explicit = True
         category = None
         polarity = None
-        confidence = 0.0
+        confidence = 0.9
         fallback_used = False
         subject = None
 
@@ -58,7 +60,8 @@ def _service(ledger):
     svc.explicit_detector = type("D", (), {"detect": lambda self, e: _Det()})()
     svc.conflict_resolver = type("R", (), {"resolve": lambda self, e, d: _Conflict()})()
     svc.salience_scorer = type(
-        "S", (), {"score": lambda self, e, explicitness=None: _Salience()}
+        # 2026-10-19：score 新增 explicit 关键字（决定长期/日记分流）
+        "S", (), {"score": lambda self, e, explicitness=None, explicit=False: _Salience()}
     )()
     svc.entity_extractor = type(
         "E",

@@ -331,13 +331,14 @@ class TestRoutePolicy:
         "query,intent,views,prefer_deep",
         [
             ("你好", "greeting", ["profile"], False),
-            ("上周我做了什么", "temporal", ["episodes"], True),
+            # 2026-10-19 双维度：时间类问题先看日记（活动流水）
+            ("上周我做了什么", "temporal", ["diary", "episodes"], True),
             ("他是我认识的人吗", "relational", ["relations"], True),
             ("帮我创建一个提醒", "action", ["profile", "skills"], False),
             (
                 "回顾一下我的偏好",
                 "reflection",
-                ["profile", "episodes", "knowledge", "themes"],
+                ["profile", "diary", "episodes", "knowledge", "themes"],
                 True,
             ),
             # FACTUAL 现含 profile/episodes（事实型提问常关于用户自己），默认 0.5 → 深检
@@ -391,7 +392,7 @@ class TestRetrieveForChat:
         text = retriever.retrieve_for_chat("上周我做了什么", OWNER, max_chars=500)
 
         assert text == "片段内容"
-        assert captured["views"] == ["episodes"]
+        assert captured["views"] == ["diary", "episodes"]
         assert captured["prefer_deep"] is True
         assert digest.calls == 0  # 深检优先：未读摘要
 
@@ -404,7 +405,7 @@ class TestRetrieveForChat:
         text = retriever.retrieve_for_chat("上周我做了什么", OWNER, max_chars=500)
 
         assert "用户记忆摘要" in text  # 回退到 Digest
-        assert captured["views"] == ["episodes"]
+        assert captured["views"] == ["diary", "episodes"]
 
     def test_digest_first_for_greeting(self, monkeypatch):
         captured = {"deep_called": False}

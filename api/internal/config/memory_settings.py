@@ -201,6 +201,9 @@ class ConsolidationConfig(BaseModel):
 
     # 情节记忆转化为语义记忆的最小年龄（天）
     episode_age_days: int = 7
+    # 日记留存天数（2026-10-19）：日记只是"今天干了什么"的流水，不参与长期召回，
+    # 到期由每日巩固顺手清理（保护用户可预期的留存边界，也避免无限膨胀）。
+    diary_retention_days: int = 30
     semantic_min_examples: int = 3
     semantic_similarity_threshold: float = 0.8
     # 冲突检测参数

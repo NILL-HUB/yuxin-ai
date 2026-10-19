@@ -41,7 +41,10 @@ class TestWritePathRouting:
         scorer = _scorer()
 
         assert scorer.route(0.9) == WritePath.FULL
-        assert scorer.route(0.5) == WritePath.SUMMARY
+        # 2026-10-19 双维度：>0.3 且**显式**才进长期记忆（SUMMARY），
+        # 非显式落到日记（DIARY）——不再把每轮对话当事件记忆。
+        assert scorer.route(0.5, explicit=True) == WritePath.SUMMARY
+        assert scorer.route(0.5, explicit=False) == WritePath.DIARY
         assert scorer.route(0.2) == WritePath.SKETCH
 
     def test_missing_sketch_threshold_falls_back_to_default(self, monkeypatch):

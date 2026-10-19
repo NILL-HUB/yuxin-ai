@@ -314,7 +314,21 @@ class MemoryRetriever:
             )
         # 深检一律 prefer_deep=True：走到这里时路由已决定「要不要先看摘要」，
         # 由本方法自己控制顺序，不让 retrieve() 内部再插一次摘要快路径。
-        options = RetrievalOptions(top_k=top_k, budget_tokens=0, view_names=route.views, prefer_deep=True)
+        #
+        # 时间窗（2026-10-19）：日记是"今天/最近做了什么"的流水，必须按提问里的
+        # 时间词收窄；事实类意图不加窗（早期事实不能被时间窗滤掉）。
+        time_window = None
+        if route.intent in ("temporal", "reflection"):
+            from internal.service.memory.policy_router import resolve_time_window_days
+
+            time_window = resolve_time_window_days(query)
+        options = RetrievalOptions(
+            top_k=top_k,
+            budget_tokens=0,
+            view_names=route.views,
+            prefer_deep=True,
+            time_range_days=time_window,
+        )
 
         def _collect(results) -> tuple[list, list]:
             """切分机密并回填 status（withheld 是唯一的结构化出口）。"""

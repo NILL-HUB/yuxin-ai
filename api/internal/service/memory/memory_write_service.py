@@ -83,6 +83,8 @@ class MemoryWriteService:
         query: str,
         ai_response: str,
         conversation_id: str,
+        *,
+        allow_long_term: bool = True,
     ) -> Optional[dict[str, Any]]:
         """从对话内容构建 MemoryEvent 并写入。
 
@@ -111,13 +113,14 @@ class MemoryWriteService:
             context_messages=[],
             metadata={
                 "query": query,
+                "answer": ai_response,
                 "conversation_id": conversation_id,
             },
             session_id=str(conversation_id),
             user_id=str(account.id),
         )
 
-        return self.write_from_event(event)
+        return self.write_from_event(event, allow_long_term=allow_long_term)
 
     def write_admin_conversation(
         self,
@@ -160,7 +163,11 @@ class MemoryWriteService:
     # =========================================================
 
     def write_from_event(
-        self, event: MemoryEvent, owner_key: Optional[MemoryOwnerKey] = None
+        self,
+        event: MemoryEvent,
+        owner_key: Optional[MemoryOwnerKey] = None,
+        *,
+        allow_long_term: bool = True,
     ) -> Optional[dict[str, Any]]:
         """对事件执行三层决策并按写入路径写入 Neo4j + pgvector。
 
@@ -184,7 +191,26 @@ class MemoryWriteService:
             return None
 
         try:
-            # ===== 三层决策第一层：显式陈述检测 =====
+            # ===== 零成本预筛：寒暄/极短轮次直接不写（省掉后面 4 次 LLM 评分） =====
+            if self._is_trivial_turn(event):
+                return {
+                    "status": "skipped",
+                    "reason": "trivial_turn",
+                    "memory_id": None,
+                    "created_at": datetime.now(UTC).isoformat(),
+                }
+
+            # 定时任务/后台执行：**只记日记、不进长期记忆**（运维日志不该污染用户画像）
+            if not allow_long_term:
+                result = self._write_diary(event, owner_key=owner_key)
+                if result is not None:
+                    result.setdefault("status", "diary")
+                    result.setdefault("created_at", datetime.now(UTC).isoformat())
+                    result["score"] = 0.0
+                self._invalidate_digest_cache(owner_key, event)
+                return result
+
+            # ===== 第一层：显式陈述检测（正则预筛 + 条件 LLM） =====
             detection = self.explicit_detector.detect(event)
             logger.info(
                 "显式检测完成: user=%s is_explicit=%s category=%s confidence=%.2f",
@@ -194,7 +220,28 @@ class MemoryWriteService:
                 detection.confidence,
             )
 
-            # ===== 三层决策第二层：写时冲突解决 =====
+            # ===== 非显式 → **日记**（2026-10-19 双维度） =====
+            #
+            # 关键取舍：非显式轮次**不走显著性评分**（原先每轮 4 次 LLM）。
+            # 日记只回答"今天用户干了什么"，判断它值不值得记并不需要 4 次模型调用；
+            # 而长期记忆只收显式陈述/高价值事件（下面的显式分支）。
+            if not detection.is_explicit:
+                result = self._write_diary(event, owner_key=owner_key)
+                if result is not None:
+                    result.setdefault("status", "diary")
+                    result.setdefault("created_at", datetime.now(UTC).isoformat())
+                    result["score"] = 0.0
+                    result["explicit_detection"] = {
+                        "is_explicit": False,
+                        "category": None,
+                        "polarity": getattr(detection.polarity, "value", None),
+                        "confidence": detection.confidence,
+                        "fallback_used": detection.fallback_used,
+                    }
+                self._invalidate_digest_cache(owner_key, event)
+                return result
+
+            # ===== 第二层：写时冲突解决（只对长期记忆有意义） =====
             conflict_result = self.conflict_resolver.resolve(event, detection)
             if conflict_result.conflict_detected:
                 logger.info(
@@ -205,45 +252,37 @@ class MemoryWriteService:
                 )
 
             # ===== 种子提示注册（显式 capability 类陈述 → SkillEmergence 种子） =====
-            if (
-                detection.is_explicit
-                and detection.category == ExplicitCategory.CAPABILITY
-                and detection.subject
-            ):
+            if detection.category == ExplicitCategory.CAPABILITY and detection.subject:
                 self._register_capability_seed_hint(event, detection)
 
-            # ===== 三层决策第三层：显著性评分（含 explicitness） =====
+            # ===== 第三层：显式内容的显著性评分（决定 FULL / SUMMARY / DIARY） =====
+            # 高置信显式陈述（≥0.85）走快路径直接 FULL；其余显式陈述评分，
+            # 高分 FULL、否则 SUMMARY（显式事实即使情绪平缓也值得长期保留；
+            # 只有评分极低才降级为日记，避免把噪声当事实）。
             cfg = settings.explicit_detection
-            explicitness = 0.0
-            fast_path = False
-
-            if detection.is_explicit:
-                if detection.confidence >= cfg.fast_path_threshold:
-                    # 快路径：跳过 SalienceScorer，直接 FULL 写入
-                    fast_path = True
-                    write_path = WritePath.FULL
-                    salience_total = None
-                    logger.info(
-                        "快路径触发: confidence=%.2f >= %.2f，直接 FULL 写入",
-                        detection.confidence,
-                        cfg.fast_path_threshold,
-                    )
-                elif detection.confidence >= cfg.boost_threshold:
-                    # 拉高路径：explicitness=0.8，走 6 因子评分
-                    explicitness = 0.8
-
-            if not fast_path:
-                salience_result = self.salience_scorer.score(
-                    event, explicitness=explicitness
-                )
-                write_path = salience_result.write_path
-                salience_total = salience_result.total_score
+            if detection.confidence >= cfg.fast_path_threshold:
+                write_path = WritePath.FULL
+                salience_total = None
                 logger.info(
-                    "记忆评分完成: user=%s score=%.4f path=%s explicitness=%.2f",
+                    "快路径触发: confidence=%.2f >= %.2f，直接 FULL 写入",
+                    detection.confidence,
+                    cfg.fast_path_threshold,
+                )
+            else:
+                salience_result = self.salience_scorer.score(
+                    event, explicitness=0.8, explicit=True
+                )
+                salience_total = salience_result.total_score
+                # 显式内容仍走统一阈值阶梯：>full → FULL，>summary → SUMMARY，
+                # 更低 → SKETCH/REJECT（弱显式信号不留正文，避免噪声当事实）
+                write_path = self.salience_scorer.route(
+                    salience_total, explicit=True
+                )
+                logger.info(
+                    "显式内容评分: user=%s score=%.4f → %s",
                     event.user_id,
-                    salience_result.total_score,
+                    salience_total,
                     write_path.value,
-                    explicitness,
                 )
 
             # ===== 按路径分流写入 =====
@@ -253,8 +292,9 @@ class MemoryWriteService:
                 result = self._write_summary(event, owner_key=owner_key)
             elif write_path == WritePath.SKETCH:
                 result = self._write_sketch(event, owner_key=owner_key)
+            elif write_path == WritePath.DIARY:
+                result = self._write_diary(event, owner_key=owner_key)
             else:
-                # WritePath.REJECT 或未知路径：不写入
                 logger.info("写入路径 %s，跳过写入", write_path.value)
                 return {
                     "status": "rejected",
@@ -312,6 +352,53 @@ class MemoryWriteService:
             injector.get(DigestManager).invalidate(subject_key)
         except Exception:
             logger.warning("写入后失效 Digest 缓存失败（不阻断写入）", exc_info=True)
+
+    # =========================================================
+    # 零成本门控与日记路径（2026-10-19 双维度重构）
+    # =========================================================
+
+    @staticmethod
+    def _is_trivial_turn(event: MemoryEvent) -> bool:
+        """寒暄/极短轮次：不写任何记忆，也不触发 4 次 LLM 评分。
+
+        只拦「明确无信息量」的形态（问候、致谢、确认），宁漏不误杀：
+        - 用户提问整句命中寒暄词表；且
+        - 内容总长 < 60 字符（含回答）。
+        """
+        import re
+
+        query = str((event.metadata or {}).get("query") or "").strip()
+        if not query:
+            return False
+        trivial = re.compile(
+            r"^(你好|您好|hi|hello|嗨|哈喽|早上好|中午好|晚上好|在吗|谢谢|多谢|好的|收到|明白|嗯+|ok)[!！。.,，\s]*$",
+            re.IGNORECASE,
+        )
+        return bool(trivial.match(query)) and len(event.content or "") < 60
+
+    def _write_diary(
+        self, event: MemoryEvent, owner_key: Optional[MemoryOwnerKey] = None
+    ) -> Optional[dict[str, Any]]:
+        """日记：记录「今天用户干了什么」，**不参与长期召回**。
+
+        不进 LLM（摘要用确定性截断）、不抽实体、不生成向量——成本几乎为零；
+        图节点独立标签 ``Diary``，常规记忆视图（Episode）搜不到它。
+        """
+        query = str((event.metadata or {}).get("query") or "").strip()
+        answer = str((event.metadata or {}).get("answer") or "").strip()
+        if not answer:
+            # 兼容未写 metadata.answer 的调用方：从 content 里取 Assistant 段
+            raw = event.content or ""
+            marker = "Assistant:"
+            answer = raw.split(marker, 1)[1].strip() if marker in raw else raw.strip()
+        summary = f"用户：{query[:100]}；助手：{answer[:160]}".strip("；")
+        try:
+            return self.ledger_writer.write_diary_path(
+                event=event, content=summary, owner_key=owner_key
+            )
+        except Exception:
+            logger.warning("日记写入失败（不阻断主流程）", exc_info=True)
+            return None
 
     # =========================================================
     # 三条写入路径

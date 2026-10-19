@@ -108,7 +108,13 @@ class SalienceScorer:
     # 主入口
     # ----------------------------------------------------------
 
-    def score(self, event: MemoryEvent, explicitness: float = 0.0) -> SalienceResult:
+    def score(
+        self,
+        event: MemoryEvent,
+        explicitness: float = 0.0,
+        *,
+        explicit: bool = False,
+    ) -> SalienceResult:
         """对事件进行六因子显著性评分，返回评分结果与写入路径建议。
 
         Args:
@@ -154,8 +160,8 @@ class SalienceScorer:
         # 4. 六因子加权求和
         total_score = self._compute_total(factors)
 
-        # 5. 路由决策
-        write_path = self.route(total_score)
+        # 5. 路由决策（「是否用户显式陈述」决定进长期记忆还是日记）
+        write_path = self.route(total_score, explicit=explicit)
 
         # 6. 组装评分理由（调试/审计用）
         reasoning = "; ".join(
@@ -178,19 +184,29 @@ class SalienceScorer:
             reasoning=reasoning,
         )
 
-    def route(self, total_score: float) -> WritePath:
-        """根据综合得分决定写入路径。
+    def route(self, total_score: float, *, explicit: bool = False) -> WritePath:
+        """按「双维度」决定写入路径（2026-10-19 重构）。
 
-        **低于 sketch 阈值即拒绝写入**——这一档必须有，否则 `WritePath.REJECT`
-        是不可达枚举，任何低分事件都会落一条草稿节点（实测：情景记忆被
-        "每次助手回复"灌满）。阈值键缺失时按内置默认补齐，兼容旧配置。
+        用户明确的要求：
+        - **长期记忆**只收「核心、高价值、高显式」的内容；
+        - 其余有信息量的轮次写成**日记**（记录今天干了什么），**不参与长期召回**。
+
+        判定顺序：
+        1. 综合分 > full（0.7）→ FULL（长期记忆：高显著事件，无论是否显式）
+        2. 用户显式陈述 且 > summary（0.3）→ SUMMARY（长期记忆：事实/偏好/目标）
+        3. 其余 > summary（0.3）→ **DIARY**（日记，不参与召回）
+        4. 其余 > sketch（0.15）→ SKETCH（只更新实体计数，不留内容）
+        5. 否则 REJECT
+
+        **低于 sketch 阈值必须拒绝**——否则 `REJECT` 不可达，任何低分事件都会落
+        一条节点（历史事故：情景记忆被"每次助手回复"灌满）。
         """
         thresholds = settings.salience.thresholds
         sketch_threshold = thresholds.get("sketch", 0.15)
         if total_score > thresholds["full"]:
             return WritePath.FULL
         if total_score > thresholds["summary"]:
-            return WritePath.SUMMARY
+            return WritePath.SUMMARY if explicit else WritePath.DIARY
         if total_score > sketch_threshold:
             return WritePath.SKETCH
         return WritePath.REJECT
@@ -343,10 +359,20 @@ class SalienceScorer:
         template = SystemPromptLibraryService().get_prompt_or_default(
             "memory_salience_prompt"
         )
+        # 评分输入截断：评分只需要"这段内容值不值得记"的判断依据，不需要全文。
+        # 历史缺陷：7k 字的成片报告会被完整塞进 4 个因子调用（各约 3.5k tokens），
+        # 一次对话的后台评分成本可达 2 万 tokens 以上，且平台承担（billable=False）。
+        event_content = str(event.content or "")
+        if len(event_content) > 4000:
+            event_content = (
+                event_content[:2000]
+                + "\n……（中间省略）……\n"
+                + event_content[-1500:]
+            )
         return template.format(
             role=role,
             task=task,
-            event_content=event.content,
+            event_content=event_content,
             recent_context=recent_context,
         )
 

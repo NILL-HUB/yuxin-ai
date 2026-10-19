@@ -576,7 +576,7 @@ class AssistantAgentService(BaseService):
         }
         yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
 
-    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = ""):
+    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = ""):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
 
         如果指挥官已给出 direct_answer 内容（routing_decision.task_plan_summary.direct_answer），
@@ -693,7 +693,7 @@ class AssistantAgentService(BaseService):
             # 对话后写入记忆（同步降级，不影响主流程）
             answer_to_persist = final_answer or fallback_msg
             yield from self._write_memory_from_conversation(
-                account, req.query.data, answer_to_persist, conversation.id
+                account, req.query.data, answer_to_persist, conversation.id, invoke_from
             )
         except Exception:
             logger.warning("direct_answer 真流式执行失败", exc_info=True)
@@ -884,7 +884,10 @@ class AssistantAgentService(BaseService):
             yield f"event: {BillingEventType.SUMMARY.value}\ndata:{json.dumps(billing_summary.to_sse())}\n\n"
             billing_final = billing_aggregator.final(reconciliation_service=reconciliation_service)
             yield f"event: {BillingEventType.FINAL.value}\ndata:{json.dumps(billing_final.to_sse())}\n\n"
-            yield from self._write_memory_from_conversation(account, req.query.data, collected_answer, conversation.id)
+            yield from self._write_memory_from_conversation(
+                account, req.query.data, collected_answer, conversation.id,
+                (invoke_from or ""),
+            )
         except Exception as e:
             logger.warning("单智能体经协调器执行失败: %s", e, exc_info=True)
             billing_cancelled = billing_aggregator.cancelled(pending_phases=["单智能体执行"])
@@ -1028,7 +1031,10 @@ class AssistantAgentService(BaseService):
             yield f"event: {BillingEventType.SUMMARY.value}\ndata:{json.dumps(billing_summary.to_sse())}\n\n"
             billing_final = billing_aggregator.final(reconciliation_service=reconciliation_service)
             yield f"event: {BillingEventType.FINAL.value}\ndata:{json.dumps(billing_final.to_sse())}\n\n"
-            yield from self._write_memory_from_conversation(account, req.query.data, collected_answer, conversation.id)
+            yield from self._write_memory_from_conversation(
+                account, req.query.data, collected_answer, conversation.id,
+                (invoke_from or ""),
+            )
         except Exception as e:
             logger.warning("多智能体经协调器执行失败: %s", e, exc_info=True)
             billing_cancelled = billing_aggregator.cancelled(pending_phases=["多智能体执行"])
@@ -1371,8 +1377,13 @@ class AssistantAgentService(BaseService):
             f"data:{json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
         )
 
-    def _write_memory_from_conversation(self, account, query, ai_response, conversation_id):
+    def _write_memory_from_conversation(
+        self, account, query, ai_response, conversation_id, invoke_from: str = ""
+    ):
         """对话后自动写入记忆，无需用户确认。降级时跳过。
+
+        `invoke_from=schedule` 时**只写日记、不写长期记忆**（2026-10-19）：
+        定时任务/后台执行产生的是运维日志，不该进入用户画像与常规召回。
 
         保持 generator 形式以兼容调用方的 ``yield from``。
         记忆写入涉及 LLM 调用（实体抽取/显著性评分），改为后台线程异步执行，
@@ -1409,11 +1420,14 @@ class AssistantAgentService(BaseService):
                                 logger.warning("记忆写入后台线程跳过: account 不存在 id=%s", account_id)
                                 return
                             memory_write_service = injector.get(MemoryWriteService)
+                            from internal.entity.conversation_entity import InvokeFrom
+
                             memory_write_service.write_from_conversation(
                                 account=account_obj,
                                 query=query,
                                 ai_response=ai_response,
                                 conversation_id=conversation_id,
+                                allow_long_term=(str(invoke_from or "") != InvokeFrom.SCHEDULE.value),
                             )
                             # ── 基因1+5: 对话后即时技能涌现 + Nudge 评估（§8.5 §2.6）──
                             # 在 app context 中调用 maybe_trigger_emergence，内部异步执行
@@ -2518,7 +2532,7 @@ class AssistantAgentService(BaseService):
                 )
                 return
             if execution_mode == "direct_answer":
-                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text)
+                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "")
                 # 与 single_agent 分支一致：从 message._collected_thoughts 读取流式期间
                 # 收集的 AgentThought（推理链/工具调用等），避免 reload 时思考内容丢失
                 collected_thoughts = getattr(message, '_collected_thoughts', None) or []

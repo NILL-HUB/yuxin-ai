@@ -125,9 +125,15 @@ class DigestManager:
             渲染后的 Digest 文本
         """
         # 1. 从 Neo4j 拉取数据（含显式陈述分组）
+        #
+        # 2026-10-19：**不再把「最近 10 条 Episode」塞进 Digest**。那些 Episode 曾是
+        # 每条回复的摘要（对话日志），而对话本身已带最近 20 条历史 → 同一段话进两遍。
+        # 现在日记走独立 Diary 层（按时间查询、不进 Digest），长期 Episode 只在
+        # 深检/情景类问题里检索。Digest 只保留稳定画像与任务。
         profile = self._fetch_profile(owner_key)
         skills = self._fetch_skills(owner_key)
-        events = self._fetch_recent_episodes(owner_key)
+        # 近期事件段只留一句指引（不再把最近 10 条对话摘要塞进来，避免与 history 重复）
+        events = "（近期活动按时间记录在日记中；需要回顾时直接问「我今天/最近做了什么」）"
         tasks = self._fetch_tasks(owner_key)
         themes = self._fetch_themes(owner_key)
 

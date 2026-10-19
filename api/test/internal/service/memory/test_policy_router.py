@@ -75,10 +75,11 @@ class TestPolicyRouterSelectViews:
         assert "themes" in views
         assert "episodes" in views and "profile" in views
 
-    def test_temporal_limits_to_episodes(self):
+    def test_temporal_prioritizes_diary_then_episodes(self):
+        """时间类提问先看日记（活动流水），再看长期事件（2026-10-19 双维度）。"""
         router = PolicyRouter(llm_available=False)
         intent = IntentClassification(intent=ConversationIntent.TEMPORAL, confidence=0.9)
-        assert router.select_views(intent, "user1") == ["episodes"]
+        assert router.select_views(intent, "user1") == ["diary", "episodes"]
 
 
 class TestPolicyRouterShouldUseSystem2:
@@ -115,10 +116,12 @@ class TestPolicyRouterRetrievalStrategy:
 
 
 class TestPredefinedViews:
-    def test_contains_six_views(self):
-        """themes（Community 主题层，P5）自 2026-10-04 起纳入视图集。"""
-        assert len(PREDEFINED_VIEWS) == 6
-        expected = {"profile", "episodes", "skills", "relations", "knowledge", "themes"}
+    def test_contains_seven_views(self):
+        """themes（P5, 2026-10-04）+ diary（双维度, 2026-10-19）纳入视图集。"""
+        assert len(PREDEFINED_VIEWS) == 7
+        expected = {
+            "profile", "episodes", "diary", "skills", "relations", "knowledge", "themes",
+        }
         assert set(PREDEFINED_VIEWS.keys()) == expected
 
     def test_labels_match_real_graph_schema(self):

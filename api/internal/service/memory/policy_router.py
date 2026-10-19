@@ -97,6 +97,14 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
         score_boost=1.2,
         pg_memory_types=["episode"],
     ),
+    "diary": ViewProfile(
+        view_name="diary",
+        description="用户活动日记（今天/最近做了什么）——按时间记录，不参与常规事实召回",
+        node_labels=["Diary"],
+        edge_types=[],
+        # pg 侧同类型：Diary 行 memory_type='diary'（与图节点同名，2026-10-19 统一口径）
+        pg_memory_types=["diary"],
+    ),
     "skills": ViewProfile(
         view_name="skills",
         description="技能视图（Skill；只存图内，无向量行）",
@@ -133,10 +141,29 @@ _RULE_KEYWORDS: list[tuple[ConversationIntent, float, list[str]]] = [
     (ConversationIntent.TEMPORAL, 0.7, ["昨天", "上周", "前天", "最近", "什么时候", "几号", "哪天", "去年", "今天", "明天"]),
     (ConversationIntent.RELATIONAL, 0.7, ["关系", "认识", "朋友", "同事", "谁是", "谁认识", "联系人"]),
     (ConversationIntent.ACTION, 0.8, ["帮我", "安排", "设置", "提醒", "创建", "删除", "修改", "添加"]),
-    (ConversationIntent.REFLECTION, 0.7, ["我最近", "总结", "回顾", "我的", "忙什么", "做了什么", "在做什么"]),
+    (ConversationIntent.REFLECTION, 0.7, ["我最近", "总结", "回顾", "我的", "忙什么", "做了什么", "干了什么", "在做什么", "进度", "日记", "记录"]),
     (ConversationIntent.GREETING, 0.9, ["你好", "嗨", "hello", "hi", "早上好", "晚上好", "哈喽"]),
     (ConversationIntent.META, 0.7, ["你记得", "你认识", "你知道什么", "记忆", "你了解", "你还知道"]),
 ]
+
+
+# 时间窗规则（2026-10-19）：日记按时间读，"今天干了什么"不该把上周的日记也捞出来。
+# 只对时间/回顾类意图生效；事实类提问**不加**时间窗（否则会漏掉早期事实）。
+_TIME_WINDOW_RULES: tuple[tuple[tuple[str, ...], int], ...] = (
+    (("今天", "今日"), 1),
+    (("昨天", "昨日"), 2),
+    (("前天",), 3),
+    (("本周", "这周", "上周", "最近", "近期"), 7),
+)
+
+
+def resolve_time_window_days(query: str) -> int | None:
+    """按提问里的时间词给出检索时间窗（天）；无时间词返回 None（不限）。"""
+    text = str(query or "")
+    for keywords, days in _TIME_WINDOW_RULES:
+        if any(keyword in text for keyword in keywords):
+            return days
+    return None
 
 
 class PolicyRouter:
@@ -204,12 +231,14 @@ class PolicyRouter:
             # （"我的车牌尾号是多少""我喜欢什么样的回答风格"），只查 knowledge
             # 视图会漏掉画像与情景记忆（2026-10-12 实测：深检 0 条，仅靠摘要兜底）。
             ConversationIntent.FACTUAL: ["profile", "episodes", "knowledge"],
-            ConversationIntent.TEMPORAL: ["episodes"],
+            # 时间类提问（"今天/上周做了什么"）先看**日记**（按时间记录的活动流水），
+            # 再看长期事件记忆（高价值 Episode）。
+            ConversationIntent.TEMPORAL: ["diary", "episodes"],
             ConversationIntent.RELATIONAL: ["relations"],
             ConversationIntent.ACTION: ["profile", "skills"],
             # REFLECTION（自省/总结）额外纳入 themes：回顾类提问需要主题层聚合证据
             # （2026-10-04 扩展；原设计写于 Community 层落地之前）。
-            ConversationIntent.REFLECTION: ["profile", "episodes", "knowledge", "themes"],
+            ConversationIntent.REFLECTION: ["profile", "diary", "episodes", "knowledge", "themes"],
             ConversationIntent.GREETING: ["profile"],
             ConversationIntent.META: list(PREDEFINED_VIEWS.keys()),
         }

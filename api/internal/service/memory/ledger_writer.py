@@ -546,7 +546,8 @@ class LedgerWriter:
                 vector=embedding,
                 payload={
                     "content": summary,
-                    "event_type": "episode_summary",
+                    # 图节点写 memory_type='episode'，PG 必须同名（见 _create_episode_node 注释）
+                    "event_type": "episode",
                     "tier": "warm",
                     "timestamp": now.isoformat(),
                     "user_id": event.user_id,
@@ -579,6 +580,88 @@ class LedgerWriter:
         if driver is None:
             result["error"] = "neo4j_unavailable"
         return result
+
+    def write_diary_path(
+        self,
+        *,
+        event: MemoryEvent,
+        content: str,
+        owner_key: Optional[MemoryOwnerKey] = None,
+    ) -> dict:
+        """日记路径（2026-10-19）：记录「今天用户干了什么」，**不参与长期召回**。
+
+        与 Episode 的区别（这也是用户要求的双维度）：
+        - 不抽取实体/关系、不生成向量（无 LLM、无 embedding）→ 成本几乎为零；
+        - 图节点用独立标签 ``Diary``（``memory_type='diary'``），`episodes` 视图
+          只认 ``Episode``，因此**不会被常规记忆召回命中**；
+        - 只按时间读（`day` 属性 / PG created_at），有留存期（默认 30 天）。
+
+        PG 与图使用**同一类型名** `diary`（历史缺陷：同一条记录两套类型）。
+        """
+        now = datetime.now(UTC)
+        day = now.strftime("%Y-%m-%d")
+        node_id: Optional[str] = None
+        driver = self._get_driver()
+        if driver is None:
+            logger.warning("write_diary_path: Neo4j 不可用，仅落 PG 日记 event_id=%s", event.event_id)
+        else:
+            try:
+                node_id = self._create_episode_node(
+                    driver,
+                    event,
+                    now,
+                    owner=owner_key,
+                    content_override=content,
+                    node_label="Diary",
+                    memory_type="diary",
+                    extra_props={"day": day},
+                )
+            except Exception:
+                logger.warning("write_diary_path: 创建 Diary 节点失败，仅落 PG", exc_info=True)
+
+        memory_id = str(uuid4())
+        try:
+            owner_key_obj = owner_key or MemoryOwnerKey.for_user(event.user_id)
+            payload = {
+                "event_type": "diary",
+                "tier": "hot",
+                "timestamp": now.isoformat(),
+                "day": day,
+                "content": content,
+                "node_id": node_id or "",
+                "session_id": event.session_id,
+                "source": event.source.value if event.source else None,
+                "event_id": str(event.event_id),
+                "created_from": "memory_system",
+                "owner": owner_key_obj.to_key(),
+            }
+            row = UserMemory(
+                id=memory_id,
+                owner_account_id=owner_key_obj.owner_account_id,
+                **{
+                    k: v
+                    for k, v in owner_key_obj.pg_kwargs().items()
+                    if k != "owner_account_id"
+                },
+                memory_type="diary",
+                content=content,
+                embedding_node_id=node_id or "",
+                scope="user_memory",
+                created_from="memory_system",
+                metadata_=payload,
+            )
+            self.db.session.add(row)
+            self.db.session.flush()
+            # **必须显式提交**：调用方（对话后的后台线程）用 app_session_scope()，
+            # 该上下文只负责归还 session、**不会替你提交事务**——只 flush 的话
+            # 会话退出时整个事务被回滚，表现为"日记写了但库里没有"（2026-10-19 实测）。
+            self.db.session.commit()
+        except Exception:
+            logger.warning("write_diary_path: PG 日记落库失败", exc_info=True)
+            self.db.session.rollback()
+            raise
+
+        return {"memory_id": memory_id, "diary_node_id": node_id, "day": day}
 
     def write_stats_path(
         self,
@@ -671,8 +754,11 @@ class LedgerWriter:
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         sensitivity: str = "normal",
         sensitivity_types: Optional[list[str]] = None,
+        node_label: str = "Episode",
+        memory_type: str = "episode",
+        extra_props: Optional[dict] = None,
     ) -> str:
-        """创建 Episode 节点并返回其 node_id。
+        """创建 Episode **或 Diary** 节点并返回其 node_id。
 
         Args:
             driver: Neo4j 驱动
@@ -682,6 +768,10 @@ class LedgerWriter:
             content_override: 非空时用其替代 ``event.content``（摘要路径用）
             explicit_detection: 显式陈述检测结果（可选），非空且 is_explicit 时
                 将 explicit_category/polarity/subject 写入节点属性
+            node_label / memory_type: 日记路径传 ``Diary`` / ``diary``——**图与 PG
+                的类型必须同名**（历史缺陷：摘要路径 PG 写 episode_summary、图恒写
+                episode，同一记录两套身份，召回结果取决于走哪条通道）
+            extra_props: 追加属性（日记的 ``day`` 等）
 
         Returns:
             新建 Episode 节点的 node_id（uuid4 字符串）
@@ -702,8 +792,11 @@ class LedgerWriter:
             explicit_polarity = explicit_detection.polarity.value
             explicit_subject = explicit_detection.subject
 
+        # 标签/类型来自代码内常量（非用户输入），仍做白名单校验防止误传
+        if node_label not in {"Episode", "Diary"} or memory_type not in {"episode", "diary"}:
+            raise ValueError(f"非法的记忆节点类型: {node_label}/{memory_type}")
         cypher = f"""
-        CREATE (e:Episode:MemoryNode {{
+        CREATE (e:{node_label}:MemoryNode {{
             node_id: $node_id,
             id: $node_id,
             content: $content,
@@ -712,7 +805,7 @@ class LedgerWriter:
             tier: 'hot',
             storage_tier: 'hot',
             weight: 1.0,
-            memory_type: 'episode',
+            memory_type: $memory_type,
             created_at: $now,
             updated_at: $now,
             last_accessed: $now,
@@ -726,6 +819,7 @@ class LedgerWriter:
             sensitivity_types: $sensitivity_types
         }})
         SET e += $owner_props
+        SET e += $extra_props
         RETURN e.node_id AS node_id
         """
         params = {
@@ -741,6 +835,8 @@ class LedgerWriter:
             "explicit_subject": explicit_subject,
             "sensitivity": sensitivity,
             "sensitivity_types": list(sensitivity_types or []),
+            "memory_type": memory_type,
+            "extra_props": dict(extra_props or {}),
         }
 
         with driver.session() as session:
