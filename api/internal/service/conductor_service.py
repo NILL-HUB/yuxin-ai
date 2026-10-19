@@ -54,9 +54,24 @@ class ConductorAgentTaskModel(BaseModel):
         default_factory=list,
         description="所需能力标签，如 coding/translation/data_analysis",
     )
+    required_model_capabilities: list[str] = Field(
+        default_factory=list,
+        description=(
+            "这个子任务需要模型**擅长什么**（取值参考「可用模型池摘要」里各模型的 capabilities，"
+            "中英文都行，如 编程/深度推理/长上下文/视觉）；系统据此从模型池挑一个具备该能力的模型，"
+            "挑不到才回退 model_tier。不确定就留空。"
+        ),
+    )
+    model_id_hint: str = Field(
+        default="",
+        description=(
+            "可选：**直接指定**模型池摘要里的某个 model_id（你确认某个模型最合适时用）。"
+            "指定后优先用它；该模型不可用时才回到 required_model_capabilities / model_tier。"
+        ),
+    )
     model_tier: str = Field(
         default="1",
-        description="模型档位：1=轻量省钱 2=标准 3=强模型贵",
+        description="模型档位：1=轻量省钱 2=标准 3=强模型贵（仅在未给能力需求/模型 ID 时生效）",
     )
     depends_on: list[str] = Field(
         default_factory=list,
@@ -177,6 +192,46 @@ def _build_agent_pool_summary() -> list[dict[str, Any]]:
         return []
 
 
+def _build_agent_summary(top_k: int = 30) -> list[dict[str, Any]]:
+    """**已发布 Agent 的实体级清单（含能力标签）**——指挥官据此挑「谁适合干这个子任务」。
+
+    2026-10-19 新增：此前指挥官只拿到「Agent 池」的池级摘要（域 + 能力标签），
+    看不到具体有哪些 Agent、各自擅长什么，只能按池名派活，落不到实体。
+    数据源 = `App.agent_metadata`（与 admin / 用户在 App 编辑里维护的是**同一份数据**，
+    不新增表、不新增字段）。只暴露必要字段，失败返回空列表（指挥官仍可用池摘要工作）。
+    """
+    try:
+        from internal.extension.database_extension import db
+        from internal.model.app import App
+
+        apps = (
+            db.session.query(App)
+            .filter(App.status == "published", App.is_public.is_(True))
+            .order_by(App.updated_at.desc())
+            .limit(top_k)
+            .all()
+        )
+        agents: list[dict[str, Any]] = []
+        for app in apps:
+            meta = getattr(app, "normalized_agent_metadata", None) or {}
+            if meta.get("enabled") is False:
+                continue
+            agents.append(
+                {
+                    "name": str(app.name or ""),
+                    "description": str(app.description or "").replace("\n", " ")[:80],
+                    "capabilities": list(meta.get("capabilities") or []),
+                    "task_types": list(meta.get("task_types") or [])[:6],
+                    "pool": str(meta.get("primary_pool") or ""),
+                    "risk_level": str(meta.get("risk_level") or "safe"),
+                }
+            )
+        return agents
+    except Exception:
+        logger.warning("构建 Agent 清单失败（指挥官仍可用池摘要）", exc_info=True)
+        return []
+
+
 # 模型子池推断关键词（原资源向量索引逻辑迁入，保持指挥官看到的 sub_pool 口径一致）
 _MODEL_CODING_KEYWORDS = {"coding", "code", "编程", "代码", "vibe", "deployment", "deploy", "部署", "debug", "排错"}
 _MODEL_RESEARCH_KEYWORDS = {"research", "研究", "analysis", "分析", "search", "搜索", "rag", "检索"}
@@ -253,14 +308,40 @@ def _build_user_context_section(
 def _build_resource_section(
     agent_pools: list[dict[str, Any]],
     models: list[dict[str, Any]],
+    agents: list[dict[str, Any]] | None = None,
 ) -> str:
-    """构建资源摘要段落。"""
-    return (
-        "## 可用 Agent 池\n"
-        f"{json.dumps(agent_pools, ensure_ascii=False, indent=2)}\n\n"
-        "## 可用模型池摘要（按需选择档位，model_id_hint 可填 model_id）\n"
-        f"{json.dumps(models, ensure_ascii=False, indent=2)}"
+    """构建资源摘要段落：Agent 池 + **Agent 清单** + 模型池（含能力标签）。
+
+    为什么给全这三样（2026-10-19）：指挥官要能回答三个问题——「派给哪类池」
+    「具体谁擅长」「这个子任务用哪个模型」。此前只有池摘要 + 模型摘要，
+    且模型的 model_id_hint 在 schema 里都不存在（提示词承诺、代码不认）。
+    """
+    chat_models = [m for m in models if str(m.get("model_type") or "chat") == "chat"]
+    other_models = [m for m in models if str(m.get("model_type") or "chat") != "chat"]
+    parts = ["## 可用 Agent 池\n" + json.dumps(agent_pools, ensure_ascii=False, indent=2)]
+    if agents:
+        parts.append(
+            "## 已发布 Agent 清单（挑子任务执行者时参考；capabilities 即它擅长的领域）\n"
+            + json.dumps(agents, ensure_ascii=False, indent=2)
+        )
+    parts.append(
+        "## 可用对话模型（**给子任务派模型时从这里选**；capabilities 是它擅长的领域）\n"
+        + json.dumps(chat_models, ensure_ascii=False, indent=2)
     )
+    if other_models:
+        parts.append(
+            "## 其他模态模型（图像/视频/语音/向量等，仅供了解，不能给子任务当对话模型）\n"
+            + json.dumps(other_models, ensure_ascii=False, indent=2)
+        )
+    parts.append(
+        "## 派模型规则\n"
+        "1. 先想「这个子任务需要模型擅长什么」，填进 `required_model_capabilities`"
+        "（用上面模型的 capabilities 里的词，中英文都行）；\n"
+        "2. 你确认某个模型最合适时，可直接填 `model_id_hint`（必须取自上面「可用对话模型」的 model_id）；\n"
+        "3. 两者都没有把握时，用 `model_tier` 表达预算档位即可；\n"
+        "4. 不确定就不要硬填——填了不可用的模型会退回按能力/档位选择。"
+    )
+    return "\n\n".join(parts)
 
 
 # =========================================================
@@ -382,6 +463,12 @@ class ConductorService:
                 description=agent.description,
                 agent_pool=agent.agent_pool,
                 required_capabilities=list(agent.required_capabilities),
+                # 修复/重规划路径此前**丢档位与模型意图**（只搬 required_capabilities），
+                # 导致重试的子任务一律回退宿主主模型——失败后「换个更强的模型再试」的
+                # 复盘指令因此形同虚设。这里补齐三件套的搬运。
+                required_model_capabilities=list(agent.required_model_capabilities),
+                model_tier=agent.model_tier or "",
+                model_id_hint=agent.model_id_hint or "",
                 depends_on=list(agent.depends_on),
                 execution_order=index,
                 risk_level=agent.risk_level,
@@ -420,6 +507,7 @@ class ConductorService:
         structured_llm = with_structured_output_fallback(llm, ConductorPlanModel)
 
         agent_pools = _build_agent_pool_summary()
+        agents = _build_agent_summary()
         models = _build_model_summary()
 
         # 从 DB 加载 prompt（admin 可在后台编辑覆盖）
@@ -438,7 +526,7 @@ class ConductorService:
             balance_credits=balance_credits,
             image_url_count=image_url_count,
         )
-        resource_section = _build_resource_section(agent_pools, models)
+        resource_section = _build_resource_section(agent_pools, models, agents)
 
         from internal.service.system_prompt_library_service import SystemPromptLibraryService
         plan_instruction = SystemPromptLibraryService().get_prompt_or_default(
@@ -516,8 +604,12 @@ class ConductorService:
                 description=a.description,
                 agent_pool=a.agent_pool,
                 required_capabilities=list(a.required_capabilities),
+                required_model_capabilities=list(a.required_model_capabilities),
                 model_tier=a.model_tier,
-                model_id_hint=None,  # 不直接信任 LLM 选的 model_id，由下游匹配
+                # 指挥官显式指定的模型：采纳（下游只认池内 active 行 + 有可用 Key，
+                # 不满足时按 required_model_capabilities → model_tier 逐级回退并记日志）。
+                # 历史实现把它固定成 None，导致提示词里承诺的 model_id_hint 从未生效。
+                model_id_hint=str(a.model_id_hint or "").strip() or None,
                 depends_on=list(a.depends_on),
                 risk_level=a.risk_level,
                 expected_output=a.expected_output,

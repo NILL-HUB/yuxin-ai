@@ -16,6 +16,8 @@ class TaskPlanItem:
     execution_order: int = 0
     model_tier: str = ""
     model_id_hint: str = ""
+    # 模型能力需求（指挥官按「这个子任务需要模型擅长什么」下达；挑不到才用 model_tier）
+    required_model_capabilities: list[str] = field(default_factory=list)
     complexity: str = "simple"
     balance_credits: float = 0.0
     risk_level: str = "safe"
@@ -33,6 +35,7 @@ class TaskPlanItem:
             description=_text(data.get("description")),
             agent_pool=_text(data.get("agent_pool")) or "general",
             required_capabilities=_unique_text_list(data.get("required_capabilities")),
+            required_model_capabilities=_unique_text_list(data.get("required_model_capabilities")),
             depends_on=_unique_text_list(data.get("depends_on")),
             execution_order=_non_negative_int(data.get("execution_order")),
             model_tier=_text(data.get("model_tier")) or "1",

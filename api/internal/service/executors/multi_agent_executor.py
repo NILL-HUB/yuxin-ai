@@ -221,6 +221,7 @@ class MultiAgentExecutor:
                     execution_order=int(agent.get("execution_order") or index),
                     model_tier=str(agent.get("model_tier") or ""),
                     model_id_hint=str(agent.get("model_id_hint") or ""),
+                    required_model_capabilities=list(agent.get("required_model_capabilities") or []),
                     complexity=str(agent.get("complexity") or "simple"),
                     balance_credits=float(agent.get("balance_credits") or 0),
                     risk_level=str(agent.get("risk_level") or "safe"),
@@ -381,14 +382,19 @@ class MultiAgentExecutor:
         message_id: str,
     ) -> str:
         errors = list(result.get("errors") or [])
+        # blocked（子 Agent 如实上报「无法完成」）在卡片上也必须是 failed：
+        # 此前只看 errors，导致"做不了"的子任务在时间线上显示为已完成（用户看不出失败）。
+        blocked = bool(result.get("blocked"))
         payload = {
             "id": message_id,
             "task_id": item.task_id,
             "agent_id": str(result.get("agent_id") or item.agent_id or item.task_id),
-            "status": "failed" if errors else "completed",
+            "status": "failed" if (errors or blocked) else "completed",
             "answer_preview": str(result.get("answer") or "")[:200],
             "confidence": float(result.get("confidence") or 0),
             "errors": errors,
+            "blocked": blocked,
+            "blocking_reason": str(result.get("blocking_reason") or ""),
             "conversation_id": conversation_id,
             "message_id": message_id,
         }
@@ -538,13 +544,44 @@ class _SubtaskTaskExecutor:
             self.sse_queue.put(sse)
 
     def _resolve_llm_for_item(self, item: TaskPlanItem):
-        """子任务独立配模：item.model_tier 非空且非默认档时按档位实例化；失败/缺失回退 host.llm。"""
-        tier = getattr(item, "model_tier", "") or ""
-        if not tier or tier == "1":
+        """子任务独立配模（**按指挥官的三级意图**逐级回退，每级都记日志）：
+
+        1. `model_id_hint`：指挥官直接点名模型 → 用它（只认池内 active + 有可用 Key）；
+        2. `required_model_capabilities`：指挥官说「需要擅长什么」→ 从模型池按能力挑；
+        3. `model_tier`：只有预算档位 → 按档位取；
+        4. 都不成立或解析失败 → host.llm（宿主主模型）。
+
+        与旧实现的关键差别：不再「tier 空或 "1" 一律复用宿主主模型」——宿主跑的是
+        admin 配的主模型（可能是强模型），指挥官标了轻量档却用强模型跑，既不省钱也不是
+        指挥官的本意。现在 tier 有值就真的去取该档位模型，取不到才回退宿主。
+        """
+        from internal.service.language_model_service import LanguageModelService
+
+        hint = str(getattr(item, "model_id_hint", "") or "").strip()
+        if hint:
+            llm, reason = LanguageModelService.get_chat_model_by_model_id(hint)
+            if llm is not None:
+                logger.info("子任务按指定模型配模 task=%s model_id=%s", item.task_id, hint[:8])
+                return llm
+            logger.info("子任务指定模型不可用，继续回退 task=%s reason=%s", item.task_id, reason)
+
+        caps = list(getattr(item, "required_model_capabilities", None) or [])
+        if caps:
+            llm, model, reason = LanguageModelService.get_chat_model_by_capabilities(caps)
+            if llm is not None:
+                logger.info(
+                    "子任务按能力配模 task=%s caps=%s model=%s",
+                    item.task_id,
+                    caps,
+                    getattr(model, "model_name", ""),
+                )
+                return llm
+            logger.info("子任务按能力未选中模型，回退档位 task=%s reason=%s", item.task_id, reason)
+
+        tier = str(getattr(item, "model_tier", "") or "").strip()
+        if not tier:
             return self.host.llm
         try:
-            from internal.service.language_model_service import LanguageModelService
-
             return LanguageModelService.get_chat_model_by_tier(tier)
         except Exception:
             logger.warning("子任务按档位实例化失败 tier=%s，回退 host llm", tier, exc_info=True)

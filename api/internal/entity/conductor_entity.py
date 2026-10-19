@@ -106,6 +106,8 @@ class ConductorAgentTask:
     description: str                          # 子任务描述（交给 Agent 的具体指令）
     agent_pool: str = "general"               # Agent 池归属
     required_capabilities: list[str] = field(default_factory=list)  # 能力标签
+    # 模型能力需求（「这个子任务需要模型擅长什么」，按能力从模型池挑；挑不到才回退 model_tier）
+    required_model_capabilities: list[str] = field(default_factory=list)
     model_tier: str = "1"                     # 模型档位 1=轻量 2=标准 3=强模型
     model_id_hint: str | None = None          # 可选：模型 ID 提示（指挥官从摘要中选）
     depends_on: list[str] = field(default_factory=list)  # 依赖的 task_id
@@ -122,6 +124,7 @@ class ConductorAgentTask:
             "description": self.description,
             "agent_pool": self.agent_pool,
             "required_capabilities": list(self.required_capabilities),
+            "required_model_capabilities": list(self.required_model_capabilities),
             "model_tier": self.model_tier,
             "model_id_hint": self.model_id_hint,
             "depends_on": list(self.depends_on),
