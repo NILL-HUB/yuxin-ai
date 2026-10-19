@@ -207,7 +207,11 @@ class TestRedeemCodeRoutes:
 
 
 class _FakeMemoryWriteService:
-    def write_from_event(self, event):
+    def __init__(self):
+        self.calls = []
+
+    def write_from_event(self, event, owner_key=None):
+        self.calls.append({"event": event, "owner_key": owner_key})
         return {
             "status": "written",
             "memory_id": str(uuid4()),
@@ -313,15 +317,22 @@ class TestMemoryRoutes:
         monkeypatch.setattr("internal.service.memory.degradation_manager._degradation_manager", None)
         monkeypatch.setitem(asgi_app.flask_app.extensions, "neo4j", None)
         monkeypatch.setitem(asgi_app.flask_app.extensions, "redis", None)
-        return account
+        # /memory/write 先从 JWT realm 判断身份，再走 _resolve_account
+        from internal.service.jwt_service import JwtService
+
+        monkeypatch.setattr(
+            JwtService, "parse_token", lambda token: {"sub": str(account.id)}
+        )
+        return account, write_service
 
     def test_memory_write(self, monkeypatch):
-        self._setup(monkeypatch)
+        account, write_service = self._setup(monkeypatch)
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
                 resp = await client.post(
-                    f"/memory/write?account_id={uuid4()}",
+                    "/memory/write",
+                    headers={"Authorization": "Bearer user-token"},
                     json={"content": "记住用户喜欢咖啡", "memory_type": "user_message"},
                 )
                 return resp, await resp.json
@@ -329,6 +340,10 @@ class TestMemoryRoutes:
         resp, payload = _run_coro(_run())
         assert resp.status_code == 200
         assert payload["data"]["status"] == "written"
+        call = write_service.calls[0]
+        assert call["owner_key"].owner_type.value == "user"
+        assert call["owner_key"].to_key() == str(account.id)
+        assert call["event"].user_id == str(account.id)
 
     def test_memory_write_requires_content(self, monkeypatch):
         self._setup(monkeypatch)
@@ -336,13 +351,131 @@ class TestMemoryRoutes:
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
                 resp = await client.post(
-                    f"/memory/write?account_id={uuid4()}", json={}
+                    "/memory/write",
+                    headers={"Authorization": "Bearer user-token"},
+                    json={},
                 )
                 return resp, await resp.json
 
         resp, payload = _run_coro(_run())
         assert resp.status_code == 400
         assert payload["code"] == "validate_error"
+
+    def test_memory_write_requires_auth(self):
+        """无 JWT 不得写入（写入必须按登录主体归属）。"""
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/memory/write", json={"content": "记住我喜欢咖啡"}
+                )
+                return resp, await resp.json
+
+        resp, payload = _run_coro(_run())
+        assert resp.status_code == 401
+        assert payload["code"] == "unauthorized"
+
+    def test_memory_write_admin_uses_admin_owner(self, monkeypatch):
+        """admin JWT 走同一套 MemoryWriteService，仅主体键换成 for_admin(+agent)。"""
+        from internal.service.admin_agent_service import AdminAgentService
+        from internal.service.jwt_service import JwtService
+        from internal.service.memory.digest_manager import DigestManager
+        from internal.service.memory.memory_write_service import MemoryWriteService
+
+        admin_id, agent_id = uuid4(), uuid4()
+        write_service = _FakeMemoryWriteService()
+
+        class _FakeAdminAgentService:
+            def get_agent(self, *, agent_id, admin_user_id):
+                return SimpleNamespace(id=agent_id)
+
+        monkeypatch.setattr(
+            JwtService,
+            "parse_token",
+            lambda token: {"realm": "admin", "sub": str(admin_id)},
+        )
+
+        async def _fake_admin_permission(permission_code=None):
+            assert permission_code == "agent_pool:manage"
+            return {"id": str(admin_id), "permissions": ["agent_pool:manage"]}, None
+
+        monkeypatch.setattr(
+            support, "_resolve_admin_permission", _fake_admin_permission
+        )
+        monkeypatch.setattr(
+            support,
+            "_get_service",
+            lambda cls: {
+                MemoryWriteService: write_service,
+                AdminAgentService: _FakeAdminAgentService(),
+                DigestManager: _FakeDigestManager(),
+            }.get(cls),
+        )
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/memory/write",
+                    headers={"Authorization": "Bearer admin-token"},
+                    json={"content": "记住我喜欢咖啡", "agent_id": str(agent_id)},
+                )
+                return resp, await resp.json
+
+        resp, payload = _run_coro(_run())
+        assert resp.status_code == 200
+        call = write_service.calls[0]
+        owner = call["owner_key"]
+        assert owner.owner_type.value == "admin"
+        assert owner.owner_admin_user_id == admin_id
+        assert owner.owner_agent_id == agent_id
+        assert call["event"].user_id == f"admin:{admin_id}:{agent_id}"
+
+    def test_memory_write_admin_rejects_unknown_agent(self, monkeypatch):
+        from internal.service.admin_agent_service import AdminAgentService
+        from internal.service.jwt_service import JwtService
+        from internal.service.memory.memory_write_service import MemoryWriteService
+
+        admin_id = uuid4()
+        write_service = _FakeMemoryWriteService()
+
+        class _FakeAdminAgentService:
+            def get_agent(self, *, agent_id, admin_user_id):
+                return None
+
+        monkeypatch.setattr(
+            JwtService,
+            "parse_token",
+            lambda token: {"realm": "admin", "sub": str(admin_id)},
+        )
+
+        async def _fake_admin_permission(permission_code=None):
+            return {"id": str(admin_id), "permissions": ["agent_pool:manage"]}, None
+
+        monkeypatch.setattr(
+            support, "_resolve_admin_permission", _fake_admin_permission
+        )
+        monkeypatch.setattr(
+            support,
+            "_get_service",
+            lambda cls: {
+                MemoryWriteService: write_service,
+                AdminAgentService: _FakeAdminAgentService(),
+            }.get(cls),
+        )
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/memory/write",
+                    headers={"Authorization": "Bearer admin-token"},
+                    json={"content": "记住我喜欢咖啡", "agent_id": str(uuid4())},
+                )
+                return resp, await resp.json
+
+        resp, payload = _run_coro(_run())
+        assert resp.status_code == 404
+        assert payload["code"] == "not_found"
+        assert write_service.calls == []
 
     def test_memory_health(self, monkeypatch):
         self._setup(monkeypatch)

@@ -178,13 +178,81 @@ def register_routes(quart_app):
     # =====================================================
     # memory_handler
     # =====================================================
-    @quart_app.post("/memory/write")
-    async def memory_write():
+    async def _resolve_memory_write_owner(agent_id_raw):
+        """解析记忆写入主体：用户端与 admin 端共用同一套记忆服务，仅主体键不同。
+
+        - 用户 JWT：``MemoryOwnerKey.for_user(account.id)``
+        - admin JWT：``MemoryOwnerKey.for_admin(admin.id, agent_id=...)``，
+          可选 ``agent_id`` 用于「每 Agent 一份记忆」的两级隔离；给出时必须存在
+          且属于当前管理员。
+
+        身份一律从 JWT 解析，**绝不信任客户端传入的 account_id / owner_key**。
+        Returns: ``(owner_key, event_user_id, error_response)``
+        """
         from app.http import asgi_app as a
+        from internal.entity.memory_owner_entity import MemoryOwnerKey
+        from internal.service.jwt_service import JwtService
+
+        auth_header = request.headers.get("Authorization") or ""
+        token = (
+            auth_header[7:].strip()
+            if auth_header.lower().startswith("bearer ")
+            else ""
+        )
+        realm = ""
+        if token:
+            try:
+                realm = str(JwtService.parse_token(token).get("realm") or "")
+            except Exception:
+                return None, None, a._json_resp(
+                    code="unauthorized", message="登录凭证无效", status=401
+                )
+
+        if realm == "admin":
+            admin, err = await a._resolve_admin_permission("agent_pool:manage")
+            if err is not None:
+                return None, None, err
+            try:
+                admin_user_id = UUID(str(admin.get("id")))
+            except (TypeError, ValueError):
+                return None, None, a._json_resp(
+                    code="unauthorized", message="管理员凭证无效", status=401
+                )
+
+            agent_uuid = None
+            if agent_id_raw:
+                try:
+                    agent_uuid = UUID(str(agent_id_raw))
+                except (TypeError, ValueError):
+                    return None, None, a._json_resp(
+                        code="validate_error",
+                        message="agent_id 必须为合法 UUID",
+                        status=400,
+                    )
+                from internal.service.admin_agent_service import AdminAgentService
+
+                agent = await a._to_thread(
+                    lambda: a._get_service(AdminAgentService).get_agent(
+                        agent_id=agent_uuid, admin_user_id=admin_user_id
+                    )
+                )
+                if agent is None:
+                    return None, None, a._json_resp(
+                        code="not_found", message="Agent 不存在", status=404
+                    )
+
+            owner = MemoryOwnerKey.for_admin(admin_user_id, agent_id=agent_uuid)
+            return owner, owner.to_key(), None
 
         account, err = await a._resolve_account()
         if err is not None:
-            return err
+            return None, None, err
+        owner = MemoryOwnerKey.for_user(account.id)
+        return owner, owner.to_key(), None
+
+    @quart_app.post("/memory/write")
+    async def memory_write():
+        from app.http import asgi_app as a
 
         from internal.schema.memory_schema import MemoryWriteResp
         from internal.service.memory.memory_write_service import MemoryWriteService
@@ -198,6 +266,13 @@ def register_routes(quart_app):
                 data={"content": ["content不能为空"]},
                 status=400,
             )
+
+        owner_key, event_user_id, err = await _resolve_memory_write_owner(
+            payload.get("agent_id")
+        )
+        if err is not None:
+            return err
+
         memory_type = str(payload.get("memory_type") or "user_message")
 
         from internal.model.memory_models import EventSource, MemoryEvent
@@ -211,12 +286,15 @@ def register_routes(quart_app):
             metadata={
                 "memory_type": memory_type,
                 "source": "api",
+                "owner_type": owner_key.owner_type.value,
             },
-            user_id=str(account.id),
+            user_id=event_user_id,
         )
         # 用户主动调用「记住」：显式检测（正则+LLM 确认）识别后进长期记忆
         result = await a._to_thread(
-            a._get_service(MemoryWriteService).write_from_event, event
+            a._get_service(MemoryWriteService).write_from_event,
+            event,
+            owner_key=owner_key,
         )
         if result is None:
             return a._ok({
@@ -230,7 +308,7 @@ def register_routes(quart_app):
             from internal.service.memory.digest_manager import DigestManager
 
             digest_manager = a._get_service(DigestManager)
-            await a._to_thread(digest_manager.invalidate, str(account.id))
+            await a._to_thread(digest_manager.invalidate, owner_key.to_key())
         return a._ok(MemoryWriteResp().dump(result))
 
     @quart_app.get("/memory/health")

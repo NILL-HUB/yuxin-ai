@@ -113,10 +113,11 @@ class TestAuthNegativePaths:
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    "/memory/write",
+                # /memory/write 已放行（用户/admin 共用记忆服务，主体键由 JWT 决定），
+                # 这里改用仍在收敛清单里的资源管理接口验证 403 语义。
+                resp = await client.get(
+                    "/apps",
                     headers={"Authorization": "Bearer user-token"},
-                    json={"content": "blocked"},
                 )
                 payload = await resp.json
                 return resp, payload

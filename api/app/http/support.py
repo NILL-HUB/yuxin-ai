@@ -820,9 +820,9 @@ def _admin_route_permission(method: str, path: str) -> str | None:
 # “我的应用”及其应用商店添加（fork）链路为当前用户端产品能力，允许普通用户访问。
 _USER_API_BLOCKED_PREFIXES = (
     "/admin",
-    "/memory/write",
-    # /memory/retrieve 已放行：检索的是"用户自己的记忆"（owner 由 JWT 主体强制，
-    # 越权账号会被 403），用户记忆页需要它做召回测试；写与健康检查仍仅管理员可用。
+    # /memory/write 与 /memory/retrieve 已放行：用户端与 admin 端共用同一套记忆服务，
+    # 仅主体键不同（用户 JWT → for_user，admin JWT → for_admin）。路由内部从 JWT
+    # 解析主体，绝不信任客户端传入的 account_id/owner_key；健康检查仍仅管理员可用。
     "/memory/health",
     "/analysis/",
     "/tags",
