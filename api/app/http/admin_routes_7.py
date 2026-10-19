@@ -957,6 +957,10 @@ def register_routes(quart_app):
         admin_user_id = UUID(str(admin.get("id")))
         page = _int_arg("page", 1)
         page_size = _int_arg("page_size", 20)
+        # 双维度（2026-10-20）：episode=长期记忆（默认）、diary=今天干了什么、all=两者
+        memory_type = str(request.args.get("type") or "episode").strip().lower()
+        if memory_type not in {"episode", "diary", "all"}:
+            memory_type = "episode"
 
         def _run():
             agent = a._get_service(AdminAgentService).get_agent(
@@ -965,7 +969,11 @@ def register_routes(quart_app):
             if agent is None:
                 return None
             return a._get_service(AdminMemoryReadService).list_memories(
-                admin_user_id=admin_user_id, agent_id=agent_id, page=page, page_size=page_size
+                admin_user_id=admin_user_id,
+                agent_id=agent_id,
+                page=page,
+                page_size=page_size,
+                memory_type=memory_type,
             )
 
         result = await a._to_thread(_run)

@@ -76,6 +76,8 @@ export interface ChatMessage {
 export interface MemoryStats {
   total_nodes: number
   episodes: number
+  /** 日记条数（"今天干了什么"的活动流水，不计入 total_nodes） */
+  diaries: number
   skills: number
   recent_memories: {
     id: string
@@ -206,6 +208,9 @@ export async function rollbackAgentDraft(id: string, draftId: string, reason = '
 
 // ---------- 记忆 ----------
 
+/** 记忆维度：episode=长期记忆（默认）｜diary=日记（今天干了什么）｜all=两者 */
+export type MemoryType = 'episode' | 'diary' | 'all'
+
 export async function getMemoryStats(id: string): Promise<MemoryStats> {
   const res = await get<Envelope<MemoryStats>>(`/admin/agents/${id}/memory/stats`)
   return res.data
@@ -213,7 +218,7 @@ export async function getMemoryStats(id: string): Promise<MemoryStats> {
 
 export async function listMemories(
   id: string,
-  params?: { page?: number; page_size?: number },
+  params?: { page?: number; page_size?: number; type?: MemoryType },
 ): Promise<{ items: MemoryItem[]; total: number }> {
   const res = await get<Envelope<{ items: MemoryItem[]; total: number }>>(`/admin/agents/${id}/memory/list`, { params })
   return res.data

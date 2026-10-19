@@ -50,12 +50,17 @@ class _StubMemoryService:
         return {
             "total_nodes": 3,
             "episodes": 2,
+            "diaries": 1,
             "skills": 1,
             "recent_memories": [],
         }
 
-    def list_memories(self, *, admin_user_id, agent_id=None, page=1, page_size=20):
-        self.calls.append(("list", admin_user_id, agent_id, page, page_size))
+    def list_memories(
+        self, *, admin_user_id, agent_id=None, page=1, page_size=20, memory_type="episode"
+    ):
+        self.calls.append(
+            ("list", admin_user_id, agent_id, page, page_size, memory_type)
+        )
         return {"items": [], "total": 0}
 
 
@@ -128,10 +133,25 @@ class TestMemoryListEndpoint:
         assert resp.status_code == 200
         body = asyncio.run(resp.get_json())
         assert body["data"]["total"] == 0
-        kind, called_admin, called_agent, page, page_size = memory_svc.calls[0]
+        kind, called_admin, called_agent, page, page_size, memory_type = memory_svc.calls[0]
         assert kind == "list"
         assert page == 2
         assert page_size == 10
+        assert memory_type == "episode"
+
+    def test_diary_type_is_forwarded(self, monkeypatch):
+        admin_id = uuid4()
+        _, memory_svc = _wire(monkeypatch, admin_id, ["agent_pool:read"])
+        resp = _get(f"/admin/agents/{AGENT_ID}/memory/list?type=diary")
+        assert resp.status_code == 200
+        assert memory_svc.calls[0][-1] == "diary"
+
+    def test_unknown_type_falls_back_to_episode(self, monkeypatch):
+        admin_id = uuid4()
+        _, memory_svc = _wire(monkeypatch, admin_id, ["agent_pool:read"])
+        resp = _get(f"/admin/agents/{AGENT_ID}/memory/list?type=bogus")
+        assert resp.status_code == 200
+        assert memory_svc.calls[0][-1] == "episode"
 
     def test_unknown_agent_returns_404(self, monkeypatch):
         _, memory_svc = _wire(

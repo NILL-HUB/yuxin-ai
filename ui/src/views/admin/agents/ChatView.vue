@@ -65,6 +65,8 @@ const memoryLoading = ref(false)
 const memoryStats = ref<MemoryStats | null>(null)
 const memories = ref<MemoryItem[]>([])
 const memoryTotal = ref(0)
+// 双维度（2026-10-20）：默认看长期记忆；切到日记可查"今天干了什么"
+const memoryType = ref<'episode' | 'diary'>('episode')
 const memoryPage = ref(1)
 const memoryPageSize = 10
 const memoryClearLoading = ref(false)
@@ -264,7 +266,11 @@ const loadMemory = async () => {
   try {
     const [stats, list] = await Promise.all([
       getMemoryStats(agentId),
-      listMemories(agentId, { page: memoryPage.value, page_size: memoryPageSize }),
+      listMemories(agentId, {
+        page: memoryPage.value,
+        page_size: memoryPageSize,
+        type: memoryType.value,
+      }),
     ])
     memoryStats.value = stats
     memories.value = list.items || []
@@ -279,7 +285,11 @@ const loadMemory = async () => {
 const loadMemoryPage = async (page: number) => {
   memoryPage.value = page
   try {
-    const list = await listMemories(agentId, { page, page_size: memoryPageSize })
+    const list = await listMemories(agentId, {
+      page,
+      page_size: memoryPageSize,
+      type: memoryType.value,
+    })
     memories.value = list.items || []
     memoryTotal.value = list.total || 0
   } catch (error) {
@@ -318,8 +328,16 @@ const clearMemory = () => {
 const memoryStatItems = computed(() => [
   { label: t('admin.agents.totalNodes'), value: memoryStats.value?.total_nodes ?? '-' },
   { label: t('admin.agents.episodes'), value: memoryStats.value?.episodes ?? '-' },
+  { label: t('admin.agents.diaries'), value: memoryStats.value?.diaries ?? '-' },
   { label: t('admin.agents.skills'), value: memoryStats.value?.skills ?? '-' },
 ])
+
+// 切换维度时回到第一页并重载
+const switchMemoryType = async (value: 'episode' | 'diary') => {
+  memoryType.value = value
+  memoryPage.value = 1
+  await loadMemoryPage(1)
+}
 
 const loadDrafts = async () => {
   if (!agentId) return
@@ -485,7 +503,7 @@ onMounted(async () => {
             <a-button size="mini" status="danger" :loading="memoryClearLoading" @click="clearMemory">{{ t('admin.agents.memoryClear') }}</a-button>
           </div>
           <a-spin :loading="memoryLoading" style="width: 100%">
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 gap-2">
               <div v-for="item in memoryStatItems" :key="item.label" class="rounded-lg bg-slate-50 p-2 text-center">
                 <div class="text-lg font-semibold text-slate-900">{{ item.value }}</div>
                 <div class="text-[10px] text-slate-400">{{ item.label }}</div>
@@ -534,7 +552,18 @@ onMounted(async () => {
         </div>
 
         <div class="flex min-h-0 flex-col rounded-xl border border-slate-200 bg-white p-3">
-          <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">{{ t('admin.agents.memoryList') }}</p>
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <p class="text-xs font-semibold uppercase tracking-wide text-slate-400">{{ t('admin.agents.memoryList') }}</p>
+            <a-radio-group
+              :model-value="memoryType"
+              type="button"
+              size="mini"
+              @change="(value) => switchMemoryType(value as 'episode' | 'diary')"
+            >
+              <a-radio value="episode">{{ t('admin.agents.memoryTypeEpisode') }}</a-radio>
+              <a-radio value="diary">{{ t('admin.agents.memoryTypeDiary') }}</a-radio>
+            </a-radio-group>
+          </div>
           <a-spin :loading="memoryLoading" style="width: 100%">
             <a-empty v-if="!memories.length" :description="t('admin.agents.memoryEmpty')" :image-simple="true" />
             <div v-else class="space-y-2">

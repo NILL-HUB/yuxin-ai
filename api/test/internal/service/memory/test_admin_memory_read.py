@@ -77,6 +77,7 @@ class TestMemoryStats:
                 {"total": 3},
                 {"total": 2},
                 {"total": 1},
+                {"total": 1},
                 {
                     "id": "e1",
                     "content": "最近片段",
@@ -88,22 +89,25 @@ class TestMemoryStats:
             admin_user_id=admin_id, agent_id=agent_id
         )
 
-        assert len(driver.queries) == 4, "stats 应发出 4 个查询"
+        assert len(driver.queries) == 5, "stats 应发出 5 个查询（含日记维度）"
         for query, params in driver.queries:
             assert "admin_user_id = $admin_user_id" in query
             assert "agent_id = $agent_id" in query
             assert params["admin_user_id"] == admin_id
             assert params["agent_id"] == agent_id
 
-        # 查询语义：全节点计数 / Episode 计数 / Skill 计数 / 最近片段抽样
+        # 查询语义：全节点计数（不含日记） / Episode / Diary / Skill / 最近片段
         assert "MATCH (n) WHERE" in driver.queries[0][0]
+        assert "NOT n:Diary" in driver.queries[0][0]
         assert "MATCH (n:Episode)" in driver.queries[1][0]
-        assert "MATCH (n:Skill)" in driver.queries[2][0]
-        assert "ORDER BY" in driver.queries[3][0] and "LIMIT 5" in driver.queries[3][0]
+        assert "MATCH (n:Diary)" in driver.queries[2][0]
+        assert "MATCH (n:Skill)" in driver.queries[3][0]
+        assert "ORDER BY" in driver.queries[4][0] and "LIMIT 5" in driver.queries[4][0]
 
         assert result == {
             "total_nodes": 3,
             "episodes": 2,
+            "diaries": 1,
             "skills": 1,
             "recent_memories": [
                 {"id": "e1", "content": "最近片段", "created_at": "2026-09-20T00:00:00+00:00"}
@@ -128,6 +132,7 @@ class TestMemoryStats:
         assert result == {
             "total_nodes": 0,
             "episodes": 0,
+            "diaries": 0,
             "skills": 0,
             "recent_memories": [],
         }
@@ -168,10 +173,10 @@ class TestListMemories:
 
         count_query, count_params = driver.queries[0]
         page_query, page_params = driver.queries[1]
-        assert "MATCH (n:Episode) WHERE" in count_query
+        assert "MATCH (n) WHERE (n:Episode)" in count_query
         assert "admin_user_id = $admin_user_id" in count_query
         assert "agent_id = $agent_id" in count_query
-        assert "MATCH (n:Episode) WHERE" in page_query
+        assert "MATCH (n) WHERE (n:Episode)" in page_query
         assert "ORDER BY n.updated_at DESC" in page_query
         assert "SKIP $skip" in page_query and "LIMIT $limit" in page_query
         assert page_params["skip"] == 20
@@ -183,6 +188,19 @@ class TestListMemories:
         assert result["items"] == [
             {"id": "e2", "title": "摘要标题", "content": "正文", "updated_at": "2026-09-20T00:00:00+00:00"}
         ]
+
+    def test_memory_type_selects_node_label(self):
+        """日记维度：type=diary/all 走独立标签；未知值回落长期 Episode。"""
+        admin_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        for kind, expected in (
+            ("diary", "(n:Diary)"),
+            ("all", "(n:Episode OR n:Diary)"),
+            ("bogus", "(n:Episode)"),
+        ):
+            driver = _FakeDriver(script=[{"total": 0}])
+            _service(driver).list_memories(admin_user_id=admin_id, memory_type=kind)
+            assert expected in driver.queries[0][0]
+            assert expected in driver.queries[1][0]
 
     def test_bad_page_defaults(self):
         """page/page_size 非法值回落到安全默认。"""
