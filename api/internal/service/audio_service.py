@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_ASR_MODEL = "TeleAI/TeleSpeechASR"
 DEFAULT_GPT_TRANSCRIBE_MODEL = "OpenAI/whisper-large-v3"
 DEFAULT_TTS_MODEL = "fnlp/MOSS-TTSD-v0.5"
+# SiliconFlow TTS 支持音色（CosyVoice2 文档集合；MOSS 仅支持其中部分音色，
+# 调用方在失败时应回退 alex。OpenAI 风格名 alloy/nova 等**不被 SiliconFlow 接受**。）
+SUPPORTED_TTS_VOICES = (
+    "alex", "anna", "bella", "benjamin", "charles", "claire", "david", "diana",
+)
 _GPT_TRANSCRIBE_PROVIDERS = frozenset({"gpt_transcribe"})
 _COSYVOICE_TTS_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 _MOSS_TTS_MODEL = "fnlp/MOSS-TTSD-v0.5"
@@ -486,6 +491,15 @@ class AudioService(BaseService):
                             error_message = "TTS服务访问被拒绝，请检查API Key权限"
                     elif error.response.status_code == 429:
                         error_message = "TTS服务请求过于频繁，请稍后重试"
+                    elif error.response.status_code == 400:
+                        # 400 多是参数不被接受（音色/模型不支持）——透出服务端原因，
+                        # 否则调用方只能看到「请稍后重试」，无法定位（2026-10-20 口播实测）。
+                        server_message = str(error_data.get("message") or "").strip()
+                        error_message = (
+                            f"TTS 参数不被接受：{server_message[:200]}"
+                            if server_message
+                            else "TTS 参数不被接受（音色或模型可能不支持）"
+                        )
                 except Exception:
                     pass
                 logger.error("文字转语音请求失败: %(error)s", {"error": error}, exc_info=True)

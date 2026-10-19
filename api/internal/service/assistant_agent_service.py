@@ -160,6 +160,8 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("video_edit_tools", "video_edit_draft"),
     ("video_edit_tools", "video_render_draft"),
     ("bailian_video_tools", "bailian_video_generate"),
+    # 口播视频：用户视频素材 + 文稿 → 数字人口型驱动（区别于素材拼接）
+    ("talking_video_tools", "create_talking_video"),
 })
 
 

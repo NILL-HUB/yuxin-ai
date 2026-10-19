@@ -1,0 +1,64 @@
+"""口播视频任务（TTS + 百炼口型驱动 + ffmpeg 合成 + 成品库；完成后回填对话）。
+
+为什么走 Celery：一段 60 秒口播要分 10+ 段生成（每段分钟级），总耗时可能十几分钟；
+工具层必须「提交即返回」，完成后经 artifact 通知在对话中展示成片（与百炼文生视频同一模式）。
+"""
+from __future__ import annotations
+
+import logging
+
+from celery import shared_task
+
+logger = logging.getLogger(__name__)
+
+
+@shared_task(
+    bind=True,
+    name="internal.task.talking_video_tasks.talking_video_generate_task",
+    soft_time_limit=3600,
+    time_limit=3900,
+    max_retries=0,
+)
+def talking_video_generate_task(self, account_id: str, params: dict):
+    """生成口播视频（异步）；成功回填对话、失败回告可读原因。"""
+    from uuid import UUID
+
+    from app.http.module import injector
+    from internal.service.account_service import AccountService
+    from internal.service.talking_video_service import TalkingVideoService
+    from internal.task.video_edit_tasks import _notify_artifact, notify_video_edit_failed
+
+    payload = dict(params or {})
+    message_id = str(payload.pop("message_id", "") or "")
+    conversation_id = str(payload.pop("conversation_id", "") or "")
+    name = str(payload.get("name") or "口播视频")
+
+    try:
+        account = injector.get(AccountService).get_account(UUID(str(account_id)))
+        result = injector.get(TalkingVideoService).generate(account=account, **payload)
+    except Exception as exc:  # noqa: BLE001 - 任务层统一转可读失败通知
+        logger.warning("口播视频生成失败 account_id=%s", account_id, exc_info=True)
+        notify_video_edit_failed(
+            account_id=str(account_id),
+            name=name,
+            error_message=str(exc)[:300],
+            tool="create_talking_video",
+        )
+        return {"ok": False, "error": str(exc)}
+
+    _notify_artifact(
+        account_id=str(account_id),
+        message_id=message_id,
+        conversation_id=conversation_id,
+        result={"artifact": result.artifact},
+        tool="create_talking_video",
+    )
+    return {
+        "ok": True,
+        "document_id": result.document_id,
+        "knowledge_base_id": result.knowledge_base_id,
+        "name": result.name,
+        "url": result.url,
+        "duration_sec": result.duration_sec,
+        "segments": result.segments,
+    }

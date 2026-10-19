@@ -108,6 +108,7 @@ TASK_MODULES = [
     "internal.task.video_edit_tasks",
     "internal.task.media_fetch_tasks",
     "internal.task.bailian_video_tasks",
+    "internal.task.talking_video_tasks",
 ]
 
 

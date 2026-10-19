@@ -1947,6 +1947,58 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - `main.js`：运行时缺失在**启动时**就打显眼告警（不再等到点渲染才暴露）。
 - 云端渲染备用容器 `llmops-render-worker`（compose `profiles: ["cloud-render"]`，默认关）已停用：`docker update --restart=no` + `docker stop`——它此前靠 `restart: always` 随 Docker 自启至今，容易被误认为"渲染在服务器执行"；恢复：`docker start llmops-render-worker`（或 `--profile cloud-render up`）。
 
+## 11I. 内置工具：口播视频 `create_talking_video`（2026-10-20）
+
+「口播视频」与「素材拼接」是两种能力：后者把多段素材剪在一起（`video_finish` 等），前者让**用户自己视频素材里的人按新文稿开口说话**（音频驱动口型）。
+
+### 链路
+
+```text
+用户文稿 + 人物视频素材（文件中心 entry_id）
+  → create_talking_video（builtin 工具，校验后立即返回 task_id）
+  → Celery：talking_video_generate_task
+       1) 文稿分段（≤18 字/段；≤40 段、≤800 字）
+       2) 每段 TTS（SiliconFlow CosyVoice2；音色白名单 SUPPORTED_TTS_VOICES）
+       3) 百炼 `bl video ref --video-voice` 音频驱动口型（并发 4、15s 轮询、30min 超时）
+       4) 分段按配音时长裁剪 → 视频/音频分别 concat → ASS 字幕（精确时间轴）
+       5) 合成：字幕 + 「AI 生成」标识（drawtext）+ 可选 BGM（amix 0.22）
+       6) 成品入成品库（source=artifact），回填对话可播放
+```
+
+### 工具 / provider / 任务
+
+| 层 | 位置 |
+|---|---|
+| 工具 | `providers/talking_video_tools/create_talking_video.py` |
+| provider 登记 | `providers.yaml` → `talking_video_tools`（category=video） |
+| 运行时挂载 | `assistant_agent_service` 挂载 `("talking_video_tools", "create_talking_video")` |
+| Celery | `internal.task.talking_video_tasks`（`TASK_MODULES` 登记 + 工具内 `delay()` 派发） |
+| 编排服务 | `internal/service/talking_video_service.py`（`TalkingVideoService.generate`） |
+
+### 输入
+
+| 字段 | 说明 |
+|---|---|
+| `script` | 口播文稿（必填，≤800 字） |
+| `source_video` | 人物视频素材的**文件中心 entry_id**（必填，必须是视频） |
+| `voice` | 音色，默认 `alex`；不在白名单时回落 `alex` |
+| `aspect` / `resolution` | 默认 `9:16` / `720P` |
+| `bgm` | 可选 BGM entry_id（循环铺满并混音） |
+| `with_subtitles` / `ai_label` | 默认 true / true |
+| `name` | 成品文件名 |
+
+### 素材与依赖
+
+- 素材要求：正面人物、单主体、稳定光线，建议 5–60s、≤100MB。
+- 镜像依赖：`ffmpeg`（`api/Dockerfile` 已加入；缺它会直接报 `ffmpeg not found`）。
+- 大素材经 `FileCenterService.resolve_file_access` 以 URL 交给百炼，不落本地下载。
+
+### 已知限制
+
+- 需要百炼账号可用额度：免费额度耗尽会报 `AllocationQuota.FreeTierOnly`，属账号侧边界（控制台关闭「仅用免费额度」或充值）。
+- 单段时长固定 5s，长文稿按段数线性增加耗时与费用；中文口型精度受素材质量影响。
+- 当前按百炼按秒计费，尚未接入平台按次计价；API 选型与成本结论见 [口播视频 API 评估](../../research/2026-10-20-talking-video-api-assessment.md)。
+
 ---
 
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）

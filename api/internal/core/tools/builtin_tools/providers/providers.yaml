@@ -264,6 +264,13 @@
   background: "#FFF1E6"
   category: video
   created_at: 1791270000
+- name: talking_video_tools
+  label: 口播视频工具
+  description: 用用户自己上传的视频素材 + 文稿生成口播视频（百炼口型驱动、自动字幕/BGM、成品入库）——区别于素材拼接。
+  icon: ""
+  background: "#E6F4FF"
+  category: video
+  created_at: 1792300000
 - name: media_fetch_tools
   label: 外部素材获取
   description: 外部媒体下载导入能力，供 Agent 把公开视频/音频链接保存进知识库。

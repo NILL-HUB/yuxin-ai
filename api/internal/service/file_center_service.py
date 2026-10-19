@@ -287,6 +287,33 @@ class FileCenterService:
             "content": self._read_upload_file_bytes(upload_file),
         }
 
+    def resolve_file_access(self, account_id, entry_id) -> dict:
+        """解析文件节点的访问信息（**不下载内容**）：name / extension / 当前版本 / 公网 URL。
+
+        与 `read_file_bytes` 的分工：视频素材等大文件交给外部 API（如百炼）直接抓取时，
+        只需要可访问 URL，不应把整个文件读进内存。
+        """
+        entry = self._get_owned_entry(account_id, entry_id)
+        if entry.is_folder or not entry.upload_file_id:
+            raise ValidateErrorException("不是可访问的文件")
+        if self.storage is None:
+            raise ValidateErrorException("存储服务不可用")
+        upload_file = (
+            db.session.query(UploadFile)
+            .filter(UploadFile.id == entry.upload_file_id)
+            .one_or_none()
+        )
+        if upload_file is None:
+            raise NotFoundException("文件不存在")
+        return {
+            "name": upload_file.name,
+            "extension": (getattr(upload_file, "extension", "") or "").strip().lower(),
+            "upload_file_id": str(upload_file.id),
+            "url": self.storage.get_file_url(
+                upload_file.key, download_name=upload_file.name
+            ),
+        }
+
     # ------------------------------------------------------------------ #
     #  编辑（双快照：原始版本 + 最新版本各保留一份）
     # ------------------------------------------------------------------ #

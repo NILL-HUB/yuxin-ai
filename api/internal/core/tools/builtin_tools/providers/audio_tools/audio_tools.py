@@ -18,9 +18,12 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 from werkzeug.datastructures import FileStorage
 
+from internal.service.audio_service import SUPPORTED_TTS_VOICES
+
 logger = logging.getLogger(__name__)
 
-_ALLOWED_VOICES = ("alloy", "echo", "fable", "onyx", "nova", "shimmer", "alex")
+# 单一权威：SiliconFlow 实际支持的音色（此前混入 OpenAI 名 alloy/nova 会 400）
+_ALLOWED_VOICES = SUPPORTED_TTS_VOICES
 
 
 def _load_audio_service():

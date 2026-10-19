@@ -1,0 +1,15 @@
+name: create_talking_video
+label: 制作口播视频
+description: 用用户自己上传的视频素材 + 文稿生成口播视频（数字人口型驱动、自动字幕/BGM、成品入库）。
+params: []
+task_keywords:
+  - 口播
+  - 口播视频
+  - 数字人
+  - 用我的视频
+  - 我的形象
+  - 念稿
+  - 换配音
+  - 配音视频
+  - AI 主播
+  - 出镜
