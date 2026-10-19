@@ -11,11 +11,14 @@
  *
  * 现方案：**浏览器侧渲染**，全部走开源组件/原生能力，零服务端依赖：
  *   - 图片/视频/音频 → 原生 `<img>` / `<video>` / `<audio>`（视频带原生时间轴与播放控制）
- *   - docx / xlsx / pptx / pdf → `@vue-office/*`（docx-preview / SheetJS / pdf.js 的 Vue 封装）
- *   - 文本/代码/JSON/CSV → `<pre>`（文本类直接展示，避免为预览再引一套）
- *   - 其它（含旧格式 doc/xls/ppt）→ 明确提示「浏览器无法直接渲染」+ 下载
+ *   - docx / xlsx / pptx / pdf → `@vue-office/*`（docx-preview / SheetJS / pdf.js 的 Vue 封装），
+ *     带 rendered/error 状态与「URL 直连 → ArrayBuffer 重试 → 下载兜底」三级降级
+ *   - Markdown → 与对话同源的 `useMarkdownRenderer`（markdown-it + highlight.js + 安全链接校验）
+ *   - CSV / TSV → 解析成表格（上限 200 行 × 30 列，超出提示）
+ *   - JSON → 格式化缩进；其它文本/代码 → `<pre>`
+ *   - 旧版 Office（doc/xls/ppt）→ 明确提示「另存为新格式」，并给下载
  *
- * 复用面：admin 存储页当前用它；后续用户端右侧「工作台」面板（产物预览/成片时间轴）同样用它。
+ * 复用面：admin 存储页、用户端右侧「工作台」文件面板（产物预览/编辑）共用本组件。
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -25,6 +28,8 @@ import VueOfficePdf from '@vue-office/pdf'
 import VueOfficePptx from '@vue-office/pptx'
 import '@vue-office/docx/lib/index.css'
 import '@vue-office/excel/lib/index.css'
+import 'github-markdown-css/github-markdown-light.css'
+import { useMarkdownRenderer } from '@/hooks/use-markdown-renderer'
 
 const props = withDefaults(
   defineProps<{
@@ -48,14 +53,24 @@ const props = withDefaults(
 const contentHeight = computed(() => (props.fill ? '100%' : props.maxHeight))
 
 const { t } = useI18n()
+const { renderMarkdown, handleMarkdownCopyClick } = useMarkdownRenderer()
 
 const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'bmp', 'avif']
 const VIDEO_EXT = ['mp4', 'mov', 'webm', 'mkv', 'avi']
 const AUDIO_EXT = ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg']
+const MARKDOWN_EXT = ['md', 'markdown', 'mdown', 'mkd']
+const DELIMITED_EXT = ['csv', 'tsv']
+const JSON_EXT = ['json']
 const TEXT_EXT = [
-  'txt', 'md', 'markdown', 'json', 'csv', 'log', 'yaml', 'yml', 'xml', 'html', 'htm',
-  'js', 'ts', 'py', 'java', 'go', 'sql', 'sh', 'css',
+  'txt', 'log', 'yaml', 'yml', 'xml', 'html', 'htm', 'jsonl',
+  'js', 'ts', 'py', 'java', 'go', 'sql', 'sh', 'css', 'ini', 'conf', 'toml',
 ]
+
+type PreviewKind =
+  | 'image' | 'video' | 'audio'
+  | 'docx' | 'excel' | 'pptx' | 'pdf'
+  | 'markdown' | 'delimited' | 'json' | 'text'
+  | 'unsupported'
 
 const ext = computed(() => {
   const explicit = String(props.extension || '').trim().toLowerCase().replace(/^\./, '')
@@ -65,76 +80,308 @@ const ext = computed(() => {
   return dot >= 0 ? name.slice(dot + 1) : ''
 })
 
-const kind = computed<'image' | 'video' | 'audio' | 'docx' | 'excel' | 'pptx' | 'pdf' | 'text' | 'unsupported'>(() => {
+const kind = computed<PreviewKind>(() => {
   const value = ext.value
   if (IMAGE_EXT.includes(value)) return 'image'
   if (VIDEO_EXT.includes(value)) return 'video'
   if (AUDIO_EXT.includes(value)) return 'audio'
   if (value === 'docx') return 'docx'
-  if (value === 'xlsx' || value === 'xls' || value === 'csv') return value === 'csv' ? 'text' : 'excel'
+  if (value === 'xlsx' || value === 'xls') return 'excel'
   if (value === 'pptx') return 'pptx'
   if (value === 'pdf') return 'pdf'
+  if (MARKDOWN_EXT.includes(value)) return 'markdown'
+  if (DELIMITED_EXT.includes(value)) return 'delimited'
+  if (JSON_EXT.includes(value)) return 'json'
   if (TEXT_EXT.includes(value)) return 'text'
   return 'unsupported'
 })
 
+const isTextLike = computed(() =>
+  ['markdown', 'delimited', 'json', 'text'].includes(kind.value),
+)
+
+/** 旧版 Office 格式：浏览器侧渲染器不支持，给「另存为」指引而不是笼统的“渲染不了”。 */
+const legacyTarget = computed(() => {
+  if (ext.value === 'doc') return 'docx'
+  if (ext.value === 'xls') return 'xlsx'
+  if (ext.value === 'ppt') return 'pptx'
+  return ''
+})
+
+// ── 文本类（markdown / csv / json / 纯文本）──────────────────────────────────
+const TEXT_LIMIT = 200_000
+const CSV_MAX_ROWS = 200
+const CSV_MAX_COLS = 30
+
 const textContent = ref('')
 const textError = ref('')
+const textLoading = ref(false)
+const textTruncated = ref(false)
 
 const loadText = async () => {
   textContent.value = ''
   textError.value = ''
-  if (kind.value !== 'text' || !props.url) return
+  textTruncated.value = false
+  textLoading.value = false
+  if (!isTextLike.value || !props.url) return
+  textLoading.value = true
   try {
     const resp = await fetch(String(props.url))
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
     const raw = await resp.text()
     // 预览不追求完整：截断超长文本（几十 MB 的日志直接渲染会卡死页面）
-    textContent.value = raw.slice(0, 200_000)
+    textTruncated.value = raw.length > TEXT_LIMIT
+    textContent.value = textTruncated.value ? raw.slice(0, TEXT_LIMIT) : raw
   } catch (err) {
     textError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    textLoading.value = false
   }
 }
 
+/** Markdown 渲染（与对话同源：html:false + 仅允许 http/https 链接）。 */
+const markdownHtml = computed(() => renderMarkdown(textContent.value))
+
+/** CSV/TSV 解析：支持引号包裹、引号内换行与 "" 转义。 */
+const parseDelimited = (raw: string, delimiter: string): string[][] => {
+  const source = raw.replace(/^\uFEFF/, '')
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let quoted = false
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i]
+    if (quoted) {
+      if (char === '"') {
+        if (source[i + 1] === '"') {
+          cell += '"'
+          i += 1
+        } else {
+          quoted = false
+        }
+      } else {
+        cell += char
+      }
+      continue
+    }
+    if (char === '"') {
+      quoted = true
+    } else if (char === delimiter) {
+      row.push(cell)
+      cell = ''
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && source[i + 1] === '\n') i += 1
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+    } else {
+      cell += char
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell)
+    rows.push(row)
+  }
+  return rows
+}
+
+const delimited = computed(() => {
+  const rows = parseDelimited(textContent.value, ext.value === 'tsv' ? '\t' : ',')
+  const cols = rows.reduce((max, row) => Math.max(max, row.length), 0)
+  const limitedRows = rows.slice(0, CSV_MAX_ROWS)
+  return {
+    header: limitedRows[0] || [],
+    body: limitedRows.slice(1).map((row) => row.slice(0, CSV_MAX_COLS)),
+    truncated: rows.length > CSV_MAX_ROWS || cols > CSV_MAX_COLS,
+  }
+})
+
+/** JSON 格式化；解析失败时按原文展示（不阻断预览）。 */
+const prettyJson = computed(() => {
+  try {
+    return JSON.stringify(JSON.parse(textContent.value), null, 2)
+  } catch {
+    return textContent.value
+  }
+})
+
 watch(() => [props.url, kind.value], () => void loadText(), { immediate: true })
+
+// ── Office / PDF：URL → ArrayBuffer 重试 → 下载兜底 ─────────────────────────
+type OfficeState = 'loading' | 'ready' | 'error'
+const OFFICE_KINDS = ['docx', 'excel', 'pptx', 'pdf']
+
+const officeState = ref<OfficeState>('loading')
+const officeError = ref('')
+const officeSource = ref<string | ArrayBuffer>('')
+const officeRetried = ref(false)
+
+const isOffice = computed(() => OFFICE_KINDS.includes(kind.value))
+
+const resetOffice = () => {
+  officeState.value = 'loading'
+  officeError.value = ''
+  officeRetried.value = false
+  officeSource.value = props.url ? String(props.url) : ''
+}
+
+watch(() => [props.url, kind.value], resetOffice, { immediate: true })
+
+const onOfficeRendered = () => {
+  officeState.value = 'ready'
+}
+
+const onOfficeError = async (event: unknown) => {
+  const message = event instanceof Error
+    ? event.message
+    : typeof event === 'string'
+      ? event
+      : ''
+  // 第一层降级：URL 直连失败（部分存储的 Range/Headers 不友好）→ 自行拉字节再交给渲染器
+  if (!officeRetried.value && props.url) {
+    officeRetried.value = true
+    try {
+      const resp = await fetch(String(props.url))
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+      officeSource.value = await resp.arrayBuffer()
+      officeState.value = 'loading'
+      return
+    } catch (err) {
+      officeError.value = err instanceof Error ? err.message : String(err)
+    }
+  } else {
+    officeError.value = message
+  }
+  officeState.value = 'error'
+}
 </script>
 
 <template>
   <div class="file-preview" data-test="file-preview">
     <template v-if="url">
+      <!-- 图片 / 音视频：原生能力 -->
       <img v-if="kind === 'image'" :src="url" class="file-preview__image" alt="" />
       <video v-else-if="kind === 'video'" :src="url" class="file-preview__video" controls />
       <audio v-else-if="kind === 'audio'" :src="url" class="file-preview__audio" controls />
-      <VueOfficeDocx
-        v-else-if="kind === 'docx'"
-        :src="url"
-        :style="{ height: contentHeight }"
-        class="file-preview__office"
-      />
-      <VueOfficeExcel
-        v-else-if="kind === 'excel'"
-        :src="url"
-        :style="{ height: contentHeight }"
-        class="file-preview__office"
-      />
-      <VueOfficePptx
-        v-else-if="kind === 'pptx'"
-        :src="url"
-        :style="{ height: contentHeight }"
-        class="file-preview__office"
-      />
-      <VueOfficePdf
-        v-else-if="kind === 'pdf'"
-        :src="url"
-        :style="{ height: contentHeight }"
-        class="file-preview__office"
-      />
+
+      <!-- Office / PDF：渲染器 + 三级降级 -->
+      <div v-else-if="isOffice" class="file-preview__office-wrap">
+        <template v-if="officeState !== 'error'">
+          <VueOfficeDocx
+            v-if="kind === 'docx'"
+            :src="officeSource"
+            :style="{ height: contentHeight }"
+            class="file-preview__office"
+            @rendered="onOfficeRendered"
+            @error="onOfficeError"
+          />
+          <VueOfficeExcel
+            v-else-if="kind === 'excel'"
+            :src="officeSource"
+            :style="{ height: contentHeight }"
+            class="file-preview__office"
+            @rendered="onOfficeRendered"
+            @error="onOfficeError"
+          />
+          <VueOfficePptx
+            v-else-if="kind === 'pptx'"
+            :src="officeSource"
+            :style="{ height: contentHeight }"
+            class="file-preview__office"
+            @rendered="onOfficeRendered"
+            @error="onOfficeError"
+          />
+          <VueOfficePdf
+            v-else-if="kind === 'pdf'"
+            :src="officeSource"
+            :style="{ height: contentHeight }"
+            class="file-preview__office"
+            @rendered="onOfficeRendered"
+            @error="onOfficeError"
+          />
+          <p v-if="officeState === 'loading'" class="file-preview__notice">
+            {{ t('filePreview.officeLoading') }}
+          </p>
+        </template>
+        <div v-else class="file-preview__unsupported" data-test="file-preview-office-error">
+          <div>{{ t('filePreview.officeFailed', { reason: officeError || 'unknown' }) }}</div>
+          <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+        </div>
+      </div>
+
+      <!-- Markdown：与对话同源的渲染器 -->
+      <div v-else-if="kind === 'markdown'" class="file-preview__scroll" :style="{ maxHeight: contentHeight }">
+        <div v-if="textLoading" class="file-preview__notice">{{ t('filePreview.loading') }}</div>
+        <div v-else-if="textError" class="file-preview__unsupported" data-test="file-preview-text-error">
+          <div>{{ t('filePreview.loadFailed', { reason: textError }) }}</div>
+          <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+        </div>
+        <template v-else>
+          <div
+            class="markdown-body file-preview__markdown"
+            data-test="file-preview-markdown"
+            @click="handleMarkdownCopyClick"
+            v-html="markdownHtml"
+          />
+          <p v-if="textTruncated" class="file-preview__notice">
+            {{ t('filePreview.textTruncated', { size: '200 KB' }) }}
+          </p>
+        </template>
+      </div>
+
+      <!-- CSV / TSV：解析成表格 -->
+      <div v-else-if="kind === 'delimited'" class="file-preview__scroll" :style="{ maxHeight: contentHeight }">
+        <div v-if="textLoading" class="file-preview__notice">{{ t('filePreview.loading') }}</div>
+        <div v-else-if="textError" class="file-preview__unsupported" data-test="file-preview-text-error">
+          <div>{{ t('filePreview.loadFailed', { reason: textError }) }}</div>
+          <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+        </div>
+        <template v-else>
+          <table class="file-preview__table" data-test="file-preview-table">
+            <thead>
+              <tr>
+                <th v-for="(cell, index) in delimited.header" :key="`h-${index}`">{{ cell }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, rowIndex) in delimited.body" :key="`r-${rowIndex}`">
+                <td v-for="(cell, cellIndex) in row" :key="`c-${rowIndex}-${cellIndex}`">{{ cell }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="delimited.truncated" class="file-preview__notice">
+            {{ t('filePreview.tableTruncated', { rows: 200, cols: 30 }) }}
+          </p>
+        </template>
+      </div>
+
+      <!-- JSON：格式化缩进 -->
+      <pre
+        v-else-if="kind === 'json'"
+        class="file-preview__text"
+        :style="{ maxHeight: contentHeight }"
+        data-test="file-preview-json"
+      >{{ textLoading ? t('filePreview.loading') : (textError ? t('filePreview.loadFailed', { reason: textError }) : prettyJson) }}</pre>
+
+      <!-- 其它文本 / 代码 -->
       <pre
         v-else-if="kind === 'text'"
         class="file-preview__text"
         :style="{ maxHeight: contentHeight }"
         data-test="file-preview-text"
-      >{{ textError ? textError : textContent }}</pre>
+      >{{ textLoading ? t('filePreview.loading') : (textError ? t('filePreview.loadFailed', { reason: textError }) : textContent) }}</pre>
+
+      <!-- 旧版 Office：给「另存为」指引 -->
+      <div
+        v-else-if="legacyTarget"
+        class="file-preview__unsupported"
+        data-test="file-preview-unsupported"
+      >
+        <div>{{ t('filePreview.unsupportedLegacy', { ext: ext || '?', target: legacyTarget }) }}</div>
+        <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
+      </div>
+
       <div v-else class="file-preview__unsupported" data-test="file-preview-unsupported">
         <div>{{ t('filePreview.unsupported', { ext: ext || '?' }) }}</div>
         <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
@@ -168,11 +415,67 @@ watch(() => [props.url, kind.value], () => void loadText(), { immediate: true })
   width: 100%;
 }
 
+.file-preview__office-wrap {
+  position: relative;
+  width: 100%;
+  min-height: 120px;
+}
+
 .file-preview__office {
   width: 100%;
   overflow: auto;
   border-radius: var(--aicss-radius-sm, 8px);
   background: var(--aicss-surface-2);
+}
+
+.file-preview__scroll {
+  overflow: auto;
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: var(--aicss-surface-2);
+}
+
+/* Markdown 渲染结果：沿用 github-markdown-css 的排版，只补容器间距与主题适配 */
+.file-preview__markdown {
+  padding: 12px 16px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--aicss-text);
+  background: transparent;
+}
+
+.file-preview__markdown :deep(pre),
+.file-preview__markdown :deep(code) {
+  background: var(--aicss-surface-1, rgba(127, 127, 127, 0.12));
+}
+
+.file-preview__markdown :deep(table) {
+  display: table;
+  width: 100%;
+}
+
+.file-preview__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  color: var(--aicss-text);
+}
+
+.file-preview__table th,
+.file-preview__table td {
+  max-width: 320px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--aicss-border, rgba(127, 127, 127, 0.2));
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-preview__table th {
+  position: sticky;
+  top: 0;
+  background: var(--aicss-surface-1, var(--aicss-surface-2));
+  font-weight: 600;
 }
 
 .file-preview__text {
@@ -186,6 +489,14 @@ watch(() => [props.url, kind.value], () => void loadText(), { immediate: true })
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.file-preview__notice {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--aicss-text-secondary, var(--aicss-text));
+  font-size: 12px;
+  opacity: 0.8;
 }
 
 .file-preview__unsupported {
