@@ -415,6 +415,12 @@ admin 分支）。`budget_config` 未配置（空 dict）→ 恒放行。
 **响应 `data`**：`{ "items": [{ "id", "title", "content", "updated_at" }], "total": int }`
 （`title` 取节点 `summary`）。
 
+**写入（与用户端共用同一入口）**：admin 直接写入某 Agent 的记忆使用
+`POST /memory/write`，带 **admin JWT** 与 `{"content": "...", "agent_id": "<agent_uuid>"}`；
+路由按 JWT realm 解析主体为 `MemoryOwnerKey.for_admin(admin.id, agent_id=...)`，
+权限要求 `agent_pool:manage`，且校验 Agent 归属。不传 `agent_id` 时写管理员级记忆
+（读侧对应 `agent_id` 缺省的哨兵口径）。
+
 ### `POST /admin/memory/gdpr-delete`
 
 权限：`agent_pool:manage` — 记忆 GDPR 级联删除（Neo4j + pgvector + Redis + 审计）。

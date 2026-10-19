@@ -551,6 +551,7 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | 移除 SKETCH | `WritePath` 只剩 `FULL/SUMMARY/DIARY/REJECT`；显式 0.15<score≤0.3 仍记 SUMMARY；删除 `write_stats_path` / 实体计数与共现统计死代码；`memory_write_total` 埋点补到日记路径 | 记忆系统 454 例测试通过 |
 | 日记行修正 | 无 `metadata.query/answer` 时从 `User:/Assistant:`（含中文「用户：/助手：」）还原 | 真机：`用户：帮我把本周销售表格按金额排序；助手：已按金额降序排好，共 12 行。` |
 | admin 记忆面板 | `memory_stats` 增 `diaries`、`total_nodes` 不含 `:Diary`；`memory/list?type=episode|diary|all`；前端四格统计 + 长期/日记单选切换（i18n zh/en） | 真机：admin+agent 主体 `episode=0 / diary=3 / all=3`，`stats diaries=3`；i18n parity 7 例通过 |
+| 写入端点身份统一 | `/memory/write` 用户端与 admin 端共用：按 JWT realm 选 `for_user` / `for_admin(+agent_id)`；admin 需 `agent_pool:manage` 且校验 Agent 归属；从用户 JWT 屏蔽清单移除 | 真机：用户写入 `admin_id=NULL`；admin+agent 写入 `admin_user_id/agent_id` 且 `user_id=NULL`；测试数据已清理 |
 
 ### ORCHEST-P2 指挥官资源视野与子任务配模（2026-10-19 完成）
 

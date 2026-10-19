@@ -1975,6 +1975,18 @@ class MemoryGovernor:
 | GET | /memory/skills/{user_id} | 获取涌现技能列表 | 无 |
 | GET | /memory/health | 健康检查 | 无 |
 
+**写入/检索的主体解析（2026-10-20，用户端与 admin 端共用同一套服务）**：
+
+- `POST /memory/write` 与 `POST /memory/retrieve` 不再按「用户端 / 管理端」分成两套实现，
+  服务层都是 `MemoryWriteService` / `MemoryRetriever`，**唯一差别是主体键**：
+  - 用户 JWT → `MemoryOwnerKey.for_user(account.id)`；
+  - admin JWT → `MemoryOwnerKey.for_admin(admin.id, agent_id=...)`，需要 `agent_pool:manage`。
+- 身份**只从 JWT 解析**，请求体里的 `account_id` / `owner_key` 一律忽略，防止越权写入他人记忆。
+- `POST /memory/write` 请求体：`content`（必填）、`memory_type`（可选，默认 `user_message`）、
+  `agent_id`（仅 admin 可选；给出时必须是当前管理员名下存在的 Agent，否则 404）。
+- 路由行为：显式内容按 `ExplicitStatementDetector` → FULL/SUMMARY（只存要点）；
+  非显式内容进 DIARY；响应返回 `status` / `created_at` / `score` 等。
+
 **已删除的旧 API**（不做向后兼容）：
 - `GET /memory-candidates` — 候选列表（不再需要候选确认流程）
 - `POST /memory-candidates/{id}/confirm` — 确认候选（不再需要）

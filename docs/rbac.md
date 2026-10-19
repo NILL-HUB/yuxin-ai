@@ -121,7 +121,8 @@ WHERE p.resource NOT IN (/* 当前 PERMISSION_CATALOG 的 resource 集合 */);
 管理端 RBAC 只管 `/admin/*`。普通用户侧另有一套**收敛式封锁**机制，二者互不替代：
 
 - 门禁实现：`api/app/http/support.py` 的 `_is_user_api_blocked()` 与三个前缀集合（`_USER_API_BLOCKED_PREFIXES` / `_USER_API_BLOCKED_WRITE_PREFIXES` / `_USER_API_BLOCKED_READ_PREFIXES`）。
-- 语义：用户端已无 UI 消费的接口（`/apps`、`/workflows`、`/api-tools`、`/mcp-providers`、`/skills`、`/builtin-tools` 等资源管理接口，以及 `/memory/write`、`/analysis/`、`/ai/chat` 等）对普通用户 JWT 一律拒绝（写操作全拒、部分只读 GET 也拒）。
+- 语义：用户端已无 UI 消费的接口（`/apps`、`/workflows`、`/api-tools`、`/mcp-providers`、`/skills`、`/builtin-tools` 等资源管理接口，以及 `/analysis/`、`/ai/chat` 等）对普通用户 JWT 一律拒绝（写操作全拒、部分只读 GET 也拒）。
+- **记忆接口是用户端与 admin 端共用的一套服务**（`MemoryWriteService` / `MemoryRetriever`），**只按 JWT realm 切换主体键**：用户 JWT → `MemoryOwnerKey.for_user(account.id)`；admin JWT → `MemoryOwnerKey.for_admin(admin.id, agent_id=...)`。因此 `/memory/write` 与 `/memory/retrieve` 已放行，路由内部绝不信任客户端传入的 `account_id` / `owner_key`；`/memory/health` 仍仅管理员可用。
 - 白名单性质：这是**显式前缀黑名单**，新增用户端接口默认放行，与 admin 侧「未登记即拒绝（fail closed）」相反。新增需封锁的用户端路径时必须同时补进上述集合。
 - `/admin` 前缀本身也在 `_USER_API_BLOCKED_PREFIXES` 中，防止用户 token 越权访问管理端。
 
