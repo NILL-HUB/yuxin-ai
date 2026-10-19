@@ -64,6 +64,51 @@ def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _build_disk_card(op: str, result: dict[str, Any]) -> dict[str, Any] | None:
+    """把 worker 结果整理成前端卡片载荷（现状数据 + 可选动作）。
+
+    只在成功结果上挂载；`disk_card` 由 function_call_agent 提升到进度载荷，
+    前端据此渲染「分类体积 + 勾选 + 清理/重扫」卡片。
+    """
+    if not isinstance(result, dict) or not result.get("ok"):
+        return None
+    if op not in {"list", "scan", "clean"}:
+        return None
+    items: list[dict[str, Any]] = []
+    for row in result.get("categories") or []:
+        if not isinstance(row, dict):
+            continue
+        report_only = bool(row.get("report_only")) or str(row.get("risk") or "") == "report_only"
+        items.append({
+            "id": str(row.get("id") or ""),
+            "label": str(row.get("label") or ""),
+            "description": str(row.get("description") or ""),
+            "risk": str(row.get("risk") or "safe"),
+            "report_only": report_only,
+            "size_bytes": int(row.get("bytes") or 0),
+            "files": int(row.get("files") or row.get("deleted_files") or 0),
+            # 默认勾选：默认启用的可清理分类（只报告项永不勾选）
+            "selected": bool(row.get("default_enabled")) and not report_only,
+        })
+    card: dict[str, Any] = {
+        "kind": "cleanup",
+        "op": op,
+        "items": items,
+        "total_bytes": int(result.get("total_bytes") or result.get("deleted_bytes") or 0),
+        "total_files": int(result.get("total_files") or result.get("deleted_files") or 0),
+        "free_bytes_before": int(result.get("free_bytes_before") or -1),
+        "free_bytes_after": int(result.get("free_bytes_after") or -1),
+    }
+    if op == "clean":
+        card["result"] = {
+            "deleted_files": int(result.get("deleted_files") or 0),
+            "deleted_bytes": int(result.get("deleted_bytes") or 0),
+            "failed_files": int(result.get("failed_files") or 0),
+            "locked_files": int(result.get("locked_files") or 0),
+        }
+    return card
+
+
 def _call_worker(payload: dict[str, Any]) -> dict[str, Any]:
     return call_host_worker(
         payload,
@@ -107,7 +152,11 @@ class OsDiskCleanupTool(BaseTool):
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
         }
-        return json.dumps(_call_worker(payload), ensure_ascii=False, default=str)
+        result = _call_worker(payload)
+        card = _build_disk_card(op, result)
+        if card is not None:
+            result = {**result, "disk_card": card}
+        return json.dumps(result, ensure_ascii=False, default=str)
 
     async def _arun(self, **kwargs: Any) -> str:
         return self._run(**kwargs)

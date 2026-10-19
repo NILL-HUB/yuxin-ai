@@ -51,6 +51,101 @@ def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _build_disk_card(op: str, payload: dict[str, Any], result: dict[str, Any]) -> dict[str, Any] | None:
+    """把 worker 结果整理成前端卡片载荷（磁盘现状 + 可选动作）。
+
+    - `scan`：候选程序（体积/链接状态/是否在运行）+ 被拒原因 + 目标盘空间；
+    - `list_drives`：各固定盘剩余空间（供选择目标盘）；
+    - `list_moves`：历史搬家记录（含链接当前状态，供「搬回」）；
+    - `move`/`rollback`：执行结果。
+    """
+    if not isinstance(result, dict) or not result.get("ok"):
+        return None
+    card: dict[str, Any] = {"kind": "mover", "op": op}
+
+    if op == "list_drives":
+        card["drives"] = [
+            {
+                "drive": str(row.get("drive") or ""),
+                "free_bytes": int(row.get("free_bytes") or 0),
+                "total_bytes": int(row.get("total_bytes") or 0),
+                "is_system_drive": bool(row.get("is_system_drive")),
+            }
+            for row in (result.get("drives") or [])
+            if isinstance(row, dict)
+        ]
+        return card
+
+    if op == "scan":
+        # 目标盘空间随扫描结果一起给前端（卡片里直接选目标盘，不必再点一次）
+        card["drives"] = [
+            {
+                "drive": str(row.get("drive") or ""),
+                "free_bytes": int(row.get("free_bytes") or 0),
+                "total_bytes": int(row.get("total_bytes") or 0),
+                "is_system_drive": bool(row.get("is_system_drive")),
+            }
+            for row in (result.get("drives") or [])
+            if isinstance(row, dict)
+        ]
+        items: list[dict[str, Any]] = []
+        for row in result.get("candidates") or []:
+            if not isinstance(row, dict):
+                continue
+            link_state = str(row.get("link_state") or "none")
+            running = len(row.get("running_processes") or [])
+            movable = link_state == "none" and running == 0
+            items.append({
+                "name": str(row.get("name") or ""),
+                "install_dir": str(row.get("install_dir") or ""),
+                "size_bytes": int(row.get("size_bytes") or 0),
+                "link_state": link_state,
+                "running": running,
+                "movable": movable,
+                "reason": (
+                    "已是链接，无需重复搬家" if link_state == "junction_ok"
+                    else ("程序正在运行，先关闭再搬家" if running else "")
+                ),
+            })
+        card["items"] = items
+        card["rejected"] = [
+            {"name": str(row.get("name") or ""), "reason": str(row.get("reason") or "")}
+            for row in (result.get("rejected") or [])[:20]
+            if isinstance(row, dict)
+        ]
+        card["source_drive"] = str(result.get("source_drive") or "")
+        return card
+
+    if op == "list_moves":
+        card["moves"] = [
+            {
+                "id": str(row.get("id") or ""),
+                "name": str(row.get("name") or ""),
+                "src": str(row.get("src") or ""),
+                "dst": str(row.get("dst") or ""),
+                "size_bytes": int(row.get("size_bytes") or 0),
+                "status": str(row.get("status") or ""),
+                "link_state": str(row.get("current_link_state") or ""),
+            }
+            for row in (result.get("entries") or [])
+            if isinstance(row, dict)
+        ]
+        return card
+
+    # move / rollback：执行结果（成功带 entry，失败带 errors）
+    entry = result.get("entry") if isinstance(result.get("entry"), dict) else None
+    card["result"] = {
+        "dry_run": bool(result.get("dry_run")),
+        "name": str((entry or {}).get("name") or payload.get("name") or ""),
+        "src": str((entry or {}).get("src") or payload.get("install_dir") or ""),
+        "dst": str((entry or {}).get("dst") or ""),
+        "move_id": str((entry or {}).get("id") or ""),
+        "size_bytes": int((entry or {}).get("size_bytes") or payload.get("size_bytes") or 0),
+        "errors": [str(item) for item in (result.get("errors") or [])],
+    }
+    return card
+
+
 def _call_worker(payload: dict[str, Any]) -> dict[str, Any]:
     return call_host_worker(
         payload,
@@ -96,7 +191,11 @@ class OsAppMoverTool(BaseTool):
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
         }
-        return json.dumps(_call_worker(payload), ensure_ascii=False, default=str)
+        result = _call_worker(payload)
+        card = _build_disk_card(op, payload, result)
+        if card is not None:
+            result = {**result, "disk_card": card}
+        return json.dumps(result, ensure_ascii=False, default=str)
 
     async def _arun(self, **kwargs: Any) -> str:
         return self._run(**kwargs)

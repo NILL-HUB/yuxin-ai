@@ -256,6 +256,7 @@ def build_progress_thought(
     duration_ms: int = 0,
     user_action: Optional[dict[str, Any]] = None,
     workbench: Optional[dict[str, Any]] = None,
+    disk_card: Optional[dict[str, Any]] = None,
 ) -> AgentThought:
     """构造 ``agent_progress`` 事件（用户面进度的唯一构造入口）。
 
@@ -266,6 +267,10 @@ def build_progress_thought(
     ``workbench``：工具声明「本次产物有一个可视化作业面」（如出片草稿）。
     载荷里带上后，前端打开**右侧工作台**对应作业面（长时/大面积作业的展示位，
     与 user_action 同一条「工具声明 → 前端渲染」机制）。
+
+    ``disk_card``：工具声明「本次磁盘作业的可视化面板」（清理 / 软件搬家 / 磁盘整理）。
+    载荷里带上后，前端渲染成**带现状数据与可选动作的卡片**（分类体积、候选程序、
+    碎片率 + 「清理选中项 / 搬到 D: / 开始优化」按钮），用户一眼看清现状再决定怎么操作。
     """
     thought_id = event_id or uuid.uuid4()
     progress: dict[str, Any] = {
@@ -299,6 +304,8 @@ def build_progress_thought(
         progress["user_action"] = user_action
     if isinstance(workbench, dict) and str(workbench.get("type") or "").strip():
         progress["workbench"] = workbench
+    if isinstance(disk_card, dict) and str(disk_card.get("kind") or "").strip():
+        progress["disk_card"] = disk_card
 
     return AgentThought(
         id=thought_id,
@@ -483,6 +490,7 @@ def build_tool_progress_thought(
     duration_ms: int = 0,
     user_action: Optional[dict[str, Any]] = None,
     workbench: Optional[dict[str, Any]] = None,
+    disk_card: Optional[dict[str, Any]] = None,
 ) -> AgentThought:
     """单步工具执行进度（running/success/error，同一 event_id 原地更新）。"""
     return build_progress_thought(
@@ -496,6 +504,7 @@ def build_tool_progress_thought(
         duration_ms=duration_ms,
         user_action=user_action,
         workbench=workbench,
+        disk_card=disk_card,
     )
 
 

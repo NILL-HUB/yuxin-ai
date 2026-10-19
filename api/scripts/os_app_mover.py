@@ -737,10 +737,14 @@ def move_operation(payload: dict[str, Any]) -> dict[str, Any]:
     if op == "list_drives":
         return list_drives()
     if op == "scan":
-        return scan_candidates(
+        # 扫描结果里带上固定盘空间：前端卡片据此让用户直接选目标盘（无需再调一次 list_drives）
+        result = scan_candidates(
             str(payload.get("source_drive") or ""),
             include_sizes=bool(payload.get("include_sizes", True)),
         )
+        if result.get("ok"):
+            result = {**result, "drives": list_drives().get("drives", [])}
+        return result
     if op == "list_moves":
         return list_moves()
     if op == "move":

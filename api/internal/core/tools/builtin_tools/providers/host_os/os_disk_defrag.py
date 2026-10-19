@@ -48,6 +48,75 @@ def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _build_disk_card(op: str, payload: dict[str, Any], result: dict[str, Any]) -> dict[str, Any] | None:
+    """把 worker 结果整理成前端卡片载荷（磁盘状态 + 可选动作）。
+
+    - `list_volumes`：可整理的固定本地盘（容量/文件系统/是否系统盘）+ 是否管理员；
+    - `analyze`：目标盘碎片率、介质类型（SSD/HDD）、建议、卷容量；
+    - `optimize`：执行结果（模式/耗时/碎片率）+ 历史记录；
+    - `status`：历史整理记录。
+    """
+    if not isinstance(result, dict) or not result.get("ok"):
+        return None
+    card: dict[str, Any] = {
+        "kind": "defrag",
+        "op": op,
+        "is_admin": bool(result.get("is_admin")),
+        "needs_admin": bool(result.get("needs_admin")),
+    }
+    if op == "list_volumes":
+        card["volumes"] = [
+            {
+                "drive": str(row.get("drive") or ""),
+                "filesystem": str(row.get("filesystem") or ""),
+                "free_bytes": int(row.get("free_bytes") or 0),
+                "total_bytes": int(row.get("total_bytes") or 0),
+                "is_system_drive": bool(row.get("is_system_drive")),
+            }
+            for row in (result.get("volumes") or [])
+            if isinstance(row, dict)
+        ]
+        return card
+    if op == "status":
+        card["runs"] = [
+            {
+                "drive": str(row.get("drive") or ""),
+                "mode": str(row.get("mode") or ""),
+                "started_at": int(row.get("started_at") or 0),
+                "duration_seconds": int(row.get("duration_seconds") or 0),
+                "ok": bool(row.get("ok")),
+                "fragmentation_percent": row.get("fragmentation_percent"),
+            }
+            for row in (result.get("runs") or [])
+            if isinstance(row, dict)
+        ]
+        return card
+
+    volume = result.get("volume") if isinstance(result.get("volume"), dict) else {}
+    card["drive"] = str(volume.get("drive") or payload.get("drive") or "")
+    card["fragmentation_percent"] = result.get("fragmentation_percent")
+    card["media_type"] = str(result.get("media_type") or "")
+    card["recommendation"] = str(result.get("recommendation") or result.get("message") or "")
+    card["volume"] = {
+        "total_bytes": int(volume.get("total_bytes") or 0),
+        "free_bytes": int(volume.get("free_bytes") or 0),
+        "filesystem": str(volume.get("filesystem") or ""),
+    }
+    if op == "optimize":
+        card["mode"] = str(payload.get("mode") or "auto")
+        entry = result.get("entry") if isinstance(result.get("entry"), dict) else {}
+        card["duration_seconds"] = int(entry.get("duration_seconds") or 0)
+        card["runs"] = [{
+            "drive": str(entry.get("drive") or card["drive"]),
+            "mode": str(entry.get("mode") or card["mode"]),
+            "started_at": int(entry.get("started_at") or 0),
+            "duration_seconds": int(entry.get("duration_seconds") or 0),
+            "ok": bool(entry.get("ok")),
+            "fragmentation_percent": entry.get("fragmentation_percent"),
+        }] if entry else []
+    return card
+
+
 def _call_worker(payload: dict[str, Any]) -> dict[str, Any]:
     return call_host_worker(
         payload,
@@ -89,7 +158,11 @@ class OsDiskDefragTool(BaseTool):
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
         }
-        return json.dumps(_call_worker(payload), ensure_ascii=False, default=str)
+        result = _call_worker(payload)
+        card = _build_disk_card(op, payload, result)
+        if card is not None:
+            result = {**result, "disk_card": card}
+        return json.dumps(result, ensure_ascii=False, default=str)
 
     async def _arun(self, **kwargs: Any) -> str:
         return self._run(**kwargs)

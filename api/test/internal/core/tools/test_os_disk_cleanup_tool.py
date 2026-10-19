@@ -109,3 +109,81 @@ def test_disk_cleanup_policy_scan_is_free_clean_requires_confirmation():
     assert policy.requires_confirmation("os_disk_cleanup", {"op": "clean"}) is True
     # 缺省（无入参）按高风险处理
     assert policy.requires_confirmation("os_disk_cleanup", None) is True
+
+
+def test_disk_cleanup_result_carries_disk_card(monkeypatch):
+    """扫描结果带 disk_card 声明：前端据此渲染「分类体积 + 勾选 + 清理」卡片。"""
+
+    def fake_call_worker(payload):
+        return {
+            "ok": True,
+            "op": "scan",
+            "total_bytes": 2048,
+            "total_files": 12,
+            "free_bytes_before": 4096,
+            "categories": [
+                {
+                    "id": "user_temp",
+                    "label": "用户临时文件",
+                    "description": "临时文件",
+                    "risk": "safe",
+                    "default_enabled": True,
+                    "bytes": 1024,
+                    "files": 10,
+                },
+                {
+                    "id": "report_pagefile",
+                    "label": "虚拟内存/休眠文件（只报告）",
+                    "description": "只报告",
+                    "risk": "report_only",
+                    "report_only": True,
+                    "default_enabled": True,
+                    "bytes": 1024,
+                    "files": 2,
+                },
+            ],
+        }
+
+    monkeypatch.setattr(module, "_call_worker", fake_call_worker)
+
+    result = json.loads(OsDiskCleanupTool()._run(op="scan"))
+
+    card = result["disk_card"]
+    assert card["kind"] == "cleanup"
+    assert card["op"] == "scan"
+    assert card["total_bytes"] == 2048
+    # 可清理分类默认勾选；只报告项永不勾选
+    assert card["items"][0]["selected"] is True
+    assert card["items"][1]["selected"] is False
+    assert card["items"][1]["report_only"] is True
+
+
+def test_disk_cleanup_clean_result_carries_result_summary(monkeypatch):
+    monkeypatch.setattr(
+        module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "op": "clean",
+            "deleted_files": 5,
+            "deleted_bytes": 512,
+            "failed_files": 1,
+            "locked_files": 1,
+            "categories": [],
+        },
+    )
+
+    result = json.loads(OsDiskCleanupTool()._run(op="clean", confirm=True))
+
+    assert result["disk_card"]["result"] == {
+        "deleted_files": 5,
+        "deleted_bytes": 512,
+        "failed_files": 1,
+        "locked_files": 1,
+    }
+
+
+def test_disk_cleanup_failed_result_has_no_disk_card(monkeypatch):
+    monkeypatch.setattr(module, "_call_worker", lambda payload: {"ok": False, "error": "boom"})
+    result = json.loads(OsDiskCleanupTool()._run(op="scan"))
+    assert "disk_card" not in result

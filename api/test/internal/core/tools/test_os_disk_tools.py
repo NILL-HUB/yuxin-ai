@@ -151,3 +151,160 @@ def test_disk_tools_policy_observation_ops_are_free():
     assert policy.requires_confirmation("os_app_mover", {"op": "move"}) is True
     assert policy.requires_confirmation("os_app_mover", {"op": "rollback"}) is True
     assert policy.requires_confirmation("os_disk_defrag", {"op": "optimize"}) is True
+
+
+def test_app_mover_scan_result_carries_disk_card(monkeypatch):
+    """搬家扫描结果带 disk_card：前端渲染候选程序 + 目标盘 + 勾选搬家。"""
+    monkeypatch.setattr(
+        mover_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "op": "scan",
+            "source_drive": "C:",
+            "drives": [
+                {"drive": "C:", "free_bytes": 100, "total_bytes": 200, "is_system_drive": True},
+                {"drive": "D:", "free_bytes": 300, "total_bytes": 400, "is_system_drive": False},
+            ],
+            "candidates": [
+                {
+                    "name": "Steam",
+                    "install_dir": r"C:\Program Files (x86)\Steam",
+                    "size_bytes": 1024,
+                    "link_state": "none",
+                    "running_processes": [],
+                },
+                {
+                    "name": "Photoshop",
+                    "install_dir": r"C:\Program Files\Adobe\Photoshop",
+                    "size_bytes": 2048,
+                    "link_state": "junction_ok",
+                    "running_processes": [],
+                },
+                {
+                    "name": "WPS",
+                    "install_dir": r"C:\Program Files (x86)\Kingsoft\WPS",
+                    "size_bytes": 512,
+                    "link_state": "none",
+                    "running_processes": [{"pid": 1, "name": "wps.exe"}],
+                },
+            ],
+            "rejected": [{"name": "Docker", "reason": "被系统服务引用"}],
+        },
+    )
+
+    result = json.loads(OsAppMoverTool()._run(op="scan", source_drive="C:"))
+    card = result["disk_card"]
+
+    assert card["kind"] == "mover"
+    assert [drive["drive"] for drive in card["drives"]] == ["C:", "D:"]
+    steam, photoshop, wps = card["items"]
+    assert steam["movable"] is True
+    # 已是链接 / 运行中的程序不可勾选，并带原因
+    assert photoshop["movable"] is False and "链接" in photoshop["reason"]
+    assert wps["movable"] is False and "运行" in wps["reason"]
+    assert card["rejected"][0]["name"] == "Docker"
+
+
+def test_app_mover_move_result_carries_disk_card(monkeypatch):
+    monkeypatch.setattr(
+        mover_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "op": "move",
+            "entry": {
+                "id": "mv-9",
+                "name": "Steam",
+                "src": r"C:\Program Files (x86)\Steam",
+                "dst": r"D:\软件搬家目录\Steam",
+                "size_bytes": 1024,
+            },
+        },
+    )
+
+    result = json.loads(
+        OsAppMoverTool()._run(
+            op="move",
+            install_dir=r"C:\Program Files (x86)\Steam",
+            target_root=r"D:\软件搬家目录",
+            confirm=True,
+        )
+    )
+
+    card = result["disk_card"]
+    assert card["op"] == "move"
+    assert card["result"]["move_id"] == "mv-9"
+    assert card["result"]["dst"] == r"D:\软件搬家目录\Steam"
+
+
+def test_app_mover_list_moves_result_carries_disk_card(monkeypatch):
+    monkeypatch.setattr(
+        mover_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "op": "list_moves",
+            "entries": [
+                {
+                    "id": "mv-1",
+                    "name": "绝区零",
+                    "src": r"C:\Program Files\miHoYo Launcher",
+                    "dst": r"D:\软件搬家目录\miHoYo Launcher",
+                    "size_bytes": 999,
+                    "status": "moved",
+                    "current_link_state": "junction_ok",
+                }
+            ],
+        },
+    )
+
+    result = json.loads(OsAppMoverTool()._run(op="list_moves"))
+    move = result["disk_card"]["moves"][0]
+    assert move["id"] == "mv-1"
+    assert move["link_state"] == "junction_ok"
+
+
+def test_disk_defrag_analyze_result_carries_disk_card(monkeypatch):
+    monkeypatch.setattr(
+        defrag_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "op": "analyze",
+            "volume": {"drive": "C:", "total_bytes": 100, "free_bytes": 50, "filesystem": "NTFS"},
+            "fragmentation_percent": 12.0,
+            "media_type": "ssd",
+            "recommendation": "固态盘：建议使用优化",
+        },
+    )
+
+    result = json.loads(OsDiskDefragTool()._run(op="analyze", drive="C:"))
+    card = result["disk_card"]
+
+    assert card["kind"] == "defrag"
+    assert card["drive"] == "C:"
+    assert card["fragmentation_percent"] == 12.0
+    assert card["media_type"] == "ssd"
+    assert card["volume"]["filesystem"] == "NTFS"
+
+
+def test_disk_defrag_needs_admin_card_keeps_hint(monkeypatch):
+    monkeypatch.setattr(
+        defrag_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "op": "analyze",
+            "volume": {"drive": "C:"},
+            "needs_admin": True,
+            "message": "碎片分析需要管理员权限",
+        },
+    )
+
+    result = json.loads(OsDiskDefragTool()._run(op="analyze", drive="C:"))
+    card = result["disk_card"]
+
+    assert card["needs_admin"] is True
+    # 无碎片率时保留可操作提示（前端据此禁用「开始优化」）
+    assert "管理员" in card["recommendation"]

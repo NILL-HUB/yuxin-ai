@@ -487,6 +487,7 @@ class FunctionCallAgent(BaseAgent):
         duration_ms: int = 0,
         user_action: dict | None = None,
         workbench: dict | None = None,
+        disk_card: dict | None = None,
     ) -> None:
         """发布用户面工具步骤进度（与 agent_action 同 event_id，原地更新 running→success/error）。
 
@@ -494,6 +495,8 @@ class FunctionCallAgent(BaseAgent):
         前端渲染成对话内可点击卡片（如平台登录扫码）。
         `workbench`：工具结果里声明的「可视化作业面」（如出片草稿）透传到进度载荷，
         前端据此打开右侧工作台对应作业面。
+        `disk_card`：工具结果里声明的「磁盘作业面板」（清理 / 软件搬家 / 磁盘整理）透传到
+        进度载荷，前端渲染成带现状数据与可选动作的卡片。
         """
         self.agent_queue_manager.publish(
             state["task_id"],
@@ -507,16 +510,20 @@ class FunctionCallAgent(BaseAgent):
                 duration_ms=duration_ms,
                 user_action=user_action,
                 workbench=workbench,
+                disk_card=disk_card,
             ),
         )
 
     @staticmethod
-    def _extract_result_declaration(tool_result: Any, key: str) -> dict | None:
-        """从工具结果 JSON 里取一个声明字段（``user_action`` / ``workbench`` 通用约定）。
+    def _extract_result_declaration(
+        tool_result: Any, key: str, *, discriminator: str = "type"
+    ) -> dict | None:
+        """从工具结果 JSON 里取一个声明字段（``user_action`` / ``workbench`` / ``disk_card`` 通用约定）。
 
-        约定：工具结果若含 ``{key: {"type": "...", ...}}``，视为一条「工具声明」，
-        由调用方提升到进度载荷 → 前端按 type 渲染（对话内卡片 / 右侧工作台作业面）。
-        工具侧只负责声明，不塞 UI 细节。
+        约定：工具结果若含 ``{key: {<discriminator>: "...", ...}}``，视为一条「工具声明」，
+        由调用方提升到进度载荷 → 前端按声明类型渲染（对话内卡片 / 右侧工作台作业面）。
+        工具侧只负责声明，不塞 UI 细节。`discriminator` 默认 ``type``；
+        `disk_card` 用 ``kind`` 作判别字段。
         """
         if not isinstance(tool_result, str):
             return None
@@ -532,7 +539,7 @@ class FunctionCallAgent(BaseAgent):
         if not isinstance(payload, dict):
             return None
         declaration = payload.get(key)
-        if isinstance(declaration, dict) and str(declaration.get("type") or "").strip():
+        if isinstance(declaration, dict) and str(declaration.get(discriminator) or "").strip():
             return declaration
         return None
 
@@ -555,6 +562,18 @@ class FunctionCallAgent(BaseAgent):
         （与 user_action 同一条「工具声明 → 前端渲染」机制）。
         """
         return cls._extract_result_declaration(tool_result, "workbench")
+
+    @classmethod
+    def _extract_disk_card(cls, tool_result: Any) -> dict | None:
+        """从工具结果 JSON 里取 `disk_card`（磁盘作业面板声明，不针对具体工具）。
+
+        约定：工具结果若含 `{"disk_card": {"kind": "cleanup|mover|defrag", ...}}`，
+        视为「本次磁盘作业有一个可视化面板」→ 前端渲染成带现状数据与可选动作的卡片
+        （分类体积 / 候选程序 / 碎片率 + 操作按钮），与 user_action 同一条机制。
+        以 `kind` 作为判别字段（user_action/workbench 用 `type`）。
+        """
+        declaration = cls._extract_result_declaration(tool_result, "disk_card", discriminator="kind")
+        return declaration
 
     def _tools_node(self, state: AgentState) -> AgentState:
         """工具执行节点"""
@@ -1144,6 +1163,8 @@ class FunctionCallAgent(BaseAgent):
                     user_action=self._extract_user_action(tool_result),
                     # 工具声明「可视化作业面」（如出片草稿）→ 前端打开右侧工作台
                     workbench=self._extract_workbench(tool_result),
+                    # 工具声明「磁盘作业面板」（清理/搬家/整理）→ 前端渲染现状 + 操作卡
+                    disk_card=self._extract_disk_card(tool_result),
                 )
 
             # 任务拆解卡：todo 是产品内待办唯一权威，成功执行后按**结果中的全量清单**
