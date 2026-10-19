@@ -110,19 +110,6 @@ USER_CASES = [
         """,
     ),
     (
-        "_fetch_recent_episodes",
-        """\
-        MATCH (e:Episode)
-        WHERE e.user_id = $user_id
-          AND (e.storage_tier IS NULL OR e.storage_tier IN ['hot', 'warm'])
-          AND coalesce(e.sensitivity, 'normal') <> 'confidential'
-          AND e.is_active <> false
-        RETURN e.summary AS summary, e.content AS content, e.created_at AS created_at
-        ORDER BY e.created_at DESC
-        LIMIT $limit
-        """,
-    ),
-    (
         "_fetch_tasks",
         """\
         MATCH (e:Entity)

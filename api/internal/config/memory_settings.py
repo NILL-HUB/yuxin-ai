@@ -178,7 +178,6 @@ class DigestConfig(BaseModel):
     # 各分项最大条目数
     profile_max_items: int = 5
     skills_max_items: int = 10
-    events_max_items: int = 10
     tasks_max_items: int = 5
     # 显式陈述分组渲染最大条目数（高默认值，实际不限量）
     explicit_max_items: int = 50

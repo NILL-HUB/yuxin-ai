@@ -109,20 +109,20 @@ def _digest_with_driver(monkeypatch):
 
 
 def test_digest_fetches_exclude_inactive_nodes(monkeypatch):
-    """近期事件 / 任务 / 实体画像 / 显式陈述四段查询都必须带 is_active 过滤。
+    """任务 / 实体画像 / 显式陈述三段查询都必须带 is_active 过滤。
 
     历史缺口（2026-10-12 实测）：软删 113 条情景后，Digest 仍渲染出已删内容
     （「每天22:00汇总…」），因为这几段只按 storage_tier/type 过滤。
+    2026-10-20：近期事件段已改为一句日记指引（不再查 Episode），故从本用例移除。
     """
     manager, driver = _digest_with_driver(monkeypatch)
     user_id = str(uuid4())
 
-    manager._fetch_recent_episodes(user_id)
     manager._fetch_tasks(user_id)
     manager._fetch_entity_profile(user_id)
     manager._fetch_explicit_memories(user_id)
 
-    assert driver.calls, "四段查询都应发起 Cypher"
+    assert driver.calls, "三段查询都应发起 Cypher"
     for cypher, _params in driver.calls:
         assert "is_active <> false" in cypher, f"缺少 is_active 过滤: {cypher[:80]}"
 

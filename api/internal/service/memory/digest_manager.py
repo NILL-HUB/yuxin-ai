@@ -585,58 +585,6 @@ class DigestManager:
             logger.warning("_fetch_memory_contents: 查询失败", exc_info=True)
             return ""
 
-    def _fetch_recent_episodes(self, owner_key: str) -> str:
-        """查近期事件（Episode 节点，storage_tier IN ['hot','warm'] 或 IS NULL）。
-
-        无数据返回 "暂无近期事件"。
-        """
-        driver = self._get_driver()
-        if driver is None:
-            return "暂无近期事件"
-
-        try:
-            owner = MemoryOwnerKey.parse(owner_key)
-            cypher = f"""
-            MATCH (e:Episode)
-            WHERE {owner.neo4j_filter_condition("e")}
-              AND (e.storage_tier IS NULL OR e.storage_tier IN ['hot', 'warm'])
-              AND coalesce(e.sensitivity, 'normal') <> 'confidential'
-              AND e.is_active <> false
-            RETURN e.summary AS summary, e.content AS content, e.created_at AS created_at
-            ORDER BY e.created_at DESC
-            LIMIT $limit
-            """
-            with driver.session() as session:
-                result = session.run(
-                    cypher,
-                    {"limit": settings.digest.events_max_items, **owner.neo4j_props()},
-                )
-                records = list(result)
-
-            if not records:
-                return "暂无近期事件"
-
-            lines = []
-            for record in records:
-                summary = record.get("summary") or record.get("content") or ""
-                created_at = record.get("created_at", "")
-                # 格式化时间
-                time_str = ""
-                if created_at:
-                    try:
-                        if isinstance(created_at, str):
-                            time_str = created_at[:16]
-                        else:
-                            time_str = str(created_at)[:16]
-                    except Exception:
-                        time_str = ""
-                lines.append(f"- [{time_str}] {summary[:100]}")
-
-            return "\n".join(lines) if lines else "暂无近期事件"
-        except Exception:
-            logger.warning("_fetch_recent_episodes: 查询失败", exc_info=True)
-            return "暂无近期事件"
-
     def _fetch_tasks(self, owner_key: str) -> str:
         """查任务状态（Entity 节点中 type='task'）。
 
