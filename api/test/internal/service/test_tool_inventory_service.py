@@ -313,3 +313,50 @@ def test_collect_includes_workflow_candidates():
     ]
     assert len(workflow_candidates) == 1
     assert workflow_candidates[0]["id"] == f"workflow:{wf.id}"
+
+
+def test_tool_subset_builder_keeps_injected_dataclass_fields():
+    """结构守卫：collector / policy_filter 是 DI 注入的 dataclass 字段。
+
+    2026-10-19 实测事故：删除一个静态方法（build_capability_index）时，把紧邻它、
+    位于 `build()` 之前的两个 dataclass 字段一起删了 → `build()` 抛 AttributeError，
+    上游 try/except 吞成 warning，**工具候选静默变空列表**（模型看不到任何工具，
+    也没有任何测试报错，因为测试都用替身注入）。这里显式锁住字段存在。
+    """
+    from internal.service.tool_inventory_service import CrossPoolToolSubsetBuilder
+
+    fields = getattr(CrossPoolToolSubsetBuilder, "__dataclass_fields__", {})
+    assert "collector" in fields, "collector 字段被删 → build() 会 AttributeError"
+    assert "policy_filter" in fields, "policy_filter 字段被删 → build_subset() 会 AttributeError"
+
+
+def test_build_uses_injected_collector_and_policy_filter():
+    """功能守卫：build() 必须真的走注入的 collector + policy_filter。"""
+    from internal.service.tool_inventory_service import CrossPoolToolSubsetBuilder
+
+    candidate = {
+        "id": "builtin:demo",
+        "name": "demo_tool",
+        "description": "示例工具",
+        "source_type": "builtin",
+        "metadata": {"tool_pool": "general", "allowed_agent_pools": []},
+    }
+
+    class _Collector:
+        def __init__(self):
+            self.calls = []
+
+        def collect(self, account_id):
+            self.calls.append(str(account_id))
+            return [candidate]
+
+    class _Filter:
+        def filter(self, candidates, *, allow_confirmation=False):
+            return {"candidates": list(candidates), "filtered_out_tools": []}
+
+    collector, policy_filter = _Collector(), _Filter()
+    built = CrossPoolToolSubsetBuilder(collector=collector, policy_filter=policy_filter).build(
+        ACCOUNT_ID
+    )
+    assert collector.calls == [str(ACCOUNT_ID)]
+    assert [c["name"] for c in built["candidates"]] == ["demo_tool"]

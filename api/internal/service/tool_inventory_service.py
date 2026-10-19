@@ -778,6 +778,13 @@ class ToolRanker:
 @inject
 @dataclass
 class CrossPoolToolSubsetBuilder:
+    # DI 注入的 dataclass 字段（不是自建实例）。
+    # 2026-10-19 删除 build_capability_index 时曾把这两行一并删掉（它们位于被删方法与
+    # build() 之间）→ build() 连续抛 AttributeError、工具候选静默变空列表。
+    # 恢复并前置；另加 test_tool_subset_builder_has_injected_fields 结构守卫。
+    collector: ToolCandidateCollector
+    policy_filter: ToolPolicyFilter
+
     def build(
         self,
         account_id: UUID,
