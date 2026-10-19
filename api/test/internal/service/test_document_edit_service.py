@@ -211,3 +211,101 @@ def test_edit_pdf_rejects_out_of_range_and_bad_position():
             _make_pdf_bytes(1),
             [{"op": "add_text", "page": 0, "text": "x", "position": "top-left"}],
         )
+
+
+# ---- docx 富文本格式 ----
+
+
+def test_docx_paragraph_format_roundtrip():
+    svc = _svc()
+    edited = svc.apply_edits(
+        "报告.docx",
+        _make_docx_bytes(),
+        [
+            {
+                "op": "set_paragraph_format",
+                "index": 1,
+                "alignment": "center",
+                "bold": True,
+                "color": "FF0000",
+                "size": 14,
+            }
+        ],
+    )
+
+    structure = svc.read_structure("报告.docx", edited)
+    target = next(p for p in structure["paragraphs"] if p["index"] == 1)
+    assert target["format"]["alignment"] == "center"
+    assert target["format"]["bold"] is True
+    assert target["format"]["color"] == "FF0000"
+    assert target["format"]["size"] == 14.0
+
+
+def test_docx_paragraph_format_rejects_bad_alignment():
+    svc = _svc()
+    with pytest.raises(ValidateErrorException):
+        svc.apply_edits(
+            "报告.docx",
+            _make_docx_bytes(),
+            [{"op": "set_paragraph_format", "index": 1, "alignment": "middle"}],
+        )
+
+
+# ---- pdf：正文视觉替换 + 高亮批注 ----
+
+
+def test_pdf_replace_text_and_highlight():
+    from pypdf import PdfReader
+
+    svc = _svc()
+    edited = svc.apply_edits(
+        "报告.pdf",
+        _make_pdf_bytes(1),
+        [
+            {"op": "replace_text", "page": 0, "find": "Page 1", "replace": "Page X"},
+            {
+                "op": "add_highlight",
+                "page": 0,
+                "x": 60,
+                "y": 740,
+                "width": 160,
+                "height": 22,
+                "color": "#FFEB3B",
+            },
+        ],
+    )
+
+    reader = PdfReader(io.BytesIO(edited))
+    assert reader.pages[0].get_contents() is not None
+    extracted = reader.pages[0].extract_text() or ""
+    # 视觉覆盖式替换：新文字可抽取；旧文字仍留在内容流（已知限制，不断言其消失）
+    assert "Page X" in extracted
+
+
+def test_pdf_replace_text_reports_missing_text():
+    svc = _svc()
+    with pytest.raises(ValidateErrorException):
+        svc.apply_edits(
+            "报告.pdf",
+            _make_pdf_bytes(1),
+            [{"op": "replace_text", "page": 0, "find": "不存在的文字"}],
+        )
+
+
+def test_pdf_highlight_rejects_invalid_rect():
+    svc = _svc()
+    with pytest.raises(ValidateErrorException):
+        svc.apply_edits(
+            "报告.pdf",
+            _make_pdf_bytes(1),
+            [
+                {
+                    "op": "add_highlight",
+                    "page": 0,
+                    "x": 10,
+                    "y": 10,
+                    "width": 0,
+                    "height": 10,
+                }
+            ],
+        )

@@ -38,11 +38,14 @@ class EditDocumentInput(BaseModel):
             "set_range{sheet?,start,values[][]} / append_row{sheet?,values[]} / "
             "add_sheet{name} / rename_sheet{sheet,new_name}；"
             "docx：replace_text{find,replace} / set_paragraph{index,text} / "
-            "append_paragraph{text} / set_table_cell{table_index,row,col,text}；"
+            "append_paragraph{text} / set_table_cell{table_index,row,col,text} / "
+            "set_paragraph_format{index,alignment?,bold?,italic?,underline?,color?,size?}；"
             "pptx：set_slide_title{slide,text} / set_slide_bullets{slide,bullets[]} / "
             "set_shape_text{slide,shape_index,text} / add_slide{title,bullets[]?,layout?} / "
             "delete_slide{slide}；pdf：delete_page{page} / move_page{from,to} / "
             "rotate_page{page,degrees} / add_text{page,text,position:header|footer|center,size?} / "
+            "replace_text{page,find,replace,color?}（视觉覆盖式改正文，原文字仍在内容流）/ "
+            "add_highlight{page,x,y,width,height,color?}（PDF 坐标，左下原点）/ "
             "set_metadata{title?,author?,subject?}；文本：set_content{content} / replace{find,replace}。"
         ),
     )
@@ -56,7 +59,8 @@ class EditDocumentTool(BaseTool):
     description: str = (
         "修改文件中心里的办公文档并保存为新版本（原始版本自动保留一版，可恢复）。"
         "必须先 read_document 读取内容并拿到 base_version，再按格式提供 ops。"
-        "支持 docx/xlsx/pptx/文本类；PDF 支持页级操作与叠加文字（不支持修改正文文字）。"
+        "支持 docx/xlsx/pptx/文本类；PDF 支持页级操作、正文文字视觉替换与高亮批注"
+        "（原文字仍保留在内容流，复制/搜索可能命中旧文本）。"
         "修改成功后右侧工作台会自动打开最新版本。"
     )
     args_schema: type[BaseModel] = EditDocumentInput

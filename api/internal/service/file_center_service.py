@@ -429,8 +429,7 @@ class FileCenterService:
     ) -> dict:
         """写入新的当前版本并清理被取代的中间版本（编辑写入的唯一内部入口）。"""
         previous_id = entry.upload_file_id
-        if entry.original_upload_file_id is None and previous_id is not None:
-            entry.original_upload_file_id = previous_id
+        original_missing = entry.original_upload_file_id is None
         upload_file = self.storage.upload_bytes(
             filename=filename,
             content=content,
@@ -438,6 +437,13 @@ class FileCenterService:
             mime_type=mime_type or None,
             folder="file-center-edits",
         )
+        # storage 层的 BaseService.create → auto_commit 提交后会 remove scoped session：
+        # 此时 entry 已是 detached，直接赋值不会落库（2026-10-19 真机验收实测：
+        # ops 返回成功但文件中心指针不变、编辑内容读不回来）。必须先 merge 回 session
+        # 再写指针——与 BaseService.update 的既有处理同源。
+        entry = db.session.merge(entry)
+        if original_missing and previous_id is not None:
+            entry.original_upload_file_id = previous_id
         entry.upload_file_id = upload_file.id
         db.session.commit()
 

@@ -143,9 +143,29 @@ export default {
     dirty: '{count} change(s)',
     truncated: 'Paragraphs/tables beyond the display limit are not loaded; ask Xiaoyu to process the rest.',
     empty: 'This document has no displayable paragraphs',
+    alignLeft: 'Align left',
+    alignCenter: 'Align center',
+    alignRight: 'Align right',
+    bold: 'Bold',
+    italic: 'Italic',
+    underline: 'Underline',
+    color: 'Color',
+    size: 'Font size',
   },
   pdf: {
     page: 'Page {n}',
+    loading: 'Rendering page…',
+    previewUnavailable:
+      'Preview rendering is unavailable (page operations and replacement still work).',
+    replaceFindPlaceholder: 'Text to find',
+    replaceWithPlaceholder: 'Replace with',
+    replaceAction: 'Replace',
+    replaceHint:
+      'Text replacement is a visual overlay (block-level, applied after saving); the original text stays in the content stream.',
+    highlightHint:
+      'Drag on the page to select a highlight area; it is written into the PDF after saving.',
+    highlightDisabled:
+      'Highlight selection is unavailable on rotated pages or before the preview is ready.',
     deletePage: 'Delete page',
     moveUp: 'Move up',
     moveDown: 'Move down',

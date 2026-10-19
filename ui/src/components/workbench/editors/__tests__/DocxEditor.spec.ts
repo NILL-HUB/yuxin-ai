@@ -77,4 +77,28 @@ describe('DocxEditor', () => {
     const ops = wrapper.emitted('save')![0][0] as Array<Record<string, unknown>>
     expect(ops).toContainEqual({ op: 'append_paragraph', text: '结语' })
   })
+
+  it('emits set_paragraph_format for alignment, bold and color changes', async () => {
+    const wrapper = mount(DocxEditor, { props: { structure } })
+
+    const firstBlock = wrapper.findAll('.docx-block')[0]
+    const buttons = firstBlock.findAll('button.docx-fmt')
+    // 按钮顺序：左 / 中 / 右 / B / I / U
+    await buttons[1].trigger('click')
+    await buttons[3].trigger('click')
+    const colorInput = firstBlock.find('input[type="color"]')
+    ;(colorInput.element as HTMLInputElement).value = '#ff0000'
+    await colorInput.trigger('change')
+
+    await wrapper.find('[data-test="docx-save"]').trigger('click')
+
+    const ops = wrapper.emitted('save')![0][0] as Array<Record<string, unknown>>
+    expect(ops).toContainEqual({
+      op: 'set_paragraph_format',
+      index: 0,
+      alignment: 'center',
+      bold: true,
+      color: 'FF0000',
+    })
+  })
 })

@@ -186,6 +186,10 @@ class _FakeStorage:
         )
         db.session.add(record)
         db.session.commit()
+        # 模拟真实 storage 的副作用：BaseService.create 的 auto_commit 提交后会
+        # remove scoped session——调用方持有的 ORM 对象会变成 detached（2026-10-19
+        # 真机验收实测：不处理会导致 entry 指针更新静默丢失）。
+        db.session.remove()
         return record
 
     def download_file(self, key, target_file_path, backend=None):

@@ -18,11 +18,11 @@ const structure = {
 const baseProps = { structure, url: 'https://example.com/a.pdf' }
 
 describe('PdfEditor', () => {
-  it('renders the page list and a page-anchored preview', () => {
+  it('renders the page list and a canvas preview surface', () => {
     const wrapper = mount(PdfEditor, { props: baseProps })
 
     expect(wrapper.findAll('.pdf-page-item')).toHaveLength(2)
-    expect(wrapper.find('iframe').attributes('src')).toContain('#page=1')
+    expect(wrapper.find('[data-test="pdf-canvas"]').exists()).toBe(true)
   })
 
   it('emits delete_page and rotate_page ops', async () => {
@@ -60,6 +60,23 @@ describe('PdfEditor', () => {
       text: '机密',
       position: 'header',
       size: 14,
+    })
+  })
+
+  it('emits replace_text ops for body text replacement', async () => {
+    const wrapper = mount(PdfEditor, { props: baseProps })
+
+    await wrapper.find('[data-test="pdf-replace-find"]').setValue('Page 1')
+    await wrapper.find('[data-test="pdf-replace-to"]').setValue('Page X')
+    await wrapper.find('[data-test="pdf-replace"]').trigger('click')
+    await wrapper.find('[data-test="pdf-save"]').trigger('click')
+
+    const ops = wrapper.emitted('save')![0][0] as Array<Record<string, unknown>>
+    expect(ops).toContainEqual({
+      op: 'replace_text',
+      page: 0,
+      find: 'Page 1',
+      replace: 'Page X',
     })
   })
 })

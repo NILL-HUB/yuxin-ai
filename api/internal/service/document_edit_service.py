@@ -99,7 +99,12 @@ class DocumentEditService:
                 continue
             style = getattr(getattr(paragraph, "style", None), "name", "") or ""
             paragraphs.append(
-                {"index": index, "style": style, "text": text[:MAX_CELL_CHARS * 10]}
+                {
+                    "index": index,
+                    "style": style,
+                    "text": text[:MAX_CELL_CHARS * 10],
+                    "format": self._docx_paragraph_format(paragraph),
+                }
             )
         tables = []
         for table_index, table in enumerate(document.tables[:MAX_DOCX_TABLES]):
@@ -122,6 +127,41 @@ class DocumentEditService:
             "paragraphs": paragraphs[:MAX_DOCX_PARAGRAPHS],
             "tables": tables,
             "truncated": len(paragraphs) > MAX_DOCX_PARAGRAPHS,
+        }
+
+    @staticmethod
+    def _docx_paragraph_format(paragraph: Any) -> dict[str, Any]:
+        """段落格式回显（对齐 + 首个非空 run 的字符格式）——供前端富文本工具条。"""
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+        alignment = getattr(paragraph, "alignment", None)
+        alignment_name = {
+            WD_ALIGN_PARAGRAPH.LEFT: "left",
+            WD_ALIGN_PARAGRAPH.CENTER: "center",
+            WD_ALIGN_PARAGRAPH.RIGHT: "right",
+            WD_ALIGN_PARAGRAPH.JUSTIFY: "justify",
+        }.get(alignment, "left")
+        runs = [run for run in paragraph.runs if str(run.text or "").strip()]
+        first = runs[0] if runs else (paragraph.runs[0] if paragraph.runs else None)
+        color = ""
+        size = None
+        if first is not None:
+            try:
+                rgb = first.font.color.rgb if first.font.color else None
+                color = str(rgb) if rgb else ""
+            except Exception:  # noqa: BLE001
+                color = ""
+            try:
+                size = float(first.font.size.pt) if first.font.size else None
+            except Exception:  # noqa: BLE001
+                size = None
+        return {
+            "alignment": alignment_name,
+            "bold": bool(getattr(first, "bold", False)),
+            "italic": bool(getattr(first, "italic", False)),
+            "underline": bool(getattr(first, "underline", False)),
+            "color": color,
+            "size": size,
         }
 
     def _read_xlsx(self, content: bytes) -> dict[str, Any]:
@@ -296,6 +336,13 @@ class DocumentEditService:
                 self._set_paragraph_text(document.paragraphs[index], str(op.get("text") or ""))
             elif kind == "append_paragraph":
                 document.add_paragraph(str(op.get("text") or ""))
+            elif kind == "set_paragraph_format":
+                index = int(op.get("index", -1))
+                if not (0 <= index < len(document.paragraphs)):
+                    raise ValidateErrorException(
+                        f"段落索引越界：{index}（共 {len(document.paragraphs)} 段）"
+                    )
+                self._apply_docx_paragraph_format(document.paragraphs[index], op)
             elif kind == "set_table_cell":
                 table_index = int(op.get("table_index", -1))
                 if not (0 <= table_index < len(document.tables)):
@@ -355,6 +402,45 @@ class DocumentEditService:
                 run.text = ""
         else:
             paragraph.add_run(text)
+
+    @staticmethod
+    def _apply_docx_paragraph_format(paragraph: Any, op: dict[str, Any]) -> None:
+        """应用段落级富文本格式：对齐 + 全段 run 的粗体/斜体/下划线/颜色/字号。"""
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.shared import Pt, RGBColor
+
+        alignment = op.get("alignment")
+        if alignment is not None:
+            mapping = {
+                "left": WD_ALIGN_PARAGRAPH.LEFT,
+                "center": WD_ALIGN_PARAGRAPH.CENTER,
+                "right": WD_ALIGN_PARAGRAPH.RIGHT,
+                "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+            }
+            key = str(alignment).strip().lower()
+            if key not in mapping:
+                raise ValidateErrorException(
+                    "alignment 仅支持 left / center / right / justify"
+                )
+            paragraph.alignment = mapping[key]
+
+        runs = list(paragraph.runs) or [paragraph.add_run("")]
+        for run in runs:
+            if "bold" in op:
+                run.bold = bool(op.get("bold"))
+            if "italic" in op:
+                run.italic = bool(op.get("italic"))
+            if "underline" in op:
+                run.underline = bool(op.get("underline"))
+            color = op.get("color")
+            if color:
+                hex_value = str(color).lstrip("#").strip().upper()
+                if len(hex_value) != 6:
+                    raise ValidateErrorException("color 需为 6 位十六进制（如 FF0000）")
+                run.font.color.rgb = RGBColor.from_string(hex_value)
+            size = op.get("size")
+            if size:
+                run.font.size = Pt(float(size))
 
     # ---- xlsx ----
 
@@ -524,6 +610,8 @@ class DocumentEditService:
                     raise ValidateErrorException(
                         f"页码越界：{index}（共 {len(pages)} 页）"
                     )
+                if len(pages) <= 1:
+                    raise ValidateErrorException("不能删除最后一页（至少保留一页）")
                 pages.pop(index)
             elif kind == "move_page":
                 source = int(op.get("from", -1))
@@ -550,6 +638,30 @@ class DocumentEditService:
                         f"页码越界：{index}（共 {len(pages)} 页）"
                     )
                 self._merge_pdf_text_overlay(pages[index], op)
+            elif kind == "replace_text":
+                index = int(op.get("page", -1))
+                if not (0 <= index < len(pages)):
+                    raise ValidateErrorException(
+                        f"页码越界：{index}（共 {len(pages)} 页）"
+                    )
+                find = str(op.get("find") or "")
+                if not find:
+                    raise ValidateErrorException("replace_text 需要 find")
+                replaced = self._replace_pdf_page_text(
+                    pages[index],
+                    find,
+                    str(op.get("replace") or ""),
+                    color=str(op.get("color") or ""),
+                )
+                if replaced == 0:
+                    raise ValidateErrorException(f"第 {index + 1} 页未找到文本：{find}")
+            elif kind == "add_highlight":
+                index = int(op.get("page", -1))
+                if not (0 <= index < len(pages)):
+                    raise ValidateErrorException(
+                        f"页码越界：{index}（共 {len(pages)} 页）"
+                    )
+                self._add_pdf_highlight(pages[index], op)
             elif kind == "set_metadata":
                 for key in ("title", "author", "subject"):
                     value = op.get(key)
@@ -623,6 +735,133 @@ class DocumentEditService:
         buffer.seek(0)
         overlay_page = PdfReader(buffer).pages[0]
         page.merge_page(overlay_page)
+
+    @staticmethod
+    def _replace_pdf_page_text(page: Any, find: str, replace: str, *, color: str = "") -> int:
+        """**视觉覆盖式**替换 PDF 正文文字：按文本块坐标覆盖原内容并写入新文字。
+
+        实现：pypdf `extract_text(visitor_text=...)` 收集文本块坐标与字号 → reportlab
+        画白色矩形覆盖 → 在原位置写入替换后的整块文本。
+
+        已知限制（明确）：只按“文本块”粒度工作（报告类单行文本块效果好；多栏/复杂排版
+        位置可能不准）；原文字仍保留在内容流中（复制/搜索仍可能命中旧文本）；旋转页
+        不保证坐标正确。彻底改正文需商用 PDF 内核（见 2026-10-19 评估）。
+        """
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+        from reportlab.pdfgen import canvas as pdf_canvas
+
+        blocks: list[dict[str, Any]] = []
+
+        def _visitor(text: str, cm: Any, tm: Any, font_dict: Any, font_size: float) -> None:
+            if not text or find not in text:
+                return
+            try:
+                x = float(tm[4])
+                y = float(tm[5])
+                size = float(font_size or 0) or abs(float(tm[3] or 12)) or 12.0
+            except Exception:  # noqa: BLE001
+                return
+            blocks.append({"text": text, "x": x, "y": y, "size": size})
+
+        try:
+            page.extract_text(visitor_text=_visitor)
+        except Exception:  # noqa: BLE001 - 抽取失败则不替换（调用方报未找到）
+            return 0
+        if not blocks:
+            return 0
+
+        try:
+            pdfmetrics.registerFont(UnicodeCIDFont(_PDF_CJK_FONT))
+        except Exception:  # noqa: BLE001
+            pass
+
+        text_color = (color or "").strip().lstrip("#")
+        rgb = (0.1, 0.1, 0.1)
+        if len(text_color) == 6:
+            try:
+                rgb = (
+                    int(text_color[0:2], 16) / 255.0,
+                    int(text_color[2:4], 16) / 255.0,
+                    int(text_color[4:6], 16) / 255.0,
+                )
+            except ValueError:
+                rgb = (0.1, 0.1, 0.1)
+
+        width = float(page.mediabox.width)
+        height = float(page.mediabox.height)
+        buffer = io.BytesIO()
+        overlay = pdf_canvas.Canvas(buffer, pagesize=(width, height))
+        for block in blocks:
+            size = max(float(block["size"]), 6.0)
+            original = str(block["text"])
+            new_text = original.replace(find, replace)
+            text_width = pdfmetrics.stringWidth(original, _PDF_CJK_FONT, size)
+            # 先覆盖原文字（白底），再写替换后的整块文本
+            overlay.setFillColorRGB(1, 1, 1)
+            overlay.rect(
+                block["x"] - 1,
+                block["y"] - size * 0.35,
+                text_width + 4,
+                size * 1.55,
+                stroke=0,
+                fill=1,
+            )
+            overlay.setFillColorRGB(*rgb)
+            overlay.setFont(_PDF_CJK_FONT, size)
+            overlay.drawString(block["x"], block["y"], new_text)
+        overlay.save()
+        buffer.seek(0)
+        from pypdf import PdfReader
+        page.merge_page(PdfReader(buffer).pages[0])
+        return len(blocks)
+
+    @staticmethod
+    def _add_pdf_highlight(page: Any, op: dict[str, Any]) -> None:
+        """在页面指定矩形区域叠加半透明高亮（PDF 坐标：左下原点，单位 pt）。"""
+        from reportlab.pdfgen import canvas as pdf_canvas
+
+        try:
+            x = float(op.get("x"))
+            y = float(op.get("y"))
+            rect_width = float(op.get("width"))
+            rect_height = float(op.get("height"))
+        except (TypeError, ValueError):
+            raise ValidateErrorException(
+                "add_highlight 需要数值 x / y / width / height（PDF 坐标）"
+            ) from None
+        if rect_width <= 0 or rect_height <= 0:
+            raise ValidateErrorException("add_highlight 的 width / height 必须大于 0")
+
+        color = str(op.get("color") or "#FFEB3B").strip().lstrip("#")
+        try:
+            rgb = (
+                int(color[0:2], 16) / 255.0,
+                int(color[2:4], 16) / 255.0,
+                int(color[4:6], 16) / 255.0,
+            )
+        except Exception:  # noqa: BLE001
+            rgb = (1.0, 0.92, 0.23)
+
+        page_width = float(page.mediabox.width)
+        page_height = float(page.mediabox.height)
+        buffer = io.BytesIO()
+        overlay = pdf_canvas.Canvas(buffer, pagesize=(page_width, page_height))
+        overlay.saveState()
+        try:
+            overlay.setFillColorRGB(*rgb, alpha=0.35)  # type: ignore[call-arg]
+        except TypeError:
+            overlay.setFillColorRGB(*rgb)
+            try:
+                overlay.setFillAlpha(0.35)
+            except Exception:  # noqa: BLE001
+                pass
+        overlay.rect(x, y, rect_width, rect_height, stroke=0, fill=1)
+        overlay.restoreState()
+        overlay.save()
+        buffer.seek(0)
+        from pypdf import PdfReader
+        page.merge_page(PdfReader(buffer).pages[0])
 
     @staticmethod
     def _find_body_placeholder(slide: Any):

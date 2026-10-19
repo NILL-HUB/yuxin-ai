@@ -2,13 +2,18 @@
 /**
  * PDF 可视化编辑器——自研扩展包（2026-10-19）。
  *
- * 能力边界（与 2026-10-19 评估一致）：**页级操作 + 叠加文字**——删除 / 上移下移 /
- * 旋转 / 页眉页脚居中叠加文字 / 元数据；**不支持修改正文文字**（需商用栈）。
- * 保存不生成二进制：提交操作序列（delete_page / move_page / rotate_page / add_text /
- * set_metadata），由后端 pypdf + reportlab 按序应用（与「让小钰改」同一版本链）。
+ * 能力：页级操作（删除/重排/旋转）、页眉页脚居中叠加文字、**正文文字视觉替换**
+ * （按文本块坐标覆盖）、**高亮批注框选**（canvas 上拖拽）、元数据。
+ *
+ * 渲染：使用 vendored 的 pdf.js ESM（`public/pdfjs/pdf.min.mjs`，随项目静态资源分发），
+ * 不新增 npm 依赖；据此在 canvas 上绘制页面并支持坐标框选。保存只提交结构化 ops，
+ * 由后端 pypdf + reportlab 应用（与「让小钰改」同一版本链）。
+ *
+ * 边界：视觉覆盖式替换不改原内容流（复制/搜索仍可能命中旧文本）；旋转页上暂不支持框选。
  */
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { getErrorMessage } from '@/utils/error'
 
 type PdfPage = {
   index: number
@@ -31,15 +36,34 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 type Position = 'header' | 'footer' | 'center'
+type LocalHighlight = { page: number; x: number; y: number; width: number; height: number }
 
 const originalPages = computed<PdfPage[]>(() => props.structure.pages || [])
-/** 本地页列表（originalIndex + 本地累计旋转，仅用于显示与索引） */
 const localPages = ref<Array<{ originalIndex: number; rotation: number }>>([])
 const selected = ref(0)
 const ops = ref<Record<string, unknown>[]>([])
 const textInput = ref('')
 const position = ref<Position>('footer')
 const textSize = ref(14)
+const highlights = ref<LocalHighlight[]>([])
+const replaceFind = ref('')
+const replaceTo = ref('')
+
+// pdf.js 渲染状态（vendored 静态资源）
+const pdfjsLib = ref<any>(null)
+const pdfDoc = ref<any>(null)
+const pdfLoading = ref(false)
+const renderError = ref('')
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const wrapRef = ref<HTMLElement | null>(null)
+const viewportScale = ref(1)
+const pageSizePt = ref({ width: 0, height: 0 })
+const currentRotation = ref(0)
+const selection = ref<{ x: number; y: number; w: number; h: number } | null>(null)
+const dragging = ref(false)
+let dragStart: { x: number; y: number } | null = null
+
+const baseUrl = computed(() => import.meta.env.BASE_URL || '/')
 
 const resetLocal = (pages: PdfPage[]) => {
   localPages.value = pages.map((page) => ({
@@ -48,18 +72,182 @@ const resetLocal = (pages: PdfPage[]) => {
   }))
   selected.value = 0
   ops.value = []
+  highlights.value = []
+  selection.value = null
 }
 
 resetLocal(originalPages.value)
 
 const current = computed(() => localPages.value[selected.value] || null)
 const pendingCount = computed(() => ops.value.length)
+const canHighlight = computed(
+  () => Boolean(pdfDoc.value) && currentRotation.value % 360 === 0 && !pdfLoading.value,
+)
 
-const previewSrc = computed(() => {
+/** 动态加载 vendored pdf.js（ESM，运行时从静态目录取，不进打包图）。
+ *  用 .js 扩展名而非 .mjs：nginx mime.types 无 mjs，会以 octet-stream 返回导致 ESM 不执行。 */
+const loadPdfJs = async () => {
+  if (pdfjsLib.value) return pdfjsLib.value
+  const base = baseUrl.value
+  const module = await import(/* @vite-ignore */ `${base}pdfjs/pdf.min.js`)
+  module.GlobalWorkerOptions.workerSrc = `${base}pdfjs/pdf.worker.min.js`
+  pdfjsLib.value = module
+  return module
+}
+
+const renderCurrent = async () => {
+  const doc = pdfDoc.value
+  const canvas = canvasRef.value
+  const page = current.value
+  if (!doc || !canvas || !page) return
+  try {
+    const pdfPage = await doc.getPage(page.originalIndex + 1)
+    currentRotation.value = Number(pdfPage.rotate || 0) % 360
+    const baseViewport = pdfPage.getViewport({ scale: 1 })
+    const containerWidth = wrapRef.value?.clientWidth || 560
+    const scale = Math.min(Math.max(containerWidth / baseViewport.width, 0.4), 1.8)
+    viewportScale.value = scale
+    pageSizePt.value = { width: baseViewport.width, height: baseViewport.height }
+    const dpr = window.devicePixelRatio || 1
+    const viewport = pdfPage.getViewport({ scale: scale * dpr })
+    canvas.width = Math.floor(viewport.width)
+    canvas.height = Math.floor(viewport.height)
+    canvas.style.width = `${viewport.width / dpr}px`
+    canvas.style.height = `${viewport.height / dpr}px`
+    const context = canvas.getContext('2d')
+    if (!context) return
+    await pdfPage.render({ canvasContext: context, viewport }).promise
+    drawOverlays()
+  } catch (error) {
+    renderError.value = getErrorMessage(error, t('workbench.pdf.previewUnavailable'))
+  }
+}
+
+const loadDocument = async () => {
   const url = String(props.url || '').split('#')[0]
-  if (!url || !current.value) return ''
-  return `${url}#page=${current.value.originalIndex + 1}&zoom=page-fit&toolbar=0&navpanes=0`
+  if (!url) {
+    renderError.value = t('workbench.pdf.previewUnavailable')
+    return
+  }
+  pdfLoading.value = true
+  renderError.value = ''
+  try {
+    const lib = await loadPdfJs()
+    pdfDoc.value = await lib.getDocument({
+      url,
+      cMapUrl: `${baseUrl.value}pdfjs/cmaps/`,
+      cMapPacked: true,
+      standardFontDataUrl: `${baseUrl.value}pdfjs/standard_fonts/`,
+    }).promise
+    await renderCurrent()
+  } catch (error) {
+    renderError.value = getErrorMessage(error, t('workbench.pdf.previewUnavailable'))
+  } finally {
+    pdfLoading.value = false
+  }
+}
+
+/** 在 canvas 上叠加：已提交的本地高亮 + 拖动中的选择框 */
+const drawOverlays = () => {
+  const canvas = canvasRef.value
+  const context = canvas?.getContext('2d')
+  if (!canvas || !context || !pageSizePt.value.height) return
+  const dpr = window.devicePixelRatio || 1
+  const scale = viewportScale.value * dpr
+  const pageHeight = pageSizePt.value.height
+  context.save()
+  for (const item of highlights.value) {
+    if (item.page !== selected.value) continue
+    const px = item.x * scale
+    const py = (pageHeight - (item.y + item.height)) * scale
+    context.fillStyle = 'rgba(255, 235, 59, 0.35)'
+    context.fillRect(px, py, item.width * scale, item.height * scale)
+  }
+  if (selection.value) {
+    const sel = selection.value
+    context.fillStyle = 'rgba(45, 107, 255, 0.12)'
+    context.fillRect(sel.x * dpr, sel.y * dpr, sel.w * dpr, sel.h * dpr)
+    context.strokeStyle = '#2d6bff'
+    context.lineWidth = 1.5
+    context.strokeRect(sel.x * dpr, sel.y * dpr, sel.w * dpr, sel.h * dpr)
+  }
+  context.restore()
+}
+
+const toCanvasPoint = (event: PointerEvent): { x: number; y: number } | null => {
+  const canvas = canvasRef.value
+  if (!canvas) return null
+  const rect = canvas.getBoundingClientRect()
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+}
+
+const onPointerDown = (event: PointerEvent) => {
+  if (!canHighlight.value) return
+  const point = toCanvasPoint(event)
+  if (!point) return
+  event.preventDefault()
+  dragging.value = true
+  dragStart = point
+  selection.value = { x: point.x, y: point.y, w: 0, h: 0 }
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', onPointerUp, { once: true })
+}
+
+const onPointerMove = (event: PointerEvent) => {
+  if (!dragging.value || !dragStart) return
+  const point = toCanvasPoint(event)
+  if (!point) return
+  selection.value = {
+    x: Math.min(dragStart.x, point.x),
+    y: Math.min(dragStart.y, point.y),
+    w: Math.abs(point.x - dragStart.x),
+    h: Math.abs(point.y - dragStart.y),
+  }
+  drawOverlays()
+}
+
+const onPointerUp = () => {
+  window.removeEventListener('pointermove', onPointerMove)
+  if (!dragging.value || !selection.value) {
+    dragging.value = false
+    selection.value = null
+    return
+  }
+  const sel = selection.value
+  dragging.value = false
+  if (sel.w < 6 || sel.h < 6) {
+    selection.value = null
+    drawOverlays()
+    return
+  }
+  const scale = viewportScale.value || 1
+  const highlight: LocalHighlight = {
+    page: selected.value,
+    x: sel.x / scale,
+    y: pageSizePt.value.height - (sel.y + sel.h) / scale,
+    width: sel.w / scale,
+    height: sel.h / scale,
+  }
+  highlights.value = [...highlights.value, highlight]
+  ops.value = [...ops.value, { op: 'add_highlight', ...highlight }]
+  selection.value = null
+  drawOverlays()
+}
+
+onMounted(() => {
+  void loadDocument()
+  window.addEventListener('resize', onWindowResize)
 })
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('pointermove', onPointerMove)
+})
+watch(() => props.url, () => void loadDocument())
+watch(selected, () => void renderCurrent())
+
+const onWindowResize = () => {
+  void renderCurrent()
+}
 
 const selectPage = (index: number) => {
   selected.value = index
@@ -67,6 +255,7 @@ const selectPage = (index: number) => {
 
 const deleteCurrent = () => {
   if (!current.value) return
+  if (localPages.value.length <= 1) return
   ops.value = [...ops.value, { op: 'delete_page', page: selected.value }]
   localPages.value = localPages.value.filter((_, index) => index !== selected.value)
   selected.value = Math.max(0, Math.min(selected.value, localPages.value.length - 1))
@@ -75,10 +264,7 @@ const deleteCurrent = () => {
 const moveCurrent = (delta: -1 | 1) => {
   const target = selected.value + delta
   if (target < 0 || target >= localPages.value.length) return
-  ops.value = [
-    ...ops.value,
-    { op: 'move_page', from: selected.value, to: target },
-  ]
+  ops.value = [...ops.value, { op: 'move_page', from: selected.value, to: target }]
   const next = [...localPages.value]
   const [item] = next.splice(selected.value, 1)
   next.splice(target, 0, item)
@@ -88,10 +274,7 @@ const moveCurrent = (delta: -1 | 1) => {
 
 const rotateCurrent = (degrees: 90 | -90) => {
   if (!current.value) return
-  ops.value = [
-    ...ops.value,
-    { op: 'rotate_page', page: selected.value, degrees },
-  ]
+  ops.value = [...ops.value, { op: 'rotate_page', page: selected.value, degrees }]
   localPages.value = localPages.value.map((page, index) =>
     index === selected.value ? { ...page, rotation: page.rotation + degrees } : page,
   )
@@ -113,8 +296,20 @@ const addText = () => {
   textInput.value = ''
 }
 
+const replaceText = () => {
+  const find = replaceFind.value.trim()
+  if (!find || !current.value) return
+  ops.value = [
+    ...ops.value,
+    { op: 'replace_text', page: selected.value, find, replace: replaceTo.value },
+  ]
+  replaceFind.value = ''
+  replaceTo.value = ''
+}
+
 const reset = () => {
   resetLocal(originalPages.value)
+  void renderCurrent()
 }
 
 const submit = () => {
@@ -150,9 +345,7 @@ const submit = () => {
         {{ t('workbench.pdf.cancel') }}
       </button>
     </div>
-    <p v-if="structure.truncated" class="pdf-hint">
-      {{ t('workbench.pdf.truncated') }}
-    </p>
+    <p v-if="structure.truncated" class="pdf-hint">{{ t('workbench.pdf.truncated') }}</p>
     <div class="pdf-body">
       <aside class="pdf-pages">
         <button
@@ -164,16 +357,19 @@ const submit = () => {
           @click="selectPage(index)"
         >
           <span class="pdf-page-no">{{ t('workbench.pdf.page', { n: index + 1 }) }}</span>
-          <span v-if="page.rotation" class="pdf-page-rot">
-            {{ page.rotation }}°
-          </span>
+          <span v-if="page.rotation" class="pdf-page-rot">{{ page.rotation }}°</span>
         </button>
         <p v-if="!localPages.length" class="pdf-hint">{{ t('workbench.pdf.empty') }}</p>
       </aside>
 
       <section class="pdf-main">
         <div class="pdf-actions">
-          <button type="button" class="pdf-btn" @click="deleteCurrent">
+          <button
+            type="button"
+            class="pdf-btn"
+            :disabled="localPages.length <= 1"
+            @click="deleteCurrent"
+          >
             {{ t('workbench.pdf.deletePage') }}
           </button>
           <button type="button" class="pdf-btn" @click="moveCurrent(-1)">
@@ -189,6 +385,26 @@ const submit = () => {
             {{ t('workbench.pdf.rotateRight') }}
           </button>
         </div>
+        <div class="pdf-actions">
+          <input
+            v-model="replaceFind"
+            type="text"
+            class="pdf-text-input"
+            :placeholder="t('workbench.pdf.replaceFindPlaceholder')"
+            data-test="pdf-replace-find"
+          />
+          <input
+            v-model="replaceTo"
+            type="text"
+            class="pdf-text-input"
+            :placeholder="t('workbench.pdf.replaceWithPlaceholder')"
+            data-test="pdf-replace-to"
+          />
+          <button type="button" class="pdf-btn" data-test="pdf-replace" @click="replaceText">
+            {{ t('workbench.pdf.replaceAction') }}
+          </button>
+        </div>
+        <p class="pdf-hint">{{ t('workbench.pdf.replaceHint') }}</p>
         <div class="pdf-actions">
           <input
             v-model="textInput"
@@ -207,8 +423,20 @@ const submit = () => {
             {{ t('workbench.pdf.addText') }}
           </button>
         </div>
-        <p class="pdf-hint">{{ t('workbench.pdf.previewHint') }}</p>
-        <iframe v-if="previewSrc" :src="previewSrc" class="pdf-preview" title="PDF preview" />
+        <p class="pdf-hint">
+          {{ canHighlight ? t('workbench.pdf.highlightHint') : t('workbench.pdf.highlightDisabled') }}
+        </p>
+        <div ref="wrapRef" class="pdf-canvas-wrap">
+          <canvas
+            ref="canvasRef"
+            class="pdf-canvas"
+            :class="{ 'is-hidden': !pdfDoc }"
+            data-test="pdf-canvas"
+            @pointerdown="onPointerDown"
+          />
+          <p v-if="pdfLoading" class="pdf-hint">{{ t('workbench.pdf.loading') }}</p>
+          <p v-else-if="renderError" class="pdf-hint pdf-hint-error">{{ renderError }}</p>
+        </div>
       </section>
     </div>
   </div>
@@ -259,6 +487,9 @@ const submit = () => {
   font-size: 12px;
   color: var(--aicss-text-2, #6b7280);
 }
+.pdf-hint-error {
+  color: var(--aicss-danger, #dc2626);
+}
 .pdf-body {
   flex: 1;
   min-height: 0;
@@ -301,6 +532,7 @@ const submit = () => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: auto;
 }
 .pdf-actions {
   display: flex;
@@ -330,12 +562,24 @@ const submit = () => {
 .pdf-size {
   width: 64px;
 }
-.pdf-preview {
-  flex: 1;
-  min-height: 240px;
-  width: 100%;
+.pdf-canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
   border: 1px solid var(--aicss-border, #e5e7eb);
   border-radius: 8px;
   background: var(--aicss-surface-2, #f3f4f6);
+}
+.pdf-canvas {
+  max-width: 100%;
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+  cursor: crosshair;
+  touch-action: none;
+}
+.pdf-canvas.is-hidden {
+  display: none;
 }
 </style>
