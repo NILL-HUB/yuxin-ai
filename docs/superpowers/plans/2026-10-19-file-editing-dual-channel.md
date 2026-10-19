@@ -115,9 +115,10 @@
 - 2.2 ✅ `read_document` / `edit_document` 工具（py/yaml/positions/providers.yaml 登记 + `assistant_agent_service` 挂载；启动同步已入库，`builtin_tool` 表可见）；`edit_document` 带 `workbench` 声明自动打开右侧预览；
 - 2.3 ✅ 前端「让小钰改」在阶段 1 已落地（compose 跨页 + 指令带文件名）；
 - 回归：后端 37 例（document_edit 8 + 工具 4 + file_center 14 + export 3 + provider 注册 8）；
-- 2.4 ✅ **自研可视化编辑器（2026-10-19 用户决策：参考开源实现自写扩展包，不引入 Univer / PPTist 的 AGPL/Pro 依赖）**：`SpreadsheetEditor`（xlsx：多工作表/单元格编辑/追加行）、`SlidesEditor`（pptx：页列表/标题/要点/加页/删页）、`DocxEditor`（docx：段落级编辑/表格单元格/追加段落，保留段落样式）、`PdfEditor`（pdf：删除/重排/旋转页 + 页眉页脚居中叠加文字 + 元数据，**不改正文文字**）；保存均 diff 成结构化 ops；后端 `GET /space/files/<id>/structure` + `POST /space/files/<id>/ops`（与 edit_document 同一引擎）。
+- 2.4 ✅ **自研可视化编辑器（2026-10-19 用户决策：参考开源实现自写扩展包，不引入 Univer / PPTist 的 AGPL/Pro 依赖）**：`SpreadsheetEditor`（xlsx：多工作表/单元格编辑/追加行）、`SlidesEditor`（pptx：页列表/标题/要点/加页/删页）、`DocxEditor`（docx：段落编辑 + **富文本：对齐/粗体/斜体/下划线/颜色/字号** + 表格单元格 + 追加段落）、`PdfEditor`（pdf：**pdf.js 自绘 canvas**：删除/重排/旋转页 + **正文文字视觉替换** + **高亮批注框选** + 页眉页脚居中文字 + 元数据；视觉替换不改原内容流）；保存均 diff 成结构化 ops；后端 `GET /space/files/<id>/structure` + `POST /space/files/<id>/ops`（与 edit_document 同一引擎）。
 - 2.5 ✅ 沙箱文件注入：`execute_code` 新增 `input_files`（文件中心 entry_id ≤10），平台先写入 `/home/user/inputs/` 再执行（在产物标记前，不会被误回收）；后端无 `upload_files` 能力时明确报错。
-- 回归（2.4/2.5）：前端 8 文件 37 例（含四个编辑器 12 例）、后端 28 例（含沙箱注入 3 例、PDF 3 例）。
+- 回归（2.4/2.5）：前端 8 文件 37 例（含四个编辑器 12 例）、后端 34 例（含沙箱注入 3 例、PDF 6 例、docx 格式 2 例）。
+- **用户端真机验收（2026-10-19，`api/scripts/e2e_file_editing.py`）**：NILL 账号一条命令跑完整链路——**PASS 11 / FAIL 0 / SKIP 0（558s）**：登录+配额 / 对话导出四格式（SSE，workbench 声明）/ 结构读取 / 手动 ops 编辑+恢复原始（四格式）/ PDF 正文视觉替换 / 小钰改（真实对话 read_document→edit_document，B2=600）/ 沙箱注入（execute_code+input_files）/ 当前版本 URL+CORS。**首轮暴露并修复根因**：`storage.upload_bytes`（BaseService.create → auto_commit）提交后 remove scoped session → entry detached → 版本指针更新静默丢失（ops 成功但内容读不回来）；修复为写入前 `db.session.merge(entry)`，并用测试替身补 remove 副作用复现（4 例）。
 
 ### 阶段 3：完整编辑（产品决策，不在本计划实现）
 
