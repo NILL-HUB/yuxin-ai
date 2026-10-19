@@ -603,9 +603,18 @@ Agent 池第一阶段复用现有 App：
 
 **改了什么**（`assistant_agent_service._build_tool_awareness_section` / `orchestrator_service._attach_tool_awareness`）：
 
-1. **完整工具目录**：`tool_subset.tool_catalog` = `[{name, description, domain, source_type}]`（上限 300 条防极端情况），
-   渲染成「按来源分组、一行一个 `名字：用途`」，已挂载的标 `（已挂载）`；行数由
-   `model_routing.tool_awareness_max_tools`（默认 120）裁剪，超出时明确告诉模型「其余 N 个未列出，可按能力申请」。
+1. **完整工具目录（软预算，不是硬截断）**：`tool_subset.tool_catalog` =
+   `[{name, description, domain, source_type}]`（上限 300 条防极端情况），渲染成
+   「按来源分组、一行一个 `名字：用途`」，已挂载的标 `（已挂载）`。行数规则（`_render_tool_catalog`）：
+   - 总量 ≤ **初始目标**（`tool_awareness_max_tools`，默认 120）→ 全量渲染，并把省下的行数
+     **换成更完整的用途**（最多 2×/160 字）；
+   - 初始目标 < 总量 ≤ `min(初始 × 扩展倍数, 安全上限)`（默认 120×3=360 / 400）→
+     **自动扩展到全量**，段首注明「已自动扩展到全量、无遗漏」；
+   - 超过安全上限 → 按**整域**装载（绝不把一个域切一半），未装载的域各给一行
+     「另有 N 个（示例…）」，模型仍可按能力申请。
+   **语义说明**：这几个数字是「初始目标 / 软预算」，硬指标会直接影响结果精度（清单被砍半 →
+   模型看不见可用工具 → 反复申请或猜）。`tool_awareness_hard_ceiling` 只用于防极端工具量
+   撑爆上下文，不是精度裁剪线。
 2. **可执行兜底链（写进提示词纪律，按顺序）**：原生工具 → 申请补充（换个说法可再申请一次）→
    通用手段兜底（`os_terminal` / `execute_code`）→ **仍做不到就不执行**，让回答里独立成行出现
    `无法完成：<原因>` 并停止。禁止用近似工具假装完成、禁止反复重试同一件事。
@@ -1369,6 +1378,12 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 - **按次计价（模型池一等能力，2026-10-10 落地）**：`price_per_call`/`cost_per_call`（元/次）；
   `PricingEngine` 按次分支（`billing_basis='per_call'`，Decimal 计算防浮点进位）；图片/视频/TTS/ASR/OCR
   等**模态模型同受益**（此前完全不计费，属既有成本漏洞；能力已就绪，价格数值待运营定档）。
+- **消息路径的按次计价（2026-10-19 修复）**：`BillingUsageAggregator` 此前只挑
+  `token>0` 的事件、并「按 model_id 合并 token」结算 → 按次模型（尤其不回报 usage 的供应商）
+  **完全不扣费**；即使有 token，多次调用也被压成 1 次。现改为：`model_tokens()` 记录
+  `billing_basis/quantity/unit`，`final()` 把 `per_call` 事件**单独按调用次数**结算
+  （`consume_for_feature(quantity=N)`），与 token 事件互不合并；`consume_for_message/for_feature`
+  与 `_compute_units` 全链透传 `quantity`，账单描述写「按次计费 N 次」。
 - **计费链路**：`web_search` 返回**非空结果**后经 `search_provider_service.charge_search`
   → `PricingEngine` 按次分支 → `CreditService.consume_units`（按算力直扣，公共扣费内核
   `_consume_units_core` 与消息扣费共用）；受 `public_ai_feature_config` 的 `billable`

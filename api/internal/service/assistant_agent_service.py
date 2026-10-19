@@ -1120,12 +1120,19 @@ class AssistantAgentService(BaseService):
 
     @staticmethod
     def _tool_awareness_budget() -> dict:
-        """工具披露预算（admin `model_routing` 板块，30s 进程内缓存；失败回内置默认）。"""
+        """工具披露预算（admin `model_routing` 板块，30s 进程内缓存；失败回内置默认）。
+
+        **语义（2026-10-19 明确）**：这里的数字是「初始目标 / 软预算」，不是硬截断——
+        见 `_render_tool_catalog` 的自动扩展逻辑。理由是硬截断直接影响结果精度：
+        清单被砍到一半时模型看不到能干这事的工具，只能反复申请或猜。
+        """
         defaults = {
             "tool_awareness_enabled": True,
-            "tool_awareness_max_tools": 120,
+            "tool_awareness_max_tools": 120,       # 初始目标行数（软）
+            "tool_awareness_expand_factor": 3,     # 超出目标时自动扩展到 N 倍（软）
+            "tool_awareness_hard_ceiling": 400,    # 安全上限：只防极端撑爆上下文
             "tool_awareness_near_miss": 10,
-            "tool_awareness_desc_chars": 60,
+            "tool_awareness_desc_chars": 60,       # 用途字数初始值（富余时自动放宽）
         }
         try:
             from internal.service.global_control_config_service import GlobalControlConfigService
@@ -1140,14 +1147,113 @@ class AssistantAgentService(BaseService):
             logger.warning("读取 model_routing 配置失败，使用内置默认预算", exc_info=True)
             return defaults
 
+    @staticmethod
+    def _render_tool_catalog(
+        catalog: list,
+        mounted_set: set[str],
+        *,
+        target: int,
+        expand_factor: int,
+        hard_ceiling: int,
+        desc_chars: int,
+    ) -> tuple[list[str], dict]:
+        """把工具目录渲染成提示词行，**软预算 + 自动扩展 + 整域不切断**。
+
+        规则（按顺序）：
+        1. 总量 ≤ target：全量渲染；行数富余时**自动放宽用途字数**（最多 2×，上限 160），
+           把省下的预算换回信息量；
+        2. target < 总量 ≤ min(target×factor, hard_ceiling)：**自动扩展到全量**，
+           并在标题行注明「已扩展」，让模型知道没有缺口；
+        3. 超过安全上限：按**整域**装载（绝不把一个域切一半），未装载的域各给一行
+           「另有 N 个（示例…）」——模型仍可通过申请拿到，而不是"看不见就不存在"。
+
+        `hard_ceiling` 只用于防极端工具量撑爆上下文，不是精度裁剪线。
+        """
+        items: list[dict] = []
+        seen: set[str] = set()
+        for raw in catalog or []:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            items.append(
+                {
+                    "domain": str(raw.get("domain") or "其他工具"),
+                    "name": name,
+                    "description": str(raw.get("description") or "").replace("\n", " ").strip(),
+                }
+            )
+
+        total = len(items)
+        expand_to = min(max(target, 1) * max(expand_factor, 1), max(hard_ceiling, target))
+        render_all = total <= expand_to
+        # 行数够省时把用途写全（spare budget → richer descriptions，最多 2×/160 字）
+        effective_desc = min(int(desc_chars) * 2, 160) if total <= max(target, 1) else int(desc_chars)
+
+        grouped: dict[str, list[str]] = {}
+        skipped: dict[str, list[str]] = {}
+        rendered_rows = 0
+        # 先按域聚合，再**整域**装（同一域内不会只出现一半）
+        by_domain: dict[str, list[dict]] = {}
+        for item in items:
+            by_domain.setdefault(item["domain"], []).append(item)
+
+        for domain, entries in by_domain.items():
+            if render_all or rendered_rows + len(entries) <= expand_to:
+                for entry in entries:
+                    desc = entry["description"][:effective_desc]
+                    marker = "（已挂载）" if entry["name"] in mounted_set else ""
+                    grouped.setdefault(domain, []).append(
+                        f"- {entry['name']}{marker}：{desc}" if desc else f"- {entry['name']}{marker}"
+                    )
+                rendered_rows += len(entries)
+            else:
+                # 该域整体装不下：不切半，改给一行摘要 + 申请指引
+                skipped[domain] = [entry["name"] for entry in entries]
+                rendered_rows += 0  # 未渲染条目不计入
+
+        lines: list[str] = []
+        if grouped:
+            if render_all:
+                header = "### 平台全部可用工具（按来源分组；申请后即可在后续轮次调用）"
+                if total > target:
+                    header += (
+                        f"\n（清单 {total} 行，超过初始目标 {target} 行，**已自动扩展到全量**，"
+                        "无遗漏）"
+                    )
+            else:
+                header = (
+                    f"### 平台可用工具（按来源分组；共 {total} 个，"
+                    f"已列出 {sum(len(v) for v in grouped.values())} 个，"
+                    "其余按能力申请即可）"
+                )
+            lines.append(header)
+            for domain, entries in grouped.items():
+                lines.append(f"#### {domain}")
+                lines.extend(entries)
+        for domain, names in skipped.items():
+            sample = "、".join(names[:5])
+            extra = f"（如 {sample} 等）" if sample else ""
+            lines.append(f"- {domain}：另有 {len(names)} 个工具未列出{extra}，按能力描述申请即可")
+
+        return lines, {
+            "total": total,
+            "rendered": sum(len(v) for v in grouped.values()),
+            "target": target,
+            "expand_to": expand_to,
+            "expanded": bool(total > target and render_all),
+            "truncated_domains": len(skipped),
+        }
+
     @classmethod
     def _build_tool_awareness_section(cls, routing_decision: dict | None) -> str:
         """把工具池的「已挂载 + 完整可申请清单 + 使用纪律」渲染成提示词片段。
 
         2026-10-19 重做（此前只给「近失 ≤8 行 + 能力域 ≤40 行」）：
-        - **完整清单**：一行一个工具「名字：用途」，按域分组，行数由 admin
-          `model_routing.tool_awareness_max_tools` 控制（默认 120）。理由：披露太少会让
-          模型「申请—试探—再用」，为省几百 token 多烧几轮对话（实测一轮 28 次申请）；
+        - **完整清单**：一行一个工具「名字：用途」，按来源分组；总量超过初始目标时
+          **自动扩展**（见 `_render_tool_catalog`），只有超出安全上限才按整域摘要；
         - **纪律块**收口成一条可执行链：原生工具 → 申请补充 → 通用终端兜底 →
           都没有就**不执行**并如实回报（不许用近似工具假装完成）。
         """
@@ -1186,33 +1292,25 @@ class AssistantAgentService(BaseService):
             lines.append("### 与本请求最相关的未挂载工具（需要时优先申请这些）")
             lines.extend(near_miss_lines)
 
-        # 完整目录：按域分组，一行一个「名字：用途」——模型据此判断"有没有能干这事的工具"，
-        # 而不是靠猜与试探。已挂载的标注出来，避免重复申请。
-        max_tools = int(budget.get("tool_awareness_max_tools") or 120)
-        mounted_set = set(mounted)
-        catalog = tool_subset.get("tool_catalog") or []
-        grouped: dict[str, list[str]] = {}
-        shown = 0
-        for item in catalog:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("name") or "").strip()
-            if not name:
-                continue
-            if shown >= max_tools:
-                break
-            desc = str(item.get("description") or "").strip()[:desc_chars]
-            marker = "（已挂载）" if name in mounted_set else ""
-            entry = f"- {name}{marker}：{desc}" if desc else f"- {name}{marker}"
-            grouped.setdefault(str(item.get("domain") or "其他工具"), []).append(entry)
-            shown += 1
-        if grouped:
-            lines.append("### 平台全部可用工具（按来源分组；申请后即可在后续轮次调用）")
-            for domain, entries in grouped.items():
-                lines.append(f"#### {domain}")
-                lines.extend(entries)
-            if len(catalog) > shown:
-                lines.append(f"（其余 {len(catalog) - shown} 个工具未列出，可直接按能力描述申请）")
+        catalog_lines, stats = cls._render_tool_catalog(
+            tool_subset.get("tool_catalog") or [],
+            set(mounted),
+            target=int(budget.get("tool_awareness_max_tools") or 120),
+            expand_factor=int(budget.get("tool_awareness_expand_factor") or 3),
+            hard_ceiling=int(budget.get("tool_awareness_hard_ceiling") or 400),
+            desc_chars=desc_chars,
+        )
+        if catalog_lines:
+            lines.extend(catalog_lines)
+            logger.info(
+                "工具披露：总数=%s 已列=%s 初始目标=%s 扩展上限=%s 已扩展=%s 未列域=%s",
+                stats["total"],
+                stats["rendered"],
+                stats["target"],
+                stats["expand_to"],
+                stats["expanded"],
+                stats["truncated_domains"],
+            )
 
         if not lines:
             return ""

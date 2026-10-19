@@ -84,7 +84,12 @@ DEFAULT_CONFIGS: dict[str, dict] = {
     "model_routing": {
         "assistant_fallback_tier": "3",
         "tool_awareness_enabled": True,
+        # 以下三项是**软预算**（初始目标），不是硬截断：
+        # 清单超出初始目标会自动扩展到 min(目标×倍数, 安全上限)；
+        # 只有超出安全上限才按「整域摘要 + 申请」降级（不切断某个域）。
         "tool_awareness_max_tools": 120,
+        "tool_awareness_expand_factor": 3,
+        "tool_awareness_hard_ceiling": 400,
         "tool_awareness_near_miss": 10,
         "tool_awareness_desc_chars": 60,
     },
@@ -126,6 +131,8 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "assistant_fallback_tier": str,
         "tool_awareness_enabled": bool,
         "tool_awareness_max_tools": int,
+        "tool_awareness_expand_factor": int,
+        "tool_awareness_hard_ceiling": int,
         "tool_awareness_near_miss": int,
         "tool_awareness_desc_chars": int,
     },

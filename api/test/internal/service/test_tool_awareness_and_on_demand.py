@@ -109,28 +109,73 @@ class TestToolAwarenessSection:
         assert "os_terminal" in section
         assert "无法完成" in section
 
-    def test_catalog_respects_admin_budget(self, monkeypatch):
-        """披露行数必须受 admin `model_routing` 预算约束（不再是代码里的 40 行字面量）。"""
+    def _budget(self, **overrides):
+        base = {
+            "tool_awareness_enabled": True,
+            "tool_awareness_max_tools": 5,
+            "tool_awareness_expand_factor": 3,
+            "tool_awareness_hard_ceiling": 400,
+            "tool_awareness_near_miss": 0,
+            "tool_awareness_desc_chars": 60,
+        }
+        base.update(overrides)
+        return base
+
+    def test_catalog_auto_expands_for_small_overflow(self, monkeypatch):
+        """初始目标不是硬指标：小幅超出时**自动扩展到全量**并注明无遗漏。
+
+        用户明确要求「硬指标会影响结果精度」——把清单砍半会让模型看不见可用工具。
+        """
         monkeypatch.setattr(
-            AssistantAgentService,
-            "_tool_awareness_budget",
-            staticmethod(lambda: {
-                "tool_awareness_enabled": True,
-                "tool_awareness_max_tools": 5,
-                "tool_awareness_near_miss": 0,
-                "tool_awareness_desc_chars": 60,
-            }),
+            AssistantAgentService, "_tool_awareness_budget",
+            staticmethod(lambda: self._budget()),
         )
         section = AssistantAgentService._build_tool_awareness_section(
             self._decision(
                 tool_catalog=[
                     {"name": f"tool{i}", "description": "用途", "domain": f"域{i % 3}"}
-                    for i in range(20)
+                    for i in range(10)  # 10 > 目标 5，但 ≤ 5×3
                 ]
             )
         )
-        assert section.count("：用途") == 5, "只应渲染预算内的 5 行"
-        assert "其余 15 个工具未列出" in section
+        assert section.count("：用途") == 10, "应自动扩展到全量"
+        assert "已自动扩展到全量" in section
+
+    def test_catalog_never_cuts_a_domain_in_half(self, monkeypatch):
+        """超出安全扩展能力时按**整域**装载：被跳过的域给一行摘要，不出现半个域。"""
+        monkeypatch.setattr(
+            AssistantAgentService, "_tool_awareness_budget",
+            staticmethod(lambda: self._budget()),
+        )
+        # 目标 5 × 倍数 3 = 15；三个域各 7 个 → 只能整装前两个（14），第三个整体跳过
+        catalog = [
+            {"name": f"d{d}-t{j}", "description": "用途", "domain": f"域{d}"}
+            for d in range(3)
+            for j in range(7)
+        ]
+        section = AssistantAgentService._build_tool_awareness_section(
+            self._decision(tool_catalog=catalog)
+        )
+        for d in (0, 1):
+            assert section.count(f"- d{d}-t") == 7, f"域{d} 必须整域出现（7 个）"
+        assert section.count("- d2-t") == 0, "第三个域整体跳过，不应出现半截"
+        assert "另有 7 个工具未列出" in section
+
+    def test_richer_descriptions_when_under_target(self, monkeypatch):
+        """总量低于初始目标时，把省下的行数换成更完整的用途（最多 2×/160 字）。"""
+        monkeypatch.setattr(
+            AssistantAgentService, "_tool_awareness_budget",
+            staticmethod(lambda: self._budget(tool_awareness_desc_chars=10)),
+        )
+        long_desc = "这是一个用途特别长的工具说明文字超过十个字符"
+        section = AssistantAgentService._build_tool_awareness_section(
+            self._decision(
+                tool_catalog=[{"name": "only", "description": long_desc, "domain": "域"}]
+            )
+        )
+        # 初始 10 字 → 富余时放宽到 20 字
+        assert long_desc[:20] in section
+        assert long_desc[:21] not in section
 
     def test_disabled_awareness_renders_nothing(self, monkeypatch):
         monkeypatch.setattr(

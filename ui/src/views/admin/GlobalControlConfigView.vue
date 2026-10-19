@@ -67,7 +67,10 @@ const form = reactive({
     assistant_fallback_tier: '3',
     // 工具清单披露预算：太小会导致模型反复「申请—试探」，反而多烧几轮 token
     tool_awareness_enabled: true,
+    // 软预算：清单超出初始目标会自动扩展（×倍数，封顶于安全上限）
     tool_awareness_max_tools: 120,
+    tool_awareness_expand_factor: 3,
+    tool_awareness_hard_ceiling: 400,
     tool_awareness_near_miss: 10,
     tool_awareness_desc_chars: 60,
   },
@@ -128,6 +131,10 @@ const loadConfig = async () => {
       configs.model_routing?.tool_awareness_enabled ?? true
     form.model_routing.tool_awareness_max_tools =
       configs.model_routing?.tool_awareness_max_tools ?? 120
+    form.model_routing.tool_awareness_expand_factor =
+      configs.model_routing?.tool_awareness_expand_factor ?? 3
+    form.model_routing.tool_awareness_hard_ceiling =
+      configs.model_routing?.tool_awareness_hard_ceiling ?? 400
     form.model_routing.tool_awareness_near_miss =
       configs.model_routing?.tool_awareness_near_miss ?? 10
     form.model_routing.tool_awareness_desc_chars =
@@ -264,6 +271,8 @@ const handleSave = async () => {
         assistant_fallback_tier: form.model_routing.assistant_fallback_tier.trim(),
         tool_awareness_enabled: form.model_routing.tool_awareness_enabled,
         tool_awareness_max_tools: Math.round(form.model_routing.tool_awareness_max_tools),
+        tool_awareness_expand_factor: Math.round(form.model_routing.tool_awareness_expand_factor),
+        tool_awareness_hard_ceiling: Math.round(form.model_routing.tool_awareness_hard_ceiling),
         tool_awareness_near_miss: Math.round(form.model_routing.tool_awareness_near_miss),
         tool_awareness_desc_chars: Math.round(form.model_routing.tool_awareness_desc_chars),
       }),
@@ -632,6 +641,29 @@ onMounted(loadConfig)
                 v-model="form.model_routing.tool_awareness_max_tools"
                 :min="10"
                 :step="10"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessExpandFactor')"
+              field="tool_awareness_expand_factor"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_expand_factor"
+                :min="1"
+                :max="20"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessHardCeiling')"
+              field="tool_awareness_hard_ceiling"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_hard_ceiling"
+                :min="10"
+                :step="50"
                 :precision="0"
               />
             </a-form-item>
