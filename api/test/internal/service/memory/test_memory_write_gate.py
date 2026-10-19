@@ -31,7 +31,7 @@ def _scorer() -> SalienceScorer:
 
 class TestWritePathRouting:
     def test_low_score_is_rejected_not_sketched(self):
-        """低于 sketch 阈值必须拒绝写入——REJECT 必须可达。"""
+        """低于最低采纳线必须拒绝写入——REJECT 必须可达。"""
         scorer = _scorer()
 
         assert scorer.route(0.05) == WritePath.REJECT
@@ -45,7 +45,9 @@ class TestWritePathRouting:
         # 非显式落到日记（DIARY）——不再把每轮对话当事件记忆。
         assert scorer.route(0.5, explicit=True) == WritePath.SUMMARY
         assert scorer.route(0.5, explicit=False) == WritePath.DIARY
-        assert scorer.route(0.2) == WritePath.SKETCH
+        # 2026-10-19：SKETCH 档已移除——非显式低分直接拒绝，显式低分仍记要点。
+        assert scorer.route(0.2, explicit=False) == WritePath.REJECT
+        assert scorer.route(0.2, explicit=True) == WritePath.SUMMARY
 
     def test_missing_sketch_threshold_falls_back_to_default(self, monkeypatch):
         """旧配置只有 full/summary 两档时，按内置默认 0.15 补齐。"""

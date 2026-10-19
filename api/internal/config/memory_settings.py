@@ -37,13 +37,9 @@ class SalienceConfig(BaseModel):
         "rehearsal": 0.08,
         "explicitness": 0.20,
     }
-    # 记忆存储层级阈值：高于 full 全量保存，高于 summary 摘要保存，
-    # 高于 sketch 仅留草稿，**低于 sketch 直接拒绝写入**。
-    #
-    # sketch 这一档是 2026-10-12 补的：此前只有 full/summary 两档，`route()`
-    # 无论多低都返回 SKETCH，`WritePath.REJECT` 成了不可达枚举——阈值系统
-    # 因此形同虚设，配合"因子降级默认 0.5"（>summary 0.3），每个助手回合都会
-    # 落一条 Episode，情景记忆被低价值对话灌满。
+    # 记忆写入路由阈值：高于 full 走完整路径，高于 summary 走摘要路径，
+    # 非显式内容降级为日记；`sketch` 是显式陈述的**最低采纳线**（历史键名，
+    # 保留以兼容已有的 MEMORY_SALIENCE__THRESHOLDS 覆盖），低于它直接拒绝。
     thresholds: dict[str, float] = {"full": 0.7, "summary": 0.3, "sketch": 0.15}
 
 

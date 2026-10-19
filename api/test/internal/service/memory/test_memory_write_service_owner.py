@@ -24,10 +24,6 @@ class _SpyLedger:
         self.calls.append(("summary", kw))
         return {"status": "summary"}
 
-    def write_stats_path(self, **kw):
-        self.calls.append(("stats", kw))
-        return {"status": "stats"}
-
 
 def _service(ledger):
     """构造短路到 FULL 路径的 MemoryWriteService（聚焦 owner 透传）。"""

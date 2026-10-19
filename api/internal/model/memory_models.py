@@ -115,14 +115,13 @@ class WritePath(str, Enum):
     - **长期记忆**：FULL / SUMMARY —— 训练成"用户事实/高价值事件"，参与召回；
     - **日记**：DIARY —— 记录"今天用户干了什么"，**不参与常规召回**，按时间查询、
       有留存期，只作为巩固原料；
-    - **辅助**：SKETCH（仅实体计数，不留内容）/ REJECT（不写）。
+    - **拒绝**：REJECT（内容无信息量，不留任何内容）。
     """
 
-    FULL = "full"        # 完整路径：原文 + 实体 + 关系 + 向量（长期记忆）
-    SUMMARY = "summary"  # 摘要路径：摘要 + 实体（长期记忆）
+    FULL = "full"        # 完整路径：**要点** + 原文留档 + 实体/关系 + 向量（长期记忆）
+    SUMMARY = "summary"  # 摘要路径：**要点** + 实体（长期记忆）
     DIARY = "diary"      # 日记路径：当天活动摘要（不参与长期召回）
-    SKETCH = "sketch"    # 草稿路径：仅写实体统计，不留内容
-    REJECT = "reject"    # 拒绝写入：不持久化
+    REJECT = "reject"    # 拒绝写入：不持久化（内容无信息量）
 
 
 class SkillStatus(str, Enum):

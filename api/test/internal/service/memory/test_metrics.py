@@ -251,8 +251,22 @@ class TestComponentInstrumentation:
         from internal.model.memory_models import EventSource, MemoryEvent
         from internal.service.memory.ledger_writer import LedgerWriter
 
-        # 构造不依赖 Neo4j/pgvector 的 LedgerWriter
-        writer = LedgerWriter(db=SimpleNamespace())
+        class _Session:
+            def add(self, row):
+                pass
+
+            def flush(self):
+                pass
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+        # 构造不依赖 Neo4j 的 LedgerWriter：图侧降级，PG 落库用替身会话
+        writer = LedgerWriter(db=SimpleNamespace(session=_Session()))
+        writer._get_driver = lambda: None
 
         event = MemoryEvent(
             event_id=uuid4(),
@@ -265,12 +279,12 @@ class TestComponentInstrumentation:
         )
 
         before = memory_write_total._value.get()
-        # write_stats_path 不需要 embedding，且 Neo4j 不可用时直接降级返回
-        result = writer.write_stats_path(event, entities=[])
+        # 日记路径不依赖 embedding，且 Neo4j 不可用时降级只落 PG
+        result = writer.write_diary_path(event=event, content="测试写入内容")
         after = memory_write_total._value.get()
 
         assert after == before + 1, "写入后 memory_write_total 应增加 1"
-        assert "error" in result or "updated_entities" in result
+        assert result["diary_node_id"] is None
 
     def test_retrieve_instrumentation_increments_retrieve_total(self):
         """MemoryRetriever 检索后 memory_retrieve_total 增加。"""

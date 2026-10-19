@@ -1,7 +1,7 @@
 """杏仁核显著性评分器（Salience Scorer）。
 
 在事件写入记忆系统前，对事件进行六因子显著性评分，输出综合显著性得分与
-写入路径建议（FULL / SUMMARY / SKETCH）。
+写入路径建议（FULL / SUMMARY / DIARY / REJECT）。
 
 六因子:
     - emotion_intensity: 情绪强度（LLM）
@@ -194,21 +194,23 @@ class SalienceScorer:
         判定顺序：
         1. 综合分 > full（0.7）→ FULL（长期记忆：高显著事件，无论是否显式）
         2. 用户显式陈述 且 > summary（0.3）→ SUMMARY（长期记忆：事实/偏好/目标）
-        3. 其余 > summary（0.3）→ **DIARY**（日记，不参与召回）
-        4. 其余 > sketch（0.15）→ SKETCH（只更新实体计数，不留内容）
+        3. 显式陈述 > sketch（0.15）→ **SUMMARY**（低分也要记要点，不能丢）
+        4. 非显式 > summary（0.3）→ **DIARY**（日记，不参与常规召回）
         5. 否则 REJECT
 
-        **低于 sketch 阈值必须拒绝**——否则 `REJECT` 不可达，任何低分事件都会落
+        **低于最低采纳线必须拒绝**——否则 `REJECT` 不可达，任何低分事件都会落
         一条节点（历史事故：情景记忆被"每次助手回复"灌满）。
         """
         thresholds = settings.salience.thresholds
-        sketch_threshold = thresholds.get("sketch", 0.15)
+        min_explicit_score = thresholds.get("sketch", 0.15)
         if total_score > thresholds["full"]:
             return WritePath.FULL
         if total_score > thresholds["summary"]:
             return WritePath.SUMMARY if explicit else WritePath.DIARY
-        if total_score > sketch_threshold:
-            return WritePath.SKETCH
+        # 显式陈述低分（0.15–0.3）：用户已经明确说了 → **仍然记要点**（SUMMARY）。
+        # 不能因为"不显著"就丢掉用户明确要求记住的内容。
+        if explicit and total_score > min_explicit_score:
+            return WritePath.SUMMARY
         return WritePath.REJECT
 
     def _compute_total(self, factors: ScoreFactors) -> float:
@@ -381,9 +383,9 @@ class SalienceScorer:
     ) -> tuple[float, str]:
         """安全获取因子计算结果，探针终止或异常时降级为默认值（0.0 = 不贡献分数）。
 
-        降级时不写入记忆（宁可不写也不写垃圾）：默认分 0.0 让总分回落到
-        sketch 阈值以下 → `route()` 返回 REJECT。若某个因子正常返回，
-        其余因子降级也不会把结果拖到误写——分数只反映"有证据的部分"。
+        降级时不写入记忆（宁可不写也不写垃圾）：默认分 0.0 让总分只反映
+        有证据的因子，低分事件由 `route()` 判定为 REJECT；若某个因子正常返回，
+        其余因子降级也不会把结果拖到误写。
         """
         from internal.service.memory.llm_activity_probe import LLMActivityTimeoutError
 

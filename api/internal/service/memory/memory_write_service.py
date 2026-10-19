@@ -12,13 +12,13 @@
     - confidence >= fast_path_threshold (0.85)：快路径，直接 FULL 写入（跳过 SalienceScorer）
     - boost_threshold (0.5) <= confidence < fast_path_threshold：拉高路径，
       explicitness=0.8 走 6 因子评分
-    - confidence < boost_threshold：非显式，explicitness=0.0 走 6 因子评分
+    - 非显式：直接写日记（不评分）
 
 核心流程:
     MemoryEvent → 三层决策 → 按 WritePath 分流:
-    - FULL:    embed 原文 + 抽取实体/关系 → LedgerWriter.write_full_path()
-    - SUMMARY: 生成摘要 + embed 摘要 + 抽取实体/关系(≤5) → LedgerWriter.write_summary_path()
-    - SKETCH:  仅抽取实体(轻量) → LedgerWriter.write_stats_path()
+    - FULL:    提炼要点 + embed 要点 + 全量实体/关系 + 原文 raw_content 留档
+    - SUMMARY: 提炼要点 + embed 要点 + 实体/关系(≤5)
+    - DIARY:   确定性一行摘要（今天干了什么）+ 不抽实体/不向量，不参与常规召回
 
 降级策略:
     全程异常捕获，任一环节失败时记 warning 日志并返回 None，不影响主流程。
@@ -274,7 +274,7 @@ class MemoryWriteService:
                 )
                 salience_total = salience_result.total_score
                 # 显式内容仍走统一阈值阶梯：>full → FULL，>summary → SUMMARY，
-                # 更低 → SKETCH/REJECT（弱显式信号不留正文，避免噪声当事实）
+                # 更低（≤0.15）→ REJECT（无信息量；显式低分仍会落 SUMMARY）
                 write_path = self.salience_scorer.route(
                     salience_total, explicit=True
                 )
@@ -290,8 +290,6 @@ class MemoryWriteService:
                 result = self._write_full(event, detection, owner_key=owner_key)
             elif write_path == WritePath.SUMMARY:
                 result = self._write_summary(event, owner_key=owner_key)
-            elif write_path == WritePath.SKETCH:
-                result = self._write_sketch(event, owner_key=owner_key)
             elif write_path == WritePath.DIARY:
                 result = self._write_diary(event, owner_key=owner_key)
             else:
@@ -386,11 +384,23 @@ class MemoryWriteService:
         """
         query = str((event.metadata or {}).get("query") or "").strip()
         answer = str((event.metadata or {}).get("answer") or "").strip()
-        if not answer:
-            # 兼容未写 metadata.answer 的调用方：从 content 里取 Assistant 段
+        if not query or not answer:
+            # 兼容未写 metadata.query/answer 的调用方：从 content 的对话结构里取
             raw = event.content or ""
-            marker = "Assistant:"
-            answer = raw.split(marker, 1)[1].strip() if marker in raw else raw.strip()
+            for user_marker, assistant_marker in (
+                ("User:", "Assistant:"),
+                ("用户：", "助手："),
+            ):
+                if assistant_marker not in raw:
+                    continue
+                head, tail = raw.split(assistant_marker, 1)
+                if not answer:
+                    answer = tail.strip()
+                if not query:
+                    query = head.replace(user_marker, "", 1).strip()
+                break
+            if not query:
+                query = raw[:100].strip()
         summary = f"用户：{query[:100]}；助手：{answer[:160]}".strip("；")
         try:
             return self.ledger_writer.write_diary_path(
@@ -410,7 +420,11 @@ class MemoryWriteService:
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         owner_key: Optional[MemoryOwnerKey] = None,
     ) -> Optional[dict[str, Any]]:
-        """FULL 路径：embed 原文 + 全量实体/关系抽取 + 写入。
+        """FULL 路径：**要点** + 原文留档 + 全量实体/关系 + 写入。
+
+        2026-10-20 用户要求：「用户明确说了就记住内容核心点，不一定是全文，提炼要点即可」。
+        因此 FULL 与 SUMMARY 一样，**召回读取的是提炼后的要点**；区别只在 FULL 额外
+        保留原文（`raw_content` 属性）供审计/追溯，且实体/关系不截断。
 
         Args:
             event: 记忆事件
@@ -418,18 +432,23 @@ class MemoryWriteService:
                 用于实体种子注入与 explicit_* 属性写入
             owner_key: 可选主体键（ADMIN-P3c-2），透传给 LedgerWriter
         """
-        # 1. 生成原文向量
-        embedding = self._embed_text(event.content)
+        # 1. 提炼要点（与 SUMMARY 同一实现，避免两套摘要口径）
+        summary = self.entity_extractor.generate_summary(event.content)
+        if not summary:
+            summary = self._points_fallback(event)
+
+        # 2. 向量基于**要点**（召回质量取决于嵌入内容，嵌入全文会把无关细节带进相似度）
+        embedding = self._embed_text(summary)
         if not embedding:
             logger.warning("FULL 路径：向量生成失败，降级为空向量")
             embedding = []
 
-        # 2. 抽取实体与关系
+        # 3. 抽取实体与关系（FULL 不截断）
         entities, relations = self.entity_extractor.extract_entities_and_relations(
             event.content
         )
 
-        # 3. 写入（携带显式检测结果用于实体种子注入）
+        # 4. 写入：节点/投影内容 = 要点，原文进 raw_content 留档
         result = self.ledger_writer.write_full_path(
             event=event,
             entities=entities,
@@ -437,6 +456,7 @@ class MemoryWriteService:
             embedding=embedding,
             explicit_detection=explicit_detection,
             owner_key=owner_key,
+            summary=summary,
         )
         return result
 
@@ -447,7 +467,7 @@ class MemoryWriteService:
         # 1. 生成摘要
         summary = self.entity_extractor.generate_summary(event.content)
         if not summary:
-            summary = event.content[:200]
+            summary = self._points_fallback(event)
 
         # 2. 生成摘要向量
         embedding = self._embed_text(summary)
@@ -472,26 +492,15 @@ class MemoryWriteService:
         )
         return result
 
-    def _write_sketch(
-        self, event: MemoryEvent, owner_key: Optional[MemoryOwnerKey] = None
-    ) -> Optional[dict[str, Any]]:
-        """SKETCH 路径：仅抽取实体 + 更新统计计数。"""
-        # 仅抽取实体（不抽关系，轻量）
-        entities, _ = self.entity_extractor.extract_entities_and_relations(
-            event.content,
-            max_entities=10,
-        )
+    @staticmethod
+    def _points_fallback(event: MemoryEvent) -> str:
+        """摘要生成失败/为空时的确定性兜底：优先用户原话。
 
-        result = self.ledger_writer.write_stats_path(
-            event=event,
-            entities=entities,
-            owner_key=owner_key,
-        )
-        return result
-
-    # =========================================================
-    # 辅助方法
-    # =========================================================
+        对话事件的 content 是「User: … Assistant: …」，直接截断会把助手解释
+        当作用户要点；metadata.query 才是"用户说了什么"。
+        """
+        query = str((event.metadata or {}).get("query") or "").strip()
+        return (query or str(event.content or ""))[:200]
 
     def _embed_text(self, text: str) -> list[float]:
         """调用 EmbeddingsService 生成文本向量。

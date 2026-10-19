@@ -295,40 +295,6 @@ def test_merge_entity_user_owner_keeps_user_pattern(monkeypatch):
     assert params["user_id"] == "acc-raw"
 
 
-def test_increment_entity_access_admin_owner(monkeypatch):
-    from datetime import UTC, datetime
-
-    writer, driver = _writer_with_driver(monkeypatch)
-    admin_id = uuid4()
-    writer._increment_entity_access(
-        driver, "实体", datetime.now(UTC),
-        owner=MemoryOwnerKey.for_admin(admin_id),
-    )
-
-    cypher, params = driver.calls[0]
-    assert "MATCH (e:Entity {name: $name" in cypher
-    assert "admin_user_id: $admin_user_id" in cypher
-    assert params["admin_user_id"] == str(admin_id)
-
-
-def test_increment_cooccurrence_admin_scopes_both_ends(monkeypatch):
-    from datetime import UTC, datetime
-
-    writer, driver = _writer_with_driver(monkeypatch)
-    admin_id = uuid4()
-    writer._increment_cooccurrence(
-        driver, "甲", "乙", datetime.now(UTC),
-        owner=MemoryOwnerKey.for_admin(admin_id),
-    )
-
-    cypher, params = driver.calls[0]
-    # 两个端点（a/b）都必须受主体约束——任一漏掉都会跨主体匹配
-    assert cypher.count("admin_user_id: $admin_user_id") == 2
-    assert cypher.count("agent_id: $agent_id") == 2
-    assert "user_id" not in params
-    assert params["admin_user_id"] == str(admin_id)
-
-
 def test_write_full_path_admin_writes_admin_nodes(monkeypatch):
     """端到端：write_full_path 传 admin 主体键时，Episode/Entity 都落 admin 归属。"""
     writer, driver = _writer_with_driver(monkeypatch)

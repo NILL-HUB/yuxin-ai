@@ -214,6 +214,7 @@ def register_routes(quart_app):
             },
             user_id=str(account.id),
         )
+        # 用户主动调用「记住」：显式检测（正则+LLM 确认）识别后进长期记忆
         result = await a._to_thread(
             a._get_service(MemoryWriteService).write_from_event, event
         )

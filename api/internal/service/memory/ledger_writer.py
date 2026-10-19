@@ -1,12 +1,14 @@
 """权威账本写入器（LedgerWriter）。
 
-根据显著性评分决定的写入路径（FULL / SUMMARY / SKETCH），将记忆事件以不同
+根据显著性评分决定的写入路径（FULL / SUMMARY / DIARY），将记忆事件以不同
 粒度写入 Neo4j 时序知识图谱（TKG）与 PostgreSQL pgvector 向量库。
 
 写入路径:
-    - FULL:    完整路径。Episode 节点（原文，hot 层）+ 全量实体/关系 + 向量
-    - SUMMARY: 摘要路径。Episode 节点（摘要，hot 层）+ 前 5 实体/关系 + 向量（warm 标记）
-    - SKETCH:  草稿路径。仅更新实体访问计数与共现计数，不写 Episode 与向量
+    - FULL:    完整路径。Episode 节点（要点，hot 层）+ 原文留档 raw_content
+                + 全量实体/关系 + 向量（向量内容为要点）
+    - SUMMARY: 摘要路径。Episode 节点（摘要，hot 层）+ 前 5 实体/关系 + 向量
+    - DIARY:   日记路径。Diary 节点（当天活动一行摘要）+ PG 行，不抽实体、
+               不写向量，不参与常规召回，按留存期清理
 
 降级策略:
     - Neo4j 不可用：跳过图写入，仅返回降级标记，向量写入仍可继续
@@ -146,8 +148,9 @@ class LedgerWriter:
         embedding: list[float],
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         owner_key: Optional[MemoryOwnerKey] = None,
+        summary: Optional[str] = None,
     ) -> dict:
-        """完整写入路径：全量存储原文、实体、关系与向量。
+        """完整写入路径：**要点**（summary）+ 原文留档 + 实体、关系与向量。
 
         Args:
             event: 原始记忆事件
@@ -162,6 +165,8 @@ class LedgerWriter:
             owner_key: 可选主体键（P3c-1）。为空时按历史语义用 ``event.user_id``
                 作 ``user_id``（用户态行为零变化）；admin 主体传入
                 ``MemoryOwnerKey.for_admin(...)`` 以写 ``admin_user_id`` [+ ``agent_id``]
+            summary: 提炼后的要点（2026-10-20）。召回与向量都用它；原文写入
+                ``raw_content`` 属性仅供审计/追溯，不参与召回。
 
         Returns:
             ``{episode_node_id, entity_count, edge_count, vector_id}``；
@@ -169,7 +174,7 @@ class LedgerWriter:
         """
         with observe_latency(lambda s: MetricsCollector.record_write(s)):
             return self._write_full_path_impl(
-                event, entities, relations, embedding, explicit_detection, owner_key
+                event, entities, relations, embedding, explicit_detection, owner_key, summary
             )
 
     def _write_full_path_impl(
@@ -180,6 +185,7 @@ class LedgerWriter:
         embedding: list[float],
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         owner_key: Optional[MemoryOwnerKey] = None,
+        summary: Optional[str] = None,
     ) -> dict:
         """write_full_path 的原始实现。"""
         # 敏感度分级：机密记忆（身份证/手机号/银行卡/密码/验证码/密钥）**照常存储**，
@@ -232,12 +238,15 @@ class LedgerWriter:
             )
         else:
             try:
-                # 1. 创建 Episode 节点（完整原文，hot 层，携带 explicit_* 属性）
+                # 1. 创建 Episode 节点（**要点**为内容，原文进 raw_content 留档）
+                points = summary or event.content[:200]
                 episode_node_id = self._create_episode_node(
                     driver, event, now, owner=owner_key,
+                    content_override=points,
                     explicit_detection=explicit_detection,
                     sensitivity=sensitivity,
                     sensitivity_types=sensitivity_types,
+                    extra_props={"raw_content": event.content},
                 )
 
                 # 2. 合并实体并建立 Episode -> Entity 的 CONTAINS 边
@@ -357,7 +366,9 @@ class LedgerWriter:
         vector_id = None
         if episode_node_id:
             vector_payload = {
-                "content": event.content,
+                # 召回与相似度都基于**要点**；原文另存（不参与检索）
+                "content": summary or event.content[:200],
+                "raw_content": event.content,
                 "event_type": "episode",
                 "tier": "hot",
                 "timestamp": now.isoformat(),
@@ -598,6 +609,15 @@ class LedgerWriter:
 
         PG 与图使用**同一类型名** `diary`（历史缺陷：同一条记录两套类型）。
         """
+        with observe_latency(lambda s: MetricsCollector.record_write(s)):
+            return self._write_diary_path_impl(event, content, owner_key)
+
+    def _write_diary_path_impl(
+        self,
+        event: MemoryEvent,
+        content: str,
+        owner_key: Optional[MemoryOwnerKey] = None,
+    ) -> dict:
         now = datetime.now(UTC)
         day = now.strftime("%Y-%m-%d")
         node_id: Optional[str] = None
@@ -662,83 +682,6 @@ class LedgerWriter:
             raise
 
         return {"memory_id": memory_id, "diary_node_id": node_id, "day": day}
-
-    def write_stats_path(
-        self,
-        event: MemoryEvent,
-        entities: list[dict],
-        owner_key: Optional[MemoryOwnerKey] = None,
-    ) -> dict:
-        """草稿写入路径：仅更新实体访问计数与共现统计，不写 Episode 与向量。
-
-        Args:
-            event: 原始记忆事件（仅取 user_id）
-            entities: 实体列表
-            owner_key: 可选主体键（P3c-1）；为空时按历史语义用 ``event.user_id``
-
-        Returns:
-            ``{updated_entities: N, vector_id: None}``
-        """
-        with observe_latency(lambda s: MetricsCollector.record_write(s)):
-            return self._write_stats_path_impl(event, entities, owner_key)
-
-    def _write_stats_path_impl(
-        self,
-        event: MemoryEvent,
-        entities: list[dict],
-        owner_key: Optional[MemoryOwnerKey] = None,
-    ) -> dict:
-        """write_stats_path 的原始实现。"""
-        now = datetime.now(UTC)
-        driver = self._get_driver()
-
-        updated_entities = 0
-
-        if driver is None:
-            logger.warning(
-                "write_stats_path: Neo4j 不可用，降级跳过 stats 写入 event_id=%s",
-                event.event_id,
-            )
-            return {"updated_entities": 0, "vector_id": None, "error": "neo4j_unavailable"}
-
-        entity_names: list[str] = []
-        for ent in entities or []:
-            name = ent.get("name")
-            if not name:
-                continue
-            try:
-                self._increment_entity_access(
-                    driver, name, now,
-                    owner=owner_key, fallback_user_id=event.user_id,
-                )
-                entity_names.append(name)
-                updated_entities += 1
-            except Exception:
-                logger.warning(
-                    "write_stats_path: 更新实体访问计数失败 name=%s", name, exc_info=True
-                )
-
-        # 两两更新共现计数
-        for i in range(len(entity_names)):
-            for j in range(i + 1, len(entity_names)):
-                try:
-                    self._increment_cooccurrence(
-                        driver,
-                        entity_names[i],
-                        entity_names[j],
-                        now,
-                        owner=owner_key,
-                        fallback_user_id=event.user_id,
-                    )
-                except Exception:
-                    logger.warning(
-                        "write_stats_path: 共现计数更新失败 %s / %s",
-                        entity_names[i],
-                        entity_names[j],
-                        exc_info=True,
-                    )
-
-        return {"updated_entities": updated_entities, "vector_id": None}
 
     # =========================================================
     # Neo4j 内部方法
@@ -998,60 +941,6 @@ class LedgerWriter:
         if properties:
             params.update(properties)
 
-        with driver.session() as session:
-            session.run(cypher, params).consume()
-
-    def _increment_entity_access(
-        self,
-        driver,
-        entity_name: str,
-        now: datetime,
-        owner: Optional[MemoryOwnerKey] = None,
-        fallback_user_id: str = "",
-    ) -> None:
-        """自增实体访问计数并更新最后访问时间。"""
-        props = _owner_props(owner, fallback_user_id)
-        cypher = f"""
-        MATCH (e:Entity {{name: $name, {_owner_pattern(props)}}})
-        SET e.access_count = e.access_count + 1,
-            e.last_accessed = $now
-        """
-        params = {
-            "name": entity_name,
-            "now": now.isoformat(),
-            **props,
-        }
-        with driver.session() as session:
-            session.run(cypher, params).consume()
-
-    def _increment_cooccurrence(
-        self,
-        driver,
-        entity_a: str,
-        entity_b: str,
-        now: datetime,
-        owner: Optional[MemoryOwnerKey] = None,
-        fallback_user_id: str = "",
-    ) -> None:
-        """自增两个实体间的 CO_OCCUR_WITH 共现计数。"""
-        props = _owner_props(owner, fallback_user_id)
-        pattern = _owner_pattern(props)
-        cypher = f"""
-        MATCH (a:Entity {{name: $name_a, {pattern}}}),
-              (b:Entity {{name: $name_b, {pattern}}})
-        MERGE (a)-[r:CO_OCCUR_WITH]->(b)
-        ON CREATE SET r.count = 1,
-                      r.last_seen = $now,
-                      r.weight = 0.1
-        ON MATCH SET r.count = r.count + 1,
-                     r.last_seen = $now
-        """
-        params = {
-            "name_a": entity_a,
-            "name_b": entity_b,
-            "now": now.isoformat(),
-            **props,
-        }
         with driver.session() as session:
             session.run(cypher, params).consume()
 

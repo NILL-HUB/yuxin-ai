@@ -39,10 +39,13 @@ def test_route_non_explicit_goes_to_diary_not_long_term():
     assert scorer.route(0.5, explicit=False) is WritePath.DIARY
 
 
-def test_route_low_scores_sketch_and_reject():
+def test_route_low_scores_reject():
+    """非显式低分不再有 SKETCH 档：低于 summary 直接拒绝（不进记忆）。"""
     scorer = SalienceScorer(redis_client=SimpleNamespace())
-    assert scorer.route(0.2, explicit=False) is WritePath.SKETCH
+    assert scorer.route(0.2, explicit=False) is WritePath.REJECT
     assert scorer.route(0.1, explicit=False) is WritePath.REJECT
+    # 显式陈述只要过了最低采纳线就记要点，不能被"不显著"丢掉
+    assert scorer.route(0.2, explicit=True) is WritePath.SUMMARY
 
 
 # ── 零成本门控：寒暄不触发 4 次 LLM ─────────────────────────────────────
@@ -113,6 +116,39 @@ def test_scheduled_run_writes_diary_only(monkeypatch):
     )
     assert result["status"] == "diary"
     assert "检查系统运行状态" in calls["diary"]
+
+
+def test_points_fallback_prefers_user_query():
+    """摘要为空时兜底优先用户原话，不能把助手解释当作记忆要点。"""
+    event = _event("我的项目代号是晨光", "好的，已记住并会一直用这个代号。")
+    assert MemoryWriteService._points_fallback(event) == "我的项目代号是晨光"
+
+
+def test_diary_line_parses_dialogue_without_metadata():
+    """没有 metadata.query/answer 时也要从 content 里还原"用户问/助手答"。"""
+    calls = {}
+
+    class _Ledger:
+        def write_diary_path(self, *, event, content, owner_key=None):
+            calls["diary"] = content
+            return {"memory_id": "m1", "diary_node_id": "n1", "day": "2026-10-19"}
+
+    service = _service(ledger_writer=_Ledger())
+    event = MemoryEvent(
+        event_id=uuid4(),
+        timestamp=datetime.now(UTC),
+        source=EventSource.USER_MESSAGE,
+        content="User: 帮我把表格按金额排序\nAssistant: 已按金额降序排好。",
+        context_messages=[],
+        metadata={},
+        session_id=str(uuid4()),
+        user_id=str(uuid4()),
+    )
+
+    service._write_diary(event)
+
+    assert calls["diary"] == "用户：帮我把表格按金额排序；助手：已按金额降序排好。"
+    assert "用户：；" not in calls["diary"]
 
 
 # ── 召回视图：时间/回顾类看日记 ─────────────────────────────────────────
