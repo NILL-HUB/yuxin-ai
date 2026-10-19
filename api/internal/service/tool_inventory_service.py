@@ -1,4 +1,5 @@
 import logging
+import time
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -154,7 +155,25 @@ class ToolCandidateCollector:
         self.builtin_tool_service = builtin_tool_service
         self.inventory = inventory or ToolInventory()
 
+    # 候选收集的进程内短缓存（对齐 agent/tool 池注册表的 60s 惯例；工具集合秒级不变）。
+    _COLLECT_CACHE_TTL = 30.0
+    _COLLECT_CACHE_MAX_ENTRIES = 64
+    _collect_cache: dict[str, tuple[float, list]] = {}
+
     def collect(self, account_id: UUID) -> list[dict[str, object]]:
+        """收集全部候选工具（**30s 进程内缓存**）。
+
+        为什么加缓存：`build_tool_subset` 在「一条消息路由」「每个子任务自检索」
+        「每次 request_more_tools 申请」三处都会调用它，而它每次要打 9 类数据源。
+        工具集合在秒级内不会变，重复全量查询纯属浪费。TTL 兜底；返回**浅拷贝**，
+        避免调用方排序污染缓存；工具元数据变更最多 30s 生效（与既有缓存口径一致）。
+        """
+        cache_key = str(account_id or "")
+        now = time.monotonic()
+        cached = ToolCandidateCollector._collect_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < ToolCandidateCollector._COLLECT_CACHE_TTL:
+            return list(cached[1])
+
         candidates = []
         candidates.extend(self._collect_api_tools(account_id))
         candidates.extend(self._collect_mcp_tools(account_id))
@@ -165,7 +184,16 @@ class ToolCandidateCollector:
         candidates.extend(self._collect_external_data_tools(account_id))
         candidates.extend(self._collect_skill_tools(account_id))
         candidates.extend(self._collect_workflow_tools(account_id))
-        return candidates
+        cache = ToolCandidateCollector._collect_cache
+        if len(cache) >= ToolCandidateCollector._COLLECT_CACHE_MAX_ENTRIES:
+            cache.clear()  # 账号数暴涨时整体清空即可（缓存只是优化，非正确性依赖）
+        cache[cache_key] = (now, candidates)
+        return list(candidates)
+
+    @classmethod
+    def reset_collect_cache(cls) -> None:
+        """清空候选收集缓存（测试隔离 / 运维手动刷新用）。"""
+        cls._collect_cache.clear()
 
     def _collect_api_tools(self, account_id: UUID) -> list[dict[str, object]]:
         tools = self.session.query(ApiTool).filter(ApiTool.account_id == account_id).all()
@@ -750,54 +778,6 @@ class ToolRanker:
 @inject
 @dataclass
 class CrossPoolToolSubsetBuilder:
-    @staticmethod
-    def build_capability_index(candidates: list[dict[str, object]]) -> list[dict[str, object]]:
-        """把候选工具按「能力域」聚合成目录索引（供系统提示词披露平台能力全貌）。
-
-        域口径（按来源取最贴近用户理解的分组键）：
-        - builtin / api_tool → provider 名（如「文档工具」「千问图像」「高德工具包」）
-        - skill → 技能分类（如「协作」「办公」）；缺分类时退回「技能」
-        - mcp → MCP 服务名；workflow → 「工作流」；cli → 「命令行工具」
-
-        为什么需要：工具池每轮只挂载极少数工具，Agent 看不到"平台还有什么"，
-        于是缺能力时不会去申请，而是用通用工具（沙箱/终端）绕远路。
-        本索引以「域 + 数量 + 代表工具名」一行一条披露，约几百 token 覆盖全部候选。
-        """
-        buckets: dict[str, dict[str, object]] = {}
-        for candidate in candidates or []:
-            if not isinstance(candidate, dict):
-                continue
-            source_type = str(candidate.get("source_type") or "").lower()
-            if source_type in ("builtin", "builtin_tool", "api", "api_tool"):
-                domain = str(candidate.get("provider_name") or candidate.get("provider_id") or "内置工具")
-            elif source_type == "skill":
-                metadata = candidate.get("metadata") or {}
-                domain = (
-                    str(candidate.get("category") or "").strip()
-                    or str(metadata.get("category") or "").strip()
-                    or "技能"
-                )
-            elif source_type == "mcp":
-                domain = str(candidate.get("provider_name") or "MCP 服务")
-            elif source_type == "workflow":
-                domain = "工作流"
-            elif source_type == "cli":
-                domain = "命令行工具"
-            elif source_type == "knowledge":
-                domain = "知识库"
-            else:
-                domain = "其他工具"
-            bucket = buckets.setdefault(domain, {"domain": domain, "count": 0, "names": []})
-            bucket["count"] = int(bucket["count"]) + 1
-            name = str(candidate.get("name") or "").strip()
-            if name and len(bucket["names"]) < 4:  # 每域最多列 4 个代表工具名
-                bucket["names"].append(name)
-
-        return sorted(buckets.values(), key=lambda item: (-int(item["count"]), str(item["domain"])))
-
-    collector: ToolCandidateCollector
-    policy_filter: ToolPolicyFilter
-
     def build(
         self,
         account_id: UUID,

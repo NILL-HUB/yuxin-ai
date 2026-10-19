@@ -28,6 +28,11 @@ class AgentResultNormalizer:
             errors=list(result.errors or []),
             cost=dict(result.cost or {}),
             metadata=dict(result.metadata or {}),
+            # blocked/blocking_reason 必须一起搬：子 Agent 如实上报「做不了」时，
+            # 归一化丢掉这两个字段会让合成层把它当成功结果（answer 里那句
+            # 「无法完成：…」被当成正常答复写进最终答案）。
+            blocked=bool(getattr(result, "blocked", False)),
+            blocking_reason=str(getattr(result, "blocking_reason", "") or ""),
         )
 
     @staticmethod

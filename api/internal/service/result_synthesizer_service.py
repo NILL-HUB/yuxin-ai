@@ -226,11 +226,37 @@ class ResultSynthesizerService:
         composer = FinalAnswerComposer()
 
         normalized_results = [normalizer.normalize(result) for result in results]
+        # blocked 的子结果**不算有效产出**：它的 answer 里通常就是「无法完成：原因」，
+        # 若当成功结果参与合成，最终答案会把「没做成」写成「做完了」（2026-10-19 修）。
+        blocked_results = [
+            result for result in normalized_results if getattr(result, "blocked", False)
+        ]
         valid_results = [
             result
             for result in normalized_results
-            if result.answer and not result.errors
+            if result.answer and not result.errors and not getattr(result, "blocked", False)
         ]
+        if not valid_results and blocked_results:
+            # 全部子任务都如实上报做不了 → 把原因原样告诉用户，不要套「稍后重试」的模糊文案
+            reasons = [
+                f"- {getattr(result, 'task_id', '') or getattr(result, 'agent_id', '')}："
+                f"{str(getattr(result, 'blocking_reason', '') or '').strip() or '未说明原因'}"
+                for result in blocked_results
+            ]
+            synthesis = {
+                "final_answer": "这次没能完成，原因如下：\n" + "\n".join(reasons),
+                "summary": "全部子任务均如实上报无法完成。",
+                "confidence": 0,
+                "visible_sources": [],
+                "user_warnings": ["blocked:all_subtasks"],
+                "internal_notes": internal_notes,
+            }
+            self._emit(
+                "synthesis_completed",
+                routing_log_id,
+                {"confidence": 0, "visible_sources_count": 0},
+            )
+            return synthesis
         if not valid_results:
             synthesis = {
                 "final_answer": "当前任务暂时无法完成，请稍后重试或缩小任务范围。",

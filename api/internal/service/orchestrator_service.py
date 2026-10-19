@@ -592,15 +592,47 @@ class OrchestratorService:
             }
             for item in (near_miss or [])
         ]
-        if hasattr(self.tool_subset_builder, "build_capability_index"):
-            try:
-                result["capability_index"] = self.tool_subset_builder.build_capability_index(candidates)
-            except Exception:
-                logger.warning("构建能力域目录失败（不影响工具选择）", exc_info=True)
-                result["capability_index"] = []
-        else:
-            result["capability_index"] = []
+        # 工具目录（**一行一个工具：名字 + 用途 + 所属域**）：给模型一份能直接看懂的清单。
+        # 2026-10-19 取代旧的「能力域目录（域+数量+4 个代表名）」：旧结构只给域摘要，
+        # 模型看不到完整清单、只能反复申请试探（实测一轮 28 次）；旧字段随之删除，
+        # 不留「生成了却没人读」的孤儿数据。
+        # 2026-10-19 改：此前只披露「能力域 + 4 个代表名」，模型看不到完整清单，只能
+        # 「申请—试探—再用」（实测一轮 28 次申请、单轮 17 分钟）。省这点 token 远不抵
+        # 多轮往返的开销——发布行数由 admin `model_routing.tool_awareness_max_tools` 控制。
+        result["tool_catalog"] = self._build_tool_catalog(candidates)
         return result
+
+    @staticmethod
+    def _build_tool_catalog(candidates: list, *, hard_cap: int = 300) -> list[dict]:
+        """候选工具 → 精简目录（名字/用途/域），供系统提示词渲染。
+
+        `hard_cap` 只防极端情况撑爆内存（域级披露仍由 admin 预算裁剪），不承担调优职责。
+        """
+        catalog: list[dict] = []
+        seen: set[str] = set()
+        for candidate in candidates or []:
+            if not isinstance(candidate, dict):
+                continue
+            name = str(candidate.get("name") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            catalog.append(
+                {
+                    "name": name,
+                    "description": str(candidate.get("description") or "").replace("\n", " ").strip(),
+                    "domain": str(
+                        candidate.get("provider_name")
+                        or candidate.get("provider_id")
+                        or candidate.get("source_type")
+                        or "其他工具"
+                    ),
+                    "source_type": str(candidate.get("source_type") or ""),
+                }
+            )
+            if len(catalog) >= hard_cap:
+                break
+        return catalog
 
     @staticmethod
     def _candidate_brief_description(candidates: list, item: dict) -> str:
