@@ -526,6 +526,22 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 
 ## 3. 最新任务清单
 
+### ORCHEST-P2 指挥官资源视野与子任务配模（2026-10-19 完成）
+
+> 用户原话：「在指挥官拆解完任务并开始选择 AGENT 派发的时候就应该能看到各个 AGENT 的能力标签，以及每个 AGENT 应该使用什么模型……指挥官应该从模型池里调一个擅长写代码的模型分配给这个 AGENT」。计划与执行记录见 [2026-10-19-model-and-tool-pool-convergence.md](../superpowers/plans/2026-10-19-model-and-tool-pool-convergence.md)。
+
+| 任务 | 交付 | 验证 |
+| --- | --- | --- |
+| 指挥官看到 Agent 能力清单 | `_build_agent_summary()`：公开已发布 App 的 name/description/**capabilities**/task_types/pool，注入资源段；同时修 `AgentPoolView` 把能力标签写进 `App.agent_metadata`（此前写进不被路由消费的 pool config，「配了不生效」） | 真机资源段含 4 个 Agent；段长 5344 字符 |
+| 指挥官给子任务分配模型 | plan schema 新增 `required_model_capabilities` + 启用 `model_id_hint`；`RuntimeModelPoolService.select_model_by_capabilities()` 按**能力标签**从池挑（标签全部读 admin，代码无白名单）；`canonical_capability()` 统一中英词汇（编程/Vibe Coding→coding）；执行器三级回退（点名 → 能力 → 档位 → 宿主） | 真机：编码任务 → `pool=code, model_caps=['编程'], model_id_hint=<id>`；能力解析命中 qwen3.6-flash / deepseek-v4.1-flash |
+| 主模型以 admin 为准 | 注册 `assistant_agent` feature；`get_assistant_agent_model_with_source()`；未绑定时用 admin `model_routing.assistant_fallback_tier`（取代写死的 `tier="3"`） | 真机 source=`feature:assistant_agent` |
+| 模型池「回退模型」接线 | 无可用 Key 时按 `fallback_model_id` 单跳（防链环）；去掉重复 Key 查询 | +5 例单测 |
+| 工具清单给模型（不因省 token 反烧 token） | 完整目录「名字：用途」按来源分组 + 已挂载标注；行数/近失/描述长度走 admin `model_routing`（默认 120 行）；删除零消费方的 `capability_index` | 真机 288 候选按预算渲 120 行；+3 例披露单测 |
+| 工具兜底链 + 申请记忆 | 纪律：原生 → 申请 → 通用终端 → **不执行、如实上报停活**；同一轮内同描述申请直接回放（省一次选择器 LLM） | 提示词已入库 |
+| 失败如实上报贯通 | `blocked/blocking_reason` 在归一化不再丢弃；合成器排除 blocked 结果、全 blocked 时输出原因；子任务卡片标 failed | +2 例合成器单测 |
+| 附带：admin 缓存失效空操作 | `Injector()` 新建容器树清不到运行实例 → 改应用级 injector（模型池 + provider 两处） | 代码审查 + 既有单测 |
+| 缓存 | `ToolCandidateCollector.collect()` 30s 进程内缓存（三处调用点共用） | 测试隔离 fixture；81 例相关单测通过 |
+
 ### ACCEPT-P1 端到端验收与交付（2026-10-19 完成）
 
 > 用户原话：「帮我把当前能做的都做好做完整，测好测完整，然后给我交付报告，然后我准备试试它能不能真的帮我根据我的要求自动学习并自动生产视频了」。

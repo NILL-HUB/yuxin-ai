@@ -564,10 +564,10 @@ Agent 池第一阶段复用现有 App：
 | 层 | 内容 | 成本 | 说明 |
 |---|---|---|---|
 | ① 预挂载核心集 | 几乎每个请求都会用到的内置工具（本机读写/文件中心/搜索/沙箱/待办/记忆/技能详情/元工具） | 16 个工具 ≈ 5.7k tokens | 判据见 `assistant_agent_service._ON_DEMAND_BUILTIN_TOOLS` 的反面：**只有确认"处处需要"才进核心集** |
-| ② 能力域目录 | 平台全部候选按能力域聚合：域 + 数量 + 代表工具名（每域 ≤4 个），约 54 行 ≈ 1.2k tokens | 固定小额 | 域口径：builtin/api_tool→provider 名；skill→技能分类（开发/协作/设计…）；mcp→服务名；knowledge→知识库 |
-| ③ 近失候选 | 本请求语义排名紧随预算之后、未挂载的工具（一行一条，含用途） | ≈0.1-0.3k tokens | 来自 `ToolSelectorService.select_tools_with_ranking` 的 `near_miss` |
+| ② 工具目录（完整清单） | **一行一个工具「名字：用途」，按来源分组**（已挂载的标注出来）；行数由 admin `global_control_config.model_routing.tool_awareness_max_tools` 控制（默认 120） | 默认约 3–4k tokens（可调） | **2026-10-19 取代旧的「能力域目录（域+数量+4 个代表名）」**：旧结构只给域摘要，模型看不到完整清单，只能「申请—试探—再用」（实测一轮 **28 次申请**、单轮 17 分钟）——为省这点 token 反而多烧几轮对话。旧字段 `capability_index` 已删除（零消费方，不留孤儿数据） |
+| ③ 近失候选 | 本请求语义排名紧随预算之后、未挂载的工具（一行一条，含用途） | ≈0.1-0.3k tokens | 来自 `ToolSelectorService.select_tools_with_ranking` 的 `near_miss`；条数由 `tool_awareness_near_miss`（默认 10）控制 |
 
-净效果：**13.4k → 6.9k tokens/请求（省约 6.4k）**，同时任何工具都能被触达。
+净效果：2026-10-11 那次把预挂载 36→16、schema 13.4k→6.9k tokens；2026-10-19 起披露段恢复**完整目录**但受 admin 预算约束——「披露成本 vs 申请往返成本」由运营按实际任务权衡，**代码不再写死行数**。
 
 ### 9A.2 按需挂载（唯一机制）
 
@@ -598,6 +598,31 @@ Agent 池第一阶段复用现有 App：
 - 「导出成 Word」→ 工具池选中并挂载 `export_document`（按需挂载，带账号上下文）→ 产物落
   文件中心「产物/」并给出下载链接。
 - 能力域目录实测 54 个域（开发 36 / 协作 28 / 设计 21 / Atlas Cloud 视频 13 / GitHub 11 …）。
+
+### 9A.5 完整目录 + 兜底链 + 申请记忆（2026-10-19）
+
+**改了什么**（`assistant_agent_service._build_tool_awareness_section` / `orchestrator_service._attach_tool_awareness`）：
+
+1. **完整工具目录**：`tool_subset.tool_catalog` = `[{name, description, domain, source_type}]`（上限 300 条防极端情况），
+   渲染成「按来源分组、一行一个 `名字：用途`」，已挂载的标 `（已挂载）`；行数由
+   `model_routing.tool_awareness_max_tools`（默认 120）裁剪，超出时明确告诉模型「其余 N 个未列出，可按能力申请」。
+2. **可执行兜底链（写进提示词纪律，按顺序）**：原生工具 → 申请补充（换个说法可再申请一次）→
+   通用手段兜底（`os_terminal` / `execute_code`）→ **仍做不到就不执行**，让回答里独立成行出现
+   `无法完成：<原因>` 并停止。禁止用近似工具假装完成、禁止反复重试同一件事。
+3. **申请记忆（同一轮内）**：`_build_extra_tool_provider` 用闭包记录「能力描述 → 当时拿到的工具名」。
+   同一句描述再次申请时**直接回放结果**（省一次选择器 LLM 调用），并提示改用别的说法或走兜底；
+   无匹配时返回三步处置指引（换说法 / 终端兜底 / 如实上报），不再只说「没有匹配」。
+4. **候选收集缓存**：`ToolCandidateCollector.collect()` 增 30s 进程内缓存（按账号，浅拷贝返回，
+   上限 64 账号，`reset_collect_cache()` 供测试/运维清理）。它被「主链路路由 + 每个子任务自检索 +
+   每次申请」三处调用，原先每次打 9 类数据源。
+5. **失败如实上报贯通**：`blocked/blocking_reason` 此前在 `AgentResultNormalizer` 被丢弃、在合成器里
+   被当作有效结果、在子任务卡片上显示 `completed`——现在三处都按失败处理：合成器把 blocked 结果
+   排除出有效产出，全部子任务都 blocked 时输出「这次没能完成，原因如下：…」（不再套「稍后重试」），
+   卡片状态置 `failed` 并带上阻断原因。
+
+**为什么改成"多给清单"**：一次披露约 3–4k tokens；而披露不足时，模型一轮能申请 28 次（每次至少一次
+选择器调用 + 一轮 LLM 往返），单轮实测 17 分钟——**省 token 的代价是多花几十倍**。预算放在 admin，
+由运营按任务分布调，而不是写死在代码里。
 
 ### 9A.5 prompt-only 技能：指引加载器（按需注入，2026-10-14 补齐）
 

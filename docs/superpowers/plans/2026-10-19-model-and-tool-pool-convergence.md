@@ -1,6 +1,6 @@
 # 模型池 / 工具池收敛 + 需求澄清先行（实施计划）
 
-> **状态**：待评审（P0-1 已落地，其余待确认后再动手）｜**创建**：2026-10-19
+> **状态**：P0-1 / P1-1 / P1-2 / P1-3 / P1-4 / P2-1 已落地（2026-10-19）；仅「解析实例短缓存」未做（见 §7）｜**创建**：2026-10-19
 > **来源**：用户提问——「为什么选个模型能选十几分钟、工具申请二十多次，是因为修的断链导致的还是架构设计有问题」，以及用户明确的行为要求：**收到模糊需求应先用口语化词汇反问，敲定后一次性完成**。
 > **实测数据**：见 [端到端验收与交付报告（2026-10-19）](../../research/2026-10-19-delivery-verification-report.md) §5 与本文 §1。
 
@@ -137,3 +137,28 @@
 | 4 | P1-2 回退模型字段（下架或接线） | 拍板 | 界面与实际行为一致 |
 | 5 | P1-4 终端护栏 | — | >60s 终端命令为 0 |
 | 6 | P2-1 解析缓存 | — | 单条消息 DB 查询数下降（可量化） |
+
+
+---
+
+## 7. 执行记录（2026-10-19 落地）
+
+| 项 | 状态 | 落地内容 | 验证 |
+|---|---|---|---|
+| P0-1 澄清先行 | ✅ | `assistant_agent_markdown_preset` 前置「先问后做」 | 真机：模糊需求 11s、零工具调用即口语化反问；明确需求不追问 |
+| P1-1 主模型绑定 | ✅ | 注册 `assistant_agent` feature（清单与 DB 对齐）；`get_assistant_agent_model_with_source()` 区分「绑过/没绑」；未绑定时用 admin `model_routing.assistant_fallback_tier`（默认 3） | 真机：source=`feature:assistant_agent` |
+| P1-2 回退模型字段 | ✅ **接线**（不是下架） | `LanguageModelService._select_pool_candidate`：某模型无可用 Key 时按 `fallback_model_id` 单跳（防链环）；同时去掉选中后重复查 Key | +5 例单测（命中/停用/链尾/自引用） |
+| P1-3 工具可见性 | ✅ | `tool_catalog` 完整目录（名字+用途+来源，已挂载标注）；行数/近失/描述长度全部走 admin `model_routing`；`capability_index` 旧字段删除 | 真机：288 个候选按预算渲 120 行；+3 例披露单测 |
+| P1-3 申请记忆 | ✅ | `_build_extra_tool_provider` 闭包记忆：同一描述回放结果；无匹配给三步兜底指引 | 单测覆盖披露段；行为随真机观察 |
+| P1-4 终端护栏 | ✅（提示词侧） | 工具纪律写明「原生 → 申请 → 终端兜底 → 如实上报停活」；`os_terminal` 长命令提示未做（P1-4 ③） | 提示词已同步入库 |
+| P2-1 解析缓存 | 🟡 部分 | `ToolCandidateCollector.collect` 30s 缓存 + 清空入口；解析实例缓存**未做**（需先解决多 worker 一致性口径） | 单测隔离 fixture |
+| 附带修复 | ✅ | admin 缓存主动失效是**空操作**（裸 `Injector()` 新建容器树，清不到运行实例）→ 改应用级 injector；`AgentPoolView` 能力标签写入 `App.agent_metadata`（此前写进不被路由消费的 pool config）；blocked 三处当成功 → 归一化/合成/卡片统一按失败处理；`repair_plan` 丢 model_tier/model_id_hint → 补齐 | 相关单测 81 例通过 |
+
+**真机验证（2026-10-19）**：编码任务 → 指挥官输出 `pool=code`、`required_model_capabilities=['编程']`、`model_id_hint`（模型 id）；`select_model_by_capabilities(['编程'])` → tongyi/qwen3.6-flash；`['长上下文']` → deepseek-v4.1-flash；`['视觉']` → tongyi/qwen3.6-flash。
+
+**数据侧调整（ops，可在 admin 改回）**：给两个在用对话模型补齐真实长项标签（`编程` / `长上下文`），否则「按能力挑模型」在现网无候选。编码强模型 `SiliconFlow/zai-org/GLM-5.2` 仍为 `disabled`（密钥/额度问题），启用后会被优先选中。
+
+**未做（明确登记）**：
+- 模型解析实例短缓存（`get_feature_model` 30s）——需先定多 worker 失效口径；
+- `os_terminal` >30s 的「耗时过长」提示（P1-4 ③）；
+- 申请次数上限/申请史跨轮持久化（当前记忆只在单轮闭包内）。

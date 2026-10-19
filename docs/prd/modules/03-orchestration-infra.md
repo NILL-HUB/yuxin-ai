@@ -307,6 +307,29 @@ UI 展示原则：
 > - 执行器真实现分部：`internal/service/executors/` 下为 `single_agent_executor.py` / `multi_agent_executor.py` / `direct_answer_executor.py`；`AgentTaskExecutor`（`agent_task_executor.py`）位于 `internal/service/` 根目录（不在 `executors/`），负责具体子任务执行，并在 `_resolve_query` 中把上游子任务结果（`upstream_results`）拼进 query。
 > - DAGEngine 时代遗留（`dag_entity` / `dag_engine_service` / `agent_instance_pool` / `test_dag_engine`）已于 2026-08-26 删除，统一为 `TaskPlan + ExecutionCoordinatorService`。
 
+### 13.0 指挥官的资源视野与子任务配模（2026-10-19）
+
+**指挥官拆解与派发时能看到什么**（`conductor_service.py::_build_resource_section`）：
+
+- **Agent 池摘要**（原有）：池名 / label / 描述 / 默认能力标签 / 关键词；
+- **已发布 Agent 清单**（新增 `_build_agent_summary`）：每个公开已发布 App 的 `name` / `description` / **`capabilities`** / `task_types` / `primary_pool`。数据源就是 `App.agent_metadata`，与 admin「Agent 池」页编辑的是**同一份**——此前该页把能力标签写进 `AgentPoolConfig.metadata`，而候选打分与路由只读 `App.agent_metadata`，属「配了不生效」，已修（`AgentPoolView.vue` 提交时同时写 `capabilities`/`task_types` 到 App 元数据）；
+- **可用对话模型清单**（`_build_model_summary`）：`model_id` / `model_name` / **`capabilities`** / `sub_pool` / `cost_tier` / `model_type`，并按「对话模型 / 其他模态模型」**分块**——只有对话模型能给子任务配模（图像/视频/语音/向量模型只作展示）。
+
+**子任务配模的三级意图**（`ConductorAgentTaskModel` → `TaskPlanItem` → `MultiAgentExecutor._resolve_llm_for_item`）：
+
+1. `model_id_hint`：指挥官直接点名模型。只认池内 `active` + 有可用 Key，不满足则降级（不静默替换成别的模型）；
+2. `required_model_capabilities`：指挥官写「这个子任务需要模型擅长什么」（如 `["编程"]`）。运行时经 `RuntimeModelPoolService.select_model_by_capabilities()` 按**能力标签**从池里挑——标签全部读 admin `/admin/models`，**代码里没有模型白名单**；
+   - 匹配前双方都过 `canonical_capability()`（**能力词汇单一权威**，在 `language_model_manager.py`：「编程能力超强」「Vibe Coding」「coding」统一归一到 `coding`；「视觉」「vision」→ `image_input`；「深度推理」「推理模型」→ `reasoning`），否则运营手填的自由文本永远匹配不上需求侧的中/英写法；
+   - **一位都不命中时返回空并给出可操作原因**（提示去 `/admin/models` 补标签），绝不静默降级成「随便给一个模型」；
+3. `model_tier`：只有预算档位时按档位取。**`tier` 有值就真的取该档位模型**——旧实现把 `"1"` 当作「复用宿主主模型」，而宿主跑的是 admin 配的主模型（可能是强模型），等于轻量档不省钱；
+4. 以上都不成立/解析失败 → 宿主主模型（`host.llm`）。
+
+**修复路径同样带模型意图**：`ConductorService.to_task_plan()`（`repair_plan` 使用）此前只搬 `required_capabilities`，丢掉 `model_tier`/`model_id_hint`，导致「失败后换个更强模型再试」的复盘指令**形同虚设**；现已补齐三字段。
+
+**主模型（小钰本体）的绑定优先级**：`public_ai_feature_config['assistant_agent']`（admin「公共 AI 配置」）**绑定即生效**；未绑定时才按 admin `global_control_config.model_routing.assistant_fallback_tier`（默认 `3`）走档位池。此前主模型由代码写死 `tier="3"`，档位池解析成功会**覆盖**管理员绑定（2026-10-19 修，`get_assistant_agent_model_with_source()` 负责区分「绑过」与「没绑」）。
+
+**模型池「回退模型」已接线**：`model_pool_config.fallback_model_id` 从此真正被运行时消费——某模型无可用 Key 时先按它跳一跳（**单跳、防链环**）再走档位候选链；同时去掉选中模型后重复查询 Key 的一次冗余读（`LanguageModelService._select_pool_candidate`）。
+
 ### 13.1 执行模式
 
 编排决策层输出 `execution_mode`（Conductor 侧为 `ConductorPlan.execution_mode`；旧链路为 `RoutingDecision.execution_mode`）：
