@@ -55,6 +55,10 @@ export default {
       description:
         '工具返回的长内容进入对话上下文前的压缩：超长 JSON 数组按结构采样、日志按模板折叠、超长文本头尾截断，防止上下文被大结果撑爆。默认开启。',
     },
+    modelRouting: {
+      title: '模型路由与工具披露',
+      description: '主模型兜底档位，以及给模型看的工具清单预算',
+    },
     toolSelector: {
       title: '工具选择器（向量召回）',
       description:
@@ -115,6 +119,16 @@ export default {
     vectorRecallHint:
       '仅在走 LLM 语义选择时生效（关键词直接命中时零开销）；若发现想要的工具没被选到，可调大 top-k 或关闭该通道。',
     vectorTopKInvalid: '候选缩窄条数必须大于 0',
+    assistantFallbackTier: '主模型未绑定时的兜底档位',
+    tierLight: '1 档 · 轻量省钱',
+    tierStandard: '2 档 · 标准',
+    tierStrong: '3 档 · 强模型',
+    toolAwarenessEnabled: '向模型披露工具清单',
+    toolAwarenessMaxTools: '工具清单最大行数',
+    toolAwarenessNearMiss: '近失候选最大条数',
+    toolAwarenessDescChars: '每个工具用途的字数上限',
+    modelRoutingHint:
+      '主模型优先取「公共 AI 配置」里绑定的模型；未绑定时才按这里的兜底档位选。工具清单行数过小会让模型反复申请工具、反而多烧 token，建议 80–150 行。',
     apiOrigin: '连接地址（API 服务器）',
     apiOriginPlaceholder: '如 http://127.0.0.1 或 https://your-domain.com',
     updateFeedUrl: '更新包地址',

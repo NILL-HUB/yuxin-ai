@@ -62,6 +62,15 @@ const form = reactive({
     vector_recall_enabled: true,
     vector_top_k: 80,
   },
+  model_routing: {
+    // 主模型未在「公共 AI 配置」绑定时走哪个档位（替代代码里写死的 "3"）
+    assistant_fallback_tier: '3',
+    // 工具清单披露预算：太小会导致模型反复「申请—试探」，反而多烧几轮 token
+    tool_awareness_enabled: true,
+    tool_awareness_max_tools: 120,
+    tool_awareness_near_miss: 10,
+    tool_awareness_desc_chars: 60,
+  },
   runtime_limits: {
     agent_listen_timeout_seconds: 86400,
     tool_confirmation_wait_seconds: 1200,
@@ -113,6 +122,16 @@ const loadConfig = async () => {
     form.tool_selector.vector_recall_enabled =
       configs.tool_selector?.vector_recall_enabled ?? true
     form.tool_selector.vector_top_k = configs.tool_selector?.vector_top_k ?? 80
+    form.model_routing.assistant_fallback_tier =
+      configs.model_routing?.assistant_fallback_tier || '3'
+    form.model_routing.tool_awareness_enabled =
+      configs.model_routing?.tool_awareness_enabled ?? true
+    form.model_routing.tool_awareness_max_tools =
+      configs.model_routing?.tool_awareness_max_tools ?? 120
+    form.model_routing.tool_awareness_near_miss =
+      configs.model_routing?.tool_awareness_near_miss ?? 10
+    form.model_routing.tool_awareness_desc_chars =
+      configs.model_routing?.tool_awareness_desc_chars ?? 60
     form.runtime_limits.agent_listen_timeout_seconds =
       configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
     form.runtime_limits.tool_confirmation_wait_seconds =
@@ -240,6 +259,13 @@ const handleSave = async () => {
       saveGlobalControlSection('tool_selector', {
         vector_recall_enabled: form.tool_selector.vector_recall_enabled,
         vector_top_k: Math.round(form.tool_selector.vector_top_k),
+      }),
+      saveGlobalControlSection('model_routing', {
+        assistant_fallback_tier: form.model_routing.assistant_fallback_tier.trim(),
+        tool_awareness_enabled: form.model_routing.tool_awareness_enabled,
+        tool_awareness_max_tools: Math.round(form.model_routing.tool_awareness_max_tools),
+        tool_awareness_near_miss: Math.round(form.model_routing.tool_awareness_near_miss),
+        tool_awareness_desc_chars: Math.round(form.model_routing.tool_awareness_desc_chars),
       }),
       saveGlobalControlSection('runtime_limits', {
         agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
@@ -573,6 +599,66 @@ onMounted(loadConfig)
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.vectorRecallHint') }}</p>
+        </section>
+
+        <!-- 模型路由与工具披露（主模型兜底档位 / 工具清单预算） -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.modelRouting.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.modelRouting.description') }}</p>
+          </div>
+          <a-form :model="form.model_routing" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.assistantFallbackTier')"
+              field="assistant_fallback_tier"
+            >
+              <a-select v-model="form.model_routing.assistant_fallback_tier">
+                <a-option value="1">{{ t('admin.globalControlConfig.fields.tierLight') }}</a-option>
+                <a-option value="2">{{ t('admin.globalControlConfig.fields.tierStandard') }}</a-option>
+                <a-option value="3">{{ t('admin.globalControlConfig.fields.tierStrong') }}</a-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessEnabled')"
+              field="tool_awareness_enabled"
+            >
+              <a-switch v-model="form.model_routing.tool_awareness_enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessMaxTools')"
+              field="tool_awareness_max_tools"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_max_tools"
+                :min="10"
+                :step="10"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessNearMiss')"
+              field="tool_awareness_near_miss"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_near_miss"
+                :min="0"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessDescChars')"
+              field="tool_awareness_desc_chars"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_desc_chars"
+                :min="20"
+                :step="10"
+                :precision="0"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.modelRoutingHint') }}</p>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

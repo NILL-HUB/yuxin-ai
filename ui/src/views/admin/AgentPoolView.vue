@@ -301,6 +301,11 @@ const submit = async () => {
         primary_pool: form.value.primary_pool,
         risk_level: form.value.risk_level,
         routing_priority: form.value.routing_priority,
+        // 能力标签与任务类型必须落进 **App.agent_metadata**：
+        // 候选打分（AgentCandidateCollector）与指挥官 Agent 清单读的都是这里；
+        // 只写进 AgentPoolConfig.metadata 等于「配了不生效」（2026-10-19 修）。
+        capabilities: form.value.capabilities,
+        task_types: form.value.task_types,
       } as AgentMetadata)
     }
 

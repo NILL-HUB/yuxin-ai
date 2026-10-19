@@ -55,6 +55,10 @@ export default {
       description:
         "Compression applied before long tool results enter the conversation context: oversized JSON arrays are sampled structurally, logs are folded by template, and overlong text is head/tail truncated. Prevents the context from being blown up by large results. Enabled by default.",
     },
+    modelRouting: {
+      title: 'Model routing & tool disclosure',
+      description: 'Fallback tier for the main model and the tool catalog budget shown to the model',
+    },
     toolSelector: {
       title: 'Tool Selector (Vector Recall)',
       description:
@@ -116,6 +120,16 @@ export default {
     vectorRecallHint:
       'Applies only when the LLM semantic selection runs (keyword hits cost nothing extra). If a wanted tool is missed, increase top-k or disable this channel.',
     vectorTopKInvalid: 'The candidate cap must be greater than 0',
+    assistantFallbackTier: 'Fallback tier when no main model is bound',
+    tierLight: 'Tier 1 · lightweight',
+    tierStandard: 'Tier 2 · standard',
+    tierStrong: 'Tier 3 · strong',
+    toolAwarenessEnabled: 'Disclose the tool catalog to the model',
+    toolAwarenessMaxTools: 'Max catalog lines',
+    toolAwarenessNearMiss: 'Max near-miss candidates',
+    toolAwarenessDescChars: 'Max description characters per tool',
+    modelRoutingHint:
+      'The main model uses the binding from Public AI Features when present; this fallback tier applies only when unbound. A very small catalog makes the model request tools repeatedly and costs more tokens; 80–150 lines is recommended.',
     apiOrigin: 'Connection Address (API Server)',
     apiOriginPlaceholder: 'e.g. http://127.0.0.1 or https://your-domain.com',
     updateFeedUrl: 'Update package address',
