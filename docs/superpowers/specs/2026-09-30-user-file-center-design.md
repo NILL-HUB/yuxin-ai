@@ -246,4 +246,4 @@
 |---|---|---|
 | 统一预览组件（自研） | `ui/src/components/FilePreviewPanel.vue` | 浏览器侧渲染，零外部预览服务：docx/xlsx/pptx/pdf 走 `@vue-office`（docx-preview / SheetJS / pptx / pdf.js 封装），图片/音视频原生标签，文本直出（截断 200KB），其余提示下载 |
 | 下线原因 | — | ① kkfileview 是服务端抓文件转 HTML，**够不到用户本机文件**（本地知识库/草稿在用户电脑上）；② 无鉴权的 SSRF 入口；③ 界面不可主题化、无可编程接口 |
-| 已切换的调用方 | `ui/src/views/admin/AdminStorageView.vue`（举预览弹窗） | 用户侧右侧工作台「文件」作业面复用同一组件；compose 已移除 `llmops-kkfileview` 服务（释放 ~0.58 G 内存、1.6 GB 镜像） |
+| 已切换的调用方 | `ui/src/views/admin/AdminStorageView.vue`（预览弹窗） | 用户侧右侧工作台「文件」作业面复用同一组件；compose 已移除 `llmops-kkfileview` 服务（释放 ~0.58 G 内存、1.6 GB 镜像） |
