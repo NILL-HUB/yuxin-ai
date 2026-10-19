@@ -15,6 +15,8 @@ class _FakeExportService:
     def __init__(self, *, url: str = "https://example.com/files/report.docx"):
         self.calls = []
         self._url = url
+        self.file_id = str(uuid.uuid4())
+        self.entry_id = str(uuid.uuid4())
 
     def export(self, account_id, *, title="", content="", fmt="docx", filename=""):
         self.calls.append(
@@ -22,7 +24,8 @@ class _FakeExportService:
         )
         return DocumentExportResult(
             ok=True,
-            file_id=str(uuid.uuid4()),
+            file_id=self.file_id,
+            entry_id=self.entry_id,
             name="季度报告.docx",
             size=1234,
             url=self._url,
@@ -43,12 +46,14 @@ def test_export_declares_file_workbench(monkeypatch):
     payload = json.loads(tool._run(title="季度报告", content="# 标题\n正文", format="docx"))
 
     assert payload["ok"] is True
-    assert payload["workbench"] == {
-        "type": "file",
-        "url": "https://example.com/files/report.docx",
-        "name": "季度报告.docx",
-        "extension": "docx",
-    }
+    workbench = payload["workbench"]
+    assert workbench["type"] == "file"
+    assert workbench["url"] == "https://example.com/files/report.docx"
+    assert workbench["name"] == "季度报告.docx"
+    assert workbench["extension"] == "docx"
+    # 编辑通道：base_version（当前上传版本）+ 文件中心节点（entry_id）随声明下发
+    assert workbench["upload_file_id"] == service.file_id
+    assert workbench["entry_id"] == service.entry_id
     assert payload["artifacts"][0]["extension"] == "docx"
 
 
@@ -60,6 +65,19 @@ def test_export_without_url_skips_workbench(monkeypatch):
 
     assert payload["ok"] is True
     assert "workbench" not in payload
+
+
+def test_workbench_omits_entry_id_when_tree_insert_failed(monkeypatch):
+    service = _FakeExportService()
+    service.entry_id = ""
+    _patch_service(monkeypatch, service)
+
+    tool = export_document(account_id=str(uuid.uuid4()))
+    payload = json.loads(tool._run(title="未入树", content="正文", format="docx"))
+
+    # 入树失败仍可预览与下载，但工作台不提供编辑（没有 entry 可保存）
+    assert payload["workbench"]["upload_file_id"] == service.file_id
+    assert "entry_id" not in payload["workbench"]
 
 
 def test_export_requires_account():

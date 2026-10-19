@@ -93,3 +93,39 @@ export const uploadFileCenterFile = async (
   })
   return response.data
 }
+
+/** 保存编辑结果（双快照：原始版本自动留存一版；base_version 为读取时的 upload_file_id） */
+export type FileCenterEditResult = {
+  ok: boolean
+  entry_id: string
+  upload_file_id: string
+  name: string
+  extension: string
+  url: string
+}
+
+/**
+ * 保存文本编辑为当前版本（base_version 乐观锁：版本不一致会被拒绝，避免覆盖较新内容）。
+ */
+export const saveFileCenterContent = async (
+  entryId: string,
+  payload: { content: string; base_version: string },
+): Promise<FileCenterEditResult> => {
+  const response = await post<BaseResponse<FileCenterEditResult>>(
+    `/space/files/${entryId}/content`,
+    { body: JSON.stringify(payload) },
+  )
+  return response.data
+}
+
+/**
+ * 用原始快照覆盖当前内容（恢复到首次编辑前的版本）。
+ */
+export const restoreFileCenterOriginal = async (
+  entryId: string,
+): Promise<FileCenterEditResult> => {
+  const response = await post<BaseResponse<FileCenterEditResult>>(
+    `/space/files/${entryId}/restore-original`,
+  )
+  return response.data
+}

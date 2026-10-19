@@ -563,6 +563,8 @@ class DocumentExportResult:
 
     ok: bool
     file_id: str = ""
+    # 文件中心节点 id（工作台「文件」作业面据此提供在线编辑；入树失败时为空）
+    entry_id: str = ""
     name: str = ""
     size: int = 0
     url: str = ""
@@ -632,6 +634,7 @@ class DocumentExportService:
         return DocumentExportResult(
             ok=True,
             file_id=str(getattr(upload_file, "id", "")),
+            entry_id=str(getattr(saved.get("entry"), "id", "") or ""),
             name=str(getattr(upload_file, "name", "") or file_name),
             size=int(getattr(upload_file, "size", 0) or 0),
             url=str(saved.get("url") or ""),

@@ -127,12 +127,17 @@ class ExportDocumentTool(BaseTool):
         # 工作台声明：产物生成后前端自动打开右侧「文件」作业面预览（与 video_draft
         # 同一协议）——用户在对话里直接看到成品，不必先去找下载卡片
         if result.url:
-            payload["workbench"] = {
+            workbench = {
                 "type": "file",
                 "url": result.url,
                 "name": result.name,
                 "extension": result_format,
+                # base_version = 当前上传版本；工作台保存编辑时据此做乐观锁
+                "upload_file_id": result.file_id,
             }
+            if result.entry_id:
+                workbench["entry_id"] = result.entry_id
+            payload["workbench"] = workbench
         # 产物回传约定：前端从工具返回值里读 artifacts（与视频渲染/沙箱产物同一链路）
         payload["artifacts"] = [
             {

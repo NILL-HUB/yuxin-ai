@@ -2,7 +2,19 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Button, Tabs } from '@arco-design/web-vue'
 import ListView from '../ListView.vue'
+import { workbenchState } from '@/views/shared/workbench'
 import { listAllFileCenterFiles, listFileCenterEntries } from '@/services/file-center'
+
+vi.mock('@/services/storage-usage', () => ({
+  getStorageUsage: vi.fn().mockResolvedValue({
+    data: {
+      total_bytes: 1073741824,
+      used_bytes: 104857600,
+      remaining_bytes: 966367641,
+      usage_percent: 10,
+    },
+  }),
+}))
 
 vi.mock('@/services/file-center', () => ({
   listFileCenterEntries: vi.fn(),
@@ -43,11 +55,6 @@ const globalOptions = {
     'icon-file': true,
     'icon-file-image': true,
     'icon-file-pdf': true,
-    FilePreviewPanel: {
-      name: 'FilePreviewPanel',
-      props: ['url', 'name', 'extension', 'maxHeight'],
-      template: '<div class="stub-file-preview" :data-url="url" />',
-    },
   },
 }
 
@@ -158,12 +165,11 @@ describe('space/files/ListView.vue', () => {
     expect(listAllFileCenterFiles).toHaveBeenCalled()
   })
 
-  it('opens the unified preview modal on file card click instead of a new tab', async () => {
+  it('opens the right workbench on file card click (preview + edit entry)', async () => {
     vi.mocked(listFileCenterEntries).mockResolvedValue({
       items: [entryFile],
       parent_id: null,
     })
-    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
 
     const wrapper = mount(ListView, { global: globalOptions })
     await flushPromises()
@@ -171,10 +177,28 @@ describe('space/files/ListView.vue', () => {
     await wrapper.find('.file-card').trigger('click')
     await flushPromises()
 
-    const preview = wrapper.findComponent({ name: 'FilePreviewPanel' })
-    expect(preview.exists()).toBe(true)
-    expect(preview.props('url')).toBe('https://example.com/1')
-    expect(openSpy).not.toHaveBeenCalled()
-    openSpy.mockRestore()
+    expect(workbenchState.open).toBe(true)
+    expect(workbenchState.stack[workbenchState.stack.length - 1]).toMatchObject({
+      type: 'file',
+      url: 'https://example.com/1',
+      name: '报告.pdf',
+      extension: 'pdf',
+      entry_id: 'e1',
+      upload_file_id: 'u1',
+    })
+
+    // 单例状态复位，避免污染后续用例
+    workbenchState.open = false
+    workbenchState.stack = []
+  })
+
+  it('shows storage usage at the top (same quota as the knowledge base)', async () => {
+    vi.mocked(listFileCenterEntries).mockResolvedValue({ items: [], parent_id: null })
+
+    const wrapper = mount(ListView, { global: globalOptions })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="file-usage"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('fileCenter.storageUsage')
   })
 })

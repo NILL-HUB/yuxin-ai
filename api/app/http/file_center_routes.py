@@ -133,6 +133,62 @@ def register_routes(quart_app):
             return a._json_resp(code="validate_error", message=str(exc), status=400)
         return a._ok(FileCenterEntrySchema().dump(entry))
 
+    @quart_app.post("/space/files/<string:entry_id>/content")
+    async def file_center_save_content(entry_id):
+        """保存文本编辑为当前版本（双快照：原始版本保留、base_version 乐观锁防覆盖）。"""
+        from quart import request
+
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.file_center_service import FileCenterService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        raw_body = await request.get_json(silent=True)
+        payload = raw_body if isinstance(raw_body, dict) else {}
+        content = payload.get("content")
+        if not isinstance(content, str):
+            return a._json_resp(
+                code="validate_error", message="content 必须是字符串", data=None, status=400
+            )
+        try:
+            result = await a._to_thread(
+                lambda: a._get_service(FileCenterService).save_content(
+                    account.id,
+                    UUID(entry_id),
+                    content=content,
+                    base_version=str(payload.get("base_version") or ""),
+                )
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        return a._ok(result)
+
+    @quart_app.post("/space/files/<string:entry_id>/restore-original")
+    async def file_center_restore_original(entry_id):
+        """用原始快照覆盖当前内容（双快照模型）。"""
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.file_center_service import FileCenterService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        try:
+            result = await a._to_thread(
+                lambda: a._get_service(FileCenterService).restore_original(
+                    account.id, UUID(entry_id)
+                )
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        return a._ok(result)
+
     @quart_app.delete("/space/files/<string:entry_id>")
     async def file_center_delete(entry_id):
         from app.http import asgi_app as a

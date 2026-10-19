@@ -151,3 +151,168 @@ def test_list_all_files_paginates(env):
     result = svc.list_all_files(account_id=acc, page=1, page_size=10)
     assert result["total"] == 2
     assert all(item["organized"] is True for item in result["items"])
+
+
+# ---------------------------------------------------------------------------
+# 编辑（双快照：原始版本 + 最新版本各保留一份）
+# ---------------------------------------------------------------------------
+
+class _FakeStorage:
+    """替身存储：模拟 RuntimeStorageProxy.upload_bytes 的完整行为（建真实 UploadFile 记录）。
+
+    service 的二次保存会按 `entry.upload_file_id` 回查 UploadFile 并清理中间版本，
+    因此替身必须落真实记录，否则「第二次保存」会表现为文件不存在。
+    """
+
+    def __init__(self):
+        self.uploads = []
+        self.deleted_keys = []
+        self.files = {}  # key -> bytes
+
+    def upload_bytes(self, *, filename, content, account_id, mime_type=None, folder="artifacts"):
+        from internal.model import UploadFile
+
+        key = f"edits/{uuid.uuid4().hex}-{filename}"
+        self.uploads.append({"filename": filename, "content": content, "folder": folder})
+        self.files[key] = content
+        record = UploadFile(
+            account_id=account_id,
+            name=filename,
+            key=key,
+            size=len(content),
+            extension=filename.rsplit(".", 1)[-1].lower() if "." in filename else "",
+            mime_type=mime_type or "text/plain",
+            storage_backend="local",
+        )
+        db.session.add(record)
+        db.session.commit()
+        return record
+
+    def download_file(self, key, target_file_path, backend=None):
+        with open(target_file_path, "wb") as fh:
+            fh.write(self.files[key])
+
+    def delete_object(self, key, backend=None):
+        self.deleted_keys.append(key)
+        self.files.pop(key, None)
+        return True
+
+    def get_file_url(self, key, download_name=None, backend=None):
+        return f"https://example.com/{key}"
+
+
+class _FakeQuota:
+    def __init__(self):
+        self.released = []
+
+    def release_usage(self, account_id, bytes_delta):
+        self.released.append((str(account_id), int(bytes_delta)))
+        return 0
+
+
+@pytest.fixture
+def env_with_uploads(env):
+    from internal.model import UploadFile
+
+    yield env
+    if env:
+        db.session.query(UploadFile).filter(UploadFile.account_id.in_(env)).delete(
+            synchronize_session=False
+        )
+        db.session.commit()
+
+
+def _make_text_entry(env, acc, *, name="note.md", content=b"# original\n"):
+    """建一条真实 UploadFile 记录 + 文件中心节点（返回 svc/entry/原文件/storage/quota）。"""
+    from internal.model import UploadFile
+
+    storage = _FakeStorage()
+    quota = _FakeQuota()
+    svc = FileCenterService(storage=storage, storage_quota_service=quota)
+    key = f"orig/{uuid.uuid4().hex}-{name}"
+    storage.files[key] = content
+    upload_file = UploadFile(
+        account_id=acc,
+        name=name,
+        key=key,
+        size=len(content),
+        extension=name.rsplit(".", 1)[-1].lower(),
+        mime_type="text/markdown",
+    )
+    db.session.add(upload_file)
+    db.session.commit()
+    entry = svc.import_upload_file(
+        acc, upload_file_id=upload_file.id, parent_id=None, name=name
+    )
+    return svc, entry, upload_file, storage, quota
+
+
+def test_save_content_keeps_original_snapshot(env_with_uploads):
+    acc = uuid.uuid4()
+    env_with_uploads.append(acc)
+    svc, entry, original, storage, quota = _make_text_entry(env_with_uploads, acc)
+
+    result = svc.save_content(acc, entry.id, content="edited", base_version=str(original.id))
+
+    db.session.expire_all()
+    refreshed = svc._get_owned_entry(acc, entry.id)
+    assert str(refreshed.original_upload_file_id) == str(original.id)
+    assert str(refreshed.upload_file_id) != str(original.id)
+    assert result["upload_file_id"] == str(refreshed.upload_file_id)
+    assert storage.uploads[-1]["content"] == b"edited"
+    # 首次编辑不清理原始快照，也不释放配额
+    assert storage.deleted_keys == []
+    assert quota.released == []
+
+
+def test_save_content_rejects_stale_base_version(env_with_uploads):
+    acc = uuid.uuid4()
+    env_with_uploads.append(acc)
+    svc, entry, original, _, _ = _make_text_entry(env_with_uploads, acc)
+    svc.save_content(acc, entry.id, content="v2", base_version=str(original.id))
+
+    with pytest.raises(ValidateErrorException):
+        svc.save_content(acc, entry.id, content="v3", base_version=str(original.id))
+
+
+def test_second_edit_cleans_intermediate_version(env_with_uploads):
+    acc = uuid.uuid4()
+    env_with_uploads.append(acc)
+    svc, entry, original, storage, quota = _make_text_entry(env_with_uploads, acc)
+    first = svc.save_content(acc, entry.id, content="v2", base_version=str(original.id))
+    second = svc.save_content(
+        acc, entry.id, content="v3", base_version=first["upload_file_id"]
+    )
+
+    # 中间版本（非原始快照）被静默清理：对象删除 + 配额释放
+    assert len(storage.deleted_keys) == 1
+    assert quota.released and quota.released[-1][1] == len("v2")
+    db.session.expire_all()
+    refreshed = svc._get_owned_entry(acc, entry.id)
+    assert str(refreshed.original_upload_file_id) == str(original.id)
+    assert str(refreshed.upload_file_id) == second["upload_file_id"]
+
+
+def test_save_content_rejects_non_text(env_with_uploads):
+    acc = uuid.uuid4()
+    env_with_uploads.append(acc)
+    svc, entry, original, _, _ = _make_text_entry(
+        env_with_uploads, acc, name="deck.pptx"
+    )
+
+    with pytest.raises(ValidateErrorException):
+        svc.save_content(acc, entry.id, content="x", base_version=str(original.id))
+
+
+def test_restore_original_copies_snapshot_content(env_with_uploads):
+    acc = uuid.uuid4()
+    env_with_uploads.append(acc)
+    svc, entry, original, storage, _ = _make_text_entry(env_with_uploads, acc)
+    svc.save_content(acc, entry.id, content="edited", base_version=str(original.id))
+
+    result = svc.restore_original(acc, entry.id)
+
+    assert storage.uploads[-1]["content"] == b"# original\n"
+    db.session.expire_all()
+    refreshed = svc._get_owned_entry(acc, entry.id)
+    assert str(refreshed.upload_file_id) == result["upload_file_id"]

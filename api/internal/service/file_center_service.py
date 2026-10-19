@@ -13,10 +13,18 @@ from internal.extension.database_extension import db
 from internal.model import FileCenterEntry, UploadFile
 from internal.service.file_center_paths import ensure_path
 from internal.service.recycle_bin_service import RecycleBinService
+from internal.service.storage_quota_service import StorageQuotaService
 
 logger = logging.getLogger(__name__)
 
 _MAX_NAME_LEN = 512
+
+# 可在右侧「文件」面板直接编辑的文本扩展名（与前端 FilePreviewPanel 的 TEXT_EXT 同源；
+# 后端二次校验是安全边界，不依赖前端按钮显隐）
+_TEXT_EDIT_EXTS = {
+    "txt", "md", "markdown", "json", "csv", "log", "yaml", "yml", "xml",
+    "html", "htm", "js", "ts", "py", "java", "go", "sql", "sh", "css",
+}
 
 
 @inject
@@ -26,6 +34,8 @@ class FileCenterService:
 
     recycle_bin_service: RecycleBinService = field(default=None)
     storage: ObjectStoragePort = field(default=None)
+    # 编辑产生的新版本/中间版本清理需要释放配额（与知识库同一服务）
+    storage_quota_service: StorageQuotaService = field(default=None)
 
     # ------------------------------------------------------------------ #
     #  读取
@@ -255,6 +265,178 @@ class FileCenterService:
         if limit and limit > 0:
             text = "\n".join(text.splitlines()[:limit])
         return {"ok": True, "name": upload_file.name, "content": text}
+
+    # ------------------------------------------------------------------ #
+    #  编辑（双快照：原始版本 + 最新版本各保留一份）
+    # ------------------------------------------------------------------ #
+    def save_content(
+        self,
+        account_id,
+        entry_id,
+        *,
+        content: str,
+        base_version: str = "",
+    ) -> dict:
+        """保存文本编辑为**当前版本**（双快照模型）。
+
+        - ``base_version`` = 客户端读取时的 ``upload_file_id``；与当前版本不一致
+          说明文件已被修改（用户手动改过 / 另一处保存）→ 拒绝覆盖。
+        - 首次编辑：把当时的当前版本记为**原始快照**（``original_upload_file_id``）。
+        - 每次保存新建 ``UploadFile``（计配额）；被取代的中间版本静默清理
+          （对象 + 记录 + 配额），保证任一时刻只占「原始 + 最新」两份。
+        """
+        entry = self._get_owned_entry(account_id, entry_id)
+        if entry.is_folder or not entry.upload_file_id:
+            raise ValidateErrorException("不是可编辑的文件")
+        if self.storage is None:
+            raise ValidateErrorException("存储服务不可用")
+        current = (
+            db.session.query(UploadFile)
+            .filter(UploadFile.id == entry.upload_file_id)
+            .one_or_none()
+        )
+        if current is None:
+            raise NotFoundException("文件不存在")
+
+        extension = (getattr(current, "extension", "") or "").strip().lower()
+        if not extension:
+            name = str(getattr(current, "name", "") or "")
+            extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if extension not in _TEXT_EDIT_EXTS:
+            raise ValidateErrorException(
+                f"该文件类型不支持在线编辑：{extension or '未知'}"
+            )
+
+        normalized_base = str(base_version or "").strip()
+        if not normalized_base:
+            raise ValidateErrorException("缺少 base_version（请刷新文件后重试）")
+        if normalized_base != str(entry.upload_file_id):
+            raise ValidateErrorException("文件已被修改，请刷新后重试（避免覆盖较新的内容）")
+
+        return self._write_current_version(
+            account_id,
+            entry,
+            content=content.encode("utf-8"),
+            filename=current.name,
+            mime_type=getattr(current, "mime_type", "") or None,
+            extension=extension,
+        )
+
+    def restore_original(self, account_id, entry_id) -> dict:
+        """用**原始快照**覆盖当前内容（双快照模型）。"""
+        entry = self._get_owned_entry(account_id, entry_id)
+        if entry.is_folder or not entry.upload_file_id:
+            raise ValidateErrorException("不是可恢复的文件")
+        if not entry.original_upload_file_id:
+            raise ValidateErrorException("该文件没有可恢复的原始版本")
+        if self.storage is None:
+            raise ValidateErrorException("存储服务不可用")
+        original = (
+            db.session.query(UploadFile)
+            .filter(UploadFile.id == entry.original_upload_file_id)
+            .one_or_none()
+        )
+        if original is None:
+            raise NotFoundException("原始版本不存在")
+        content = self._read_upload_file_bytes(original)
+        return self._write_current_version(
+            account_id,
+            entry,
+            content=content,
+            filename=original.name,
+            mime_type=getattr(original, "mime_type", "") or None,
+            extension=(getattr(original, "extension", "") or "").strip().lower(),
+        )
+
+    def _read_upload_file_bytes(self, upload_file: UploadFile) -> bytes:
+        import os
+        import tempfile
+
+        fd, tmp_path = tempfile.mkstemp()
+        os.close(fd)
+        try:
+            self.storage.download_file(upload_file.key, tmp_path)
+            with open(tmp_path, "rb") as fh:
+                return fh.read()
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    def _write_current_version(
+        self,
+        account_id,
+        entry: FileCenterEntry,
+        *,
+        content: bytes,
+        filename: str,
+        mime_type: str | None,
+        extension: str,
+    ) -> dict:
+        """写入新的当前版本并清理被取代的中间版本（编辑写入的唯一内部入口）。"""
+        previous_id = entry.upload_file_id
+        if entry.original_upload_file_id is None and previous_id is not None:
+            entry.original_upload_file_id = previous_id
+        upload_file = self.storage.upload_bytes(
+            filename=filename,
+            content=content,
+            account_id=account_id,
+            mime_type=mime_type or None,
+            folder="file-center-edits",
+        )
+        entry.upload_file_id = upload_file.id
+        db.session.commit()
+
+        # 中间版本（非原始快照）不保留：静默清理对象 + 记录 + 配额
+        if previous_id is not None and str(previous_id) != str(entry.original_upload_file_id):
+            previous = (
+                db.session.query(UploadFile)
+                .filter(UploadFile.id == previous_id)
+                .one_or_none()
+            )
+            if previous is not None:
+                self._purge_upload_file_record(account_id, previous)
+
+        return {
+            "ok": True,
+            "entry_id": str(entry.id),
+            "upload_file_id": str(upload_file.id),
+            "name": entry.name,
+            "extension": extension,
+            "url": self.storage.get_file_url(upload_file.key, download_name=entry.name),
+        }
+
+    def _purge_upload_file_record(self, account_id, upload_file: UploadFile) -> None:
+        """静默清理被取代的中间版本（**不进回收站**）：对象 → 配额 → 记录。
+
+        双快照模型下中间版本不是用户资产，只是本次编辑的前态；每步失败只记日志，
+        不影响已提交的新版本。
+        """
+        try:
+            self.storage.delete_object(
+                upload_file.key,
+                backend=(getattr(upload_file, "storage_backend", "") or "").strip() or None,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("清理中间版本对象失败 key=%s", upload_file.key, exc_info=True)
+        try:
+            if self.storage_quota_service is not None:
+                self.storage_quota_service.release_usage(
+                    account_id, int(upload_file.size or 0)
+                )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "释放中间版本配额失败 upload_file_id=%s", upload_file.id, exc_info=True
+            )
+        try:
+            db.session.delete(upload_file)
+            db.session.commit()
+        except Exception:  # noqa: BLE001
+            db.session.rollback()
+            logger.warning(
+                "删除中间版本记录失败 upload_file_id=%s", upload_file.id, exc_info=True
+            )
 
     def save_artifact(
         self,

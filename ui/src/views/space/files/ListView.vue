@@ -24,7 +24,9 @@ import {
 } from '@/services/file-center'
 import type { FileCenterAllFile, FileCenterEntry } from '@/models/file-center'
 import { getErrorMessage } from '@/utils/error'
-import FilePreviewPanel from '@/components/FilePreviewPanel.vue'
+import { openWorkbench } from '@/views/shared/workbench'
+import { getStorageUsage } from '@/services/storage-usage'
+import type { StorageUsage } from '@/models/storage-usage'
 
 const { t } = useI18n()
 
@@ -66,33 +68,54 @@ const refresh = () => {
   void loadEntries()
 }
 
-/** 文件预览：点击卡片打开统一预览弹窗（自研 FilePreviewPanel；替代此前的 window.open 直开新标签） */
-const previewTarget = ref<{ name: string; url: string; extension: string } | null>(null)
-
-const previewVisible = computed({
-  get: () => previewTarget.value !== null,
-  set: (value: boolean) => {
-    if (!value) previewTarget.value = null
-  },
-})
-
 const extensionOf = (name: string): string => {
   const match = /\.([a-z0-9]+)\s*$/i.exec(String(name || ''))
   return match ? match[1].toLowerCase() : ''
 }
 
-const openFile = (entry: { name: string; url: string | null }) => {
-  if (!entry.url) {
+/**
+ * 文件打开：统一走右侧工作台「文件」作业面（预览 + 文本编辑 + 让小钰改）。
+ * 不再用 window.open 新标签，也不再页内弹窗——工作台已上提全局布局（0.2b）。
+ */
+const openFile = (entry: {
+  name: string
+  url: string | null
+  id?: string
+  entry_id?: string
+  upload_file_id?: string | null
+}) => {
+  const url = String(entry.url || '').trim()
+  if (!url) {
     Message.info(t('fileCenter.noPreview'))
     return
   }
-  previewTarget.value = { name: entry.name, url: entry.url, extension: extensionOf(entry.name) }
+  openWorkbench({
+    type: 'file',
+    url,
+    name: entry.name,
+    extension: extensionOf(entry.name),
+    entry_id: String(entry.entry_id || entry.id || ''),
+    upload_file_id: String(entry.upload_file_id || ''),
+  })
 }
 
-/** 下载：保留原「新标签直链」行为（浏览器不内联的类型会直接下载） */
-const downloadPreview = () => {
-  if (previewTarget.value) {
-    window.open(previewTarget.value.url, '_blank')
+/* ---------------- 容量展示（与知识库同一套 StorageQuotaService） ---------------- */
+
+const storageUsage = ref<StorageUsage | null>(null)
+
+const formatBytes = (bytes: number) => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  return `${(bytes / 1024 ** idx).toFixed(1)} ${units[idx]}`
+}
+
+const loadStorageUsage = async () => {
+  try {
+    const response = await getStorageUsage()
+    storageUsage.value = response.data
+  } catch {
+    storageUsage.value = null
   }
 }
 
@@ -325,11 +348,18 @@ const submitDelete = async () => {
 
 onMounted(() => {
   void loadEntries()
+  void loadStorageUsage()
 })
 </script>
 
 <template>
   <div class="file-center-page h-full min-h-0 overflow-y-auto">
+    <div v-if="storageUsage" class="file-usage" data-test="file-usage">
+      {{ t('fileCenter.storageUsage', {
+        used: formatBytes(storageUsage.used_bytes),
+        total: formatBytes(storageUsage.total_bytes),
+      }) }}
+    </div>
     <a-tabs v-model:active-key="activeView" class="file-center-tabs">
       <!-- 我的文件：目录浏览 -->
       <a-tab-pane key="browse" :title="t('fileCenter.tabs.browse')">
@@ -527,29 +557,19 @@ onMounted(() => {
       :loading="deleteSubmitting"
       @confirm="submitDelete"
     />
-
-    <!-- 文件预览（自研统一预览：文档/表格/PPT/PDF/媒体/文本；与 admin 存储页同款组件） -->
-    <AppModal
-      v-model:visible="previewVisible"
-      :title="previewTarget?.name || ''"
-      :confirm-text="t('fileCenter.download')"
-      width="760"
-      @confirm="downloadPreview"
-    >
-      <FilePreviewPanel
-        v-if="previewTarget"
-        :url="previewTarget.url"
-        :name="previewTarget.name"
-        :extension="previewTarget.extension"
-        max-height="62vh"
-      />
-    </AppModal>
   </div>
 </template>
 
 <style scoped>
 .file-center-page {
   padding: 16px;
+}
+
+/* 容量用量（与知识库同一套配额；顶部一行弱提示） */
+.file-usage {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--aicss-text-2, #6b7280);
 }
 
 .file-spin {

@@ -31,7 +31,7 @@ export default {
   emptyBrowseHint: '新建一个文件夹开始整理，或让 Agent 把生成的文件保存到这里。',
   emptyAllHint: '还没有已归档的文件。对话中生成或上传的文件会自动出现在这里。',
   noPreview: '该文件暂无可用链接',
-  download: '下载',
+  storageUsage: '已用 {used} / {total}',
   loadFailed: '加载文件中心失败',
   operateFailed: '操作失败',
   nameRequired: '请输入名称',

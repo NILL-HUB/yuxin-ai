@@ -6,6 +6,8 @@ export interface FileCenterEntry {
   name: string
   is_folder: boolean
   upload_file_id: string | null
+  /** 首次编辑时留存的原始快照（upload_file_id）；未编辑过为 null */
+  original_upload_file_id?: string | null
   source: string
   origin: string | null
   /** 文件的后端访问 URL（目录为 null） */

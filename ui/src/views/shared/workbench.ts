@@ -25,6 +25,10 @@ export type WorkbenchPayload = {
   /** 文件/图片预览：文件名与扩展名 */
   name?: string
   extension?: string
+  /** 文件中心节点 id（文件作业面据此保存编辑；无则不提供编辑） */
+  entry_id?: string
+  /** 当前上传版本（保存编辑时的 base_version 乐观锁令牌） */
+  upload_file_id?: string
   /** 文档 ID（file / image / image_edit 作业面用它拉取与保存） */
   document_id?: string
   /** 文档所属知识库（document_id 直接预览时必填；有 url 时可省） */
@@ -138,6 +142,8 @@ export const consumeWorkbenchDeclaration = (
     url: String(candidate.url || '').trim(),
     name: String(candidate.name || '').trim(),
     extension: String(candidate.extension || '').trim(),
+    entry_id: String(candidate.entry_id || '').trim(),
+    upload_file_id: String(candidate.upload_file_id || '').trim(),
     document_id: String(candidate.document_id || '').trim(),
   }
   if (workbenchState.open && currentWorkbenchKey() === keyOf(payload)) return

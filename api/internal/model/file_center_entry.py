@@ -55,6 +55,10 @@ class FileCenterEntry(Base):
     name = Column(String(512), nullable=False, server_default=text("''::character varying"))
     is_folder = Column(Boolean, nullable=False, server_default=text("false"))
     upload_file_id = Column(UUID, nullable=True)
+    # 双快照版本模型（2026-10-19 用户拍板）：首次编辑时把当时的 upload_file_id 记为
+    # 「原始版本」快照锚点（恢复原始用）；当前版本仍由 upload_file_id 指向。
+    # 中间修改版本不保留——编辑保存时静默清理上一个非原始版本（对象+记录+配额）。
+    original_upload_file_id = Column(UUID, nullable=True)
     source = Column(String(32), nullable=False, server_default=text("'upload'::character varying"))
     origin = Column(String(32), nullable=True)
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))

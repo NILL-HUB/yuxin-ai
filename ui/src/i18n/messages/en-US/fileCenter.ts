@@ -33,7 +33,7 @@ export default {
   emptyAllHint:
     'No archived files yet. Files generated or uploaded in conversations will appear here.',
   noPreview: 'No available link for this file',
-  download: 'Download',
+  storageUsage: 'Used {used} / {total}',
   loadFailed: 'Failed to load file center',
   operateFailed: 'Operation failed',
   nameRequired: 'Please enter a name',

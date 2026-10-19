@@ -19,6 +19,10 @@ import { WORKBENCH_PANELS } from './registry'
 
 const { t } = useI18n()
 
+/** 转发作业面的「让小钰改」：由宿主（WorkbenchDock）统一处理——同页填输入框、
+ *  跨页经 compose store 跳转交接。此前未转发导致 VideoDraftPanel 的 compose 事件丢失。 */
+const emit = defineEmits<{ (e: 'compose', text: string): void }>()
+
 const payload = computed<WorkbenchPayload | null>(() => currentWorkbench())
 const canBack = computed(() => canWorkbenchBack())
 const panelDef = computed(() =>
@@ -76,7 +80,12 @@ const title = computed(
       </button>
     </header>
     <div class="wb-body">
-      <component v-if="panelComponent && payload" :is="panelComponent" :payload="payload" />
+      <component
+        v-if="panelComponent && payload"
+        :is="panelComponent"
+        :payload="payload"
+        @compose="(text: string) => emit('compose', text)"
+      />
       <p v-else class="wb-empty">{{ t('workbench.unknownPanel') }}</p>
     </div>
   </aside>
