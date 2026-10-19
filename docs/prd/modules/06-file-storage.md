@@ -494,12 +494,12 @@ pdf.js 的**中文字符映射表（cmaps）与标准字体**——其默认 `st
 
 **编辑（双快照，2026-10-19 用户拍板）**：
 - 语义：任一时刻只保留**原始版本 + 最新版本**两份；首次编辑自动留存原始快照（`file_center_entry.original_upload_file_id`），中间修改版本静默清理（对象 + 记录 + 配额释放）。
-- 支持范围：**文本类**（前端编辑器 + `save_content` 文本白名单）；**docx/xlsx/pptx**（小钰结构化编辑，见下）；PDF 仍为只读预览（结构编辑需商用栈）。
+- 支持范围：**文本类**（前端编辑器 + `save_content` 文本白名单）；**docx/xlsx/pptx/pdf**（小钰结构化编辑，见下）；**手动可视化编辑覆盖 docx/xlsx/pptx/pdf**（PDF 为页级操作 + 叠加文字，不改正文文字）。
 - 入口与端点：工作台「文件」面板「编辑」（需 payload 带 `entry_id`）→ 保存 `POST /space/files/<id>/content`（`base_version` = 打开时的 `upload_file_id`，乐观锁防覆盖）→「恢复原始版本」`POST /space/files/<id>/restore-original` →「让小钰改」（指令交回对话输入框，跨页经 compose store 交接）。
-- **手动可视化编辑（2026-10-19 自研扩展包，交互基准 Univer / PPTist）**：**xlsx** → `ui/src/components/workbench/editors/SpreadsheetEditor.vue`（多工作表标签 / 单元格选中与编辑 / 追加行，保存 diff 成 `set_cell` / `append_row`）；**pptx** → `SlidesEditor.vue`（页列表 / 标题 / 正文要点 / 加页 / 删页，保存 diff 成 `set_slide_*`）；两者经 `GET /space/files/<id>/structure` 读取 + `POST /space/files/<id>/ops` 保存，与「让小钰改」**同一引擎、同一版本链**。docx 手动编辑未做（由小钰改覆盖）。
+- **手动可视化编辑（2026-10-19 自研扩展包）**：**xlsx** → `SpreadsheetEditor.vue`（交互基准 Univer/Excel：多工作表标签 / 单元格选中与编辑 / 追加行，保存 diff 成 `set_cell`/`append_row`）；**pptx** → `SlidesEditor.vue`（交互基准 PPTist：页列表 / 标题 / 正文要点 / 加页 / 删页，diff 成 `set_slide_*`）；**docx** → `DocxEditor.vue`（段落级编辑 + 表格单元格 + 追加段落，保留原段落样式，diff 成 `set_paragraph`/`set_table_cell`/`append_paragraph`）；**pdf** → `PdfEditor.vue`（删除 / 上移下移 / 旋转页 + 页眉页脚居中叠加文字（reportlab CID 中文字体）+ 元数据，diff 成 `delete_page`/`move_page`/`rotate_page`/`add_text`/`set_metadata`；**不改正文文字**）。四者均经 `GET /space/files/<id>/structure` 读取 + `POST /space/files/<id>/ops` 保存，与「让小钰改」**同一引擎、同一版本链**；保存只提交结构化 ops，不在前端生成二进制。
 
 **小钰改（结构化编辑，2026-10-19）**：
-- 平台侧 `api/internal/service/document_edit_service.py`（纯字节进出、无 DB）：docx 段落/表格（replace_text / set_paragraph / append_paragraph / set_table_cell）；xlsx 单元格/区域（set_cell / set_range / append_row / add_sheet / rename_sheet）；pptx（set_slide_title / set_slide_bullets / set_shape_text / add_slide / delete_slide）；文本 set_content / replace。读取有截断上限（段落 300 / 表 20 / 行 100 / 页 60）。
+- 平台侧 `api/internal/service/document_edit_service.py`（纯字节进出、无 DB）：docx 段落/表格（replace_text / set_paragraph / append_paragraph / set_table_cell）；xlsx 单元格/区域（set_cell / set_range / append_row / add_sheet / rename_sheet）；pptx（set_slide_title / set_slide_bullets / set_shape_text / add_slide / delete_slide）；pdf（delete_page / move_page / rotate_page / add_text / set_metadata——页级操作与叠加文字，不改正文）；文本 set_content / replace。读取有截断上限（段落 300 / 表 20 / 行 100 / 幻灯片 60 / PDF 页 100）。
 - 工具：`read_document`（entry_id → 结构 + `base_version`）→ `edit_document`（entry_id + base_version + ops → 新版本 + `workbench` 声明自动打开右侧预览）；写回走 `FileCenterService.save_file_bytes`（双快照 + 乐观锁）——**用户手动编辑与 Agent 编辑共用同一版本链与同一份当前版本**。
 
 **COS 桶 CORS 是硬前提（新环境部署必配）**：文档类预览组件内部用 `fetch` 读取文件字节，跨域依赖桶 CORS；未配置时 `OPTIONS` 预检返回 403、响应无 `Access-Control-Allow-Origin` → **表现为「只有媒体类文件能预览、文档类全部打不开」**（媒体用原生标签，不受 CORS 限制）。本环境桶已于 2026-10-19 配置（AllowedOrigin `*` / GET+HEAD / ExposeHeader `ETag, Content-Length, Content-Range, Accept-Ranges`）。排查方法：
