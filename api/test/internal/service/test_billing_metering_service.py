@@ -130,7 +130,12 @@ def test_model_tokens_passes_cache_and_moment_into_event_buf():
 
     pricing_engine = MagicMock()
     pricing_engine.plan_usage.return_value = SimpleNamespace(
-        sell_credits=9, price_tier="peak"
+        sell_credits=9,
+        price_tier="peak",
+        # BillingPlan 的完整契约字段（按次计价分支会读这三个）
+        billing_basis="model_price",
+        quantity=0,
+        unit="",
     )
     aggregator = BillingUsageAggregator(
         task_id="task-1", pricing_engine=pricing_engine
@@ -167,6 +172,8 @@ def test_model_tokens_passes_cache_and_moment_into_event_buf():
         output_tokens=300,
         cached_input_tokens=700,
         moment=moment,
+        # 2026-10-19：按次计价需要计量次数，按 token 模型固定 1（不影响计价）
+        quantity=1,
     )
 
 
@@ -384,7 +391,11 @@ def test_final_precharges_at_real_model_price_when_engine_injected():
     credit_service = MagicMock()
     pricing_engine = MagicMock()
     pricing_engine.plan_usage.return_value = SimpleNamespace(
-        sell_credits=9, price_tier="peak", billing_basis="model_price"
+        sell_credits=9,
+        price_tier="peak",
+        billing_basis="model_price",
+        quantity=0,
+        unit="",
     )
     aggregator = BillingUsageAggregator(
         task_id="task-1",
@@ -414,3 +425,73 @@ def test_final_precharges_at_real_model_price_when_engine_injected():
     assert call["token_count"] == 1300
     assert call["idempotency_key"] == "task-1:m1:merged"
     pricing_engine.plan_usage.assert_called_once()
+
+
+# ── 按次计价并入消息计费（2026-10-19 修复） ──────────────────────────────
+#
+# 历史缺陷：$final() 只挑 token>0 的事件按 model_id 合并 token 结算 →
+# ① 按次模型（尤其不回报 usage 的供应商）**完全不扣费**；
+# ② 即使有 token，多次调用也被合并成一次（少收 N-1 次）。
+
+def test_model_tokens_records_per_call_basis_and_quantity():
+    pricing_engine = MagicMock()
+    pricing_engine.plan_usage.return_value = SimpleNamespace(
+        sell_credits=2, price_tier=None, billing_basis="per_call", quantity=1, unit="call"
+    )
+    aggregator = BillingUsageAggregator(task_id="task-1", pricing_engine=pricing_engine)
+    aggregator.model_tokens("web_search", model_id="m-call", input_tokens=0, output_tokens=0, reason="r")
+    event = aggregator.usage_event_buf[-1]
+    assert event["billing_basis"] == "per_call"
+    assert event["quantity"] == 1
+    assert event["unit"] == "call"
+
+
+def test_final_charges_per_call_by_call_count_even_without_tokens():
+    credit_service = MagicMock()
+    credit_service.consume_for_feature.return_value = {"consumed": True}
+    pricing_engine = MagicMock()
+    pricing_engine.plan_usage.return_value = SimpleNamespace(
+        sell_credits=2, price_tier=None, billing_basis="per_call", quantity=1, unit="call"
+    )
+    aggregator = BillingUsageAggregator(
+        task_id="task-1",
+        credit_service=credit_service,
+        pricing_engine=pricing_engine,
+        account_id="account-1",
+        _should_commit=False,
+    )
+    # 三次按次调用、完全没有 token（供应商不回报 usage 的情况）
+    for _ in range(3):
+        aggregator.model_tokens("web_search", model_id="m-call", input_tokens=0, output_tokens=0, reason="r")
+    aggregator.final()
+
+    credit_service.consume_for_feature.assert_called_once()
+    kwargs = credit_service.consume_for_feature.call_args.kwargs
+    assert kwargs["quantity"] == 3, "按次计费必须按实际调用次数结算"
+    assert kwargs["model_id"] == "m-call"
+    assert kwargs["token_count"] == 0
+
+
+def test_final_does_not_merge_per_call_with_token_models():
+    credit_service = MagicMock()
+    credit_service.consume_for_feature.return_value = {"consumed": True}
+    pricing_engine = MagicMock()
+    # 第一次是 token 模型，第二次是按次模型
+    pricing_engine.plan_usage.side_effect = [
+        SimpleNamespace(sell_credits=5, price_tier=None, billing_basis="model_price", quantity=0, unit=""),
+        SimpleNamespace(sell_credits=2, price_tier=None, billing_basis="per_call", quantity=1, unit="call"),
+    ]
+    aggregator = BillingUsageAggregator(
+        task_id="task-1",
+        credit_service=credit_service,
+        pricing_engine=pricing_engine,
+        account_id="account-1",
+        _should_commit=False,
+    )
+    aggregator.model_tokens("chat", model_id="m-chat", input_tokens=100, output_tokens=50, reason="r")
+    aggregator.model_tokens("search", model_id="m-call", input_tokens=0, output_tokens=0, reason="r")
+    aggregator.final()
+
+    assert credit_service.consume_for_feature.call_count == 2, "两条计费口径必须各自结算"
+    models = [c.kwargs["model_id"] for c in credit_service.consume_for_feature.call_args_list]
+    assert set(models) == {"m-chat", "m-call"}

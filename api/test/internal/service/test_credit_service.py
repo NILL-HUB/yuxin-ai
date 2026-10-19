@@ -356,7 +356,8 @@ class TestCreditService:
         svc = CreditService(session=session)
         svc.pricing_engine = SimpleNamespace(
             plan_usage=lambda model_id, **kw: SimpleNamespace(
-                sell_credits=2, cost_credits=0, margin_credits=2, billing_basis="global_rate"
+                sell_credits=2, cost_credits=0, margin_credits=2, billing_basis="global_rate",
+                quantity=0, unit="",
             )
         )
 
@@ -374,7 +375,8 @@ class TestCreditService:
         svc = CreditService(session=_SessionStub())
         svc.pricing_engine = SimpleNamespace(
             plan_usage=lambda model_id, **kw: SimpleNamespace(
-                sell_credits=5, cost_credits=2, margin_credits=3, billing_basis="model_price"
+                sell_credits=5, cost_credits=2, margin_credits=3, billing_basis="model_price",
+                quantity=0, unit="",
             )
         )
 
@@ -382,7 +384,13 @@ class TestCreditService:
 
         assert units == 5
         assert basis == "model_price"
-        assert detail == {"cost_credits": 2, "margin_credits": 3}
+        # quantity/unit 是 2026-10-19 新增的按次计量字段（按 token 模型为 0/空）
+        assert detail == {
+            "cost_credits": 2,
+            "margin_credits": 3,
+            "quantity": 0,
+            "unit": "",
+        }
 
     def test_compute_units_fallback_global_rate_without_model_id(self):
         session = _SessionStub([

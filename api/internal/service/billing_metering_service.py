@@ -79,8 +79,18 @@ class BillingUsageAggregator:
         reason: str,
         cached_input_tokens: int = 0,
         moment=None,
+        quantity: int = 1,
     ) -> BillingUsageDelta:
+        """记录一次模型调用的用量（按 token 或按次，由定价引擎按模型配置判定）。
+
+        `quantity` 是**按次计价模型的计量次数**（每次模型调用 1 次）；按 token 模型忽略它。
+        事件里保存 `billing_basis` 与 `quantity`，`final()` 据此分开结算——否则按次模型会
+        被「按 model_id 合并 token」这一步吞掉（token 为 0 时甚至完全不扣费）。
+        """
         sell_credits = 0
+        billing_basis = "provider_usage"
+        plan_quantity = 0
+        plan_unit = ""
         if self.pricing_engine is not None:
             plan = self.pricing_engine.plan_usage(
                 model_id,
@@ -88,8 +98,12 @@ class BillingUsageAggregator:
                 output_tokens=output_tokens,
                 cached_input_tokens=cached_input_tokens,
                 moment=moment,
+                quantity=max(int(quantity or 1), 1),
             )
             sell_credits = plan.sell_credits
+            billing_basis = plan.billing_basis
+            plan_quantity = int(plan.quantity or 0)
+            plan_unit = str(plan.unit or "")
         else:
             total_tokens = max(input_tokens, 0) + max(output_tokens, 0)
             sell_credits = int(total_tokens * self.credits_per_1k_tokens / 1000)
@@ -101,7 +115,9 @@ class BillingUsageAggregator:
                 "cached_input_tokens": max(int(cached_input_tokens or 0), 0),
                 "output_tokens": max(output_tokens, 0),
                 "estimated_credits": sell_credits,
-                "billing_basis": "provider_usage",
+                "billing_basis": billing_basis,
+                "quantity": plan_quantity,
+                "unit": plan_unit,
                 "is_estimated": False,
                 "price_tier": getattr(plan, "price_tier", None) if self.pricing_engine is not None else None,
                 "moment": moment,
@@ -164,9 +180,39 @@ class BillingUsageAggregator:
             and self.account_id is not None
         ):
             try:
+                # 按次计价事件：**不看 token**（可能为 0），按调用次数结算。
+                # 历史缺陷：只挑 token>0 的事件 → 按次模型（尤其不回报 usage 的供应商）
+                # 完全不扣费；即使有 token，也会被「按 model_id 合并」压成 1 次。
+                call_events = [
+                    ev for ev in self.usage_event_buf
+                    if str(ev.get("billing_basis") or "") == "per_call"
+                ]
+                if call_events:
+                    call_merged: dict[str, int] = {}
+                    for ev in call_events:
+                        model_id = ev.get("model_id") or ""
+                        call_merged[model_id] = call_merged.get(model_id, 0) + max(
+                            int(ev.get("quantity") or 1), 1
+                        )
+                    for model_id, times in call_merged.items():
+                        consume_result = self.credit_service.consume_for_feature(
+                            account_id=self.account_id,
+                            feature_key=self.feature_key,
+                            token_count=0,
+                            idempotency_key=f"{self.task_id}:{model_id}:per_call",
+                            model_id=model_id or None,
+                            quantity=times,
+                            message_id=self.message_id,
+                        )
+                        charged_credits += self._charged_credits(consume_result)
+                        if isinstance(consume_result, dict) and consume_result.get("insufficient"):
+                            insufficient = True
+                            insufficient_reason = str(consume_result.get("reason") or "")
+
                 detailed = [
                     ev for ev in self.usage_event_buf
-                    if (ev.get("input_tokens") or 0) + (ev.get("output_tokens") or 0) > 0
+                    if str(ev.get("billing_basis") or "") != "per_call"
+                    and (ev.get("input_tokens") or 0) + (ev.get("output_tokens") or 0) > 0
                 ]
                 if detailed:
                     # 按 model_id 合并 token（同模型多次调用归并为一次计费）

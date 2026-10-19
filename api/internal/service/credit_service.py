@@ -51,10 +51,20 @@ class CreditService:
             self.pricing_engine = PricingEngine(session=self.session)
         return self.pricing_engine
 
-    def _compute_units(self, token_count: int, *, model_id=None, input_tokens=None, output_tokens=None, cached_input_tokens=None) -> tuple[int, str, dict]:
+    def _compute_units(
+        self,
+        token_count: int,
+        *,
+        model_id=None,
+        input_tokens=None,
+        output_tokens=None,
+        cached_input_tokens=None,
+        quantity: int | None = None,
+    ) -> tuple[int, str, dict]:
         """经定价引擎计算本次消费算力（扣费结果=售价金额×credits_per_yuan）。
 
-        有模型明细时按引擎计价（input×sell_in + output×sell_out + cached×sell_cached）；
+        有模型明细时按引擎计价：按 token 模型用 input/output/cached 单价；**按次模型**
+        用 `price_per_call × quantity`（quantity 由调用方给出计量次数，缺省 1）。
         无模型明细（tiktoken 估算入口）时回退全局汇率，与旧行为 1:1 兼容。
         返回 (compute_units, billing_basis, price_detail)。
         """
@@ -65,10 +75,13 @@ class CreditService:
                 input_tokens=int(input_tokens or 0),
                 output_tokens=int(output_tokens or 0),
                 cached_input_tokens=int(cached_input_tokens or 0),
+                quantity=max(int(quantity or 1), 1),
             )
             return plan.sell_credits, plan.billing_basis, {
                 "cost_credits": plan.cost_credits,
                 "margin_credits": plan.margin_credits,
+                "quantity": plan.quantity,
+                "unit": plan.unit,
             }
         credits_per_1k = self._credits_per_1k_tokens()
         units = math.ceil(token_count * credits_per_1k / 1000) if token_count > 0 else 0
@@ -84,6 +97,7 @@ class CreditService:
         input_tokens: int | None = None,
         output_tokens: int | None = None,
         cached_input_tokens: int | None = None,
+        quantity: int | None = None,
     ) -> dict:
         """按 message_id 幂等扣减算力值。
 
@@ -100,6 +114,7 @@ class CreditService:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
+            quantity=quantity,
         )
         credits_per_1k = price_detail.get("credits_per_1k") or 1
         token_count = int(token_count or 0)
@@ -112,7 +127,12 @@ class CreditService:
             compute_units=compute_units,
             source="message",
             description_fn=lambda r: self._build_consume_description(
-                token_count, compute_units, r, credits_per_1k
+                token_count,
+                compute_units,
+                r,
+                credits_per_1k,
+                billing_basis=billing_basis,
+                quantity=int(price_detail.get("quantity") or 0),
             ),
         )
         result["token_count"] = int(token_count or 0)
@@ -235,6 +255,7 @@ class CreditService:
         output_tokens: int | None = None,
         cached_input_tokens: int | None = None,
         message_id: UUID | None = None,
+        quantity: int | None = None,
     ) -> dict:
         """扣减用户算力值，用于非消息上下文的公共 AI 功能调用。
 
@@ -249,7 +270,8 @@ class CreditService:
         使「单条消息消耗 / 会话累计消耗」可按 message_id 聚合回显；
         未传入时沿用 idempotency_key 派生的合成 id（仅幂等、不可回查）。
         """
-        if token_count <= 0:
+        # 按次计价没有 token 也照样扣费（quantity 是计量单位），故仅当两者都没量时跳过
+        if token_count <= 0 and not int(quantity or 0):
             return {"consumed": False, "reason": "no tokens", "token_count": 0}
 
         try:
@@ -284,6 +306,7 @@ class CreditService:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
+            quantity=quantity,
         )
 
     def adjust_credits(
@@ -440,9 +463,24 @@ class CreditService:
         return resolve_current_membership(self.session, account_id)
 
     @staticmethod
-    def _build_consume_description(token_count: int, compute_units: int, result: dict, credits_per_1k: int = 1) -> str:
+    def _build_consume_description(
+        token_count: int,
+        compute_units: int,
+        result: dict,
+        credits_per_1k: int = 1,
+        *,
+        billing_basis: str = "token",
+        quantity: int = 0,
+    ) -> str:
         total_used = result["quota_used"] + result["permanent_used"]
         rate_text = f"{credits_per_1k} 算力/1k token" if credits_per_1k != 1 else "1000 token=1 算力"
+        # 按次计价：描述按「N 次 × 单价」写，避免账单里出现"0 token 却扣费"的歧义
+        if billing_basis == "per_call":
+            times = quantity or 1
+            return (
+                f"模型调用消耗算力值：按次计费 {times} 次，扣减 {total_used}"
+                + ("（算力不足，仅部分扣减，请充值）" if result["insufficient"] else "")
+            )
         if result["insufficient"]:
             return (
                 f"模型调用消耗算力值：{token_count} token，应扣 {compute_units}，"
