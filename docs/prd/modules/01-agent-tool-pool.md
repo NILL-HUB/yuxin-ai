@@ -2005,6 +2005,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 ### 验收
 
 - 2026-10-21 小狐狸 `workai` 通道真实出片：1080×1920 / 7.38s / 2.33MB，SRT 字幕与「AI 生成」标识正常，耗时 279s，成品入成品库（`document_id=19663f6b-d273-4b15-859d-b3a8d841792c`）。
+- 2026-10-21 小钰真实对话复测：小钰经 `request_more_tools` 申请后自动调用 `create_talking_video`（workai / yunxuan），v2 成片 5.67s / 288KB，成品自动回填对话消息 `artifacts`。此前工厂漏传 `message_id` / `conversation_id` 导致「只入成品库、不回填对话」，已修复并补测试。
 
 ### 已知限制
 

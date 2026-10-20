@@ -203,7 +203,13 @@ class CreateTalkingVideoTool(BaseTool):
 
 
 def create_talking_video(**kwargs: Any) -> BaseTool:
-    """工厂函数：返回口播视频工具。"""
+    """工厂函数：返回口播视频工具。
+
+    message_id / conversation_id 必须一并透传：任务完成后要据此把成品
+    回填到原对话消息（遗漏则对话内成片预览静默失效）。
+    """
     return CreateTalkingVideoTool(
-        account_id=str(kwargs.get("account_id") or "").strip()
+        account_id=str(kwargs.get("account_id") or "").strip(),
+        message_id=str(kwargs.get("message_id") or "").strip(),
+        conversation_id=str(kwargs.get("conversation_id") or "").strip(),
     )

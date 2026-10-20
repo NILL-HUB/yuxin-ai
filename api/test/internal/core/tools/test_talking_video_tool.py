@@ -78,3 +78,12 @@ def test_rejects_oversized_script_and_bad_aspect(monkeypatch):
         tool._run(script="内容", source_video="e1", provider="unknown")
     )
     assert bad_provider["ok"] is False and "生成通道" in bad_provider["error"]
+
+
+def test_factory_passes_conversation_context():
+    tool = create_talking_video(
+        account_id="acc-1", message_id="msg-1", conversation_id="conv-1"
+    )
+    assert tool.account_id == "acc-1"
+    assert tool.message_id == "msg-1"
+    assert tool.conversation_id == "conv-1"
