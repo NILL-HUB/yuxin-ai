@@ -628,6 +628,11 @@ watch(settingModalVisible, async (visible) => {
 }
 
 .layout-content {
+  /* Arco 的 .arco-layout-content 会把 display 重置为 block，覆盖模板上的 flex 类；
+     这里显式恢复 flex 列布局，否则长会话会把 .layout-main 撑到内容高度，
+     输入框被顶到视口外（2026-10-21 真机复现：20 条消息时 textarea y=33795）。 */
+  display: flex !important;
+  flex-direction: column !important;
   will-change: margin-left;
   height: auto !important;
   flex: 1 1 0 !important;
