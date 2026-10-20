@@ -198,6 +198,8 @@
   - `AppTag.vue`：语义标签基座（`variant: brand/neutral/success/warning/danger/info` + `size`；不再逐处写 Arco color 枚举与样式覆盖类）
   - `AppConfirmModal.vue`：确认弹窗基座（标题/说明/目标名 + 取消/确认，确认按钮默认 danger）
   - `AppModal.vue`：弹窗外壳基座（标题 + 默认插槽内容 + 取消/确认按钮区，`confirmVariant`/`loading`/`hideFooter`；表单/选择类弹窗与 AppConfirmModal 均基于它组合）
+  - `AppPagination.vue`：列表分页条基座（`total/current/pageSize` + `showPageSize/showTotal/showJumper/pageSizeOptions/size/align/hideOnSinglePage`；状态机一律用 `ui/src/hooks/use-pagination.ts` 的 `usePagination`，禁止再手写 `onPageChange` / `onPageSizeChange`）
+  - `AppPageScroll.vue`：页面滚动壳基座（统一 `h-full min-h-0 overflow-y-auto` + 可见细滚动条 + `maxWidth/padding/gap/fill/scrollbar`；用户端页面根容器一律用它，禁止再手写 `overflow-y-auto` 或用 `scrollbar-w-none` 隐藏列表滚动条）
   - **对话 UI 组件层**（`ui/src/components/chat/`，所有对话入口共用，入口零改动即全站统一）：`ChatCollapsibleCard.vue`（折叠卡基座：状态点/图标/标题/摘要/耗时/chevron，业务卡只填内容）、`ChatToolCallCard.vue`（工具调用卡，`technical` 时展开参数与原始结果）、`ChatAgentCard.vue`（子代理卡，卡内实时明细）、`ChatTodoCard.vue`（任务清单卡）、`ChatProgressCards.vue`（进度装配器，数据归组在 `ui/src/views/shared/chat-progress.ts`）；消息侧 `AiMessage.vue`（助手无气泡直出 markdown）/ `HumanMessage.vue`（用户 token 气泡）/ `ChatComposer.vue`（输入区：附件 → 文本域 → 工具行，流式中发送变停止）为共用件，改它们即改所有对话框。
   新样式组件**优先基于基座扩展**（包装 + props/插槽），或独立封装但遵循下方 token 约定。
 - **颜色只用主题 token**：组件样式只允许引用 `--aicss-*`、`--tw-*` 或 Arco 语义 token（`--primary-*` 等），**禁止硬编码 hex/rgb**。需要品牌色时用 `var(--aicss-accent)` / `var(--tw-brand)`。

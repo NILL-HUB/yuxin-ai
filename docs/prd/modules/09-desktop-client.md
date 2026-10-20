@@ -122,8 +122,9 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 ### 1f. 审批中心（阶段 1/2a/2b 已落地：可看可决可通知 + 挂起-复活）
 
-- **背景**：审批后端链路本就可用（`GET /tool-confirmations?status=pending`、`POST /tool-confirmations/<id>/confirm|cancel`），
+- **背景**：审批后端链路本就可用（`GET /tool-confirmations?status=pending&current_page=1&page_size=20`、`POST /tool-confirmations/<id>/confirm|cancel`），
   Agent 的 `_wait_for_confirmation` 轮询该表 status；缺的是通知、来源上下文、兜底扫描与独立入口。
+  列表接口**已分页**（`current_page` / `page_size`，`page_size` 上限 50，返回 `{items,total}`）——审批历史持续累积，不再一次性返回全量。
 - **落地点**：`ToolConfirmation` 增 `conversation_id/message_id/expires_at`（迁移 `f5a6b7c8d9e0`）；
   创建即通知（WS `tool_confirmation_required` + 系统推送，深链 `/approvals?confirmation_id=…`）；
   决议通知（WS `tool_confirmation_resolved`，多端收起）；兜底扫描 `scan_stale_confirmations`
