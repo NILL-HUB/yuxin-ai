@@ -1951,6 +1951,12 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 「口播视频」与「素材拼接」是两种能力：后者把多段素材剪在一起（`video_finish` 等），前者让**用户自己视频素材里的人按新文稿开口说话**（音频驱动口型）。
 
+两条生成通道（工具参数 `provider`）：
+
+- **`workai`（小狐狸，`auto` 下优先）**：整段 TTS（系统音色，返回音频 + SRT）→ 单次 `lipsync` 对口型 → 拆出画面/音轨后统一叠加字幕、BGM、AI 标识；
+- **`bailian`（百炼）**：按句分段 TTS + 分段口型 + 拼接，可控制画面比例/分辨率；
+- **`auto`（默认）**：已配置小狐狸 `WORKAI_API_KEY` 时走小狐狸，否则走百炼。
+
 ### 链路
 
 ```text
@@ -1973,7 +1979,8 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | provider 登记 | `providers.yaml` → `talking_video_tools`（category=video） |
 | 运行时挂载 | `assistant_agent_service` 挂载 `("talking_video_tools", "create_talking_video")` |
 | Celery | `internal.task.talking_video_tasks`（`TASK_MODULES` 登记 + 工具内 `delay()` 派发） |
-| 编排服务 | `internal/service/talking_video_service.py`（`TalkingVideoService.generate`） |
+| 编排服务 | `internal/service/talking_video_service.py`（`TalkingVideoService.generate`，双通道） |
+| 小狐狸客户端 | `internal/service/workai_service.py`（TTS / lipsync / getTaskDetail / 结果下载） |
 
 ### 输入
 
@@ -1981,7 +1988,8 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 |---|---|
 | `script` | 口播文稿（必填，≤800 字） |
 | `source_video` | 人物视频素材的**文件中心 entry_id**（必填，必须是视频） |
-| `voice` | 音色，默认 `alex`；不在白名单时回落 `alex` |
+| `provider` | `auto`（默认）/ `workai`（小狐狸）/ `bailian`（百炼） |
+| `voice` | 留空用通道默认；小狐狸系统音色（`yunxuan` 等）/ 百炼音色（`alex` 等） |
 | `aspect` / `resolution` | 默认 `9:16` / `720P` |
 | `bgm` | 可选 BGM entry_id（循环铺满并混音） |
 | `with_subtitles` / `ai_label` | 默认 true / true |
@@ -1991,13 +1999,20 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 - 素材要求：正面人物、单主体、稳定光线，建议 5–60s、≤100MB。
 - 镜像依赖：`ffmpeg`（`api/Dockerfile` 已加入；缺它会直接报 `ffmpeg not found`）。
-- 大素材经 `FileCenterService.resolve_file_access` 以 URL 交给百炼，不落本地下载。
+- 大素材经 `FileCenterService.resolve_file_access` 以 URL 交给上游，不落本地下载。
+- 小狐狸凭证：admin「内置工具-凭证」→ `talking_video_tools` → `WORKAI_API_KEY`（与百炼 `DASHSCOPE_API_KEY` **任一即可**）；服务地址默认 `https://api.workai.cc`，可用 `WORKAI_API_BASE` 覆盖。
+
+### 验收
+
+- 2026-10-21 小狐狸 `workai` 通道真实出片：1080×1920 / 7.38s / 2.33MB，SRT 字幕与「AI 生成」标识正常，耗时 279s，成品入成品库（`document_id=19663f6b-d273-4b15-859d-b3a8d841792c`）。
 
 ### 已知限制
 
-- 需要百炼账号可用额度：免费额度耗尽会报 `AllocationQuota.FreeTierOnly`，属账号侧边界（控制台关闭「仅用免费额度」或充值）。
-- 单段时长固定 5s，长文稿按段数线性增加耗时与费用；中文口型精度受素材质量影响。
-- 当前按百炼按秒计费，尚未接入平台按次计价；API 选型与成本结论见 [口播视频 API 评估](../../research/2026-10-20-talking-video-api-assessment.md)。
+- 百炼通道需要账号可用额度：免费额度耗尽会报 `AllocationQuota.FreeTierOnly`，属账号侧边界（控制台关闭「仅用免费额度」或充值）；小狐狸按账户点数计费。
+- 小狐狸通道输出画面**跟随素材**，`aspect` / `resolution` 不生效；百炼通道才支持改比例/分辨率。
+- 百炼单段固定 5s，长文稿按段数线性增加耗时与费用；中文口型精度受素材质量影响。
+- 小狐狸结果文件仅短暂留存，服务拿到 URL 后立即转存；TTS 单次 ≤2000 字（本工具文稿上限 800 字）。
+- 尚未接入平台按次计价；API 选型与成本结论见 [口播视频 API 评估](../../research/2026-10-20-talking-video-api-assessment.md)。
 
 ---
 

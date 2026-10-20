@@ -36,6 +36,13 @@ from internal.exception import FailException, ValidateErrorException
 from internal.service.audio_service import AudioService
 from internal.service.bailian_video_service import BailianVideoService
 from internal.service.file_center_service import FileCenterService
+from internal.service.workai_service import (
+    DEFAULT_VOICE as _WORKAI_DEFAULT_VOICE,
+    SYSTEM_VOICES as _WORKAI_SYSTEM_VOICES,
+    WorkAIService,
+    LIPSYNC_TIMEOUT_SECONDS as _WORKAI_LIPSYNC_TIMEOUT,
+    TTS_TIMEOUT_SECONDS as _WORKAI_TTS_TIMEOUT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +70,7 @@ class TalkingVideoResult:
     knowledge_base_id: str = ""
     duration_sec: float = 0.0
     segments: int = 0
+    provider: str = ""
     error: str = ""
     # 成品附件（store_video 返回的 artifact）——任务用它把成片回填到对话消息
     artifact: dict[str, Any] = field(default_factory=dict)
@@ -76,6 +84,7 @@ class TalkingVideoService:
     audio_service: AudioService = field(default=None)
     file_center_service: FileCenterService = field(default=None)
     bailian_service: BailianVideoService = field(default=None)
+    workai_service: WorkAIService = field(default=None)
 
     # ------------------------------------------------------------------ #
     #  主流程
@@ -86,7 +95,8 @@ class TalkingVideoService:
         *,
         script: str,
         source_entry_id: str,
-        voice: str = "alex",
+        voice: str = "",
+        provider: str = "auto",
         aspect: str = "9:16",
         resolution: str = "720P",
         bgm_entry_id: str = "",
@@ -94,7 +104,13 @@ class TalkingVideoService:
         ai_label: bool = True,
         name: str = "",
     ) -> TalkingVideoResult:
-        """用用户视频素材 + 文稿生成口播视频（同步阻塞；由 Celery 任务调用）。"""
+        """用用户视频素材 + 文稿生成口播视频（同步阻塞；由 Celery 任务调用）。
+
+        provider：
+        - `auto`（默认）：已配置小狐狸时走小狐狸，否则走百炼；
+        - `workai`：小狐狸 TTS + 单次对口型（画面跟随素材，不改比例/分辨率）；
+        - `bailian`：百炼分段口型驱动（可控制画面比例/分辨率）。
+        """
         normalized_script = str(script or "").strip()
         if not normalized_script:
             raise ValidateErrorException("缺少口播文稿（script）")
@@ -109,12 +125,74 @@ class TalkingVideoService:
         if normalized_resolution not in _RESOLUTIONS:
             raise ValidateErrorException(f"不支持的分辨率：{normalized_resolution}")
 
+        provider_name = self._resolve_provider(provider)
         source = self._resolve_media(account, source_entry_id, expect_exts=_VIDEO_EXTS)
         bgm_url = ""
         if str(bgm_entry_id or "").strip():
             bgm_url = self._resolve_media(account, bgm_entry_id).get("url") or ""
 
-        segments = self._split_script(normalized_script)
+        workdir = Path(tempfile.mkdtemp(prefix="talking-video-"))
+        try:
+            if provider_name == "workai":
+                return self._generate_workai(
+                    account=account,
+                    script=normalized_script,
+                    source=source,
+                    voice=voice,
+                    bgm_url=bgm_url,
+                    with_subtitles=bool(with_subtitles),
+                    ai_label=bool(ai_label),
+                    name=name,
+                    workdir=workdir,
+                )
+            return self._generate_bailian(
+                account=account,
+                script=normalized_script,
+                source=source,
+                voice=voice,
+                aspect=normalized_aspect,
+                resolution=normalized_resolution,
+                bgm_url=bgm_url,
+                with_subtitles=bool(with_subtitles),
+                ai_label=bool(ai_label),
+                name=name,
+                workdir=workdir,
+            )
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    def _resolve_provider(self, provider: str) -> str:
+        """解析口播通道；`auto` 按凭证可用性选择（小狐狸优先）。"""
+        name = str(provider or "auto").strip().lower()
+        if name not in {"auto", "workai", "bailian"}:
+            raise ValidateErrorException(f"不支持的口播通道：{name}")
+        if name != "auto":
+            return name
+        if self.workai_service is not None and self.workai_service.is_configured():
+            return "workai"
+        if self.bailian_service is not None and self.bailian_service._resolve_api_key():
+            return "bailian"
+        raise FailException(
+            "未配置口播视频凭证：请在管理后台配置小狐狸 WORKAI_API_KEY 或百炼 DASHSCOPE_API_KEY"
+        )
+
+    def _generate_bailian(
+        self,
+        *,
+        account: Any,
+        script: str,
+        source: dict[str, Any],
+        voice: str,
+        aspect: str,
+        resolution: str,
+        bgm_url: str,
+        with_subtitles: bool,
+        ai_label: bool,
+        name: str,
+        workdir: Path,
+    ) -> TalkingVideoResult:
+        """百炼通道：分段 TTS + 分段口型 + 精确拼接（原链路，行为不变）。"""
+        segments = self._split_script(script)
         if not segments:
             raise ValidateErrorException("文稿切分后为空，请补充内容")
         if len(segments) > _MAX_SEGMENTS:
@@ -122,77 +200,238 @@ class TalkingVideoService:
                 f"文稿切分后共 {len(segments)} 段，超过上限 {_MAX_SEGMENTS} 段；请精简文稿"
             )
 
-        workdir = Path(tempfile.mkdtemp(prefix="talking-video-"))
-        try:
-            audio_info: list[dict[str, Any]] = []
-            for index, text in enumerate(segments):
-                audio_path = workdir / f"seg_{index:02d}.mp3"
-                audio_path.write_bytes(self._tts_bytes(text, voice))
-                duration = self._probe_duration(audio_path)
-                if duration <= 0:
-                    raise FailException(f"第 {index + 1} 段语音时长为 0，请重试")
-                audio_info.append(
-                    {"text": text, "path": audio_path, "duration": duration}
+        audio_info: list[dict[str, Any]] = []
+        for index, text in enumerate(segments):
+            audio_path = workdir / f"seg_{index:02d}.mp3"
+            audio_path.write_bytes(self._tts_bytes(text, voice or "alex"))
+            duration = self._probe_duration(audio_path)
+            if duration <= 0:
+                raise FailException(f"第 {index + 1} 段语音时长为 0，请重试")
+            audio_info.append(
+                {"text": text, "path": audio_path, "duration": duration}
+            )
+
+        task_ids = self._submit_segments(
+            source["url"], audio_info, aspect, resolution
+        )
+        self._wait_tasks(task_ids)
+
+        trimmed: list[Path] = []
+        for index, info in enumerate(audio_info):
+            raw_path = workdir / f"raw_{index:02d}.mp4"
+            self._download_segment(task_ids[index], raw_path)
+            trimmed_path = workdir / f"trim_{index:02d}.mp4"
+            self._trim_segment(raw_path, trimmed_path, info["duration"])
+            trimmed.append(trimmed_path)
+
+        video_only = workdir / "video_only.mp4"
+        audio_only = workdir / "audio_only.m4a"
+        self._concat_videos(trimmed, video_only)
+        self._concat_audio([info["path"] for info in audio_info], audio_only)
+
+        width, height = self._probe_display(video_only)
+        cues = self._build_cues(audio_info)
+        ass_path = workdir / "subtitles.ass"
+        ass_path.write_text(
+            render_ass(cues, width=width, height=height), encoding="utf-8"
+        )
+
+        final_path = workdir / "talking_final.mp4"
+        self._compose_final(
+            video_only=video_only,
+            audio_only=audio_only,
+            ass_path=ass_path,
+            output=final_path,
+            with_subtitles=with_subtitles,
+            ai_label=ai_label,
+            width=width,
+            height=height,
+            bgm_url=bgm_url,
+        )
+
+        return self._store_result(
+            account=account,
+            final_path=final_path,
+            name=name,
+            segments=len(segments),
+            provider="bailian",
+        )
+
+    def _generate_workai(
+        self,
+        *,
+        account: Any,
+        script: str,
+        source: dict[str, Any],
+        voice: str,
+        bgm_url: str,
+        with_subtitles: bool,
+        ai_label: bool,
+        name: str,
+        workdir: Path,
+    ) -> TalkingVideoResult:
+        """小狐狸通道：整段 TTS + 单次对口型，再叠加字幕/BGM/AI 标识。"""
+        if self.workai_service is None:
+            raise FailException("小狐狸服务未初始化")
+
+        voice_id = self._resolve_workai_voice(voice)
+        tts_task = self.workai_service.submit_tts(script, voice_id)
+        tts = self.workai_service.wait_task(
+            "tts", tts_task, timeout=_WORKAI_TTS_TIMEOUT
+        )
+        audio_url = str(tts.get("audio_url") or "").strip()
+        if not audio_url:
+            raise FailException("小狐狸语音合成未返回音频地址")
+
+        audio_path = workdir / "voice.mp3"
+        self.workai_service.download(audio_url, audio_path)
+        duration = self._probe_duration(audio_path)
+        if duration <= 0:
+            raise FailException("小狐狸配音时长为 0，请重试")
+
+        lipsync_task = self.workai_service.submit_lipsync(source["url"], audio_url)
+        result = self.workai_service.wait_task(
+            "lipsync", lipsync_task, timeout=_WORKAI_LIPSYNC_TIMEOUT
+        )
+        video_url = str(result.get("video_url") or "").strip()
+        if not video_url:
+            raise FailException("小狐狸对口型未返回视频地址")
+
+        raw_video = workdir / "lipsync.mp4"
+        self.workai_service.download(video_url, raw_video)
+        video_only = workdir / "video_only.mp4"
+        audio_only = workdir / "audio_only.m4a"
+        self._extract_tracks(raw_video, video_only, audio_only)
+
+        width, height = self._probe_display(video_only)
+        cues: list[dict[str, Any]] = []
+        if with_subtitles:
+            srt_url = str(tts.get("srt_url") or "").strip()
+            if srt_url:
+                cues = self.workai_service.parse_srt(
+                    self.workai_service.download_text(srt_url)
                 )
+            if not cues:
+                cues = self._estimate_cues(script, duration)
+        ass_path = workdir / "subtitles.ass"
+        ass_path.write_text(
+            render_ass(cues, width=width, height=height) if cues else "",
+            encoding="utf-8",
+        )
 
-            task_ids = self._submit_segments(
-                source["url"], audio_info, normalized_aspect, normalized_resolution
+        final_path = workdir / "talking_final.mp4"
+        self._compose_final(
+            video_only=video_only,
+            audio_only=audio_only,
+            ass_path=ass_path,
+            output=final_path,
+            with_subtitles=with_subtitles and bool(cues),
+            ai_label=ai_label,
+            width=width,
+            height=height,
+            bgm_url=bgm_url,
+        )
+
+        return self._store_result(
+            account=account,
+            final_path=final_path,
+            name=name,
+            segments=1,
+            provider="workai",
+        )
+
+    def _store_result(
+        self,
+        *,
+        account: Any,
+        final_path: Path,
+        name: str,
+        segments: int,
+        provider: str,
+    ) -> TalkingVideoResult:
+        # 成品入库沿用 BailianVideoService.store_video：该方法只做知识库成品落库，
+        # 与百炼通道无关（两个通道共用同一入库路径）。
+        duration = self._probe_duration(final_path)
+        stored = self.bailian_service.store_video(
+            account=account,
+            video_path=final_path,
+            name=str(name or "").strip() or "口播视频",
+        )
+        artifact = stored.get("artifact") or {}
+        url = str(artifact.get("url") or "") if isinstance(artifact, dict) else ""
+        return TalkingVideoResult(
+            ok=True,
+            url=url,
+            name=str(stored.get("name") or ""),
+            document_id=str(stored.get("document_id") or ""),
+            knowledge_base_id=str(stored.get("knowledge_base_id") or ""),
+            duration_sec=round(float(duration), 2),
+            segments=segments,
+            provider=provider,
+            artifact=artifact if isinstance(artifact, dict) else {},
+        )
+
+    def _extract_tracks(
+        self, source: Path, video_target: Path, audio_target: Path
+    ) -> None:
+        """把对口型成片拆成纯视频/纯音频两轨，供统一的字幕/BGM 合成复用。"""
+        self._run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-i", str(source),
+                "-map", "0:v:0", "-an", "-c:v", "copy",
+                str(video_target),
+            ],
+            timeout=300,
+            action="提取口播画面",
+        )
+        self._run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-i", str(source),
+                "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "128k",
+                str(audio_target),
+            ],
+            timeout=300,
+            action="提取口播音轨",
+        )
+
+    def _estimate_cues(self, script: str, duration: float) -> list[dict[str, Any]]:
+        """无 SRT 时按字数比例估算字幕时间轴（仅兜底，优先用小狐狸返回的 SRT）。"""
+        chunks = self._split_script(script)
+        if not chunks or duration <= 0:
+            return []
+        total_chars = sum(len(chunk) for chunk in chunks) or 1
+        cues: list[dict[str, Any]] = []
+        cursor = 0.0
+        for index, chunk in enumerate(chunks):
+            end = (
+                duration
+                if index == len(chunks) - 1
+                else cursor + duration * len(chunk) / total_chars
             )
-            self._wait_tasks(task_ids)
-
-            trimmed: list[Path] = []
-            for index, info in enumerate(audio_info):
-                raw_path = workdir / f"raw_{index:02d}.mp4"
-                self._download_segment(task_ids[index], raw_path)
-                trimmed_path = workdir / f"trim_{index:02d}.mp4"
-                self._trim_segment(raw_path, trimmed_path, info["duration"])
-                trimmed.append(trimmed_path)
-
-            video_only = workdir / "video_only.mp4"
-            audio_only = workdir / "audio_only.m4a"
-            self._concat_videos(trimmed, video_only)
-            self._concat_audio([info["path"] for info in audio_info], audio_only)
-
-            width, height = self._probe_display(video_only)
-            cues = self._build_cues(audio_info)
-            ass_path = workdir / "subtitles.ass"
-            ass_path.write_text(
-                render_ass(cues, width=width, height=height), encoding="utf-8"
+            cues.append(
+                {
+                    "start": round(cursor, 3),
+                    "end": round(end, 3),
+                    "text": chunk,
+                    "role": "subtitle",
+                }
             )
+            cursor = end
+        return cues
 
-            final_path = workdir / "talking_final.mp4"
-            self._compose_final(
-                video_only=video_only,
-                audio_only=audio_only,
-                ass_path=ass_path,
-                output=final_path,
-                with_subtitles=bool(with_subtitles),
-                ai_label=bool(ai_label),
-                width=width,
-                height=height,
-                bgm_url=bgm_url,
-            )
-
-            duration = self._probe_duration(final_path)
-            stored = self.bailian_service.store_video(
-                account=account,
-                video_path=final_path,
-                name=str(name or "").strip() or "口播视频",
-            )
-            artifact = stored.get("artifact") or {}
-            url = str(artifact.get("url") or "") if isinstance(artifact, dict) else ""
-            return TalkingVideoResult(
-                ok=True,
-                url=url,
-                name=str(stored.get("name") or ""),
-                document_id=str(stored.get("document_id") or ""),
-                knowledge_base_id=str(stored.get("knowledge_base_id") or ""),
-                duration_sec=round(float(duration), 2),
-                segments=len(segments),
-                artifact=artifact if isinstance(artifact, dict) else {},
-            )
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+    @staticmethod
+    def _resolve_workai_voice(voice: str) -> str:
+        """小狐狸音色：空值与历史默认 `alex` 落到系统默认男声；其余必须命中系统音色。"""
+        requested = str(voice or "").strip()
+        if not requested or requested == "alex":
+            return _WORKAI_DEFAULT_VOICE
+        if requested in _WORKAI_SYSTEM_VOICES:
+            return requested
+        raise ValidateErrorException(
+            f"小狐狸不支持音色 {requested}；可选：{', '.join(_WORKAI_SYSTEM_VOICES)}"
+        )
 
     # ------------------------------------------------------------------ #
     #  素材 / TTS

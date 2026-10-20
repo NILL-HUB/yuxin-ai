@@ -75,3 +75,16 @@
 - 火山即梦 OmniHuman 产品与计费：`docs.volcengine.com/docs/JimengAI/...`
 - 阿里云 IMS 数字人计费：`help.aliyun.com/zh/ims/digital-human-and-voice-cloning-1`
 - 开源参考（MuseTalk/LivePortrait/Wav2Lip/SadTalker/EchoMimic）：GitHub 仓库（许可与硬件要求见调研记录）
+
+
+---
+
+## 2026-10-21 补充：小狐狸（WorkAI）数字人接入
+
+- **文档**：https://apidoc.workai.cc （视频对口型 / 声音克隆 / 语音合成 / 任务查询 / 余额）。
+- **实际服务地址**：`https://api.workai.cc`，鉴权头 `Authorization: <小狐狸接口key>`（无 key 返回 `Authentication failed`）。
+- **采用链路**：`POST /api/v1/tts`（系统音色，异步）→ 轮询 `POST /api/v1/getTaskDetail`（`type=tts`）拿 `audio_url` + `srt_url` → `POST /api/v1/lipsync`（`video_url` + `audio_url`）→ 轮询 `type=lipsync` → 下载并转存。
+- **与百炼的差异**：小狐狸单次对口型覆盖整段音频，不需要分段；输出画面跟随素材（不能指定比例/分辨率）。百炼按段生成、可控制比例/分辨率，但单段时长受限。
+- **计费**：账户点数（实测余额 1000 点）；单价与扣点规则以服务商控制台为准（文档未公开）。
+- **接入位置**：`api/internal/service/workai_service.py` + `TalkingVideoService` 的 `workai` 通道；凭证 `WORKAI_API_KEY` 存 admin「内置工具-凭证」。
+- **真实链路实测**：7.38s 成片、1080×1920、2.33MB、耗时 279s，SRT 字幕与「AI 生成」标识正常，成品入成品库。

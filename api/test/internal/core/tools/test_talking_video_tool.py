@@ -44,7 +44,8 @@ def test_dispatches_with_normalized_params(monkeypatch):
     assert payload["ok"] is True
     assert payload["task_id"] == "task-123"
     params = captured["params"]
-    assert params["voice"] == "alex"  # 非法音色回退默认
+    assert params["voice"] == "unknown-voice"  # 音色由通道在运行时校验
+    assert params["provider"] == "auto"
     assert params["resolution"] == "720P"
     assert params["message_id"] == "m1"
     assert params["conversation_id"] == "c1"
@@ -72,3 +73,8 @@ def test_rejects_oversized_script_and_bad_aspect(monkeypatch):
         tool._run(script="内容", source_video="e1", aspect="2:1")
     )
     assert bad_aspect["ok"] is False and "画面比例" in bad_aspect["error"]
+
+    bad_provider = json.loads(
+        tool._run(script="内容", source_video="e1", provider="unknown")
+    )
+    assert bad_provider["ok"] is False and "生成通道" in bad_provider["error"]

@@ -1,6 +1,6 @@
 name: create_talking_video
 label: 制作口播视频
-description: 用用户自己上传的视频素材 + 文稿生成口播视频（数字人口型驱动、自动字幕/BGM、成品入库）。
+description: 用用户自己上传的视频素材 + 文稿生成口播视频（小狐狸/百炼双通道；数字人口型驱动、自动字幕/BGM、成品入库）。
 params: []
 task_keywords:
   - 口播

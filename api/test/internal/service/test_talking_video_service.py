@@ -1,4 +1,7 @@
-"""TalkingVideoService 纯逻辑单测（分段 / 字幕时间轴；不触百炼与存储）。"""
+"""TalkingVideoService 纯逻辑单测（分段 / 字幕时间轴 / 通道与音色；不触外网与存储）。"""
+import pytest
+
+from internal.exception import ValidateErrorException
 from internal.service.talking_video_service import (
     _MAX_SEGMENT_CHARS,
     TalkingVideoService,
@@ -41,3 +44,58 @@ def test_build_cues_accumulates_durations():
     }
     assert cues[1]["start"] == 1.5
     assert cues[1]["end"] == 3.75
+
+
+class _FakeWorkAI:
+    def __init__(self, configured: bool):
+        self.configured = configured
+
+    def is_configured(self) -> bool:
+        return self.configured
+
+
+class _FakeBailian:
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+
+    def _resolve_api_key(self) -> str:
+        return self.api_key
+
+
+def test_auto_provider_prefers_workai_then_bailian():
+    service = TalkingVideoService()
+    service.workai_service = _FakeWorkAI(True)
+    service.bailian_service = _FakeBailian("bailian-key")
+    assert service._resolve_provider("auto") == "workai"
+
+    service.workai_service = _FakeWorkAI(False)
+    assert service._resolve_provider("auto") == "bailian"
+
+    service.bailian_service = _FakeBailian("")
+    with pytest.raises(Exception) as excinfo:
+        service._resolve_provider("auto")
+    assert "凭证" in str(excinfo.value)
+
+
+def test_explicit_provider_and_invalid_provider():
+    service = TalkingVideoService()
+    assert service._resolve_provider("workai") == "workai"
+    assert service._resolve_provider("bailian") == "bailian"
+    with pytest.raises(ValidateErrorException):
+        service._resolve_provider("other")
+
+
+def test_workai_voice_defaults_and_validation():
+    assert TalkingVideoService._resolve_workai_voice("") == "yunxuan"
+    assert TalkingVideoService._resolve_workai_voice("alex") == "yunxuan"
+    assert TalkingVideoService._resolve_workai_voice("xiaoling") == "xiaoling"
+    with pytest.raises(ValidateErrorException):
+        TalkingVideoService._resolve_workai_voice("nova")
+
+
+def test_estimate_cues_splits_duration_by_text_length():
+    service = TalkingVideoService()
+    cues = service._estimate_cues("第一句。第二句。", 4.0)
+    assert cues[0]["start"] == 0.0
+    assert cues[-1]["end"] == 4.0
+    assert all(cue["end"] > cue["start"] for cue in cues)

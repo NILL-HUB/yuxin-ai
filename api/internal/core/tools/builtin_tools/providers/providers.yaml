@@ -266,7 +266,7 @@
   created_at: 1791270000
 - name: talking_video_tools
   label: 口播视频工具
-  description: 用用户自己上传的视频素材 + 文稿生成口播视频（百炼口型驱动、自动字幕/BGM、成品入库）——区别于素材拼接。
+  description: 用用户自己上传的视频素材 + 文稿生成口播视频（小狐狸/百炼双通道；口型驱动、自动字幕/BGM、成品入库）——区别于素材拼接。
   icon: ""
   background: "#E6F4FF"
   category: video

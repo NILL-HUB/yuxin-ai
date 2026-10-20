@@ -51,6 +51,8 @@ _CREDENTIAL_KEYS_STATIC: dict[str, tuple[str, ...]] = {
     "atlascloud_image": ("ATLASCLOUD_API_KEY",),
     "atlascloud_video": ("ATLASCLOUD_API_KEY",),
     "bailian_video_tools": ("DASHSCOPE_API_KEY",),
+    # 口播视频：小狐狸与百炼二选一（见 _CREDENTIAL_ANY_OF）
+    "talking_video_tools": ("WORKAI_API_KEY", "DASHSCOPE_API_KEY"),
     "browser_automation": ("BROWSER_AUTOMATION_URL", "BROWSER_AUTOMATION_TOKEN"),
     "computer_control": ("COMPUTER_CONTROL_URL", "COMPUTER_CONTROL_TOKEN"),
     "host_os": ("OS_AUTOMATION_URL", "OS_AUTOMATION_TOKEN"),
@@ -58,8 +60,23 @@ _CREDENTIAL_KEYS_STATIC: dict[str, tuple[str, ...]] = {
 
 
 def credential_keys_map() -> dict[str, tuple[str, ...]]:
-    """provider → 所需凭证键（env 名）。搜索类（web_tools）无凭证需求，不在表中。"""
+    """provider → 可配置凭证键（env 名）。搜索类（web_tools）无凭证需求，不在表中。"""
     return dict(_CREDENTIAL_KEYS_STATIC)
+
+
+# 同一 provider 的凭证允许「任一满足」时在此声明可选组；未声明的 provider 默认全部必填。
+_CREDENTIAL_ANY_OF: dict[str, tuple[tuple[str, ...], ...]] = {
+    # 口播视频：小狐狸或百炼任一通道可用即可
+    "talking_video_tools": (("WORKAI_API_KEY", "DASHSCOPE_API_KEY"),),
+}
+
+
+def _requirements_for(provider_name: str) -> tuple[tuple[str, ...], ...]:
+    """把凭证需求表达为「组列表」：组内任一满足、组间全部满足。"""
+    groups = _CREDENTIAL_ANY_OF.get(provider_name)
+    if groups:
+        return groups
+    return tuple((key,) for key in credential_keys_map().get(provider_name, ()))
 
 
 def _is_env_configured(env_name: str) -> bool:
@@ -181,7 +198,12 @@ class BuiltinToolCredentialService(BaseService):
         """
         name = str(provider_name or "").strip()
         keys = credential_keys_map().get(name, ())
-        missing = [key for key in keys if not self._is_configured(key)]
+        missing = [
+            key
+            for group in _requirements_for(name)
+            if not any(self._is_configured(item) for item in group)
+            for key in group
+        ]
         return {
             "ok": not missing,
             "provider": name,
@@ -211,6 +233,11 @@ class BuiltinToolCredentialService(BaseService):
         keys = credential_keys_map().get(name, ())
         if not keys:
             return {"has_requirements": False, "status": "ready", "missing": []}
-        missing = [key for key in keys if not self._is_configured(key)]
+        missing = [
+            key
+            for group in _requirements_for(name)
+            if not any(self._is_configured(item) for item in group)
+            for key in group
+        ]
         status = "not_configured" if missing else "ready"
         return {"has_requirements": True, "status": status, "missing": missing}

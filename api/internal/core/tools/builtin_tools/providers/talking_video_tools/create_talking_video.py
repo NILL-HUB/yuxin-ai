@@ -1,8 +1,8 @@
 """口播视频工具：用**用户自己上传的视频素材** + 文稿生成口播成片（异步）。
 
-与「素材拼接」的区别：不是把多段素材剪在一起，而是让视频里的人按新文稿配音说话
-（百炼 `bl video ref` 的音频驱动口型）；TTS、字幕、BGM 与成品入库由
-`TalkingVideoService` 编排，完成后在对话中回填可播放成片。
+与「素材拼接」的区别：不是把多段素材剪在一起，而是让视频里的人按新文稿配音说话。
+支持小狐狸（WorkAI，整段 TTS + 单次对口型）与百炼（分段口型）双通道；TTS、字幕、
+BGM 与成品入库由 `TalkingVideoService` 编排，完成后在对话中回填可播放成片。
 """
 from __future__ import annotations
 
@@ -13,12 +13,10 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from internal.service.audio_service import SUPPORTED_TTS_VOICES
-
 logger = logging.getLogger(__name__)
 
-# 与 audio_service.SUPPORTED_TTS_VOICES 同源（单一权威；OpenAI 风格名不被 SiliconFlow 接受）
-_ALLOWED_VOICES = SUPPORTED_TTS_VOICES
+# 口播通道：auto 按已配置凭证选择（小狐狸优先），也可显式指定
+_PROVIDERS = ("auto", "workai", "bailian")
 _ASPECTS = ("9:16", "16:9", "1:1", "4:3", "3:4")
 _RESOLUTIONS = ("720P", "1080P")
 _MAX_SCRIPT_CHARS = 800
@@ -49,11 +47,21 @@ class CreateTalkingVideoInput(BaseModel):
             "先让用户把视频上传到文件中心，再用 file_center 的 list 拿到 entry_id。"
         ),
     )
-    voice: str = Field(
-        "alex",
+    provider: str = Field(
+        "auto",
         description=(
-            "配音音色：alex 男声（默认）/ anna 女声 / bella 女声 / benjamin 男声 / "
-            "charles 男声 / claire 女声 / david 男声 / diana 女声"
+            "生成通道：auto（默认，小狐狸优先，未配置小狐狸时走百炼）/ "
+            "workai（小狐狸：整段配音 + 单次对口型，画面跟随素材）/ "
+            "bailian（百炼：分段口型，可控制画面比例/分辨率）"
+        ),
+    )
+    voice: str = Field(
+        "",
+        description=(
+            "配音音色，留空用通道默认。小狐狸系统音色：yunxuan（默认男声）/ yunfeng / "
+            "yunfei / yunlong / xiaoling / xiaoying / xiaoning / aria / ana / "
+            "christopher / tom / guy / jenny / michelle / roger / steffan；"
+            "百炼音色：alex（默认）/ anna / bella / benjamin / charles / claire / david / diana"
         ),
     )
     aspect: str = Field("9:16", description="画面比例：9:16（竖屏，默认）/ 16:9 / 1:1")
@@ -88,7 +96,8 @@ class CreateTalkingVideoTool(BaseTool):
         self,
         script: str = "",
         source_video: str = "",
-        voice: str = "alex",
+        provider: str = "auto",
+        voice: str = "",
         aspect: str = "9:16",
         resolution: str = "720P",
         bgm: str = "",
@@ -112,9 +121,10 @@ class CreateTalkingVideoTool(BaseTool):
             return _fail(
                 "请提供用户视频素材（source_video 传文件中心 entry_id，需先上传视频）"
             )
-        voice_value = str(voice or "alex").strip()
-        if voice_value not in _ALLOWED_VOICES:
-            voice_value = "alex"
+        provider_value = str(provider or "auto").strip().lower()
+        if provider_value not in _PROVIDERS:
+            return _fail(f"生成通道仅支持 {' / '.join(_PROVIDERS)}")
+        voice_value = str(voice or "").strip()
         aspect_value = str(aspect or "9:16").strip()
         if aspect_value not in _ASPECTS:
             return _fail(f"画面比例仅支持 {' / '.join(_ASPECTS)}")
@@ -128,6 +138,7 @@ class CreateTalkingVideoTool(BaseTool):
                 {
                     "script": normalized_script,
                     "source_entry_id": str(source_video).strip(),
+                    "provider": provider_value,
                     "voice": voice_value,
                     "aspect": aspect_value,
                     "resolution": resolution_value,
@@ -166,7 +177,8 @@ class CreateTalkingVideoTool(BaseTool):
         self,
         script: str = "",
         source_video: str = "",
-        voice: str = "alex",
+        provider: str = "auto",
+        voice: str = "",
         aspect: str = "9:16",
         resolution: str = "720P",
         bgm: str = "",
@@ -178,6 +190,7 @@ class CreateTalkingVideoTool(BaseTool):
         return self._run(
             script=script,
             source_video=source_video,
+            provider=provider,
             voice=voice,
             aspect=aspect,
             resolution=resolution,
