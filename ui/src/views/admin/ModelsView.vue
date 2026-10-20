@@ -21,6 +21,8 @@ import { listProviderOptions } from '@/services/admin-model-providers'
 import { suggestSellPrices } from '@/services/admin-pricing-suggest'
 import { getErrorMessage } from '@/utils/error'
 import { perKToPerM, perMToPerK } from '@/utils/pricing-unit'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type ModelRecord = {
   id: string
@@ -782,35 +784,29 @@ const loadAll = async () => {
     loading.value = false
   }
 }
+const { page: modelPage, pageSize: modelPageSize } = paginationFromState(modelPaginator)
+const modelTotal = computed(() => modelPaginator.value.total_record)
+const { onPageChange: onModelPageChange, onPageSizeChange: onModelPageSizeChange } = usePagination({
+  page: modelPage,
+  pageSize: modelPageSize,
+  total: modelTotal,
+  reload: loadAll,
+})
+const { page: keyPage, pageSize: keyPageSize } = paginationFromState(keyPaginator)
+const keyTotal = computed(() => keyPaginator.value.total_record)
+const { onPageChange: onKeyPageChange, onPageSizeChange: onKeyPageSizeChange } = usePagination({
+  page: keyPage,
+  pageSize: keyPageSize,
+  total: keyTotal,
+  reload: loadAll,
+})
 
 /**
  * 模型表翻页 / 调整每页条数。
  */
-const handleModelPageChange = async (page: number) => {
-  modelPaginator.value.current_page = page
-  await loadAll()
-}
-
-const handleModelPageSizeChange = async (size: number) => {
-  modelPaginator.value.page_size = size
-  modelPaginator.value.current_page = 1
-  await loadAll()
-}
-
 /**
  * 密钥表翻页 / 调整每页条数。
  */
-const handleKeyPageChange = async (page: number) => {
-  keyPaginator.value.current_page = page
-  await loadAll()
-}
-
-const handleKeyPageSizeChange = async (size: number) => {
-  keyPaginator.value.page_size = size
-  keyPaginator.value.current_page = 1
-  await loadAll()
-}
-
 const openCreateModel = () => {
   modelEditMode.value = false
   editingModelId.value = ''
@@ -1240,17 +1236,13 @@ onMounted(() => {
           </div>
         </a-spin>
         <div class="mt-3 flex justify-end">
-          <a-pagination
+          <AppPagination
             v-if="modelPaginator.total_record > 0"
             :current="modelPaginator.current_page"
             :page-size="modelPaginator.page_size"
             :total="modelPaginator.total_record"
-            size="small"
-            show-total
-            show-page-size
-            :page-size-options="[20, 50, 100]"
-            @change="handleModelPageChange"
-            @page-size-change="handleModelPageSizeChange"
+            @change="onModelPageChange"
+            @page-size-change="onModelPageSizeChange"
           />
         </div>
       </a-tab-pane>
@@ -1299,17 +1291,13 @@ onMounted(() => {
           </div>
         </a-spin>
         <div class="mt-3 flex justify-end">
-          <a-pagination
+          <AppPagination
             v-if="keyPaginator.total_record > 0"
             :current="keyPaginator.current_page"
             :page-size="keyPaginator.page_size"
             :total="keyPaginator.total_record"
-            size="small"
-            show-total
-            show-page-size
-            :page-size-options="[20, 50, 100]"
-            @change="handleKeyPageChange"
-            @page-size-change="handleKeyPageSizeChange"
+            @change="onKeyPageChange"
+            @page-size-change="onKeyPageSizeChange"
           />
         </div>
       </a-tab-pane>

@@ -6,6 +6,8 @@ import { useAdminStore } from '@/stores/admin'
 import { listAdminRefunds, reviewRefund } from '@/services/admin-commerce'
 import { type RefundRecord } from '@/models/commerce'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -47,13 +49,16 @@ const loadRefunds = async () => {
   }
 }
 
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadRefunds,
+})
+
 const handleSearch = async () => {
   filters.value.current_page = 1
-  await loadRefunds()
-}
-
-const onPageChange = async (page: number) => {
-  filters.value.current_page = page
   await loadRefunds()
 }
 
@@ -127,7 +132,7 @@ onMounted(loadRefunds)
     </section>
 
     <section class="panel">
-      <a-table :loading="loading" :data="refunds" :pagination="false" :bordered="{ wrapper: true, cell: true }" row-key="id">
+      <a-table :loading="loading" :data="refunds" :pagination="false" :scroll="{ x: 1200 }" :bordered="{ wrapper: true, cell: true }" row-key="id">
         <template #columns>
           <a-table-column :title="t('admin.refunds.user')" data-index="account_id">
             <template #cell="{ record }">
@@ -179,12 +184,12 @@ onMounted(loadRefunds)
         </template>
       </a-table>
       <div class="pager">
-        <a-pagination
+        <AppPagination
           :total="total"
           :current="filters.current_page"
           :page-size="filters.page_size"
-          show-total
           @change="onPageChange"
+          @page-size-change="onPageSizeChange"
         />
       </div>
     </section>

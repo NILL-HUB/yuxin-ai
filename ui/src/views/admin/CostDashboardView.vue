@@ -15,6 +15,8 @@ import type {
 import { getErrorMessage } from '@/utils/error'
 import { semanticLabel } from '@/utils/semantic-labels'
 import AiDataTable from '@/components/ai-chat-ui/AiDataTable.vue'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const loading = ref(false)
@@ -97,8 +99,8 @@ const dimensionTableRows = computed(() =>
 )
 
 const pagedDimensionTableRows = computed(() => {
-  const start = (Math.max(1, dimensionPage.value) - 1) * DIMENSION_PAGE_SIZE
-  return dimensionTableRows.value.slice(start, start + DIMENSION_PAGE_SIZE)
+  const start = (Math.max(1, dimensionPage.value) - 1) * dimensionPageSize.value
+  return dimensionTableRows.value.slice(start, start + dimensionPageSize.value)
 })
 
 const granularityOptions = computed(() => [
@@ -124,6 +126,14 @@ const loadData = async () => {
     loading.value = false
   }
 }
+const dimensionPageSize = ref(DIMENSION_PAGE_SIZE)
+const dimensionTotal = computed(() => dimensionTableRows.value.length)
+const { onPageChange: onDimensionPageChange, onPageSizeChange: onDimensionPageSizeChange } = usePagination({
+  page: dimensionPage,
+  pageSize: dimensionPageSize,
+  total: dimensionTotal,
+  reload: () => {},
+})
 
 onMounted(() => {
   loadData()
@@ -216,11 +226,12 @@ onMounted(() => {
         <span class="text-xs text-gray-500">
           {{ t('admin.costStats.totalItems', { total: dimensionTableRows.length }) }}
         </span>
-        <a-pagination
+        <AppPagination
           :current="dimensionPage"
-          :page-size="DIMENSION_PAGE_SIZE"
+          :page-size="dimensionPageSize"
           :total="dimensionTableRows.length"
-          @change="(page: number) => (dimensionPage = page)"
+          @change="onDimensionPageChange"
+          @page-size-change="onDimensionPageSizeChange"
         />
       </div>
     </section>

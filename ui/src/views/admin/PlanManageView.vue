@@ -412,6 +412,7 @@ onMounted(async () => {
       <a-table
         :data="plans"
         :loading="loading"
+        :scroll="{ x: 1400 }"
         :pagination="{
           total,
           current: filters.current_page,

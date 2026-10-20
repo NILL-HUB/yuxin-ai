@@ -17,6 +17,8 @@ import { semanticLabel } from '@/utils/semantic-labels'
 import { formatMilliseconds } from '@/utils/duration'
 import GovernanceModeBanner from '@/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/stores/admin'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type ToolPolicy = {
   id: string
@@ -172,6 +174,14 @@ const loadPolicies = async () => {
     loading.value = false
   }
 }
+const { page: policyPage, pageSize: policyPageSize } = paginationFromState(filters)
+const policyTotal = computed(() => policyPaginator.value.total_record)
+const { onPageChange: onPolicyPageChange, onPageSizeChange: onPolicyPageSizeChange } = usePagination({
+  page: policyPage,
+  pageSize: policyPageSize,
+  total: policyTotal,
+  reload: loadPolicies,
+})
 
 const loadStats = async () => {
   try {
@@ -202,6 +212,14 @@ const loadAudits = async () => {
     loading.value = false
   }
 }
+const { page: auditPage, pageSize: auditPageSize } = paginationFromState(auditFilters)
+const auditTotal = computed(() => auditPaginator.value.total_record)
+const { onPageChange: onAuditPageChange, onPageSizeChange: onAuditPageSizeChange } = usePagination({
+  page: auditPage,
+  pageSize: auditPageSize,
+  total: auditTotal,
+  reload: loadAudits,
+})
 
 const loadAll = async () => {
   await Promise.all([loadPolicies(), loadStats()])
@@ -320,31 +338,9 @@ const submitBatchRisk = async () => {
   }
 }
 
-const onPolicyPageChange = (page: number) => {
-  filters.value.current_page = page
-  loadPolicies()
-}
-
-const onPolicyPageSizeChange = (size: number) => {
-  filters.value.page_size = size
-  filters.value.current_page = 1
-  loadPolicies()
-}
-
 const handlePolicySearch = () => {
   filters.value.current_page = 1
   loadPolicies()
-}
-
-const onAuditPageChange = (page: number) => {
-  auditFilters.value.current_page = page
-  loadAudits()
-}
-
-const onAuditPageSizeChange = (size: number) => {
-  auditFilters.value.page_size = size
-  auditFilters.value.current_page = 1
-  loadAudits()
 }
 
 const handleAuditSearch = () => {
@@ -478,13 +474,10 @@ onMounted(loadAll)
           </div>
         </a-spin>
         <div class="mt-3 flex justify-end">
-          <a-pagination
-            :total="policyPaginator.total_record"
+          <AppPagination
+            :total="policyTotal"
             :current="filters.current_page"
             :page-size="filters.page_size"
-            show-total
-            show-page-size
-            :page-size-options="[10, 20, 50, 100]"
             @change="onPolicyPageChange"
             @page-size-change="onPolicyPageSizeChange"
           />
@@ -556,13 +549,10 @@ onMounted(loadAll)
           </div>
         </a-spin>
         <div class="mt-3 flex justify-end">
-          <a-pagination
-            :current="auditPaginator.current_page"
-            :page-size="auditPaginator.page_size"
-            :total="auditPaginator.total_record"
-            show-total
-            show-page-size
-            :page-size-options="[10, 20, 50, 100]"
+          <AppPagination
+            :current="auditFilters.current_page"
+            :page-size="auditFilters.page_size"
+            :total="auditTotal"
             @change="onAuditPageChange"
             @page-size-change="onAuditPageSizeChange"
           />

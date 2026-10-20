@@ -15,6 +15,8 @@ import {
 import RecycleBinDeleteModal from '@/components/admin/RecycleBinDeleteModal.vue'
 import { useAdminStore } from '@/stores/admin'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const router = useRouter()
 const adminStore = useAdminStore()
@@ -79,6 +81,14 @@ const loadApps = async () => {
 /**
  * 关键字搜索：回到第一页并刷新。
  */
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadApps,
+})
+
 const handleSearch = async (value: string) => {
   keyword.value = value
   filters.value.search = value
@@ -100,19 +110,6 @@ const handleStatusChange = async (
   filters.value.status = value as string
   filters.value.current_page = 1
   await loadApps()
-}
-
-const onPageChange = (page: number) => {
-  filters.value.current_page = page
-  selectedIds.value = new Set()
-  void loadApps()
-}
-
-const onPageSizeChange = (size: number) => {
-  filters.value.page_size = size
-  filters.value.current_page = 1
-  selectedIds.value = new Set()
-  void loadApps()
 }
 
 /**
@@ -556,13 +553,10 @@ onMounted(() => {
     </a-spin>
 
     <div v-if="apps.length" class="flex justify-end">
-      <a-pagination
+      <AppPagination
         :total="total"
         :current="filters.current_page"
         :page-size="filters.page_size"
-        show-total
-        show-page-size
-        :page-size-options="[10, 20, 50, 100]"
         @change="onPageChange"
         @page-size-change="onPageSizeChange"
       />

@@ -15,6 +15,8 @@ import {
 } from '@/services/sub-pool-definition'
 import { getErrorMessage } from '@/utils/error'
 import { getAgentAvatarStyle, getAgentAvatarText } from '@/utils/admin-agent-display'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 
@@ -79,18 +81,15 @@ const loadList = async () => {
   }
 }
 
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadList,
+})
+
 const handleSearch = async () => {
-  filters.value.current_page = 1
-  await loadList()
-}
-
-const onPageChange = async (page: number) => {
-  filters.value.current_page = page
-  await loadList()
-}
-
-const onPageSizeChange = async (size: number) => {
-  filters.value.page_size = size
   filters.value.current_page = 1
   await loadList()
 }
@@ -373,13 +372,10 @@ onMounted(loadList)
     </a-spin>
 
     <div class="flex justify-end">
-      <a-pagination
+      <AppPagination
         :total="total"
         :current="filters.current_page"
         :page-size="filters.page_size"
-        show-total
-        show-page-size
-        :page-size-options="[10, 20, 50, 100]"
         @change="onPageChange"
         @page-size-change="onPageSizeChange"
       />

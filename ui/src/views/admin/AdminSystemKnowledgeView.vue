@@ -37,6 +37,8 @@ import {
   resetPromptTemplate,
   type PromptTemplateItem,
 } from '@/services/admin-prompt-template'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 /**
  * 后台系统知识库管理页。
@@ -135,6 +137,12 @@ const loadList = async () => {
     loading.value = false
   }
 }
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: currentPage,
+  pageSize,
+  total: totalRecord,
+  reload: loadList,
+})
 
 /**
  * 触发搜索并重置到第一页，重新拉取服务端数据。
@@ -147,20 +155,9 @@ const handleSearch = () => {
 /**
  * 切换分页：更新当前页码并重新拉取服务端数据。
  */
-const handlePageChange = (page: number) => {
-  currentPage.value = page
-  void loadList()
-}
-
 /**
  * 切换每页条数：重置到第一页并重新拉取服务端数据。
  */
-const handlePageSizeChange = (size: number) => {
-  pageSize.value = size
-  currentPage.value = 1
-  void loadList()
-}
-
 /**
  * 打开创建弹窗。
  */
@@ -502,11 +499,12 @@ const loadDocs = async () => {
     docLoading.value = false
   }
 }
-
-const handleDocPageChange = (page: number) => {
-  docPage.value = page
-  void loadDocs()
-}
+const { onPageChange: onDocPageChange } = usePagination({
+  page: docPage,
+  pageSize: docPageSize,
+  total: docTotal,
+  reload: loadDocs,
+})
 
 // 新建/编辑文本文档弹窗
 const docModalVisible = ref(false)
@@ -943,17 +941,13 @@ onBeforeUnmount(() => {
             <span class="text-xs text-slate-400">
               {{ t('admin.systemKnowledge.total', { count: totalRecord }) }}
             </span>
-            <a-pagination
+            <AppPagination
               v-if="totalRecord > 0"
               :current="currentPage"
               :page-size="pageSize"
               :total="totalRecord"
-              size="small"
-              show-total
-              show-page-size
-              :page-size-options="[10, 20, 50, 100]"
-              @change="handlePageChange"
-              @page-size-change="handlePageSizeChange"
+              @change="onPageChange"
+              @page-size-change="onPageSizeChange"
             />
           </footer>
         </section>
@@ -1381,14 +1375,13 @@ onBeforeUnmount(() => {
                 </template>
               </a-table>
 
-              <a-pagination
+              <AppPagination
                 v-if="docTotal > 0"
                 :current="docPage"
                 :page-size="docPageSize"
                 :total="docTotal"
-                size="small"
-                show-total
-                @change="handleDocPageChange"
+                @change="onDocPageChange"
+                @page-size-change="onPageSizeChange"
               />
 
               <!-- 文档删除确认弹窗（进入回收站 + 选择留存天数） -->

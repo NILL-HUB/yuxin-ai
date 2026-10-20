@@ -25,6 +25,8 @@ import {
   semanticLabel,
   truncateId,
 } from '@/utils/semantic-labels'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type DistributionRow = RoutingLogDistributionItem & { dimension: string }
 
@@ -493,6 +495,14 @@ const loadRoutingLogs = async () => {
     listLoading.value = false
   }
 }
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total: totalRecord,
+  reload: loadRoutingLogs,
+})
+
 
 const resetSearch = () => {
   searchForm.value = {
@@ -522,11 +532,6 @@ const runSearch = () => {
   }
   void loadRoutingLogs()
   void loadOverview()
-}
-
-const changePage = (page: number) => {
-  filters.value.current_page = page
-  void loadRoutingLogs()
 }
 
 onMounted(() => {
@@ -1147,12 +1152,12 @@ onMounted(() => {
             <span class="text-xs text-slate-400">
               {{ t('admin.routingLogs.total', { count: totalRecord }) }}
             </span>
-            <a-pagination
+            <AppPagination
               :total="totalRecord"
               :current="filters.current_page"
               :page-size="filters.page_size"
-              show-total
-              @change="changePage"
+              @change="onPageChange"
+              @page-size-change="onPageSizeChange"
             />
           </footer>
         </template>

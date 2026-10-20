@@ -25,6 +25,8 @@ import ImportMcpModal from '@/views/admin/mcp/ImportMcpModal.vue'
 import RecycleBinDeleteModal from '@/components/admin/RecycleBinDeleteModal.vue'
 import ResourceCardDescription from '@/components/ResourceCardDescription.vue'
 import CardGridSkeleton from '@/components/skeletons/CardGridSkeleton.vue'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type McpPaginator = {
   total_record: number
@@ -181,6 +183,14 @@ const loadProviders = async () => {
     loading.value = false
   }
 }
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const listTotal = computed(() => paginator.value.total_record)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total: listTotal,
+  reload: loadProviders,
+})
 
 /**
  * 触发搜索并重置到第一页。
@@ -193,20 +203,9 @@ const handleSearch = async () => {
 /**
  * 翻页：同步请求参数并重新拉取（此前页面只固定在第一页，分页状态形同虚设）。
  */
-const handlePageChange = async (page: number) => {
-  filters.value.current_page = page
-  await loadProviders()
-}
-
 /**
  * 调整每页条数：回到第一页重新拉取。
  */
-const handlePageSizeChange = async (size: number) => {
-  filters.value.page_size = size
-  filters.value.current_page = 1
-  await loadProviders()
-}
-
 /**
  * 切换分类筛选并重新拉取列表。
  */
@@ -579,17 +578,13 @@ onMounted(async () => {
       <span class="text-xs text-slate-400">
         {{ t('admin.mcpAdmin.total', { count: paginator.total_record }) }}
       </span>
-      <a-pagination
+      <AppPagination
         v-if="paginator.total_record > 0"
-        :current="paginator.current_page"
-        :page-size="paginator.page_size"
+        :current="filters.current_page"
+        :page-size="filters.page_size"
         :total="paginator.total_record"
-        size="small"
-        show-total
-        show-page-size
-        :page-size-options="[20, 50, 100]"
-        @change="handlePageChange"
-        @page-size-change="handlePageSizeChange"
+        @change="onPageChange"
+        @page-size-change="onPageSizeChange"
       />
     </footer>
 

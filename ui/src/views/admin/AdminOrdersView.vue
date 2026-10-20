@@ -6,6 +6,8 @@ import { useAdminStore } from '@/stores/admin'
 import { closeAdminOrder, getAdminOrderDetail, listAdminOrders } from '@/services/admin-commerce'
 import { type AdminPurchaseOrder } from '@/models/commerce'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -54,13 +56,16 @@ const loadOrders = async () => {
   }
 }
 
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadOrders,
+})
+
 const handleSearch = async () => {
   filters.value.current_page = 1
-  await loadOrders()
-}
-
-const onPageChange = async (page: number) => {
-  filters.value.current_page = page
   await loadOrders()
 }
 
@@ -149,7 +154,7 @@ onMounted(loadOrders)
     </section>
 
     <section class="panel">
-      <a-table :loading="loading" :data="orders" :pagination="false" :bordered="{ wrapper: true, cell: true }" row-key="id">
+      <a-table :loading="loading" :data="orders" :pagination="false" :scroll="{ x: 1200 }" :bordered="{ wrapper: true, cell: true }" row-key="id">
         <template #columns>
           <a-table-column :title="t('admin.orders.orderNo')" data-index="order_no" />
           <a-table-column :title="t('admin.orders.user')" data-index="account_id">
@@ -212,12 +217,12 @@ onMounted(loadOrders)
         </template>
       </a-table>
       <div class="pager">
-        <a-pagination
+        <AppPagination
           :total="total"
           :current="filters.current_page"
           :page-size="filters.page_size"
-          show-total
           @change="onPageChange"
+          @page-size-change="onPageSizeChange"
         />
       </div>
     </section>

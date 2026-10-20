@@ -33,6 +33,8 @@ import {
 import { useAdminStore } from '@/stores/admin'
 import { httpCode } from '@/config'
 import { formatAgentTime } from '@/utils/admin-agent-display'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -68,7 +70,7 @@ const memoryTotal = ref(0)
 // 双维度（2026-10-20）：默认看长期记忆；切到日记可查"今天干了什么"
 const memoryType = ref<'episode' | 'diary'>('episode')
 const memoryPage = ref(1)
-const memoryPageSize = 10
+const memoryPageSize = ref(10)
 const memoryClearLoading = ref(false)
 
 const goBack = () => router.push('/admin/agents')
@@ -268,7 +270,7 @@ const loadMemory = async () => {
       getMemoryStats(agentId),
       listMemories(agentId, {
         page: memoryPage.value,
-        page_size: memoryPageSize,
+        page_size: memoryPageSize.value,
         type: memoryType.value,
       }),
     ])
@@ -287,7 +289,7 @@ const loadMemoryPage = async (page: number) => {
   try {
     const list = await listMemories(agentId, {
       page,
-      page_size: memoryPageSize,
+      page_size: memoryPageSize.value,
       type: memoryType.value,
     })
     memories.value = list.items || []
@@ -296,6 +298,12 @@ const loadMemoryPage = async (page: number) => {
     Message.error(getErrorMessage(error, t('admin.agents.memoryLoadFailed')))
   }
 }
+const { onPageChange: onMemoryPageChange, onPageSizeChange: onMemoryPageSizeChange } = usePagination({
+  page: memoryPage,
+  pageSize: memoryPageSize,
+  total: memoryTotal,
+  reload: () => loadMemoryPage(memoryPage.value),
+})
 
 const clearMemory = () => {
   Modal.confirm({
@@ -574,14 +582,15 @@ onMounted(async () => {
               </div>
             </div>
           </a-spin>
-          <a-pagination
+          <AppPagination
             v-if="memoryTotal > memoryPageSize"
             class="mt-3"
             :total="memoryTotal"
             :current="memoryPage"
             :page-size="memoryPageSize"
             size="mini"
-            @change="loadMemoryPage"
+            @change="onMemoryPageChange"
+            @page-size-change="onMemoryPageSizeChange"
           />
         </div>
       </aside>

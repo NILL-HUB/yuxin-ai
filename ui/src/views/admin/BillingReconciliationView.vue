@@ -129,7 +129,7 @@ onMounted(() => {
 
     <section class="panel mt-4">
       <h3 class="panel-title">{{ t('admin.reconcile.settleRecords') }}</h3>
-      <a-table :data="reconciliations" :loading="loading" :pagination="false" row-key="id">
+      <a-table :data="reconciliations" :loading="loading" :pagination="false" :scroll="{ x: 1200 }" row-key="id">
         <template #columns>
           <a-table-column :title="t('admin.reconcile.columns.taskId')" data-index="task_id">
             <template #cell="{ record }"><code class="text-xs">{{ (record.task_id || '').slice(0, 12) }}…</code></template>

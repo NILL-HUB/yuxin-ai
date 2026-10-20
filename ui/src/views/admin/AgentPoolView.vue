@@ -17,6 +17,8 @@ import { getErrorMessage } from '@/utils/error'
 import GovernanceModeBanner from '@/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/stores/admin'
 import { getAgentAvatarStyle, getAgentAvatarText } from '@/utils/admin-agent-display'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -195,6 +197,15 @@ const loadPoolConfigs = async () => {
   // 辅助数据（统计/App 名称映射）由各自权限决定，失败不影响主列表可用性
   await Promise.allSettled([loadStats(), loadApps()])
 }
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadPoolConfigs,
+})
+
+
 
 // 统计卡数据：独立请求，失败时保留旧值并提示（不阻断列表）
 const loadStats = async () => {
@@ -216,17 +227,6 @@ const loadApps = async () => {
   } catch {
     apps.value = []
   }
-}
-
-const onPageChange = (page: number) => {
-  filters.value.current_page = page
-  loadPoolConfigs()
-}
-
-const onPageSizeChange = (size: number) => {
-  filters.value.page_size = size
-  filters.value.current_page = 1
-  loadPoolConfigs()
 }
 
 const openCreate = () => {
@@ -521,13 +521,10 @@ onMounted(loadPoolConfigs)
     </a-spin>
 
     <div class="mt-3 flex justify-end">
-      <a-pagination
+      <AppPagination
         :total="total"
         :current="filters.current_page"
         :page-size="filters.page_size"
-        show-total
-        show-page-size
-        :page-size-options="[10, 20, 50, 100]"
         @change="onPageChange"
         @page-size-change="onPageSizeChange"
       />

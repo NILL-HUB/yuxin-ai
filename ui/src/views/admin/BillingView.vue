@@ -15,6 +15,8 @@ import {
 } from '@/services/admin-billing'
 import { type GeneratedRedeemCode, type Plan, type RedeemCodeBatch, type RedeemCodeRecord } from '@/models/billing'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 
@@ -85,6 +87,13 @@ const loadPlans = async () => {
     loading.value = false
   }
 }
+const { page: planPage, pageSize: planPageSize } = paginationFromState(planFilter)
+const { onPageChange: onPlansPageChange } = usePagination({
+  page: planPage,
+  pageSize: planPageSize,
+  total: plansTotal,
+  reload: loadPlans,
+})
 
 const loadBatches = async () => {
   try {
@@ -98,6 +107,13 @@ const loadBatches = async () => {
     loading.value = false
   }
 }
+const { page: batchPage, pageSize: batchPageSize } = paginationFromState(batchFilter)
+const { onPageChange: onBatchesPageChange } = usePagination({
+  page: batchPage,
+  pageSize: batchPageSize,
+  total: batchesTotal,
+  reload: loadBatches,
+})
 
 const loadCodes = async () => {
   try {
@@ -111,21 +127,13 @@ const loadCodes = async () => {
     loading.value = false
   }
 }
-
-const onPlansPageChange = (page: number) => {
-  planFilter.value.current_page = page
-  loadPlans()
-}
-
-const onBatchesPageChange = (page: number) => {
-  batchFilter.value.current_page = page
-  loadBatches()
-}
-
-const onCodesPageChange = (page: number) => {
-  codeFilter.value.current_page = page
-  loadCodes()
-}
+const { page: codePage, pageSize: codePageSize } = paginationFromState(codeFilter)
+const { onPageChange: onCodesPageChange } = usePagination({
+  page: codePage,
+  pageSize: codePageSize,
+  total: codesTotal,
+  reload: loadCodes,
+})
 
 const handleTogglePlan = async (plan: Plan) => {
   actionLoading.value = true
@@ -304,11 +312,11 @@ onMounted(async () => {
         </article>
         <p v-if="plans.length === 0" class="empty-text">{{ t('admin.billing.noPlans') }}</p>
         <div class="pager">
-          <a-pagination
+          <AppPagination
             :total="plansTotal"
             :current="planFilter.current_page"
             :page-size="planFilter.page_size"
-            show-total
+            :show-page-size="false"
             @change="onPlansPageChange"
           />
         </div>
@@ -409,11 +417,11 @@ onMounted(async () => {
       </article>
       <p v-if="batches.length === 0" class="empty-text">{{ t('admin.billing.noBatches') }}</p>
       <div class="pager">
-        <a-pagination
+        <AppPagination
           :total="batchesTotal"
           :current="batchFilter.current_page"
           :page-size="batchFilter.page_size"
-          show-total
+          :show-page-size="false"
           @change="onBatchesPageChange"
         />
       </div>
@@ -490,11 +498,11 @@ onMounted(async () => {
       </article>
       <p v-if="codes.length === 0" class="empty-text">{{ t('admin.billing.noCodes') }}</p>
       <div class="pager">
-        <a-pagination
+        <AppPagination
           :total="codesTotal"
           :current="codeFilter.current_page"
           :page-size="codeFilter.page_size"
-          show-total
+          :show-page-size="false"
           @change="onCodesPageChange"
         />
       </div>

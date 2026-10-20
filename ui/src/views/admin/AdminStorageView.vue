@@ -19,6 +19,8 @@ import type {
 } from '@/models/admin-storage'
 import { getErrorMessage } from '@/utils/error'
 import { useAdminStore } from '@/stores/admin'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -226,6 +228,12 @@ const loadMigrationFiles = async () => {
     migrationLoading.value = false
   }
 }
+const { onPageChange: onMigrationPageChange, onPageSizeChange: onMigrationPageSizeChange } = usePagination({
+  page: migrationPage,
+  pageSize: migrationPageSize,
+  total: migrationTotal,
+  reload: loadMigrationFiles,
+})
 
 const loadFilteredFiles = () => {
   migrationPage.value = 1
@@ -271,17 +279,6 @@ const handleTargetChange = () => {
 
 const handleMigrationSearch = () => {
   onMigrationFilterChange()
-}
-
-const handleMigrationPageChange = (page: number) => {
-  migrationPage.value = page
-  void loadMigrationFiles()
-}
-
-const handleMigrationPageSizeChange = (size: number) => {
-  migrationPageSize.value = size
-  migrationPage.value = 1
-  void loadMigrationFiles()
 }
 
 const confirmMigrateSelected = () => {
@@ -693,17 +690,13 @@ onMounted(() => {
           >
             {{ t('admin.storage.migrateAll') }}
           </a-button>
-          <a-pagination
+          <AppPagination
             v-if="migrationTotal > 0"
             :current="migrationPage"
             :page-size="migrationPageSize"
             :total="migrationTotal"
-            size="small"
-            show-total
-            show-page-size
-            :page-size-options="[10, 20, 50, 100]"
-            @change="handleMigrationPageChange"
-            @page-size-change="handleMigrationPageSizeChange"
+            @change="onMigrationPageChange"
+            @page-size-change="onMigrationPageSizeChange"
           />
         </div>
       </footer>

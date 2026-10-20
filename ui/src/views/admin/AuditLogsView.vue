@@ -11,6 +11,8 @@ import {
 } from '@/services/admin-audit-logs'
 import { getErrorMessage } from '@/utils/error'
 import { semanticLabel } from '@/utils/semantic-labels'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -328,20 +330,17 @@ const handleRangeChange = (key: string) => {
   void reloadAll()
 }
 
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadLogs,
+})
+
 const handleSearch = async () => {
   filters.value.current_page = 1
   await reloadAll()
-}
-
-const onPageChange = async (page: number) => {
-  filters.value.current_page = page
-  await loadLogs()
-}
-
-const onPageSizeChange = async (size: number) => {
-  filters.value.page_size = size
-  filters.value.current_page = 1
-  await loadLogs()
 }
 
 const openDetail = (log: AuditLog) => {
@@ -1013,12 +1012,10 @@ const topAdminRows = computed<DistRow[]>(() =>
             </table>
           </div>
           <footer class="flex justify-end border-t border-slate-100 px-4 py-3">
-            <a-pagination
+            <AppPagination
               :total="total"
               :current="filters.current_page"
               :page-size="filters.page_size"
-              show-total
-              show-page-size
               @change="onPageChange"
               @page-size-change="onPageSizeChange"
             />

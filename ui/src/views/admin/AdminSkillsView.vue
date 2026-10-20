@@ -28,6 +28,8 @@ import CreateOrUpdateSkillModal from './skills/CreateOrUpdateSkillModal.vue'
 import ImportCatalogSkillModal from './skills/ImportCatalogSkillModal.vue'
 import ImportExternalSkillModal from './skills/ImportExternalSkillModal.vue'
 import RecycleBinDeleteModal from '@/components/admin/RecycleBinDeleteModal.vue'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type SkillPaginator = {
   total_record: number
@@ -140,6 +142,14 @@ const loadSkills = async () => {
     loading.value = false
   }
 }
+const { page: skillPage, pageSize: skillPageSize } = paginationFromState(paginator)
+const skillTotal = computed(() => paginator.value.total_record)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: skillPage,
+  pageSize: skillPageSize,
+  total: skillTotal,
+  reload: loadSkills,
+})
 
 const handleSearch = async () => {
   paginator.value.current_page = 1
@@ -155,17 +165,6 @@ const handleCategoryChange = async (category: string) => {
 /**
  * 翻页 / 调整每页条数：同步分页状态并重新拉取（此前页面只固定在第一页）。
  */
-const handlePageChange = async (page: number) => {
-  paginator.value.current_page = page
-  await loadSkills()
-}
-
-const handlePageSizeChange = async (size: number) => {
-  paginator.value.page_size = size
-  paginator.value.current_page = 1
-  await loadSkills()
-}
-
 /**
  * 跳转到 Skills 商店浏览页。
  */
@@ -647,17 +646,14 @@ onMounted(() => {
       <span class="text-xs text-slate-400">
         {{ t('admin.skillsAdmin.total', { count: paginator.total_record }) }}
       </span>
-      <a-pagination
+      <AppPagination
         v-if="paginator.total_record > 0"
         :current="paginator.current_page"
         :page-size="paginator.page_size"
         :total="paginator.total_record"
-        size="small"
-        show-total
-        show-page-size
         :page-size-options="[20, 50, 100]"
-        @change="handlePageChange"
-        @page-size-change="handlePageSizeChange"
+        @change="onPageChange"
+        @page-size-change="onPageSizeChange"
       />
     </footer>
 

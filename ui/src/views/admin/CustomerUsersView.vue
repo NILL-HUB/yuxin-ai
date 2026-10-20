@@ -14,6 +14,8 @@ import {
 import { getErrorMessage } from '@/utils/error'
 import { type CustomerUser, type CustomerUserStatus } from '@/models/admin-customer-user'
 import { useAdminStore } from '@/stores/admin'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -78,18 +80,15 @@ const loadUsers = async () => {
   }
 }
 
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadUsers,
+})
+
 const handleSearch = async () => {
-  filters.value.current_page = 1
-  await loadUsers()
-}
-
-const onPageChange = async (page: number) => {
-  filters.value.current_page = page
-  await loadUsers()
-}
-
-const onPageSizeChange = async (size: number) => {
-  filters.value.page_size = size
   filters.value.current_page = 1
   await loadUsers()
 }
@@ -393,13 +392,10 @@ onMounted(async () => {
 
     <!-- 分页 -->
     <div class="flex justify-end">
-      <a-pagination
+      <AppPagination
         :total="total"
         :current="filters.current_page"
         :page-size="filters.page_size"
-        show-total
-        show-page-size
-        :page-size-options="[10, 20, 50]"
         @change="onPageChange"
         @page-size-change="onPageSizeChange"
       />

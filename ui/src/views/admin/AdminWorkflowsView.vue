@@ -18,6 +18,8 @@ import {
   offlineAdminWorkflow,
 } from '@/services/admin-workflows'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type WorkflowPaginator = {
   total_record: number
@@ -87,6 +89,17 @@ const loadWorkflows = async () => {
     loading.value = false
   }
 }
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const listTotal = computed(() => paginator.value.total_record)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total: listTotal,
+  reload: () => {
+    clearSelection()
+    return loadWorkflows()
+  },
+})
 
 /**
  * 搜索条件变化后刷新列表，并回到第一页。
@@ -369,19 +382,6 @@ const handleBatchOffline = () => {
   })
 }
 
-const onPageChange = (page: number) => {
-  filters.value.current_page = page
-  clearSelection()
-  void loadWorkflows()
-}
-
-const onPageSizeChange = (size: number) => {
-  filters.value.page_size = size
-  filters.value.current_page = 1
-  clearSelection()
-  void loadWorkflows()
-}
-
 onMounted(() => {
   void loadWorkflows()
 })
@@ -505,13 +505,10 @@ onMounted(() => {
       <span class="text-xs text-slate-400">
         {{ t('admin.workflowsAdmin.total', { count: paginator.total_record }) }}
       </span>
-      <a-pagination
+      <AppPagination
         :total="paginator.total_record"
-        :current="paginator.current_page"
-        :page-size="paginator.page_size"
-        show-total
-        show-page-size
-        :page-size-options="[10, 20, 50, 100]"
+        :current="filters.current_page"
+        :page-size="filters.page_size"
         @change="onPageChange"
         @page-size-change="onPageSizeChange"
       />

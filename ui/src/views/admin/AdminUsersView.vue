@@ -16,6 +16,8 @@ import {
 import { listRoles, type Role } from '@/services/admin-roles'
 import { getErrorMessage } from '@/utils/error'
 import { useAdminStore } from '@/stores/admin'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -129,18 +131,15 @@ const loadAdmins = async () => {
   }
 }
 
+const { page: listPage, pageSize: listPageSize } = paginationFromState(filters)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: listPage,
+  pageSize: listPageSize,
+  total,
+  reload: loadAdmins,
+})
+
 const handleSearch = async () => {
-  filters.value.current_page = 1
-  await loadAdmins()
-}
-
-const onPageChange = async (page: number) => {
-  filters.value.current_page = page
-  await loadAdmins()
-}
-
-const onPageSizeChange = async (size: number) => {
-  filters.value.page_size = size
   filters.value.current_page = 1
   await loadAdmins()
 }
@@ -350,6 +349,7 @@ onMounted(async () => {
       :data="admins"
       :columns="columns"
       :pagination="false"
+      :scroll="{ x: 1200 }"
       :bordered="{ wrapper: true, cell: true }"
       row-key="id"
     >
@@ -416,13 +416,10 @@ onMounted(async () => {
     </a-table>
 
     <div class="flex justify-end">
-      <a-pagination
+      <AppPagination
         :total="total"
         :current="filters.current_page"
         :page-size="filters.page_size"
-        show-total
-        show-page-size
-        :page-size-options="[10, 20, 50]"
         @change="onPageChange"
         @page-size-change="onPageSizeChange"
       />

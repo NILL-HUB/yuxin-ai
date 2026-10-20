@@ -12,6 +12,8 @@ import {
 import type { RecycleBinItem } from '@/models/recycle-bin'
 import { getErrorMessage } from '@/utils/error'
 import { useAdminStore } from '@/stores/admin'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()
@@ -184,6 +186,12 @@ const loadList = async () => {
     loading.value = false
   }
 }
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: currentPage,
+  pageSize,
+  total: totalRecord,
+  reload: loadList,
+})
 
 const loadOverview = async () => {
   overviewLoading.value = true
@@ -208,17 +216,6 @@ const reloadAll = async () => {
 const handleSearch = () => {
   currentPage.value = 1
   void reloadAll()
-}
-
-const handlePageChange = (page: number) => {
-  currentPage.value = page
-  void loadList()
-}
-
-const handlePageSizeChange = (size: number) => {
-  pageSize.value = size
-  currentPage.value = 1
-  void loadList()
 }
 
 const statusBarColor = (status: string) => {
@@ -585,17 +582,13 @@ onMounted(() => {
       <span class="text-xs text-slate-400">
         {{ t('admin.recycleBin.total', { count: totalRecord }) }}
       </span>
-      <a-pagination
+      <AppPagination
         v-if="totalRecord > 0"
         :current="currentPage"
         :page-size="pageSize"
         :total="totalRecord"
-        size="small"
-        show-total
-        show-page-size
-        :page-size-options="[10, 20, 50, 100]"
-        @change="handlePageChange"
-        @page-size-change="handlePageSizeChange"
+        @change="onPageChange"
+        @page-size-change="onPageSizeChange"
       />
     </footer>
 

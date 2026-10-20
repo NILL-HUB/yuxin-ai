@@ -10,6 +10,8 @@ import {
 } from '@/services/admin-apps'
 import { useAdminStore } from '@/stores/admin'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type AppPaginator = {
   total_record: number
@@ -61,6 +63,14 @@ const loadApps = async () => {
     loading.value = false
   }
 }
+const { page: storeAppPage, pageSize: storeAppPageSize } = paginationFromState(paginator)
+const storeAppTotal = computed(() => paginator.value.total_record)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: storeAppPage,
+  pageSize: storeAppPageSize,
+  total: storeAppTotal,
+  reload: loadApps,
+})
 
 /**
  * 搜索条件变化后刷新列表，并回到第一页。
@@ -125,17 +135,6 @@ const handlePreviewStore = () => {
 /**
  * 翻页 / 调整每页条数：同步分页状态并重新拉取（此前页面只固定在第一页）。
  */
-const handlePageChange = async (page: number) => {
-  paginator.value.current_page = page
-  await loadApps()
-}
-
-const handlePageSizeChange = async (size: number) => {
-  paginator.value.page_size = size
-  paginator.value.current_page = 1
-  await loadApps()
-}
-
 onMounted(() => {
   void loadApps()
 })
@@ -234,17 +233,13 @@ onMounted(() => {
       <span class="text-xs text-slate-400">
         {{ t('admin.storeOps.total', { count: paginator.total_record }) }}
       </span>
-      <a-pagination
+      <AppPagination
         v-if="paginator.total_record > 0"
         :current="paginator.current_page"
         :page-size="paginator.page_size"
         :total="paginator.total_record"
-        size="small"
-        show-total
-        show-page-size
-        :page-size-options="[20, 50, 100]"
-        @change="handlePageChange"
-        @page-size-change="handlePageSizeChange"
+        @change="onPageChange"
+        @page-size-change="onPageSizeChange"
       />
     </footer>
   </section>

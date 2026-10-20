@@ -26,6 +26,8 @@ import RecycleBinDeleteModal from '@/components/admin/RecycleBinDeleteModal.vue'
 import ResourceCardDescription from '@/components/ResourceCardDescription.vue'
 import CardGridSkeleton from '@/components/skeletons/CardGridSkeleton.vue'
 import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/utils/store-display'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type ApiToolProviderListItem = {
   id: string
@@ -238,21 +240,18 @@ const loadProviders = async () => {
     loading.value = false
   }
 }
+const { page: toolPage, pageSize: toolPageSize } = paginationFromState(paginator)
+const toolTotal = computed(() => paginator.value.total_record)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: toolPage,
+  pageSize: toolPageSize,
+  total: toolTotal,
+  reload: loadProviders,
+})
 
 const handleSearch = async () => {
   paginator.value.current_page = 1
   await loadProviders()
-}
-
-const handlePageChange = (page: number) => {
-  paginator.value.current_page = page
-  void loadProviders()
-}
-
-const handlePageSizeChange = (size: number) => {
-  paginator.value.page_size = size
-  paginator.value.current_page = 1
-  void loadProviders()
 }
 
 const resetForm = () => {
@@ -607,14 +606,12 @@ onMounted(() => {
           <span class="text-xs text-slate-400">
             {{ t('admin.toolsAdmin.total', { count: paginator.total_record }) }}
           </span>
-          <a-pagination
+          <AppPagination
             :total="paginator.total_record"
             :current="paginator.current_page"
             :page-size="paginator.page_size"
-            show-total
-            show-page-size
-            @change="handlePageChange"
-            @page-size-change="handlePageSizeChange"
+            @change="onPageChange"
+            @page-size-change="onPageSizeChange"
           />
         </footer>
       </a-tab-pane>

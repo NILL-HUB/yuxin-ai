@@ -87,6 +87,19 @@ export interface RuntimeLimitsConfig {
   app_timezone: string
 }
 
+/** 模型路由与工具披露预算（对应后端 `model_routing` section） */
+export interface ModelRoutingConfig {
+  /** 主模型未绑定「公共 AI 配置」时的兜底档位码 */
+  assistant_fallback_tier: string
+  tool_awareness_enabled: boolean
+  tool_awareness_max_tools: number
+  tool_awareness_expand_factor: number
+  tool_awareness_hard_ceiling: number
+  tool_awareness_near_miss: number
+  tool_awareness_desc_chars: number
+  context_prompt_max_chars: number
+}
+
 export interface GlobalControlConfigs {
   runtime_fallback: RuntimeFallbackConfig
   media_fetch: MediaFetchConfig
@@ -100,6 +113,7 @@ export interface GlobalControlConfigs {
   context_compression: ContextCompressionConfig
   tool_selector: ToolSelectorConfig
   runtime_limits: RuntimeLimitsConfig
+  model_routing: ModelRoutingConfig
 }
 
 export const getGlobalControlConfigs = async (): Promise<GlobalControlConfigs> => {
