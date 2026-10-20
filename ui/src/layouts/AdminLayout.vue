@@ -276,7 +276,7 @@ const handleLogout = async () => {
           <a-button type="outline" @click="handleLogout">{{ t('admin.adminLayout.logout') }}</a-button>
         </div>
       </header>
-      <section class="admin-content" :class="{ 'admin-content--fluid': isFluidRoute }">
+      <section class="admin-content scrollbar-thin" :class="{ 'admin-content--fluid': isFluidRoute }">
         <router-view />
       </section>
     </main>

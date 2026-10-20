@@ -32,6 +32,35 @@
     display: none;
   }
 
+  /* 可见细滚动条：列表/滚动画布的默认滚动条样式。
+     页面级滚动统一走 AppPageScroll；此工具类供布局层（如 admin-content）复用。 */
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--tw-border-strong) transparent;
+    scrollbar-gutter: stable;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: var(--tw-border-strong);
+    background-clip: content-box;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background: var(--tw-muted);
+    background-clip: content-box;
+  }
+
   html {
     height: 100vh;
     width: 100%;
