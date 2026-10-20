@@ -506,6 +506,7 @@ onMounted(() => {
         {{ t('admin.workflowsAdmin.total', { count: paginator.total_record }) }}
       </span>
       <AppPagination
+        :show-total="false"
         :total="paginator.total_record"
         :current="filters.current_page"
         :page-size="filters.page_size"

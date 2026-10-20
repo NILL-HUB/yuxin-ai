@@ -943,6 +943,7 @@ onBeforeUnmount(() => {
             </span>
             <AppPagination
               v-if="totalRecord > 0"
+              :show-total="false"
               :current="currentPage"
               :page-size="pageSize"
               :total="totalRecord"

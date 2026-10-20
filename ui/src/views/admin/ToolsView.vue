@@ -607,6 +607,7 @@ onMounted(() => {
             {{ t('admin.toolsAdmin.total', { count: paginator.total_record }) }}
           </span>
           <AppPagination
+            :show-total="false"
             :total="paginator.total_record"
             :current="paginator.current_page"
             :page-size="paginator.page_size"

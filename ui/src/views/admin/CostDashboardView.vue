@@ -227,6 +227,7 @@ onMounted(() => {
           {{ t('admin.costStats.totalItems', { total: dimensionTableRows.length }) }}
         </span>
         <AppPagination
+          :show-total="false"
           :current="dimensionPage"
           :page-size="dimensionPageSize"
           :total="dimensionTableRows.length"

@@ -580,6 +580,7 @@ onMounted(async () => {
       </span>
       <AppPagination
         v-if="paginator.total_record > 0"
+        :show-total="false"
         :current="filters.current_page"
         :page-size="filters.page_size"
         :total="paginator.total_record"

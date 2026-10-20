@@ -1153,6 +1153,7 @@ onMounted(() => {
               {{ t('admin.routingLogs.total', { count: totalRecord }) }}
             </span>
             <AppPagination
+              :show-total="false"
               :total="totalRecord"
               :current="filters.current_page"
               :page-size="filters.page_size"

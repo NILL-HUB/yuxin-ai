@@ -425,6 +425,7 @@ onMounted(() => {
           >
             <span class="text-xs text-muted">{{ t('space.schedules.total', { count: total }) }}</span>
             <AppPagination
+              :show-total="false"
               :total="total"
               :current="page"
               :page-size="pageSize"
