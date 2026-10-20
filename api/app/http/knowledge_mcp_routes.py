@@ -70,6 +70,12 @@ def _dump_confirmation_in_thread(fn):
         )
 
         result = fn()
+        if isinstance(result, tuple):
+            # 分页查询：(rows, paginator) → items + 总条数
+            rows, paginator = result
+            return ToolConfirmationListResp().dump(
+                {"items": rows, "total": paginator.total_record}
+            )
         if isinstance(result, list):
             return ToolConfirmationListResp().dump({"items": result, "total": len(result)})
         return ToolConfirmationResp().dump(result)
@@ -229,13 +235,14 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        from internal.schema.tool_confirmation_schema import ToolConfirmationListResp
         from internal.service.tool_confirmation_service import ToolConfirmationService
 
         return _ok(await _to_thread(_dump_confirmation_in_thread(
             lambda: _get_service(ToolConfirmationService).list_confirmations(
                 account=account,
                 status=request.args.get("status") or "",
+                current_page=request.args.get("current_page", 1, type=int),
+                page_size=request.args.get("page_size", 20, type=int),
             )
         )))
 

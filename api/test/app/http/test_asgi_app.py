@@ -2206,9 +2206,15 @@ class _FakeToolConfirmationService:
     def __init__(self):
         self.calls = []
 
-    def list_confirmations(self, account, status):
+    def list_confirmations(self, account, status, current_page=1, page_size=20):
         self.calls.append(("list", status))
-        return []
+        paginator = SimpleNamespace(
+            total_record=0,
+            total_page=0,
+            current_page=current_page,
+            page_size=page_size,
+        )
+        return [], paginator
 
     def get_confirmation(self, confirmation_id, account):
         return SimpleNamespace(id=confirmation_id, tool_name="search")

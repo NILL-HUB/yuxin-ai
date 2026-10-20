@@ -409,15 +409,29 @@ class ToolConfirmationService(BaseService):
         self,
         account: Account,
         status: str = "",
-    ) -> list[ToolConfirmation]:
+        current_page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[ToolConfirmation], "Paginator"]:
+        """分页列出审批记录（审批中心列表）。
+
+        审批历史会持续累积，必须分页；返回 (rows, paginator)，由路由层序列化
+        items + total。page_size 上限与 `PaginatorReq` 保持一致（50）。
+        """
+        from pkg.paginator import Paginator
+
         query = self.db.session.query(ToolConfirmation).filter_by(
             owner_account_id=account.id
         )
         if status:
             query = query.filter(ToolConfirmation.status == status)
-        rows = query.order_by(ToolConfirmation.created_at.desc()).all()
+        paginator = Paginator(self.db)
+        paginator.current_page = max(1, int(current_page or 1))
+        paginator.page_size = min(50, max(1, int(page_size or 20)))
+        rows = paginator.paginate(
+            query.order_by(ToolConfirmation.created_at.desc())
+        )
         self._attach_conversation_names(rows)
-        return rows
+        return rows, paginator
 
     def _attach_conversation_names(self, rows) -> None:
         """给审批记录附来源会话名（供审批中心展示「来自哪个会话」）。
