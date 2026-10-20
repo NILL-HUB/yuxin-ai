@@ -5,6 +5,8 @@ import { useI18n } from 'vue-i18n'
 import { cancelOrder, createRefund, listOrders } from '@/services/commerce'
 import { type PurchaseOrder } from '@/models/commerce'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 
@@ -22,7 +24,7 @@ const cancellingNo = ref('')
 const loadOrders = async () => {
   loading.value = true
   try {
-    const result = await listOrders({ current_page: page.value, page_size: PAGE_SIZE })
+    const result = await listOrders({ current_page: page.value, page_size: pageSize.value })
     orders.value = result.list || []
     total.value = result.paginator?.total_record || 0
   } catch (error) {
@@ -31,11 +33,13 @@ const loadOrders = async () => {
     loading.value = false
   }
 }
-
-const onPageChange = async (nextPage: number) => {
-  page.value = nextPage
-  await loadOrders()
-}
+const pageSize = ref(PAGE_SIZE)
+const { onPageChange, onPageSizeChange } = usePagination({
+  page,
+  pageSize,
+  total,
+  reload: loadOrders,
+})
 
 const openRefund = (order: PurchaseOrder) => {
   currentOrder.value = order
@@ -140,8 +144,11 @@ onMounted(loadOrders)
     </article>
 
     <p v-if="!loading && orders.length === 0" class="empty-text">{{ t('membership.orders.empty') }}</p>
-    <div v-if="total > PAGE_SIZE" class="pager">
-      <a-pagination :total="total" :current="page" :page-size="PAGE_SIZE" @change="onPageChange" />
+    <div v-if="total > pageSize" class="pager">
+      <AppPagination
+        :total="total" :current="page" :page-size="pageSize" @change="onPageChange"
+        @page-size-change="onPageSizeChange"
+      />
     </div>
 
     <a-modal

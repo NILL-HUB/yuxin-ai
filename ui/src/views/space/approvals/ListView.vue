@@ -1,5 +1,5 @@
 <template>
-  <div class="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-col gap-4 overflow-y-auto px-4 py-6">
+  <AppPageScroll max-width="4xl" padding="md" gap="md">
     <header class="flex items-start justify-between gap-4">
       <div>
         <h1 class="text-lg font-semibold text-primary">{{ t('approvals.title') }}</h1>
@@ -147,6 +147,15 @@
       </div>
     </a-spin>
 
+    <AppPagination
+      v-if="total > pageSize"
+      :total="total"
+      :current="page"
+      :page-size="pageSize"
+      @change="onPageChange"
+      @page-size-change="onPageSizeChange"
+    />
+
     <AppConfirmModal
       :visible="cancelTarget !== null"
       :title="t('approvals.cancel')"
@@ -158,7 +167,7 @@
       @update:visible="(v: boolean) => !v && (cancelTarget = null)"
       @confirm="doCancel"
     />
-  </div>
+  </AppPageScroll>
 </template>
 
 <script setup lang="ts">
@@ -171,7 +180,9 @@ import AppButton from '@/components/AppButton.vue'
 import AppCard from '@/components/AppCard.vue'
 import AppConfirmModal from '@/components/AppConfirmModal.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
+import AppPagination from '@/components/AppPagination.vue'
 import AppTag from '@/components/AppTag.vue'
+import { usePagination } from '@/hooks/use-pagination'
 import {
   getSmsNotifyPreference,
   getToolConfirmations,
@@ -180,6 +191,7 @@ import {
   updateSmsNotifyPreference,
 } from '@/services/tool-confirmation'
 import type { ToolConfirmation } from '@/models/tool-confirmation'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -189,6 +201,9 @@ const items = ref<ToolConfirmation[]>([])
 const loading = ref(false)
 const actionId = ref('')
 const highlightedId = ref('')
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 
 type StatusTab = 'pending' | 'confirmed' | 'cancelled' | 'all'
 const activeStatus = ref<StatusTab>('pending')
@@ -232,7 +247,13 @@ const onSmsNotifyChange = async (value: string | number | boolean) => {
 const load = async () => {
   loading.value = true
   try {
-    items.value = await getToolConfirmations(statusParam.value)
+    const result = await getToolConfirmations({
+      status: statusParam.value,
+      current_page: page.value,
+      page_size: pageSize.value,
+    })
+    items.value = result.items
+    total.value = result.total
   } catch {
     Message.error(t('approvals.loadFailed'))
   } finally {
@@ -240,7 +261,15 @@ const load = async () => {
   }
 }
 
+const { onPageChange, onPageSizeChange, resetPage } = usePagination({
+  page,
+  pageSize,
+  total,
+  reload: load,
+})
+
 const onTabChange = () => {
+  resetPage()
   void load()
 }
 

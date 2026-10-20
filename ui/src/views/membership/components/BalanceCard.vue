@@ -7,6 +7,8 @@ import { cancelWithdrawal, createWithdrawal, listWithdrawals } from '@/services/
 import { createOrder, getOrderDetail, listPlans } from '@/services/commerce'
 import { type BalanceProfile, type CommercePlan, type WithdrawalRecord } from '@/models/commerce'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const props = defineProps<{
   profile: BalanceProfile | null
@@ -89,7 +91,7 @@ const loadWithdrawals = async () => {
   try {
     const result = await listWithdrawals({
       current_page: withdrawalsPage.value,
-      page_size: WITHDRAW_PAGE_SIZE,
+      page_size: withdrawalsPageSize.value,
     })
     withdrawals.value = result.list || []
     withdrawalsTotal.value = result.paginator?.total_record || 0
@@ -97,11 +99,13 @@ const loadWithdrawals = async () => {
     Message.error(getErrorMessage(error, t('membership.balance.loadWithdrawalsFailed')))
   }
 }
-
-const onWithdrawPageChange = async (page: number) => {
-  withdrawalsPage.value = page
-  await loadWithdrawals()
-}
+const withdrawalsPageSize = ref(WITHDRAW_PAGE_SIZE)
+const { onPageChange: onWithdrawPageChange, onPageSizeChange: onWithdrawPageSizeChange } = usePagination({
+  page: withdrawalsPage,
+  pageSize: withdrawalsPageSize,
+  total: withdrawalsTotal,
+  reload: loadWithdrawals,
+})
 
 const handleRedeem = async () => {
   const trimCode = code.value.trim()
@@ -382,12 +386,13 @@ onMounted(() => {
             </a-button>
           </article>
           <p v-if="withdrawals.length === 0" class="empty-text">{{ t('membership.balance.noWithdrawals') }}</p>
-          <a-pagination
-            v-if="withdrawalsTotal > WITHDRAW_PAGE_SIZE"
+          <AppPagination
+            v-if="withdrawalsTotal > withdrawalsPageSize"
             :total="withdrawalsTotal"
             :current="withdrawalsPage"
-            :page-size="WITHDRAW_PAGE_SIZE"
+            :page-size="withdrawalsPageSize"
             @change="onWithdrawPageChange"
+            @page-size-change="onWithdrawPageSizeChange"
           />
         </div>
       </section>

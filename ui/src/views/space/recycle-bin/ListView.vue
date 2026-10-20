@@ -17,6 +17,9 @@ import {
 } from '@/services/user-recycle-bin'
 import type { RecycleBinItem } from '@/models/recycle-bin'
 import { getErrorCode, getErrorMessage, getErrorResponseData } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 
@@ -116,21 +119,16 @@ const loadList = async () => {
     loading.value = false
   }
 }
+const { onPageChange, onPageSizeChange } = usePagination({
+  page: currentPage,
+  pageSize,
+  total: totalRecord,
+  reload: loadList,
+})
 
 const handleSearch = () => {
   currentPage.value = 1
   void reloadAll()
-}
-
-const handlePageChange = (page: number) => {
-  currentPage.value = page
-  void loadList()
-}
-
-const handlePageSizeChange = (size: number) => {
-  pageSize.value = size
-  currentPage.value = 1
-  void loadList()
 }
 
 const loadOverview = async () => {
@@ -317,7 +315,7 @@ onMounted(() => {
 
 <template>
   <!-- 页面根：文档流滚动（内容对齐画布原型内容区） -->
-  <div class="recycle-mock h-full min-h-0 w-full overflow-y-auto">
+  <AppPageScroll class="recycle-mock" padding="none">
     <div class="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:px-10 lg:py-10">
       <!-- 页头 -->
       <header>
@@ -599,16 +597,13 @@ onMounted(() => {
       <!-- 分页 -->
       <footer class="mt-5 flex flex-wrap items-center justify-between gap-3 pb-2">
         <span class="text-xs text-muted">共 {{ totalRecord }} 条</span>
-        <a-pagination
+        <AppPagination
           v-if="totalRecord > pageSize"
           :current="currentPage"
           :page-size="pageSize"
           :total="totalRecord"
-          size="small"
-          show-total
-          :page-size-options="[10, 20, 50, 100]"
-          @change="handlePageChange"
-          @page-size-change="handlePageSizeChange"
+          @change="onPageChange"
+          @page-size-change="onPageSizeChange"
         />
       </footer>
 
@@ -699,7 +694,7 @@ onMounted(() => {
         <p class="text-sm text-muted">{{ t('userRecycleBin.cleanExpiredConfirm') }}</p>
       </a-modal>
     </div>
-  </div>
+  </AppPageScroll>
 </template>
 
 <style scoped>

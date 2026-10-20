@@ -27,6 +27,7 @@ import type {
   MemoryGraphData,
   SkillInfo,
 } from '@/models/memory-graph'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 const accountStore = useAccountStore()
@@ -386,7 +387,7 @@ watch(
 </script>
 
 <template>
-  <div class="mem-page h-full w-full overflow-y-auto">
+  <AppPageScroll class="mem-page" padding="none">
     <div class="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <!-- ===== 页头区（对齐原型 memory.html） ===== -->
       <header class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -637,7 +638,7 @@ watch(
         @confirm="confirmSoftDelete"
       />
     </div>
-  </div>
+  </AppPageScroll>
 </template>
 
 <style scoped>
@@ -649,17 +650,6 @@ watch(
   height: 100%;
   background: var(--aicss-bg);
 }
-.mem-page::-webkit-scrollbar {
-  width: 6px;
-}
-.mem-page::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: var(--aicss-border-strong);
-}
-.mem-page::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 /* 衬线标题 */
 .mem-title,
 .mem-serif-title {

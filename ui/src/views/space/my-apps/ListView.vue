@@ -8,13 +8,16 @@
  * - 对话视图：直接复用现成 agent 聊天框（MyAppChatPanel），
  *   后端 agent = 用户长期记忆 + 该应用的工具插件/知识库/上下文
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
+import AppPagination from '@/components/AppPagination.vue'
+import { usePagination } from '@/hooks/use-pagination'
 import { listMyApps } from '@/services/my-apps'
 import type { MyApp } from '@/models/app-assignment'
 import { getErrorMessage } from '@/utils/error'
 import MyAppChatPanel from './components/MyAppChatPanel.vue'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 
@@ -53,6 +56,19 @@ const filteredApps = computed(() => {
   )
 })
 
+/** 列表分页：接口一次返回本人全部应用，前端切片（每页 12 张卡片）。 */
+const page = ref(1)
+const pageSize = ref(12)
+const total = computed(() => filteredApps.value.length)
+const { onPageChange, onPageSizeChange, resetPage, paginateLocal } = usePagination({
+  page,
+  pageSize,
+  total,
+  reload: () => {},
+})
+const pagedApps = computed(() => paginateLocal(filteredApps.value))
+watch(searchKeyword, () => resetPage())
+
 const sourceLabel = () => t('myApps.sourceForked')
 
 const openApp = (app: MyApp) => {
@@ -67,7 +83,7 @@ onMounted(loadApps)
 </script>
 
 <template>
-  <div class="my-apps-page relative h-full w-full overflow-y-auto">
+  <AppPageScroll class="my-apps-page" padding="none">
     <!-- ===== 列表视图 ===== -->
     <div v-if="!activeApp" class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
       <!-- 页头 -->
@@ -132,7 +148,7 @@ onMounted(loadApps)
           class="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3"
         >
           <article
-            v-for="app in filteredApps"
+            v-for="app in pagedApps"
             :key="app.id"
             class="my-app-card group relative flex cursor-pointer flex-col rounded-[var(--aicss-radius)] border border-border-c bg-card p-6 shadow-[var(--aicss-shadow-card)] transition-all duration-300 hover:-translate-y-1 hover:border-brand-soft hover:shadow-[var(--aicss-shadow-elevated)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-soft"
             tabindex="0"
@@ -191,6 +207,16 @@ onMounted(loadApps)
             </div>
           </article>
         </div>
+
+        <AppPagination
+          v-if="total > pageSize"
+          class="mt-6"
+          :total="total"
+          :current="page"
+          :page-size="pageSize"
+          @change="onPageChange"
+          @page-size-change="onPageSizeChange"
+        />
       </section>
 
       <!-- 页脚 -->
@@ -238,25 +264,13 @@ onMounted(loadApps)
         :source-label="sourceLabel()"
       />
     </div>
-  </div>
+  </AppPageScroll>
 </template>
 
 <style scoped>
 .my-apps-page {
   height: 100%;
   background: var(--aicss-bg);
-}
-
-/* 滚动条微调 */
-.my-apps-page::-webkit-scrollbar {
-  width: 6px;
-}
-.my-apps-page::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: var(--aicss-border-strong);
-}
-.my-apps-page::-webkit-scrollbar-track {
-  background: transparent;
 }
 
 /* 衬线标题族（对应原型 font-serif） */

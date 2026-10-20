@@ -12,6 +12,8 @@
  * hover 操作、定时/应用/Agent 徽标、空态。
  */
 import { ref, computed, watch, onMounted } from 'vue'
+import AppPagination from '@/components/AppPagination.vue'
+import { usePagination } from '@/hooks/use-pagination'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import UpdateConversationNameModal from '@/views/layouts/components/UpdateConversationNameModal.vue'
@@ -22,6 +24,7 @@ import { getScheduleGroups } from '@/services/conversation'
 import type { ScheduleGroup } from '@/models/conversation'
 import { useGetRecentConversations, useDeleteConversation } from '@/hooks/use-conversation'
 import type { RecentConversation } from '@/models/conversation'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 /** 模板视图对象：将接口 snake_case 项映射为模板需要的形状 */
 type ViewConversation = {
@@ -180,6 +183,19 @@ const filteredConversations = computed<ViewConversation[]>(() => {
 
 const hasResult = computed(() => filteredConversations.value.length > 0)
 
+/** 搜索结果/最近会话本地分页（接口单次最多返回 50 条）。 */
+const page = ref(1)
+const pageSize = ref(20)
+const total = computed(() => filteredConversations.value.length)
+const { onPageChange, onPageSizeChange, resetPage, paginateLocal } = usePagination({
+  page,
+  pageSize,
+  total,
+  reload: () => {},
+})
+const pagedConversations = computed(() => paginateLocal(filteredConversations.value))
+watch(normalizedQuery, () => resetPage())
+
 /** 输入防抖搜索真实接口 */
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 watch(searchQuery, (q) => {
@@ -328,7 +344,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="search-page relative w-full overflow-y-auto">
+  <AppPageScroll class="search-page" padding="none">
     <div class="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
       <!-- 页头 -->
       <header>
@@ -419,7 +435,7 @@ onMounted(() => {
 
           <div v-else class="space-y-3">
             <a
-              v-for="conv in filteredConversations"
+              v-for="conv in pagedConversations"
               :key="conv.id"
               data-testid="conversation-card"
               class="group flex cursor-pointer items-start gap-4 rounded-[var(--aicss-radius)] border border-border-c bg-card p-4 shadow-[var(--aicss-shadow-card)] transition hover:-translate-y-0.5 hover:border-brand-soft hover:shadow-[var(--aicss-shadow-elevated)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-soft"
@@ -459,7 +475,7 @@ onMounted(() => {
             找到 {{ filteredConversations.length }} 个相关对话
           </div>
           <article
-            v-for="conv in filteredConversations"
+            v-for="conv in pagedConversations"
             :key="conv.id"
             data-testid="conversation-card"
             class="search-hit-card group relative cursor-pointer rounded-[var(--aicss-radius)] border border-border-c bg-card p-4 shadow-[var(--aicss-shadow-card)] transition hover:-translate-y-0.5 hover:border-brand-soft hover:shadow-[var(--aicss-shadow-elevated)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-soft"
@@ -547,6 +563,16 @@ onMounted(() => {
           </p>
           <p class="mt-1 text-sm text-muted">换个关键词试试</p>
         </div>
+
+        <AppPagination
+          v-if="!loading && total > pageSize"
+          class="mt-8"
+          :total="total"
+          :current="page"
+          :page-size="pageSize"
+          @change="onPageChange"
+          @page-size-change="onPageSizeChange"
+        />
       </section>
 
       <!-- 页脚 -->
@@ -575,25 +601,13 @@ onMounted(() => {
       @update:visible="v => (deleteVisible = v)"
       @confirm="confirmDeleteConversation"
     />
-  </div>
+  </AppPageScroll>
 </template>
 
 <style scoped>
 .search-page {
   height: 100%;
   background: var(--aicss-bg);
-}
-
-/* 滚动条微调（保持轻量、不抢视觉） */
-.search-page::-webkit-scrollbar {
-  width: 6px;
-}
-.search-page::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: var(--aicss-border-strong);
-}
-.search-page::-webkit-scrollbar-track {
-  background: transparent;
 }
 
 /* 页面大标题：衬线体 + 收紧字距（对应原型 font-serif） */

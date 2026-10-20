@@ -15,6 +15,7 @@ import HitTestingModal from '@/views/space/datasets/documents/components/HitTest
 import { formatTimestampLong } from '@/utils/time-formatter'
 import { Message } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/utils/error'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 type DocumentRecord = Record<string, unknown>
 
@@ -218,7 +219,7 @@ watch(
 </script>
 
 <template>
- <div class="scrollbar-w-none h-full min-h-0 overflow-y-auto bg-surface-2 px-6 py-6 pb-10">
+ <AppPageScroll class="bg-surface-2" padding="lg">
  <div
  class="flex min-h-full flex-col overflow-hidden rounded-2xl border border-border-c bg-surface shadow-sm"
  >
@@ -498,7 +499,7 @@ watch(
      {{ deleteTarget ? t('space.datasets.documents.deleteContent', { name: deleteTarget.name }) : '' }}
    </p>
  </RecycleBinDeleteModal>
- </div>
+ </AppPageScroll>
 </template>
 
 <style scoped>

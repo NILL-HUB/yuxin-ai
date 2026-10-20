@@ -91,6 +91,7 @@ const buttonStub = {
 }
 
 const globalStubs = {
+  AppPagination: { props: ['total', 'current', 'pageSize'], template: '<div class="app-pagination-stub" />' },
   'a-button': buttonStub,
   'a-spin': { template: '<div><slot /></div>' },
   'a-tag': { template: '<span class="arco-tag"><slot /></span>' },
@@ -107,7 +108,7 @@ const globalStubs = {
 
 const renderView = async (items: ToolConfirmation[] = [], query: Record<string, unknown> = {}) => {
   mocks.routeQuery = query
-  mocks.getToolConfirmations.mockResolvedValue(items)
+  mocks.getToolConfirmations.mockResolvedValue({ items, total: items.length })
   mocks.postToolConfirmationConfirm.mockResolvedValue({ data: {} })
   mocks.postToolConfirmationCancel.mockResolvedValue({ data: {} })
 
@@ -143,7 +144,11 @@ describe('ApprovalsListView', () => {
   it('loads pending approvals and renders them with tabs', async () => {
     const wrapper = await renderView([pendingItem])
 
-    expect(mocks.getToolConfirmations).toHaveBeenCalledWith('pending')
+    expect(mocks.getToolConfirmations).toHaveBeenCalledWith({
+      status: 'pending',
+      current_page: 1,
+      page_size: 20,
+    })
     expect(wrapper.text()).toContain('os_terminal')
     expect(wrapper.text()).toContain('执行命令')
     expect(wrapper.text()).toContain('Requested')

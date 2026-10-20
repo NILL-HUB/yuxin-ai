@@ -30,6 +30,8 @@ import { type AccountLoginHistoryItem, type AccountSessionItem } from '@/models/
 import { getErrorMessage } from '@/utils/error'
 import { buildSessionMetaItems } from '@/views/layouts/components/setting-session-display'
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/i18n'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 type SettingsTabKey = 'profile' | 'security' | 'bindings' | 'devices' | 'language'
 
@@ -280,6 +282,14 @@ const loadDeviceSecurityData = async () => {
     devicePanelError.value = getErrorMessage(error, t('settings.messages.deviceLoadError'))
   }
 }
+const { page: historyPage, pageSize: historyPageSize } = paginationFromState(historyFilters)
+const historyTotal = computed(() => history_state.value.total || 0)
+const { onPageChange: onHistoryPageChange, onPageSizeChange: onHistoryPageSizeChange } = usePagination({
+  page: historyPage,
+  pageSize: historyPageSize,
+  total: historyTotal,
+  reload: loadDeviceSecurityData,
+})
 
 const resetForms = () => {
   updateName.value = false
@@ -636,11 +646,6 @@ const handleHistorySearch = async () => {
 const handleHistoryStatusChange = async (value: string | number | boolean | Record<string, unknown> | (string | number | boolean | Record<string, unknown>)[]) => {
   historyFilters.value.status = String(value || 'all')
   historyFilters.value.current_page = 1
-  await loadDeviceSecurityData()
-}
-
-const handleHistoryPageChange = async (page: number) => {
-  historyFilters.value.current_page = page
   await loadDeviceSecurityData()
 }
 
@@ -1492,12 +1497,12 @@ onBeforeUnmount(() => {
             v-if="history_state.total > historyFilters.page_size"
             class="flex justify-center mt-5"
           >
-            <a-pagination
+            <AppPagination
               :current="historyFilters.current_page"
               :page-size="historyFilters.page_size"
-              :total="history_state.total"
-              show-total
-              @change="handleHistoryPageChange"
+              :total="historyTotal"
+              @change="onHistoryPageChange"
+              @page-size-change="onHistoryPageSizeChange"
             />
           </div>
         </template>

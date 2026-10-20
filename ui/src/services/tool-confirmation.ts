@@ -2,21 +2,30 @@ import { type BaseResponse } from '@/models/base'
 import { type ToolConfirmation } from '@/models/tool-confirmation'
 import { get, post } from '@/utils/request'
 
-/** 列表接口的原始载荷：后端返回 {items, total}（分页形态），而非裸数组。 */
-type ToolConfirmationListPayload = { items?: ToolConfirmation[]; total?: number }
+/** 列表接口的载荷：后端返回 {items, total}（分页形态），而非裸数组。 */
+export type ToolConfirmationListPayload = { items: ToolConfirmation[]; total: number }
+
+export type ToolConfirmationListParams = {
+  status?: string
+  current_page?: number
+  page_size?: number
+}
 
 /**
- * 拉取审批列表（status 为空表示全部）。
+ * 拉取审批列表（分页）。
  *
- * 归一为数组返回：后端列表载荷是 `{items, total}`，此前按「裸数组」声明
- * 导致调用方把 `{items,total}` 当数组用（列表永远渲染为空）。
+ * 审批历史会持续累积，接口必须带分页参数；返回 {items, total} 供分页条使用。
  */
-export const getToolConfirmations = async (status?: string): Promise<ToolConfirmation[]> => {
-  const params = status ? { status } : undefined
+export const getToolConfirmations = async (
+  params: ToolConfirmationListParams = {},
+): Promise<ToolConfirmationListPayload> => {
   const resp = await get<BaseResponse<ToolConfirmationListPayload>>(`/tool-confirmations`, {
     params,
   })
-  return resp.data?.items || []
+  return {
+    items: resp.data?.items || [],
+    total: resp.data?.total || 0,
+  }
 }
 
 export const getToolConfirmation = (id: string) => {
@@ -42,8 +51,9 @@ export const pollPendingConfirmations = (
   callback: (confirmations: ToolConfirmation[]) => void,
 ) => {
   const fetchPending = () => {
-    void getToolConfirmations('pending')
-      .then((items) => callback(items))
+    // 轮询只关心「待处理」是否出现新审批，取单页上限（50）足够覆盖并发待办
+    void getToolConfirmations({ status: 'pending', page_size: 50 })
+      .then(({ items }) => callback(items))
       .catch(() => {})
   }
   void fetchPending()

@@ -27,6 +27,9 @@ import { getErrorMessage } from '@/utils/error'
 import { openWorkbench } from '@/views/shared/workbench'
 import { getStorageUsage } from '@/services/storage-usage'
 import type { StorageUsage } from '@/models/storage-usage'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 
@@ -190,11 +193,12 @@ const loadAllFiles = async () => {
     allLoading.value = false
   }
 }
-
-const onAllPageChange = (page: number) => {
-  allPage.value = page
-  void loadAllFiles()
-}
+const { onPageChange: onAllPageChange, onPageSizeChange: onAllPageSizeChange } = usePagination({
+  page: allPage,
+  pageSize: allPageSize,
+  total: allTotal,
+  reload: loadAllFiles,
+})
 
 watch(activeView, (view) => {
   if (view === 'all') {
@@ -353,7 +357,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="file-center-page h-full min-h-0 overflow-y-auto">
+  <AppPageScroll class="file-center-page" padding="none">
     <div v-if="storageUsage" class="file-usage" data-test="file-usage">
       {{ t('fileCenter.storageUsage', {
         used: formatBytes(storageUsage.used_bytes),
@@ -503,13 +507,12 @@ onMounted(() => {
         </a-spin>
 
         <div v-if="allTotal > allPageSize" class="file-pagination">
-          <a-pagination
+          <AppPagination
             :current="allPage"
             :page-size="allPageSize"
             :total="allTotal"
-            size="small"
-            show-total
             @change="onAllPageChange"
+            @page-size-change="onAllPageSizeChange"
           />
         </div>
       </a-tab-pane>
@@ -557,7 +560,7 @@ onMounted(() => {
       :loading="deleteSubmitting"
       @confirm="submitDelete"
     />
-  </div>
+  </AppPageScroll>
 </template>
 
 <style scoped>

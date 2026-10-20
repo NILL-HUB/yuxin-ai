@@ -16,6 +16,9 @@ import {
 } from '@/services/schedule-task'
 import CreateScheduleWizard from './CreateScheduleWizard.vue'
 import UserRecycleBinDeleteModal from '@/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -45,17 +48,12 @@ const loadTasks = async () => {
     loading.value = false
   }
 }
-
-const onPageChange = (next: number) => {
-  page.value = next
-  loadTasks()
-}
-
-const onPageSizeChange = (size: number) => {
-  pageSize.value = size
-  page.value = 1
-  loadTasks()
-}
+const { onPageChange, onPageSizeChange } = usePagination({
+  page,
+  pageSize,
+  total,
+  reload: loadTasks,
+})
 
 // 创建/编辑向导：三步创建向导（编辑模式复用同一组件）
 const wizardVisible = ref(false)
@@ -200,7 +198,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="schedule-page relative h-full w-full overflow-y-auto">
+  <AppPageScroll class="schedule-page" padding="none">
     <div class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
       <!-- 页头 -->
       <header class="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
@@ -426,12 +424,10 @@ onMounted(() => {
             class="flex items-center justify-between flex-wrap gap-3 border-t border-border-c px-5 py-4"
           >
             <span class="text-xs text-muted">{{ t('space.schedules.total', { count: total }) }}</span>
-            <a-pagination
+            <AppPagination
               :total="total"
               :current="page"
               :page-size="pageSize"
-              show-total
-              show-page-size
               @change="onPageChange"
               @page-size-change="onPageSizeChange"
             />
@@ -465,25 +461,13 @@ onMounted(() => {
         {{ t('space.schedules.deleteConfirmContent') }}
       </p>
     </user-recycle-bin-delete-modal>
-  </div>
+  </AppPageScroll>
 </template>
 
 <style scoped>
 .schedule-page {
   height: 100%;
   background: var(--aicss-bg);
-}
-
-/* 滚动条微调 */
-.schedule-page::-webkit-scrollbar {
-  width: 6px;
-}
-.schedule-page::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: var(--aicss-border-strong);
-}
-.schedule-page::-webkit-scrollbar-track {
-  background: transparent;
 }
 
 /* 衬线标题族 */

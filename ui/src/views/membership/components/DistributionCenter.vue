@@ -5,6 +5,8 @@ import { useI18n } from 'vue-i18n'
 import { getDistributionQrcode, getMyDistribution, listMyCommissions, listSubordinates, updateReferralCode } from '@/services/distribution'
 import { type DistributionCommission, type DistributionSubordinate, type MyDistribution } from '@/models/distribution'
 import { getErrorMessage } from '@/utils/error'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
 
@@ -44,23 +46,37 @@ const loadSummary = async () => {
 
 const loadSubordinates = async () => {
   try {
-    const result = await listSubordinates({ current_page: subordinatePage.value, page_size: SUB_PAGE_SIZE })
+    const result = await listSubordinates({ current_page: subordinatePage.value, page_size: subordinatePageSize.value })
     subordinates.value = result.list || []
     subordinateTotal.value = result.paginator?.total_record || 0
   } catch (error) {
     Message.error(getErrorMessage(error, t('membership.distribution.loadSubordinatesFailed')))
   }
 }
+const subordinatePageSize = ref(SUB_PAGE_SIZE)
+const { onPageChange: onSubordinatePageChange, onPageSizeChange: onSubordinatePageSizeChange } = usePagination({
+  page: subordinatePage,
+  pageSize: subordinatePageSize,
+  total: subordinateTotal,
+  reload: loadSubordinates,
+})
 
 const loadCommissions = async () => {
   try {
-    const result = await listMyCommissions({ current_page: commissionPage.value, page_size: COMMISSION_PAGE_SIZE })
+    const result = await listMyCommissions({ current_page: commissionPage.value, page_size: commissionPageSize.value })
     commissions.value = result.list || []
     commissionTotal.value = result.paginator?.total_record || 0
   } catch (error) {
     Message.error(getErrorMessage(error, t('membership.distribution.loadCommissionsFailed')))
   }
 }
+const commissionPageSize = ref(COMMISSION_PAGE_SIZE)
+const { onPageChange: onCommissionPageChange, onPageSizeChange: onCommissionPageSizeChange } = usePagination({
+  page: commissionPage,
+  pageSize: commissionPageSize,
+  total: commissionTotal,
+  reload: loadCommissions,
+})
 
 const startEditCode = () => {
   newCode.value = summary.value?.referral_code || ''
@@ -100,16 +116,6 @@ const handleCopyShareUrl = async () => {
   } catch {
     Message.error(t('membership.distribution.copyFailed'))
   }
-}
-
-const onSubordinatePageChange = async (page: number) => {
-  subordinatePage.value = page
-  await loadSubordinates()
-}
-
-const onCommissionPageChange = async (page: number) => {
-  commissionPage.value = page
-  await loadCommissions()
 }
 
 const formatTime = (value: number | null) => {
@@ -196,12 +202,13 @@ onBeforeUnmount(() => {
           </div>
         </article>
         <p v-if="subordinates.length === 0" class="empty-text">{{ t('membership.distribution.noSubordinates') }}</p>
-        <a-pagination
-          v-if="subordinateTotal > SUB_PAGE_SIZE"
+        <AppPagination
+          v-if="subordinateTotal > subordinatePageSize"
           :total="subordinateTotal"
           :current="subordinatePage"
-          :page-size="SUB_PAGE_SIZE"
+          :page-size="subordinatePageSize"
           @change="onSubordinatePageChange"
+          @page-size-change="onSubordinatePageSizeChange"
         />
       </section>
 
@@ -215,12 +222,13 @@ onBeforeUnmount(() => {
           <span class="amount">+¥{{ Number(item.amount || 0).toFixed(2) }}</span>
         </article>
         <p v-if="commissions.length === 0" class="empty-text">{{ t('membership.distribution.noCommissions') }}</p>
-        <a-pagination
-          v-if="commissionTotal > COMMISSION_PAGE_SIZE"
+        <AppPagination
+          v-if="commissionTotal > commissionPageSize"
           :total="commissionTotal"
           :current="commissionPage"
-          :page-size="COMMISSION_PAGE_SIZE"
+          :page-size="commissionPageSize"
           @change="onCommissionPageChange"
+          @page-size-change="onSubordinatePageSizeChange"
         />
       </section>
     </div>

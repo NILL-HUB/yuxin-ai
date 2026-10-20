@@ -11,6 +11,9 @@ import {
   type ScheduleTaskItem,
   type ScheduleTaskRunItem,
 } from '@/services/schedule-task'
+import AppPagination from '@/components/AppPagination.vue'
+import { paginationFromState, usePagination } from '@/hooks/use-pagination'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -89,6 +92,12 @@ const loadRuns = async () => {
     loading.value = false
   }
 }
+const { onPageChange, onPageSizeChange } = usePagination({
+  page,
+  pageSize,
+  total,
+  reload: loadRuns,
+})
 
 const openReport = (run: ScheduleTaskRunItem) => {
   currentRun.value = run
@@ -110,7 +119,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="schedule-runs-page mx-auto h-full min-h-0 w-full max-w-4xl overflow-y-auto p-6">
+  <AppPageScroll class="schedule-runs-page" max-width="4xl" padding="lg">
     <!-- 顶栏 -->
     <div class="mb-5 flex items-center gap-3 flex-wrap">
       <a-button class="rounded-lg" @click="goBack">{{ t('space.schedules.back') }}</a-button>
@@ -172,12 +181,12 @@ onMounted(() => {
         </div>
       </div>
       <div v-if="total > pageSize" class="mt-4 flex justify-end">
-        <a-pagination
-          v-model:current="page"
+        <AppPagination
+          :current="page"
           :total="total"
           :page-size="pageSize"
-          :show-total="true"
-          @change="loadRuns"
+          @change="onPageChange"
+          @page-size-change="onPageSizeChange"
         />
       </div>
     </a-spin>
@@ -235,5 +244,5 @@ onMounted(() => {
         </div>
       </div>
     </a-drawer>
-  </div>
+  </AppPageScroll>
 </template>

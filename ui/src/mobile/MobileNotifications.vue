@@ -78,7 +78,8 @@ const formatTime = (raw: string) => {
 const load = async () => {
   loading.value = true
   try {
-    items.value = await getToolConfirmations('pending')
+    const result = await getToolConfirmations({ status: 'pending', page_size: 50 })
+    items.value = result.items
   } catch {
     items.value = []
   } finally {

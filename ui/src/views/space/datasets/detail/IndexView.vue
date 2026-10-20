@@ -6,6 +6,7 @@ import UsagePanel from './components/UsagePanel.vue'
 import PartitionTreeNav from './components/PartitionTreeNav.vue'
 import MaterialGrid from './components/MaterialGrid.vue'
 import MaterialDetailDrawer from './components/MaterialDetailDrawer.vue'
+import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const route = useRoute()
 const knowledgeBaseId = computed(() => String(route.params.dataset_id ?? ''))
@@ -28,7 +29,7 @@ const onDeleted = () => {
 </script>
 
 <template>
-  <div class="scrollbar-w-none m-auto flex h-full w-full max-w-7xl min-h-0 flex-col gap-4 overflow-y-auto px-6 py-6 pb-10">
+  <AppPageScroll max-width="7xl" padding="lg" gap="md">
     <div class="flex items-center justify-between">
       <router-link :to="{ name: 'my-knowledge' }">
         <a-button size="mini" type="text" class="!text-text-2">
@@ -59,5 +60,5 @@ const onDeleted = () => {
       :document-id="drawerDocId"
       @deleted="onDeleted"
     />
-  </div>
+  </AppPageScroll>
 </template>
