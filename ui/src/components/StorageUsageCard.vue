@@ -165,6 +165,7 @@ const countLabel = (count: number, type: 'files' | 'documents') => {
       </div>
 
       <div v-if="breakdownRows.length" class="flex flex-col gap-1.5">
+        <span class="text-[11px] font-semibold text-muted">{{ t('storageUsage.breakdownTitle') }}</span>
         <div
           v-for="row in breakdownRows"
           :key="row.key"

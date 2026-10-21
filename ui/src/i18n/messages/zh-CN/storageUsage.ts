@@ -6,6 +6,7 @@ export default {
   loading: '正在加载…',
   loadFailed: '用量加载失败，请稍后重试',
   upgrade: '扩容',
+  breakdownTitle: '对象构成',
   breakdown: {
     fileCenter: '云端文件中心',
     knowledge: '云端知识库',

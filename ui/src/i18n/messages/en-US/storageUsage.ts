@@ -6,6 +6,7 @@ export default {
   loading: 'Loading…',
   loadFailed: 'Failed to load usage, please retry',
   upgrade: 'Upgrade',
+  breakdownTitle: 'Object Breakdown',
   breakdown: {
     fileCenter: 'Cloud File Center',
     knowledge: 'Cloud Knowledge Bases',
