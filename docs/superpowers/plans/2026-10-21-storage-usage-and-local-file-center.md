@@ -29,7 +29,7 @@
 
 ## Phase 2 桌面端本机文件中心
 
-- 桌面 `/localfile` 新增 `list` / `stat`；IPC/preload 新增 `getPathForFile`、`copyLocalFile`、`listLocalFiles`、`statLocalPath`、`openLocalPath`、`revealLocalPath`、`pickFiles`。
+- 桌面 `/localfile` 新增 `list` / `stat`；IPC/preload 新增 `copyLocalFile`、`listLocalFiles`、`openLocalPath`、`revealLocalPath`、`pickFiles`。
 - 文件中心桌面环境增加“本机文件”页签：目录 `文档/钰见我本地素材/文件中心`；上传本机 = 桌面端复制文件，无服务端字节；打开按本地路径；缺失提示“文件已被移动或删除”。
 - Web 不显示本机页签。
 

@@ -119,8 +119,6 @@ function copyInto(root, sourcePath, targetDir) {
 module.exports = {
   FILE_CENTER_DIR_NAME,
   resolveFileCenterRoot,
-  isInsideRoot,
-  ensureDir,
   statPath,
   listEntries,
   copyInto,

@@ -1465,12 +1465,6 @@ app.whenReady().then(async () => {
     return localFileService.copyInto(root, payload.sourcePath, targetDir)
   })
 
-  ipcMain.handle('desktop:stat-local-path', async (_event, payload = {}) => {
-    const documents = app.getPath('documents')
-    const root = String(payload.root || '').trim() || resolveLocalKbRoot(documents)
-    return localFileService.statPath(root, payload.path)
-  })
-
   ipcMain.handle('desktop:open-local-path', async (_event, payload = {}) => {
     const target = String(payload.path || '').trim()
     if (!target || !fs.existsSync(target)) {

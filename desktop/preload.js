@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webUtils } = require('electron')
+const { contextBridge, ipcRenderer } = require('electron')
 
 let desktopConfig = null
 try {
@@ -36,20 +36,10 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   // 目录选择器（创建本机知识库时选存储目录）
   pickDirectory: () => ipcRenderer.invoke('desktop:pick-directory'),
   // 本机文件中心/本机知识库：文件真实路径、目录浏览、本地复制与打开
-  getPathForFile: (file) => {
-    try {
-      return webUtils && typeof webUtils.getPathForFile === 'function'
-        ? webUtils.getPathForFile(file)
-        : ''
-    } catch {
-      return ''
-    }
-  },
   pickFiles: () => ipcRenderer.invoke('desktop:pick-files'),
   listLocalFiles: (payload) => ipcRenderer.invoke('desktop:list-local-files', payload),
   copyLocalFile: (payload) => ipcRenderer.invoke('desktop:copy-local-file', payload),
   copyLocalKbFile: (payload) => ipcRenderer.invoke('desktop:copy-local-kb-file', payload),
-  statLocalPath: (payload) => ipcRenderer.invoke('desktop:stat-local-path', payload),
   openLocalPath: (payload) => ipcRenderer.invoke('desktop:open-local-path', payload),
   revealLocalPath: (payload) => ipcRenderer.invoke('desktop:reveal-local-path', payload),
   deleteLocalPath: (payload) => ipcRenderer.invoke('desktop:delete-local-path', payload),

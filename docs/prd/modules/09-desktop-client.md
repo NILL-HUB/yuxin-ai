@@ -243,8 +243,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 - `/localfile` 新增 `list` / `stat`（原有 `root/read/delete` 保留）；路径必须落在本地根内，
   越界返回 `path_outside_local_kb_root`。
 - 新增 IPC/preload：`pickFiles`、`listLocalFiles`、`copyLocalFile`、`copyLocalKbFile`、
-  `statLocalPath`、`openLocalPath`、`revealLocalPath`、`deleteLocalPath`；`getPathForFile`
-  使用 Electron `webUtils.getPathForFile`（Electron 43）。
+  `openLocalPath`、`revealLocalPath`、`deleteLocalPath`。
 - 本机文件中心目录：`文档/钰见我本地素材/文件中心`；上传由桌面端把选中文件复制到该目录，
   **服务端不接收字节**；打开按本机路径，移动/删除后提示并刷新目录；删除移入本机回收站。
 - 本机知识库导入：复制到 `local_root/知识库/<kb_id>/` 后调用服务端 `local-import` 登记。
