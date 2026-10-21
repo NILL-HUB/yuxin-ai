@@ -486,7 +486,7 @@ watch(settingModalVisible, async (visible) => {
     </button>
     <!-- 右侧内容 -->
     <a-layout-content
-      class="!bg-transparent layout-content overflow-hidden flex flex-col"
+      class="layout-workspace"
       :style="{
         marginLeft: isMobileViewport ? '0px' : `${sidebarWidth}px`,
         width: isMobileViewport ? '100vw' : `calc(100vw - ${sidebarWidth}px)`,
@@ -495,17 +495,19 @@ watch(settingModalVisible, async (visible) => {
         minHeight: '0',
       }"
     >
-      <!-- 工作台打开时主内容让出 420px（窄屏为覆盖抽屉，不让位） -->
-      <div class="layout-main" :class="{ 'workbench-open': workbenchState.open }">
-        <router-view v-slot="{ Component }">
-          <keep-alive include="HomeView">
-            <component :is="Component" :key="route.path" class="flex-1 min-h-0" />
-          </keep-alive>
-        </router-view>
+      <!-- 工作区：中间内容 + 右侧工作台是两张并列卡片，左侧栏包裹在外层（ZCode 式） -->
+      <div class="workspace-main-card">
+        <div class="layout-main">
+          <router-view v-slot="{ Component }">
+            <keep-alive include="HomeView">
+              <component :is="Component" :key="route.path" class="flex-1 min-h-0" />
+            </keep-alive>
+          </router-view>
+        </div>
       </div>
+      <!-- 全局右侧工作台（所有页面共享：文件中心等也可打开预览/编辑） -->
+      <WorkbenchDock />
     </a-layout-content>
-    <!-- 全局右侧工作台（所有页面共享：文件中心等也可打开预览/编辑） -->
-    <WorkbenchDock />
     <!-- 设置模态窗 -->
     <setting-modal v-model:visible="settingModalVisible" :initial-tab="settingModalInitialTab" />
     <!-- 最近对话全局 Popover -->
@@ -523,24 +525,51 @@ watch(settingModalVisible, async (visible) => {
 </template>
 
 <style scoped>
-/* 主内容区的让位容器：工作台打开时右侧留出 420px（与 WorkbenchDock 宽度一致）；
-   窄屏（<1280）工作台为覆盖式抽屉，主内容不让位 */
+/* 工作区：外层是页面底色，中间内容与右侧工作台是两张并列卡片（参考 ZCode 布局，
+   左侧栏包裹在外层）。左侧栏仍是 fixed + 既有折叠动效，只通过 margin-left 让位。 */
+.layout-workspace {
+  display: flex !important;
+  flex-direction: row !important;
+  gap: 8px;
+  padding: 8px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--aicss-bg, #f7f8fa);
+  box-sizing: border-box;
+}
+
+/* 中间内容卡片：圆角 + 边框 + 卡片阴影，内部滚动由页面自己负责 */
+.workspace-main-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--aicss-border, #e5e7eb);
+  border-radius: var(--aicss-radius, 12px);
+  background: var(--aicss-surface, #fff);
+  box-shadow: var(--aicss-shadow-card);
+}
+
 .layout-main {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
   min-height: 0;
   width: 100%;
-  transition: padding-right 0.2s ease-out;
-}
-
-.layout-main.workbench-open {
-  padding-right: 420px;
 }
 
 @media (max-width: 1279px) {
-  .layout-main.workbench-open {
-    padding-right: 0;
+  .layout-workspace {
+    gap: 0;
+    padding: 0;
+  }
+  .workspace-main-card {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
   }
 }
 
@@ -651,12 +680,10 @@ watch(settingModalVisible, async (visible) => {
   backdrop-filter: blur(2px);
 }
 
-.layout-content {
+.layout-workspace {
   /* Arco 的 .arco-layout-content 会把 display 重置为 block，覆盖模板上的 flex 类；
-     这里显式恢复 flex 列布局，否则长会话会把 .layout-main 撑到内容高度，
-     输入框被顶到视口外（2026-10-21 真机复现：20 条消息时 textarea y=33795）。 */
-  display: flex !important;
-  flex-direction: column !important;
+     这里显式恢复 flex 行布局，否则长会话会把内容撑到视口外
+     （2026-10-21 真机复现：20 条消息时 textarea y=33795）。 */
   will-change: margin-left;
   height: auto !important;
   flex: 1 1 0 !important;

@@ -4,6 +4,7 @@ export default {
   close: 'Close',
   unknownPanel: 'Unknown workbench panel type',
   openFab: 'Open workbench',
+  resize: 'Drag to resize (double-click to reset)',
   panels: {
     workbenchHome: 'Workbench',
     videoDraft: 'Video draft',

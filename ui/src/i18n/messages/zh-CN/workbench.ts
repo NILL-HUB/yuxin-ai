@@ -4,6 +4,7 @@ export default {
   close: '关闭',
   unknownPanel: '未知的作业面类型',
   openFab: '打开工作台',
+  resize: '拖动调整宽度（双击重置）',
   panels: {
     workbenchHome: '工作台',
     videoDraft: '出片草稿',

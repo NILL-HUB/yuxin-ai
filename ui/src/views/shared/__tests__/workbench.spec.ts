@@ -144,10 +144,13 @@ describe('workbench store', () => {
 
   it('promotes the pending new-conversation scope to the created conversation id', () => {
     switchWorkbenchScope(WORKBENCH_NEW_CONVERSATION_SCOPE)
+    // 临时作用域没有真实会话 id：首页不能显示「本会话草稿」入口
+    expect(workbenchState.conversationId).toBe('')
     openWorkbench({ type: 'video_draft', id: 'd-new' })
 
     promoteNewConversationWorkbench('conv-created')
     expect(currentWorkbench()?.id).toBe('d-new')
+    expect(workbenchState.conversationId).toBe('conv-created')
 
     // 临时作用域已清空：再新建会话时不会带出上一轮的内容
     switchWorkbenchScope(WORKBENCH_NEW_CONVERSATION_SCOPE)

@@ -97,8 +97,8 @@ const title = computed(
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--aicss-card, #fff);
-  border-left: 1px solid var(--aicss-border, #e5e7eb);
+  /* 外层的卡片（WorkbenchDock）负责边框/圆角/阴影；容器本身透明，避免双边框 */
+  background: transparent;
 }
 
 /* ── 统一头部：返回 / 标题 / 关闭（所有作业面共用） ─────────────────── */

@@ -68,7 +68,11 @@ const persistActiveScope = () => {
 
 const restoreScope = (scopeId: string) => {
   const state = scopes.get(scopeId) || { open: false, stack: [] }
-  workbenchState.conversationId = scopeId === WORKBENCH_GLOBAL_SCOPE ? '' : scopeId
+  // 只有真实会话 id 才算"有会话上下文"；新建会话的临时作用域与非对话页都视为空
+  workbenchState.conversationId =
+    scopeId === WORKBENCH_GLOBAL_SCOPE || scopeId === WORKBENCH_NEW_CONVERSATION_SCOPE
+      ? ''
+      : scopeId
   workbenchState.open = state.open
   workbenchState.stack = state.stack.slice()
 }
