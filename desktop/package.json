@@ -38,6 +38,7 @@
       "device-gateway.js",
       "cua-driver-host.js",
       "bridge.js",
+      "local-file-service.js",
       "tray.js",
       "updater.js",
       "window-state.js",
