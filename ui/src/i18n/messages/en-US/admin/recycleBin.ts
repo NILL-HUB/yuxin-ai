@@ -1,7 +1,7 @@
 export default  {
       title: 'Recycle Bin',
       description:
-        'Manage deleted system resources. Contents cannot be emptied manually; only admins can view and restore, and items are permanently destroyed automatically after the retention period.',
+        'Manage deleted system resources. Only admins can view, restore, or permanently delete; items are destroyed automatically after the retention period, or can be permanently deleted immediately to release cloud storage.',
       filterAll: 'All types',
       sourceAll: 'All sources',
       resourceTypes: {
@@ -62,12 +62,18 @@ export default  {
         'The resource will be restored from the snapshot taken at deletion. If a resource with the same name exists, a suffix will be appended automatically. Restore now?',
       restoreSuccess: 'Restored successfully',
       restoreFailed: 'Restore failed',
+      purgeBtn: 'Delete Permanently',
+      purgeTitle: 'Permanently Delete Recycle Bin Item',
+      purgeConfirm: 'This cannot be undone. Cloud storage used by this item will be released immediately. Local files are moved to the local recycle bin instead. Continue?',
+      purgeSuccess: 'Permanently deleted; cloud storage released',
+      purgeSuccessWithSize: 'Permanently deleted; {size} of cloud storage released',
+      purgeFailed: 'Permanent deletion failed, please retry',
       empty: 'The recycle bin is empty',
       emptyFiltered: 'No recycle bin entries match the filters',
       loadFailed: 'Failed to load recycle bin. Please try again.',
       searchPlaceholder: 'Search resource name',
       cannotEmpty:
-        'Pending items cannot be emptied manually; they are destroyed automatically on expiry. Destroyed records can be cleaned up with one click',
+        'Pending items cannot be emptied in bulk; permanently delete a single item to release space. Destroyed records can be cleaned up with one click',
       total: '{count} entries in total',
       overview: 'Recycle bin overview',
       overviewDescription: 'Pending counts and resource distribution based on current filters.',

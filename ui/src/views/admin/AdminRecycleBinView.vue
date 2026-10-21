@@ -6,11 +6,13 @@ import {
   cleanupExpiredRecycleBin,
   getRecycleBinOverview,
   listRecycleBin,
+  purgeRecycleBinItem,
   restoreRecycleBinItem,
   type RecycleBinOverviewData,
 } from '@/services/admin-recycle-bin'
 import type { RecycleBinItem } from '@/models/recycle-bin'
 import { getErrorMessage } from '@/utils/error'
+import { formatBytes } from '@/utils/format-bytes'
 import { useAdminStore } from '@/stores/admin'
 import AppPagination from '@/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
@@ -40,6 +42,7 @@ const pageSize = ref(20)
 
 const canRestore = computed(() => adminStore.hasPermission('recycle_bin:write'))
 const canCleanExpired = computed(() => adminStore.hasPermission('recycle_bin:write'))
+const canPurge = computed(() => adminStore.hasPermission('recycle_bin:write'))
 
 const RESOURCE_TYPE_COLORS: Record<string, string> = {
   knowledge_base: 'arcoblue',
@@ -319,6 +322,36 @@ const openRestoreModal = (item: RecycleBinItem) => {
   restoreTarget.value = item
 }
 
+const purgeTarget = ref<RecycleBinItem | null>(null)
+const purgeVisible = ref(false)
+const purgeLoading = ref(false)
+const openPurgeModal = (item: RecycleBinItem) => {
+  purgeTarget.value = item
+  purgeVisible.value = true
+}
+
+const confirmPurge = async () => {
+  if (!purgeTarget.value) return
+  purgeLoading.value = true
+  try {
+    const result = await purgeRecycleBinItem(purgeTarget.value.id)
+    Message.success(
+      result.released_bytes > 0
+        ? t('admin.recycleBin.purgeSuccessWithSize', {
+            size: formatBytes(result.released_bytes),
+          })
+        : t('admin.recycleBin.purgeSuccess'),
+    )
+    purgeVisible.value = false
+    purgeTarget.value = null
+    await reloadAll()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.recycleBin.purgeFailed')))
+  } finally {
+    purgeLoading.value = false
+  }
+}
+
 const cleanModalVisible = ref(false)
 const openCleanModal = () => {
   cleanModalVisible.value = true
@@ -555,18 +588,40 @@ onMounted(() => {
             </a-tag>
           </template>
         </a-table-column>
-        <a-table-column :title="t('admin.recycleBin.columns.actions')" :width="100" fixed="right">
+        <a-table-column :title="t('admin.recycleBin.columns.actions')" :width="200" fixed="right">
           <template #cell="{ record }">
-            <a-button
-              v-if="canRestore && record.status === 'pending' && !isExpired(record)"
-              size="mini"
-              type="outline"
-              :loading="restoringId === record.id"
-              @click="openRestoreModal(record)"
-            >
-              {{ t('admin.recycleBin.restoreBtn') }}
-            </a-button>
-            <span v-else class="text-xs text-gray-300">-</span>
+            <div class="flex flex-wrap items-center gap-1">
+              <a-button
+                v-if="canRestore && record.status === 'pending' && !isExpired(record)"
+                size="mini"
+                type="outline"
+                :loading="restoringId === record.id"
+                @click="openRestoreModal(record)"
+              >
+                {{ t('admin.recycleBin.restoreBtn') }}
+              </a-button>
+              <a-button
+                v-if="canPurge && record.status === 'pending'"
+                size="mini"
+                status="danger"
+                type="outline"
+                :loading="purgeLoading && purgeTarget?.id === record.id"
+                @click="openPurgeModal(record)"
+              >
+                {{ t('admin.recycleBin.purgeBtn') }}
+              </a-button>
+              <span
+                v-if="
+                  !(
+                    (canRestore && record.status === 'pending' && !isExpired(record)) ||
+                    (canPurge && record.status === 'pending')
+                  )
+                "
+                class="text-xs text-gray-300"
+              >
+                -
+              </span>
+            </div>
           </template>
         </a-table-column>
       </template>
@@ -610,6 +665,32 @@ onMounted(() => {
           <span class="font-medium text-gray-800">{{ restoreTarget.resource_name }}</span>
           <a-tag size="small" class="ml-2" :color="RESOURCE_TYPE_COLORS[restoreTarget.resource_type] || 'gray'">
             {{ getTypeLabel(restoreTarget.resource_type) }}
+          </a-tag>
+        </div>
+      </div>
+    </a-modal>
+
+    <!-- 彻底删除确认弹窗（不可恢复，立即释放云端容量） -->
+    <a-modal
+      :visible="purgeVisible"
+      :title="t('admin.recycleBin.purgeTitle')"
+      :confirm-loading="purgeLoading"
+      :ok-text="t('admin.recycleBin.purgeBtn')"
+      :cancel-text="t('common.actions.cancel')"
+      @ok="confirmPurge"
+      @cancel="purgeVisible = false"
+    >
+      <div class="space-y-3">
+        <p class="text-sm text-slate-500">{{ t('admin.recycleBin.purgeConfirm') }}</p>
+        <div v-if="purgeTarget" class="rounded-lg bg-gray-50 px-3 py-2 text-sm">
+          <span class="text-gray-500">{{ t('admin.recycleBin.columns.name') }}: </span>
+          <span class="font-medium text-gray-800">{{ purgeTarget.resource_name }}</span>
+          <a-tag
+            size="small"
+            class="ml-2"
+            :color="RESOURCE_TYPE_COLORS[purgeTarget.resource_type] || 'gray'"
+          >
+            {{ getTypeLabel(purgeTarget.resource_type) }}
           </a-tag>
         </div>
       </div>

@@ -383,6 +383,15 @@ class _FakeRecycleBinService:
         self.calls.append(("restore", item_id, admin_user_id))
         return _recycle_item(item_id)
 
+    def purge_admin_item(self, item_id, *, admin_user_id=None):
+        self.calls.append(("purge", item_id, admin_user_id))
+        return {
+            "id": item_id,
+            "resource_type": "knowledge_base",
+            "resource_name": "用户知识库",
+            "released_bytes": 456,
+        }
+
 
 class _FakeCostStatsService:
     def __init__(self):
@@ -1251,6 +1260,20 @@ class TestAdminRecycleBin:
         assert payload["data"]["resource_type"] == "knowledge_base"
         assert svc.calls[0] == ("get", 1)
 
+    def test_purge(self, monkeypatch):
+        svc = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.delete(f"/admin/recycle-bin/1?account_id={uuid4()}")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert payload["data"]["released_bytes"] == 456
+        assert svc.calls[0][0] == "purge"
+        assert svc.calls[0][1] == 1
+
     def test_restore(self, monkeypatch):
         svc = self._setup(monkeypatch)
 
@@ -1808,6 +1831,12 @@ class _FakeSmsConfigService:
             "sdk_app_id": "",
             "verify_code_template": "SMS_1",
         }
+
+    def get_masked_config(self):
+        cfg = self.get_config()
+        cfg["access_key"] = "******"
+        cfg["access_secret"] = "******"
+        return cfg
 
     def update_config(self, payload):
         self.calls.append(("update", payload))

@@ -1162,6 +1162,36 @@ def register_routes(quart_app):
         )
         return a._ok({"cleaned": count})
 
+    @quart_app.delete("/admin/recycle-bin/<int:item_id>")
+    async def admin_recycle_bin_purge(item_id):
+        """管理员主动彻底删除回收站条目（不可恢复），立即释放云端容量。"""
+        from app.http import asgi_app as a
+
+        operator, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        from internal.exception import (
+            FailException,
+            NotFoundException,
+            ValidateErrorException,
+        )
+        from internal.service.recycle_bin_service import RecycleBinService
+
+        try:
+            result = await a._to_thread(
+                a._get_service(RecycleBinService).purge_admin_item,
+                item_id,
+                admin_user_id=operator.id,
+            )
+        except NotFoundException as exc:
+            return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
+        except FailException as exc:
+            return a._json_resp(code="internal_error", message=str(exc), status=500)
+        return a._ok(result)
+
     @quart_app.post("/admin/recycle-bin/<int:item_id>/restore")
     async def admin_recycle_bin_restore(item_id):
         from app.http import asgi_app as a

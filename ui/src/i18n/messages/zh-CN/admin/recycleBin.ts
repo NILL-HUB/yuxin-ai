@@ -1,7 +1,7 @@
 export default  {
       title: '回收站',
       description:
-        '管理系统删除的资源。回收站内容无法手动清空，仅管理员可查看和恢复，留存期到期后自动彻底销毁。',
+        '管理系统删除的资源。仅管理员可查看、恢复或彻底删除；留存期到期后自动销毁，也可主动彻底删除以立即释放云端容量。',
       filterAll: '全部类型',
       sourceAll: '全部来源',
       resourceTypes: {
@@ -62,11 +62,17 @@ export default  {
         '恢复后资源将按删除时的快照还原。若原位置存在同名资源，会自动加后缀。确定恢复吗？',
       restoreSuccess: '恢复成功',
       restoreFailed: '恢复失败',
+      purgeBtn: '彻底删除',
+      purgeTitle: '彻底删除回收站条目',
+      purgeConfirm: '彻底删除后不可恢复，并会立即释放该条目占用的云端容量。本机文件会移入本机回收站，不释放云端容量。确定继续吗？',
+      purgeSuccess: '已彻底删除，云端容量已释放',
+      purgeSuccessWithSize: '已彻底删除，释放 {size} 云端容量',
+      purgeFailed: '彻底删除失败，请稍后重试',
       empty: '回收站为空',
       emptyFiltered: '没有符合条件的回收站条目',
       loadFailed: '加载回收站失败，请重试',
       searchPlaceholder: '搜索资源名称',
-      cannotEmpty: '未到期条目不可手动清空，到期后自动销毁；已销毁记录可一键清理',
+      cannotEmpty: '未到期条目不可批量清空；可单条彻底删除释放容量，已销毁记录可一键清理',
       total: '共 {count} 条',
       overview: '回收站概览',
       overviewDescription: '基于当前筛选条件的待处理数量与资源分布。',

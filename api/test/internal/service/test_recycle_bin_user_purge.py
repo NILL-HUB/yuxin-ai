@@ -83,3 +83,28 @@ def test_purge_user_item_rejects_non_pending(monkeypatch):
     service = _service(item)
     with pytest.raises(ValidateErrorException):
         service.purge_user_item(9, uuid4())
+
+
+def test_purge_admin_item_allows_admin_only_resource(monkeypatch):
+    item = SimpleNamespace(
+        id=10,
+        resource_type="app",
+        resource_name="某个应用",
+        status="pending",
+        snapshot={},
+    )
+    service = object.__new__(RecycleBinService)
+    service.get_item = lambda _item_id: item
+    monkeypatch.setattr(service_module, "purge_resource", lambda *_args: None)
+    monkeypatch.setattr(
+        service_module,
+        "db",
+        SimpleNamespace(session=SimpleNamespace(commit=lambda: None)),
+    )
+
+    admin_id = uuid4()
+    result = service.purge_admin_item(10, admin_user_id=admin_id)
+
+    assert item.status == "expired"
+    assert result["released_bytes"] == 0
+    assert result["admin_user_id"] == str(admin_id)

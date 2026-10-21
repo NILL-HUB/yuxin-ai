@@ -559,3 +559,5 @@ curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access
 - 彻底删除后不可恢复，但仍保留 expired 记录供审计，用户可再「清理已销毁记录」。
 
 **真机闭环（2026-10-21）**：10 字节临时文件 → 上传后 `used_bytes +10` → 删除入回收站后不变 → 彻底删除后 `-10`，接口返回 `released_bytes=10`、条目转 `expired`；验证了「删除不释放、彻底删除才释放」的防刷语义。
+
+**admin 回收站同源（2026-10-21）**：`DELETE /admin/recycle-bin/<id>` → `RecycleBinService.purge_admin_item`，不分用户可见类型（可清理 app/workflow/skill/mcp/api_tool/system_prompt 等 admin-only 资源），同样仅 pending、复用 `purge_resource`、立即释放云端容量并标记 expired；管理页操作列与用户端一致提供「彻底删除」+确认弹窗。

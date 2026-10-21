@@ -23,6 +23,25 @@ export const restoreRecycleBinItem = async (id: number): Promise<void> => {
   await post<BaseResponse<unknown>>(`/admin/recycle-bin/${id}/restore`)
 }
 
+export type PurgeRecycleBinResult = {
+  id: number
+  resource_type: string
+  resource_name: string
+  released_bytes: number
+}
+
+/**
+ * 管理员主动彻底删除回收站条目（不可恢复），立即释放云端容量。
+ */
+export const purgeRecycleBinItem = async (
+  id: number,
+): Promise<PurgeRecycleBinResult> => {
+  const response = await del<BaseResponse<PurgeRecycleBinResult>>(
+    `/admin/recycle-bin/${id}`,
+  )
+  return response.data
+}
+
 /**
  * 一键清理所有已销毁（expired）的回收站记录，终止无限堆积。
  */

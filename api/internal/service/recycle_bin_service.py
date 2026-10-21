@@ -633,29 +633,42 @@ class RecycleBinService:
         """
         item = self.get_item(item_id)
         self._check_user_owned(item, account_id)
-        if item.status != "pending":
-            raise ValidateErrorException("该条目已恢复或已销毁，不能彻底删除")
         if item.resource_type not in self.USER_VISIBLE_RESOURCE_TYPES:
             raise ForbiddenException("该资源类型不支持用户彻底删除")
+        return self._purge_pending_item(
+            item, operator_label="用户主动", account_id=account_id
+        )
 
+    def purge_admin_item(self, item_id: int, admin_user_id=None) -> dict:
+        """管理员主动彻底删除回收站条目（含 admin-only 资源），立即释放云端容量。"""
+        item = self.get_item(item_id)
+        result = self._purge_pending_item(item, operator_label="管理员主动")
+        result["admin_user_id"] = str(admin_user_id or "")
+        return result
+
+    def _purge_pending_item(
+        self, item: RecycleBin, *, operator_label: str, account_id=None
+    ) -> dict:
+        if item.status != "pending":
+            raise ValidateErrorException("该条目已恢复或已销毁，不能彻底删除")
         released_bytes = self._snapshot_cloud_bytes(item.snapshot or {})
         now = _utcnow_naive()
         try:
             purge_resource(item.resource_type, item.snapshot)
         except Exception as exc:
-            item.remark = f"用户主动彻底删除失败（{now.isoformat()}）"
+            item.remark = f"{operator_label}彻底删除失败（{now.isoformat()}）"
             db.session.commit()
             logger.exception(
-                "用户回收站彻底删除失败 id=%s type=%s", item_id, item.resource_type
+                "回收站彻底删除失败 id=%s type=%s", item.id, item.resource_type
             )
             raise FailException(f"彻底删除失败：{exc}") from exc
 
         item.status = "expired"
-        item.remark = f"用户主动彻底删除（{now.isoformat()}）"
+        item.remark = f"{operator_label}彻底删除（{now.isoformat()}）"
         db.session.commit()
         logger.info(
-            "用户回收站条目已彻底删除 id=%s type=%s account=%s released=%s",
-            item_id, item.resource_type, account_id, released_bytes,
+            "回收站条目已彻底删除 id=%s type=%s operator=%s account=%s released=%s",
+            item.id, item.resource_type, operator_label, account_id, released_bytes,
         )
         return {
             "id": item.id,
