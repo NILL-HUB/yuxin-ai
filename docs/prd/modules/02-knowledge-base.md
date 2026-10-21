@@ -1071,3 +1071,22 @@ local + 说明文案渲染）。
 | 库级目录 | 落盘/读写以 `local_root` 为根：`resolve_local_kb_root(explicit_root=…)` 优先返回自定义根；bridge 的 read/delete 以 `payload.root`（缺省默认根）做**越界校验**——本地库文件永不越出其根 | `local_kb_storage_service`；调用方（渲染 persist_dir、资产清理）传 `base.local_root` |
 
 **端到端验收矩阵（真实 API，2026-10-17）**：web（无头）建本机库 → 拒绝；桌面设备建（带自定义目录）→ 成功且落库；桌面列表可见 2 个本机库 / web 列表可见 **0**；web 详情 **404** / 桌面详情 200；回填后老库对桌面可见、对 web 不可见。
+
+
+### 12.2 本机知识库用户导入（2026-10-21）
+
+**边界**：Web 端上传只支持云端库（本地库在 Web 不可见）；本机库的用户文件只能在桌面客户端导入，
+且**不经过服务端字节中转**。
+
+| 环节 | 实现 |
+| --- | --- |
+| 桌面端 | `pickFiles` 选择文件 → `copyLocalKbFile` 复制到 `local_root/知识库/<kb_id>/`（缺省用默认根）→ 拿到最终路径 |
+| 服务端 | `POST /space/knowledge-bases/<id>/documents/local-import`（`paths[]` + `X-Device-Id`）→ `KnowledgeBaseService.import_local_documents`：bridge `stat` 校验存在/大小 → 建 `UploadFile(storage_backend='desktop_local', device_id, key=路径)` + `KnowledgeDocument`（metadata 含 `local_root/device_id/local_path`）→ 触发索引 |
+| 配额 | **不调用 `StorageQuotaService`**；本机文件不占云端容量 |
+| 读取/解析 | `KnowledgeMediaExtractorService._download_to` 对 `desktop_local` 经 bridge 读取，并透传 `local_root`（修复自定义目录必然越界的问题） |
+| 直传拦截 | `upload_document` 与分片上传的 `assert_upload_allowed` 对 `storage_location=local` 明确拒绝，避免“本机库上传却落云端并扣配额” |
+| 详情字段 | `GetKnowledgeBaseResp` / 列表返回 `local_root`，桌面端据此决定复制目标 |
+| 设备归属 | 本机库必须有 `local_device_id`；导入时设备不匹配直接拒绝 |
+
+**前端**：知识库文档页对 `storage_location=local` 显示“从本机导入”（桌面环境可用），云端库保持“添加文件”
+普通上传；导入成功后刷新文档列表与知识库详情。

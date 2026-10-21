@@ -236,3 +236,19 @@ Electron 主进程（desktop/main.js，唯一入口）
   - cua-driver 后台控制闭环：`cua-driver-host.js` 托管 daemon、`stage-cua-driver.js` 随包分发二进制、worker.spec 打包客户端；实测背景点击 `delivery.mode=background`，不抢焦点、不移动真实光标。
 - 已交付（2026-09-19，本机渲染出片）：桌面端托管第 4 个本机 worker `render`（`yujianwo-worker.exe render`，默认 8768），Electron 内置 Node 经 `render-runtime.js` 生成的 `hyperframes.cmd` shim 充当 HyperFrames CLI，Chromium/ffmpeg/ffprobe/node_modules 随安装包分发到 `resources/render-runtime/`；bridge 新增 `/render`（出片）与 `/artifact`（取回产物字节）两条路由。服务端渲染工具改为**三级路由**：本机 bridge 优先 → 云端 Celery `render` 队列回退（受 `RENDER_CLOUD_FALLBACK_ENABLED` 控制）→ 明确报错；本机产物经 `/artifact` 取回后复用 `store_render_output` 入库。云端渲染代码与限流参数完整保留（`docker compose --profile cloud-render up -d llmops-render-worker` 一键接通），默认不启动。详见 [deployment-single-node.md](../../deployment-single-node.md) 的「渲染执行位置」。
 - 后续增强（不在首版）：更新服务器就绪后的正式自动更新验证、子项目 B 远程中枢长连接（WS 通道 / 手机下发任务 / 产物回传）。
+
+
+### 1g. 本机文件中心（2026-10-21）
+
+- `/localfile` 新增 `list` / `stat`（原有 `root/read/delete` 保留）；路径必须落在本地根内，
+  越界返回 `path_outside_local_kb_root`。
+- 新增 IPC/preload：`pickFiles`、`listLocalFiles`、`copyLocalFile`、`copyLocalKbFile`、
+  `statLocalPath`、`openLocalPath`、`revealLocalPath`、`deleteLocalPath`；`getPathForFile`
+  使用 Electron `webUtils.getPathForFile`（Electron 43）。
+- 本机文件中心目录：`文档/钰见我本地素材/文件中心`；上传由桌面端把选中文件复制到该目录，
+  **服务端不接收字节**；打开按本机路径，移动/删除后提示并刷新目录；删除移入本机回收站。
+- 本机知识库导入：复制到 `local_root/知识库/<kb_id>/` 后调用服务端 `local-import` 登记。
+- 打包：`local-file-service.js` 已登记进 `build.files`；`npm run check:packaging` 会校验，
+  漏登记会阻止打包（历史坑：安装版启动直接缺少模块）。
+- 旧版桌面没有这些 IPC：前端只在 `listLocalFiles/copyLocalKbFile` 存在时显示本机页签/导入按钮，
+  旧客户端不受影响。

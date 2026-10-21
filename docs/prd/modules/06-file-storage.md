@@ -510,3 +510,40 @@ pdf.js 的**中文字符映射表（cmaps）与标准字体**——其默认 `st
 curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access-control
 # 无输出 = 浏览器跨域 fetch 会被拦截（文档预览不可用）；应有 Access-Control-Allow-Origin
 ```
+
+
+### 17.16 云端存储与本机磁盘双口径 + 本机文件中心（2026-10-21）
+
+**统一计费**：文件中心与知识库的所有云端写入都经 `RuntimeStorageProxy` → `StorageQuotaService`，
+共用同一个账号配额（基线 5GB / 套餐 `storage_quota_gb` / 已购扩容包）；`desktop_local`
+（用户电脑）文件**不经过该代理、不占云端配额**。
+
+**用量接口**：`GET /space/storage/usage`（读 `X-Device-Id`）在原有 4 个字段外新增：
+
+| 字段 | 口径 |
+|---|---|
+| `cloud.file_center_bytes/count` | 云端文件中心（当前版本 + 原始快照，`upload_file.id` 去重；与知识库双引用时归文件中心） |
+| `cloud.knowledge_bytes/count` | 云端知识库文档 + 解析帧（按 `upload_file.id` / frame key 去重） |
+| `cloud.other_bytes` | `max(used_bytes - 文件中心 - 知识库, 0)`；含外部数据源文本、回收站留存等无 UploadFile 的占用 |
+| `cloud.unaccounted_bytes` | 对象统计高于计费用量的差额，作为数据健康指标 |
+| `local.available/device_id` | 仅在请求带 `X-Device-Id` 时为 true；Web 无设备头返回 false，不泄漏其他设备 |
+| `local.knowledge_bytes/count` | 当前设备 `desktop_local` 知识库文件 |
+
+云端总量仍以 `account_storage_usage.used_bytes` 为权威，分类只做拆分；本机数字不参与配额。
+**当前数据可能存在历史/未计费对象**（`unaccounted_bytes > 0`），卡片会显式提示，不伪造“分类之和等于 used”。
+
+**前端组件**：`ui/src/components/StorageUsageCard.vue`（`panel` / `inline` 两种形态）+
+`useStorageUsage` + `formatBytes`，同时供知识库详情（`UsagePanel` 薄包装）与文件中心顶部使用；
+文案统一“云端存储”，本机区明确“不占云端容量、仅本设备可见”。
+
+**本机文件中心（桌面端专属）**：
+- Web 端文件中心只列云端文件；`X-Device-Id` 存在时桌面客户端显示“本机文件”页签。
+- 本机目录：`文档/钰见我本地素材/文件中心`；上传=桌面端 `copyLocalFile` 本地复制（重名加序号），
+  **不经服务端上传、不计配额**；打开/在文件夹中显示走本机路径；移动/删除后提示“文件已被移动或删除”。
+- 本机文件**不写入 `file_center_entry`**：目录由桌面端 `listLocalFiles` 实时读取，避免设备私有元数据跨设备泄漏；
+  统计由桌面端汇总后交给容量卡片的 `localFileCenter`。
+- 实现：`desktop/local-file-service.js`（list/stat/copy + 越界校验）、`main.js` IPC、`preload.js`
+  暴露 `pickFiles/listLocalFiles/copyLocalFile/statLocalPath/openLocalPath/revealLocalPath/deleteLocalPath`；
+  打包清单 `build.files` 已登记 `local-file-service.js`（`check:packaging` 守卫）。
+
+**本机知识库导入**：见 [02-knowledge-base.md §12.2](02-knowledge-base.md#122-本机知识库用户导入2026-10-21)。
