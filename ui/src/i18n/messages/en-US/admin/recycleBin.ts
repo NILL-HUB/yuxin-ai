@@ -1,7 +1,7 @@
 export default  {
       title: 'Recycle Bin',
       description:
-        'Manage deleted system resources. Only admins can view, restore, or permanently delete; items are destroyed automatically after the retention period, or can be permanently deleted immediately to release cloud storage.',
+        'Manage deleted system resources. Only admins can view, restore, or permanently delete; items are destroyed automatically after the retention period.',
       filterAll: 'All types',
       sourceAll: 'All sources',
       resourceTypes: {
@@ -37,12 +37,13 @@ export default  {
         restored: 'Restored',
         expired: 'Destroyed',
       },
-      cleanExpiredBtn: 'Clean destroyed',
+      cleanExpiredBtn: 'Clean expired',
       cleanExpiredConfirm:
-        'All destroyed (expired) recycle bin records will be permanently removed and cannot be recovered. Pending/restorable items are unaffected. Continue?',
+        'Expired pending items will be permanently destroyed, then destroyed records removed. This cannot be undone. Unexpired items are unaffected. Continue?',
       cleanExpiredSuccess: 'Cleaned {count} destroyed records',
       cleanExpiredFailed: 'Failed to clean destroyed records',
-      cleanExpiredEmpty: 'No destroyed records',
+      cleanExpiredEmpty: 'No expired or destroyed records',
+      cleanExpiredPartial: 'Cleaned {cleaned}; {failed} failed to destroy. Make sure the relevant device is online and retry.',
       destroyInDays: 'Destroyed in {days} days',
       destroyNow: 'Expired',
       unknownUser: 'Unknown user',
@@ -64,8 +65,8 @@ export default  {
       restoreFailed: 'Restore failed',
       purgeBtn: 'Delete Permanently',
       purgeTitle: 'Permanently Delete Recycle Bin Item',
-      purgeConfirm: 'This cannot be undone. Cloud storage used by this item will be released immediately. Local files are moved to the local recycle bin instead. Continue?',
-      purgeSuccess: 'Permanently deleted; cloud storage released',
+      purgeConfirm: 'This cannot be undone. Continue?',
+      purgeSuccess: 'Permanently deleted',
       purgeSuccessWithSize: 'Permanently deleted; {size} of cloud storage released',
       purgeFailed: 'Permanent deletion failed, please retry',
       empty: 'The recycle bin is empty',

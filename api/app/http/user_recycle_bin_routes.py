@@ -109,11 +109,12 @@ def register_routes(quart_app):
 
         from internal.service.recycle_bin_service import RecycleBinService
 
-        count = await a._to_thread(
-            a._get_service(RecycleBinService).cleanup_expired_records,
-            account_id=account.id,
+        result = await a._to_thread(
+            lambda: a._get_service(RecycleBinService).purge_and_cleanup_expired(
+                account_id=account.id, deleted_by_type=("user", "agent")
+            )
         )
-        return a._ok({"cleaned": count})
+        return a._ok(result)
 
     @quart_app.delete("/space/recycle-bin/<int:item_id>")
     async def user_recycle_bin_purge(item_id):

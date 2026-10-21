@@ -496,14 +496,17 @@ class RecycleBinService:
         )
         if not ok:
             raise ValidateErrorException("恢复失败：目标资源已存在或系统提示词库不存在")
-        item.status = "restored"
-        if operator_type == "user":
-            item.remark = f"已由用户恢复（{_utcnow_naive().isoformat()}）"
-        else:
-            item.remark = f"已由管理员恢复（{_utcnow_naive().isoformat()}）"
+        remark = (
+            f"已由用户恢复（{_utcnow_naive().isoformat()}）"
+            if operator_type == "user"
+            else f"已由管理员恢复（{_utcnow_naive().isoformat()}）"
+        )
+        self._persist_status(item_id, status="restored", remark=remark)
         db.session.commit()
+        # 直接 UPDATE 后 identity map 仍是旧状态；expire 让返回对象反映持久化结果
+        db.session.expire_all()
         logger.info("回收站条目已恢复 id=%s type=%s by=%s", item_id, item.resource_type, operator_type)
-        return item
+        return self.get_item(item_id)
 
     def list_user_items(
         self,
@@ -586,14 +589,18 @@ class RecycleBinService:
             ok = restore_resource(item.resource_type, item.snapshot)
         if not ok:
             raise ValidateErrorException("恢复失败：目标资源已存在或系统提示词库不存在")
-        item.status = "restored"
-        item.remark = f"已由用户恢复（{_utcnow_naive().isoformat()}）"
+        self._persist_status(
+            item_id,
+            status="restored",
+            remark=f"已由用户恢复（{_utcnow_naive().isoformat()}）",
+        )
         db.session.commit()
+        db.session.expire_all()
         logger.info(
             "用户端回收站条目已恢复 id=%s type=%s account=%s",
             item_id, item.resource_type, account_id,
         )
-        return item
+        return self.get_item(item_id)
 
     @staticmethod
     def _snapshot_cloud_bytes(snapshot: dict) -> int:
@@ -624,6 +631,22 @@ class RecycleBinService:
                 _add(frame)
         return total
 
+    @staticmethod
+    def _persist_status(item_id: int, *, remark: str, status: str | None = None) -> None:
+        """独立 SQL 更新回收站状态。
+
+        `purge_resource` / `restore_resource` 内部可能调用 BaseService 的
+        auto_commit → db.session.remove()，把先前查询的 ORM 实例变成脱管对象；
+        此时给 item.status 赋值不会落库（历史缺陷：显示删除成功但刷新仍在）。
+        这里按主键直接 UPDATE，不依赖原实例。
+        """
+        values: dict = {"remark": remark}
+        if status:
+            values["status"] = status
+        db.session.query(RecycleBin).filter(RecycleBin.id == item_id).update(
+            values, synchronize_session=False
+        )
+
     def purge_user_item(self, item_id: int, account_id) -> dict:
         """用户主动彻底删除回收站条目（不可恢复），立即释放云端容量。
 
@@ -651,29 +674,37 @@ class RecycleBinService:
     ) -> dict:
         if item.status != "pending":
             raise ValidateErrorException("该条目已恢复或已销毁，不能彻底删除")
+        item_id = item.id
+        resource_type = item.resource_type
+        resource_name = item.resource_name
         released_bytes = self._snapshot_cloud_bytes(item.snapshot or {})
         now = _utcnow_naive()
         try:
-            purge_resource(item.resource_type, item.snapshot)
+            purge_resource(resource_type, item.snapshot)
         except Exception as exc:
-            item.remark = f"{operator_label}彻底删除失败（{now.isoformat()}）"
+            self._persist_status(
+                item_id, remark=f"{operator_label}彻底删除失败（{now.isoformat()}）"
+            )
             db.session.commit()
             logger.exception(
-                "回收站彻底删除失败 id=%s type=%s", item.id, item.resource_type
+                "回收站彻底删除失败 id=%s type=%s", item_id, resource_type
             )
             raise FailException(f"彻底删除失败：{exc}") from exc
 
-        item.status = "expired"
-        item.remark = f"{operator_label}彻底删除（{now.isoformat()}）"
+        self._persist_status(
+            item_id,
+            status="expired",
+            remark=f"{operator_label}彻底删除（{now.isoformat()}）",
+        )
         db.session.commit()
         logger.info(
             "回收站条目已彻底删除 id=%s type=%s operator=%s account=%s released=%s",
-            item.id, item.resource_type, operator_label, account_id, released_bytes,
+            item_id, resource_type, operator_label, account_id, released_bytes,
         )
         return {
-            "id": item.id,
-            "resource_type": item.resource_type,
-            "resource_name": item.resource_name,
+            "id": item_id,
+            "resource_type": resource_type,
+            "resource_name": resource_name,
             "released_bytes": released_bytes,
         }
 
@@ -788,41 +819,75 @@ class RecycleBinService:
         if resource_type:
             query = query.filter(RecycleBin.resource_type == resource_type)
         if deleted_by_type:
-            query = query.filter(RecycleBin.deleted_by_type == deleted_by_type)
+            types = (
+                (deleted_by_type,)
+                if isinstance(deleted_by_type, str)
+                else tuple(deleted_by_type)
+            )
+            query = query.filter(RecycleBin.deleted_by_type.in_(types))
         count = query.delete(synchronize_session=False)
         if count:
             db.session.commit()
         logger.info("回收站已清理已销毁记录 count=%s account=%s", count, account_id)
         return count
 
-    def purge_expired(self) -> dict:
-        """扫描到期条目并彻底销毁（celery 定时任务调用）。
+    def purge_expired(
+        self, *, account_id=None, deleted_by_type=None
+    ) -> dict:
+        """扫描到期条目并彻底销毁（celery 定时任务 / 一键清理调用）。
 
         逐个调用 ``purge_resource`` 做物理清尾（存储文件/向量/DB 残留）；
         成功才标记 ``expired``，失败保持 ``pending`` 并记录失败原因，待下次重试。
+        状态写入走独立 SQL：purge/restore 内部可能 remove session，ORM 实例会脱管。
         """
         now = _utcnow_naive()
-        expired = (
-            db.session.query(RecycleBin)
-            .filter(
-                RecycleBin.status == "pending",
-                RecycleBin.expire_at <= now,
-            )
-            .all()
+        query = db.session.query(RecycleBin).filter(
+            RecycleBin.status == "pending",
+            RecycleBin.expire_at <= now,
         )
+        if account_id is not None:
+            query = query.filter(RecycleBin.deleted_by == str(account_id))
+        if deleted_by_type:
+            types = (
+                (deleted_by_type,)
+                if isinstance(deleted_by_type, str)
+                else tuple(deleted_by_type)
+            )
+            query = query.filter(RecycleBin.deleted_by_type.in_(types))
+        expired = query.all()
         purged = 0
         failed = 0
         for item in expired:
+            item_id = item.id
+            resource_type = item.resource_type
             try:
-                purge_resource(item.resource_type, item.snapshot)
-                item.status = "expired"
-                item.remark = f"留存期已到，已彻底销毁（{now.isoformat()}）"
+                purge_resource(resource_type, item.snapshot)
+                self._persist_status(
+                    item_id,
+                    status="expired",
+                    remark=f"留存期已到，已彻底销毁（{now.isoformat()}）",
+                )
                 purged += 1
             except Exception:
                 failed += 1
-                item.remark = "销毁失败"
-                logger.exception("回收站到期销毁失败 id=%s type=%s", item.id, item.resource_type)
+                try:
+                    self._persist_status(item_id, remark="销毁失败")
+                except Exception:
+                    logger.exception("回收站销毁失败状态记录失败 id=%s", item_id)
+                logger.exception("回收站到期销毁失败 id=%s type=%s", item_id, resource_type)
         # 无论是否有到期条目都结束事务：空列表时 query 已开启只读事务，
         # 若不 commit，连接会以 idle in transaction 滞留（celery 长连接泄漏源之一）。
         db.session.commit()
         return {"purged": purged, "failed": failed, "total": len(expired)}
+
+    def purge_and_cleanup_expired(
+        self, *, account_id=None, deleted_by_type=None
+    ) -> dict:
+        """一键清理：先销毁已到期 pending，再移除 expired 记录。"""
+        result = self.purge_expired(
+            account_id=account_id, deleted_by_type=deleted_by_type
+        )
+        result["cleaned"] = self.cleanup_expired_records(
+            account_id=account_id, deleted_by_type=deleted_by_type
+        )
+        return result

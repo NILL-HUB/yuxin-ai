@@ -326,10 +326,17 @@ const openCleanModal = () => {
 const handleCleanExpired = async () => {
   cleaning.value = true
   try {
-    const count = await cleanupExpiredUserRecycleBin()
+    const result = await cleanupExpiredUserRecycleBin()
     cleanModalVisible.value = false
-    if (count > 0) {
-      Message.success(t('userRecycleBin.cleanExpiredSuccess', { count }))
+    if (result.failed > 0) {
+      Message.warning(
+        t('userRecycleBin.cleanExpiredPartial', {
+          cleaned: result.cleaned,
+          failed: result.failed,
+        }),
+      )
+    } else if (result.cleaned > 0) {
+      Message.success(t('userRecycleBin.cleanExpiredSuccess', { count: result.cleaned }))
     } else {
       Message.info(t('userRecycleBin.cleanExpiredEmpty'))
     }

@@ -1156,11 +1156,12 @@ def register_routes(quart_app):
         raw_body = await request.get_json(silent=True)
         if isinstance(raw_body, dict):
             payload = raw_body
-        count = await a._to_thread(
-            a._get_service(RecycleBinService).cleanup_expired_records,
-            deleted_by_type=payload.get("deleted_by_type") or None,
+        result = await a._to_thread(
+            lambda: a._get_service(RecycleBinService).purge_and_cleanup_expired(
+                deleted_by_type=payload.get("deleted_by_type") or None
+            )
         )
-        return a._ok({"cleaned": count})
+        return a._ok(result)
 
     @quart_app.delete("/admin/recycle-bin/<int:item_id>")
     async def admin_recycle_bin_purge(item_id):

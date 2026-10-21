@@ -49,12 +49,19 @@ export const purgeUserRecycleBinItem = async (
   return response.data
 }
 
+export type CleanupExpiredResult = {
+  purged: number
+  failed: number
+  total: number
+  cleaned: number
+}
+
 /**
- * 一键清理当前账号已销毁（expired）的回收站记录，终止无限堆积。
+ * 一键清理：先销毁已到期 pending，再移除 expired 记录。
  */
-export const cleanupExpiredUserRecycleBin = async (): Promise<number> => {
-  const response = await del<BaseResponse<{ cleaned: number }>>('/space/recycle-bin/expired')
-  return response.data?.cleaned ?? 0
+export const cleanupExpiredUserRecycleBin = async (): Promise<CleanupExpiredResult> => {
+  const response = await del<BaseResponse<CleanupExpiredResult>>('/space/recycle-bin/expired')
+  return response.data
 }
 
 export type UserRecycleBinOverviewData = {

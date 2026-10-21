@@ -560,4 +560,8 @@ curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access
 
 **真机闭环（2026-10-21）**：10 字节临时文件 → 上传后 `used_bytes +10` → 删除入回收站后不变 → 彻底删除后 `-10`，接口返回 `released_bytes=10`、条目转 `expired`；验证了「删除不释放、彻底删除才释放」的防刷语义。
 
-**admin 回收站同源（2026-10-21）**：`DELETE /admin/recycle-bin/<id>` → `RecycleBinService.purge_admin_item`，不分用户可见类型（可清理 app/workflow/skill/mcp/api_tool/system_prompt 等 admin-only 资源），同样仅 pending、复用 `purge_resource`、立即释放云端容量并标记 expired；管理页操作列与用户端一致提供「彻底删除」+确认弹窗。
+**admin 回收站同源（2026-10-21）**：`DELETE /admin/recycle-bin/<id>` → `RecycleBinService.purge_admin_item`，不分用户可见类型（可清理 app/workflow/skill/mcp/api_tool/system_prompt 等 admin-only 资源），同样仅 pending、复用 `purge_resource`、立即释放云端容量并标记 expired；管理页操作列与用户端一致提供「彻底删除」+确认弹窗。管理端不展示容量计费文案，但若清理的是用户云端文件，仍会释放该用户的云端配额。
+
+**状态落库修复（2026-10-21）**：`purge_resource` / `restore_resource` 内部可能触发 `BaseService` 的 auto-commit → `db.session.remove()`，使先前查询的 RecycleBin ORM 实例脱管；随后 `item.status = "expired/restored"` 不会落库（现象：显示删除成功但刷新仍 pending，一键清理找不到 expired）。现统一改为 `_persist_status()` 按主键直接 UPDATE；恢复接口 `expire_all()` 后重查返回，避免响应仍是旧状态。
+
+**一键清理语义（2026-10-21）**：`DELETE /space/recycle-bin/expired` 与 `/admin/recycle-bin/expired` 改为 `purge_and_cleanup_expired`：先对**已到期 pending** 执行物理销毁（失败保留 pending 并计入 failed），再移除 expired 记录；用户端按 `user/agent` 范围，管理端按请求来源过滤。返回 `{purged, failed, total, cleaned}`，前端在 failed>0 时明确提示。

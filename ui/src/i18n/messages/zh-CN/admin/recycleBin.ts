@@ -1,7 +1,7 @@
 export default  {
       title: '回收站',
       description:
-        '管理系统删除的资源。仅管理员可查看、恢复或彻底删除；留存期到期后自动销毁，也可主动彻底删除以立即释放云端容量。',
+        '管理系统删除的资源。仅管理员可查看、恢复或彻底删除；留存期到期后自动销毁。',
       filterAll: '全部类型',
       sourceAll: '全部来源',
       resourceTypes: {
@@ -37,12 +37,13 @@ export default  {
         restored: '已恢复',
         expired: '已销毁',
       },
-      cleanExpiredBtn: '清理已销毁',
+      cleanExpiredBtn: '清理已到期',
       cleanExpiredConfirm:
-        '将永久移除所有已销毁（expired）的回收站记录，不可恢复。执行后记录将被清除，但不影响待销毁/可恢复条目。确定清理吗？',
+        '将先彻底销毁所有已到期待销毁条目，再移除已销毁记录；不可恢复。未到期条目不受影响。确定清理吗？',
       cleanExpiredSuccess: '已清理 {count} 条已销毁记录',
       cleanExpiredFailed: '清理已销毁记录失败',
-      cleanExpiredEmpty: '没有已销毁的记录',
+      cleanExpiredEmpty: '没有已到期或已销毁的记录',
+      cleanExpiredPartial: '已清理 {cleaned} 条；{failed} 条销毁失败，请确认相关设备在线后重试',
       destroyInDays: '{days}天后销毁',
       destroyNow: '已到期',
       unknownUser: '未知用户',
@@ -64,8 +65,8 @@ export default  {
       restoreFailed: '恢复失败',
       purgeBtn: '彻底删除',
       purgeTitle: '彻底删除回收站条目',
-      purgeConfirm: '彻底删除后不可恢复，并会立即释放该条目占用的云端容量。本机文件会移入本机回收站，不释放云端容量。确定继续吗？',
-      purgeSuccess: '已彻底删除，云端容量已释放',
+      purgeConfirm: '彻底删除后不可恢复。确定继续吗？',
+      purgeSuccess: '已彻底删除',
       purgeSuccessWithSize: '已彻底删除，释放 {size} 云端容量',
       purgeFailed: '彻底删除失败，请稍后重试',
       empty: '回收站为空',

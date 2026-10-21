@@ -12,7 +12,6 @@ import {
 } from '@/services/admin-recycle-bin'
 import type { RecycleBinItem } from '@/models/recycle-bin'
 import { getErrorMessage } from '@/utils/error'
-import { formatBytes } from '@/utils/format-bytes'
 import { useAdminStore } from '@/stores/admin'
 import AppPagination from '@/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
@@ -334,14 +333,8 @@ const confirmPurge = async () => {
   if (!purgeTarget.value) return
   purgeLoading.value = true
   try {
-    const result = await purgeRecycleBinItem(purgeTarget.value.id)
-    Message.success(
-      result.released_bytes > 0
-        ? t('admin.recycleBin.purgeSuccessWithSize', {
-            size: formatBytes(result.released_bytes),
-          })
-        : t('admin.recycleBin.purgeSuccess'),
-    )
+    await purgeRecycleBinItem(purgeTarget.value.id)
+    Message.success(t('admin.recycleBin.purgeSuccess'))
     purgeVisible.value = false
     purgeTarget.value = null
     await reloadAll()
@@ -360,10 +353,17 @@ const openCleanModal = () => {
 const handleCleanExpired = async () => {
   cleaning.value = true
   try {
-    const count = await cleanupExpiredRecycleBin()
+    const result = await cleanupExpiredRecycleBin()
     cleanModalVisible.value = false
-    if (count > 0) {
-      Message.success(t('admin.recycleBin.cleanExpiredSuccess', { count }))
+    if (result.failed > 0) {
+      Message.warning(
+        t('admin.recycleBin.cleanExpiredPartial', {
+          cleaned: result.cleaned,
+          failed: result.failed,
+        }),
+      )
+    } else if (result.cleaned > 0) {
+      Message.success(t('admin.recycleBin.cleanExpiredSuccess', { count: result.cleaned }))
     } else {
       Message.info(t('admin.recycleBin.cleanExpiredEmpty'))
     }
