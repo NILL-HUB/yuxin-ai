@@ -301,24 +301,24 @@ watch(settingModalVisible, async (visible) => {
   >
     <!-- 侧边栏 - 固定定位，不随右侧滚动 -->
     <a-layout-sider
-      class="bg-surface p-2 shrink-0 overflow-hidden sidebar-sider"
+      class="bg-surface shrink-0 overflow-hidden sidebar-sider"
       :class="{ 'sidebar-sider--mobile': isMobileViewport }"
       :style="{
-        width: `${sidebarWidth}px`,
-        minWidth: `${sidebarWidth}px`,
-        maxWidth: `${sidebarWidth}px`,
+        width: `${sidebarWidth - 16}px`,
+        minWidth: `${sidebarWidth - 16}px`,
+        maxWidth: `${sidebarWidth - 16}px`,
         position: 'fixed',
-        left: 0,
-        top: 'var(--desktop-titlebar-h, 0px)',
-        bottom: 0,
-        height: 'calc(100vh - var(--desktop-titlebar-h, 0px))',
-        transform: isMobileViewport && sidebarCollapsed ? 'translateX(-100%)' : 'translateX(0)',
+        left: '8px',
+        top: 'calc(var(--desktop-titlebar-h, 0px) + 8px)',
+        bottom: '8px',
+        height: 'auto',
+        transform: isMobileViewport && sidebarCollapsed ? 'translateX(calc(-100% - 16px))' : 'translateX(0)',
         zIndex: isMobileViewport ? (sidebarCollapsed ? 5 : 40) : 10,
       }"
     >
       <div
         class="flex flex-col min-h-0 overflow-hidden px-3 py-2"
-        style="height: calc(100vh - 16px - var(--desktop-titlebar-h, 0px))"
+        style="height: 100%"
       >
         <!-- 顶部 Logo 区 -->
         <div class="shrink-0 flex items-center justify-center">
@@ -462,7 +462,7 @@ watch(settingModalVisible, async (visible) => {
       type="button"
       class="sidebar-collapse-handle"
       :class="{ 'is-collapsed': sidebarCollapsed }"
-      :style="{ '--sidebar-edge': `${sidebarWidth}px` }"
+      :style="{ '--sidebar-edge': `${sidebarWidth - 8}px` }"
       :title="sidebarCollapsed ? t('layout.sidebar.expand') : t('layout.sidebar.collapse')"
       :aria-label="sidebarCollapsed ? t('layout.sidebar.expand') : t('layout.sidebar.collapse')"
       @click="sidebarCollapsed = !sidebarCollapsed"
@@ -488,8 +488,8 @@ watch(settingModalVisible, async (visible) => {
     <a-layout-content
       class="layout-workspace"
       :style="{
-        marginLeft: isMobileViewport ? '0px' : `${sidebarWidth}px`,
-        width: isMobileViewport ? '100vw' : `calc(100vw - ${sidebarWidth}px)`,
+        marginLeft: isMobileViewport ? '0px' : `${sidebarWidth - 8}px`,
+        width: isMobileViewport ? '100vw' : `calc(100vw - ${sidebarWidth - 8}px)`,
         height: 'auto',
         flex: '1 1 0',
         minHeight: '0',
