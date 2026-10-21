@@ -101,3 +101,36 @@ export type StorageConfigItemResponse = BaseResponse<StorageConfigItem>
 export type StorageMigrationListResponse = BaseResponse<StorageMigrationListData>
 export type StorageMigrationResultResponse = BaseResponse<StorageMigrationResult>
 export type StorageDeleteResultResponse = BaseResponse<StorageDeleteResult>
+
+
+// 平台级存储占用（管理端对象统计，不做容量计费）
+export type AdminStorageUsageSummary = {
+  total_bytes: number
+  total_files: number
+  account_count: number
+  cloud: {
+    file_center_bytes: number
+    file_center_count: number
+    knowledge_bytes: number
+    knowledge_count: number
+    other_bytes: number
+    other_count: number
+    total_bytes: number
+    total_files: number
+  }
+  local: {
+    desktop_bytes: number
+    desktop_count: number
+    server_local_bytes: number
+    server_local_count: number
+  }
+  by_backend: Record<string, { count: number; size: number }>
+  top_accounts: Array<{
+    account_id: string
+    name: string
+    files: number
+    bytes: number
+  }>
+}
+
+export type AdminStorageUsageResponse = BaseResponse<AdminStorageUsageSummary>

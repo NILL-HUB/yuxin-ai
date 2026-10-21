@@ -589,6 +589,29 @@ class TestAdminStorageRoutes:
             get_active_backend=lambda: "local",
             list_configs=lambda: [_storage_config()],
             get_storage_stats=lambda: {"total_files": 2, "total_size": 2048},
+            get_usage_summary=lambda: {
+                "total_bytes": 1024,
+                "total_files": 2,
+                "account_count": 1,
+                "cloud": {
+                    "file_center_bytes": 512,
+                    "file_center_count": 1,
+                    "knowledge_bytes": 512,
+                    "knowledge_count": 1,
+                    "other_bytes": 0,
+                    "other_count": 0,
+                    "total_bytes": 1024,
+                    "total_files": 2,
+                },
+                "local": {
+                    "desktop_bytes": 0,
+                    "desktop_count": 0,
+                    "server_local_bytes": 0,
+                    "server_local_count": 0,
+                },
+                "by_backend": {"cos": {"count": 2, "size": 1024}},
+                "top_accounts": [],
+            },
             upsert_config=lambda backend, configs=None: _storage_config(backend),
             set_active_backend=lambda backend: _storage_config(backend),
         )
@@ -628,6 +651,20 @@ class TestAdminStorageRoutes:
         assert payload["code"] == "success"
         assert payload["data"]["active_backend"] == "local"
         assert len(payload["data"]["backend_items"]) == 1
+
+    def test_usage(self, monkeypatch):
+        self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get("/admin/storage/usage")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert payload["code"] == "success"
+        assert payload["data"]["total_bytes"] == 1024
+        assert payload["data"]["cloud"]["file_center_bytes"] == 512
 
     def test_list_configs(self, monkeypatch):
         self._setup(monkeypatch)

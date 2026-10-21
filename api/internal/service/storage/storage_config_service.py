@@ -14,10 +14,10 @@ import os
 from dataclasses import dataclass
 
 from injector import inject
-from sqlalchemy import func, true
+from sqlalchemy import func, text, true
 
 from internal.exception import ValidateErrorException
-from internal.model import StorageConfig, UploadFile
+from internal.model import Account, StorageConfig, UploadFile
 from pkg.sqlalchemy import SQLAlchemy
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,52 @@ _ALLOWED_CONFIG_KEYS = {
     "cos": ("bucket", "region", "scheme", "domain", "enable_internal_domain", "auto_switch_domain_on_retry"),
     "oss": ("bucket", "endpoint", "domain"),
 }
+
+
+_ADMIN_USAGE_BUCKET_SQL = """
+WITH fc_ids AS (
+    SELECT upload_file_id AS uf_id
+    FROM file_center_entry
+    WHERE is_folder = false AND upload_file_id IS NOT NULL
+    UNION
+    SELECT original_upload_file_id
+    FROM file_center_entry
+    WHERE is_folder = false AND original_upload_file_id IS NOT NULL
+),
+kb_ids AS (
+    SELECT DISTINCT upload_file_id AS uf_id
+    FROM knowledge_document
+    WHERE upload_file_id IS NOT NULL
+),
+kb_frame_keys AS (
+    SELECT DISTINCT (s.metadata ->> 'frame_url') AS key
+    FROM knowledge_segment s
+    JOIN knowledge_document d ON d.id = s.knowledge_document_id
+    WHERE COALESCE(s.metadata ->> 'frame_url', '') <> ''
+)
+SELECT
+    CASE
+        WHEN f.storage_backend = 'desktop_local' AND fc.uf_id IS NOT NULL
+            THEN 'local_file_center'
+        WHEN f.storage_backend = 'desktop_local'
+             AND (kb.uf_id IS NOT NULL OR kf.key IS NOT NULL)
+            THEN 'local_knowledge'
+        WHEN f.storage_backend = 'desktop_local'
+            THEN 'local_other'
+        WHEN fc.uf_id IS NOT NULL
+            THEN 'cloud_file_center'
+        WHEN kb.uf_id IS NOT NULL OR kf.key IS NOT NULL
+            THEN 'cloud_knowledge'
+        ELSE 'cloud_other'
+    END AS bucket,
+    COUNT(DISTINCT f.id) AS file_count,
+    COALESCE(SUM(f.size), 0) AS bytes
+FROM upload_file f
+LEFT JOIN fc_ids fc ON fc.uf_id = f.id
+LEFT JOIN kb_ids kb ON kb.uf_id = f.id
+LEFT JOIN kb_frame_keys kf ON kf.key = f.key
+GROUP BY 1
+"""
 
 
 def _sanitize_configs(backend: str, configs: dict | None) -> dict:
@@ -100,6 +146,91 @@ class StorageConfigService:
             key = backend or "local"
             stats[key] = {"count": count, "size": int(size or 0)}
         return stats
+
+    def get_usage_summary(self) -> dict:
+        """平台级存储占用概览（管理端，不做容量计费）。
+
+        对象统计口径与用户端分类一致：文件中心优先于知识库，upload_file.id 去重；
+        不包含回收站留存期间的对象（upload_file 行在删除时已物理移除）。
+        """
+        by_backend = self.get_storage_stats()
+        buckets: dict[str, dict[str, int]] = {}
+        try:
+            rows = self.db.session.execute(text(_ADMIN_USAGE_BUCKET_SQL)).mappings().all()
+            for row in rows:
+                buckets[str(row["bucket"])] = {
+                    "count": int(row["file_count"] or 0),
+                    "bytes": int(row["bytes"] or 0),
+                }
+        except Exception:
+            logger.warning("平台存储分类统计失败（降级为空分项）", exc_info=True)
+
+        cloud_keys = ("cloud_file_center", "cloud_knowledge", "cloud_other")
+        cloud_total_bytes = sum(int(buckets.get(key, {}).get("bytes", 0)) for key in cloud_keys)
+        cloud_total_files = sum(int(buckets.get(key, {}).get("count", 0)) for key in cloud_keys)
+        total_files = sum(int(item.get("count") or 0) for item in by_backend.values())
+        total_bytes = sum(int(item.get("size") or 0) for item in by_backend.values())
+
+        account_count = 0
+        top_accounts: list[dict] = []
+        try:
+            account_count = int(
+                self.db.session.query(func.count(func.distinct(UploadFile.account_id)))
+                .filter(UploadFile.account_id.isnot(None))
+                .scalar()
+                or 0
+            )
+            top_rows = (
+                self.db.session.query(
+                    UploadFile.account_id,
+                    Account.name,
+                    func.count(UploadFile.id),
+                    func.coalesce(func.sum(UploadFile.size), 0),
+                )
+                .outerjoin(Account, Account.id == UploadFile.account_id)
+                .filter(UploadFile.account_id.isnot(None))
+                .group_by(UploadFile.account_id, Account.name)
+                .order_by(func.coalesce(func.sum(UploadFile.size), 0).desc())
+                .limit(5)
+                .all()
+            )
+            top_accounts = [
+                {
+                    "account_id": str(account_id),
+                    "name": str(name or ""),
+                    "files": int(files or 0),
+                    "bytes": int(bytes_total or 0),
+                }
+                for account_id, name, files, bytes_total in top_rows
+            ]
+        except Exception:
+            logger.warning("平台存储账号统计失败（降级为空）", exc_info=True)
+
+        desktop = by_backend.get("desktop_local", {})
+        server_local = by_backend.get("local", {})
+        return {
+            "total_bytes": total_bytes,
+            "total_files": total_files,
+            "account_count": account_count,
+            "cloud": {
+                "file_center_bytes": int(buckets.get("cloud_file_center", {}).get("bytes", 0)),
+                "file_center_count": int(buckets.get("cloud_file_center", {}).get("count", 0)),
+                "knowledge_bytes": int(buckets.get("cloud_knowledge", {}).get("bytes", 0)),
+                "knowledge_count": int(buckets.get("cloud_knowledge", {}).get("count", 0)),
+                "other_bytes": int(buckets.get("cloud_other", {}).get("bytes", 0)),
+                "other_count": int(buckets.get("cloud_other", {}).get("count", 0)),
+                "total_bytes": cloud_total_bytes,
+                "total_files": cloud_total_files,
+            },
+            "local": {
+                "desktop_bytes": int(desktop.get("size") or 0),
+                "desktop_count": int(desktop.get("count") or 0),
+                "server_local_bytes": int(server_local.get("size") or 0),
+                "server_local_count": int(server_local.get("count") or 0),
+            },
+            "by_backend": by_backend,
+            "top_accounts": top_accounts,
+        }
 
     # ------------------------------------------------------------------
     # 写入

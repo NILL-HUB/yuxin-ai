@@ -9,6 +9,7 @@ import type {
   StorageMigrationResultResponse,
   StorageDeleteResultResponse,
   StorageOverviewResponse,
+  AdminStorageUsageResponse,
 } from '@/models/admin-storage'
 
 /**
@@ -16,6 +17,13 @@ import type {
  */
 export const getStorageOverview = async (): Promise<StorageOverviewResponse> => {
   return get<StorageOverviewResponse>('/admin/storage/overview')
+}
+
+/**
+ * 获取平台级存储占用概览（对象统计，不做容量计费）。
+ */
+export const getStorageUsageSummary = async (): Promise<AdminStorageUsageResponse> => {
+  return get<AdminStorageUsageResponse>('/admin/storage/usage')
 }
 
 /**

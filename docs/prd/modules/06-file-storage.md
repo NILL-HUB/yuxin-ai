@@ -565,3 +565,16 @@ curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access
 **状态落库修复（2026-10-21）**：`purge_resource` / `restore_resource` 内部可能触发 `BaseService` 的 auto-commit → `db.session.remove()`，使先前查询的 RecycleBin ORM 实例脱管；随后 `item.status = "expired/restored"` 不会落库（现象：显示删除成功但刷新仍 pending，一键清理找不到 expired）。现统一改为 `_persist_status()` 按主键直接 UPDATE；恢复接口 `expire_all()` 后重查返回，避免响应仍是旧状态。
 
 **一键清理语义（2026-10-21）**：`DELETE /space/recycle-bin/expired` 与 `/admin/recycle-bin/expired` 改为 `purge_and_cleanup_expired`：先对**已到期 pending** 执行物理销毁（失败保留 pending 并计入 failed），再移除 expired 记录；用户端按 `user/agent` 范围，管理端按请求来源过滤。返回 `{purged, failed, total, cleaned}`，前端在 failed>0 时明确提示。
+
+
+**管理端容量统计卡片（2026-10-21）**：`GET /admin/storage/usage` → `StorageConfigService.get_usage_summary`，
+平台级**对象统计**（不做容量计费，不含回收站留存对象）：
+
+- 总量/文件数/涉及账号；
+- 云端拆分：文件中心 / 知识库 / 其他（文件中心优先、upload_file.id 去重）；
+- 本机拆分：用户设备 `desktop_local` / 服务器本地 `local`；
+- 后端分布：cos / oss / local / desktop_local；
+- 占用最高 5 个账号（名称 + 字节 + 文件数）。
+
+前端 `AdminStorageUsageCard`（`ui/src/components/admin/`）置于 `/admin/storage` 顶部，提供刷新；
+文案明确“管理端不做容量计费”。

@@ -1743,6 +1743,14 @@ def register_routes(quart_app):
         resp = StorageOverviewSchema()
         return a._ok(resp.dump(overview))
 
+    @quart_app.get("/admin/storage/usage")
+    async def admin_storage_usage():
+        from app.http import asgi_app as a
+        from internal.service.storage.storage_config_service import StorageConfigService
+
+        usage = await a._to_thread(a._get_service(StorageConfigService).get_usage_summary)
+        return a._ok(usage)
+
     @quart_app.get("/admin/storage/configs")
     async def admin_storage_list_configs():
         from app.http import asgi_app as a

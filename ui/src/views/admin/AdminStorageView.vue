@@ -9,17 +9,20 @@ import {
   activateStorageBackend,
   deleteStorageFiles,
   getStorageOverview,
+  getStorageUsageSummary,
   listStorageMigrationFiles,
   runStorageMigration,
   updateStorageConfig,
 } from '@/services/admin-storage'
 import type {
+  AdminStorageUsageSummary,
   StorageConfigItem,
   StorageMigrationFile,
 } from '@/models/admin-storage'
 import { getErrorMessage } from '@/utils/error'
 import { useAdminStore } from '@/stores/admin'
 import AppPagination from '@/components/AppPagination.vue'
+import AdminStorageUsageCard from '@/components/admin/AdminStorageUsageCard.vue'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
 const { t } = useI18n()
@@ -32,6 +35,23 @@ const loading = ref(false)
 const activeBackend = ref('local')
 const configs = ref<StorageConfigItem[]>([])
 const stats = ref<Record<string, { count: number; size: number }>>({})
+const usageSummary = ref<AdminStorageUsageSummary | null>(null)
+const usageLoading = ref(false)
+const usageFailed = ref(false)
+
+const loadUsageSummary = async () => {
+  usageLoading.value = true
+  usageFailed.value = false
+  try {
+    const result = await getStorageUsageSummary()
+    usageSummary.value = result.data
+  } catch {
+    usageFailed.value = true
+    usageSummary.value = null
+  } finally {
+    usageLoading.value = false
+  }
+}
 
 const canUpdate = computed(() => adminStore.hasPermission('storage:update'))
 
@@ -415,6 +435,7 @@ const handleDeleteFile = async (retentionDays: number) => {
 }
 
 onMounted(() => {
+  void loadUsageSummary()
   // 默认进入"查看全部存储文件"模式：迁移筛选置空
   void getStorageOverview().then((result) => {
     activeBackend.value = result.data.active_backend || 'local'
@@ -436,6 +457,13 @@ onMounted(() => {
       <h1 class="text-2xl font-semibold text-slate-900">{{ t('admin.storage.title') }}</h1>
       <p class="mt-1 text-sm text-slate-500">{{ t('admin.storage.description') }}</p>
     </header>
+
+    <AdminStorageUsageCard
+      :summary="usageSummary"
+      :loading="usageLoading"
+      :failed="usageFailed"
+      @refresh="loadUsageSummary"
+    />
 
     <!-- 当前激活存储提示 -->
     <a-alert type="info" show-icon>
