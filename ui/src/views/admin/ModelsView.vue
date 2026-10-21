@@ -659,8 +659,8 @@ const openPricingSuggest = async () => {
     const resp = await suggestSellPrices(
       {
         ...perKForm,
-        peak_valley_enabled: modelForm.value.peak_valley_enabled,
-        cache_pricing_enabled: modelForm.value.cache_pricing_enabled,
+        peak_valley_enabled: Boolean(modelForm.value.peak_valley_enabled),
+        cache_pricing_enabled: Boolean(modelForm.value.cache_pricing_enabled),
       },
       0.3,
     )
@@ -1500,31 +1500,23 @@ onMounted(() => {
             </a-radio-group>
           </a-form-item>
         </div>
-        <div v-if="modelForm.pricing_mode === 'per_call' && !modelForm.peak_valley_enabled" class="form-group">
-          <h4 class="form-group-title">{{ t('admin.models.groups.perCallPrice') }}</h4>
-          <p class="form-group-desc">{{ t('admin.models.groups.perCallPriceDesc') }}</p>
-          <div class="pricing-grid">
-            <div class="pricing-cell">
-              <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
-              <a-input-number v-model="modelForm.price_per_call" name="price_per_call" :min="0" :precision="6" class="w-full">
-                <template #prefix><span class="text-gray-400">¥</span></template>
-              </a-input-number>
-            </div>
-            <div class="pricing-cell">
-              <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
-              <a-input-number v-model="modelForm.cost_per_call" name="cost_per_call" :min="0" :precision="6" class="w-full">
-                <template #prefix><span class="text-gray-400">¥</span></template>
-              </a-input-number>
-            </div>
-          </div>
-        </div>
-        <div
-          v-if="modelForm.pricing_mode === 'token' && !modelForm.peak_valley_enabled"
-          class="form-group"
-        >
-          <h4 class="form-group-title">{{ t('admin.models.groups.sellPrice') }}</h4>
-          <p class="form-group-desc">{{ t('admin.models.groups.sellPriceDesc') }}</p>
-          <div class="pricing-grid">
+        <div class="form-group">
+          <h4 class="form-group-title">
+            {{
+              modelForm.pricing_mode === 'per_call'
+                ? t('admin.models.groups.perCallPrice')
+                : t('admin.models.groups.sellPrice')
+            }}
+          </h4>
+          <p class="form-group-desc">
+            {{
+              modelForm.pricing_mode === 'per_call'
+                ? t('admin.models.groups.perCallPriceDesc')
+                : t('admin.models.groups.sellPriceDesc')
+            }}
+          </p>
+          <!-- 常规（按 Token）：单档价格 -->
+          <div v-if="modelForm.pricing_mode === 'token' && !modelForm.peak_valley_enabled" class="pricing-grid">
             <div class="pricing-cell">
               <div class="pricing-cell-label">{{ t('admin.models.fields.inputPrice') }}</div>
               <a-input-number v-model="modelForm.input_price_per_1k_tokens" name="input_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.modelModal.placeholders.inputPrice')" class="w-full">
@@ -1550,8 +1542,172 @@ onMounted(() => {
               </a-input-number>
             </div>
           </div>
-          <template v-if="modelForm.cache_pricing_enabled">
+          <!-- 常规（按 Token）：谷峰价格 -->
+          <template v-else-if="modelForm.pricing_mode === 'token'">
+            <h5 class="form-subgroup-title flex items-center gap-1.5">
+              <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
+              {{ t('admin.models.pricingMode.peakTitle') }}
+            </h5>
             <div class="pricing-grid">
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.inputPrice') }}</div>
+                <a-input-number v-model="modelForm.peak_input_price_per_1k_tokens" name="peak_input_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakInputPricePlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.inputCost') }}</div>
+                <a-input-number v-model="modelForm.peak_input_cost_per_1k_tokens" name="peak_input_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakInputCostPlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.outputPrice') }}</div>
+                <a-input-number v-model="modelForm.peak_output_price_per_1k_tokens" name="peak_output_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakOutputPricePlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.outputCost') }}</div>
+                <a-input-number v-model="modelForm.peak_output_cost_per_1k_tokens" name="peak_output_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakOutputCostPlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+            </div>
+            <h5 class="form-subgroup-title flex items-center gap-1.5">
+              <a-tag size="small">{{ t('admin.models.pricingMode.valleyTagLabel') }}</a-tag>
+              {{ t('admin.models.pricingMode.valleyTitle') }}
+            </h5>
+            <div class="pricing-grid">
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.inputPrice') }}</div>
+                <a-input-number v-model="modelForm.valley_input_price_per_1k_tokens" name="valley_input_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyInputPricePlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.inputCost') }}</div>
+                <a-input-number v-model="modelForm.valley_input_cost_per_1k_tokens" name="valley_input_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyInputCostPlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.outputPrice') }}</div>
+                <a-input-number v-model="modelForm.valley_output_price_per_1k_tokens" name="valley_output_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyOutputPricePlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.outputCost') }}</div>
+                <a-input-number v-model="modelForm.valley_output_cost_per_1k_tokens" name="valley_output_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyOutputCostPlaceholder')" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+            </div>
+          </template>
+          <!-- 单次（按次）：单档价格 -->
+          <div v-else-if="!modelForm.peak_valley_enabled" class="pricing-grid">
+            <div class="pricing-cell">
+              <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+              <a-input-number v-model="modelForm.price_per_call" name="price_per_call" :min="0" :precision="6" class="w-full">
+                <template #prefix><span class="text-gray-400">¥</span></template>
+              </a-input-number>
+            </div>
+            <div class="pricing-cell">
+              <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+              <a-input-number v-model="modelForm.cost_per_call" name="cost_per_call" :min="0" :precision="6" class="w-full">
+                <template #prefix><span class="text-gray-400">¥</span></template>
+              </a-input-number>
+            </div>
+          </div>
+          <!-- 单次（按次）：谷峰价格 -->
+          <template v-else>
+            <h5 class="form-subgroup-title flex items-center gap-1.5">
+              <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
+              {{ t('admin.models.pricingMode.peakTitlePerCall') }}
+            </h5>
+            <div class="pricing-grid">
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+                <a-input-number v-model="modelForm.peak_price_per_call" name="peak_price_per_call" :min="0" :precision="6" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+                <a-input-number v-model="modelForm.peak_cost_per_call" name="peak_cost_per_call" :min="0" :precision="6" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+            </div>
+            <h5 class="form-subgroup-title flex items-center gap-1.5">
+              <a-tag size="small">{{ t('admin.models.pricingMode.valleyTagLabel') }}</a-tag>
+              {{ t('admin.models.pricingMode.valleyTitlePerCall') }}
+            </h5>
+            <div class="pricing-grid">
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+                <a-input-number v-model="modelForm.valley_price_per_call" name="valley_price_per_call" :min="0" :precision="6" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+              <div class="pricing-cell">
+                <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+                <a-input-number v-model="modelForm.valley_cost_per_call" name="valley_cost_per_call" :min="0" :precision="6" class="w-full">
+                  <template #prefix><span class="text-gray-400">¥</span></template>
+                </a-input-number>
+              </div>
+            </div>
+          </template>
+          <!-- 缓存命中计价（仅常规形态） -->
+          <a-form-item
+            v-if="modelForm.pricing_mode === 'token'"
+            :label="t('admin.models.pricingMode.cacheSplit')"
+            :tooltip="t('admin.models.pricingMode.cacheSplitTooltip')"
+            field="cache_pricing_enabled"
+          >
+            <a-switch v-model="modelForm.cache_pricing_enabled" class="cache-split-switch" />
+          </a-form-item>
+          <template v-if="modelForm.pricing_mode === 'token' && modelForm.cache_pricing_enabled">
+            <template v-if="modelForm.peak_valley_enabled">
+              <h5 class="form-subgroup-title flex items-center gap-1.5">
+                <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
+                {{ t('admin.models.pricingMode.cachedTitle') }}
+              </h5>
+              <div class="pricing-grid-2">
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputPriceLabel') }}</div>
+                  <a-input-number v-model="modelForm.peak_input_cached_price_per_1k_tokens" name="peak_input_cached_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakCachedPricePlaceholder')" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputCostLabel') }}</div>
+                  <a-input-number v-model="modelForm.peak_input_cached_cost_per_1k_tokens" name="peak_input_cached_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakCachedCostPlaceholder')" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+              </div>
+              <h5 class="form-subgroup-title flex items-center gap-1.5">
+                <a-tag size="small">{{ t('admin.models.pricingMode.valleyTagLabel') }}</a-tag>
+                {{ t('admin.models.pricingMode.cachedTitle') }}
+              </h5>
+              <div class="pricing-grid-2">
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputPriceLabel') }}</div>
+                  <a-input-number v-model="modelForm.valley_input_cached_price_per_1k_tokens" name="valley_input_cached_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyCachedPricePlaceholder')" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputCostLabel') }}</div>
+                  <a-input-number v-model="modelForm.valley_input_cached_cost_per_1k_tokens" name="valley_input_cached_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyCachedCostPlaceholder')" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+              </div>
+            </template>
+            <div v-else class="pricing-grid-2">
               <div class="pricing-cell">
                 <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputPriceLabel') }}</div>
                 <a-input-number v-model="modelForm.input_cached_price_per_1k_tokens" name="input_cached_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.cachedInputPricePlaceholder')" class="w-full">
@@ -1566,41 +1722,21 @@ onMounted(() => {
               </div>
             </div>
           </template>
-        </div>
-        <a-alert v-if="modelForm.peak_valley_enabled" type="info" show-icon class="mb-2">
-          {{
-            t(
-              modelForm.pricing_mode === 'per_call'
-                ? 'admin.models.groups.peakValleyInlineHintPerCall'
-                : 'admin.models.groups.peakValleyInlineHint',
-            )
-          }}
-        </a-alert>
-        <a-alert v-if="marginPreview !== null" :type="marginPercent >= 0 ? 'success' : 'warning'" show-icon>
-          <a-tooltip :content="t('admin.models.groups.marginTooltip', { margin: formatSigned(marginPreview) })">
-            <span class="font-medium">{{ t('admin.models.groups.marginPreview', { percent: formatSigned(marginPercent) }) }}</span>
-          </a-tooltip>
-        </a-alert>
-        <div class="form-group">
-          <h4 class="form-group-title">{{ t('admin.models.pricingMode.title') }}</h4>
-          <p class="form-group-desc">{{ t('admin.models.pricingMode.desc') }}</p>
-          <a-form-item :label="t('admin.models.pricingMode.radioLabel')" field="peak_valley_enabled">
-            <a-radio-group v-model="modelForm.peak_valley_enabled" class="peak-valley-switch">
-              <a-radio :value="false">{{ t('admin.models.pricingMode.radio.regular') }}</a-radio>
-              <a-radio :value="true">{{ t('admin.models.pricingMode.radio.peakValley') }}</a-radio>
-            </a-radio-group>
+          <!-- 谷峰开关（当前形态） -->
+          <a-form-item :label="t('admin.models.groups.peakValleySwitch')" field="peak_valley_enabled">
+            <a-switch v-model="modelForm.peak_valley_enabled" class="peak-valley-switch" />
           </a-form-item>
-          <a-form-item
+          <a-button
             v-if="modelForm.pricing_mode === 'token'"
-            :label="t('admin.models.pricingMode.cacheSplit')"
-            :tooltip="t('admin.models.pricingMode.cacheSplitTooltip')"
-            field="cache_pricing_enabled"
+            type="outline"
+            class="mt-2"
+            :loading="pricingPreviewLoading"
+            @click="openPricingSuggest"
           >
-            <a-switch v-model="modelForm.cache_pricing_enabled" class="cache-split-switch" />
-          </a-form-item>
-
+            {{ t('admin.models.pricingMode.applySuggest') }}
+          </a-button>
           <template v-if="modelForm.peak_valley_enabled">
-            <a-alert v-if="peakWindowsWarnings.length" type="warning" show-icon class="mb-3">
+            <a-alert v-if="peakWindowsWarnings.length" type="warning" show-icon class="mb-3 mt-3">
               {{ t('admin.models.pricingMode.windowsParseError') }}
             </a-alert>
             <a-form-item field="peak_windows">
@@ -1666,145 +1802,22 @@ onMounted(() => {
                 </div>
               </div>
             </a-form-item>
-            <template v-if="modelForm.pricing_mode === 'token'">
-            <h5 class="form-subgroup-title flex items-center gap-1.5">
-              <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
-              {{ t('admin.models.pricingMode.peakTitle') }}
-            </h5>
-            <div class="pricing-grid">
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.inputPrice') }}</div>
-                <a-input-number v-model="modelForm.peak_input_price_per_1k_tokens" name="peak_input_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakInputPricePlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.inputCost') }}</div>
-                <a-input-number v-model="modelForm.peak_input_cost_per_1k_tokens" name="peak_input_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakInputCostPlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.outputPrice') }}</div>
-                <a-input-number v-model="modelForm.peak_output_price_per_1k_tokens" name="peak_output_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakOutputPricePlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.outputCost') }}</div>
-                <a-input-number v-model="modelForm.peak_output_cost_per_1k_tokens" name="peak_output_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakOutputCostPlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-            </div>
-            <div v-if="modelForm.cache_pricing_enabled" class="pricing-grid-2">
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputPriceLabel') }}</div>
-                <a-input-number v-model="modelForm.peak_input_cached_price_per_1k_tokens" name="peak_input_cached_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakCachedPricePlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputCostLabel') }}</div>
-                <a-input-number v-model="modelForm.peak_input_cached_cost_per_1k_tokens" name="peak_input_cached_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.peakCachedCostPlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-            </div>
-            <h5 class="form-subgroup-title flex items-center gap-1.5">
-              <a-tag size="small">{{ t('admin.models.pricingMode.valleyTagLabel') }}</a-tag>
-              {{ t('admin.models.pricingMode.valleyTitle') }}
-            </h5>
-            <div class="pricing-grid">
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.inputPrice') }}</div>
-                <a-input-number v-model="modelForm.valley_input_price_per_1k_tokens" name="valley_input_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyInputPricePlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.inputCost') }}</div>
-                <a-input-number v-model="modelForm.valley_input_cost_per_1k_tokens" name="valley_input_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyInputCostPlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.outputPrice') }}</div>
-                <a-input-number v-model="modelForm.valley_output_price_per_1k_tokens" name="valley_output_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyOutputPricePlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.fields.outputCost') }}</div>
-                <a-input-number v-model="modelForm.valley_output_cost_per_1k_tokens" name="valley_output_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyOutputCostPlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-            </div>
-            <div v-if="modelForm.cache_pricing_enabled" class="pricing-grid-2">
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputPriceLabel') }}</div>
-                <a-input-number v-model="modelForm.valley_input_cached_price_per_1k_tokens" name="valley_input_cached_price_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyCachedPricePlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-              <div class="pricing-cell">
-                <div class="pricing-cell-label">{{ t('admin.models.pricingMode.cachedInputCostLabel') }}</div>
-                <a-input-number v-model="modelForm.valley_input_cached_cost_per_1k_tokens" name="valley_input_cached_cost_per_1k_tokens" :min="0" :precision="6" :placeholder="t('admin.models.pricingMode.valleyCachedCostPlaceholder')" class="w-full">
-                  <template #prefix><span class="text-gray-400">¥</span></template>
-                </a-input-number>
-              </div>
-            </div>
           </template>
-            <template v-else>
-              <h5 class="form-subgroup-title flex items-center gap-1.5">
-                <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
-                {{ t('admin.models.pricingMode.peakTitle') }}
-              </h5>
-              <div class="pricing-grid">
-                <div class="pricing-cell">
-                  <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
-                  <a-input-number v-model="modelForm.peak_price_per_call" name="peak_price_per_call" :min="0" :precision="6" class="w-full">
-                    <template #prefix><span class="text-gray-400">¥</span></template>
-                  </a-input-number>
-                </div>
-                <div class="pricing-cell">
-                  <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
-                  <a-input-number v-model="modelForm.peak_cost_per_call" name="peak_cost_per_call" :min="0" :precision="6" class="w-full">
-                    <template #prefix><span class="text-gray-400">¥</span></template>
-                  </a-input-number>
-                </div>
-              </div>
-              <h5 class="form-subgroup-title flex items-center gap-1.5">
-                <a-tag size="small">{{ t('admin.models.pricingMode.valleyTagLabel') }}</a-tag>
-                {{ t('admin.models.pricingMode.valleyTitle') }}
-              </h5>
-              <div class="pricing-grid">
-                <div class="pricing-cell">
-                  <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
-                  <a-input-number v-model="modelForm.valley_price_per_call" name="valley_price_per_call" :min="0" :precision="6" class="w-full">
-                    <template #prefix><span class="text-gray-400">¥</span></template>
-                  </a-input-number>
-                </div>
-                <div class="pricing-cell">
-                  <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
-                  <a-input-number v-model="modelForm.valley_cost_per_call" name="valley_cost_per_call" :min="0" :precision="6" class="w-full">
-                    <template #prefix><span class="text-gray-400">¥</span></template>
-                  </a-input-number>
-                </div>
-              </div>
-            </template>
-          </template>
-          <a-button
-            v-if="modelForm.pricing_mode === 'token'"
-            type="outline"
-            class="mt-2"
-            :loading="pricingPreviewLoading"
-            @click="openPricingSuggest"
-          >
-            {{ t('admin.models.pricingMode.applySuggest') }}
-          </a-button>
         </div>
+        <a-alert v-if="modelForm.peak_valley_enabled" type="info" show-icon class="mb-2">
+          {{
+            t(
+              modelForm.pricing_mode === 'per_call'
+                ? 'admin.models.groups.peakValleyInlineHintPerCall'
+                : 'admin.models.groups.peakValleyInlineHint',
+            )
+          }}
+        </a-alert>
+        <a-alert v-if="marginPreview !== null" :type="marginPercent >= 0 ? 'success' : 'warning'" show-icon>
+          <a-tooltip :content="t('admin.models.groups.marginTooltip', { margin: formatSigned(marginPreview) })">
+            <span class="font-medium">{{ t('admin.models.groups.marginPreview', { percent: formatSigned(marginPercent) }) }}</span>
+          </a-tooltip>
+        </a-alert>
         <div v-if="!modelForm.peak_valley_enabled && modelForm.pricing_mode === 'token'" class="form-group">
           <h4 class="form-group-title">{{ t('admin.models.groups.fallback') }}</h4>
           <p class="form-group-desc">{{ t('admin.models.groups.fallbackDesc') }}</p>

@@ -98,17 +98,12 @@ export default  {
           '该模型已启用谷峰定价：售价与成本按下方「峰档/谷档」分别设置（售价与成本均为 元/M）。',
         peakValleyInlineHintPerCall:
           '该模型按单次计价：下方「峰档/谷档」售价与成本均为 元/次。',
+        peakValleySwitch: '谷峰计价（分时段）',
       },
       pricingMode: {
-        title: '定价模式',
-        desc: '开启「谷峰定价」可按峰谷时段分别设置售价与成本；开启「缓存命中/未命中拆分」后可单独为缓存命中输入计价。',
-        radioLabel: '计价方式',
-        radio: {
-          regular: '常规（单档单价）',
-          peakValley: '谷峰定价（分时段）',
-        },
         cacheSplit: '缓存命中/未命中拆分',
         cacheSplitTooltip: '开启后输入按缓存命中与未命中两档分别计价',
+        cachedTitle: '缓存命中价格',
         windowsLabel: '峰谷时段',
         peakTagLabel: '峰',
         valleyTagLabel: '谷',
@@ -146,6 +141,8 @@ export default  {
         valleyCost: '谷档成本',
         peakTitle: '峰档（售价 元/M · 成本 元/M）',
         valleyTitle: '谷档（售价 元/M · 成本 元/M）',
+        peakTitlePerCall: '峰档（售价 元/次 · 成本 元/次）',
+        valleyTitlePerCall: '谷档（售价 元/次 · 成本 元/次）',
         dim: {
           input: '输入（未命中）元/M',
           output: '输出元/M',

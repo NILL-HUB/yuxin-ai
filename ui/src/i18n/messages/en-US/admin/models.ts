@@ -100,17 +100,12 @@ export default  {
           'This model uses peak/valley pricing: set sell price and cost per peak/valley tier below (sell price and cost are both in CNY/M).',
         peakValleyInlineHintPerCall:
           'This model is billed per call: the peak/valley sell prices and costs below are in CNY/call.',
+        peakValleySwitch: 'Peak/valley pricing (time-based)',
       },
       pricingMode: {
-        title: 'Pricing Mode',
-        desc: 'Enable "Peak/Valley Pricing" to set separate sell prices and costs by time window; enable "Cache Hit/Miss Split" to bill cached input separately.',
-        radioLabel: 'Billing Mode',
-        radio: {
-          regular: 'Regular (single unit price)',
-          peakValley: 'Peak/Valley pricing (by window)',
-        },
         cacheSplit: 'Cache hit/miss split',
         cacheSplitTooltip: 'When enabled, cached input is billed separately from uncached input',
+        cachedTitle: 'Cached hit pricing',
         windowsLabel: 'Peak/valley windows',
         peakTagLabel: 'Peak',
         valleyTagLabel: 'Valley',
@@ -148,6 +143,8 @@ export default  {
         valleyCost: 'Valley cost base',
         peakTitle: 'Peak tier (sell CNY/M · cost CNY/M)',
         valleyTitle: 'Valley tier (sell CNY/M · cost CNY/M)',
+        peakTitlePerCall: 'Peak tier (sell CNY/call · cost CNY/call)',
+        valleyTitlePerCall: 'Valley tier (sell CNY/call · cost CNY/call)',
         dim: {
           input: 'Input (cache miss) CNY/M',
           output: 'Output CNY/M',
