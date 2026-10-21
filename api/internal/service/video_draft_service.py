@@ -382,11 +382,30 @@ class VideoDraftService(BaseService):
         return payload
 
     def list_payloads(
-        self, *, account_id: Any, status: str = "", limit: int = 50
+        self,
+        *,
+        account_id: Any,
+        status: str = "",
+        limit: int = 50,
+        conversation_id: Any = None,
     ) -> list[dict[str, Any]]:
+        """草稿列表。
+
+        ``conversation_id`` 有值时只返回该会话创建的草稿——工作台按会话隔离，
+        不允许把其他会话的旧草稿带进当前会话。
+        """
         query = self.db.session.query(VideoDraft).filter(
             VideoDraft.owner_account_id == account_id
         )
+        normalized_conversation_id = str(conversation_id or "").strip()
+        if normalized_conversation_id:
+            try:
+                conversation_uuid = UUID(normalized_conversation_id)
+            except (TypeError, ValueError, AttributeError):
+                raise ValidateErrorException("conversation_id 不合法")
+            query = query.filter(
+                VideoDraft.source_conversation_id == conversation_uuid
+            )
         normalized_status = str(status or "").strip()
         if normalized_status:
             if normalized_status not in DRAFT_STATUSES:

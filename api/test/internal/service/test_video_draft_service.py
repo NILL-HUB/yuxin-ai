@@ -449,3 +449,36 @@ def test_build_payload_swallows_resolution_errors(monkeypatch):
     payload = _service(session).build_payload(row)
     assert payload["rendered_url"] == "", "直链是附加信息，解析失败不该影响载荷"
     assert payload["draft_id"] == str(row.id)
+
+
+class _FilterRecordingQuery(_QueryStub):
+    """记录 filter 条件的查询替身：验证会话隔离过滤确实下推到 SQL。"""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.filters = []
+
+    def filter(self, *criteria, **_kwargs):
+        self.filters.extend(criteria)
+        return self
+
+
+def test_list_payloads_filters_by_source_conversation():
+    conversation_id = uuid4()
+    query = _FilterRecordingQuery(all_result=[_draft_row(source_conversation_id=conversation_id)])
+    service = _service(_SessionStub([query]))
+
+    payloads = service.list_payloads(
+        account_id=uuid4(), conversation_id=str(conversation_id)
+    )
+
+    assert len(payloads) == 1
+    # 过滤条件必须包含 source_conversation_id（草稿按会话隔离，不返回其他会话的草稿）
+    assert any("source_conversation_id" in str(criteria) for criteria in query.filters)
+
+
+def test_list_payloads_rejects_invalid_conversation_id():
+    service = _service(_SessionStub([]))
+
+    with pytest.raises(ValidateErrorException, match="conversation_id"):
+        service.list_payloads(account_id=uuid4(), conversation_id="not-a-uuid")

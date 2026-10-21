@@ -44,13 +44,18 @@ def register_routes(quart_app):
         from internal.exception import ValidateErrorException
 
         status = str(request.args.get("status") or "").strip()
+        conversation_id = str(request.args.get("conversation_id") or "").strip()
         try:
             limit = int(request.args.get("limit") or 50)
         except (TypeError, ValueError):
             limit = 50
         try:
             drafts = await a._to_thread(
-                service.list_payloads, account_id=account.id, status=status, limit=limit
+                service.list_payloads,
+                account_id=account.id,
+                status=status,
+                limit=limit,
+                conversation_id=conversation_id or None,
             )
         except ValidateErrorException as exc:
             return a._json_resp(code="validate_error", message=str(exc), data={}, status=400)
