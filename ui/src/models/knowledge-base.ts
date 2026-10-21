@@ -20,6 +20,8 @@ export type GetKnowledgeBasesWithPageResponse = BasePaginatorResponse<{
   partition_mode?: string
   /** 存储位置：cloud=云端 / local=本机（用户电脑，需桌面客户端在线） */
   storage_location?: string
+  /** 本机库自定义存储根目录（空=桌面端默认目录） */
+  local_root?: string
   embedding_model_id?: string
   updated_at: number
   created_at: number
@@ -61,6 +63,8 @@ export type GetKnowledgeBaseResponse = BaseResponse<{
   partition_mode?: string
   /** 存储位置：cloud=云端 / local=本机（用户电脑，需桌面客户端在线） */
   storage_location?: string
+  /** 本机库自定义存储根目录（空=桌面端默认目录） */
+  local_root?: string
   embedding_model_id?: string
   updated_at: number
   created_at: number

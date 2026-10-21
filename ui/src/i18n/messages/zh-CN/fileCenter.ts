@@ -4,6 +4,7 @@ export default {
   tabs: {
     browse: '我的文件',
     all: '全部文件',
+    local: '本机文件',
   },
   newFolder: '新建文件夹',
   newFolderTitle: '新建文件夹',
@@ -39,6 +40,17 @@ export default {
   confirm: '确定',
   typeFolder: '文件夹',
   typeFile: '文件',
+  local: {
+    upload: '上传到本机',
+    openDirectory: '打开目录',
+    empty: '本机目录为空',
+    emptyHint: '把文件放入本机目录，或点击「上传到本机」',
+    missing: '文件已被移动或删除，请刷新本机目录',
+    sourceMissing: '源文件不存在或已被移动',
+    outsideRoot: '目标目录不在本机允许范围内',
+    open: '打开',
+    reveal: '在文件夹中显示',
+  },
   columns: {
     name: '名称',
     type: '类型',

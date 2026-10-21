@@ -24,7 +24,7 @@ from internal.service.desktop_bridge_resolver import resolve_desktop_bridge
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["resolve_local_kb_root", "read_local_kb_file", "delete_local_kb_file"]
+__all__ = ["resolve_local_kb_root", "read_local_kb_file", "stat_local_kb_file", "delete_local_kb_file"]
 
 # 读取字节是「本机 → 服务端」的一次性传输（仅解析时），给足超时；上限防误拉超大文件
 _READ_TIMEOUT_SEC = 600
@@ -95,6 +95,46 @@ def resolve_local_kb_root(
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error") or "取本地库根目录失败"}
     return {"ok": True, "root": str(result.get("root") or ""), "device_id": str(result.get("device_id") or "")}
+
+
+def stat_local_kb_file(
+    *, account_id: Any, path: str, device_id: str = "", root: str = ""
+) -> dict[str, Any]:
+    """校验本机文件是否存在并返回大小（桌面端本机导入登记前使用）。"""
+    target = str(path or "").strip()
+    if not target:
+        return {"ok": False, "error": "缺少本机路径"}
+    resolved = _resolve_endpoint(account_id, device_id=device_id)
+    if resolved is None:
+        return {
+            "ok": False,
+            "unavailable": True,
+            "error": "未找到可用的桌面设备：该文件在你的电脑上，请打开桌面客户端后重试",
+        }
+    endpoint, token = resolved
+    try:
+        result = _post_local_file(
+            endpoint=endpoint,
+            token=token,
+            payload={
+                "op": "stat",
+                "path": target,
+                **({"root": root.strip()} if str(root or "").strip() else {}),
+            },
+            timeout=_DELETE_TIMEOUT_SEC,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.info("读取本地文件状态失败 path=%s: %s", target, exc)
+        return {"ok": False, "unavailable": True, "error": f"无法连接本机服务：{exc}"}
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error") or "读取本机文件状态失败"}
+    return {
+        "ok": True,
+        "exists": bool(result.get("exists")),
+        "size": int(result.get("size") or 0),
+        "mtime": result.get("mtime") or 0,
+        "is_dir": bool(result.get("is_dir")),
+    }
 
 
 def read_local_kb_file(

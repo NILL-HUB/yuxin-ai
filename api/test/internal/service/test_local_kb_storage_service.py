@@ -66,3 +66,16 @@ def test_delete_moves_to_local_recycle_bin(monkeypatch):
     monkeypatch.setattr(mod, "_post_local_file", lambda **_: {"ok": True, "removed": True})
     result = mod.delete_local_kb_file(account_id=uuid4(), path=r"D:\x\a.mp4")
     assert result["ok"] is True and result["removed"] is True
+
+
+def test_stat_reports_exists_size_and_type(monkeypatch):
+    monkeypatch.setattr(mod, "resolve_desktop_bridge", lambda *a, **k: ("http://127.0.0.1:9876", "t"))
+    monkeypatch.setattr(
+        mod,
+        "_post_local_file",
+        lambda **_: {"ok": True, "exists": True, "size": 9, "mtime": 123, "is_dir": False},
+    )
+    result = mod.stat_local_kb_file(
+        account_id=uuid4(), path=r"D:\kb.txt", device_id="dev-1", root=r"D:\kb"
+    )
+    assert result == {"ok": True, "exists": True, "size": 9, "mtime": 123, "is_dir": False}

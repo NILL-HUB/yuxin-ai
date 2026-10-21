@@ -5,6 +5,7 @@ const crypto = require('crypto')
 const path = require('path')
 const fs = require('fs')
 const { createBridge } = require('./bridge')
+const localFileService = require('./local-file-service')
 const { loadServerConfig, DEFAULT_ENTRY_ORIGIN } = require('./server-config')
 const { createCredentialStore } = require('./credential-store')
 const {
@@ -638,7 +639,13 @@ async function handleLocalFileRequest(payload) {
   }
 
   const targetPath = String((payload && payload.path) || '').trim()
+  if (op === 'list') {
+    return localFileService.listEntries(root, targetPath || root)
+  }
   if (!targetPath) return { ok: false, error: 'path_required' }
+  if (op === 'stat') {
+    return localFileService.statPath(root, targetPath)
+  }
   const normalizedRoot = path.resolve(root)
   const normalizedTarget = path.resolve(targetPath)
   const insideRoot =
@@ -1415,6 +1422,84 @@ app.whenReady().then(async () => {
       return { ok: false, cancelled: true }
     }
     return { ok: true, path: result.filePaths[0] }
+  })
+
+  // 文件选择器（桌面端本机文件中心/本机知识库导入用；返回真实路径，不经服务端字节）
+  ipcMain.handle('desktop:pick-files', async () => {
+    const result = await dialog.showOpenDialog({
+      title: '选择本机文件',
+      properties: ['openFile', 'multiSelections'],
+    })
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return { ok: false, cancelled: true }
+    }
+    return { ok: true, paths: result.filePaths }
+  })
+
+  ipcMain.handle('desktop:list-local-files', async (_event, payload = {}) => {
+    const documents = app.getPath('documents')
+    const root = String(payload.root || '').trim() || resolveLocalKbRoot(documents)
+    const directory =
+      String(payload.directory || '').trim() ||
+      localFileService.resolveFileCenterRoot(documents) ||
+      root
+    return localFileService.listEntries(root, directory)
+  })
+
+  ipcMain.handle('desktop:copy-local-file', async (_event, payload = {}) => {
+    const documents = app.getPath('documents')
+    const root = String(payload.root || '').trim() || resolveLocalKbRoot(documents)
+    const targetDir =
+      String(payload.targetDir || '').trim() ||
+      localFileService.resolveFileCenterRoot(documents) ||
+      root
+    return localFileService.copyInto(root, payload.sourcePath, targetDir)
+  })
+
+  ipcMain.handle('desktop:copy-local-kb-file', async (_event, payload = {}) => {
+    const documents = app.getPath('documents')
+    const root = String(payload.root || '').trim() || resolveLocalKbRoot(documents)
+    const kbId = String(payload.kbId || '').trim()
+    if (!kbId) return { ok: false, error: 'knowledge_base_id_required' }
+    const targetDir = path.join(root, '知识库', kbId)
+    return localFileService.copyInto(root, payload.sourcePath, targetDir)
+  })
+
+  ipcMain.handle('desktop:stat-local-path', async (_event, payload = {}) => {
+    const documents = app.getPath('documents')
+    const root = String(payload.root || '').trim() || resolveLocalKbRoot(documents)
+    return localFileService.statPath(root, payload.path)
+  })
+
+  ipcMain.handle('desktop:open-local-path', async (_event, payload = {}) => {
+    const target = String(payload.path || '').trim()
+    if (!target || !fs.existsSync(target)) {
+      return { ok: false, error: 'file_moved_or_deleted' }
+    }
+    const error = await shell.openPath(target)
+    return error ? { ok: false, error } : { ok: true }
+  })
+
+  ipcMain.handle('desktop:reveal-local-path', async (_event, payload = {}) => {
+    const target = String(payload.path || '').trim()
+    if (!target || !fs.existsSync(target)) {
+      return { ok: false, error: 'file_moved_or_deleted' }
+    }
+    shell.showItemInFolder(target)
+    return { ok: true }
+  })
+
+  ipcMain.handle('desktop:delete-local-path', async (_event, payload = {}) => {
+    const target = String(payload.path || '').trim()
+    if (!target || !fs.existsSync(target)) {
+      return { ok: true, removed: false }
+    }
+    try {
+      await shell.trashItem(target)
+      return { ok: true, removed: true }
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) }
+    }
   })
 
   ipcMain.handle('desktop:get-credential', () => (credentialStore ? credentialStore.load() : null))

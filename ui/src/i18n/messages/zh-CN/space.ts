@@ -225,6 +225,10 @@ export default  {
         title: '知识库文档',
         recallTest: '召回测试',
         addFile: '添加文件',
+        importLocal: '从本机导入',
+        importLocalSuccess: '本机文件已导入',
+        importLocalFailed: '本机导入失败',
+        importLocalDesktopOnly: '本机导入需在桌面客户端使用',
         searchPlaceholder: '搜索文档',
         columns: {
           index: '编号',

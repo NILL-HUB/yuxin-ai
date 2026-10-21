@@ -15,6 +15,8 @@ import HitTestingModal from '@/views/space/datasets/documents/components/HitTest
 import { formatTimestampLong } from '@/utils/time-formatter'
 import { Message } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/utils/error'
+import { getDesktopDeviceId } from '@/config'
+import { importLocalKnowledgeDocuments } from '@/services/knowledge-base'
 import AppPageScroll from '@/components/AppPageScroll.vue'
 
 type DocumentRecord = Record<string, unknown>
@@ -92,6 +94,63 @@ const handleFileChange = async (event: Event) => {
 }
 
 const datasetId = computed(() => String(route.params?.dataset_id ?? ''))
+
+type DesktopLocalKbApi = {
+  pickFiles?: () => Promise<{ ok: boolean; cancelled?: boolean; paths?: string[] }>
+  copyLocalKbFile?: (payload: {
+    sourcePath: string
+    kbId: string
+    root?: string
+  }) => Promise<{ ok: boolean; path?: string; name?: string; size?: number; error?: string }>
+}
+
+const desktopLocalKbApi = (
+  window as unknown as { yujianwoDesktop?: DesktopLocalKbApi }
+).yujianwoDesktop
+const isDesktopEnv = computed(
+  () =>
+    Boolean(getDesktopDeviceId()) &&
+    typeof desktopLocalKbApi?.copyLocalKbFile === 'function',
+)
+const localImporting = ref(false)
+
+const importLocalFiles = async () => {
+  if (!desktopLocalKbApi?.pickFiles || !desktopLocalKbApi?.copyLocalKbFile) {
+    Message.error(t('space.datasets.documents.importLocalDesktopOnly'))
+    return
+  }
+  const picked = await desktopLocalKbApi.pickFiles()
+  if (!picked?.ok || !picked.paths?.length) return
+
+  localImporting.value = true
+  try {
+    const finalPaths: string[] = []
+    for (const sourcePath of picked.paths) {
+      const result = await desktopLocalKbApi.copyLocalKbFile({
+        sourcePath,
+        kbId: datasetId.value,
+        root: dataset.value?.local_root || '',
+      })
+      if (!result?.ok || !result.path) {
+        Message.error(
+          getErrorMessage(result?.error, t('space.datasets.documents.importLocalFailed')),
+        )
+        return
+      }
+      finalPaths.push(result.path)
+    }
+    await importLocalKnowledgeDocuments(datasetId.value, finalPaths)
+    Message.success(t('space.datasets.documents.importLocalSuccess'))
+    void loadDocuments(datasetId.value, req.value)
+    void loadDataset(datasetId.value)
+  } catch (error) {
+    Message.error(
+      getErrorMessage(error, t('space.datasets.documents.importLocalFailed')),
+    )
+  } finally {
+    localImporting.value = false
+  }
+}
 const searchWord = computed(() => String(route.query?.search_word ?? ''))
 const req = computed(() => {
  return {
@@ -253,6 +312,21 @@ watch(
  <div class="flex flex-col gap-2 lg:items-end">
  <div class="flex flex-wrap items-center justify-end gap-3">
  <a-button
+ v-if="dataset?.storage_location === 'local'"
+ type="primary"
+ class="rounded-xl px-4"
+ :loading="localImporting"
+ :disabled="!isDesktopEnv"
+ :title="isDesktopEnv ? '' : t('space.datasets.documents.importLocalDesktopOnly')"
+ @click="importLocalFiles"
+ >
+ <template #icon>
+ <icon-upload />
+ </template>
+ {{ t('space.datasets.documents.importLocal') }}
+ </a-button>
+ <a-button
+ v-else
  type="primary"
  class="rounded-xl px-4"
  :loading="resolvedUploadLoading"

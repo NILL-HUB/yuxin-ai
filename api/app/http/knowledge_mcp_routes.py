@@ -932,6 +932,47 @@ def register_routes(quart_app):
         )
         return _ok_msg("上传文档成功")
 
+    @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/documents/local-import")
+    async def async_import_local_documents(knowledge_base_id) -> Response:
+        """桌面端本机导入：登记已复制到库根目录的文件（不上传云端、不计配额）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service import KnowledgeBaseService
+
+        payload = await request.get_json(silent=True)
+        paths = payload.get("paths") if isinstance(payload, dict) else None
+        if not isinstance(paths, list) or not paths:
+            return _json_resp(
+                code="validate_error",
+                message="请选择要导入的本机文件",
+                status=400,
+            )
+        try:
+            documents = await _to_thread(
+                lambda: _get_service(KnowledgeBaseService).import_local_documents(
+                    knowledge_base_id,
+                    account,
+                    paths=paths,
+                    device_id=_request_device_id(),
+                )
+            )
+        except NotFoundException as exc:
+            return _json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return _json_resp(code="validate_error", message=str(exc), status=400)
+        return _ok(
+            {
+                "count": len(documents),
+                "documents": [
+                    {"id": str(document.id), "name": document.name}
+                    for document in documents
+                ],
+            }
+        )
+
     @quart_app.get("/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>")
     async def async_get_document(knowledge_base_id, document_id) -> Response:
         """async 获取文档详情。"""

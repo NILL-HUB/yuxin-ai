@@ -232,6 +232,10 @@ export default  {
         title: 'Knowledge Base Documents',
         recallTest: 'Recall Test',
         addFile: 'Add File',
+        importLocal: 'Import from Local',
+        importLocalSuccess: 'Local files imported',
+        importLocalFailed: 'Local import failed',
+        importLocalDesktopOnly: 'Local import requires the desktop client',
         searchPlaceholder: 'Search documents',
         columns: {
           index: 'No.',

@@ -32,6 +32,17 @@ export const uploadKnowledgeDocument = (
   )
 }
 
+// 桌面端本机导入：登记已复制到库根目录的文件（不上传云端、不计配额）
+export const importLocalKnowledgeDocuments = (
+  knowledge_base_id: string,
+  paths: string[],
+) => {
+  return post<BaseResponse<{ count: number; documents: Array<{ id: string; name: string }> }>>(
+    `/space/knowledge-bases/${knowledge_base_id}/documents/local-import`,
+    { body: { paths } },
+  )
+}
+
 // 获取用户端知识库分页列表数据
 export const getKnowledgeBasesWithPage = (
   current_page: number = 1,

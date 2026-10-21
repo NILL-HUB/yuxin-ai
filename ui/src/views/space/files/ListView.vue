@@ -12,6 +12,7 @@ import { useI18n } from 'vue-i18n'
 import AppButton from '@/components/AppButton.vue'
 import AppConfirmModal from '@/components/AppConfirmModal.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
+import AppCard from '@/components/AppCard.vue'
 import AppModal from '@/components/AppModal.vue'
 import FileCard from './components/FileCard.vue'
 import {
@@ -24,6 +25,8 @@ import {
 } from '@/services/file-center'
 import type { FileCenterAllFile, FileCenterEntry } from '@/models/file-center'
 import { getErrorMessage } from '@/utils/error'
+import { formatBytes } from '@/utils/format-bytes'
+import { getDesktopDeviceId } from '@/config'
 import { openWorkbench } from '@/views/shared/workbench'
 import StorageUsageCard from '@/components/StorageUsageCard.vue'
 import { useStorageUsage } from '@/hooks/use-storage-usage'
@@ -33,8 +36,57 @@ import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 
-type ViewKey = 'browse' | 'all'
+type ViewKey = 'browse' | 'all' | 'local'
 const activeView = ref<ViewKey>('browse')
+
+type LocalFileEntry = {
+  name: string
+  path: string
+  size: number
+  mtime: number
+  is_dir: boolean
+}
+
+type DesktopLocalFileApi = {
+  listLocalFiles?: (payload?: { directory?: string; root?: string }) => Promise<{
+    ok: boolean
+    directory?: string
+    entries?: LocalFileEntry[]
+    error?: string
+  }>
+  pickFiles?: () => Promise<{ ok: boolean; cancelled?: boolean; paths?: string[] }>
+  copyLocalFile?: (payload: {
+    sourcePath: string
+    targetDir?: string
+    root?: string
+  }) => Promise<{ ok: boolean; path?: string; name?: string; size?: number; error?: string }>
+  openLocalPath?: (payload: { path: string }) => Promise<{ ok: boolean; error?: string }>
+  revealLocalPath?: (payload: { path: string }) => Promise<{ ok: boolean; error?: string }>
+  deleteLocalPath?: (payload: { path: string }) => Promise<{
+    ok: boolean
+    removed?: boolean
+    error?: string
+  }>
+}
+
+const desktopLocalApi = (
+  window as unknown as { yujianwoDesktop?: DesktopLocalFileApi }
+).yujianwoDesktop
+const isDesktopEnv = computed(
+  () => Boolean(getDesktopDeviceId()) && typeof desktopLocalApi?.listLocalFiles === 'function',
+)
+const localLoading = ref(false)
+const localUploading = ref(false)
+const localError = ref('')
+const localDirectory = ref('')
+const localEntries = ref<LocalFileEntry[]>([])
+const localFileCenter = computed(() => ({
+  bytes: localEntries.value
+    .filter((entry) => !entry.is_dir)
+    .reduce((sum, entry) => sum + Number(entry.size || 0), 0),
+  count: localEntries.value.filter((entry) => !entry.is_dir).length,
+  available: isDesktopEnv.value,
+}))
 
 /* ---------------- 我的文件（目录浏览） ---------------- */
 
@@ -339,9 +391,94 @@ const submitDelete = async () => {
   }
 }
 
+const localOperationError = (error?: string) => {
+  if (error === 'file_moved_or_deleted') return t('fileCenter.local.missing')
+  if (error === 'source_missing') return t('fileCenter.local.sourceMissing')
+  if (error === 'path_outside_local_kb_root') return t('fileCenter.local.outsideRoot')
+  return t('fileCenter.operateFailed')
+}
+
+const loadLocalFiles = async () => {
+  if (!isDesktopEnv.value || !desktopLocalApi?.listLocalFiles) return
+  localLoading.value = true
+  localError.value = ''
+  try {
+    const result = await desktopLocalApi.listLocalFiles({})
+    if (!result?.ok) {
+      localError.value = localOperationError(result?.error)
+      return
+    }
+    localDirectory.value = result.directory || ''
+    localEntries.value = result.entries || []
+  } catch (error) {
+    localError.value = getErrorMessage(error, t('fileCenter.operateFailed'))
+  } finally {
+    localLoading.value = false
+  }
+}
+
+const uploadLocalFiles = async () => {
+  if (!desktopLocalApi?.pickFiles || !desktopLocalApi?.copyLocalFile) return
+  const picked = await desktopLocalApi.pickFiles()
+  if (!picked?.ok || !picked.paths?.length) return
+  localUploading.value = true
+  try {
+    for (const sourcePath of picked.paths) {
+      const result = await desktopLocalApi.copyLocalFile({
+        sourcePath,
+        targetDir: localDirectory.value,
+      })
+      if (!result?.ok) {
+        Message.error(localOperationError(result?.error))
+        break
+      }
+    }
+    Message.success(t('fileCenter.uploadSuccess'))
+    await loadLocalFiles()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('fileCenter.operateFailed')))
+  } finally {
+    localUploading.value = false
+  }
+}
+
+const openLocalEntry = async (entry: LocalFileEntry) => {
+  if (!desktopLocalApi?.openLocalPath) return
+  const result = await desktopLocalApi.openLocalPath({ path: entry.path })
+  if (!result?.ok) Message.error(localOperationError(result?.error))
+}
+
+const revealLocalEntry = async (entry: LocalFileEntry) => {
+  if (!desktopLocalApi?.revealLocalPath) return
+  const result = await desktopLocalApi.revealLocalPath({ path: entry.path })
+  if (!result?.ok) Message.error(localOperationError(result?.error))
+}
+
+const revealLocalDirectory = async () => {
+  if (!desktopLocalApi?.revealLocalPath || !localDirectory.value) return
+  const result = await desktopLocalApi.revealLocalPath({ path: localDirectory.value })
+  if (!result?.ok) Message.error(localOperationError(result?.error))
+}
+
+const deleteLocalEntry = async (entry: LocalFileEntry) => {
+  if (!desktopLocalApi?.deleteLocalPath) return
+  const result = await desktopLocalApi.deleteLocalPath({ path: entry.path })
+  if (!result?.ok) {
+    Message.error(localOperationError(result?.error))
+    return
+  }
+  Message.success(t('fileCenter.deleteSuccess'))
+  await loadLocalFiles()
+}
+
+watch(activeView, (value) => {
+  if (value === 'local') void loadLocalFiles()
+})
+
 onMounted(() => {
   void loadEntries()
   void refreshStorageUsage()
+  if (isDesktopEnv.value) void loadLocalFiles()
 })
 </script>
 
@@ -351,6 +488,7 @@ onMounted(() => {
       variant="inline"
       class="mb-2"
       :usage="storageUsage"
+      :local-file-center="isDesktopEnv ? localFileCenter : null"
       :loading="storageUsageLoading"
       :failed="storageUsageFailed"
       data-test="file-usage"
@@ -507,6 +645,89 @@ onMounted(() => {
             @page-size-change="onAllPageSizeChange"
           />
         </div>
+      </a-tab-pane>
+
+      <!-- 本机文件：仅桌面客户端可见；文件在用户电脑上，不经服务端中转 -->
+      <a-tab-pane v-if="isDesktopEnv" key="local" :title="t('fileCenter.tabs.local')">
+        <div class="file-toolbar">
+          <div class="min-w-0 truncate text-xs text-muted">
+            {{ localDirectory || t('fileCenter.local.emptyHint') }}
+          </div>
+          <div class="file-toolbar__actions">
+            <AppButton
+              variant="primary"
+              size="small"
+              :loading="localUploading"
+              @click="uploadLocalFiles"
+            >
+              {{ t('fileCenter.local.upload') }}
+            </AppButton>
+            <AppButton variant="outline" size="small" @click="revealLocalDirectory">
+              {{ t('fileCenter.local.openDirectory') }}
+            </AppButton>
+            <AppButton
+              variant="outline"
+              size="small"
+              icon-only
+              :title="t('fileCenter.refresh')"
+              @click="loadLocalFiles"
+            >
+              <template #icon><icon-refresh /></template>
+            </AppButton>
+          </div>
+        </div>
+
+        <p v-if="localError" class="text-xs text-muted">{{ localError }}</p>
+
+        <a-spin :loading="localLoading" class="file-spin">
+          <div v-if="localEntries.length" class="file-grid">
+            <AppCard
+              v-for="entry in localEntries"
+              :key="entry.path"
+              variant="surface"
+              padding="small"
+              interactive
+              @click="openLocalEntry(entry)"
+            >
+              <template #title>
+                <span class="block truncate text-sm font-medium text-text">{{ entry.name }}</span>
+              </template>
+              <template #meta>
+                <span class="text-xs text-muted">
+                  {{ entry.is_dir ? t('fileCenter.typeFolder') : formatBytes(entry.size) }}
+                  · {{ new Date(entry.mtime).toLocaleString() }}
+                </span>
+              </template>
+              <template #actions>
+                <div class="flex items-center gap-1">
+                  <AppButton variant="text" size="mini" @click="openLocalEntry(entry)">
+                    {{ t('fileCenter.local.open') }}
+                  </AppButton>
+                  <AppButton variant="text" size="mini" @click="revealLocalEntry(entry)">
+                    {{ t('fileCenter.local.reveal') }}
+                  </AppButton>
+                  <AppButton
+                    variant="text"
+                    size="mini"
+                    status="danger"
+                    @click="deleteLocalEntry(entry)"
+                  >
+                    {{ t('fileCenter.delete') }}
+                  </AppButton>
+                </div>
+              </template>
+            </AppCard>
+          </div>
+
+          <AppEmpty
+            v-else-if="!localLoading"
+            variant="page"
+            :title="t('fileCenter.local.empty')"
+            :hint="t('fileCenter.local.emptyHint')"
+          >
+            <template #icon><icon-folder /></template>
+          </AppEmpty>
+        </a-spin>
       </a-tab-pane>
     </a-tabs>
 

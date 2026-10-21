@@ -35,6 +35,9 @@ class TestStorageUsageRoute:
     def test_route_registered(self):
         rules = [r.rule for r in asgi_app.quart_app.url_map.iter_rules()]
         assert "/space/storage/usage" in rules
+        assert (
+            "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/local-import" in rules
+        )
 
     def test_storage_usage_returns_quota_summary(self, monkeypatch):
         """GET /space/storage/usage 返回 total/used/remaining/percent。"""

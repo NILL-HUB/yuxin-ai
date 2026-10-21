@@ -1,4 +1,5 @@
 import logging
+import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -466,6 +467,101 @@ class KnowledgeBaseService(BaseService):
             account=account,
         )
 
+    def import_local_documents(
+        self,
+        knowledge_base_id,
+        account: Account,
+        *,
+        paths: list[str],
+        device_id: str = "",
+    ) -> list[KnowledgeDocument]:
+        """桌面端本机导入：登记已复制到库根目录的文件，不上传云端、不计配额。
+
+        调用方（桌面端）负责把文件复制到 ``local_root/知识库/<kb_id>/``；
+        服务端经 bridge ``stat`` 校验存在/大小后再建 UploadFile + Document，
+        随后触发索引（解析时经 bridge 按需读取，读取带 local_root）。
+        """
+        from internal.service.local_kb_storage_service import stat_local_kb_file
+
+        knowledge_base = self.get_accessible_base(knowledge_base_id, account)
+        self._assert_not_render_output_base(knowledge_base)
+        if (getattr(knowledge_base, "storage_location", "") or "cloud") != StorageLocation.LOCAL.value:
+            raise ValidateErrorException("云端知识库请使用普通上传")
+        device = str(device_id or "").strip()
+        if not device:
+            raise ValidateErrorException("缺少设备标识：本机库只能在桌面客户端导入")
+        owner_device = str(getattr(knowledge_base, "local_device_id", "") or "").strip()
+        if owner_device and owner_device != device:
+            raise ValidateErrorException("该本机知识库属于其他设备，当前设备不可导入")
+        if owner_device != device:
+            self.update(knowledge_base, local_device_id=device)
+
+        normalized_paths = [str(item or "").strip() for item in (paths or []) if str(item or "").strip()]
+        if not normalized_paths:
+            raise ValidateErrorException("请选择要导入的本机文件")
+        if len(normalized_paths) > 50:
+            raise ValidateErrorException("单次最多导入 50 个本机文件")
+
+        local_root = str(getattr(knowledge_base, "local_root", "") or "").strip()
+        documents: list[KnowledgeDocument] = []
+        for path_text in normalized_paths:
+            stat = stat_local_kb_file(
+                account_id=account.id,
+                path=path_text,
+                device_id=device,
+                root=local_root,
+            )
+            if not stat.get("ok"):
+                raise ValidateErrorException(
+                    f"本机文件不可读（{stat.get('error') or '未知原因'}）：{path_text}"
+                )
+            if not stat.get("exists"):
+                raise ValidateErrorException(f"本机文件不存在：{path_text}")
+            if stat.get("is_dir"):
+                raise ValidateErrorException(f"请选择文件而不是目录：{path_text}")
+
+            extension = path_text.rsplit(".", 1)[-1].lower() if "." in path_text else ""
+            self._assert_media_type_allowed(knowledge_base, extension)
+            mime_type = mimetypes.guess_type(path_text)[0] or "application/octet-stream"
+            upload_file = self.create(
+                UploadFile,
+                account_id=account.id,
+                name=Path(path_text).name or "本机文件",
+                key=path_text,
+                size=int(stat.get("size") or 0),
+                extension=extension,
+                mime_type=mime_type,
+                hash="",
+                storage_backend="desktop_local",
+                device_id=device,
+            )
+            document = self.create(
+                KnowledgeDocument,
+                knowledge_base_id=knowledge_base.id,
+                owner_account_id=account.id,
+                name=upload_file.name,
+                content_type="document",
+                source_type=KnowledgeCreatedFrom.MANUAL_UPLOAD.value,
+                source_id=str(upload_file.id),
+                upload_file_id=upload_file.id,
+                partition_id=None,
+                media_type=media_type_for_extension(extension),
+                parse_profile={},
+                metadata_={
+                    "upload_file_id": str(upload_file.id),
+                    "operation_context": OperationContext.USER.value,
+                    "storage_location": StorageLocation.LOCAL.value,
+                    "local_path": path_text,
+                    "device_id": device,
+                    "local_root": local_root,
+                },
+                character_count=0,
+                status=DocumentStatus.WAITING.value,
+            )
+            self._get_knowledge_indexing_service().build_document(document.id, account)
+            documents.append(document)
+        return documents
+
     def create_document_from_upload_file(
             self,
             *,
@@ -761,6 +857,10 @@ class KnowledgeBaseService(BaseService):
         """
         knowledge_base = self.get_accessible_base(knowledge_base_id, account)
         self._assert_not_render_output_base(knowledge_base)
+        if (getattr(knowledge_base, "storage_location", "") or "cloud") == StorageLocation.LOCAL.value:
+            raise ValidateErrorException(
+                "本机知识库请使用桌面客户端「从本机导入」；分片/直传只支持云端库"
+            )
         self._assert_media_type_allowed(knowledge_base, extension)
         return knowledge_base
 

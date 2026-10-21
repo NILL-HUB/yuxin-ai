@@ -4,6 +4,7 @@ export default {
   tabs: {
     browse: 'My Files',
     all: 'All Files',
+    local: 'Local Files',
   },
   newFolder: 'New Folder',
   newFolderTitle: 'New Folder',
@@ -41,6 +42,17 @@ export default {
   confirm: 'Confirm',
   typeFolder: 'Folder',
   typeFile: 'File',
+  local: {
+    upload: 'Upload to Local',
+    openDirectory: 'Open Folder',
+    empty: 'Local folder is empty',
+    emptyHint: 'Put files into the local folder, or click "Upload to Local"',
+    missing: 'The file has been moved or deleted. Refresh the local folder.',
+    sourceMissing: 'Source file is missing or moved',
+    outsideRoot: 'Target folder is outside the allowed local root',
+    open: 'Open',
+    reveal: 'Show in Folder',
+  },
   columns: {
     name: 'Name',
     type: 'Type',
