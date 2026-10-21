@@ -164,9 +164,51 @@ class AdminModelPoolService:
     def _config_cap_ratio(self) -> Decimal:
         return self._billing_config("official_price_cap_ratio", "1.1")
 
-    def _validate_pricing_payload(self, payload: dict, *, peak_valley_enabled: bool, cache_pricing_enabled: bool) -> None:
+    @staticmethod
+    def _pricing_mode(payload: dict) -> str:
+        """解析计价形态；旧数据无 pricing_mode 时按 price_per_call>0 兼容为 per_call。"""
+        raw = str(payload.get("pricing_mode") or "").strip().lower()
+        if raw in ("per_call", "per-call", "percall", "call", "single"):
+            return "per_call"
+        if raw in ("token", "regular"):
+            return "token"
+        try:
+            if Decimal(str(payload.get("price_per_call") or 0)) > 0:
+                return "per_call"
+        except Exception:
+            pass
+        return "token"
+
+    def _validate_pricing_payload(
+        self,
+        payload: dict,
+        *,
+        pricing_mode: str,
+        peak_valley_enabled: bool,
+        cache_pricing_enabled: bool,
+    ) -> None:
         """双界校验（不亏损 / 不高于官方），任一错误抛出 FailException 拒绝保存。"""
-        from internal.core.billing.pricing_guard import validate_pricing_bounds
+        from internal.core.billing.pricing_guard import (
+            validate_per_call_bounds,
+            validate_pricing_bounds,
+        )
+
+        if pricing_mode == "per_call":
+            errors = validate_per_call_bounds(
+                payload,
+                min_margin_ratio=self._config_min_margin_ratio(),
+                peak_valley_enabled=peak_valley_enabled,
+            )
+            call_prices = (
+                "price_per_call",
+                "peak_price_per_call",
+                "valley_price_per_call",
+            )
+            if not any(self._decimal(payload.get(key)) > 0 for key in call_prices):
+                errors.append("单次计价至少需要配置一个售价（常规/峰档/谷档）")
+            if errors:
+                raise FailException(message="；".join(errors))
+            return
 
         errors = validate_pricing_bounds(
             payload,
@@ -324,6 +366,11 @@ class AdminModelPoolService:
             valley_input_cached_cost_per_1k_tokens=self._decimal(payload.get("valley_input_cached_cost_per_1k_tokens")),
             price_per_call=self._decimal(payload.get("price_per_call")),
             cost_per_call=self._decimal(payload.get("cost_per_call")),
+            pricing_mode=self._pricing_mode(payload),
+            peak_price_per_call=self._decimal(payload.get("peak_price_per_call")),
+            peak_cost_per_call=self._decimal(payload.get("peak_cost_per_call")),
+            valley_price_per_call=self._decimal(payload.get("valley_price_per_call")),
+            valley_cost_per_call=self._decimal(payload.get("valley_cost_per_call")),
             fallback_model_id=payload.get("fallback_model_id") or None,
             priority=int(payload.get("priority") or 0),
             embedding_dimension=embedding_dimension,
@@ -334,6 +381,7 @@ class AdminModelPoolService:
         )
         self._validate_pricing_payload(
             payload,
+            pricing_mode=self._pricing_mode(payload),
             peak_valley_enabled=self._bool(payload.get("peak_valley_enabled")),
             cache_pricing_enabled=self._bool(payload.get("cache_pricing_enabled")),
         )
@@ -412,6 +460,16 @@ class AdminModelPoolService:
             model.price_per_call = self._decimal(payload.get("price_per_call"))
         if "cost_per_call" in payload:
             model.cost_per_call = self._decimal(payload.get("cost_per_call"))
+        if "pricing_mode" in payload:
+            model.pricing_mode = self._pricing_mode(payload)
+        if "peak_price_per_call" in payload:
+            model.peak_price_per_call = self._decimal(payload.get("peak_price_per_call"))
+        if "peak_cost_per_call" in payload:
+            model.peak_cost_per_call = self._decimal(payload.get("peak_cost_per_call"))
+        if "valley_price_per_call" in payload:
+            model.valley_price_per_call = self._decimal(payload.get("valley_price_per_call"))
+        if "valley_cost_per_call" in payload:
+            model.valley_cost_per_call = self._decimal(payload.get("valley_cost_per_call"))
         if "max_input_tokens" in payload:
             model.max_input_tokens = int(payload.get("max_input_tokens") or 0)
         if "max_output_tokens" in payload:
@@ -466,6 +524,11 @@ class AdminModelPoolService:
         )
         self._validate_pricing_payload(
             payload,
+            pricing_mode=(
+                self._pricing_mode(payload)
+                if "pricing_mode" in payload
+                else (getattr(model, "pricing_mode", "token") or "token")
+            ),
             peak_valley_enabled=(
                 self._bool(payload.get("peak_valley_enabled"))
                 if "peak_valley_enabled" in payload
@@ -981,6 +1044,11 @@ class AdminModelPoolService:
             "valley_input_cached_cost_per_1k_tokens": f"{Decimal(str(model.valley_input_cached_cost_per_1k_tokens or 0)):.6f}",
             "price_per_call": f"{Decimal(str(model.price_per_call or 0)):.6f}",
             "cost_per_call": f"{Decimal(str(model.cost_per_call or 0)):.6f}",
+            "pricing_mode": str(getattr(model, "pricing_mode", "token") or "token"),
+            "peak_price_per_call": f"{Decimal(str(model.peak_price_per_call or 0)):.6f}",
+            "peak_cost_per_call": f"{Decimal(str(model.peak_cost_per_call or 0)):.6f}",
+            "valley_price_per_call": f"{Decimal(str(model.valley_price_per_call or 0)):.6f}",
+            "valley_cost_per_call": f"{Decimal(str(model.valley_cost_per_call or 0)):.6f}",
             "max_tokens": int((model.max_input_tokens or 0) + (model.max_output_tokens or 0)),
             "max_input_tokens": int(model.max_input_tokens or 0),
             "max_output_tokens": int(model.max_output_tokens or 0),

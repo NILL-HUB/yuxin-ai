@@ -1375,9 +1375,11 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 括号内为 `priority`（= 质量等级 ×10），降级按 priority 降序；统一售价 **0.02 元/次**，成本差异化（仅对账/毛利）。
 **统一售价理由**：用户不应感知后端用哪家搜索；算力粒度 1 算力=0.01 元，0.02 元与博查成本（0.0036→1 算力）留出可见毛利。
 
-- **按次计价（模型池一等能力，2026-10-10 落地）**：`price_per_call`/`cost_per_call`（元/次）；
+- **按次计价（模型池一等能力，2026-10-10 落地，2026-10-21 形态化）**：`pricing_mode='per_call'` + `price_per_call`/`cost_per_call`（元/次）；
   `PricingEngine` 按次分支（`billing_basis='per_call'`，Decimal 计算防浮点进位）；图片/视频/TTS/ASR/OCR
   等**模态模型同受益**（此前完全不计费，属既有成本漏洞；能力已就绪，价格数值待运营定档）。
+  单次形态同样支持谷峰：`peak_price_per_call` / `valley_price_per_call`（成本同理），未配置档位价回退常规价；
+  管理端在常规/单次之间切换后只展示当前形态，另一种形态价格保留但不参与计费。
 - **消息路径的按次计价（2026-10-19 修复）**：`BillingUsageAggregator` 此前只挑
   `token>0` 的事件、并「按 model_id 合并 token」结算 → 按次模型（尤其不回报 usage 的供应商）
   **完全不扣费**；即使有 token，多次调用也被压成 1 次。现改为：`model_tokens()` 记录

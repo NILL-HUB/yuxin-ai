@@ -1,11 +1,12 @@
 """定价引擎：系统内唯一计价入口。
 
-两种计价模式（同一入口，按数据自动选择）：
+两种计价模式（同一入口，按模型 `pricing_mode` 选择）：
 1. **按 token**（chat / embedding / rerank 等）：售价/成本列口径为 人民币元/1k token，
    扣费算力 = Σ tokens × 售价(元/1k) ÷ 1000 × credits_per_yuan（向上取整）；
 2. **按次**（image_generation / video_generation / tts / asr / ocr / web_search 等）：
-   `price_per_call > 0` 时生效，扣费算力 = price_per_call(元/次) × quantity × credits_per_yuan，
-   忽略 token 价格列；billing_basis='per_call'。
+   `pricing_mode='per_call'` 时生效（旧数据无该字段但 `price_per_call > 0` 仍兼容），
+   扣费算力 = price_per_call(元/次) × quantity × credits_per_yuan，忽略 token 价格列；
+   billing_basis='per_call'。开启谷峰时按峰/谷 `*_price_per_call` 取价，缺省回退常规价。
 
 模型未配置售价时回退全局汇率（credits_per_1k_tokens）作为兜底。
 """
@@ -134,18 +135,50 @@ class PricingEngine:
         credits_per_1k = self._config("credits_per_1k_tokens", self.DEFAULT_CREDITS_PER_1K)
         credits_per_yuan = self._config("credits_per_yuan", self.DEFAULT_CREDITS_PER_YUAN)
 
-        # 按次计价分支：price_per_call > 0 时忽略 token 价格列
-        # （按次形态模型：image/video/tts/asr/ocr；搜索供应商：web_search）
+        # 峰谷档位对 token / 单次两种形态都生效：先统一解析当前档位。
+        enabled_pv = bool(getattr(model, "peak_valley_enabled", False))
+        windows = getattr(model, "peak_windows", None) or []
+        if enabled_pv and windows:
+            tz_name = self._config_text("peak_valley_timezone", "Asia/Shanghai")
+        else:
+            tz_name = "Asia/Shanghai"
+        tier = self._resolve_price_tier(moment, windows, tz_name, enabled_pv)
+
+        # 按次计价分支：显式 pricing_mode=per_call 优先；旧数据（无模式且 price_per_call>0）
+        # 保持既有按次行为。单次同样支持峰/谷档，未配置档位价时回退常规价。
         # 全程用 Decimal 计算再取整：浮点会引入误差导致 ceil 多进位
         # （如 0.1×3×100 浮点得 30.000000000000004 → ceil 成 31）。
-        if model is not None:
-            price_dec = Decimal(str(getattr(model, "price_per_call", 0) or 0))
-            if price_dec > 0:
+        pricing_mode = str(getattr(model, "pricing_mode", "") or "").strip().lower()
+        flat_call_price = Decimal(str(getattr(model, "price_per_call", 0) or 0))
+        is_per_call = pricing_mode == "per_call" or (
+            not pricing_mode and flat_call_price > 0
+        )
+        if model is not None and is_per_call:
+            def _call_col(kind: str) -> Decimal:
+                flat = Decimal(str(getattr(model, f"{kind}_per_call", 0) or 0))
+                if enabled_pv and tier == "peak":
+                    return (
+                        Decimal(str(getattr(model, f"peak_{kind}_per_call", 0) or 0))
+                        or flat
+                    )
+                if enabled_pv and tier == "valley":
+                    return (
+                        Decimal(str(getattr(model, f"valley_{kind}_per_call", 0) or 0))
+                        or flat
+                    )
+                return flat
+
+            price_dec = _call_col("price")
+            cost_dec = _call_col("cost")
+            if price_dec > 0 or cost_dec > 0:
                 qty = max(int(quantity or 1), 1)
-                cost_dec = Decimal(str(getattr(model, "cost_per_call", 0) or 0))
                 cpy = Decimal(str(credits_per_yuan))
-                sell_call = int((price_dec * qty * cpy).to_integral_value(rounding=ROUND_CEILING))
-                cost_call = int((cost_dec * qty * cpy).to_integral_value(rounding=ROUND_CEILING))
+                sell_call = int(
+                    (price_dec * qty * cpy).to_integral_value(rounding=ROUND_CEILING)
+                )
+                cost_call = int(
+                    (cost_dec * qty * cpy).to_integral_value(rounding=ROUND_CEILING)
+                )
                 plan = BillingPlan(
                     sell_credits=max(sell_call, 0),
                     cost_credits=max(cost_call, 0),
@@ -153,25 +186,20 @@ class PricingEngine:
                     billing_basis="per_call",
                     quantity=qty,
                     unit=_per_call_unit(getattr(model, "model_type", None)),
+                    price_tier=tier,
                 )
                 logger.info(
-                    "pricing_engine per_call model_id=%s quantity=%d unit=%s "
+                    "pricing_engine per_call model_id=%s quantity=%d unit=%s tier=%s "
                     "sell_credits=%d cost_credits=%d",
-                    model_id or "", qty, plan.unit, plan.sell_credits, plan.cost_credits,
+                    model_id or "", qty, plan.unit, tier,
+                    plan.sell_credits, plan.cost_credits,
                 )
                 return plan
 
-        enabled_pv = bool(getattr(model, "peak_valley_enabled", False))
         enabled_cache = bool(getattr(model, "cache_pricing_enabled", False))
         if not enabled_cache:
             cached_input_tokens = 0
         input_tokens = max(input_tokens - cached_input_tokens, 0)  # 剩余为未命中
-        windows = getattr(model, "peak_windows", None) or []
-        if enabled_pv and windows:
-            tz_name = self._config_text("peak_valley_timezone", "Asia/Shanghai")
-        else:
-            tz_name = "Asia/Shanghai"
-        tier = self._resolve_price_tier(moment, windows, tz_name, enabled_pv)
 
         fallback = BillingPlan(
             sell_credits=0, cost_credits=0, margin_credits=0, billing_basis="global_rate",

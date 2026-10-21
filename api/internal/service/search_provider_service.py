@@ -82,6 +82,7 @@ def ensure_provider_rows() -> int:
                 priority=int(Decimal(quality) * 10),
                 price_per_call=Decimal(SEARCH_SELL_PRICE_PER_CALL),
                 cost_per_call=Decimal(cost or "0"),
+                pricing_mode="per_call",
                 max_tokens=0,
                 max_input_tokens=0,
                 max_output_tokens=0,

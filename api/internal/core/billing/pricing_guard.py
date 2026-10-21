@@ -138,6 +138,35 @@ def _windows_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool
     return False
 
 
+def validate_per_call_bounds(
+    fields: dict[str, Any], *,
+    min_margin_ratio,
+    peak_valley_enabled: bool,
+) -> list[str]:
+    """单次计价（元/次）双界校验：售价 ≥ 成本 × (1 + min_margin_ratio)。
+
+    峰谷开启时同时校验峰档/谷档；未开启只校验常规。售价为 0 视为未配置（不校验）。
+    """
+    errors: list[str] = []
+    margin = _d(min_margin_ratio, Decimal("0.1")) or Decimal("0.1")
+    tiers = (
+        (("peak_", "峰档"), ("valley_", "谷档"))
+        if peak_valley_enabled
+        else ()
+    ) + (("", "常规"),)
+    for prefix, label in tiers:
+        sell = _d(fields.get(f"{prefix}price_per_call"))
+        cost = _d(fields.get(f"{prefix}cost_per_call"))
+        if sell <= 0 or cost <= 0:
+            continue
+        if sell < cost * (Decimal("1") + margin):
+            errors.append(
+                f"{label} 单次售价 {sell} 元/次 低于成本 "
+                f"{cost}×{Decimal('1') + margin}，将亏损"
+            )
+    return errors
+
+
 def validate_peak_windows(windows: list) -> list[str]:
     """校验峰谷时段窗口列表，返回中文错误列表；空列表=通过。
 

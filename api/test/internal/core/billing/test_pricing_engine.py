@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -478,3 +479,33 @@ def test_plan_usage_per_call_unit_defaults_to_call():
     engine = _engine(model=_call_model(model_type="some_new_type"))
     plan = engine.plan_usage("x-1", input_tokens=0, output_tokens=0)
     assert plan.unit == "call"
+
+
+def test_plan_usage_per_call_peak_valley_prices():
+    """按次计价同样支持峰谷：显式 pricing_mode=per_call 时按档位取价。"""
+    model = _call_model(price_per_call=Decimal("0.010000"), cost_per_call=Decimal("0.003600"))
+    model.pricing_mode = "per_call"
+    model.peak_valley_enabled = True
+    model.peak_windows = [{"days": "0-6", "start": "09:00", "end": "18:00"}]
+    model.peak_price_per_call = Decimal("0.020000")
+    model.peak_cost_per_call = Decimal("0.010000")
+    model.valley_price_per_call = Decimal("0.005000")
+    model.valley_cost_per_call = Decimal("0.002000")
+    engine = _engine(model=model)
+
+    peak = engine.plan_usage(
+        "s-1", input_tokens=0, output_tokens=0,
+        moment=datetime(2026, 8, 31, 2, 0, tzinfo=UTC),
+    )
+    assert peak.billing_basis == "per_call"
+    assert peak.price_tier == "peak"
+    assert peak.sell_credits == 2  # 0.02 × 100
+    assert peak.cost_credits == 1
+
+    valley = engine.plan_usage(
+        "s-1", input_tokens=0, output_tokens=0,
+        moment=datetime(2026, 8, 31, 12, 0, tzinfo=UTC),
+    )
+    assert valley.price_tier == "valley"
+    assert valley.sell_credits == 1  # 0.005 × 100 = 0.5 → ceil 1
+

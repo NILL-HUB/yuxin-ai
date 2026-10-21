@@ -37,7 +37,10 @@
 - 模型类型（model_type，含上下文无关/长上下文等分类）。
 - 支持模态。
 - 上下文长度。
-- 输入 / 输出价格。
+- 输入 / 输出价格（token 形态）。
+- 按次价格（单次形态）：`price_per_call` / `cost_per_call`（元/次）。
+- 计价形态（`pricing_mode`）：`token`（常规，按 token）/ `per_call`（单次，按次）二选一；显式字段，不再按 `model_type` 或价格推断。切换后另一形态的价格列保留但不参与计费，管理端只展示当前形态。
+- 谷峰计价：`peak_valley_enabled` + `peak_windows` **对两种形态都生效**。token 形态用 `peak_/valley_{input,output,cached}_{price,cost}_per_1k_tokens`；单次形态用 `peak_/valley_{price,cost}_per_call`，未配置档位价时回退常规 `price_per_call` / `cost_per_call`。
 - 速率限制。
 - 健康状态。
 - 优先级与默认 fallback。

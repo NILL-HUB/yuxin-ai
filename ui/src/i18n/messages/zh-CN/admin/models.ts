@@ -73,10 +73,15 @@ export default  {
         embeddingDimension: '向量维度',
       },
       groups: {
+        pricingModeTitle: '计价形态',
+        pricingModeDesc: '常规按 Token 计价；单次按每次调用计价。两种形态都可开启谷峰，按峰/谷档取价；切换后另一形态的价格不参与计费。',
+        pricingModeLabel: '计价方式',
+        pricingModeToken: '常规（按 Token）',
+        pricingModePerCall: '单次（按次）',
         sellPrice: '销售定价与成本基准（售价 元/M · 成本 元/M）',
         perCallPrice: '按次计价（售价 元/次 · 成本 元/次）',
         perCallPriceDesc:
-          '按次形态模型（图片/视频/语音等）与搜索供应商（web_search）按每次调用计费；售价为用户每次消耗的人民币金额，成本仅用于对账与毛利',
+          '单次形态按元/次计费；售价为用户每次消耗的人民币金额，成本仅用于对账与毛利。切换为单次后，Token 价格列不参与计费。',
         sellPriceDesc:
           '售价为用户每 M token 消耗的人民币金额（含毛利）；成本为每 M token 实际成本（元），仅用于对账与毛利、不参与用户扣费',
         costBase: '成本基准',
@@ -91,6 +96,8 @@ export default  {
           '已设置输入/输出售价，此兜底单价不参与计费（售价缺失的维度才会回退到它）',
         peakValleyInlineHint:
           '该模型已启用谷峰定价：售价与成本按下方「峰档/谷档」分别设置（售价与成本均为 元/M）。',
+        peakValleyInlineHintPerCall:
+          '该模型按单次计价：下方「峰档/谷档」售价与成本均为 元/次。',
       },
       pricingMode: {
         title: '定价模式',

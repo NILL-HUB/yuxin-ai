@@ -74,10 +74,15 @@ export default  {
         embeddingDimension: 'Embedding Dimension',
       },
       groups: {
+        pricingModeTitle: 'Pricing Basis',
+        pricingModeDesc: 'Regular bills per token; per-call bills per invocation. Both support peak/valley tiers; the other basis price columns are ignored after switching.',
+        pricingModeLabel: 'Pricing basis',
+        pricingModeToken: 'Regular (per token)',
+        pricingModePerCall: 'Per call',
         sellPrice: 'Sell price & cost base (sell CNY/M · cost CNY/M)',
         perCallPrice: 'Per-call pricing (sell CNY/call · cost CNY/call)',
         perCallPriceDesc:
-          'Per-call models (image/video/audio generation, etc.) and search providers (web_search) are billed per call; sell price is charged per call, cost is used for reconciliation and margin only',
+          'Billed per call in CNY; sell price is charged per call, cost is used for reconciliation and margin only. Token price columns are ignored in per-call mode.',
         sellPriceDesc:
           'Sell price is the CNY charged per M tokens (includes margin); cost is the actual per-M cost in CNY, used for reconciliation and margin only, never charged to users',
         costBase: 'Cost Base',
@@ -93,6 +98,8 @@ export default  {
           'Input/output sell prices are set, so this fallback price is not used for billing (only dimensions missing a sell price fall back to it)',
         peakValleyInlineHint:
           'This model uses peak/valley pricing: set sell price and cost per peak/valley tier below (sell price and cost are both in CNY/M).',
+        peakValleyInlineHintPerCall:
+          'This model is billed per call: the peak/valley sell prices and costs below are in CNY/call.',
       },
       pricingMode: {
         title: 'Pricing Mode',

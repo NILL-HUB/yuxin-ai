@@ -6,6 +6,7 @@ from internal.core.billing.pricing_guard import (
     price_key_for,
     suggest_sell_prices,
     validate_peak_windows,
+    validate_per_call_bounds,
     validate_pricing_bounds,
 )
 
@@ -233,3 +234,22 @@ def test_build_pricing_preview_cap_warning_with_official():
     )
     assert out["suggestions"]["input_price_per_1k_tokens"] == "0.026000"
     assert any("官方" in w and "贵" in w for w in out["warnings"])
+
+def test_validate_per_call_bounds_rejects_loss_making_peak():
+    errors = validate_per_call_bounds(
+        {
+            "peak_price_per_call": Decimal("0.005"),
+            "peak_cost_per_call": Decimal("0.010"),
+        },
+        min_margin_ratio=Decimal("0.1"),
+        peak_valley_enabled=True,
+    )
+    assert any("峰档" in e and "单次售价" in e for e in errors)
+
+
+def test_validate_per_call_bounds_allows_profitable_flat():
+    assert validate_per_call_bounds(
+        {"price_per_call": Decimal("0.020"), "cost_per_call": Decimal("0.010")},
+        min_margin_ratio=Decimal("0.1"),
+        peak_valley_enabled=False,
+    ) == []

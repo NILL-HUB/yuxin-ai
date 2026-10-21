@@ -48,6 +48,11 @@ type ModelRecord = {
   embedding_dimension?: number
   price_per_call?: string
   cost_per_call?: string
+  pricing_mode?: string
+  peak_price_per_call?: string
+  peak_cost_per_call?: string
+  valley_price_per_call?: string
+  valley_cost_per_call?: string
   peak_valley_enabled?: boolean
   cache_pricing_enabled?: boolean
   peak_windows?: string
@@ -107,10 +112,6 @@ const COMPATIBLE_APIS = ['openai', 'claude']
 // 无上下文概念的模型类型：不展示也不校验 max_tokens
 const CONTEXT_LESS_MODEL_TYPES = [
   'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'visual_embedding', 'web_search',
-]
-// 按次计价形态：展示 price_per_call / cost_per_call（元/次），忽略 token 价格列
-const PER_CALL_MODEL_TYPES = [
-  'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'web_search',
 ]
 // 上下文长度预设值，点击即填入；同时支持手动输入自定义值
 const MAX_TOKENS_PRESETS = [
@@ -238,6 +239,11 @@ const modelForm = ref({
   // 不参与 PRICING_FIELD_KEYS 的 /M→/1k 换算，原值提交。
   price_per_call: 0,
   cost_per_call: 0,
+  pricing_mode: 'token',
+  peak_price_per_call: 0,
+  peak_cost_per_call: 0,
+  valley_price_per_call: 0,
+  valley_cost_per_call: 0,
   model_type: 'chat',
   compatible_api: 'openai',
   embedding_dimension: 0,
@@ -266,9 +272,22 @@ const formPricingDimOf = (form: typeof modelForm.value, kind: 'price' | 'cost', 
   return Number((form as unknown as Record<string, string>)[`${dim}_${suffix}_per_1k_tokens`] || 0)
 }
 const MARGIN_RATIO = 3
-// 毛利预览：参考用量 3:1（3000 输入 + 1000 输出），售价与成本同为 /M 元，同单位直减（元）
+const formCallPricingOf = (form: typeof modelForm.value) => {
+  const flatSell = Number(form.price_per_call || 0)
+  const flatCost = Number(form.cost_per_call || 0)
+  if (!form.peak_valley_enabled) return { sell: flatSell, cost: flatCost }
+  return {
+    sell: Number(form.peak_price_per_call || 0) || Number(form.valley_price_per_call || 0) || flatSell,
+    cost: Number(form.peak_cost_per_call || 0) || Number(form.valley_cost_per_call || 0) || flatCost,
+  }
+}
+// 毛利预览：常规按 3:1 token 用量；单次按一次调用售价-成本
 const marginPreview = computed(() => {
   const f = modelForm.value
+  if (f.pricing_mode === 'per_call') {
+    const { sell, cost } = formCallPricingOf(f)
+    return sell > 0 ? sell - cost : null
+  }
   const sellIn = formPricingDimOf(f, 'price', 'input')
   const sellOut = formPricingDimOf(f, 'price', 'output')
   const costIn = formPricingDimOf(f, 'cost', 'input')
@@ -280,6 +299,10 @@ const marginPreview = computed(() => {
 })
 const marginPercent = computed(() => {
   const f = modelForm.value
+  if (f.pricing_mode === 'per_call') {
+    const { sell, cost } = formCallPricingOf(f)
+    return sell > 0 ? ((sell - cost) / sell) * 100 : 0
+  }
   const sellIn = formPricingDimOf(f, 'price', 'input')
   const sellOut = formPricingDimOf(f, 'price', 'output')
   const sell = sellIn * MARGIN_RATIO + sellOut
@@ -321,6 +344,16 @@ const pricingDimOf = (record: ModelRecord, kind: 'price' | 'cost', dim: 'input' 
 
 // 参考毛利率：取峰档售价/成本（保守口径），参考用量 3:1 权重；返回（利润 ÷ 售价 × 100）的百分数
 const marginOf = (record: ModelRecord) => {
+  if (pricingModeOf(record) === 'per_call') {
+    const sellCall = toBool(record.peak_valley_enabled)
+      ? (num(record.peak_price_per_call) || num(record.price_per_call))
+      : num(record.price_per_call)
+    const costCall = toBool(record.peak_valley_enabled)
+      ? (num(record.peak_cost_per_call) || num(record.cost_per_call))
+      : num(record.cost_per_call)
+    if (sellCall <= 0) return costCall > 0 ? -100 : 0
+    return ((sellCall - costCall) / sellCall) * 100
+  }
   const { peak: costIn } = pricingDimOf(record, 'cost', 'input')
   const { peak: costOut } = pricingDimOf(record, 'cost', 'output')
   const { peak: sellIn } = pricingDimOf(record, 'price', 'input')
@@ -676,9 +709,41 @@ const applyPricingSuggest = () => {
 type PricingLine = { label: string; sell: string; cost: string; tone: 'peak' | 'valley' | 'flat' }
 const num = (v?: string): number => Number(v || 0)
 const fmtM = (v?: string): string => perKToPerM(v)
+const fmtCall = (v?: string): string => `${Number(v || 0).toFixed(6)}/次`
+const pricingModeOf = (model: ModelRecord): 'token' | 'per_call' =>
+  String(model.pricing_mode || (num(model.price_per_call) > 0 ? 'per_call' : 'token')) === 'per_call'
+    ? 'per_call'
+    : 'token'
+const handlePricingModeChange = () => {
+  if (modelForm.value.pricing_mode === 'per_call') {
+    modelForm.value.cache_pricing_enabled = false
+  }
+}
 const pricingBlockOf = (model: ModelRecord): { lines: PricingLine[]; cached: { sell: string; cost: string } | null } => {
   const lines: PricingLine[] = []
   let cached: { sell: string; cost: string } | null = null
+  // 单次计价：元/次，峰谷开启时按峰/谷档展示；未配置档位回退常规价
+  if (pricingModeOf(model) === 'per_call') {
+    const flatSell = num(model.price_per_call)
+    const flatCost = num(model.cost_per_call)
+    if (toBool(model.peak_valley_enabled)) {
+      const peakSell = num(model.peak_price_per_call) || flatSell
+      const peakCost = num(model.peak_cost_per_call) || flatCost
+      const valleySell = num(model.valley_price_per_call) || flatSell
+      const valleyCost = num(model.valley_cost_per_call) || flatCost
+      if (peakSell > 0 || peakCost > 0) {
+        lines.push({ label: '峰', sell: fmtCall(String(peakSell)), cost: fmtCall(String(peakCost)), tone: 'peak' })
+      }
+      if (valleySell > 0 || valleyCost > 0) {
+        lines.push({ label: '谷', sell: fmtCall(String(valleySell)), cost: fmtCall(String(valleyCost)), tone: 'valley' })
+      }
+      return { lines, cached: null }
+    }
+    if (flatSell > 0 || flatCost > 0) {
+      lines.push({ label: '常规', sell: fmtCall(String(flatSell)), cost: fmtCall(String(flatCost)), tone: 'flat' })
+    }
+    return { lines, cached: null }
+  }
   const cacheOn = toBool(model.cache_pricing_enabled)
   if (toBool(model.peak_valley_enabled)) {
     const peakSell = fmtM(model.peak_input_price_per_1k_tokens) + '/' + fmtM(model.peak_output_price_per_1k_tokens)
@@ -848,6 +913,11 @@ const openCreateModel = () => {
     priority: 0,
     price_per_call: 0,
     cost_per_call: 0,
+    pricing_mode: 'token',
+    peak_price_per_call: 0,
+    peak_cost_per_call: 0,
+    valley_price_per_call: 0,
+    valley_cost_per_call: 0,
     model_type: 'chat',
     compatible_api: 'openai',
     embedding_dimension: 0,
@@ -896,6 +966,14 @@ const openEditModel = (model: ModelRecord) => {
     priority: model.priority ?? 0,
     price_per_call: Number(model.price_per_call || 0) || 0,
     cost_per_call: Number(model.cost_per_call || 0) || 0,
+    pricing_mode: String(
+      model.pricing_mode
+        || (Number(model.price_per_call || 0) > 0 ? 'per_call' : 'token'),
+    ),
+    peak_price_per_call: Number(model.peak_price_per_call || 0) || 0,
+    peak_cost_per_call: Number(model.peak_cost_per_call || 0) || 0,
+    valley_price_per_call: Number(model.valley_price_per_call || 0) || 0,
+    valley_cost_per_call: Number(model.valley_cost_per_call || 0) || 0,
     model_type: model.model_type || 'chat',
     compatible_api: model.compatible_api || 'openai',
     embedding_dimension: Number(model.embedding_dimension || 0),
@@ -918,12 +996,24 @@ const submitModel = async () => {
       payload.max_input_tokens = 0
       payload.max_output_tokens = 0
     }
-    // 表单内价格口径为 /M tokens：提交前统一 ÷1000 换算回 /1k，再转为字符串数字；开关转 'true'/'false'
+    payload.pricing_mode = modelForm.value.pricing_mode
+    payload.peak_valley_enabled = modelForm.value.peak_valley_enabled ? 'true' : 'false'
+    // 单次价格为元/次，原值提交；缓存仅 token 形态使用
+    ;[
+      'price_per_call', 'cost_per_call',
+      'peak_price_per_call', 'peak_cost_per_call',
+      'valley_price_per_call', 'valley_cost_per_call',
+    ].forEach((key) => {
+      payload[key] = stringifyPriceField(payload[key])
+    })
+    payload.cache_pricing_enabled = modelForm.value.pricing_mode === 'per_call'
+      ? 'false'
+      : (modelForm.value.cache_pricing_enabled ? 'true' : 'false')
+    // 表单内 token 价格口径为 /M：无论当前形态都 ÷1000 换算回 /1k，
+    // 避免单次形态保存时把隐藏的 token 价按 /M 原值写入（放大 1000 倍）。
     ;[...PRICING_FIELD_KEYS, ...FLAT_PRICE_FIELD_KEYS].forEach((key) => {
       payload[key] = stringifyPriceField(perMToPerK(payload[key]))
     })
-    payload.peak_valley_enabled = modelForm.value.peak_valley_enabled ? 'true' : 'false'
-    payload.cache_pricing_enabled = modelForm.value.cache_pricing_enabled ? 'true' : 'false'
     if (modelEditMode.value) {
       await updateModel(editingModelId.value, payload)
       Message.success(t('admin.models.messages.modelUpdated'))
@@ -1400,7 +1490,17 @@ onMounted(() => {
         <a-form-item :label="t('admin.models.columns.capabilities')" field="capabilities">
           <a-input-tag v-model="modelForm.capabilities" :placeholder="t('admin.models.modelModal.placeholders.capabilities')" allow-clear />
         </a-form-item>
-        <div v-if="PER_CALL_MODEL_TYPES.includes(modelForm.model_type)" class="form-group">
+        <div class="form-group">
+          <h4 class="form-group-title">{{ t('admin.models.groups.pricingModeTitle') }}</h4>
+          <p class="form-group-desc">{{ t('admin.models.groups.pricingModeDesc') }}</p>
+          <a-form-item :label="t('admin.models.groups.pricingModeLabel')" field="pricing_mode">
+            <a-radio-group v-model="modelForm.pricing_mode" @change="handlePricingModeChange">
+              <a-radio value="token">{{ t('admin.models.groups.pricingModeToken') }}</a-radio>
+              <a-radio value="per_call">{{ t('admin.models.groups.pricingModePerCall') }}</a-radio>
+            </a-radio-group>
+          </a-form-item>
+        </div>
+        <div v-if="modelForm.pricing_mode === 'per_call' && !modelForm.peak_valley_enabled" class="form-group">
           <h4 class="form-group-title">{{ t('admin.models.groups.perCallPrice') }}</h4>
           <p class="form-group-desc">{{ t('admin.models.groups.perCallPriceDesc') }}</p>
           <div class="pricing-grid">
@@ -1418,7 +1518,10 @@ onMounted(() => {
             </div>
           </div>
         </div>
-        <div v-if="!modelForm.peak_valley_enabled" class="form-group">
+        <div
+          v-if="modelForm.pricing_mode === 'token' && !modelForm.peak_valley_enabled"
+          class="form-group"
+        >
           <h4 class="form-group-title">{{ t('admin.models.groups.sellPrice') }}</h4>
           <p class="form-group-desc">{{ t('admin.models.groups.sellPriceDesc') }}</p>
           <div class="pricing-grid">
@@ -1465,7 +1568,13 @@ onMounted(() => {
           </template>
         </div>
         <a-alert v-if="modelForm.peak_valley_enabled" type="info" show-icon class="mb-2">
-          {{ t('admin.models.groups.peakValleyInlineHint') }}
+          {{
+            t(
+              modelForm.pricing_mode === 'per_call'
+                ? 'admin.models.groups.peakValleyInlineHintPerCall'
+                : 'admin.models.groups.peakValleyInlineHint',
+            )
+          }}
         </a-alert>
         <a-alert v-if="marginPreview !== null" :type="marginPercent >= 0 ? 'success' : 'warning'" show-icon>
           <a-tooltip :content="t('admin.models.groups.marginTooltip', { margin: formatSigned(marginPreview) })">
@@ -1476,12 +1585,17 @@ onMounted(() => {
           <h4 class="form-group-title">{{ t('admin.models.pricingMode.title') }}</h4>
           <p class="form-group-desc">{{ t('admin.models.pricingMode.desc') }}</p>
           <a-form-item :label="t('admin.models.pricingMode.radioLabel')" field="peak_valley_enabled">
-            <a-radio-group v-model="modelForm.peak_valley_enabled">
+            <a-radio-group v-model="modelForm.peak_valley_enabled" class="peak-valley-switch">
               <a-radio :value="false">{{ t('admin.models.pricingMode.radio.regular') }}</a-radio>
               <a-radio :value="true">{{ t('admin.models.pricingMode.radio.peakValley') }}</a-radio>
             </a-radio-group>
           </a-form-item>
-          <a-form-item :label="t('admin.models.pricingMode.cacheSplit')" :tooltip="t('admin.models.pricingMode.cacheSplitTooltip')" field="cache_pricing_enabled">
+          <a-form-item
+            v-if="modelForm.pricing_mode === 'token'"
+            :label="t('admin.models.pricingMode.cacheSplit')"
+            :tooltip="t('admin.models.pricingMode.cacheSplitTooltip')"
+            field="cache_pricing_enabled"
+          >
             <a-switch v-model="modelForm.cache_pricing_enabled" class="cache-split-switch" />
           </a-form-item>
 
@@ -1552,6 +1666,7 @@ onMounted(() => {
                 </div>
               </div>
             </a-form-item>
+            <template v-if="modelForm.pricing_mode === 'token'">
             <h5 class="form-subgroup-title flex items-center gap-1.5">
               <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
               {{ t('admin.models.pricingMode.peakTitle') }}
@@ -1641,9 +1756,56 @@ onMounted(() => {
               </div>
             </div>
           </template>
-          <a-button type="outline" class="mt-2" :loading="pricingPreviewLoading" @click="openPricingSuggest">{{ t('admin.models.pricingMode.applySuggest') }}</a-button>
+            <template v-else>
+              <h5 class="form-subgroup-title flex items-center gap-1.5">
+                <a-tag size="small" color="purple">{{ t('admin.models.pricingMode.peakTagLabel') }}</a-tag>
+                {{ t('admin.models.pricingMode.peakTitle') }}
+              </h5>
+              <div class="pricing-grid">
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+                  <a-input-number v-model="modelForm.peak_price_per_call" name="peak_price_per_call" :min="0" :precision="6" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+                  <a-input-number v-model="modelForm.peak_cost_per_call" name="peak_cost_per_call" :min="0" :precision="6" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+              </div>
+              <h5 class="form-subgroup-title flex items-center gap-1.5">
+                <a-tag size="small">{{ t('admin.models.pricingMode.valleyTagLabel') }}</a-tag>
+                {{ t('admin.models.pricingMode.valleyTitle') }}
+              </h5>
+              <div class="pricing-grid">
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.fields.pricePerCall') }}</div>
+                  <a-input-number v-model="modelForm.valley_price_per_call" name="valley_price_per_call" :min="0" :precision="6" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+                <div class="pricing-cell">
+                  <div class="pricing-cell-label">{{ t('admin.models.fields.costPerCall') }}</div>
+                  <a-input-number v-model="modelForm.valley_cost_per_call" name="valley_cost_per_call" :min="0" :precision="6" class="w-full">
+                    <template #prefix><span class="text-gray-400">¥</span></template>
+                  </a-input-number>
+                </div>
+              </div>
+            </template>
+          </template>
+          <a-button
+            v-if="modelForm.pricing_mode === 'token'"
+            type="outline"
+            class="mt-2"
+            :loading="pricingPreviewLoading"
+            @click="openPricingSuggest"
+          >
+            {{ t('admin.models.pricingMode.applySuggest') }}
+          </a-button>
         </div>
-        <div v-if="!modelForm.peak_valley_enabled" class="form-group">
+        <div v-if="!modelForm.peak_valley_enabled && modelForm.pricing_mode === 'token'" class="form-group">
           <h4 class="form-group-title">{{ t('admin.models.groups.fallback') }}</h4>
           <p class="form-group-desc">{{ t('admin.models.groups.fallbackDesc') }}</p>
           <a-alert v-if="splitSellPriceActive" type="info" show-icon class="mb-2">{{ t('admin.models.groups.fallbackInactiveAlert') }}</a-alert>

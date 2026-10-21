@@ -39,6 +39,11 @@ def _ensure_provider_schema(db):
 
 
 _NEW_PRICING_COLUMNS = [
+    ("pricing_mode", "VARCHAR(16) NOT NULL DEFAULT 'token'"),
+    ("peak_price_per_call", "NUMERIC NOT NULL DEFAULT 0"),
+    ("peak_cost_per_call", "NUMERIC NOT NULL DEFAULT 0"),
+    ("valley_price_per_call", "NUMERIC NOT NULL DEFAULT 0"),
+    ("valley_cost_per_call", "NUMERIC NOT NULL DEFAULT 0"),
     ("peak_valley_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
     ("cache_pricing_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
     ("peak_windows", "TEXT NOT NULL DEFAULT '[]'"),
@@ -281,3 +286,86 @@ class TestAdminModelPoolPeakValleyPricing:
         })
         assert updated["peak_valley_enabled"] == "false"
         assert len(json.loads(updated["peak_windows"])) == 2
+
+class TestAdminModelPoolPerCallPricing:
+    def test_create_per_call_infers_mode_and_roundtrips_flat_price(self, model_pool_db):
+        """未显式传 pricing_mode 时，按 price_per_call>0 兼容推断为 per_call。"""
+        _ensure_new_pricing_columns(model_pool_db)
+        _seed_provider(model_pool_db)
+        service = AdminModelPoolService(session=model_pool_db.session)
+
+        created = service.create_model({
+            "provider": "openai",
+            "model_name": "call-flat",
+            "price_per_call": "0.200000",
+            "cost_per_call": "0.100000",
+            "input_price_per_1k_tokens": "9.000000",
+        })
+
+        assert created["pricing_mode"] == "per_call"
+        assert created["price_per_call"] == "0.200000"
+        assert created["cost_per_call"] == "0.100000"
+        raw = model_pool_db.session.query(ModelPoolConfig).filter(
+            ModelPoolConfig.id == UUID(created["id"])
+        ).one()
+        assert raw.pricing_mode == "per_call"
+
+    def test_update_per_call_peak_valley_roundtrips(self, model_pool_db):
+        _ensure_new_pricing_columns(model_pool_db)
+        _seed_provider(model_pool_db)
+        service = AdminModelPoolService(session=model_pool_db.session)
+        created = service.create_model({
+            "provider": "openai",
+            "model_name": "call-pv",
+            "pricing_mode": "per_call",
+            "price_per_call": "0.200000",
+            "cost_per_call": "0.100000",
+        })
+
+        updated = service.update_model(UUID(created["id"]), {
+            "pricing_mode": "per_call",
+            "peak_valley_enabled": "true",
+            "peak_windows": json.dumps([
+                {"days": "0-6", "start": "09:00", "end": "18:00"},
+            ]),
+            "peak_price_per_call": "0.300000",
+            "peak_cost_per_call": "0.100000",
+            "valley_price_per_call": "0.150000",
+            "valley_cost_per_call": "0.100000",
+        })
+
+        assert updated["pricing_mode"] == "per_call"
+        assert updated["peak_price_per_call"] == "0.300000"
+        assert updated["peak_cost_per_call"] == "0.100000"
+        assert updated["valley_price_per_call"] == "0.150000"
+        assert updated["valley_cost_per_call"] == "0.100000"
+        assert json.loads(updated["peak_windows"]) == [
+            {"days": "0-6", "start": "09:00", "end": "18:00"},
+        ]
+
+    def test_rejects_per_call_price_below_cost_or_missing_price(self, model_pool_db):
+        _ensure_new_pricing_columns(model_pool_db)
+        _seed_provider(model_pool_db)
+        service = AdminModelPoolService(session=model_pool_db.session)
+
+        with pytest.raises(FailException) as exc:
+            service.create_model({
+                "provider": "openai",
+                "model_name": "call-loss",
+                "pricing_mode": "per_call",
+                "price_per_call": "0.100000",
+                "cost_per_call": "0.200000",
+            })
+        assert "低于成本" in str(exc.value)
+
+        with pytest.raises(FailException) as exc:
+            service.create_model({
+                "provider": "openai",
+                "model_name": "call-empty",
+                "pricing_mode": "per_call",
+            })
+        assert "至少需要配置一个售价" in str(exc.value)
+
+        assert model_pool_db.session.query(ModelPoolConfig).filter(
+            ModelPoolConfig.model_name.in_(["call-loss", "call-empty"])
+        ).count() == 0

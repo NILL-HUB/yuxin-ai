@@ -334,7 +334,7 @@ describe('ModelsView', () => {
     expect(wrapper.find('input[name="valley_input_price_per_1k_tokens"]').exists()).toBe(false)
     expect(wrapper.find('.window-row').exists()).toBe(false)
 
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     expect(wrapper.find('.window-row').exists()).toBe(true)
@@ -388,7 +388,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '新建模型').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     const state = (wrapper.vm as unknown as { modelForm: { peak_windows: string } }).modelForm
@@ -407,7 +407,7 @@ describe('ModelsView', () => {
     const state = (wrapper.vm as unknown as { modelForm: { peak_windows: string } }).modelForm
     expect(state.peak_windows).toBe(JSON.stringify(existing))
 
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     expect(state.peak_windows).toBe(JSON.stringify(existing))
@@ -419,7 +419,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '新建模型').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     const state = (wrapper.vm as unknown as { modelForm: { peak_windows: string } }).modelForm
@@ -449,7 +449,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '新建模型').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     const state = (wrapper.vm as unknown as { modelForm: { peak_windows: string } }).modelForm
@@ -475,7 +475,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '新建模型').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     const state = (wrapper.vm as unknown as { modelForm: { peak_windows: string } }).modelForm
@@ -494,7 +494,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '编辑').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     expect(wrapper.text()).toContain('峰谷时段格式无法解析，已按空处理')
@@ -516,7 +516,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '新建模型').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     await buttonByText(wrapper, '自动定价助手').trigger('click')
@@ -557,7 +557,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '新建模型').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     await buttonByText(wrapper, '自动定价助手').trigger('click')
@@ -585,7 +585,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '新建模型').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     await buttonByText(wrapper, '自动定价助手').trigger('click')
@@ -702,7 +702,7 @@ describe('ModelsView', () => {
 
     await buttonByText(wrapper, '编辑').trigger('click')
     await nextTick()
-    await wrapper.find('.price-mode-switch input').setValue(true)
+    await wrapper.find('.peak-valley-switch input').setValue(true)
     await nextTick()
 
     await buttonByText(wrapper, '自动定价助手').trigger('click')

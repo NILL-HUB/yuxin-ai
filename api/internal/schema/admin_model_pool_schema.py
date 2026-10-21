@@ -67,6 +67,12 @@ class CreateAdminModelReq(Form):
     # 按次计价（元/次）：按次形态模型（image/video/tts/asr/ocr）与搜索供应商（web_search）
     price_per_call = StringField("price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     cost_per_call = StringField("cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    # 计价形态：token（常规，按 token）/ per_call（单次）；单次同样支持峰/谷档
+    pricing_mode = StringField("pricing_mode", default="token", validators=[Optional(), AnyOf(["token", "per_call"])])
+    peak_price_per_call = StringField("peak_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    peak_cost_per_call = StringField("peak_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    valley_price_per_call = StringField("valley_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    valley_cost_per_call = StringField("valley_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     # embedding_dimension 由后端自动探测（调用 API 探测实际维度），不接受前端传入
 
 
@@ -105,6 +111,12 @@ class UpdateAdminModelReq(Form):
     # 按次计价（元/次）：按次形态模型（image/video/tts/asr/ocr）与搜索供应商（web_search）
     price_per_call = StringField("price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     cost_per_call = StringField("cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    # 计价形态：token（常规，按 token）/ per_call（单次）；单次同样支持峰/谷档
+    pricing_mode = StringField("pricing_mode", default="token", validators=[Optional(), AnyOf(["token", "per_call"])])
+    peak_price_per_call = StringField("peak_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    peak_cost_per_call = StringField("peak_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    valley_price_per_call = StringField("valley_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
+    valley_cost_per_call = StringField("valley_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     # embedding_dimension 由后端自动探测，不接受前端传入
 
 
@@ -198,6 +210,11 @@ class AdminModelResp(Schema):
     valley_input_cached_cost_per_1k_tokens = fields.String()
     price_per_call = fields.String()
     cost_per_call = fields.String()
+    pricing_mode = fields.String()
+    peak_price_per_call = fields.String()
+    peak_cost_per_call = fields.String()
+    valley_price_per_call = fields.String()
+    valley_cost_per_call = fields.String()
     embedding_dimension = fields.Integer(allow_none=True)
     created_at = fields.Integer(allow_none=True)
     updated_at = fields.Integer(allow_none=True)

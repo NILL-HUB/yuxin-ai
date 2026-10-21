@@ -34,6 +34,7 @@ def test_ensure_provider_rows_idempotent(model_pool_db):
     assert int(bocha.priority) == 50                    # 质量 5.0 → priority 50
     assert str(bocha.price_per_call) in ("0.020000", "0.02")
     assert str(bocha.cost_per_call) in ("0.003600", "0.0036")
+    assert bocha.pricing_mode == "per_call"             # 新 seed 必须显式按次，避免默认 token
 
 
 def test_list_candidates_sorted_by_priority_and_skips_unknown_adapter(model_pool_db):
@@ -44,7 +45,8 @@ def test_list_candidates_sorted_by_priority_and_skips_unknown_adapter(model_pool
             provider="not_implemented_x", model_name="web-search", display_name="X",
             description="", tier="0", capabilities=[], model_type="web_search",
             status="active", priority=99, price_per_call=Decimal("0.02"),
-            cost_per_call=Decimal("0"), max_tokens=0, max_input_tokens=0, max_output_tokens=0,
+            cost_per_call=Decimal("0"), pricing_mode="per_call",
+            max_tokens=0, max_input_tokens=0, max_output_tokens=0,
         )
     )
     model_pool_db.session.commit()
@@ -118,7 +120,8 @@ def test_charge_search_charges_per_call_units_and_is_idempotent(model_pool_db, m
         provider="bocha", model_name="web-search", display_name="博查",
         description="", tier="0", capabilities=[], model_type="web_search",
         status="active", priority=50, price_per_call=Decimal("0.020000"),
-        cost_per_call=Decimal("0.003600"), max_tokens=0, max_input_tokens=0, max_output_tokens=0,
+        cost_per_call=Decimal("0.003600"), pricing_mode="per_call",
+        max_tokens=0, max_input_tokens=0, max_output_tokens=0,
     )
     model_pool_db.session.add(row)
     model_pool_db.session.commit()

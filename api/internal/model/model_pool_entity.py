@@ -52,6 +52,16 @@ class ModelPoolConfig(Base):
     # 与搜索供应商（model_type=web_search）使用；>0 时计价引擎走按次分支，忽略 token 价格列
     price_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
     cost_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
+    # 计价形态：token=按 token（常规）/ per_call=按次。显式字段，不再靠 model_type 推断；
+    # 切换形态后另一形态的价格列保留但不参与计费。
+    pricing_mode = Column(
+        String(16), nullable=False, server_default=text("'token'::character varying")
+    )
+    # 按次计价的峰/谷档价格（元/次）；未配置时回退 price_per_call/cost_per_call
+    peak_price_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
+    peak_cost_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
+    valley_price_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
+    valley_cost_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
     # 峰谷计价开关：开启后按 peak_windows 分时段计费
     peak_valley_enabled = Column(Boolean, nullable=False, server_default=text("false"))
     # 缓存计价开关：开启后缓存命中 token 按缓存价计费
