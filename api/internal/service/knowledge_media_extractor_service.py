@@ -150,17 +150,34 @@ class KnowledgeMediaExtractorService(BaseService):
         缺省时视频照常解析但不留存帧，保证既有调用方向后兼容。
         """
         media_type = getattr(document, "media_type", None) or DocumentMediaType.DOCUMENT.value
+        local_root = self._local_root_for(document)
         if media_type == DocumentMediaType.IMAGE.value:
-            return self._extract_image(upload_file)
+            return self._extract_image(upload_file, local_root=local_root)
         if media_type == DocumentMediaType.AUDIO.value:
-            return self._extract_audio(upload_file)
+            return self._extract_audio(upload_file, local_root=local_root)
         if media_type == DocumentMediaType.VIDEO.value:
             return self._extract_video(
-                upload_file, account_id=account_id, document_id=document_id, document=document
+                upload_file,
+                account_id=account_id,
+                document_id=document_id,
+                document=document,
+                local_root=local_root,
             )
         return []
 
-    def _download_to(self, upload_file: UploadFile, temp_dir: str) -> str:
+    @staticmethod
+    def _local_root_for(document: KnowledgeDocument) -> str:
+        """本地库文档的根目录：优先 metadata，回退知识库 local_root。"""
+        metadata = getattr(document, "metadata_", None) or {}
+        root = str(metadata.get("local_root") or "").strip()
+        if root:
+            return root
+        base = getattr(document, "knowledge_base", None)
+        return str(getattr(base, "local_root", "") or "").strip()
+
+    def _download_to(
+        self, upload_file: UploadFile, temp_dir: str, *, local_root: str = ""
+    ) -> str:
         """把素材取到临时目录，返回本地路径。
 
         **两条来源**（按 `storage_backend` 分派，这是取字节的唯一入口）：
@@ -180,6 +197,7 @@ class KnowledgeMediaExtractorService(BaseService):
                 account_id=account_id,
                 path=str(upload_file.key or ""),
                 device_id=str(getattr(upload_file, "device_id", "") or ""),
+                root=str(local_root or ""),
             )
             if not fetched.get("ok"):
                 # 桌面离线/文件被用户移走：给可读错误，不静默失败
@@ -226,9 +244,11 @@ class KnowledgeMediaExtractorService(BaseService):
             cursor += count
         return "\n".join(parts)
 
-    def _extract_image(self, upload_file: UploadFile) -> list[MediaSegment]:
+    def _extract_image(
+        self, upload_file: UploadFile, *, local_root: str = ""
+    ) -> list[MediaSegment]:
         with tempfile.TemporaryDirectory() as temp_dir:
-            file_path = self._download_to(upload_file, temp_dir)
+            file_path = self._download_to(upload_file, temp_dir, local_root=local_root)
             data_uri = path_to_data_uri(file_path)
             summary = str(self._invoke_vision(data_uri, _IMAGE_PROMPT) or "").strip()
         if not summary:
@@ -240,7 +260,9 @@ class KnowledgeMediaExtractorService(BaseService):
             )
         ]
 
-    def _extract_audio(self, upload_file: UploadFile) -> list[MediaSegment]:
+    def _extract_audio(
+        self, upload_file: UploadFile, *, local_root: str = ""
+    ) -> list[MediaSegment]:
         """音频：下载后经 ASR 转写为文本片段；转写为空则不产出片段。
 
         metadata 一并保留 ASR 时间轴（`transcript_segments`）——它是「给素材
@@ -251,7 +273,7 @@ class KnowledgeMediaExtractorService(BaseService):
         from werkzeug.datastructures import FileStorage
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            file_path = self._download_to(upload_file, temp_dir)
+            file_path = self._download_to(upload_file, temp_dir, local_root=local_root)
             with open(file_path, "rb") as fh:
                 content = fh.read()
 
@@ -481,6 +503,8 @@ class KnowledgeMediaExtractorService(BaseService):
         account_id=None,
         document_id=None,
         document: KnowledgeDocument | None = None,
+        *,
+        local_root: str = "",
     ) -> list[MediaSegment]:
         """视频：平台字幕优先（无则音轨 ASR）+ 批次化时间线叙述（段落代表帧留存）。
 
@@ -492,7 +516,7 @@ class KnowledgeMediaExtractorService(BaseService):
         - account_id / document_id 缺失时跳过留存（frame_url 为空字符串）。
         """
         with tempfile.TemporaryDirectory() as temp_dir:
-            file_path = self._download_to(upload_file, temp_dir)
+            file_path = self._download_to(upload_file, temp_dir, local_root=local_root)
             frames_dir = os.path.join(temp_dir, "frames")
             frames = self._extract_frames_with_offsets(file_path, frames_dir)
 
@@ -575,7 +599,9 @@ class KnowledgeMediaExtractorService(BaseService):
             subtitle = self.db.session.get(UploadFile, sub_id)
             if subtitle is None:
                 raise RuntimeError(f"字幕 UploadFile 不存在 id={sub_id}")
-            sub_path = self._download_to(subtitle, temp_dir or tempfile.gettempdir())
+            sub_path = self._download_to(
+                subtitle, temp_dir or tempfile.gettempdir(), local_root=local_root
+            )
             cues = self._parse_subtitle_cues(subtitle, sub_path)
             if not cues:
                 raise RuntimeError("平台字幕解析结果为空")

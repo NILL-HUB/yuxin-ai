@@ -7,6 +7,7 @@ import settings from './settings'
 import space from './space'
 import userRecycleBin from './userRecycleBin'
 import fileCenter from './fileCenter'
+import storageUsage from './storageUsage'
 import devices from './devices'
 import approvals from './approvals'
 import myApps from './myApps'
@@ -43,6 +44,7 @@ export default {
   space,
   userRecycleBin,
   fileCenter,
+  storageUsage,
   devices,
   approvals,
   myApps,

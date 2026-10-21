@@ -41,8 +41,9 @@ class TestStorageUsageRoute:
         calls = {}
 
         class _FakeQuota:
-            def get_usage_summary(self, account_id):
+            def get_usage_summary(self, account_id, device_id=""):
                 calls["account_id"] = account_id
+                calls["device_id"] = device_id
                 return {
                     "total_bytes": 100,
                     "used_bytes": 30,
@@ -68,6 +69,7 @@ class TestStorageUsageRoute:
             "usage_percent": 30.0,
         }
         assert calls["account_id"] == account.id
+        assert calls["device_id"] == ""
 
 
 class _FakeDocModel:

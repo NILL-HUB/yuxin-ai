@@ -752,10 +752,26 @@ def purge_upload_file(snapshot: dict[str, Any]) -> None:
     key = main_data.get("key")
     if key:
         backend = (main_data.get("storage_backend") or "local").strip() or "local"
-        from internal.service.storage.storage_migration_service import _delete_object
-        _delete_object(backend, key)
-        _release_storage_quota(main_data)
-        logger.info("回收站销毁上传文件 key=%s backend=%s", key, backend)
+        if backend == "desktop_local":
+            # 本机文件：移入用户电脑的回收站；它从未计入云端配额，销毁时不得释放。
+            from internal.service.local_kb_storage_service import delete_local_kb_file
+
+            result = delete_local_kb_file(
+                account_id=main_data.get("account_id"),
+                path=str(key),
+                device_id=str(main_data.get("device_id") or ""),
+            )
+            if not result.get("ok"):
+                raise FailException(
+                    f"销毁本机文件失败（{result.get('error') or '未知原因'}）："
+                    "该文件在你的电脑上，需桌面客户端在线才能删除"
+                )
+            logger.info("回收站销毁本机文件 key=%s backend=desktop_local", key)
+        else:
+            from internal.service.storage.storage_migration_service import _delete_object
+            _delete_object(backend, key)
+            _release_storage_quota(main_data)
+            logger.info("回收站销毁上传文件 key=%s backend=%s", key, backend)
     if main_data.get("id"):
         _delete_entries_by_upload_file(main_data["id"])
 

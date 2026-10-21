@@ -199,6 +199,6 @@ describe('space/files/ListView.vue', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="file-usage"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('fileCenter.storageUsage')
+    expect(wrapper.text()).toContain('storageUsage.title')
   })
 })

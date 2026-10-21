@@ -75,6 +75,9 @@ class RecycleBinService:
         "external_data_source",
         "conversation",
         "memory",
+        # 文件中心删除走 upload_file 资源类型；用户端删除/恢复需要可见，
+        # 否则文件中心 DELETE 会被 admin-only 拦截（2026-10-21 修复）。
+        "upload_file",
     )
     # admin 专属资源类型 = RESOURCE_TYPES − USER_VISIBLE_RESOURCE_TYPES。
     # 写成显式字面量而非生成器派生：**类体内的生成器无法访问类作用域的名字**
@@ -87,7 +90,6 @@ class RecycleBinService:
         "skill",
         "mcp",
         "api_tool",
-        "upload_file",
         "account",
     )
     # 人工手动删除（user/admin）的默认留存天数

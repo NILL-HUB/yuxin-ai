@@ -361,3 +361,59 @@ class TestConsumeQuotaWithReserve:
 
         assert created == []
 
+
+
+def test_usage_summary_splits_cloud_and_local(monkeypatch):
+    service = _new_service()
+    monkeypatch.setattr(service, "resolve_total_quota_bytes", lambda _account_id: 1000)
+    monkeypatch.setattr(service, "get_used_bytes", lambda _account_id: 400)
+    monkeypatch.setattr(
+        service,
+        "_collect_usage_breakdown",
+        lambda *_args: (
+            {
+                "cloud_file_center": {"count": 2, "bytes": 100},
+                "cloud_knowledge": {"count": 3, "bytes": 150},
+                "local_knowledge": {"count": 1, "bytes": 50},
+                "local_other": {"count": 1, "bytes": 20},
+            },
+            {
+                "cloud_file_center": 2,
+                "cloud_knowledge": 3,
+                "local_knowledge": 1,
+            },
+        ),
+    )
+
+    summary = service.get_usage_summary(uuid4(), device_id="dev-1")
+
+    assert summary["total_bytes"] == 1000
+    assert summary["used_bytes"] == 400
+    assert summary["cloud"]["file_center_bytes"] == 100
+    assert summary["cloud"]["knowledge_bytes"] == 150
+    assert summary["cloud"]["other_bytes"] == 150
+    assert summary["cloud"]["unaccounted_bytes"] == 0
+    assert summary["local"]["available"] is True
+    assert summary["local"]["device_id"] == "dev-1"
+    assert summary["local"]["knowledge_bytes"] == 50
+    assert summary["local"]["other_bytes"] == 20
+    assert summary["local"]["knowledge_count"] == 1
+
+
+def test_usage_summary_marks_local_unavailable_without_device(monkeypatch):
+    service = _new_service()
+    monkeypatch.setattr(service, "resolve_total_quota_bytes", lambda _account_id: 1000)
+    monkeypatch.setattr(service, "get_used_bytes", lambda _account_id: 30)
+    seen = {}
+
+    def _breakdown(_account_id, device_id):
+        seen["device_id"] = device_id
+        return {"cloud_file_center": {"count": 1, "bytes": 10}}, {"cloud_file_center": 1}
+
+    monkeypatch.setattr(service, "_collect_usage_breakdown", _breakdown)
+    summary = service.get_usage_summary(uuid4())
+
+    assert seen["device_id"] == ""
+    assert summary["local"]["available"] is False
+    assert summary["local"]["knowledge_bytes"] == 0
+    assert summary["local"]["other_bytes"] == 0

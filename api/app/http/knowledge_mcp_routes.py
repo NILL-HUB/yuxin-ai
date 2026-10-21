@@ -454,7 +454,9 @@ def register_routes(quart_app):
         from internal.service.storage_quota_service import StorageQuotaService
 
         summary = await _to_thread(
-            _get_service(StorageQuotaService).get_usage_summary, account.id
+            _get_service(StorageQuotaService).get_usage_summary,
+            account.id,
+            device_id=_request_device_id(),
         )
         return _ok(summary)
 

@@ -499,22 +499,36 @@ class FileCenterService:
         双快照模型下中间版本不是用户资产，只是本次编辑的前态；每步失败只记日志，
         不影响已提交的新版本。
         """
-        try:
-            self.storage.delete_object(
-                upload_file.key,
-                backend=(getattr(upload_file, "storage_backend", "") or "").strip() or None,
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning("清理中间版本对象失败 key=%s", upload_file.key, exc_info=True)
-        try:
-            if self.storage_quota_service is not None:
-                self.storage_quota_service.release_usage(
-                    account_id, int(upload_file.size or 0)
+        backend = (getattr(upload_file, "storage_backend", "") or "").strip()
+        if backend == "desktop_local":
+            # 本机中间版本：移入本机回收站；从未计入云端配额，不释放配额。
+            try:
+                from internal.service.local_kb_storage_service import delete_local_kb_file
+
+                delete_local_kb_file(
+                    account_id=account_id,
+                    path=str(upload_file.key or ""),
+                    device_id=str(getattr(upload_file, "device_id", "") or ""),
                 )
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "释放中间版本配额失败 upload_file_id=%s", upload_file.id, exc_info=True
-            )
+            except Exception:  # noqa: BLE001
+                logger.warning("清理本机中间版本失败 key=%s", upload_file.key, exc_info=True)
+        else:
+            try:
+                self.storage.delete_object(
+                    upload_file.key,
+                    backend=backend or None,
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("清理中间版本对象失败 key=%s", upload_file.key, exc_info=True)
+            try:
+                if self.storage_quota_service is not None:
+                    self.storage_quota_service.release_usage(
+                        account_id, int(upload_file.size or 0)
+                    )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "释放中间版本配额失败 upload_file_id=%s", upload_file.id, exc_info=True
+                )
         try:
             db.session.delete(upload_file)
             db.session.commit()
@@ -655,6 +669,21 @@ class FileCenterService:
         self, account_id, entry: FileCenterEntry, deleted_by_type: str, retention_days
     ) -> None:
         if entry.upload_file_id and self.recycle_bin_service is not None:
+            # 文件中心上传可被「加入知识库」复用同一个 upload_file；此时删文件中心
+            # 节点只能移除组织层，不能把知识库仍引用的底层文件一起回收。
+            from internal.model import KnowledgeDocument
+
+            shared = (
+                db.session.query(KnowledgeDocument.id)
+                .filter(KnowledgeDocument.upload_file_id == entry.upload_file_id)
+                .first()
+            )
+            if shared is not None:
+                logger.info(
+                    "文件中心节点与知识库共用底层文件，仅移除节点 entry=%s upload_file=%s",
+                    entry.id, entry.upload_file_id,
+                )
+                return
             self.recycle_bin_service.delete_resource(
                 resource_type="upload_file",
                 resource_id=entry.upload_file_id,

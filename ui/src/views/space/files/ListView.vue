@@ -25,8 +25,8 @@ import {
 import type { FileCenterAllFile, FileCenterEntry } from '@/models/file-center'
 import { getErrorMessage } from '@/utils/error'
 import { openWorkbench } from '@/views/shared/workbench'
-import { getStorageUsage } from '@/services/storage-usage'
-import type { StorageUsage } from '@/models/storage-usage'
+import StorageUsageCard from '@/components/StorageUsageCard.vue'
+import { useStorageUsage } from '@/hooks/use-storage-usage'
 import AppPagination from '@/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 import AppPageScroll from '@/components/AppPageScroll.vue'
@@ -104,23 +104,12 @@ const openFile = (entry: {
 
 /* ---------------- 容量展示（与知识库同一套 StorageQuotaService） ---------------- */
 
-const storageUsage = ref<StorageUsage | null>(null)
-
-const formatBytes = (bytes: number) => {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
-  return `${(bytes / 1024 ** idx).toFixed(1)} ${units[idx]}`
-}
-
-const loadStorageUsage = async () => {
-  try {
-    const response = await getStorageUsage()
-    storageUsage.value = response.data
-  } catch {
-    storageUsage.value = null
-  }
-}
+const {
+  usage: storageUsage,
+  loading: storageUsageLoading,
+  failed: storageUsageFailed,
+  refresh: refreshStorageUsage,
+} = useStorageUsage()
 
 const openEntry = (entry: FileCenterEntry) => {
   if (entry.is_folder) {
@@ -352,18 +341,21 @@ const submitDelete = async () => {
 
 onMounted(() => {
   void loadEntries()
-  void loadStorageUsage()
+  void refreshStorageUsage()
 })
 </script>
 
 <template>
   <AppPageScroll class="file-center-page" padding="none">
-    <div v-if="storageUsage" class="file-usage" data-test="file-usage">
-      {{ t('fileCenter.storageUsage', {
-        used: formatBytes(storageUsage.used_bytes),
-        total: formatBytes(storageUsage.total_bytes),
-      }) }}
-    </div>
+    <StorageUsageCard
+      variant="inline"
+      class="mb-2"
+      :usage="storageUsage"
+      :loading="storageUsageLoading"
+      :failed="storageUsageFailed"
+      data-test="file-usage"
+      @refresh="refreshStorageUsage"
+    />
     <a-tabs v-model:active-key="activeView" class="file-center-tabs">
       <!-- 我的文件：目录浏览 -->
       <a-tab-pane key="browse" :title="t('fileCenter.tabs.browse')">
@@ -566,13 +558,6 @@ onMounted(() => {
 <style scoped>
 .file-center-page {
   padding: 16px;
-}
-
-/* 容量用量（与知识库同一套配额；顶部一行弱提示） */
-.file-usage {
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--aicss-text-2, #6b7280);
 }
 
 .file-spin {

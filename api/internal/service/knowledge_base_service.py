@@ -444,6 +444,14 @@ class KnowledgeBaseService(BaseService):
         knowledge_base = self.get_accessible_base(knowledge_base_id, account)
         self._assert_not_render_output_base(knowledge_base)
 
+        # 本机库的文件只存在用户电脑上：Web 直传会落云端并扣配额，必须拦下，
+        # 由桌面客户端「从本机导入」走 local-import（复制到库根目录后登记）。
+        if (getattr(knowledge_base, "storage_location", "") or "cloud") == "local":
+            raise ValidateErrorException(
+                "本机知识库的文件保存在你的电脑上：请在桌面客户端使用「从本机导入」上传；"
+                "Web 端不能直接上传到本机库"
+            )
+
         # 先校验后上传：被拒绝的文件不应写入存储、不应占用用户配额
         filename = getattr(file, "filename", "") or ""
         incoming_extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
@@ -552,6 +560,7 @@ class KnowledgeBaseService(BaseService):
                 "storage_location": StorageLocation.LOCAL.value,
                 "local_path": path_text,
                 "device_id": str(device_id or ""),
+                "local_root": str(getattr(knowledge_base, "local_root", "") or ""),
             },
             character_count=0,
             status=DocumentStatus.COMPLETED.value,

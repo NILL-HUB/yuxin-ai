@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from injector import inject
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from internal.entity.storage_quota_entity import (
@@ -30,6 +31,86 @@ from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
 logger = logging.getLogger(__name__)
+
+# 存储分类统计：以 upload_file.id 去重后按业务归属分桶（文件中心优先于知识库）。
+# 云端总量仍以 account_storage_usage.used_bytes 为权威；本 SQL 只负责分类拆分。
+# 本地文件（desktop_local）只在请求设备匹配时计入 local_*，避免跨设备泄漏。
+_USAGE_BUCKET_SQL = """
+WITH fc_ids AS (
+    SELECT upload_file_id AS uf_id
+    FROM file_center_entry
+    WHERE account_id = CAST(:account_id AS uuid)
+      AND is_folder = false
+      AND upload_file_id IS NOT NULL
+    UNION
+    SELECT original_upload_file_id
+    FROM file_center_entry
+    WHERE account_id = CAST(:account_id AS uuid)
+      AND is_folder = false
+      AND original_upload_file_id IS NOT NULL
+),
+kb_ids AS (
+    SELECT DISTINCT upload_file_id AS uf_id
+    FROM knowledge_document
+    WHERE owner_account_id = CAST(:account_id AS uuid)
+      AND upload_file_id IS NOT NULL
+),
+kb_frame_keys AS (
+    SELECT DISTINCT (s.metadata ->> 'frame_url') AS key
+    FROM knowledge_segment s
+    JOIN knowledge_document d ON d.id = s.knowledge_document_id
+    WHERE d.owner_account_id = CAST(:account_id AS uuid)
+      AND COALESCE(s.metadata ->> 'frame_url', '') <> ''
+)
+SELECT
+    CASE
+        WHEN f.storage_backend = 'desktop_local' AND fc.uf_id IS NOT NULL
+            THEN 'local_file_center'
+        WHEN f.storage_backend = 'desktop_local'
+             AND (kb.uf_id IS NOT NULL OR kf.key IS NOT NULL)
+            THEN 'local_knowledge'
+        WHEN f.storage_backend = 'desktop_local'
+            THEN 'local_other'
+        WHEN fc.uf_id IS NOT NULL
+            THEN 'cloud_file_center'
+        WHEN kb.uf_id IS NOT NULL OR kf.key IS NOT NULL
+            THEN 'cloud_knowledge'
+        ELSE 'cloud_other'
+    END AS bucket,
+    COUNT(DISTINCT f.id) AS file_count,
+    COALESCE(SUM(f.size), 0) AS bytes
+FROM upload_file f
+LEFT JOIN fc_ids fc ON fc.uf_id = f.id
+LEFT JOIN kb_ids kb ON kb.uf_id = f.id
+LEFT JOIN kb_frame_keys kf ON kf.key = f.key
+WHERE f.account_id = CAST(:account_id AS uuid)
+  AND (
+      COALESCE(f.storage_backend, '') <> 'desktop_local'
+      OR (:device_id <> '' AND f.device_id = :device_id)
+  )
+GROUP BY 1
+"""
+
+_USAGE_COUNT_SQL = """
+SELECT
+    (SELECT count(*)
+     FROM file_center_entry e
+     JOIN upload_file f ON f.id = e.upload_file_id
+     WHERE e.account_id = CAST(:account_id AS uuid)
+       AND e.is_folder = false
+       AND COALESCE(f.storage_backend, '') <> 'desktop_local') AS cloud_file_center_count,
+    (SELECT count(*)
+     FROM knowledge_document d
+     LEFT JOIN upload_file f ON f.id = d.upload_file_id
+     WHERE d.owner_account_id = CAST(:account_id AS uuid)
+       AND (f.id IS NULL OR COALESCE(f.storage_backend, '') <> 'desktop_local')) AS cloud_knowledge_count,
+    (SELECT count(*)
+     FROM knowledge_document d
+     JOIN upload_file f ON f.id = d.upload_file_id
+     WHERE d.owner_account_id = CAST(:account_id AS uuid)
+       AND f.storage_backend = 'desktop_local'
+       AND (:device_id <> '' AND f.device_id = :device_id)) AS local_knowledge_count
+"""
 
 
 @inject
@@ -124,16 +205,76 @@ class StorageQuotaService(BaseService):
             return 0
         return int(usage.used_bytes or 0)
 
-    def get_usage_summary(self, account_id: UUID) -> dict:
-        """返回配额概览，用于前端用量面板。"""
+    def get_usage_summary(self, account_id: UUID, device_id: str = "") -> dict:
+        """返回配额概览，用于前端用量面板。
+
+        顶层 4 字段保持向后兼容；`cloud` / `local` 是分类明细：
+        - 云端总量以 `used_bytes` 为权威，分类字节只做拆分；
+        - 本机只统计 `desktop_local` 且请求设备匹配的知识库文件；
+        - 本机文件中心目录由桌面端直接列目录，不进服务端统计。
+        """
         total = self.resolve_total_quota_bytes(account_id)
         used = self.get_used_bytes(account_id)
+        device = str(device_id or "").strip()
+        buckets, counts = self._collect_usage_breakdown(account_id, device)
+
+        file_center_bytes = int(buckets.get("cloud_file_center", {}).get("bytes", 0) or 0)
+        knowledge_bytes = int(buckets.get("cloud_knowledge", {}).get("bytes", 0) or 0)
+        # 分类之和与 used 的差异显式暴露：used 还包含无 UploadFile 的占用
+        # （外部数据源文本、回收站留存等），不能伪造「完全相等」。
+        other_bytes = max(used - file_center_bytes - knowledge_bytes, 0)
+        unaccounted_bytes = max(file_center_bytes + knowledge_bytes - used, 0)
+
         return {
             "total_bytes": total,
             "used_bytes": used,
             "remaining_bytes": max(total - used, 0),
             "usage_percent": round(used / total * 100, 2) if total > 0 else 0.0,
+            "cloud": {
+                "file_center_bytes": file_center_bytes,
+                "file_center_count": int(counts.get("cloud_file_center", 0) or 0),
+                "knowledge_bytes": knowledge_bytes,
+                "knowledge_count": int(counts.get("cloud_knowledge", 0) or 0),
+                "other_bytes": other_bytes,
+                "unaccounted_bytes": unaccounted_bytes,
+            },
+            "local": {
+                "device_id": device,
+                "available": bool(device),
+                "knowledge_bytes": int(buckets.get("local_knowledge", {}).get("bytes", 0) or 0),
+                "knowledge_count": int(counts.get("local_knowledge", 0) or 0),
+                "other_bytes": int(buckets.get("local_other", {}).get("bytes", 0) or 0),
+            },
         }
+
+    def _collect_usage_breakdown(
+        self, account_id: UUID, device_id: str
+    ) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
+        """执行分类统计；任何异常降级为空分项，不能阻断用量概览。"""
+        buckets: dict[str, dict[str, int]] = {}
+        counts: dict[str, int] = {}
+        params = {"account_id": str(account_id), "device_id": device_id}
+        try:
+            rows = self.db.session.execute(text(_USAGE_BUCKET_SQL), params).mappings().all()
+            for row in rows:
+                buckets[str(row["bucket"])] = {
+                    "count": int(row["file_count"] or 0),
+                    "bytes": int(row["bytes"] or 0),
+                }
+        except Exception:
+            logger.warning("存储分类字节统计失败（降级为空分项）", exc_info=True)
+
+        try:
+            row = self.db.session.execute(text(_USAGE_COUNT_SQL), params).mappings().first()
+            if row is not None:
+                counts = {
+                    "cloud_file_center": int(row["cloud_file_center_count"] or 0),
+                    "cloud_knowledge": int(row["cloud_knowledge_count"] or 0),
+                    "local_knowledge": int(row["local_knowledge_count"] or 0),
+                }
+        except Exception:
+            logger.warning("存储分类数量统计失败（降级为 0）", exc_info=True)
+        return buckets, counts
 
     def check_quota(self, account_id: UUID, incoming_bytes: int) -> None:
         """上传前校验：超出配额时抛 ForbiddenException。
