@@ -470,7 +470,12 @@ export const applyChatStreamEvent = (
     // 工具声明的「可视化作业面」（如出片草稿）→ 打开右侧工作台（终态 + 同作业面幂等）
     const progressPayload = parseTaskProgressPayload({ event, tool_input: data.tool_input })
     if (progressPayload?.workbench) {
-      consumeWorkbenchDeclaration(progressPayload.workbench, progressPayload.status)
+      // 带上本轮流所属会话：用户流式中切走时，旧会话的作业面不会弹到新会话
+      consumeWorkbenchDeclaration(
+        progressPayload.workbench,
+        progressPayload.status,
+        nextState.conversation_id,
+      )
     }
   } else if (event === QueueEvent.deepThinking) {
     upsertThought(thoughts, data, nextState, { appendThought: true, eventName: event })

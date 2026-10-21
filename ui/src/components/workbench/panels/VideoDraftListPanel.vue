@@ -1,17 +1,15 @@
 <script setup lang="ts">
 /**
- * 工作台「我的草稿」列表（工作台首页作业面）。
+ * 工作台「本会话草稿」列表。
  *
- * 为什么需要（2026-10-16 用户实测反馈）：工作台此前只有「工具声明 → 自动打开」
- * 一条入口，payload 是内存态——刷新页面 / 从未触发过草稿时，右侧**连入口都没有**。
- * 本作业面是常驻入口（右下角浮标）在无作业面可恢复时的落点：列出最近草稿，
- * 点开即切换到时间轴作业面；空态给引导话术（一键把指令填进对话输入框）。
+ * 草稿属于具体对话：只列当前工作台作用域（conversation_id）创建的草稿。
+ * 没有会话上下文时**不展示任何草稿**——工作台服务当前上下文，不是「账号下全部草稿」。
  */
-import { onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/utils/error'
 import { listVideoDrafts, type VideoDraftPayload } from '@/services/video-drafts'
-import { pushWorkbench } from '@/views/shared/workbench'
+import { pushWorkbench, workbenchState } from '@/views/shared/workbench'
 
 const emit = defineEmits<{ (e: 'compose', text: string): void }>()
 const { t } = useI18n()
@@ -19,6 +17,8 @@ const { t } = useI18n()
 const drafts = ref<VideoDraftPayload[]>([])
 const loading = ref(false)
 const errorText = ref('')
+
+const conversationId = computed(() => String(workbenchState.conversationId || '').trim())
 
 const STATUS_I18N: Record<string, string> = {
   draft: 'workbench.videoDraft.statusDraft',
@@ -31,11 +31,20 @@ const statusLabel = (status: string) =>
   STATUS_I18N[status] ? t(STATUS_I18N[status]) : status
 
 const load = async () => {
-  loading.value = true
   errorText.value = ''
+  if (!conversationId.value) {
+    drafts.value = []
+    loading.value = false
+    return
+  }
+  loading.value = true
   try {
-    drafts.value = await listVideoDrafts({ limit: 50 })
+    drafts.value = await listVideoDrafts({
+      conversation_id: conversationId.value,
+      limit: 50,
+    })
   } catch (error) {
+    drafts.value = []
     errorText.value = getErrorMessage(error, t('workbench.draftList.loadFailed'))
   } finally {
     loading.value = false
@@ -51,9 +60,7 @@ const askToCreate = () => {
   emit('compose', t('workbench.draftList.createPrompt'))
 }
 
-onMounted(() => {
-  void load()
-})
+watch(conversationId, () => void load(), { immediate: true })
 </script>
 
 <template>
@@ -65,7 +72,12 @@ onMounted(() => {
       </button>
     </div>
 
-    <p v-if="loading" class="vdl-hint">{{ t('workbench.draftList.loading') }}</p>
+    <div v-if="!conversationId" class="vdl-empty">
+      <p class="vdl-empty-title">{{ t('workbench.draftList.sessionOnlyTitle') }}</p>
+      <p class="vdl-empty-hint">{{ t('workbench.draftList.sessionOnly') }}</p>
+    </div>
+
+    <p v-else-if="loading" class="vdl-hint">{{ t('workbench.draftList.loading') }}</p>
     <p v-else-if="errorText" class="vdl-hint vdl-hint-error">{{ errorText }}</p>
 
     <div v-else-if="!drafts.length" class="vdl-empty">

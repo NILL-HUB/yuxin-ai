@@ -9,30 +9,33 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   canWorkbenchBack,
-  closeWorkbench,
   consumeWorkbenchDeclaration,
   currentWorkbench,
   currentWorkbenchKey,
   openWorkbench,
   openWorkbenchHome,
+  promoteNewConversationWorkbench,
   pushWorkbench,
+  resetWorkbenchScopes,
+  switchWorkbenchScope,
   workbenchBack,
   workbenchState,
+  WORKBENCH_GLOBAL_SCOPE,
+  WORKBENCH_NEW_CONVERSATION_SCOPE,
 } from '../workbench'
 
 describe('workbench store', () => {
   beforeEach(() => {
-    closeWorkbench()
-    workbenchState.stack = []
+    resetWorkbenchScopes()
   })
 
-  it('home entry opens the drafts list without any payload', () => {
-    // 常驻浮标：无内存态作业面时打开「我的草稿」列表（入口永远可达——
-    // 2026-10-16 用户实测反馈：此前刷新页面后连入口都不存在）
+  it('home entry opens the generic workbench home, not the drafts list', () => {
+    // 工作台是通用容器：无作业面可恢复时的落点是中性首页，
+    // 而不是「账号下全部草稿」（草稿按会话隔离，见下面的作用域用例）
     expect(currentWorkbench()).toBeNull()
     openWorkbenchHome()
     expect(workbenchState.open).toBe(true)
-    expect(currentWorkbench()?.type).toBe('video_draft_list')
+    expect(currentWorkbench()?.type).toBe('workbench_home')
     expect(canWorkbenchBack()).toBe(false)
   })
 
@@ -63,7 +66,7 @@ describe('workbench store', () => {
     openWorkbenchHome()
     pushWorkbench({ type: 'video_draft', id: 'd1' })
     workbenchBack()
-    expect(currentWorkbench()?.type).toBe('video_draft_list')
+    expect(currentWorkbench()?.type).toBe('workbench_home')
     expect(canWorkbenchBack()).toBe(false)
     expect(workbenchState.open).toBe(true)
   })
@@ -121,5 +124,69 @@ describe('workbench store', () => {
     expect(currentWorkbench()?.document_id).toBe('doc-1')
     expect(currentWorkbench()?.url).toBe('https://x/a.png')
     expect(currentWorkbench()?.extension).toBe('png')
+  })
+
+  it('keeps independent stacks per conversation and restores on switch', () => {
+    switchWorkbenchScope('conv-a')
+    openWorkbench({ type: 'video_draft', id: 'd-a' })
+
+    switchWorkbenchScope('conv-b')
+    expect(workbenchState.open).toBe(false)
+    expect(currentWorkbench()).toBeNull()
+
+    openWorkbench({ type: 'file', id: 'f-b' })
+    expect(currentWorkbench()?.id).toBe('f-b')
+
+    switchWorkbenchScope('conv-a')
+    expect(workbenchState.open).toBe(true)
+    expect(currentWorkbench()?.id).toBe('d-a')
+  })
+
+  it('promotes the pending new-conversation scope to the created conversation id', () => {
+    switchWorkbenchScope(WORKBENCH_NEW_CONVERSATION_SCOPE)
+    openWorkbench({ type: 'video_draft', id: 'd-new' })
+
+    promoteNewConversationWorkbench('conv-created')
+    expect(currentWorkbench()?.id).toBe('d-new')
+
+    // 临时作用域已清空：再新建会话时不会带出上一轮的内容
+    switchWorkbenchScope(WORKBENCH_NEW_CONVERSATION_SCOPE)
+    expect(workbenchState.open).toBe(false)
+    expect(currentWorkbench()).toBeNull()
+  })
+
+  it('drops the pending scope when switching to an existing conversation instead of creating one', () => {
+    switchWorkbenchScope(WORKBENCH_NEW_CONVERSATION_SCOPE)
+    openWorkbench({ type: 'file', id: 'f-new' })
+
+    // 用户手动切到历史会话：新会话的临时内容不能带过去，也不能留给下一个新会话
+    switchWorkbenchScope('conv-history')
+    expect(workbenchState.open).toBe(false)
+
+    switchWorkbenchScope(WORKBENCH_NEW_CONVERSATION_SCOPE)
+    expect(workbenchState.open).toBe(false)
+    expect(currentWorkbench()).toBeNull()
+  })
+
+  it('ignores declarations belonging to another conversation', () => {
+    switchWorkbenchScope('conv-a')
+    consumeWorkbenchDeclaration(
+      { type: 'video_draft', id: 'd-other' },
+      'success',
+      'conv-b',
+    )
+    expect(workbenchState.open).toBe(false)
+  })
+
+  it('keeps the global (non-conversation) scope separate from conversation scopes', () => {
+    switchWorkbenchScope('conv-a')
+    openWorkbench({ type: 'video_draft', id: 'd-a' })
+
+    switchWorkbenchScope(WORKBENCH_GLOBAL_SCOPE)
+    expect(workbenchState.open).toBe(false)
+    openWorkbench({ type: 'file', id: 'f-global' })
+
+    switchWorkbenchScope('conv-a')
+    expect(currentWorkbench()?.id).toBe('d-a')
   })
 })

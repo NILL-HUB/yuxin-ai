@@ -26,6 +26,7 @@ import {
   type VideoDraftPlan,
 } from '@/services/video-drafts'
 import type { WorkbenchPayload } from '@/views/shared/workbench'
+import { workbenchState } from '@/views/shared/workbench'
 import TimelinePreview from './TimelinePreview.vue'
 import {
   clipDuration as planClipDuration,
@@ -121,6 +122,18 @@ const load = async () => {
   errorText.value = ''
   try {
     const data = await getVideoDraft(draftId)
+    // 会话归属校验：工作台只服务当前会话，旧草稿不能串到别的会话里展示
+    const scopeConversationId = String(workbenchState.conversationId || '').trim()
+    const draftConversationId = String(data.source_conversation_id || '').trim()
+    if (
+      scopeConversationId
+      && draftConversationId
+      && scopeConversationId !== draftConversationId
+    ) {
+      draft.value = null
+      errorText.value = t('workbench.videoDraft.notInSession')
+      return
+    }
     draft.value = data
     plan.value = deepClone(data.plan || {})
     basePlan.value = deepClone(data.plan || {})

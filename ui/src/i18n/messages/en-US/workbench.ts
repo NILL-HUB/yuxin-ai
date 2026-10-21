@@ -5,26 +5,37 @@ export default {
   unknownPanel: 'Unknown workbench panel type',
   openFab: 'Open workbench',
   panels: {
+    workbenchHome: 'Workbench',
     videoDraft: 'Video draft',
-    videoDraftList: 'My drafts',
+    videoDraftList: 'Conversation drafts',
     file: 'File preview',
     image: 'Image viewer',
     imageEdit: 'Image editor',
   },
-  // Workbench home: recent drafts list (landing point of the always-on entry)
+  // Workbench home: generic container landing (not a drafts list)
+  home: {
+    title: 'Workspace for the current context',
+    sessionHint: 'This area holds the current conversation’s work (files, images, video drafts). Switching conversations never shows another conversation’s content.',
+    globalHint: 'This area holds files or images opened from the current page. The workbench only serves the current context.',
+    openDraftList: 'View this conversation’s video drafts',
+  },
+  // Drafts created by this conversation only (filtered by conversation_id)
   draftList: {
     loading: 'Loading…',
     loadFailed: 'Failed to load drafts',
     refresh: 'Refresh',
-    empty: 'No video drafts yet',
+    empty: 'No video drafts in this conversation yet',
     emptyHint: 'Tell Xiaoyu "make me a video" — drafts will show up here',
     create: 'Ask Xiaoyu to make one',
     createPrompt: '帮我做一条视频',
+    sessionOnlyTitle: 'Drafts are scoped to conversations',
+    sessionOnly: 'Open the workbench from a conversation to see drafts created there.',
   },
   videoDraft: {
     loading: 'Loading draft…',
     missingId: 'Missing draft ID',
     loadFailed: 'Failed to load the draft',
+    notInSession: 'This draft belongs to another conversation and cannot be opened in the current conversation’s workbench.',
     save: 'Save',
     saving: 'Saving…',
     noChanges: 'Nothing to save',

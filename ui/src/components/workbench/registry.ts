@@ -13,11 +13,16 @@ export type WorkbenchPanelDef = {
 }
 
 export const WORKBENCH_PANELS: Record<string, WorkbenchPanelDef> = {
+  // 工作台首页（通用落点）：空态说明 + 当前会话的作业入口——**不是草稿列表**
+  workbench_home: {
+    titleKey: 'workbench.panels.workbenchHome',
+    component: () => import('./panels/WorkbenchHomePanel.vue'),
+  },
   video_draft: {
     titleKey: 'workbench.panels.videoDraft',
     component: () => import('./panels/VideoDraftPanel.vue'),
   },
-  // 工作台首页（常驻入口的落点）：最近草稿列表——无作业面可恢复时打开
+  // 本会话的成片草稿列表（按 conversation_id 隔离）
   video_draft_list: {
     titleKey: 'workbench.panels.videoDraftList',
     component: () => import('./panels/VideoDraftListPanel.vue'),

@@ -5,26 +5,37 @@ export default {
   unknownPanel: '未知的作业面类型',
   openFab: '打开工作台',
   panels: {
+    workbenchHome: '工作台',
     videoDraft: '出片草稿',
-    videoDraftList: '我的草稿',
+    videoDraftList: '本会话草稿',
     file: '文件预览',
     image: '图片查看',
     imageEdit: '图片编辑',
   },
-  // 工作台首页「我的草稿」列表（常驻入口落点）
+  // 工作台首页：通用容器落点（不是草稿列表）
+  home: {
+    title: '当前上下文的工作区',
+    sessionHint: '这里承载本会话的作业内容（文件、图片、成片草稿等），切换会话不会看到其他会话的内容。',
+    globalHint: '这里承载当前页面打开的文件或图片；工作台只服务当前上下文。',
+    openDraftList: '查看本会话的成片草稿',
+  },
+  // 本会话的草稿列表（按 conversation_id 隔离）
   draftList: {
     loading: '正在加载…',
     loadFailed: '加载草稿列表失败',
     refresh: '刷新',
-    empty: '还没有出片草稿',
+    empty: '本会话还没有出片草稿',
     emptyHint: '对小钰说「帮我做一条视频」，草稿会出现在这里',
     create: '让小钰做一条',
     createPrompt: '帮我做一条视频',
+    sessionOnlyTitle: '草稿按会话隔离',
+    sessionOnly: '请在对话中打开工作台，查看该会话产生的成片草稿。',
   },
   videoDraft: {
     loading: '正在加载草稿…',
     missingId: '缺少草稿 ID',
     loadFailed: '加载草稿失败',
+    notInSession: '该草稿属于其他对话，不能在当前会话的工作台中查看',
     save: '保存',
     saving: '保存中…',
     noChanges: '没有需要保存的改动',

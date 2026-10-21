@@ -63,10 +63,13 @@ export const getVideoDraft = async (draftId: string): Promise<VideoDraftPayload>
 export const listVideoDrafts = async (params?: {
   status?: string
   limit?: number
+  /** 只列该会话创建的草稿（工作台按会话隔离；不传则返回账号下全部） */
+  conversation_id?: string
 }): Promise<VideoDraftPayload[]> => {
   const query = new URLSearchParams()
   if (params?.status) query.set('status', params.status)
   if (params?.limit) query.set('limit', String(params.limit))
+  if (params?.conversation_id) query.set('conversation_id', params.conversation_id)
   const suffix = query.toString() ? `?${query.toString()}` : ''
   const response = await get<BaseResponse<{ drafts: VideoDraftPayload[] }>>(
     `/video-drafts${suffix}`,

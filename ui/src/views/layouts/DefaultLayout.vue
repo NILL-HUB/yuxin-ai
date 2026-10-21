@@ -12,7 +12,12 @@ import { getMembershipSummary } from '@/services/billing'
 import { type MembershipSummary } from '@/models/billing'
 import { useCredentialStore } from '@/stores/credential'
 import { useAccountStore } from '@/stores/account'
-import { workbenchState } from '@/views/shared/workbench'
+import {
+  switchWorkbenchScope,
+  workbenchState,
+  WORKBENCH_GLOBAL_SCOPE,
+  WORKBENCH_NEW_CONVERSATION_SCOPE,
+} from '@/views/shared/workbench'
 import { isCredentialLoggedIn } from '@/utils/auth'
 import { redirectToLogin } from '@/utils/login-redirect'
 
@@ -46,6 +51,25 @@ const RECENT_CONVERSATIONS_POPOVER_MARGIN = 12
 const OAUTH_RESULT_STORAGE_KEY = 'account_oauth_result'
 const router = useRouter()
 const route = useRoute()
+
+/**
+ * 工作台作用域 = 当前上下文：
+ * - 对话页按 conversation_id 隔离（新会话未落库时用临时作用域，创建后迁移）；
+ * - 其余页面用全局作用域，工作台只承载当前页面打开的作业。
+ * 各作用域独立保存 open/stack，切回旧会话时恢复，绝不会把别的会话的草稿带过来。
+ */
+watch(
+  () => [route.name, route.query.conversation_id] as const,
+  () => {
+    if (route.name === 'pages-home') {
+      const conversationId = String(route.query.conversation_id || '').trim()
+      switchWorkbenchScope(conversationId || WORKBENCH_NEW_CONVERSATION_SCOPE)
+      return
+    }
+    switchWorkbenchScope(WORKBENCH_GLOBAL_SCOPE)
+  },
+  { immediate: true },
+)
 const credentialStore = useCredentialStore()
 const accountStore = useAccountStore()
 const { handleLogout: handleLogoutHook } = useLogout()

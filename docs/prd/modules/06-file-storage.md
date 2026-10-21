@@ -489,7 +489,7 @@ pdf.js 的**中文字符映射表（cmaps）与标准字体**——其默认 `st
 
 **当前挂载点（接线现状，2026-10-19）**：
 - ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成，COS 后端为匿名可访问裸 URL）；
-- ✅ **用户侧右侧工作台「文件」作业面**（`FileWorkbenchPanel.vue`，registry `file`）：三个入口——① `export_document` 工具结果声明 `workbench={type:"file", url, entry_id, upload_file_id}`（导出完成自动打开）；② 文件中心列表点击（`openWorkbench`）；③ 对话内产物卡片「预览」。工作台容器已上提全局布局（`ui/src/views/layouts/components/WorkbenchDock.vue`，所有页面共用；窄屏为覆盖抽屉）；
+- ✅ **用户侧右侧工作台「文件」作业面**（`FileWorkbenchPanel.vue`，registry `file`）：三个入口——① `export_document` 工具结果声明 `workbench={type:"file", url, entry_id, upload_file_id}`（导出完成自动打开）；② 文件中心列表点击（`openWorkbench`）；③ 对话内产物卡片「预览」。工作台容器已上提全局布局（`ui/src/views/layouts/components/WorkbenchDock.vue`；窄屏为覆盖抽屉）；**容器全局、状态按作用域隔离**（2026-10-21）：对话页按 `conversation_id` 各存一份导航栈，非对话页用全局作用域，切换会话不串内容；
 - ✅ **文件中心列表**（`ListView.vue`）：点击文件打开右侧工作台（不再 `window.open` 新标签）；页头展示存储用量（与知识库同一套 `StorageQuotaService`）。
 
 **编辑（双快照，2026-10-19 用户拍板）**：

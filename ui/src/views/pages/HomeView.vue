@@ -76,6 +76,7 @@ import {
   type StreamState,
   type StreamEventResponse,
 } from '@/views/shared/chat-stream'
+import { promoteNewConversationWorkbench } from '@/views/shared/workbench'
 import {
   estimateTokenCount,
   normalizeMessageMetrics,
@@ -364,6 +365,12 @@ const syncRouteConversationId = async (conversation_id: string) => {
   const normalizedConversationId = normalizeConversationId(conversation_id)
   const currentConversationId = normalizeConversationId(route.query.conversation_id)
   if (normalizedConversationId === currentConversationId) return
+
+  // 首轮请求创建会话：把新会话临时作用域里已打开的工作台内容迁移到真实会话 id。
+  // 必须在 router.replace 之前调用（路由 watch 会在切换后丢弃临时作用域）。
+  if (!currentConversationId && normalizedConversationId) {
+    promoteNewConversationWorkbench(normalizedConversationId)
+  }
 
   const query = { ...route.query }
   if (normalizedConversationId) {

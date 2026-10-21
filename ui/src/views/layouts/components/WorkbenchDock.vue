@@ -31,7 +31,7 @@ const onCompose = (text: string) => {
   }
 }
 
-/** 常驻浮标：有未关闭的作业面（含层级）则原样恢复，否则打开「我的草稿」列表 */
+/** 常驻浮标：当前作用域有未关闭的作业面则原样恢复，否则打开通用首页（不是草稿列表） */
 const onFab = () => {
   if (!reopenWorkbench()) {
     openWorkbenchHome()

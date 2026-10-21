@@ -14,7 +14,7 @@
 import { reactive } from 'vue'
 
 export type WorkbenchPayload = {
-  /** 作业面类型（registry 键）：video_draft / video_draft_list / file / image / image_edit */
+  /** 作业面类型（registry 键）：workbench_home / video_draft / video_draft_list / file / image / image_edit */
   type: string
   /** 作业面主键（草稿 id / 文档 id 等） */
   id?: string
@@ -41,7 +41,92 @@ export const workbenchState = reactive({
   open: false,
   /** 导航栈：末位为当前作业面；长度 > 1 表示容器头部应显示「返回」 */
   stack: [] as WorkbenchPayload[],
+  /**
+   * 当前作用域绑定的会话 id（对话页）；非对话页 / 新会话未落库时为空。
+   * 工作台是**当前上下文**的通用容器：每个会话各自持有独立的导航栈，
+   * 切换会话不会看到别的会话打开过的草稿或文件。
+   */
+  conversationId: '',
 })
+
+/** 非对话页（文件中心/知识库等）的作用域：工作台只服务当前页面打开的作业。 */
+export const WORKBENCH_GLOBAL_SCOPE = '__global__'
+/** 新会话尚未落库（首轮请求前）的临时作用域；会话创建后迁移到真实 id。 */
+export const WORKBENCH_NEW_CONVERSATION_SCOPE = '__new__'
+
+type WorkbenchScopeState = { open: boolean; stack: WorkbenchPayload[] }
+
+const scopes = new Map<string, WorkbenchScopeState>()
+let activeScopeId = WORKBENCH_GLOBAL_SCOPE
+
+const persistActiveScope = () => {
+  scopes.set(activeScopeId, {
+    open: workbenchState.open,
+    stack: workbenchState.stack.slice(),
+  })
+}
+
+const restoreScope = (scopeId: string) => {
+  const state = scopes.get(scopeId) || { open: false, stack: [] }
+  workbenchState.conversationId = scopeId === WORKBENCH_GLOBAL_SCOPE ? '' : scopeId
+  workbenchState.open = state.open
+  workbenchState.stack = state.stack.slice()
+}
+
+/**
+ * 切换工作台作用域（会话隔离的唯一入口）。
+ *
+ * - 对话页：`conversation_id`（无 id 用 `__new__`）；非对话页：`__global__`。
+ * - 每个作用域保存自己的 open/stack，切回旧会话时恢复；新会话默认是空的。
+ * - 首轮请求创建会话后由 HomeView 调 `promoteNewConversationWorkbench` 迁移
+ *   `__new__` 的临时内容（只认"新建会话"这一条路径，手动切历史会话不迁移）。
+ */
+export const switchWorkbenchScope = (scopeId: string | null | undefined) => {
+  const next = String(scopeId || '').trim() || WORKBENCH_GLOBAL_SCOPE
+  if (next === activeScopeId) return
+
+  persistActiveScope()
+
+  // 未 promote 就离开新会话 → 丢弃临时内容，避免下个新会话看到上一轮
+  if (activeScopeId === WORKBENCH_NEW_CONVERSATION_SCOPE) {
+    scopes.delete(WORKBENCH_NEW_CONVERSATION_SCOPE)
+  }
+
+  activeScopeId = next
+  restoreScope(next)
+}
+
+/**
+ * 首轮请求创建会话后，把 `__new__` 临时作用域的工作台内容迁移到真实会话 id。
+ *
+ * 只由 HomeView 的「创建会话 → 回写路由」路径调用；用户手动切换到历史会话
+ * 走 `switchWorkbenchScope`，不会把新会话打开的内容带过去。
+ */
+export const promoteNewConversationWorkbench = (conversationId: string | null | undefined) => {
+  const next = String(conversationId || '').trim()
+  if (!next) return
+  const pending = scopes.get(WORKBENCH_NEW_CONVERSATION_SCOPE)
+  if (!pending) return
+  const target = scopes.get(next)
+  const targetIsEmpty = !target || (!target.open && target.stack.length === 0)
+  if ((pending.open || pending.stack.length > 0) && targetIsEmpty) {
+    scopes.set(next, { open: pending.open, stack: pending.stack.slice() })
+  }
+  scopes.delete(WORKBENCH_NEW_CONVERSATION_SCOPE)
+  if (activeScopeId === WORKBENCH_NEW_CONVERSATION_SCOPE) {
+    activeScopeId = next
+    restoreScope(next)
+  }
+}
+
+/** 重置全部作用域（测试隔离用）。 */
+export const resetWorkbenchScopes = () => {
+  scopes.clear()
+  activeScopeId = WORKBENCH_GLOBAL_SCOPE
+  workbenchState.open = false
+  workbenchState.stack = []
+  workbenchState.conversationId = ''
+}
 
 const keyOf = (payload: WorkbenchPayload) =>
   `${String(payload.type || '')}:${String(payload.id || payload.document_id || '')}`
@@ -71,6 +156,7 @@ export const openWorkbench = (payload: WorkbenchPayload | null | undefined) => {
   if (!payload || !String(payload.type || '').trim()) return
   workbenchState.stack = [{ ...payload }]
   workbenchState.open = true
+  persistActiveScope()
 }
 
 /**
@@ -85,19 +171,23 @@ export const pushWorkbench = (payload: WorkbenchPayload | null | undefined) => {
   if (workbenchState.open && currentWorkbenchKey() === keyOf(item)) return
   workbenchState.stack = [...workbenchState.stack, item]
   workbenchState.open = true
+  persistActiveScope()
 }
 
 /** 返回上一层（弹栈）；已在栈底（无来路）时关闭工作台。 */
 export const workbenchBack = () => {
   if (workbenchState.stack.length > 1) {
     workbenchState.stack = workbenchState.stack.slice(0, -1)
+    persistActiveScope()
     return
   }
   workbenchState.open = false
+  persistActiveScope()
 }
 
 export const closeWorkbench = () => {
   workbenchState.open = false
+  persistActiveScope()
 }
 
 /**
@@ -107,18 +197,18 @@ export const closeWorkbench = () => {
 export const reopenWorkbench = (): boolean => {
   if (workbenchState.stack.length === 0) return false
   workbenchState.open = true
+  persistActiveScope()
   return true
 }
 
 /**
- * 工作台「首页」作业面：最近草稿列表（常驻入口的落点）。
+ * 工作台「首页」：通用空态（**不是草稿列表**）。
  *
- * 为什么需要（2026-10-16 用户实测反馈）：工作台此前只有「工具声明 → 自动打开」一条
- * 入口，payload 又是内存态——刷新页面 / 从未触发过草稿时，右侧**连入口都不存在**
- * （web 与桌面端共用同一 UI，两端都复现）。
+ * 工作台是通用容器，首页只说明"这里展示当前上下文的作业"，并按当前会话给出
+ * 「查看本会话成片草稿」入口；非对话页不提供任何跨会话列表。
  */
 export const openWorkbenchHome = () => {
-  openWorkbench({ type: 'video_draft_list' })
+  openWorkbench({ type: 'workbench_home' })
 }
 
 /**
@@ -129,12 +219,17 @@ export const openWorkbenchHome = () => {
 export const consumeWorkbenchDeclaration = (
   workbench: unknown,
   status: unknown,
+  conversationId?: unknown,
 ) => {
   if (!workbench || typeof workbench !== 'object' || Array.isArray(workbench)) return
   const candidate = workbench as Record<string, unknown>
   const type = String(candidate.type || '').trim()
   if (!type) return
   if (String(status || '').trim() === 'running') return
+  // 会话归属校验：流事件属于旧会话（用户在流式期间切走）时，不把作业面弹到新会话
+  const eventScope = String(conversationId || '').trim()
+  const activeScope = String(workbenchState.conversationId || '').trim()
+  if (eventScope && activeScope && eventScope !== activeScope) return
   const payload: WorkbenchPayload = {
     type,
     id: String(candidate.id || '').trim(),
