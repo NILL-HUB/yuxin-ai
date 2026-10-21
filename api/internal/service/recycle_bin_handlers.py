@@ -626,6 +626,7 @@ def _purge_storage_targets(targets: list[dict[str, Any]], log_label: str) -> Non
                 account_id=data.get("account_id"),
                 path=str(data.get("key") or ""),
                 device_id=str(data.get("device_id") or ""),
+                root=str(data.get("local_root") or ""),
             )
             if not result.get("ok"):
                 raise FailException(
@@ -657,7 +658,12 @@ def purge_knowledge_document(snapshot: dict[str, Any]) -> None:
     除主文件外，**必须一并清理帧文件并释放其配额**：帧经由存储代理计入配额，
     只删主文件会导致用户删除素材后帧仍占额（配额泄漏）。
     """
-    upload_file_data = snapshot.get("upload_file") or {}
+    upload_file_data = dict(snapshot.get("upload_file") or {})
+    metadata = (snapshot.get("main") or {}).get("metadata") or {}
+    if upload_file_data:
+        # 本机库自定义根目录：删除时必须以库根做越界校验，否则必然
+        # path_outside_local_kb_root（2026-10-21 修复）
+        upload_file_data["local_root"] = str(metadata.get("local_root") or "")
     targets = [upload_file_data] if upload_file_data.get("key") else []
     targets.extend(snapshot.get("frames") or [])
     _purge_storage_targets(targets, "文档")
@@ -674,7 +680,10 @@ def purge_knowledge_base(snapshot: dict[str, Any]) -> None:
     """
     targets: list[dict[str, Any]] = []
     for doc_data in snapshot.get("documents") or []:
-        upload_file_data = doc_data.get("_upload_file") or {}
+        upload_file_data = dict(doc_data.get("_upload_file") or {})
+        metadata = (doc_data.get("_main") or doc_data.get("main") or {}).get("metadata") or {}
+        if upload_file_data:
+            upload_file_data["local_root"] = str(metadata.get("local_root") or "")
         if upload_file_data.get("key"):
             targets.append(upload_file_data)
         targets.extend(doc_data.get("_frames") or [])
