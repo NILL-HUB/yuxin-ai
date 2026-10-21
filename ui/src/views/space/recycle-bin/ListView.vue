@@ -12,12 +12,15 @@ import {
   cleanupExpiredUserRecycleBin,
   getUserRecycleBinOverview,
   listUserRecycleBin,
+  purgeUserRecycleBinItem,
   restoreUserRecycleBinItem,
   type UserRecycleBinOverviewData,
 } from '@/services/user-recycle-bin'
 import type { RecycleBinItem } from '@/models/recycle-bin'
 import { getErrorCode, getErrorMessage, getErrorResponseData } from '@/utils/error'
 import AppPagination from '@/components/AppPagination.vue'
+import AppButton from '@/components/AppButton.vue'
+import { formatBytes } from '@/utils/format-bytes'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 import AppPageScroll from '@/components/AppPageScroll.vue'
 
@@ -225,6 +228,36 @@ const kpiCards = computed(() => [
 const restoreTarget = ref<RecycleBinItem | null>(null)
 const openRestoreModal = (item: RecycleBinItem) => {
   restoreTarget.value = item
+}
+
+const purgeTarget = ref<RecycleBinItem | null>(null)
+const purgeVisible = ref(false)
+const purgeLoading = ref(false)
+const openPurgeModal = (item: RecycleBinItem) => {
+  purgeTarget.value = item
+  purgeVisible.value = true
+}
+
+const confirmPurge = async () => {
+  if (!purgeTarget.value) return
+  purgeLoading.value = true
+  try {
+    const result = await purgeUserRecycleBinItem(purgeTarget.value.id)
+    Message.success(
+      result.released_bytes > 0
+        ? t('userRecycleBin.purgeSuccessWithSize', {
+            size: formatBytes(result.released_bytes),
+          })
+        : t('userRecycleBin.purgeSuccess'),
+    )
+    purgeVisible.value = false
+    purgeTarget.value = null
+    await reloadAll()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('userRecycleBin.purgeFailed')))
+  } finally {
+    purgeLoading.value = false
+  }
 }
 
 const deviceLabel = (device: DeviceInfo | null | undefined): string => {
@@ -589,6 +622,16 @@ onMounted(() => {
                 <icon-sync class="h-3.5 w-3.5" />
                 恢复
               </button>
+              <AppButton
+                v-if="record.status === 'pending'"
+                variant="danger"
+                size="small"
+                :loading="purgeLoading && purgeTarget?.id === record.id"
+                @click="openPurgeModal(record)"
+              >
+                <template #icon><icon-delete class="h-3.5 w-3.5" /></template>
+                {{ t('userRecycleBin.purgeBtn') }}
+              </AppButton>
             </div>
           </li>
         </ul>
@@ -692,6 +735,35 @@ onMounted(() => {
         @cancel="cleanModalVisible = false"
       >
         <p class="text-sm text-muted">{{ t('userRecycleBin.cleanExpiredConfirm') }}</p>
+      </a-modal>
+
+      <!-- 彻底删除确认弹窗（不可恢复，立即释放云端容量） -->
+      <a-modal
+        :visible="purgeVisible"
+        :title="t('userRecycleBin.purgeTitle')"
+        :confirm-loading="purgeLoading"
+        :ok-text="t('userRecycleBin.purgeBtn')"
+        :cancel-text="t('common.actions.cancel')"
+        @ok="confirmPurge"
+        @cancel="purgeVisible = false"
+      >
+        <div class="space-y-3">
+          <p class="text-sm text-muted">{{ t('userRecycleBin.purgeConfirm') }}</p>
+          <div
+            v-if="purgeTarget"
+            class="flex items-center gap-3 rounded-[var(--aicss-radius)] bg-surface-2 px-3 py-2.5"
+          >
+            <div class="mock-type-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--aicss-radius)]">
+              <component :is="getTypeIcon(purgeTarget.resource_type)" class="h-4 w-4" />
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-sm font-medium text-text">{{ purgeTarget.resource_name }}</p>
+              <p class="text-xs text-muted">
+                {{ getTypeLabel(purgeTarget.resource_type) }} · {{ getSourceLabel(purgeTarget.deleted_by_type) }}
+              </p>
+            </div>
+          </div>
+        </div>
       </a-modal>
     </div>
   </AppPageScroll>

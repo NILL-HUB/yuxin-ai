@@ -30,6 +30,25 @@ export const restoreUserRecycleBinItem = async (
   await post<BaseResponse<unknown>>(`/space/recycle-bin/${id}/restore`, { body })
 }
 
+export type PurgeUserRecycleBinResult = {
+  id: number
+  resource_type: string
+  resource_name: string
+  released_bytes: number
+}
+
+/**
+ * 用户主动彻底删除回收站条目（不可恢复），立即释放云端容量。
+ */
+export const purgeUserRecycleBinItem = async (
+  id: number,
+): Promise<PurgeUserRecycleBinResult> => {
+  const response = await del<BaseResponse<PurgeUserRecycleBinResult>>(
+    `/space/recycle-bin/${id}`,
+  )
+  return response.data
+}
+
 /**
  * 一键清理当前账号已销毁（expired）的回收站记录，终止无限堆积。
  */

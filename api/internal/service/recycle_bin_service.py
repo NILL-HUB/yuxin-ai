@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 from injector import inject
 
-from internal.exception import ForbiddenException, NotFoundException, ValidateErrorException
+from internal.exception import FailException, ForbiddenException, NotFoundException, ValidateErrorException
 from internal.model import Account, AdminUser, RecycleBin
 from internal.service.recycle_bin_handlers import (
     physical_delete_resource,
@@ -594,6 +594,75 @@ class RecycleBinService:
             item_id, item.resource_type, account_id,
         )
         return item
+
+    @staticmethod
+    def _snapshot_cloud_bytes(snapshot: dict) -> int:
+        """估算彻底删除可释放的云端字节（desktop_local 不计入，按 key 去重）。"""
+        total = 0
+        seen: set[str] = set()
+
+        def _add(data) -> None:
+            nonlocal total
+            if not isinstance(data, dict):
+                return
+            if str(data.get("storage_backend") or "").strip() == "desktop_local":
+                return
+            key = str(data.get("key") or data.get("id") or "").strip()
+            if key:
+                if key in seen:
+                    return
+                seen.add(key)
+            total += int(data.get("size") or 0)
+
+        _add(snapshot.get("main") or {})
+        _add(snapshot.get("upload_file") or {})
+        for frame in snapshot.get("frames") or []:
+            _add(frame)
+        for document in snapshot.get("documents") or []:
+            _add(document.get("_upload_file") or {})
+            for frame in document.get("_frames") or []:
+                _add(frame)
+        return total
+
+    def purge_user_item(self, item_id: int, account_id) -> dict:
+        """用户主动彻底删除回收站条目（不可恢复），立即释放云端容量。
+
+        与定时 ``purge_expired`` 共用同一 ``purge_resource`` 物理清尾实现；
+        只有状态仍为 pending 的条目可操作，restored/expired 一律拒绝，避免
+        「删除 → 恢复 → 再彻底删除」反复触发配额释放。
+        """
+        item = self.get_item(item_id)
+        self._check_user_owned(item, account_id)
+        if item.status != "pending":
+            raise ValidateErrorException("该条目已恢复或已销毁，不能彻底删除")
+        if item.resource_type not in self.USER_VISIBLE_RESOURCE_TYPES:
+            raise ForbiddenException("该资源类型不支持用户彻底删除")
+
+        released_bytes = self._snapshot_cloud_bytes(item.snapshot or {})
+        now = _utcnow_naive()
+        try:
+            purge_resource(item.resource_type, item.snapshot)
+        except Exception as exc:
+            item.remark = f"用户主动彻底删除失败（{now.isoformat()}）"
+            db.session.commit()
+            logger.exception(
+                "用户回收站彻底删除失败 id=%s type=%s", item_id, item.resource_type
+            )
+            raise FailException(f"彻底删除失败：{exc}") from exc
+
+        item.status = "expired"
+        item.remark = f"用户主动彻底删除（{now.isoformat()}）"
+        db.session.commit()
+        logger.info(
+            "用户回收站条目已彻底删除 id=%s type=%s account=%s released=%s",
+            item_id, item.resource_type, account_id, released_bytes,
+        )
+        return {
+            "id": item.id,
+            "resource_type": item.resource_type,
+            "resource_name": item.resource_name,
+            "released_bytes": released_bytes,
+        }
 
     def record_os_file_deletion(
         self,

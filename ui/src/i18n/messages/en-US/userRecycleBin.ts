@@ -1,18 +1,18 @@
 export default  {
     title: 'Recycle Bin',
     description:
-      'View and restore content you deleted, as well as content deleted by your Agent. The recycle bin cannot be emptied manually; items are destroyed automatically after the retention period and can be restored anytime before that.',
+      'View and restore content you deleted, as well as content deleted by your Agent. Items can be restored within the retention period; to release cloud storage immediately, permanently delete a single item (irreversible).',
     sourceAll: 'All sources',
     deletedByTypes: {
       user: 'Deleted by me',
       agent: 'Deleted by Agent',
     },
     deleteHint:
-      'The resource will be moved to the recycle bin and can be restored anytime within the retention period. The recycle bin cannot be emptied manually; items are destroyed automatically after the retention period.',
+      'The resource will be moved to the recycle bin and can be restored anytime within the retention period. To release cloud storage immediately, permanently delete it from the recycle bin.',
     retentionLabel: 'Retention days',
     retentionDaysUnit: 'days',
     retentionHint:
-      'The resource will be moved to the recycle bin and can be restored anytime within the retention period. The recycle bin cannot be emptied manually; items are destroyed automatically after the retention period.',
+      'The resource will be moved to the recycle bin and can be restored anytime within the retention period. To release cloud storage immediately, permanently delete it from the recycle bin.',
     agentDeleteHint:
       'Agent-deleted content is retained for 7 days by default, then destroyed automatically. It can be restored anytime during retention.',
     osFileHint:
@@ -74,12 +74,18 @@ export default  {
       'The resource will be restored from the snapshot taken at deletion. If a resource with the same name exists, a suffix will be appended automatically. Restore now?',
     restoreSuccess: 'Restored successfully',
     restoreFailed: 'Restore failed',
+    purgeBtn: 'Delete Permanently',
+    purgeTitle: 'Permanently Delete Recycle Bin Item',
+    purgeConfirm: 'This cannot be undone. Cloud storage used by this item will be released immediately. Local files are moved to the local recycle bin instead. Continue?',
+    purgeSuccess: 'Permanently deleted; cloud storage released',
+    purgeSuccessWithSize: 'Permanently deleted; {size} of cloud storage released',
+    purgeFailed: 'Permanent deletion failed, please retry',
     empty: 'The recycle bin is empty',
     emptyFiltered: 'No recycle bin entries match the filters',
     loadFailed: 'Failed to load recycle bin. Please try again.',
     searchPlaceholder: 'Search resource name',
     cannotEmpty:
-      'Pending items cannot be emptied manually; they are destroyed automatically on expiry. Destroyed records can be cleaned up with one click',
+      'Pending items cannot be emptied in bulk; permanently delete a single item to release space. Destroyed records can be cleaned up with one click',
     total: '{count} entries in total',
     overview: 'Recycle bin overview',
     overviewDescription: 'Pending counts and resource distribution based on current filters.',

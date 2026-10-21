@@ -61,6 +61,15 @@ class _FakeUserRecycleBinService:
         )
         return _recycle_item(item_id)
 
+    def purge_user_item(self, item_id, account_id):
+        self.calls.append(("purge", item_id, account_id))
+        return {
+            "id": item_id,
+            "resource_type": "knowledge_base",
+            "resource_name": "用户知识库",
+            "released_bytes": 123,
+        }
+
 
 def _setup(monkeypatch):
     from internal.service.recycle_bin_service import RecycleBinService
@@ -82,6 +91,20 @@ class TestUserRecycleBinRoutes:
         assert "/space/recycle-bin" in rules
         assert "/space/recycle-bin/<int:item_id>" in rules
         assert "/space/recycle-bin/<int:item_id>/restore" in rules
+
+    def test_purge(self, monkeypatch):
+        _, svc = _setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.delete("/space/recycle-bin/9")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert payload["data"]["released_bytes"] == 123
+        assert svc.calls[-1][0] == "purge"
+        assert svc.calls[-1][1] == 9
 
     def test_list(self, monkeypatch):
         _, svc = _setup(monkeypatch)

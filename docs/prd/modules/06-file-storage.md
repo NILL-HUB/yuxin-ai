@@ -547,3 +547,13 @@ curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access
   打包清单 `build.files` 已登记 `local-file-service.js`（`check:packaging` 守卫）。
 
 **本机知识库导入**：见 [02-knowledge-base.md §12.2](02-knowledge-base.md#122-本机知识库用户导入2026-10-21)。
+
+
+**用户主动彻底删除（2026-10-21）**：回收站每行新增「彻底删除」按钮（不可恢复），
+接口 `DELETE /space/recycle-bin/<id>` → `RecycleBinService.purge_user_item`：
+
+- 仅 `status=pending` 的条目可操作；`restored/expired` 一律拒绝，避免「删除→恢复→再彻底删除」循环刷配额；
+- 物理清尾复用定时 `purge_expired` 的同一 `purge_resource`，成功后标记 `expired`；
+- 云端条目立即释放配额；`desktop_local` 移入本机回收站、释放 0（本机文件从未计入云端）；
+- 返回 `released_bytes`（快照中非本机对象按 key 去重求和），前端提示释放量；
+- 彻底删除后不可恢复，但仍保留 expired 记录供审计，用户可再「清理已销毁记录」。
