@@ -301,7 +301,7 @@ watch(settingModalVisible, async (visible) => {
   >
     <!-- 侧边栏 - 固定定位，不随右侧滚动 -->
     <a-layout-sider
-      class="shrink-0 overflow-hidden sidebar-sider"
+      class="bg-surface p-2 shrink-0 overflow-hidden sidebar-sider"
       :class="{ 'sidebar-sider--mobile': isMobileViewport }"
       :style="{
         width: `${sidebarWidth}px`,
@@ -317,7 +317,7 @@ watch(settingModalVisible, async (visible) => {
       }"
     >
       <div
-        class="m-2 flex flex-col min-h-0 overflow-hidden rounded-[var(--aicss-radius)] border border-border-c bg-surface px-3 py-2"
+        class="flex flex-col min-h-0 overflow-hidden px-3 py-2"
         style="height: calc(100vh - 16px - var(--desktop-titlebar-h, 0px))"
       >
         <!-- 顶部 Logo 区 -->
@@ -462,7 +462,7 @@ watch(settingModalVisible, async (visible) => {
       type="button"
       class="sidebar-collapse-handle"
       :class="{ 'is-collapsed': sidebarCollapsed }"
-      :style="{ '--sidebar-edge': `${sidebarWidth - 8}px` }"
+      :style="{ '--sidebar-edge': `${sidebarWidth}px` }"
       :title="sidebarCollapsed ? t('layout.sidebar.expand') : t('layout.sidebar.collapse')"
       :aria-label="sidebarCollapsed ? t('layout.sidebar.expand') : t('layout.sidebar.collapse')"
       @click="sidebarCollapsed = !sidebarCollapsed"
@@ -574,6 +574,9 @@ watch(settingModalVisible, async (visible) => {
 }
 
 .sidebar-sider {
+  /* 侧栏自身四角圆角（与左侧内容圆角一致），右侧边界随圆角收口，
+     不再是一条从顶到底的直边 */
+  border-radius: var(--aicss-radius);
   transition:
     width 1000ms cubic-bezier(0.4, 0, 0.2, 1),
     transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
