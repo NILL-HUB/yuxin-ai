@@ -39,6 +39,8 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "os_disk_defrag",
     # 对外发布（内容会公开到平台、账号风险由用户承担）：高风险
     "platform_publish",
+    # 平台回收站彻底删除：不可恢复且立即释放云端容量（每次调用都必须确认）
+    "purge_recycle_bin_item",
 )
 
 # 每次调用都必须用户确认的工具（不受「轮内已授权列表」与智能审批策略影响）：
@@ -50,6 +52,7 @@ _DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES = (
     # 发布是**对外可见且不可撤回**的动作：每次都必须用户确认
     # （同意发 A 条不等于同意发 B 条，与目录授权同源）
     "platform_publish",
+    "purge_recycle_bin_item",
 )
 _DEFAULT_DANGEROUS_TOOL_NAMES = (
     "drop_table",

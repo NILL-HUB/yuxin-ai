@@ -2017,6 +2017,18 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 ---
 
+## 11J. 平台回收站工具：list_recycle_bin_items / purge_recycle_bin_item（2026-10-21）
+
+| 工具 | 行为 |
+|---|---|
+| `list_recycle_bin_items` | 列出**平台用户回收站**（知识库、文件中心、定时任务、记忆等）条目：item_id / 名称 / 类型 / 状态 / 到期时间；只读，免确认 |
+| `purge_recycle_bin_item` | 彻底删除一条 pending 条目并立即释放云端容量；不可恢复 |
+
+- provider：`recycle_bin_tools`（`providers.yaml` + 四件套 + `positions.yaml`），按需挂载（`assistant_agent_service`）。
+- `purge_recycle_bin_item` 在 `ToolPolicy` 中登记为 **high risk + always confirm**：每次调用都会创建审批卡，用户确认后才执行（与 `os_workspace_scope` / `platform_publish` 同档）。
+- 与 `os_recycle_bin` 明确区分：后者操作**宿主机操作系统回收站**，本组操作**平台用户回收站**；工具描述与 keywords 均已写明。
+- 云端释放：`purge_resource` 与定时到期销毁共用；`desktop_local` 移入本机回收站且不释放云端配额。
+
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 
 运行时名为 `search_knowledge_base`（常量 `KNOWLEDGE_RETRIEVAL_TOOL_NAME`）的检索工具由 `RetrievalService.create_knowledge_retrieval_tool(...)` 构造，其 `args_schema`（`KnowledgeRetrievalInput`）在 P3 新增 4 个**可选**过滤字段：

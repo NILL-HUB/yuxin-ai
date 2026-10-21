@@ -1381,6 +1381,7 @@ class FunctionCallAgent(BaseAgent):
         "os_workspace_scope": "访问本机指定目录",
         "os_file_task": "整理你电脑上的文件",
         "os_recycle_bin": "操作你电脑的回收站",
+        "purge_recycle_bin_item": "彻底删除回收站条目（不可恢复，并释放云端容量）",
         "os_snapshot": "为你电脑上的文件创建快照（可回滚）",
         "send_email": "发送邮件",
         "send_sms": "发送短信",

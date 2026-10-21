@@ -1,0 +1,12 @@
+name: purge_recycle_bin_item
+label: 彻底删除回收站条目
+description: 彻底删除平台回收站中的一条待销毁条目并立即释放云端容量；不可恢复，调用前必须用户确认。
+params: []
+task_keywords:
+  - 彻底删除
+  - 永久删除
+  - 释放空间
+  - 释放容量
+  - 回收站
+  - 删除回收站
+  - purge

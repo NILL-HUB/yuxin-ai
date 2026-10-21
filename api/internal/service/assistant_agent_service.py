@@ -162,6 +162,9 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("bailian_video_tools", "bailian_video_generate"),
     # 口播视频：用户视频素材 + 文稿 → 数字人口型驱动（区别于素材拼接）
     ("talking_video_tools", "create_talking_video"),
+    # 平台回收站：查看待销毁条目 + 彻底删除释放云端容量（后者高风险逐次确认）
+    ("recycle_bin_tools", "list_recycle_bin_items"),
+    ("recycle_bin_tools", "purge_recycle_bin_item"),
 })
 
 

@@ -133,3 +133,11 @@ class TestConfirmationCopyIsUserReadable:
         )
         assert "D:/data" in summary
         assert "需要读取报表" in summary
+
+
+def test_purge_recycle_bin_item_always_requires_confirmation():
+    from internal.core.agent.entities.tool_policy_entity import ToolPolicy
+
+    policy = ToolPolicy()
+    assert policy.requires_confirmation("purge_recycle_bin_item", {"item_id": 1}) is True
+    assert policy.always_requires_confirmation("purge_recycle_bin_item") is True
