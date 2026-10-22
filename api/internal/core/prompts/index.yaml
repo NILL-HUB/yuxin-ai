@@ -17,3 +17,7 @@
 - key: admin_agent_marketing_agent
   category: admin_agent
   file: admin_agent/marketing_agent.yaml
+
+- key: action_content_review_prompt
+  category: action_review
+  file: action_review/content_review.yaml

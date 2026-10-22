@@ -118,6 +118,11 @@ class ProactiveActionService(BaseService):
         if task is None:
             self.update(confirmation, execution_summary="任务不存在，未执行")
             return
+        # 撤销快照必须在改动前取：只记录受影响的那几个字段
+        before_snapshot = {
+            "enabled": bool(getattr(task, "enabled", False)),
+            "status": str(getattr(task, "status", "") or ""),
+        }
         self.update(
             task,
             enabled=True,
@@ -139,3 +144,21 @@ class ProactiveActionService(BaseService):
         else:
             summary = f"已重新启用定时任务「{task.name}」"
         self.update(confirmation, execution_summary=summary)
+        # 单槽撤销：这一步可回滚（恢复启用前的 enabled/status），下一步操作会覆盖它
+        try:
+            import logging
+
+            from internal.service.agent_undo_service import AgentUndoService
+
+            AgentUndoService(db=self.db).register(
+                confirmation.owner_account_id,
+                action_type=action_type,
+                conversation_id=getattr(confirmation, "conversation_id", None),
+                target_type="schedule_task",
+                target_id=str(task.id),
+                summary=summary,
+                before_snapshot=before_snapshot,
+                compensation={"kind": "restore_schedule_state"},
+            )
+        except Exception:
+            logging.getLogger(__name__).warning("撤销槽位登记失败（不影响已执行动作）", exc_info=True)

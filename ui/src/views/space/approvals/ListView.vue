@@ -128,6 +128,55 @@
       </div>
     </div>
 
+    <!-- 行动授权与撤销（B-7）：只展示后果，不展示任何工具清单 -->
+    <div
+      v-if="activeStatus === 'proactive'"
+      class="flex flex-col gap-2 rounded-xl border border-border-c/60 bg-surface/60 px-4 py-3"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs text-muted">{{ t('approvals.actionGrants.title') }}</span>
+        <span class="text-[11px] text-subtle">{{ t('approvals.actionGrants.hint') }}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <label
+          v-for="key in GRANT_ITEMS"
+          :key="key"
+          class="flex items-center gap-2"
+        >
+          <span class="text-xs text-muted">
+            {{ t(`approvals.actionGrants.items.${key}`) }}
+          </span>
+          <a-switch
+            :model-value="actionGrants[key]"
+            size="small"
+            :loading="grantSaving === key"
+            :disabled="key === 'spend_money'"
+            @change="(value) => saveGrant(key, Boolean(value))"
+          />
+        </label>
+      </div>
+      <p class="text-[11px] text-subtle">
+        {{ t('approvals.actionGrants.moneyLocked') }}
+      </p>
+
+      <div
+        v-if="undoEntry"
+        class="flex flex-wrap items-center gap-2 border-t border-border-c/50 pt-2"
+      >
+        <span class="text-xs text-muted">
+          {{ t('approvals.actionGrants.undoPrefix') }}{{ undoEntry.summary }}
+        </span>
+        <AppButton
+          variant="text"
+          size="small"
+          :loading="undoSaving"
+          @click="doUndo"
+        >
+          {{ t('approvals.actionGrants.undo') }}
+        </AppButton>
+      </div>
+    </div>
+
     <a-spin :loading="loading" class="w-full">
       <!-- 小钰动态：类型筛选 / 全部已读 / 未处理已处理 -->
       <div
@@ -521,6 +570,15 @@ import {
   useProactiveFeedWebSocket,
   type ProactiveFeedNotification,
 } from '@/hooks/use-proactive-feed-websocket'
+import {
+  getActionGrants,
+  getCurrentUndo,
+  undoLastAction,
+  updateActionGrants,
+  type ActionConsequence,
+  type ActionGrants,
+  type UndoEntry,
+} from '@/services/action-grants'
 import { useProactiveUnread } from '@/hooks/use-proactive-unread'
 
 const { t } = useI18n()
@@ -566,6 +624,24 @@ const activeProfile = ref<{
 const HOURS = Array.from({ length: 24 }, (_, i) => i)
 const proactivitySaving = ref(false)
 const loading = ref(false)
+const actionGrants = ref<ActionGrants>({
+  read: true,
+  write_local: true,
+  external_send: false,
+  spend_money: false,
+  delete: false,
+  spend_money_locked: true,
+})
+const grantSaving = ref('')
+const undoEntry = ref<UndoEntry | null>(null)
+const undoSaving = ref(false)
+const GRANT_ITEMS: ActionConsequence[] = [
+  'read',
+  'write_local',
+  'external_send',
+  'spend_money',
+  'delete',
+]
 const actionId = ref('')
 const highlightedId = ref('')
 const page = ref(1)
@@ -696,6 +772,59 @@ const handleProactiveFeedNotification = (
     return
   }
   Notification.info({ title: notification.title, content, duration: 6000 })
+}
+
+const loadActionGrants = async () => {
+  try {
+    const resp = await getActionGrants()
+    actionGrants.value = resp.data
+  } catch {
+    // 授权读取失败保持默认值：默认即最保守（对外/删除需确认）
+  }
+}
+
+const saveGrant = async (key: ActionConsequence, value: boolean) => {
+  const previous = actionGrants.value[key]
+  actionGrants.value = { ...actionGrants.value, [key]: value }
+  grantSaving.value = key
+  try {
+    const resp = await updateActionGrants({ [key]: value })
+    actionGrants.value = resp.data
+    Message.success(t('approvals.actionGrants.saved'))
+  } catch {
+    actionGrants.value = { ...actionGrants.value, [key]: previous }
+    Message.error(t('approvals.actionGrants.saveFailed'))
+  } finally {
+    grantSaving.value = ''
+  }
+}
+
+const loadUndo = async () => {
+  try {
+    const resp = await getCurrentUndo()
+    undoEntry.value = resp.data
+  } catch {
+    undoEntry.value = null
+  }
+}
+
+const doUndo = async () => {
+  if (!undoEntry.value) return
+  undoSaving.value = true
+  try {
+    const resp = await undoLastAction()
+    if (resp.data.ok) {
+      Message.success(t('approvals.actionGrants.undoDone'))
+    } else {
+      Message.warning(resp.data.reason || t('approvals.actionGrants.undoFailed'))
+    }
+    undoEntry.value = null
+    await load()
+  } catch {
+    Message.error(t('approvals.actionGrants.undoFailed'))
+  } finally {
+    undoSaving.value = false
+  }
 }
 
 const loadGoals = async () => {
@@ -1086,6 +1215,8 @@ onMounted(() => {
   void load()
   void loadSmsNotify()
   void refreshUnreadCount()
+  void loadActionGrants()
+  void loadUndo()
   proactiveFeedSocket.subscribeToNotifications(handleProactiveFeedNotification)
   startAutoRefresh()
 })

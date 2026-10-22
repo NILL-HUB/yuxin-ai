@@ -1,0 +1,216 @@
+"""B-7 行动审查：后果解析、规则四档、授权开关与模型兜底。"""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from internal.service.action_content_reviewer import ContentVerdict
+from internal.service.action_consequence import (
+    CONSEQUENCE_DELETE,
+    CONSEQUENCE_EXTERNAL,
+    CONSEQUENCE_MONEY,
+    CONSEQUENCE_READ,
+    CONSEQUENCE_UNKNOWN,
+    CONSEQUENCE_WRITE_LOCAL,
+    extract_content,
+    resolve_consequence,
+)
+from internal.service.action_review_service import (
+    ACTION_AUTO_ALLOW,
+    ACTION_DENY,
+    ACTION_REQUIRE_CONFIRM,
+    ActionReviewService,
+)
+
+
+def _service(grants=None):
+    service = ActionReviewService.__new__(ActionReviewService)
+    service.db = MagicMock()
+    service.create = MagicMock()
+    service.update = MagicMock()
+    service.get_grants = MagicMock(
+        return_value={
+            CONSEQUENCE_READ: True,
+            CONSEQUENCE_WRITE_LOCAL: True,
+            CONSEQUENCE_EXTERNAL: False,
+            CONSEQUENCE_MONEY: False,
+            CONSEQUENCE_DELETE: False,
+            "spend_money_locked": True,
+            **(grants or {}),
+        }
+    )
+    return service
+
+
+class TestConsequenceResolution:
+    def test_name_families(self):
+        assert resolve_consequence("send_email").consequence == CONSEQUENCE_EXTERNAL
+        assert resolve_consequence("delete_file").consequence == CONSEQUENCE_DELETE
+        assert resolve_consequence("read_file").consequence == CONSEQUENCE_READ
+        assert resolve_consequence("pay_order").consequence == CONSEQUENCE_MONEY
+        assert resolve_consequence("update_profile").consequence == CONSEQUENCE_WRITE_LOCAL
+
+    def test_operation_overrides_read_from_write_tool(self):
+        assert resolve_consequence("os_disk_cleanup", {"action": "scan"}).consequence == CONSEQUENCE_READ
+        assert resolve_consequence("os_disk_cleanup", {"action": "clean"}).consequence == CONSEQUENCE_DELETE
+        assert resolve_consequence("computer_action", {"action": "screenshot"}).consequence == CONSEQUENCE_READ
+        assert resolve_consequence("computer_action", {"action": "click"}).consequence == CONSEQUENCE_WRITE_LOCAL
+
+    def test_unknown_tool_stays_unknown(self):
+        assert resolve_consequence("weird_tool").consequence == CONSEQUENCE_UNKNOWN
+
+    def test_irreversible_delete_marked(self):
+        assert resolve_consequence("purge_recycle_bin_item").reversible is False
+
+    def test_extract_content_prefers_known_fields(self):
+        assert "hello" in extract_content({"content": "hello", "title": "world"})
+
+
+class TestReviewRules:
+    def test_dangerous_tool_is_denied(self):
+        decision = _service().review("a", "format_disk", {})
+
+        assert decision.action == ACTION_DENY
+        assert decision.denied
+
+    def test_always_confirm_tool_requires_confirmation(self):
+        decision = _service().review("a", "platform_publish", {"content": "hi"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "rule:always_confirm" in decision.rule_hits
+
+    def test_unknown_consequence_fails_closed(self):
+        decision = _service().review("a", "weird_tool", {})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "rule:unknown_consequence" in decision.rule_hits
+
+    def test_money_always_confirm_even_when_granted(self):
+        service = _service({CONSEQUENCE_MONEY: True})
+
+        decision = service.review("a", "transfer_funds", {})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "rule:money_always_confirm" in decision.rule_hits
+
+    def test_irreversible_delete_always_confirm(self):
+        service = _service({CONSEQUENCE_DELETE: True})
+
+        decision = service.review("a", "purge_recycle_bin_item", {})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        # 该工具同时命中 always_confirm 与不可逆删除，任一保护规则生效即可
+        assert {"rule:always_confirm", "rule:irreversible_delete"} & set(decision.rule_hits)
+
+    def test_irreversible_delete_tool_not_in_always_confirm_still_blocks(self):
+        service = _service({CONSEQUENCE_DELETE: True})
+
+        decision = service.review("a", "execute_sql", {"sql": "drop table x"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "rule:irreversible_delete" in decision.rule_hits
+
+    def test_grant_denied_requires_confirmation(self):
+        decision = _service().review("a", "send_email", {"content": "hi"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "grant:denied:external_send" in decision.rule_hits
+
+    def test_granted_local_write_auto_allows_when_admin_policy_allows(self):
+        service = _service()
+        service._admin_allows_auto = MagicMock(return_value=True)
+
+        decision = service.review("a", "write_file", {"path": "a.txt"})
+
+        assert decision.action == ACTION_AUTO_ALLOW
+        assert decision.consequence == CONSEQUENCE_WRITE_LOCAL
+
+    def test_admin_policy_confirmation_keeps_confirmation(self):
+        service = _service()
+        service._admin_allows_auto = MagicMock(return_value=False)
+
+        decision = service.review("a", "write_file", {"path": "a.txt"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "rule:admin_policy_confirm" in decision.rule_hits
+
+    def test_external_content_high_risk_requires_confirmation(self):
+        service = _service({CONSEQUENCE_EXTERNAL: True})
+        service._admin_allows_auto = MagicMock(return_value=True)
+        service._review_content = MagicMock(
+            return_value=ContentVerdict(risk="high", categories=["承诺"], reason="含收益承诺")
+        )
+
+        decision = service.review(
+            "a", "send_email", {"content": "保证月入过万"},
+            user_query="帮我回复客户",
+        )
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert decision.model_verdict["risk"] == "high"
+
+    def test_external_content_low_risk_auto_allows(self):
+        service = _service({CONSEQUENCE_EXTERNAL: True})
+        service._admin_allows_auto = MagicMock(return_value=True)
+        service._review_content = MagicMock(
+            return_value=ContentVerdict(risk="low", reason="正常回复")
+        )
+
+        decision = service.review("a", "send_email", {"content": "收到，谢谢"})
+
+        assert decision.action == ACTION_AUTO_ALLOW
+
+    def test_external_content_reviewer_unavailable_fails_closed(self):
+        service = _service({CONSEQUENCE_EXTERNAL: True})
+        service._admin_allows_auto = MagicMock(return_value=True)
+        service._review_content = MagicMock(return_value=None)
+
+        decision = service.review("a", "send_email", {"content": "收到"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "model:unavailable" in decision.rule_hits
+
+    def test_review_writes_audit(self):
+        service = _service()
+        service._admin_allows_auto = MagicMock(return_value=True)
+
+        service.review("a", "write_file", {"path": "a.txt"}, conversation_id=None)
+
+        service.create.assert_called_once()
+
+
+class TestGrants:
+    def test_defaults_when_no_setting_row(self):
+        service = ActionReviewService.__new__(ActionReviewService)
+        service.db = MagicMock()
+        service.db.session.query.return_value.filter.return_value.first.return_value = None
+
+        grants = service.get_grants("a")
+
+        assert grants[CONSEQUENCE_READ] is True
+        assert grants[CONSEQUENCE_WRITE_LOCAL] is True
+        assert grants[CONSEQUENCE_EXTERNAL] is False
+        assert grants[CONSEQUENCE_MONEY] is False
+        assert grants[CONSEQUENCE_DELETE] is False
+        assert grants["spend_money_locked"] is True
+
+    def test_set_grants_rejects_non_boolean(self):
+        service = ActionReviewService.__new__(ActionReviewService)
+        service.db = MagicMock()
+
+        with pytest.raises(ValueError):
+            service.set_grants("a", {CONSEQUENCE_EXTERNAL: "yes"})
+
+    def test_set_grants_updates_existing_row(self):
+        service = ActionReviewService.__new__(ActionReviewService)
+        service.db = MagicMock()
+        row = SimpleNamespace(grant_external_send=False)
+        service.db.session.query.return_value.filter.return_value.first.return_value = row
+        service.update = MagicMock()
+        service.get_grants = MagicMock(return_value={CONSEQUENCE_EXTERNAL: True})
+
+        result = service.set_grants("a", {CONSEQUENCE_EXTERNAL: True})
+
+        service.update.assert_called_once_with(row, grant_external_send=True)
+        assert result[CONSEQUENCE_EXTERNAL] is True

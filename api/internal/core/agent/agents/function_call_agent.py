@@ -33,12 +33,16 @@ from internal.core.agent.user_progress import (
     PROGRESS_FIELD,
     ProgressStatus,
     build_memory_progress_thought,
+    build_narration_cue,
     build_plan_final_snapshot,
     build_plan_progress_from_todo_result,
+    build_thought_progress_thought,
     build_tool_call_display_payload,
     build_tool_display_payload,
     build_tool_progress_thought,
     parse_todo_tool_result,
+    resolve_thought_event_id,
+    resolve_tool_label,
 )
 from internal.core.agent.adapters.hermes.midturn_redirect import (
     consume_redirect as _consume_redirect,
@@ -158,6 +162,7 @@ class FunctionCallAgent(BaseAgent):
         """长期记忆召回节点"""
         # 1.根据传递的智能体配置判断是否需要召回长期记忆
         long_term_memory = ""
+        user_memory = state.get("user_memory", "") or ""
         if self.agent_config.enable_long_term_memory:
             long_term_memory = state["long_term_memory"]
             self.agent_queue_manager.publish(state["task_id"], AgentThought(
@@ -166,10 +171,16 @@ class FunctionCallAgent(BaseAgent):
                 event=QueueEvent.LONG_TERM_MEMORY_RECALL.value,
                 observation=long_term_memory,
             ))
-            # 用户面进度：记忆召回也属于用户可见的任务步骤
+            # 用户面进度：记忆召回也属于用户可见的任务步骤。
+            # 带上真实 user_memory 摘要，前端才能说「我记得你...」，而不是只显示
+            # 一个没有信息量的「回忆完成」。
             self.agent_queue_manager.publish(
                 state["task_id"],
-                build_memory_progress_thought(task_id=state["task_id"]),
+                build_memory_progress_thought(
+                    task_id=state["task_id"],
+                    memory_text=user_memory,
+                    long_term_memory=long_term_memory,
+                ),
             )
 
         # 2.构建预设消息列表，并将preset_prompt+long_term_memory+user_memory填充到系统消息中
@@ -230,6 +241,13 @@ class FunctionCallAgent(BaseAgent):
         # 审批挂起-复活也不受影响（复活是 ainvoke(None) 从断点继续，不回退到本节点）。
         return {
             "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *preset_messages],
+            # 新的一轮从空待办开始：checkpoint 会带上轮的 todo_steps；不清理会让
+            # 收尾快照把上一轮的计划重新发一遍（用户看到与本轮无关的“计划”卡）。
+            "todo_steps": [],
+            "todo_steps_updated": False,
+            "clarification_pending": False,
+            "narration_actions": [],
+            "narration_revision": 0,
         }
 
     @staticmethod
@@ -304,7 +322,11 @@ class FunctionCallAgent(BaseAgent):
                     task_id=state["task_id"],
                     event=QueueEvent.AGENT_END.value,
                 ))
-            return {"messages": [AIMessage(max_iteration_response)], "pending_skill_prompts": []}
+            return {
+                "messages": [AIMessage(max_iteration_response)],
+                "pending_skill_prompts": [],
+                "narration_cue": "",
+            }
 
         # 2.从智能体配置中提取大语言模型
         id = uuid.uuid4()
@@ -368,6 +390,21 @@ class FunctionCallAgent(BaseAgent):
         )
         tool_names = [getattr(tool, "name", "") for tool in self.agent_config.tools]
         stream_filter = PseudoToolCallStreamFilter(tool_names)
+        # 用户面「思考」叙述：同一任务共享稳定 event_id，多轮迭代原地更新一行。
+        # running 帧标 partial（只走 SSE，不落库）；有工具调用的轮次结束后写入
+        # 模型前言/推理摘要，形成「思考 → 执行」的口语节奏。
+        thought_event_id = resolve_thought_event_id(state["task_id"])
+        reasoning_parts: list[str] = []
+        self.agent_queue_manager.publish(
+            state["task_id"],
+            build_thought_progress_thought(
+                task_id=state["task_id"],
+                event_id=thought_event_id,
+                status=ProgressStatus.RUNNING,
+                text="",
+                partial=True,
+            ),
+        )
         # 模型故障转移观测上下文：让 LLM 代理在 401/Key 失效切换模型时，
         # 能把「哪个账号/消息、原模型、实际生效模型、每一跳错误」写进 routing_log。
         from internal.service.model_failover_context import (
@@ -395,6 +432,20 @@ class FunctionCallAgent(BaseAgent):
 
                 if getattr(chunk, "tool_calls", None):
                     saw_tool_calls = True
+
+                # 推理摘要（DeepSeek 等供应商的 reasoning_content）：只用于生成
+                # 一句口语化「我想了一下…」，不进入最终答案正文。
+                additional_kwargs = getattr(chunk, "additional_kwargs", None)
+                if isinstance(additional_kwargs, dict):
+                    reasoning_content = additional_kwargs.get("reasoning_content")
+                    if reasoning_content:
+                        reasoning_parts.append(str(reasoning_content))
+                try:
+                    direct_reasoning = getattr(chunk, "reasoning_content", None)
+                except Exception:
+                    direct_reasoning = None
+                if direct_reasoning:
+                    reasoning_parts.append(str(direct_reasoning))
 
                 content = self._normalize_chunk_content(getattr(chunk, "content", ""))
                 if content:
@@ -454,7 +505,38 @@ class FunctionCallAgent(BaseAgent):
                 "messages": [AIMessage(content="")],
                 "iteration_count": state["iteration_count"] + 1,
                 "pending_skill_prompts": [],
+                "narration_cue": "",
             }
+
+        # 本轮若会进入工具执行，先把「思考/汇报」收口成一句口语（模型前言优先），
+        # 让用户看到「我想了一下 → 我去执行」的节奏；最终回答轮不重复这条。
+        has_tool_calls = bool(saw_tool_calls or (getattr(gathered, "tool_calls", []) or []))
+        narration_cue = build_narration_cue(reasoning_parts, buffered_text_chunks) if has_tool_calls else ""
+        # 模型没给前言/推理时，用首个工具的中文名生成 0 调用的模板句：
+        # 前端说「我先用天气查询处理一下」，避免只有一句干巴巴的「我已经想清楚了」。
+        first_tool_label = ""
+        if has_tool_calls and not narration_cue:
+            for call in getattr(gathered, "tool_calls", []) or []:
+                tool_name = str(call.get("name") or "").strip()
+                if not tool_name:
+                    continue
+                label = resolve_tool_label(tool_name)
+                if label and label != "工具":
+                    first_tool_label = label
+                break
+        # 无论本轮是继续调工具还是直接回答，都把「思考」收口为 success：
+        # 否则最终答案已经出现，界面上还挂着「我先理一下你的需求…」在转，
+        # 用户会误以为小钰还在想。工具轮的口语线索优先用模型前言。
+        self.agent_queue_manager.publish(
+            state["task_id"],
+            build_thought_progress_thought(
+                task_id=state["task_id"],
+                event_id=thought_event_id,
+                status=ProgressStatus.SUCCESS,
+                text=narration_cue,
+                tool_label=first_tool_label,
+            ),
+        )
 
         # 8.计算LLM的输入+输出的token总数
         (
@@ -497,18 +579,22 @@ class FunctionCallAgent(BaseAgent):
                 "messages": [gathered],
                 "iteration_count": state["iteration_count"] + 1,
                 "pending_skill_prompts": [],
+                # 供 _tools_node 生成「我在帮你…」的口语线索（不影响模型上下文）
+                "narration_cue": narration_cue,
             }
 
         final_content = self._finalize_llm_output(state, "".join(buffered_text_chunks))
         final_content = self._postprocess_llm_output(state, final_content)
 
         # 任务拆解卡收尾：与深度路径「待办事项最终快照」同一语义（error/cancelled
-        # 保留、其余→已完成）。模型普遍只写一次清单、不逐项回写状态，不收尾卡片会
-        # 永远停在「待执行」（2026-10-12 缺陷）。
-        final_plan = build_plan_final_snapshot(
-            task_id=state["task_id"],
-            todos=state.get("todo_steps") or [],
-        )
+        # 保留、其余→已完成）。只有**本轮真的更新过 todo** 才收口：checkpoint 会带上
+        # 上一轮的 todo_steps，无条件收口会在新问题里重发一张无关的旧计划卡。
+        final_plan = None
+        if state.get("todo_steps_updated"):
+            final_plan = build_plan_final_snapshot(
+                task_id=state["task_id"],
+                todos=state.get("todo_steps") or [],
+            )
         if final_plan is not None:
             self.agent_queue_manager.publish(state["task_id"], final_plan)
 
@@ -566,6 +652,7 @@ class FunctionCallAgent(BaseAgent):
             "messages": [AIMessage(content=final_content)],
             "iteration_count": state["iteration_count"] + 1,
             "pending_skill_prompts": [],
+            "narration_cue": "",
         }
 
     def _finalize_llm_output(self, state: AgentState, content: str) -> str:
@@ -1251,6 +1338,10 @@ class FunctionCallAgent(BaseAgent):
         # 本轮最新待办（todo 工具结果的权威全量清单）：写回 state，最终回答时据此
         # 把「任务拆解」卡收口为已完成（与深度路径最终快照同语义）
         todo_steps = list(state.get("todo_steps") or [])
+        todo_steps_updated = False
+        clarification_pending = False
+        narration_actions = list(state.get("narration_actions") or [])
+        narration_revision = int(state.get("narration_revision") or 0)
         for call_index, tool_call in enumerate(tool_calls):
             # 4.创建智能体动作事件id并记录开始时间
             id = uuid.uuid4()
@@ -1272,6 +1363,69 @@ class FunctionCallAgent(BaseAgent):
                 parallel_index=call_index + 1,
                 parallel_total=batch_total,
             )
+
+            # 4.0 主动澄清：工具只产出结构化 user_action，不执行任何副作用；
+            # 本轮立即结束，等用户补充信息后由下一条消息继续，避免模型问完还瞎猜着做。
+            if tool_call["name"] == "request_clarification":
+                clarification_tool = tools_by_name.get("request_clarification")
+                try:
+                    clarification_result = (
+                        clarification_tool.invoke(tool_call.get("args") or {})
+                        if clarification_tool is not None
+                        else ""
+                    )
+                except Exception as exc:
+                    logger.warning("request_clarification 执行失败", exc_info=True)
+                    clarification_result = f"主动澄清工具执行失败：{exc}"
+                user_action = self._extract_user_action(clarification_result)
+                question = str((user_action or {}).get("question") or "").strip()
+                messages.append(ToolMessage(
+                    tool_call_id=tool_call["id"],
+                    content=(
+                        clarification_result
+                        if isinstance(clarification_result, str)
+                        else json.dumps(clarification_result, ensure_ascii=False, default=str)
+                    ),
+                    name=tool_call["name"],
+                ))
+                self._publish_tool_progress(
+                    state,
+                    id,
+                    tool_call,
+                    status=ProgressStatus.SUCCESS,
+                    tool=clarification_tool,
+                    user_action=user_action,
+                    display=build_tool_display_payload(
+                        "request_clarification",
+                        clarification_result,
+                        tool_args=tool_call.get("args"),
+                        duration_ms=int((time.perf_counter() - start_at) * 1000),
+                    ),
+                    parallel_group=batch_group,
+                    parallel_index=call_index + 1,
+                    parallel_total=batch_total,
+                )
+                if question:
+                    self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                        id=id,
+                        task_id=state["task_id"],
+                        event=QueueEvent.AGENT_ACTION.value,
+                        observation=f"需要你补充信息：{question}",
+                        tool=tool_call["name"],
+                        tool_input=redact_tool_input(tool_call["name"], tool_call.get("args") or {}),
+                        latency=(time.perf_counter() - start_at),
+                    ))
+                    clarification_pending = True
+                    # 同一批里剩余的工具一律不执行，并用 ToolMessage 闭合，避免悬空 tool_calls。
+                    for pending_call in tool_calls[call_index + 1:]:
+                        messages.append(ToolMessage(
+                            tool_call_id=pending_call["id"],
+                            content="因等待用户补充信息，本轮未执行该工具。",
+                            name=pending_call["name"],
+                        ))
+                    break
+                # 问题为空/工具不可用：已写入错误 ToolMessage，继续下一个工具，不重复执行。
+                continue
 
             # 4.0 崩溃恢复重放/核实（进程级 checkpoint 登记表）：
             # - 已登记 done（崩溃前执行完）：不重放执行，直接重放登记的结果；
@@ -1445,14 +1599,40 @@ class FunctionCallAgent(BaseAgent):
                         f"{tool_call['name']}{current_task_marker}" in authorized_tools
                         and not always_confirm
                     )
-                    if (
-                        not already_authorized
-                        and not always_confirm
-                        and self._smart_approval_allows(
-                            tool_call["name"],
-                            tool_input=tool_call.get("args") or {},
+                    review_decision = None
+                    if not already_authorized:
+                        # B-7 行动审查（规则引擎 + 独立模型兜底）：用户按「后果」授权，
+                        # 授权通过才自动放行；拒绝或需确认都不绕过原确认链路。
+                        review_decision = self._review_tool_action(
+                            state, tool_call, tool_policy
                         )
-                    ):
+                    if review_decision is not None and review_decision.denied:
+                        tool_result = f"操作被安全策略阻止：{review_decision.reason}"
+                        self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                            id=id,
+                            task_id=state["task_id"],
+                            event=QueueEvent.AGENT_ACTION.value,
+                            observation=tool_result,
+                            tool=tool_call["name"],
+                            tool_input=tool_call["args"],
+                            latency=(time.perf_counter() - start_at),
+                        ))
+                        self._publish_tool_progress(
+                            state,
+                            id,
+                            tool_call,
+                            status=ProgressStatus.ERROR,
+                            tool=tool,
+                            reason="denied",
+                            duration_ms=int((time.perf_counter() - start_at) * 1000),
+                        )
+                        messages.append(ToolMessage(
+                            tool_call_id=tool_call["id"],
+                            content=tool_result,
+                            name=tool_call["name"],
+                        ))
+                        continue
+                    if review_decision is not None and review_decision.allowed:
                         if not tool_policy.always_requires_confirmation(tool_call["name"]):
                             authorized_tools.append(
                                 f"{tool_call['name']}{current_task_marker}"
@@ -1845,6 +2025,12 @@ class FunctionCallAgent(BaseAgent):
                         and str(parsed_tool_result.get("status") or "") == "running"
                     ):
                         background_started = True
+                tool_display = build_tool_display_payload(
+                    str(tool_call.get("name") or ""),
+                    tool_result,
+                    tool_args=tool_call.get("args"),
+                    duration_ms=tool_duration_ms,
+                )
                 self._publish_tool_progress(
                     state,
                     id,
@@ -1862,12 +2048,7 @@ class FunctionCallAgent(BaseAgent):
                     reason="error" if tool_failed else "",
                     duration_ms=0 if background_started else tool_duration_ms,
                     # 命令/目录/退出码/输出预览：终端与沙箱卡片的正文来源
-                    display=build_tool_display_payload(
-                        str(tool_call.get("name") or ""),
-                        tool_result,
-                        tool_args=tool_call.get("args"),
-                        duration_ms=tool_duration_ms,
-                    ),
+                    display=tool_display,
                     parallel_group=batch_group,
                     parallel_index=call_index + 1,
                     parallel_total=batch_total,
@@ -1879,6 +2060,15 @@ class FunctionCallAgent(BaseAgent):
                     # 工具声明「磁盘作业面板」（清理/搬家/整理）→ 前端渲染现状 + 操作卡
                     disk_card=self._extract_disk_card(tool_result),
                 )
+                if not background_started:
+                    narration_actions.append({
+                        "tool_label": resolve_tool_label(
+                            str(tool_call.get("name") or ""), tool
+                        ),
+                        "status": "error" if tool_failed else "success",
+                        "summary": str((tool_display or {}).get("summary") or ""),
+                        "tool_kind": str((tool_display or {}).get("tool_kind") or ""),
+                    })
 
             # 任务拆解卡：todo 是产品内待办唯一权威，成功执行后按**结果中的全量清单**
             # （合并后的权威状态）镜像 plan 进度，并记录供本轮收尾快照收口。
@@ -1886,6 +2076,7 @@ class FunctionCallAgent(BaseAgent):
                 latest_todo_items = parse_todo_tool_result(tool_result)
                 if latest_todo_items:
                     todo_steps = latest_todo_items
+                    todo_steps_updated = True
                     plan_thought = build_plan_progress_from_todo_result(
                         task_id=state["task_id"],
                         result=tool_result,
@@ -1964,6 +2155,67 @@ class FunctionCallAgent(BaseAgent):
         except Exception:
             logger.exception("context compression skipped for agent tool messages")
 
+        # 异步思考摘要：本批工具全部结束后触发一次，快照是**整轮动作台账**
+        # （含本批的工具调用 + 写文件等），因此不会只总结第一个工具。
+        # 只有模型本批没给前言/推理时才花这次调用；不阻塞后面的 LLM 回流。
+        if (
+            narration_actions
+            and not clarification_pending
+            and bool(getattr(self.agent_config, "enable_long_term_memory", False))
+            and not str(state.get("narration_cue") or "").strip()
+        ):
+            narration_revision += 1
+            query = ""
+            for history_message in reversed(state.get("messages") or []):
+                if getattr(history_message, "type", "") != "human":
+                    continue
+                content = getattr(history_message, "content", "")
+                if isinstance(content, str):
+                    query = content.strip()
+                elif isinstance(content, list):
+                    query = " ".join(
+                        str(part.get("text") or "")
+                        for part in content
+                        if isinstance(part, dict)
+                    ).strip()
+                if query:
+                    break
+            plan_steps = [
+                str(item.get("content") or item.get("title") or "").strip()
+                for item in todo_steps
+                if isinstance(item, dict)
+            ]
+            plan_steps = [item for item in plan_steps if item]
+            try:
+                from internal.core.agent.turn_narration_summarizer import (
+                    schedule_turn_summary,
+                )
+
+                def _publish_summary(_task_id: str, text: str, revision: int) -> None:
+                    self.agent_queue_manager.publish(
+                        state["task_id"],
+                        build_thought_progress_thought(
+                            task_id=state["task_id"],
+                            event_id=resolve_thought_event_id(state["task_id"]),
+                            status=ProgressStatus.SUCCESS,
+                            text=text,
+                            revision=revision,
+                            source="async_summary",
+                        ),
+                    )
+
+                schedule_turn_summary(
+                    task_id=state["task_id"],
+                    event_id=resolve_thought_event_id(state["task_id"]),
+                    query=query,
+                    plan_steps=plan_steps,
+                    actions=narration_actions,
+                    revision=narration_revision,
+                    publisher=_publish_summary,
+                )
+            except Exception:
+                logger.warning("提交异步思考摘要失败（不影响主流程）", exc_info=True)
+
         return {
             "messages": messages,
             "pending_skill_prompts": pending_skill_prompts,
@@ -1971,30 +2223,54 @@ class FunctionCallAgent(BaseAgent):
             "denied_tools": denied_tools,
             "loaded_skill_prompt_keys": list(loaded_skill_prompt_keys),
             "todo_steps": todo_steps,
+            "todo_steps_updated": todo_steps_updated,
+            "clarification_pending": clarification_pending,
+            "narration_actions": narration_actions,
+            "narration_revision": narration_revision,
             # 显式复位：checkpoint 会把上轮的挂起标记带回本轮状态，
             # 不复位会让续跑轮的正常工具执行被误判为挂起而提前收口
             "approval_suspended": False,
         }
 
-    @staticmethod
-    def _smart_approval_allows(
-        tool_name: str,
-        tool_input: dict[str, Any] | None = None,
-    ) -> bool:
-        """命中管理员智能审批策略时自动放行高风险工具（daemon 危险命令除外）。"""
+    def _review_tool_action(
+        self,
+        state: AgentState,
+        tool_call: dict[str, Any],
+        tool_policy: ToolPolicy,
+    ):
+        """B-7 行动审查：后果授权 + 规则引擎 + 对外内容独立审查。
+
+        任何异常都返回 None（调用方继续走确认），绝不因审查故障放行。
+        """
         try:
             from app.http.app import injector
-            from internal.service.smart_approval_policy_service import (
-                SmartApprovalPolicyService,
+            from internal.service.action_review_service import ActionReviewService
+            from internal.service.tool_confirmation_service import (
+                extract_user_query_from_state,
             )
 
-            return injector.get(SmartApprovalPolicyService).should_auto_approve(
-                tool_name,
-                tool_input=tool_input,
+            state_dict = state if isinstance(state, dict) else {}
+            account_id = (
+                getattr(self.agent_config, "user_id", None)
+                or state_dict.get("user_id")
+                or state_dict.get("account_id")
+            )
+            conversation_id, _turn = self._resolve_tool_session_context(state)
+            try:
+                user_query = extract_user_query_from_state(state)
+            except Exception:
+                user_query = ""
+            return injector.get(ActionReviewService).review(
+                account_id,
+                str(tool_call.get("name") or ""),
+                dict(tool_call.get("args") or {}),
+                conversation_id=conversation_id,
+                user_query=user_query,
+                tool_policy=tool_policy,
             )
         except Exception:
-            logger.exception("智能审批策略判断失败，按需确认处理")
-            return False
+            logger.warning("行动审查失败，按需确认处理", exc_info=True)
+            return None
 
     @staticmethod
     def _build_confirmation_summary(tool_name: str, tool_input: dict[str, Any]) -> str:
@@ -2792,7 +3068,7 @@ class FunctionCallAgent(BaseAgent):
         本轮到此结束（释放 worker/流），不再回 LLM 继续推理；
         用户确认后由复活轨道以预授权续跑。未挂起时行为与原先的固定边完全一致。
         """
-        if state.get("approval_suspended"):
+        if state.get("approval_suspended") or state.get("clarification_pending"):
             return END
 
         return "llm"

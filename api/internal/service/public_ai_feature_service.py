@@ -54,6 +54,28 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,     # 主对话按 token 计费，这里只负责选模型
     },
     {
+        # 异步思考摘要：只把本轮已完成的工具动作压成一句第一人称旁白，
+        # 不参与主回答、不向用户计费；默认走最便宜的 tier 1，管理员可单独绑定小模型。
+        "feature_key": "thought_summary",
+        "feature_name": "思考摘要旁白",
+        "feature_category": "chat",
+        "feature_description": "异步把本轮已完成的工具动作压成一句口语旁白（不阻塞主流式、不计费）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": False,
+    },
+    {
+        # 行动内容审查（B-7）：对外发送/发布前，由独立模型判断内容是否可自动发出。
+        # 只升级风险、不参与执行；未绑定时审查层按「需确认」降级（fail-closed）。
+        "feature_key": "action_content_review",
+        "feature_name": "行动内容审查",
+        "feature_category": "chat",
+        "feature_description": "对外发送/发布前独立审查内容风险（只升级不降级；未绑定则一律需确认）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": False,
+    },
+    {
         "feature_key": "conductor",
         "feature_name": "指挥官决策",
         "feature_category": "routing",

@@ -452,9 +452,18 @@ def test_function_call_agent_llm_node_should_cover_none_chunk_and_no_generation_
     agent_no_type = _new_function_call_agent(llm_no_type, _build_agent_config())
     result_no_type = _run_llm_node(agent_no_type, {"task_id": task_id, "messages": [HumanMessage(content="q")], "iteration_count": 0})
     assert result_no_type["messages"][0].content == ""
-    assert len(agent_no_type.agent_queue_manager.published) == 1
-    assert agent_no_type.agent_queue_manager.published[0][1].event == QueueEvent.AGENT_MESSAGE
-    assert agent_no_type.agent_queue_manager.published[0][1].thought == ""
+    events_no_type = [thought.event for _, thought in agent_no_type.agent_queue_manager.published]
+    assert events_no_type == [
+        QueueEvent.AGENT_PROGRESS,
+        QueueEvent.AGENT_PROGRESS,
+        QueueEvent.AGENT_MESSAGE,
+    ]
+    message_events = [
+        thought for _, thought in agent_no_type.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_MESSAGE
+    ]
+    assert len(message_events) == 1
+    assert message_events[0].thought == ""
 
 
 def test_function_call_agent_llm_node_should_stop_when_iteration_limit_reached(monkeypatch):
@@ -543,7 +552,18 @@ def test_function_call_agent_llm_node_should_buffer_text_when_tool_call_arrives_
     assert llm.bound_tools == config.tools
     assert result["iteration_count"] == 1
     assert result["messages"][0].tool_calls[0]["name"] == "google_serper"
-    assert events == [QueueEvent.AGENT_MESSAGE, QueueEvent.AGENT_THOUGHT]
+    assert events == [
+        QueueEvent.AGENT_PROGRESS,
+        QueueEvent.AGENT_MESSAGE,
+        QueueEvent.AGENT_PROGRESS,
+        QueueEvent.AGENT_THOUGHT,
+    ]
+    thought_progress = [
+        thought for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+    ]
+    assert thought_progress[-1].tool_input["progress"]["narration"]["kind"] == "thought"
+    assert "我来为您深度分析" in thought_progress[-1].tool_input["progress"]["narration"]["text"]
 
 
 def test_function_call_agent_strips_pseudo_tool_call_from_stream(monkeypatch):
@@ -652,6 +672,128 @@ def test_function_call_agent_tools_node_and_conditions_should_cover_branches():
     assert FunctionCallAgent._tools_condition({"messages": [AIMessage(content="done")]}) == "__end__"
     assert FunctionCallAgent._preset_operation_condition({"messages": [AIMessage(content="stop")]}) == "__end__"
     assert FunctionCallAgent._preset_operation_condition({"messages": [HumanMessage(content="go")]}) == "long_term_memory_recall"
+
+
+def test_function_call_agent_tools_node_schedules_full_turn_summary(monkeypatch):
+    """一批工具结束后异步摘要拿整轮台账：工具调用 + 写文件都在快照里。"""
+    import internal.core.agent.turn_narration_summarizer as summarizer
+
+    class _Tool:
+        def __init__(self, name, result):
+            self.name = name
+            self._result = result
+
+        def invoke(self, _args):
+            return self._result
+
+    captured = {}
+
+    def _fake_schedule(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(summarizer, "schedule_turn_summary", _fake_schedule)
+
+    agent = _new_function_call_agent(
+        _NodeLLM(features=[]),
+        _build_agent_config(
+            enable_long_term_memory=True,
+            tools=[
+                _Tool("web_search", {"ok": True, "results": [{"title": "a"}]}),
+                _Tool("write_file", {"ok": True, "summary": "已写入 weather.txt"}),
+            ],
+        ),
+    )
+    state = {
+        "task_id": uuid4(),
+        "messages": [
+            HumanMessage(content="帮我查天气并写进文件"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "s1", "name": "web_search", "args": {"q": "天气"}},
+                    {"id": "w1", "name": "write_file", "args": {"path": "weather.txt"}},
+                ],
+            ),
+        ],
+        "narration_cue": "",
+        "narration_actions": [],
+        "narration_revision": 0,
+    }
+
+    result = agent._tools_node(state)
+
+    assert result["narration_revision"] == 1
+    assert captured["query"] == "帮我查天气并写进文件"
+    assert captured["revision"] == 1
+    assert [item["tool_label"] for item in captured["actions"]] == ["统一网页搜索", "写入文件"]
+    assert captured["actions"][1]["summary"] == "已写入 weather.txt"
+
+
+def test_function_call_agent_tools_node_clarification_ends_turn():
+    """request_clarification 只产出结构化提问，本轮结束且同批剩余工具不执行。"""
+    from internal.core.agent.meta_tools.clarification_tool import build_clarification_tool
+
+    class _WebTool:
+        name = "web_search"
+
+        def __init__(self):
+            self.invocations = []
+
+        def invoke(self, args):
+            self.invocations.append(args)
+            return {"ok": True}
+
+    web_tool = _WebTool()
+    agent = _new_function_call_agent(
+        _NodeLLM(features=[]),
+        _build_agent_config(tools=[build_clarification_tool(), web_tool]),
+    )
+    task_id = uuid4()
+    state = {
+        "task_id": task_id,
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "ask-1",
+                        "name": "request_clarification",
+                        "args": {
+                            "question": "你要整理哪一份会议记录？",
+                            "options": ["产品评审", "周会"],
+                        },
+                    },
+                    {
+                        "id": "search-1",
+                        "name": "web_search",
+                        "args": {"q": "不该执行"},
+                    },
+                ],
+            )
+        ],
+    }
+
+    result = agent._tools_node(state)
+
+    assert result["clarification_pending"] is True
+    assert len(result["messages"]) == 2  # 当前提问 + 被跳过的工具各一条 ToolMessage
+    assert web_tool.invocations == []
+    assert FunctionCallAgent._tools_after_condition(result) == "__end__"
+
+    progress = [
+        thought
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+    ]
+    ask_payload = [
+        item.tool_input["progress"]
+        for item in progress
+        if item.tool_input["progress"].get("user_action", {}).get("type") == "clarify"
+    ][-1]
+    assert ask_payload["user_action"]["options"] == ["产品评审", "周会"]
+    assert ask_payload["narration"]["kind"] == "ask"
+    assert ask_payload["narration"]["ask_kind"] == "clarify"
+    assert "会议记录" in ask_payload["narration"]["question"]
 
 
 def test_function_call_agent_tools_node_publishes_terminal_display_payload():
@@ -807,7 +949,16 @@ def test_function_call_agent_tools_node_smart_approval_auto_approves(monkeypatch
             )
         ],
     }
-    monkeypatch.setattr(agent, "_smart_approval_allows", lambda _name, **_kwargs: True)
+    from internal.service.action_review_service import (
+        ACTION_AUTO_ALLOW,
+        ActionReviewDecision,
+    )
+
+    monkeypatch.setattr(
+        agent,
+        "_review_tool_action",
+        lambda *_a, **_kw: ActionReviewDecision(ACTION_AUTO_ALLOW, "external_send", "ok"),
+    )
 
     result = agent._tools_node(state)
 
@@ -1649,6 +1800,7 @@ def test_function_call_agent_llm_node_should_finalize_todo_plan_card(monkeypatch
             {"id": "t-1", "content": "规划", "status": "in_progress"},
             {"id": "t-2", "content": "失败项", "status": "error"},
         ],
+        "todo_steps_updated": True,
     }
 
     _run_llm_node(agent, state)

@@ -69,6 +69,15 @@ class AccountSetting(Base):
         server_default=text("'Asia/Shanghai'::character varying"),
         default="Asia/Shanghai",
     )
+    # 行动授权（B-7）：用户只授权「后果」不授权工具。
+    # true = 允许小钰自动执行该后果；false = 每次都要用户确认。
+    # 读取/本机写入默认开启；对外发送、花钱、删除默认关闭（必须确认）。
+    # 资金类无论开关如何都强制确认（平台硬约束，见 action_review_service）。
+    grant_read = Column(Boolean, nullable=False, server_default=text("true"), default=True)
+    grant_local_write = Column(Boolean, nullable=False, server_default=text("true"), default=True)
+    grant_external_send = Column(Boolean, nullable=False, server_default=text("false"), default=False)
+    grant_spend_money = Column(Boolean, nullable=False, server_default=text("false"), default=False)
+    grant_delete = Column(Boolean, nullable=False, server_default=text("false"), default=False)
     # 隐私密码：PBKDF2 哈希 + 盐（base64），与登录密码同一套哈希实现
     privacy_pin_hash = Column(String(255), nullable=True)
     privacy_pin_salt = Column(String(255), nullable=True)

@@ -273,12 +273,11 @@ class TestToolsNodeSuspendBranch:
         )
         monkeypatch.setattr(agent, "_wait_for_confirmation", lambda *_a, **_kw: decision)
         monkeypatch.setattr(agent, "_update_confirmation_summary", lambda *_a, **_kw: None)
-        # 显式声明前提：本用例验证「需要确认」的挂起分支，故关闭智能审批自动放行。
-        # 不 mock 时会读真实 admin 治理策略（execute_code 已配 require_confirmation=false，
-        # 用于沙箱免审批）→ 工具被自动放行、根本走不到确认分支，用例随部署配置静默误红。
-        monkeypatch.setattr(
-            agent, "_smart_approval_allows", staticmethod(lambda *_a, **_kw: False)
-        )
+        # 显式声明前提：本用例验证「需要确认」的挂起分支，故关闭审查自动放行。
+        # 不 mock 时会读真实授权与 admin 治理策略（execute_code 已配
+        # require_confirmation=false 用于沙箱免审批）→ 工具被自动放行、
+        # 根本走不到确认分支，用例会随部署配置静默误红。
+        monkeypatch.setattr(agent, "_review_tool_action", lambda *_a, **_kw: None)
         monkeypatch.setattr(
             agent,
             "_publish_tool_progress",

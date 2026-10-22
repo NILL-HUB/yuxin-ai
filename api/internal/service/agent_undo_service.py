@@ -1,0 +1,211 @@
+"""单槽撤销（B-7）。
+
+语义（产品口径）：
+    - 只保留**最近一次可逆动作**；
+    - 在用户发出下一条指令或小钰执行下一次写操作之前，它一直可撤销；
+    - 一旦发生下一步，上一条被覆盖（status=superseded，保留审计、不可再撤销）。
+
+状态机：active → superseded / undone / invalid / irreversible。
+作用域：account_id + conversation_id（不同会话互不覆盖）。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Optional
+
+from injector import inject
+
+from internal.exception import NotFoundException
+from internal.model.agent_action import AgentUndoEntry
+from internal.service.base_service import BaseService
+from pkg.sqlalchemy import SQLAlchemy
+
+logger = logging.getLogger(__name__)
+
+UNDO_ACTIVE = "active"
+UNDO_SUPERSEDED = "superseded"
+UNDO_UNDONE = "undone"
+UNDO_INVALID = "invalid"
+UNDO_IRREVERSIBLE = "irreversible"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+@inject
+@dataclass
+class AgentUndoService(BaseService):
+    db: SQLAlchemy
+
+    # ------------------------------------------------------------------
+    # 查询 / 覆盖
+    # ------------------------------------------------------------------
+
+    def get_current(self, account_id, conversation_id=None) -> Optional[AgentUndoEntry]:
+        """读取可撤销项。
+
+        - 传 conversation_id：只看该会话的槽位；
+        - 不传：返回账号下**最近一条** active（审批页等无会话上下文的入口使用）。
+        """
+        query = self.db.session.query(AgentUndoEntry).filter(
+            AgentUndoEntry.account_id == account_id,
+            AgentUndoEntry.status == UNDO_ACTIVE,
+        )
+        if conversation_id:
+            query = query.filter(AgentUndoEntry.conversation_id == conversation_id)
+        return query.order_by(AgentUndoEntry.created_at.desc()).first()
+
+    def supersede_current(self, account_id, conversation_id=None) -> int:
+        """下一步操作发生时，关闭当前可撤销槽位。"""
+        updated = (
+            self._scope(account_id, conversation_id)
+            .filter(AgentUndoEntry.status == UNDO_ACTIVE)
+            .update(
+                {AgentUndoEntry.status: UNDO_SUPERSEDED, AgentUndoEntry.superseded_at: _now()},
+                synchronize_session=False,
+            )
+        )
+        if updated:
+            self.db.session.commit()
+        return int(updated or 0)
+
+    def _scope(self, account_id, conversation_id=None):
+        query = self.db.session.query(AgentUndoEntry).filter(
+            AgentUndoEntry.account_id == account_id
+        )
+        if conversation_id:
+            query = query.filter(AgentUndoEntry.conversation_id == conversation_id)
+        else:
+            query = query.filter(AgentUndoEntry.conversation_id.is_(None))
+        return query
+
+    # ------------------------------------------------------------------
+    # 登记
+    # ------------------------------------------------------------------
+
+    def register(
+        self,
+        account_id,
+        *,
+        action_type: str,
+        summary: str,
+        conversation_id=None,
+        target_type: str = "",
+        target_id: str = "",
+        before_snapshot: Optional[dict[str, Any]] = None,
+        compensation: Optional[dict[str, Any]] = None,
+        reversible: bool = True,
+    ) -> AgentUndoEntry:
+        """登记一步动作；可逆动作会覆盖当前槽位，不可逆动作只留审计。"""
+        from uuid import UUID
+
+        def _uuid_or_none(value):
+            try:
+                return UUID(str(value)) if value else None
+            except (ValueError, TypeError):
+                return None
+
+        conversation_uuid = _uuid_or_none(conversation_id)
+        if reversible:
+            self.supersede_current(account_id, conversation_uuid)
+
+        return self.create(
+            AgentUndoEntry,
+            account_id=account_id,
+            conversation_id=conversation_uuid,
+            action_type=str(action_type or "")[:64],
+            target_type=str(target_type or "")[:64],
+            target_id=str(target_id or "")[:128],
+            summary=str(summary or "")[:2000],
+            before_snapshot=before_snapshot or {},
+            compensation=compensation or {},
+            reversible=bool(reversible),
+            status=UNDO_ACTIVE if reversible else UNDO_IRREVERSIBLE,
+        )
+
+    # ------------------------------------------------------------------
+    # 撤销
+    # ------------------------------------------------------------------
+
+    def undo(self, account_id, conversation_id=None) -> dict:
+        entry = self.get_current(account_id, conversation_id)
+        if entry is None:
+            raise NotFoundException("没有可撤销的操作")
+
+        handler = self._HANDLERS.get(entry.action_type)
+        if handler is None:
+            self.update(entry, status=UNDO_INVALID, undone_at=_now())
+            return {
+                "ok": False,
+                "reason": "这类操作暂不支持自动撤销",
+                "entry": self._serialize(entry),
+            }
+
+        try:
+            ok, reason = handler(self, entry)
+        except Exception as exc:
+            logger.warning("撤销执行失败 action=%s", entry.action_type, exc_info=True)
+            ok, reason = False, f"撤销失败：{exc}"
+
+        if ok:
+            self.update(entry, status=UNDO_UNDONE, undone_at=_now())
+        else:
+            self.update(entry, status=UNDO_INVALID, undone_at=_now())
+        return {
+            "ok": ok,
+            "reason": reason,
+            "entry": self._serialize(entry),
+        }
+
+    @staticmethod
+    def _serialize(entry: AgentUndoEntry) -> dict:
+        return {
+            "id": str(entry.id),
+            "action_type": entry.action_type,
+            "target_type": entry.target_type,
+            "target_id": entry.target_id,
+            "summary": entry.summary,
+            "status": entry.status,
+            "created_at": entry.created_at.isoformat() if entry.created_at else None,
+        }
+
+    # ------------------------------------------------------------------
+    # 补偿处理器（按 action_type 注册；新增动作必须在此登记）
+    # ------------------------------------------------------------------
+
+    def _undo_schedule_reenable(self, entry: AgentUndoEntry):
+        from internal.entity.schedule_task_entity import ScheduleTaskStatus
+        from internal.model.schedule_task import ScheduleTask
+
+        task = (
+            self.db.session.query(ScheduleTask)
+            .filter(
+                ScheduleTask.id == entry.target_id,
+                ScheduleTask.account_id == entry.account_id,
+            )
+            .first()
+        )
+        if task is None:
+            return False, "任务已不存在，无法恢复"
+        snapshot = entry.before_snapshot or {}
+        was_enabled = bool(snapshot.get("enabled", False))
+        if was_enabled:
+            return True, "任务原本就是启用状态，无需改动"
+        previous_status = str(snapshot.get("status") or ScheduleTaskStatus.PAUSED.value)
+        if previous_status not in {
+            ScheduleTaskStatus.ACTIVE.value,
+            ScheduleTaskStatus.PAUSED.value,
+            ScheduleTaskStatus.FAILED.value,
+        }:
+            previous_status = ScheduleTaskStatus.PAUSED.value
+        self.update(task, enabled=False, status=previous_status)
+        return True, f"已恢复定时任务「{task.name}」到启用前的状态"
+
+    _HANDLERS = {
+        "schedule_reenable": _undo_schedule_reenable,
+        "schedule_retry": _undo_schedule_reenable,
+    }

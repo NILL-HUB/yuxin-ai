@@ -1088,6 +1088,15 @@ class AssistantAgentService(BaseService):
         director = self._build_director_section(routing_decision)
         if director:
             parts.append(director)
+        # 主动澄清：信息不足/有歧义时先问一个简短问题（request_clarification 元工具）。
+        # 提示词存系统提示词库，管理员可改；只对挂载了该工具的首页助手注入。
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        clarification = SystemPromptLibraryService().get_prompt_or_default(
+            "clarification_instruction"
+        )
+        if clarification:
+            parts.append("## 主动澄清\n" + clarification.strip())
         return "\n\n".join(part for part in parts if part).strip()
 
     @staticmethod
@@ -1740,6 +1749,17 @@ class AssistantAgentService(BaseService):
                 tools.extend(create_goal_tools(account_id=account_id))
         except Exception:
             logger.warning("构建长期目标工具失败，不影响其他工具", exc_info=True)
+
+        # 主动澄清：信息不足/有歧义时先问用户一个问题，而不是猜着执行。
+        # 结构化 user_action（type=clarify）→ 对话内可点击选项；本轮在工具节点结束。
+        try:
+            from internal.core.agent.meta_tools.clarification_tool import (
+                build_clarification_tool,
+            )
+
+            tools.append(build_clarification_tool())
+        except Exception:
+            logger.warning("构建主动澄清工具失败，不影响其他工具", exc_info=True)
 
         return tools
 
@@ -2484,6 +2504,15 @@ class AssistantAgentService(BaseService):
             image_urls=req.image_urls.data,
             status=MessageStatus.NORMAL.value,
         )
+        # B-7 单槽撤销：用户发出新指令即覆盖上一步可撤销动作。
+        try:
+            from internal.service.agent_undo_service import AgentUndoService
+
+            AgentUndoService(db=self.db).supersede_current(
+                account.id, conversation.id
+            )
+        except Exception:
+            logger.warning("覆盖撤销槽位失败（不影响新指令）", exc_info=True)
 
         # 注册 CancelToken：SSE 客户端断开时（GeneratorExit）由 finally 块取消，
         # 终止后台 agent 线程避免空烧 token。云端执行功能将走独立 Celery 通道，不受影响。

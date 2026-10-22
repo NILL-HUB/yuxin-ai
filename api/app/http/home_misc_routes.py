@@ -7,6 +7,7 @@ from quart import Response, request
 
 from app.http import support as _support
 from app.http.support import (
+    _err,
     _field,
     _int_arg,
     _json_resp,
@@ -672,6 +673,79 @@ def register_routes(quart_app):
             _get_service(ProactiveFeedService).feedback, account.id, item_id, action
         )
         return _ok(_serialize_feed_item(item))
+
+    # ---- 行动授权与单槽撤销（B-7）----
+
+    @quart_app.get("/account/action-grants")
+    async def async_get_action_grants() -> Response:
+        """用户可见的后果授权（读/本机写/对外发送/花钱/删除）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.action_review_service import ActionReviewService
+
+        grants = await _to_thread(
+            _get_service(ActionReviewService).get_grants, account.id
+        )
+        return _ok(grants)
+
+    @quart_app.put("/account/action-grants")
+    async def async_update_action_grants() -> Response:
+        """更新后果授权；资金类开关不改变「必须确认」策略。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.action_review_service import ActionReviewService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            grants = await _to_thread(
+                _get_service(ActionReviewService).set_grants, account.id, payload
+            )
+        except ValueError as exc:
+            return _err("invalid_request", str(exc), 400)
+        return _ok(grants)
+
+    @quart_app.get("/account/undo-current")
+    async def async_current_undo() -> Response:
+        """当前可撤销的最近一步（无则返回 null）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.agent_undo_service import AgentUndoService
+
+        conversation_id = request.args.get("conversation_id") or None
+        entry = await _to_thread(
+            _get_service(AgentUndoService).get_current,
+            account.id,
+            conversation_id,
+        )
+        if entry is None:
+            return _ok(None)
+        return _ok(AgentUndoService._serialize(entry))
+
+    @quart_app.post("/account/undo")
+    async def async_undo_last_action() -> Response:
+        """撤销最近一步；下一步操作后该槽位已被覆盖（404）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException
+        from internal.service.agent_undo_service import AgentUndoService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        conversation_id = str(payload.get("conversation_id") or "").strip() or None
+        try:
+            result = await _to_thread(
+                _get_service(AgentUndoService).undo, account.id, conversation_id
+            )
+        except NotFoundException:
+            return _err("not_found", "没有可撤销的操作", 404)
+        return _ok(result)
 
     @quart_app.get("/metrics")
     async def async_metrics() -> Response:
