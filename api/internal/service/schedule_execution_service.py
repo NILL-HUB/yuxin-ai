@@ -631,7 +631,7 @@ end
                     ProactiveActionService,
                 )
 
-                injector.get(ProactiveActionService).prepare_schedule_reenable(
+                injector.get(ProactiveActionService).prepare_schedule_retry(
                     task.account_id, task.id
                 )
             except Exception:

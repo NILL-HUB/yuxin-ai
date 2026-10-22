@@ -74,3 +74,40 @@ class TestExecute:
         assert task_update.args[0] is task
         assert task_update.kwargs["enabled"] is True
         assert task_update.kwargs["status"] == "active"
+
+
+class TestRetryAction:
+    def test_prepare_retry_changes_action_type(self):
+        service = _service()
+        confirmation = SimpleNamespace(tool_input={"task_id": "t1"})
+        service.prepare_schedule_reenable = MagicMock(return_value=confirmation)
+
+        result = service.prepare_schedule_retry("a", "t1")
+
+        assert result is confirmation
+        kwargs = service.update.call_args.kwargs
+        assert kwargs["tool_input"]["action_type"] == "schedule_retry"
+        assert "立即运行" in kwargs["reason"]
+
+    def test_execute_retry_enables_and_dispatches(self, monkeypatch):
+        import internal.task.schedule_tasks as schedule_tasks
+
+        dispatched = []
+        monkeypatch.setattr(
+            schedule_tasks,
+            "schedule_task_execute",
+            SimpleNamespace(delay=lambda task_id: dispatched.append(task_id)),
+        )
+        service = _service()
+        task = SimpleNamespace(id="t1", name="日报")
+        service.db.session.query.return_value.filter.return_value.first.return_value = task
+        confirmation = SimpleNamespace(
+            owner_account_id="a",
+            tool_input={"action_type": "schedule_retry", "task_id": "t1"},
+        )
+
+        service.execute(confirmation)
+
+        assert dispatched == ["t1"]
+        assert service.update.call_args_list[0].kwargs["enabled"] is True
+        assert "立即执行" in service.update.call_args_list[1].kwargs["execution_summary"]

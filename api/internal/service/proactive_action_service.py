@@ -25,6 +25,7 @@ from pkg.sqlalchemy import SQLAlchemy
 
 PROACTIVE_ACTION_TOOL = "proactive_action"
 ACTION_SCHEDULE_REENABLE = "schedule_reenable"
+ACTION_SCHEDULE_RETRY = "schedule_retry"
 
 
 @inject
@@ -83,10 +84,28 @@ class ProactiveActionService(BaseService):
             expires_at=now + timedelta(days=1),
         )
 
+    def prepare_schedule_retry(
+        self, account_id, task_id, feed_id: str = ""
+    ) -> Optional[ToolConfirmation]:
+        """准备「重新启用并立即运行一次」方案（连续失败场景的默认动作）。"""
+        confirmation = self.prepare_schedule_reenable(account_id, task_id, feed_id)
+        if confirmation is None:
+            return None
+        self.update(
+            confirmation,
+            tool_input={
+                **(confirmation.tool_input or {}),
+                "action_type": ACTION_SCHEDULE_RETRY,
+            },
+            reason="定时任务连续失败已自动停用，建议重新启用并立即运行一次",
+        )
+        return confirmation
+
     def execute(self, confirmation: ToolConfirmation) -> None:
         """确认后执行（轻量同步动作）。"""
         payload = confirmation.tool_input or {}
-        if payload.get("action_type") != ACTION_SCHEDULE_REENABLE:
+        action_type = payload.get("action_type")
+        if action_type not in (ACTION_SCHEDULE_REENABLE, ACTION_SCHEDULE_RETRY):
             return
         task = (
             self.db.session.query(ScheduleTask)
@@ -104,7 +123,19 @@ class ProactiveActionService(BaseService):
             enabled=True,
             status=ScheduleTaskStatus.ACTIVE.value,
         )
-        self.update(
-            confirmation,
-            execution_summary=f"已重新启用定时任务「{task.name}」",
-        )
+        if action_type == ACTION_SCHEDULE_RETRY:
+            try:
+                from internal.task.schedule_tasks import schedule_task_execute
+
+                schedule_task_execute.delay(str(task.id))
+                summary = f"已重新启用定时任务「{task.name}」并派发一次立即执行"
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "派发任务执行失败（任务已启用）", exc_info=True
+                )
+                summary = f"已重新启用定时任务「{task.name}」（立即执行派发失败）"
+        else:
+            summary = f"已重新启用定时任务「{task.name}」"
+        self.update(confirmation, execution_summary=summary)
