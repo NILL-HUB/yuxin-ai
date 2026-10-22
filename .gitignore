@@ -133,3 +133,7 @@ desktop/vendor/render-runtime/
 # Data backups & one-off temp scripts (privacy/credentials)
 api/internal/migration/orphan_memory_backup_*.sql
 api/scripts/_tmp_*.py
+# 本机导出的个人记忆备份（含用户对话，不入库）
+_nill_memory_backup_*.json
+# 设计交付预览/成片（生成产物；源 SVG 在 desktop/assets/brand 与 ui/src/assets）
+deliverables/
