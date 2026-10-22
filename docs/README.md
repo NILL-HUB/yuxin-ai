@@ -9,7 +9,7 @@
 ## 项目文档
 
 - [架构设计](prd/architecture-design.md)：核心架构、模块设计、产品形态与生态蓝图
-- [主动式 Agent 生态设计](prd/proactive-agent-ecosystem.md)：Instinct 对标与本土化——主动式形态要点、目标环境差异变量与变体矩阵、独立 App 入口决策、优劣势与警戒线、国内外水土与合规差异
+- [主动式 Agent 生态设计](prd/proactive-agent-ecosystem.md)：Personal Agent 本质与五层能力栈（感知/记忆/判断/行动/表达）、逐层现状诊断与断链清单、**推进次序（记忆优先、表达后置）**、记忆系统专项要求、Instinct 对标与本土化、入口与宿主决策、优劣势与警戒线
 - [演进任务与执行路线](prd/execution-roadmap.md)：阶段任务与完成状态（唯一仍在维护的 roadmap）
 - [扩展性设计](prd/extensibility-design.md)：第三方能力接入机制（工具池/治理/OS 自动化）
 - [知识库产品形态设计](prd/knowledge-base-product-form-design.md)：素材中心 / 分级解析 / 容量商业化（KB-P1、KB-P2A、KB-P2B、KB-P3 已落地；KB-P3.5–P3.8 为增量；KB-P4、KB-P5 已完成）
