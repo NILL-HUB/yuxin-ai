@@ -201,6 +201,14 @@
   background: "#F6EEFF"
   category: vision
   created_at: 1787300000
+- name: goal_tool
+  label: 长期目标
+  description: 跨会话长期目标的创建、查询与进展记录，供主动式提醒引用。
+  icon: ""
+  background: "#F0F7FF"
+  category: tool
+  created_at: 1792627200
+
 - name: todo_tool
   label: 任务清单
   description: 多步任务待办清单管理，帮助 Agent 跟踪执行进度。

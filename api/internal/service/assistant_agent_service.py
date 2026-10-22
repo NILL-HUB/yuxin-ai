@@ -1721,6 +1721,17 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.warning("构建记忆策展工具失败，不影响其他工具", exc_info=True)
 
+        # P1-7: 长期目标工具（create/list/update_progress）
+        try:
+            if has_app_context():
+                from internal.core.tools.builtin_tools.providers.goal_tool.goal import (
+                    create_goal_tools,
+                )
+
+                tools.extend(create_goal_tools(account_id=account_id))
+        except Exception:
+            logger.warning("构建长期目标工具失败，不影响其他工具", exc_info=True)
+
         return tools
 
     def _build_subtask_tool_resolver(self, *, account, message_id: str, base_tools: list):

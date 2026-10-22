@@ -1,0 +1,9 @@
+name: create_goal
+label: 创建长期目标
+description: 创建一个跨会话的长期目标，适用于用户表达长期诉求（坚持更新、做到多少粉丝、完成某个项目）。
+params: []
+task_keywords:
+  - 目标
+  - 长期目标
+  - 长期计划
+  - goal

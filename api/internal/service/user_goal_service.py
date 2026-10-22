@@ -1,0 +1,109 @@
+"""用户长期目标服务（P1-7）。"""
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Optional
+
+from injector import inject
+from sqlalchemy import desc, func
+
+from internal.exception import FailException, NotFoundException
+from internal.model.user_goal import UserGoal
+from internal.service.base_service import BaseService
+from pkg.sqlalchemy import SQLAlchemy
+
+GOAL_STATUSES = {"active", "paused", "completed", "archived"}
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+@inject
+@dataclass
+class UserGoalService(BaseService):
+    db: SQLAlchemy
+
+    def create_goal(
+        self,
+        account_id,
+        title: str,
+        description: str = "",
+        target_date: Optional[date] = None,
+    ) -> UserGoal:
+        normalized = str(title or "").strip()
+        if not normalized:
+            raise FailException("目标标题不能为空")
+        return self.create(
+            UserGoal,
+            account_id=account_id,
+            title=normalized[:255],
+            description=str(description or "")[:4000],
+            status="active",
+            target_date=target_date,
+            last_progress_at=_utcnow_naive(),
+        )
+
+    def list_goals(
+        self, account_id, status: Optional[str] = None, limit: int = 50
+    ) -> list[UserGoal]:
+        query = self.db.session.query(UserGoal).filter(
+            UserGoal.account_id == account_id
+        )
+        if status:
+            query = query.filter(UserGoal.status == status)
+        return (
+            query.order_by(desc(UserGoal.updated_at))
+            .limit(min(max(int(limit or 50), 1), 100))
+            .all()
+        )
+
+    def get_owned(self, account_id, goal_id) -> UserGoal:
+        goal = (
+            self.db.session.query(UserGoal)
+            .filter(UserGoal.id == goal_id, UserGoal.account_id == account_id)
+            .first()
+        )
+        if goal is None:
+            raise NotFoundException("目标不存在")
+        return goal
+
+    def update_progress(self, account_id, goal_id, note: str = "") -> UserGoal:
+        goal = self.get_owned(account_id, goal_id)
+        now = _utcnow_naive()
+        description = goal.description or ""
+        note_text = str(note or "").strip()
+        if note_text:
+            description = (
+                f"{description}\n[{date.today().isoformat()}] {note_text}"
+            )[:4000]
+        self.update(goal, description=description, last_progress_at=now)
+        return goal
+
+    def set_status(self, account_id, goal_id, status: str) -> UserGoal:
+        normalized = str(status or "").strip()
+        if normalized not in GOAL_STATUSES:
+            raise FailException("不支持的目标状态")
+        goal = self.get_owned(account_id, goal_id)
+        updates: dict = {"status": normalized}
+        if normalized == "completed":
+            updates["last_progress_at"] = _utcnow_naive()
+        self.update(goal, **updates)
+        return goal
+
+    def find_stalled(
+        self, account_id, days: int = 7, limit: int = 5
+    ) -> list[UserGoal]:
+        """active 且「最后进展时间（无则创建时间）」早于阈值的长期目标。"""
+        cutoff = _utcnow_naive() - timedelta(days=max(int(days or 7), 1))
+        return (
+            self.db.session.query(UserGoal)
+            .filter(
+                UserGoal.account_id == account_id,
+                UserGoal.status == "active",
+                func.coalesce(UserGoal.last_progress_at, UserGoal.created_at) < cutoff,
+            )
+            .order_by(func.coalesce(UserGoal.last_progress_at, UserGoal.created_at))
+            .limit(max(int(limit or 5), 1))
+            .all()
+        )
