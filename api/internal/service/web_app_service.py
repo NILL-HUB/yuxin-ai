@@ -404,6 +404,31 @@ class WebAppService(BaseService):
                     # 无论客户端是否断线，worker 都会在任务真正结束后落库。
                     _persist_thoughts(agent_thoughts)
                     sse_queue.put(_SENTINEL)
+                    # 应用内对话写入记忆：WebApp 需登录，account 即当前登录用户，
+                    # 与首页助手一致；先结束 SSE 再写入，避免拖慢用户侧收尾。
+                    try:
+                        answer_text = "".join(
+                            str(getattr(thought, "answer", "") or "")
+                            for thought in agent_thoughts.values()
+                        ).strip()
+                        if answer_text:
+                            from app.http.app import injector
+                            from internal.service.memory.memory_write_service import (
+                                MemoryWriteService,
+                            )
+
+                            injector.get(MemoryWriteService).write_from_conversation(
+                                account,
+                                req.query.data,
+                                answer_text,
+                                str(conversation.id),
+                            )
+                    except Exception:
+                        logger.warning(
+                            "WebApp 记忆写入失败（不影响对话），conversation_id=%s",
+                            conversation.id,
+                            exc_info=True,
+                        )
 
         worker = threading.Thread(target=_agent_worker, daemon=True)
         worker.start()
