@@ -786,7 +786,8 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 行动 | 安全兜底（回收站 + 快照） | ✅ 已实现 | `recycle_bin_handlers.py`、`os_snapshot` |
 | 行动 | 审批（阻塞 + 超时取消） | ✅ 已实现 | `api/internal/service/tool_confirmation_service.py` |
 | 行动 | 长任务断点续跑 | ⚠️ 部分 | checkpoint 能力存在但默认关闭（`agent_entity.py:55`）；`base_agent.resume()` 存在但无后台扫描续跑 |
-| 行动 | 长期目标对象 | ⛔ 未实现 | — |
+| 行动 | 预执行（prepare-then-confirm） | ✅ 首个动作（2026-10-22） | 连续失败被停用的任务：准备「重新启用」待确认，确认后由 `ProactiveActionService` 执行，可再次停用回滚 |
+| 行动 | 长期目标对象 | ✅ 最小闭环（2026-10-22） | `user_goal` + `goal_tool` + 停滞提醒 + 对话上下文 + 用户端目标卡 |
 | 记忆 | Ledger / Views / Policy 架构 | ✅ 已实现 | [memory-system/00-overview.md](./memory-system/00-overview.md) |
 | 记忆 | 对话自动写入 | ✅ 已实现 | `api/internal/service/memory/memory_write_service.py:80` |
 | 记忆 | 显式陈述识别 | ✅ 已实现 | `api/internal/service/memory/explicit_detector.py:132` |
@@ -797,7 +798,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 记忆 | 行为层记忆 | ⚠️ 部分（2026-10-21） | `behavior_signal_collector.py` + 巩固阶段 `behavior_digest`：工具调用 / 审批决议 / 任务运行已接入；消息编辑、追问、信任账本未接入 |
 | 记忆 | 日记反哺长期记忆 | ✅ 已实现（2026-10-21） | 巩固阶段 0 `diary_digest`（`consolidation_engine._phase_diary_digest`） |
 | 记忆 | 检索访问反馈 | ✅ 已实现（2026-10-21） | `retriever._touch_access_best_effort` → `ledger_writer.touch_memory_access` |
-| 记忆 | 应用内（WebApp / 调试）写入 | ⛔ 未实现（第二批） | `web_app_service.py`、`app_debug_service.py`、`chat_routes.py` 只读不写 |
+| 记忆 | 应用内写入 | ⚠️ 部分（2026-10-22） | WebApp 已写入登录用户记忆；应用调试保持不写（避免测试内容污染画像）；开放 API 待定 |
 | 判断 | 主动性三档 | ✅ 已实现（N2，2026-10-21） | `proactive_decision_service.py` + `GET/PUT /proactive-feed/settings` + 审批页档位选择 |
 | 判断 | 打扰预算与聚合 | ⚠️ 部分（N2/N3） | 每日上限（默认 5）、**用户可调**静默时段、**智能调节开关（默认开）**已生效：按近 30 天活跃分布自动推断静默窗口、按信任账本自动升降档；关闭后完全尊重手动配置。同类聚合未做 |
 | 判断 | 信任账本 | ✅ 已实现（N1） | 审批页反馈 useful / not_useful / mute_kind → curated 记忆（`origin=proactive_feedback`） |

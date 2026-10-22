@@ -202,3 +202,19 @@ vue-tsc 通过。
 - 信任账本统计同样加权；前端文案改为「按周加权反馈 / 按周加权依据」。
 - 配置：`personalization_half_life_days=7`（可调）。
 - 真机：活跃样本 1113 → 加权 556.6；信任 有用 0.9 / 没用 1.8。单测 125 项通过，UI 文案验证通过。
+
+---
+
+## 11. 2026-10-22 续作：应用内写入、目标可见、预执行
+
+| 项 | 实现 |
+|---|---|
+| WebApp 写入记忆 | worker 收尾后调用 `MemoryWriteService.write_from_conversation`；真机验证写入 Episode（session_id 对应会话） |
+| 目标上下文 | `UserGoalService.build_context` 注入对话 `user_memory`，Agent 可直接说出用户目标 |
+| 目标可见 | `GET /goals` + 审批中心「小钰动态」目标卡片（进行中数量、标题、最后进展） |
+| 预执行首个动作 | 连续失败被停用的任务 → `ProactiveActionService.prepare_schedule_reenable` 创建待确认 → 确认后启用任务（可再次停用回滚） |
+| 迁移补齐 | `ac2d3e4f5a6b`、`c9f5a6b7c8d9` 此前漏跟踪，导致悬空与多 head，已补提交 |
+
+真机：WebApp 对话写入 Episode；Agent 回答包含「小红书 1 万粉」目标；预执行
+停用→准备→确认→恢复 HTTP 200；UI 全链路（待处理/动态/已处理、目标卡、按周加权、
+信任统计、预执行建议）全部通过。主动式测试 129 项 + 迁移守卫 7 项通过。
