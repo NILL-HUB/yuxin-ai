@@ -544,6 +544,7 @@ const FEED_KINDS = [
   'device_offline',
   'membership_expiring',
   'storage_quota',
+  'document_failed',
   'insight',
   'system',
 ]
@@ -828,6 +829,9 @@ const kindLabel = (kind: string) => {
     goal_stalled: 'goalStalled',
     quota_low: 'quotaLow',
     device_offline: 'deviceOffline',
+    membership_expiring: 'membershipExpiring',
+    storage_quota: 'storageQuota',
+    document_failed: 'documentFailed',
     proactivity: 'proactivity',
   }[kind]
   return key ? t(`approvals.proactiveFeed.kinds.${key}`) : kind

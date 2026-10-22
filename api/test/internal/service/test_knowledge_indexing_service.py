@@ -176,6 +176,11 @@ class TestKnowledgeIndexingService:
             "_parsing",
             lambda _doc: (_ for _ in ()).throw(RuntimeError("parse-boom")),
         )
+        reports = []
+        monkeypatch.setattr(
+            "internal.service.proactive_event_service.ProactiveEventService.report_document_index_failed",
+            lambda self, **kwargs: reports.append(kwargs),
+        )
 
         service.build_document(document.id, SimpleNamespace(id=uuid4()))
 
@@ -186,6 +191,10 @@ class TestKnowledgeIndexingService:
         )
         assert error_update is not None
         assert "parse-boom" in error_update.get("error", "")
+        # 失败必须上报主动动态（否则用户以为素材已入库，实际检索不到）
+        assert reports and reports[0]["document_id"] == document.id
+        assert reports[0]["document_name"] == "demo.txt"
+        assert "parse-boom" in reports[0]["error"]
 
     def test_build_documents_should_continue_when_single_document_fails(self, monkeypatch):
         doc_ok = _make_document()

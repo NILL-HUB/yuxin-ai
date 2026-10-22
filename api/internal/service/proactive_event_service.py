@@ -284,3 +284,45 @@ class ProactiveEventService(BaseService):
                 },
             )
         )
+
+    def report_document_index_failed(
+        self,
+        account_id,
+        document_id,
+        document_name: str = "",
+        knowledge_base_id=None,
+        error: str = "",
+    ) -> Optional[dict]:
+        """素材解析失败：用户以为已入库，实际检索不到。
+
+        同文档只提醒一次（source_id 固定），避免用户重试解析时反复打扰；
+        错误摘要截断到 80 字，详情留在 payload 里供动态详情展示。
+        """
+        if not account_id or not document_id:
+            return None
+        name = str(document_name or "素材").strip() or "素材"
+        reason_text = str(error or "").strip().replace("\n", " ")
+        summary = f"「{name}」未能完成解析"
+        if reason_text:
+            summary += f"：{reason_text[:80]}"
+        return self.ingest(
+            ProactiveEvent(
+                kind="document_failed",
+                account_id=account_id,
+                title="素材解析失败",
+                summary=summary,
+                reason="这份素材现在无法被检索到，等于没有入库",
+                source_type="knowledge_document",
+                source_id=f"document-index-failed:{document_id}",
+                priority="normal",
+                is_result=True,
+                requires_action=False,
+                risk="safe",
+                payload={
+                    "document_id": str(document_id),
+                    "document_name": name,
+                    "knowledge_base_id": str(knowledge_base_id or ""),
+                    "error": str(error or "")[:500],
+                },
+            )
+        )

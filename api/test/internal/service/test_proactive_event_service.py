@@ -151,3 +151,37 @@ class TestNewSources:
 
         assert service.check_storage_quota("a", threshold=90) is None
         service.ingest.assert_not_called()
+
+
+def test_report_document_index_failed_builds_explainable_event():
+    service = _service()
+    captured = []
+    service.ingest = lambda event: captured.append(event)
+
+    service.report_document_index_failed(
+        account_id="a",
+        document_id="doc-1",
+        document_name="合同.pdf",
+        knowledge_base_id="kb-1",
+        error="unsupported format\nsecond line",
+    )
+
+    event = captured[0]
+    assert event.kind == "document_failed"
+    assert "合同.pdf" in event.summary
+    assert "\n" not in event.summary
+    assert event.reason
+    assert event.source_id == "document-index-failed:doc-1"
+    assert event.payload["document_id"] == "doc-1"
+    assert event.payload["knowledge_base_id"] == "kb-1"
+    assert "unsupported format" in event.payload["error"]
+
+
+def test_report_document_index_failed_requires_owner():
+    service = _service()
+    captured = []
+    service.ingest = lambda event: captured.append(event)
+
+    assert service.report_document_index_failed("", "doc-1") is None
+    assert service.report_document_index_failed("a", "") is None
+    assert captured == []

@@ -82,6 +82,14 @@ class KnowledgeIndexingService(BaseService):
         if document is None:
             raise NotFoundException("知识库文档不存在")
 
+        # update() 会 detach 实例，先快照失败上报所需字段（避免 DetachedInstanceError）
+        document_snapshot = {
+            "id": document.id,
+            "owner_account_id": getattr(document, "owner_account_id", None),
+            "name": getattr(document, "name", ""),
+            "knowledge_base_id": getattr(document, "knowledge_base_id", None),
+        }
+
         try:
             self.update(
                 document,
@@ -113,6 +121,27 @@ class KnowledgeIndexingService(BaseService):
                 status=DocumentStatus.ERROR.value,
                 error=str(e),
             )
+            self._report_index_failure(document_snapshot, str(e))
+
+    def _report_index_failure(self, snapshot: dict, error: str) -> None:
+        """解析失败写一条主动动态（best-effort，通知不得影响索引用例与主流程）。"""
+        try:
+            account_id = snapshot.get("owner_account_id")
+            if not account_id:
+                return
+
+            from internal.extension.redis_extension import redis_client
+            from internal.service.proactive_event_service import ProactiveEventService
+
+            ProactiveEventService(db=self.db, redis_client=redis_client).report_document_index_failed(
+                account_id=account_id,
+                document_id=snapshot.get("id"),
+                document_name=snapshot.get("name") or "",
+                knowledge_base_id=snapshot.get("knowledge_base_id"),
+                error=error,
+            )
+        except Exception:
+            logger.warning("上报素材解析失败事件失败", exc_info=True)
 
     def build_documents(self, document_ids: list[UUID], account) -> None:
         for document_id in document_ids:
