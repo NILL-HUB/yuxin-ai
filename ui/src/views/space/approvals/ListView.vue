@@ -159,18 +159,57 @@
           </span>
         </div>
         <div class="flex flex-col gap-1.5">
-          <div
+          <button
             v-for="goal in goals.slice(0, 3)"
             :key="goal.id"
-            class="flex items-center justify-between gap-3 text-sm"
+            type="button"
+            class="flex w-full items-center justify-between gap-3 text-left text-sm hover:opacity-80"
+            @click="openGoal(goal)"
           >
             <span class="truncate text-text">{{ goal.title }}</span>
             <span class="shrink-0 text-xs text-subtle">
               {{ (goal.last_progress_at || goal.created_at || '').slice(0, 10) }}
             </span>
-          </div>
+          </button>
         </div>
       </div>
+
+      <AppModal
+        v-model:visible="goalModalVisible"
+        :title="goalDetail?.title || ''"
+        :confirm-text="t('approvals.proactiveFeed.goalSaveProgress')"
+        :loading="goalSaving"
+        @confirm="saveGoalProgress"
+      >
+        <div v-if="goalDetail" class="flex flex-col gap-3">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <AppTag variant="info">{{ goalStatusLabel(goalDetail.status) }}</AppTag>
+            <span v-if="goalDetail.target_date">
+              {{ t('approvals.proactiveFeed.goalTargetDate', { date: goalDetail.target_date }) }}
+            </span>
+          </div>
+          <p v-if="goalDetail.description && !goalDetail.progress.length" class="text-sm text-text-2">
+            {{ goalDetail.description }}
+          </p>
+          <div v-if="goalDetail.progress.length" class="flex flex-col gap-1.5">
+            <div
+              v-for="entry in goalDetail.progress"
+              :key="`${entry.date}-${entry.note}`"
+              class="flex gap-2 text-sm"
+            >
+              <span class="shrink-0 text-xs text-subtle">{{ entry.date }}</span>
+              <span class="text-text-2">{{ entry.note }}</span>
+            </div>
+          </div>
+          <p v-else class="text-xs text-subtle">
+            {{ t('approvals.proactiveFeed.goalNoProgress') }}
+          </p>
+          <a-input
+            v-model="goalProgressNote"
+            :placeholder="t('approvals.proactiveFeed.goalProgressPlaceholder')"
+          />
+        </div>
+      </AppModal>
 
       <!-- 小钰动态（N1）：主动产出的统一着陆面，每条带「为什么找你」 -->
       <div v-if="activeStatus === 'proactive'" class="flex flex-col gap-3">
@@ -402,6 +441,7 @@ import AppButton from '@/components/AppButton.vue'
 import AppCard from '@/components/AppCard.vue'
 import AppConfirmModal from '@/components/AppConfirmModal.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
+import AppModal from '@/components/AppModal.vue'
 import AppPagination from '@/components/AppPagination.vue'
 import AppTag from '@/components/AppTag.vue'
 import { usePagination } from '@/hooks/use-pagination'
@@ -424,7 +464,13 @@ import {
   type ProactiveFeedItem,
   type ProactivityLevel,
 } from '@/services/proactive-feed'
-import { listGoals, type UserGoalItem } from '@/services/goals'
+import {
+  addGoalProgress,
+  getGoal,
+  listGoals,
+  type UserGoalDetail,
+  type UserGoalItem,
+} from '@/services/goals'
 import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
@@ -442,6 +488,10 @@ const feedScope = ref<'pending' | 'processed'>('pending')
 const trustStats = ref<{ days: number; useful: number; not_useful: number } | null>(null)
 const proactiveStats = ref<{ days: number; total: number; shown: number } | null>(null)
 const goals = ref<UserGoalItem[]>([])
+const goalDetail = ref<UserGoalDetail | null>(null)
+const goalModalVisible = ref(false)
+const goalProgressNote = ref('')
+const goalSaving = ref(false)
 const activeProfile = ref<{
   days: number
   samples: number
@@ -552,6 +602,47 @@ const loadGoals = async () => {
   } catch {
     goals.value = []
   }
+}
+
+const openGoal = async (goal: UserGoalItem) => {
+  goalModalVisible.value = true
+  goalProgressNote.value = ''
+  try {
+    const resp = await getGoal(goal.id)
+    goalDetail.value = resp.data
+  } catch {
+    goalDetail.value = null
+    Message.error(t('approvals.proactiveFeed.goalLoadFailed'))
+  }
+}
+
+const saveGoalProgress = async () => {
+  if (!goalDetail.value || !goalProgressNote.value.trim()) return
+  goalSaving.value = true
+  try {
+    await addGoalProgress(goalDetail.value.id, goalProgressNote.value.trim())
+    const resp = await getGoal(goalDetail.value.id)
+    goalDetail.value = resp.data
+    goalProgressNote.value = ''
+    await loadGoals()
+    Message.success(t('approvals.proactiveFeed.goalProgressSaved'))
+  } catch {
+    Message.error(t('approvals.proactiveFeed.feedbackFailed'))
+  } finally {
+    goalSaving.value = false
+  }
+}
+
+const goalStatusLabel = (status: string) => {
+  const key = {
+    active: 'active',
+    paused: 'paused',
+    completed: 'completed',
+    archived: 'archived',
+  }[status]
+  return key
+    ? t(`approvals.proactiveFeed.goalStatuses.${key}`)
+    : status
 }
 
 const loadProactivitySettings = async () => {

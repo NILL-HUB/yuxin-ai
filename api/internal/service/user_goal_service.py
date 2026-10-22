@@ -1,5 +1,6 @@
 """用户长期目标服务（P1-7）。"""
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Optional
@@ -11,6 +12,8 @@ from internal.exception import FailException, NotFoundException
 from internal.model.user_goal import UserGoal
 from internal.service.base_service import BaseService
 from pkg.sqlalchemy import SQLAlchemy
+
+_PROGRESS_LINE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\s*(.+)$")
 
 GOAL_STATUSES = {"active", "paused", "completed", "archived"}
 
@@ -103,6 +106,19 @@ class UserGoalService(BaseService):
                 f"- {goal.title}（最后进展 {last.strftime('%Y-%m-%d') if last else '未知'}）"
             )
         return "## 用户长期目标\n" + "\n".join(lines)
+
+    def parse_progress(self, goal) -> list[dict]:
+        """把 description 里追加的「[日期] 进展」解析成时间线。"""
+        entries: list[dict] = []
+        for line in (goal.description or "").splitlines():
+            match = _PROGRESS_LINE.match(line.strip())
+            if match:
+                entries.append({"date": match.group(1), "note": match.group(2)})
+        return entries
+
+    def get_detail(self, account_id, goal_id) -> dict:
+        goal = self.get_owned(account_id, goal_id)
+        return {"goal": goal, "progress": self.parse_progress(goal)}
 
     def find_stalled(
         self, account_id, days: int = 7, limit: int = 5

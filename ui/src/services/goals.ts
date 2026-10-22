@@ -1,4 +1,4 @@
-import { get } from '@/utils/request'
+import { get, post } from '@/utils/request'
 import type { BaseResponse } from '@/models/base'
 
 export interface UserGoalItem {
@@ -13,4 +13,22 @@ export interface UserGoalItem {
 
 export const listGoals = (params: { status?: string; limit?: number } = {}) => {
   return get<BaseResponse<{ list: UserGoalItem[] }>>('/goals', { params })
+}
+
+
+export interface UserGoalProgress {
+  date: string
+  note: string
+}
+
+export interface UserGoalDetail extends UserGoalItem {
+  progress: UserGoalProgress[]
+}
+
+export const getGoal = (id: string) => {
+  return get<BaseResponse<UserGoalDetail>>(`/goals/${id}`)
+}
+
+export const addGoalProgress = (id: string, note: string) => {
+  return post<BaseResponse<UserGoalItem>>(`/goals/${id}/progress`, { body: { note } })
 }

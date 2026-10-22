@@ -69,15 +69,15 @@ class TestStalledEvent:
 
         service = ProactiveEventService.__new__(ProactiveEventService)
         service.db = MagicMock()
-        service._publish = MagicMock(return_value={"id": "x", "decision": "confirm"})
+        service.ingest = MagicMock(return_value={"id": "x", "action": "confirm"})
 
         results = service.check_stalled_goals("a", days=7)
 
         assert len(results) == 1
-        kwargs = service._publish.call_args.kwargs
-        assert kwargs["source_type"] == "goal"
-        assert kwargs["source_id"].startswith("goal-stalled:g1:")
-        assert "1 万粉" in kwargs["title"]
+        event = service.ingest.call_args.args[0]
+        assert event.source_type == "goal"
+        assert event.source_id.startswith("goal-stalled:g1:")
+        assert "1 万粉" in event.title
 
 
 class TestGoalContext:
@@ -104,3 +104,26 @@ class TestGoalContext:
         service.list_goals = MagicMock(return_value=[])
 
         assert service.build_context("a") == ""
+
+
+class TestGoalDetail:
+    def test_parse_progress_extracts_timeline(self):
+        service = _goal_service()
+        goal = SimpleNamespace(description="旧说明\n[2026-10-20] 发布 3 条\n[2026-10-22] 复盘数据")
+
+        entries = service.parse_progress(goal)
+
+        assert entries == [
+            {"date": "2026-10-20", "note": "发布 3 条"},
+            {"date": "2026-10-22", "note": "复盘数据"},
+        ]
+
+    def test_get_detail_returns_goal_and_progress(self):
+        service = _goal_service()
+        goal = SimpleNamespace(description="[2026-10-22] 一条进展")
+        service.get_owned = MagicMock(return_value=goal)
+
+        detail = service.get_detail("a", "g1")
+
+        assert detail["goal"] is goal
+        assert detail["progress"] == [{"date": "2026-10-22", "note": "一条进展"}]
