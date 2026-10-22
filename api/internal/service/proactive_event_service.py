@@ -1,23 +1,29 @@
 """主动式内部事件源（P1）。
 
-把「值得主动告诉用户」的内部信号统一收口，全部走同一个决策内核：
-    - quota_low       积分/算力余额低于阈值
-    - device_offline  调用设备失败（设备离线）
-    - goal_stalled    长期目标长时间无进展（依赖 user_goal）
+统一事件入口：所有「值得主动告诉用户」的信号都构造成 ``ProactiveEvent``，
+经 ``ingest`` 做**廉价预筛 → 唤醒预算 → 决策 → 落动态流**。
+
+事件源：
+    - quota_low            积分/算力余额低于阈值
+    - device_offline       调用设备失败（设备离线）
+    - goal_stalled         长期目标长时间无进展
+    - membership_expiring  会员/套餐即将到期
+    - storage_quota        存储空间即将用尽
 
 约束：
     - 事件必须带 reason（为什么现在找用户）；
-    - silent 决策写 status=shadow，供影子统计，不进入用户列表；
+    - 预筛失败/预算耗尽时写 status=shadow，供影子统计，不进入用户列表；
     - 同类事件按 source_id 做日级幂等（一天最多提醒一次）。
 """
 
-from dataclasses import dataclass
-from datetime import date
-from typing import Optional
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, Optional
 
 from injector import inject
+from redis import Redis
 
-from internal.model.billing import CreditAccount
+from internal.model.billing import CreditAccount, Membership
 from internal.service.base_service import BaseService
 from internal.service.proactive_decision_service import (
     ACTION_SILENT,
@@ -32,17 +38,115 @@ from internal.service.user_goal_service import UserGoalService
 from pkg.sqlalchemy import SQLAlchemy
 
 DEFAULT_QUOTA_THRESHOLD = 100
+DEFAULT_STORAGE_PERCENT_THRESHOLD = 90
+DEFAULT_MEMBERSHIP_EXPIRY_DAYS = 7
+# 每日唤醒预算：超过后只写影子，不再产生决策/打扰（防事件源扩张后成本失控）。
+DEFAULT_DAILY_WAKE_LIMIT = 10
+_MIN_CONFIDENCE = 0.3
+
+
+@dataclass(frozen=True)
+class ProactiveEvent:
+    """一个候选主动事件。"""
+
+    kind: str
+    account_id: Any
+    title: str
+    summary: str
+    reason: str
+    source_type: str
+    source_id: str
+    priority: str = "normal"
+    is_result: bool = False
+    requires_action: bool = False
+    confidence: float = 1.0
+    risk: str = "safe"
+    payload: dict = field(default_factory=dict)
 
 
 @inject
 @dataclass
 class ProactiveEventService(BaseService):
     db: SQLAlchemy
+    redis_client: Redis
+
+    # ------------------------------------------------------------------
+    # 统一入口
+    # ------------------------------------------------------------------
+
+    def ingest(self, event: ProactiveEvent) -> Optional[dict]:
+        """预筛 → 唤醒预算 → 决策 → 发布；返回 ``{id, action}``。"""
+        if not event.account_id or not event.reason:
+            return None
+
+        prefilter = self._prefilter_reason(event)
+        if prefilter is not None:
+            return self._emit(event, action=ACTION_SILENT, reason=prefilter)
+
+        decision = ProactiveDecisionService(db=self.db).decide(
+            event.account_id,
+            ProactiveCandidate(
+                kind=event.kind,
+                is_result=event.is_result,
+                requires_action=event.requires_action,
+                confidence=event.confidence,
+                risk=event.risk,
+                priority=event.priority,
+            ),
+        )
+        return self._emit(event, action=decision.action, reason=decision.reason)
+
+    def _prefilter_reason(self, event: ProactiveEvent) -> Optional[str]:
+        """廉价的「是否值得唤醒」判断；返回原因表示直接静默。"""
+        if not str(event.summary or "").strip():
+            return "事件缺少摘要，不唤醒"
+        if event.confidence < _MIN_CONFIDENCE:
+            return "置信度不足，不唤醒"
+        if not self._consume_wake_budget(event.account_id):
+            return "今日唤醒预算已用尽，转影子记录"
+        return None
+
+    def _consume_wake_budget(self, account_id) -> bool:
+        """每日唤醒预算（Redis 计数）；Redis 不可用时不阻塞。"""
+        key = f"proactive:wake:{account_id}:{date.today().isoformat()}"
+        try:
+            count = int(self.redis_client.incr(key))
+            if count == 1:
+                self.redis_client.expire(key, 2 * 86400)
+            return count <= DEFAULT_DAILY_WAKE_LIMIT
+        except Exception:
+            return True
+
+    def _emit(
+        self, event: ProactiveEvent, *, action: str, reason: str
+    ) -> Optional[dict]:
+        item = ProactiveFeedService(db=self.db).publish(
+            account_id=event.account_id,
+            kind=event.kind,
+            title=event.title,
+            summary=event.summary,
+            reason=reason or event.reason,
+            source_type=event.source_type,
+            source_id=event.source_id,
+            priority=event.priority,
+            status="shadow" if action == ACTION_SILENT else "unread",
+            payload={
+                **(event.payload or {}),
+                "decision": action,
+                "delivery_level": DELIVERY_LEVELS.get(action, 1),
+            },
+        )
+        if item is None:
+            return None
+        return {"id": str(item.id), "action": action}
+
+    # ------------------------------------------------------------------
+    # 事件源
+    # ------------------------------------------------------------------
 
     def check_quota_low(
         self, account_id, threshold: int = DEFAULT_QUOTA_THRESHOLD
     ) -> Optional[dict]:
-        """积分余额低于阈值时发一次提醒（日级幂等）。"""
         account = (
             self.db.session.query(CreditAccount)
             .filter(CreditAccount.account_id == account_id)
@@ -53,103 +157,130 @@ class ProactiveEventService(BaseService):
         available = int(account.available_tokens or 0)
         if available > threshold:
             return None
-
-        return self._publish(
-            account_id,
-            ProactiveCandidate(
+        return self.ingest(
+            ProactiveEvent(
                 kind="quota_low",
+                account_id=account_id,
+                title="积分/算力即将用尽",
+                summary=f"当前可用 {available}，低于提醒阈值 {threshold}。",
+                reason="余额不足会导致后续任务无法执行",
+                source_type="quota",
+                source_id=f"quota-low:{date.today().isoformat()}",
+                priority="high",
                 is_result=True,
                 requires_action=True,
-                confidence=1.0,
                 risk="medium",
-                priority="high",
-            ),
-            title="积分/算力即将用尽",
-            summary=f"当前可用 {available}，低于提醒阈值 {threshold}。",
-            reason="余额不足会导致后续任务无法执行",
-            source_type="quota",
-            source_id=f"quota-low:{date.today().isoformat()}",
-            payload={"available": available, "threshold": threshold},
+                payload={"available": available, "threshold": threshold},
+            )
         )
 
     def report_device_offline(
         self, account_id, device_name: str = "", device_id: str = ""
     ) -> Optional[dict]:
-        """设备不可达时提醒（日级幂等）。"""
-        return self._publish(
-            account_id,
-            ProactiveCandidate(
+        return self.ingest(
+            ProactiveEvent(
                 kind="device_offline",
+                account_id=account_id,
+                title="设备当前不在线",
+                summary=f"{device_name or '你的设备'} 未连接，本机任务暂时无法执行。",
+                reason="你配置了需要本机执行的任务，但设备当前离线",
+                source_type="device",
+                source_id=f"device-offline:{device_id or 'default'}:{date.today().isoformat()}",
+                priority="high",
                 is_result=True,
                 requires_action=True,
-                confidence=1.0,
                 risk="medium",
-                priority="high",
-            ),
-            title="设备当前不在线",
-            summary=f"{device_name or '你的设备'} 未连接，本机任务暂时无法执行。",
-            reason="你配置了需要本机执行的任务，但设备当前离线",
-            source_type="device",
-            source_id=f"device-offline:{device_id or 'default'}:{date.today().isoformat()}",
-            payload={"device_id": device_id, "device_name": device_name},
+                payload={"device_id": device_id, "device_name": device_name},
+            )
         )
 
     def check_stalled_goals(self, account_id, days: int = 7) -> list[dict]:
-        """长期目标超过 N 天无进展时提醒（每个目标每天最多一次）。"""
         goals = UserGoalService(db=self.db).find_stalled(account_id, days=days)
         results: list[dict] = []
         for goal in goals:
             last = goal.last_progress_at or goal.created_at
-            result = self._publish(
-                account_id,
-                ProactiveCandidate(
+            result = self.ingest(
+                ProactiveEvent(
                     kind="goal_stalled",
+                    account_id=account_id,
+                    title=f"目标「{goal.title}」已经 {days} 天没有进展",
+                    summary=f"上次推进：{last.strftime('%Y-%m-%d') if last else '未知'}",
+                    reason=f"这是你设的长期目标「{goal.title}」，超过 {days} 天没有更新进展",
+                    source_type="goal",
+                    source_id=f"goal-stalled:{goal.id}:{date.today().isoformat()}",
                     is_result=True,
                     requires_action=True,
-                    confidence=1.0,
                     risk="low",
-                    priority="normal",
-                ),
-                title=f"目标「{goal.title}」已经 {days} 天没有进展",
-                summary=f"上次推进：{last.strftime('%Y-%m-%d') if last else '未知'}",
-                reason=f"这是你设的长期目标「{goal.title}」，超过 {days} 天没有更新进展",
-                source_type="goal",
-                source_id=f"goal-stalled:{goal.id}:{date.today().isoformat()}",
-                payload={"goal_id": str(goal.id), "goal_title": goal.title},
+                    payload={"goal_id": str(goal.id), "goal_title": goal.title},
+                )
             )
             if result:
                 results.append(result)
         return results
 
-    def _publish(
-        self,
-        account_id,
-        candidate: ProactiveCandidate,
-        *,
-        title: str,
-        summary: str,
-        reason: str,
-        source_type: str,
-        source_id: str,
-        payload: Optional[dict] = None,
+    def check_membership_expiring(
+        self, account_id, days: int = DEFAULT_MEMBERSHIP_EXPIRY_DAYS
     ) -> Optional[dict]:
-        decision = ProactiveDecisionService(db=self.db).decide(account_id, candidate)
-        item = ProactiveFeedService(db=self.db).publish(
-            account_id=account_id,
-            kind=candidate.kind,
-            title=title,
-            summary=summary,
-            reason=reason,
-            source_type=source_type,
-            source_id=source_id,
-            priority=candidate.priority,
-            status="shadow" if decision.action == ACTION_SILENT else "unread",
-            payload={
-                **(payload or {}),
-                "decision": decision.action,
-                "delivery_level": DELIVERY_LEVELS.get(decision.action, 1),
-            },
+        now = datetime.now(UTC).replace(tzinfo=None)
+        row = (
+            self.db.session.query(Membership)
+            .filter(
+                Membership.account_id == account_id,
+                Membership.status == "active",
+                Membership.expires_at >= now,
+                Membership.expires_at <= now + timedelta(days=max(int(days), 1)),
+            )
+            .order_by(Membership.expires_at)
+            .first()
         )
-        if item is None:
+        if row is None:
             return None
-        return {"id": str(item.id), "decision": decision.action}
+        return self.ingest(
+            ProactiveEvent(
+                kind="membership_expiring",
+                account_id=account_id,
+                title=f"会员将在 {days} 天内到期",
+                summary=f"到期时间：{row.expires_at.strftime('%Y-%m-%d')}",
+                reason="会员到期后相关权益与额度会失效",
+                source_type="membership",
+                source_id=f"membership-expiring:{row.id}:{date.today().isoformat()}",
+                is_result=True,
+                requires_action=True,
+                risk="low",
+                payload={"membership_id": str(row.id)},
+            )
+        )
+
+    def check_storage_quota(
+        self, account_id, threshold: int = DEFAULT_STORAGE_PERCENT_THRESHOLD
+    ) -> Optional[dict]:
+        from internal.service.storage_quota_service import StorageQuotaService
+
+        try:
+            usage = StorageQuotaService(db=self.db).get_usage_summary(account_id)
+        except Exception:
+            return None
+        percent = float(usage.get("usage_percent") or 0.0)
+        if percent < threshold:
+            return None
+        used_gb = round(float(usage.get("used_bytes") or 0) / (1024**3), 1)
+        total_gb = round(float(usage.get("total_bytes") or 0) / (1024**3), 1)
+        return self.ingest(
+            ProactiveEvent(
+                kind="storage_quota",
+                account_id=account_id,
+                title="存储空间即将用尽",
+                summary=f"已用 {percent}%（{used_gb}GB / {total_gb}GB）",
+                reason="空间不足会导致上传失败、成品无法入库",
+                source_type="storage",
+                source_id=f"storage-quota:{date.today().isoformat()}",
+                is_result=True,
+                requires_action=True,
+                risk="low",
+                payload={
+                    "usage_percent": percent,
+                    "used_bytes": usage.get("used_bytes"),
+                    "total_bytes": usage.get("total_bytes"),
+                },
+            )
+        )

@@ -1,16 +1,34 @@
-"""P1 内部事件源：配额提醒、设备离线提醒。"""
+"""P1 内部事件源：统一入口、预筛、唤醒预算与新事件。"""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from internal.service.proactive_decision_service import ProactiveCandidate
-from internal.service.proactive_event_service import ProactiveEventService
+from internal.service.proactive_event_service import (
+    DEFAULT_DAILY_WAKE_LIMIT,
+    ProactiveEvent,
+    ProactiveEventService,
+)
 
 
 def _service():
     service = ProactiveEventService.__new__(ProactiveEventService)
     service.db = MagicMock()
+    service.redis_client = MagicMock()
     return service
+
+
+def _event(**overrides):
+    base = dict(
+        kind="quota_low",
+        account_id="a",
+        title="t",
+        summary="s",
+        reason="r",
+        source_type="quota",
+        source_id="1",
+    )
+    base.update(overrides)
+    return ProactiveEvent(**base)
 
 
 class TestQuotaLow:
@@ -19,77 +37,117 @@ class TestQuotaLow:
         service.db.session.query.return_value.filter.return_value.first.return_value = (
             SimpleNamespace(available_tokens=50)
         )
-        service._publish = MagicMock(return_value={"id": "x", "decision": "confirm"})
+        service.ingest = MagicMock(return_value={"id": "x", "action": "confirm"})
 
         result = service.check_quota_low("a", threshold=100)
 
-        assert result["decision"] == "confirm"
-        kwargs = service._publish.call_args.kwargs
-        assert kwargs["source_id"].startswith("quota-low:")
-        assert kwargs["payload"]["available"] == 50
+        assert result["action"] == "confirm"
+        event = service.ingest.call_args.args[0]
+        assert event.kind == "quota_low"
+        assert event.source_id.startswith("quota-low:")
+        assert event.payload["available"] == 50
 
     def test_sufficient_balance_is_silent(self):
         service = _service()
         service.db.session.query.return_value.filter.return_value.first.return_value = (
             SimpleNamespace(available_tokens=1000)
         )
-        service._publish = MagicMock()
+        service.ingest = MagicMock()
 
         assert service.check_quota_low("a", threshold=100) is None
-        service._publish.assert_not_called()
+        service.ingest.assert_not_called()
 
-    def test_missing_account_is_silent(self):
+
+class TestPrefilter:
+    def test_empty_summary_silences(self):
         service = _service()
-        service.db.session.query.return_value.filter.return_value.first.return_value = None
-        service._publish = MagicMock()
+        service._emit = MagicMock(return_value={"id": "x", "action": "silent"})
 
-        assert service.check_quota_low("a") is None
+        result = service.ingest(_event(summary="  "))
 
+        assert result["action"] == "silent"
+        assert service._emit.call_args.kwargs["action"] == "silent"
+        service.redis_client.incr.assert_not_called()
 
-class TestPublishStatus:
-    def test_silent_decision_writes_shadow(self, monkeypatch):
+    def test_low_confidence_silences(self):
+        service = _service()
+        service._emit = MagicMock(return_value={"id": "x", "action": "silent"})
+
+        result = service.ingest(_event(confidence=0.1))
+
+        assert result["action"] == "silent"
+
+    def test_wake_budget_exhausted_silences(self):
+        service = _service()
+        service.redis_client.incr.return_value = DEFAULT_DAILY_WAKE_LIMIT + 1
+        service._emit = MagicMock(return_value={"id": "x", "action": "silent"})
+
+        result = service.ingest(_event())
+
+        assert result["action"] == "silent"
+        assert "预算" in service._emit.call_args.kwargs["reason"]
+
+    def test_wake_budget_allows_within_limit(self, monkeypatch):
         import internal.service.proactive_event_service as mod
 
-        decision = MagicMock()
-        decision.decide.return_value = SimpleNamespace(action="silent")
-        feed = MagicMock()
-        feed.publish.return_value = SimpleNamespace(id="x")
-        monkeypatch.setattr(mod, "ProactiveDecisionService", lambda **kwargs: decision)
-        monkeypatch.setattr(mod, "ProactiveFeedService", lambda **kwargs: feed)
         service = _service()
-
-        result = service._publish(
-            "a",
-            ProactiveCandidate(kind="quota_low"),
-            title="t",
-            summary="s",
-            reason="r",
-            source_type="quota",
-            source_id="1",
-        )
-
-        assert result["decision"] == "silent"
-        assert feed.publish.call_args.kwargs["status"] == "shadow"
-
-    def test_non_silent_decision_writes_unread(self, monkeypatch):
-        import internal.service.proactive_event_service as mod
-
+        service.redis_client.incr.return_value = 1
         decision = MagicMock()
-        decision.decide.return_value = SimpleNamespace(action="confirm")
-        feed = MagicMock()
-        feed.publish.return_value = SimpleNamespace(id="x")
+        decision.decide.return_value = SimpleNamespace(action="feed", reason="结果")
         monkeypatch.setattr(mod, "ProactiveDecisionService", lambda **kwargs: decision)
-        monkeypatch.setattr(mod, "ProactiveFeedService", lambda **kwargs: feed)
+        service._emit = MagicMock(return_value={"id": "x", "action": "feed"})
+
+        result = service.ingest(_event(is_result=True))
+
+        assert result["action"] == "feed"
+
+
+class TestNewSources:
+    def test_membership_expiring_triggers(self):
+        from datetime import UTC, datetime, timedelta
+
         service = _service()
-
-        service._publish(
-            "a",
-            ProactiveCandidate(kind="quota_low"),
-            title="t",
-            summary="s",
-            reason="r",
-            source_type="quota",
-            source_id="1",
+        service.db.session.query.return_value.filter.return_value.order_by.return_value.first.return_value = SimpleNamespace(
+            id="m1",
+            expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(days=3),
         )
+        service.ingest = MagicMock(return_value={"id": "x", "action": "confirm"})
 
-        assert feed.publish.call_args.kwargs["status"] == "unread"
+        result = service.check_membership_expiring("a", days=7)
+
+        assert result["action"] == "confirm"
+        event = service.ingest.call_args.args[0]
+        assert event.kind == "membership_expiring"
+        assert event.source_id.startswith("membership-expiring:")
+
+    def test_storage_quota_triggers_above_threshold(self, monkeypatch):
+        import internal.service.storage_quota_service as mod
+
+        fake = MagicMock()
+        fake.get_usage_summary.return_value = {
+            "usage_percent": 95.2,
+            "used_bytes": 95 * 1024**3,
+            "total_bytes": 100 * 1024**3,
+        }
+        monkeypatch.setattr(mod, "StorageQuotaService", lambda **kwargs: fake)
+        service = _service()
+        service.ingest = MagicMock(return_value={"id": "x", "action": "confirm"})
+
+        result = service.check_storage_quota("a", threshold=90)
+
+        assert result["action"] == "confirm"
+        event = service.ingest.call_args.args[0]
+        assert event.kind == "storage_quota"
+        assert event.payload["usage_percent"] == 95.2
+
+    def test_storage_quota_silent_below_threshold(self, monkeypatch):
+        import internal.service.storage_quota_service as mod
+
+        fake = MagicMock()
+        fake.get_usage_summary.return_value = {"usage_percent": 10.0}
+        monkeypatch.setattr(mod, "StorageQuotaService", lambda **kwargs: fake)
+        service = _service()
+        service.ingest = MagicMock()
+
+        assert service.check_storage_quota("a", threshold=90) is None
+        service.ingest.assert_not_called()

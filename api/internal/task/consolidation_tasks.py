@@ -90,6 +90,8 @@ def run_daily_consolidation(self, user_ids: list[str] | None = None):
                         event_service = injector.get(ProactiveEventService)
                         event_service.check_quota_low(subject.owner_account_id)
                         event_service.check_stalled_goals(subject.owner_account_id)
+                        event_service.check_membership_expiring(subject.owner_account_id)
+                        event_service.check_storage_quota(subject.owner_account_id)
                 except Exception:
                     logger.warning(
                         "run_daily_consolidation: 主动式个性化调整失败 owner=%s",
