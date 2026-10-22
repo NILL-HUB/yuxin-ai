@@ -129,21 +129,35 @@
     </div>
 
     <a-spin :loading="loading" class="w-full">
-      <!-- 小钰动态：未处理 / 已处理 -->
-      <div v-if="activeStatus === 'proactive'" class="mb-2 flex justify-end">
-        <a-radio-group
-          v-model="feedScope"
-          type="button"
-          size="mini"
-          @change="onFeedScopeChange"
-        >
-          <a-radio value="pending">
-            {{ t('approvals.proactiveFeed.scope.pending') }}
-          </a-radio>
-          <a-radio value="processed">
-            {{ t('approvals.proactiveFeed.scope.processed') }}
-          </a-radio>
-        </a-radio-group>
+      <!-- 小钰动态：类型筛选 / 全部已读 / 未处理已处理 -->
+      <div
+        v-if="activeStatus === 'proactive'"
+        class="mb-2 flex flex-wrap items-center justify-between gap-2"
+      >
+        <a-select v-model="feedKind" size="mini" class="w-[150px]" @change="onFeedKindChange">
+          <a-option value="">{{ t('approvals.proactiveFeed.feedKindAll') }}</a-option>
+          <a-option v-for="kind in FEED_KINDS" :key="kind" :value="kind">
+            {{ kindLabel(kind) }}
+          </a-option>
+        </a-select>
+        <div class="flex items-center gap-2">
+          <AppButton variant="text" size="small" @click="markAllRead">
+            {{ t('approvals.proactiveFeed.markAllRead') }}
+          </AppButton>
+          <a-radio-group
+            v-model="feedScope"
+            type="button"
+            size="mini"
+            @change="onFeedScopeChange"
+          >
+            <a-radio value="pending">
+              {{ t('approvals.proactiveFeed.scope.pending') }}
+            </a-radio>
+            <a-radio value="processed">
+              {{ t('approvals.proactiveFeed.scope.processed') }}
+            </a-radio>
+          </a-radio-group>
+        </div>
       </div>
       <!-- 长期目标：用户可见入口（P1-7） -->
       <div
@@ -173,6 +187,33 @@
           </button>
         </div>
       </div>
+
+      <AppModal
+        v-model:visible="feedDetailVisible"
+        :title="t('approvals.proactiveFeed.feedDetailTitle')"
+        hide-footer
+        width="560px"
+      >
+        <div v-if="feedDetail" class="flex flex-col gap-3 text-sm">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-medium text-text">{{ feedDetail.title }}</span>
+            <AppTag variant="info">{{ kindLabel(feedDetail.kind) }}</AppTag>
+          </div>
+          <p class="text-text-2">{{ feedDetail.summary }}</p>
+          <div>
+            <div class="text-xs text-subtle">
+              {{ t('approvals.proactiveFeed.feedDetailReason') }}
+            </div>
+            <p class="text-text-2">{{ feedDetail.reason }}</p>
+          </div>
+          <div class="flex flex-wrap gap-4 text-xs text-subtle">
+            <span>{{ t('approvals.proactiveFeed.feedDetailTime') }}: {{ (feedDetail.created_at || '').slice(0, 16).replace('T', ' ') }}</span>
+            <span v-if="feedDetail.payload?.decision">
+              {{ t('approvals.proactiveFeed.feedDetailDecision') }}: {{ feedDetail.payload.decision }}
+            </span>
+          </div>
+        </div>
+      </AppModal>
 
       <AppModal
         v-model:visible="goalModalVisible"
@@ -242,6 +283,9 @@
           <p class="text-sm text-text-2">{{ item.summary }}</p>
           <p class="mt-1 text-xs text-subtle">{{ item.reason }}</p>
           <template #actions>
+            <AppButton variant="text" size="small" @click="openFeedDetail(item)">
+              {{ t('approvals.proactiveFeed.detail') }}
+            </AppButton>
             <AppButton variant="text" size="small" @click="sendFeedFeedback(item, 'useful')">
               {{ t('approvals.proactiveFeed.useful') }}
             </AppButton>
@@ -458,6 +502,7 @@ import {
   getProactiveSettings,
   getProactiveStats,
   getProactiveTrustStats,
+  markAllFeedRead,
   listProactiveFeed,
   markProactiveFeedRead,
   updateProactiveSettings,
@@ -485,6 +530,20 @@ const quietStart = ref(22)
 const quietEnd = ref(8)
 const autoAdjust = ref(true)
 const feedScope = ref<'pending' | 'processed'>('pending')
+const feedKind = ref('')
+const FEED_KINDS = [
+  'schedule_result',
+  'task_failed',
+  'goal_stalled',
+  'quota_low',
+  'device_offline',
+  'membership_expiring',
+  'storage_quota',
+  'insight',
+  'system',
+]
+const feedDetail = ref<ProactiveFeedItem | null>(null)
+const feedDetailVisible = ref(false)
 const trustStats = ref<{ days: number; useful: number; not_useful: number } | null>(null)
 const proactiveStats = ref<{ days: number; total: number; shown: number } | null>(null)
 const goals = ref<UserGoalItem[]>([])
@@ -554,6 +613,7 @@ const load = async () => {
         page: page.value,
         page_size: pageSize.value,
         scope: feedScope.value,
+        kind: feedKind.value || undefined,
       })
       feedItems.value = result.data.list
       total.value = result.data.total
@@ -792,6 +852,28 @@ const markActionDone = async (item: ProactiveFeedItem) => {
 const onFeedScopeChange = () => {
   resetPage()
   void load()
+}
+
+const onFeedKindChange = () => {
+  resetPage()
+  void load()
+}
+
+const markAllRead = async () => {
+  try {
+    const resp = await markAllFeedRead(feedKind.value || undefined)
+    Message.success(
+      t('approvals.proactiveFeed.allReadDone', { count: resp.data.updated }),
+    )
+    await load()
+  } catch {
+    Message.error(t('approvals.proactiveFeed.feedbackFailed'))
+  }
+}
+
+const openFeedDetail = (item: ProactiveFeedItem) => {
+  feedDetail.value = item
+  feedDetailVisible.value = true
 }
 
 const sendFeedFeedback = async (

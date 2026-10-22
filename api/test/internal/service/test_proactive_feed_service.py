@@ -201,3 +201,22 @@ class TestStats:
         assert result["shadow"] == 1
         assert result["active_users"] == 2
         assert result["by_kind"][0]["kind"] == "schedule_result"
+
+
+class TestMarkAllRead:
+    def test_marks_unread_and_commits(self):
+        service = _service()
+        service.db.session.query.return_value.filter.return_value.update.return_value = 3
+
+        count = service.mark_all_read("a")
+
+        assert count == 3
+        service.db.session.commit.assert_called_once()
+
+    def test_kind_filter_is_applied(self):
+        service = _service()
+        query = service.db.session.query.return_value
+        query.filter.return_value.filter.return_value.update.return_value = 1
+
+        assert service.mark_all_read("a", kind="goal_stalled") == 1
+        assert query.filter.return_value.filter.call_count >= 1

@@ -594,6 +594,7 @@ def register_routes(quart_app):
         page_size = _int_arg("page_size", 20)
         status = request.args.get("status") or None
         scope = request.args.get("scope") or None
+        kind = request.args.get("kind") or None
         items, total = await _to_thread(
             _get_service(ProactiveFeedService).list_items,
             account.id,
@@ -601,6 +602,7 @@ def register_routes(quart_app):
             page_size,
             status,
             scope,
+            kind,
         )
         return _ok(
             {
@@ -624,6 +626,22 @@ def register_routes(quart_app):
             _get_service(ProactiveFeedService).mark_read, account.id, item_id
         )
         return _ok(_serialize_feed_item(item))
+
+    @quart_app.post("/proactive-feed/read-all")
+    async def async_proactive_feed_read_all() -> Response:
+        """把未读动态全部标为已读（可按类型）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        kind = str(payload.get("kind") or "").strip() or None
+        count = await _to_thread(
+            _get_service(ProactiveFeedService).mark_all_read, account.id, kind
+        )
+        return _ok({"updated": count})
 
     @quart_app.post("/proactive-feed/<uuid:item_id>/feedback")
     async def async_proactive_feed_feedback(item_id) -> Response:

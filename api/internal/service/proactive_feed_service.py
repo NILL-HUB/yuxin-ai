@@ -118,10 +118,13 @@ class ProactiveFeedService(BaseService):
         page_size: int = 20,
         status: Optional[str] = None,
         scope: Optional[str] = None,
+        kind: Optional[str] = None,
     ) -> tuple[list[ProactiveFeedItem], int]:
         query = self.db.session.query(ProactiveFeedItem).filter(
             ProactiveFeedItem.owner_account_id == account_id
         )
+        if kind:
+            query = query.filter(ProactiveFeedItem.kind == kind)
         if status:
             query = query.filter(ProactiveFeedItem.status == status)
         elif scope == "processed":
@@ -332,6 +335,20 @@ class ProactiveFeedService(BaseService):
         if item.status == "unread":
             self.update(item, status="read")
         return item
+
+    def mark_all_read(self, account_id, kind: Optional[str] = None) -> int:
+        """把当前用户的未读动态全部标为已读（可按类型）。"""
+        query = self.db.session.query(ProactiveFeedItem).filter(
+            ProactiveFeedItem.owner_account_id == account_id,
+            ProactiveFeedItem.status == "unread",
+        )
+        if kind:
+            query = query.filter(ProactiveFeedItem.kind == kind)
+        count = query.update(
+            {ProactiveFeedItem.status: "read"}, synchronize_session=False
+        )
+        self.db.session.commit()
+        return int(count or 0)
 
     def feedback(self, account_id, item_id, action: str) -> ProactiveFeedItem:
         if action not in FEEDBACK_ACTIONS:

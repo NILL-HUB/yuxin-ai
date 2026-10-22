@@ -30,6 +30,7 @@ export const listProactiveFeed = (params: {
   page_size?: number
   status?: string
   scope?: 'pending' | 'processed' | 'all'
+  kind?: string
 }) => {
   return get<BaseResponse<ProactiveFeedListResponse>>('/proactive-feed', { params })
 }
@@ -110,5 +111,12 @@ export interface ProactiveStats {
 export const getProactiveStats = (days = 7) => {
   return get<BaseResponse<ProactiveStats>>('/proactive-feed/stats', {
     params: { days },
+  })
+}
+
+
+export const markAllFeedRead = (kind?: string) => {
+  return post<BaseResponse<{ updated: number }>>('/proactive-feed/read-all', {
+    body: kind ? { kind } : {},
   })
 }
