@@ -1,0 +1,5 @@
+- account_get_settings
+- account_set_theme
+- account_update_profile
+- account_change_email
+- account_change_password

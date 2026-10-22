@@ -1,0 +1,34 @@
+name: account_change_email
+label: 换绑邮箱
+description: 帮用户换绑登录邮箱：先发送验证码到新邮箱，再用验证码完成换绑。
+params:
+- name: op
+  label: 操作
+  type: select
+  required: true
+  options:
+  - value: send_code
+    label: 发送验证码
+  - value: confirm
+    label: 确认换绑
+- name: new_email
+  label: 新邮箱
+  type: string
+  required: true
+- name: code
+  label: 验证码
+  type: string
+  required: false
+- name: current_password
+  label: 当前密码
+  type: string
+  required: false
+secret_params:
+- current_password
+- code
+task_keywords:
+- 换邮箱
+- 改邮箱
+- 换绑邮箱
+- 绑定新邮箱
+- change email

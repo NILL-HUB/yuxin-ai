@@ -1944,6 +1944,19 @@ def memory_replace(memory_id: str, new_content: str, reason: str) -> str:
 
 > **避免 Agent 滥用 memory tool**：设置每会话 memory_add 上限（默认 5 次），超出时 tool 返回提示"已达本会话记忆上限，请优先更新已有记忆"。
 
+#### 落地补充（2026-10-21）
+
+- `memory_add` 的 `memory_type` 增加 `secret`（密码/验证码/邮箱/手机号/密钥等）；
+  工具描述明确「写入即加密」。
+- `write_agent_curated` 统一写 `id` / `node_id`（图谱点击依赖 `id`）与
+  `content_preview` / `updated_at` / `last_accessed` / `weight` / `tier`。
+- 机密内容由 `confidential_content_service.ConfidentialContentService.encode()` 处理：
+  - `content`：Fernet 密文；
+  - `content_preview`：打码预览（图谱/列表/未授权详情）；
+  - `summary`：预览；
+  - `sensitivity` / `sensitivity_types`：分级元数据。
+- 读取时授权解密；未授权只返回预览。加密复用 `tool_credential_encryptor`，不新建密钥体系。
+
 ---
 
 ### 2.6 周期性 Nudge 触发器（v5.2 新增）

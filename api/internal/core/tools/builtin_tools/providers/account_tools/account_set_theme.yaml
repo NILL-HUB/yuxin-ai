@@ -1,0 +1,23 @@
+name: account_set_theme
+label: 切换主题
+description: 把账号界面主题切换为浅色（barbie）或深色（barbie-dark），随账号跨设备生效。
+params:
+- name: theme
+  label: 主题
+  type: select
+  required: true
+  options:
+  - value: barbie
+    label: 芭比粉（浅色）
+  - value: barbie-dark
+    label: 芭比暗夜（深色）
+task_keywords:
+- 换主题
+- 切换主题
+- 暗色
+- 深色
+- 夜间模式
+- 浅色
+- 粉色主题
+- theme
+- dark mode

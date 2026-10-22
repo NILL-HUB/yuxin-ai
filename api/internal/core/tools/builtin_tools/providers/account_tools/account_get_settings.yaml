@@ -1,0 +1,11 @@
+name: account_get_settings
+label: 读取账号设置
+description: 读取当前账号的昵称、邮箱、头像、主题与隐私密码状态。
+params: []
+task_keywords:
+- 我的昵称
+- 我叫什么
+- 我的邮箱
+- 当前主题
+- 账号设置
+- account settings

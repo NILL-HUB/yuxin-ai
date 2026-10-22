@@ -1,0 +1,21 @@
+name: account_update_profile
+label: 修改昵称头像
+description: 修改当前账号的昵称和/或头像（头像需为已上传/已生成的图片 URL）。
+params:
+- name: name
+  label: 新昵称
+  type: string
+  required: false
+- name: avatar_url
+  label: 头像地址
+  type: string
+  required: false
+task_keywords:
+- 改昵称
+- 修改昵称
+- 改名字
+- 换头像
+- 修改头像
+- 改用户名
+- nickname
+- avatar

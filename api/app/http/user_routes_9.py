@@ -44,6 +44,40 @@ def _flask_ext(name):
     return flask_app.extensions.get(name)
 
 
+async def _privacy_unlock_error(a, account, *, scope: str = "memory"):
+    """记忆/机密内容的隐私锁闸门。
+
+    未设置隐私密码时直接放行（存量用户不被突然锁死）；设置后必须带有效的
+    `X-Privacy-Token`（由 `/account/privacy/verify` 签发，10 分钟）。
+    """
+    from internal.service.account_setting_service import AccountSettingService
+
+    service = a._get_service(AccountSettingService)
+    try:
+        enabled = await a._to_thread(service.is_privacy_enabled, account)
+    except Exception:
+        # 设置表未迁移/临时不可用时按未启用处理，避免整个记忆页 500；
+        # 记忆数据本身仍受账号归属校验（MemoryOwnerKey）保护。
+        enabled = False
+    if not enabled:
+        return None
+    token = str(request.headers.get("X-Privacy-Token") or "")
+    allowed = await a._to_thread(
+        service.check_unlock_token,
+        account,
+        token,
+        scope=scope,
+    )
+    if allowed:
+        return None
+    return a._json_resp(
+        code="privacy_locked",
+        message="请先验证隐私密码",
+        data={"privacy_locked": True, "scope": scope},
+        status=403,
+    )
+
+
 def _neo4j_to_json_safe(value):
     """将 Neo4j 返回值递归转为 JSON 可序列化的 Python 原生类型。"""
     if hasattr(value, "items") and callable(value.items):
@@ -68,6 +102,9 @@ async def _memory_confirmation_decision(confirmation_id: str, *, approve: bool):
     account, err = await a._resolve_account()
     if err is not None:
         return err
+    privacy_err = await _privacy_unlock_error(a, account, scope="secret_reveal")
+    if privacy_err is not None:
+        return privacy_err
 
     from internal.entity.memory_owner_entity import MemoryOwnerKey
     from internal.exception import NotFoundException
@@ -357,6 +394,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.entity.memory_owner_entity import MemoryOwnerKey
         from internal.model.memory_models import RetrievalOptions
@@ -435,6 +475,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.entity.memory_owner_entity import MemoryOwnerKey
         from internal.exception import NotFoundException
@@ -471,6 +514,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.schema.memory_schema import MemoryDigestResp
         from internal.service.memory.digest_manager import DigestManager
@@ -500,6 +546,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.schema.memory_schema import ConsolidationResp
 
@@ -568,6 +617,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.schema.memory_schema import GraphResp
         from internal.service.memory.degradation_manager import get_degradation_manager
@@ -596,7 +648,7 @@ def register_routes(quart_app):
             WHERE {owner.neo4j_filter_condition("n")} AND n.is_active = true
             RETURN coalesce(n.memory_type, labels(n)[0]) AS memory_type,
                    count(n) AS node_count,
-                   max(coalesce(n.last_accessed, n.created_at)) AS last_updated_at
+                   max(toString(coalesce(n.last_accessed, n.created_at))) AS last_updated_at
             ORDER BY memory_type
             """
             with driver.session() as session:
@@ -635,6 +687,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.schema.memory_schema import ClusterSubgraphResp
 
@@ -680,7 +735,22 @@ def register_routes(quart_app):
                 return a._ok(ClusterSubgraphResp().dump({
                     "nodes": [], "edges": [], "truncated": False,
                 }))
-            nodes = [_neo4j_to_json_safe(n) for n in (record.get("nodes") or [])]
+            nodes = []
+            from internal.service.memory.confidential_content_service import (
+                ConfidentialContentService,
+            )
+
+            for raw_node in (record.get("nodes") or []):
+                node = _neo4j_to_json_safe(raw_node)
+                # 历史数据兜底：agent_curated 早期只写 node_id、没写 id，前端点击
+                # 只认 id → 偏好/习惯/身份等聚类节点"点了没反应"。这里统一补齐，
+                # 避免必须等数据回填才恢复交互。
+                if isinstance(node, dict) and not node.get("id") and node.get("node_id"):
+                    node["id"] = node["node_id"]
+                # 机密记忆的 content 是 Fernet 密文：未授权展示只能用打码预览，
+                # 绝不能把密文当正文下发给前端。
+                node = ConfidentialContentService.sanitize_record(node)
+                nodes.append(node)
             edges = [
                 _neo4j_to_json_safe(r) for r in (record.get("edges") or [])
                 if r.get("source") and r.get("target")
@@ -704,6 +774,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.schema.memory_schema import MemoryDetailResp
 
@@ -736,24 +809,56 @@ def register_routes(quart_app):
                 return a._ok({})
 
             node = _neo4j_to_json_safe(record.get("n", {}))
-            # 关联节点必须带可读标识：只回 node_id 时前端只能显示 UUID 片段，
-            # 用户看到的就是"一串看不懂的 id"。实体给 name、情景给 content 摘要。
+            from internal.service.account_setting_service import AccountSettingService
+            from internal.service.memory.confidential_content_service import (
+                ConfidentialContentService,
+            )
+
+            setting_service = a._get_service(AccountSettingService)
+            privacy_enabled = await a._to_thread(
+                setting_service.is_privacy_enabled, account
+            )
+            allow_reveal = True
+            if privacy_enabled:
+                reveal_token = str(request.headers.get("X-Privacy-Token") or "")
+                allow_reveal = await a._to_thread(
+                    setting_service.check_unlock_token,
+                    account,
+                    reveal_token,
+                    scope="secret_reveal",
+                )
+
+            raw_content = str(node.get("content") or "")
+            has_confidential = ConfidentialContentService.is_encrypted_content(raw_content)
+            if has_confidential:
+                if allow_reveal:
+                    node["content"] = ConfidentialContentService.decode(raw_content)
+                    node["summary"] = ConfidentialContentService.decode(
+                        str(node.get("summary") or "")
+                    )
+                else:
+                    node["content"] = node.get("content_preview") or "【机密内容，验证隐私密码后查看】"
+                    node["summary"] = node.get("content_preview") or "【机密内容】"
+            # 关联节点同理：绝不把密文当正文下发。
             related = [
-                {
+                ConfidentialContentService.sanitize_record({
                     "node_id": str(r.get("node", {}).get("id", "")),
                     "weight": _neo4j_to_json_safe(r.get("weight", 0.0)),
                     "relation": r.get("relation", ""),
                     "name": str(r.get("node", {}).get("name", "") or ""),
                     "summary": str(r.get("node", {}).get("summary", "") or ""),
                     "content": str(r.get("node", {}).get("content", "") or ""),
+                    "content_preview": str(r.get("node", {}).get("content_preview", "") or ""),
                     "memory_type": str(r.get("node", {}).get("memory_type", "") or ""),
-                }
+                })
                 for r in (record.get("related") or [])
                 if r.get("node") is not None
             ]
             resp_data = MemoryDetailResp().dump({
-                "memory_id": node.get("id", ""),
+                # 同 subgraph 兜底：早期 agent_curated 节点只有 node_id。
+                "memory_id": node.get("id") or node.get("node_id", ""),
                 "content": node.get("content", ""),
+                "has_confidential": has_confidential,
                 # 实体节点没有 content（设计上 content 仅情景可能有），
                 # 它的可读信息在 name/summary/type —— 不返回就等于前端只能显示空。
                 "name": node.get("name", ""),
@@ -784,6 +889,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.service.memory.memory_governor import MemoryGovernor
 
@@ -816,6 +924,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.service.memory.memory_governor import MemoryGovernor
 
@@ -843,6 +954,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.service.memory.memory_governor import MemoryGovernor
 
@@ -865,6 +979,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.service.memory.hebbian_decay import HebbianDecay
 
@@ -894,6 +1011,9 @@ def register_routes(quart_app):
         account, err = await a._resolve_account()
         if err is not None:
             return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
 
         from internal.schema.memory_schema import SkillListResp
 

@@ -121,6 +121,7 @@ class MemoryDetailResp(Schema):
 
     memory_id = fields.String()
     content = fields.String()
+    has_confidential = fields.Boolean(dump_default=False)
     name = fields.String(allow_none=True)
     summary = fields.String(allow_none=True)
     entity_type = fields.String(allow_none=True)

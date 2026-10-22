@@ -721,6 +721,8 @@ Agent 池第一阶段复用现有 App：
 | skill | SkillToolFactory + SkillPackage | 纳入 ToolSourceType | 技能包，本质是组合工具 |
 | agent_binding | app_service 把另一个 App 包成委派工具 | 纳入 ToolSourceType | Agent 委派调用，A2A 协作的工具化表达 |
 
+> **工厂式 builtin 不入目录**：需要按账号注入依赖的 builtin（如 `goal_tool` 的 `create_goal_tools(account_id=...)`）由调用方在运行时手动挂载，**不登记** `providers.yaml` / `positions.yaml` / 工具 YAML / DB 镜像表。`builtin_provider_manager` 按「模块级同名函数」导入，工厂式工具会被判为缺失并刷启动告警；`BuiltinToolSyncService` 又是只增不删，仅删 YAML 不会清理既有 DB 行。2026-10-22 已删除 `goal_tool` 的目录式注册与 DB 行（迁移 `i5f6a7b8c9d0`），`assistant_agent_service` 的 `create_goal_tools` 运行时挂载保留。
+
 #### 10.1.2 原子工具、工具包与组合工具
 
 工具按内部复杂度分为三类（基于底座真实实现，非理论分类）：
@@ -1328,7 +1330,7 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
 | 是否需要配额 | 是（`tenant_quota`，用尽转 `disabled`） | 否 |
 | 是否需要熔断 | 是（`failure_count` → `circuit_open`，冷却恢复） | 否 |
 | 存储 | DB（`model_key_config.key_value_encrypted`，Fernet 加密） | DB（`builtin_tool_provider.credentials`，Fernet 加密）**优先** → env 兜底 |
-| 读取入口 | `RuntimeModelPoolService.get_keys_for_model()` → `FallbackLLMWrapper` | `internal/service/tool_credential_resolver.get_tool_credential()`（DB 解密优先 → env） |
+| 读取入口 | `RuntimeModelPoolService.get_keys_for_model()` → `RuntimeFallbackLanguageModelProxy`（Key 轮换 + 失败熔断；见 03 §12.1.1.1） | `internal/service/tool_credential_resolver.get_tool_credential()`（DB 解密优先 → env） |
 
 - `model_key_config.model_id IS NULL` 表示 **provider 级共享 Key**（该 provider 下所有模型可用）；
   非空表示绑定到具体模型。此语义由 `get_keys_for_model` 的过滤条件实现，勿改成「模型专属才可用」。
@@ -1925,7 +1927,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | `image` 图片查看 | 缩放/旋转/翻转/平移/重置、多图浏览（`items`）、进编辑器 | `ImageViewPanel.vue` |
 | `image_edit` 图片编辑 | **自研 Canvas 编辑器**：裁剪/旋转/翻转/画笔/马赛克/文字、撤销/重做、下载 PNG、保存到文件中心 | `ImageEditPanel.vue`；base image + ops[] 重放（撤销=弹栈，内存友好）；与 AI 改图互补（手动粗修 vs 生成式改图） |
 
-- 布局（2026-10-21 卡片化 + 可调宽度，参考 ZCode）：**左侧栏包裹外层**（保持既有 fixed 定位、宽度与折叠/展开动效不变），侧栏四边 8px 内缩为圆角卡片（与中间内容卡同高、同圆角、同 8px 间距，弧线对齐），折叠把手贴卡片右缘；折叠/展开动效不变；工作区底色上并列**两张圆角卡片**——中间内容卡 + 右侧工作台卡（间距 8px、同圆角、边框/卡片阴影）；右侧宽度可拖拽（左缘手柄，320–760px，默认 420px，双击重置，键盘左右键微调，`localStorage['workbench:width']` 持久化）；窄屏（<1280px）仍为覆盖式抽屉且不可拖拽。**浮标常驻**——有当前作用域未关闭的作业面则恢复它，否则打开通用首页（2026-10-21 起不再默认打开草稿列表）。
+- 布局（2026-10-21 卡片化 + 可调宽度，参考 ZCode）：**左侧栏包裹外层**（保持既有 fixed 定位、宽度与折叠/展开动效不变），工作区底色上并列**两张圆角卡片**——中间内容卡 + 右侧工作台卡（间距 8px、同圆角、边框/卡片阴影）；右侧宽度可拖拽（左缘手柄，320–760px，默认 420px，双击重置，键盘左右键微调，`localStorage['workbench:width']` 持久化）；窄屏（<1280px）仍为覆盖式抽屉且不可拖拽。**浮标常驻**——有当前作用域未关闭的作业面则恢复它，否则打开通用首页（2026-10-21 起不再默认打开草稿列表）。
 - 前端状态：`ui/src/views/shared/workbench.ts`（单例响应式 + 作用域 Map）；载荷类型在 `chat-stream.ts` 的 `TaskProgressPayload`（新增 `workbench` 字段）。
 
 ### 11H.4 引用补齐与跨库素材解析（2026-10-16 真机联调修复）
@@ -2036,6 +2038,26 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - `purge_recycle_bin_item` 在 `ToolPolicy` 中登记为 **high risk + always confirm**：每次调用都会创建审批卡，用户确认后才执行（与 `os_workspace_scope` / `platform_publish` 同档）。
 - 与 `os_recycle_bin` 明确区分：后者操作**宿主机操作系统回收站**，本组操作**平台用户回收站**；工具描述与 keywords 均已写明。
 - 云端释放：`purge_resource` 与定时到期销毁共用；`desktop_local` 移入本机回收站且不释放云端配额。
+
+## 11K. 账号设置工具：小钰代改主题 / 昵称 / 头像 / 邮箱 / 密码（2026-10-21）
+
+| 工具 | 行为 | 风险 |
+|---|---|---|
+| `account_get_settings` | 读取当前账号昵称、脱敏邮箱、头像、主题、隐私密码状态 | 只读，免确认 |
+| `account_set_theme` | 切换 `barbie` / `barbie-dark`，写 `account_setting.theme`，随账号跨设备 | high（标准确认卡） |
+| `account_update_profile` | 修改昵称和/或头像 URL | high（标准确认卡） |
+| `account_change_email` | `op=send_code` 发码到新邮箱；`op=confirm` 用验证码 + 当前密码完成换绑 | high + always confirm |
+| `account_change_password` | 校验当前密码后改登录密码；成功后其它设备会话可能失效 | high + always confirm |
+
+- provider：`account_tools`（`providers.yaml` + 5 个 `.yaml` + `positions.yaml` + 工厂），
+  按需挂载于 `assistant_agent_service._ON_DEMAND_BUILTIN_TOOLS`。
+- 全部复用 `AccountService` / `AccountSettingService` 既有方法，只作用于当前登录账号；
+  不接受 `account_id` 入参。
+- 敏感参数（`current_password` / `new_password` / `code`）由
+  `internal/security/tool_input_redaction.py` 在确认记录、实时工具卡与审计载荷中统一
+  脱敏；工具实际执行仍使用原始入参。模型回复禁止复述密码/验证码。
+- 主题变更后的当前页面：前端在每轮回复结束时调用 `refreshThemeFromServer()` 同步
+  `/account.theme`，不依赖额外 SSE 事件。
 
 ## 12. 知识库检索工具 `search_knowledge_base` 的过滤入参（P3 已落地）
 

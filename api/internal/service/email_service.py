@@ -26,6 +26,7 @@ class EmailService:
     mail: Mail
     PASSWORD_RESET_SCENE = "password_reset"
     CHANGE_EMAIL_SCENE = "change_email"
+    PRIVACY_PIN_RESET_SCENE = "privacy_pin_reset"
     LOGIN_CHALLENGE_SCENE = "login_challenge"
     REGISTER_SCENE = "register"
     PHONE_REGISTER_SCENE = "phone_register"
@@ -100,6 +101,13 @@ class EmailService:
                 "【钰见我】注册验证码",
                 "注册",
                 "如果这不是您本人的操作，请忽略此邮件，系统不会在未完成验证码校验前创建账号。",
+            )
+
+        if scene == cls.PRIVACY_PIN_RESET_SCENE:
+            return (
+                "【钰见我】隐私密码重置验证码",
+                "隐私密码重置",
+                "如果这不是您本人的操作，请忽略此邮件；您的隐私密码不会被修改。",
             )
 
         return (

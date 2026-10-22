@@ -354,6 +354,31 @@ def test_write_agent_curated_user_owner_uses_user_id_prop(monkeypatch):
     assert "user_id: $user_id" in cypher
     assert params["user_id"] == str(account_id)
     assert "admin_user_id" not in params
+    # 图谱交互依赖 id；历史缺失导致偏好/习惯/身份等节点「点了没反应」。
+    assert "id: $node_id" in cypher
+    assert params["node_id"] == result
+    assert params["now"]
+
+
+def test_write_agent_curated_secret_encrypts_content(monkeypatch):
+    """小钰主动记住的密码/验证码：写入即加密，预览不得包含原文。"""
+    writer, driver = _writer_with_driver(monkeypatch)
+    monkeypatch.setattr(writer, "_embed_content", lambda content: [0.1] * 8)
+    monkeypatch.setattr(writer, "_upsert_vector", lambda **kw: str(kw["forced_memory_id"]))
+
+    raw = "我的登录密码是 abc12345"
+    result = writer.write_agent_curated(
+        owner_key=MemoryOwnerKey.for_user(uuid4()),
+        content=raw,
+        memory_type="secret",
+    )
+
+    assert result is not None
+    cypher, params = driver.calls[0]
+    assert params["content"] != raw
+    assert params["content"].startswith("gAAAAA")
+    assert "abc12345" not in params["content_preview"]
+    assert "abc12345" not in params["summary"]
 
 
 def test_write_agent_curated_admin_owner_writes_admin_props(monkeypatch):

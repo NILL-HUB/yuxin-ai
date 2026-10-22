@@ -14,8 +14,18 @@ from app.http.support import (
     _to_thread,
 )
 from internal.service.account_service import AccountService
+from internal.service.account_setting_service import AccountSettingService
+from internal.lib.helper import datetime_to_timestamp
 
 _registered = False
+
+
+def _privacy_status_payload(status: dict) -> dict:
+    return {
+        "enabled": bool(status.get("enabled", False)),
+        "pin_set_at": datetime_to_timestamp(status.get("pin_set_at")),
+        "locked_until": datetime_to_timestamp(status.get("locked_until")),
+    }
 
 
 def _get_service(cls):
@@ -39,6 +49,22 @@ def register_routes(quart_app):
         from internal.lib.mask_utils import mask_phone
 
         account_service = _get_service(AccountService)
+        setting_service = _get_service(AccountSettingService)
+        try:
+            setting = await _to_thread(setting_service.get_or_none, account)
+        except Exception:
+            # 迁移未执行/设置表暂不可用时，账号基础信息仍应可用（主题回退本地缓存）
+            setting = None
+        theme = (
+            setting.theme
+            if setting is not None and setting.theme in setting_service.THEME_IDS
+            else None
+        )
+        privacy_enabled = bool(
+            setting is not None
+            and setting.privacy_pin_hash
+            and setting.privacy_pin_salt
+        )
         # 短信审批通道是否就绪（未配置即停机：就绪前审批页不显示短信开关，避免误导）
         sms_notify_available = False
         try:
@@ -66,6 +92,8 @@ def register_routes(quart_app):
             ),
             "created_at": account.created_at,
             "password_set": account.is_password_set,
+            "theme": theme,
+            "privacy_enabled": privacy_enabled,
             "oauth_bindings": await _to_thread(
                 account_service.get_account_oauth_bindings, account
             ),
@@ -142,6 +170,129 @@ def register_routes(quart_app):
 
         await _to_thread(_get_service(AccountService).update_account, account, avatar=avatar)
         return _ok_msg("更新账号头像成功")
+
+    @quart_app.post("/account/theme")
+    async def async_update_theme() -> Response:
+        """更新账号主题（跨设备跟随）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        theme = str(payload.get("theme") or "").strip()
+        saved = await _to_thread(
+            _get_service(AccountSettingService).set_theme, account, theme
+        )
+        return _ok({"theme": saved})
+
+    @quart_app.get("/account/privacy")
+    async def async_get_privacy_status() -> Response:
+        """查询隐私密码状态（不返回哈希）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        status = await _to_thread(
+            _get_service(AccountSettingService).privacy_status, account
+        )
+        return _ok(_privacy_status_payload(status))
+
+    @quart_app.post("/account/privacy/setup")
+    async def async_setup_privacy() -> Response:
+        """首次设置或修改隐私密码。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        status = await _to_thread(
+            _get_service(AccountSettingService).setup_privacy_pin,
+            account,
+            str(payload.get("pin") or ""),
+            current_pin=str(payload.get("current_pin") or ""),
+        )
+        return _ok(_privacy_status_payload(status))
+
+    @quart_app.post("/account/privacy/change")
+    async def async_change_privacy() -> Response:
+        """修改隐私密码。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        status = await _to_thread(
+            _get_service(AccountSettingService).change_privacy_pin,
+            account,
+            str(payload.get("current_pin") or ""),
+            str(payload.get("new_pin") or ""),
+        )
+        return _ok(_privacy_status_payload(status))
+
+    @quart_app.post("/account/privacy/disable")
+    async def async_disable_privacy() -> Response:
+        """关闭隐私密码（需验证当前密码）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        status = await _to_thread(
+            _get_service(AccountSettingService).disable_privacy,
+            account,
+            str(payload.get("pin") or ""),
+        )
+        return _ok(_privacy_status_payload(status))
+
+    @quart_app.post("/account/privacy/verify")
+    async def async_verify_privacy() -> Response:
+        """验证隐私密码并签发短期解锁令牌。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        service = _get_service(AccountSettingService)
+        await _to_thread(
+            service.verify_privacy_pin, account, str(payload.get("pin") or "")
+        )
+        token_payload = await _to_thread(
+            service.issue_unlock_token,
+            account,
+            scope=str(payload.get("scope") or "memory"),
+        )
+        return _ok({
+            "enabled": True,
+            "token": token_payload.get("token", ""),
+            "scope": token_payload.get("scope", ""),
+            "expires_at": datetime_to_timestamp(token_payload.get("expires_at")),
+        })
+
+    @quart_app.post("/account/privacy/reset/send-code")
+    async def async_send_privacy_reset_code() -> Response:
+        """向当前绑定邮箱发送隐私密码重置验证码。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        await _to_thread(_get_service(AccountSettingService).send_reset_code, account)
+        return _ok_msg("验证码已发送到当前绑定邮箱")
+
+    @quart_app.post("/account/privacy/reset")
+    async def async_reset_privacy() -> Response:
+        """用邮箱验证码重置隐私密码（忘记密码的唯一自助通道）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        status = await _to_thread(
+            _get_service(AccountSettingService).reset_privacy_pin,
+            account,
+            str(payload.get("code") or ""),
+            str(payload.get("new_pin") or ""),
+        )
+        return _ok(_privacy_status_payload(status))
 
     @quart_app.post("/account/email/send-code")
     async def async_send_change_email_code() -> Response:

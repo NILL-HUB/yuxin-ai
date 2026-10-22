@@ -38,12 +38,13 @@ _QUOTA_KEY_PREFIX = "memory:agent_curated:quota:"
 class MemoryAddInput(BaseModel):
     """memory_add 入参。"""
 
-    content: str = Field(description="要记录的记忆内容（如用户偏好、习惯、重要事实）")
+    content: str = Field(description="要记录的记忆内容（如用户偏好、习惯、重要事实、账号/密码等机密信息）")
     memory_type: str = Field(
         default="preference",
         description=(
             "记忆类型：preference(偏好)/habit(习惯)/identity(身份)/"
-            "goal(目标)/capability(能力)/episode(事件)"
+            "goal(目标)/capability(能力)/episode(事件)/secret(机密：密码、验证码、"
+            "邮箱、手机号、密钥等；写入即加密，读取需用户授权)"
         ),
     )
 
@@ -104,8 +105,9 @@ class MemoryAddTool(BaseTool):
     name: str = "memory_add"
     description: str = (
         "主动记录用户的重要信息到长期记忆。"
-        "适用于：用户明确表达的偏好/习惯/目标、重要事实、需要记住的约定。"
-        "不要记录琐碎或临时的信息。每天有次数限制，请谨慎使用。"
+        "适用于：用户明确表达的偏好/习惯/目标、重要事实、需要记住的约定，"
+        "以及用户要求小钰记住的账号/密码/验证码等机密信息（memory_type=secret，"
+        "写入即加密）。不要记录琐碎或临时的信息。每天有次数限制，请谨慎使用。"
     )
     args_schema: type[BaseModel] = MemoryAddInput
 

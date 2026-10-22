@@ -9,6 +9,7 @@ from injector import inject
 from internal.exception import NotFoundException
 from internal.model import Account, ToolConfirmation
 from internal.security.tool_call_guard import build_non_interruptible_write_audit_hint
+from internal.security.tool_input_redaction import redact_tool_input
 from internal.service.tool_invocation_audit_service import ToolInvocationAuditService
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
@@ -234,7 +235,8 @@ class ToolConfirmationService(BaseService):
             owner_account_id=account.id,
             tool_name=tool_name,
             risk_level=risk_level,
-            tool_input=tool_input,
+            # 密码/验证码等敏感入参只用于执行，不落确认记录
+            tool_input=redact_tool_input(tool_name, tool_input),
             status="pending",
             spent_credits=spent_credits,
             reason=reason,

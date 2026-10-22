@@ -1,8 +1,0 @@
-name: update_goal_progress
-label: 更新目标进展
-description: 记录长期目标的最新进展，刷新最后进展时间，避免被判定停滞。
-params: []
-task_keywords:
-  - 更新目标
-  - 目标进展
-  - 推进目标

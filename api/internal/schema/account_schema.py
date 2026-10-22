@@ -31,6 +31,9 @@ class GetCurrentUserResp(Schema):
     last_login_location = fields.String(dump_default="")
     created_at = fields.Integer(dump_default=0)
     password_set = fields.Boolean(dump_default=False)
+    # 主题随账号跨设备；NULL = 该账号从未显式选过主题（前端保留本地缓存）
+    theme = fields.String(allow_none=True, dump_default=None)
+    privacy_enabled = fields.Boolean(dump_default=False)
     oauth_bindings = fields.List(fields.Nested(AccountOAuthBindingResp), dump_default=[])
 
     @pre_dump
@@ -60,6 +63,8 @@ class GetCurrentUserResp(Schema):
                 "last_login_location": data.get("last_login_location", ""),
                 "created_at": _timestamp(data.get("created_at")),
                 "password_set": bool(data.get("password_set", False)),
+                "theme": data.get("theme"),
+                "privacy_enabled": bool(data.get("privacy_enabled", False)),
                 "oauth_bindings": oauth_bindings,
             }
 
@@ -76,6 +81,8 @@ class GetCurrentUserResp(Schema):
             "last_login_location": getattr(data, "last_login_location", ""),
             "created_at": _timestamp(data.created_at),
             "password_set": bool(getattr(data, "is_password_set", False)),
+            "theme": None,
+            "privacy_enabled": False,
             "oauth_bindings": [],
         }
 

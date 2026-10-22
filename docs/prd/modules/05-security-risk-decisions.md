@@ -12,8 +12,11 @@
 **只有高风险工具需要审批**，清单在 `internal/core/agent/entities/tool_policy_entity.py`
 （代码常量，admin 不可改）：`send_email` / `send_sms` / `execute_sql` / `deploy_application` /
 `delete_resource` / `modify_billing` / `transfer_funds` / `execute_code` / `browser_action` /
-`computer_action` / `os_workspace_scope`；危险工具（`drop_table`/`format_disk`/`execute_shell`）
+`computer_action` / `os_workspace_scope` / `account_set_theme` / `account_update_profile` /
+`account_change_email` / `account_change_password`；危险工具（`drop_table`/`format_disk`/`execute_shell`）
 永不放行。其余工具（搜索、知识库、文件中心、文档导出、图片/视频、定时任务…）**从不弹卡**。
+`account_change_email` / `account_change_password` 属于 **always confirm**：账号凭据变更不能靠
+「本轮已授权」复用。
 
 - **授权粒度**：登记为 `工具名@当轮task_id`——同一轮内同一工具只问一次，**新消息（新一轮）重新问**
   （防止上一轮授权被新指令复用）；`os_workspace_scope`（申请访问电脑目录）**每次必问**，因为
@@ -25,6 +28,26 @@
   未决即登记挂起结束本轮（释放资源），用户确认后经「复活轨道」以预授权续跑（不重放已完成工具）。
 - **留存**：待决有效期 7 天（超时只取消、**绝不自动继续**）；已决议记录展示留存 30 天，
   超期由兜底扫描（`scan_stale_confirmations`，beat 每小时）物理清理；决议留痕在审计表。
+
+## 隐私密码、记忆锁与机密记忆加密（2026-10-21）
+
+- **隐私密码**：`account_setting` 表保存 6 位数字 PIN 的 PBKDF2 哈希（与登录密码同一
+  `pkg.password` 实现，不新建哈希体系）；连续错误 5 次锁定 5 分钟。它与登录密码相互独立，
+  OAuth 用户也可设置。
+- **解锁令牌**：`POST /account/privacy/verify` 校验后签发 10 分钟 Redis 令牌；`memory` scope
+  同时覆盖 `secret_reveal`（进入记忆页即本人验证，不必为每条展开重复输入）。记忆图谱/详情/
+  编辑/删除/巩固/摘要/技能接口在设置 PIN 后必须带 `X-Privacy-Token`，否则 403
+  `privacy_locked`；未设置 PIN 的存量用户不拦截。
+- **机密记忆静态加密（当前落点：小钰主动写入）**：`memory_type in {secret, confidential}`
+  或正文命中敏感正则时，`content` 存 Fernet 密文（复用 `tool_credential_encryptor`），
+  `content_preview` 存打码预览；图谱/列表只返回预览，详情/召回在授权后解密。向量仍用
+  明文计算（否则无法召回），但向量本身不可逆。**系统自动写入路径本期仍为原文 +
+  `sensitivity` 元数据**，未纳入加密范围。
+- **会话打码**：前端 `utils/sensitive-text.ts` 对用户/助手消息统一打码（邮箱/手机号/身份证/
+  银行卡/密码/验证码/密钥），「查看明文」通过 `PrivacyPinDialog` 验证 `secret_reveal` 后才
+  展开当前条；历史接口仍返回原文，属于**展示层隐私**，不替代服务端记忆锁。
+- **工具入参脱敏**：`internal/security/tool_input_redaction.py` 是确认记录、实时工具卡与审计
+  载荷的统一脱敏入口；账号工具只作用于当前账号，改邮箱/密码每次必确认。
 
 ## 20. 安全要求
 

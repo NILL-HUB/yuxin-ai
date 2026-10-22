@@ -1,8 +1,0 @@
-name: list_goals
-label: 查看长期目标
-description: 列出用户的长期目标、状态与最后进展时间。
-params: []
-task_keywords:
-  - 目标列表
-  - 我的目标
-  - goals

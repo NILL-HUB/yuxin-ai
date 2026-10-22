@@ -7,6 +7,7 @@ from app.http import account_auth_routes
 from app.http import asgi_app
 from app.http import support
 from internal.service.account_service import AccountService
+from internal.service.account_setting_service import AccountSettingService
 from internal.service.email_service import EmailService
 
 
@@ -777,6 +778,11 @@ class TestGetCurrentUserProfile:
         def _get_service(cls):
             if cls is AccountService:
                 return account_service
+            if cls is AccountSettingService:
+                return _fake_account_service(
+                    get_or_none=lambda account: None,
+                    THEME_IDS={"barbie", "barbie-dark"},
+                )
             raise AssertionError(f"unexpected service {cls}")
 
         monkeypatch.setattr(account_auth_routes, "_get_service", _get_service)
@@ -880,3 +886,83 @@ class TestGetCurrentUserProfile:
         data = payload["data"]
         assert data["phone"] == ""
         assert data["phone_verified"] is False
+
+
+class TestAccountSettingRoutes:
+    """主题 / 隐私密码路由（account_setting 服务用替身，不触 DB/Redis）。"""
+
+    def _setup(self, monkeypatch, setting_service, account=None):
+        account = account or SimpleNamespace(id="account-1")
+
+        async def _resolve_account():
+            return account, None
+
+        def _get_service(cls):
+            if cls is AccountSettingService:
+                return setting_service
+            raise AssertionError(f"unexpected service {cls}")
+
+        monkeypatch.setattr(account_auth_routes, "_get_service", _get_service)
+        monkeypatch.setattr(account_auth_routes, "_resolve_account", _resolve_account)
+        return account
+
+    def _run(self, method, path, body=None):
+        async def _go():
+            async with asgi_app.quart_app.test_client() as client:
+                if method == "GET":
+                    resp = await client.get(path)
+                else:
+                    resp = await client.post(path, json=body or {})
+                return resp, await resp.json
+
+        return asyncio.run(_go())
+
+    def test_update_theme(self, monkeypatch):
+        from datetime import UTC, datetime
+
+        service = SimpleNamespace(
+            set_theme=lambda account, theme: theme,
+        )
+        self._setup(monkeypatch, service)
+
+        resp, payload = self._run("POST", "/account/theme", {"theme": "barbie-dark"})
+        assert resp.status_code == 200
+        assert payload["data"] == {"theme": "barbie-dark"}
+
+    def test_privacy_status(self, monkeypatch):
+        from datetime import UTC, datetime
+
+        service = SimpleNamespace(
+            privacy_status=lambda account: {
+                "enabled": True,
+                "pin_set_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "locked_until": None,
+            },
+        )
+        self._setup(monkeypatch, service)
+
+        resp, payload = self._run("GET", "/account/privacy")
+        assert resp.status_code == 200
+        assert payload["data"]["enabled"] is True
+        assert isinstance(payload["data"]["pin_set_at"], int)
+
+    def test_privacy_verify_returns_token(self, monkeypatch):
+        from datetime import UTC, datetime
+
+        calls = []
+        service = SimpleNamespace(
+            verify_privacy_pin=lambda account, pin: calls.append(("verify", pin)),
+            issue_unlock_token=lambda account, scope="memory": {
+                "token": "tok-1",
+                "scope": scope,
+                "expires_at": datetime(2026, 1, 1, tzinfo=UTC),
+            },
+        )
+        self._setup(monkeypatch, service)
+
+        resp, payload = self._run(
+            "POST", "/account/privacy/verify", {"pin": "123456", "scope": "memory"}
+        )
+        assert resp.status_code == 200
+        assert payload["data"]["token"] == "tok-1"
+        assert calls == [("verify", "123456")]

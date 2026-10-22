@@ -41,6 +41,11 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "platform_publish",
     # 平台回收站彻底删除：不可恢复且立即释放云端容量（每次调用都必须确认）
     "purge_recycle_bin_item",
+    # 账号设置：改主题/昵称/头像/邮箱/密码（写账号，需用户确认）
+    "account_set_theme",
+    "account_update_profile",
+    "account_change_email",
+    "account_change_password",
 )
 
 # 每次调用都必须用户确认的工具（不受「轮内已授权列表」与智能审批策略影响）：
@@ -53,6 +58,9 @@ _DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES = (
     # （同意发 A 条不等于同意发 B 条，与目录授权同源）
     "platform_publish",
     "purge_recycle_bin_item",
+    # 账号凭据变更：同意改 A 个密码不等于同意改 B 个密码，不能靠轮内授权复用
+    "account_change_email",
+    "account_change_password",
 )
 _DEFAULT_DANGEROUS_TOOL_NAMES = (
     "drop_table",

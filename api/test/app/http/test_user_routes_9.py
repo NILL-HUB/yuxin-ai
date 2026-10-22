@@ -57,6 +57,13 @@ def _run_coro(coro):
     return asyncio.run(coro)
 
 
+def _fake_account_setting_service(*, enabled: bool = False, token_ok: bool = True):
+    return SimpleNamespace(
+        is_privacy_enabled=lambda account: enabled,
+        check_unlock_token=lambda account, token, scope="memory": token_ok,
+    )
+
+
 class _FakeRedeemCodeService:
     def __init__(self):
         self.calls = []
@@ -287,6 +294,7 @@ class TestMemoryRoutes:
         from internal.service.memory.consolidation_engine import (
             ConsolidationEngine,
         )
+        from internal.service.account_setting_service import AccountSettingService
         from internal.service.memory.digest_manager import DigestManager
         from internal.service.memory.hebbian_decay import HebbianDecay
         from internal.service.memory.memory_governor import MemoryGovernor
@@ -302,6 +310,7 @@ class TestMemoryRoutes:
                 MemoryWriteService: write_service,
                 DigestManager: digest_manager,
                 MemoryGovernor: governor,
+                AccountSettingService: _fake_account_setting_service(),
             }.get(cls),
         )
         monkeypatch.setattr(MemoryRetriever, "__init__", _FakeRetriever.__init__)
@@ -784,16 +793,48 @@ class TestMemoryReadEndpointsSubjectized:
     `IS NULL` 豁免。
     """
 
-    def _recording_setup(self, monkeypatch, *, records=None):
-        driver = _RecordingDriver(records=records)
+    def _recording_setup(
+        self,
+        monkeypatch,
+        *,
+        record=None,
+        records=None,
+        privacy_enabled=False,
+        token_ok=True,
+    ):
+        driver = _RecordingDriver(result=record, records=records)
         monkeypatch.setitem(asgi_app.flask_app.extensions, "neo4j", driver)
         # 避免命中无依赖降级分支
         monkeypatch.setattr(
             "internal.service.memory.degradation_manager._degradation_manager", None
         )
+        from internal.service.account_setting_service import AccountSettingService
+
+        monkeypatch.setattr(
+            support,
+            "_get_service",
+            lambda cls: _fake_account_setting_service(
+                enabled=privacy_enabled, token_ok=token_ok
+            )
+            if cls is AccountSettingService
+            else None,
+        )
         account = SimpleNamespace(id=uuid4())
         _mock_resolve_account(monkeypatch, account)
         return driver, account
+
+    def test_memory_graph_requires_privacy_unlock(self, monkeypatch):
+        """设置隐私密码后：无 X-Privacy-Token 的图谱请求必须 403。"""
+        self._recording_setup(monkeypatch, privacy_enabled=True, token_ok=False)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(f"/memory/graph/{uuid4()}?account_id={uuid4()}")
+                return resp, await resp.json
+
+        resp, payload = _run_coro(_run())
+        assert resp.status_code == 403
+        assert payload["code"] == "privacy_locked"
 
     def test_memory_graph_binds_user_id_literal(self, monkeypatch):
         driver, account = self._recording_setup(monkeypatch)
@@ -822,6 +863,45 @@ class TestMemoryReadEndpointsSubjectized:
         cypher, params = driver.session_obj.calls[0]
         assert "n.user_id = $user_id" in cypher
         assert params["user_id"] == str(account.id)
+
+    def test_memory_cluster_subgraph_backfills_missing_id(self, monkeypatch):
+        """历史 agent_curated 节点只有 node_id：图谱必须补 id 才能点击看详情。"""
+        self._recording_setup(
+            monkeypatch,
+            record={
+                "nodes": [{"node_id": "curated-1", "memory_type": "preference", "content": "爱吃苹果"}],
+                "edges": [],
+                "node_count": 1,
+            },
+        )
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/memory/graph/{uuid4()}/cluster/preference?account_id={uuid4()}"
+                )
+                return resp, await resp.json
+
+        _resp, payload = _run_coro(_run())
+        assert payload["data"]["nodes"][0]["id"] == "curated-1"
+
+    def test_memory_detail_falls_back_to_node_id(self, monkeypatch):
+        """详情同样按 node_id 兜底，否则历史节点点开仍是空详情。"""
+        self._recording_setup(
+            monkeypatch,
+            record={
+                "n": {"node_id": "curated-1", "content": "爱吃苹果", "memory_type": "preference"},
+                "related": [],
+            },
+        )
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(f"/memory/curated-1?account_id={uuid4()}")
+                return resp, await resp.json
+
+        _resp, payload = _run_coro(_run())
+        assert payload["data"]["memory_id"] == "curated-1"
 
     def test_memory_detail_keeps_is_null_exemption(self, monkeypatch):
         driver, account = self._recording_setup(monkeypatch, records=[{"n": {}, "related": []}])
