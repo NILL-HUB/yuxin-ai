@@ -9,6 +9,7 @@
 """
 
 import logging
+import re
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
@@ -57,6 +58,16 @@ def _strip_parenthetical(name: str) -> str:
     return re.sub(r"[（(][^）)]*[）)]", "", name).strip()
 
 
+# UUID / 32/40/64 位十六进制串是标识符而非语义实体；LLM 抽取偶尔会把它们
+# 当实体写入，导致图谱出现「005b51eb-...」这类不可读节点。
+_IDENTIFIER_LIKE = re.compile(
+    r"^(?:"
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}"
+    r")$"
+)
+
+
 def is_meaningful_entity_name(name: str) -> bool:
     """实体名是否值得入库：非空、不超长、不是对话角色/指代、含实际字符。
 
@@ -65,6 +76,8 @@ def is_meaningful_entity_name(name: str) -> bool:
     "实体存了一堆看不懂的东西"。
     """
     if not name or len(name) > _ENTITY_NAME_MAX_LENGTH:
+        return False
+    if _IDENTIFIER_LIKE.match(name.strip()):
         return False
     candidates = {name.lower(), _strip_parenthetical(name).lower()}
     if any(candidate in _ENTITY_NAME_DENYLIST for candidate in candidates):
