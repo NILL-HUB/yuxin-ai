@@ -3,8 +3,10 @@
 架构（阶段 B：Flask-SocketIO → python-socketio AsyncServer）：
 
 - uvicorn 进程（app.http.asgi_app:app）：
-    ``socketio.AsyncServer(async_mode="asgi", message_queue=REDIS_URL)``
+    ``socketio.AsyncServer(async_mode="asgi", client_manager=AsyncRedisManager(REDIS_URL))``
     订阅 Redis 广播频道，负责把事件转发给浏览器客户端（room 映射在服务端维护）。
+    注意：``AsyncServer`` **没有** ``message_queue`` 参数（那是 Flask-SocketIO 的写法），
+    误传会被 ``**kwargs`` 静默吞掉并退化为单进程广播。
 - 任意进程（Celery worker / 同步 service）：
     ``RedisManager(REDIS_URL).emit(...)`` 直接 publish 到 Redis，
     AsyncServer 收到广播后按 room 转发给已连接的客户端。
@@ -82,13 +84,29 @@ def init_socketio_asgi(quart_app: Any, flask_config: Mapping[str, Any]) -> Any:
     cors_origins, cors_credentials = resolve_cors_settings(flask_config)
     redis_url = flask_config.get("REDIS_URL")
 
+    # python-socketio 的 AsyncServer 没有 message_queue 参数（那是 Flask-SocketIO 的写法），
+    # 传进去会被 **kwargs 静默吞掉，结果退化成单进程广播：Celery / 脚本 / 服务端线程
+    # 通过 RedisManager 发出的事件没有任何订阅者，前端永远收不到（跨进程推送全断）。
+    # 必须显式注入 AsyncRedisManager —— 它在首个客户端连接时 initialize 并订阅 socketio 频道。
+    client_manager = None
+    if redis_url:
+        try:
+            from socketio import AsyncRedisManager
+
+            client_manager = AsyncRedisManager(redis_url)
+        except Exception:
+            logging.warning(
+                "[SocketIO] AsyncRedisManager 初始化失败，退化为单进程广播",
+                exc_info=True,
+            )
+
     _socketio = AsyncServer(
         async_mode="asgi",
         cors_allowed_origins=cors_origins,
         cors_credentials=cors_credentials,
         logger=False,
         engineio_logger=False,
-        message_queue=redis_url or None,
+        client_manager=client_manager,
     )
 
     register_socketio_handlers(_socketio)

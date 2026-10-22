@@ -184,8 +184,16 @@ def test_socketio_extension_should_align_cors_settings_with_http_defaults(monkey
         def __init__(self, server, other_asgi_app=None, **kwargs):
             pass
 
+    manager_urls = []
+
+    class _FakeAsyncRedisManager:
+        def __init__(self, url, **kwargs):
+            self.url = url
+            manager_urls.append(url)
+
     monkeypatch.setattr(socketio_lib, "AsyncServer", _FakeAsyncServer)
     monkeypatch.setattr(socketio_lib, "ASGIApp", _FakeASGIApp)
+    monkeypatch.setattr(socketio_lib, "AsyncRedisManager", _FakeAsyncRedisManager)
     monkeypatch.setattr(
         "internal.extension.websocket_handlers.register_socketio_handlers",
         lambda socketio: register_calls.append(socketio),
@@ -210,7 +218,11 @@ def test_socketio_extension_should_align_cors_settings_with_http_defaults(monkey
     assert asgi_calls[0]["cors_credentials"] is True
     assert asgi_calls[0]["logger"] is False
     assert asgi_calls[0]["engineio_logger"] is False
-    assert asgi_calls[0]["message_queue"] == "redis://example"
+    # AsyncServer 不认 message_queue（那是 Flask-SocketIO 的参数，会被 **kwargs 吞掉），
+    # 跨进程广播必须走 client_manager，否则 emit 无人订阅（静默失效）。
+    assert "message_queue" not in asgi_calls[0]
+    assert asgi_calls[0]["client_manager"].url == "redis://example"
+    assert manager_urls == ["redis://example"]
     assert len(register_calls) == 1
     assert app is not None
 
@@ -235,8 +247,13 @@ def test_socketio_extension_should_keep_default_socketio_path_for_edge_prefix_re
         def __init__(self, server, other_asgi_app=None, **kwargs):
             pass
 
+    class _FakeAsyncRedisManager:
+        def __init__(self, url, **kwargs):
+            raise AssertionError("REDIS_URL 为空时不应创建 Redis 管理器")
+
     monkeypatch.setattr(socketio_lib, "AsyncServer", _FakeAsyncServer)
     monkeypatch.setattr(socketio_lib, "ASGIApp", _FakeASGIApp)
+    monkeypatch.setattr(socketio_lib, "AsyncRedisManager", _FakeAsyncRedisManager)
     monkeypatch.setattr(
         "internal.extension.websocket_handlers.register_socketio_handlers",
         lambda _socketio: None,
@@ -253,5 +270,6 @@ def test_socketio_extension_should_keep_default_socketio_path_for_edge_prefix_re
 
     socketio_extension.init_socketio_asgi(object(), flask_config)
 
-    assert asgi_calls[0]["message_queue"] is None
+    # 无 Redis：明确退化为单进程广播（不得伪造 message_queue 让调用方误以为可用）
+    assert asgi_calls[0]["client_manager"] is None
     assert "path" not in asgi_calls[0]
