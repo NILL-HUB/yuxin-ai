@@ -27,6 +27,46 @@ describe('chat-progress 数据装配', () => {
     expect(entries[0].payload.status).toBe('success')
   })
 
+  it('merges fields across running → final so command/output preview is not lost', () => {
+    const entries = collectProgressEntries([
+      progressThought(
+        'tool-1',
+        {
+          stage: 'tool',
+          status: 'running',
+          tool_kind: 'terminal',
+          command: 'npm test',
+          cwd: 'D:/work',
+          parallel_total: 2,
+          parallel_index: 1,
+        },
+        1,
+      ),
+      progressThought(
+        'tool-1',
+        {
+          stage: 'tool',
+          status: 'success',
+          summary: '命令执行完成',
+          exit_code: 0,
+          output_preview: '2 passed',
+          output_truncated: true,
+        },
+        2,
+      ),
+    ])
+
+    expect(entries).toHaveLength(1)
+    const payload = entries[0].payload
+    expect(payload.status).toBe('success')
+    expect(payload.summary).toBe('命令执行完成')
+    expect(payload.output_preview).toBe('2 passed')
+    // running 阶段已有的命令/目录/同批信息必须保留
+    expect(payload.command).toBe('npm test')
+    expect(payload.cwd).toBe('D:/work')
+    expect(payload.parallel_total).toBe(2)
+  })
+
   it('ignores non-progress events and keeps position order', () => {
     const entries = collectProgressEntries([
       { id: 'x', position: 1, event: QueueEvent.agentThought, tool_input: {} },

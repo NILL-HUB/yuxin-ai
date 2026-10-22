@@ -8,7 +8,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatCollapsibleCard from './ChatCollapsibleCard.vue'
-import ChatToolCallCard from './ChatToolCallCard.vue'
+import ChatStepCard from './ChatStepCard.vue'
 import type { TaskProgressPayload } from '@/views/shared/chat-stream'
 
 export type ChatAgentCardData = {
@@ -39,13 +39,16 @@ const status = computed(() => {
 })
 
 const STATUS_KEYS: Record<string, string> = {
-  pending: 'chat.progress.status.pending',
-  running: 'chat.progress.status.running',
-  success: 'chat.progress.status.success',
-  error: 'chat.progress.status.error',
+  pending: 'chat.progress.agentSummary.pending',
+  running: 'chat.progress.agentSummary.running',
+  success: 'chat.progress.agentSummary.success',
+  error: 'chat.progress.agentSummary.error',
 }
 
-const summary = computed(() => t(STATUS_KEYS[status.value] || STATUS_KEYS.pending))
+/** 折叠摘要：状态 + 已完成/进行中的步骤数，让用户一眼看出子代理干到哪了。 */
+const summary = computed(() =>
+  t(STATUS_KEYS[status.value] || STATUS_KEYS.pending, { count: props.card.details.length }),
+)
 
 /** 运行中的卡片默认展开（实时明细可见），结束后收起 */
 const defaultOpen = computed(() => status.value === 'running')
@@ -65,7 +68,7 @@ const defaultOpen = computed(() => status.value === 'running')
       <icon-robot />
     </template>
     <div v-if="card.details.length > 0" class="chat-agent-card__details">
-      <ChatToolCallCard
+      <ChatStepCard
         v-for="detail in card.details"
         :key="detail.key"
         :payload="detail.payload"

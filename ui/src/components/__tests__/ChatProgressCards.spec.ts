@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { QueueEvent } from '@/config'
+
+vi.mock('@/services/assistant-agent', () => ({ getBackgroundTaskStatus: vi.fn() }))
 
 import ChatProgressCards from '../chat/ChatProgressCards.vue'
 import ChatCollapsibleCard from '../chat/ChatCollapsibleCard.vue'
@@ -99,7 +101,9 @@ describe('ChatProgressCards.vue', () => {
 
     const card = wrapper.get('[data-test="chat-agent-card"]')
     expect(card.text()).toContain('资料检索')
-    expect(card.text()).toContain('进行中')
+    // 摘要升级为「状态 + 步骤数」，比单独一个状态词更能说明干到哪了
+    expect(card.text()).toContain('运行中')
+    expect(card.text()).toContain('1 个步骤')
     // 运行中的卡片默认展开，实时明细可见
     expect(card.text()).toContain('已使用统一网页搜索')
   })
@@ -143,4 +147,60 @@ describe('ChatCollapsibleCard.vue', () => {
     await wrapper.setProps({ defaultOpen: true })
     expect(wrapper.find('.body-content').exists()).toBe(true)
   })
+
+  it('polls a running background task and updates the card after SSE ends', async () => {
+    const { getBackgroundTaskStatus } = await import('@/services/assistant-agent')
+    const mocked = vi.mocked(getBackgroundTaskStatus)
+    mocked.mockResolvedValue({
+      data: {
+        ok: true,
+        status: 'success',
+        progress: {
+          stage: 'tool',
+          status: 'success',
+          tool_kind: 'terminal',
+          background: true,
+          task_id: 'bg-1',
+          command: 'sleep 1',
+          summary: '后台任务已完成',
+          output_preview: 'done',
+          exit_code: 0,
+        },
+      },
+    } as never)
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(ChatProgressCards, {
+        props: {
+          thoughts: [
+            progressThought(
+              'bg-1',
+              {
+                stage: 'tool',
+                status: 'running',
+                tool_kind: 'terminal',
+                background: true,
+                task_id: 'bg-1',
+                command: 'sleep 1',
+                summary: '后台任务已启动',
+              },
+              1,
+            ),
+          ],
+        },
+        global: {
+          stubs: { 'a-button': { template: '<button><slot /></button>' } },
+        },
+      })
+      await vi.advanceTimersByTimeAsync(2200)
+      await flushPromises()
+      expect(mocked).toHaveBeenCalledWith('bg-1')
+      expect(wrapper.text()).toContain('后台任务已完成')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      mocked.mockReset()
+    }
+  })
+
 })

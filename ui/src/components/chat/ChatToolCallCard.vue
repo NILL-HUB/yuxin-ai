@@ -76,6 +76,16 @@ const hasTechnicalBody = computed(
   () => props.technical && (Object.keys(props.toolInput || {}).length > 0 || !!props.toolResult),
 )
 
+/** 同一批工具（同一个 AI 消息里的多个 tool_calls）：显示「同批 i/N」，让用户知道后面还有几步。 */
+const batchLabel = computed(() => {
+  const total = Number(props.payload.parallel_total || 0)
+  if (total <= 1) return ''
+  return t('chat.progress.batchIndex', {
+    index: Number(props.payload.parallel_index || 1),
+    total,
+  })
+})
+
 const technicalInput = computed(() => JSON.stringify(props.toolInput || {}, null, 2))
 
 // ── 工具声明「需要用户做个动作」时的对话内入口 ────────────────────────────────
@@ -196,6 +206,7 @@ const runUserAction = async () => {
 <template>
   <ChatCollapsibleCard
     :title="title"
+    :summary="String(payload.summary || '')"
     :status="status"
     :duration-ms="Number(payload.duration_ms || 0)"
     :collapsible="hasTechnicalBody || actionType !== ''"
@@ -204,6 +215,9 @@ const runUserAction = async () => {
   >
     <template #icon>
       <component :is="iconComponent" />
+    </template>
+    <template #extra>
+      <span v-if="batchLabel" class="chat-tool-call__batch">{{ batchLabel }}</span>
     </template>
     <div
       v-if="actionType === 'platform_login'"
@@ -256,6 +270,11 @@ const runUserAction = async () => {
   background: var(--aicss-surface-2);
   font-size: 12px;
   color: var(--aicss-text);
+}
+
+.chat-tool-call__batch {
+  font-size: 11px;
+  color: var(--aicss-muted);
 }
 
 .chat-tool-call__action-text {

@@ -6,16 +6,20 @@
  * 任务清单（plan）→ 主智能体步骤（tool/subagent/memory）→ 子代理卡片（agent）。
  * 归组与合并逻辑在 `@/views/shared/chat-progress`（单一权威），本组件只负责渲染。
  */
-import { computed } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatTodoCard from './ChatTodoCard.vue'
-import ChatToolCallCard from './ChatToolCallCard.vue'
+import ChatStepCard from './ChatStepCard.vue'
 import ChatAgentCard from './ChatAgentCard.vue'
 import ChatDiskToolCard from './ChatDiskToolCard.vue'
+import ChatTaskOverview from './ChatTaskOverview.vue'
+import { getBackgroundTaskStatus } from '@/services/assistant-agent'
 import {
   collectProgressEntries,
   groupProgressEntries,
+  type ProgressEntry,
 } from '@/views/shared/chat-progress'
+import type { TaskProgressPayload } from '@/views/shared/chat-stream'
 
 const props = withDefaults(
   defineProps<{
@@ -52,10 +56,104 @@ const hasContent = computed(
     grouped.value.mainStepEntries.length > 0 ||
     grouped.value.agentCards.length > 0,
 )
+
+// ── 后台任务轮询：SSE 结束后卡片仍能继续更新到终态 ──────────────────────────
+//
+// 后台任务可能在本轮回答结束之后才完成（那时 SSE 已关闭）。这里对仍在运行的
+// 后台卡按 2s 轮询 `/assistant-agent/background-tasks/<task_id>`，把返回的同构
+// progress 载荷合并到卡片上；完成后停止轮询。刷新页面时终态已由后端补写入消息，
+// 即使不在页面上也不会丢结果。
+const backgroundOverrides = ref<Record<string, Record<string, unknown>>>({})
+const finishedTaskIds = ref<Set<string>>(new Set())
+const backgroundFailures = new Map<string, number>()
+let pollTimer: ReturnType<typeof setInterval> | null = null
+let polling = false
+
+const effectivePayload = (entry: ProgressEntry): TaskProgressPayload => {
+  const taskId = String(entry.payload.task_id || '')
+  const override = taskId ? backgroundOverrides.value[taskId] : undefined
+  return override ? ({ ...entry.payload, ...override } as TaskProgressPayload) : entry.payload
+}
+
+const effectiveEntries = computed<ProgressEntry[]>(() =>
+  entries.value.map((entry) => ({ ...entry, payload: effectivePayload(entry) })),
+)
+
+const runningBackgroundTaskIds = computed(() => {
+  const ids = new Set<string>()
+  for (const entry of effectiveEntries.value) {
+    const payload = entry.payload
+    const taskId = String(payload.task_id || '')
+    if (
+      payload.background &&
+      taskId &&
+      String(payload.status) === 'running' &&
+      !finishedTaskIds.value.has(taskId)
+    ) {
+      ids.add(taskId)
+    }
+  }
+  return [...ids]
+})
+
+const pollBackgroundTasks = async () => {
+  if (polling) return
+  const taskIds = runningBackgroundTaskIds.value
+  if (!taskIds.length) return
+  polling = true
+  try {
+    await Promise.all(
+      taskIds.map(async (taskId) => {
+        try {
+          const resp = await getBackgroundTaskStatus(taskId)
+          const data = resp.data
+          if (data?.ok && data.progress) {
+            backgroundOverrides.value = {
+              ...backgroundOverrides.value,
+              [taskId]: data.progress as Record<string, unknown>,
+            }
+            if (String(data.progress.status) !== 'running') {
+              finishedTaskIds.value = new Set([...finishedTaskIds.value, taskId])
+            }
+            backgroundFailures.delete(taskId)
+          }
+        } catch {
+          const failures = (backgroundFailures.get(taskId) || 0) + 1
+          backgroundFailures.set(taskId, failures)
+          // 连续失败（任务过期/设备离线）就停止轮询，避免页面常驻时无限重试
+          if (failures >= 3) {
+            finishedTaskIds.value = new Set([...finishedTaskIds.value, taskId])
+          }
+        }
+      }),
+    )
+  } finally {
+    polling = false
+  }
+}
+
+const ensureBackgroundPolling = () => {
+  if (runningBackgroundTaskIds.value.length && !pollTimer) {
+    pollTimer = setInterval(() => void pollBackgroundTasks(), 2000)
+    void pollBackgroundTasks()
+  } else if (!runningBackgroundTaskIds.value.length && pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+watch(runningBackgroundTaskIds, ensureBackgroundPolling, { immediate: true })
+onUnmounted(() => {
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = null
+})
 </script>
 
 <template>
   <div v-if="hasContent" class="chat-progress-cards" data-test="chat-progress-cards">
+    <!-- 总览条：进行中 / 子代理并行数 / 步骤完成度（数据全部来自既有进度事件） -->
+    <ChatTaskOverview :entries="effectiveEntries" />
+
     <ChatTodoCard
       v-for="plan in grouped.planEntries"
       :key="plan.key"
@@ -78,10 +176,12 @@ const hasContent = computed(
         :payload="entry.payload"
         @send="(text: string) => emit('send', text)"
       />
-      <ChatToolCallCard
+      <ChatStepCard
         v-else
-        :payload="entry.payload"
+        :payload="effectivePayload(entry)"
         :technical="props.technical"
+        :show-stop="true"
+        @send="(text: string) => emit('send', text)"
       />
     </template>
 

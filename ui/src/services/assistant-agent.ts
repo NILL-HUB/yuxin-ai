@@ -60,6 +60,38 @@ export const getAssistantAgentCapabilities = () => {
   return get<GetAssistantAgentCapabilitiesResponse>(`/assistant-agent/capabilities`)
 }
 
+/** 后台任务状态（终端卡轮询用）：与 agent_progress 同构的展示载荷。 */
+export type BackgroundTaskProgressPayload = {
+  stage?: string
+  status?: string
+  tool_kind?: string
+  background?: boolean
+  task_id?: string
+  command?: string
+  cwd?: string
+  shell?: string
+  exit_code?: number
+  output_preview?: string
+  output_lines?: number
+  output_truncated?: boolean
+  summary?: string
+  duration_ms?: number
+}
+
+export type BackgroundTaskStatusResponse = {
+  ok: boolean
+  status?: string
+  progress?: BackgroundTaskProgressPayload
+  error?: string
+}
+
+// 查询本机后台任务状态（后台卡片在 SSE 结束后继续轮询，完成后覆盖为终态）
+export const getBackgroundTaskStatus = (task_id: string) => {
+  return get<BaseResponse<BackgroundTaskStatusResponse>>(
+    `/assistant-agent/background-tasks/${encodeURIComponent(task_id)}`,
+  )
+}
+
 // 停止与辅助Agent进行对话
 export const stopAssistantAgentChat = (task_id: string) => {
   return post<BaseResponse<Record<string, unknown>>>(`/assistant-agent/chat/${task_id}/stop`)

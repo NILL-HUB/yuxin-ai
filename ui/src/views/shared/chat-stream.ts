@@ -90,6 +90,38 @@ export type TaskProgressPayload = {
   reason?: string
   text?: string
   duration_ms?: number
+  /** 一句用户可读的结果摘要（如「命令执行完成」「找到 3 条结果」） */
+  summary?: string
+  /** 补充说明（长文本，默认折叠/技术面） */
+  detail?: string
+  /** 工具类别：terminal | sandbox | search | file | tool（决定用哪张卡片渲染） */
+  tool_kind?: string
+  /** 终端命令 / 沙箱代码（有界预览，敏感片段已打码） */
+  command?: string
+  /** 命令工作目录 */
+  cwd?: string
+  /** 终端 Shell（gitbash / cmd） */
+  shell?: string
+  /** 进程退出码（0 表示成功） */
+  exit_code?: number
+  /** stdout/stderr 末尾预览（有界：最多 20 行 / 2000 字符） */
+  output_preview?: string
+  /** 合并输出总行数（预览被截断时用于提示） */
+  output_lines?: number
+  /** 输出是否被截断（仅显示末尾预览） */
+  output_truncated?: boolean
+  /** 同一批工具（同一个 AI 消息里的多个 tool_calls）的稳定分组键 */
+  parallel_group?: string
+  /** 本工具在该批中的序号（从 1 开始） */
+  parallel_index?: number
+  /** 该批工具总数（>1 时前端显示「同批 i/N」） */
+  parallel_total?: number
+  /** 增量帧（长命令 stdout/stderr 中间态）：只服务实时展示，不落库 */
+  partial?: boolean
+  /** 后台任务（background=true 启动）：卡片显示徽标，运行中可停止 */
+  background?: boolean
+  /** 后台任务 id（查询/终止用） */
+  task_id?: string
   /** 工具声明的「需要用户当场做的动作」（如平台登录扫码）→ 对话内渲染成可点击卡片 */
   user_action?: {
     type?: string

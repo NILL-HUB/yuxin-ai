@@ -4,8 +4,10 @@
  * `agent_progress` 事件流 → 可渲染的进度分组（任务清单 / 工具步骤 / 子代理卡片）。
  * 组件层（`ChatProgressCards.vue`）只负责渲染，归组与合并逻辑集中在此，便于测试与复用。
  *
- * 合并规则：同一 `progress.event_id` 只保留最后一条（running → success/error 是原地更新；
- * 落库后刷新时同一事件会有多行，DB 行 id 不同，只能靠载荷内 event_id 归组）。
+ * 合并规则：同一 `progress.event_id` 只保留最后一条，但**按字段合并**而不是整体覆盖
+ * （running → success/error 是原地更新；终态事件可能只带结果字段，命令/目录等
+ * running 阶段已有的字段必须保留，否则卡片会「跑着跑着把命令丢了」）。
+ * 落库后刷新时同一事件会有多行，DB 行 id 不同，只能靠载荷内 event_id 归组。
  */
 import type { TaskProgressPayload } from './chat-stream'
 import { parseTaskProgressPayload } from './chat-stream'
@@ -31,6 +33,22 @@ export type GroupedProgress = {
   agentCards: ChatAgentCardData[]
 }
 
+/** 同一 event_id 的字段级合并：后到事件只覆盖它实际携带的字段。 */
+export const mergeProgressPayload = (
+  previous: TaskProgressPayload,
+  next: TaskProgressPayload,
+): TaskProgressPayload => {
+  const merged = { ...previous, ...next }
+  // 明确「没有值的字段不覆盖」：避免终态把 running 阶段的命令/输出等抹掉
+  for (const key of Object.keys(next) as Array<keyof TaskProgressPayload>) {
+    if (next[key] === undefined || next[key] === null || next[key] === '') {
+      const previousValue = previous[key]
+      if (previousValue !== undefined) merged[key] = previousValue as never
+    }
+  }
+  return merged
+}
+
 /** 从 thought 列表收集进度条目（按 event_id 合并同一事件的多行，按位置排序）。 */
 export const collectProgressEntries = (
   thoughts: Array<Record<string, unknown>>,
@@ -42,8 +60,16 @@ export const collectProgressEntries = (
     const key = String(payload.event_id || thought.id || `progress-${index}`)
     const position = Number(thought.position ?? index)
     const existing = byKey.get(key)
-    if (!existing || position >= existing.position) {
+    if (!existing) {
       byKey.set(key, { key, position, payload })
+      return
+    }
+    if (position >= existing.position) {
+      byKey.set(key, {
+        key,
+        position,
+        payload: mergeProgressPayload(existing.payload, payload),
+      })
     }
   })
   return [...byKey.values()].sort((left, right) => left.position - right.position)
