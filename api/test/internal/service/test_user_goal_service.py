@@ -78,3 +78,29 @@ class TestStalledEvent:
         assert kwargs["source_type"] == "goal"
         assert kwargs["source_id"].startswith("goal-stalled:g1:")
         assert "1 万粉" in kwargs["title"]
+
+
+class TestGoalContext:
+    def test_build_context_renders_active_goals(self):
+        service = _goal_service()
+        service.list_goals = MagicMock(
+            return_value=[
+                SimpleNamespace(
+                    title="把小红书做到 1 万粉",
+                    last_progress_at=None,
+                    created_at=datetime(2026, 10, 1, 9, 0),
+                )
+            ]
+        )
+
+        text = service.build_context("a")
+
+        assert "用户长期目标" in text
+        assert "把小红书做到 1 万粉" in text
+        assert "2026-10-01" in text
+
+    def test_build_context_empty_when_no_goals(self):
+        service = _goal_service()
+        service.list_goals = MagicMock(return_value=[])
+
+        assert service.build_context("a") == ""
