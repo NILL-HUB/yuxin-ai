@@ -1,0 +1,384 @@
+"""主动动态服务（N1）：统一收件箱 + 信任账本。
+
+设计约束：
+    - **只落库、不触达**：N1 阶段不发送任何推送；动态流是「回来看」的着陆面。
+    - **可解释**：每条动态必须有 ``reason``（为什么现在找用户）。
+    - **幂等**：同 owner + source_type + source_id 只保留一条，避免任务重试刷屏。
+    - **反馈即记忆**：用户的 useful / not_useful / mute_kind 写入 curated 记忆，
+      成为后续判断层（主动性档位、打扰预算）的依据。
+"""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Optional
+
+from injector import inject
+from sqlalchemy import desc
+
+from internal.exception import FailException, NotFoundException
+from internal.model.proactive_feed import ProactiveFeedItem
+from internal.service.base_service import BaseService
+from internal.service.proactive_weighting import (
+    DEFAULT_HALF_LIFE_DAYS,
+    decay_weight,
+)
+from pkg.sqlalchemy import SQLAlchemy
+
+# 信任账本支持的反馈动作
+FEEDBACK_ACTIONS = {"useful", "not_useful", "mute_kind"}
+
+# 可聚合的动态类型与时间窗：同一小时内同类型只保留一条，避免刷屏。
+AGGREGATABLE_KINDS = {"schedule_result", "task_failed", "insight"}
+AGGREGATE_WINDOW = timedelta(hours=1)
+
+# P3-14 投递分级（能力预留，当前只写入 payload，不实际推送）：
+#   0 静默 / 1 动态流 / 2 需要用户动作 / 3 强触达（短信/语音）
+DELIVERY_LEVELS = {"silent": 0, "feed": 1, "confirm": 2, "execute": 2}
+
+
+@inject
+@dataclass
+class ProactiveFeedService(BaseService):
+    db: SQLAlchemy
+
+    def publish(
+        self,
+        *,
+        account_id,
+        kind: str,
+        title: str,
+        summary: str = "",
+        reason: str = "",
+        payload: Optional[dict] = None,
+        source_type: str = "",
+        source_id: str = "",
+        priority: str = "normal",
+        status: str = "unread",
+        aggregate: bool = True,
+    ) -> Optional[ProactiveFeedItem]:
+        """发布一条主动动态；同来源幂等；同类短时聚合。``reason`` 为空时不发布。"""
+        if not account_id or not reason:
+            return None
+
+        # 唯一约束覆盖 (owner, source_type, source_id)：无来源的手动发布也必须
+        # 有唯一 id，否则第二条会被 uq_proactive_feed_source 拒绝。
+        if not source_id:
+            from uuid import uuid4
+
+            source_id = f"manual:{uuid4()}"
+
+        if source_id:
+            existing = (
+                self.db.session.query(ProactiveFeedItem)
+                .filter(
+                    ProactiveFeedItem.owner_account_id == account_id,
+                    ProactiveFeedItem.source_type == source_type,
+                    ProactiveFeedItem.source_id == source_id,
+                )
+                .first()
+            )
+            if existing is not None:
+                return existing
+
+        if aggregate and kind in AGGREGATABLE_KINDS:
+            target = self._find_aggregate_target(account_id, kind)
+            if target is not None:
+                merged_payload = dict(target.payload or {})
+                merged_payload.update(payload or {})
+                merged_payload["aggregated_count"] = (
+                    int(merged_payload.get("aggregated_count", 1)) + 1
+                )
+                count = merged_payload["aggregated_count"]
+                self.update(
+                    target,
+                    summary=(f"共 {count} 条同类结果，最新：{summary or title}")[:2000],
+                    payload=merged_payload,
+                    updated_at=datetime.now(UTC).replace(tzinfo=None),
+                )
+                return target
+
+        return self.create(
+            ProactiveFeedItem,
+            owner_account_id=account_id,
+            kind=kind or "system",
+            title=(title or "")[:255],
+            summary=summary or "",
+            reason=reason,
+            payload=payload or {},
+            source_type=source_type or "",
+            source_id=source_id or "",
+            priority=priority or "normal",
+            status=status or "unread",
+        )
+
+    def list_items(
+        self,
+        account_id,
+        page: int = 1,
+        page_size: int = 20,
+        status: Optional[str] = None,
+        scope: Optional[str] = None,
+    ) -> tuple[list[ProactiveFeedItem], int]:
+        query = self.db.session.query(ProactiveFeedItem).filter(
+            ProactiveFeedItem.owner_account_id == account_id
+        )
+        if status:
+            query = query.filter(ProactiveFeedItem.status == status)
+        elif scope == "processed":
+            # 已处理：用于回看历史反馈
+            query = query.filter(
+                ProactiveFeedItem.status.in_(("acted", "dismissed"))
+            )
+        elif scope == "action":
+            # 需要用户决定的事项（决策内核输出 confirm），供审批「待处理」页签展示
+            query = query.filter(
+                ProactiveFeedItem.status.in_(("unread", "read")),
+                ProactiveFeedItem.payload["decision"].astext == "confirm",
+            )
+        elif scope == "all":
+            # 全部用户可见项（仍排除影子决策）
+            query = query.filter(ProactiveFeedItem.status != "shadow")
+        else:
+            # 默认只看未处理：shadow 与 acted/dismissed 都不回到动态列表
+            query = query.filter(
+                ProactiveFeedItem.status.in_(("unread", "read"))
+            )
+        total = query.count()
+        page = max(int(page or 1), 1)
+        page_size = min(max(int(page_size or 20), 1), 100)
+        items = (
+            query.order_by(desc(ProactiveFeedItem.created_at))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+        return items, total
+
+    def _find_aggregate_target(self, account_id, kind: str):
+        """找 1 小时内同类型、仍待看的条目作为聚合目标。"""
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - AGGREGATE_WINDOW
+        return (
+            self.db.session.query(ProactiveFeedItem)
+            .filter(
+                ProactiveFeedItem.owner_account_id == account_id,
+                ProactiveFeedItem.kind == kind,
+                ProactiveFeedItem.status.in_(("unread", "read")),
+                ProactiveFeedItem.created_at >= cutoff,
+            )
+            .order_by(desc(ProactiveFeedItem.created_at))
+            .first()
+        )
+
+    def trust_stats(self, account_id, days: int = 30) -> dict:
+        """信任账本可视化：近 N 天有用/没用计数与按类型的分布。"""
+        from sqlalchemy import text
+
+        from internal.config.memory_settings import settings
+
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(days, 1))
+        half_life = float(
+            getattr(
+                settings.consolidation,
+                "personalization_half_life_days",
+                DEFAULT_HALF_LIFE_DAYS,
+            )
+            or DEFAULT_HALF_LIFE_DAYS
+        )
+        try:
+            rows = self.db.session.execute(
+                text(
+                    "SELECT feedback, feedback_at FROM proactive_feed "
+                    "WHERE owner_account_id = CAST(:account_id AS uuid) "
+                    "AND feedback IS NOT NULL AND feedback_at >= :cutoff"
+                ),
+                {"account_id": str(account_id), "cutoff": cutoff},
+            ).fetchall()
+            by_kind_rows = self.db.session.execute(
+                text(
+                    "SELECT kind, feedback, feedback_at FROM proactive_feed "
+                    "WHERE owner_account_id = CAST(:account_id AS uuid) "
+                    "AND feedback IS NOT NULL AND feedback_at >= :cutoff"
+                ),
+                {"account_id": str(account_id), "cutoff": cutoff},
+            ).fetchall()
+        except Exception:
+            return {
+                "days": days,
+                "useful": 0,
+                "not_useful": 0,
+                "mute_kind": 0,
+                "by_kind": [],
+                "weighting": "weekly_decay",
+            }
+
+        today = datetime.now(UTC).date()
+        counts: dict[str, float] = {}
+        for feedback, feedback_at in rows:
+            days_ago = (
+                max((today - feedback_at.date()).days, 0) if feedback_at else 0
+            )
+            key = str(feedback)
+            counts[key] = counts.get(key, 0.0) + decay_weight(days_ago, half_life)
+
+        kind_acc: dict[tuple[str, str], float] = {}
+        for kind, feedback, feedback_at in by_kind_rows:
+            days_ago = (
+                max((today - feedback_at.date()).days, 0) if feedback_at else 0
+            )
+            key = (str(kind), str(feedback))
+            kind_acc[key] = kind_acc.get(key, 0.0) + decay_weight(days_ago, half_life)
+
+        return {
+            "days": days,
+            "useful": round(counts.get("useful", 0.0), 1),
+            "not_useful": round(counts.get("not_useful", 0.0), 1),
+            "mute_kind": round(counts.get("mute_kind", 0.0), 1),
+            "weighting": "weekly_decay",
+            "half_life_days": half_life,
+            "by_kind": [
+                {
+                    "kind": kind,
+                    "feedback": feedback,
+                    "weight": round(weight, 1),
+                }
+                for (kind, feedback), weight in sorted(
+                    kind_acc.items(), key=lambda item: item[1], reverse=True
+                )
+            ],
+        }
+
+    def admin_stats(self, days: int = 7) -> dict:
+        """P3-13 影子模式全局视图（admin）：决策分布 / 影子占比 / 活跃用户。"""
+        from sqlalchemy import text
+
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(days, 1))
+        try:
+            decision_rows = self.db.session.execute(
+                text(
+                    "SELECT COALESCE(payload->>'decision', 'unknown') AS decision, "
+                    "count(*) AS cnt FROM proactive_feed "
+                    "WHERE created_at >= :cutoff GROUP BY 1"
+                ),
+                {"cutoff": cutoff},
+            ).fetchall()
+            shadow = self.db.session.execute(
+                text(
+                    "SELECT count(*) FROM proactive_feed "
+                    "WHERE created_at >= :cutoff AND status = 'shadow'"
+                ),
+                {"cutoff": cutoff},
+            ).scalar() or 0
+            users = self.db.session.execute(
+                text(
+                    "SELECT count(DISTINCT owner_account_id) FROM proactive_feed "
+                    "WHERE created_at >= :cutoff"
+                ),
+                {"cutoff": cutoff},
+            ).scalar() or 0
+            kind_rows = self.db.session.execute(
+                text(
+                    "SELECT kind, count(*) FROM proactive_feed "
+                    "WHERE created_at >= :cutoff GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
+                ),
+                {"cutoff": cutoff},
+            ).fetchall()
+        except Exception:
+            return {"days": days, "total": 0, "by_decision": {}, "shadow": 0, "active_users": 0, "by_kind": []}
+
+        by_decision = {str(row[0]): int(row[1] or 0) for row in decision_rows}
+        return {
+            "days": days,
+            "total": sum(by_decision.values()),
+            "by_decision": by_decision,
+            "shadow": int(shadow),
+            "active_users": int(users),
+            "by_kind": [
+                {"kind": str(row[0]), "count": int(row[1] or 0)} for row in kind_rows
+            ],
+        }
+
+    def decision_stats(self, account_id, days: int = 7) -> dict:
+        """影子模式统计：近 N 天决策分布（含 silent），用于放开档位前评估。"""
+        from sqlalchemy import text
+
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(days, 1))
+        try:
+            rows = self.db.session.execute(
+                text(
+                    "SELECT COALESCE(payload->>'decision', 'unknown') AS decision, "
+                    "count(*) AS cnt FROM proactive_feed "
+                    "WHERE owner_account_id = CAST(:account_id AS uuid) "
+                    "AND created_at >= :cutoff GROUP BY 1"
+                ),
+                {"account_id": str(account_id), "cutoff": cutoff},
+            ).fetchall()
+        except Exception:
+            return {"days": days, "total": 0, "by_decision": {}}
+        by_decision = {str(row[0]): int(row[1] or 0) for row in rows}
+        return {
+            "days": days,
+            "total": sum(by_decision.values()),
+            "by_decision": by_decision,
+        }
+        item = self._get_owned(account_id, item_id)
+        if item.status == "unread":
+            self.update(item, status="read")
+        return item
+
+    def feedback(self, account_id, item_id, action: str) -> ProactiveFeedItem:
+        if action not in FEEDBACK_ACTIONS:
+            raise FailException("无效的反馈类型")
+        item = self._get_owned(account_id, item_id)
+        self.update(
+            item,
+            feedback=action,
+            feedback_at=datetime.now(UTC).replace(tzinfo=None),
+            status="acted" if action == "useful" else "dismissed",
+        )
+        self._write_trust_signal(item, action)
+        return item
+
+    def _get_owned(self, account_id, item_id) -> ProactiveFeedItem:
+        item = (
+            self.db.session.query(ProactiveFeedItem)
+            .filter(
+                ProactiveFeedItem.id == item_id,
+                ProactiveFeedItem.owner_account_id == account_id,
+            )
+            .first()
+        )
+        if item is None:
+            raise NotFoundException("动态不存在")
+        return item
+
+    @staticmethod
+    def _write_trust_signal(item: ProactiveFeedItem, action: str) -> None:
+        """把用户态度写入记忆层（失败不影响反馈本身）。"""
+        import logging
+
+        logger = logging.getLogger(__name__)
+        try:
+            from app.http.app import injector
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.service.memory.ledger_writer import LedgerWriter
+
+            if action == "useful":
+                content = f"用户认为「{item.kind}」类主动提醒有用：{item.title}"
+                memory_type = "preference"
+            elif action == "not_useful":
+                content = f"用户认为「{item.kind}」类主动提醒没有价值：{item.title}"
+                memory_type = "aversion"
+            else:
+                content = f"用户不希望在「{item.kind}」类事项上被主动打扰"
+                memory_type = "aversion"
+
+            injector.get(LedgerWriter).write_agent_curated(
+                owner_key=MemoryOwnerKey.for_user(item.owner_account_id),
+                content=content[:500],
+                memory_type=memory_type,
+                metadata={"origin": "proactive_feedback", "kind": item.kind},
+            )
+        except Exception:
+            logger.warning(
+                "ProactiveFeedService: 信任账本写入失败 item=%s", item.id, exc_info=True
+            )

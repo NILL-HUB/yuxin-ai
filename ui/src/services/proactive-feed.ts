@@ -1,0 +1,98 @@
+// 小钰动态（主动产出统一收件箱）+ 信任账本。
+// N1：只读写 feed，不做推送；反馈会写入记忆层（curated 记忆）。
+import { type BaseResponse } from '@/models/base'
+import { get, post, put } from '@/utils/request'
+
+export interface ProactiveFeedItem {
+  id: string
+  kind: string
+  title: string
+  summary: string
+  reason: string
+  payload: Record<string, unknown>
+  source_type: string
+  source_id: string
+  priority: 'low' | 'normal' | 'high'
+  status: 'unread' | 'read' | 'acted' | 'dismissed'
+  feedback: 'useful' | 'not_useful' | 'mute_kind' | null
+  created_at: string | null
+}
+
+export interface ProactiveFeedListResponse {
+  list: ProactiveFeedItem[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export const listProactiveFeed = (params: {
+  page?: number
+  page_size?: number
+  status?: string
+  scope?: 'pending' | 'processed' | 'all'
+}) => {
+  return get<BaseResponse<ProactiveFeedListResponse>>('/proactive-feed', { params })
+}
+
+export const markProactiveFeedRead = (id: string) => {
+  return post<BaseResponse<ProactiveFeedItem>>(`/proactive-feed/${id}/read`)
+}
+
+export const feedbackProactiveFeed = (
+  id: string,
+  action: 'useful' | 'not_useful' | 'mute_kind',
+) => {
+  return post<BaseResponse<ProactiveFeedItem>>(`/proactive-feed/${id}/feedback`, {
+    body: { action },
+  })
+}
+
+export type ProactivityLevel = 'results_only' | 'opportunities' | 'autonomous'
+
+export const getProactiveSettings = () => {
+  return get<
+    BaseResponse<{
+      level: ProactivityLevel
+      levels: ProactivityLevel[]
+      quiet_hours: { start: number; end: number }
+      auto_adjust: boolean
+      timezone: string
+      active_profile: {
+        days: number
+        samples: number
+        weighted_samples?: number
+        weighting?: string
+        half_life_days?: number
+        active_hours: number[]
+        quiet_hours: { start: number; end: number } | null
+      }
+    }>
+  >('/proactive-feed/settings')
+}
+
+export const updateProactiveSettings = (payload: {
+  level?: ProactivityLevel
+  quiet_hours?: { start: number; end: number }
+  auto_adjust?: boolean
+  timezone?: string
+}) => {
+  return put<BaseResponse<{ level: ProactivityLevel; quiet_hours: { start: number; end: number }; auto_adjust: boolean }>>(
+    '/proactive-feed/settings',
+    { body: payload },
+  )
+}
+
+
+export interface ProactiveTrustStats {
+  days: number
+  useful: number
+  not_useful: number
+  mute_kind: number
+  by_kind: Array<{ kind: string; feedback: string; count: number }>
+}
+
+export const getProactiveTrustStats = (days = 30) => {
+  return get<BaseResponse<ProactiveTrustStats>>('/proactive-feed/trust-stats', {
+    params: { days },
+  })
+}

@@ -3,6 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/utils/error'
+import { getAdminProactiveStats, type AdminProactiveStats } from '@/services/admin-proactive-stats'
 import {
   getGlobalControlConfigs,
   saveGlobalControlSection,
@@ -320,7 +321,21 @@ const handleCheckUpdate = async () => {
   }
 }
 
-onMounted(loadConfig)
+const proactiveStats = ref<AdminProactiveStats | null>(null)
+
+const loadProactiveStats = async () => {
+  try {
+    const resp = await getAdminProactiveStats(7)
+    proactiveStats.value = resp.data
+  } catch {
+    proactiveStats.value = null
+  }
+}
+
+onMounted(() => {
+  void loadConfig()
+  void loadProactiveStats()
+})
 </script>
 
 <template>
@@ -334,6 +349,39 @@ onMounted(loadConfig)
     </header>
 
     <a-spin :loading="loading">
+      <section class="config-card config-card--wide">
+        <div class="card-header">
+          <h3>{{ t('admin.proactiveStats.title') }}</h3>
+          <p>
+            {{
+              t('admin.proactiveStats.description', {
+                days: proactiveStats?.days || 7,
+              })
+            }}
+          </p>
+        </div>
+        <a-descriptions v-if="proactiveStats" :column="3" size="small" bordered>
+          <a-descriptions-item :label="t('admin.proactiveStats.total')">
+            {{ proactiveStats.total }}
+          </a-descriptions-item>
+          <a-descriptions-item :label="t('admin.proactiveStats.activeUsers')">
+            {{ proactiveStats.active_users }}
+          </a-descriptions-item>
+          <a-descriptions-item :label="t('admin.proactiveStats.shadow')">
+            {{ proactiveStats.shadow }}
+          </a-descriptions-item>
+        </a-descriptions>
+        <div
+          v-if="proactiveStats && Object.keys(proactiveStats.by_decision).length"
+          class="flex flex-wrap gap-3 pt-2 text-xs text-muted"
+        >
+          <span v-for="(count, decision) in proactiveStats.by_decision" :key="decision">
+            {{ decision }}: {{ count }}
+          </span>
+        </div>
+        <p v-else class="hint-text">{{ t('admin.proactiveStats.empty') }}</p>
+      </section>
+
       <div class="config-grid">
         <!-- 模型运行时降级 -->
         <section class="config-card">
@@ -823,6 +871,10 @@ p {
 .page-header p:not(.page-kicker) {
   margin-top: 8px;
   color: #d8e4f7;
+}
+
+.config-card--wide {
+  grid-column: 1 / -1;
 }
 
 .config-grid {

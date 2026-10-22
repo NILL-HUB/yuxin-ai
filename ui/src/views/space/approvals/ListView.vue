@@ -28,19 +28,203 @@
     <!-- 状态标签页：待处理 / 已批准 / 已取消 / 全部 -->
     <a-tabs v-model:active-key="activeStatus" @change="onTabChange">
       <a-tab-pane key="pending" :title="t('approvals.tabs.pending')" />
+      <a-tab-pane key="proactive" :title="t('approvals.tabs.proactive')" />
       <a-tab-pane key="confirmed" :title="t('approvals.tabs.confirmed')" />
       <a-tab-pane key="cancelled" :title="t('approvals.tabs.cancelled')" />
       <a-tab-pane key="all" :title="t('approvals.tabs.all')" />
     </a-tabs>
 
-    <a-spin :loading="loading" class="w-full">
-      <AppEmpty
-        v-if="!items.length"
-        :title="activeStatus === 'pending' ? t('approvals.emptyPending') : t('approvals.emptyHistory')"
-        :hint="activeStatus === 'pending' ? t('approvals.emptyHint') : ''"
-      />
+    <!-- 主动性设置：智能调节 + 三档 + 静默时段（宽屏一行，窄屏自动换行） -->
+    <div
+      v-if="activeStatus === 'proactive'"
+      class="flex flex-col gap-2 rounded-xl border border-border-c/60 bg-surface/60 px-4 py-3"
+    >
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div class="flex items-center gap-2">
+          <span class="text-xs text-muted">
+            {{ t('approvals.proactiveFeed.autoAdjust') }}
+          </span>
+          <a-switch v-model="autoAdjust" size="small" @change="saveAutoAdjust" />
+        </div>
 
-      <div v-else class="flex flex-col gap-3">
+        <div class="flex items-center gap-2">
+          <span class="text-xs text-muted">
+            {{ t('approvals.proactiveFeed.levelTitle') }}
+          </span>
+          <a-radio-group
+            v-model="proactivityLevel"
+            type="button"
+            size="mini"
+            :loading="proactivitySaving"
+            :disabled="autoAdjust"
+            @change="saveProactivityLevel"
+          >
+            <a-radio value="results_only">
+              {{ t('approvals.proactiveFeed.levels.resultsOnly') }}
+            </a-radio>
+            <a-radio value="opportunities">
+              {{ t('approvals.proactiveFeed.levels.opportunities') }}
+            </a-radio>
+            <a-radio value="autonomous">
+              {{ t('approvals.proactiveFeed.levels.autonomous') }}
+            </a-radio>
+          </a-radio-group>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <span class="text-xs text-muted">
+            {{ t('approvals.proactiveFeed.quietHours') }}
+          </span>
+          <a-select
+            v-model="quietStart"
+            size="mini"
+            style="width: 102px"
+            :disabled="autoAdjust"
+            @change="saveQuietHours"
+          >
+            <a-option v-for="h in HOURS" :key="`s-${h}`" :value="h">
+              {{ String(h).padStart(2, '0') }}:00
+            </a-option>
+          </a-select>
+          <span class="text-xs text-subtle">—</span>
+          <a-select
+            v-model="quietEnd"
+            size="mini"
+            style="width: 102px"
+            :disabled="autoAdjust"
+            @change="saveQuietHours"
+          >
+            <a-option v-for="h in HOURS" :key="`e-${h}`" :value="h">
+              {{ String(h).padStart(2, '0') }}:00
+            </a-option>
+          </a-select>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-1 text-xs text-subtle">
+        <span>{{ levelDescription }}</span>
+        <span v-if="trustStats && (trustStats.useful || trustStats.not_useful)">
+          · {{ t('approvals.proactiveFeed.trustSummary', {
+            useful: trustStats.useful,
+            notUseful: trustStats.not_useful,
+          }) }}
+        </span>
+        <span v-if="autoAdjust">
+          · {{ activeReason || t('approvals.proactiveFeed.autoAdjustHint') }}
+        </span>
+        <span v-else>
+          · {{ t('approvals.proactiveFeed.quietHoursHint') }}
+        </span>
+      </div>
+    </div>
+
+    <a-spin :loading="loading" class="w-full">
+      <!-- 小钰动态：未处理 / 已处理 -->
+      <div v-if="activeStatus === 'proactive'" class="mb-2 flex justify-end">
+        <a-radio-group
+          v-model="feedScope"
+          type="button"
+          size="mini"
+          @change="onFeedScopeChange"
+        >
+          <a-radio value="pending">
+            {{ t('approvals.proactiveFeed.scope.pending') }}
+          </a-radio>
+          <a-radio value="processed">
+            {{ t('approvals.proactiveFeed.scope.processed') }}
+          </a-radio>
+        </a-radio-group>
+      </div>
+      <!-- 小钰动态（N1）：主动产出的统一着陆面，每条带「为什么找你」 -->
+      <div v-if="activeStatus === 'proactive'" class="flex flex-col gap-3">
+        <AppEmpty
+          v-if="!feedItems.length"
+          :title="t('approvals.proactiveFeed.empty')"
+          :hint="t('approvals.proactiveFeed.emptyHint')"
+        />
+        <AppCard
+          v-for="item in feedItems"
+          :key="item.id"
+          variant="outline"
+          padding="medium"
+          actions-visible="always"
+        >
+          <template #title>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="text-left font-medium text-primary hover:underline"
+                @click="openItem(item)"
+              >
+                {{ item.title }}
+              </button>
+              <AppTag :variant="item.priority === 'high' ? 'warning' : 'info'">
+                {{ kindLabel(item.kind) }}
+              </AppTag>
+            </div>
+          </template>
+          <p class="text-sm text-text-2">{{ item.summary }}</p>
+          <p class="mt-1 text-xs text-subtle">{{ item.reason }}</p>
+          <template #actions>
+            <AppButton variant="text" size="small" @click="sendFeedFeedback(item, 'useful')">
+              {{ t('approvals.proactiveFeed.useful') }}
+            </AppButton>
+            <AppButton
+              variant="text"
+              size="small"
+              status="danger"
+              @click="sendFeedFeedback(item, 'not_useful')"
+            >
+              {{ t('approvals.proactiveFeed.notUseful') }}
+            </AppButton>
+          </template>
+        </AppCard>
+      </div>
+
+      <template v-else>
+        <!-- 小钰需要你决定（决策内核 confirm 类） -->
+        <div
+          v-if="activeStatus === 'pending' && actionItems.length"
+          class="mb-3 flex flex-col gap-2"
+        >
+          <div class="text-sm font-medium text-text">
+            {{ t('approvals.proactiveFeed.actionTitle') }}
+          </div>
+          <AppCard
+            v-for="item in actionItems"
+            :key="item.id"
+            variant="outline"
+            padding="medium"
+            actions-visible="always"
+          >
+            <template #title>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-medium text-primary">{{ item.title }}</span>
+                <AppTag variant="warning">
+                  {{ t('approvals.proactiveFeed.needDecision') }}
+                </AppTag>
+              </div>
+            </template>
+            <p class="text-sm text-text-2">{{ item.summary }}</p>
+            <p class="mt-1 text-xs text-subtle">{{ item.reason }}</p>
+            <template #actions>
+              <AppButton size="small" @click="openItem(item)">
+                {{ t('approvals.proactiveFeed.goHandle') }}
+              </AppButton>
+              <AppButton variant="text" size="small" @click="markActionDone(item)">
+                {{ t('approvals.proactiveFeed.gotIt') }}
+              </AppButton>
+            </template>
+          </AppCard>
+        </div>
+
+        <AppEmpty
+          v-if="!items.length && !(activeStatus === 'pending' && actionItems.length)"
+          :title="activeStatus === 'pending' ? t('approvals.emptyPending') : t('approvals.emptyHistory')"
+          :hint="activeStatus === 'pending' ? t('approvals.emptyHint') : ''"
+        />
+
+      <div v-if="items.length" class="flex flex-col gap-3">
         <AppCard
           v-for="item in items"
           :key="item.id"
@@ -145,6 +329,7 @@
           </template>
         </AppCard>
       </div>
+      </template>
     </a-spin>
 
     <AppPagination
@@ -191,6 +376,16 @@ import {
   updateSmsNotifyPreference,
 } from '@/services/tool-confirmation'
 import type { ToolConfirmation } from '@/models/tool-confirmation'
+import {
+  feedbackProactiveFeed,
+  getProactiveSettings,
+  getProactiveTrustStats,
+  listProactiveFeed,
+  markProactiveFeedRead,
+  updateProactiveSettings,
+  type ProactiveFeedItem,
+  type ProactivityLevel,
+} from '@/services/proactive-feed'
 import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
@@ -198,6 +393,22 @@ const route = useRoute()
 const router = useRouter()
 
 const items = ref<ToolConfirmation[]>([])
+const feedItems = ref<ProactiveFeedItem[]>([])
+const actionItems = ref<ProactiveFeedItem[]>([])
+const proactivityLevel = ref<ProactivityLevel>('results_only')
+const quietStart = ref(22)
+const quietEnd = ref(8)
+const autoAdjust = ref(true)
+const feedScope = ref<'pending' | 'processed'>('pending')
+const trustStats = ref<{ days: number; useful: number; not_useful: number } | null>(null)
+const activeProfile = ref<{
+  days: number
+  samples: number
+  active_hours: number[]
+  quiet_hours: { start: number; end: number } | null
+} | null>(null)
+const HOURS = Array.from({ length: 24 }, (_, i) => i)
+const proactivitySaving = ref(false)
 const loading = ref(false)
 const actionId = ref('')
 const highlightedId = ref('')
@@ -205,7 +416,7 @@ const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 
-type StatusTab = 'pending' | 'confirmed' | 'cancelled' | 'all'
+type StatusTab = 'pending' | 'proactive' | 'confirmed' | 'cancelled' | 'all'
 const activeStatus = ref<StatusTab>('pending')
 const statusParam = computed(() =>
   activeStatus.value === 'all' ? undefined : activeStatus.value,
@@ -247,6 +458,34 @@ const onSmsNotifyChange = async (value: string | number | boolean) => {
 const load = async () => {
   loading.value = true
   try {
+    if (activeStatus.value === 'proactive') {
+      const result = await listProactiveFeed({
+        page: page.value,
+        page_size: pageSize.value,
+        scope: feedScope.value,
+      })
+      feedItems.value = result.data.list
+      total.value = result.data.total
+      items.value = []
+      actionItems.value = []
+      return
+    }
+    feedItems.value = []
+    if (activeStatus.value === 'pending') {
+      const [result, actions] = await Promise.all([
+        getToolConfirmations({
+          status: statusParam.value,
+          current_page: page.value,
+          page_size: pageSize.value,
+        }),
+        listProactiveFeed({ page: 1, page_size: 5, scope: 'action' }),
+      ])
+      items.value = result.items
+      total.value = result.total
+      actionItems.value = actions.data.list
+      return
+    }
+    actionItems.value = []
     const result = await getToolConfirmations({
       status: statusParam.value,
       current_page: page.value,
@@ -255,9 +494,169 @@ const load = async () => {
     items.value = result.items
     total.value = result.total
   } catch {
-    Message.error(t('approvals.loadFailed'))
+    Message.error(
+      activeStatus.value === 'proactive'
+        ? t('approvals.proactiveFeed.loadFailed')
+        : t('approvals.loadFailed'),
+    )
   } finally {
     loading.value = false
+  }
+}
+
+const loadProactivitySettings = async () => {
+  try {
+    const [resp, trust] = await Promise.all([
+      getProactiveSettings(),
+      getProactiveTrustStats(30).catch(() => null),
+    ])
+    trustStats.value = trust?.data
+      ? { days: trust.data.days, useful: trust.data.useful, not_useful: trust.data.not_useful }
+      : null
+    proactivityLevel.value = resp.data.level
+    quietStart.value = resp.data.quiet_hours.start
+    quietEnd.value = resp.data.quiet_hours.end
+    autoAdjust.value = resp.data.auto_adjust !== false
+    activeProfile.value = resp.data.active_profile || null
+    const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (browserTz && resp.data.timezone && resp.data.timezone !== browserTz) {
+      try {
+        await updateProactiveSettings({ timezone: browserTz })
+      } catch {
+        // 时区同步失败不影响设置展示
+      }
+    }
+  } catch {
+    // 读取失败保持默认档位（只报结果），不影响审批主流程
+  }
+}
+
+const saveProactivityLevel = async () => {
+  proactivitySaving.value = true
+  try {
+    const resp = await updateProactiveSettings({ level: proactivityLevel.value })
+    proactivityLevel.value = resp.data.level
+    Message.success(t('approvals.proactiveFeed.levelSaved'))
+  } catch {
+    Message.error(t('approvals.proactiveFeed.levelSaveFailed'))
+  } finally {
+    proactivitySaving.value = false
+  }
+}
+
+const activeReason = computed(() => {
+  const profile = activeProfile.value
+  if (!profile || !profile.active_hours.length) return ''
+  const start = profile.active_hours[0]
+  const end = profile.active_hours[profile.active_hours.length - 1]
+  return t('approvals.proactiveFeed.activeReason', {
+    samples: profile.samples,
+    start: String(start).padStart(2, '0'),
+    end: String(end).padStart(2, '0'),
+  })
+})
+
+const levelDescription = computed(() => {
+  const suffix = {
+    results_only: 'resultsOnlyDesc',
+    opportunities: 'opportunitiesDesc',
+    autonomous: 'autonomousDesc',
+  }[proactivityLevel.value]
+  return t(`approvals.proactiveFeed.levels.${suffix}`)
+})
+
+const kindLabel = (kind: string) => {
+  const key = {
+    schedule_result: 'scheduleResult',
+    task_failed: 'taskFailed',
+    insight: 'insight',
+    system: 'system',
+    goal_stalled: 'goalStalled',
+    quota_low: 'quotaLow',
+    device_offline: 'deviceOffline',
+    proactivity: 'proactivity',
+  }[kind]
+  return key ? t(`approvals.proactiveFeed.kinds.${key}`) : kind
+}
+
+const saveAutoAdjust = async () => {
+  proactivitySaving.value = true
+  try {
+    const resp = await updateProactiveSettings({ auto_adjust: autoAdjust.value })
+    autoAdjust.value = resp.data.auto_adjust !== false
+    if (autoAdjust.value) await loadProactivitySettings()
+    Message.success(t('approvals.proactiveFeed.levelSaved'))
+  } catch {
+    autoAdjust.value = !autoAdjust.value
+    Message.error(t('approvals.proactiveFeed.levelSaveFailed'))
+  } finally {
+    proactivitySaving.value = false
+  }
+}
+
+const saveQuietHours = async () => {
+  proactivitySaving.value = true
+  try {
+    const resp = await updateProactiveSettings({
+      quiet_hours: { start: quietStart.value, end: quietEnd.value },
+    })
+    quietStart.value = resp.data.quiet_hours.start
+    quietEnd.value = resp.data.quiet_hours.end
+    Message.success(t('approvals.proactiveFeed.levelSaved'))
+  } catch {
+    Message.error(t('approvals.proactiveFeed.levelSaveFailed'))
+  } finally {
+    proactivitySaving.value = false
+  }
+}
+
+const openItem = async (item: ProactiveFeedItem) => {
+  if (item.status === 'unread') {
+    try {
+      await markProactiveFeedRead(item.id)
+      item.status = 'read'
+    } catch {
+      // 标记已读失败不打断跳转
+    }
+  }
+  const taskId = String(item.payload?.task_id || '')
+  if (taskId) {
+    router.push({
+      path: `/schedules/runs/${taskId}`,
+      query: { name: String(item.payload?.task_name || '') },
+    })
+  }
+}
+
+const markActionDone = async (item: ProactiveFeedItem) => {
+  try {
+    await markProactiveFeedRead(item.id)
+    actionItems.value = actionItems.value.filter((entry) => entry.id !== item.id)
+  } catch {
+    Message.error(t('approvals.proactiveFeed.feedbackFailed'))
+  }
+}
+
+const onFeedScopeChange = () => {
+  resetPage()
+  void load()
+}
+
+const sendFeedFeedback = async (
+  item: ProactiveFeedItem,
+  action: 'useful' | 'not_useful',
+) => {
+  try {
+    await feedbackProactiveFeed(item.id, action)
+    feedItems.value = feedItems.value.filter((entry) => entry.id !== item.id)
+    total.value = Math.max(total.value - 1, 0)
+    Message.success(
+      action === 'useful'
+        ? t('approvals.proactiveFeed.feedbackUseful')
+        : t('approvals.proactiveFeed.feedbackNotUseful'),
+    )
+  } catch {
+    Message.error(t('approvals.proactiveFeed.feedbackFailed'))
   }
 }
 
@@ -268,7 +667,10 @@ const { onPageChange, onPageSizeChange, resetPage } = usePagination({
   reload: load,
 })
 
-const onTabChange = () => {
+const onTabChange = (key: string | number) => {
+  // Arco Tabs 的 change 回调触发时 v-model 可能尚未更新，
+  // 必须先显式写入，否则 load() 会读到旧页签并请求错接口。
+  activeStatus.value = key as StatusTab
   resetPage()
   void load()
 }
@@ -395,6 +797,7 @@ onMounted(() => {
   // 推送深链：/approvals?confirmation_id=<id> 时高亮对应卡片
   const q = String(route.query.confirmation_id || '').trim()
   if (q) highlightedId.value = q
+  void loadProactivitySettings()
   void load()
   void loadSmsNotify()
   startAutoRefresh()

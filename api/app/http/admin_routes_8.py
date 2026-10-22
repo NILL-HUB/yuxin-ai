@@ -2056,3 +2056,23 @@ def register_routes(quart_app):
         except ValueError as exc:
             return a._json_resp(code="validate_error", message=str(exc), data={"configs": [str(exc)]}, status=400)
         return a._ok({"section": section, "configs": cfg})
+
+    @quart_app.get("/admin/proactive-stats")
+    async def async_admin_proactive_stats():
+        """P3-13 影子模式全局视图：决策分布 / 影子占比 / 活跃用户。"""
+        from app.http import asgi_app as a
+
+        admin, err = await a._resolve_admin_permission("system_config:manage")
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        try:
+            days = int(request.args.get("days") or 7)
+        except (TypeError, ValueError):
+            days = 7
+        stats = await a._to_thread(
+            a._get_service(ProactiveFeedService).admin_stats, days
+        )
+        return a._ok(stats)

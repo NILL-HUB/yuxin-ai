@@ -1,4 +1,5 @@
 import dashboard from './dashboard'
+import proactiveStats from './proactiveStats'
 import workflowsAdmin from './workflowsAdmin'
 import storeOps from './storeOps'
 import datasetsAdmin from './datasetsAdmin'
@@ -44,6 +45,7 @@ import agents from './agents'
 
 export default {
   dashboard,
+  proactiveStats,
   workflowsAdmin,
   storeOps,
   datasetsAdmin,

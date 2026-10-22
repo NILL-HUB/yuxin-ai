@@ -1,4 +1,5 @@
 from .account import Account, AccountOAuth, AccountSession
+from .account_setting import AccountSetting
 from .api_key import ApiKey
 from .api_tool import ApiTool, ApiToolProvider
 from .builtin_tool import BuiltinTool, BuiltinToolProvider
@@ -20,6 +21,8 @@ from .platform_draft import PlatformDraft
 from .video_draft import VideoDraft, VideoDraftRevision
 from .tag import Tag, AppTag, WorkflowTag
 from .tool_confirmation import ToolConfirmation
+from .proactive_feed import ProactiveFeedItem
+from .user_goal import UserGoal
 from .cli import CliProvider, CliTool
 from .mcp import McpProvider, McpTool
 from .skill import SkillPackage, SkillPackageVersion
@@ -75,6 +78,7 @@ __all__ = [
     "Conversation", "Message", "MessageAgentThought",
     "ConversationVariable",
     "Account", "AccountOAuth", "AccountSession",
+    "AccountSetting",
     "ApiKey", "EndUser",
     "Workflow", "WorkflowResult", "WorkflowVersion", "WorkflowRun", "WorkflowNodeExecution",
     "WechatConfig", "WechatEndUser", "WechatMessage",

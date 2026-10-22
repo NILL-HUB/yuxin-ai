@@ -362,6 +362,214 @@ def register_routes(quart_app):
             attachment_filename=download_name,
         )
 
+    # =========================================================
+    # 主动动态（N1）：统一收件箱 + 信任账本
+    # =========================================================
+
+    def _serialize_feed_item(item) -> dict:
+        return {
+            "id": str(item.id),
+            "kind": item.kind,
+            "title": item.title,
+            "summary": item.summary,
+            "reason": item.reason,
+            "payload": item.payload or {},
+            "source_type": item.source_type,
+            "source_id": item.source_id,
+            "priority": item.priority,
+            "status": item.status,
+            "feedback": item.feedback,
+            "created_at": item.created_at.isoformat() if item.created_at else None,
+        }
+
+    @quart_app.get("/proactive-feed/settings")
+    async def async_get_proactive_settings() -> Response:
+        """主动性档位（N2）：results_only / opportunities / autonomous。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_decision_service import (
+            PROACTIVITY_LEVELS,
+            ProactiveDecisionService,
+        )
+
+        level = await _to_thread(
+            _get_service(ProactiveDecisionService).get_level, account.id
+        )
+        quiet = await _to_thread(
+            _get_service(ProactiveDecisionService).get_quiet_hours, account.id
+        )
+        from internal.service.proactive_personalization_service import (
+            ProactivePersonalizationService,
+        )
+
+        personalization = _get_service(ProactivePersonalizationService)
+        auto_adjust = await _to_thread(personalization.get_auto_adjust, account.id)
+        timezone = await _to_thread(
+            _get_service(ProactiveDecisionService).get_timezone, account.id
+        )
+        active_profile = await _to_thread(
+            personalization.explain_active_hours, account.id
+        )
+        return _ok(
+            {
+                "level": level,
+                "levels": list(PROACTIVITY_LEVELS),
+                "quiet_hours": {"start": quiet[0], "end": quiet[1]},
+                "auto_adjust": auto_adjust,
+                "timezone": timezone,
+                "active_profile": active_profile,
+            }
+        )
+
+    @quart_app.put("/proactive-feed/settings")
+    async def async_update_proactive_settings() -> Response:
+        """更新主动性档位与静默时段（均可选，未传则保持原值）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_decision_service import ProactiveDecisionService
+
+        service = _get_service(ProactiveDecisionService)
+        payload = await request.get_json(force=True, silent=True) or {}
+        level = str(payload.get("level") or "").strip()
+        quiet = payload.get("quiet_hours") or {}
+
+        if level:
+            level = await _to_thread(service.set_level, account.id, level)
+        else:
+            level = await _to_thread(service.get_level, account.id)
+
+        if quiet:
+            start, end = await _to_thread(
+                service.set_quiet_hours,
+                account.id,
+                int(quiet.get("start", 22)),
+                int(quiet.get("end", 8)),
+            )
+        else:
+            start, end = await _to_thread(service.get_quiet_hours, account.id)
+
+        from internal.service.proactive_personalization_service import (
+            ProactivePersonalizationService,
+        )
+
+        personalization = _get_service(ProactivePersonalizationService)
+        if "auto_adjust" in payload:
+            auto_adjust = await _to_thread(
+                personalization.set_auto_adjust, account.id, bool(payload.get("auto_adjust"))
+            )
+        else:
+            auto_adjust = await _to_thread(personalization.get_auto_adjust, account.id)
+
+        if payload.get("timezone"):
+            timezone = await _to_thread(
+                service.set_timezone, account.id, str(payload["timezone"])
+            )
+        else:
+            timezone = await _to_thread(service.get_timezone, account.id)
+
+        return _ok(
+            {
+                "level": level,
+                "quiet_hours": {"start": start, "end": end},
+                "auto_adjust": auto_adjust,
+                "timezone": timezone,
+            }
+        )
+
+    @quart_app.get("/proactive-feed/trust-stats")
+    async def async_proactive_trust_stats() -> Response:
+        """信任账本可视化：近 N 天有用/没用计数。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        days = _int_arg("days", 30)
+        stats = await _to_thread(
+            _get_service(ProactiveFeedService).trust_stats, account.id, days
+        )
+        return _ok(stats)
+
+    @quart_app.get("/proactive-feed/decision-stats")
+    async def async_proactive_decision_stats() -> Response:
+        """影子模式统计：近 N 天决策分布（含 silent）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        days = _int_arg("days", 7)
+        stats = await _to_thread(
+            _get_service(ProactiveFeedService).decision_stats, account.id, days
+        )
+        return _ok(stats)
+
+    @quart_app.get("/proactive-feed")
+    async def async_list_proactive_feed() -> Response:
+        """获取小钰动态（默认全部状态，按时间倒序）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        page = _int_arg("page", 1)
+        page_size = _int_arg("page_size", 20)
+        status = request.args.get("status") or None
+        scope = request.args.get("scope") or None
+        items, total = await _to_thread(
+            _get_service(ProactiveFeedService).list_items,
+            account.id,
+            page,
+            page_size,
+            status,
+            scope,
+        )
+        return _ok(
+            {
+                "list": [_serialize_feed_item(item) for item in items],
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+            }
+        )
+
+    @quart_app.post("/proactive-feed/<uuid:item_id>/read")
+    async def async_mark_proactive_feed_read(item_id) -> Response:
+        """标记单条动态为已读。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        item = await _to_thread(
+            _get_service(ProactiveFeedService).mark_read, account.id, item_id
+        )
+        return _ok(_serialize_feed_item(item))
+
+    @quart_app.post("/proactive-feed/<uuid:item_id>/feedback")
+    async def async_proactive_feed_feedback(item_id) -> Response:
+        """信任账本：useful / not_useful / mute_kind。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        action = str(payload.get("action") or "").strip()
+        item = await _to_thread(
+            _get_service(ProactiveFeedService).feedback, account.id, item_id, action
+        )
+        return _ok(_serialize_feed_item(item))
+
     @quart_app.get("/metrics")
     async def async_metrics() -> Response:
         """async Prometheus 指标暴露（无需鉴权）。"""

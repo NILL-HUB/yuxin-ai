@@ -486,9 +486,95 @@ end
             last_result=summary or error or "",
         )
         self._push_notification(task, run)
+        self._publish_feed(task, run, success=success, summary=summary, error=error)
+        if not success and ("离线" in (error or "") or "不在线" in (error or "")):
+            self._report_device_offline(task)
         if not success:
             self._maybe_disable_after_consecutive_failures(task)
         self._archive_once_task(task)
+
+    def _publish_feed(
+        self,
+        task: ScheduleTask,
+        run: ScheduleTaskRun,
+        *,
+        success: bool,
+        summary: str,
+        error: str,
+    ) -> None:
+        """把任务结果写入统一动态流（N1：只落库，不做推送升级）。"""
+        try:
+            from app.http.app import injector
+            from internal.service.proactive_decision_service import (
+                ProactiveCandidate,
+                ProactiveDecisionService,
+            )
+            from internal.service.proactive_feed_service import (
+                DELIVERY_LEVELS,
+                ProactiveFeedService,
+            )
+
+            kind = "schedule_result" if success else "task_failed"
+            priority = "normal" if success else "high"
+            # N2：先过决策内核（档位 + 当日预算 + 风险）。
+            # 定时任务结果属于「用户交代的结果」，results_only 档也会放行；
+            # 预算耗尽时 decision=action=silent，不再写动态。
+            decision = injector.get(ProactiveDecisionService).decide(
+                task.account_id,
+                ProactiveCandidate(
+                    kind=kind,
+                    is_result=True,
+                    requires_action=False,
+                    confidence=1.0,
+                    risk="safe",
+                    priority=priority,
+                ),
+            )
+            if decision.action == "silent":
+                # 影子模式：静默决策也落一行（status=shadow，列表默认过滤），
+                # 供 «决策分布» 统计评估档位与误报率。
+                injector.get(ProactiveFeedService).publish(
+                    account_id=task.account_id,
+                    kind=kind,
+                    title=f"定时任务「{task.name}」{'已完成' if success else '执行失败'}",
+                    summary=(summary or error or "")[:2000],
+                    reason=decision.reason,
+                    source_type="schedule_task_run",
+                    source_id=str(run.id),
+                    priority="low",
+                    status="shadow",
+                    payload={
+                        "task_id": str(task.id),
+                        "run_id": str(run.id),
+                        "decision": decision.action,
+                    },
+                )
+                logger.info("_publish_feed: 决策静默（%s）task=%s", decision.reason, task.id)
+                return
+
+            title = f"定时任务「{task.name}」{'已完成' if success else '执行失败'}"
+            injector.get(ProactiveFeedService).publish(
+                account_id=task.account_id,
+                kind=kind,
+                title=title,
+                summary=(summary or error or "")[:2000],
+                reason=(
+                    f"你在定时任务里安排了「{task.name}」，"
+                    f"本次运行{'成功' if success else '失败'}"
+                ),
+                source_type="schedule_task_run",
+                source_id=str(run.id),
+                priority=priority,
+                payload={
+                    "task_id": str(task.id),
+                    "task_name": task.name,
+                    "run_id": str(run.id),
+                    "decision": decision.action,
+                    "delivery_level": DELIVERY_LEVELS.get(decision.action, 1),
+                },
+            )
+        except Exception:
+            logger.warning("_publish_feed: 动态写入失败（不影响任务结果）", exc_info=True)
 
     def _archive_once_task(self, task: ScheduleTask) -> None:
         """单次任务执行完成后自动进入回收站（不再保留在主列表）。
@@ -520,7 +606,7 @@ end
             logger.exception("单次任务归档失败 task_id=%s", task.id)
 
     def _maybe_disable_after_consecutive_failures(self, task: ScheduleTask) -> None:
-        """连续失败 5 次自动停用"""
+        """连续失败 5 次自动停用；连续 3 次时主动提醒一次（N3 首个内部事件）。"""
         recent_runs = (
             self.db.session.query(ScheduleTaskRun)
             .filter(ScheduleTaskRun.schedule_task_id == task.id)
@@ -528,10 +614,76 @@ end
             .limit(_MAX_CONSECUTIVE_FAILURES)
             .all()
         )
-        if len(recent_runs) >= _MAX_CONSECUTIVE_FAILURES and all(
-            run.status == ScheduleRunStatus.FAILED.value for run in recent_runs
-        ):
+        consecutive = 0
+        for run in recent_runs:
+            if run.status == ScheduleRunStatus.FAILED.value:
+                consecutive += 1
+            else:
+                break
+        if consecutive == 3:
+            self._publish_failure_streak(task, consecutive)
+        if consecutive >= _MAX_CONSECUTIVE_FAILURES:
             self.update(task, enabled=False, status="paused")
+
+    def _report_device_offline(self, task: ScheduleTask) -> None:
+        """任务因设备离线失败时提醒一次（日级幂等，不扫描所有离线设备）。"""
+        try:
+            from app.http.app import injector
+            from internal.service.proactive_event_service import ProactiveEventService
+
+            injector.get(ProactiveEventService).report_device_offline(
+                task.account_id, device_name="你的设备"
+            )
+        except Exception:
+            logger.warning("_report_device_offline: 写入失败（不影响任务结果）", exc_info=True)
+
+    def _publish_failure_streak(self, task: ScheduleTask, consecutive: int) -> None:
+        """连续失败聚合提醒：只在第 3 次触发一次，避免每次失败都刷屏。"""
+        try:
+            from app.http.app import injector
+            from internal.service.proactive_decision_service import (
+                ProactiveCandidate,
+                ProactiveDecisionService,
+            )
+            from internal.service.proactive_feed_service import ProactiveFeedService
+
+            decision = injector.get(ProactiveDecisionService).decide(
+                task.account_id,
+                ProactiveCandidate(
+                    kind="task_failed",
+                    is_result=True,
+                    requires_action=True,
+                    confidence=1.0,
+                    risk="medium",
+                    priority="high",
+                ),
+            )
+            injector.get(ProactiveFeedService).publish(
+                account_id=task.account_id,
+                kind="task_failed",
+                title=f"定时任务「{task.name}」已连续失败 {consecutive} 次",
+                summary=(
+                    f"最近 {consecutive} 次运行都失败了，"
+                    "建议检查任务配置或它依赖的服务。"
+                ),
+                reason=(
+                    f"你安排的「{task.name}」连续 {consecutive} 次未成功，"
+                    "可能影响你依赖它的结果"
+                ),
+                source_type="schedule_task_streak",
+                source_id=f"failure-streak:{task.id}:{consecutive}",
+                priority="high",
+                status="unread" if decision.action != "silent" else "shadow",
+                payload={
+                    "task_id": str(task.id),
+                    "task_name": task.name,
+                    "consecutive": consecutive,
+                    "decision": decision.action,
+                    "delivery_level": 2,
+                },
+            )
+        except Exception:
+            logger.warning("_publish_failure_streak: 写入失败（不影响停用逻辑）", exc_info=True)
 
     def _push_notification(self, task: ScheduleTask, run: ScheduleTaskRun) -> None:
         try:

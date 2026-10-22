@@ -71,6 +71,31 @@ def run_daily_consolidation(self, user_ids: list[str] | None = None):
                 # 巩固落库变更 → 失效 Digest 缓存（内容变更驱动重建）
                 if report.is_success and report.total_items_processed > 0:
                     _invalidate_digest_cache(owner_key)
+                # 主动式个性化：开关开启时按活跃时段调整静默时段与档位（best-effort）
+                try:
+                    from app.http.app import injector
+                    from internal.service.proactive_personalization_service import (
+                        ProactivePersonalizationService,
+                    )
+
+                    subject = MemoryOwnerKey.parse(owner_key)
+                    if subject.owner_account_id is not None:
+                        injector.get(ProactivePersonalizationService).auto_adjust(
+                            subject.owner_account_id
+                        )
+                        from internal.service.proactive_event_service import (
+                            ProactiveEventService,
+                        )
+
+                        event_service = injector.get(ProactiveEventService)
+                        event_service.check_quota_low(subject.owner_account_id)
+                        event_service.check_stalled_goals(subject.owner_account_id)
+                except Exception:
+                    logger.warning(
+                        "run_daily_consolidation: 主动式个性化调整失败 owner=%s",
+                        owner_key,
+                        exc_info=True,
+                    )
                 # C4 接线：巩固后把该主体的 COLD 层节点归档到冷存储（best-effort）
                 try:
                     from internal.service.memory.cold_storage_manager import (
