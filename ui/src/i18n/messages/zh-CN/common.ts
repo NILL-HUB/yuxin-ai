@@ -1,4 +1,13 @@
 export default  {
+    privacyDialog: {
+      title: '验证隐私密码',
+      description: '该内容包含机密信息。验证通过后仅展开当前这条内容的明文。',
+      pinPlaceholder: '请输入 6 位隐私密码',
+      pinInvalid: '请输入 6 位数字隐私密码',
+      verify: '验证并查看',
+      success: '验证通过',
+      failed: '验证失败，请重试',
+    },
     duration: {
       seconds: '{value}秒',
       minutes: '{value}分',

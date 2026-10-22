@@ -3,15 +3,24 @@
 import { type BaseResponse } from '@/models/base'
 import { type MemoryConfirmation } from '@/models/memory-confirmation'
 import { get, post } from '@/utils/request'
+import { privacyHeaders } from '@/stores/privacy'
+
+const secretAuth = () => ({ headers: privacyHeaders('secret_reveal') })
 
 export const getMemoryConfirmation = (id: string) => {
-  return get<BaseResponse<MemoryConfirmation>>(`/memory/confirmations/${id}`)
+  return get<BaseResponse<MemoryConfirmation>>(`/memory/confirmations/${id}`, {
+    ...secretAuth(),
+  })
 }
 
 export const confirmMemoryConfirmation = (id: string) => {
-  return post<BaseResponse<MemoryConfirmation>>(`/memory/confirmations/${id}/confirm`)
+  return post<BaseResponse<MemoryConfirmation>>(`/memory/confirmations/${id}/confirm`, {
+    ...secretAuth(),
+  })
 }
 
 export const cancelMemoryConfirmation = (id: string) => {
-  return post<BaseResponse<MemoryConfirmation>>(`/memory/confirmations/${id}/cancel`)
+  return post<BaseResponse<MemoryConfirmation>>(`/memory/confirmations/${id}/cancel`, {
+    ...secretAuth(),
+  })
 }

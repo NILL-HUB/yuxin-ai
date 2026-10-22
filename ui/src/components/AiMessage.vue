@@ -18,6 +18,9 @@ import AgentThought from './AgentThought.vue'
 import ChatImageGallery from './ChatImageGallery.vue'
 import ChatVideoGallery from './ChatVideoGallery.vue'
 import { useArtifactBackfillStore } from '@/stores/artifact-backfill'
+import { privacyEnabled } from '@/stores/privacy'
+import { containsSensitiveText, maskSensitiveText } from '@/utils/sensitive-text'
+import PrivacyPinDialog from '@/components/PrivacyPinDialog.vue'
 import { openWorkbench } from '@/views/shared/workbench'
 
 /** 产物卡片「预览」：打开右侧工作台「文件」作业面（统一预览组件，按扩展名分派） */
@@ -118,22 +121,35 @@ const resolvedAnswerParts = computed(() => {
   return normalizeChatOutputParts(props.answer_parts, props.answer, normalizedArtifacts.value) as ChatOutputPart[]
 })
 const renderedTextParts = ref<Array<{ key: string, html: string }>>([])
+const revealedSensitive = ref(false)
+const showPrivacyDialog = ref(false)
+const hasSensitiveContent = computed(() =>
+  privacyEnabled.value
+  && resolvedAnswerParts.value.some(
+    (part) => part.type === 'text' && containsSensitiveText(part.text),
+  ),
+)
 let renderRafId: number | null = null
 
 const computeRenderedTextParts = () => {
   return resolvedAnswerParts.value
     .filter((part): part is Extract<ChatOutputPart, { type: 'text' }> => part.type === 'text')
-    .map((part, index) => ({
-      key: `text-${index}`,
-      html: renderMarkdown(part.text),
-    }))
+    .map((part, index) => {
+      const text = privacyEnabled.value && !revealedSensitive.value
+        ? maskSensitiveText(part.text)
+        : part.text
+      return {
+        key: `text-${index}`,
+        html: renderMarkdown(text),
+      }
+    })
 }
 
 // 渲染节流：用 requestAnimationFrame 合并多次 SSE 事件为单帧渲染
 // 真流式模式下每个 LLM token 都会触发 resolvedAnswerParts 变化，
 // 不节流会导致每个 token 都全量重算 markdown（含语法高亮），造成严重闪烁
 watch(
-  () => resolvedAnswerParts.value,
+  () => [resolvedAnswerParts.value, revealedSensitive.value, privacyEnabled.value],
   () => {
     if (renderRafId !== null) return
     renderRafId = requestAnimationFrame(() => {
@@ -430,6 +446,14 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               />
             </div>
           </template>
+          <button
+            v-if="hasSensitiveContent && !revealedSensitive"
+            type="button"
+            class="chat-ai-message__reveal"
+            @click="showPrivacyDialog = true"
+          >
+            {{ t('chat.messages.revealSensitive') }}
+          </button>
           <chat-image-gallery
             v-if="galleryImages.length > 0"
             :images="galleryImages"
@@ -520,6 +544,11 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         </div>
       </div>
       <!-- 建议问题列表 -->
+      <PrivacyPinDialog
+        v-model:visible="showPrivacyDialog"
+        scope="secret_reveal"
+        @unlocked="revealedSensitive = true"
+      />
       <div v-if="props.suggested_questions.length > 0" class="max-w-full min-w-0 flex flex-col gap-2">
         <div v-for="(suggested_question, idx) in props.suggested_questions" :key="idx"
           class="glass-suggestion-bubble max-w-full px-4 py-2 border rounded-lg text-gray-700 cursor-pointer break-words transition-all duration-300"
@@ -556,9 +585,18 @@ const handleMarkdownClick = async (event: MouseEvent) => {
   word-break: break-word;
 }
 
+.chat-ai-message__reveal {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-accent-text);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+
 .chat-ai-message__body-inner {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  min-width: 0;  overflow-wrap: anywhere;
 }
 
 .chat-ai-message__body :deep(p),

@@ -32,8 +32,25 @@ import { buildSessionMetaItems } from '@/views/layouts/components/setting-sessio
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/i18n'
 import AppPagination from '@/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
+import { THEME_OPTIONS, useTheme, type ThemeId } from '@/theme'
+import {
+  changePrivacyPin,
+  disablePrivacyPin,
+  getPrivacyStatus,
+  resetPrivacyPin,
+  sendPrivacyResetCode,
+  setupPrivacyPin,
+} from '@/services/privacy'
+import type { PrivacyStatus } from '@/models/privacy'
 
-type SettingsTabKey = 'profile' | 'security' | 'bindings' | 'devices' | 'language'
+type SettingsTabKey =
+  | 'profile'
+  | 'security'
+  | 'bindings'
+  | 'devices'
+  | 'language'
+  | 'appearance'
+  | 'privacy'
 
 const DEFAULT_AVATAR = DEFAULT_AVATAR_URL
 const OAUTH_ACTION_STORAGE_KEY = 'account_oauth_action'
@@ -92,6 +109,127 @@ const verifyEmailMode = ref(false)
 const phoneBindMode = ref(false)
 const phoneUnbindMode = ref(false)
 const selectedTab = ref<SettingsTabKey>('profile')
+const { themeId, setTheme } = useTheme()
+
+const handleThemeChange = (next: ThemeId) => {
+  if (themeId.value === next) return
+  setTheme(next)
+  Message.success(t('settings.appearance.saved'))
+}
+
+// ============ 隐私密码 ============
+const privacyStatus = ref<PrivacyStatus | null>(null)
+const privacyLoading = ref(false)
+const privacySaving = ref(false)
+const privacyForm = ref({
+  pin: '',
+  confirm_pin: '',
+  current_pin: '',
+  new_pin: '',
+  code: '',
+})
+const resetCodeSent = ref(false)
+
+const loadPrivacyStatus = async () => {
+  privacyLoading.value = true
+  try {
+    privacyStatus.value = await getPrivacyStatus()
+  } catch {
+    privacyStatus.value = null
+  } finally {
+    privacyLoading.value = false
+  }
+}
+
+const validSixDigitPin = (pin: string) => /^\d{6}$/.test(pin.trim())
+
+const handleSetupPrivacy = async () => {
+  const form = privacyForm.value
+  if (!validSixDigitPin(form.pin)) {
+    Message.warning(t('settings.privacy.pinInvalid'))
+    return
+  }
+  if (form.pin !== form.confirm_pin) {
+    Message.warning(t('settings.privacy.pinMismatch'))
+    return
+  }
+  privacySaving.value = true
+  try {
+    privacyStatus.value = await setupPrivacyPin(form.pin, form.current_pin)
+    privacyForm.value = { pin: '', confirm_pin: '', current_pin: '', new_pin: '', code: '' }
+    Message.success(t('settings.privacy.setupSuccess'))
+  } finally {
+    privacySaving.value = false
+  }
+}
+
+const handleChangePrivacy = async () => {
+  const form = privacyForm.value
+  if (!validSixDigitPin(form.current_pin) || !validSixDigitPin(form.new_pin)) {
+    Message.warning(t('settings.privacy.pinInvalid'))
+    return
+  }
+  if (form.new_pin !== form.confirm_pin) {
+    Message.warning(t('settings.privacy.pinMismatch'))
+    return
+  }
+  privacySaving.value = true
+  try {
+    privacyStatus.value = await changePrivacyPin(form.current_pin, form.new_pin)
+    privacyForm.value = { pin: '', confirm_pin: '', current_pin: '', new_pin: '', code: '' }
+    Message.success(t('settings.privacy.changeSuccess'))
+  } finally {
+    privacySaving.value = false
+  }
+}
+
+const handleDisablePrivacy = async () => {
+  const pin = privacyForm.value.current_pin
+  if (!validSixDigitPin(pin)) {
+    Message.warning(t('settings.privacy.pinInvalid'))
+    return
+  }
+  privacySaving.value = true
+  try {
+    privacyStatus.value = await disablePrivacyPin(pin)
+    privacyForm.value = { pin: '', confirm_pin: '', current_pin: '', new_pin: '', code: '' }
+    Message.success(t('settings.privacy.disableSuccess'))
+  } finally {
+    privacySaving.value = false
+  }
+}
+
+const handleSendResetCode = async () => {
+  privacySaving.value = true
+  try {
+    await sendPrivacyResetCode()
+    resetCodeSent.value = true
+    Message.success(t('settings.privacy.resetCodeSent'))
+  } finally {
+    privacySaving.value = false
+  }
+}
+
+const handleResetPrivacy = async () => {
+  const form = privacyForm.value
+  if (!form.code.trim() || !validSixDigitPin(form.new_pin)) {
+    Message.warning(t('settings.privacy.pinInvalid'))
+    return
+  }
+  if (form.new_pin !== form.confirm_pin) {
+    Message.warning(t('settings.privacy.pinMismatch'))
+    return
+  }
+  privacySaving.value = true
+  try {
+    privacyStatus.value = await resetPrivacyPin(form.code.trim(), form.new_pin)
+    privacyForm.value = { pin: '', confirm_pin: '', current_pin: '', new_pin: '', code: '' }
+    resetCodeSent.value = false
+    Message.success(t('settings.privacy.resetSuccess'))
+  } finally {
+    privacySaving.value = false
+  }
+}
 const bindingLoadingProvider = ref('')
 const unbindLoadingProvider = ref('')
 const revokingSessionId = ref('')
@@ -119,7 +257,14 @@ onBeforeUnmount(() => {
 })
 
 const normalizeTab = (tab?: string): SettingsTabKey => {
-  if (tab === 'security' || tab === 'bindings' || tab === 'devices' || tab === 'language') {
+  if (
+    tab === 'security' ||
+    tab === 'bindings' ||
+    tab === 'devices' ||
+    tab === 'language' ||
+    tab === 'appearance' ||
+    tab === 'privacy'
+  ) {
     return tab
   }
   return 'profile'
@@ -659,6 +804,9 @@ watch(
       if (selectedTab.value === 'devices') {
         await loadDeviceSecurityData()
       }
+      if (selectedTab.value === 'privacy') {
+        await loadPrivacyStatus()
+      }
       return
     }
 
@@ -674,6 +822,9 @@ watch(
     selectedTab.value = normalizeTab(newValue)
     if (selectedTab.value === 'devices') {
       await loadDeviceSecurityData()
+    }
+    if (selectedTab.value === 'privacy') {
+      await loadPrivacyStatus()
     }
   },
 )
@@ -717,6 +868,18 @@ onBeforeUnmount(() => {
             type="button"
             :class="[
               'text-left rounded-lg px-4 h-10 transition-colors whitespace-nowrap shrink-0',
+              selectedTab === 'appearance'
+                ? 'bg-brand-soft text-brand-text'
+                : 'text-text-2 hover:bg-surface-2',
+            ]"
+            @click="selectedTab = 'appearance'"
+          >
+            {{ $t('settings.tabs.appearance') }}
+          </button>
+          <button
+            type="button"
+            :class="[
+              'text-left rounded-lg px-4 h-10 transition-colors whitespace-nowrap shrink-0',
               selectedTab === 'security'
                 ? 'bg-brand-soft text-brand-text'
                 : 'text-text-2 hover:bg-surface-2',
@@ -724,6 +887,18 @@ onBeforeUnmount(() => {
             @click="selectedTab = 'security'"
           >
             {{ $t('settings.tabs.security') }}
+          </button>
+          <button
+            type="button"
+            :class="[
+              'text-left rounded-lg px-4 h-10 transition-colors whitespace-nowrap shrink-0',
+              selectedTab === 'privacy'
+                ? 'bg-brand-soft text-brand-text'
+                : 'text-text-2 hover:bg-surface-2',
+            ]"
+            @click="selectedTab = 'privacy'"
+          >
+            {{ $t('settings.tabs.privacy') }}
           </button>
           <button
             type="button"
@@ -1240,6 +1415,158 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+        </template>
+
+        <template v-else-if="selectedTab === 'privacy'">
+          <div class="text-xl font-bold text-text mb-2">{{ $t('settings.privacy.title') }}</div>
+          <div class="text-sm text-muted mb-6">{{ $t('settings.privacy.description') }}</div>
+
+          <a-spin :loading="privacyLoading" class="block">
+            <div class="rounded-xl border border-border-c bg-surface px-4 py-3 mb-5 flex items-center justify-between gap-3">
+              <div>
+                <div class="text-sm font-semibold text-text">
+                  {{ $t('settings.privacy.statusLabel') }}
+                </div>
+                <div class="text-xs text-muted mt-1">
+                  {{ privacyStatus?.enabled ? $t('settings.privacy.enabledHint') : $t('settings.privacy.disabledHint') }}
+                </div>
+              </div>
+              <a-tag :color="privacyStatus?.enabled ? 'green' : 'gray'">
+                {{ privacyStatus?.enabled ? $t('settings.privacy.enabled') : $t('settings.privacy.disabled') }}
+              </a-tag>
+            </div>
+
+            <template v-if="!privacyStatus?.enabled">
+              <a-form :model="privacyForm" layout="vertical">
+                <a-form-item :label="$t('settings.privacy.pinLabel')">
+                  <a-input-password
+                    v-model="privacyForm.pin"
+                    :max-length="6"
+                    :placeholder="$t('settings.privacy.pinPlaceholder')"
+                  />
+                </a-form-item>
+                <a-form-item :label="$t('settings.privacy.confirmPinLabel')">
+                  <a-input-password
+                    v-model="privacyForm.confirm_pin"
+                    :max-length="6"
+                    :placeholder="$t('settings.privacy.confirmPinPlaceholder')"
+                  />
+                </a-form-item>
+                <a-button type="primary" class="rounded-lg" :loading="privacySaving" @click="handleSetupPrivacy">
+                  {{ $t('settings.privacy.setupBtn') }}
+                </a-button>
+              </a-form>
+            </template>
+
+            <template v-else>
+              <div class="text-base font-semibold text-text mt-2 mb-3">
+                {{ $t('settings.privacy.changeTitle') }}
+              </div>
+              <a-form :model="privacyForm" layout="vertical">
+                <a-form-item :label="$t('settings.privacy.currentPinLabel')">
+                  <a-input-password
+                    v-model="privacyForm.current_pin"
+                    :max-length="6"
+                    :placeholder="$t('settings.privacy.currentPinPlaceholder')"
+                  />
+                </a-form-item>
+                <a-form-item :label="$t('settings.privacy.newPinLabel')">
+                  <a-input-password
+                    v-model="privacyForm.new_pin"
+                    :max-length="6"
+                    :placeholder="$t('settings.privacy.newPinPlaceholder')"
+                  />
+                </a-form-item>
+                <a-form-item :label="$t('settings.privacy.confirmPinLabel')">
+                  <a-input-password
+                    v-model="privacyForm.confirm_pin"
+                    :max-length="6"
+                    :placeholder="$t('settings.privacy.confirmPinPlaceholder')"
+                  />
+                </a-form-item>
+                <div class="flex flex-wrap gap-2">
+                  <a-button type="primary" class="rounded-lg" :loading="privacySaving" @click="handleChangePrivacy">
+                    {{ $t('settings.privacy.changeBtn') }}
+                  </a-button>
+                  <a-button status="danger" class="rounded-lg" :loading="privacySaving" @click="handleDisablePrivacy">
+                    {{ $t('settings.privacy.disableBtn') }}
+                  </a-button>
+                </div>
+              </a-form>
+
+              <div class="text-base font-semibold text-text mt-8 mb-3">
+                {{ $t('settings.privacy.resetTitle') }}
+              </div>
+              <p class="text-xs text-muted mb-3">{{ $t('settings.privacy.resetHint') }}</p>
+              <div class="flex flex-wrap items-end gap-2">
+                <a-button class="rounded-lg" :loading="privacySaving" @click="handleSendResetCode">
+                  {{ $t('settings.privacy.sendResetCode') }}
+                </a-button>
+                <a-input
+                  v-model="privacyForm.code"
+                  class="max-w-[180px]"
+                  :max-length="6"
+                  :placeholder="$t('settings.privacy.resetCodePlaceholder')"
+                />
+                <a-input-password
+                  v-model="privacyForm.new_pin"
+                  class="max-w-[180px]"
+                  :max-length="6"
+                  :placeholder="$t('settings.privacy.newPinPlaceholder')"
+                />
+                <a-button class="rounded-lg" :loading="privacySaving" @click="handleResetPrivacy">
+                  {{ $t('settings.privacy.resetBtn') }}
+                </a-button>
+              </div>
+            </template>
+          </a-spin>
+        </template>
+
+        <template v-else-if="selectedTab === 'appearance'">
+          <div class="text-xl font-bold text-text mb-2">
+            {{ $t('settings.appearance.title') }}
+          </div>
+          <div class="text-sm text-muted mb-6">
+            {{ $t('settings.appearance.description') }}
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <button
+              v-for="option in THEME_OPTIONS"
+              :key="option.id"
+              type="button"
+              class="rounded-xl border px-4 py-4 text-left transition-colors"
+              :class="
+                themeId === option.id
+                  ? 'border-brand-soft bg-brand-soft text-brand-text'
+                  : 'border-border-c bg-surface text-text hover:border-border-strong hover:bg-surface-2'
+              "
+              @click="handleThemeChange(option.id)"
+            >
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-start gap-3">
+                  <icon-sun-fill class="text-base" />
+                  <div class="flex flex-col gap-1">
+                    <div class="flex items-center gap-2">
+                      <div class="text-base font-semibold">
+                        {{ $t(`settings.appearance.themes.${option.id}`) }}
+                      </div>
+                      <a-tag v-if="themeId === option.id" size="small" color="arcoblue">
+                        {{ $t('settings.appearance.current') }}
+                      </a-tag>
+                    </div>
+                    <div class="text-xs text-muted">
+                      {{ $t(`settings.appearance.themeHints.${option.id}`) }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <p class="mt-4 text-xs text-muted">
+            {{ $t('settings.appearance.syncHint') }}
+          </p>
         </template>
 
         <template v-else-if="selectedTab === 'language'">

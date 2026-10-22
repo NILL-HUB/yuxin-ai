@@ -53,11 +53,51 @@ export function useIsDarkTheme() {
   return computed(() => themeId.value === 'barbie-dark')
 }
 
-/** 切换主题并持久化 */
-export function setTheme(next: ThemeId) {
+/** 切换主题并持久化（登录态下同步到账号，跨设备跟随） */
+export function setTheme(next: ThemeId, options: { syncRemote?: boolean } = {}) {
   if (!isThemeId(next)) return
   themeId.value = next
   storage.set(THEME_STORAGE_KEY, next)
+  if (options.syncRemote !== false && typeof window !== 'undefined') {
+    // 动态导入避免 theme → services → request → stores 的静态循环依赖。
+    void import('@/services/account')
+      .then(({ updateTheme }) => updateTheme(next))
+      .catch(() => {
+        // 离线/未登录：本地已生效，服务端下次登录时再由 syncThemeFromAccount 补齐
+      })
+  }
+}
+
+/**
+ * 登录后把服务端主题同步到本地；服务端为 NULL 时把本地值上行。
+ *
+ * 为什么要区分 NULL：老账号从未在服务端选过主题，若把默认值 `barbie` 当成
+ * 用户选择，会把本机已经选好的暗色覆盖回浅色。`/account` 对“无设置行/未选过”
+ * 返回 null，对“显式选过”返回 barbie | barbie-dark。
+ */
+export function syncThemeFromAccount(remoteTheme?: string | null) {
+  if (isThemeId(remoteTheme)) {
+    themeId.value = remoteTheme
+    storage.set(THEME_STORAGE_KEY, remoteTheme)
+    return
+  }
+  if (typeof window === 'undefined') return
+  void import('@/services/account')
+    .then(({ updateTheme }) => updateTheme(themeId.value))
+    .catch(() => {
+      // 未登录/网络失败：保留本地主题
+    })
+}
+
+/** 小钰代改主题后：本轮回复结束时从服务端拉一次，立即应用到当前页面。 */
+export async function refreshThemeFromServer() {
+  try {
+    const { getCurrentUser } = await import('@/services/account')
+    const resp = await getCurrentUser()
+    syncThemeFromAccount(resp.data.theme)
+  } catch {
+    // 拉取失败不影响对话
+  }
 }
 
 /** 切换主题（便捷方法，供切换按钮使用） */

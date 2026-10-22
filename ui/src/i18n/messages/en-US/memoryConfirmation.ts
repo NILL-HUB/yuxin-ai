@@ -7,6 +7,11 @@ export default {
   denied: 'Access Denied',
   needAskAgain: 'Access allowed. Asking your question again…',
   expired: 'This confirmation has expired or does not exist',
+  pinLabel: 'Privacy PIN',
+  pinPlaceholder: 'Enter your 6-digit privacy PIN',
+  pinHint: 'A privacy PIN is set; verify it before allowing access.',
+  pinInvalid: 'Enter a 6-digit numeric privacy PIN',
+  verifyFailed: 'Privacy PIN verification failed, please try again',
   types: {
     email: 'Email',
     phone: 'Phone',

@@ -38,6 +38,9 @@ import {
   confirmMemoryConfirmation,
   cancelMemoryConfirmation,
 } from '@/services/memory-confirmation'
+import { getPrivacyStatus, verifyPrivacyPin } from '@/services/privacy'
+import { setPrivacyEnabled, setPrivacyUnlock } from '@/stores/privacy'
+import { refreshThemeFromServer } from '@/theme'
 import type { MemoryConfirmationPrompt } from '@/models/memory-confirmation'
 import { useAccountStore } from '@/stores/account'
 import { useCredentialStore } from '@/stores/credential'
@@ -225,6 +228,17 @@ const currentRoundCredits = computed(() => {
 const toolConfirmationPrompt = ref<ToolConfirmationPrompt | null>(null)
 const memoryConfirmationPrompt = ref<MemoryConfirmationPrompt | null>(null)
 const memoryConfirmationLoading = ref(false)
+const memoryPrivacyEnabled = ref(false)
+
+const loadMemoryPrivacyStatus = async () => {
+  try {
+    const status = await getPrivacyStatus()
+    memoryPrivacyEnabled.value = Boolean(status.enabled)
+    setPrivacyEnabled(Boolean(status.enabled))
+  } catch {
+    memoryPrivacyEnabled.value = false
+  }
+}
 // 最近一次用户提问（文本 + 图片）：确认读取机密记忆后自动重发上一问时复用既有发送链路
 const lastUserMessage = ref<{ query: string; image_urls: string[] } | null>(null)
 const scheduleSuggestion = ref<ScheduleSuggestion | null>(null)
@@ -1359,6 +1373,8 @@ const handleSubmit = async () => {
     if (isActiveRound && memoryConfirmationPrompt.value?.status === 'confirmed') {
       memoryConfirmationPrompt.value = null
     }
+    // 小钰可能在本轮调用 account_set_theme：回复结束后同步一次账号主题
+    void refreshThemeFromServer()
   }
 
   // 聊天响应完成后，重新加载消息以确保数据同步
@@ -1448,9 +1464,25 @@ const handleDismissToolConfirmation = () => {
 
 // 允许读取机密记忆：后端写入 30 分钟授权后，用既有发送链路（handleSubmitQuestion
 // → handleSubmit）自动重发上一问，命中同一批记忆时即可直接注入。
-const handleAllowMemoryConfirmation = async () => {
+const handleAllowMemoryConfirmation = async (pin = '') => {
   const prompt = memoryConfirmationPrompt.value
   if (!prompt) return
+
+  // 已设置隐私密码：允许读取机密记忆前必须先验证本人
+  if (memoryPrivacyEnabled.value) {
+    if (!/^\d{6}$/.test(pin.trim())) {
+      Message.warning(t('memoryConfirmation.pinInvalid'))
+      return
+    }
+    try {
+      const verified = await verifyPrivacyPin(pin.trim(), 'secret_reveal')
+      setPrivacyUnlock('secret_reveal', verified.token, verified.expires_at)
+    } catch {
+      Message.error(t('memoryConfirmation.verifyFailed'))
+      return
+    }
+  }
+
   // 与 handleSubmit 同一判定：仅当当前会话仍有活跃轮次时才算「上一问未结束」
   if (shouldBlockSubmit({
     isChatLoading: assistantAgentChatLoading.value,
@@ -1768,6 +1800,7 @@ onMounted(async () => {
   resetOpeningQuestions()
 
   if (isAuthenticated.value) {
+    void loadMemoryPrivacyStatus()
     const handledNewConversation = await handleHomeNewConversationRequest()
     if (!handledNewConversation) {
       await initializeHomeAfterLogin()
@@ -2097,6 +2130,7 @@ onUnmounted(() => {
             :items="memoryConfirmationPrompt.items"
             :status="memoryConfirmationPrompt.status"
             :loading="memoryConfirmationLoading"
+            :require-pin="memoryPrivacyEnabled"
             @allow="handleAllowMemoryConfirmation"
             @deny="handleDenyMemoryConfirmation"
           />

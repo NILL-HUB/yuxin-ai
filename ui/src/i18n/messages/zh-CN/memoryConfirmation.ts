@@ -7,6 +7,11 @@ export default {
   denied: '已拒绝读取',
   needAskAgain: '已允许读取，正在为你重新提问…',
   expired: '确认记录已过期或不存在',
+  pinLabel: '隐私密码',
+  pinPlaceholder: '请输入 6 位隐私密码',
+  pinHint: '已设置隐私密码，允许读取前需要先验证本人。',
+  pinInvalid: '请输入 6 位数字隐私密码',
+  verifyFailed: '隐私密码验证失败，请重试',
   types: {
     email: '邮箱',
     phone: '手机号',

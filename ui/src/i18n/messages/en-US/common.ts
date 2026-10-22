@@ -1,4 +1,13 @@
 export default  {
+    privacyDialog: {
+      title: 'Verify privacy PIN',
+      description: 'This content contains confidential information. Verification reveals only this item.',
+      pinPlaceholder: 'Enter your 6-digit privacy PIN',
+      pinInvalid: 'Enter a 6-digit numeric privacy PIN',
+      verify: 'Verify and reveal',
+      success: 'Verified',
+      failed: 'Verification failed, please try again',
+    },
     duration: {
       seconds: '{value}s',
       minutes: '{value}m',

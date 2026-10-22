@@ -30,6 +30,21 @@ vi.mock('@/services/memory-graph', () => ({
   decayMemory: mocks.decayMemory,
 }))
 
+vi.mock('@/services/privacy', () => ({
+  getPrivacyStatus: vi.fn().mockResolvedValue({
+    enabled: false,
+    pin_set_at: null,
+    locked_until: null,
+  }),
+  verifyPrivacyPin: vi.fn(),
+}))
+
+vi.mock('@/stores/privacy', () => ({
+  getPrivacyToken: () => '',
+  setPrivacyUnlock: vi.fn(),
+  setPrivacyEnabled: vi.fn(),
+}))
+
 vi.mock('@arco-design/web-vue', () => ({
   Message: {
     success: mocks.messageSuccess,
@@ -116,7 +131,6 @@ const renderView = async (graphData: unknown = null) => {
         'icon-edit': { template: '<i />' },
         'icon-delete': { template: '<i />' },
         'icon-minus-circle': { template: '<i />' },
-        MemoryClusterView: true,
         MemoryGraphView: true,
         MemoryNodeDetail: true,
         RecycleBinDeleteModal: true,

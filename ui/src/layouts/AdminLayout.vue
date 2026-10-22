@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminChangePassword, adminLogout } from '@/services/admin-auth'
+import IconYujianwo from '@/components/icons/IconYujianwo.vue'
 import { useAdminStore } from '@/stores/admin'
 import storage from '@/utils/storage'
 
@@ -216,7 +217,7 @@ const handleLogout = async () => {
     <aside class="admin-sidebar">
       <div class="sidebar-header">
         <router-link class="admin-brand" to="/admin">
-          <span class="brand-mark">OA</span>
+          <IconYujianwo type="full" :size="38" class="brand-mark" />
           <span class="brand-text">钰见我Admin</span>
         </router-link>
         <button class="collapse-btn" :title="collapsed ? t('admin.adminLayout.expandSidebar') : t('admin.adminLayout.collapseSidebar')" @click="toggleSidebar">
@@ -350,10 +351,8 @@ const handleLogout = async () => {
   min-width: 38px;
   align-items: center;
   justify-content: center;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #5f8cff, #8f6dff);
-  font-size: 12px;
-  letter-spacing: 0.08em;
+  border-radius: 12px;
+  object-fit: contain;
 }
 
 .brand-text {

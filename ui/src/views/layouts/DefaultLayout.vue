@@ -23,6 +23,8 @@ import { redirectToLogin } from '@/utils/login-redirect'
 
 import IconYujianwo from '@/components/icons/IconYujianwo.vue'
 import ThemeSwitch from '@/components/ThemeSwitch.vue'
+import { syncThemeFromAccount } from '@/theme'
+import { clearPrivacyUnlock, setPrivacyEnabled } from '@/stores/privacy'
 import { useRoute } from 'vue-router'
 import { getUserAvatarUrl } from '@/utils/helper'
 import type { RecentConversation } from '@/models/conversation'
@@ -33,9 +35,9 @@ const SettingModal = defineAsyncComponent(
 
 // 1.定义页面所需数据
 const settingModalVisible = ref(false)
-const settingModalInitialTab = ref<'profile' | 'security' | 'bindings' | 'devices' | 'language'>(
-  'profile',
-)
+const settingModalInitialTab = ref<
+  'profile' | 'security' | 'bindings' | 'devices' | 'language' | 'appearance' | 'privacy'
+>('profile')
 const sidebarCollapsed = ref(false)
 const popoverVisible = ref(false)
 type RecentConversationsPopoverData = {
@@ -148,10 +150,15 @@ watch(
     if (!loggedIn) {
       accountStore.clear()
       membershipSummary.value = null
+      setPrivacyEnabled(false)
+      clearPrivacyUnlock()
       return
     }
     await loadCurrentUser()
     accountStore.update(current_user.value)
+    // 主题随账号跨设备：服务端有值以服务端为准；无值把本地选择上行
+    syncThemeFromAccount(current_user.value.theme)
+    setPrivacyEnabled(Boolean(current_user.value.privacy_enabled))
     loadMembershipBadge()
   },
   { immediate: true },
@@ -233,7 +240,14 @@ const openSettingsFromRoute = () => {
   if (route.query.settings !== 'account') return
 
   const tab = String(route.query.tab || 'profile')
-  if (tab === 'security' || tab === 'bindings' || tab === 'devices' || tab === 'language') {
+  if (
+    tab === 'security' ||
+    tab === 'bindings' ||
+    tab === 'devices' ||
+    tab === 'language' ||
+    tab === 'appearance' ||
+    tab === 'privacy'
+  ) {
     settingModalInitialTab.value = tab
   } else {
     settingModalInitialTab.value = 'profile'
@@ -328,7 +342,7 @@ watch(settingModalVisible, async (visible) => {
             class="h-10 flex items-center justify-between w-full gap-1.5 pb-0"
           >
             <div class="flex items-center justify-start flex-1 min-w-0 overflow-hidden pl-1">
-              <!-- size 是环形图标边长，品牌名文本按比例跟随（不再是位图 logo） -->
+              <!-- size 是篆印图标边长，品牌名文本按比例跟随（矢量印，不再是位图 logo） -->
               <IconYujianwo type="character" :size="28" class="shrink-0" />
             </div>
             <ThemeSwitch class="!h-7 !w-7 !text-[13px]" />

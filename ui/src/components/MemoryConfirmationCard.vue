@@ -6,7 +6,7 @@
  * 后端可直接注入同一批记忆。类型标签走 i18n（memoryConfirmation.types.*），
  * 后端下发的 label 仅作为未知类型的兜底，保证中英文切换一致。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppButton from '@/components/AppButton.vue'
 import AppCard from '@/components/AppCard.vue'
@@ -18,13 +18,16 @@ const props = withDefaults(
     items: MemoryConfirmationItem[]
     status?: MemoryConfirmationStatus
     loading?: boolean
+    /** 已设置隐私密码时：允许读取前必须输入 6 位隐私密码 */
+    requirePin?: boolean
   }>(),
-  { status: 'pending', loading: false },
+  { status: 'pending', loading: false, requirePin: false },
 )
 
-const emit = defineEmits<{ allow: []; deny: [] }>()
+const emit = defineEmits<{ allow: [pin: string]; deny: [] }>()
 
 const { t, te } = useI18n()
+const pin = ref('')
 
 const isDone = computed(() => props.status === 'confirmed' || props.status === 'cancelled')
 
@@ -89,6 +92,18 @@ const itemTypeLabels = (item: MemoryConfirmationItem): string[] => {
       {{ t('memoryConfirmation.denied') }}
     </p>
 
+    <div v-if="!isDone && props.requirePin" class="memory-confirm__pin">
+      <label class="memory-confirm__pin-label">{{ t('memoryConfirmation.pinLabel') }}</label>
+      <a-input-password
+        v-model="pin"
+        :max-length="6"
+        :placeholder="t('memoryConfirmation.pinPlaceholder')"
+        size="small"
+        allow-clear
+      />
+      <p class="memory-confirm__pin-hint">{{ t('memoryConfirmation.pinHint') }}</p>
+    </div>
+
     <div v-if="!isDone" class="memory-confirm__actions">
       <AppButton
         variant="secondary"
@@ -105,7 +120,7 @@ const itemTypeLabels = (item: MemoryConfirmationItem): string[] => {
         :loading="props.loading"
         :disabled="props.loading"
         data-test="memory-allow"
-        @click="emit('allow')"
+        @click="emit('allow', pin.trim())"
       >
         {{ t('memoryConfirmation.allow') }}
       </AppButton>
@@ -168,6 +183,28 @@ const itemTypeLabels = (item: MemoryConfirmationItem): string[] => {
   margin: 0;
   color: var(--aicss-accent-text, var(--aicss-accent));
   font-size: 12px;
+}
+
+.memory-confirm__pin {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px dashed var(--aicss-border-strong);
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: var(--aicss-bg-subtle);
+}
+
+.memory-confirm__pin-label {
+  color: var(--aicss-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.memory-confirm__pin-hint {
+  margin: 0;
+  color: var(--aicss-muted);
+  font-size: 11px;
 }
 
 .memory-confirm__actions {

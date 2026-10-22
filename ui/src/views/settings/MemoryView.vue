@@ -27,6 +27,8 @@ import type {
   MemoryGraphData,
   SkillInfo,
 } from '@/models/memory-graph'
+import { getPrivacyStatus, verifyPrivacyPin } from '@/services/privacy'
+import { getPrivacyToken, setPrivacyEnabled, setPrivacyUnlock } from '@/stores/privacy'
 import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
@@ -34,6 +36,51 @@ const accountStore = useAccountStore()
 
 // 当前用户 ID
 const userId = computed(() => accountStore.account.id || '')
+
+// ============ 隐私锁 ============
+const privacyChecking = ref(true)
+const privacyEnabled = ref(false)
+const memoryUnlocked = ref(false)
+const privacyPin = ref('')
+const privacyUnlocking = ref(false)
+const privacyError = ref('')
+
+const refreshPrivacyState = async () => {
+  privacyChecking.value = true
+  try {
+    const status = await getPrivacyStatus()
+    privacyEnabled.value = Boolean(status.enabled)
+    setPrivacyEnabled(Boolean(status.enabled))
+    memoryUnlocked.value = !privacyEnabled.value || Boolean(getPrivacyToken('memory'))
+  } catch {
+    // 状态查询失败时不阻塞记忆页（失败语义为“未启用”），避免整个页面不可用
+    privacyEnabled.value = false
+    memoryUnlocked.value = true
+  } finally {
+    privacyChecking.value = false
+  }
+}
+
+const handlePrivacyUnlock = async () => {
+  const pin = privacyPin.value.trim()
+  if (!/^\d{6}$/.test(pin)) {
+    privacyError.value = t('memory.graph.privacyPinInvalid')
+    return
+  }
+  privacyUnlocking.value = true
+  privacyError.value = ''
+  try {
+    const result = await verifyPrivacyPin(pin, 'memory')
+    setPrivacyUnlock('memory', result.token, result.expires_at)
+    memoryUnlocked.value = true
+    privacyPin.value = ''
+    await loadGraph()
+  } catch (error) {
+    privacyError.value = getErrorMessage(error, t('memory.graph.privacyUnlockFailed'))
+  } finally {
+    privacyUnlocking.value = false
+  }
+}
 
 // Tab 切换：graph / digest / skills
 const activeTab = ref('graph')
@@ -79,21 +126,11 @@ const decaySaving = ref(false)
 const softDeleteModalVisible = ref(false)
 const softDeleteSaving = ref(false)
 
-// 聚类 chips：后端 memory_type → 前端展示名（与原型"主题聚类"一致）
-const CLUSTER_LABEL: Record<string, string> = {
-  entity: '实体记忆',
-  episode: '情景记忆',
-  event: '事件',
-  preference: '偏好',
-  profile: '个人资料',
-  project: '项目',
-  relationship: '关系',
-  secret: '机密',
-  habit: '习惯',
-  goal: '目标',
-  identity: '身份',
-  capability: '能力',
-  confidential: '机密信息',
+// 聚类 chips：后端 memory_type → i18n 展示名（diary = 短期日记）
+const memoryTypeLabel = (type: string) => {
+  const key = `memory.memoryType.${type}`
+  const translated = t(key)
+  return translated === key ? type : translated
 }
 const clusterChips = computed(() => {
   const list = graphData.value?.clusters ?? []
@@ -101,7 +138,7 @@ const clusterChips = computed(() => {
   const sorted = [...list].sort((a, b) => b.node_count - a.node_count)
   return sorted.map((c) => ({
     type: c.memory_type,
-    label: CLUSTER_LABEL[c.memory_type] || c.memory_type,
+    label: memoryTypeLabel(c.memory_type),
     count: c.node_count,
   }))
 })
@@ -377,9 +414,11 @@ const formatTime = (value?: string) => {
 // account.id 由布局层异步拉取后写入：id 就绪且未加载过 → 自动加载图谱
 watch(
   () => accountStore.account.id,
-  (id) => {
-    if (id && !graphData.value && !graphLoading.value) {
-      loadGraph()
+  async (id) => {
+    if (!id || graphData.value || graphLoading.value) return
+    await refreshPrivacyState()
+    if (memoryUnlocked.value) {
+      await loadGraph()
     }
   },
   { immediate: true },
@@ -389,6 +428,42 @@ watch(
 <template>
   <AppPageScroll class="mem-page" padding="none">
     <div class="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <div v-if="privacyChecking" class="flex min-h-[320px] items-center justify-center">
+        <a-spin :loading="true" />
+      </div>
+
+      <section v-else-if="!memoryUnlocked" class="mem-privacy-gate">
+        <span class="mem-privacy-gate-ico"><icon-safe /></span>
+        <h1 class="mem-title mt-4 text-2xl font-bold">{{ t('memory.graph.privacyLockTitle') }}</h1>
+        <p class="mt-2 max-w-md text-center text-sm text-muted">
+          {{ t('memory.graph.privacyLockDescription') }}
+        </p>
+        <div class="mt-6 w-full max-w-xs">
+          <a-input-password
+            v-model="privacyPin"
+            :placeholder="t('memory.graph.privacyPinPlaceholder')"
+            :max-length="6"
+            size="large"
+            allow-clear
+            @press-enter="handlePrivacyUnlock"
+          />
+          <p v-if="privacyError" class="mt-2 text-xs text-red-600">{{ privacyError }}</p>
+          <button
+            type="button"
+            class="kb-btn kb-btn-primary mt-3 w-full"
+            :class="{ 'is-loading': privacyUnlocking }"
+            :disabled="privacyUnlocking"
+            @click="handlePrivacyUnlock"
+          >
+            {{ privacyUnlocking ? t('memory.graph.privacyUnlocking') : t('memory.graph.privacyUnlockBtn') }}
+          </button>
+          <p class="mt-3 text-center text-xs text-muted">
+            {{ t('memory.graph.privacyLockHint') }}
+          </p>
+        </div>
+      </section>
+
+      <template v-else>
       <!-- ===== 页头区（对齐原型 memory.html） ===== -->
       <header class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
@@ -606,6 +681,8 @@ watch(
         </a-spin>
       </section>
 
+      </template>
+
       <!-- ===== 编辑弹窗 ===== -->
       <a-modal
         v-model:visible="editModalVisible"
@@ -649,6 +726,29 @@ watch(
 .mem-page {
   height: 100%;
   background: var(--aicss-bg);
+}
+.mem-privacy-gate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 520px;
+  padding: 40px 20px;
+  border: 1px solid var(--aicss-border);
+  border-radius: var(--aicss-radius);
+  background: var(--aicss-surface);
+  box-shadow: var(--aicss-shadow-card);
+}
+.mem-privacy-gate-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent);
+  font-size: 28px;
 }
 /* 衬线标题 */
 .mem-title,

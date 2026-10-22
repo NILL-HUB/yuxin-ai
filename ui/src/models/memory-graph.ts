@@ -5,6 +5,8 @@
 // ——实体节点**没有** content 属性，只用 content 渲染会得到空节点（历史缺陷）。
 export type MemoryNode = {
   id: string
+  /** 历史 agent_curated 节点只写 node_id；图谱交互兜底用 */
+  node_id?: string
   memory_type: string
   content: string
   /** 实体节点的名称（如 "GPT"、"杭州"）；情景节点为空 */
@@ -70,6 +72,8 @@ export type RelatedNode = {
 export type MemoryDetail = {
   memory_id: string
   content: string
+  /** 内容为机密记忆（未授权时 content 是打码预览） */
+  has_confidential?: boolean
   /** 实体节点名称；情景节点为空 */
   name?: string
   /** 实体节点描述 */

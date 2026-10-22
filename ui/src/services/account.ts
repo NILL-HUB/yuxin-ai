@@ -14,6 +14,13 @@ export const getCurrentUser = () => {
   return get<GetCurrentUserResponse>(`/account`)
 }
 
+// 更新账号主题（跨设备跟随）
+export const updateTheme = (theme: string) => {
+  return post<BaseResponse<{ theme: string }>>(`/account/theme`, {
+    body: { theme },
+  })
+}
+
 // 修改当前登录账号密码
 export const updatePassword = (current_password: string, new_password: string) => {
   return post<BaseResponse<Record<string, unknown>>>(`/account/password`, {

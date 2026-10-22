@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { YUJIANWO_BRAND_NAME } from '@/config/brand'
+import IconYujianwo from '@/components/icons/IconYujianwo.vue'
 import {
     useDirectRegister,
     usePasswordLogin,
@@ -1237,7 +1238,7 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
     <div :class="['auth-card', props.embedded ? 'auth-card--embedded' : 'auth-card--page']">
       <div class="auth-head">
         <div class="brand-lockup">
-          <span class="brand-mark" aria-hidden="true"></span>
+          <IconYujianwo type="full" :size="30" class="brand-mark" />
           <span class="brand-name">{{ YUJIANWO_BRAND_NAME }}</span>
         </div>
         <p class="auth-subtitle">
@@ -2022,16 +2023,10 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
 }
 
 .brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  background: conic-gradient(
-    from 140deg,
-    var(--aicss-accent),
-    var(--aicss-violet),
-    var(--aicss-accent)
-  );
-  box-shadow: 0 0 18px var(--aicss-accent-soft);
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  object-fit: contain;
 }
 
 .brand-name {

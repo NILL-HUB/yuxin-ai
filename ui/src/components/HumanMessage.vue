@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { Message } from '@arco-design/web-vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { getUserAvatarUrl } from '@/utils/helper'
+import { containsSensitiveText, maskSensitiveText } from '@/utils/sensitive-text'
+import { privacyEnabled } from '@/stores/privacy'
+import PrivacyPinDialog from '@/components/PrivacyPinDialog.vue'
 
 // 1.定义自定义组件所需数据
 const props = defineProps({
@@ -18,6 +22,15 @@ const props = defineProps({
   invoke_from: { type: String, default: '', required: false },
 })
 const { t } = useI18n()
+
+const revealed = ref(false)
+const showPrivacyDialog = ref(false)
+const hasSensitiveContent = computed(
+  () => privacyEnabled.value && containsSensitiveText(props.query),
+)
+const displayQuery = computed(() =>
+  hasSensitiveContent.value && !revealed.value ? maskSensitiveText(props.query) : props.query,
+)
 
 const handleCopyHumanMessage = async () => {
   const imageUrls = props.image_urls.map((image_url) => String(image_url))
@@ -50,8 +63,16 @@ const handleCopyHumanMessage = async () => {
         <div class="flex max-w-full min-w-0 flex-col items-end gap-1">
           <div class="chat-user-message__bubble">
             <a-image v-for="(image_url, idx) in props.image_urls" :key="idx" :src="String(image_url)" />
-            {{ props.query }}
+            {{ displayQuery }}
           </div>
+          <button
+            v-if="hasSensitiveContent && !revealed"
+            type="button"
+            class="chat-user-message__reveal"
+            @click="showPrivacyDialog = true"
+          >
+            {{ t('chat.messages.revealSensitive') }}
+          </button>
           <div class="flex items-center justify-end pr-1">
             <icon-copy
               class="text-subtle cursor-pointer hover:text-muted opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none group-hover:pointer-events-auto"
@@ -63,6 +84,11 @@ const handleCopyHumanMessage = async () => {
       <!-- 右侧头像 -->
       <a-avatar :size="28" shape="circle" class="shrink-0" :image-url="getUserAvatarUrl(props.account?.avatar, props.account?.name)" />
     </div>
+    <PrivacyPinDialog
+      v-model:visible="showPrivacyDialog"
+      scope="secret_reveal"
+      @unlocked="revealed = true"
+    />
   </div>
 </template>
 
@@ -95,5 +121,13 @@ const handleCopyHumanMessage = async () => {
   line-height: 1.66;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.chat-user-message__reveal {
+  border: 0;
+  background: transparent;
+  color: var(--aicss-accent-text);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
 }
 </style>

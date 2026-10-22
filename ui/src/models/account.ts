@@ -49,6 +49,9 @@ export type GetCurrentUserResponse = BaseResponse<{
   last_login_at: number
   created_at: number
   password_set: boolean
+  /** 账号级主题；null 表示从未显式选择过（保留本地缓存） */
+  theme?: 'barbie' | 'barbie-dark' | null
+  privacy_enabled?: boolean
   oauth_bindings: OAuthBindingItem[]
 }>
 

@@ -75,7 +75,8 @@ const buildChartOption = () => {
   }
 
   const nodes = props.subgraph.nodes.map((node: MemoryNode) => ({
-    id: node.id,
+    // 历史数据兜底：早期 agent_curated 节点只有 node_id，没有 id。
+    id: node.id || node.node_id,
     // 实体用 name、情景用 content——只取 content 会让实体节点没有标签
     name: nodeTitle(node),
     // 最小尺寸抬高：力导向布局每次随机，节点过小会导致"点了没点中"的体感（像点不开）
