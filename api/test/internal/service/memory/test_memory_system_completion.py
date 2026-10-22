@@ -388,3 +388,52 @@ class TestBehaviorDigest:
         result = engine._phase_behavior_digest("admin:" + str(uuid4()))
 
         assert result == {"count": 0, "behaviors_written": 0}
+
+
+# =========================================================
+# 巩固：边权重为 null 时不得丢边（历史缺陷）
+# =========================================================
+
+class TestEdgeNullTolerance:
+    def test_query_user_edges_tolerates_null_fields(self):
+        from internal.service.memory.consolidation_engine import ConsolidationEngine
+
+        class _Result:
+            def __iter__(self):
+                return iter(
+                    [
+                        {
+                            "edge_id": str(uuid4()),
+                            "source_id": str(uuid4()),
+                            "target_id": str(uuid4()),
+                            "relation_type": None,
+                            "weight": None,
+                            "created_at": None,
+                            "last_accessed_at": None,
+                            "access_count": None,
+                            "cooccurrence_count": None,
+                        }
+                    ]
+                )
+
+        class _Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def run(self, *args, **kwargs):
+                return _Result()
+
+        class _Driver:
+            def session(self):
+                return _Session()
+
+        engine = ConsolidationEngine(neo4j_driver=_Driver())
+        edges = engine._query_user_edges(_Driver(), "ce9a8cd1-3481-42a0-b808-91cd7de3d474")
+
+        assert len(edges) == 1
+        assert edges[0].weight == 1.0
+        assert edges[0].relation_type == "RELATED"
+        assert edges[0].access_count == 0

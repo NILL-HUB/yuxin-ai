@@ -1098,12 +1098,14 @@ class ConsolidationEngine:
                         edge_id=record.get("edge_id") or uuid4(),
                         source_id=record.get("source_id"),
                         target_id=record.get("target_id"),
-                        relation_type=record.get("relation_type", "RELATED"),
-                        weight=float(record.get("weight", 1.0)),
+                        relation_type=record.get("relation_type") or "RELATED",
+                        # Neo4j 的 null 会让 .get(key, default) 仍返回 None，
+                        # float(None)/int(None) 抛错 → 整条边被丢弃（历史缺陷）。
+                        weight=float(record.get("weight") or 1.0),
                         created_at=record.get("created_at") or datetime.now(UTC),
                         last_accessed_at=record.get("last_accessed_at") or datetime.now(UTC),
-                        access_count=int(record.get("access_count", 0)),
-                        cooccurrence_count=int(record.get("cooccurrence_count", 0)),
+                        access_count=int(record.get("access_count") or 0),
+                        cooccurrence_count=int(record.get("cooccurrence_count") or 0),
                     )
                     edges.append(edge)
                 except Exception:
