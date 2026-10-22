@@ -1,0 +1,92 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+
+import ChatNarration from '@/components/chat/ChatNarration.vue'
+import type { ProgressEntry } from '@/views/shared/chat-progress'
+import type { TaskProgressPayload } from '@/views/shared/chat-stream'
+
+const entry = (
+  narration: NonNullable<TaskProgressPayload['narration']>,
+  position = 0,
+): ProgressEntry => ({
+  key: `k-${position}`,
+  position,
+  payload: {
+    stage: String(narration.kind || 'thought'),
+    status: String(narration.status || 'success'),
+    event_id: `e-${position}`,
+    narration,
+  } as ProgressEntry['payload'],
+})
+
+describe('ChatNarration', () => {
+  it('renders first-person thought, memory, plan and tool lines', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry({ kind: 'thought', status: 'success', text: '先确认一下你的偏好' }, 0),
+          entry(
+            { kind: 'memory', status: 'success', memory_items: ['偏好用终端和搜索'] },
+            1,
+          ),
+          entry({ kind: 'plan', status: 'success', steps: ['查资料', '整理结果'] }, 2),
+          entry(
+            { kind: 'tool', status: 'success', tool_label: '联网搜索', summary: '找到 3 条结果' },
+            3,
+          ),
+        ],
+      },
+    })
+
+    expect(wrapper.get('[data-test="chat-narration"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('我记得你之前提到过：偏好用终端和搜索')
+    expect(wrapper.text()).toContain('我打算分 2 步来做')
+    expect(wrapper.text()).toContain('我用了联网搜索，找到 3 条结果')
+    expect(wrapper.text()).toContain('思考')
+    expect(wrapper.text()).toContain('记忆')
+    expect(wrapper.text()).toContain('汇报')
+  })
+
+  it('renders tool and memory confirmation asks as narration beats', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry({ kind: 'ask', status: 'pending', ask_kind: 'tool' }, 0),
+          entry({ kind: 'ask', status: 'pending', ask_kind: 'memory', count: 2 }, 1),
+        ],
+      },
+    })
+    expect(wrapper.text()).toContain('这里需要你确认一下')
+    expect(wrapper.text()).toContain('是否允许我读取这 2 条机密记忆')
+    expect(wrapper.text()).toContain('确认')
+  })
+
+  it('shows the latest lines and can expand the full process', async () => {
+    const entries = Array.from({ length: 7 }, (_, index) =>
+      entry({ kind: 'thought', status: 'success', text: `第 ${index + 1} 步` }, index),
+    )
+    const wrapper = mount(ChatNarration, { props: { entries } })
+
+    expect(wrapper.findAll('.chat-narration__line')).toHaveLength(4)
+    expect(wrapper.text()).not.toContain('第 1 步')
+    const toggle = wrapper.get('.chat-narration__toggle')
+    await toggle.trigger('click')
+    expect(wrapper.findAll('.chat-narration__line')).toHaveLength(7)
+    expect(wrapper.text()).toContain('第 1 步')
+  })
+
+  it('renders nothing without narration facts', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          {
+            key: 'legacy',
+            position: 0,
+            payload: { stage: 'tool', status: 'success', event_id: 'legacy' } as ProgressEntry['payload'],
+          },
+        ],
+      },
+    })
+    expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(false)
+  })
+})

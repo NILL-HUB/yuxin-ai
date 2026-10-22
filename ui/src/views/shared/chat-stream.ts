@@ -127,6 +127,9 @@ export type TaskProgressPayload = {
     type?: string
     platform?: string
     platform_name?: string
+    question?: string
+    options?: string[]
+    allow_free_text?: boolean
   }
   /** 工具声明的「可视化作业面」（如出片草稿）→ 打开右侧工作台对应作业面 */
   workbench?: {
@@ -140,6 +143,29 @@ export type TaskProgressPayload = {
   }
   /** 工具声明的「磁盘作业面板」（清理 / 软件搬家 / 磁盘整理）→ 对话内渲染现状 + 操作卡 */
   disk_card?: DiskCardPayload
+  /** 用户面「活人感」叙述：思考/记忆/计划/执行/汇报 的结构化事实，前端按语言模板口语化 */
+  narration?: {
+    kind?: string
+    status?: string
+    tool_label?: string
+    summary?: string
+    steps?: string[]
+    memory_items?: string[]
+    agent_name?: string
+    agent_count?: number
+    agent_names?: string[]
+    text?: string
+    /** ask 叙述的来源：tool=高风险工具确认；memory=机密记忆读取确认 */
+    ask_kind?: string
+    count?: number
+    /** 异步摘要的单调版本号：只接受更高版本，避免旧摘要覆盖新摘要 */
+    revision?: number
+    /** 叙述来源：model / template / async_summary */
+    source?: string
+    /** ask_kind=clarify 时的提问与选项 */
+    question?: string
+    options?: string[]
+  }
 }
 
 /** 磁盘卡的一行（清理分类 / 搬家候选程序 / 卷 / 记录，按 kind 取用不同字段）。 */
@@ -422,6 +448,41 @@ const upsertThought = (
   }
 }
 
+const appendAskNarration = (
+  thoughts: ChatThought[],
+  nextState: StreamState,
+  key: string,
+  narration: Record<string, unknown>,
+) => {
+  const id = `ask:${key}`
+  const eventId = id
+  const progress = {
+    stage: 'ask',
+    status: 'pending',
+    event_id: eventId,
+    narration: { kind: 'ask', status: 'pending', ...narration },
+  }
+  const existing = thoughts.find(
+    (item) => item.id === id && item.event === QueueEvent.agentProgress,
+  )
+  if (existing) {
+    existing.tool_input = { progress }
+    return
+  }
+  nextState.position += 1
+  thoughts.push({
+    id,
+    position: nextState.position,
+    event: QueueEvent.agentProgress,
+    thought: '',
+    observation: '',
+    tool: '',
+    tool_input: { progress },
+    latency: 0,
+    created_at: 0,
+  })
+}
+
 export const applyChatStreamEvent = (
   message: StreamMessage,
   eventResponse: StreamEventResponse,
@@ -581,12 +642,24 @@ export const applyChatStreamEvent = (
       rollback_strategy: String(data.rollback_strategy ?? ''),
       audit_hint: String(data.audit_hint ?? ''),
     } as ToolConfirmationPrompt
+    appendAskNarration(thoughts, nextState, String(nextState.toolConfirmationPrompt?.id || 'tool'), {
+      ask_kind: 'tool',
+    })
     return { state: nextState, didUpdate: true }
   } else if (event === QueueEvent.memoryConfirmationRequired) {
     // 机密记忆确认卡片：payload 由后端 confirmation_payload() 单点定义，
     // 用户端与管理端同形（confirmation_id / items / count）。
     nextState.memoryConfirmationPrompt = normalizeMemoryConfirmationPrompt(
       data as unknown as Record<string, unknown>,
+    )
+    appendAskNarration(
+      thoughts,
+      nextState,
+      String(nextState.memoryConfirmationPrompt?.confirmation_id || 'memory'),
+      {
+        ask_kind: 'memory',
+        count: Number(nextState.memoryConfirmationPrompt?.count || 0),
+      },
     )
     return { state: nextState, didUpdate: true }
   } else {

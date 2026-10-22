@@ -69,6 +69,7 @@ _INTERNAL_TOOL_LABELS: dict[str, str] = {
     "dataset_retrieval": "知识库检索",
     "recall_dataset": "知识库检索",
     "request_more_tools": "申请补充工具",
+    "request_clarification": "向你确认",
     "os_file_task": "本机文件操作",
     "os_snapshot": "系统快照",
     "os_workspace_scope": "工作区授权",
@@ -82,6 +83,7 @@ _FALLBACK_TOOL_LABEL = "工具"
 class ProgressStage(str, Enum):
     """用户进度阶段。"""
 
+    THOUGHT = "thought"  # 本轮思考/汇报（模型前言或推理摘要）
     PLAN = "plan"  # 任务拆解/步骤梳理
     DISPATCH = "dispatch"  # 多智能体派发
     TOOL = "tool"  # 单步工具执行
@@ -466,17 +468,30 @@ def build_tool_display_payload(
         if ok is False and error:
             summary = f"操作失败：{error}"
         elif ok is True:
-            summary = "操作完成"
+            # 文件类工具通常自带可读结果（如「已写入 weather.txt」），优先用它；
+            # 没有时才回退到泛化的「操作完成」，让叙述有具体内容。
+            detail = _first_meaningful_line(
+                payload.get("summary") or payload.get("message") or payload.get("text")
+            )
+            summary = detail or "操作完成"
         return _display_fields(tool_kind=kind, summary=_truncate_text(summary, _SUMMARY_MAX_CHARS))
 
     if ok is False and error:
         summary = f"失败：{error}"
     else:
         summary = ""
-        for key in ("summary", "message", "text", "output", "result"):
+        for key in ("summary", "message", "text", "output", "result", "content", "answer"):
             summary = _first_meaningful_line(payload.get(key))
             if summary:
                 break
+        # 天气/列表型工具通常返回 {"forecasts": [...], "data": [...]}，
+        # 没有 summary/message；至少给一句「返回 N 条结果」，别让叙述卡在空摘要。
+        if not summary:
+            for key in ("forecasts", "data", "items", "list"):
+                value = payload.get(key)
+                if isinstance(value, list) and value:
+                    summary = f"返回 {len(value)} 条结果"
+                    break
     return _display_fields(tool_kind=kind, summary=_truncate_text(summary, _SUMMARY_MAX_CHARS))
 
 
@@ -506,6 +521,175 @@ def normalize_plan_steps(todos: Any) -> list[dict[str, Any]]:
     return steps
 
 
+def _truncate_narration_text(value: Any, limit: int = 120) -> str:
+    """思考/记忆叙述只保留一句可读文本：去 Markdown 代码块、折叠空白、截断。"""
+    text = str(value or "")
+    if not text:
+        return ""
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"`[^`]*`", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[: max(int(limit), 1)].strip()
+
+
+def extract_memory_items(memory_text: Any, *, limit: int = 2, item_limit: int = 80) -> list[str]:
+    """把注入用的 user_memory 文本拆成 1~2 条可展示的记忆摘要。
+
+    用户面只展示「我记得你...」的具体内容，不展示整段系统注入文本；
+    截图/日志里也不能出现身份证/手机号等原文，统一走 ``redacted_preview``。
+    """
+    text = str(memory_text or "").strip()
+    if not text:
+        return []
+    try:
+        from internal.service.memory.sensitivity import redacted_preview
+    except Exception:
+        def redacted_preview(value: str, limit: int = 80) -> str:
+            return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+    bullet_items: list[str] = []
+    plain_items: list[str] = []
+    # 摘要块可能是多行，也可能是用「。」「；」拼成的一段；两种都拆。
+    chunks = re.split(r"[\n\r。；;]+", text)
+    for raw in chunks:
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        is_bullet = line.startswith(("-", "•", "*"))
+        line = line.lstrip("-•* \t").strip()
+        if len(line) < 6:
+            continue
+        # 摘要常见的标题/占位行不是「用户偏好」，不要拿它们冒充记忆。
+        if line.startswith(("【", "==", "#", "更新时间", "更新：", "用户记忆摘要")):
+            continue
+        if line.startswith("暂无"):
+            continue
+        preview = redacted_preview(line, item_limit).strip()
+        if not preview:
+            continue
+        target = bullet_items if is_bullet else plain_items
+        if preview not in target:
+            target.append(preview)
+    items = bullet_items + [item for item in plain_items if item not in bullet_items]
+    return items[:limit]
+
+
+def build_narration_cue(
+    reasoning_parts: Optional[list[str]],
+    text_parts: Optional[list[str]],
+    *,
+    limit: int = 160,
+) -> str:
+    """从模型前言/推理摘要里提取一句可展示的「思考线索」。
+
+    优先级：模型对用户说的前言（通常就是「让我先查一下…」）> 推理摘要。
+    推理摘要只在含中文时使用（避免把英文 CoT 原样甩给用户）；JSON/代码块直接跳过。
+    """
+    for parts, require_cjk in ((text_parts, False), (reasoning_parts, True)):
+        if not parts:
+            continue
+        raw = _truncate_narration_text("".join(str(part or "") for part in parts), 500)
+        if not raw:
+            continue
+        if raw.lstrip().startswith(("{", "[")):
+            continue
+        if require_cjk and not _CJK_RE.search(raw):
+            continue
+        sentences = [item.strip() for item in re.split(r"(?<=[。！？!?])\s*", raw) if item.strip()]
+        cue = " ".join(sentences[-2:]) if sentences else raw
+        cue = _truncate_narration_text(cue, limit)
+        if cue:
+            return cue
+    return ""
+
+
+def _derive_narration(
+    *,
+    stage: str,
+    status: str,
+    tool_label: str = "",
+    summary: str = "",
+    steps: Optional[list[dict[str, Any]]] = None,
+    memory_items: Optional[list[str]] = None,
+    agents: Optional[list[dict[str, Any]]] = None,
+    agent_name: str = "",
+    text: str = "",
+    user_action: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """按阶段派生一条**结构化**叙述（前端负责按语言模板口语化）。
+
+    为什么结构化而不是后端直接拼中文：用户面有 zh-CN / en-US 两套文案，
+    后端拼死中文会让英文界面出现中文；这里只给事实字段，前端用 i18n 组织
+    「我想了一下 / 我记得你 / 我用了...」。
+    """
+    stage_value = str(stage or "")
+    status_value = str(status or "")
+    if stage_value == ProgressStage.THOUGHT.value:
+        return {
+            "kind": "thought",
+            "status": status_value,
+            "text": _truncate_narration_text(text, 160),
+        }
+    if stage_value == ProgressStage.MEMORY.value:
+        items = [str(item).strip() for item in (memory_items or []) if str(item).strip()]
+        if not items:
+            return None
+        return {"kind": "memory", "status": status_value, "memory_items": items[:2]}
+    if stage_value == ProgressStage.PLAN.value:
+        step_texts = [
+            _truncate_narration_text(step.get("text"), 80)
+            for step in (steps or [])
+            if isinstance(step, dict) and _truncate_narration_text(step.get("text"), 80)
+        ]
+        if not step_texts:
+            return None
+        return {"kind": "plan", "status": status_value, "steps": step_texts[:6]}
+    if stage_value == ProgressStage.DISPATCH.value:
+        names = [
+            str(agent.get("name") or "").strip()
+            for agent in (agents or [])
+            if isinstance(agent, dict) and str(agent.get("name") or "").strip()
+        ]
+        return {
+            "kind": "dispatch",
+            "status": status_value,
+            "agent_count": len(agents or []),
+            "agent_names": names[:6],
+        }
+    if stage_value == ProgressStage.AGENT.value:
+        if not agent_name:
+            return None
+        return {"kind": "agent", "status": status_value, "agent_name": agent_name}
+    if stage_value in {ProgressStage.TOOL.value, ProgressStage.SUBAGENT.value}:
+        if isinstance(user_action, dict):
+            action_type = str(user_action.get("type") or "").strip()
+            if action_type == "clarify":
+                return {
+                    "kind": "ask",
+                    "status": status_value,
+                    "ask_kind": "clarify",
+                    "question": _truncate_narration_text(user_action.get("question"), 160),
+                    "options": [
+                        _truncate_narration_text(item, 60)
+                        for item in (user_action.get("options") or [])
+                        if str(item or "").strip()
+                    ][:4],
+                }
+            if action_type == "platform_login":
+                return {
+                    "kind": "ask",
+                    "status": status_value,
+                    "ask_kind": "action",
+                }
+        return {
+            "kind": "tool",
+            "status": status_value,
+            "tool_label": tool_label or "",
+            "summary": _truncate_narration_text(summary, 120),
+        }
+    return None
+
+
 def build_progress_thought(
     *,
     task_id: UUID,
@@ -519,6 +703,8 @@ def build_progress_thought(
     agent_name: str = "",
     steps: Optional[list[dict[str, Any]]] = None,
     agents: Optional[list[dict[str, Any]]] = None,
+    memory_items: Optional[list[str]] = None,
+    narration: Optional[dict[str, Any]] = None,
     reason: str = "",
     text: str = "",
     duration_ms: int = 0,
@@ -625,6 +811,25 @@ def build_progress_thought(
         progress["workbench"] = workbench
     if isinstance(disk_card, dict) and str(disk_card.get("kind") or "").strip():
         progress["disk_card"] = disk_card
+
+    # 用户面「活人感」叙述：思考/记忆/计划/执行/汇报 的结构化叙述。
+    # 前端按 zh/en 文案模板组织成第一人称口语，不把 JSON/工具参数直接甩给用户。
+    stage_value = str(getattr(stage, "value", stage))
+    status_value = str(getattr(status, "value", status))
+    narration_payload = narration if isinstance(narration, dict) and narration else _derive_narration(
+        stage=stage_value,
+        status=status_value,
+        tool_label=label,
+        summary=summary,
+        steps=steps,
+        memory_items=memory_items,
+        agents=agents,
+        agent_name=agent_name,
+        text=text,
+        user_action=user_action,
+    )
+    if narration_payload:
+        progress["narration"] = narration_payload
 
     return AgentThought(
         id=thought_id,
@@ -783,18 +988,77 @@ def build_agent_progress_thought(
     )
 
 
+def resolve_thought_event_id(task_id: UUID) -> UUID:
+    """本轮「思考/汇报」叙述的稳定事件 id（同一任务多次 LLM 迭代原地更新一行）。"""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"thought:{task_id}")
+
+
+def build_thought_progress_thought(
+    *,
+    task_id: UUID,
+    event_id: Optional[UUID] = None,
+    status: ProgressStatus | str = ProgressStatus.RUNNING,
+    text: str = "",
+    partial: bool = False,
+    tool_label: str = "",
+    revision: int = 0,
+    source: str = "",
+) -> AgentThought:
+    """本轮思考/汇报叙述（第一人称口语由前端模板组织）。
+
+    ``partial=True`` 用于「我正在想…」的瞬时帧：只服务实时 SSE，不落库；
+    流结束后的 success 帧带模型前言/推理摘要，会落库供刷新后回放。
+    ``tool_label``：没有模型前言/推理时，用首个待执行工具生成
+    「我准备用…」模板句（0 额外调用）。``revision``：异步摘要的单调版本号，
+    前端只接受更高版本，避免先发后至的旧摘要覆盖新摘要。
+    """
+    status_value = str(getattr(status, "value", status))
+    narration = {
+        "kind": "thought",
+        "status": status_value,
+        "text": _truncate_narration_text(text, 160),
+    }
+    if tool_label:
+        narration["tool_label"] = str(tool_label)
+    if revision:
+        narration["revision"] = int(revision)
+    if source:
+        narration["source"] = str(source)
+    return build_progress_thought(
+        task_id=task_id,
+        event_id=event_id or resolve_thought_event_id(task_id),
+        stage=ProgressStage.THOUGHT,
+        status=status,
+        text=_truncate_narration_text(text, 160),
+        narration=narration,
+        partial=partial,
+    )
+
+
 def build_memory_progress_thought(
     *,
     task_id: UUID,
     event_id: Optional[UUID] = None,
     status: ProgressStatus | str = ProgressStatus.SUCCESS,
+    memory_text: str = "",
+    long_term_memory: str = "",
 ) -> AgentThought:
-    """记忆召回进度。"""
+    """记忆召回进度 + 具体「我记得你…」条目。
+
+    ``memory_text`` 是注入模型的 user_memory 原文；这里只抽取 1~2 条可读摘要
+    （已脱敏/截断）供前端展示，绝不把整段系统注入文本或 PII 原文带到用户面。
+    没有可展示条目时仍发事件（前端据此显示通用回忆状态），但 narration 不生成，
+    避免编造“我记得”的内容。
+    """
+    items = extract_memory_items(memory_text)
+    if not items and long_term_memory:
+        items = extract_memory_items(long_term_memory, limit=1)
     return build_progress_thought(
         task_id=task_id,
         event_id=event_id,
         stage=ProgressStage.MEMORY,
         status=status,
+        memory_items=items,
     )
 
 

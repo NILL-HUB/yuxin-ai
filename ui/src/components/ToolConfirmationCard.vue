@@ -60,6 +60,25 @@ const statusLabel = computed(() => {
   return t('toolConfirmation.pending')
 })
 
+const RISK_LABEL_KEYS: Record<string, string> = {
+  low: 'toolConfirmation.riskLow',
+  medium: 'toolConfirmation.riskMedium',
+  high: 'toolConfirmation.riskHigh',
+  sensitive: 'toolConfirmation.riskSensitive',
+  dangerous: 'toolConfirmation.riskDangerous',
+}
+
+const riskLabel = computed(
+  () => t(RISK_LABEL_KEYS[String(props.prompt.risk_level || 'low')] || 'toolConfirmation.riskLow'),
+)
+
+/** 确认前是「我准备这样做」，确认后同一字段被回填为执行结果。 */
+const summaryLabel = computed(() => {
+  if (props.prompt.status === 'confirmed') return t('toolConfirmation.executionResult')
+  if (props.prompt.status === 'cancelled') return t('toolConfirmation.cancelled')
+  return t('toolConfirmation.plan')
+})
+
 const optionalMetaRows = computed(() => {
   const rows: { label: string; value: string }[] = []
   if (props.prompt.target_system) {
@@ -109,11 +128,17 @@ const handleCancel = () => emit('cancel', props.prompt.id)
       <span class="aicss-tool-confirm__title">{{ t('toolConfirmation.title') }}</span>
       <span class="aicss-tool-confirm__risk">
         <span class="aicss-tool-confirm__risk-label">{{ t('toolConfirmation.riskLevel') }}</span>
-        <span class="aicss-tool-confirm__risk-value">{{ props.prompt.risk_level }}</span>
+        <span class="aicss-tool-confirm__risk-value">{{ riskLabel }}</span>
       </span>
     </div>
 
-    <div class="aicss-tool-confirm__tool">{{ props.prompt.tool_name }}</div>
+    <div class="aicss-tool-confirm__summary">
+      <div class="aicss-tool-confirm__summary-label">{{ summaryLabel }}</div>
+      <div class="aicss-tool-confirm__summary-text">
+        {{ props.prompt.execution_summary || t('toolConfirmation.defaultDescription') }}
+      </div>
+    </div>
+
     <div class="aicss-tool-confirm__cost">
       <span class="aicss-tool-confirm__cost-value">{{ props.prompt.spent_credits }}</span>
       <span>{{ t('billing.usage.unit') }}</span>
@@ -127,20 +152,19 @@ const handleCancel = () => emit('cancel', props.prompt.id)
       </div>
     </dl>
 
-    <div v-if="inputRows.length > 0" class="aicss-tool-confirm__input-label">
-      {{ t('toolConfirmation.toolInput') }}
-    </div>
-    <div v-if="inputRows.length > 0" class="aicss-tool-confirm__input-rows">
-      <div v-for="row in inputRows" :key="row.key" class="aicss-tool-confirm__input-row">
-        <span class="aicss-tool-confirm__input-key">{{ row.key }}</span>
-        <span class="aicss-tool-confirm__input-value">{{ row.value }}</span>
+    <details class="aicss-tool-confirm__details">
+      <summary>{{ t('toolConfirmation.technicalDetails') }}</summary>
+      <div class="aicss-tool-confirm__tool">{{ props.prompt.tool_name }}</div>
+      <div v-if="inputRows.length > 0" class="aicss-tool-confirm__input-label">
+        {{ t('toolConfirmation.toolInput') }}
       </div>
-    </div>
-
-    <div v-if="props.prompt.execution_summary" class="aicss-tool-confirm__result">
-      <div class="aicss-tool-confirm__result-label">{{ t('toolConfirmation.executionResult') }}</div>
-      <pre class="aicss-tool-confirm__result-text">{{ props.prompt.execution_summary }}</pre>
-    </div>
+      <div v-if="inputRows.length > 0" class="aicss-tool-confirm__input-rows">
+        <div v-for="row in inputRows" :key="row.key" class="aicss-tool-confirm__input-row">
+          <span class="aicss-tool-confirm__input-key">{{ row.key }}</span>
+          <span class="aicss-tool-confirm__input-value">{{ row.value }}</span>
+        </div>
+      </div>
+    </details>
 
     <div v-if="!isDone" class="aicss-tool-confirm__actions">
       <button ref="cancelButtonRef" type="button" class="aicss-btn aicss-btn--secondary" data-test="tool-cancel" @click="handleCancel">
@@ -235,6 +259,25 @@ const handleCancel = () => emit('cancel', props.prompt.id)
   overflow-wrap: anywhere;
 }
 
+.aicss-tool-confirm__summary {
+  margin: 10px 0 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--aicss-surface-2);
+}
+
+.aicss-tool-confirm__summary-label {
+  margin-bottom: 4px;
+  color: var(--aicss-muted);
+  font-size: 12px;
+}
+
+.aicss-tool-confirm__summary-text {
+  color: var(--aicss-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .aicss-tool-confirm__cost {
   margin-bottom: 12px;
   color: var(--aicss-muted);
@@ -324,30 +367,19 @@ const handleCancel = () => emit('cancel', props.prompt.id)
   word-break: break-word;
 }
 
-.aicss-tool-confirm__result {
-  margin-bottom: 14px;
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--aicss-success-soft, #e8ffea);
-  border: 1px solid var(--aicss-success, #00b42a);
-}
-
-.aicss-tool-confirm__result-label {
-  margin-bottom: 6px;
-  color: var(--aicss-text);
-  font-weight: 650;
-}
-
-.aicss-tool-confirm__result-text {
-  margin: 0;
-  max-height: 240px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--aicss-text-2);
-  font-family: var(--aicss-mono);
+.aicss-tool-confirm__details {
+  margin-bottom: 12px;
+  color: var(--aicss-muted);
   font-size: 12px;
-  line-height: 1.55;
+}
+
+.aicss-tool-confirm__details summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.aicss-tool-confirm__details .aicss-tool-confirm__tool {
+  margin-top: 8px;
 }
 
 .aicss-tool-confirm__actions {

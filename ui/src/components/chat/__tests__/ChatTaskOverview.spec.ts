@@ -35,10 +35,10 @@ describe('ChatTaskOverview', () => {
         ],
       },
     })
-    expect(wrapper.text()).toContain('小钰正在执行任务')
-    expect(wrapper.text()).toContain('1 项进行中')
-    expect(wrapper.text()).toContain('1 个子代理运行中')
-    expect(wrapper.text()).toContain('步骤 1/2')
+    expect(wrapper.text()).toContain('我正在帮你处理')
+    expect(wrapper.text()).toContain('正在用 1 个工具')
+    expect(wrapper.text()).toContain('1 个帮手在并行处理')
+    expect(wrapper.text()).toContain('已完成 1/2 步')
   })
 
   it('summarizes finished tasks with failures', () => {
@@ -50,8 +50,37 @@ describe('ChatTaskOverview', () => {
         ],
       },
     })
-    expect(wrapper.text()).toContain('任务已结束')
-    expect(wrapper.text()).toContain('1 项失败')
+    expect(wrapper.text()).toContain('处理完了')
+    expect(wrapper.text()).toContain('有 1 项没成功')
+  })
+
+
+  it('renders nothing when only memory/thought narration exists', () => {
+    const wrapper = mount(ChatTaskOverview, {
+      props: {
+        entries: [
+          entry(
+            {
+              stage: 'memory',
+              status: 'success',
+              event_id: 'm1',
+              narration: { kind: 'memory', status: 'success', memory_items: ['偏好用终端'] },
+            },
+            0,
+          ),
+          entry(
+            {
+              stage: 'thought',
+              status: 'success',
+              event_id: 't1',
+              narration: { kind: 'thought', status: 'success', text: '先确认偏好' },
+            },
+            1,
+          ),
+        ],
+      },
+    })
+    expect(wrapper.find('[data-test="chat-task-overview"]').exists()).toBe(false)
   })
 
   it('renders nothing when there is no progress', () => {

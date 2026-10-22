@@ -46,6 +46,13 @@ export const mergeProgressPayload = (
       if (previousValue !== undefined) merged[key] = previousValue as never
     }
   }
+  // 异步思考摘要可能先发后至：同一 event_id 只接受 revision 更高的叙述，
+  // 避免旧摘要覆盖新摘要（主链路的 running/success revision=0）。
+  const previousRevision = Number(previous.narration?.revision || 0)
+  const nextRevision = Number(next.narration?.revision || 0)
+  if (next.narration && previousRevision > nextRevision) {
+    merged.narration = previous.narration
+  }
   return merged
 }
 

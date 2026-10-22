@@ -141,6 +141,37 @@ class TestAssistantAgentService:
             public_agent_a2a_service=None,
         )
 
+    def test_reject_or_confirm_clarification_emits_structured_ask(self):
+        service = self._build_service()
+        message_id = uuid4()
+        conversation_id = uuid4()
+        thoughts = []
+
+        events = list(
+            service._stream_reject_or_confirm(
+                {
+                    "intent": "send_document",
+                    "task_plan_summary": {
+                        "clarification_question": "这份文档要发给哪个客户？",
+                    },
+                },
+                message_id=message_id,
+                conversation_id=conversation_id,
+                thoughts_out=thoughts,
+            )
+        )
+
+        assert len(events) == 2
+        assert events[0].startswith(f"event: {QueueEvent.AGENT_MESSAGE.value}")
+        assert events[1].startswith(f"event: {QueueEvent.AGENT_PROGRESS.value}")
+        progress_payload = json.loads(events[1].split("data:", 1)[1].strip())
+        progress = progress_payload["tool_input"]["progress"]
+        assert progress["user_action"]["type"] == "clarify"
+        assert progress["user_action"]["question"] == "这份文档要发给哪个客户？"
+        assert progress["narration"]["ask_kind"] == "clarify"
+        assert len(thoughts) == 2
+        assert thoughts[1].event == QueueEvent.AGENT_PROGRESS
+
     def test_schedule_introduction_prewarm_should_skip_in_testing_mode(
         self, app, monkeypatch
     ):
@@ -1052,6 +1083,7 @@ class TestAssistantAgentService:
             "create-goal-tool",
             "list-goals-tool",
             "update-goal-progress-tool",
+            "request_clarification",
         ]
 
     def test_build_assistant_runtime_tools_should_skip_create_app_for_schedule(self, monkeypatch):
@@ -1525,6 +1557,7 @@ class TestAssistantAgentService:
             "create-goal-tool",
             "list-goals-tool",
             "update-goal-progress-tool",
+            "request_clarification",
         ]
         assert executor_capture["kwargs"]["history"] == ["历史消息"]
         assert len(events) == 4
@@ -2030,6 +2063,7 @@ class TestAssistantAgentService:
             "create-goal-tool",
             "list-goals-tool",
             "update-goal-progress-tool",
+            "request_clarification",
         ]
         assert save_payload["agent_thoughts"] == []
 
@@ -2249,6 +2283,7 @@ class TestAssistantAgentService:
             "create-goal-tool",
             "list-goals-tool",
             "update-goal-progress-tool",
+            "request_clarification",
         ]
 
     def test_generate_introduction_should_skip_empty_chunks(self, monkeypatch):

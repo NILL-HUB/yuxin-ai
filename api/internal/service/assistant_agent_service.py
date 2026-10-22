@@ -567,15 +567,23 @@ class AssistantAgentService(BaseService):
         }
         yield f"event: error\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
 
-    def _stream_reject_or_confirm(self, routing_decision):
+    def _stream_reject_or_confirm(self, routing_decision, *, message_id="", conversation_id="", thoughts_out=None):
         """reject_or_confirm：输出拒绝原因或澄清问题，并**终止执行**（不再落到单智能体）。
 
         历史缺陷：该分支仅打印 warning 后仍继续执行，等于指挥官拒绝/需澄清的决策不生效。
+        现在若是指挥官要求澄清（clarification_question），除了正文，还会补一条
+        结构化 ``user_action.type=clarify`` 进度，前端渲染成可回复的提问卡。
         """
         import json
+        import uuid
+
+        from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+        from internal.core.agent.user_progress import build_tool_progress_thought
+
         summary = (routing_decision or {}).get("task_plan_summary") or {}
+        question = str(summary.get("clarification_question") or "").strip()
         text = (
-            summary.get("clarification_question")
+            question
             or summary.get("reject_reason")
             or (routing_decision or {}).get("reason")
             or "该请求需要你确认或补充信息后才能执行，请调整后重试。"
@@ -583,11 +591,59 @@ class AssistantAgentService(BaseService):
         payload = {
             "answer": text,
             "thought": "",
-            "id": "",
-            "conversation_id": "",
-            "message_id": "",
+            "id": str(message_id or ""),
+            "conversation_id": str(conversation_id or ""),
+            "message_id": str(message_id or ""),
         }
         yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        if question and message_id:
+            ask_thought = build_tool_progress_thought(
+                task_id=message_id,
+                event_id=uuid.uuid4(),
+                tool_name="request_clarification",
+                tool=None,
+                status="success",
+                user_action={
+                    "type": "clarify",
+                    "question": question,
+                    "options": [],
+                    "allow_free_text": True,
+                },
+                display={"summary": "等待用户补充信息"},
+            )
+            progress_payload = {
+                "id": str(ask_thought.id),
+                "task_id": str(ask_thought.task_id),
+                "event": QueueEvent.AGENT_PROGRESS.value,
+                "thought": "",
+                "observation": "",
+                "tool": "",
+                "tool_input": ask_thought.tool_input or {},
+                "answer": "",
+                "conversation_id": str(conversation_id or ""),
+                "message_id": str(message_id or ""),
+                "latency": 0,
+                "total_token_count": 0,
+            }
+            yield (
+                f"event: {QueueEvent.AGENT_PROGRESS.value}\n"
+                f"data:{json.dumps(progress_payload, ensure_ascii=False)}\n\n"
+            )
+            if thoughts_out is not None:
+                thoughts_out.extend([
+                    AgentThought(
+                        id=message_id,
+                        task_id=message_id,
+                        event=QueueEvent.AGENT_MESSAGE,
+                        thought="assistant_agent",
+                        observation=text,
+                        answer=text,
+                        latency=0,
+                        total_token_count=0,
+                    ),
+                    ask_thought,
+                ])
 
     def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = ""):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
@@ -2723,13 +2779,19 @@ class AssistantAgentService(BaseService):
                     "辅助 Agent 路由决策标记拒绝/需确认，终止执行: intent=%s",
                     routing_decision.get("intent"),
                 )
-                yield from self._stream_reject_or_confirm(routing_decision)
+                reject_thoughts = []
+                yield from self._stream_reject_or_confirm(
+                    routing_decision,
+                    message_id=message.id,
+                    conversation_id=conversation.id,
+                    thoughts_out=reject_thoughts,
+                )
                 yield f"event: {QueueEvent.AGENT_END.value}\ndata:{json.dumps({'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
                 if isinstance(routing_decision, dict):
                     message.routing_log_id = routing_decision.get("routing_log_id")
                     message.routing_decision = routing_decision
                 self._persist_assistant_thoughts(
-                    account, assistant_agent_id, conversation, message, {}, routing_decision,
+                    account, assistant_agent_id, conversation, message, reject_thoughts, routing_decision,
                     _chat_started_at, resolved_model_name=resolved_model_name,
                 )
                 return

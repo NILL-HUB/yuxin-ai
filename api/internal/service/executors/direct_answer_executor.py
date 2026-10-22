@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 import uuid
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -8,7 +9,9 @@ from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.user_progress import (
     ProgressStage,
     ProgressStatus,
+    build_memory_progress_thought,
     build_progress_thought,
+    build_tool_progress_thought,
     resolve_task_uuid,
 )
 from internal.core.agent.usage_utils import _extract_cached, charge_for_feature
@@ -61,6 +64,9 @@ class DirectAnswerExecutor:
         self.last_token_usage = None
         # 流式期间收集的 AgentThought（推理链等），供外层持久化，避免 reload 时思考内容丢失
         self.collected_thoughts: list[dict] = []
+        # 直答路径的结构化澄清：request_clarification 调用后本轮立刻结束，不继续瞎猜。
+        self._clarification_requested = False
+        self._clarification_question = ""
 
     def _resolve_system_prompt(self) -> str:
         """从系统提示词库读取可管理的 direct_answer system prompt，未配置时回退 YAML 内置默认。
@@ -98,6 +104,17 @@ class DirectAnswerExecutor:
         与 single_agent/multi_agent 经 ``<用户长期记忆>`` 区段注入的约定保持一致。
         """
         system_prompt = self._resolve_system_prompt()
+        # 直答路径也挂载了 request_clarification 时才注入澄清规范；其它入口
+        # （WebApp/OpenAPI 等）没有该工具，不能提示模型去调用不存在的工具。
+        if (
+            "request_clarification" not in system_prompt
+            and any(getattr(tool, "name", "") == "request_clarification" for tool in self.tools)
+        ):
+            clarification = SystemPromptLibraryService().get_prompt_or_default(
+                "clarification_instruction"
+            )
+            if clarification:
+                system_prompt = f"{system_prompt}\n\n## 主动澄清\n{clarification.strip()}"
         if self.user_memory_text:
             system_prompt = (
                 f"{system_prompt}\n\n<用户长期记忆>\n{self.user_memory_text}\n</用户长期记忆>"
@@ -239,6 +256,67 @@ class DirectAnswerExecutor:
             except Exception:
                 arguments = {}
             tool = self._find_tool(tool_name)
+            # 主动澄清：工具只产出结构化提问；本轮立即结束，不继续执行/瞎猜。
+            if tool_name == "request_clarification":
+                if tool is None:
+                    result = "主动澄清工具不可用"
+                    user_action = None
+                else:
+                    try:
+                        result = tool.invoke(arguments)
+                        result = str(result or "")
+                    except Exception as exc:
+                        logger.warning("request_clarification 执行失败", exc_info=True)
+                        result = f"主动澄清工具执行失败：{exc}"
+                        user_action = None
+                    else:
+                        try:
+                            parsed = json.loads(result)
+                            user_action = parsed.get("user_action") if isinstance(parsed, dict) else None
+                        except Exception:
+                            user_action = None
+                question = str((user_action or {}).get("question") or "").strip()
+                if question:
+                    self._clarification_requested = True
+                    self._clarification_question = question
+                    progress_id = uuid.uuid4()
+                    thought = build_tool_progress_thought(
+                        task_id=task_uuid,
+                        event_id=progress_id,
+                        tool_name=tool_name,
+                        tool=tool,
+                        status=ProgressStatus.SUCCESS,
+                        user_action=user_action,
+                        display={"summary": "等待用户补充信息"},
+                    )
+                    payload = {
+                        "id": str(thought.id),
+                        "task_id": str(thought.task_id),
+                        "event": QueueEvent.AGENT_PROGRESS.value,
+                        "thought": "",
+                        "observation": "",
+                        "tool": thought.tool or "",
+                        "tool_input": thought.tool_input or {},
+                        "answer": "",
+                        "conversation_id": conversation_id,
+                        "message_id": message_id,
+                        "latency": 0,
+                        "total_token_count": 0,
+                    }
+                    self._record_thought(payload)
+                    yield (
+                        f"event: {QueueEvent.AGENT_PROGRESS.value}\n"
+                        f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
+                    )
+                    return tool_messages
+                tool_messages.append({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": tool_name,
+                    "content": result,
+                })
+                continue
+
             # 用户面进度：开始执行（与完成事件同一 id，前端原地更新）
             progress_id = uuid.uuid4()
             yield self._progress_sse(
@@ -344,12 +422,111 @@ class DirectAnswerExecutor:
             f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
         )
 
+    def _memory_progress_sse(self, message_id: str, conversation_id: str) -> str:
+        """直答路径的记忆叙述：把真实偏好摘要带进用户面（无召回时不发空卡）。"""
+        if not str(self.user_memory_text or "").strip():
+            return ""
+        thought = build_memory_progress_thought(
+            task_id=resolve_task_uuid(message_id),
+            memory_text=self.user_memory_text,
+        )
+        payload = {
+            "id": str(thought.id),
+            "task_id": str(thought.task_id),
+            "event": QueueEvent.AGENT_PROGRESS.value,
+            "thought": "",
+            "observation": "",
+            "tool": "",
+            "tool_input": thought.tool_input or {},
+            "answer": "",
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "latency": 0,
+            "total_token_count": 0,
+        }
+        self._record_thought(payload)
+        return (
+            f"event: {QueueEvent.AGENT_PROGRESS.value}\n"
+            f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
+        )
+
     def _record_thought(self, payload: dict) -> None:
         for idx, item in enumerate(self.collected_thoughts):
             if str(item.get("id", "")) == str(payload["id"]) and item.get("event") == payload.get("event"):
                 self.collected_thoughts[idx] = payload
                 return
         self.collected_thoughts.append(payload)
+
+    # 直答路径的模型偶尔仍选择“用文字提问”而不是调用工具；命中这些明确信号时，
+    # 在答案后补一张结构化澄清卡（自由输入），保证用户始终有统一的提问入口。
+    _CLARIFY_MARKERS = (
+        "请补充",
+        "还需要",
+        "请提供",
+        "请上传",
+        "请告诉",
+        "哪一份",
+        "哪一个",
+        "哪个",
+        "什么渠道",
+        "收件方式",
+        "收件人",
+        "邮箱地址",
+        "发给谁",
+        "需要你确认",
+    )
+
+    def _looks_like_clarification(self, answer: str) -> bool:
+        text = str(answer or "").strip()
+        if not text or len(text) > 600:
+            return False
+        # 模型常用「1）2）3）」列问题而不带问号；有编号列表也视为提问。
+        has_question_punct = "？" in text or "?" in text
+        has_numbered_question = bool(re.search(r"(?:^|[\s：:])[1-9][）).、]", text))
+        if not has_question_punct and not has_numbered_question:
+            return False
+        return any(marker in text for marker in self._CLARIFY_MARKERS)
+
+    def _post_clarification_sse(self, answer: str, message_id: str, conversation_id: str) -> str:
+        if self._clarification_requested:
+            return ""
+        if not any(getattr(tool, "name", "") == "request_clarification" for tool in self.tools):
+            return ""
+        if not self._looks_like_clarification(answer):
+            return ""
+        thought = build_tool_progress_thought(
+            task_id=resolve_task_uuid(message_id),
+            event_id=uuid.uuid4(),
+            tool_name="request_clarification",
+            tool=None,
+            status=ProgressStatus.SUCCESS,
+            user_action={
+                "type": "clarify",
+                "question": str(answer).strip(),
+                "options": [],
+                "allow_free_text": True,
+            },
+            display={"summary": "等待用户补充信息"},
+        )
+        payload = {
+            "id": str(thought.id),
+            "task_id": str(thought.task_id),
+            "event": QueueEvent.AGENT_PROGRESS.value,
+            "thought": "",
+            "observation": "",
+            "tool": "",
+            "tool_input": thought.tool_input or {},
+            "answer": "",
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "latency": 0,
+            "total_token_count": 0,
+        }
+        self._record_thought(payload)
+        return (
+            f"event: {QueueEvent.AGENT_PROGRESS.value}\n"
+            f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
+        )
 
     def stream(self, query, history=None, conversation_id="", message_id=""):
         """真流式生成：逐 token yield AGENT_MESSAGE 事件 + 推理过程流式显示。
@@ -372,6 +549,9 @@ class DirectAnswerExecutor:
         reasoning_parts: list[str] = []
         final_usage = None
         _stream_started_at = time.monotonic()
+        memory_sse = self._memory_progress_sse(message_id, conversation_id)
+        if memory_sse:
+            yield memory_sse
         try:
             llm = self._resolve_llm()
 
@@ -440,6 +620,8 @@ class DirectAnswerExecutor:
                 tool_messages = yield from self._execute_tool_calls(
                     executable_calls, message_id, conversation_id,
                 )
+                if self._clarification_requested:
+                    break
                 try:
                     from internal.core.context_compression import compress_dict_messages
 
@@ -447,6 +629,16 @@ class DirectAnswerExecutor:
                 except Exception:
                     logger.warning("context compression skipped for direct answer tool messages", exc_info=True)
                 messages.extend(tool_messages)
+
+            # 结构化澄清：本轮以问题收口；问题写入 answer，保证下一轮 LLM 能看到
+            # 自己刚才问了什么（历史上下文），卡片负责展示可点选项。
+            if self._clarification_requested:
+                self.last_answer = self._clarification_question
+                if isinstance(final_usage, dict):
+                    self.last_token_usage = self._extract_token_usage_from_dict(final_usage)
+                else:
+                    self.last_token_usage = self._extract_token_usage(final_usage)
+                return
 
             # 流结束后填充实例属性，供外层计费和持久化
             if final_usage is not None:
@@ -460,6 +652,12 @@ class DirectAnswerExecutor:
             else:
                 self.last_answer = "".join(answer_parts)
                 self.last_token_usage = None
+
+            post_clarification = self._post_clarification_sse(
+                self.last_answer, message_id, conversation_id
+            )
+            if post_clarification:
+                yield post_clarification
         except Exception as e:
             logger.exception("DirectAnswerExecutor 流式生成失败")
             # 异常时也填充已收集的部分 answer，避免外层持久化空值

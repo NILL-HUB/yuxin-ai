@@ -12,14 +12,21 @@ const prompt: ToolConfirmationPrompt = {
 }
 
 describe('ToolConfirmationCard.vue', () => {
-  it('should render risk and spent credits', () => {
+  it('should render a human summary and hide technical fields by default', async () => {
     const wrapper = mount(ToolConfirmationCard, {
       props: { prompt },
     })
 
-    expect(wrapper.text()).toContain('delete_user')
-    expect(wrapper.text()).toContain('high')
+    expect(wrapper.text()).toContain('高风险')
     expect(wrapper.text()).toContain('12')
+    expect(wrapper.text()).toContain('这一步需要你确认后')
+    expect(wrapper.text()).not.toContain('high')
+
+    // 技术字段保留在折叠区：默认 closed，用户主动展开才看到
+    const details = wrapper.get('details.aicss-tool-confirm__details')
+    expect((details.element as HTMLDetailsElement).open).toBe(false)
+    expect(details.text()).toContain('delete_user')
+    expect(details.text()).toContain('user_id')
   })
 
   it('should emit confirm event', async () => {

@@ -55,6 +55,85 @@ class TestDirectAnswerExecutor:
     def _parse_payload(self, sse_event):
         return json.loads(sse_event.split("data:", 1)[1].strip())
 
+    def test_stream_clarification_ends_turn_with_question(self):
+        from internal.core.agent.meta_tools.clarification_tool import build_clarification_tool
+
+        llm = MagicMock()
+        llm.client.create.return_value = [
+            _FakeChunk(
+                content="",
+                tool_calls=[
+                    SimpleNamespace(
+                        index=0,
+                        id="call-1",
+                        function=SimpleNamespace(
+                            name="request_clarification",
+                            arguments=json.dumps(
+                                {
+                                    "question": "你要发到哪个邮箱？",
+                                    "options": ["a@example.com", "b@example.com"],
+                                },
+                                ensure_ascii=False,
+                            ),
+                        ),
+                    )
+                ],
+            )
+        ]
+        executor = DirectAnswerExecutor(llm=llm, tools=[build_clarification_tool()])
+
+        with _patch_prompts():
+            events = list(executor.stream(query="发给客户", conversation_id="conv-1", message_id="msg-1"))
+
+        assert executor.last_answer == "你要发到哪个邮箱？"
+        progress_events = [e for e in events if f"event: {QueueEvent.AGENT_PROGRESS.value}" in e]
+        assert progress_events
+        payload = self._parse_payload(progress_events[-1])
+        progress = payload["tool_input"]["progress"]
+        assert progress["user_action"]["type"] == "clarify"
+        assert progress["narration"]["ask_kind"] == "clarify"
+        assert progress["narration"]["options"] == ["a@example.com", "b@example.com"]
+
+    def test_stream_emits_memory_narration_before_answer(self):
+        llm = MagicMock()
+        llm.client.create.return_value = [_FakeChunk(content="好")]
+        executor = DirectAnswerExecutor(
+            llm=llm,
+            user_memory_text="偏好用终端和搜索处理任务。\n喜欢简洁的三条要点总结。",
+        )
+
+        with _patch_prompts():
+            events = list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
+
+        assert events[0].startswith(f"event: {QueueEvent.AGENT_PROGRESS.value}")
+        payload = self._parse_payload(events[0])
+        progress = payload["tool_input"]["progress"]
+        assert progress["stage"] == "memory"
+        assert progress["narration"]["kind"] == "memory"
+        assert "偏好用终端和搜索处理任务" in progress["narration"]["memory_items"][0]
+        assert events[1].startswith(f"event: {QueueEvent.AGENT_MESSAGE.value}")
+
+    def test_stream_converts_text_question_to_structured_clarification(self):
+        from internal.core.agent.meta_tools.clarification_tool import build_clarification_tool
+
+        question = "可以帮你发，但还需要补充：这份文档要发给哪个客户？"
+        llm = MagicMock()
+        llm.client.create.return_value = [_FakeChunk(content=question)]
+        executor = DirectAnswerExecutor(llm=llm, tools=[build_clarification_tool()])
+
+        with _patch_prompts():
+            events = list(executor.stream(query="发给客户", conversation_id="conv-1", message_id="msg-1"))
+
+        assert executor.last_answer == question
+        progress_events = [e for e in events if f"event: {QueueEvent.AGENT_PROGRESS.value}" in e]
+        assert progress_events
+        payload = self._parse_payload(progress_events[-1])
+        progress = payload["tool_input"]["progress"]
+        assert progress["user_action"]["type"] == "clarify"
+        assert progress["user_action"]["allow_free_text"] is True
+        assert progress["narration"]["ask_kind"] == "clarify"
+        assert "哪个客户" in progress["narration"]["question"]
+
     def test_stream_success_yields_agent_message_events(self):
         llm = MagicMock()
         llm.client.create.return_value = [

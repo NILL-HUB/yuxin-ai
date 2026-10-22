@@ -34,6 +34,7 @@ class ReACTAgent(FunctionCallAgent):
 
         # 2.根据传递的智能体配置判断是否需要召回长期记忆
         long_term_memory = ""
+        user_memory = state.get("user_memory", "") or ""
         if self.agent_config.enable_long_term_memory:
             long_term_memory = state["long_term_memory"]
             self.agent_queue_manager.publish(state["task_id"], AgentThought(
@@ -42,10 +43,14 @@ class ReACTAgent(FunctionCallAgent):
                 event=QueueEvent.LONG_TERM_MEMORY_RECALL.value,
                 observation=long_term_memory,
             ))
-            # 用户面进度：记忆召回也属于用户可见的任务步骤
+            # 用户面进度：记忆召回也属于用户可见的任务步骤（带真实记忆摘要）
             self.agent_queue_manager.publish(
                 state["task_id"],
-                build_memory_progress_thought(task_id=state["task_id"]),
+                build_memory_progress_thought(
+                    task_id=state["task_id"],
+                    memory_text=user_memory,
+                    long_term_memory=long_term_memory,
+                ),
             )
 
         # 3.检测是否支持AGENT_THOUGHT，如果不支持，则使用没有工具描述的prompt

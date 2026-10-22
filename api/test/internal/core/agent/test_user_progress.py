@@ -20,6 +20,7 @@ from internal.core.agent.user_progress import (
     build_plan_progress_from_todo_result,
     build_plan_progress_thought,
     build_progress_thought,
+    build_thought_progress_thought,
     build_tool_call_display_payload,
     build_tool_display_payload,
     build_tool_progress_thought,
@@ -510,3 +511,60 @@ class TestBackgroundProgress:
         assert payload["background"] is True
         assert payload["task_id"] == "bg-123"
         assert payload["partial"] is True
+
+
+class TestNarrationPayload:
+    """第一人称叙述载荷：思考/记忆/计划/执行的结构化事实。"""
+
+    def test_tool_narration_carries_label_summary_and_status(self):
+        thought = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=uuid.uuid4(),
+            tool_name="web_search",
+            tool=SimpleNamespace(metadata={"display_label": "联网搜索"}),
+            status=ProgressStatus.SUCCESS,
+            display={"summary": "找到 3 条结果", "tool_kind": "search"},
+        )
+        narration = _progress(thought)["narration"]
+        assert narration == {
+            "kind": "tool",
+            "status": "success",
+            "tool_label": "联网搜索",
+            "summary": "找到 3 条结果",
+        }
+
+    def test_memory_narration_extracts_readable_items_and_masks_pii(self):
+        thought = build_memory_progress_thought(
+            task_id=uuid.uuid4(),
+            memory_text="偏好用终端和搜索处理任务。\n手机号 13800138000，备用联系方式。",
+        )
+        items = _progress(thought)["narration"]["memory_items"]
+        assert items
+        assert "偏好用终端和搜索处理任务" in items[0]
+        assert all("13800138000" not in item for item in items)
+
+    def test_memory_without_text_does_not_fabricate_narration(self):
+        thought = build_memory_progress_thought(task_id=uuid.uuid4())
+        assert "narration" not in _progress(thought)
+
+    def test_plan_narration_lists_steps(self):
+        thought = build_plan_progress_thought(
+            task_id=uuid.uuid4(),
+            steps=[
+                {"text": "查资料", "status": "success"},
+                {"text": "写报告", "status": "running"},
+            ],
+        )
+        narration = _progress(thought)["narration"]
+        assert narration["kind"] == "plan"
+        assert narration["steps"] == ["查资料", "写报告"]
+
+    def test_thought_narration_carries_sanitized_text(self):
+        thought = build_thought_progress_thought(
+            task_id=uuid.uuid4(),
+            status=ProgressStatus.SUCCESS,
+            text="我先确认一下你的偏好，再开始执行。",
+        )
+        narration = _progress(thought)["narration"]
+        assert narration["kind"] == "thought"
+        assert "确认一下你的偏好" in narration["text"]

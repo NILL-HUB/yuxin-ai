@@ -12,6 +12,7 @@ import ChatTodoCard from './ChatTodoCard.vue'
 import ChatStepCard from './ChatStepCard.vue'
 import ChatAgentCard from './ChatAgentCard.vue'
 import ChatDiskToolCard from './ChatDiskToolCard.vue'
+import ChatNarration from './ChatNarration.vue'
 import ChatTaskOverview from './ChatTaskOverview.vue'
 import { getBackgroundTaskStatus } from '@/services/assistant-agent'
 import {
@@ -38,19 +39,33 @@ const { t } = useI18n()
 const entries = computed(() => collectProgressEntries(props.thoughts))
 const grouped = computed(() => groupProgressEntries(entries.value))
 
+/** 新数据带 narration（具体偏好/口语叙述）；老数据的 memory 事件回退到通用文案。 */
+const hasMemoryNarration = computed(() =>
+  grouped.value.memoryEntries.some(
+    (entry) => String(entry.payload.narration?.kind || '') === 'memory',
+  ),
+)
+
 const memoryLines = computed(() =>
-  grouped.value.memoryEntries.map((entry) => ({
-    key: entry.key,
-    status: String(entry.payload.status || 'running'),
-    text:
-      String(entry.payload.status || '') === 'running'
-        ? t('chat.progress.memoryRunning')
-        : t('chat.progress.memorySuccess'),
-  })),
+  hasMemoryNarration.value
+    ? []
+    : grouped.value.memoryEntries.map((entry) => ({
+        key: entry.key,
+        status: String(entry.payload.status || 'running'),
+        text:
+          String(entry.payload.status || '') === 'running'
+            ? t('chat.progress.memoryRunning')
+            : t('chat.progress.memorySuccess'),
+      })),
+)
+
+const narrationEntries = computed(() =>
+  entries.value.filter((entry) => String(entry.payload.narration?.kind || '')),
 )
 
 const hasContent = computed(
   () =>
+    narrationEntries.value.length > 0 ||
     grouped.value.planEntries.length > 0 ||
     memoryLines.value.length > 0 ||
     grouped.value.mainStepEntries.length > 0 ||
@@ -151,6 +166,9 @@ onUnmounted(() => {
 
 <template>
   <div v-if="hasContent" class="chat-progress-cards" data-test="chat-progress-cards">
+    <!-- 第一人称叙述层：思考/记忆/计划/执行/汇报/调整（口语化，卡片只做证据） -->
+    <ChatNarration :entries="effectiveEntries" />
+
     <!-- 总览条：进行中 / 子代理并行数 / 步骤完成度（数据全部来自既有进度事件） -->
     <ChatTaskOverview :entries="effectiveEntries" />
 

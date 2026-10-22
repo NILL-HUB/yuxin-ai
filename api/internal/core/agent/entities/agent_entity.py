@@ -93,6 +93,9 @@ class AgentState(MessagesState):
     long_term_memory: str  # 长期记忆
     pending_skill_prompts: list[dict[str, Any]]  # 已按需加载、等待在本轮注入的 prompt-only skill 正文
     user_memory: str  # 用户长期记忆召回内容
+    # 本轮 LLM 的前言/推理摘要：作为下一条「思考/汇报」叙述与工具卡的口语线索。
+    # 由 _llm_node 写入，_tools_node 读取；没有时为空串（前端走通用文案）。
+    narration_cue: str
     authorized_tools: list[str] = Field(default_factory=list)  # 用户本轮已授权的高风险工具
     # 本轮已被用户取消 / 等待超时的高风险工具：再次调用时不再弹审批卡、不再等 600s
     # （历史缺陷：模型被拒后会重试，每次重新等待授权，实测把一轮拖到 21 分钟）
@@ -103,3 +106,12 @@ class AgentState(MessagesState):
     # 本轮最新待办（todo 工具结果的权威全量清单）：LLM 给出最终回答时据此把
     # 「任务拆解」卡收口为已完成（error/cancelled 保留），与深度路径最终快照同语义。
     todo_steps: list[dict[str, Any]] = Field(default_factory=list)
+    # 本轮是否真的更新过 todo（checkpoint 会跨轮带 todo_steps；没有这个标记时
+    # 最终快照会把上一轮的清单重新发一遍，用户会看到与本轮无关的“计划”卡）。
+    todo_steps_updated: bool = False
+    # 模型已调用 request_clarification：本轮到此结束，等用户补充信息后再开新一轮。
+    clarification_pending: bool = False
+    # 本轮已完成的工具动作台账（异步思考摘要的快照来源；跨批累积，整轮可见）
+    narration_actions: list[dict[str, Any]] = Field(default_factory=list)
+    # 异步摘要版本号（每批递增；前端只接受更高 revision，防乱序覆盖）
+    narration_revision: int = 0

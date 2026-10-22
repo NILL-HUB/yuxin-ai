@@ -571,7 +571,11 @@ describe('chat-stream', () => {
     expect(result.state.toolConfirmationPrompt?.id).toBe('confirm-123')
     expect(result.state.toolConfirmationPrompt?.execution_summary).toBe('预览计划')
     expect(result.state.toolConfirmationPrompt?.status).toBe('pending')
-    expect(message.agent_thoughts).toHaveLength(0)
+    expect(message.agent_thoughts).toHaveLength(1)
+    const askProgress = (message.agent_thoughts[0].tool_input as any).progress
+    expect(askProgress.stage).toBe('ask')
+    expect(askProgress.narration.kind).toBe('ask')
+    expect(askProgress.narration.ask_kind).toBe('tool')
   })
 
   it('memory_confirmation_required 应归一化机密记忆确认卡片状态', () => {
@@ -608,7 +612,11 @@ describe('chat-stream', () => {
         preview: '我的手机号是 [PHONE_REDACTED]',
       },
     ])
-    expect(message.agent_thoughts).toHaveLength(0)
+    expect(message.agent_thoughts).toHaveLength(1)
+    const askProgress = (message.agent_thoughts[0].tool_input as any).progress
+    expect(askProgress.narration.kind).toBe('ask')
+    expect(askProgress.narration.ask_kind).toBe('memory')
+    expect(askProgress.narration.count).toBe(1)
   })
 
   it('os_file_task agent_action 应把执行结果回填到确认卡片', () => {

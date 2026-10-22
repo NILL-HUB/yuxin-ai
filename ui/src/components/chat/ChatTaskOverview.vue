@@ -58,6 +58,11 @@ const doneSteps = computed(
 
 const totalSteps = computed(() => planSteps.value.length)
 
+/** 只有记忆/思考时没有“任务量”可报，不显示「已处理 0 项」这种机械总览。 */
+const hasTaskData = computed(
+  () => toolEntries.value.length > 0 || runningAgentCount.value > 0 || totalSteps.value > 0,
+)
+
 const isRunning = computed(() => runningTools.value > 0 || runningAgentCount.value > 0)
 
 const parts = computed(() => {
@@ -93,7 +98,7 @@ const percent = computed(() =>
 
 <template>
   <div
-    v-if="entries.length > 0"
+    v-if="entries.length > 0 && hasTaskData"
     class="task-overview"
     :class="{ 'task-overview--running': isRunning }"
     data-test="chat-task-overview"

@@ -825,13 +825,14 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 身份与更新：`resolve_plan_event_id(task_id)` 给出**同一任务内稳定**的 `event_id`——todo 结果镜像与收尾快照共享它，前端按 `event_id` 原地合并为**一张卡**；空步骤（解析失败 / 全为取消项 / 深度路由决策步骤 / todo 的 start 步骤）返回 `None`，**绝不发布空载荷**（空载荷会清空同 id 的已有卡片）。
 - 数据源：按**工具结果**（`{"ok":true,"todos":[{id,content,status}]}`，`parse_todo_tool_result` 解析）而不是调用参数——merge 语义下参数只含增量项，按参数渲染会丢清单里的其它项。
 - 收尾语义（两条路径共用 `finalize_todo_items`）：LLM 给出最终回答（`FunctionCallAgent._llm_node`）或深度执行 `publish_complete`（`DeepTimelineMiddleware._publish_final_todo_snapshot`）时，把待办统一标记为已完成（`error` / `cancelled` 保留）；`cancelled` 项不进卡片。
+- 跨轮残留（2026-10-23）：`AgentState.todo_steps` 会随会话级 checkpoint 跨轮；记忆节点每轮开始清空 `todo_steps` 并置 `todo_steps_updated=False`，只有本轮 `todo` 结果才置 True；`_llm_node` 收尾快照仅在本轮更新过时发布——否则新问题会把上一轮的计划重新发一遍（用户看到无关的「计划」卡）。
 - 状态别名归一（`normalize_todo_status`）是单一权威：`normalize_plan_steps`、深度中间件、收尾快照三处共用，不再各自维护别名表。
 
 **载荷契约**（承载在既有 JSONB `tool_input.progress`，不改模型、不写迁移）：
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
-| `stage` | `plan` / `dispatch` / `tool` / `subagent` / `agent` / `memory` | 进度阶段 |
+| `stage` | `thought` / `plan` / `dispatch` / `tool` / `subagent` / `agent` / `memory` | 进度阶段 |
 | `status` | `pending` / `running` / `success` / `error` | 同一 `event_id` 原地更新（running → 终态） |
 | `event_id` | UUID 字符串 | 稳定分组键；载荷内自带，落库刷新后前端仍能合并同一事件的多行 |
 | `tool_label` | 中文名 | 由 `resolve_tool_label` 解析 |
@@ -840,19 +841,32 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 | `agents` | `[{id, name, order}]` | 派发 roster（卡片列表初始化） |
 | `reason` | `blocked` / `cancelled` / `timeout` / `redirected` / `interrupted` / `replayed` / `error` | 终态原因，前端映射为口语化说明 |
 | `text` / `duration_ms` | 字符串 / 整数 | 子任务结果摘要、单步耗时 |
+| `narration` | 结构化对象 | 第一人称叙述事实：`{kind, status, tool_label, summary, steps, memory_items, agent_name, agent_count, agent_names, text}`；前端按 zh/en 模板组织口语，不展示 JSON/参数 |
+
+**第一人称叙述层（2026-10-23）**：卡片不再是唯一叙事，`ChatNarration.vue` 在卡片上方渲染一条口语化过程流，按 `narration.kind` 显示「思考 / 记忆 / 计划 / 执行 / 汇报 / 调整 / 分工 / 帮手」：
+
+- **思考**：`_llm_node` 每轮先发 `thought/running`（`partial=True`，只走 SSE），流结束发 `thought/success`；文本优先取模型对用户说的前言（如「让我先查一下…」），其次取含中文的 `reasoning_content`，并剔除代码块/JSON。没有前言/推理摘要时显示「我已经想清楚了」，保证纯问答也能看到一次思考收口。
+- **记忆**：`build_memory_progress_thought(memory_text=..., long_term_memory=...)` 从 `user_memory`/会话摘要抽取 1~2 条**已脱敏、截断**的 `memory_items`（跳过摘要标题/占位行，优先 bullet 偏好），前端说「我记得你之前提到过：…」。直答路径由 `DirectAnswerExecutor._memory_progress_sse` 在流首补发同一事件。
+- **计划/分工/帮手**：由 plan/dispatch/agent 事件自动派生；plan 步骤只在本轮 `todo` 真的更新时收尾（`todo_steps_updated`），记忆节点每轮开始清空 checkpoint 带回的 `todo_steps`，避免新问题重发旧计划卡。
+- **执行/汇报/调整**：工具 `running/success/error` 自动派生 `tool` 叙述；`summary` 为空时回退「已经处理好了」，失败时说明「这一步没成功，我换个办法继续」。工具参数/原始输出仍只在下方的 `ChatStepCard`/`ChatToolCallCard` 折叠区（技术面才展开）。
+- **确认/提问**：`tool_confirmation_required` / `memory_confirmation_required` 到达时，`chat-stream.ts` 追加一条 `kind=ask` 的合成叙述（工具确认通用文案、记忆确认带 `count`），与下方确认卡同屏；`ToolConfirmationCard` 默认展示「我准备这样做」+ 人话风险等级（低/中/高/敏感/危险），工具名与 JSON 参数收进「查看技术细节」，确认后同一字段改标「执行结果」。
+- **主动澄清（0 额外调用）**：`request_clarification` 元工具（`meta_tools/clarification_tool.py`）产出 `user_action.type=clarify`（question + 最多 4 个 options），`_tools_node` 置 `clarification_pending=True` 并结束本轮（同批剩余工具不执行）；直答路径 `DirectAnswerExecutor` 也识别该工具并立即收口；指挥官的 `reject_or_confirm`（`task_plan_summary.clarification_question`）由 `_stream_reject_or_confirm` 直接补同形 `ask` 进度，不再只有一段文字。前端在 `ChatToolCallCard` 渲染问题与可点选项，点击走既有 `send` 链路成为下一条用户消息；无选项时提示直接输入。提示词 seed：`clarification_instruction`（信息不足/有歧义时必须先调用，不许只用文字问）。
+- **异步思考摘要（可选、非阻塞）**：`turn_narration_summarizer.py` 在**每批工具全部执行完后**触发（不是工具刚开始时），前提是本批没有模型前言/推理；快照取**整轮 `narration_actions` 台账**（同一批的工具调用 + 写文件都会包含，失败也包含），交给 `thought_summary` 公共 AI 功能（默认 tier 1、不计费）在独立线程池生成 1 句中文旁白。返回后用稳定 `thought` event_id + 单调 `revision` 更新；前端只接受更高 revision，旧摘要不会覆盖新摘要。后续批次会用全量台账再补一次，避免“第一次只总结工具调用、漏掉后面的写文件”。摘要不参与主回答，也不阻塞 LLM 回流；失败静默降级。
+- **默认视图**：优先保留思考/记忆/计划/分工/帮手（各最多 4 条），工具只取最近 3 条；超过时「展开过程」查看全部。只有记忆/思考时隐藏 `ChatTaskOverview`，不显示「已处理 0 项」这类机械总览。
 
 **发射点接线**（逐个点名入口）：
 
 | 发射点 | 覆盖进度 |
 | --- | --- |
 | `FunctionCallAgent._tools_node` | 每次工具调用先发 `tool/running`，再按分支更新终态：成功/失败、危险工具拦截（`blocked`）、确认机制不可用（`blocked`）、用户取消（`cancelled`）、授权超时（`timeout`）、执行中纠正（`redirected`）、崩溃重放（`replayed`）、进程中断（`interrupted`）；**`todo` 成功执行后追加 `plan` 卡镜像**（结果全量 + 稳定 `event_id`），并把待办写回 `AgentState.todo_steps` 供收尾 |
-| `FunctionCallAgent._llm_node`（最终回答分支） | `plan` 收尾快照：把 `todo_steps` 统一标记为已完成（`error` / `cancelled` 保留） |
-| `FunctionCallAgent` / `ReACTAgent` 的 `_long_term_memory_recall_node` | `memory` 阶段 |
+| `FunctionCallAgent._llm_node` | 每轮 `thought` running → success（模型前言/推理摘要，稳定 `event_id` 原地更新）；最终回答分支在本轮 `todo_steps_updated=True` 时发 `plan` 收尾快照（否则跳过，避免重发 checkpoint 里的旧计划） |
+| `FunctionCallAgent` / `ReACTAgent` 的 `_long_term_memory_recall_node` | `memory` 阶段 + 从 `user_memory`/会话摘要抽取的 `memory_items`；每轮开始清空 `todo_steps`/`todo_steps_updated` |
 | `DeepTimelineMiddleware.publish_step` | deep 步骤镜像为 `plan`/`tool`/`subagent` 进度（`state_backend`、`reflection`（非 todo 快照）、`artifact` 等内部步骤返回 `None` 不发布）；`todo` 成功步骤的载荷携带**结果全量清单**（merge 语义下参数只是增量，不能作卡片数据源），`start` 步骤不产出 plan |
 | `DeepTimelineMiddleware.publish_complete` | `plan` 收尾快照（`_publish_final_todo_snapshot`，与 FunctionCallAgent 共用 `finalize_todo_items`） |
 | `MultiAgentExecutor.execute` | 派发 roster → `dispatch`（多智能体路径的「任务拆解」即这份清单，不再单独发 plan） |
 | `MultiAgentExecutor._SubtaskTaskExecutor` | 每个智能体卡片生命周期（`agent` running → success/error，含结果摘要）+ 子代理进度打归属后转发 |
 | `DirectAnswerExecutor._execute_tool_calls` | 直接回答路径的工具 `running` → `success`/`error` |
+| `DirectAnswerExecutor.stream` | 直答路径的 `memory` 叙述（`_memory_progress_sse`，有召回才发） |
 
 **SSE 与落库**：
 
@@ -863,7 +877,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 **前端**（2026-10-09 起改为 ZCode 风格内联折叠卡，见 §15.10）：
 
 - 数据装配单一权威 `ui/src/views/shared/chat-progress.ts`（`collectProgressEntries` 按 `progress.event_id` 合并同一事件的多行 + `groupProgressEntries` 归组）；
-  渲染由对话 UI 组件层 `ui/src/components/chat/ChatProgressCards.vue` 承担（任务清单卡 / 工具调用卡 / 子代理卡 / 记忆行）。
+  渲染由对话 UI 组件层承担：`ChatProgressCards.vue` 装配 + `ChatNarration.vue`（第一人称过程流，优先记忆/思考/计划，工具取最近 3 条）+ 任务清单卡 / 工具调用卡 / 子代理卡。
 - `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
 - 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
 - 旧页面级子任务看板 `SubtaskProgressPanel.vue` 及其状态（`StreamState.subtasks` / `taskPlan`）已删除；`subtask_started/running/completed` 事件仅保留在协议面（`GET /subtasks/<request_id>` 实时状态查询），前端显式识别并忽略，不再落进 `agent_thoughts`。

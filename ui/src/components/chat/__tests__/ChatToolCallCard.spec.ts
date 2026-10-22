@@ -96,6 +96,46 @@ describe('ChatToolCallCard user_action', () => {
     expect(wrapper.text()).toContain('需要在桌面客户端里完成')
   })
 
+  it('renders a clarification question with clickable options', async () => {
+    const wrapper = mount(ChatToolCallCard, {
+      props: {
+        payload: payload({
+          type: 'clarify',
+          question: '你要整理哪一份会议记录？',
+          options: ['产品评审', '周会'],
+          allow_free_text: false,
+        }),
+      },
+      global: { stubs: { 'a-button': ButtonStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="chat-tool-call-clarify"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('你要整理哪一份会议记录？')
+    const options = wrapper.findAll('.chat-tool-call__clarify-option')
+    expect(options).toHaveLength(2)
+    await options[0].trigger('click')
+    expect(wrapper.emitted('send')?.[0]).toEqual(['产品评审'])
+  })
+
+  it('shows a free-text hint when clarification has no options', async () => {
+    const wrapper = mount(ChatToolCallCard, {
+      props: {
+        payload: payload({
+          type: 'clarify',
+          question: '你希望提醒到哪个渠道？',
+          options: [],
+          allow_free_text: true,
+        }),
+      },
+      global: { stubs: { 'a-button': ButtonStub } },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('你希望提醒到哪个渠道？')
+    expect(wrapper.text()).toContain('也可以直接在下方输入')
+  })
+
   it('renders no action area for ordinary tool calls', async () => {
     const wrapper = mount(ChatToolCallCard, {
       props: { payload: payload() },

@@ -29,6 +29,8 @@ const props = withDefaults(
 
 const { t } = useI18n()
 
+const emit = defineEmits<{ (e: 'send', text: string): void }>()
+
 const REASON_KEYS: Record<string, string> = {
   blocked: 'chat.progress.reason.blocked',
   cancelled: 'chat.progress.reason.cancelled',
@@ -112,6 +114,13 @@ const desktopBridge = (window as unknown as { yujianwoDesktop?: PlatformDesktopB
   .yujianwoDesktop
 
 const actionType = computed(() => String(props.payload.user_action?.type || ''))
+const clarifyQuestion = computed(() => String(props.payload.user_action?.question || '').trim())
+const clarifyOptions = computed(() =>
+  (props.payload.user_action?.options || [])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+    .slice(0, 4),
+)
 const actionPlatform = computed(() => String(props.payload.user_action?.platform || ''))
 const actionPlatformName = computed(
   () => String(props.payload.user_action?.platform_name || actionPlatform.value),
@@ -220,7 +229,30 @@ const runUserAction = async () => {
       <span v-if="batchLabel" class="chat-tool-call__batch">{{ batchLabel }}</span>
     </template>
     <div
-      v-if="actionType === 'platform_login'"
+      v-if="actionType === 'clarify'"
+      class="chat-tool-call__clarify"
+      data-test="chat-tool-call-clarify"
+    >
+      <p class="chat-tool-call__clarify-question">
+        {{ clarifyQuestion || t('chat.narration.ask') }}
+      </p>
+      <div v-if="clarifyOptions.length" class="chat-tool-call__clarify-options">
+        <button
+          v-for="option in clarifyOptions"
+          :key="option"
+          type="button"
+          class="chat-tool-call__clarify-option"
+          @click="emit('send', option)"
+        >
+          {{ option }}
+        </button>
+      </div>
+      <p v-else class="chat-tool-call__clarify-hint">
+        {{ t('chat.progress.clarifyFreeText') }}
+      </p>
+    </div>
+    <div
+      v-else-if="actionType === 'platform_login'"
       class="chat-tool-call__action"
       data-test="chat-tool-call-action"
     >
@@ -275,6 +307,52 @@ const runUserAction = async () => {
 .chat-tool-call__batch {
   font-size: 11px;
   color: var(--aicss-muted);
+}
+
+.chat-tool-call__clarify {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 10px 12px;
+  border-radius: var(--aicss-radius-sm, 8px);
+  background: var(--aicss-surface-2);
+  color: var(--aicss-text);
+  font-size: 13px;
+}
+
+.chat-tool-call__clarify-question {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.chat-tool-call__clarify-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-tool-call__clarify-option {
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  color: var(--aicss-text);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.chat-tool-call__clarify-option:hover {
+  border-color: var(--aicss-accent);
+  color: var(--aicss-accent-text);
+}
+
+.chat-tool-call__clarify-hint {
+  margin: 0;
+  color: var(--aicss-muted);
+  font-size: 12px;
 }
 
 .chat-tool-call__action-text {

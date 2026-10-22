@@ -34,5 +34,10 @@ const isTerminalLike = computed(() =>
     :show-stop="showStop"
     @send="(text: string) => emit('send', text)"
   />
-  <ChatToolCallCard v-else :payload="payload" :technical="technical" />
+  <ChatToolCallCard
+    v-else
+    :payload="payload"
+    :technical="technical"
+    @send="(text: string) => emit('send', text)"
+  />
 </template>
