@@ -255,8 +255,13 @@ class AgentQueueManager:
             return True
         return False
 
-    def publish(self, task_id: UUID, agent_thought: AgentThought) -> None:
-        """发布事件信息到队列"""
+    def publish(self, task_id: UUID, agent_thought: AgentThought, *, ephemeral: bool = False) -> None:
+        """发布事件信息到队列
+
+        ``ephemeral``：只走实时通道（进程内同步/异步队列），**不写 Redis 事件日志**。
+        长任务的增量输出帧频率高、只服务当前 SSE 会话，走 Redis 会让事件日志膨胀；
+        终态事件仍按原逻辑持久化，跨进程/恢复场景不受影响。
+        """
         event_value = str(getattr(agent_thought.event, "value", agent_thought.event) or "")
         terminal_events = {
             QueueEvent.STOP.value,
@@ -305,7 +310,9 @@ class AgentQueueManager:
                     pass
 
         # 3.事件日志持久化：Redis 可用时追加事件，供跨进程/恢复场景使用
-        self._persist_event(task_id, agent_thought)
+        #    ephemeral（增量输出帧）只走实时通道，不落 Redis。
+        if not ephemeral:
+            self._persist_event(task_id, agent_thought)
 
     def _persist_event(self, task_id: UUID, agent_thought: AgentThought) -> None:
         """把事件追加到 Redis 流式日志；Redis 不可用时静默跳过。"""

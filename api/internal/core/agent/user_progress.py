@@ -212,6 +212,274 @@ def resolve_task_uuid(value: Any) -> UUID:
         return uuid.uuid5(uuid.NAMESPACE_URL, str(value))
 
 
+# ── 工具执行的可视化载荷（终端/沙箱/搜索/文件）────────────────────────────────
+#
+# 用户面不只想知道「用了什么工具」，还想知道「具体在跑什么、跑到哪、结果如何」。
+# 但原始 stdout/命令行可能很长，也可能带 token；因此这里只产出**有界预览**：
+# 命令/代码截断、输出只取末尾 N 行、密钥等敏感片段打码。完整结果仍由工具结果
+# 原文承载（管理端技术面/数据库），用户面只消费这份摘要。
+
+_TERMINAL_TOOL_NAMES = {"os_terminal"}
+_SANDBOX_TOOL_NAMES = {"execute_code", "code_interpreter", "skill_exec", "workflow_code"}
+_SEARCH_TOOL_NAMES = {
+    "web_search",
+    "search_knowledge_base",
+    "dataset_retrieval",
+    "recall_dataset",
+}
+_FILE_TOOL_NAMES = {
+    "read_file",
+    "write_file",
+    "edit_file",
+    "ls",
+    "glob",
+    "grep",
+    "os_file_task",
+    "os_snapshot",
+}
+
+_OUTPUT_PREVIEW_MAX_CHARS = 2000
+_OUTPUT_PREVIEW_MAX_LINES = 20
+_COMMAND_PREVIEW_MAX_CHARS = 1200
+_SUMMARY_MAX_CHARS = 160
+
+_SECRET_FLAG_RE = re.compile(
+    r"(?i)(--?(?:token|password|passwd|secret|api[-_]?key|authorization)\s+)(\S+)"
+)
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)\b(token|password|passwd|secret|api[-_]?key|authorization)\b(\s*[=:]\s*)(\S+)"
+)
+
+
+def _tool_kind(tool_name: str) -> str:
+    name = str(tool_name or "").strip()
+    if name in _TERMINAL_TOOL_NAMES:
+        return "terminal"
+    if name in _SANDBOX_TOOL_NAMES:
+        return "sandbox"
+    if name in _SEARCH_TOOL_NAMES:
+        return "search"
+    if name in _FILE_TOOL_NAMES:
+        return "file"
+    return "tool"
+
+
+def _redact_command(text: Any) -> str:
+    """命令/代码预览中的常见密钥形态打码（不追求覆盖全部，只挡明显泄露）。"""
+    value = str(text or "")
+    value = _SECRET_FLAG_RE.sub(lambda m: f"{m.group(1)}***", value)
+    value = _SECRET_ASSIGN_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}***", value)
+    return value
+
+
+def _strip_display_markdown(text: str) -> str:
+    lines = []
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        line = re.sub(r"^#{1,6}\s*", "", line)
+        line = re.sub(r"^[-*+]\s+", "", line)
+        line = re.sub(r"^\d+\.\s+", "", line)
+        lines.append(line.replace("**", "").replace("`", ""))
+    return "\n".join(lines)
+
+
+def _truncate_text(value: Any, limit: int) -> str:
+    text = str(value or "").strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _first_meaningful_line(value: Any, limit: int = _SUMMARY_MAX_CHARS) -> str:
+    for line in _strip_display_markdown(str(value or "")).splitlines():
+        if line.strip():
+            return _truncate_text(line, limit)
+    return ""
+
+
+def _parse_payload(tool_result: Any) -> dict[str, Any] | None:
+    if isinstance(tool_result, dict):
+        return tool_result
+    if isinstance(tool_result, str):
+        text = tool_result.strip()
+        if text.startswith("{"):
+            try:
+                payload = json.loads(text)
+            except Exception:  # noqa: BLE001 - 非 JSON 结果没有结构化字段
+                return None
+            if isinstance(payload, dict):
+                return payload
+    return None
+
+
+def _tail_output(
+    stdout: Any, stderr: Any, *, stdout_truncated: bool = False, stderr_truncated: bool = False
+) -> tuple[str, int, bool]:
+    """合并 stdout/stderr → 末尾预览（行数与字符双重上限）。"""
+    parts = [str(stdout or "").strip(), str(stderr or "").strip()]
+    combined = "\n".join(part for part in parts if part).strip()
+    if not combined:
+        return "", 0, bool(stdout_truncated or stderr_truncated)
+    lines = combined.splitlines()
+    total_lines = len(lines)
+    preview = "\n".join(lines[-_OUTPUT_PREVIEW_MAX_LINES:])
+    truncated = (
+        bool(stdout_truncated or stderr_truncated)
+        or total_lines > _OUTPUT_PREVIEW_MAX_LINES
+        or len(preview) > _OUTPUT_PREVIEW_MAX_CHARS
+    )
+    if len(preview) > _OUTPUT_PREVIEW_MAX_CHARS:
+        preview = preview[-_OUTPUT_PREVIEW_MAX_CHARS:]
+    return preview, total_lines, truncated
+
+
+def _display_fields(**values: Any) -> dict[str, Any]:
+    """去掉空值，避免前端拿到一堆无意义的空字段。"""
+    result: dict[str, Any] = {}
+    for key, value in values.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        if isinstance(value, bool) and value is False:
+            continue
+        if isinstance(value, int) and not isinstance(value, bool) and value == 0 and key in {
+            "output_lines"
+        }:
+            continue
+        result[key] = value
+    return result
+
+
+def build_tool_call_display_payload(tool_name: str, tool_args: Any) -> dict[str, Any]:
+    """工具**开始执行**时的可视化载荷（命令/代码/目录），用于 running 卡片。"""
+    args = tool_args if isinstance(tool_args, dict) else {}
+    kind = _tool_kind(tool_name)
+    if kind == "terminal":
+        command = _truncate_text(_redact_command(args.get("command")), _COMMAND_PREVIEW_MAX_CHARS)
+        return _display_fields(
+            tool_kind="terminal",
+            command=command,
+            cwd=str(args.get("working_dir") or "").strip(),
+            shell=str(args.get("shell") or "").strip(),
+            summary=_truncate_text(command.splitlines()[0] if command else "", _SUMMARY_MAX_CHARS),
+        )
+    if kind == "sandbox":
+        code = _truncate_text(_redact_command(args.get("code")), _COMMAND_PREVIEW_MAX_CHARS)
+        return _display_fields(
+            tool_kind="sandbox",
+            command=code,
+            summary=_first_meaningful_line(code) or "",
+        )
+    return _display_fields(tool_kind=kind) if kind != "tool" else {}
+
+
+def build_tool_display_payload(
+    tool_name: str,
+    tool_result: Any,
+    *,
+    tool_args: Any = None,
+    duration_ms: int = 0,
+) -> dict[str, Any]:
+    """工具**执行结束**时的可视化载荷：命令、退出码、有界输出预览与一句结果摘要。
+
+    ``tool_args`` 用于兜底：部分工具的返回体不含 command（如错误/超时分支），
+    但 running 卡片已经展示过命令，终态不能把命令弄丢（前端按 event_id 用最后
+    一条载荷覆盖前一条）。
+    """
+    args = tool_args if isinstance(tool_args, dict) else {}
+    payload = _parse_payload(tool_result) or {}
+    kind = _tool_kind(tool_name)
+    ok = payload.get("ok")
+    error = str(payload.get("error") or "").strip()
+    exit_code = payload.get("exit_code")
+    command = str(
+        payload.get("command")
+        or args.get("command")
+        or payload.get("code")
+        or args.get("code")
+        or ""
+    )
+    code = str(payload.get("code") or args.get("code") or "")
+    cwd = str(payload.get("working_dir") or payload.get("cwd") or args.get("working_dir") or "")
+    shell = str(payload.get("shell") or args.get("shell") or "")
+
+    if kind in {"terminal", "sandbox"}:
+        # 后台任务「启动成功」的结果体：命令还没跑完，不能按终态渲染成「命令执行完成」。
+        if payload.get("background") and str(payload.get("status") or "") == "running":
+            return _display_fields(
+                tool_kind=kind,
+                background=True,
+                task_id=str(payload.get("task_id") or ""),
+                command=_truncate_text(_redact_command(command), _COMMAND_PREVIEW_MAX_CHARS),
+                cwd=_truncate_text(cwd, 300),
+                shell=_truncate_text(shell, 40),
+                summary="后台任务已启动",
+            )
+        stdout = payload.get("stdout") or payload.get("output") or ""
+        stderr = payload.get("stderr") or ""
+        preview, output_lines, truncated = _tail_output(
+            stdout,
+            stderr,
+            stdout_truncated=bool(payload.get("stdout_truncated")),
+            stderr_truncated=bool(payload.get("stderr_truncated")),
+        )
+        if kind == "terminal":
+            if payload.get("timed_out"):
+                summary = "命令执行超时"
+            elif ok is False or exit_code not in (None, 0):
+                detail = error or (f"退出码 {exit_code}" if exit_code is not None else "")
+                summary = f"命令执行失败：{detail}" if detail else "命令执行失败"
+            else:
+                summary = "命令执行完成"
+        else:
+            if ok is False or exit_code not in (None, 0):
+                detail = error or (f"退出码 {exit_code}" if exit_code is not None else "")
+                summary = f"代码执行失败：{detail}" if detail else "代码执行失败"
+            else:
+                summary = "代码执行完成"
+        return _display_fields(
+            tool_kind=kind,
+            command=_truncate_text(_redact_command(command), _COMMAND_PREVIEW_MAX_CHARS),
+            cwd=_truncate_text(cwd, 300),
+            shell=_truncate_text(shell, 40),
+            exit_code=exit_code if isinstance(exit_code, int) else None,
+            output_preview=preview,
+            output_lines=output_lines,
+            output_truncated=True if truncated else None,
+            summary=_truncate_text(summary, _SUMMARY_MAX_CHARS),
+        )
+
+    if kind == "search":
+        results = payload.get("results") or payload.get("items") or payload.get("data")
+        summary = ""
+        if isinstance(results, list) and results:
+            summary = f"找到 {len(results)} 条结果"
+        elif ok is False and error:
+            summary = f"检索失败：{error}"
+        elif ok is True:
+            summary = "检索完成"
+        return _display_fields(tool_kind=kind, summary=_truncate_text(summary, _SUMMARY_MAX_CHARS))
+
+    if kind == "file":
+        summary = ""
+        if ok is False and error:
+            summary = f"操作失败：{error}"
+        elif ok is True:
+            summary = "操作完成"
+        return _display_fields(tool_kind=kind, summary=_truncate_text(summary, _SUMMARY_MAX_CHARS))
+
+    if ok is False and error:
+        summary = f"失败：{error}"
+    else:
+        summary = ""
+        for key in ("summary", "message", "text", "output", "result"):
+            summary = _first_meaningful_line(payload.get(key))
+            if summary:
+                break
+    return _display_fields(tool_kind=kind, summary=_truncate_text(summary, _SUMMARY_MAX_CHARS))
+
+
 def normalize_plan_steps(todos: Any) -> list[dict[str, Any]]:
     """待办列表 → 用户进度步骤（[] 表示无有效步骤）。
 
@@ -257,6 +525,22 @@ def build_progress_thought(
     user_action: Optional[dict[str, Any]] = None,
     workbench: Optional[dict[str, Any]] = None,
     disk_card: Optional[dict[str, Any]] = None,
+    summary: str = "",
+    detail: str = "",
+    tool_kind: str = "",
+    command: str = "",
+    cwd: str = "",
+    shell: str = "",
+    exit_code: Optional[int] = None,
+    output_preview: str = "",
+    output_lines: int = 0,
+    output_truncated: bool = False,
+    parallel_group: str = "",
+    parallel_index: int = 0,
+    parallel_total: int = 0,
+    partial: bool = False,
+    background: bool = False,
+    background_task_id: str = "",
 ) -> AgentThought:
     """构造 ``agent_progress`` 事件（用户面进度的唯一构造入口）。
 
@@ -300,6 +584,41 @@ def build_progress_thought(
         progress["text"] = str(text)
     if duration_ms:
         progress["duration_ms"] = int(duration_ms)
+    if summary:
+        progress["summary"] = str(summary)
+    if detail:
+        progress["detail"] = str(detail)
+    if tool_kind:
+        progress["tool_kind"] = str(tool_kind)
+    if command:
+        progress["command"] = str(command)
+    if cwd:
+        progress["cwd"] = str(cwd)
+    if shell:
+        progress["shell"] = str(shell)
+    if exit_code is not None:
+        progress["exit_code"] = int(exit_code)
+    if output_preview:
+        progress["output_preview"] = str(output_preview)
+    if output_lines > 0:
+        progress["output_lines"] = int(output_lines)
+    if output_truncated:
+        progress["output_truncated"] = True
+    # 同一批工具（同一个 AI 消息里的多个 tool_calls）：串行执行也标出「同批 i/N」，
+    # 让用户知道后面还有几步；真正并行执行由后续异步调度器复用同一字段。
+    if parallel_group and parallel_total > 1:
+        progress["parallel_group"] = str(parallel_group)
+        progress["parallel_index"] = int(parallel_index)
+        progress["parallel_total"] = int(parallel_total)
+    # 增量帧（长命令 stdout/stderr 的中间态）：只走实时通道，不落库（见
+    # conversation_service.save_agent_thoughts 的 partial 跳过）；前端按 event_id 合并。
+    if partial:
+        progress["partial"] = True
+    # 后台任务：卡片据此显示「后台任务」徽标与停止按钮，task_id 供查询/终止
+    if background:
+        progress["background"] = True
+    if background_task_id:
+        progress["task_id"] = str(background_task_id)
     if isinstance(user_action, dict) and str(user_action.get("type") or "").strip():
         progress["user_action"] = user_action
     if isinstance(workbench, dict) and str(workbench.get("type") or "").strip():
@@ -491,8 +810,21 @@ def build_tool_progress_thought(
     user_action: Optional[dict[str, Any]] = None,
     workbench: Optional[dict[str, Any]] = None,
     disk_card: Optional[dict[str, Any]] = None,
+    display: Optional[dict[str, Any]] = None,
+    parallel_group: str = "",
+    parallel_index: int = 0,
+    parallel_total: int = 0,
+    partial: bool = False,
+    background: bool = False,
+    background_task_id: str = "",
 ) -> AgentThought:
-    """单步工具执行进度（running/success/error，同一 event_id 原地更新）。"""
+    """单步工具执行进度（running/success/error，同一 event_id 原地更新）。
+
+    ``display``：``build_tool_call_display_payload`` / ``build_tool_display_payload``
+    产出的可视化字段（命令、目录、退出码、输出预览、摘要），由本函数平铺进载荷。
+    ``partial``：增量帧（长命令 stdout/stderr 中间态），前端实时合并、后端不落库。
+    """
+    display = display or {}
     return build_progress_thought(
         task_id=task_id,
         event_id=event_id,
@@ -505,6 +837,22 @@ def build_tool_progress_thought(
         user_action=user_action,
         workbench=workbench,
         disk_card=disk_card,
+        summary=str(display.get("summary") or ""),
+        detail=str(display.get("detail") or ""),
+        tool_kind=str(display.get("tool_kind") or ""),
+        command=str(display.get("command") or ""),
+        cwd=str(display.get("cwd") or ""),
+        shell=str(display.get("shell") or ""),
+        exit_code=display.get("exit_code") if isinstance(display.get("exit_code"), int) else None,
+        output_preview=str(display.get("output_preview") or ""),
+        output_lines=int(display.get("output_lines") or 0),
+        output_truncated=bool(display.get("output_truncated")),
+        parallel_group=parallel_group,
+        parallel_index=parallel_index,
+        parallel_total=parallel_total,
+        partial=partial,
+        background=bool(display.get("background")),
+        background_task_id=str(display.get("task_id") or ""),
     )
 
 

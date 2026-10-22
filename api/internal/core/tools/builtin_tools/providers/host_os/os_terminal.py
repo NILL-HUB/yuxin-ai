@@ -19,7 +19,11 @@ from typing import Any, Literal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from ..worker_client import call_host_worker
+from ..worker_client import call_host_worker, stream_host_worker
+from internal.core.agent.tool_output_stream import (
+    current_background_task_registrar,
+    current_tool_output_emitter,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -29,8 +33,11 @@ class OsTerminalInput(BaseModel):
     """本机终端命令输入。"""
 
     command: str = Field(
-        ...,
-        description="要执行的命令（单条；可用 && / ; / | 组合多条，遵循所选 shell 的语法）",
+        "",
+        description=(
+            "要执行的命令（单条；可用 && / ; / | 组合多条，遵循所选 shell 的语法）。"
+            "查询/停止后台任务（task_id）时留空。"
+        ),
     )
     shell: Literal["cmd", "gitbash"] = Field(
         "gitbash",
@@ -50,6 +57,25 @@ class OsTerminalInput(BaseModel):
         le=300,
         description="命令超时秒数（默认 60，上限 300）；超时会终止整个进程树",
     )
+    background: bool = Field(
+        False,
+        description=(
+            "长任务开关：安装/构建/跑测试等可能超过 30 秒的命令设为 true——立即返回 task_id，"
+            "不阻塞本轮，你可以继续做别的事；需要结果时用 task_id 查询。"
+            "本轮没有别的事可做、只想等它跑完时不要用后台（前台执行用户能看到实时输出）。"
+        ),
+    )
+    task_id: str = Field(
+        "",
+        description=(
+            "后台任务查询：填写 background=true 启动时返回的 task_id，返回当前状态与输出；"
+            "已完成的任务返回完整结果（退出码/输出/改动清单）。与 command 互斥。"
+        ),
+    )
+    kill: bool = Field(
+        False,
+        description="与 task_id 搭配：停止该后台任务（杀整棵进程树）。",
+    )
     requester: str = Field(
         "",
         description="调用方账号 ID，用于审计",
@@ -60,10 +86,12 @@ def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _call_worker(payload: dict[str, Any], *, timeout: int = 60) -> dict[str, Any]:
+def _call_worker(
+    payload: dict[str, Any], *, timeout: int = 60, purpose: str = "/exec"
+) -> dict[str, Any]:
     return call_host_worker(
         payload,
-        purpose="/exec",
+        purpose=purpose,
         error_prefix="调用本机终端失败",
         timeout=timeout,
     )
@@ -109,6 +137,22 @@ class OsTerminalTool(BaseTool):
         except (TypeError, ValueError):
             timeout_seconds = 60
         timeout_seconds = max(1, min(timeout_seconds, 300))
+
+        # 后台任务查询/停止：与 command 互斥，走独立端点（启动路径见下）
+        task_id = _normalize_text(kwargs.get("task_id"))
+        if task_id:
+            purpose = "/exec_kill" if bool(kwargs.get("kill")) else "/exec_status"
+            result = _call_worker(
+                {
+                    "task_id": task_id,
+                    "requester": _normalize_text(kwargs.get("requester") or self.requester),
+                    "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
+                },
+                purpose=purpose,
+                timeout=60,
+            )
+            return json.dumps(result, ensure_ascii=False, default=str)
+
         payload = {
             "command": str(kwargs.get("command") or ""),
             "shell": _normalize_text(kwargs.get("shell") or "gitbash").lower() or "gitbash",
@@ -122,8 +166,36 @@ class OsTerminalTool(BaseTool):
                 kwargs.get("conversation_turn") or self.conversation_turn
             ),
         }
-        # urllib 超时需大于命令自身超时，否则超时结果在回传前被客户端掐断
-        result = _call_worker(payload, timeout=max(60, timeout_seconds + 30))
+
+        # 后台任务：启动即返回 task_id；Agent 上下文存在时注册 watcher（实时进度 +
+        # 终态回投），不存在时任务照跑、调用方用 task_id 查询。
+        if bool(kwargs.get("background")):
+            result = _call_worker(payload, purpose="/exec_background", timeout=60)
+            if isinstance(result, dict) and result.get("ok") and result.get("task_id"):
+                registrar = current_background_task_registrar()
+                if registrar is not None:
+                    try:
+                        registrar(str(result["task_id"]), payload)
+                    except Exception:  # noqa: BLE001 - 注册失败不影响任务执行
+                        logger.warning("后台任务注册 watcher 失败", exc_info=True)
+            return json.dumps(result, ensure_ascii=False, default=str)
+
+        # 增量输出：Agent 在调用前注入了 emitter（见 tool_output_stream），走
+        # /exec_stream 边跑边回传 stdout/stderr；无 Agent 上下文（独立调用/测试）
+        # 或旧桥不支持流式时，回退原有一次性 /exec（结果语义完全一致）。
+        emitter = current_tool_output_emitter()
+        if emitter is None:
+            # urllib 超时需大于命令自身超时，否则超时结果在回传前被客户端掐断
+            result = _call_worker(payload, timeout=max(60, timeout_seconds + 30))
+        else:
+            result = stream_host_worker(
+                payload,
+                on_frame=emitter,
+                timeout=max(120, timeout_seconds + 60),
+            )
+            # fallback 只在「命令尚未开始执行」时返回；执行已开始则禁止重跑（防副作用重复）
+            if isinstance(result, dict) and result.get("fallback") == "exec":
+                result = _call_worker(payload, timeout=max(60, timeout_seconds + 30))
         return json.dumps(result, ensure_ascii=False, default=str)
 
     async def _arun(self, **kwargs: Any) -> str:

@@ -80,3 +80,124 @@ def test_bridge_404_is_translated_into_client_upgrade_hint(monkeypatch):
     assert result["error_code"] == "desktop_outdated"
     assert "更新桌面端" in result["error"]
     assert result["detail"] == "not_found"
+
+
+class _FakeStreamResponse:
+    """伪 NDJSON 响应：headers 供 Content-Type 判定，迭代逐行产出。"""
+
+    def __init__(self, lines, *, content_type="application/x-ndjson; charset=utf-8", raise_after=None):
+        self._lines = lines
+        self.headers = {"Content-Type": content_type}
+        self._raise_after = raise_after
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def __iter__(self):
+        for index, line in enumerate(self._lines):
+            if self._raise_after is not None and index >= self._raise_after:
+                raise ConnectionResetError("stream broken")
+            yield line
+
+
+def _ndjson(payload):
+    import json
+
+    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _patch_stream_target(monkeypatch, worker_client):
+    monkeypatch.setattr(worker_client, "_resolve_gateway_mode", lambda: "off")
+    monkeypatch.setattr(
+        worker_client,
+        "resolve_direct_worker",
+        lambda *_args, **_kwargs: ("http://host.docker.internal:9876/exec_stream", "bridge-token"),
+    )
+
+
+def test_stream_host_worker_forwards_frames_and_returns_final_result(monkeypatch):
+    """NDJSON 流：start/stdout/stderr 逐帧回调，result 帧作为最终工具结果返回。"""
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    _patch_stream_target(monkeypatch, worker_client)
+    lines = [
+        _ndjson({"type": "start", "command": "echo hi", "cwd": "D:/w", "shell": "gitbash"}),
+        _ndjson({"type": "stdout", "data": "hi\n"}),
+        _ndjson({"type": "stderr", "data": "warn\n"}),
+        _ndjson({"type": "result", "result": {"ok": True, "exit_code": 0, "stdout": "hi\n"}}),
+    ]
+    monkeypatch.setattr(
+        worker_client.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _FakeStreamResponse(lines),
+    )
+
+    frames = []
+    result = worker_client.stream_host_worker({"requester": "acc-1"}, on_frame=frames.append)
+
+    assert result["ok"] is True
+    assert result["exit_code"] == 0
+    assert result["stdout"] == "hi\n"
+    # start 也回调给上层（用于展示命令），result 帧不进 on_frame
+    assert [frame["type"] for frame in frames] == ["start", "stdout", "stderr"]
+
+
+def test_stream_host_worker_falls_back_only_when_command_never_started(monkeypatch):
+    """旧桥返回 JSON（无 NDJSON）→ 命令未执行，允许回退非流式。"""
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    _patch_stream_target(monkeypatch, worker_client)
+    monkeypatch.setattr(
+        worker_client.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _FakeStreamResponse(
+            [_ndjson({"ok": False, "error": "not_found"})],
+            content_type="application/json; charset=utf-8",
+        ),
+    )
+
+    frames = []
+    result = worker_client.stream_host_worker({"requester": "acc-1"}, on_frame=frames.append)
+
+    assert result["ok"] is False
+    assert result["fallback"] == "exec"
+    assert frames == []
+
+
+def test_stream_host_worker_does_not_fallback_after_stream_started(monkeypatch):
+    """流中断但已收到帧：命令已在用户机器执行，禁止回退重跑（防副作用重复）。"""
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    _patch_stream_target(monkeypatch, worker_client)
+    lines = [
+        _ndjson({"type": "start", "command": "npm install"}),
+        _ndjson({"type": "stdout", "data": "installing...\n"}),
+        _ndjson({"type": "stdout", "data": "still running\n"}),
+    ]
+    monkeypatch.setattr(
+        worker_client.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _FakeStreamResponse(lines, raise_after=2),
+    )
+
+    frames = []
+    result = worker_client.stream_host_worker({"requester": "acc-1"}, on_frame=frames.append)
+
+    assert result["ok"] is False
+    assert "fallback" not in result
+    assert "中断" in result["error"]
+    assert len(frames) == 2
+
+
+def test_stream_host_worker_skips_gateway_mode(monkeypatch):
+    """设备网关是请求/响应模型：prefer 模式下直接让调用方回退非流式。"""
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    monkeypatch.setattr(worker_client, "_resolve_gateway_mode", lambda: "prefer")
+    result = worker_client.stream_host_worker({"requester": "acc-1"}, on_frame=lambda _frame: None)
+
+    assert result["ok"] is False
+    assert result["fallback"] == "exec"

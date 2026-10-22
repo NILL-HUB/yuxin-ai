@@ -1,5 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from test.context import TestApp
@@ -926,24 +927,31 @@ class TestRuntimeFallbackCandidateRotation:
 
     def test_primary_fails_retry_then_candidate_succeeds(self):
         proxy, primary, candidates, fallback = self._build_proxy()
+        # 成功候选会被「粘性提升」为主模型；先记录原始主模型（软超时克隆体）
+        actual_primary = object.__getattribute__(proxy, "_primary_model")
         result = proxy.invoke("hello")
         assert result == "candidate-result-0"
-        # 主模型被 _build_soft_timeout_model 克隆后实际调用的是 _primary_model
-        actual_primary = object.__getattribute__(proxy, "_primary_model")
         # 主模型应被重连 retry_attempts 次
         assert len(actual_primary.invoke_inputs) == 5
         # 候选被调用，默认兜底未被调用
         assert len(candidates[0].invoke_inputs) == 1
         assert len(fallback.invoke_inputs) == 0
+        # 成功后粘性切换：第二次调用不再撞原主模型
+        assert proxy.invoke("hello-again") == "candidate-result-0"
+        assert len(actual_primary.invoke_inputs) == 5
+        promoted = object.__getattribute__(proxy, "_primary_model")
+        assert promoted is not actual_primary
+        # 提升后的克隆体从第二次调用开始计数（候选首次成功发生在提升前）
+        assert len(promoted.invoke_inputs) == 1
 
     def test_primary_and_candidates_all_fail_then_fallback(self):
         proxy, primary, candidates, fallback = self._build_proxy(
             candidate_fail=True,
             candidate_count=2,
         )
+        actual_primary = object.__getattribute__(proxy, "_primary_model")
         result = proxy.invoke("hello")
         assert result == "fallback-result"
-        actual_primary = object.__getattribute__(proxy, "_primary_model")
         assert len(actual_primary.invoke_inputs) == 5
         # 两个候选各被尝试一次
         assert len(candidates[0].invoke_inputs) == 1
@@ -977,9 +985,9 @@ class TestRuntimeFallbackCandidateRotation:
         object.__setattr__(proxy, "_candidate_loader", lambda: [candidate])
         object.__setattr__(proxy, "_candidate_models", [])
 
+        actual_primary = object.__getattribute__(proxy, "_primary_model")
         chunks = list(proxy.stream("hello"))
         assert chunks == ["chunk-candidate"]
-        actual_primary = object.__getattribute__(proxy, "_primary_model")
         assert len(actual_primary.stream_inputs) == 5
         assert len(candidate.stream_inputs) == 1
         assert len(fallback.stream_inputs) == 0
@@ -1014,6 +1022,356 @@ class TestRuntimeFallbackCandidateRotation:
             list(proxy.stream("hello"))
         assert len(candidate.stream_inputs) == 0
         assert len(fallback.stream_inputs) == 0
+
+
+class TestRuntimeFallbackAuthFailover:
+    """鉴权/Key 失效类错误必须快速转移，且 Key 池/候选链/观测全部生效。"""
+
+    @staticmethod
+    def _build_proxy(
+        *,
+        primary_error: Exception | None,
+        candidate_error: Exception | None = None,
+        key_variant_error: Exception | None = None,
+        fallback_error: Exception | None = None,
+        with_key_variant: bool = False,
+        with_candidate: bool = True,
+        reporter=None,
+    ):
+        primary = _RuntimeFallbackFakeLLM(
+            model="opencode-model",
+            fail_invoke_error=primary_error,
+            return_value="primary-result",
+        )
+        key_variant = _RuntimeFallbackFakeLLM(
+            model="opencode-model",
+            return_value="key-variant-result",
+            fail_invoke_error=key_variant_error,
+        )
+        candidate = _RuntimeFallbackFakeLLM(
+            model="commandcode-model",
+            return_value="candidate-result",
+            fail_invoke_error=candidate_error,
+        )
+        fallback = _RuntimeFallbackFakeLLM(
+            model="default-model",
+            return_value="fallback-result",
+            fail_invoke_error=fallback_error,
+        )
+        proxy = RuntimeFallbackLanguageModelProxy.from_model(
+            primary,
+            fallback_loader=lambda: fallback,
+            requested_model_config={"provider": "opencode", "model": "opencode-model"},
+            runtime_fallback_enabled=True,
+            retry_attempts=5,
+            key_variant_loader=(lambda: [key_variant]) if with_key_variant else None,
+            failure_reporter=reporter,
+            credential_key_id="key-primary",
+        )
+        object.__setattr__(
+            proxy, "_candidate_loader", (lambda: [candidate]) if with_candidate else None
+        )
+        object.__setattr__(proxy, "_candidate_models", [])
+        return proxy, primary, key_variant, candidate, fallback
+
+    def test_auth_error_fails_fast_without_five_retries(self):
+        proxy, primary, _key_variant, candidate, fallback = self._build_proxy(
+            primary_error=_AuthenticationRuntimeError("api_key_expired")
+        )
+        actual_primary = object.__getattribute__(proxy, "_primary_model")
+        result = proxy.invoke("hello")
+        assert result == "candidate-result"
+        assert len(actual_primary.invoke_inputs) == 1, "401 不应重试 5 次"
+        assert len(candidate.invoke_inputs) == 1
+        assert len(fallback.invoke_inputs) == 0
+
+    def test_key_variant_rotated_before_model_candidate(self):
+        proxy, _primary, key_variant, candidate, fallback = self._build_proxy(
+            primary_error=_AuthenticationRuntimeError("api_key_expired"),
+            with_key_variant=True,
+        )
+        result = proxy.invoke("hello")
+        assert result == "key-variant-result"
+        assert len(key_variant.invoke_inputs) == 1
+        assert len(candidate.invoke_inputs) == 0
+        assert len(fallback.invoke_inputs) == 0
+
+    def test_failover_event_reported_with_attempt_details(self):
+        events: list[dict] = []
+        proxy, _primary, _key_variant, _candidate, _fallback = self._build_proxy(
+            primary_error=_AuthenticationRuntimeError("api_key_expired"),
+            reporter=events.append,
+        )
+        assert proxy.invoke("hello") == "candidate-result"
+        assert len(events) == 1
+        event = events[0]
+        assert event["outcome"] == "recovered"
+        assert event["requested"] == {"provider": "opencode", "model": "opencode-model"}
+        assert event["effective"]["model"] == "commandcode-model"
+        assert event["attempts"][0]["status_code"] == 401
+        assert event["attempts"][0]["error_type"] == "_AuthenticationRuntimeError"
+        assert event["attempts"][0]["immediate"] is True
+        assert event["attempts"][0]["retries"] == 1
+        # 主模型是代理内部裸 LLM：必须仍能记录请求模型与 Key（熔断依据）
+        assert event["attempts"][0]["provider"] == "opencode"
+        assert event["attempts"][0]["model"] == "opencode-model"
+        assert event["attempts"][0]["key_id"] == "key-primary"
+
+    def test_all_fail_reports_failed_outcome(self):
+        events: list[dict] = []
+        proxy, _primary, _key_variant, _candidate, _fallback = self._build_proxy(
+            primary_error=_AuthenticationRuntimeError("api_key_expired"),
+            candidate_error=_AuthenticationRuntimeError("model_not_found"),
+            fallback_error=_AuthenticationRuntimeError("no available providers"),
+            reporter=events.append,
+        )
+        with pytest.raises(_AuthenticationRuntimeError):
+            proxy.invoke("hello")
+        assert len(events) == 1
+        assert events[0]["outcome"] == "failed"
+        assert [a["error_type"] for a in events[0]["attempts"]] == [
+            "_AuthenticationRuntimeError",
+            "_AuthenticationRuntimeError",
+            "_AuthenticationRuntimeError",
+        ]
+
+    def test_bind_tools_keeps_failover_after_promotion(self):
+        proxy, _primary, _key_variant, _candidate, _fallback = self._build_proxy(
+            primary_error=_AuthenticationRuntimeError("api_key_expired"),
+        )
+        assert proxy.invoke("hello") == "candidate-result"
+        bound = proxy.bind_tools([])
+        assert isinstance(bound, RuntimeFallbackLanguageModelProxy)
+        assert object.__getattribute__(bound, "_runtime_fallback_enabled") is True
+        assert bound.invoke("hello") == "candidate-result"
+
+    def test_bind_tools_applies_transform_to_candidate_models(self):
+        """故障转移到候选后，候选也必须带着同一套工具定义，不能退化成裸模型。"""
+        proxy, _primary, _key_variant, _candidate, _fallback = self._build_proxy(
+            primary_error=_AuthenticationRuntimeError("api_key_expired"),
+        )
+        bound = proxy.bind_tools(["tool-a"])
+        loaded = object.__getattribute__(bound, "_candidate_loader")()
+        assert loaded, "候选链不应为空"
+        transformed_raw = object.__getattribute__(loaded[0], "_primary_model")
+        assert transformed_raw.bound_tools == ["tool-a"]
+        assert bound.invoke("hello") == "candidate-result"
+
+
+class _NativeChunk:
+    def __init__(self, content: str):
+        self.choices = [
+            SimpleNamespace(delta=SimpleNamespace(content=content, reasoning_content=None, tool_calls=None))
+        ]
+        self.usage = None
+
+
+class _NativeFakeLLM:
+    """模拟带原生 OpenAI client 的模型（直答执行器走这条路径）。"""
+
+    def __init__(self, model: str, chunks: list[Any], error: Exception | None = None):
+        self.model = model
+        self.model_name = model
+        self.features: list[Any] = []
+        self.metadata: dict[str, Any] = {}
+        self._chunks = chunks
+        self._error = error
+        self.create_calls: list[dict[str, Any]] = []
+        self.client = SimpleNamespace(create=self._create)
+
+    def _create(self, **kwargs):
+        self.create_calls.append(kwargs)
+        if self._error is not None:
+            raise self._error
+        return iter(self._chunks)
+
+
+class TestRuntimeFallbackNativeStream:
+    """直答原生 chunk 流式路径（保留 reasoning_content）也必须能故障转移。"""
+
+    def test_primary_auth_error_switches_to_candidate_native_client(self):
+        events: list[dict] = []
+        primary = _NativeFakeLLM(
+            "opencode-model", [], error=_AuthenticationRuntimeError("api_key_expired")
+        )
+        candidate = _NativeFakeLLM(
+            "commandcode-model", [_NativeChunk("正"), _NativeChunk("常")]
+        )
+        proxy = RuntimeFallbackLanguageModelProxy.from_model(
+            primary,
+            fallback_loader=lambda: _NativeFakeLLM("default-model", [_NativeChunk("fallback")]),
+            requested_model_config={"provider": "opencode", "model": "opencode-model"},
+            runtime_fallback_enabled=True,
+            retry_attempts=5,
+            failure_reporter=events.append,
+            credential_key_id="key-bad",
+        )
+        object.__setattr__(proxy, "_candidate_loader", lambda: [candidate])
+        object.__setattr__(proxy, "_candidate_models", [])
+
+        chunks = list(proxy.stream_openai_chunks([{"role": "user", "content": "hi"}]))
+        assert [c.choices[0].delta.content for c in chunks] == ["正", "常"]
+        assert len(primary.create_calls) == 1, "401 不应重试 5 次"
+        assert len(candidate.create_calls) == 1
+        assert events and events[0]["outcome"] == "recovered"
+        assert events[0]["effective"]["model"] == "commandcode-model"
+
+
+class TestModelFailoverObservability:
+    """故障转移必须写 admin routing_log，并驱动 Key 池熔断/成功计数。"""
+
+    def test_reporter_writes_routing_log_with_attempts_and_key_health(self, monkeypatch):
+        from contextlib import contextmanager
+
+        import internal.service.language_model_service as lms
+        import internal.service.routing_log_service as routing_log_module
+        import internal.service.runtime_model_pool_service as pool_module
+
+        captured: dict = {}
+        key_events: list[tuple] = []
+
+        class _FakeRoutingLogService:
+            def __init__(self, db=None):
+                pass
+
+            def record(self, **kwargs):
+                captured.update(kwargs)
+
+        class _FakePoolService:
+            def __init__(self, db=None):
+                pass
+
+            def record_key_failure(self, key_id, *, immediate=False):
+                key_events.append(("failure", key_id, immediate))
+
+            def record_key_success(self, key_id):
+                key_events.append(("success", key_id, False))
+
+        @contextmanager
+        def _noop_app_context():
+            yield
+
+        monkeypatch.setattr(routing_log_module, "RoutingLogService", _FakeRoutingLogService)
+        monkeypatch.setattr(pool_module, "RuntimeModelPoolService", _FakePoolService)
+        monkeypatch.setattr(lms, "_ensure_app_context", _noop_app_context)
+
+        from internal.service.model_failover_context import model_failover_scope
+
+        service = LanguageModelService(db=SimpleNamespace(), language_model_manager=None)
+        with model_failover_scope(
+            account_id="3a163105-5340-46c5-8f85-56123d7109d0",
+            message_id=None,
+            invoke_from="diagnostic",
+            entrypoint="direct_answer_native",
+        ):
+            service._report_model_failover({
+                "outcome": "recovered",
+                "requested": {"provider": "opencode", "model": "deepseek-v4.1-flash"},
+                "effective": {
+                    "provider": "commandcode",
+                    "model": "deepseek/deepseek-v4.1-flash",
+                    "key_id": "key-ok",
+                },
+                "attempts": [{
+                    "stage": "primary",
+                    "provider": "opencode",
+                    "model": "deepseek-v4.1-flash",
+                    "key_id": "key-bad",
+                    "error_type": "AuthenticationError",
+                    "status_code": 401,
+                    "immediate": True,
+                    "retries": 1,
+                }],
+                "latency_ms": 123,
+            })
+
+        assert captured["status"] == "fallback"
+        assert captured["fallback_reason"] == "model_unavailable:AuthenticationError:401"
+        assert captured["model_selection"]["model_id"] == "commandcode/deepseek/deepseek-v4.1-flash"
+        assert captured["model_selection"]["requested"]["provider"] == "opencode"
+        assert captured["model_selection"]["attempts"][0]["key_id"] == "key-bad"
+        assert captured["key_usage"]["failed_key_ids"] == ["key-bad"]
+        assert captured["key_usage"]["effective_key_id"] == "key-ok"
+        assert captured["invoke_from"] == "diagnostic"
+        assert ("failure", "key-bad", True) in key_events
+        assert ("success", "key-ok", False) in key_events
+
+
+class _AuthenticationRuntimeError(Exception):
+    status_code = 401
+
+
+class _InvalidKeyBadRequestError(Exception):
+    status_code = 400
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.body = {"message": message}
+
+
+class TestRuntimeErrorClassification:
+    """错误分类：鉴权/模型不存在可转移，纯请求错误不转移。"""
+
+    def test_authentication_error_is_retryable_and_immediate(self):
+        from internal.service.language_model_service import (
+            _is_immediate_failover_error,
+            _is_retryable_runtime_error,
+        )
+
+        exc = _AuthenticationRuntimeError("api_key_expired")
+        assert _is_retryable_runtime_error(exc) is True
+        assert _is_immediate_failover_error(exc) is True
+
+    def test_invalid_key_in_400_body_is_failover_eligible(self):
+        from internal.service.language_model_service import (
+            _is_immediate_failover_error,
+            _is_retryable_runtime_error,
+        )
+
+        exc = _InvalidKeyBadRequestError("invalid_api_key: api key expired")
+        assert _is_retryable_runtime_error(exc) is True
+        assert _is_immediate_failover_error(exc) is True
+
+    def test_generic_bad_request_stays_non_retryable(self):
+        from internal.service.language_model_service import (
+            _is_immediate_failover_error,
+            _is_retryable_runtime_error,
+        )
+
+        exc = _InvalidKeyBadRequestError("tool schema is invalid")
+        assert _is_retryable_runtime_error(exc) is False
+        assert _is_immediate_failover_error(exc) is False
+
+
+class TestModelPriceReference:
+    """同价位候选排序的售价参考值。"""
+
+    def test_token_pricing_uses_input_output_split(self):
+        model = SimpleNamespace(
+            pricing_mode="token",
+            input_price_per_1k_tokens=1.0,
+            output_price_per_1k_tokens=2.0,
+            price_per_1k_tokens=9.0,
+        )
+        assert LanguageModelService._model_price_reference(model) == 5.0
+
+    def test_token_pricing_falls_back_to_legacy_price(self):
+        model = SimpleNamespace(
+            pricing_mode="token",
+            input_price_per_1k_tokens=0,
+            output_price_per_1k_tokens=0,
+            price_per_1k_tokens=3.5,
+        )
+        assert LanguageModelService._model_price_reference(model) == 3.5
+
+    def test_per_call_pricing_uses_price_per_call(self):
+        model = SimpleNamespace(
+            pricing_mode="per_call",
+            price_per_call=0.02,
+            input_price_per_1k_tokens=1.0,
+            output_price_per_1k_tokens=2.0,
+        )
+        assert LanguageModelService._model_price_reference(model) == 0.02
 
 
 class TestRuntimeFallbackConfigRead:

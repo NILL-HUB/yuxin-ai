@@ -55,6 +55,23 @@ logger = logging.getLogger(__name__)
 CONVERSATION_RUNNING_KEY_PREFIX = "agent:conv-running:"
 
 
+def _is_partial_progress_thought(agent_thought: AgentThought) -> bool:
+    """增量进度帧（payload.partial=True）：只服务实时 SSE，**不落库**。
+
+    长命令（npm install 等）的 stdout/stderr 中间态会以同一 event_id 高频更新，
+    逐条落库会让一次执行产生成百上千行进度记录；终态事件仍会完整落库（含最终
+    输出预览），刷新页面看到的是终态，实时过程由 SSE 负责。
+    """
+    if agent_thought.event != QueueEvent.AGENT_PROGRESS.value:
+        return False
+    progress = (
+        agent_thought.tool_input.get("progress")
+        if isinstance(agent_thought.tool_input, dict)
+        else None
+    )
+    return bool(isinstance(progress, dict) and progress.get("partial"))
+
+
 def _merge_streaming_message_thoughts(
     agent_thoughts: list[AgentThought],
 ) -> list[AgentThought]:
@@ -432,6 +449,11 @@ class ConversationService(BaseService):
         # last_message_thought：最后一条 AGENT_MESSAGE（循环外统一更新消息统计，见第 8 步）
         last_message_thought: AgentThought | None = None
         for agent_thought in persisted_thoughts:
+            # 4.0 增量进度帧（长命令 stdout/stderr 中间态）只服务实时 SSE：
+            #     payload.partial=True 的事件不落库，避免一次 npm install 产生成百上千行
+            #     进度记录；终态事件仍会完整落库（含最终输出预览）。
+            if _is_partial_progress_thought(agent_thought):
+                continue
             # 4.存储长期记忆召回、推理、消息、动作、知识库检索等步骤
             # 注意：AGENT_PROGRESS 为用户面任务进度（步骤清单/智能体卡片明细），
             # 必须落库，否则刷新页面后用户面的进度叙述会整段丢失。

@@ -100,13 +100,23 @@ class OrchestratorService:
                 return self._feature_disabled_decision()
             if self._flag_enabled("ENABLE_CONDUCTOR", default=False) and self.conductor_service is not None:
                 try:
-                    decision_data = self.conductor_service.decide(
-                        ctx.query,
-                        budget_level=ctx.budget_level,
-                        balance_credits=ctx.balance_credits,
-                        image_url_count=len(ctx.image_urls),
-                        deep_thinking_requested=ctx.deep_thinking_requested,
-                    )
+                    # 指挥官同样走模型池；绑定的模型/Key 失效时也必须自动转移并留观测。
+                    from internal.service.model_failover_context import model_failover_scope
+
+                    with model_failover_scope(
+                        account_id=ctx.account_id or None,
+                        message_id=ctx.message_id or None,
+                        conversation_id=ctx.conversation_id or None,
+                        invoke_from=context.get("invoke_from") or "",
+                        entrypoint="conductor",
+                    ):
+                        decision_data = self.conductor_service.decide(
+                            ctx.query,
+                            budget_level=ctx.budget_level,
+                            balance_credits=ctx.balance_credits,
+                            image_url_count=len(ctx.image_urls),
+                            deep_thinking_requested=ctx.deep_thinking_requested,
+                        )
                     decision = RoutingDecision.from_dict(decision_data)
                     # 工具子集统一由本服务（唯一权威入口）填充：指挥官只负责「派活 + 定档位」，
                     # 永不接触工具清单。上限取自 cost_policy.max_tool_count（随复杂度档位变化）。

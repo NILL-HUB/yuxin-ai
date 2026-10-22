@@ -969,6 +969,10 @@ class TestAssistantAgentService:
             "internal.service.memory.agent_memory_tool.create_agent_memory_tools",
             lambda **kwargs: ["memory-add-tool", "memory-replace-tool", "memory-remove-tool"],
         )
+        monkeypatch.setattr(
+            "internal.core.tools.builtin_tools.providers.goal_tool.goal.create_goal_tools",
+            lambda **kwargs: ["create-goal-tool", "list-goals-tool", "update-goal-progress-tool"],
+        )
 
         flask_app = TestApp(__name__)
         flask_app.config["ASSISTANT_MCP_BINDINGS"] = []
@@ -1024,6 +1028,10 @@ class TestAssistantAgentService:
             "internal.service.memory.agent_memory_tool.create_agent_memory_tools",
             lambda **kwargs: ["memory-add-tool", "memory-replace-tool", "memory-remove-tool"],
         )
+        monkeypatch.setattr(
+            "internal.core.tools.builtin_tools.providers.goal_tool.goal.create_goal_tools",
+            lambda **kwargs: ["create-goal-tool", "list-goals-tool", "update-goal-progress-tool"],
+        )
 
         flask_app = TestApp(__name__)
         flask_app.config["ASSISTANT_MCP_BINDINGS"] = expected_bindings
@@ -1041,6 +1049,9 @@ class TestAssistantAgentService:
             "memory-add-tool",
             "memory-replace-tool",
             "memory-remove-tool",
+            "create-goal-tool",
+            "list-goals-tool",
+            "update-goal-progress-tool",
         ]
 
     def test_build_assistant_runtime_tools_should_skip_create_app_for_schedule(self, monkeypatch):
@@ -1477,6 +1488,10 @@ class TestAssistantAgentService:
             lambda **kwargs: ["memory-add-tool", "memory-replace-tool", "memory-remove-tool"],
         )
         monkeypatch.setattr(
+            "internal.core.tools.builtin_tools.providers.goal_tool.goal.create_goal_tools",
+            lambda **kwargs: ["create-goal-tool", "list-goals-tool", "update-goal-progress-tool"],
+        )
+        monkeypatch.setattr(
             "internal.service.language_model_service.LanguageModelService.get_chat_model_by_tier",
             classmethod(lambda cls, tier: _FakeLLM()),
         )
@@ -1507,6 +1522,9 @@ class TestAssistantAgentService:
             "memory-add-tool",
             "memory-replace-tool",
             "memory-remove-tool",
+            "create-goal-tool",
+            "list-goals-tool",
+            "update-goal-progress-tool",
         ]
         assert executor_capture["kwargs"]["history"] == ["历史消息"]
         assert len(events) == 4
@@ -1975,6 +1993,10 @@ class TestAssistantAgentService:
             lambda **kwargs: ["memory-add-tool", "memory-replace-tool", "memory-remove-tool"],
         )
         monkeypatch.setattr(
+            "internal.core.tools.builtin_tools.providers.goal_tool.goal.create_goal_tools",
+            lambda **kwargs: ["create-goal-tool", "list-goals-tool", "update-goal-progress-tool"],
+        )
+        monkeypatch.setattr(
             "internal.service.assistant_agent_service.TokenBufferMemory",
             _FakeTokenBufferMemory,
         )
@@ -2005,6 +2027,9 @@ class TestAssistantAgentService:
             "memory-add-tool",
             "memory-replace-tool",
             "memory-remove-tool",
+            "create-goal-tool",
+            "list-goals-tool",
+            "update-goal-progress-tool",
         ]
         assert save_payload["agent_thoughts"] == []
 
@@ -2193,6 +2218,10 @@ class TestAssistantAgentService:
             lambda **kwargs: ["memory-add-tool", "memory-replace-tool", "memory-remove-tool"],
         )
         monkeypatch.setattr(
+            "internal.core.tools.builtin_tools.providers.goal_tool.goal.create_goal_tools",
+            lambda **kwargs: ["create-goal-tool", "list-goals-tool", "update-goal-progress-tool"],
+        )
+        monkeypatch.setattr(
             "internal.service.language_model_service.LanguageModelService.get_chat_model_by_tier",
             classmethod(lambda cls, tier: _FakeLLM()),
         )
@@ -2217,6 +2246,9 @@ class TestAssistantAgentService:
             "memory-add-tool",
             "memory-replace-tool",
             "memory-remove-tool",
+            "create-goal-tool",
+            "list-goals-tool",
+            "update-goal-progress-tool",
         ]
 
     def test_generate_introduction_should_skip_empty_chunks(self, monkeypatch):
@@ -2787,3 +2819,56 @@ def test_checkpoint_by_conversation_should_fallback_to_off_on_error(monkeypatch)
         )
 
         assert updates == [], "定时任务会话不应改写账号助手会话指针"
+
+
+def test_get_background_task_status_builds_progress_payload(monkeypatch):
+    """后台任务状态 → 与 agent_progress 同构的展示载荷（前端轮询直接覆盖卡片）。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from internal.core.tools.builtin_tools.providers import worker_client
+
+    calls = {}
+
+    def _fake_call(payload, *, purpose, error_prefix, timeout=30):
+        calls["payload"] = payload
+        calls["purpose"] = purpose
+        return {
+            "ok": True,
+            "task_id": "bg-1",
+            "status": "success",
+            "exit_code": 0,
+            "command": "echo hi",
+            "cwd": "D:/w",
+            "shell": "gitbash",
+            "duration_ms": 1200,
+            "output_preview": "hi",
+            "output_lines": 1,
+            "result": {
+                "ok": True,
+                "exit_code": 0,
+                "stdout": "hi",
+                "command": "echo hi",
+                "working_dir": "D:/w",
+                "shell": "gitbash",
+            },
+        }
+
+    monkeypatch.setattr(worker_client, "call_host_worker", _fake_call)
+
+    from internal.service.assistant_agent_service import AssistantAgentService
+
+    account = SimpleNamespace(id=uuid4())
+    result = AssistantAgentService.get_background_task_status(account, "bg-1")
+
+    assert calls["purpose"] == "/exec_status"
+    assert calls["payload"]["task_id"] == "bg-1"
+    assert result["ok"] is True
+    assert result["status"] == "success"
+    progress = result["progress"]
+    assert progress["background"] is True
+    assert progress["task_id"] == "bg-1"
+    assert progress["tool_kind"] == "terminal"
+    assert progress["exit_code"] == 0
+    assert progress["output_preview"] == "hi"
+    assert "完成" in progress["summary"]

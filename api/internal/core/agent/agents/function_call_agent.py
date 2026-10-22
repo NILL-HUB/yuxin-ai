@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from typing import Literal, Any, ClassVar
@@ -13,6 +14,7 @@ from langgraph.constants import END
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from internal.core.agent.business_time import build_current_time_context
+from internal.security.tool_input_redaction import redact_tool_input
 from internal.core.agent.entities.agent_entity import (
     AgentState,
     get_agent_system_prompt_template,
@@ -21,11 +23,20 @@ from internal.core.agent.entities.agent_entity import (
 from internal.core.agent.entities.sandbox_policy_entity import SandboxPolicy
 from internal.core.agent.entities.tool_policy_entity import ToolPolicy
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.core.agent.tool_output_stream import (
+    reset_background_task_registrar,
+    reset_tool_output_emitter,
+    set_background_task_registrar,
+    set_tool_output_emitter,
+)
 from internal.core.agent.user_progress import (
+    PROGRESS_FIELD,
     ProgressStatus,
     build_memory_progress_thought,
     build_plan_final_snapshot,
     build_plan_progress_from_todo_result,
+    build_tool_call_display_payload,
+    build_tool_display_payload,
     build_tool_progress_thought,
     parse_todo_tool_result,
 )
@@ -67,6 +78,14 @@ class FunctionCallAgent(BaseAgent):
     # 就地确认的机会，宽限内未决即登记挂起并结束本轮（释放 worker/流），
     # 由复活轨道在用户确认后以预授权续跑，绝不超时自动继续。
     _CONFIRMATION_SUSPEND_GRACE_SECONDS: ClassVar[float] = 30.0
+    # 终端增量输出的回传节流（秒）：长命令 stdout/stderr 可能非常密集，
+    # 每 0.5s 合并成一帧用户面进度（有界预览），避免 SSE/前端被刷爆。
+    _TOOL_OUTPUT_THROTTLE_SECONDS: ClassVar[float] = 0.5
+    # 只读检索类工具：同一批里出现多个时可并行执行（无副作用、无审批、无状态变更）。
+    # 其它工具（终端/文件/浏览器/审批/todo/skill）仍走串行主循环，绝不并发。
+    _PARALLEL_SAFE_TOOL_NAMES: ClassVar[frozenset[str]] = frozenset(
+        {"web_search", "search_knowledge_base", "recall_dataset"}
+    )
 
     def _build_agent(self) -> CompiledStateGraph:
         """构建LangGraph图结构编译程序"""
@@ -349,6 +368,20 @@ class FunctionCallAgent(BaseAgent):
         )
         tool_names = [getattr(tool, "name", "") for tool in self.agent_config.tools]
         stream_filter = PseudoToolCallStreamFilter(tool_names)
+        # 模型故障转移观测上下文：让 LLM 代理在 401/Key 失效切换模型时，
+        # 能把「哪个账号/消息、原模型、实际生效模型、每一跳错误」写进 routing_log。
+        from internal.service.model_failover_context import (
+            reset_model_failover_context,
+            set_model_failover_context,
+        )
+
+        failover_token = set_model_failover_context(
+            account_id=self.agent_config.user_id,
+            message_id=self.agent_config.message_id,
+            conversation_id=self.agent_config.conversation_id,
+            invoke_from=str(self.agent_config.invoke_from or ""),
+            entrypoint="agent_llm",
+        )
         try:
             async for chunk in llm.astream(llm_messages):
                 if chunk is None:  # 跳过无效 chunk
@@ -389,6 +422,8 @@ class FunctionCallAgent(BaseAgent):
                 context="LLM节点发生错误",
             )
             raise
+        finally:
+            reset_model_failover_context(failover_token)
 
         # 流结束：冲刷伪工具调用剥离缓冲的尾部
         tail = stream_filter.flush()
@@ -559,6 +594,10 @@ class FunctionCallAgent(BaseAgent):
         user_action: dict | None = None,
         workbench: dict | None = None,
         disk_card: dict | None = None,
+        display: dict | None = None,
+        parallel_group: str = "",
+        parallel_index: int = 0,
+        parallel_total: int = 0,
     ) -> None:
         """发布用户面工具步骤进度（与 agent_action 同 event_id，原地更新 running→success/error）。
 
@@ -568,7 +607,15 @@ class FunctionCallAgent(BaseAgent):
         前端据此打开右侧工作台对应作业面。
         `disk_card`：工具结果里声明的「磁盘作业面板」（清理 / 软件搬家 / 磁盘整理）透传到
         进度载荷，前端渲染成带现状数据与可选动作的卡片。
+        `display`：命令/目录/退出码/输出预览等可视化字段（user_progress 统一构造）。
         """
+        # 后台任务查询/停止（task_id）：后台卡本身已由 watcher 原地更新，
+        # 每次轮询再生成一张「命令已完成」的空卡只会刷屏——用户面不发布，
+        # 技术面 agent_action 仍保留查询记录。
+        if str(tool_call.get("name") or "") == "os_terminal":
+            args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+            if str(args.get("task_id") or "").strip():
+                return
         self.agent_queue_manager.publish(
             state["task_id"],
             build_tool_progress_thought(
@@ -582,8 +629,306 @@ class FunctionCallAgent(BaseAgent):
                 user_action=user_action,
                 workbench=workbench,
                 disk_card=disk_card,
+                display=display,
+                parallel_group=parallel_group,
+                parallel_index=parallel_index,
+                parallel_total=parallel_total,
             ),
         )
+
+    def _build_tool_output_emitter(
+        self,
+        state: AgentState,
+        event_id,
+        tool_call: dict,
+        *,
+        batch_group: str,
+        parallel_index: int,
+        parallel_total: int,
+    ):
+        """构造终端增量输出的 emitter（注入给工具，见 tool_output_stream）。
+
+        只对 ``os_terminal`` 生效：worker 的 /exec_stream 帧经 emitter 合并为
+        **有界预览**（末尾 20 行 / 2000 字符）后作为 partial 进度发布——
+        同一 event_id 原地更新、ephemeral（不落 Redis）、终态事件仍带完整结果。
+        """
+        tool_name = str(tool_call.get("name") or "")
+        if tool_name != "os_terminal":
+            return None
+        base_display = build_tool_call_display_payload(tool_name, tool_call.get("args"))
+        buffer: list[str] = []
+        line_count = 0
+        last_emit_at = 0.0
+
+        def emit(frame: dict) -> None:
+            nonlocal line_count, last_emit_at
+            kind = str(frame.get("type") or "")
+            if kind not in {"stdout", "stderr"}:
+                return
+            text = str(frame.get("data") or "")
+            if not text:
+                return
+            buffer.append(text)
+            line_count += text.count("\n") + (0 if text.endswith("\n") else 1)
+            # 缓冲有界：只保留末尾 8000 字符，长命令不会把内存/预览撑爆
+            combined = "".join(buffer)
+            if len(combined) > 8000:
+                buffer[:] = [combined[-8000:]]
+            now = time.monotonic()
+            if now - last_emit_at < self._TOOL_OUTPUT_THROTTLE_SECONDS:
+                return
+            last_emit_at = now
+            preview = "\n".join(combined.splitlines()[-20:])
+            if len(preview) > 2000:
+                preview = preview[-2000:]
+            display = {
+                **base_display,
+                "output_preview": preview,
+                "output_lines": line_count,
+                "output_truncated": line_count > 20 or len(combined) > 2000,
+            }
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                build_tool_progress_thought(
+                    task_id=state["task_id"],
+                    event_id=event_id,
+                    tool_name=tool_name,
+                    tool=None,
+                    status=ProgressStatus.RUNNING,
+                    display=display,
+                    parallel_group=batch_group,
+                    parallel_index=parallel_index,
+                    parallel_total=parallel_total,
+                    partial=True,
+                ),
+                ephemeral=True,
+            )
+
+        return emit
+
+    def _build_tool_background_registrar(
+        self,
+        state: AgentState,
+        event_id,
+        tool_call: dict,
+        *,
+        batch_group: str,
+        parallel_index: int,
+        parallel_total: int,
+    ):
+        """构造后台任务注册器：工具启动后台命令后，watcher 轮询 /exec_status 回投进度。
+
+        阶段 3a 边界：watcher 在本轮存活期间把增量输出与终态写回 SSE；本轮已结束时
+        事件无人消费，任务结果仍保留在 worker 注册表（30 分钟），Agent 可用
+        ``os_terminal(task_id=...)`` 查询。「完成后自动唤醒父会话」属阶段 3b。
+        """
+        tool_name = str(tool_call.get("name") or "")
+        if tool_name != "os_terminal":
+            return None
+        base_display = build_tool_call_display_payload(tool_name, tool_call.get("args"))
+        poll_interval = 1.5
+        # 命令上限 300s + 宽限：watcher 不会永久常驻
+        max_watch_seconds = 300 + 600
+
+        def register(task_id: str, payload: dict) -> None:
+            def _watch() -> None:
+                from internal.core.tools.builtin_tools.providers.worker_client import (
+                    call_host_worker,
+                )
+
+                deadline = time.monotonic() + max_watch_seconds
+                last_preview: str | None = None
+                while time.monotonic() < deadline:
+                    time.sleep(poll_interval)
+                    status = call_host_worker(
+                        {
+                            "task_id": task_id,
+                            "requester": payload.get("requester"),
+                            "device_id": payload.get("device_id"),
+                        },
+                        purpose="/exec_status",
+                        error_prefix="查询后台任务失败",
+                        timeout=30,
+                    )
+                    if not isinstance(status, dict) or not status.get("ok"):
+                        final_thought = build_tool_progress_thought(
+                            task_id=state["task_id"],
+                            event_id=event_id,
+                            tool_name=tool_name,
+                            tool=None,
+                            status=ProgressStatus.ERROR,
+                            reason="error",
+                            display={
+                                **base_display,
+                                "background": True,
+                                "task_id": task_id,
+                                "summary": str(
+                                    (status or {}).get("error")
+                                    or "后台任务不可查询（可能已过期）"
+                                ),
+                            },
+                            parallel_group=batch_group,
+                            parallel_index=parallel_index,
+                            parallel_total=parallel_total,
+                        )
+                        self.agent_queue_manager.publish(state["task_id"], final_thought)
+                        self._persist_background_completion(final_thought)
+                        return
+                    task_status = str(status.get("status") or "running")
+                    preview = str(status.get("output_preview") or "")
+                    display = {
+                        **base_display,
+                        "background": True,
+                        "task_id": task_id,
+                        "output_preview": preview,
+                        "output_lines": int(status.get("output_lines") or 0),
+                        "output_truncated": bool(status.get("output_truncated")),
+                    }
+                    if task_status == "running":
+                        if preview != last_preview:
+                            last_preview = preview
+                            self.agent_queue_manager.publish(
+                                state["task_id"],
+                                build_tool_progress_thought(
+                                    task_id=state["task_id"],
+                                    event_id=event_id,
+                                    tool_name=tool_name,
+                                    tool=None,
+                                    status=ProgressStatus.RUNNING,
+                                    display=display,
+                                    parallel_group=batch_group,
+                                    parallel_index=parallel_index,
+                                    parallel_total=parallel_total,
+                                    partial=True,
+                                ),
+                                ephemeral=True,
+                            )
+                        continue
+                    # 终态：优先用 worker 返回的完整结果构造摘要/输出预览（与前台一致）
+                    result_payload = (
+                        status.get("result") if isinstance(status.get("result"), dict) else None
+                    )
+                    result_text = (
+                        json.dumps(result_payload, ensure_ascii=False, default=str)
+                        if result_payload
+                        else json.dumps(
+                            {
+                                "ok": task_status == "success",
+                                "exit_code": status.get("exit_code"),
+                                "stdout": preview,
+                                "error": status.get("error") or "",
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                    final_display = build_tool_display_payload(
+                        tool_name,
+                        result_text,
+                        tool_args=tool_call.get("args"),
+                        duration_ms=int(status.get("duration_ms") or 0),
+                    )
+                    final_display.update({"background": True, "task_id": task_id})
+                    final_thought = build_tool_progress_thought(
+                        task_id=state["task_id"],
+                        event_id=event_id,
+                        tool_name=tool_name,
+                        tool=None,
+                        status=(
+                            ProgressStatus.SUCCESS
+                            if task_status == "success"
+                            else ProgressStatus.ERROR
+                        ),
+                        reason="" if task_status == "success" else "error",
+                        duration_ms=int(status.get("duration_ms") or 0),
+                        display=final_display,
+                        parallel_group=batch_group,
+                        parallel_index=parallel_index,
+                        parallel_total=parallel_total,
+                    )
+                    self.agent_queue_manager.publish(state["task_id"], final_thought)
+                    self._persist_background_completion(final_thought)
+                    return
+
+            threading.Thread(
+                target=_watch, daemon=True, name=f"bg-watch-{task_id[:8]}"
+            ).start()
+
+        return register
+
+    def _persist_background_completion(self, thought: AgentThought) -> None:
+        """本轮已结束时，把后台任务终态进度补写到消息（刷新会话仍能看到结果）。
+
+        后台 watcher 在本轮结束后发布的事件没有 SSE 消费者；这里直接补一条
+        ``MessageAgentThought``。本轮仍活跃时执行器也会落库同一 event_id——按
+        event_id + 终态去重；极端竞态下最多多一行，前端按 event_id 合并为同一张卡。
+        """
+        message_id = getattr(self.agent_config, "message_id", None)
+        if not message_id:
+            return
+        progress = (
+            thought.tool_input.get(PROGRESS_FIELD)
+            if isinstance(thought.tool_input, dict)
+            else None
+        )
+        if not isinstance(progress, dict):
+            return
+        if str(progress.get("status") or "") not in {"success", "error"}:
+            return
+        event_id = str(progress.get("event_id") or "")
+        if not event_id:
+            return
+
+        from sqlalchemy import func
+
+        from internal.extension.database_extension import db
+        from internal.lib.runtime_context import app_session_scope
+        from internal.model import Message, MessageAgentThought
+
+        try:
+            with app_session_scope(), db.sync_auto_commit() as session:
+                message = session.query(Message).filter(Message.id == message_id).first()
+                if message is None:
+                    return
+                existing = (
+                    session.query(MessageAgentThought.id)
+                    .filter(
+                        MessageAgentThought.message_id == message.id,
+                        MessageAgentThought.event == QueueEvent.AGENT_PROGRESS.value,
+                        MessageAgentThought.tool_input["progress"]["event_id"].astext == event_id,
+                        MessageAgentThought.tool_input["progress"]["status"].astext.in_(
+                            ["success", "error"]
+                        ),
+                    )
+                    .first()
+                )
+                if existing is not None:
+                    return
+                max_position = (
+                    session.query(func.max(MessageAgentThought.position))
+                    .filter(MessageAgentThought.message_id == message.id)
+                    .scalar()
+                )
+                session.add(
+                    MessageAgentThought(
+                        app_id=message.app_id,
+                        conversation_id=message.conversation_id,
+                        message_id=message.id,
+                        invoke_from=message.invoke_from,
+                        created_by=message.created_by,
+                        position=int(max_position or 0) + 1,
+                        event=thought.event,
+                        thought=thought.thought or "",
+                        observation=thought.observation or "",
+                        tool=thought.tool or "",
+                        tool_input=thought.tool_input or {},
+                        message=thought.message or [],
+                        latency=float(thought.latency or 0),
+                    )
+                )
+        except Exception:  # noqa: BLE001 - 补写失败不影响任务结果查询
+            logger.warning(
+                "后台任务终态补写消息失败（任务结果仍可从 task_id 查询）", exc_info=True
+            )
 
     @staticmethod
     def _extract_result_declaration(
@@ -646,6 +991,212 @@ class FunctionCallAgent(BaseAgent):
         declaration = cls._extract_result_declaration(tool_result, "disk_card", discriminator="kind")
         return declaration
 
+    def _is_parallel_safe_tool_call(
+        self, tool_call: dict, tool_policy: ToolPolicy, tools_by_name: dict, tools_by_alias: dict
+    ) -> bool:
+        """只读检索类工具判定：同一批全为真时才允许并行执行。
+
+        优先读工具 metadata.parallel_safe（显式声明），否则按内置只读检索工具名
+        兜底。危险工具一律不并行。
+        """
+        name = str(tool_call.get("name") or "")
+        if not name or tool_policy.is_dangerous_tool(name):
+            return False
+        tool = self._resolve_tool(name, tools_by_name, tools_by_alias)
+        if tool is None:
+            return False
+        metadata = getattr(tool, "metadata", None)
+        if isinstance(metadata, dict) and metadata.get("parallel_safe") is True:
+            return True
+        retrieval_name = str(
+            getattr(tool_policy, "dataset_retrieval_tool_name", "dataset_retrieval") or ""
+        )
+        return name in self._PARALLEL_SAFE_TOOL_NAMES or (
+            bool(retrieval_name) and name == retrieval_name
+        )
+
+    def _run_parallel_safe_tools(
+        self,
+        state: AgentState,
+        tool_calls: list[dict],
+        tools_by_name: dict,
+        tools_by_alias: dict,
+        tool_policy: ToolPolicy,
+        batch_group: str,
+    ) -> AgentState:
+        """并行执行一批只读检索工具；ToolMessage 与终态进度按**原调用顺序**回填。
+
+        并发边界：只把 ``tool.invoke`` 放进线程池；进度发布仍在当前线程按顺序执行，
+        因此事件顺序确定、便于前端按 event_id 合并。每个任务经
+        ``run_in_app_context`` 获得独立 app context 与调用方 contextvars。
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        from internal.lib.runtime_context import run_in_app_context
+
+        batch_total = len(tool_calls)
+        event_ids = [uuid.uuid4() for _ in tool_calls]
+        resolved_tools = [
+            self._resolve_tool(str(tc.get("name") or ""), tools_by_name, tools_by_alias)
+            for tc in tool_calls
+        ]
+
+        # 1.整批先上 running（同批 i/N），用户能看到它们同时开始
+        for index, tool_call in enumerate(tool_calls):
+            self._publish_tool_progress(
+                state,
+                event_ids[index],
+                tool_call,
+                status=ProgressStatus.RUNNING,
+                tool=resolved_tools[index],
+                display=build_tool_call_display_payload(
+                    str(tool_call.get("name") or ""), tool_call.get("args")
+                ),
+                parallel_group=batch_group,
+                parallel_index=index + 1,
+                parallel_total=batch_total,
+            )
+
+        # 2.并发执行（run_in_app_context 必须每次在派发线程内新建 wrapper：
+        #    contextvars 快照在包装时捕获，复用同一 Context 会并发进入报错）
+        def _make_job(index: int, tool_call: dict):
+            tool = resolved_tools[index]
+
+            def _job() -> dict[str, Any]:
+                started = time.perf_counter()
+                try:
+                    if tool is None:
+                        raise LookupError(
+                            self._build_tool_not_found_result(
+                                str(tool_call.get("name") or ""), tools_by_name
+                            )
+                        )
+                    if tool_policy.is_dangerous_tool(str(tool_call.get("name") or "")):
+                        raise PermissionError("危险工具禁止自动调用，请联系管理员处理")
+                    value = tool.invoke(tool_call.get("args") or {})
+                    return {
+                        "ok": True,
+                        "value": value,
+                        "duration_ms": int((time.perf_counter() - started) * 1000),
+                    }
+                except Exception as exc:  # noqa: BLE001 - 单个失败不影响同批其它工具
+                    return {
+                        "ok": False,
+                        "error": exc,
+                        "duration_ms": int((time.perf_counter() - started) * 1000),
+                    }
+
+            return _job
+
+        outcomes: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(
+            max_workers=min(4, batch_total), thread_name_prefix="agent-parallel-tool"
+        ) as pool:
+            futures = [
+                pool.submit(run_in_app_context(_make_job(index, tool_call)))
+                for index, tool_call in enumerate(tool_calls)
+            ]
+            for future in futures:
+                try:
+                    outcomes.append(future.result())
+                except Exception as exc:  # noqa: BLE001 - wrapper 自身异常
+                    outcomes.append({"ok": False, "error": exc, "duration_ms": 0})
+
+        # 3.按原调用顺序组装 ToolMessage / 技术事件 / 终态进度
+        messages = []
+        retrieval_names = {
+            str(getattr(tool_policy, "dataset_retrieval_tool_name", "dataset_retrieval") or ""),
+            "search_knowledge_base",
+            "recall_dataset",
+        }
+        for index, tool_call in enumerate(tool_calls):
+            outcome = (
+                outcomes[index]
+                if index < len(outcomes)
+                else {"ok": False, "error": RuntimeError("并行执行结果缺失"), "duration_ms": 0}
+            )
+            event_id = event_ids[index]
+            tool = resolved_tools[index]
+            tool_name = str(tool_call.get("name") or "")
+            tool_failed = not outcome.get("ok")
+            if tool_failed:
+                tool_result = self._append_alternative_tool_hint(
+                    f"工具执行出错: {outcome.get('error')}", tool_name
+                )
+            else:
+                tool_result = outcome.get("value")
+            serialized = (
+                tool_result
+                if isinstance(tool_result, str)
+                else json.dumps(tool_result, ensure_ascii=False, default=str)
+            )
+            user_visible = self._build_user_visible_tool_result(tool_name, serialized)
+            messages.append(
+                ToolMessage(
+                    tool_call_id=tool_call.get("id"),
+                    content=serialized,
+                    name=tool_name,
+                )
+            )
+            duration_ms = int(outcome.get("duration_ms") or 0)
+            event = (
+                QueueEvent.DATASET_RETRIEVAL.value
+                if tool_name in retrieval_names
+                else QueueEvent.AGENT_ACTION.value
+            )
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                AgentThought(
+                    id=event_id,
+                    task_id=state["task_id"],
+                    event=event,
+                    observation=user_visible,
+                    tool=tool_name,
+                    tool_input=tool_call.get("args") or {},
+                    latency=duration_ms / 1000,
+                ),
+            )
+            self._publish_tool_progress(
+                state,
+                event_id,
+                tool_call,
+                status=ProgressStatus.ERROR if tool_failed else ProgressStatus.SUCCESS,
+                tool=tool,
+                reason="error" if tool_failed else "",
+                duration_ms=duration_ms,
+                display=build_tool_display_payload(
+                    tool_name,
+                    tool_result,
+                    tool_args=tool_call.get("args"),
+                    duration_ms=duration_ms,
+                ),
+                user_action=self._extract_user_action(tool_result),
+                workbench=self._extract_workbench(tool_result),
+                disk_card=self._extract_disk_card(tool_result),
+                parallel_group=batch_group,
+                parallel_index=index + 1,
+                parallel_total=batch_total,
+            )
+
+        try:
+            from internal.core.context_compression import compress_langchain_tool_messages
+
+            compress_langchain_tool_messages(messages, protect_recent=0)
+        except Exception:
+            logger.exception("context compression skipped for parallel tool messages")
+
+        return {
+            "messages": messages,
+            "pending_skill_prompts": self._deduplicate_pending_skill_prompts(
+                state.get("pending_skill_prompts") or []
+            ),
+            "authorized_tools": list(state.get("authorized_tools") or []),
+            "denied_tools": list(state.get("denied_tools") or []),
+            "loaded_skill_prompt_keys": list(state.get("loaded_skill_prompt_keys") or []),
+            "todo_steps": list(state.get("todo_steps") or []),
+            "approval_suspended": False,
+        }
+
     def _tools_node(self, state: AgentState) -> AgentState:
         """工具执行节点"""
         # 1.将工具列表转换成字典，便于调用指定的工具
@@ -659,6 +1210,28 @@ class FunctionCallAgent(BaseAgent):
 
         # 2.提取消息中的工具调用参数
         tool_calls = state["messages"][-1].tool_calls
+        # 同一批工具（同一个 AI 消息里的多个 tool_calls）：进度载荷标出「同批 i/N」，
+        # 让用户知道后面还有几步；后续异步调度器直接复用同一字段表达并行。
+        # 消息 id 可能为空（部分上游不回填）→ 用「task_id:首个调用 id」兜底，
+        # 保证多调用批次始终有稳定分组键。
+        batch_group = str(
+            getattr(state["messages"][-1], "id", "")
+            or f"{state.get('task_id') or ''}:{tool_calls[0].get('id') if tool_calls else ''}"
+        )
+        batch_total = len(tool_calls)
+
+        # 3.0 并行快路径：同一批**全是只读检索类**工具时并发执行（无副作用/无审批/
+        #     无状态变更）。有副作用、需审批、会改 todo/skill 状态的工具仍走下方串行主循环。
+        if len(tool_calls) >= 2 and all(
+            self._is_parallel_safe_tool_call(
+                tool_call, tool_policy, tools_by_name, tools_by_alias
+            )
+            for tool_call in tool_calls
+        ):
+            logger.info("并行执行 %s 个只读检索工具", len(tool_calls))
+            return self._run_parallel_safe_tools(
+                state, tool_calls, tools_by_name, tools_by_alias, tool_policy, batch_group
+            )
 
         # 3.循环执行工具组装工具消息
         messages = []
@@ -692,6 +1265,12 @@ class FunctionCallAgent(BaseAgent):
                 tool_call,
                 status=ProgressStatus.RUNNING,
                 tool=tools_by_name.get(tool_call["name"]),
+                display=build_tool_call_display_payload(
+                    str(tool_call.get("name") or ""), tool_call.get("args")
+                ),
+                parallel_group=batch_group,
+                parallel_index=call_index + 1,
+                parallel_total=batch_total,
             )
 
             # 4.0 崩溃恢复重放/核实（进程级 checkpoint 登记表）：
@@ -932,7 +1511,7 @@ class FunctionCallAgent(BaseAgent):
                                 "确认后我会继续执行，并在执行前给出可读计划。"
                             ),
                             tool=tool_call["name"],
-                            tool_input=tool_call["args"],
+                            tool_input=redact_tool_input(tool_call["name"], tool_call.get("args") or {}),
                             confirmation_id=confirmation_id,
                             confirmation_status="pending",
                             execution_summary=summary,
@@ -1165,7 +1744,32 @@ class FunctionCallAgent(BaseAgent):
                 if tool_call["name"] in {"os_file_task", "os_snapshot"}:
                     self._bind_tool_session_context(tool, state)
 
-                tool_result = tool.invoke(tool_call["args"])
+                # 终端增量输出：注入 emitter（工具经 /exec_stream 边跑边回传 stdout/stderr），
+                # 非终端工具/独立调用 emitter 为 None，工具自动回退一次性 /exec。
+                emitter = self._build_tool_output_emitter(
+                    state,
+                    id,
+                    tool_call,
+                    batch_group=batch_group,
+                    parallel_index=call_index + 1,
+                    parallel_total=batch_total,
+                )
+                # 后台任务注册器：工具启动 background 命令后，watcher 轮询状态并回投进度
+                registrar = self._build_tool_background_registrar(
+                    state,
+                    id,
+                    tool_call,
+                    batch_group=batch_group,
+                    parallel_index=call_index + 1,
+                    parallel_total=batch_total,
+                )
+                emitter_token = set_tool_output_emitter(emitter)
+                registrar_token = set_background_task_registrar(registrar)
+                try:
+                    tool_result = tool.invoke(tool_call["args"])
+                finally:
+                    reset_tool_output_emitter(emitter_token)
+                    reset_background_task_registrar(registrar_token)
 
                 # 工具执行成功：登记 done + 结果。崩溃恢复时重放此结果（不重复执行）。
                 if self._tool_registry_thread_id():
@@ -1217,18 +1821,56 @@ class FunctionCallAgent(BaseAgent):
 
             # 用户面进度：工具执行结果（与上面 running 同一 event_id）
             if tool_failed or invoke_started_at is not None:
+                tool_duration_ms = (
+                    int((time.perf_counter() - invoke_started_at) * 1000)
+                    if invoke_started_at is not None
+                    else 0
+                )
+                # 后台任务「启动成功」：工具调用本身成功，但任务仍在跑——进度保持
+                # running，由 watcher 在任务结束时更新为 success/error（否则卡片会
+                # 先闪一下「已完成」再变回运行中）。
+                background_started = False
+                if not tool_failed:
+                    parsed_tool_result: Any = None
+                    if isinstance(tool_result, str):
+                        try:
+                            parsed_tool_result = json.loads(tool_result)
+                        except Exception:  # noqa: BLE001 - 非 JSON 结果不是后台声明
+                            parsed_tool_result = None
+                    elif isinstance(tool_result, dict):
+                        parsed_tool_result = tool_result
+                    if (
+                        isinstance(parsed_tool_result, dict)
+                        and parsed_tool_result.get("background")
+                        and str(parsed_tool_result.get("status") or "") == "running"
+                    ):
+                        background_started = True
                 self._publish_tool_progress(
                     state,
                     id,
                     tool_call,
-                    status=ProgressStatus.ERROR if tool_failed else ProgressStatus.SUCCESS,
+                    status=(
+                        ProgressStatus.ERROR
+                        if tool_failed
+                        else (
+                            ProgressStatus.RUNNING
+                            if background_started
+                            else ProgressStatus.SUCCESS
+                        )
+                    ),
                     tool=tool,
                     reason="error" if tool_failed else "",
-                    duration_ms=(
-                        int((time.perf_counter() - invoke_started_at) * 1000)
-                        if invoke_started_at is not None
-                        else 0
+                    duration_ms=0 if background_started else tool_duration_ms,
+                    # 命令/目录/退出码/输出预览：终端与沙箱卡片的正文来源
+                    display=build_tool_display_payload(
+                        str(tool_call.get("name") or ""),
+                        tool_result,
+                        tool_args=tool_call.get("args"),
+                        duration_ms=tool_duration_ms,
                     ),
+                    parallel_group=batch_group,
+                    parallel_index=call_index + 1,
+                    parallel_total=batch_total,
                     # 工具声明「需要用户做个动作」（如平台登录）→ 提升到进度载荷，
                     # 前端渲染成对话内可点击卡片
                     user_action=self._extract_user_action(tool_result),
@@ -1366,6 +2008,23 @@ class FunctionCallAgent(BaseAgent):
             reason = str((tool_input or {}).get("reason") or "").strip()
             summary = f"Agent 申请本会话内访问目录：{path}"
             return f"{summary}（原因：{reason}）" if reason else summary
+        if tool_name == "account_set_theme":
+            theme = str((tool_input or {}).get("theme") or "").strip()
+            label = "芭比暗夜（深色）" if theme == "barbie-dark" else "芭比粉（浅色）"
+            return f"将把账号主题切换为{label}（换设备登录后仍保持）。"
+        if tool_name == "account_update_profile":
+            values = tool_input or {}
+            changes = []
+            if values.get("name"):
+                changes.append(f"昵称改为「{values.get('name')}」")
+            if values.get("avatar_url"):
+                changes.append("更换头像")
+            return "将修改账号资料：" + ("、".join(changes) if changes else "无具体变更")
+        if tool_name == "account_change_email":
+            new_email = str((tool_input or {}).get("new_email") or "").strip()
+            return f"将把登录邮箱换绑为 {new_email}（需要新邮箱验证码；账号已设密码时还需当前密码）。"
+        if tool_name == "account_change_password":
+            return "将修改登录密码；成功后其它设备上的旧会话可能失效，需要用新密码重新登录。"
         action = FunctionCallAgent._describe_tool_action(tool_name)
         return f"需要你授权：{action}（工具：{tool_name}），授权后我会继续执行。"
 
@@ -1393,6 +2052,10 @@ class FunctionCallAgent(BaseAgent):
         "transfer_funds": "发起资金转账",
         "drop_table": "删除数据库表",
         "format_disk": "格式化磁盘",
+        "account_set_theme": "切换界面主题",
+        "account_update_profile": "修改账号昵称或头像",
+        "account_change_email": "换绑登录邮箱",
+        "account_change_password": "修改登录密码",
     }
 
     @classmethod
@@ -1529,7 +2192,9 @@ class FunctionCallAgent(BaseAgent):
                 or state_dict.get("user_id")
                 or state_dict.get("account_id")
             )
-            tool_input = dict(tool_call.get("args", {}) or {})
+            tool_input = redact_tool_input(
+                str(tool_call.get("name") or ""), dict(tool_call.get("args", {}) or {})
+            )
             # 来源上下文：审批中心/深链需要（迁移新增列 conversation_id/message_id，
             # 此前一直为空 → 审批记录无法关联会话与消息）。message_id 用 task_id
             # （助手链路 task_id 即 message.id），conversation_id 走统一的会话解析。

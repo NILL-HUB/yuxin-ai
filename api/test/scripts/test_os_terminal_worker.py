@@ -936,3 +936,99 @@ def test_patch_outside_allowed_returns_needs_scope_grant(tmp_path, monkeypatch):
 
     assert result["ok"] is False
     assert result["needs_scope_grant"] is True
+
+
+def test_exec_stream_callback_receives_incremental_output(tmp_path, monkeypatch):
+    """/exec_stream 的增量读取：stdout/stderr 边跑边回调，最终结果与 /exec 一致。"""
+    monkeypatch.setenv("OS_AUTOMATION_SAFE_ROOT", str(tmp_path))
+    frames = []
+
+    result = _exec_operation(
+        {
+            "command": "echo line-1 && echo line-2",
+            "shell": _native_shell(),
+            "working_dir": str(tmp_path),
+            "timeout_seconds": 20,
+        },
+        stream_callback=lambda kind, chunk: frames.append((kind, chunk)),
+    )
+
+    assert result["ok"] is True, result
+    assert "line-1" in result["stdout"]
+    assert "line-2" in result["stdout"]
+    streamed = b"".join(chunk for _, chunk in frames)
+    assert b"line-1" in streamed
+    assert b"line-2" in streamed
+    assert all(kind in {"stdout", "stderr"} for kind, _ in frames)
+
+
+def test_background_exec_start_status_and_result(tmp_path, monkeypatch):
+    """后台任务：启动立即返回 task_id，状态查询拿到增量输出与最终结果。"""
+    import time
+
+    from scripts.os_automation_worker import (
+        _exec_background_start,
+        _exec_background_status,
+    )
+
+    monkeypatch.setenv("OS_AUTOMATION_SAFE_ROOT", str(tmp_path))
+    started = _exec_background_start(
+        {
+            "command": "echo bg-1 && sleep 0.2 && echo bg-2",
+            "shell": _native_shell(),
+            "working_dir": str(tmp_path),
+            "timeout_seconds": 20,
+        }
+    )
+    assert started["ok"] is True, started
+    assert started["background"] is True
+    task_id = started["task_id"]
+    assert task_id
+
+    status = {}
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        status = _exec_background_status({"task_id": task_id})
+        if status.get("status") != "running":
+            break
+        time.sleep(0.2)
+
+    assert status["status"] == "success", status
+    assert status["exit_code"] == 0
+    assert "bg-1" in status["output_preview"]
+    assert status["result"]["ok"] is True
+
+
+def test_background_exec_kill_terminates_task(tmp_path, monkeypatch):
+    """后台任务可被终止：kill 后任务以 error 结束，不留进程。"""
+    import time
+
+    from scripts.os_automation_worker import (
+        _exec_background_kill,
+        _exec_background_start,
+        _exec_background_status,
+    )
+
+    monkeypatch.setenv("OS_AUTOMATION_SAFE_ROOT", str(tmp_path))
+    started = _exec_background_start(
+        {
+            "command": "sleep 30",
+            "shell": _native_shell(),
+            "working_dir": str(tmp_path),
+            "timeout_seconds": 60,
+        }
+    )
+    assert started["ok"] is True, started
+    task_id = started["task_id"]
+    killed = _exec_background_kill({"task_id": task_id})
+    assert killed["ok"] is True
+
+    status = {}
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        status = _exec_background_status({"task_id": task_id})
+        if status.get("status") != "running":
+            break
+        time.sleep(0.2)
+
+    assert status["status"] == "error", status

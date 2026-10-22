@@ -20,6 +20,8 @@ from internal.core.agent.user_progress import (
     build_plan_progress_from_todo_result,
     build_plan_progress_thought,
     build_progress_thought,
+    build_tool_call_display_payload,
+    build_tool_display_payload,
     build_tool_progress_thought,
     is_progress_thought,
     normalize_plan_steps,
@@ -340,3 +342,171 @@ class TestPlanCardAuthority:
             tool_input={"route": {}},
         ) is None
         assert build_plan_final_snapshot(task_id=uuid.uuid4(), todos=[]) is None
+
+
+class TestToolDisplayPayload:
+    """工具可视化载荷（命令/目录/退出码/有界输出预览）：用户面「跑到哪了」的数据源。"""
+
+    def test_running_terminal_payload_exposes_command_and_redacts_secret(self):
+        display = build_tool_call_display_payload(
+            "os_terminal",
+            {
+                "command": "curl --token abc123 https://example.com",
+                "working_dir": "D:/work",
+                "shell": "gitbash",
+            },
+        )
+        assert display["tool_kind"] == "terminal"
+        assert "abc123" not in display["command"]
+        assert "***" in display["command"]
+        assert display["cwd"] == "D:/work"
+        assert display["shell"] == "gitbash"
+        assert display["summary"]
+
+    def test_terminal_result_previews_tail_and_marks_truncation(self):
+        result = json.dumps(
+            {
+                "ok": True,
+                "exit_code": 0,
+                "command": "git status",
+                "working_dir": "D:/work",
+                "shell": "gitbash",
+                "stdout": "\n".join(f"line{i}" for i in range(50)),
+                "stderr": "",
+            },
+            ensure_ascii=False,
+        )
+        display = build_tool_display_payload(
+            "os_terminal", result, tool_args={"command": "git status"}
+        )
+        assert display["tool_kind"] == "terminal"
+        assert display["exit_code"] == 0
+        assert display["output_lines"] == 50
+        assert display["output_truncated"] is True
+        # 预览取末尾：最后一行必须保留，不能只给开头
+        assert display["output_preview"].splitlines()[-1] == "line49"
+        assert "完成" in display["summary"]
+
+    def test_terminal_timeout_and_failure_summaries(self):
+        timeout = build_tool_display_payload(
+            "os_terminal",
+            json.dumps({"ok": False, "timed_out": True, "command": "npm install"}),
+            tool_args={"command": "npm install"},
+        )
+        assert "超时" in timeout["summary"]
+
+        failed = build_tool_display_payload(
+            "os_terminal",
+            json.dumps({"ok": False, "exit_code": 1, "stderr": "boom", "command": "npm test"}),
+            tool_args={"command": "npm test"},
+        )
+        assert failed["exit_code"] == 1
+        assert "失败" in failed["summary"]
+        assert failed["output_preview"] == "boom"
+
+    def test_terminal_result_falls_back_to_call_args_when_result_lacks_command(self):
+        display = build_tool_display_payload(
+            "os_terminal",
+            json.dumps({"ok": False, "error": "被安全策略拦截"}),
+            tool_args={"command": "rm -rf /tmp/x", "working_dir": "D:/work"},
+        )
+        # 终态不能把 running 阶段展示过的命令弄丢
+        assert display["command"] == "rm -rf /tmp/x"
+        assert display["cwd"] == "D:/work"
+
+    def test_sandbox_payload_marks_kind_and_output(self):
+        display = build_tool_display_payload(
+            "execute_code",
+            json.dumps({"ok": True, "exit_code": 0, "stdout": "42\n", "stderr": ""}),
+            tool_args={"code": "print(42)"},
+        )
+        assert display["tool_kind"] == "sandbox"
+        assert display["command"] == "print(42)"
+        assert display["output_preview"] == "42"
+        assert "完成" in display["summary"]
+
+    def test_generic_tool_payload_uses_first_meaningful_line(self):
+        display = build_tool_display_payload(
+            "some_api_tool", json.dumps({"ok": True, "summary": "**已创建** 3 条记录"})
+        )
+        assert display["summary"] == "已创建 3 条记录"
+        assert display.get("command") is None
+
+    def test_progress_thought_carries_display_and_batch_fields(self):
+        thought = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=uuid.uuid4(),
+            tool_name="os_terminal",
+            status=ProgressStatus.RUNNING,
+            display={"tool_kind": "terminal", "command": "ls", "summary": "ls"},
+            parallel_group="msg-1",
+            parallel_index=1,
+            parallel_total=2,
+        )
+        payload = _progress(thought)
+        assert payload["tool_kind"] == "terminal"
+        assert payload["command"] == "ls"
+        assert payload["parallel_group"] == "msg-1"
+        assert payload["parallel_index"] == 1
+        assert payload["parallel_total"] == 2
+
+    def test_batch_fields_are_omitted_for_single_call(self):
+        thought = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=uuid.uuid4(),
+            tool_name="os_terminal",
+            status=ProgressStatus.RUNNING,
+            parallel_group="msg-1",
+            parallel_index=1,
+            parallel_total=1,
+        )
+        assert "parallel_group" not in _progress(thought)
+
+
+class TestPartialProgress:
+    """增量帧标记：partial=True 只走实时通道，前端按 event_id 合并。"""
+
+    def test_partial_flag_is_carried_in_payload(self):
+        thought = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=uuid.uuid4(),
+            tool_name="os_terminal",
+            status=ProgressStatus.RUNNING,
+            display={"output_preview": "tick-1\ntick-2", "output_lines": 2},
+            partial=True,
+        )
+        payload = _progress(thought)
+        assert payload["partial"] is True
+        assert payload["output_preview"] == "tick-1\ntick-2"
+
+    def test_non_partial_progress_has_no_flag(self):
+        thought = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=uuid.uuid4(),
+            tool_name="os_terminal",
+            status=ProgressStatus.SUCCESS,
+        )
+        assert "partial" not in _progress(thought)
+
+
+class TestBackgroundProgress:
+    """后台任务进度：卡片需要 background 徽标与 task_id（停止/查询入口）。"""
+
+    def test_background_fields_are_carried_in_payload(self):
+        thought = build_tool_progress_thought(
+            task_id=uuid.uuid4(),
+            event_id=uuid.uuid4(),
+            tool_name="os_terminal",
+            status=ProgressStatus.RUNNING,
+            display={
+                "background": True,
+                "task_id": "bg-123",
+                "summary": "后台任务已启动",
+                "tool_kind": "terminal",
+            },
+            partial=True,
+        )
+        payload = _progress(thought)
+        assert payload["background"] is True
+        assert payload["task_id"] == "bg-123"
+        assert payload["partial"] is True

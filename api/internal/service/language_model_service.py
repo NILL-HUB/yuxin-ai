@@ -1,5 +1,7 @@
 import logging
 import os
+import time as _time
+from uuid import UUID
 import tiktoken
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -86,6 +88,37 @@ _PROVIDER_SESSION_ID = (
 # LLM 死机检测完全由 LLMActivityProbe 活跃探针接管（60s 无 token 产出才判定死机）
 _RUNTIME_FALLBACK_SOFT_TIMEOUT_SECONDS = 30.0
 _RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
+# 鉴权/模型不存在类错误：不是「请求写错了」，而是**当前模型或 Key 不可用**。
+# 必须允许切到同档/同价的其他模型或同模型的其他 Key，否则动态模型池与 Key 池等于失效
+# （历史缺陷：401 api_key_expired 被归为不可重试，整轮对话直接失败）。
+_FAILOVER_AUTH_STATUS_CODES = {401, 403, 404}
+# 400/422 里只有这些语义才视为「模型/Key 不可用」；其余 400（工具 schema、上下文超限等）
+# 换模型也无济于事，保持不可重试，避免把请求本身的问题甩给下一个供应商。
+_MODEL_UNAVAILABLE_MARKERS = (
+    "invalid_api_key",
+    "api_key_expired",
+    "incorrect api key",
+    "invalid api key",
+    "api key is invalid",
+    "key is invalid",
+    "invalid token",
+    "token expired",
+    "expired api key",
+    "model_not_found",
+    "model not found",
+    "model_not_supported",
+    "unsupported model",
+    "does not exist",
+    "no available channel",
+    "no available providers",
+    "insufficient_quota",
+    "quota exceeded",
+    "billing hard limit",
+    "account deactivated",
+    "not authorized",
+    "unauthorized",
+    "authentication",
+)
 _RETRYABLE_EXCEPTION_NAME_PARTS = (
     "Timeout",
     "ConnectionError",
@@ -105,10 +138,6 @@ _RETRYABLE_EXCEPTION_NAME_PARTS = (
     "APITimeoutError",
 )
 _NON_RETRYABLE_EXCEPTION_NAME_PARTS = (
-    "BadRequestError",
-    "AuthenticationError",
-    "PermissionDeniedError",
-    "NotFoundError",
     "ValidationError",
     "OutputParserException",
     "JSONDecodeError",
@@ -124,6 +153,19 @@ def _normalize_model_ref(model_config: dict[str, Any] | None) -> dict[str, str]:
         "provider": str(normalized_model_config.get("provider", "")).strip(),
         "model": str(normalized_model_config.get("model", "")).strip(),
     }
+
+
+def _uuid_or_none(value: Any) -> UUID | None:
+    """把可选的 UUID 字符串转成 UUID；空值/非法值返回 None。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return UUID(text)
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def _global_control_config(section: str) -> dict:
@@ -190,6 +232,56 @@ def _extract_status_code(exc: Exception) -> int | None:
     return None
 
 
+def _extract_error_text(exc: Exception) -> str:
+    """尽量提取错误正文（供应商把 invalid_api_key / model_not_found 写在 body 里）。"""
+    parts: list[str] = []
+    for attr in ("message", "body", "detail", "error"):
+        try:
+            value = getattr(exc, attr, None)
+        except Exception:
+            value = None
+        if value:
+            parts.append(str(value))
+    response = getattr(exc, "response", None)
+    if response is not None:
+        for attr in ("text", "content"):
+            try:
+                value = getattr(response, attr, None)
+            except Exception:
+                value = None
+            if value:
+                parts.append(str(value))
+    try:
+        parts.append(str(exc))
+    except Exception:
+        pass
+    return " ".join(parts).lower()[:4000]
+
+
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    """错误正文是否明确指向「模型/Key/额度不可用」（而非请求格式问题）。"""
+    text = _extract_error_text(exc)
+    return any(marker in text for marker in _MODEL_UNAVAILABLE_MARKERS)
+
+
+def _is_immediate_failover_error(exc: Exception) -> bool:
+    """是否应立即切换 Key/模型，而不是在当前模型上重试。
+
+    401/403/404 以及明确的 invalid_api_key / model_not_found 不会因为「再试一次」而恢复；
+    继续重试只会把用户等待时间放大 N 倍（N=retry_attempts），必须快速失败后交给下一跳。
+    """
+    status_code = _extract_status_code(exc)
+    if status_code in _FAILOVER_AUTH_STATUS_CODES:
+        return True
+    exception_name = type(exc).__name__
+    if any(
+        part in exception_name
+        for part in ("AuthenticationError", "PermissionDeniedError", "NotFoundError")
+    ):
+        return True
+    return _is_model_unavailable_error(exc)
+
+
 def _is_retryable_runtime_error(exc: Exception) -> bool:
     """判断 LLM 运行时错误是否允许切换到文本兜底模型。"""
     retryable = getattr(exc, "retryable", None)
@@ -198,12 +290,27 @@ def _is_retryable_runtime_error(exc: Exception) -> bool:
 
     status_code = _extract_status_code(exc)
     if status_code is not None:
+        if status_code in _FAILOVER_AUTH_STATUS_CODES:
+            return True
         if status_code in _RETRYABLE_STATUS_CODES:
             return True
+        if status_code in (400, 422):
+            # 400 既可能是「工具 schema 写错」也可能是「Key 过期/模型不存在」。
+            # 只有后者值得换模型；前者换谁都一样，保持不可重试。
+            if _is_model_unavailable_error(exc):
+                return True
+            return False
         if 400 <= status_code < 500:
             return False
 
     exception_name = type(exc).__name__
+    if any(
+        part in exception_name
+        for part in ("AuthenticationError", "PermissionDeniedError", "NotFoundError")
+    ):
+        return True
+    if "BadRequestError" in exception_name:
+        return _is_model_unavailable_error(exc)
     if any(part in exception_name for part in _NON_RETRYABLE_EXCEPTION_NAME_PARTS):
         return False
     if any(part in exception_name for part in _RETRYABLE_EXCEPTION_NAME_PARTS):
@@ -310,13 +417,16 @@ def _build_soft_timeout_model(model: Any, timeout_seconds: float) -> Any:
 
 
 class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
-    """给文本模型调用加一层运行时兜底代理。
+    """给文本模型调用加一层运行时兜底代理（运行时故障转移的**唯一权威入口**）。
 
-    故障转移顺序（同档同类型优先）：
-    1. 当前模型/Key 重连 ``_retry_attempts`` 次（默认 5）；
-    2. 仍失败时按调用方注入的 ``_candidate_loader`` 懒加载模型池中的
-       「同档位、同类型」候选模型（RuntimeFallbackLanguageModelProxy）逐一尝试；
-    3. 候选均失败或未注入候选时，回退到默认兜底模型（``_fallback_loader``）。
+    故障转移顺序（成本/档位由近到远）：
+    1. 当前模型/Key：可重试错误按 ``_retry_attempts`` 重连；401/403/404/Key 失效等
+       **立即失败**（再试一次也不会恢复），直接进入下一跳；
+    2. 同模型的其他 Key（Key 池轮换，失败 Key 会被记录并按熔断策略拉闸）；
+    3. 同档位同类型 → 同价位 → 其他 active chat 候选模型（由候选 loader 提供）；
+    4. 默认兜底模型。
+    任一跳成功后**粘性切换**：后续轮次/工具调用直接走可用模型，不再重复撞坏模型。
+    发生切换时通过 ``_failure_reporter`` 写 admin 观测（routing_log）并更新 Key 健康度。
     """
 
     _model: Any = PrivateAttr()
@@ -325,10 +435,15 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
     _fallback_model: BaseLanguageModel | None = PrivateAttr(default=None)
     _candidate_loader: Callable[[], list[Any]] | None = PrivateAttr(default=None)
     _candidate_models: list[Any] = PrivateAttr(default_factory=list)
-    _candidate_cursor: int = PrivateAttr(default=0)
+    _key_variant_loader: Callable[[], list[Any]] | None = PrivateAttr(default=None)
+    _key_variants: list[Any] = PrivateAttr(default_factory=list)
     _retry_attempts: int = PrivateAttr(default=1)
     _requested_model_config: dict[str, Any] = PrivateAttr(default_factory=dict)
     _requested_model_ref: dict[str, str] = PrivateAttr(default_factory=dict)
+    _effective_model_ref: dict[str, Any] = PrivateAttr(default_factory=dict)
+    _credential_key_id: str | None = PrivateAttr(default=None)
+    _pool_model_id: str | None = PrivateAttr(default=None)
+    _failure_reporter: Callable[[dict[str, Any]], None] | None = PrivateAttr(default=None)
     _runtime_fallback_enabled: bool = PrivateAttr(default=False)
 
     @classmethod
@@ -342,6 +457,10 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         features_source: list[Any] | None = None,
         metadata_source: dict[str, Any] | None = None,
         candidate_loader: Callable[[], list[Any]] | None = None,
+        key_variant_loader: Callable[[], list[Any]] | None = None,
+        failure_reporter: Callable[[dict[str, Any]], None] | None = None,
+        credential_key_id: str | None = None,
+        pool_model_id: str | None = None,
         retry_attempts: int = 1,
     ) -> "RuntimeFallbackLanguageModelProxy":
         instance = cls(
@@ -361,14 +480,20 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         object.__setattr__(instance, "_fallback_model", None)
         object.__setattr__(instance, "_candidate_loader", candidate_loader)
         object.__setattr__(instance, "_candidate_models", [])
-        object.__setattr__(instance, "_candidate_cursor", 0)
+        object.__setattr__(instance, "_key_variant_loader", key_variant_loader)
+        object.__setattr__(instance, "_key_variants", [])
+        object.__setattr__(instance, "_failure_reporter", failure_reporter)
+        object.__setattr__(instance, "_credential_key_id", credential_key_id)
+        object.__setattr__(instance, "_pool_model_id", pool_model_id)
         object.__setattr__(
             instance,
             "_retry_attempts",
             retry_attempts if isinstance(retry_attempts, int) and retry_attempts > 0 else 1,
         )
         object.__setattr__(instance, "_requested_model_config", deepcopy(requested_model_config or {}))
-        object.__setattr__(instance, "_requested_model_ref", _normalize_model_ref(requested_model_config))
+        requested_ref = _normalize_model_ref(requested_model_config)
+        object.__setattr__(instance, "_requested_model_ref", requested_ref)
+        object.__setattr__(instance, "_effective_model_ref", dict(requested_ref))
         object.__setattr__(instance, "_runtime_fallback_enabled", runtime_fallback_enabled)
         return instance
 
@@ -379,10 +504,10 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         return self._fallback_model
 
     def _load_candidates(self) -> list[Any]:
-        """懒加载并缓存同档候选模型实例列表（供本轮调用后续传）。
+        """懒加载并缓存候选模型实例列表（供本轮调用后续传）。
 
-        候选 loader 返回「模型实体」列表（如 ModelPoolConfig），由 language_model_service
-        在注入 loader 时负责将其转换为可调用的 LLM 实例。
+        候选 loader 返回已实例化的 LLM 列表（同档位/同价位/其他 active chat 模型），
+        由 language_model_service 在注入 loader 时完成实例化与故障转移配置。
         """
         if self._candidate_models:
             return self._candidate_models
@@ -396,6 +521,20 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         object.__setattr__(self, "_candidate_models", loaded)
         return loaded
 
+    def _load_key_variants(self) -> list[Any]:
+        """懒加载并缓存「同模型的其他 Key」实例列表（Key 池轮换）。"""
+        if self._key_variants:
+            return self._key_variants
+        if self._key_variant_loader is None:
+            return []
+        try:
+            loaded = list(self._key_variant_loader() or [])
+        except Exception:
+            logger.warning("加载同模型其他 Key 失败，跳过 Key 轮换", exc_info=True)
+            loaded = []
+        object.__setattr__(self, "_key_variants", loaded)
+        return loaded
+
     def _can_fallback(self, input_value: Any, exc: Exception) -> bool:
         if not self._runtime_fallback_enabled:
             return False
@@ -403,23 +542,191 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
             return False
         return _is_retryable_runtime_error(exc)
 
-    def _wrap_model(self, model: Any) -> Any:
-        if not self._runtime_fallback_enabled:
-            return model
+    @staticmethod
+    def _model_descriptor(model: Any) -> dict[str, Any]:
+        """提取模型/Key 的可观测标识（写入 routing_log 的 attempt 列表）。"""
         if isinstance(model, RuntimeFallbackLanguageModelProxy):
-            return model
-        if model is None:
-            return model
-        if not hasattr(model, "invoke") and not hasattr(model, "stream"):
-            return model
+            ref = dict(getattr(model, "_requested_model_ref", {}) or {})
+            ref["key_id"] = getattr(model, "_credential_key_id", None)
+            ref["pool_model_id"] = getattr(model, "_pool_model_id", None)
+            return ref
+        model_name = getattr(model, "model_name", None)
+        if not model_name:
+            model_name = getattr(model, "model", None)
+        return {
+            "provider": str(getattr(model, "provider", "") or ""),
+            "model": str(model_name or ""),
+            "key_id": None,
+            "pool_model_id": None,
+        }
+
+    def _describe_attempt_model(self, model: Any) -> dict[str, Any]:
+        """主模型是裸 LLM（代理内部对象），必须用代理记录的请求/生效引用描述。
+
+        否则 401 尝试会被记成 provider/model/key 全空，Key 池也无法据此熔断
+        （2026-10-22 E2E 实测：routing_log 有 fallback 记录但 failed_key_ids 为空）。
+        """
+        if model is object.__getattribute__(self, "_primary_model"):
+            ref = dict(self._effective_model_ref or self._requested_model_ref)
+            ref["key_id"] = self._credential_key_id
+            ref["pool_model_id"] = self._pool_model_id
+            return ref
+        return self._model_descriptor(model)
+
+    def _record_failure(
+        self,
+        attempts: list[dict[str, Any]],
+        stage: str,
+        model: Any,
+        exc: Exception,
+        *,
+        retries: int = 1,
+    ) -> None:
+        descriptor = self._describe_attempt_model(model)
+        status_code = _extract_status_code(exc)
+        error_info = {
+            "stage": stage,
+            **descriptor,
+            "error_type": type(exc).__name__,
+            "status_code": status_code,
+            "message": _extract_error_text(exc)[:300],
+            "immediate": _is_immediate_failover_error(exc),
+        }
+        # 同一模型/Key 的重连合并成一条，保留最后一次错误与重连次数，避免 JSON 膨胀。
+        for existing in reversed(attempts):
+            if (
+                not existing.get("success")
+                and existing.get("stage") == stage
+                and existing.get("provider") == descriptor.get("provider")
+                and existing.get("model") == descriptor.get("model")
+                and existing.get("key_id") == descriptor.get("key_id")
+            ):
+                existing.update(error_info)
+                existing["retries"] = int(existing.get("retries") or 1) + retries
+                return
+        attempts.append({**error_info, "retries": retries})
+
+    def _promote_model(self, model: Any) -> None:
+        """粘性切换：把成功的 Key/候选模型提升为主模型，后续轮次不再撞坏模型。"""
+        raw_model = model
+        if isinstance(model, RuntimeFallbackLanguageModelProxy):
+            raw_model = object.__getattribute__(model, "_primary_model") or model
+        if self._runtime_fallback_enabled:
+            raw_model = _build_soft_timeout_model(
+                raw_model, _RUNTIME_FALLBACK_SOFT_TIMEOUT_SECONDS
+            )
+        object.__setattr__(self, "_primary_model", raw_model)
+        descriptor = self._model_descriptor(model)
+        object.__setattr__(self, "_effective_model_ref", descriptor)
+        object.__setattr__(self, "_credential_key_id", descriptor.get("key_id"))
+        object.__setattr__(self, "_pool_model_id", descriptor.get("pool_model_id"))
+
+    def _report_failover(
+        self,
+        attempts: list[dict[str, Any]],
+        *,
+        outcome: str,
+        effective_model: Any,
+        started_at: float,
+    ) -> None:
+        if not attempts:
+            return
+        reporter = self._failure_reporter
+        if reporter is None:
+            return
+        effective = self._describe_attempt_model(effective_model) if effective_model is not None else {}
+        event = {
+            "outcome": outcome,
+            "requested": dict(self._requested_model_ref),
+            "effective": effective,
+            "attempts": list(attempts),
+            "latency_ms": max(0, int((_time.perf_counter() - started_at) * 1000)),
+        }
+        try:
+            reporter(event)
+        except Exception:
+            logger.warning("记录模型故障转移失败（不影响业务调用）", exc_info=True)
+
+    def _wrap_loader_with_transform(
+        self,
+        base_loader: Callable[[], list[Any]] | None,
+        method_name: str,
+        args: tuple,
+        kwargs: dict,
+    ) -> Callable[[], list[Any]] | None:
+        """给候选/Key 变体套上与主模型相同的绑定变换（bind_tools / 结构化输出）。
+
+        为什么必须做：`bind_tools` / `with_structured_output` 是**模型级**变换，
+        若只变换主模型、候选仍按裸 `invoke` 调用，故障转移后工具定义/结构化解析器
+        会静默丢失——用户看到「换了模型但 Agent 不会调工具了」。
+        """
+        if base_loader is None:
+            return None
+
+        def _loader() -> list[Any]:
+            loaded: list[Any] = []
+            for candidate in base_loader() or []:
+                try:
+                    if isinstance(candidate, RuntimeFallbackLanguageModelProxy):
+                        raw = object.__getattribute__(candidate, "_primary_model") or candidate
+                        requested_config = deepcopy(candidate._requested_model_config or {})
+                        features = list(candidate.features or [])
+                        metadata = dict(candidate.metadata or {})
+                        key_id = candidate._credential_key_id
+                        pool_id = candidate._pool_model_id
+                    else:
+                        raw = candidate
+                        requested_config = deepcopy(self._requested_model_config or {})
+                        features = list(self.features or [])
+                        metadata = dict(self.metadata or {})
+                        key_id = None
+                        pool_id = None
+                    transformed = getattr(raw, method_name)(*args, **kwargs)
+                    loaded.append(
+                        RuntimeFallbackLanguageModelProxy.from_model(
+                            transformed,
+                            fallback_loader=self._fallback_loader,
+                            requested_model_config=requested_config,
+                            runtime_fallback_enabled=False,
+                            features_source=features,
+                            metadata_source=metadata,
+                            credential_key_id=key_id,
+                            pool_model_id=pool_id,
+                        )
+                    )
+                except Exception:
+                    logger.warning(
+                        "对候选模型应用 %s 失败，跳过该候选",
+                        method_name,
+                        exc_info=True,
+                    )
+                    continue
+            return loaded
+
+        return _loader
+
+    def _with_transform(self, method_name: str, *args, **kwargs) -> Any:
+        """把 bind/bind_tools/with_structured_output 同时应用到主模型与候选。"""
+        if not self._runtime_fallback_enabled:
+            # 候选/Key 变体代理不承担兜底，保持原类型语义（只做变换，不再包装）。
+            return getattr(self._primary_model, method_name)(*args, **kwargs)
+        transformed_primary = getattr(self._primary_model, method_name)(*args, **kwargs)
         return RuntimeFallbackLanguageModelProxy.from_model(
-            model,
+            transformed_primary,
             fallback_loader=self._fallback_loader,
             requested_model_config=self._requested_model_config,
             runtime_fallback_enabled=self._runtime_fallback_enabled,
             features_source=list(self.features or []),
             metadata_source=dict(self.metadata or {}),
-            candidate_loader=self._candidate_loader,
+            candidate_loader=self._wrap_loader_with_transform(
+                self._candidate_loader, method_name, args, kwargs
+            ),
+            key_variant_loader=self._wrap_loader_with_transform(
+                self._key_variant_loader, method_name, args, kwargs
+            ),
+            failure_reporter=self._failure_reporter,
+            credential_key_id=self._credential_key_id,
+            pool_model_id=self._pool_model_id,
             retry_attempts=self._retry_attempts,
         )
 
@@ -447,118 +754,352 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
 
     def _call_method_with_fallback(self, method_name: str, *args, **kwargs):
         input_value = args[0] if args else kwargs.get("input")
-        # 1) 当前模型/Key 按预算重连
-        attempt = 0
-        while attempt < self._retry_attempts:
-            attempt += 1
+        attempts: list[dict[str, Any]] = []
+        started_at = _time.perf_counter()
+        # 1) 当前模型/Key 按预算重连；鉴权/模型不存在类错误立即跳下一跳
+        for attempt_index in range(self._retry_attempts):
             try:
                 method = getattr(object.__getattribute__(self, "_primary_model"), method_name)
-                return method(*args, **kwargs)
+                result = method(*args, **kwargs)
             except Exception as exc:
                 if not self._can_fallback(input_value, exc):
+                    if attempts:
+                        self._record_failure(attempts, "primary", self._primary_model, exc)
+                        self._report_failover(
+                            attempts,
+                            outcome="failed",
+                            effective_model=None,
+                            started_at=started_at,
+                        )
                     raise
+                self._record_failure(attempts, "primary", self._primary_model, exc)
                 logger.warning(
-                    "LLM 运行时%s失败（第 %d/%d 次重连），尝试同档候选/默认兜底: requested=%s error=%s",
+                    "LLM 运行时%s失败（第 %d/%d 次），尝试 Key/同档候选/默认兜底: requested=%s error=%s",
                     method_name,
-                    attempt,
+                    attempt_index + 1,
                     self._retry_attempts,
                     self._requested_model_ref,
                     exc,
                 )
-        # 2) 同档同类型候选模型轮换（每个候选各按其自身重试预算执行）
+                if _is_immediate_failover_error(exc):
+                    break
+            else:
+                if attempts:
+                    self._report_failover(
+                        attempts,
+                        outcome="recovered",
+                        effective_model=self._primary_model,
+                        started_at=started_at,
+                    )
+                return result
+        # 2) 同模型的其他 Key（Key 池轮换）
+        for key_model in self._load_key_variants():
+            try:
+                key_method = getattr(key_model, method_name)
+                result = key_method(*args, **kwargs)
+            except Exception as exc:
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "key_rotation", key_model, exc)
+                logger.warning(
+                    "同模型其他 Key 调用%s失败，尝试下一个 Key/候选模型: model=%s error=%s",
+                    method_name,
+                    self._model_descriptor(key_model),
+                    exc,
+                )
+                continue
+            self._promote_model(key_model)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=key_model, started_at=started_at
+            )
+            return result
+        # 3) 同档/同价/其他 active chat 候选模型轮换
         for candidate in self._load_candidates():
             try:
                 candidate_method = getattr(candidate, method_name)
-                return candidate_method(*args, **kwargs)
+                result = candidate_method(*args, **kwargs)
             except Exception as exc:
                 if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
                     raise
+                self._record_failure(attempts, "model_candidate", candidate, exc)
                 logger.warning(
-                    "同档候选模型调用%s失败，尝试下一个候选/默认兜底: requested=%s error=%s",
+                    "候选模型调用%s失败，尝试下一个候选/默认兜底: candidate=%s error=%s",
                     method_name,
-                    getattr(candidate, "_requested_model_ref", self._requested_model_ref),
+                    self._model_descriptor(candidate),
                     exc,
                 )
-        # 3) 候选耗尽后回退默认模型
-        fallback_method = getattr(self._get_fallback_model(), method_name)
-        return fallback_method(*args, **kwargs)
+                continue
+            self._promote_model(candidate)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=candidate, started_at=started_at
+            )
+            return result
+        # 4) 候选耗尽后回退默认模型
+        fallback_model = None
+        try:
+            fallback_model = self._get_fallback_model()
+            fallback_method = getattr(fallback_model, method_name)
+            result = fallback_method(*args, **kwargs)
+        except Exception as exc:
+            self._record_failure(attempts, "default_fallback", fallback_model, exc)
+            self._report_failover(
+                attempts, outcome="failed", effective_model=None, started_at=started_at
+            )
+            raise
+        self._promote_model(fallback_model)
+        self._report_failover(
+            attempts, outcome="recovered", effective_model=fallback_model, started_at=started_at
+        )
+        return result
 
     async def _acall_method_with_fallback(self, method_name: str, *args, **kwargs):
         input_value = args[0] if args else kwargs.get("input")
-        # 1) 当前模型/Key 按预算重连
-        attempt = 0
-        while attempt < self._retry_attempts:
-            attempt += 1
+        attempts: list[dict[str, Any]] = []
+        started_at = _time.perf_counter()
+        # 1) 当前模型/Key 按预算重连；鉴权/模型不存在类错误立即跳下一跳
+        for attempt_index in range(self._retry_attempts):
             try:
                 method = getattr(object.__getattribute__(self, "_primary_model"), method_name)
-                return await method(*args, **kwargs)
+                result = await method(*args, **kwargs)
             except Exception as exc:
                 if not self._can_fallback(input_value, exc):
+                    if attempts:
+                        self._record_failure(attempts, "primary", self._primary_model, exc)
+                        self._report_failover(
+                            attempts,
+                            outcome="failed",
+                            effective_model=None,
+                            started_at=started_at,
+                        )
                     raise
+                self._record_failure(attempts, "primary", self._primary_model, exc)
                 logger.warning(
-                    "LLM 运行时%s失败（第 %d/%d 次重连），尝试同档候选/默认兜底: requested=%s error=%s",
+                    "LLM 运行时%s失败（第 %d/%d 次），尝试 Key/同档候选/默认兜底: requested=%s error=%s",
                     method_name,
-                    attempt,
+                    attempt_index + 1,
                     self._retry_attempts,
                     self._requested_model_ref,
                     exc,
                 )
-        # 2) 同档同类型候选模型轮换（每个候选各按其自身重试预算执行）
+                if _is_immediate_failover_error(exc):
+                    break
+            else:
+                if attempts:
+                    self._report_failover(
+                        attempts,
+                        outcome="recovered",
+                        effective_model=self._primary_model,
+                        started_at=started_at,
+                    )
+                return result
+        # 2) 同模型的其他 Key（Key 池轮换）
+        for key_model in self._load_key_variants():
+            try:
+                key_method = getattr(key_model, method_name)
+                result = await key_method(*args, **kwargs)
+            except Exception as exc:
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "key_rotation", key_model, exc)
+                logger.warning(
+                    "同模型其他 Key 调用%s失败，尝试下一个 Key/候选模型: model=%s error=%s",
+                    method_name,
+                    self._model_descriptor(key_model),
+                    exc,
+                )
+                continue
+            self._promote_model(key_model)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=key_model, started_at=started_at
+            )
+            return result
+        # 3) 同档/同价/其他 active chat 候选模型轮换
         for candidate in self._load_candidates():
             try:
                 candidate_method = getattr(candidate, method_name)
-                return await candidate_method(*args, **kwargs)
+                result = await candidate_method(*args, **kwargs)
             except Exception as exc:
                 if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
                     raise
+                self._record_failure(attempts, "model_candidate", candidate, exc)
                 logger.warning(
-                    "同档候选模型调用%s失败，尝试下一个候选/默认兜底: requested=%s error=%s",
+                    "候选模型调用%s失败，尝试下一个候选/默认兜底: candidate=%s error=%s",
                     method_name,
-                    getattr(candidate, "_requested_model_ref", self._requested_model_ref),
+                    self._model_descriptor(candidate),
                     exc,
                 )
-        # 3) 候选耗尽后回退默认模型
-        fallback_method = getattr(self._get_fallback_model(), method_name)
-        return await fallback_method(*args, **kwargs)
+                continue
+            self._promote_model(candidate)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=candidate, started_at=started_at
+            )
+            return result
+        # 4) 候选耗尽后回退默认模型
+        fallback_model = None
+        try:
+            fallback_model = self._get_fallback_model()
+            fallback_method = getattr(fallback_model, method_name)
+            result = await fallback_method(*args, **kwargs)
+        except Exception as exc:
+            self._record_failure(attempts, "default_fallback", fallback_model, exc)
+            self._report_failover(
+                attempts, outcome="failed", effective_model=None, started_at=started_at
+            )
+            raise
+        self._promote_model(fallback_model)
+        self._report_failover(
+            attempts, outcome="recovered", effective_model=fallback_model, started_at=started_at
+        )
+        return result
 
     def invoke(self, *args, **kwargs):
         return self._call_method_with_fallback("invoke", *args, **kwargs)
 
     def stream(self, *args, **kwargs):
         input_value = args[0] if args else kwargs.get("input")
+        attempts: list[dict[str, Any]] = []
+        started_at = _time.perf_counter()
         # 1) 当前模型/Key 按预算重连（仅在完全未产出 chunk 时切换，避免重复推送）
-        for _attempt in range(self._retry_attempts):
+        for attempt_index in range(self._retry_attempts):
             yielded_any_chunk = False
             try:
                 for chunk in object.__getattribute__(self, "_primary_model").stream(*args, **kwargs):
                     yielded_any_chunk = True
                     yield chunk
-                return
             except Exception as exc:
-                if yielded_any_chunk or not self._can_fallback(input_value, exc):
+                if yielded_any_chunk:
+                    self._record_failure(attempts, "primary", self._primary_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
                     raise
+                if not self._can_fallback(input_value, exc):
+                    if attempts:
+                        self._record_failure(attempts, "primary", self._primary_model, exc)
+                        self._report_failover(
+                            attempts, outcome="failed", effective_model=None, started_at=started_at
+                        )
+                    raise
+                self._record_failure(attempts, "primary", self._primary_model, exc)
                 logger.warning(
-                    "LLM 运行时stream失败（第 %d/%d 次重连），尝试同档候选/默认兜底: requested=%s error=%s",
-                    _attempt + 1,
+                    "LLM 运行时stream失败（第 %d/%d 次），尝试 Key/同档候选/默认兜底: requested=%s error=%s",
+                    attempt_index + 1,
                     self._retry_attempts,
                     self._requested_model_ref,
                     exc,
                 )
-        # 2) 同档同类型候选模型轮换
-        for candidate in self._load_candidates():
-            try:
-                yield from candidate.stream(*args, **kwargs)
+                if _is_immediate_failover_error(exc):
+                    break
+            else:
+                if attempts:
+                    self._report_failover(
+                        attempts,
+                        outcome="recovered",
+                        effective_model=self._primary_model,
+                        started_at=started_at,
+                    )
                 return
+        # 2) 同模型的其他 Key（Key 池轮换）
+        for key_model in self._load_key_variants():
+            yielded_any_chunk = False
+            try:
+                for chunk in key_model.stream(*args, **kwargs):
+                    yielded_any_chunk = True
+                    yield chunk
             except Exception as exc:
-                if not self._can_fallback(input_value, exc):
+                if yielded_any_chunk:
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
                     raise
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "key_rotation", key_model, exc)
                 logger.warning(
-                    "同档候选模型调用stream失败，尝试下一个候选/默认兜底: requested=%s error=%s",
-                    getattr(candidate, "_requested_model_ref", self._requested_model_ref),
+                    "同模型其他 Key 调用stream失败，尝试下一个 Key/候选模型: model=%s error=%s",
+                    self._model_descriptor(key_model),
                     exc,
                 )
-        # 3) 候选耗尽后回退默认模型
-        yield from self._get_fallback_model().stream(*args, **kwargs)
+                continue
+            self._promote_model(key_model)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=key_model, started_at=started_at
+            )
+            return
+        # 3) 同档/同价/其他 active chat 候选模型轮换
+        for candidate in self._load_candidates():
+            yielded_any_chunk = False
+            try:
+                for chunk in candidate.stream(*args, **kwargs):
+                    yielded_any_chunk = True
+                    yield chunk
+            except Exception as exc:
+                if yielded_any_chunk:
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
+                    raise
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "model_candidate", candidate, exc)
+                logger.warning(
+                    "候选模型调用stream失败，尝试下一个候选/默认兜底: candidate=%s error=%s",
+                    self._model_descriptor(candidate),
+                    exc,
+                )
+                continue
+            self._promote_model(candidate)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=candidate, started_at=started_at
+            )
+            return
+        # 4) 候选耗尽后回退默认模型
+        fallback_model = None
+        yielded_any_chunk = False
+        try:
+            fallback_model = self._get_fallback_model()
+            for chunk in fallback_model.stream(*args, **kwargs):
+                yielded_any_chunk = True
+                yield chunk
+        except Exception as exc:
+            self._record_failure(attempts, "default_fallback", fallback_model, exc)
+            self._report_failover(
+                attempts,
+                outcome="failed_partial" if yielded_any_chunk else "failed",
+                effective_model=None,
+                started_at=started_at,
+            )
+            raise
+        self._promote_model(fallback_model)
+        self._report_failover(
+            attempts, outcome="recovered", effective_model=fallback_model, started_at=started_at
+        )
 
     def generate_prompt(self, *args, **kwargs):
         return self._call_method_with_fallback("generate_prompt", *args, **kwargs)
@@ -572,56 +1113,316 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
     async def astream(self, *args, **kwargs):
         """async 流式调用（带运行时兜底）。"""
         input_value = args[0] if args else kwargs.get("input")
+        attempts: list[dict[str, Any]] = []
+        started_at = _time.perf_counter()
         # 1) 当前模型/Key 按预算重连（仅在完全未产出 chunk 时切换，避免重复推送）
-        for _attempt in range(self._retry_attempts):
+        for attempt_index in range(self._retry_attempts):
             yielded_any_chunk = False
             try:
                 async for chunk in object.__getattribute__(self, "_primary_model").astream(*args, **kwargs):
                     yielded_any_chunk = True
                     yield chunk
-                return
             except Exception as exc:
-                if yielded_any_chunk or not self._can_fallback(input_value, exc):
+                if yielded_any_chunk:
+                    self._record_failure(attempts, "primary", self._primary_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
                     raise
+                if not self._can_fallback(input_value, exc):
+                    if attempts:
+                        self._record_failure(attempts, "primary", self._primary_model, exc)
+                        self._report_failover(
+                            attempts, outcome="failed", effective_model=None, started_at=started_at
+                        )
+                    raise
+                self._record_failure(attempts, "primary", self._primary_model, exc)
                 logger.warning(
-                    "LLM 运行时astream失败（第 %d/%d 次重连），尝试同档候选/默认兜底: requested=%s error=%s",
-                    _attempt + 1,
+                    "LLM 运行时astream失败（第 %d/%d 次），尝试 Key/同档候选/默认兜底: requested=%s error=%s",
+                    attempt_index + 1,
                     self._retry_attempts,
                     self._requested_model_ref,
                     exc,
                 )
-        # 2) 同档同类型候选模型轮换
-        for candidate in self._load_candidates():
-            try:
-                async for chunk in candidate.astream(*args, **kwargs):
-                    yield chunk
+                if _is_immediate_failover_error(exc):
+                    break
+            else:
+                if attempts:
+                    self._report_failover(
+                        attempts,
+                        outcome="recovered",
+                        effective_model=self._primary_model,
+                        started_at=started_at,
+                    )
                 return
+        # 2) 同模型的其他 Key（Key 池轮换）
+        for key_model in self._load_key_variants():
+            yielded_any_chunk = False
+            try:
+                async for chunk in key_model.astream(*args, **kwargs):
+                    yielded_any_chunk = True
+                    yield chunk
             except Exception as exc:
-                if not self._can_fallback(input_value, exc):
+                if yielded_any_chunk:
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
                     raise
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "key_rotation", key_model, exc)
                 logger.warning(
-                    "同档候选模型调用astream失败，尝试下一个候选/默认兜底: requested=%s error=%s",
-                    getattr(candidate, "_requested_model_ref", self._requested_model_ref),
+                    "同模型其他 Key 调用astream失败，尝试下一个 Key/候选模型: model=%s error=%s",
+                    self._model_descriptor(key_model),
                     exc,
                 )
-        # 3) 候选耗尽后回退默认模型
-        async for chunk in self._get_fallback_model().astream(*args, **kwargs):
-            yield chunk
+                continue
+            self._promote_model(key_model)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=key_model, started_at=started_at
+            )
+            return
+        # 3) 同档/同价/其他 active chat 候选模型轮换
+        for candidate in self._load_candidates():
+            yielded_any_chunk = False
+            try:
+                async for chunk in candidate.astream(*args, **kwargs):
+                    yielded_any_chunk = True
+                    yield chunk
+            except Exception as exc:
+                if yielded_any_chunk:
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
+                    raise
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "model_candidate", candidate, exc)
+                logger.warning(
+                    "候选模型调用astream失败，尝试下一个候选/默认兜底: candidate=%s error=%s",
+                    self._model_descriptor(candidate),
+                    exc,
+                )
+                continue
+            self._promote_model(candidate)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=candidate, started_at=started_at
+            )
+            return
+        # 4) 候选耗尽后回退默认模型
+        fallback_model = None
+        yielded_any_chunk = False
+        try:
+            fallback_model = self._get_fallback_model()
+            async for chunk in fallback_model.astream(*args, **kwargs):
+                yielded_any_chunk = True
+                yield chunk
+        except Exception as exc:
+            self._record_failure(attempts, "default_fallback", fallback_model, exc)
+            self._report_failover(
+                attempts,
+                outcome="failed_partial" if yielded_any_chunk else "failed",
+                effective_model=None,
+                started_at=started_at,
+            )
+            raise
+        self._promote_model(fallback_model)
+        self._report_failover(
+            attempts, outcome="recovered", effective_model=fallback_model, started_at=started_at
+        )
+
+    @staticmethod
+    def _create_native_openai_stream(model: Any, messages: Any, tools: Any, kwargs: dict[str, Any]):
+        """用模型底层 OpenAI client 发起原生流式请求（保留 reasoning_content 等原始字段）。"""
+        client = getattr(model, "client", None) or getattr(model, "openai_client", None)
+        model_name = (
+            getattr(model, "model_name", None)
+            or getattr(model, "model", None)
+            or ""
+        )
+        if client is None or not model_name:
+            raise RuntimeError("模型不支持原生 OpenAI 流式调用")
+        request: dict[str, Any] = {
+            "model": model_name,
+            "messages": messages,
+            "stream": True,
+            # 直答计费依赖流末尾 usage；OpenAI 兼容协议需显式开启
+            "stream_options": {"include_usage": True},
+        }
+        if tools:
+            request["tools"] = tools
+        request.update(kwargs)
+        return client.create(**request)
+
+    def stream_openai_chunks(self, messages: Any, *, tools: Any = None, **kwargs):
+        """原生 OpenAI chunk 流式调用 + 完整故障转移。
+
+        为什么需要：直答执行器为了保留 ``reasoning_content`` 会绕过 LangChain，
+        直接取 ``llm.client`` 发请求。历史实现从代理上 ``getattr("client")`` 会
+        取到**内层主模型**的 client，等于绕过整个故障转移链（2026-10-22 E2E：
+        opencode 401 仍直接冒到用户）。本方法把「原生流式」纳入同一套
+        Key 轮换 / 同档同价候选 / 粘性切换 / 观测记录。
+        """
+        attempts: list[dict[str, Any]] = []
+        started_at = _time.perf_counter()
+        input_value = messages
+
+        def _iterate(model: Any, state: dict[str, bool]):
+            for chunk in self._create_native_openai_stream(model, messages, tools, kwargs):
+                state["yielded"] = True
+                yield chunk
+
+        def _attempt_stage(model: Any, stage: str):
+            """返回 (是否已完整结束, 生成器)；异常在调用方统一处理。"""
+            state = {"yielded": False}
+            return state, _iterate(model, state)
+
+        # 1) 当前模型/Key
+        for attempt_index in range(self._retry_attempts):
+            state, iterator = _attempt_stage(self._primary_model, "primary")
+            try:
+                yield from iterator
+            except Exception as exc:
+                if state["yielded"]:
+                    self._record_failure(attempts, "primary", self._primary_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
+                    raise
+                if not self._can_fallback(input_value, exc):
+                    if attempts:
+                        self._record_failure(attempts, "primary", self._primary_model, exc)
+                        self._report_failover(
+                            attempts, outcome="failed", effective_model=None, started_at=started_at
+                        )
+                    raise
+                self._record_failure(attempts, "primary", self._primary_model, exc)
+                logger.warning(
+                    "原生流式调用失败（第 %d/%d 次），尝试 Key/同档候选/默认兜底: requested=%s error=%s",
+                    attempt_index + 1,
+                    self._retry_attempts,
+                    self._requested_model_ref,
+                    exc,
+                )
+                if _is_immediate_failover_error(exc):
+                    break
+            else:
+                if attempts:
+                    self._report_failover(
+                        attempts,
+                        outcome="recovered",
+                        effective_model=self._primary_model,
+                        started_at=started_at,
+                    )
+                return
+
+        # 2) 同模型其他 Key
+        for key_model in self._load_key_variants():
+            state, iterator = _attempt_stage(key_model, "key_rotation")
+            try:
+                yield from iterator
+            except Exception as exc:
+                if state["yielded"]:
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
+                    raise
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "key_rotation", key_model, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "key_rotation", key_model, exc)
+                logger.warning(
+                    "同模型其他 Key 原生流式失败，尝试下一个 Key/候选: model=%s error=%s",
+                    self._model_descriptor(key_model),
+                    exc,
+                )
+                continue
+            self._promote_model(key_model)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=key_model, started_at=started_at
+            )
+            return
+
+        # 3) 同档/同价/其他 active chat 候选
+        for candidate in self._load_candidates():
+            state, iterator = _attempt_stage(candidate, "model_candidate")
+            try:
+                yield from iterator
+            except Exception as exc:
+                if state["yielded"]:
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed_partial", effective_model=None, started_at=started_at
+                    )
+                    raise
+                if not self._can_fallback(input_value, exc):
+                    self._record_failure(attempts, "model_candidate", candidate, exc)
+                    self._report_failover(
+                        attempts, outcome="failed", effective_model=None, started_at=started_at
+                    )
+                    raise
+                self._record_failure(attempts, "model_candidate", candidate, exc)
+                logger.warning(
+                    "候选模型原生流式失败，尝试下一个候选/默认兜底: candidate=%s error=%s",
+                    self._model_descriptor(candidate),
+                    exc,
+                )
+                continue
+            self._promote_model(candidate)
+            self._report_failover(
+                attempts, outcome="recovered", effective_model=candidate, started_at=started_at
+            )
+            return
+
+        # 4) 默认兜底
+        fallback_model = None
+        state = {"yielded": False}
+        try:
+            fallback_model = self._get_fallback_model()
+            for chunk in self._create_native_openai_stream(
+                fallback_model, messages, tools, kwargs
+            ):
+                state["yielded"] = True
+                yield chunk
+        except Exception as exc:
+            self._record_failure(attempts, "default_fallback", fallback_model, exc)
+            self._report_failover(
+                attempts,
+                outcome="failed_partial" if state["yielded"] else "failed",
+                effective_model=None,
+                started_at=started_at,
+            )
+            raise
+        self._promote_model(fallback_model)
+        self._report_failover(
+            attempts, outcome="recovered", effective_model=fallback_model, started_at=started_at
+        )
 
     async def abatch(self, *args, **kwargs):
         return await self._acall_method_with_fallback("abatch", *args, **kwargs)
 
     def bind(self, *args, **kwargs):
-        bound_model = object.__getattribute__(self, "_primary_model").bind(*args, **kwargs)
-        return self._wrap_model(bound_model)
+        return self._with_transform("bind", *args, **kwargs)
 
     def bind_tools(self, *args, **kwargs):
-        bound_model = object.__getattribute__(self, "_primary_model").bind_tools(*args, **kwargs)
-        return self._wrap_model(bound_model)
+        return self._with_transform("bind_tools", *args, **kwargs)
 
     def with_structured_output(self, *args, **kwargs):
-        bound_model = object.__getattribute__(self, "_primary_model").with_structured_output(*args, **kwargs)
-        return self._wrap_model(bound_model)
+        return self._with_transform("with_structured_output", *args, **kwargs)
 
     def get_num_tokens_from_messages(self, messages):
         token_counter = getattr(object.__getattribute__(self, "_primary_model"), "get_num_tokens_from_messages", None)
@@ -1000,8 +1801,10 @@ class LanguageModelService(BaseService):
             svc = injector.get(LanguageModelService)
             result = svc._try_resolve_pool_llm(tier, model_type)
             if result is not None:
-                llm, _config = result
-                return llm
+                llm, config = result
+                # 后台功能（记忆、摘要等）同样要有故障转移：绑定的模型/Key 失效时
+                # 不能让整个功能停摆。
+                return svc._wrap_runtime_fallback_model(llm, config, tier=tier)
             # 降级到默认模型（也走 DB 配置，无硬编码）
             return svc.load_default_language_model()
 
@@ -1100,7 +1903,9 @@ class LanguageModelService(BaseService):
             # 必须作为 attribute_overrides 传入，不能替换 config_dict（否则丢失 provider/model）
             attribute_overrides = svc._try_load_key_overrides_for_config(config_dict)
 
-            return svc._instantiate_language_model(config_dict, attribute_overrides=attribute_overrides)
+            llm = svc._instantiate_language_model(config_dict, attribute_overrides=attribute_overrides)
+            # 按能力/按 id 选中的模型同样必须能故障转移，否则「绑定的模型挂了」仍会阻塞。
+            return svc._wrap_runtime_fallback_model(llm, config_dict)
         except Exception:
             logger.warning("_instantiate_model_from_pool_config: 实例化失败", exc_info=True)
             return None
@@ -1152,8 +1957,19 @@ class LanguageModelService(BaseService):
         provider_entity, model_entity, model_class = self._load_model_components(model_config, use_async_class=use_async_class)
         normalized_model_config = deepcopy(model_config or {})
         attributes = deepcopy(getattr(model_entity, "attributes", {}) or {})
+        # Key/模型标识是「观测与 Key 轮换」的元数据，不是模型构造参数：
+        # 由 _try_load_key_overrides_for_config / _try_resolve_pool_llm 以保留键注入，
+        # 这里剥离后挂到代理上，绝不能透传给 ChatOpenAI（否则 unknown kwarg 直接崩）。
+        credential_key_id: str | None = None
+        pool_model_id: str | None = None
         if attribute_overrides:
             for name, value in attribute_overrides.items():
+                if name == "__credential_key_id":
+                    credential_key_id = str(value) if value else None
+                    continue
+                if name == "__pool_model_id":
+                    pool_model_id = str(value) if value else None
+                    continue
                 if value is not None:
                     attributes[name] = value
         parameters = normalized_model_config.get("parameters", {}) or {}
@@ -1213,6 +2029,8 @@ class LanguageModelService(BaseService):
                 runtime_fallback_enabled=False,
                 features_source=features_source,
                 metadata_source=metadata_source,
+                credential_key_id=credential_key_id,
+                pool_model_id=pool_model_id,
             )
         except Exception:
             # 包装失败时回退到直接注入方式
@@ -1600,6 +2418,11 @@ class LanguageModelService(BaseService):
             base_url = llm_config.get("base_url")
             if base_url:
                 overrides["base_url"] = base_url
+            # 保留键：供代理记录「哪个 Key/模型」失败并做 Key 池轮换。
+            # _instantiate_model 会剥离它们，不会传给模型构造器。
+            if overrides:
+                overrides["__credential_key_id"] = str(getattr(key, "id", "") or "")
+                overrides["__pool_model_id"] = str(getattr(model_record, "id", "") or "")
             return overrides if overrides else None
         except Exception as exc:
             logger.warning("加载模型 key 失败，降级到默认行为: provider=%s model=%s error=%s",
@@ -1673,6 +2496,8 @@ class LanguageModelService(BaseService):
                 base_url = llm_config.get("base_url")
                 if base_url:
                     attribute_overrides["base_url"] = base_url
+                attribute_overrides["__credential_key_id"] = str(getattr(key, "id", "") or "")
+                attribute_overrides["__pool_model_id"] = str(getattr(selected, "id", "") or "")
                 if not attribute_overrides:
                     attribute_overrides = None
             # 透传输出长度上限（build_llm_config 按 max_output_tokens 注入 max_tokens）
@@ -1683,62 +2508,85 @@ class LanguageModelService(BaseService):
             logger.warning("模型池解析失败: tier=%s error=%s", tier, exc)
             return None
 
-    def invoke_with_model_pool_fallback(self, tier: str, messages: Any, **kwargs) -> Any:
-        """通过模型池 + FallbackLLMWrapper 执行带故障转移的 LLM 调用。"""
-        from internal.service.fallback_llm_wrapper import FallbackLLMWrapper
-        from internal.service.runtime_model_pool_service import RuntimeModelPoolService
-
-        wrapper = FallbackLLMWrapper(
-            runtime_model_pool_service=RuntimeModelPoolService(db=self.db),
-            language_model_service=self,
-        )
-        return wrapper.invoke_with_fallback(tier, messages, **kwargs)
-
-    def stream_with_model_pool_fallback(self, tier: str, messages: Any, **kwargs):
-        """通过模型池 + FallbackLLMWrapper 执行带故障转移的流式 LLM 调用。"""
-        from internal.service.fallback_llm_wrapper import FallbackLLMWrapper
-        from internal.service.runtime_model_pool_service import RuntimeModelPoolService
-
-        wrapper = FallbackLLMWrapper(
-            runtime_model_pool_service=RuntimeModelPoolService(db=self.db),
-            language_model_service=self,
-        )
-        return wrapper.stream_with_fallback(tier, messages, **kwargs)
-
     def _wrap_runtime_fallback_model(
         self,
         llm: BaseLanguageModel,
         model_config: dict[str, Any],
         tier: str | None = None,
     ) -> BaseLanguageModel:
-        """为非默认文本模型添加运行时兜底代理。
+        """为文本模型添加运行时故障转移代理（所有入口的统一包装点）。
 
-        开启 runtime fallback 后，代理在单模型/Key 重连 ``retry_attempts`` 次失败时，
-        会按 ``candidate_loader`` 从模型池挑选「同档位、同类型（chat）」候选模型
-        逐一替换，候选全部失败后才回退默认兜底模型。
+        与历史实现的区别：
+        - **不再跳过默认模型**：默认模型同样可能 Key 过期/被下线，必须可转移；
+        - 同一模型配置启用 **Key 池轮换**（``key_variant_loader``）；
+        - 候选链覆盖「同档位 → 同价位 → 其他 active chat 模型」；
+        - 失败事件通过 ``failure_reporter`` 写入 admin 观测。
         """
-        requested_model_ref = _normalize_model_ref(model_config)
-        if requested_model_ref == _normalize_model_ref(self.get_default_model_config()):
-            return llm
-
         candidate_loader = self._build_pool_candidate_loader(
             model_config=model_config,
             tier=tier,
         )
+        return self._apply_runtime_failover(
+            llm,
+            model_config,
+            candidate_loader=candidate_loader,
+            allow_candidate_chain=True,
+        )
 
-        # 如果已经是 RuntimeFallbackLanguageModelProxy（_instantiate_language_model 已包装），
-        # 只更新运行时兜底相关字段，避免再次 from_model 导致 _build_soft_timeout_model
-        # 克隆内层 proxy 时产生 _primary_model 损坏的副本（双重包装 Bug）
+    def _wrap_candidate_model(
+        self,
+        llm: BaseLanguageModel,
+        model_config: dict[str, Any],
+    ) -> BaseLanguageModel:
+        """包装候选模型：保留 Key 轮换，但**不再挂候选链**。
+
+        为什么：候选自身再挂候选链会形成 A→B→A 的环（每个层级都重新加载整池），
+        故障时可能反复撞同一个坏模型。候选链统一由最外层代理负责，层级只有两层。
+        """
+        return self._apply_runtime_failover(
+            llm,
+            model_config,
+            candidate_loader=None,
+            allow_candidate_chain=False,
+        )
+
+    def _apply_runtime_failover(
+        self,
+        llm: BaseLanguageModel,
+        model_config: dict[str, Any],
+        *,
+        candidate_loader: Callable[[], list[Any]] | None,
+        allow_candidate_chain: bool,
+    ) -> BaseLanguageModel:
+        requested_ref = _normalize_model_ref(model_config)
+        credential_key_id = (
+            getattr(llm, "_credential_key_id", None)
+            if isinstance(llm, RuntimeFallbackLanguageModelProxy)
+            else None
+        )
+        key_variant_loader = self._build_key_variant_loader(
+            model_config,
+            exclude_key_id=credential_key_id,
+        )
+        retry_attempts = _runtime_retry_attempts()
+
+        # 已经包装过：只更新兜底相关字段，避免再次 from_model 造成双重包装
+        # （_build_soft_timeout_model 克隆内层 proxy 时会产生 _primary_model 损坏的副本）。
         if isinstance(llm, RuntimeFallbackLanguageModelProxy):
             object.__setattr__(llm, "_fallback_loader", self.load_default_language_model)
             object.__setattr__(llm, "_requested_model_config", deepcopy(model_config or {}))
-            object.__setattr__(llm, "_requested_model_ref", _normalize_model_ref(model_config))
+            object.__setattr__(llm, "_requested_model_ref", requested_ref)
+            object.__setattr__(llm, "_effective_model_ref", dict(requested_ref))
             object.__setattr__(llm, "_runtime_fallback_enabled", True)
-            object.__setattr__(llm, "_retry_attempts", _runtime_retry_attempts())
-            if candidate_loader is not None:
+            object.__setattr__(llm, "_retry_attempts", retry_attempts)
+            object.__setattr__(llm, "_failure_reporter", self._report_model_failover)
+            object.__setattr__(llm, "_key_variant_loader", key_variant_loader)
+            object.__setattr__(llm, "_key_variants", [])
+            if credential_key_id is not None:
+                object.__setattr__(llm, "_credential_key_id", credential_key_id)
+            if allow_candidate_chain and candidate_loader is not None:
                 object.__setattr__(llm, "_candidate_loader", candidate_loader)
                 object.__setattr__(llm, "_candidate_models", [])
-                object.__setattr__(llm, "_candidate_cursor", 0)
             return llm
 
         return RuntimeFallbackLanguageModelProxy.from_model(
@@ -1748,26 +2596,215 @@ class LanguageModelService(BaseService):
             runtime_fallback_enabled=True,
             features_source=list(getattr(llm, "features", []) or []),
             metadata_source=dict(getattr(llm, "metadata", {}) or {}),
-            candidate_loader=candidate_loader,
-            retry_attempts=_runtime_retry_attempts(),
+            candidate_loader=candidate_loader if allow_candidate_chain else None,
+            key_variant_loader=key_variant_loader,
+            failure_reporter=self._report_model_failover,
+            credential_key_id=credential_key_id,
+            retry_attempts=retry_attempts,
         )
+
+    def _build_key_variant_loader(
+        self,
+        model_config: dict[str, Any],
+        *,
+        exclude_key_id: str | None = None,
+    ) -> Callable[[], list[Any]] | None:
+        """构造「同模型、其他 Key」的懒加载器（Key 池轮换）。
+
+        只替换 api_key/base_url，不改变 provider/model/参数；每个变体都带
+        ``__credential_key_id``，代理失败时可把具体 Key 记入熔断。
+        """
+        if not self._runtime_fallback_candidate_enabled():
+            return None
+        provider = str((model_config or {}).get("provider", "") or "").strip()
+        model_name = str((model_config or {}).get("model", "") or "").strip()
+        if not provider or not model_name:
+            return None
+        normalized_model_config = deepcopy(model_config or {})
+
+        def _loader() -> list[Any]:
+            try:
+                from internal.model.model_pool_entity import ModelPoolConfig
+                from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+
+                pool_service = RuntimeModelPoolService(
+                    db=self.db, language_model_manager=self.language_model_manager
+                )
+                model_record = (
+                    pool_service._session()
+                    .query(ModelPoolConfig)
+                    .filter(
+                        ModelPoolConfig.provider == provider,
+                        ModelPoolConfig.model_name == model_name,
+                        ModelPoolConfig.status == "active",
+                    )
+                    .first()
+                )
+                if model_record is None:
+                    return []
+                loaded: list[Any] = []
+                for key in pool_service.get_keys_for_model(model_record.id):
+                    if exclude_key_id and str(getattr(key, "id", "")) == str(exclude_key_id):
+                        continue
+                    llm_config = pool_service.build_llm_config(model_record, key)
+                    overrides: dict[str, Any] = {}
+                    api_key = llm_config.get("api_key")
+                    if api_key:
+                        overrides["api_key"] = api_key
+                    base_url = llm_config.get("base_url")
+                    if base_url:
+                        overrides["base_url"] = base_url
+                    overrides["__credential_key_id"] = str(getattr(key, "id", "") or "")
+                    overrides["__pool_model_id"] = str(getattr(model_record, "id", "") or "")
+                    candidate_llm = self._instantiate_model(
+                        normalized_model_config,
+                        attribute_overrides=overrides,
+                        use_async_class=False,
+                    )
+                    loaded.append(candidate_llm)
+                    if len(loaded) >= 3:
+                        break
+                return loaded
+            except Exception:
+                logger.warning(
+                    "加载同模型其他 Key 失败 provider=%s model=%s",
+                    provider,
+                    model_name,
+                    exc_info=True,
+                )
+                return []
+
+        return _loader
+
+    def _report_model_failover(self, event: dict[str, Any]) -> None:
+        """把运行时故障转移写入 admin 观测 + 更新 Key 池健康度。
+
+        观测口径（与既有 `/admin/routing-logs` 完全一致）：
+        - 成功转移：``status=fallback``，``fallback_reason=model_unavailable:<错误>``；
+        - 全部失败：``status=failed``；
+        - ``model_selection.attempts`` 记录每一跳的 provider/model/key/错误/重试次数。
+        没有请求上下文（account_id）时只写日志，不写 routing_log（外键非空）。
+        """
+        attempts = event.get("attempts") or []
+        if not attempts:
+            return
+        requested = event.get("requested") or {}
+        effective = event.get("effective") or {}
+        last_failure = next(
+            (item for item in reversed(attempts) if not item.get("success")), {}
+        )
+        reason = "model_unavailable:{}".format(
+            last_failure.get("error_type") or "error"
+        )
+        if last_failure.get("status_code"):
+            reason = f"{reason}:{last_failure['status_code']}"
+        logger.warning(
+            "模型运行时故障转移: outcome=%s requested=%s/%s effective=%s/%s attempts=%d error=%s",
+            event.get("outcome"),
+            requested.get("provider"),
+            requested.get("model"),
+            effective.get("provider"),
+            effective.get("model"),
+            len(attempts),
+            last_failure.get("error_type"),
+        )
+
+        # 1) Key 池健康度：失败 Key 立即熔断（鉴权类）或累计失败；成功 Key 记成功。
+        try:
+            from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+
+            pool_service = RuntimeModelPoolService(db=self.db)
+            for attempt in attempts:
+                key_id = attempt.get("key_id")
+                if not key_id:
+                    continue
+                if attempt.get("success"):
+                    pool_service.record_key_success(key_id)
+                else:
+                    pool_service.record_key_failure(
+                        key_id, immediate=bool(attempt.get("immediate"))
+                    )
+            effective_key_id = effective.get("key_id")
+            if effective_key_id:
+                pool_service.record_key_success(effective_key_id)
+        except Exception:
+            logger.warning("更新 Key 池健康度失败（不影响业务）", exc_info=True)
+
+        # 2) admin 观测：仅在有请求上下文时落 routing_log，避免伪造 account_id。
+        from internal.service.model_failover_context import get_model_failover_context
+
+        context = get_model_failover_context()
+        if context is None or context.account_id is None:
+            return
+        try:
+            with _ensure_app_context():
+                from internal.service.routing_log_service import RoutingLogService
+
+                status = "fallback" if str(event.get("outcome", "")).startswith("recovered") else "failed"
+                effective_provider = str(effective.get("provider") or "")
+                effective_model_name = str(effective.get("model") or "")
+                requested_provider = str(requested.get("provider") or "")
+                requested_model_name = str(requested.get("model") or "")
+                display_provider = effective_provider or requested_provider
+                display_model = effective_model_name or requested_model_name
+                RoutingLogService(db=self.db).record(
+                    account_id=UUID(str(context.account_id)),
+                    message_id=_uuid_or_none(context.message_id),
+                    routing_decision={
+                        "execution_mode": context.entrypoint or "runtime_model_call",
+                        "model_failover": event.get("outcome"),
+                    },
+                    agent_candidates=[],
+                    filtered_out_agents=[],
+                    tool_candidates=[],
+                    filtered_out_tools=[],
+                    knowledge_hits=[],
+                    billing_events=[],
+                    status=status,
+                    model_selection={
+                        # model_id 供 admin 路由日志列表/筛选直接展示；
+                        # 没有它时故障行在「模型」列显示为「—」，运维无法一眼看出换了哪个模型。
+                        "model_id": (
+                            f"{display_provider}/{display_model}"
+                            if display_provider and display_model
+                            else display_model
+                        ),
+                        "model_display_name": display_model,
+                        "execution_model": display_model,
+                        "requested": requested,
+                        "effective": effective,
+                        "attempts": attempts,
+                    },
+                    key_usage={
+                        "failed_key_ids": [
+                            item.get("key_id")
+                            for item in attempts
+                            if not item.get("success") and item.get("key_id")
+                        ],
+                        "effective_key_id": effective.get("key_id"),
+                    },
+                    fallback_reason=reason[:255],
+                    latency_ms=int(event.get("latency_ms") or 0),
+                    invoke_from=context.invoke_from,
+                )
+        except Exception:
+            logger.warning("写入模型故障观测记录失败（不影响业务）", exc_info=True)
 
     def _build_pool_candidate_loader(
         self,
         model_config: dict[str, Any],
         tier: str | None = None,
     ) -> Callable[[], list[Any]] | None:
-        """构造「同档位、同类型」候选模型的懒加载器（供代理故障转移轮换）。
+        """构造运行时故障转移的候选模型懒加载器。
 
-        复用的基础设施：
-        - RuntimeModelPoolService.select_model_with_fallback / get_active_models：
-          同档位同类型、按 priority+成本排序挑选候选；
-        - 候选实例经本方法（_wrap_runtime_fallback_model）递归包装，保证候选自身
-          也具备「重连→再换同档候选→默认兜底」的完整故障转移能力。
+        候选顺序（由近到远，任何一跳有可用 Key 才纳入）：
+        1. 同档位、同类型（chat）：同 provider 优先，保留 priority+成本顺序；
+        2. 同价位：跨档位但售价参考值在 0.5×~2× 区间内，按价格接近度排序；
+        3. 其他 active chat 模型：兜底可用性（宁可降级/升档，也不阻塞用户）。
 
-        返回的 loader 每次调用实时从模型池解析（读取最新状态），返回可调用的 LLM
-        实例列表（已排除当前正在使用的 provider+model）。模型池不可用时返回 None
-        （代理退化为「单跳默认模型」的原行为）。
+        返回的 loader 每次调用实时读库（模型/Key 状态变更立即生效），返回已实例化
+        的 LLM 列表（已排除当前 provider+model、无可用 Key 的模型）。模型池不可用时
+        返回 None，代理退化为「Key 轮换 → 默认模型」两跳。
         """
         if not self._runtime_fallback_candidate_enabled():
             return None
@@ -1790,41 +2827,111 @@ class LanguageModelService(BaseService):
             effective_tier = "2"
 
         def _loader() -> list[Any]:
-            try:
-                primary, candidates = pool_service.select_model_with_fallback(effective_tier, model_type)
-            except Exception:
-                logger.warning("模型池候选解析失败，跳过同档轮换 tier=%s", effective_tier, exc_info=True)
-                return []
-            chain = []
-            if primary is not None:
-                chain.append(primary)
-            chain.extend(candidates or [])
-
-            # 同 provider 优先：故障转移时先换「同一提供商」的其他型号（尽量贴近
-            # 原 provider 的上下文缓存命名空间，同模型前缀可继续命中自动缓存）；
-            # 同 provider 全部失败后才轮到跨 provider 候选。
             current_provider = requested_ref["provider"]
             current_model = requested_ref["model"]
+            try:
+                all_models = pool_service.get_active_models(None, model_type)
+            except Exception:
+                logger.warning("模型池候选解析失败，跳过候选轮换 tier=%s", effective_tier, exc_info=True)
+                return []
 
-            def _same_provider(m: Any) -> bool:
-                return str(getattr(m, "provider", "")) == current_provider
+            # ① 同档位（priority+成本排序由 select_model_with_fallback 保证）
+            same_tier: list[Any] = []
+            try:
+                primary, candidates = pool_service.select_model_with_fallback(effective_tier, model_type)
+                if primary is not None:
+                    same_tier.append(primary)
+                same_tier.extend(candidates or [])
+            except Exception:
+                logger.warning("同档候选解析失败，继续尝试同价位/跨档候选", exc_info=True)
 
-            # Python sort 稳定：仅以「是否同 provider」为键分组，组内保留
-            # select_model_with_fallback 原有的 priority+成本 相对顺序。
-            chain.sort(key=lambda m: 0 if _same_provider(m) else 1)
+            # 同 provider 优先：故障转移时先换「同一提供商」的其他型号（尽量贴近
+            # 原 provider 的上下文缓存命名空间，同模型前缀可继续命中自动缓存）。
+            same_tier.sort(
+                key=lambda m: (
+                    0 if str(getattr(m, "provider", "")) == current_provider else 1,
+                    0 - int(getattr(m, "priority", 0) or 0),
+                    self._model_price_reference(m),
+                )
+            )
+
+            # ② 同价位：跨档位但价格接近，避免「为了可用直接跳到最贵档」
+            requested_model = next(
+                (
+                    m
+                    for m in all_models
+                    if str(getattr(m, "provider", "")) == current_provider
+                    and str(getattr(m, "model_name", "")) == current_model
+                ),
+                None,
+            )
+            base_price = self._model_price_reference(requested_model)
+            price_band: list[Any] = []
+            if base_price > 0:
+                price_band = [
+                    m
+                    for m in all_models
+                    if self._model_price_reference(m) > 0
+                    and 0.5 * base_price <= self._model_price_reference(m) <= 2.0 * base_price
+                ]
+                price_band.sort(
+                    key=lambda m: (
+                        abs(self._model_price_reference(m) - base_price),
+                        0 if str(getattr(m, "provider", "")) == current_provider else 1,
+                        0 - int(getattr(m, "priority", 0) or 0),
+                    )
+                )
+
+            # ③ 其他 active chat 模型：最后的可用性兜底
+            remaining = [
+                m
+                for m in all_models
+                if not (
+                    str(getattr(m, "provider", "")) == current_provider
+                    and str(getattr(m, "model_name", "")) == current_model
+                )
+            ]
+            remaining.sort(
+                key=lambda m: (
+                    0 if str(getattr(m, "provider", "")) == current_provider else 1,
+                    0 - int(getattr(m, "priority", 0) or 0),
+                    self._model_price_reference(m),
+                )
+            )
+
+            # 统一去重（按模型 id）+ 排除当前模型 + 必须至少有一个可用 Key
+            chain: list[Any] = []
+            seen: set[str] = set()
+            for pool_model in [*same_tier, *price_band, *remaining]:
+                model_id = str(getattr(pool_model, "id", "") or "")
+                provider = str(getattr(pool_model, "provider", "") or "")
+                model_name = str(getattr(pool_model, "model_name", "") or "")
+                if model_id and model_id in seen:
+                    continue
+                if provider == current_provider and model_name == current_model:
+                    continue
+                try:
+                    if not pool_service.get_keys_for_model(pool_model.id):
+                        logger.info(
+                            "候选模型无可用 Key，跳过 provider=%s model=%s",
+                            provider,
+                            model_name,
+                        )
+                        continue
+                except Exception:
+                    continue
+                seen.add(model_id or f"{provider}/{model_name}")
+                chain.append(pool_model)
+                if len(chain) >= 5:
+                    break
 
             loaded: list[Any] = []
             for pool_model in chain:
-                if str(getattr(pool_model, "provider", "")) == current_provider and str(
-                    getattr(pool_model, "model_name", "")
-                ) == current_model:
-                    # 跳过当前正在使用的模型本身
-                    continue
                 try:
                     candidate_llm = self._resolve_pool_model_as_llm(pool_model)
                 except Exception:
                     logger.warning(
-                        "实例化同档候选模型失败 provider=%s model=%s",
+                        "实例化候选模型失败 provider=%s model=%s",
                         getattr(pool_model, "provider", ""),
                         getattr(pool_model, "model_name", ""),
                         exc_info=True,
@@ -1832,11 +2939,36 @@ class LanguageModelService(BaseService):
                     continue
                 if candidate_llm is not None:
                     loaded.append(candidate_llm)
-                if len(loaded) >= 3:
-                    break
             return loaded
 
         return _loader
+
+    @staticmethod
+    def _model_price_reference(model: Any) -> float:
+        """模型售价参考值（元/1k 或元/次），用于「同价位」候选排序。
+
+        取售价而非成本：故障转移是用户可感知的路由结果，应按售价贴近原模型；
+        未配置输入/输出拆分价时回退旧的 price_per_1k_tokens。
+        """
+        if model is None:
+            return 0.0
+        pricing_mode = str(getattr(model, "pricing_mode", "token") or "token")
+        if pricing_mode == "per_call":
+            try:
+                return float(getattr(model, "price_per_call", 0) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+        try:
+            input_price = float(getattr(model, "input_price_per_1k_tokens", 0) or 0)
+            output_price = float(getattr(model, "output_price_per_1k_tokens", 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+        if input_price <= 0 and output_price <= 0:
+            try:
+                return float(getattr(model, "price_per_1k_tokens", 0) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+        return input_price * 3 + output_price
 
     def _lookup_pool_tier(self, requested_ref: dict[str, str], pool_service: Any) -> str | None:
         """按 provider+model 反查当前模型在模型池中的档位（同档匹配精度）。"""
@@ -1895,7 +3027,8 @@ class LanguageModelService(BaseService):
                 attribute_overrides=key_overrides,
                 use_async_class=False,
             )
-            return self._wrap_runtime_fallback_model(llm, model_config)
+            # 候选只保留 Key 轮换，不再递归挂候选链（避免 A→B→A 环）。
+            return self._wrap_candidate_model(llm, model_config)
         except Exception:
             logger.warning(
                 "实例化同档候选失败 provider=%s model=%s",

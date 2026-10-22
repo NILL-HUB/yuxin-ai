@@ -23,6 +23,29 @@ function createBridge(options = {}) {
       token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
       path: '/exec',
     },
+    // 终端增量输出（NDJSON）：与 /exec 同一执行语义，额外边跑边回传 stdout/stderr。
+    // 独立路由保证旧客户端/旧桥对未知 purpose 的兼容行为不变（旧桥会 404，工具回退 /exec）。
+    '/exec_stream': {
+      port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
+      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      path: '/exec_stream',
+    },
+    // 后台任务：启动即返回 task_id / 状态查询 / 终止（同一 os worker）
+    '/exec_background': {
+      port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
+      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      path: '/exec_background',
+    },
+    '/exec_status': {
+      port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
+      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      path: '/exec_status',
+    },
+    '/exec_kill': {
+      port: Number(options.execPort || process.env.OS_AUTOMATION_PORT || 8765),
+      token: options.execToken || process.env.OS_AUTOMATION_TOKEN || '',
+      path: '/exec_kill',
+    },
     '/system': {
       port: Number(options.systemPort || process.env.OS_AUTOMATION_PORT || 8765),
       token: options.systemToken || process.env.OS_AUTOMATION_TOKEN || '',
@@ -131,8 +154,10 @@ function createBridge(options = {}) {
           },
         },
         (upstreamRes) => {
+          // 原样转发上游 Content-Type：/exec_stream 是 NDJSON 流，不能统一标成 JSON
           res.writeHead(upstreamRes.statusCode || 500, {
-            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Type':
+              upstreamRes.headers['content-type'] || 'application/json; charset=utf-8',
           })
           upstreamRes.pipe(res)
         },

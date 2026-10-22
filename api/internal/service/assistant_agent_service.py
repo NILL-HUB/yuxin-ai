@@ -165,6 +165,12 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     # 平台回收站：查看待销毁条目 + 彻底删除释放云端容量（后者高风险逐次确认）
     ("recycle_bin_tools", "list_recycle_bin_items"),
     ("recycle_bin_tools", "purge_recycle_bin_item"),
+    # 账号设置：小钰代改主题/昵称/头像/邮箱/密码（按需挂载，高风险逐次确认）
+    ("account_tools", "account_get_settings"),
+    ("account_tools", "account_set_theme"),
+    ("account_tools", "account_update_profile"),
+    ("account_tools", "account_change_email"),
+    ("account_tools", "account_change_password"),
 })
 
 
@@ -797,6 +803,7 @@ class AssistantAgentService(BaseService):
                 tools=tools,
                 # 审批挂起-复活（阶段 2）上下文：会话/消息定位 + 预授权工具
                 conversation_id=conversation.id,
+                message_id=message.id,
                 pre_authorized_tools=list(pre_authorized_tools or []),
             )
             # 进程级 checkpoint：调用方（如定时任务/后台执行）传入稳定 thread_id
@@ -951,6 +958,8 @@ class AssistantAgentService(BaseService):
                 runtime_flask_app=current_app._get_current_object(),
                 language_model_service=self.language_model_service,
                 tools=tools,
+                conversation_id=conversation.id,
+                message_id=message.id,
             )
             execution_mode = (
                 routing_decision.get("execution_mode")
@@ -2309,6 +2318,73 @@ class AssistantAgentService(BaseService):
             )
         )
 
+    @staticmethod
+    def get_background_task_status(account: Account, task_id: str) -> dict[str, Any]:
+        """查询本机后台任务状态（前端轮询与 Agent task_id 查询共用入口）。
+
+        通过账号解析桌面 bridge → worker ``/exec_status``，把 worker 状态转成与
+        ``agent_progress`` 同构的展示载荷（command/cwd/shell/exit_code/output_preview/
+        summary/background/task_id），前端可直接覆盖终端卡，不需要重新拉整条消息。
+        """
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            return {"ok": False, "error": "task_id 不能为空"}
+        from internal.core.agent.user_progress import build_tool_display_payload
+        from internal.core.tools.builtin_tools.providers.worker_client import call_host_worker
+
+        status = call_host_worker(
+            {"task_id": task_id, "requester": str(account.id)},
+            purpose="/exec_status",
+            error_prefix="查询后台任务失败",
+            timeout=30,
+        )
+        if not isinstance(status, dict) or not status.get("ok"):
+            return {
+                "ok": False,
+                "error": str((status or {}).get("error") or "后台任务不可查询（可能已过期）"),
+            }
+
+        task_status = str(status.get("status") or "running")
+        progress_status = (
+            "running"
+            if task_status == "running"
+            else ("success" if task_status == "success" else "error")
+        )
+        result_payload = status.get("result") if isinstance(status.get("result"), dict) else None
+        if result_payload:
+            display = build_tool_display_payload(
+                "os_terminal",
+                json.dumps(result_payload, ensure_ascii=False, default=str),
+                duration_ms=int(status.get("duration_ms") or 0),
+            )
+        else:
+            display = {
+                "tool_kind": "terminal",
+                "command": str(status.get("command") or ""),
+                "cwd": str(status.get("cwd") or ""),
+                "shell": str(status.get("shell") or ""),
+                "output_preview": str(status.get("output_preview") or ""),
+                "output_lines": int(status.get("output_lines") or 0),
+                "output_truncated": bool(status.get("output_truncated")),
+                "summary": (
+                    "后台任务运行中"
+                    if task_status == "running"
+                    else str(status.get("error") or "后台任务已结束")
+                ),
+            }
+        display.update({"background": True, "task_id": task_id})
+        return {
+            "ok": True,
+            "status": progress_status,
+            "progress": {
+                "stage": "tool",
+                "status": progress_status,
+                "duration_ms": int(status.get("duration_ms") or 0),
+                "exit_code": status.get("exit_code"),
+                **display,
+            },
+        }
+
     def chat(self, req: AssistantAgentChat, account: Account, invoke_from: str | None = None,
              checkpoint_thread_id: str = "", pre_authorized_tools: list[str] | None = None) -> Generator:
         """传递query与账号实现与辅助Agent进行会话
@@ -2443,15 +2519,26 @@ class AssistantAgentService(BaseService):
                 # 的复杂度/意图决策，不再把用户手动开关（confirm_deep_thinking）作为输入——
                 # 用户开了开关可能忘记关，导致简单问题也走深度思考烧钱。指挥官只依据
                 # query 分类（ENABLE_AUTO_DEEP_THINKING 控制自动深度思考判定）。
-                decision_result = self.orchestrator_service.decide(
-                    req.query.data,
+                # 指挥官/分类器同样走模型池；绑定的模型/Key 失效时也必须自动转移
+                # 并写 admin 观测，而不是让整轮对话在路由阶段就失败。
+                from internal.service.model_failover_context import model_failover_scope
+
+                with model_failover_scope(
                     account_id=account.id,
-                    conversation_id=conversation.id,
                     message_id=message.id,
-                    image_urls=req.image_urls.data,
-                    enable_deep_thinking=False,
+                    conversation_id=conversation.id,
                     invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
-                )
+                    entrypoint="orchestrator",
+                ):
+                    decision_result = self.orchestrator_service.decide(
+                        req.query.data,
+                        account_id=account.id,
+                        conversation_id=conversation.id,
+                        message_id=message.id,
+                        image_urls=req.image_urls.data,
+                        enable_deep_thinking=False,
+                        invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
+                    )
                 routing_log_id = getattr(decision_result, "routing_log_id", None)
                 routing_decision = decision_result.to_dict()
                 if routing_log_id:

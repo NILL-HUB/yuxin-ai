@@ -190,6 +190,20 @@ class TestRuntimeModelPoolService:
         assert refreshed.status == "circuit_open"
         _ = model
 
+    def test_record_key_failure_should_open_circuit_immediately_for_auth_errors(self, model_pool_db):
+        """401/Key 失效不会自愈：首次失败即熔断，避免 select_key 永远选到坏 Key。"""
+        model = _make_model(model_pool_db, provider="openai", model_name="m", priority=10)
+        key = _make_key(model_pool_db, key_alias="k", provider="openai")
+
+        service = _service(model_pool_db)
+        assert service.record_key_failure(key.id, immediate=True) is True
+
+        refreshed = model_pool_db.session.query(ModelKeyConfig).filter(ModelKeyConfig.id == key.id).one()
+        assert refreshed.failure_count == 1
+        assert refreshed.status == "circuit_open"
+        assert refreshed.circuit_opened_at is not None
+        _ = model
+
     def test_record_key_failure_should_open_circuit_at_configurable_threshold(self, model_pool_db, monkeypatch):
         service = _service(model_pool_db)
         monkeypatch.setattr(

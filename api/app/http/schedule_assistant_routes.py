@@ -633,6 +633,26 @@ def register_routes(quart_app):
             )
         return _ok(response.data)
 
+    @quart_app.get("/assistant-agent/background-tasks/<task_id>")
+    async def async_background_task_status(task_id: str) -> Response:
+        """查询本机后台任务状态（前端轮询；完成后返回终态 + 输出预览）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service import AssistantAgentService
+
+        service = _get_service(AssistantAgentService)
+        result = await _to_thread(service.get_background_task_status, account, task_id)
+        if not result.get("ok"):
+            return _json_resp(
+                data=result,
+                code="background_task_unavailable",
+                message=str(result.get("error") or ""),
+                status=404,
+            )
+        return _ok(result)
+
     @quart_app.post("/assistant-agent/introduction")
     async def async_generate_assistant_agent_introduction() -> Response:
         """async 生成辅助 Agent 个性化欢迎介绍（SSE 流式）。"""

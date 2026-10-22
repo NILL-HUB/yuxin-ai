@@ -89,6 +89,7 @@ class RoutingLogService(BaseService):
         fallback_reason: str | None = None,
         redaction_enabled: bool = False,
         retention_expires_at: datetime | None = None,
+        invoke_from: str | None = None,
     ) -> RoutingLog:
         return self.create(
             RoutingLog,
@@ -113,6 +114,7 @@ class RoutingLogService(BaseService):
             fallback_reason=fallback_reason,
             redaction_enabled=redaction_enabled,
             retention_expires_at=retention_expires_at,
+            invoke_from=invoke_from or "",
         )
 
     def page(

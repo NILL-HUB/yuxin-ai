@@ -13,7 +13,7 @@ import json
 import logging
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,51 @@ def _try_gateway(
         return None
 
 
+def resolve_direct_worker(
+    payload: dict[str, Any],
+    *,
+    purpose: str,
+    static_url_env: str = "OS_AUTOMATION_URL",
+    static_token_env: str = "OS_AUTOMATION_TOKEN",
+    unavailable_error: str | None = None,
+) -> tuple[str, str] | dict[str, Any]:
+    """解析**直连** worker 的目标 URL 与 token（不经设备网关）。
+
+    返回 ``(url, token)``；无法解析时返回 ``{"ok": False, "error": ...}``
+    （可直接作为工具结果返回）。``call_host_worker`` 与 ``stream_host_worker``
+    共用本函数，保证「按账号解析桌面 bridge → 静态回退」只有一份实现。
+    """
+    from internal.service.desktop_bridge_resolver import (
+        resolve_desktop_bridge,
+        resolve_unavailable_message,
+    )
+    from internal.service.tool_credential_resolver import get_tool_credential
+
+    requested_device = str(payload.get("device_id") or "").strip()
+    # 优先按账号动态解析已注册的桌面设备 bridge（解决随机 token 无法静态配置的断链）
+    resolved = resolve_desktop_bridge(
+        payload.get("requester"),
+        purpose=purpose,
+        device_id=requested_device or None,
+    )
+    if resolved:
+        bridge_url, bridge_token = resolved
+        endpoint = bridge_url.rstrip("/") + purpose
+        token = bridge_token
+    elif requested_device:
+        # 指定设备不可用（离线/已解绑）：不回退静态配置，且不使用「无桌面设备」特化文案
+        # （computer_control/browser 的 unavailable_error 是“去装桌面端”语义，此处不适用）
+        return {"ok": False, "error": resolve_unavailable_message(requested_device)}
+    else:
+        # 回退静态配置（独立 worker / 容器内 worker）
+        endpoint = get_tool_credential(static_url_env)
+        token = get_tool_credential(static_token_env)
+    if not endpoint or not token:
+        return {"ok": False, "error": unavailable_error or resolve_unavailable_message(requested_device)}
+    url = endpoint if endpoint.rstrip("/").endswith(purpose) else endpoint.rstrip("/") + purpose
+    return url, token
+
+
 def call_host_worker(
     payload: dict[str, Any],
     *,
@@ -111,12 +156,6 @@ def call_host_worker(
             （DESKTOP_UNAVAILABLE_MESSAGE）；computer_control 传其特化文案。
         timeout: urllib 超时（秒）；执行类端点应大于命令自身的超时。
     """
-    from internal.service.desktop_bridge_resolver import (
-        resolve_desktop_bridge,
-        resolve_unavailable_message,
-    )
-    from internal.service.tool_credential_resolver import get_tool_credential
-
     payload = _inject_session_scopes(payload)
 
     # 0.会话绑定的设备（可选）：非空时只解析该设备，不回退静态配置——避免
@@ -133,27 +172,17 @@ def call_host_worker(
         if gateway_result is not None:
             return gateway_result
 
-    # 1.优先按账号动态解析已注册的桌面设备 bridge（解决随机 token 无法静态配置的断链）
-    resolved = resolve_desktop_bridge(
-        payload.get("requester"),
+    # 1.直连目标解析（按账号解析桌面 bridge → 静态回退）：与 stream_host_worker 共用
+    target = resolve_direct_worker(
+        payload,
         purpose=purpose,
-        device_id=requested_device or None,
+        static_url_env=static_url_env,
+        static_token_env=static_token_env,
+        unavailable_error=unavailable_error,
     )
-    if resolved:
-        bridge_url, bridge_token = resolved
-        endpoint = bridge_url.rstrip("/") + purpose
-        token = bridge_token
-    elif requested_device:
-        # 指定设备不可用（离线/已解绑）：不回退静态配置，且不使用「无桌面设备」特化文案
-        # （computer_control/browser 的 unavailable_error 是“去装桌面端”语义，此处不适用）
-        return {"ok": False, "error": resolve_unavailable_message(requested_device)}
-    else:
-        # 2.回退静态配置（独立 worker / 容器内 worker）
-        endpoint = get_tool_credential(static_url_env)
-        token = get_tool_credential(static_token_env)
-    if not endpoint or not token:
-        return {"ok": False, "error": unavailable_error or resolve_unavailable_message(requested_device)}
-    url = endpoint if endpoint.rstrip("/").endswith(purpose) else endpoint.rstrip("/") + purpose
+    if isinstance(target, dict):
+        return target
+    url, token = target
     body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -213,3 +242,102 @@ def call_host_worker(
             if gateway_result is not None:
                 return gateway_result
         return {"ok": False, "error": f"{error_prefix}: {exc}"}
+
+
+def stream_host_worker(
+    payload: dict[str, Any],
+    *,
+    on_frame: Callable[[dict[str, Any]], None],
+    purpose: str = "/exec_stream",
+    error_prefix: str = "调用本机终端失败",
+    static_url_env: str = "OS_AUTOMATION_URL",
+    static_token_env: str = "OS_AUTOMATION_TOKEN",
+    unavailable_error: str | None = None,
+    timeout: int = 420,
+) -> dict[str, Any]:
+    """流式调用 worker 的 NDJSON 端点，逐帧回调并返回最终 result 帧。
+
+    返回 dict 语义（调用方必须区分，避免重复执行副作用）：
+    - 成功：与 ``/exec`` 同形的最终结果（ok/exit_code/stdout/stderr/changes…）；
+    - ``fallback: "exec"``：本次**未开始执行**（旧桥无该路由 / 网关模式 / 连接失败），
+      调用方应回退 ``call_host_worker`` 的非流式调用；
+    - 其他 ``ok: False``：执行已开始但流中断——**禁止回退重跑**（命令可能已在
+      用户机器上执行完成），把错误如实返回给模型/用户。
+
+    设备网关（Redis 请求/响应）不支持流式：``gateway_mode=prefer`` 时直接返回
+    fallback，由调用方走非流式路径，保证能力降级而不是报错。
+    """
+    payload = _inject_session_scopes(payload)
+    if _resolve_gateway_mode() == "prefer":
+        return {"ok": False, "error": "streaming_not_supported", "fallback": "exec"}
+
+    target = resolve_direct_worker(
+        payload,
+        purpose=purpose,
+        static_url_env=static_url_env,
+        static_token_env=static_token_env,
+        unavailable_error=unavailable_error,
+    )
+    if isinstance(target, dict):
+        return {**target, "fallback": "exec"}
+    url, token = target
+
+    body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    final: dict[str, Any] | None = None
+    # started：是否已收到任一帧（含 start）。一旦开始，就说明命令已在用户机器上
+    # 执行，任何后续失败都不能回退重跑（防重复副作用）。
+    started = False
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            content_type = str(response.headers.get("Content-Type") or "").lower()
+            if "ndjson" not in content_type:
+                # 旧桥/旧 worker 对未知路由返回 JSON（404/错误）：命令未执行，可安全回退
+                return {"ok": False, "error": "streaming_not_supported", "fallback": "exec"}
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    frame = json.loads(line)
+                except Exception:  # noqa: BLE001 - 跳过坏帧，不影响执行
+                    continue
+                if not isinstance(frame, dict):
+                    continue
+                if str(frame.get("type") or "") == "result":
+                    result = frame.get("result")
+                    final = result if isinstance(result, dict) else None
+                    continue
+                started = True
+                try:
+                    on_frame(frame)
+                except Exception:  # noqa: BLE001 - 进度回调只是旁路
+                    pass
+    except urllib.error.HTTPError as exc:
+        if not started:
+            return {"ok": False, "error": f"streaming_http_{exc.code}", "fallback": "exec"}
+        return {
+            "ok": False,
+            "error": f"{error_prefix}（增量输出中断，命令可能已执行）: HTTP {exc.code}",
+        }
+    except Exception as exc:  # noqa: BLE001 - 连接/读取异常按中断处理
+        if not started:
+            return {"ok": False, "error": f"{error_prefix}: {exc}", "fallback": "exec"}
+        return {
+            "ok": False,
+            "error": f"{error_prefix}（增量输出中断，命令可能已在用户机器上执行完成）: {exc}",
+        }
+
+    if final is None:
+        if not started:
+            return {"ok": False, "error": "streaming_no_result", "fallback": "exec"}
+        return {"ok": False, "error": f"{error_prefix}：增量流已结束但未收到最终结果"}
+    return final

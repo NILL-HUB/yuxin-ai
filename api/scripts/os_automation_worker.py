@@ -34,6 +34,7 @@ import json
 import locale
 import logging
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -2481,6 +2482,84 @@ def _kill_process_tree(proc: "subprocess.Popen[bytes]") -> None:
         pass
 
 
+def _communicate_with_stream(
+    proc: "subprocess.Popen[bytes]",
+    timeout_seconds: int,
+    stream_callback: Any,
+    *,
+    max_stream_bytes: int = 256 * 1024,
+) -> tuple[bytes, bytes, bool]:
+    """读取 stdout/stderr 并**边读边回调**（/exec_stream 的增量输出）。
+
+    返回 ``(raw_out, raw_err, timed_out)``，与 ``proc.communicate`` 的结果同形。
+    为什么用双 reader 线程 + 队列：Windows 管道上 stdout/stderr 必须并发读取，
+    否则一个流写满缓冲区就会把子进程卡死（经典 PIPE 死锁）。回调只做「转发」，
+    超过 ``max_stream_bytes`` 后停止回传增量但仍继续累计，保证最终结果完整。
+    超时沿用调用方语义：杀整棵进程树后返回已读内容。
+    """
+    out_buf: list[bytes] = []
+    err_buf: list[bytes] = []
+    events: "queue.Queue[tuple[str, bytes | None]]" = queue.Queue()
+    streamed_bytes = 0
+    callback = stream_callback
+
+    def _reader(kind: str, stream: Any, buf: list[bytes]) -> None:
+        try:
+            for line in iter(stream.readline, b""):
+                buf.append(line)
+                events.put((kind, line))
+        except Exception:  # noqa: BLE001 - 读取异常按流结束处理
+            pass
+        finally:
+            events.put((kind, None))
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    threads = [
+        threading.Thread(target=_reader, args=("stdout", proc.stdout, out_buf), daemon=True),
+        threading.Thread(target=_reader, args=("stderr", proc.stderr, err_buf), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+
+    deadline = time.monotonic() + max(1, timeout_seconds)
+    pending = len(threads)
+    timed_out = False
+    while pending > 0:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        try:
+            kind, chunk = events.get(timeout=min(remaining, 0.5))
+        except queue.Empty:
+            continue
+        if chunk is None:
+            pending -= 1
+            continue
+        streamed_bytes += len(chunk)
+        if callback is not None and streamed_bytes <= max_stream_bytes:
+            try:
+                callback(kind, chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                # 客户端断开：停止回传增量（进程继续跑完，最终结果仍可用于审计）
+                callback = None
+            except Exception:  # noqa: BLE001 - 回调失败不影响命令执行
+                callback = None
+
+    if timed_out:
+        _kill_process_tree(proc)
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    for thread in threads:
+        thread.join(timeout=5)
+    return b"".join(out_buf), b"".join(err_buf), timed_out
+
+
 # 命令文本中的绝对路径（Windows 盘符形式；MSYS/GitBash 的 /d/... 在单独正则中映射）
 _WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s;|&<>\"'`]*")
 _MSYS_ABS_PATH_RE = re.compile(r"(?<![\w:])/(?![/])[A-Za-z](?:/[^\s;|&<>\"'`]*)?")
@@ -2695,10 +2774,21 @@ def _diff_exec_tree(
     }
 
 
-def _exec_operation(payload: dict[str, Any]) -> dict[str, Any]:
+def _exec_operation(
+    payload: dict[str, Any],
+    stream_callback: Any = None,
+    on_started: Any = None,
+) -> dict[str, Any]:
     """/exec 端点：在本机以 cmd / GitBash 执行单条命令（删除命令硬阻断）。
 
     执行前对工作目录做增量写前快照（可经 os_snapshot 回滚），执行后返回改动清单。
+
+    ``stream_callback``：可选 ``(kind, chunk_bytes)`` 回调；提供时走增量读取
+    （``_communicate_with_stream``，stdout/stderr 边跑边回调），否则保持原有
+    ``communicate`` 一次性读取语义。最终结果（截断后的 stdout/stderr、退出码、
+    改动清单）两种路径完全一致。
+    ``on_started``：可选 ``(proc)`` 回调，Popen 成功后立即调用（后台任务据此登记
+    进程句柄并在需要时立刻终止，见 _exec_background_*）。
     """
     command = str(payload.get("command") or "").strip()
     # 默认 gitbash（Unix 语法对模型更友好）；不可用时返回可读错误并提示改用 cmd
@@ -2786,16 +2876,27 @@ def _exec_operation(payload: dict[str, Any]) -> dict[str, Any]:
     except OSError as exc:
         return {"ok": False, "error": f"启动命令失败: {exc}", "shell": shell}
 
-    timed_out = False
-    try:
-        raw_out, raw_err = proc.communicate(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_process_tree(proc)
+    if on_started is not None:
         try:
-            raw_out, raw_err = proc.communicate(timeout=10)
+            on_started(proc)
+        except Exception:  # noqa: BLE001 - 登记失败不影响命令执行
+            logger.warning("on_started 回调失败", exc_info=True)
+
+    timed_out = False
+    if stream_callback is None:
+        try:
+            raw_out, raw_err = proc.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
-            raw_out, raw_err = b"", b""
+            timed_out = True
+            _kill_process_tree(proc)
+            try:
+                raw_out, raw_err = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                raw_out, raw_err = b"", b""
+    else:
+        raw_out, raw_err, timed_out = _communicate_with_stream(
+            proc, timeout_seconds, stream_callback
+        )
 
     duration_ms = int((time.monotonic() - started) * 1000)
     stdout, out_truncated = _truncate_output(_decode_console_output(raw_out or b""))
@@ -2842,6 +2943,227 @@ def _exec_operation(payload: dict[str, Any]) -> dict[str, Any]:
     elif exit_code != 0:
         result["error"] = f"命令退出码 {exit_code}"
     return result
+
+
+def _exec_stream_operation(payload: dict[str, Any], write_frame: Any) -> dict[str, Any]:
+    """/exec_stream 端点：与 /exec 同一执行语义，额外按 NDJSON 回传增量输出。
+
+    帧序列：``start``（命令/目录/Shell）→ 若干 ``stdout``/``stderr``（逐行）→
+    ``result``（与 /exec 完全一致的最终 JSON）。快照、删除守卫、超时、改动清单
+    全部复用 ``_exec_operation``，不维护第二套执行逻辑。
+    """
+    command = str(payload.get("command") or "").strip()
+    shell = str(payload.get("shell") or "gitbash").strip().lower() or "gitbash"
+    _root, working_dir, _allowed_roots, denied = _resolve_scope_context(payload)
+    if not denied:
+        write_frame(
+            {
+                "type": "start",
+                "command": command,
+                "shell": shell,
+                "cwd": working_dir,
+            }
+        )
+
+    def _on_output(kind: str, chunk: bytes) -> None:
+        text = _decode_console_output(chunk)
+        if text:
+            write_frame({"type": kind, "data": text})
+
+    result = _exec_operation(payload, stream_callback=_on_output)
+    write_frame({"type": "result", "result": result})
+    return result
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# /exec_background 端点：后台任务注册表（启动即返回 / 状态查询 / 终止）
+#
+# 与 /exec 共用 `_exec_operation`（快照、删除守卫、超时、改动清单全部一致），
+# 差别只在「不等待」：命令在 daemon 线程里跑，输出进有界缓冲，调用方拿 task_id
+# 轮询 /exec_status。任务完成后再保留 TTL（默认 30 分钟）供查询，过期即回收。
+# ──────────────────────────────────────────────────────────────────────────────
+
+_BACKGROUND_EXEC_TASKS: dict[str, dict[str, Any]] = {}
+_BACKGROUND_EXEC_LOCK = threading.Lock()
+_BACKGROUND_EXEC_TTL_SECONDS = 1800
+_BACKGROUND_EXEC_PREVIEW_CHARS = 2000
+_BACKGROUND_EXEC_PREVIEW_LINES = 20
+
+
+def _purge_background_exec_tasks(now: float | None = None) -> None:
+    """回收已结束且超过 TTL 的后台任务（只回收 finished，运行中的不动）。"""
+    current = now or time.time()
+    with _BACKGROUND_EXEC_LOCK:
+        expired = [
+            task_id
+            for task_id, task in _BACKGROUND_EXEC_TASKS.items()
+            if task.get("finished_at")
+            and current - float(task["finished_at"]) > _BACKGROUND_EXEC_TTL_SECONDS
+        ]
+        for task_id in expired:
+            _BACKGROUND_EXEC_TASKS.pop(task_id, None)
+
+
+def _background_exec_preview(task: dict[str, Any]) -> tuple[str, int, bool]:
+    """后台任务的输出预览（末尾 20 行 / 2000 字符）。"""
+    with _BACKGROUND_EXEC_LOCK:
+        text = "".join(task.get("output") or [])
+    lines = text.splitlines()
+    total_lines = len(lines)
+    preview = "\n".join(lines[-_BACKGROUND_EXEC_PREVIEW_LINES:])
+    truncated = (
+        total_lines > _BACKGROUND_EXEC_PREVIEW_LINES
+        or len(text) > _BACKGROUND_EXEC_PREVIEW_CHARS
+    )
+    if len(preview) > _BACKGROUND_EXEC_PREVIEW_CHARS:
+        preview = preview[-_BACKGROUND_EXEC_PREVIEW_CHARS:]
+    return preview, total_lines, truncated
+
+
+def _exec_background_start(payload: dict[str, Any]) -> dict[str, Any]:
+    """/exec_background：启动命令并立即返回 task_id（不等待执行完成）。"""
+    command = str(payload.get("command") or "").strip()
+    shell = str(payload.get("shell") or "gitbash").strip().lower() or "gitbash"
+    if not command:
+        return {"ok": False, "error": "命令不能为空"}
+    if len(command) > TERMINAL_MAX_COMMAND_CHARS:
+        return {"ok": False, "error": f"命令过长（上限 {TERMINAL_MAX_COMMAND_CHARS} 字符）"}
+    _root, working_dir, _allowed_roots, denied = _resolve_scope_context(payload)
+    if denied:
+        return _scope_denied_response(denied)
+    blocked = _find_blocked_delete(command, cwd=working_dir)
+    if blocked:
+        return {
+            "ok": False,
+            "blocked": True,
+            "command": blocked["command"],
+            "reason": blocked["reason"],
+            "error": blocked["reason"],
+        }
+    executable, error = _resolve_terminal_shell(shell)
+    if executable is None:
+        return {"ok": False, "error": error, "shell": shell}
+
+    _purge_background_exec_tasks()
+    task_id = uuid.uuid4().hex
+    task: dict[str, Any] = {
+        "id": task_id,
+        "status": "running",
+        "command": command,
+        "shell": shell,
+        "cwd": working_dir,
+        "output": [],
+        "output_chars": 0,
+        "exit_code": None,
+        "result": None,
+        "error": "",
+        "started_at": time.time(),
+        "finished_at": None,
+        "proc": None,
+        "kill_requested": False,
+    }
+    with _BACKGROUND_EXEC_LOCK:
+        _BACKGROUND_EXEC_TASKS[task_id] = task
+
+    def _on_output(_kind: str, chunk: bytes) -> None:
+        text = _decode_console_output(chunk)
+        if not text:
+            return
+        with _BACKGROUND_EXEC_LOCK:
+            task["output"].append(text)
+            task["output_chars"] = int(task.get("output_chars") or 0) + len(text)
+            # 有界缓冲：保留末尾 2× 上限字符（约 400k），避免长任务吃满内存
+            if task["output_chars"] > TERMINAL_MAX_OUTPUT_CHARS * 2:
+                joined = "".join(task["output"])[-TERMINAL_MAX_OUTPUT_CHARS:]
+                task["output"] = [joined]
+                task["output_chars"] = len(joined)
+
+    def _on_started(proc: Any) -> None:
+        with _BACKGROUND_EXEC_LOCK:
+            task["proc"] = proc
+            kill_requested = bool(task.get("kill_requested"))
+        if kill_requested:
+            # 终止请求早于 Popen：进程一起来就杀，避免"停止无效"
+            _kill_process_tree(proc)
+
+    def _runner() -> None:
+        try:
+            result = _exec_operation(payload, stream_callback=_on_output, on_started=_on_started)
+        except Exception as exc:  # noqa: BLE001 - 后台线程异常必须收敛成任务结果
+            logger.exception("后台命令执行异常 task_id=%s", task_id)
+            result = {"ok": False, "error": f"后台命令执行异常: {exc}"}
+        with _BACKGROUND_EXEC_LOCK:
+            task["proc"] = None
+            task["result"] = result
+            task["exit_code"] = result.get("exit_code")
+            task["error"] = str(result.get("error") or "")
+            task["status"] = "success" if result.get("ok") else "error"
+            task["finished_at"] = time.time()
+            if task.get("kill_requested") and not task["error"]:
+                task["error"] = "任务已被用户停止"
+
+    threading.Thread(target=_runner, daemon=True, name=f"exec-bg-{task_id[:8]}").start()
+    return {
+        "ok": True,
+        "background": True,
+        "task_id": task_id,
+        "status": "running",
+        "command": command,
+        "shell": shell,
+        "cwd": working_dir,
+        "started_at": task["started_at"],
+    }
+
+
+def _exec_background_status(payload: dict[str, Any]) -> dict[str, Any]:
+    """/exec_status：查询后台任务状态；完成时附带完整结果（含 changes/退出码）。"""
+    task_id = str(payload.get("task_id") or "").strip()
+    if not task_id:
+        return {"ok": False, "error": "task_id 不能为空"}
+    _purge_background_exec_tasks()
+    with _BACKGROUND_EXEC_LOCK:
+        task = _BACKGROUND_EXEC_TASKS.get(task_id)
+    if not task:
+        return {"ok": False, "error": "后台任务不存在或已过期（完成后保留 30 分钟）"}
+    preview, total_lines, truncated = _background_exec_preview(task)
+    status = str(task.get("status") or "running")
+    response: dict[str, Any] = {
+        "ok": True,
+        "task_id": task_id,
+        "status": status,
+        "command": task.get("command") or "",
+        "shell": task.get("shell") or "",
+        "cwd": task.get("cwd") or "",
+        "duration_ms": int(
+            ((task.get("finished_at") or time.time()) - float(task.get("started_at") or 0)) * 1000
+        ),
+        "output_preview": preview,
+        "output_lines": total_lines,
+        "output_truncated": truncated,
+    }
+    if status != "running":
+        response["exit_code"] = task.get("exit_code")
+        response["error"] = task.get("error") or ""
+        response["result"] = task.get("result")
+    return response
+
+
+def _exec_background_kill(payload: dict[str, Any]) -> dict[str, Any]:
+    """/exec_kill：终止后台任务（杀整棵进程树；未起来时登记 kill_requested）。"""
+    task_id = str(payload.get("task_id") or "").strip()
+    if not task_id:
+        return {"ok": False, "error": "task_id 不能为空"}
+    with _BACKGROUND_EXEC_LOCK:
+        task = _BACKGROUND_EXEC_TASKS.get(task_id)
+        if task is None:
+            return {"ok": False, "error": "后台任务不存在或已过期"}
+        if task.get("status") != "running":
+            return {"ok": True, "task_id": task_id, "status": task.get("status")}
+        task["kill_requested"] = True
+        proc = task.get("proc")
+    if proc is not None:
+        _kill_process_tree(proc)
+    return {"ok": True, "task_id": task_id, "status": "killing"}
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -3484,6 +3806,34 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _stream_exec(self, payload: dict[str, Any]) -> None:
+        """/exec_stream：以 NDJSON 回传增量输出（start → stdout/stderr → result）。
+
+        与 /exec 共用 `_exec_operation` 的执行/快照/守卫语义；HTTP/1.0 连接在
+        响应结束（result 帧或客户端断开）后关闭，不需要 Content-Length/chunked。
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+
+        def write_frame(frame: dict[str, Any]) -> None:
+            self.wfile.write(
+                (json.dumps(frame, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+            )
+            self.wfile.flush()
+
+        try:
+            _exec_stream_operation(payload, write_frame)
+        except (BrokenPipeError, ConnectionResetError):
+            logger.info("exec_stream 客户端断开，命令按自然结束/超时收尾")
+        except Exception as exc:  # noqa: BLE001 - 保证任何异常都有终态帧或日志
+            logger.exception("exec_stream 执行异常")
+            try:
+                write_frame({"type": "result", "result": {"ok": False, "error": str(exc)}})
+            except Exception:  # noqa: BLE001
+                pass
+
     def _authorized(self) -> bool:
         expected = _env("OS_AUTOMATION_TOKEN")
         if not expected:
@@ -3522,7 +3872,8 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path not in {
-            "/file", "/recycle", "/snapshot", "/exec", "/system", "/cleanup", "/mover", "/defrag",
+            "/file", "/recycle", "/snapshot", "/exec", "/exec_stream", "/exec_background",
+            "/exec_status", "/exec_kill", "/system", "/cleanup", "/mover", "/defrag",
         }:
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
@@ -3552,6 +3903,18 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
             if parsed.path == "/exec":
                 result = _exec_operation(payload)
                 self._send_json(200, result)
+                return
+            if parsed.path == "/exec_stream":
+                self._stream_exec(payload)
+                return
+            if parsed.path == "/exec_background":
+                self._send_json(200, _exec_background_start(payload))
+                return
+            if parsed.path == "/exec_status":
+                self._send_json(200, _exec_background_status(payload))
+                return
+            if parsed.path == "/exec_kill":
+                self._send_json(200, _exec_background_kill(payload))
                 return
             if parsed.path == "/system":
                 result = _system_operation(payload)

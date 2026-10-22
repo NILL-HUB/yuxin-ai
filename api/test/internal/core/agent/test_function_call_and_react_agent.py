@@ -95,7 +95,7 @@ class _FakeQueueManager:
         self.errors = []
         self.failures = []
 
-    def publish(self, task_id, thought):
+    def publish(self, task_id, thought, **kwargs):
         self.published.append((task_id, thought))
 
     def publish_error(self, task_id, error):
@@ -628,10 +628,86 @@ def test_function_call_agent_tools_node_and_conditions_should_cover_branches():
     ]
     assert len({str(thought.id) for thought in progress}) == 2
     assert all(thought.tool_input["progress"].get("tool_label") for thought in progress)
+    # 可视化载荷：搜索工具给出结果摘要；同一批工具标出「同批 i/N」（后续异步调度复用同一字段）
+    web_final = [
+        thought
+        for thought in progress
+        if thought.tool == "web_search"
+        and thought.tool_input["progress"]["status"] == "success"
+    ][0]
+    web_payload = web_final.tool_input["progress"]
+    assert web_payload["tool_kind"] == "search"
+    assert web_payload["summary"] == "检索完成"
+    assert web_payload["parallel_total"] == 2
+    assert web_payload["parallel_index"] == 1
+    assert web_payload["parallel_group"]
+    dataset_final = [
+        thought
+        for thought in progress
+        if thought.tool == DATASET_RETRIEVAL_TOOL_NAME
+        and thought.tool_input["progress"]["status"] == "error"
+    ][0]
+    assert dataset_final.tool_input["progress"]["parallel_index"] == 2
     assert FunctionCallAgent._tools_condition({"messages": [ai_message]}) == "tools"
     assert FunctionCallAgent._tools_condition({"messages": [AIMessage(content="done")]}) == "__end__"
     assert FunctionCallAgent._preset_operation_condition({"messages": [AIMessage(content="stop")]}) == "__end__"
     assert FunctionCallAgent._preset_operation_condition({"messages": [HumanMessage(content="go")]}) == "long_term_memory_recall"
+
+
+def test_function_call_agent_tools_node_publishes_terminal_display_payload():
+    """终端工具的用户面进度必须带命令/目录/退出码/输出预览（终端卡片的数据源）。"""
+
+    class _TerminalTool:
+        name = "os_terminal"
+
+        def invoke(self, args):
+            return json.dumps(
+                {
+                    "ok": True,
+                    "exit_code": 0,
+                    "command": args.get("command"),
+                    "working_dir": args.get("working_dir"),
+                    "shell": args.get("shell"),
+                    "stdout": "hello\nworld",
+                    "stderr": "",
+                },
+                ensure_ascii=False,
+            )
+
+    config = _build_agent_config(tools=[_TerminalTool()])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    task_id = uuid4()
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "id": "1",
+                "name": "os_terminal",
+                "args": {"command": "echo hello", "working_dir": "D:/work", "shell": "gitbash"},
+            }
+        ],
+    )
+
+    agent._tools_node({"task_id": task_id, "messages": [ai_message]})
+
+    progress = [
+        thought.tool_input["progress"]
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+    ]
+    assert [payload["status"] for payload in progress] == ["running", "success"]
+    running, final = progress
+    # running 阶段先给命令/目录，让卡片「一开始就知道在跑什么」
+    assert running["tool_kind"] == "terminal"
+    assert running["command"] == "echo hello"
+    assert running["cwd"] == "D:/work"
+    # 终态给退出码与有界输出预览，且命令不能丢
+    assert final["command"] == "echo hello"
+    assert final["exit_code"] == 0
+    assert final["output_preview"] == "hello\nworld"
+    assert "完成" in final["summary"]
+    # 单调用批次不标「同批 i/N」
+    assert "parallel_total" not in final
 
 
 def test_function_call_agent_tools_node_should_authorize_high_risk_tool_then_execute(monkeypatch):
@@ -1731,3 +1807,173 @@ def test_bound_prompt_messages_noop_when_under_budget():
     messages = [SystemMessage(content="sys"), HumanMessage(content="q")]
     trimmed, changed = FunctionCallAgent._bound_prompt_messages(messages, max_chars=10000)
     assert changed is False and trimmed is messages
+
+
+def test_tool_output_emitter_publishes_partial_terminal_progress(monkeypatch):
+    """终端增量 emitter：只对 os_terminal 生效，发布 partial 进度（有界预览/同批字段）。"""
+    import internal.core.agent.agents.function_call_agent as fca
+
+    # 可控时钟：0.5s 节流内的第二次输出必须被合并；推进时钟后才发布合并预览
+    now = [1000.0]
+    monkeypatch.setattr(fca.time, "monotonic", lambda: now[0])
+
+    class _TerminalTool:
+        name = "os_terminal"
+
+        def invoke(self, _args):
+            return json.dumps({"ok": True, "exit_code": 0, "stdout": "line1\nline2\n"})
+
+    config = _build_agent_config(tools=[_TerminalTool()])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    task_id = uuid4()
+    event_id = uuid4()
+    tool_call = {
+        "id": "1",
+        "name": "os_terminal",
+        "args": {"command": "echo hi", "working_dir": "D:/work", "shell": "gitbash"},
+    }
+
+    emitter = agent._build_tool_output_emitter(
+        {"task_id": task_id},
+        event_id,
+        tool_call,
+        batch_group="msg-1",
+        parallel_index=1,
+        parallel_total=2,
+    )
+    assert emitter is not None
+    emitter({"type": "stdout", "data": "line1\nline2\n"})
+    emitter({"type": "stderr", "data": "warn\n"})  # 节流内：合并进缓冲但不发布
+
+    partials_before = [
+        thought
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+    ]
+    assert len(partials_before) == 1
+    assert "warn" not in partials_before[0].tool_input["progress"]["output_preview"]
+
+    now[0] = 1001.0  # 推进时钟 → 下一帧发布合并后的预览
+    emitter({"type": "stdout", "data": "done\n"})
+
+    partials = [
+        thought
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+    ]
+    assert len(partials) == 2
+    payload = partials[-1].tool_input["progress"]
+    assert payload["partial"] is True
+    assert payload["status"] == "running"
+    assert payload["tool_kind"] == "terminal"
+    assert payload["command"] == "echo hi"
+    assert payload["cwd"] == "D:/work"
+    assert "line1" in payload["output_preview"]
+    assert "warn" in payload["output_preview"]
+    assert "done" in payload["output_preview"]
+    assert payload["output_lines"] == 4
+    assert payload["parallel_total"] == 2
+
+    # 非终端工具不注入 emitter（走一次性 /exec，不产生增量帧）
+    assert agent._build_tool_output_emitter(
+        {"task_id": task_id},
+        event_id,
+        {"id": "2", "name": "web_search", "args": {"q": "x"}},
+        batch_group="msg-1",
+        parallel_index=1,
+        parallel_total=1,
+    ) is None
+
+
+def test_tool_background_registrar_only_for_os_terminal():
+    """后台任务注册器只对 os_terminal 生效；其它工具返回 None（不启动 watcher）。"""
+    config = _build_agent_config(tools=[])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    task_id = uuid4()
+
+    registrar = agent._build_tool_background_registrar(
+        {"task_id": task_id},
+        uuid4(),
+        {"id": "1", "name": "os_terminal", "args": {"command": "sleep 1"}},
+        batch_group="msg-1",
+        parallel_index=1,
+        parallel_total=1,
+    )
+    assert callable(registrar)
+
+    assert agent._build_tool_background_registrar(
+        {"task_id": task_id},
+        uuid4(),
+        {"id": "2", "name": "web_search", "args": {"q": "x"}},
+        batch_group="msg-1",
+        parallel_index=1,
+        parallel_total=1,
+    ) is None
+
+
+def test_parallel_safe_tools_run_concurrently_and_keep_order():
+    """同一批只读检索工具并行执行：两个工具必须同时在跑，ToolMessage 顺序不变。"""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=2)
+
+    class _BarrierSearch:
+        def __init__(self, name):
+            self.name = name
+            self.metadata = {}
+
+        def invoke(self, args):
+            # 串行执行时第一个工具会在这里等到超时（BrokenBarrierError）；
+            # 只有两个工具真正并发才能同时通过屏障。
+            barrier.wait()
+            return json.dumps({"ok": True, "query": (args or {}).get("q", "")})
+
+    config = _build_agent_config(
+        tools=[_BarrierSearch("web_search"), _BarrierSearch("search_knowledge_base")]
+    )
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "1", "name": "web_search", "args": {"q": "a"}},
+            {"id": "2", "name": "search_knowledge_base", "args": {"q": "b"}},
+        ],
+    )
+
+    result = agent._tools_node({"task_id": uuid4(), "messages": [ai_message]})
+
+    messages = result["messages"]
+    assert len(messages) == 2
+    assert json.loads(messages[0].content) == {"ok": True, "query": "a"}
+    assert json.loads(messages[1].content) == {"ok": True, "query": "b"}
+
+    progress = [
+        thought.tool_input["progress"]
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_PROGRESS
+    ]
+    assert [p["status"] for p in progress] == ["running", "running", "success", "success"]
+    assert all(p.get("parallel_total") == 2 for p in progress)
+    assert all(p.get("tool_label") for p in progress if p["status"] == "success")
+
+
+def test_non_safe_tool_prevents_parallel_branch():
+    """有副作用/终端类工具在同批时不得并行：判定函数必须拒绝。"""
+    from internal.core.agent.entities.tool_policy_entity import ToolPolicy
+
+    class _Tool2:
+        def __init__(self, name):
+            self.name = name
+            self.metadata = {}
+
+    config = _build_agent_config(tools=[_Tool2("web_search"), _Tool2("os_terminal")])
+    agent = _new_function_call_agent(_NodeLLM(features=[]), config)
+    by_name = {t.name: t for t in config.tools}
+    policy = getattr(config, "tool_policy", None) or ToolPolicy()
+
+    assert agent._is_parallel_safe_tool_call(
+        {"name": "web_search", "args": {}}, policy, by_name, {}
+    ) is True
+    assert agent._is_parallel_safe_tool_call(
+        {"name": "os_terminal", "args": {}}, policy, by_name, {}
+    ) is False

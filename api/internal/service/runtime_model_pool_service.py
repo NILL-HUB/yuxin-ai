@@ -284,7 +284,14 @@ class RuntimeModelPoolService:
         key.updated_at = self._now()
         session.commit()
 
-    def record_key_failure(self, key_id: Any) -> bool:
+    def record_key_failure(self, key_id: Any, *, immediate: bool = False) -> bool:
+        """记录 Key 失败；``immediate=True`` 用于鉴权/Key 失效类错误。
+
+        鉴权失败（401/403、invalid_api_key、model_not_found）不会因为「再试一次」
+        而恢复；若仍按 failure_threshold 累计，坏 Key 会继续被 ``select_key`` 选中
+        （它 used_credits 最低），表现为「Key 池看似存在却永远只用一个坏 Key」。
+        因此这类错误立即熔断，冷却期后再由 ``_recover_cooled_down_keys`` 复活。
+        """
         session = self._session()
         key = session.query(ModelKeyConfig).filter(ModelKeyConfig.id == key_id).one_or_none()
         if key is None:
@@ -292,7 +299,7 @@ class RuntimeModelPoolService:
         key.failure_count = int(key.failure_count or 0) + 1
         circuit_opened = False
         threshold = self._key_pool_config()["failure_threshold"]
-        if key.failure_count >= threshold:
+        if immediate or key.failure_count >= threshold:
             key.status = "circuit_open"
             key.circuit_opened_at = self._now()
             circuit_opened = True

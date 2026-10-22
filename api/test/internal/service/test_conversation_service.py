@@ -1941,3 +1941,31 @@ class TestConversationCreditsSummary:
             "total_credits": 0,
             "message_credits": {},
         }
+
+
+def test_partial_progress_thoughts_are_not_persisted():
+    """增量进度帧（partial=True）只服务实时 SSE，不落库（防长命令产生成百上千行）。"""
+    from internal.service.conversation_service import _is_partial_progress_thought
+
+    partial = AgentThought(
+        id=uuid4(),
+        task_id=uuid4(),
+        event=QueueEvent.AGENT_PROGRESS.value,
+        tool_input={"progress": {"stage": "tool", "partial": True}},
+    )
+    final = AgentThought(
+        id=uuid4(),
+        task_id=uuid4(),
+        event=QueueEvent.AGENT_PROGRESS.value,
+        tool_input={"progress": {"stage": "tool", "status": "success"}},
+    )
+    other_event = AgentThought(
+        id=uuid4(),
+        task_id=uuid4(),
+        event=QueueEvent.AGENT_ACTION.value,
+        tool_input={"progress": {"partial": True}},
+    )
+
+    assert _is_partial_progress_thought(partial) is True
+    assert _is_partial_progress_thought(final) is False
+    assert _is_partial_progress_thought(other_event) is False

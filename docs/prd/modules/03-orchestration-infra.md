@@ -62,22 +62,32 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 
 #### 12.1.1.1 运行时模型故障转移（实例层，断点续传-模型层）
 
-> **现状说明（同步于可靠性改造）**：实例层故障转移统一由 `RuntimeFallbackLanguageModelProxy`（`internal/service/language_model_service.py`）承载。所有入口的 LLM（单 Agent、多 Agent 子任务、direct_answer、编排决策/直答、工作流 LLM 节点、首页助手定时任务）均由 `resolve_runtime_language_model` / `load_language_model` 解析并套代理，因此下述能力对全部 LLM 调用生效，无需各调用方自行处理。
+> **现状说明（2026-10-22 根因修复后）**：实例层故障转移统一由 `RuntimeFallbackLanguageModelProxy`（`internal/service/language_model_service.py`）承载，是运行时换模型的**唯一权威入口**。所有入口的 LLM（单 Agent、多 Agent 子任务、direct_answer、编排决策/直答、工作流 LLM 节点、首页助手定时任务、按能力/按 model_id 选中的模型）均由 `resolve_runtime_language_model` / `load_language_model` / `get_feature_model` / `_get_runtime_chat_model_by_tier` 解析并套代理。`DirectAnswerExecutor` 的原生 OpenAI 流式路径（为保留 `reasoning_content`）也已改走代理的 `stream_openai_chunks`，不再从代理上取内层 `client` 绕过故障转移。
 
 故障转移顺序（生产级语义）：
 
-1. **当前模型/Key 重连**：单次调用失败（可重试错误：5xx / 429 / 超时 / 连接错误）时，在当前模型 + Key 上重连 `RUNTIME_FALLBACK_RETRY_ATTEMPTS` 次（默认 **5**），仍失败才进入下一步。
-2. **同档位、同类型候选轮换**：通过候选加载器从模型池解析「同档位（tier）+ 同类型（chat）」的候选模型（复用 `RuntimeModelPoolService.select_model_with_fallback` 的 priority + 成本排序，最多 3 个，自动排除当前 provider+model），逐一实例化并尝试。每个候选自身也是 `RuntimeFallbackLanguageModelProxy`，具备同等的「重连 → 再换候选 → 默认兜底」能力。
-3. **默认模型兜底**：候选耗尽或模型池不可用时，回退 `load_default_language_model` 的默认模型。
+1. **当前模型/Key 重连或快速失败**：可重试错误（5xx / 429 / 超时 / 连接错误）在当前模型 + Key 上重连 `runtime_fallback.retry_attempts` 次（admin 全局控制配置优先，env `RUNTIME_FALLBACK_RETRY_ATTEMPTS` 兜底，默认 **5**）。**401/403/404、`AuthenticationError`、`invalid_api_key`、`api_key_expired`、`model_not_found`、明确的配额/额度耗尽**属于「当前模型/Key 不可用」，**立即失败**（不再空转 5 次），直接进入下一跳。
+2. **同模型其他 Key（Key 池轮换）**：从 `model_key_config` 取该模型的其他 active Key（排除刚失败的 Key），逐个实例化尝试；Key 池终于真正参与运行时故障转移，而不是只做列表展示。
+3. **同档位 → 同价位 → 其他 active chat 候选模型**：候选加载器按「同 tier（同 provider 优先）→ 售价参考值 0.5×~2× 区间（同价位，跨 tier）→ 其他 active chat 模型（可用性兜底）」排序，最多 **5** 个，要求候选至少有一个可用 Key，并排除当前 provider+model。候选自身只保留 Key 轮换，不再挂候选链（避免 A→B→A 环）。
+4. **默认模型兜底**：候选耗尽后回退 `load_default_language_model`。
 
-**同 provider 优先（缓存保持）**：候选 loader 内按「是否与当前模型同 provider」稳定分组排序（`chain.sort(key=同provider)`），组内保留原有 priority+成本相对序。故障转移先换同一提供商的其他型号（如 DeepSeek → DeepSeek 另一型号），尽量贴近原 provider 的上下文缓存命名空间——同 provider 的自动缓存（DeepSeek/OpenAI 兼容网关按前缀命中）可在续跑时继续命中；同 provider 全部失败后才轮到跨 provider 候选（跨 provider 换模型缓存命名空间必然变化，命中丢失无可避免）。
+**粘性切换**：任一跳成功后立即提升为主模型（`_promote_model`），同一轮后续 LLM 调用（工具循环、多轮请求）直接走可用模型，不再反复撞坏模型；`bind_tools` / `with_structured_output` 产生的新代理继承提升后的模型与 Key。
+
+**同 provider 优先（缓存保持）**：同档候选内按「是否与当前模型同 provider」分组排序，组内保留 priority + 成本相对序。故障转移先换同一提供商的其他型号，尽量继续命中 provider 侧前缀缓存；同 provider 全部失败后才轮到跨 provider 候选。
+
+**失败观测（admin 可查）**：发生任何切换时，代理把一次调用聚合为一条 `routing_log`：
+- 成功转移：`status=fallback`，`fallback_reason=model_unavailable:<错误类型>:<状态码>`；
+- 全部失败：`status=failed`；
+- `model_selection.requested / effective / attempts` 记录请求模型、实际生效模型，以及每一跳的 provider/model/key/错误/重试次数；
+- `key_usage.failed_key_ids / effective_key_id` 记录 Key 池结果。
+观测入口为既有「管理后台 → 观测中心 → 路由日志」（`GET /admin/routing-logs`），无需新表。鉴权/Key 失效类错误会通过 `RuntimeModelPoolService.record_key_failure(immediate=True)` **立即熔断**该 Key（冷却后会复活），避免 `select_key` 因坏 Key 的 `used_credits` 最低而永远选中它。
 
 关键语义与保护：
 
 - **流式中断保护**：流式调用一旦已产出 chunk 后失败（用户已看到部分输出），**不再切换模型重发**（避免重复计费与重复推送），直接中断并抛出错误；仅在完全未产出任何 chunk 时切换模型。
-- **图片输入保护**：含图片输入时 `_contains_image_input` 判定后不切换（避免把多模态请求打到不支持视觉的候选）。
-- **非可重试错误直抛**：400 / 401 / 权限拒绝等 `_NON_RETRYABLE` 错误不重试、不切换，直接抛出。
-- **可配置开关**：候选轮换默认开启，可用 `RUNTIME_FALLBACK_ENABLE_POOL_CANDIDATES=0` 关闭（退化为单跳默认模型的原行为）；重连次数可用 `RUNTIME_FALLBACK_RETRY_ATTEMPTS` 调整。
+- **图片输入保护**：含图片输入时 `_contains_image_input` 判定后不切换（避免把多模态请求打到不支持视觉的候选）；图片能力兜底仍由 `image_request_policy` 独立处理。
+- **纯请求错误不转移**：400/422 中只有正文明确指向 Key/模型/额度问题才转移；工具 schema 写错、上下文超限等请求本身的问题换模型也无济于事，保持不可重试。
+- **可配置开关**：候选轮换默认开启，admin 全局控制配置 `runtime_fallback.enabled` 优先，env `RUNTIME_FALLBACK_ENABLE_POOL_CANDIDATES=0` 可关闭；重连次数用 `runtime_fallback.retry_attempts`（默认 5）调整。
 
 **缓存命中与计费（v2）**：同模型重试/续跑时，LLM 输入前缀不变（重试原样透传 args、不重放），provider 自动缓存可命中。Agent 主链路 token 统计已从「tiktoken 估算」升级为「优先读取 LLM 返回的真实 usage（含 `prompt_cache_hit_tokens` / `cached_tokens`）」：`_calculate_usage` 提取真实 cached 后，`AgentThought.cached_token_count` → `AgentTaskExecutor.metadata.token_usage.cached_input_tokens` → executor billing delta → `billing_aggregator.model_tokens` 透传，最终由 `PricingEngine.plan_usage` 在模型池行级 `cache_pricing_enabled=True` 时按 `input_cached_price_per_1k_tokens` 缓存价计费——缓存命中真实省钱。
 
@@ -501,7 +511,7 @@ ConductorService.plan
 
 - Agent 执行抛业务异常（LLM/工具失败冒泡）→ run 落 `failed` + error_message，ws 通知用户；连续失败 5 次自动停用；失败重跑靠下个 cron tick（next_run 已推进）。
 - worker 崩溃/被 kill → acks_late 让 broker 重投；Redis 锁 8h TTL 独立兜底防重入；僵尸 run 由 15 分钟周期任务标记 failed。
-- LLM API 端点故障/5xx → 实例层 `RuntimeFallbackLanguageModelProxy` 重连 5 次 → 同档候选轮换 → 默认模型兜底（见 §12.1.1.1），对定时任务同样生效，任务不中断。
+- LLM API 端点故障/5xx/429/超时 → 实例层 `RuntimeFallbackLanguageModelProxy` 重连（默认 5 次）→ 同模型其他 Key → 同档/同价/其他 active chat 候选 → 默认模型兜底（见 §12.1.1.1）；401/403/404/Key 失效则跳过重连直接转移，并在 `routing_log` 留故障记录。对定时任务同样生效，任务不中断。
 - **编排层安全续跑（AgentTaskExecutor）**：Agent 执行中出现 ERROR/TIMEOUT/STOP 终态失败事件（metadata.terminal_failure）且**未调用任何工具**（tool_calls 为空，无副作用）时，`AgentTaskExecutor.execute` 用同一份完整上下文（history + query + 记忆，`state["messages"]` 累积含全部历史）自动续跑一次——覆盖「LLM 调用在模型池全部故障后短暂恢复」等 proxy 耗尽候选的极端场景。一旦执行中已调用过工具（存在副作用）则不续跑，避免副作用重复执行。
 - **进程崩溃（worker 被杀/滚动更新）**：若启用进程级 checkpoint（见 §12.1.1.2），Redis 中的节点边界状态保留；恢复进程以同一 thread_id（会话维度）执行时，`has_pending_checkpoint()` 判定存在 pending 节点，`resume()` 从断点续跑（不重放已提交工具/LLM 轮）。未启用时，同会话重发请求会作为全新执行处理（消息追加、从头规划）。
 

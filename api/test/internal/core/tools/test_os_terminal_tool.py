@@ -144,3 +144,112 @@ def test_os_terminal_factory_binds_requester():
     tool = os_terminal(requester="user-1")
     assert tool.requester == "user-1"
     assert tool.name == "os_terminal"
+
+
+def test_os_terminal_streams_when_emitter_present(monkeypatch):
+    """Agent 注入了 emitter → 走 /exec_stream 增量输出，且不再走一次性 /exec。"""
+    from internal.core.agent import tool_output_stream
+
+    captured = {}
+
+    def fake_stream(payload, *, on_frame, timeout=420):
+        captured["payload"] = payload
+        captured["timeout"] = timeout
+        on_frame({"type": "stdout", "data": "tick\n"})
+        return {"ok": True, "exit_code": 0, "stdout": "tick\n"}
+
+    monkeypatch.setattr(module, "stream_host_worker", fake_stream)
+
+    def _fail_call(*_args, **_kwargs):
+        raise AssertionError("有 emitter 时不应回退非流式 /exec")
+
+    monkeypatch.setattr(module, "_call_worker", _fail_call)
+
+    frames = []
+    token = tool_output_stream.set_tool_output_emitter(frames.append)
+    try:
+        result = json.loads(
+            OsTerminalTool(requester="user-1")._run(command="echo tick", timeout_seconds=60)
+        )
+    finally:
+        tool_output_stream.reset_tool_output_emitter(token)
+
+    assert result["ok"] is True
+    assert frames == [{"type": "stdout", "data": "tick\n"}]
+    assert captured["payload"]["command"] == "echo tick"
+    assert captured["timeout"] == 120
+
+
+def test_os_terminal_falls_back_when_streaming_unsupported(monkeypatch):
+    """旧桥/网关不支持流式 → 回退一次性 /exec（结果语义一致）。"""
+    from internal.core.agent import tool_output_stream
+
+    monkeypatch.setattr(
+        module, "stream_host_worker", lambda *_args, **_kwargs: {"ok": False, "fallback": "exec"}
+    )
+    called = {}
+
+    def fake_call_worker(payload, *, timeout=60):
+        called["payload"] = payload
+        called["timeout"] = timeout
+        return {"ok": True, "exit_code": 0, "stdout": "hi\n"}
+
+    monkeypatch.setattr(module, "_call_worker", fake_call_worker)
+
+    token = tool_output_stream.set_tool_output_emitter(lambda _frame: None)
+    try:
+        result = json.loads(
+            OsTerminalTool(requester="user-1")._run(command="echo hi", timeout_seconds=30)
+        )
+    finally:
+        tool_output_stream.reset_tool_output_emitter(token)
+
+    assert result["ok"] is True
+    assert called["payload"]["command"] == "echo hi"
+    assert called["timeout"] == 60
+
+
+def test_os_terminal_background_registers_with_agent(monkeypatch):
+    """background=True：走 /exec_background 并注册 watcher（Agent 上下文存在时）。"""
+    from internal.core.agent import tool_output_stream
+
+    captured = {}
+
+    def fake_call_worker(payload, *, timeout=60, purpose="/exec"):
+        captured.update(payload)
+        captured["purpose"] = purpose
+        return {"ok": True, "background": True, "task_id": "bg-1", "status": "running"}
+
+    monkeypatch.setattr(module, "_call_worker", fake_call_worker)
+    registered = []
+    token = tool_output_stream.set_background_task_registrar(
+        lambda task_id, payload: registered.append((task_id, payload))
+    )
+    try:
+        result = json.loads(
+            OsTerminalTool(requester="user-1")._run(command="sleep 1", background=True)
+        )
+    finally:
+        tool_output_stream.reset_background_task_registrar(token)
+
+    assert result["task_id"] == "bg-1"
+    assert captured["purpose"] == "/exec_background"
+    assert captured["command"] == "sleep 1"
+    assert registered and registered[0][0] == "bg-1"
+
+
+def test_os_terminal_task_id_queries_and_kills(monkeypatch):
+    """task_id 查询/停止：分别走 /exec_status 与 /exec_kill，与 command 互斥。"""
+    calls = []
+
+    def fake_call_worker(payload, *, timeout=60, purpose="/exec"):
+        calls.append((purpose, payload))
+        return {"ok": True, "status": "running"}
+
+    monkeypatch.setattr(module, "_call_worker", fake_call_worker)
+
+    json.loads(OsTerminalTool()._run(task_id="bg-1"))
+    json.loads(OsTerminalTool()._run(task_id="bg-1", kill=True))
+
+    assert [purpose for purpose, _ in calls] == ["/exec_status", "/exec_kill"]
+    assert calls[0][1]["task_id"] == "bg-1"

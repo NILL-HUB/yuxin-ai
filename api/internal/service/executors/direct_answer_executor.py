@@ -12,7 +12,10 @@ from internal.core.agent.user_progress import (
     resolve_task_uuid,
 )
 from internal.core.agent.usage_utils import _extract_cached, charge_for_feature
-from internal.service.language_model_service import LanguageModelService
+from internal.service.language_model_service import (
+    LanguageModelService,
+    RuntimeFallbackLanguageModelProxy,
+)
 from internal.service.memory.llm_activity_probe import LLMActivityProbe
 from internal.service.system_prompt_library_service import SystemPromptLibraryService
 
@@ -136,57 +139,78 @@ class DirectAnswerExecutor:
                 return tool
         return None
 
-    def _stream_round(self, native_client, model_name, messages, tool_schemas, answer_parts, reasoning_parts, _stream_started_at, message_id, conversation_id):
+    def _stream_round(self, llm, native_client, model_name, messages, tool_schemas, answer_parts, reasoning_parts, _stream_started_at, message_id, conversation_id):
         """单轮流式请求：yield 推理/答案事件，返回 (tool_calls, final_usage)。
 
-        tool_calls: list[dict]（id / name / arguments 累积完整）
+        原生 client 只用于「非代理模型」；只要模型是 RuntimeFallbackLanguageModelProxy，
+        就走它的 ``stream_openai_chunks``，让 401/Key 失效/模型下线也能自动转移。
         """
+        from internal.service.model_failover_context import (
+            reset_model_failover_context,
+            set_model_failover_context,
+        )
+
         tool_calls: list[dict] = []
         final_usage = None
-        for chunk in LLMActivityProbe.monitor_stream(
-            lambda: self._create_stream_request(native_client, model_name, messages, tool_schemas),
-            feature_key="direct_answer",
-        ):
-            if chunk is None:
-                continue
-            # include_usage 开启后，末尾 usage chunk 的 choices 为空数组，
-            # usage 在 chunk 顶层（OpenAI 协议）,需先于此捕获，避免被空 choices 跳过
-            top_usage = getattr(chunk, "usage", None)
-            if top_usage is not None:
-                final_usage = top_usage
-            choices = getattr(chunk, "choices", None) or []
-            if not choices:
-                continue
-            delta = getattr(choices[0], "delta", None)
-            if delta is not None:
-                reasoning_content = getattr(delta, "reasoning_content", None) or ""
-                if reasoning_content:
-                    reasoning_parts.append(reasoning_content)
-                    yield from self._emit_thought(message_id, conversation_id, reasoning_parts, round(time.monotonic() - _stream_started_at, 3))
-                content = getattr(delta, "content", None) or ""
-                if content:
-                    answer_parts.append(content)
-                    yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': content, 'id': message_id, 'conversation_id': conversation_id, 'message_id': message_id}, ensure_ascii=False)}\n\n"
-                delta_tool_calls = getattr(delta, "tool_calls", None)
-                if delta_tool_calls:
-                    for tc in delta_tool_calls:
-                        idx = getattr(tc, "index", 0) or 0
-                        while len(tool_calls) <= idx:
-                            tool_calls.append({"id": "", "name": "", "arguments": ""})
-                        tc_id = getattr(tc, "id", None)
-                        if tc_id:
-                            tool_calls[idx]["id"] = tc_id
-                        fn = getattr(tc, "function", None)
-                        if fn is not None:
-                            name = getattr(fn, "name", None)
-                            if name:
-                                tool_calls[idx]["name"] = name
-                            args = getattr(fn, "arguments", None)
-                            if args:
-                                tool_calls[idx]["arguments"] += args
-            usage = getattr(choices[0], "usage", None)
-            if usage:
-                final_usage = usage
+
+        def _stream_factory():
+            if isinstance(llm, RuntimeFallbackLanguageModelProxy):
+                return llm.stream_openai_chunks(messages, tools=tool_schemas or None)
+            return self._create_stream_request(native_client, model_name, messages, tool_schemas)
+
+        failover_token = set_model_failover_context(
+            account_id=self.account_id,
+            message_id=message_id,
+            conversation_id=conversation_id,
+            entrypoint="direct_answer_native",
+        )
+        try:
+            for chunk in LLMActivityProbe.monitor_stream(
+                _stream_factory,
+                feature_key="direct_answer",
+            ):
+                if chunk is None:
+                    continue
+                # include_usage 开启后，末尾 usage chunk 的 choices 为空数组，
+                # usage 在 chunk 顶层（OpenAI 协议）,需先于此捕获，避免被空 choices 跳过
+                top_usage = getattr(chunk, "usage", None)
+                if top_usage is not None:
+                    final_usage = top_usage
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if delta is not None:
+                    reasoning_content = getattr(delta, "reasoning_content", None) or ""
+                    if reasoning_content:
+                        reasoning_parts.append(reasoning_content)
+                        yield from self._emit_thought(message_id, conversation_id, reasoning_parts, round(time.monotonic() - _stream_started_at, 3))
+                    content = getattr(delta, "content", None) or ""
+                    if content:
+                        answer_parts.append(content)
+                        yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': content, 'id': message_id, 'conversation_id': conversation_id, 'message_id': message_id}, ensure_ascii=False)}\n\n"
+                    delta_tool_calls = getattr(delta, "tool_calls", None)
+                    if delta_tool_calls:
+                        for tc in delta_tool_calls:
+                            idx = getattr(tc, "index", 0) or 0
+                            while len(tool_calls) <= idx:
+                                tool_calls.append({"id": "", "name": "", "arguments": ""})
+                            tc_id = getattr(tc, "id", None)
+                            if tc_id:
+                                tool_calls[idx]["id"] = tc_id
+                            fn = getattr(tc, "function", None)
+                            if fn is not None:
+                                name = getattr(fn, "name", None)
+                                if name:
+                                    tool_calls[idx]["name"] = name
+                                args = getattr(fn, "arguments", None)
+                                if args:
+                                    tool_calls[idx]["arguments"] += args
+                usage = getattr(choices[0], "usage", None)
+                if usage:
+                    final_usage = usage
+        finally:
+            reset_model_failover_context(failover_token)
         return tool_calls, final_usage
 
     @staticmethod
@@ -374,7 +398,7 @@ class DirectAnswerExecutor:
             for round_index in range(self.MAX_TOOL_ROUNDS + 1):
                 if native_client is not None:
                     tool_calls, round_usage = yield from self._stream_round(
-                        native_client, model_name, messages, tool_schemas,
+                        reasoning_llm, native_client, model_name, messages, tool_schemas,
                         answer_parts, reasoning_parts, _stream_started_at,
                         message_id, conversation_id,
                     )

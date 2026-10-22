@@ -64,6 +64,8 @@ class AgentConfig(BaseModel):
     # 会话标识：审批记录来源定位与复活重建的输入（assistant_agent 服务可注入；
     # 未注入时由编排层经 checkpoint_thread_id `conv:<id>` 兜底解析）
     conversation_id: UUID | None = None
+    # 消息标识：后台任务完成后把终态进度补写到该消息（本轮已结束的兜底落库）
+    message_id: UUID | None = None
     # 预授权工具：确认后续跑时注入，让 Agent 直接执行已确认的工具（不再重复弹确认）
     pre_authorized_tools: list[str] = Field(default_factory=list)
 
