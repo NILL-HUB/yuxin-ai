@@ -104,24 +104,9 @@ class LLMConfig(BaseModel):
     request_timeout_s: int = 30
 
 
-class EntityResolution(BaseModel):
-    """实体消歧（Entity Resolution）配置。"""
-
-    merge_threshold: float = 0.75
-    edit_distance_threshold: int = 3
-    # 影子模式：只记录「若启用会合并到谁」，不改变写入行为；默认关闭，
-    # 用于批量数据集评估 resolver 是否值得真正接入。
-    shadow_enabled: bool = False
-    # 三路打分权重，总和应为 1.0
-    vector_weight: float = 0.4
-    bm25_weight: float = 0.3
-    llm_judge_weight: float = 0.3
-
-
 class WriteConfig(BaseModel):
     """记忆写入路径配置，内嵌实体消歧子模型。"""
 
-    entity_resolution: EntityResolution = Field(default_factory=EntityResolution)
     # ── 基因4: Agent-Curated Memory（§2.5）──
     # 键名沿用历史的 per_session，但**语义是账号级 24 小时窗口**：
     # `agent_memory_tool._check_quota` 的 Redis 键只有 account_id、不含会话维度，

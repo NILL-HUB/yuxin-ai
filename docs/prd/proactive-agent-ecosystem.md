@@ -835,7 +835,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 |---|---|---|---|
 | `UserProfile` 模型 | `api/internal/model/memory_models.py` | 零生产引用 | ✅ 已清理（2026-10-21） |
 | `profile_promote_min_episodes` 配置 | 设置项 | 无消费者 | ✅ 已消费（2026-10-21） |
-| `EntityResolver` | `entity_resolution.py` + DI 绑定 | 影子模式已验证；**批量评估结论：当前形态不应接入**（实体无向量 → 融合分上限 0.7 < 阈值 0.75；名称相似误报高）。保留影子开关（默认关闭），评估见 [research/2026-10-22-entity-resolution-evaluation.md](../research/2026-10-22-entity-resolution-evaluation.md) | ⚠️ 待决策（建议删除） |
+| `EntityResolver` | 已删除（2026-10-22） | 批量评估判定不应接入（实体无向量 → 融合分上限 0.7 < 阈值 0.75；名称相似误报高）；代码、DI 绑定、模型、影子开关与 `memory_entity_resolution` 配置行均已清理。评估见 [research/2026-10-22-entity-resolution-evaluation.md](../research/2026-10-22-entity-resolution-evaluation.md) | ✅ 已清理 |
 
 ---
 

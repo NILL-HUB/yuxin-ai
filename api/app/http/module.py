@@ -74,13 +74,13 @@ from internal.service.realtime_voice_service import RealtimeVoiceService
 
 # 记忆系统服务
 from internal.service.memory.entity_extractor import MemoryEntityExtractor
-from internal.service.memory.entity_resolution import EntityResolver
 from internal.service.memory.ledger_writer import LedgerWriter
 from internal.service.memory.memory_write_service import MemoryWriteService
 from internal.service.memory.salience_scorer import SalienceScorer
 from internal.service.memory.explicit_detector import ExplicitStatementDetector
 from internal.service.memory.write_time_conflict_resolver import WriteTimeConflictResolver
 from internal.service.memory.digest_manager import DigestManager
+from internal.service.account_setting_service import AccountSettingService
 from internal.service.memory.read_confirmation_service import MemoryReadConfirmationService
 from internal.service.memory.policy_router import PolicyRouter
 from internal.service.memory.memory_governor import MemoryGovernor
@@ -226,7 +226,6 @@ class ExtensionModule(Module):
         # 注册记忆系统服务（Track A 写入路径）
         binder.bind(SalienceScorer, to=SalienceScorer, scope=singleton)
         binder.bind(LedgerWriter, to=LedgerWriter, scope=singleton)
-        binder.bind(EntityResolver, to=EntityResolver, scope=singleton)
         binder.bind(MemoryEntityExtractor, to=MemoryEntityExtractor, scope=singleton)
         binder.bind(ExplicitStatementDetector, to=ExplicitStatementDetector, scope=singleton)
         binder.bind(WriteTimeConflictResolver, to=WriteTimeConflictResolver, scope=singleton)
@@ -245,6 +244,8 @@ class ExtensionModule(Module):
         binder.bind(PolicyRouter, to=PolicyRouter, scope=singleton)
         binder.bind(MemoryGovernor, to=MemoryGovernor, scope=singleton)
         binder.bind(DegradationManager, to=DegradationManager, scope=singleton)
+        # 账号级设置（主题跨设备 / 隐私密码）
+        binder.bind(AccountSettingService, to=AccountSettingService, scope=singleton)
         binder.bind(SkillEmergence, to=SkillEmergence, scope=singleton)
 
 injector = Injector([ExtensionModule])

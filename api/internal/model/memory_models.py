@@ -43,8 +43,6 @@
     │ ConflictResult           │ doc3                                    │
     │ DedupMerge               │ doc1 §1.9 + doc3（合并）                │
     │ TierTransition           │ doc1 §1.9 + doc3（合并）                │
-    │ EntityCandidate          │ doc1 §2.4（重构为 BaseModel）            │
-    │ EntityResolutionResult   │ doc1 §2.4（重构为 BaseModel）            │
     └──────────────────────────┴─────────────────────────────────────────┘
 
     2026-10-05 清理：模型层的 AuditEntry / PIIField 两个设计期副本已删除（零消费；治理侧同名类在 memory_governor 内自用）。
@@ -712,36 +710,3 @@ class TierTransition(BaseModel):
     at_time: datetime = Field(default_factory=lambda: datetime.now(UTC), description="变更时间")
 
 
-# ============================================================
-# 写入辅助模型
-# ============================================================
-
-
-class EntityCandidate(BaseModel):
-    """实体消解候选。"""
-
-    name: str = Field(..., description="候选实体名称")
-    type: str = Field(default="unknown", description="实体类型")
-    aliases: list[str] = Field(default_factory=list, description="别名列表")
-    embedding: Optional[list[float]] = Field(default=None, description="语义嵌入向量")
-    score: float = Field(default=0.0, description="候选得分")
-
-
-class EntityResolutionResult(BaseModel):
-    """实体消解结果。
-
-    Attributes:
-        merged_entity: 合并到的已有实体 ID（None 表示新建）
-        candidates: 所有候选列表（调试/审计用）
-        confidence: 消解置信度
-        method: 消解方法
-    """
-
-    merged_entity: Optional[UUID] = Field(
-        default=None, description="合并到的已有实体 ID（None 表示新建）"
-    )
-    candidates: list[EntityCandidate] = Field(
-        default_factory=list, description="所有候选列表"
-    )
-    confidence: float = Field(default=0.0, description="消解置信度")
-    method: str = Field(default="", description="消解方法")

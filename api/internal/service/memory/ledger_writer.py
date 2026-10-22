@@ -889,35 +889,6 @@ class LedgerWriter:
         if not is_meaningful_entity_name(name):
             raise ValueError(f"实体名无记忆价值，跳过写入: {name!r}")
 
-        # 实体消解影子模式（默认关闭）：只记录候选与融合分，不改变 MERGE 目标。
-        # 用于批量评估 resolver 的准确率，避免「从未验证的实现直接上线合并」。
-        if settings.write.entity_resolution.shadow_enabled:
-            try:
-                from app.http.app import injector
-                from internal.service.memory.entity_resolution import EntityResolver
-
-                shadow_result = injector.get(EntityResolver).resolve(
-                    name,
-                    entity.get("type") or "unknown",
-                    entity.get("summary") or "",
-                    [],
-                    owner.to_key() if owner is not None else fallback_user_id,
-                )
-                logger.info(
-                    "entity_resolution_shadow new=%r would_merge=%s fused=%.3f candidates=%s",
-                    name,
-                    shadow_result.merged_entity is not None,
-                    shadow_result.confidence,
-                    [
-                        (candidate.name, round(candidate.score, 3))
-                        for candidate in shadow_result.candidates[:3]
-                    ],
-                )
-            except Exception:
-                logger.warning(
-                    "entity_resolution_shadow 执行失败（不影响写入）", exc_info=True
-                )
-
         node_id = str(uuid4())
         props = _owner_props(owner, fallback_user_id)
         cypher = f"""
