@@ -134,7 +134,7 @@ DEV_RELOAD_WATCH_DIR="${DEV_RELOAD_WATCH_DIR:-/app/api}"
 # 注意：uvicorn 的 --reload-exclude 必须传**绝对目录**——其 FileFilter 以
 # `exclude_dir in path.parents` 判定，glob 形式（如 test/*）对 test/internal/... 这类
 # 嵌套路径不生效。
-DEV_RELOAD_SKIP_DIRS="${DEV_RELOAD_SKIP_DIRS:-${DEV_RELOAD_WATCH_DIR}/test}"
+DEV_RELOAD_SKIP_DIRS="${DEV_RELOAD_SKIP_DIRS:-${DEV_RELOAD_WATCH_DIR}/test:${DEV_RELOAD_WATCH_DIR}/tmp}"
 export DEV_RELOAD_SKIP_DIRS
 DEV_RELOAD_EXCLUDE_ARGS=()
 IFS=':' read -r -a _dev_reload_skip_dirs <<< "${DEV_RELOAD_SKIP_DIRS}"
@@ -160,6 +160,7 @@ if [[ "${MODE}" == "asgi" ]]; then
       --reload --reload-dir "${DEV_RELOAD_WATCH_DIR}" \
       "${DEV_RELOAD_EXCLUDE_ARGS[@]}" \
       --timeout-keep-alive 75 \
+      --timeout-graceful-shutdown 5 \
       app.http.asgi_app:app
   fi
   echo "Starting ASGI server (uvicorn + quart_app + socketio)..."
@@ -168,6 +169,7 @@ if [[ "${MODE}" == "asgi" ]]; then
     --port "${LLMOPS_PORT:-5001}" \
     --workers ${ASGI_WORKER_AMOUNT:-1} \
     --timeout-keep-alive 75 \
+    --timeout-graceful-shutdown 5 \
     app.http.asgi_app:app
 elif [[ "${MODE}" == "celery" ]]; then
   # 7.运行Celery命令（阶段 C：独立 Celery 应用，与 Flask 初始化解耦）
