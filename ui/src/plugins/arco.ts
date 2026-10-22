@@ -1,6 +1,7 @@
 import type { App } from 'vue'
 import Alert from '@arco-design/web-vue/es/alert'
 import Avatar from '@arco-design/web-vue/es/avatar'
+import Badge from '@arco-design/web-vue/es/badge'
 import Button from '@arco-design/web-vue/es/button'
 import Card from '@arco-design/web-vue/es/card'
 import Checkbox from '@arco-design/web-vue/es/checkbox'
@@ -144,6 +145,7 @@ import Upload from '@arco-design/web-vue/es/upload'
 const arcoComponents = [
   Alert,
   Avatar,
+  Badge,
   Button,
   Card,
   Checkbox,

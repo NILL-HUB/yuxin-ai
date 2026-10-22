@@ -6,6 +6,7 @@ import { isCredentialLoggedIn } from '@/utils/auth'
 import UpdateConversationNameModal from '@/views/layouts/components/UpdateConversationNameModal.vue'
 import UserRecycleBinDeleteModal from '@/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import ScheduleGroupCard from '@/components/chat/ScheduleGroupCard.vue'
+import AppTag from '@/components/AppTag.vue'
 import { getScheduleGroups } from '@/services/conversation'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
@@ -509,9 +510,8 @@ onUnmounted(() => {
             :title="item.label"
           >
             <a-badge
-              v-if="item.key === 'approvals' && proactiveUnreadCount > 0"
-              :count="proactiveUnreadCount"
-              :max-count="99"
+              v-if="item.key === 'approvals' && props.collapsed && proactiveUnreadCount > 0"
+              dot
               class="shrink-0"
             >
               <component :is="item.icon" class="shrink-0 w-4 h-4" />
@@ -519,6 +519,14 @@ onUnmounted(() => {
             <component v-else :is="item.icon" class="shrink-0 w-4 h-4" />
             <span v-if="!props.collapsed" class="truncate text-sm">
               {{ item.label }}
+            </span>
+            <span
+              v-if="!props.collapsed && item.key === 'approvals' && proactiveUnreadCount > 0"
+              class="ml-auto shrink-0"
+            >
+              <AppTag variant="danger" size="small">
+                {{ proactiveUnreadCount > 99 ? '99+' : proactiveUnreadCount }}
+              </AppTag>
             </span>
           </router-link>
         </div>
