@@ -144,3 +144,26 @@ class TestAggregation:
 
         service._find_aggregate_target.assert_not_called()
         service.create.assert_called_once()
+
+
+class TestMarkRead:
+    def test_unread_item_is_marked_read(self):
+        service = _service()
+        item = MagicMock()
+        item.status = "unread"
+        service._get_owned = MagicMock(return_value=item)
+
+        result = service.mark_read("a", "id")
+
+        assert result is item
+        service.update.assert_called_once_with(item, status="read")
+
+    def test_already_read_item_is_not_updated(self):
+        service = _service()
+        item = MagicMock()
+        item.status = "read"
+        service._get_owned = MagicMock(return_value=item)
+
+        service.mark_read("a", "id")
+
+        service.update.assert_not_called()

@@ -320,6 +320,8 @@ class ProactiveFeedService(BaseService):
             "total": sum(by_decision.values()),
             "by_decision": by_decision,
         }
+
+    def mark_read(self, account_id, item_id) -> ProactiveFeedItem:
         item = self._get_owned(account_id, item_id)
         if item.status == "unread":
             self.update(item, status="read")
