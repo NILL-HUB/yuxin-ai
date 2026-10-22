@@ -47,6 +47,9 @@ class MigrationGraph:
     dangling: list[str] = field(default_factory=list)
     cycles: list[list[str]] = field(default_factory=list)
     heads: list[str] = field(default_factory=list)
+    # 目录里存在、但未被 git 跟踪的迁移文件：图里看不到它，全新 clone 会缺链。
+    # 这是 2026-10-22 事故的根因（两个迁移只在工作树存在，守卫因此"通过"）。
+    untracked: list[str] = field(default_factory=list)
 
     @property
     def file_count(self) -> int:
@@ -58,6 +61,7 @@ class MigrationGraph:
             not self.duplicates
             and not self.dangling
             and not self.cycles
+            and not self.untracked
             and len(self.heads) == 1
         )
 
@@ -132,17 +136,37 @@ def tracked_version_files() -> list[str] | None:
     return [line.strip() for line in result.stdout.splitlines() if line.strip().endswith(".py")]
 
 
+def untracked_version_files() -> list[str] | None:
+    """迁移目录中未被 git 跟踪的 .py（非 git 环境返回 None）。"""
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard", VERSIONS_RELATIVE],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return [line.strip() for line in result.stdout.splitlines() if line.strip().endswith(".py")]
+
+
 def load_tracked_graph() -> MigrationGraph | None:
     """读取 git 跟踪的迁移文件并构建图；非 git 环境返回 None。"""
     tracked = tracked_version_files()
     if tracked is None:
         return None
+    untracked = untracked_version_files() or []
     sources: dict[str, str] = {}
     for name in tracked:
         path = REPO_ROOT / name
         if path.exists():
             sources[Path(name).name] = path.read_text(encoding="utf-8")
-    return parse_migrations(sources)
+    graph = parse_migrations(sources)
+    graph.untracked = sorted(untracked)
+    return graph
 
 
 def format_report(graph: MigrationGraph) -> str:
@@ -167,6 +191,11 @@ def format_report(graph: MigrationGraph) -> str:
         for cycle in graph.cycles[:3]:
             lines.append(f"  - 环长 {len(cycle)}：{' -> '.join(cycle + [cycle[0]])}")
         lines.append("  修法：沿环核对 down_revision，找出接错的那条边（常见成因：id 撞车或手工 id 串错）。")
+    if graph.untracked:
+        lines.append(f"✗ 未纳入 git 的迁移文件（全新 clone 会缺链）：")
+        for name in graph.untracked:
+            lines.append(f"  - {name}")
+
     if graph.dangling:
         lines.append("")
         lines.append("✗ 悬空 down_revision（指向不存在的迁移，全新 clone 会崩）：")

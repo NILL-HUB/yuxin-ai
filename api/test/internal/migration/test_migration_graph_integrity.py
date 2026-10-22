@@ -103,3 +103,21 @@ def test_guard_accepts_multi_parent_merge_and_single_head():
     assert graph.healthy
     assert graph.heads == ["merge"]
     assert format_report(graph).startswith("✓ 迁移图健康")
+
+
+def test_untracked_migration_files_fail_health(monkeypatch):
+    """目录里有未跟踪迁移时，守卫必须失败（2026-10-22 事故根因）。"""
+    import internal.migration.graph_guard as guard
+
+    monkeypatch.setattr(
+        guard,
+        "untracked_version_files",
+        lambda: ["api/internal/migration/versions/orphan_add_x.py"],
+    )
+
+    graph = guard.load_tracked_graph()
+
+    assert graph is not None
+    assert graph.untracked == ["api/internal/migration/versions/orphan_add_x.py"]
+    assert not graph.healthy
+    assert "未纳入 git" in guard.format_report(graph)
