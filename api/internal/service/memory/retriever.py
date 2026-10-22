@@ -67,6 +67,7 @@ from internal.service.memory.sensitivity import (
 )
 from internal.service.memory.spread_activation import SpreadActivation
 from internal.service.memory.metrics import MetricsCollector
+from internal.service.memory.ledger_writer import touch_memory_access
 
 logger = logging.getLogger(__name__)
 
@@ -229,8 +230,26 @@ class MemoryRetriever:
 
         # System 2 深度搜索
         results = self._system2_deep_search(query, owner_key, options)
+        # 访问反馈：只对最终返回集回写（System 1 的 Digest 文本不涉及具体节点）
+        self._touch_access_best_effort(results, owner_key)
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
         return results
+
+    def _touch_access_best_effort(self, results, owner_key: str) -> None:
+        """回写命中节点的访问计数；失败只记日志，绝不影响召回。"""
+        node_ids = [
+            result.memory_id
+            for result in results
+            if result.memory_id and result.memory_id != "digest"
+        ]
+        if not node_ids:
+            return
+        try:
+            touch_memory_access(self._get_driver(), owner_key, node_ids)
+        except Exception:
+            logger.warning(
+                "记忆访问反馈回写失败（不影响召回）owner=%s", owner_key, exc_info=True
+            )
 
     # =========================================================
     # 策略路由与对话召回（用户侧 / admin 侧共用）
@@ -363,6 +382,9 @@ class MemoryRetriever:
         放行判定统一走 ``ConfidentialAccess.allows(memory_id)``：对话中明确确认
         （allow_all）与卡片授权（id 白名单）在此汇合，只有一处判定。
         """
+        from internal.service.memory.confidential_content_service import (
+            ConfidentialContentService,
+        )
         from internal.service.memory.sensitivity import classify, is_confidential
 
         allowed: list = []
@@ -370,6 +392,24 @@ class MemoryRetriever:
         for item in results or []:
             content = str(getattr(item, "content", "") or "")
             memory_id = str(getattr(item, "memory_id", "") or "")
+
+            # 小钰主动写入的机密记忆：content 是 Fernet 密文。先按密文标记
+            # 判定为机密，授权后才解密；未授权时只给占位预览，绝不注入密文。
+            if ConfidentialContentService.is_encrypted_content(content):
+                if not access.allows(memory_id):
+                    withheld.append(
+                        WithheldConfidential(
+                            memory_id=memory_id,
+                            types=("secret",),
+                            label="机密信息",
+                            preview=ConfidentialContentService.MASKED_PLACEHOLDER,
+                        )
+                    )
+                    continue
+                item.content = ConfidentialContentService.decode(content)
+                allowed.append(item)
+                continue
+
             level, types = classify(content)
             if is_confidential(level) and not access.allows(memory_id):
                 withheld.append(

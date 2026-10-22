@@ -4,6 +4,16 @@
 >
 > **注意**：源文档存在换行符合并问题（所有换行符被替换为空格），导致代码块的缩进和分行可能不完美。代码逻辑和内容完整，但建议配合原始源文档阅读以获取最佳格式。
 
+> **v5.6 实现更新（2026-10-21）— 检索访问反馈闭环**
+>
+> - `MemoryRetriever.retrieve` 在返回最终结果前调用
+>   `touch_memory_access(driver, owner_key, node_ids)`，对命中且属于该主体的
+>   `:MemoryNode` 批量回写 `access_count += 1` 与 `last_accessed`。
+> - 只在**最终返回集**上回写（早停/机密切分之后），不记录召回候选；
+>   System 1 返回的是 Digest 文本、无具体节点，不回写。
+> - best-effort：失败只记日志，绝不影响召回结果。
+> - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
+
 > **v5.4 实现更新（2026-10-19）— 日记与长期记忆分离（以代码为准）**
 >
 > - **新增 `diary` 视图**（`PREDEFINED_VIEWS["diary"]`，图标签 `Diary`、PG `memory_type='diary'`）：
@@ -633,6 +643,21 @@ class ColdStorageEntry(BaseModel):
 >   Redis 单例，`@inject + @dataclass` 字段注入）。记录键 `memory:read-confirm:<id>`、授权集合
 >   `memory:read-auth:<owner_key>`，两者 TTL 30 分钟。**不建表**：确认是短时效交互态；需要长期审计留痕的
 >   `tool_confirmation`（工具高风险执行）语义不同，**不复用同一张表**，避免把工具名/额度等列语义污染成"记忆读取"。
+>
+> **隐私密码 + 机密记忆静态加密（2026-10-21 落地）**
+>
+> - **隐私密码**：`account_setting` 保存 6 位 PIN 哈希；记忆接口在设置 PIN 后要求
+>   `X-Privacy-Token`（10 分钟 Redis 令牌，`memory` scope 同时覆盖 `secret_reveal`）。
+> - **写入加密（当前落点：小钰主动写入 `write_agent_curated`）**：`memory_type=secret/confidential`
+>   或命中敏感正则的内容做 Fernet 加密：`content` 存密文、`content_preview` 存打码预览、
+>   `summary` 存预览；PG 投影行 `content` 同为密文，`metadata_.content_preview` 为预览。
+>   **系统自动写入路径（`_create_episode_node`）本期仍按原文 + `sensitivity` 元数据存储**，
+>   不在此次加密范围内（后续可复用同一服务扩展到该路径）。
+> - **读取解密**：图谱/列表经 `sanitize_record` 只返回预览；详情在 `secret_reveal` 令牌有效时
+>   解密；`MemoryRetriever._split_confidential` 对密文内容先按机密处理，放行后才解密注入。
+>   未授权时下发的 preview 是占位符，不是密文。
+> - **加密入口**：复用 `tool_credential_encryptor`（Fernet），不新建第二套加密；历史明文机密记忆
+>   仍按原文处理，新写入即加密（回填脚本未纳入本期）。
 > - **端点**：用户侧 `GET /memory/confirmations/<id>`、`POST .../confirm|cancel`（主体键由 JWT 强制
 >   为 `for_user`）；管理端 `GET /admin/agents/<agent_id>/memory/confirmations/<id>` 与
 >   `POST .../confirm|cancel`（`for_admin` 主体键 + Agent 归属校验；权限沿用既有

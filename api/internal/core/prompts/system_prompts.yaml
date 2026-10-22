@@ -1014,6 +1014,47 @@ prompts:
       请提取这些记忆的共性语义，用一句话描述一个通用模式或概念。
       只返回语义描述文本，不要添加额外说明。
 
+  - key: memory_diary_digest_prompt
+    name: 日记聚合提炼提示词
+    description: 从近期日记流水中提炼值得长期记住的用户侧要点（含 entries 占位符，返回 JSON）
+    content: |
+      你是长期记忆的提炼器。以下是一个用户近期的对话流水（用户问了什么、助手答了什么）。
+      请只提取**用户侧**值得长期记住的内容：稳定的偏好/厌恶、身份与能力、目标与计划、
+      重要决定、承诺、反复出现的关注点。
+
+      不要提取：助手的方法解释与通用知识、寒暄与感谢、一次性的临时操作。
+
+      流水中没有值得长期记住的内容时，返回 {{"points": []}}。
+      只返回 JSON：
+      {{
+        "points": ["要点1", "要点2"]
+      }}
+      最多 5 条，每条不超过 60 字。
+
+      流水:
+      {entries}
+
+  - key: memory_behavior_digest_prompt
+    name: 行为偏好归纳提示词
+    description: 从工具调用/审批/任务运行统计中归纳稳定行为偏好（含 signals 占位符，返回 JSON）
+    content: |
+      你是行为偏好归纳器。以下是用户近期的工具使用、审批决议与自动任务运行统计。
+      请只归纳**稳定的行为倾向**，不要复述统计数字，不要臆测统计之外的信息。
+
+      可以归纳的示例：反复用某类工具完成某类工作、反复确认或拒绝某类高风险动作、
+      自动任务反复失败或取消所反映的流程不匹配。
+
+      没有足够证据时返回 {{"behaviors": []}}。最多 3 条，每条不超过 60 字。
+      只返回 JSON：
+      {{
+        "behaviors": [
+          {{"memory_type": "preference|habit|capability|aversion", "points": "行为偏好"}}
+        ]
+      }}
+
+      统计:
+      {signals}
+
   - key: memory_community_induction_prompt
     name: Community 主题归纳提示词
     description: 从语义记忆/实体证据簇中归纳高层主题（含 evidence 占位符，返回 JSON）

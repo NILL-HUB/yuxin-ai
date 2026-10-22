@@ -227,11 +227,23 @@ class ProfileGraphService:
             if str(record.get("node_id") or record.get("id") or "")
         }
         with driver.session() as session:
+            # 2026-10-21：消费 profile_promote_min_episodes，但**不丢弃未达阈值的陈述**。
+            # 关键：key 是内容级（pref_{slug(content)}），同义不同措辞不会聚合，
+            # 因此单条陈述若直接丢弃就永远进不了画像。正确语义是原设计所说的
+            # 「持久画像 / 近期画像」双态：未达阈值写 candidate（照常渲染），
+            # 达到阈值写 promoted（可参与治理/衰减分级）。
+            min_episodes = max(
+                int(getattr(settings.consolidation, "profile_promote_min_episodes", 1) or 1),
+                1,
+            )
             for (node_type, node_key), bucket in buckets.items():
+                promotion_state = (
+                    "promoted" if bucket["episode_count"] >= min_episodes else "candidate"
+                )
                 try:
                     session.run(
                         self._upsert_cypher(node_type, owner),
-                        self._upsert_params(owner, bucket),
+                        self._upsert_params(owner, bucket, promotion_state),
                     ).consume()
                     if node_type == "Trait":
                         traits += 1
@@ -422,9 +434,10 @@ class ProfileGraphService:
             n.value = $value,
             n.sources = $sources,
             n.episode_count = $episode_count,
+            n.promotion_state = $promotion_state,
             n.last_updated_at = $now,
             n.created_at = COALESCE(n.created_at, $now),
-            n.is_active = COALESCE(n.is_active, true),
+            n.is_active = true,
             n.node_id = COALESCE(n.node_id, $node_id)
         WITH n
         MATCH (u:User)
@@ -432,7 +445,9 @@ class ProfileGraphService:
         MERGE (u)-[:{rel}]->(n)
         """
 
-    def _upsert_params(self, owner: MemoryOwnerKey, bucket: dict) -> dict:
+    def _upsert_params(
+        self, owner: MemoryOwnerKey, bucket: dict, promotion_state: str = "candidate"
+    ) -> dict:
         now = _now_iso()
         return {
             **owner.neo4j_props(),
@@ -443,6 +458,7 @@ class ProfileGraphService:
             "value": bucket["value"],
             "sources": list(bucket["sources"])[:20],
             "episode_count": bucket["episode_count"],
+            "promotion_state": promotion_state,
             "now": now,
             "node_id": f"{bucket['type']}:{owner.to_key()}:{bucket['key']}",
         }

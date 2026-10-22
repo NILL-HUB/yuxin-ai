@@ -24,7 +24,6 @@
     │ MemoryEdge               │ doc1 §1.4 + doc2 §5.2（合并字段）       │
     │ ScoreFactors             │ doc1 §2.1                               │
     │ SalienceResult           │ doc1 §1.5（重构为 BaseModel）            │
-    │ UserProfile              │ doc1 §1.6                               │
     │ RecentEventSummary       │ doc1 §1.6                               │
     │ TaskStatus               │ doc1 §1.6                               │
     │ MemoryDigest             │ doc1 §1.6                               │
@@ -176,6 +175,8 @@ class ExplicitPolarity(str, Enum):
 class ConsolidationPhase(str, Enum):
     """巩固引擎执行阶段。"""
 
+    DIARY = "diary_digest"  # 日记→长期 Episode（阶段 0，2026-10-21）
+    BEHAVIOR = "behavior_digest"  # 行为→偏好（阶段 0b，2026-10-21）
     EXTRACT = "extract"    # 提取：情景→语义
     COMMUNITY = "community"  # 归纳：语义/实体簇→Community 高层主题（P5 新皮层层）
     RESOLVE = "resolve"    # 冲突解决
@@ -380,14 +381,6 @@ class ExplicitDetectionResult(BaseModel):
     object: Optional[str] = Field(default=None, description="客体")
     reasoning: str = Field(default="", description="检测理由")
     fallback_used: bool = Field(default=False, description="是否使用了降级策略")
-
-
-class UserProfile(BaseModel):
-    """用户画像摘要。"""
-
-    summary: str = Field(default="", description="用户画像摘要文本")
-    traits: list[str] = Field(default_factory=list, description="用户特质列表")
-    preferences: list[str] = Field(default_factory=list, description="用户偏好列表")
 
 
 class RecentEventSummary(BaseModel):

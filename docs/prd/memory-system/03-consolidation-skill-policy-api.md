@@ -4,6 +4,42 @@
 
 ---
 
+> **v5.5 实现更新（2026-10-21）— 记忆闭环修复（以代码为准）**
+>
+> - **画像不再冻结**：`DigestManager._fetch_profile` 改为**每次 Digest 重建都先**
+>   `sync_from_explicit_episodes` 再读落库画像。原实现先读 stored、非空即返回，
+>   画像一旦生成就不再吸收新陈述（v5.3 的「首次访问自动同步」已过期）。
+> - **阈值真正消费（candidate / promoted 双态）**：`sync_from_explicit_episodes`
+>   对每个 bucket 都 upsert，并按 `episode_count >= profile_promote_min_episodes`
+>   写入 `promotion_state`（`candidate` / `promoted`）。**未达阈值不丢弃**——
+>   key 是内容级（`pref_{slug(content)}`），同义不同措辞不会聚合，若丢弃则单条
+>   陈述永远进不了画像。两态都由 `get_profile_text` 渲染；阈值用于治理分级
+>   （长期 candidate 可衰减，promoted 视为稳定画像）。
+> - **失效画像可恢复**：upsert 时 `is_active = true`（原 `COALESCE(is_active, true)`
+>   会让已失效节点即使来源重新出现也永远不再激活）。
+> - **curated 进画像**：`write_agent_curated` 写入 `explicit_category` /
+>   `explicit_polarity`（按 `memory_type` 映射，`episode` 不映射），使 Agent
+>   主动记住的偏好/习惯/目标能被画像同步消费。
+> - **日记反哺**：巩固链新增阶段 0 `diary_digest`——近 `diary_digest_days`
+>   （默认 7）天未处理的 Diary → 一次 LLM 提炼
+>   （`memory_diary_digest_prompt`）→ 一条 Episode（summary 路径，**不设
+>   explicit_category**，避免系统推断污染画像）→ 源 Diary 标记 `processed`。
+>   无论是否产出要点都标记，避免寒暄流水反复消耗 LLM。
+> - **访问反馈闭环**：`MemoryRetriever.retrieve` 在返回最终结果前经
+>   `touch_memory_access` 批量回写 `access_count` / `last_accessed`
+>   （best-effort，失败不影响召回）；System 1 的 Digest 文本不涉及具体节点，不回写。
+> - **清理**：移除零引用模型 `UserProfile`。
+> - **行为反哺**：巩固链新增阶段 0b `behavior_digest`——从 `audit_log`
+>   （工具调用）、`tool_confirmation`（审批决议）、`schedule_task_run`（任务运行）
+>   聚合近 `behavior_digest_days`（默认 30）天信号 → 一次 LLM 归纳
+>   （`memory_behavior_digest_prompt`）→ 0–3 条 curated 记忆
+>   （`metadata.origin='behavior_digest'`，带 explicit_category）→ 进画像 candidate。
+>   信号总量低于 `behavior_digest_min_signals` 时不调 LLM；相同归纳结果不重复写入。
+> - **配置增量**：`diary_digest_days=7`、`diary_digest_max_entries=40`、
+>   `behavior_digest_days=30`、`behavior_digest_min_signals=10`、
+>   `behavior_digest_max_items=3`。
+> - 回归测试：`api/test/internal/service/memory/test_memory_system_completion.py`。
+
 > **v5.4 实现更新（2026-10-19）— 巩固链路修复与日记留存（以代码为准）**
 >
 > - **聚类不再依赖 GDS**：原 `_find_similar_cluster` 调用 `gds.similarity.jaccard`，

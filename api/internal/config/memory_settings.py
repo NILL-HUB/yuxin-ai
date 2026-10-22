@@ -199,6 +199,17 @@ class ConsolidationConfig(BaseModel):
     # 日记留存天数（2026-10-19）：日记只是"今天干了什么"的流水，不参与长期召回，
     # 到期由每日巩固顺手清理（保护用户可预期的留存边界，也避免无限膨胀）。
     diary_retention_days: int = 30
+    # 日记反哺（2026-10-21）：近 N 天的日记流水聚合提炼为一条长期 Episode。
+    # 只提炼用户侧的事实/偏好/目标，不把助手解释当记忆；单次最多处理条数用于限流。
+    diary_digest_days: int = 7
+    diary_digest_max_entries: int = 40
+    # 行为反哺（2026-10-21）：从工具调用/审批决议/任务运行统计中归纳稳定偏好。
+    # 信号来自既有业务表投影，不新增存储；总量不足时不触发 LLM。
+    behavior_digest_days: int = 30
+    behavior_digest_min_signals: int = 10
+    behavior_digest_max_items: int = 3
+    # 主动式个性化的按周衰减半衰期（天）：越近的活跃/反馈权重越高
+    personalization_half_life_days: int = 7
     semantic_min_examples: int = 3
     semantic_similarity_threshold: float = 0.8
     # 冲突检测参数

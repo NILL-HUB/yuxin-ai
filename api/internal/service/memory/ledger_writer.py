@@ -123,6 +123,66 @@ def normalize_relation_type(raw: str) -> str:
     return "RELATED_TO"
 
 
+# Agent curated 记忆的 memory_type → 画像显式类别。
+# 只有带 explicit_category 的 Episode 会被 ProfileGraphService 纳入画像；
+# episode 不在映射内——Agent 的普通记录不应被当成「用户陈述」污染画像。
+_CURATED_EXPLICIT_CATEGORY = {
+    "preference": "preference",
+    "aversion": "aversion",
+    "habit": "habit",
+    "identity": "identity",
+    "goal": "goal",
+    "capability": "capability",
+}
+
+
+def resolve_curated_explicit_category(
+    memory_type: Optional[str], metadata: Optional[dict] = None
+) -> Optional[str]:
+    """解析 curated 记忆的显式类别（metadata 显式值优先于 memory_type 映射）。"""
+    override = str((metadata or {}).get("explicit_category") or "").strip()
+    if override:
+        return override
+    return _CURATED_EXPLICIT_CATEGORY.get(str(memory_type or "").strip())
+
+
+def touch_memory_access(
+    driver,
+    owner_key: str,
+    node_ids: list[str],
+) -> int:
+    """批量回写访问反馈（``access_count`` / ``last_accessed``）。
+
+    供检索层在返回最终结果后调用；只更新属于该主体且命中的节点。
+    调用方负责吞异常——访问反馈失败绝不能影响召回。
+
+    Returns:
+        实际命中的节点数；驱动不可用时返回 0。
+    """
+    ids = [str(i) for i in (node_ids or []) if i]
+    if not ids or driver is None:
+        return 0
+    owner = MemoryOwnerKey.parse(owner_key)
+    cypher = f"""
+    MATCH (n:MemoryNode)
+    WHERE (n.node_id IN $node_ids OR n.id IN $node_ids)
+      AND {owner.neo4j_filter_condition("n")}
+    SET n.access_count = coalesce(n.access_count, 0) + 1,
+        n.last_accessed = $now
+    RETURN count(n) AS touched
+    """
+    with driver.session() as session:
+        record = session.run(
+            cypher,
+            node_ids=ids,
+            now=datetime.now(UTC).isoformat(),
+            **owner.neo4j_props(),
+        ).single()
+    if not record:
+        return 0
+    return int(record.get("touched", 0) or 0)
+
+
 @inject
 @dataclass
 class LedgerWriter:
@@ -1293,12 +1353,27 @@ class LedgerWriter:
         if owner_key.owner_account_id is not None:
             curated_metadata["user_id"] = str(owner_key.owner_account_id)
         curated_metadata["memory_type"] = memory_type
+        # 2026-10-21：写入显式类别，使 curated 记忆能被 ProfileGraphService 纳入画像
+        # （此前只写 memory_type，画像查询 explicit_category 永远为空）。
+        explicit_category = resolve_curated_explicit_category(memory_type, curated_metadata)
+        explicit_polarity = str(curated_metadata.get("explicit_polarity") or "positive")
+        if explicit_category:
+            curated_metadata["explicit_category"] = explicit_category
+            curated_metadata["explicit_polarity"] = explicit_polarity
 
-        from internal.service.memory.sensitivity import classify as classify_sensitivity
+        from internal.service.memory.confidential_content_service import (
+            ConfidentialContentService,
+        )
 
-        sensitivity, sensitivity_types = classify_sensitivity(content)
+        # 写入即加密：机密记忆 content 存 Fernet 密文，另存打码预览供未授权展示。
+        encoded = ConfidentialContentService.encode(content, memory_type)
+        stored_content = encoded["content"]
+        display_content = encoded["content_preview"] or stored_content
+        sensitivity = encoded["sensitivity"]
+        sensitivity_types = encoded["sensitivity_types"]
         curated_metadata["sensitivity"] = sensitivity
         curated_metadata["sensitivity_types"] = list(sensitivity_types or [])
+        curated_metadata["content_preview"] = display_content
         # 1. 写入 Neo4j Episode 节点（source="agent_curated"，键的权威）
         driver = self._get_driver()
         node_created = False
@@ -1307,13 +1382,21 @@ class LedgerWriter:
                 cypher = f"""
                 CREATE (e:Episode:MemoryNode {{
                     node_id: $node_id,
+                    id: $node_id,
                     {_owner_pattern(props)},
                     content: $content,
-                    summary: $content,
-                    created_at: datetime(),
+                    content_preview: $content_preview,
+                    summary: $summary,
+                    created_at: $now,
+                    updated_at: $now,
+                    last_accessed: $now,
                     storage_tier: 'hot',
+                    tier: 'hot',
+                    weight: 1.0,
                     source: 'agent_curated',
                     memory_type: $memory_type,
+                    explicit_category: $explicit_category,
+                    explicit_polarity: $explicit_polarity,
                     sensitivity: $sensitivity,
                     sensitivity_types: $sensitivity_types,
                     is_active: true
@@ -1323,8 +1406,13 @@ class LedgerWriter:
                 with driver.session() as session:
                     session.run(cypher, {
                         "node_id": str(memory_id),
-                        "content": content,
+                        "content": stored_content,
+                        "content_preview": display_content,
+                        "summary": display_content,
+                        "now": now.isoformat(),
                         "memory_type": memory_type,
+                        "explicit_category": explicit_category,
+                        "explicit_polarity": explicit_polarity,
                         "sensitivity": sensitivity,
                         "sensitivity_types": list(sensitivity_types or []),
                         **props,
@@ -1349,7 +1437,8 @@ class LedgerWriter:
         # 2. 生成向量 + 写入 PG 投影行（embedding_node_id = node_id）+ 向量分表
         #    统一走 _upsert_vector 的幂等 upsert（按 embedding_node_id 查重），
         #    单次 commit，保证「投影行与向量同生同灭」。
-        curated_metadata["content"] = content
+        curated_metadata["content"] = stored_content
+        curated_metadata["content_preview"] = display_content
         curated_metadata["created_from"] = "agent_curated"
         curated_metadata["event_type"] = memory_type
         curated_metadata["memory_type"] = memory_type

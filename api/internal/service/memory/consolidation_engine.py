@@ -100,8 +100,10 @@ class ConsolidationEngine:
             started_at=datetime.now(UTC),
         )
 
-        # 六阶段定义
+        # 阶段定义（日记提炼在最前：先把流水压成要点，再参与后续巩固）
         phases = [
+            (ConsolidationPhase.DIARY.value, self._phase_diary_digest),
+            (ConsolidationPhase.BEHAVIOR.value, self._phase_behavior_digest),
             (ConsolidationPhase.EXTRACT.value, self._phase1_episodic_to_semantic),
             (ConsolidationPhase.COMMUNITY.value, self._phase_community_induction),
             (ConsolidationPhase.RESOLVE.value, self._phase2_conflict_detection),
@@ -135,6 +137,298 @@ class ConsolidationEngine:
 
         report.finished_at = datetime.now(UTC)
         return report
+
+    # =========================================================
+    # Phase 0: 日记 → 长期 Episode（2026-10-21 日记反哺）
+    # =========================================================
+
+    def _phase_diary_digest(self, owner_key: str) -> dict:
+        """近 N 天未处理日记 → LLM 提炼 → 一条长期 Episode。
+
+        日记是「用户问 + 助手答」的流水，不直接进长期记忆；每日巩固把流水
+        压缩成要点，使计划、偏好变化、重要决定可被长期检索。
+
+        提炼结果**不带 explicit_category**——它是系统归纳而非用户明确陈述，
+        不得进入画像（警戒线：记忆污染）。无论是否提炼出内容都标记已处理，
+        避免寒暄流水每天重复消耗 LLM。
+        """
+        empty = {"count": 0, "diary_scanned": 0, "digests_written": 0}
+        driver = self._get_driver()
+        if driver is None:
+            return empty
+
+        entries = self._query_unprocessed_diary(driver, owner_key)
+        if not entries:
+            return empty
+
+        node_ids = [str(e.get("node_id")) for e in entries if e.get("node_id")]
+        digest = self._distill_diary(entries)
+        written = 0
+        if digest and self._write_diary_digest_episode(owner_key, digest, entries):
+            written = 1
+
+        self._mark_diary_processed(driver, owner_key, node_ids)
+        return {
+            "count": len(entries),
+            "diary_scanned": len(entries),
+            "digests_written": written,
+        }
+
+    def _query_unprocessed_diary(self, driver, owner_key: str) -> list[dict]:
+        """查询近 N 天未提炼的 Diary 节点（时间升序，限流）。"""
+        days = max(int(getattr(self._config, "diary_digest_days", 7) or 7), 1)
+        limit = max(int(getattr(self._config, "diary_digest_max_entries", 40) or 40), 1)
+        owner = MemoryOwnerKey.parse(owner_key)
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        cypher = f"""
+        MATCH (d:Diary)
+        WHERE {owner.neo4j_filter_condition("d")}
+          AND d.created_at >= $cutoff
+          AND d.processed IS NULL
+          AND coalesce(d.is_active, true) = true
+        RETURN d.node_id AS node_id, d.content AS content, d.created_at AS created_at
+        ORDER BY d.created_at ASC
+        LIMIT $limit
+        """
+        with driver.session() as session:
+            return [
+                {
+                    "node_id": record.get("node_id"),
+                    "content": record.get("content") or "",
+                    "created_at": record.get("created_at"),
+                }
+                for record in session.run(cypher, cutoff=cutoff, limit=limit, **owner.neo4j_props())
+            ]
+
+    def _distill_diary(self, entries: list[dict]) -> Optional[str]:
+        """用 LLM 把日记流水提炼为 0–5 条要点（JSON 输出）。"""
+        lines = []
+        for entry in entries:
+            content = str(entry.get("content") or "").strip()
+            if content:
+                lines.append(f"- {content[:300]}")
+        if not lines:
+            return None
+
+        from internal.service.memory.llm_activity_probe import (
+            LLMActivityProbe,
+            LLMActivityTimeoutError,
+        )
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        prompt = SystemPromptLibraryService().get_prompt_or_default(
+            "memory_diary_digest_prompt"
+        ).format(entries="\n".join(lines))
+
+        try:
+            llm = LanguageModelService.get_feature_model("memory_consolidation")
+            result = LLMActivityProbe.invoke_with_probe(
+                llm, prompt, feature_key="memory_consolidation"
+            )
+            content = getattr(result, "content", None)
+            if content is None:
+                content = str(result)
+            content = content.strip()
+        except LLMActivityTimeoutError as exc:
+            logger.warning("_distill_diary: LLM 探针检测到死机，跳过本次提炼: %s", exc)
+            return None
+        except Exception:
+            logger.warning("_distill_diary: LLM 提炼失败", exc_info=True)
+            return None
+
+        import json
+
+        try:
+            payload = json.loads(content)
+            points = payload.get("points") if isinstance(payload, dict) else None
+            if isinstance(points, list):
+                cleaned = [str(p).strip() for p in points if str(p).strip()]
+                return "\n".join(f"- {p}" for p in cleaned[:5]) or None
+        except (json.JSONDecodeError, TypeError):
+            pass
+        # 模型未按 JSON 输出但给了有效文本时兜底采用（避免整次提炼丢弃）
+        return content if len(content) > 5 else None
+
+    def _write_diary_digest_episode(
+        self, owner_key: str, digest: str, entries: list[dict]
+    ) -> bool:
+        """把日记要点写成一条 Episode（summary 路径，不抽实体、不设显式类别）。"""
+        from app.http.app import injector
+        from internal.model.memory_models import EventSource, MemoryEvent
+        from internal.service.memory.ledger_writer import LedgerWriter
+
+        owner = MemoryOwnerKey.parse(owner_key)
+        event = MemoryEvent(
+            content=digest,
+            source=EventSource.SYSTEM_OBSERVATION,
+            user_id=str(owner.owner_account_id or owner_key),
+            metadata={
+                "digest_kind": "diary_digest",
+                "source_diary_ids": [
+                    str(e.get("node_id")) for e in entries if e.get("node_id")
+                ][:40],
+            },
+        )
+        try:
+            writer = injector.get(LedgerWriter)
+            writer.write_summary_path(
+                event=event,
+                summary=digest,
+                entities=[],
+                relations=[],
+                embedding=self._embed_digest_text(digest),
+                owner_key=owner,
+            )
+            return True
+        except Exception:
+            logger.warning("_write_diary_digest_episode: 写入失败 owner=%s", owner_key, exc_info=True)
+            return False
+
+    def _mark_diary_processed(self, driver, owner_key: str, node_ids: list[str]) -> int:
+        """标记日记已参与提炼（幂等；无论是否产出要点都要标记）。"""
+        ids = [str(i) for i in node_ids if i]
+        if not ids:
+            return 0
+        owner = MemoryOwnerKey.parse(owner_key)
+        cypher = f"""
+        MATCH (d:Diary)
+        WHERE {owner.neo4j_filter_condition("d")}
+          AND d.node_id IN $node_ids
+        SET d.processed = true,
+            d.processed_at = $now
+        """
+        with driver.session() as session:
+            session.run(
+                cypher,
+                node_ids=ids,
+                now=datetime.now(UTC).isoformat(),
+                **owner.neo4j_props(),
+            ).consume()
+        return len(ids)
+
+    def _embed_digest_text(self, text: str) -> list[float]:
+        """日记要点向量（失败返回空列表，不阻断写入）。"""
+        try:
+            from app.http.app import injector
+            from internal.service.embeddings_service import EmbeddingsService
+
+            return injector.get(EmbeddingsService).embeddings.embed_query(text) or []
+        except Exception:
+            logger.warning("_embed_digest_text: 向量生成失败", exc_info=True)
+            return []
+
+    # =========================================================
+    # Phase 0b: 行为 → 偏好（2026-10-21 行为反哺）
+    # =========================================================
+
+    def _phase_behavior_digest(self, owner_key: str) -> dict:
+        """近 N 天工具/审批/任务信号 → LLM 归纳 → curated 记忆。
+
+        行为信号是「用户实际怎么做事」，与日记（用户说了什么）互补；
+        归纳结果带 explicit_category，因此会进入画像 candidate——
+        这是「行为推翻陈述」的接入口。
+        """
+        empty = {"count": 0, "behaviors_written": 0}
+        owner = MemoryOwnerKey.parse(owner_key)
+        if owner.owner_account_id is None:
+            # admin 主体的审计主键不是 account_id，暂不采集
+            return empty
+
+        from internal.service.memory.behavior_signal_collector import BehaviorSignalCollector
+
+        signals = BehaviorSignalCollector(config=self._config).collect(
+            str(owner.owner_account_id)
+        )
+        if not signals:
+            return empty
+
+        behaviors = self._distill_behavior(signals)
+        limit = max(int(getattr(self._config, "behavior_digest_max_items", 3) or 3), 0)
+        written = 0
+        for item in behaviors[:limit]:
+            content = str(item.get("points") or "").strip()
+            memory_type = str(item.get("memory_type") or "preference").strip()
+            if not content:
+                continue
+            if self._behavior_already_written(owner.owner_account_id, content):
+                continue
+            if self._write_behavior_memory(owner, content, memory_type):
+                written += 1
+
+        return {"count": signals["total_signals"], "behaviors_written": written}
+
+    def _distill_behavior(self, signals: dict) -> list[dict]:
+        """把统计交给 LLM 归纳；解析失败返回空列表（不写垃圾）。"""
+        import json
+
+        from internal.service.memory.llm_activity_probe import (
+            LLMActivityProbe,
+            LLMActivityTimeoutError,
+        )
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        payload_text = (
+            f"- 工具使用: {json.dumps(signals.get('tools') or [], ensure_ascii=False)}\n"
+            f"- 审批决议: {json.dumps(signals.get('approvals') or {}, ensure_ascii=False)}\n"
+            f"- 自动任务: {json.dumps(signals.get('task_runs') or {}, ensure_ascii=False)}"
+        )
+        prompt = SystemPromptLibraryService().get_prompt_or_default(
+            "memory_behavior_digest_prompt"
+        ).format(signals=payload_text)
+        try:
+            llm = LanguageModelService.get_feature_model("memory_consolidation")
+            result = LLMActivityProbe.invoke_with_probe(
+                llm, prompt, feature_key="memory_consolidation"
+            )
+            content = getattr(result, "content", None)
+            if content is None:
+                content = str(result)
+            payload = json.loads(str(content).strip())
+            items = payload.get("behaviors") if isinstance(payload, dict) else None
+            if not isinstance(items, list):
+                return []
+            return [item for item in items if isinstance(item, dict) and item.get("points")]
+        except (LLMActivityTimeoutError, json.JSONDecodeError, TypeError):
+            return []
+        except Exception:
+            logger.warning("_distill_behavior: LLM 归纳失败", exc_info=True)
+            return []
+
+    def _behavior_already_written(self, account_id, content: str) -> bool:
+        """同一归纳结果不重复写（避免每天堆积相同的 curated 记忆）。"""
+        from sqlalchemy import text
+
+        try:
+            row = self._get_db().session.execute(
+                text(
+                    "SELECT 1 FROM user_memory "
+                    "WHERE owner_account_id = CAST(:account_id AS uuid) "
+                    "AND created_from = 'agent_curated' AND content = :content LIMIT 1"
+                ),
+                {"account_id": str(account_id), "content": content},
+            ).first()
+            return row is not None
+        except Exception:
+            logger.warning("_behavior_already_written: 查重失败", exc_info=True)
+            return False
+
+    def _write_behavior_memory(self, owner, content: str, memory_type: str) -> bool:
+        from app.http.app import injector
+        from internal.service.memory.ledger_writer import LedgerWriter
+
+        try:
+            writer = injector.get(LedgerWriter)
+            return bool(
+                writer.write_agent_curated(
+                    owner_key=owner,
+                    content=content,
+                    memory_type=memory_type,
+                    metadata={"origin": "behavior_digest"},
+                )
+            )
+        except Exception:
+            logger.warning("_write_behavior_memory: 写入失败", exc_info=True)
+            return False
 
     # =========================================================
     # Phase 1: 情景 → 语义

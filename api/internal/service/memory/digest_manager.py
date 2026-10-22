@@ -193,25 +193,23 @@ class DigestManager:
         """查用户画像（Profile 落库节点优先，回退显式陈述分组 + Entity 画像）。
 
         Profile 落库（User/Trait/Preference）由 ProfileGraphService 维护；
-        首次访问时先同步一次显式陈述 Episode，落库成功且非空则直接返回
-        落库渲染结果，避免每次重建 Digest 都实时扫描 Episode。
+        **每次重建都先同步**显式陈述 Episode，再读取落库渲染结果——只读存量画像
+        会让新陈述永远进不了画像（2026-10-21 修复画像冻结）。
 
         无数据返回 "暂无用户画像数据"。
         """
-        # 1. Profile 落库读取（User/Trait/Preference，缺失时先同步）
+        # 1. Profile 落库读取（每次重建先同步，避免画像冻结）
         if settings.consolidation.profile_enabled:
             try:
                 from internal.service.memory.profile_graph import ProfileGraphService
 
                 profile_service = ProfileGraphService(neo4j_driver=self._get_driver())
+                # sync 只扫 explicit_category 非空的 Episode，且幂等；
+                # Digest 有 Redis 缓存 + 变更失效，重建频率可控。
+                profile_service.sync_from_explicit_episodes(owner_key)
                 stored = profile_service.get_profile_text(owner_key)
                 if stored:
                     return stored
-                sync_result = profile_service.sync_from_explicit_episodes(owner_key)
-                if sync_result.get("traits") or sync_result.get("preferences"):
-                    stored = profile_service.get_profile_text(owner_key)
-                    if stored:
-                        return stored
             except Exception:
                 logger.warning(
                     "_fetch_profile: Profile 落库读取失败，回退扫描", exc_info=True
