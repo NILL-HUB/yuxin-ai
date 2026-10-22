@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="钰见我 · 篆体钰朱文印（图标加粗版）">
+  <!-- 朱文印：白底红字，清透如纸 -->
+  <rect x="52" y="52" width="408" height="408" rx="56" fill="#F7F1E6"/>
+  <rect x="66" y="66" width="380" height="380" rx="48" fill="none" stroke="#B9482F" stroke-width="26"/>
+
+  <g transform="translate(0 -14)" fill="none" stroke="#B9482F" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 126 200 C 148 162 170 148 180 148 C 190 148 212 162 234 200"/>
+    <path d="M 112 238 C 147 220 207 220 242 238"/>
+    <path d="M 180 236 L 180 366"/>
+    <path d="M 136 304 C 157 296 205 296 226 304"/>
+    <path d="M 136 342 C 157 334 205 334 226 342"/>
+    <path d="M 160 366 C 168 380 164 391 154 400"/>
+    <path d="M 200 366 C 192 380 196 391 206 400"/>
+
+    <path d="M 272 188 C 305 174 368 174 400 186"/>
+    <path d="M 292 278 C 318 268 356 268 382 276"/>
+    <path d="M 266 380 C 305 366 368 366 404 378"/>
+    <path d="M 336 180 L 336 390"/>
+    <circle cx="146" cy="284" r="10" fill="#B9482F" stroke="none"/>
+    <circle cx="214" cy="284" r="10" fill="#B9482F" stroke="none"/>
+    <circle cx="376" cy="336" r="13" fill="#B9482F" stroke="none"/>
+  </g>
+</svg>

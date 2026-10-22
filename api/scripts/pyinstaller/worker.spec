@@ -2,7 +2,11 @@
 # PyInstaller spec：Yujianwo 桌面单一 worker exe（os/browser/computer/wake 四服务）
 # 用法：
 #   cd api/scripts/pyinstaller && pyinstaller --clean --noconfirm worker.spec
-# 产出：dist/yujianwo-worker/yujianwo-worker.exe
+# 产出：dist/yujianwo-worker.exe
+#
+# 进程命名（2026-10-21）：exe 的版本资源必须写入，否则任务管理器只能看到
+# 文件名 yujianwo-worker.exe。写入后 FileDescription="小钰 · 本机能力服务"、
+# ProductName="钰见我" —— 主程序 钰见我.exe 与本机能力服务在任务管理器里一眼可分。
 #
 # 说明：
 # - worker_super 只 import 各 worker 模块，第三方依赖在各 worker 内部延迟 import；
@@ -13,7 +17,62 @@
 # - browser worker 的 Chromium 二进制与 wake 模型文件按设计放在 Electron
 #   extraResources / 运行时目录，不打包进本 exe。
 
+import json
+import os
+
 from PyInstaller.utils.hooks import collect_all  # noqa: E402
+from PyInstaller.utils.win32.versioninfo import (  # noqa: E402
+    FixedFileInfo,
+    StringFileInfo,
+    StringStruct,
+    StringTable,
+    VarFileInfo,
+    VarStruct,
+    VSVersionInfo,
+)
+
+# 版本与图标都以 desktop/package.json、desktop/assets 为单一来源，避免 worker
+# 版本号与安装包漂移（仓库根 = api/scripts/pyinstaller/../../..）。
+_SPEC_DIR = os.path.dirname(os.path.abspath(SPEC))
+_REPO_ROOT = os.path.abspath(os.path.join(_SPEC_DIR, '..', '..', '..'))
+with open(os.path.join(_REPO_ROOT, 'desktop', 'package.json'), encoding='utf-8') as _fh:
+    _APP_VERSION = json.load(_fh)['version']
+_VERSION_PARTS = tuple(int(part) for part in _APP_VERSION.split('.'))
+_VERSION4 = (_VERSION_PARTS + (0, 0, 0, 0))[:4]
+_ICON_PATH = os.path.join(_REPO_ROOT, 'desktop', 'assets', 'icon.ico')
+
+version = VSVersionInfo(
+    ffi=FixedFileInfo(
+        filevers=_VERSION4,
+        prodvers=_VERSION4,
+        mask=0x3F,
+        flags=0x0,
+        OS=0x40004,
+        fileType=0x1,
+        subtype=0x0,
+        date=(0, 0),
+    ),
+    kids=[
+        StringFileInfo(
+            [
+                StringTable(
+                    '080404B0',
+                    [
+                        StringStruct('CompanyName', '钰见我'),
+                        StringStruct('FileDescription', '小钰 · 本机能力服务'),
+                        StringStruct('FileVersion', _APP_VERSION),
+                        StringStruct('InternalName', 'yujianwo-worker'),
+                        StringStruct('LegalCopyright', 'Copyright © 2026 钰见我'),
+                        StringStruct('OriginalFilename', 'yujianwo-worker.exe'),
+                        StringStruct('ProductName', '钰见我'),
+                        StringStruct('ProductVersion', _APP_VERSION),
+                    ],
+                )
+            ]
+        ),
+        VarFileInfo([VarStruct('Translation', [2052, 1200])]),
+    ],
+)
 
 # pyautogui 全家桶延迟 import，PyInstaller 静态分析扫不到，需显式收集。
 _computer_datas = []
@@ -84,4 +143,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=_ICON_PATH if os.path.exists(_ICON_PATH) else None,
+    version=version,
 )

@@ -4,13 +4,20 @@
 // 历史事故（2026-10-07 实测）：main.js 引入 `require('./device-gateway')`
 // 但 device-gateway.js 未加入 build.files —— 安装版双击只显示 Error 对话框，
 // 主进程逻辑（worker/配置拉取）全部未执行；源码模式却完全正常（文件都在磁盘）。
-// 故在 pack/dist 前置执行本校验，清单不全直接阻断打包。
+//
+// 历史事故（2026-10-21 实测）：tray.js 引用 tray-icon.png，但文件从未入库、
+// build.files 也未登记，安装版托盘拿到空图 → 右下角只有一个看不见的占位。
+//
+// 同时守住 win 段：`signAndEditExecutable: false` 会跳过 rcedit，exe 的
+// FileDescription/ProductName 保持 Electron 出厂值 —— 任务管理器里主进程与
+// 一树 Chromium 子进程全显示 “Electron”。图标与进程命名都依赖这一步。
 const fs = require('node:fs')
 const path = require('node:path')
 
 const root = path.join(__dirname, '..')
 const pkg = require(path.join(root, 'package.json'))
 const mainSrc = fs.readFileSync(path.join(root, 'main.js'), 'utf-8')
+const errors = []
 
 // 仅统计形如 require('./xxx') 的本地模块（含连字符命名），排除 require('./x/y') 子目录写法。
 const requiredFiles = [
@@ -18,18 +25,44 @@ const requiredFiles = [
     [...mainSrc.matchAll(/require\('\.\/([a-zA-Z0-9_-]+)'\)/g)].map((m) => `${m[1]}.js`)
   ),
 ]
-
 const declared = new Set(pkg.build && pkg.build.files ? pkg.build.files : [])
-const missing = requiredFiles.filter((file) => !declared.has(file))
+for (const file of requiredFiles) {
+  if (!declared.has(file)) errors.push(`main.js 依赖 ${file}，但 build.files 未登记`)
+}
 
-if (missing.length > 0) {
+// 图标资源：运行时（托盘/窗口）与安装包（exe 图标）都要有真实文件
+const { TRAY_ICON_RELATIVE_PATH, APP_ICON_RELATIVE_PATH } = require(path.join(root, 'tray-icon.js'))
+const assetsGlobDeclared = declared.has('assets/**') || declared.has('assets')
+for (const relative of [TRAY_ICON_RELATIVE_PATH, APP_ICON_RELATIVE_PATH]) {
+  const normalized = relative.split(path.sep).join('/')
+  if (!fs.existsSync(path.join(root, relative))) {
+    errors.push(`图标资源缺失：${normalized}（不会被 Electron 读到，托盘会显示为空）`)
+  }
+  if (!assetsGlobDeclared && !declared.has(normalized)) {
+    errors.push(`图标资源 ${normalized} 未登记进 build.files（安装版 app.asar 里不存在）`)
+  }
+}
+const winIcon = pkg.build && pkg.build.win && pkg.build.win.icon
+if (!winIcon) {
+  errors.push('build.win.icon 未配置：exe/安装包会沿用 Electron 默认图标')
+} else if (!fs.existsSync(path.join(root, winIcon))) {
+  errors.push(`build.win.icon 指向的文件不存在：${winIcon}`)
+}
+if (pkg.build && pkg.build.win && pkg.build.win.signAndEditExecutable === false) {
+  errors.push(
+    'build.win.signAndEditExecutable=false 会跳过图标与版本信息写入，' +
+      '任务管理器里 Electron 子进程仍显示 “Electron”；只需跳过签名请用 signExecutable=false'
+  )
+}
+
+if (errors.length > 0) {
   console.error(
-    `[packaging] 打包清单校验失败：main.js 依赖以下文件，但 package.json build.files 未登记：\n  - ${missing.join('\n  - ')}\n` +
-      '请把它们加入 build.files，否则安装版启动会直接报 Error。'
+    `[packaging] 打包清单校验失败：\n  - ${errors.join('\n  - ')}\n` +
+      '请修正 package.json / 资源文件，否则安装版会出现启动失败、空托盘或错误的进程名。'
   )
   process.exit(1)
 }
 
 console.log(
-  `[packaging] 打包清单校验通过：main.js 的 ${requiredFiles.length} 个本地依赖均已登记。`
+  `[packaging] 打包清单校验通过：${requiredFiles.length} 个本地依赖 + 图标资源均已登记。`
 )

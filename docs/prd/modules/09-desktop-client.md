@@ -35,7 +35,8 @@ Electron 主进程（desktop/main.js，唯一入口）
 │     /file /recycle /snapshot /exec → os worker；/browser → browser；/control → computer；
 │     /render /artifact → render worker（本机出片与产物取回）
 ├─ 原生体验
-│     托盘 tray.js（关闭驻留/显示/真退出停 worker）
+│     单实例锁（requestSingleInstanceLock；再次启动唤回托盘窗口，不抢 worker 端口）
+│     托盘 tray.js + assets/tray-icon.png（品牌印；关闭驻留/显示/真退出停 worker）
 │     系统通知（worker 异常/更新可用）
 │     开机自启 IPC（app.setLoginItemSettings）
 │     自动更新 updater.js（electron-updater，publish.provider=generic，
@@ -177,10 +178,11 @@ Electron 主进程（desktop/main.js，唯一入口）
 ## 构建与分发
 
 - UI 桌面版构建：`cd ui && npm run build:desktop`（`vite build --mode desktop`，`base:'./'`，产物 `ui/dist-desktop/`）；Web 部署仍用 `npm run build`（绝对路径 `dist/`），两者互不覆盖。
-- Worker exe（已装 PyInstaller 时）：`cd api/scripts/pyinstaller && pyinstaller --clean --noconfirm worker.spec`。
+- Worker exe（已装 PyInstaller 时）：`cd api/scripts/pyinstaller && pyinstaller --clean --noconfirm worker.spec`（版本资源读取 `desktop/package.json`，FileDescription=「小钰 · 本机能力服务」）。
+- 图标资源：矢量母版 `desktop/assets/brand/logo-seal.svg` + 生成物；改品牌图形后执行 `cd desktop && npm run gen:icons`（依赖 `vendor/render-runtime/chrome-headless-shell`，先 `npm run stage:render`），产物提交入库。
 - NSIS 安装包：`cd desktop && npm run dist`（自动先跑 `build:ui`、`check:packaging`、`stage:cua` 把 cua-driver 二进制 stage 到 `desktop/vendor/cua-driver/`、`stage:render` 把渲染运行时（`scripts/stage-render-runtime.js`，源目录 `RENDER_RUNTIME_SOURCE_DIR` 提供时按其重暂存、未提供时复用目标目录里已有的完整部件）stage 到 `desktop/vendor/render-runtime/`；electron-builder 输出固定 `desktop/dist-nsis/`；`extraResources` 携带 `ui-dist`、`yujianwo-worker.exe`、`cua-driver/` 与 `render-runtime/`）。
 - 打包环境变量（NSIS 资源下载失败时）：`ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`。
-- 签名：`signAndEditExecutable: false`，正式发布需代码签名证书；`publish` 已指向 `https://openllm.cloud/desktop-updates`（generic provider），更新服务器目录需自行托管安装包与 `latest.yml`。
+- 签名：`signExecutable: false`（**只跳过签名**，仍由 rcedit 写入图标与版本信息；不要用 `signAndEditExecutable: false`，那会连 exe 元数据一起跳过，进程名退回 Electron），正式发布需代码签名证书；`publish` 已指向 `https://openllm.cloud/desktop-updates`（generic provider），更新服务器目录需自行托管安装包与 `latest.yml`。
 
 ### 自动更新与发布
 
@@ -211,13 +213,13 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 **三个易踩的坑**：① `latest.yml` 必须与新 exe 同批上传，只换 exe 会让客户端判定无更新；② 旧的 exe 不要删除——`.blockmap` 差分更新依赖它们，删除后客户端退化为全量下载；③ 版本号只能单调递增，回滚需发布更高版本号的新包，不能降号。
 
-**未签名的影响**：`signAndEditExecutable: false` 时安装会触发 SmartScreen「未知发布者」警告。内部合伙人规模下手动分发可以接受，但要实现静默自动更新，代码签名基本是前提。
+**未签名的影响**：`signExecutable: false` 时安装会触发 SmartScreen「未知发布者」警告。内部合伙人规模下手动分发可以接受，但要实现静默自动更新，代码签名基本是前提。
 
 **部署前提（代码之外）**：更新包目录需由运维托管（nginx location 或对象存储）并可从公网读取，目录中须含 `latest.yml` 与安装包。目录地址不再写死在代码里——改用 admin 的 `update_feed_url` 指向任意可达位置即可；但**目录本身**仍需部署。
 
 **⚠️ SPA fallback 假 200 坑（2026-10-13 实测）**：`https://openllm.cloud` 是平台自己的前端站点，所有未匹配路径会**回落成 SPA 的 index.html 并返回 HTTP 200**——因此 `curl -w "%{http_code}" https://openllm.cloud/desktop-updates/latest.yml` 会看到 200，但响应体是 HTML 而非 YAML（实测确认）。`electron-updater` 拉到这种"latest.yml"会因解析失败报错（表现为「检查更新失败」）。部署该目录时必须：① 在 nginx 中为 `/desktop-updates/` 配置**独立静态 location（含 `autoindex off` 亦可）并置于 SPA fallback 之前**，或在对象存储另开一个无 fallback 的桶/目录；② 用 `curl -s <feed>/latest.yml | head` **验证响应体是 YAML**（以 `version:` 开头），不要只看 HTTP 状态码；③ 也可用 admin 的 `POST /admin/desktop-update/check` 复验（它按同一路径解析 YAML，解析失败即是目录没配好）。
 
-仓库内 `desktop/dist-nsis/` 已有历史产物（0.1.0 / 0.1.1 / 0.1.2 的 `*.exe` + `.blockmap` + `latest.yml`）；当前 `desktop/package.json` 版本为 **0.1.3**，发版时按「发布步骤」重新 `npm run dist` 并按上述第 ② 条自检上传。**结论：整条更新链路（构建产物、门控接口、admin 配置与检查、客户端检查/下载/安装）均已在代码内就绪，唯一代码之外的环节是"在已有站点/对象存储上把 3 个文件放到一个无 SPA fallback 的可公网读取目录"。**
+仓库内 `desktop/dist-nsis/` 已有历史产物（0.1.0–0.1.7 的 `*.exe` + `.blockmap` + `latest.yml`）；当前 `desktop/package.json` 版本为 **0.1.7**（2026-10-21 构建，含单实例/托盘图标/进程命名修复），发版时按「发布步骤」重新 `npm run dist` 并按上述第 ② 条自检上传。**结论：整条更新链路（构建产物、门控接口、admin 配置与检查、客户端检查/下载/安装）均已在代码内就绪，唯一代码之外的环节是"在已有站点/对象存储上把 3 个文件放到一个无 SPA fallback 的可公网读取目录"。**
 
 ## 验证
 
@@ -251,3 +253,52 @@ Electron 主进程（desktop/main.js，唯一入口）
   漏登记会阻止打包（历史坑：安装版启动直接缺少模块）。
 - 旧版桌面没有这些 IPC：前端只在 `listLocalFiles/copyLocalKbFile` 存在时显示本机页签/导入按钮，
   旧客户端不受影响。
+
+
+### 1h. 单实例、托盘图标与进程命名（2026-10-21）
+
+- **单实例（防多开抢端口）**：`main.js` 在 `app.whenReady()` 之前调用
+  `app.requestSingleInstanceLock()`。第二个实例直接 `app.quit()`，并通过
+  `second-instance` 调用 `showMainWindow()` 把第一个实例的窗口从托盘唤回
+  （`restore()` + `show()` + `focus()`）。`whenReady` 内还有一道
+  `if (!hasSingleInstanceLock) return`，避免 quit/ready 竞态时仍去 spawn worker 或绑 9876。
+  - 为什么必须做：关闭窗口只是 `hide()` 到托盘，用户会以为已退出而再次双击；
+    第二个实例会重新探测 8765–8768 并在 9876 上撞车，导致 worker 端口顺延、
+    旧实例 token 对不上（本机能力 401）甚至服务端凭据被污染。
+  - 实测（2026-10-21）：托盘隐藏后（`MainWindowHandle=0`）再启动一次，第二个进程
+    1 秒内退出，原窗口 handle 恢复且仍只有一个主进程。
+- **托盘图标**：`tray.js` 经 `tray-icon.js` 解析 `assets/tray-icon.png`；空图标会
+  `console.error` 告警（此前文件从未入库，`nativeImage` 返回空图也不报错，托盘只剩
+  看不见的占位）。
+  - 资源：`desktop/assets/{tray-icon.png(32), tray-icon@2x.png(64), app-icon.png(256), icon.ico(16–256)}`；
+    展示母版 `desktop/assets/brand/logo-seal.svg`（篆体「钰」朱文印，候选方案见
+    `deliverables/logo-yujianwo/`），图标母版 `desktop/assets/brand/logo-seal-bold.svg`
+    （同款加强边框/笔画，保证 16px 托盘在浅色任务栏上仍可辨认）。
+  - 生成：`cd desktop && npm run gen:icons` → `scripts/generate-icons.py` 用
+    `chrome-headless-shell`（`vendor/render-runtime/`，先 `npm run stage:render`）栅格化
+    `logo-seal-bold.svg`，再按尺寸降采样并打包 ICO。图标必须从 SVG 母版生成，
+    禁止在脚本里重画第二套几何。
+  - 打包：`build.files` 包含 `assets/**`；`scripts/check-packaging.js` 校验图标存在、
+    是有效 PNG、已登记，缺失直接阻断打包。
+  - 网页端同步（2026-10-21）：`ui/src/assets/images/yujianwo-seal.svg`（标准朱文，侧边栏/
+    用户登录页/管理后台登录页共用 `IconYujianwo`）、`ui/public/favicon.ico` +
+    `apple-touch-icon.png`（加粗版，保证浏览器标签页可辨认）；旧 `xiaoyu.png`、
+    `favicon.webp`、`atlas-cloud-logo.png` 已移除。守卫
+    `ui/src/components/icons/__tests__/brand-assets.spec.ts` 防止旧资产回潮。
+- **进程命名**（任务管理器可见名）：
+  - 主程序：`build.win.icon` + `signExecutable:false`（**不能**用
+    `signAndEditExecutable:false`，那会跳过 rcedit，exe 的 FileDescription 仍是 Electron）
+    → `钰见我.exe` 的 FileDescription/ProductName/CompanyName 均为「钰见我」。
+    Chromium 的 GPU/renderer/utility 子进程共用同一 exe，因此也显示「钰见我」。
+  - 本机能力服务：PyInstaller `worker.spec` 写入版本资源，FileDescription =
+    「小钰 · 本机能力服务」、ProductName = 「钰见我」，版本号从
+    `desktop/package.json` 读取（单一来源）。os/browser/computer/render/wake 均由
+    同一个 `yujianwo-worker.exe <service>` 启动，父子进程都显示「小钰」。
+  - `app.setAppUserModelId('ai.yujianwo.desktop')` 与 electron-builder `appId` 对齐，
+    保证通知与任务栏分组归属正确。
+  - 平台限制：Windows 无法给同一个 exe 的不同实例分别命名，因此 Electron 的
+    GPU/renderer 子进程只能是统一的「钰见我」；具体角色看命令行参数。开发模式
+    （`npm start`）运行的是 `electron.exe`，其名称不随品牌变化。第三方
+    `cua-driver.exe` 保留原名（不修改第三方二进制，避免破坏其完整性）。
+- **守卫**：`desktop/test/desktop-shell.test.js` 对单实例接线、图标存在性/打包登记、
+  win 段元数据与 worker 版本资源做源码断言；`npm run check:packaging` 在 `pack/dist` 前置拦截。

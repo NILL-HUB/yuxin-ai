@@ -1,8 +1,14 @@
 const { Tray, Menu, nativeImage } = require('electron')
-const path = require('node:path')
+const { resolveTrayIconPath } = require('./tray-icon')
 
 function createTray({ onShow, onQuit, getStatus, onCheckUpdates }) {
-  const icon = nativeImage.createFromPath(path.join(__dirname, 'tray-icon.png'))
+  const iconPath = resolveTrayIconPath(__dirname)
+  const icon = nativeImage.createFromPath(iconPath)
+  if (icon.isEmpty()) {
+    // 空图标不会抛错，只会在任务栏右下角留一个看不见的占位——必须显式告警，
+    // 否则「托盘里找不到钰见我」只能靠用户反馈才能发现。
+    console.error(`[desktop] 托盘图标缺失或不可读：${iconPath}`)
+  }
   const tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon)
   tray.setToolTip('钰见我')
 

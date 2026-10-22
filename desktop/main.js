@@ -22,6 +22,7 @@ const {
   resolveCuaDriverExe,
 } = require('./cua-driver-host')
 const { createTray } = require('./tray')
+const { resolveAppIconPath } = require('./tray-icon')
 const { setupUpdater, configureUpdater, checkForUpdates, schedulePeriodicChecks, autoUpdater } = require('./updater')
 const { computeWindowOptions, loadState, saveState } = require('./window-state')
 const { createDeviceGateway } = require('./device-gateway')
@@ -68,6 +69,28 @@ let bridgeAccessInfo = null
 // 设备网关（云端 → 设备 常驻下行通道）：注册成功后启动，登出/退出时停止。
 let deviceGateway = null
 
+// Windows 任务栏 / 通知中心的应用身份，与 electron-builder 的 appId 保持一致；
+// 否则通知会显示为 electron.app.*，任务栏也无法按应用正确分组。
+app.setAppUserModelId('ai.yujianwo.desktop')
+
+// ── 单实例：同一用户只允许一个桌面端进程 ─────────────────────────────────────
+// 关闭窗口只是隐藏到托盘（见 createWindow 的 close 处理），用户很容易在「以为
+// 退出了」的状态下再次双击快捷方式。若放行第二个实例，它会重新探测 8765-8768
+// 端口并尝试占用 9876：轻则 worker 端口顺延、本机能力时好时坏（旧实例 token
+// 对不上），重则桥绑定失败、服务端凭据被污染。因此第二个实例必须立刻退出，
+// 并把第一个实例（可能正缩在托盘里）的窗口唤到前台。
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+if (!hasSingleInstanceLock) {
+  console.log('[desktop] 已有钰见我实例在运行，唤醒其窗口后退出')
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    // 第一个实例可能还在启动（尚未 whenReady）：它会在 ready-to-show 时自行显示窗口，
+    // 这里只处理已就绪的场景，避免在 app ready 之前创建 BrowserWindow。
+    if (app.isReady()) showMainWindow()
+  })
+}
+
 function randomToken() {
   return crypto.randomBytes(24).toString('hex')
 }
@@ -94,7 +117,12 @@ function notify(title, body) {
 }
 
 function showMainWindow() {
-  if (!mainWindow) return
+  // 托盘驻留期间窗口只是 hide，不会销毁；但若因异常走到 closed（mainWindow=null），
+  // 二次启动/点击托盘仍应能重新把页面拉回来，而不是什么都不发生。
+  if (!mainWindow) {
+    if (app.isReady()) createWindow()
+    return
+  }
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
@@ -1110,6 +1138,12 @@ function broadcastWindowState() {
 }
 
 function createWindow() {
+  // 幂等：second-instance 与 whenReady 收尾可能同时到达，重复 new BrowserWindow
+  // 会多开一个窗口（且两个窗口共用一个 mainWindow 引用，后一个会顶掉前一个）。
+  if (mainWindow) {
+    showMainWindow()
+    return
+  }
   const savedState = loadState(windowStateFilePath)
   const options = computeWindowOptions(savedState, screen.getAllDisplays())
 
@@ -1118,6 +1152,8 @@ function createWindow() {
     minWidth: 940,
     minHeight: 620,
     title: '钰见我',
+    // dev 模式（electron.exe）任务栏图标取自这里；打包后由 exe 内嵌图标接管。
+    icon: resolveAppIconPath(__dirname),
     show: false,
     // 原生窗口外观：去掉系统标题栏改用自绘标题栏（拖拽区在 renderer），
     // Windows 保留系统 min/max/close 按钮作为 titleBarOverlay（Hermes 同款方案）。
@@ -1173,6 +1209,10 @@ function resolveUiIndex() {
 }
 
 app.whenReady().then(async () => {
+  // 第二个实例已在模块顶部 app.quit()；这里再守一道，避免 quit 与 ready 竞态时
+  // 仍然去启动 worker / 绑定 9876（那正是「多开抢端口」的根因）。
+  if (!hasSingleInstanceLock) return
+
   // 移除默认应用菜单栏（File/Edit/View...），呈现原生客户端外观
   Menu.setApplicationMenu(null)
 
@@ -1687,6 +1727,11 @@ app.on('window-all-closed', () => {
       app.quit()
     }
   }
+})
+
+// macOS：点击 Dock 图标时把托盘里的窗口唤回来（Windows 由单实例 second-instance 承担）
+app.on('activate', () => {
+  if (hasSingleInstanceLock) showMainWindow()
 })
 
 app.on('before-quit', () => {
