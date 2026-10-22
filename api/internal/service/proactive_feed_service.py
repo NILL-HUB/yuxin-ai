@@ -1,13 +1,15 @@
 """主动动态服务（N1）：统一收件箱 + 信任账本。
 
 设计约束：
-    - **只落库、不触达**：N1 阶段不发送任何推送；动态流是「回来看」的着陆面。
     - **可解释**：每条动态必须有 ``reason``（为什么现在找用户）。
     - **幂等**：同 owner + source_type + source_id 只保留一条，避免任务重试刷屏。
     - **反馈即记忆**：用户的 useful / not_useful / mute_kind 写入 curated 记忆，
       成为后续判断层（主动性档位、打扰预算）的依据。
+    - **投递分级**：落库后交给 ``ProactiveDeliveryService`` 按等级决定是否追加
+      站内实时提醒（L2 起），本服务只负责「产生动态」这一件事。
 """
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Optional
@@ -24,6 +26,8 @@ from internal.service.proactive_weighting import (
 )
 from pkg.sqlalchemy import SQLAlchemy
 
+logger = logging.getLogger(__name__)
+
 # 信任账本支持的反馈动作
 FEEDBACK_ACTIONS = {"useful", "not_useful", "mute_kind"}
 
@@ -31,8 +35,8 @@ FEEDBACK_ACTIONS = {"useful", "not_useful", "mute_kind"}
 AGGREGATABLE_KINDS = {"schedule_result", "task_failed", "insight"}
 AGGREGATE_WINDOW = timedelta(hours=1)
 
-# P3-14 投递分级（能力预留，当前只写入 payload，不实际推送）：
-#   0 静默 / 1 动态流 / 2 需要用户动作 / 3 强触达（短信/语音）
+# P3-14 投递分级（实际投递见 proactive_delivery_service）：
+#   0 静默 / 1 动态流 / 2 动态流 + 站内实时提醒 / 3 实时提醒且要求确认
 DELIVERY_LEVELS = {"silent": 0, "feed": 1, "confirm": 2, "execute": 2}
 
 
@@ -55,6 +59,7 @@ class ProactiveFeedService(BaseService):
         priority: str = "normal",
         status: str = "unread",
         aggregate: bool = True,
+        delivery_level: Optional[int] = None,
     ) -> Optional[ProactiveFeedItem]:
         """发布一条主动动态；同来源幂等；同类短时聚合。``reason`` 为空时不发布。"""
         if not account_id or not reason:
@@ -97,7 +102,7 @@ class ProactiveFeedService(BaseService):
                 )
                 return target
 
-        return self.create(
+        item = self.create(
             ProactiveFeedItem,
             owner_account_id=account_id,
             kind=kind or "system",
@@ -109,6 +114,29 @@ class ProactiveFeedService(BaseService):
             source_id=source_id or "",
             priority=priority or "normal",
             status=status or "unread",
+        )
+        # 落库即进入投递分级：L1 仅动态流，L2 起追加站内实时提醒（见 delivery service）。
+        try:
+            from internal.service.proactive_delivery_service import (
+                ProactiveDeliveryService,
+            )
+
+            ProactiveDeliveryService(session=self.db.session).deliver(
+                item, level=delivery_level
+            )
+        except Exception:
+            logger.warning("主动动态投递失败", exc_info=True)
+        return item
+
+    def unread_count(self, account_id) -> int:
+        """未读条数（侧栏角标）：只统计用户可见的 unread，不含 shadow/read。"""
+        return (
+            self.db.session.query(ProactiveFeedItem)
+            .filter(
+                ProactiveFeedItem.owner_account_id == account_id,
+                ProactiveFeedItem.status == "unread",
+            )
+            .count()
         )
 
     def list_items(

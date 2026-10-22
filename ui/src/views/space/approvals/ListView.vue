@@ -480,7 +480,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import moment from 'moment'
-import { Message } from '@arco-design/web-vue'
+import { Message, Notification } from '@arco-design/web-vue'
 import AppButton from '@/components/AppButton.vue'
 import AppCard from '@/components/AppCard.vue'
 import AppConfirmModal from '@/components/AppConfirmModal.vue'
@@ -517,6 +517,11 @@ import {
   type UserGoalItem,
 } from '@/services/goals'
 import AppPageScroll from '@/components/AppPageScroll.vue'
+import {
+  useProactiveFeedWebSocket,
+  type ProactiveFeedNotification,
+} from '@/hooks/use-proactive-feed-websocket'
+import { useProactiveUnread } from '@/hooks/use-proactive-unread'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -565,6 +570,11 @@ const highlightedId = ref('')
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
+const proactiveFeedSocket = useProactiveFeedWebSocket()
+const {
+  refresh: refreshUnreadCount,
+  decrement: decrementUnreadCount,
+} = useProactiveUnread()
 
 type StatusTab = 'pending' | 'proactive' | 'confirmed' | 'cancelled' | 'all'
 const activeStatus = ref<StatusTab>('pending')
@@ -653,6 +663,38 @@ const load = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const handleProactiveFeedNotification = (
+  notification: ProactiveFeedNotification,
+) => {
+  if (!notification?.id) return
+  // 列表已打开时直接刷新，未打开时只提示，避免强制跳页打断用户。
+  if (activeStatus.value === 'proactive') {
+    void load()
+  }
+  // 未读 +1 由侧栏的订阅统一负责（同一事件会有两个 socket 订阅，避免重复计数）。
+  void loadProactivitySettings()
+  const content = [
+    notification.summary,
+    notification.reason,
+    notification.requires_ack
+      ? t('approvals.proactiveFeed.realtimeAttention')
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+  if (notification.requires_ack) {
+    // L3 强触达：常驻提示，用户主动关闭即视为已确认。
+    Notification.warning({
+      title: notification.title,
+      content,
+      duration: 0,
+      closable: true,
+    })
+    return
+  }
+  Notification.info({ title: notification.title, content, duration: 6000 })
 }
 
 const loadGoals = async () => {
@@ -827,6 +869,7 @@ const openItem = async (item: ProactiveFeedItem) => {
     try {
       await markProactiveFeedRead(item.id)
       item.status = 'read'
+      decrementUnreadCount()
     } catch {
       // 标记已读失败不打断跳转
     }
@@ -844,6 +887,7 @@ const markActionDone = async (item: ProactiveFeedItem) => {
   try {
     await markProactiveFeedRead(item.id)
     actionItems.value = actionItems.value.filter((entry) => entry.id !== item.id)
+    decrementUnreadCount()
   } catch {
     Message.error(t('approvals.proactiveFeed.feedbackFailed'))
   }
@@ -866,6 +910,7 @@ const markAllRead = async () => {
       t('approvals.proactiveFeed.allReadDone', { count: resp.data.updated }),
     )
     await load()
+    void refreshUnreadCount()
   } catch {
     Message.error(t('approvals.proactiveFeed.feedbackFailed'))
   }
@@ -889,6 +934,7 @@ const sendFeedFeedback = async (
         ? t('approvals.proactiveFeed.feedbackUseful')
         : t('approvals.proactiveFeed.feedbackNotUseful'),
     )
+    void refreshUnreadCount()
   } catch {
     Message.error(t('approvals.proactiveFeed.feedbackFailed'))
   }
@@ -1035,10 +1081,13 @@ onMounted(() => {
   void loadGoals()
   void load()
   void loadSmsNotify()
+  void refreshUnreadCount()
+  proactiveFeedSocket.subscribeToNotifications(handleProactiveFeedNotification)
   startAutoRefresh()
 })
 
 onBeforeUnmount(() => {
+  proactiveFeedSocket.disconnect()
   stopAutoRefresh()
 })
 </script>

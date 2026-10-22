@@ -29,7 +29,8 @@ export const listProactiveFeed = (params: {
   page?: number
   page_size?: number
   status?: string
-  scope?: 'pending' | 'processed' | 'all'
+  /** action = 需要用户决定的条目（审批页「小钰需要你决定」区块） */
+  scope?: 'pending' | 'processed' | 'action' | 'all'
   kind?: string
 }) => {
   return get<BaseResponse<ProactiveFeedListResponse>>('/proactive-feed', { params })
@@ -37,6 +38,10 @@ export const listProactiveFeed = (params: {
 
 export const markProactiveFeedRead = (id: string) => {
   return post<BaseResponse<ProactiveFeedItem>>(`/proactive-feed/${id}/read`)
+}
+
+export const getProactiveFeedUnreadCount = () => {
+  return get<BaseResponse<{ count: number }>>('/proactive-feed/unread-count')
 }
 
 export const feedbackProactiveFeed = (

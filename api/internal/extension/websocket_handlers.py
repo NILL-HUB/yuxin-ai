@@ -269,6 +269,48 @@ async def handle_unsubscribe_device_notification(sid: str, data: dict[str, Any] 
         await sio.leave_room(sid, channel)
 
 
+async def handle_subscribe_proactive_feed_notification(sid: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """订阅「小钰动态」实时提醒（房间 proactive:<account_id>）。
+
+    与动态流落库解耦：L2 及以上等级的事件会向该房间推送
+    ``proactive_feed_notification``；前端只负责刷新列表与提示，
+    未订阅（或离线）时依旧能在动态列表里看到记录，不会丢消息。
+    """
+    from internal.extension.socketio_extension import get_socketio
+    from internal.service.proactive_delivery_service import proactive_feed_room
+
+    try:
+        connection = _require_authenticated_connection(sid)
+    except UnauthorizedException as exc:
+        logging.warning("[WS] rejected proactive feed subscribe sid=%s: %s", sid, exc)
+        return {"ok": False, "error": "unauthorized"}
+
+    channel = proactive_feed_room(connection.account_id)
+    ws_manager.subscribe_notification(sid, channel)
+    sio = get_socketio()
+    if sio is not None:
+        await sio.enter_room(sid, channel)
+    return {"ok": True, "channel": channel}
+
+
+async def handle_unsubscribe_proactive_feed_notification(sid: str, data: dict[str, Any] | None = None) -> None:
+    """取消订阅「小钰动态」实时提醒。"""
+    from internal.extension.socketio_extension import get_socketio
+    from internal.service.proactive_delivery_service import proactive_feed_room
+
+    try:
+        connection = _require_authenticated_connection(sid)
+    except UnauthorizedException as exc:
+        logging.warning("[WS] rejected proactive feed unsubscribe sid=%s: %s", sid, exc)
+        return
+
+    channel = proactive_feed_room(connection.account_id)
+    ws_manager.unsubscribe_notification(sid, channel)
+    sio = get_socketio()
+    if sio is not None:
+        await sio.leave_room(sid, channel)
+
+
 def register_socketio_handlers(socketio: Any) -> None:
     """在 Socket.IO 初始化完成后显式注册事件处理器（on 装饰器形式）。"""
     socketio.on("connect")(handle_connect)
@@ -283,3 +325,5 @@ def register_socketio_handlers(socketio: Any) -> None:
     socketio.on("unsubscribe_artifact_notification")(handle_unsubscribe_artifact_notification)
     socketio.on("subscribe_device_notification")(handle_subscribe_device_notification)
     socketio.on("unsubscribe_device_notification")(handle_unsubscribe_device_notification)
+    socketio.on("subscribe_proactive_feed_notification")(handle_subscribe_proactive_feed_notification)
+    socketio.on("unsubscribe_proactive_feed_notification")(handle_unsubscribe_proactive_feed_notification)

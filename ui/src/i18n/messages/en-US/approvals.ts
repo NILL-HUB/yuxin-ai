@@ -89,6 +89,7 @@ export default {
     feedDetailTime: 'Time',
     feedDetailDecision: 'Decision',
     statsLine: 'Last {days} days: {total} decisions, {shown} shown',
+    realtimeAttention: 'This update needs your confirmation. Open "Xiaoyu updates" to review it.',
     scope: {
       pending: 'Unprocessed',
       processed: 'Processed',

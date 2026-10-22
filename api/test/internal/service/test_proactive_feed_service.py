@@ -56,6 +56,44 @@ class TestPublish:
         assert result is created
         service.create.assert_called_once()
 
+    def test_publish_forwards_delivery_level(self, monkeypatch):
+        """发布即投递：显式等级一路透传给投递服务，不在本层解释。"""
+        service = _service()
+        service.db.session.query.return_value.filter.return_value.first.return_value = None
+        created = MagicMock()
+        service.create = MagicMock(return_value=created)
+        calls = []
+        monkeypatch.setattr(
+            "internal.service.proactive_delivery_service.ProactiveDeliveryService.deliver",
+            lambda self, item, level=None: calls.append((item, level)),
+        )
+
+        service.publish(
+            account_id="a",
+            kind="x",
+            title="t",
+            reason="r",
+            delivery_level=3,
+        )
+
+        assert calls == [(created, 3)]
+
+    def test_publish_defaults_delivery_level_to_payload(self, monkeypatch):
+        """未显式指定等级时交给投递服务读 payload，避免两处各写一套默认值。"""
+        service = _service()
+        service.db.session.query.return_value.filter.return_value.first.return_value = None
+        created = MagicMock()
+        service.create = MagicMock(return_value=created)
+        calls = []
+        monkeypatch.setattr(
+            "internal.service.proactive_delivery_service.ProactiveDeliveryService.deliver",
+            lambda self, item, level=None: calls.append((item, level)),
+        )
+
+        service.publish(account_id="a", kind="x", title="t", reason="r")
+
+        assert calls == [(created, None)]
+
 
 class TestFeedback:
     def test_invalid_action_should_raise(self):
@@ -220,3 +258,13 @@ class TestMarkAllRead:
 
         assert service.mark_all_read("a", kind="goal_stalled") == 1
         assert query.filter.return_value.filter.call_count >= 1
+
+
+class TestUnreadCount:
+    def test_counts_only_unread_for_owner(self):
+        """角标只反映「用户可见且未读」，影子与已读都不计入。"""
+        service = _service()
+        service.db.session.query.return_value.filter.return_value.count.return_value = 3
+
+        assert service.unread_count("account-1") == 3
+        service.db.session.query.assert_called_once()

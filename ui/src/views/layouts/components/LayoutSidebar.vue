@@ -12,6 +12,8 @@ import { Message } from '@arco-design/web-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { buildHomeNewConversationQuery } from '@/views/pages/home-new-conversation'
+import { useProactiveFeedWebSocket } from '@/hooks/use-proactive-feed-websocket'
+import { useProactiveUnread } from '@/hooks/use-proactive-unread'
 
 interface Props {
   collapsed?: boolean
@@ -25,6 +27,13 @@ const router = useRouter()
 const { t } = useI18n()
 const credentialStore = useCredentialStore()
 const isLoggedIn = computed(() => isCredentialLoggedIn(credentialStore.credential))
+const {
+  unreadCount: proactiveUnreadCount,
+  refresh: refreshProactiveUnread,
+  increment: incrementProactiveUnread,
+  reset: resetProactiveUnread,
+} = useProactiveUnread()
+const proactiveFeedSocket = useProactiveFeedWebSocket()
 const selectedConversationId = computed(() => String(route.query.conversation_id || '').trim())
 const isNewConversationRoute = computed(() => route.path === '/home' && !selectedConversationId.value)
 const currentAppId = computed(() => {
@@ -422,11 +431,25 @@ watch(
       recentConversationsLimit.value = DEFAULT_RECENT_CONVERSATIONS_LIMIT
       hasMoreRecentConversations.value = true
       recentConversationsBottomLocked.value = false
+      resetProactiveUnread()
       return
     }
     await loadRecentConversations(true)
+    // 登录后拉一次未读角标，并订阅实时提醒：新动态到达时角标立即 +1。
+    void refreshProactiveUnread()
+    proactiveFeedSocket.subscribeToNotifications(() => incrementProactiveUnread())
   },
   { immediate: true },
+)
+
+// 进入审批页会标记已读，回来时以服务端为准校正角标，避免本地计数漂移。
+watch(
+  () => route.path,
+  (path) => {
+    if (path.startsWith('/approvals') && isLoggedIn.value) {
+      void refreshProactiveUnread()
+    }
+  },
 )
 
 onMounted(() => {
@@ -438,6 +461,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (typeof window === 'undefined') return
+  proactiveFeedSocket.disconnect()
   window.removeEventListener('recent-conversations:refresh', handleRecentConversationsRefresh)
 })
 </script>
@@ -484,7 +508,15 @@ onUnmounted(() => {
             :class="navItemClass(item)"
             :title="item.label"
           >
-            <component :is="item.icon" class="shrink-0 w-4 h-4" />
+            <a-badge
+              v-if="item.key === 'approvals' && proactiveUnreadCount > 0"
+              :count="proactiveUnreadCount"
+              :max-count="99"
+              class="shrink-0"
+            >
+              <component :is="item.icon" class="shrink-0 w-4 h-4" />
+            </a-badge>
+            <component v-else :is="item.icon" class="shrink-0 w-4 h-4" />
             <span v-if="!props.collapsed" class="truncate text-sm">
               {{ item.label }}
             </span>

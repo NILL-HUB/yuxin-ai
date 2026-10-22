@@ -89,6 +89,7 @@ export default {
     feedDetailTime: '时间',
     feedDetailDecision: '小钰判断',
     statsLine: '近 {days} 天小钰判断 {total} 次，向你展示 {shown} 条',
+    realtimeAttention: '这条动态需要你确认，请在「小钰动态」中查看并处理。',
     scope: {
       pending: '未处理',
       processed: '已处理',

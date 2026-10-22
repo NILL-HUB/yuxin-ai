@@ -145,4 +145,7 @@ def test_register_socketio_handlers_should_bind_expected_events():
         # 设备定向通知（手机端遥控）：房间 device:<device_id>，订阅前校验设备归属
         ("subscribe_device_notification", "handle_subscribe_device_notification"),
         ("unsubscribe_device_notification", "handle_unsubscribe_device_notification"),
+        # 小钰动态实时提醒（L2 起）：房间 proactive:<account_id>
+        ("subscribe_proactive_feed_notification", "handle_subscribe_proactive_feed_notification"),
+        ("unsubscribe_proactive_feed_notification", "handle_unsubscribe_proactive_feed_notification"),
     ]

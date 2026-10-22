@@ -581,6 +581,20 @@ def register_routes(quart_app):
         )
         return _ok(stats)
 
+    @quart_app.get("/proactive-feed/unread-count")
+    async def async_proactive_feed_unread_count() -> Response:
+        """未读动态数（侧栏角标；只算用户可见的 unread）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        count = await _to_thread(
+            _get_service(ProactiveFeedService).unread_count, account.id
+        )
+        return _ok({"count": count})
+
     @quart_app.get("/proactive-feed")
     async def async_list_proactive_feed() -> Response:
         """获取小钰动态（默认全部状态，按时间倒序）。"""
