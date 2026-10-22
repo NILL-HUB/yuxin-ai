@@ -109,6 +109,9 @@ class EntityResolution(BaseModel):
 
     merge_threshold: float = 0.75
     edit_distance_threshold: int = 3
+    # 影子模式：只记录「若启用会合并到谁」，不改变写入行为；默认关闭，
+    # 用于批量数据集评估 resolver 是否值得真正接入。
+    shadow_enabled: bool = False
     # 三路打分权重，总和应为 1.0
     vector_weight: float = 0.4
     bm25_weight: float = 0.3

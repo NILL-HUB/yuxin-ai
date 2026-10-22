@@ -806,6 +806,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 判断 | 打扰预算与聚合 | ⚠️ 部分（N2/N3） | 每日上限（默认 5）、**用户可调**静默时段、**智能调节开关（默认开）**已生效：按近 30 天活跃分布自动推断静默窗口、按信任账本自动升降档；关闭后完全尊重手动配置。同类聚合未做 |
 | 判断 | 信任账本 | ✅ 已实现（N1） | 审批页反馈 useful / not_useful / mute_kind → curated 记忆（`origin=proactive_feedback`） |
 | 判断 | 通用决策请求（复用审批） | ⚠️ 部分（N2/P1） | 审批已支持工具确认与预执行动作（`proactive_action`）；尚未覆盖所有 `decision=confirm` 的动态 |
+| 判断 | 决策统计 | ✅ 单一权威（2026-10-22） | `ProactiveFeedService.stats(account_id=None)`：用户视图（total/shown/silent）与全局视图（by_decision/shadow/active_users/by_kind）共用同一聚合 SQL |
 | 感知 | 定时触发 | ✅ 已实现 | `api/config/config.py:177-194`、`api/app/http/celery_app.py:140-186` |
 | 感知 | 事件驱动唤醒 | ⚠️ 部分（N3/P1，2026-10-21/22） | 连续失败、配额将尽、设备离线、目标停滞四类内部事件已接决策内核；外部事件（邮件/日历/IM）明确不做 |
 | 感知 | 事件预筛（廉价过滤） | ⛔ 未实现 | — |
@@ -834,7 +835,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 |---|---|---|---|
 | `UserProfile` 模型 | `api/internal/model/memory_models.py` | 零生产引用 | ✅ 已清理（2026-10-21） |
 | `profile_promote_min_episodes` 配置 | 设置项 | 无消费者 | ✅ 已消费（2026-10-21） |
-| `EntityResolver` | DI 绑定 | 生产未使用（语义实体消解未生效） | ⛔ 待清理 |
+| `EntityResolver` | `entity_resolution.py` + DI 绑定 | 影子模式已验证；**批量评估结论：当前形态不应接入**（实体无向量 → 融合分上限 0.7 < 阈值 0.75；名称相似误报高）。保留影子开关（默认关闭），评估见 [research/2026-10-22-entity-resolution-evaluation.md](../research/2026-10-22-entity-resolution-evaluation.md) | ⚠️ 待决策（建议删除） |
 
 ---
 
