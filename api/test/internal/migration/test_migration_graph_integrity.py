@@ -109,6 +109,9 @@ def test_untracked_migration_files_fail_health(monkeypatch):
     """目录里有未跟踪迁移时，守卫必须失败（2026-10-22 事故根因）。"""
     import internal.migration.graph_guard as guard
 
+    # 同时替换 tracked 来源：容器镜像里通常没有 git（tracked_version_files 返回 None），
+    # 只 mock untracked 会让 load_tracked_graph 提前返回 None，测试随环境飘。
+    monkeypatch.setattr(guard, "tracked_version_files", lambda: [])
     monkeypatch.setattr(
         guard,
         "untracked_version_files",
