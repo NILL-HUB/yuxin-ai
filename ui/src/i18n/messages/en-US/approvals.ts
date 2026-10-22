@@ -29,6 +29,9 @@ export default {
   cancelSuccess: 'Cancelled',
   highlightHint: 'Opened from a push notification',
   // ---- Status tabs & history ----
+  toolNames: {
+    proactiveAction: "Xiaoyu's suggestion",
+  },
   tabs: {
     pending: 'Pending',
     proactive: "Xiaoyu's updates",

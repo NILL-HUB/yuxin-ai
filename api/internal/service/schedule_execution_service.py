@@ -624,6 +624,18 @@ end
             self._publish_failure_streak(task, consecutive)
         if consecutive >= _MAX_CONSECUTIVE_FAILURES:
             self.update(task, enabled=False, status="paused")
+            # 预执行：停用后准备「重新启用」方案，用户确认后由小钰执行
+            try:
+                from app.http.app import injector
+                from internal.service.proactive_action_service import (
+                    ProactiveActionService,
+                )
+
+                injector.get(ProactiveActionService).prepare_schedule_reenable(
+                    task.account_id, task.id
+                )
+            except Exception:
+                logger.warning("准备重新启用方案失败（不影响停用）", exc_info=True)
 
     def _report_device_offline(self, task: ScheduleTask) -> None:
         """任务因设备离线失败时提醒一次（日级幂等，不扫描所有离线设备）。"""

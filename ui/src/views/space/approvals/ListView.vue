@@ -262,7 +262,7 @@
         >
           <template #title>
             <div class="flex flex-wrap items-center gap-2">
-              <span class="font-medium text-primary">{{ item.tool_name }}</span>
+              <span class="font-medium text-primary">{{ toolLabel(item.tool_name) }}</span>
               <AppTag :variant="riskVariant(item.risk_level)">{{ riskLabel(item.risk_level) }}</AppTag>
               <AppTag v-if="item.status !== 'pending'" :variant="statusVariant(item.status)">
                 {{ statusLabel(item.status) }}
@@ -602,6 +602,13 @@ const levelDescription = computed(() => {
   }[proactivityLevel.value]
   return t(`approvals.proactiveFeed.levels.${suffix}`)
 })
+
+const toolLabel = (name: string) => {
+  if (name === 'proactive_action') {
+    return t('approvals.toolNames.proactiveAction')
+  }
+  return name
+}
 
 const kindLabel = (kind: string) => {
   const key = {

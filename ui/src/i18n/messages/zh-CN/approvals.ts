@@ -29,6 +29,9 @@ export default {
   cancelSuccess: '已取消',
   highlightHint: '来自推送的待审批',
   // ---- 状态标签页与历史 ----
+  toolNames: {
+    proactiveAction: '小钰建议操作',
+  },
   tabs: {
     pending: '待处理',
     proactive: '小钰动态',

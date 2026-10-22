@@ -267,6 +267,18 @@ class ToolConfirmationService(BaseService):
         confirmation = self._get_owned_confirmation(confirmation_id, account)
         self._dispatch_lifecycle_event("tool.confirmed", confirmation, account)
         notify_confirmation_resolved(confirmation, status="confirmed")
+        # 预执行动作：确认后由小钰代劳（当前仅低风险、可回滚动作）
+        if confirmation.tool_name == "proactive_action":
+            try:
+                from internal.service.proactive_action_service import (
+                    ProactiveActionService,
+                )
+
+                ProactiveActionService(db=self.db).execute(confirmation)
+            except Exception:
+                logger.warning("预执行动作执行失败（不影响确认）", exc_info=True)
+            # execute 内部 auto_commit 会 detach 实例，重新查询供路由层序列化
+            confirmation = self._get_owned_confirmation(confirmation_id, account)
         # 阶段 2 轨道（默认惰性）：挂起态确认后尝试续跑。未启用/未挂起/异常都跳过，
         # 不影响确认本身；与现有「Agent 阻塞等待」并存时由双保险杜绝重复执行。
         try:
