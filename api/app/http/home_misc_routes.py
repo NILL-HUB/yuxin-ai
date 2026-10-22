@@ -480,6 +480,42 @@ def register_routes(quart_app):
             }
         )
 
+    # =========================================================
+    # 长期目标（P1-7 用户可见入口）
+    # =========================================================
+
+    def _serialize_goal(goal) -> dict:
+        return {
+            "id": str(goal.id),
+            "title": goal.title,
+            "description": goal.description or "",
+            "status": goal.status,
+            "target_date": goal.target_date.isoformat() if goal.target_date else None,
+            "last_progress_at": (
+                goal.last_progress_at.isoformat() if goal.last_progress_at else None
+            ),
+            "created_at": goal.created_at.isoformat() if goal.created_at else None,
+        }
+
+    @quart_app.get("/goals")
+    async def async_list_goals() -> Response:
+        """当前用户的长期目标列表。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.user_goal_service import UserGoalService
+
+        status = request.args.get("status") or None
+        try:
+            limit = int(request.args.get("limit") or 20)
+        except (TypeError, ValueError):
+            limit = 20
+        goals = await _to_thread(
+            _get_service(UserGoalService).list_goals, account.id, status, limit
+        )
+        return _ok({"list": [_serialize_goal(goal) for goal in goals]})
+
     @quart_app.get("/proactive-feed/trust-stats")
     async def async_proactive_trust_stats() -> Response:
         """信任账本可视化：近 N 天有用/没用计数。"""

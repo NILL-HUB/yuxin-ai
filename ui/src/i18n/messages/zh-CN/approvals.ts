@@ -63,6 +63,8 @@ export default {
     needDecision: '需要决定',
     goHandle: '去处理',
     gotIt: '知道了',
+    goalsTitle: '长期目标',
+    goalsCount: '{count} 个进行中',
     scope: {
       pending: '未处理',
       processed: '已处理',

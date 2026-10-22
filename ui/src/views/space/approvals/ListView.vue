@@ -135,6 +135,33 @@
           </a-radio>
         </a-radio-group>
       </div>
+      <!-- 长期目标：用户可见入口（P1-7） -->
+      <div
+        v-if="activeStatus === 'proactive' && goals.length"
+        class="mb-3 rounded-xl border border-border-c/60 bg-surface/60 px-4 py-3"
+      >
+        <div class="mb-2 flex items-center justify-between">
+          <span class="text-sm font-medium text-text">
+            {{ t('approvals.proactiveFeed.goalsTitle') }}
+          </span>
+          <span class="text-xs text-muted">
+            {{ t('approvals.proactiveFeed.goalsCount', { count: goals.length }) }}
+          </span>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <div
+            v-for="goal in goals.slice(0, 3)"
+            :key="goal.id"
+            class="flex items-center justify-between gap-3 text-sm"
+          >
+            <span class="truncate text-text">{{ goal.title }}</span>
+            <span class="shrink-0 text-xs text-subtle">
+              {{ (goal.last_progress_at || goal.created_at || '').slice(0, 10) }}
+            </span>
+          </div>
+        </div>
+      </div>
+
       <!-- 小钰动态（N1）：主动产出的统一着陆面，每条带「为什么找你」 -->
       <div v-if="activeStatus === 'proactive'" class="flex flex-col gap-3">
         <AppEmpty
@@ -386,6 +413,7 @@ import {
   type ProactiveFeedItem,
   type ProactivityLevel,
 } from '@/services/proactive-feed'
+import { listGoals, type UserGoalItem } from '@/services/goals'
 import AppPageScroll from '@/components/AppPageScroll.vue'
 
 const { t } = useI18n()
@@ -401,6 +429,7 @@ const quietEnd = ref(8)
 const autoAdjust = ref(true)
 const feedScope = ref<'pending' | 'processed'>('pending')
 const trustStats = ref<{ days: number; useful: number; not_useful: number } | null>(null)
+const goals = ref<UserGoalItem[]>([])
 const activeProfile = ref<{
   days: number
   samples: number
@@ -501,6 +530,15 @@ const load = async () => {
     )
   } finally {
     loading.value = false
+  }
+}
+
+const loadGoals = async () => {
+  try {
+    const resp = await listGoals({ status: 'active', limit: 5 })
+    goals.value = resp.data.list || []
+  } catch {
+    goals.value = []
   }
 }
 
@@ -798,6 +836,7 @@ onMounted(() => {
   const q = String(route.query.confirmation_id || '').trim()
   if (q) highlightedId.value = q
   void loadProactivitySettings()
+  void loadGoals()
   void load()
   void loadSmsNotify()
   startAutoRefresh()

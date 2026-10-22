@@ -63,6 +63,8 @@ export default {
     needDecision: 'Needs decision',
     goHandle: 'Handle',
     gotIt: 'Got it',
+    goalsTitle: 'Long-term goals',
+    goalsCount: '{count} active',
     scope: {
       pending: 'Unprocessed',
       processed: 'Processed',
