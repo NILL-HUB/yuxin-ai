@@ -247,20 +247,50 @@ class ProactiveFeedService(BaseService):
             ],
         }
 
-    def admin_stats(self, days: int = 7) -> dict:
-        """P3-13 影子模式全局视图（admin）：决策分布 / 影子占比 / 活跃用户。"""
+    def stats(self, account_id=None, days: int = 7) -> dict:
+        """决策统计（单一权威，两个语义视图）。
+
+        - ``account_id`` 非空：用户视图——共判断多少次、展示多少、静默多少；
+        - ``account_id`` 为空：全局视图（admin）——决策分布、影子数、活跃用户、类型分布。
+
+        底层聚合 SQL 只有一份，差别仅在是否附加 owner 过滤与返回字段。
+        """
         from sqlalchemy import text
 
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(days, 1))
+        params: dict = {"cutoff": cutoff}
+        where = "created_at >= :cutoff"
+        if account_id is not None:
+            where += " AND owner_account_id = CAST(:account_id AS uuid)"
+            params["account_id"] = str(account_id)
+
+        scope = "user" if account_id is not None else "admin"
         try:
             decision_rows = self.db.session.execute(
                 text(
                     "SELECT COALESCE(payload->>'decision', 'unknown') AS decision, "
-                    "count(*) AS cnt FROM proactive_feed "
-                    "WHERE created_at >= :cutoff GROUP BY 1"
+                    f"count(*) AS cnt FROM proactive_feed WHERE {where} GROUP BY 1"
                 ),
-                {"cutoff": cutoff},
+                params,
             ).fetchall()
+        except Exception:
+            return {"scope": scope, "days": days, "total": 0, "by_decision": {}}
+
+        by_decision = {str(row[0]): int(row[1] or 0) for row in decision_rows}
+        total = sum(by_decision.values())
+
+        if account_id is not None:
+            silent = by_decision.get("silent", 0)
+            return {
+                "scope": "user",
+                "days": days,
+                "total": total,
+                "shown": max(total - silent, 0),
+                "silent": silent,
+                "by_decision": by_decision,
+            }
+
+        try:
             shadow = self.db.session.execute(
                 text(
                     "SELECT count(*) FROM proactive_feed "
@@ -283,42 +313,18 @@ class ProactiveFeedService(BaseService):
                 {"cutoff": cutoff},
             ).fetchall()
         except Exception:
-            return {"days": days, "total": 0, "by_decision": {}, "shadow": 0, "active_users": 0, "by_kind": []}
+            shadow, users, kind_rows = 0, 0, []
 
-        by_decision = {str(row[0]): int(row[1] or 0) for row in decision_rows}
         return {
+            "scope": "admin",
             "days": days,
-            "total": sum(by_decision.values()),
+            "total": total,
             "by_decision": by_decision,
             "shadow": int(shadow),
             "active_users": int(users),
             "by_kind": [
                 {"kind": str(row[0]), "count": int(row[1] or 0)} for row in kind_rows
             ],
-        }
-
-    def decision_stats(self, account_id, days: int = 7) -> dict:
-        """影子模式统计：近 N 天决策分布（含 silent），用于放开档位前评估。"""
-        from sqlalchemy import text
-
-        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(days, 1))
-        try:
-            rows = self.db.session.execute(
-                text(
-                    "SELECT COALESCE(payload->>'decision', 'unknown') AS decision, "
-                    "count(*) AS cnt FROM proactive_feed "
-                    "WHERE owner_account_id = CAST(:account_id AS uuid) "
-                    "AND created_at >= :cutoff GROUP BY 1"
-                ),
-                {"account_id": str(account_id), "cutoff": cutoff},
-            ).fetchall()
-        except Exception:
-            return {"days": days, "total": 0, "by_decision": {}}
-        by_decision = {str(row[0]): int(row[1] or 0) for row in rows}
-        return {
-            "days": days,
-            "total": sum(by_decision.values()),
-            "by_decision": by_decision,
         }
 
     def mark_read(self, account_id, item_id) -> ProactiveFeedItem:

@@ -167,3 +167,37 @@ class TestMarkRead:
         service.mark_read("a", "id")
 
         service.update.assert_not_called()
+
+
+class TestStats:
+    def test_user_scope_splits_shown_and_silent(self):
+        service = _service()
+        service.db.session.execute.return_value.fetchall.return_value = [
+            ("feed", 3),
+            ("silent", 2),
+            ("confirm", 1),
+        ]
+
+        result = service.stats(account_id="a", days=7)
+
+        assert result["scope"] == "user"
+        assert result["total"] == 6
+        assert result["silent"] == 2
+        assert result["shown"] == 4
+
+    def test_admin_scope_returns_global_fields(self):
+        service = _service()
+        service.db.session.execute.side_effect = [
+            MagicMock(fetchall=lambda: [("feed", 3)]),
+            MagicMock(scalar=lambda: 1),
+            MagicMock(scalar=lambda: 2),
+            MagicMock(fetchall=lambda: [("schedule_result", 3)]),
+        ]
+
+        result = service.stats(None, days=7)
+
+        assert result["scope"] == "admin"
+        assert result["total"] == 3
+        assert result["shadow"] == 1
+        assert result["active_users"] == 2
+        assert result["by_kind"][0]["kind"] == "schedule_result"

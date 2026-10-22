@@ -2073,6 +2073,6 @@ def register_routes(quart_app):
         except (TypeError, ValueError):
             days = 7
         stats = await a._to_thread(
-            a._get_service(ProactiveFeedService).admin_stats, days
+            a._get_service(ProactiveFeedService).stats, None, days
         )
         return a._ok(stats)

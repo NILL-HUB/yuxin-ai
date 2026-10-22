@@ -531,9 +531,9 @@ def register_routes(quart_app):
         )
         return _ok(stats)
 
-    @quart_app.get("/proactive-feed/decision-stats")
-    async def async_proactive_decision_stats() -> Response:
-        """影子模式统计：近 N 天决策分布（含 silent）。"""
+    @quart_app.get("/proactive-feed/stats")
+    async def async_proactive_stats() -> Response:
+        """用户视图：近 N 天小钰共判断多少次、展示多少、静默多少。"""
         account, err = await _resolve_account()
         if err is not None:
             return err
@@ -542,7 +542,7 @@ def register_routes(quart_app):
 
         days = _int_arg("days", 7)
         stats = await _to_thread(
-            _get_service(ProactiveFeedService).decision_stats, account.id, days
+            _get_service(ProactiveFeedService).stats, account.id, days
         )
         return _ok(stats)
 
