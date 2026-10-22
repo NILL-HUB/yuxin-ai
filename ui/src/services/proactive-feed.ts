@@ -96,3 +96,19 @@ export const getProactiveTrustStats = (days = 30) => {
     params: { days },
   })
 }
+
+
+export interface ProactiveStats {
+  scope: 'user'
+  days: number
+  total: number
+  shown: number
+  silent: number
+  by_decision: Record<string, number>
+}
+
+export const getProactiveStats = (days = 7) => {
+  return get<BaseResponse<ProactiveStats>>('/proactive-feed/stats', {
+    params: { days },
+  })
+}

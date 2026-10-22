@@ -68,6 +68,7 @@ export default {
     gotIt: 'Got it',
     goalsTitle: 'Long-term goals',
     goalsCount: '{count} active',
+    statsLine: 'Last {days} days: {total} decisions, {shown} shown',
     scope: {
       pending: 'Unprocessed',
       processed: 'Processed',

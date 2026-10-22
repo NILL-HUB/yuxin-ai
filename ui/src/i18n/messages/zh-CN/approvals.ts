@@ -68,6 +68,7 @@ export default {
     gotIt: '知道了',
     goalsTitle: '长期目标',
     goalsCount: '{count} 个进行中',
+    statsLine: '近 {days} 天小钰判断 {total} 次，向你展示 {shown} 条',
     scope: {
       pending: '未处理',
       processed: '已处理',

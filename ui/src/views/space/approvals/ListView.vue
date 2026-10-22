@@ -101,6 +101,16 @@
         </div>
       </div>
 
+      <div
+        v-if="proactiveStats && proactiveStats.total > 0"
+        class="text-xs text-subtle"
+      >
+        {{ t('approvals.proactiveFeed.statsLine', {
+          days: proactiveStats.days,
+          total: proactiveStats.total,
+          shown: proactiveStats.shown,
+        }) }}
+      </div>
       <div class="flex flex-wrap items-center gap-x-1 text-xs text-subtle">
         <span>{{ levelDescription }}</span>
         <span v-if="trustStats && (trustStats.useful || trustStats.not_useful)">
@@ -406,6 +416,7 @@ import type { ToolConfirmation } from '@/models/tool-confirmation'
 import {
   feedbackProactiveFeed,
   getProactiveSettings,
+  getProactiveStats,
   getProactiveTrustStats,
   listProactiveFeed,
   markProactiveFeedRead,
@@ -429,6 +440,7 @@ const quietEnd = ref(8)
 const autoAdjust = ref(true)
 const feedScope = ref<'pending' | 'processed'>('pending')
 const trustStats = ref<{ days: number; useful: number; not_useful: number } | null>(null)
+const proactiveStats = ref<{ days: number; total: number; shown: number } | null>(null)
 const goals = ref<UserGoalItem[]>([])
 const activeProfile = ref<{
   days: number
@@ -544,10 +556,14 @@ const loadGoals = async () => {
 
 const loadProactivitySettings = async () => {
   try {
-    const [resp, trust] = await Promise.all([
+    const [resp, trust, stats] = await Promise.all([
       getProactiveSettings(),
       getProactiveTrustStats(30).catch(() => null),
+      getProactiveStats(7).catch(() => null),
     ])
+    proactiveStats.value = stats?.data
+      ? { days: stats.data.days, total: stats.data.total, shown: stats.data.shown }
+      : null
     trustStats.value = trust?.data
       ? { days: trust.data.days, useful: trust.data.useful, not_useful: trust.data.not_useful }
       : null
