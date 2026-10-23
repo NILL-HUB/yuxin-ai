@@ -3,18 +3,30 @@ import math
 from uuid import UUID
 
 from internal.entity.agent_entity import normalize_agent_metadata
-from internal.exception import NotFoundException
+from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.lib.helper import datetime_to_timestamp, escape_like_pattern
-from internal.model.admin import AdminUser
+from internal.model.admin import AdminUser, AuditLog
 from internal.model.app import App
 
 logger = logging.getLogger(__name__)
+
+# 系统内置应用保护提示：解除路径是 API + 超管 + 必填原因 + 审计，
+# 刻意不做成界面按钮，避免「一键解除」降低误操作门槛。
+_SYSTEM_APP_GUARD_MESSAGE = (
+    "系统内置应用，禁止修改或删除；如确需调整，请由超级管理员调用 "
+    "PUT /admin/apps/<id>/system-protection 解除保护（需填写原因，操作会写入审计日志）"
+)
 
 
 class AdminAppService:
     def __init__(self, session=None):
         self.session = session or db.session
+
+    @staticmethod
+    def _ensure_not_system(app: App, *, action: str = "修改") -> None:
+        if getattr(app, "is_system", False):
+            raise FailException(f"系统内置应用禁止{action}：{app.name}")
 
     def list_apps(self, *, search: str = "", status: str = "all", current_page: int = 1, page_size: int = 20) -> dict[str, object]:
         current_page = max(int(current_page or 1), 1)
@@ -53,6 +65,7 @@ class AdminAppService:
         app = self.session.query(App).filter(App.id == app_id).one_or_none()
         if app is None:
             raise NotFoundException("应用不存在")
+        self._ensure_not_system(app, action="修改")
         if status is not None:
             app.status = status
         if is_public is not None:
@@ -66,6 +79,7 @@ class AdminAppService:
         app = self.session.query(App).filter(App.id == app_id).one_or_none()
         if app is None:
             raise NotFoundException("应用不存在")
+        self._ensure_not_system(app, action="下架")
         app.status = "offline"
         app.is_public = False
         self.session.commit()
@@ -79,6 +93,9 @@ class AdminAppService:
                 app = self.session.query(App).filter(App.id == app_id).one_or_none()
                 if app is None:
                     failed.append({"id": str(app_id), "reason": "应用不存在"})
+                    continue
+                if getattr(app, "is_system", False):
+                    failed.append({"id": str(app_id), "reason": "系统内置应用，禁止下架"})
                     continue
                 app.status = "offline"
                 app.is_public = False
@@ -100,6 +117,9 @@ class AdminAppService:
                 if app is None:
                     failed.append({"id": str(app_id), "reason": "应用不存在"})
                     continue
+                if getattr(app, "is_system", False):
+                    failed.append({"id": str(app_id), "reason": "系统内置应用，禁止删除"})
+                    continue
                 deleted = RecycleBinService().delete_resource(
                     resource_type="app",
                     resource_id=app.id,
@@ -116,6 +136,47 @@ class AdminAppService:
                 logger.warning("批量删除应用失败: app_id=%s, error=%s", app_id, e)
                 failed.append({"id": str(app_id), "reason": str(e)})
         return {"succeeded": succeeded, "failed": failed}
+
+    def set_system_protection(
+        self,
+        app_id: UUID,
+        enabled: bool,
+        *,
+        admin_user_id,
+        reason: str,
+    ) -> dict[str, object]:
+        """解除/恢复系统内置保护（唯一的绕行口，必须写审计）。
+
+        设计取舍：这个入口**不做成界面按钮**——解除保护本身是高风险动作，
+        要求「超级管理员 + API 调用 + 必填原因」三重门槛，并落审计日志，
+        保证真要做的时候是深思熟虑的操作而不是顺手一点。
+        """
+        normalized_reason = str(reason or "").strip()
+        if not normalized_reason:
+            raise FailException("解除/恢复系统保护必须填写原因（将写入审计日志）")
+        app = self.session.query(App).filter(App.id == app_id).one_or_none()
+        if app is None:
+            raise NotFoundException("应用不存在")
+        before = bool(getattr(app, "is_system", False))
+        after = bool(enabled)
+        if before == after:
+            return self._serialize_app(app)
+
+        app.is_system = after
+        self.session.add(AuditLog(
+            admin_user_id=admin_user_id,
+            action="app.system_protection.disable" if not after else "app.system_protection.enable",
+            resource_type="app",
+            resource_id=str(app.id),
+            before_data={"is_system": before},
+            after_data={"is_system": after, "reason": normalized_reason, "app_name": app.name},
+        ))
+        self.session.commit()
+        logger.info(
+            "系统内置保护变更 app=%s(%s) %s->%s by=%s reason=%s",
+            app.id, app.name, before, after, admin_user_id, normalized_reason,
+        )
+        return self._serialize_app(app)
 
     def _resolve_creator_name(self, created_by_admin) -> str:
         """根据创建管理员 id 解析展示名（平台级资源归属显示为创建者）"""
@@ -135,6 +196,7 @@ class AdminAppService:
             "status": app.status,
             "app_type": app.app_type,
             "is_public": app.is_public,
+            "is_system": bool(getattr(app, "is_system", False)),
             "agent_metadata": app.normalized_agent_metadata,
             "debug_conversation_id": str(app.debug_conversation_id) if app.debug_conversation_id else None,
             "creator_name": self._resolve_creator_name(app.created_by_admin),

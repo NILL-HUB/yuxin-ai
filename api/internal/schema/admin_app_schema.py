@@ -34,6 +34,7 @@ class AdminAppResp(Schema):
     status = fields.String()
     app_type = fields.String()
     is_public = fields.Boolean()
+    is_system = fields.Boolean(dump_default=False)
     agent_metadata = fields.Dict()
     debug_conversation_id = fields.String(allow_none=True)
     creator_name = fields.String(dump_default="")

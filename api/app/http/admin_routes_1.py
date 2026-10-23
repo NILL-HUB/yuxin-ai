@@ -89,6 +89,45 @@ def register_routes(quart_app):
         await a._to_thread(a._get_service(AdminAppService).offline_app, app_id)
         return a._ok_msg("下架应用成功")
 
+    @quart_app.put("/admin/apps/<uuid:app_id>/system-protection")
+    async def admin_app_system_protection(app_id):
+        """解除/恢复系统内置应用保护。
+
+        唯一的绕行口，刻意设三重门槛：仅超级管理员 + 必须填原因 + 写审计日志。
+        不提供界面按钮（前端只读展示「系统内置」标签），避免被顺手解除。
+        """
+        from app.http import asgi_app as a
+
+        from internal.core.rbac import SUPER_ADMIN_ROLE_CODE
+
+        admin, err = await a._resolve_admin_permission(None)
+        if err is not None:
+            return err
+        roles = set((admin or {}).get("roles") or [])
+        if SUPER_ADMIN_ROLE_CODE not in roles:
+            return a._err("forbidden", "仅超级管理员可操作系统内置保护", 403)
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        enabled = payload.get("enabled")
+        reason = str(payload.get("reason") or "").strip()
+        if not isinstance(enabled, bool) or not reason:
+            return a._err(
+                "invalid_request",
+                "enabled 必须为布尔值，且必须填写原因（将写入审计日志）",
+                400,
+            )
+
+        from internal.service.admin_app_service import AdminAppService
+
+        result = await a._to_thread(
+            a._get_service(AdminAppService).set_system_protection,
+            app_id,
+            enabled,
+            admin_user_id=admin.get("id"),
+            reason=reason,
+        )
+        return a._ok(result)
+
     @quart_app.post("/admin/apps/batch/offline")
     async def admin_app_batch_offline():
         from app.http import asgi_app as a

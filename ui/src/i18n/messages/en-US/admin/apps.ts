@@ -18,6 +18,8 @@ export default  {
       actions: 'Actions',
       viewDetail: 'View Detail',
       editBasic: 'Edit Basic Info',
+      systemTag: 'System Built-in',
+      systemLockHint: 'System built-in app (e.g. the assistant identity anchor) is locked against edits and deletion; to change it, a super admin must release protection via the system-protection API',
       editBasicTitle: 'Edit App Basic Info',
       createButton: 'Create App',
       createSuccess: 'App created successfully',

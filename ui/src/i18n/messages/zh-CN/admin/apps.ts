@@ -17,6 +17,8 @@ export default  {
       actions: '操作',
       viewDetail: '查看详情',
       editBasic: '编辑基本信息',
+      systemTag: '系统内置',
+      systemLockHint: '系统内置应用（如首页助手身份载体），已锁定不可修改或删除；如确需调整，请由超级管理员通过 system-protection 接口解除保护',
       editBasicTitle: '编辑应用基本信息',
       createButton: '创建应用',
       createSuccess: '应用创建成功',

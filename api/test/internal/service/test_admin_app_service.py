@@ -98,3 +98,83 @@ def test_update_app_should_normalize_phase2_agent_metadata_fields():
         "enabled": False,
     }
     assert result["agent_metadata"]["primary_pool"] == "customer_support"
+
+
+class TestSystemAppProtection:
+    def test_update_app_rejects_system_app(self):
+        from internal.exception import FailException
+        import pytest
+
+        app = _app(is_system=True)
+        service = AdminAppService(session=_SessionStub(app))
+
+        with pytest.raises(FailException) as exc_info:
+            service.update_app(app.id, status="offline")
+
+        assert "系统内置" in str(exc_info.value)
+
+    def test_offline_app_rejects_system_app(self):
+        from internal.exception import FailException
+        import pytest
+
+        app = _app(is_system=True)
+        service = AdminAppService(session=_SessionStub(app))
+
+        with pytest.raises(FailException):
+            service.offline_app(app.id)
+
+    def test_batch_delete_reports_system_app_as_failed(self, monkeypatch):
+        from internal.service.recycle_bin_service import RecycleBinService
+
+        def _must_not_delete(self, **_kwargs):
+            raise AssertionError("系统内置应用不得进入删除链路")
+
+        monkeypatch.setattr(RecycleBinService, "delete_resource", _must_not_delete)
+
+        app = _app(is_system=True)
+        service = AdminAppService(session=_SessionStub(app))
+
+        result = service.batch_delete_apps([app.id])
+
+        assert result["succeeded"] == []
+        assert result["failed"][0]["reason"] == "系统内置应用，禁止删除"
+
+    def test_set_system_protection_toggles_and_writes_audit(self):
+        app = _app(is_system=True)
+        added = []
+
+        class _AuditSession(_SessionStub):
+            def add(self, item):
+                added.append(item)
+
+        session = _AuditSession(app)
+        service = AdminAppService(session=session)
+
+        result = service.set_system_protection(
+            app.id, False, admin_user_id=uuid4(), reason="需要临时调整锚点应用"
+        )
+
+        assert result["is_system"] is False
+        assert app.is_system is False
+        assert session.committed is True
+        assert len(added) == 1
+        audit = added[0]
+        assert audit.action == "app.system_protection.disable"
+        assert "需要临时调整锚点应用" in audit.after_data["reason"]
+
+    def test_set_system_protection_requires_reason(self):
+        from internal.exception import FailException
+        import pytest
+
+        app = _app(is_system=True)
+        service = AdminAppService(session=_SessionStub(app))
+
+        with pytest.raises(FailException):
+            service.set_system_protection(app.id, False, admin_user_id=uuid4(), reason="  ")
+
+    def test_serialize_app_exposes_is_system(self):
+        service = AdminAppService(session=_SessionStub(_app(is_system=True)))
+
+        result = service.get_app(uuid4())
+
+        assert result["is_system"] is True

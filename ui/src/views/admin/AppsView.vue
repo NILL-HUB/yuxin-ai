@@ -36,9 +36,10 @@ const filters = ref({
 })
 const keyword = ref('')
 const selectedIds = ref<Set<string>>(new Set())
-const allSelected = computed(
-  () => apps.value.length > 0 && apps.value.every((a) => selectedIds.value.has(a.id)),
-)
+const allSelected = computed(() => {
+  const selectable = apps.value.filter((a) => !a.is_system)
+  return selectable.length > 0 && selectable.every((a) => selectedIds.value.has(a.id))
+})
 const selectedCount = computed(() => selectedIds.value.size)
 
 const modalVisible = ref(false)
@@ -233,7 +234,10 @@ const toggleSelectAll = () => {
   if (allSelected.value) {
     selectedIds.value = new Set()
   } else {
-    selectedIds.value = new Set(apps.value.map((a) => a.id))
+    // 系统内置应用不可选：批量下架/删除对它们必然失败，源头就不给勾选
+    selectedIds.value = new Set(
+      apps.value.filter((a) => !a.is_system).map((a) => a.id),
+    )
   }
 }
 
@@ -439,6 +443,8 @@ onMounted(() => {
         >
           <a-checkbox
             :model-value="selectedIds.has(app.id)"
+            :disabled="app.is_system"
+            :title="app.is_system ? t('admin.apps.systemLockHint') : undefined"
             class="mt-5 shrink-0"
             @change="toggleSelect(app.id)"
           />
@@ -462,7 +468,12 @@ onMounted(() => {
                 >🤖</span
               >
               <div>
-                <h2 class="text-base font-semibold text-gray-900">{{ app.name }}</h2>
+                <h2 class="flex items-center gap-2 text-base font-semibold text-gray-900">
+                  {{ app.name }}
+                  <a-tag v-if="app.is_system" color="red" size="small">
+                    {{ t('admin.apps.systemTag') }}
+                  </a-tag>
+                </h2>
                 <p class="font-mono text-xs text-gray-400">{{ app.id }}</p>
               </div>
             </div>
@@ -524,6 +535,8 @@ onMounted(() => {
               v-if="canUpdate"
               type="primary"
               size="small"
+              :disabled="app.is_system"
+              :title="app.is_system ? t('admin.apps.systemLockHint') : undefined"
               :data-testid="`app-edit-${app.id}`"
               @click="openEditBasic(app)"
             >
@@ -533,6 +546,8 @@ onMounted(() => {
               v-if="canDelete"
               size="small"
               status="danger"
+              :disabled="app.is_system"
+              :title="app.is_system ? t('admin.apps.systemLockHint') : undefined"
               :data-testid="`app-delete-${app.id}`"
               @click="handleDelete(app)"
             >

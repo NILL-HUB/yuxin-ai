@@ -24,6 +24,7 @@ export type AdminAppRecord = {
   status?: string
   app_type?: string
   is_public?: boolean
+  is_system?: boolean
   account_id?: string
   creator_name?: string
   agent_metadata?: AgentMetadata

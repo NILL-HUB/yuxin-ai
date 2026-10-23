@@ -57,6 +57,9 @@ class App(Base):
     status = Column(String(255), nullable=False, server_default=text("''::character varying"))  # 应用状态
     app_type = Column(String(32), nullable=False, server_default=text("'chatbot'::character varying"))  # 应用类型
     is_public = Column(Boolean, nullable=False, server_default=text("false"))  # 是否公开到广场
+    # 系统内置应用（如首页助手「小钰」的身份锚点）：禁止管理员修改/删除，
+    # 解除保护须由超级管理员显式操作并写审计（admin_app_service）。
+    is_system = Column(Boolean, nullable=False, server_default=text("false"))
     tags = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 应用标签列表
     agent_metadata = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     published_at = Column(DateTime, nullable=True)  # 发布到广场的时间
