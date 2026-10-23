@@ -177,6 +177,26 @@ class RecycleBinService:
             "资源进入回收站 type=%s id=%s key=%s retention=%s天",
             resource_type, resource_id, resource_key, retention_days,
         )
+        # B-7 单槽撤销：用户侧 agent 删除登记撤销（补偿=回收站恢复）。
+        # admin_agent 条目用户端不可恢复（_check_user_owned 只认 user/agent），不登记。
+        if deleted_by_type == "agent" and deleted_by:
+            try:
+                from internal.service.agent_undo_service import AgentUndoService
+
+                AgentUndoService(db=db).register(
+                    deleted_by,
+                    action_type="recycle_delete",
+                    target_type="recycle_bin",
+                    target_id=str(item.id),
+                    summary=f"删除了「{resource_name or resource_key or resource_type}」",
+                    before_snapshot={
+                        "recycle_item_id": item.id,
+                        "resource_type": resource_type,
+                    },
+                    compensation={"kind": "restore_recycle_item"},
+                )
+            except Exception:
+                logger.warning("删除撤销槽位登记失败（不影响删除）", exc_info=True)
         return True
 
     def list_items(
@@ -773,6 +793,25 @@ class RecycleBinService:
                 "本机文件删除已记录到平台回收站 count=%s by=%s type=%s",
                 len(created_ids), deleted_by, deleted_by_type,
             )
+            # B-7 单槽撤销：整批登记（补偿=逐项恢复）；恢复 os_file 需删除设备在线
+            if deleted_by and deleted_by_type == "agent":
+                try:
+                    from internal.service.agent_undo_service import AgentUndoService
+
+                    AgentUndoService(db=db).register(
+                        deleted_by,
+                        action_type="recycle_delete_batch",
+                        target_type="recycle_bin",
+                        target_id=str(created_ids[0]),
+                        summary=f"删除了 {len(created_ids)} 个本机文件",
+                        before_snapshot={"count": len(created_ids)},
+                        compensation={
+                            "kind": "restore_recycle_items",
+                            "ids": [int(_id) for _id in created_ids if _id is not None],
+                        },
+                    )
+                except Exception:
+                    logger.warning("本机文件删除撤销登记失败（不影响删除）", exc_info=True)
         return created_ids
 
     def mark_os_file_restored(self, entry_ids: list[str], *, remark: str = "已由 agent 恢复") -> int:

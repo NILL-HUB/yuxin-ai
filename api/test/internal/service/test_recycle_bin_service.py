@@ -226,6 +226,14 @@ def test_purge_expired_keeps_pending_when_purge_fails(monkeypatch):
         def filter(self, *_a):
             return self
 
+        def update(self, values, synchronize_session=False):
+            # 对齐生产实现：_persist_status 走按主键的 SQL UPDATE，
+            # 桩在此把值应用到内存记录上，用例才能断言状态与备注。
+            for rec in self.records.values():
+                for key, value in values.items():
+                    setattr(rec, key, value)
+            return len(self.records)
+
         def all(self):
             return list(self.records.values())
 
@@ -264,6 +272,14 @@ def test_purge_expired_marks_expired_when_purge_succeeds(monkeypatch):
 
         def filter(self, *_a):
             return self
+
+        def update(self, values, synchronize_session=False):
+            # 对齐生产实现：_persist_status 走按主键的 SQL UPDATE，
+            # 桩在此把值应用到内存记录上，用例才能断言状态与备注。
+            for rec in self.records.values():
+                for key, value in values.items():
+                    setattr(rec, key, value)
+            return len(self.records)
 
         def all(self):
             return list(self.records.values())
@@ -607,3 +623,107 @@ def test_record_os_file_deletion_stores_safe_root_and_recycle_root(monkeypatch):
     assert created[0].snapshot["safe_root"] == r"C:\Users\Administrator"
     assert created[1].snapshot["safe_root"] == "/home/nill"
 
+
+
+class _WriteSession:
+    def __init__(self):
+        self.added = []
+        self.commits = 0
+
+    def add(self, item):
+        self.added.append(item)
+
+    def flush(self):
+        pass
+
+    def commit(self):
+        self.commits += 1
+
+    def query(self, *_args):
+        return _Query()
+
+
+def _patch_delete_write_path(monkeypatch):
+    session = _WriteSession()
+    monkeypatch.setattr(
+        recycle_bin_service, "db", SimpleNamespace(session=session)
+    )
+    monkeypatch.setattr(
+        recycle_bin_service, "snapshot_resource", lambda *_a, **_k: {"snapshot": True}
+    )
+    monkeypatch.setattr(
+        recycle_bin_service, "physical_delete_resource", lambda *_a, **_k: None
+    )
+    return session
+
+
+def _capture_undo_registers(monkeypatch):
+    calls = []
+
+    def _fake_register(self, account_id, **kwargs):
+        calls.append((str(account_id), kwargs))
+        return SimpleNamespace(id="undo-1")
+
+    monkeypatch.setattr(
+        "internal.service.agent_undo_service.AgentUndoService.register", _fake_register
+    )
+    return calls
+
+
+def test_delete_resource_agent_deletion_registers_undo(monkeypatch):
+    _patch_delete_write_path(monkeypatch)
+    calls = _capture_undo_registers(monkeypatch)
+
+    ok = RecycleBinService().delete_resource(
+        resource_type="knowledge_base",
+        resource_id="kb-1",
+        resource_key="kb-1",
+        resource_name="知识库A",
+        deleted_by="acc-1",
+        deleted_by_type="agent",
+        agent_id="app-1",
+    )
+
+    assert ok is True
+    assert calls and calls[0][0] == "acc-1"
+    kwargs = calls[0][1]
+    assert kwargs["action_type"] == "recycle_delete"
+    assert kwargs["target_type"] == "recycle_bin"
+    assert kwargs["compensation"] == {"kind": "restore_recycle_item"}
+    assert "知识库A" in kwargs["summary"]
+
+
+def test_delete_resource_user_deletion_does_not_register_undo(monkeypatch):
+    _patch_delete_write_path(monkeypatch)
+    calls = _capture_undo_registers(monkeypatch)
+
+    RecycleBinService().delete_resource(
+        resource_type="knowledge_base",
+        resource_id="kb-1",
+        resource_key="kb-1",
+        deleted_by="acc-1",
+        deleted_by_type="user",
+    )
+
+    assert calls == []
+
+
+def test_record_os_file_deletion_registers_batch_undo(monkeypatch):
+    _patch_delete_write_path(monkeypatch)
+    calls = _capture_undo_registers(monkeypatch)
+
+    ids = RecycleBinService().record_os_file_deletion(
+        entries=[
+            {"entry_id": "e1", "original_path": "D:\docs\a.docx"},
+            {"entry_id": "e2", "original_path": "D:\docs\b.xlsx"},
+        ],
+        deleted_by="acc-1",
+        deleted_by_type="agent",
+    )
+
+    assert len(ids) == 2
+    assert calls and calls[0][0] == "acc-1"
+    kwargs = calls[0][1]
+    assert kwargs["action_type"] == "recycle_delete_batch"
+    assert kwargs["compensation"]["kind"] == "restore_recycle_items"
+    assert kwargs["summary"].startswith("删除了 2 个本机文件")

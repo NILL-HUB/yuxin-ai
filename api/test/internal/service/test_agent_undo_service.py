@@ -120,3 +120,90 @@ def test_get_current_without_conversation_returns_latest_active():
     query.order_by.return_value.first.return_value = "entry"
 
     assert service.get_current("a", None) == "entry"
+
+
+class TestRecycleUndoHandlers:
+    def _entry(self, action_type="recycle_delete", target_id="7", compensation=None):
+        return SimpleNamespace(
+            id="e1", account_id="acc-1", action_type=action_type,
+            target_type="recycle_bin", target_id=target_id,
+            summary="删除了「周报.docx」", status=UNDO_ACTIVE, created_at=None,
+            compensation=compensation or {},
+        )
+
+    def test_single_delete_restores_recycle_item(self, monkeypatch):
+        from internal.service.recycle_bin_service import RecycleBinService
+
+        restored = []
+        monkeypatch.setattr(
+            RecycleBinService,
+            "restore_user_item",
+            lambda self, item_id, account_id, **_kw: restored.append((item_id, str(account_id)))
+            or SimpleNamespace(id=item_id),
+        )
+        service = _service()
+        entry = self._entry()
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert restored == [(7, "acc-1")]
+        assert result["ok"] is True
+        assert service.update.call_args.kwargs["status"] == UNDO_UNDONE
+
+    def test_device_mismatch_aborts_with_reason(self, monkeypatch):
+        from internal.exception import DeviceMismatchException
+        from internal.service.recycle_bin_service import RecycleBinService
+
+        monkeypatch.setattr(
+            RecycleBinService,
+            "restore_user_item",
+            lambda self, *_a, **_kw: (_ for _ in ()).throw(
+                DeviceMismatchException("删除设备与当前设备不一致")
+            ),
+        )
+        service = _service()
+        service.get_current = MagicMock(return_value=self._entry())
+
+        result = service.undo("acc-1", None)
+
+        assert result["ok"] is False
+        assert "设备不一致" in result["reason"]
+        assert service.update.call_args.kwargs["status"] == UNDO_INVALID
+
+    def test_batch_restore_reports_partial_failure(self, monkeypatch):
+        from internal.exception import ValidateErrorException
+        from internal.service.recycle_bin_service import RecycleBinService
+
+        calls = []
+
+        def _restore(self, item_id, account_id, **_kw):
+            calls.append(item_id)
+            if item_id == 2:
+                raise ValidateErrorException("该条目已恢复或已销毁，不能重复恢复")
+            return SimpleNamespace(id=item_id)
+
+        monkeypatch.setattr(RecycleBinService, "restore_user_item", _restore)
+        service = _service()
+        entry = self._entry(
+            action_type="recycle_delete_batch",
+            target_id="1",
+            compensation={"kind": "restore_recycle_items", "ids": [1, 2]},
+        )
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert calls == [1, 2]
+        assert result["ok"] is False
+        assert "部分恢复" in result["reason"]
+
+    def test_batch_without_ids_is_invalid(self):
+        service = _service()
+        entry = self._entry(action_type="recycle_delete_batch", compensation={})
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert result["ok"] is False
+        assert "缺少回收站条目信息" in result["reason"]

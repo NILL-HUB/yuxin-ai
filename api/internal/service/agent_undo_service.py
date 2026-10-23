@@ -205,7 +205,49 @@ class AgentUndoService(BaseService):
         self.update(task, enabled=False, status=previous_status)
         return True, f"已恢复定时任务「{task.name}」到启用前的状态"
 
+    def _undo_recycle_delete(self, entry: AgentUndoEntry):
+        return self._restore_recycle_items([str(entry.target_id)], entry.account_id)
+
+    def _undo_recycle_delete_batch(self, entry: AgentUndoEntry):
+        ids = list((entry.compensation or {}).get("ids") or [])
+        if not ids:
+            return False, "缺少回收站条目信息"
+        return self._restore_recycle_items([str(item_id) for item_id in ids], entry.account_id)
+
+    @staticmethod
+    def _restore_recycle_items(item_ids: list[str], account_id):
+        """逐项走用户端回收站恢复（含归属校验；os_file 恢复需删除设备在线）。"""
+        from internal.exception import (
+            DeviceMismatchException,
+            ForbiddenException,
+            ValidateErrorException,
+        )
+        from internal.service.recycle_bin_service import RecycleBinService
+
+        service = RecycleBinService()
+        restored = 0
+        failures: list[str] = []
+        for item_id in item_ids:
+            try:
+                service.restore_user_item(int(item_id), account_id)
+                restored += 1
+            except DeviceMismatchException as exc:
+                # 设备不一致需要用户在回收站里显式确认，自动撤销不能替用户做这个决定
+                return False, f"删除时的设备与当前设备不一致：{getattr(exc, 'message', '') or exc}"
+            except (ForbiddenException, ValidateErrorException) as exc:
+                failures.append(f"条目 {item_id}：{getattr(exc, 'message', '') or exc}")
+            except Exception as exc:
+                logger.warning("回收站恢复异常 item=%s", item_id, exc_info=True)
+                failures.append(f"条目 {item_id}：恢复异常")
+        if restored and not failures:
+            return True, f"已恢复 {restored} 项到原位置"
+        if restored:
+            return False, f"部分恢复：成功 {restored} 项，失败 {len(failures)} 项（{'；'.join(failures[:2])}）"
+        return False, "；".join(failures[:2]) or "恢复失败，请到回收站手动处理"
+
     _HANDLERS = {
         "schedule_reenable": _undo_schedule_reenable,
         "schedule_retry": _undo_schedule_reenable,
+        "recycle_delete": _undo_recycle_delete,
+        "recycle_delete_batch": _undo_recycle_delete_batch,
     }
