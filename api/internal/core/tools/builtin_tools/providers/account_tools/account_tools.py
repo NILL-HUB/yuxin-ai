@@ -137,7 +137,21 @@ class AccountSetThemeTool(_AccountToolBase):
 
     def _run(self, theme: str, **kwargs: Any) -> str:
         def handler(account):
-            saved = _load_setting_service().set_theme(account, theme)
+            setting_service = _load_setting_service()
+            setting = setting_service.get_or_none(account)
+            previous_theme = getattr(setting, "theme", None) if setting is not None else None
+            saved = setting_service.set_theme(account, theme)
+            # B-7 单槽撤销：改前主题入快照，一键恢复
+            from internal.service.agent_undo_service import register_best_effort
+
+            register_best_effort(
+                account.id,
+                action_type="account_update",
+                target_type="account_setting",
+                target_id=str(account.id),
+                summary="切换了界面主题",
+                before_snapshot={"theme": previous_theme},
+            )
             label = "芭比暗夜（深色）" if saved == "barbie-dark" else "芭比粉（浅色）"
             return f"主题已切换为{label}，其它设备登录后也会保持一致。"
 
@@ -183,7 +197,23 @@ class AccountUpdateProfileTool(_AccountToolBase):
                 updates["avatar"] = normalized_avatar
             if not updates:
                 return "没有需要修改的内容"
+            # B-7 单槽撤销：只快照本次要改的字段，恢复时不碰其它资料
+            before_snapshot = {
+                key: getattr(account, key, None) for key in updates.keys()
+            }
             _load_account_service().update_account(account, **updates)
+            from internal.service.agent_undo_service import register_best_effort
+
+            register_best_effort(
+                account.id,
+                action_type="account_update",
+                target_type="account_profile",
+                target_id=str(account.id),
+                summary="修改了账号资料（" + "、".join(
+                    "昵称" if key == "name" else "头像" for key in updates
+                ) + "）",
+                before_snapshot=before_snapshot,
+            )
             changed = "、".join("昵称" if key == "name" else "头像" for key in updates)
             return f"已更新{changed}。"
 

@@ -207,3 +207,110 @@ class TestRecycleUndoHandlers:
 
         assert result["ok"] is False
         assert "缺少回收站条目信息" in result["reason"]
+
+
+class TestModifyUndoHandlers:
+    def _entry(self, action_type, target_type, snapshot, target_id="t-1"):
+        return SimpleNamespace(
+            id="e1", account_id="acc-1", action_type=action_type,
+            target_type=target_type, target_id=target_id,
+            summary="修改", status=UNDO_ACTIVE, created_at=None,
+            before_snapshot=snapshot, compensation={},
+        )
+
+    def test_schedule_task_update_restores_snapshot_fields(self):
+        from datetime import datetime
+
+        service = _service()
+        task = SimpleNamespace(name="新名", cron_expression="0 0 9 * * *", enabled=True, next_run_at=None)
+        service.db.session.query.return_value.filter.return_value.first.return_value = task
+        service.update = MagicMock()
+        entry = self._entry(
+            "schedule_task_update",
+            "schedule_task",
+            {
+                "name": "旧名",
+                "cron_expression": "0 0 8 * * *",
+                "enabled": False,
+                "next_run_at": "2026-10-23T08:00:00",
+            },
+        )
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert result["ok"] is True
+        restore_call = next(
+            c for c in service.update.call_args_list if "status" not in c.kwargs
+        )
+        assert restore_call.kwargs["name"] == "旧名"
+        assert restore_call.kwargs["cron_expression"] == "0 0 8 * * *"
+        assert restore_call.kwargs["enabled"] is False
+        assert restore_call.kwargs["next_run_at"] == datetime(2026, 10, 23, 8, 0, 0)
+
+    def test_schedule_task_update_missing_task_is_invalid(self):
+        service = _service()
+        service.db.session.query.return_value.filter.return_value.first.return_value = None
+        entry = self._entry("schedule_task_update", "schedule_task", {"name": "旧名"})
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert result["ok"] is False
+        assert "任务已不存在" in result["reason"]
+
+    def test_account_setting_update_restores_theme(self):
+        service = _service()
+        row = SimpleNamespace(theme="barbie-dark")
+        service.db.session.query.return_value.filter.return_value.first.return_value = row
+        service.update = MagicMock()
+        entry = self._entry("account_update", "account_setting", {"theme": "barbie"})
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert result["ok"] is True
+        restore_call = next(
+            c for c in service.update.call_args_list if "status" not in c.kwargs
+        )
+        assert restore_call.kwargs == {"theme": "barbie"}
+
+    def test_account_profile_update_restores_changed_fields_only(self):
+        service = _service()
+        account = SimpleNamespace(name="新昵称", avatar="new.png")
+        service.db.session.query.return_value.filter.return_value.first.return_value = account
+        service.update = MagicMock()
+        entry = self._entry("account_update", "account_profile", {"name": "旧昵称"})
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert result["ok"] is True
+        restore_call = next(
+            c for c in service.update.call_args_list if "status" not in c.kwargs
+        )
+        assert restore_call.kwargs == {"name": "旧昵称"}
+
+    def test_unknown_modify_target_is_invalid(self):
+        service = _service()
+        entry = self._entry("account_update", "mystery", {"x": 1})
+        service.get_current = MagicMock(return_value=entry)
+
+        result = service.undo("acc-1", None)
+
+        assert result["ok"] is False
+        assert "未知的修改目标" in result["reason"]
+
+
+def test_register_best_effort_never_raises(monkeypatch):
+    from internal.service import agent_undo_service as mod
+
+    def _boom(self, *args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(mod.AgentUndoService, "register", _boom)
+
+    mod.register_best_effort(
+        "acc-1", action_type="schedule_task_update", summary="x",
+        before_snapshot={"name": "旧名"},
+    )

@@ -36,6 +36,37 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def register_best_effort(
+    account_id,
+    *,
+    action_type: str,
+    summary: str,
+    target_type: str = "",
+    target_id: str = "",
+    before_snapshot: Optional[dict[str, Any]] = None,
+    compensation: Optional[dict[str, Any]] = None,
+    conversation_id=None,
+    reversible: bool = True,
+) -> None:
+    """给动作执行方用的登记入口：撤销是旁路，登记失败绝不影响主流程。"""
+    try:
+        from internal.extension.database_extension import db
+
+        AgentUndoService(db=db).register(
+            account_id,
+            action_type=action_type,
+            summary=summary,
+            target_type=target_type,
+            target_id=target_id,
+            before_snapshot=before_snapshot,
+            compensation=compensation,
+            conversation_id=conversation_id,
+            reversible=reversible,
+        )
+    except Exception:
+        logger.warning("撤销槽位登记失败（不影响主流程）", exc_info=True)
+
+
 @inject
 @dataclass
 class AgentUndoService(BaseService):
@@ -245,9 +276,95 @@ class AgentUndoService(BaseService):
             return False, f"部分恢复：成功 {restored} 项，失败 {len(failures)} 项（{'；'.join(failures[:2])}）"
         return False, "；".join(failures[:2]) or "恢复失败，请到回收站手动处理"
 
+    # ------------------------------------------------------------------
+    # 修改类补偿（改前快照 + 白名单字段回写）
+    # ------------------------------------------------------------------
+
+    # 定时任务可恢复字段：与 UpdateScheduledTaskTool 的改前快照对齐
+    _SCHEDULE_RESTORABLE_FIELDS = (
+        "name",
+        "prompt",
+        "cron_expression",
+        "cron_humanized",
+        "enabled",
+        "next_run_at",
+    )
+
+    def _undo_schedule_task_update(self, entry: AgentUndoEntry):
+        from internal.model.schedule_task import ScheduleTask
+
+        task = (
+            self.db.session.query(ScheduleTask)
+            .filter(
+                ScheduleTask.id == entry.target_id,
+                ScheduleTask.account_id == entry.account_id,
+            )
+            .first()
+        )
+        if task is None:
+            return False, "任务已不存在，无法恢复"
+        updates = {
+            key: value
+            for key, value in (entry.before_snapshot or {}).items()
+            if key in self._SCHEDULE_RESTORABLE_FIELDS
+        }
+        if "next_run_at" in updates:
+            raw = str(updates["next_run_at"] or "").strip()
+            try:
+                updates["next_run_at"] = datetime.fromisoformat(raw) if raw else None
+            except ValueError:
+                updates["next_run_at"] = None
+        if not updates:
+            return True, "没有需要恢复的字段"
+        self.update(task, **updates)
+        return True, f"已恢复定时任务「{getattr(task, 'name', '')}」的修改前设置"
+
+    def _undo_account_update(self, entry: AgentUndoEntry):
+        """账号侧修改的恢复：主题（account_setting）与昵称/头像（account）。"""
+        snapshot = entry.before_snapshot or {}
+        if entry.target_type == "account_setting":
+            from internal.model.account_setting import AccountSetting
+
+            row = (
+                self.db.session.query(AccountSetting)
+                .filter(AccountSetting.account_id == entry.account_id)
+                .first()
+            )
+            if row is None:
+                return False, "账号设置不存在，无法恢复"
+            updates = {
+                key: value for key, value in snapshot.items() if key in ("theme",)
+            }
+            if not updates:
+                return True, "没有需要恢复的字段"
+            self.update(row, **updates)
+            return True, "已恢复主题设置"
+        if entry.target_type == "account_profile":
+            from internal.model.account import Account
+
+            account = (
+                self.db.session.query(Account)
+                .filter(Account.id == entry.account_id)
+                .first()
+            )
+            if account is None:
+                return False, "账号不存在，无法恢复"
+            updates = {
+                key: value
+                for key, value in snapshot.items()
+                if key in ("name", "avatar")
+            }
+            if not updates:
+                return True, "没有需要恢复的字段"
+            self.update(account, **updates)
+            return True, "已恢复昵称/头像"
+        return False, "未知的修改目标，无法恢复"
+
     _HANDLERS = {
         "schedule_reenable": _undo_schedule_reenable,
         "schedule_retry": _undo_schedule_reenable,
         "recycle_delete": _undo_recycle_delete,
         "recycle_delete_batch": _undo_recycle_delete_batch,
+        "schedule_task_update": _undo_schedule_task_update,
+        "account_update": _undo_account_update,
     }

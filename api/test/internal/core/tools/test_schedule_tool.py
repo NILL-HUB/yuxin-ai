@@ -391,3 +391,51 @@ def test_update_scheduled_task_missing_account_is_rejected(monkeypatch):
     payload = json.loads(tool._run(task_id=str(uuid4()), prompt="x"))
     assert payload["ok"] is False
     assert "账号" in payload["error"]
+
+
+def test_update_scheduled_task_registers_undo_snapshot(monkeypatch):
+    """B-7：修改成功后必须登记撤销，且快照是「改前」值（含 next_run_at）。"""
+    account_obj = SimpleNamespace(id=uuid4())
+    task_before = SimpleNamespace(
+        name="旧名",
+        prompt="旧内容",
+        cron_expression="0 0 8 * * *",
+        cron_humanized="每天 08:00",
+        enabled=True,
+        next_run_at="2026-10-23T08:00:00",
+    )
+    task_after = SimpleNamespace(
+        name="新名",
+        prompt="旧内容",
+        cron_expression="0 0 9 * * *",
+        cron_humanized="每天 09:00",
+        enabled=True,
+        next_run_at="2026-10-24T09:00:00",
+    )
+
+    class _Service:
+        def get_task(self, *_args, **_kwargs):
+            return task_before
+
+        def update_task(self, *_args, **_kwargs):
+            return task_after
+
+    monkeypatch.setattr(mod, "_load_account", lambda _account_id: account_obj)
+    monkeypatch.setattr(mod, "_load_schedule_task_service", lambda: _Service())
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        "internal.service.agent_undo_service.register_best_effort",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    tool = mod.update_scheduled_task(account_id=str(account_obj.id))
+    payload = json.loads(tool._run(task_id=str(uuid4()), name="新名"))
+
+    assert payload["ok"] is True
+    assert calls, "修改成功后必须登记撤销槽位"
+    args, kwargs = calls[0]
+    assert args[0] == account_obj.id
+    assert kwargs["action_type"] == "schedule_task_update"
+    assert kwargs["before_snapshot"]["name"] == "旧名"
+    assert kwargs["before_snapshot"]["cron_expression"] == "0 0 8 * * *"
+    assert kwargs["before_snapshot"]["next_run_at"] == "2026-10-23T08:00:00"

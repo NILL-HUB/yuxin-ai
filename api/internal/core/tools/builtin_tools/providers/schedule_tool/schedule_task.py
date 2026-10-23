@@ -409,12 +409,25 @@ class UpdateScheduledTaskTool(BaseTool):
                 "cron_expression": getattr(task, "cron_expression", "") or "",
                 "cron_humanized": getattr(task, "cron_humanized", "") or "",
                 "enabled": bool(getattr(task, "enabled", False)),
+                # 撤销恢复要连下次执行时间一起回到改前口径
+                "next_run_at": str(getattr(task, "next_run_at", "") or ""),
             }
             updated = service.update_task(
                 UUID(normalized_task_id),
                 account,
                 owner_type="user",
                 **updates,
+            )
+            # B-7 单槽撤销：修改类动作复用改前快照，一键恢复到修改前设置
+            from internal.service.agent_undo_service import register_best_effort
+
+            register_best_effort(
+                account.id,
+                action_type="schedule_task_update",
+                target_type="schedule_task",
+                target_id=normalized_task_id,
+                summary=f"修改了定时任务「{before['name']}」",
+                before_snapshot=dict(before),
             )
         except ValueError:
             return _fail("任务 id 格式不正确（需要 UUID）")
