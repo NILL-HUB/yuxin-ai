@@ -45,6 +45,7 @@ export default  {
         embedding: 'Embedding',
         rerank: 'Rerank',
         audio: 'Audio',
+        web_search: 'Web Search',
       },
       featureKeyLabel: 'Feature Key',
       columns: {

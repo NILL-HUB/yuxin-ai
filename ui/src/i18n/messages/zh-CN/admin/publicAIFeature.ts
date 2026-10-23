@@ -41,6 +41,7 @@ export default  {
         embedding: '向量嵌入',
         rerank: '重排',
         audio: '音频',
+        web_search: '联网搜索',
       },
       featureKeyLabel: '功能键',
       columns: {
