@@ -373,6 +373,15 @@ UI 展示原则：
 5. 无 identity 时行为与旧版完全一致（零回归）；工具仍由子任务自检索
    （`AppConfig.tools` 的 builtin/api/mcp 结构不统一，过早白名单化会让子任务缺工具）。
 
+**组合能力（2026-10-24）**：`SubAgentIdentity.runtime_tools` 按 AppConfig 构建子代理的
+工具边界——复用 `AppRuntimeService.build_runtime_tools_for_config`，P0 只放开
+`tools`（builtin/api）+ `knowledge_base_ids` + `workflows`；MCP / skills / agent_bindings
+显式置空（MCP 需工具快照、skills 需 app 级上下文、agent_bindings 调用期递归建 Agent，
+留 P1 逐项放开）。解析走 `persist_changes=False`（无写库副作用）；依赖缺失或构建失败
+只降级为「无工具」，角色与模型不受影响。执行侧有工具时以它为严格边界（覆盖
+`agent_config.tools`，不再按 `item.tools` 过滤），为空回退子任务自检索。同一轮按
+`agent_id` 缓存，避免重复构建。
+
 ### 13.0.1 上下文装配与会话级检查点（2026-10-19 成本事故修复）
 
 **每轮发给模型的上下文由谁决定**：
