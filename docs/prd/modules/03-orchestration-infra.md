@@ -351,6 +351,28 @@ UI 展示原则：
 
 **模型池「回退模型」已接线**：`model_pool_config.fallback_model_id` 从此真正被运行时消费——某模型无可用 Key 时先按它跳一跳（**单跳、防链环**）再走档位候选链；同时去掉选中模型后重复查询 Key 的一次冗余读（`LanguageModelService._select_pool_candidate`）。
 
+### 13.0.0 子代理执行身份（2026-10-24）
+
+**问题**：指挥官此前只能按 `agent_pool`（池名）派活——`TaskPlanItem.agent_id` 被赋成
+`task_id`（t1/t2）且执行侧从不消费，所有子任务都复用宿主主助手的 `AgentConfig`
+（system prompt / 工具 / 模型）。「选了哪个 Agent」不改变执行者。
+
+**现在的链路**：
+
+1. `_build_agent_summary()` 的每项带 `id`；`ConductorAgentTaskModel.agent_id` 让指挥官
+   能点名已发布 Agent（prompt 规则：**明确匹配才填，匹配不明确留空**——错误点名比不点名
+   更糟）；`ConductorPlanValidator` 只校验 UUID 格式，存在性由执行侧兜底。
+2. `to_task_plan()` 传递真实 `agent_id`；无值时回退 `task_id`（兼容旧消费方）。
+3. `SubAgentIdentityService.resolve(agent_id)`（单一权威）按
+   `status=published & is_public=true` 解析 App 的名称、描述、`preset_prompt`、
+   `agent_metadata.model_id/model_tier`；停用/未发布/解析失败返回 `None`。
+4. `MultiAgentExecutor` 经上层注入的 `subagent_identity_resolver` 解析身份，
+   `AgentTaskExecutor` 把角色段**追加**到 `preset_prompt`（不替换宿主 prompt——工具使用/
+   记忆/输出规范必须保留），模型按「指挥官三级意图 → Agent model_id → model_tier → 宿主」
+   回退；任务卡显示 Agent 名称。
+5. 无 identity 时行为与旧版完全一致（零回归）；工具仍由子任务自检索
+   （`AppConfig.tools` 的 builtin/api/mcp 结构不统一，过早白名单化会让子任务缺工具）。
+
 ### 13.0.1 上下文装配与会话级检查点（2026-10-19 成本事故修复）
 
 **每轮发给模型的上下文由谁决定**：
