@@ -325,7 +325,7 @@ UI 展示原则：
 **指挥官拆解与派发时能看到什么**（`conductor_service.py::_build_resource_section`）：
 
 - **Agent 池摘要**（原有）：池名 / label / 描述 / 默认能力标签 / 关键词；
-- **已发布 Agent 清单**（新增 `_build_agent_summary`）：每个公开已发布 App 的 `name` / `description` / **`capabilities`** / `task_types` / `primary_pool`。数据源就是 `App.agent_metadata`，与 admin「Agent 池」页编辑的是**同一份**——此前该页把能力标签写进 `AgentPoolConfig.metadata`，而候选打分与路由只读 `App.agent_metadata`，属「配了不生效」，已修（`AgentPoolView.vue` 提交时同时写 `capabilities`/`task_types` 到 App 元数据）；
+- **已发布 Agent 清单**（新增 `_build_agent_summary`）：每个公开已发布 App 的 `name` / `description` / **`capabilities`** / `task_types` / `primary_pool`。数据源就是 `App.agent_metadata`，与 admin「池治理中心 → Agent 路由」页编辑的是**同一份**——`agent_pool_config` 台账已删除，管理端不再有第二份能力标签/路由副本；
 - **可用对话模型清单**（`_build_model_summary`）：`model_id` / `model_name` / **`capabilities`** / `sub_pool` / `cost_tier` / `model_type`，并按「对话模型 / 其他模态模型」**分块**——只有对话模型能给子任务配模（图像/视频/语音/向量模型只作展示）。
 
 **子任务配模的三级意图**（`ConductorAgentTaskModel` → `TaskPlanItem` → `MultiAgentExecutor._resolve_llm_for_item`）：
