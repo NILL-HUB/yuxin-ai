@@ -21,6 +21,7 @@ import { useArtifactBackfillStore } from '@/stores/artifact-backfill'
 import { privacyEnabled } from '@/stores/privacy'
 import { containsSensitiveText, maskSensitiveText } from '@/utils/sensitive-text'
 import PrivacyPinDialog from '@/components/PrivacyPinDialog.vue'
+import AppButton from '@/components/AppButton.vue'
 import { openWorkbench } from '@/views/shared/workbench'
 import { submitMessageFeedback } from '@/services/conversation'
 
@@ -565,16 +566,33 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               :class="actionIconClass"
               @click="handleCopyAnswer"
             />
-            <icon-thumb-up
+            <!-- 反馈入口必须常驻可见：历史实现沿用复制按钮的 actionIconClass
+                 （opacity-0 + pointer-events-none，仅 hover 可见），用户根本发现不了，
+                 也无法用键盘/触屏触达。 -->
+            <AppButton
               v-if="canFeedback"
-              :class="[actionIconClass, feedbackRating === 'positive' ? 'text-brand-text' : '']"
+              variant="text"
+              size="mini"
+              icon-only
+              :status="feedbackRating === 'positive' ? 'success' : 'normal'"
+              :title="t('chat.messages.feedbackHelpful')"
+              :aria-label="t('chat.messages.feedbackHelpful')"
               @click="submitFeedback('positive')"
-            />
-            <icon-thumb-down
+            >
+              <icon-thumb-up />
+            </AppButton>
+            <AppButton
               v-if="canFeedback"
-              :class="[actionIconClass, feedbackRating === 'negative' ? 'text-brand-text' : '']"
+              variant="text"
+              size="mini"
+              icon-only
+              :status="feedbackRating === 'negative' ? 'danger' : 'normal'"
+              :title="t('chat.messages.feedbackNotHelpful')"
+              :aria-label="t('chat.messages.feedbackNotHelpful')"
               @click="submitFeedback('negative')"
-            />
+            >
+              <icon-thumb-down />
+            </AppButton>
             <template v-if="shouldRenderAudioAction">
               <template v-if="isCurrentLoading">
                 <icon-loading class="text-brand-text" />
