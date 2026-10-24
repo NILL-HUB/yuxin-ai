@@ -15,6 +15,7 @@ from internal.service.task_episode_service import (
     OUTCOME_ABANDONED,
     OUTCOME_FAILED,
     OUTCOME_PENDING,
+    OUTCOME_UNRESOLVED,
     TaskEpisodeService,
     build_episode_payload,
     count_subtasks,
@@ -322,3 +323,169 @@ def test_mark_user_reaction_promotes_pending_to_unresolved():
 
     assert existing.outcome == "unresolved"
     assert existing.attribution == "result_unacceptable"
+
+
+# ── 重问检测（embedding） ────────────────────────────────────────
+
+
+def test_cosine_similarity_basic():
+    from internal.service.task_episode_service import cosine_similarity
+
+    assert cosine_similarity([1, 0], [1, 0]) == 1.0
+    assert cosine_similarity([1, 0], [0, 1]) == 0.0
+    assert cosine_similarity([], [1, 0]) == 0.0
+    assert cosine_similarity([1, 0], [1, 0, 0]) == 0.0
+
+
+def _episode(*, signature, created_at, account_id=None, outcome=OUTCOME_PENDING):
+    from internal.model.task_episode import TaskEpisode
+
+    episode = TaskEpisode()
+    episode.account_id = account_id or uuid4()
+    episode.message_id = uuid4()
+    episode.task_signature = signature
+    episode.created_at = created_at
+    episode.outcome = outcome
+    episode.user_reaction = {}
+    return episode
+
+
+class _RowsQueryStub:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def order_by(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, _count):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _EpisodeSessionStub:
+    def __init__(self, rows):
+        self._rows = rows
+        self.added = []
+
+    def query(self, *_args, **_kwargs):
+        return _RowsQueryStub(self._rows)
+
+    def add(self, instance):
+        self.added.append(instance)
+
+
+class _EmbeddingsStub:
+    def __init__(self, mapping):
+        self._mapping = mapping
+
+    def embed_query(self, text):
+        if text not in self._mapping:
+            raise RuntimeError("embedding unavailable")
+        return self._mapping[text]
+
+
+class _EmbeddingsServiceStub:
+    def __init__(self, mapping):
+        self.embeddings = _EmbeddingsStub(mapping)
+
+
+def _repeat_service(monkeypatch, rows, mapping):
+    import app.http.app as app_module
+
+    monkeypatch.setattr(
+        app_module.injector, "get", lambda _cls: _EmbeddingsServiceStub(mapping)
+    )
+    session = _EpisodeSessionStub(rows)
+    db = SimpleNamespace(session=session, auto_commit=lambda: _auto_commit())
+    return TaskEpisodeService(db), session
+
+
+def test_detect_repeats_marks_previous_unresolved(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    account = uuid4()
+    first = _episode(
+        signature="导出报表", created_at=now - timedelta(minutes=10), account_id=account
+    )
+    second = _episode(
+        signature="帮我导出报表", created_at=now - timedelta(minutes=2), account_id=account
+    )
+    service, _session = _repeat_service(
+        monkeypatch,
+        [first, second],
+        {"导出报表": [1.0, 0.0], "帮我导出报表": [0.99, 0.01]},
+    )
+
+    result = service.detect_repeats(account_id=str(account))
+
+    assert result["repeated"] == 1
+    assert first.outcome == OUTCOME_UNRESOLVED
+    assert first.attribution == "result_unacceptable"
+    assert first.user_reaction["repeated"] is True
+    assert first.user_reaction["repeated_by_message_id"] == str(second.message_id)
+
+
+def test_detect_repeats_ignores_dissimilar_questions(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    account = uuid4()
+    first = _episode(
+        signature="导出报表", created_at=now - timedelta(minutes=10), account_id=account
+    )
+    second = _episode(
+        signature="写一首诗", created_at=now - timedelta(minutes=2), account_id=account
+    )
+    service, _session = _repeat_service(
+        monkeypatch,
+        [first, second],
+        {"导出报表": [1.0, 0.0], "写一首诗": [0.0, 1.0]},
+    )
+
+    assert service.detect_repeats(account_id=str(account))["repeated"] == 0
+    assert first.outcome == OUTCOME_PENDING
+
+
+def test_detect_repeats_ignores_questions_beyond_gap(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    account = uuid4()
+    first = _episode(
+        signature="导出报表", created_at=now - timedelta(hours=72), account_id=account
+    )
+    second = _episode(
+        signature="帮我导出报表", created_at=now - timedelta(hours=47), account_id=account
+    )
+    service, _session = _repeat_service(
+        monkeypatch,
+        [first, second],
+        {"导出报表": [1.0, 0.0], "帮我导出报表": [0.99, 0.01]},
+    )
+
+    assert service.detect_repeats(account_id=str(account))["repeated"] == 0
+
+
+def test_detect_repeats_degrades_when_embedding_fails(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    account = uuid4()
+    first = _episode(
+        signature="导出报表", created_at=now - timedelta(minutes=10), account_id=account
+    )
+    second = _episode(
+        signature="帮我导出报表", created_at=now - timedelta(minutes=2), account_id=account
+    )
+    service, _session = _repeat_service(monkeypatch, [first, second], {})
+
+    result = service.detect_repeats(account_id=str(account))
+
+    assert result["repeated"] == 0
+    assert first.outcome == OUTCOME_PENDING

@@ -103,6 +103,7 @@ class ConsolidationEngine:
         # 阶段定义（日记提炼在最前：先把流水压成要点，再参与后续巩固）
         phases = [
             (ConsolidationPhase.DIARY.value, self._phase_diary_digest),
+            (ConsolidationPhase.REPEAT.value, self._phase_repeat_detection),
             (ConsolidationPhase.BEHAVIOR.value, self._phase_behavior_digest),
             (ConsolidationPhase.EXTRACT.value, self._phase1_episodic_to_semantic),
             (ConsolidationPhase.COMMUNITY.value, self._phase_community_induction),
@@ -320,6 +321,29 @@ class ConsolidationEngine:
     # =========================================================
     # Phase 0b: 行为 → 偏好（2026-10-21 行为反哺）
     # =========================================================
+
+    def _phase_repeat_detection(self, owner_key: str) -> dict:
+        """重问检测：相似提问在 24h 内再次出现 → 前一条判为未解决。
+
+        用 embedding 余弦相似度替代字符集合重叠（换说法重问字面几乎不重叠）。
+        只回填 task_episode，不写记忆；依赖不可用时静默降级。
+        """
+        empty = {"count": 0, "repeated": 0}
+        owner = MemoryOwnerKey.parse(owner_key)
+        if owner.owner_account_id is None:
+            # admin 主体的审计主键不是 account_id，不参与重问检测
+            return empty
+
+        from app.http.app import injector
+        from internal.service.task_episode_service import TaskEpisodeService
+
+        result = injector.get(TaskEpisodeService).detect_repeats(
+            account_id=str(owner.owner_account_id)
+        )
+        return {
+            "count": int(result.get("scanned", 0) or 0),
+            "repeated": int(result.get("repeated", 0) or 0),
+        }
 
     def _phase_behavior_digest(self, owner_key: str) -> dict:
         """近 N 天工具/审批/任务信号 → LLM 归纳 → curated 记忆。

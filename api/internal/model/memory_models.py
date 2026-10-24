@@ -174,6 +174,7 @@ class ConsolidationPhase(str, Enum):
     """巩固引擎执行阶段。"""
 
     DIARY = "diary_digest"  # 日记→长期 Episode（阶段 0，2026-10-21）
+    REPEAT = "repeat_detection"  # 重问检测：相似提问→前一条判未解决（阶段 0a，2026-10-24）
     BEHAVIOR = "behavior_digest"  # 行为→偏好（阶段 0b，2026-10-21）
     EXTRACT = "extract"    # 提取：情景→语义
     COMMUNITY = "community"  # 归纳：语义/实体簇→Community 高层主题（P5 新皮层层）

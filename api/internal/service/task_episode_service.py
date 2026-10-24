@@ -7,9 +7,10 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -48,6 +49,24 @@ _TIMEOUT_HINTS = ("timeout", "timed out", "超时", "deadline")
 
 QUERY_EXCERPT_LIMIT = 500
 SIGNATURE_LIMIT = 255
+
+# 重问检测参数（离线巩固阶段调用，不阻塞对话）
+REPEAT_WINDOW_DAYS = 30
+REPEAT_MAX_EPISODES = 200
+REPEAT_SIMILARITY_THRESHOLD = 0.9
+REPEAT_MAX_GAP_HOURS = 24
+
+
+def cosine_similarity(left, right) -> float:
+    """余弦相似度；任一向量为空/维度不一致返回 0（视为不可比）。"""
+    if not left or not right or len(left) != len(right):
+        return 0.0
+    dot = sum(x * y for x, y in zip(left, right))
+    left_norm = math.sqrt(sum(x * x for x in left))
+    right_norm = math.sqrt(sum(y * y for y in right))
+    if left_norm == 0 or right_norm == 0:
+        return 0.0
+    return dot / (left_norm * right_norm)
 
 
 def normalize_task_signature(query: str, *, limit: int = SIGNATURE_LIMIT) -> str:
@@ -347,3 +366,90 @@ class TaskEpisodeService(BaseService):
                 updates["attribution"] = attribution
         self.update(episode, **updates)
         return episode
+
+    def detect_repeats(
+        self,
+        *,
+        account_id: UUID | str | None = None,
+        window_days: int = REPEAT_WINDOW_DAYS,
+        max_episodes: int = REPEAT_MAX_EPISODES,
+        similarity_threshold: float = REPEAT_SIMILARITY_THRESHOLD,
+        max_gap_hours: int = REPEAT_MAX_GAP_HOURS,
+    ) -> dict[str, int]:
+        """重问检测：同一账号短时间内用相似说法再问 → 前一条判为未解决。
+
+        替代字符集合重叠（`TaskDedupService._similarity`）——换说法重问在字面上
+        几乎不重叠，只有 embedding 能识别。只处理 pending/resolved，已判定失败
+        的记录保留原归因；embedding 不可用时静默降级。
+        """
+        try:
+            from app.http.app import injector
+            from internal.service.embeddings_service import EmbeddingsService
+        except Exception as exc:  # 依赖不可用：降级，不影响巩固其它阶段
+            return {"scanned": 0, "repeated": 0, "error": str(exc)}
+
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(window_days, 1))
+        query = self.db.session.query(TaskEpisode).filter(
+            TaskEpisode.created_at >= cutoff,
+            TaskEpisode.task_signature != "",
+            TaskEpisode.outcome.in_((OUTCOME_PENDING, OUTCOME_RESOLVED)),
+        )
+        if account_id:
+            query = query.filter(TaskEpisode.account_id == account_id)
+        episodes = query.order_by(TaskEpisode.created_at.asc()).limit(max(max_episodes, 2)).all()
+        if len(episodes) < 2:
+            return {"scanned": len(episodes), "repeated": 0}
+
+        try:
+            embeddings = injector.get(EmbeddingsService).embeddings
+        except Exception as exc:
+            return {"scanned": len(episodes), "repeated": 0, "error": str(exc)}
+
+        vectors: dict[str, list] = {}
+        for text in {episode.task_signature for episode in episodes}:
+            if not text:
+                continue
+            try:
+                vectors[text] = embeddings.embed_query(text)
+            except Exception:
+                continue
+
+        # 按账号分组：跨账号相邻不是「同一用户重问」
+        groups: dict[str, list] = {}
+        for episode in episodes:
+            groups.setdefault(str(episode.account_id), []).append(episode)
+
+        repeated = 0
+        gap_limit = max(max_gap_hours, 1) * 3600
+        for group in groups.values():
+            group.sort(key=lambda item: item.created_at)
+            previous = None
+            for episode in group:
+                current_vector = vectors.get(episode.task_signature)
+                if previous is not None and current_vector:
+                    previous_vector = vectors.get(previous.task_signature)
+                    if previous_vector:
+                        gap = (episode.created_at - previous.created_at).total_seconds()
+                        if 0 <= gap <= gap_limit and (
+                            cosine_similarity(previous_vector, current_vector)
+                            >= similarity_threshold
+                        ):
+                            reaction = dict(previous.user_reaction or {})
+                            if not reaction.get("repeated"):
+                                reaction["repeated"] = True
+                                reaction["repeated_by_message_id"] = str(episode.message_id)
+                                reaction["repeated_at"] = datetime.now(UTC).isoformat()
+                                self.update(
+                                    previous,
+                                    user_reaction=reaction,
+                                    outcome=OUTCOME_UNRESOLVED,
+                                    attribution=ATTRIBUTION_RESULT_UNACCEPTABLE,
+                                )
+                                repeated += 1
+                previous = episode
+
+        return {
+            "scanned": len(episodes),
+            "repeated": repeated,
+            "embedded": len(vectors),
+        }
