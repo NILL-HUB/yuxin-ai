@@ -433,8 +433,12 @@ class AppService(BaseService):
         return app
 
     def get_draft_app_config_for_admin(self, app_id: UUID) -> dict[str, Any]:
-        """管理员获取应用草稿配置，复用空间端逻辑（以应用归属账号执行）"""
+        """管理员获取应用草稿配置（平台级应用无归属账号，直接用应用对象读取）"""
         app = self._get_app_for_admin(app_id)
+        if app.account_id is None:
+            return self.app_config_service.get_draft_app_config(
+                app, persist_changes=False
+            )
         account = self._get_owner_account(app.account_id)
         return self.get_draft_app_config(app_id, account)
 
@@ -443,8 +447,13 @@ class AppService(BaseService):
             app_id: UUID,
             draft_app_config: dict[str, Any],
     ) -> AppConfigVersion:
-        """管理员保存应用草稿配置，复用空间端逻辑（以应用归属账号执行）"""
+        """管理员保存应用草稿配置（平台级应用不依赖归属账号）"""
         app = self._get_app_for_admin(app_id)
+        if app.account_id is None:
+            validated = self._validate_draft_app_config(
+                draft_app_config, None, app_id
+            )
+            return self._apply_draft_app_config(app, validated)
         account = self._get_owner_account(app.account_id)
         return self.update_draft_app_config(app_id, draft_app_config, account)
 
@@ -751,7 +760,12 @@ class AppService(BaseService):
 
         # 2.校验传递的草稿配置信息
         draft_app_config = self._validate_draft_app_config(draft_app_config, account, app_id)
+        return self._apply_draft_app_config(app, draft_app_config)
 
+    def _apply_draft_app_config(
+        self, app: App, draft_app_config: dict[str, Any]
+    ) -> AppConfigVersion:
+        """把已校验的草稿配置写入应用当前草稿（唯一写入实现，调用方负责归属校验）。"""
         # 3.获取当前应用的最新草稿信息
         draft_app_config_record = app.draft_app_config
         self.update(

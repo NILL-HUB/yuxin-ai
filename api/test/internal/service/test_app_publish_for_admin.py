@@ -157,6 +157,50 @@ def test_publish_for_admin_can_share_to_square(monkeypatch):
     assert captured["share"] is True
 
 
+# ── 平台级草稿读写（自动创建/进化依赖）──────────────────────────
+
+
+def test_get_draft_config_for_admin_supports_platform_app():
+    app = _app(account_id=None)
+    service = _app_service(app)
+    captured = {}
+
+    def _get(app_arg, persist_changes=True):
+        captured.update({"app": app_arg, "persist": persist_changes})
+        return {"preset_prompt": "平台配置"}
+
+    service.app_config_service = SimpleNamespace(get_draft_app_config=_get)
+
+    result = service.get_draft_app_config_for_admin(app.id)
+
+    assert result == {"preset_prompt": "平台配置"}
+    assert captured["app"] is app
+    assert captured["persist"] is False
+
+
+def test_update_draft_config_for_admin_supports_platform_app(monkeypatch):
+    app = _app(account_id=None)
+    service = _app_service(app)
+    captured = {}
+
+    monkeypatch.setattr(
+        service,
+        "_validate_draft_app_config",
+        lambda draft, account, app_id: {**draft, "validated": account is None},
+    )
+    monkeypatch.setattr(
+        service,
+        "_apply_draft_app_config",
+        lambda app_arg, draft: captured.update({"app": app_arg, "draft": draft}) or "record",
+    )
+
+    result = service.update_draft_app_config_for_admin(app.id, {"preset_prompt": "y"})
+
+    assert result == "record"
+    assert captured["app"] is app
+    assert captured["draft"] == {"preset_prompt": "y", "validated": True}
+
+
 # ── B. 禁止伪发布 ────────────────────────────────────────────────
 
 

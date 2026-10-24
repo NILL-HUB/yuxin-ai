@@ -752,7 +752,7 @@ class TestAppService:
             get_langchain_tools_by_mcp_bindings=lambda mcp_bindings, mcp_tool_snapshots=None: (
                 ["mcp-a"] if mcp_bindings == [{"name": "mcp"}] and mcp_tool_snapshots == [] else []
             ),
-            get_langchain_tools_by_workflow_ids=lambda workflow_ids: ["wf-a"] if workflow_ids == ["wf-1"] else [],
+            get_langchain_tools_by_workflow_ids=lambda workflow_ids, **_kwargs: ["wf-a"] if workflow_ids == ["wf-1"] else [],
         )
         service.retrieval_service = SimpleNamespace()
         runtime_service.get_langchain_tools_by_agent_bindings = lambda agent_bindings, **kwargs: agent_binding_calls.append(
@@ -1871,7 +1871,7 @@ class TestAppService:
         debug_service.language_model_service = SimpleNamespace(load_language_model=lambda _config: llm)
         debug_service.app_runtime_service.app_config_service = SimpleNamespace(
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: [],
-            get_langchain_tools_by_workflow_ids=lambda _workflow_ids: [],
+            get_langchain_tools_by_workflow_ids=lambda _workflow_ids, **_kwargs: [],
         )
         monkeypatch.setattr(
             "internal.service.app_debug_service.TokenBufferMemory",
@@ -1989,7 +1989,7 @@ class TestAppService:
         workflow_capture = {}
         debug_service.app_runtime_service.app_config_service = SimpleNamespace(
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: ["builtin-tool"],
-            get_langchain_tools_by_workflow_ids=lambda workflow_ids: workflow_capture.update({"ids": workflow_ids})
+            get_langchain_tools_by_workflow_ids=lambda workflow_ids, **_kwargs: workflow_capture.update({"ids": workflow_ids})
             or ["workflow-tool"],
         )
         monkeypatch.setattr(
@@ -2097,7 +2097,7 @@ class TestAppService:
         debug_service.language_model_service = SimpleNamespace(load_language_model=lambda _config: llm)
         debug_service.app_runtime_service.app_config_service = SimpleNamespace(
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: [],
-            get_langchain_tools_by_workflow_ids=lambda _workflow_ids: [],
+            get_langchain_tools_by_workflow_ids=lambda _workflow_ids, **_kwargs: [],
         )
         monkeypatch.setattr(
             "internal.service.app_debug_service.TokenBufferMemory",
