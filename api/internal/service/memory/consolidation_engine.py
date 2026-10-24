@@ -104,6 +104,7 @@ class ConsolidationEngine:
         phases = [
             (ConsolidationPhase.DIARY.value, self._phase_diary_digest),
             (ConsolidationPhase.REPEAT.value, self._phase_repeat_detection),
+            (ConsolidationPhase.ATTRIBUTION.value, self._phase_failure_attribution),
             (ConsolidationPhase.BEHAVIOR.value, self._phase_behavior_digest),
             (ConsolidationPhase.EXTRACT.value, self._phase1_episodic_to_semantic),
             (ConsolidationPhase.COMMUNITY.value, self._phase_community_induction),
@@ -343,6 +344,28 @@ class ConsolidationEngine:
         return {
             "count": int(result.get("scanned", 0) or 0),
             "repeated": int(result.get("repeated", 0) or 0),
+        }
+
+    def _phase_failure_attribution(self, owner_key: str) -> dict:
+        """LLM 失败归因：把仍无归因的 failed/unresolved 片段补成固定枚举。
+
+        在重问检测之后执行——此时用户纠正/重问已回填，归因输入更完整。
+        限量、只处理空归因、解析失败跳过；依赖不可用时静默降级。
+        """
+        empty = {"count": 0, "attributed": 0}
+        owner = MemoryOwnerKey.parse(owner_key)
+        if owner.owner_account_id is None:
+            return empty
+
+        from app.http.app import injector
+        from internal.service.task_episode_service import TaskEpisodeService
+
+        result = injector.get(TaskEpisodeService).attribute_failures(
+            account_id=str(owner.owner_account_id)
+        )
+        return {
+            "count": int(result.get("scanned", 0) or 0),
+            "attributed": int(result.get("attributed", 0) or 0),
         }
 
     def _phase_behavior_digest(self, owner_key: str) -> dict:

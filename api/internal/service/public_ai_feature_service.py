@@ -128,6 +128,15 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,     # 平台治理判定，用户不直接受益
     },
     {
+        "feature_key": "quality_attribution",
+        "feature_name": "任务失败归因",
+        "feature_category": "routing",
+        "feature_description": "离线把未解决/失败的任务片段归因到固定枚举，供质量改进使用（每账号每轮限量）",
+        "model_type": "chat",
+        "fallback_tier": "2",
+        "billable": False,     # 平台治理判定，用户不直接受益
+    },
+    {
         "feature_key": "public_agent_router",
         "feature_name": "公共 Agent 路由裁决",
         "feature_category": "routing",

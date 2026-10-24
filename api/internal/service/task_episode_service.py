@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.model.task_episode import TaskEpisode
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+
+logger = logging.getLogger(__name__)
 
 # 判定枚举（与迁移/前端约定一致，禁止在别处另写一套）
 OUTCOME_PENDING = "pending"
@@ -39,6 +42,21 @@ ATTRIBUTION_CAPABILITY_GAP = "capability_gap"
 ATTRIBUTION_TOOL_FAILURE = "tool_failure"
 ATTRIBUTION_EXECUTION_INSTABILITY = "execution_instability"
 ATTRIBUTION_RESULT_UNACCEPTABLE = "result_unacceptable"
+
+# LLM 归因的完整枚举（规则归因只产出其中一部分；其余留给离线分类器）
+ATTRIBUTION_VALUES = frozenset(
+    {
+        ATTRIBUTION_CAPABILITY_GAP,
+        ATTRIBUTION_TOOL_FAILURE,
+        "tool_misuse",
+        "context_gap",
+        "intent_misread",
+        ATTRIBUTION_EXECUTION_INSTABILITY,
+        ATTRIBUTION_RESULT_UNACCEPTABLE,
+        "user_misuse",
+        "new_requirement",
+    }
+)
 
 # 计入「工具失败」的审计 decision（blocked/cancelled 是未执行，unknown 是无证据）
 _TOOL_FAILURE_DECISIONS = frozenset({"failed", "timeout", "interrupted", "error"})
@@ -452,4 +470,82 @@ class TaskEpisodeService(BaseService):
             "scanned": len(episodes),
             "repeated": repeated,
             "embedded": len(vectors),
+        }
+
+    def attribute_failures(
+        self,
+        *,
+        account_id: UUID | str,
+        max_items: int = 5,
+    ) -> dict[str, int]:
+        """对仍无归因的失败片段做 LLM 归因（离线、限量、失败静默）。
+
+        只处理 `failed/unresolved` 且 `attribution=''` 的样本；LLM 返回不在
+        固定枚举内、解析失败或超时都跳过，不写垃圾。
+        """
+        import json
+
+        from internal.service.language_model_service import LanguageModelService
+        from internal.service.memory.llm_activity_probe import (
+            LLMActivityProbe,
+            LLMActivityTimeoutError,
+        )
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        limit = max(1, min(int(max_items or 5), 20))
+        episodes = (
+            self.db.session.query(TaskEpisode)
+            .filter(
+                TaskEpisode.account_id == account_id,
+                TaskEpisode.outcome.in_((OUTCOME_FAILED, OUTCOME_UNRESOLVED)),
+                TaskEpisode.attribution == "",
+            )
+            .order_by(TaskEpisode.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        if not episodes:
+            return {"scanned": 0, "attributed": 0}
+
+        template = SystemPromptLibraryService().get_prompt_or_default(
+            "task_failure_attribution"
+        )
+        attributed = 0
+        for episode in episodes:
+            try:
+                llm = LanguageModelService.get_feature_model("quality_attribution")
+                prompt = template.format(**self._attribution_input(episode))
+                result = LLMActivityProbe.invoke_with_probe(
+                    llm, prompt, feature_key="quality_attribution"
+                )
+                content = getattr(result, "content", None)
+                if content is None:
+                    content = str(result)
+                parsed = json.loads(str(content).strip())
+                attribution = str(parsed.get("attribution") or "").strip()
+                if attribution not in ATTRIBUTION_VALUES:
+                    continue
+                self.update(episode, attribution=attribution)
+                attributed += 1
+            except (LLMActivityTimeoutError, json.JSONDecodeError, TypeError, KeyError):
+                continue
+            except Exception:
+                logger.warning("attribute_failures: 归因失败", exc_info=True)
+                continue
+        return {"scanned": len(episodes), "attributed": attributed}
+
+    @staticmethod
+    def _attribution_input(episode) -> dict[str, Any]:
+        import json
+
+        return {
+            "query": str(getattr(episode, "query_excerpt", "") or "")[:300],
+            "outcome": str(getattr(episode, "outcome", "") or ""),
+            "end_reason": str(getattr(episode, "end_reason", "") or ""),
+            "tool_calls": int(getattr(episode, "tool_calls", 0) or 0),
+            "tool_failures": int(getattr(episode, "tool_failures", 0) or 0),
+            "tool_blocked": int(getattr(episode, "tool_blocked", 0) or 0),
+            "user_reaction": json.dumps(
+                getattr(episode, "user_reaction", {}) or {}, ensure_ascii=False
+            ),
         }

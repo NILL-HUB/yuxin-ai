@@ -1055,6 +1055,39 @@ prompts:
       统计:
       {signals}
 
+  - key: task_failure_attribution
+    name: 任务失败归因提示词
+    description: 把一次未解决/失败的对话片段归因到固定枚举（返回 JSON）
+    content: |
+      你是任务失败归因器。根据下面一次用户请求的执行事实，判断失败主要发生在哪一层。
+      只返回 JSON，不要解释。
+
+      归因枚举（只能选一个）：
+      - capability_gap：缺少完成该任务所需的工具/知识/Agent 能力
+      - tool_failure：工具实际执行失败（超时/报错/中断）
+      - tool_misuse：有工具但选错或用错（参数错误、绕路、反复换工具）
+      - context_gap：缺少必要信息，且没有向用户澄清
+      - intent_misread：理解错了用户意图
+      - execution_instability：模型/执行链路不稳定（超时、重试、空回答）
+      - result_unacceptable：回答产出但用户不接受（纠正/点踩/重问）
+      - user_misuse：能力其实存在，用户没找到入口或用法不对
+      - new_requirement：用户要的是新功能，不是本次执行的缺陷
+
+      判断要点：
+      - 有用户纠正/点踩/重问时，优先 result_unacceptable 或 intent_misread；
+      - 工具失败占比高时，优先 tool_failure；
+      - 没有工具调用且任务需要外部信息时，优先 capability_gap；
+      - 不要把「用户不会用」误判为能力缺失（user_misuse 要单独识别）。
+
+      执行事实：
+      - 用户请求: {query}
+      - 结果: {outcome}（原因: {end_reason}）
+      - 工具调用: {tool_calls}，失败: {tool_failures}，被拦截: {tool_blocked}
+      - 用户反应: {user_reaction}
+
+      只返回 JSON：
+      {{"attribution": "枚举值", "reason": "一句话理由"}}
+
   - key: memory_community_induction_prompt
     name: Community 主题归纳提示词
     description: 从语义记忆/实体证据簇中归纳高层主题（含 evidence 占位符，返回 JSON）

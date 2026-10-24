@@ -489,3 +489,97 @@ def test_detect_repeats_degrades_when_embedding_fails(monkeypatch):
 
     assert result["repeated"] == 0
     assert first.outcome == OUTCOME_PENDING
+
+
+# ── LLM 失败归因 ─────────────────────────────────────────────────
+
+
+class _PromptStub:
+    def format(self, **_kwargs):
+        return "rendered"
+
+
+def _attribution_service(monkeypatch, rows, *, reply=None, raises=None):
+    from internal.service.language_model_service import LanguageModelService
+    from internal.service.memory.llm_activity_probe import LLMActivityProbe
+    from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+    monkeypatch.setattr(
+        SystemPromptLibraryService,
+        "get_prompt_or_default",
+        lambda _self, _key: _PromptStub(),
+    )
+    monkeypatch.setattr(
+        LanguageModelService,
+        "get_feature_model",
+        classmethod(lambda _cls, _key: object()),
+    )
+
+    def _invoke(_cls, _llm, _prompt, **_kwargs):
+        if raises is not None:
+            raise raises
+        return SimpleNamespace(content=reply)
+
+    monkeypatch.setattr(LLMActivityProbe, "invoke_with_probe", classmethod(_invoke))
+
+    session = _EpisodeSessionStub(rows)
+    db = SimpleNamespace(session=session, auto_commit=lambda: _auto_commit())
+    return TaskEpisodeService(db)
+
+
+def _failed_episode():
+    from datetime import UTC, datetime
+
+    episode = _episode(
+        signature="导出报表",
+        created_at=datetime.now(UTC).replace(tzinfo=None),
+        outcome=OUTCOME_FAILED,
+    )
+    episode.attribution = ""
+    return episode
+
+
+def test_attribute_failures_writes_valid_enum(monkeypatch):
+    episode = _failed_episode()
+    service = _attribution_service(
+        monkeypatch,
+        [episode],
+        reply='{"attribution": "tool_misuse", "reason": "参数用错"}',
+    )
+
+    result = service.attribute_failures(account_id=str(uuid4()))
+
+    assert result == {"scanned": 1, "attributed": 1}
+    assert episode.attribution == "tool_misuse"
+
+
+def test_attribute_failures_skips_invalid_enum(monkeypatch):
+    episode = _failed_episode()
+    service = _attribution_service(
+        monkeypatch, [episode], reply='{"attribution": "made_up", "reason": "x"}'
+    )
+
+    result = service.attribute_failures(account_id=str(uuid4()))
+
+    assert result == {"scanned": 1, "attributed": 0}
+    assert episode.attribution == ""
+
+
+def test_attribute_failures_skips_on_llm_error(monkeypatch):
+    episode = _failed_episode()
+    service = _attribution_service(monkeypatch, [episode], raises=RuntimeError("boom"))
+
+    assert service.attribute_failures(account_id=str(uuid4())) == {
+        "scanned": 1,
+        "attributed": 0,
+    }
+    assert episode.attribution == ""
+
+
+def test_attribute_failures_returns_empty_without_samples(monkeypatch):
+    service = _attribution_service(monkeypatch, [], reply="{}")
+
+    assert service.attribute_failures(account_id=str(uuid4())) == {
+        "scanned": 0,
+        "attributed": 0,
+    }
