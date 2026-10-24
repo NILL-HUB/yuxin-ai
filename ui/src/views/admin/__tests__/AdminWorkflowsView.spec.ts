@@ -96,7 +96,6 @@ const renderView = async () => {
         icon: 'robot',
         description: '分流工单到不同队列',
         status: 'published',
-        is_public: true,
         created_at: 1710000000,
         updated_at: 1710003600,
       },

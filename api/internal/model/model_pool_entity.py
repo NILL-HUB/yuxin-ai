@@ -179,27 +179,3 @@ class ModelTierPolicy(Base):
         default=_utcnow_naive,
     )
     created_at = Column(DateTime, nullable=False, default=_utcnow_naive, server_default=text("CURRENT_TIMESTAMP(0)"))
-
-
-class CostPolicy(Base):
-    __tablename__ = "cost_policy"
-    __table_args__ = (
-        PrimaryKeyConstraint("id", name="pk_cost_policy_id"),
-        Index("cost_policy_name_idx", "policy_name", unique=True),
-        Index("cost_policy_tier_idx", "model_tier"),
-    )
-
-    id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
-    policy_name = Column(String(255), nullable=False)
-    model_tier = Column(String(64), nullable=False, server_default=text("'2'::character varying"))
-    max_cost_per_request = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
-    billing_mode = Column(String(64), nullable=False, server_default=text("'token'::character varying"))
-    upgrade_threshold = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
-    updated_at = Column(
-        DateTime,
-        nullable=False,
-        server_default=text("CURRENT_TIMESTAMP(0)"),
-        server_onupdate=text("CURRENT_TIMESTAMP(0)"),
-        default=_utcnow_naive,
-    )
-    created_at = Column(DateTime, nullable=False, default=_utcnow_naive, server_default=text("CURRENT_TIMESTAMP(0)"))

@@ -205,32 +205,26 @@ class OrchestrationReleaseCheckService:
     # 成本指标
     # ------------------------------------------------------------------
     def _collect_cost_metrics(self) -> dict[str, Any]:
-        """收集成本策略配置统计。"""
+        """收集模型档位策略统计（成本策略页已下线，运行时档位由 model_tier_policy 承载）。"""
         result = {
-            "total_policies": 0,
-            "by_tier": {},
-            "by_billing_mode": {},
+            "total_tiers": 0,
+            "tiers": [],
         }
 
         try:
-            from internal.model.model_pool_entity import CostPolicy
+            from internal.model.model_pool_entity import ModelTierPolicy
             from pkg.sqlalchemy import SQLAlchemy
             from injector import Injector
 
             injector: Injector = current_app.injector
             db = injector.get(SQLAlchemy)
 
-            policies = db.session.query(CostPolicy).all()
-            result["total_policies"] = len(policies)
-
-            for policy in policies:
-                tier = getattr(policy, "model_tier", "unknown")
-                mode = getattr(policy, "billing_mode", "unknown")
-                result["by_tier"][tier] = result["by_tier"].get(tier, 0) + 1
-                result["by_billing_mode"][mode] = result["by_billing_mode"].get(mode, 0) + 1
+            policies = db.session.query(ModelTierPolicy).all()
+            result["total_tiers"] = len(policies)
+            result["tiers"] = [str(policy.tier_code) for policy in policies]
 
         except Exception:
-            logger.warning("收集成本指标失败", exc_info=True)
+            logger.warning("收集模型档位指标失败", exc_info=True)
 
         return result
 

@@ -1,6 +1,5 @@
 export default  {
     shell: {
-      personalSpace: '配置中心',
       draft: '草稿',
       published: '已发布',
       autoSavedAt: '已自动保存 {time}',
@@ -14,8 +13,6 @@ export default  {
       publishHistory: '发布历史',
       publishUpdate: '更新发布',
       publishConfigOnly: '更新配置',
-      shareToSquare: '分享到广场',
-      unshareFromSquare: '取消分享到广场',
       cancelPublish: '取消发布',
       deleteConfirmTitle: '要删除该应用吗?',
       deleteConfirmContent:
@@ -30,15 +27,12 @@ export default  {
       loadGraphFailed: '加载工作流图失败',
       workflowNotDebuggedTitle: '工作流未调试',
       workflowNotDebuggedContent:
-        '该工作流尚未调试成功，是否确认发布？发布后将更新草稿配置并发布到工作流广场。',
+        '该工作流尚未调试成功，是否确认发布？发布后将更新草稿配置。',
       workflowNotDebuggedContentConfigOnly:
         '该工作流尚未调试成功，是否确认发布？发布后将更新草稿配置。',
       confirmPublish: '确认发布',
-      workflowPublishedToSquare: '工作流已发布到广场',
+      workflowPublished: '工作流已发布',
       workflowConfigUpdated: '工作流配置已更新',
-      addToMySpaceFailed: '添加失败',
-      workflowIdMissing: '工作流ID不存在，无法添加',
-      addToMySpaceSuccess: '已添加到个人空间: {name}',
       debuggedPassed: '已调试通过',
       notDebugged: '未调试',
     },
@@ -377,7 +371,6 @@ export default  {
         chatbot: '对话型',
         agent: 'Agent 型',
         workflow: '工作流型',
-        completion: '补全型',
       },
     },
     createModal: {

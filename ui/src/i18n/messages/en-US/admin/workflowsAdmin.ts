@@ -31,15 +31,9 @@ export default  {
       updateFailed: 'Failed to update workflow visibility',
       offlineSuccess: 'Workflow {name} is offline',
       offlineFailed: 'Failed to offline workflow',
-      visibility: {
-        public: 'Public',
-        private: 'Private',
-      },
       actions: {
         edit: 'Open editor',
         preview: 'Preview',
-        makePublic: 'Make public',
-        makePrivate: 'Make private',
         offline: 'Offline',
         export: 'Export',
         delete: 'Delete',

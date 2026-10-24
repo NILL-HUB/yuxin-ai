@@ -12,7 +12,6 @@ from internal.exception import ConflictException, FailException, NotFoundExcepti
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
 from internal.model.model_pool_entity import (
-    CostPolicy,
     ModelKeyConfig,
     ModelPoolConfig,
     ModelTierPolicy,
@@ -763,38 +762,6 @@ class AdminModelPoolService:
         policies = self.session.query(ModelTierPolicy).all()
         return {p.tier_code: p.tier_name for p in policies}
 
-    def list_cost_policies(self) -> dict:
-        policies = self.session.query(CostPolicy).order_by(CostPolicy.created_at.desc()).all()
-        return {"list": [self._serialize_cost_policy(policy) for policy in policies]}
-
-    def create_cost_policy(self, payload: dict) -> dict:
-        policy = CostPolicy(
-            policy_name=payload.get("policy_name") or "default",
-            model_tier=payload.get("model_tier") or "2",
-            max_cost_per_request=self._decimal(payload.get("max_cost_per_request"), "0.000000"),
-            billing_mode=payload.get("billing_mode") or "token",
-            upgrade_threshold=self._decimal(payload.get("upgrade_threshold"), "0.000000"),
-        )
-        self.session.add(policy)
-        self.session.commit()
-        return self._serialize_cost_policy(policy)
-
-    def update_cost_policy(self, policy_id: UUID, payload: dict) -> dict:
-        policy = self._get_cost_policy_or_raise(policy_id)
-        if "policy_name" in payload:
-            policy.policy_name = payload["policy_name"]
-        if "model_tier" in payload:
-            policy.model_tier = payload["model_tier"]
-        if "max_cost_per_request" in payload:
-            policy.max_cost_per_request = self._decimal(payload.get("max_cost_per_request"))
-        if "billing_mode" in payload:
-            policy.billing_mode = payload["billing_mode"]
-        if "upgrade_threshold" in payload:
-            policy.upgrade_threshold = self._decimal(payload.get("upgrade_threshold"))
-        policy.updated_at = self._now()
-        self.session.commit()
-        return self._serialize_cost_policy(policy)
-
     def _get_model_or_raise(self, model_id: UUID) -> ModelPoolConfig:
         model = self.session.query(ModelPoolConfig).filter(ModelPoolConfig.id == model_id).one_or_none()
         if model is None:
@@ -1005,12 +972,6 @@ class AdminModelPoolService:
             raise NotFoundException("模型Key不存在")
         return key
 
-    def _get_cost_policy_or_raise(self, policy_id: UUID) -> CostPolicy:
-        policy = self.session.query(CostPolicy).filter(CostPolicy.id == policy_id).one_or_none()
-        if policy is None:
-            raise NotFoundException("成本策略不存在")
-        return policy
-
     def _serialize_model(self, model: ModelPoolConfig) -> dict:
         return {
             "id": str(model.id),
@@ -1089,18 +1050,6 @@ class AdminModelPoolService:
             "sort_order": int(policy.sort_order or 0),
             "allowed_models": list(policy.allowed_models or []),
             "default_model": policy.default_model or "",
-            "created_at": self._timestamp(policy.created_at),
-            "updated_at": self._timestamp(policy.updated_at),
-        }
-
-    def _serialize_cost_policy(self, policy: CostPolicy) -> dict:
-        return {
-            "id": str(policy.id),
-            "policy_name": policy.policy_name,
-            "model_tier": policy.model_tier,
-            "max_cost_per_request": f"{Decimal(str(policy.max_cost_per_request or 0)):.6f}",
-            "billing_mode": policy.billing_mode,
-            "upgrade_threshold": f"{Decimal(str(policy.upgrade_threshold or 0)):.6f}",
             "created_at": self._timestamp(policy.created_at),
             "updated_at": self._timestamp(policy.updated_at),
         }

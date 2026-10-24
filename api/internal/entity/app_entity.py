@@ -12,7 +12,6 @@ class AppType(str, Enum):
     CHATBOT = "chatbot"        # 对话型（默认，向后兼容）
     AGENT = "agent"            # Agent 型（带工具调用）
     WORKFLOW = "workflow"      # 工作流型（绑定一个 workflow）
-    COMPLETION = "completion"  # 补全型（单轮文本生成，无对话记忆）
 
 
 class AppConfigType(str, Enum):

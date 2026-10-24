@@ -1,0 +1,74 @@
+# 死接线审计 allowlist
+#
+# 只登记「扫描器会报、但确认保留」的项，并写明原因；不要用 allowlist 掩盖真实死代码。
+# 复查日期：2026-10-24
+
+backend_classes:
+  # 同文件内使用的枚举 / dataclass / Pydantic Schema / 局部中间态。
+  # 扫描器只统计跨文件引用，故这些会命中；它们不是跨模块服务，删除会破坏同文件逻辑。
+  - name: ExecutionOutcome
+    reason: admin_agent_execution_service 内部枚举，仅在同文件返回值中使用
+  - name: DraftStatus
+    reason: admin_change_draft_service 内部枚举
+  - name: PythonMarkdownOutputParser
+    reason: ai_service 内部 LangChain parser，在链式调用中使用
+  - name: BailianVideoError
+    reason: bailian_video_service 内部异常类型
+  - name: ConductorAgentTaskModel
+    reason: conductor_service 内部 structured-output 模型
+  - name: ConductorPlanModel
+    reason: conductor_service 内部 structured-output 模型
+  - name: PoolMatchResult
+    reason: pool_intent_resolver 内部 structured-output 模型
+  - name: TagAssignmentInput
+    reason: tag_assignment_service 内部输入模型
+  - name: TaskClassificationResult
+    reason: task_classifier_service 内部结果模型
+  - name: IntentClassification
+    reason: policy_router 内部结果模型
+  # 记忆工具的输入 schema / 工具类：由工厂函数在同文件内实例化并挂载到运行时。
+  - name: MemoryAddInput
+    reason: agent_memory_tool 内部 args schema
+  - name: MemoryReplaceInput
+    reason: agent_memory_tool 内部 args schema
+  - name: MemoryRemoveInput
+    reason: agent_memory_tool 内部 args schema
+  - name: MemoryAddTool
+    reason: agent_memory_tool 工厂返回的运行时工具
+  - name: MemoryReplaceTool
+    reason: agent_memory_tool 工厂返回的运行时工具
+  - name: MemoryRemoveTool
+    reason: agent_memory_tool 工厂返回的运行时工具
+  - name: SkillDetailInput
+    reason: skill_detail_tool 内部 args schema
+  - name: SkillDetailTool
+    reason: skill_detail_tool 工厂返回的运行时工具
+  # 记忆抽取/评分模块内部 Pydantic 模型（同文件 structured output）。
+  - name: _EntityItem
+    reason: entity_extractor 内部 structured-output 模型
+  - name: _RelationItem
+    reason: entity_extractor 内部 structured-output 模型
+  - name: _SummaryResult
+    reason: entity_extractor 内部 structured-output 模型
+  - name: _ExplicitLLMResult
+    reason: explicit_detector 内部 structured-output 模型
+  - name: _EmotionAnalysis
+    reason: salience_scorer 内部 structured-output 模型
+  - name: _NoveltyAnalysis
+    reason: salience_scorer 内部 structured-output 模型
+  - name: _GoalRelevanceAnalysis
+    reason: salience_scorer 内部 structured-output 模型
+  - name: _OutcomeImpactAnalysis
+    reason: salience_scorer 内部 structured-output 模型
+
+frontend_files:
+  # 类型声明文件没有 import 方，但被 tsconfig 自动加载。
+  - name: shims-vue.d
+    reason: Vue SFC 类型声明
+  - name: arco-es-modules.d
+    reason: Arco ES 模块类型声明
+  - name: vue-virtual-scroller.d
+    reason: vue-virtual-scroller 类型声明
+
+service_exports: []
+admin_routes: []

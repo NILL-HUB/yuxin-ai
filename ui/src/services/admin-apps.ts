@@ -307,3 +307,19 @@ export const getAdminAppAnalysis = (appId: string) => {
 export const getAdminAppVersions = (appId: string) => {
   return get<GetVersionsResponse>(`/admin/apps/${appId}/versions`)
 }
+
+/**
+ * 导入后台应用（OpenAgent / 钰见我 导出格式）。
+ */
+export const importAdminApp = (jsonData: Record<string, unknown>, overwriteName = false) => {
+  return post<BaseResponse<{ id: string }>>('/admin/apps/import', {
+    body: { json_data: jsonData, overwrite_name: overwriteName },
+  })
+}
+
+/**
+ * 导出后台应用为可迁移 JSON。
+ */
+export const exportAdminApp = (appId: string) => {
+  return get<BaseResponse<Record<string, unknown>>>(`/admin/apps/${appId}/export`)
+}

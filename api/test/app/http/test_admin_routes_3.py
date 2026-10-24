@@ -97,16 +97,6 @@ _TIER = {
     "updated_at": 1893542400,
 }
 
-_COST_POLICY = {
-    "id": str(uuid4()),
-    "policy_name": "default",
-    "model_tier": "standard",
-    "max_cost_per_request": "0.500000",
-    "billing_mode": "token",
-    "upgrade_threshold": "0.100000",
-    "created_at": 1893456000,
-    "updated_at": 1893542400,
-}
 
 
 class _FakeAdminModelProviderService:
@@ -411,18 +401,6 @@ class _FakeAdminModelPoolService:
 
     def delete_tier_policy(self, tier_code):
         self.calls.append(("delete_tier_policy", tier_code))
-
-    def list_cost_policies(self):
-        self.calls.append(("list_cost_policies",))
-        return {"list": [dict(_COST_POLICY)]}
-
-    def create_cost_policy(self, payload):
-        self.calls.append(("create_cost_policy", payload))
-        return dict(_COST_POLICY)
-
-    def update_cost_policy(self, policy_id, payload):
-        self.calls.append(("update_cost_policy", policy_id, payload))
-        return dict(_COST_POLICY, id=str(policy_id))
 
 
 class TestAdminModelPoolRoutes:
@@ -833,57 +811,3 @@ class TestAdminModelPoolRoutes:
         assert resp.status_code == 200
         assert payload["message"] == "删除档位策略成功"
         assert fake.calls[0] == ("delete_tier_policy", "standard")
-
-    def test_list_cost_policies(self, monkeypatch):
-        _, fake = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(
-                    f"/admin/cost-policies?account_id={uuid4()}"
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["data"]["list"][0]["policy_name"] == "default"
-        assert fake.calls[0][0] == "list_cost_policies"
-
-    def test_create_cost_policy(self, monkeypatch):
-        _, fake = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/admin/cost-policies?account_id={uuid4()}",
-                    json={
-                        "policy_name": "default",
-                        "model_tier": "standard",
-                        "billing_mode": "token",
-                    },
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["data"]["billing_mode"] == "token"
-        assert fake.calls[0][0] == "create_cost_policy"
-        assert fake.calls[0][1]["policy_name"] == "default"
-
-    def test_update_cost_policy(self, monkeypatch):
-        _, fake = self._setup(monkeypatch)
-        policy_id = uuid4()
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.put(
-                    f"/admin/cost-policies/{policy_id}?account_id={uuid4()}",
-                    json={"max_cost_per_request": "0.800000", "billing_mode": "request"},
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert fake.calls[0][0] == "update_cost_policy"
-        assert fake.calls[0][1] == policy_id
-        assert fake.calls[0][2]["billing_mode"] == "request"

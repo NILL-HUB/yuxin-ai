@@ -4,9 +4,11 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import {
   getRoutingLogDistribution,
+  getRoutingLogSettings,
   getRoutingLogStats,
   getRoutingLogTrend,
   listAdminRoutingLogs,
+  updateRoutingLogSettings,
 } from '@/services/admin-routing-logs'
 import { createAdminRoutingQualityFeedback } from '@/services/admin-routing-quality'
 import type {
@@ -43,6 +45,11 @@ const distributionCache = ref<Record<string, DistributionRow[]>>({})
 const overviewRange = ref('30d')
 const activeDistribution = ref('execution_mode')
 const requestToken = ref(0)
+
+const settingsVisible = ref(false)
+const settingsLoading = ref(false)
+const settingsBounds = ref({ min: 1, max: 3650, default: 30 })
+const settingsForm = ref({ retention_days: 30, redaction_enabled: false })
 
 const emptyStats: RoutingLogStatsOverview = {
   total_count: 0,
@@ -534,6 +541,44 @@ const runSearch = () => {
   void loadOverview()
 }
 
+const openSettings = async () => {
+  settingsVisible.value = true
+  settingsLoading.value = true
+  try {
+    const settings = await getRoutingLogSettings()
+    settingsForm.value = {
+      retention_days: settings.retention_days,
+      redaction_enabled: settings.redaction_enabled,
+    }
+    settingsBounds.value = {
+      min: settings.min_retention_days,
+      max: settings.max_retention_days,
+      default: settings.default_retention_days,
+    }
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.routingLogs.settingsLoadFailed')))
+  } finally {
+    settingsLoading.value = false
+  }
+}
+
+const saveSettings = async () => {
+  settingsLoading.value = true
+  try {
+    const settings = await updateRoutingLogSettings(settingsForm.value)
+    settingsForm.value = {
+      retention_days: settings.retention_days,
+      redaction_enabled: settings.redaction_enabled,
+    }
+    settingsVisible.value = false
+    Message.success(t('admin.routingLogs.settingsSaved'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.routingLogs.settingsSaveFailed')))
+  } finally {
+    settingsLoading.value = false
+  }
+}
+
 onMounted(() => {
   void loadRoutingLogs()
   void loadOverview()
@@ -593,6 +638,13 @@ onMounted(() => {
             <path d="M21 3v6h-6" />
           </svg>
           {{ t('admin.routingLogs.refresh') }}
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-600 shadow-sm transition hover:bg-slate-50"
+          @click="openSettings"
+        >
+          {{ t('admin.routingLogs.settings') }}
         </button>
       </div>
     </header>
@@ -1396,6 +1448,37 @@ onMounted(() => {
             class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 outline-none transition placeholder:text-slate-300 focus:border-sky-400"
             :placeholder="t('admin.routingLogs.commentPlaceholder')"
           />
+        </label>
+      </div>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="settingsVisible"
+      :title="t('admin.routingLogs.settingsTitle')"
+      :ok-loading="settingsLoading"
+      :mask-closable="false"
+      @ok="saveSettings"
+    >
+      <div class="space-y-4">
+        <p class="text-sm leading-6 text-slate-500">{{ t('admin.routingLogs.settingsHint') }}</p>
+        <label class="block">
+          <span class="mb-1 block text-xs font-medium text-slate-500">{{ t('admin.routingLogs.retentionDays') }}</span>
+          <a-input-number
+            v-model="settingsForm.retention_days"
+            :min="settingsBounds.min"
+            :max="settingsBounds.max"
+            class="w-full"
+          />
+          <span class="mt-1 block text-xs text-slate-400">
+            {{ t('admin.routingLogs.retentionRange', { min: settingsBounds.min, max: settingsBounds.max, default: settingsBounds.default }) }}
+          </span>
+        </label>
+        <label class="flex items-center justify-between gap-3">
+          <span>
+            <span class="block text-sm font-medium text-slate-700">{{ t('admin.routingLogs.redactionEnabled') }}</span>
+            <span class="block text-xs text-slate-400">{{ t('admin.routingLogs.redactionHint') }}</span>
+          </span>
+          <a-switch v-model="settingsForm.redaction_enabled" />
         </label>
       </div>
     </a-modal>

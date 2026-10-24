@@ -59,7 +59,7 @@ from .desktop_device import DesktopDevice
 from .session_workspace_scope import SessionWorkspaceScope
 from .account_storage_usage import AccountStorageUsage
 from .video_visual_embedding import VideoVisualEmbedding
-from .tool_governance_entity import ToolGovernancePolicy, ToolInvocationAudit
+from .tool_governance_entity import ToolGovernancePolicy
 from .ai_video_job import AiVideoJob
 
 __all__ = [
@@ -99,5 +99,4 @@ __all__ = [
     "PromptTemplate",
     "RecycleBin",
     "ToolGovernancePolicy",
-    "ToolInvocationAudit",
 ]

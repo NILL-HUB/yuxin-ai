@@ -548,16 +548,6 @@ class AssistantAgentService(BaseService):
             entrypoint=LanguageModelService.ENTRYPOINT_ASSISTANT_AGENT,
         )
 
-    def _stream_deep_thinking_proposal(self, routing_decision: dict):
-        """阶段1：判定需要深度思考后，返回提案事件等待用户确认。"""
-        import json
-        payload = {
-            "event": "deep_thinking_proposal",
-            "reason": routing_decision.get("reason", ""),
-            "estimated_steps": 4,
-        }
-        yield f"event: deep_thinking_proposal\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
-
     def _stream_insufficient_balance(self):
         """余额不足时返回提示事件。"""
         import json

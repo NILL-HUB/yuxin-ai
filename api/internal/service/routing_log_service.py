@@ -1,20 +1,60 @@
 ﻿from dataclasses import dataclass
-from datetime import datetime, UTC
+from datetime import datetime, UTC, timedelta
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import func, cast, Integer, literal_column, case
+from sqlalchemy import and_, func, cast, Integer, literal_column, case, or_
 
+from internal.entity.routing_observability_entity import DEFAULT_SENSITIVE_FIELDS
 from internal.lib.helper import datetime_to_timestamp
 from internal.model import RoutingLog
+from internal.service.global_control_config_service import GlobalControlConfigService
+from internal.service.routing_log_redaction_service import RoutingLogRedactionService
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+
+
+ROUTING_LOG_SENSITIVE_FIELDS = tuple({*DEFAULT_SENSITIVE_FIELDS, "user_query"})
 
 
 @inject
 @dataclass
 class RoutingLogService(BaseService):
     db: SQLAlchemy
+
+    @staticmethod
+    def _policy() -> dict:
+        try:
+            return GlobalControlConfigService.get_routing_log()
+        except Exception:
+            return {"retention_days": 30, "redaction_enabled": False}
+
+    @staticmethod
+    def _retention_expires_at(days: int) -> datetime:
+        return datetime.now(UTC).replace(tzinfo=None) + timedelta(days=max(int(days), 1))
+
+    @staticmethod
+    def _redact(value, *, enabled: bool):
+        if not enabled or value is None:
+            return value
+        try:
+            return RoutingLogRedactionService().redact(
+                value,
+                redaction_enabled=True,
+                sensitive_fields=list(ROUTING_LOG_SENSITIVE_FIELDS),
+            )
+        except Exception:
+            return value
+
+    def _prepare_payload(self, fields: dict, *, redaction_enabled: bool) -> dict:
+        prepared = dict(fields)
+        for key, value in list(prepared.items()):
+            if key == "user_query":
+                prepared[key] = "[REDACTED]" if redaction_enabled and value else value
+            elif isinstance(value, (dict, list)):
+                prepared[key] = self._redact(value, enabled=redaction_enabled)
+        prepared["redaction_enabled"] = redaction_enabled
+        return prepared
 
     def create_pending(
         self,
@@ -35,24 +75,38 @@ class RoutingLogService(BaseService):
         normalized_message_id = message_id
         if isinstance(normalized_message_id, str):
             normalized_message_id = normalized_message_id.strip() or None
+        policy = self._policy()
+        redaction_enabled = bool(policy.get("redaction_enabled"))
+        payload = self._prepare_payload(
+            {
+                "routing_decision": {"status": "pending"},
+                "agent_candidates": [],
+                "filtered_out_agents": [],
+                "tool_candidates": [],
+                "filtered_out_tools": [],
+                "knowledge_hits": [],
+                "billing_events": [],
+                "status": "pending",
+                "user_query": user_query,
+                "invoke_from": invoke_from,
+            },
+            redaction_enabled=redaction_enabled,
+        )
         return self.create(
             RoutingLog,
             account_id=account_id,
             message_id=normalized_message_id,
-            routing_decision={"status": "pending"},
-            agent_candidates=[],
-            filtered_out_agents=[],
-            tool_candidates=[],
-            filtered_out_tools=[],
-            knowledge_hits=[],
-            billing_events=[],
-            status="pending",
-            user_query=user_query,
-            invoke_from=invoke_from,
+            retention_expires_at=self._retention_expires_at(int(policy.get("retention_days") or 30)),
+            **payload,
         )
 
     def finalize(self, routing_log_id, **fields) -> None:
-        """更新 routing_log 记录为最终状态。"""
+        """更新 routing_log 记录为最终状态（按当前配置执行脱敏）。"""
+        policy = self._policy()
+        payload = self._prepare_payload(
+            fields,
+            redaction_enabled=bool(policy.get("redaction_enabled")),
+        )
         with self.db.auto_commit():
             log = (
                 self.db.session.query(RoutingLog)
@@ -61,7 +115,7 @@ class RoutingLogService(BaseService):
             )
             if log is None:
                 return
-            for key, value in fields.items():
+            for key, value in payload.items():
                 if hasattr(log, key):
                     setattr(log, key, value)
 
@@ -91,31 +145,71 @@ class RoutingLogService(BaseService):
         retention_expires_at: datetime | None = None,
         invoke_from: str | None = None,
     ) -> RoutingLog:
+        policy = self._policy()
+        effective_redaction = bool(redaction_enabled) or bool(policy.get("redaction_enabled"))
+        payload = self._prepare_payload(
+            {
+                "routing_decision": routing_decision,
+                "agent_candidates": agent_candidates,
+                "filtered_out_agents": filtered_out_agents,
+                "tool_candidates": tool_candidates,
+                "filtered_out_tools": filtered_out_tools,
+                "knowledge_hits": knowledge_hits,
+                "billing_events": billing_events,
+                "status": status,
+                "user_query": user_query,
+                "task_classification": task_classification or {},
+                "model_selection": model_selection or {},
+                "agent_pool_hits": agent_pool_hits or [],
+                "tool_pool_hits": tool_pool_hits or [],
+                "key_usage": key_usage or {},
+                "cost_summary": cost_summary or {},
+                "latency_ms": latency_ms,
+                "fallback_reason": fallback_reason,
+                "invoke_from": invoke_from or "",
+            },
+            redaction_enabled=effective_redaction,
+        )
+        if retention_expires_at is None:
+            retention_expires_at = self._retention_expires_at(
+                int(policy.get("retention_days") or 30)
+            )
         return self.create(
             RoutingLog,
             account_id=account_id,
             message_id=message_id,
-            routing_decision=routing_decision,
-            agent_candidates=agent_candidates,
-            filtered_out_agents=filtered_out_agents,
-            tool_candidates=tool_candidates,
-            filtered_out_tools=filtered_out_tools,
-            knowledge_hits=knowledge_hits,
-            billing_events=billing_events,
-            status=status,
-            user_query=user_query,
-            task_classification=task_classification or {},
-            model_selection=model_selection or {},
-            agent_pool_hits=agent_pool_hits or [],
-            tool_pool_hits=tool_pool_hits or [],
-            key_usage=key_usage or {},
-            cost_summary=cost_summary or {},
-            latency_ms=latency_ms,
-            fallback_reason=fallback_reason,
-            redaction_enabled=redaction_enabled,
             retention_expires_at=retention_expires_at,
-            invoke_from=invoke_from or "",
+            **payload,
         )
+
+    def purge_expired(self, *, now: datetime | None = None) -> dict:
+        """删除超过留存期的路由日志（Celery 日任务入口）。
+
+        优先按写入时计算的 retention_expires_at 清理；历史行该列为 NULL 时
+        按 created_at 与当前 retention_days 兜底，避免旧数据永久堆积。
+        """
+        current = now or datetime.now(UTC).replace(tzinfo=None)
+        policy = self._policy()
+        retention_days = max(int(policy.get("retention_days") or 30), 1)
+        created_cutoff = current - timedelta(days=retention_days)
+        with self.db.auto_commit():
+            deleted = (
+                self.db.session.query(RoutingLog)
+                .filter(
+                    or_(
+                        and_(
+                            RoutingLog.retention_expires_at.isnot(None),
+                            RoutingLog.retention_expires_at < current,
+                        ),
+                        and_(
+                            RoutingLog.retention_expires_at.is_(None),
+                            RoutingLog.created_at < created_cutoff,
+                        ),
+                    )
+                )
+                .delete(synchronize_session=False)
+            )
+        return {"deleted": int(deleted or 0), "retention_days": retention_days}
 
     def page(
         self,

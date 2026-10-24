@@ -34,7 +34,6 @@ type AgentPoolConfig = {
   enabled: boolean
   health_status: string
   last_health_check_at?: number
-  metadata?: Record<string, unknown>
   preset_prompt_summary?: string
   created_at?: number
   updated_at?: number
@@ -90,16 +89,18 @@ const healthColor = (status: string) =>
 const costColor = (cost: string) =>
   ({ low: 'green', medium: 'orange', high: 'red' } as Record<string, string>)[cost] || 'gray'
 
-// 从 metadata 中提取 cost_level
-const getCostLevel = (config: AgentPoolConfig) => {
-  const metadata = config.metadata || {}
-  return (metadata.cost_level as string) || 'medium'
+// 路由与能力字段的单一权威是 App.agent_metadata；池配置只承载部署状态/健康检查。
+const getAppMetadata = (config: AgentPoolConfig): Partial<AgentMetadata> => {
+  const app = apps.value.find((item) => item.id === config.app_id)
+  return app?.agent_metadata || {}
 }
 
-// 从 metadata 中提取 capabilities
+const getCostLevel = (config: AgentPoolConfig) => {
+  return getAppMetadata(config).cost_level || 'medium'
+}
+
 const getCapabilities = (config: AgentPoolConfig) => {
-  const metadata = config.metadata || {}
-  return (metadata.capabilities as string[]) || []
+  return getAppMetadata(config).capabilities || []
 }
 
 // ==================== Agent 池配置状态 ====================
@@ -246,7 +247,6 @@ const openCreate = () => {
 const openEdit = (config: AgentPoolConfig) => {
   editMode.value = true
   editingId.value = config.id
-  const metadata = config.metadata || {}
   // 路由治理字段从 App.agent_metadata 预填（apps 为 loadAdminApps 结果，包含 agent_metadata）；
   // 若对应 app 不在已加载列表，回退默认值。
   const app = apps.value.find((a) => a.id === config.app_id)
@@ -254,9 +254,9 @@ const openEdit = (config: AgentPoolConfig) => {
   form.value = {
     app_id: config.app_id,
     enabled: config.enabled,
-    cost_level: (metadata.cost_level as string) || 'medium',
-    capabilities: [...((metadata.capabilities as string[]) || [])],
-    task_types: [...((metadata.task_types as string[]) || [])],
+    cost_level: appMeta.cost_level || 'medium',
+    capabilities: [...(appMeta.capabilities || [])],
+    task_types: [...(appMeta.task_types || [])],
     primary_pool: appMeta.primary_pool || DEFAULT_ROUTE_FIELDS.primary_pool,
     risk_level: appMeta.risk_level || DEFAULT_ROUTE_FIELDS.risk_level,
     routing_priority: appMeta.routing_priority ?? DEFAULT_ROUTE_FIELDS.routing_priority,
@@ -276,11 +276,6 @@ const submit = async () => {
     const payload = {
       app_id: form.value.app_id,
       enabled: form.value.enabled,
-      metadata: {
-        cost_level: form.value.cost_level,
-        capabilities: form.value.capabilities,
-        task_types: form.value.task_types,
-      },
     }
     if (editMode.value) {
       await updateAgentPoolConfig(editingId.value, payload)
@@ -301,6 +296,7 @@ const submit = async () => {
         primary_pool: form.value.primary_pool,
         risk_level: form.value.risk_level,
         routing_priority: form.value.routing_priority,
+        cost_level: form.value.cost_level,
         // 能力标签与任务类型必须落进 **App.agent_metadata**：
         // 候选打分（AgentCandidateCollector）与指挥官 Agent 清单读的都是这里；
         // 只写进 AgentPoolConfig.metadata 等于「配了不生效」（2026-10-19 修）。

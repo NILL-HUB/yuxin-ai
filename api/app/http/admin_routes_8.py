@@ -993,17 +993,22 @@ def register_routes(quart_app):
                 data={"retention_days": ["retention_days 必须是整数"]},
                 status=400,
             )
+        current = await a._to_thread(a._get_service(RoutingLogRetentionService).describe)
+        redaction_enabled = (
+            bool(payload.get("redaction_enabled"))
+            if "redaction_enabled" in payload
+            else bool(current.get("redaction_enabled"))
+        )
         try:
-            days = await a._to_thread(
-                a._get_service(RoutingLogRetentionService).set_retention_days,
-                retention_days,
-                UUID(str(account.id)),
+            settings = await a._to_thread(
+                a._get_service(RoutingLogRetentionService).set_settings,
+                retention_days=retention_days,
+                redaction_enabled=redaction_enabled,
+                admin_user_id=UUID(str(account.id)),
             )
         except ValueError as exc:
             return a._json_resp(code="fail", message=str(exc), status=400)
-        describe = await a._to_thread(a._get_service(RoutingLogRetentionService).describe)
-        describe = {**describe, "retention_days": days}
-        return a._ok(RoutingLogRetentionResp().dump(describe))
+        return a._ok(RoutingLogRetentionResp().dump({**current, **settings}))
 
     # ------------------------------------------------------------------
     # admin_resource_entry_handler -> AdminToolGovernanceService / McpService / SkillService

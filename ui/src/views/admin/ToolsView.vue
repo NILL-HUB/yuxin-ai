@@ -10,6 +10,8 @@ import {
   createAdminApiTool,
   deleteAdminApiTool,
   getAdminApiTool,
+  importAdminApiToolFromFile,
+  importAdminApiToolFromUrl,
   listAdminApiTools,
   listBuiltinToolCredentialProviders,
   probeBuiltinToolCredential,
@@ -263,6 +265,83 @@ const resetForm = () => {
 const openCreateModal = () => {
   resetForm()
   showCreateModal.value = true
+}
+
+const importVisible = ref(false)
+const importLoading = ref(false)
+const importMode = ref<'url' | 'file'>('url')
+const importFile = ref<File | null>(null)
+const importForm = ref({
+  name: '',
+  url: '',
+  description: '',
+  overwrite: false,
+  task_keywords: '',
+})
+
+const openImportModal = () => {
+  importMode.value = 'url'
+  importFile.value = null
+  importForm.value = {
+    name: '',
+    url: '',
+    description: '',
+    overwrite: false,
+    task_keywords: '',
+  }
+  importVisible.value = true
+}
+
+const handleImportFileChange = (event: Event) => {
+  const target = event.target as HTMLInputElement
+  importFile.value = target.files?.[0] || null
+}
+
+const submitImport = async () => {
+  const name = importForm.value.name.trim()
+  if (!name) {
+    Message.warning(t('admin.toolsAdmin.importNameRequired'))
+    return
+  }
+  importLoading.value = true
+  try {
+    const keywords = importForm.value.task_keywords
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+    if (importMode.value === 'file') {
+      if (!importFile.value) {
+        Message.warning(t('admin.toolsAdmin.importFileRequired'))
+        return
+      }
+      const formData = new FormData()
+      formData.append('file', importFile.value)
+      formData.append('name', name)
+      formData.append('description', importForm.value.description)
+      formData.append('overwrite', String(importForm.value.overwrite))
+      formData.append('task_keywords', JSON.stringify(keywords))
+      await importAdminApiToolFromFile(formData)
+    } else {
+      if (!importForm.value.url.trim()) {
+        Message.warning(t('admin.toolsAdmin.importUrlRequired'))
+        return
+      }
+      await importAdminApiToolFromUrl({
+        name,
+        url: importForm.value.url.trim(),
+        description: importForm.value.description,
+        overwrite: importForm.value.overwrite,
+        task_keywords: keywords,
+      })
+    }
+    Message.success(t('admin.toolsAdmin.importSuccess'))
+    importVisible.value = false
+    await loadProviders()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.toolsAdmin.importFailed')))
+  } finally {
+    importLoading.value = false
+  }
 }
 
 const openEditModal = async (record: ApiToolProviderListItem) => {
@@ -521,6 +600,9 @@ onMounted(() => {
           </a-button>
           <a-button :loading="loading" @click="loadProviders">
             {{ t('common.actions.refresh') }}
+          </a-button>
+          <a-button @click="openImportModal">
+            {{ t('admin.toolsAdmin.importButton') }}
           </a-button>
           <a-button type="primary" status="success" @click="openCreateModal">
             <template #icon>
@@ -1008,6 +1090,46 @@ onMounted(() => {
           </div>
         </a-form>
       </div>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="importVisible"
+      :title="t('admin.toolsAdmin.importTitle')"
+      :ok-loading="importLoading"
+      :mask-closable="false"
+      @ok="submitImport"
+    >
+      <a-form :model="importForm" layout="vertical">
+        <a-form-item :label="t('admin.toolsAdmin.importName')" field="name">
+          <a-input v-model="importForm.name" :placeholder="t('admin.toolsAdmin.importNamePlaceholder')" />
+        </a-form-item>
+        <a-form-item :label="t('admin.toolsAdmin.importSource')">
+          <a-radio-group v-model="importMode" type="button">
+            <a-radio value="url">{{ t('admin.toolsAdmin.importFromUrl') }}</a-radio>
+            <a-radio value="file">{{ t('admin.toolsAdmin.importFromFile') }}</a-radio>
+          </a-radio-group>
+        </a-form-item>
+        <a-form-item v-if="importMode === 'url'" :label="t('admin.toolsAdmin.importUrl')" field="url">
+          <a-input v-model="importForm.url" placeholder="https://example.com/openapi.json" />
+        </a-form-item>
+        <a-form-item v-else :label="t('admin.toolsAdmin.importFile')">
+          <input
+            type="file"
+            accept=".json,.yaml,.yml,application/json,text/yaml"
+            class="block w-full text-sm text-slate-500"
+            @change="handleImportFileChange"
+          />
+        </a-form-item>
+        <a-form-item :label="t('admin.toolsAdmin.importDescription')" field="description">
+          <a-input v-model="importForm.description" />
+        </a-form-item>
+        <a-form-item :label="t('admin.toolsAdmin.importTaskKeywords')" field="task_keywords">
+          <a-input v-model="importForm.task_keywords" :placeholder="t('admin.toolsAdmin.importTaskKeywordsPlaceholder')" />
+        </a-form-item>
+        <a-form-item>
+          <a-checkbox v-model="importForm.overwrite">{{ t('admin.toolsAdmin.importOverwrite') }}</a-checkbox>
+        </a-form-item>
+      </a-form>
     </a-modal>
 
     <!-- 删除 API 工具 Provider 确认弹窗（进入回收站 + 选择留存天数） -->

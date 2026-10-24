@@ -104,6 +104,26 @@ export const adminUploadImage = (image: File) => {
   return post<UploadImageResponse>('/admin/upload-files/image', { body: formData })
 }
 
+/** 从 OpenAPI URL 导入后台 API 工具。 */
+export const importAdminApiToolFromUrl = (data: {
+  name: string
+  url: string
+  description?: string
+  overwrite?: boolean
+  task_keywords?: string[]
+}) => {
+  return post<BaseResponse<Record<string, unknown>>>('/admin/api-tools/import-url', {
+    body: data,
+  })
+}
+
+/** 从 OpenAPI 文件导入后台 API 工具。 */
+export const importAdminApiToolFromFile = (formData: FormData) => {
+  return post<BaseResponse<Record<string, unknown>>>('/admin/api-tools/import-file', {
+    body: formData,
+  })
+}
+
 /**
  * 获取后台所有内置工具提供者列表。
  */

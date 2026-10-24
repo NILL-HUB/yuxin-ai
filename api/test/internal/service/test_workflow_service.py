@@ -202,32 +202,6 @@ class TestWorkflowService:
         assert updates[0][1]["status"] == WorkflowStatus.DRAFT.value
         assert updates[0][1]["is_debug_passed"] is False
 
-    def test_share_workflow_to_public_should_raise_when_publish_required(self, monkeypatch):
-        service = _build_service()
-        account = SimpleNamespace(id=uuid4())
-        workflow = SimpleNamespace(id=uuid4(), status=WorkflowStatus.DRAFT.value, account_id=account.id)
-        monkeypatch.setattr(service, "get_workflow", lambda *_args, **_kwargs: workflow)
-
-        with pytest.raises(FailException):
-            service.share_workflow_to_public(workflow.id, account, True)
-
-    def test_share_workflow_to_public_should_update_public_flag(self, monkeypatch):
-        service = _build_service()
-        account = SimpleNamespace(id=uuid4())
-        workflow = SimpleNamespace(id=uuid4(), status=WorkflowStatus.PUBLISHED.value, account_id=account.id)
-        monkeypatch.setattr(service, "get_workflow", lambda *_args, **_kwargs: workflow)
-        updates = []
-        monkeypatch.setattr(
-            service,
-            "update",
-            lambda target, **kwargs: updates.append((target, kwargs)) or target,
-        )
-
-        result = service.share_workflow_to_public(workflow.id, account, True)
-
-        assert result is workflow
-        assert updates == [(workflow, {"is_public": True})]
-
     def test_regenerate_icon_should_update_workflow_icon(self, monkeypatch):
         service = _build_service()
         account = SimpleNamespace(id=uuid4())
@@ -553,7 +527,6 @@ class TestWorkflowService:
         assert updates[0][1]["graph"] == workflow.draft_graph
         assert updates[0][1]["status"] == WorkflowStatus.PUBLISHED.value
         assert updates[0][1]["is_debug_passed"] is False
-        assert "published_at" in updates[0][1]
 
     def test_build_executable_graph_should_keep_only_start_to_end_path(self):
         service = _build_service()

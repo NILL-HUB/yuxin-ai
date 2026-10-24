@@ -82,12 +82,16 @@ const dynamicScrollerItemHiddenTargetStub = {
     '<div class="vue-recycle-scroller__item-view" :style="item.id === targetId && !targetVisible ? \'transform: translateY(-9999px) translateX(0px);\' : \'transform: translateY(0px) translateX(0px);\'"><div class="dynamic-scroller-item-stub-hidden-target" :data-index="item.id" :data-size-dependencies="JSON.stringify(sizeDependencies)"><slot /></div></div>',
 }
 
-vi.mock('vue-router', () => ({
-  useRoute: () => mocks.route,
-  useRouter: () => ({
-    replace: mocks.replace,
-  }),
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => mocks.route,
+    useRouter: () => ({
+      replace: mocks.replace,
+    }),
+  }
+})
 
 vi.mock('@/hooks/use-chat-query-input', () => ({
   useChatQueryInput: () => ({

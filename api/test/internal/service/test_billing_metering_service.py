@@ -4,10 +4,7 @@ from uuid import uuid4
 
 from internal.core.billing.pricing_engine import PricingEngine
 from internal.entity.billing_metering_entity import BillingEventType, BillingUsageDelta
-from internal.service.billing_metering_service import (
-    BillingMetering,
-    BillingUsageAggregator,
-)
+from internal.service.billing_metering_service import BillingUsageAggregator
 
 
 def test_usage_delta_should_dump_sse_payload_with_metadata():
@@ -179,7 +176,7 @@ def test_model_tokens_passes_cache_and_moment_into_event_buf():
 
 def test_metering_should_record_events_and_keep_current_total():
     task_id = str(uuid4())
-    metering = BillingMetering(task_id=task_id)
+    metering = BillingUsageAggregator(task_id=task_id)
 
     metering.started()
     metering.delta("model", "deepseek-chat", 2, reason="tokens")

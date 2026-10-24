@@ -1,11 +1,10 @@
-from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
 import pytest
 
+from internal.service.global_control_config_service import GlobalControlConfigService
 from internal.service.routing_log_retention_service import (
     DEFAULT_ROUTING_LOG_RETENTION_DAYS,
-    ROUTING_LOG_RETENTION_FLAG_CODE,
     RoutingLogRetentionService,
 )
 
@@ -13,53 +12,55 @@ from internal.service.routing_log_retention_service import (
 class TestRoutingLogRetentionService:
     @pytest.fixture
     def service(self):
-        return RoutingLogRetentionService(db=MagicMock())
+        return RoutingLogRetentionService(db=None)
 
-    def test_get_retention_days_returns_default_when_no_flag(self, service):
-        service.db.session.query.return_value.filter.return_value.first.return_value = None
-
+    def test_get_retention_days_returns_default_when_config_missing(self, service, monkeypatch):
+        monkeypatch.setattr(
+            GlobalControlConfigService,
+            "get_routing_log",
+            classmethod(lambda cls: {"retention_days": None, "redaction_enabled": False}),
+        )
         assert service.get_retention_days() == DEFAULT_ROUTING_LOG_RETENTION_DAYS
 
-    def test_get_retention_days_reads_value_from_flag(self, service):
-        flag = Mock()
-        flag.fallback_behavior = "45"
-        service.db.session.query.return_value.filter.return_value.first.return_value = flag
-
+    def test_get_retention_days_reads_value_from_config(self, service, monkeypatch):
+        monkeypatch.setattr(
+            GlobalControlConfigService,
+            "get_routing_log",
+            classmethod(lambda cls: {"retention_days": 45, "redaction_enabled": True}),
+        )
         assert service.get_retention_days() == 45
 
-    def test_get_retention_days_falls_back_on_invalid_value(self, service):
-        flag = Mock()
-        flag.fallback_behavior = "not-a-number"
-        service.db.session.query.return_value.filter.return_value.first.return_value = flag
-
+    def test_get_retention_days_falls_back_on_invalid_value(self, service, monkeypatch):
+        monkeypatch.setattr(
+            GlobalControlConfigService,
+            "get_routing_log",
+            classmethod(lambda cls: {"retention_days": "not-a-number", "redaction_enabled": False}),
+        )
         assert service.get_retention_days() == DEFAULT_ROUTING_LOG_RETENTION_DAYS
 
-    def test_set_retention_days_creates_flag_when_missing(self, service):
-        service.db.session.query.return_value.filter.return_value.first.return_value = None
-        admin_id = uuid4()
+    def test_set_settings_updates_global_config(self, service, monkeypatch):
+        calls = []
 
-        days = service.set_retention_days(60, admin_id)
+        def _update(self, section, patch):
+            calls.append((section, patch))
+            return patch
 
-        assert days == 60
-        service.db.session.add.assert_called_once()
-        added = service.db.session.add.call_args[0][0]
-        assert added.code == ROUTING_LOG_RETENTION_FLAG_CODE
-        assert added.fallback_behavior == "60"
-        assert added.enabled is True
+        monkeypatch.setattr(GlobalControlConfigService, "update_config", _update)
+        monkeypatch.setattr(
+            GlobalControlConfigService,
+            "get_routing_log",
+            classmethod(lambda cls: {"retention_days": 60, "redaction_enabled": True}),
+        )
 
-    def test_set_retention_days_updates_existing_flag(self, service):
-        flag = Mock()
-        flag.fallback_behavior = "30"
-        service.db.session.query.return_value.filter.return_value.first.return_value = flag
-        admin_id = uuid4()
+        result = service.set_settings(
+            retention_days=60,
+            redaction_enabled=True,
+            admin_user_id=uuid4(),
+        )
 
-        days = service.set_retention_days(90, admin_id)
-
-        assert days == 90
-        assert flag.fallback_behavior == "90"
-        assert flag.enabled is True
-        assert flag.updated_by == admin_id
-        service.db.session.add.assert_not_called()
+        assert result["retention_days"] == 60
+        assert result["redaction_enabled"] is True
+        assert calls == [("routing_log", {"retention_days": 60, "redaction_enabled": True})]
 
     def test_set_retention_days_rejects_zero(self, service):
         with pytest.raises(ValueError):
@@ -73,11 +74,16 @@ class TestRoutingLogRetentionService:
         with pytest.raises(ValueError):
             service.set_retention_days("abc", uuid4())
 
-    def test_describe_returns_metadata(self, service):
-        service.db.session.query.return_value.filter.return_value.first.return_value = None
+    def test_describe_returns_metadata(self, service, monkeypatch):
+        monkeypatch.setattr(
+            GlobalControlConfigService,
+            "get_routing_log",
+            classmethod(lambda cls: {"retention_days": 30, "redaction_enabled": False}),
+        )
 
         desc = service.describe()
 
         assert desc["retention_days"] == DEFAULT_ROUTING_LOG_RETENTION_DAYS
+        assert desc["redaction_enabled"] is False
         assert desc["default_retention_days"] == DEFAULT_ROUTING_LOG_RETENTION_DAYS
-        assert desc["code"] == ROUTING_LOG_RETENTION_FLAG_CODE
+        assert desc["code"] == "routing_log"

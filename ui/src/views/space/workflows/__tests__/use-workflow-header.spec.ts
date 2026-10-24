@@ -1,38 +1,6 @@
 import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Router } from 'vue-router'
 import { useWorkflowHeader } from '@/views/space/workflows/use-workflow-header'
-
-const forkPublicWorkflowMock = vi.fn()
-const messageSuccessMock = vi.fn()
-const messageErrorMock = vi.fn()
-
-vi.mock('@/services/public-workflow', () => {
-  return {
-    forkPublicWorkflow: (workflowId: string) => forkPublicWorkflowMock(workflowId),
-  }
-})
-
-vi.mock('@arco-design/web-vue', () => {
-  return {
-    Message: {
-      success: (message: string) => messageSuccessMock(message),
-      error: (message: string) => messageErrorMock(message),
-    },
-  }
-})
-
-vi.mock('@/utils/error', () => {
-  return {
-    getErrorMessage: () => '添加失败',
-  }
-})
-
-const createRouter = () => {
-  return {
-    push: vi.fn().mockResolvedValue(undefined),
-  } as unknown as Router
-}
 
 describe('use-workflow-header', () => {
   beforeEach(() => {
@@ -41,14 +9,12 @@ describe('use-workflow-header', () => {
 
   it('builds header route and tag states by preview mode', () => {
     const isPreviewMode = ref(true)
-    const workflowId = ref('workflow-1')
     const workflow = ref<Record<string, unknown>>({
       status: 'draft',
       is_debug_passed: false,
       updated_at: 1700000000,
     })
-    const router = createRouter()
-    const header = useWorkflowHeader({ isPreviewMode, workflowId, workflow, router })
+    const header = useWorkflowHeader({ isPreviewMode, workflow })
 
     expect(header.headerBackRoute.value).toEqual({ name: 'admin-workflows' })
     expect(header.workflowStatusText.value).toBe('草稿')
@@ -69,40 +35,5 @@ describe('use-workflow-header', () => {
     expect(header.showPreviewReadonlyTag.value).toBe(false)
     expect(header.showDebugPassedTag.value).toBe(true)
     expect(header.showDebugPendingTag.value).toBe(false)
-  })
-
-  it('forks workflow and redirects to admin workflows list', async () => {
-    forkPublicWorkflowMock.mockResolvedValue({
-      data: { id: 'new-workflow-id', name: '新工作流' },
-    })
-
-    const isPreviewMode = ref(true)
-    const workflowId = ref('workflow-1')
-    const workflow = ref<Record<string, unknown>>({})
-    const router = createRouter()
-    const header = useWorkflowHeader({ isPreviewMode, workflowId, workflow, router })
-
-    await header.handleAddToMySpace()
-
-    expect(forkPublicWorkflowMock).toHaveBeenCalledWith('workflow-1')
-    expect(messageSuccessMock).toHaveBeenCalledWith('已添加到个人空间: 新工作流')
-    expect(router.push).toHaveBeenCalledWith({
-      name: 'admin-workflows',
-    })
-    expect(header.forkLoading.value).toBe(false)
-  })
-
-  it('blocks fork when workflow id is missing', async () => {
-    const isPreviewMode = ref(true)
-    const workflowId = ref(' ')
-    const workflow = ref<Record<string, unknown>>({})
-    const router = createRouter()
-    const header = useWorkflowHeader({ isPreviewMode, workflowId, workflow, router })
-
-    await header.handleAddToMySpace()
-
-    expect(forkPublicWorkflowMock).not.toHaveBeenCalled()
-    expect(messageErrorMock).toHaveBeenCalledWith('工作流ID不存在，无法添加')
-    expect(router.push).not.toHaveBeenCalled()
   })
 })

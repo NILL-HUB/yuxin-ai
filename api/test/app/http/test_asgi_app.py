@@ -1984,9 +1984,6 @@ class _FakeWorkflowService:
     def generate_icon_preview(self, name, description):
         return "http://icon.example/preview.png"
 
-    def share_workflow_to_public(self, workflow_id, account, is_public):
-        self.calls.append(("share", workflow_id, is_public))
-
     def import_workflow(self, json_data, account_id, overwrite_name):
         self.calls.append(("import", account_id, overwrite_name))
         return SimpleNamespace(id=uuid4(), name="导入的工作流")
@@ -2103,22 +2100,6 @@ class TestAsgiWorkflows:
 
         assert resp.status_code == 200
         assert workflow_service.calls[0][0] == "publish"
-
-    def test_share_workflow(self, monkeypatch):
-        _, workflow_service = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/workflows/{uuid4()}/share?account_id={uuid4()}",
-                    json={"is_public": True},
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert workflow_service.calls[0][2] is True
 
     def test_get_workflow_runs(self, monkeypatch):
         self._setup(monkeypatch)

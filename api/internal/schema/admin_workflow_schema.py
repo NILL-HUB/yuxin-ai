@@ -1,6 +1,6 @@
 from wtforms import Form
 from marshmallow import Schema, fields
-from wtforms import BooleanField, IntegerField, StringField
+from wtforms import IntegerField, StringField
 from wtforms.validators import Length, NumberRange, Optional, ValidationError
 from internal.schema import DictField, ListField
 
@@ -14,7 +14,6 @@ class GetAdminWorkflowsReq(Form):
 
 class UpdateAdminWorkflowReq(Form):
     status = StringField("status", validators=[Optional(), Length(max=255)])
-    is_public = BooleanField("is_public", validators=[Optional()])
     task_keywords = ListField("task_keywords", default=[])
 
     def validate_task_keywords(self, field):
@@ -51,7 +50,6 @@ class AdminWorkflowResp(Schema):
     icon = fields.String()
     description = fields.String()
     status = fields.String()
-    is_public = fields.Boolean()
     task_keywords = fields.List(fields.String(), dump_default=[])
     creator_name = fields.String(dump_default="")
     created_at = fields.Integer()

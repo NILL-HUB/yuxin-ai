@@ -22,7 +22,6 @@ export type GetWorkflowsWithPageResponse = BasePaginatorResponse<{
   node_count: number
   creator_name: string
   creator_avatar: string
-  published_at: number
   updated_at: number
   created_at: number
 }>
@@ -53,7 +52,6 @@ export type GetWorkflowResponse = BaseResponse<{
   status: string
   is_debug_passed: boolean
   node_count: number
-  published_at: number
   updated_at: number
   created_at: number
 }>

@@ -79,7 +79,6 @@ def register_routes(quart_app):
             a._get_service(AdminWorkflowService).update_workflow,
             workflow_id,
             status=str(payload.get("status") or "") or None,
-            is_public=payload.get("is_public") if "is_public" in payload else None,
             task_keywords=task_keywords,
         )
         return a._ok(AdminWorkflowResp().dump(result))

@@ -38,7 +38,7 @@ describe('ChatNarration', () => {
       },
     })
 
-    expect(wrapper.get('[data-test="chat-narration"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('我记得你之前提到过：偏好用终端和搜索')
     expect(wrapper.text()).toContain('我打算分 2 步来做')
     expect(wrapper.text()).toContain('我用了联网搜索，找到 3 条结果')

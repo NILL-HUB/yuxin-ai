@@ -198,11 +198,9 @@ def test_workflow_response_schemas_should_count_nodes_from_expected_graph():
         description="desc",
         status="draft",
         is_debug_passed=False,
-        is_public=False,
         draft_graph={"nodes": [{}, {}, {}]},
         graph={"nodes": [{}, {}]},
         account=ns(name="workflow-owner", avatar="https://img.example.com/workflow-owner.png"),
-        published_at=utc_dt(2024, 1, 3, 0, 0, 0),
         updated_at=utc_dt(2024, 1, 2, 0, 0, 0),
         created_at=utc_dt(2024, 1, 1, 0, 0, 0),
     )

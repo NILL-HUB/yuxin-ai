@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import ApprovalsListView from '@/views/space/approvals/ListView.vue'
 import type { ToolConfirmation } from '@/models/tool-confirmation'
 
@@ -30,10 +31,14 @@ vi.mock('@arco-design/web-vue', () => ({
   },
 }))
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: mocks.routeQuery }),
-  useRouter: () => ({ push: mocks.routerPush }),
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => ({ query: mocks.routeQuery }),
+    useRouter: () => ({ push: mocks.routerPush }),
+  }
+})
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -138,6 +143,7 @@ const pendingItem: ToolConfirmation = {
 
 describe('ApprovalsListView', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     vi.clearAllMocks()
   })
 

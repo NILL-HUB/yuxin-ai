@@ -79,11 +79,6 @@ export const generateIconPreview = (name: string, description: string) => {
   })
 }
 
-// 分享或取消分享工作流到广场
-export const shareWorkflow = (workflow_id: string, is_public: boolean) => {
-  return post<BaseResponse<Record<string, unknown>>>(`/workflows/${workflow_id}/share`, { body: { is_public } })
-}
-
 // 导出指定工作流为可迁移 JSON 数据
 export const exportWorkflow = (workflow_id: string, includeVersions = false) => {
   return get<BaseResponse<Record<string, unknown>>>(`/workflows/${workflow_id}/export`, {

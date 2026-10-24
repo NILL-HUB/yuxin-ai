@@ -12,6 +12,7 @@ import {
   getAdminMcp,
   getAdminMcpCategories,
   listAdminMcpProviders,
+  probeAdminMcp,
   publishAdminMcp,
   syncAdminMcp,
   unpublishAdminMcp,
@@ -336,6 +337,7 @@ const getMcpSyncBadge = (provider: McpProvider) =>
 
 /** 正在同步的 provider id 集合（用于按钮 loading 态）。 */
 const syncingIds = ref<Set<string>>(new Set())
+const probingIds = ref<Set<string>>(new Set())
 
 /**
  * 手动同步 MCP 工具：依据接口返回的**真实** sync_status 如实提示，
@@ -363,6 +365,28 @@ const handleSyncMcp = async (provider: McpProvider) => {
   } finally {
     syncingIds.value.delete(provider.id)
     void loadProviders()
+  }
+}
+
+const handleProbeMcp = async (provider: McpProvider) => {
+  if (probingIds.value.has(provider.id)) return
+  probingIds.value.add(provider.id)
+  try {
+    const response = await probeAdminMcp(provider.id)
+    const result = response.data
+    if (result?.ok) {
+      Message.success(
+        t('admin.mcpAdmin.probeSuccess', { count: result.tool_count ?? 0 }),
+      )
+    } else {
+      Message.error(
+        result?.error || result?.reason_code || t('admin.mcpAdmin.probeFailed'),
+      )
+    }
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.mcpAdmin.probeFailed')))
+  } finally {
+    probingIds.value.delete(provider.id)
   }
 }
 
@@ -542,6 +566,14 @@ onMounted(async () => {
                 @click="handleUnpublish(provider)"
               >
                 {{ t('admin.mcpAdmin.unpublishButton') }}
+              </a-button>
+              <a-button
+                size="mini"
+                type="outline"
+                :loading="probingIds.has(provider.id)"
+                @click="handleProbeMcp(provider)"
+              >
+                {{ t('admin.mcpAdmin.probeButton') }}
               </a-button>
               <a-button
                 size="mini"

@@ -29,15 +29,9 @@ export default  {
       updateFailed: '更新工作流可见性失败',
       offlineSuccess: '工作流 {name} 已下架',
       offlineFailed: '下架工作流失败',
-      visibility: {
-        public: '公开',
-        private: '私有',
-      },
       actions: {
         edit: '进入编辑',
         preview: '预览',
-        makePublic: '设为公开',
-        makePrivate: '设为私有',
         offline: '下架',
         export: '导出',
         delete: '删除',

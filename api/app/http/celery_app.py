@@ -109,6 +109,7 @@ TASK_MODULES = [
     "internal.task.media_fetch_tasks",
     "internal.task.bailian_video_tasks",
     "internal.task.talking_video_tasks",
+    "internal.task.routing_log_tasks",
 ]
 
 
@@ -132,6 +133,7 @@ import internal.task.render_tasks as _task_render  # noqa: F401,E402
 import internal.task.video_edit_tasks as _task_video_edit  # noqa: F401,E402
 import internal.task.media_fetch_tasks as _task_media_fetch  # noqa: F401,E402
 import internal.task.bailian_video_tasks as _task_bailian_video  # noqa: F401,E402
+import internal.task.routing_log_tasks as _task_routing_log  # noqa: F401,E402
 
 # 补充记忆系统定时任务（每日巩固/权重扫描/技能治理/统计合并），与 Config 内置 4 项合并
 from celery.schedules import crontab  # noqa: E402
@@ -180,6 +182,11 @@ beat_schedule.update(
         "tool-confirmation-stale-scan": {
             "task": "internal.task.tool_confirmation_tasks.scan_stale_confirmations",
             "schedule": crontab(minute=20),  # 每小时 20 分取消到期未决的待审批（绝不自动继续）
+            "args": [],
+        },
+        "routing-log-retention": {
+            "task": "internal.task.routing_log_tasks.cleanup_expired_routing_logs",
+            "schedule": crontab(hour=4, minute=30),  # 每日 04:30 清理过期路由日志
             "args": [],
         },
     }

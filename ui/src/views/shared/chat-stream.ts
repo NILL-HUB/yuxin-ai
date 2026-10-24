@@ -290,7 +290,6 @@ export type StreamState = {
   task_id: string
   conversation_id: string
   billingEvents: BillingUsageEvent[]
-  deepThinkingProposal?: DeepThinkingProposal | null
   routingDecision?: RoutingDecision | null
   orchestratorReject?: { reason: string; message: string } | null
   toolConfirmationPrompt?: ToolConfirmationPrompt | null
@@ -298,11 +297,6 @@ export type StreamState = {
   memoryConfirmationPrompt?: MemoryConfirmationPrompt | null
   // 结果合成元数据（agent_message 事件附加）
   synthesisMeta?: SynthesisMeta | null
-}
-
-export type DeepThinkingProposal = {
-  reason: string
-  estimated_steps: number
 }
 
 export type StreamApplyResult = {
@@ -588,12 +582,6 @@ export const applyChatStreamEvent = (
     return { state: nextState, didUpdate: false }
   } else if (event === QueueEvent.agentThought) {
     upsertThought(thoughts, data, nextState, { appendThought: false, eventName: event })
-  } else if (event === QueueEvent.deepThinkingProposal) {
-    nextState.deepThinkingProposal = {
-      reason: String(data.reason ?? ''),
-      estimated_steps: Number(data.estimated_steps ?? 0) || 0,
-    }
-    return { state: nextState, didUpdate: true }
   } else if (event === QueueEvent.error) {
     message.answer = String(data.observation ?? '')
     shouldRefreshOutputParts = true

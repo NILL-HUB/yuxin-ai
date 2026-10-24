@@ -1,11 +1,7 @@
 export default  {
       title: 'Tool Pool Governance',
       description:
-        'Manage tool governance policies, risk levels and visibility, and audit tool invocation logs.',
-      tabs: {
-        policy: 'Governance Policies',
-        audit: 'Invocation Audit',
-      },
+        'Manage tool governance policies and risk levels. Invocation audit lives in Audit Logs; approval history can be analyzed read-only below.',
       createPolicy: 'New Policy',
       editPolicyTitle: 'Edit Governance Policy',
       createPolicyTitle: 'Create Governance Policy',
@@ -61,6 +57,7 @@ export default  {
       messages: {
         loadPoliciesFailed: 'Failed to load governance policies',
         loadStatsFailed: 'Failed to load governance stats',
+        loadInsightsFailed: 'Failed to load approval insights',
         loadAuditsFailed: 'Failed to load audit logs',
         updateSuccess: 'Governance policy updated',
         createSuccess: 'Governance policy created',
@@ -75,7 +72,20 @@ export default  {
         batchFailed: 'Batch update failed',
       },
       crossNav: {
-        viewAgentPool: 'View Agent pool config',
+        viewAgentPool: 'View agent pool config',
         viewRoutingLogs: 'View routing logs',
+      },
+      insights: {
+        title: 'Approval Insights (read-only)',
+        description: 'Mine recent approvals for tools that can be safely allowlisted and for repeated denial loops. Dry-run suggestions only; policies are never changed automatically.',
+        analyze: 'Analyze',
+        totalRecords: 'Approval records',
+        confirmed: 'Confirmed',
+        denied: 'Cancelled',
+        proposals: 'Allowlist proposals',
+        breakers: 'Repeated denial signals',
+        emptyProposals: 'No proposals yet (a tool needs at least 3 confirmations and must not be a delete/privilege/credential tool)',
+        emptyBreakers: 'No repeated denial signals',
+        hint: 'Choose a time range and click Analyze',
       },
     }

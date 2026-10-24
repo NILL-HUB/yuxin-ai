@@ -79,15 +79,9 @@ class RoutingLogPageResp(Schema):
     summary = fields.Dict()
 
 
-class SetRoutingLogRetentionReq(Form):
-    retention_days = IntegerField(
-        "retention_days",
-        validators=[NumberRange(min=1, max=3650)],
-    )
-
-
 class RoutingLogRetentionResp(Schema):
     retention_days = fields.Integer()
+    redaction_enabled = fields.Boolean()
     default_retention_days = fields.Integer()
     min_retention_days = fields.Integer()
     max_retention_days = fields.Integer()

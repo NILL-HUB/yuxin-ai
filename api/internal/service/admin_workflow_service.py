@@ -41,14 +41,12 @@ class AdminWorkflowService:
             raise NotFoundException("工作流不存在")
         return self._serialize_workflow(workflow)
 
-    def update_workflow(self, workflow_id: UUID, *, status: str | None = None, is_public: bool | None = None, task_keywords: list[str] | None = None) -> dict[str, object]:
+    def update_workflow(self, workflow_id: UUID, *, status: str | None = None, task_keywords: list[str] | None = None) -> dict[str, object]:
         workflow = self.session.query(Workflow).filter(Workflow.id == workflow_id).one_or_none()
         if workflow is None:
             raise NotFoundException("工作流不存在")
         if status is not None:
             workflow.status = status
-        if is_public is not None:
-            workflow.is_public = is_public
         if task_keywords is not None:
             workflow.task_keywords = [str(k).strip() for k in task_keywords if isinstance(k, str) and str(k).strip()]
         self.session.commit()
@@ -59,7 +57,6 @@ class AdminWorkflowService:
         if workflow is None:
             raise NotFoundException("工作流不存在")
         workflow.status = "offline"
-        workflow.is_public = False
         self.session.commit()
 
     def batch_offline_workflows(self, workflow_ids: list[UUID]) -> dict[str, object]:
@@ -73,7 +70,6 @@ class AdminWorkflowService:
                     failed.append({"id": str(workflow_id), "reason": "工作流不存在"})
                     continue
                 workflow.status = "offline"
-                workflow.is_public = False
                 succeeded.append(str(workflow_id))
             except Exception as e:
                 logger.warning("批量下架工作流失败: workflow_id=%s, error=%s", workflow_id, e)
@@ -98,7 +94,6 @@ class AdminWorkflowService:
             "icon": workflow.icon,
             "description": workflow.description,
             "status": workflow.status,
-            "is_public": workflow.is_public,
             "task_keywords": list(getattr(workflow, "task_keywords", None) or []),
             "creator_name": self._resolve_creator_name(workflow.created_by_admin),
             "created_at": datetime_to_timestamp(workflow.created_at),

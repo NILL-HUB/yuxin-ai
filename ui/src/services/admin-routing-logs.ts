@@ -1,4 +1,4 @@
-import { get } from '@/utils/request'
+import { get, post } from '@/utils/request'
 import type { BaseResponse } from '@/models/base'
 import type {
   AdminRoutingLogFilters,
@@ -19,6 +19,32 @@ export const listAdminRoutingLogs = async (
 }
 
 export type { RoutingLogStatsOverview } from '@/models/admin-routing-log'
+
+export type RoutingLogSettings = {
+  retention_days: number
+  redaction_enabled: boolean
+  default_retention_days: number
+  min_retention_days: number
+  max_retention_days: number
+}
+
+export const getRoutingLogSettings = async (): Promise<RoutingLogSettings> => {
+  const response = await get<BaseResponse<RoutingLogSettings>>(
+    '/admin/routing-logs/retention',
+  )
+  return response.data
+}
+
+export const updateRoutingLogSettings = async (payload: {
+  retention_days: number
+  redaction_enabled: boolean
+}): Promise<RoutingLogSettings> => {
+  const response = await post<BaseResponse<RoutingLogSettings>>(
+    '/admin/routing-logs/retention',
+    { body: payload },
+  )
+  return response.data
+}
 
 export type RoutingLogStatsParams = {
   start_at?: string

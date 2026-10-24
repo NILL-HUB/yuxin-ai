@@ -595,7 +595,6 @@ def register_routes(quart_app):
             page_size=_int_arg("page_size", 20),
             source_type=request.args.get("source_type") or "",
             risk_level=request.args.get("risk_level") or "",
-            visibility=request.args.get("visibility") or "",
             enabled=request.args.get("enabled") or None,
             keyword=request.args.get("keyword") or "",
         )
@@ -722,28 +721,6 @@ def register_routes(quart_app):
             risk_level,
         )
         resp = AdminToolGovernanceBatchRiskResp()
-        return a._ok(resp.dump(result))
-
-    @quart_app.get("/admin/tool-governance/audit")
-    async def admin_tool_governance_audit():
-        from app.http import asgi_app as a
-        from internal.schema.admin_tool_governance_schema import (
-            AdminToolGovernanceAuditPageResp,
-        )
-        from internal.service.admin_tool_governance_service import (
-            AdminToolGovernanceService,
-        )
-
-        result = await a._to_thread(
-            a._get_service(AdminToolGovernanceService).list_audit_logs,
-            current_page=_int_arg("current_page", 1),
-            page_size=_int_arg("page_size", 20),
-            tool_id=request.args.get("tool_id") or "",
-            status=request.args.get("status") or "",
-            start_date=request.args.get("start_date") or "",
-            end_date=request.args.get("end_date") or "",
-        )
-        resp = AdminToolGovernanceAuditPageResp()
         return a._ok(resp.dump(result))
 
     @quart_app.get("/admin/tool-governance/stats")

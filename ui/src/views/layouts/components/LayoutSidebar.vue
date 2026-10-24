@@ -135,13 +135,6 @@ const navSections = computed<SidebarNavSection[]>(() => [
         active: route.path.startsWith('/membership'),
       },
       {
-        key: 'studio',
-        label: t('layout.sidebar.studio'),
-        to: '/studio',
-        icon: 'icon-edit',
-        active: route.path.startsWith('/studio'),
-      },
-      {
         key: 'store',
         label: t('layout.sidebar.store'),
         to: '/store/public-apps',

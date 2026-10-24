@@ -7,7 +7,10 @@ import {
   applyPolicyChange,
   dismissSuggestion,
   getSuggestions,
+  listPolicyChanges,
   previewPolicyChange,
+  rollbackPolicyChange,
+  type PolicyChangeDraft,
   type PolicyChangePreview,
   type Suggestion,
 } from '@/services/admin-routing-quality-suggestion'
@@ -31,6 +34,13 @@ const dismissReason = ref('')
 const applyVisible = ref(false)
 const applySubmitting = ref(false)
 const applyTarget = ref<Suggestion | null>(null)
+
+const drafts = ref<PolicyChangeDraft[]>([])
+const draftsLoading = ref(false)
+const rollbackVisible = ref(false)
+const rollbackSubmitting = ref(false)
+const rollbackTarget = ref<PolicyChangeDraft | null>(null)
+const rollbackReason = ref('')
 
 const failMessage = (error: unknown) => getErrorMessage(error, t('admin.routingQuality.loadFailed'))
 
@@ -95,6 +105,39 @@ const loadSuggestions = async () => {
   }
 }
 
+const loadDrafts = async () => {
+  draftsLoading.value = true
+  try {
+    const res = await listPolicyChanges()
+    drafts.value = res.data || []
+  } catch (error) {
+    Message.error(failMessage(error))
+  } finally {
+    draftsLoading.value = false
+  }
+}
+
+const openRollback = (record: PolicyChangeDraft) => {
+  rollbackTarget.value = record
+  rollbackReason.value = ''
+  rollbackVisible.value = true
+}
+
+const submitRollback = async () => {
+  if (!rollbackTarget.value) return
+  rollbackSubmitting.value = true
+  try {
+    await rollbackPolicyChange(rollbackTarget.value.id, rollbackReason.value.trim())
+    Message.success(t('policyChange.rollbackSuccess'))
+    rollbackVisible.value = false
+    await Promise.all([loadSuggestions(), loadDrafts()])
+  } catch (error) {
+    Message.error(failMessage(error))
+  } finally {
+    rollbackSubmitting.value = false
+  }
+}
+
 const handleAccept = async (record: Suggestion) => {
   try {
     await acceptSuggestion(record.id)
@@ -155,7 +198,7 @@ const submitApply = async () => {
     await applyPolicyChange(applyTarget.value.id, previewRes.data)
     Message.success(t('policyChange.applySuccess'))
     applyVisible.value = false
-    await loadSuggestions()
+    await Promise.all([loadSuggestions(), loadDrafts()])
   } catch (error) {
     Message.error(failMessage(error))
   } finally {
@@ -163,7 +206,10 @@ const submitApply = async () => {
   }
 }
 
-onMounted(loadSuggestions)
+onMounted(() => {
+  void loadSuggestions()
+  void loadDrafts()
+})
 </script>
 
 <template>
@@ -319,6 +365,56 @@ onMounted(loadSuggestions)
       </a-table>
     </div>
 
+    <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+      <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+        <h2 class="text-base font-semibold text-gray-900">{{ t('policyChange.policyChanges') }}</h2>
+        <a-button size="small" :loading="draftsLoading" @click="loadDrafts">
+          {{ t('common.actions.refresh') }}
+        </a-button>
+      </div>
+      <a-table
+        :loading="draftsLoading"
+        :bordered="false"
+        :data="drafts"
+        :hoverable="true"
+        :pagination="false"
+        row-key="id"
+      >
+        <template #empty>{{ t('policyChange.noPolicyChanges') }}</template>
+        <template #columns>
+          <a-table-column :title="t('policyChange.policyType')" data-index="policy_type" :width="160" />
+          <a-table-column :title="t('policyChange.target')" data-index="target_id" :width="200">
+            <template #cell="{ record }">
+              <span class="font-mono text-sm text-gray-700">{{ displayTargetId(record.target_id) }}</span>
+            </template>
+          </a-table-column>
+          <a-table-column :title="t('policyChange.status')" data-index="status" :width="110">
+            <template #cell="{ record }">
+              <a-tag :color="statusColor(record.status)" size="small">{{ statusLabel(record.status) }}</a-tag>
+            </template>
+          </a-table-column>
+          <a-table-column :title="t('policyChange.rollbackReason')" data-index="rollback_reason">
+            <template #cell="{ record }">
+              <span class="text-sm text-gray-500">{{ record.rollback_reason || '-' }}</span>
+            </template>
+          </a-table-column>
+          <a-table-column :title="t('externalDataSource.operations')" :width="140">
+            <template #cell="{ record }">
+              <a-button
+                v-if="record.status === 'applied'"
+                size="small"
+                status="danger"
+                @click="openRollback(record)"
+              >
+                {{ t('policyChange.rollback') }}
+              </a-button>
+              <span v-else class="text-xs text-gray-400">-</span>
+            </template>
+          </a-table-column>
+        </template>
+      </a-table>
+    </div>
+
     <PolicyChangePreviewModal
       v-model:visible="previewVisible"
       :loading="previewLoading"
@@ -351,6 +447,22 @@ onMounted(loadSuggestions)
       @ok="submitApply"
     >
       <p class="text-sm text-gray-600">{{ t('policyChange.confirmApply') }}</p>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="rollbackVisible"
+      :title="t('policyChange.rollback')"
+      :ok-text="t('common.actions.confirm')"
+      :cancel-text="t('common.actions.cancel')"
+      :ok-loading="rollbackSubmitting"
+      @ok="submitRollback"
+    >
+      <p class="mb-2 text-sm text-gray-600">{{ t('policyChange.confirmRollback') }}</p>
+      <a-textarea
+        v-model="rollbackReason"
+        :auto-size="{ minRows: 3, maxRows: 6 }"
+        :placeholder="t('policyChange.rollbackReason')"
+      />
     </a-modal>
   </section>
 </template>

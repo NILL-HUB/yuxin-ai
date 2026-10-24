@@ -12,7 +12,6 @@ import {
   useGetWorkflow,
   usePublishWorkflow,
   useUpdateDraftGraph,
-  useShareWorkflow,
 } from '@/hooks/use-workflow'
 import {
   getAdminWorkflow,
@@ -57,7 +56,6 @@ import {
   type FlowEdge,
   type FlowNode,
 } from '@/views/space/workflows/use-workflow-canvas-interaction'
-import { loadWorkflowDetailByMode } from '@/views/space/workflows/use-workflow-detail-loader'
 import { useWorkflowHeader } from '@/views/space/workflows/use-workflow-header'
 import { useWorkflowNodeSidebar, type WorkflowNodeLike } from '@/views/space/workflows/use-workflow-node-sidebar'
 import { useWorkflowPublishActions } from '@/views/space/workflows/use-workflow-publish-actions'
@@ -246,7 +244,6 @@ const edges = computed<Edge[]>({
 })
 const { loading: publishWorkflowLoading, handlePublishWorkflow } = usePublishWorkflow()
 const { handleCancelPublish } = useCancelPublishWorkflow()
-const { loading: shareWorkflowLoading, handleShareWorkflow } = useShareWorkflow()
 
 // admin 上下文检测：route.path 以 /admin/ 开头或 route.meta.realm === 'admin'
 const isAdminContext = computed(
@@ -359,24 +356,16 @@ const publishWorkflowHandler = async (workflowId: string) => {
   }
 }
 
-// admin 上下文下隐藏分享/取消发布等仅个人空间可用的操作
-const showShareActions = computed(() => !isAdminContext.value)
-
 const {
-  forkLoading,
   headerBackRoute,
   workflowStatusText,
   showPreviewReadonlyTag,
   showDebugPassedTag,
   showDebugPendingTag,
   autoSavedTimeText,
-  handleAddToMySpace,
 } = useWorkflowHeader({
   isPreviewMode,
-  workflowId,
   workflow,
-  router,
-  isAdmin: isAdminContext,
 })
 
 // admin 上下文下回退到后台工作流列表
@@ -388,20 +377,11 @@ const headerBackRouteResolved = computed(() => {
 })
 
 const {
-  shareActionLabel,
-  canOperatePublishedActions,
   handleUpdatePublish,
   handleUpdateConfig,
-  handleToggleShare,
-  handleCancelPublishAction,
 } = useWorkflowPublishActions({
   workflow,
   handlePublishWorkflow: publishWorkflowHandler,
-  // admin 上下文下分享为空操作（admin 无分享到广场的能力）
-  handleShareWorkflow: async (workflowId: string, isPublic: boolean) => {
-    if (isAdminContext.value) return
-    await handleShareWorkflow(workflowId, isPublic)
-  },
   loadWorkflow: loadWorkflowDetail,
   handleCancelPublish,
 })
@@ -665,22 +645,8 @@ onViewportChange((viewportTransform) => {
 // 页面DOM挂载完毕后加载数据
 onMounted(async () => {
   workflowId.value = String(route.params?.workflow_id ?? '')
-  if (isAdminContext.value) {
-    // admin 上下文：直接调用 admin 服务加载工作流详情与草稿图
-    await loadWorkflowDetail(workflowId.value)
-    await loadGraph(workflowId.value)
-  } else {
-    await loadWorkflowDetailByMode({
-      workflowId: workflowId.value,
-      isPreviewMode: isPreviewMode.value,
-      workflow: workflow,
-      nodes: draftNodes,
-      edges: draftEdges,
-      loadWorkflow,
-      loadDraftGraph,
-      onError: (message: string) => Message.error(message),
-    })
-  }
+  await loadWorkflowDetail(workflowId.value)
+  await loadGraph(workflowId.value)
 
   isInitializing.value = false
 })
@@ -771,60 +737,17 @@ onBeforeUnmount(() => {
             <template #icon><icon-history /></template>
             {{ t('workflowEditor.version.history') }}
           </a-button>
-          <!-- 预览模式：显示"添加到我的个人空间"按钮 -->
-          <a-button
-            v-if="isPreviewMode && !isAdminContext"
-            type="primary"
-            :loading="forkLoading"
-            @click="handleAddToMySpace"
-          >
-            <template #icon><icon-plus /></template>
-            {{ t('appStudio.shell.personalSpace') }}
-          </a-button>
-
           <!-- 编辑模式：发布按钮组 -->
-          <a-button-group v-else>
+          <a-button-group>
             <a-button
-              :loading="publishWorkflowLoading || shareWorkflowLoading"
+              :loading="publishWorkflowLoading"
               type="primary"
               class="!rounded-tl-lg !rounded-bl-lg"
               @click="handleUpdatePublish"
             >
               {{ t('appStudio.shell.publishUpdate') }}
             </a-button>
-            <a-dropdown v-if="showShareActions" position="br">
-              <a-button
-                type="primary"
-                class="!rounded-tr-lg !rounded-br-lg !w-5"
-              >
-                <template #icon>
-                  <icon-down />
-                </template>
-              </a-button>
-              <template #content>
-                <a-doption
-                  @click="handleUpdateConfig"
-                >
-                  {{ t('appStudio.shell.publishConfigOnly') }}
-                </a-doption>
-                <a-doption
-                  :disabled="!canOperatePublishedActions"
-                  @click="handleToggleShare"
-                >
-                  {{ shareActionLabel }}
-                </a-doption>
-                <a-doption
-                  :disabled="!canOperatePublishedActions"
-                  class="!text-red-700"
-                  @click="handleCancelPublishAction"
-                >
-                  {{ t('appStudio.shell.cancelPublish') }}
-                </a-doption>
-              </template>
-            </a-dropdown>
-            <!-- admin 上下文：仅保留发布配置按钮，无分享/取消发布下拉 -->
             <a-button
-              v-else
               type="primary"
               class="!rounded-tr-lg !rounded-br-lg"
               @click="handleUpdateConfig"

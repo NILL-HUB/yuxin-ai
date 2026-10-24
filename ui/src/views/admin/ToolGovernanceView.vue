@@ -6,15 +6,14 @@ import {
   batchUpdateRisk,
   createToolPolicy,
   deleteToolPolicy,
+  getApprovalInsights,
   getToolGovernanceStats,
-  listToolAuditLogs,
   listToolPolicies,
   setToolPolicyStatus,
   updateToolPolicy,
 } from '@/services/admin-tool-governance'
 import { getErrorMessage } from '@/utils/error'
 import { semanticLabel } from '@/utils/semantic-labels'
-import { formatMilliseconds } from '@/utils/duration'
 import GovernanceModeBanner from '@/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/stores/admin'
 import AppPagination from '@/components/AppPagination.vue'
@@ -27,27 +26,12 @@ type ToolPolicy = {
   source_type: string
   provider_id: string
   risk_level: string
-  visibility: string
   allowed_pools: string[]
   enabled: boolean
-  max_invocations_per_request: number
-  cooldown_seconds: number
   require_confirmation: boolean
   description: string
   created_at?: number
   updated_at?: number
-}
-
-type AuditLog = {
-  id: string
-  tool_id: string
-  tool_name: string
-  account_id: string
-  conversation_id: string
-  invocation_status: string
-  duration_ms: number
-  error_message: string
-  created_at?: number
 }
 
 type GovernanceStats = {
@@ -57,19 +41,32 @@ type GovernanceStats = {
   enabled_rate: number
   risk_distribution: Record<string, number>
   source_distribution: Record<string, number>
-  visibility_distribution: Record<string, number>
+}
+
+type ApprovalInsightProposal = {
+  tool_name: string
+  approved_count: number
+  summary: string
+  suggested_policy: string
+}
+
+type ApprovalInsightBreaker = {
+  tool_name: string
+  denial_count: number
+  signature: string
+  action: string
+}
+
+type ApprovalInsights = {
+  proposals: ApprovalInsightProposal[]
+  circuit_breakers: ApprovalInsightBreaker[]
+  stats: Record<string, number>
 }
 
 const RISK_LEVELS = ['safe', 'low', 'medium', 'high', 'sensitive', 'dangerous']
 const SOURCE_TYPES = ['api_tool', 'mcp', 'skill', 'builtin', 'knowledge', 'workflow', 'agent_binding']
-const VISIBILITIES = ['private', 'tenant', 'public']
-const INVOCATION_STATUSES = ['success', 'failed', 'blocked', 'timeout']
 
 const { t } = useI18n()
-
-// 工具执行耗时：毫秒 → 统一「秒」口径（utils/duration.ts 单一权威实现）
-const formatLatency = (value: number | undefined | null) =>
-  value == null ? '-' : formatMilliseconds(Number(value), t)
 const adminStore = useAdminStore()
 
 // 写操作需 tool_governance:manage；仅具 tool_governance:read 的角色（如 viewer）只读浏览
@@ -77,10 +74,11 @@ const canManage = computed(() => adminStore.hasPermission('tool_governance:manag
 
 const loading = ref(false)
 const actionLoading = ref(false)
-const activeTab = ref('policies')
 
 const policies = ref<ToolPolicy[]>([])
-const audits = ref<AuditLog[]>([])
+const insights = ref<ApprovalInsights | null>(null)
+const insightsLoading = ref(false)
+const insightsDays = ref(90)
 const stats = ref<GovernanceStats>({
   total: 0,
   enabled: 0,
@@ -88,7 +86,6 @@ const stats = ref<GovernanceStats>({
   enabled_rate: 0,
   risk_distribution: {},
   source_distribution: {},
-  visibility_distribution: {},
 })
 
 const filters = ref({
@@ -96,23 +93,11 @@ const filters = ref({
   page_size: 20,
   source_type: '',
   risk_level: '',
-  visibility: '',
   enabled: '',
   keyword: '',
 })
 
-const auditFilters = ref({
-  current_page: 1,
-  page_size: 20,
-  tool_id: '',
-  status: '',
-  start_date: '',
-  end_date: '',
-})
-
 const policyPaginator = ref({ total_record: 0, total_page: 0, current_page: 1, page_size: 20 })
-
-const auditPaginator = ref({ total_record: 0, total_page: 0, current_page: 1, page_size: 20 })
 
 const selectedIds = ref<string[]>([])
 const batchRiskLevel = ref('medium')
@@ -126,7 +111,6 @@ const form = ref({
   tool_name: '',
   source_type: 'api_tool',
   risk_level: 'medium',
-  visibility: 'tenant',
   allowed_pools: [] as string[],
   description: '',
 })
@@ -141,16 +125,10 @@ const riskColor = (risk: string) =>
     dangerous: 'red',
   } as Record<string, string>)[risk] || 'gray'
 
-const statusColor = (status: string) =>
-  ({ success: 'green', failed: 'red', blocked: 'orange', timeout: 'gray' } as Record<string, string>)[status] || 'gray'
-
 const enabledRatePercent = computed(() => `${Math.round((stats.value.enabled_rate || 0) * 100)}%`)
 
 const riskEntries = computed(() => Object.entries(stats.value.risk_distribution || {}))
 const sourceEntries = computed(() => Object.entries(stats.value.source_distribution || {}))
-
-const formatTimestamp = (timestamp?: number) =>
-  timestamp ? new Date(timestamp * 1000).toLocaleString() : '-'
 
 const loadPolicies = async () => {
   loading.value = true
@@ -160,7 +138,6 @@ const loadPolicies = async () => {
       page_size: filters.value.page_size,
       source_type: filters.value.source_type,
       risk_level: filters.value.risk_level,
-      visibility: filters.value.visibility,
       enabled: filters.value.enabled,
       keyword: filters.value.keyword,
     })
@@ -192,34 +169,17 @@ const loadStats = async () => {
   }
 }
 
-const loadAudits = async () => {
-  loading.value = true
+const loadInsights = async () => {
+  insightsLoading.value = true
   try {
-    const result = await listToolAuditLogs({
-      current_page: auditFilters.value.current_page,
-      page_size: auditFilters.value.page_size,
-      tool_id: auditFilters.value.tool_id,
-      status: auditFilters.value.status,
-      start_date: auditFilters.value.start_date,
-      end_date: auditFilters.value.end_date,
-    })
-    const data = (result as { data?: { list?: AuditLog[]; paginator?: typeof auditPaginator.value } }).data
-    audits.value = data?.list || []
-    auditPaginator.value = data?.paginator || auditPaginator.value
+    const result = await getApprovalInsights(insightsDays.value)
+    insights.value = (result as { data?: ApprovalInsights }).data || null
   } catch (error) {
-    Message.error(getErrorMessage(error, t('admin.toolGovernance.messages.loadAuditsFailed')))
+    Message.error(getErrorMessage(error, t('admin.toolGovernance.messages.loadInsightsFailed')))
   } finally {
-    loading.value = false
+    insightsLoading.value = false
   }
 }
-const { page: auditPage, pageSize: auditPageSize } = paginationFromState(auditFilters)
-const auditTotal = computed(() => auditPaginator.value.total_record)
-const { onPageChange: onAuditPageChange, onPageSizeChange: onAuditPageSizeChange } = usePagination({
-  page: auditPage,
-  pageSize: auditPageSize,
-  total: auditTotal,
-  reload: loadAudits,
-})
 
 const loadAll = async () => {
   await Promise.all([loadPolicies(), loadStats()])
@@ -233,7 +193,6 @@ const openCreate = () => {
     tool_name: '',
     source_type: 'api_tool',
     risk_level: 'medium',
-    visibility: 'tenant',
     allowed_pools: [],
     description: '',
   }
@@ -248,7 +207,6 @@ const openEdit = (policy: ToolPolicy) => {
     tool_name: policy.tool_name,
     source_type: policy.source_type,
     risk_level: policy.risk_level,
-    visibility: policy.visibility,
     allowed_pools: [...(policy.allowed_pools || [])],
     description: policy.description || '',
   }
@@ -343,11 +301,6 @@ const handlePolicySearch = () => {
   loadPolicies()
 }
 
-const handleAuditSearch = () => {
-  auditFilters.value.current_page = 1
-  loadAudits()
-}
-
 onMounted(loadAll)
 </script>
 
@@ -386,18 +339,61 @@ onMounted(loadAll)
       </article>
     </div>
 
-    <a-tabs v-model:active-key="activeTab" type="rounded" @change="(key: string | number) => key === 'audit' && loadAudits()">
-      <a-tab-pane key="policies" :title="$t('admin.toolGovernance.tabs.policy')">
-        <div class="mb-3 flex flex-wrap items-end gap-3">
+    <section class="rounded-lg border bg-white p-4">
+      <header class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-gray-900">{{ $t('admin.toolGovernance.insights.title') }}</h2>
+          <p class="mt-1 text-sm text-gray-500">{{ $t('admin.toolGovernance.insights.description') }}</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <a-input-number v-model="insightsDays" :min="1" :max="365" style="width: 110px" />
+          <a-button :loading="insightsLoading" @click="loadInsights">{{ $t('admin.toolGovernance.insights.analyze') }}</a-button>
+        </div>
+      </header>
+      <a-spin :loading="insightsLoading" class="mt-3 block">
+        <div v-if="insights" class="space-y-3">
+          <div class="flex flex-wrap gap-2 text-xs text-gray-500">
+            <a-tag size="small">{{ $t('admin.toolGovernance.insights.totalRecords') }}: {{ insights.stats.total_records || 0 }}</a-tag>
+            <a-tag size="small">{{ $t('admin.toolGovernance.insights.confirmed') }}: {{ insights.stats.total_confirmed || 0 }}</a-tag>
+            <a-tag size="small">{{ $t('admin.toolGovernance.insights.denied') }}: {{ insights.stats.total_denied || 0 }}</a-tag>
+          </div>
+          <div>
+            <p class="text-sm font-medium text-gray-700">{{ $t('admin.toolGovernance.insights.proposals') }}</p>
+            <div v-if="insights.proposals.length" class="mt-2 divide-y rounded-lg border">
+              <div v-for="proposal in insights.proposals" :key="proposal.tool_name" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                <div>
+                  <span class="font-medium">{{ proposal.tool_name }}</span>
+                  <span class="ml-2 text-xs text-gray-400">{{ proposal.suggested_policy }}</span>
+                  <p class="mt-0.5 text-xs text-gray-500">{{ proposal.summary }}</p>
+                </div>
+                <a-tag size="small" color="green">{{ proposal.approved_count }}</a-tag>
+              </div>
+            </div>
+            <p v-else class="mt-2 text-sm text-gray-400">{{ $t('admin.toolGovernance.insights.emptyProposals') }}</p>
+          </div>
+          <div>
+            <p class="text-sm font-medium text-gray-700">{{ $t('admin.toolGovernance.insights.breakers') }}</p>
+            <div v-if="insights.circuit_breakers.length" class="mt-2 divide-y rounded-lg border">
+              <div v-for="breaker in insights.circuit_breakers" :key="`${breaker.tool_name}-${breaker.signature}`" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
+                <span class="font-medium">{{ breaker.tool_name }}</span>
+                <span class="text-xs text-gray-400">{{ breaker.signature }}</span>
+                <a-tag size="small" color="red">{{ breaker.denial_count }}</a-tag>
+              </div>
+            </div>
+            <p v-else class="mt-2 text-sm text-gray-400">{{ $t('admin.toolGovernance.insights.emptyBreakers') }}</p>
+          </div>
+        </div>
+        <p v-else class="mt-3 text-sm text-gray-400">{{ $t('admin.toolGovernance.insights.hint') }}</p>
+      </a-spin>
+    </section>
+
+    <div class="mb-3 flex flex-wrap items-end gap-3">
           <a-input v-model="filters.keyword" :placeholder="$t('admin.toolGovernance.placeholder.keyword')" style="width: 200px" allow-clear />
           <a-select v-model="filters.source_type" :placeholder="$t('admin.toolGovernance.field.sourceType')" style="width: 140px" allow-clear>
             <a-option v-for="s in SOURCE_TYPES" :key="s" :value="s">{{ s }}</a-option>
           </a-select>
           <a-select v-model="filters.risk_level" :placeholder="$t('admin.toolGovernance.field.riskLevel')" style="width: 140px" allow-clear>
             <a-option v-for="r in RISK_LEVELS" :key="r" :value="r">{{ r }}</a-option>
-          </a-select>
-          <a-select v-model="filters.visibility" :placeholder="$t('admin.toolGovernance.field.visibility')" style="width: 140px" allow-clear>
-            <a-option v-for="v in VISIBILITIES" :key="v" :value="v">{{ v }}</a-option>
           </a-select>
           <a-button :loading="loading" @click="handlePolicySearch">{{ $t('admin.toolGovernance.search') }}</a-button>
           <a-button :disabled="!canManage || !selectedIds.length" @click="openBatchRisk">{{ $t('admin.toolGovernance.batchRisk') }}</a-button>
@@ -444,7 +440,6 @@ onMounted(loadAll)
                     </a-tag>
                   </template>
                 </a-table-column>
-                <a-table-column :title="$t('admin.toolGovernance.field.visibility')" data-index="visibility" :width="100" />
                 <a-table-column :title="$t('admin.toolGovernance.field.allowedPools')" data-index="allowed_pools">
                   <template #cell="{ record }">
                     <a-tag v-for="pool in record.allowed_pools" :key="pool" size="small">{{ pool }}</a-tag>
@@ -482,83 +477,6 @@ onMounted(loadAll)
             @page-size-change="onPolicyPageSizeChange"
           />
         </div>
-      </a-tab-pane>
-
-      <a-tab-pane key="audit" :title="$t('admin.toolGovernance.tabs.audit')">
-        <div class="mb-3 flex flex-wrap items-end gap-3">
-          <a-input v-model="auditFilters.tool_id" :placeholder="$t('admin.toolGovernance.field.toolId')" style="width: 200px" allow-clear />
-          <a-select v-model="auditFilters.status" :placeholder="$t('admin.toolGovernance.field.invocationStatus')" style="width: 160px" allow-clear>
-            <a-option v-for="s in INVOCATION_STATUSES" :key="s" :value="s">{{ s }}</a-option>
-          </a-select>
-          <a-date-picker v-model="auditFilters.start_date" :placeholder="$t('admin.toolGovernance.placeholder.startDate')" style="width: 180px" />
-          <a-date-picker v-model="auditFilters.end_date" :placeholder="$t('admin.toolGovernance.placeholder.endDate')" style="width: 180px" />
-          <a-button :loading="loading" @click="handleAuditSearch">{{ $t('admin.toolGovernance.search') }}</a-button>
-        </div>
-        <a-spin :loading="loading" class="block">
-          <div class="overflow-hidden rounded-lg border bg-white">
-            <table class="w-full text-left text-sm">
-              <thead class="bg-gray-50 text-gray-500">
-                <tr>
-                  <th class="p-3">{{ $t('admin.toolGovernance.field.toolName') }}</th>
-                  <th class="p-3">{{ $t('admin.toolGovernance.field.toolId') }}</th>
-                  <th class="p-3">{{ $t('admin.toolGovernance.field.caller') }}</th>
-                  <th class="p-3">{{ $t('admin.toolGovernance.field.status') }}</th>
-                  <th class="p-3">{{ $t('admin.toolGovernance.field.duration') }}</th>
-                  <th class="p-3">{{ $t('admin.toolGovernance.field.errorMessage') }}</th>
-                  <th class="p-3">{{ $t('admin.toolGovernance.field.time') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-if="!audits.length">
-                  <td class="p-6 text-center text-gray-400" colspan="7">{{ $t('admin.toolGovernance.empty.audits') }}</td>
-                </tr>
-                <tr v-for="log in audits" :key="log.id" class="border-t">
-                  <td class="p-3">{{ log.tool_name || '-' }}</td>
-                  <td class="p-3 font-mono text-xs">{{ log.tool_id }}</td>
-                  <td class="p-3 font-mono text-xs">
-                    <a-tooltip
-                      v-if="log.account_id && /^[0-9a-f-]{20,}$/i.test(log.account_id)"
-                      :content="log.account_id"
-                      position="top"
-                      mini
-                    >
-                      <span class="cursor-help">{{ log.account_id.slice(0, 8) }}…</span>
-                    </a-tooltip>
-                    <span v-else>{{ log.account_id || '-' }}</span>
-                  </td>
-                  <td class="p-3">
-                    <a-tag :color="statusColor(log.invocation_status)" size="small">
-                      <a-tooltip
-                        :content="log.invocation_status"
-                        :disabled="semanticLabel('invocation_status', log.invocation_status, log.invocation_status) === log.invocation_status"
-                        position="top"
-                        mini
-                      >
-                        <span class="cursor-help">
-                          {{ semanticLabel('invocation_status', log.invocation_status, log.invocation_status) }}
-                        </span>
-                      </a-tooltip>
-                    </a-tag>
-                  </td>
-                  <td class="p-3">{{ formatLatency(log.duration_ms) }}</td>
-                  <td class="p-3 text-gray-500">{{ log.error_message || '-' }}</td>
-                  <td class="p-3">{{ formatTimestamp(log.created_at) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </a-spin>
-        <div class="mt-3 flex justify-end">
-          <AppPagination
-            :current="auditFilters.current_page"
-            :page-size="auditFilters.page_size"
-            :total="auditTotal"
-            @change="onAuditPageChange"
-            @page-size-change="onAuditPageSizeChange"
-          />
-        </div>
-      </a-tab-pane>
-    </a-tabs>
 
     <a-modal
       v-model:visible="modalVisible"
@@ -582,11 +500,6 @@ onMounted(loadAll)
         <a-form-item :label="$t('admin.toolGovernance.field.riskLevel')" field="risk_level">
           <a-select v-model="form.risk_level">
             <a-option v-for="r in RISK_LEVELS" :key="r" :value="r">{{ r }}</a-option>
-          </a-select>
-        </a-form-item>
-        <a-form-item :label="$t('admin.toolGovernance.field.visibility')" field="visibility">
-          <a-select v-model="form.visibility">
-            <a-option v-for="v in VISIBILITIES" :key="v" :value="v">{{ v }}</a-option>
           </a-select>
         </a-form-item>
         <a-form-item :label="$t('admin.toolGovernance.field.allowedPools')" field="allowed_pools">

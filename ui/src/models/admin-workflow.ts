@@ -7,7 +7,6 @@ export type AdminWorkflowRecord = {
   icon: string
   description: string
   status: string
-  is_public: boolean
   creator_name?: string
   created_at: number
   updated_at: number
@@ -22,7 +21,6 @@ export type GetAdminWorkflowsRequest = {
 
 export type UpdateAdminWorkflowRequest = {
   status?: string
-  is_public?: boolean
 }
 
 export type AdminWorkflowPageResponse = BasePaginatorResponse<AdminWorkflowRecord>

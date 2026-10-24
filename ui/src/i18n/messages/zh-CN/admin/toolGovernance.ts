@@ -1,10 +1,6 @@
 export default  {
       title: '工具池治理',
-      description: '维护工具治理策略、风险等级与可见性，并审计工具调用记录。',
-      tabs: {
-        policy: '治理策略',
-        audit: '调用审计',
-      },
+      description: '维护工具治理策略与风险等级；调用审计见审计日志，审批历史可在下方只读分析。',
       createPolicy: '新建策略',
       editPolicyTitle: '编辑治理策略',
       createPolicyTitle: '新建治理策略',
@@ -59,6 +55,7 @@ export default  {
       messages: {
         loadPoliciesFailed: '加载治理策略失败',
         loadStatsFailed: '加载治理统计失败',
+        loadInsightsFailed: '加载审批洞察失败',
         loadAuditsFailed: '加载审计日志失败',
         updateSuccess: '治理策略已更新',
         createSuccess: '治理策略已创建',
@@ -75,5 +72,18 @@ export default  {
       crossNav: {
         viewAgentPool: '查看 Agent 池配置',
         viewRoutingLogs: '查看调度日志',
+      },
+      insights: {
+        title: '审批洞察（只读）',
+        description: '从最近审批记录中挖掘可安全放行的工具与持续被拒的调用模式；只做 dry-run 建议，不会自动修改策略。',
+        analyze: '分析',
+        totalRecords: '审批记录',
+        confirmed: '已确认',
+        denied: '已取消',
+        proposals: '可放行建议',
+        breakers: '连续拒绝信号',
+        emptyProposals: '暂无可放行建议（需同一工具至少确认 3 次，且不属于删除/提权/凭证类）',
+        emptyBreakers: '暂无连续拒绝信号',
+        hint: '选择时间范围后点击「分析」',
       },
     }

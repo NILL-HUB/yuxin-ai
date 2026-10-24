@@ -623,8 +623,6 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         return "redeem_code:read" if method == "GET" else "redeem_code:update"
     if _admin_match(segments, ("admin", "cost-stats")):
         return "cost_stats:read"
-    if _admin_match(segments, ("admin", "cost-policies")):
-        return "model_pool:read" if method == "GET" else "model_pool:manage"
 
     # 模型与供应商。
     if _admin_match(segments, ("admin", "model-providers")):

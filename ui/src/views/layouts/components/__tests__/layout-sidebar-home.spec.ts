@@ -204,7 +204,7 @@ describe('LayoutSidebar home navigation', () => {
     expect(wrapper.find('[data-testid="sidebar-home-new-conversation"]').exists()).toBe(false)
 
     const navLinks = wrapper.findAll('a[data-to]')
-    expect(navLinks).toHaveLength(12)
+    expect(navLinks).toHaveLength(11)
 
     const tos = navLinks.map((link) => link.attributes('data-to'))
     expect(tos).toContain('/search')
@@ -219,7 +219,7 @@ describe('LayoutSidebar home navigation', () => {
     expect(tos).not.toContain('/showcase')
     expect(tos).toContain('/schedules')
     expect(tos).toContain('/membership')
-    expect(tos).toContain('/studio')
+    expect(tos).not.toContain('/studio')
     expect(tos).toContain('/store/public-apps')
 
     expect(wrapper.findAll('a[data-to="/store/workflows"]')).toHaveLength(0)

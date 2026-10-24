@@ -827,11 +827,8 @@ class _FakeAdminToolGovernanceService:
             "source_type": "builtin",
             "provider_id": None,
             "risk_level": "low",
-            "visibility": "private",
             "allowed_pools": [],
             "enabled": True,
-            "max_invocations_per_request": 5,
-            "cooldown_seconds": 0,
             "require_confirmation": False,
             "description": "",
             "created_at": 1710000000,
@@ -847,9 +844,9 @@ class _FakeAdminToolGovernanceService:
             },
         }
 
-    def list_policies(self, *, current_page, page_size, source_type, risk_level, visibility, enabled, keyword):
+    def list_policies(self, *, current_page, page_size, source_type, risk_level, enabled, keyword):
         self.calls.append(
-            ("list_policies", current_page, page_size, source_type, risk_level, visibility, enabled, keyword)
+            ("list_policies", current_page, page_size, source_type, risk_level, enabled, keyword)
         )
         return self.page_result
 
@@ -876,10 +873,6 @@ class _FakeAdminToolGovernanceService:
         self.calls.append(("batch_update_risk", policy_ids, risk_level))
         return {"updated": len(policy_ids), "risk_level": risk_level}
 
-    def list_audit_logs(self, *, current_page, page_size, tool_id, status, start_date, end_date):
-        self.calls.append(("list_audit_logs", current_page, page_size, tool_id, status, start_date, end_date))
-        return self.page_result
-
     def get_governance_stats(self):
         self.calls.append(("get_governance_stats",))
         return {
@@ -904,7 +897,6 @@ class _FakeAdminToolGovernanceService:
                 "workflow": 0,
                 "agent_binding": 0,
             },
-            "visibility_distribution": {"private": 8, "tenant": 2, "public": 0},
         }
 
 
@@ -937,7 +929,7 @@ class TestAdminToolGovernanceRoutes:
         assert call[1] == 1
         assert call[2] == 10
         assert call[3] == "builtin"
-        assert call[6] == "true"
+        assert call[5] == "true"
 
     def test_create_policy(self, monkeypatch):
         governance_service = self._setup(monkeypatch)
@@ -1080,25 +1072,6 @@ class TestAdminToolGovernanceRoutes:
 
         assert resp.status_code == 400
         assert payload["code"] == "validate_error"
-
-    def test_list_audit_logs(self, monkeypatch):
-        governance_service = self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(
-                    "/admin/tool-governance/audit?tool_id=web_search&status=success"
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-
-        assert resp.status_code == 200
-        assert payload["data"]["list"] == []
-        call = governance_service.calls[0]
-        assert call[0] == "list_audit_logs"
-        assert call[3] == "web_search"
-        assert call[4] == "success"
 
     def test_stats(self, monkeypatch):
         governance_service = self._setup(monkeypatch)

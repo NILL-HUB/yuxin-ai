@@ -1,6 +1,5 @@
 export default  {
     shell: {
-      personalSpace: 'My Space',
       draft: 'Draft',
       published: 'Published',
       autoSavedAt: 'Auto-saved at {time}',
@@ -14,8 +13,6 @@ export default  {
       publishHistory: 'Publish History',
       publishUpdate: 'Update Publish',
       publishConfigOnly: 'Update Config Only',
-      shareToSquare: 'Share to Marketplace',
-      unshareFromSquare: 'Remove from Marketplace',
       cancelPublish: 'Unpublish',
       deleteConfirmTitle: 'Delete this app?',
       deleteConfirmContent:
@@ -30,15 +27,12 @@ export default  {
       loadGraphFailed: 'Failed to load the workflow graph',
       workflowNotDebuggedTitle: 'Workflow not debugged',
       workflowNotDebuggedContent:
-        'This workflow has not been debugged successfully. Publish it anyway? Doing so will update the draft config and publish it to the workflow marketplace.',
+        'This workflow has not been debugged successfully. Publish it anyway? Doing so will update the draft config.',
       workflowNotDebuggedContentConfigOnly:
         'This workflow has not been debugged successfully. Publish it anyway? Doing so will update the draft config.',
       confirmPublish: 'Confirm publish',
-      workflowPublishedToSquare: 'Workflow published to the marketplace',
+      workflowPublished: 'Workflow published',
       workflowConfigUpdated: 'Workflow configuration updated',
-      addToMySpaceFailed: 'Failed to add',
-      workflowIdMissing: 'Workflow ID is missing and cannot be added',
-      addToMySpaceSuccess: 'Added to My Space: {name}',
       debuggedPassed: 'Debugged',
       notDebugged: 'Not debugged',
     },
@@ -385,7 +379,6 @@ export default  {
         chatbot: 'Chatbot',
         agent: 'Agent',
         workflow: 'Workflow',
-        completion: 'Completion',
       },
     },
     createModal: {

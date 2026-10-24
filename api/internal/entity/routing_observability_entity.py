@@ -1,5 +1,4 @@
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
 from enum import Enum
 
 from .base_entity import SerializableMixin
@@ -33,33 +32,6 @@ class RoutingEventType(str, Enum):
 
 
 ROUTING_EVENT_TYPES = {item.value for item in RoutingEventType}
-
-
-@dataclass
-class RoutingLogRetentionPolicy(SerializableMixin):
-    retention_days: int = 30
-
-
-@dataclass
-class RoutingLogRedactionPolicy(SerializableMixin):
-    redaction_enabled: bool = False
-    sensitive_fields: list[str] = field(
-        default_factory=lambda: list(DEFAULT_SENSITIVE_FIELDS)
-    )
-
-
-@dataclass
-class RoutingLogSearchFilters(SerializableMixin):
-    account_id: str | None = None
-    status: str | None = None
-    agent_id: str | None = None
-    agent_pool: str | None = None
-    tool_name: str | None = None
-    tool_pool: str | None = None
-    model_id: str | None = None
-    key_id: str | None = None
-    start_at: datetime | None = None
-    end_at: datetime | None = None
 
 
 @dataclass

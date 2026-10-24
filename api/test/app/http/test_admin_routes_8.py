@@ -314,15 +314,23 @@ class _FakeRoutingLogRetentionService:
         self.calls.append(("describe",))
         return {
             "retention_days": 7,
+            "redaction_enabled": False,
             "default_retention_days": 7,
             "min_retention_days": 1,
             "max_retention_days": 3650,
-            "code": "routing_log_retention",
+            "code": "routing_log",
         }
 
-    def set_retention_days(self, retention_days, admin_user_id):
-        self.calls.append(("set", retention_days, admin_user_id))
-        return retention_days
+    def set_settings(self, *, retention_days, redaction_enabled, admin_user_id=None):
+        self.calls.append(("set", retention_days, redaction_enabled, admin_user_id))
+        return {
+            "retention_days": retention_days,
+            "redaction_enabled": redaction_enabled,
+            "default_retention_days": 7,
+            "min_retention_days": 1,
+            "max_retention_days": 3650,
+            "code": "routing_log",
+        }
 
 
 class _FakeAdminToolGovernanceService:
@@ -1142,8 +1150,10 @@ class TestAdminRoutingLog:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
         assert payload["data"]["retention_days"] == 30
-        assert retention_svc.calls[0][0] == "set"
-        assert retention_svc.calls[0][1] == 30
+        assert payload["data"]["redaction_enabled"] is False
+        assert retention_svc.calls[1][0] == "set"
+        assert retention_svc.calls[1][1] == 30
+        assert retention_svc.calls[1][2] is False
 
     def test_set_retention_invalid(self, monkeypatch):
         self._setup(monkeypatch)

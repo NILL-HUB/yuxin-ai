@@ -211,7 +211,6 @@ class WorkflowService(BaseService):
             "graph": historical_graph,
             "status": WorkflowStatus.PUBLISHED.value,
             "is_debug_passed": False,
-            "published_at": datetime.now(UTC),
         })
 
         # 4.创建新版本记录（基于历史版本内容），并将其他版本标记为非当前发布
@@ -596,7 +595,6 @@ class WorkflowService(BaseService):
             "graph": executable_graph,
             "status": WorkflowStatus.PUBLISHED.value,
             "is_debug_passed": False,
-            "published_at": datetime.now(UTC),
         })
 
         # 5.创建版本记录：计算新版本号，并将历史版本的 is_current_published 置为 False
@@ -765,20 +763,6 @@ class WorkflowService(BaseService):
             logging.exception("生成图标预览失败: name=%s", name, exc_info=e)
             raise FailException("生成图标预览失败，请稍后重试")
 
-    def share_workflow_to_public(self, workflow_id: UUID, account: Account, is_public: bool) -> Workflow:
-        """分享或取消分享工作流到广场"""
-        # 1.获取工作流信息并校验权限
-        workflow = self.get_workflow(workflow_id, account)
-
-        # 2.校验工作流是否已发布
-        if is_public and workflow.status != WorkflowStatus.PUBLISHED.value:
-            raise FailException("只有已发布的工作流才能分享到广场")
-
-        # 3.更新工作流的公开状态
-        self.update(workflow, is_public=is_public)
-
-        return workflow
-
     # ------------------------------------------------------------------
     # 工作流导入导出（阶段 6）
     # ------------------------------------------------------------------
@@ -816,7 +800,7 @@ class WorkflowService(BaseService):
         if not workflow:
             raise NotFoundException("该工作流不存在，请核实后重试")
 
-        # 2.构建导出结构（不包含 account_id、is_public 等敏感/环境相关信息）
+        # 2.构建导出结构（不包含 account_id 等敏感/环境相关信息）
         payload: dict[str, Any] = {
             "format": self.EXPORT_FORMAT,
             "version": self.EXPORT_VERSION,
@@ -933,7 +917,6 @@ class WorkflowService(BaseService):
                     "task_keywords": task_keywords,
                     "is_debug_passed": False,
                     "status": WorkflowStatus.DRAFT.value,
-                    "is_public": False,
                 })
                 logger.info(
                     "工作流导入覆盖: workflow_id=%s, tool_call_name=%s, account_id=%s",
@@ -965,7 +948,6 @@ class WorkflowService(BaseService):
             "task_keywords": task_keywords,
             "is_debug_passed": False,
             "status": WorkflowStatus.DRAFT.value,
-            "is_public": False,
         })
 
         logger.info(

@@ -38,7 +38,6 @@ import refunds from './refunds'
 import withdrawals from './withdrawals'
 import paymentConfig from './paymentConfig'
 import costStats from './costStats'
-import costStrategy from './costStrategy'
 import auditLogs from './auditLogs'
 import customerUsers from './customerUsers'
 import agents from './agents'
@@ -84,7 +83,6 @@ export default {
   withdrawals,
   paymentConfig,
   costStats,
-  costStrategy,
   auditLogs,
   customerUsers,
   agents,

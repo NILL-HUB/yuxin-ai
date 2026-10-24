@@ -1,20 +1,14 @@
-import { computed, ref, type Ref } from 'vue'
-import type { RouteLocationRaw, Router } from 'vue-router'
+import { computed, type Ref } from 'vue'
+import type { RouteLocationRaw } from 'vue-router'
 import moment from 'moment/moment'
-import { Message } from '@arco-design/web-vue'
 import { i18n } from '@/i18n'
-import { forkPublicWorkflow } from '@/services/public-workflow'
-import { getErrorMessage } from '@/utils/error'
 
 type WorkflowRecord = Record<string, unknown> | null | undefined
 type ReadonlyRef<T> = Readonly<Ref<T>>
 
 type UseWorkflowHeaderOptions = {
   isPreviewMode: ReadonlyRef<boolean>
-  workflowId: ReadonlyRef<string>
   workflow: ReadonlyRef<WorkflowRecord>
-  router: Router
-  isAdmin?: ReadonlyRef<boolean>
 }
 
 const getWorkflowStatus = (workflow: WorkflowRecord): string => {
@@ -31,15 +25,9 @@ const formatAutoSavedTime = (updatedAt: unknown): string => {
   return moment(timestamp * 1000).format('HH:mm:ss')
 }
 
-const buildWorkflowId = (workflowId: string): string => {
-  return String(workflowId || '').trim()
-}
-
 export const useWorkflowHeader = (options: UseWorkflowHeaderOptions) => {
-  const forkLoading = ref(false)
   const t = i18n.global.t
   const locale = i18n.global.locale as unknown as Ref<string>
-  const isAdmin = Boolean(options.isAdmin?.value)
 
   const headerBackRoute = computed<RouteLocationRaw>(() => {
     // 用户端工作流商店已下线，预览与编辑统一回退到后台工作流列表
@@ -67,36 +55,12 @@ export const useWorkflowHeader = (options: UseWorkflowHeaderOptions) => {
     return formatAutoSavedTime(options.workflow.value?.updated_at)
   })
 
-  const handleAddToMySpace = async () => {
-    if (isAdmin) return
-    const currentWorkflowId = buildWorkflowId(options.workflowId.value)
-    if (!currentWorkflowId) {
-      Message.error(t('appStudio.shell.workflowIdMissing'))
-      return
-    }
-
-    try {
-      forkLoading.value = true
-      const res = await forkPublicWorkflow(currentWorkflowId)
-      Message.success(t('appStudio.shell.addToMySpaceSuccess', { name: res.data.name }))
-      await options.router.push({
-        name: 'admin-workflows',
-      })
-    } catch (error: unknown) {
-      Message.error(getErrorMessage(error, t('appStudio.shell.addToMySpaceFailed')))
-    } finally {
-      forkLoading.value = false
-    }
-  }
-
   return {
-    forkLoading,
     headerBackRoute,
     workflowStatusText,
     showPreviewReadonlyTag,
     showDebugPassedTag,
     showDebugPendingTag,
     autoSavedTimeText,
-    handleAddToMySpace,
   }
 }

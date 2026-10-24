@@ -17,7 +17,6 @@ import {
   getWorkflowsWithPage,
   publishWorkflow,
   regenerateIcon,
-  shareWorkflow,
   updateDraftGraph,
   updateWorkflow,
 } from '@/services/workflow'
@@ -407,47 +406,4 @@ export const useGenerateIconPreview = () => {
   }
 
   return { loading, icon, handleGenerateIconPreview }
-}
-
-export const useGetPublicWorkflows = () => {
-  // 1.定义hooks所需数据
-  const loading = ref(false)
-  const workflows = ref<GetWorkflowsWithPageResponse['data']['list']>([])
-
-  // 2.定义加载数据函数
-  const loadPublicWorkflows = async (search_word: string = '') => {
-    try {
-      // 3.调用接口获取响应数据
-      loading.value = true
-      const resp = await getWorkflowsWithPage({
-        current_page: 1,
-        page_size: 100,
-        search_word,
-        status: '',
-      }, true)
-      workflows.value = resp.data.list
-    } finally {
-      loading.value = false
-    }
-  }
-
-  return { loading, workflows, loadPublicWorkflows }
-}
-
-export const useShareWorkflow = () => {
-  // 1.定义hooks所需数据
-  const loading = ref(false)
-
-  // 2.定义分享工作流处理器
-  const handleShareWorkflow = async (workflow_id: string, is_public: boolean) => {
-    try {
-      loading.value = true
-      const resp = await shareWorkflow(workflow_id, is_public)
-      Message.success(resp.message)
-    } finally {
-      loading.value = false
-    }
-  }
-
-  return { loading, handleShareWorkflow }
 }

@@ -9,6 +9,8 @@ import {
   batchOfflineAdminApps,
   createAdminApp,
   deleteAdminApp,
+  exportAdminApp,
+  importAdminApp,
   listAdminApps,
   updateAdminAppBasicInfo,
 } from '@/services/admin-apps'
@@ -181,6 +183,65 @@ const submitCreate = async () => {
     Message.error(getErrorMessage(error, t('admin.apps.createFailed')))
   } finally {
     creating.value = false
+  }
+}
+
+const importVisible = ref(false)
+const importLoading = ref(false)
+const importFile = ref<File | null>(null)
+const importOverwrite = ref(false)
+
+const openImportModal = () => {
+  importFile.value = null
+  importOverwrite.value = false
+  importVisible.value = true
+}
+
+const handleImportFileChange = (event: Event) => {
+  const target = event.target as HTMLInputElement
+  importFile.value = target.files?.[0] || null
+}
+
+const submitImport = async () => {
+  if (!importFile.value) {
+    Message.warning(t('admin.apps.importFileRequired'))
+    return
+  }
+  importLoading.value = true
+  try {
+    const raw = await importFile.value.text()
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error(t('admin.apps.importInvalidJson'))
+    }
+    await importAdminApp(parsed as Record<string, unknown>, importOverwrite.value)
+    Message.success(t('admin.apps.importSuccess'))
+    importVisible.value = false
+    await loadApps()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.apps.importFailed')))
+  } finally {
+    importLoading.value = false
+  }
+}
+
+const downloadJsonFile = (filename: string, data: unknown) => {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+const handleExport = async (app: AdminAppRecord) => {
+  try {
+    const res = await exportAdminApp(app.id)
+    const safeName = (app.name || 'app').replace(/[\\/:*?"<>|]/g, '_')
+    downloadJsonFile(`${safeName}.json`, res.data)
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.apps.exportFailed')))
   }
 }
 
@@ -359,12 +420,17 @@ onMounted(() => {
         <h1 class="text-2xl font-semibold text-gray-900">{{ t('admin.apps.title') }}</h1>
         <p class="mt-1 text-sm text-gray-500">{{ t('admin.apps.description') }}</p>
       </div>
-      <a-button v-if="canCreate" type="primary" @click="openCreateModal">
-        <template #icon>
-          <icon-plus />
-        </template>
-        {{ t('admin.apps.createButton') }}
-      </a-button>
+      <div class="flex items-center gap-2">
+        <a-button @click="openImportModal">
+          {{ t('admin.apps.importButton') }}
+        </a-button>
+        <a-button v-if="canCreate" type="primary" @click="openCreateModal">
+          <template #icon>
+            <icon-plus />
+          </template>
+          {{ t('admin.apps.createButton') }}
+        </a-button>
+      </div>
     </header>
 
     <!-- 搜索栏 -->
@@ -543,6 +609,13 @@ onMounted(() => {
               {{ t('admin.apps.editBasic') }}
             </a-button>
             <a-button
+              size="small"
+              :data-testid="`app-export-${app.id}`"
+              @click="handleExport(app)"
+            >
+              {{ t('admin.apps.exportButton') }}
+            </a-button>
+            <a-button
               v-if="canDelete"
               size="small"
               status="danger"
@@ -600,6 +673,26 @@ onMounted(() => {
           <a-input v-model="form.icon" :placeholder="t('admin.apps.iconPlaceholder')" />
         </a-form-item>
       </a-form>
+    </a-modal>
+
+    <!-- 导入应用弹窗（OpenAgent / 钰见我 JSON） -->
+    <a-modal
+      v-model:visible="importVisible"
+      :title="t('admin.apps.importTitle')"
+      :ok-loading="importLoading"
+      :mask-closable="false"
+      @ok="submitImport"
+    >
+      <div class="space-y-3">
+        <p class="text-sm text-gray-500">{{ t('admin.apps.importHint') }}</p>
+        <input
+          type="file"
+          accept=".json,application/json"
+          class="block w-full text-sm text-slate-500"
+          @change="handleImportFileChange"
+        />
+        <a-checkbox v-model="importOverwrite">{{ t('admin.apps.importOverwrite') }}</a-checkbox>
+      </div>
     </a-modal>
 
     <!-- 创建应用弹窗（name + description + icon） -->

@@ -92,8 +92,8 @@ class _FakeAdminWorkflowService:
         self.calls.append(("get", workflow_id))
         return _workflow_dict(workflow_id)
 
-    def update_workflow(self, workflow_id, *, status=None, is_public=None, task_keywords=None):
-        self.calls.append(("update", workflow_id, status, is_public, task_keywords))
+    def update_workflow(self, workflow_id, *, status=None, task_keywords=None):
+        self.calls.append(("update", workflow_id, status, task_keywords))
         return _workflow_dict(workflow_id)
 
     def offline_workflow(self, workflow_id):
@@ -208,7 +208,7 @@ class TestAdminWorkflowRoutes:
             async with asgi_app.quart_app.test_client() as client:
                 resp = await client.patch(
                     f"/admin/workflows/{workflow_id}",
-                    json={"status": "draft", "is_public": False, "task_keywords": ["kw1"]},
+                    json={"status": "draft", "task_keywords": ["kw1"]},
                 )
                 return resp, await resp.json
 
@@ -220,8 +220,7 @@ class TestAdminWorkflowRoutes:
         assert call[0] == "update"
         assert call[1] == workflow_id
         assert call[2] == "draft"
-        assert call[3] is False
-        assert call[4] == ["kw1"]
+        assert call[3] == ["kw1"]
 
     def test_update_workflow_rejects_bad_task_keywords(self, monkeypatch):
         self._setup(monkeypatch)

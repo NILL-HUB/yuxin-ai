@@ -80,7 +80,7 @@ def test_record_should_persist_routing_decision_candidates_filters_and_billing(m
     assert created[0][0] is RoutingLog
     assert result.routing_decision == {"intent": "tool_task"}
     assert result.filtered_out_tools[0]["reason"] == "high_risk_requires_confirmation"
-    assert result.user_query == "帮我分析市场"
+    assert result.user_query == "[REDACTED]"
     assert result.task_classification == {"complexity": "complex"}
     assert result.model_selection == {"model_id": "deepseek-chat"}
     assert result.agent_pool_hits == [{"pool": "research"}]

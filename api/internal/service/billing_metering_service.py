@@ -388,7 +388,3 @@ class BillingUsageAggregator:
         )
         self.events.append(event)
         return event
-
-
-class BillingMetering(BillingUsageAggregator):
-    pass

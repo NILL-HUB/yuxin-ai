@@ -29,9 +29,15 @@ describe('memory confirmation service', () => {
     await confirmMemoryConfirmation('conf-1')
     await cancelMemoryConfirmation('conf-1')
 
-    expect(request.get).toHaveBeenCalledWith('/memory/confirmations/conf-1')
-    expect(request.post).toHaveBeenCalledWith('/memory/confirmations/conf-1/confirm')
-    expect(request.post).toHaveBeenCalledWith('/memory/confirmations/conf-1/cancel')
+    expect(request.get).toHaveBeenCalledWith('/memory/confirmations/conf-1', {
+      headers: {},
+    })
+    expect(request.post).toHaveBeenCalledWith('/memory/confirmations/conf-1/confirm', {
+      headers: {},
+    })
+    expect(request.post).toHaveBeenCalledWith('/memory/confirmations/conf-1/cancel', {
+      headers: {},
+    })
   })
 
   it('calls admin agent endpoints scoped by agent id', async () => {

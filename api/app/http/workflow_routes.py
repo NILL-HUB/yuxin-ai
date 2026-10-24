@@ -229,25 +229,6 @@ def register_routes(quart_app):
         )
         return _ok({"icon": icon_url})
 
-    @quart_app.post("/workflows/<uuid:workflow_id>/share")
-    async def async_share_workflow_to_public(workflow_id) -> Response:
-        """async 分享/取消分享工作流到广场。"""
-        account, err = await _resolve_account()
-        if err is not None:
-            return err
-
-        from internal.service import WorkflowService
-
-        payload = await request.get_json(force=True, silent=True) or {}
-        is_public = bool(payload.get("is_public", False))
-        await _to_thread(
-            _get_service(WorkflowService).share_workflow_to_public,
-            workflow_id,
-            account,
-            is_public,
-        )
-        return _ok_msg("分享工作流到广场成功" if is_public else "取消分享工作流成功")
-
     @quart_app.get("/workflows/<uuid:workflow_id>/runs")
     async def async_get_workflow_runs_with_page(workflow_id) -> Response:
         """async 分页查询工作流执行历史。"""

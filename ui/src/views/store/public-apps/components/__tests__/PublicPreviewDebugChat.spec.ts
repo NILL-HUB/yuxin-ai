@@ -20,9 +20,13 @@ const mocks = vi.hoisted(() => ({
   uploadImage: vi.fn(),
 }))
 
-vi.mock('vue-router', () => ({
-  useRoute: () => mocks.route,
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => mocks.route,
+  }
+})
 
 vi.mock('@/stores/account', () => ({
   useAccountStore: () => ({

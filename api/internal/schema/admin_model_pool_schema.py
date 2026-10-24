@@ -8,7 +8,6 @@ from internal.schema import DictField, ListField
 MODEL_STATUSES = ["active", "disabled"]
 KEY_STATUSES = ["active", "disabled", "circuit_open"]
 # 档位改为数据库动态管理，不再硬编码 MODEL_TIERS
-BILLING_MODES = ["token", "request", "credit"]
 MODEL_TYPES = [
     "chat", "embedding", "multimodal",
     "image_generation", "video_generation", "ocr", "tts", "asr", "rerank",
@@ -165,13 +164,6 @@ class UpdateAdminModelTierReq(Form):
     default_model = StringField("default_model", default="", validators=[Optional(), Length(max=255)])
 
 
-class UpdateAdminCostPolicyReq(Form):
-    model_tier = StringField("model_tier", validators=[Optional(), Length(max=64)])
-    max_cost_per_request = StringField("max_cost_per_request", default="", validators=[Optional(), Length(max=32)])
-    billing_mode = StringField("billing_mode", validators=[Optional(), AnyOf(BILLING_MODES)])
-    upgrade_threshold = StringField("upgrade_threshold", default="", validators=[Optional(), Length(max=32)])
-
-
 class AdminModelResp(Schema):
     id = fields.String()
     provider = fields.String()
@@ -255,18 +247,3 @@ class AdminModelTierResp(Schema):
 
 class AdminModelTierListResp(Schema):
     list = fields.List(fields.Nested(AdminModelTierResp))
-
-
-class AdminCostPolicyResp(Schema):
-    id = fields.String()
-    policy_name = fields.String()
-    model_tier = fields.String()
-    max_cost_per_request = fields.String()
-    billing_mode = fields.String()
-    upgrade_threshold = fields.String()
-    created_at = fields.Integer(allow_none=True)
-    updated_at = fields.Integer(allow_none=True)
-
-
-class AdminCostPolicyListResp(Schema):
-    list = fields.List(fields.Nested(AdminCostPolicyResp))

@@ -343,12 +343,6 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['cost_stats:read'] },
             },
             {
-              path: 'cost-strategy',
-              name: 'admin-cost-strategy',
-              component: () => import('@/views/admin/CostStrategyView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['model_pool:read'] },
-            },
-            {
               path: 'admin-users',
               name: 'admin-admin-users',
               component: () => import('@/views/admin/AdminUsersView.vue'),
@@ -455,12 +449,6 @@ const router = createRouter({
               name: 'admin-store-apps',
               component: () => import('@/views/admin/StoreAppsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
-            },
-            {
-              path: 'store/workflows',
-              name: 'admin-store-workflows',
-              component: () => import('@/views/admin/StoreWorkflowsView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
             },
             {
               path: 'store/workflows/:workflow_id/preview',

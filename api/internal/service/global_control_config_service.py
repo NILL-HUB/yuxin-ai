@@ -48,6 +48,13 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "schedule_stale_run_hours": 8,
         "app_timezone": "Asia/Shanghai",
     },
+    # 路由日志治理：留存天数与敏感字段脱敏。此前二者分别散落在
+    # orchestration_feature_flag（只写不执行）与未被调用的 RedactionService；
+    # 2026-10-24 收敛到本 section，由 RoutingLogService 写入时执行、Celery 日任务清理。
+    "routing_log": {
+        "retention_days": 30,
+        "redaction_enabled": False,
+    },
     # 路由决策置信度门控：LLM 路由/分类结果置信度低于阈值时回退保守路径。
     # 默认 0.0 表示不门控（保持既有行为），由管理员按模型置信度分布调高后生效。
     "routing_confidence": {
@@ -114,6 +121,10 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "midturn_redirect_ttl_seconds": int,
         "schedule_stale_run_hours": int,
         "app_timezone": str,
+    },
+    "routing_log": {
+        "retention_days": int,
+        "redaction_enabled": bool,
     },
     "routing_confidence": {
         "task_classification_min_confidence": float,
@@ -243,6 +254,22 @@ class GlobalControlConfigService:
         """
         return cls._get_section_cached("tool_selector", cls._tool_selector_cache)
 
+    # 路由日志治理（30s 进程内缓存，与上同模式）
+    _routing_log_cache: dict = {}
+
+    @classmethod
+    def get_routing_log(cls) -> dict:
+        """读取 routing_log 板块（30s 进程内缓存，admin 权威，失败回内置默认）。"""
+        value = cls._get_section_cached("routing_log", cls._routing_log_cache)
+        merged = dict(DEFAULT_CONFIGS["routing_log"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
+
+    @classmethod
+    def _invalidate_routing_log_cache(cls) -> None:
+        cls._routing_log_cache.clear()
+
     # 模型路由与工具披露预算（30s 进程内缓存，与上同模式）
     _model_routing_cache: dict = {}
 
@@ -355,6 +382,8 @@ class GlobalControlConfigService:
             self._invalidate_context_compression_cache()
         if section == "tool_selector":
             self._invalidate_tool_selector_cache()
+        if section == "routing_log":
+            self._invalidate_routing_log_cache()
         if section == "model_routing":
             self._invalidate_model_routing_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))

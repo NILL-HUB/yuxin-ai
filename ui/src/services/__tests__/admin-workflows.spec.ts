@@ -34,7 +34,6 @@ describe('admin workflows service', () => {
           icon: 'robot',
           description: '分流工单到不同队列',
           status: 'published',
-          is_public: true,
           created_at: 1710000000,
           updated_at: 1710003600,
         },
@@ -74,7 +73,6 @@ describe('admin workflows service', () => {
       icon: 'robot',
       description: '分流工单到不同队列',
       status: 'draft',
-      is_public: false,
       created_at: 1710000000,
       updated_at: 1710003600,
     }
@@ -94,7 +92,6 @@ describe('admin workflows service', () => {
       icon: 'robot',
       description: '分流工单到不同队列',
       status: 'published',
-      is_public: false,
       created_at: 1710000000,
       updated_at: 1710007200,
     }
@@ -102,13 +99,11 @@ describe('admin workflows service', () => {
 
     const result = await updateAdminWorkflow('wf-1', {
       status: 'published',
-      is_public: false,
     })
 
     expect(request.patch).toHaveBeenCalledWith('/admin/workflows/wf-1', {
       body: {
         status: 'published',
-        is_public: false,
       },
     })
     expect(result).toEqual(workflow)

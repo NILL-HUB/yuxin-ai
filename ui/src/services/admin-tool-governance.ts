@@ -15,6 +15,6 @@ export const setToolPolicyStatus = (id: string, enabled: boolean) =>
   post(`/admin/tool-governance/${id}/status`, { body: { enabled } })
 export const batchUpdateRisk = (ids: string[], riskLevel: string) =>
   post('/admin/tool-governance/batch-risk', { body: { policy_ids: ids, risk_level: riskLevel } })
-export const listToolAuditLogs = (params?: Record<string, unknown>) =>
-  get('/admin/tool-governance/audit', { params })
 export const getToolGovernanceStats = () => get('/admin/tool-governance/stats')
+export const getApprovalInsights = (days = 90) =>
+  get('/admin/approval-insights', { params: { days } })
