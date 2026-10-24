@@ -53,6 +53,7 @@ describe('AdminLayout', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    localStorage.clear()
     useAdminStore().update({
       id: 'admin-1',
       username: 'admin',
@@ -71,6 +72,20 @@ describe('AdminLayout', () => {
     expect(wrapper.text()).toContain('钰见我Admin')
     expect(wrapper.text()).toContain('Root')
     expect(wrapper.find('[data-test="router-view"]').exists()).toBe(true)
+  })
+
+  it('toggles admin theme without changing the user theme', async () => {
+    localStorage.setItem('yujianwo-theme', 'barbie')
+    const wrapper = mountAdminLayout()
+    const switchButton = wrapper.find('button[aria-label="切换到深色主题"]')
+    expect(switchButton.exists()).toBe(true)
+
+    await switchButton.trigger('click')
+
+    expect(wrapper.classes()).toContain('admin-dark')
+    expect(localStorage.getItem('yujianwo-admin-theme')).toBe('barbie-dark')
+    // 用户端主题键保持原值，证明两端不再互相覆盖
+    expect(localStorage.getItem('yujianwo-theme')).toBe('barbie')
   })
 
   it('logs out and redirects to admin login', async () => {

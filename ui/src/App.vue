@@ -18,11 +18,9 @@ import type { AgentNotification as AgentNotificationType } from '@/models/agent-
 import { useI18n } from 'vue-i18n'
 import arcoEnUS from '@arco-design/web-vue/es/locale/lang/en-us'
 import arcoZhCN from '@arco-design/web-vue/es/locale/lang/zh-cn'
-import { useTheme } from '@/theme'
+import { useActiveTheme } from '@/theme'
 import { useRealm } from '@/hooks/use-realm'
 
-// 初始化主题系统（响应式应用 data-theme / arco-theme）
-useTheme()
 
 // 桌面环境（Electron）：窗口采用 titleBarStyle:hidden，自绘标题栏占 44px。
 // Web 部署无标题栏，CSS 变量归零，布局不受影响。
@@ -42,6 +40,8 @@ const arcoLocale = computed(() => (locale.value === 'en-US' ? arcoEnUS : arcoZhC
 // 通知通道（文档索引 / Agent 构建 / 成品就绪）是用户域能力，admin 上下文下
 // 既无展示位、又会拿用户域 token 去握手，故按 realm 门控，仅在非 admin 时启用。
 const { isAdmin } = useRealm()
+// 用户端与 admin 端的主题互相独立：按当前 realm 只应用对应作用域
+useActiveTheme(() => (isAdmin.value ? 'admin' : 'user'))
 const notificationGateOpen = computed(() => !isAdmin.value)
 
 const {

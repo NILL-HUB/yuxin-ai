@@ -79,6 +79,16 @@ const ACTION_LABELS: Record<string, string> = {
   import_json: 'admin.auditLogs.actionImportJson',
   publish: 'admin.auditLogs.actionPublish',
   unpublish: 'admin.auditLogs.actionUnpublish',
+  view_plain: 'admin.auditLogs.actionViewPlain',
+  revoke_admin_sessions: 'admin.auditLogs.actionRevokeAdminSessions',
+  list: 'admin.auditLogs.actionList',
+  update_enabled: 'admin.auditLogs.actionUpdateEnabled',
+  update_metadata: 'admin.auditLogs.actionUpdateMetadata',
+  withdraw_approve: 'admin.auditLogs.actionWithdrawApprove',
+  withdraw_reject: 'admin.auditLogs.actionWithdrawReject',
+  refund_approve: 'admin.auditLogs.actionRefundApprove',
+  refund_reject: 'admin.auditLogs.actionRefundReject',
+  payment_config_enabled: 'admin.auditLogs.actionPaymentConfigEnabled',
 }
 
 const RESOURCE_TYPE_LABELS: Record<string, string> = {
@@ -118,6 +128,14 @@ const RESOURCE_TYPE_LABELS: Record<string, string> = {
   conversation: 'admin.auditLogs.resourceConversation',
   memory: 'admin.auditLogs.resourceMemory',
   dataset: 'admin.auditLogs.resourceDataset',
+  builtin_tool: 'admin.auditLogs.resourceBuiltinTool',
+  cli: 'admin.auditLogs.resourceCli',
+  account: 'admin.auditLogs.resourceAccount',
+  withdrawal_request: 'admin.auditLogs.resourceWithdrawalRequest',
+  return_request: 'admin.auditLogs.resourceReturnRequest',
+  payment_provider_config: 'admin.auditLogs.resourcePaymentProviderConfig',
+  model_provider: 'admin.auditLogs.resourceModelProvider',
+  prompt_template: 'admin.auditLogs.resourcePromptTemplate',
 }
 
 // UX-7：资源类型 → 对应管理页路由。仅登记有明确 admin 管理页的类型；
@@ -151,6 +169,14 @@ const RESOURCE_TARGETS: Record<string, string> = {
   os_file: '/admin/storage',
   schedule_task: '/admin/schedules',
   purchase_order: '/admin/orders',
+  builtin_tool: '/admin/tools',
+  cli: '/admin/cli',
+  account: '/admin/users',
+  withdrawal_request: '/admin/withdrawals',
+  return_request: '/admin/refunds',
+  payment_provider_config: '/admin/payment-config',
+  model_provider: '/admin/model-providers',
+  prompt_template: '/admin/system-knowledge',
 }
 
 const resourceTarget = (resourceType: string | null | undefined): string | undefined => {
@@ -165,6 +191,29 @@ const openResourcePage = (resourceType: string | null | undefined) => {
 
 const actionLabel = (action: string | null | undefined): string => {
   if (!action) return '-'
+
+  // 管理端 Agent 板块动作：admin_agent.<board>.<action>[.<outcome>]
+  // 例：admin_agent.builtin_tool.list / admin_agent.builtin_tool.update_enabled.denied
+  if (action.startsWith('admin_agent.')) {
+    const parts = action.split('.')
+    const board = parts[1] || ''
+    const boardAction = parts[2] || ''
+    const outcome = parts[3] || ''
+    const boardKey = RESOURCE_TYPE_LABELS[board]
+    const actionKey = ACTION_LABELS[boardAction]
+    const boardLabel = boardKey ? t(boardKey) : semanticLabel('resource_type', board, board)
+    const actionText = actionKey
+      ? t(actionKey)
+      : semanticLabel('action', boardAction, boardAction)
+    const outcomeKey = outcome ? `admin.auditLogs.agentOutcome.${outcome}` : ''
+    const outcomeTranslated = outcomeKey ? t(outcomeKey) : ''
+    const outcomeLabel = outcomeTranslated && outcomeTranslated !== outcomeKey ? outcomeTranslated : ''
+    const label = [boardLabel, actionText, outcomeLabel]
+      .filter((part) => part && part !== action)
+      .join(' · ')
+    return label || action
+  }
+
   const key = ACTION_LABELS[action]
   if (key) return t(key)
   // 点分复合 action：storage.file_delete → 资源·动作
@@ -191,11 +240,18 @@ const resourceTypeLabel = (resourceType: string | null | undefined): string => {
 
 const actionColor = (action: string | null | undefined): string => {
   if (!action) return 'gray'
+  if (action.includes('.denied')) return 'red'
+  if (action.includes('.drafted')) return 'orange'
+  if (action.startsWith('admin_agent.')) return 'arcoblue'
+  if (action.endsWith('_reject')) return 'red'
+  if (action.endsWith('_approve')) return 'green'
   const colors: Record<string, string> = {
     create: 'green',
     update: 'arcoblue',
     disable: 'orange',
     delete: 'red',
+    payment_config_enabled: 'arcoblue',
+    view_plain: 'orange',
   }
   return colors[action] || 'gray'
 }
@@ -218,6 +274,31 @@ const actionOptions = computed(() => [
   { label: t('admin.auditLogs.actionToolInvocation'), value: 'tool_invocation' },
   { label: t('admin.auditLogs.actionPolicyApply'), value: 'policy_change_apply' },
   { label: t('admin.auditLogs.actionPolicyRollback'), value: 'policy_change_rollback' },
+  { label: t('admin.auditLogs.actionViewPlain'), value: 'view_plain' },
+  { label: t('admin.auditLogs.actionRevokeAdminSessions'), value: 'revoke_admin_sessions' },
+  { label: t('admin.auditLogs.actionWithdrawApprove'), value: 'withdraw_approve' },
+  { label: t('admin.auditLogs.actionWithdrawReject'), value: 'withdraw_reject' },
+  { label: t('admin.auditLogs.actionRefundApprove'), value: 'refund_approve' },
+  { label: t('admin.auditLogs.actionRefundReject'), value: 'refund_reject' },
+  { label: t('admin.auditLogs.actionPaymentConfigEnabled'), value: 'payment_config_enabled' },
+  { label: actionLabel('admin_agent.builtin_tool.list'), value: 'admin_agent.builtin_tool.list' },
+  {
+    label: actionLabel('admin_agent.builtin_tool.update_enabled'),
+    value: 'admin_agent.builtin_tool.update_enabled',
+  },
+  {
+    label: actionLabel('admin_agent.builtin_tool.update_metadata'),
+    value: 'admin_agent.builtin_tool.update_metadata',
+  },
+  { label: actionLabel('admin_agent.schedule_task.list'), value: 'admin_agent.schedule_task.list' },
+  {
+    label: actionLabel('admin_agent.schedule_task.create'),
+    value: 'admin_agent.schedule_task.create',
+  },
+  {
+    label: actionLabel('admin_agent.schedule_task.delete'),
+    value: 'admin_agent.schedule_task.delete',
+  },
 ])
 
 const rangeOptions = computed(() => [

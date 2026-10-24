@@ -5,10 +5,14 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminChangePassword, adminLogout } from '@/services/admin-auth'
 import IconYujianwo from '@/components/icons/IconYujianwo.vue'
+import ThemeSwitch from '@/components/ThemeSwitch.vue'
+import { useTheme } from '@/theme'
 import { useAdminStore } from '@/stores/admin'
 import storage from '@/utils/storage'
 
 const { t } = useI18n()
+// admin 独立主题作用域：与用户端主题互不影响，持久化在独立 localStorage 键
+const { isDark: adminIsDark } = useTheme('admin')
 const router = useRouter()
 const route = useRoute()
 const adminStore = useAdminStore()
@@ -96,7 +100,6 @@ const menuGroups = computed(() => ([
     icon: 'M3 9l1-5h16l1 5M5 9v11h14V9M9 14h6',
     items: [
       { to: '/admin/store/public-apps', label: t('admin.adminLayout.menu.appStore'), permission: 'app:read' },
-      { to: '/admin/store/workflows', label: t('admin.adminLayout.menu.workflowStore'), permission: 'workflow:read' },
       { to: '/admin/store/tools', label: t('admin.adminLayout.menu.toolStore'), permission: 'tool:read' },
       { to: '/admin/store/skills', label: t('admin.adminLayout.menu.skillStore'), permission: 'skill:read' },
       { to: '/admin/store/mcp', label: t('admin.adminLayout.menu.mcpStore'), permission: 'mcp:read' },
@@ -153,7 +156,6 @@ const menuGroups = computed(() => ([
       { to: '/admin/plans', label: t('admin.adminLayout.menu.plans'), permission: 'plan:read' },
       { to: '/admin/billing', label: t('admin.adminLayout.menu.billing'), permissions: ['plan:read', 'redeem_code:read'] },
       { to: '/admin/cost-stats', label: t('admin.adminLayout.menu.costStats'), permissions: ['cost_stats:read'] },
-      { to: '/admin/cost-strategy', label: t('admin.adminLayout.menu.costStrategy'), permission: 'model_pool:read' },
     ],
   },
   {
@@ -213,7 +215,7 @@ const handleLogout = async () => {
 </script>
 
 <template>
-  <section class="admin-layout" :class="{ collapsed }">
+  <section class="admin-layout" :class="{ collapsed, 'admin-dark': adminIsDark }">
     <aside class="admin-sidebar">
       <div class="sidebar-header">
         <router-link class="admin-brand" to="/admin">
@@ -260,6 +262,10 @@ const handleLogout = async () => {
           </template>
         </div>
       </nav>
+      <div class="sidebar-footer" :class="{ 'is-collapsed': collapsed }">
+        <ThemeSwitch scope="admin" />
+        <span v-if="!collapsed" class="sidebar-theme-label">{{ t('home.theme.label') }}</span>
+      </div>
     </aside>
     <main class="admin-main">
       <header class="admin-topbar">
@@ -299,14 +305,31 @@ const handleLogout = async () => {
 
 <style scoped>
 .admin-layout {
+  --admin-bg: #f4f7fb;
+  --admin-text: #172033;
+  --admin-topbar-bg: rgba(255, 255, 255, 0.9);
+  --admin-topbar-border: #e1e8f2;
+  --admin-muted: #6b7a90;
+  --admin-avatar-bg: #172033;
+  --admin-sidebar-bg: #0b1220;
   height: calc(100vh - var(--desktop-titlebar-h, 0px));
   margin-top: var(--desktop-titlebar-h, 0px);
   display: grid;
   grid-template-columns: 252px 1fr;
-  background: #f4f7fb;
-  color: #172033;
-  transition: grid-template-columns 0.25s ease;
+  background: var(--admin-bg);
+  color: var(--admin-text);
+  transition: grid-template-columns 0.25s ease, background 0.2s ease, color 0.2s ease;
   overflow: hidden;
+}
+
+.admin-layout.admin-dark {
+  --admin-bg: #0b1220;
+  --admin-text: #e6edf7;
+  --admin-topbar-bg: rgba(11, 18, 32, 0.92);
+  --admin-topbar-border: #223047;
+  --admin-muted: #94a3b8;
+  --admin-avatar-bg: #334155;
+  --admin-sidebar-bg: #07101c;
 }
 
 .admin-layout.collapsed {
@@ -316,7 +339,7 @@ const handleLogout = async () => {
 .admin-sidebar {
   display: flex;
   flex-direction: column;
-  background: #0b1220;
+  background: var(--admin-sidebar-bg);
   color: #f5f8ff;
   overflow: hidden;
 }
@@ -532,15 +555,15 @@ const handleLogout = async () => {
   align-items: center;
   justify-content: space-between;
   padding: 22px 32px;
-  border-bottom: 1px solid #e1e8f2;
-  background: rgba(255, 255, 255, 0.9);
+  border-bottom: 1px solid var(--admin-topbar-border);
+  background: var(--admin-topbar-bg);
   backdrop-filter: blur(12px);
   flex-shrink: 0;
 }
 
 .topbar-kicker {
   margin: 0 0 4px;
-  color: #6b7a90;
+  color: var(--admin-muted);
   font-size: 12px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -560,7 +583,7 @@ h1 {
 
 .admin-account p {
   margin: 2px 0 0;
-  color: #6b7a90;
+  color: var(--admin-muted);
   font-size: 12px;
 }
 
@@ -570,7 +593,7 @@ h1 {
   display: grid;
   place-items: center;
   border-radius: 999px;
-  background: #172033;
+  background: var(--admin-avatar-bg);
   color: #fff;
   font-weight: 800;
 }
@@ -599,5 +622,62 @@ h1 {
 .admin-content--fluid {
   padding: 0;
   overflow: hidden;
+}
+
+/* 侧边栏底部：admin 独立主题切换（与用户端主题互不影响） */
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 14px 18px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sidebar-footer.is-collapsed {
+  justify-content: center;
+  padding: 14px 0 18px;
+}
+
+.sidebar-theme-label {
+  color: #8f9db5;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/*
+  暗色兼容层：admin 历史页面大量使用 Tailwind 的 bg-white / text-slate-*
+  硬编码，无法逐个改造成 token；这里在 admin 暗色作用域内统一覆盖常用语义，
+  保证切换后卡片、正文、边框与 Arco 暗色控制件一致。
+*/
+.admin-layout.admin-dark :deep(.admin-content .bg-white) {
+  background: #0f172a !important;
+}
+.admin-layout.admin-dark :deep(.admin-content .bg-slate-50) {
+  background: #111c2e !important;
+}
+.admin-layout.admin-dark :deep(.admin-content .bg-slate-100) {
+  background: #16243a !important;
+}
+.admin-layout.admin-dark :deep(.admin-content .text-slate-900),
+.admin-layout.admin-dark :deep(.admin-content .text-slate-800),
+.admin-layout.admin-dark :deep(.admin-content .text-slate-700) {
+  color: #e2e8f0 !important;
+}
+.admin-layout.admin-dark :deep(.admin-content .text-slate-600),
+.admin-layout.admin-dark :deep(.admin-content .text-slate-500),
+.admin-layout.admin-dark :deep(.admin-content .text-slate-400) {
+  color: #94a3b8 !important;
+}
+.admin-layout.admin-dark :deep(.admin-content .border-slate-200),
+.admin-layout.admin-dark :deep(.admin-content .border-slate-100),
+.admin-layout.admin-dark :deep(.admin-content .border-slate-300) {
+  border-color: #243146 !important;
+}
+.admin-layout.admin-dark :deep(.admin-content .divide-slate-200 > :not([hidden]) ~ :not([hidden])) {
+  border-color: #243146 !important;
+}
+.admin-layout.admin-dark :deep(.admin-content .bg-slate-900) {
+  background: #1e293b !important;
 }
 </style>

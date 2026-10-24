@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/theme'
+import { useTheme, type ThemeScope } from '@/theme'
+
+const props = withDefaults(
+  defineProps<{
+    /** 主题作用域：用户端 / 管理端；两套存储与状态互不影响 */
+    scope?: ThemeScope
+  }>(),
+  { scope: 'user' },
+)
 
 const { t } = useI18n()
-const { isDark, toggleTheme } = useTheme()
+const { isDark, toggleTheme } = useTheme(props.scope)
 </script>
 
 <template>

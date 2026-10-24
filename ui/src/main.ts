@@ -15,8 +15,9 @@ import '@/assets/styles/ai-chat-ui.css'
 import '@/theme/theme.css'
 
 // 初始化主题（挂载前设置 data-theme/arco-theme，避免首屏闪烁）
+// 直接打开 /admin 时先应用 admin 主题，避免先闪一下用户端主题
 import { applyThemeToDom } from '@/theme'
-applyThemeToDom()
+applyThemeToDom(window.location.pathname.startsWith('/admin') ? 'admin' : 'user')
 
 const app = createApp(App)
 
