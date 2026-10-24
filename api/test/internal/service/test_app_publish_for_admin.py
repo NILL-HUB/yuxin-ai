@@ -70,12 +70,37 @@ def _app_service(app, account=None):
 # ── A. 管理端发布 ────────────────────────────────────────────────
 
 
-def test_publish_for_admin_rejects_platform_app():
+def test_publish_for_admin_supports_platform_app(monkeypatch):
+    """平台级资源（account_id 为空）走应用对象发布，不依赖归属账号。"""
     app = _app(account_id=None)
     service = _app_service(app)
+    service.app_config_service = SimpleNamespace(
+        get_draft_app_config=lambda _app, persist_changes=True: {"preset_prompt": "x"}
+    )
+    captured = {}
 
-    with pytest.raises(FailException):
-        service.publish_draft_app_config_for_admin(app.id)
+    def _publish(_self, app_arg, draft_arg, *, share_to_square):
+        captured.update({"app": app_arg, "draft": draft_arg, "share": share_to_square})
+        return SimpleNamespace(
+            id=app_arg.id,
+            status="published",
+            is_public=False,
+            app_config_id=uuid4(),
+        )
+
+    audit = []
+    monkeypatch.setattr(AppService, "_publish_app_draft", _publish)
+    monkeypatch.setattr(
+        "internal.service.audit_log_service.AuditLogService.record",
+        lambda _self, **kwargs: audit.append(kwargs),
+    )
+
+    result = service.publish_draft_app_config_for_admin(app.id)
+
+    assert result.status == "published"
+    assert captured["share"] is False
+    assert captured["draft"] == {"preset_prompt": "x"}
+    assert audit and audit[0]["action"] == "app_publish"
 
 
 def test_publish_for_admin_delegates_and_defaults_private(monkeypatch):

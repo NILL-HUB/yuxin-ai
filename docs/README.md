@@ -78,6 +78,7 @@
   - [设备网关 P1 实施计划](superpowers/plans/2026-10-04-device-gateway-p1.md)：云端→设备常驻下行通道（`/device` 命名空间 + bridge_token 鉴权 + Redis 关联等待 + 设备 HTTP 回传 + `gateway_mode` 路由）；**服务端与桌面端已落地（2026-10-04，默认 off）**——真机冒烟与系统推送/审批挂起待后续
   - [系统推送接入（个推主/友盟辅）骨架计划](superpowers/plans/2026-10-04-push-channel-skeleton.md)：推送配置（单行 JSONB + 凭证加密掩码）、Provider 适配器与主备自动切换、令牌注册接口、调度结果事件接线；**服务端已落地（2026-10-04）**——移动端 SDK 与厂商资质并行推进
   - [审批中心与挂起-复活（阶段 1）计划](superpowers/plans/2026-10-04-approval-center-stage1.md)：创建即通知（WS+系统推送深链）、决议多端收起、到期兜底只取消不继续、`/approvals` 审批中心；**阶段 1 已落地（2026-10-04）**——阶段 2（Agent 真正挂起-复活）契约已预留，未实现
+  - [平台级 Agent 生命周期与自进化设计](superpowers/specs/2026-10-25-platform-agent-lifecycle.md)：Agent 归平台（`account_id=NULL`）、用户只使用；指挥官提案 → admin 审批 → 自动创建发布进入路由池；后续进化免审批但受质量门禁与版本回滚约束；P1-A 平台级发布已落地，P1-B/C/D 待实施
   - [用户侧统一文件中心（虚拟目录树）设计](superpowers/specs/2026-09-30-user-file-center-design.md)：用户可见的文件目录树管理面 + 可被 Agent 使用的 `file_center` 工具集（阶段 1 已落地；阶段 2 服务端已落地、桌面端 UI 与互传未做；阶段 3 外部云盘未实现——见 §10 落地状态）
   - [L2 全模态（说话人切分/OCR 块）实现计划](superpowers/plans/2026-09-24-kb-l2-omni-diarization.md)：未实现
   - [Qwen 多模态插件 + 助手 Omni 计划](superpowers/plans/2026-09-24-qwen-mm-plugins-assistant-omni.md)：未实现

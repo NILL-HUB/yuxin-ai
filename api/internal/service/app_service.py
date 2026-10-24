@@ -792,11 +792,19 @@ class AppService(BaseService):
         """
         app = self._get_app_for_admin(app_id)
         if app.account_id is None:
-            raise FailException("平台级应用缺少归属账号，暂不支持发布")
-        account = self._get_owner_account(app.account_id)
-        published = self.publish_draft_app_config(
-            app_id, account, share_to_square=share_to_square
-        )
+            # 平台级资源（指挥官创建的 Agent 归平台）：没有归属账号，
+            # 直接用应用对象取草稿并发布；草稿校验已在 get_draft_app_config 内完成。
+            draft_app_config = self.app_config_service.get_draft_app_config(
+                app, persist_changes=False
+            )
+            published = self._publish_app_draft(
+                app, draft_app_config, share_to_square=share_to_square
+            )
+        else:
+            account = self._get_owner_account(app.account_id)
+            published = self.publish_draft_app_config(
+                app_id, account, share_to_square=share_to_square
+            )
         try:
             from internal.service.audit_log_service import AuditLogService
 
@@ -827,6 +835,16 @@ class AppService(BaseService):
         # 1.获取应用的信息以及草稿信息
         app = self.get_app(app_id, account)
         draft_app_config = self.get_draft_app_config(app_id, account)
+        return self._publish_app_draft(app, draft_app_config, share_to_square=share_to_square)
+
+    def _publish_app_draft(
+        self, app: App, draft_app_config: dict[str, Any], *, share_to_square: bool
+    ) -> App:
+        """把草稿配置发布为运行时配置（唯一发布实现，调用方负责归属/草稿校验）。
+
+        `account=None` 的平台级应用与普通应用共用本实现，避免出现第二套发布逻辑。
+        """
+        app_id = app.id
 
         # 2.创建应用运行配置（在这里暂时不删除历史的运行配置）
         app_config = self.create(
