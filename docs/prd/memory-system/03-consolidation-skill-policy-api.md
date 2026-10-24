@@ -40,6 +40,12 @@
 >   「同一问题换说法再问」，把前一条 `pending/resolved` 判为 `unresolved +
 >   result_unacceptable`（记录 `repeated_by_message_id`）。已判定失败保留原归因；
 >   embedding 不可用时静默降级，不影响后续阶段。替代 `TaskDedupService` 的字符集合重叠。
+> - **失败归因**（2026-10-24）：巩固链新增阶段 0a2 `failure_attribution`——对
+>   `task_episode` 中 `failed/unresolved` 且 `attribution` 为空的片段，用
+>   `task_failure_attribution` prompt + `quality_attribution` 模型做 9 类固定枚举归因
+>   （含 `user_misuse`/`new_requirement`，避免把「用户不会用」误判为能力缺失）。
+>   每账号每轮 ≤5 条，非法枚举/解析失败/超时跳过；在重问检测之后执行，
+>   此时用户纠正/重问已回填。
 > - **配置增量**：`diary_digest_days=7`、`diary_digest_max_entries=40`、
 >   `behavior_digest_days=30`、`behavior_digest_min_signals=10`、
 >   `behavior_digest_max_items=3`。

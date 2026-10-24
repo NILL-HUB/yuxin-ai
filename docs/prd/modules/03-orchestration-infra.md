@@ -710,6 +710,20 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 迁移：`p4e5f6a7b8c9_quality_signal_task_episode`。P0 只做事实层；LLM 归因、点赞/点踩入口、
 进化提案队列与灰度发布属于后续阶段（计划见归档 `quality-signal-layer-p0`）。
 
+**P1 增补（2026-10-24）**：
+
+- **用户反馈入口**：`message_feedback` 按 `(account_id, message_id)` 唯一，支持点赞/点踩
+  与可选原因（incorrect/incomplete/misunderstood/slow/other）。用户端
+  `POST /conversations/<cid>/messages/<mid>/feedback`。负反馈把 pending/resolved
+  标为 `unresolved + result_unacceptable`（已判定失败保留原归因）；正反馈把 pending
+  提升为 `resolved`。反馈是「待验证假设」，不直接修改 Agent/工具配置。
+- **离线归因**：巩固链 `failure_attribution` 阶段（重问检测之后）对无归因的
+  failed/unresolved 片段做 LLM 分类，枚举 9 类（`capability_gap / tool_failure /
+  tool_misuse / context_gap / intent_misread / execution_instability /
+  result_unacceptable / user_misuse / new_requirement`）。每账号每轮 ≤5 条，
+  非法枚举/解析失败/超时一律跳过；feature key `quality_attribution`（不计费），
+  prompt `task_failure_attribution`。
+
 ### 15.2 管理员可见信息
 
 管理员可以查看：
