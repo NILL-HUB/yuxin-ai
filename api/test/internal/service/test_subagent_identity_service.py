@@ -127,3 +127,94 @@ def test_role_section_degrades_without_optional_fields():
 
     assert "报表助手" in section
     assert "# 本次子任务" in section
+
+
+# ── 组合能力：按 AppConfig 构建 runtime_tools ─────────────────────
+
+
+class _AppConfigServiceStub:
+    def __init__(self, config):
+        self.config = config
+        self.calls = []
+
+    def get_app_config(self, _app, persist_changes=True):
+        self.calls.append(persist_changes)
+        return self.config
+
+
+def test_resolve_builds_runtime_tools_with_truncated_config(monkeypatch):
+    app = _app()
+    config = {
+        "preset_prompt": "你是报表专家",
+        "tools": [{"type": "builtin_tool"}],
+        "workflows": [{"id": "w1"}],
+        "knowledge_base_ids": ["kb1"],
+        "mcp_bindings": [{"name": "m"}],
+        "mcp_tool_snapshots": [{"name": "s"}],
+        "skills": [{"skill_id": "s1"}],
+        "agent_bindings": [{"app_id": "a1"}],
+    }
+    stub = _AppConfigServiceStub(config)
+    captured = {}
+
+    def _build(**kwargs):
+        captured.update(kwargs)
+        return ["tool-a"]
+
+    monkeypatch.setattr(
+        "internal.service.app_runtime_service.AppRuntimeService.build_runtime_tools_for_config",
+        staticmethod(_build),
+    )
+
+    identity = _service([app, SimpleNamespace(preset_prompt="你是报表专家")]).resolve(
+        str(app.id),
+        account=SimpleNamespace(id=uuid4()),
+        app_config_service=stub,
+        retrieval_service=object(),
+    )
+
+    assert identity is not None
+    assert identity.runtime_tools == ["tool-a"]
+    # 解析身份不能有写库副作用
+    assert stub.calls == [False]
+    # P0 只放开 tools/workflows/knowledge_base_ids
+    passed = captured["draft_app_config"]
+    assert passed["mcp_bindings"] == []
+    assert passed["mcp_tool_snapshots"] == []
+    assert passed["skills"] == []
+    assert passed["agent_bindings"] == []
+    assert passed["tools"] == config["tools"]
+    assert passed["workflows"] == config["workflows"]
+    assert passed["knowledge_base_ids"] == ["kb1"]
+
+
+def test_resolve_skips_tool_build_without_dependencies():
+    app = _app(app_config_id=None)
+    identity = _service([app]).resolve(str(app.id))
+
+    assert identity is not None
+    assert identity.runtime_tools == []
+
+
+def test_resolve_degrades_when_tool_build_raises(monkeypatch):
+    app = _app()
+    stub = _AppConfigServiceStub({})
+
+    def _boom(**_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        "internal.service.app_runtime_service.AppRuntimeService.build_runtime_tools_for_config",
+        staticmethod(_boom),
+    )
+
+    identity = _service([app, SimpleNamespace(preset_prompt="你是报表专家")]).resolve(
+        str(app.id),
+        account=SimpleNamespace(id=uuid4()),
+        app_config_service=stub,
+        retrieval_service=object(),
+    )
+
+    assert identity is not None
+    assert identity.runtime_tools == []
+    assert identity.name == "报表助手"

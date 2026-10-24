@@ -36,6 +36,9 @@ class SubAgentIdentity:
     capabilities: list[str] = field(default_factory=list)
     model_id: str = ""
     model_tier: str = ""
+    # 按 AppConfig 构建的运行时工具（builtin/api + 知识库 + 工作流）。
+    # 非空时执行侧以它为子代理的严格工具边界；为空回退子任务自检索。
+    runtime_tools: list = field(default_factory=list)
 
     @property
     def display_name(self) -> str:
@@ -72,8 +75,20 @@ def build_role_section(identity: SubAgentIdentity, *, task_description: str = ""
 class SubAgentIdentityService(BaseService):
     db: SQLAlchemy
 
-    def resolve(self, agent_id: str) -> SubAgentIdentity | None:
-        """按 agent_id 解析执行身份；不存在/不可用返回 None。"""
+    def resolve(
+        self,
+        agent_id: str,
+        *,
+        account=None,
+        flask_app=None,
+        app_config_service=None,
+        retrieval_service=None,
+    ) -> SubAgentIdentity | None:
+        """按 agent_id 解析执行身份；不存在/不可用返回 None。
+
+        传入 account + service 时一并构建该 Agent 的运行时工具；依赖缺失或构建失败
+        只降级为「无工具」（子任务回退自检索），不影响角色/模型。
+        """
         raw = str(agent_id or "").strip()
         if not raw:
             return None
@@ -110,7 +125,74 @@ class SubAgentIdentityService(BaseService):
                 capabilities=list(meta.get("capabilities") or []),
                 model_id=str(meta.get("model_id") or "").strip(),
                 model_tier=str(meta.get("model_tier") or "").strip(),
+                runtime_tools=self._build_runtime_tools(
+                    app=app,
+                    account=account,
+                    flask_app=flask_app,
+                    app_config_service=app_config_service,
+                    retrieval_service=retrieval_service,
+                ),
             )
         except Exception:
             logger.warning("子代理身份解析失败，回退宿主 agent_id=%s", raw[:8], exc_info=True)
             return None
+
+    def _build_runtime_tools(
+        self,
+        *,
+        app,
+        account,
+        flask_app,
+        app_config_service,
+        retrieval_service,
+    ) -> list:
+        """按 AppConfig 构建子代理工具（复用唯一入口，只放开 tools/知识库/工作流）。
+
+        mcp_bindings / skills / agent_bindings 显式置空：
+        - MCP 需要工具快照，离线构建条件更严；
+        - skills 需要 app 级 runtime_context；
+        - agent_bindings 在调用期会递归创建子 Agent（深度/循环风险）。
+        这些留给 P1 逐项放开。
+        """
+        if account is None or app_config_service is None or retrieval_service is None:
+            return []
+        try:
+            from internal.service.app_runtime_service import AppRuntimeService
+
+            config = app_config_service.get_app_config(app, persist_changes=False)
+            if not isinstance(config, dict):
+                return []
+            truncated = {
+                "tools": list(config.get("tools") or []),
+                "workflows": list(config.get("workflows") or []),
+                "knowledge_base_ids": list(config.get("knowledge_base_ids") or []),
+                "mcp_bindings": [],
+                "mcp_tool_snapshots": [],
+                "skills": [],
+                "agent_bindings": [],
+            }
+            return list(
+                AppRuntimeService.build_runtime_tools_for_config(
+                    app_config_service=app_config_service,
+                    retrieval_service=retrieval_service,
+                    skill_service=None,
+                    app_service=None,
+                    account=account,
+                    app_id=app.id,
+                    draft_app_config=truncated,
+                    flask_app=flask_app,
+                    runtime_context={
+                        "app_id": str(app.id),
+                        "account_id": str(account.id),
+                    },
+                    governance_gate=None,
+                )
+                or []
+            )
+        except Exception:
+            logger.warning(
+                "子代理工具构建失败，回退子任务自检索 agent=%s",
+                str(getattr(app, "id", ""))[:8],
+                exc_info=True,
+            )
+            return []

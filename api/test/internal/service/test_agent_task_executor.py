@@ -691,3 +691,22 @@ def test_resolve_agent_config_identity_without_host_preset():
     resolved = executor._resolve_agent_config(item)
 
     assert resolved.preset_prompt.startswith("# 你当前的角色")
+
+
+def test_resolve_agent_config_uses_identity_runtime_tools():
+    from internal.service.subagent_identity_service import SubAgentIdentity
+
+    kb_tool = Tool(name="search_knowledge_base", func=lambda query: query, description="kb")
+    config = AgentConfig(user_id=uuid4(), preset_prompt="宿主规范")
+    identity = SubAgentIdentity(
+        app_id="app-1",
+        name="报表助手",
+        runtime_tools=[kb_tool],
+    )
+    executor = AgentTaskExecutor(agent_class=None, agent_config=config, identity=identity)
+    item = TaskPlanItem(task_id="t1", title="报表", description="查询报表口径", tools=["other"])
+
+    resolved = executor._resolve_agent_config(item)
+
+    # App 配置的工具是严格边界，不再按 item.tools 过滤
+    assert [tool.name for tool in resolved.tools] == ["search_knowledge_base"]

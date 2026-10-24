@@ -434,7 +434,20 @@ class AgentTaskExecutor:
                 logger.warning("子代理角色注入失败，回退宿主配置", exc_info=True)
                 agent_config = self.agent_config
 
-        # 2) 子任务工具白名单（指挥官/执行侧裁剪）
+        # 2) 子代理工具边界：App 配了工具/知识库/工作流时，以它为严格边界；
+        #    为空时走下面的子任务工具裁剪（保持旧行为）。
+        identity_tools = (
+            list(getattr(self.identity, "runtime_tools", None) or [])
+            if self.identity is not None
+            else []
+        )
+        if identity_tools:
+            try:
+                return agent_config.model_copy(update={"tools": identity_tools})
+            except Exception:
+                logger.warning("子代理工具注入失败，回退子任务工具", exc_info=True)
+
+        # 3) 子任务工具白名单（指挥官/执行侧裁剪）
         item_tools = getattr(item, "tools", None) or []
         if not item_tools:
             return agent_config

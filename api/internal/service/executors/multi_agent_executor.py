@@ -671,8 +671,14 @@ class _SubtaskTaskExecutor:
 
     def execute(self, item: TaskPlanItem, context: dict | None = None) -> dict:
         try:
-            resolved_tools = self._resolve_tools_for_item(item)
             identity = self._resolve_subagent_identity(item)
+            identity_tools = (
+                list(getattr(identity, "runtime_tools", None) or [])
+                if identity is not None
+                else []
+            )
+            # App 配了工具/知识库/工作流时以它为严格边界；否则回退子任务自检索
+            resolved_tools = identity_tools or self._resolve_tools_for_item(item)
             # 写回工具名（item.tools 是名称列表），使 SSE 展示与实际执行一致
             tool_names = [
                 getattr(tool, "name", "")
