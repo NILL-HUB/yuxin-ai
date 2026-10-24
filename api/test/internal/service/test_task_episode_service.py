@@ -1,0 +1,282 @@
+"""任务片段事实层：结果判定、过程统计与归因规则。
+
+锁定 P0 口径：只写有证据的结论（正常结束 = pending，不虚报 resolved）；
+blocked/cancelled 不算工具失败；归因按「结果被拒 > 稳定性 > 工具失败 > 能力缺失」。
+"""
+from contextlib import contextmanager
+from types import SimpleNamespace
+from uuid import uuid4
+
+from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.service.task_episode_service import (
+    ATTRIBUTION_CAPABILITY_GAP,
+    ATTRIBUTION_EXECUTION_INSTABILITY,
+    ATTRIBUTION_TOOL_FAILURE,
+    OUTCOME_ABANDONED,
+    OUTCOME_FAILED,
+    OUTCOME_PENDING,
+    TaskEpisodeService,
+    build_episode_payload,
+    count_subtasks,
+    count_tool_stats,
+    infer_attribution,
+    normalize_task_signature,
+    resolve_message_outcome,
+)
+
+
+# ── 任务指纹 ─────────────────────────────────────────────────────
+
+
+def test_signature_normalizes_case_whitespace_and_punctuation():
+    assert normalize_task_signature("  帮我  整理一下，这个 表格！ ") == "帮我整理一下这个表格"
+
+
+def test_signature_truncates_to_limit():
+    assert len(normalize_task_signature("a" * 400)) == 255
+
+
+# ── 终态判定 ─────────────────────────────────────────────────────
+
+
+def test_outcome_error_is_failed():
+    assert resolve_message_outcome(status="error", answer="x", has_answer_event=True) == (
+        OUTCOME_FAILED,
+        "error",
+    )
+
+
+def test_outcome_timeout_is_failed():
+    assert resolve_message_outcome(status="timeout", answer="x", has_answer_event=True) == (
+        OUTCOME_FAILED,
+        "timeout",
+    )
+
+
+def test_outcome_stop_is_abandoned():
+    assert resolve_message_outcome(status="stop", answer="x", has_answer_event=True) == (
+        OUTCOME_ABANDONED,
+        "user_stop",
+    )
+
+
+def test_outcome_client_disconnect_is_abandoned():
+    assert resolve_message_outcome(
+        status="stop", answer="x", has_answer_event=True, client_disconnected=True
+    ) == (OUTCOME_ABANDONED, "client_disconnect")
+
+
+def test_outcome_empty_answer_is_failed():
+    assert resolve_message_outcome(status="normal", answer="", has_answer_event=False) == (
+        OUTCOME_FAILED,
+        "empty_answer",
+    )
+
+
+def test_outcome_all_subtasks_blocked_is_failed():
+    assert resolve_message_outcome(
+        status="normal",
+        answer="部分结果",
+        has_answer_event=True,
+        blocked_subtasks=2,
+        subtask_total=2,
+    ) == (OUTCOME_FAILED, "blocked")
+
+
+def test_outcome_normal_completion_stays_pending_not_resolved():
+    """关键口径：没报错 ≠ 成功，必须等后续信号回填。"""
+    assert resolve_message_outcome(
+        status="normal", answer="完整回答", has_answer_event=True
+    ) == (OUTCOME_PENDING, "")
+
+
+# ── 归因规则 ─────────────────────────────────────────────────────
+
+
+def test_attribution_timeout_is_execution_instability():
+    assert infer_attribution(
+        outcome=OUTCOME_FAILED, end_reason="timeout", tool_calls=3, tool_failures=3
+    ) == ATTRIBUTION_EXECUTION_INSTABILITY
+
+
+def test_attribution_tool_failure_dominates_capability_gap():
+    assert infer_attribution(
+        outcome=OUTCOME_FAILED,
+        end_reason="blocked",
+        tool_calls=4,
+        tool_failures=3,
+    ) == ATTRIBUTION_TOOL_FAILURE
+
+
+def test_attribution_blocked_without_tool_failures_is_capability_gap():
+    assert infer_attribution(
+        outcome=OUTCOME_FAILED, end_reason="blocked", tool_calls=1, tool_failures=0
+    ) == ATTRIBUTION_CAPABILITY_GAP
+
+
+def test_attribution_skips_user_stop_and_pending():
+    assert infer_attribution(outcome=OUTCOME_ABANDONED, end_reason="user_stop") == ""
+    assert infer_attribution(outcome=OUTCOME_PENDING, end_reason="") == ""
+
+
+def test_attribution_error_text_with_timeout_hint():
+    assert infer_attribution(
+        outcome=OUTCOME_FAILED, end_reason="error", error_text="LLM request timeout"
+    ) == ATTRIBUTION_EXECUTION_INSTABILITY
+
+
+# ── 过程统计 ─────────────────────────────────────────────────────
+
+
+def _thought(event, *, event_id=None, tool="", progress=None, observation=""):
+    payload = {"progress": progress} if progress is not None else {}
+    return AgentThought(
+        id=event_id or uuid4(),
+        task_id=uuid4(),
+        event=event,
+        tool=tool,
+        tool_input=payload,
+        observation=observation,
+    )
+
+
+def test_tool_stats_counts_success_failure_and_blocked_separately():
+    ok = uuid4()
+    bad = uuid4()
+    blocked = uuid4()
+    unknown = uuid4()
+    thoughts = [
+        _thought(QueueEvent.AGENT_ACTION, event_id=ok, tool="search"),
+        _thought(QueueEvent.AGENT_PROGRESS, event_id=ok, tool="search", progress={"status": "success"}),
+        _thought(QueueEvent.AGENT_ACTION, event_id=bad, tool="write"),
+        _thought(QueueEvent.AGENT_ACTION, event_id=blocked, tool="delete"),
+        _thought(QueueEvent.AGENT_PROGRESS, event_id=blocked, tool="delete", progress={"status": "error", "reason": "blocked"}),
+        _thought(QueueEvent.AGENT_ACTION, event_id=unknown, tool="fetch"),
+        _thought(QueueEvent.AGENT_PROGRESS, event_id=bad, tool="write", progress={"status": "error", "reason": "timeout"}),
+    ]
+
+    calls, failures, blocked_count = count_tool_stats(thoughts)
+
+    assert calls == 4
+    assert failures == 1  # 只有 bad 计入失败；blocked 与 unknown 都不算
+    assert blocked_count == 1
+
+
+def test_tool_stats_ignores_progress_events_without_action():
+    thoughts = [
+        _thought(QueueEvent.AGENT_PROGRESS, tool="search", progress={"status": "success"}),
+    ]
+    assert count_tool_stats(thoughts) == (0, 0, 0)
+
+
+def test_subtask_stats_use_plan_size_and_completed_errors():
+    routing_decision = {"task_plan_summary": {"agents": [{"id": "a"}, {"id": "b"}]}}
+    thoughts = [
+        _thought(
+            QueueEvent.SUBTASK_COMPLETED,
+            event_id=uuid4(),
+            progress={"status": "error"},
+        ),
+    ]
+    assert count_subtasks(thoughts, routing_decision) == (2, 1)
+
+
+# ── payload 与落库幂等 ───────────────────────────────────────────
+
+
+def test_build_payload_marks_failed_and_attribution():
+    payload = build_episode_payload(
+        account_id=uuid4(),
+        conversation_id=uuid4(),
+        message_id=uuid4(),
+        app_id=uuid4(),
+        app_config_id=None,
+        invoke_from="assistant_agent",
+        query="帮我导出报表",
+        answer="",
+        status="error",
+        error_text="upstream timeout",
+        latency_ms=1200,
+        total_token_count=100,
+        total_price=0.01,
+        agent_thoughts=[],
+        routing_decision={"intent": "data_export"},
+    )
+
+    assert payload["outcome"] == OUTCOME_FAILED
+    assert payload["end_reason"] == "error"
+    assert payload["attribution"] == ATTRIBUTION_EXECUTION_INSTABILITY
+    assert payload["task_category"] == "data_export"
+    assert payload["task_signature"] == "帮我导出报表"
+    assert payload["latency_ms"] == 1200
+
+
+class _QueryStub:
+    def __init__(self, first_result=None):
+        self._first_result = first_result
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def first(self):
+        return self._first_result
+
+
+class _SessionStub:
+    def __init__(self, existing=None):
+        self._existing = existing
+        self.added = []
+
+    def query(self, *_args, **_kwargs):
+        return _QueryStub(self._existing)
+
+    def add(self, instance):
+        self.added.append(instance)
+
+
+@contextmanager
+def _auto_commit():
+    yield
+
+
+def _service(existing=None):
+    session = _SessionStub(existing)
+    db = SimpleNamespace(session=session, auto_commit=lambda: _auto_commit())
+    return TaskEpisodeService(db), session
+
+
+def _persist_kwargs():
+    return dict(
+        account_id=uuid4(),
+        conversation_id=uuid4(),
+        message_id=uuid4(),
+        app_id=uuid4(),
+        invoke_from="assistant_agent",
+        query="整理表格",
+        answer="已完成",
+        status="normal",
+        agent_thoughts=[],
+        routing_decision=None,
+    )
+
+
+def test_persist_inserts_new_episode():
+    service, session = _service()
+    episode = service.persist_for_message(**_persist_kwargs())
+
+    assert episode is not None
+    assert len(session.added) == 1
+    assert episode.outcome == OUTCOME_PENDING
+
+
+def test_persist_is_idempotent_by_message_id():
+    from internal.model.task_episode import TaskEpisode
+
+    existing = TaskEpisode()
+    service, session = _service(existing)
+    episode = service.persist_for_message(**_persist_kwargs())
+
+    assert episode is existing
+    assert len(session.added) == 1  # 只 attach，不新建
+    assert existing.task_signature == "整理表格"
+    assert existing.outcome == OUTCOME_PENDING

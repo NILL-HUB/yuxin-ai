@@ -1,0 +1,344 @@
+"""任务片段（Task Episode）事实层：结果判定、过程统计与规则归因。
+
+单一权威入口——助手链路在消息收口处调用 `TaskEpisodeService.persist_for_message`，
+离线阶段（纠正回填、重问检测）也通过本模块的纯函数复用同一套判定口径。
+
+设计：docs/superpowers/plans/2026-10-24-quality-signal-layer-p0.md
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from injector import inject
+
+from internal.core.agent.entities.queue_entity import QueueEvent
+from internal.model.task_episode import TaskEpisode
+from pkg.sqlalchemy import SQLAlchemy
+from .base_service import BaseService
+
+# 判定枚举（与迁移/前端约定一致，禁止在别处另写一套）
+OUTCOME_PENDING = "pending"
+OUTCOME_RESOLVED = "resolved"
+OUTCOME_UNRESOLVED = "unresolved"
+OUTCOME_FAILED = "failed"
+OUTCOME_ABANDONED = "abandoned"
+
+END_REASON_ERROR = "error"
+END_REASON_TIMEOUT = "timeout"
+END_REASON_USER_STOP = "user_stop"
+END_REASON_CLIENT_DISCONNECT = "client_disconnect"
+END_REASON_EMPTY_ANSWER = "empty_answer"
+END_REASON_BLOCKED = "blocked"
+
+ATTRIBUTION_CAPABILITY_GAP = "capability_gap"
+ATTRIBUTION_TOOL_FAILURE = "tool_failure"
+ATTRIBUTION_EXECUTION_INSTABILITY = "execution_instability"
+ATTRIBUTION_RESULT_UNACCEPTABLE = "result_unacceptable"
+
+# 计入「工具失败」的审计 decision（blocked/cancelled 是未执行，unknown 是无证据）
+_TOOL_FAILURE_DECISIONS = frozenset({"failed", "timeout", "interrupted", "error"})
+_TOOL_BLOCKED_DECISIONS = frozenset({"blocked", "cancelled"})
+
+_SIGNATURE_PUNCT_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+_TIMEOUT_HINTS = ("timeout", "timed out", "超时", "deadline")
+
+QUERY_EXCERPT_LIMIT = 500
+SIGNATURE_LIMIT = 255
+
+
+def normalize_task_signature(query: str, *, limit: int = SIGNATURE_LIMIT) -> str:
+    """把 query 归一化为任务指纹（去空白/标点、统一小写、截断）。
+
+    P0 用文本指纹做同簇粗聚合；P1 升级为向量后本函数仍作为展示/兜底字段。
+    """
+    text = str(query or "").strip().lower()
+    if not text:
+        return ""
+    normalized = _SIGNATURE_PUNCT_RE.sub("", text)
+    return normalized[:limit]
+
+
+def resolve_message_outcome(
+    *,
+    status: str,
+    answer: str,
+    has_answer_event: bool,
+    blocked_subtasks: int = 0,
+    subtask_total: int = 0,
+    client_disconnected: bool = False,
+) -> tuple[str, str]:
+    """判定一条消息的终态。
+
+    只写有证据的结论：正常结束返回 ``pending``（等纠正/重问/回访回填），
+    绝不因为「没报错」就判成功。
+    """
+    if client_disconnected:
+        return OUTCOME_ABANDONED, END_REASON_CLIENT_DISCONNECT
+
+    normalized_status = str(status or "").strip().lower()
+    if normalized_status == "error":
+        return OUTCOME_FAILED, END_REASON_ERROR
+    if normalized_status == "timeout":
+        return OUTCOME_FAILED, END_REASON_TIMEOUT
+    if normalized_status == "stop":
+        return OUTCOME_ABANDONED, END_REASON_USER_STOP
+
+    if not str(answer or "").strip() and not has_answer_event:
+        return OUTCOME_FAILED, END_REASON_EMPTY_ANSWER
+    if subtask_total > 0 and blocked_subtasks >= subtask_total:
+        return OUTCOME_FAILED, END_REASON_BLOCKED
+    return OUTCOME_PENDING, ""
+
+
+def infer_attribution(
+    *,
+    outcome: str,
+    end_reason: str,
+    error_text: str = "",
+    tool_calls: int = 0,
+    tool_failures: int = 0,
+    blocked_reason: str = "",
+) -> str:
+    """规则归因（P0）。无法判定时返回空串，留给离线 LLM 归因。
+
+    优先级：结果被拒 > 执行稳定性 > 工具失败 > 能力缺失。
+    """
+    if outcome in (OUTCOME_RESOLVED, OUTCOME_PENDING):
+        return ""
+    if end_reason == END_REASON_CLIENT_DISCONNECT:
+        # 用户主动离开不是 Agent 的失败，不归因
+        return ""
+    if end_reason == END_REASON_USER_STOP:
+        return ""
+
+    combined = f"{error_text or ''} {blocked_reason or ''}".lower()
+    if any(hint in combined for hint in _TIMEOUT_HINTS):
+        return ATTRIBUTION_EXECUTION_INSTABILITY
+    if end_reason in (END_REASON_TIMEOUT, END_REASON_EMPTY_ANSWER):
+        return ATTRIBUTION_EXECUTION_INSTABILITY
+    if tool_calls > 0 and tool_failures / tool_calls >= 0.5:
+        return ATTRIBUTION_TOOL_FAILURE
+    if end_reason == END_REASON_BLOCKED:
+        return ATTRIBUTION_CAPABILITY_GAP
+    return ""
+
+
+def count_tool_stats(agent_thoughts) -> tuple[int, int, int]:
+    """统计工具调用总数 / 失败数 / 被拦截数（按 event_id 去重）。"""
+    progress: dict[str, tuple[str, str]] = {}
+    actions: dict[str, str] = {}
+    for item in agent_thoughts or []:
+        event_val = getattr(item, "event", None)
+        event_name = event_val.value if hasattr(event_val, "value") else str(event_val or "")
+        event_id = str(getattr(item, "id", "") or "")
+        if not event_id:
+            continue
+        tool_input = getattr(item, "tool_input", None)
+        payload = tool_input if isinstance(tool_input, dict) else {}
+        if event_name == QueueEvent.AGENT_PROGRESS.value:
+            progress_payload = payload.get("progress")
+            if isinstance(progress_payload, dict):
+                status = str(progress_payload.get("status") or "").strip().lower()
+                reason = str(progress_payload.get("reason") or "").strip().lower()
+                if status == "success":
+                    progress[event_id] = ("success", reason)
+                elif status == "error":
+                    decision = reason if reason in {"blocked", "cancelled", "timeout", "interrupted"} else "failed"
+                    progress[event_id] = (decision, reason or "error")
+        elif event_name in (QueueEvent.AGENT_ACTION.value, QueueEvent.DATASET_RETRIEVAL.value):
+            actions[event_id] = str(getattr(item, "tool", "") or event_name)
+
+    calls = len(actions)
+    failures = 0
+    blocked = 0
+    for event_id in actions:
+        decision = progress.get(event_id, ("unknown", ""))[0]
+        if decision in _TOOL_FAILURE_DECISIONS:
+            failures += 1
+        elif decision in _TOOL_BLOCKED_DECISIONS:
+            blocked += 1
+    return calls, failures, blocked
+
+
+def count_subtasks(agent_thoughts, routing_decision: dict | None) -> tuple[int, int]:
+    """统计子任务总数 / 失败数（尽力而为，缺失字段由调用方保留 0）。"""
+    planned = 0
+    summary = (routing_decision or {}).get("task_plan_summary")
+    if isinstance(summary, dict):
+        agents = summary.get("agents")
+        if isinstance(agents, list):
+            planned = len(agents)
+
+    failed = 0
+    seen: set[str] = set()
+    for item in agent_thoughts or []:
+        event_val = getattr(item, "event", None)
+        event_name = event_val.value if hasattr(event_val, "value") else str(event_val or "")
+        if event_name != QueueEvent.SUBTASK_COMPLETED.value:
+            continue
+        subtask_id = str(getattr(item, "id", "") or "")
+        if subtask_id in seen:
+            continue
+        seen.add(subtask_id)
+        tool_input = getattr(item, "tool_input", None)
+        payload = tool_input if isinstance(tool_input, dict) else {}
+        progress_payload = payload.get("progress")
+        if isinstance(progress_payload, dict) and str(progress_payload.get("status") or "") == "error":
+            failed += 1
+    total = max(planned, len(seen))
+    return total, failed
+
+
+def build_episode_payload(
+    *,
+    account_id: UUID,
+    conversation_id: UUID,
+    message_id: UUID,
+    app_id: UUID | None,
+    app_config_id: UUID | None,
+    invoke_from: str,
+    query: str,
+    answer: str,
+    status: str,
+    error_text: str,
+    latency_ms: int,
+    total_token_count: int,
+    total_price: float,
+    agent_thoughts,
+    routing_decision: dict | None,
+    client_disconnected: bool = False,
+) -> dict[str, Any]:
+    """构建 task_episode 行数据（纯函数，便于单测与离线复用）。"""
+    has_answer_event = any(
+        (getattr(item, "event", None).value if hasattr(getattr(item, "event", None), "value") else str(getattr(item, "event", "") or ""))
+        == QueueEvent.AGENT_MESSAGE.value
+        for item in (agent_thoughts or [])
+    )
+    tool_calls, tool_failures, tool_blocked = count_tool_stats(agent_thoughts)
+    subtask_total, subtask_failed = count_subtasks(agent_thoughts, routing_decision)
+    outcome, end_reason = resolve_message_outcome(
+        status=status,
+        answer=answer,
+        has_answer_event=has_answer_event,
+        blocked_subtasks=subtask_failed,
+        subtask_total=subtask_total,
+        client_disconnected=client_disconnected,
+    )
+    attribution = infer_attribution(
+        outcome=outcome,
+        end_reason=end_reason,
+        error_text=error_text,
+        tool_calls=tool_calls,
+        tool_failures=tool_failures,
+    )
+    category = ""
+    if isinstance(routing_decision, dict):
+        category = str(routing_decision.get("intent") or "").strip()
+    return {
+        "account_id": account_id,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "app_id": app_id,
+        "app_config_id": app_config_id,
+        "invoke_from": str(invoke_from or "")[:64],
+        "task_category": category[:64],
+        "task_signature": normalize_task_signature(query),
+        "outcome": outcome,
+        "end_reason": end_reason,
+        "attribution": attribution,
+        "tool_calls": tool_calls,
+        "tool_failures": tool_failures,
+        "tool_blocked": tool_blocked,
+        "subtask_total": subtask_total,
+        "subtask_failed": subtask_failed,
+        "latency_ms": max(int(latency_ms or 0), 0),
+        "total_token_count": max(int(total_token_count or 0), 0),
+        "total_price": total_price or 0,
+        "user_reaction": {},
+        "query_excerpt": str(query or "")[:QUERY_EXCERPT_LIMIT],
+    }
+
+
+@inject
+@dataclass
+class TaskEpisodeService(BaseService):
+    db: SQLAlchemy
+
+    def persist_for_message(
+        self,
+        *,
+        account_id: UUID,
+        conversation_id: UUID,
+        message_id: UUID,
+        app_id: UUID | None,
+        app_config_id: UUID | None = None,
+        invoke_from: str = "",
+        query: str = "",
+        answer: str = "",
+        status: str = "",
+        error_text: str = "",
+        latency_ms: int = 0,
+        total_token_count: int = 0,
+        total_price: float = 0,
+        agent_thoughts=None,
+        routing_decision: dict | None = None,
+        client_disconnected: bool = False,
+    ) -> TaskEpisode | None:
+        """按 message_id 幂等写入（重复调用覆盖，不产生第二行）。"""
+        payload = build_episode_payload(
+            account_id=account_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            app_id=app_id,
+            app_config_id=app_config_id,
+            invoke_from=invoke_from,
+            query=query,
+            answer=answer,
+            status=status,
+            error_text=error_text,
+            latency_ms=latency_ms,
+            total_token_count=total_token_count,
+            total_price=total_price,
+            agent_thoughts=agent_thoughts,
+            routing_decision=routing_decision,
+            client_disconnected=client_disconnected,
+        )
+        existing = (
+            self.db.session.query(TaskEpisode)
+            .filter(TaskEpisode.message_id == message_id)
+            .first()
+        )
+        if existing is not None:
+            self.update(existing, **payload)
+            return existing
+        return self.create(TaskEpisode, **payload)
+
+    def mark_user_reaction(
+        self,
+        *,
+        message_id: UUID,
+        reaction: dict,
+        outcome: str | None = None,
+        attribution: str | None = None,
+    ) -> TaskEpisode | None:
+        """把后续信号（纠正/重问/停止）回填到对应 episode。"""
+        episode = (
+            self.db.session.query(TaskEpisode)
+            .filter(TaskEpisode.message_id == message_id)
+            .first()
+        )
+        if episode is None:
+            return None
+        merged = dict(episode.user_reaction or {})
+        merged.update(reaction or {})
+        updates: dict[str, Any] = {"user_reaction": merged}
+        if outcome:
+            updates["outcome"] = outcome
+        if attribution is not None:
+            updates["attribution"] = attribution
+        self.update(episode, **updates)
+        return episode

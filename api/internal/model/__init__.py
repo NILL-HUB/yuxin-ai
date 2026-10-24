@@ -5,6 +5,7 @@ from .api_tool import ApiTool, ApiToolProvider
 from .builtin_tool import BuiltinTool, BuiltinToolProvider
 from .app import App, AppConfig, AppConfigVersion
 from .conversation import Conversation, Message, MessageAgentThought
+from .task_episode import TaskEpisode
 from .conversation_variable import ConversationVariable
 from .knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeSegment, UserMemory, ExternalDataSource
 from .knowledge_partition import KnowledgePartition

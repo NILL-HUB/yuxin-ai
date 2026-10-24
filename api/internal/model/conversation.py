@@ -125,6 +125,10 @@ class Message(Base):
     latency = Column(Float, nullable=False, server_default=text("0.0"))  # 消息的总耗时
     is_deleted = Column(Boolean, nullable=False, server_default=text("false"))  # 软删除标记
     status = Column(String(255), nullable=False, server_default=text("''::character varying"))  # 消息的状态，涵盖正常、错误、停止
+    # 任务终态（与 status 的「流式状态」语义分离）：pending/resolved/unresolved/failed/abandoned。
+    # 正常结束只写 pending，由纠正/重问/回访等后续信号回填，不虚报成功。
+    outcome = Column(String(32), nullable=False, server_default=text("'pending'::character varying"))
+    end_reason = Column(String(64), nullable=False, server_default=text("''::character varying"))
     error = Column(Text, nullable=False, server_default=text("''::text"))  # 发生错误时记录的信息
     total_token_count = Column(Integer, nullable=False, server_default=text("0"))  # 消耗的总token数，计算步骤的消耗
     total_price = Column(Numeric(10, 7), nullable=False, server_default=text("0.0"))  # 消耗的总价格，计算步骤的总消耗

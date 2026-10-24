@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import re
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -2810,6 +2811,7 @@ class AssistantAgentService(BaseService):
                         account, assistant_agent_id, conversation, message,
                         collected_thoughts, routing_decision,
                         _chat_started_at, resolved_model_name=resolved_model_name,
+                        client_disconnected=sys.exc_info()[0] is GeneratorExit,
                     )
                 return
             if execution_mode == "reject_or_confirm":
@@ -2880,6 +2882,7 @@ class AssistantAgentService(BaseService):
                 account, assistant_agent_id, conversation, message,
                 collected_thoughts, routing_decision, _chat_started_at,
                 resolved_model_name=resolved_model_name,
+                client_disconnected=sys.exc_info()[0] is GeneratorExit,
             )
         return
 
@@ -2937,6 +2940,7 @@ class AssistantAgentService(BaseService):
     def _persist_assistant_thoughts(
         self, account, assistant_agent_id, conversation, message, agent_thoughts,
         routing_decision, _chat_started_at: float = 0, resolved_model_name: str = "",
+        client_disconnected: bool = False,
     ):
         """持久化消息与推理过程到数据库。"""
         try:
@@ -3026,8 +3030,68 @@ class AssistantAgentService(BaseService):
                 message_id=message.id,
                 agent_thoughts=agent_thoughts,
             )
+            # 任务片段事实（质量信号层）：与审计同策略，尽力而为
+            self._persist_task_episode(
+                account=account,
+                conversation=conversation,
+                message=message,
+                agent_thoughts=agent_thoughts,
+                routing_decision=routing_decision,
+                client_disconnected=client_disconnected,
+            )
         except Exception:
             logger.warning("持久化推理过程失败", exc_info=True)
+
+    def _persist_task_episode(
+        self,
+        *,
+        account,
+        conversation,
+        message,
+        agent_thoughts,
+        routing_decision,
+        client_disconnected: bool = False,
+    ) -> None:
+        """写入任务片段事实：终态、过程统计、规则归因。
+
+        `message.outcome` 只写有证据的结论——正常结束为 pending，由纠正/重问/
+        回访等后续信号回填；不因「没报错」虚报成功。
+        """
+        try:
+            from internal.model import App
+            from internal.service.task_episode_service import TaskEpisodeService
+
+            msg = self.get(Message, message.id) or message
+            app_config_id = None
+            app_id = getattr(msg, "app_id", None)
+            if app_id:
+                app = self.get(App, app_id)
+                app_config_id = getattr(app, "app_config_id", None) if app is not None else None
+            episode = TaskEpisodeService(self.db).persist_for_message(
+                account_id=account.id,
+                conversation_id=conversation.id,
+                message_id=msg.id,
+                app_id=app_id,
+                app_config_id=app_config_id,
+                invoke_from=str(getattr(msg, "invoke_from", "") or ""),
+                query=str(getattr(msg, "query", "") or ""),
+                answer=str(getattr(msg, "answer", "") or ""),
+                status=str(getattr(msg, "status", "") or ""),
+                error_text=str(getattr(msg, "error", "") or ""),
+                latency_ms=int(float(getattr(msg, "latency", 0) or 0) * 1000),
+                total_token_count=int(getattr(msg, "total_token_count", 0) or 0),
+                total_price=float(getattr(msg, "total_price", 0) or 0),
+                agent_thoughts=agent_thoughts,
+                routing_decision=routing_decision,
+                client_disconnected=client_disconnected,
+            )
+            if episode is not None and (
+                str(getattr(msg, "outcome", "") or "") != episode.outcome
+                or str(getattr(msg, "end_reason", "") or "") != episode.end_reason
+            ):
+                self.update(msg, outcome=episode.outcome, end_reason=episode.end_reason)
+        except Exception:
+            logger.warning("任务片段写入失败（不影响主流程）", exc_info=True)
 
     def _update_routing_log_execution(
         self,
