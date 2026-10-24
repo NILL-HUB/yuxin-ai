@@ -1082,6 +1082,7 @@ class AssistantAgentService(BaseService):
                     message_id=str(message.id),
                     base_tools=tools,
                 ),
+                subagent_identity_resolver=self._build_subagent_identity_resolver(),
                 extra_tool_provider=self._build_extra_tool_provider(
                     account=account,
                     message_id=str(message.id),
@@ -1892,6 +1893,28 @@ class AssistantAgentService(BaseService):
                 account_id=str(account.id),
                 message_id=message_id,
             )
+
+        return _resolve
+
+    def _build_subagent_identity_resolver(self):
+        """子代理身份解析器（按 TaskPlanItem.agent_id 取已发布 App 的角色/模型）。
+
+        解析失败返回 None，执行侧回退宿主——不阻断子任务。
+        以 callable 注入 MultiAgentExecutor，便于单测替换、避免执行器直接依赖 injector。
+        """
+
+        def _resolve(agent_id: str):
+            from internal.service.subagent_identity_service import SubAgentIdentityService
+
+            try:
+                return SubAgentIdentityService(self.db).resolve(agent_id)
+            except Exception:
+                logger.warning(
+                    "子代理身份解析失败 agent_id=%s",
+                    str(agent_id or "")[:8],
+                    exc_info=True,
+                )
+                return None
 
         return _resolve
 

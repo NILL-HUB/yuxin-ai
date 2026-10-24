@@ -22,6 +22,8 @@ class TaskPlanItem:
     balance_credits: float = 0.0
     risk_level: str = "safe"
     agent_id: str = ""
+    # 执行侧解析出的 Agent 显示名（用于任务卡；为空时回退 title）
+    agent_name: str = ""
     tools: list[str] = field(default_factory=list)
     timeout_seconds: float = 0.0
     retry_count: int = 0

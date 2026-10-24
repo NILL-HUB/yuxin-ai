@@ -77,6 +77,9 @@ class MultiAgentExecutor:
     # 子任务工具解析器：callable(item: TaskPlanItem) -> list[BaseTool]。
     # 由上层注入（复用主链路工具选择 + 挂载链路）；为 None 时所有子任务共用 self.tools。
     subtask_tool_resolver: object = None
+    # 子代理身份解析器：callable(agent_id: str) -> SubAgentIdentity | None。
+    # 有值时按该 Agent 的角色/模型执行子任务；None 或解析失败回退宿主（旧行为）。
+    subagent_identity_resolver: object = None
     # 申请追加工具的 provider：(query, reason, current_tools) -> (说明文本, 新工具列表)。
     # 供子代理执行中用 request_more_tools 动态追加工具（与 subtask_tool_resolver 同源）。
     extra_tool_provider: object = None
@@ -521,6 +524,33 @@ class _SubtaskTaskExecutor:
         self.conversation_id = conversation_id
         self.message_id = message_id
 
+    def _resolve_subagent_identity(self, item: TaskPlanItem):
+        """按 item.agent_id 解析子代理身份；无 id/无效/不可用时返回 None（回退宿主）。
+
+        只有形如 UUID 的 ``agent_id`` 才会走解析——历史数据里 ``agent_id`` 可能是
+        任务标识（t1/t2），必须原样回退，避免把任务标识当 App id 查询。
+        """
+        raw = str(getattr(item, "agent_id", "") or "").strip()
+        if not raw or raw == str(getattr(item, "task_id", "") or ""):
+            return None
+        resolver = getattr(self.host, "subagent_identity_resolver", None)
+        if resolver is None:
+            return None
+        try:
+            identity = resolver(raw)
+        except Exception:
+            logger.warning("子代理身份解析异常，回退宿主 task=%s", item.task_id, exc_info=True)
+            return None
+        if identity is None:
+            return None
+        item.agent_name = getattr(identity, "display_name", "") or getattr(item, "title", "")
+        logger.info(
+            "子任务按 Agent 身份执行 task=%s agent=%s",
+            item.task_id,
+            item.agent_name,
+        )
+        return identity
+
     def _emit_agent_progress(
         self,
         item: TaskPlanItem,
@@ -533,7 +563,7 @@ class _SubtaskTaskExecutor:
             task_id=resolve_task_uuid(self.message_id),
             event_id=_agent_card_event_id(self.message_id, item.task_id),
             agent_id=item.task_id,
-            agent_name=item.title,
+            agent_name=item.agent_name or item.title,
             status=status,
             text=text,
         )
@@ -543,13 +573,14 @@ class _SubtaskTaskExecutor:
         if sse:
             self.sse_queue.put(sse)
 
-    def _resolve_llm_for_item(self, item: TaskPlanItem):
+    def _resolve_llm_for_item(self, item: TaskPlanItem, identity=None):
         """子任务独立配模（**按指挥官的三级意图**逐级回退，每级都记日志）：
 
         1. `model_id_hint`：指挥官直接点名模型 → 用它（只认池内 active + 有可用 Key）；
         2. `required_model_capabilities`：指挥官说「需要擅长什么」→ 从模型池按能力挑；
-        3. `model_tier`：只有预算档位 → 按档位取；
-        4. 都不成立或解析失败 → host.llm（宿主主模型）。
+        3. 子代理身份的 `model_id`：指挥官没点名模型/能力时，用该 Agent 的设计模型；
+        4. `model_tier`：只有预算档位 → 按档位取（失败再用身份档位）；
+        5. 都不成立或解析失败 → host.llm（宿主主模型）。
 
         与旧实现的关键差别：不再「tier 空或 "1" 一律复用宿主主模型」——宿主跑的是
         admin 配的主模型（可能是强模型），指挥官标了轻量档却用强模型跑，既不省钱也不是
@@ -578,14 +609,46 @@ class _SubtaskTaskExecutor:
                 return llm
             logger.info("子任务按能力未选中模型，回退档位 task=%s reason=%s", item.task_id, reason)
 
+        identity_model_id = str(getattr(identity, "model_id", "") or "").strip()
+        if identity is not None and identity_model_id:
+            llm, reason = LanguageModelService.get_chat_model_by_model_id(identity_model_id)
+            if llm is not None:
+                logger.info(
+                    "子任务按 Agent 配置配模 task=%s agent=%s",
+                    item.task_id,
+                    getattr(identity, "display_name", ""),
+                )
+                return llm
+            logger.info(
+                "子任务 Agent 模型不可用，继续回退 task=%s reason=%s", item.task_id, reason
+            )
+
         tier = str(getattr(item, "model_tier", "") or "").strip()
         if not tier:
-            return self.host.llm
+            return self._fallback_to_identity_tier(identity) or self.host.llm
         try:
             return LanguageModelService.get_chat_model_by_tier(tier)
         except Exception:
+            fallback = self._fallback_to_identity_tier(identity, exclude=tier)
+            if fallback is not None:
+                return fallback
             logger.warning("子任务按档位实例化失败 tier=%s，回退 host llm", tier, exc_info=True)
             return self.host.llm
+
+    def _fallback_to_identity_tier(self, identity, *, exclude: str = ""):
+        """身份档位兜底：命令官档位取不到时，用该 Agent 配置的档位再试一次。"""
+        if identity is None:
+            return None
+        tier = str(getattr(identity, "model_tier", "") or "").strip()
+        if not tier or tier == exclude:
+            return None
+        try:
+            from internal.service.language_model_service import LanguageModelService
+
+            return LanguageModelService.get_chat_model_by_tier(tier)
+        except Exception:
+            logger.warning("子代理身份档位实例化失败 tier=%s", tier, exc_info=True)
+            return None
 
     def _resolve_tools_for_item(self, item: TaskPlanItem) -> list:
         """子任务自检索：按子任务描述解析工具（与主 Agent 基线工具合并）。
@@ -609,6 +672,7 @@ class _SubtaskTaskExecutor:
     def execute(self, item: TaskPlanItem, context: dict | None = None) -> dict:
         try:
             resolved_tools = self._resolve_tools_for_item(item)
+            identity = self._resolve_subagent_identity(item)
             # 写回工具名（item.tools 是名称列表），使 SSE 展示与实际执行一致
             tool_names = [
                 getattr(tool, "name", "")
@@ -654,7 +718,7 @@ class _SubtaskTaskExecutor:
                 stamped = stamp_agent_progress(
                     thought,
                     agent_id=item.task_id,
-                    agent_name=item.title,
+                    agent_name=item.agent_name or item.title,
                 )
                 sse = MultiAgentExecutor._progress_sse(
                     stamped, self.conversation_id, self.message_id
@@ -666,7 +730,7 @@ class _SubtaskTaskExecutor:
                 agent_class=self.host.agent_class,
                 agent_config=self.host.agent_config,
                 tools=resolved_tools,
-                llm=self._resolve_llm_for_item(item),
+                llm=self._resolve_llm_for_item(item, identity),
                 history=self.host.history or [],
                 query=item.description or self.host.query,
                 image_urls=getattr(self.host, "image_urls", None) or [],
@@ -674,6 +738,7 @@ class _SubtaskTaskExecutor:
                 user_memory=self.host.user_memory,
                 event_emitter=_event_emitter_with_activity,
                 extra_tool_provider=getattr(self.host, "extra_tool_provider", None),
+                identity=identity,
             )
             if getattr(item, "model_id_hint", ""):
                 if context is None:

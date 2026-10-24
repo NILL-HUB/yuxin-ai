@@ -42,6 +42,9 @@ class AgentTaskExecutor:
         # 申请追加工具的 provider：(query, reason, current_tools) -> (说明文本, 新工具列表)。
         # 由上层（assistant_agent_service）注入；为 None 时不挂载 request_more_tools。
         extra_tool_provider: Optional[Callable[..., object]] = None,
+        # 子代理执行身份（SubAgentIdentity）：有值时把角色段追加到 preset_prompt，
+        # 而不是继续复用宿主主助手的人设；None 时行为与旧版完全一致。
+        identity=None,
     ):
         self.agent_class = agent_class
         self.agent_config = agent_config
@@ -58,6 +61,7 @@ class AgentTaskExecutor:
         # 用于把推理/工具调用/记忆召回等中间事件实时推给前端
         self.event_emitter = event_emitter
         self.extra_tool_provider = extra_tool_provider
+        self.identity = identity
 
     def execute(self, item, context: dict | None = None) -> dict:
         """执行单个 Agent 任务（带一次安全续跑）。
@@ -411,6 +415,26 @@ class AgentTaskExecutor:
 
     def _resolve_agent_config(self, item):
         agent_config = self.agent_config
+        # 1) 子代理身份：把角色段追加到 preset_prompt。
+        # 不替换宿主 system prompt —— 宿主里的工具使用规范/记忆规范/输出格式必须保留，
+        # 否则子代理会失去基础约束（质量回退）。注入失败静默回退宿主配置。
+        if self.identity is not None:
+            try:
+                from internal.service.subagent_identity_service import build_role_section
+
+                role_section = build_role_section(
+                    self.identity,
+                    task_description=str(getattr(item, "description", "") or ""),
+                    expected_output=str(getattr(item, "expected_output", "") or ""),
+                )
+                host_preset = str(getattr(agent_config, "preset_prompt", "") or "").strip()
+                composed = f"{host_preset}\n\n{role_section}" if host_preset else role_section
+                agent_config = agent_config.model_copy(update={"preset_prompt": composed})
+            except Exception:
+                logger.warning("子代理角色注入失败，回退宿主配置", exc_info=True)
+                agent_config = self.agent_config
+
+        # 2) 子任务工具白名单（指挥官/执行侧裁剪）
         item_tools = getattr(item, "tools", None) or []
         if not item_tools:
             return agent_config

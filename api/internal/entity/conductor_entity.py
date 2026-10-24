@@ -13,6 +13,7 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+from uuid import UUID
 
 import logging
 
@@ -105,6 +106,9 @@ class ConductorAgentTask:
     title: str                                # 子任务标题
     description: str                          # 子任务描述（交给 Agent 的具体指令）
     agent_pool: str = "general"               # Agent 池归属
+    # 具体 Agent（已发布 App 的 UUID，可选）：有值时执行侧按该 App 的角色/模型
+    # 实例化子代理（SubAgentIdentityService）；为空时按池由宿主执行（与旧行为一致）。
+    agent_id: str = ""
     required_capabilities: list[str] = field(default_factory=list)  # 能力标签
     # 模型能力需求（「这个子任务需要模型擅长什么」，按能力从模型池挑；挑不到才回退 model_tier）
     required_model_capabilities: list[str] = field(default_factory=list)
@@ -119,7 +123,8 @@ class ConductorAgentTask:
     def to_dict(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
-            "agent_id": self.task_id,  # 兼容 MultiAgentExecutor 读取的标识符键名
+            # 兼容旧消费方：无具体 Agent 时仍回退为 task_id（历史行为）
+            "agent_id": self.agent_id or self.task_id,
             "title": self.title,
             "description": self.description,
             "agent_pool": self.agent_pool,
@@ -229,6 +234,12 @@ class ConductorPlanValidator:
             # Agent 池校验（以注册表为权威来源，与模型资源区输入同源）
             if agent.agent_pool not in valid_pools:
                 return False, f"agent {agent.task_id} invalid agent_pool: {agent.agent_pool}"
+            # 具体 Agent：只校验格式；存在性/可用性由执行侧兜底（失败回退宿主，不阻断子任务）
+            if agent.agent_id:
+                try:
+                    UUID(str(agent.agent_id))
+                except (ValueError, TypeError, AttributeError):
+                    return False, f"agent {agent.task_id} invalid agent_id: {agent.agent_id}"
             # 依赖校验
             for dep in agent.depends_on:
                 if dep not in task_ids:

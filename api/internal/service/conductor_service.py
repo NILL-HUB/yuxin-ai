@@ -50,6 +50,14 @@ class ConductorAgentTaskModel(BaseModel):
         default="general",
         description="Agent 池归属：general/coding/office/data/research/customer_service/internal_admin",
     )
+    agent_id: str = Field(
+        default="",
+        description=(
+            "可选：**已发布 Agent 清单**里的某个 Agent 的 id。"
+            "当清单中存在与子任务领域/能力明确匹配的 Agent 时填写，执行侧会按该 Agent 的"
+            "角色与模型实例化子代理；没有明确匹配就留空，只用 agent_pool 由通用执行器处理。"
+        ),
+    )
     required_capabilities: list[str] = Field(
         default_factory=list,
         description="所需能力标签，如 coding/translation/data_analysis",
@@ -218,6 +226,7 @@ def _build_agent_summary(top_k: int = 30) -> list[dict[str, Any]]:
                 continue
             agents.append(
                 {
+                    "id": str(app.id),
                     "name": str(app.name or ""),
                     "description": str(app.description or "").replace("\n", " ")[:80],
                     "capabilities": list(meta.get("capabilities") or []),
@@ -472,7 +481,7 @@ class ConductorService:
                 depends_on=list(agent.depends_on),
                 execution_order=index,
                 risk_level=agent.risk_level,
-                agent_id=agent.task_id,
+                agent_id=agent.agent_id or agent.task_id,
                 retry_count=agent.retry_count,
                 retry_interval=agent.retry_interval,
             )
@@ -603,6 +612,7 @@ class ConductorService:
                 title=a.title,
                 description=a.description,
                 agent_pool=a.agent_pool,
+                agent_id=str(a.agent_id or "").strip(),
                 required_capabilities=list(a.required_capabilities),
                 required_model_capabilities=list(a.required_model_capabilities),
                 model_tier=a.model_tier,

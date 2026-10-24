@@ -643,3 +643,51 @@ def test_attach_meta_tools_skipped_without_provider():
     executor.execute(item)
 
     assert holder["tools"] == []
+
+
+# ── 子代理身份：角色段只追加、不替换宿主 prompt ──────────────────
+
+
+def _identity():
+    from internal.service.subagent_identity_service import SubAgentIdentity
+
+    return SubAgentIdentity(
+        app_id="app-1",
+        name="报表助手",
+        description="负责导出与整理报表",
+        system_prompt="你是资深报表分析师",
+        capabilities=["data_analysis"],
+    )
+
+
+def test_resolve_agent_config_appends_role_section_with_identity():
+    config = AgentConfig(user_id=uuid4(), preset_prompt="宿主基础规范")
+    executor = AgentTaskExecutor(agent_class=None, agent_config=config, identity=_identity())
+    item = TaskPlanItem(task_id="t1", title="报表", description="导出上月报表")
+
+    resolved = executor._resolve_agent_config(item)
+
+    assert resolved is not config
+    assert resolved.preset_prompt.startswith("宿主基础规范")
+    assert "报表助手" in resolved.preset_prompt
+    assert "导出上月报表" in resolved.preset_prompt
+    # 宿主配置本身不被修改（model_copy 返回新对象）
+    assert config.preset_prompt == "宿主基础规范"
+
+
+def test_resolve_agent_config_unchanged_without_identity():
+    config = AgentConfig(user_id=uuid4(), preset_prompt="宿主基础规范")
+    executor = AgentTaskExecutor(agent_class=None, agent_config=config)
+    item = TaskPlanItem(task_id="t1", title="报表", description="导出上月报表")
+
+    assert executor._resolve_agent_config(item).preset_prompt == "宿主基础规范"
+
+
+def test_resolve_agent_config_identity_without_host_preset():
+    config = AgentConfig(user_id=uuid4())
+    executor = AgentTaskExecutor(agent_class=None, agent_config=config, identity=_identity())
+    item = TaskPlanItem(task_id="t1", title="报表", description="导出上月报表")
+
+    resolved = executor._resolve_agent_config(item)
+
+    assert resolved.preset_prompt.startswith("# 你当前的角色")

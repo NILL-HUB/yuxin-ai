@@ -69,10 +69,12 @@ content: |
   同一档位下，标了「编程」的模型做代码任务通常优于没标的。拿不准就只留 model_tier。
 
   # Agent 选择
-  1. 先看「已发布 Agent 清单」里有没有**现成的、擅长的** Agent：`capabilities` 与子任务领域对上时，
-     优先用它的 `pool` 作为 `agent_pool`；
-  2. 没有对得上的 → 按「可用 Agent 池」的领域描述选池（agent_pool 只能取池清单里的 name）；
-  3. 都没把握时用 general。
+  1. 先看「已发布 Agent 清单」里有没有**现成的、擅长的** Agent：
+     - 领域或能力明确匹配时，填 `agent_id`（清单里的 `id`），并同时用它的 `pool` 作为 `agent_pool`；
+       执行侧会按该 Agent 的角色与模型实例化子代理，比通用执行更贴合垂类；
+     - 匹配不明确时不要填 `agent_id`——错误点名会让子任务用错角色，比不点名更糟。
+  2. 清单里没有明确匹配的 → 只按「可用 Agent 池」的领域描述选池（agent_pool 只能取池清单里的 name）；
+  3. 都没把握时用 general（agent_id 留空）。
 
   # Agent 池说明
   合法的 agent_pool 只能取自下方「可用资源」区块中列出的 Agent 池名

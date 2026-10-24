@@ -249,3 +249,58 @@ def test_conductor_plan_falls_back_when_retry_also_invalid():
     assert plan.intent == "fallback"
     assert plan.execution_mode == ConductorMode.DIRECT_ANSWER.value
     assert len(feedback) == 2
+
+
+# ── 子代理身份：agent_id 全链传递与格式校验 ──────────────────────
+
+
+def _plan_with_agent(agent_id: str) -> ConductorPlan:
+    return ConductorPlan(
+        execution_mode=ConductorMode.SINGLE_AGENT.value,
+        intent="report",
+        complexity="simple",
+        reason="test",
+        agents=[
+            ConductorAgentTask(
+                task_id="t1",
+                title="导出报表",
+                description="把上月数据导出为 xlsx",
+                agent_pool="general",
+                agent_id=agent_id,
+            )
+        ],
+    )
+
+
+def test_to_task_plan_preserves_agent_id():
+    from uuid import uuid4
+
+    agent_id = str(uuid4())
+    task_plan = _service().to_task_plan(_plan_with_agent(agent_id))
+
+    assert task_plan.items[0].agent_id == agent_id
+
+
+def test_to_task_plan_falls_back_to_task_id_without_agent():
+    task_plan = _service().to_task_plan(_plan_with_agent(""))
+
+    assert task_plan.items[0].agent_id == "t1"
+
+
+def test_validator_accepts_uuid_agent_id():
+    from uuid import uuid4
+
+    from internal.entity.conductor_entity import ConductorPlanValidator
+
+    ok, err = ConductorPlanValidator.validate(_plan_with_agent(str(uuid4())))
+
+    assert ok is True, err
+
+
+def test_validator_rejects_invalid_agent_id():
+    from internal.entity.conductor_entity import ConductorPlanValidator
+
+    ok, err = ConductorPlanValidator.validate(_plan_with_agent("not-a-uuid"))
+
+    assert ok is False
+    assert "agent_id" in err
