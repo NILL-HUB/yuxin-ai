@@ -101,13 +101,21 @@ class BehaviorSignalCollector:
             name = str(row[0] or "").strip()
             if not name:
                 continue
-            item = buckets.setdefault(name, {"name": name, "count": 0, "success": 0, "failed": 0})
+            item = buckets.setdefault(
+                name,
+                {"name": name, "count": 0, "success": 0, "failed": 0, "blocked": 0},
+            )
             count = int(row[2] or 0)
+            decision = str(row[1] or "")
             item["count"] += count
-            if str(row[1] or "") == "success":
+            # 口径：blocked/cancelled 是「未执行」，不属于工具失败；unknown 是审计
+            # 缺失状态证据（历史数据/无进度帧），也不能虚报为失败——两者单列。
+            if decision == "success":
                 item["success"] += count
-            elif str(row[1] or ""):
+            elif decision in ("failed", "timeout", "interrupted", "error"):
                 item["failed"] += count
+            elif decision in ("blocked", "cancelled"):
+                item["blocked"] += count
         return sorted(buckets.values(), key=lambda x: x["count"], reverse=True)[:15]
 
     @staticmethod

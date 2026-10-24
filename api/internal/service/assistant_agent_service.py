@@ -79,6 +79,55 @@ from .public_agent_a2a_service import PublicAgentA2AService
 from .public_agent_registry_service import PublicAgentRegistryService
 from .subtask_registry_service import SubtaskRegistryService
 
+# ── 工具调用审计状态映射（质量信号事实层）──────────────────────
+# agent_progress 的 progress 载荷是工具成败的唯一权威来源（agent_action 本身不带状态），
+# 二者共用 event_id（见 internal/core/agent/user_progress.py 的 _publish_tool_progress）。
+# 历史缺陷：审计对每条工具事件硬编码 decision="success"，工具成功率恒 100%，
+# BehaviorSignalCollector 的 failed 恒 0，导致「哪一步失败」无从统计。
+_TOOL_AUDIT_TERMINAL_REASONS = frozenset({"blocked", "cancelled", "timeout", "interrupted"})
+
+
+def _resolve_tool_audit_decision(progress_status: str, progress_reason: str) -> tuple[str, str]:
+    """把用户面进度状态映射为审计 decision / failure_reason。
+
+    - success：成功；``replayed``（崩溃恢复重放）保留在 failure_reason，但不算失败
+    - error + 已知终止原因：原样作为 decision（blocked/cancelled 未真正执行，不算工具失败）
+    - error + 其他：failed
+    - 缺失/未终态（running/pending）：unknown —— 不虚报成功
+    """
+    status = str(progress_status or "").strip().lower()
+    reason = str(progress_reason or "").strip().lower()
+    if status == "success":
+        return "success", reason
+    if status == "error":
+        if reason in _TOOL_AUDIT_TERMINAL_REASONS:
+            return reason, reason
+        return "failed", reason or "error"
+    return "unknown", reason
+
+
+def _build_tool_progress_index(agent_thoughts) -> dict[str, tuple[str, str]]:
+    """按 event_id 汇总工具最终状态（同一事件的多次进度帧取最后一条）。"""
+    index: dict[str, tuple[str, str]] = {}
+    for item in agent_thoughts or []:
+        event_val = getattr(item, "event", None)
+        event_name = event_val.value if hasattr(event_val, "value") else str(event_val or "")
+        if event_name != QueueEvent.AGENT_PROGRESS.value:
+            continue
+        tool_input = getattr(item, "tool_input", None)
+        progress = tool_input.get("progress") if isinstance(tool_input, dict) else None
+        if not isinstance(progress, dict):
+            continue
+        event_id = str(getattr(item, "id", "") or "")
+        if not event_id:
+            continue
+        index[event_id] = _resolve_tool_audit_decision(
+            str(progress.get("status") or ""),
+            str(progress.get("reason") or ""),
+        )
+    return index
+
+
 _INTERRUPTED_ANSWER_MARKER = "（用户打断了上一条回复，请等待新的指令）"
 
 # 按需挂载的内置工具（**不预挂载**）：每个请求都把它们塞进提示词会把 schema 撑到上万 token，
@@ -2853,6 +2902,9 @@ class AssistantAgentService(BaseService):
                 QueueEvent.AGENT_ACTION.value,
                 QueueEvent.DATASET_RETRIEVAL.value,
             }
+            # 先用同 event_id 的 agent_progress 帧还原工具最终状态，
+            # 再写审计——agent_action 自身不带成败信息。
+            progress_index = _build_tool_progress_index(agent_thoughts)
             service = ToolInvocationAuditService()
             written = 0
             for item in agent_thoughts or []:
@@ -2861,13 +2913,17 @@ class AssistantAgentService(BaseService):
                 if event_name not in tool_event_names:
                     continue
                 tool_name = str(getattr(item, "tool", "") or "").strip() or event_name
+                decision, failure_reason = progress_index.get(
+                    str(getattr(item, "id", "") or ""), ("unknown", "")
+                )
                 service.record(
                     account_id=str(account_id),
                     tool_name=tool_name,
                     risk_level="safe",
                     input_data=dict(getattr(item, "tool_input", {}) or {}),
                     action="tool_invocation",
-                    decision="success",
+                    decision=decision,
+                    failure_reason=failure_reason,
                     resource_id=f"{conversation_id}:{message_id}:{tool_name}",
                 )
                 written += 1

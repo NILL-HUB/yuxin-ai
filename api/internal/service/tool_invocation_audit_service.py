@@ -65,6 +65,7 @@ class ToolInvocationAuditService:
         input_data: dict[str, Any] | None = None,
         action: str,
         decision: str,
+        failure_reason: str = "",
         resource_id: str = "",
         commit: bool = True,
     ) -> Any:
@@ -74,6 +75,7 @@ class ToolInvocationAuditService:
             "risk_level": str(risk_level or ""),
             "input": self._input_summary(input_data or {}),
             "decision": str(decision or ""),
+            "failure_reason": str(failure_reason or ""),
             "action": str(action or ""),
         }
         service = AuditLogService()
