@@ -35,6 +35,7 @@ from internal.service.public_ai_feature_service import PublicAIFeatureService
 from internal.service.rerank_service import RerankService
 from internal.service.result_synthesizer_service import ResultSynthesizerService
 from internal.service.result_quality_checker_service import ResultQualityCheckerService
+from internal.service.task_episode_service import TaskEpisodeService
 from internal.service.model_gateway_service import ModelGatewayService
 from internal.service.routing_observability_service import RoutingObservabilityService
 from internal.service.routing_log_service import RoutingLogService
@@ -156,6 +157,9 @@ class ExtensionModule(Module):
         # 注册结果汇总层依赖（激活 L7 结果合成与质量检查）
         binder.bind(ResultQualityCheckerService, to=ResultQualityCheckerService)
         binder.bind(ResultSynthesizerService, to=ResultSynthesizerService)
+
+        # 注册质量信号事实层（任务终态/纠正回填/重问检测共用唯一入口）
+        binder.bind(TaskEpisodeService, to=TaskEpisodeService)
 
         # 注册模型池治理层（激活 L5 ModelGateway 门面）
         binder.bind(ModelGatewayService, to=ModelGatewayService)
