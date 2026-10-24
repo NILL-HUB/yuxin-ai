@@ -724,6 +724,16 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
   非法枚举/解析失败/超时一律跳过；feature key `quality_attribution`（不计费），
   prompt `task_failure_attribution`。
 
+**管理端看板（2026-10-24）**：观测中心「路由质量」下新增「任务质量」页
+（`/admin/routing-quality/task-quality`），复用 `routing_quality:read` 权限：
+
+- `GET /admin/routing-quality/task-episodes/overview`：总量、终态分布、解决率、
+  未解决率、失败率、放弃率、工具失败率、负反馈率、平均耗时/工具调用
+- `GET .../trend?bucket=day|hour`、`GET .../distribution?dimension=outcome|attribution|task_category`
+- `GET /admin/routing-quality/task-episodes`：明细分页（只返回归一化任务指纹，截断 120）
+- `GET /admin/routing-quality/message-feedback`：反馈明细分页
+- 聚合走 SQL；时间窗归一复用 `RoutingLogService._normalize_window`。
+
 ### 15.2 管理员可见信息
 
 管理员可以查看：
