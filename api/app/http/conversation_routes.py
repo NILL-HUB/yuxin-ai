@@ -228,6 +228,38 @@ def register_routes(quart_app):
             return _err("message_not_found", "该消息不存在", 404)
         return _ok_msg("删除会话消息成功")
 
+    @quart_app.post("/conversations/<uuid:conversation_id>/messages/<uuid:message_id>/feedback")
+    async def async_message_feedback(conversation_id, message_id) -> Response:
+        """记录用户对某条回答的点赞/点踩（原因可选）。
+
+        反馈只回填 task_episode（负反馈把 pending/resolved 标为 unresolved 并进入归因），
+        不直接修改 Agent/工具配置。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(silent=True) or {}
+
+        from internal.exception import NotFoundException
+        from internal.service.message_feedback_service import MessageFeedbackService
+
+        try:
+            result = await _to_thread(
+                _get_service(MessageFeedbackService).submit,
+                account=account,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                rating=payload.get("rating") or "",
+                reason=payload.get("reason") or "",
+                comment=payload.get("comment") or "",
+            )
+        except NotFoundException:
+            return _err("message_not_found", "该消息不存在", 404)
+        except ValueError as exc:
+            return _err("invalid_feedback", str(exc), 400)
+        return _ok(result)
+
     @quart_app.get("/conversations/<uuid:conversation_id>/name")
     async def async_get_conversation_name(conversation_id) -> Response:
         """async 获取会话名称。"""
