@@ -280,3 +280,45 @@ def test_persist_is_idempotent_by_message_id():
     assert len(session.added) == 1  # 只 attach，不新建
     assert existing.task_signature == "整理表格"
     assert existing.outcome == OUTCOME_PENDING
+
+
+def test_mark_user_reaction_keeps_failed_outcome():
+    """已判定的失败不能被后续纠正抹掉，只补 user_reaction。"""
+    from internal.model.task_episode import TaskEpisode
+
+    existing = TaskEpisode()
+    existing.outcome = OUTCOME_FAILED
+    existing.attribution = "tool_failure"
+    existing.user_reaction = {}
+    service, _session = _service(existing)
+
+    service.mark_user_reaction(
+        message_id=uuid4(),
+        reaction={"correction": True},
+        outcome="unresolved",
+        attribution="result_unacceptable",
+    )
+
+    assert existing.outcome == OUTCOME_FAILED
+    assert existing.attribution == "tool_failure"
+    assert existing.user_reaction["correction"] is True
+
+
+def test_mark_user_reaction_promotes_pending_to_unresolved():
+    from internal.model.task_episode import TaskEpisode
+
+    existing = TaskEpisode()
+    existing.outcome = OUTCOME_PENDING
+    existing.attribution = ""
+    existing.user_reaction = {}
+    service, _session = _service(existing)
+
+    service.mark_user_reaction(
+        message_id=uuid4(),
+        reaction={"correction": True},
+        outcome="unresolved",
+        attribution="result_unacceptable",
+    )
+
+    assert existing.outcome == "unresolved"
+    assert existing.attribution == "result_unacceptable"

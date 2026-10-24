@@ -802,7 +802,8 @@ class AssistantAgentService(BaseService):
             # 对话后写入记忆（同步降级，不影响主流程）
             answer_to_persist = final_answer or fallback_msg
             yield from self._write_memory_from_conversation(
-                account, req.query.data, answer_to_persist, conversation.id, invoke_from
+                account, req.query.data, answer_to_persist, conversation.id, invoke_from,
+                str(message.id),
             )
         except Exception:
             logger.warning("direct_answer 真流式执行失败", exc_info=True)
@@ -997,6 +998,7 @@ class AssistantAgentService(BaseService):
             yield from self._write_memory_from_conversation(
                 account, req.query.data, collected_answer, conversation.id,
                 (invoke_from or ""),
+                str(message.id),
             )
         except Exception as e:
             logger.warning("单智能体经协调器执行失败: %s", e, exc_info=True)
@@ -1146,6 +1148,7 @@ class AssistantAgentService(BaseService):
             yield from self._write_memory_from_conversation(
                 account, req.query.data, collected_answer, conversation.id,
                 (invoke_from or ""),
+                str(message.id),
             )
         except Exception as e:
             logger.warning("多智能体经协调器执行失败: %s", e, exc_info=True)
@@ -1499,7 +1502,8 @@ class AssistantAgentService(BaseService):
         )
 
     def _write_memory_from_conversation(
-        self, account, query, ai_response, conversation_id, invoke_from: str = ""
+        self, account, query, ai_response, conversation_id, invoke_from: str = "",
+        message_id: str = "",
     ):
         """对话后自动写入记忆，无需用户确认。降级时跳过。
 
@@ -1564,6 +1568,7 @@ class AssistantAgentService(BaseService):
                                     query=query,
                                     ai_response=ai_response,
                                     conversation_id=str(conversation_id),
+                                    current_message_id=str(message_id or ""),
                                 )
                             except Exception:
                                 logger.warning("即时技能涌现钩子调度失败，不影响主流程", exc_info=True)

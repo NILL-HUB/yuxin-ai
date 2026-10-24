@@ -208,6 +208,7 @@ class PostExecutionHook:
         query: str,
         ai_response: str,
         conversation_id: str,
+        current_message_id: str = "",
     ) -> None:
         """检查触发条件，满足时异步触发即时技能涌现 + Nudge 评估。
 
@@ -218,7 +219,16 @@ class PostExecutionHook:
             query: 用户本次输入
             ai_response: Agent 本次回复
             conversation_id: 会话 ID
+            current_message_id: 本次消息 ID（用于排除自身，把纠正信号绑定到上一条回答）
         """
+        # 纠正信号回填：质量事实层，必须独立于技能涌现开关（关了涌现也不能丢信号）
+        self._record_correction(
+            user_id=user_id,
+            query=query,
+            conversation_id=conversation_id,
+            current_message_id=current_message_id,
+        )
+
         # 基因5: Nudge 评估（同步执行，轻量级 Redis 操作）
         self._nudge.maybe_nudge(user_id, conversation_id, ai_response)
 
@@ -237,6 +247,63 @@ class PostExecutionHook:
             ).start()
         else:
             self._do_instant_emergence(user_id, query, ai_response, conversation_id)
+
+    @classmethod
+    def detect_correction_terms(cls, query: str) -> list[str]:
+        """返回命中的纠正词（排序稳定，便于聚合统计）。"""
+        text = str(query or "").lower()
+        if not text:
+            return []
+        return sorted(signal for signal in cls._CORRECTION_SIGNALS if signal in text)
+
+    def _record_correction(
+        self,
+        *,
+        user_id: str,
+        query: str,
+        conversation_id: str,
+        current_message_id: str = "",
+    ) -> None:
+        """把用户纠正绑定到上一条回答的 task_episode。
+
+        历史缺陷：_CORRECTION_SIGNALS 命中后只触发技能涌现，既不留标签也不关联
+        被纠正的回答，导致「哪条回答被否掉、为什么」无法统计。
+        """
+        terms = self.detect_correction_terms(query)
+        if not terms:
+            return
+        try:
+            from uuid import UUID
+
+            from app.http.app import injector
+            from internal.model import Message
+            from internal.service.task_episode_service import TaskEpisodeService
+
+            service = injector.get(TaskEpisodeService)
+            session = service.db.session
+            query_obj = session.query(Message).filter(
+                Message.conversation_id == UUID(str(conversation_id)),
+                Message.is_deleted.is_(False),
+            )
+            if current_message_id:
+                query_obj = query_obj.filter(Message.id != UUID(str(current_message_id)))
+            previous = query_obj.order_by(Message.created_at.desc()).first()
+            if previous is None:
+                return
+            service.mark_user_reaction(
+                message_id=previous.id,
+                reaction={
+                    "correction": True,
+                    "correction_terms": terms,
+                    "corrected_at": datetime.now(UTC).isoformat(),
+                    "corrected_answer_excerpt": str(getattr(previous, "answer", "") or "")[:200],
+                    "corrected_by_account": str(user_id or ""),
+                },
+                outcome="unresolved",
+                attribution="result_unacceptable",
+            )
+        except Exception:
+            logger.warning("纠正信号回填失败（不影响主流程）", exc_info=True)
 
     def _should_trigger(self, query: str, ai_response: str) -> bool:
         """检查是否满足即时涌现触发条件。
