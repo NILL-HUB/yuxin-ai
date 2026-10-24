@@ -384,8 +384,10 @@ const submitFeedback = async (rating: 'positive' | 'negative', reason = '') => {
 
 const selectFeedbackReason = async (reason: string) => {
   feedbackReason.value = reason
-  showFeedbackReasons.value = false
+  // 注意：submitFeedback 的 negative 分支会重新展开原因面板（点击踩的首次流程），
+  // 这里必须在提交完成后再收起，否则选完原因面板又弹回来。
   await submitFeedback('negative', reason)
+  showFeedbackReasons.value = false
   Message.success(t('chat.messages.feedbackThanks'))
 }
 
