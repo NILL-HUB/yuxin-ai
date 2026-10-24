@@ -67,6 +67,13 @@ class AdminAppService:
             raise NotFoundException("应用不存在")
         self._ensure_not_system(app, action="修改")
         if status is not None:
+            normalized = str(status).strip()
+            # 发布必须走专用接口：直接改 status 不会创建 AppConfig/app_config_id，
+            # 会产出「状态已发布但无运行时配置」的应用（历史缺陷：可被分享到广场）。
+            if normalized == "published" and str(app.status or "") != "published":
+                raise FailException(
+                    "应用发布必须走发布接口（POST /admin/apps/<id>/publish），不能直接修改状态"
+                )
             app.status = status
         if is_public is not None:
             app.is_public = is_public

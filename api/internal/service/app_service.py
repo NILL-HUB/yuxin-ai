@@ -776,6 +776,46 @@ class AppService(BaseService):
 
         return draft_app_config_record
 
+    def publish_draft_app_config_for_admin(
+        self,
+        app_id: UUID,
+        *,
+        share_to_square: bool = False,
+        admin_user_id=None,
+    ) -> App:
+        """管理员发布应用草稿配置（唯一发布实现，复用 publish_draft_app_config）。
+
+        - 默认不分享到广场：发布与公开是两个动作，避免误公开；
+        - 平台级应用（account_id 为空）暂不支持：编辑链依赖归属账号，
+          在平台级修复前明确拒绝而不是 500；
+        - 写审计（失败不阻断发布）。
+        """
+        app = self._get_app_for_admin(app_id)
+        if app.account_id is None:
+            raise FailException("平台级应用缺少归属账号，暂不支持发布")
+        account = self._get_owner_account(app.account_id)
+        published = self.publish_draft_app_config(
+            app_id, account, share_to_square=share_to_square
+        )
+        try:
+            from internal.service.audit_log_service import AuditLogService
+
+            AuditLogService().record(
+                admin_user_id=admin_user_id,
+                action="app_publish",
+                resource_type="app",
+                resource_id=str(app_id),
+                after_data={
+                    "status": str(getattr(published, "status", "") or ""),
+                    "is_public": bool(getattr(published, "is_public", False)),
+                    "share_to_square": bool(share_to_square),
+                    "app_config_id": str(getattr(published, "app_config_id", "") or ""),
+                },
+            )
+        except Exception:
+            logger.warning("应用发布审计写入失败（不影响发布）", exc_info=True)
+        return published
+
     def publish_draft_app_config(self, app_id: UUID, account: Account, share_to_square: bool = True) -> App:
         """根据传递的应用id+账号，发布/更新指定的应用草稿配置为运行时配置
 

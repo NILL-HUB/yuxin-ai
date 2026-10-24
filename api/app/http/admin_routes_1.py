@@ -76,6 +76,36 @@ def register_routes(quart_app):
         resp = AdminAppResp()
         return a._ok(resp.dump(result))
 
+    @quart_app.post("/admin/apps/<uuid:app_id>/publish")
+    async def admin_app_publish(app_id):
+        """发布应用草稿配置为运行时配置（唯一合法发布入口）。
+
+        默认不分享到广场；`share_to_square=true` 才同时公开。
+        """
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        from internal.service.app_service import AppService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        app = await a._to_thread(
+            a._get_service(AppService).publish_draft_app_config_for_admin,
+            app_id,
+            share_to_square=bool(payload.get("share_to_square", False)),
+            admin_user_id=(account or {}).get("id"),
+        )
+        return a._ok(
+            {
+                "id": str(app.id),
+                "status": str(app.status or ""),
+                "is_public": bool(app.is_public),
+                "app_config_id": str(getattr(app, "app_config_id", "") or ""),
+            }
+        )
+
     @quart_app.post("/admin/apps/<uuid:app_id>/offline")
     async def admin_app_offline(app_id):
         from app.http import asgi_app as a
