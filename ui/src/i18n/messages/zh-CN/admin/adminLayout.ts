@@ -30,6 +30,7 @@ export default  {
         routingLogs: '路由日志',
         routingQuality: '路由质量',
         routingQualitySuggestions: '调优建议管理',
+        taskQuality: '任务质量',
         auditLogs: '审计日志',
         recycleBin: '回收站',
         storage: '内容存储',

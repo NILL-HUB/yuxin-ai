@@ -409,6 +409,12 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['routing_quality:read'] },
             },
             {
+              path: 'routing-quality/task-quality',
+              name: 'admin-task-quality',
+              component: () => import('@/views/admin/TaskQualityView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['routing_quality:read'] },
+            },
+            {
               path: 'apps/:app_id/edit',
               name: 'admin-app-edit',
               component: () => import('@/views/admin/apps/AdminAppDetailView.vue'),

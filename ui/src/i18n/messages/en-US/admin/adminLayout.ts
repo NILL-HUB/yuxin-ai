@@ -30,6 +30,7 @@ export default  {
         routingLogs: 'Routing Logs',
         routingQuality: 'Routing Quality',
         routingQualitySuggestions: 'Tuning Suggestions',
+        taskQuality: 'Task Quality',
         auditLogs: 'Audit Logs',
         recycleBin: 'Recycle Bin',
         storage: 'Content Storage',

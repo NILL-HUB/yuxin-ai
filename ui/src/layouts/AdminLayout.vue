@@ -124,6 +124,7 @@ const menuGroups = computed(() => ([
       { to: '/admin/routing-logs', label: t('admin.adminLayout.menu.routingLogs'), permission: 'routing_log:read' },
       { to: '/admin/routing-quality', label: t('admin.adminLayout.menu.routingQuality'), permission: 'routing_quality:read' },
       { to: '/admin/routing-quality/suggestions', label: t('admin.adminLayout.menu.routingQualitySuggestions'), permission: 'routing_quality:read' },
+      { to: '/admin/routing-quality/task-quality', label: t('admin.adminLayout.menu.taskQuality'), permission: 'routing_quality:read' },
       { to: '/admin/audit-logs', label: t('admin.adminLayout.menu.auditLogs'), permission: 'audit_log:read' },
       { to: '/admin/recycle-bin', label: t('admin.adminLayout.menu.recycleBin'), permission: 'recycle_bin:read' },
     ],

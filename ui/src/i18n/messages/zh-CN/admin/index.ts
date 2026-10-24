@@ -15,6 +15,7 @@ import adminCli from './adminCli'
 import skillsAdmin from './skillsAdmin'
 import toolsAdmin from './toolsAdmin'
 import routingQuality from './routingQuality'
+import taskQuality from './taskQuality'
 import orchestrationFlags from './orchestrationFlags'
 import governanceMode from './governanceMode'
 import routingLogs from './routingLogs'
@@ -61,6 +62,7 @@ export default {
   skillsAdmin,
   toolsAdmin,
   routingQuality,
+  taskQuality,
   orchestrationFlags,
   governanceMode,
   routingLogs,
