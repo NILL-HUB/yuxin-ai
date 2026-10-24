@@ -913,14 +913,14 @@ POOL-POOL-POOL-P0-2 CompositeToolResolver（依赖 POOL-P0-1 的 CompositeCompon
   ↓
 POOL-POOL-POOL-P0-3 RuntimeToolGovernanceGate（依赖 POOL-P0-2 的 CompositeToolResolver）
   ↓
-POOL-POOL-POOL-P0-4 注入 AppService._build_runtime_tools_for_config（依赖 POOL-P0-3）
+POOL-POOL-POOL-P0-4 注入运行态工具构建入口（依赖 POOL-P0-3）
   ↓
 POOL-P1-1 组合工具治理透传（依赖 POOL-P0-2 + POOL-P0-3）
 POOL-P1-2 渐进式启用机制（依赖 POOL-P0-4，可与 POOL-P1-1 并行）
 POOL-POOL-POOL-P1-3 skill 工具包治理（独立，可并行）
 POOL-POOL-POOL-P1-4 WorkflowTool 纳入治理（独立，可并行）
 POOL-POOL-POOL-P1-5 AgentBinding 委派工具纳入治理（依赖 POOL-P0-3，可并行）
-POOL-POOL-POOL-P0-5 AgentPoolConfig 接入 AgentCandidateCollector（完全独立，可并行）
+POOL-POOL-POOL-P0-5 Agent 路由事实源收敛到 App.agent_metadata（2026-10-24 完成）
 POOL-POOL-POOL-P0-6 统一 tool_id 格式映射（完全独立，可并行）
 ```
 
@@ -931,8 +931,8 @@ POOL-POOL-POOL-P0-6 统一 tool_id 格式映射（完全独立，可并行）
 | **POOL-P0-1 扩展 ToolSourceType + RuntimeToolDescriptor + CompositeComponentRef** | tool_inventory_entity.py, runtime_tool_entity.py | ✅ 已完成 | ToolSourceType 新增 WORKFLOW/SKILL/AGENT_BINDING；RuntimeToolDescriptor 新增 is_composite/composite_kind/composite_components/composite_root_id/runtime_name_stable；新增 CompositeComponentRef dataclass |
 | **POOL-P0-2 实现 CompositeToolResolver** | 新增 composite_tool_resolver.py | ✅ 已完成 | 递归解析组合工具成员工具，复用 agent_binding 环检测思路，max_depth=8；workflow 解析 graph["nodes"]，agent_binding 递归加载目标 AppConfig，公开 App 不展开；20 测试通过，覆盖率 83% |
 | **POOL-P0-3 实现 RuntimeToolGovernanceGate** | 新增 runtime_tool_governance_gate.py | ✅ 已完成 | 治理注入门：BaseTool → RuntimeToolDescriptor → 查询 ToolGovernancePolicy → ToolPolicyFilter 过滤 → 返回过滤后列表 + 审计上下文；组合工具调 CompositeToolResolver 计算有效风险等级 |
-| **POOL-P0-4 注入 AppService._build_runtime_tools_for_config** | app_service.py, module.py | ✅ 已完成 | 在 return 前增加可选参数 governance_gate，向后兼容；DI 注册 CompositeToolResolver + RuntimeToolGovernanceGate；governance_gate=None 时行为不变 |
-| **POOL-P0-5 AgentPoolConfig 接入 AgentCandidateCollector** | agent_pool_service.py | ✅ 已完成 | AgentCandidateCollector.collect() 查 App 时 LEFT JOIN AgentPoolConfig，读取 primary_pool/risk_level/model_tier/routing_priority；21 测试通过 |
+| **POOL-P0-4 注入运行态工具构建入口** | app_runtime_service.py, module.py | ✅ 已完成 | 在实际入口 `AppRuntimeService.build_runtime_tools_for_config` 增加 `governance_gate` 可选参数；DI 注册 CompositeToolResolver + RuntimeToolGovernanceGate；`governance_gate=None` 时行为不变（历史文档写的 `AppService._build_runtime_tools_for_config` 已不存在） |
+| **POOL-P0-5 AgentPoolConfig 接入 AgentCandidateCollector** | agent_pool_service.py | 🗑 已被取代 | 历史实现曾 LEFT JOIN `agent_pool_config`；2026-10-24 起该表已删除（迁移 `o2b3c4d5e6f7`），候选只读 `App.agent_metadata`，最终态见 §10.5.1 |
 | **POOL-P0-6 统一 tool_id 格式映射** | tool_inventory_service.py | ✅ 已完成 | 统一 tool_id 格式（builtin:{provider}:{tool} 等 7 种），新增 build_tool_id/parse_tool_id 辅助函数；16 测试通过 |
 
 ### POOL-P1：组合工具治理透传与渐进式启用
@@ -949,7 +949,7 @@ POOL-POOL-POOL-P0-6 统一 tool_id 格式映射（完全独立，可并行）
 
 | 任务 | 文件 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| **POOL-P2-1 Agent 元数据补充 prompt 摘要展示** | AgentPoolView.vue, admin_agent_pool_service.py | ✅ 已完成 | 池治理页面展示 AppConfig.preset_prompt 摘要（只读，tooltip+truncate，批量预取避免 N+1） |
+| **POOL-P2-1 Agent 元数据补充 prompt 摘要展示** | AgentPoolView.vue, admin_agent_pool_service.py | 🗑 已删除 | 旧页面及其服务已随 2026-10-24 池治理归一删除；prompt 摘要不再在治理页展示（Agent 路由页只维护 `App.agent_metadata` 字段） |
 | **POOL-P2-2 工具治理页面扩展来源类型筛选** | ToolGovernanceView.vue, admin_tool_governance_schema.py, admin_tool_governance_service.py | ✅ 已完成 | SOURCE_TYPES 从 4 项扩展为 7 项（api_tool/mcp/skill/builtin/knowledge/workflow/agent_binding），同步更新 schema 校验和 service stats 初始化 |
 | **POOL-P2-3 Workflow ToolNode 扩展（远期）** | tool_entity.py, tool_node.py, composite_tool_resolver.py | ✅ 已完成 | ToolNodeData.tool_type 从 2 种扩展为 7 种（+mcp/knowledge/skill/workflow/agent_binding）；execute 按 tool_type 分发复用底座 service；workflow/agent_binding 嵌套含环检测（max_depth=8，call_stack 传递）；CompositeToolResolver._resolve_workflow 支持解析 7 种节点类型；22+7 测试通过 |
 
@@ -979,8 +979,8 @@ POOL-POOL-POOL-P0-6 统一 tool_id 格式映射（完全独立，可并行）
 
 | 指标 | 目标 |
 | --- | --- |
-| AgentPoolConfig 读取率 | AgentCandidateCollector 100% 读取 AgentPoolConfig 路由元数据 |
-| ToolGovernancePolicy 读取率 | AppService._build_runtime_tools_for_config 100% 经过 RuntimeToolGovernanceGate |
+| Agent 路由元数据读取率 | AgentCandidateCollector 100% 读取 `App.agent_metadata`（`agent_pool_config` 已删除） |
+| ToolGovernancePolicy 读取率 | `AppRuntimeService.build_runtime_tools_for_config` 100% 经过 RuntimeToolGovernanceGate |
 | 工具来源类型覆盖 | 7 种来源类型全部纳入 ToolSourceType（builtin/api_tool/mcp/knowledge/workflow/skill/agent_binding） |
 | 治理策略命中率 | 路由日志中工具治理决策覆盖率 ≥ 95% |
 | 组合工具治理透传 | workflow/agent_binding（私有）通过 CompositeToolResolver 递归解析成员，有效风险等级 = max(成员风险等级) |
@@ -1032,7 +1032,7 @@ POOL-POOL-POOL-P0-6 统一 tool_id 格式映射（完全独立，可并行）
 | 编排控制开关分组 | OrchestrationFlagsView.vue | ✅ 已完成 | 按域分组（池治理开关/其他），池治理组含三阶段优先级提示 |
 | 观测中心跨板块跳转 | RoutingLogsView.vue | ✅ 已完成 | agent_pool/tool_pool 列加跳转链接到池治理配置页 |
 | **UX-1 ToolsView 真工具管理** | ToolsView.vue, admin-tools.ts, api_tool_service.py, admin_routes_5.py | ✅ 已完成 | ToolsView 由只读展示 ToolPolicy 改造为管理工具本身：API Tool Provider 创建/编辑/删除 + 分页/搜索 + 内置工具只读展示；后端提供 `_for_admin` CRUD + import-url/import-file + 图标/OpenAPI 校验端点。与 ToolGovernanceView（ToolPolicy 使用规则策略）职责分离 |
-| **UX-2 AppsView 重写 + 数据所有权统一** | AppsView.vue, AgentPoolView.vue, AgentMetadataEditor.vue（删除）, apps.ts, agentPool.ts | ✅ 已完成 | AppsView 完成 Arco 重写并按职责分离：移除「编辑池治理字段」弹窗，primary_pool/risk_level/routing_priority/enabled 只读展示 + 「前往 Agent 池配置」跳转；编辑权迁移到 AgentPoolView——池配置弹窗新增主池/风险等级/路由优先级三字段，提交时以现有 agent_metadata 为基底合并三字段并经 `updateAdminAppMetadata`（PATCH /admin/apps/<id>）持久化，避免覆盖清空其余字段 |
+| **UX-2 AppsView 重写 + 数据所有权统一** | AppsView.vue, AgentPoolView.vue, AgentMetadataEditor.vue（删除）, apps.ts, agentPool.ts | ✅ 已完成 | AppsView 完成 Arco 重写并按职责分离：移除「编辑池治理字段」弹窗，primary_pool/risk_level/routing_priority/enabled 只读展示 + 「前往 Agent 池配置」跳转；编辑权迁移到 AgentPoolView——池配置弹窗新增主池/风险等级/路由优先级三字段，提交时以现有 agent_metadata 为基底合并三字段并经 `updateAdminAppMetadata`（PATCH /admin/apps/<id>）持久化，避免覆盖清空其余字段（历史实现；`AgentPoolView.vue` 已于 2026-10-24 池治理归一删除，编辑入口改为 `/admin/pool-governance?tab=agents`） |
 | **UX-3 资源运营补充上架/下架操作** | StoreMcpView.vue, store/mcp/ListView.vue, mcp-list-admin.spec.ts（新建）, mcp-list.spec.ts, storeOps.ts, execution-roadmap.md | ✅ 已完成 | Apps/Workflows 商店页已有上下架；**MCP** 补齐：store/mcp ListView 在 adminMode + `mcp:manage` 权限下卡片渲染上架/下架按钮（按 is_public 切换），经 `publishAdminMcp`/`unpublishAdminMcp`（POST /admin/mcp/{id}/publish\|unpublish）持久化并刷新列表；公共用户态（adminMode=false）零变化。**Tools** 为内置工具公共目录、无上下架对象，判定非目标；**Skills 后端无 is_public/发布接口（待后端先行，未伪造调用）** |
 | **UX-4 AdminWorkflowsView toggle-public 移到资源运营** | AdminWorkflowsView.vue, AdminWorkflowCard.vue, AdminWorkflowsView.spec.ts, execution-roadmap.md | ✅ 已完成（2026-10-24 已回收） | 编排页移除单卡片「公开切换（上架/下架）」按钮：共享卡片新增 `showVisibilityToggle` prop（默认 true，商店页零变化），编排页传 `false` 并删除 `handleTogglePublic` 与 `updateAdminWorkflow` 引用；上架/下架入口收敛到资源运营工作流商店页（StoreWorkflowsView，`@toggle-public` 绑定仅剩该处）。批量上架/下架、offline 等编排操作保留（roadmap 仅点名 toggle-public）；visibility 标签保留只读展示。**2026-10-24 复核**：用户端工作流广场早已下线，`StoreWorkflowsView` 的「上架」只写 `workflow.is_public` 且无任何读取点，属假开关；已删除该页面/菜单与 `Workflow.is_public` 写入链，工作流管理统一留在 `/admin/workflows` |
 | **UX-5 资源编排补充 CRUD** | AdminMcpView.vue, AdminSkillsView.vue, skills/CreateOrUpdateSkillModal.vue, mcp/ImportMcpModal.vue, execution-roadmap.md | ✅ 已完成 | **实测无开发量，修订原描述**：1) `AdminMcpView`（MCP管理）已是全 CRUD——创建/编辑（CreateOrUpdateMcpModal admin-mode）、删除（进入回收站）、上架/下架、URL/JSON/批量导入；2) `AdminSkillsView`（Skills管理）已是全 CRUD——创建/编辑（CreateOrUpdateSkillModal）、删除、启停、同步、catalog/zip/github/json 导入、版本历史；3) `AdminDatasetsView` **不存在**（router/views 均无；历史 archive 计划曾以 `space/datasets/ListView.vue` 作 admin 别名并明确移除冗余路由）。**修正后表述**：MCP/Skills 编排页具名副其实无需改动；datasets 管理页不在当前资源编排菜单（现有 `/admin/system-knowledge` 承担系统知识库管理）；如需「租户/项目级知识库管理」页属新能力规划（见 docs/prd/modules/02-knowledge-base.md），不归入 UX-5 |

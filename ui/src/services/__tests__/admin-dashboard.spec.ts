@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   listAdminApps: vi.fn(),
   listCustomerUsers: vi.fn(),
   listModels: vi.fn(),
-  getAgentPoolStats: vi.fn(),
+  listSubPoolDefinitions: vi.fn(),
   listAdminMcpProviders: vi.fn(),
   listAdminApiTools: vi.fn(),
   listAdminSkills: vi.fn(),
@@ -29,8 +29,8 @@ vi.mock('@/services/admin-customer-users', () => ({
 vi.mock('@/services/admin-model-pool', () => ({
   listModels: mocks.listModels,
 }))
-vi.mock('@/services/admin-agent-pool', () => ({
-  getAgentPoolStats: mocks.getAgentPoolStats,
+vi.mock('@/services/sub-pool-definition', () => ({
+  listSubPoolDefinitions: mocks.listSubPoolDefinitions,
 }))
 vi.mock('@/services/admin-mcp', () => ({
   listAdminMcpProviders: mocks.listAdminMcpProviders,
@@ -107,9 +107,9 @@ describe('admin dashboard service', () => {
     mocks.listModels
       .mockResolvedValueOnce(envelope({ ...paginator(30), list: [] }))
       .mockResolvedValueOnce(envelope({ ...paginator(22), list: [] }))
-    mocks.getAgentPoolStats.mockResolvedValueOnce(
-      envelope({ list: [{ total: 8, enabled: 6, healthy: 5 }] }),
-    )
+    mocks.listSubPoolDefinitions
+      .mockResolvedValueOnce(envelope({ ...paginator(8), list: [] }))
+      .mockResolvedValueOnce(envelope({ ...paginator(6), list: [] }))
     mocks.listAdminMcpProviders.mockResolvedValueOnce({
       ...paginator(7),
       list: [
@@ -196,7 +196,7 @@ describe('admin dashboard service', () => {
     expect(result.apps).toEqual({ total: 9, published: 3 })
     expect(result.users).toEqual({ total: 20, active: 15 })
     expect(result.models).toEqual({ total: 30, active: 22 })
-    expect(result.agentPool).toEqual({ total: 8, enabled: 6, healthy: 5 })
+    expect(result.agentPool).toEqual({ total: 8, enabled: 6 })
     expect(result.mcp).toEqual({ total: 7, published: 2 })
     expect(result.tools).toEqual({ total: 11 })
     expect(result.skills).toEqual({ total: 6, enabled: 2 })
@@ -228,13 +228,13 @@ describe('admin dashboard service', () => {
     expect(mocks.listAdminApps).not.toHaveBeenCalled()
     expect(mocks.listCustomerUsers).not.toHaveBeenCalled()
     expect(mocks.listModels).not.toHaveBeenCalled()
-    expect(mocks.getAgentPoolStats).not.toHaveBeenCalled()
+    expect(mocks.listSubPoolDefinitions).not.toHaveBeenCalled()
     expect(result).toMatchObject({
       workflows: { total: 0, published: 0, draft: 0 },
       apps: { total: 0, published: 0 },
       users: { total: 0, active: 0 },
       models: { total: 0, active: 0 },
-      agentPool: { total: 0, enabled: 0, healthy: 0 },
+      agentPool: { total: 0, enabled: 0 },
       mcp: { total: 0, published: 0 },
       tools: { total: 0 },
       skills: { total: 0, enabled: 0 },

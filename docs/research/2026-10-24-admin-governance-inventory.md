@@ -3,6 +3,7 @@
 > 状态：**审计快照，非权威**。结论来自代码检索 + 本机数据库实测（2026-10-24）。
 >
 > **执行结果（2026-10-24）**：本文点名的 4 处「配了不生效」已全部处置——成本策略页与 `cost_policy` 删除、工具治理审计死表删除并指向 `audit_log`、工具治理 3 个未消费字段删除、Agent 池路由字段收敛到 `App.agent_metadata`；执行细节见 [`2026-10-24-dead-wiring-and-unconsumed-cleanup.md`](../superpowers/plans/2026-10-24-dead-wiring-and-unconsumed-cleanup.md)。
+> **后续归一（2026-10-24）**：三个池治理入口已合并为 `/admin/pool-governance` 三页签；`agent_pool_config` 表与 `sub_pool_definition.default_enabled` 已由迁移 `o2b3c4d5e6f7` 删除，工具策略 `allowed_pools` 改为校验启用中的 Agent 池。本文第 3 节的字段清单是**归一前快照**，现状以 [01-agent-tool-pool.md](../prd/modules/01-agent-tool-pool.md) 为准。
 > 当前系统定位：暂不与外部平台/外部 Agent 交互，只使用 admin 配置的 Agent、应用、工具，最多调用可信第三方 API；`execute_code` 的免确认策略不在本次讨论范围。
 
 ---

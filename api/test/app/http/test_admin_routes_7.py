@@ -1,6 +1,6 @@
 """app.http.admin_routes_7 迁移端点单元测试。
 
-覆盖 admin_rbac_handler / admin_storage_handler / admin_agent_pool_handler /
+覆盖 admin_rbac_handler / admin_storage_handler /
 admin_sub_pool_handler / admin_customer_user_handler / admin_billing_plan_handler
 的 Quart async 端点（每个端点至少一个用例）。
 
@@ -107,20 +107,6 @@ def _migration_file():
         storage_backend="local",
         created_at=_dt.datetime(2026, 1, 1, 8, 0),
     )
-
-
-def _agent_pool():
-    return {
-        "id": str(uuid4()),
-        "app_id": str(uuid4()),
-        "enabled": True,
-        "health_status": "healthy",
-        "last_health_check_at": 1710000000,
-        "metadata": {},
-        "preset_prompt_summary": None,
-        "created_at": 1710000000,
-        "updated_at": 1710000000,
-    }
 
 
 def _sub_pool():
@@ -749,146 +735,6 @@ class TestAdminStorageRoutes:
         assert resp.status_code == 200
         assert payload["code"] == "success"
         assert payload["data"]["succeeded"] == 1
-
-
-class TestAdminAgentPoolRoutes:
-    def _setup(self, monkeypatch):
-        from internal.service.admin_agent_pool_service import AdminAgentPoolService
-
-        service = SimpleNamespace(
-            list_configs=lambda **kw: {
-                "list": [_agent_pool()],
-                "paginator": _paginator(kw.get("page", 1), kw.get("per_page", 20)),
-            },
-            create_config=lambda payload: _agent_pool(),
-            get_config=lambda config_id: _agent_pool(),
-            update_config=lambda config_id, payload: _agent_pool(),
-            delete_config=lambda config_id: None,
-            set_enabled=lambda config_id, enabled: _agent_pool(),
-            check_health=lambda config_id: _agent_pool(),
-            list_pool_stats=lambda: {"list": [{"total": 3, "enabled": 2, "healthy": 1}]},
-        )
-        monkeypatch.setattr(
-            support, "_get_service", lambda cls: service if cls is AdminAgentPoolService else None
-        )
-        return service
-
-    def test_list(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get("/admin/agent-pool?current_page=1&page_size=5")
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["code"] == "success"
-        assert len(payload["data"]["list"]) == 1
-        assert payload["data"]["paginator"]["page_size"] == 5
-
-    def test_create(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    "/admin/agent-pool", json={"app_id": str(uuid4())}
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["code"] == "success"
-
-    def test_list_stats(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get("/admin/agent-pool/stats")
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["code"] == "success"
-        assert payload["data"]["list"][0]["total"] == 3
-
-    def test_get(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(f"/admin/agent-pool/{uuid4()}")
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["code"] == "success"
-
-    def test_update(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.patch(
-                    f"/admin/agent-pool/{uuid4()}", json={"enabled": "false"}
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["code"] == "success"
-
-    def test_delete(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.delete(f"/admin/agent-pool/{uuid4()}")
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["message"] == "删除Agent池配置成功"
-
-    def test_set_status(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(
-                    f"/admin/agent-pool/{uuid4()}/status", json={"enabled": "true"}
-                )
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["code"] == "success"
-
-    def test_set_status_requires_enabled(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(f"/admin/agent-pool/{uuid4()}/status", json={})
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 400
-        assert payload["code"] == "validate_error"
-
-    def test_check_health(self, monkeypatch):
-        self._setup(monkeypatch)
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.post(f"/admin/agent-pool/{uuid4()}/health")
-                return resp, await resp.json
-
-        resp, payload = asyncio.run(_run())
-        assert resp.status_code == 200
-        assert payload["code"] == "success"
 
 
 class TestAdminSubPoolRoutes:

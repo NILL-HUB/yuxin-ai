@@ -99,9 +99,8 @@ def filter_candidates(
 class ToolInventory:
     """从 ToolSubPoolRegistry 读取可治理工具清单（架构 5.3 Phase 3）。
 
-    与 AgentInventory 之于 AgentSubPoolRegistry 的角色对称：作为子池注册表的轻量封装，
-    提供子池查询和归一化能力，供 ToolCandidateCollector 在收集候选时使用。
-    ToolInventory 不直接暴露给 Agent，只作为候选来源（架构 8.4.2）。
+    作为子池注册表的轻量封装，提供子池查询和归一化能力，供 ToolCandidateCollector
+    在收集候选时使用。ToolInventory 不直接暴露给 Agent，只作为候选来源（架构 8.4.2）。
     """
 
     def __init__(self, registry: ToolSubPoolRegistry | None = None):
@@ -126,16 +125,6 @@ class ToolInventory:
         避免硬编码子池名与 registry 定义脱节。
         """
         return self.registry.normalize_pool_name(name)
-
-    def is_pool_visible(self, name: str | None) -> bool:
-        """判断子池是否对普通用户可见（system_admin 子池默认不可见）。"""
-        pool = self.get_pool(name)
-        return pool.get("visible_to_user", True)
-
-    def is_pool_enabled(self, name: str | None) -> bool:
-        """判断子池是否启用。"""
-        pool = self.get_pool(name)
-        return pool.get("default_enabled", True)
 
 
 @inject

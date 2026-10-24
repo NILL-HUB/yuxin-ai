@@ -29,7 +29,7 @@ const summary = {
   apps: { total: 9, published: 3 },
   users: { total: 20, active: 15 },
   models: { total: 30, active: 22 },
-  agentPool: { total: 8, enabled: 6, healthy: 5 },
+  agentPool: { total: 8, enabled: 6 },
   mcp: { total: 7, published: 2 },
   tools: { total: 11 },
   skills: { total: 6, enabled: 2 },

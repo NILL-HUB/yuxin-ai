@@ -2,7 +2,7 @@ import { listAdminWorkflows } from '@/services/admin-workflows'
 import { listAdminApps } from '@/services/admin-apps'
 import { listCustomerUsers } from '@/services/admin-customer-users'
 import { listModels } from '@/services/admin-model-pool'
-import { getAgentPoolStats } from '@/services/admin-agent-pool'
+import { listSubPoolDefinitions } from '@/services/sub-pool-definition'
 import { listAdminMcpProviders } from '@/services/admin-mcp'
 import { listAdminApiTools } from '@/services/admin-tools'
 import { listAdminSkills } from '@/services/admin-skills'
@@ -24,7 +24,7 @@ export type AdminDashboardSummary = {
   apps: { total: number; published: number }
   users: { total: number; active: number }
   models: { total: number; active: number }
-  agentPool: { total: number; enabled: number; healthy: number }
+  agentPool: { total: number; enabled: number }
   mcp: { total: number; published: number }
   tools: { total: number }
   skills: { total: number; enabled: number }
@@ -60,7 +60,7 @@ const createEmptySummary = (): AdminDashboardSummary => ({
   apps: { total: 0, published: 0 },
   users: { total: 0, active: 0 },
   models: { total: 0, active: 0 },
-  agentPool: { total: 0, enabled: 0, healthy: 0 },
+  agentPool: { total: 0, enabled: 0 },
   mcp: { total: 0, published: 0 },
   tools: { total: 0 },
   skills: { total: 0, enabled: 0 },
@@ -127,7 +127,8 @@ export const getAdminDashboardSummary = async (
     usersActive,
     models,
     modelsActive,
-    agentPoolStats,
+    agentPoolTotal,
+    agentPoolEnabled,
     mcp,
     tools,
     skills,
@@ -160,7 +161,17 @@ export const getAdminDashboardSummary = async (
     guarded('model_pool:read', () =>
       listModels({ current_page: 1, page_size: 1, status: 'active' }),
     ),
-    guarded('agent_pool:read', () => getAgentPoolStats()),
+    guarded('agent_pool:read', () =>
+      listSubPoolDefinitions({ pool_type: 'agent', current_page: 1, page_size: 1 }),
+    ),
+    guarded('agent_pool:read', () =>
+      listSubPoolDefinitions({
+        pool_type: 'agent',
+        enabled: true,
+        current_page: 1,
+        page_size: 1,
+      }),
+    ),
     guarded('mcp:read', () => listAdminMcpProviders({ current_page: 1, page_size: 100 })),
     guarded('tool:read', () => listAdminApiTools({ current_page: 1, page_size: 1 })),
     guarded('skill:read', () => listAdminSkills({ current_page: 1, page_size: 100 })),
@@ -190,9 +201,6 @@ export const getAdminDashboardSummary = async (
 
   const modelTotal = pageTotal(readEnvelopeData<PaginatorData>(models))
   const modelActiveTotal = pageTotal(readEnvelopeData<PaginatorData>(modelsActive))
-  const agentPoolItem = readEnvelopeData<{
-    list?: Array<{ total?: number; enabled?: number; healthy?: number }>
-  }>(agentPoolStats)?.list?.[0]
   const storageData = readEnvelopeData<StorageOverviewData>(storage)
   const storageValues = Object.values(storageData?.stats ?? {}) as Array<{
     count?: number
@@ -220,9 +228,8 @@ export const getAdminDashboardSummary = async (
     active: modelActiveTotal,
   }
   summary.agentPool = {
-    total: Number(agentPoolItem?.total ?? 0),
-    enabled: Number(agentPoolItem?.enabled ?? 0),
-    healthy: Number(agentPoolItem?.healthy ?? 0),
+    total: pageTotal(readEnvelopeData<PaginatorData>(agentPoolTotal)),
+    enabled: pageTotal(readEnvelopeData<PaginatorData>(agentPoolEnabled)),
   }
   summary.mcp = {
     total: pageTotal(mcp),

@@ -586,7 +586,7 @@ onMounted(() => {
             <p class="mt-2 text-xs text-gray-400">
               {{ t('admin.apps.poolOwnershipHint') }}
               <router-link
-                :to="{ name: 'admin-agent-pool' }"
+                :to="{ path: '/admin/pool-governance', query: { tab: 'agents' } }"
                 class="font-medium text-blue-600 hover:underline"
                 >{{ t('admin.apps.goToAgentPool') }}</router-link
               >

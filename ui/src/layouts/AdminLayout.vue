@@ -55,6 +55,7 @@ type MenuItem = {
   label: string
   permission?: string
   permissions?: string[]
+  anyPermissions?: string[]
   roles?: string[]
 }
 
@@ -109,10 +110,8 @@ const menuGroups = computed(() => ([
     title: t('admin.adminLayout.menu.poolGovernance'),
     icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
     items: [
-      { to: '/admin/agent-pool', label: t('admin.adminLayout.menu.agentPool'), permission: 'agent_pool:read' },
+      { to: '/admin/pool-governance', label: t('admin.adminLayout.menu.poolGovernanceCenter'), anyPermissions: ['agent_pool:read', 'tool_governance:read'] },
       { to: '/admin/agents', label: t('admin.adminLayout.menu.agents'), permission: 'agent_pool:read' },
-      { to: '/admin/tool-governance', label: t('admin.adminLayout.menu.toolGovernance'), permission: 'tool_governance:read' },
-      { to: '/admin/sub-pool-definition', label: t('admin.adminLayout.menu.subPoolDef'), permission: 'agent_pool:read' },
       { to: '/admin/model-providers', label: t('admin.adminLayout.menu.modelProviders'), permission: 'model_provider:read' },
       { to: '/admin/models', label: t('admin.adminLayout.menu.models'), permission: 'model_pool:read' },
       { to: '/admin/public-ai-features', label: t('admin.adminLayout.menu.publicAIFeatures'), permission: 'public_ai_feature:read' },
@@ -176,7 +175,11 @@ const menuGroups = computed(() => ([
   },
 ] as MenuGroup[]).map(group => ({
   ...group,
-  items: group.items.filter((item) => (item.permissions ? adminStore.hasAllPermissions(item.permissions) : adminStore.hasPermission(item.permission || ''))),
+  items: group.items.filter((item) => {
+    if (item.anyPermissions?.length) return adminStore.hasAnyPermission(item.anyPermissions)
+    if (item.permissions) return adminStore.hasAllPermissions(item.permissions)
+    return adminStore.hasPermission(item.permission || '')
+  }),
 })).filter(group => group.items.length > 0))
 
 const adminDisplayName = computed(() => adminStore.admin.name || adminStore.admin.username || adminStore.admin.email || 'Admin')

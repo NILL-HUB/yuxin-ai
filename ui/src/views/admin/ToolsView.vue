@@ -579,9 +579,12 @@ onMounted(() => {
         <h1 class="text-2xl font-semibold text-slate-900">{{ t('admin.toolsAdmin.title') }}</h1>
         <p class="mt-1 text-sm text-slate-500">{{ t('admin.toolsAdmin.description') }}</p>
       </div>
-      <a href="/admin/tool-governance" class="text-sm font-semibold text-blue-600 hover:underline">
+      <router-link
+        :to="{ path: '/admin/pool-governance', query: { tab: 'tools' } }"
+        class="text-sm font-semibold text-blue-600 hover:underline"
+      >
         {{ t('admin.toolsAdmin.governanceLink') }}
-      </a>
+      </router-link>
     </header>
 
     <a-tabs v-model:active-key="activeTab" type="rounded" animation>

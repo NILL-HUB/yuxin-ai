@@ -475,10 +475,19 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['mcp:read'] },
             },
             {
+              path: 'pool-governance',
+              name: 'admin-pool-governance',
+              component: () => import('@/views/admin/PoolGovernanceView.vue'),
+              meta: {
+                adminRequired: true,
+                requiresAuth: true,
+                realm: 'admin',
+                anyPermissions: ['agent_pool:read', 'tool_governance:read'],
+              },
+            },
+            {
               path: 'agent-pool',
-              name: 'admin-agent-pool',
-              component: () => import('@/views/admin/AgentPoolView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['agent_pool:read'] },
+              redirect: { path: '/admin/pool-governance', query: { tab: 'agents' } },
             },
             {
               path: 'agents',
@@ -494,15 +503,11 @@ const router = createRouter({
             },
             {
               path: 'sub-pool-definition',
-              name: 'admin-sub-pool-definition',
-              component: () => import('@/views/admin/sub-pool-definition/index.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['agent_pool:read'] },
+              redirect: { path: '/admin/pool-governance', query: { tab: 'definitions' } },
             },
             {
               path: 'tool-governance',
-              name: 'admin-tool-governance',
-              component: () => import('@/views/admin/ToolGovernanceView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['tool_governance:read'] },
+              redirect: { path: '/admin/pool-governance', query: { tab: 'tools' } },
             },
             {
               path: 'models',
@@ -652,6 +657,7 @@ export const getAdminAuthGuardRedirect = ({
   adminPermissions = [],
   adminRoles = [],
   requiredPermissions,
+  anyPermissions,
   requiredRoles,
 }: {
   path: string
@@ -660,6 +666,7 @@ export const getAdminAuthGuardRedirect = ({
   adminPermissions?: string[]
   adminRoles?: string[]
   requiredPermissions?: string[]
+  anyPermissions?: string[]
   requiredRoles?: string[]
 }) => {
   if (routeName === 'admin-login') {
@@ -680,6 +687,12 @@ export const getAdminAuthGuardRedirect = ({
   if (requiredPermissions && requiredPermissions.length > 0) {
     const hasAll = requiredPermissions.every((permission) => adminPermissions.includes(permission))
     if (!hasAll) {
+      return { path: '/admin/errors/403' as const }
+    }
+  }
+  if (anyPermissions && anyPermissions.length > 0) {
+    const hasAny = anyPermissions.some((permission) => adminPermissions.includes(permission))
+    if (!hasAny) {
       return { path: '/admin/errors/403' as const }
     }
   }
@@ -722,6 +735,7 @@ router.beforeEach(async (to) => {
     adminPermissions: adminStore.admin.permissions,
     adminRoles: adminStore.admin.roles,
     requiredPermissions: to.meta?.permissions as string[] | undefined,
+    anyPermissions: to.meta?.anyPermissions as string[] | undefined,
     requiredRoles: to.meta?.roles as string[] | undefined,
   })
 

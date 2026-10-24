@@ -679,10 +679,8 @@ def _admin_route_permission(method: str, path: str) -> str | None:
     if _admin_match(segments, ("admin", "sandbox")):
         return "sandbox:read" if method == "GET" else "sandbox:update"
 
-    # 模型池治理之外的池治理。
-    if _admin_match(segments, ("admin", "agent-pool")) or _admin_match(
-        segments, ("admin", "sub-pool-definitions")
-    ):
+    # 池定义（Agent/Tool 子池字典）。
+    if _admin_match(segments, ("admin", "sub-pool-definitions")):
         return "agent_pool:read" if method == "GET" else "agent_pool:manage"
     if _admin_match(segments, ("admin", "tool-governance")):
         return "tool_governance:read" if method == "GET" else "tool_governance:manage"

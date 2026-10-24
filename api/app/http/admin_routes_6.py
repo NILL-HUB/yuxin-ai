@@ -612,9 +612,12 @@ def register_routes(quart_app):
         )
 
         payload = await request.get_json(force=True, silent=True) or {}
-        result = await a._to_thread(
-            a._get_service(AdminToolGovernanceService).create_policy, payload
-        )
+        try:
+            result = await a._to_thread(
+                a._get_service(AdminToolGovernanceService).create_policy, payload
+            )
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
         resp = AdminToolGovernancePolicyResp()
         return a._ok(resp.dump(result))
 
@@ -645,9 +648,12 @@ def register_routes(quart_app):
         )
 
         payload = await request.get_json(force=True, silent=True) or {}
-        result = await a._to_thread(
-            a._get_service(AdminToolGovernanceService).update_policy, policy_id, payload
-        )
+        try:
+            result = await a._to_thread(
+                a._get_service(AdminToolGovernanceService).update_policy, policy_id, payload
+            )
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
         resp = AdminToolGovernancePolicyResp()
         return a._ok(resp.dump(result))
 

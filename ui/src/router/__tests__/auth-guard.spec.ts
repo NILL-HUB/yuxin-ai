@@ -220,6 +220,30 @@ describe('getAdminAuthGuardRedirect', () => {
       }),
     ).toEqual({ path: '/admin/errors/403' })
   })
+
+  it('allows any-of access when one of anyPermissions is present', () => {
+    expect(
+      getAdminAuthGuardRedirect({
+        path: '/admin/pool-governance',
+        routeName: 'admin-pool-governance',
+        isAdminLoggedIn: true,
+        anyPermissions: ['agent_pool:read', 'tool_governance:read'],
+        adminPermissions: ['tool_governance:read'],
+      }),
+    ).toBeNull()
+  })
+
+  it('returns 403 when none of anyPermissions is present', () => {
+    expect(
+      getAdminAuthGuardRedirect({
+        path: '/admin/pool-governance',
+        routeName: 'admin-pool-governance',
+        isAdminLoggedIn: true,
+        anyPermissions: ['agent_pool:read', 'tool_governance:read'],
+        adminPermissions: ['app:read'],
+      }),
+    ).toEqual({ path: '/admin/errors/403' })
+  })
 })
 
 describe('router', () => {

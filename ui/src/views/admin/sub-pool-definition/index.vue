@@ -18,6 +18,8 @@ import { getAgentAvatarStyle, getAgentAvatarText } from '@/utils/admin-agent-dis
 import AppPagination from '@/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
+
 const { t } = useI18n()
 
 const POOL_TYPE_OPTIONS = computed(() => [
@@ -54,11 +56,12 @@ const form = ref({
   label: '',
   description: '',
   visible_to_user: true,
-  default_enabled: false,
   default_capabilities: [] as string[],
   task_keywords: [] as string[],
   sort_order: 0,
 })
+
+const isToolPool = computed(() => form.value.pool_type === 'tool')
 
 const loadList = async () => {
   loading.value = true
@@ -103,7 +106,6 @@ const openCreate = () => {
     label: '',
     description: '',
     visible_to_user: true,
-    default_enabled: false,
     default_capabilities: [],
     task_keywords: [],
     sort_order: 0,
@@ -120,7 +122,6 @@ const openEdit = (item: SubPoolDefinition) => {
     label: item.label,
     description: item.description || '',
     visible_to_user: item.visible_to_user,
-    default_enabled: item.default_enabled,
     default_capabilities: [...(item.default_capabilities || [])],
     task_keywords: [...(item.task_keywords || [])],
     sort_order: item.sort_order,
@@ -145,7 +146,6 @@ const submit = async () => {
       label: form.value.label,
       description: form.value.description,
       visible_to_user: form.value.visible_to_user,
-      default_enabled: form.value.default_enabled,
       default_capabilities: form.value.default_capabilities,
       task_keywords: form.value.task_keywords,
       sort_order: form.value.sort_order,
@@ -211,7 +211,6 @@ const columns = computed(() => [
   { title: t('admin.agentPool.subPoolLabel'), slotName: 'label', width: 140 },
   { title: t('admin.agentPool.subPoolDesc'), slotName: 'desc' },
   { title: t('admin.agentPool.subPoolVisible'), slotName: 'visible', width: 100 },
-  { title: t('admin.agentPool.subPoolDefaultEnabled'), slotName: 'defaultEnabled', width: 110 },
   { title: t('admin.agentPool.keywordCount'), slotName: 'keywords', width: 110 },
   { title: t('admin.agentPool.subPoolSortOrder'), slotName: 'sort', width: 90 },
   { title: t('admin.agentPool.status'), slotName: 'status', width: 100 },
@@ -224,11 +223,11 @@ onMounted(loadList)
 <template>
   <section class="space-y-6">
     <header class="flex flex-wrap items-start justify-between gap-3">
-      <div>
+      <div v-if="!props.embedded">
         <h1 class="text-2xl font-semibold text-slate-900">{{ t('admin.agentPool.subPoolTitle') }}</h1>
         <p class="mt-1 text-sm text-slate-500">{{ t('admin.agentPool.subPoolDescription') }}</p>
       </div>
-      <a-button type="primary" @click="openCreate">
+      <a-button type="primary" class="ml-auto" @click="openCreate">
         <template #icon><icon-plus /></template>
         {{ t('admin.agentPool.subPoolCreate') }}
       </a-button>
@@ -319,16 +318,12 @@ onMounted(loadList)
                 <span v-else class="text-slate-300">-</span>
               </td>
               <td class="p-3">
-                <a-tag :color="item.visible_to_user ? 'green' : 'gray'" size="small">
+                <a-tag v-if="item.pool_type !== 'tool'" :color="item.visible_to_user ? 'green' : 'gray'" size="small">
                   {{ item.visible_to_user ? t('common.yes') : t('common.no') }}
                 </a-tag>
+                <span v-else class="text-slate-300">-</span>
               </td>
-              <td class="p-3">
-                <a-tag :color="item.default_enabled ? 'green' : 'gray'" size="small">
-                  {{ item.default_enabled ? t('common.yes') : t('common.no') }}
-                </a-tag>
-              </td>
-              <td class="p-3 text-slate-600">{{ item.task_keywords?.length || 0 }}</td>
+              <td class="p-3 text-slate-600">{{ item.pool_type === 'tool' ? '-' : (item.task_keywords?.length || 0) }}</td>
               <td class="p-3 text-slate-600">{{ item.sort_order }}</td>
               <td class="p-3">
                 <a-tag :color="item.enabled ? 'green' : 'red'" size="small">
@@ -404,18 +399,20 @@ onMounted(loadList)
         <a-form-item :label="t('admin.agentPool.subPoolDesc')" field="description">
           <a-textarea v-model="form.description" :placeholder="t('admin.agentPool.subPoolDescPlaceholder')" :auto-size="{ minRows: 2, maxRows: 4 }" allow-clear />
         </a-form-item>
-        <a-form-item :label="t('admin.agentPool.subPoolVisible')" field="visible_to_user">
+        <a-alert v-if="isToolPool" class="mb-4" type="info">
+          {{ t('admin.agentPool.subPoolToolFieldHint') }}
+        </a-alert>
+        <a-form-item v-if="!isToolPool" :label="t('admin.agentPool.subPoolVisible')" field="visible_to_user">
           <a-switch v-model="form.visible_to_user" />
         </a-form-item>
-        <a-form-item :label="t('admin.agentPool.subPoolDefaultEnabled')" field="default_enabled">
-          <a-switch v-model="form.default_enabled" />
-        </a-form-item>
-        <a-form-item :label="t('admin.agentPool.subPoolCapabilities')" field="default_capabilities">
-          <a-input-tag v-model="form.default_capabilities" :placeholder="t('admin.agentPool.capabilitiesPlaceholder')" allow-clear />
-        </a-form-item>
-        <a-form-item :label="t('admin.agentPool.subPoolKeywords')" field="task_keywords">
-          <a-input-tag v-model="form.task_keywords" :placeholder="t('admin.agentPool.keywordsPlaceholder')" allow-clear />
-        </a-form-item>
+        <template v-if="!isToolPool">
+          <a-form-item :label="t('admin.agentPool.subPoolCapabilities')" field="default_capabilities">
+            <a-input-tag v-model="form.default_capabilities" :placeholder="t('admin.agentPool.capabilitiesPlaceholder')" allow-clear />
+          </a-form-item>
+          <a-form-item :label="t('admin.agentPool.subPoolKeywords')" field="task_keywords">
+            <a-input-tag v-model="form.task_keywords" :placeholder="t('admin.agentPool.keywordsPlaceholder')" allow-clear />
+          </a-form-item>
+        </template>
         <a-form-item :label="t('admin.agentPool.subPoolSortOrder')" field="sort_order">
           <a-input-number v-model="form.sort_order" :min="0" :step="1" />
         </a-form-item>

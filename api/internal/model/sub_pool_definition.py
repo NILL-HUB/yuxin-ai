@@ -38,7 +38,6 @@ class SubPoolDefinition(Base):
     label = Column(String(128), nullable=False, server_default=text("''"))
     description = Column(Text, nullable=False, server_default=text("''"))
     visible_to_user = Column(Boolean, nullable=False, server_default=text("true"))
-    default_enabled = Column(Boolean, nullable=False, server_default=text("true"))
     default_capabilities = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     task_keywords = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     is_system = Column(Boolean, nullable=False, server_default=text("false"))

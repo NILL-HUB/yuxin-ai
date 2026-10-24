@@ -85,7 +85,6 @@ class AdminSubPoolService:
             label=payload.get("label") or name,
             description=payload.get("description") or "",
             visible_to_user=self._parse_bool(payload.get("visible_to_user"), True),
-            default_enabled=self._parse_bool(payload.get("default_enabled"), True),
             default_capabilities=payload.get("default_capabilities") or [],
             task_keywords=payload.get("task_keywords") or [],
             is_system=False,
@@ -105,8 +104,6 @@ class AdminSubPoolService:
             definition.description = payload["description"] or ""
         if "visible_to_user" in payload:
             definition.visible_to_user = self._parse_bool(payload["visible_to_user"], definition.visible_to_user)
-        if "default_enabled" in payload:
-            definition.default_enabled = self._parse_bool(payload["default_enabled"], definition.default_enabled)
         if "default_capabilities" in payload:
             definition.default_capabilities = payload["default_capabilities"] or []
         if "task_keywords" in payload:
@@ -169,7 +166,6 @@ class AdminSubPoolService:
             "label": d.label,
             "description": d.description or "",
             "visible_to_user": bool(d.visible_to_user),
-            "default_enabled": bool(d.default_enabled),
             "default_capabilities": list(d.default_capabilities or []),
             "task_keywords": list(d.task_keywords or []),
             "is_system": bool(d.is_system),

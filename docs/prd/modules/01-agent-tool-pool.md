@@ -22,7 +22,7 @@
 
 因此目标架构必须把“完整池”变成“本次任务可见子集”。编排层与执行器只在受控子集中做选择，而不是直接访问全量池。
 
-> **实现备注**：真实实现中，动态子集归集由 `agent_pool_service.py` 承载——`AgentCandidateCollector`（候选收集）、`AgentPolicyFilter`（策略过滤）、`AgentRanker`（排序）、`CrossPoolAgentSubsetBuilder`（跨子池子集构建）均已实现；候选来源**已纳入 forked（含 draft 状态）Apps**（`agent_pool_service.py` `collect()`，`allow_draft=True`）。`AgentSubPoolRegistry`（`internal/entity/agent_pool_entity.py`）与 `AgentInventory`（`internal/service/agent_pool_aggregate_service.py`）**已作为独立实现落地**；仅 `AgentRouter` 未作为独立类存在——真实链路以"子池定义（`sub_pool_definition`）+ 候选收集/过滤/排序/裁剪"为骨架。
+> **实现备注**：真实实现中，动态子集归集由 `agent_pool_service.py` 承载——`AgentCandidateCollector`（候选收集）、`AgentPolicyFilter`（策略过滤）、`AgentRanker`（排序）、`CrossPoolAgentSubsetBuilder`（跨子池子集构建）均已实现；候选来源**已纳入 forked（含 draft 状态）Apps**（`agent_pool_service.py` `collect()`，`allow_draft=True`）。`AgentSubPoolRegistry`（`internal/entity/agent_pool_entity.py`）已落地；**不存在独立的 `AgentInventory` / `AgentPoolConfig` 实体**——池名与启停以 `sub_pool_definition` 为唯一字典，Agent 路由/风险/成本/优先级以 `App.agent_metadata` 为唯一事实源，管理端入口统一为 `/admin/pool-governance` 三个页签（池定义 / Agent 路由 / 工具策略）。仅 `AgentRouter` 未作为独立类存在——真实链路以"子池定义（`sub_pool_definition`）+ 候选收集/过滤/排序/裁剪"为骨架。
 
 ### 8.2 Agent 多子池归集流程
 
@@ -40,7 +40,7 @@ Conductor / Orchestrator / ExecutionCoordinatorService（编排决策层）
 
 #### 8.2.1 Agent 子池注册与管理
 
-编排层按子池元数据（`sub_pool_definition` 表，字段为 `pool_type`/`name`/`label`/`description`/`visible_to_user`/`default_enabled`/`default_capabilities`/`task_keywords`/`is_system`/`sort_order`/`enabled`）与任务信号选取子池范围，而不是先经独立 `AgentSubPoolRegistry` 归集再路由。
+编排层按子池元数据（`sub_pool_definition` 表，字段为 `pool_type`/`name`/`label`/`description`/`visible_to_user`/`default_capabilities`/`task_keywords`/`is_system`/`sort_order`/`enabled`）与任务信号选取子池范围，而不是先经独立 `AgentSubPoolRegistry` 归集再路由。`default_enabled` 已删除：它没有运行时读取点，池是否参与路由只看 `enabled` 与 `App.agent_metadata.enabled`。
 
 管理多个 Agent 子池，而不是把所有 Agent 放进一个无差别大池。示例子池：
 
@@ -55,9 +55,16 @@ Conductor / Orchestrator / ExecutionCoordinatorService（编排决策层）
 
 子池命中由编排层（Conductor 的 `agent_pool` 字段 / 旧链路 `PoolIntentResolver` 的输出）或 `AgentCandidateCollector.collect_by_pools` 的任务信号决定。一个需求可以命中多个子池，例如"P 图 + 写代码"同时命中 office 和 coding。
 
-#### 8.2.2 AgentInventory
+#### 8.2.2 池定义与 Agent 路由事实源
 
-AgentInventory 负责从相关子池读取可治理 Agent 清单（作为候选收集的数据视图），来源包括：
+池治理只有两份事实源，不存在第三份台账：
+
+| 层 | 承载 | 说明 |
+| --- | --- | --- |
+| 池定义 | `sub_pool_definition` | 池名、显示名、描述、类型（agent/tool）、启停、排序；Agent 池额外承载 `visible_to_user` / `default_capabilities` / `task_keywords`。Tool 池当前只使用名称、描述与启停。 |
+| Agent 路由 | `App.agent_metadata`（JSONB） | `primary_pool` / `secondary_pools` / `capabilities` / `task_types` / `risk_level` / `cost_level` / `routing_priority` / `model_tier` / `enabled` 等；候选收集、策略过滤与排序只读这一份。 |
+
+候选来源由 `AgentCandidateCollector` 在收集阶段确定，不再抽象为独立的 `AgentInventory` 类：
 
 - public App。
 - 本人自建 App（`App.account_id = 当前账号`）。
@@ -69,7 +76,7 @@ AgentInventory 负责从相关子池读取可治理 Agent 清单（作为候选�
 
 > 管理员在配置中心创建的 App 其 `account_id` 为 `NULL`（平台级资源，见迁移 `e0a1b2c3d4e5`），因此**只在 `is_public=True` 时**才作为候选被收集，不会因"管理员创建"而自动进入某个账号的候选集。
 
-它不直接暴露给模型，只作为候选来源。
+候选不直接暴露给模型，只作为受控子集的来源。
 
 #### 8.2.3 AgentCandidateCollector
 
@@ -448,7 +455,7 @@ BudgetAndRiskPolicy
 | latency_p95 | P95 延迟 | 毫秒 |
 | preset_prompt | Agent 预设提示词 | 存储在 AppConfig.preset_prompt，定义 Agent 的角色、行为规范和输出要求 |
 
-> **prompt 字段说明**：Agent 的提示词不在 AgentPoolConfig 表中，而在 AppConfig.preset_prompt 字段（Text 类型）。运行时由 app_service.py 组装到 AGENT_SYSTEM_PROMPT_TEMPLATE 模板中。池治理页面不直接编辑 prompt，但应展示 prompt 摘要供管理员理解 Agent 定位。
+> **prompt 字段说明**：Agent 的提示词不在池表中，而在 AppConfig.preset_prompt 字段（Text 类型）。运行时由 app_service.py 组装到 AGENT_SYSTEM_PROMPT_TEMPLATE 模板中。池治理页面不直接编辑 prompt，但应展示 prompt 摘要供管理员理解 Agent 定位。
 
 ### 9.2 Agent 子池设计
 
@@ -477,8 +484,8 @@ internal_admin 子池默认只对管理员和系统内部流程开放，不参�
 > （`AdminAgentExecutionService.run`）与同一套板块动作注册表。它仍属**管理端链路**，
 > 按 `admin_user_id` 隔离，**不进入**用户端候选收集（`AgentCandidateCollector`）。
 >
-> 另注：P2 的**预置 Agent 不落 Agent 池**——池成员是用户端 `app`（`agent_pool_config.app_id`
-> 非空）且无授权字段，而治理 Agent 的授权（`granted_permissions` / `automation_policy`）
+> 另注：P2 的**预置 Agent 不落 Agent 池**——池成员是用户端 `app`（路由信息在 `App.agent_metadata`）
+> 且无授权字段，而治理 Agent 的授权（`granted_permissions` / `automation_policy`）
 > 挂在 `admin_agent` 表；塞进池只能伪造 `app` 行，正好落进用户端候选域。故预置落
 > `admin_agent`（`builtin_key` 幂等键），池继续只做用户端 App 的候选/可见性路由。
 
@@ -1180,23 +1187,28 @@ Agent 执行时不装载完整工具子池集合，而是：
 
 #### 10.5.1 Agent 池治理打通
 
-**问题**：AgentPoolConfig 表存储了 App 的路由元数据（primary_pool/secondary_pools/risk_level/model_tier/routing_priority），但 AgentCandidateCollector 直接查 App 表，不读 AgentPoolConfig。
-
-**打通方案**：Agent 路由元数据统一由 `App.agent_metadata`（JSONB）承载，`AgentCandidateCollector` 在收集候选时读取。
+**现状**：Agent 路由元数据统一由 `App.agent_metadata`（JSONB）承载，`AgentCandidateCollector` 在收集候选时直接读取；`agent_pool_config` 台账已删除（迁移 `o2b3c4d5e6f7`），不再存在"配置写在一张表、运行时读另一张表"的错位。
 
 ```text
 AgentCandidateCollector.collect(account_id)
-  → 查询 App 表（public + own）              [底座已有]
-  → outerjoin AgentPoolConfig ON app_id      [底座已有]
+  → 查询 App 表（public + own + forked）      [底座已有]
   → 读取 App.agent_metadata 中的
-    primary_pool / secondary_pools / risk_level / model_tier / routing_priority
-  → 合并到 Agent 元数据中
-  → AgentPolicyFilter 按这些字段做过滤       [底座已有]
+    primary_pool / secondary_pools / risk_level / model_tier / cost_level / routing_priority
+  → 合并到候选 metadata
+  → AgentPolicyFilter 按这些字段做过滤         [底座已有]
 ```
 
-AgentPoolConfig 不存在时降级为 `_DEFAULT_POOL_CONFIG = {}`（空配置，仅保留 `enabled` / `health_status` 默认值）。
+`agent_metadata` 缺失或字段非法时由 `normalize_agent_metadata` 归一化（`primary_pool=general`、`risk_level=safe`、`model_tier=standard`、`routing_priority=50`）；不存在单独的池配置降级路径。
 
-> **历史注记**：早期版本称需"新增 LEFT JOIN 打通"并降级为 `primary_pool=general, risk_level=safe, model_tier=standard`——这些字段已由迁移 `i4d5e6f7a8b9` 从 `agent_pool_config` 表移除并迁至 `App.agent_metadata`，JOIN 与降级逻辑均已是底座现状。
+管理端三层职责与入口：
+
+| 页面（`/admin/pool-governance?tab=...`） | 唯一承载 | 回答的问题 |
+| --- | --- | --- |
+| `definitions` | `sub_pool_definition` | 有哪些池？关键词/能力标签是什么？ |
+| `agents` | `App.agent_metadata` | 每个应用属于哪个池、风险/成本/优先级是什么？ |
+| `tools` | `tool_governance_policy` | 单个工具是否启用、是否必须确认、允许哪些 Agent 池使用？ |
+
+旧入口 `/admin/agent-pool`、`/admin/sub-pool-definition`、`/admin/tool-governance` 仅保留前端 redirect，不再有独立的池配置 CRUD 或健康检查接口。
 
 #### 10.5.2 工具治理打通
 
@@ -1222,9 +1234,9 @@ return tools  ← 【天然治理注入点】当前直接返回裸 BaseTool 列�
 **注入方案**：
 
 ```text
-AppService._build_runtime_tools_for_config(config)  [底座已有，静态方法]
+AppRuntimeService.build_runtime_tools_for_config(config)  [底座已有，实例方法]
   → 构建 BaseTool 列表（6 类工具按固定顺序）         [底座已有]
-  → 【新增】RuntimeToolGovernanceGate.apply(tools, account, app_id)
+  → RuntimeToolGovernanceGate.apply(tools, account, app_id)  [已接线]
       │
       ├─ 1. 为每个 BaseTool 解析 RuntimeToolDescriptor
       │     - 从 BaseTool.metadata 或 name 反解析 source_type / tool_id
@@ -1247,11 +1259,19 @@ AppService._build_runtime_tools_for_config(config)  [底座已有，静态方法
 ```
 
 **关键约束**：
-1. **静态方法注入策略**：`_build_runtime_tools_for_config` 是静态方法，治理服务通过参数传入或改为实例方法。建议增加可选参数 `governance_gate: RuntimeToolGovernanceGate | None = None`，向后兼容
+1. **注入位置**：治理门由 `AppRuntimeService.build_runtime_tools_for_config` 的可选参数 `governance_gate` 传入；`AppService._build_runtime_tools_for_config` 静态方法已不存在，勿再引用旧名
 2. **ToolPolicyFilter 是同步阻塞的**，在工具挂载前完成，不阻塞 SSE 流
 3. **过滤结果记录到路由日志**：哪些工具被过滤、过滤原因、组合工具成员链路
 4. **组合工具特殊处理**：workflow/agent_binding 先调 CompositeToolResolver 解析成员，再计算有效风险等级，避免对组合工具"裸挂载"
 5. **agent_binding 公开 App 不展开**：A2A 黑盒，治理只在 app_id 层级，ToolPolicyFilter 直接按 `agent_binding:{app_id}` 查询策略
+
+**管理端配置面（2026-10-24 归一）**：
+
+- 入口收敛为 `/admin/pool-governance?tab=tools`，表单字段包含 `tool_id` / 风险等级 / 是否启用 / **是否需要人工确认** / **allowed_pools** / 描述。
+- 新建策略默认 `require_confirmation=true`（API 显式传 `false` 仍可关闭），避免"新建即免确认"的默认放行。
+- `allowed_pools` 必须是 `sub_pool_definition` 中 `pool_type='agent'` 且 `enabled=true` 的池名；空列表表示不限制。
+- 治理上下文由 `GovernanceModeResolver.build_governance_context(app_id)` 注入 `agent_pool`（取自 `App.agent_metadata.primary_pool`，失败降级 `general`），因此 `allowed_pools` 在开启 block 模式后才会真正参与过滤。
+- 当前生产开关组合为 observe-only：策略只审计、不阻断；页面顶部有明确提示，不会自动切到 block 模式。
 
 #### 10.5.3 治理策略的运行时读取路径
 

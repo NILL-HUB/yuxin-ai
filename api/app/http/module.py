@@ -46,10 +46,6 @@ from internal.service.agent_pool_service import (
     AgentPolicyFilter,
     AgentRanker,
 )
-from internal.service.agent_pool_aggregate_service import (
-    AgentPoolService,
-    AgentInventory,
-)
 from internal.service.tool_inventory_service import (
     CrossPoolToolSubsetBuilder,
     ToolCandidateCollector,
@@ -172,9 +168,6 @@ class ExtensionModule(Module):
         binder.bind(AgentPolicyFilter, to=AgentPolicyFilter)
         binder.bind(AgentRanker, to=AgentRanker)
         binder.bind(CrossPoolAgentSubsetBuilder, to=CrossPoolAgentSubsetBuilder)
-
-        binder.bind(AgentInventory, to=AgentInventory)
-        binder.bind(AgentPoolService, to=AgentPoolService)
 
         # 注册工具池治理层依赖（激活 L4 子集构建器）
         binder.bind(ToolSubPoolRegistry, to=ToolSubPoolRegistry)

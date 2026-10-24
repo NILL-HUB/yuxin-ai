@@ -255,7 +255,7 @@
 
 | 偏离点 | 现状问题 | 修正方向 |
 | --- | --- | --- |
-| AgentPoolConfig 是孤岛 | AgentCandidateCollector 不读 AgentPoolConfig | AgentPoolConfig 改为 App 的路由元数据扩展，AgentCandidateCollector 读取做过滤 |
+| AgentPoolConfig 孤岛（已消除） | 历史表 `agent_pool_config` 与运行时读取的 `App.agent_metadata` 各存一份，配置易分叉 | 该表已删除（迁移 `o2b3c4d5e6f7`）；Agent 路由唯一事实源为 `App.agent_metadata`，池名唯一来源为 `sub_pool_definition`，管理端统一入口 `/admin/pool-governance` |
 | ToolGovernancePolicy 是孤岛 | 运行时不读治理策略 | 在 RuntimeToolMountService 挂载工具前注入 ToolPolicyFilter 校验 |
 | 工具来源类型不完整 | ToolSourceType 仅 4 种，workflow/skill/agent_binding 绕开 | 扩展 ToolSourceType，所有可被调用的资源都纳入 |
 | 池治理与运行时两套体系 | 治理表自循环，运行时走 AppConfig 绕开 | 统一入口：AppConfig 绑定的工具经 ToolPolicyFilter 过滤后挂载 |
@@ -309,8 +309,7 @@
 │ 3. Agent 多子池动态归集层                                    │
 │ AgentPoolService                                             │
 │ - AgentSubPoolRegistry 管理编程、办公、数据、研究等子池          │
-│ - AgentInventory 从相关子池读取可治理 Agent                    │
-│ - AgentCandidateCollector 在每个相关子池内召回候选 Agent        │
+│ - AgentCandidateCollector 从 public/own/forked App 召回候选     │
 │ - AgentPolicyFilter 按用户权限、可见性、风险、成本过滤           │
 │ - AgentRanker 按能力、质量、延迟、成本、历史成功率排序            │
 │ - CrossPoolAgentSubsetBuilder 形成跨子池 Agent 子集             │
@@ -379,8 +378,7 @@
 | ConductorService | 指挥官决策层，单次 LLM 输出完整编排计划（意图+复杂度+拆解+执行模式） | Phase 1 |
 | PromptSyncService | Prompt 模板管理，YAML→DB 单向同步，admin 后台可编辑 | Phase 1 |
 | AgentSubPoolRegistry | 管理编程、办公、数据、研究、图像等 Agent 子池 | Phase 2 |
-| AgentInventory | 从相关 Agent 子池读取可治理 Agent 及元数据 | Phase 2 |
-| AgentCandidateCollector | 根据任务从相关 Agent 子池分别召回候选 Agent | Phase 2 |
+| AgentCandidateCollector | 根据任务从 public/own/forked App 召回候选 Agent | Phase 2 |
 | AgentPolicyFilter | 根据用户权限、Agent 可见性、风险、成本过滤候选 | Phase 2 |
 | AgentRanker | 根据能力匹配、质量、延迟、成本、成功率排序 | Phase 2 |
 | CrossPoolAgentSubsetBuilder | 合并多个子池候选，生成本次任务可用 Agent 子集 | Phase 2 |

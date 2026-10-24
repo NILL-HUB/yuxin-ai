@@ -6,13 +6,7 @@ from injector import inject
 from internal.entity.agent_entity import AgentRiskLevel, normalize_agent_metadata
 from internal.entity.app_entity import AppStatus
 from internal.extension.database_extension import db
-from internal.model.agent_pool_entity import AgentPoolConfig
 from internal.model.app import App
-
-
-# AgentPoolConfig 不存在时的降级默认值，保证无配置记录的 App 也能被收集
-# 路由字段已统一由 agent_metadata 承载，此处仅保留部署/健康相关字段
-_DEFAULT_POOL_CONFIG: dict[str, object] = {}
 
 
 BUILTIN_AGENT_CANDIDATES = [
@@ -75,26 +69,22 @@ class AgentCandidateCollector:
     def _collect_app_candidates(self, account_id: UUID) -> list[dict[str, object]]:
         candidates: list[dict[str, object]] = []
         seen_app_ids: set = set()
-        public_rows = (
-            self.session.query(App, AgentPoolConfig)
-            .outerjoin(AgentPoolConfig, AgentPoolConfig.app_id == App.id)
+        public_apps = (
+            self.session.query(App)
             .filter(App.is_public == True, App.status == AppStatus.PUBLISHED.value)
             .order_by(App.created_at.desc())
             .all()
         )
-        for row in public_rows:
-            app, pool_config = self._unpack_app_row(row)
-            self._append_app_candidate(candidates, seen_app_ids, app, "public", pool_config)
-        own_rows = (
-            self.session.query(App, AgentPoolConfig)
-            .outerjoin(AgentPoolConfig, AgentPoolConfig.app_id == App.id)
+        for app in public_apps:
+            self._append_app_candidate(candidates, seen_app_ids, app, "public")
+        own_apps = (
+            self.session.query(App)
             .filter(App.account_id == account_id, App.status == AppStatus.PUBLISHED.value)
             .order_by(App.created_at.desc())
             .all()
         )
-        for row in own_rows:
-            app, pool_config = self._unpack_app_row(row)
-            self._append_app_candidate(candidates, seen_app_ids, app, "own", pool_config)
+        for app in own_apps:
+            self._append_app_candidate(candidates, seen_app_ids, app, "own")
         # 从应用商店添加（fork）的应用：草稿态也可作为 Agent 候选（按草稿配置可执行）
         forked_apps = (
             self.session.query(App)
@@ -104,39 +94,9 @@ class AgentCandidateCollector:
         )
         for app in forked_apps:
             self._append_app_candidate(
-                candidates, seen_app_ids, app, "forked", None, allow_draft=True
+                candidates, seen_app_ids, app, "forked", allow_draft=True
             )
         return candidates
-
-    @staticmethod
-    def _unpack_app_row(row) -> tuple[App, AgentPoolConfig | None]:
-        """从 query(App, AgentPoolConfig).outerjoin(...).all() 的结果中拆出 App 和 AgentPoolConfig。
-
-        SQLAlchemy 1.4+ 的 query(App, AgentPoolConfig).all() 返回 Row 对象，
-        Row 既不是 tuple 也不是 list，但支持索引访问和 _mapping 属性。
-        测试 stub 可能直接返回 App 对象，此时降级为 (app, None)。
-        """
-        # SQLAlchemy Row 对象（支持索引访问）
-        if hasattr(row, "_mapping") or isinstance(row, tuple):
-            app = row[0]
-            pool_config = row[1] if len(row) > 1 else None
-            return app, pool_config
-        # 测试 stub 直接返回 App 对象
-        return row, None
-
-    @staticmethod
-    def _normalize_pool_config(config: AgentPoolConfig | None) -> dict[str, object]:
-        """把 AgentPoolConfig ORM 对象归一化为 dict；记录不存在时降级为默认值。
-
-        路由字段（primary_pool/secondary_pools/risk_level/model_tier/model_id/routing_priority）
-        已统一由 agent_metadata 承载，此处不再输出。AgentPoolConfig 仅保留部署/健康元数据。
-        """
-        if config is None:
-            return dict(_DEFAULT_POOL_CONFIG)
-        return {
-            "enabled": bool(config.enabled),
-            "health_status": config.health_status,
-        }
 
     def collect_by_pools(
         self, account_id: UUID, pools: list[str], *, query: str = ""
@@ -241,7 +201,6 @@ class AgentCandidateCollector:
         seen_app_ids: set,
         app: App | None,
         source_scope: str,
-        pool_config: AgentPoolConfig | None = None,
         allow_draft: bool = False,
     ) -> None:
         if app is None or app.id in seen_app_ids:
@@ -251,29 +210,25 @@ class AgentCandidateCollector:
         metadata = app.normalized_agent_metadata
         if metadata.get("enabled") is False:
             return
-        candidates.append(self._candidate(app, source_scope, metadata, pool_config))
+        candidates.append(self._candidate(app, source_scope, metadata))
         seen_app_ids.add(app.id)
 
+    @staticmethod
     def _candidate(
-        self,
         app: App,
         source_scope: str,
         metadata: dict[str, object],
-        pool_config: AgentPoolConfig | None = None,
     ) -> dict[str, object]:
         return {
             "app": app,
             "source_scope": source_scope,
             "metadata": metadata,
-            "pool_config": self._normalize_pool_config(pool_config),
         }
 
     @staticmethod
     def _serialize_candidate(candidate: dict[str, object]) -> dict[str, object]:
         app = candidate["app"]
         source_scope = candidate["source_scope"]
-        pool_config = candidate.get("pool_config") or {}
-        # 路由字段已统一由 metadata（agent_metadata）承载，不再从 pool_config 输出冗余顶层字段
         return {
             "id": str(app.id),
             "agent_id": str(app.id),
@@ -287,7 +242,6 @@ class AgentCandidateCollector:
             "app_id": str(app.id),
             "visibility": "public" if app.is_public else "private",
             "metadata": candidate["metadata"],
-            "pool_config": pool_config,
         }
 
     @staticmethod
@@ -394,7 +348,7 @@ class AgentPolicyFilter:
     ) -> dict[str, object]:
         """序列化候选并保留 collect() 路径的完整字段集。
 
-        必须与 AgentCandidateCollector._serialize_candidate 字段一致（含 pool_config /
+        必须与 AgentCandidateCollector._serialize_candidate 字段一致（含
         status / is_public / visibility），否则 build() 经本过滤器后字段会丢失，
         破坏下游（编排决策/前端）对这些字段的依赖。
         """
@@ -412,7 +366,6 @@ class AgentPolicyFilter:
             "app_id": str(app.id),
             "visibility": "public" if app.is_public else "private",
             "metadata": metadata,
-            "pool_config": candidate.get("pool_config") or {},
         }
 
 

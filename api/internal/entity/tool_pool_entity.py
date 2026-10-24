@@ -8,63 +8,54 @@ BUILTIN_TOOL_SUB_POOLS = [
         "label": "通用工具",
         "description": "适合通用任务的工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "mcp",
         "label": "MCP 工具",
         "description": "通过 MCP Provider 暴露的工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "cli",
         "label": "CLI 工具",
         "description": "通过本地 CLI Provider 暴露的工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "api",
         "label": "API 工具",
         "description": "通过 OpenAPI Schema 接入的工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "builtin",
         "label": "内置工具",
         "description": "系统内置工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "knowledge",
         "label": "知识库工具",
         "description": "系统知识、用户资料和知识检索工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "memory",
         "label": "长期记忆",
         "description": "用户长期记忆读取与确认工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "external_data",
         "label": "外部数据源",
         "description": "外部数据源连接和同步工具池",
         "visible_to_user": True,
-        "default_enabled": True,
     },
     {
         "name": "system_admin",
         "label": "系统管理",
         "description": "仅管理员可见的高权限工具池",
         "visible_to_user": False,
-        "default_enabled": False,
     },
 ]
 
@@ -95,7 +86,6 @@ def _load_pools_from_db():
                 "label": r.label,
                 "description": r.description or "",
                 "visible_to_user": r.visible_to_user,
-                "default_enabled": r.default_enabled,
             }
             for r in rows
         ]

@@ -113,8 +113,30 @@ class GovernanceModeResolver:
             "mode": mode_info["mode"],
         }
         # overrides 透传，且调用方显式提供的字段优先（覆盖默认）
+        if "agent_pool" not in overrides:
+            context["agent_pool"] = self._resolve_agent_pool(overrides.get("app_id"))
         context.update(overrides)
         return context
+
+    def _resolve_agent_pool(self, app_id: Any) -> str:
+        """从 App.agent_metadata 解析当前 Agent 池，供 allowed_pools 过滤使用。"""
+        if not app_id:
+            return "general"
+        try:
+            from uuid import UUID
+
+            from internal.model.app import App
+
+            app = (
+                self.db.session.query(App)
+                .filter(App.id == UUID(str(app_id)))
+                .one_or_none()
+            )
+            if app is None:
+                return "general"
+            return str(app.normalized_agent_metadata.get("primary_pool") or "general")
+        except Exception:
+            return "general"
 
     # ------------------------------------------------------------------ #
     #  私有方法                                                           #

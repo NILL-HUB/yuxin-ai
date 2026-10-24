@@ -16,8 +16,11 @@ import { getErrorMessage } from '@/utils/error'
 import { semanticLabel } from '@/utils/semantic-labels'
 import GovernanceModeBanner from '@/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/stores/admin'
+import { listSubPoolDefinitions, type SubPoolDefinition } from '@/services/sub-pool-definition'
 import AppPagination from '@/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/hooks/use-pagination'
+
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
 type ToolPolicy = {
   id: string
@@ -76,6 +79,7 @@ const loading = ref(false)
 const actionLoading = ref(false)
 
 const policies = ref<ToolPolicy[]>([])
+const agentPools = ref<SubPoolDefinition[]>([])
 const insights = ref<ApprovalInsights | null>(null)
 const insightsLoading = ref(false)
 const insightsDays = ref(90)
@@ -112,8 +116,13 @@ const form = ref({
   source_type: 'api_tool',
   risk_level: 'medium',
   allowed_pools: [] as string[],
+  require_confirmation: true,
   description: '',
 })
+
+const agentPoolOptions = computed(() =>
+  agentPools.value.map((pool) => ({ value: pool.name, label: pool.label || pool.name })),
+)
 
 const riskColor = (risk: string) =>
   ({
@@ -169,6 +178,20 @@ const loadStats = async () => {
   }
 }
 
+const loadAgentPools = async () => {
+  try {
+    const result = await listSubPoolDefinitions({
+      pool_type: 'agent',
+      enabled: true,
+      current_page: 1,
+      page_size: 100,
+    })
+    agentPools.value = result.data.list || []
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.toolGovernance.messages.loadPoolsFailed')))
+  }
+}
+
 const loadInsights = async () => {
   insightsLoading.value = true
   try {
@@ -182,7 +205,7 @@ const loadInsights = async () => {
 }
 
 const loadAll = async () => {
-  await Promise.all([loadPolicies(), loadStats()])
+  await Promise.all([loadPolicies(), loadStats(), loadAgentPools()])
 }
 
 const openCreate = () => {
@@ -194,6 +217,7 @@ const openCreate = () => {
     source_type: 'api_tool',
     risk_level: 'medium',
     allowed_pools: [],
+    require_confirmation: true,
     description: '',
   }
   modalVisible.value = true
@@ -208,6 +232,7 @@ const openEdit = (policy: ToolPolicy) => {
     source_type: policy.source_type,
     risk_level: policy.risk_level,
     allowed_pools: [...(policy.allowed_pools || [])],
+    require_confirmation: policy.require_confirmation !== false,
     description: policy.description || '',
   }
   modalVisible.value = true
@@ -305,14 +330,18 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <section class="space-y-6 p-6">
-    <header>
+  <section class="space-y-6" :class="props.embedded ? '' : 'p-6'">
+    <header v-if="!props.embedded">
       <h1 class="text-2xl font-semibold text-gray-900">{{ $t('admin.toolGovernance.title') }}</h1>
       <p class="mt-1 text-sm text-gray-500">{{ $t('admin.toolGovernance.description') }}</p>
     </header>
 
-    <!-- 治理模式状态栏 -->
-    <GovernanceModeBanner />
+    <!-- 治理模式状态栏：聚合页由外壳统一渲染 -->
+    <GovernanceModeBanner v-if="!props.embedded" />
+
+    <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">
+      {{ $t('admin.toolGovernance.observeOnlyHint') }}
+    </div>
 
     <div class="grid gap-4 md:grid-cols-4">
       <article class="rounded-lg border bg-white p-4">
@@ -488,6 +517,7 @@ onMounted(loadAll)
       <a-form :model="form" layout="vertical">
         <a-form-item :label="$t('admin.toolGovernance.field.toolId')" field="tool_id">
           <a-input v-model="form.tool_id" :placeholder="$t('admin.toolGovernance.placeholder.toolId')" :disabled="editMode" />
+          <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.toolIdHint') }}</p>
         </a-form-item>
         <a-form-item :label="$t('admin.toolGovernance.field.toolName')" field="tool_name">
           <a-input v-model="form.tool_name" :placeholder="$t('admin.toolGovernance.placeholder.toolName')" />
@@ -503,11 +533,16 @@ onMounted(loadAll)
           </a-select>
         </a-form-item>
         <a-form-item :label="$t('admin.toolGovernance.field.allowedPools')" field="allowed_pools">
-          <a-select v-model="form.allowed_pools" multiple allow-search allow-create>
-            <a-option value="tenant">tenant</a-option>
-            <a-option value="system">system</a-option>
-            <a-option value="global">global</a-option>
+          <a-select v-model="form.allowed_pools" multiple allow-search>
+            <a-option v-for="pool in agentPoolOptions" :key="pool.value" :value="pool.value">
+              {{ pool.label }}
+            </a-option>
           </a-select>
+          <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.allowedPoolsHint') }}</p>
+        </a-form-item>
+        <a-form-item :label="$t('admin.toolGovernance.field.requireConfirmation')">
+          <a-switch v-model="form.require_confirmation" />
+          <p class="mt-1 text-xs text-slate-400">{{ $t('admin.toolGovernance.requireConfirmationHint') }}</p>
         </a-form-item>
         <a-form-item :label="$t('admin.toolGovernance.form.description')" field="description">
           <a-input v-model="form.description" :placeholder="$t('admin.toolGovernance.placeholder.description')" />

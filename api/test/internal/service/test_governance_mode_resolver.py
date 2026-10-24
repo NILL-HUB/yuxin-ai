@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from uuid import uuid4
 
 from internal.entity.orchestration_feature_flag_entity import (
     POOL_GOVERNANCE_FLAG_BLOCK_ALL,
@@ -16,16 +17,20 @@ from internal.service.governance_mode_resolver import GovernanceModeResolver
 # ------------------------------------------------------------------ #
 
 class _QueryStub:
-    """支持 filter(...).all() 链式调用的查询桩。"""
+    """支持 filter(...).all() / one_or_none() 链式调用的查询桩。"""
 
-    def __init__(self, all_result=None):
+    def __init__(self, all_result=None, one_result=None):
         self._all_result = all_result or []
+        self._one_result = one_result
 
     def filter(self, *_args, **_kwargs):
         return self
 
     def all(self):
         return self._all_result
+
+    def one_or_none(self):
+        return self._one_result
 
 
 class _SessionStub:
@@ -246,3 +251,38 @@ def test_build_governance_context_overrides_take_priority_over_defaults():
     assert ctx["block_sensitive_only"] is False
     # mode 仍为解析结果（调用方未覆盖 mode）
     assert ctx["mode"] == POOL_GOVERNANCE_MODE_BLOCK_ALL
+
+
+def test_build_governance_context_resolves_agent_pool_from_app_metadata():
+    app_id = uuid4()
+    app = SimpleNamespace(normalized_agent_metadata={"primary_pool": "coding"})
+    resolver = _resolver([
+        _QueryStub(all_result=[_flag(POOL_GOVERNANCE_FLAG_OBSERVE_ONLY, True)]),
+        _QueryStub(one_result=app),
+    ])
+
+    ctx = resolver.build_governance_context(app_id=str(app_id))
+
+    assert ctx["agent_pool"] == "coding"
+
+
+def test_build_governance_context_falls_back_to_general_pool():
+    app_id = uuid4()
+    resolver = _resolver([
+        _QueryStub(all_result=[_flag(POOL_GOVERNANCE_FLAG_OBSERVE_ONLY, True)]),
+        _QueryStub(one_result=None),
+    ])
+
+    ctx = resolver.build_governance_context(app_id=str(app_id))
+
+    assert ctx["agent_pool"] == "general"
+
+
+def test_build_governance_context_keeps_explicit_agent_pool_without_query():
+    resolver = _resolver([
+        _QueryStub(all_result=[_flag(POOL_GOVERNANCE_FLAG_OBSERVE_ONLY, True)]),
+    ])
+
+    ctx = resolver.build_governance_context(app_id=str(uuid4()), agent_pool="research")
+
+    assert ctx["agent_pool"] == "research"

@@ -8,6 +8,7 @@ from internal.exception import NotFoundException
 from internal.entity.tool_inventory_entity import RISK_LEVEL_VALUES
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
+from internal.model.sub_pool_definition import SubPoolDefinition
 from internal.model.tool_governance_entity import ToolGovernancePolicy
 
 
@@ -36,6 +37,35 @@ class AdminToolGovernanceService:
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+    def _validate_allowed_pools(self, pools) -> list[str]:
+        """允许池必须是当前启用中的 Agent 池；空列表表示不限制。"""
+        if not pools:
+            return []
+        if not isinstance(pools, list):
+            raise ValueError("allowed_pools 必须是字符串数组")
+        normalized = []
+        for item in pools:
+            name = str(item or "").strip()
+            if name and name not in normalized:
+                normalized.append(name)
+        if not normalized:
+            return []
+        valid = {
+            row.name
+            for row in self.session.query(SubPoolDefinition)
+            .filter(
+                SubPoolDefinition.pool_type == "agent",
+                SubPoolDefinition.enabled.is_(True),
+            )
+            .all()
+        }
+        invalid = [name for name in normalized if name not in valid]
+        if invalid:
+            raise ValueError(
+                f"allowed_pools 含未启用的 Agent 池: {', '.join(invalid)}"
+            )
+        return normalized
 
     def list_policies(
         self,
@@ -85,15 +115,20 @@ class AdminToolGovernanceService:
         return self._serialize_policy(self._get_policy_or_raise(policy_id))
 
     def create_policy(self, payload: dict) -> dict:
+        require_confirmation = (
+            bool(payload.get("require_confirmation"))
+            if "require_confirmation" in payload
+            else True
+        )
         policy = ToolGovernancePolicy(
             tool_id=payload["tool_id"],
             tool_name=payload.get("tool_name") or payload["tool_id"],
             source_type=payload.get("source_type") or "builtin",
             provider_id=payload.get("provider_id"),
             risk_level=payload.get("risk_level") or "low",
-            allowed_pools=payload.get("allowed_pools") or [],
+            allowed_pools=self._validate_allowed_pools(payload.get("allowed_pools")),
             enabled=self._parse_bool(payload.get("enabled")) if payload.get("enabled") is not None else True,
-            require_confirmation=bool(payload.get("require_confirmation")),
+            require_confirmation=require_confirmation,
             description=payload.get("description"),
         )
         self.session.add(policy)
@@ -113,7 +148,7 @@ class AdminToolGovernanceService:
         if "risk_level" in payload:
             policy.risk_level = payload["risk_level"]
         if "allowed_pools" in payload:
-            policy.allowed_pools = payload["allowed_pools"] or []
+            policy.allowed_pools = self._validate_allowed_pools(payload.get("allowed_pools"))
         if "enabled" in payload:
             policy.enabled = self._parse_bool(payload.get("enabled"))
         if "require_confirmation" in payload:
@@ -193,8 +228,7 @@ class AdminToolGovernanceService:
             raise NotFoundException("工具治理策略不存在")
         return policy
 
-    @staticmethod
-    def _serialize_policy(policy: ToolGovernancePolicy) -> dict:
+    def _serialize_policy(self, policy: ToolGovernancePolicy) -> dict:
         return {
             "id": str(policy.id),
             "tool_id": policy.tool_id,

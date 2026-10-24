@@ -144,4 +144,23 @@ describe('AdminLayout', () => {
 
     expect(wrapper.text()).not.toContain('套餐卡密')
   })
+
+  it('shows the pool governance center with either read permission', () => {
+    useAdminStore().update({
+      id: 'admin-4',
+      username: 'toolviewer',
+      email: 'tool-viewer@example.com',
+      name: 'Tool Viewer',
+      avatar: '',
+      status: 'active',
+      roles: ['viewer'],
+      permissions: ['tool_governance:read'],
+    })
+
+    expect(mountAdminLayout().text()).toContain('池治理中心')
+  })
+
+  it('hides the pool governance center without either read permission', () => {
+    expect(mountAdminLayout().text()).not.toContain('池治理中心')
+  })
 })

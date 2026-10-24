@@ -13,7 +13,6 @@ export interface SubPoolDefinition {
   label: string
   description: string
   visible_to_user: boolean
-  default_enabled: boolean
   default_capabilities: string[]
   task_keywords: string[]
   sort_order: number
@@ -47,7 +46,6 @@ export type CreateSubPoolDefinitionPayload = {
   label: string
   description?: string
   visible_to_user: boolean
-  default_enabled: boolean
   default_capabilities: string[]
   task_keywords: string[]
   sort_order: number

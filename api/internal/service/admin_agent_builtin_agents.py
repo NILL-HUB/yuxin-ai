@@ -1,10 +1,10 @@
 """预置（内置）管理端 Agent 的幂等补建（设计 §10.3）。
 
-为什么不复用 Agent 池：池成员是用户端 `app`（`agent_pool_config.app_id`
-NOT NULL）+ 启停/健康元数据，**没有任何授权字段**；而治理 Agent 的授权
-（`granted_permissions` / `automation_policy`）挂在 `admin_agent` 表。
-把治理 Agent 塞进池要么伪造 `app` 行（正好落进用户端候选收集域 = 污染），
-要么改池的数据模型。故预置 Agent 落 `admin_agent`，池继续只做用户端路由。
+为什么不复用 Agent 池：池成员是用户端已发布/已授权的 `app`，**没有任何授权字段**；
+而治理 Agent 的授权（`granted_permissions` / `automation_policy`）挂在
+`admin_agent` 表。把治理 Agent 塞进池要么伪造 `app` 行（正好落进用户端候选
+收集域 = 污染），要么改池的数据模型。故预置 Agent 落 `admin_agent`，池继续只做
+用户端 Agent 路由。
 
 权限策略：预置**不下放任何权限**（`granted_permissions=[]`）。权限必须由
 管理员显式下放（设计 §4.3「显式下放」）；`automation_policy={}` 由

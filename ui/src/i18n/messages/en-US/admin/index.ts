@@ -24,6 +24,7 @@ import modelProviders from './modelProviders'
 import publicAIFeature from './publicAIFeature'
 import adminLayout from './adminLayout'
 import agentPool from './agentPool'
+import poolGovernance from './poolGovernance'
 import apps from './apps'
 import adminUsers from './adminUsers'
 import roles from './roles'
@@ -69,6 +70,7 @@ export default {
   publicAIFeature,
   adminLayout,
   agentPool,
+  poolGovernance,
   apps,
   adminUsers,
   roles,

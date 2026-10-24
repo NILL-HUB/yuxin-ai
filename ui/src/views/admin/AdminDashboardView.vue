@@ -21,7 +21,7 @@ const summary = ref<AdminDashboardSummary>({
   apps: { total: 0, published: 0 },
   users: { total: 0, active: 0 },
   models: { total: 0, active: 0 },
-  agentPool: { total: 0, enabled: 0, healthy: 0 },
+  agentPool: { total: 0, enabled: 0 },
   mcp: { total: 0, published: 0 },
   tools: { total: 0 },
   skills: { total: 0, enabled: 0 },
@@ -184,7 +184,6 @@ const domainCards = computed(() => {
       value: summary.value.agentPool.total,
       details: [
         { label: t('admin.dashboard.enabled'), value: summary.value.agentPool.enabled },
-        { label: t('admin.dashboard.healthy'), value: summary.value.agentPool.healthy },
       ],
     },
     {
@@ -238,7 +237,7 @@ const quickEntries = computed(() => {
     },
     {
       key: 'agentPool',
-      to: '/admin/agent-pool',
+      to: '/admin/pool-governance',
       permission: 'agent_pool:read',
       title: t('admin.dashboard.quickAgentPool'),
       description: t('admin.dashboard.quickAgentPoolDescription'),
