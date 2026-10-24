@@ -394,7 +394,8 @@ class ConsolidationEngine:
         payload_text = (
             f"- 工具使用: {json.dumps(signals.get('tools') or [], ensure_ascii=False)}\n"
             f"- 审批决议: {json.dumps(signals.get('approvals') or {}, ensure_ascii=False)}\n"
-            f"- 自动任务: {json.dumps(signals.get('task_runs') or {}, ensure_ascii=False)}"
+            f"- 自动任务: {json.dumps(signals.get('task_runs') or {}, ensure_ascii=False)}\n"
+            f"- 任务结果: {json.dumps(signals.get('episodes') or {}, ensure_ascii=False)}"
         )
         prompt = SystemPromptLibraryService().get_prompt_or_default(
             "memory_behavior_digest_prompt"

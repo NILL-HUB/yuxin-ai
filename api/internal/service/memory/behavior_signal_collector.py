@@ -58,6 +58,22 @@ class BehaviorSignalCollector:
             tools = self._collect_tools(session, params)
             approvals = self._collect_approvals(session, params)
             task_runs = self._collect_task_runs(session, params)
+            try:
+                episodes = self._collect_episodes(session, params)
+            except Exception:
+                # 新表未迁移时不让整个行为摘要失效（其它三类信号仍然有效）
+                logger.warning(
+                    "BehaviorSignalCollector: task_episode 采集失败（迁移未执行？）",
+                    exc_info=True,
+                )
+                episodes = {
+                    "total": 0,
+                    "by_outcome": {},
+                    "by_attribution": {},
+                    "tool_calls": 0,
+                    "tool_failures": 0,
+                    "tool_blocked": 0,
+                }
         except Exception:
             logger.warning("BehaviorSignalCollector: 采集失败 account=%s", account_id, exc_info=True)
             return None
@@ -67,6 +83,7 @@ class BehaviorSignalCollector:
             + approvals["confirmed"]
             + approvals["cancelled"]
             + sum(task_runs.values())
+            + episodes["total"]
         )
         if total < min_signals:
             return None
@@ -77,6 +94,7 @@ class BehaviorSignalCollector:
             "tools": tools,
             "approvals": approvals,
             "task_runs": task_runs,
+            "episodes": episodes,
         }
 
     @staticmethod
@@ -117,6 +135,51 @@ class BehaviorSignalCollector:
             elif decision in ("blocked", "cancelled"):
                 item["blocked"] += count
         return sorted(buckets.values(), key=lambda x: x["count"], reverse=True)[:15]
+
+    @staticmethod
+    def _collect_episodes(session, params: dict) -> dict:
+        """任务结果分布（task_episode）：同类任务解决率与失败归因的运行时读取点。"""
+        rows = session.execute(
+            text(
+                """
+                SELECT outcome,
+                       attribution,
+                       count(*) AS cnt,
+                       COALESCE(SUM(tool_calls), 0) AS tool_calls,
+                       COALESCE(SUM(tool_failures), 0) AS tool_failures,
+                       COALESCE(SUM(tool_blocked), 0) AS tool_blocked
+                FROM task_episode
+                WHERE account_id = CAST(:account_id AS uuid)
+                  AND created_at >= :cutoff
+                GROUP BY 1, 2
+                """
+            ),
+            params,
+        ).fetchall()
+        by_outcome: dict[str, int] = {}
+        by_attribution: dict[str, int] = {}
+        total = 0
+        tool_calls = tool_failures = tool_blocked = 0
+        for row in rows:
+            outcome, attribution, cnt, calls, failures, blocked = row
+            count = int(cnt or 0)
+            total += count
+            outcome_key = str(outcome or "unknown")
+            by_outcome[outcome_key] = by_outcome.get(outcome_key, 0) + count
+            attribution_key = str(attribution or "").strip()
+            if attribution_key:
+                by_attribution[attribution_key] = by_attribution.get(attribution_key, 0) + count
+            tool_calls += int(calls or 0)
+            tool_failures += int(failures or 0)
+            tool_blocked += int(blocked or 0)
+        return {
+            "total": total,
+            "by_outcome": by_outcome,
+            "by_attribution": by_attribution,
+            "tool_calls": tool_calls,
+            "tool_failures": tool_failures,
+            "tool_blocked": tool_blocked,
+        }
 
     @staticmethod
     def _collect_approvals(session, params: dict) -> dict:

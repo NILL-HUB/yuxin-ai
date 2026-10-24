@@ -89,6 +89,8 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
     artifacts = fields.List(fields.Dict, dump_default=[])
     total_token_count = fields.Integer(dump_default=0)
     latency = fields.Float(dump_default=0)
+    outcome = fields.String(dump_default="pending")
+    end_reason = fields.String(dump_default="")
     agent_thoughts = fields.List(fields.Dict, dump_default=[])
     suggested_questions = fields.List(fields.String, dump_default=[])
     created_at = fields.Integer(dump_default=0)

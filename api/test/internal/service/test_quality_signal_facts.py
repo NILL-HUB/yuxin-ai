@@ -187,3 +187,41 @@ def test_persist_audit_does_not_double_write_progress_events(monkeypatch):
     ])
 
     assert len(calls) == 1
+
+
+# ── task_episode 运行时读取路径 ──────────────────────────────────
+
+
+class _FetchResultStub:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _ExecuteSessionStub:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def execute(self, *_args, **_kwargs):
+        return _FetchResultStub(self._rows)
+
+
+def test_collect_episodes_aggregates_outcome_and_attribution():
+    from internal.service.memory.behavior_signal_collector import BehaviorSignalCollector
+
+    session = _ExecuteSessionStub([
+        ("pending", "", 3, 10, 1, 0),
+        ("unresolved", "result_unacceptable", 1, 4, 2, 0),
+        ("failed", "tool_failure", 2, 6, 5, 1),
+    ])
+
+    result = BehaviorSignalCollector._collect_episodes(session, {})
+
+    assert result["total"] == 6
+    assert result["by_outcome"] == {"pending": 3, "unresolved": 1, "failed": 2}
+    assert result["by_attribution"] == {"result_unacceptable": 1, "tool_failure": 2}
+    assert result["tool_calls"] == 20
+    assert result["tool_failures"] == 8
+    assert result["tool_blocked"] == 1
