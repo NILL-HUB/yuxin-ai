@@ -685,6 +685,31 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 | fallback_triggered | fallback 原因 |
 | routing_failed | 错误类型和原因 |
 
+### 15.1.1 任务终态与质量信号事实层（2026-10-24）
+
+技术轨迹只能回答「模型/工具被调用了什么」，无法回答「这次任务到底解决了吗、卡在哪、为什么失败」。
+2026-10-24 新增质量信号事实层，是 Agent/应用/工作流自进化的数据前置条件：
+
+- `message.outcome` / `message.end_reason`：与 `status`（流式状态）分离的任务终态，取值
+  `pending/resolved/unresolved/failed/abandoned`。**正常结束只写 `pending`**，由用户纠正、
+  重复提问、回访等后续信号回填，不因「没报错」虚报成功。
+- `task_episode`（一行对应一条 message）：任务指纹、Agent 版本锚点（`app_config_id`）、
+  工具/子任务统计、规则归因（`capability_gap/tool_failure/execution_instability/result_unacceptable`）、
+  用户反应。写入收口为 `AssistantAgentService._persist_assistant_thoughts`（5 条执行分支共用）。
+- 工具审计真实状态：`_persist_tool_invocation_audits` 以同 `event_id` 的 `agent_progress`
+  帧为权威状态源，写 `success/failed/timeout/interrupted/blocked/cancelled/unknown`；
+  `blocked/cancelled` 是「未执行」、`unknown` 是「无证据」，均不计入工具失败。
+- 客户端断开经 `GeneratorExit` 识别为 `abandoned/client_disconnect`，与用户主动 stop 区分。
+- 纠正信号：`PostExecutionHook` 命中「不对/错了/重新」等词时，把上一条回答的 episode
+  回填为 `unresolved + result_unacceptable`（已判定的失败保留原归因，不被后续纠正抹掉）。
+- 重问检测：巩固链 `repeat_detection` 阶段（`ConsolidationPhase.REPEAT`）用 embedding
+  余弦相似度（≥0.9、间隔 ≤24h）识别换说法重问，替代字符集合重叠。
+- 读取路径：`BehaviorSignalCollector._collect_episodes` 聚合 outcome/attribution 进入行为摘要；
+  消息列表接口返回 `outcome/end_reason`。
+
+迁移：`p4e5f6a7b8c9_quality_signal_task_episode`。P0 只做事实层；LLM 归因、点赞/点踩入口、
+进化提案队列与灰度发布属于后续阶段（计划见归档 `quality-signal-layer-p0`）。
+
 ### 15.2 管理员可见信息
 
 管理员可以查看：

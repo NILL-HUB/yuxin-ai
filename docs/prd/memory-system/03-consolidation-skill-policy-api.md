@@ -35,6 +35,11 @@
 >   （`memory_behavior_digest_prompt`）→ 0–3 条 curated 记忆
 >   （`metadata.origin='behavior_digest'`，带 explicit_category）→ 进画像 candidate。
 >   信号总量低于 `behavior_digest_min_signals` 时不调 LLM；相同归纳结果不重复写入。
+> - **重问检测**（2026-10-24）：巩固链新增阶段 0a `repeat_detection`——按账号取近 30 天
+>   `task_episode.task_signature`，用 embedding 余弦相似度（阈值 0.9、间隔 ≤24h）识别
+>   「同一问题换说法再问」，把前一条 `pending/resolved` 判为 `unresolved +
+>   result_unacceptable`（记录 `repeated_by_message_id`）。已判定失败保留原归因；
+>   embedding 不可用时静默降级，不影响后续阶段。替代 `TaskDedupService` 的字符集合重叠。
 > - **配置增量**：`diary_digest_days=7`、`diary_digest_max_entries=40`、
 >   `behavior_digest_days=30`、`behavior_digest_min_signals=10`、
 >   `behavior_digest_max_items=3`。
