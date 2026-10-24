@@ -659,13 +659,29 @@ class AppConfigService(BaseService):
 
         return tools
 
-    def get_langchain_tools_by_workflow_ids(self, workflow_ids: list[UUID]) -> list[BaseTool]:
-        """根据传递的工作流配置列表获取langchain工具列表"""
+    def get_langchain_tools_by_workflow_ids(
+        self, workflow_ids: list[UUID], *, account_id: UUID | None = None
+    ) -> list[BaseTool]:
+        """根据传递的工作流配置列表获取langchain工具列表。
+
+        `account_id` 非空时只加载「该账号 + 平台级（account_id 为空）」的工作流，
+        避免跨账号同名/越权加载（子代理组合能力会按 AppConfig 绑定工作流）。
+        """
         # 1.根据传递的工作流id查询工作流信息
-        workflow_records = self.db.session.query(Workflow).filter(
+        query = self.db.session.query(Workflow).filter(
             Workflow.id.in_(workflow_ids),
             Workflow.status == WorkflowStatus.PUBLISHED.value
         )
+        if account_id is not None:
+            from sqlalchemy import or_
+
+            query = query.filter(
+                or_(
+                    Workflow.account_id == account_id,
+                    Workflow.account_id.is_(None),
+                )
+            )
+        workflow_records = query
 
         # 2.遍历所有工作流记录列表
         workflows = []

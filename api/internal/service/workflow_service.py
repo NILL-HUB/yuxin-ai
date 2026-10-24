@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 import uuid
 from collections import deque
@@ -13,7 +14,10 @@ from sqlalchemy import desc
 from internal.core.tools.builtin_tools.providers import BuiltinProviderManager
 from internal.core.workflow.entities.edge_entity import BaseEdgeData
 from internal.core.workflow.entities.node_entity import NodeType, BaseNodeData
-from internal.core.workflow.entities.workflow_entity import WorkflowConfig
+from internal.core.workflow.entities.workflow_entity import (
+    WORKFLOW_CONFIG_NAME_PATTERN,
+    WorkflowConfig,
+)
 from internal.core.workflow.graph_engine import GraphEngine
 from internal.core.workflow.real_node_executor import RealNodeExecutor
 from internal.core.workflow.variable_pool import VariablePool
@@ -23,9 +27,12 @@ from internal.core.workflow.nodes import (
     EndNodeData,
     HttpRequestNodeData,
     IfElseNodeData,
+    IntentClassifierNodeData,
+    IterationNodeData,
     LLMNodeData,
     ParameterExtractorNodeData,
     StartNodeData,
+    SubWorkflowNodeData,
     TemplateTransformNodeData,
     TextProcessorNodeData,
     ToolNodeData,
@@ -55,24 +62,64 @@ class WorkflowService(BaseService):
 
     def create_workflow(self, req: CreateWorkflowReq, account: Account = None, *, created_by_admin=None) -> Workflow:
         """根据传递的请求信息创建工作流（管理端创建时 account 为空，记录 created_by_admin）"""
-        # 1.根据传递的工作流工具名称查询工作流信息
+        account_id = account.id if account is not None else None
+        # 1.工具调用名：为空时自动生成（合法字符、同账号不重名）；非空时校验格式
+        tool_call_name = self._normalize_tool_call_name(
+            getattr(getattr(req, "tool_call_name", None), "data", ""),
+            account_id=account_id,
+            fallback_name=getattr(getattr(req, "name", None), "data", ""),
+        )
+
+        # 2.根据工具调用名查询是否重名（显式传名时仍然拒绝重名）
         check_workflow = self.db.session.query(Workflow).filter(
-            Workflow.tool_call_name == req.tool_call_name.data.strip(),
-            Workflow.account_id == (account.id if account is not None else None),
+            Workflow.tool_call_name == tool_call_name,
+            Workflow.account_id == account_id,
         ).one_or_none()
         if check_workflow:
-            raise ValidateErrorException(f"在当前账号下已创建[{req.tool_call_name.data}]工作流，不支持重名")
+            raise ValidateErrorException(f"在当前账号下已创建[{tool_call_name}]工作流，不支持重名")
 
-        # 2.调用数据库服务创建工作流
+        # 3.调用数据库服务创建工作流
         return self.create(Workflow, **{
             **req.data,
             **DEFAULT_WORKFLOW_CONFIG,
-            "account_id": account.id if account is not None else None,
+            "account_id": account_id,
             "created_by_admin": created_by_admin,
             "is_debug_passed": False,
             "status": WorkflowStatus.DRAFT.value,
-            "tool_call_name": req.tool_call_name.data.strip(),
+            "tool_call_name": tool_call_name,
         })
+
+    def _normalize_tool_call_name(
+        self, raw, *, account_id, fallback_name: str = ""
+    ) -> str:
+        """规范化工作流工具调用名。
+
+        - 显式传名：只校验格式（字母/数字/下划线，字母或下划线开头）；
+        - 为空：由工作流名称生成；无可用字符或冲突时回退 `wf_<8hex>`。
+        `wf_` 前缀在加载侧统一加，这里保证同账号唯一，避免子代理工具名撞车。
+        """
+        value = str(raw or "").strip()
+        if value:
+            if not re.match(WORKFLOW_CONFIG_NAME_PATTERN, value):
+                raise ValidateErrorException(
+                    "工具调用名仅支持字母、数字、下划线，且以字母/下划线开头"
+                )
+            return value
+
+        base = re.sub(r"[^A-Za-z0-9_]+", "_", str(fallback_name or "")).strip("_")
+        if not base or not re.match(WORKFLOW_CONFIG_NAME_PATTERN, base):
+            base = f"wf_{uuid.uuid4().hex[:8]}"
+        base = base[:40]
+        candidate = base
+        for _ in range(5):
+            exists = self.db.session.query(Workflow).filter(
+                Workflow.account_id == account_id,
+                Workflow.tool_call_name == candidate,
+            ).one_or_none()
+            if not exists:
+                return candidate
+            candidate = f"{base[:35]}_{uuid.uuid4().hex[:4]}"
+        return f"wf_{uuid.uuid4().hex[:8]}"
 
     def get_workflow(self, workflow_id: UUID, account: Account) -> Workflow:
         """根据传递的工作流id，获取指定的工作流基础信息"""
@@ -248,14 +295,27 @@ class WorkflowService(BaseService):
         # 1.获取工作流基础信息并校验权限
         workflow = self.get_workflow(workflow_id, account)
 
-        # 2.根据传递的工具调用名字查询是否存在重名工作流
-        check_workflow = self.db.session.query(Workflow).filter(
-            Workflow.tool_call_name == kwargs.get("tool_call_name", "").strip(),
-            Workflow.account_id == account.id,
-            Workflow.id != workflow.id,
-        ).one_or_none()
-        if check_workflow:
-            raise ValidateErrorException(f"在当前账号下已创建[{kwargs.get('tool_call_name', '')}]工作流，不支持重名")
+        # 2.工具调用名：空值不更新（避免清空已有名）；非空校验格式与同账号唯一
+        tool_call_name = kwargs.get("tool_call_name")
+        if tool_call_name is not None:
+            value = str(tool_call_name or "").strip()
+            if not value:
+                kwargs.pop("tool_call_name", None)
+            else:
+                if not re.match(WORKFLOW_CONFIG_NAME_PATTERN, value):
+                    raise ValidateErrorException(
+                        "工具调用名仅支持字母、数字、下划线，且以字母/下划线开头"
+                    )
+                kwargs["tool_call_name"] = value
+                check_workflow = self.db.session.query(Workflow).filter(
+                    Workflow.tool_call_name == value,
+                    Workflow.account_id == account.id,
+                    Workflow.id != workflow.id,
+                ).one_or_none()
+                if check_workflow:
+                    raise ValidateErrorException(
+                        f"在当前账号下已创建[{value}]工作流，不支持重名"
+                    )
 
         # 3.更新工作流基础信息
         self.update(workflow, **kwargs)
@@ -572,6 +632,13 @@ class WorkflowService(BaseService):
         # 1.根据传递的id获取工作流并校验权限
         workflow = self.get_workflow(workflow_id, account)
 
+        # 1.1 发布门禁：必须先通过调试。
+        # 草稿保存刻意保持宽松（允许半成品），但发布意味着可被工具/子代理执行，
+        # 必须走 debug_workflow 的 WorkflowConfig 全量校验（唯一 start/end、可达、无环、
+        # 引用前置）。历史缺陷：publish 不检查该标记，坏图可直接上线。
+        if not bool(getattr(workflow, "is_debug_passed", False)):
+            raise ValidateErrorException("工作流尚未通过调试，请先调试通过后再发布")
+
         # 2.构建可执行图配置
         executable_graph = self._build_executable_graph(workflow.draft_graph)
 
@@ -594,7 +661,8 @@ class WorkflowService(BaseService):
         self.update(workflow, **{
             "graph": executable_graph,
             "status": WorkflowStatus.PUBLISHED.value,
-            "is_debug_passed": False,
+            # 保留 is_debug_passed=True：本次发布已通过调试门禁，图未变化；
+            # 历史实现在这里重置为 False，导致每次再发布都要重新调试一次。
         })
 
         # 5.创建版本记录：计算新版本号，并将历史版本的 is_current_published 置为 False
@@ -991,6 +1059,9 @@ class WorkflowService(BaseService):
             NodeType.VARIABLE_ASSIGNER.value: VariableAssignerNodeData,
             NodeType.PARAMETER_EXTRACTOR.value: ParameterExtractorNodeData,
             NodeType.IF_ELSE.value: IfElseNodeData,
+            NodeType.ITERATION.value: IterationNodeData,
+            NodeType.SUB_WORKFLOW.value: SubWorkflowNodeData,
+            NodeType.INTENT_CLASSIFIER.value: IntentClassifierNodeData,
         }
 
         # 校验节点

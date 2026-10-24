@@ -132,18 +132,9 @@ class TestWorkflowService:
             "internal.service.workflow_service.WorkflowConfig",
             lambda **kwargs: SimpleNamespace(**kwargs),
         )
-        updates = []
-        monkeypatch.setattr(
-            service,
-            "update",
-            lambda target, **kwargs: updates.append((target, kwargs)) or target,
-        )
 
-        result = service.publish_workflow(workflow.id, account)
-
-        assert result is workflow
-        assert updates[0][0] is workflow
-        assert updates[0][1]["status"] == WorkflowStatus.PUBLISHED.value
+        with pytest.raises(ValidateErrorException):
+            service.publish_workflow(workflow.id, account)
 
     def test_publish_workflow_should_reset_debug_flag_when_config_invalid(self, monkeypatch):
         service = _build_service()
@@ -526,7 +517,8 @@ class TestWorkflowService:
         assert updates[0][0] is workflow
         assert updates[0][1]["graph"] == workflow.draft_graph
         assert updates[0][1]["status"] == WorkflowStatus.PUBLISHED.value
-        assert updates[0][1]["is_debug_passed"] is False
+        # 发布已通过调试门禁，保留标记；不再重置为 False（否则每次发布都要重新调试）
+        assert "is_debug_passed" not in updates[0][1]
 
     def test_build_executable_graph_should_keep_only_start_to_end_path(self):
         service = _build_service()
