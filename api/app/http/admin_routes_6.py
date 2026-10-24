@@ -578,6 +578,83 @@ def register_routes(quart_app):
             return a._json_resp(code="fail", message=str(exc), data=None, status=400)
         return a._ok(result)
 
+    # ===================== task_quality_insight（复用 routing_quality:read） =====================
+    # 任务质量看板：数据源为 task_episode / message_feedback（质量信号 P0/P1）。
+    # 挂在既有 /admin/routing-quality 命名空间下，GET 自动映射 routing_quality:read，
+    # 不新增权限点。
+    @quart_app.get("/admin/routing-quality/task-episodes/overview")
+    async def admin_task_quality_overview():
+        from app.http import asgi_app as a
+        from internal.service.quality_insight_service import QualityInsightService
+
+        result = await a._to_thread(
+            a._get_service(QualityInsightService).overview,
+            start_at=_datetime_arg("start_at"),
+            end_at=_datetime_arg("end_at"),
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/routing-quality/task-episodes/trend")
+    async def admin_task_quality_trend():
+        from app.http import asgi_app as a
+        from internal.service.quality_insight_service import QualityInsightService
+
+        result = await a._to_thread(
+            a._get_service(QualityInsightService).trend,
+            start_at=_datetime_arg("start_at"),
+            end_at=_datetime_arg("end_at"),
+            bucket=request.args.get("bucket", "day"),
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/routing-quality/task-episodes/distribution")
+    async def admin_task_quality_distribution():
+        from app.http import asgi_app as a
+        from internal.service.quality_insight_service import QualityInsightService
+
+        try:
+            result = await a._to_thread(
+                a._get_service(QualityInsightService).distribution,
+                dimension=request.args.get("dimension", "outcome"),
+                start_at=_datetime_arg("start_at"),
+                end_at=_datetime_arg("end_at"),
+            )
+        except ValueError as exc:
+            return a._json_resp(code="fail", message=str(exc), data=None, status=400)
+        return a._ok(result)
+
+    @quart_app.get("/admin/routing-quality/task-episodes")
+    async def admin_task_quality_page():
+        from app.http import asgi_app as a
+        from internal.service.quality_insight_service import QualityInsightService
+
+        result = await a._to_thread(
+            a._get_service(QualityInsightService).page,
+            start_at=_datetime_arg("start_at"),
+            end_at=_datetime_arg("end_at"),
+            outcome=request.args.get("outcome", ""),
+            attribution=request.args.get("attribution", ""),
+            category=request.args.get("task_category", ""),
+            current_page=_int_arg("current_page", 1),
+            page_size=_int_arg("page_size", 20),
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/routing-quality/message-feedback")
+    async def admin_message_feedback_page():
+        from app.http import asgi_app as a
+        from internal.service.quality_insight_service import QualityInsightService
+
+        result = await a._to_thread(
+            a._get_service(QualityInsightService).feedback_page,
+            start_at=_datetime_arg("start_at"),
+            end_at=_datetime_arg("end_at"),
+            rating=request.args.get("rating", ""),
+            current_page=_int_arg("current_page", 1),
+            page_size=_int_arg("page_size", 20),
+        )
+        return a._ok(result)
+
     # ===================== admin_tool_governance =====================
     @quart_app.get("/admin/tool-governance")
     async def admin_tool_governance_list():
