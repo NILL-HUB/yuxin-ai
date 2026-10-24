@@ -325,6 +325,27 @@ def test_mark_user_reaction_promotes_pending_to_unresolved():
     assert existing.attribution == "result_unacceptable"
 
 
+def test_mark_user_reaction_can_restore_resolved_after_mistaken_thumbs_down():
+    """改评：误点踩后点赞，unresolved 必须能恢复 resolved。"""
+    from internal.model.task_episode import TaskEpisode
+
+    existing = TaskEpisode()
+    existing.outcome = OUTCOME_UNRESOLVED
+    existing.attribution = "result_unacceptable"
+    existing.user_reaction = {}
+    service, _session = _service(existing)
+
+    service.mark_user_reaction(
+        message_id=uuid4(),
+        reaction={"feedback": "positive"},
+        outcome="resolved",
+        attribution="",
+    )
+
+    assert existing.outcome == "resolved"
+    assert existing.attribution == ""
+
+
 # ── 重问检测（embedding） ────────────────────────────────────────
 
 

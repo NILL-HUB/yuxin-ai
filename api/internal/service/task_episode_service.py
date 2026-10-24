@@ -362,10 +362,11 @@ class TaskEpisodeService(BaseService):
         outcome: str | None = None,
         attribution: str | None = None,
     ) -> TaskEpisode | None:
-        """把后续信号（纠正/重问/停止）回填到对应 episode。
+        """把后续信号（纠正/重问/停止/反馈）回填到对应 episode。
 
-        `outcome` 只允许把 pending/resolved 改为 unresolved——已经 failed/abandoned
-        的记录保留原判定（失败原因不应被后续纠正抹掉），此时只补 user_reaction。
+        `outcome` 允许在 pending / resolved / unresolved 三者之间转换——
+        用户改评（误点踩后点赞）必须能恢复 resolved；已经 failed/abandoned 的
+        记录保留原判定（失败原因不应被后续反馈抹掉），此时只补 user_reaction。
         """
         episode = (
             self.db.session.query(TaskEpisode)
@@ -378,7 +379,8 @@ class TaskEpisodeService(BaseService):
         merged.update(reaction or {})
         updates: dict[str, Any] = {"user_reaction": merged}
         current_outcome = str(episode.outcome or "")
-        if outcome and current_outcome in (OUTCOME_PENDING, OUTCOME_RESOLVED):
+        mutable = {OUTCOME_PENDING, OUTCOME_RESOLVED, OUTCOME_UNRESOLVED}
+        if outcome and current_outcome in mutable:
             updates["outcome"] = outcome
             if attribution is not None:
                 updates["attribution"] = attribution
