@@ -23,6 +23,18 @@ export default  {
       copyFailed: '复制失败',
       aiGeneratedDisclaimer: '内容由 AI 生成，无法确保真实准确，仅供参考',
       revealSensitive: '查看明文',
+      feedbackHelpful: '有帮助',
+      feedbackNotHelpful: '没帮助',
+      feedbackThanks: '已收到反馈',
+      feedbackFailed: '反馈提交失败，请稍后重试',
+      feedbackReasonPrompt: '哪里不满意？',
+      feedbackReasons: {
+        incorrect: '内容不对',
+        incomplete: '没解决问题',
+        misunderstood: '理解错意图',
+        slow: '太慢',
+        other: '其他',
+      },
     },
     narration: {
       title: '我这样帮你',

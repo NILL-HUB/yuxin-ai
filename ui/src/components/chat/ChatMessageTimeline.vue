@@ -34,6 +34,8 @@ const props = defineProps({
   },
   loading: { type: Boolean, default: false },
   textToSpeechEnable: { type: Boolean, default: true },
+  // 反馈入口需要会话归属；调用方无会话上下文时留空，AiMessage 自动隐藏赞/踩
+  conversation_id: { type: String, default: '' },
 })
 
 // 建议问题点击需向上转发：此前 AiMessage 的 selectSuggestedQuestion 事件在本层被丢弃，
@@ -105,6 +107,7 @@ defineExpose({ scrollToBottom })
           <human-message :account="props.account" :query="item.query || ''" :image_urls="item.image_urls || []" />
           <ai-message
             :message_id="item.id"
+            :conversation_id="props.conversation_id"
             :enable_text_to_speech="props.textToSpeechEnable"
             :agent_thoughts="item.agent_thoughts || []"
             :answer="item.answer"

@@ -22,6 +22,7 @@ import { privacyEnabled } from '@/stores/privacy'
 import { containsSensitiveText, maskSensitiveText } from '@/utils/sensitive-text'
 import PrivacyPinDialog from '@/components/PrivacyPinDialog.vue'
 import { openWorkbench } from '@/views/shared/workbench'
+import { submitMessageFeedback } from '@/services/conversation'
 
 /** 产物卡片「预览」：打开右侧工作台「文件」作业面（统一预览组件，按扩展名分派） */
 const openArtifactPreview = (part: { name?: string; url?: string; extension?: string }) => {
@@ -68,6 +69,8 @@ const props = defineProps({
   },
   enable_text_to_speech: { type: Boolean, default: false, required: false },
   message_id: { type: String, default: '', required: false },
+  // 反馈接口需要会话归属；缺失时（公开预览等无登录场景）不展示赞/踩
+  conversation_id: { type: String, default: '', required: false },
   answer: { type: String, default: '', required: true },
   answer_parts: {
     type: Array as PropType<Array<Record<string, unknown>>>,
@@ -346,6 +349,45 @@ const handleCopyAnswer = async () => {
   Message.success(t('chat.messages.aiCopied'))
 }
 
+// ── 消息反馈（点赞/点踩）────────────────────────────────────────
+// 点踩即刻上报（低摩擦），原因 chips 可选补充；不直接改 Agent 配置，
+// 只把该条 episode 优先标为 unresolved 并进入离线归因。
+const feedbackRating = ref<'positive' | 'negative' | ''>('')
+const feedbackReason = ref('')
+const feedbackSubmitting = ref(false)
+const showFeedbackReasons = ref(false)
+const feedbackReasons = ['incorrect', 'incomplete', 'misunderstood', 'slow', 'other'] as const
+const canFeedback = computed(
+  () => Boolean(!props.loading && props.message_id && props.conversation_id),
+)
+
+const submitFeedback = async (rating: 'positive' | 'negative', reason = '') => {
+  if (!canFeedback.value || feedbackSubmitting.value) return
+  feedbackSubmitting.value = true
+  try {
+    await submitMessageFeedback(props.conversation_id, props.message_id, rating, reason)
+    feedbackRating.value = rating
+    feedbackReason.value = reason
+    if (rating === 'positive') {
+      showFeedbackReasons.value = false
+      Message.success(t('chat.messages.feedbackThanks'))
+    } else {
+      showFeedbackReasons.value = true
+    }
+  } catch {
+    Message.error(t('chat.messages.feedbackFailed'))
+  } finally {
+    feedbackSubmitting.value = false
+  }
+}
+
+const selectFeedbackReason = async (reason: string) => {
+  feedbackReason.value = reason
+  showFeedbackReasons.value = false
+  await submitFeedback('negative', reason)
+  Message.success(t('chat.messages.feedbackThanks'))
+}
+
 const handleMarkdownClick = async (event: MouseEvent) => {
   await handleMarkdownCopyClick(event, { successMessage: t('chat.messages.codeCopied') })
 }
@@ -523,6 +565,16 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               :class="actionIconClass"
               @click="handleCopyAnswer"
             />
+            <icon-thumb-up
+              v-if="canFeedback"
+              :class="[actionIconClass, feedbackRating === 'positive' ? 'text-brand-text' : '']"
+              @click="submitFeedback('positive')"
+            />
+            <icon-thumb-down
+              v-if="canFeedback"
+              :class="[actionIconClass, feedbackRating === 'negative' ? 'text-brand-text' : '']"
+              @click="submitFeedback('negative')"
+            />
             <template v-if="shouldRenderAudioAction">
               <template v-if="isCurrentLoading">
                 <icon-loading class="text-brand-text" />
@@ -541,6 +593,21 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               </template>
             </template>
           </div>
+        </div>
+        <div
+          v-if="showFeedbackReasons"
+          class="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500"
+        >
+          <span>{{ t('chat.messages.feedbackReasonPrompt') }}</span>
+          <a-tag
+            v-for="reason in feedbackReasons"
+            :key="reason"
+            checkable
+            :checked="feedbackReason === reason"
+            @check="selectFeedbackReason(reason)"
+          >
+            {{ t(`chat.messages.feedbackReasons.${reason}`) }}
+          </a-tag>
         </div>
       </div>
       <!-- 建议问题列表 -->

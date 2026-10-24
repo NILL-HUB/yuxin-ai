@@ -1941,6 +1941,7 @@ onUnmounted(() => {
             </div>
             <ai-message
               :message_id="item.id"
+              :conversation_id="item.conversation_id || ''"
               :invoke_from="item.invoke_from"
               :enable_text_to_speech="true"
               :agent_thoughts="item.agent_thoughts"

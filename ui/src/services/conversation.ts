@@ -39,6 +39,19 @@ export const deleteMessage = (conversation_id: string, message_id: string) => {
   return post<BaseResponse<Record<string, unknown>>>(`/conversations/${conversation_id}/messages/${message_id}/delete`)
 }
 
+// 对某条回答点赞/点踩（原因可选；同一用户改评覆盖）
+export const submitMessageFeedback = (
+  conversation_id: string,
+  message_id: string,
+  rating: 'positive' | 'negative',
+  reason?: string,
+) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/conversations/${conversation_id}/messages/${message_id}/feedback`,
+    { body: { rating, reason: reason || '' } },
+  )
+}
+
 // 获取指定会话的名称
 export const getConversationName = (conversation_id: string) => {
   return get<BaseResponse<{ name: string }>>(`/conversations/${conversation_id}/name`)
