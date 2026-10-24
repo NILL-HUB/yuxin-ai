@@ -349,7 +349,6 @@
 │ - DeepThinkingExecutor 复杂任务深度执行                        │
 │ - A2AClient 调用下游 Agent                                    │
 │ - ToolInvoker 工具调用、schema 校验、超时、重试、错误封装         │
-│ - FallbackManager 模型/Agent/工具失败后的降级路径               │
 └──────────────────────────────┬─────────────────────────────┘
                                │
                                ▼

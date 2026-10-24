@@ -150,7 +150,7 @@
      `video_visual_embedding` / `tag`+`app_tag`+`workflow_tag`；
    - **缓存**：Redis 主体键（`memory:digest:` / `skill:*` / `nudge:*`，经 `MemoryGovernor._clear_all_user_cache`）；
    - 最后**物理删除 `account` 行**（先将 `admin_user.account_id` / `audit_log.account_id` 置空以断开外键）——**不留孤儿**。
-   - **审计例外**：`audit_log` / `tool_invocation_audit` 按合规留痕保留，仅断开与账号的引用。
+   - **审计例外**：`audit_log` 按合规留痕保留，仅断开与账号的引用（`tool_invocation_audit` 死表已于 2026-10-24 删除）。
 
 **历史 `deleted` 状态**：旧注销路径（不可逆 `status='deleted'`）保留兼容——登录拦截与既有数据不动，
 后台列表仍可按 `status=deleted` 查询。新删除一律走 `recycled`。

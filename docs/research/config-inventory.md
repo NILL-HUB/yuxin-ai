@@ -296,3 +296,11 @@
 | 存储历史归属 | `STORAGE_BACKEND`（`runtime_storage_service` / `storage_migration_service` 的历史文件路由） | `/admin/storage` 增加 legacy backend 字段（违反「禁止在调用点读 STORAGE_BACKEND 做分发」，但需 admin 字段承接） |
 | 桌面网关模式 | `DESKTOP_GATEWAY_MODE` | 字段与 PUT 路由已存在，**UI 未暴露**（`GlobalControlConfigView.vue` 桌面段）→ 需补三态下拉 |
 | 其他 | `LOCAL_FOLDER_CONNECTOR_ALLOWED_ROOTS`（安全白名单）、`ASSISTANT_INTRO_PREWARM_ENABLED`（缓存预热开关） | 前者建议入外部数据源配置板块；后者入全局控制配置 |
+
+### F.5 路由日志留存/脱敏收编（2026-10-24）
+
+此前留存天数写进 `orchestration_feature_flag.fallback_behavior`（无任务读取），脱敏服务 `RoutingLogRedactionService` 零调用，`routing_log.redaction_enabled` / `retention_expires_at` 恒为空——配置与契约都存在但不生效。
+
+- **新单一入口**：`global_control_config.routing_log`（`retention_days` / `redaction_enabled`），admin 入口为路由日志页「留存与脱敏」抽屉（`GET/POST /admin/routing-logs/retention`）。
+- **运行时读取点**：`RoutingLogService.create_pending/finalize/record` 写入时脱敏并计算 `retention_expires_at`；Celery 日任务 `internal.task.routing_log_tasks.cleanup_expired_routing_logs`（每日 04:30）清理。
+- **删除**：`orchestration_feature_flag` 的 `ROUTING_LOG_RETENTION_DAYS` 写入逻辑（历史行可留档，不再读取）。

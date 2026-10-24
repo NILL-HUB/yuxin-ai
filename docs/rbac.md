@@ -76,7 +76,7 @@ UUID 只存在于数据库内部；角色与权限的 API 响应、角色标签�
   删除（`recycled`）语义为「进入回收站 + 锁定」——吊销全部会话、账号**当即无法登录**（密码/验证码/OAuth 全部登录路径被 `_ensure_account_enabled` 拦截），
   但**不清任何数据与资产**（知识库/文件/应用/会话/记忆原样保留，定时任务在锁定期被排除派发），
   留存期内可随时从回收站恢复（`status` 回删除前的值）；留存期（人工手动删默认 7 天，前端可选 7/30/90/180）到期后由
-  `purge_account` 全量清空该账号资产与附属数据并物理删除 `account` 行，不留孤儿（`audit_log`/`tool_invocation_audit` 按合规留痕，仅断开引用）。
+  `purge_account` 全量清空该账号资产与附属数据并物理删除 `account` 行，不留孤儿（`audit_log` 按合规留痕，仅断开引用）。
   `recycled` 账号不允许 `enable`/`disable`（须经回收站恢复，避免「已启用但仍会被到期销毁」的错位）。
   删除为管理员操作（`user:delete`），操作写入审计日志。详见 `docs/prd/modules/05-security-risk-decisions.md` §21.1。
 - 管理员绑定的账号不允许在客户用户管理中操作（防误禁管理员）。

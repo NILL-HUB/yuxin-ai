@@ -704,9 +704,11 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 ### 15.3 日志保留与脱敏策略
 
-路由日志只暴露给管理员。日志保留周期应支持后台配置；如果第一阶段实现配置较复杂，默认保留一个月。
+路由日志只暴露给管理员。**2026-10-24 起**留存与脱敏均为后台真实生效配置（`global_control_config.routing_log`）：
 
-当前阶段暂不强制脱敏，但日志结构需要预留脱敏字段和策略开关，方便后续按合规要求启用。
+- `retention_days`：写入时计算 `routing_log.retention_expires_at`；Celery 日任务 `internal.task.routing_log_tasks.cleanup_expired_routing_logs`（每日 04:30）按该列清理，历史 NULL 行按 `created_at` + 当前留存天数兜底。
+- `redaction_enabled`：开启后 `RoutingLogService` 在写入/收尾时对 `user_query` 与 `DEFAULT_SENSITIVE_FIELDS`（prompt/raw_prompt/api_key/secret/token/headers/arguments）执行脱敏，`routing_log.redaction_enabled` 记录当时是否脱敏；仅影响新写入，不改写历史行。
+- 管理端入口：路由日志页「留存与脱敏」设置抽屉（`GET/POST /admin/routing-logs/retention`）。
 
 ### 15.4 观测中心聚合接口（2026-09 新增）
 

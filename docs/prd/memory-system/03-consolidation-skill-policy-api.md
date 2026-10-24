@@ -818,6 +818,8 @@ class ConflictDetector:
 ```
 ### 7.3 RepresentationRepulsion 完整 Python 实现
 
+> **状态（2026-10-24）**：愿景设计、未实现。`api/internal/service/memory/representation_repulsion.py` 因零生产调用、且直接改写记忆向量缺少评估与回滚，已随死接线清理删除；本节仅保留设计参考，恢复前必须补评估集、灰度与回滚方案。
+
 ```python
 from __future__ import annotations
 import logging

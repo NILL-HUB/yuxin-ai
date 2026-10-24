@@ -985,10 +985,10 @@ class CompositeToolResolver:
 | enabled | 是否启用 | 默认 true |
 | requires_confirmation | 是否需要用户确认 | 按 risk_level 推导 |
 | allowed_agent_pools | 允许使用的 Agent 子池列表 | 默认全部，管理员可限制 |
-| max_invocations_per_request | 单次请求最大调用数 | 默认 5 |
-| cooldown_seconds | 冷却秒数 | 默认 0 |
 | success_rate | 成功率 | 运行时统计 |
 | avg_latency | 平均耗时 | 运行时统计 |
+
+> `ToolGovernancePolicy` 表中真正参与运行时的字段只有 `enabled` / `risk_level` / `allowed_pools` / `require_confirmation`（`RuntimeToolGovernanceGate` + `SmartApprovalPolicyService`）。`visibility` / `max_invocations_per_request` / `cooldown_seconds` 从未被运行时读取，已于 2026-10-24 删除。
 
 #### 10.2.2 治理策略与底座绑定的关系
 
