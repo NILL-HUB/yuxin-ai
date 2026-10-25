@@ -306,3 +306,42 @@ class TestAppRuntimeServiceStreamAgentEventsAsync:
 
         assert agent.input["user_memory"] == "用户偏好简洁回答"
         assert agent.input["long_term_memory"] == "会话摘要"
+
+
+class TestAgentBindingDepthGuard:
+    """Agent 委派链路的层级上限（子代理组合能力放开后的必要护栏）。"""
+
+    def _service(self):
+        service = AppRuntimeService.__new__(AppRuntimeService)
+        service.db = SimpleNamespace(session=SimpleNamespace())
+        return service
+
+    def test_depth_cap_stops_long_chain(self):
+        from internal.service.app_runtime_service import APP_BINDING_MAX_DEPTH
+
+        service = self._service()
+        chain = [str(uuid4()) for _ in range(APP_BINDING_MAX_DEPTH)]
+        target_app_id = str(uuid4())
+
+        result = service.invoke_agent_binding_target(
+            binding={"app_id": target_app_id},
+            query="帮我整理报表",
+            account=SimpleNamespace(id=uuid4()),
+            runtime_context={"call_stack": chain, "root_app_id": chain[0]},
+        )
+
+        assert "层级超过" in result
+
+    def test_duplicate_in_stack_reports_cycle(self):
+        service = self._service()
+        app_id = str(uuid4())
+        middle_app_id = str(uuid4())
+
+        result = service.invoke_agent_binding_target(
+            binding={"app_id": app_id},
+            query="循环调用",
+            account=SimpleNamespace(id=uuid4()),
+            runtime_context={"call_stack": [app_id, middle_app_id], "root_app_id": app_id},
+        )
+
+        assert "调用循环" in result

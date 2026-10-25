@@ -7,8 +7,8 @@
 - 只认 `status=published` 且 `is_public=true` 的 App（与指挥官摘要同口径）；
 - `agent_metadata.enabled=false` 视为不可用；
 - 任何解析失败都返回 None，由调用方回退宿主（**不阻断子任务**）；
-- 本期只解析角色/模型；工具仍由子任务自检索（AppConfig.tools 结构不统一，
-  过早白名单化会让子任务缺工具）。
+- 工具面全量随身份下发（tools / 知识库 / 工作流 / MCP+快照 / skills /
+  agent_bindings），构建依赖缺失时降级为"无工具"，由子任务自检索兜底。
 """
 from __future__ import annotations
 
@@ -146,13 +146,16 @@ class SubAgentIdentityService(BaseService):
         app_config_service,
         retrieval_service,
     ) -> list:
-        """按 AppConfig 构建子代理工具（复用唯一入口，只放开 tools/知识库/工作流）。
+        """按 AppConfig 构建子代理工具（复用唯一入口，全量放开该 Agent 自有资产）。
 
-        mcp_bindings / skills / agent_bindings 显式置空：
-        - MCP 需要工具快照，离线构建条件更严；
-        - skills 需要 app 级 runtime_context；
-        - agent_bindings 在调用期会递归创建子 Agent（深度/循环风险）。
-        这些留给 P1 逐项放开。
+        子代理的组合能力与主应用同源：tools / 知识库 / 工作流 / MCP（含快照）/
+        skills / agent_bindings 全部随身份下发。差异只在"谁来提供依赖"：
+
+        - `app_config_service` / `retrieval_service` 由调用方注入；
+        - `skill_service` / `agent_bindings` 所需的 runtime 服务按需从全局 injector
+          取——子任务执行在后台线程，没有构造期注入点；
+        - agent_bindings 的循环与深度风险由 `AppRuntimeService.invoke_agent_binding_target`
+          统一兜底（重复即停 + `APP_BINDING_MAX_DEPTH` 层级上限）。
         """
         if account is None or app_config_service is None or retrieval_service is None:
             return []
@@ -162,30 +165,24 @@ class SubAgentIdentityService(BaseService):
             config = app_config_service.get_app_config(app, persist_changes=False)
             if not isinstance(config, dict):
                 return []
-            truncated = {
-                "tools": list(config.get("tools") or []),
-                "workflows": list(config.get("workflows") or []),
-                "knowledge_base_ids": list(config.get("knowledge_base_ids") or []),
-                "mcp_bindings": [],
-                "mcp_tool_snapshots": [],
-                "skills": [],
-                "agent_bindings": [],
-            }
+            runtime_service, skill_service = self._resolve_composition_services()
             return list(
                 AppRuntimeService.build_runtime_tools_for_config(
                     app_config_service=app_config_service,
                     retrieval_service=retrieval_service,
-                    skill_service=None,
-                    app_service=None,
+                    skill_service=skill_service,
+                    app_service=runtime_service,
                     account=account,
                     app_id=app.id,
-                    draft_app_config=truncated,
+                    draft_app_config=config,
                     flask_app=flask_app,
                     runtime_context={
                         "app_id": str(app.id),
                         "account_id": str(account.id),
+                        "root_app_id": str(app.id),
                     },
-                    governance_gate=None,
+                    # 治理门不能因为"走子代理"被绕过：与主应用同一注入门（mode=disabled 时自动跳过）
+                    governance_gate=getattr(runtime_service, "runtime_tool_governance_gate", None),
                 )
                 or []
             )
@@ -196,3 +193,20 @@ class SubAgentIdentityService(BaseService):
                 exc_info=True,
             )
             return []
+
+    @staticmethod
+    def _resolve_composition_services():
+        """取技能与 Agent 委派工具所需的运行时服务；不可用时降级为 None。"""
+        try:
+            from app.http.module import injector
+            from internal.service.app_runtime_service import AppRuntimeService
+
+            runtime_service = injector.get(AppRuntimeService)
+        except Exception:
+            logger.info("子代理组合服务不可用，技能/子应用绑定降级跳过", exc_info=True)
+            return None, None
+        try:
+            skill_service = runtime_service.get_skill_service()
+        except Exception:
+            skill_service = None
+        return runtime_service, skill_service

@@ -41,6 +41,10 @@ logger = logging.getLogger(__name__)
 SKILL_APPENDIX_MAX_CHARS_PER_SKILL = 4000
 SKILL_APPENDIX_MAX_TOTAL_CHARS = 12000
 
+# Agent 子应用委派的最大调用层级（含根应用）：每层都是一次完整 Agent 调用，
+# 仅靠"调用栈出现重复即停"无法约束 A→B→C→D… 长链。
+APP_BINDING_MAX_DEPTH = 4
+
 
 def _clip_text_with_marker(text: str, max_chars: int, *, label: str) -> str:
     """按「头 70% + 尾 30%」截断并注明原始长度；未超限时原样返回。"""
@@ -680,6 +684,10 @@ class AppRuntimeService(BaseService):
         call_stack = [str(app_id).strip() for app_id in normalized_runtime_context.get("call_stack", []) if str(app_id).strip()]
         if len(call_stack) != len(set(call_stack)):
             return f"检测到 Agent 调用循环，已停止调用子应用 {target_app_id}"
+        # 深度上限：仅靠"重复即停"无法约束 A→B→C→D… 的长链，每层都是一次完整
+        # Agent 调用（LLM + 工具），链过长会放大耗时与费用。子代理组合链路同样走这里。
+        if len(call_stack) > APP_BINDING_MAX_DEPTH:
+            return f"Agent 调用层级超过 {APP_BINDING_MAX_DEPTH} 层，已停止调用子应用 {target_app_id}"
 
         try:
             target_app_uuid = UUID(target_app_id)

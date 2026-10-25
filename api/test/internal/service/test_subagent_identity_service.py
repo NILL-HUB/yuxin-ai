@@ -142,7 +142,8 @@ class _AppConfigServiceStub:
         return self.config
 
 
-def test_resolve_builds_runtime_tools_with_truncated_config(monkeypatch):
+def test_resolve_builds_runtime_tools_with_full_config_surface(monkeypatch):
+    """子代理与主应用同源：MCP/技能/子应用绑定全部随身份下发，不再截断。"""
     app = _app()
     config = {
         "preset_prompt": "你是报表专家",
@@ -156,6 +157,7 @@ def test_resolve_builds_runtime_tools_with_truncated_config(monkeypatch):
     }
     stub = _AppConfigServiceStub(config)
     captured = {}
+    runtime_service = SimpleNamespace(runtime_tool_governance_gate="governance-gate")
 
     def _build(**kwargs):
         captured.update(kwargs)
@@ -164,6 +166,11 @@ def test_resolve_builds_runtime_tools_with_truncated_config(monkeypatch):
     monkeypatch.setattr(
         "internal.service.app_runtime_service.AppRuntimeService.build_runtime_tools_for_config",
         staticmethod(_build),
+    )
+    monkeypatch.setattr(
+        SubAgentIdentityService,
+        "_resolve_composition_services",
+        staticmethod(lambda: (runtime_service, "skill-service")),
     )
 
     identity = _service([app, SimpleNamespace(preset_prompt="你是报表专家")]).resolve(
@@ -177,15 +184,13 @@ def test_resolve_builds_runtime_tools_with_truncated_config(monkeypatch):
     assert identity.runtime_tools == ["tool-a"]
     # 解析身份不能有写库副作用
     assert stub.calls == [False]
-    # P0 只放开 tools/workflows/knowledge_base_ids
     passed = captured["draft_app_config"]
-    assert passed["mcp_bindings"] == []
-    assert passed["mcp_tool_snapshots"] == []
-    assert passed["skills"] == []
-    assert passed["agent_bindings"] == []
-    assert passed["tools"] == config["tools"]
-    assert passed["workflows"] == config["workflows"]
-    assert passed["knowledge_base_ids"] == ["kb1"]
+    assert passed is config
+    assert captured["skill_service"] == "skill-service"
+    assert captured["app_service"] is runtime_service
+    # 治理门不得因为走子代理被绕过
+    assert captured["governance_gate"] == "governance-gate"
+    assert captured["runtime_context"]["root_app_id"] == str(app.id)
 
 
 def test_resolve_skips_tool_build_without_dependencies():
