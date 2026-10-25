@@ -126,6 +126,7 @@ import Layout from '@arco-design/web-vue/es/layout'
 import Link from '@arco-design/web-vue/es/link'
 import Modal from '@arco-design/web-vue/es/modal'
 import Pagination from '@arco-design/web-vue/es/pagination'
+import Popover from '@arco-design/web-vue/es/popover'
 import Progress from '@arco-design/web-vue/es/progress'
 import Radio from '@arco-design/web-vue/es/radio'
 import Select from '@arco-design/web-vue/es/select'
@@ -168,6 +169,7 @@ const arcoComponents = [
   Link,
   Modal,
   Pagination,
+  Popover,
   Progress,
   Radio,
   Select,

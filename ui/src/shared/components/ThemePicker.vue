@@ -1,16 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { useTheme, type ThemeId, type ThemeScope } from '@/shared/theme'
+import { useTheme, type ThemeScheme, type ThemeScope } from '@/shared/theme'
 
 /**
- * 统一主题选择器：四套皮肤（粉白/粉暗/蓝白/蓝暗）共用同一入口。
+ * 统一主题选择器：拆成「色系」与「明暗」两个独立开关。
  *
- * - `variant="grid"`：设置页内嵌的完整卡片列表（用户端设置、移动端设置、新手引导）
- * - `variant="popover"`：侧边栏/顶栏的紧凑入口（管理端布局）
+ * - 色系：粉白（barbie）/ 商务蓝（business）
+ * - 明暗：浅色 / 深色
+ * 两者正交组合即四套皮肤；切换任一维度都保留另一维度。
  *
- * 作用域由 `scope` 决定：user 与 admin 的主题**各自独立持久化**，
- * admin 不跟随用户端、也不写用户账号。
+ * - `variant="grid"`：设置页/新手引导内嵌
+ * - `variant="popover"`：管理端侧边栏紧凑入口（依赖已注册的 a-popover）
+ *
+ * 作用域由 `scope` 决定：user 与 admin 各自持久化，admin 不跟随用户端。
  */
 const props = withDefaults(
   defineProps<{
@@ -21,94 +25,196 @@ const props = withDefaults(
 )
 
 const { t } = useI18n()
-const { themeId, options, setTheme } = useTheme(props.scope)
+const { current, isDark, schemes, setScheme, setDark } = useTheme(props.scope)
 
-const pick = (id: ThemeId) => {
-  if (themeId.value === id) return
-  setTheme(id)
+const currentScheme = computed(() => current.value?.scheme || 'barbie')
+const schemeLabel = computed(() => {
+  const hit = schemes.find((s) => s.id === currentScheme.value)
+  return hit ? t(hit.labelKey) : ''
+})
+const modeLabel = computed(() =>
+  isDark.value ? t('settings.appearance.modes.dark') : t('settings.appearance.modes.light'),
+)
+
+const pickScheme = (id: ThemeScheme) => {
+  if (currentScheme.value === id) return
+  setScheme(id)
+}
+const pickMode = (dark: boolean) => {
+  if (isDark.value === dark) return
+  setDark(dark)
 }
 </script>
 
 <template>
-  <!-- 紧凑入口：按钮 + 弹出面板 -->
+  <!-- 紧凑入口：按钮 + 弹出面板（色系 / 明暗 两组） -->
   <a-popover v-if="props.variant === 'popover'" position="top" trigger="click">
     <template #content>
       <div class="tp-panel">
-        <button
-          v-for="option in options"
-          :key="option.id"
-          type="button"
-          class="tp-panel__item"
-          :class="{ 'is-active': themeId === option.id }"
-          @click="pick(option.id)"
-        >
-          <span class="tp-swatches" aria-hidden="true">
-            <span class="tp-swatches__dot" :style="{ background: option.preview.bg }" />
-            <span class="tp-swatches__dot" :style="{ background: option.preview.surface }" />
-            <span class="tp-swatches__dot" :style="{ background: option.preview.brand }" />
-          </span>
-          <span class="tp-panel__name">{{ t(option.labelKey) }}</span>
-          <icon-check v-if="themeId === option.id" class="tp-panel__check" />
-        </button>
+        <div class="tp-group">
+          <span class="tp-group__label">{{ t('settings.appearance.scheme') }}</span>
+          <div class="tp-group__row">
+            <button
+              v-for="option in schemes"
+              :key="option.id"
+              type="button"
+              class="tp-chip"
+              :class="{ 'is-active': currentScheme === option.id }"
+              @click="pickScheme(option.id)"
+            >
+              <span
+                class="tp-chip__dot"
+                :style="{ background: option.preview.brand }"
+              />
+              {{ t(option.labelKey) }}
+            </button>
+          </div>
+        </div>
+
+        <div class="tp-group">
+          <span class="tp-group__label">{{ t('settings.appearance.mode') }}</span>
+          <div class="tp-group__row">
+            <button
+              type="button"
+              class="tp-chip"
+              :class="{ 'is-active': !isDark }"
+              @click="pickMode(false)"
+            >
+              <icon-sun-fill class="tp-chip__icon" />
+              {{ t('settings.appearance.modes.light') }}
+            </button>
+            <button
+              type="button"
+              class="tp-chip"
+              :class="{ 'is-active': isDark }"
+              @click="pickMode(true)"
+            >
+              <icon-moon-fill class="tp-chip__icon" />
+              {{ t('settings.appearance.modes.dark') }}
+            </button>
+          </div>
+        </div>
       </div>
     </template>
     <button type="button" class="tp-trigger" :title="t('settings.appearance.title')">
-      <span class="tp-swatches tp-swatches--sm" aria-hidden="true">
+      <span class="tp-trigger__dots" aria-hidden="true">
         <span
-          class="tp-swatches__dot"
-          :style="{ background: options.find((o) => o.id === themeId)?.preview.brand || 'currentColor' }"
+          class="tp-chip__dot"
+          :style="{
+            background: schemes.find((s) => s.id === currentScheme)?.preview.brand,
+
+          }"
         />
       </span>
-      <span class="tp-trigger__label">{{ t(options.find((o) => o.id === themeId)?.labelKey || '') }}</span>
+      <span class="tp-trigger__label">{{ schemeLabel }} · {{ modeLabel }}</span>
       <icon-down class="tp-trigger__caret" />
     </button>
   </a-popover>
 
-  <!-- 完整列表：设置页内嵌 -->
-  <div v-else class="tp-grid">
-    <button
-      v-for="option in options"
-      :key="option.id"
-      type="button"
-      class="tp-card"
-      :class="{ 'is-active': themeId === option.id }"
-      @click="pick(option.id)"
-    >
-      <span class="tp-card__preview" :style="{ background: option.preview.bg }">
-        <span class="tp-card__surface" :style="{ background: option.preview.surface }">
-          <span class="tp-card__bar" :style="{ background: option.preview.brand }" />
-          <span class="tp-card__line" :style="{ background: option.preview.text, opacity: 0.55 }" />
-          <span class="tp-card__line tp-card__line--short" :style="{ background: option.preview.text, opacity: 0.3 }" />
-        </span>
-        <icon-moon-fill v-if="option.dark" class="tp-card__mode" />
-        <icon-sun-fill v-else class="tp-card__mode" />
-      </span>
-      <span class="tp-card__meta">
-        <span class="tp-card__title">
-          {{ t(option.labelKey) }}
-          <icon-check v-if="themeId === option.id" class="tp-card__check" />
-        </span>
-        <span class="tp-card__hint">{{ t(option.hintKey) }}</span>
-      </span>
-    </button>
+  <!-- 完整形态：两个分组各一排可点选卡片 -->
+  <div v-else class="tp-groups">
+    <section class="tp-group">
+      <h4 class="tp-group__label">{{ t('settings.appearance.scheme') }}</h4>
+      <div class="tp-cards">
+        <button
+          v-for="option in schemes"
+          :key="option.id"
+          type="button"
+          class="tp-card"
+          :class="{ 'is-active': currentScheme === option.id }"
+          @click="pickScheme(option.id)"
+        >
+          <span class="tp-card__preview" :style="{ background: option.preview.bg }">
+            <span class="tp-card__surface" :style="{ background: option.preview.surface }">
+              <span class="tp-card__bar" :style="{ background: option.preview.brand }" />
+              <span
+                class="tp-card__line"
+                :style="{ background: option.preview.text, opacity: 0.55 }"
+              />
+              <span
+                class="tp-card__line tp-card__line--short"
+                :style="{ background: option.preview.text, opacity: 0.3 }"
+              />
+            </span>
+          </span>
+          <span class="tp-card__meta">
+            <span class="tp-card__title">
+              {{ t(option.labelKey) }}
+              <icon-check v-if="currentScheme === option.id" class="tp-card__check" />
+            </span>
+          </span>
+        </button>
+      </div>
+    </section>
+
+    <section class="tp-group">
+      <h4 class="tp-group__label">{{ t('settings.appearance.mode') }}</h4>
+      <div class="tp-cards">
+        <button
+          type="button"
+          class="tp-card tp-card--mode"
+          :class="{ 'is-active': !isDark }"
+          @click="pickMode(false)"
+        >
+          <span class="tp-card__mode">
+            <icon-sun-fill />
+          </span>
+          <span class="tp-card__title">
+            {{ t('settings.appearance.modes.light') }}
+            <icon-check v-if="!isDark" class="tp-card__check" />
+          </span>
+        </button>
+        <button
+          type="button"
+          class="tp-card tp-card--mode"
+          :class="{ 'is-active': isDark }"
+          @click="pickMode(true)"
+        >
+          <span class="tp-card__mode">
+            <icon-moon-fill />
+          </span>
+          <span class="tp-card__title">
+            {{ t('settings.appearance.modes.dark') }}
+            <icon-check v-if="isDark" class="tp-card__check" />
+          </span>
+        </button>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.tp-grid {
-  display: grid;
-  grid-template-columns: repeat(1, minmax(0, 1fr));
-  gap: 14px;
+.tp-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
 }
-@media (min-width: 768px) {
-  .tp-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.tp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tp-group__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--aicss-muted);
+  letter-spacing: 0.02em;
+}
+.tp-group__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tp-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 .tp-card {
   display: flex;
   gap: 12px;
-  padding: 12px;
+  padding: 10px;
   text-align: left;
   border: 1px solid var(--aicss-border);
   border-radius: var(--aicss-radius);
@@ -127,13 +233,15 @@ const pick = (id: ThemeId) => {
   border-color: var(--aicss-accent);
   box-shadow: var(--aicss-shadow-card);
 }
+.tp-card--mode {
+  align-items: center;
+}
 .tp-card__preview {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 84px;
-  height: 64px;
+  width: 76px;
+  height: 56px;
   border-radius: var(--aicss-radius-sm);
   border: 1px solid var(--aicss-border);
   overflow: hidden;
@@ -143,13 +251,13 @@ const pick = (id: ThemeId) => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  width: 60px;
-  padding: 8px;
+  width: 54px;
+  padding: 7px;
   border-radius: 6px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 .tp-card__bar {
-  height: 8px;
+  height: 7px;
   border-radius: 3px;
 }
 .tp-card__line {
@@ -159,51 +267,52 @@ const pick = (id: ThemeId) => {
 .tp-card__line--short {
   width: 60%;
 }
-.tp-card__mode {
-  position: absolute;
-  right: 5px;
-  top: 5px;
-  font-size: 11px;
-  color: var(--aicss-muted);
-}
 .tp-card__meta {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  justify-content: center;
 }
 .tp-card__title {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 .tp-card__check {
   color: var(--aicss-accent);
   font-size: 13px;
 }
-.tp-card__hint {
-  font-size: 12px;
+.tp-card__mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--aicss-radius-sm);
+  background: var(--aicss-surface-2);
   color: var(--aicss-muted);
-  line-height: 1.45;
+  font-size: 16px;
+  flex-shrink: 0;
 }
 
 .tp-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--aicss-border);
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: var(--aicss-radius-sm);
-  background: var(--aicss-surface);
-  color: var(--aicss-text-2);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  transition: background 0.15s ease;
 }
 .tp-trigger:hover {
-  border-color: var(--aicss-border-strong);
+  background: rgba(255, 255, 255, 0.12);
 }
 .tp-trigger__label {
   font-size: 12px;
@@ -211,56 +320,49 @@ const pick = (id: ThemeId) => {
 }
 .tp-trigger__caret {
   font-size: 11px;
-  color: var(--aicss-subtle);
+  opacity: 0.7;
 }
-
-.tp-swatches {
+.tp-trigger__dots {
   display: inline-flex;
-  gap: 3px;
-}
-.tp-swatches--sm .tp-swatches__dot {
-  width: 12px;
-  height: 12px;
-}
-.tp-swatches__dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
 }
 
 .tp-panel {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 190px;
-  padding: 4px;
+  gap: 12px;
+  min-width: 220px;
+  padding: 6px;
 }
-.tp-panel__item {
-  display: flex;
+.tp-chip {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--aicss-border);
+  border-radius: 999px;
+  background: var(--aicss-surface);
   color: var(--aicss-text-2);
-  cursor: pointer;
-  text-align: left;
-}
-.tp-panel__item:hover {
-  background: var(--aicss-surface-2);
-}
-.tp-panel__item.is-active {
-  color: var(--aicss-accent-text);
-  background: var(--aicss-accent-soft);
-}
-.tp-panel__name {
-  flex: 1;
-  font-size: 12.5px;
-}
-.tp-panel__check {
   font-size: 12px;
-  color: var(--aicss-accent);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+.tp-chip:hover {
+  border-color: var(--aicss-border-strong);
+}
+.tp-chip.is-active {
+  border-color: var(--aicss-accent);
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent-text);
+}
+.tp-chip__dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+}
+.tp-chip__icon {
+  font-size: 12px;
 }
 </style>

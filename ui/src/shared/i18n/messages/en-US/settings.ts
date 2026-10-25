@@ -51,6 +51,16 @@ export default  {
       current: 'Current',
       saved: 'Theme changed',
       syncHint: 'When you sign in on another device or browser, this theme is restored automatically.',
+      scheme: 'Palette',
+      mode: 'Mode',
+      schemes: {
+        barbie: 'Barbie Pink',
+        business: 'Business Blue',
+      },
+      modes: {
+        light: 'Light',
+        dark: 'Dark',
+      },
       themes: {
         barbie: 'Barbie Pink',
         'barbie-dark': 'Barbie Night',

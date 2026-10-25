@@ -75,6 +75,26 @@ export const THEME_OPTIONS: ThemeOption[] = [
 
 const THEME_MAP = new Map<ThemeId, ThemeOption>(THEME_OPTIONS.map((option) => [option.id, option]))
 
+/** 色系维度（与明暗维度正交）：主题选择器拆成「色系 + 明暗」两个开关。 */
+export interface ThemeSchemeOption {
+  id: ThemeScheme
+  labelKey: string
+  preview: { bg: string; surface: string; brand: string; text: string }
+}
+
+export const THEME_SCHEMES: ThemeSchemeOption[] = [
+  {
+    id: 'barbie',
+    labelKey: 'settings.appearance.schemes.barbie',
+    preview: { bg: '#fff5f9', surface: '#fffafc', brand: '#e91e63', text: '#310015' },
+  },
+  {
+    id: 'business',
+    labelKey: 'settings.appearance.schemes.business',
+    preview: { bg: '#f4f6fa', surface: '#ffffff', brand: '#2d6bff', text: '#0f172a' },
+  },
+]
+
 export const getThemeOption = (id: ThemeId): ThemeOption | undefined => THEME_MAP.get(id)
 export const isDarkThemeId = (id: ThemeId): boolean => Boolean(THEME_MAP.get(id)?.dark)
 
@@ -200,6 +220,20 @@ export function toggleTheme(scope: ThemeScope = 'user') {
   setThemeForScope(scope, target)
 }
 
+/** 切换色系，保留当前明暗（barbie+dark → business+dark）。 */
+export function setSchemeForScope(scope: ThemeScope, scheme: ThemeScheme) {
+  const dark = isDarkThemeId(getThemeRef(scope).value)
+  const next = (dark ? `${scheme}-dark` : scheme) as ThemeId
+  setThemeForScope(scope, next)
+}
+
+/** 切换明暗，保留当前色系（business+light → business+dark）。 */
+export function setDarkForScope(scope: ThemeScope, dark: boolean) {
+  const scheme = THEME_MAP.get(getThemeRef(scope).value)?.scheme || 'barbie'
+  const next = (dark ? `${scheme}-dark` : scheme) as ThemeId
+  setThemeForScope(scope, next)
+}
+
 /** 应用指定作用域主题到 DOM */
 export function applyThemeToDom(scope: ThemeScope = 'user') {
   if (typeof document === 'undefined') return
@@ -233,5 +267,8 @@ export function useTheme(scope: ThemeScope = 'user') {
     setTheme: (next: ThemeId, options: { syncRemote?: boolean } = {}) =>
       setThemeForScope(scope, next, options),
     toggleTheme: () => toggleTheme(scope),
+    schemes: THEME_SCHEMES,
+    setScheme: (scheme: ThemeScheme) => setSchemeForScope(scope, scheme),
+    setDark: (dark: boolean) => setDarkForScope(scope, dark),
   }
 }

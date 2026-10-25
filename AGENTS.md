@@ -266,7 +266,7 @@
   - 新增主题：按现有两层结构复制（html 层 tw/aicss + body 层 arcoblue），并在 `ui/src/shared/theme/index.ts` 注册 themeId。
   - **四套皮肤**（`barbie` 粉白 / `barbie-dark` 粉暗 / `business` 商务蓝白 / `business-dark` 商务暗夜）：`ThemeOption` 带 `scheme` + `dark` 元数据，`toggleTheme` 只在**同一 scheme 内**切明暗；**禁止写死 `=== 'barbie-dark'` 判暗色**，一律用 `isDarkThemeId()` / `useTheme().isDark`。
   - **双作用域**：user 与 admin 主题各自持久化（`yujianwo-theme` / `yujianwo-admin-theme`），admin 不跟随用户端、不写用户账号；user 主题随账号跨设备同步，后端 `AccountSettingService.THEME_IDS` 是白名单——**新增皮肤必须同步改这里**，否则 `/account/theme` 报「不支持的主题」。
-  - **统一选择器**：所有端统一用 `ui/src/shared/components/ThemePicker.vue`（`variant="grid"` 用于设置页/新手引导，`variant="popover"` 用于管理端侧边栏），禁止各端再自写主题卡片。
+  - **统一选择器**：所有端统一用 `ui/src/shared/components/ThemePicker.vue`，且**色系与明暗是两个独立开关**（色系 粉/蓝 × 明暗 浅/深），切换一个维度保留另一个；`variant="grid"` 用于设置页/新手引导，`variant="popover"` 用于管理端侧边栏。禁止各端再自写主题卡片。**Arco 组件按需注册**：popover 等新用到的组件必须先在 `shared/plugins/arco.ts` 注册，否则渲染为未知元素、点击无反应（历史 bug：管理端主题入口点击无效，根因就是 `a-popover` 未注册）。
   - **Tailwind 中性色阶已接 token**（`main.css` 的 `@theme inline`）：`text-gray-900` / `bg-slate-50` 等存量工具类会随主题反转；新代码仍优先用 `text` / `muted` / `surface` 语义类。
   - **新增皮肤步骤**：① `theme.css` 复制一份 `[data-theme="xxx"]` 块（tw + aicss）与 body 层 arcoblue 色链；② `shared/theme/index.ts` 的 `THEME_OPTIONS` 注册（`scheme` / `dark` / `preview` / i18n key）；③ `zh-CN` 与 `en-US` 的 `settings.appearance.themes|themeHints` 各加一条；④ 后端 `AccountSettingService.THEME_IDS` 加白名单。
 - **新增 Arco 图标需注册**：按需注册在 `ui/src/shared/plugins/arco.ts` 的 `arcoIcons` 映射表中登记（历史缺陷：页面用了 `icon-folder` 但未注册，图标静默不渲染）。

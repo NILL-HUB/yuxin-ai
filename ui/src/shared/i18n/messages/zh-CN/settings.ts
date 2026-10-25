@@ -48,6 +48,16 @@ export default  {
       current: '当前',
       saved: '主题已切换',
       syncHint: '换设备或换浏览器登录后，会自动恢复到这里选择的主题。',
+      scheme: '配色',
+      mode: '明暗',
+      schemes: {
+        barbie: '芭比粉',
+        business: '商务蓝',
+      },
+      modes: {
+        light: '浅色',
+        dark: '深色',
+      },
       themes: {
         barbie: '芭比粉',
         'barbie-dark': '芭比暗夜',
