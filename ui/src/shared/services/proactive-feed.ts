@@ -40,6 +40,11 @@ export const markProactiveFeedRead = (id: string) => {
   return post<BaseResponse<ProactiveFeedItem>>(`/proactive-feed/${id}/read`)
 }
 
+/** 真正处理掉（知道了/不再提醒）：落 dismissed，列表与待办都不再出现。 */
+export const dismissProactiveFeed = (id: string) => {
+  return post<BaseResponse<ProactiveFeedItem>>(`/proactive-feed/${id}/dismiss`)
+}
+
 export const getProactiveFeedUnreadCount = () => {
   return get<BaseResponse<{ count: number }>>('/proactive-feed/unread-count')
 }

@@ -66,6 +66,7 @@ export default {
     needDecision: '需要决定',
     goHandle: '去处理',
     gotIt: '知道了',
+    dismissed: '已处理，不会再提醒',
     goalLoadFailed: '目标详情加载失败',
     goalProgressSaved: '已记录，目标继续推进',
     goalSaveProgress: '记录进展',

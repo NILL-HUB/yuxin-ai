@@ -66,6 +66,7 @@ export default {
     needDecision: 'Needs decision',
     goHandle: 'Handle',
     gotIt: 'Got it',
+    dismissed: "Handled — it won't show again",
     goalLoadFailed: 'Failed to load goal',
     goalProgressSaved: 'Progress recorded',
     goalSaveProgress: 'Add progress',

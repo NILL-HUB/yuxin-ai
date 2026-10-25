@@ -373,8 +373,16 @@ def case_device_online() -> tuple[str, str]:
 
 def case_schedules() -> tuple[str, str]:
     resp = _get("/conversations/schedule-groups")
-    groups = (resp.get("data") or {}).get("groups") or resp.get("data") or []
-    return "pass", f"定时任务接口可用（{len(groups) if isinstance(groups, list) else 'ok'}）"
+    data = resp.get("data")
+    # 接口历史上两种形状都出现过：{groups: [...]} 与直接的列表。
+    # 旧脚本对列表调用 .get() 会抛 AttributeError，误报成产品缺陷。
+    if isinstance(data, dict):
+        groups = data.get("groups") or []
+    elif isinstance(data, list):
+        groups = data
+    else:
+        groups = []
+    return "pass", f"定时任务接口可用（{len(groups)} 组）"
 
 
 def case_billing() -> tuple[str, str]:

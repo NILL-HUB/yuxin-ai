@@ -364,6 +364,18 @@ class ProactiveFeedService(BaseService):
             self.update(item, status="read")
         return item
 
+    def dismiss(self, account_id, item_id) -> ProactiveFeedItem:
+        """把条目真正处理掉（status=dismissed）。
+
+        与 mark_read 的区别：「已读」只是看过，仍然留在待办/动态列表里；
+        「知道了/不再提醒」必须落 dismissed，否则刷新后条目又回来——
+        这是历史缺陷（点「知道了」只标已读 → scope=action 仍然命中）。
+        """
+        item = self._get_owned(account_id, item_id)
+        if item.status in ("unread", "read"):
+            self.update(item, status="dismissed")
+        return item
+
     def mark_all_read(self, account_id, kind: Optional[str] = None) -> int:
         """把当前用户的未读动态全部标为已读（可按类型）。"""
         query = self.db.session.query(ProactiveFeedItem).filter(

@@ -268,3 +268,26 @@ class TestUnreadCount:
 
         assert service.unread_count("account-1") == 3
         service.db.session.query.assert_called_once()
+
+
+class TestDismiss:
+    def test_unread_or_read_item_is_dismissed(self):
+        service = _service()
+        item = MagicMock()
+        item.status = "read"
+        service._get_owned = MagicMock(return_value=item)
+
+        result = service.dismiss("a", "id")
+
+        assert result is item
+        service.update.assert_called_once_with(item, status="dismissed")
+
+    def test_already_processed_item_is_idempotent(self):
+        service = _service()
+        item = MagicMock()
+        item.status = "acted"
+        service._get_owned = MagicMock(return_value=item)
+
+        service.dismiss("a", "id")
+
+        service.update.assert_not_called()

@@ -261,6 +261,11 @@
               {{ t('approvals.proactiveFeed.feedDetailDecision') }}: {{ feedDetail.payload.decision }}
             </span>
           </div>
+          <div class="flex justify-end gap-2 border-t border-border-c/50 pt-3">
+            <AppButton variant="text" size="small" @click="dismissFromDetail">
+              {{ t('approvals.proactiveFeed.gotIt') }}
+            </AppButton>
+          </div>
         </div>
       </AppModal>
 
@@ -345,6 +350,9 @@
               @click="sendFeedFeedback(item, 'not_useful')"
             >
               {{ t('approvals.proactiveFeed.notUseful') }}
+            </AppButton>
+            <AppButton variant="text" size="small" @click="dismissFeedItem(item)">
+              {{ t('approvals.proactiveFeed.gotIt') }}
             </AppButton>
           </template>
         </AppCard>
@@ -548,6 +556,7 @@ import {
 import type { ToolConfirmation } from '@/shared/models/tool-confirmation'
 import {
   feedbackProactiveFeed,
+  dismissProactiveFeed,
   getProactiveSettings,
   getProactiveStats,
   getProactiveTrustStats,
@@ -836,16 +845,20 @@ const loadGoals = async () => {
   }
 }
 
-const openGoal = async (goal: UserGoalItem) => {
+const openGoalById = async (goalId: string) => {
   goalModalVisible.value = true
   goalProgressNote.value = ''
   try {
-    const resp = await getGoal(goal.id)
+    const resp = await getGoal(goalId)
     goalDetail.value = resp.data
   } catch {
     goalDetail.value = null
     Message.error(t('approvals.proactiveFeed.goalLoadFailed'))
   }
+}
+
+const openGoal = async (goal: UserGoalItem) => {
+  await openGoalById(goal.id)
 }
 
 const saveGoalProgress = async () => {
@@ -1007,23 +1020,64 @@ const openItem = async (item: ProactiveFeedItem) => {
       // 标记已读失败不打断跳转
     }
   }
-  const taskId = String(item.payload?.task_id || '')
+  const payload = item.payload || {}
+  const taskId = String(payload.task_id || '')
   if (taskId) {
     router.push({
       path: `/schedules/runs/${taskId}`,
-      query: { name: String(item.payload?.task_name || '') },
+      query: { name: String(payload.task_name || '') },
     })
+    return
   }
+  // 没有任务可跳时，按事件类型给出真实去处；都没有就打开详情，
+  // 避免「去处理」点了什么都不发生（历史缺陷）。
+  if (item.kind === 'goal_stalled' && payload.goal_id) {
+    await openGoalById(String(payload.goal_id))
+    return
+  }
+  if (item.kind === 'membership_expiring' || item.kind === 'quota_low') {
+    router.push('/membership')
+    return
+  }
+  if (item.kind === 'storage_quota') {
+    router.push('/files')
+    return
+  }
+  if (item.kind === 'document_failed') {
+    router.push('/my-knowledge')
+    return
+  }
+  openFeedDetail(item)
 }
 
 const markActionDone = async (item: ProactiveFeedItem) => {
   try {
-    await markProactiveFeedRead(item.id)
+    // 必须落 dismissed：只标已读会让条目在刷新后重新回到待办（历史缺陷）
+    await dismissProactiveFeed(item.id)
     actionItems.value = actionItems.value.filter((entry) => entry.id !== item.id)
-    decrementUnreadCount()
+    feedItems.value = feedItems.value.filter((entry) => entry.id !== item.id)
+    void refreshUnreadCount()
   } catch {
     Message.error(t('approvals.proactiveFeed.feedbackFailed'))
   }
+}
+
+const dismissFeedItem = async (item: ProactiveFeedItem) => {
+  try {
+    await dismissProactiveFeed(item.id)
+    feedItems.value = feedItems.value.filter((entry) => entry.id !== item.id)
+    total.value = Math.max(total.value - 1, 0)
+    void refreshUnreadCount()
+    Message.success(t('approvals.proactiveFeed.dismissed'))
+  } catch {
+    Message.error(t('approvals.proactiveFeed.feedbackFailed'))
+  }
+}
+
+const dismissFromDetail = async () => {
+  const item = feedDetail.value
+  feedDetailVisible.value = false
+  if (item) await dismissFeedItem(item)
 }
 
 const onFeedScopeChange = () => {

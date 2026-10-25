@@ -642,6 +642,20 @@ def register_routes(quart_app):
         )
         return _ok(_serialize_feed_item(item))
 
+    @quart_app.post("/proactive-feed/<uuid:item_id>/dismiss")
+    async def async_dismiss_proactive_feed(item_id) -> Response:
+        """真正处理掉一条动态（知道了/不再提醒）：落 dismissed，刷新后不再出现。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        item = await _to_thread(
+            _get_service(ProactiveFeedService).dismiss, account.id, item_id
+        )
+        return _ok(_serialize_feed_item(item))
+
     @quart_app.post("/proactive-feed/read-all")
     async def async_proactive_feed_read_all() -> Response:
         """把未读动态全部标为已读（可按类型）。"""
