@@ -81,6 +81,10 @@
 - 配额：每用户每日提案上限（默认 3）、全局每日创建上限（默认 10），
   复用 `AdminAgentBudgetGate` 的 Redis 计数模式。**未实现**：需先在
   `global_control_config` 增加 `agent_creation` section 并接线，避免硬编码业务配置。
+
+- 自动触发：**已落地 2026-10-26**——巩固链 `agent_gap_proposal` 阶段按
+  `task_signature` 聚合失败片段（默认 ≥3 次）自动写提案；模型主动调用
+  `propose_agent_creation` 工具仍保留，作为对话内的即时入口。
 - 相似度用现有 pgvector 基础设施（1536 维分表 + `<=>`）。
 
 ## 7. 分期

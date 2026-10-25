@@ -46,6 +46,11 @@
 >   （含 `user_misuse`/`new_requirement`，避免把「用户不会用」误判为能力缺失）。
 >   每账号每轮 ≤5 条，非法枚举/解析失败/超时跳过；在重问检测之后执行，
 >   此时用户纠正/重问已回填。
+
+> - **失败聚类提案**（2026-10-26）：巩固链新增阶段 0a3 `agent_gap_proposal`——
+>   按 `task_signature` 聚合近 30 天 `failed/unresolved`（默认 ≥3 次），每轮最多 3 条
+>   写入 `agent_creation_proposal`；同需求 pending 去重，提案带任务分类作为能力标签。
+>   管理员审批后由系统自动创建并发布平台 Agent。
 > - **配置增量**：`diary_digest_days=7`、`diary_digest_max_entries=40`、
 >   `behavior_digest_days=30`、`behavior_digest_min_signals=10`、
 >   `behavior_digest_max_items=3`。
