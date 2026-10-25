@@ -16,8 +16,9 @@ const props = withDefaults(
     conversationId: string
     messageId: string
     initialScore?: number | null
+    initialComment?: string
   }>(),
-  { initialScore: null },
+  { initialScore: null, initialComment: '' },
 )
 
 const emit = defineEmits<{
@@ -27,7 +28,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const stars = [1, 2, 3, 4, 5]
 const score = ref<number>(props.initialScore ?? 0)
-const comment = ref('')
+const comment = ref<string>(props.initialComment || '')
 const submitting = ref(false)
 const submitted = ref(props.initialScore != null)
 const savedScore = ref<number>(props.initialScore ?? 0)
@@ -93,6 +94,13 @@ const submit = async () => {
         {{ t('chat.messages.ratingUpdate') }}
       </button>
     </div>
+
+    <p
+      v-if="submitted && !expanded && comment"
+      class="line-clamp-2 text-[11px] leading-5 text-subtle"
+    >
+      {{ comment }}
+    </p>
 
     <template v-if="expanded">
       <textarea

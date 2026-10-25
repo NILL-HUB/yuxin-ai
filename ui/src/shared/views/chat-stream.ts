@@ -279,9 +279,18 @@ export type StreamMessage = {
   agent_thoughts: ChatThought[]
 }
 
+export type MessageFeedbackEcho = {
+  score?: number | null
+  rating?: string
+  reason?: string
+  comment?: string
+}
+
 export type RenderableStreamMessage = StreamMessage & {
   render_id: string
   query?: string
+  // 当前账号对该条消息的评价（历史消息回显评价卡片）
+  feedback?: MessageFeedbackEcho | null
 }
 
 export type StreamState = {

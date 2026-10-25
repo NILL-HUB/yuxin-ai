@@ -1966,6 +1966,7 @@ onUnmounted(() => {
               :latency="item.latency"
               :total_token_count="item.total_token_count"
               :show_feedback="feedbackKeyOf(item) === latestFeedbackKey"
+              :feedback="item.feedback || null"
               message_class="max-w-full"
               agent_thought_variant="inline"
               :agent_thought_default_visible="item.id === message_id && isStreamingResponse"

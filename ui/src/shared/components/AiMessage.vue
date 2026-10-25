@@ -74,6 +74,8 @@ const props = defineProps({
   // 是否展示评价卡片：默认不展示，由父组件给「最新一条」显式传 true
   // （历史消息不再保留卡片；移动端等入口未传时不显示，避免铺满）
   show_feedback: { type: Boolean, default: false, required: false },
+  // 当前账号对该条消息的已有评价（历史消息回显）
+  feedback: { type: Object as PropType<Record<string, unknown> | null>, default: null, required: false },
   answer: { type: String, default: '', required: true },
   answer_parts: {
     type: Array as PropType<Array<Record<string, unknown>>>,
@@ -559,6 +561,8 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         "
         :conversation-id="props.conversation_id"
         :message-id="props.message_id"
+        :initial-score="Number(props.feedback?.score || 0) || null"
+        :initial-comment="String(props.feedback?.comment || '')"
       />
       <!-- 建议问题列表 -->
       <PrivacyPinDialog

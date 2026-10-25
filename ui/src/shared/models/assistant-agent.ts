@@ -31,6 +31,13 @@ export type GetAssistantAgentMessagesWithPageResponse = BasePaginatorResponse<{
     created_at: number
   }[]
   suggested_questions: string[]
+  // 当前账号对该条消息的已有评价（历史消息回显评价卡片）
+  feedback?: {
+    score?: number | null
+    rating?: string
+    reason?: string
+    comment?: string
+  } | null
   created_at: number
 }>
 
