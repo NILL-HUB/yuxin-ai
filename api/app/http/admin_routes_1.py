@@ -106,6 +106,29 @@ def register_routes(quart_app):
             }
         )
 
+    @quart_app.post("/admin/apps/<uuid:app_id>/evolve")
+    async def admin_app_evolve(app_id):
+        """免审批进化：更新平台 Agent 草稿并自动发布（质量门禁）。"""
+        from app.http import asgi_app as a
+        from internal.exception import FailException, ValidateErrorException
+        from internal.service.app_service import AppService
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            result = await a._to_thread(
+                a._get_service(AppService).evolve_platform_agent,
+                app_id,
+                patch=payload.get("patch") or {},
+                quality_gate=bool(payload.get("quality_gate", True)),
+                actor_agent_id=str(payload.get("actor_agent_id") or ""),
+            )
+        except (FailException, ValidateErrorException) as exc:
+            return a._err("invalid_state", str(exc), 400)
+        return a._ok(result)
+
     @quart_app.post("/admin/apps/<uuid:app_id>/offline")
     async def admin_app_offline(app_id):
         from app.http import asgi_app as a

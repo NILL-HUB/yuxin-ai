@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from injector import inject
@@ -236,8 +236,43 @@ class QualityInsightService(BaseService):
             },
         }
 
-    @staticmethod
-    def _serialize_episode(item: TaskEpisode) -> dict[str, Any]:
+    def agent_health(self, *, app_id, days: int = 14) -> dict[str, Any]:
+        """单个 Agent 的健康指标（免审批进化的质量门禁用）。
+
+        按 `task_episode.agent_ids` 统计「该 Agent 参与过的任务」；
+        样本不足（<20）时标记 low_sample，调用方保留门禁但不做拦截。
+        """
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(int(days), 1))
+        row = (
+            self.db.session.query(
+                func.count().label("total"),
+                func.sum(case((TaskEpisode.outcome == "resolved", 1), else_=0)).label("resolved"),
+                func.sum(case((TaskEpisode.outcome == "unresolved", 1), else_=0)).label("unresolved"),
+                func.sum(case((TaskEpisode.outcome == "failed", 1), else_=0)).label("failed"),
+                func.coalesce(func.sum(TaskEpisode.tool_calls), 0).label("tool_calls"),
+                func.coalesce(func.sum(TaskEpisode.tool_failures), 0).label("tool_failures"),
+            )
+            .filter(
+                TaskEpisode.agent_ids.contains([str(app_id)]),
+                TaskEpisode.created_at >= cutoff,
+            )
+            .one()
+        )
+        total = int(row.total or 0)
+        return {
+            "app_id": str(app_id),
+            "window_days": int(days),
+            "total": total,
+            "resolved": int(row.resolved or 0),
+            "unresolved": int(row.unresolved or 0),
+            "failed": int(row.failed or 0),
+            "resolution_rate": _rate(row.resolved, total),
+            "unresolved_rate": _rate(row.unresolved, total),
+            "tool_failure_rate": _rate(row.tool_failures, row.tool_calls),
+            "low_sample": total < 20,
+        }
+
+    def _serialize_episode(self, item: TaskEpisode) -> dict[str, Any]:
         return {
             "id": str(item.id),
             "message_id": str(item.message_id),

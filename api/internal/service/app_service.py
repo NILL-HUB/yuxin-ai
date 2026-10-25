@@ -456,6 +456,107 @@ class AppService(BaseService):
         )
         return self._publish_app_draft(app, draft_app_config, share_to_square=True)
 
+    def evolve_platform_agent(
+        self,
+        app_id: UUID,
+        *,
+        patch: dict[str, Any],
+        quality_gate: bool = True,
+        actor_agent_id: str = "",
+    ) -> dict[str, Any]:
+        """免审批进化：更新平台 Agent 草稿并自动发布（质量门禁 + 版本回滚）。
+
+        只允许平台级、已发布的 Agent；字段白名单；门禁不通过时不发布、
+        保留现有版本。每次发布都会生成 AppConfigVersion（既有发布逻辑）。
+        """
+        app = self._get_app_for_admin(app_id)
+        if app.account_id is not None:
+            raise FailException("只有平台级 Agent 支持免审批进化")
+        if str(app.status or "") != AppStatus.PUBLISHED.value:
+            raise FailException("只有已发布的平台 Agent 支持进化")
+
+        allowed = {
+            "preset_prompt",
+            "model_config",
+            "tools",
+            "knowledge_base_ids",
+            "workflows",
+            "agent_metadata",
+        }
+        merged = {key: value for key, value in (patch or {}).items() if key in allowed}
+        if not merged:
+            raise ValidateErrorException(
+                "没有可更新的字段（仅支持 preset_prompt/model_config/tools/"
+                "knowledge_base_ids/workflows/agent_metadata）"
+            )
+
+        health = None
+        if quality_gate:
+            from internal.service.quality_insight_service import QualityInsightService
+
+            health = QualityInsightService(self.db).agent_health(app_id=app_id)
+            if not health["low_sample"] and (
+                health["resolution_rate"] < 0.2 or health["unresolved_rate"] > 0.5
+            ):
+                self._audit_agent_evolution(app_id, "blocked", health, actor_agent_id)
+                return {
+                    "published": False,
+                    "blocked": True,
+                    "reason": "quality_gate",
+                    "health": health,
+                }
+
+        if "agent_metadata" in merged:
+            current = dict(getattr(app, "agent_metadata", None) or {})
+            current.update(merged["agent_metadata"] or {})
+            self.update(app, agent_metadata=normalize_agent_metadata(current))
+
+        draft_patch = {
+            key: merged[key]
+            for key in (
+                "preset_prompt",
+                "model_config",
+                "tools",
+                "knowledge_base_ids",
+                "workflows",
+            )
+            if key in merged
+        }
+        if draft_patch:
+            validated = self._validate_draft_app_config(draft_patch, None, app_id)
+            self._apply_draft_app_config(app, validated)
+
+        draft_app_config = self.app_config_service.get_draft_app_config(
+            app, persist_changes=False
+        )
+        published = self._publish_app_draft(
+            app, draft_app_config, share_to_square=True
+        )
+        self._audit_agent_evolution(app_id, "published", health, actor_agent_id)
+        return {
+            "published": True,
+            "app_id": str(app_id),
+            "status": str(getattr(published, "status", "") or ""),
+            "health": health,
+        }
+
+    @staticmethod
+    def _audit_agent_evolution(app_id, action: str, health, actor_agent_id: str) -> None:
+        try:
+            from internal.service.audit_log_service import AuditLogService
+
+            AuditLogService().record(
+                admin_user_id=None,
+                action=f"agent_evolution_{action}",
+                resource_type="app",
+                resource_id=str(app_id),
+                actor_type="agent",
+                agent_id=actor_agent_id or None,
+                after_data={"health": health or {}, "action": action},
+            )
+        except Exception:
+            logger.warning("Agent 进化审计写入失败（不影响发布）", exc_info=True)
+
     def get_app(self, app_id: UUID, account: Account) -> App:
         """根据传递的id获取应用的基础信息"""
         # 1.查询数据库获取应用基础信息

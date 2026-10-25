@@ -78,6 +78,8 @@ class TaskEpisode(Base):
 
     # 用户反应（纠正/重问/停止等，由后续信号回填）
     user_reaction = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    # 参与执行的子 Agent（平台 App UUID 列表）；免审批进化的质量门禁按此统计
+    agent_ids = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     # 原始问题（仅用于离线归因与人工抽查；对外接口不返回）
     query_excerpt = Column(Text, nullable=False, server_default=text("''::text"))
 

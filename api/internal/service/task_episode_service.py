@@ -201,6 +201,30 @@ def count_tool_stats(agent_thoughts) -> tuple[int, int, int]:
     return calls, failures, blocked
 
 
+def collect_executed_agent_ids(routing_decision: dict | None) -> list[str]:
+    """从编排计划中取出实际分配的子 Agent id。
+
+    历史数据里 `agent_id` 可能是任务标识（t1/t2），只接受合法 UUID；
+    `failed/abandoned` 的任务同样计入（质量门禁需要失败样本）。
+    """
+    summary = (routing_decision or {}).get("task_plan_summary")
+    if not isinstance(summary, dict):
+        return []
+    result: list[str] = []
+    for agent in summary.get("agents") or []:
+        if not isinstance(agent, dict):
+            continue
+        raw = str(agent.get("agent_id") or "").strip()
+        if not raw or raw in result:
+            continue
+        try:
+            UUID(raw)
+        except (ValueError, TypeError, AttributeError):
+            continue
+        result.append(raw)
+    return result
+
+
 def count_subtasks(agent_thoughts, routing_decision: dict | None) -> tuple[int, int]:
     """统计子任务总数 / 失败数（尽力而为，缺失字段由调用方保留 0）。"""
     planned = 0
@@ -296,6 +320,7 @@ def build_episode_payload(
         "total_token_count": max(int(total_token_count or 0), 0),
         "total_price": total_price or 0,
         "user_reaction": {},
+        "agent_ids": collect_executed_agent_ids(routing_decision),
         "query_excerpt": str(query or "")[:QUERY_EXCERPT_LIMIT],
     }
 

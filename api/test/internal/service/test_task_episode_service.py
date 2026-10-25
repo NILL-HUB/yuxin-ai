@@ -426,6 +426,33 @@ def _repeat_service(monkeypatch, rows, mapping):
     return TaskEpisodeService(db), session
 
 
+def test_collect_executed_agent_ids_filters_task_placeholders():
+    from internal.service.task_episode_service import collect_executed_agent_ids
+
+    agent_id = str(uuid4())
+    ids = collect_executed_agent_ids(
+        {
+            "task_plan_summary": {
+                "agents": [
+                    {"agent_id": agent_id},
+                    {"agent_id": "t1"},
+                    {"agent_id": ""},
+                    {"agent_id": agent_id},
+                ]
+            }
+        }
+    )
+
+    assert ids == [agent_id]
+
+
+def test_collect_executed_agent_ids_handles_missing_summary():
+    from internal.service.task_episode_service import collect_executed_agent_ids
+
+    assert collect_executed_agent_ids(None) == []
+    assert collect_executed_agent_ids({}) == []
+
+
 def test_detect_repeats_marks_previous_unresolved(monkeypatch):
     from datetime import UTC, datetime, timedelta
 

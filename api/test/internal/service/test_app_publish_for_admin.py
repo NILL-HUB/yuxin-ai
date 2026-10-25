@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from internal.exception import FailException
+from internal.exception import FailException, ValidateErrorException
 from internal.model import Account
 from internal.model.app import App
 from internal.service.admin_app_service import AdminAppService
@@ -199,6 +199,98 @@ def test_update_draft_config_for_admin_supports_platform_app(monkeypatch):
     assert result == "record"
     assert captured["app"] is app
     assert captured["draft"] == {"preset_prompt": "y", "validated": True}
+
+
+# ── 免审批进化（P1-D）────────────────────────────────────────────
+
+
+def test_evolve_rejects_user_owned_app():
+    app = _app(account_id=uuid4())
+    app.status = "published"
+    service = _app_service(app)
+
+    with pytest.raises(FailException):
+        service.evolve_platform_agent(app.id, patch={"preset_prompt": "x"})
+
+
+def test_evolve_rejects_unpublished_platform_app():
+    app = _app(account_id=None)
+    app.status = "draft"
+    service = _app_service(app)
+
+    with pytest.raises(FailException):
+        service.evolve_platform_agent(app.id, patch={"preset_prompt": "x"})
+
+
+def test_evolve_rejects_empty_patch():
+    app = _app(account_id=None)
+    app.status = "published"
+    service = _app_service(app)
+
+    with pytest.raises(ValidateErrorException):
+        service.evolve_platform_agent(app.id, patch={"unknown_field": 1})
+
+
+def test_evolve_blocks_when_quality_gate_fails(monkeypatch):
+    app = _app(account_id=None)
+    app.status = "published"
+    service = _app_service(app)
+
+    monkeypatch.setattr(
+        "internal.service.quality_insight_service.QualityInsightService.agent_health",
+        lambda _self, **_kwargs: {
+            "low_sample": False,
+            "resolution_rate": 0.1,
+            "unresolved_rate": 0.6,
+        },
+    )
+    monkeypatch.setattr(
+        AppService, "_audit_agent_evolution", staticmethod(lambda *_a, **_k: None)
+    )
+
+    result = service.evolve_platform_agent(app.id, patch={"preset_prompt": "x"})
+
+    assert result["published"] is False
+    assert result["blocked"] is True
+
+
+def test_evolve_publishes_when_gate_passes(monkeypatch):
+    app = _app(account_id=None)
+    app.status = "published"
+    app.agent_metadata = {}
+    service = _app_service(app)
+    service.app_config_service = SimpleNamespace(
+        get_draft_app_config=lambda _app, persist_changes=True: {"preset_prompt": "x"}
+    )
+    captured = {"draft": None}
+
+    monkeypatch.setattr(
+        "internal.service.quality_insight_service.QualityInsightService.agent_health",
+        lambda _self, **_kwargs: {"low_sample": True, "resolution_rate": 1.0, "unresolved_rate": 0.0},
+    )
+    monkeypatch.setattr(
+        service,
+        "_validate_draft_app_config",
+        lambda draft, account, app_id: draft,
+    )
+    monkeypatch.setattr(
+        service,
+        "_apply_draft_app_config",
+        lambda app_arg, draft: captured.update({"draft": draft}),
+    )
+    monkeypatch.setattr(
+        AppService,
+        "_publish_app_draft",
+        lambda _self, app_arg, draft, *, share_to_square: SimpleNamespace(status="published"),
+    )
+    monkeypatch.setattr(
+        AppService, "_audit_agent_evolution", staticmethod(lambda *_a, **_k: None)
+    )
+
+    result = service.evolve_platform_agent(app.id, patch={"preset_prompt": "新提示词"})
+
+    assert result["published"] is True
+    assert captured["draft"] == {"preset_prompt": "新提示词"}
 
 
 # ── B. 禁止伪发布 ────────────────────────────────────────────────
