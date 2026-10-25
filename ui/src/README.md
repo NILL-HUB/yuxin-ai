@@ -6,11 +6,13 @@
 
 | 目录 | 放什么 |
 |---|---|
-| `shared/` | 三端共用：components / services / models / hooks / stores / utils / config / theme / i18n / views / assets |
+| `shared/` | 多端共用：components / services / models / hooks / stores / utils / i18n / views / assets / workflow-editor / store-views |
 | `user/` | 用户端页面与布局（`views/`、`layouts/`）；桌面端复用同一份构建 |
-| `admin/` | 管理端页面、布局、组件 |
+| `admin/` | 管理端页面、布局、组件、hooks/models/services，以及 `app-editor/` 应用编辑器 |
 | `mobile/` | 移动端壳页面与 hooks |
 | `router/` | 路由聚合，唯一允许同时 import 三端的模块 |
+
+桌面构建（`--mode desktop`）会把 `@/admin/**` 指向占位模块，安装包不含管理端代码。
 
 ## 依赖方向
 

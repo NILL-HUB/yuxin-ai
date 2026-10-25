@@ -14,6 +14,23 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const isDesktopBuild = env.VITE_DESKTOP_BUILD === '1'
 
+  // 桌面构建不携带管理端代码：桌面安装包面向普通用户分发，把 /admin 的页面、
+  // 表单与配置界面一起打进去只会扩大攻击面（后端 JWT 鉴权仍然生效，但页面代码
+  // 可被逆向）。用 alias 正则把整棵 `@/admin/**` 指向占位模块，路由入口切断后
+  // admin 子树不可达，构建器不会为它产出 chunk。
+  //
+  // 需要保留管理端时：设 VITE_DESKTOP_KEEP_ADMIN=1 再构建。
+  const keepAdmin = env.VITE_DESKTOP_KEEP_ADMIN === '1'
+  const excludeAdminAlias =
+    isDesktopBuild && !keepAdmin
+      ? [
+          {
+            find: /^@\/admin(\/.*)?$/,
+            replacement: fileURLToPath(new URL('./scripts/desktop-empty-admin.ts', import.meta.url)),
+          },
+        ]
+      : []
+
   return {
   base: isDesktopBuild ? './' : '/',
   plugins: [
@@ -26,9 +43,8 @@ export default defineConfig(({ mode }) => {
     },
   ],
   resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
+    // 数组形式保证顺序：先匹配 @/admin（桌面裁剪），再落到通用的 @ → src
+    alias: [...excludeAdminAlias, { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) }],
   },
   build: {
     outDir: isDesktopBuild ? 'dist-desktop' : 'dist',

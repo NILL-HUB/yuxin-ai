@@ -23,12 +23,27 @@ export UI_UPSTREAM_HOST=${UI_UPSTREAM_HOST:-llmops-ui}
 export UI_UPSTREAM_PORT=${UI_UPSTREAM_PORT:-3000}
 DEFAULT_CONF_PATH="${NGINX_CONF_DIR}/default.conf"
 
+# admin 访问白名单：逗号分隔的 CIDR / IP。为空时不生成 allow/deny，保持原有可达性；
+# 设置后仅白名单可访问 /admin 页面与 /api/admin/* 接口（后端 JWT 鉴权仍然生效）。
+ADMIN_ALLOW_CIDRS="${ADMIN_ALLOW_CIDRS:-}"
+ADMIN_ACCESS_RULES=""
+if [ -n "$ADMIN_ALLOW_CIDRS" ]; then
+    ADMIN_ACCESS_RULES="$(echo "$ADMIN_ALLOW_CIDRS" \
+        | tr ',' '\n' \
+        | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' \
+        | grep -v '^$' \
+        | sed 's/^/        allow /; s/$/;/')"
+    ADMIN_ACCESS_RULES="${ADMIN_ACCESS_RULES}
+        deny all;"
+fi
+
 echo "域名: $NGINX_DOMAIN_NAME"
 echo "SSL 证书: $NGINX_SSL_CERT_FILE"
 echo "SSL 私钥: $NGINX_SSL_KEY_FILE"
 echo "启用 HTTPS: $NGINX_ENABLE_HTTPS"
 echo "API 上游: ${API_UPSTREAM_HOST}:${API_UPSTREAM_PORT}"
 echo "UI 上游: ${UI_UPSTREAM_HOST}:${UI_UPSTREAM_PORT}"
+echo "admin 白名单: ${ADMIN_ALLOW_CIDRS:-（未设置，不限制）}"
 echo ""
 
 # 检查 SSL 证书文件是否存在
@@ -89,6 +104,14 @@ server {
         proxy_set_header Connection \$connection_upgrade;
     }
 
+    # 管理端接口：ADMIN_ALLOW_CIDRS 为空时无 allow/deny，等价于改造前
+    location ^~ /api/admin/ {
+${ADMIN_ACCESS_RULES}
+        rewrite ^/api/(.*)\$ /\$1 break;
+        proxy_pass http://\$api_upstream_host:\$api_upstream_port;
+        include /etc/nginx/proxy.conf;
+    }
+
     location /api/ {
         rewrite ^/api/(.*)\$ /\$1 break;
         proxy_pass http://\$api_upstream_host:\$api_upstream_port;
@@ -98,6 +121,21 @@ server {
     location /storage/local/ {
         proxy_pass http://\$api_upstream_host:\$api_upstream_port\$request_uri;
         include /etc/nginx/proxy.conf;
+    }
+
+    # 管理端页面：ADMIN_ALLOW_CIDRS 为空时无 allow/deny，等价于改造前
+    location = /admin {
+${ADMIN_ACCESS_RULES}
+        proxy_pass http://\$ui_upstream_host:\$ui_upstream_port;
+        include /etc/nginx/proxy.conf;
+    }
+
+    location ^~ /admin/ {
+${ADMIN_ACCESS_RULES}
+        proxy_pass http://\$ui_upstream_host:\$ui_upstream_port;
+        include /etc/nginx/proxy.conf;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$connection_upgrade;
     }
 
     location / {
@@ -135,6 +173,14 @@ server {
         proxy_set_header Connection \$connection_upgrade;
     }
 
+    # 管理端接口：ADMIN_ALLOW_CIDRS 为空时无 allow/deny，等价于改造前
+    location ^~ /api/admin/ {
+${ADMIN_ACCESS_RULES}
+        rewrite ^/api/(.*)\$ /\$1 break;
+        proxy_pass http://\$api_upstream_host:\$api_upstream_port;
+        include /etc/nginx/proxy.conf;
+    }
+
     location /api/ {
         rewrite ^/api/(.*)\$ /\$1 break;
         proxy_pass http://\$api_upstream_host:\$api_upstream_port;
@@ -144,6 +190,21 @@ server {
     location /storage/local/ {
         proxy_pass http://\$api_upstream_host:\$api_upstream_port\$request_uri;
         include /etc/nginx/proxy.conf;
+    }
+
+    # 管理端页面：ADMIN_ALLOW_CIDRS 为空时无 allow/deny，等价于改造前
+    location = /admin {
+${ADMIN_ACCESS_RULES}
+        proxy_pass http://\$ui_upstream_host:\$ui_upstream_port;
+        include /etc/nginx/proxy.conf;
+    }
+
+    location ^~ /admin/ {
+${ADMIN_ACCESS_RULES}
+        proxy_pass http://\$ui_upstream_host:\$ui_upstream_port;
+        include /etc/nginx/proxy.conf;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$connection_upgrade;
     }
 
     location / {

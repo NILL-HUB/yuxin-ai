@@ -51,8 +51,27 @@ if (!winIcon) {
 if (pkg.build && pkg.build.win && pkg.build.win.signAndEditExecutable === false) {
   errors.push(
     'build.win.signAndEditExecutable=false 会跳过图标与版本信息写入，' +
-      '任务管理器里 Electron 子进程仍显示 “Electron”；只需跳过签名请用 signExecutable=false'
+      '任务管理器里 Electron 子进程仍显示 "Electron"；只需跳过签名请用 signExecutable=false'
   )
+}
+
+// 管理端代码不得进入桌面安装包：桌面端面向普通用户，/admin 的页面与表单
+// 属于管理面。构建侧由 ui/vite.config.ts 的 desktop-exclude-admin 负责裁剪，
+// 这里守住产物——一旦有人去掉插件或改回静态 import，打包会直接失败。
+const uiDistAssets = path.join(root, '..', 'ui', 'dist-desktop', 'assets')
+if (fs.existsSync(uiDistAssets)) {
+  const adminChunks = fs
+    .readdirSync(uiDistAssets)
+    .filter((file) => /^Admin[A-Za-z0-9_-]*\.js$/.test(file))
+  if (adminChunks.length > 0) {
+    errors.push(
+      `桌面产物包含 ${adminChunks.length} 个管理端 chunk（如 ${adminChunks[0]}）：` +
+        'desktop-exclude-admin 插件失效或 router 又用了静态 import'
+    )
+  }
+} else {
+  // 首次打包时 dist-desktop 可能尚未生成（build:ui 在 check 之后运行），跳过不报错
+  console.log('[packaging] 未找到 ui/dist-desktop/assets，跳过管理端 chunk 检查')
 }
 
 if (errors.length > 0) {

@@ -5,7 +5,6 @@ import { useAdminStore } from '@/shared/stores/admin'
 import { restoreCredentialFromDesktop } from '@/shared/utils/desktop-credential-sync'
 import DefaultLayout from '@/user/layouts/DefaultLayout.vue'
 import BlankLayout from '@/user/layouts/BlankLayout.vue'
-import AdminLayout from '@/admin/layouts/AdminLayout.vue'
 import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
 
 // 桌面端（Electron 内嵌，经 window.__DESKTOP_CONFIG__ 标记）以自定义协议/hash 加载，
@@ -13,6 +12,10 @@ import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
 const isDesktop =
   typeof window !== 'undefined' &&
   Boolean((window as unknown as { __DESKTOP_CONFIG__?: unknown }).__DESKTOP_CONFIG__)
+
+// 桌面安装包不携带管理端代码（vite.config.ts 的 desktop-exclude-admin 会把 @/admin/**
+// 解析为空模块）。此时 /admin 路由指向空组件，必须直接拦掉——管理后台走浏览器 Web 入口。
+const excludesAdminInBuild = import.meta.env.VITE_DESKTOP_BUILD === '1'
 
 const router = createRouter({
   history: isDesktop
@@ -213,7 +216,9 @@ const router = createRouter({
         },
         {
           path: 'admin',
-          component: AdminLayout,
+          // 懒加载：桌面构建会把 @/admin/** 解析为空模块（见 vite.config.ts 的
+          // desktop-exclude-admin），静态 import 会把管理端布局带进安装包。
+          component: () => import('@/admin/layouts/AdminLayout.vue'),
           meta: { adminRequired: true, realm: 'admin' },
           children: [
             {
@@ -708,6 +713,11 @@ export const getAdminAuthGuardRedirect = ({
 router.beforeEach(async (to) => {
   const adminStore = useAdminStore()
   const path = to.fullPath
+
+  // 桌面安装包不含管理端代码：把 /admin 直接送回首页，避免渲染空组件
+  if (excludesAdminInBuild && (to.path === '/admin' || to.path.startsWith('/admin/'))) {
+    return { path: '/home' as const }
+  }
 
   // 移动壳入口：Capacitor 原生环境、**手机/平板浏览器（H5 免装直达）**或显式
   // `?shell=mobile` 打开根路径/默认首页（/home）时，进入移动端界面；

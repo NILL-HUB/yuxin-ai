@@ -178,6 +178,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 ## 构建与分发
 
 - UI 桌面版构建：`cd ui && npm run build:desktop`（`vite build --mode desktop`，`base:'./'`，产物 `ui/dist-desktop/`）；Web 部署仍用 `npm run build`（绝对路径 `dist/`），两者互不覆盖。
+- **桌面产物不含管理端**：`vite.config.ts` 在 desktop 模式下用 alias 正则把 `@/admin/**` 指向占位模块，安装包不携带 `/admin` 页面、表单与配置界面（实测 Admin chunk 25 → 0，产物 31 MB → 29 MB）；运行时路由守卫把 `/admin*` 重定向到 `/home`，`desktop/scripts/check-packaging.js` 校验产物不得出现 `Admin*.js`。管理后台走浏览器 Web 入口。需要临时保留时设 `VITE_DESKTOP_KEEP_ADMIN=1` 再构建。详见 [前端源码三端分区规范](../frontend-source-layout.md) 阶段 3。
 - Worker exe（已装 PyInstaller 时）：`cd api/scripts/pyinstaller && pyinstaller --clean --noconfirm worker.spec`（版本资源读取 `desktop/package.json`，FileDescription=「小钰 · 本机能力服务」）。
 - 图标资源：矢量母版 `desktop/assets/brand/logo-seal.svg` + 生成物；改品牌图形后执行 `cd desktop && npm run gen:icons`（依赖 `vendor/render-runtime/chrome-headless-shell`，先 `npm run stage:render`），产物提交入库。
 - NSIS 安装包：`cd desktop && npm run dist`（自动先跑 `build:ui`、`check:packaging`、`stage:cua` 把 cua-driver 二进制 stage 到 `desktop/vendor/cua-driver/`、`stage:render` 把渲染运行时（`scripts/stage-render-runtime.js`，源目录 `RENDER_RUNTIME_SOURCE_DIR` 提供时按其重暂存、未提供时复用目标目录里已有的完整部件）stage 到 `desktop/vendor/render-runtime/`；electron-builder 输出固定 `desktop/dist-nsis/`；`extraResources` 携带 `ui-dist`、`yujianwo-worker.exe`、`cua-driver/` 与 `render-runtime/`）。
