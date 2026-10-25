@@ -12,6 +12,7 @@ import skillsAdmin from './skillsAdmin'
 import toolsAdmin from './toolsAdmin'
 import routingQuality from './routingQuality'
 import taskQuality from './taskQuality'
+import agentProposals from './agentProposals'
 import orchestrationFlags from './orchestrationFlags'
 import governanceMode from './governanceMode'
 import routingLogs from './routingLogs'
@@ -55,6 +56,7 @@ export default {
   toolsAdmin,
   routingQuality,
   taskQuality,
+  agentProposals,
   orchestrationFlags,
   governanceMode,
   routingLogs,

@@ -22,6 +22,7 @@ export default  {
         mcpStore: 'MCP Store',
         poolGovernance: 'Pool Governance',
         poolGovernanceCenter: 'Pool Governance Center',
+        agentProposals: 'Agent Proposals',
         agents: 'Admin Agents',
         models: 'Model Pool Management',
         modelProviders: 'Provider Management',

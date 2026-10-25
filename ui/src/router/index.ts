@@ -487,6 +487,12 @@ const router = createRouter({
               redirect: { path: '/admin/pool-governance', query: { tab: 'agents' } },
             },
             {
+              path: 'agent-proposals',
+              name: 'admin-agent-proposals',
+              component: () => import('@/admin/views/AgentProposalsView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
+            },
+            {
               path: 'agents',
               name: 'admin-agents',
               component: () => import('@/admin/views/agents/ListView.vue'),

@@ -22,6 +22,7 @@ export default  {
         mcpStore: 'MCP商店',
         poolGovernance: '池治理',
         poolGovernanceCenter: '池治理中心',
+        agentProposals: 'Agent 创建提案',
         agents: '管理端Agent',
         models: '模型池管理',
         modelProviders: '供应商管理',
