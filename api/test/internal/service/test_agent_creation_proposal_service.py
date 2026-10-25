@@ -263,6 +263,42 @@ def test_reject_sets_status_and_comment(monkeypatch):
     assert proposal.review_comment == "重复能力"
 
 
+# ── 指挥官提案工具 ───────────────────────────────────────────────
+
+
+def test_propose_agent_creation_tool_submits_proposal(monkeypatch):
+    from internal.service.agent_creation_proposal_service import (
+        AgentCreationProposalService,
+    )
+    from internal.service.assistant_agent_service import AssistantAgentService
+
+    captured = {}
+
+    def _create(_self, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(id="proposal-1")
+
+    monkeypatch.setattr(AgentCreationProposalService, "create_proposal", _create)
+
+    service = AssistantAgentService.__new__(AssistantAgentService)
+    service.db = object()
+    tool = service.convert_propose_agent_creation_to_tool(uuid4())
+    result = tool.invoke(
+        {
+            "requirement": "把销售数据导出为 xlsx",
+            "agent_name": "报表助手",
+            "capabilities": "data_analysis, report",
+        }
+    )
+
+    assert "proposal-1" in result
+    assert captured["draft_config"]["agent_metadata"]["capabilities"] == [
+        "data_analysis",
+        "report",
+    ]
+    assert captured["draft_config"]["name"] == "报表助手"
+
+
 # ── 权限映射 ─────────────────────────────────────────────────────
 
 

@@ -1625,6 +1625,8 @@ class AssistantAgentService(BaseService):
         # 定时任务执行属于调度场景：不挂载“创建应用”工具，避免自动建应用/生成图标
         if invoke_from != InvokeFrom.SCHEDULE.value:
             tools.append(self.convert_create_app_to_tool(account_id))
+            # 能力缺口提案：只写提案，不创建；管理员审批后由系统自动创建发布
+            tools.append(self.convert_propose_agent_creation_to_tool(account_id))
 
         if self.app_config_service is not None:
             assistant_mcp_bindings = (
@@ -3899,3 +3901,66 @@ class AssistantAgentService(BaseService):
             )
 
         return create_app
+
+    def convert_propose_agent_creation_to_tool(self, account_id: UUID) -> BaseTool:
+        """定义「向管理员提议创建新 Agent」工具。
+
+        与 create_app 的区别：提案不会立即创建，需管理员审批；审批通过后由系统
+        自动创建平台 Agent 并发布进路由池。提案前会做能力指纹去重（相似度高时
+        标记「建议改进既有」）。
+        """
+
+        class ProposeAgentInput(BaseModel):
+            """创建 Agent 提案输入结构"""
+
+            requirement: str = Field(
+                description="需要什么能力、为什么现有 Agent 不够（一句话，包含任务场景）"
+            )
+            agent_name: str = Field(
+                description="建议的 Agent 名称，长度不超过 50 个字符"
+            )
+            capabilities: str = Field(
+                default="",
+                description="逗号分隔的能力标签，如 data_analysis,report；用于去重检索",
+            )
+            preset_prompt: str = Field(
+                default="", description="可选：建议的角色设定（一句话）"
+            )
+
+        @tool("propose_agent_creation", args_schema=ProposeAgentInput)
+        def propose_agent_creation(
+            requirement: str,
+            agent_name: str,
+            capabilities: str = "",
+            preset_prompt: str = "",
+        ) -> str:
+            """仅当「同类垂类任务反复失败，且已检索不到合适 Agent」时调用：向管理员提交创建新 Agent 的提案。普通问答、一次性任务、用户未明确表达长期需求时不要调用。提案不会立即创建 Agent，需要管理员审批。"""
+            from internal.service.agent_creation_proposal_service import (
+                AgentCreationProposalService,
+            )
+
+            caps = [
+                item.strip()
+                for item in str(capabilities or "").split(",")
+                if item.strip()
+            ]
+            proposal = AgentCreationProposalService(self.db).create_proposal(
+                requirement=requirement,
+                account_id=account_id,
+                draft_config={
+                    "name": str(agent_name or "")[:255],
+                    "description": str(requirement or "")[:1024],
+                    "preset_prompt": str(preset_prompt or ""),
+                    "agent_metadata": {
+                        "capabilities": caps,
+                        "enabled": True,
+                        "primary_pool": "general",
+                    },
+                },
+            )
+            return (
+                f"已提交创建提案（id={proposal.id}），等待管理员审批。"
+                "审批通过后系统会自动创建并发布该 Agent；未通过会保留提案记录。"
+            )
+
+        return propose_agent_creation
