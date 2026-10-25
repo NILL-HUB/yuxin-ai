@@ -12,6 +12,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     Index,
+    Integer,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -47,7 +48,9 @@ class MessageFeedback(Base):
     conversation_id = Column(UUID, nullable=False)
     message_id = Column(UUID, nullable=False)
 
-    rating = Column(String(16), nullable=False)  # positive / negative
+    rating = Column(String(16), nullable=False)  # positive / negative / neutral（由 score 派生）
+    # 1-5 星评分；旧数据（赞/踩时代）为空
+    score = Column(Integer, nullable=True)
     reason = Column(String(64), nullable=False, server_default=text("''::character varying"))
     comment = Column(Text, nullable=False, server_default=text("''::text"))
     source = Column(

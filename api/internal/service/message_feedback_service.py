@@ -22,12 +22,26 @@ from .base_service import BaseService
 
 FEEDBACK_POSITIVE = "positive"
 FEEDBACK_NEGATIVE = "negative"
-FEEDBACK_RATINGS = frozenset({FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE})
+FEEDBACK_NEUTRAL = "neutral"
+FEEDBACK_RATINGS = frozenset({FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE, FEEDBACK_NEUTRAL})
 # 点踩原因枚举（前端 chips）；不选也可提交
 FEEDBACK_REASONS = frozenset(
     {"incorrect", "incomplete", "misunderstood", "slow", "other"}
 )
 MAX_HISTORY = 5
+
+
+def rating_from_score(score: int) -> str:
+    """1-2 星差评、3 星中评、4-5 星好评。
+
+    `rating` 是派生值：episode 回填与质量统计沿用既有口径，不需要改。
+    """
+    value = int(score)
+    if value <= 2:
+        return FEEDBACK_NEGATIVE
+    if value == 3:
+        return FEEDBACK_NEUTRAL
+    return FEEDBACK_POSITIVE
 
 
 @inject
@@ -41,19 +55,33 @@ class MessageFeedbackService(BaseService):
         account,
         conversation_id: UUID,
         message_id: UUID,
-        rating: str,
+        rating: str = "",
+        score: int | None = None,
         reason: str = "",
         comment: str = "",
     ) -> dict:
-        """记录反馈并回填 task_episode；同一用户改评覆盖同一行。"""
-        normalized_rating = str(rating or "").strip().lower()
-        if normalized_rating not in FEEDBACK_RATINGS:
-            raise ValueError("rating 必须为 positive 或 negative")
+        """记录评价并回填 task_episode；同一用户改评覆盖同一行。
+
+        优先使用 `score`（1-5 星，任务完成后的评价卡片）；`rating` 保留兼容
+        旧的赞/踩入口。3 星是中评：只记录，不改变任务终态。
+        """
+        if score is not None:
+            try:
+                score = int(score)
+            except (TypeError, ValueError):
+                raise ValueError("score 必须为 1-5 的整数")
+            if score < 1 or score > 5:
+                raise ValueError("score 必须为 1-5 的整数")
+            normalized_rating = rating_from_score(score)
+        else:
+            normalized_rating = str(rating or "").strip().lower()
+            if normalized_rating not in (FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE):
+                raise ValueError("rating 必须为 positive 或 negative")
         normalized_reason = str(reason or "").strip().lower()
         if normalized_reason and normalized_reason not in FEEDBACK_REASONS:
             raise ValueError("reason 不在允许的枚举内")
         if normalized_rating == FEEDBACK_POSITIVE:
-            # 正反馈不带原因，避免把「赞」也卷进归因维度
+            # 好评不带原因，避免把「赞」也卷进归因维度
             normalized_reason = ""
 
         message = self._get_owned_message(account, conversation_id, message_id)
@@ -83,6 +111,7 @@ class MessageFeedbackService(BaseService):
             "app_id": message.app_id,
             "conversation_id": conversation_id,
             "rating": normalized_rating,
+            "score": score,
             "reason": normalized_reason,
             "comment": str(comment or "")[:2000],
             "source": "message_actions",
@@ -103,10 +132,12 @@ class MessageFeedbackService(BaseService):
             message_id=message_id,
             rating=normalized_rating,
             reason=normalized_reason,
+            score=score,
         )
         return {
             "message_id": str(message_id),
             "rating": normalized_rating,
+            "score": score,
             "reason": normalized_reason,
             "is_update": existing is not None,
             "feedback_id": str(getattr(feedback, "id", "") or ""),
@@ -125,6 +156,7 @@ class MessageFeedbackService(BaseService):
             return None
         return {
             "rating": str(feedback.rating or ""),
+            "score": feedback.score,
             "reason": str(feedback.reason or ""),
             "comment": str(feedback.comment or ""),
         }
@@ -144,7 +176,9 @@ class MessageFeedbackService(BaseService):
             raise NotFoundException("该消息不存在")
         return message
 
-    def _apply_to_episode(self, *, message_id: UUID, rating: str, reason: str) -> None:
+    def _apply_to_episode(
+        self, *, message_id: UUID, rating: str, reason: str, score: int | None = None
+    ) -> None:
         from .task_episode_service import (
             ATTRIBUTION_RESULT_UNACCEPTABLE,
             OUTCOME_RESOLVED,
@@ -154,6 +188,7 @@ class MessageFeedbackService(BaseService):
 
         reaction = {
             "feedback": rating,
+            "score": score,
             "feedback_reason": reason,
             "feedback_at": datetime.now(UTC).isoformat(),
         }
@@ -166,11 +201,14 @@ class MessageFeedbackService(BaseService):
                 outcome=OUTCOME_UNRESOLVED,
                 attribution=ATTRIBUTION_RESULT_UNACCEPTABLE,
             )
-        else:
-            # 用户确认解决：只有 pending 会被提升为 resolved
+        elif rating == FEEDBACK_POSITIVE:
+            # 用户确认解决：只有 pending/resolved/unresolved 会被提升为 resolved
             service.mark_user_reaction(
                 message_id=message_id,
                 reaction=reaction,
                 outcome=OUTCOME_RESOLVED,
                 attribution="",
             )
+        else:
+            # 3 星中评：只记录评价，不改变任务终态（3 星不代表失败）
+            service.mark_user_reaction(message_id=message_id, reaction=reaction)

@@ -181,3 +181,80 @@ def test_same_user_can_change_rating_and_keeps_history(monkeypatch):
     assert existing.extra["history"] == [
         {"rating": FEEDBACK_POSITIVE, "reason": "", "at": existing.extra["updated_at"]}
     ]
+
+
+# ── 星级评分（1-5）──────────────────────────────────────────────
+
+
+def _submit_with_score(monkeypatch, score, outcome_capture=None):
+    account = SimpleNamespace(id=uuid4())
+    message = _message(account.id)
+    service, session = _service([message, None])
+    captured = _capture_episode(monkeypatch)
+
+    result = service.submit(
+        account=account,
+        conversation_id=message.conversation_id,
+        message_id=message.id,
+        score=score,
+        comment="还不错" if score >= 3 else "不太行",
+    )
+    return result, session, captured
+
+
+def test_score_2_is_negative_and_marks_unresolved(monkeypatch):
+    result, session, captured = _submit_with_score(monkeypatch, 2)
+
+    assert result["rating"] == "negative"
+    assert result["score"] == 2
+    assert session.added[0].score == 2
+    assert captured[0]["outcome"] == "unresolved"
+    assert captured[0]["reaction"]["score"] == 2
+
+
+def test_score_3_is_neutral_and_keeps_outcome(monkeypatch):
+    result, _session, captured = _submit_with_score(monkeypatch, 3)
+
+    assert result["rating"] == "neutral"
+    assert "outcome" not in captured[0]
+    assert captured[0]["reaction"]["feedback"] == "neutral"
+
+
+def test_score_5_is_positive_and_marks_resolved(monkeypatch):
+    result, _session, captured = _submit_with_score(monkeypatch, 5)
+
+    assert result["rating"] == "positive"
+    assert captured[0]["outcome"] == "resolved"
+
+
+def test_score_out_of_range_rejected():
+    account = SimpleNamespace(id=uuid4())
+    service, _session = _service([])
+
+    with pytest.raises(ValueError):
+        service.submit(
+            account=account,
+            conversation_id=uuid4(),
+            message_id=uuid4(),
+            score=6,
+        )
+
+
+def test_legacy_rating_path_still_works(monkeypatch):
+    result, _session, captured = _submit_with_score(monkeypatch, 4)
+    assert result["score"] == 4
+
+    account = SimpleNamespace(id=uuid4())
+    message = _message(account.id)
+    service, session = _service([message, None])
+    _capture_episode(monkeypatch)
+    legacy = service.submit(
+        account=account,
+        conversation_id=message.conversation_id,
+        message_id=message.id,
+        rating="negative",
+    )
+    assert legacy["rating"] == "negative"
+    assert legacy["score"] is None
+
+

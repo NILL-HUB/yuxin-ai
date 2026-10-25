@@ -251,6 +251,7 @@ def register_routes(quart_app):
                 conversation_id=conversation_id,
                 message_id=message_id,
                 rating=payload.get("rating") or "",
+                score=payload.get("score"),
                 reason=payload.get("reason") or "",
                 comment=payload.get("comment") or "",
             )
