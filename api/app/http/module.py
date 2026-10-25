@@ -39,6 +39,7 @@ from internal.service.task_episode_service import TaskEpisodeService
 from internal.service.message_feedback_service import MessageFeedbackService
 from internal.service.quality_insight_service import QualityInsightService
 from internal.service.subagent_identity_service import SubAgentIdentityService
+from internal.service.agent_creation_proposal_service import AgentCreationProposalService
 from internal.service.model_gateway_service import ModelGatewayService
 from internal.service.routing_observability_service import RoutingObservabilityService
 from internal.service.routing_log_service import RoutingLogService
@@ -162,6 +163,7 @@ class ExtensionModule(Module):
         binder.bind(MessageFeedbackService, to=MessageFeedbackService)
         binder.bind(QualityInsightService, to=QualityInsightService)
         binder.bind(SubAgentIdentityService, to=SubAgentIdentityService)
+        binder.bind(AgentCreationProposalService, to=AgentCreationProposalService)
 
         # 注册模型池治理层（激活 L5 ModelGateway 门面）
         binder.bind(ModelGatewayService, to=ModelGatewayService)

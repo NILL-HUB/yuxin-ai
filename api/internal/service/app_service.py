@@ -370,6 +370,92 @@ class AppService(BaseService):
         # 6.返回创建的应用记录
         return app
 
+    def create_platform_app_for_admin(
+        self,
+        *,
+        name: str,
+        description: str = "",
+        preset_prompt: str = "",
+        model_config: dict | None = None,
+        tools: list | None = None,
+        knowledge_base_ids: list | None = None,
+        workflows: list | None = None,
+        agent_metadata: dict | None = None,
+        created_by_admin=None,
+        is_public: bool = True,
+    ) -> App:
+        """创建平台级 Agent（account_id=NULL，用户只使用）。
+
+        与 create_app 的差别：无归属账号、默认公开、草稿配置由调用方给定。
+        创建后仍是 draft，需发布后才进入路由池。
+        """
+        with self.db.auto_commit():
+            app = App(
+                account_id=None,
+                created_by_admin=created_by_admin,
+                name=str(name or "未命名 Agent")[:255],
+                description=str(description or "")[:1024],
+                status=AppStatus.DRAFT.value,
+                is_public=is_public,
+                agent_metadata=normalize_agent_metadata(agent_metadata or {}),
+            )
+            self.db.session.add(app)
+            self.db.session.flush()
+
+            draft_app_config = AppConfigVersion(
+                app_id=app.id,
+                version=0,
+                config_type=AppConfigType.DRAFT.value,
+                **{
+                    **DEFAULT_APP_CONFIG,
+                    "preset_prompt": str(preset_prompt or ""),
+                    "model_config": dict(model_config or {}),
+                    "tools": list(tools or []),
+                    "knowledge_base_ids": list(knowledge_base_ids or []),
+                    "workflows": list(workflows or []),
+                },
+            )
+            self.db.session.add(draft_app_config)
+            self.db.session.flush()
+            app.draft_app_config_id = draft_app_config.id
+
+        return app
+
+    def create_and_publish_platform_agent(
+        self,
+        *,
+        name: str,
+        description: str = "",
+        preset_prompt: str = "",
+        model_config: dict | None = None,
+        tools: list | None = None,
+        knowledge_base_ids: list | None = None,
+        workflows: list | None = None,
+        agent_metadata: dict | None = None,
+        created_by_admin=None,
+    ) -> App:
+        """创建平台 Agent 并立即发布（进入路由池）。
+
+        平台 Agent 需要全量用户可用：发布时 share_to_square=True，
+        is_public=true 是路由候选的硬条件。
+        """
+        app = self.create_platform_app_for_admin(
+            name=name,
+            description=description,
+            preset_prompt=preset_prompt,
+            model_config=model_config,
+            tools=tools,
+            knowledge_base_ids=knowledge_base_ids,
+            workflows=workflows,
+            agent_metadata=agent_metadata,
+            created_by_admin=created_by_admin,
+            is_public=True,
+        )
+        draft_app_config = self.app_config_service.get_draft_app_config(
+            app, persist_changes=False
+        )
+        return self._publish_app_draft(app, draft_app_config, share_to_square=True)
+
     def get_app(self, app_id: UUID, account: Account) -> App:
         """根据传递的id获取应用的基础信息"""
         # 1.查询数据库获取应用基础信息

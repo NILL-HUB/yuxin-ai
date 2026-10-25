@@ -7,6 +7,7 @@ from .app import App, AppConfig, AppConfigVersion
 from .conversation import Conversation, Message, MessageAgentThought
 from .task_episode import TaskEpisode
 from .message_feedback import MessageFeedback
+from .agent_creation_proposal import AgentCreationProposal
 from .conversation_variable import ConversationVariable
 from .knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeSegment, UserMemory, ExternalDataSource
 from .knowledge_partition import KnowledgePartition

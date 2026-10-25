@@ -780,3 +780,101 @@ def register_routes(quart_app):
             a._get_service(AppService).export_app_for_admin, app_id
         )
         return a._ok(export_data)
+
+    # ===================== Agent 创建提案（指挥官提案 → 管理员审批） =====================
+    # 产品决策：Agent 归平台、用户只使用；首建需管理员审批，审批后系统自动创建并发布。
+    @quart_app.get("/admin/agent-proposals")
+    async def admin_agent_proposal_list():
+        from app.http import asgi_app as a
+        from internal.service.agent_creation_proposal_service import (
+            AgentCreationProposalService,
+        )
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        result = await a._to_thread(
+            a._get_service(AgentCreationProposalService).list_proposals,
+            status=request.args.get("status", ""),
+            current_page=_int_arg("current_page", 1),
+            page_size=_int_arg("page_size", 20),
+        )
+        return a._ok(result)
+
+    @quart_app.post("/admin/agent-proposals")
+    async def admin_agent_proposal_create():
+        from app.http import asgi_app as a
+        from internal.exception import ValidateErrorException
+        from internal.service.agent_creation_proposal_service import (
+            AgentCreationProposalService,
+        )
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            proposal = await a._to_thread(
+                a._get_service(AgentCreationProposalService).create_proposal,
+                requirement=payload.get("requirement") or "",
+                draft_config=payload.get("draft_config") or {},
+                account_id=None,
+                proposer_agent=payload.get("proposer_agent") or "conductor",
+                capability_fingerprint=payload.get("capability_fingerprint") or {},
+                similar_agents=payload.get("similar_agents") or [],
+            )
+        except ValidateErrorException as exc:
+            return a._err("invalid_request", str(exc), 400)
+        return a._ok({"id": str(proposal.id), "status": proposal.status})
+
+    @quart_app.post("/admin/agent-proposals/<uuid:proposal_id>/approve")
+    async def admin_agent_proposal_approve(proposal_id):
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.agent_creation_proposal_service import (
+            AgentCreationProposalService,
+        )
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            result = await a._to_thread(
+                a._get_service(AgentCreationProposalService).approve,
+                proposal_id,
+                admin_user_id=(account or {}).get("id"),
+                comment=payload.get("comment") or "",
+            )
+        except NotFoundException:
+            return a._err("proposal_not_found", "提案不存在", 404)
+        except ValidateErrorException as exc:
+            return a._err("invalid_state", str(exc), 400)
+        except Exception as exc:
+            return a._err("proposal_create_failed", str(exc), 500)
+        return a._ok(result)
+
+    @quart_app.post("/admin/agent-proposals/<uuid:proposal_id>/reject")
+    async def admin_agent_proposal_reject(proposal_id):
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException, ValidateErrorException
+        from internal.service.agent_creation_proposal_service import (
+            AgentCreationProposalService,
+        )
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            result = await a._to_thread(
+                a._get_service(AgentCreationProposalService).reject,
+                proposal_id,
+                admin_user_id=(account or {}).get("id"),
+                comment=payload.get("comment") or "",
+            )
+        except NotFoundException:
+            return a._err("proposal_not_found", "提案不存在", 404)
+        except ValidateErrorException as exc:
+            return a._err("invalid_state", str(exc), 400)
+        return a._ok(result)

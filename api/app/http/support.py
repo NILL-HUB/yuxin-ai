@@ -750,6 +750,16 @@ def _admin_route_permission(method: str, path: str) -> str | None:
     ):
         return "system_knowledge:read" if method == "GET" else "system_knowledge:write"
 
+    # Agent 创建提案（指挥官提案 → 管理员审批；审批会创建并发布平台 Agent）
+    if _admin_match(segments, ("admin", "agent-proposals")):
+        if method == "GET":
+            return "app:read"
+        if method == "POST":
+            if len(segments) > 2 and segments[-1] in {"approve", "reject"}:
+                return "app:update"
+            return "app:create"
+        return None
+
     # 应用、工作流、技能、MCP、工具等通用资源：GET=read，POST 子路径=update。
     generic_resources = {
         ("apps",): ("app", "app:read", "app:create", "app:update", "app:delete"),

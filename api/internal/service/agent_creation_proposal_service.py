@@ -1,0 +1,239 @@
+"""Agent 创建提案：写提案 / 列表 / 审批 / 自动创建发布。
+
+产品决策（2026-10-25）：
+- Agent 归平台，用户只使用；
+- 指挥官只写提案，管理员审批后由系统自动创建并发布；
+- 首建需审批，后续进化免审批（P1-D）。
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from injector import inject
+
+from internal.exception import NotFoundException, ValidateErrorException
+from internal.model import AgentCreationProposal
+from pkg.sqlalchemy import SQLAlchemy
+from .base_service import BaseService
+
+logger = logging.getLogger(__name__)
+
+PROPOSAL_PENDING = "pending"
+PROPOSAL_REJECTED = "rejected"
+PROPOSAL_CREATED = "created"
+PROPOSAL_FAILED = "failed"
+_APPROVABLE = {PROPOSAL_PENDING, PROPOSAL_FAILED}
+
+
+@inject
+@dataclass
+class AgentCreationProposalService(BaseService):
+    db: SQLAlchemy
+
+    # ── 写提案 ────────────────────────────────────────────────────
+
+    def create_proposal(
+        self,
+        *,
+        requirement: str,
+        draft_config: dict[str, Any] | None = None,
+        account_id: UUID | None = None,
+        proposer_agent: str = "conductor",
+        capability_fingerprint: dict[str, Any] | None = None,
+        similar_agents: list[dict[str, Any]] | None = None,
+    ) -> AgentCreationProposal:
+        text = str(requirement or "").strip()
+        if not text:
+            raise ValidateErrorException("提案需求说明不能为空")
+        # 同一需求已有待审批提案时直接复用，避免指挥官重复刷提案
+        existing = (
+            self.db.session.query(AgentCreationProposal)
+            .filter(
+                AgentCreationProposal.status == PROPOSAL_PENDING,
+                AgentCreationProposal.requirement == text,
+            )
+            .first()
+        )
+        if existing is not None:
+            return existing
+        return self.create(
+            AgentCreationProposal,
+            status=PROPOSAL_PENDING,
+            proposer_agent=str(proposer_agent or "conductor")[:64],
+            account_id=account_id,
+            requirement=text[:4000],
+            capability_fingerprint=dict(capability_fingerprint or {}),
+            similar_agents=list(similar_agents or []),
+            draft_config=dict(draft_config or {}),
+        )
+
+    # ── 查询 ──────────────────────────────────────────────────────
+
+    def list_proposals(
+        self, *, status: str = "", current_page: int = 1, page_size: int = 20
+    ) -> dict[str, Any]:
+        page = max(int(current_page or 1), 1)
+        size = max(min(int(page_size or 20), 100), 1)
+        query = self.db.session.query(AgentCreationProposal)
+        if status:
+            query = query.filter(AgentCreationProposal.status == str(status))
+        total = query.count()
+        rows = (
+            query.order_by(AgentCreationProposal.created_at.desc())
+            .offset((page - 1) * size)
+            .limit(size)
+            .all()
+        )
+        return {
+            "list": [self._serialize(item) for item in rows],
+            "paginator": {
+                "total_record": total,
+                "current_page": page,
+                "page_size": size,
+                "total_page": (total + size - 1) // size,
+            },
+        }
+
+    def get_proposal(self, proposal_id: UUID) -> dict[str, Any]:
+        return self._serialize(self._get(proposal_id))
+
+    # ── 审批 ──────────────────────────────────────────────────────
+
+    def approve(
+        self, proposal_id: UUID, *, admin_user_id=None, comment: str = ""
+    ) -> dict[str, Any]:
+        proposal = self._get(proposal_id)
+        # 幂等：已创建过的提案直接返回，不再重复创建
+        if proposal.created_app_id:
+            return self._result(proposal, "created")
+        if str(proposal.status) not in _APPROVABLE:
+            raise ValidateErrorException(
+                f"提案当前状态为 {proposal.status}，不可审批"
+            )
+
+        draft = dict(proposal.draft_config or {})
+        now = datetime.now(UTC).replace(tzinfo=None)
+        try:
+            app = self._app_service().create_and_publish_platform_agent(
+                name=str(draft.get("name") or "未命名 Agent")[:255],
+                description=str(draft.get("description") or proposal.requirement)[:1024],
+                preset_prompt=str(draft.get("preset_prompt") or ""),
+                model_config=draft.get("model_config") or {},
+                tools=draft.get("tools") or [],
+                knowledge_base_ids=draft.get("knowledge_base_ids") or [],
+                workflows=draft.get("workflows") or [],
+                agent_metadata=draft.get("agent_metadata") or {},
+                created_by_admin=admin_user_id,
+            )
+            self.update(
+                proposal,
+                status=PROPOSAL_CREATED,
+                created_app_id=app.id,
+                reviewed_by=admin_user_id,
+                review_comment=str(comment or "")[:2000],
+                reviewed_at=now,
+                failure_reason="",
+            )
+            self._audit(
+                admin_user_id=admin_user_id,
+                action="agent_proposal_approve",
+                proposal_id=proposal.id,
+                after={"app_id": str(app.id), "status": "created"},
+            )
+            return self._result(proposal, "created")
+        except Exception as exc:
+            self.update(
+                proposal,
+                status=PROPOSAL_FAILED,
+                reviewed_by=admin_user_id,
+                review_comment=str(comment or "")[:2000],
+                reviewed_at=now,
+                failure_reason=str(exc)[:500],
+            )
+            logger.warning(
+                "提案自动创建失败 proposal=%s: %s", proposal.id, exc, exc_info=True
+            )
+            raise
+
+    def reject(
+        self, proposal_id: UUID, *, admin_user_id=None, comment: str = ""
+    ) -> dict[str, Any]:
+        proposal = self._get(proposal_id)
+        if str(proposal.status) != PROPOSAL_PENDING:
+            raise ValidateErrorException(
+                f"提案当前状态为 {proposal.status}，不可驳回"
+            )
+        self.update(
+            proposal,
+            status=PROPOSAL_REJECTED,
+            reviewed_by=admin_user_id,
+            review_comment=str(comment or "")[:2000],
+            reviewed_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+        self._audit(
+            admin_user_id=admin_user_id,
+            action="agent_proposal_reject",
+            proposal_id=proposal.id,
+            after={"status": "rejected"},
+        )
+        return self._result(proposal, "rejected")
+
+    # ── 内部 ──────────────────────────────────────────────────────
+
+    def _get(self, proposal_id: UUID) -> AgentCreationProposal:
+        proposal = self.get(AgentCreationProposal, proposal_id)
+        if proposal is None:
+            raise NotFoundException("提案不存在")
+        return proposal
+
+    def _app_service(self):
+        from app.http.app import injector
+        from .app_service import AppService
+
+        return injector.get(AppService)
+
+    @staticmethod
+    def _result(proposal: AgentCreationProposal, status: str) -> dict[str, Any]:
+        return {
+            "proposal_id": str(proposal.id),
+            "status": status,
+            "app_id": str(proposal.created_app_id) if proposal.created_app_id else "",
+        }
+
+    @staticmethod
+    def _serialize(item: AgentCreationProposal) -> dict[str, Any]:
+        return {
+            "id": str(item.id),
+            "status": str(item.status or ""),
+            "proposer_agent": str(item.proposer_agent or ""),
+            "account_id": str(item.account_id) if item.account_id else "",
+            "requirement": str(item.requirement or ""),
+            "capability_fingerprint": item.capability_fingerprint or {},
+            "similar_agents": item.similar_agents or [],
+            "draft_config": item.draft_config or {},
+            "created_app_id": str(item.created_app_id) if item.created_app_id else "",
+            "reviewed_by": str(item.reviewed_by) if item.reviewed_by else "",
+            "review_comment": str(item.review_comment or ""),
+            "reviewed_at": int(item.reviewed_at.timestamp()) if item.reviewed_at else 0,
+            "failure_reason": str(item.failure_reason or ""),
+            "created_at": int(item.created_at.timestamp()) if item.created_at else 0,
+        }
+
+    @staticmethod
+    def _audit(*, admin_user_id, action: str, proposal_id, after: dict) -> None:
+        try:
+            from internal.service.audit_log_service import AuditLogService
+
+            AuditLogService().record(
+                admin_user_id=admin_user_id,
+                action=action,
+                resource_type="agent_proposal",
+                resource_id=str(proposal_id),
+                after_data=after,
+            )
+        except Exception:
+            logger.warning("提案审计写入失败（不影响审批）", exc_info=True)
