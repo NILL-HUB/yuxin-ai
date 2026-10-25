@@ -91,6 +91,8 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
     latency = fields.Float(dump_default=0)
     outcome = fields.String(dump_default="pending")
     end_reason = fields.String(dump_default="")
+    # 当前账号对该条消息的评价（1-5 星 + 文字），供评价卡片回显
+    feedback = fields.Dict(dump_default=None, allow_none=True)
     agent_thoughts = fields.List(fields.Dict, dump_default=[])
     suggested_questions = fields.List(fields.String, dump_default=[])
     created_at = fields.Integer(dump_default=0)
@@ -132,6 +134,7 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
                 "latency": data.latency,
                 "agent_thoughts": agent_thoughts_list,
                 "suggested_questions": data.suggested_questions if data.suggested_questions else [],
+                "feedback": getattr(data, "feedback", None),
                 "created_at": datetime_to_timestamp(data.created_at),
             }
         except Exception as e:
