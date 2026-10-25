@@ -106,7 +106,7 @@ def test_create_proposal_reuses_pending_with_same_requirement():
 
 
 def test_create_proposal_inserts_new_pending():
-    service = _service([_QueryStub(first=None)])
+    service = _service([_QueryStub(first=None), _QueryStub(rows=[])])
 
     result = service.create_proposal(
         requirement="需要一个翻译 Agent", draft_config={"name": "翻译助手"}
@@ -122,6 +122,72 @@ def test_create_proposal_rejects_empty_requirement():
 
     with pytest.raises(ValidateErrorException):
         service.create_proposal(requirement="   ")
+
+
+# ── 能力指纹与去重 ───────────────────────────────────────────────
+
+
+def test_fingerprint_normalizes_capabilities_and_task_types():
+    from internal.service.agent_creation_proposal_service import build_capability_fingerprint
+
+    fp = build_capability_fingerprint(
+        {
+            "agent_metadata": {
+                "capabilities": ["Data_Analysis", "report", "report"],
+                "task_types": ["Export", "export"],
+            },
+            "tools": [{"tool": {"name": "search"}}, {"name": "web_fetch"}],
+            "preset_prompt": "你是报表专家",
+        }
+    )
+
+    assert fp["capabilities"] == ["data_analysis", "report"]
+    assert fp["task_types"] == ["export"]
+    assert fp["tools"] == ["search", "web_fetch"]
+    assert len(fp["prompt_hash"]) == 16
+
+
+def test_similarity_uses_weighted_jaccard():
+    from internal.service.agent_creation_proposal_service import capability_similarity
+
+    left = {"capabilities": ["data"], "task_types": ["export"]}
+    right = {"capabilities": ["data"], "task_types": ["export"]}
+    assert capability_similarity(left, right) == 1.0
+    assert capability_similarity(left, {"capabilities": [], "task_types": []}) == 0.0
+    partial = capability_similarity(
+        {"capabilities": ["data", "report"], "task_types": ["export"]},
+        {"capabilities": ["data"], "task_types": ["export"]},
+    )
+    assert 0 < partial < 1
+
+
+def test_create_proposal_marks_duplicate_when_similarity_high():
+    app = SimpleNamespace(
+        id=uuid4(),
+        name="既有报表助手",
+        normalized_agent_metadata={"capabilities": ["data_analysis"], "task_types": ["export"]},
+    )
+    service = _service([_QueryStub(first=None), _QueryStub(rows=[app])])
+
+    proposal = service.create_proposal(
+        requirement="需要一个报表导出 Agent",
+        draft_config={
+            "preset_prompt": "x",
+            "agent_metadata": {"capabilities": ["data_analysis"], "task_types": ["export"]},
+        },
+    )
+
+    assert proposal.similar_agents[0]["app_id"] == str(app.id)
+    assert proposal.draft_config["suggest_improve_existing"]["name"] == "既有报表助手"
+
+
+def test_create_proposal_keeps_new_when_no_similar_agent():
+    service = _service([_QueryStub(first=None), _QueryStub(rows=[])])
+
+    proposal = service.create_proposal(requirement="全新能力", draft_config={"name": "X"})
+
+    assert proposal.similar_agents == []
+    assert "suggest_improve_existing" not in proposal.draft_config
 
 
 # ── 审批 ────────────────────────────────────────────────────────

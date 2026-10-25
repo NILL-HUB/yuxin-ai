@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,7 +17,7 @@ from uuid import UUID
 from injector import inject
 
 from internal.exception import NotFoundException, ValidateErrorException
-from internal.model import AgentCreationProposal
+from internal.model import AgentCreationProposal, App
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -27,6 +28,62 @@ PROPOSAL_REJECTED = "rejected"
 PROPOSAL_CREATED = "created"
 PROPOSAL_FAILED = "failed"
 _APPROVABLE = {PROPOSAL_PENDING, PROPOSAL_FAILED}
+# 相似度达到该阈值视为「重复能力」，提案标记为建议改进既有 Agent
+_DUPLICATE_THRESHOLD = 0.9
+
+
+def build_capability_fingerprint(draft_config: dict[str, Any] | None) -> dict[str, Any]:
+    """能力指纹：capabilities + task_types + 工具名 + prompt 摘要。
+
+    P2 先用可解释的集合表示，不上向量（P3 可换 pgvector）。
+    """
+    config = draft_config or {}
+    meta = config.get("agent_metadata") or {}
+    capabilities = sorted(
+        {
+            str(item).strip().lower()
+            for item in (meta.get("capabilities") or [])
+            if str(item).strip()
+        }
+    )
+    task_types = sorted(
+        {
+            str(item).strip().lower()
+            for item in (meta.get("task_types") or [])
+            if str(item).strip()
+        }
+    )
+    tools: set[str] = set()
+    for item in config.get("tools") or []:
+        if not isinstance(item, dict):
+            continue
+        name = (item.get("tool") or {}).get("name") or item.get("name")
+        if name:
+            tools.add(str(name).strip().lower())
+    prompt = str(config.get("preset_prompt") or "").strip()
+    return {
+        "capabilities": capabilities,
+        "task_types": task_types,
+        "tools": sorted(tools),
+        "prompt_hash": hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16] if prompt else "",
+    }
+
+
+def capability_similarity(left: dict[str, Any], right: dict[str, Any]) -> float:
+    """能力相似度：capabilities 0.6 + task_types 0.4 的集合 Jaccard。"""
+
+    def jaccard(a, b) -> float:
+        sa = {str(item).strip().lower() for item in (a or []) if str(item).strip()}
+        sb = {str(item).strip().lower() for item in (b or []) if str(item).strip()}
+        if not sa or not sb:
+            return 0.0
+        return len(sa & sb) / len(sa | sb)
+
+    return round(
+        jaccard(left.get("capabilities"), right.get("capabilities")) * 0.6
+        + jaccard(left.get("task_types"), right.get("task_types")) * 0.4,
+        4,
+    )
 
 
 @inject
@@ -60,16 +117,58 @@ class AgentCreationProposalService(BaseService):
         )
         if existing is not None:
             return existing
+
+        draft = dict(draft_config or {})
+        fingerprint = dict(capability_fingerprint or {}) or build_capability_fingerprint(draft)
+        similar = list(similar_agents or []) or self.find_similar_agents(fingerprint)
+        # 高度相似时不阻止提案，但明确标记「建议改进既有」，由管理员决定合并/驳回
+        if similar and float(similar[0].get("similarity") or 0) >= _DUPLICATE_THRESHOLD:
+            draft.setdefault("suggest_improve_existing", similar[0])
+
         return self.create(
             AgentCreationProposal,
             status=PROPOSAL_PENDING,
             proposer_agent=str(proposer_agent or "conductor")[:64],
             account_id=account_id,
             requirement=text[:4000],
-            capability_fingerprint=dict(capability_fingerprint or {}),
-            similar_agents=list(similar_agents or []),
-            draft_config=dict(draft_config or {}),
+            capability_fingerprint=fingerprint,
+            similar_agents=similar,
+            draft_config=draft,
         )
+
+    def find_similar_agents(
+        self, fingerprint: dict[str, Any], *, limit: int = 200, top_k: int = 5
+    ) -> list[dict[str, Any]]:
+        """在已发布公开 Agent 中找能力相近的，供管理员判断是否重复建设。"""
+        try:
+            apps = (
+                self.db.session.query(App)
+                .filter(App.status == "published", App.is_public.is_(True))
+                .order_by(App.updated_at.desc())
+                .limit(max(int(limit or 200), 1))
+                .all()
+            )
+        except Exception:
+            logger.warning("相似 Agent 检索失败（提案继续）", exc_info=True)
+            return []
+        results: list[dict[str, Any]] = []
+        for app in apps:
+            meta = getattr(app, "normalized_agent_metadata", None) or {}
+            other = {
+                "capabilities": list(meta.get("capabilities") or []),
+                "task_types": list(meta.get("task_types") or []),
+            }
+            similarity = capability_similarity(fingerprint, other)
+            if similarity <= 0:
+                continue
+            results.append(
+                {
+                    "app_id": str(app.id),
+                    "name": str(app.name or ""),
+                    "similarity": similarity,
+                }
+            )
+        return sorted(results, key=lambda item: item["similarity"], reverse=True)[: max(int(top_k), 1)]
 
     # ── 查询 ──────────────────────────────────────────────────────
 
