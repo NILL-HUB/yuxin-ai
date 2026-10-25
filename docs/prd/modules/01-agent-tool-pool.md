@@ -588,6 +588,8 @@ Agent 池第一阶段复用现有 App：
   （`create_proposal`，同需求 pending 去重）→ 管理员 `POST /admin/agent-proposals/<id>/approve`
   → 单事务创建平台 App + 草稿 + 发布（`is_public=true`）+ 公共 Agent 注册同步；失败置 `failed`
   并保留原因；驳回走 `/reject`。权限复用 `app:read/create/update`。
+  指挥官入口：`propose_agent_creation` 工具（非定时任务场景挂载），只在「同类垂类
+  任务反复失败且无合适 Agent」时写提案，返回「等待管理员审批」，不会直接创建。
 - 免审批进化：`POST /admin/apps/<id>/evolve`（`AppService.evolve_platform_agent`）。
   仅平台级 + 已发布；字段白名单（prompt/模型/工具/知识库/工作流/agent_metadata）；
   质量门禁按 `task_episode.agent_ids` 统计该 Agent 最近 14 天解决率/未解决率
