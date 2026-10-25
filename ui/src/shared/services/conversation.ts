@@ -39,16 +39,20 @@ export const deleteMessage = (conversation_id: string, message_id: string) => {
   return post<BaseResponse<Record<string, unknown>>>(`/conversations/${conversation_id}/messages/${message_id}/delete`)
 }
 
-// 对某条回答点赞/点踩（原因可选；同一用户改评覆盖）
+// 对某条回答评价（1-5 星 + 可选文字；同一用户改评覆盖）
 export const submitMessageFeedback = (
   conversation_id: string,
   message_id: string,
-  rating: 'positive' | 'negative',
-  reason?: string,
+  payload: {
+    rating?: 'positive' | 'negative'
+    score?: number
+    reason?: string
+    comment?: string
+  },
 ) => {
   return post<BaseResponse<Record<string, unknown>>>(
     `/conversations/${conversation_id}/messages/${message_id}/feedback`,
-    { body: { rating, reason: reason || '' } },
+    { body: payload },
   )
 }
 

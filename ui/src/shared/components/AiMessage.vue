@@ -21,6 +21,7 @@ import { useArtifactBackfillStore } from '@/shared/stores/artifact-backfill'
 import { privacyEnabled } from '@/shared/stores/privacy'
 import { containsSensitiveText, maskSensitiveText } from '@/shared/utils/sensitive-text'
 import PrivacyPinDialog from '@/shared/components/PrivacyPinDialog.vue'
+import FeedbackRatingCard from '@/shared/components/FeedbackRatingCard.vue'
 import { openWorkbench } from '@/shared/views/workbench'
 
 /** 产物卡片「预览」：打开右侧工作台「文件」作业面（统一预览组件，按扩展名分派） */
@@ -545,6 +546,12 @@ const handleMarkdownClick = async (event: MouseEvent) => {
           </div>
         </div>
       </div>
+      <!-- 任务完成后的评价卡片（1-5 星 + 可选文字） -->
+      <FeedbackRatingCard
+        v-if="!props.loading && props.message_id && props.conversation_id"
+        :conversation-id="props.conversation_id"
+        :message-id="props.message_id"
+      />
       <!-- 建议问题列表 -->
       <PrivacyPinDialog
         v-model:visible="showPrivacyDialog"
