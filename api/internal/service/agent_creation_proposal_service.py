@@ -10,14 +10,14 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from injector import inject
 
 from internal.exception import NotFoundException, ValidateErrorException
-from internal.model import AgentCreationProposal, App
+from internal.model import AgentCreationProposal, App, TaskEpisode
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -136,8 +136,75 @@ class AgentCreationProposalService(BaseService):
             draft_config=draft,
         )
 
-    def find_similar_agents(
-        self, fingerprint: dict[str, Any], *, limit: int = 200, top_k: int = 5
+    def propose_from_failure_clusters(
+        self,
+        *,
+        account_id: UUID | str,
+        days: int = 30,
+        min_cluster_size: int = 3,
+        limit: int = 3,
+    ) -> dict[str, int]:
+        """离线失败聚类 → 自动写创建提案。
+
+        只对「同类任务反复失败」的簇提案（频次阈值）；同需求 pending 去重；
+        每轮最多 `limit` 条。返回扫描/创建数，供巩固阶段记录。
+        """
+        from sqlalchemy import func
+
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(int(days), 1))
+        rows = (
+            self.db.session.query(
+                TaskEpisode.task_signature,
+                func.count().label("cnt"),
+                func.max(TaskEpisode.task_category).label("category"),
+            )
+            .filter(
+                TaskEpisode.account_id == account_id,
+                TaskEpisode.created_at >= cutoff,
+                TaskEpisode.outcome.in_(("failed", "unresolved")),
+                TaskEpisode.task_signature != "",
+            )
+            .group_by(TaskEpisode.task_signature)
+            .having(func.count() >= max(int(min_cluster_size), 1))
+            .order_by(func.count().desc())
+            .limit(max(int(limit), 1))
+            .all()
+        )
+        created = 0
+        for row in rows:
+            signature = str(row.task_signature or "").strip()
+            if not signature or self._has_pending_for_signature(signature):
+                continue
+            category = str(row.category or "").strip()
+            self.create_proposal(
+                requirement=f"同类任务反复失败（{int(row.cnt or 0)} 次）：{signature[:200]}",
+                account_id=account_id,
+                proposer_agent="conductor",
+                draft_config={
+                    "name": signature[:40],
+                    "description": signature[:500],
+                    "agent_metadata": {
+                        "capabilities": [category] if category else [],
+                        "enabled": True,
+                        "primary_pool": "general",
+                    },
+                },
+            )
+            created += 1
+        return {"clusters": len(rows), "proposals": created}
+
+    def _has_pending_for_signature(self, signature: str) -> bool:
+        exists = (
+            self.db.session.query(AgentCreationProposal)
+            .filter(
+                AgentCreationProposal.status == PROPOSAL_PENDING,
+                AgentCreationProposal.requirement.contains(signature),
+            )
+            .first()
+        )
+        return exists is not None
+
+    def find_similar_agents(        self, fingerprint: dict[str, Any], *, limit: int = 200, top_k: int = 5
     ) -> list[dict[str, Any]]:
         """在已发布公开 Agent 中找能力相近的，供管理员判断是否重复建设。"""
         try:

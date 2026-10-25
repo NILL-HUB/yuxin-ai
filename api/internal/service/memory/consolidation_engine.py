@@ -105,6 +105,7 @@ class ConsolidationEngine:
             (ConsolidationPhase.DIARY.value, self._phase_diary_digest),
             (ConsolidationPhase.REPEAT.value, self._phase_repeat_detection),
             (ConsolidationPhase.ATTRIBUTION.value, self._phase_failure_attribution),
+            (ConsolidationPhase.AGENT_GAP.value, self._phase_agent_gap_proposal),
             (ConsolidationPhase.BEHAVIOR.value, self._phase_behavior_digest),
             (ConsolidationPhase.EXTRACT.value, self._phase1_episodic_to_semantic),
             (ConsolidationPhase.COMMUNITY.value, self._phase_community_induction),
@@ -375,6 +376,34 @@ class ConsolidationEngine:
         return {
             "count": int(result.get("scanned", 0) or 0),
             "attributed": int(result.get("attributed", 0) or 0),
+        }
+
+    def _phase_agent_gap_proposal(self, owner_key: str) -> dict:
+        """失败聚类 → Agent 创建提案（离线，不直接创建）。
+
+        同类任务反复失败（默认 ≥3 次）时写一条提案，交给管理员审批；
+        同需求 pending 去重，每轮最多 3 条。失败静默降级。
+        """
+        empty = {"clusters": 0, "proposals": 0}
+        owner = MemoryOwnerKey.parse(owner_key)
+        if owner.owner_account_id is None:
+            return empty
+
+        from app.http.app import injector
+        from internal.service.agent_creation_proposal_service import (
+            AgentCreationProposalService,
+        )
+
+        try:
+            result = injector.get(AgentCreationProposalService).propose_from_failure_clusters(
+                account_id=str(owner.owner_account_id)
+            )
+        except Exception:
+            logger.warning("agent_gap_proposal 降级", exc_info=True)
+            return empty
+        return {
+            "clusters": int(result.get("clusters", 0) or 0),
+            "proposals": int(result.get("proposals", 0) or 0),
         }
 
     def _phase_behavior_digest(self, owner_key: str) -> dict:

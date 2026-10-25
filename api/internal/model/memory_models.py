@@ -176,6 +176,7 @@ class ConsolidationPhase(str, Enum):
     DIARY = "diary_digest"  # 日记→日记摘要（写回 Diary 层，2026-10-24 收回长期 Episode）
     REPEAT = "repeat_detection"  # 重问检测：相似提问→前一条判未解决（阶段 0a，2026-10-24）
     ATTRIBUTION = "failure_attribution"  # LLM 失败归因：补空归因（阶段 0a2，2026-10-24）
+    AGENT_GAP = "agent_gap_proposal"  # 失败聚类→Agent 创建提案（阶段 0a3，2026-10-26）
     BEHAVIOR = "behavior_digest"  # 行为→偏好（阶段 0b，2026-10-21）
     EXTRACT = "extract"    # 提取：情景→语义
     COMMUNITY = "community"  # 归纳：语义/实体簇→Community 高层主题（P5 新皮层层）
