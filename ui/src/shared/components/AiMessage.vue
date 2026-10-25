@@ -71,6 +71,9 @@ const props = defineProps({
   message_id: { type: String, default: '', required: false },
   // 反馈接口需要会话归属；缺失时（公开预览等无登录场景）不展示赞/踩
   conversation_id: { type: String, default: '', required: false },
+  // 是否展示评价卡片：默认不展示，由父组件给「最新一条」显式传 true
+  // （历史消息不再保留卡片；移动端等入口未传时不显示，避免铺满）
+  show_feedback: { type: Boolean, default: false, required: false },
   answer: { type: String, default: '', required: true },
   answer_parts: {
     type: Array as PropType<Array<Record<string, unknown>>>,
@@ -546,9 +549,14 @@ const handleMarkdownClick = async (event: MouseEvent) => {
           </div>
         </div>
       </div>
-      <!-- 任务完成后的评价卡片（1-5 星 + 可选文字） -->
+      <!-- 任务完成后的评价卡片（1-5 星 + 可选文字）：只保留最新一条 -->
       <FeedbackRatingCard
-        v-if="!props.loading && props.message_id && props.conversation_id"
+        v-if="
+          props.show_feedback &&
+          !props.loading &&
+          props.message_id &&
+          props.conversation_id
+        "
         :conversation-id="props.conversation_id"
         :message-id="props.message_id"
       />

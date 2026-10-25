@@ -437,6 +437,14 @@ const truncateHumanNavPreview = (text: string, maxLength: number = 12) => {
 }
 
 const streamingAnswer = computed(() => String(messages.value[0]?.answer || ''))
+// 评价卡片只保留最新一条（消息可能没有 id，用 render_id/created_at 兜底）
+const feedbackKeyOf = (item: any) =>
+  String(item?.render_id || item?.id || item?.created_at || '')
+const latestFeedbackKey = computed(() => {
+  const first = messages.value[0]
+  if (!first || !first.answer) return ''
+  return feedbackKeyOf(first)
+})
 const humanNavItems = computed(() => {
   return messages.value
     .slice()
@@ -1936,7 +1944,8 @@ onUnmounted(() => {
                 :invoke_from="item.invoke_from"
               />
             </div>
-            <ai-message              :message_id="item.id"
+            <ai-message
+              :message_id="item.id"
               :conversation_id="item.conversation_id || ''"
               :invoke_from="item.invoke_from"
               :enable_text_to_speech="true"
@@ -1956,6 +1965,7 @@ onUnmounted(() => {
               :loading="item.id === message_id && assistantAgentChatLoading"
               :latency="item.latency"
               :total_token_count="item.total_token_count"
+              :show_feedback="feedbackKeyOf(item) === latestFeedbackKey"
               message_class="max-w-full"
               agent_thought_variant="inline"
               :agent_thought_default_visible="item.id === message_id && isStreamingResponse"

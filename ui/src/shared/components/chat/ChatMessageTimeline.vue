@@ -108,6 +108,7 @@ defineExpose({ scrollToBottom })
           <ai-message
             :message_id="item.id"
             :conversation_id="props.conversation_id"
+            :show_feedback="item.id === props.messages[0]?.id"
             :enable_text_to_speech="props.textToSpeechEnable"
             :agent_thoughts="item.agent_thoughts || []"
             :answer="item.answer"
