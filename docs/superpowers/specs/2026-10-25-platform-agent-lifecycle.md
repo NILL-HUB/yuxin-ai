@@ -103,3 +103,14 @@
 | 成本失控 | 提案/创建配额 + 公共 AI feature 计费口径 |
 | 资产垃圾 | 长期低质量 Agent 进入下架候选（P2） |
 | 审核 | 平台 Agent 默认 `is_public=true` 即全量可见，首建必须人工审批 |
+
+## 9. 用户评价体系（2026-10-25）
+
+任务完成后在消息下方展示**评价卡片**（`FeedbackRatingCard`）：1-5 星 + 可选文字评价，
+任意分数都能直接提交；已评价后回显「已评价 X 星」并支持修改（同一用户改评覆盖）。
+
+- 数据：`message_feedback.score`（1-5，迁移 `u5c6d7e8f9a0`）；`rating` 为派生值
+  （1-2 `negative` / 3 `neutral` / 4-5 `positive`），episode 回填与质量统计口径不变。
+- 3 星中评只记录评价，**不改变任务终态**（中评不等于失败）。
+- 旧的赞/踩入口（`rating=positive|negative`）继续兼容，`score` 为空。
+- 负反馈仍把该条 episode 优先标为 `unresolved + result_unacceptable`，进入离线归因。
