@@ -41,4 +41,20 @@ def sanitize_fulltext_query(text: str, *, max_terms: int = _MAX_TERMS) -> str:
     return " ".join(tokens)
 
 
-__all__ = ["sanitize_fulltext_query"]
+def sanitize_fulltext_phrase(text: str, *, max_terms: int = _MAX_TERMS) -> str:
+    """把用户原文清洗成 Lucene **短语查询**；无有效词元时返回空串。
+
+    Lucene 默认用 OR 连接分词后的 term，而 Neo4j 的 CJK 分析器会把中文切成
+    单字/双字；一条「搜新闻并汇报三条」会因此命中所有含「新/闻/报/三」等
+    单字的无关记忆（2026-10-24 实测：视频草稿偏好被排到新闻查询第 1）。
+    短语查询要求这些 term 按原顺序连续出现，既保留精确命中，又不再把
+    「碰巧共享单字」的条目拉进来。向量召回仍负责语义兜底。
+    """
+    cleaned = sanitize_fulltext_query(text, max_terms=max_terms)
+    if not cleaned:
+        return ""
+    # 清洗后的串只含字母/数字/汉字/下划线/空格，不会带入 Lucene 元字符。
+    return f'"{cleaned}"'
+
+
+__all__ = ["sanitize_fulltext_query", "sanitize_fulltext_phrase"]

@@ -547,15 +547,24 @@ def extract_memory_items(memory_text: Any, *, limit: int = 2, item_limit: int = 
         def redacted_preview(value: str, limit: int = 80) -> str:
             return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
-    bullet_items: list[str] = []
-    plain_items: list[str] = []
+    items: list[str] = []
     # 摘要块可能是多行，也可能是用「。」「；」拼成的一段；两种都拆。
+    # **保持注入文本的原始顺序**：调用方已按相关性排序，不能因为某条带
+    # bullet 就把它提前（历史缺陷：低相关 bullet 会挤掉真正命中的偏好）。
+    skip_goal_section = False
     chunks = re.split(r"[\n\r。；;]+", text)
     for raw in chunks:
         line = str(raw or "").strip()
         if not line:
             continue
-        is_bullet = line.startswith(("-", "•", "*"))
+        # 「## 用户长期目标」是目标上下文，不是用户记忆；它仍会注入模型，
+        # 但不应出现在「我记得你…」的过程叙述里（2026-10-24 实测：周报查询
+        # 会把「小红书 1 万粉」当成第二条记忆展示）。
+        if line.startswith("##"):
+            skip_goal_section = "用户长期目标" in line
+            continue
+        if skip_goal_section:
+            continue
         line = line.lstrip("-•* \t").strip()
         if len(line) < 6:
             continue
@@ -565,13 +574,12 @@ def extract_memory_items(memory_text: Any, *, limit: int = 2, item_limit: int = 
         if line.startswith("暂无"):
             continue
         preview = redacted_preview(line, item_limit).strip()
-        if not preview:
+        if not preview or preview in items:
             continue
-        target = bullet_items if is_bullet else plain_items
-        if preview not in target:
-            target.append(preview)
-    items = bullet_items + [item for item in plain_items if item not in bullet_items]
-    return items[:limit]
+        items.append(preview)
+        if len(items) >= limit:
+            break
+    return items
 
 
 def build_narration_cue(

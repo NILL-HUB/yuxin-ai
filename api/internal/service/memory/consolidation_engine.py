@@ -141,18 +141,22 @@ class ConsolidationEngine:
         return report
 
     # =========================================================
-    # Phase 0: 日记 → 长期 Episode（2026-10-21 日记反哺）
+    # Phase 0: 日记 → 日记摘要（2026-10-24 收回 Diary 层）
     # =========================================================
 
     def _phase_diary_digest(self, owner_key: str) -> dict:
-        """近 N 天未处理日记 → LLM 提炼 → 一条长期 Episode。
+        """近 N 天未处理日记 → LLM 提炼 → 一条 **Diary 摘要**。
 
         日记是「用户问 + 助手答」的流水，不直接进长期记忆；每日巩固把流水
-        压缩成要点，使计划、偏好变化、重要决定可被长期检索。
+        压缩成要点。2026-10-24 修正：摘要**不能写成 Episode**——它把视频、
+        周报、天气等多个主题压进同一条记录，会变成“什么查询都能命中”的
+        万能记忆（真机：新闻查询召回抄经视频偏好）。现在写回 Diary 层：
+        只按时间窗供「今天/最近做了什么」读取，不参与常规事实/情景召回。
 
         提炼结果**不带 explicit_category**——它是系统归纳而非用户明确陈述，
         不得进入画像（警戒线：记忆污染）。无论是否提炼出内容都标记已处理，
-        避免寒暄流水每天重复消耗 LLM。
+        避免寒暄流水每天重复消耗 LLM；摘要自身也要标记 processed，防止
+        下一轮把它当新日记再次提炼（递归摘要）。
         """
         empty = {"count": 0, "diary_scanned": 0, "digests_written": 0}
         driver = self._get_driver()
@@ -166,8 +170,12 @@ class ConsolidationEngine:
         node_ids = [str(e.get("node_id")) for e in entries if e.get("node_id")]
         digest = self._distill_diary(entries)
         written = 0
-        if digest and self._write_diary_digest_episode(owner_key, digest, entries):
-            written = 1
+        if digest:
+            digest_node_id = self._write_diary_digest(owner_key, digest, entries)
+            if digest_node_id:
+                written = 1
+                # 摘要本身也是 Diary：标记 processed，避免下一轮被再次提炼。
+                node_ids.append(digest_node_id)
 
         self._mark_diary_processed(driver, owner_key, node_ids)
         return {
@@ -251,10 +259,14 @@ class ConsolidationEngine:
         # 模型未按 JSON 输出但给了有效文本时兜底采用（避免整次提炼丢弃）
         return content if len(content) > 5 else None
 
-    def _write_diary_digest_episode(
+    def _write_diary_digest(
         self, owner_key: str, digest: str, entries: list[dict]
-    ) -> bool:
-        """把日记要点写成一条 Episode（summary 路径，不抽实体、不设显式类别）。"""
+    ) -> str | None:
+        """把日记要点写成一条 **Diary**（不抽实体、不写向量、不进 Episode 召回）。
+
+        Returns:
+            新 Diary 的 node_id；写入失败返回 None。
+        """
         from app.http.app import injector
         from internal.model.memory_models import EventSource, MemoryEvent
         from internal.service.memory.ledger_writer import LedgerWriter
@@ -273,18 +285,15 @@ class ConsolidationEngine:
         )
         try:
             writer = injector.get(LedgerWriter)
-            writer.write_summary_path(
+            result = writer.write_diary_path(
                 event=event,
-                summary=digest,
-                entities=[],
-                relations=[],
-                embedding=self._embed_digest_text(digest),
+                content=digest,
                 owner_key=owner,
             )
-            return True
+            return str(result.get("diary_node_id") or "") or None
         except Exception:
-            logger.warning("_write_diary_digest_episode: 写入失败 owner=%s", owner_key, exc_info=True)
-            return False
+            logger.warning("_write_diary_digest: 写入失败 owner=%s", owner_key, exc_info=True)
+            return None
 
     def _mark_diary_processed(self, driver, owner_key: str, node_ids: list[str]) -> int:
         """标记日记已参与提炼（幂等；无论是否产出要点都要标记）。"""

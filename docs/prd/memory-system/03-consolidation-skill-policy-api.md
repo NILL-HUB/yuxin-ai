@@ -22,8 +22,8 @@
 >   主动记住的偏好/习惯/目标能被画像同步消费。
 > - **日记反哺**：巩固链新增阶段 0 `diary_digest`——近 `diary_digest_days`
 >   （默认 7）天未处理的 Diary → 一次 LLM 提炼
->   （`memory_diary_digest_prompt`）→ 一条 Episode（summary 路径，**不设
->   explicit_category**，避免系统推断污染画像）→ 源 Diary 标记 `processed`。
+>   （`memory_diary_digest_prompt`）→ 一条 **Diary 摘要**（v5.5 初版写成
+>   Episode；2026-10-24 已收回 Diary 层，见 v5.6）→ 源 Diary 标记 `processed`。
 >   无论是否产出要点都标记，避免寒暄流水反复消耗 LLM。
 > - **访问反馈闭环**：`MemoryRetriever.retrieve` 在返回最终结果前经
 >   `touch_memory_access` 批量回写 `access_count` / `last_accessed`
@@ -50,6 +50,21 @@
 >   `behavior_digest_days=30`、`behavior_digest_min_signals=10`、
 >   `behavior_digest_max_items=3`。
 > - 回归测试：`api/test/internal/service/memory/test_memory_system_completion.py`。
+
+> **v5.6 实现更新（2026-10-24）— 日记摘要收回 Diary 层（以代码为准）**
+>
+> - **不再写长期 Episode**：阶段 0 `diary_digest` 原先调用
+>   `write_summary_path`，把最近 7 天最多 40 条日记压成**一条 Episode**。
+>   该摘要天然横跨视频、周报、天气、文档等多个主题，进入 `episodes` 视图后
+>   变成“什么查询都能命中”的万能记忆（真机：新闻查询召回抄经视频偏好）。
+> - **改为 `write_diary_path`**：提炼结果写入 `Diary` 节点 + PG
+>   `memory_type='diary'`，不抽实体、不写向量、不进入事实/情景召回；
+>   只有 `TEMPORAL` / `REFLECTION` 的 diary 视图按时间窗读取。
+> - **防递归摘要**：摘要自身 node_id 也加入 `_mark_diary_processed`，避免下一轮
+>   巩固把它当新日记再次提炼。
+> - 历史数据：2026-10-24 已软删除两条 `system_observation` 多主题 Episode
+>   （`00b11acb…` / `51d67db0…`，均进入回收站可恢复）。
+> - 回归：`api/test/internal/service/memory/test_memory_system_completion.py`。
 
 > **v5.4 实现更新（2026-10-19）— 巩固链路修复与日记留存（以代码为准）**
 >

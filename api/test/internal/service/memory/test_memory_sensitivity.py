@@ -212,7 +212,9 @@ class TestConfidentialRecallGate:
             monkeypatch,
             [
                 RetrievalResult(memory_id="m1", content="我的手机号是 13812345678", score=1.0, source="bm25"),
-                RetrievalResult(memory_id="m2", content="我的身份证号是 110101199003071234", score=0.9, source="bm25"),
+                # 两条都需通过相对相关性门槛（top 1.0 → cutoff 0.95），
+                # 本用例只验证白名单放行，不验证低相关过滤。
+                RetrievalResult(memory_id="m2", content="我的身份证号是 110101199003071234", score=0.96, source="bm25"),
             ],
         )
         retriever = MemoryRetriever(neo4j_driver=None, db=None)

@@ -71,7 +71,11 @@ from internal.service.memory.ledger_writer import touch_memory_access
 
 logger = logging.getLogger(__name__)
 
-from internal.service.memory.fulltext_query import sanitize_fulltext_query
+from internal.service.memory.fulltext_query import (
+    sanitize_fulltext_phrase,
+    sanitize_fulltext_query,
+)
+from internal.service.memory.recall_policy import MemoryRecallPolicy
 
 
 @dataclass
@@ -81,6 +85,11 @@ class RetrievalRoute:
     intent: str
     views: list[str] = field(default_factory=list)
     prefer_deep: bool = False
+
+
+# 相关性门槛、外部资讯画像层与主题词统一由 MemoryRecallPolicy 产出；
+# retriever 只执行 plan，不再维护第二套 query 判断。
+
 
 
 def digest_has_substance(text: str) -> bool:
@@ -270,14 +279,11 @@ class MemoryRetriever:
             RetrievalRoute(intent, views, prefer_deep)
         """
         try:
-            from internal.service.memory.policy_router import PolicyRouter
-
-            router = PolicyRouter(llm_available=False)
-            intent = router.classify_query(query)
+            plan = MemoryRecallPolicy.build(query, owner_key)
             return RetrievalRoute(
-                intent=str(getattr(intent.intent, "value", intent.intent)),
-                views=router.select_views(intent, owner_key),
-                prefer_deep=router.should_use_system2(intent),
+                intent=plan.intent,
+                views=list(plan.views),
+                prefer_deep=plan.prefer_deep,
             )
         except Exception:
             logger.warning("route_policy: 意图分类失败，退化为默认路由", exc_info=True)
@@ -316,12 +322,18 @@ class MemoryRetriever:
             可注入的召回文本；无命中返回空串
         """
         access = access or ConfidentialAccess()
-        route = self.route_policy(query, owner_key)
+        plan = MemoryRecallPolicy.build(query, owner_key)
+        route = RetrievalRoute(
+            intent=plan.intent,
+            views=list(plan.views),
+            prefer_deep=plan.prefer_deep,
+        )
         logger.info(
-            "记忆召回路由 intent=%s views=%s prefer_deep=%s",
+            "记忆召回路由 intent=%s views=%s prefer_deep=%s profile_only=%s",
             route.intent,
             ",".join(route.views) or "-",
             route.prefer_deep,
+            plan.profile_only,
         )
         if status is not None:
             status.update(
@@ -329,6 +341,7 @@ class MemoryRetriever:
                     "intent": route.intent,
                     "views": list(route.views),
                     "prefer_deep": route.prefer_deep,
+                    "profile_only": plan.profile_only,
                 }
             )
         # 深检一律 prefer_deep=True：走到这里时路由已决定「要不要先看摘要」，
@@ -344,22 +357,57 @@ class MemoryRetriever:
         options = RetrievalOptions(
             top_k=top_k,
             budget_tokens=0,
-            view_names=route.views,
+            view_names=list(plan.views),
             prefer_deep=True,
             time_range_days=time_window,
         )
 
+        def _prepare(results) -> list:
+            """外部资讯只保留主题命中的画像；普通查询原样进入相关性门槛。"""
+            candidates = list(results or [])
+            if not plan.profile_only:
+                return candidates
+            kept = [
+                item
+                for item in candidates
+                if plan.matches_external_topic(
+                    str(getattr(item, "content", "") or ""),
+                    float(getattr(item, "score", 0.0) or 0.0),
+                )
+            ]
+            if status is not None:
+                status["topic_terms"] = sorted(plan.topic_terms)
+            return kept
+
         def _collect(results) -> tuple[list, list]:
             """切分机密并回填 status（withheld 是唯一的结构化出口）。"""
-            allowed, withheld = self._split_confidential(results, access)
+            candidates = list(results or [])
+            scores = [
+                float(getattr(item, "score", 0.0) or 0.0) for item in candidates
+            ]
+            top_score = max(scores, default=0.0)
+            threshold = max(plan.min_score, top_score * plan.score_ratio)
+            relevant = [
+                item
+                for item, score in zip(candidates, scores)
+                if score >= threshold
+            ]
+            allowed, withheld = self._split_confidential(relevant, access)
             if status is not None:
                 status["withheld"] = [item.to_dict() for item in withheld]
+                status["candidate_count"] = len(candidates)
+                status["relevant_count"] = len(relevant)
+                status["score_threshold"] = threshold
             return allowed, withheld
 
         if route.prefer_deep:
-            allowed, withheld = _collect(self.retrieve(query, owner_key, options))
+            allowed, withheld = _collect(
+                _prepare(self.retrieve(query, owner_key, options))
+            )
             body = self._assemble_text(allowed, max_chars)
-            if not body:
+            # 外部资讯没有主题命中的画像时，宁可不用记忆；绝不回退整份 Digest
+            # （Digest 会重新把视频/周报等无关画像塞回来）。
+            if not body and plan.allow_digest_fallback:
                 body = (self._system1_fast_path(query, owner_key) or "")[:max_chars]
             return self._with_confidential_hint(body, withheld)
 
@@ -368,7 +416,9 @@ class MemoryRetriever:
             if status is not None:
                 status["withheld"] = []
             return digest[:max_chars]
-        allowed, withheld = _collect(self.retrieve(query, owner_key, options))
+        allowed, withheld = _collect(
+            _prepare(self.retrieve(query, owner_key, options))
+        )
         return self._with_confidential_hint(self._assemble_text(allowed, max_chars), withheld)
 
     @staticmethod
@@ -724,7 +774,10 @@ class MemoryRetriever:
 
         # Lucene 查询串必须清洗：用户原文里的 `：`/`（）`/`/` 等会让索引解析失败
         # （实测 52U00 → 整条 BM25 召回静默返回空）。无有效词元时直接跳过本分支。
-        lucene_query = sanitize_fulltext_query(query)
+        #
+        # 用**短语查询**而不是 OR：Neo4j 的 CJK 分析器会把中文切成单字，
+        # 默认 OR 会让「搜新闻并汇报三条」命中所有含「新/闻/报/三」的无关记忆。
+        lucene_query = sanitize_fulltext_phrase(query)
         if not lucene_query:
             return []
 
@@ -767,17 +820,29 @@ class MemoryRetriever:
                 node_id = str(record.get("node_id", ""))
                 content = record.get("content") or record.get("summary") or ""
                 bm25_score = float(record.get("score", 0.0))
-                created_at = record.get("created_at") or datetime.now(UTC)
+                created_at = self._coerce_datetime(record.get("created_at"))
 
                 rr = RetrievalResult(
                     memory_id=node_id,
                     content=content,
                     score=bm25_score,
                     source="bm25",
-                    timestamp=created_at if isinstance(created_at, datetime) else datetime.now(UTC),
+                    timestamp=created_at,
                 )
                 rr.score_breakdown = RetrievalScore(keyword=bm25_score, total=bm25_score)
                 results.append(rr)
+
+            # BM25 原始分随查询长度/词频变化，可能远大于 1（实测 9.4），
+            # 直接喂给 _hybrid_score 会被 clamp 成 1.0，导致多条并列第一、
+            # 排序退化为索引顺序。按本次查询的最高分归一化到 0~1。
+            max_raw = max((float(rr.score) for rr in results), default=0.0)
+            if max_raw > 0:
+                for rr in results:
+                    normalized = max(0.0, min(1.0, float(rr.score) / max_raw))
+                    rr.score = normalized
+                    rr.score_breakdown = RetrievalScore(
+                        keyword=normalized, total=normalized
+                    )
 
             return results
         except MemoryOwnerKeyError:
@@ -1131,13 +1196,30 @@ class MemoryRetriever:
 
         return max(0.0, min(1.0, score))
 
+    @staticmethod
+    def _coerce_datetime(value, fallback: Optional[datetime] = None) -> datetime:
+        """把 Neo4j 的 ISO 字符串 / datetime 统一成 datetime。
+
+        历史缺陷：``_create_episode_node`` 把 ``created_at`` 写成 ISO 字符串，
+        而 ``_tkg_recall`` 只接受 datetime，否则回退成 now → 旧记忆的时间衰减
+        恒为 1.0，陈年 episode 反而压过新记忆（2026-10-24 实测）。
+        """
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, str) and value.strip():
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+        return fallback or datetime.now(UTC)
+
     def _time_decay(self, timestamp: datetime, now: Optional[datetime] = None) -> float:
         """时间衰减：exp(-ln2 * Δt / half_life)，Δt 以小时计。
 
         保留最低 0.01 防完全消失。
 
         Args:
-            timestamp: 记忆时间戳
+            timestamp: 记忆时间戳（datetime 或 ISO 字符串）
             now: 当前时间，None 时使用 UTC 当前时刻
 
         Returns:
@@ -1146,7 +1228,7 @@ class MemoryRetriever:
         if now is None:
             now = datetime.now(timezone.utc)
 
-        ts = timestamp
+        ts = self._coerce_datetime(timestamp)
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
         if now.tzinfo is None:

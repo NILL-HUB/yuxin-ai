@@ -5,7 +5,10 @@
 search query」——整条 BM25 召回静默返回空（记忆召回质量悄悄下降，无用户可见症状）。
 """
 
-from internal.service.memory.fulltext_query import sanitize_fulltext_query
+from internal.service.memory.fulltext_query import (
+    sanitize_fulltext_phrase,
+    sanitize_fulltext_query,
+)
 
 
 def test_punctuation_heavy_query_is_sanitized():
@@ -41,3 +44,9 @@ def test_terms_are_capped_to_avoid_huge_queries():
 def test_single_token_length_is_capped():
     cleaned = sanitize_fulltext_query("甲" * 200)
     assert len(cleaned) == 32
+
+
+def test_phrase_query_keeps_terms_in_order():
+    """短语查询：避免 Lucene 默认 OR 把共享单字的无关记忆拉进来。"""
+    assert sanitize_fulltext_phrase("搜新闻（并）汇报三条") == '"搜新闻 并 汇报三条"'
+    assert sanitize_fulltext_phrase("（）：/，。！") == ""

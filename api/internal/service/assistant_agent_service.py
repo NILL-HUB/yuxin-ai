@@ -2759,16 +2759,23 @@ class AssistantAgentService(BaseService):
         # 记忆引擎关闭、Neo4j/向量库不可用、检索超时均静默降级为空，不影响主回复流。
         memory_recall = memory_recall_handle.result()
         user_memory_text = memory_recall.text
-        # P1-7：活跃长期目标进入上下文，让 Agent 能围绕目标主动对齐
+        # P1-7：活跃长期目标进入上下文，让 Agent 能围绕目标主动对齐。
+        # 外部资讯查询（新闻/天气/搜索等）不注入目标：否则目标进展会被拼进
+        # user_memory_text，前端过程区误显示成「我记得你…」，与任务无关。
         try:
+            from internal.service.memory.recall_policy import MemoryRecallPolicy
             from app.http.app import injector
             from internal.service.user_goal_service import UserGoalService
 
-            goals_context = injector.get(UserGoalService).build_context(account.id)
-            if goals_context:
-                user_memory_text = "\n\n".join(
-                    part for part in (user_memory_text, goals_context) if part
-                )
+            plan = MemoryRecallPolicy.build(
+                str(req.query.data or ""), str(account.id)
+            )
+            if plan.include_goals:
+                goals_context = injector.get(UserGoalService).build_context(account.id)
+                if goals_context:
+                    user_memory_text = "\n\n".join(
+                        part for part in (user_memory_text, goals_context) if part
+                    )
         except Exception:
             logger.warning("注入长期目标上下文失败（不影响对话）", exc_info=True)
         # 命中机密记忆（身份证/手机号/密码等）且未获授权：先发结构化确认卡片，

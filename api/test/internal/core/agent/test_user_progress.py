@@ -543,6 +543,29 @@ class TestNarrationPayload:
         assert "偏好用终端和搜索处理任务" in items[0]
         assert all("13800138000" not in item for item in items)
 
+    def test_memory_narration_preserves_injected_order_over_bullet_format(self):
+        """展示顺序必须服从召回排序，不能因为某条带 bullet 就提前。"""
+        thought = build_memory_progress_thought(
+            task_id=uuid.uuid4(),
+            memory_text="高相关偏好内容，应该排第一。\n- 低相关 bullet 内容",
+        )
+        items = _progress(thought)["narration"]["memory_items"]
+        assert items[0].startswith("高相关偏好内容")
+        assert any("低相关 bullet 内容" in item for item in items)
+
+    def test_memory_narration_skips_goal_context_section(self):
+        """长期目标是 prompt 上下文，不应冒充「我记得你」的记忆条目。"""
+        thought = build_memory_progress_thought(
+            task_id=uuid.uuid4(),
+            memory_text=(
+                "用户每周五写周报，偏好要点式。\n\n"
+                "## 用户长期目标\n- 把小红书做到 1 万粉（最后进展 2026-10-22）"
+            ),
+        )
+        items = _progress(thought)["narration"]["memory_items"]
+        assert items[0].startswith("用户每周五写周报")
+        assert all("小红书" not in item for item in items)
+
     def test_memory_without_text_does_not_fabricate_narration(self):
         thought = build_memory_progress_thought(task_id=uuid.uuid4())
         assert "narration" not in _progress(thought)

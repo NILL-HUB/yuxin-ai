@@ -259,7 +259,7 @@ class TestDiaryDigest:
 
         return ConsolidationEngine(neo4j_driver=object())
 
-    def test_should_write_episode_and_mark_processed(self, monkeypatch):
+    def test_should_write_diary_digest_and_mark_processed(self, monkeypatch):
         engine = self._engine(monkeypatch)
         entries = [
             {"node_id": "d1", "content": "用户：我想每周发三条视频"},
@@ -270,8 +270,8 @@ class TestDiaryDigest:
         written = []
         monkeypatch.setattr(
             engine,
-            "_write_diary_digest_episode",
-            lambda owner, digest, es: written.append((owner, digest)) or True,
+            "_write_diary_digest",
+            lambda owner, digest, es: written.append((owner, digest)) or "digest-node",
         )
         marked = []
         monkeypatch.setattr(
@@ -284,8 +284,36 @@ class TestDiaryDigest:
 
         assert report["diary_scanned"] == 2
         assert report["digests_written"] == 1
-        assert marked == ["d1", "d2"]
+        # 源日记 + 摘要自身都要标记，避免摘要下一轮被再次提炼。
+        assert marked == ["d1", "d2", "digest-node"]
         assert written == [("owner-1", "用户计划每周发布三条横屏短视频")]
+
+    def test_write_diary_digest_uses_diary_path(self, monkeypatch):
+        """日记摘要必须写 Diary 层，不能再写长期 Episode。"""
+        import app.http.app as app_module
+        from internal.model.memory_models import EventSource
+
+        engine = self._engine(monkeypatch)
+        captured: dict = {}
+
+        class _FakeWriter:
+            def write_diary_path(self, *, event, content, owner_key=None):
+                captured["event"] = event
+                captured["content"] = content
+                captured["owner_key"] = owner_key
+                return {"diary_node_id": "diary-node", "memory_id": "m"}
+
+        class _FakeInjector:
+            def get(self, cls):
+                return _FakeWriter()
+
+        monkeypatch.setattr(app_module, "injector", _FakeInjector())
+
+        node_id = engine._write_diary_digest(str(uuid4()), "日记摘要", [{"node_id": "d1"}])
+
+        assert node_id == "diary-node"
+        assert captured["content"] == "日记摘要"
+        assert captured["event"].source == EventSource.SYSTEM_OBSERVATION
 
     def test_should_skip_llm_when_no_diary(self, monkeypatch):
         engine = self._engine(monkeypatch)
@@ -312,8 +340,8 @@ class TestDiaryDigest:
         wrote = []
         monkeypatch.setattr(
             engine,
-            "_write_diary_digest_episode",
-            lambda *a, **k: wrote.append(1) or True,
+            "_write_diary_digest",
+            lambda *a, **k: wrote.append(1) or None,
         )
 
         report = engine._phase_diary_digest("owner-1")

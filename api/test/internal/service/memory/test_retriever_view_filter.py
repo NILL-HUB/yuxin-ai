@@ -396,6 +396,53 @@ class TestRetrieveForChat:
         assert captured["prefer_deep"] is True
         assert digest.calls == 0  # 深检优先：未读摘要
 
+    def test_external_info_uses_profile_and_topic_filter(self, monkeypatch):
+        """新闻查询保留新闻偏好，但排除做视频等无关画像。"""
+        captured: dict = {}
+        self._patch_deep(
+            monkeypatch,
+            [
+                RetrievalResult(
+                    memory_id="video",
+                    content="用户做视频草稿时先不渲染，打开右侧工作台审阅",
+                    score=0.50,
+                    source="hybrid",
+                ),
+                RetrievalResult(
+                    memory_id="news",
+                    content="用户看新闻偏好简洁：最多三条，优先 AI 技术新闻，并希望每条有深度解读",
+                    score=0.45,
+                    source="hybrid",
+                ),
+            ],
+            captured,
+        )
+        retriever = MemoryRetriever(neo4j_driver=None, db=None, digest_manager=_DigestStub(""))
+
+        text = retriever.retrieve_for_chat("搜新闻并汇报三条", OWNER, max_chars=500)
+
+        assert captured["views"] == ["profile"]
+        assert "新闻" in text
+        assert "视频" not in text
+
+    def test_relative_threshold_keeps_only_top_match(self, monkeypatch):
+        """同一批偏好分差很小时，只保留接近最高分的条目，避免同档噪声一起注入。"""
+        captured: dict = {}
+        self._patch_deep(
+            monkeypatch,
+            [
+                RetrievalResult(memory_id="top", content="高分周报偏好", score=0.50, source="hybrid"),
+                RetrievalResult(memory_id="noise", content="低分视频偏好", score=0.45, source="hybrid"),
+            ],
+            captured,
+        )
+        retriever = MemoryRetriever(neo4j_driver=None, db=None, digest_manager=_DigestStub(""))
+
+        text = retriever.retrieve_for_chat("我写周报有什么偏好", OWNER, max_chars=500)
+
+        assert "高分周报偏好" in text
+        assert "低分视频偏好" not in text
+
     def test_deep_empty_falls_back_to_digest(self, monkeypatch):
         captured: dict = {}
         self._patch_deep(monkeypatch, [], captured)

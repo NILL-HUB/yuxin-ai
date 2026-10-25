@@ -14,6 +14,44 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.7 实现更新（2026-10-24）— 对话召回相关性止血（以代码为准）**
+>
+> 真机缺陷：定时任务「搜新闻并汇报三条」召回「抄经佛歌视频」等个人记忆，
+> 过程区显示「我记得你…」。根因不是模型幻觉，而是外部资讯查询走了
+> FACTUAL → profile/episodes 深检，且中文 BM25 / 时间衰减 / 相关性门槛同时失效。
+>
+> - **单一策略入口**：新增 `MemoryRecallPolicy.build(query, owner_key)`，产出不可变
+>   `MemoryRecallPlan`（`intent / views / profile_only / topic_terms / min_score /
+>   score_ratio / include_goals / allow_digest_fallback`）。`MemoryRetriever` 与
+>   `AssistantAgentService` 只执行 plan，不再各自判断 query；新增查询类型只改策略 +
+>   矩阵测试，不再改多处入口。对应规范见根目录 `AGENTS.md`
+>   「全局归因与架构级修复」。
+> - **外部资讯＝画像层 + 主题过滤**（不是“无记忆”）：policy 对新闻/资讯/天气/搜索等
+>   外部查询把视图收窄到 `profile`（preference/habit/identity/goal/capability），
+>   **排除 episode/diary/knowledge**；用户明确回忆过去（「你记得/上次/之前说…」）
+>   时仍放开全视图。候选画像必须含查询主题词（如「新闻/AI/天气/上海」）或语义分
+>   ≥ 0.55 才注入，因此「简洁三条、优先 AI、深度解读」等新闻偏好会生效，而
+>   「做视频/写周报」等无关画像不会被带进来；profile-only 未命中时**不回退整份
+>   Digest**。`AssistantAgentService` 的 `UserGoalService.build_context` 由
+>   `plan.include_goals` 决定，新闻/天气偏好仍通过 `profile` 召回。
+> - **BM25 短语查询**：`_tkg_recall` 改用 `sanitize_fulltext_phrase()`（Lucene
+>   phrase），不再用默认 OR。CJK 分析器会把中文切成单字，OR 会让「搜新闻并汇报三条」
+>   命中所有含「新/闻/报/三」的无关记忆。
+> - **BM25 分数归一化**：原始 BM25 分随查询长度/词频变化（实测 9.4），直接喂给
+>   `_hybrid_score` 会被 clamp 成 1.0，多条并列第一。现按本次查询最高分归一化到
+>   [0,1] 后再融合。
+> - **时间衰减修复**：Neo4j 的 `created_at` 是 ISO 字符串，`_tkg_recall` 原先
+>   非 datetime 就回退成 now，导致旧记忆衰减恒为 1.0。现统一走
+>   `_coerce_datetime()` 解析后再算衰减。
+> - **相关性门槛**：`retrieve_for_chat` 只保留「绝对分 ≥ 0.35 且 ≥ 最高分 95%」
+>   的条目；同档偏好之间向量分只差 0.01~0.05，绝对阈值无法区分「周报」与
+>   「视频」，相对阈值让真正命中的 top1 单独进入上下文。
+> - **过程叙述**：`extract_memory_items` 保持注入顺序（不再优先 bullet），并跳过
+>   `## 用户长期目标` 段——目标是 prompt 上下文，不是「我记得你」的记忆条目。
+> - 回归：`test_recall_policy.py`、`test_fulltext_query_sanitizer.py`、
+>   `test_retriever.py`、`test_retriever_view_filter.py`、`test_user_progress.py`；
+>   真机新闻/视频/周报三查询与定时任务均已复测。
+>
 > **v5.4 实现更新（2026-10-19）— 日记与长期记忆分离（以代码为准）**
 >
 > - **新增 `diary` 视图**（`PREDEFINED_VIEWS["diary"]`，图标签 `Diary`、PG `memory_type='diary'`）：
