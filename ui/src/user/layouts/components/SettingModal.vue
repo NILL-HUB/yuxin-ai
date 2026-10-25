@@ -31,8 +31,8 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { buildSessionMetaItems } from '@/user/layouts/components/setting-session-display'
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/shared/i18n'
 import AppPagination from '@/shared/components/AppPagination.vue'
+import ThemePicker from '@/shared/components/ThemePicker.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
-import { THEME_OPTIONS, useTheme, type ThemeId } from '@/shared/theme'
 import {
   changePrivacyPin,
   disablePrivacyPin,
@@ -109,14 +109,6 @@ const verifyEmailMode = ref(false)
 const phoneBindMode = ref(false)
 const phoneUnbindMode = ref(false)
 const selectedTab = ref<SettingsTabKey>('profile')
-const { themeId, setTheme } = useTheme()
-
-const handleThemeChange = (next: ThemeId) => {
-  if (themeId.value === next) return
-  setTheme(next)
-  Message.success(t('settings.appearance.saved'))
-}
-
 // ============ 隐私密码 ============
 const privacyStatus = ref<PrivacyStatus | null>(null)
 const privacyLoading = ref(false)
@@ -1525,39 +1517,7 @@ onBeforeUnmount(() => {
             {{ $t('settings.appearance.description') }}
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <button
-              v-for="option in THEME_OPTIONS"
-              :key="option.id"
-              type="button"
-              class="rounded-xl border px-4 py-4 text-left transition-colors"
-              :class="
-                themeId === option.id
-                  ? 'border-brand-soft bg-brand-soft text-brand-text'
-                  : 'border-border-c bg-surface text-text hover:border-border-strong hover:bg-surface-2'
-              "
-              @click="handleThemeChange(option.id)"
-            >
-              <div class="flex items-start justify-between gap-3">
-                <div class="flex items-start gap-3">
-                  <icon-sun-fill class="text-base" />
-                  <div class="flex flex-col gap-1">
-                    <div class="flex items-center gap-2">
-                      <div class="text-base font-semibold">
-                        {{ $t(`settings.appearance.themes.${option.id}`) }}
-                      </div>
-                      <a-tag v-if="themeId === option.id" size="small" color="arcoblue">
-                        {{ $t('settings.appearance.current') }}
-                      </a-tag>
-                    </div>
-                    <div class="text-xs text-muted">
-                      {{ $t(`settings.appearance.themeHints.${option.id}`) }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </button>
-          </div>
+          <ThemePicker />
 
           <p class="mt-4 text-xs text-muted">
             {{ $t('settings.appearance.syncHint') }}

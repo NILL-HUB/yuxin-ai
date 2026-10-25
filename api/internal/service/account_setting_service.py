@@ -51,7 +51,9 @@ class AccountSettingService(BaseService):
     db: SQLAlchemy
     email_service: EmailService
 
-    THEME_IDS = frozenset({"barbie", "barbie-dark"})
+    # 账号主题跨设备同步的白名单：与前端 `shared/theme` 的 ThemeId 一一对应
+    # （barbie 粉白 / barbie-dark 粉暗 / business 商务蓝白 / business-dark 商务暗）
+    THEME_IDS = frozenset({"barbie", "barbie-dark", "business", "business-dark"})
     DEFAULT_THEME = "barbie"
     PRIVACY_PIN_PATTERN = re.compile(r"^\d{6}$")
     PRIVACY_MAX_FAILURES = 5

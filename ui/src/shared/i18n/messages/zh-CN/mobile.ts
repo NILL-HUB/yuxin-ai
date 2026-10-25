@@ -71,6 +71,7 @@ export default {
     newPassword: '新密码（至少 6 位）',
     changePassword: '修改密码',
     passwordUpdated: '密码已更新',
+    appearance: '主题与外观',
     language: '语言',
     devices: '登录设备',
     currentDevice: '当前设备',

@@ -65,57 +65,30 @@
       <h2 class="ob__title">{{ t('mobile.onboarding.themeQuestion') }}</h2>
       <p class="ob__sub">{{ t('mobile.onboarding.themeHint') }}</p>
 
-      <div class="ob__row">
+      <div class="ob__row ob__row--themes">
         <button
+          v-for="option in themeOptions"
+          :key="option.id"
           type="button"
           class="ob__choice"
-          :class="{ 'is-on': pickedTheme === 'barbie' }"
-          @click="pickedTheme = 'barbie'"
+          :class="{ 'is-on': pickedTheme === option.id }"
+          @click="pickedTheme = option.id"
         >
           <span class="ob__swatch">
-            <span style="background: #fff5f9" />
-            <span style="background: #fffafc" />
-            <span style="background: #e91e63" />
+            <span :style="{ background: option.preview.bg }" />
+            <span :style="{ background: option.preview.surface }" />
+            <span :style="{ background: option.preview.brand }" />
           </span>
           <span class="ob__choice-name">
-            <icon-sun />
-            {{ t('mobile.onboarding.themeLight') }}
+            <icon-moon v-if="option.dark" />
+            <icon-sun v-else />
+            {{ t(option.labelKey) }}
             <icon-check class="ob__check" />
           </span>
-          <span class="ob__choice-desc">{{ t('mobile.onboarding.themeLightDesc') }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="ob__choice"
-          :class="{ 'is-on': pickedTheme === 'barbie-dark' }"
-          @click="pickedTheme = 'barbie-dark'"
-        >
-          <span class="ob__swatch">
-            <span style="background: #1a000e" />
-            <span style="background: #38001f" />
-            <span style="background: #ff007f" />
-          </span>
-          <span class="ob__choice-name">
-            <icon-moon />
-            {{ t('mobile.onboarding.themeDark') }}
-            <icon-check class="ob__check" />
-          </span>
-          <span class="ob__choice-desc">{{ t('mobile.onboarding.themeDarkDesc') }}</span>
+          <span class="ob__choice-desc">{{ t(option.hintKey) }}</span>
         </button>
       </div>
 
-      <div class="ob__more">
-        <icon-star />
-        {{ t('mobile.onboarding.moreSkins') }}
-      </div>
-
-      <div class="ob__foot">
-        <span class="ob__dots"><i /><i class="is-on" /></span>
-        <button type="button" class="ob__primary" @click="finish">
-          {{ t('mobile.onboarding.start') }}
-        </button>
-      </div>
     </section>
   </div>
 </template>
@@ -130,7 +103,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '@/shared/theme'
+import { THEME_OPTIONS, useTheme } from '@/shared/theme'
 import { useMobileShell } from './use-mobile-shell'
 import type { MobileNav } from './use-mobile-shell'
 
@@ -138,6 +111,7 @@ const { t } = useI18n()
 const router = useRouter()
 const { setNav, completeOnboarding, nav } = useMobileShell()
 const { themeId, setTheme } = useTheme()
+const themeOptions = THEME_OPTIONS
 
 const step = ref(1)
 const pickedNav = ref<MobileNav>(nav.value)
@@ -183,6 +157,8 @@ onMounted(() => {
 .ob__q { font-size: 16px; font-weight: 500; margin: 10px 0 0; }
 
 .ob__row { display: flex; gap: 12px; margin-top: 4px; }
+.ob__row--themes { flex-wrap: wrap; }
+.ob__row--themes .ob__choice { flex: 1 1 calc(50% - 6px); }
 .ob__choice {
   flex: 1;
   appearance: none;

@@ -21,9 +21,39 @@
   --color-subtle: var(--tw-subtle);
   --color-card: var(--tw-card);
   --radius-theme: var(--tw-radius);
+
+  /* 中性色阶接入主题 token：
+     历史代码大量使用 text-gray-900 / bg-slate-50 等工具类（约 1800 处），
+     逐个换成语义类不现实。这里按「色阶语义 → token」映射，暗色主题下由
+     --tw-* 自动反转（900 最深文字、50 最浅背景），一次覆盖全部存量。
+     新代码仍应优先使用 text / muted / surface 等语义类。 */
+  --color-gray-50: var(--tw-bg);
+  --color-gray-100: var(--tw-surface-2);
+  --color-gray-200: var(--tw-border);
+  --color-gray-300: var(--tw-border-strong);
+  --color-gray-400: var(--tw-subtle);
+  --color-gray-500: var(--tw-muted);
+  --color-gray-600: var(--tw-text-2);
+  --color-gray-700: var(--tw-text-2);
+  --color-gray-800: var(--tw-text);
+  --color-gray-900: var(--tw-text);
+  --color-slate-50: var(--tw-bg);
+  --color-slate-100: var(--tw-surface-2);
+  --color-slate-200: var(--tw-border);
+  --color-slate-300: var(--tw-border-strong);
+  --color-slate-400: var(--tw-subtle);
+  --color-slate-500: var(--tw-muted);
+  --color-slate-600: var(--tw-text-2);
+  --color-slate-700: var(--tw-text-2);
+  --color-slate-800: var(--tw-text);
+  --color-slate-900: var(--tw-text);
 }
 
 @layer base {
+  /* 暗色主题下 bg-white 卡片跟随 surface；text-white 保持纯白（深色按钮仍需要） */
+  [data-theme$="-dark"] .bg-white {
+    background-color: var(--tw-surface);
+  }
   .scrollbar-w-none {
     scrollbar-width: none;
   }

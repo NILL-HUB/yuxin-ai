@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminChangePassword, adminLogout } from '@/shared/services/admin-auth'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
-import ThemeSwitch from '@/shared/components/ThemeSwitch.vue'
+import ThemePicker from '@/shared/components/ThemePicker.vue'
 import { useTheme } from '@/shared/theme'
 import { useAdminStore } from '@/shared/stores/admin'
 import storage from '@/shared/utils/storage'
@@ -267,7 +267,7 @@ const handleLogout = async () => {
         </div>
       </nav>
       <div class="sidebar-footer" :class="{ 'is-collapsed': collapsed }">
-        <ThemeSwitch scope="admin" />
+        <ThemePicker scope="admin" variant="popover" />
         <span v-if="!collapsed" class="sidebar-theme-label">{{ t('home.theme.label') }}</span>
       </div>
     </aside>

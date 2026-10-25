@@ -2,33 +2,81 @@ import { computed, ref, watchEffect, type Ref } from 'vue'
 import storage from '@/shared/utils/storage'
 
 /**
- * 模块化主题系统（user / admin 双作用域）
+ * 模块化主题系统（user / admin 双作用域 × 四套皮肤）
  *
- * 为什么要分作用域：
+ * 为什么分作用域：
  *   用户端与 admin 端共享同一个 document/DOM 属性，但两者是**不同账号体系**。
  *   此前共用一个 ref + 一个 localStorage 键，用户端切暗色会把 admin 端 Arco
  *   组件一起带暗。现在两套主题分别持久化、分别应用：
  *     - user  ：localStorage `yujianwo-theme`，并随账号同步（跨设备）
  *     - admin ：localStorage `yujianwo-admin-theme`，只存本机，不写用户账号
  *
+ * 皮肤（scheme）与明暗是两个维度：
+ *   - barbie   : 芭比粉（浅）/ barbie-dark（暗）
+ *   - business : 商务经典蓝白黑（浅）/ business-dark（暗）
+ *   `toggleTheme` 只在**同一 scheme 内**切换明暗，不会把商务蓝切成粉色。
+ *
  * 切换机制（每个作用域独立，但同一时刻只有当前 realm 的主题生效）：
  *   - document.documentElement[data-theme] = 当前作用域主题
- *   - document.body[arco-theme] = 当前作用域主题是否为暗色
+ *   - document.body[arco-theme] = 当前作用域主题是否为暗色（按主题元数据判断）
  *   - localStorage 按作用域分键持久化
  */
 
-export type ThemeId = 'barbie' | 'barbie-dark'
+export type ThemeScheme = 'barbie' | 'business'
+export type ThemeId = 'barbie' | 'barbie-dark' | 'business' | 'business-dark'
 export type ThemeScope = 'user' | 'admin'
 
 export interface ThemeOption {
   id: ThemeId
-  label: string
+  /** 同一 scheme 的浅/暗成对切换 */
+  scheme: ThemeScheme
+  dark: boolean
+  /** i18n 键：settings.appearance.themes.* / themeHints.* */
+  labelKey: string
+  hintKey: string
+  /** 选择器缩略色板（与 theme.css 同源，仅用于预览，不参与运行时） */
+  preview: { bg: string; surface: string; brand: string; text: string }
 }
 
 export const THEME_OPTIONS: ThemeOption[] = [
-  { id: 'barbie', label: '芭比粉' },
-  { id: 'barbie-dark', label: '芭比暗夜' },
+  {
+    id: 'barbie',
+    scheme: 'barbie',
+    dark: false,
+    labelKey: 'settings.appearance.themes.barbie',
+    hintKey: 'settings.appearance.themeHints.barbie',
+    preview: { bg: '#fff5f9', surface: '#fffafc', brand: '#e91e63', text: '#310015' },
+  },
+  {
+    id: 'barbie-dark',
+    scheme: 'barbie',
+    dark: true,
+    labelKey: 'settings.appearance.themes.barbie-dark',
+    hintKey: 'settings.appearance.themeHints.barbie-dark',
+    preview: { bg: '#1a000e', surface: '#2d001a', brand: '#ff007f', text: '#ffd1e8' },
+  },
+  {
+    id: 'business',
+    scheme: 'business',
+    dark: false,
+    labelKey: 'settings.appearance.themes.business',
+    hintKey: 'settings.appearance.themeHints.business',
+    preview: { bg: '#f4f6fa', surface: '#ffffff', brand: '#2d6bff', text: '#0f172a' },
+  },
+  {
+    id: 'business-dark',
+    scheme: 'business',
+    dark: true,
+    labelKey: 'settings.appearance.themes.business-dark',
+    hintKey: 'settings.appearance.themeHints.business-dark',
+    preview: { bg: '#0b1220', surface: '#121a2b', brand: '#4c8dff', text: '#e2e8f0' },
+  },
 ]
+
+const THEME_MAP = new Map<ThemeId, ThemeOption>(THEME_OPTIONS.map((option) => [option.id, option]))
+
+export const getThemeOption = (id: ThemeId): ThemeOption | undefined => THEME_MAP.get(id)
+export const isDarkThemeId = (id: ThemeId): boolean => Boolean(THEME_MAP.get(id)?.dark)
 
 const THEME_STORAGE_KEYS: Record<ThemeScope, string> = {
   user: 'yujianwo-theme',
@@ -36,7 +84,7 @@ const THEME_STORAGE_KEYS: Record<ThemeScope, string> = {
 }
 
 function isThemeId(value: unknown): value is ThemeId {
-  return typeof value === 'string' && THEME_OPTIONS.some((option) => option.id === value)
+  return typeof value === 'string' && THEME_MAP.has(value as ThemeId)
 }
 
 function getInitialTheme(scope: ThemeScope): ThemeId {
@@ -64,9 +112,9 @@ export function useThemeId(scope: ThemeScope = 'user') {
   return computed(() => getThemeRef(scope).value)
 }
 
-/** 当前作用域主题是否为暗色（驱动 Arco 属性） */
+/** 当前作用域主题是否为暗色（按主题元数据判断，新增皮肤无需改这里） */
 export function useIsDarkTheme(scope: ThemeScope = 'user') {
-  return computed(() => getThemeRef(scope).value === 'barbie-dark')
+  return computed(() => isDarkThemeId(getThemeRef(scope).value))
 }
 
 /** 切换指定作用域的主题并持久化（仅 user 作用域同步到账号） */
@@ -78,11 +126,7 @@ export function setThemeForScope(
   if (!isThemeId(next)) return
   getThemeRef(scope).value = next
   storage.set(THEME_STORAGE_KEYS[scope], next)
-  if (
-    scope === 'user' &&
-    options.syncRemote !== false &&
-    typeof window !== 'undefined'
-  ) {
+  if (scope === 'user' && options.syncRemote !== false && typeof window !== 'undefined') {
     // 动态导入避免 theme → services → request → stores 的静态循环依赖。
     void import('@/shared/services/account')
       .then(({ updateTheme }) => updateTheme(next))
@@ -104,7 +148,7 @@ export function setTheme(next: ThemeId, options: { syncRemote?: boolean } = {}) 
  *
  * 为什么要区分 NULL：老账号从未在服务端选过主题，若把默认值 `barbie` 当成
  * 用户选择，会把本机已经选好的暗色覆盖回浅色。`/account` 对“无设置行/未选过”
- * 返回 null，对“显式选过”返回 barbie | barbie-dark。
+ * 返回 null，对“显式选过”返回 barbie | barbie-dark | business | business-dark。
  */
 export function syncThemeFromAccount(remoteTheme?: string | null) {
   const userTheme = getThemeRef('user')
@@ -132,19 +176,23 @@ export async function refreshThemeFromServer() {
   }
 }
 
-/** 切换指定作用域主题（便捷方法，供切换按钮使用） */
+/** 在同一 scheme 内切换明暗（barbie ⇄ barbie-dark，business ⇄ business-dark） */
 export function toggleTheme(scope: ThemeScope = 'user') {
   const current = getThemeRef(scope).value
-  setThemeForScope(scope, current === 'barbie' ? 'barbie-dark' : 'barbie')
+  const option = THEME_MAP.get(current)
+  if (!option) return
+  const target: ThemeId = option.dark ? option.scheme : (`${option.scheme}-dark` as ThemeId)
+  setThemeForScope(scope, target)
 }
 
 /** 应用指定作用域主题到 DOM */
 export function applyThemeToDom(scope: ThemeScope = 'user') {
   if (typeof document === 'undefined') return
   const current = getThemeRef(scope).value
+  const dark = isDarkThemeId(current)
   document.documentElement.setAttribute('data-theme', current)
-  document.body.setAttribute('arco-theme', current === 'barbie-dark' ? 'dark' : 'light')
-  document.documentElement.style.colorScheme = current === 'barbie-dark' ? 'dark' : 'light'
+  document.body.setAttribute('arco-theme', dark ? 'dark' : 'light')
+  document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
 }
 
 /**
@@ -164,6 +212,7 @@ export function useTheme(scope: ThemeScope = 'user') {
   })
   return {
     themeId: getThemeRef(scope),
+    current: computed(() => THEME_MAP.get(getThemeRef(scope).value)),
     isDark: useIsDarkTheme(scope),
     options: THEME_OPTIONS,
     setTheme: (next: ThemeId, options: { syncRemote?: boolean } = {}) =>

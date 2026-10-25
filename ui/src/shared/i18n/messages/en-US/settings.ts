@@ -54,10 +54,14 @@ export default  {
       themes: {
         barbie: 'Barbie Pink',
         'barbie-dark': 'Barbie Night',
+        business: 'Business Classic',
+        'business-dark': 'Business Night',
       },
       themeHints: {
         barbie: 'Bright, soft pink theme',
         'barbie-dark': 'Dark background, easier on the eyes at night',
+        business: 'Blue, white and black palette for office and formal use',
+        'business-dark': 'Deep blue-black background for long working sessions',
       },
     },
     profile: {

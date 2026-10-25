@@ -72,6 +72,7 @@ export default {
     newPassword: 'New password (min 6 chars)',
     changePassword: 'Change password',
     passwordUpdated: 'Password updated',
+    appearance: 'Appearance',
     language: 'Language',
     devices: 'Signed-in devices',
     currentDevice: 'This device',

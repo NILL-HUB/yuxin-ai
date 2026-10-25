@@ -57,6 +57,12 @@
       </button>
     </div>
 
+    <!-- 主题与外观 -->
+    <div class="m-sectitle">{{ t('mobile.settings.appearance') }}</div>
+    <div class="m-theme">
+      <ThemePicker />
+    </div>
+
     <!-- 登录设备 -->
     <div class="m-sectitle">{{ t('mobile.settings.devices') }}</div>
     <p v-if="sessionsLoading" class="m-state">{{ t('mobile.common.loading') }}</p>
@@ -90,6 +96,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { useAccountStore } from '@/shared/stores/account'
+import ThemePicker from '@/shared/components/ThemePicker.vue'
 import {
   getAccountSessions,
   updateAvatar,
@@ -224,6 +231,7 @@ onMounted(loadSessions)
 </script>
 
 <style scoped>
+.m-theme { padding: 0 16px 4px; }
 .m-page {
   min-height: 100%;
   display: flex;

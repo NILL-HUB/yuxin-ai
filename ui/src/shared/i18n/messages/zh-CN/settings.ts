@@ -51,10 +51,14 @@ export default  {
       themes: {
         barbie: '芭比粉',
         'barbie-dark': '芭比暗夜',
+        business: '商务经典',
+        'business-dark': '商务暗夜',
       },
       themeHints: {
         barbie: '明亮、柔和的粉色主题',
         'barbie-dark': '深色背景，夜间使用更舒适',
+        business: '蓝白黑配色，适合办公与正式场景',
+        'business-dark': '深蓝黑背景，长时间办公更省眼',
       },
     },
     profile: {

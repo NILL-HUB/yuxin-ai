@@ -119,6 +119,110 @@
   --aicss-danger-soft: rgba(248, 113, 113, 0.14);
 }
 
+/* ---------- 商务经典 · 蓝白黑（浅色） ----------
+   与芭比粉同一套 token 契约；圆角更收敛（1rem 级），阴影更中性。 */
+[data-theme="business"] {
+  --tw-bg: #f4f6fa;
+  --tw-surface: #ffffff;
+  --tw-surface-2: #eef2f7;
+  --tw-brand: #2d6bff;
+  --tw-brand-hover: #1d4ed8;
+  --tw-brand-soft: #e8efff;
+  --tw-brand-text: #1d4ed8;
+  --tw-accent: #6b93ff;
+  --tw-border: #e2e8f0;
+  --tw-border-strong: #cbd5e1;
+  --tw-text: #0f172a;
+  --tw-text-2: #334155;
+  --tw-muted: #64748b;
+  --tw-subtle: #94a3b8;
+  --tw-card: #ffffff;
+  --tw-radius: 1rem;
+
+  --aicss-bg: #f4f6fa;
+  --aicss-bg-subtle: #eef2f7;
+  --aicss-surface: #ffffff;
+  --aicss-surface-2: #f8fafc;
+  --aicss-surface-3: #eef2f7;
+  --aicss-border: #e2e8f0;
+  --aicss-border-strong: #cbd5e1;
+  --aicss-text: #0f172a;
+  --aicss-text-2: #334155;
+  --aicss-muted: #64748b;
+  --aicss-subtle: #94a3b8;
+  --aicss-accent: #2d6bff;
+  --aicss-accent-soft: rgba(45, 107, 255, 0.1);
+  --aicss-accent-text: #1d4ed8;
+  --aicss-violet: #6366f1;
+  --aicss-violet-soft: rgba(99, 102, 241, 0.1);
+  --aicss-radius-sm: 0.65rem;
+  --aicss-radius: 0.875rem;
+  --aicss-radius-lg: 1.1rem;
+  --aicss-shadow-card:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    0 8px 24px rgba(15, 23, 42, 0.06);
+  --aicss-shadow-elevated:
+    0 2px 6px rgba(15, 23, 42, 0.06),
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    0 16px 40px rgba(15, 23, 42, 0.1);
+}
+
+/* ---------- 商务经典 · 蓝白黑（暗色） ---------- */
+[data-theme="business-dark"] {
+  --tw-bg: #0b1220;
+  --tw-surface: #121a2b;
+  --tw-surface-2: #16213a;
+  --tw-brand: #4c8dff;
+  --tw-brand-hover: #6ba1ff;
+  --tw-brand-soft: #16294d;
+  --tw-brand-text: #8db6ff;
+  --tw-accent: #6b93ff;
+  --tw-border: #1e293b;
+  --tw-border-strong: #2b3a52;
+  --tw-text: #e2e8f0;
+  --tw-text-2: #cbd5e1;
+  --tw-muted: #94a3b8;
+  --tw-subtle: #64748b;
+  --tw-card: #121a2b;
+  --tw-radius: 1rem;
+
+  --aicss-bg: #0b1220;
+  --aicss-bg-subtle: #0e1626;
+  --aicss-surface: #121a2b;
+  --aicss-surface-2: #16213a;
+  --aicss-surface-3: #1b2946;
+  --aicss-border: #1e293b;
+  --aicss-border-strong: #2b3a52;
+  --aicss-text: #e2e8f0;
+  --aicss-text-2: #cbd5e1;
+  --aicss-muted: #94a3b8;
+  --aicss-subtle: #64748b;
+  --aicss-accent: #4c8dff;
+  --aicss-accent-soft: rgba(76, 141, 255, 0.14);
+  --aicss-accent-text: #8db6ff;
+  --aicss-violet: #818cf8;
+  --aicss-violet-soft: rgba(129, 140, 248, 0.14);
+  --aicss-radius-sm: 0.65rem;
+  --aicss-radius: 0.875rem;
+  --aicss-radius-lg: 1.1rem;
+  --aicss-shadow-card:
+    0 1px 3px rgba(0, 0, 0, 0.35),
+    0 0 0 0.5px rgba(255, 255, 255, 0.06),
+    0 10px 28px rgba(0, 0, 0, 0.28);
+  --aicss-shadow-elevated:
+    0 4px 10px rgba(0, 0, 0, 0.4),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08),
+    0 20px 48px rgba(0, 0, 0, 0.34);
+
+  --aicss-success: #34d399;
+  --aicss-success-soft: rgba(52, 211, 153, 0.14);
+  --aicss-warning: #fbbf24;
+  --aicss-warning-soft: rgba(251, 191, 36, 0.14);
+  --aicss-danger: #f87171;
+  --aicss-danger-soft: rgba(248, 113, 113, 0.14);
+}
+
 /* ---------- Arco 主色链（必须定义在 body 层） ----------
    arco.css 在 `body` 上定义 --arcoblue-*（默认蓝），html/`:root` 层的同名覆盖
    会被 body 层盖掉，导致 Arco 组件（按钮/标签/开关等）主色不与主题联动。
@@ -152,9 +256,38 @@ html[data-theme="barbie-dark"] body {
   --arcoblue-10: 255, 170, 204;
 }
 
+/* 商务经典的 Arco 主色链：以 #2d6bff 为 6 档（与项目既有商务蓝一致） */
+html[data-theme="business"] body {
+  --arcoblue-1: 235, 241, 255;
+  --arcoblue-2: 214, 227, 255;
+  --arcoblue-3: 173, 199, 255;
+  --arcoblue-4: 132, 171, 255;
+  --arcoblue-5: 89, 139, 255;
+  --arcoblue-6: 45, 107, 255;
+  --arcoblue-7: 29, 78, 216;
+  --arcoblue-8: 20, 60, 180;
+  --arcoblue-9: 13, 45, 140;
+  --arcoblue-10: 8, 32, 105;
+}
+
+html[data-theme="business-dark"] body {
+  --arcoblue-1: 11, 18, 32;
+  --arcoblue-2: 16, 28, 52;
+  --arcoblue-3: 22, 41, 77;
+  --arcoblue-4: 32, 60, 110;
+  --arcoblue-5: 50, 90, 160;
+  --arcoblue-6: 76, 141, 255;
+  --arcoblue-7: 107, 161, 255;
+  --arcoblue-8: 141, 182, 255;
+  --arcoblue-9: 174, 203, 255;
+  --arcoblue-10: 205, 224, 255;
+}
+
 /* ---------- Arco 暗色属性与 data-theme 同步 ---------- */
 [data-theme="barbie-dark"] body,
-body[data-theme="barbie-dark"] {
+body[data-theme="barbie-dark"],
+[data-theme="business-dark"] body,
+body[data-theme="business-dark"] {
   color-scheme: dark;
 }
 

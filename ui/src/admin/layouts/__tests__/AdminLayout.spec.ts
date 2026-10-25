@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, RouterLinkStub } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import AdminLayout from '@/admin/layouts/AdminLayout.vue'
 import { useAdminStore } from '@/shared/stores/admin'
+import { setThemeForScope } from '@/shared/theme'
 
 const mocks = vi.hoisted(() => ({
   adminChangePassword: vi.fn(),
@@ -74,13 +76,14 @@ describe('AdminLayout', () => {
     expect(wrapper.find('[data-test="router-view"]').exists()).toBe(true)
   })
 
-  it('toggles admin theme without changing the user theme', async () => {
+  it('switches admin theme without changing the user theme', async () => {
     localStorage.setItem('yujianwo-theme', 'barbie')
     const wrapper = mountAdminLayout()
-    const switchButton = wrapper.find('button[aria-label="切换到深色主题"]')
-    expect(switchButton.exists()).toBe(true)
+    // 管理端侧边栏使用统一主题选择器（四套皮肤），而不是独立的亮暗按钮
+    expect(wrapper.find('.tp-trigger').exists()).toBe(true)
 
-    await switchButton.trigger('click')
+    setThemeForScope('admin', 'barbie-dark', { syncRemote: false })
+    await nextTick()
 
     expect(wrapper.classes()).toContain('admin-dark')
     expect(localStorage.getItem('yujianwo-admin-theme')).toBe('barbie-dark')
