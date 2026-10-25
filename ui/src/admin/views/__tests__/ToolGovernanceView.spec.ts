@@ -32,7 +32,7 @@ vi.mock('@/shared/services/admin-tool-governance', () => ({
 vi.mock('@/shared/services/sub-pool-definition', () => ({
   listSubPoolDefinitions: mocks.listSubPoolDefinitions,
 }))
-vi.mock('@/shared/components/GovernanceModeBanner.vue', () => ({
+vi.mock('@/admin/components/GovernanceModeBanner.vue', () => ({
   default: { name: 'GovernanceModeBanner', template: '<div class="governance-banner" />' },
 }))
 vi.mock('@arco-design/web-vue', () => ({

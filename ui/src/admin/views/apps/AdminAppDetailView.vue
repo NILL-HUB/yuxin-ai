@@ -12,12 +12,12 @@ import {
 import type { AdminAppRecord } from '@/shared/services/admin-apps'
 import type { DraftAppConfigForm } from '@/shared/models/app'
 import { getErrorMessage } from '@/shared/utils/error'
-import AgentAppAbility from '@/shared/app-editor/components/AgentAppAbility.vue'
-import WorkflowAppAbility from '@/shared/app-editor/components/WorkflowAppAbility.vue'
-import ModelConfig from '@/shared/app-editor/components/ModelConfig.vue'
-import PresetPromptTextarea from '@/shared/app-editor/components/PresetPromptTextarea.vue'
-import PreviewDebugChat from '@/shared/app-editor/components/PreviewDebugChat.vue'
-import PreviewDebugHeader from '@/shared/app-editor/components/PreviewDebugHeader.vue'
+import AgentAppAbility from '@/admin/app-editor/components/AgentAppAbility.vue'
+import WorkflowAppAbility from '@/admin/app-editor/components/WorkflowAppAbility.vue'
+import ModelConfig from '@/admin/app-editor/components/ModelConfig.vue'
+import PresetPromptTextarea from '@/admin/app-editor/components/PresetPromptTextarea.vue'
+import PreviewDebugChat from '@/admin/app-editor/components/PreviewDebugChat.vue'
+import PreviewDebugHeader from '@/admin/app-editor/components/PreviewDebugHeader.vue'
 
 // 1.页面基础数据定义
 const route = useRoute()

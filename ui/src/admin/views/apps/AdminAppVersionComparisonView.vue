@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useGetAdminVersions } from '@/shared/hooks/use-admin-app'
 import { formatTimestampLong } from '@/shared/utils/time-formatter'
-import VersionComparisonSectionContent from '@/shared/app-editor/components/VersionComparisonSectionContent.vue'
+import VersionComparisonSectionContent from '@/admin/app-editor/components/VersionComparisonSectionContent.vue'
 
 const route = useRoute()
 const { t } = useI18n()

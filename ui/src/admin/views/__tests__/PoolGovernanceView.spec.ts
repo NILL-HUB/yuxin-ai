@@ -20,7 +20,7 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('@/shared/components/GovernanceModeBanner.vue', () => ({
+vi.mock('@/admin/components/GovernanceModeBanner.vue', () => ({
   default: { name: 'GovernanceModeBanner', template: '<div class="governance-banner" />' },
 }))
 vi.mock('@/admin/views/sub-pool-definition/index.vue', () => ({

@@ -22,11 +22,9 @@ import {
   stopPromptCompareChat,
   updateApp,
   updateDebugConversationSummary,
-  updateDraftAppConfig,
   shareAppToSquare,
   unshareAppFromSquare,
 } from '@/shared/services/app'
-import { updateAdminAppDraftConfig } from '@/shared/services/admin-apps'
 import { Message, Modal } from '@arco-design/web-vue'
 import { mergeChatHistoryMessages } from '@/shared/views/chat-stream'
 import type {
@@ -39,9 +37,7 @@ import type {
   GetPublishHistoriesWithPageResponse,
   PromptCompareChatRequest,
   UpdateAppRequest,
-  UpdateDraftAppConfigRequest,
 } from '@/shared/models/app'
-import { useRoute } from 'vue-router'
 import { getErrorMessage } from '@/shared/utils/error'
 import { i18n } from '@/shared/i18n'
 
@@ -308,37 +304,6 @@ export const useGetDraftAppConfig = () => {
   }
 
   return { loading, draftAppConfigForm, loadDraftAppConfig }
-}
-
-export const useUpdateDraftAppConfig = () => {
-  // 1.定义hooks所需数据
-  const route = useRoute()
-  const loading = ref(false)
-
-  // 2.定义更新草稿配置处理器
-  const handleUpdateDraftAppConfig = async (
-    app_id: string,
-    draft_app_config: UpdateDraftAppConfigRequest,
-  ) => {
-    try {
-      loading.value = true
-      // admin 上下文调用 admin 端点，space 上下文调用 space 端点
-      if (route.path.startsWith('/admin/')) {
-        await updateAdminAppDraftConfig(app_id, draft_app_config)
-      } else {
-        const resp = await updateDraftAppConfig(app_id, draft_app_config)
-        Message.success(resp.message)
-      }
-    } catch (error: unknown) {
-      const msg = getErrorMessage(error, t('appStudio.shell.updateDraftFailed'))
-      Message.error(msg)
-      throw error
-    } finally {
-      loading.value = false
-    }
-  }
-
-  return { loading, handleUpdateDraftAppConfig }
 }
 
 export const useGetDebugConversationSummary = (options?: { admin?: boolean }) => {

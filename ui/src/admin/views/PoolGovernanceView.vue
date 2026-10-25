@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import GovernanceModeBanner from '@/shared/components/GovernanceModeBanner.vue'
+import GovernanceModeBanner from '@/admin/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/shared/stores/admin'
 import AgentRoutingConfigView from '@/admin/views/AgentRoutingConfigView.vue'
 import ToolGovernanceView from '@/admin/views/ToolGovernanceView.vue'

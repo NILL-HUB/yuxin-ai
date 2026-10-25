@@ -14,7 +14,7 @@ import {
 } from '@/shared/services/admin-tool-governance'
 import { getErrorMessage } from '@/shared/utils/error'
 import { semanticLabel } from '@/shared/utils/semantic-labels'
-import GovernanceModeBanner from '@/shared/components/GovernanceModeBanner.vue'
+import GovernanceModeBanner from '@/admin/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/shared/stores/admin'
 import { listSubPoolDefinitions, type SubPoolDefinition } from '@/shared/services/sub-pool-definition'
 import AppPagination from '@/shared/components/AppPagination.vue'

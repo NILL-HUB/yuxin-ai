@@ -12,7 +12,7 @@ import { useAccountStore } from '@/shared/stores/account'
 import { getErrorMessage } from '@/shared/utils/error'
 import { adminPromptCompareChat, stopAdminPromptCompareChat } from '@/shared/services/admin-apps'
 import type { PromptCompareChatRequest } from '@/shared/models/app'
-import PromptCompareModelConfigTrigger from '@/shared/app-editor/components/PromptCompareModelConfigTrigger.vue'
+import PromptCompareModelConfigTrigger from '@/admin/app-editor/components/PromptCompareModelConfigTrigger.vue'
 import {
   applyChatStreamEvent,
   type ChatThought,
@@ -152,6 +152,10 @@ const initializeLanes = () => {
       task_id: '',
     },
   ]
+}
+
+const applyLaneModelConfig = (lane: CompareLane, value: CompareLane['model_config']) => {
+  lane.model_config = value
 }
 
 const getHistoryPayload = (lane: CompareLane) => {
@@ -321,11 +325,7 @@ onMounted(async () => {
               <div class="flex flex-wrap items-center gap-2">
                 <prompt-compare-model-config-trigger
                   :model_config="lane.model_config"
-                  @update:model_config="
-                    (value) => {
-                      lane.model_config = value
-                    }
-                  "
+                  @update:model_config="applyLaneModelConfig(lane, $event)"
                 />
                 <prompt-optimize-trigger
                   :button-label="t('chat.promptOptimize.button')"
