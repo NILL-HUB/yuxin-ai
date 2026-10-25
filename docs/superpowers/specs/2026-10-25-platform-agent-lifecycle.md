@@ -1,7 +1,8 @@
 # 平台级 Agent 生命周期与自进化（设计规格）
 
 - 日期：2026-10-25
-- 状态：P1-A/B/C/D 已落地（2026-10-25）；P2（指纹去重/配额/回归集）待实施
+- 状态：P1-A/B/C/D 已落地（2026-10-25）；P2 去重已落地、配额未实施；
+  系统内置保护、fork 完整性、平台级读取入口、子代理组合全量放开于 2026-10-25 补齐
 - 决策来源：2026-10-25 产品拍板
 
 ## 1. 产品决策（已定）
@@ -81,10 +82,6 @@
 - 配额：每用户每日提案上限（默认 3）、全局每日创建上限（默认 10），
   复用 `AdminAgentBudgetGate` 的 Redis 计数模式。**未实现**：需先在
   `global_control_config` 增加 `agent_creation` section 并接线，避免硬编码业务配置。
-
-- 自动触发：**已落地 2026-10-26**——巩固链 `agent_gap_proposal` 阶段按
-  `task_signature` 聚合失败片段（默认 ≥3 次）自动写提案；模型主动调用
-  `propose_agent_creation` 工具仍保留，作为对话内的即时入口。
 - 相似度用现有 pgvector 基础设施（1536 维分表 + `<=>`）。
 
 ## 7. 分期
@@ -101,25 +98,25 @@
 
 | 风险 | 护栏 |
 |---|---|
-| 重复创建 | 能力指纹 + 相似度阈值 + 「建议改进既有」标记（P2） |
+| 重复创建 | 能力指纹 + 相似度阈值 + 「建议改进既有」标记（已落地） |
 | 越权 | 平台资产无归属账号；用户端无创建/编辑路由；管理员 RBAC |
 | 自动发布坏配置 | 首建强制 debug/校验；进化发布前质量门禁 + 版本回滚 |
-| 成本失控 | 提案/创建配额 + 公共 AI feature 计费口径 |
-| 资产垃圾 | 长期低质量 Agent 进入下架候选（P2） |
+| 成本失控 | 提案/创建配额（**未实施**）+ 公共 AI feature 计费口径 |
+| 资产垃圾 | 长期低质量 Agent 进入下架候选（P2，未实施） |
 | 审核 | 平台 Agent 默认 `is_public=true` 即全量可见，首建必须人工审批 |
+| 锚点资产被误改 | `app.is_system` / `workflow.is_system`：下架/删除/回滚/改配置一律拦截；唯一绕行口 `PUT /admin/{apps,workflows}/<id>/system-protection`（仅 super_admin + 必填原因 + 审计） |
 
-## 9. 用户评价体系（2026-10-25）
+## 9. 落地补充（2026-10-25）
 
-任务完成后在消息下方展示**评价卡片**（`FeedbackRatingCard`）：1-5 星 + 可选文字评价，
-任意分数都能直接提交；已评价后回显「已评价 X 星」并支持修改（同一用户改评覆盖）。
-
-> 展示范围：**只保留最新一条消息的卡片**（`AiMessage.show_feedback`，由父组件给最新一条传 true）；
-> 历史消息不再展示卡片，新任务完成后旧卡片消失。
-
-- 数据：`message_feedback.score`（1-5，迁移 `u5c6d7e8f9a0`）；`rating` 为派生值
-  （1-2 `negative` / 3 `neutral` / 4-5 `positive`），episode 回填与质量统计口径不变。
-- 3 星中评只记录评价，**不改变任务终态**（中评不等于失败）。
-- 旧的赞/踩入口（`rating=positive|negative`）继续兼容，`score` 为空。
-- 负反馈仍把该条 episode 优先标为 `unresolved + result_unacceptable`，进入离线归因。
-- 回显（2026-10-26）：消息列表接口批量返回当前账号对这批消息的评价（`feedback`），
-  卡片显示「已评价 N 星」+ 评论摘要，刷新后不丢失、可点「修改评价」继续编辑。
+- **系统内置保护**：App 与 Workflow 都具备 `is_system`；管理端列表暴露该字段，
+  前端展示「系统内置」并禁用下架/删除/批量勾选。
+- **平台级管理端读取**：`published-config` / `versions` / `app-analysis` /
+  `regenerate-web-app-token` 改为「同一构建实现 + 两条入口」，`account_id=NULL` 不再报错。
+- **应用商店 fork**：复制 `app_type` / `agent_metadata` / `mcp_tool_snapshots` /
+  `skills` / `agent_bindings` / `embedding_model_id`；workflow 型应用显式拒绝 fork。
+- **子代理组合**：`SubAgentIdentityService` 全量下发自有工具面（含 MCP+快照、技能、子应用），
+  子代理同样经治理注入门；Agent 委派新增 `APP_BINDING_MAX_DEPTH=4` 层级上限。
+- **评价体系**：1–5 星卡片为唯一入口（任意星级可写评价），`rating` 由分数派生；
+  `attach_feedback()` 统一消息分页回显，响应结构显式声明 `feedback`（此前被 dump 丢弃）。
+- **验收**：`api/scripts/e2e_evolution.py`（只读默认 / `--write` 写库）已跑通
+  E1–E8，含提案审批幂等与驳回状态机。

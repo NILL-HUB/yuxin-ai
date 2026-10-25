@@ -538,6 +538,46 @@ Agent 池第一阶段复用现有 App：
 
 质量评分和推荐权重第一阶段也先由管理员手动维护。后续当路由日志、用户反馈、成功率、失败率、耗时和成本数据积累足够后，再逐步引入自动评分或半自动建议。
 
+### 9.3.1 平台级资产：归属、保护与管理端读取（2026-10-25）
+
+产品规则：**资产归属平台，用户只使用不拥有**。平台级 App 的 `account_id` 为 `NULL`，
+只由管理员创建/发布；`is_public=true` 才进入路由池。
+
+**系统内置保护（app.is_system / workflow.is_system）**：
+
+| 资源 | 被拦截的操作 | 实现点 |
+|---|---|---|
+| App | 下架、批量下架、删除、改配置、分享/取消分享到广场 | `AdminAppService._ensure_not_system` + `batch_delete_apps` + `public_app_service.share/unshare` |
+| Workflow | 下架、批量下架、删除、回滚、更新状态（下发 draft/offline 等同下架） | `AdminWorkflowService.offline_workflow / batch_offline_workflows / update_workflow` + `WorkflowService.delete_workflow_for_admin / rollback_workflow_version_for_admin` |
+
+- **唯一绕行口**：`PUT /admin/apps/<id>/system-protection`、
+  `PUT /admin/workflows/<id>/system-protection`——三重门槛（仅 `super_admin` +
+  必填 `reason` + 写 `AuditLog`，action 为 `*.system_protection.disable|enable`），
+  刻意不提供界面按钮，避免被顺手解除。
+- 管理端列表序列化暴露 `is_system`，前端展示「系统内置」标签并禁用下架/删除/批量勾选。
+
+**平台级资源的管理端读取**（`account_id=NULL` 没有归属账号，不能走"以归属账号执行"）：
+
+- `GET /admin/apps/<id>/published-config` → `_build_published_config(app)`
+- `GET /admin/apps/<id>/versions` → `_build_versions(app, current_account_id=app.account_id)`（平台级为 `None`，按平台作用域展示）
+- `GET /admin/apps/<id>/app-analysis` → `_build_app_analysis(app)`
+- `POST /admin/apps/<id>/published-config/regenerate-web-app-token` → `AppIconService.regenerate_web_app_token_for_admin()`
+
+四者均为「同一构建实现 + 两条入口」（用户入口带归属校验、admin 入口不带），
+禁止各写一份；`AppService.get_app_for_admin()` 是跨服务复用的公开加载口。
+
+**应用商店 fork 的复制完整性**（`PublicAppService.fork_public_app`）：
+
+- App 级：`app_type`、`agent_metadata` 一并复制——否则 agent 型副本退化为 chatbot。
+- 配置级：`mcp_tool_snapshots`、`skills`、`agent_bindings`、`embedding_model_id` 与应用配置
+  全字段对齐；`workflows` / `knowledge_base_ids` / `agent_bindings` 等引用由发布时的
+  统一校验按作用域过滤（发布是唯一校验权威）。
+- **workflow 型应用拒绝 fork**：工作流属平台资产、无可用复制路径，显式报错而不是产出
+  一个「没有工作流的工作流应用」。
+
+**工作流状态枚举**：`WorkflowStatus` 为 `draft / published / offline`。`offline` 早已由
+管理端下架链路写入 DB（运行期只认 `published`），2026-10-25 补齐枚举值以消除越界字面量。
+
 ### 9.4 Agent 路由/选择策略
 
 > **现状说明**：本文档早期版本设想的独立 `AgentRouter` 模块已被替代。真实链路中，Agent 的最终选定由编排决策层完成：Conductor（指挥官，`ENABLE_CONDUCTOR` 开启时）通过单次 LLM `ConductorPlan` 输出每个子任务的 `agent_pool` / `required_capabilities` / `model_tier` 等字段；旧 Orchestrator 链路则基于规则决策；两者产出的子任务约束再交给本文第 8 章的池层组件做候选收集/过滤/排序/裁剪。因此"路由策略"实际由两层协作完成，需要综合的信号包括：
@@ -555,24 +595,6 @@ Agent 池第一阶段复用现有 App：
 确定性排序公式见 8.2.5 `AgentRanker`，硬过滤见 8.2.4 `AgentPolicyFilter`。需要说明：真实实现中 `AgentRanker`/`AgentPolicyFilter` 与早期设计同构但并入 `agent_pool_service.py` 统一管理（见 8.2），并非独立分散的服务文件。
 
 
-
-## 9Z. Agent 资产发布门禁、工作流工具名与平台 Agent 生命周期（2026-10-25/26）
-
-**应用发布**：唯一入口 `POST /admin/apps/<id>/publish`（`publish_draft_app_config_for_admin`），
-真正创建 AppConfig 并写 `app_config_id`；默认不分享广场；平台级（`account_id=NULL`）已支持
-发布与草稿读写。禁止 `PATCH status=published` 伪发布。
-
-**工作流**：`publish_workflow` 要求 `is_debug_passed=True`（debug 走 `WorkflowConfig` 全量校验），
-发布后保留标记；草稿节点映射含 `iteration` / `sub_workflow` / `intent_classifier`；
-`tool_call_name` 空名自动生成、显式名校验、更新空值不覆盖；工具加载按 `account_id` 过滤
-（含平台级 `NULL`）。
-
-**平台 Agent 生命周期**：Agent 归平台（`account_id=NULL`），用户只使用。
-- 首建提案 `agent_creation_proposal`：指挥官工具 `propose_agent_creation` 或巩固链
-  `agent_gap_proposal` 阶段（失败聚类 ≥3 次/30 天）写提案；管理端
-  `/admin/agent-proposals` 审批/驳回，通过后单事务创建平台 App + 草稿 + 发布并同步注册表。
-- 免审批进化 `POST /admin/apps/<id>/evolve`：仅平台级 + 已发布；字段白名单；按
-  `task_episode.agent_ids` 统计质量门禁（固定阈值，样本 <20 跳过）；通过自动发布、版本可回滚。
 
 ## 9A. 工具获取架构：预挂载核心集 + 能力域目录 + 按需挂载（2026-10-11）
 

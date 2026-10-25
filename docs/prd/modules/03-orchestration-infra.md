@@ -386,6 +386,28 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 - 旧格式（无 `:<agent_name>` 后缀）的 checkpoint 键不再被读取，属历史残留（Redis 中
   可后续清理）。
 
+### 13.0.2 子代理执行身份与组合能力（2026-10-25 全量放开）
+
+指挥官 `TaskPlanItem.agent_id` 指向的已发布 App，由 `SubAgentIdentityService.resolve()`
+解析为「角色 + 模型 + 工具面」；它是子代理身份解析的**唯一权威**（`published` +
+`is_public=true` + `agent_metadata.enabled!=false`，失败返回 None 由调用方回退宿主）。
+
+- **工具面与主应用同源**：`_build_runtime_tools()` 调用
+  `AppRuntimeService.build_runtime_tools_for_config`，配置**不再截断**——
+  `tools`（builtin/api）、`knowledge_base_ids`、`workflows`、`mcp_bindings` +
+  `mcp_tool_snapshots`、`skills`、`agent_bindings` 全量随身份下发。
+- **依赖来源**：`app_config_service` / `retrieval_service` 由调用方注入；
+  `skill_service` 与 agent 委派所需的运行时服务按需从全局 injector 取
+  （`_resolve_composition_services()`，取不到即降级为「无技能/无委派工具」，不阻断子任务）。
+- **治理不被绕道**：子代理工具构建同样传入 `runtime_tool_governance_gate`，
+  避免「走子代理」成为跳过工具治理的旁路。
+- **委派安全边界**（`AppRuntimeService.invoke_agent_binding_target`）：
+  调用栈出现重复 id 即判循环并停止；新增 **`APP_BINDING_MAX_DEPTH = 4`** 层级上限——
+  仅靠"重复即停"约束不了 A→B→C→D… 的长链，而每层都是一次完整 Agent 调用。
+- 执行侧缓存：`AssistantAgentService._build_subagent_identity_resolver()` 按 agent_id
+  在同轮内只解析一次（工具构建涉及知识库/工作流/MCP 查询）。
+- 身份解析无写库副作用（`get_app_config(persist_changes=False)`）；构建异常静默降级。
+
 ### 13.1 执行模式
 
 编排决策层输出 `execution_mode`（Conductor 侧为 `ConductorPlan.execution_mode`；旧链路为 `RoutingDecision.execution_mode`）：
@@ -723,12 +745,22 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
   result_unacceptable / user_misuse / new_requirement`）。每账号每轮 ≤5 条，
   非法枚举/解析失败/超时一律跳过；feature key `quality_attribution`（不计费），
   prompt `task_failure_attribution`。
-
-**管理端看板（2026-10-24）**：观测中心「路由质量」下新增「任务质量」页
-（`/admin/routing-quality/task-quality`），复用 `routing_quality:read`：
-`overview`（解决率/失败率/负反馈率/工具失败率）、`trend`、`distribution`
-（outcome / attribution / task_category）、`task-episodes` 明细分页、`message-feedback`
-反馈分页。聚合走 SQL，时间窗复用 `RoutingLogService._normalize_window`。
+- **星级评价卡片（2026-10-25，替代赞/踩按钮）**：`message_feedback.score`（1–5 星）为
+  主输入，`rating` 由 `rating_from_score()` 派生（1–2 星 negative / 3 星 neutral /
+  4–5 星 positive），旧赞/踩入口保留兼容。任意星级都可直接写评论提交；同一
+  `(account_id, message_id)` 改评覆盖同一行（`extra.history` 保留最近 5 条）。
+  3 星只记录、不改变任务终态；1–2 星标 `unresolved + result_unacceptable`，4–5 星标
+  `resolved`。
+- **评价回显必须有出口**（2026-10-25 修复）：service 层给消息挂的 `feedback` 曾因
+  `GetConversationMessagesWithPageResp` **未声明该字段**被 marshmallow dump 静默丢弃，
+  前端评价卡片永远显示未评价。现由 `message_feedback_service.attach_feedback()` /
+  `feedback_payload()` 作为唯一回显实现，同步分页、async 分页（`/conversations/<id>/messages`）
+  与助手消息分页三处共用，响应结构显式声明 `feedback`。
+- **入口覆盖**：首页、移动端 `MobileChat`、我的应用对话面板（`ChatMessageTimeline`
+  透传 `conversation_id`）三处只对**最新一条**助手消息渲染卡片；已评价时展示「已评价 N 星」。
+- **端到端验收**：`api/scripts/e2e_evolution.py`（只读默认；`--write` 才写库）覆盖
+  迁移单 head、质量看板聚合、Agent 健康度、评价闭环与改评覆盖、系统内置保护、
+  子代理身份与工具面、工作流 offline 状态、提案审批链路（幂等）、管理端看板 HTTP。
 
 ### 15.2 管理员可见信息
 

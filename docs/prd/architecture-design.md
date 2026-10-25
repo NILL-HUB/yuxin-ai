@@ -188,6 +188,10 @@
 - admin 端修改 / 下架 / 批量下架 / 批量删除一律拒绝（`AdminAppService` 服务层拦截，前端 AppsView 显示「系统内置」标签并禁用编辑/删除/勾选）；
 - 唯一绕行口：`PUT /admin/apps/<id>/system-protection`，**仅超级管理员 + 必填原因 + 写 audit_log**，刻意不提供界面按钮——解除保护必须是深思熟虑的操作而不是顺手一点；调整完成后应立即恢复保护。
 
+**系统内置工作流保护（2026-10-25，与 App 对齐）**：`workflow.is_system`（迁移 `w7e8f9a0b1c2`）标记平台锚点工作流。`AdminWorkflowService.offline_workflow / batch_offline_workflows / update_workflow` 与 `WorkflowService.delete_workflow_for_admin / rollback_workflow_version_for_admin` 在服务层拦截；唯一绕行口 `PUT /admin/workflows/<id>/system-protection`（同样仅超级管理员 + 必填原因 + 审计）。管理端工作流卡片展示「系统内置」并禁用下架/删除，批量选择排除。同时 `WorkflowStatus` 补齐 `offline`（该字面量早已由下架链路写入 DB，此前属越界枚举）。
+
+**平台级资产的管理端读取（2026-10-25）**：平台级 App（`account_id=NULL`）没有归属账号，`published-config` / `versions` / `app-analysis` / `regenerate-web-app-token` 曾统一报「暂不支持以账号维度执行」。现改为「同一构建实现 + 两条入口」：用户入口经 `get_app` 校验归属，admin 入口经 `AppService.get_app_for_admin` 加载；跨服务复用的公开加载口即 `get_app_for_admin`。
+
 
 
 ## 4. 当前系统能力复盘

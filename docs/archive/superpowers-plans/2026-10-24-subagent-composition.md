@@ -88,5 +88,6 @@ resolver 闭包内 `dict[agent_id, identity]`，同一轮多个子任务指向�
 
 测试：组合能力 11 条新增，编排回归 103 条通过。
 
-已知限制：MCP / skills / agent_bindings 未接入（P1）；身份解析每次只在该轮首次构建，
-跨轮不缓存。
+已知限制（**已于 2026-10-25 全部收口**，见 `docs/prd/modules/03-orchestration-infra.md`
+§13.0.2）：MCP / skills / agent_bindings 当时未接入；身份解析每次只在该轮首次构建，
+跨轮不缓存（缓存范围维持不变，属设计选择）。
