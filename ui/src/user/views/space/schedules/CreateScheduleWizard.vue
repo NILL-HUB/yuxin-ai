@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { isAdminRoute } from '@/shared/utils/realm'
 import { useRoute } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
@@ -42,7 +43,7 @@ const { t } = useI18n()
 const route = useRoute()
 
 // admin 上下文检测：admin 路由带 realm: 'admin' 且路径以 /admin/ 开头
-const isAdminContext = computed(() => route.path.startsWith('/admin') || route.meta.realm === 'admin')
+const isAdminContext = computed(() => isAdminRoute(route.path, route.meta))
 
 const isEditing = computed(() => Boolean(props.task))
 

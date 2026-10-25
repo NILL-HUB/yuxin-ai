@@ -119,7 +119,6 @@ const editContent = ref('')
 const editSaving = ref(false)
 
 // ============ 降权（详情面板内联滑杆） ============
-const decayFactor = ref(0.5)
 const decaySaving = ref(false)
 
 // ============ 软删确认弹窗（进入回收站 + 选择留存天数） ============
@@ -288,11 +287,6 @@ const handleHardDelete = async () => {
   } catch (error) {
     Message.error(getErrorMessage(error, t('memory.graph.deleteFailed')))
   }
-}
-
-// 降权（详情面板内联滑杆触发）
-const handleDecay = () => {
-  decayFactor.value = 0.5
 }
 
 const handleDecaySave = async (factor: number) => {

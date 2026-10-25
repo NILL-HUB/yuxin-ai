@@ -6,9 +6,9 @@
 
 | 目录 | 放什么 |
 |---|---|
-| `shared/` | 多端共用：components / services / models / hooks / stores / utils / i18n / views / assets / workflow-editor / store-views |
+| `shared/` | 多端共用：components / services / models / hooks / stores / utils / i18n / views / assets / workflow-editor |
 | `user/` | 用户端页面与布局（`views/`、`layouts/`）+ user 专属 `components/` `hooks/` `services/` `stores/`；桌面端复用同一份构建 |
-| `admin/` | 管理端页面、布局、组件、hooks/models/services，以及 `app-editor/` 应用编辑器 |
+| `admin/` | 管理端页面、布局、组件、hooks/models/services，以及 `app-editor/` 应用编辑器与 `store-views/` 商店视图 |
 | `mobile/` | 移动端壳页面与 hooks |
 | `router/` | 路由聚合，唯一允许同时 import 三端的模块 |
 

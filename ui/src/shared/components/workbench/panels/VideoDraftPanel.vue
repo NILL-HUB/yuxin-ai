@@ -23,7 +23,6 @@ import {
   rollbackVideoDraft,
   type VideoDraftEdit,
   type VideoDraftPayload,
-  type VideoDraftPlan,
 } from '@/shared/services/video-drafts'
 import type { WorkbenchPayload } from '@/shared/views/workbench'
 import { workbenchState } from '@/shared/views/workbench'
@@ -40,10 +39,22 @@ const emit = defineEmits<{ (e: 'compose', text: string): void }>()
 const { t } = useI18n()
 const credentialStore = useCredentialStore()
 
-type AnyRecord = Record<string, any>
+type AnyRecord = Record<string, unknown>
+// 输出/音频/转场在检查器里直接 v-model，需要具体形状（其余字段仍按宽松记录读取）
+type PlanOutput = { width?: number; height?: number; fps?: number }
+type PlanAudio = { loudness_lufs?: number; bgm?: AnyRecord }
+type PlanTransitions = { type?: string; duration_sec?: number }
+type PlanSubtitles = { cues?: AnyRecord[] }
+type PlanShape = {
+  output: PlanOutput
+  subtitles?: PlanSubtitles
+  audio: PlanAudio
+  transitions: PlanTransitions
+  [key: string]: unknown
+}
 
 const draft = ref<VideoDraftPayload | null>(null)
-const plan = ref<AnyRecord>({})
+const plan = ref<PlanShape>({ output: {}, audio: {}, transitions: {} })
 const basePlan = ref<AnyRecord>({})
 const loading = ref(false)
 const saving = ref(false)
@@ -135,8 +146,8 @@ const load = async () => {
       return
     }
     draft.value = data
-    plan.value = deepClone(data.plan || {})
-    basePlan.value = deepClone(data.plan || {})
+    plan.value = deepClone(data.plan || {}) as PlanShape
+    basePlan.value = deepClone(data.plan || {}) as AnyRecord
     undoStack.value = []
     selection.value = { kind: '', index: -1 }
     void loadArtwork()
@@ -478,7 +489,11 @@ const buildEditsFromDiff = (base: AnyRecord, current: AnyRecord): VideoDraftEdit
   }
 
   diffArray('clips', base.clips, current.clips)
-  diffArray('subtitles.cues', base.subtitles?.cues, current.subtitles?.cues)
+  diffArray(
+    'subtitles.cues',
+    (base.subtitles as PlanSubtitles | undefined)?.cues,
+    (current.subtitles as PlanSubtitles | undefined)?.cues,
+  )
   diffArray('overlays', base.overlays, current.overlays)
   diffObject('transitions', base.transitions, current.transitions)
   diffObject('audio', base.audio, current.audio)
@@ -501,8 +516,8 @@ const save = async () => {
   try {
     const result = await patchVideoDraft(draft.value.draft_id, edits)
     draft.value = { ...draft.value, ...result.draft }
-    plan.value = deepClone(result.draft.plan || {})
-    basePlan.value = deepClone(result.draft.plan || {})
+    plan.value = deepClone(result.draft.plan || {}) as PlanShape
+    basePlan.value = deepClone(result.draft.plan || {}) as AnyRecord
     undoStack.value = []
     Message.success(t('workbench.videoDraft.saved', { version: result.draft.version }))
   } catch (error) {
@@ -538,8 +553,8 @@ const rollback = async (version: number) => {
   try {
     const updated = await rollbackVideoDraft(draft.value.draft_id, version)
     draft.value = { ...draft.value, ...updated }
-    plan.value = deepClone(updated.plan || {})
-    basePlan.value = deepClone(updated.plan || {})
+    plan.value = deepClone(updated.plan || {}) as PlanShape
+    basePlan.value = deepClone(updated.plan || {}) as AnyRecord
     showHistory.value = false
     Message.success(t('workbench.videoDraft.rolledBack', { version }))
   } catch (error) {

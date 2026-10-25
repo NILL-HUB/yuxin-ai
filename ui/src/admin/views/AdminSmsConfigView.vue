@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -23,7 +23,6 @@ const testing = ref(false)
 const testPhone = ref('')
 const testResult = ref<{ ok: boolean; detail?: string } | null>(null)
 
-const isProviderEnabled = computed(() => Boolean(form.provider))
 
 const loadConfig = async () => {
   loading.value = true

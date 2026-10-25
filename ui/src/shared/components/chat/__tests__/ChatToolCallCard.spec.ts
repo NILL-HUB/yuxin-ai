@@ -183,7 +183,6 @@ describe('ChatToolCallCard 二维码镜像', () => {
     await wrapper.find('[data-test="chat-tool-call-action"] button').trigger('click')
     await flushPromises()
 
-    // eslint-disable-next-line no-console
     // 桌面端上报的二维码被镜像到对话内（用户直接扫卡片上的码）
     const qr = wrapper.find('[data-test="chat-tool-call-qr"]')
     expect(qr.exists()).toBe(true)

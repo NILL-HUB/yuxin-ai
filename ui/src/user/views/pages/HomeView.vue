@@ -298,7 +298,7 @@ const defaultAssistantIntroduction = computed(() => {
   ].join('\n')
 })
 const assistantIntroduction = ref('')
-const { startAudioStream, stopAudioStream, isPlaying: _isPlaying } = useAudioPlayer()
+const { stopAudioStream, isPlaying: _isPlaying } = useAudioPlayer()
 const voiceMode = ref(false)
 const voiceStreaming = ref(false)
 const voiceMessageStarted = ref(false)

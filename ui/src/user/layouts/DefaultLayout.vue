@@ -14,7 +14,6 @@ import { useCredentialStore } from '@/shared/stores/credential'
 import { useAccountStore } from '@/shared/stores/account'
 import {
   switchWorkbenchScope,
-  workbenchState,
   WORKBENCH_GLOBAL_SCOPE,
   WORKBENCH_NEW_CONVERSATION_SCOPE,
 } from '@/shared/views/workbench'

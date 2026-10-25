@@ -31,7 +31,7 @@ import { openWorkbench } from '@/shared/views/workbench'
 import StorageUsageCard from '@/user/components/StorageUsageCard.vue'
 import { useStorageUsage } from '@/user/hooks/use-storage-usage'
 import AppPagination from '@/shared/components/AppPagination.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const { t } = useI18n()

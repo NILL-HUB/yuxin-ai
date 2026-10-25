@@ -23,7 +23,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AdminStorageUsageCard from '@/admin/components/AdminStorageUsageCard.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()

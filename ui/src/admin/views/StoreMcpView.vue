@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import StoreMcpListView from '@/shared/store-views/mcp/ListView.vue'
+import StoreMcpListView from '@/admin/store-views/mcp/ListView.vue'
 
 const { t } = useI18n()
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { isAdminRoute } from '@/shared/utils/realm'
 import { useRoute, useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
@@ -12,14 +13,14 @@ import {
   type ScheduleTaskRunItem,
 } from '@/shared/services/schedule-task'
 import AppPagination from '@/shared/components/AppPagination.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
-const isAdminContext = computed(() => route.path.startsWith('/admin') || route.meta.realm === 'admin')
+const isAdminContext = computed(() => isAdminRoute(route.path, route.meta))
 const taskId = computed(() => String(route.params.task_id || ''))
 
 // 任务信息：优先从跳转 query 读取，缺失时兜底从列表接口匹配

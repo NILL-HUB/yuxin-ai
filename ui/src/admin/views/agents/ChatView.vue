@@ -34,7 +34,7 @@ import { useAdminStore } from '@/shared/stores/admin'
 import { httpCode } from '@/shared/config'
 import { formatAgentTime } from '@/shared/utils/admin-agent-display'
 import AppPagination from '@/shared/components/AppPagination.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 
 const { t } = useI18n()
 const route = useRoute()

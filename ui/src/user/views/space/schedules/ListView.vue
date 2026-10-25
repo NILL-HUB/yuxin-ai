@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { isAdminRoute } from '@/shared/utils/realm'
 import { useRoute, useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
@@ -17,7 +18,7 @@ import {
 import CreateScheduleWizard from './CreateScheduleWizard.vue'
 import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const { t } = useI18n()
@@ -25,7 +26,7 @@ const route = useRoute()
 const router = useRouter()
 
 // admin 上下文检测：admin 路由带 realm: 'admin' 且路径以 /admin/ 开头
-const isAdminContext = computed(() => route.path.startsWith('/admin') || route.meta.realm === 'admin')
+const isAdminContext = computed(() => isAdminRoute(route.path, route.meta))
 
 // 从管理端 Agent 页跳转而来时按 agent_id 过滤（Agent 页的「定时任务」入口）
 const agentFilter = computed(() => String(route.query.agent_id || ''))

@@ -24,10 +24,8 @@
  * `playing`（状态变化）。宿主（VideoDraftPanel）用它们与时间轴播放头双向联动。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { useCredentialStore } from '@/shared/stores/credential'
 import {
-  clipDuration,
   clipOffsets,
   clipSourceSpan,
   curveSpeedAt,
@@ -37,7 +35,7 @@ import {
   type PlanClip,
 } from '@/shared/views/video-plan'
 
-type AnyRecord = Record<string, any>
+type AnyRecord = Record<string, unknown>
 
 const props = defineProps<{ plan: AnyRecord }>()
 const emit = defineEmits<{
@@ -45,7 +43,6 @@ const emit = defineEmits<{
   (e: 'playing', playing: boolean): void
 }>()
 
-const { t } = useI18n()
 const credentialStore = useCredentialStore()
 
 // ── canvas 逻辑尺寸（9:16；绘制比例与 output 1080×1920 同口径）────────────
@@ -70,11 +67,15 @@ const overlayImages = new Map<string, HTMLImageElement>()
 const clips = computed<PlanClip[]>(() => (props.plan.clips as PlanClip[]) || [])
 const offsets = computed(() => clipOffsets(clips.value))
 const total = computed(() => totalDuration(clips.value))
-const cues = computed<AnyRecord[]>(() => (props.plan.subtitles?.cues as AnyRecord[]) || [])
+const planSubtitles = computed(() => props.plan.subtitles as { cues?: AnyRecord[] } | undefined)
+const planAudio = computed(() => props.plan.audio as AnyRecord | undefined)
+const planOutput = computed(() => props.plan.output as AnyRecord | undefined)
+const planTransitions = computed(() => props.plan.transitions as AnyRecord | undefined)
+const cues = computed<AnyRecord[]>(() => planSubtitles.value?.cues || [])
 const overlays = computed<AnyRecord[]>(() => (props.plan.overlays as AnyRecord[]) || [])
-const bgm = computed<AnyRecord | null>(() => props.plan.audio?.bgm || null)
-const output = computed<AnyRecord>(() => props.plan.output || {})
-const transitions = computed<AnyRecord>(() => props.plan.transitions || {})
+const bgm = computed<AnyRecord | null>(() => (planAudio.value?.bgm as AnyRecord | null) || null)
+const output = computed<AnyRecord>(() => planOutput.value || {})
+const transitions = computed<AnyRecord>(() => planTransitions.value || {})
 const outputWidth = computed(() => Number(output.value.width || 1080) || 1080)
 
 // ── 调色：与后端 GRADE_PRESETS（ffmpeg eq/colorbalance）近似的 CSS filter ──
@@ -313,7 +314,7 @@ const drawFrame = () => {
   ctx.fillStyle = '#0b1020'
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H)
 
-  const { index, within } = locateAt(clips.value, offsets.value, seconds.value)
+  const { index } = locateAt(clips.value, offsets.value, seconds.value)
   if (index < 0) return
   const clip = clips.value[index]
   const el = activeVideo()

@@ -1,4 +1,5 @@
 import router from '@/router'
+import { isAdminPath } from '@/shared/utils/realm'
 import auth from '@/shared/utils/auth'
 
 const LOGIN_PATH = '/auth/login'
@@ -21,7 +22,7 @@ const isSafeInternalRedirect = (target: string): boolean => {
  */
 export const redirectToLogin = (): void => {
   const current = router.currentRoute.value
-  if (current.path.startsWith('/admin')) return
+  if (isAdminPath(current.path)) return
   if (auth.isLogin()) return
   const currentFullPath = current.fullPath
   if (isLoginPath(currentFullPath.split('?')[0])) return

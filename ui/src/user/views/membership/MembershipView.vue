@@ -7,7 +7,7 @@
  * /balance/withdrawals、/orders、/auto-renewals、/plans、分销接口等。
  * 写操作面板（充值/购买/兑换/提现/续费）复用已封装组件的完整交互。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -108,7 +108,6 @@ const flowAmount = (f: CreditTransaction) => {
   return '0'
 }
 const withdrawStatusLabel = (s: string) => t(`membership.status.withdraw.${s}`) || s
-const renewalStatusLabel = (s: string) => t(`membership.autoRenewal.status.${s}`) || s
 
 // 佣金来源：优先接口返回的购买者名；否则从描述中提取“· 用户名”段；再退化为“下级用户”
 const commissionSource = (c: DistributionCommission) => {
@@ -557,18 +556,20 @@ const onlineChannels = computed(() =>
 )
 
 // 购买方式：余额始终可用；微信/支付宝仅在后台启用时出现
-const purchaseMethods = computed(() => {
+const purchaseMethods = computed<PaymentMethod[]>(() => {
   const online = paymentMethods.value.filter((m) => m.online)
-  const list: PaymentMethod[] = [
-    { provider: 'balance', name: '余额', online: false },
-    ...online,
-  ]
-  // 若当前选中项已被停用，回退到余额
-  if (!list.some((m) => m.provider === purchaseMethod.value)) {
-    purchaseMethod.value = 'balance'
-  }
-  return list
+  return [{ provider: 'balance', name: '余额', online: false }, ...online]
 })
+// 当前选中项被停用时回退到余额（副作用放在 watch，computed 保持纯计算）
+watch(
+  purchaseMethods,
+  (list) => {
+    if (!list.some((m) => m.provider === purchaseMethod.value)) {
+      purchaseMethod.value = 'balance'
+    }
+  },
+  { immediate: true },
+)
 const purchaseMethodLabel = (m: PaymentMethod) =>
   m.provider === 'wechat' ? '微信' : m.provider === 'alipay' ? '支付宝' : m.name
 

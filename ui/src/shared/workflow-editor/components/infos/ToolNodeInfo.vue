@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, inject } from 'vue'
+import { isAdminRoute } from '@/shared/utils/realm'
 import { useRoute } from 'vue-router'
 import { useVueFlow } from '@vue-flow/core'
 import { cloneDeep, debounce } from 'lodash'
@@ -112,7 +113,7 @@ const { nodes, edges } = useVueFlow()
 // admin 上下文下所有工具类资源均从 /admin/* 端点跨账号加载，space 上下文下仅加载当前账号资源
 const route = useRoute()
 const isAdminContext = computed(
-  () => route.path.startsWith('/admin/') || route.meta.realm === 'admin',
+  () => isAdminRoute(route.path, route.meta),
 )
 
 // API 工具 Provider 列表状态（统一 admin/space 双上下文）

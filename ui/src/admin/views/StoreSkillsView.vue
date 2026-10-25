@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import StoreSkillsListView from '@/shared/store-views/skills/ListView.vue'
+import StoreSkillsListView from '@/admin/store-views/skills/ListView.vue'
 import StoreUnsupportedView from './StoreUnsupportedView.vue'
 
 const { t } = useI18n()

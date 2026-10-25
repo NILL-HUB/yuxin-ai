@@ -10,9 +10,9 @@
 
 | 目录 | 归属 | 内容 | 文件数 |
 |---|---|---|---|
-| `shared/` | 多端共用 | `components/` `services/` `models/` `hooks/` `stores/` `utils/` `composables/` `config/` `theme/` `i18n/` `types/` `views/` `assets/` `plugins/` `test/`，以及**被两端复用的编辑器**：`workflow-editor/`（工作流画布）、`store-views/`（商店列表，`adminMode` prop 区分视角） | 614 |
-| `admin/` | 管理端 | `views/` `layouts/` `components/` `hooks/` `models/` `services/` `composables/` `app-editor/` | 156 |
-| `user/` | 用户端（Web；桌面端复用同一份构建） | `views/`（space/store/pages/auth/openapi/membership/web-apps/home/errors/settings/studio）、`layouts/`，以及 user 专属的 `components/` `hooks/` `services/` `stores/` | 92 |
+| `shared/` | 多端共用 | `components/` `services/` `models/` `hooks/` `stores/` `utils/` `composables/` `config/` `theme/` `i18n/` `types/` `views/` `assets/` `plugins/` `test/`，以及**被两端复用的编辑器**：`workflow-editor/`（工作流画布） | 576 |
+| `admin/` | 管理端 | `views/` `layouts/` `components/` `hooks/` `models/` `services/` `composables/` `app-editor/` `store-views/` | 163 |
+| `user/` | 用户端（Web；桌面端复用同一份构建） | `views/`（space/store/pages/auth/openapi/membership/web-apps/home/errors/settings/studio）、`layouts/`，以及 user 专属的 `components/` `hooks/` `services/` `stores/` | 123 |
 | `mobile/` | 移动端壳 | 移动端专属页面与 `use-mobile-shell` | 11 |
 | `router/` | 端路由聚合 | 唯一允许同时 import 三端的模块 | 2 |
 | `main.ts` / `App.vue` / `shims-vue.d.ts` | 应用入口 | 不承载业务归属 | 3 |
@@ -58,7 +58,7 @@ shared ⇏  user / admin / mobile  （共享层禁止反向依赖端）
 | 数据模型 | `shared/models/` | `admin/models/` | 暂无 |
 | 组合式函数 | `shared/hooks/` | `admin/hooks/` | `user/hooks/` |
 | 状态 | `shared/stores/` | 暂无 | `user/stores/` |
-| 编辑器组件库 | `shared/{workflow-editor,store-views}/` | `admin/app-editor/` | — |
+| 编辑器组件库 | `shared/workflow-editor/` | `admin/{app-editor,store-views}/` | — |
 
 ## 四、命名约定
 
@@ -95,7 +95,7 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | 阶段 1 | 四块物理分区（943 文件）、共享编辑器上移、ESLint 分层守卫、测试硬编码路径与 setup 路径同步 | **已完成（2026-10-25）** |
-| 阶段 2 | `app-editor` 与 11 个 admin 专属模块归位 `admin/`；27 个 user 专属业务模块归位 `user/`；`useUpdateDraftAppConfig` 拆分并删除路由判断；`GovernanceModeBanner` 迁入 admin | **已完成（2026-10-25）** |
+| 阶段 2 | `app-editor` 与 11 个 admin 专属模块归位 `admin/`；27 个 user 专属业务模块归位 `user/`；`useUpdateDraftAppConfig` 拆分并删除路由判断；`GovernanceModeBanner` 迁入 admin；`store-views` 随用户端商店下线归入 admin；admin 上下文判断收敛到 `shared/utils/realm.ts`；lint 存量清零 | **已完成（2026-10-25）** |
 | 阶段 3 | 桌面构建排除 `admin/`（25 个 chunk → 0）；nginx `/admin` 与 `/api/admin/` 网络白名单 | **已完成（2026-10-25）** |
 
 阶段 1–3 验证结果：`vue-tsc --build --force` 通过、`vitest run` 187 文件 / 974 用例全绿、`vite build` 成功、桌面构建 0 个 Admin chunk、`eslint src` 分层违规 0。
@@ -132,9 +132,11 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 | `shared/hooks/use-tool.ts` | `admin/hooks/` | 仅被 admin 工具能力项使用 |
 | `shared/hooks/use-workflow-run.ts` + model + service | `admin/{hooks,models,services}/` | 仅被 admin 工作流运行面板使用 |
 | `shared/hooks/use-app.ts` 的 `useUpdateDraftAppConfig` | `admin/hooks/use-update-draft-app-config.ts` | 删除 `route.path.startsWith('/admin/')` 分流；space 分支不可达 |
+| `shared/store-views/` | `admin/store-views/` | 用户端商店路由删除后仅 admin 预览使用 |
+| 各处手写 `route.path.startsWith('/admin')` | `shared/utils/realm.ts` + `useRealm()` | 统一判据；修正 `/admin` 精确路径匹配不到 `/admin/` 的边界 |
 
 **仍留 shared 的边界模块**（有 user / App.vue / 共享 workflow-editor 引用）：
-`use-language-model`(+model/service)、`use-realm`（`App.vue` 使用）、`utils/model-parameter-display`（共享工作流节点使用）、`store-views`（用户端商店路由与 admin 预览共同引用）。
+`use-language-model`(+model/service)、`use-realm`（`App.vue` 使用）、`utils/model-parameter-display`（共享工作流节点使用）。
 
 **user 专属模块归位**（判据：user 引用、且 admin/mobile/router/shared 引用集全为空）：
 
@@ -165,4 +167,4 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 |---|---|
 | `admin-*` 前缀服务未拆分读写 | 26 处用户端只读消费与大量管理端写操作共存于同一文件；拆成两份会产生平行机制，暂不处理 |
 | 约 215 个「静态不可达」文件 | 多为 i18n 通过相对路径 `import './messages/...'` 聚合，脚本无法跟随；需用真实工具复核，不等于死代码 |
-| 44 个存量 lint 问题 | 分区前既有，另立任务清理 |
+| 用户端工具/技能/MCP 商店已下线 | 后端将这些读接口列入“用户端已收敛”清单（403），侧边栏入口早已移除；本轮删除残留路由并把 `store-views` 归入 `admin/`。用户端仅保留应用商店（`/store/public-apps`） |

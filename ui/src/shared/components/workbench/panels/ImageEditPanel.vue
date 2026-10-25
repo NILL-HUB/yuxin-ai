@@ -8,7 +8,7 @@
  *
  * 实现：base image + ops[]（操作栈）→ 每次重放渲染（撤销=弹栈，内存友好）。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/shared/utils/error'

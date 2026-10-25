@@ -16,7 +16,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { semanticLabel } from '@/shared/utils/semantic-labels'
 import AiDataTable from '@/shared/components/ai-chat-ui/AiDataTable.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 
 const { t } = useI18n()
 const loading = ref(false)

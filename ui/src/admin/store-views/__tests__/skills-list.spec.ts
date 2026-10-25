@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
-import SkillsListView from '@/shared/store-views/skills/ListView.vue'
+import SkillsListView from '@/admin/store-views/skills/ListView.vue'
 
 const mocks = vi.hoisted(() => ({
   getSkillCategories: vi.fn(),

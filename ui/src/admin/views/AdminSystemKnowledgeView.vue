@@ -38,7 +38,7 @@ import {
   type PromptTemplateItem,
 } from '@/shared/services/admin-prompt-template'
 import AppPagination from '@/shared/components/AppPagination.vue'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 
 /**
  * 后台系统知识库管理页。

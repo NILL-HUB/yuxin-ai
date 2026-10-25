@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useGetDraftAppConfig } from '@/shared/hooks/use-app'
+import { isAdminRoute } from '@/shared/utils/realm'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -36,7 +37,7 @@ const isDraftAppConfigRefreshing = ref(false)
 
 // admin 上下文检测：route.path 以 /admin/ 开头或 route.meta.realm === 'admin'
 const isAdminContext = computed(
-  () => route.path.startsWith('/admin/') || route.meta.realm === 'admin',
+  () => isAdminRoute(route.path, route.meta),
 )
 
 // admin 上下文下没有 AppLayoutView 父级注入 props.app，需要本地加载应用信息

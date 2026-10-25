@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ModelsView from '@/admin/views/ModelsView.vue'
-import { createModel, updateModel } from '@/shared/services/admin-model-pool'
+import { createModel } from '@/shared/services/admin-model-pool'
 
 const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),

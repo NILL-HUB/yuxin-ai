@@ -41,7 +41,7 @@ const errorText = ref('')
 
 type EditorMode = '' | 'text' | 'spreadsheet' | 'slides' | 'docx' | 'pdf'
 const editorMode = ref<EditorMode>('')
-const structureData = ref<Record<string, any> | null>(null)
+const structureData = ref<Record<string, unknown> | null>(null)
 const structureBaseVersion = ref('')
 const loadingStructure = ref(false)
 

@@ -49,9 +49,28 @@ const highlights = ref<LocalHighlight[]>([])
 const replaceFind = ref('')
 const replaceTo = ref('')
 
-// pdf.js 渲染状态（vendored 静态资源）
-const pdfjsLib = ref<any>(null)
-const pdfDoc = ref<any>(null)
+// pdf.js 渲染状态（vendored 静态资源，只声明实际用到的成员）
+type PdfPageProxy = {
+  rotate: number
+  getViewport: (opts: { scale: number }) => { width: number; height: number }
+  render: (opts: {
+    canvasContext: CanvasRenderingContext2D | null
+    viewport: unknown
+  }) => { promise: Promise<void> }
+}
+type PdfDocumentProxy = {
+  getPage: (pageNumber: number) => Promise<PdfPageProxy>
+}
+type PdfJsLib = {
+  getDocument: (opts: {
+    url: string
+    cMapUrl?: string
+    cMapPacked?: boolean
+    standardFontDataUrl?: string
+  }) => { promise: Promise<PdfDocumentProxy> }
+}
+const pdfjsLib = ref<PdfJsLib | null>(null)
+const pdfDoc = ref<PdfDocumentProxy | null>(null)
 const pdfLoading = ref(false)
 const renderError = ref('')
 const canvasRef = ref<HTMLCanvasElement | null>(null)

@@ -1,7 +1,7 @@
 import { defineComponent } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
-import McpListView from '@/shared/store-views/mcp/ListView.vue'
+import McpListView from '@/admin/store-views/mcp/ListView.vue'
 
 const mocks = vi.hoisted(() => ({
   getPublicMcpCategories: vi.fn(),

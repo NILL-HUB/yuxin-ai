@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { markRaw, onBeforeUnmount, onMounted, ref, computed, defineAsyncComponent, watch, type Ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { isAdminRoute } from '@/shared/utils/realm'
+import { useRoute } from 'vue-router'
 import { ConnectionMode, Panel, useVueFlow, VueFlow, type Node, type Edge } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { MiniMap } from '@vue-flow/minimap'
@@ -66,7 +67,6 @@ const CodeNodeInfo = defineAsyncComponent(
 
 // 1.定义页面所需数据
 const route = useRoute()
-const router = useRouter()
 const { t, locale } = useI18n()
 const workflowId = ref<string>(String(route.params?.workflow_id ?? '')) // 缓存 workflow_id，避免路由切换时丢失
 const isPreviewMode = computed(() => route.name === 'admin-store-workflows-preview') // 判断是否为预览模式
@@ -247,7 +247,7 @@ const { handleCancelPublish } = useCancelPublishWorkflow()
 
 // admin 上下文检测：route.path 以 /admin/ 开头或 route.meta.realm === 'admin'
 const isAdminContext = computed(
-  () => route.path.startsWith('/admin/') || route.meta.realm === 'admin',
+  () => isAdminRoute(route.path, route.meta),
 )
 
 // 版本历史抽屉（仅 admin 上下文使用）

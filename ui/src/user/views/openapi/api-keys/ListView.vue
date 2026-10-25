@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRealm } from '@/shared/hooks/use-realm'
 import { useRoute, useRouter } from 'vue-router'
 import {
   useDeleteApiKey,
@@ -37,7 +38,7 @@ const createOrUpdateApiKeyModalVisible = ref(false)
 const updateApiKeyId = ref('')
 const updateApiKeyIsActive = ref(false)
 const updateApiKeyRemark = ref('')
-const isAdminContext = computed(() => route.path.startsWith('/admin'))
+const { isAdmin: isAdminContext } = useRealm()
 const isLoggedIn = computed(() =>
   isAdminContext.value
     ? isAdminCredentialLoggedIn(getStoredAdminCredential())

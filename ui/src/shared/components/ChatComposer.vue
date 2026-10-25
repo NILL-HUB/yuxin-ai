@@ -64,7 +64,6 @@ const { t } = useI18n()
 const isFocused = ref(false)
 const isDragOver = ref(false)
 const localTextareaRef = ref<HTMLTextAreaElement | null>(null)
-const localFileInputRef = ref<HTMLInputElement | null>(null)
 
 const isCompact = computed(() => props.size === 'compact')
 const canUploadImages = computed(() => props.showUploadButton && !props.uploadDisabled)
@@ -91,11 +90,6 @@ const iconSizeClass = computed(() => (isCompact.value ? 'h-4 w-4' : 'h-[18px] w-
 const assignTextareaRef = (element: unknown) => {
   localTextareaRef.value = element as HTMLTextAreaElement | null
   props.textareaRefSetter?.(localTextareaRef.value)
-}
-
-const assignFileInputRef = (element: unknown) => {
-  localFileInputRef.value = element as HTMLInputElement | null
-  props.fileInputRefSetter?.(localFileInputRef.value)
 }
 
 const focusTextarea = () => {

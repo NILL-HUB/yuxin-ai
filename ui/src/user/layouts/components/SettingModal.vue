@@ -651,11 +651,6 @@ const handleStartUnbindPhone = () => {
   phoneForm.value = createPhoneForm()
 }
 
-const handleCancelUnbindPhone = () => {
-  phoneUnbindMode.value = false
-  phoneForm.value = createPhoneForm()
-}
-
 const handleConfirmUnbindPhone = async () => {
   const code = phoneForm.value.code.trim()
   if (!code) {

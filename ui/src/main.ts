@@ -1,4 +1,5 @@
 import { createApp } from 'vue'
+import { isAdminPath } from '@/shared/utils/realm'
 import { createPinia } from 'pinia'
 
 import App from '@/App.vue'
@@ -17,7 +18,7 @@ import '@/shared/theme/theme.css'
 // 初始化主题（挂载前设置 data-theme/arco-theme，避免首屏闪烁）
 // 直接打开 /admin 时先应用 admin 主题，避免先闪一下用户端主题
 import { applyThemeToDom } from '@/shared/theme'
-applyThemeToDom(window.location.pathname.startsWith('/admin') ? 'admin' : 'user')
+applyThemeToDom(isAdminPath(window.location.pathname) ? 'admin' : 'user')
 
 const app = createApp(App)
 

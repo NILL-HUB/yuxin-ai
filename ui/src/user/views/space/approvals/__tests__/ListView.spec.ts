@@ -252,7 +252,7 @@ describe('ApprovalsListView', () => {
 
   it('reports load failures', async () => {
     mocks.getToolConfirmations.mockRejectedValue(new Error('boom'))
-    const wrapper = mount(ApprovalsListView, {
+    mount(ApprovalsListView, {
       global: { stubs: globalStubs },
     })
     await flushPromises()

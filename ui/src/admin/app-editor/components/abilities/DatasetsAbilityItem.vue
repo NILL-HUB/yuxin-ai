@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, type PropType } from 'vue'
+import { useRealm } from '@/shared/hooks/use-realm'
 import { useUpdateDraftAppConfig } from '@/admin/hooks/use-update-draft-app-config'
 import { listReadableSystemKnowledgeBases } from '@/shared/services/knowledge-base'
 import { useGetLanguageModels } from '@/shared/hooks/use-language-model'
 import { cloneDeep } from 'lodash'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
 
 // 新版 KnowledgeBase 展示项结构（用于已选列表回显）
 type KnowledgeBaseItem = {
@@ -23,8 +23,7 @@ type RetrievalConfigForm = {
 
 // 1.定义自定义组件所需数据
 const { t } = useI18n()
-const route = useRoute()
-const isAdminContext = route.path.startsWith('/admin')
+const { isAdmin: isAdminContext } = useRealm()
 const props = defineProps({
   app_id: { type: String, default: '', required: true },
   retrieval_config: {
@@ -69,7 +68,7 @@ const knowledgeBases = ref<KnowledgeBaseItem[]>([])
 const loadKnowledgeBases = async () => {
   try {
     knowledgeBasesLoading.value = true
-    const response = await listReadableSystemKnowledgeBases(isAdminContext)
+    const response = await listReadableSystemKnowledgeBases(isAdminContext.value)
     knowledgeBases.value = (response.data?.list || []).map((item) => ({
       id: item.id,
       name: item.name,

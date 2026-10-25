@@ -21,7 +21,7 @@ import { getErrorCode, getErrorMessage, getErrorResponseData } from '@/shared/ut
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import { formatBytes } from '@/shared/utils/format-bytes'
-import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
+import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const { t } = useI18n()

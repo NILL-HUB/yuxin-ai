@@ -1,4 +1,5 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
+import { isAdminPath } from '@/shared/utils/realm'
 import auth from '@/shared/utils/auth'
 import { getStoredAdminCredential, isAdminCredentialLoggedIn } from '@/shared/utils/admin-auth'
 import { useAdminStore } from '@/shared/stores/admin'
@@ -96,21 +97,6 @@ const router = createRouter({
               component: () => import('@/user/views/store/public-apps/AppPreviewDetailView.vue'),
             },
           ],
-        },
-        {
-          path: 'store/tools',
-          name: 'store-tools-list',
-          component: () => import('@/shared/store-views/tools/ListView.vue'),
-        },
-        {
-          path: 'store/skills',
-          name: 'store-skills-list',
-          component: () => import('@/shared/store-views/skills/ListView.vue'),
-        },
-        {
-          path: 'store/mcp',
-          name: 'store-mcp-list',
-          component: () => import('@/shared/store-views/mcp/ListView.vue'),
         },
         {
           path: 'search',
@@ -625,7 +611,7 @@ export const getAuthGuardRedirect = ({
   isLoggedIn: boolean
 }) => {
   if (isLoggedIn) return null
-  if (path.startsWith('/admin')) return null
+  if (isAdminPath(path)) return null
   if (PUBLIC_ROUTE_NAMES.has(routeName) || ANONYMOUS_PROMPT_ROUTE_NAMES.has(routeName)) {
     return null
   }
@@ -635,7 +621,7 @@ export const getAuthGuardRedirect = ({
 }
 
 export const shouldEvaluateUserAuth = (path: string): boolean => {
-  return !path.startsWith('/admin')
+  return !isAdminPath(path)
 }
 
 const CUSTOMER_CONFIG_ROUTE_NAMES = new Set<string>()
@@ -683,7 +669,7 @@ export const getAdminAuthGuardRedirect = ({
   if (routeName === 'admin-login') {
     return isAdminLoggedIn ? { path: '/admin' as const } : null
   }
-  if (!path.startsWith('/admin')) {
+  if (!isAdminPath(path)) {
     return null
   }
   if (!isAdminLoggedIn) {
@@ -735,7 +721,7 @@ router.beforeEach(async (to) => {
   // 已登录的管理员：每次导航前刷新资料/权限快照，保证新增权限
   // （如 storage:read）与角色调整即时生效，无需重新登录。
   // /admin/auth/me 失败（如 token 失效）时静默忽略，由下方守卫统一拦截。
-  if (path.startsWith('/admin') && isAdminCredentialLoggedIn(getStoredAdminCredential())) {
+  if (isAdminPath(path) && isAdminCredentialLoggedIn(getStoredAdminCredential())) {
     try {
       const { getCurrentAdmin } = await import('@/shared/services/admin-auth')
       await getCurrentAdmin()
@@ -785,7 +771,7 @@ const ADMIN_PAGE_TITLE = '钰见我Admin'
 
 router.afterEach((to) => {
   if (typeof document === 'undefined') return
-  document.title = to.path.startsWith('/admin') ? ADMIN_PAGE_TITLE : DEFAULT_PAGE_TITLE
+  document.title = isAdminPath(to.path) ? ADMIN_PAGE_TITLE : DEFAULT_PAGE_TITLE
 })
 
 export default router

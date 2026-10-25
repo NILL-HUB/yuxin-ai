@@ -23,7 +23,7 @@ import { uploadImage } from '@/shared/services/upload-file'
 import { useAccountStore } from '@/shared/stores/account'
 import { Message } from '@arco-design/web-vue'
 import AudioRecorder from 'js-audio-recorder'
-import { computed, nextTick, onMounted, ref, watch, type PropType } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   applyChatStreamEvent,

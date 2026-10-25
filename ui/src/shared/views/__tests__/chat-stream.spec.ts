@@ -547,7 +547,11 @@ describe('chat-stream', () => {
     expect(result.state.toolConfirmationPrompt?.execution_summary).toBe('预览计划')
     expect(result.state.toolConfirmationPrompt?.status).toBe('pending')
     expect(message.agent_thoughts).toHaveLength(1)
-    const askProgress = (message.agent_thoughts[0].tool_input as any).progress
+    const askProgress = (
+      message.agent_thoughts[0].tool_input as {
+        progress: { stage: string; narration: { kind: string; ask_kind: string; count?: number } }
+      }
+    ).progress
     expect(askProgress.stage).toBe('ask')
     expect(askProgress.narration.kind).toBe('ask')
     expect(askProgress.narration.ask_kind).toBe('tool')
@@ -588,7 +592,11 @@ describe('chat-stream', () => {
       },
     ])
     expect(message.agent_thoughts).toHaveLength(1)
-    const askProgress = (message.agent_thoughts[0].tool_input as any).progress
+    const askProgress = (
+      message.agent_thoughts[0].tool_input as {
+        progress: { stage: string; narration: { kind: string; ask_kind: string; count?: number } }
+      }
+    ).progress
     expect(askProgress.narration.kind).toBe('ask')
     expect(askProgress.narration.ask_kind).toBe('memory')
     expect(askProgress.narration.count).toBe(1)

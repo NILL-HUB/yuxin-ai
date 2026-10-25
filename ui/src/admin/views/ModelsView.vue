@@ -259,8 +259,7 @@ const filteredModelTypeOptions = computed(() => {
 })
 
 // 表单字段口径为 /M tokens（显示层），售价与成本同为「元/M」，毛利预览无需任何汇率折算
-const PRICING_INPUT_DIM_KEYS = ['input', 'output'] as const
-type PricingInputDim = typeof PRICING_INPUT_DIM_KEYS[number]
+type PricingInputDim = 'input' | 'output'
 // 读取表单某维度的"当前档"售价/成本（/M 口径）：启用峰谷时取峰档（保守毛利），否则取 flat
 const formPricingDimOf = (form: typeof modelForm.value, kind: 'price' | 'cost', dim: PricingInputDim): number => {
   const suffix = kind === 'price' ? 'price' : 'cost'
@@ -331,7 +330,6 @@ const splitSellPriceActive = computed(() => {
 // 读取模型某维度的"当前档"售价/成本：启用峰谷时取峰档（保守毛利），否则取 flat
 const pricingDimOf = (record: ModelRecord, kind: 'price' | 'cost', dim: 'input' | 'output' | 'inputCached') => {
   const pv = toBool(record.peak_valley_enabled)
-  const cache = toBool(record.cache_pricing_enabled)
   const suffix = kind === 'price' ? 'price_per_1k_tokens' : 'cost_per_1k_tokens'
   if (pv) {
     const peak = Number((record as unknown as Record<string, string>)[`peak_${dim === 'inputCached' ? 'input_cached' : dim}_${suffix}`] || 0)
@@ -397,7 +395,6 @@ const toBool = (value: unknown): boolean => {
 const stringifyPriceField = (value: unknown): string =>
   value === null || value === undefined || value === '' ? '0.000000' : String(value)
 
-const pricingSuggestLoading = ref(false)
 const pricingErrors = ref<string[]>([])
 
 // 峰谷窗口编辑器行
@@ -416,7 +413,6 @@ const WEEKDAY_OPTIONS = [
   { value: 5, label: '周五' },
   { value: 6, label: '周六' },
 ]
-const WEEKDAY_DAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const windowsParseError = ref(false)
 const peakWindowsDirty = ref(false)
 
@@ -610,7 +606,6 @@ const priceKeyDefs: { key: string; item: string; dimension: string; cache: boole
 ]
 const peakTag = computed(() => t('admin.models.pricingMode.tag.peak'))
 const valleyTag = computed(() => t('admin.models.pricingMode.tag.valley'))
-const cacheTag = computed(() => t('admin.models.pricingMode.tag.cache'))
 const labelForPriceKey = (key: string): string => {
   const def = priceKeyDefs.find((d) => d.key === key)
   if (!def) return key
@@ -772,14 +767,6 @@ const pricingBlockOf = (model: ModelRecord): { lines: PricingLine[]; cached: { s
   return { lines, cached }
 }
 // 列表毛利标签：售价与成本同为元/1k，同单位直减后折算为 /M（marginOf 返回元/M）
-const peakValleySummaryOf = (model: ModelRecord): { peak: string; valley: string } | null => {
-  const { lines } = pricingBlockOf(model)
-  if (!toBool(model.peak_valley_enabled)) return null
-  const peak = lines.find((l) => l.tone === 'peak')?.sell || ''
-  const valley = lines.find((l) => l.tone === 'valley')?.sell || ''
-  if (!peak && !valley) return null
-  return { peak, valley }
-}
 // 当前模型类型是否需要上下文长度配置
 const hasContextField = computed(() => !CONTEXT_LESS_MODEL_TYPES.includes(modelForm.value.model_type))
 // 切换模型类型时，自动调整 token 上限：切到无上下文类型时清零，切到有上下文类型且当前为 0 时恢复默认
