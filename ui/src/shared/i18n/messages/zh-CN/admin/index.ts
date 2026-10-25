@@ -2,14 +2,10 @@ import dashboard from './dashboard'
 import proactiveStats from './proactiveStats'
 import workflowsAdmin from './workflowsAdmin'
 import storeOps from './storeOps'
-import datasetsAdmin from './datasetsAdmin'
 import systemKnowledge from './systemKnowledge'
 import recycleBin from './recycleBin'
 import storage from './storage'
 import sandbox from './sandbox'
-import datasetDocuments from './datasetDocuments'
-import datasetDocumentImport from './datasetDocumentImport'
-import datasetSegments from './datasetSegments'
 import mcpAdmin from './mcpAdmin'
 import adminCli from './adminCli'
 import skillsAdmin from './skillsAdmin'
@@ -49,14 +45,10 @@ export default {
   proactiveStats,
   workflowsAdmin,
   storeOps,
-  datasetsAdmin,
   systemKnowledge,
   recycleBin,
   storage,
   sandbox,
-  datasetDocuments,
-  datasetDocumentImport,
-  datasetSegments,
   mcpAdmin,
   adminCli,
   skillsAdmin,
