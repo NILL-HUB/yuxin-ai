@@ -75,9 +75,12 @@
 ## 6. 去重与配额（P2）
 
 - 提案前用能力指纹检索相似 Agent：相似度 ≥0.9 时提案标记「建议改进既有」，
-  管理员可驳回或转为「改进提案」。
+  管理员可驳回或转为「改进提案」。**已落地 2026-10-25**：`build_capability_fingerprint`
+  + `capability_similarity`（capabilities 0.6 + task_types 0.4 加权 Jaccard），
+  结果写入 `similar_agents` 与 `draft_config.suggest_improve_existing`。
 - 配额：每用户每日提案上限（默认 3）、全局每日创建上限（默认 10），
-  复用 `AdminAgentBudgetGate` 的 Redis 计数模式。
+  复用 `AdminAgentBudgetGate` 的 Redis 计数模式。**未实现**：需先在
+  `global_control_config` 增加 `agent_creation` section 并接线，避免硬编码业务配置。
 - 相似度用现有 pgvector 基础设施（1536 维分表 + `<=>`）。
 
 ## 7. 分期
@@ -88,7 +91,7 @@
 | P1-B | 平台级草稿读取/编辑 + `create_platform_app_for_admin` / `create_and_publish_platform_agent` | 已落地（2026-10-25） |
 | P1-C | `agent_creation_proposal` 表 + admin 审批 + 自动创建发布（`POST /admin/agent-proposals/<id>/approve`） | 已落地（2026-10-25） |
 | P1-D | `task_episode.agent_ids` + `agent_health` 门禁 + `POST /admin/apps/<id>/evolve` 自动发布（版本回滚复用既有发布版本） | 已落地（2026-10-25） |
-| P2 | 能力指纹去重、配额、回归集 | 待实施 |
+| P2 | 能力指纹去重（已落地 2026-10-25）；配额、回归集待实施 |
 
 ## 8. 风险与护栏
 
