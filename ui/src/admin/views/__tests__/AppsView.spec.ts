@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   modalWarning: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-apps', () => ({
+vi.mock('@/admin/services/admin-apps', () => ({
   listAdminApps: mocks.listAdminApps,
   updateAdminAppBasicInfo: mocks.updateAdminAppBasicInfo,
   updateAdminAppMetadata: mocks.updateAdminAppMetadata,

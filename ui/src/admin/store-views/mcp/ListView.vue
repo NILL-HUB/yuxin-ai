@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
-import CardGridSkeleton from '@/shared/components/skeletons/CardGridSkeleton.vue'
+import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 import { getErrorMessage } from '@/shared/utils/error'
 import {
@@ -14,7 +14,7 @@ import {
 import { publishAdminMcp, unpublishAdminMcp } from '@/shared/services/admin-mcp'
 import { useAdminStore } from '@/shared/stores/admin'
 import type { McpCategory, McpProvider } from '@/shared/models/mcp'
-import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/shared/utils/store-display'
+import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/admin/utils/store-display'
 
 const props = withDefaults(
   defineProps<{

@@ -6,7 +6,7 @@ import AppButton from '@/shared/components/AppButton.vue'
 import AppCard from '@/shared/components/AppCard.vue'
 import AppTag from '@/shared/components/AppTag.vue'
 import { formatBytes } from '@/shared/utils/format-bytes'
-import type { AdminStorageUsageSummary } from '@/shared/models/admin-storage'
+import type { AdminStorageUsageSummary } from '@/admin/models/admin-storage'
 
 const props = withDefaults(
   defineProps<{

@@ -15,7 +15,7 @@ import {
   useDeleteDebugConversation,
   useGetDebugConversationMessagesWithPage,
   useStopDebugChat,
-} from '@/shared/hooks/use-app'
+} from '@/admin/hooks/use-app'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { uploadImage } from '@/shared/services/upload-file'
 import { postToolConfirmationConfirm, postToolConfirmationCancel } from '@/shared/services/tool-confirmation'

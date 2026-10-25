@@ -11,7 +11,7 @@ import {
   type PublicAIFeature,
   type AvailableModel,
   type BatchBindResult,
-} from '@/shared/services/admin-public-ai-feature'
+} from '@/admin/services/admin-public-ai-feature'
 import { getErrorMessage } from '@/shared/utils/error'
 
 const { t } = useI18n()

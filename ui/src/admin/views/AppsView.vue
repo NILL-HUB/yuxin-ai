@@ -13,7 +13,7 @@ import {
   importAdminApp,
   listAdminApps,
   updateAdminAppBasicInfo,
-} from '@/shared/services/admin-apps'
+} from '@/admin/services/admin-apps'
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import { useAdminStore } from '@/shared/stores/admin'
 import { getErrorMessage } from '@/shared/utils/error'

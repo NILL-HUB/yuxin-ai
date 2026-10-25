@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-dashboard', () => ({
+vi.mock('@/admin/services/admin-dashboard', () => ({
   getAdminDashboardSummary: mocks.getAdminDashboardSummary,
 }))
 

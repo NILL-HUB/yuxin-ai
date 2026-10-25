@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { semanticLabel } from '@/shared/utils/semantic-labels'
-import type { PolicyChangePreview } from '@/shared/services/admin-routing-quality-suggestion'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
+import type { PolicyChangePreview } from '@/admin/services/admin-routing-quality-suggestion'
 
 const props = defineProps<{
   visible: boolean

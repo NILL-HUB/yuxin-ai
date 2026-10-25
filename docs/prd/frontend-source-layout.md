@@ -10,8 +10,8 @@
 
 | 目录 | 归属 | 内容 | 文件数 |
 |---|---|---|---|
-| `shared/` | 多端共用 | `components/` `services/` `models/` `hooks/` `stores/` `utils/` `composables/` `config/` `theme/` `i18n/` `types/` `views/` `assets/` `plugins/` `test/`，以及**被两端复用的编辑器**：`workflow-editor/`（工作流画布） | 576 |
-| `admin/` | 管理端 | `views/` `layouts/` `components/` `hooks/` `models/` `services/` `composables/` `app-editor/` `store-views/` | 163 |
+| `shared/` | 多端共用 | `components/` `services/` `models/` `hooks/` `stores/` `utils/` `composables/` `config/` `theme/` `i18n/` `types/` `views/` `assets/` `plugins/` `test/`，以及**被两端复用的编辑器**：`workflow-editor/`（工作流画布） | 488 |
+| `admin/` | 管理端 | `views/` `layouts/` `components/` `hooks/` `models/` `services/` `composables/` `app-editor/` `store-views/` | 251 |
 | `user/` | 用户端（Web；桌面端复用同一份构建） | `views/`（space/store/pages/auth/openapi/membership/web-apps/home/errors/settings/studio）、`layouts/`，以及 user 专属的 `components/` `hooks/` `services/` `stores/` | 123 |
 | `mobile/` | 移动端壳 | 移动端专属页面与 `use-mobile-shell` | 11 |
 | `router/` | 端路由聚合 | 唯一允许同时 import 三端的模块 | 2 |
@@ -95,7 +95,7 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | 阶段 1 | 四块物理分区（943 文件）、共享编辑器上移、ESLint 分层守卫、测试硬编码路径与 setup 路径同步 | **已完成（2026-10-25）** |
-| 阶段 2 | `app-editor` 与 11 个 admin 专属模块归位 `admin/`；27 个 user 专属业务模块归位 `user/`；`useUpdateDraftAppConfig` 拆分并删除路由判断；`GovernanceModeBanner` 迁入 admin；`store-views` 随用户端商店下线归入 admin；admin 上下文判断收敛到 `shared/utils/realm.ts`；lint 存量清零 | **已完成（2026-10-25）** |
+| 阶段 2 | `app-editor` 与 11 个 admin 专属模块归位 `admin/`；27 个 user 专属业务模块归位 `user/`；`useUpdateDraftAppConfig` 拆分并删除路由判断；`GovernanceModeBanner` 迁入 admin；`store-views` 随用户端商店下线归入 admin；admin 上下文判断收敛到 `shared/utils/realm.ts`；lint 存量清零；复核时按固定点迭代把 77 个「只被 admin 可达」的模块二次归入 admin（含 admin-* services/models、config-editors、use-app 等） | **已完成（2026-10-25）** |
 | 阶段 3 | 桌面构建排除 `admin/`（25 个 chunk → 0）；nginx `/admin` 与 `/api/admin/` 网络白名单 | **已完成（2026-10-25）** |
 
 阶段 1–3 验证结果：`vue-tsc --build --force` 通过、`vitest run` 187 文件 / 974 用例全绿、`vite build` 成功、桌面构建 0 个 Admin chunk、`eslint src` 分层违规 0。

@@ -8,8 +8,8 @@ import {
   listSandboxConfigs,
   probeSandbox,
   updateSandboxConfig,
-} from '@/shared/services/admin-sandbox'
-import type { SandboxCapabilityOverview, SandboxConfigItem } from '@/shared/models/admin-sandbox'
+} from '@/admin/services/admin-sandbox'
+import type { SandboxCapabilityOverview, SandboxConfigItem } from '@/admin/models/admin-sandbox'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppTag from '@/shared/components/AppTag.vue'

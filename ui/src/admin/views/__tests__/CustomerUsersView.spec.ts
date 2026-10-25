@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-customer-users', () => ({
+vi.mock('@/admin/services/admin-customer-users', () => ({
   listCustomerUsers: mocks.listCustomerUsers,
   disableCustomerUser: mocks.disableCustomerUser,
   enableCustomerUser: mocks.enableCustomerUser,

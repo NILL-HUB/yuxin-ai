@@ -8,11 +8,11 @@ import {
   listAdminApps,
   updateAdminAppMetadata,
   type AdminAppRecord,
-} from '@/shared/services/admin-apps'
+} from '@/admin/services/admin-apps'
 import {
   listSubPoolDefinitions,
   type SubPoolDefinition,
-} from '@/shared/services/sub-pool-definition'
+} from '@/admin/services/sub-pool-definition'
 import type { AgentMetadata } from '@/shared/models/app'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'

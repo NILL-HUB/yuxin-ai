@@ -6,15 +6,15 @@ import {
   getCostStatsByDimension,
   getCostStatsOverview,
   getCostStatsTimeseries,
-} from '@/shared/services/admin-cost-stats'
+} from '@/admin/services/admin-cost-stats'
 import type {
   CostStatsByDimension,
   CostStatsOverview,
   CostStatsTimeseries,
-} from '@/shared/models/admin-cost-stats'
+} from '@/admin/models/admin-cost-stats'
 import { getErrorMessage } from '@/shared/utils/error'
-import { semanticLabel } from '@/shared/utils/semantic-labels'
-import AiDataTable from '@/shared/components/ai-chat-ui/AiDataTable.vue'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
+import AiDataTable from '@/admin/components/ai-chat-ui/AiDataTable.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 

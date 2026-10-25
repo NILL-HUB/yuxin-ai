@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useGetDraftAppConfig } from '@/shared/hooks/use-app'
+import { useGetDraftAppConfig } from '@/admin/hooks/use-app'
 import { isAdminRoute } from '@/shared/utils/realm'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -9,8 +9,8 @@ import {
   getAdminApp,
   getAdminAppDraftConfig,
   regenerateAdminAppIcon,
-} from '@/shared/services/admin-apps'
-import type { AdminAppRecord } from '@/shared/services/admin-apps'
+} from '@/admin/services/admin-apps'
+import type { AdminAppRecord } from '@/admin/services/admin-apps'
 import type { DraftAppConfigForm } from '@/shared/models/app'
 import { getErrorMessage } from '@/shared/utils/error'
 import AgentAppAbility from '@/admin/app-editor/components/AgentAppAbility.vue'

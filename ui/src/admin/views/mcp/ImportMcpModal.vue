@@ -3,8 +3,8 @@ import { ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
-import KeyValueEditor from '@/shared/components/config-editors/KeyValueEditor.vue'
-import type { KeyValueItem } from '@/shared/components/config-editors/types'
+import KeyValueEditor from '@/admin/components/config-editors/KeyValueEditor.vue'
+import type { KeyValueItem } from '@/admin/components/config-editors/types'
 import {
   importAdminMcpJson,
   importAdminMcpJsonConfig,

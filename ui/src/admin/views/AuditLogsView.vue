@@ -8,9 +8,9 @@ import {
   listAuditLogs,
   type AuditLog,
   type AuditLogOverviewData,
-} from '@/shared/services/admin-audit-logs'
+} from '@/admin/services/admin-audit-logs'
 import { getErrorMessage } from '@/shared/utils/error'
-import { semanticLabel } from '@/shared/utils/semantic-labels'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 

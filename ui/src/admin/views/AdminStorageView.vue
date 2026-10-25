@@ -13,12 +13,12 @@ import {
   listStorageMigrationFiles,
   runStorageMigration,
   updateStorageConfig,
-} from '@/shared/services/admin-storage'
+} from '@/admin/services/admin-storage'
 import type {
   AdminStorageUsageSummary,
   StorageConfigItem,
   StorageMigrationFile,
-} from '@/shared/models/admin-storage'
+} from '@/admin/models/admin-storage'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'

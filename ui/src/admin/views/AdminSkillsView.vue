@@ -4,7 +4,7 @@ import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { apiPrefix } from '@/shared/config'
-import CardGridSkeleton from '@/shared/components/skeletons/CardGridSkeleton.vue'
+import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
 import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -22,7 +22,7 @@ import {
   syncAdminSkill,
   type SkillVersion,
 } from '@/shared/services/admin-skills'
-import { getSkillCategoryDisplayName } from '@/shared/utils/store-display'
+import { getSkillCategoryDisplayName } from '@/admin/utils/store-display'
 import { resolveSkillSyncDescriptor, resolveSkillSyncNotice } from '@/shared/utils/admin-skill-sync'
 import CreateOrUpdateSkillModal from './skills/CreateOrUpdateSkillModal.vue'
 import ImportCatalogSkillModal from './skills/ImportCatalogSkillModal.vue'

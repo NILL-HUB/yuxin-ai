@@ -9,8 +9,8 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import type { EChartsOption } from 'echarts'
 import moment from 'moment'
-import { useGetAdminAppAnalysis } from '@/shared/hooks/use-admin-analysis'
-import OverviewIndicator from '@/shared/components/OverviewIndicator.vue'
+import { useGetAdminAppAnalysis } from '@/admin/hooks/use-admin-analysis'
+import OverviewIndicator from '@/admin/components/OverviewIndicator.vue'
 
 use([GridComponent, LineChart, CanvasRenderer, TooltipComponent])
 

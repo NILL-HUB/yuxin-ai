@@ -6,12 +6,12 @@ import { useAdminStore } from '@/shared/stores/admin'
 import type {
   AdminOrchestrationFlag,
   AdminOrchestrationReleaseCheck,
-} from '@/shared/models/admin-orchestration-flag'
+} from '@/admin/models/admin-orchestration-flag'
 import {
   getAdminOrchestrationReleaseCheck,
   listAdminOrchestrationFlags,
   updateAdminOrchestrationFlag,
-} from '@/shared/services/admin-orchestration-flags'
+} from '@/admin/services/admin-orchestration-flags'
 import { getErrorMessage } from '@/shared/utils/error'
 
 const { t } = useI18n()

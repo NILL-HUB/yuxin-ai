@@ -9,7 +9,7 @@ import {
   purgeRecycleBinItem,
   restoreRecycleBinItem,
   type RecycleBinOverviewData,
-} from '@/shared/services/admin-recycle-bin'
+} from '@/admin/services/admin-recycle-bin'
 import type { RecycleBinItem } from '@/shared/models/recycle-bin'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'

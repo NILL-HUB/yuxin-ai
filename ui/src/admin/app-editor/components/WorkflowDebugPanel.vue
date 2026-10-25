@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { formatDuration } from '@/shared/utils/duration'
-import { useDebugWorkflowApp } from '@/shared/hooks/use-app'
+import { useDebugWorkflowApp } from '@/admin/hooks/use-app'
 
 // 1.组件类型定义
 type NodeExecState = {

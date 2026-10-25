@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AdminSmsConfigView from '@/admin/views/AdminSmsConfigView.vue'
-import type { SmsConfigPayload } from '@/shared/services/admin-message-config'
+import type { SmsConfigPayload } from '@/admin/services/admin-message-config'
 
 type SmsConfigVm = {
   form: SmsConfigPayload
@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   messageWarning: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-message-config', () => ({
+vi.mock('@/admin/services/admin-message-config', () => ({
   getMailConfig: vi.fn(),
   saveMailConfig: vi.fn(),
   testMailSend: vi.fn(),

@@ -10,7 +10,7 @@ import {
   updateRole,
   type Permission,
   type Role,
-} from '@/shared/services/admin-roles'
+} from '@/admin/services/admin-roles'
 import { getErrorMessage } from '@/shared/utils/error'
 
 const { t } = useI18n()

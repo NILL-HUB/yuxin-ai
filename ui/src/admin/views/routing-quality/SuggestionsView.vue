@@ -13,9 +13,9 @@ import {
   type PolicyChangeDraft,
   type PolicyChangePreview,
   type Suggestion,
-} from '@/shared/services/admin-routing-quality-suggestion'
+} from '@/admin/services/admin-routing-quality-suggestion'
 import { getErrorMessage } from '@/shared/utils/error'
-import { isUuidLike, semanticLabel, truncateId } from '@/shared/utils/semantic-labels'
+import { isUuidLike, semanticLabel, truncateId } from '@/admin/utils/semantic-labels'
 import PolicyChangePreviewModal from './PolicyChangePreviewModal.vue'
 
 const { t } = useI18n()

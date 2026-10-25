@@ -3,14 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { apiPrefix } from '@/shared/config'
-import CardGridSkeleton from '@/shared/components/skeletons/CardGridSkeleton.vue'
+import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
 import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
 import { getErrorMessage } from '@/shared/utils/error'
 import 'github-markdown-css/github-markdown-light.css'
 import { getSkillCategories, getSkill, getSkillsWithPage } from '@/shared/services/skill'
 import type { SkillCategory, SkillPackage } from '@/shared/models/skill'
-import { getSkillCategoryDisplayName } from '@/shared/utils/store-display'
+import { getSkillCategoryDisplayName } from '@/admin/utils/store-display'
 
 const { t, locale } = useI18n()
 const props = withDefaults(

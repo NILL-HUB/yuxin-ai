@@ -12,7 +12,7 @@ import {
   listRedeemCodeBatches,
   listRedeemCodes,
   setPlanStatus,
-} from '@/shared/services/admin-billing'
+} from '@/admin/services/admin-billing'
 import { type GeneratedRedeemCode, type Plan, type RedeemCodeBatch, type RedeemCodeRecord } from '@/shared/models/billing'
 import { getErrorMessage } from '@/shared/utils/error'
 import AppPagination from '@/shared/components/AppPagination.vue'

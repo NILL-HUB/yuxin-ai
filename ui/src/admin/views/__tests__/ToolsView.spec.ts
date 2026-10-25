@@ -31,7 +31,7 @@ vi.mock('@/shared/hooks/use-builtin-tool', () => ({
   useValidateOpenAPISchema: () => ({ handleValidateOpenAPISchema: vi.fn() }),
 }))
 
-vi.mock('@/shared/hooks/use-admin-builtin-tool', () => ({
+vi.mock('@/admin/hooks/use-admin-builtin-tool', () => ({
   useGetAdminBuiltinTools: () => ({
     loading: { value: false },
     builtin_tools: { value: [] },

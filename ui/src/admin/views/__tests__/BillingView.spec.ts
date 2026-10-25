@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-billing', () => ({
+vi.mock('@/admin/services/admin-billing', () => ({
   listPlans: mocks.listPlans,
   setPlanStatus: mocks.setPlanStatus,
   generateRedeemCodes: mocks.generateRedeemCodes,

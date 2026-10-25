@@ -8,12 +8,12 @@ import type { McpBinding, McpToolSnapshot } from '@/shared/models/app'
 import { useI18n } from 'vue-i18n'
 import McpMarketplacePickerModal from './McpMarketplacePickerModal.vue'
 import { resolveMcpBindingStatus } from './mcp-status'
-import KeyValueEditor from '@/shared/components/config-editors/KeyValueEditor.vue'
-import OrderedArgListEditor from '@/shared/components/config-editors/OrderedArgListEditor.vue'
-import TagListEditor from '@/shared/components/config-editors/TagListEditor.vue'
-import ToolSchemaBuilder from '@/shared/components/config-editors/ToolSchemaBuilder.vue'
-import McpTemplatePicker from '@/shared/components/config-editors/McpTemplatePicker.vue'
-import type { McpCliTemplate } from '@/shared/components/config-editors/types'
+import KeyValueEditor from '@/admin/components/config-editors/KeyValueEditor.vue'
+import OrderedArgListEditor from '@/admin/components/config-editors/OrderedArgListEditor.vue'
+import TagListEditor from '@/admin/components/config-editors/TagListEditor.vue'
+import ToolSchemaBuilder from '@/admin/components/config-editors/ToolSchemaBuilder.vue'
+import McpTemplatePicker from '@/admin/components/config-editors/McpTemplatePicker.vue'
+import type { McpCliTemplate } from '@/admin/components/config-editors/types'
 
 type McpBindingForm = McpBinding
 

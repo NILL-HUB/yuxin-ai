@@ -6,21 +6,21 @@ import type {
   AdminRoutingOptimizationSuggestion,
   AdminRoutingQualityGroup,
   AdminRoutingQualityMetrics,
-} from '@/shared/models/admin-routing-quality'
+} from '@/admin/models/admin-routing-quality'
 import {
   getAdminRoutingQualityMetrics,
   listAdminRoutingQualitySuggestions,
-} from '@/shared/services/admin-routing-quality'
+} from '@/admin/services/admin-routing-quality'
 import {
   acceptSuggestion,
   dismissSuggestion,
   previewPolicyChange,
   applyPolicyChange,
   type PolicyChangePreview,
-} from '@/shared/services/admin-routing-quality-suggestion'
+} from '@/admin/services/admin-routing-quality-suggestion'
 import PolicyChangePreviewModal from './routing-quality/PolicyChangePreviewModal.vue'
 import { getErrorMessage } from '@/shared/utils/error'
-import { isUuidLike, semanticHint, semanticLabel, truncateId } from '@/shared/utils/semantic-labels'
+import { isUuidLike, semanticHint, semanticLabel, truncateId } from '@/admin/utils/semantic-labels'
 import { formatMilliseconds } from '@/shared/utils/duration'
 
 const { t } = useI18n()

@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-routing-quality', () => ({
+vi.mock('@/admin/services/admin-routing-quality', () => ({
   getAdminRoutingQualityMetrics: mocks.getAdminRoutingQualityMetrics,
   listAdminRoutingQualitySuggestions: mocks.listAdminRoutingQualitySuggestions,
 }))

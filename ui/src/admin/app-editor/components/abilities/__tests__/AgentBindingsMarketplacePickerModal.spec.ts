@@ -19,11 +19,11 @@ vi.mock('@/shared/services/public-app', () => ({
   getPublicApps: (...args: unknown[]) => mocks.getPublicApps(...args),
 }))
 
-vi.mock('@/shared/services/admin-apps', () => ({
+vi.mock('@/admin/services/admin-apps', () => ({
   listAdminApps: (...args: unknown[]) => mocks.listAdminApps(...args),
 }))
 
-vi.mock('@/shared/hooks/use-app', () => ({}))
+vi.mock('@/admin/hooks/use-app', () => ({}))
 
 // useRealm 依赖 vue-router 的 useRoute，测试环境无 router，需 mock 为 space 上下文
 vi.mock('@/shared/hooks/use-realm', () => ({

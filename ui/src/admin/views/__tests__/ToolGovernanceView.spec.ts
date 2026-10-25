@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   modalWarning: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-tool-governance', () => ({
+vi.mock('@/admin/services/admin-tool-governance', () => ({
   listToolPolicies: mocks.listToolPolicies,
   getToolGovernanceStats: mocks.getToolGovernanceStats,
   getApprovalInsights: mocks.getApprovalInsights,
@@ -29,7 +29,7 @@ vi.mock('@/shared/services/admin-tool-governance', () => ({
   setToolPolicyStatus: mocks.setToolPolicyStatus,
   batchUpdateRisk: mocks.batchUpdateRisk,
 }))
-vi.mock('@/shared/services/sub-pool-definition', () => ({
+vi.mock('@/admin/services/sub-pool-definition', () => ({
   listSubPoolDefinitions: mocks.listSubPoolDefinitions,
 }))
 vi.mock('@/admin/components/GovernanceModeBanner.vue', () => ({

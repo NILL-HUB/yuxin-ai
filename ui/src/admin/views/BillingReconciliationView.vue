@@ -2,10 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
-import type { BillingReconciliation, MarginSummary, MarginSummaryItem } from '@/shared/models/billing-reconciliation'
-import { getMarginSummary, listReconciliations } from '@/shared/services/admin-billing-reconciliation'
+import type { BillingReconciliation, MarginSummary, MarginSummaryItem } from '@/admin/models/billing-reconciliation'
+import { getMarginSummary, listReconciliations } from '@/admin/services/admin-billing-reconciliation'
 import { getErrorMessage } from '@/shared/utils/error'
-import { semanticLabel } from '@/shared/utils/semantic-labels'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 
 const { t } = useI18n()
 

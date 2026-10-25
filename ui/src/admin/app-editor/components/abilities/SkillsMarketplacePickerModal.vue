@@ -8,7 +8,7 @@ import { listAdminSkills } from '@/shared/services/admin-skills'
 import { useRealm } from '@/shared/hooks/use-realm'
 import type { SkillBinding, SkillCategory, SkillPackage } from '@/shared/models/skill'
 import { useI18n } from 'vue-i18n'
-import { getStoreCategoryDisplayName } from '@/shared/utils/store-display'
+import { getStoreCategoryDisplayName } from '@/admin/utils/store-display'
 
 type PaginatorState = {
   total_page: number

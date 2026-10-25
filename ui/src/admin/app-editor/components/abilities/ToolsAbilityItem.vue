@@ -10,7 +10,7 @@ import { useGetBuiltinTool, useGetBuiltinTools, useGetCategories } from '@/share
 import { apiPrefix, typeMap } from '@/shared/config'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
-import { getStoreCategoryDisplayName } from '@/shared/utils/store-display'
+import { getStoreCategoryDisplayName } from '@/admin/utils/store-display'
 type ToolProvider = {
   id: string
   name: string

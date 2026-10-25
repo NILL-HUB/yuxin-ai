@@ -12,8 +12,8 @@ import {
   revokeAdminUserSessions,
   updateAdminUser,
   type AdminUser,
-} from '@/shared/services/admin-admin-users'
-import { listRoles, type Role } from '@/shared/services/admin-roles'
+} from '@/admin/services/admin-admin-users'
+import { listRoles, type Role } from '@/admin/services/admin-roles'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'

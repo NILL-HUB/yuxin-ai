@@ -19,7 +19,7 @@ import {
 } from '@/shared/services/admin-agents'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
-import { getAgentAvatarStyle, getAgentAvatarText, formatAgentTime } from '@/shared/utils/admin-agent-display'
+import { getAgentAvatarStyle, getAgentAvatarText, formatAgentTime } from '@/admin/utils/admin-agent-display'
 
 const { t } = useI18n()
 const router = useRouter()

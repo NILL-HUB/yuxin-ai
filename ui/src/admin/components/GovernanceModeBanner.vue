@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { listAdminOrchestrationFlags } from '@/shared/services/admin-orchestration-flags'
-import type { AdminOrchestrationFlag } from '@/shared/models/admin-orchestration-flag'
+import { listAdminOrchestrationFlags } from '@/admin/services/admin-orchestration-flags'
+import type { AdminOrchestrationFlag } from '@/admin/models/admin-orchestration-flag'
 
 const { t } = useI18n()
 

@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-orchestration-flags', () => ({
+vi.mock('@/admin/services/admin-orchestration-flags', () => ({
   listAdminOrchestrationFlags: mocks.listAdminOrchestrationFlags,
   getAdminOrchestrationReleaseCheck: mocks.getAdminOrchestrationReleaseCheck,
   updateAdminOrchestrationFlag: mocks.updateAdminOrchestrationFlag,

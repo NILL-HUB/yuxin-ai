@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 
 import AdminStorageUsageCard from '../AdminStorageUsageCard.vue'
-import type { AdminStorageUsageSummary } from '@/shared/models/admin-storage'
+import type { AdminStorageUsageSummary } from '@/admin/models/admin-storage'
 
 const summary: AdminStorageUsageSummary = {
   total_bytes: 2048,

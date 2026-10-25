@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useGetDebugConversationSummary, useUpdateDebugConversationSummary } from '@/shared/hooks/use-app'
+import { useGetDebugConversationSummary, useUpdateDebugConversationSummary } from '@/admin/hooks/use-app'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationVariableDrawer from './ConversationVariableDrawer.vue'

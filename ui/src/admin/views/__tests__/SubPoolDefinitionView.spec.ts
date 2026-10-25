@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   messageWarning: vi.fn(),
 }))
 
-vi.mock('@/shared/services/sub-pool-definition', () => ({
+vi.mock('@/admin/services/sub-pool-definition', () => ({
   listSubPoolDefinitions: mocks.listSubPoolDefinitions,
   createSubPoolDefinition: mocks.createSubPoolDefinition,
   updateSubPoolDefinition: mocks.updateSubPoolDefinition,

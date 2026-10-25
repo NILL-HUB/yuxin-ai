@@ -9,14 +9,14 @@ import {
   getRoutingLogTrend,
   listAdminRoutingLogs,
   updateRoutingLogSettings,
-} from '@/shared/services/admin-routing-logs'
-import { createAdminRoutingQualityFeedback } from '@/shared/services/admin-routing-quality'
+} from '@/admin/services/admin-routing-logs'
+import { createAdminRoutingQualityFeedback } from '@/admin/services/admin-routing-quality'
 import type {
   AdminRoutingLogRecord,
   RoutingLogDistributionItem,
   RoutingLogStatsOverview,
   RoutingLogTrendPoint,
-} from '@/shared/models/admin-routing-log'
+} from '@/admin/models/admin-routing-log'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampLong } from '@/shared/utils/time-formatter'
 import { formatMilliseconds } from '@/shared/utils/duration'
@@ -26,7 +26,7 @@ import {
   semanticHint,
   semanticLabel,
   truncateId,
-} from '@/shared/utils/semantic-labels'
+} from '@/admin/utils/semantic-labels'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 

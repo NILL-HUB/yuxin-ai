@@ -12,7 +12,7 @@ import {
 import { listAdminMcpProviders } from '@/shared/services/admin-mcp'
 import type { McpBinding, McpCategory, McpProvider } from '@/shared/models/mcp'
 import { useI18n } from 'vue-i18n'
-import { getStoreCategoryDisplayName } from '@/shared/utils/store-display'
+import { getStoreCategoryDisplayName } from '@/admin/utils/store-display'
 import { useRealm } from '@/shared/hooks/use-realm'
 
 type PaginatorState = {

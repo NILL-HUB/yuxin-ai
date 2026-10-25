@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   messageWarning: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-message-config', () => ({
+vi.mock('@/admin/services/admin-message-config', () => ({
   getMailConfig: mocks.getMailConfig,
   saveMailConfig: mocks.saveMailConfig,
   testMailSend: mocks.testMailSend,

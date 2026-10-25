@@ -3,7 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
-import { getMailConfig, saveMailConfig, testMailSend, type MailConfigPayload } from '@/shared/services/admin-message-config'
+import { getMailConfig, saveMailConfig, testMailSend, type MailConfigPayload } from '@/admin/services/admin-message-config'
 
 const { t } = useI18n()
 

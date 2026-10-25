@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 
-import { updateAdminAppDraftConfig } from '@/shared/services/admin-apps'
+import { updateAdminAppDraftConfig } from '@/admin/services/admin-apps'
 import type { UpdateDraftAppConfigRequest } from '@/shared/models/app'
 import { getErrorMessage } from '@/shared/utils/error'
 import { i18n } from '@/shared/i18n'

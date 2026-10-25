@@ -10,7 +10,6 @@ import type {
   MemoryDigestResp,
   MemoryDetail,
   MemoryGraphData,
-  MemoryHealth,
   MemoryRetrieveReq,
   MemoryRetrieveResp,
   MemoryWriteReq,
@@ -95,6 +94,3 @@ export const listSkills = (userId: string) =>
     ...memoryAuth(),
   }).then((res) => res.data)
 
-// 健康检查
-export const getMemoryHealth = () =>
-  get<BaseResponse<MemoryHealth>>('/memory/health').then((res) => res.data)

@@ -3,17 +3,17 @@ import { onMounted, reactive, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
-import { getAdminProactiveStats, type AdminProactiveStats } from '@/shared/services/admin-proactive-stats'
+import { getAdminProactiveStats, type AdminProactiveStats } from '@/admin/services/admin-proactive-stats'
 import {
   getGlobalControlConfigs,
   saveGlobalControlSection,
-} from '@/shared/services/admin-global-control-config'
+} from '@/admin/services/admin-global-control-config'
 import {
   checkDesktopUpdate,
   getDesktopClientConfig,
   saveDesktopClientConfig,
   type DesktopUpdateCheckResult,
-} from '@/shared/services/admin-desktop-client-config'
+} from '@/admin/services/admin-desktop-client-config'
 
 const { t } = useI18n()
 

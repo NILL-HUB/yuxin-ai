@@ -3,9 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { Message, type FileItem, type ValidatedError, Form } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { apiPrefix } from '@/shared/config'
-import { useGenerateAdminIconPreview, useValidateAdminOpenAPISchema } from '@/shared/hooks/use-admin-tool'
-import { useAdminUploadImage } from '@/shared/hooks/use-admin-upload-file'
-import { useGetAdminBuiltinTools, useGetAdminCategories } from '@/shared/hooks/use-admin-builtin-tool'
+import { useGenerateAdminIconPreview, useValidateAdminOpenAPISchema } from '@/admin/hooks/use-admin-tool'
+import { useAdminUploadImage } from '@/admin/hooks/use-admin-upload-file'
+import { useGetAdminBuiltinTools, useGetAdminCategories } from '@/admin/hooks/use-admin-builtin-tool'
 import {
   createAdminApiTool,
   deleteAdminApiTool,
@@ -26,8 +26,8 @@ import { formatTimestampShort } from '@/shared/utils/time-formatter'
 import IconUploadGenerator from '@/shared/components/IconUploadGenerator.vue'
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
-import CardGridSkeleton from '@/shared/components/skeletons/CardGridSkeleton.vue'
-import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/shared/utils/store-display'
+import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
+import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/admin/utils/store-display'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 

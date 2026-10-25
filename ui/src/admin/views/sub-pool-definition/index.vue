@@ -12,9 +12,9 @@ import {
   updateSubPoolDefinition,
   type SubPoolDefinition,
   type SubPoolType,
-} from '@/shared/services/sub-pool-definition'
+} from '@/admin/services/sub-pool-definition'
 import { getErrorMessage } from '@/shared/utils/error'
-import { getAgentAvatarStyle, getAgentAvatarText } from '@/shared/utils/admin-agent-display'
+import { getAgentAvatarStyle, getAgentAvatarText } from '@/admin/utils/admin-agent-display'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 

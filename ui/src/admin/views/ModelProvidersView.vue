@@ -8,7 +8,7 @@ import {
   listModelProviders,
   setModelProviderStatus,
   updateModelProvider,
-} from '@/shared/services/admin-model-providers'
+} from '@/admin/services/admin-model-providers'
 import { getErrorMessage } from '@/shared/utils/error'
 
 type ProviderRecord = {

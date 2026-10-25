@@ -117,7 +117,7 @@ import {
   type PushConfigPayload,
   type PushProvider,
   type PushTestResult,
-} from '@/shared/services/admin-push-config'
+} from '@/admin/services/admin-push-config'
 
 const { t } = useI18n()
 

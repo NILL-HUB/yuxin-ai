@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-sandbox', () => ({
+vi.mock('@/admin/services/admin-sandbox', () => ({
   getSandboxOverview: mocks.getSandboxOverview,
   listSandboxConfigs: mocks.listSandboxConfigs,
   updateSandboxConfig: mocks.updateSandboxConfig,

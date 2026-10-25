@@ -9,7 +9,7 @@ import {
   type CliProvider,
   type CliProviderPayload,
   type CliToolSpec,
-} from '@/shared/services/admin-cli'
+} from '@/admin/services/admin-cli'
 
 const props = defineProps<{
   visible: boolean

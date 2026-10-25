@@ -11,12 +11,12 @@ import {
   listToolPolicies,
   setToolPolicyStatus,
   updateToolPolicy,
-} from '@/shared/services/admin-tool-governance'
+} from '@/admin/services/admin-tool-governance'
 import { getErrorMessage } from '@/shared/utils/error'
-import { semanticLabel } from '@/shared/utils/semantic-labels'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 import GovernanceModeBanner from '@/admin/components/GovernanceModeBanner.vue'
 import { useAdminStore } from '@/shared/stores/admin'
-import { listSubPoolDefinitions, type SubPoolDefinition } from '@/shared/services/sub-pool-definition'
+import { listSubPoolDefinitions, type SubPoolDefinition } from '@/admin/services/sub-pool-definition'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 

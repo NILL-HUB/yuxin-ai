@@ -12,11 +12,11 @@ const mocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-apps', () => ({
+vi.mock('@/admin/services/admin-apps', () => ({
   listAdminApps: mocks.listAdminApps,
   updateAdminAppMetadata: mocks.updateAdminAppMetadata,
 }))
-vi.mock('@/shared/services/sub-pool-definition', () => ({
+vi.mock('@/admin/services/sub-pool-definition', () => ({
   listSubPoolDefinitions: mocks.listSubPoolDefinitions,
 }))
 vi.mock('@arco-design/web-vue', () => ({

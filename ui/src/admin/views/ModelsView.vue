@@ -16,11 +16,11 @@ import {
   setModelStatus,
   updateModel,
   updateTierPolicy,
-} from '@/shared/services/admin-model-pool'
-import { listProviderOptions } from '@/shared/services/admin-model-providers'
-import { suggestSellPrices } from '@/shared/services/admin-pricing-suggest'
+} from '@/admin/services/admin-model-pool'
+import { listProviderOptions } from '@/admin/services/admin-model-providers'
+import { suggestSellPrices } from '@/admin/services/admin-pricing-suggest'
 import { getErrorMessage } from '@/shared/utils/error'
-import { perKToPerM, perMToPerK } from '@/shared/utils/pricing-unit'
+import { perKToPerM, perMToPerK } from '@/admin/utils/pricing-unit'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 

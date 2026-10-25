@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import CreateOrUpdateCliModal from '@/admin/views/cli/CreateOrUpdateCliModal.vue'
-import type { CliProvider } from '@/shared/services/admin-cli'
+import type { CliProvider } from '@/admin/services/admin-cli'
 
 const mocks = vi.hoisted(() => ({
   createCliProvider: vi.fn(),
@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-cli', () => ({
+vi.mock('@/admin/services/admin-cli', () => ({
   createCliProvider: mocks.createCliProvider,
   updateCliProvider: mocks.updateCliProvider,
 }))

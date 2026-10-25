@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ModelsView from '@/admin/views/ModelsView.vue'
-import { createModel } from '@/shared/services/admin-model-pool'
+import { createModel } from '@/admin/services/admin-model-pool'
 
 const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),
@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   updateModel: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-model-pool', () => ({
+vi.mock('@/admin/services/admin-model-pool', () => ({
   listModels: mocks.listModels,
   listModelKeys: mocks.listModelKeys,
   listTierPolicies: mocks.listTierPolicies,
@@ -32,15 +32,15 @@ vi.mock('@/shared/services/admin-model-pool', () => ({
   deleteTierPolicy: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-model-providers', () => ({
+vi.mock('@/admin/services/admin-model-providers', () => ({
   listProviderOptions: mocks.listProviderOptions,
 }))
 
-vi.mock('@/shared/services/admin-billing', () => ({
+vi.mock('@/admin/services/admin-billing', () => ({
   getBillingConfig: mocks.getBillingConfig,
 }))
 
-vi.mock('@/shared/services/admin-pricing-suggest', () => ({
+vi.mock('@/admin/services/admin-pricing-suggest', () => ({
   suggestSellPrices: mocks.suggestSellPrices,
 }))
 

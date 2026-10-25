@@ -10,9 +10,9 @@ import {
   listCustomerUsers,
   revokeCustomerUserSessions,
   updateCustomerUser,
-} from '@/shared/services/admin-customer-users'
+} from '@/admin/services/admin-customer-users'
 import { getErrorMessage } from '@/shared/utils/error'
-import { type CustomerUser, type CustomerUserStatus } from '@/shared/models/admin-customer-user'
+import { type CustomerUser, type CustomerUserStatus } from '@/admin/models/admin-customer-user'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'

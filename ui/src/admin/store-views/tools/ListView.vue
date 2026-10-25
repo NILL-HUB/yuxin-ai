@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { apiPrefix } from '@/shared/config'
 import { useGetBuiltinTools, useGetCategories } from '@/shared/hooks/use-builtin-tool'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
-import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/shared/utils/store-display'
+import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/admin/utils/store-display'
 
 const props = withDefaults(
   defineProps<{

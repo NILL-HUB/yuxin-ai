@@ -128,7 +128,7 @@ vi.mock('@/shared/hooks/use-ai', () => ({
   }),
 }))
 
-vi.mock('@/shared/hooks/use-app', async () => {
+vi.mock('@/admin/hooks/use-app', async () => {
   const { ref } = await import('vue')
 
   mocks.messages = ref<Record<string, unknown>[]>([])

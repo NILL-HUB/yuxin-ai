@@ -32,7 +32,7 @@ import {
 } from '@/shared/models/memory-confirmation'
 import { useAdminStore } from '@/shared/stores/admin'
 import { httpCode } from '@/shared/config'
-import { formatAgentTime } from '@/shared/utils/admin-agent-display'
+import { formatAgentTime } from '@/admin/utils/admin-agent-display'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 

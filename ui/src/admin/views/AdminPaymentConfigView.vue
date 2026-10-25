@@ -3,8 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useAdminStore } from '@/shared/stores/admin'
-import { listPaymentConfigs, setPaymentConfigEnabled, upsertPaymentConfig } from '@/shared/services/payment-config'
-import { type PaymentConfig } from '@/shared/models/payment-config'
+import { listPaymentConfigs, setPaymentConfigEnabled, upsertPaymentConfig } from '@/admin/services/payment-config'
+import { type PaymentConfig } from '@/admin/models/payment-config'
 import { getErrorMessage } from '@/shared/utils/error'
 
 const { t } = useI18n()

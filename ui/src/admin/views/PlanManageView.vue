@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useAdminStore } from '@/shared/stores/admin'
-import { createPlan, deletePlan, getBillingConfig, listPlans, setPlanStatus, updateBillingConfig, updatePlan } from '@/shared/services/admin-billing'
+import { createPlan, deletePlan, getBillingConfig, listPlans, setPlanStatus, updateBillingConfig, updatePlan } from '@/admin/services/admin-billing'
 import { type BillingConfig, type BillingStatus, type Plan, type PlanEntitlement, type PlanType } from '@/shared/models/billing'
 import { getErrorMessage } from '@/shared/utils/error'
 

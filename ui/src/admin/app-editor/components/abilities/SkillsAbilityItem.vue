@@ -10,7 +10,7 @@ import type { SkillBinding, SkillPackage } from '@/shared/models/skill'
 import { getSkill } from '@/shared/services/skill'
 import { getAdminSkill } from '@/shared/services/admin-skills'
 import { useI18n } from 'vue-i18n'
-import { getStoreCategoryDisplayName } from '@/shared/utils/store-display'
+import { getStoreCategoryDisplayName } from '@/admin/utils/store-display'
 import 'github-markdown-css/github-markdown-light.css'
 import SkillsMarketplacePickerModal from './SkillsMarketplacePickerModal.vue'
 

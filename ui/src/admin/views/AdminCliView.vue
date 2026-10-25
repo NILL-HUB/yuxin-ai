@@ -9,7 +9,7 @@ import {
   updateCliProvider,
   deleteCliProvider,
   type CliProvider,
-} from '@/shared/services/admin-cli'
+} from '@/admin/services/admin-cli'
 import CreateOrUpdateCliModal from '@/admin/views/cli/CreateOrUpdateCliModal.vue'
 
 const { t } = useI18n()

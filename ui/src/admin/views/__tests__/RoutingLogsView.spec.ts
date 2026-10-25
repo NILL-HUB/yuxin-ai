@@ -12,14 +12,14 @@ const mocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-routing-logs', () => ({
+vi.mock('@/admin/services/admin-routing-logs', () => ({
   listAdminRoutingLogs: mocks.listAdminRoutingLogs,
   getRoutingLogStats: mocks.getRoutingLogStats,
   getRoutingLogTrend: mocks.getRoutingLogTrend,
   getRoutingLogDistribution: mocks.getRoutingLogDistribution,
 }))
 
-vi.mock('@/shared/services/admin-routing-quality', () => ({
+vi.mock('@/admin/services/admin-routing-quality', () => ({
   createAdminRoutingQualityFeedback: mocks.createAdminRoutingQualityFeedback,
 }))
 

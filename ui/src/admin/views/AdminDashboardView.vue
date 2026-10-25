@@ -3,13 +3,13 @@ import { computed, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useAdminStore } from '@/shared/stores/admin'
-import type { AdminDashboardSummary } from '@/shared/services/admin-dashboard'
-import { getAdminDashboardSummary } from '@/shared/services/admin-dashboard'
+import type { AdminDashboardSummary } from '@/admin/services/admin-dashboard'
+import { getAdminDashboardSummary } from '@/admin/services/admin-dashboard'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 import { formatMilliseconds } from '@/shared/utils/duration'
-import { semanticLabel } from '@/shared/utils/semantic-labels'
-import { buildTrendPolyline, toFiniteNumber } from '@/shared/utils/trend-polyline'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
+import { buildTrendPolyline, toFiniteNumber } from '@/admin/utils/trend-polyline'
 
 const { t } = useI18n()
 const adminStore = useAdminStore()

@@ -4,7 +4,7 @@ import { Message, type FileItem } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { del } from '@/shared/utils/request'
 import type { BaseResponse } from '@/shared/models/base'
-import CardGridSkeleton from '@/shared/components/skeletons/CardGridSkeleton.vue'
+import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -36,7 +36,7 @@ import {
   updatePromptTemplate,
   resetPromptTemplate,
   type PromptTemplateItem,
-} from '@/shared/services/admin-prompt-template'
+} from '@/admin/services/admin-prompt-template'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 

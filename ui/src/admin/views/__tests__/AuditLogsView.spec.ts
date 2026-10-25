@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-audit-logs', () => ({
+vi.mock('@/admin/services/admin-audit-logs', () => ({
   listAuditLogs: mocks.listAuditLogs,
   getAuditLogOverview: mocks.getAuditLogOverview,
 }))

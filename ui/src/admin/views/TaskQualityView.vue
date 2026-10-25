@@ -13,13 +13,13 @@ import type {
   AdminTaskQualityEpisode,
   AdminTaskQualityOverview,
   AdminTaskQualityTrendPoint,
-} from '@/shared/models/admin-quality-insight'
+} from '@/admin/models/admin-quality-insight'
 import {
   getAdminTaskQualityDistribution,
   getAdminTaskQualityOverview,
   getAdminTaskQualityTrend,
   listAdminTaskQualityEpisodes,
-} from '@/shared/services/admin-quality-insight'
+} from '@/admin/services/admin-quality-insight'
 
 const { t } = useI18n()
 

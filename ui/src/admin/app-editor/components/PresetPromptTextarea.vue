@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useUpdateDraftAppConfig } from '@/admin/hooks/use-update-draft-app-config'
-import MarkdownEditor from '@/shared/components/MarkdownEditor.vue'
-import PromptOptimizeTrigger from '@/shared/components/PromptOptimizeTrigger.vue'
+import MarkdownEditor from '@/admin/components/MarkdownEditor.vue'
+import PromptOptimizeTrigger from '@/admin/components/PromptOptimizeTrigger.vue'
 import { useI18n } from 'vue-i18n'
 
 // 1.定义自定义组件所需数据

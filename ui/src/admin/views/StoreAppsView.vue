@@ -7,7 +7,7 @@ import {
   offlineAdminApp,
   updateAdminAppIsPublic,
   type AdminAppRecord,
-} from '@/shared/services/admin-apps'
+} from '@/admin/services/admin-apps'
 import { useAdminStore } from '@/shared/stores/admin'
 import { getErrorMessage } from '@/shared/utils/error'
 import AppPagination from '@/shared/components/AppPagination.vue'

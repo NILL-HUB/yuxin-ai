@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/admin-billing-reconciliation', () => ({
+vi.mock('@/admin/services/admin-billing-reconciliation', () => ({
   listReconciliations: mocks.listReconciliations,
   getMarginSummary: mocks.getMarginSummary,
 }))

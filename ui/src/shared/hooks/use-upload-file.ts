@@ -1,6 +1,5 @@
 import { ref } from 'vue'
-import { uploadFile, uploadImage } from '@/shared/services/upload-file'
-import type { UploadFileResponse } from '@/shared/models/upload-file'
+import { uploadImage } from '@/shared/services/upload-file'
 
 export const useUploadImage = () => {
   // 1.定义hooks所需数据
@@ -20,31 +19,4 @@ export const useUploadImage = () => {
   }
 
   return { loading, image_url, handleUploadImage }
-}
-
-export const useUploadFile = () => {
-  // 1.定义hooks所需数据
-  const loading = ref(false)
-  const upload_file = ref<UploadFileResponse['data']>({} as UploadFileResponse['data'])
-
-  // 2.定义上传文件处理器
-  const handleUploadFile = async (file: File): Promise<UploadFileResponse | undefined> => {
-    try {
-      loading.value = true
-      console.log('[useUploadFile] Starting upload...')
-      const resp = await uploadFile(file)
-      console.log('[useUploadFile] Response received:', resp)
-      console.log('[useUploadFile] Response data:', resp.data)
-      upload_file.value = resp.data
-      console.log('[useUploadFile] upload_file.value set to:', upload_file.value)
-      return resp
-    } catch (error) {
-      console.error('[useUploadFile] Upload error:', error)
-      throw error
-    } finally {
-      loading.value = false
-    }
-  }
-
-  return { loading, upload_file, handleUploadFile }
 }

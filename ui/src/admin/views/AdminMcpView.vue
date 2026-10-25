@@ -17,15 +17,15 @@ import {
   syncAdminMcp,
   unpublishAdminMcp,
 } from '@/shared/services/admin-mcp'
-import { resolveMcpSyncDescriptor, resolveMcpSyncNotice } from '@/shared/utils/admin-mcp-sync'
+import { resolveMcpSyncDescriptor, resolveMcpSyncNotice } from '@/admin/utils/admin-mcp-sync'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
-import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/shared/utils/store-display'
+import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/admin/utils/store-display'
 import CreateOrUpdateMcpModal from '@/admin/components/CreateOrUpdateMcpModal.vue'
 import ImportMcpModal from '@/admin/views/mcp/ImportMcpModal.vue'
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
-import CardGridSkeleton from '@/shared/components/skeletons/CardGridSkeleton.vue'
+import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 
