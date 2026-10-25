@@ -47,7 +47,6 @@
 ## 调研与计划归档
 
 - [调研文档](research/)：外部项目调研（Hermes 等）与内部审计快照，结论供参考、不代表当前实现
-  - [**指挥官自建 Agent/应用/工作流可行性调研（2026-10-24）**](research/2026-10-24-agent-self-creation-feasibility.md)：三条链路实测断点——`create_app` 产出 draft 但 `/apps*` 对用户与管理员 JWT 全封禁、管理端无发布接口，草稿永不进指挥官候选；工作流草稿校验形同虚设且 `publish_workflow` 不检查 `is_debug_passed`，`tool_call_name` 无生成/跨账号唯一性；无能力指纹、无创建配额/扣费、`create_app` 失败不可见。结论：先修发布与校验地基，再走「提案制创建（草稿+审批）」，最后才谈自动发布；含 P0/P1 断链清单、风险表与 7 个待拍板决策点
   - [**Admin 治理面完整盘点与收敛方案（2026-10-24）**](research/2026-10-24-admin-governance-inventory.md)：按代码+数据库实测盘点 admin 10 组/45 项菜单与全部治理表/门禁；确认 4 处“配了不生效”（成本策略页写死表、工具治理审计读死表、工具治理 3 个死字段、Agent 池 enabled/health/cost 字段不参与路由）、5 层工具风险/确认重叠、85 个可授权权限中 80 个无执行体、17 个编排开关中仅 4 个全局生效；给出「治理中心 / 模型与路由 / Agent 与池」三平面收敛方案与「只读审计 → 草稿提案 → 低风险自治」的 Agent 治理路线
   - [**「看起来能用、实际未接线/未被消费」清查（2026-10-24）**](research/2026-10-24-dead-wiring-and-unconsumed-inventory.md)：按代码+数据库实测六类问题——6 个建议删除的后端零调用模块、16 个前端孤儿文件、6 组假面板/假开关（成本策略页空转、工具审计死表、工具治理 3 字段、工作流商店假上架、Agent 池双源、Studio 占位入口）、7 组无产品入口能力、3 组半成品链路（补全型应用/深度思考二阶段/工作流广场）、9 处死表死字段与数据残留（7 张旧知识库空表、`tool_invocation_audit` 0 写、`agent_metadata` 旧键、内置工具重复行、22 个未注册 feature key）；给出删除/接线/保留判据与分阶段计划
   - [**Agent 接入 QQ/微信/社媒平台技术路径调研（2026-10-23）**](research/2026-10-23-social-im-agent-integration-survey.md)：四条获取通道（官方 API / UI 自动化 / Hook 注入 / 协议逆向）的能力-风险光谱与具体限制数字；微信 2025-04-30 专项打击后 hook 生态**集体退潮**（WeChatFerry 归档、Gewechat 停维、wxauto4 停更）而 QQ 侧 NapCat/LLOneBot 仍活跃；社媒「自己点赞评论」实测 45 秒间隔仍 2–3 天封号；Agent 侧六个真问题（三层作用域 / 触发预算 / 流式适配 / 多模态 / 群聊注入 / 人格配置）；**2026-10-24 重大修正：微信个人号 1 对 1 已有官方通道 ClawBot（iLink，扫码绑定、24h 窗口/10 条额度/一号绑一 Bot），QQ 有免审核「龙虾 Bot 快速通道」**；**本仓库现状对照**——公众号被动回复与桌面端带登录态抓取方向正确，缺 QQ/企微消息通道与社媒写操作
@@ -78,7 +77,6 @@
   - [设备网关 P1 实施计划](superpowers/plans/2026-10-04-device-gateway-p1.md)：云端→设备常驻下行通道（`/device` 命名空间 + bridge_token 鉴权 + Redis 关联等待 + 设备 HTTP 回传 + `gateway_mode` 路由）；**服务端与桌面端已落地（2026-10-04，默认 off）**——真机冒烟与系统推送/审批挂起待后续
   - [系统推送接入（个推主/友盟辅）骨架计划](superpowers/plans/2026-10-04-push-channel-skeleton.md)：推送配置（单行 JSONB + 凭证加密掩码）、Provider 适配器与主备自动切换、令牌注册接口、调度结果事件接线；**服务端已落地（2026-10-04）**——移动端 SDK 与厂商资质并行推进
   - [审批中心与挂起-复活（阶段 1）计划](superpowers/plans/2026-10-04-approval-center-stage1.md)：创建即通知（WS+系统推送深链）、决议多端收起、到期兜底只取消不继续、`/approvals` 审批中心；**阶段 1 已落地（2026-10-04）**——阶段 2（Agent 真正挂起-复活）契约已预留，未实现
-  - [平台级 Agent 生命周期与自进化设计](superpowers/specs/2026-10-25-platform-agent-lifecycle.md)：Agent 归平台（`account_id=NULL`）、用户只使用；指挥官提案 → admin 审批 → 自动创建发布进入路由池；后续进化免审批但受质量门禁与版本回滚约束；P1-A 平台级发布已落地，P1-B/C/D 待实施
   - [用户侧统一文件中心（虚拟目录树）设计](superpowers/specs/2026-09-30-user-file-center-design.md)：用户可见的文件目录树管理面 + 可被 Agent 使用的 `file_center` 工具集（阶段 1 已落地；阶段 2 服务端已落地、桌面端 UI 与互传未做；阶段 3 外部云盘未实现——见 §10 落地状态）
   - [L2 全模态（说话人切分/OCR 块）实现计划](superpowers/plans/2026-09-24-kb-l2-omni-diarization.md)：未实现
   - [Qwen 多模态插件 + 助手 Omni 计划](superpowers/plans/2026-09-24-qwen-mm-plugins-assistant-omni.md)：未实现

@@ -351,37 +351,6 @@ UI 展示原则：
 
 **模型池「回退模型」已接线**：`model_pool_config.fallback_model_id` 从此真正被运行时消费——某模型无可用 Key 时先按它跳一跳（**单跳、防链环**）再走档位候选链；同时去掉选中模型后重复查询 Key 的一次冗余读（`LanguageModelService._select_pool_candidate`）。
 
-### 13.0.0 子代理执行身份（2026-10-24）
-
-**问题**：指挥官此前只能按 `agent_pool`（池名）派活——`TaskPlanItem.agent_id` 被赋成
-`task_id`（t1/t2）且执行侧从不消费，所有子任务都复用宿主主助手的 `AgentConfig`
-（system prompt / 工具 / 模型）。「选了哪个 Agent」不改变执行者。
-
-**现在的链路**：
-
-1. `_build_agent_summary()` 的每项带 `id`；`ConductorAgentTaskModel.agent_id` 让指挥官
-   能点名已发布 Agent（prompt 规则：**明确匹配才填，匹配不明确留空**——错误点名比不点名
-   更糟）；`ConductorPlanValidator` 只校验 UUID 格式，存在性由执行侧兜底。
-2. `to_task_plan()` 传递真实 `agent_id`；无值时回退 `task_id`（兼容旧消费方）。
-3. `SubAgentIdentityService.resolve(agent_id)`（单一权威）按
-   `status=published & is_public=true` 解析 App 的名称、描述、`preset_prompt`、
-   `agent_metadata.model_id/model_tier`；停用/未发布/解析失败返回 `None`。
-4. `MultiAgentExecutor` 经上层注入的 `subagent_identity_resolver` 解析身份，
-   `AgentTaskExecutor` 把角色段**追加**到 `preset_prompt`（不替换宿主 prompt——工具使用/
-   记忆/输出规范必须保留），模型按「指挥官三级意图 → Agent model_id → model_tier → 宿主」
-   回退；任务卡显示 Agent 名称。
-5. 无 identity 时行为与旧版完全一致（零回归）；工具仍由子任务自检索
-   （`AppConfig.tools` 的 builtin/api/mcp 结构不统一，过早白名单化会让子任务缺工具）。
-
-**组合能力（2026-10-24）**：`SubAgentIdentity.runtime_tools` 按 AppConfig 构建子代理的
-工具边界——复用 `AppRuntimeService.build_runtime_tools_for_config`，P0 只放开
-`tools`（builtin/api）+ `knowledge_base_ids` + `workflows`；MCP / skills / agent_bindings
-显式置空（MCP 需工具快照、skills 需 app 级上下文、agent_bindings 调用期递归建 Agent，
-留 P1 逐项放开）。解析走 `persist_changes=False`（无写库副作用）；依赖缺失或构建失败
-只降级为「无工具」，角色与模型不受影响。执行侧有工具时以它为严格边界（覆盖
-`agent_config.tools`，不再按 `item.tools` 过滤），为空回退子任务自检索。同一轮按
-`agent_id` 缓存，避免重复构建。
-
 ### 13.0.1 上下文装配与会话级检查点（2026-10-19 成本事故修复）
 
 **每轮发给模型的上下文由谁决定**：
@@ -755,16 +724,6 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
   非法枚举/解析失败/超时一律跳过；feature key `quality_attribution`（不计费），
   prompt `task_failure_attribution`。
 
-**管理端看板（2026-10-24）**：观测中心「路由质量」下新增「任务质量」页
-（`/admin/routing-quality/task-quality`），复用 `routing_quality:read` 权限：
-
-- `GET /admin/routing-quality/task-episodes/overview`：总量、终态分布、解决率、
-  未解决率、失败率、放弃率、工具失败率、负反馈率、平均耗时/工具调用
-- `GET .../trend?bucket=day|hour`、`GET .../distribution?dimension=outcome|attribution|task_category`
-- `GET /admin/routing-quality/task-episodes`：明细分页（只返回归一化任务指纹，截断 120）
-- `GET /admin/routing-quality/message-feedback`：反馈明细分页
-- 聚合走 SQL；时间窗归一复用 `RoutingLogService._normalize_window`。
-
 ### 15.2 管理员可见信息
 
 管理员可以查看：
@@ -928,7 +887,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 **第一人称叙述层（2026-10-23）**：卡片不再是唯一叙事，`ChatNarration.vue` 在卡片上方渲染一条口语化过程流，按 `narration.kind` 显示「思考 / 记忆 / 计划 / 执行 / 汇报 / 调整 / 分工 / 帮手」：
 
 - **思考**：`_llm_node` 每轮先发 `thought/running`（`partial=True`，只走 SSE），流结束发 `thought/success`；文本优先取模型对用户说的前言（如「让我先查一下…」），其次取含中文的 `reasoning_content`，并剔除代码块/JSON。没有前言/推理摘要时显示「我已经想清楚了」，保证纯问答也能看到一次思考收口。
-- **记忆**：`build_memory_progress_thought(memory_text=..., long_term_memory=...)` 从 `user_memory`/会话摘要抽取 1~2 条**已脱敏、截断**的 `memory_items`（跳过摘要标题/占位行，优先 bullet 偏好），前端说「我记得你之前提到过：…」。直答路径由 `DirectAnswerExecutor._memory_progress_sse` 在流首补发同一事件。
+- **记忆**：`build_memory_progress_thought(memory_text=..., long_term_memory=...)` 从 `user_memory`/会话摘要抽取 1~2 条**已脱敏、截断**的 `memory_items`（保持注入顺序、不再优先 bullet；跳过摘要标题/占位行与 `## 用户长期目标` 段），前端说「我记得你之前提到过：…」。外部资讯查询（新闻/天气/搜索）只召回与主题匹配的**画像偏好**（如「新闻要简洁三条、优先 AI、附深度解读」），不注入 episode/diary 与目标上下文；无主题命中时不产生该叙述。直答路径由 `DirectAnswerExecutor._memory_progress_sse` 在流首补发同一事件。
 - **计划/分工/帮手**：由 plan/dispatch/agent 事件自动派生；plan 步骤只在本轮 `todo` 真的更新时收尾（`todo_steps_updated`），记忆节点每轮开始清空 checkpoint 带回的 `todo_steps`，避免新问题重发旧计划卡。
 - **执行/汇报/调整**：工具 `running/success/error` 自动派生 `tool` 叙述；`summary` 为空时回退「已经处理好了」，失败时说明「这一步没成功，我换个办法继续」。工具参数/原始输出仍只在下方的 `ChatStepCard`/`ChatToolCallCard` 折叠区（技术面才展开）。
 - **确认/提问**：`tool_confirmation_required` / `memory_confirmation_required` 到达时，`chat-stream.ts` 追加一条 `kind=ask` 的合成叙述（工具确认通用文案、记忆确认带 `count`），与下方确认卡同屏；`ToolConfirmationCard` 默认展示「我准备这样做」+ 人话风险等级（低/中/高/敏感/危险），工具名与 JSON 参数收进「查看技术细节」，确认后同一字段改标「执行结果」。

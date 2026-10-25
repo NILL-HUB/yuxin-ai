@@ -556,48 +556,6 @@ Agent 池第一阶段复用现有 App：
 
 
 
-## 9Z. Agent/应用资产发布门禁与工作流工具名（2026-10-25）
-
-创建能力（指挥官自建 Agent/应用/工作流）的前置地基，先修发布与校验，不放开创建权限。
-
-**应用发布**
-
-- 唯一发布入口：`POST /admin/apps/<id>/publish`（`AppService.publish_draft_app_config_for_admin`），
-  复用 `publish_draft_app_config`，会真正创建 `AppConfig` 并写 `app_config_id`；
-  默认 **不** 分享到广场（`share_to_square=false`），发布与公开是两个动作；写 `app_publish` 审计。
-- 平台级应用（`account_id=NULL`）明确拒绝：管理端编辑链依赖归属账号，修复前不产生 500。
-- 禁止伪发布：`PATCH /admin/apps/<id>` 不能把 draft 直接改成 published（会产出无运行时配置的应用，
-  且可被分享到广场）；已发布的幂等更新与下架仍放行。
-- 用户端 `/apps*` 仍对用户与管理员 JWT 全封禁，`create_app` 产出的草稿目前只能由管理员发布。
-
-**工作流发布与工具名**
-
-- `publish_workflow` 要求 `is_debug_passed=True`：草稿保存刻意宽松（允许半成品），
-  发布必须经过 `debug_workflow` 的 `WorkflowConfig` 全量校验（唯一 start/end、可达、无环、引用前置）；
-  发布后保留调试标记，不再重置为 False。
-- 草稿节点映射补齐 `iteration` / `sub_workflow` / `intent_classifier`（此前保存即报不支持）。
-- `tool_call_name`：创建时为空则由工作流名生成（合法字符、同账号不重名、冲突加后缀）；
-  显式名做格式校验；更新时空值不覆盖。加载侧仍统一加 `wf_` 前缀。
-- `get_langchain_tools_by_workflow_ids` 按 `account_id` 过滤（含平台级 `NULL`），
-  子代理组合（`SubAgentIdentity.runtime_tools`）不会加载其他账号的工作流。
-
-**Agent 创建与进化（2026-10-25）**
-
-- 归属：Agent 是平台资产（`App.account_id=NULL`），用户只使用；创建与发布由管理员掌控。
-- 首建提案：`agent_creation_proposal`（迁移 `s3a4b5c6d7e8`）。指挥官写提案
-  （`create_proposal`，同需求 pending 去重）→ 管理员 `POST /admin/agent-proposals/<id>/approve`
-  → 单事务创建平台 App + 草稿 + 发布（`is_public=true`）+ 公共 Agent 注册同步；失败置 `failed`
-  并保留原因；驳回走 `/reject`。权限复用 `app:read/create/update`。
-  指挥官入口：`propose_agent_creation` 工具（非定时任务场景挂载），只在「同类垂类
-  任务反复失败且无合适 Agent」时写提案，返回「等待管理员审批」，不会直接创建。
-- 免审批进化：`POST /admin/apps/<id>/evolve`（`AppService.evolve_platform_agent`）。
-  仅平台级 + 已发布；字段白名单（prompt/模型/工具/知识库/工作流/agent_metadata）；
-  质量门禁按 `task_episode.agent_ids` 统计该 Agent 最近 14 天解决率/未解决率
-  （样本 ≥20 且解决率 <20% 或未解决率 >50% 时拒绝发布）；通过则自动发布并写
-  `agent_evolution_published/blocked` 审计，版本可回滚。
-- 已知限制：门禁基线目前是固定阈值（P2 改为前后窗口对比）；能力指纹去重、
-  提案/创建配额、回归集未实现。
-
 ## 9A. 工具获取架构：预挂载核心集 + 能力域目录 + 按需挂载（2026-10-11）
 
 **要解决的问题**：工具池每轮只把极少数工具挂进提示词（`cost_policy.max_tool_count`：
