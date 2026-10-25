@@ -42,6 +42,8 @@ class AdminUser(Base):
     name = Column(String(255), nullable=False, server_default=text("''::character varying"))
     email = Column(String(255), nullable=True, server_default=text("''::character varying"))
     avatar = Column(String(255), nullable=False, server_default=text("''::character varying"))
+    # 管理员主题（跨设备跟随）：与前端 ThemeId / internal/core/theme.py 白名单一致
+    theme = Column(String(32), nullable=True)
     password = Column(String(255), nullable=True, server_default=text("''::character varying"))
     password_salt = Column(String(255), nullable=True, server_default=text("''::character varying"))
     # 密码哈希格式版本：1=PBKDF2 10k 迭代（历史），2=PBKDF2 600k 迭代（当前）

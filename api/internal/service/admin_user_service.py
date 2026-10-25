@@ -7,6 +7,7 @@ from uuid import UUID
 
 from internal.exception import FailException, NotFoundException, UnauthorizedException
 from internal.core.rbac import SUPER_ADMIN_ROLE_CODE, all_permission_codes
+from internal.core.theme import ACCOUNT_THEME_IDS, DEFAULT_THEME
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
 from internal.model.admin import AdminSession, AdminUser, AdminUserRole, Permission, Role, RolePermission
@@ -244,6 +245,20 @@ class AdminUserService:
         admin_user.password_salt = base64.b64encode(salt).decode()
         admin_user.password_version = PASSWORD_HASH_VERSION_CURRENT
         self.session.commit()
+
+    def set_own_theme(self, admin_user_id, theme: str) -> str:
+        """更新管理员主题（跨设备跟随）。白名单与用户端账号主题共用同一份常量。"""
+        normalized = str(theme or "").strip()
+        if normalized not in ACCOUNT_THEME_IDS:
+            raise FailException("不支持的主题")
+        admin_user = (
+            self.session.query(AdminUser).filter(AdminUser.id == admin_user_id).one_or_none()
+        )
+        if admin_user is None or not admin_user.is_active:
+            raise UnauthorizedException("管理员账号不存在或已被禁用")
+        admin_user.theme = normalized
+        self.session.commit()
+        return normalized
 
     def change_own_password(self, admin_user_id, *, current_password: str, new_password: str) -> dict[str, object]:
         admin_user = self.session.query(AdminUser).filter(AdminUser.id == admin_user_id).one_or_none()
@@ -812,6 +827,8 @@ class AdminUserService:
         result["account_id"] = str(account_id) if account_id else None
         result["roles"] = self._get_role_codes(admin_user.id)
         result["permissions"] = self._get_permission_codes(result["roles"])
+        # 管理员主题跨设备跟随（未设置过时回退默认）
+        result["theme"] = getattr(admin_user, "theme", None) or DEFAULT_THEME
         return result
 
     def _is_admin_online(self, admin_user_id: UUID) -> bool:

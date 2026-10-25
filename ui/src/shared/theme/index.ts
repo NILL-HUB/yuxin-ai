@@ -126,6 +126,14 @@ export function setThemeForScope(
   if (!isThemeId(next)) return
   getThemeRef(scope).value = next
   storage.set(THEME_STORAGE_KEYS[scope], next)
+  if (scope === 'admin' && options.syncRemote !== false && typeof window !== 'undefined') {
+    // 管理端主题也跟随管理员账号；动态导入避免 theme → services → request → stores 循环
+    void import('@/shared/services/admin-auth')
+      .then(({ updateAdminTheme }) => updateAdminTheme(next))
+      .catch(() => {
+        // 离线：本地已生效，下次登录由 syncAdminThemeFromServer 补齐
+      })
+  }
   if (scope === 'user' && options.syncRemote !== false && typeof window !== 'undefined') {
     // 动态导入避免 theme → services → request → stores 的静态循环依赖。
     void import('@/shared/services/account')
@@ -163,6 +171,13 @@ export function syncThemeFromAccount(remoteTheme?: string | null) {
     .catch(() => {
       // 未登录/网络失败：保留本地主题
     })
+}
+
+/** 管理员登录/刷新后把服务端主题回填到本地（只写本地，不反向写服务端）。 */
+export function syncAdminThemeFromServer(remoteTheme?: string | null) {
+  if (!isThemeId(remoteTheme)) return
+  themeRefs.admin.value = remoteTheme
+  storage.set(THEME_STORAGE_KEYS.admin, remoteTheme)
 }
 
 /** 小钰代改主题后：本轮回复结束时从服务端拉一次，立即应用到当前页面。 */

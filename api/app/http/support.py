@@ -491,6 +491,7 @@ _ADMIN_AUTH_ONLY_PATHS = frozenset(
         "/admin/auth/me",
         "/admin/auth/logout",
         "/admin/auth/password",
+        "/admin/auth/theme",
     }
 )
 

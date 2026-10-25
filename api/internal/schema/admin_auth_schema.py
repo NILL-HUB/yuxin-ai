@@ -33,6 +33,8 @@ class AdminUserResp(Schema):
     status = fields.String()
     roles = fields.List(fields.String())
     permissions = fields.List(fields.String())
+    # 管理员主题（跨设备跟随）；登录响应需要带上，前端才能在首屏应用
+    theme = fields.String(allow_none=True)
 
 
 class AdminPasswordLoginResp(Schema):

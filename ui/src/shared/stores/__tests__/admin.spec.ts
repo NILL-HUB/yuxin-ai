@@ -74,6 +74,7 @@ describe('useAdminStore', () => {
       status: '',
       roles: [],
       permissions: [],
+      theme: '',
     })
     expect(storage.get('admin', '')).toBe('')
   })

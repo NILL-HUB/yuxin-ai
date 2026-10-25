@@ -11,6 +11,8 @@ export interface AdminProfile {
   status: string
   roles: string[]
   permissions: string[]
+  /** 管理员主题（跨设备跟随，独立于用户账号主题） */
+  theme?: string
 }
 
 const initAdmin: AdminProfile = {
@@ -22,6 +24,7 @@ const initAdmin: AdminProfile = {
   status: '',
   roles: [],
   permissions: [],
+  theme: '',
 }
 
 export const useAdminStore = defineStore('admin', () => {

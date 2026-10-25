@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 from injector import inject
 
+from internal.core.theme import ACCOUNT_THEME_IDS, DEFAULT_THEME as DEFAULT_THEME_ID
 from internal.exception import FailException
 from internal.extension.redis_extension import redis_client
 from internal.model import Account, AccountSetting
@@ -51,10 +52,8 @@ class AccountSettingService(BaseService):
     db: SQLAlchemy
     email_service: EmailService
 
-    # 账号主题跨设备同步的白名单：与前端 `shared/theme` 的 ThemeId 一一对应
-    # （barbie 粉白 / barbie-dark 粉暗 / business 商务蓝白 / business-dark 商务暗）
-    THEME_IDS = frozenset({"barbie", "barbie-dark", "business", "business-dark"})
-    DEFAULT_THEME = "barbie"
+    THEME_IDS = ACCOUNT_THEME_IDS
+    DEFAULT_THEME = DEFAULT_THEME_ID
     PRIVACY_PIN_PATTERN = re.compile(r"^\d{6}$")
     PRIVACY_MAX_FAILURES = 5
     PRIVACY_LOCK_MINUTES = 5

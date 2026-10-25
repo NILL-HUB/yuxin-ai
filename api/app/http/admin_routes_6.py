@@ -145,6 +145,36 @@ def register_routes(quart_app):
         await a._to_thread(a._get_service(AdminUserService).logout, token)
         return a._ok_msg("退出登录成功")
 
+    @quart_app.post("/admin/auth/theme")
+    async def admin_auth_update_theme():
+        """更新管理员主题（跨设备跟随，独立于用户账号主题）。"""
+        from app.http import asgi_app as a
+        from internal.service.admin_user_service import AdminUserService
+
+        token = _extract_bearer_token()
+        if token is None:
+            return a._json_resp(
+                code="unauthorized", message="管理端接口需要授权才能访问", data=None, status=401
+            )
+        payload = await request.get_json(force=True, silent=True) or {}
+        theme = str(payload.get("theme") or "").strip()
+        if not theme:
+            return a._json_resp(
+                code="validate_error",
+                message="主题不能为空",
+                data={"theme": ["主题不能为空"]},
+                status=400,
+            )
+        current_admin = await a._to_thread(
+            a._get_service(AdminUserService).get_current_admin_from_token, token
+        )
+        saved = await a._to_thread(
+            a._get_service(AdminUserService).set_own_theme,
+            current_admin["id"],
+            theme,
+        )
+        return a._ok({"theme": saved})
+
     @quart_app.post("/admin/auth/password")
     async def admin_auth_change_password():
         from app.http import asgi_app as a
