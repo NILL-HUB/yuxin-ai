@@ -594,6 +594,14 @@ class AppService(BaseService):
             raise NotFoundException("该应用不存在，请核实后重试")
         return app
 
+    def get_app_for_admin(self, app_id: UUID) -> App:
+        """管理员视角获取应用（不校验归属），供其他服务复用
+
+        与 `_get_app_for_admin` 同一实现：私有版本供本服务内部调用，
+        公开版本供跨服务（分析、发布配置等）复用，避免跨服务直接调私有方法。
+        """
+        return self._get_app_for_admin(app_id)
+
     def _get_owner_account(self, account_id) -> Account:
         """根据账号id加载资源归属账号"""
         account = self.db.session.query(Account).filter(Account.id == account_id).one_or_none()
@@ -602,8 +610,10 @@ class AppService(BaseService):
         return account
 
     def delete_app_for_admin(self, app_id: UUID, *, retention_days: int | None = None, deleted_by=None):
-        """管理员删除应用，不校验账号归属"""
+        """管理员删除应用，不校验账号归属（系统内置应用受保护）"""
         app = self._get_app_for_admin(app_id)
+        if getattr(app, "is_system", False):
+            raise FailException(f"系统内置应用禁止删除：{app.name}")
         from internal.service.recycle_bin_service import RecycleBinService
         deleted = RecycleBinService().delete_resource(
             resource_type="app",
@@ -632,8 +642,10 @@ class AppService(BaseService):
             app_id: UUID,
             draft_app_config: dict[str, Any],
     ) -> AppConfigVersion:
-        """管理员保存应用草稿配置（平台级应用不依赖归属账号）"""
+        """管理员保存应用草稿配置（平台级应用不依赖归属账号，系统内置应用受保护）"""
         app = self._get_app_for_admin(app_id)
+        if getattr(app, "is_system", False):
+            raise FailException(f"系统内置应用禁止修改配置：{app.name}")
         if app.account_id is None:
             validated = self._validate_draft_app_config(
                 draft_app_config, None, app_id
@@ -651,19 +663,17 @@ class AppService(BaseService):
         return account
 
     def get_published_config_for_admin(self, app_id: UUID) -> dict[str, Any]:
-        """管理员获取应用发布配置（不校验账号归属，以应用归属账号执行）"""
-        account = self.get_app_owner_account_for_admin(app_id)
-        return self.get_published_config(app_id, account)
+        """管理员获取应用发布配置（不校验账号归属，平台级应用同样可读）"""
+        return self._build_published_config(self._get_app_for_admin(app_id))
 
     def get_versions_for_admin(self, app_id: UUID) -> list[AppConfigVersion]:
-        """管理员获取应用版本对比数据（不校验账号归属，以应用归属账号执行）"""
-        account = self.get_app_owner_account_for_admin(app_id)
-        return self.get_versions(app_id, account)
+        """管理员获取应用版本对比数据（不校验账号归属，平台级应用按平台作用域展示）"""
+        app = self._get_app_for_admin(app_id)
+        return self._build_versions(app, current_account_id=app.account_id)
 
     def regenerate_web_app_token_for_admin(self, app_id: UUID) -> str:
-        """管理员重新生成WebApp凭证标识（不校验账号归属，以应用归属账号执行）"""
-        account = self.get_app_owner_account_for_admin(app_id)
-        return self.regenerate_web_app_token(app_id, account)
+        """管理员重新生成WebApp凭证标识（不校验账号归属，平台级应用同样可用）"""
+        return self.app_icon_service.regenerate_web_app_token_for_admin(app_id)
 
     def update_app(self, app_id: UUID, account: Account, **kwargs) -> App:
         """根据传递的应用id+账号+信息,更新指定的应用"""
@@ -1173,7 +1183,15 @@ class AppService(BaseService):
 
     def get_versions(self, app_id: UUID, account: Account) -> list[AppConfigVersion]:
         """获取指定应用的版本对比数据，包含当前草稿和全部发布历史。"""
-        app = self.get_app(app_id, account)
+        return self._build_versions(self.get_app(app_id, account), current_account_id=account.id)
+
+    def _build_versions(self, app: App, *, current_account_id) -> list[AppConfigVersion]:
+        """版本对比数据的唯一构建实现（用户入口带归属校验，admin 入口不带）。
+
+        `current_account_id` 决定工具/知识库等引用的可见范围：普通应用取归属账号，
+        平台级应用（account_id 为空）传 None，即按平台作用域展示。
+        """
+        app_id = app.id
         display_config_loader = getattr(self.app_config_service, "get_version_display_config", None)
 
         draft_version = app.draft_app_config
@@ -1181,7 +1199,7 @@ class AppService(BaseService):
         if callable(display_config_loader):
             draft_version.display_config = display_config_loader(
                 draft_version,
-                current_account_id=account.id,
+                current_account_id=current_account_id,
                 current_app_id=app_id,
             )
 
@@ -1207,7 +1225,7 @@ class AppService(BaseService):
             if callable(display_config_loader):
                 published_version.display_config = display_config_loader(
                     published_version,
-                    current_account_id=account.id,
+                    current_account_id=current_account_id,
                     current_app_id=app_id,
                 )
 
@@ -1268,6 +1286,10 @@ class AppService(BaseService):
         app = self.get_app(app_id, account)
 
         # 2.构建发布配置并返回
+        return self._build_published_config(app)
+
+    def _build_published_config(self, app: App) -> dict[str, Any]:
+        """发布配置的唯一构建实现（用户入口带归属校验，admin 入口不带）"""
         return {
             "web_app": {
                 "token": app.token_with_default,

@@ -171,3 +171,30 @@ class TestAnalysisService:
         trend = AnalysisService.calculate_trend_by_messages(end_at=end_at, days_ago=7, messages=messages)
 
         assert trend["total_messages_trend"]["y_axis"][0] == 2
+
+
+class TestAnalysisServicePlatformApp:
+    """平台级应用分析：admin 入口不得依赖归属账号。"""
+
+    def test_get_app_analysis_for_admin_supports_platform_app(self, monkeypatch):
+        app = SimpleNamespace(id=uuid4())
+        service = AnalysisService(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            app_service=SimpleNamespace(get_app_for_admin=lambda _app_id: app),
+        )
+        captured = []
+
+        def _must_not_use_owner_account(*_args, **_kwargs):
+            raise AssertionError("平台级应用不得要求归属账号")
+
+        service.app_service.get_app_owner_account_for_admin = _must_not_use_owner_account
+        monkeypatch.setattr(
+            service,
+            "_build_app_analysis",
+            lambda target: captured.append(target.id) or {"ok": True},
+        )
+
+        result = service.get_app_analysis_for_admin(app.id)
+
+        assert result == {"ok": True}
+        assert captured == [app.id]

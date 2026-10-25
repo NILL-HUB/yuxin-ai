@@ -3908,3 +3908,70 @@ class TestAppServiceDraftConfigValidation:
 
         assert result is app
         assert updates[0][1]["status"] == AppStatus.PUBLISHED.value
+
+
+class TestAdminPlatformAppResources:
+    """平台级应用（account_id 为空）的管理端读取入口。
+
+    这些入口曾统一走 `get_app_owner_account_for_admin` → 平台级资源直接报
+    「暂不支持以账号维度执行该操作」，导致管理员看不到发布配置、版本历史，
+    也无法重生成 WebApp 凭证。修复方向是「同一构建实现 + 两条入口」：
+    用户入口带归属校验，admin 入口不带，平台级按平台作用域展示。
+    """
+
+    def _platform_app(self):
+        draft_config = SimpleNamespace(
+            id=uuid4(),
+            model_config={},
+            tools=[],
+            knowledge_base_ids=[],
+            workflows=[],
+            mcp_bindings=[],
+            mcp_tool_snapshots=[],
+            skills=[],
+            agent_bindings=[],
+        )
+        return SimpleNamespace(
+            id=uuid4(),
+            account_id=None,
+            status=AppStatus.PUBLISHED.value,
+            is_public=True,
+            category="general",
+            token="",
+            token_with_default="web-token",
+            draft_app_config=draft_config,
+        )
+
+    def test_get_published_config_for_admin_supports_platform_app(self, monkeypatch):
+        app = self._platform_app()
+        service = _build_service()
+        monkeypatch.setattr(service, "_get_app_for_admin", lambda _app_id: app)
+
+        result = service.get_published_config_for_admin(app.id)
+
+        assert result["web_app"]["token"] == "web-token"
+        assert result["is_public"] is True
+
+    def test_get_versions_for_admin_uses_platform_scope(self, monkeypatch):
+        app = self._platform_app()
+        service = _build_service()
+        monkeypatch.setattr(service, "_get_app_for_admin", lambda _app_id: app)
+        monkeypatch.setattr(service, "_build_versions", lambda target, *, current_account_id: [
+            (target.id, current_account_id)
+        ])
+
+        result = service.get_versions_for_admin(app.id)
+
+        assert result == [(app.id, None)]
+
+    def test_regenerate_web_app_token_for_admin_delegates_without_owner_account(self, monkeypatch):
+        service = _build_service()
+        calls = []
+        service.app_icon_service = SimpleNamespace(
+            regenerate_web_app_token_for_admin=lambda app_id: calls.append(app_id) or "token"
+        )
+
+        result = service.regenerate_web_app_token_for_admin(uuid4())
+
+        assert result == "token"
+        assert len(calls) == 1

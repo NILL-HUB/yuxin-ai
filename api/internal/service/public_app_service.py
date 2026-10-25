@@ -9,7 +9,7 @@ from injector import inject
 from sqlalchemy import or_
 
 from internal.core.tools.builtin_tools.providers import BuiltinProviderManager
-from internal.entity.app_entity import AppStatus
+from internal.entity.app_entity import AppStatus, AppType
 from internal.entity.workflow_entity import WorkflowStatus
 from internal.entity.tag_entity import sort_tags_by_priority
 from internal.lib.helper import utc_now_naive, escape_like_pattern
@@ -242,6 +242,9 @@ class PublicAppService(BaseService):
         if app.account_id != account.id:
             raise ForbiddenException("无权限操作该应用")
 
+        if getattr(app, "is_system", False):
+            raise FailException(f"系统内置应用禁止更改公开状态：{app.name}")
+
         # 2.校验应用是否已发布
         if app.status != AppStatus.PUBLISHED.value:
             raise ValidateErrorException("只有已发布的应用才能共享到广场")
@@ -280,6 +283,9 @@ class PublicAppService(BaseService):
 
         if app.account_id != account.id:
             raise ForbiddenException("无权限操作该应用")
+
+        if getattr(app, "is_system", False):
+            raise FailException(f"系统内置应用禁止更改公开状态：{app.name}")
 
         # 2.更新应用为非公开状态
         self.update(app, **{
@@ -436,6 +442,13 @@ class PublicAppService(BaseService):
         if not public_app:
             raise NotFoundException("公共应用不存在或未公开")
 
+        # 应用类型是 App 级属性（不在 AppConfigVersion 里）：fork 必须一并复制，
+        # 否则 agent 型副本会退化成 chatbot（工具/子代理虽然复制了却不生效），
+        # workflow 型副本则根本没有可绑定的工作流（workflow 属平台资产，无法随应用复制）。
+        app_type = str(getattr(public_app, "app_type", None) or AppType.CHATBOT.value)
+        if app_type == AppType.WORKFLOW.value:
+            raise FailException("工作流型应用为平台资产，暂不支持添加到个人空间，请直接使用该应用")
+
         # 3.获取应用的发布配置
         app_config = public_app.app_config
         if not app_config:
@@ -448,11 +461,15 @@ class PublicAppService(BaseService):
             "icon": public_app.icon,
             "description": public_app.description,
             "status": AppStatus.DRAFT.value,
+            "app_type": app_type,
+            # agent 型应用的能力画像（主池/能力/模型档位/风险等级等）随副本复制，
+            # 否则副本在路由池里退化为通用 chatbot。
+            "agent_metadata": dict(getattr(public_app, "agent_metadata", None) or {}),
             "tags": self._resolve_public_app_tags(public_app),
             "original_app_id": public_app.id,  # 记录原始应用ID
         }
 
-        # 5.复制应用配置
+        # 5.复制应用配置：与 AppConfigVersion 的可编辑字段对齐（publish 时逐项复校验）
         config_dict = {
             "model_config": app_config.model_config,
             "dialog_round": app_config.dialog_round,
@@ -462,9 +479,16 @@ class PublicAppService(BaseService):
                 for tool in (app_config.tools or [])
             ],
             "mcp_bindings": getattr(app_config, "mcp_bindings", []),
+            # MCP 工具快照是自包含的工具定义（含参数 schema），必须与绑定一起复制，
+            # 否则副本运行时会因缺少快照而看不到 MCP 工具。
+            "mcp_tool_snapshots": getattr(app_config, "mcp_tool_snapshots", []),
+            "skills": getattr(app_config, "skills", []),
+            "agent_bindings": getattr(app_config, "agent_bindings", []),
             "workflows": app_config.workflows,
             # 直接复制 knowledge_base_ids 到草稿配置
             "knowledge_base_ids": getattr(app_config, "knowledge_base_ids", []),
+            # 按嵌入维度路由向量存储所需的模型绑定（模型池为平台级，副本可复用）
+            "embedding_model_id": getattr(app_config, "embedding_model_id", None),
             "retrieval_config": app_config.retrieval_config,
             "long_term_memory": app_config.long_term_memory,
             "opening_statement": app_config.opening_statement,

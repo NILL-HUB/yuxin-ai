@@ -414,6 +414,79 @@ class TestPublicAppService:
         assert session.added[1].mcp_bindings == public_app.app_config.mcp_bindings
         assert len(session.added) == 2
 
+    def test_fork_public_app_copies_agent_type_and_full_config_surface(self, monkeypatch):
+        """agent 型应用 fork 后必须仍是 agent，且工具面（MCP 快照/技能/子代理）不丢。"""
+        account = SimpleNamespace(id=uuid4())
+        embedding_model_id = uuid4()
+        app_config = SimpleNamespace(
+            model_config={"provider": "openai"},
+            dialog_round=3,
+            preset_prompt="prompt",
+            tools=[],
+            mcp_bindings=[{"name": "Weather MCP", "tool_names": ["query"]}],
+            mcp_tool_snapshots=[{"name": "query", "description": "weather", "input_schema": {}}],
+            skills=[{"skill_id": str(uuid4())}],
+            agent_bindings=[{"app_id": str(uuid4())}],
+            workflows=[],
+            knowledge_base_ids=[],
+            embedding_model_id=embedding_model_id,
+            retrieval_config={},
+            long_term_memory={"enable": True},
+            opening_statement="hello",
+            opening_questions=["q1"],
+            speech_to_text={"enable": False},
+            text_to_speech={"enable": False},
+            suggested_after_answer={"enable": True},
+            review_config={"enable": False},
+            app_dataset_joins=[],
+        )
+        public_app = SimpleNamespace(
+            id=uuid4(),
+            is_public=True,
+            status=AppStatus.PUBLISHED.value,
+            view_count=1,
+            fork_count=2,
+            name="垂类 Agent",
+            icon="https://x",
+            description="desc",
+            category=AppCategory.GENERAL.value,
+            tags=[AppCategory.GENERAL.value],
+            app_type="agent",
+            agent_metadata={"primary_pool": "coding", "capabilities": ["python"]},
+            app_config=app_config,
+        )
+        session = _QueueSession([_Query(one_or_none_result=public_app)])
+        service = _build_service(session=session)
+        monkeypatch.setattr("internal.service.public_app_service.App", _FakeApp)
+        monkeypatch.setattr("internal.service.public_app_service.AppConfigVersion", _FakeAppConfigVersion)
+
+        copied = service.fork_public_app(str(public_app.id), account)
+
+        assert copied.app_type == "agent"
+        assert copied.agent_metadata == {"primary_pool": "coding", "capabilities": ["python"]}
+        draft = session.added[1]
+        assert draft.mcp_tool_snapshots == app_config.mcp_tool_snapshots
+        assert draft.skills == app_config.skills
+        assert draft.agent_bindings == app_config.agent_bindings
+        assert draft.embedding_model_id == embedding_model_id
+
+    def test_fork_public_app_rejects_workflow_type(self):
+        """工作流属平台资产，无法随应用复制；fork 必须显式拒绝而不是产出运行不了的副本。"""
+        account = SimpleNamespace(id=uuid4())
+        public_app = SimpleNamespace(
+            id=uuid4(),
+            is_public=True,
+            status=AppStatus.PUBLISHED.value,
+            name="工作流应用",
+            app_type="workflow",
+        )
+        service = _build_service(session=_QueueSession([_Query(one_or_none_result=public_app)]))
+
+        with pytest.raises(FailException) as exc_info:
+            service.fork_public_app(str(public_app.id), account)
+
+        assert "工作流型应用" in str(exc_info.value)
+
     def test_fork_public_app_should_cover_dataset_join_iteration_branch(self, monkeypatch):
         account = SimpleNamespace(id=uuid4())
         app_config = SimpleNamespace(

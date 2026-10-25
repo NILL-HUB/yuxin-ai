@@ -30,8 +30,21 @@ class AppIconService(BaseService):
 
     def regenerate_web_app_token(self, app_id: UUID, account: Account) -> str:
         """根据传递的应用id+账号重新生成WebApp凭证标识"""
-        app = self.get_app(app_id, account)
+        return self._regenerate_web_app_token(self.get_app(app_id, account))
 
+    def regenerate_web_app_token_for_admin(self, app_id: UUID) -> str:
+        """管理员视角重新生成凭证（不校验归属，平台级应用同样可用）
+
+        平台级应用（account_id 为空）没有归属账号，`get_app_owner_account_for_admin`
+        会直接拒绝，因此必须由这里走无归属校验的加载路径。
+        """
+        app = self.get(App, app_id)
+        if not app:
+            raise NotFoundException("该应用不存在，请核实后重试")
+        return self._regenerate_web_app_token(app)
+
+    def _regenerate_web_app_token(self, app: App) -> str:
+        """凭证重生成的唯一实现（用户入口与管理端入口共用）"""
         if app.status != AppStatus.PUBLISHED.value:
             raise FailException("应用未发布 无法生成WebApp凭证标识")
 

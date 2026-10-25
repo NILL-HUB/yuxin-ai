@@ -112,3 +112,22 @@ def test_regenerate_web_app_token_rejects_unpublished_app():
         service.regenerate_web_app_token(
             app_record.id, SimpleNamespace(id=app_record.account_id)
         )
+
+
+def test_regenerate_web_app_token_for_admin_supports_platform_app():
+    """平台级应用（account_id 为空）没有归属账号，管理端入口必须仍能重生成凭证。"""
+    from types import SimpleNamespace
+
+    app_record = SimpleNamespace(
+        id=uuid4(),
+        account_id=None,
+        status=AppStatus.PUBLISHED.value,
+        token="",
+    )
+    service = _service(app_record)
+
+    token = service.regenerate_web_app_token_for_admin(app_record.id)
+
+    assert len(token) == 16
+    assert app_record.token == token
+    assert service.db.committed == 1

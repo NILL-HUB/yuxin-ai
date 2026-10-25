@@ -20,7 +20,14 @@ class AnalysisService(BaseService):
     def get_app_analysis(self, app_id: UUID, account: Account) -> dict[str, Any]:
         """根据传递的应用id+账号获取指定应用的分析信息(实时查询,不使用缓存)"""
         # 1.根据传递的应用id获取应用信息并校验权限
-        app = self.app_service.get_app(app_id, account)
+        return self._build_app_analysis(self.app_service.get_app(app_id, account))
+
+    def _build_app_analysis(self, app: App) -> dict[str, Any]:
+        """分析指标的唯一构建实现（用户入口带归属校验，admin 入口不带）。
+
+        平台级应用（如首页助手锚点）没有归属账号，管理端分析必须能按平台作用域
+        读取，否则 `/admin/apps/<id>/app-analysis` 对它们直接报错。
+        """
 
         # 2.获取当前时间、午夜时间、7天前时间、14天前的时间
         now = utc_now_naive()
@@ -62,9 +69,9 @@ class AnalysisService(BaseService):
         return app_analysis
 
     def get_app_analysis_for_admin(self, app_id: UUID) -> dict[str, Any]:
-        """管理员获取应用分析信息（不校验账号归属，以应用归属账号执行）"""
-        account = self.app_service.get_app_owner_account_for_admin(app_id)
-        return self.get_app_analysis(app_id, account)
+        """管理员获取应用分析信息（不校验账号归属，平台级应用按平台作用域统计）"""
+        app = self.app_service.get_app_for_admin(app_id)
+        return self._build_app_analysis(app)
 
     def get_messages_by_time_range(self, app: App, start_at: datetime, end_at: datetime) -> list[Message]:
         """根据传递的时间段获取指定应用的消息会话数据"""
