@@ -556,6 +556,24 @@ Agent 池第一阶段复用现有 App：
 
 
 
+## 9Z. Agent 资产发布门禁、工作流工具名与平台 Agent 生命周期（2026-10-25/26）
+
+**应用发布**：唯一入口 `POST /admin/apps/<id>/publish`（`publish_draft_app_config_for_admin`），
+真正创建 AppConfig 并写 `app_config_id`；默认不分享广场；平台级（`account_id=NULL`）已支持
+发布与草稿读写。禁止 `PATCH status=published` 伪发布。
+
+**工作流**：`publish_workflow` 要求 `is_debug_passed=True`（debug 走 `WorkflowConfig` 全量校验），
+发布后保留标记；草稿节点映射含 `iteration` / `sub_workflow` / `intent_classifier`；
+`tool_call_name` 空名自动生成、显式名校验、更新空值不覆盖；工具加载按 `account_id` 过滤
+（含平台级 `NULL`）。
+
+**平台 Agent 生命周期**：Agent 归平台（`account_id=NULL`），用户只使用。
+- 首建提案 `agent_creation_proposal`：指挥官工具 `propose_agent_creation` 或巩固链
+  `agent_gap_proposal` 阶段（失败聚类 ≥3 次/30 天）写提案；管理端
+  `/admin/agent-proposals` 审批/驳回，通过后单事务创建平台 App + 草稿 + 发布并同步注册表。
+- 免审批进化 `POST /admin/apps/<id>/evolve`：仅平台级 + 已发布；字段白名单；按
+  `task_episode.agent_ids` 统计质量门禁（固定阈值，样本 <20 跳过）；通过自动发布、版本可回滚。
+
 ## 9A. 工具获取架构：预挂载核心集 + 能力域目录 + 按需挂载（2026-10-11）
 
 **要解决的问题**：工具池每轮只把极少数工具挂进提示词（`cost_policy.max_tool_count`：
