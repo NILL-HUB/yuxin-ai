@@ -55,19 +55,30 @@ if (pkg.build && pkg.build.win && pkg.build.win.signAndEditExecutable === false)
   )
 }
 
-// 管理端代码不得进入桌面安装包：桌面端面向普通用户，/admin 的页面与表单
-// 属于管理面。构建侧由 ui/vite.config.ts 的 desktop-exclude-admin 负责裁剪，
-// 这里守住产物——一旦有人去掉插件或改回静态 import，打包会直接失败。
+// 管理端页面代码不得进入桌面安装包：桌面端面向普通用户，/admin 的页面、表单与
+// 编辑器属于管理面。构建侧由 ui/vite.config.ts 的 desktop-exclude-admin 裁剪。
+//
+// 边界：router 守卫仍需要 admin 认证工具（admin-auth）与共享商店页的只读接口
+// （admin-mcp 等），它们是不到 1 KB 的 API 封装，不属于页面代码；因此对小体积
+// chunk 放行，只拦截真正的页面/编辑器 chunk（历史上单个页面 chunk 均 > 5 KB）。
+const ADMIN_CHUNK_SOFT_LIMIT = 2048
 const uiDistAssets = path.join(root, '..', 'ui', 'dist-desktop', 'assets')
 if (fs.existsSync(uiDistAssets)) {
   const adminChunks = fs
     .readdirSync(uiDistAssets)
-    .filter((file) => /^Admin[A-Za-z0-9_-]*\.js$/.test(file))
+    .filter((file) => /admin/i.test(file) && file.endsWith('.js'))
+    .map((file) => ({ file, size: fs.statSync(path.join(uiDistAssets, file)).size }))
+    .filter((c) => c.size >= ADMIN_CHUNK_SOFT_LIMIT)
   if (adminChunks.length > 0) {
     errors.push(
-      `桌面产物包含 ${adminChunks.length} 个管理端 chunk（如 ${adminChunks[0]}）：` +
-        'desktop-exclude-admin 插件失效或 router 又用了静态 import'
+      `桌面产物包含 ${adminChunks.length} 个管理端页面 chunk（如 ${adminChunks[0].file}, ` +
+        `${adminChunks[0].size} B）：desktop-exclude-admin alias 失效或 router 又用了静态 import`
     )
+  } else {
+    const small = fs
+      .readdirSync(uiDistAssets)
+      .filter((file) => /admin/i.test(file) && file.endsWith('.js')).length
+    console.log(`[packaging] 管理端页面 chunk 0 个（保留 ${small} 个 < 2 KB 的认证/API 封装）`)
   }
 } else {
   // 首次打包时 dist-desktop 可能尚未生成（build:ui 在 check 之后运行），跳过不报错

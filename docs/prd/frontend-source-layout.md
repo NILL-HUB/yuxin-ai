@@ -141,7 +141,7 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 |---|---|
 | `ui/vite.config.ts` | `--mode desktop` 时用 alias 正则 `/^@\/admin(\/.*)?$/` 指向 `ui/scripts/desktop-empty-admin.ts`；设 `VITE_DESKTOP_KEEP_ADMIN=1` 可保留管理端（占位文件放 `scripts/` 而非 `build/`，后者被 `.gitignore` 忽略） |
 | `ui/src/router/index.ts` | `AdminLayout` 改懒加载；桌面构建（`VITE_DESKTOP_BUILD=1`）下 `/admin*` 守卫重定向到 `/home` |
-| `desktop/scripts/check-packaging.js` | 校验 `ui/dist-desktop/assets` 不得出现 `Admin*.js` |
+| `desktop/scripts/check-packaging.js` | 校验 `ui/dist-desktop/assets` 不得出现 ≥2 KB 的 admin chunk；router 守卫所需的 admin-auth 与共享商店的只读接口（< 1 KB）放行 |
 | `docker/nginx/entrypoint.sh` | 两套 server 模板均新增 `location ^~ /api/admin/`、`location = /admin`、`location ^~ /admin/`；规则由 `ADMIN_ALLOW_CIDRS` 生成，留空不限制 |
 | `api/.env.example` | 新增 `ADMIN_ALLOW_CIDRS` 说明 |
 
