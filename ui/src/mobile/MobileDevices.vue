@@ -66,9 +66,9 @@
 import { inject, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { listDesktopDevices } from '@/services/desktop-device'
-import type { DesktopDeviceItem } from '@/services/desktop-device'
-import { getConversationPlacements } from '@/services/conversation'
+import { listDesktopDevices } from '@/shared/services/desktop-device'
+import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
+import { getConversationPlacements } from '@/shared/services/conversation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 
 const { t } = useI18n()

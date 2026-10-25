@@ -9,7 +9,7 @@
 > **当前实现状态（对照代码，2026-09-11；2026-10-12 修订 fork 语义）**：
 > | 能力 | 状态 | 证据 |
 > |---|---|---|
-> | 应用商店（浏览/上架/预览） | 已实现 | `ui/src/views/store/public-apps/`、`api/internal/service/public_app_service.py` |
+> | 应用商店（浏览/上架/预览） | 已实现 | `ui/src/user/views/store/public-apps/`、`api/internal/service/public_app_service.py` |
 > | 用户上传/共享到广场 | 已实现 | `share_app_to_square`（仅校验 published，无审核环节） |
 > | 商店添加（fork）→ 个人副本可用 | 已实现 | `POST /public/apps/<id>/fork`；`fork_public_app` **复制后立即私有发布**（`publish_draft_app_config(share_to_square=False)` → status=published + 生成运行时 `app_config`），副本立刻出现在「我的应用」并可对话。历史缺陷：只建草稿，而唯一发布入口 `POST /apps/<id>/publish` 对用户 JWT 被 `_USER_API_BLOCKED_WRITE_PREFIXES` 封禁、对管理员 JWT 被 `_resolve_account` 拒绝 ⇒ 商店「添加成功」后副本永远进不了列表、无法使用 |
 > | 他人应用被自动检索调用（A2A） | 已实现 | `public_agent_registry_service.py`、`public_agent_a2a_service.py` |

@@ -61,8 +61,8 @@
  */
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { listDesktopDevices } from '@/services/desktop-device'
-import type { DesktopDeviceItem } from '@/services/desktop-device'
+import { listDesktopDevices } from '@/shared/services/desktop-device'
+import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
 
 const props = defineProps<{ visible: boolean }>()
 const emit = defineEmits<{

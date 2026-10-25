@@ -90,21 +90,21 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAccountStore } from '@/stores/account'
-import { QueueEvent } from '@/config'
-import { ASSISTANT_APP } from '@/config/brand'
-import AiMessage from '@/components/AiMessage.vue'
-import HumanMessage from '@/components/HumanMessage.vue'
-import ChatComposer from '@/components/ChatComposer.vue'
-import { useAssistantAgentChat, useStopAssistantAgentChat } from '@/hooks/use-assistant-agent'
-import { useGetConversationMessagesWithPage } from '@/hooks/use-conversation'
-import { getConversationName } from '@/services/conversation'
+import { useAccountStore } from '@/shared/stores/account'
+import { QueueEvent } from '@/shared/config'
+import { ASSISTANT_APP } from '@/shared/config/brand'
+import AiMessage from '@/shared/components/AiMessage.vue'
+import HumanMessage from '@/shared/components/HumanMessage.vue'
+import ChatComposer from '@/shared/components/ChatComposer.vue'
+import { useAssistantAgentChat, useStopAssistantAgentChat } from '@/shared/hooks/use-assistant-agent'
+import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
+import { getConversationName } from '@/shared/services/conversation'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 import {
   applyChatStreamEvent,
   createChatRenderId,
   type StreamState,
-} from '@/views/shared/chat-stream'
+} from '@/shared/views/chat-stream'
 
 const { t } = useI18n()
 const route = useRoute()

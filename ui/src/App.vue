@@ -1,25 +1,25 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted, type Ref } from 'vue'
-import DocumentIndexNotification from '@/components/DocumentIndexNotification.vue'
-import AgentNotification from '@/components/AgentNotification.vue'
-import DesktopTitleBar from '@/components/DesktopTitleBar.vue'
-import DesktopUpdateModal from '@/components/DesktopUpdateModal.vue'
-import { useDocumentIndexNotificationWebSocket } from '@/hooks/use-document-index-notification-websocket'
-import { useDocumentIndexNotificationPolling } from '@/hooks/use-document-index-notification-polling'
-import { useAgentNotificationWebSocket } from '@/hooks/use-agent-notification-websocket'
-import { useAgentNotificationPolling } from '@/hooks/use-agent-notification-polling'
+import DocumentIndexNotification from '@/shared/components/DocumentIndexNotification.vue'
+import AgentNotification from '@/shared/components/AgentNotification.vue'
+import DesktopTitleBar from '@/shared/components/DesktopTitleBar.vue'
+import DesktopUpdateModal from '@/shared/components/DesktopUpdateModal.vue'
+import { useDocumentIndexNotificationWebSocket } from '@/shared/hooks/use-document-index-notification-websocket'
+import { useDocumentIndexNotificationPolling } from '@/shared/hooks/use-document-index-notification-polling'
+import { useAgentNotificationWebSocket } from '@/shared/hooks/use-agent-notification-websocket'
+import { useAgentNotificationPolling } from '@/shared/hooks/use-agent-notification-polling'
 import {
   useArtifactNotificationWebSocket,
   type ArtifactReadyPayload,
-} from '@/hooks/use-artifact-notification-websocket'
-import { useArtifactBackfillStore } from '@/stores/artifact-backfill'
-import type { DocumentIndexNotification as DocumentNotificationType } from '@/models/notification'
-import type { AgentNotification as AgentNotificationType } from '@/models/agent-notification'
+} from '@/shared/hooks/use-artifact-notification-websocket'
+import { useArtifactBackfillStore } from '@/shared/stores/artifact-backfill'
+import type { DocumentIndexNotification as DocumentNotificationType } from '@/shared/models/notification'
+import type { AgentNotification as AgentNotificationType } from '@/shared/models/agent-notification'
 import { useI18n } from 'vue-i18n'
 import arcoEnUS from '@arco-design/web-vue/es/locale/lang/en-us'
 import arcoZhCN from '@arco-design/web-vue/es/locale/lang/zh-cn'
-import { useActiveTheme } from '@/theme'
-import { useRealm } from '@/hooks/use-realm'
+import { useActiveTheme } from '@/shared/theme'
+import { useRealm } from '@/shared/hooks/use-realm'
 
 
 // 桌面环境（Electron）：窗口采用 titleBarStyle:hidden，自绘标题栏占 44px。

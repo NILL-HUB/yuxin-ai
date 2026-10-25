@@ -36,4 +36,99 @@ export default [
       },
     },
   },
+
+  // ---------------------------------------------------------------------------
+  // 分层边界（见 docs/prd/frontend-source-layout.md）
+  //
+  // user / admin / mobile 三端互斥；shared 单向被依赖；router 是唯一跨端聚合点。
+  // 这四条规则是本目录规范的强制执行入口——没有它们，端专属代码会重新渗回
+  // 共享层或别的端，目录分区会在几个月内退化成改造前的样子。
+  // ---------------------------------------------------------------------------
+  {
+    name: 'app/layer-boundaries-user',
+    files: ['src/user/**/*.{ts,vue}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/admin', '@/admin/**'],
+              message: '分层约束：user 端不得引用 admin 端。共享代码请放 shared/。',
+            },
+            {
+              group: ['@/mobile', '@/mobile/**'],
+              message: '分层约束：user 端不得引用 mobile 端。共享代码请放 shared/。',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    name: 'app/layer-boundaries-admin',
+    files: ['src/admin/**/*.{ts,vue}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/user', '@/user/**'],
+              message: '分层约束：admin 端不得引用 user 端。共享代码请放 shared/。',
+            },
+            {
+              group: ['@/mobile', '@/mobile/**'],
+              message: '分层约束：admin 端不得引用 mobile 端。共享代码请放 shared/。',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    name: 'app/layer-boundaries-mobile',
+    files: ['src/mobile/**/*.{ts,vue}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/admin', '@/admin/**'],
+              message: '分层约束：mobile 端不得引用 admin 端。共享代码请放 shared/。',
+            },
+            {
+              group: ['@/user', '@/user/**'],
+              message: '分层约束：mobile 端不得引用 user 端。共享代码请放 shared/。',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    name: 'app/layer-boundaries-shared',
+    files: ['src/shared/**/*.{ts,vue}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@/user',
+                '@/user/**',
+                '@/admin',
+                '@/admin/**',
+                '@/mobile',
+                '@/mobile/**',
+              ],
+              message: '分层约束：shared 不得反向依赖端目录。端相关逻辑请下移到对应端。',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ]

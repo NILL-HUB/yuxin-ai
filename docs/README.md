@@ -38,6 +38,7 @@
 
 ## 接口与规范
 
+- [前端源码三端分区规范](prd/frontend-source-layout.md)：`ui/src` 四块分层（shared/user/admin/mobile）的归属判据、依赖方向与 ESLint 强制规则；阶段 1（物理分区）已完成，阶段 2/3 未开始
 - [RBAC 权限模型](rbac.md)
 - [单机 4C4G 部署与资源规划](deployment-single-node.md)：服务裁减清单、渲染资源分配与闸门、内存超卖风险（含实测数值）
 - [分销/余额/订单 API](api/commerce-distribution-api.md)

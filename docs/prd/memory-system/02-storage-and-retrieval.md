@@ -700,7 +700,7 @@ class ColdStorageEntry(BaseModel):
 >   为 `for_user`）；管理端 `GET /admin/agents/<agent_id>/memory/confirmations/<id>` 与
 >   `POST .../confirm|cancel`（`for_admin` 主体键 + Agent 归属校验；权限沿用既有
 >   `agent_pool:read` / `agent_pool:manage` 映射，未新增权限点）。跨主体 / 过期 / 不存在一律 404。
-> - **前端接入范围**：`ui/src/components/MemoryConfirmationCard.vue`（基于 AppCard / AppButton / AppTag
+> - **前端接入范围**：`ui/src/shared/components/MemoryConfirmationCard.vue`（基于 AppCard / AppButton / AppTag
 >   基座，类型标签走 i18n `memoryConfirmation.types.*`）渲染于首页助手 `HomeView.vue` 与管理端
 >   `admin/agents/ChatView.vue`；点「允许读取」后自动重发上一问（复用各自既有发送链路，未新增第三条发送路径）。
 >   **未接入**：WebApp 预览 / 「我的应用」 / 应用商店预览 / 应用调试等入口——其后端链路当前不发该事件，
@@ -2076,7 +2076,7 @@ class DigestConfig(BaseModel):
 
 **双维度（2026-10-20）**：长期记忆与日记在管理页分开查看——长期列表默认只看
 `:Episode`，日记切到 `type=diary` 看 `:Diary`（含 `day` 属性、30 天留存）。
-前端在 `ui/src/views/admin/agents/ChatView.vue` 的记忆面板提供单选切换，
+前端在 `ui/src/admin/views/agents/ChatView.vue` 的记忆面板提供单选切换，
 统计卡四格为「记忆节点 / 事件片段 / 日记 / 技能」。
 
 **主体与谓词**：一律走 `MemoryOwnerKey.for_admin(admin_user_id, agent_id=...)`——

@@ -1,0 +1,382 @@
+<script setup lang="ts">
+/**
+ * 我的应用 · 对话面板
+ *
+ * 直接复用现成的 agent 聊天框（ChatMessageTimeline + ChatComposer + AiMessage），
+ * 与应用调试/商店预览保持一致的渲染能力（思考过程、任务进度卡、产物、建议追问、
+ * 工具确认、停止生成、图片输入、语音输入）。
+ *
+ * 后端 agent = 用户长期记忆 + 该应用的工具插件/知识库/上下文
+ * （由 `POST /my/apps/<app_id>/chat` → `AppDebugService.debug_chat` 提供；
+ *  停止为 `POST /my/apps/<app_id>/chat/<task_id>/stop`，与 chat 同一道使用权校验）。
+ */
+import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ChatMessageTimeline from '@/shared/components/chat/ChatMessageTimeline.vue'
+import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
+import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
+import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
+import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
+import { chatWithMyApp, stopMyAppChat } from '@/shared/services/my-apps'
+import { postToolConfirmationCancel, postToolConfirmationConfirm } from '@/shared/services/tool-confirmation'
+import { uploadImage } from '@/shared/services/upload-file'
+import { useAccountStore } from '@/shared/stores/account'
+import { Message } from '@arco-design/web-vue'
+import AudioRecorder from 'js-audio-recorder'
+import { computed, nextTick, onMounted, ref, watch, type PropType } from 'vue'
+import { useI18n } from 'vue-i18n'
+import {
+  applyChatStreamEvent,
+  withChatRenderId,
+  type RenderableStreamMessage,
+  type StreamEventResponse,
+  type StreamState,
+  type ToolConfirmationPrompt,
+} from '@/shared/views/chat-stream'
+
+type MyAppChatMessage = RenderableStreamMessage & {
+  query: string
+  image_urls: string[]
+  suggested_questions: string[]
+}
+
+type RecorderLike = {
+  start: () => Promise<unknown>
+  stop: () => void | Promise<unknown>
+  getWAVBlob: () => Blob
+}
+
+const props = defineProps({
+  app: { type: Object, default: () => ({}), required: true },
+  sourceLabel: { type: String, default: '' },
+})
+
+const { t } = useI18n()
+const accountStore = useAccountStore()
+const activeAccount = computed(() => ({
+  name:
+    String(accountStore.account?.name || '').trim() ||
+    String(accountStore.account?.email || '').split('@')[0] ||
+    '',
+  avatar: String(accountStore.account?.avatar || '').trim(),
+}))
+
+const { query, queryTextareaRef, adjustQueryTextareaHeight } = useChatQueryInput({
+  getDraftKey: () => `my-apps:chat-query:${String(props.app?.id ?? '')}`,
+  minHeight: 32,
+  maxHeight: 96,
+})
+
+const messages = ref<MyAppChatMessage[]>([])
+const loading = ref(false)
+const taskId = ref('')
+const conversationId = ref('')
+const toolConfirmationPrompt = ref<ToolConfirmationPrompt | null>(null)
+const timelineRef = ref<{ scrollToBottom?: () => void } | null>(null)
+const image_urls = ref<string[]>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const uploadFileLoading = ref(false)
+const isRecording = ref(false)
+const audioBlob = ref<Blob | null>(null)
+let recorder: RecorderLike | null = null
+
+const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
+const { loading: audioToTextLoading, text, handleAudioToText } = useAudioToText()
+const { triggerFileInput, handleFileChange } = useChatImageUpload({
+  imageUrls: image_urls,
+  uploadFileLoading,
+  fileInput,
+  uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+
+const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
+  queryTextareaRef.value = element
+}
+
+const setFileInputRef = (element: HTMLInputElement | null) => {
+  fileInput.value = element
+}
+
+const createStreamMessage = (queryText: string): MyAppChatMessage =>
+  withChatRenderId(
+    {
+      id: '',
+      conversation_id: conversationId.value,
+      answer: '',
+      answer_parts: [],
+      artifacts: [],
+      latency: 0,
+      total_token_count: 0,
+      agent_thoughts: [],
+      query: queryText,
+      image_urls: [...image_urls.value],
+      suggested_questions: [],
+    },
+    'my-app',
+  )
+
+const resetConversation = () => {
+  messages.value = []
+  conversationId.value = ''
+  toolConfirmationPrompt.value = null
+  suggested_questions.value = []
+  query.value = ''
+  image_urls.value = []
+}
+
+const handleSubmit = async () => {
+  const currentQuery = query.value.trim()
+  if (!currentQuery || loading.value) return
+
+  const currentMessage = createStreamMessage(currentQuery)
+  messages.value.unshift(currentMessage)
+  await nextTick()
+  void timelineRef.value?.scrollToBottom?.()
+
+  const streamState: StreamState = {
+    position: 0,
+    message_id: '',
+    task_id: '',
+    conversation_id: conversationId.value,
+    billingEvents: [],
+  }
+  const submitImageUrls = [...image_urls.value]
+  query.value = ''
+  image_urls.value = []
+  suggested_questions.value = []
+  loading.value = true
+  try {
+    await chatWithMyApp(
+      String(props.app?.id),
+      { query: currentQuery, image_urls: submitImageUrls, conversation_id: conversationId.value },
+      (eventResponse) => {
+        const streamResult = applyChatStreamEvent(
+          currentMessage,
+          eventResponse as StreamEventResponse,
+          streamState,
+        )
+        streamState.position = streamResult.state.position
+        streamState.message_id = streamResult.state.message_id
+        streamState.task_id = streamResult.state.task_id
+        taskId.value = streamResult.state.task_id
+        streamState.conversation_id = streamResult.state.conversation_id
+        if (streamResult.state.conversation_id) {
+          conversationId.value = streamResult.state.conversation_id
+        }
+        if (streamResult.state.toolConfirmationPrompt) {
+          toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
+        }
+        void timelineRef.value?.scrollToBottom?.()
+      },
+    )
+  } catch (error: unknown) {
+    Message.error(error instanceof Error ? error.message : t('myApps.sendFailed'))
+  } finally {
+    loading.value = false
+    taskId.value = ''
+  }
+
+  // 流结束后生成建议追问（与其他对话入口一致），挂到本轮消息上渲染
+  const completedMessageId = String(currentMessage.id || '')
+  if (completedMessageId) {
+    await handleGenerateSuggestedQuestions(completedMessageId)
+    if (suggested_questions.value.length > 0) {
+      currentMessage.suggested_questions = [...suggested_questions.value]
+    }
+  }
+}
+
+/** 停止生成：与 chat 同一道使用权校验（fork 应用的使用者也能停） */
+const handleStop = async () => {
+  if (!taskId.value || !loading.value) return
+  try {
+    await stopMyAppChat(String(props.app?.id), taskId.value)
+  } catch {
+    // 停止失败不阻塞用户：流会自行结束或超时
+  }
+}
+
+const handleSubmitQuestion = async (question: string) => {
+  query.value = question
+  await handleSubmit()
+}
+
+// 开始录音：先停止正在运行的响应（barge-in），再进入录音
+const handleStartRecord = async () => {
+  await handleStop()
+  await waitForRef(loading)
+
+  recorder = new AudioRecorder()
+  const currentRecorder = recorder
+  try {
+    isRecording.value = true
+    await currentRecorder.start()
+    Message.success(t('chat.composer.recordingStarted'))
+  } catch {
+    Message.error(t('chat.composer.recordingFailed'))
+    isRecording.value = false
+  }
+}
+
+// 停止录音：转写为文本填入输入框
+const handleStopRecord = async () => {
+  const currentRecorder = recorder
+  if (!currentRecorder) return
+  try {
+    await currentRecorder.stop()
+    audioBlob.value = currentRecorder.getWAVBlob()
+    await handleAudioToText(audioBlob.value)
+    query.value = text.value
+    await nextTick(() => adjustQueryTextareaHeight())
+  } catch {
+    Message.error(t('chat.composer.recordingFailed'))
+  } finally {
+    isRecording.value = false
+  }
+}
+
+const handleConfirmTool = async (id: string) => {
+  try {
+    const response = await postToolConfirmationConfirm(id)
+    const confirmation = response?.data
+    if (toolConfirmationPrompt.value) {
+      toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'
+      toolConfirmationPrompt.value.execution_summary = confirmation?.execution_summary || ''
+    }
+  } catch {
+    if (toolConfirmationPrompt.value) {
+      toolConfirmationPrompt.value.status = 'cancelled'
+    }
+  }
+}
+
+const handleCancelTool = async (id: string) => {
+  try {
+    await postToolConfirmationCancel(id)
+    if (toolConfirmationPrompt.value) {
+      toolConfirmationPrompt.value.status = 'cancelled'
+    }
+  } catch {
+    // 取消失败不阻塞用户体验
+  }
+}
+
+const handleDismissToolConfirmation = () => {
+  toolConfirmationPrompt.value = null
+}
+
+const handleQueryKeydown = (event: KeyboardEvent) => {
+  const isSubmitShortcut =
+    event.key === 'Enter' &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.isComposing
+  if (!isSubmitShortcut) return
+  event.preventDefault()
+  void handleSubmit()
+}
+
+watch(query, () => adjustQueryTextareaHeight())
+
+// 切换应用时重置会话，避免把上一个应用的上下文带过来
+watch(
+  () => String(props.app?.id ?? ''),
+  () => resetConversation(),
+)
+
+onMounted(() => {
+  void nextTick(() => adjustQueryTextareaHeight())
+})
+</script>
+
+<template>
+  <div class="flex h-full min-h-0 flex-col overflow-hidden">
+    <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div v-if="messages.length > 0" class="flex-1 min-h-0 overflow-hidden flex flex-col px-4 sm:px-6">
+        <chat-message-timeline
+          ref="timelineRef"
+          class="flex-1 min-h-0"
+          :messages="messages"
+          :account="activeAccount"
+          :app="props.app"
+          :loading="loading"
+          :text-to-speech-enable="false"
+          @select-suggested-question="handleSubmitQuestion"
+        />
+      </div>
+      <div
+        v-else
+        class="flex-1 min-h-0 flex flex-col gap-3 items-center justify-center overflow-hidden px-6"
+      >
+        <a-avatar :size="48" shape="square" class="rounded-lg" :image-url="props.app?.icon" />
+        <div class="text-lg text-text-2">{{ props.app?.name }}</div>
+        <p class="text-sm text-muted">{{ t('myApps.chatEmpty') }}</p>
+        <span v-if="props.sourceLabel" class="my-chat-source-chip">{{ props.sourceLabel }}</span>
+      </div>
+    </div>
+
+    <div class="w-full flex flex-col shrink-0 border-t border-border-c bg-surface">
+      <div
+        v-if="toolConfirmationPrompt"
+        class="w-full max-w-[600px] mx-auto px-4 sm:px-6 pb-2 flex justify-center"
+      >
+        <ToolConfirmationCard
+          :prompt="toolConfirmationPrompt"
+          @confirm="handleConfirmTool"
+          @cancel="handleCancelTool"
+          @dismiss="handleDismissToolConfirmation"
+        />
+      </div>
+      <div class="px-4 sm:px-6 pt-4">
+        <chat-composer
+          v-model="query"
+          size="compact"
+          :textarea-ref-setter="setQueryTextareaRef"
+          :file-input-ref-setter="setFileInputRef"
+          :image-urls="image_urls"
+          :show-image-previews="true"
+          :show-upload-button="true"
+          :show-voice-button="true"
+          :show-clear-button="true"
+          :clear-disabled="messages.length === 0"
+          :upload-loading="uploadFileLoading"
+          :submit-loading="loading"
+          :streaming="loading"
+          :audio-to-text-loading="audioToTextLoading"
+          :is-recording="isRecording"
+          :clear-title="t('myApps.clearSession')"
+          :placeholder="t('myApps.inputPlaceholder')"
+          @clear="resetConversation"
+          @stop="handleStop"
+          @upload="triggerFileInput"
+          @file-change="(event) => handleFileChange(event)"
+          @remove-image="(index) => { image_urls.splice(index, 1) }"
+          @start-record="handleStartRecord"
+          @stop-record="handleStopRecord"
+          @input="() => adjustQueryTextareaHeight()"
+          @keydown="(event) => handleQueryKeydown(event)"
+          @submit="handleSubmit"
+        />
+      </div>
+      <div class="text-center text-muted text-xs py-4">
+        {{ t('chat.messages.aiGeneratedDisclaimer') }}
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.my-chat-source-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--aicss-surface-2);
+  color: var(--aicss-text-2);
+  padding: 2px 10px;
+  font-size: 12px;
+}
+</style>

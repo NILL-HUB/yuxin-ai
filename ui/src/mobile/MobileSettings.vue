@@ -89,19 +89,19 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
-import { useAccountStore } from '@/stores/account'
+import { useAccountStore } from '@/shared/stores/account'
 import {
   getAccountSessions,
   updateAvatar,
   updateName,
   updatePassword,
-} from '@/services/account'
-import type { AccountSessionItem } from '@/models/account'
-import { useUploadImage } from '@/hooks/use-upload-file'
-import { getAppLocale, setAppLocale } from '@/i18n'
-import type { AppLocale } from '@/i18n'
-import { getUserAvatarUrl } from '@/utils/helper'
-import { getErrorMessage } from '@/utils/error'
+} from '@/shared/services/account'
+import type { AccountSessionItem } from '@/shared/models/account'
+import { useUploadImage } from '@/shared/hooks/use-upload-file'
+import { getAppLocale, setAppLocale } from '@/shared/i18n'
+import type { AppLocale } from '@/shared/i18n'
+import { getUserAvatarUrl } from '@/shared/utils/helper'
+import { getErrorMessage } from '@/shared/utils/error'
 
 const { t, locale } = useI18n()
 const router = useRouter()

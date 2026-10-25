@@ -1935,20 +1935,20 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
   - **转场扩展**：`transitions.type` 从 `fade/none` 放开到 xfade 常用 **17 种**（dissolve/fadeblack/fadewhite/slideleft…wipeleft/pixelize；别名归一含中文如「叠化」）。预览近似：fade/dissolve 叠化、fadeblack/fadewhite 闪黑白、slide* 位移，其余以叠化兜底（成片按 xfade 真效果）。
   - **调色扩展**：4→8 预设（+cinematic 电影感 / mono 黑白 / fresh 清新 / film 胶片；中文别名归一；预览用 CSS filter 近似映射）。
   - **验证**：真实 ffmpeg 数值用例——子弹时间曲线（源 2s）输出 **2.464s == 积分推导**（±0.25）；光流 0.5x 慢放输出 ≈2s；前端 `video-plan.spec.ts` 以**同一数值跨端锁定**（预览时长不得偏离成片）。
-- **画面轨道 + 连续播放预览（2026-10-16 用户反馈"时间轴完全看不懂、只有小钰看得懂"→"别丢半成品""最后这个也做完"）**：时间轴从纯色数据条升级为**剪映式完整预览**——① **胶片条**：片段块底图走 `GET /documents/<id>/poster-strip`（ffmpeg `tile=Nx1` 一次拼出多帧长图，每秒 1 帧、上限 12 帧；贴纸块用 `poster` 单帧原图）；② **监视器 = Canvas 实时合成播放器**（`TimelinePreview.vue`）：点播放，画面按计划连续流动——多片段顺序、fade 转场（双 video 轮换 + 预载，交叉淡出）、画中画/贴纸（锚点定位与后端 `_overlay_position` 同口径）、字幕（ASS 比例近似：标题 7% 高度横幅、正文 3.2% 底部安全区）、调色（`GRADE_PRESETS` 的 CSS filter 近似）、BGM（`gain_db` → 线性音量，ducking 动态压低为预览近似不做）；**rAF 主时钟**推进成片时间轴（video 仅作画面源、漂移 >0.25s 校正），播放头/时间轴/控制条双向联动（播放推进播放头、拖刻度尺 seek 播放器、点片段跳起点）；素材直链 `GET /documents/<id>/play-url`（浏览器直连存储；canvas drawImage 跨域仅污染画布、不影响呈现）。服务 `DocumentPosterService`（`storage/poster-cache/` 磁盘缓存；实测 13MB 素材首抽 1.6s（冷启动一次 15s 后消除）、缓存命中 0.02s；**只认 document_id**——服务端按素材真实归属解析库，plan 里 items 级 kb 可能为空（模型漏填），要求调用方传 kb 会静默丢封面；ffmpeg 对 HTTPS 输入会 SIGSEGV，统一"下载后本地抽帧"）。时间几何（片段时长/偏移/总长/定位）收敛为 `ui/src/views/shared/video-plan.ts` **单一权威**（面板与播放器共用，禁止各写一份）。
+- **画面轨道 + 连续播放预览（2026-10-16 用户反馈"时间轴完全看不懂、只有小钰看得懂"→"别丢半成品""最后这个也做完"）**：时间轴从纯色数据条升级为**剪映式完整预览**——① **胶片条**：片段块底图走 `GET /documents/<id>/poster-strip`（ffmpeg `tile=Nx1` 一次拼出多帧长图，每秒 1 帧、上限 12 帧；贴纸块用 `poster` 单帧原图）；② **监视器 = Canvas 实时合成播放器**（`TimelinePreview.vue`）：点播放，画面按计划连续流动——多片段顺序、fade 转场（双 video 轮换 + 预载，交叉淡出）、画中画/贴纸（锚点定位与后端 `_overlay_position` 同口径）、字幕（ASS 比例近似：标题 7% 高度横幅、正文 3.2% 底部安全区）、调色（`GRADE_PRESETS` 的 CSS filter 近似）、BGM（`gain_db` → 线性音量，ducking 动态压低为预览近似不做）；**rAF 主时钟**推进成片时间轴（video 仅作画面源、漂移 >0.25s 校正），播放头/时间轴/控制条双向联动（播放推进播放头、拖刻度尺 seek 播放器、点片段跳起点）；素材直链 `GET /documents/<id>/play-url`（浏览器直连存储；canvas drawImage 跨域仅污染画布、不影响呈现）。服务 `DocumentPosterService`（`storage/poster-cache/` 磁盘缓存；实测 13MB 素材首抽 1.6s（冷启动一次 15s 后消除）、缓存命中 0.02s；**只认 document_id**——服务端按素材真实归属解析库，plan 里 items 级 kb 可能为空（模型漏填），要求调用方传 kb 会静默丢封面；ffmpeg 对 HTTPS 输入会 SIGSEGV，统一"下载后本地抽帧"）。时间几何（片段时长/偏移/总长/定位）收敛为 `ui/src/shared/views/video-plan.ts` **单一权威**（面板与播放器共用，禁止各写一份）。
 - **打开协议（与 `user_action` 同一机制）**：工具结果含 `workbench={type,id,...}` → `FunctionCallAgent._extract_workbench`（与 `_extract_user_action` 共用 `_extract_result_declaration`）→ `build_tool_progress_thought(workbench=...)` 进进度载荷 → 前端 `consumeWorkbenchDeclaration` 在**终态**打开（同作业面幂等，流式不抖动）。
 
 | 作业面 | 能力 | 关键实现 |
 | --- | --- | --- |
 | `workbench_home` 工作台首页 | 中性空态：说明工作台承载当前上下文的作业；对话作用域下提供「查看本会话成片草稿」入口；**不列任何跨会话列表** | `WorkbenchHomePanel.vue`——浮标在无作业面可恢复时的落点（2026-10-21 由草稿列表改为通用首页） |
-| `video_draft` 出片草稿 | **画面时间轴**（2026-10-16 可视化重做：片段块 = 素材封面帧**胶片式平铺**、时间刻度尺、点击/拖动刻度定位**播放头**、选中片段出**大图预览卡**）+ 拖片段边缘改 in/out、拖主体调顺序、拖字幕/贴纸改时间（0.1s 吸附、块高 44px、手柄 12px 带 hover 亮条）、缩放（1–8x）、参数面板精调（含**删除该片段**）、版本历史回滚、渲染（异步提交+轮询）、撤销（Ctrl+Z）、「让小钰改」 | `ui/src/components/workbench/panels/VideoDraftPanel.vue`；封面走 `GET /documents/<document_id>/poster`（`DocumentPosterService`：视频首帧/图片原图 + 磁盘缓存，只认 doc id——plan 里 items 级 kb 可能为空）；保存=与服务端基线**对账生成最小 edits[]**；详情加载校验 `source_conversation_id` 与当前会话一致 |
+| `video_draft` 出片草稿 | **画面时间轴**（2026-10-16 可视化重做：片段块 = 素材封面帧**胶片式平铺**、时间刻度尺、点击/拖动刻度定位**播放头**、选中片段出**大图预览卡**）+ 拖片段边缘改 in/out、拖主体调顺序、拖字幕/贴纸改时间（0.1s 吸附、块高 44px、手柄 12px 带 hover 亮条）、缩放（1–8x）、参数面板精调（含**删除该片段**）、版本历史回滚、渲染（异步提交+轮询）、撤销（Ctrl+Z）、「让小钰改」 | `ui/src/shared/components/workbench/panels/VideoDraftPanel.vue`；封面走 `GET /documents/<document_id>/poster`（`DocumentPosterService`：视频首帧/图片原图 + 磁盘缓存，只认 doc id——plan 里 items 级 kb 可能为空）；保存=与服务端基线**对账生成最小 edits[]**；详情加载校验 `source_conversation_id` 与当前会话一致 |
 | `video_draft_list` 本会话草稿 | 当前会话创建的草稿列表（标题/状态徽标/摘要/版本），点击项切入对应草稿时间轴；空态含引导（一键把「帮我做一条视频」填进对话输入框）或「草稿按会话隔离」提示；刷新 | `VideoDraftListPanel.vue`——`GET /video-drafts?conversation_id=...` 服务端过滤（`VideoDraft.source_conversation_id`）；无会话上下文时不发起请求、不展示任何草稿 |
 | `file` 文件预览 | docx/xlsx/pptx/pdf/文本/音视频（工作台适配：工具条 + 下载 + 文件中心入口 + 撑满布局） | 复用 `FilePreviewPanel`（本次加 `fill` 模式；admin 用法不变） |
 | `image` 图片查看 | 缩放/旋转/翻转/平移/重置、多图浏览（`items`）、进编辑器 | `ImageViewPanel.vue` |
 | `image_edit` 图片编辑 | **自研 Canvas 编辑器**：裁剪/旋转/翻转/画笔/马赛克/文字、撤销/重做、下载 PNG、保存到文件中心 | `ImageEditPanel.vue`；base image + ops[] 重放（撤销=弹栈，内存友好）；与 AI 改图互补（手动粗修 vs 生成式改图） |
 
 - 布局（2026-10-21 卡片化 + 可调宽度，参考 ZCode）：**左侧栏包裹外层**（保持既有 fixed 定位、宽度与折叠/展开动效不变），工作区底色上并列**两张圆角卡片**——中间内容卡 + 右侧工作台卡（间距 8px、同圆角、边框/卡片阴影）；右侧宽度可拖拽（左缘手柄，320–760px，默认 420px，双击重置，键盘左右键微调，`localStorage['workbench:width']` 持久化）；窄屏（<1280px）仍为覆盖式抽屉且不可拖拽。**浮标常驻**——有当前作用域未关闭的作业面则恢复它，否则打开通用首页（2026-10-21 起不再默认打开草稿列表）。
-- 前端状态：`ui/src/views/shared/workbench.ts`（单例响应式 + 作用域 Map）；载荷类型在 `chat-stream.ts` 的 `TaskProgressPayload`（新增 `workbench` 字段）。
+- 前端状态：`ui/src/shared/views/workbench.ts`（单例响应式 + 作用域 Map）；载荷类型在 `chat-stream.ts` 的 `TaskProgressPayload`（新增 `workbench` 字段）。
 
 ### 11H.4 引用补齐与跨库素材解析（2026-10-16 真机联调修复）
 
@@ -2125,7 +2125,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 用户端入口 | `POST /skills/<id>/sync`（`skills_tools_routes.py`） |
 | 返回契约 | 两个入口均回传 `{"sync_status", "sync_error"}`，调用方据此如实提示（**不得用"接口 200"等同"已同步"**） |
 | 前端入口 | `GlobalControl`→Skills 管理页 `AdminSkillsView.vue`（`/admin/skills`） |
-| 前端状态映射 | `ui/src/utils/admin-skill-sync.ts`（单一事实源：全部取值 → 文案/颜色/提示级别） |
+| 前端状态映射 | `ui/src/shared/utils/admin-skill-sync.ts`（单一事实源：全部取值 → 文案/颜色/提示级别） |
 
 ### 13.3 已修复缺陷（2026-09-27）
 

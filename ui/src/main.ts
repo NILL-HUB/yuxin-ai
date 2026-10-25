@@ -2,21 +2,21 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 
 import App from '@/App.vue'
-import { i18n } from '@/i18n'
+import { i18n } from '@/shared/i18n'
 import router from '@/router'
-import { installArco } from '@/plugins/arco'
-import { AUTH_REQUIRED_EVENT } from '@/utils/request'
-import { redirectToLogin } from '@/utils/login-redirect'
-import { restoreCredentialFromDesktop } from '@/utils/desktop-credential-sync'
+import { installArco } from '@/shared/plugins/arco'
+import { AUTH_REQUIRED_EVENT } from '@/shared/utils/request'
+import { redirectToLogin } from '@/shared/utils/login-redirect'
+import { restoreCredentialFromDesktop } from '@/shared/utils/desktop-credential-sync'
 
 import '@arco-design/web-vue/dist/arco.css'
-import '@/assets/styles/main.css'
-import '@/assets/styles/ai-chat-ui.css'
-import '@/theme/theme.css'
+import '@/shared/assets/styles/main.css'
+import '@/shared/assets/styles/ai-chat-ui.css'
+import '@/shared/theme/theme.css'
 
 // 初始化主题（挂载前设置 data-theme/arco-theme，避免首屏闪烁）
 // 直接打开 /admin 时先应用 admin 主题，避免先闪一下用户端主题
-import { applyThemeToDom } from '@/theme'
+import { applyThemeToDom } from '@/shared/theme'
 applyThemeToDom(window.location.pathname.startsWith('/admin') ? 'admin' : 'user')
 
 const app = createApp(App)

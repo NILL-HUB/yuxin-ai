@@ -270,12 +270,12 @@
 27. 计费成本必须使用统一事件设计，至少包括 billing_started、billing_delta、billing_summary、billing_cancelled、billing_final；用户侧只展示当前已发生消耗。
 28. 用户资料内容库需要支持外部数据源接入和同步，包括飞书、Notion、本地文件夹、GitHub 等来源；支持授权连接、手动同步与 Celery 定时自动同步，以及文本 / 结构化资料检索。凭证必须 Fernet 加密存储、API 返回脱敏。
 29. 图片、视频、音频等媒体内容的深度解析后置；第一阶段不要求 OCR、ASR、视频抽帧、视觉理解、音视频转写等能力完成入库。
-30. 前端新增页面、按钮、导航、提示语、表单字段、空状态、错误提示和管理后台文案必须遵循现有 i18n 规范：组件中只能引用 `ui/src/i18n/messages/*` 中的语义化 key，不允许直接硬编码中文或英文；修改业务命名时必须同步 zh-CN 与 en-US 字典，并优先保留原 key 做兼容映射，避免旧入口残留或多语言缺 key。i18n 字典已按板块拆分：`messages/<locale>/*.ts`（admin 内再按子模块拆为 `messages/<locale>/admin/*.ts`），zh-CN 与 en-US 目录结构必须镜像；新增文案须同步修改两个语言对应板块文件，并由 `ui/src/i18n/__tests__/parity.spec.ts` 校验 zh/en 键集合一致。
+30. 前端新增页面、按钮、导航、提示语、表单字段、空状态、错误提示和管理后台文案必须遵循现有 i18n 规范：组件中只能引用 `ui/src/shared/i18n/messages/*` 中的语义化 key，不允许直接硬编码中文或英文；修改业务命名时必须同步 zh-CN 与 en-US 字典，并优先保留原 key 做兼容映射，避免旧入口残留或多语言缺 key。i18n 字典已按板块拆分：`messages/<locale>/*.ts`（admin 内再按子模块拆为 `messages/<locale>/admin/*.ts`），zh-CN 与 en-US 目录结构必须镜像；新增文案须同步修改两个语言对应板块文件，并由 `ui/src/shared/i18n/__tests__/parity.spec.ts` 校验 zh/en 键集合一致。
 31. 用户共创分身（Persona App）复用现有 App 模型，通过 `creator_account_id` + `is_user_created` + `fuel_price` + `quality_score` 等扩展字段区分系统资源与用户创作，不新建独立表。
 32. 创作门槛分层：L0 模板填充式是第一阶段主力路径（目标 80% 创作者），必须做到 5 分钟内完成创作并提交；L1 对话式/L2 可视化编排/L3 代码级为后续演进。
 33. 质量筛选以数据驱动为主、人工审核为辅：自动合规审核覆盖 100% 发布，质量分决定曝光等级联动，人工审核只覆盖高曝光（boosted）和被举报内容，预计人工审核量 < 5%。
 34. 分身调用计费：创作者在平台指导区间内定价，平台第一阶段抽成 20%，创作者获得 80%；防刷机制包括创作者自调不计收益、新账号调用不计收益、短时重复去重、异常互调检测。
-35. 用户创作入口独立为创作工作室 `/studio`，与配置中心 `/space/*` 完全分离，不共享路由和组件。**（愿景设计，未实现）**：当前前端仅有 `ui/src/views/studio/StudioPlaceholderView.vue` 占位页（仅展示提示并引导跳转 `/store/public-apps`），尚未实现真正的创作工作室；与 04-social-creator.md 的共创分身体系同属远期路线（见 execution-roadmap.md P3 远期清单）。
+35. 用户创作入口独立为创作工作室 `/studio`，与配置中心 `/space/*` 完全分离，不共享路由和组件。**（愿景设计，未实现）**：当前前端仅有 `ui/src/user/views/studio/StudioPlaceholderView.vue` 占位页（仅展示提示并引导跳转 `/store/public-apps`），尚未实现真正的创作工作室；与 04-social-creator.md 的共创分身体系同属远期路线（见 execution-roadmap.md P3 远期清单）。
 36. 分身发布后进入 `user_persona` Agent 子池，参与动态归集；池治理对分身有只读展示权，`exposure_level` 由资源运营管理，`risk_level` 由池治理管理，两者独立。
 37. 脑启发记忆系统（第 16 章）作为第 11.3.1 节"用户长期记忆库"的引擎层：**交互层已由"候选→确认→保存"改为自动写入 + 事后管理**（旧确认流程与候选表已删除），第 16 章定义引擎层（评分→写入→巩固→检索）。
 38. 记忆系统引入 Neo4j（TKG）+ PostgreSQL pgvector（向量）+ Celery（定时巩固），与现有 PostgreSQL + Redis 共存，不替换现有知识库存储；冷存储归档经系统统一存储后端（local/cos/oss）落盘，不引入独立对象存储容器。

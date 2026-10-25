@@ -93,8 +93,8 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getConversationPlacements, getRecentConversations } from '@/services/conversation'
-import type { RecentConversation } from '@/models/conversation'
+import { getConversationPlacements, getRecentConversations } from '@/shared/services/conversation'
+import type { RecentConversation } from '@/shared/models/conversation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 

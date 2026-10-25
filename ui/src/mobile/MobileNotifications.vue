@@ -55,8 +55,8 @@
 import { inject, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getToolConfirmations } from '@/services/tool-confirmation'
-import type { ToolConfirmation } from '@/models/tool-confirmation'
+import { getToolConfirmations } from '@/shared/services/tool-confirmation'
+import type { ToolConfirmation } from '@/shared/models/tool-confirmation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 
 const { t } = useI18n()

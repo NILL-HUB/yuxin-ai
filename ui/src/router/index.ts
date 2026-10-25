@@ -1,11 +1,11 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
-import auth from '@/utils/auth'
-import { getStoredAdminCredential, isAdminCredentialLoggedIn } from '@/utils/admin-auth'
-import { useAdminStore } from '@/stores/admin'
-import { restoreCredentialFromDesktop } from '@/utils/desktop-credential-sync'
-import DefaultLayout from '@/views/layouts/DefaultLayout.vue'
-import BlankLayout from '@/views/layouts/BlankLayout.vue'
-import AdminLayout from '@/layouts/AdminLayout.vue'
+import auth from '@/shared/utils/auth'
+import { getStoredAdminCredential, isAdminCredentialLoggedIn } from '@/shared/utils/admin-auth'
+import { useAdminStore } from '@/shared/stores/admin'
+import { restoreCredentialFromDesktop } from '@/shared/utils/desktop-credential-sync'
+import DefaultLayout from '@/user/layouts/DefaultLayout.vue'
+import BlankLayout from '@/user/layouts/BlankLayout.vue'
+import AdminLayout from '@/admin/layouts/AdminLayout.vue'
 import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
 
 // 桌面端（Electron 内嵌，经 window.__DESKTOP_CONFIG__ 标记）以自定义协议/hash 加载，
@@ -30,124 +30,124 @@ const router = createRouter({
         {
           path: 'home',
           name: 'pages-home',
-          component: () => import('@/views/pages/HomeView.vue'),
+          component: () => import('@/user/views/pages/HomeView.vue'),
         },
         {
           path: 'studio',
           name: 'user-studio',
-          component: () => import('@/views/studio/StudioPlaceholderView.vue'),
+          component: () => import('@/user/views/studio/StudioPlaceholderView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'schedules',
           name: 'user-schedules',
-          component: () => import('@/views/space/schedules/ListView.vue'),
+          component: () => import('@/user/views/space/schedules/ListView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'devices',
           name: 'user-devices',
-          component: () => import('@/views/space/devices/ListView.vue'),
+          component: () => import('@/user/views/space/devices/ListView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'approvals',
           name: 'user-approvals',
-          component: () => import('@/views/space/approvals/ListView.vue'),
+          component: () => import('@/user/views/space/approvals/ListView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'schedules/runs/:task_id',
           name: 'user-schedules-runs',
-          component: () => import('@/views/space/schedules/RunsView.vue'),
+          component: () => import('@/user/views/space/schedules/RunsView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'my-knowledge/:dataset_id/documents',
           name: 'space-datasets-documents-list',
-          component: () => import('@/views/space/datasets/documents/ListView.vue'),
+          component: () => import('@/user/views/space/datasets/documents/ListView.vue'),
         },
         {
           path: 'my-knowledge/:dataset_id/documents/:document_id/segments',
           name: 'space-datasets-documents-segments-list',
-          component: () => import('@/views/space/datasets/documents/segments/ListView.vue'),
+          component: () => import('@/user/views/space/datasets/documents/segments/ListView.vue'),
         },
         {
           path: 'my-knowledge/:dataset_id',
           name: 'space-datasets-detail',
-          component: () => import('@/views/space/datasets/detail/IndexView.vue'),
+          component: () => import('@/user/views/space/datasets/detail/IndexView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'store/public-apps',
           name: 'store-public-apps-list',
-          component: () => import('@/views/store/public-apps/ListView.vue'),
+          component: () => import('@/user/views/store/public-apps/ListView.vue'),
         },
         {
           path: 'store/public-apps/:app_id',
-          component: () => import('@/views/store/public-apps/AppPreviewLayoutView.vue'),
+          component: () => import('@/user/views/store/public-apps/AppPreviewLayoutView.vue'),
           children: [
             {
               path: 'preview',
               name: 'store-public-apps-preview',
-              component: () => import('@/views/store/public-apps/AppPreviewDetailView.vue'),
+              component: () => import('@/user/views/store/public-apps/AppPreviewDetailView.vue'),
             },
           ],
         },
         {
           path: 'store/tools',
           name: 'store-tools-list',
-          component: () => import('@/views/store/tools/ListView.vue'),
+          component: () => import('@/shared/store-views/tools/ListView.vue'),
         },
         {
           path: 'store/skills',
           name: 'store-skills-list',
-          component: () => import('@/views/store/skills/ListView.vue'),
+          component: () => import('@/shared/store-views/skills/ListView.vue'),
         },
         {
           path: 'store/mcp',
           name: 'store-mcp-list',
-          component: () => import('@/views/store/mcp/ListView.vue'),
+          component: () => import('@/shared/store-views/mcp/ListView.vue'),
         },
         {
           path: 'search',
           name: 'conversation-search',
-          component: () => import('@/views/home/ConversationSearchView.vue'),
+          component: () => import('@/user/views/home/ConversationSearchView.vue'),
         },
         {
           path: 'memory',
           name: 'user-memory-graph',
-          component: () => import('@/views/settings/MemoryView.vue'),
+          component: () => import('@/user/views/settings/MemoryView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'my-knowledge',
           name: 'my-knowledge',
-          component: () => import('@/views/space/datasets/ListView.vue'),
+          component: () => import('@/user/views/space/datasets/ListView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'my-apps',
           name: 'my-apps',
-          component: () => import('@/views/space/my-apps/ListView.vue'),
+          component: () => import('@/user/views/space/my-apps/ListView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'files',
           name: 'space-files',
-          component: () => import('@/views/space/files/ListView.vue'),
+          component: () => import('@/user/views/space/files/ListView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'recycle-bin',
           name: 'user-recycle-bin',
-          component: () => import('@/views/space/recycle-bin/ListView.vue'),
+          component: () => import('@/user/views/space/recycle-bin/ListView.vue'),
           meta: { requiresAuth: true },
         },
         {
           path: 'membership',
           name: 'membership-index',
-          component: () => import('@/views/membership/MembershipView.vue'),
+          component: () => import('@/user/views/membership/MembershipView.vue'),
         },
       ],
     },
@@ -204,7 +204,7 @@ const router = createRouter({
         {
           path: 'auth/login',
           name: 'auth-login',
-          component: () => import('@/views/auth/LoginView.vue'),
+          component: () => import('@/user/views/auth/LoginView.vue'),
         },
         {
           path: 'auth/forgot-password',
@@ -219,271 +219,271 @@ const router = createRouter({
             {
               path: '',
               name: 'admin-index',
-              component: () => import('@/views/admin/AdminDashboardView.vue'),
+              component: () => import('@/admin/views/AdminDashboardView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['admin:access'] },
             },
             {
               path: 'apps',
               name: 'admin-apps',
-              component: () => import('@/views/admin/AppsView.vue'),
+              component: () => import('@/admin/views/AppsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
               path: 'workflows',
               name: 'admin-workflows',
-              component: () => import('@/views/admin/AdminWorkflowsView.vue'),
+              component: () => import('@/admin/views/AdminWorkflowsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
             },
             {
               path: 'system-knowledge',
               name: 'admin-system-knowledge',
-              component: () => import('@/views/admin/AdminSystemKnowledgeView.vue'),
+              component: () => import('@/admin/views/AdminSystemKnowledgeView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['system_knowledge:read'] },
             },
             {
               path: 'tools',
               name: 'admin-tools',
-              component: () => import('@/views/admin/ToolsView.vue'),
+              component: () => import('@/admin/views/ToolsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['tool:read'] },
             },
             {
               path: 'mcp',
               name: 'admin-mcp',
-              component: () => import('@/views/admin/AdminMcpView.vue'),
+              component: () => import('@/admin/views/AdminMcpView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['mcp:read'] },
             },
             {
               path: 'cli',
               name: 'admin-cli',
-              component: () => import('@/views/admin/AdminCliView.vue'),
+              component: () => import('@/admin/views/AdminCliView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['cli:read'] },
             },
             {
               path: 'skills',
               name: 'admin-skills',
-              component: () => import('@/views/admin/AdminSkillsView.vue'),
+              component: () => import('@/admin/views/AdminSkillsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['skill:read'] },
             },
             {
               path: 'users',
               name: 'admin-users',
-              component: () => import('@/views/admin/CustomerUsersView.vue'),
+              component: () => import('@/admin/views/CustomerUsersView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['user:read'] },
             },
             {
               path: 'billing',
               name: 'admin-billing',
-              component: () => import('@/views/admin/BillingView.vue'),
+              component: () => import('@/admin/views/BillingView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['plan:read', 'redeem_code:read'] },
             },
             {
               path: 'billing-reconciliations',
               name: 'admin-billing-reconciliations',
-              component: () => import('@/views/admin/BillingReconciliationView.vue'),
+              component: () => import('@/admin/views/BillingReconciliationView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['plan:read'] },
             },
             {
               path: 'plans',
               name: 'admin-plans',
-              component: () => import('@/views/admin/PlanManageView.vue'),
+              component: () => import('@/admin/views/PlanManageView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['plan:read'] },
             },
             {
               path: 'orders',
               name: 'admin-orders',
-              component: () => import('@/views/admin/AdminOrdersView.vue'),
+              component: () => import('@/admin/views/AdminOrdersView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['order:view'] },
             },
             {
               path: 'refunds',
               name: 'admin-refunds',
-              component: () => import('@/views/admin/AdminRefundsView.vue'),
+              component: () => import('@/admin/views/AdminRefundsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['refund:view'] },
             },
             {
               path: 'withdrawals',
               name: 'admin-withdrawals',
-              component: () => import('@/views/admin/AdminWithdrawalsView.vue'),
+              component: () => import('@/admin/views/AdminWithdrawalsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['withdraw:view'] },
             },
             {
               path: 'payment-config',
               name: 'admin-payment-config',
-              component: () => import('@/views/admin/AdminPaymentConfigView.vue'),
+              component: () => import('@/admin/views/AdminPaymentConfigView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['payment_config:read'] },
             },
             {
               path: 'mail-config',
               name: 'admin-mail-config',
-              component: () => import('@/views/admin/AdminMailConfigView.vue'),
+              component: () => import('@/admin/views/AdminMailConfigView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['system_config:manage'] },
             },
             {
               path: 'sms-config',
               name: 'admin-sms-config',
-              component: () => import('@/views/admin/AdminSmsConfigView.vue'),
+              component: () => import('@/admin/views/AdminSmsConfigView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['system_config:manage'] },
             },
             {
               path: 'push-config',
               name: 'admin-push-config',
-              component: () => import('@/views/admin/AdminPushConfigView.vue'),
+              component: () => import('@/admin/views/AdminPushConfigView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['system_config:manage'] },
             },
             {
               path: 'global-control-config',
               name: 'admin-global-control-config',
-              component: () => import('@/views/admin/GlobalControlConfigView.vue'),
+              component: () => import('@/admin/views/GlobalControlConfigView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['system_config:manage'] },
             },
             {
               path: 'cost-stats',
               name: 'admin-cost-stats',
-              component: () => import('@/views/admin/CostDashboardView.vue'),
+              component: () => import('@/admin/views/CostDashboardView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['cost_stats:read'] },
             },
             {
               path: 'admin-users',
               name: 'admin-admin-users',
-              component: () => import('@/views/admin/AdminUsersView.vue'),
+              component: () => import('@/admin/views/AdminUsersView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['admin_user:read'] },
             },
             {
               path: 'roles',
               name: 'admin-roles',
-              component: () => import('@/views/admin/RolesView.vue'),
+              component: () => import('@/admin/views/RolesView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['role:read'] },
             },
             {
               path: 'audit-logs',
               name: 'admin-audit-logs',
-              component: () => import('@/views/admin/AuditLogsView.vue'),
+              component: () => import('@/admin/views/AuditLogsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['audit_log:read'] },
             },
             {
               path: 'errors/403',
               name: 'admin-errors-forbidden',
-              component: () => import('@/views/admin/AdminForbiddenView.vue'),
+              component: () => import('@/admin/views/AdminForbiddenView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin' },
             },
             {
               path: 'recycle-bin',
               name: 'admin-recycle-bin',
-              component: () => import('@/views/admin/AdminRecycleBinView.vue'),
+              component: () => import('@/admin/views/AdminRecycleBinView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['recycle_bin:read'] },
             },
             {
               path: 'storage',
               name: 'admin-storage',
-              component: () => import('@/views/admin/AdminStorageView.vue'),
+              component: () => import('@/admin/views/AdminStorageView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['storage:read'] },
             },
             {
               path: 'sandbox',
               name: 'admin-sandbox',
-              component: () => import('@/views/admin/AdminSandboxView.vue'),
+              component: () => import('@/admin/views/AdminSandboxView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['sandbox:read'] },
             },
             {
               path: 'routing-logs',
               name: 'admin-routing-logs',
-              component: () => import('@/views/admin/RoutingLogsView.vue'),
+              component: () => import('@/admin/views/RoutingLogsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['routing_log:read'] },
             },
             {
               path: 'orchestration-flags',
               name: 'admin-orchestration-flags',
-              component: () => import('@/views/admin/OrchestrationFlagsView.vue'),
+              component: () => import('@/admin/views/OrchestrationFlagsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['orchestration_flag:read'] },
             },
             {
               path: 'routing-quality',
               name: 'admin-routing-quality',
-              component: () => import('@/views/admin/RoutingQualityView.vue'),
+              component: () => import('@/admin/views/RoutingQualityView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['routing_quality:read'] },
             },
             {
               path: 'routing-quality/suggestions',
               name: 'admin-routing-quality-suggestions',
-              component: () => import('@/views/admin/routing-quality/SuggestionsView.vue'),
+              component: () => import('@/admin/views/routing-quality/SuggestionsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['routing_quality:read'] },
             },
             {
               path: 'routing-quality/task-quality',
               name: 'admin-task-quality',
-              component: () => import('@/views/admin/TaskQualityView.vue'),
+              component: () => import('@/admin/views/TaskQualityView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['routing_quality:read'] },
             },
             {
               path: 'apps/:app_id/edit',
               name: 'admin-app-edit',
-              component: () => import('@/views/admin/apps/AdminAppDetailView.vue'),
+              component: () => import('@/admin/views/apps/AdminAppDetailView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'], fluid: true },
             },
             {
               path: 'apps/:app_id/published',
               name: 'admin-app-published',
-              component: () => import('@/views/admin/apps/AdminAppPublishedView.vue'),
+              component: () => import('@/admin/views/apps/AdminAppPublishedView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
               path: 'apps/:app_id/analysis',
               name: 'admin-app-analysis',
-              component: () => import('@/views/admin/apps/AdminAppAnalysisView.vue'),
+              component: () => import('@/admin/views/apps/AdminAppAnalysisView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
               path: 'apps/:app_id/versions',
               name: 'admin-app-versions',
-              component: () => import('@/views/admin/apps/AdminAppVersionComparisonView.vue'),
+              component: () => import('@/admin/views/apps/AdminAppVersionComparisonView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
               path: 'apps/:app_id/prompt-compare',
               name: 'admin-app-prompt-compare',
-              component: () => import('@/views/admin/apps/AdminAppPromptCompareView.vue'),
+              component: () => import('@/admin/views/apps/AdminAppPromptCompareView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
               path: 'workflows/:workflow_id/edit',
               name: 'admin-workflow-edit',
-              component: () => import('@/views/admin/workflows/AdminWorkflowDetailView.vue'),
+              component: () => import('@/admin/views/workflows/AdminWorkflowDetailView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'], fluid: true },
             },
             {
               path: 'store/public-apps',
               name: 'admin-store-apps',
-              component: () => import('@/views/admin/StoreAppsView.vue'),
+              component: () => import('@/admin/views/StoreAppsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
               path: 'store/workflows/:workflow_id/preview',
               name: 'admin-store-workflows-preview',
-              component: () => import('@/views/store/workflows/PreviewView.vue'),
+              component: () => import('@/user/views/store/workflows/PreviewView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
             },
             {
               path: 'store/tools',
               name: 'admin-store-tools',
-              component: () => import('@/views/admin/StoreToolsView.vue'),
+              component: () => import('@/admin/views/StoreToolsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['tool:read'] },
             },
             {
               path: 'store/skills',
               name: 'admin-store-skills',
-              component: () => import('@/views/admin/StoreSkillsView.vue'),
+              component: () => import('@/admin/views/StoreSkillsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['skill:read'] },
             },
             {
               path: 'store/mcp',
               name: 'admin-store-mcp',
-              component: () => import('@/views/admin/StoreMcpView.vue'),
+              component: () => import('@/admin/views/StoreMcpView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['mcp:read'] },
             },
             {
               path: 'pool-governance',
               name: 'admin-pool-governance',
-              component: () => import('@/views/admin/PoolGovernanceView.vue'),
+              component: () => import('@/admin/views/PoolGovernanceView.vue'),
               meta: {
                 adminRequired: true,
                 requiresAuth: true,
@@ -498,13 +498,13 @@ const router = createRouter({
             {
               path: 'agents',
               name: 'admin-agents',
-              component: () => import('@/views/admin/agents/ListView.vue'),
+              component: () => import('@/admin/views/agents/ListView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['agent_pool:read'] },
             },
             {
               path: 'agents/:id/chat',
               name: 'admin-agents-chat',
-              component: () => import('@/views/admin/agents/ChatView.vue'),
+              component: () => import('@/admin/views/agents/ChatView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['agent_pool:read'], fluid: true },
             },
             {
@@ -518,43 +518,43 @@ const router = createRouter({
             {
               path: 'models',
               name: 'admin-models',
-              component: () => import('@/views/admin/ModelsView.vue'),
+              component: () => import('@/admin/views/ModelsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['model_pool:read'] },
             },
             {
               path: 'public-ai-features',
               name: 'admin-public-ai-features',
-              component: () => import('@/views/admin/PublicAIFeatureConfigView.vue'),
+              component: () => import('@/admin/views/PublicAIFeatureConfigView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['public_ai_feature:read'] },
             },
             {
               path: 'model-providers',
               name: 'AdminModelProviders',
-              component: () => import('@/views/admin/ModelProvidersView.vue'),
+              component: () => import('@/admin/views/ModelProvidersView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['model_provider:read'] },
             },
             {
               path: 'openapi',
               name: 'admin-openapi',
-              component: () => import('@/views/openapi/IndexView.vue'),
+              component: () => import('@/user/views/openapi/IndexView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['openapi:read'] },
             },
             {
               path: 'openapi/api-keys',
               name: 'admin-openapi-api-keys',
-              component: () => import('@/views/openapi/api-keys/ListView.vue'),
+              component: () => import('@/user/views/openapi/api-keys/ListView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['openapi:read'] },
             },
             {
               path: 'schedules',
               name: 'admin-schedules',
-              component: () => import('@/views/space/schedules/ListView.vue'),
+              component: () => import('@/user/views/space/schedules/ListView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['schedule_task:read'] },
             },
             {
               path: 'schedules/runs/:task_id',
               name: 'admin-schedules-runs',
-              component: () => import('@/views/space/schedules/RunsView.vue'),
+              component: () => import('@/user/views/space/schedules/RunsView.vue'),
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['schedule_task:read'] },
             },
           ],
@@ -562,28 +562,28 @@ const router = createRouter({
         {
           path: 'auth/authorize/:provider_name',
           name: 'auth-authorize',
-          component: () => import('@/views/auth/AuthorizeView.vue'),
+          component: () => import('@/user/views/auth/AuthorizeView.vue'),
         },
         {
           path: 'admin/login',
           name: 'admin-login',
-          component: () => import('@/views/admin/LoginView.vue'),
+          component: () => import('@/admin/views/LoginView.vue'),
           meta: { adminGuestOnly: true },
         },
         {
           path: 'web-apps/:token',
           name: 'web-apps-index',
-          component: () => import('@/views/web-apps/IndexView.vue'),
+          component: () => import('@/user/views/web-apps/IndexView.vue'),
         },
         {
           path: '/errors/404',
           name: 'errors-not-found',
-          component: () => import('@/views/errors/NotFoundView.vue'),
+          component: () => import('@/user/views/errors/NotFoundView.vue'),
         },
         {
           path: '/errors/403',
           name: 'errors-forbidden',
-          component: () => import('@/views/errors/ForbiddenView.vue'),
+          component: () => import('@/user/views/errors/ForbiddenView.vue'),
         },
         {
           path: '/:pathMatch(.*)*',
@@ -727,7 +727,7 @@ router.beforeEach(async (to) => {
   // /admin/auth/me 失败（如 token 失效）时静默忽略，由下方守卫统一拦截。
   if (path.startsWith('/admin') && isAdminCredentialLoggedIn(getStoredAdminCredential())) {
     try {
-      const { getCurrentAdmin } = await import('@/services/admin-auth')
+      const { getCurrentAdmin } = await import('@/shared/services/admin-auth')
       await getCurrentAdmin()
     } catch {
       /* 忽略，交由后续守卫处理 */

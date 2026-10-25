@@ -1,0 +1,2317 @@
+<script setup lang="ts">
+import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
+import AiMessage from '@/shared/components/AiMessage.vue'
+import BillingUsageIndicator from '@/shared/components/BillingUsageIndicator.vue'
+import ChatComposer from '@/shared/components/ChatComposer.vue'
+import DesktopDevicePanel from '@/shared/components/DesktopDevicePanel.vue'
+import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
+import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
+import RealtimeVoiceDock from '@/shared/components/RealtimeVoiceDock.vue'
+import ScheduleSuggestionCard, { type ScheduleSuggestion } from '@/shared/components/ScheduleSuggestionCard.vue'
+import HumanMessage from '@/shared/components/HumanMessage.vue'
+import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
+import { QueueEvent } from '@/shared/config'
+import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
+import { useGetHomeIntent } from '@/shared/hooks/use-home'
+import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
+import { getActivePinia } from 'pinia'
+import { useWorkbenchComposeStore } from '@/shared/stores/workbench-compose'
+import { useGetConversationName } from '@/shared/hooks/use-conversation'
+import { getConversationCredits } from '@/shared/services/conversation'
+import {
+  useAssistantAgentChat,
+  useGetAssistantAgentCapabilities,
+  useGenerateAssistantAgentIntroduction,
+  useDeleteAssistantAgentConversation,
+  useGetAssistantAgentMessagesWithPage,
+  useStopAssistantAgentChat,
+} from '@/shared/hooks/use-assistant-agent'
+import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
+import { uploadImage } from '@/shared/services/upload-file'
+import {
+  getToolConfirmation,
+  postToolConfirmationConfirm,
+  postToolConfirmationCancel,
+} from '@/shared/services/tool-confirmation'
+import {
+  confirmMemoryConfirmation,
+  cancelMemoryConfirmation,
+} from '@/shared/services/memory-confirmation'
+import { getPrivacyStatus, verifyPrivacyPin } from '@/shared/services/privacy'
+import { setPrivacyEnabled, setPrivacyUnlock } from '@/shared/stores/privacy'
+import { refreshThemeFromServer } from '@/shared/theme'
+import type { MemoryConfirmationPrompt } from '@/shared/models/memory-confirmation'
+import { useAccountStore } from '@/shared/stores/account'
+import { useCredentialStore } from '@/shared/stores/credential'
+import storage from '@/shared/utils/storage'
+import { Message } from '@arco-design/web-vue'
+import AudioRecorder from 'js-audio-recorder'
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  onActivated,
+  onDeactivated,
+  ref,
+  watch,
+} from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import 'github-markdown-css/github-markdown-light.css'
+import FilingIcon from '@/shared/assets/images/FilingIcon.png'
+import { useGetCurrentUser } from '@/shared/hooks/use-account'
+import { redirectToLogin } from '@/shared/utils/login-redirect'
+import { shouldBlockSubmit } from '@/user/views/pages/home-stream-round'
+import {
+  HOME_NEW_CONVERSATION_QUERY_KEY,
+  hasHomeNewConversationQuery,
+  shouldSkipHomeConversationDelete,
+  stripHomeNewConversationQuery,
+} from '@/user/views/pages/home-new-conversation'
+import { isCredentialLoggedIn } from '@/shared/utils/auth'
+import {
+  applyChatStreamEvent,
+  withChatRenderId,
+  type ToolConfirmationPrompt,
+  type StreamMessage,
+  type StreamState,
+  type StreamEventResponse,
+} from '@/shared/views/chat-stream'
+import { promoteNewConversationWorkbench } from '@/shared/views/workbench'
+import {
+  estimateTokenCount,
+  normalizeMessageMetrics,
+  toNonNegativeNumber,
+  toPositiveNumber,
+  type MessageMetrics,
+} from '@/shared/views/chat-metrics'
+import type { HomeIntentData, HomeIntentRecommendedAgent, HomeIntentRecommendedTool } from '@/shared/models/home'
+import type { BillingUsageEvent } from '@/shared/models/billing-metering'
+import { calculateScrollDuration, smoothScroll } from '@/shared/utils/scrollAnimation'
+import { ASSISTANT_APP } from '@/shared/config/brand'
+
+// 定义组件名称以支持 keep-alive
+defineOptions({
+  name: 'HomeView',
+})
+
+// 1.定义页面所需数据
+const homePageRef = ref<HTMLElement | null>(null)
+const bottomAnchorRef = ref<HTMLElement | null>(null)
+const image_urls = ref<string[]>([])
+const HOME_QUERY_DRAFT_STORAGE_KEY = 'draft:home:query'
+const HOME_INTRO_AUDIO_PLAYED_KEY = 'home:intro:audio:played' // localStorage key for tracking audio play status
+const INPUT_BREATHE_TIMEOUT_MS = 1200
+const {
+  query,
+  queryTextareaRef,
+  adjustQueryTextareaHeight,
+  restoreQueryDraft: restoreHomeQueryDraft,
+} = useChatQueryInput({
+  getDraftKey: () => HOME_QUERY_DRAFT_STORAGE_KEY,
+  minHeight: 36,
+  maxHeight: 220,
+})
+const fileInput = ref<HTMLInputElement | null>(null)
+// 工作台已上提全局布局（WorkbenchDock）：其它页面点「让小钰改」会跳回本页，
+// 指令经 compose store 交接；这里负责预填主输入框（用户确认后发送）。
+// 无 Pinia 的轻量挂载（单测）下降级为无操作——与 AiMessage 的既有模式一致。
+const workbenchComposeStore = getActivePinia() ? useWorkbenchComposeStore() : null
+const consumeWorkbenchCompose = () => {
+  const instruction = workbenchComposeStore?.consume() || ''
+  if (!instruction) return
+  query.value = instruction
+  nextTick(() => {
+    queryTextareaRef.value?.focus()
+    adjustQueryTextareaHeight()
+  })
+}
+watch(() => workbenchComposeStore?.pending, () => consumeWorkbenchCompose())
+onMounted(() => consumeWorkbenchCompose())
+const setQueryTextareaRef = (element: HTMLTextAreaElement | null) => {
+  queryTextareaRef.value = element
+}
+const setFileInputRef = (element: HTMLInputElement | null) => {
+  fileInput.value = element
+}
+const uploadFileLoading = ref(false)
+const { triggerFileInput: triggerChatFileInput, handleFileChange } = useChatImageUpload({
+  imageUrls: image_urls,
+  uploadFileLoading,
+  fileInput,
+  uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+const isRecording = ref(false) // 是否正在录音
+const audioBlob = ref<Blob | null>(null) // 录音后音频的blob
+type RecorderLike = {
+  start: () => Promise<unknown>
+  stop: () => Promise<unknown> | void
+  getWAVBlob: () => Blob
+}
+let recorder: RecorderLike | null = null // RecordRTC实例
+
+// 个性化介绍流式事件数据
+interface IntroductionStreamData {
+  content?: string
+  is_first_time?: boolean
+  suggested_questions_message_id?: string
+  message_id?: string
+  latency?: number
+  total_token_count?: number
+}
+const task_id = ref('')
+const message_id = ref('')
+const scroller = ref<HTMLElement | null>(null)
+const emptyStateScroller = ref<HTMLElement | null>(null)
+const scrollToBottomButtonCenterX = ref<number | null>(null)
+const scrollHeight = ref(0)
+const shouldAutoScrollToBottom = ref(true)
+const showScrollToBottomButton = ref(false)
+const humanMessageElements = ref<HTMLElement[]>([])
+const currentHumanMessageIndex = ref(-1)
+const hoveredHumanMessageIndex = ref<number | null>(null)
+const HUMAN_NAV_BOTTOM_DISTANCE_THRESHOLD = 500
+const isStreamingResponse = ref(false)
+const billingEvents = ref<BillingUsageEvent[]>([])
+// 会话级累计消耗（卡片主指标；2026-10-07 产品要求）：每轮 billing_final 的
+// delta_credits 累加，新建/切换会话时归零。按 message_id 去重，避免流式多次
+// 更新状态时重复计数。单条消息的消耗由消息项展示（见 ai-message 的 credits）。
+const sessionCredits = ref(0)
+const countedRoundMessageIds = new Set<string>()
+const accumulateSessionCredits = (roundMessageId: string) => {
+  if (!roundMessageId || countedRoundMessageIds.has(roundMessageId)) return
+  const final = billingEvents.value.filter((e) => e.event === 'billing_final').pop()
+  if (!final) return
+  countedRoundMessageIds.add(roundMessageId)
+  sessionCredits.value += Number(final.delta_credits ?? final.total_credits ?? 0)
+}
+const resetSessionCredits = () => {
+  countedRoundMessageIds.clear()
+  sessionCredits.value = 0
+  messageCreditsById.value = {}
+}
+// 服务端回显：每条消息的实扣额（键=message_id）与会话累计基数。
+// 实时流只带「本轮」消耗，历史会话必须靠服务端回填，否则刷新后
+// 「本次消耗 / 会话累计消耗」全部消失（2026-10-08 反馈）。
+const messageCreditsById = ref<Record<string, number>>({})
+const loadConversationCredits = async (conversationId: string) => {
+  if (!conversationId) {
+    resetSessionCredits()
+    return
+  }
+  try {
+    const resp = await getConversationCredits(conversationId)
+    messageCreditsById.value = resp.data?.message_credits || {}
+    // 以服务端口径为基数，实时累计在此基础上叠加（避免估算与实扣漂移）
+    sessionCredits.value = Number(resp.data?.total_credits || 0)
+    countedRoundMessageIds.clear()
+  } catch (error) {
+    // 回显失败不影响聊天：实时链路仍会展示本轮消耗
+    console.error('Failed to load conversation credits:', error)
+  }
+}
+// 单条消息展示的消耗：服务端值优先，其次（最新一条）用实时值
+const resolveMessageCredits = (item: { id?: string }) => {
+  const persisted = messageCreditsById.value[String(item.id || '')]
+  if (typeof persisted === 'number') return persisted
+  return item.id === messages.value[0]?.id ? currentRoundCredits.value : -1
+}
+// 本轮（最新一轮）的消耗：用于给最新消息展示「本次消耗」
+const currentRoundCredits = computed(() => {
+  const final = billingEvents.value.filter((e) => e.event === 'billing_final').pop()
+  return final ? Number(final.delta_credits ?? final.total_credits ?? 0) : -1
+})
+const toolConfirmationPrompt = ref<ToolConfirmationPrompt | null>(null)
+const memoryConfirmationPrompt = ref<MemoryConfirmationPrompt | null>(null)
+const memoryConfirmationLoading = ref(false)
+const memoryPrivacyEnabled = ref(false)
+
+const loadMemoryPrivacyStatus = async () => {
+  try {
+    const status = await getPrivacyStatus()
+    memoryPrivacyEnabled.value = Boolean(status.enabled)
+    setPrivacyEnabled(Boolean(status.enabled))
+  } catch {
+    memoryPrivacyEnabled.value = false
+  }
+}
+// 最近一次用户提问（文本 + 图片）：确认读取机密记忆后自动重发上一问时复用既有发送链路
+const lastUserMessage = ref<{ query: string; image_urls: string[] } | null>(null)
+const scheduleSuggestion = ref<ScheduleSuggestion | null>(null)
+// 流式轮次标识：只有「当前展示的轮次」可以写 UI。
+// 用户切换/新建会话时旧轮次可能仍在后台收尾（stop 是异步的），它的 SSE 事件不得再
+// 写入新会话的界面；后端仍会照常执行与落库，切回旧会话时从历史恢复。
+let streamRequestSequence = 0
+// 语音轮次占用的标识（与文本轮次共用同一 activeStreamRequestId 命名空间）
+let voiceStreamRequestId = 0
+const activeStreamRequestId = ref(0)
+// 活跃轮次所属会话：用于「能否发送」的判定——同一会话内禁止并发，切到别的会话可发
+const activeStreamConversationId = ref('')
+const route = useRoute()
+const router = useRouter()
+const { t, locale } = useI18n()
+const isHomeRoute = computed(() => route.path === '/home')
+const introductionAbortController = ref<AbortController | null>(null)
+const accountStore = useAccountStore()
+const credentialStore = useCredentialStore()
+const { current_user, loadCurrentUser } = useGetCurrentUser()
+const selectedConversationId = ref(String(route.query.conversation_id || '').trim())
+const isHandlingNewConversationRequest = ref(false)
+const hasCompletedInitialHomeLoad = ref(false)
+const isAuthenticated = computed(() => isCredentialLoggedIn(credentialStore.credential))
+const userDisplayName = computed(() => {
+  return (accountStore.account?.name || '').trim() || t('home.greetingFallback')
+})
+const defaultOpeningQuestions = computed(() => [
+  t('home.defaultIntroduction.tryQuestion1'),
+  t('home.defaultIntroduction.tryQuestion2'),
+  t('home.defaultIntroduction.tryQuestion3'),
+])
+const HOME_INTRO_AUDIO_STREAM_ID = 'home-introduction-audio'
+const opening_questions = ref<string[]>([...defaultOpeningQuestions.value])
+const homeIntentRequestVersion = ref(0)
+const homeIntentApplied = ref(false)
+const recommendedAgents = ref<HomeIntentRecommendedAgent[]>([])
+const recommendedTools = ref<HomeIntentRecommendedTool[]>([])
+const introductionLatency = ref(0)
+const introductionTotalTokenCount = ref(0)
+// 从 localStorage 恢复播放状态，防止刷新后重复播放
+const hasIntroductionAutoPlayed = ref(storage.get(HOME_INTRO_AUDIO_PLAYED_KEY, false))
+const defaultAssistantIntroduction = computed(() => {
+  return [
+    `### Hi，${userDisplayName.value}`,
+    '',
+    t('home.defaultIntroduction.welcome'),
+    '',
+    `- ${t('home.defaultIntroduction.capability1')}`,
+    `- ${t('home.defaultIntroduction.capability2')}`,
+    `- ${t('home.defaultIntroduction.capability3')}`,
+    '',
+    `**${t('home.defaultIntroduction.tryTitle')}**`,
+    `- ${t('home.defaultIntroduction.tryQuestion1')}`,
+    `- ${t('home.defaultIntroduction.tryQuestion2')}`,
+    `- ${t('home.defaultIntroduction.tryQuestion3')}`,
+  ].join('\n')
+})
+const assistantIntroduction = ref('')
+const { startAudioStream, stopAudioStream, isPlaying: _isPlaying } = useAudioPlayer()
+const voiceMode = ref(false)
+const voiceStreaming = ref(false)
+const voiceMessageStarted = ref(false)
+const voiceStreamState = ref<StreamState | null>(null)
+const { loadHomeIntent } = useGetHomeIntent()
+const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
+const {
+  loading: generateAssistantAgentIntroductionLoading,
+  handleGenerateAssistantAgentIntroduction,
+} = useGenerateAssistantAgentIntroduction()
+const {
+  capabilities: assistantAgentCapabilities,
+  loadAssistantAgentCapabilities,
+} = useGetAssistantAgentCapabilities()
+const { loading: assistantAgentChatLoading, handleAssistantAgentChat } = useAssistantAgentChat()
+const { handleStopAssistantAgentChat } = useStopAssistantAgentChat()
+const {
+  loading: getAssistantAgentMessagesWithPageLoading,
+  messages,
+  loadAssistantAgentMessages,
+} = useGetAssistantAgentMessagesWithPage()
+const {
+  loading: getConversationNameLoading,
+  name: currentConversationName,
+  loadConversationName,
+} = useGetConversationName()
+const {
+  loading: deleteAssistantAgentConversationLoading,
+  handleDeleteAssistantAgentConversation, //
+} = useDeleteAssistantAgentConversation()
+const { loading: audioToTextLoading, text, handleAudioToText } = useAudioToText()
+const typingBreathing = ref(false)
+let inputBreathTimer: number | null = null
+const clearInputBreathTimer = () => {
+  if (typeof window === 'undefined') return
+  if (inputBreathTimer === null) return
+  window.clearTimeout(inputBreathTimer)
+  inputBreathTimer = null
+}
+const triggerTypingBreathing = () => {
+  if (typeof window === 'undefined') return
+  typingBreathing.value = true
+  clearInputBreathTimer()
+  inputBreathTimer = window.setTimeout(() => {
+    typingBreathing.value = false
+    inputBreathTimer = null
+  }, INPUT_BREATHE_TIMEOUT_MS)
+}
+const isInputBreathing = computed(() => {
+  return typingBreathing.value || isRecording.value || audioToTextLoading.value
+})
+const canAssistantImageInput = computed(() => {
+  return assistantAgentCapabilities.value?.image_input?.enabled === true
+})
+
+const normalizeConversationId = (value: unknown) => String(value || '').trim()
+
+const loadSelectedConversationName = async (conversation_id: string = selectedConversationId.value) => {
+  const normalizedConversationId = normalizeConversationId(conversation_id)
+  if (!normalizedConversationId) {
+    currentConversationName.value = ''
+    return
+  }
+
+  try {
+    await loadConversationName(normalizedConversationId)
+  } catch {
+    currentConversationName.value = ''
+  }
+}
+
+const emitRecentConversationsRefresh = () => {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent('recent-conversations:refresh'))
+}
+
+const syncRouteConversationId = async (conversation_id: string) => {
+  const normalizedConversationId = normalizeConversationId(conversation_id)
+  const currentConversationId = normalizeConversationId(route.query.conversation_id)
+  if (normalizedConversationId === currentConversationId) return
+
+  // 首轮请求创建会话：把新会话临时作用域里已打开的工作台内容迁移到真实会话 id。
+  // 必须在 router.replace 之前调用（路由 watch 会在切换后丢弃临时作用域）。
+  if (!currentConversationId && normalizedConversationId) {
+    promoteNewConversationWorkbench(normalizedConversationId)
+  }
+
+  const query = { ...route.query }
+  if (normalizedConversationId) {
+    query.conversation_id = normalizedConversationId
+  } else {
+    delete query.conversation_id
+  }
+
+  await router.replace({ path: '/home', query })
+}
+
+const normalizeAllMessageMetrics = () => {
+  messages.value.forEach((message) => normalizeMessageMetrics(message as MessageMetrics))
+}
+
+const reloadAssistantMessages = async (
+  init: boolean,
+  conversation_id: string = selectedConversationId.value,
+) => {
+  await loadAssistantAgentMessages(init, conversation_id)
+  normalizeAllMessageMetrics()
+  // 历史会话的算力回显（每条消息 + 会话累计）
+  await loadConversationCredits(conversation_id)
+}
+
+const handleQueryKeydown = (event: KeyboardEvent) => {
+  const isSubmitShortcut =
+    event.key === 'Enter' &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.isComposing
+
+  if (!isSubmitShortcut) return
+  event.preventDefault()
+  handleSubmit()
+}
+
+const handleQueryInput = () => {
+  triggerTypingBreathing()
+  adjustQueryTextareaHeight()
+}
+
+const truncateHumanNavPreview = (text: string, maxLength: number = 12) => {
+  const normalizedText = String(text || '').trim()
+  const characters = Array.from(normalizedText)
+  if (characters.length <= maxLength) return normalizedText
+  return `${characters.slice(0, maxLength).join('')}...`
+}
+
+const streamingAnswer = computed(() => String(messages.value[0]?.answer || ''))
+const humanNavItems = computed(() => {
+  return messages.value
+    .slice()
+    .reverse()
+    .map((item, index) => {
+      const query = String(item.query || '').trim()
+      const imageCount = Array.isArray(item.image_urls) ? item.image_urls.length : 0
+
+      return {
+        key: item.id || `${item.created_at}-${index}`,
+        label: String(index + 1),
+        previewText: truncateHumanNavPreview(
+          query ||
+            (imageCount > 0
+              ? t('home.messages.imageCount', { count: imageCount })
+              : t('home.messages.empty')),
+        ),
+        imageCount,
+      }
+    })
+})
+
+watch(streamingAnswer, () => {
+  if (!isStreamingResponse.value || !shouldAutoScrollToBottom.value) return
+  nextTick(() => {
+    if (!isStreamingResponse.value || !shouldAutoScrollToBottom.value) return
+    scrollChatToBottom()
+  })
+})
+
+const resetAssistantIntroduction = () => {
+  assistantIntroduction.value = defaultAssistantIntroduction.value
+}
+
+const resetAssistantIntroductionMetrics = () => {
+  introductionLatency.value = 0
+  introductionTotalTokenCount.value = 0
+  hasIntroductionAutoPlayed.value = false
+  storage.remove(HOME_INTRO_AUDIO_PLAYED_KEY) // 清除 localStorage 中的播放状态
+}
+
+const normalizeIntroductionMetrics = (
+  requestDurationMs: number = 0,
+  fallbackContent: string = '',
+) => {
+  const normalizedLatency = requestDurationMs > 0 ? requestDurationMs / 1000 : 0
+  const normalizedContent = String(fallbackContent || assistantIntroduction.value || '').trim()
+
+  if (introductionLatency.value <= 0) {
+    introductionLatency.value = Number(normalizedLatency.toFixed(2))
+  }
+
+  if (introductionTotalTokenCount.value <= 0) {
+    introductionTotalTokenCount.value = normalizedContent
+      ? estimateTokenCount(normalizedContent)
+      : 0
+  }
+}
+
+const resetOpeningQuestions = () => {
+  opening_questions.value = [...defaultOpeningQuestions.value]
+}
+
+const buildIntentIntroduction = (intentData: HomeIntentData) => {
+  const intent = String(intentData.intent || '').trim()
+  const confidence = Number(intentData.confidence || 0)
+  const confidencePercent = Math.max(0, Math.min(100, Math.round(confidence * 100)))
+  const sections = [
+    `### Hi，${userDisplayName.value}`,
+    '',
+    t('home.intent.title'),
+    '',
+    `- ${intent || t('home.intent.fallback')}`,
+    `- ${t('home.intent.confidence', { percent: confidencePercent })}`,
+    '',
+    `**${t('home.intent.cta')}**`,
+  ]
+  const resumeQuestion = String(intentData.resume_question || '').trim()
+  if (intentData.should_ask_continue && resumeQuestion) {
+    sections.splice(3, 0, `> ${resumeQuestion}`)
+  }
+  return sections.join('\n')
+}
+
+const applyHomeIntentResult = (intentData: HomeIntentData) => {
+  assistantIntroduction.value = buildIntentIntroduction(intentData)
+  const intentActions = Array.isArray(intentData.suggested_actions)
+    ? intentData.suggested_actions
+        .map((item) => String(item?.label || '').trim())
+        .filter((item) => item !== '')
+    : []
+  let actions = intentActions
+  if (intentData.should_ask_continue) {
+    const resumeAction = intentActions.find((label) => label.includes(t('home.intent.resumeTaskLabel')))
+    actions = [
+      resumeAction || t('home.intent.resumeTaskLabel'),
+      t('home.intent.startNewTaskLabel'),
+      ...intentActions.filter(
+        (label) => label !== resumeAction && label !== t('home.intent.startNewTaskLabel'),
+      ),
+    ]
+  }
+  opening_questions.value = [...new Set(actions)].slice(0, 3)
+  if (opening_questions.value.length === 0) {
+    opening_questions.value = [...defaultOpeningQuestions.value]
+  }
+  recommendedAgents.value = Array.isArray(intentData.recommended_agents)
+    ? intentData.recommended_agents.filter((item) => String(item?.name || '').trim() !== '')
+    : []
+  recommendedTools.value = Array.isArray(intentData.recommended_tools)
+    ? intentData.recommended_tools.filter((item) => String(item?.name || '').trim() !== '')
+    : []
+  introductionLatency.value = 0
+  introductionTotalTokenCount.value = estimateTokenCount(assistantIntroduction.value)
+  homeIntentApplied.value = true
+}
+
+const tryLoadHomeIntent = async () => {
+  if (!isHomeRoute.value || !isAuthenticated.value) return false
+
+  const requestVersion = ++homeIntentRequestVersion.value
+  try {
+    const intentData = await loadHomeIntent()
+    if (requestVersion !== homeIntentRequestVersion.value) return false
+    applyHomeIntentResult(intentData)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const handleShowLoginModal = () => {
+  redirectToLogin()
+}
+
+const ensureLogin = () => {
+  if (isAuthenticated.value) return true
+  handleShowLoginModal()
+  return false
+}
+
+const initializeHomeAfterLogin = async () => {
+  if (hasHomeNewConversationQuery(route.query)) return
+
+  await loadCurrentUser()
+  if (current_user.value && Object.keys(current_user.value).length > 0) {
+    accountStore.update(current_user.value)
+  }
+  try {
+    await loadAssistantAgentCapabilities()
+  } catch {
+    // 能力接口失败时保持默认文本模式，不阻塞新建会话加载。
+  }
+
+  // 主页已由新建会话承担：未指定 conversation_id 时只展示开场白，
+  // 只有从最近对话进入时才恢复对应会话的消息。
+  try {
+    if (selectedConversationId.value) {
+      await reloadAssistantMessages(true, selectedConversationId.value)
+      await loadSelectedConversationName(selectedConversationId.value)
+    } else {
+      messages.value = []
+      resetSessionCredits()
+      currentConversationName.value = ''
+      await loadSelectedConversationName('')
+    }
+  } catch (error) {
+    console.error('Failed to load initial messages:', error)
+  }
+
+  if (isHomeRoute.value) {
+    await loadAssistantIntroduction()
+  }
+}
+
+watch(isAuthenticated, (loggedIn) => {
+  if (loggedIn) return
+  accountStore.clear()
+  messages.value = []
+  resetSessionCredits()
+  task_id.value = ''
+  message_id.value = ''
+  currentConversationName.value = ''
+  shouldAutoScrollToBottom.value = true
+})
+
+watch(
+  () => route.query.conversation_id,
+  async (newValue, oldValue) => {
+    const normalizedConversationId = normalizeConversationId(newValue)
+    const oldConversationId = normalizeConversationId(oldValue)
+    if (normalizedConversationId === oldConversationId) return
+
+    // 空的 conversation_id 不代表「切换到别的会话」——清理 new_conversation 查询参数等
+    // 路由变化会把它删掉。直接忽略，避免误判为切走而放弃正在展示的轮次。
+    // 历史缺陷（2026-10-09 浏览器实测）：流中该参数被清空 → watcher 放弃本轮 →
+    // 后续 45 条正文事件全被轮次隔离拦掉，界面整段空白（后端落库却完整）。
+    if (!normalizedConversationId) return
+
+    selectedConversationId.value = normalizedConversationId
+    // 首轮由服务端创建会话后，本组件会 syncRouteConversationId 把 conversation_id 写回路由，
+    // 从而**再次触发本 watcher**。此时活跃轮次就属于这个会话，不能当作「切走」处理：
+    // 历史缺陷（2026-10-09 浏览器实测）：无条件 abandonActiveStream() 会把本轮自己放弃，
+    // 之后所有 SSE 事件被轮次隔离拦掉 → 审批卡片不弹、正文不出、进度消失。
+    const isOwnRoundRouteSync = (
+      activeStreamRequestId.value !== 0
+      && activeStreamConversationId.value === normalizedConversationId
+    )
+    if (isOwnRoundRouteSync) {
+      // 本轮消息由流式回调维护，这里不重载（重载会用历史覆盖流式中的消息对象）
+      return
+    }
+    // 切到别的会话：放弃展示旧轮次（不停止后端任务），其事件不再写入新会话界面，
+    // 新会话可以立即提问；切回旧会话时从历史恢复完整内容。
+    abandonActiveStream()
+    if (hasHomeNewConversationQuery(route.query)) return
+    if (!isAuthenticated.value || !isHomeRoute.value) return
+
+    try {
+      await reloadAssistantMessages(true, selectedConversationId.value)
+      await loadSelectedConversationName(selectedConversationId.value)
+      await nextTick(() => scrollChatToBottom())
+    } catch (error) {
+      console.error('Failed to reload messages when conversation_id changed:', error)
+    }
+  },
+)
+
+watch(
+  () => messages.value.length,
+  async () => {
+    if (
+      hoveredHumanMessageIndex.value !== null &&
+      hoveredHumanMessageIndex.value >= messages.value.length
+    ) {
+      hoveredHumanMessageIndex.value = null
+    }
+    await nextTick(() => {
+      collectHumanMessageElements()
+      updateScrollToBottomButtonVisibility()
+      updateScrollToBottomButtonHorizontalPosition()
+    })
+  },
+)
+
+watch(showScrollToBottomButton, async (visible) => {
+  if (!visible) return
+  await nextTick(() => {
+    updateScrollToBottomButtonHorizontalPosition()
+  })
+})
+
+const regenerateOpeningQuestions = async (message_id: string) => {
+  if (!message_id) return
+
+  try {
+    await handleGenerateSuggestedQuestions(message_id)
+    if (suggested_questions.value.length > 0) {
+      opening_questions.value = suggested_questions.value.slice(0, 3)
+    }
+  } catch {
+    resetOpeningQuestions()
+  }
+}
+
+const loadAssistantIntroduction = async () => {
+  if (!isHomeRoute.value || !isAuthenticated.value) return
+
+  homeIntentApplied.value = false
+  const intentApplied = await tryLoadHomeIntent()
+  if (intentApplied) return
+
+  introductionAbortController.value?.abort()
+  const controller = new AbortController()
+  introductionAbortController.value = controller
+  const requestStartAt = Date.now()
+
+  resetAssistantIntroduction()
+  resetAssistantIntroductionMetrics()
+  resetOpeningQuestions()
+  let introductionBuffer = ''
+  let finalizedIntroduction = ''
+  let suggestedQuestionsMessageId = ''
+  let renderScheduled = false
+
+  const flushStreamingIntroduction = () => {
+    renderScheduled = false
+    if (!controller.signal.aborted && !homeIntentApplied.value && introductionBuffer.trim()) {
+      assistantIntroduction.value = introductionBuffer
+    }
+  }
+
+  const scheduleStreamingIntroductionRender = () => {
+    if (renderScheduled) return
+    renderScheduled = true
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(flushStreamingIntroduction)
+      return
+    }
+    setTimeout(flushStreamingIntroduction, 16)
+  }
+
+  try {
+    await handleGenerateAssistantAgentIntroduction((event_response) => {
+      if (controller.signal.aborted || homeIntentApplied.value) return
+      const event = event_response?.event
+      const data = (event_response?.data || {}) as IntroductionStreamData
+
+      if (event === 'intro_chunk') {
+        introductionBuffer += data?.content || ''
+        scheduleStreamingIntroductionRender()
+      } else if (event === 'intro_done') {
+        if (renderScheduled) {
+          flushStreamingIntroduction()
+        }
+
+        const is_first_time = Boolean(data?.is_first_time)
+        suggestedQuestionsMessageId = data?.suggested_questions_message_id || data?.message_id || ''
+        if (!is_first_time) {
+          const introduction = (data?.content || introductionBuffer || '').trim()
+          if (introduction) {
+            assistantIntroduction.value = introduction
+            finalizedIntroduction = introduction
+          }
+        } else {
+          finalizedIntroduction = (assistantIntroduction.value || '').trim()
+        }
+
+        const eventLatency = toPositiveNumber(data?.latency)
+        const eventTokenCount = Math.floor(toNonNegativeNumber(data?.total_token_count))
+        if (eventLatency > 0) {
+          introductionLatency.value = Number(eventLatency.toFixed(2))
+        }
+        if (eventTokenCount > 0) {
+          introductionTotalTokenCount.value = eventTokenCount
+        }
+      } else if (event === QueueEvent.error || event === 'error') {
+        resetAssistantIntroduction()
+        resetAssistantIntroductionMetrics()
+      }
+    }, controller.signal)
+
+    if (controller.signal.aborted || homeIntentApplied.value) return
+    const requestDurationMs = Math.max(Date.now() - requestStartAt, 0)
+    normalizeIntroductionMetrics(requestDurationMs, finalizedIntroduction || introductionBuffer)
+    await regenerateOpeningQuestions(suggestedQuestionsMessageId)
+
+    // 默认不自动播放音频，用户可手动点击播放按钮
+  } catch (error: unknown) {
+    if (!(error instanceof Error && error.name === 'AbortError') && !homeIntentApplied.value) {
+      resetAssistantIntroduction()
+      normalizeIntroductionMetrics(Math.max(Date.now() - requestStartAt, 0))
+      resetOpeningQuestions()
+    }
+  } finally {
+    if (introductionAbortController.value === controller) {
+      introductionAbortController.value = null
+    }
+  }
+}
+
+// 6.定义停止辅助 Agent 会话函数
+const handleStop = async () => {
+  if (task_id.value === '' || !assistantAgentChatLoading.value) return
+  await handleStopAssistantAgentChat(task_id.value)
+}
+
+/** 放弃展示当前流式轮次（切换/新建会话时调用）。
+ *
+ * 旧轮次可能仍在后台收尾（stop 是异步的），放弃展示后它的 SSE 事件不再写 UI，
+ * 也不会再占用「当前会话能否发送」的判定；后端仍会照常执行与落库，
+ * 切回旧会话时从历史恢复。返回是否确实放弃了一个活跃轮次。
+ */
+const abandonActiveStream = (): boolean => {
+  if (activeStreamRequestId.value === 0) return false
+  activeStreamRequestId.value = 0
+  activeStreamConversationId.value = ''
+  isStreamingResponse.value = false
+  stopAutoScrollObserver()
+  stopAutoScrollTicker()
+  return true
+}
+
+const clearHomeNewConversationQuery = async () => {
+  if (!hasHomeNewConversationQuery(route.query)) return
+  await router.replace({
+    path: '/home',
+    query: stripHomeNewConversationQuery(route.query),
+  })
+}
+
+type StartNewAssistantConversationOptions = {
+  showSuccess?: boolean
+  skipEmptyConversation?: boolean
+  errorMessage?: string
+}
+
+const startNewAssistantConversation = async (
+  options: StartNewAssistantConversationOptions = {},
+) => {
+  if (!ensureLogin()) return false
+  if (isHandlingNewConversationRequest.value) return true
+
+  try {
+    isHandlingNewConversationRequest.value = true
+
+    const shouldSkipDelete = shouldSkipHomeConversationDelete({
+      allowSkip: options.skipEmptyConversation === true,
+      hasCompletedInitialHomeLoad: hasCompletedInitialHomeLoad.value,
+      messagesLength: messages.value.length,
+      selectedConversationId: selectedConversationId.value,
+      isStreamingResponse: isStreamingResponse.value,
+    })
+
+    if (shouldSkipDelete) {
+      return true
+    }
+
+    await handleStop()
+    // 停止是异步的：立刻放弃旧轮次的 UI 展示，避免它在切换过程中继续写新会话界面
+    const abandonedRound = abandonActiveStream()
+    await handleDeleteAssistantAgentConversation({
+      showSuccess: options.showSuccess,
+    })
+    if (abandonedRound) {
+      Message.info(t('home.messages.previousRoundStoppedForNewConversation'))
+    }
+
+    selectedConversationId.value = ''
+    currentConversationName.value = ''
+    message_id.value = ''
+    task_id.value = ''
+    suggested_questions.value = []
+    shouldAutoScrollToBottom.value = true
+
+    await syncRouteConversationId('')
+    await reloadAssistantMessages(true, '')
+    await loadAssistantIntroduction()
+    emitRecentConversationsRefresh()
+    return true
+  } catch (error) {
+    console.error('Failed to start new assistant conversation:', error)
+    Message.error(options.errorMessage || t('home.messages.startNewConversationFailed'))
+    return false
+  } finally {
+    isHandlingNewConversationRequest.value = false
+  }
+}
+
+const handleHomeNewConversationRequest = async () => {
+  if (!isHomeRoute.value || !hasHomeNewConversationQuery(route.query)) return false
+  if (!isAuthenticated.value) {
+    redirectToLogin()
+    return true
+  }
+
+  const started = await startNewAssistantConversation({
+    showSuccess: false,
+    skipEmptyConversation: true,
+  })
+  if (started) {
+    await clearHomeNewConversationQuery()
+  }
+  return started
+}
+
+watch(
+  () => [
+    isHomeRoute.value,
+    isAuthenticated.value,
+    route.query[HOME_NEW_CONVERSATION_QUERY_KEY],
+  ],
+  async () => {
+    await handleHomeNewConversationRequest()
+  },
+)
+
+watch(
+  () => locale.value,
+  async () => {
+    if (!isHomeRoute.value) return
+    if (!isAuthenticated.value) {
+      resetAssistantIntroduction()
+      resetOpeningQuestions()
+      return
+    }
+    await loadAssistantIntroduction()
+  },
+)
+
+//2.定义保存滚动高度函数
+const saveScrollHeight = () => {
+  const scrollerElement = scroller.value
+  if (!scrollerElement) return
+  scrollHeight.value = scrollerElement.scrollHeight
+}
+
+const getPrimaryScrollHost = () => {
+  if (messages.value.length > 0) return scroller.value
+  return emptyStateScroller.value
+}
+
+// 3.定义还原滚动高度函数
+const restoreScrollPosition = () => {
+  const scrollerElement = scroller.value
+  if (!scrollerElement) return
+  scrollerElement.scrollTop = scrollerElement.scrollHeight - scrollHeight.value
+}
+
+const scrollChatToBottom = () => {
+  const scrollHost = getPrimaryScrollHost()
+  if (!scrollHost) return
+  scrollHost.scrollTop = scrollHost.scrollHeight
+}
+
+const updateScrollToBottomButtonVisibility = () => {
+  if (messages.value.length <= 0) {
+    showScrollToBottomButton.value = false
+    return
+  }
+
+  const scrollerElement = scroller.value
+  if (!scrollerElement) {
+    showScrollToBottomButton.value = false
+    return
+  }
+
+  const distanceToBottom =
+    scrollerElement.scrollHeight - (scrollerElement.scrollTop + scrollerElement.clientHeight)
+
+  showScrollToBottomButton.value = distanceToBottom > HUMAN_NAV_BOTTOM_DISTANCE_THRESHOLD
+}
+
+const updateScrollToBottomButtonHorizontalPosition = () => {
+  const scrollerElement = scroller.value
+  if (!scrollerElement) {
+    scrollToBottomButtonCenterX.value = null
+    return
+  }
+
+  const rect = scrollerElement.getBoundingClientRect()
+  scrollToBottomButtonCenterX.value = rect.left + rect.width / 2
+}
+
+const handleViewportChange = () => {
+  updateScrollToBottomButtonHorizontalPosition()
+}
+
+const collectHumanMessageElements = () => {
+  const scrollerElement = scroller.value
+  if (!scrollerElement) {
+    humanMessageElements.value = []
+    currentHumanMessageIndex.value = -1
+    return
+  }
+
+  const elements = Array.from(
+    scrollerElement.querySelectorAll<HTMLElement>('[data-human-message-anchor="true"]'),
+  )
+  humanMessageElements.value = elements
+  if (elements.length === 0) {
+    currentHumanMessageIndex.value = -1
+    return
+  }
+
+  updateCurrentHumanMessageIndex()
+}
+
+const updateCurrentHumanMessageIndex = () => {
+  const scrollerElement = scroller.value
+  const elements = humanMessageElements.value
+  if (!scrollerElement || elements.length === 0) {
+    currentHumanMessageIndex.value = -1
+    return
+  }
+
+  const scrollerRect = scrollerElement.getBoundingClientRect()
+  const focusY = scrollerRect.top + Math.min(scrollerRect.height * 0.35, 180)
+
+  let bestIndex = 0
+  let bestDistance = Number.POSITIVE_INFINITY
+  elements.forEach((element, index) => {
+    const rect = element.getBoundingClientRect()
+    const distance = Math.abs(rect.top - focusY)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestIndex = index
+    }
+  })
+
+  currentHumanMessageIndex.value = bestIndex
+}
+
+const scrollToBottomWithEasing = () => {
+  const scrollerElement = scroller.value
+  if (!scrollerElement) return
+
+  shouldAutoScrollToBottom.value = true
+  const targetScrollTop = scrollerElement.scrollHeight
+  const distance = targetScrollTop - scrollerElement.scrollTop
+  const duration = calculateScrollDuration(distance)
+
+  smoothScroll(scrollerElement, targetScrollTop, duration, () => {
+    updateScrollToBottomButtonVisibility()
+    updateCurrentHumanMessageIndex()
+  })
+}
+
+const scrollToHumanMessageByIndex = (index: number) => {
+  const scrollerElement = scroller.value
+  const targetElement = humanMessageElements.value[index]
+  if (!scrollerElement || !targetElement) return
+
+  shouldAutoScrollToBottom.value = false
+  const targetScrollTop = Math.max(targetElement.offsetTop - 8, 0)
+  const distance = targetScrollTop - scrollerElement.scrollTop
+  const duration = calculateScrollDuration(distance)
+
+  smoothScroll(scrollerElement, targetScrollTop, duration, () => {
+    currentHumanMessageIndex.value = index
+    updateScrollToBottomButtonVisibility()
+  })
+}
+
+let scrollToBottomScheduled = false
+let autoScrollTicker: number | null = null
+let autoScrollObserver: MutationObserver | null = null
+
+const stopAutoScrollTicker = () => {
+  if (typeof window === 'undefined') return
+  if (autoScrollTicker === null) return
+  window.clearInterval(autoScrollTicker)
+  autoScrollTicker = null
+}
+
+const startAutoScrollTicker = () => {
+  if (typeof window === 'undefined') return
+  if (autoScrollTicker !== null) return
+
+  autoScrollTicker = window.setInterval(() => {
+    if (!isStreamingResponse.value || !shouldAutoScrollToBottom.value) {
+      stopAutoScrollTicker()
+      return
+    }
+
+    scrollChatToBottom()
+  }, 80)
+}
+
+const stopAutoScrollObserver = () => {
+  if (autoScrollObserver) {
+    autoScrollObserver.disconnect()
+    autoScrollObserver = null
+  }
+}
+
+const startAutoScrollObserver = () => {
+  if (typeof window === 'undefined') return
+  if (autoScrollObserver) return
+  const scrollerElement = scroller.value
+  if (!scrollerElement) return
+
+  autoScrollObserver = new MutationObserver(() => {
+    if (!isStreamingResponse.value || !shouldAutoScrollToBottom.value) return
+    scrollChatToBottom()
+  })
+
+  autoScrollObserver.observe(scrollerElement, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  })
+}
+
+const scheduleScrollToBottom = () => {
+  if (!shouldAutoScrollToBottom.value) return
+  if (scrollToBottomScheduled) return
+  scrollToBottomScheduled = true
+
+  const flushScrollToBottom = () => {
+    scrollToBottomScheduled = false
+    if (!scroller.value || !shouldAutoScrollToBottom.value) return
+
+    nextTick(() => {
+      if (!shouldAutoScrollToBottom.value) return
+      scrollChatToBottom()
+
+      // 二次贴底，覆盖内容高度在下一帧继续增长的场景
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (!shouldAutoScrollToBottom.value) return
+          scrollChatToBottom()
+        })
+      }
+    })
+  }
+
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(flushScrollToBottom)
+    return
+  }
+  setTimeout(flushScrollToBottom, 16)
+}
+
+const interruptAutoScrollOnWheel = (deltaX: number, deltaY: number) => {
+  if (!isStreamingResponse.value) return
+  const hasScrollDelta = Math.abs(deltaX) > 0 || Math.abs(deltaY) > 0
+  if (!hasScrollDelta) return
+  shouldAutoScrollToBottom.value = false
+  stopAutoScrollObserver()
+  stopAutoScrollTicker()
+}
+
+const canScrollWithDelta = (element: HTMLElement, deltaY: number) => {
+  if (deltaY === 0) return false
+  if (element.scrollHeight <= element.clientHeight) return false
+  if (deltaY < 0) return element.scrollTop > 0
+  return element.scrollTop + element.clientHeight < element.scrollHeight
+}
+
+const handleHomePageWheel = (event: WheelEvent) => {
+  const pageElement = homePageRef.value
+  if (!pageElement) return
+
+  const scrollHost = getPrimaryScrollHost()
+  if (!scrollHost) return
+  const target = event.target
+  if (target instanceof Node && scrollHost.contains(target)) return
+  if (!canScrollWithDelta(scrollHost, event.deltaY)) return
+
+  event.preventDefault()
+  interruptAutoScrollOnWheel(event.deltaX, event.deltaY)
+  scrollHost.scrollTop += event.deltaY
+}
+
+const handleScrollerWheel = (event: WheelEvent) => {
+  interruptAutoScrollOnWheel(event.deltaX, event.deltaY)
+}
+
+// 4.定义滚动函数
+const handleScroll = (event: Event) => {
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  const { scrollTop } = target
+
+  updateScrollToBottomButtonVisibility()
+  updateScrollToBottomButtonHorizontalPosition()
+  updateCurrentHumanMessageIndex()
+
+  if (
+    scrollTop <= 0 &&
+    !isStreamingResponse.value &&
+    !getAssistantAgentMessagesWithPageLoading.value
+  ) {
+    saveScrollHeight()
+    void (async () => {
+      await reloadAssistantMessages(false)
+      restoreScrollPosition()
+      await nextTick(() => {
+        collectHumanMessageElements()
+        updateScrollToBottomButtonVisibility()
+        updateScrollToBottomButtonHorizontalPosition()
+      })
+    })()
+  }
+}
+
+// 5.定义输入框提交函数
+const handleSubmit = async () => {
+  // 5.1 检测是否录入了query，如果没有则结束
+  if (query.value.trim() === '') {
+    Message.warning(t('home.messages.emptyQueryWarning'))
+    return
+  }
+
+  if (voiceStreaming.value) {
+    Message.warning(t('home.messages.pendingQueryWarning'))
+    return
+  }
+
+  if (!isAuthenticated.value) {
+    handleShowLoginModal()
+    return
+  }
+
+  // 5.2 检测上次提问是否结束：仅在**当前会话**仍有未结束的轮次时拦截。
+  // 用户切换/新建会话后，上一轮仍在后台收尾（已放弃展示），不应阻塞新会话的提问
+  // （历史行为：全局 loading 单值 → 上一轮不结束则全站发不出消息）。
+  if (shouldBlockSubmit({
+    isChatLoading: assistantAgentChatLoading.value,
+    activeRequestId: activeStreamRequestId.value,
+    activeConversationId: activeStreamConversationId.value,
+    selectedConversationId: selectedConversationId.value,
+  })) {
+    Message.warning(t('home.messages.pendingQueryWarning'))
+    return
+  }
+  if (image_urls.value.length > 0 && !canAssistantImageInput.value) {
+    Message.warning(t('home.messages.imageUnsupportedWarning'))
+    return
+  }
+  if (image_urls.value.length > 0 && !canAssistantImageInput.value) {
+    Message.warning('当前辅助 Agent 不支持图片输入，请移除图片后重试')
+    return
+  }
+
+  // 5.3 满足条件，处理正式提问的前置工作，涵盖：清空建议问题、删除消息id、任务id
+  suggested_questions.value = []
+  message_id.value = ''
+  task_id.value = ''
+  shouldAutoScrollToBottom.value = true
+  billingEvents.value = []
+  toolConfirmationPrompt.value = null
+  // 已允许读取（confirmed）的卡片在「自动重发上一问」期间保留，提示正在重新提问；
+  // 用户直接发起的新提问（pending 态卡片）则被新一轮流替换/清空。
+  if (memoryConfirmationPrompt.value?.status !== 'confirmed') {
+    memoryConfirmationPrompt.value = null
+  }
+  scheduleSuggestion.value = null
+  stopAudioStream()
+
+  // 5.4 往消息列表中添加基础人类消息
+  messages.value.unshift(
+    withChatRenderId(
+      {
+        id: '',
+        conversation_id: '',
+        query: query.value,
+        image_urls: image_urls.value,
+        input_parts: [],
+        answer: '',
+        answer_parts: [],
+        artifacts: [],
+        total_token_count: 0,
+        latency: 0,
+        agent_thoughts: [],
+        suggested_questions: [],
+        created_at: 0,
+      },
+      'home-assistant-message',
+    ),
+  )
+  await nextTick(() => {
+    startAutoScrollTicker()
+    startAutoScrollObserver()
+    scrollChatToBottom()
+  })
+
+  // 5.5 初始化推理过程数据，并清空输入数据
+  let streamState: StreamState = {
+    position: 0,
+    message_id: message_id.value,
+    task_id: task_id.value,
+    conversation_id: selectedConversationId.value,
+    billingEvents: [],
+  }
+  const requestStartAt = Date.now()
+  // 本轮次标识：回调与收尾都据此判定「本轮是否仍属于当前展示的会话」
+  const requestId = ++streamRequestSequence
+  activeStreamRequestId.value = requestId
+  activeStreamConversationId.value = selectedConversationId.value
+  isStreamingResponse.value = true
+  const humanQuery = query.value
+  const humanImageUrls = image_urls.value
+  if (humanQuery.trim()) {
+    lastUserMessage.value = { query: humanQuery, image_urls: [...humanImageUrls] }
+  }
+  query.value = ''
+  image_urls.value = []
+
+  // 5.6 调用hooks发起请求
+  try {
+    await handleAssistantAgentChat(
+      humanQuery,
+      humanImageUrls,
+      selectedConversationId.value,
+      (event_response) => {
+        // 已放弃展示的轮次（用户切换/新建了会话）：忽略 UI 更新，避免旧轮次的事件
+        // 写进新会话的消息；后端仍会执行并落库，切回旧会话时从历史恢复。
+        if (activeStreamRequestId.value !== requestId) return
+        const currentMessage = messages.value[0] as StreamMessage | undefined
+        if (!currentMessage) return
+
+        const streamResult = applyChatStreamEvent(currentMessage, event_response, streamState)
+        streamState = streamResult.state
+
+        if (event_response?.event === QueueEvent.scheduleSuggestion) {
+          scheduleSuggestion.value = event_response.data as ScheduleSuggestion
+        }
+
+        if (message_id.value === '' && streamResult.state.message_id) {
+          task_id.value = streamResult.state.task_id
+          message_id.value = streamResult.state.message_id
+
+          const latestConversationId = normalizeConversationId(streamResult.state.conversation_id)
+          if (latestConversationId) {
+            selectedConversationId.value = latestConversationId
+            // 首轮由服务端创建会话：同步活跃轮次的会话归属，
+            // 保证同一会话内仍然禁止并发（否则会被误判为"已切换会话"而放行）
+            activeStreamConversationId.value = latestConversationId
+            void syncRouteConversationId(latestConversationId)
+            void loadSelectedConversationName(latestConversationId)
+            emitRecentConversationsRefresh()
+          }
+        }
+
+        if (streamResult.didUpdate) {
+          billingEvents.value = streamResult.state.billingEvents
+          accumulateSessionCredits(String(message_id.value || ''))
+          if (streamResult.state.toolConfirmationPrompt) {
+            toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
+          }
+          if (streamResult.state.memoryConfirmationPrompt) {
+            memoryConfirmationPrompt.value = streamResult.state.memoryConfirmationPrompt
+          }
+          scheduleScrollToBottom()
+        }
+      },
+    )
+  } finally {
+    // 仅当本轮仍是当前展示的轮次时才收尾 UI（被放弃展示的旧轮次不得复位新轮次的状态）
+    const isActiveRound = activeStreamRequestId.value === requestId
+    if (isActiveRound) {
+      activeStreamRequestId.value = 0
+      activeStreamConversationId.value = ''
+      isStreamingResponse.value = false
+      stopAutoScrollObserver()
+      stopAutoScrollTicker()
+      const requestDurationMs = Math.max(Date.now() - requestStartAt, 0)
+      normalizeMessageMetrics(messages.value[0] as MessageMetrics, requestDurationMs)
+    }
+    // 「允许读取 → 重发上一问」这一轮流结束后，收起已允许态提示卡片；
+    // 若本轮又命中了新的机密记忆，卡片已是新的 pending 态，保持不变。
+    if (isActiveRound && memoryConfirmationPrompt.value?.status === 'confirmed') {
+      memoryConfirmationPrompt.value = null
+    }
+    // 小钰可能在本轮调用 account_set_theme：回复结束后同步一次账号主题
+    void refreshThemeFromServer()
+  }
+
+  // 聊天响应完成后，重新加载消息以确保数据同步
+  // 注意：这个操作应该在 finally 块外执行，避免错误被吞掉
+  if (message_id.value && selectedConversationId.value && activeStreamRequestId.value === 0) {
+    try {
+      await reloadAssistantMessages(true, selectedConversationId.value)
+    } catch (error) {
+      // 重新加载消息失败时，不影响用户体验
+      console.error('Failed to reload messages:', error)
+    }
+  }
+
+  // 5.7 发起API请求获取建议问题列表
+  if (message_id.value) {
+    await handleGenerateSuggestedQuestions(message_id.value)
+    setTimeout(() => {
+      scheduleScrollToBottom()
+    }, 100)
+  }
+
+  // 回复完成不再自动朗读（2026-10-07 按产品要求改为**手动**）：朗读只经消息上的
+  // 播放按钮触发（startAudioStream 保留，供手动播放）。实时语音模式仍由语音会话自行朗读。
+}
+
+const handleConfirmTool = async (id: string) => {
+  try {
+    const response = await postToolConfirmationConfirm(id)
+    const confirmation = response?.data
+    if (toolConfirmationPrompt.value) {
+      toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'
+      toolConfirmationPrompt.value.execution_summary = confirmation?.execution_summary || '任务执行中，请稍候...'
+    }
+    pollToolConfirmation(id)
+  } catch {
+    // 确认失败时不阻塞用户体验
+    if (toolConfirmationPrompt.value) {
+      toolConfirmationPrompt.value.status = 'cancelled'
+      toolConfirmationPrompt.value.execution_summary = '确认失败，请重试'
+    }
+  }
+}
+
+const pollToolConfirmation = (id: string) => {
+  let attempts = 0
+  const timer = window.setInterval(async () => {
+    attempts += 1
+    try {
+      const response = await getToolConfirmation(id)
+      const confirmation = response?.data
+      const previewSummary = (confirmation?.tool_input as Record<string, unknown> | undefined)?.preview_summary
+      const isStillPreviewSummary = Boolean(
+        previewSummary && confirmation?.execution_summary === String(previewSummary),
+      )
+      if (
+        toolConfirmationPrompt.value &&
+        confirmation?.execution_summary &&
+        !isStillPreviewSummary
+      ) {
+        toolConfirmationPrompt.value.execution_summary = confirmation.execution_summary
+        window.clearInterval(timer)
+        return
+      }
+    } catch {
+      // 轮询失败时继续等待，不阻塞
+    }
+    if (!toolConfirmationPrompt.value || attempts >= 90) {
+      window.clearInterval(timer)
+    }
+  }, 2000)
+}
+
+const handleCancelTool = async (id: string) => {
+  try {
+    await postToolConfirmationCancel(id)
+    if (toolConfirmationPrompt.value) {
+      toolConfirmationPrompt.value.status = 'cancelled'
+    }
+  } catch {
+    // 取消失败时不阻塞用户体验
+  }
+}
+
+const handleDismissToolConfirmation = () => {
+  toolConfirmationPrompt.value = null
+}
+
+// 允许读取机密记忆：后端写入 30 分钟授权后，用既有发送链路（handleSubmitQuestion
+// → handleSubmit）自动重发上一问，命中同一批记忆时即可直接注入。
+const handleAllowMemoryConfirmation = async (pin = '') => {
+  const prompt = memoryConfirmationPrompt.value
+  if (!prompt) return
+
+  // 已设置隐私密码：允许读取机密记忆前必须先验证本人
+  if (memoryPrivacyEnabled.value) {
+    if (!/^\d{6}$/.test(pin.trim())) {
+      Message.warning(t('memoryConfirmation.pinInvalid'))
+      return
+    }
+    try {
+      const verified = await verifyPrivacyPin(pin.trim(), 'secret_reveal')
+      setPrivacyUnlock('secret_reveal', verified.token, verified.expires_at)
+    } catch {
+      Message.error(t('memoryConfirmation.verifyFailed'))
+      return
+    }
+  }
+
+  // 与 handleSubmit 同一判定：仅当当前会话仍有活跃轮次时才算「上一问未结束」
+  if (shouldBlockSubmit({
+    isChatLoading: assistantAgentChatLoading.value,
+    activeRequestId: activeStreamRequestId.value,
+    activeConversationId: activeStreamConversationId.value,
+    selectedConversationId: selectedConversationId.value,
+  })) {
+    Message.warning(t('home.messages.pendingQueryWarning'))
+    return
+  }
+
+  memoryConfirmationLoading.value = true
+  try {
+    await confirmMemoryConfirmation(prompt.confirmation_id)
+  } catch {
+    memoryConfirmationPrompt.value = null
+    Message.warning(t('memoryConfirmation.expired'))
+    return
+  } finally {
+    memoryConfirmationLoading.value = false
+  }
+
+  memoryConfirmationPrompt.value = { ...prompt, status: 'confirmed' }
+
+  const last = lastUserMessage.value
+  if (!last?.query) {
+    // 极端兜底（理论上卡片只会在追问链路中出现）：提示用户自行再问一次
+    memoryConfirmationPrompt.value = null
+    Message.success(t('memoryConfirmation.allowed'))
+    return
+  }
+
+  if (last.image_urls.length > 0) {
+    image_urls.value = [...last.image_urls]
+  }
+  try {
+    await handleSubmitQuestion(last.query)
+  } catch {
+    Message.error(t('common.request.requestFailed'))
+  } finally {
+    // 重发结束收起已允许态卡片；若新一轮又命中机密记忆，卡片已是新的 pending 态
+    if (memoryConfirmationPrompt.value?.status === 'confirmed') {
+      memoryConfirmationPrompt.value = null
+    }
+  }
+}
+
+const handleDenyMemoryConfirmation = async () => {
+  const prompt = memoryConfirmationPrompt.value
+  if (!prompt) return
+
+  memoryConfirmationLoading.value = true
+  try {
+    await cancelMemoryConfirmation(prompt.confirmation_id)
+  } catch {
+    // 记录已过期/不存在：与拒绝一样直接收起卡片
+    Message.warning(t('memoryConfirmation.expired'))
+  } finally {
+    memoryConfirmationLoading.value = false
+    memoryConfirmationPrompt.value = null
+  }
+}
+
+const handleDismissScheduleSuggestion = () => {
+  scheduleSuggestion.value = null
+}
+
+const handleClearConversation = async () => {
+  const started = await startNewAssistantConversation({
+    showSuccess: true,
+    errorMessage: t('home.messages.clearConversationFailed'),
+  })
+  if (started) {
+    await clearHomeNewConversationQuery()
+  }
+}
+
+const handleThumbsDown = () => {
+  Message.info('感谢您的反馈')
+}
+
+// 点击推荐 Agent：以该 Agent 的名称作为提问提交，复用现有对话链路
+const handleSelectRecommendedAgent = (agent: HomeIntentRecommendedAgent) => {
+  const name = String(agent?.name || '').trim()
+  if (!name) return
+  void handleSubmitQuestion(name)
+}
+
+// 7.定义问题提交函数
+const handleSubmitQuestion = async (question: string) => {
+  if (!isAuthenticated.value) {
+    query.value = question
+    handleShowLoginModal()
+    return
+  }
+
+  // 1.将问题同步到query中
+  query.value = question
+
+  // 2.触发handleSubmit函数
+  await handleSubmit()
+}
+
+// 8.定义文件上传触发器
+const handleTriggerFileInput = () => {
+  if (!ensureLogin()) return
+  triggerChatFileInput()
+}
+
+// 10.开始录音处理器
+const handleStartRecord = async () => {
+  if (!ensureLogin()) return
+
+  // barge-in：开始录音即打断当前语音播报和仍在运行的 Agent 响应，
+  // 让下一轮模型从上下文中感知“上一条回复被用户打断”。
+  stopAudioStream()
+  if (task_id.value && assistantAgentChatLoading.value) {
+    await handleStopAssistantAgentChat(task_id.value)
+    await waitForRef(assistantAgentChatLoading)
+  }
+
+  // 10.1 创建AudioRecorder
+  recorder = new AudioRecorder()
+
+  // 10.2 开始录音并记录录音状态
+  try {
+    isRecording.value = true
+    await recorder.start()
+    Message.success(t('home.messages.startRecordingSuccess'))
+  } catch {
+    Message.error(t('home.messages.recordingFailed'))
+    isRecording.value = false
+  }
+}
+
+// 11.停止录音处理器
+const handleStopRecord = async () => {
+  if (recorder) {
+    try {
+      // 11.1 等待录音停止并获取录音数据
+      await recorder.stop()
+      audioBlob.value = recorder.getWAVBlob()
+
+      // 11.2 调用语音转文本处理器并将文本填充到query中
+      await handleAudioToText(audioBlob.value)
+      query.value = text.value
+      if (task_id.value && assistantAgentChatLoading.value) {
+        await handleStopAssistantAgentChat(task_id.value)
+        await waitForRef(assistantAgentChatLoading)
+      }
+      if (voiceMode.value && text.value.trim()) {
+        await handleSubmit()
+      }
+    } catch {
+      Message.error(t('home.messages.recordingFailed'))
+    } finally {
+      isRecording.value = false // 标记为停止录音
+    }
+  }
+}
+
+const handleVoiceError = () => {
+  Message.error(t('home.messages.recordingFailed'))
+}
+
+const handleVoiceTurnStart = async (text: string) => {
+  const queryText = String(text || '').trim()
+  if (!queryText || !voiceMode.value || voiceStreaming.value) return
+
+  voiceStreaming.value = true
+  voiceMessageStarted.value = true
+  // 语音轮次同样占用「活跃轮次」标识：切会话时其事件不再写入新界面
+  voiceStreamRequestId = ++streamRequestSequence
+  activeStreamRequestId.value = voiceStreamRequestId
+  activeStreamConversationId.value = selectedConversationId.value
+  isStreamingResponse.value = true
+  suggested_questions.value = []
+  message_id.value = ''
+  task_id.value = ''
+  billingEvents.value = []
+  toolConfirmationPrompt.value = null
+  if (memoryConfirmationPrompt.value?.status !== 'confirmed') {
+    memoryConfirmationPrompt.value = null
+  }
+  lastUserMessage.value = { query: queryText, image_urls: [] }
+  scheduleSuggestion.value = null
+  stopAudioStream()
+
+  messages.value.unshift(
+    withChatRenderId(
+      {
+        id: '',
+        conversation_id: '',
+        query: queryText,
+        image_urls: [],
+        input_parts: [],
+        answer: '',
+        answer_parts: [],
+        artifacts: [],
+        total_token_count: 0,
+        latency: 0,
+        agent_thoughts: [],
+        suggested_questions: [],
+        created_at: 0,
+      },
+      'home-assistant-message',
+    ),
+  )
+  voiceStreamState.value = {
+    position: 0,
+    message_id: '',
+    task_id: '',
+    conversation_id: selectedConversationId.value,
+    billingEvents: [],
+  }
+  await nextTick(() => {
+    startAutoScrollTicker()
+    startAutoScrollObserver()
+    scrollChatToBottom()
+  })
+}
+
+const handleVoiceStreamEvent = (payload: { event: string; data: Record<string, unknown> }) => {
+  if (!voiceStreaming.value || !voiceStreamState.value) return
+  // 已放弃展示的轮次（用户切换了会话）：忽略 UI 更新，避免污染新会话界面
+  if (activeStreamRequestId.value !== voiceStreamRequestId) return
+  const currentMessage = messages.value[0] as StreamMessage | undefined
+  if (!currentMessage) return
+
+  const streamResult = applyChatStreamEvent(
+    currentMessage,
+    { event: payload.event, data: payload.data } as StreamEventResponse,
+    voiceStreamState.value,
+  )
+  voiceStreamState.value = streamResult.state
+
+  if (message_id.value === '' && streamResult.state.message_id) {
+    task_id.value = streamResult.state.task_id
+    message_id.value = streamResult.state.message_id
+
+    const latestConversationId = normalizeConversationId(streamResult.state.conversation_id)
+    if (latestConversationId) {
+      selectedConversationId.value = latestConversationId
+      void syncRouteConversationId(latestConversationId)
+      void loadSelectedConversationName(latestConversationId)
+      emitRecentConversationsRefresh()
+    }
+  }
+
+  if (streamResult.didUpdate) {
+    billingEvents.value = streamResult.state.billingEvents
+    accumulateSessionCredits(String(message_id.value || ''))
+    if (streamResult.state.toolConfirmationPrompt) {
+      toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
+    }
+    if (streamResult.state.memoryConfirmationPrompt) {
+      memoryConfirmationPrompt.value = streamResult.state.memoryConfirmationPrompt
+    }
+    scheduleScrollToBottom()
+  }
+}
+
+const handleVoiceTurnComplete = async () => {
+  const completedMessageId = message_id.value
+  const isActiveRound = (
+    voiceStreamRequestId !== 0
+    && activeStreamRequestId.value === voiceStreamRequestId
+  )
+  voiceStreaming.value = false
+  voiceMessageStarted.value = false
+  voiceStreamState.value = null
+  if (isActiveRound) {
+    activeStreamRequestId.value = 0
+    activeStreamConversationId.value = ''
+    isStreamingResponse.value = false
+    stopAutoScrollObserver()
+    stopAutoScrollTicker()
+  }
+  try {
+    if (completedMessageId && selectedConversationId.value) {
+      await reloadAssistantMessages(true, selectedConversationId.value)
+    }
+  } catch (error) {
+    console.error('Failed to refresh messages after voice turn:', error)
+  }
+  if (completedMessageId) {
+    await handleGenerateSuggestedQuestions(completedMessageId)
+  }
+}
+
+watch(voiceMode, (active) => {
+  if (!active) {
+    stopAudioStream()
+    if (voiceStreaming.value) {
+      const isActiveRound = (
+        voiceStreamRequestId !== 0
+        && activeStreamRequestId.value === voiceStreamRequestId
+      )
+      voiceStreaming.value = false
+      voiceMessageStarted.value = false
+      voiceStreamState.value = null
+      if (isActiveRound) {
+        activeStreamRequestId.value = 0
+        activeStreamConversationId.value = ''
+        isStreamingResponse.value = false
+      }
+    }
+  }
+})
+
+// 12.页面DOM加载完毕时初始化数据（仅首次挂载）
+onMounted(async () => {
+  restoreHomeQueryDraft()
+  resetAssistantIntroduction()
+  resetOpeningQuestions()
+
+  if (isAuthenticated.value) {
+    void loadMemoryPrivacyStatus()
+    const handledNewConversation = await handleHomeNewConversationRequest()
+    if (!handledNewConversation) {
+      await initializeHomeAfterLogin()
+    }
+  } else {
+    accountStore.clear()
+    messages.value = []
+  }
+  await nextTick(() => {
+    // 确保在视图更新完成后执行滚动操作
+    scrollChatToBottom()
+    collectHumanMessageElements()
+    updateScrollToBottomButtonVisibility()
+    updateScrollToBottomButtonHorizontalPosition()
+    adjustQueryTextareaHeight()
+  })
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', handleViewportChange)
+  }
+
+  hasCompletedInitialHomeLoad.value = true
+})
+
+// 13.组件被 keep-alive 激活时的处理（从其他页面返回时）
+onActivated(async () => {
+  if (!isAuthenticated.value) {
+    accountStore.clear()
+    messages.value = []
+    task_id.value = ''
+    message_id.value = ''
+    currentConversationName.value = ''
+    resetAssistantIntroduction()
+    resetOpeningQuestions()
+  }
+
+  if (isAuthenticated.value) {
+    await handleHomeNewConversationRequest()
+  }
+
+  // 组件被激活时不重新调用意图识别接口
+  // 只需要确保滚动位置正确即可
+  nextTick(() => {
+    scrollChatToBottom()
+    collectHumanMessageElements()
+    updateScrollToBottomButtonVisibility()
+    updateScrollToBottomButtonHorizontalPosition()
+    adjustQueryTextareaHeight()
+  })
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', handleViewportChange)
+  }
+})
+
+// 14.组件被 keep-alive 停用时的处理（切换到其他页面时）
+onDeactivated(() => {
+  // 停止音频播放，避免切换页面后音频继续播放
+  stopAudioStream()
+
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', handleViewportChange)
+  }
+})
+
+onUnmounted(() => {
+  clearInputBreathTimer()
+  typingBreathing.value = false
+  introductionAbortController.value?.abort()
+  introductionAbortController.value = null
+  stopAutoScrollObserver()
+  stopAutoScrollTicker()
+  stopAudioStream()
+
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', handleViewportChange)
+  }
+})
+</script>
+
+<template>
+  <div
+    ref="homePageRef"
+    class="home-page relative flex h-full min-h-0 w-full flex-col overflow-hidden"
+    @wheel="handleHomePageWheel"
+  >
+    <!-- AI 动态背景层 -->
+    <div class="absolute inset-0 z-0 pointer-events-none">
+      <AiDynamicBackground className="" intensity="high" :showParticles="true" :showGrid="true" />
+    </div>
+
+    <!-- 内容层 -->
+    <!-- 右侧工作台已上提全局布局（views/layouts/components/WorkbenchDock.vue），
+         所有页面共享同一作业面 -->
+    <div class="relative z-10 flex h-full min-h-0 w-full flex-col overflow-hidden">
+      <div
+        v-if="getAssistantAgentMessagesWithPageLoading && messages.length === 0"
+        class="flex-1 min-h-0 w-full max-w-[760px] mx-auto px-4 sm:px-6 pt-6"
+      >
+        <chat-conversation-skeleton :pair-count="6" />
+      </div>
+      <!-- 历史对话列表 -->
+      <div
+        v-else-if="messages.length > 0"
+        class="home-chat-thread flex-1 min-h-0 flex flex-col w-full max-w-[760px] mx-auto px-4 sm:px-6"
+      >
+        <div
+          class="mb-4 flex min-h-[64px] items-center justify-center rounded-2xl border border-border-c/60 bg-surface/60 px-4 py-3 backdrop-blur-md shadow-[var(--aicss-shadow-card)]"
+        >
+          <div class="min-w-0 text-center">
+            <div class="truncate text-base font-semibold text-text">
+              {{
+                getConversationNameLoading
+                  ? t('home.conversation.loading')
+                  : currentConversationName.trim() || t('home.conversation.empty')
+              }}
+            </div>
+          </div>
+        </div>
+        <div
+          ref="scroller"
+          class="relative flex-1 min-h-0 overflow-y-auto scrollbar-w-none"
+          @scroll="handleScroll"
+          @wheel.passive="handleScrollerWheel"
+        >
+          <div
+            v-for="item in messages.slice().reverse()"
+            :key="item.render_id || item.id || item.created_at"
+            class="flex flex-col gap-6 py-6"
+          >
+            <div data-human-message-anchor="true">
+              <human-message
+                :query="item.query"
+                :image_urls="item.image_urls"
+                :account="accountStore.account"
+                :invoke_from="item.invoke_from"
+              />
+            </div>
+            <ai-message
+              :message_id="item.id"
+              :conversation_id="item.conversation_id || ''"
+              :invoke_from="item.invoke_from"
+              :enable_text_to_speech="true"
+              :agent_thoughts="item.agent_thoughts"
+              :answer="item.answer"
+              :answer_parts="item.answer_parts || []"
+              :credits="resolveMessageCredits(item)"
+              :artifacts="item.artifacts || []"
+              :app="ASSISTANT_APP"
+              :suggested_questions="
+                item.suggested_questions && item.suggested_questions.length > 0
+                  ? item.suggested_questions
+                  : item.id === message_id
+                    ? suggested_questions
+                    : []
+              "
+              :loading="item.id === message_id && assistantAgentChatLoading"
+              :latency="item.latency"
+              :total_token_count="item.total_token_count"
+              message_class="max-w-full"
+              agent_thought_variant="inline"
+              :agent_thought_default_visible="item.id === message_id && isStreamingResponse"
+              :agent_thought_follow_latest="item.id === message_id && isStreamingResponse"
+              @select-suggested-question="handleSubmitQuestion"
+            />
+            <div
+              v-if="item.id && item.answer && !(item.id === message_id && isStreamingResponse)"
+              class="flex items-center gap-1.5 -mt-3 ml-1"
+            >
+              <button
+                type="button"
+                class="flex h-8 w-8 items-center justify-center rounded-full text-lg text-subtle transition-all hover:bg-surface-2 hover:text-muted hover:scale-110"
+                title="反馈"
+                @click="handleThumbsDown()"
+              >
+                👎
+              </button>
+            </div>
+          </div>
+          <div ref="bottomAnchorRef" class="w-full h-px"></div>
+
+          <button
+            v-if="showScrollToBottomButton"
+            class="fixed bottom-28 z-40 w-11 h-11 rounded-full bg-surface/95 backdrop-blur-md border border-border-c/85 text-muted shadow-lg shadow-[var(--aicss-shadow-card)] hover:bg-surface transition-all duration-300 flex items-center justify-center"
+            :style="
+              scrollToBottomButtonCenterX !== null
+                ? { left: `${scrollToBottomButtonCenterX}px`, transform: 'translateX(-50%)' }
+                : { left: '50%', transform: 'translateX(-50%)' }
+            "
+            @click="scrollToBottomWithEasing"
+            :title="t('home.messages.scrollToBottom')"
+            :aria-label="t('home.messages.scrollToBottom')"
+          >
+            <icon-down class="text-lg" />
+          </button>
+
+          <div
+            v-if="humanNavItems.length > 0"
+            class="fixed right-3 top-1/2 z-20 flex -translate-y-1/2 flex-col items-end gap-3 sm:right-6 lg:right-8"
+          >
+            <div
+              v-for="(navItem, index) in humanNavItems"
+              :key="navItem.key"
+              class="relative flex justify-end"
+              @mouseenter="hoveredHumanMessageIndex = index"
+              @mouseleave="
+                hoveredHumanMessageIndex =
+                  hoveredHumanMessageIndex === index ? null : hoveredHumanMessageIndex
+              "
+            >
+              <div
+                v-if="hoveredHumanMessageIndex === index"
+                class="pointer-events-none absolute right-full top-1/2 mr-4 hidden -translate-y-1/2 md:block"
+              >
+                <div
+                  class="human-nav-preview-bubble max-w-[320px] px-4 py-2.5 text-sm text-text-2"
+                >
+                  {{ navItem.previewText }}
+                </div>
+              </div>
+
+              <button
+                class="group flex h-6 w-6 items-center justify-center"
+                @click="scrollToHumanMessageByIndex(index)"
+                :aria-label="t('home.messages.jumpToMessage', { index: index + 1 })"
+              >
+                <span
+                  class="block transition-all duration-300"
+                  :class="
+                    index === currentHumanMessageIndex
+                      ? 'human-nav-active-dot h-4 w-4 rounded-full'
+                      : 'h-2.5 w-2.5 rounded-full bg-subtle/75 group-hover:scale-110 group-hover:bg-muted/80'
+                  "
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- 对话列表为空时展示的对话开场白 -->
+      <div
+        v-else
+        ref="emptyStateScroller"
+        class="home-chat-empty-state flex-1 min-h-0 flex flex-col w-full max-w-[760px] mx-auto p-6 pt-8 gap-2 items-center justify-start overflow-y-auto scrollbar-w-none"
+      >
+        <div class="mb-9 w-full max-w-[600px]">
+          <div class="text-[40px] font-bold text-text mt-[52px] mb-4">
+            Hi，{{ userDisplayName }}
+          </div>
+          <div class="text-[30px] font-bold text-text mb-2">
+            {{ t('home.hero.titlePrefix') }}
+            <span class="text-brand-text">{{ t('home.hero.titleAccent') }}</span>
+            {{ t('home.hero.titleSuffix') }}
+          </div>
+          <div class="text-base text-text">
+            {{ t('home.hero.description') }}
+          </div>
+        </div>
+        <!-- 开场AI对话消息 -->
+        <div class="w-full">
+          <ai-message
+            message_id=""
+            :audio_stream_id="HOME_INTRO_AUDIO_STREAM_ID"
+            :enable_text_to_speech="true"
+            :agent_thoughts="[]"
+            :answer="assistantIntroduction"
+            :app="ASSISTANT_APP"
+            :loading="
+              generateAssistantAgentIntroductionLoading && assistantIntroduction.trim() === ''
+            "
+            :latency="introductionLatency"
+            :total_token_count="introductionTotalTokenCount"
+            :show_agent_thought="false"
+            :always_show_actions="true"
+            :suggested_questions="opening_questions"
+            message_class="max-w-full"
+            @select-suggested-question="handleSubmitQuestion"
+          />
+        </div>
+        <!-- 意图推荐：推荐 Agent / 推荐工具（后端按意图真实产出） -->
+        <div
+          v-if="recommendedAgents.length || recommendedTools.length"
+          class="w-full max-w-[600px] flex flex-col gap-3 mt-1"
+        >
+          <div v-if="recommendedAgents.length" class="flex flex-col gap-2">
+            <div class="text-xs font-semibold text-muted px-1">
+              {{ t('home.recommend.agentsTitle') }}
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="agent in recommendedAgents"
+                :key="agent.agent_id"
+                type="button"
+                class="flex flex-col items-start gap-0.5 rounded-xl border border-border-c bg-surface/60 px-3 py-2 text-left transition hover:border-brand hover:bg-surface"
+                @click="handleSelectRecommendedAgent(agent)"
+              >
+                <span class="text-sm font-medium text-text">{{ agent.name }}</span>
+                <span v-if="agent.description" class="line-clamp-1 text-xs text-muted">
+                  {{ agent.description }}
+                </span>
+              </button>
+            </div>
+          </div>
+          <div v-if="recommendedTools.length" class="flex flex-col gap-2">
+            <div class="text-xs font-semibold text-muted px-1">
+              {{ t('home.recommend.toolsTitle') }}
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <span
+                v-for="tool in recommendedTools"
+                :key="`${tool.source_type}:${tool.provider_id}:${tool.tool_name}`"
+                class="rounded-full border border-border-c bg-surface/60 px-3 py-1 text-xs text-muted"
+                :title="tool.description"
+              >
+                {{ tool.name }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- 对话输入框 -->
+      <div class="w-full flex flex-col shrink-0 pb-2 pt-2 gap-3">
+        <div
+          v-if="memoryConfirmationPrompt"
+          class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"
+        >
+          <MemoryConfirmationCard
+            :items="memoryConfirmationPrompt.items"
+            :status="memoryConfirmationPrompt.status"
+            :loading="memoryConfirmationLoading"
+            :require-pin="memoryPrivacyEnabled"
+            @allow="handleAllowMemoryConfirmation"
+            @deny="handleDenyMemoryConfirmation"
+          />
+        </div>
+        <div
+          v-if="toolConfirmationPrompt"
+          class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"
+        >
+          <ToolConfirmationCard
+            :prompt="toolConfirmationPrompt"
+            @confirm="handleConfirmTool"
+            @cancel="handleCancelTool"
+            @dismiss="handleDismissToolConfirmation"
+          />
+        </div>
+        <div
+          v-if="scheduleSuggestion"
+          class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"
+        >
+          <ScheduleSuggestionCard
+            :suggestion="scheduleSuggestion"
+            @dismiss="handleDismissScheduleSuggestion"
+          />
+        </div>
+        <!-- 会话累计消耗：实时事件在流式期间可见；刷新/切换会话后由服务端回显
+             （sessionCredits>0），不能只看 billingEvents（2026-10-08 反馈：刷新后卡片消失）。 -->
+        <div
+          v-if="billingEvents.length > 0 || sessionCredits > 0"
+          class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"
+        >
+          <BillingUsageIndicator :events="billingEvents" :session-total="sessionCredits" />
+        </div>
+        <div class="w-full max-w-[860px] mx-auto px-2 sm:px-4">
+          <DesktopDevicePanel />
+          <div class="grid gap-3 pb-2 sm:grid-cols-[minmax(0,1fr)_230px] sm:items-start">
+            <chat-composer
+              v-model="query"
+              :textarea-ref-setter="setQueryTextareaRef"
+              :file-input-ref-setter="setFileInputRef"
+              :image-urls="image_urls"
+              :show-image-previews="true"
+              :show-upload-button="true"
+              :show-voice-button="!voiceMode"
+              :clear-disabled="deleteAssistantAgentConversationLoading || messages.length === 0"
+              :clear-loading="deleteAssistantAgentConversationLoading"
+              :upload-loading="uploadFileLoading"
+              :submit-loading="assistantAgentChatLoading"
+              :streaming="assistantAgentChatLoading && activeStreamRequestId !== 0"
+              :audio-to-text-loading="audioToTextLoading"
+              :is-recording="isRecording"
+              :is-input-breathing="isInputBreathing"
+              :clear-title="t('home.messages.clearConversation')"
+              :placeholder="t('home.messages.sendPlaceholder')"
+              @stop="handleStop"
+              @clear="handleClearConversation"
+              @upload="handleTriggerFileInput"
+              @file-change="(event) => handleFileChange(event)"
+              @input="() => handleQueryInput()"
+              @keydown="(event) => handleQueryKeydown(event)"
+              @remove-image="
+                (index) => {
+                  image_urls.splice(index, 1)
+                }
+              "
+              @start-record="handleStartRecord"
+              @stop-record="handleStopRecord"
+              @submit="handleSubmit"
+            />
+            <RealtimeVoiceDock
+              v-model:active="voiceMode"
+              @error="handleVoiceError"
+              @turn-start="handleVoiceTurnStart"
+              @stream-event="handleVoiceStreamEvent"
+              @turn-complete="handleVoiceTurnComplete"
+            />
+          </div>
+        </div>
+
+        <!-- 底部提示 -->
+        <div class="w-full max-w-[600px] mx-auto px-2 sm:px-4">
+          <div
+            class="flex items-center justify-center gap-2 text-xs text-subtle pb-2 px-2 min-w-0"
+          >
+            <span class="whitespace-nowrap">{{ t('home.messages.disclaimer') }}</span>
+            <span class="whitespace-nowrap">© 2026 钰见我</span>
+            <a
+              href="https://beian.miit.gov.cn"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center leading-none hover:opacity-80 transition-opacity whitespace-nowrap"
+            >
+              {{ t('home.footer.icpLabel') }}2026003219号
+            </a>
+            <a
+              href="http://www.beian.gov.cn/portal/registerSystemInfo?recordcode=45010202000868"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center leading-none hover:opacity-80 transition-opacity whitespace-nowrap"
+            >
+              <img
+                :src="FilingIcon"
+                :alt="t('home.footer.publicSecurityLabel')"
+                class="w-2.5 h-2.5 mr-0.5 block shrink-0"
+              />
+              <span>{{ t('home.footer.publicSecurityLabel') }}45010202000868号</span>
+            </a>
+            <a
+              href="https://github.com/NILL-HUB/yujianwo"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center justify-center leading-none hover:opacity-80 transition-opacity"
+              :title="t('home.footer.github')"
+            >
+              <svg
+                class="w-3 h-3 block"
+                fill="currentColor"
+                viewBox="0 0 24 24"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"
+                />
+              </svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.home-page {
+  background: var(--aicss-bg);
+}
+
+/* 右侧工作台布局（坞容器 / 浮标 / 主内容让位）已上提 DefaultLayout，
+   见 views/layouts/components/WorkbenchDock.vue 与 .layout-main */
+
+.human-nav-preview-bubble {
+  width: fit-content;
+  max-width: 320px;
+  background: color-mix(in srgb, var(--aicss-surface) 96%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--aicss-border);
+  border-radius: 18px;
+  box-shadow: var(--aicss-shadow-card);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.human-nav-active-dot {
+  background: linear-gradient(
+    135deg,
+    var(--aicss-accent-text) 0%,
+    var(--aicss-accent) 50%,
+    var(--aicss-violet) 100%
+  );
+  background-size: 200% 200%;
+  border: 1px solid color-mix(in srgb, var(--aicss-surface) 86%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--aicss-surface) 28%, transparent),
+    0 10px 22px var(--aicss-accent-soft);
+  animation: human-nav-active-shift 3s ease-in-out infinite;
+}
+
+@keyframes human-nav-active-shift {
+  0% {
+    background-position: 0% 50%;
+    transform: scale(1);
+  }
+  50% {
+    background-position: 100% 50%;
+    transform: scale(1.08);
+  }
+  100% {
+    background-position: 0% 50%;
+    transform: scale(1);
+  }
+}
+</style>

@@ -319,11 +319,11 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 
 大文件走「初始化 → 分片 → 合并」链路，绕开单次 multipart 的体积与超时限制，并附带秒传与断点续传能力。
 
-**前端触发点**：`ui/src/services/chunked-upload.ts`。`SINGLE_UPLOAD_THRESHOLD = 5MB` 以下的文件仍走原有单次接口（`documents/ListView.vue` 按此阈值分流）；超过阈值走分片。
+**前端触发点**：`ui/src/shared/services/chunked-upload.ts`。`SINGLE_UPLOAD_THRESHOLD = 5MB` 以下的文件仍走原有单次接口（`documents/ListView.vue` 按此阈值分流）；超过阈值走分片。
 
 | 参数 | 取值 | 位置 |
 | --- | --- | --- |
-| 分片大小 | 5MB（`CHUNK_SIZE`） | 前端 `ui/src/services/chunked-upload.ts` |
+| 分片大小 | 5MB（`CHUNK_SIZE`） | 前端 `ui/src/shared/services/chunked-upload.ts` |
 | 前端并发 | 3（`CONCURRENCY`） | 同上 |
 | 会话 TTL | 24h（`86400s`） | `chunked_upload_session_service.py` |
 | 秒传指纹 TTL | 7 天（`86400 * 7`） | 同上 |
@@ -434,18 +434,18 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 
 **与知识库的关系**：`KnowledgeDocument.upload_file_id` 对应文件**不复制**，以 `origin=knowledge_base` 只读出现，删除受既有引用保护。
 
-**前端页面**（`ui/src/views/space/files/ListView.vue`，路由 `/files`，侧边栏「文件中心」入口）：
+**前端页面**（`ui/src/user/views/space/files/ListView.vue`，路由 `/files`，侧边栏「文件中心」入口）：
 - 双视图：「我的文件」（目录浏览：面包屑 + 网格卡片 + 新建文件夹/刷新）与「全部文件」（`GET /space/files/all` 平铺分页，卡片点击直接打开文件）；
-- 卡片：`ui/src/views/space/files/components/FileCard.vue`（基于 `ui/src/components/AppCard.vue` 卡片基座组合）——文件夹/文件图标（图片文件显示缩略图，加载失败回退类型图标）、来源标签、hover 显示操作（重命名 / 移动 / 删除，「全部文件」视图不显示操作）；
+- 卡片：`ui/src/user/views/space/files/components/FileCard.vue`（基于 `ui/src/shared/components/AppCard.vue` 卡片基座组合）——文件夹/文件图标（图片文件显示缩略图，加载失败回退类型图标）、来源标签、hover 显示操作（重命名 / 移动 / 删除，「全部文件」视图不显示操作）；
 - 删除与重命名/移动均为自定义弹窗（删除移入回收站、可恢复）；空目录显示引导文案 + 新建主操作；
-- UI 元素走统一抽象层：`ui/src/components/` 下的基座组件（`AppButton` 按钮 / `AppCard` 卡片 / `AppEmpty` 空状态 / `AppTag` 语义标签 / `AppModal` 与 `AppConfirmModal` 弹窗），页面与业务组件基于基座组合，颜色与圆角全部取自主题 token；约定见根目录 `AGENTS.md`「前端组件抽象与主题规范」；
-- 数据契约：`ui/src/services/file-center.ts` 统一以 `BaseResponse<T>` 标注并解包 `response.data`（历史缺陷：曾直接返回整个响应体，页面读不到 `items` 长期空白，2026-10-04 修复）。
+- UI 元素走统一抽象层：`ui/src/shared/components/` 下的基座组件（`AppButton` 按钮 / `AppCard` 卡片 / `AppEmpty` 空状态 / `AppTag` 语义标签 / `AppModal` 与 `AppConfirmModal` 弹窗），页面与业务组件基于基座组合，颜色与圆角全部取自主题 token；约定见根目录 `AGENTS.md`「前端组件抽象与主题规范」；
+- 数据契约：`ui/src/shared/services/file-center.ts` 统一以 `BaseResponse<T>` 标注并解包 `response.data`（历史缺陷：曾直接返回整个响应体，页面读不到 `items` 长期空白，2026-10-04 修复）。
 
 **数据一致性**：账号删除走「回收站 + 留存期到期 `purge_account` 全量清空」，其清理清单已覆盖 `file_center_entry`；测试环境历史遗留的「账号已不存在」孤儿节点（2 条）已由迁移 `e2f3a4b5c6d7` 清理（幂等：按 `account` 行不存在判定，对生产同样安全）。
 
 ### 17.15 文件预览（自研统一组件）
 
-**单一入口**：`ui/src/components/FilePreviewPanel.vue`——浏览器侧渲染，**零外部预览服务**（2026-10-14 下线 kkfileview：外部服务有 SSRF 风险、够不到用户本机文件、不可主题化）。
+**单一入口**：`ui/src/shared/components/FilePreviewPanel.vue`——浏览器侧渲染，**零外部预览服务**（2026-10-14 下线 kkfileview：外部服务有 SSRF 风险、够不到用户本机文件、不可主题化）。
 
 | 类型 | 渲染方式 |
 |---|---|
@@ -489,7 +489,7 @@ pdf.js 的**中文字符映射表（cmaps）与标准字体**——其默认 `st
 
 **当前挂载点（接线现状，2026-10-19）**：
 - ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成，COS 后端为匿名可访问裸 URL）；
-- ✅ **用户侧右侧工作台「文件」作业面**（`FileWorkbenchPanel.vue`，registry `file`）：三个入口——① `export_document` 工具结果声明 `workbench={type:"file", url, entry_id, upload_file_id}`（导出完成自动打开）；② 文件中心列表点击（`openWorkbench`）；③ 对话内产物卡片「预览」。工作台容器已上提全局布局（`ui/src/views/layouts/components/WorkbenchDock.vue`；窄屏为覆盖抽屉）；**容器全局、状态按作用域隔离**（2026-10-21）：对话页按 `conversation_id` 各存一份导航栈，非对话页用全局作用域，切换会话不串内容；
+- ✅ **用户侧右侧工作台「文件」作业面**（`FileWorkbenchPanel.vue`，registry `file`）：三个入口——① `export_document` 工具结果声明 `workbench={type:"file", url, entry_id, upload_file_id}`（导出完成自动打开）；② 文件中心列表点击（`openWorkbench`）；③ 对话内产物卡片「预览」。工作台容器已上提全局布局（`ui/src/user/layouts/components/WorkbenchDock.vue`；窄屏为覆盖抽屉）；**容器全局、状态按作用域隔离**（2026-10-21）：对话页按 `conversation_id` 各存一份导航栈，非对话页用全局作用域，切换会话不串内容；
 - ✅ **文件中心列表**（`ListView.vue`）：点击文件打开右侧工作台（不再 `window.open` 新标签）；页头展示存储用量（与知识库同一套 `StorageQuotaService`）。
 
 **编辑（双快照，2026-10-19 用户拍板）**：
@@ -532,7 +532,7 @@ curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access
 云端总量仍以 `account_storage_usage.used_bytes` 为权威，分类只做拆分；本机数字不参与配额。
 **当前数据可能存在历史/未计费对象**（`unaccounted_bytes > 0`），卡片会显式提示，不伪造“分类之和等于 used”。
 
-**前端组件**：`ui/src/components/StorageUsageCard.vue`（`panel` / `inline` 两种形态）+
+**前端组件**：`ui/src/shared/components/StorageUsageCard.vue`（`panel` / `inline` 两种形态）+
 `useStorageUsage` + `formatBytes`，同时供知识库详情（`UsagePanel` 薄包装）与文件中心顶部使用；
 文案统一“云端存储”，本机区明确“不占云端容量、仅本设备可见”。
 
@@ -576,5 +576,5 @@ curl -sI -H "Origin: http://127.0.0.1:3000" "<文件COS地址>" | grep -i access
 - 后端分布：cos / oss / local / desktop_local；
 - 占用最高 5 个账号（名称 + 字节 + 文件数）。
 
-前端 `AdminStorageUsageCard`（`ui/src/components/admin/`）置于 `/admin/storage` 顶部，提供刷新；
+前端 `AdminStorageUsageCard`（`ui/src/admin/components/`）置于 `/admin/storage` 顶部，提供刷新；
 文案明确“管理端不做容量计费”。

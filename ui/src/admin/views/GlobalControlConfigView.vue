@@ -1,0 +1,921 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { Message } from '@arco-design/web-vue'
+import { useI18n } from 'vue-i18n'
+import { getErrorMessage } from '@/shared/utils/error'
+import { getAdminProactiveStats, type AdminProactiveStats } from '@/shared/services/admin-proactive-stats'
+import {
+  getGlobalControlConfigs,
+  saveGlobalControlSection,
+} from '@/shared/services/admin-global-control-config'
+import {
+  checkDesktopUpdate,
+  getDesktopClientConfig,
+  saveDesktopClientConfig,
+  type DesktopUpdateCheckResult,
+} from '@/shared/services/admin-desktop-client-config'
+
+const { t } = useI18n()
+
+const form = reactive({
+  runtime_fallback: {
+    enabled: true,
+    retry_attempts: 5,
+  },
+  media_fetch: {
+    enabled: false,
+    // 以 MB 输入，保存时换算为字节
+    max_bytes_fallback_mb: 512,
+  },
+  agent_checkpoint: {
+    enabled: false,
+  },
+  approval_suspend_resume: {
+    enabled: false,
+  },
+  skill_catalog_sync: {
+    enabled: false,
+  },
+  image_request_policy: {
+    policy: 'strict' as 'strict' | 'auto_upgrade',
+  },
+  vision_fallback: {
+    provider: '',
+    model: '',
+  },
+  model_key_pool: {
+    failure_threshold: 3,
+    cooldown_seconds: 300,
+  },
+  routing_confidence: {
+    // 0 表示不门控（保持既有路由行为）
+    task_classification_min_confidence: 0,
+    intent_recognition_min_confidence: 0,
+  },
+  context_compression: {
+    enabled: true,
+    min_chars: 1000,
+    min_tokens: 250,
+    max_items: 15,
+    max_log_lines: 60,
+  },
+  tool_selector: {
+    vector_recall_enabled: true,
+    vector_top_k: 80,
+  },
+  model_routing: {
+    // 主模型未在「公共 AI 配置」绑定时走哪个档位（替代代码里写死的 "3"）
+    assistant_fallback_tier: '3',
+    // 工具清单披露预算：太小会导致模型反复「申请—试探」，反而多烧几轮 token
+    tool_awareness_enabled: true,
+    // 软预算：清单超出初始目标会自动扩展（×倍数，封顶于安全上限）
+    tool_awareness_max_tools: 120,
+    tool_awareness_expand_factor: 3,
+    tool_awareness_hard_ceiling: 400,
+    tool_awareness_near_miss: 10,
+    tool_awareness_desc_chars: 60,
+    context_prompt_max_chars: 200000,
+  },
+  runtime_limits: {
+    agent_listen_timeout_seconds: 86400,
+    tool_confirmation_wait_seconds: 1200,
+    midturn_redirect_ttl_seconds: 600,
+    schedule_stale_run_hours: 8,
+    app_timezone: 'Asia/Shanghai',
+  },
+})
+
+const apiOrigin = ref('')
+const updateFeedUrl = ref('')
+const updateEnabled = ref(false)
+const checkingUpdate = ref(false)
+const updateCheckResult = ref<DesktopUpdateCheckResult | null>(null)
+
+const loading = ref(false)
+const saving = ref(false)
+
+const loadConfig = async () => {
+  loading.value = true
+  try {
+    const [configs, desktop] = await Promise.all([
+      getGlobalControlConfigs(),
+      getDesktopClientConfig(),
+    ])
+    form.runtime_fallback.enabled = configs.runtime_fallback?.enabled ?? true
+    form.runtime_fallback.retry_attempts = configs.runtime_fallback?.retry_attempts ?? 5
+    form.media_fetch.enabled = configs.media_fetch?.enabled ?? false
+    form.media_fetch.max_bytes_fallback_mb =
+      Math.round((configs.media_fetch?.max_bytes_fallback ?? 536870912) / 1048576)
+    form.agent_checkpoint.enabled = configs.agent_checkpoint?.enabled ?? false
+    form.approval_suspend_resume.enabled = configs.approval_suspend_resume?.enabled ?? false
+    form.skill_catalog_sync.enabled = configs.skill_catalog_sync?.enabled ?? false
+    form.image_request_policy.policy =
+      configs.image_request_policy?.policy === 'auto_upgrade' ? 'auto_upgrade' : 'strict'
+    form.vision_fallback.provider = configs.vision_fallback?.provider || ''
+    form.vision_fallback.model = configs.vision_fallback?.model || ''
+    form.model_key_pool.failure_threshold = configs.model_key_pool?.failure_threshold ?? 3
+    form.model_key_pool.cooldown_seconds = configs.model_key_pool?.cooldown_seconds ?? 300
+    form.routing_confidence.task_classification_min_confidence =
+      configs.routing_confidence?.task_classification_min_confidence ?? 0
+    form.routing_confidence.intent_recognition_min_confidence =
+      configs.routing_confidence?.intent_recognition_min_confidence ?? 0
+    form.context_compression.enabled = configs.context_compression?.enabled ?? true
+    form.context_compression.min_chars = configs.context_compression?.min_chars ?? 1000
+    form.context_compression.min_tokens = configs.context_compression?.min_tokens ?? 250
+    form.context_compression.max_items = configs.context_compression?.max_items ?? 15
+    form.context_compression.max_log_lines = configs.context_compression?.max_log_lines ?? 60
+    form.tool_selector.vector_recall_enabled =
+      configs.tool_selector?.vector_recall_enabled ?? true
+    form.tool_selector.vector_top_k = configs.tool_selector?.vector_top_k ?? 80
+    form.model_routing.assistant_fallback_tier =
+      configs.model_routing?.assistant_fallback_tier || '3'
+    form.model_routing.tool_awareness_enabled =
+      configs.model_routing?.tool_awareness_enabled ?? true
+    form.model_routing.tool_awareness_max_tools =
+      configs.model_routing?.tool_awareness_max_tools ?? 120
+    form.model_routing.tool_awareness_expand_factor =
+      configs.model_routing?.tool_awareness_expand_factor ?? 3
+    form.model_routing.tool_awareness_hard_ceiling =
+      configs.model_routing?.tool_awareness_hard_ceiling ?? 400
+    form.model_routing.tool_awareness_near_miss =
+      configs.model_routing?.tool_awareness_near_miss ?? 10
+    form.model_routing.tool_awareness_desc_chars =
+      configs.model_routing?.tool_awareness_desc_chars ?? 60
+    form.model_routing.context_prompt_max_chars =
+      configs.model_routing?.context_prompt_max_chars ?? 200000
+    form.runtime_limits.agent_listen_timeout_seconds =
+      configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
+    form.runtime_limits.tool_confirmation_wait_seconds =
+      configs.runtime_limits?.tool_confirmation_wait_seconds ?? 1200
+    form.runtime_limits.midturn_redirect_ttl_seconds =
+      configs.runtime_limits?.midturn_redirect_ttl_seconds ?? 600
+    form.runtime_limits.schedule_stale_run_hours =
+      configs.runtime_limits?.schedule_stale_run_hours ?? 8
+    form.runtime_limits.app_timezone = configs.runtime_limits?.app_timezone || 'Asia/Shanghai'
+    apiOrigin.value = desktop.api_origin || ''
+    updateFeedUrl.value = desktop.update_feed_url || ''
+    updateEnabled.value = Boolean(desktop.update_enabled)
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.globalControlConfig.loadFailed')))
+  } finally {
+    loading.value = false
+  }
+}
+
+const handleSave = async () => {
+  if (!Number.isFinite(form.runtime_fallback.retry_attempts) || form.runtime_fallback.retry_attempts <= 0) {
+    Message.error(t('admin.globalControlConfig.fields.retryAttemptsInvalid'))
+    return
+  }
+  if (
+    !Number.isFinite(form.model_key_pool.failure_threshold) ||
+    form.model_key_pool.failure_threshold <= 0
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.failureThresholdInvalid'))
+    return
+  }
+  if (
+    !Number.isFinite(form.media_fetch.max_bytes_fallback_mb) ||
+    form.media_fetch.max_bytes_fallback_mb <= 0
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.maxBytesMbInvalid'))
+    return
+  }
+  if (
+    !Number.isFinite(form.routing_confidence.task_classification_min_confidence) ||
+    !Number.isFinite(form.routing_confidence.intent_recognition_min_confidence) ||
+    form.routing_confidence.task_classification_min_confidence < 0 ||
+    form.routing_confidence.task_classification_min_confidence > 1 ||
+    form.routing_confidence.intent_recognition_min_confidence < 0 ||
+    form.routing_confidence.intent_recognition_min_confidence > 1
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.routingConfidenceInvalid'))
+    return
+  }
+  const runtimeLimitKeys = [
+    'agent_listen_timeout_seconds',
+    'tool_confirmation_wait_seconds',
+    'midturn_redirect_ttl_seconds',
+    'schedule_stale_run_hours',
+  ] as const
+  if (runtimeLimitKeys.some((key) => !Number.isFinite(form.runtime_limits[key]) || form.runtime_limits[key] <= 0)) {
+    Message.error(t('admin.globalControlConfig.fields.runtimeLimitInvalid'))
+    return
+  }
+  if (!form.runtime_limits.app_timezone.trim().includes('/')) {
+    Message.error(t('admin.globalControlConfig.fields.appTimezoneInvalid'))
+    return
+  }
+  const compressionNumbers = [
+    form.context_compression.min_chars,
+    form.context_compression.min_tokens,
+    form.context_compression.max_items,
+    form.context_compression.max_log_lines,
+  ]
+  if (compressionNumbers.some((value) => !Number.isFinite(value) || value <= 0)) {
+    Message.error(t('admin.globalControlConfig.fields.contextCompressionInvalid'))
+    return
+  }
+  if (
+    !Number.isFinite(form.tool_selector.vector_top_k) ||
+    form.tool_selector.vector_top_k <= 0
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.vectorTopKInvalid'))
+    return
+  }
+  saving.value = true
+  try {
+    await Promise.all([
+      saveGlobalControlSection('runtime_fallback', {
+        enabled: form.runtime_fallback.enabled,
+        retry_attempts: Math.round(form.runtime_fallback.retry_attempts),
+      }),
+      saveGlobalControlSection('media_fetch', {
+        enabled: form.media_fetch.enabled,
+        max_bytes_fallback: Math.round(form.media_fetch.max_bytes_fallback_mb * 1048576),
+      }),
+      saveGlobalControlSection('agent_checkpoint', {
+        enabled: form.agent_checkpoint.enabled,
+      }),
+      saveGlobalControlSection('approval_suspend_resume', {
+        enabled: form.approval_suspend_resume.enabled,
+      }),
+      saveGlobalControlSection('skill_catalog_sync', {
+        enabled: form.skill_catalog_sync.enabled,
+      }),
+      saveGlobalControlSection('image_request_policy', {
+        policy: form.image_request_policy.policy,
+      }),
+      saveGlobalControlSection('vision_fallback', {
+        provider: form.vision_fallback.provider.trim(),
+        model: form.vision_fallback.model.trim(),
+      }),
+      saveGlobalControlSection('model_key_pool', {
+        failure_threshold: Math.round(form.model_key_pool.failure_threshold),
+        cooldown_seconds: Math.round(form.model_key_pool.cooldown_seconds),
+      }),
+      saveGlobalControlSection('routing_confidence', {
+        task_classification_min_confidence:
+          form.routing_confidence.task_classification_min_confidence,
+        intent_recognition_min_confidence:
+          form.routing_confidence.intent_recognition_min_confidence,
+      }),
+      saveGlobalControlSection('context_compression', {
+        enabled: form.context_compression.enabled,
+        min_chars: Math.round(form.context_compression.min_chars),
+        min_tokens: Math.round(form.context_compression.min_tokens),
+        max_items: Math.round(form.context_compression.max_items),
+        max_log_lines: Math.round(form.context_compression.max_log_lines),
+      }),
+      saveGlobalControlSection('tool_selector', {
+        vector_recall_enabled: form.tool_selector.vector_recall_enabled,
+        vector_top_k: Math.round(form.tool_selector.vector_top_k),
+      }),
+      saveGlobalControlSection('model_routing', {
+        assistant_fallback_tier: form.model_routing.assistant_fallback_tier.trim(),
+        tool_awareness_enabled: form.model_routing.tool_awareness_enabled,
+        tool_awareness_max_tools: Math.round(form.model_routing.tool_awareness_max_tools),
+        tool_awareness_expand_factor: Math.round(form.model_routing.tool_awareness_expand_factor),
+        tool_awareness_hard_ceiling: Math.round(form.model_routing.tool_awareness_hard_ceiling),
+        tool_awareness_near_miss: Math.round(form.model_routing.tool_awareness_near_miss),
+        tool_awareness_desc_chars: Math.round(form.model_routing.tool_awareness_desc_chars),
+        context_prompt_max_chars: Math.round(form.model_routing.context_prompt_max_chars),
+      }),
+      saveGlobalControlSection('runtime_limits', {
+        agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
+        tool_confirmation_wait_seconds: Math.round(
+          form.runtime_limits.tool_confirmation_wait_seconds,
+        ),
+        midturn_redirect_ttl_seconds: Math.round(form.runtime_limits.midturn_redirect_ttl_seconds),
+        schedule_stale_run_hours: Math.round(form.runtime_limits.schedule_stale_run_hours),
+        app_timezone: form.runtime_limits.app_timezone.trim(),
+      }),
+      saveDesktopClientConfig({
+        api_origin: apiOrigin.value.trim(),
+        update_feed_url: updateFeedUrl.value.trim(),
+        update_enabled: updateEnabled.value,
+      }),
+    ])
+    Message.success(t('admin.globalControlConfig.saved'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.globalControlConfig.saveFailed')))
+  } finally {
+    saving.value = false
+  }
+}
+
+const handleCheckUpdate = async () => {
+  if (checkingUpdate.value) return
+  checkingUpdate.value = true
+  try {
+    const result = await checkDesktopUpdate()
+    updateCheckResult.value = result
+    if (!result?.ok) {
+      Message.warning(result?.detail || t('admin.globalControlConfig.fields.updateCheckFailed'))
+    }
+  } catch (error) {
+    updateCheckResult.value = null
+    Message.error(getErrorMessage(error, t('admin.globalControlConfig.fields.updateCheckFailed')))
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+
+const proactiveStats = ref<AdminProactiveStats | null>(null)
+
+const loadProactiveStats = async () => {
+  try {
+    const resp = await getAdminProactiveStats(7)
+    proactiveStats.value = resp.data
+  } catch {
+    proactiveStats.value = null
+  }
+}
+
+onMounted(() => {
+  void loadConfig()
+  void loadProactiveStats()
+})
+</script>
+
+<template>
+  <section class="global-config-page">
+    <header class="page-header">
+      <div>
+        <p class="page-kicker">Global Control</p>
+        <h2>{{ t('admin.globalControlConfig.title') }}</h2>
+        <p>{{ t('admin.globalControlConfig.description') }}</p>
+      </div>
+    </header>
+
+    <a-spin :loading="loading">
+      <section class="config-card config-card--wide">
+        <div class="card-header">
+          <h3>{{ t('admin.proactiveStats.title') }}</h3>
+          <p>
+            {{
+              t('admin.proactiveStats.description', {
+                days: proactiveStats?.days || 7,
+              })
+            }}
+          </p>
+        </div>
+        <a-descriptions v-if="proactiveStats" :column="3" size="small" bordered>
+          <a-descriptions-item :label="t('admin.proactiveStats.total')">
+            {{ proactiveStats.total }}
+          </a-descriptions-item>
+          <a-descriptions-item :label="t('admin.proactiveStats.activeUsers')">
+            {{ proactiveStats.active_users }}
+          </a-descriptions-item>
+          <a-descriptions-item :label="t('admin.proactiveStats.shadow')">
+            {{ proactiveStats.shadow }}
+          </a-descriptions-item>
+        </a-descriptions>
+        <div
+          v-if="proactiveStats && Object.keys(proactiveStats.by_decision).length"
+          class="flex flex-wrap gap-3 pt-2 text-xs text-muted"
+        >
+          <span v-for="(count, decision) in proactiveStats.by_decision" :key="decision">
+            {{ decision }}: {{ count }}
+          </span>
+        </div>
+        <p v-else class="hint-text">{{ t('admin.proactiveStats.empty') }}</p>
+      </section>
+
+      <div class="config-grid">
+        <!-- 模型运行时降级 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.runtimeFallback.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.runtimeFallback.description') }}</p>
+          </div>
+          <a-form :model="form.runtime_fallback" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.runtime_fallback.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.retryAttempts')" field="retry_attempts">
+              <a-input-number v-model="form.runtime_fallback.retry_attempts" :min="1" :step="1" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.retryAttemptsHint') }}</p>
+        </section>
+
+        <!-- 外部素材获取 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.mediaFetch.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.mediaFetch.description') }}</p>
+          </div>
+          <a-form :model="form.media_fetch" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.media_fetch.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.maxBytesMb')" field="max_bytes_fallback_mb">
+              <a-input-number v-model="form.media_fetch.max_bytes_fallback_mb" :min="1" :step="1" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.maxBytesMbHint') }}</p>
+        </section>
+
+        <!-- 会话 Checkpoint -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.agentCheckpoint.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.agentCheckpoint.description') }}</p>
+          </div>
+          <a-form :model="form.agent_checkpoint" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.agent_checkpoint.enabled" />
+            </a-form-item>
+          </a-form>
+        </section>
+
+        <!-- 审批挂起-复活（阶段 2b） -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.approvalSuspendResume.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.approvalSuspendResume.description') }}</p>
+          </div>
+          <a-form :model="form.approval_suspend_resume" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.approval_suspend_resume.enabled" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.approvalSuspendResumeHint') }}</p>
+        </section>
+
+        <!-- 技能目录同步 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.skillCatalogSync.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.skillCatalogSync.description') }}</p>
+          </div>
+          <a-form :model="form.skill_catalog_sync" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.skill_catalog_sync.enabled" />
+            </a-form-item>
+          </a-form>
+        </section>
+
+        <!-- 图像请求策略 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.imageRequestPolicy.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.imageRequestPolicy.description') }}</p>
+          </div>
+          <a-form :model="form.image_request_policy" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.policy')" field="policy">
+              <a-select v-model="form.image_request_policy.policy">
+                <a-option value="strict">{{ t('admin.globalControlConfig.fields.policyStrict') }}</a-option>
+                <a-option value="auto_upgrade">{{ t('admin.globalControlConfig.fields.policyAutoUpgrade') }}</a-option>
+              </a-select>
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.policyHint') }}</p>
+        </section>
+
+        <!-- 视觉兜底模型 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.visionFallback.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.visionFallback.description') }}</p>
+          </div>
+          <a-form :model="form.vision_fallback" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.provider')" field="provider">
+              <a-input
+                v-model="form.vision_fallback.provider"
+                :placeholder="t('admin.globalControlConfig.fields.providerPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.model')" field="model">
+              <a-input
+                v-model="form.vision_fallback.model"
+                :placeholder="t('admin.globalControlConfig.fields.modelPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+          </a-form>
+        </section>
+
+        <!-- 模型 Key 池 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.modelKeyPool.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.modelKeyPool.description') }}</p>
+          </div>
+          <a-form :model="form.model_key_pool" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.failureThreshold')" field="failure_threshold">
+              <a-input-number v-model="form.model_key_pool.failure_threshold" :min="1" :step="1" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.cooldownSeconds')" field="cooldown_seconds">
+              <a-input-number v-model="form.model_key_pool.cooldown_seconds" :min="1" :step="1" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.failureThresholdHint') }}</p>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.cooldownSecondsHint') }}</p>
+        </section>
+
+        <!-- 路由置信度门控 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.routingConfidence.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.routingConfidence.description') }}</p>
+          </div>
+          <a-form :model="form.routing_confidence" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.taskClassificationMinConfidence')"
+              field="task_classification_min_confidence"
+            >
+              <a-input-number
+                v-model="form.routing_confidence.task_classification_min_confidence"
+                :min="0"
+                :max="1"
+                :step="0.05"
+                :precision="2"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.intentRecognitionMinConfidence')"
+              field="intent_recognition_min_confidence"
+            >
+              <a-input-number
+                v-model="form.routing_confidence.intent_recognition_min_confidence"
+                :min="0"
+                :max="1"
+                :step="0.05"
+                :precision="2"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.routingConfidenceHint') }}</p>
+        </section>
+
+        <!-- 运行时限额与调度 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.runtimeLimits.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.runtimeLimits.description') }}</p>
+          </div>
+          <a-form :model="form.runtime_limits" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentListenTimeoutSeconds')"
+              field="agent_listen_timeout_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.agent_listen_timeout_seconds"
+                :min="60"
+                :step="60"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolConfirmationWaitSeconds')"
+              field="tool_confirmation_wait_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.tool_confirmation_wait_seconds"
+                :min="60"
+                :step="60"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.midturnRedirectTtlSeconds')"
+              field="midturn_redirect_ttl_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.midturn_redirect_ttl_seconds"
+                :min="30"
+                :step="30"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.scheduleStaleRunHours')"
+              field="schedule_stale_run_hours"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.schedule_stale_run_hours"
+                :min="1"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.appTimezone')"
+              field="app_timezone"
+            >
+              <a-input
+                v-model="form.runtime_limits.app_timezone"
+                :placeholder="t('admin.globalControlConfig.fields.appTimezonePlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.runtimeLimitsHint') }}</p>
+        </section>
+
+        <!-- 工具结果压缩 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.contextCompression.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.contextCompression.description') }}</p>
+          </div>
+          <a-form :model="form.context_compression" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.context_compression.enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.minChars')" field="min_chars">
+              <a-input-number v-model="form.context_compression.min_chars" :min="100" :step="100" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.minTokens')" field="min_tokens">
+              <a-input-number v-model="form.context_compression.min_tokens" :min="1" :step="50" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.maxItems')" field="max_items">
+              <a-input-number v-model="form.context_compression.max_items" :min="1" :step="1" :precision="0" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.maxLogLines')" field="max_log_lines">
+              <a-input-number v-model="form.context_compression.max_log_lines" :min="1" :step="10" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.contextCompressionHint') }}</p>
+        </section>
+
+        <!-- 工具选择器（向量召回） -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.toolSelector.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.toolSelector.description') }}</p>
+          </div>
+          <a-form :model="form.tool_selector" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.vectorRecallEnabled')"
+              field="vector_recall_enabled"
+            >
+              <a-switch v-model="form.tool_selector.vector_recall_enabled" />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.vectorTopK')" field="vector_top_k">
+              <a-input-number v-model="form.tool_selector.vector_top_k" :min="1" :step="5" :precision="0" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.vectorRecallHint') }}</p>
+        </section>
+
+        <!-- 模型路由与工具披露（主模型兜底档位 / 工具清单预算） -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.modelRouting.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.modelRouting.description') }}</p>
+          </div>
+          <a-form :model="form.model_routing" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.assistantFallbackTier')"
+              field="assistant_fallback_tier"
+            >
+              <a-select v-model="form.model_routing.assistant_fallback_tier">
+                <a-option value="1">{{ t('admin.globalControlConfig.fields.tierLight') }}</a-option>
+                <a-option value="2">{{ t('admin.globalControlConfig.fields.tierStandard') }}</a-option>
+                <a-option value="3">{{ t('admin.globalControlConfig.fields.tierStrong') }}</a-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessEnabled')"
+              field="tool_awareness_enabled"
+            >
+              <a-switch v-model="form.model_routing.tool_awareness_enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessMaxTools')"
+              field="tool_awareness_max_tools"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_max_tools"
+                :min="10"
+                :step="10"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessExpandFactor')"
+              field="tool_awareness_expand_factor"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_expand_factor"
+                :min="1"
+                :max="20"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessHardCeiling')"
+              field="tool_awareness_hard_ceiling"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_hard_ceiling"
+                :min="10"
+                :step="50"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessNearMiss')"
+              field="tool_awareness_near_miss"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_near_miss"
+                :min="0"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.contextPromptMaxChars')"
+              field="context_prompt_max_chars"
+            >
+              <a-input-number
+                v-model="form.model_routing.context_prompt_max_chars"
+                :min="20000"
+                :step="10000"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.toolAwarenessDescChars')"
+              field="tool_awareness_desc_chars"
+            >
+              <a-input-number
+                v-model="form.model_routing.tool_awareness_desc_chars"
+                :min="20"
+                :step="10"
+                :precision="0"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.modelRoutingHint') }}</p>
+        </section>
+
+        <!-- 桌面客户端：连接地址 + 更新推送 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.desktopClient.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.desktopClient.description') }}</p>
+          </div>
+          <a-form
+            :model="{ api_origin: apiOrigin, update_feed_url: updateFeedUrl, update_enabled: updateEnabled }"
+            layout="vertical"
+          >
+            <a-form-item :label="t('admin.globalControlConfig.fields.apiOrigin')" field="api_origin">
+              <a-input
+                v-model="apiOrigin"
+                :placeholder="t('admin.globalControlConfig.fields.apiOriginPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.updateFeedUrl')" field="update_feed_url">
+              <a-input
+                v-model="updateFeedUrl"
+                :placeholder="t('admin.globalControlConfig.fields.updateFeedUrlPlaceholder')"
+                allow-clear
+              />
+            </a-form-item>
+            <a-form-item :label="t('admin.globalControlConfig.fields.updateEnabled')" field="update_enabled">
+              <a-switch v-model="updateEnabled" />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.updateFeedUrlHint') }}</p>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.updateEnabledHint') }}</p>
+
+          <div class="mt-2 flex items-center gap-2">
+            <a-button size="small" :loading="checkingUpdate" @click="handleCheckUpdate">
+              {{ t('admin.globalControlConfig.fields.checkUpdate') }}
+            </a-button>
+            <span
+              v-if="updateCheckResult && updateCheckResult.ok && updateCheckResult.latest_version"
+              class="text-xs text-gray-500"
+            >
+              {{
+                t('admin.globalControlConfig.fields.updateLatestVersion', {
+                  version: updateCheckResult.latest_version,
+                })
+              }}
+            </span>
+            <span v-else-if="updateCheckResult && updateCheckResult.ok" class="text-xs text-amber-500">
+              {{ t('admin.globalControlConfig.fields.updateNoVersion') }}
+            </span>
+            <span v-else-if="updateCheckResult && !updateCheckResult.ok" class="text-xs text-red-500">
+              {{ updateCheckResult.detail || t('admin.globalControlConfig.fields.updateCheckFailed') }}
+            </span>
+          </div>
+
+          <div
+            v-if="updateCheckResult && updateCheckResult.ok"
+            class="mt-2 rounded border px-2 py-1.5 text-xs"
+          >
+            <div v-if="updateCheckResult.release_date" class="text-gray-500">
+              {{
+                t('admin.globalControlConfig.fields.updatePublishedAt', {
+                  date: updateCheckResult.release_date,
+                })
+              }}
+            </div>
+            <div class="mt-1 font-medium">{{ t('admin.globalControlConfig.fields.updateNotes') }}</div>
+            <div v-if="updateCheckResult.release_notes" class="mt-1 whitespace-pre-wrap leading-relaxed">
+              {{ updateCheckResult.release_notes }}
+            </div>
+            <div v-else class="mt-1 text-gray-400">
+              {{ t('admin.globalControlConfig.fields.updateNotesEmpty') }}
+            </div>
+          </div>
+        </section>
+      </div>
+    </a-spin>
+
+    <div class="action-row">
+      <a-button type="primary" :loading="saving" @click="handleSave">
+        {{ t('admin.globalControlConfig.save') }}
+      </a-button>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.global-config-page {
+  display: grid;
+  gap: 20px;
+}
+
+.page-header {
+  padding: 24px;
+  border-radius: 22px;
+  background: linear-gradient(135deg, #101828, #36527e);
+  color: #fff;
+  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);
+}
+
+.page-kicker {
+  margin: 0 0 8px;
+  color: #a9c7ff;
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+.page-header p:not(.page-kicker) {
+  margin-top: 8px;
+  color: #d8e4f7;
+}
+
+.config-card--wide {
+  grid-column: 1 / -1;
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 20px;
+}
+
+.config-card {
+  padding: 24px;
+  border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);
+}
+
+.card-header h3 {
+  font-size: 16px;
+  color: #101828;
+}
+
+.card-header p {
+  margin-top: 6px;
+  color: #667085;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.config-card :deep(.arco-form) {
+  margin-top: 16px;
+}
+
+.hint-text {
+  margin-top: 8px;
+  color: #667085;
+  font-size: 13px;
+}
+
+.action-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: flex-end;
+}
+</style>

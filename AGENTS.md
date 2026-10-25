@@ -236,7 +236,7 @@
 前端所有面向用户的文案（按钮、导航、提示语、表单字段、空状态、错误提示、管理后台文案等）**必须**走 i18n，**禁止硬编码**中文字符串或英文字符串到组件/页面中。规范要点：
 
 - **只能用 i18n 键引用**：组件内通过 `t('admin.customerUsers.editUser')` 一类语义化键取值（或 `useI18n()`），不得出现 `"编辑"`、`'Edit'` 这类直接写在模板/脚本里的展示文案。例外仅限：非展示性字符串（key、id、URL、单位缩写等）与纯视觉占位（如 `<a-tag>` 的 color 枚举）。
-- **字典按板块模块化组织**：i18n 字典位于 `ui/src/i18n/messages/<locale>/`（`<locale>` 为 `zh-CN`/`en-US`），按顶层板块一文件（`common.ts`、`layout.ts`、`admin/` 等），`admin/` 目录内再按子模块拆文件（`admin/customerUsers.ts`、`admin/adminUsers.ts`）。**禁止**回退为单文件巨型字典（`messages/zh-CN.ts` / `en-US.ts` 已废弃）；新增板块时新建对应模块文件，并在目录 `index.ts` 中注册聚合。
+- **字典按板块模块化组织**：i18n 字典位于 `ui/src/shared/i18n/messages/<locale>/`（`<locale>` 为 `zh-CN`/`en-US`），按顶层板块一文件（`common.ts`、`layout.ts`、`admin/` 等），`admin/` 目录内再按子模块拆文件（`admin/customerUsers.ts`、`admin/adminUsers.ts`）。**禁止**回退为单文件巨型字典（`messages/zh-CN.ts` / `en-US.ts` 已废弃）；新增板块时新建对应模块文件，并在目录 `index.ts` 中注册聚合。
 - **结构必须镜像且同步增改**：`zh-CN/` 与 `en-US/` 目录结构必须一致（同路径必有同文件）。新增/修改文案时，**同时**在 zh-CN 与 en-US 的对应板块文件各改一处，不允许只改一侧；删除/重命名键同理两侧同步。
 - **保持 zh/en 键集合一致**：新增文案后运行 `npx vitest run src/i18n/__tests__/parity.spec.ts` 校验。该测试递归断言 zh-CN 与 en-US 叶子键集合完全一致，缺键会直接失败并报出缺失路径；**提交前必须通过**。
 - **引用的键必须真实存在**：同一 parity 测试还会扫描 `ui/src` 全部 `t('...')` / `$t('...')` 字面量调用，断言每个键都能在字典中解析。**禁止**出现「代码引用的键在字典里不存在」——最常见成因是给板块字典多包了一层命名空间（如文件内写成 `{ desktopClient: { title } }`，实际路径变成 `admin.desktopClientConfig.desktopClient.title`，与组件引用的 `admin.desktopClientConfig.title` 对不上），届时整块文案会退化成显示裸键。新增/改写字典后若报出 `(引用位置: ...)`，按提示修正引用的键路径或补齐字典键；**提交前必须通过**。
@@ -248,23 +248,23 @@
 **统一的是「抽象与封装」，不是「视觉款式」。** 系统允许存在多种不同样式的组件（A 页面用 A 型按钮、B 页面用 B 型卡片），前提是它们都是**统一抽象、封装良好、可复用**的组件；被禁止的是样式散落——在页面/调用处裸写样式、复制粘贴样式块、写一次性内联样式。
 
 - **同类元素必须以可复用组件形式存在**：按钮、卡片、空状态、标签类 UI 元素需要新样式时，要么复用既有基座（下条），要么新建一个**组件**（如板块专用的 `XxxButton` / `XxxCard`，命名清晰、props/插槽语义明确、可被多处复用），样式写在组件文件内部。**禁止**把颜色/圆角/阴影直接写在页面模板或调用处（历史教训：`#165dff`、`#1d4ed8` 等硬编码色散落 20+ 处，改一个按钮颜色要满仓找——「一个蓝色按钮改半天」）。
-- **基础抽象层（基座）**（`ui/src/components/`）：
+- **基础抽象层（基座）**（`ui/src/shared/components/`）：
   - `AppButton.vue`：按钮基座（`variant: primary/secondary/outline/text/ghost/danger` + `status/size/iconOnly` + icon 插槽）
   - `AppCard.vue`：卡片基座（`variant: surface/outline/plain` + `interactive/selected/actionsVisible/padding` + `media/title/meta/actions` 插槽）
   - `AppEmpty.vue`：空状态基座（`variant: page/inline` + `icon/title/hint/actions` 插槽）
   - `AppTag.vue`：语义标签基座（`variant: brand/neutral/success/warning/danger/info` + `size`；不再逐处写 Arco color 枚举与样式覆盖类）
   - `AppConfirmModal.vue`：确认弹窗基座（标题/说明/目标名 + 取消/确认，确认按钮默认 danger）
   - `AppModal.vue`：弹窗外壳基座（标题 + 默认插槽内容 + 取消/确认按钮区，`confirmVariant`/`loading`/`hideFooter`；表单/选择类弹窗与 AppConfirmModal 均基于它组合）
-  - `AppPagination.vue`：列表分页条基座（`total/current/pageSize` + `showPageSize/showTotal/showJumper/pageSizeOptions/size/align/hideOnSinglePage`；状态机一律用 `ui/src/hooks/use-pagination.ts` 的 `usePagination`，禁止再手写 `onPageChange` / `onPageSizeChange`）
+  - `AppPagination.vue`：列表分页条基座（`total/current/pageSize` + `showPageSize/showTotal/showJumper/pageSizeOptions/size/align/hideOnSinglePage`；状态机一律用 `ui/src/shared/hooks/use-pagination.ts` 的 `usePagination`，禁止再手写 `onPageChange` / `onPageSizeChange`）
   - `AppPageScroll.vue`：页面滚动壳基座（统一 `h-full min-h-0 overflow-y-auto` + 可见细滚动条 + `maxWidth/padding/gap/fill/scrollbar`；用户端页面根容器一律用它，禁止再手写 `overflow-y-auto` 或用 `scrollbar-w-none` 隐藏列表滚动条）
-  - **对话 UI 组件层**（`ui/src/components/chat/`，所有对话入口共用，入口零改动即全站统一）：`ChatCollapsibleCard.vue`（折叠卡基座：状态点/图标/标题/摘要/耗时/chevron，业务卡只填内容）、`ChatToolCallCard.vue`（工具调用卡，`technical` 时展开参数与原始结果）、`ChatAgentCard.vue`（子代理卡，卡内实时明细）、`ChatTodoCard.vue`（任务清单卡）、`ChatProgressCards.vue`（进度装配器，数据归组在 `ui/src/views/shared/chat-progress.ts`）；消息侧 `AiMessage.vue`（助手无气泡直出 markdown）/ `HumanMessage.vue`（用户 token 气泡）/ `ChatComposer.vue`（输入区：附件 → 文本域 → 工具行，流式中发送变停止）为共用件，改它们即改所有对话框。
+  - **对话 UI 组件层**（`ui/src/shared/components/chat/`，所有对话入口共用，入口零改动即全站统一）：`ChatCollapsibleCard.vue`（折叠卡基座：状态点/图标/标题/摘要/耗时/chevron，业务卡只填内容）、`ChatToolCallCard.vue`（工具调用卡，`technical` 时展开参数与原始结果）、`ChatAgentCard.vue`（子代理卡，卡内实时明细）、`ChatTodoCard.vue`（任务清单卡）、`ChatProgressCards.vue`（进度装配器，数据归组在 `ui/src/shared/views/chat-progress.ts`）；消息侧 `AiMessage.vue`（助手无气泡直出 markdown）/ `HumanMessage.vue`（用户 token 气泡）/ `ChatComposer.vue`（输入区：附件 → 文本域 → 工具行，流式中发送变停止）为共用件，改它们即改所有对话框。
   新样式组件**优先基于基座扩展**（包装 + props/插槽），或独立封装但遵循下方 token 约定。
 - **颜色只用主题 token**：组件样式只允许引用 `--aicss-*`、`--tw-*` 或 Arco 语义 token（`--primary-*` 等），**禁止硬编码 hex/rgb**。需要品牌色时用 `var(--aicss-accent)` / `var(--tw-brand)`。
-- **主题 token 分层不可错位**（`ui/src/theme/theme.css`）：
+- **主题 token 分层不可错位**（`ui/src/shared/theme/theme.css`）：
   - `--tw-*` / `--aicss-*` 定义在 `:root` / `[data-theme=...]`（html 层），无竞争者；
   - `--arcoblue-*`（Arco 主色链，联动 `--primary-*`）**必须定义在 body 层选择器**（`html body`、`html[data-theme="xxx"] body`）——arco.css 在 body 层定义同名 token，写在 html 层会被盖掉（历史 bug：全站 Arco 按钮/标签/开关长期显示默认蓝）；
-  - 新增主题：按现有两层结构复制（html 层 tw/aicss + body 层 arcoblue），并在 `ui/src/theme/index.ts` 注册 themeId。
-- **新增 Arco 图标需注册**：按需注册在 `ui/src/plugins/arco.ts` 的 `arcoIcons` 映射表中登记（历史缺陷：页面用了 `icon-folder` 但未注册，图标静默不渲染）。
+  - 新增主题：按现有两层结构复制（html 层 tw/aicss + body 层 arcoblue），并在 `ui/src/shared/theme/index.ts` 注册 themeId。
+- **新增 Arco 图标需注册**：按需注册在 `ui/src/shared/plugins/arco.ts` 的 `arcoIcons` 映射表中登记（历史缺陷：页面用了 `icon-folder` 但未注册，图标静默不渲染）。
 - **既有散落样式的迁移方向**：把页面内的裸样式收进组件（通用基座或板块样式组件均可），按页渐进迁移，迁移时不得新增硬编码颜色。
 
 ## 系统配置统一走 admin 管理（强制规则）

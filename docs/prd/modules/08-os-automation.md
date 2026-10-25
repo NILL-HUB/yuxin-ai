@@ -344,7 +344,7 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
   - **对话内磁盘作业卡（2026-10-19，三工具共用）**：三个工具的结果都带 `disk_card` 声明
     （判别字段 `kind` = cleanup / mover / defrag），经「工具声明 → `agent_progress` 进度载荷 →
     前端渲染」链路（与 `user_action` / `workbench` 同一条机制）渲染成对话内卡片
-    （`ui/src/components/chat/ChatDiskToolCard.vue`）：清理卡显示分类体积/文件数/风险标签与
+    （`ui/src/shared/components/chat/ChatDiskToolCard.vue`）：清理卡显示分类体积/文件数/风险标签与
     「只报告」区，可勾选后点「清理选中项」；搬家卡显示候选程序（体积/已搬家/运行中）、
     目标盘与剩余空间、被拒原因，可勾选后点「搬到 D:」，历史记录可「搬回」；整理卡显示
     碎片率/介质类型/建议与上次整理记录，可点「开始优化」。按钮**只把用户选择变成一条对话

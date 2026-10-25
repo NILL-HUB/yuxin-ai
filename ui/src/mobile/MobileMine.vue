@@ -97,12 +97,12 @@
 import { computed, inject, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAccountStore } from '@/stores/account'
-import { getConversationPlacements } from '@/services/conversation'
-import { getCurrentUser } from '@/services/account'
-import { getMembershipSummary } from '@/services/billing'
-import type { ConversationPlacement } from '@/services/conversation'
-import { useTheme } from '@/theme'
+import { useAccountStore } from '@/shared/stores/account'
+import { getConversationPlacements } from '@/shared/services/conversation'
+import { getCurrentUser } from '@/shared/services/account'
+import { getMembershipSummary } from '@/shared/services/billing'
+import type { ConversationPlacement } from '@/shared/services/conversation'
+import { useTheme } from '@/shared/theme'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 
 const { t } = useI18n()

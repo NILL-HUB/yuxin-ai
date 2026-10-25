@@ -1,7 +1,7 @@
 # 审计日志 接口文档
 
 > 对应实现：`api/app/http/admin_routes_8.py`（`GET /admin/audit-logs`、`GET /admin/audit-logs/overview`）、`api/internal/service/audit_log_service.py`、`api/internal/schema/admin_audit_log_schema.py`、`api/internal/model/admin.py`（`AuditLog`）
-> 前端实现：`ui/src/services/admin-audit-logs.ts`、`ui/src/views/admin/AuditLogsView.vue`
+> 前端实现：`ui/src/shared/services/admin-audit-logs.ts`、`ui/src/admin/views/AuditLogsView.vue`
 > 数据表：`audit_log`（模型 `AuditLog`）
 
 ## 通用约定

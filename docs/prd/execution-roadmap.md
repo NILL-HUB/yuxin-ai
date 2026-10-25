@@ -355,7 +355,7 @@ P3c-4 边界的四项收口：记忆 GDPR 删除入口、Agent 预算闸门、�
 | 定时任务 admin_agent 通道 | 迁移 `f3e4d5c6b7a8`（`schedule_task` + `admin_agent_id`）、`schedule_task_service`（`task_type='admin_agent_execution'`）、`schedule_execution_service`（admin 分支 → `AdminAgentExecutionService.run`） |
 | 定时任务路由 | `POST/GET /admin/agents/<id>/schedules`、`DELETE .../schedules/<task_id>` |
 | admin 记忆读 API | `api/internal/service/memory/admin_memory_read.py` + `GET /admin/agents/<id>/memory/stats|list` |
-| 管理端前端（列表/编辑/对话/记忆面板/定时/用量） | `ui/src/views/admin/agents/{ListView,ChatView}.vue`、`ui/src/services/admin-agents.ts`、路由 `admin/agents*`、侧边栏入口 |
+| 管理端前端（列表/编辑/对话/记忆面板/定时/用量） | `ui/src/admin/views/agents/{ListView,ChatView}.vue`、`ui/src/shared/services/admin-agents.ts`、路由 `admin/agents*`、侧边栏入口 |
 | API 契约 | [admin-agents-api.md §7–§9](../api/admin-agents-api.md) |
 
 **关键决策**：
@@ -517,7 +517,7 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 
 **问题**：`SkillService._sync_package_to_scf` 在远端 SCF 未配置（`SKILL_SCF_URL` / `SANDBOX_URL` 均缺失或为占位符）时，把 `sync_package` 返回的 `{"skipped": True}` 写成 `sync_status="pending"` + `sync_error=""`。而 `pending` 在管理端渲染为**"同步中"**，且系统内**没有任何任务**会把它推进到终态——于是所有 `executor_type=scf` 的技能永久卡在"同步中"；管理员既看不到"未配置"，也拿不到任何原因（后端实测：接口瞬间返回 200 且未发起任何网络请求，"同步任务已提交"的提示与实际不符）。前端另有独立缺陷：`getSyncStatusTag` 漏映射 `skipped`（"无需同步"退化成裸英文码）。
 
-**修复**：① 后端未配置时改写 `not_configured` 并保留原因到 `sync_error`，且刻意**不进入终态集合**（`{synced, skipped, failed}`），远端配好后下次同步自动补推；② 两个同步入口（`/admin/skills/<id>/sync`、`/skills/<id>/sync`）均回传 `{"sync_status", "sync_error"}`，调用方据此如实提示；③ 前端抽出单一事实源 `ui/src/utils/admin-skill-sync.ts`（取值→文案/颜色/提示级别全量映射），补齐 `skipped` / `not_configured`、未知值不再直出裸码、抽屉与版本列表展示 `sync_error`、提示语改为按真实结果给出（`pending` 文案由"同步中"改为"待同步"）。
+**修复**：① 后端未配置时改写 `not_configured` 并保留原因到 `sync_error`，且刻意**不进入终态集合**（`{synced, skipped, failed}`），远端配好后下次同步自动补推；② 两个同步入口（`/admin/skills/<id>/sync`、`/skills/<id>/sync`）均回传 `{"sync_status", "sync_error"}`，调用方据此如实提示；③ 前端抽出单一事实源 `ui/src/shared/utils/admin-skill-sync.ts`（取值→文案/颜色/提示级别全量映射），补齐 `skipped` / `not_configured`、未知值不再直出裸码、抽屉与版本列表展示 `sync_error`、提示语改为按真实结果给出（`pending` 文案由"同步中"改为"待同步"）。
 
 **同族实体核查**：`mcp_tool.sync_status`（未在任何管理端界面展示）与 `external_data_source.sync_status`（前端映射完整 + `last_error` 回显）**均不成立同等误导**，故本次只改 `skill_package` 一侧；结论已写入 [01-agent-tool-pool.md §13](../prd/modules/01-agent-tool-pool.md)。
 
@@ -808,7 +808,7 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | **builtin 工具三件套** | `video_edit_tools/video_trim.py` / `video_concat.py` / `video_subtitle.py`（+ 各自 `.yaml` + `positions.yaml`） | ✅ 已落地；`providers.yaml` 已登记 provider，工具在对话内派发 Celery 任务后立即返回任务号 |
 | **运行时挂载点** | [assistant_agent_service.py](../../api/internal/service/assistant_agent_service.py) 的 `_build_assistant_runtime_tools` | ✅ 已落地；与 `render_video` 同处显式挂载并注入 `account_id`，同时注入 `message_id` / `conversation_id` 供成片回填 |
 | **字体前置条件修复** | [api/Dockerfile](../../api/Dockerfile)（`fontconfig fonts-dejavu-core` + `fc-cache -f`）+ `VideoEditService._assert_fonts_available()` | ✅ 已落地；修复「假成功」缺陷，见下 |
-| **对话内成片预览** | `KnowledgeBaseService.build_output_artifact` + [artifact_notification_service.py](../../api/internal/service/artifact_notification_service.py) + [ChatVideoGallery.vue](../../ui/src/components/ChatVideoGallery.vue) | ✅ 已落地；同步走工具返回值、异步走 Celery 完成后双通道回填（落库 + Socket.IO `artifact_ready`）；详见 [02-knowledge-base.md §11.16](./modules/02-knowledge-base.md) |
+| **对话内成片预览** | `KnowledgeBaseService.build_output_artifact` + [artifact_notification_service.py](../../api/internal/service/artifact_notification_service.py) + [ChatVideoGallery.vue](../../ui/src/shared/components/ChatVideoGallery.vue) | ✅ 已落地；同步走工具返回值、异步走 Celery 完成后双通道回填（落库 + Socket.IO `artifact_ready`）；详见 [02-knowledge-base.md §11.16](./modules/02-knowledge-base.md) |
 
 | 能力 | 实现 | 说明 |
 | --- | --- | --- |

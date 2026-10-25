@@ -63,7 +63,7 @@
 import { computed, onMounted, provide, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAccountStore } from '@/stores/account'
+import { useAccountStore } from '@/shared/stores/account'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 
 const { t } = useI18n()

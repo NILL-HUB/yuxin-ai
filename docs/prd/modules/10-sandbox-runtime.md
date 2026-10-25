@@ -156,8 +156,8 @@ backends/factory.build_sandbox_backend(runtime)  -> 后端句柄 / None
   - `POST /admin/sandbox/activate`：body `{capability, backend}`，同 capability 内互斥置位
   - `POST /admin/sandbox/probe`：body `{capability}`，返回配置层可用性判定与原因
 - 权限：`sandbox:read` / `sandbox:update`（`api/internal/core/rbac.py` 的 `PERMISSION_CATALOG`；viewer 默认持有 `sandbox:read`）；映射在 `api/app/http/support.py` 的 `_admin_route_permission`
-- 前端：`ui/src/views/admin/AdminSandboxView.vue`（卡片式后端选择 + 激活 + 探测 + 配置键值编辑）；**保存仅同步单个卡片**（不整页重建，保留其它卡片未保存草稿与当前选择），保存非激活后端时提示需「设为激活」才生效；`ui/src/services/admin-sandbox.ts`、`ui/src/models/admin-sandbox.ts`、`ui/src/i18n/messages/{zh-CN,en-US}/admin/sandbox.ts`；菜单在 `AdminLayout.vue` 系统配置组
-- 凭证行展示（与内置工具凭证页共用 `ui/src/components/admin/CredentialFieldRow.vue`）：**未编辑时只展示「已配置 + 掩码」+ 替换/填写按钮**，点按钮才出现输入框（占位提示「留空并保存 = 删除该键」），编辑中可取消；只提交被编辑过的键。
+- 前端：`ui/src/admin/views/AdminSandboxView.vue`（卡片式后端选择 + 激活 + 探测 + 配置键值编辑）；**保存仅同步单个卡片**（不整页重建，保留其它卡片未保存草稿与当前选择），保存非激活后端时提示需「设为激活」才生效；`ui/src/shared/services/admin-sandbox.ts`、`ui/src/shared/models/admin-sandbox.ts`、`ui/src/shared/i18n/messages/{zh-CN,en-US}/admin/sandbox.ts`；菜单在 `AdminLayout.vue` 系统配置组
+- 凭证行展示（与内置工具凭证页共用 `ui/src/admin/components/CredentialFieldRow.vue`）：**未编辑时只展示「已配置 + 掩码」+ 替换/填写按钮**，点按钮才出现输入框（占位提示「留空并保存 = 删除该键」），编辑中可取消；只提交被编辑过的键。
   > 历史观感问题（2026-10-08 反馈）：掩码此前只作为空输入框的 placeholder → 「有值却看着是空框」。两页共用同一行渲染，避免再次各写一套漂移。
 
 ## 5. 热切换语义
@@ -291,6 +291,6 @@ Admin 端与全部消费方自动识别新后端（前端按 `overview.backends`
 
 > 前端与消息装配侧：`extract_output_artifacts`（`api/internal/lib/helper.py`）同时认
 > `artifact`（单条，兼容既有工具）与 `artifacts`（多条，本项目的新工具约定）；
-> 前端 `extractArtifactsFromToolObservation`（`ui/src/views/shared/chat-output.ts`）
+> 前端 `extractArtifactsFromToolObservation`（`ui/src/shared/views/chat-output.ts`）
 > 与之同语义，保证「工具同步就绪的产物」在对话里立刻可见、无需等异步回填。
 

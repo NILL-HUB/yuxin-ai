@@ -1,0 +1,286 @@
+<script setup lang="ts">
+/**
+ * 小钰的第一人称过程叙述（对话 UI 组件层）。
+ *
+ * 输入是 `agent_progress` 里的结构化 `narration` 事实（thought/memory/plan/tool/
+ * dispatch/agent），本组件按当前语言组织成「我想了一下 / 我记得你 / 我用了…」的
+ * 口语流。工具参数、JSON、原始输出仍留在下方折叠卡里，叙述层不展示技术字段。
+ */
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
+import type { ProgressEntry } from '@/shared/views/chat-progress'
+import type { TaskProgressPayload } from '@/shared/views/chat-stream'
+
+const props = defineProps<{ entries: ProgressEntry[] }>()
+
+const { t, locale } = useI18n()
+const expanded = ref(false)
+
+type Narration = NonNullable<TaskProgressPayload['narration']>
+
+const itemSeparator = computed(() => (locale.value.startsWith('zh') ? '；' : '; '))
+
+const joinItems = (items?: string[]) =>
+  (items || []).map((item) => String(item || '').trim()).filter(Boolean).join(itemSeparator.value)
+
+const renderLine = (narration: Narration): string => {
+  const kind = String(narration.kind || '')
+  const status = String(narration.status || '')
+  const tool = String(narration.tool_label || t('chat.progress.fallbackTool'))
+  const summary = String(narration.summary || '').trim()
+  if (kind === 'thought') {
+    if (String(narration.text || '').trim()) {
+      return t('chat.narration.thought', { text: String(narration.text).trim() })
+    }
+    if (status === 'success' && String(narration.tool_label || '').trim()) {
+      return t('chat.narration.thoughtWithTool', {
+        tool: String(narration.tool_label).trim(),
+      })
+    }
+    return status === 'success'
+      ? t('chat.narration.thoughtDone')
+      : t('chat.narration.thinking')
+  }
+  if (kind === 'memory') {
+    const items = joinItems(narration.memory_items)
+    return items ? t('chat.narration.memory', { items }) : ''
+  }
+  if (kind === 'plan') {
+    const steps = (narration.steps || []).map((step) => String(step || '').trim()).filter(Boolean)
+    if (!steps.length) return ''
+    if (steps.length === 1) return t('chat.narration.planSingle', { step: steps[0] })
+    return t('chat.narration.plan', { count: steps.length, steps: joinItems(steps) })
+  }
+  if (kind === 'tool') {
+    if (status === 'error') {
+      return t('chat.narration.toolError', {
+        summary: summary || t('chat.progress.reason.error'),
+      })
+    }
+    if (status === 'success') {
+      return summary
+        ? t('chat.narration.toolSuccess', { tool, summary })
+        : t('chat.narration.toolSuccessNoSummary', { tool })
+    }
+    if (status === 'pending') return t('chat.narration.toolPending', { tool })
+    return summary
+      ? t('chat.narration.toolRunningWithSummary', { tool, summary })
+      : t('chat.narration.toolRunning', { tool })
+  }
+  if (kind === 'dispatch') {
+    const names = joinItems(narration.agent_names)
+    return t('chat.narration.dispatch', {
+      count: Number(narration.agent_count || 0) || (narration.agent_names || []).length,
+      names: names || '…',
+    })
+  }
+  if (kind === 'ask') {
+    const askKind = String(narration.ask_kind || '')
+    if (askKind === 'memory') {
+      return t('chat.narration.askMemory', {
+        count: Number(narration.count || 0) || 1,
+      })
+    }
+    if (askKind === 'clarify') {
+      const question = String(narration.question || '').trim()
+      return question ? t('chat.narration.askClarify', { question }) : t('chat.narration.ask')
+    }
+    if (askKind === 'action') return t('chat.narration.askAction')
+    return t('chat.narration.ask')
+  }
+  if (kind === 'agent') {
+    const name = String(narration.agent_name || '').trim()
+    if (!name) return ''
+    if (status === 'error') return t('chat.narration.agentError', { name })
+    if (status === 'success') return t('chat.narration.agentSuccess', { name })
+    return t('chat.narration.agentRunning', { name })
+  }
+  return ''
+}
+
+type NarrationLine = {
+  key: string
+  kind: string
+  status: string
+  text: string
+  label: string
+}
+
+const lines = computed<NarrationLine[]>(() =>
+  props.entries
+    .filter((entry) => entry.payload.narration && String(entry.payload.narration.kind || ''))
+    .map((entry) => {
+      const narration = entry.payload.narration as Narration
+      const kind = String(narration.kind || '')
+      const status = String(narration.status || '')
+      let label = t('chat.narration.labels.thought')
+      if (kind === 'memory') label = t('chat.narration.labels.memory')
+      else if (kind === 'plan') label = t('chat.narration.labels.plan')
+      else if (kind === 'tool') {
+        label = status === 'success'
+          ? t('chat.narration.labels.toolDone')
+          : status === 'error'
+            ? t('chat.narration.labels.toolError')
+            : t('chat.narration.labels.tool')
+      } else if (kind === 'dispatch') label = t('chat.narration.labels.dispatch')
+      else if (kind === 'agent') label = t('chat.narration.labels.agent')
+      else if (kind === 'ask') label = t('chat.narration.labels.ask')
+      return {
+        key: entry.key,
+        kind,
+        status,
+        text: renderLine(narration),
+        label,
+      }
+    })
+    .filter((line) => line.text),
+)
+
+const visibleLines = computed(() => {
+  if (expanded.value) return lines.value
+  // 默认视图优先保留「思考/记忆/计划/分工/帮手」这条叙事主线，
+  // 工具执行只取最近 3 条，避免连续 10 次「网页内容提取」把记忆和思考挤掉。
+  const narrativeKinds = new Set(['thought', 'memory', 'plan', 'dispatch', 'agent', 'ask'])
+  const narrative = lines.value.filter((line) => narrativeKinds.has(line.kind)).slice(-4)
+  const tools = lines.value.filter((line) => line.kind === 'tool').slice(-3)
+  const keep = new Set([...narrative, ...tools].map((line) => line.key))
+  return lines.value.filter((line) => keep.has(line.key))
+})
+const canExpand = computed(() => lines.value.length > visibleLines.value.length)
+</script>
+
+<template>
+  <div v-if="lines.length" class="chat-narration" data-test="chat-narration" aria-live="polite">
+    <div class="chat-narration__head">
+      <span class="chat-narration__avatar" aria-hidden="true">
+        <IconYujianwo type="full" :size="18" />
+      </span>
+      <span class="chat-narration__title">{{ t('chat.narration.title') }}</span>
+      <button
+        v-if="canExpand"
+        type="button"
+        class="chat-narration__toggle"
+        @click="expanded = !expanded"
+      >
+        {{ expanded ? t('chat.narration.collapse') : t('chat.narration.expand') }}
+      </button>
+    </div>
+    <ol class="chat-narration__lines">
+      <li
+        v-for="line in visibleLines"
+        :key="line.key"
+        class="chat-narration__line"
+        :class="[
+          `chat-narration__line--${line.kind}`,
+          `chat-narration__line--${line.status || 'pending'}`,
+        ]"
+      >
+        <span class="chat-narration__label">{{ line.label }}</span>
+        <span class="chat-narration__text">{{ line.text }}</span>
+      </li>
+    </ol>
+  </div>
+</template>
+
+<style scoped>
+.chat-narration {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--aicss-border);
+  border-radius: var(--aicss-radius-md, 12px);
+  background: var(--aicss-surface);
+}
+
+.chat-narration__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-narration__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--aicss-surface-2);
+}
+
+.chat-narration__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--aicss-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.chat-narration__toggle {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-accent-text);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.chat-narration__lines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-narration__line {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--aicss-text);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.chat-narration__label {
+  flex: none;
+  min-width: 30px;
+  margin-top: 1px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--aicss-surface-2);
+  color: var(--aicss-muted);
+  font-size: 10.5px;
+  line-height: 17px;
+  text-align: center;
+}
+
+.chat-narration__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-narration__line--thought .chat-narration__label {
+  color: var(--aicss-accent-text);
+}
+
+.chat-narration__line--memory .chat-narration__label {
+  color: var(--aicss-warning);
+}
+
+.chat-narration__line--tool.chat-narration__line--success .chat-narration__label {
+  color: var(--aicss-success);
+}
+
+.chat-narration__line--tool.chat-narration__line--error .chat-narration__label {
+  color: var(--aicss-danger);
+}
+</style>

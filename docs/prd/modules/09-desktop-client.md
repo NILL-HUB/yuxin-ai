@@ -152,7 +152,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 ### 3. 凭证持久化（safeStorage）
 
 - `desktop/credential-store.js` `createCredentialStore`：`encryptString` 写 `userData/credential.bin`；`save/load/clear` 返回布尔/null。
-- IPC：`desktop:get/set/clear-credential`。UI `credential` store（`ui/src/stores/credential.ts`）在 update/clear 时经 `desktop-credential-sync.ts` 双向同步；应用启动、首次路由守卫 `restoreCredentialFromDesktop()` 在 localStorage 无凭证但主进程有 token 时回填（回填视为长有效期）。
+- IPC：`desktop:get/set/clear-credential`。UI `credential` store（`ui/src/shared/stores/credential.ts`）在 update/clear 时经 `desktop-credential-sync.ts` 双向同步；应用启动、首次路由守卫 `restoreCredentialFromDesktop()` 在 localStorage 无凭证但主进程有 token 时回填（回填视为长有效期）。
 - 安全：safeStorage 不可用（Windows 罕见）时降级为不持久化。
 
 ### 4. UI 侧（Vue 复用）
@@ -190,7 +190,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 
 **下载与安装**：`autoDownload = true`、`autoInstallOnAppQuit = true`（`updater.js`）。发现新版本即后台下载，完成后托盘通知，退出应用时安装——**全程无需用户操作**。
 
-**更新弹窗与更新历程（2026-09-30 补全）**：发现新版本时渲染进程弹出 `ui/src/components/DesktopUpdateModal.vue`（挂载于 `App.vue`，仅桌面环境），展示目标版本号与更新内容；下载完成后弹窗内状态切为「更新已就绪」，并提供可选的「立即重启并安装」（加速入口，不做也不影响下次启动自动安装）。数据链路为**单向透传**：
+**更新弹窗与更新历程（2026-09-30 补全）**：发现新版本时渲染进程弹出 `ui/src/shared/components/DesktopUpdateModal.vue`（挂载于 `App.vue`，仅桌面环境），展示目标版本号与更新内容；下载完成后弹窗内状态切为「更新已就绪」，并提供可选的「立即重启并安装」（加速入口，不做也不影响下次启动自动安装）。数据链路为**单向透传**：
 
 1. 发布端 `build.releaseInfo.releaseNotesFile = release-notes.md`（`desktop/package.json`）→ `electron-builder` 把 `desktop/release-notes.md` 内容写入 `latest.yml` 的 `releaseNotes` 字段；
 2. 客户端 `updater.js` 的 `pickUpdateInfo` / `normalizeReleaseNotes` 把 `UpdateInfo` 归一为 `{ version, releaseNotes }`（`releaseNotes` 兼容 string / `Array<{version,note}>` / null）；
@@ -284,7 +284,7 @@ Electron 主进程（desktop/main.js，唯一入口）
     用户登录页/管理后台登录页共用 `IconYujianwo`）、`ui/public/favicon.ico` +
     `apple-touch-icon.png`（加粗版，保证浏览器标签页可辨认）；旧 `xiaoyu.png`、
     `favicon.webp`、`atlas-cloud-logo.png` 已移除。守卫
-    `ui/src/components/icons/__tests__/brand-assets.spec.ts` 防止旧资产回潮。
+    `ui/src/shared/components/icons/__tests__/brand-assets.spec.ts` 防止旧资产回潮。
 - **进程命名**（任务管理器可见名）：
   - 主程序：`build.win.icon` + `signExecutable:false`（**不能**用
     `signAndEditExecutable:false`，那会跳过 rcedit，exe 的 FileDescription 仍是 Electron）

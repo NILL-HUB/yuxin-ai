@@ -788,7 +788,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - **读侧**（保持）：`routing_log_service._credits_sql_expr` 已按 `estimated_credits` → 旧键 `total_credits` 顺序读取，`stats_overview / trend / distribution / page.summary` 统一走该表达式，无需改动。
 - **前端**：RoutingLogsView 明细/列表展示新增 `displayCost()` 兼容 `estimated_credits / actual_credits / total_credits / credits` 多键读取。
 - **存量数据**：一次性 SQL 回填（`UPDATE routing_log SET cost_summary = jsonb_set(...) FROM billing_reconciliation`）把已有行中 `estimated_credits` 为 0 但存在对账行的记录修正为真实结算值。
-- 文案统一：管理端全部「积分 / 总 credits」中文展示改为「算力值 / 总算力值」（i18n 字典 `ui/src/i18n/messages/<locale>/*.ts`，按板块模块化）。
+- 文案统一：管理端全部「积分 / 总 credits」中文展示改为「算力值 / 总算力值」（i18n 字典 `ui/src/shared/i18n/messages/<locale>/*.ts`，按板块模块化）。
 
 #### 15.4.3 计费重复进位修复：同任务同模型调用合并后再 ceil（2026-09 修复）
 
@@ -821,9 +821,9 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 「会话累计消耗」= 该会话各消息实扣额之和（服务端聚合，刷新/切换会话后仍可见）；
 - **不计入**上述两项：会话级辅助调用（生成会话标题、长历史摘要等）按次计费，不挂在具体消息上——余额会相应减少，但不会出现在这两个数字里。
 
-**耗时展示（2026-10-08 产品要求）**：聊天卡片与推理步骤的耗时统一走 `ui/src/utils/duration.ts`：不足 60 秒显示两位小数 + 「秒」，≥60 秒进位为整「分钟」，再往上为「小时」「天」（向下取整）；单位文案在 `common.duration.*`（zh/en 同步）。历史实现直接 `toFixed(2)+"s"`，英文单位用户看不懂。
+**耗时展示（2026-10-08 产品要求）**：聊天卡片与推理步骤的耗时统一走 `ui/src/shared/utils/duration.ts`：不足 60 秒显示两位小数 + 「秒」，≥60 秒进位为整「分钟」，再往上为「小时」「天」（向下取整）；单位文案在 `common.duration.*`（zh/en 同步）。历史实现直接 `toFixed(2)+"s"`，英文单位用户看不懂。
 
-**回归测试**：`test_final_reports_actually_charged_credits`、`test_final_falls_back_to_idempotent_amount_when_units_missing`、`test_final_keeps_estimate_when_charging_skipped`、`test_consume_for_feature_records_message_id_as_source_id`、`test_conversation_service.py::TestConversationCreditsSummary`、`ui/src/utils/__tests__/duration.spec.ts`。
+**回归测试**：`test_final_reports_actually_charged_credits`、`test_final_falls_back_to_idempotent_amount_when_units_missing`、`test_final_keeps_estimate_when_charging_skipped`、`test_consume_for_feature_records_message_id_as_source_id`、`test_conversation_service.py::TestConversationCreditsSummary`、`ui/src/shared/utils/__tests__/duration.spec.ts`。
 
 ### 15.5 Agent 本机文件回收站（os_recycle_bin）修复记录（2026-09）
 
@@ -917,7 +917,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 **前端**（2026-10-09 起改为 ZCode 风格内联折叠卡，见 §15.10）：
 
-- 数据装配单一权威 `ui/src/views/shared/chat-progress.ts`（`collectProgressEntries` 按 `progress.event_id` 合并同一事件的多行 + `groupProgressEntries` 归组）；
+- 数据装配单一权威 `ui/src/shared/views/chat-progress.ts`（`collectProgressEntries` 按 `progress.event_id` 合并同一事件的多行 + `groupProgressEntries` 归组）；
   渲染由对话 UI 组件层承担：`ChatProgressCards.vue` 装配 + `ChatNarration.vue`（第一人称过程流，优先记忆/思考/计划，工具取最近 3 条）+ 任务清单卡 / 工具调用卡 / 子代理卡。
 - `AiMessage.show_technical_details` 默认 **false**（用户面不渲染 CoT/深度轨迹），管理端调试面（`PreviewDebugChat` 的 `adminMode`）显式传 true 保留技术细节。
 - 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
@@ -965,19 +965,19 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 **修复**：
 
 - 新增**轮次标识**：每次发起（文本或语音）分配 `activeStreamRequestId`，并记录该轮所属会话 `activeStreamConversationId`；回调与收尾都据此判定「本轮是否仍属于当前展示的会话」，被放弃展示的轮次不再写 UI（后端仍照常执行并落库，切回旧会话时从历史恢复）。首轮由服务端创建会话后同步会话归属，保证**同一会话内仍禁止并发**。
-- 判定收敛为单一权威纯函数 `shouldBlockSubmit`（`ui/src/views/pages/home-stream-round.ts`）：`isChatLoading && activeRequestId !== 0 && activeConversationId === selectedConversationId`。`handleSubmit` 与「允许读取记忆后自动重发上一问」共用它。
+- 判定收敛为单一权威纯函数 `shouldBlockSubmit`（`ui/src/user/views/pages/home-stream-round.ts`）：`isChatLoading && activeRequestId !== 0 && activeConversationId === selectedConversationId`。`handleSubmit` 与「允许读取记忆后自动重发上一问」共用它。
 - 切换会话：`abandonActiveStream()`（放弃展示，**不停止**后端任务）；新建/清空会话：既有 `handleStop()` + 放弃展示 + 提示 `home.messages.previousRoundStoppedForNewConversation`（中英同步）。
 - `useAssistantAgentChat` 的 `loading` 由布尔改为**并发计数**（`activeRequestCount > 0`），避免旧轮次结束把新轮次的 loading 提前清掉。
 - 语音轮次同样纳入该机制（`voiceStreamRequestId`），语音进行中切换会话不再污染界面。
 
-**回归测试**：`ui/src/views/pages/__tests__/home-stream-round.spec.ts` 覆盖 5 个场景（无轮次 / 同会话拦截 / 切到别的会话放行 / 新建会话放行 / 已放弃轮次放行）。
+**回归测试**：`ui/src/user/views/pages/__tests__/home-stream-round.spec.ts` 覆盖 5 个场景（无轮次 / 同会话拦截 / 切到别的会话放行 / 新建会话放行 / 已放弃轮次放行）。
 
 
 ### 15.10 对话 UI 对齐 ZCode：统一交互与组件抽象（2026-10-09）
 
 **目标**：把 ZCode 的对话交互逻辑与视觉层次复刻进**所有**对话入口（`HomeView` / `PreviewDebugChat` / `MyAppChatPanel` / `PublicPreviewDebugChat` / `IndexView` / `AdminAppPromptCompareView`），并抽象为统一可复用组件——入口零改动，改造共用组件即全站统一。
 
-**组件层**（`ui/src/components/chat/`）：
+**组件层**（`ui/src/shared/components/chat/`）：
 
 | 组件 | 职责 |
 | --- | --- |

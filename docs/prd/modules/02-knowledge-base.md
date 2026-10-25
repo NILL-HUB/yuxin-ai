@@ -319,7 +319,7 @@ KB-KB-KB-P1 数据基座已落地，知识库从"扁平文本库"升级为**全�
 > - **PDF 改走轻量 pypdf 抽取**（`PyPDFLoader`，`file_extractor.py`）。原 `UnstructuredPDFLoader` 方案的硬伤：unstructured 0.17.2 的 `partition/pdf.py` **模块级**强依赖 `unstructured-inference`（torch/onnx/CUDA 全家桶，实测 site-packages 膨胀至 7.4GB 且仍缺 libGL 系统库），单机 4C4G 部署不可接受；知识库检索所需的正文抽取用 pypdf 即可满足（实测解析 completed）。
 > - **召回测试 API**（`POST /space/knowledge-bases/<id>/hit`）参数契约修复：路由层此前构造 `top_k`，而 `hit_test` 读 `k` / `retrieval_strategy`，调用必然 500——已对齐 `HitReq` 契约（`query` / `retrieval_strategy` / `k`）。
 
-**用户端创建入口**：`POST /space/knowledge-bases` 接受可选 `base_type` / `partition_mode`（未传分别默认 `mixed` / `none`）。用户端知识库列表页（`ui/src/views/space/datasets/ListView.vue`）的新建弹窗提供两个选择器，用户可显式选择板块类型与分区模式；编辑已有库时板块类型选择器置灰（后端语义上不允许中途变更板块类型，避免改变该库允许上传的扩展名），且更新接口不提交这两个字段。
+**用户端创建入口**：`POST /space/knowledge-bases` 接受可选 `base_type` / `partition_mode`（未传分别默认 `mixed` / `none`）。用户端知识库列表页（`ui/src/user/views/space/datasets/ListView.vue`）的新建弹窗提供两个选择器，用户可显式选择板块类型与分区模式；编辑已有库时板块类型选择器置灰（后端语义上不允许中途变更板块类型，避免改变该库允许上传的扩展名），且更新接口不提交这两个字段。
 
 #### 11.7.2 分区模式 partition_mode
 
@@ -917,15 +917,15 @@ assistant_agent_service._build_assistant_runtime_tools(message_id, conversation_
 ```
 
 **前端渲染**：
-- `ChatOutputPart` 新增 `video` 类型（[chat-output.ts](../../../ui/src/views/shared/chat-output.ts)），
+- `ChatOutputPart` 新增 `video` 类型（[chat-output.ts](../../../ui/src/shared/views/chat-output.ts)），
   视频产物**不再落 artifact 分支**（那只会渲染「下载附件」链接）；`isVideoArtifact()` 按
   mime/扩展名判定，URL 后缀兜底。
-- [ChatVideoGallery.vue](../../../ui/src/components/ChatVideoGallery.vue)：原生 `<video controls playsinline>`，
+- [ChatVideoGallery.vue](../../../ui/src/shared/components/ChatVideoGallery.vue)：原生 `<video controls playsinline>`，
   播放失败降级为「新窗口打开」直链（容器/浏览器不支持编码时不至于变成死块）。
-- 回填接收（[App.vue](../../../ui/src/App.vue) + [artifact-backfill.ts](../../../ui/src/stores/artifact-backfill.ts)）：
+- 回填接收（[App.vue](../../../ui/src/App.vue) + [artifact-backfill.ts](../../../ui/src/shared/stores/artifact-backfill.ts)）：
   推送到达时按 `message_id` 寄存到 Pinia store，由渲染该消息的 `AiMessage` 取用——
   **一处接收、各入口生效**（HomeView / 我的应用等多个入口都渲染消息）。
-- `extractArtifactFromToolObservation()`（[chat-output.ts](../../../ui/src/views/shared/chat-output.ts)）：
+- `extractArtifactFromToolObservation()`（[chat-output.ts](../../../ui/src/shared/views/chat-output.ts)）：
   从 `agent_action.observation` 抽同步就绪的 artifact，本机渲染**无需等回填**即可播放。
 
 **⚠️ 易漏点（历史缺陷类型）**：工具**工厂函数**只转发 `account_id` 而漏掉
@@ -941,7 +941,7 @@ assistant_agent_service._build_assistant_runtime_tools(message_id, conversation_
 
 | 能力 | 前端入口 | 数据源 |
 | --- | --- | --- |
-| 板块详情页 | `ui/src/views/space/datasets/detail/IndexView.vue`（路由 `space-datasets-detail`，`my-knowledge/:dataset_id`；板块列表卡片点击进入） | `GET /space/knowledge-bases/<id>` **（既有）** |
+| 板块详情页 | `ui/src/user/views/space/datasets/detail/IndexView.vue`（路由 `space-datasets-detail`，`my-knowledge/:dataset_id`；板块列表卡片点击进入） | `GET /space/knowledge-bases/<id>` **（既有）** |
 | 分区树导航 | `PartitionTreeNav.vue`（「全部素材」根 + 分区列表，选中即过滤） | `GET /space/knowledge-bases/<id>/partitions` **（既有）** |
 | 素材网格 / 表格 | `MaterialGrid.vue`（媒体类型图标 + 状态角标 + 网格⇄表格切换 + 搜索） | `GET .../documents?partition_id=<uuid>` **（本阶段新增 `partition_id` 过滤）**；文档/详情 schema 本阶段透出 `media_type` / `content_type` / `parse_profile` |
 | 素材详情抽屉 | `MaterialDetailDrawer.vue`（基本信息 + 分段列表 + L2 触发 + 删除） | `GET .../documents/<id>`、`GET .../documents/<id>/segments`、`POST .../documents/<id>/l2` **（均既有）** |

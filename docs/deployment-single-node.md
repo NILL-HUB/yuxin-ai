@@ -195,7 +195,7 @@ raise the heap (NODE_OPTIONS=--max-old-space-size=8192) or pass --workers 1.
 > 「渲染走独立队列」，见 §3.3 与 §6。
 >
 > ℹ️ **原 `kkfileview` 已下线（2026-10-14）**：文档预览改为**浏览器侧自研渲染**
-> （`ui/src/components/FilePreviewPanel.vue`——docx/xlsx/pptx/pdf 走 `@vue-office`，
+> （`ui/src/shared/components/FilePreviewPanel.vue`——docx/xlsx/pptx/pdf 走 `@vue-office`，
 > 媒体用原生标签），不再依赖外部预览服务，compose 已移除该服务（释放 ~0.58 G 内存与 1.6 GB 镜像）。
 
 > ⚠️ `llmops-celery` 稳态 **1.54 G**（冷启 926 MB），是**最大的可压缩项**。它承载全部
@@ -466,7 +466,7 @@ docker compose exec llmops-render-worker ffmpeg -version | head -1
 | 10 | `RENDER_TIMEOUT_SEC` 收紧 + Celery `soft_time_limit` | 配置+代码 | ✅ 900s / `soft_time_limit=1200s` |
 | 11 | 关闭 low-memory 降级 / 抬高 V8 堆 | 配置 | ⏳ **待定**（实测可快 31%、更省内存，见 §3.1.2；需先定 2-workers 策略） |
 | 12 | 云端 render worker 默认不启动（`profiles: ["cloud-render"]`），渲染下放到用户本机 | compose+代码 | ✅ 已落地（三级路由：本机优先 → 云端回退 → 报错；开关 `RENDER_LOCAL_ENABLED` / `RENDER_CLOUD_FALLBACK_ENABLED` 默认均 true） |
-| 13 | 下线 `llmops-kkfileview`（文档预览改浏览器侧自研渲染） | compose+前端 | ✅ 已落地（2026-10-14：`ui/src/components/FilePreviewPanel.vue` 取代 kkfileview——外部服务有 SSRF 风险且够不到用户本机文件；admin 存储页已切换；compose 移除该服务，释放 ~0.58 G 内存 / 1.6 GB 镜像） |
+| 13 | 下线 `llmops-kkfileview`（文档预览改浏览器侧自研渲染） | compose+前端 | ✅ 已落地（2026-10-14：`ui/src/shared/components/FilePreviewPanel.vue` 取代 kkfileview——外部服务有 SSRF 风险且够不到用户本机文件；admin 存储页已切换；compose 移除该服务，释放 ~0.58 G 内存 / 1.6 GB 镜像） |
 
 **闸门实现载体**：`api/internal/service/render_guard_service.py`（`RenderGuardService`）。
 准入在派发端（`render_video._dispatch_render`），归还在任务开始/结束端（`render_tasks`），
