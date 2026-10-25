@@ -1,7 +1,7 @@
 # 平台级 Agent 生命周期与自进化（设计规格）
 
 - 日期：2026-10-25
-- 状态：设计已定稿；P1-A 已落地，P1-B/C/D 待实施
+- 状态：P1-A/B/C/D 已落地（2026-10-25）；P2（指纹去重/配额/回归集）待实施
 - 决策来源：2026-10-25 产品拍板
 
 ## 1. 产品决策（已定）
@@ -85,9 +85,9 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P1-A | 平台级应用发布（`_publish_app_draft` + 管理端发布支持 `account_id=NULL`） | 已落地（2026-10-25） |
-| P1-B | 平台级草稿读取/编辑（`get/update_draft_app_config_for_admin` 支持平台级）+ 平台创建方法 | 待实施 |
-| P1-C | 提案表 + admin 审批 + 自动创建发布 | 待实施 |
-| P1-D | 免审批进化 + 质量门禁 + 自动回滚 | 待实施 |
+| P1-B | 平台级草稿读取/编辑 + `create_platform_app_for_admin` / `create_and_publish_platform_agent` | 已落地（2026-10-25） |
+| P1-C | `agent_creation_proposal` 表 + admin 审批 + 自动创建发布（`POST /admin/agent-proposals/<id>/approve`） | 已落地（2026-10-25） |
+| P1-D | `task_episode.agent_ids` + `agent_health` 门禁 + `POST /admin/apps/<id>/evolve` 自动发布（版本回滚复用既有发布版本） | 已落地（2026-10-25） |
 | P2 | 能力指纹去重、配额、回归集 | 待实施 |
 
 ## 8. 风险与护栏

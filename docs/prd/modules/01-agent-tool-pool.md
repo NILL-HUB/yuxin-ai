@@ -581,6 +581,21 @@ Agent 池第一阶段复用现有 App：
 - `get_langchain_tools_by_workflow_ids` 按 `account_id` 过滤（含平台级 `NULL`），
   子代理组合（`SubAgentIdentity.runtime_tools`）不会加载其他账号的工作流。
 
+**Agent 创建与进化（2026-10-25）**
+
+- 归属：Agent 是平台资产（`App.account_id=NULL`），用户只使用；创建与发布由管理员掌控。
+- 首建提案：`agent_creation_proposal`（迁移 `s3a4b5c6d7e8`）。指挥官写提案
+  （`create_proposal`，同需求 pending 去重）→ 管理员 `POST /admin/agent-proposals/<id>/approve`
+  → 单事务创建平台 App + 草稿 + 发布（`is_public=true`）+ 公共 Agent 注册同步；失败置 `failed`
+  并保留原因；驳回走 `/reject`。权限复用 `app:read/create/update`。
+- 免审批进化：`POST /admin/apps/<id>/evolve`（`AppService.evolve_platform_agent`）。
+  仅平台级 + 已发布；字段白名单（prompt/模型/工具/知识库/工作流/agent_metadata）；
+  质量门禁按 `task_episode.agent_ids` 统计该 Agent 最近 14 天解决率/未解决率
+  （样本 ≥20 且解决率 <20% 或未解决率 >50% 时拒绝发布）；通过则自动发布并写
+  `agent_evolution_published/blocked` 审计，版本可回滚。
+- 已知限制：门禁基线目前是固定阈值（P2 改为前后窗口对比）；能力指纹去重、
+  提案/创建配额、回归集未实现。
+
 ## 9A. 工具获取架构：预挂载核心集 + 能力域目录 + 按需挂载（2026-10-11）
 
 **要解决的问题**：工具池每轮只把极少数工具挂进提示词（`cost_policy.max_tool_count`：
