@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useGetKnowledgeDocumentsWithPage } from '@/shared/hooks/use-knowledge-base'
+import { useGetKnowledgeDocumentsWithPage } from '@/user/hooks/use-knowledge-base'
 
 const props = defineProps<{ knowledgeBaseId: string; partitionId: string }>()
 const emit = defineEmits<{ (e: 'open', documentId: string): void }>()

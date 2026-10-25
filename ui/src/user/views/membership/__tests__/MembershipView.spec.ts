@@ -29,13 +29,13 @@ vi.mock('@/shared/services/billing', () => ({
   redeemCode: vi.fn(),
 }))
 
-vi.mock('@/shared/services/balance', () => ({
+vi.mock('@/user/services/balance', () => ({
   getBalanceProfile: mocks.getBalanceProfile,
   listWithdrawals: mocks.listWithdrawals,
   createWithdrawal: vi.fn(),
 }))
 
-vi.mock('@/shared/services/commerce', () => ({
+vi.mock('@/user/services/commerce', () => ({
   cancelOrder: vi.fn(),
   createAutoRenewal: vi.fn(),
   createOrder: vi.fn(),
@@ -47,7 +47,7 @@ vi.mock('@/shared/services/commerce', () => ({
   setAutoRenewalStatus: vi.fn(),
 }))
 
-vi.mock('@/shared/services/distribution', () => ({
+vi.mock('@/user/services/distribution', () => ({
   getDistributionQrcode: mocks.getDistributionQrcode,
   getMyDistribution: mocks.getMyDistribution,
   listMyCommissions: mocks.listMyCommissions,

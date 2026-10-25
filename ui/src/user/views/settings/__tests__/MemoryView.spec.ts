@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/memory-graph', () => ({
+vi.mock('@/user/services/memory-graph', () => ({
   getMemoryGraph: mocks.getMemoryGraph,
   getClusterSubgraph: mocks.getClusterSubgraph,
   getMemoryDetail: mocks.getMemoryDetail,

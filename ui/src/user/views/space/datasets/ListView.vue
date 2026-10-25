@@ -10,11 +10,11 @@ import {
   useGetKnowledgeBase,
   useGetKnowledgeBasesWithPage,
   useRegenerateKnowledgeBaseIcon,
-} from '@/shared/hooks/use-knowledge-base'
+} from '@/user/hooks/use-knowledge-base'
 import { deleteKnowledgeBase } from '@/shared/services/knowledge-base'
 import AppTag from '@/shared/components/AppTag.vue'
 import { getDesktopDeviceId } from '@/shared/config'
-import RecycleBinDeleteModal from '@/shared/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import ExternalDataSourceModal from './components/ExternalDataSourceModal.vue'
 import { useUploadImage } from '@/shared/hooks/use-upload-file'
 import { useAccountStore } from '@/shared/stores/account'

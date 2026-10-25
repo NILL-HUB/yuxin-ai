@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
 
-import StorageUsageCard from '@/shared/components/StorageUsageCard.vue'
-import { useStorageUsage } from '@/shared/hooks/use-storage-usage'
+import StorageUsageCard from '@/user/components/StorageUsageCard.vue'
+import { useStorageUsage } from '@/user/hooks/use-storage-usage'
 import { resolveUpgradeUrl } from '@/shared/services/storage-usage'
 
 const { usage, loading, failed, refresh } = useStorageUsage()

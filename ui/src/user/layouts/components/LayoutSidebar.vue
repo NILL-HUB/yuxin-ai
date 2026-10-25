@@ -4,7 +4,7 @@ import { useDeleteConversation, useGetRecentConversations } from '@/shared/hooks
 import { useCredentialStore } from '@/shared/stores/credential'
 import { isCredentialLoggedIn } from '@/shared/utils/auth'
 import UpdateConversationNameModal from '@/user/layouts/components/UpdateConversationNameModal.vue'
-import UserRecycleBinDeleteModal from '@/shared/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import ScheduleGroupCard from '@/shared/components/chat/ScheduleGroupCard.vue'
 import AppTag from '@/shared/components/AppTag.vue'
 import { getScheduleGroups } from '@/shared/services/conversation'
@@ -13,8 +13,8 @@ import { Message } from '@arco-design/web-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { buildHomeNewConversationQuery } from '@/user/views/pages/home-new-conversation'
-import { useProactiveFeedWebSocket } from '@/shared/hooks/use-proactive-feed-websocket'
-import { useProactiveUnread } from '@/shared/hooks/use-proactive-unread'
+import { useProactiveFeedWebSocket } from '@/user/hooks/use-proactive-feed-websocket'
+import { useProactiveUnread } from '@/user/hooks/use-proactive-unread'
 
 interface Props {
   collapsed?: boolean

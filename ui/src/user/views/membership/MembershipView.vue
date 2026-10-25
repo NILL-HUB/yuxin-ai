@@ -16,7 +16,7 @@ import {
   getRedeemRecords,
   redeemCode,
 } from '@/shared/services/billing'
-import { getBalanceProfile, listWithdrawals, createWithdrawal } from '@/shared/services/balance'
+import { getBalanceProfile, listWithdrawals, createWithdrawal } from '@/user/services/balance'
 import {
   cancelOrder,
   createAutoRenewal,
@@ -27,13 +27,13 @@ import {
   listPaymentMethods,
   listPlans,
   setAutoRenewalStatus,
-} from '@/shared/services/commerce'
+} from '@/user/services/commerce'
 import {
   getDistributionQrcode,
   getMyDistribution,
   listMyCommissions,
   listSubordinates,
-} from '@/shared/services/distribution'
+} from '@/user/services/distribution'
 import type {
   AutoRenewal,
   BalanceProfile,

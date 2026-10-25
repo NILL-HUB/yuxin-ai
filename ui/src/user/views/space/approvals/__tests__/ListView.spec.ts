@@ -44,7 +44,7 @@ vi.mock('@/shared/services/proactive-feed', () => ({
   updateProactiveSettings: vi.fn().mockResolvedValue({}),
 }))
 
-vi.mock('@/shared/services/goals', () => ({
+vi.mock('@/user/services/goals', () => ({
   addGoalProgress: vi.fn().mockResolvedValue({}),
   getGoal: vi.fn().mockResolvedValue({ data: null }),
   listGoals: vi.fn().mockResolvedValue({ data: { list: [] } }),

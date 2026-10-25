@@ -564,12 +564,12 @@ import {
   listGoals,
   type UserGoalDetail,
   type UserGoalItem,
-} from '@/shared/services/goals'
+} from '@/user/services/goals'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import {
   useProactiveFeedWebSocket,
   type ProactiveFeedNotification,
-} from '@/shared/hooks/use-proactive-feed-websocket'
+} from '@/user/hooks/use-proactive-feed-websocket'
 import {
   getActionGrants,
   getCurrentUndo,
@@ -578,8 +578,8 @@ import {
   type ActionConsequence,
   type ActionGrants,
   type UndoEntry,
-} from '@/shared/services/action-grants'
-import { useProactiveUnread } from '@/shared/hooks/use-proactive-unread'
+} from '@/user/services/action-grants'
+import { useProactiveUnread } from '@/user/hooks/use-proactive-unread'
 
 const { t } = useI18n()
 const route = useRoute()

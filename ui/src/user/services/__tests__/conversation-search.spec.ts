@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { searchConversations, updateConversationName } from '@/shared/services/conversation-search'
+import { searchConversations, updateConversationName } from '@/user/services/conversation-search'
 import * as request from '@/shared/utils/request'
 
 vi.mock('@/shared/utils/request', () => ({

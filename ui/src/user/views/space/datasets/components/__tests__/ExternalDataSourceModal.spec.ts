@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
 }))
 
-vi.mock('@/shared/services/external-data-source', () => ({
+vi.mock('@/user/services/external-data-source', () => ({
   getExternalDataSources: mocks.getExternalDataSources,
   createExternalDataSource: mocks.createExternalDataSource,
   syncExternalDataSource: mocks.syncExternalDataSource,

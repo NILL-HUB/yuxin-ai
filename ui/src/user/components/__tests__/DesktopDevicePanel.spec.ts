@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 
-import DesktopDevicePanel from '@/shared/components/DesktopDevicePanel.vue'
+import DesktopDevicePanel from '@/user/components/DesktopDevicePanel.vue'
 
 let updateStatusHandler: ((payload: Record<string, unknown>) => void) | null = null
 const updateStatusDispose = vi.fn()

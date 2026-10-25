@@ -1,22 +1,22 @@
 <script setup lang="ts">
 import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
 import AiMessage from '@/shared/components/AiMessage.vue'
-import BillingUsageIndicator from '@/shared/components/BillingUsageIndicator.vue'
+import BillingUsageIndicator from '@/user/components/BillingUsageIndicator.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
-import DesktopDevicePanel from '@/shared/components/DesktopDevicePanel.vue'
+import DesktopDevicePanel from '@/user/components/DesktopDevicePanel.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
-import RealtimeVoiceDock from '@/shared/components/RealtimeVoiceDock.vue'
-import ScheduleSuggestionCard, { type ScheduleSuggestion } from '@/shared/components/ScheduleSuggestionCard.vue'
+import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
+import ScheduleSuggestionCard, { type ScheduleSuggestion } from '@/user/components/ScheduleSuggestionCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
 import { QueueEvent } from '@/shared/config'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
-import { useGetHomeIntent } from '@/shared/hooks/use-home'
+import { useGetHomeIntent } from '@/user/hooks/use-home'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { getActivePinia } from 'pinia'
-import { useWorkbenchComposeStore } from '@/shared/stores/workbench-compose'
+import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
 import { useGetConversationName } from '@/shared/hooks/use-conversation'
 import { getConversationCredits } from '@/shared/services/conversation'
 import {
@@ -37,7 +37,7 @@ import {
 import {
   confirmMemoryConfirmation,
   cancelMemoryConfirmation,
-} from '@/shared/services/memory-confirmation'
+} from '@/user/services/memory-confirmation'
 import { getPrivacyStatus, verifyPrivacyPin } from '@/shared/services/privacy'
 import { setPrivacyEnabled, setPrivacyUnlock } from '@/shared/stores/privacy'
 import { refreshThemeFromServer } from '@/shared/theme'

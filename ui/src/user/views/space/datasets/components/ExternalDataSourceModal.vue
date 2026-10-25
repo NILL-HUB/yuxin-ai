@@ -18,8 +18,8 @@ import {
   deleteExternalDataSource,
   getExternalDataSources,
   syncExternalDataSource,
-} from '@/shared/services/external-data-source'
-import type { ExternalDataSource } from '@/shared/services/external-data-source'
+} from '@/user/services/external-data-source'
+import type { ExternalDataSource } from '@/user/services/external-data-source'
 
 const props = defineProps<{
   visible: boolean

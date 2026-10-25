@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn(),
 }))
 
-vi.mock('@/shared/services/my-apps', () => ({
+vi.mock('@/user/services/my-apps', () => ({
   listMyApps: mocks.listMyApps,
   chatWithMyApp: mocks.chatWithMyApp,
 }))

@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
-import { useHitKnowledgeBase } from '@/shared/hooks/use-knowledge-base'
+import { useHitKnowledgeBase } from '@/user/hooks/use-knowledge-base'
 import type { HitRequest, HitResponse } from '@/shared/models/knowledge-base'
 
 type RetrievalSetting = Pick<HitRequest, 'retrieval_strategy' | 'k' | 'score'>

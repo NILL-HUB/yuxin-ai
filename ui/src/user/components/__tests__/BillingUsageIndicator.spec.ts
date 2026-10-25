@@ -18,7 +18,7 @@ vi.mock('vue-i18n', () => ({
 
 const readSource = () =>
   readFileSync(
-    resolve(process.cwd(), 'src/shared/components/BillingUsageIndicator.vue'),
+    resolve(process.cwd(), 'src/user/components/BillingUsageIndicator.vue'),
     'utf8',
   )
 

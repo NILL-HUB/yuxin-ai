@@ -83,7 +83,7 @@ vi.mock('@/shared/hooks/use-conversation', async () => {
   }
 })
 
-vi.mock('@/shared/hooks/use-web-app', async () => {
+vi.mock('@/user/hooks/use-web-app', async () => {
   const { ref } = await import('vue')
   if (!mocks.state.webApp) {
     mocks.state.webApp = ref({

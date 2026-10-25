@@ -15,7 +15,7 @@ import {
   purgeUserRecycleBinItem,
   restoreUserRecycleBinItem,
   type UserRecycleBinOverviewData,
-} from '@/shared/services/user-recycle-bin'
+} from '@/user/services/user-recycle-bin'
 import type { RecycleBinItem } from '@/shared/models/recycle-bin'
 import { getErrorCode, getErrorMessage, getErrorResponseData } from '@/shared/utils/error'
 import AppPagination from '@/shared/components/AppPagination.vue'

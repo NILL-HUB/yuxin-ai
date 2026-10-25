@@ -4,7 +4,7 @@ import ChatComposer from '@/shared/components/ChatComposer.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
-import UserRecycleBinDeleteModal from '@/shared/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
@@ -19,7 +19,7 @@ import {
   useGetWebApp,
   useStopWebAppChat,
   useWebAppChat,
-} from '@/shared/hooks/use-web-app'
+} from '@/user/hooks/use-web-app'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
   getToolConfirmation,

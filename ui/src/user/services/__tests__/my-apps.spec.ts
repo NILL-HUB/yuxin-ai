@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { chatWithMyApp, listMyApps } from '@/shared/services/my-apps'
+import { chatWithMyApp, listMyApps } from '@/user/services/my-apps'
 import { type MyAppListResponse } from '@/shared/models/app-assignment'
 import * as request from '@/shared/utils/request'
 

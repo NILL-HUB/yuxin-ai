@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { useGetKnowledgeBase } from '@/shared/hooks/use-knowledge-base'
+import { useGetKnowledgeBase } from '@/user/hooks/use-knowledge-base'
 import UsagePanel from './components/UsagePanel.vue'
 import PartitionTreeNav from './components/PartitionTreeNav.vue'
 import MaterialGrid from './components/MaterialGrid.vue'

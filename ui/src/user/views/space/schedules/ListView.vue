@@ -15,7 +15,7 @@ import {
   type ScheduleTaskRunItem,
 } from '@/shared/services/schedule-task'
 import CreateScheduleWizard from './CreateScheduleWizard.vue'
-import UserRecycleBinDeleteModal from '@/shared/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'

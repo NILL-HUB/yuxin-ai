@@ -6,9 +6,9 @@ import { useAccountStore } from '@/shared/stores/account'
 import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
 import { getErrorMessage } from '@/shared/utils/error'
 import moment from 'moment'
-import RecycleBinDeleteModal from '@/shared/components/recycle-bin/UserRecycleBinDeleteModal.vue'
-import MemoryGraphView from '@/shared/components/memory/MemoryGraphView.vue'
-import MemoryNodeDetail from '@/shared/components/memory/MemoryNodeDetail.vue'
+import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import MemoryGraphView from '@/user/components/memory/MemoryGraphView.vue'
+import MemoryNodeDetail from '@/user/components/memory/MemoryNodeDetail.vue'
 import {
   decayMemory,
   editMemory,
@@ -20,7 +20,7 @@ import {
   listSkills,
   softDeleteMemory,
   triggerConsolidation,
-} from '@/shared/services/memory-graph'
+} from '@/user/services/memory-graph'
 import type {
   ClusterSubgraph,
   MemoryDetail,

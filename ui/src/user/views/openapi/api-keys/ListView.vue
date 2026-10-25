@@ -5,7 +5,7 @@ import {
   useDeleteApiKey,
   useGetApiKeysWithPage,
   useUpdateApiKeyIsActive,
-} from '@/shared/hooks/use-api-key'
+} from '@/user/hooks/use-api-key'
 import { Message } from '@arco-design/web-vue'
 import { useCredentialStore } from '@/shared/stores/credential'
 import { isCredentialLoggedIn } from '@/shared/utils/auth'

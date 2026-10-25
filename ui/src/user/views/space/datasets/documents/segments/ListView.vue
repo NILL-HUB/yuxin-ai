@@ -7,7 +7,7 @@ import {
   useGetKnowledgeDocument,
   useGetKnowledgeSegmentsWithPage,
   useUpdateKnowledgeSegment,
-} from '@/shared/hooks/use-knowledge-base'
+} from '@/user/hooks/use-knowledge-base'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 
 // 1.定义页面所需的基础数据

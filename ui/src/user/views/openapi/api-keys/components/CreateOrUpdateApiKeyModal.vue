@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { h, ref, resolveComponent, watch } from 'vue'
 import { type ValidatedError, Message, Modal } from '@arco-design/web-vue'
-import { useCreateApiKey, useUpdateApiKey } from '@/shared/hooks/use-api-key'
+import { useCreateApiKey, useUpdateApiKey } from '@/user/hooks/use-api-key'
 import { copyTextToClipboard } from '@/shared/utils/clipboard'
 import { useI18n } from 'vue-i18n'
 

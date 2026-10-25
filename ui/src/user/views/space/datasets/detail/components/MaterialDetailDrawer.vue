@@ -5,7 +5,7 @@ import { Message } from '@arco-design/web-vue'
 import {
   useGetKnowledgeDocument,
   useGetKnowledgeSegmentsWithPage,
-} from '@/shared/hooks/use-knowledge-base'
+} from '@/user/hooks/use-knowledge-base'
 import { deleteKnowledgeDocument, triggerDocumentL2 } from '@/shared/services/knowledge-base'
 import { getErrorMessage } from '@/shared/utils/error'
 import TimelineEditorModal from './TimelineEditorModal.vue'

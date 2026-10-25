@@ -3,7 +3,7 @@ import {
   cancelMemoryConfirmation,
   confirmMemoryConfirmation,
   getMemoryConfirmation,
-} from '@/shared/services/memory-confirmation'
+} from '@/user/services/memory-confirmation'
 import {
   cancelAgentMemoryConfirmation,
   confirmAgentMemoryConfirmation,

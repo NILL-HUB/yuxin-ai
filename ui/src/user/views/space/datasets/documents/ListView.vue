@@ -7,10 +7,10 @@ import {
   useGetKnowledgeBase,
   useGetKnowledgeDocumentsWithPage,
   useUploadKnowledgeDocument,
-} from '@/shared/hooks/use-knowledge-base'
+} from '@/user/hooks/use-knowledge-base'
 import { SINGLE_UPLOAD_THRESHOLD } from '@/shared/services/chunked-upload'
 import { deleteKnowledgeDocument } from '@/shared/services/knowledge-base'
-import RecycleBinDeleteModal from '@/shared/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import HitTestingModal from '@/user/views/space/datasets/documents/components/HitTestingModal.vue'
 import { formatTimestampLong } from '@/shared/utils/time-formatter'
 import { Message } from '@arco-design/web-vue'

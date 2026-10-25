@@ -71,7 +71,7 @@ vi.mock('@/shared/utils/storage', () => ({
   },
 }))
 
-vi.mock('@/shared/hooks/use-home', async () => {
+vi.mock('@/user/hooks/use-home', async () => {
   const { ref } = await import('vue')
   return {
     useGetHomeIntent: () => ({

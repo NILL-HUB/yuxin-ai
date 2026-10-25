@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ConversationSearchView from '../ConversationSearchView.vue'
-import * as conversationSearchService from '@/shared/services/conversation-search'
+import * as conversationSearchService from '@/user/services/conversation-search'
 import * as conversationHooks from '@/shared/hooks/use-conversation'
 
 const routerPush = vi.fn()
@@ -19,7 +19,7 @@ vi.mock('vue-router', async (importOriginal) => {
   }
 })
 
-vi.mock('@/shared/services/conversation-search', () => ({
+vi.mock('@/user/services/conversation-search', () => ({
   searchConversations: vi.fn(),
 }))
 
@@ -33,7 +33,7 @@ vi.mock('@/user/layouts/components/UpdateConversationNameModal.vue', () => ({
   default: { name: 'UpdateConversationNameModal', template: '<div data-testid="rename-modal" />' },
 }))
 
-vi.mock('@/shared/components/recycle-bin/UserRecycleBinDeleteModal.vue', () => ({
+vi.mock('@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue', () => ({
   default: {
     name: 'UserRecycleBinDeleteModal',
     props: ['visible', 'title', 'resourceName', 'loading', 'hint'],

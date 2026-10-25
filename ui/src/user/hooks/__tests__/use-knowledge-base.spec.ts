@@ -29,7 +29,7 @@ vi.mock('@/shared/services/chunked-upload', () => ({
 }))
 
 import * as kbService from '@/shared/services/knowledge-base'
-import { useCreateOrUpdateKnowledgeBase } from '@/shared/hooks/use-knowledge-base'
+import { useCreateOrUpdateKnowledgeBase } from '@/user/hooks/use-knowledge-base'
 
 const okResponse = { code: 'success', message: 'ok', data: {} } as never
 

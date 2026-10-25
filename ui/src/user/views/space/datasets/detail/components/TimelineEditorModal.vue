@@ -5,7 +5,7 @@ import { Message } from '@arco-design/web-vue'
 import {
   useGetKnowledgeDocumentsWithPage,
   useGetKnowledgeSegmentsWithPage,
-} from '@/shared/hooks/use-knowledge-base'
+} from '@/user/hooks/use-knowledge-base'
 import { reassembleKnowledgeDocument } from '@/shared/services/knowledge-base'
 import { getErrorMessage } from '@/shared/utils/error'
 

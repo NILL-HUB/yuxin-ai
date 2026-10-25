@@ -38,7 +38,7 @@ vi.mock('@/shared/stores/credential', () => ({
   }),
 }))
 
-vi.mock('@/shared/hooks/use-api-key', async () => {
+vi.mock('@/user/hooks/use-api-key', async () => {
   const { ref } = await import('vue')
   return {
     useGetApiKeysWithPage: () => ({

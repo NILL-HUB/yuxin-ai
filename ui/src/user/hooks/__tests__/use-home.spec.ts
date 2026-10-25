@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useGetHomeIntent } from '@/shared/hooks/use-home'
+import { useGetHomeIntent } from '@/user/hooks/use-home'
 import * as homeService from '@/shared/services/home'
 
 vi.mock('@/shared/services/home', () => ({

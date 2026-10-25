@@ -19,7 +19,7 @@ import {
   reopenWorkbench,
   workbenchState,
 } from '@/shared/views/workbench'
-import { useWorkbenchComposeStore } from '@/shared/stores/workbench-compose'
+import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
 
 const DEFAULT_WIDTH = 420
 const MIN_WIDTH = 320
