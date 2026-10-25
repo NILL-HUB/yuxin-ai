@@ -1393,6 +1393,11 @@ class ConversationService(BaseService):
             .all()
         )
 
+        # 5.批量补当前账号的评价（评价卡片「已评价 N 星」依赖它）
+        from internal.service.message_feedback_service import attach_feedback
+
+        attach_feedback(self.db.session, account_id=getattr(account, "id", None), messages=messages)
+
         return messages, paginator
 
     async def get_conversation_messages_with_page_async(
@@ -1463,6 +1468,23 @@ class ConversationService(BaseService):
                     )
                 ).all()
             )
+
+            # 5.批量补当前账号的评价（async session 关闭前查询；格式与同步路径同源）
+            if messages:
+                from internal.model import MessageFeedback
+                from internal.service.message_feedback_service import feedback_payload
+
+                rows = (
+                    await session.scalars(
+                        select(MessageFeedback).where(
+                            MessageFeedback.account_id == account.id,
+                            MessageFeedback.message_id.in_([item.id for item in messages]),
+                        )
+                    )
+                ).all()
+                mapping = {str(row.message_id): feedback_payload(row) for row in rows}
+                for item in messages:
+                    item.feedback = mapping.get(str(item.id))
 
         paginator = Paginator(db=self.db)
         paginator.current_page = current_page

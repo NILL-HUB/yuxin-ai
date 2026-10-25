@@ -31,6 +31,41 @@ FEEDBACK_REASONS = frozenset(
 MAX_HISTORY = 5
 
 
+def feedback_payload(feedback: MessageFeedback) -> dict:
+    """评价回显的唯一序列化格式（消息分页 / 单条查询共用）。"""
+    return {
+        "rating": str(feedback.rating or ""),
+        "score": feedback.score,
+        "reason": str(feedback.reason or ""),
+        "comment": str(feedback.comment or ""),
+    }
+
+
+def attach_feedback(db_session, *, account_id, messages) -> None:
+    """把当前账号对这批消息的评价挂到 `message.feedback` 上（无评价为 None）。
+
+    消息分页的**唯一回显入口**：`/conversations/<id>/messages`（同步/异步两条路径）
+    与助手消息分页都调用它，避免各写一套查询与字段格式。
+    """
+    if account_id is None or not messages:
+        return
+    ids = [getattr(item, "id", None) for item in messages]
+    ids = [item for item in ids if item is not None]
+    if not ids:
+        return
+    rows = (
+        db_session.query(MessageFeedback)
+        .filter(
+            MessageFeedback.account_id == account_id,
+            MessageFeedback.message_id.in_(ids),
+        )
+        .all()
+    )
+    mapping = {str(row.message_id): feedback_payload(row) for row in rows}
+    for item in messages:
+        item.feedback = mapping.get(str(getattr(item, "id", "")))
+
+
 def rating_from_score(score: int) -> str:
     """1-2 星差评、3 星中评、4-5 星好评。
 
@@ -154,12 +189,7 @@ class MessageFeedbackService(BaseService):
         )
         if feedback is None:
             return None
-        return {
-            "rating": str(feedback.rating or ""),
-            "score": feedback.score,
-            "reason": str(feedback.reason or ""),
-            "comment": str(feedback.comment or ""),
-        }
+        return feedback_payload(feedback)
 
     def _get_owned_message(self, account, conversation_id: UUID, message_id: UUID) -> Message:
         message = (

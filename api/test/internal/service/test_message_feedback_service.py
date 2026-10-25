@@ -259,3 +259,65 @@ def test_legacy_rating_path_still_works(monkeypatch):
     assert legacy["score"] is None
 
 
+
+
+class TestFeedbackEcho:
+    """评价回显：只在「消息分页响应结构」出口还原，避免中间层丢字段。
+
+    历史缺陷：service 侧已给消息挂 `feedback`，但响应 schema 未声明该字段，
+    marshmallow dump 会静默丢弃 → 前端评价卡片永远显示「未评价」。
+    """
+
+    def test_attach_feedback_maps_by_message_id(self):
+        from types import SimpleNamespace
+
+        from internal.service.message_feedback_service import attach_feedback
+
+        class _Query:
+            def filter(self, *_args, **_kwargs):
+                return self
+
+            def all(self):
+                return [
+                    SimpleNamespace(
+                        message_id="m-1", score=5, rating="positive", reason="", comment="好用"
+                    )
+                ]
+
+        session = SimpleNamespace(query=lambda *_args, **_kwargs: _Query())
+        messages = [
+            SimpleNamespace(id="m-1"),
+            SimpleNamespace(id="m-2"),
+        ]
+
+        attach_feedback(session, account_id="acc", messages=messages)
+
+        assert messages[0].feedback["score"] == 5
+        assert messages[1].feedback is None
+
+    def test_response_schema_keeps_feedback_field(self):
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        from internal.schema.conversation_schema import (
+            GetConversationMessagesWithPageResp,
+        )
+
+        message = SimpleNamespace(
+            id=uuid4(),
+            conversation_id=uuid4(),
+            invoke_from="assistant_agent",
+            query="问题",
+            image_urls=[],
+            answer="回答",
+            total_token_count=10,
+            latency=1.0,
+            agent_thoughts=[],
+            suggested_questions=[],
+            feedback={"score": 4, "rating": "positive", "reason": "", "comment": "不错"},
+            created_at=__import__("datetime").datetime(2026, 1, 1),
+        )
+
+        payload = GetConversationMessagesWithPageResp().dump(message)
+
+        assert payload["feedback"]["score"] == 4

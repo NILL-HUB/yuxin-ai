@@ -3635,30 +3635,11 @@ class AssistantAgentService(BaseService):
             self._schedule_introduction_prewarm(account_id)
 
         # 6. 批量补当前账号的评价（score/rating/comment），供评价卡片回显
-        if account_id is not None and messages:
-            from internal.model import MessageFeedback
+        from internal.service.message_feedback_service import attach_feedback
 
-            feedback_rows = (
-                self.db.session.query(MessageFeedback)
-                .filter(
-                    MessageFeedback.account_id == account_id,
-                    MessageFeedback.message_id.in_([item.id for item in messages]),
-                )
-                .all()
-            )
-            feedback_map = {
-                str(row.message_id): {
-                    "score": row.score,
-                    "rating": str(row.rating or ""),
-                    "reason": str(row.reason or ""),
-                    "comment": str(row.comment or ""),
-                }
-                for row in feedback_rows
-            }
-            for item in messages:
-                item.feedback = feedback_map.get(str(item.id))
-        else:
-            for item in messages:
+        attach_feedback(self.db.session, account_id=account_id, messages=messages)
+        for item in messages:
+            if not hasattr(item, "feedback"):
                 item.feedback = None
 
         return messages, paginator

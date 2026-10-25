@@ -31,6 +31,10 @@ class GetConversationMessagesWithPageResp(Schema):
     latency = fields.Float(dump_default=0)
     agent_thoughts = fields.List(fields.Dict, dump_default=[])
     suggested_questions = fields.List(fields.String, dump_default=[])
+    # 当前账号对该消息的评价回显（评价卡片「已评价 N 星」依赖它）；
+    # 未评价时为 null。历史缺陷：service 侧已补齐 feedback，但该响应结构未声明，
+    # marshmallow dump 会把未声明字段全部丢弃 → 前端永远收不到。
+    feedback = fields.Dict(dump_default=None, allow_none=True)
     created_at = fields.Integer(dump_default=0)
 
     @pre_dump
@@ -60,6 +64,7 @@ class GetConversationMessagesWithPageResp(Schema):
                 "created_at": datetime_to_timestamp(agent_thought.created_at),
             } for agent_thought in data.agent_thoughts],
             "suggested_questions": data.suggested_questions if data.suggested_questions else [],
+            "feedback": getattr(data, "feedback", None),
             "created_at": datetime_to_timestamp(data.created_at),
         }
 

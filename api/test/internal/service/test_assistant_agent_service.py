@@ -1074,6 +1074,7 @@ class TestAssistantAgentService:
             f"route:{account_id}",
             "search-tool",
             f"create:{account_id}",
+            "propose_agent_creation",
             "mcp-tool",
             "a2a_send_message",
             "skill-detail-tool",
@@ -1549,6 +1550,7 @@ class TestAssistantAgentService:
             "public-agent-route-tool",
             "faiss-tool",
             "create-app-tool",
+            "propose_agent_creation",
             "a2a_send_message",
             "skill-detail-tool",
             "memory-add-tool",
@@ -2055,6 +2057,7 @@ class TestAssistantAgentService:
             "public-agent-route-tool",
             "faiss-tool",
             "create-app-tool",
+            "propose_agent_creation",
             "a2a_send_message",
             "skill-detail-tool",
             "memory-add-tool",
@@ -2275,6 +2278,7 @@ class TestAssistantAgentService:
             "public-agent-route-tool",
             "registry-search-tool",
             "create-app-tool",
+            "propose_agent_creation",
             "a2a_send_message",
             "skill-detail-tool",
             "memory-add-tool",
@@ -2641,6 +2645,8 @@ class TestAssistantAgentService:
                 session=SimpleNamespace(
                     query=lambda *args, **kwargs: SimpleNamespace(
                         filter=lambda *args, **kwargs: SimpleNamespace(
+                            # 评价回显会 query(MessageFeedback).filter(...).all()
+                            all=lambda: [],
                             order_by=lambda *args, **kwargs: SimpleNamespace(
                                 all=lambda: [message_with_empty_answer]
                             )

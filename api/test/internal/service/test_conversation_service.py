@@ -981,6 +981,8 @@ class TestConversationServiceBasics:
             def query(self, model):
                 if getattr(model, "key", "") == "id":
                     return id_query
+                if getattr(model, "__name__", "") == "MessageFeedback":
+                    return _Query()
                 return message_query
 
         class _Paginator:
@@ -1057,6 +1059,8 @@ class TestConversationServiceBasics:
             def query(self, model):
                 if getattr(model, "key", "") == "id":
                     return id_query
+                if getattr(model, "__name__", "") == "MessageFeedback":
+                    return _Query()
                 return message_query
 
         class _Paginator:
@@ -1113,6 +1117,8 @@ class TestConversationServiceBasics:
             def query(self, model):
                 if getattr(model, "key", "") == "id":
                     return id_query
+                if getattr(model, "__name__", "") == "MessageFeedback":
+                    return _Query()
                 return message_query
 
         class _Paginator:
@@ -1171,6 +1177,7 @@ class TestConversationServiceBasics:
             is_deleted=False,
             created_at=now,
             invoke_from=None,
+            desktop_device_id=None,
         )
         debugger_conversation = SimpleNamespace(
             id=uuid4(),
@@ -1179,6 +1186,7 @@ class TestConversationServiceBasics:
             is_deleted=False,
             created_at=now,
             invoke_from=None,
+            desktop_device_id=None,
         )
         app = SimpleNamespace(
             id=uuid4(),
@@ -1283,8 +1291,8 @@ class TestConversationServiceBasics:
         service = self._build_service()
         account_id = uuid4()
         now = datetime(2026, 3, 1, tzinfo=UTC)
-        conversation_a = SimpleNamespace(id=uuid4(), name="A", created_at=now, created_by=account_id, is_deleted=False, invoke_from=None)
-        conversation_b = SimpleNamespace(id=uuid4(), name="B", created_at=now, created_by=account_id, is_deleted=False, invoke_from=None)
+        conversation_a = SimpleNamespace(id=uuid4(), desktop_device_id=None, name="A", created_at=now, created_by=account_id, is_deleted=False, invoke_from=None)
+        conversation_b = SimpleNamespace(id=uuid4(), desktop_device_id=None, name="B", created_at=now, created_by=account_id, is_deleted=False, invoke_from=None)
         message_a = SimpleNamespace(id=uuid4(), conversation_id=conversation_a.id, invoke_from=InvokeFrom.ASSISTANT_AGENT.value, app_id=None, query="A", answer="A-answer", created_at=now)
         message_b = SimpleNamespace(id=uuid4(), conversation_id=conversation_b.id, invoke_from=InvokeFrom.ASSISTANT_AGENT.value, app_id=None, query="B", answer="B-answer", created_at=now)
 
@@ -1556,8 +1564,8 @@ class TestConversationServiceBasics:
         service = self._build_service()
         account_id = uuid4()
         now = datetime(2026, 3, 1, tzinfo=UTC)
-        conversation_1 = SimpleNamespace(id=uuid4(), name="会话1", created_by=account_id, is_deleted=False, created_at=now, invoke_from=None)
-        conversation_2 = SimpleNamespace(id=uuid4(), name="会话2", created_by=account_id, is_deleted=False, created_at=now, invoke_from=None)
+        conversation_1 = SimpleNamespace(id=uuid4(), name="会话1", created_by=account_id, is_deleted=False, created_at=now, invoke_from=None, desktop_device_id=None)
+        conversation_2 = SimpleNamespace(id=uuid4(), name="会话2", created_by=account_id, is_deleted=False, created_at=now, invoke_from=None, desktop_device_id=None)
         message_1 = SimpleNamespace(
             id=uuid4(),
             conversation_id=conversation_1.id,
@@ -1624,6 +1632,7 @@ class TestConversationServiceBasics:
                 is_deleted=False,
                 created_at=now,
                 invoke_from=None,
+                desktop_device_id=None,
             )
             for index in range(60)
         ]
@@ -1688,6 +1697,7 @@ class TestConversationServiceBasics:
             is_deleted=False,
             created_at=now,
             invoke_from=None,
+            desktop_device_id=None,
         )
         message_missing_conversation = SimpleNamespace(
             id=uuid4(),
