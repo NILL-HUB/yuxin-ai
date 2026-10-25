@@ -208,6 +208,7 @@ def test_score_2_is_negative_and_marks_unresolved(monkeypatch):
     assert result["rating"] == "negative"
     assert result["score"] == 2
     assert session.added[0].score == 2
+    assert session.added[0].comment == "不太行"
     assert captured[0]["outcome"] == "unresolved"
     assert captured[0]["reaction"]["score"] == 2
 
