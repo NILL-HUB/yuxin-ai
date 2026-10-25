@@ -64,7 +64,10 @@ const TOOL_CALL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const selectedIds = ref<Set<string>>(new Set())
 const showImportModal = ref(false)
 const exportingId = ref<string | null>(null)
-const allSelected = computed(() => workflows.value.length > 0 && workflows.value.every((w) => selectedIds.value.has(w.id)))
+const allSelected = computed(() => {
+  const selectable = workflows.value.filter((w) => !w.is_system)
+  return selectable.length > 0 && selectable.every((w) => selectedIds.value.has(w.id))
+})
 const selectedCount = computed(() => selectedIds.value.size)
 
 const hasActiveFilters = computed(() => Boolean(filters.value.search || filters.value.status))
@@ -302,7 +305,10 @@ const toggleSelectAll = () => {
   if (allSelected.value) {
     selectedIds.value = new Set()
   } else {
-    selectedIds.value = new Set(workflows.value.map((w) => w.id))
+    // 系统内置工作流不可选：批量下架/删除对它们必然失败，源头就不给勾选
+    selectedIds.value = new Set(
+      workflows.value.filter((w) => !w.is_system).map((w) => w.id),
+    )
   }
 }
 
@@ -475,6 +481,8 @@ onMounted(() => {
       >
         <a-checkbox
           :model-value="selectedIds.has(workflow.id)"
+          :disabled="workflow.is_system"
+          :title="workflow.is_system ? t('admin.workflowsAdmin.systemLockHint') : undefined"
           class="mt-5 shrink-0"
           @change="toggleSelect(workflow.id)"
         />

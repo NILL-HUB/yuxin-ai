@@ -7,6 +7,7 @@ export type AdminWorkflowRecord = {
   icon: string
   description: string
   status: string
+  is_system?: boolean
   creator_name?: string
   created_at: number
   updated_at: number

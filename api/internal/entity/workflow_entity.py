@@ -5,6 +5,9 @@ class WorkflowStatus(str, Enum):
     """工作流状态类型枚举"""
     DRAFT = "draft"
     PUBLISHED = "published"
+    # 管理员下架后的终态：运行期只认 PUBLISHED，因此下架即退出应用绑定与工具清单。
+    # 该字面量早已由 admin 下架链路写入 DB，此处补齐枚举以消除越界值。
+    OFFLINE = "offline"
 
 
 class WorkflowResultStatus(str, Enum):

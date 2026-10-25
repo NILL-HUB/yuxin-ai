@@ -46,6 +46,9 @@ const { t } = useI18n()
       </div>
       <div class="flex shrink-0 flex-col items-end gap-2 text-xs text-slate-500">
         <span class="rounded-full bg-slate-100 px-2 py-1">{{ workflow.status }}</span>
+        <a-tag v-if="workflow.is_system" color="red" size="small">
+          {{ t('admin.workflowsAdmin.systemTag') }}
+        </a-tag>
       </div>
     </div>
 
@@ -74,6 +77,8 @@ const { t } = useI18n()
       <a-button
         v-if="canUpdate"
         status="danger"
+        :disabled="workflow.is_system"
+        :title="workflow.is_system ? t('admin.workflowsAdmin.systemLockHint') : undefined"
         :data-testid="`workflow-offline-${workflow.id}`"
         @click="emit('offline', workflow)"
       >
@@ -83,6 +88,8 @@ const { t } = useI18n()
         v-if="canDelete ?? canUpdate"
         status="danger"
         type="outline"
+        :disabled="workflow.is_system"
+        :title="workflow.is_system ? t('admin.workflowsAdmin.systemLockHint') : undefined"
         :data-testid="`workflow-delete-${workflow.id}`"
         @click="emit('delete', workflow)"
       >

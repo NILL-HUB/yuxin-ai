@@ -47,6 +47,8 @@ class Workflow(Base):
     tags = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 工作流标签列表
     task_keywords = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 任务关键词列表，用于 ToolSelector 关键词快速匹配
     original_workflow_id = Column(UUID, nullable=True)  # 原始工作流ID（用于Fork追踪）
+    # 系统内置工作流保护：禁止管理员删除/下架/回滚（与 app.is_system 对齐）
+    is_system = Column(Boolean, nullable=False, server_default=text("false"))
     updated_at = Column(
         DateTime,
         nullable=False,

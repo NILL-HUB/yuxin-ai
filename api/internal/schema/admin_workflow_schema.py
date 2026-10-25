@@ -51,6 +51,7 @@ class AdminWorkflowResp(Schema):
     description = fields.String()
     status = fields.String()
     task_keywords = fields.List(fields.String(), dump_default=[])
+    is_system = fields.Boolean(dump_default=False)
     creator_name = fields.String(dump_default="")
     created_at = fields.Integer()
     updated_at = fields.Integer()

@@ -7,6 +7,8 @@ export default  {
       emptyFiltered: 'No workflows match the current filters',
       noDescription: 'No description',
       creator: 'Creator',
+      systemTag: 'System Built-in',
+      systemLockHint: 'System built-in workflow (e.g. an anchor workflow) is locked against offline, delete, or rollback; to change it, a super admin must release protection via the system-protection API',
       total: '{count} workflows in total',
       loadFailed: 'Failed to load workflows',
       createButton: 'Create workflow',

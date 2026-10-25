@@ -7,6 +7,8 @@ export default  {
       emptyFiltered: '没有符合筛选条件的工作流',
       noDescription: '暂无描述',
       creator: '创建者',
+      systemTag: '系统内置',
+      systemLockHint: '系统内置工作流（如锚点工作流），已锁定不可下架、删除或回滚；如确需调整，请由超级管理员通过 system-protection 接口解除保护',
       total: '共 {count} 个工作流',
       loadFailed: '加载工作流列表失败，请重试',
       createButton: '创建工作流',

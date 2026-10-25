@@ -181,8 +181,10 @@ class WorkflowService(BaseService):
         retention_days: int | None = None,
         deleted_by=None,
     ) -> Workflow:
-        """管理员删除工作流，不校验账号归属"""
+        """管理员删除工作流，不校验账号归属（系统内置工作流受保护）"""
         workflow = self._get_workflow_for_admin(workflow_id)
+        if getattr(workflow, "is_system", False):
+            raise FailException(f"系统内置工作流禁止删除：{workflow.name}")
         from internal.service.recycle_bin_service import RecycleBinService
         deleted = RecycleBinService().delete_resource(
             resource_type="workflow",
@@ -285,8 +287,10 @@ class WorkflowService(BaseService):
         return workflow
 
     def rollback_workflow_version_for_admin(self, workflow_id: UUID, version_id: UUID) -> Workflow:
-        """管理员回滚工作流到指定历史版本，不校验账号归属"""
+        """管理员回滚工作流到指定历史版本，不校验账号归属（系统内置工作流受保护）"""
         workflow = self._get_workflow_for_admin(workflow_id)
+        if getattr(workflow, "is_system", False):
+            raise FailException(f"系统内置工作流禁止回滚：{workflow.name}")
         account = self._get_owner_account(workflow.account_id)
         return self.rollback_workflow_version(workflow_id, version_id, account)
 

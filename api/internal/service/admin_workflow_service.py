@@ -2,10 +2,11 @@ import logging
 import math
 from uuid import UUID
 
-from internal.exception import NotFoundException
+from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
+from internal.entity.workflow_entity import WorkflowStatus
 from internal.lib.helper import datetime_to_timestamp, escape_like_pattern
-from internal.model.admin import AdminUser
+from internal.model.admin import AdminUser, AuditLog
 from internal.model.workflow import Workflow
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,10 @@ class AdminWorkflowService:
         if workflow is None:
             raise NotFoundException("工作流不存在")
         if status is not None:
+            # 系统内置工作流的状态即其可用性锚点：下发 draft/offline 等同于下架，
+            # 必须与 offline_workflow / delete / rollback 同受保护。
+            if getattr(workflow, "is_system", False) and status != workflow.status:
+                raise FailException(f"系统内置工作流禁止变更状态：{workflow.name}")
             workflow.status = status
         if task_keywords is not None:
             workflow.task_keywords = [str(k).strip() for k in task_keywords if isinstance(k, str) and str(k).strip()]
@@ -56,11 +61,13 @@ class AdminWorkflowService:
         workflow = self.session.query(Workflow).filter(Workflow.id == workflow_id).one_or_none()
         if workflow is None:
             raise NotFoundException("工作流不存在")
-        workflow.status = "offline"
+        if getattr(workflow, "is_system", False):
+            raise FailException(f"系统内置工作流禁止下架：{workflow.name}")
+        workflow.status = WorkflowStatus.OFFLINE.value
         self.session.commit()
 
     def batch_offline_workflows(self, workflow_ids: list[UUID]) -> dict[str, object]:
-        """批量下架工作流，返回成功/失败统计"""
+        """批量下架工作流，返回成功/失败统计（系统内置工作流逐条拒绝，不影响其余）"""
         succeeded: list[str] = []
         failed: list[dict[str, str]] = []
         for workflow_id in workflow_ids:
@@ -69,13 +76,55 @@ class AdminWorkflowService:
                 if workflow is None:
                     failed.append({"id": str(workflow_id), "reason": "工作流不存在"})
                     continue
-                workflow.status = "offline"
+                if getattr(workflow, "is_system", False):
+                    failed.append({"id": str(workflow_id), "reason": "系统内置工作流，禁止下架"})
+                    continue
+                workflow.status = WorkflowStatus.OFFLINE.value
                 succeeded.append(str(workflow_id))
             except Exception as e:
                 logger.warning("批量下架工作流失败: workflow_id=%s, error=%s", workflow_id, e)
                 failed.append({"id": str(workflow_id), "reason": str(e)})
         self.session.commit()
         return {"succeeded": succeeded, "failed": failed}
+
+    def set_system_protection(
+        self,
+        workflow_id: UUID,
+        enabled: bool,
+        *,
+        admin_user_id,
+        reason: str,
+    ) -> dict[str, object]:
+        """解除/恢复系统内置工作流保护（唯一绕行口，必须写审计）。
+
+        与 app 同设计：不做界面按钮，要求「超级管理员 + 必填原因 + 审计」。
+        """
+        normalized_reason = str(reason or "").strip()
+        if not normalized_reason:
+            raise FailException("解除/恢复系统保护必须填写原因（将写入审计日志）")
+        workflow = self.session.query(Workflow).filter(Workflow.id == workflow_id).one_or_none()
+        if workflow is None:
+            raise NotFoundException("工作流不存在")
+        before = bool(getattr(workflow, "is_system", False))
+        after = bool(enabled)
+        if before == after:
+            return self._serialize_workflow(workflow)
+
+        workflow.is_system = after
+        self.session.add(AuditLog(
+            admin_user_id=admin_user_id,
+            action="workflow.system_protection.disable" if not after else "workflow.system_protection.enable",
+            resource_type="workflow",
+            resource_id=str(workflow.id),
+            before_data={"is_system": before},
+            after_data={"is_system": after, "reason": normalized_reason, "workflow_name": workflow.name},
+        ))
+        self.session.commit()
+        logger.info(
+            "系统内置工作流保护变更 workflow=%s(%s) %s->%s by=%s reason=%s",
+            workflow.id, workflow.name, before, after, admin_user_id, normalized_reason,
+        )
+        return self._serialize_workflow(workflow)
 
     def _resolve_creator_name(self, created_by_admin) -> str:
         """根据创建管理员 id 解析展示名（平台级资源归属显示为创建者）"""
@@ -95,6 +144,7 @@ class AdminWorkflowService:
             "description": workflow.description,
             "status": workflow.status,
             "task_keywords": list(getattr(workflow, "task_keywords", None) or []),
+            "is_system": bool(getattr(workflow, "is_system", False)),
             "creator_name": self._resolve_creator_name(workflow.created_by_admin),
             "created_at": datetime_to_timestamp(workflow.created_at),
             "updated_at": datetime_to_timestamp(workflow.updated_at),
