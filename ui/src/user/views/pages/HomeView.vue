@@ -18,7 +18,7 @@ import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { getActivePinia } from 'pinia'
 import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
 import { useGetConversationName } from '@/shared/hooks/use-conversation'
-import { getConversationCredits } from '@/shared/services/conversation'
+import { getConversationCredits, submitMessageFeedback } from '@/shared/services/conversation'
 import {
   useAssistantAgentChat,
   useGetAssistantAgentCapabilities,
@@ -1560,8 +1560,30 @@ const handleClearConversation = async () => {
   }
 }
 
-const handleThumbsDown = () => {
-  Message.info('感谢您的反馈')
+// 消息反馈：沿用原 emoji 按钮的位置（消息下方左侧）与视觉，接真实反馈接口。
+// 不直接改 Agent 配置：负反馈把该条 episode 优先标为 unresolved 并进入离线归因。
+const feedbackByMessage = ref<Record<string, 'positive' | 'negative'>>({})
+const feedbackSubmitting = ref(false)
+
+const handleMessageFeedback = async (
+  item: any,
+  rating: 'positive' | 'negative',
+) => {
+  const messageId = String(item?.id || '').trim()
+  const conversationId = String(
+    item?.conversation_id || selectedConversationId.value || '',
+  ).trim()
+  if (!messageId || !conversationId || feedbackSubmitting.value) return
+  feedbackSubmitting.value = true
+  try {
+    await submitMessageFeedback(conversationId, messageId, rating)
+    feedbackByMessage.value = { ...feedbackByMessage.value, [messageId]: rating }
+    Message.success(t('chat.messages.feedbackThanks'))
+  } catch {
+    Message.error(t('chat.messages.feedbackFailed'))
+  } finally {
+    feedbackSubmitting.value = false
+  }
 }
 
 // 点击推荐 Agent：以该 Agent 的名称作为提问提交，复用现有对话链路
@@ -1939,8 +1961,7 @@ onUnmounted(() => {
                 :invoke_from="item.invoke_from"
               />
             </div>
-            <ai-message
-              :message_id="item.id"
+            <ai-message              :message_id="item.id"
               :conversation_id="item.conversation_id || ''"
               :invoke_from="item.invoke_from"
               :enable_text_to_speech="true"
@@ -1972,9 +1993,29 @@ onUnmounted(() => {
             >
               <button
                 type="button"
-                class="flex h-8 w-8 items-center justify-center rounded-full text-lg text-subtle transition-all hover:bg-surface-2 hover:text-muted hover:scale-110"
-                title="反馈"
-                @click="handleThumbsDown()"
+                class="flex h-8 w-8 items-center justify-center rounded-full text-lg transition-all hover:bg-surface-2 hover:scale-110"
+                :class="
+                  feedbackByMessage[item.id] === 'positive'
+                    ? 'bg-surface-2 text-muted'
+                    : 'text-subtle hover:text-muted'
+                "
+                :title="t('chat.messages.feedbackHelpful')"
+                :aria-label="t('chat.messages.feedbackHelpful')"
+                @click="handleMessageFeedback(item, 'positive')"
+              >
+                👍
+              </button>
+              <button
+                type="button"
+                class="flex h-8 w-8 items-center justify-center rounded-full text-lg transition-all hover:bg-surface-2 hover:scale-110"
+                :class="
+                  feedbackByMessage[item.id] === 'negative'
+                    ? 'bg-surface-2 text-muted'
+                    : 'text-subtle hover:text-muted'
+                "
+                :title="t('chat.messages.feedbackNotHelpful')"
+                :aria-label="t('chat.messages.feedbackNotHelpful')"
+                @click="handleMessageFeedback(item, 'negative')"
               >
                 👎
               </button>

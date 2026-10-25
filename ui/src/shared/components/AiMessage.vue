@@ -21,9 +21,7 @@ import { useArtifactBackfillStore } from '@/shared/stores/artifact-backfill'
 import { privacyEnabled } from '@/shared/stores/privacy'
 import { containsSensitiveText, maskSensitiveText } from '@/shared/utils/sensitive-text'
 import PrivacyPinDialog from '@/shared/components/PrivacyPinDialog.vue'
-import AppButton from '@/shared/components/AppButton.vue'
 import { openWorkbench } from '@/shared/views/workbench'
-import { submitMessageFeedback } from '@/shared/services/conversation'
 
 /** 产物卡片「预览」：打开右侧工作台「文件」作业面（统一预览组件，按扩展名分派） */
 const openArtifactPreview = (part: { name?: string; url?: string; extension?: string }) => {
@@ -350,47 +348,6 @@ const handleCopyAnswer = async () => {
   Message.success(t('chat.messages.aiCopied'))
 }
 
-// ── 消息反馈（点赞/点踩）────────────────────────────────────────
-// 点踩即刻上报（低摩擦），原因 chips 可选补充；不直接改 Agent 配置，
-// 只把该条 episode 优先标为 unresolved 并进入离线归因。
-const feedbackRating = ref<'positive' | 'negative' | ''>('')
-const feedbackReason = ref('')
-const feedbackSubmitting = ref(false)
-const showFeedbackReasons = ref(false)
-const feedbackReasons = ['incorrect', 'incomplete', 'misunderstood', 'slow', 'other'] as const
-const canFeedback = computed(
-  () => Boolean(!props.loading && props.message_id && props.conversation_id),
-)
-
-const submitFeedback = async (rating: 'positive' | 'negative', reason = '') => {
-  if (!canFeedback.value || feedbackSubmitting.value) return
-  feedbackSubmitting.value = true
-  try {
-    await submitMessageFeedback(props.conversation_id, props.message_id, rating, reason)
-    feedbackRating.value = rating
-    feedbackReason.value = reason
-    if (rating === 'positive') {
-      showFeedbackReasons.value = false
-      Message.success(t('chat.messages.feedbackThanks'))
-    } else {
-      showFeedbackReasons.value = true
-    }
-  } catch {
-    Message.error(t('chat.messages.feedbackFailed'))
-  } finally {
-    feedbackSubmitting.value = false
-  }
-}
-
-const selectFeedbackReason = async (reason: string) => {
-  feedbackReason.value = reason
-  // 注意：submitFeedback 的 negative 分支会重新展开原因面板（点击踩的首次流程），
-  // 这里必须在提交完成后再收起，否则选完原因面板又弹回来。
-  await submitFeedback('negative', reason)
-  showFeedbackReasons.value = false
-  Message.success(t('chat.messages.feedbackThanks'))
-}
-
 const handleMarkdownClick = async (event: MouseEvent) => {
   await handleMarkdownCopyClick(event, { successMessage: t('chat.messages.codeCopied') })
 }
@@ -568,33 +525,6 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               :class="actionIconClass"
               @click="handleCopyAnswer"
             />
-            <!-- 反馈入口必须常驻可见：历史实现沿用复制按钮的 actionIconClass
-                 （opacity-0 + pointer-events-none，仅 hover 可见），用户根本发现不了，
-                 也无法用键盘/触屏触达。 -->
-            <AppButton
-              v-if="canFeedback"
-              variant="text"
-              size="mini"
-              icon-only
-              :status="feedbackRating === 'positive' ? 'success' : 'normal'"
-              :title="t('chat.messages.feedbackHelpful')"
-              :aria-label="t('chat.messages.feedbackHelpful')"
-              @click="submitFeedback('positive')"
-            >
-              <icon-thumb-up />
-            </AppButton>
-            <AppButton
-              v-if="canFeedback"
-              variant="text"
-              size="mini"
-              icon-only
-              :status="feedbackRating === 'negative' ? 'danger' : 'normal'"
-              :title="t('chat.messages.feedbackNotHelpful')"
-              :aria-label="t('chat.messages.feedbackNotHelpful')"
-              @click="submitFeedback('negative')"
-            >
-              <icon-thumb-down />
-            </AppButton>
             <template v-if="shouldRenderAudioAction">
               <template v-if="isCurrentLoading">
                 <icon-loading class="text-brand-text" />
@@ -613,21 +543,6 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               </template>
             </template>
           </div>
-        </div>
-        <div
-          v-if="showFeedbackReasons"
-          class="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500"
-        >
-          <span>{{ t('chat.messages.feedbackReasonPrompt') }}</span>
-          <a-tag
-            v-for="reason in feedbackReasons"
-            :key="reason"
-            checkable
-            :checked="feedbackReason === reason"
-            @check="selectFeedbackReason(reason)"
-          >
-            {{ t(`chat.messages.feedbackReasons.${reason}`) }}
-          </a-tag>
         </div>
       </div>
       <!-- 建议问题列表 -->
