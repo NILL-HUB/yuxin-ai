@@ -238,11 +238,7 @@ def test_evolve_blocks_when_quality_gate_fails(monkeypatch):
 
     monkeypatch.setattr(
         "internal.service.quality_insight_service.QualityInsightService.agent_health",
-        lambda _self, **_kwargs: {
-            "low_sample": False,
-            "resolution_rate": 0.1,
-            "unresolved_rate": 0.6,
-        },
+        lambda _self, **_kwargs: {"low_sample": False, "degraded": True},
     )
     monkeypatch.setattr(
         AppService, "_audit_agent_evolution", staticmethod(lambda *_a, **_k: None)
@@ -266,7 +262,7 @@ def test_evolve_publishes_when_gate_passes(monkeypatch):
 
     monkeypatch.setattr(
         "internal.service.quality_insight_service.QualityInsightService.agent_health",
-        lambda _self, **_kwargs: {"low_sample": True, "resolution_rate": 1.0, "unresolved_rate": 0.0},
+        lambda _self, **_kwargs: {"low_sample": True, "degraded": False},
     )
     monkeypatch.setattr(
         service,

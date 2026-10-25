@@ -495,9 +495,7 @@ class AppService(BaseService):
             from internal.service.quality_insight_service import QualityInsightService
 
             health = QualityInsightService(self.db).agent_health(app_id=app_id)
-            if not health["low_sample"] and (
-                health["resolution_rate"] < 0.2 or health["unresolved_rate"] > 0.5
-            ):
+            if not health["low_sample"] and health.get("degraded"):
                 self._audit_agent_evolution(app_id, "blocked", health, actor_agent_id)
                 return {
                     "published": False,

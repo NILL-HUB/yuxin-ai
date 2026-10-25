@@ -239,10 +239,33 @@ class QualityInsightService(BaseService):
     def agent_health(self, *, app_id, days: int = 14) -> dict[str, Any]:
         """单个 Agent 的健康指标（免审批进化的质量门禁用）。
 
-        按 `task_episode.agent_ids` 统计「该 Agent 参与过的任务」；
-        样本不足（<20）时标记 low_sample，调用方保留门禁但不做拦截。
+        当前窗口与「前一个同长窗口」对比：解决率不得低于基线 -5pp、
+        未解决率不得高于基线 +5pp，否则 `degraded=True`（拒绝发布）。
+        任一窗口样本 <20 时 `low_sample=True`，调用方保留门禁但不拦截。
         """
-        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(int(days), 1))
+        window = max(int(days), 1)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        current_cutoff = now - timedelta(days=window)
+        baseline_cutoff = now - timedelta(days=window * 2)
+        current = self._episode_window_stats(app_id, current_cutoff, now)
+        baseline = self._episode_window_stats(app_id, baseline_cutoff, current_cutoff)
+        low_sample = current["total"] < 20 or baseline["total"] < 20
+        degraded = False
+        if not low_sample:
+            degraded = (
+                current["resolution_rate"] < baseline["resolution_rate"] - 0.05
+                or current["unresolved_rate"] > baseline["unresolved_rate"] + 0.05
+            )
+        return {
+            "app_id": str(app_id),
+            "window_days": window,
+            **current,
+            "baseline": baseline,
+            "low_sample": low_sample,
+            "degraded": degraded,
+        }
+
+    def _episode_window_stats(self, app_id, start, end) -> dict[str, Any]:
         row = (
             self.db.session.query(
                 func.count().label("total"),
@@ -254,14 +277,13 @@ class QualityInsightService(BaseService):
             )
             .filter(
                 TaskEpisode.agent_ids.contains([str(app_id)]),
-                TaskEpisode.created_at >= cutoff,
+                TaskEpisode.created_at >= start,
+                TaskEpisode.created_at < end,
             )
             .one()
         )
         total = int(row.total or 0)
         return {
-            "app_id": str(app_id),
-            "window_days": int(days),
             "total": total,
             "resolved": int(row.resolved or 0),
             "unresolved": int(row.unresolved or 0),
@@ -269,7 +291,6 @@ class QualityInsightService(BaseService):
             "resolution_rate": _rate(row.resolved, total),
             "unresolved_rate": _rate(row.unresolved, total),
             "tool_failure_rate": _rate(row.tool_failures, row.tool_calls),
-            "low_sample": total < 20,
         }
 
     def _serialize_episode(self, item: TaskEpisode) -> dict[str, Any]:

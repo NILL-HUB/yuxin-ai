@@ -115,6 +115,36 @@ def test_overview_handles_empty_dataset():
     assert result["negative_rate"] == 0.0
 
 
+def test_agent_health_compares_baseline_window():
+    current = SimpleNamespace(
+        total=30, resolved=21, unresolved=6, failed=3, tool_calls=60, tool_failures=3
+    )
+    baseline = SimpleNamespace(
+        total=30, resolved=27, unresolved=2, failed=1, tool_calls=50, tool_failures=2
+    )
+    service = _service([_StubQuery(one_value=current), _StubQuery(one_value=baseline)])
+
+    health = service.agent_health(app_id="a1", days=14)
+
+    assert health["low_sample"] is False
+    assert health["baseline"]["resolution_rate"] == 0.9
+    assert health["resolution_rate"] == 0.7
+    # 解决率跌 20pp，超过 5pp 阈值
+    assert health["degraded"] is True
+
+
+def test_agent_health_skips_gate_on_low_sample():
+    small = SimpleNamespace(
+        total=5, resolved=5, unresolved=0, failed=0, tool_calls=5, tool_failures=0
+    )
+    service = _service([_StubQuery(one_value=small), _StubQuery(one_value=small)])
+
+    health = service.agent_health(app_id="a1")
+
+    assert health["low_sample"] is True
+    assert health["degraded"] is False
+
+
 def test_distribution_rejects_unknown_dimension():
     service = _service([])
 
