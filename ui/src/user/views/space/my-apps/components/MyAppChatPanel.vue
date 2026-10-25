@@ -305,6 +305,7 @@ onMounted(() => {
           :app="props.app"
           :loading="loading"
           :text-to-speech-enable="false"
+          :conversation_id="conversationId"
           @select-suggested-question="handleSubmitQuestion"
         />
       </div>

@@ -38,6 +38,7 @@
         <ai-message
           :app="ASSISTANT_APP"
           :message_id="item.id"
+          :conversation_id="item.conversation_id || conversationId || ''"
           :invoke_from="item.invoke_from"
           :agent_thoughts="item.agent_thoughts || []"
           :answer="item.answer || ''"
@@ -47,6 +48,8 @@
           :latency="item.latency || 0"
           :total_token_count="item.total_token_count || 0"
           :loading="Boolean(item.loading)"
+          :show_feedback="feedbackKeyOf(item) === latestFeedbackKey"
+          :feedback="item.feedback || null"
           agent_thought_variant="inline"
           :agent_thought_default_visible="false"
           message_class=""
@@ -136,11 +139,23 @@ type DisplayMessage = {
   credits?: number
   loading?: boolean
   render_id?: string
+  conversation_id?: string
+  feedback?: { score?: number | null; comment?: string; reason?: string } | null
+  created_at?: number | string
 }
 
 const displayMessages = computed(() =>
   (messages.value as unknown as DisplayMessage[]).slice().reverse(),
 )
+
+// 评价卡片只保留最新一条（与首页同口径：消息可能没有 id，用 render_id/created_at 兜底）
+const feedbackKeyOf = (item: DisplayMessage) =>
+  String(item?.render_id || item?.id || item?.created_at || '')
+const latestFeedbackKey = computed(() => {
+  const first = messages.value[0] as unknown as DisplayMessage | undefined
+  if (!first || !first.answer) return ''
+  return feedbackKeyOf(first)
+})
 
 const scrollToBottom = async () => {
   await nextTick()
