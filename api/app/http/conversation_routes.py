@@ -34,16 +34,49 @@ def register_routes(quart_app):
 
     @quart_app.get("/conversations/recent")
     async def async_recent_conversations() -> Response:
-        """async 最近会话列表：async session 直查，不占用工作线程。"""
+        """async 最近会话列表：async session 直查，不占用工作线程。
+
+        分页：`page` / `page_size`（默认 1/20）；`limit` 为历史兼容参数，等价于
+        「只传 page_size 的第 1 页」，两者同时出现时以 `page_size` 为准。
+        """
         account, err = await _resolve_account()
         if err is not None:
             return err
 
-        raw_limit = request.args.get("limit") or 20
+        from internal.schema.conversation_schema import (
+            RECENT_MAX_SCAN,
+            RECENT_PAGE_SIZE_MAX,
+            normalize_pagination,
+        )
+
+        raw_page_size = request.args.get("page_size")
+        raw_limit = request.args.get("limit")
+
+        def _int_param(name: str, default: int) -> int:
+            raw = request.args.get(name)
+            if raw in (None, ""):
+                return default
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} 必须为整数")
+
         try:
-            limit = max(1, min(int(raw_limit), 1000))
-        except ValueError:
-            limit = 20
+            page = _int_param("page", 1)
+            if raw_page_size not in (None, ""):
+                page_size = _int_param("page_size", 20)
+            elif raw_limit not in (None, ""):
+                page_size = _int_param("limit", 20)
+            else:
+                page_size = 20
+            page, page_size = normalize_pagination(
+                page,
+                page_size,
+                max_page_size=RECENT_PAGE_SIZE_MAX,
+                max_offset=RECENT_MAX_SCAN,
+            )
+        except (TypeError, ValueError) as exc:
+            return _err("invalid_param", str(exc) or "分页参数非法", 400)
 
         # 注：这里曾把 env `ASSISTANT_AGENT_ID` 作为参数透传给 service —— 该参数
         # 在 service 内只用于"死富化"（组装器不消费），且生产 env 值是悬空 id。
@@ -52,12 +85,19 @@ def register_routes(quart_app):
         #
         # `device_id`（可选）：移动端「按执行位置分区」——`cloud` 仅云端会话；
         # 具体设备 id 仅该设备会话；不传保持既有混排（桌面端行为不变）。
+        service_kwargs = {}
+        device_scope = request.args.get("device_id") or None
+        if device_scope:
+            service_kwargs["device_scope"] = device_scope
+        # 多取到当前页末尾再切片：service 仍只接受 limit（单次扫描上限 1000），
+        # 避免为翻页在 service 内引入第二套 paginator。
         results = await _get_conversation_service().get_recent_conversations_async(
             account,
-            limit=limit,
-            device_scope=request.args.get("device_id") or None,
+            limit=page * page_size,
+            **service_kwargs,
         )
-        return _ok(results)
+        start = (page - 1) * page_size
+        return _ok(results[start:start + page_size])
 
     @quart_app.get("/conversations/placements")
     async def async_conversation_placements() -> Response:
@@ -128,26 +168,69 @@ def register_routes(quart_app):
 
     @quart_app.get("/conversations/<uuid:conversation_id>/messages")
     async def async_conversation_messages(conversation_id) -> Response:
-        """async 会话消息分页：async session 直查，不占用工作线程。"""
+        """async 会话消息分页：async session 直查，不占用工作线程。
+
+        游标：
+        - `created_at`：秒级时间戳，返回该时刻及更旧的消息（naive UTC 比较）；
+        - `last_id`：上一页最后一条消息 id，返回**早于**该消息（更旧）的历史消息，
+          按 (created_at, id) 双键 keyset 分页；与 `current_page` 同时传时先定位
+          游标再在其内部按页偏移。
+        """
         account, err = await _resolve_account()
         if err is not None:
             return err
 
-        try:
-            req = SimpleNamespace(
-                current_page=_field(int(request.args.get("current_page") or 1), 1),
-                page_size=_field(int(request.args.get("page_size") or 20), 20),
-                # 游标必须转 int：query 参数天生是字符串，"0" 为真值会让
-                # service 走 created_at 分支并以字符串调用 fromtimestamp 直接 500
-                # （表现为「打开任意历史会话的消息列表都打不开」）。
-                created_at=_field(int(request.args.get("created_at") or 0), 0),
-            )
-        except ValueError:
-            return _err("invalid_param", "current_page/page_size 必须为整数", 400)
+        from internal.schema.conversation_schema import (
+            MESSAGES_PAGE_SIZE_MAX,
+            GetConversationMessagesWithPageResp,
+            normalize_pagination,
+        )
 
-        from internal.exception import NotFoundException
-        from internal.schema.conversation_schema import GetConversationMessagesWithPageResp
-        from pkg.paginator import PageModel
+        raw_last_id = request.args.get("last_id")
+
+        def _int_param(name: str, default: int) -> int:
+            raw = request.args.get(name)
+            if raw in (None, ""):
+                return default
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} 必须为整数")
+
+        try:
+            # 游标必须转 int：query 参数天生是字符串，"0" 为真值会让
+            # service 走 created_at 分支并以字符串调用 fromtimestamp 直接 500
+            # （表现为「打开任意历史会话的消息列表都打不开」）。
+            current_page = _int_param("current_page", 1)
+            page_size = _int_param("page_size", 20)
+            created_at = _int_param("created_at", 0)
+            current_page, page_size = normalize_pagination(
+                current_page,
+                page_size,
+                default_page_size=20,
+                max_page_size=MESSAGES_PAGE_SIZE_MAX,
+            )
+            if created_at < 0:
+                raise ValueError("created_at 不能为负数")
+            last_id = None
+            if raw_last_id not in (None, ""):
+                from uuid import UUID
+
+                try:
+                    last_id = UUID(raw_last_id)
+                except (TypeError, ValueError):
+                    raise ValueError("last_id 必须为合法的消息 id")
+        except (TypeError, ValueError) as exc:
+            return _err("invalid_param", str(exc) or "分页参数非法", 400)
+
+        req = SimpleNamespace(
+            current_page=_field(current_page, 1),
+            page_size=_field(page_size, 20),
+            created_at=_field(created_at, 0),
+            last_id=_field(last_id),
+        )
+
+        from internal.exception import NotFoundException, ValidateErrorException
 
         try:
             messages, paginator = await _get_conversation_service().get_conversation_messages_with_page_async(
@@ -157,6 +240,8 @@ def register_routes(quart_app):
             )
         except NotFoundException:
             return _err("conversation_not_found", "该会话不存在或被删除", 404)
+        except ValidateErrorException as exc:
+            return _err("invalid_cursor", str(exc), 400)
 
         resp = GetConversationMessagesWithPageResp(many=True)
         data = {"list": resp.dump(messages), "paginator": asdict(paginator)}
@@ -286,9 +371,12 @@ def register_routes(quart_app):
             return err
 
         payload = await request.get_json(force=True) or {}
-        name = str(payload.get("name") or "").strip()
-        if not name:
-            return _err("invalid_param", "会话名称不能为空", 400)
+        from internal.schema.conversation_schema import validate_conversation_name
+
+        try:
+            name = validate_conversation_name(payload.get("name"))
+        except ValueError as exc:
+            return _err("invalid_param", str(exc), 400)
 
         await _to_thread(
             _get_conversation_service().update_conversation,

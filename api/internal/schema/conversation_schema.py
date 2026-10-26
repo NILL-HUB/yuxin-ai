@@ -1,11 +1,64 @@
+import unicodedata
+
 from wtforms import Form
 from marshmallow import Schema, fields, pre_dump
 from wtforms import IntegerField, StringField, BooleanField
-from wtforms.validators import Optional, NumberRange, DataRequired, Length
+from wtforms.validators import Optional, NumberRange, DataRequired, Length, ValidationError
 from internal.lib.helper import datetime_to_timestamp
 from internal.lib.helper import build_input_parts, build_output_payload
 from internal.model import Message
 from pkg.paginator import PaginatorReq
+
+
+# 会话名称/分页参数的唯一校验口径：路由、schema、service 均复用这里，
+# 避免「路由一套、schema 一套、service 又夹一次」的多套平行规则。
+CONVERSATION_NAME_MAX_LENGTH = 255
+MESSAGES_PAGE_SIZE_MAX = 50
+RECENT_PAGE_SIZE_MAX = 1000
+# 最近会话列表是「扫描消息后去重」的实现，深翻页成本高，限制单次扫描上限。
+RECENT_MAX_SCAN = 1000
+
+
+def validate_conversation_name(raw_name) -> str:
+    """校验并归一化会话名称：trim 后 1..255，拒绝控制字符。"""
+    name = str(raw_name or "").strip()
+    if not name:
+        raise ValueError("会话名称不能为空")
+    if len(name) > CONVERSATION_NAME_MAX_LENGTH:
+        raise ValueError(
+            f"会话名称长度不能超过{CONVERSATION_NAME_MAX_LENGTH}个字符"
+        )
+    if any(unicodedata.category(char) == "Cc" for char in name):
+        raise ValueError("会话名称不能包含控制字符")
+    return name
+
+
+def normalize_pagination(
+    current_page,
+    page_size,
+    *,
+    default_page_size: int = 20,
+    max_page_size: int = MESSAGES_PAGE_SIZE_MAX,
+    max_offset: int | None = None,
+) -> tuple[int, int]:
+    """统一分页参数口径：非法值（0/负数/非整数）报错，超上限夹取。
+
+    为什么非法值报错而不是静默改成默认值：历史实现里 page_size=0 被当成 20、
+    page_size=-5 被夹到 1，两端行为不一致且难以排查。现在统一由调用方返回 400。
+    """
+    try:
+        page = int(current_page) if current_page is not None else 1
+        size = int(page_size) if page_size is not None else default_page_size
+    except (TypeError, ValueError):
+        raise ValueError("分页参数必须为整数")
+    if page < 1:
+        raise ValueError("current_page 必须为大于 0 的整数")
+    if size < 1:
+        raise ValueError("page_size 必须为大于 0 的整数")
+    size = min(size, max_page_size)
+    if max_offset is not None and page * size > max_offset:
+        raise ValueError(f"分页范围过大，单次最多返回 {max_offset} 条")
+    return page, size
 
 
 class GetConversationMessagesWithPageReq(PaginatorReq):
@@ -14,6 +67,9 @@ class GetConversationMessagesWithPageReq(PaginatorReq):
         Optional(),
         NumberRange(min=0, message="created_at游标最小值为0")
     ])
+    # 历史消息游标：传上一页最后一条消息的 id，本页返回**早于**该消息（更旧）的
+    # 消息；服务端按 (created_at, id) 双键倒序做 keyset 分页，避免 offset 深翻页。
+    last_id = StringField("last_id", default="", validators=[Optional()])
 
 
 class GetConversationMessagesWithPageResp(Schema):
@@ -70,11 +126,18 @@ class GetConversationMessagesWithPageResp(Schema):
 
 
 class UpdateConversationNameReq(Form):
-    """更新会话名字请求结构体"""
+    """更新会话名字请求结构体（长度/控制字符口径见 validate_conversation_name）"""
     name = StringField("name", validators=[
         DataRequired(message="会话名字不能为空"),
-        Length(max=100, message="会话名字长度不能超过100个字符")
+        Length(max=CONVERSATION_NAME_MAX_LENGTH,
+               message=f"会话名字长度不能超过{CONVERSATION_NAME_MAX_LENGTH}个字符"),
     ])
+
+    def validate_name(self, field) -> None:
+        try:
+            validate_conversation_name(field.data)
+        except ValueError as exc:
+            raise ValidationError(str(exc))
 
 
 class UpdateConversationIsPinnedReq(Form):
@@ -113,6 +176,8 @@ class SearchConversationsResp(Schema):
     agent_name = fields.String(dump_default="")
     message_id = fields.UUID(dump_default="")
     is_active = fields.Boolean(dump_default=False)
+    # 置顶状态回显（前端列表/搜索需要据此展示置顶标记）
+    is_pinned = fields.Boolean(dump_default=False)
     latest_message_at = fields.Integer(dump_default=0)
     created_at = fields.Integer(dump_default=0)
     human_message = fields.String(dump_default="")

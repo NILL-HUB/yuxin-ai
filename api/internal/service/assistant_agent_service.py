@@ -32,6 +32,7 @@ from internal.core.agent.agents import (
 )
 from internal.core.agent.entities.agent_entity import AgentConfig
 from internal.core.agent.entities.queue_entity import QueueEvent
+from internal.core.agent.failure_utils import decorate_failure_frame
 from internal.core.agent.usage_utils import (
     charge_for_feature,
     extract_token_usage_from_stream,
@@ -685,7 +686,47 @@ class AssistantAgentService(BaseService):
                     ask_thought,
                 ])
 
-    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = ""):
+    @classmethod
+    def _is_stop_requested(
+        cls,
+        task_id: UUID,
+        cancel_token: CancelToken | None = None,
+    ) -> bool:
+        """检查任务是否收到停止请求（内存 token 优先，Redis 停止标志兜底跨进程）。
+
+        单一入口：直答流、后续需要细粒度中断流的执行路径都走这里，避免各处
+        各写一套「查 token / 查 Redis」的判断。
+        """
+        if cancel_token is not None and cancel_token.is_cancelled():
+            return True
+        try:
+            from app.http.module import injector
+            from internal.core.agent.agents.agent_queue_manager import (
+                AgentQueueManager,
+            )
+
+            redis = injector.get(Redis)
+            return bool(
+                redis.get(
+                    AgentQueueManager.generate_task_stopped_cache_key(task_id)
+                )
+            )
+        except Exception:
+            # 停止检查是尽力而为：Redis 不可用时不能反过来打断正常生成。
+            return False
+
+    @staticmethod
+    def _extract_frame_answer(frame: str) -> str:
+        """从 agent_message SSE 帧中提取增量 answer（用于实时累加已生成片段）。"""
+        if not frame.startswith(f"event: {QueueEvent.AGENT_MESSAGE.value}"):
+            return ""
+        try:
+            payload = json.loads(frame.split("data:", 1)[1].strip())
+            return str(payload.get("answer") or "")
+        except Exception:
+            return ""
+
+    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
 
         如果指挥官已给出 direct_answer 内容（routing_decision.task_plan_summary.direct_answer），
@@ -698,6 +739,8 @@ class AssistantAgentService(BaseService):
                 未传入时 DirectAnswerExecutor 走 get_feature_model() 自行解析（向后兼容）。
             tools: 知识库检索等工具（BaseTool 列表），direct_answer 阶段也能检索系统知识库。
             user_memory_text: 外层召回的长期记忆文本，注入 system prompt 使简单问答不失忆。
+            cancel_token: 用户点击「停止」时由 stop_chat 取消；流式循环逐帧检查，
+                命中后立即停止继续输出（已生成片段保留并落库）。
         """
         from internal.entity.billing_metering_entity import BillingEventType
         from internal.service.billing_metering_service import BillingUsageAggregator
@@ -705,6 +748,7 @@ class AssistantAgentService(BaseService):
         from internal.service.executors.direct_answer_executor import DirectAnswerExecutor
         from internal.service.system_prompt_library_service import SystemPromptLibraryService
         from internal.core.billing.pricing_engine import PricingEngine
+        from internal.core.agent.failure_utils import decorate_failure_frame
         import time
 
         # 首次使用时把硬编码提示词 seed 到系统提示词库（幂等，管理员编辑不会被覆盖）
@@ -733,6 +777,9 @@ class AssistantAgentService(BaseService):
 
         final_answer = ""
         fallback_msg = ""
+        executor = None
+        stopped = False
+        token_usage = None
         try:
             executor = DirectAnswerExecutor(
                 language_model_service=self.language_model_service,
@@ -744,21 +791,67 @@ class AssistantAgentService(BaseService):
                 user_memory_text=user_memory_text,
                 image_urls=req.image_urls.data,
             )
-            # 真流式改造：直接 yield from executor.stream()，LLM 生成时即可逐 token yield
+            # 真流式改造：逐帧转发 executor.stream()，LLM 生成时即可逐 token yield
             # 绕过 coordinator.execute() 的同步收集，避免"等完整答案再假分块"的延迟
             # stream() 只负责 token 流（AGENT_MESSAGE），计费/AGENT_END 由本外层统一管理
             # 同时 stream() 会逐 chunk 提取推理过程（reasoning_content），
             # 从 LLM 开始思考时即流式发送 agent_thought 事件，思考框实时显示推理内容
-            yield from executor.stream(
+            #
+            # 停止生成：历史缺陷是只改 DB status，直答流仍会把整篇长文生成完。
+            # 现在每帧检查 stop 信号（内存 token 每帧查；Redis 标志 0.2s 节流查），
+            # 命中后关闭上游生成器，已 yield 的片段保留。
+            stream = executor.stream(
                 query=req.query.data,
                 history=None,
                 conversation_id=str(conversation.id),
                 message_id=str(message.id),
             )
+            partial_answer = ""
+            last_stop_check = time.monotonic()
+            try:
+                for frame in stream:
+                    now = time.monotonic()
+                    if cancel_token is not None and cancel_token.is_cancelled():
+                        stopped = True
+                    elif now - last_stop_check >= 0.2:
+                        last_stop_check = now
+                        stopped = self._is_stop_requested(message.id)
+                    if stopped:
+                        break
+                    partial_answer += self._extract_frame_answer(frame)
+                    if frame.startswith("event: error") or frame.startswith("event: timeout"):
+                        # 直答执行器把 str(exception) 直接放进 observation：这里统一
+                        # 脱敏为中文 + error_code，原始异常只写日志。
+                        frame = decorate_failure_frame(
+                            frame,
+                            error_code="direct_answer_failed",
+                            replace_observation=True,
+                        )
+                    yield frame
+            finally:
+                if stopped:
+                    close_stream = getattr(stream, "close", None)
+                    if callable(close_stream):
+                        try:
+                            close_stream()
+                        except Exception:
+                            logger.warning(
+                                "关闭 direct_answer 流失败（忽略）", exc_info=True
+                            )
 
-            # 流结束后从 executor 实例属性读取完整 answer 和 token_usage
-            final_answer = executor.last_answer or ""
-            token_usage = executor.last_token_usage
+            if stopped:
+                # 已生成片段保留：外层 finally 会把它写入 Message.answer。
+                final_answer = partial_answer
+                token_usage = None
+                logger.info(
+                    "direct_answer 已按停止请求中断: message_id=%s partial_chars=%d",
+                    message.id,
+                    len(partial_answer),
+                )
+            else:
+                # 流结束后从 executor 实例属性读取完整 answer 和 token_usage
+                final_answer = executor.last_answer or partial_answer
+                token_usage = executor.last_token_usage
 
             if token_usage:
                 # model_id 取 executor 返回的模型标识（token_usage/model 字段或 LLM 实例），
@@ -780,13 +873,14 @@ class AssistantAgentService(BaseService):
                 )
                 yield f"event: {BillingEventType.DELTA.value}\ndata:{json.dumps(billing_delta.to_sse())}\n\n"
 
-            if not final_answer:
+            if not final_answer and not stopped:
                 # LLM 调用失败或返回空回答时，发送兜底 AGENT_MESSAGE
-                # 避免用户看到空响应
+                # 避免用户看到空响应（用户主动停止时不追加兜底文本）
                 fallback_msg = "未获得有效回答，请稍后重试或换种方式提问。"
                 logger.warning("direct_answer 路径未获得有效回答")
                 yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': fallback_msg, 'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
 
+            # 停止后只保留「计费收尾 + AGENT_END」，不再写记忆/追加正文。
             billing_summary = billing_aggregator.summary()
             yield f"event: {BillingEventType.SUMMARY.value}\ndata:{json.dumps(billing_summary.to_sse())}\n\n"
             # 外层 aggregator 在 final() 时根据累计的 total_tokens 触发实际扣费（问题6修复）
@@ -799,12 +893,13 @@ class AssistantAgentService(BaseService):
             _total_latency = round(time.perf_counter() - _chat_started_at, 3) if _chat_started_at else 0
             yield f"event: {QueueEvent.AGENT_END.value}\ndata:{json.dumps({'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id), 'latency': _total_latency}, ensure_ascii=False)}\n\n"
 
-            # 对话后写入记忆（同步降级，不影响主流程）
-            answer_to_persist = final_answer or fallback_msg
-            yield from self._write_memory_from_conversation(
-                account, req.query.data, answer_to_persist, conversation.id, invoke_from,
-                str(message.id),
-            )
+            # 对话后写入记忆（同步降级，不影响主流程；用户停止时不写，避免把半截回答当事实）
+            if not stopped:
+                answer_to_persist = final_answer or fallback_msg
+                yield from self._write_memory_from_conversation(
+                    account, req.query.data, answer_to_persist, conversation.id, invoke_from,
+                    str(message.id),
+                )
         except Exception:
             logger.warning("direct_answer 真流式执行失败", exc_info=True)
             billing_cancelled = billing_aggregator.cancelled(pending_phases=["直接回答"])
@@ -821,6 +916,11 @@ class AssistantAgentService(BaseService):
                         self.update(msg, answer=answer_to_persist, latency=_persist_latency)
                 except Exception:
                     logger.warning("持久化 direct_answer 到 Message.answer 失败（finally）", exc_info=True)
+            # 正常/异常/断开都注销停止 token，避免 _active_cancel_tokens 累积
+            try:
+                self._cancel_active_token(message.id)
+            except Exception:
+                logger.warning("注销 direct_answer 停止 token 失败（忽略）", exc_info=True)
             # 将 executor 收集的 AgentThought（推理链等）挂到 message 上，
             # 供外层 _persist_assistant_thoughts 持久化，避免 reload 时思考内容丢失
             if executor is not None and executor.collected_thoughts:
@@ -986,7 +1086,8 @@ class AssistantAgentService(BaseService):
                             continue
                     except Exception:
                         pass
-                yield chunk
+                # 统一失败帧结构：error/timeout 帧补 error_code（observation 已中文化）
+                yield decorate_failure_frame(chunk)
 
             # 外层 aggregator 在 final() 时根据累计的 total_tokens 触发实际扣费（问题6修复）
             billing_aggregator.credit_service = self.credit_service
@@ -1140,7 +1241,8 @@ class AssistantAgentService(BaseService):
                             continue
                     except Exception:
                         pass
-                yield chunk
+                # 统一失败帧结构：error/timeout 帧补 error_code（observation 已中文化）
+                yield decorate_failure_frame(chunk)
 
             billing_aggregator.credit_service = self.credit_service
             billing_aggregator.account_id = account.id
@@ -2832,7 +2934,7 @@ class AssistantAgentService(BaseService):
                 )
                 return
             if execution_mode == "direct_answer":
-                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "")
+                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "", cancel_token=cancel_token)
                 # 与 single_agent 分支一致：从 message._collected_thoughts 读取流式期间
                 # 收集的 AgentThought（推理链/工具调用等），避免 reload 时思考内容丢失
                 collected_thoughts = getattr(message, '_collected_thoughts', None) or []
@@ -3474,7 +3576,11 @@ class AssistantAgentService(BaseService):
         account: Account,
         service: "AssistantAgentService | None" = None,
     ) -> None:
-        """根据传递的任务id+账号停止某次响应会话"""
+        """根据传递的任务id+账号停止某次响应会话。
+
+        任务不存在时抛 NotFoundException（HTTP 语义 404），而不是静默返回成功——
+        否则前端「停止」按钮对已结束/不存在的任务永远显示成功，掩盖真实语义。
+        """
         AgentQueueManager.set_stop_flag(
             task_id, InvokeFrom.ASSISTANT_AGENT.value, account.id
         )
@@ -3489,12 +3595,38 @@ class AssistantAgentService(BaseService):
         if service is not None:
             try:
                 message = service.get(Message, task_id)
-                if message is not None and message.created_by == account.id:
-                    if not (message.answer or "").strip():
-                        message.answer = _INTERRUPTED_ANSWER_MARKER
-                    if message.status != MessageStatus.STOP.value:
-                        message.status = MessageStatus.STOP.value
-                    service.db.session.commit()
+            except Exception:
+                logger.warning(
+                    "stop_chat 查询任务失败: task_id=%s", task_id, exc_info=True
+                )
+                message = None
+            if message is None:
+                # HTTP 调用方（用户点停止）需要明确的 404 语义；进程内/后台调用方
+                # （无请求上下文）保持幂等 no-op，避免内部「尽力停止」流程因任务
+                # 恰好结束而抛错。
+                from internal.context import has_request_context
+
+                if has_request_context():
+                    raise NotFoundException("该任务不存在或已结束，无需停止")
+                logger.warning(
+                    "stop_chat 任务不存在（非 HTTP 调用，按幂等处理）: task_id=%s",
+                    task_id,
+                )
+                return
+            if message.created_by != account.id:
+                # 不向调用方泄露他人消息是否存在：与历史行为一致，静默忽略。
+                logger.warning(
+                    "stop_chat 收到非本人任务，已忽略: task_id=%s account_id=%s",
+                    task_id,
+                    account.id,
+                )
+                return
+            try:
+                if not (message.answer or "").strip():
+                    message.answer = _INTERRUPTED_ANSWER_MARKER
+                if message.status != MessageStatus.STOP.value:
+                    message.status = MessageStatus.STOP.value
+                service.db.session.commit()
             except Exception:
                 logger.warning(
                     "stop_chat 写入打断上下文标记失败: task_id=%s",
@@ -3598,8 +3730,11 @@ class AssistantAgentService(BaseService):
         ]
 
         if req.created_at.data:
-            # 3. 将时间戳转换成 DateTime
-            created_at_datetime = datetime.fromtimestamp(req.created_at.data, UTC)
+            # 3. 将时间戳转换成 naive UTC（DB 列是 timestamp without time zone，
+            #    aware datetime 在 asyncpg 下比较会抛 offset-naive/aware 异常）
+            created_at_datetime = datetime.fromtimestamp(
+                req.created_at.data, UTC
+            ).replace(tzinfo=None)
             filters.append(Message.created_at <= created_at_datetime)
 
         # 4. 分页查询 ID 列表

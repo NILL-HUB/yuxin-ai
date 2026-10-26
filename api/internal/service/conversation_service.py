@@ -13,7 +13,7 @@ from injector import inject
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from internal.entity.assistant_agent_entity import ASSISTANT_AGENT_DISPLAY_NAME
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import selectinload
 from internal.entity.conversation_entity import (
     ConversationInfo,
@@ -44,7 +44,7 @@ from internal.model import (
 )
 from internal.model.billing import CreditTransaction
 from internal.schema.conversation_schema import GetConversationMessagesWithPageReq
-from internal.exception import NotFoundException
+from internal.exception import NotFoundException, ValidateErrorException
 from internal.service.system_prompt_library_service import SystemPromptLibraryService
 
 logger = logging.getLogger(__name__)
@@ -173,6 +173,79 @@ class ConversationService(BaseService):
             normalized_ids.append(item)
 
         return [item for item in normalized_ids if item is not None]
+
+    @staticmethod
+    def _request_field(req: Any, name: str, default: Any = None) -> Any:
+        """读取请求字段值：兼容 WTForms 字段（.data）与 SimpleNamespace。"""
+        value = getattr(req, name, default)
+        return getattr(value, "data", value)
+
+    @classmethod
+    def _normalize_page_request(
+        cls,
+        req: Any,
+        *,
+        default_page_size: int = 20,
+        max_page_size: int = 50,
+    ) -> tuple[int, int]:
+        """统一分页口径（与路由共用 `normalize_pagination`）。"""
+        from internal.schema.conversation_schema import normalize_pagination
+
+        try:
+            return normalize_pagination(
+                cls._request_field(req, "current_page", 1),
+                cls._request_field(req, "page_size", default_page_size),
+                default_page_size=default_page_size,
+                max_page_size=max_page_size,
+            )
+        except ValueError as exc:
+            raise ValidateErrorException(str(exc))
+
+    @staticmethod
+    def _normalize_created_at_cursor(value: Any) -> datetime:
+        """把秒级时间戳转成 **naive UTC**（与 message.created_at 列类型一致）。
+
+        历史缺陷：`datetime.fromtimestamp(ts, UTC)` 产出 aware datetime，asyncpg
+        与 `timestamp without time zone` 比较会抛
+        `can't subtract offset-naive and offset-aware datetimes` → 游标分页必 500。
+        """
+        try:
+            timestamp = int(value)
+        except (TypeError, ValueError):
+            raise ValidateErrorException("created_at 必须为整数时间戳")
+        if timestamp < 0:
+            raise ValidateErrorException("created_at 不能为负数")
+        try:
+            return datetime.fromtimestamp(timestamp, UTC).replace(tzinfo=None)
+        except (OverflowError, OSError, ValueError):
+            raise ValidateErrorException("created_at 时间戳超出支持范围")
+
+    @staticmethod
+    def _normalize_last_id(value: Any) -> UUID | None:
+        """解析消息游标 id；空值表示未传游标。"""
+        if value in (None, ""):
+            return None
+        if isinstance(value, UUID):
+            return value
+        try:
+            return UUID(str(value))
+        except (TypeError, ValueError):
+            raise ValidateErrorException("last_id 必须为合法的消息 id")
+
+    @staticmethod
+    def _last_id_filter(last_id: UUID, cursor_created_at: datetime):
+        """keyset 游标：返回**早于** last_id 所指消息的历史消息。
+
+        方向固定为「更旧」（与倒序列表一致）：先比 created_at，再以 id 做同秒兜底，
+        避免同秒多条消息在翻页时重复或遗漏。
+        """
+        return or_(
+            Message.created_at < cursor_created_at,
+            and_(
+                Message.created_at == cursor_created_at,
+                Message.id < last_id,
+            ),
+        )
 
     @classmethod
     def _normalize_conversation_name_query(cls, query: str) -> str:
@@ -929,6 +1002,8 @@ class ConversationService(BaseService):
                     "agent_name": agent_name,
                     "message_id": str(message.id),
                     "is_active": is_active,
+                    # 置顶回显（会话列表需要渲染置顶标记；DB 列为 NOT NULL）
+                    "is_pinned": bool(getattr(conversation, "is_pinned", False)),
                     # 是否正在执行（移动端会话列表的「运行中」徽标）
                     "is_running": str(conversation.id) in (running_ids or set()),
                     # 执行位置标识（移动端对话页给每条会话标「云端/设备」）
@@ -1360,8 +1435,13 @@ class ConversationService(BaseService):
         # 1.获取会话并校验权限
         conversation = self.get_conversation(conversation_id, account)
 
-        # 2.构建分页器并设置过滤条件
+        # 2.构建分页器并设置过滤条件（分页口径与 async/路由统一）
+        current_page, page_size = self._normalize_page_request(
+            req, default_page_size=20, max_page_size=50
+        )
         paginator = Paginator(db=self.db, req=req)
+        paginator.current_page = current_page
+        paginator.page_size = page_size
         filters = [
             Message.conversation_id == conversation_id,
             Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
@@ -1369,9 +1449,28 @@ class ConversationService(BaseService):
             Message.is_deleted == False,
         ]
 
-        if req.created_at.data:
-            created_at_datetime = datetime.fromtimestamp(req.created_at.data, UTC)
-            filters.append(Message.created_at <= created_at_datetime)
+        created_at_value = self._request_field(req, "created_at", 0)
+        if created_at_value:
+            # 必须用 naive UTC：DB 列是 timestamp without time zone，
+            # aware datetime 在 asyncpg 下比较会直接抛异常。
+            filters.append(
+                Message.created_at <= self._normalize_created_at_cursor(created_at_value)
+            )
+
+        last_id = self._normalize_last_id(self._request_field(req, "last_id", None))
+        if last_id is not None:
+            cursor_created_at = (
+                self.db.session.query(Message.created_at)
+                .filter(
+                    Message.id == last_id,
+                    Message.conversation_id == conversation_id,
+                    Message.is_deleted == False,
+                )
+                .scalar()
+            )
+            if cursor_created_at is None:
+                raise ValidateErrorException("消息游标不存在，请刷新会话后重试")
+            filters.append(self._last_id_filter(last_id, cursor_created_at))
 
         # 3.先分页查询ID列表
         paginated_ids = paginator.paginate(
@@ -1420,8 +1519,9 @@ class ConversationService(BaseService):
                 account,
             )
 
-        current_page = max(1, req.current_page.data or 1)
-        page_size = max(1, min(req.page_size.data or 20, 50))
+        current_page, page_size = self._normalize_page_request(
+            req, default_page_size=20, max_page_size=50
+        )
 
         async with session as session:
             # 1.获取会话并校验权限
@@ -1444,9 +1544,27 @@ class ConversationService(BaseService):
                 Message.answer != "",
                 Message.is_deleted == False,
             ]
-            if req.created_at.data:
-                created_at_datetime = datetime.fromtimestamp(req.created_at.data, UTC)
-                filters.append(Message.created_at <= created_at_datetime)
+            created_at_value = self._request_field(req, "created_at", 0)
+            if created_at_value:
+                filters.append(
+                    Message.created_at
+                    <= self._normalize_created_at_cursor(created_at_value)
+                )
+
+            last_id = self._normalize_last_id(
+                self._request_field(req, "last_id", None)
+            )
+            if last_id is not None:
+                cursor_created_at = await session.scalar(
+                    select(Message.created_at).where(
+                        Message.id == last_id,
+                        Message.conversation_id == conversation_id,
+                        Message.is_deleted == False,
+                    )
+                )
+                if cursor_created_at is None:
+                    raise ValidateErrorException("消息游标不存在，请刷新会话后重试")
+                filters.append(self._last_id_filter(last_id, cursor_created_at))
 
             # 3.查询总数
             total = (
@@ -1815,6 +1933,7 @@ class ConversationService(BaseService):
                     "agent_name": agent_name,
                     "message_id": str(preview_message.id) if preview_message and preview_message.id else "",
                     "is_active": is_active,
+                    "is_pinned": bool(getattr(conversation, "is_pinned", False)),
                     "human_message": matched_message_entry["human_message"] if matched_message_entry else "",
                     "ai_message": matched_message_entry["ai_message"] if matched_message_entry else "",
                     "matched_fields": matched_fields,
