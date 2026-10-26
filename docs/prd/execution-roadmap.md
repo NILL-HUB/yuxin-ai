@@ -353,7 +353,7 @@ P3c-4 边界的四项收口：记忆 GDPR 删除入口、Agent 预算闸门、�
 | 预算写路径（schema + service 校验 + 路由透传） | `admin_agent_schema.py`、`admin_agent_service.py`（`_validate_budget_config`）、`admin_routes_7.py` |
 | 预算用量 API | `GET /admin/agents/<id>/budget/usage` |
 | 定时任务 admin_agent 通道 | 迁移 `f3e4d5c6b7a8`（`schedule_task` + `admin_agent_id`）、`schedule_task_service`（`task_type='admin_agent_execution'`）、`schedule_execution_service`（admin 分支 → `AdminAgentExecutionService.run`） |
-| 定时任务路由 | `POST/GET /admin/agents/<id>/schedules`、`DELETE .../schedules/<task_id>` |
+| 定时任务路由 | `GET/POST /admin/schedule-tasks`（`agent_id` 过滤 / `admin_agent_id` 绑定）、`PUT`/`DELETE /admin/schedule-tasks/<task_id>`、`POST .../enable`；`/admin/agents/<id>/schedules` 系列**不存在**（2026-10-27 核实） |
 | admin 记忆读 API | `api/internal/service/memory/admin_memory_read.py` + `GET /admin/agents/<id>/memory/stats|list` |
 | 管理端前端（列表/编辑/对话/记忆面板/定时/用量） | `ui/src/admin/views/agents/{ListView,ChatView}.vue`、`ui/src/shared/services/admin-agents.ts`、路由 `admin/agents*`、侧边栏入口 |
 | API 契约 | [admin-agents-api.md §7–§9](../api/admin-agents-api.md) |
@@ -363,7 +363,10 @@ P3c-4 边界的四项收口：记忆 GDPR 删除入口、Agent 预算闸门、�
   **Redis 不可用 → fail-open**（放行 + 记日志），不阻断既有行为；超限记审计 `BUDGET_REJECTED`。
 - 定时任务 admin_agent 通道：任务绑定 `admin_agent_id`（`owner_type='admin'`），执行按
   `input_params` 的 `{board, action, payload}` 调 `AdminAgentExecutionService.run`，结果落
-  `schedule_task_run`，审计沿用 `actor_type=agent`。
+  `schedule_task_run`，审计沿用 `actor_type=agent`。**2026-10-27 现状**：服务层默认已改为
+  `task_type='admin_agent_chat'`（带记忆对话链），仅 `create_task(admin_agent_chat=False)`
+  才走单动作 `admin_agent_execution`；`POST /admin/schedule-tasks` 不读取该参数，传
+  `admin_agent_id` 时统一创建 `admin_agent_chat`。
 - GDPR 删除路由收**主体分解字段**（`subject_type` / `subject_id` / `agent_id`），服务端构造
   `MemoryOwnerKey`，杜绝客户端伪造裸 key。
 - 用户态逐字节等价保持：`schedule_task_schema` 序列化用 `getattr` 兼容缺失属性对象，

@@ -1836,6 +1836,25 @@ class PolicyRouter:
 ```
 ### 9.2 记忆治理
 
+> **实现状态（2026-10-27 以代码为准）**：仓库真实实现是 `api/internal/service/memory/memory_governor.py`
+> 的 `MemoryGovernor`（同步 SQLAlchemy + 同步 Neo4j driver），不是下方设计期伪代码（`AsyncDriver`、
+> `mem_xxx` id、清空 embedding 等写法均与现状不符，仅作设计参考）。
+>
+> 真实契约：
+>
+> | 方法 | 行为 |
+> | --- | --- |
+> | `soft_delete_memory(memory_id, owner_key, retention_days=None, agent_id=None)` | 回收站快照（失败抛 `MemoryRecycleBinError`）→ Neo4j `is_active=false`/`deleted_at`（`MemoryOwnerKey` 谓词约束）→ `user_memory.status='deleted'`（**保留向量行**）→ Redis 清缓存 → 派生画像重同步 |
+> | `hard_delete_memory(memory_id, owner_key)` | Neo4j `DETACH DELETE` → 删除 pgvector 行 → 清理回收站 pending 条目 → Redis 清缓存 → 派生画像重同步 |
+> | `edit_memory(memory_id, owner_key, new_content)` | 校验 active 且属主 → 新 UUID 节点复制业务属性 → 旧节点 `is_active=false`/`status='superseded'`/`SUPERSEDED_BY` → 重建 pgvector 投影（先建新后删旧）→ Redis + 画像重同步；返回新节点 id |
+> | `gdpr_delete(owner_key)` | 按主体级联删除（Neo4j / pgvector / Redis），审计 `GDPR_DELETE` |
+>
+> 回收站恢复（`recycle_bin_handlers.restore_memory`）按 `snapshot.main.embedding_node_id`（图节点 id）
+> 翻转 `is_active=true` 并清 `deleted_at`/`t_invalidated_at`；`user_memory` 行仍在则 `status='active'`，
+> 缺失则按快照重建。**禁止用 `main.id`（user_memory.id）匹配图节点**（历史 P1 缺陷）。
+
+以下为设计期参考实现（非仓库现状）：
+
 ```python
 from __future__ import annotations
 import logging
@@ -1938,7 +1957,7 @@ class MemoryGovernor:
     async def soft_delete_memory(self, memory_id: str, user_id: str) -> bool:
         """
         软删除单条记忆 — 节点保留可恢复。
-        操作: 设置 is_active=false + pgvector 清空 embedding + Redis 清缓存。
+        操作: 设置 is_active=false + user_memory.status='deleted'（保留向量）+ Redis 清缓存。
         Args: memory_id: 记忆 ID。 user_id: 用户 ID（权限校验）。
         Returns:
         是否成功删除。
@@ -1955,8 +1974,8 @@ class MemoryGovernor:
             soft_delete_cypher = """ MATCH (n:MemoryNode {id: $mid}) SET n.is_active = false, n.deleted_at = datetime() """
             async with self._neo4j.session() as session:
                 await session.run(soft_delete_cypher, mid=memory_id)
-                # pgvector 清空 embedding + Redis 清缓存（需在调用方处理）
-                # pgvector: UPDATE user_memory SET embedding = NULL WHERE memory_id = :mid
+                # user_memory.status='deleted'（保留向量行）+ Redis 清缓存（需在调用方处理）
+                # pgvector: UPDATE user_memory SET status = 'deleted' WHERE embedding_node_id = :mid
                 await self._log_audit(action="SOFT_DELETE_MEMORY", user_id=user_id, memory_id=memory_id)
                 return True
 
@@ -2037,9 +2056,9 @@ class MemoryGovernor:
 | GET | /memory/graph/{user_id} | 获取记忆图谱数据（用于可视化） | 无（旧系统无图谱） |
 | GET | /memory/graph/{user_id}/cluster/{type} | 获取某聚类的子图 | 无 |
 | GET | /memory/{memory_id} | 获取单条记忆详情 | /user/memory/{id} (GET) |
-| POST | /memory/{memory_id}/edit | 编辑记忆内容（创建新节点+旧节点失效） | /user/memory/{id} (POST update) |
-| POST | /memory/{memory_id}/soft-delete | 软删除记忆 | /user/memory/{id} (DELETE) |
-| POST | /memory/{memory_id}/hard-delete | 彻底删除记忆 | 无（旧系统只有硬删除） |
+| POST | /memory/{memory_id}/edit | 编辑记忆内容：新建 UUID 节点 + 旧节点 `is_active=false`/`status='superseded'`，并重建 pgvector 投影；返回 `new_memory_id` | /user/memory/{id} (POST update) |
+| POST | /memory/{memory_id}/soft-delete | 软删除：回收站快照 + `is_active=false` + `user_memory.status='deleted'`（保留向量）；回收站失败返回 500 `recycle_bin_error` | /user/memory/{id} (DELETE) |
+| POST | /memory/{memory_id}/hard-delete | 彻底删除：`DETACH DELETE` + 删向量行 + 清理回收站 pending；不可恢复 | 无（旧系统只有硬删除） |
 | POST | /memory/{memory_id}/decay | 手动降低权重 | 无 |
 | GET | /memory/skills/{user_id} | 获取涌现技能列表 | 无 |
 | GET | /memory/health | 健康检查 | 无 |

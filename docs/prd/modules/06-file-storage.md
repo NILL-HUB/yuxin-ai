@@ -173,15 +173,16 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
 
 - **存储路径**：`{LOCAL_STORAGE_ROOT}/{year}/{month:02d}/{day:02d}/[folder/]{uuid}.{ext}`
 - **默认根目录**：`storage/uploads`（容器内 `/app/api/storage/uploads`）
-- **HTTP 访问**：Flask 路由 `/storage/local/<path:key>` 提供文件下载
-- **URL 格式**：`{LOCAL_STORAGE_BASE_URL}/storage/local/{key}`（默认相对路径）
-- **依赖**：无外部 SDK，仅使用标准库 `os`/`shutil`
+- **HTTP 访问**：Quart 路由 `GET /storage/local/<path:key>` 提供文件下载
+- **URL 格式**：`{LOCAL_STORAGE_BASE_URL}/storage/local/{key}?exp=<unix秒>&sig=<HMAC-SHA256>`（未配置 base_url 时为相对路径 `/storage/local/{key}`）
+- **URL 签名（2026-10-27）**：`get_file_url` 生成**短时签名 URL**；签名内容为 `"{规范化 key}\n{exp}"`，密钥取 `LOCAL_STORAGE_URL_SECRET`，未配置时复用 `JWT_SECRET_KEY`，两者都缺失则 **fail-closed 抛错**（不暴露可猜签名）。有效期 `LOCAL_STORAGE_URL_EXPIRE_SECONDS`（默认 3600，最小 60）。路由校验顺序：`sig` 格式（64 位 hex）→ 过期 → `hmac.compare_digest`；裸 URL / 过期 / 篡改一律 **403**（不再匿名可读）。`<img>/<video>` 可直接用该 URL，签名在 query 中。
+- **依赖**：无外部 SDK，仅使用标准库 `os`/`shutil`/`hmac`
 - **适用场景**：开发/测试环境、单机部署、CI/CD 流水线
 
 安全考虑：
 - 路径穿越防护：拒绝包含 `..` 的 key
 - 文件存在性校验：不存在返回 404
-- 生产环境建议通过 Nginx 直接代理 `/storage/local/` 到本地目录，避免走 Flask
+- 生产环境建议通过 Nginx 直接代理 `/storage/local/` 到本地目录，避免走 API；但**不得**绕过 `exp/sig` 校验（否则等于关闭签名保护）
 
 #### 17.5.2 CosService（腾讯云 COS）
 
@@ -189,7 +190,8 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
 
 - **SDK**：`cos_python_sdk_v5==1.9.36`
 - **存储路径**：`{year}/{month:02d}/{day:02d}/[folder/]{uuid}.{ext}`
-- **URL 格式**：`{COS_DOMAIN}/{key}`（默认匿名可访问）
+- **URL 格式**：默认返回**短时预签名 URL**（`COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS`，默认 3600 秒；显式设为 0 才返回裸 `{COS_DOMAIN}/{key}`）。预签名失败（凭证缺失/非法）时回退匿名 URL，并**只告警一次**（含堆栈）；此时是否仍可匿名读取取决于 bucket ACL，**必须**把 bucket 设为私有读才算真正收口。
+- **上传校验**：`upload_file` 经 `read_upload_file_content(file)` 统一校验——**空文件拒绝**，超过 `MAX_UPLOAD_FILE_BYTES = 15MB` 拒绝（与 nginx `client_max_body_size 15M` 对齐）。该函数是 Cos/Local 共用的单一入口。
 - **特性**：内置重试机制（`COS_UPLOAD_MAX_ATTEMPTS`）、幂等上传、预签名 URL
 - **classmethod 分发**：`get_file_url` 和 `upload_bytes_without_record` 按激活后端分发（`_load_active_backend()`，`storage_config` 激活记录优先、env 兜底），兼容现有直接调用 classmethod 的代码
 
@@ -210,6 +212,9 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
 | `STORAGE_BACKEND` | `local` | 存储后端类型：`local`/`cos`/`oss` |
 | `LOCAL_STORAGE_ROOT` | `storage/uploads` | 本地存储根目录 |
 | `LOCAL_STORAGE_BASE_URL` | (空) | 本地存储访问基础 URL |
+| `LOCAL_STORAGE_URL_SECRET` | (回退 `JWT_SECRET_KEY`) | 本地存储签名 URL 的 HMAC 密钥；两者都缺失时 `get_file_url` fail-closed |
+| `LOCAL_STORAGE_URL_EXPIRE_SECONDS` | `3600` | 本地签名 URL 有效期（秒），最小 60 |
+| `COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS` | `3600` | COS 预签名下载有效期（秒）；`0` 关闭预签名、返回裸 URL |
 | `COS_SECRET_ID` | - | 腾讯云 COS SecretId |
 | `COS_SECRET_KEY` | - | 腾讯云 COS SecretKey |
 | `COS_BUCKET` | - | COS Bucket 名称 |
@@ -255,6 +260,7 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
   → RuntimeStorageProxy.upload_file(file, only_image, account)
       → account 非空：StorageQuotaService.check_quota(account_id, file_size + PARSE_RESERVE_BYTES)   ← 超限抛 ForbiddenException
       → _get_service()（按 storage_config 激活后端惰性构造）
+          → 后端 read_upload_file_content(file)：空文件 / >15MB 拒绝
           → [local] LocalStorageService: 写入 storage/uploads/{key}
           → [cos]   CosService: client.put_object(bucket, content, key)
           → [oss]   AliyunOSSService: bucket.put_object(key, content)
@@ -262,13 +268,14 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
       → account 非空：StorageQuotaService.add_usage(account_id, upload_file.size)  ← 成功后累加用量
   → RuntimeStorageProxy.get_file_url(key)
       → 按 upload_file.storage_backend 路由（未命中回退激活后端）
-          → [local] /storage/local/{key}
-          → [cos]   {COS_DOMAIN}/{key}
+          → [local] /storage/local/{key}?exp=...&sig=...（短时签名）
+          → [cos]   {COS_DOMAIN}/{key}?<预签名参数>（默认 3600s；显式关闭才裸 URL）
           → [oss]   {OSS_DOMAIN}/{key}
   → 返回 {"image_url": url} 或 UploadFileResp
 ```
 
 `upload_bytes`（Agent 生成产物等）走同一代理与同一配额守卫；`upload_bytes_without_record` 不创建记录、不计配额。
+文件中心（`/space/files/upload`）在解析 multipart **之前**按 `Content-Length` 预拒绝超过 15MB + 1MB 的请求（直连 API 端口的第一道拦截）；经 nginx 时超过 15M 会先被 nginx 413（HTML）截断，这是代码层无法越过的部署边界。
 
 ### 17.9 切换后端操作指南
 
@@ -296,11 +303,11 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 
 ### 17.11 安全要求
 
-1. **上传校验**：扩展名白名单（`ALLOWED_IMAGE_EXTENSION` / `ALLOWED_DOCUMENT_EXTENSION` / `ALLOWED_VIDEO_EXTENSION` / `ALLOWED_AUDIO_EXTENSION`，P1 已扩展音视频）；单次请求大小上限 `MAX_SINGLE_REQUEST_BYTES = 64MB`（`UploadFileReq`，仅防御滥用，见 [§17.13](#1713-分片上传p2b-已落地)），大文件走分片上传；图片单次上传仍限 15MB（`UploadImageReq`）
+1. **上传校验**：扩展名白名单（`ALLOWED_IMAGE_EXTENSION` / `ALLOWED_DOCUMENT_EXTENSION` / `ALLOWED_VIDEO_EXTENSION` / `ALLOWED_AUDIO_EXTENSION`，P1 已扩展音视频）；**单次 multipart 上传硬上限 15MB**（`MAX_UPLOAD_FILE_BYTES`，CosService / LocalStorageService 共用 `read_upload_file_content`，空文件与超限均拒绝）；大文件走分片上传（`MAX_SINGLE_REQUEST_BYTES = 64MB` 仅防御滥用，见 [§17.13](#1713-分片上传p2b-已落地)）；图片单次上传仍限 15MB（`UploadImageReq`）
 2. **扩展名白名单分层**：存储层（`LocalStorageService` / `CosService` / `AliyunOSSService`）统一用 `allowed_extensions_for_base_type("mixed")` 取**全类型并集**（图片 + 文档 + 视频 + 音频），仅校验"是否为系统允许上传的媒体类型"，**放行 video/audio**，不感知知识库板块语义；板块级细粒度约束由 `KnowledgeBaseService._assert_media_type_allowed` 按 `knowledge_base.base_type` 负责，且**校验前移到落盘之前**，被拒文件不占用配额。详见 [02-knowledge-base.md §11.8.6](./02-knowledge-base.md#1186-存储层白名单的分层设计)
 3. **配额校验**：所有上传路径经 `RuntimeStorageProxy` 走 `StorageQuotaService.check_quota`，超限拒绝
-4. **路径穿越防护**：本地存储路由拒绝包含 `..` 的 key
-5. **匿名访问**：COS/OSS 默认返回匿名可访问 URL，要求 Bucket 为公共读；私有桶需显式开启预签名
+4. **路径穿越防护**：本地存储路由拒绝包含 `..` 的 key；文件名额外拒绝 `.` / `..` / 控制字符 / 路径分隔符（文件中心 `_validate_name`），且**先校验名称再落盘**（避免物理上传成功后才报错留下孤儿对象）
+5. **访问控制（2026-10-27）**：本地存储 URL 必须带 `exp`+`sig`（HMAC-SHA256），裸 URL/过期/篡改 403；COS 默认短时预签名（`COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS` 默认 3600，显式 0 才关闭），预签名失败回退匿名 URL 并告警一次——**生产必须把 bucket 设为私有读**。OSS 仍按 `OSS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS` 配置
 6. **文件哈希**：所有上传文件计算 SHA3-256 哈希，存入 `UploadFile.hash` 字段，可用于去重和完整性校验
 7. **未来增强**：magic number 校验（`filetype` 库已安装但未启用）、病毒扫描、内容审核
 
@@ -428,9 +435,15 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 唯一性：`(account_id, name)`（根级）与 `(account_id, parent_id, name)`（子级）两条 **partial unique index**（Postgres 中 NULL 不参与唯一约束，故必须拆两条）。
 
 **服务与路由**：
-- 服务：`api/internal/service/file_center_service.py`（`list_children` / `list_all_files` / `mkdir` / `rename` / `move` / `import_upload_file` / `delete_node`）；
-- 路由：`api/app/http/file_center_routes.py` → `GET /space/files`、`GET /space/files/all`、`POST /space/files/folders`、`PATCH /space/files/<id>`、`DELETE /space/files/<id>`、`POST /space/files/import`、`POST /space/files/<id>/content`（保存编辑）、`POST /space/files/<id>/restore-original`（恢复原始快照）；
-- 删除语义：文件节点入回收站（可恢复）；目录节点递归处理子树。
+- 服务：`api/internal/service/file_center_service.py`（`list_children` / `list_all_files` / `entry_view` / `mkdir` / `rename` / `move` / `import_upload_file` / `upload_and_import` / `delete_node` / `save_content` / `restore_original`）；
+- 路由：`api/app/http/file_center_routes.py` → `GET /space/files`、`GET /space/files/all`、`POST /space/files/folders`、`PATCH /space/files/<id>`、`DELETE /space/files/<id>`、`POST /space/files/import`、`POST /space/files/upload`、`POST /space/files/<id>/content`（保存编辑）、`POST /space/files/<id>/restore-original`（恢复原始快照）；
+- **响应一致性**：上传/导入响应与列表同结构（`entry_view` 透出 `url` / `size`）；历史缺陷是直接 dump ORM entry，`url/size` 恒为 null。
+- **归属校验（P0 IDOR 修复）**：`import_upload_file` 先 `_get_owned_upload_file(account_id, upload_file_id)`——不存在或属他人一律 **404**（不区分，避免探测 ID）；读取/编辑/恢复原始版本同样走该入口，禁止把他人 `upload_file` 挂进自己的文件中心拿可读 URL。
+- **删除语义**：
+  - 文件节点：**当前版本**入回收站（`resource_type="upload_file"`，可恢复）；**隐藏的原始快照**不单独进回收站，直接物理清理对象 + 记录 + 配额（回收站恢复只重建当前版本节点，快照若单独回收会留下无节点引用、仍占配额的孤儿）；
+  - 目录节点：**递归删除全部后代目录与后代文件节点**（历史缺陷只删 folder_ids，文件 entry 残留且 `parent_id` 指向已删除目录，出现「幽灵文件」）；BFS 收集带环防护；
+  - 与知识库共用的底层文件只移除节点、不回收文件；原始快照仍被知识库引用时跳过清理。
+- **名称校验**：先校验名称再落盘；拒绝空名、超长（`_MAX_NAME_LEN`）、`.`/`..`、控制字符、`/`/`\`。
 
 **与知识库的关系**：`KnowledgeDocument.upload_file_id` 对应文件**不复制**，以 `origin=knowledge_base` 只读出现，删除受既有引用保护。
 
@@ -488,7 +501,7 @@ pdf.js 的**中文字符映射表（cmaps）与标准字体**——其默认 `st
 `ui/public/pdfjs/{cmaps,standard_fonts}`，同步更新 `SOURCE.txt` 与校验脚本里的期望数量。
 
 **当前挂载点（接线现状，2026-10-19）**：
-- ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成，COS 后端为匿名可访问裸 URL）；
+- ✅ **admin 存储页**：`AdminStorageView.vue` 预览弹窗（`GET /admin/storage/migration/files` 的 `url` 字段经 `RuntimeStorageProxy.get_file_url` 生成；COS 后端默认短时预签名 URL，local 后端为带 `exp/sig` 的签名 URL）；
 - ✅ **用户侧右侧工作台「文件」作业面**（`FileWorkbenchPanel.vue`，registry `file`）：三个入口——① `export_document` 工具结果声明 `workbench={type:"file", url, entry_id, upload_file_id}`（导出完成自动打开）；② 文件中心列表点击（`openWorkbench`）；③ 对话内产物卡片「预览」。工作台容器已上提全局布局（`ui/src/user/layouts/components/WorkbenchDock.vue`；窄屏为覆盖抽屉）；**容器全局、状态按作用域隔离**（2026-10-21）：对话页按 `conversation_id` 各存一份导航栈，非对话页用全局作用域，切换会话不串内容；
 - ✅ **文件中心列表**（`ListView.vue`）：点击文件打开右侧工作台（不再 `window.open` 新标签）；页头展示存储用量（与知识库同一套 `StorageQuotaService`）。
 

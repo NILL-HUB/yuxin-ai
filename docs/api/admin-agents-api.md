@@ -345,45 +345,30 @@ admin 分支）。`budget_config` 未配置（空 dict）→ 恒放行。
   `event: error` 帧结束；`_run_admin_agent_chat` 解析到 error 帧即抛 `FailException`，
   `execute_task` 据此记 `success=False`（不会静默成成功空结果）。此通道忽略
   `input_params` 的 `board`/`action`。
-- **`admin_agent_execution`（显式单动作）**：由 `admin_agent_chat=False` 显式指定，
+- **`admin_agent_execution`（显式单动作）**：服务层由 `create_task(..., admin_agent_chat=False)` 显式指定，
   执行时按 `input_params` 的 `{board, action, payload}` 调
-  `AdminAgentExecutionService.run`（自动按 `automation_policy` 分流）。B 通道的
-  `POST /admin/agents/<agent_id>/schedules` 即固定走此语义（路由内显式传
-  `admin_agent_chat=False`）。
+  `AdminAgentExecutionService.run`（自动按 `automation_policy` 分流）。**HTTP 入口现状**：
+  `POST /admin/schedule-tasks` 不读取 `admin_agent_chat`，因此只要传了 `admin_agent_id`，
+  `create_task` 会把 `task_type` 归一为 `admin_agent_chat`；`admin_agent_execution` 目前只由
+  服务层调用（含存量任务）产生，没有对应的 HTTP 创建入口。
 
-### `POST /admin/agents/<agent_id>/schedules`
+### 定时任务端点（统一入口）
 
-> 兼容别名：能力已统一到 `POST /admin/schedule-tasks`（支持 `admin_agent_id`，前端 Agent 页已跳转该页）。本端点保留供旧客户端过渡，内部仍调同一 `ScheduleTaskService`；收编计划：待旧客户端下线后移除。
+`/admin/agents/<agent_id>/schedules` 系列端点**在代码中不存在**（全仓无该路由注册）。管理端 Agent 的定时任务统一走 `/admin/schedule-tasks`，以 `admin_agent_id` 绑定 Agent：
 
-权限：`agent_pool:manage`
+| 方法/路径 | 说明 |
+| --- | --- |
+| `GET /admin/schedule-tasks?page&page_size&agent_id=` | 平台级任务列表（`owner_type='admin'`）；`agent_id` 过滤绑定该 Agent 的任务；返回 `{items, total}` |
+| `POST /admin/schedule-tasks` | 创建任务。字段：`name`（必填）、`prompt`（必填）、`trigger_type`（`cron`/`interval`/`once`）、`cron_expression`、`interval_config`、`description`、`cron_humanized`、`admin_agent_id`、`app_id`、`task_type`、`input_params`、`run_at`；传 `admin_agent_id` 时同时写入 `admin_user_id`（当前操作者） |
+| `PUT /admin/schedule-tasks/<uuid:task_id>` | 更新任务 |
+| `DELETE /admin/schedule-tasks/<uuid:task_id>` | 删除任务 |
+| `POST /admin/schedule-tasks/<uuid:task_id>/enable` | 启停（body `{enabled}`） |
+| `POST /admin/schedule-tasks/<uuid:task_id>/run-now` | 立即执行一次 |
+| `POST /admin/schedule-tasks/parse` / `confirm` / `reject-suggestion` / `humanize` | 自然语言解析、确认、拒绝建议、文案人性化 |
 
-**请求体**
+权限：创建/更新/删除均按管理端 RBAC 门禁（路由在 `api/app/http/admin_routes_5.py`）；绑定 Agent 时 `ScheduleTaskService._validate_admin_agent_binding` 额外校验 Agent 归属。
 
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| `name` | 是 | 任务名 |
-| `prompt` | 否 | 备注说明 |
-| `cron_expression` | 是 | 标准 5 段 cron |
-| `board` | 是 | 板块标识 |
-| `action` | 是 | 动作标识 |
-| `payload` | 否 | 动作入参，默认 `{}` |
-
-**响应 `data`**：`{ "id", "name", "cron_expression", "board", "action", "enabled", "created_at" }`
-
-**错误**：`403 forbidden`（非属主 / 无 `agent_pool:manage`）、`404 not_found`（Agent 不存在）、
-`400 validate_error`（cron 非法 / 动作未登记等）。
-
-### `GET /admin/agents/<agent_id>/schedules`
-
-> 兼容别名：能力已统一到 `GET /admin/schedule-tasks?agent_id=`（支持按 Agent 过滤）。本端点保留供旧客户端过渡。
-
-权限：`agent_pool:read` — **响应 `data`**：`{ "items": [...], "total": int }`。
-
-### `DELETE /admin/agents/<agent_id>/schedules/<task_id>`
-
-> 兼容别名：能力已统一到 `DELETE /admin/schedule-tasks/<task_id>`。本端点保留供旧客户端过渡。
-
-权限：`agent_pool:manage` — 删除定时任务。
+**错误**：`400 validate_error`（名称/需求为空、`trigger_type` 非法、cron 非法、Agent 绑定不合法）、`404 not_found`（任务/Agent 不存在）。
 
 ---
 

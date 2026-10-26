@@ -22,16 +22,19 @@
 >
 > - **单一策略入口**：新增 `MemoryRecallPolicy.build(query, owner_key)`，产出不可变
 >   `MemoryRecallPlan`（`intent / views / profile_only / topic_terms / min_score /
->   score_ratio / include_goals / allow_digest_fallback`）。`MemoryRetriever` 与
+>   score_ratio / include_goals / allow_digest_fallback / self_reference /
+>   open_ended_recall`）。`MemoryRetriever` 与
 >   `AssistantAgentService` 只执行 plan，不再各自判断 query；新增查询类型只改策略 +
 >   矩阵测试，不再改多处入口。对应规范见根目录 `AGENTS.md`
 >   「全局归因与架构级修复」。
-> - **外部资讯＝画像层 + 主题过滤**（不是“无记忆”）：policy 对新闻/资讯/天气/搜索等
->   外部查询把视图收窄到 `profile`（preference/habit/identity/goal/capability），
->   **排除 episode/diary/knowledge**；用户明确回忆过去（「你记得/上次/之前说…」）
->   时仍放开全视图。候选画像必须含查询主题词（如「新闻/AI/天气/上海」）或语义分
->   ≥ 0.55 才注入，因此「简洁三条、优先 AI、深度解读」等新闻偏好会生效，而
->   「做视频/写周报」等无关画像不会被带进来；profile-only 未命中时**不回退整份
+> - **外部资讯＝画像证据 + 主题过滤**（不是“无记忆”）：policy 对新闻/资讯/天气/搜索等
+>   外部查询把视图收窄到 **`profile` + `episodes`**——`profile`（User/Trait/Preference）
+>   加 Episode 中带 `explicit_category` 的显式偏好陈述；普通 Episode（视频/周报流水）
+>   由 `MemoryRetriever._is_profile_evidence` 挡掉，因此放开 episodes 不会污染；
+>   **排除 diary/knowledge**。用户明确回忆过去（「你记得/上次/之前说…」）时仍放开全视图。
+>   候选画像必须含查询主题词（如「新闻/AI/天气/上海」）或语义分 **≥ 0.65**
+>   （`EXTERNAL_SEMANTIC_FLOOR`）才注入，因此「简洁三条、优先 AI、深度解读」等新闻偏好
+>   会生效，而「做视频/写周报」等无关画像不会被带进来；profile-only 未命中时**不回退整份
 >   Digest**。`AssistantAgentService` 的 `UserGoalService.build_context` 由
 >   `plan.include_goals` 决定，新闻/天气偏好仍通过 `profile` 召回。
 > - **BM25 短语查询**：`_tkg_recall` 改用 `sanitize_fulltext_phrase()`（Lucene
@@ -51,6 +54,46 @@
 > - 回归：`test_recall_policy.py`、`test_fulltext_query_sanitizer.py`、
 >   `test_retriever.py`、`test_retriever_view_filter.py`、`test_user_progress.py`；
 >   真机新闻/视频/周报三查询与定时任务均已复测。
+>
+> **v5.8 实现更新（2026-10-27）— 召回策略字段、Digest 单一权威与记忆生命周期一致性（以代码为准）**
+>
+> - **`MemoryRecallPlan` 新增字段与语义**（`api/internal/service/memory/recall_policy.py`）：
+>   - `self_reference`：查询是否「关于用户自己」。由 `_is_self_referential` 判定；**任务型祈使句**
+>     （「帮我写一个快速排序」等，`_TASK_REQUEST_MARKERS`）里的「我」只是主语，不算自我指涉，
+>     除非同时含明确回忆 cue（`_OPEN_ENDED_RECALL_MARKERS`）。
+>   - `open_ended_recall`：开放式记忆追问（「你记得我什么」「我上次说的新闻」「我的画像」等）。
+>     `matches_query_topic` 对这类查询**不做题材过滤**——答案本来就是「关于我的所有相关记忆」；
+>     普通第一人称属性问句（「我最喜欢喝什么」）仍要过主题相关性。
+>   - `digest_allowed(digest_text)`（System 1 闸门）：只有 `allow_digest_fallback=True`
+>     且（`intent in (greeting, meta)` 或 `self_reference` 或无主题词或 Digest 含主题词）才放行整份 Digest。
+>   - `matches_external_topic(content, score)`（profile-only 分支）：必须命中主题词或语义分
+>     ≥ `EXTERNAL_SEMANTIC_FLOOR=0.65`；无主题词（只说了「搜一下」）宁可不用记忆。
+>   - `matches_query_topic(content, score)`（非外部查询）：寒暄/元问题/开放式追问放行；
+>     其余必须命中主题词或语义分 ≥ `GENERAL_SEMANTIC_FLOOR=0.65`（两个常量当前同值，但语义分离，
+>     分别对应外部资讯与一般查询，禁止合并成一处隐式口径）。
+>   - 阈值常量与谓词只存在于 recall_policy，`retriever.apply_recall_plan` 只执行 plan，
+>     调用点不得再写 `if query contains ...`。
+> - **Digest 实质判定单一权威 `digest_has_substance(text)`**（`retriever.py`）：
+>   占位摘要（全"暂无"）、纯元数据行、PII 类型说明行返回 False。`_system1_fast_path`
+>   只调用该函数，**不再叠加 `len > 50` 字符数门槛**——历史缺陷让「用户画像：偏好：最喜欢蓝色」
+>   这类真实但简短的摘要被判未命中，self_reference 查询拿不到 Digest。
+> - **记忆生命周期一致性（`memory_governor.py` / `recycle_bin_handlers.py`）**：
+>   - **编辑**：新版本 id 必须是 **UUID**（历史 `mem_xxx` 会让回收站/向量/API 的 UUID 解析全部失败）；
+>     复制旧节点的业务属性（`memory_type` / `explicit_*` / owner / day…），排除身份/生命周期字段；
+>     旧节点置 `is_active=false`、`t_invalidated_at`、`status='superseded'` 并建 `SUPERSEDED_BY`；
+>     **同步重建 pgvector 投影**（新 `embedding_node_id == 图节点 node_id`，先建新行再删旧行），
+>     历史实现只删不建，编辑后的记忆在向量召回路里消失。
+>   - **软删**：先写平台回收站（**失败抛 `MemoryRecycleBinError` → 路由 500，不假装 deleted=true**）；
+>     Neo4j 置 `is_active=false` + `deleted_at`（按 `MemoryOwnerKey` 主体谓词约束归属）；
+>     pgvector **保留行与向量，只置 `status='deleted'`**（检索只认 active），恢复时可原样翻回、无需重新 embedding；
+>     Redis 清缓存 + 重同步派生画像。
+>   - **彻底删除**：Neo4j `DETACH DELETE`（同样带主体谓词）、删除 pgvector 行、清理该节点的回收站 pending 条目。
+>   - **回收站恢复**：Neo4j 必须按 **`embedding_node_id`（图节点 id）** 匹配并清 `deleted_at`/`t_invalidated_at`；
+>     `user_memory` 行仍在则恢复 `status='active'`，缺失则按快照重建。历史缺陷用 `main.id`（user_memory.id）匹配，
+>     出现「接口返回 restored、节点仍是 is_active=false」。
+>   - 回收站快照支持**仅图节点**（Entity/Skill 等无投影行）：`main.neo4j_only=true`，避免软删静默跳过。
+> - **管理端记忆列表**：`AdminMemoryReadService` 的 `page_size` 上限 100，并在计数与查询上显式
+>   `coalesce(n.is_active, true)`，软删节点不再出现在管理端列表。
 >
 > **v5.4 实现更新（2026-10-19）— 日记与长期记忆分离（以代码为准）**
 >
@@ -282,9 +325,9 @@ class StorageTier(enum.IntEnum):
 
 HebbianDecay 仅负责权重计算与层级迁移，节点删除/编辑由图可视化界面触发，分以下三种策略：
 
-- **软删除**（用户在图可视化界面点"删除"）：先入平台回收站快照（可恢复）→ Neo4j `is_active=false` + `deleted_at` → 删除 `user_memory` 投影行 → Redis 清缓存 → 重同步派生画像。图谱接口按 `is_active = true` 过滤，节点不再出现在图中，也不参与检索。
-- **彻底删除**（用户点"彻底删除"）：Neo4j `DETACH DELETE` + 删除 `user_memory` 行。不可恢复（同样触发派生画像重同步）。
-- **编辑**：创建新节点 + 旧节点 `t_invalidated_at=now` + 虚线关联。
+- **软删除**（用户在图可视化界面点"删除"）：先入平台回收站快照（可恢复；**入站失败整体失败**，不静默降级）→ Neo4j `is_active=false` + `deleted_at` → `user_memory` 投影行**保留**、仅置 `status='deleted'`（pgvector 行与向量保留，检索只认 `status='active'`）→ Redis 清缓存 → 重同步派生画像。图谱接口按 `is_active = true` 过滤，节点不再出现在图中，也不参与检索；恢复时只需翻转状态，无需重新 embedding。
+- **彻底删除**（用户点"彻底删除"）：Neo4j `DETACH DELETE`（带主体归属谓词）+ 删除 `user_memory` 行 + 清理该节点的回收站 pending 条目。不可恢复（同样触发派生画像重同步）。
+- **编辑**：创建新节点（**UUID id**，复制旧节点业务属性）+ 旧节点 `is_active=false`、`t_invalidated_at=now`、`status='superseded'` + `SUPERSEDED_BY` 关系；新投影写入 pgvector（`embedding_node_id == 新图节点 id`）后才删旧投影行。
 
 软删除的记忆 30 天后自动彻底清理（由 Celery 周期任务执行）。
 
@@ -2127,10 +2170,10 @@ episodes=0 / diaries=3`；`POST /admin/memory/gdpr-delete` 按主体清除后归
 
 | 操作 | 行为 | 图上效果 |
 |---|---|---|
-| 删除（软删除） | 先入平台回收站快照（`recycle_bin`，默认 30 天）→ Neo4j `is_active=false` + `deleted_at` → **删除** `user_memory` 投影行（向量分表 CASCADE）→ Redis 清缓存 → 重同步派生画像 | 节点从图谱/检索中消失（图谱接口按 `is_active = true` 过滤），回收站内可恢复 |
-| 彻底删除 | Neo4j `DETACH DELETE` + 删除 `user_memory` 行（同样触发派生画像重同步） | 节点和关联边从图中消失，不可恢复 |
+| 删除（软删除） | 先入平台回收站快照（`recycle_bin`，默认 30 天；入站失败整体失败）→ Neo4j `is_active=false` + `deleted_at` → `user_memory` 投影行**保留**、置 `status='deleted'`（向量保留）→ Redis 清缓存 → 重同步派生画像 | 节点从图谱/检索中消失（图谱接口按 `is_active = true` 过滤），回收站内可恢复 |
+| 彻底删除 | Neo4j `DETACH DELETE`（带主体谓词）+ 删除 `user_memory` 行 + 清理回收站 pending 条目（同样触发派生画像重同步） | 节点和关联边从图中消失，不可恢复 |
 | 降低权重 | 手动触发 HebbianDecay 强制降级 | 节点缩小，颜色变灰 |
-| 编辑内容 | 创建新节点 + 旧节点 `t_invalidated_at=now` | 旧节点变灰，新节点出现，有"更新自"虚线 |
+| 编辑内容 | 创建新节点（UUID，复制业务属性）+ 旧节点 `is_active=false` / `t_invalidated_at=now` / `status='superseded'`；重建 pgvector 投影 | 旧节点变灰，新节点出现，有"更新自"虚线 |
 
 软删除的记忆 30 天后自动彻底清理。
 

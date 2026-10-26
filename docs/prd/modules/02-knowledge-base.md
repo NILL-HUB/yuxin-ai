@@ -1033,6 +1033,55 @@ cues，transcript Segment 的来源 `source=platform_subtitle`（省 ASR 转写�
 > **封面未接入**：`cover_upload_file_id` / `writethumbnail` 在当前代码中均无实现（见
 > [knowledge-base-product-form-design.md §5.3](../knowledge-base-product-form-design.md#53-素材获取外部媒体平台下载yt-dlp已落地kb-p6)）。
 
+### 11.19 输入校验与命中分口径（2026-10-27）
+
+#### 11.19.1 知识库名称：1..255 统一入口
+
+`KnowledgeBaseService.normalize_base_name(raw)` 是名称的**单一校验入口**，创建与更新共用：
+
+| 规则 | 行为 |
+| --- | --- |
+| trim 后为空 / 纯空白 | `ValidateErrorException`，字段错误 `name` |
+| 含控制字符（`unicodedata.category == "Cc"`，如换行/制表符） | 拒绝 |
+| 长度 > 255（`api/internal/model/knowledge.py::KNOWLEDGE_BASE_NAME_MAX_LENGTH`，对齐 `knowledge_base.name varchar(255)`） | 拒绝 |
+| 返回值 | **归一化后的名称**，调用方必须用返回值落库（避免「校验 trim 后、落库写原文」口径分裂） |
+
+- 所有建库路径（用户库/记忆库/系统库）都经过 `_create_base`，该校验在 `_create_base` 内统一执行；
+- 更新走 `update_user_content_base`：先归一化，再用归一化名做同名去重（排除自身），最后把归一化名写入；
+- schema 层 `CreateKnowledgeBaseReq` / `UpdateKnowledgeBaseReq` 的 `Length(max=...)` 同步引用同一常量（原为 100，已放宽到 255）。
+
+#### 11.19.2 片段更新契约：`enabled` / `content`
+
+`POST /space/knowledge-bases/<kb_id>/documents/<doc_id>/segments/<segment_id>`（实现见
+`knowledge_mcp_routes.py`）请求体为**可选字段**，服务层 `KnowledgeBaseService.update_segment` 按以下契约处理：
+
+| 字段 | 类型与校验 | 未提供时 |
+| --- | --- | --- |
+| `enabled` | 必须是布尔值（路由层额外接受字符串 `"true"/"false"/"1"/"0"` 并归一）；非布尔 → 400 `validate_error` | 不改动 |
+| `content` | 必须是字符串；`strip()` 后不得为空；长度 ≤ 10000 字符；非字符串/空串/超长 → 400 | 不改动（**不会**被补成 `""` 清空） |
+
+- 更新 `content` 时同步写 `character_count = len(content)`；
+- 两个字段都未提供时直接返回原片段（幂等，不产生 UPDATE）；
+- 历史缺陷：路由层构造 `is_enabled` 而服务读 `enabled` → `AttributeError`（必 500）；且 `content` 缺省被补成 `""`，只切启停会把内容清空。现已统一为 `enabled` / `content`，未提供字段传 `None`（`_req_optional` 保留 `False` 等假值，不用 `or` 合并）。
+
+#### 11.19.3 空文件上传拒绝
+
+0 字节素材会在落库前被拒绝，避免留下 `completed / 0 字符` 的「成功但永远为空」文档：
+
+| 路径 | 校验点 |
+| --- | --- |
+| `POST .../documents/upload` | `_upload_stream_size(file)`：优先 `content_length`，否则 seek 到流末尾；**取不到大小按「未知」放行**，不误判为空 |
+| 本机导入 `import_local_documents` | bridge `stat().size <= 0` → 拒绝（与本机导入同口径） |
+| `create_document_from_upload_file`（分片/工具/媒体抓取共用建档） | `upload_file.size <= 0` → 拒绝 |
+
+#### 11.19.4 召回测试命中分
+
+召回测试响应（`_build_hit_result`）的 `score` 由 `KnowledgeBaseService.resolve_hit_score` 统一归一：
+
+- 语义/混合命中：用向量相似度（有 rerank 时即 rerank 分）；
+- **全文检索命中**：关键词精确命中但无向量距离，`retrieval_service` 该分支 metadata `score` 恒为 0；此时返回固定基础分 **`FULL_TEXT_HIT_BASE_SCORE = 0.5`**，避免「命中却 0 分」被误读为不相关；
+- 缺失/非法分数按 0，不抛异常（响应组装不得因脏 metadata 中断）。
+
 
 ## 12. 存储位置（云端 / 本机）标识与切换（2026-10-17 补全用户端）
 

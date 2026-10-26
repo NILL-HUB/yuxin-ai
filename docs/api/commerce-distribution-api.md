@@ -5,11 +5,12 @@
 
 ## 通用约定
 
-- 统一响应：`{ "code": "success", "message": "", "data": {...} }`；业务错误返回非 success code 与 HTTP 4xx/5xx。
+- 统一响应：`{ "code": "success", "message": "", "data": {...} }`。**业务异常默认 HTTP 200 + 非 success code**（前端按 `code` 判定）；参数校验、鉴权、ID 非法等显式场景返回真实 4xx（如 `validate_error` / `invalid_param` / 403），以各端点实现为准。
 - 认证：用户侧接口需登录态（Bearer）；管理侧接口需管理员登录态且配齐权限码（RBAC 种子见迁移 `fe1a2b3c4d5e`，其中分销类权限点已由 `q2c3d4e5f6a7` 移除）。
 - **账号隔离**：管理员与用户端账号是两套独立身份。管理员 JWT（`realm=admin`）访问用户端接口一律 403；用户端业务（含分销上下级绑定）只能以用户账号操作。
-- 分页：`paginator = { "total_record", "total_page", "current_page", "page_size" }`；入参 `current_page`、`page_size`（默认 1 / 20，上限 50）。
-- 金额：Decimal，响应为 Number，展示保留 2 位小数；佣金率 `commission_rate` 字符串（如 `"0.20"`）。
+- 分页：`paginator = { "total_record", "total_page", "current_page", "page_size" }`；入参 `current_page`、`page_size`（默认 1 / 20，上限 50；`/plans` 与 `/balance/transactions` 同样夹紧到 1~50）。
+- 金额：服务端以 `Decimal` 校验，响应为 Number、两位小数；**套餐 `price` 例外——契约为字符串**（`_money_str` 输出 `"19.90"`，对应前端 `CommercePlan.price: string`），避免 number/string 两种形态并存。
+- ID 入参：商业化路由（用户端 + 管理端）统一经 `parse_uuid_param` 解析 UUID；非法 ID 返回 **HTTP 400 + `code=invalid_param`**（不再抛 500）。请求体为 `application/json` 时必须是 JSON 对象，否则全局守卫返回 400 `validate_error`。
 - 分销总开关：`ENABLE_DISTRIBUTION`（feature flag，默认关闭）。关闭=邀请码可选 + 不产生新佣金；开启=注册邀请码必填 + 佣金结算生效。
 
 ## 一、用户侧接口
@@ -43,11 +44,19 @@
 | 方法/路径 | 说明 |
 |---|---|
 | `GET /account/balance` | `{balance, recharge_balance, commission_balance, total_withdrawn, total_purchased, high_rate_locked, quota_credit, permanent_credit}` |
-| `POST /balance/withdraw` | `{amount}` 申请提现（≥1 元，申请即扣余额挂起）→ `{id,amount,status,...}` |
+| `POST /balance/withdraw` | `{amount}` 申请提现（**单笔 1.00~50000.00 元**，申请即扣余额挂起）→ `{id,amount,status,...}` |
 | `GET /balance/withdrawals?status&current_page&page_size` | 我的提现记录 |
 | `POST /balance/withdrawals/:id/cancel` | 取消待审核提现（金额回余额） |
+| `GET /balance/transactions?current_page&page_size` | 余额流水（按 `created_at` 倒序，分页）：`{list:[{id,account_id,amount,balance_after,amount_type,rate,source,source_id,description,created_at}], paginator}`；`created_at` 为秒级时间戳，`rate` 可为 null |
 
-余额=真金白银（充值+佣金共享），仅用于：购买套餐/算力、提现、自动续费；**不参与算力直接计费**（消费只烧套餐额度→永久算力，双 0 停止并引导充值）。
+**提现金额校验（单一入口 `WithdrawalService.normalize_amount`，service 与路由共用）**：
+
+- 必须是可解析的 `Decimal` **有限值**：`NaN` / `Infinity` / 超长科学计数法一律拒绝；
+- `> 0` 且 `>= 1.00`（`MIN_WITHDRAW_AMOUNT`）、`<= 50000.00`（`MAX_WITHDRAW_AMOUNT`，同时保证落在 `withdrawal_request.amount Numeric(12,2)` 内）；
+- 通过后 `quantize(0.01)`；申请时先比对可用余额，再在 `debit()` 内按 `with_for_update` 二次校验，覆盖并发申请；
+- 路由层在进入 service 前先调同一校验函数，非法金额返回 400 `validate_error` 而不是 500。
+
+余额=真金白银（充值+佣金共享），仅用于：购买套餐/算力、提现、自动续费；**不参与算力直接计费**（消费只烧套餐额度→永久算力，双 0 停止并引导充值）。`GET /balance/transactions` 当前是**能力接口**：数据由 `balance_service` 的 credit/debit 全量写入，用户端 UI 暂无调用入口。
 
 ### 3.1 会员中心（算力账户概览 + 流水）
 
@@ -74,7 +83,7 @@
 
 | 方法/路径 | 说明 |
 |---|---|
-| `GET /plans` | 可购套餐列表（仅 active）：`{list:[{id,code,name,description,plan_type,duration_days,grant_token_credits,price,auto_renew_threshold_percent}]}` |
+| `GET /plans?current_page&page_size` | 可购套餐列表（仅 `status=active` 且未软删，按 `sort_order, created_at` 升序，分页）：`{list:[{id,code,name,description,plan_type,duration_days,grant_token_credits,price,auto_renew_threshold_percent,auto_renew_threshold_days,purchase_limit,purchase_limit_period,quota_refresh_period,auto_renew_default,sort_order,status}], paginator}`；`price` 为两位小数字符串 |
 | `GET /payment-methods` | **用户侧可用支付方式（只读）**：`{list:[{provider,name,online}]}`。`balance`（余额）恒在首位；微信/支付宝仅在后台对应渠道 `enabled=true` 时出现（与 `payment_provider_config.enabled` 同步）。会员中心据此动态渲染充值渠道/购买方式，后台停用后用户端不再显示该渠道 |
 | `POST /orders` | `{plan_id, pay_method}`；`pay_method=balance/wechatpay/alipay`。规则：余额充值类订单仅支持在线渠道；直购支持余额/在线；在线渠道需已配置启用。余额即时支付返回 `{order:{...}, payment_params:null}`；在线返回订单 + `payment_params`（未接入 SDK 时明确报"支付渠道暂未开通"） |
 | `GET /orders?current_page&page_size` | 我的订单：`{list:[{order_no,plan_id,plan_type,amount,pay_method,order_source,status,transaction_id,paid_at,created_at}], paginator}` |

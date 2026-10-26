@@ -374,7 +374,7 @@ llmops-render-worker:
 
 | 后端 | 文件 URL | 下载是否占你的 3M 带宽 |
 | --- | --- | --- |
-| `local`（默认） | `/storage/local/{key}`（经你的服务器） | **占满**，且全体用户共享 3M |
+| `local`（默认） | `/storage/local/{key}?exp=<unix秒>&sig=<HMAC-SHA256>`（经你的服务器，短时签名） | **占满**，且全体用户共享 3M |
 | `cos` / `oss` | 直连对象存储域名 | **不占**，你的 3M 只管 API |
 
 - 存储单价：COS 标准存储 **0.118 元/GB/月**，云硬盘约 0.35 元/GB/月；

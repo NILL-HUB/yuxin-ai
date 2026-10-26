@@ -99,7 +99,7 @@ UUID 只存在于数据库内部；角色与权限的 API 响应、角色标签�
 
 `AdminRbacService.initialize_defaults()` 的三步（`_ensure_permissions` / `_ensure_roles` / `_ensure_default_role_permissions`）是**只增不删**的幂等补齐：
 
-- **权限点只增不减**：`PERMISSION_CATALOG` 中删除某项后，DB 的 `permission` 行**不会**被自动清理，对应 `role_permission` 绑定也会残留，形成孤儿权限。**删除权限/下线功能时必须同步写一条迁移手动清理**（参见 `n8c9d0e1f2a3_drop_app_assignment` 的教训——该迁移删了 `app_assignment` 表却漏删 `app_assignment:read` / `app_assignment:update` 两个权限点，导致 DB 残留 2 个孤儿权限与 4 处角色绑定）。
+- **权限点只增不减**：`PERMISSION_CATALOG` 中删除某项后，DB 的 `permission` 行**不会**被自动清理，对应 `role_permission` 绑定也会残留，形成孤儿权限。**删除权限/下线功能时必须同步写一条迁移手动清理**（参见 `n8c9d0e1f2a3_drop_app_assignment` 的教训——该迁移删了 `app_assignment` 表却漏删 `app_assignment:read` / `app_assignment:update` 两个权限点；遗留残留已由 `z9d0e1f2a3b4_dedupe_admin_permissions` 清理完毕。该迁移同时按 `code` 合并 `permission` 重复行、把角色绑定改挂到 canonical 行，最后兜底补建 `uq_permission_code` 唯一索引；具体行数以迁移执行时的 `rowcount` 为准，文档不写死数量）。
 - **默认角色授权只增不减**：`DEFAULT_ROLES` 中移除某权限后，DB 既有绑定不会被解绑。收缩默认角色权限同样需要迁移处理。
 - **`super_admin` 不做权限行级绑定校验**：运行时 `AdminUserService._get_permission_codes()` 对持有 `super_admin` 角色的管理员直接返回 `all_permission_codes()`（代码目录全量），天然覆盖未来新增权限；因此 super_admin 在 `role_permission` 中固化的行数与代码目录数不一致属正常现象，不影响鉴权结果。
 

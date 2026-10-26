@@ -13,15 +13,20 @@
 
 ### 12.1 模型档位
 
-档位码为 `model_tier_policy.tier_code`（内置 seed 与线上实例档位名可不同，见 07 文档 §24.2.1）。按语义分为五级：
+档位码为 `model_tier_policy.tier_code`（内置 seed 与线上实例档位名可不同，见 07 文档 §24.2.1）。代码词表为 `runtime_model_pool_service.TIER_CODES = ("0","1","2","3","4","5")`，默认档 `DEFAULT_TIER = "2"`；历史字符串档位只作为输入别名（`canonical_tier_code` 归一，禁止各调用方自建映射）：
 
 | 档位码 | 适用任务 | 示例策略 |
 | --- | --- | --- |
+| `0`（免费 / 极低成本） | 轻量、可牺牲质量的兜底调用 | 可用时优先兜底 |
 | `1`（经济型 / 低价） | 简单问答、改写、摘要、分类 | 默认优先使用 |
-| `2`（标准型 / 均衡） | 中等复杂任务、普通工具调用 | 常规执行模型 |
+| `2`（标准型 / 均衡） | 中等复杂任务、普通工具调用 | 常规执行模型（缺省档） |
 | `3`（强力型 / 高价） | 复杂推理、规划、多 Agent 汇总、代码/研究 | 按需升级 |
 | `4`（视觉型） | 图片理解 | 有图片输入或视觉任务时使用 |
 | `5`（长上下文型） | 长文档任务 | 长上下文场景使用 |
+
+**档位可执行性（2026-10-27）**：`RuntimeModelPoolService.resolve_dispatch_tier(tier, model_type)` 是「请求档位 → 实际可执行档位」的唯一入口。请求档位有 active 模型时原样返回；缺模型时取距离最近的可用数字档位（距离相同优先更便宜的低档）并返回 `degraded=True` + `reason`；模型池完全没有该类型模型时 `effective_tier=""`，由调用方显式降级/报错。`select_model_with_fallback` 已同源改造，不再静默返回 None。
+
+**指挥官档位对齐**：`ConductorService._resolve_effective_tier` 返回 `(effective_tier, degradation)`，推荐的 `model_tier` 取各子任务**实际可执行**档位的最大值，降级证据写入 `routing_decision.tier_resolution = {degraded, items[]}`。历史实现把 `vision/long_context` 升级成 tier 4/5，但模型池无对应档位模型，routing 日志显示 tier4、实际跑别的模型；现视觉/长上下文统一走 `required_model_capabilities` 按能力选模，档位只表达算力/成本且必须存在。
 
 ### 12.1.1 模型池与提供商体系
 
@@ -795,7 +800,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 | --- | --- | --- |
 | `GET /admin/routing-logs/stats` | `RoutingLogService.stats_overview` | 窗口内全量 `total_count/success_count/fallback_count/success_rate/fallback_rate/total_credits/avg_latency_ms/agent_pool_hit_rate/tool_pool_hit_rate` + `by_status` 分布；可选 `status/invoke_from` 过滤 |
 | `GET /admin/routing-logs/trend` | `RoutingLogService.trend` | `date_trunc(day\|hour)` 时间序列：`request_count/success_count/fallback_count/total_credits/avg_latency_ms` |
-| `GET /admin/routing-logs/distribution` | `RoutingLogService.distribution` | 维度分布（`execution_mode/intent/model_tier/complexity/model/status/invoke_from`），JSONB `#>>` 取值、空值归一 `unknown`，含 `count/credits/avg_latency_ms/percentage` |
+| `GET /admin/routing-logs/distribution` | `RoutingLogService.distribution` | 维度分布，**支持维度以 `SUPPORTED_DIMENSIONS` 为准**：`status / invoke_from / execution_mode / intent / model_tier / complexity / model / agent_pool / tool_pool / source`；JSONB 取值、空值归一 `unknown`，含 `count/credits/avg_latency_ms/percentage`；**非法维度返回 400 `validate_error`，不再静默回退 account_id** |
 | `GET /admin/routing-quality/metrics` | `RoutingQualityMetricsService.build_metrics` | HTTP 层已接线 `start_at/end_at`（此前仅 service 层支持），整表内存聚合不变 |
 | `GET /admin/audit-logs/overview` | `AuditLogService.overview` | `total` + `by_action/by_resource_type/trend(按日)/top_admins` 聚合 |
 | `GET /admin/recycle-bin/overview` | `RecycleBinService.overview` | `total/pending_total` + `by_status/by_resource_type/by_deleted_by_type` 聚合 |
@@ -804,7 +809,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 关键语义：
 
 - 与 `routing-logs` 列表接口的 `summary`（仅基于当前页 Python 聚合，`total_count` 除外）不同，`stats_overview` 是**SQL 全量聚合**，修复了首页仪表盘此前「最近 6 条窗口统计冒充全量指标」的误导问题。
-- 成本键兼容 `cost_summary->>'estimated_credits'` 与旧键 `total_credits`（与 cost-stats 一致）。
+- 成本键读取顺序为 `estimated_credits → actual_credits → total_credits → credits`（`RoutingLogService._build_summary` 与 `cost_stats_service` 同源）；列表 `summary` 也按该顺序取第一个非空值。
 - 时间戳统一为秒级；`_normalize_window` 同时接受秒级时间戳/字符串/`datetime` 输入并归一为 naive UTC。
 - 审计与回收站 overview 沿用各表既有索引（`created_at`/`status`/`resource_type`），分布均为 Top N 截断（15/8 等），保证大表下查询可控。
 
@@ -840,6 +845,74 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 不变量：单任务内**不同模型**仍分开计价（各自合并）；`save_agent_thoughts` 的 `consume_for_message`（按整条消息汇总 token 单次扣费）本已是任务级合并，不受影响。
 
 **回归测试**：`test_final_should_pass_feature_key_and_token_count_to_consume`（同任务两笔 750+750 token 合并为一次 1500 扣费）、`test_settle_merges_same_model_events_before_ceil`（两笔 400 token 合并 800 → ceil 1，diff=-1 退还）。
+
+#### 15.4.4 路由日志：列表裁剪、分页上限与详情接口（2026-10-27）
+
+- **列表裁剪**：`RoutingLogService.page` 的 `_serialize(detail=False)` 把 `routing_decision` 压成摘要（保留 `_DECISION_SUMMARY_KEYS` 决策字段；`tool_subset` 只留 `selection_reason/matched_count/selected_tool_count/selected_tool_names(≤10)/backup_tool_count/tool_catalog_count/capability_index_count/near_miss_tool_count`；`agent_subset` 只留 `source/aggregation_strategy/agent_count/agents(≤5)`），`agent_candidates` / `tool_candidates` 各只保留白名单字段与**前 5 条**。原因：单条 `routing_decision` 可达 ~100KB（`tool_subset.backup_tools` / `tool_catalog` 占绝大部分），列表按页拉取会形成 MB 级响应。
+- **分页上限**：`PAGE_SIZE_DEFAULT=20`、`PAGE_SIZE_MAX=50`；`page<1` 归一为 1，`page_size` 夹紧到 1~50（非法值回落默认，不返回 500）。列表新增 `invoke_from` 过滤（长度上限 32）。
+- **详情接口**：`GET /admin/routing-logs/<uuid:log_id>` → `RoutingLogService.detail(log_id)`，返回单条**全量**字段（`_serialize(detail=True)`），不存在返回 404 `not_found`。入口文件：`api/app/http/admin_routes_8.py`。
+  - **接线状态（如实）**：后端接口已提供；前端 `RoutingLogsView.vue` 的详情抽屉当前仍直接复用列表行数据，尚未改为按需调本接口（列表裁剪后抽屉里的 `tool_subset` 明细可能不完整）。
+
+#### 15.4.5 路由日志分布：维度白名单与 400 语义（2026-10-27）
+
+`RoutingLogService.distribution` 的 `SUPPORTED_DIMENSIONS` 与取值表达式：
+
+| 维度 | 取值来源 |
+| --- | --- |
+| `status` | `routing_log.status`，空归 `unknown` |
+| `invoke_from` | 归一表达式（历史 `InvokeFrom.XXX` 脏值折回 `xxx`），空归 `unknown` |
+| `execution_mode` | `routing_decision.execution_mode` → `task_classification.execution_mode` |
+| `intent` | `routing_decision.intent` → `task_classification.intent` |
+| `model_tier` | `routing_decision.recommended_model_tier` → `model_selection.model_tier` |
+| `complexity` | `task_classification.complexity` → `routing_decision.complexity` |
+| `model` | `model_selection.model_display_name` → `execution_model` → `model_id` → `model_tier` |
+| `agent_pool` | `agent_pool_hits[0].agent_pool` → `agent_pool_hits[0].metadata.primary_pool` |
+| `tool_pool` | `tool_pool_hits[0].metadata.tool_pool` → `source_type` → `pool` |
+| `source` | `routing_decision.agent_subset.source`（如 `conductor`），**不是** `invoke_from` |
+
+- 非法维度：`_dimension_expression` 抛 `ValueError`，路由层转 **400 `validate_error`**（历史行为是静默回退 `account_id`，图表出现 UUID 假分布）。
+- `limit` 夹紧到 1~100（`DISTRIBUTION_LIMIT_DEFAULT=20` / `MAX=100`）。
+- `agent_pool` / `tool_pool` 的**过滤**按「任一命中项匹配」计数，**分布**取首个命中项，两者口径不同属预期。
+
+#### 15.4.6 路由质量指标：task_type 归一化与脱敏状态（2026-10-27）
+
+`RoutingQualityMetricsService.build_metrics`：
+
+- **`task_type` 归一化**：只接受既有分类器的合法意图（`TaskClassifierService._VALID_INTENTS`，延迟导入）；不合法时回落到 `execution_mode`（须匹配 `^[a-z][a-z0-9_]{0,31}$`），仍不合法则归 `unknown`。历史实现直接使用 `routing_decision.intent`，而该字段经常是**完整用户句子**（实测 300+ key），既无法聚合也会泄露用户输入。
+- **池维度补全**：`agent_pool` 依次取 `agent_subset.matched_agent_pools` → `selected_agents[].agent_pool` → `agent_pool_hits[].agent_pool/pool/metadata.primary_pool/source_type`；`tool_pool` 同理（metadata.tool_pool → pool → source_type）。
+- **脱敏真实状态**：响应新增 `redaction_enabled`（策略开关，取 `GlobalControlConfigService.get_routing_log()["redaction_enabled"]`，读取异常按 false）与 `redacted_log_count`（当前窗口内 `routing_log.redaction_enabled=true` 的实际条数）。二者分别给出，避免「开关已开」被误读为「历史日志已脱敏」。
+
+#### 15.4.7 成本看板：token 真实聚合与维度语义（2026-10-27）
+
+`CostStatsService`（接口 `GET /admin/cost-stats/overview|by-dimension|timeseries`）：
+
+- **token**：`overview` 不再恒返回 0；`total_input_tokens = Σ cost_summary.message_token_count`、`total_output_tokens = Σ cost_summary.answer_token_count`。取值用 `_token_col()` 的 SQL 正则守卫（`^[0-9]+(\.[0-9]+)?$`），非法/缺失按 0，不抛 SQL 错误。
+- **维度白名单** `SUPPORTED_DIMENSIONS = user / model / status / agent_pool / source / channel / provider`；非法维度 → `ValueError` → 路由 400 `validate_error`。`source` 与 `channel` 同义（均为 `invoke_from`），保留两个名字兼容不同调用方。
+- **维度取值**：`model` 依次取 `model_display_name → model_id → execution_model → model_tier`；`provider` 不在 routing_log 中，按模型名回查 `model_pool_config`（`model_type='chat'`，子查询 limit 1），查不到归 `unknown`。
+- **枚举语义**：`source/channel` 的名称经 `invoke_from_label` 输出中文语义（`assistant_agent→助手`、`web_app→Web 应用`、`debugger→调试`、`schedule→定时任务`、`service_api→开放 API`、`sms→短信`；未登记代码原样，空/unknown→`未知`），不把 Python repr 直接给前端。
+- **粒度**：`timeseries` 仅接受 `day` / `hour`（`SUPPORTED_GRANULARITIES`），其余 → 400；`by_dimension` 的 `limit` 夹紧到 1~200。
+
+#### 15.4.8 发布检查 routing_metrics 真实聚合（2026-10-27）
+
+`GET /admin/orchestration-release-check` → `OrchestrationReleaseCheckService._collect_routing_metrics`。历史实现查询 `RoutingLog.execution_mode`（该列**不存在**，只有 `routing_decision` JSONB），`AttributeError` 被异常吞掉，发布检查里的路由指标恒为 0/空。现全部从 JSONB / 既有列聚合：
+
+| 字段 | 口径 |
+| --- | --- |
+| `total_routes` | `count(RoutingLog.id)` |
+| `by_execution_mode` | `COALESCE(NULLIF(routing_decision->>'execution_mode',''),'unknown')` 分组计数 |
+| `fallback_count` | `status='fallback'` **或** `coalesce(fallback_reason,'') != ''` 的条数 |
+| `avg_latency_ms` | `round(avg(latency_ms), 2)` |
+
+#### 15.4.9 `invoke_from` 写入统一 `.value` 与历史脏值归一（2026-10-27）
+
+- **写入侧**：所有写入点统一使用 `InvokeFrom.XXX.value`（如 `function_call_agent` 的 `self.agent_config.invoke_from.value`、`web_app_service`、`public_agent_a2a_service`、`openapi_service`、`model/platform` 的默认值）。历史缺陷：把枚举对象直接 `str()` 落库，DB 出现 `InvokeFrom.ASSISTANT_AGENT`。
+- **读取侧单一权威**（`routing_log_service.py`）：
+  - `normalize_invoke_from(value)`：`InvokeFrom.XXX` → `xxx`（小写）；
+  - `invoke_from_expr()`：SQL 归一表达式（`CASE WHEN ... LIKE 'InvokeFrom.%' THEN lower(substr(...,12)) ...`），供过滤/分布/成本看板复用；
+  - `invoke_from_label(value)`：中文语义标签（见 §15.4.7）。
+- **数据修正迁移**：`d4e5f6a7b8c1_normalize_invoke_from_values` 对 `conversation` / `message` / `message_agent_thought` / `routing_log` / `task_episode` 五张表的 `invoke_from` 做 `lower(substr(...,12))`；`downgrade` 为 no-op（脏值是错误表示，不可还原）。
+- 枚举定义：`internal/entity/conversation_entity.py::InvokeFrom` = `service_api / web_app / debugger / assistant_agent / schedule / sms`。
+
 
 ### 15.4.1 聊天卡片的算力展示口径（2026-10-08 修复）
 
