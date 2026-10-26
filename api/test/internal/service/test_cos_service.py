@@ -12,7 +12,7 @@ from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.entity.app_entity import DEFAULT_APP_CONFIG
 from internal.entity.conversation_entity import InvokeFrom
 from internal.entity.workflow_entity import WorkflowStatus
-from internal.exception import FailException, NotFoundException
+from internal.exception import FailException, NotFoundException, ValidateErrorException
 from internal.model import ApiTool, Message, Workflow
 from internal.service.app_config_service import AppConfigService
 from internal.service.assistant_agent_service import AssistantAgentService
@@ -55,6 +55,28 @@ class TestCosService:
 
         with pytest.raises(FailException):
             service.upload_file(file=file, only_image=True, account=SimpleNamespace(id=uuid4()))
+
+    def test_upload_file_should_reject_empty_file(self, monkeypatch):
+        """P2：0 字节文件必须 400，而不是返回可用 URL。"""
+        service = self._build_service()
+        file = FileStorage(stream=BytesIO(b""), filename="empty.png", content_type="image/png")
+
+        with pytest.raises(ValidateErrorException, match="空文件"):
+            service.upload_file(file=file, only_image=True, account=SimpleNamespace(id=uuid4()))
+
+    def test_upload_file_should_reject_oversized_file(self, monkeypatch):
+        """P2：超过 15MB 上限必须业务错误（代码层统一拦截）。"""
+        from internal.service.cos_service import MAX_UPLOAD_FILE_BYTES
+
+        service = self._build_service()
+        file = FileStorage(
+            stream=BytesIO(b"a" * (MAX_UPLOAD_FILE_BYTES + 1)),
+            filename="big.txt",
+            content_type="text/plain",
+        )
+
+        with pytest.raises(ValidateErrorException, match="15MB"):
+            service.upload_file(file=file, only_image=False, account=SimpleNamespace(id=uuid4()))
 
     def test_upload_file_should_put_object_and_create_upload_record(self, monkeypatch):
         account = SimpleNamespace(id=uuid4())
@@ -123,6 +145,7 @@ class TestCosService:
         monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "cos")
         monkeypatch.setattr("internal.service.cos_service._load_cos_configs", lambda: {})
         monkeypatch.setenv("COS_DOMAIN", "https://cos.example.com")
+        monkeypatch.setenv("COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS", "0")
 
         url = CosService.get_file_url("2026/01/01/demo.txt")
 
@@ -137,17 +160,19 @@ class TestCosService:
         monkeypatch.setenv("COS_BUCKET", "bucket-a")
         monkeypatch.setenv("COS_SCHEME", "https")
         monkeypatch.setenv("COS_REGION", "ap-shanghai")
+        monkeypatch.setenv("COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS", "0")
 
         url = CosService.get_file_url("demo.txt")
 
         assert url == "https://bucket-a.cos.ap-shanghai.myqcloud.com/demo.txt"
 
-    def test_get_file_url_should_return_plain_url_for_anonymous_downloads(self, monkeypatch):
+    def test_get_file_url_should_return_plain_url_when_presign_disabled(self, monkeypatch):
         monkeypatch.setenv("STORAGE_BACKEND", "cos")
         # 打桩 admin 存储配置读取：单测强制走 env，避免共享测试库 storage_config 行污染断言
         monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "cos")
         monkeypatch.setattr("internal.service.cos_service._load_cos_configs", lambda: {})
         monkeypatch.setenv("COS_DOMAIN", "https://cos.example.com")
+        monkeypatch.setenv("COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS", "0")
 
         url = CosService.get_file_url(
             "2026/01/01/demo.txt",
@@ -191,6 +216,50 @@ class TestCosService:
         )
 
         assert url == "https://signed.example.com/demo.txt?signature=1"
+
+    def test_get_file_url_should_presign_by_default(self, monkeypatch):
+        """P1：未显式配置时默认返回短时预签名 URL（无 download_name 也一样）。"""
+        monkeypatch.setenv("STORAGE_BACKEND", "cos")
+        monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "cos")
+        monkeypatch.setattr("internal.service.cos_service._load_cos_configs", lambda: {})
+        monkeypatch.setenv("COS_DOMAIN", "https://cos.example.com")
+        monkeypatch.delenv("COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS", raising=False)
+
+        class _Client:
+            @staticmethod
+            def get_presigned_download_url(*, Bucket, Key, Expired, Params):
+                assert Bucket == "bucket-a"
+                assert Key == "2026/01/01/demo.txt"
+                assert Expired == 3600
+                assert Params == {}
+                return "https://signed.example.com/demo.txt?signature=default"
+
+        monkeypatch.setattr(CosService, "_get_client", classmethod(lambda cls: _Client()))
+        monkeypatch.setattr(CosService, "_get_bucket", classmethod(lambda cls: "bucket-a"))
+
+        url = CosService.get_file_url("2026/01/01/demo.txt")
+
+        assert url == "https://signed.example.com/demo.txt?signature=default"
+
+    def test_get_file_url_should_fallback_to_public_url_when_presign_fails(self, monkeypatch):
+        """预签名失败（凭证缺失等）回退裸 URL，并只告警一次。"""
+        monkeypatch.setenv("STORAGE_BACKEND", "cos")
+        monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "cos")
+        monkeypatch.setattr("internal.service.cos_service._load_cos_configs", lambda: {})
+        monkeypatch.setenv("COS_DOMAIN", "https://cos.example.com")
+        monkeypatch.delenv("COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS", raising=False)
+
+        class _Client:
+            @staticmethod
+            def get_presigned_download_url(**_kwargs):
+                raise RuntimeError("no credential")
+
+        monkeypatch.setattr(CosService, "_get_client", classmethod(lambda cls: _Client()))
+        monkeypatch.setattr(CosService, "_get_bucket", classmethod(lambda cls: "bucket-a"))
+
+        url = CosService.get_file_url("2026/01/01/demo.txt")
+
+        assert url == "https://cos.example.com/2026/01/01/demo.txt"
 
     def test_upload_bytes_without_record_should_upload_and_return_public_url(self, monkeypatch):
         captured = {}
@@ -508,6 +577,7 @@ class TestCosService:
         """admin storage_config 中配置的 domain 应优先于环境变量。"""
         monkeypatch.setenv("STORAGE_BACKEND", "cos")
         monkeypatch.setenv("COS_DOMAIN", "https://env.example.com")
+        monkeypatch.setenv("COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS", "0")
         monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "cos")
         monkeypatch.setattr(
             "internal.service.cos_service._load_cos_configs",

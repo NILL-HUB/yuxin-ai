@@ -186,12 +186,38 @@ def test_local_storage_base_url_should_prefer_admin_config_over_env(monkeypatch)
 
 
 def test_local_storage_get_file_url_should_use_admin_base_url(monkeypatch):
-    """get_file_url 使用 admin 配置的 base_url 时返回完整 URL。"""
+    """get_file_url 使用 admin 配置的 base_url 时返回完整 URL，并带签名参数。"""
+    from urllib.parse import parse_qs, urlparse
+
     monkeypatch.setattr(
         "internal.service.storage.local_storage_service._load_local_configs",
         lambda: {"base_url": "https://admin.example.com/storage"},
     )
+    monkeypatch.setenv("LOCAL_STORAGE_URL_SECRET", "unit-test-secret")
 
     url = LocalStorageService.get_file_url("2026/09/14/demo.txt")
 
-    assert url == "https://admin.example.com/storage/2026/09/14/demo.txt"
+    parsed = urlparse(url)
+    assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == (
+        "https://admin.example.com/storage/2026/09/14/demo.txt"
+    )
+    query = parse_qs(parsed.query)
+    assert query["exp"] and query["sig"]
+    ok, reason = module.verify_local_storage_url(
+        "2026/09/14/demo.txt", exp=query["exp"][0], sig=query["sig"][0]
+    )
+    assert ok, reason
+
+
+def test_verify_local_storage_url_rejects_malformed_sig(monkeypatch):
+    """非 ASCII / 长度错误的签名必须走 403，而不是让 compare_digest 抛 500。"""
+    import time
+
+    import internal.service.storage.local_storage_service as module
+
+    monkeypatch.setenv("LOCAL_STORAGE_URL_SECRET", "unit-test-secret")
+    for bad_sig in ["🔥", "not-hex", "a" * 63]:
+        ok, _reason = module.verify_local_storage_url(
+            "2026/09/14/demo.txt", exp=int(time.time()) + 60, sig=bad_sig
+        )
+        assert ok is False

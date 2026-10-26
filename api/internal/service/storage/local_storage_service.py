@@ -8,13 +8,15 @@
 """
 
 import hashlib
+import hmac
 import logging
 import mimetypes
 import os
 import shutil
+import time
 import uuid
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import urlencode
 
 from injector import inject
 from werkzeug.datastructures import FileStorage
@@ -30,6 +32,69 @@ from internal.service.upload_file_service import UploadFileService
 
 # 本地存储访问 URL 前缀（与 router.py 中注册的路由保持一致）
 LOCAL_STORAGE_URL_PREFIX = "/storage/local"
+
+# 签名 URL 默认有效期（秒）；可用 LOCAL_STORAGE_URL_EXPIRE_SECONDS 覆盖
+DEFAULT_URL_EXPIRE_SECONDS = 3600
+
+
+def _normalize_storage_key(key: str) -> str:
+    """统一 key 表示（生成与校验签名必须使用同一口径）。"""
+    return str(key or "").replace("\\", "/").lstrip("/")
+
+
+def _get_url_signing_secret() -> str:
+    """读取本地存储签名密钥。
+
+    ``LOCAL_STORAGE_URL_SECRET`` 优先；未配置时复用 ``JWT_SECRET_KEY``（同为本服务
+    私有、跨进程稳定的密钥）。两者都缺失时 fail-closed：宁可报错，也不暴露可猜签名。
+    """
+    secret = (
+        (os.getenv("LOCAL_STORAGE_URL_SECRET") or os.getenv("JWT_SECRET_KEY") or "").strip()
+    )
+    if not secret:
+        raise FailException(
+            "本地存储签名密钥未配置（请设置 LOCAL_STORAGE_URL_SECRET 或 JWT_SECRET_KEY）"
+        )
+    return secret
+
+
+def _get_url_expire_seconds() -> int:
+    """签名 URL 有效期（秒），非法/过小值回退默认。"""
+    try:
+        value = int(os.getenv("LOCAL_STORAGE_URL_EXPIRE_SECONDS", str(DEFAULT_URL_EXPIRE_SECONDS)))
+    except (TypeError, ValueError):
+        return DEFAULT_URL_EXPIRE_SECONDS
+    return max(60, value)
+
+
+def _sign_local_storage_key(key: str, expires_at: int) -> str:
+    """对「规范化 key + 过期时间戳」做 HMAC-SHA256，返回 hex 签名。"""
+    message = f"{key}\n{int(expires_at)}".encode("utf-8")
+    return hmac.new(
+        _get_url_signing_secret().encode("utf-8"), message, hashlib.sha256
+    ).hexdigest()
+
+
+def verify_local_storage_url(key: str, *, exp, sig) -> tuple[bool, str]:
+    """校验本地存储签名 URL；返回 ``(是否通过, 失败原因)``。"""
+    normalized_key = _normalize_storage_key(key)
+    try:
+        expires_at = int(str(exp))
+    except (TypeError, ValueError):
+        return False, "签名参数无效"
+    if expires_at < int(time.time()):
+        return False, "签名已过期"
+    sig_text = str(sig or "").strip()
+    if not sig_text:
+        return False, "签名缺失"
+    # 先校验格式：compare_digest 对非 ASCII str 会抛 TypeError，不能让它变成 500
+    if len(sig_text) != 64 or any(ch not in "0123456789abcdef" for ch in sig_text.lower()):
+        return False, "签名无效"
+    expected = _sign_local_storage_key(normalized_key, expires_at)
+    if not hmac.compare_digest(expected, sig_text.lower()):
+        return False, "签名无效"
+    return True, ""
+
 
 # 默认本地存储根目录（相对于容器工作目录 /app/api）
 DEFAULT_LOCAL_STORAGE_ROOT = "storage/uploads"
@@ -150,7 +215,10 @@ class LocalStorageService:
             raise FailException(f"该.{extension}扩展的文件不支持上传，请上传正确的图片")
 
         upload_filename = _build_object_key(filename)
-        file_content = file.stream.read()
+        # 与 CosService 共用同一校验（非空 + 15MB 上限），禁止本地实现另写一套
+        from internal.service.cos_service import read_upload_file_content
+
+        file_content = read_upload_file_content(file)
 
         try:
             storage_root = _get_local_storage_root()
@@ -404,17 +472,27 @@ class LocalStorageService:
     # ------------------------------------------------------------------
     @classmethod
     def get_file_url(cls, key: str, download_name: str | None = None) -> str:
-        """生成本地存储文件的访问 URL。
+        """生成本地存储文件的**短时签名**访问 URL。
 
         - ``LOCAL_STORAGE_BASE_URL`` 配置时：``{base_url}/{key}``
         - 未配置时：相对路径 ``/storage/local/{key}``（由浏览器拼接当前域名）
+
+        URL 必带 ``exp``（unix 秒）与 ``sig``（HMAC-SHA256），由
+        ``/storage/local/<key>`` 路由校验；未签名/过期/篡改一律 403。
+        ``<img>/<video>`` 直接使用该 URL 即可（签名在 query，不需要额外请求头）。
         """
         base_url = _get_local_storage_base_url()
-        safe_key = key.replace("\\", "/").lstrip("/")
-        if base_url:
-            return f"{base_url.rstrip('/')}/{safe_key}"
-
+        safe_key = _normalize_storage_key(key)
+        expires_at = int(time.time()) + _get_url_expire_seconds()
+        params = {
+            "exp": str(expires_at),
+            "sig": _sign_local_storage_key(safe_key, expires_at),
+        }
         if download_name:
-            utf8_name = quote(download_name, safe="")
-            return f"{LOCAL_STORAGE_URL_PREFIX}/{safe_key}?download={utf8_name}"
-        return f"{LOCAL_STORAGE_URL_PREFIX}/{safe_key}"
+            params["download"] = download_name
+
+        if base_url:
+            path = f"{base_url.rstrip('/')}/{safe_key}"
+        else:
+            path = f"{LOCAL_STORAGE_URL_PREFIX}/{safe_key}"
+        return f"{path}?{urlencode(params)}"

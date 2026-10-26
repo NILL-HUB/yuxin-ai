@@ -41,8 +41,9 @@ def test_build_parent_path_names_root_first(env):
     env.append(acc)
     a = svc.mkdir(acc, parent_id=None, name="A")
     b = svc.mkdir(acc, parent_id=a.id, name="B")
+    uf = _make_upload_file(acc, name="f.txt")
     entry = svc.import_upload_file(
-        acc, upload_file_id=uuid.uuid4(), parent_id=b.id, name="f.txt"
+        acc, upload_file_id=uf.id, parent_id=b.id, name="f.txt"
     )
     assert build_parent_path_names(entry) == ["A", "B"]
 
@@ -66,7 +67,7 @@ def test_delete_entries_by_upload_file_removes_node(env):
     svc = FileCenterService()
     acc = uuid.uuid4()
     env.append(acc)
-    fid = uuid.uuid4()
+    fid = _make_upload_file(acc, name="x.txt").id
     svc.import_upload_file(acc, upload_file_id=fid, parent_id=None, name="x.txt")
     delete_entries_by_upload_file(fid)
     db.session.commit()
@@ -158,7 +159,7 @@ def test_purge_upload_file_cleans_leftover_node(env, monkeypatch):
     svc = FileCenterService()
     acc = uuid.uuid4()
     env.append(acc)
-    fid = uuid.uuid4()
+    fid = _make_upload_file(acc, name="gone.txt", key="k/gone.txt").id
     svc.import_upload_file(acc, upload_file_id=fid, parent_id=None, name="gone.txt")
     purge_upload_file(
         {

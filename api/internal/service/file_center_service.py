@@ -60,24 +60,42 @@ class FileCenterService:
         """
         entries = self.list_children(account_id, parent_id=parent_id)
         info_map = self._file_info_map(e.upload_file_id for e in entries)
-        items = []
-        for e in entries:
-            info = info_map.get(str(e.upload_file_id)) if e.upload_file_id else None
-            items.append(
-                {
-                    "id": e.id,
-                    "parent_id": e.parent_id,
-                    "name": e.name,
-                    "is_folder": bool(e.is_folder),
-                    "upload_file_id": e.upload_file_id,
-                    "source": e.source,
-                    "origin": e.origin,
-                    "url": (info or {}).get("url"),
-                    "size": (info or {}).get("size"),
-                    "created_at": e.created_at,
-                }
+        return [
+            self._entry_payload(
+                e,
+                info_map.get(str(e.upload_file_id)) if e.upload_file_id else None,
             )
-        return items
+            for e in entries
+        ]
+
+    def entry_view(self, entry: FileCenterEntry) -> dict:
+        """单节点视图（与 `list_children_view` 同结构），供上传/导入响应使用。
+
+        此前路由直接 dump 原始 ORM entry，响应里 `url` / `size` 恒为 null，
+        与列表不一致（2026-10-26 P2）。
+        """
+        info = None
+        if not entry.is_folder and entry.upload_file_id:
+            info = self._file_info_map([entry.upload_file_id]).get(
+                str(entry.upload_file_id)
+            )
+        return self._entry_payload(entry, info)
+
+    @staticmethod
+    def _entry_payload(entry: FileCenterEntry, info: dict | None) -> dict:
+        """把节点 + 底层文件信息组装为对外结构（列表与单节点共用）。"""
+        return {
+            "id": entry.id,
+            "parent_id": entry.parent_id,
+            "name": entry.name,
+            "is_folder": bool(entry.is_folder),
+            "upload_file_id": entry.upload_file_id,
+            "source": entry.source,
+            "origin": entry.origin,
+            "url": (info or {}).get("url"),
+            "size": (info or {}).get("size"),
+            "created_at": entry.created_at,
+        }
 
     def list_all_files(self, *, account_id, page: int = 1, page_size: int = 20) -> dict:
         """「全部文件」视图：账号下已入树的文件节点（分页）。"""
@@ -175,7 +193,13 @@ class FileCenterService:
         source: str = "upload",
         origin: str | None = None,
     ) -> FileCenterEntry:
-        """把一个 UploadFile 挂到指定目录下（已存在则直接返回其节点）。"""
+        """把一个 UploadFile 挂到指定目录下（已存在则直接返回其节点）。
+
+        **归属校验先于一切**：upload_file 必须存在且属于当前账号，否则 404
+        （不区分「不存在 / 他人」，避免探测 ID）；否则可把他人 upload_file
+        挂进自己的文件中心并拿到可读 URL（2026-10-26 P0 IDOR）。
+        """
+        self._get_owned_upload_file(account_id, upload_file_id)
         if parent_id is not None:
             self._get_owned_entry(account_id, parent_id, expect_folder=True)
         existing = (
@@ -211,23 +235,56 @@ class FileCenterService:
         deleted_by_type: str = "user",
         retention_days: int | None = None,
     ) -> None:
-        """删除节点：文件节点 → 底层 upload_file 入回收站；目录节点 → 递归。"""
+        """删除节点：文件节点 → 当前版本入回收站并清理隐藏原始快照；目录节点 → 递归删除全部后代。
+
+        目录删除必须**同时移除后代目录与后代文件节点**。此前只删除 folder_ids，
+        文件 entry 行残留：其 parent_id 仍指向已删除目录，导致
+        ``/space/files?parent_id=<已删除目录>`` 与「全部文件」继续显示幽灵文件
+        （2026-10-26 P1）。
+        """
         entry = self._get_owned_entry(account_id, entry_id)
         if entry.is_folder:
-            file_entries = self._collect_descendant_file_entries(account_id, entry.id)
             folder_ids = [entry.id] + [
                 e.id for e in self._collect_descendant_folder_entries(account_id, entry.id)
             ]
-            for file_entry in file_entries:
-                self._recycle_file(account_id, file_entry, deleted_by_type, retention_days)
+            # 先取出后代文件的字段快照：_recycle_file 内部会 commit，
+            # 之后的 ORM 对象可能已 detached/过期，避免跨 commit 访问属性。
+            file_nodes = [
+                (
+                    e.id,
+                    e.name,
+                    e.upload_file_id,
+                    e.original_upload_file_id,
+                )
+                for e in self._collect_descendant_file_entries(account_id, entry.id)
+            ]
+            for _file_id, name, upload_file_id, original_upload_file_id in file_nodes:
+                self._recycle_file(
+                    account_id,
+                    name=name,
+                    upload_file_id=upload_file_id,
+                    original_upload_file_id=original_upload_file_id,
+                    deleted_by_type=deleted_by_type,
+                    retention_days=retention_days,
+                )
+            all_entry_ids = folder_ids + [node[0] for node in file_nodes]
             db.session.query(FileCenterEntry).filter(
-                FileCenterEntry.id.in_(folder_ids)
+                FileCenterEntry.account_id == account_id,
+                FileCenterEntry.id.in_(all_entry_ids),
             ).delete(synchronize_session=False)
             db.session.commit()
         else:
-            self._recycle_file(account_id, entry, deleted_by_type, retention_days)
+            self._recycle_file(
+                account_id,
+                name=entry.name,
+                upload_file_id=entry.upload_file_id,
+                original_upload_file_id=entry.original_upload_file_id,
+                deleted_by_type=deleted_by_type,
+                retention_days=retention_days,
+            )
             db.session.query(FileCenterEntry).filter(
-                FileCenterEntry.id == entry.id
+                FileCenterEntry.account_id == account_id,
+                FileCenterEntry.id == entry.id,
             ).delete(synchronize_session=False)
             db.session.commit()
 
@@ -244,13 +301,7 @@ class FileCenterService:
             raise ValidateErrorException("不是可读取的文件")
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
-        upload_file = (
-            db.session.query(UploadFile)
-            .filter(UploadFile.id == entry.upload_file_id)
-            .one_or_none()
-        )
-        if upload_file is None:
-            raise NotFoundException("文件不存在")
+        upload_file = self._get_owned_upload_file(account_id, entry.upload_file_id)
         fd, tmp_path = tempfile.mkstemp()
         os.close(fd)
         try:
@@ -264,7 +315,8 @@ class FileCenterService:
                 pass
         if limit and limit > 0:
             text = "\n".join(text.splitlines()[:limit])
-        return {"ok": True, "name": upload_file.name, "content": text}
+        # 展示名以 entry 为准：编辑/恢复原始版本后 upload_file.name 可能仍是旧名
+        return {"ok": True, "name": entry.name, "content": text}
 
     def read_file_bytes(self, account_id, entry_id) -> dict:
         """读取文件节点内容（工具/内部用）：返回 name / extension / 当前版本 / 原始字节。"""
@@ -273,15 +325,9 @@ class FileCenterService:
             raise ValidateErrorException("不是可读取的文件")
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
-        upload_file = (
-            db.session.query(UploadFile)
-            .filter(UploadFile.id == entry.upload_file_id)
-            .one_or_none()
-        )
-        if upload_file is None:
-            raise NotFoundException("文件不存在")
+        upload_file = self._get_owned_upload_file(account_id, entry.upload_file_id)
         return {
-            "name": upload_file.name,
+            "name": entry.name,
             "extension": (getattr(upload_file, "extension", "") or "").strip().lower(),
             "upload_file_id": str(upload_file.id),
             "content": self._read_upload_file_bytes(upload_file),
@@ -298,19 +344,13 @@ class FileCenterService:
             raise ValidateErrorException("不是可访问的文件")
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
-        upload_file = (
-            db.session.query(UploadFile)
-            .filter(UploadFile.id == entry.upload_file_id)
-            .one_or_none()
-        )
-        if upload_file is None:
-            raise NotFoundException("文件不存在")
+        upload_file = self._get_owned_upload_file(account_id, entry.upload_file_id)
         return {
-            "name": upload_file.name,
+            "name": entry.name,
             "extension": (getattr(upload_file, "extension", "") or "").strip().lower(),
             "upload_file_id": str(upload_file.id),
             "url": self.storage.get_file_url(
-                upload_file.key, download_name=upload_file.name
+                upload_file.key, download_name=entry.name
             ),
         }
 
@@ -338,13 +378,7 @@ class FileCenterService:
             raise ValidateErrorException("不是可编辑的文件")
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
-        current = (
-            db.session.query(UploadFile)
-            .filter(UploadFile.id == entry.upload_file_id)
-            .one_or_none()
-        )
-        if current is None:
-            raise NotFoundException("文件不存在")
+        current = self._get_owned_upload_file(account_id, entry.upload_file_id)
 
         extension = (getattr(current, "extension", "") or "").strip().lower()
         if not extension:
@@ -379,13 +413,7 @@ class FileCenterService:
             raise ValidateErrorException("不是可编辑的文件")
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
-        current = (
-            db.session.query(UploadFile)
-            .filter(UploadFile.id == entry.upload_file_id)
-            .one_or_none()
-        )
-        if current is None:
-            raise NotFoundException("文件不存在")
+        current = self._get_owned_upload_file(account_id, entry.upload_file_id)
 
         normalized_base = str(base_version or "").strip()
         if not normalized_base:
@@ -411,13 +439,7 @@ class FileCenterService:
             raise ValidateErrorException("该文件没有可恢复的原始版本")
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
-        original = (
-            db.session.query(UploadFile)
-            .filter(UploadFile.id == entry.original_upload_file_id)
-            .one_or_none()
-        )
-        if original is None:
-            raise NotFoundException("原始版本不存在")
+        original = self._get_owned_upload_file(account_id, entry.original_upload_file_id)
         content = self._read_upload_file_bytes(original)
         return self._write_current_version(
             account_id,
@@ -478,7 +500,10 @@ class FileCenterService:
         if previous_id is not None and str(previous_id) != str(entry.original_upload_file_id):
             previous = (
                 db.session.query(UploadFile)
-                .filter(UploadFile.id == previous_id)
+                .filter(
+                    UploadFile.id == previous_id,
+                    UploadFile.account_id == account_id,
+                )
                 .one_or_none()
             )
             if previous is not None:
@@ -628,6 +653,9 @@ class FileCenterService:
         """
         if self.storage is None:
             raise ValidateErrorException("存储服务不可用")
+        # 先校验名称再落盘：否则非法名（.. / 控制字符）会在物理上传成功后才报错，
+        # 留下无节点引用的孤儿对象与配额占用。
+        self._validate_name(getattr(file, "filename", "") or "")
         if parent_id is not None:
             self._get_owned_entry(account.id, parent_id, expect_folder=True)
         upload_file = self.storage.upload_file(file, account=account)
@@ -666,35 +694,86 @@ class FileCenterService:
         return info_map
 
     def _recycle_file(
-        self, account_id, entry: FileCenterEntry, deleted_by_type: str, retention_days
+        self,
+        account_id,
+        *,
+        name: str,
+        upload_file_id,
+        original_upload_file_id,
+        deleted_by_type: str,
+        retention_days,
     ) -> None:
-        if entry.upload_file_id and self.recycle_bin_service is not None:
+        """删除文件节点时的版本清理（双快照模型）。
+
+        - **当前版本**进回收站（用户可恢复）。
+        - **原始快照**不单独进回收站：它不是用户可见版本，且回收站恢复只重建
+          当前版本节点（快照不携带 original_upload_file_id），单独回收会在恢复后
+          留下一个无节点引用、仍占配额的孤儿 UploadFile。因此这里直接物理清理
+          对象 + 记录 + 配额。
+        此前只处理 upload_file_id，编辑过的原始版本行永久残留（2026-10-26 P1）。
+        """
+        current_id = upload_file_id
+        original_id = original_upload_file_id
+        if current_id and self.recycle_bin_service is not None:
             # 文件中心上传可被「加入知识库」复用同一个 upload_file；此时删文件中心
             # 节点只能移除组织层，不能把知识库仍引用的底层文件一起回收。
-            from internal.model import KnowledgeDocument
-
-            shared = (
-                db.session.query(KnowledgeDocument.id)
-                .filter(KnowledgeDocument.upload_file_id == entry.upload_file_id)
-                .first()
-            )
-            if shared is not None:
+            if self._is_upload_file_shared_with_knowledge(current_id):
                 logger.info(
-                    "文件中心节点与知识库共用底层文件，仅移除节点 entry=%s upload_file=%s",
-                    entry.id, entry.upload_file_id,
+                    "文件中心节点与知识库共用底层文件，仅移除节点 upload_file=%s",
+                    current_id,
                 )
-                return
-            self.recycle_bin_service.delete_resource(
-                resource_type="upload_file",
-                resource_id=entry.upload_file_id,
-                resource_name=entry.name,
-                deleted_by=account_id,
-                deleted_by_type=deleted_by_type,
-                retention_days=retention_days,
+            else:
+                self.recycle_bin_service.delete_resource(
+                    resource_type="upload_file",
+                    resource_id=current_id,
+                    resource_name=name,
+                    deleted_by=account_id,
+                    deleted_by_type=deleted_by_type,
+                    retention_days=retention_days,
+                )
+        if original_id and str(original_id) != str(current_id):
+            self._purge_hidden_version(account_id, original_id)
+
+    def _is_upload_file_shared_with_knowledge(self, upload_file_id) -> bool:
+        """判断某 upload_file 是否仍被知识库文档引用。"""
+        if not upload_file_id:
+            return False
+        from internal.model import KnowledgeDocument
+
+        return (
+            db.session.query(KnowledgeDocument.id)
+            .filter(KnowledgeDocument.upload_file_id == upload_file_id)
+            .first()
+            is not None
+        )
+
+    def _purge_hidden_version(self, account_id, upload_file_id) -> None:
+        """物理清理文件节点的隐藏原始版本（对象 + 记录 + 配额）。
+
+        归属/存在性先校验：非本账号或不存在的版本直接跳过（不泄露、不误删）。
+        被知识库引用的版本不清理，避免破坏知识库素材。
+        """
+        upload_file = (
+            db.session.query(UploadFile)
+            .filter(
+                UploadFile.id == upload_file_id,
+                UploadFile.account_id == account_id,
             )
+            .one_or_none()
+        )
+        if upload_file is None:
+            return
+        if self._is_upload_file_shared_with_knowledge(upload_file.id):
+            logger.info(
+                "原始版本仍被知识库引用，跳过清理 upload_file=%s", upload_file.id
+            )
+            return
+        self._purge_upload_file_record(account_id, upload_file)
 
     def _collect_descendant_folder_entries(self, account_id, root_id) -> list[FileCenterEntry]:
+        """BFS 收集全部后代目录（带环防护，避免异常数据导致死循环）。"""
         result: list[FileCenterEntry] = []
+        seen = {str(root_id)}
         frontier = [root_id]
         while frontier:
             rows = (
@@ -706,8 +785,14 @@ class FileCenterService:
                 )
                 .all()
             )
-            result.extend(rows)
-            frontier = [r.id for r in rows]
+            next_frontier = []
+            for row in rows:
+                if str(row.id) in seen:
+                    continue
+                seen.add(str(row.id))
+                result.append(row)
+                next_frontier.append(row.id)
+            frontier = next_frontier
         return result
 
     def _collect_descendant_file_entries(self, account_id, root_id) -> list[FileCenterEntry]:
@@ -731,9 +816,29 @@ class FileCenterService:
             raise ValidateErrorException("名称不能为空")
         if len(text) > _MAX_NAME_LEN:
             raise ValidateErrorException("名称过长")
+        if text in {".", ".."}:
+            raise ValidateErrorException("名称不合法")
+        if any(ord(char) < 32 or ord(char) == 127 for char in text):
+            raise ValidateErrorException("名称不能包含控制字符")
         if "/" in text or "\\" in text:
             raise ValidateErrorException("名称不能包含路径分隔符")
         return text
+
+    def _get_owned_upload_file(self, account_id, upload_file_id) -> UploadFile:
+        """取属于当前账号的 UploadFile；不存在或属他人一律 404（不区分）。"""
+        if not upload_file_id:
+            raise NotFoundException("文件不存在")
+        upload_file = (
+            db.session.query(UploadFile)
+            .filter(
+                UploadFile.id == upload_file_id,
+                UploadFile.account_id == account_id,
+            )
+            .one_or_none()
+        )
+        if upload_file is None:
+            raise NotFoundException("文件不存在")
+        return upload_file
 
     def _get_owned_entry(
         self, account_id, entry_id, *, expect_folder: bool = False

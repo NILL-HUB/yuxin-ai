@@ -341,16 +341,33 @@ def register_routes(quart_app):
 
     @quart_app.get("/storage/local/<path:key>")
     async def async_serve_local_storage_file(key) -> Response:
-        """async 提供本地存储文件的 HTTP 访问（始终启用，支持运行时切换 local 后端）。"""
+        """async 提供本地存储文件的 HTTP 访问（始终启用，支持运行时切换 local 后端）。
+
+        **必须携带有效签名**：``exp``（unix 秒）+ ``sig``（HMAC-SHA256）。
+        签名由 ``LocalStorageService.get_file_url`` 在服务端生成，因此
+        ``<img>/<video>`` 的 src 可直接使用；裸 URL / 过期 / 篡改一律 403。
+        """
         import os.path as _osp
 
         from quart import send_file
-        from internal.service.storage.local_storage_service import _get_local_storage_root
+        from internal.service.storage.local_storage_service import (
+            _get_local_storage_root,
+            verify_local_storage_url,
+        )
 
         storage_root = _osp.abspath(await _to_thread(_get_local_storage_root))
         safe_key = _osp.normpath(key).lstrip("/\\")
         if ".." in safe_key.split(_osp.sep):
             return Response("非法路径", status=400)
+
+        ok, reason = verify_local_storage_url(
+            safe_key,
+            exp=request.args.get("exp"),
+            sig=request.args.get("sig"),
+        )
+        if not ok:
+            return _json_resp(code="forbidden", message=reason or "无权访问该文件", status=403)
+
         file_path = _osp.join(storage_root, safe_key)
         if not _osp.isfile(file_path):
             return Response("文件不存在", status=404)

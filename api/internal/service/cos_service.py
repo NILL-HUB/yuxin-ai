@@ -16,10 +16,48 @@ from internal.entity.upload_file_entity import (
     ALLOWED_IMAGE_EXTENSION,
     allowed_extensions_for_base_type,
 )
-from internal.exception import FailException
+from internal.exception import FailException, ValidateErrorException
 from internal.lib.helper import utc_now_naive
 from internal.model import UploadFile, Account
 from .upload_file_service import UploadFileService
+
+# 用户上传的统一硬上限：与 nginx client_max_body_size 15M 对齐
+# （docker/nginx/nginx.conf）。代码层必须自己拦截：直连 API 端口时 nginx
+# 不参与，且超过 nginx 上限的请求会先被 nginx 用 HTML 413 截断——这是
+# 代码层无法越过的部署边界（见报告「遗留/风险」）。
+MAX_UPLOAD_FILE_BYTES = 15 * 1024 * 1024
+UPLOAD_SIZE_LIMIT_MB = MAX_UPLOAD_FILE_BYTES // (1024 * 1024)
+
+# 预签名失败告警只打一次，避免列表页批量生成 URL 时刷屏
+_presign_fallback_warned = False
+
+
+def read_upload_file_content(file) -> bytes:
+    """读取用户上传流并执行统一校验（非空 + 大小上限），返回字节内容。
+
+    **单一权威入口**：CosService / LocalStorageService 的用户上传都必须走这里，
+    禁止在各自实现里再写一套「空文件 / 大小」判断。多读 1 字节即可判断超限，
+    不把超大文件完整读进内存。
+    """
+    content = file.stream.read(MAX_UPLOAD_FILE_BYTES + 1)
+    if not content:
+        raise ValidateErrorException("不能上传空文件")
+    if len(content) > MAX_UPLOAD_FILE_BYTES:
+        raise ValidateErrorException(f"文件大小不能超过 {UPLOAD_SIZE_LIMIT_MB}MB")
+    return content
+
+
+def _warn_presign_fallback_once(key: str) -> None:
+    """预签名失败时回退匿名 URL，但只告警一次（含堆栈，便于定位凭证问题）。"""
+    global _presign_fallback_warned
+    if _presign_fallback_warned:
+        return
+    _presign_fallback_warned = True
+    logging.warning(
+        "COS 预签名失败，回退匿名 URL（请检查 COS 凭证，并把 bucket ACL 设为私有读）key=%s",
+        key,
+        exc_info=True,
+    )
 
 
 def _load_storage_config_service():
@@ -92,8 +130,8 @@ class CosService:
         # 3.生成一个随机的名字
         upload_filename = self._build_object_key(filename)
 
-        # 4.流式读取上传的数据并将其上传到cos中
-        file_content = file.stream.read()
+        # 4.流式读取上传的数据并将其上传到cos中（非空 + 15MB 统一上限）
+        file_content = read_upload_file_content(file)
         bucket = None
         try:
             # 2.获取客户端+存储桶名字
@@ -347,10 +385,10 @@ class CosService:
         - ``oss``:   阿里云 OSS
         - ``cos``:   腾讯云 COS（默认）
 
-        默认返回匿名可访问的裸 URL，避免给公网对象附加
-        response-content-disposition 后触发 COS 匿名 GET 限制。
-        如需私有桶签名下载，可通过 COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS
-        显式开启预签名。
+        默认返回**短时预签名 URL**（``COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS``，
+        默认 3600 秒），避免 bucket 公开读时裸 URL 永久可访问。显式设为 0 可关闭。
+        预签名失败（凭证缺失/非法）时回退匿名 URL 并告警一次——此时是否仍可匿名
+        读取取决于 bucket ACL，**必须**把 bucket 设为私有读才算真正收口。
         """
         backend = _load_active_backend()
         if backend == "local":
@@ -374,33 +412,33 @@ class CosService:
             cos_domain = f"{scheme}://{bucket}.cos.{region}.myqcloud.com"
 
         url = f"{cos_domain}/{key}"
-        if not download_name:
-            return url
 
         presigned_expires = cls._get_int_env(
             "COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS",
-            0,
+            3600,
             minimum=0,
         )
         if presigned_expires <= 0:
             return url
 
-        fallback_name = cls._build_download_filename(download_name)
-        utf8_name = quote(download_name, safe="")
-        disposition = (
-            f"attachment; filename=\"{fallback_name}\"; "
-            f"filename*=UTF-8''{utf8_name}"
-        )
-        client = cls._get_client()
-        bucket = cls._get_bucket()
-        return client.get_presigned_download_url(
-            Bucket=bucket,
-            Key=key,
-            Expired=presigned_expires,
-            Params={
-                "response-content-disposition": disposition,
-            },
-        )
+        params: dict = {}
+        if download_name:
+            fallback_name = cls._build_download_filename(download_name)
+            utf8_name = quote(download_name, safe="")
+            params["response-content-disposition"] = (
+                f"attachment; filename=\"{fallback_name}\"; "
+                f"filename*=UTF-8''{utf8_name}"
+            )
+        try:
+            return cls._get_client().get_presigned_download_url(
+                Bucket=cls._get_bucket(),
+                Key=key,
+                Expired=presigned_expires,
+                Params=params,
+            )
+        except Exception:
+            _warn_presign_fallback_once(key)
+            return url
 
     @classmethod
     def _get_client(cls) -> CosS3Client:

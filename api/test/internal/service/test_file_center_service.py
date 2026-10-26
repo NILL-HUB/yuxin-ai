@@ -16,6 +16,7 @@ from internal.service.file_center_service import FileCenterService
 @pytest.fixture
 def env():
     from app.http.app import app as flask_app
+    from internal.model import UploadFile
 
     with flask_app.app_context():
         accounts: list = []
@@ -23,6 +24,9 @@ def env():
         if accounts:
             db.session.query(FileCenterEntry).filter(
                 FileCenterEntry.account_id.in_(accounts)
+            ).delete(synchronize_session=False)
+            db.session.query(UploadFile).filter(
+                UploadFile.account_id.in_(accounts)
             ).delete(synchronize_session=False)
             db.session.commit()
 
@@ -38,6 +42,25 @@ class _FakeRecycleBin:
 
 def _svc() -> FileCenterService:
     return FileCenterService()
+
+
+def _make_upload_file(account_id, *, name="a.txt", size=1):
+    """按新契约：导入/挂载必须先有一条属于当前账号的 UploadFile 记录。"""
+    from internal.model import UploadFile
+
+    upload_file = UploadFile(
+        account_id=account_id,
+        name=name,
+        key=f"tests/{uuid.uuid4().hex}-{name}",
+        size=size,
+        extension=name.rsplit(".", 1)[-1].lower() if "." in name else "",
+        mime_type="text/plain",
+        hash="h",
+        storage_backend="local",
+    )
+    db.session.add(upload_file)
+    db.session.commit()
+    return upload_file
 
 
 def test_mkdir_and_list(env):
@@ -106,7 +129,7 @@ def test_import_upload_file_is_idempotent(env):
     acc = uuid.uuid4()
     env.append(acc)
     svc = _svc()
-    fid = uuid.uuid4()
+    fid = _make_upload_file(acc, name="a.txt").id
     e1 = svc.import_upload_file(acc, upload_file_id=fid, parent_id=None, name="a.txt")
     e2 = svc.import_upload_file(acc, upload_file_id=fid, parent_id=None, name="a.txt")
     assert e1.id == e2.id
@@ -119,7 +142,7 @@ def test_delete_file_node_recycles_and_removes_node(env):
     svc = _svc()
     fake = _FakeRecycleBin()
     svc.recycle_bin_service = fake
-    fid = uuid.uuid4()
+    fid = _make_upload_file(acc, name="a.txt").id
     entry = svc.import_upload_file(acc, upload_file_id=fid, parent_id=None, name="a.txt")
     svc.delete_node(acc, entry.id)
     assert [c["resource_id"] for c in fake.calls] == [fid]
@@ -134,7 +157,8 @@ def test_delete_folder_recursively_recycles_files(env):
     fake = _FakeRecycleBin()
     svc.recycle_bin_service = fake
     folder = svc.mkdir(acc, parent_id=None, name="F")
-    f1, f2 = uuid.uuid4(), uuid.uuid4()
+    f1 = _make_upload_file(acc, name="1.txt").id
+    f2 = _make_upload_file(acc, name="2.txt").id
     svc.import_upload_file(acc, upload_file_id=f1, parent_id=folder.id, name="1.txt")
     svc.import_upload_file(acc, upload_file_id=f2, parent_id=folder.id, name="2.txt")
     svc.delete_node(acc, folder.id)
@@ -142,12 +166,50 @@ def test_delete_folder_recursively_recycles_files(env):
     assert svc.list_children(acc, parent_id=None) == []
 
 
+def test_import_rejects_foreign_or_missing_upload_file(env):
+    """P0：他人/不存在的 upload_file 一律 404，不生成幽灵节点。"""
+    owner, intruder = uuid.uuid4(), uuid.uuid4()
+    env.extend([owner, intruder])
+    svc = _svc()
+    foreign_id = _make_upload_file(owner, name="secret.txt").id
+    with pytest.raises(NotFoundException):
+        svc.import_upload_file(intruder, upload_file_id=foreign_id, name="stolen.txt")
+    with pytest.raises(NotFoundException):
+        svc.import_upload_file(intruder, upload_file_id=uuid.uuid4(), name="ghost.txt")
+    assert svc.list_children(intruder, parent_id=None) == []
+
+
+def test_delete_folder_removes_descendant_file_entries(env):
+    """P1：删目录必须同时删后代文件 entry，不能留幽灵节点。"""
+    acc = uuid.uuid4()
+    env.append(acc)
+    svc = _svc()
+    svc.recycle_bin_service = _FakeRecycleBin()
+    root = svc.mkdir(acc, parent_id=None, name="R")
+    sub = svc.mkdir(acc, parent_id=root.id, name="Sub")
+    uf = _make_upload_file(acc, name="deep.txt")
+    svc.import_upload_file(acc, upload_file_id=uf.id, parent_id=sub.id, name="deep.txt")
+    svc.delete_node(acc, root.id)
+    assert svc.list_all_files(account_id=acc)["total"] == 0
+    assert svc.list_children(acc, parent_id=sub.id) == []
+    from internal.model import FileCenterEntry
+
+    assert (
+        db.session.query(FileCenterEntry)
+        .filter(FileCenterEntry.account_id == acc)
+        .count()
+        == 0
+    )
+
+
 def test_list_all_files_paginates(env):
     acc = uuid.uuid4()
     env.append(acc)
     svc = _svc()
-    svc.import_upload_file(acc, upload_file_id=uuid.uuid4(), parent_id=None, name="1.txt")
-    svc.import_upload_file(acc, upload_file_id=uuid.uuid4(), parent_id=None, name="2.txt")
+    f1 = _make_upload_file(acc, name="1.txt")
+    f2 = _make_upload_file(acc, name="2.txt")
+    svc.import_upload_file(acc, upload_file_id=f1.id, parent_id=None, name="1.txt")
+    svc.import_upload_file(acc, upload_file_id=f2.id, parent_id=None, name="2.txt")
     result = svc.list_all_files(account_id=acc, page=1, page_size=10)
     assert result["total"] == 2
     assert all(item["organized"] is True for item in result["items"])
@@ -320,3 +382,33 @@ def test_restore_original_copies_snapshot_content(env_with_uploads):
     db.session.expire_all()
     refreshed = svc._get_owned_entry(acc, entry.id)
     assert str(refreshed.upload_file_id) == result["upload_file_id"]
+
+
+def test_delete_file_purges_original_version(env_with_uploads):
+    """P1：删除文件必须清理原始快照版本，避免 UploadFile 行/对象/配额永久残留。"""
+    from internal.model import UploadFile
+
+    acc = uuid.uuid4()
+    env_with_uploads.append(acc)
+    svc, entry, original, storage, quota = _make_text_entry(env_with_uploads, acc)
+    svc.save_content(acc, entry.id, content="v2", base_version=str(original.id))
+    svc.recycle_bin_service = _FakeRecycleBin()
+
+    svc.delete_node(acc, entry.id)
+
+    db.session.expire_all()
+    assert (
+        db.session.query(UploadFile).filter(UploadFile.id == original.id).one_or_none()
+        is None
+    )
+    assert original.key in storage.deleted_keys
+    assert quota.released and quota.released[-1][1] == len("# original\n")
+
+
+@pytest.mark.parametrize("bad_name", [".", "..", "  ", "a\x00b", "a\nb", "a/b", "a\\b"])
+def test_invalid_names_are_rejected(env, bad_name):
+    """P2：拒绝 . / .. / 空名 / 控制字符 / 路径分隔符。"""
+    acc = uuid.uuid4()
+    env.append(acc)
+    with pytest.raises(ValidateErrorException):
+        _svc().mkdir(acc, parent_id=None, name=bad_name)

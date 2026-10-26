@@ -308,8 +308,9 @@ def register_routes(quart_app):
                 code="validate_error", message="upload_file_id 无效", status=400
             )
         try:
+            service = a._get_service(FileCenterService)
             entry = await a._to_thread(
-                lambda: a._get_service(FileCenterService).import_upload_file(
+                lambda: service.import_upload_file(
                     account.id,
                     upload_file_id=upload_file_id,
                     parent_id=_uuid_arg(payload.get("parent_id")),
@@ -320,7 +321,8 @@ def register_routes(quart_app):
             return a._json_resp(code="not_found", message=str(exc), status=404)
         except ValidateErrorException as exc:
             return a._json_resp(code="validate_error", message=str(exc), status=400)
-        return a._ok(FileCenterEntrySchema().dump(entry))
+        view = await a._to_thread(lambda: service.entry_view(entry))
+        return a._ok(FileCenterEntrySchema().dump(view))
 
     @quart_app.post("/space/files/upload")
     async def file_center_upload():
@@ -341,6 +343,25 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
+        # 代码层上限（与 CosService/LocalStorageService 的 15MB 同源）：在解析
+        # multipart 之前先按 Content-Length 拒绝，避免把超大请求读进内存。
+        # 直连 API 端口时这是第一道拦截；经 nginx 时超过 15M 会先被 nginx 413
+        # （HTML），代码层无法越过的边界见报告。
+        from internal.service.cos_service import (
+            MAX_UPLOAD_FILE_BYTES,
+            UPLOAD_SIZE_LIMIT_MB,
+        )
+
+        if (
+            request.content_length
+            and request.content_length > MAX_UPLOAD_FILE_BYTES + 1024 * 1024
+        ):
+            return a._json_resp(
+                code="validate_error",
+                message=f"文件大小不能超过 {UPLOAD_SIZE_LIMIT_MB}MB",
+                status=400,
+            )
+
         files = await request.files
         file = files.get("file")
         if file is None or not file.filename:
@@ -353,8 +374,9 @@ def register_routes(quart_app):
         form = await request.form
         parent_id = _uuid_arg(form.get("parent_id"))
         try:
+            service = a._get_service(FileCenterService)
             entry = await a._to_thread(
-                lambda: a._get_service(FileCenterService).upload_and_import(
+                lambda: service.upload_and_import(
                     account, file=file, parent_id=parent_id
                 )
             )
@@ -362,4 +384,5 @@ def register_routes(quart_app):
             return a._json_resp(code="not_found", message=str(exc), status=404)
         except ValidateErrorException as exc:
             return a._json_resp(code="validate_error", message=str(exc), status=400)
-        return a._ok(FileCenterEntrySchema().dump(entry))
+        view = await a._to_thread(lambda: service.entry_view(entry))
+        return a._ok(FileCenterEntrySchema().dump(view))
