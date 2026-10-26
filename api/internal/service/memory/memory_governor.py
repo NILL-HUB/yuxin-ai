@@ -23,6 +23,14 @@ from internal.config.memory_settings import settings
 logger = logging.getLogger(__name__)
 
 
+class MemoryRecycleBinError(RuntimeError):
+    """记忆进入回收站失败。
+
+    软删必须「要么进回收站，要么整体失败」：回收站条目是用户唯一可恢复入口，
+    静默降级会让记忆既不可见又不可恢复。调用方（路由）应把它转成 500。
+    """
+
+
 class AuditEntry(BaseModel):
     """审计日志条目。"""
 
@@ -122,22 +130,31 @@ class MemoryGovernor:
                 self._log_audit("SOFT_DELETE_MEMORY", owner_key, memory_id=memory_id, success=False, reason="permission_denied")
                 return False
 
-            # 进入平台回收站（快照先于物理删除捕获）
+            # 进入平台回收站（快照先于任何失效标记捕获）。
+            # 失败必须向上抛：静默忽略会让用户「删了但回收站里没有」，
+            # 记忆进入不可见也不可恢复的灰色状态（P1 缺陷）。
             self._enter_recycle_bin(memory_id, owner_key, retention_days=retention_days, agent_id=agent_id)
 
-            # Neo4j 软删除
+            # Neo4j 软删除（按主体谓词约束归属，防止并发/越权改到他人节点）
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+            owner = MemoryOwnerKey.parse(owner_key)
             with driver.session() as session:
                 session.run(
-                    """
-                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Community) AND (n.node_id = $memory_id OR n.id = $memory_id)
+                    f"""
+                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Diary)
+                      AND (n.node_id = $memory_id OR n.id = $memory_id)
+                      AND {owner.neo4j_filter_condition("n")}
                     SET n.is_active = false,
                         n.deleted_at = datetime()
                     """,
                     memory_id=memory_id,
+                    **owner.neo4j_props(),
                 ).consume()
 
-            # pgvector 删除对应向量行
-            self._delete_pgvector_row(memory_id)
+            # pgvector：保留向量行，仅置 status='deleted'（检索只认 active）。
+            # 这样回收站恢复只需翻转状态，不会丢掉向量、无需重新 embedding。
+            self._deactivate_pgvector_row(memory_id)
 
             # Redis 清理缓存
             self._clear_user_cache(owner_key)
@@ -148,6 +165,9 @@ class MemoryGovernor:
 
             self._log_audit("SOFT_DELETE_MEMORY", owner_key, memory_id=memory_id, success=True)
             return True
+        except MemoryRecycleBinError:
+            self._log_audit("SOFT_DELETE_MEMORY", owner_key, memory_id=memory_id, success=False, reason="recycle_bin_failed")
+            raise
         except Exception:
             logger.error("soft_delete_memory: 执行失败 memory=%s", memory_id, exc_info=True)
             self._log_audit("SOFT_DELETE_MEMORY", owner_key, memory_id=memory_id, success=False, reason="exception")
@@ -161,9 +181,11 @@ class MemoryGovernor:
         retention_days: int | None = None,
         agent_id=None,
     ) -> None:
-        """把记忆软删记录写入平台回收站（best-effort，失败仅告警）。
+        """把记忆软删记录写入平台回收站（失败抛 ``MemoryRecycleBinError``）。
 
-        resource_name 取记忆内容前 50 字，便于回收站列表展示。
+        回收站条目的 resource_id 必须是 **Neo4j 节点 id**（``embedding_node_id``）：
+        恢复时用它对图节点翻转 ``is_active``；若误传 user_memory.id，
+        恢复会「成功」但节点仍是删除态（P1 缺陷）。
         """
         try:
             from internal.model.knowledge import UserMemory
@@ -179,28 +201,37 @@ class MemoryGovernor:
                     .one_or_none()
                 )
                 if row is None:
-                    row = (
-                        db.session.query(UserMemory)
-                        .filter(UserMemory.id == memory_id)
-                        .one_or_none()
-                    )
+                    row = self._lookup_memory_row_by_id(memory_id)
             content = (row.content if row is not None and row.content else "") or ""
             resource_name = content[:50] if content else f"记忆 {memory_id}"
+            # 规范化为图节点 id：有投影行时优先 embedding_node_id。
+            graph_id = (
+                str(row.embedding_node_id)
+                if row is not None and row.embedding_node_id
+                else str(memory_id)
+            )
 
-            RecycleBinService().delete_resource(
+            entered = RecycleBinService().delete_resource(
                 resource_type="memory",
-                resource_id=memory_id,
-                resource_key=str(memory_id),
+                resource_id=graph_id,
+                resource_key=graph_id,
                 resource_name=resource_name,
                 deleted_by=str(owner_key),
                 deleted_by_type="user",
                 retention_days=retention_days,
                 agent_id=agent_id,
             )
-        except Exception:
-            logger.warning(
-                "记忆入回收站失败 memory=%s owner=%s（不影响软删）", memory_id, owner_key, exc_info=True,
+            if not entered:
+                raise MemoryRecycleBinError(
+                    f"记忆节点不存在或无法快照，未进入回收站 memory={memory_id}"
+                )
+        except MemoryRecycleBinError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "记忆入回收站失败 memory=%s owner=%s", memory_id, owner_key, exc_info=True
             )
+            raise MemoryRecycleBinError(f"记忆进入回收站失败 memory={memory_id}") from exc
 
     # =========================================================
     # 彻底删除
@@ -228,18 +259,27 @@ class MemoryGovernor:
                 self._log_audit("HARD_DELETE_MEMORY", owner_key, memory_id=memory_id, success=False, reason="permission_denied")
                 return False
 
-            # Neo4j 物理删除
+            # Neo4j 物理删除（按主体谓词约束归属）
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+            owner = MemoryOwnerKey.parse(owner_key)
             with driver.session() as session:
                 session.run(
-                    """
-                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Community) AND (n.node_id = $memory_id OR n.id = $memory_id)
+                    f"""
+                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Diary OR n:Community)
+                      AND (n.node_id = $memory_id OR n.id = $memory_id)
+                      AND {owner.neo4j_filter_condition("n")}
                     DETACH DELETE n
                     """,
                     memory_id=memory_id,
+                    **owner.neo4j_props(),
                 ).consume()
 
             # pgvector 删除对应向量行
             self._delete_pgvector_row(memory_id)
+
+            # 回收站 pending 条目一并清理：否则后续「恢复」会指向已物理删除的节点
+            self._purge_recycle_entries(memory_id)
 
             # Redis 清理缓存
             self._clear_user_cache(owner_key)
@@ -281,45 +321,70 @@ class MemoryGovernor:
                 self._log_audit("EDIT_MEMORY", owner_key, memory_id=memory_id, success=False, reason="permission_denied")
                 return None
 
-            new_id = f"mem_{uuid4().hex[:12]}"
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            old_node = self._fetch_memory_node(driver, memory_id, owner)
+            if old_node is None:
+                logger.warning("edit_memory: 节点不存在或已失效 memory=%s", memory_id)
+                self._log_audit("EDIT_MEMORY", owner_key, memory_id=memory_id, success=False, reason="not_found")
+                return None
+
+            # 新版本必须是 UUID：下游（回收站 / 向量 / API）都按 UUID 解析，
+            # 历史 `mem_xxx` 形态会在这些环节全部失败（P1 缺陷）。
+            new_id = str(uuid4())
+            now = datetime.now(UTC)
+            new_props = self._build_version_props(old_node["props"], new_id, new_content, now)
+            label_suffix = self._version_label_suffix(old_node["labels"])
 
             with driver.session() as session:
-                # 旧节点失效
-                session.run(
-                    """
-                    MATCH (old) WHERE (old:MemoryNode OR old:Episode OR old:Entity) AND (old.node_id = $memory_id OR old.id = $memory_id)
-                    SET old.t_invalidated_at = datetime()
-                    """,
-                    memory_id=memory_id,
-                ).consume()
+                tx = session.begin_transaction()
+                try:
+                    created = tx.run(
+                        f"""
+                        CREATE (new{label_suffix})
+                        SET new = $props
+                        RETURN new.node_id AS node_id
+                        """,
+                        props=new_props,
+                    ).single()
+                    if created is None:
+                        raise RuntimeError("新版本节点未创建")
+                    tx.run(
+                        f"""
+                        MATCH (old) WHERE (old:MemoryNode OR old:Episode OR old:Entity OR old:Diary)
+                          AND (old.node_id = $old_id OR old.id = $old_id)
+                          AND {owner.neo4j_filter_condition("old")}
+                        MATCH (new {{node_id: $new_id}})
+                        SET old.is_active = false,
+                            old.t_invalidated_at = datetime(),
+                            old.status = 'superseded',
+                            old.updated_at = datetime()
+                        MERGE (old)-[:SUPERSEDED_BY]->(new)
+                        """,
+                        old_id=memory_id,
+                        new_id=new_id,
+                        **owner.neo4j_props(),
+                    ).consume()
+                    tx.commit()
+                except Exception:
+                    tx.rollback()
+                    raise
 
-                # 创建新节点（复制旧节点属性 + 新内容）
-                session.run(
-                    """
-                    MATCH (old) WHERE (old:MemoryNode OR old:Episode OR old:Entity) AND (old.node_id = $old_id OR old.id = $old_id)
-                    CREATE (new:Episode:MemoryNode {
-                        id: $new_id,
-                        node_id: $new_id,
-                        content: $new_content,
-                        memory_type: coalesce(old.memory_type, 'episode'),
-                        user_id: old.user_id,
-                        is_active: true,
-                        created_at: datetime(),
-                        updated_at: datetime()
-                    })
-                    MERGE (old)-[:SUPERSEDED_BY]->(new)
-                    """,
-                    old_id=memory_id,
-                    new_id=new_id,
-                    new_content=new_content,
-                ).consume()
+            # pgvector 联动：投影新版本（完整复制旧投影的 metadata / explicit_*），
+            # 并删除旧投影行。旧实现只删不建，编辑后的记忆在向量召回路里消失。
+            self._rebuild_projection(
+                old_memory_id=memory_id,
+                new_memory_id=new_id,
+                content=new_content,
+                old_props=old_node["props"],
+                owner_key=owner_key,
+            )
 
-            # pgvector 联动：删除旧投影行（向量分表 CASCADE），
-            # 新投影行由写入方（MemoryWriteService）按 embedding_node_id 补写
-            self._delete_pgvector_row(memory_id)
-
-            # Redis 清理缓存
+            # Redis 清理缓存 + 派生画像重同步：新节点已复制 explicit_category 等
+            # 属性，画像会用新内容重建（否则编辑后偏好从 Digest 消失）。
             self._clear_user_cache(owner_key)
+            self._sync_profile_after_delete(owner_key)
 
             self._log_audit("EDIT_MEMORY", owner_key, memory_id=memory_id, success=True, details={"new_id": new_id})
             return new_id
@@ -426,6 +491,175 @@ class MemoryGovernor:
     # 内部方法
     # =========================================================
 
+    # 版本复制时排除的「节点身份 / 生命周期」属性：这些必须由新版本重新生成，
+    # 其余业务属性（memory_type / explicit_* / sensitivity / owner / day …）全部保留。
+    _VERSION_EXCLUDED_PROPS = frozenset({
+        "id", "node_id", "is_active", "deleted_at", "t_invalidated_at",
+        "created_at", "updated_at", "last_accessed", "status", "weight", "access_count",
+    })
+    _VERSION_LABEL_WHITELIST = frozenset({
+        "Episode", "Diary", "Entity", "Community", "Skill", "Preference", "Trait", "User",
+    })
+
+    def _fetch_memory_node(self, driver, memory_id: str, owner) -> Optional[dict]:
+        """读取待编辑节点（仅 active 版本，且必须属于当前主体）。"""
+        cypher = f"""
+        MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Diary)
+          AND (n.node_id = $memory_id OR n.id = $memory_id)
+          AND coalesce(n.is_active, true)
+          AND {owner.neo4j_filter_condition("n")}
+        RETURN properties(n) AS props, labels(n) AS labels
+        """
+        with driver.session() as session:
+            record = session.run(
+                cypher, {"memory_id": memory_id, **owner.neo4j_props()}
+            ).single()
+        if record is None:
+            return None
+        return {
+            "props": dict(record.get("props") or {}),
+            "labels": list(record.get("labels") or []),
+        }
+
+    def _version_label_suffix(self, labels: list[str]) -> str:
+        """新版本沿用旧节点的业务标签（Diary 仍是 Diary，Entity 仍是 Entity）。"""
+        kept = [label for label in (labels or []) if label in self._VERSION_LABEL_WHITELIST]
+        if not kept:
+            kept = ["Episode"]
+        return ":" + ":".join(["MemoryNode", *kept])
+
+    def _build_version_props(
+        self, old_props: dict, new_id: str, new_content: str, now: datetime
+    ) -> dict:
+        """复制旧节点属性并覆盖内容/身份/时间戳（画像与分类属性不能丢）。"""
+        props = {
+            key: value
+            for key, value in dict(old_props or {}).items()
+            if key not in self._VERSION_EXCLUDED_PROPS
+        }
+        props.update(
+            {
+                "id": new_id,
+                "node_id": new_id,
+                "content": new_content,
+                "summary": new_content[:200],
+                "is_active": True,
+                "created_at": now.isoformat(),
+                "updated_at": now.isoformat(),
+                "last_accessed": now.isoformat(),
+                "weight": 1.0,
+                "access_count": 0,
+            }
+        )
+        props.setdefault("memory_type", "episode")
+        return props
+
+    def _embed_text(self, text: str) -> list[float]:
+        """为编辑后的新内容生成向量；失败返回空列表（投影行仍会落库）。"""
+        if not text:
+            return []
+        try:
+            from internal.context import current_app
+            from internal.service.embeddings_service import EmbeddingsService
+
+            injector = getattr(current_app, "injector", None)
+            if injector is None:
+                return []
+            return injector.get(EmbeddingsService).embeddings.embed_query(text)
+        except Exception:
+            logger.warning("_embed_text: 编辑后向量生成失败", exc_info=True)
+            return []
+
+    def _rebuild_projection(
+        self,
+        *,
+        old_memory_id: str,
+        new_memory_id: str,
+        content: str,
+        old_props: dict,
+        owner_key: str,
+    ) -> None:
+        """把编辑后的新版本投影到 pgvector（并删除旧投影行）。
+
+        键值互补不变式：``embedding_node_id == Neo4j node_id``。旧实现只删不建，
+        编辑后的记忆在向量召回链路里直接消失。
+        """
+        db = self._get_db()
+        if db is None:
+            return
+        from internal.entity.memory_owner_entity import MemoryOwnerKey
+        from internal.model.knowledge import UserMemory
+
+        try:
+            owner = MemoryOwnerKey.parse(owner_key)
+            old_row = (
+                db.session.query(UserMemory)
+                .filter(UserMemory.embedding_node_id == str(old_memory_id))
+                .one_or_none()
+            )
+            if old_row is None:
+                old_row = self._lookup_memory_row_by_id(old_memory_id)
+
+            metadata = dict(getattr(old_row, "metadata_", None) or {}) if old_row else {}
+            memory_type = (
+                getattr(old_row, "memory_type", None)
+                or str((old_props or {}).get("memory_type") or "episode")
+            )
+            created_from = (
+                getattr(old_row, "created_from", None) or "memory_system"
+            )
+            now = datetime.now(UTC)
+            payload = {
+                **metadata,
+                "content": content,
+                "event_type": memory_type,
+                "memory_type": memory_type,
+                "node_id": new_memory_id,
+                "timestamp": now.isoformat(),
+                "created_from": created_from,
+            }
+            for key in ("explicit_category", "explicit_polarity", "explicit_subject"):
+                if (old_props or {}).get(key) is not None:
+                    payload[key] = old_props[key]
+
+            vector = self._embed_text(content)
+            if vector:
+                from internal.service.memory.ledger_writer import LedgerWriter
+
+                LedgerWriter(db=db).upsert_memory_projection(
+                    point_id=new_memory_id,
+                    content=content,
+                    memory_type=memory_type,
+                    vector=vector,
+                    owner_key=owner,
+                    metadata=payload,
+                )
+            else:
+                db.session.add(
+                    UserMemory(
+                        id=str(uuid4()),
+                        memory_type=memory_type,
+                        content=content,
+                        embedding_node_id=new_memory_id,
+                        scope="user_memory",
+                        created_from=created_from,
+                        metadata_=payload,
+                        **owner.pg_kwargs(),
+                    )
+                )
+                db.session.commit()
+
+            # 新投影写入成功后再删旧行（避免中途失败导致两边都没有投影）
+            self._delete_pgvector_row(old_memory_id)
+        except Exception:
+            logger.warning(
+                "_rebuild_projection: 重建投影失败 old=%s new=%s",
+                old_memory_id,
+                new_memory_id,
+                exc_info=True,
+            )
+            db.session.rollback()
+
     def _verify_owner(self, memory_id: str, owner_key: str, driver) -> bool:
         """验证记忆节点 owner 是否为指定主体（按主体类型取对应归属属性）。
 
@@ -459,6 +693,80 @@ class MemoryGovernor:
             logger.warning("_verify_owner: 查询失败", exc_info=True)
             return False
 
+    def _purge_recycle_entries(self, memory_id: str) -> None:
+        """删除指向该记忆节点的回收站条目（hard-delete 后不可再恢复）。"""
+        db = self._get_db()
+        if db is None:
+            return
+        try:
+            from internal.model.recycle_bin import RecycleBin
+
+            db.session.query(RecycleBin).filter(
+                RecycleBin.resource_type == "memory",
+                RecycleBin.resource_id == str(memory_id),
+            ).delete(synchronize_session=False)
+            db.session.commit()
+        except Exception:
+            logger.warning(
+                "_purge_recycle_entries: 清理失败 memory=%s", memory_id, exc_info=True
+            )
+            db.session.rollback()
+
+    def _lookup_memory_row_by_id(self, memory_id: str):
+        """按 user_memory.id 查投影行；非 UUID 字符串直接返回 None。
+
+        历史缺陷：直接用字符串比较 UUID 列会抛 StatementError 并被外层吞掉，
+        表现为「按 id 回退查询永远查不到」。
+        """
+        from uuid import UUID
+
+        from internal.model.knowledge import UserMemory
+
+        db = self._get_db()
+        if db is None:
+            return None
+        try:
+            # ``UserMemory.id`` 是主键，``first()`` 与 ``one_or_none()`` 语义等价
+            # （至多一行），且对只实现 ``first()`` 的查询桩/兼容查询对象更健壮。
+            return (
+                db.session.query(UserMemory)
+                .filter(UserMemory.id == UUID(str(memory_id)))
+                .first()
+            )
+        except (TypeError, ValueError):
+            return None
+        except Exception:
+            logger.warning("_lookup_memory_row_by_id: 查询失败 memory=%s", memory_id, exc_info=True)
+            return None
+
+    def _deactivate_pgvector_row(self, memory_id: str) -> None:
+        """软删只置 ``status='deleted'``，保留投影行与向量（恢复可原样翻回）。
+
+        检索侧（向量召回）只认 ``status='active'``，所以删除态不会命中；
+        物理删除（hard-delete / 回收站 purge）才真正删行。
+        """
+        db = self._get_db()
+        if db is None:
+            return
+        try:
+            from internal.model.knowledge import UserMemory
+
+            target = (
+                db.session.query(UserMemory)
+                .filter(UserMemory.embedding_node_id == str(memory_id))
+                .first()
+            )
+            if target is None:
+                target = self._lookup_memory_row_by_id(memory_id)
+            if target is not None:
+                target.status = "deleted"
+                db.session.commit()
+        except Exception:
+            logger.warning(
+                "_deactivate_pgvector_row: 标记失败 memory=%s", memory_id, exc_info=True
+            )
+            db.session.rollback()
+
     def _delete_pgvector_row(self, memory_id: str) -> None:
         """删除与记忆节点对应的 user_memory 投影行与向量分表行。
 
@@ -483,11 +791,7 @@ class MemoryGovernor:
                 .first()
             )
             if target is None:
-                target = (
-                    db.session.query(UserMemory)
-                    .filter(UserMemory.id == memory_id)
-                    .first()
-                )
+                target = self._lookup_memory_row_by_id(memory_id)
             if target is not None:
                 db.session.delete(target)
                 db.session.commit()

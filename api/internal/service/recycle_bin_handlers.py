@@ -1169,7 +1169,9 @@ def _memory_driver():
 def _memory_row(memory_id):
     """按 memory_id 查找 user_memory 表记录（embedding_node_id 或 id 关联）。
 
-    id 为 UUID 而 memory_id 可能为 Neo4j 节点 ID，分开查询避免混合类型比较异常。
+    id 为 UUID 而 memory_id 可能为 Neo4j 节点 ID，分开查询避免混合类型比较异常；
+    id 回退查询必须显式捕获非 UUID 字符串，否则 StatementError 会被外层吞掉，
+    表现为「按 id 回退永远查不到」。
     """
     row = (
         db.session.query(UserMemory)
@@ -1178,11 +1180,16 @@ def _memory_row(memory_id):
     )
     if row is not None:
         return row
-    return (
-        db.session.query(UserMemory)
-        .filter(UserMemory.id == memory_id)
-        .one_or_none()
-    )
+    try:
+        from uuid import UUID
+
+        return (
+            db.session.query(UserMemory)
+            .filter(UserMemory.id == UUID(str(memory_id)))
+            .one_or_none()
+        )
+    except (TypeError, ValueError):
+        return None
 
 
 def _memory_neo4j_props(memory_id):
@@ -1194,7 +1201,7 @@ def _memory_neo4j_props(memory_id):
         with driver.session() as session:
             result = session.run(
                 """
-                MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity)
+                MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Diary)
                   AND (n.node_id = $memory_id OR n.id = $memory_id)
                 RETURN n AS node
                 """,
@@ -1222,14 +1229,30 @@ def _memory_neo4j_props(memory_id):
 
 
 def snapshot_memory(resource_id) -> dict[str, Any] | None:
+    """快照个人记忆（以图节点 id 为键）。
+
+    - 有 user_memory 投影行：主记录 + 图节点属性；
+    - 只有图节点（Entity / Skill 等无投影的记忆）：仍允许入回收站，
+      ``main.neo4j_only=True`` 标记为「仅需翻转图节点」，避免软删静默跳过。
+    """
     row = _memory_row(resource_id)
     if row is None:
-        return None
-    snapshot = {
+        props = _memory_neo4j_props(resource_id)
+        if props is None:
+            return None
+        return {
+            "main": {
+                "id": str(resource_id),
+                "embedding_node_id": str(props.get("node_id") or resource_id),
+                "neo4j_only": True,
+            },
+            "neo4j": props,
+        }
+    node_id = row.embedding_node_id or str(resource_id)
+    return {
         "main": _row_to_dict(row),
-        "neo4j": _memory_neo4j_props(resource_id),
+        "neo4j": _memory_neo4j_props(node_id),
     }
-    return snapshot
 
 
 def physical_delete_memory(_resource_id) -> None:
@@ -1239,73 +1262,103 @@ def physical_delete_memory(_resource_id) -> None:
 
 
 def restore_memory(snapshot: dict[str, Any]) -> bool:
-    """恢复个人记忆：翻转 Neo4j 节点 is_active=true；重建 user_memory 行。"""
+    """恢复个人记忆：翻转 Neo4j 节点 is_active=true；恢复 user_memory 行状态。
+
+    Neo4j 必须按 **``embedding_node_id``（图节点 id）** 匹配，而不是
+    ``main.id``（user_memory.id）——二者是不同的 UUID。历史缺陷：用 main.id
+    匹配导致「接口返回 restored、节点仍是 is_active=false」。
+    """
     main_data = snapshot.get("main") or {}
-    memory_id = main_data.get("id") or main_data.get("embedding_node_id")
-    if not memory_id:
+    graph_id = str(main_data.get("embedding_node_id") or main_data.get("id") or "")
+    if not graph_id:
         return False
     restored = False
+    neo4j_only = bool(main_data.get("neo4j_only"))
 
-    # 1. Neo4j 翻转 is_active
+    # 1. Neo4j 翻转 is_active（同时清掉软删标记）
     driver = _memory_driver()
     if driver is not None:
         try:
             with driver.session() as session:
                 result = session.run(
                     """
-                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity)
+                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Diary)
                       AND (n.node_id = $memory_id OR n.id = $memory_id)
-                    SET n.is_active = true
+                    SET n.is_active = true,
+                        n.deleted_at = NULL,
+                        n.t_invalidated_at = NULL
                     RETURN count(n) AS cnt
                     """,
-                    memory_id=str(memory_id),
+                    memory_id=graph_id,
                 ).single()
                 if result is not None and (result.get("cnt") or 0) > 0:
                     restored = True
         except Exception:
-            logger.warning("恢复记忆节点失败 memory=%s", memory_id, exc_info=True)
+            logger.warning("恢复记忆节点失败 memory=%s", graph_id, exc_info=True)
     else:
-        logger.warning("恢复记忆：Neo4j 不可用 memory=%s", memory_id)
+        logger.warning("恢复记忆：Neo4j 不可用 memory=%s", graph_id)
 
-    # 2. 重建 user_memory 行（软删时行已被 service 删除）
-    if main_data.get("id") is not None:
-        row = db.session.query(UserMemory).filter(UserMemory.id == main_data["id"]).one_or_none()
-        if row is None:
-            row = UserMemory()
-            for col_name, value in main_data.items():
-                _apply_column_value(UserMemory, row, col_name, value)
-            db.session.add(row)
-            restored = True
+    # 2. 恢复 user_memory 行：软删只置 status='deleted'，行通常仍在；缺失时按快照重建
+    if neo4j_only:
+        return restored
+    row_id = main_data.get("id")
+    if row_id is None:
+        return restored
+    try:
+        from uuid import UUID
+
+        row = (
+            db.session.query(UserMemory)
+            .filter(UserMemory.id == UUID(str(row_id)))
+            .one_or_none()
+        )
+    except (TypeError, ValueError):
+        row = None
+    if row is None:
+        row = UserMemory()
+        for col_name, value in main_data.items():
+            if col_name == "neo4j_only":
+                continue
+            _apply_column_value(UserMemory, row, col_name, value)
+        db.session.add(row)
+        restored = True
+    else:
+        row.status = "active"
+        if not row.embedding_node_id:
+            row.embedding_node_id = graph_id
+        restored = True
     return restored
 
 
 def purge_memory(snapshot: dict[str, Any]) -> None:
     """留存期结束彻底销毁记忆：删除 user_memory 行 + Neo4j 节点 DETACH DELETE。"""
     main_data = snapshot.get("main") or {}
-    memory_id = main_data.get("id") or main_data.get("embedding_node_id")
-    if not memory_id:
+    graph_id = str(main_data.get("embedding_node_id") or main_data.get("id") or "")
+    if not graph_id:
         return
     try:
-        row = _memory_row(memory_id)
+        row = _memory_row(graph_id)
+        if row is None and main_data.get("id") is not None:
+            row = _memory_row(main_data["id"])
         if row is not None:
             db.session.delete(row)
     except Exception:
-        logger.warning("销毁记忆 user_memory 行失败 memory=%s", memory_id, exc_info=True)
+        logger.warning("销毁记忆 user_memory 行失败 memory=%s", graph_id, exc_info=True)
     driver = _memory_driver()
     if driver is not None:
         try:
             with driver.session() as session:
                 session.run(
                     """
-                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity)
+                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity OR n:Diary)
                       AND (n.node_id = $memory_id OR n.id = $memory_id)
                     DETACH DELETE n
                     """,
-                    memory_id=str(memory_id),
+                    memory_id=graph_id,
                 ).consume()
-            logger.info("回收站销毁记忆节点 memory=%s", memory_id)
+            logger.info("回收站销毁记忆节点 memory=%s", graph_id)
         except Exception:
-            logger.warning("销毁记忆节点失败 memory=%s", memory_id, exc_info=True)
+            logger.warning("销毁记忆节点失败 memory=%s", graph_id, exc_info=True)
 
 
 # ---------------------------------------------------------------------------

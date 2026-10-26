@@ -33,7 +33,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MIN_SCORE = 0.35
 DEFAULT_SCORE_RATIO = 0.95
-EXTERNAL_SEMANTIC_FLOOR = 0.55
+# 外部资讯的「无字面命中」语义兜底。2026-10-27 真机复测：无关组合
+# （「上海周末天气怎么样」× 新闻偏好）实测相似度 0.551，旧的 0.55 门槛会把
+# 完全不相关的偏好放进来；因此与一般查询统一采用 0.65 高置信门槛。
+# 字面主题命中（如「新闻」出现在偏好里）不受该门槛影响。
+EXTERNAL_SEMANTIC_FLOOR = 0.65
+# 非外部查询的「无字面命中」语义兜底：高于无关偏好的实测区间（0.44~0.58），
+# 又低于真正同义表述的相似度，避免无关查询整批注入。
+GENERAL_SEMANTIC_FLOOR = 0.65
 
 _EXTERNAL_INFO_MARKERS = (
     "新闻", "资讯", "头条", "日报", "要闻", "快讯", "热搜", "大事件", "大事",
@@ -43,6 +50,35 @@ _EXTERNAL_INFO_MARKERS = (
 _HISTORY_REFERENCE_MARKERS = (
     "你记得", "你还记得", "记得我", "我上次", "之前说", "我说过", "历史",
     "上次让", "上次查", "上次看", "我最近看", "我最近听", "我最近关注",
+)
+# 自我指涉（问的是「关于我」）：这类查询即使主题词没直接出现在 Digest 里，
+# 整份画像摘要仍然是合适答案。反之「量子纠缠退相干」这类外部事实问题没有
+# 任何自我指涉，不得把同一份 Digest 当成命中（P1：System1 曾对所有查询恒返回摘要）。
+# 注意**不包含裸「我」**：「我想了解量子纠缠」的「我」只是主语，并不代表问题
+# 关于用户自己；否则任何第一人称提问都会绕过主题相关性。
+_SELF_REFERENCE_MARKERS = (
+    "我的", "自己", "你记得", "你还记得", "我记得", "记得我", "记得", "上次",
+    "之前", "刚才", "刚刚", "前面说", "历史", "上周", "上个月", "昨天", "前天",
+    "我最近", "我今天", "我这周", "我计划", "我打算", "我做", "我写", "我说过",
+    "我喜欢", "我最", "我住", "我叫", "我有",
+    "你好", "hello", "hi", "嗨", "在吗",
+)
+# 明确的「回忆/检索记忆」cue：这类查询是开放式自我追问，"整份画像/全部相关记忆"
+# 就是答案，允许绕过主题相关性（见 matches_query_topic）。
+# 与裸第一人称（「我最」「我写」）区分开：后者只是句子主语，仍需题材过滤。
+_OPEN_ENDED_RECALL_MARKERS = (
+    "你记得", "你还记得", "记得我", "我记得", "记住我", "我说过",
+    "我上次", "上次", "之前说", "前面说", "刚才说", "刚刚说", "历史",
+    "我最近看", "我最近听", "我最近关注",
+    "关于我", "我的偏好", "我的画像", "我的资料", "我的目标", "我的习惯",
+    "我是谁", "我叫什么", "我住哪",
+)
+# 任务型祈使句（「帮我写一个快速排序」）：句中的「我写」只是主语，不是
+# 「关于我的记忆」——不得因此放行整份 Digest（P1 真机缺陷：无关任务查询
+# 命中 "我写" 被判为自我指涉，System1 直接把整份摘要当召回结果返回）。
+_TASK_REQUEST_MARKERS = (
+    "帮我", "帮忙", "请帮", "给我写", "给我做", "写一个", "写个",
+    "实现一个", "生成一个", "做一个",
 )
 _TOPIC_STOPWORDS = frozenset({
     "帮我", "帮忙", "我查", "查一", "一下", "什么", "怎么", "怎样", "如何",
@@ -67,6 +103,30 @@ class MemoryRecallPlan:
     score_ratio: float = DEFAULT_SCORE_RATIO
     include_goals: bool = True
     allow_digest_fallback: bool = True
+    self_reference: bool = False
+    # 开放式记忆追问（「你记得我什么」「我上次说的新闻」）：允许不做题材过滤，
+    # 因为答案本来就是"关于我的所有相关记忆"。普通第一人称属性问句
+    # （「我最喜欢喝什么」）仍要过主题相关性，否则同一批偏好会被整批注入。
+    open_ended_recall: bool = False
+
+    def digest_allowed(self, digest_text: str) -> bool:
+        """整份 Digest 是否可作为本次查询的命中（System 1 闸门）。
+
+        只有 plan 允许兜底、且查询确实是「关于用户自己」或 Digest 命中查询主题
+        时才放行；否则退到 System 2（主题/语义/图召回去找具体片段），避免
+        「量子纠缠退相干」也返回同一份「偏好：每天早上喝温水」。
+        """
+        if not self.allow_digest_fallback:
+            return False
+        if not digest_text:
+            return False
+        if self.intent in ("greeting", "meta") or self.self_reference:
+            return True
+        # 查询没有可提取的主题词（如单字符/纯符号）时无法判断相关性，保持兜底。
+        if not self.topic_terms:
+            return True
+        lowered = str(digest_text).lower()
+        return any(term in lowered for term in self.topic_terms)
 
     def matches_external_topic(self, content: str, score: float) -> bool:
         """外部资讯的画像候选是否与查询主题相关。
@@ -83,6 +143,26 @@ class MemoryRecallPlan:
         return (
             any(term in text for term in self.topic_terms)
             or float(score or 0.0) >= EXTERNAL_SEMANTIC_FLOOR
+        )
+
+    def matches_query_topic(self, content: str, score: float) -> bool:
+        """非外部资讯查询的「主题相关性」判定。
+
+        - 寒暄/元问题、以及**开放式记忆追问**（``open_ended_recall``）不做主题
+          限制——"你记得我什么"本来就应该拿到画像；
+        - 其余查询（含「我最喜欢喝什么」这种第一人称属性问句）必须命中查询
+          主题词，或语义分达到高置信兜底。否则向量召回会给任何查询都返回
+          同一批「最相近」的偏好，表现为「量子纠缠退相干 → 每天早上喝温水」
+          或「我最喜欢喝什么 → 顺带把新闻偏好也注入」。
+        """
+        if self.intent in ("greeting", "meta") or self.open_ended_recall:
+            return True
+        if not self.topic_terms:
+            return True
+        text = str(content or "").lower()
+        return (
+            any(term in text for term in self.topic_terms)
+            or float(score or 0.0) >= GENERAL_SEMANTIC_FLOOR
         )
 
 
@@ -116,16 +196,24 @@ class MemoryRecallPolicy:
             prefer_deep = False
 
         profile_only = cls._is_external_info_query(text)
+        self_reference = cls._is_self_referential(text)
+        open_ended_recall = cls._is_open_ended_recall(text)
         if profile_only:
             return MemoryRecallPlan(
                 query=text,
                 intent=intent_value,
-                views=("profile",),
+                # 外部资讯只从「画像证据」取主题相关偏好：profile 视图
+                # （User/Trait/Preference）+ Episode 中带 explicit_category 的
+                # 显式偏好陈述。普通 Episode（视频/周报流水）由 retriever 的
+                # evidence 过滤挡掉，因此放开 episodes 不会污染；Digest 兜底关闭。
+                views=("profile", "episodes"),
                 prefer_deep=True,
                 profile_only=True,
                 topic_terms=frozenset(cls._query_topic_terms(text)),
                 include_goals=False,
                 allow_digest_fallback=False,
+                self_reference=self_reference,
+                open_ended_recall=open_ended_recall,
             )
 
         return MemoryRecallPlan(
@@ -134,9 +222,30 @@ class MemoryRecallPolicy:
             views=base_views,
             prefer_deep=prefer_deep,
             profile_only=False,
+            # 普通查询同样需要主题词：System1 的 Digest 闸门与 System2 的
+            # 主题相关性过滤都依赖它（缺失会让无关查询整批注入）。
+            topic_terms=frozenset(cls._query_topic_terms(text)),
             include_goals=True,
             allow_digest_fallback=True,
+            self_reference=self_reference,
+            open_ended_recall=open_ended_recall,
         )
+
+    @staticmethod
+    def _is_self_referential(text: str) -> bool:
+        lowered = str(text or "").lower()
+        # 任务型祈使句里的第一人称只是主语（「帮我写一个快速排序」），不是
+        # 「关于我的记忆」；除非句中有明确的回忆 cue（「帮我查一下我上次说的」）。
+        if any(marker in lowered for marker in _TASK_REQUEST_MARKERS) and not any(
+            marker in lowered for marker in _OPEN_ENDED_RECALL_MARKERS
+        ):
+            return False
+        return any(marker in lowered for marker in _SELF_REFERENCE_MARKERS)
+
+    @staticmethod
+    def _is_open_ended_recall(text: str) -> bool:
+        lowered = str(text or "").lower()
+        return any(marker in lowered for marker in _OPEN_ENDED_RECALL_MARKERS)
 
     @staticmethod
     def _is_external_info_query(text: str) -> bool:
@@ -161,3 +270,4 @@ class MemoryRecallPolicy:
 
 
 __all__ = ["MemoryRecallPlan", "MemoryRecallPolicy"]
+

@@ -266,35 +266,59 @@ class HebbianDecay:
     # 内部方法
     # =========================================================
 
-    def manual_decay(self, memory_id: str, decay_factor: float = 0.5) -> float:
+    def manual_decay(
+        self,
+        memory_id: str,
+        decay_factor: float = 0.5,
+        owner_key: Optional[str] = None,
+    ) -> Optional[float]:
         """手动降低单条记忆的权重（D4 decay_memory 端点使用）。
+
+        归属校验必须在**服务层 + Cypher 内**完成：只在路由判断等于把越权面
+        留在任何其他调用方手里。``owner_key`` 为空时保持历史行为（内部任务），
+        HTTP 入口必须传入当前账号的主体键。
 
         Args:
             memory_id: 记忆节点 ID
             decay_factor: 衰减因子（0.0-1.0），值越大衰减越严重
+            owner_key: 记忆主体键（``MemoryOwnerKey.to_key()``）；非空时按主体
+                谓词匹配，命中 0 个节点返回 None（路由据此回 404）
 
         Returns:
-            衰减后的新权重，失败返回 0.0
+            衰减后的新权重；节点不存在 / 不属于该主体 / 失败时返回 None
         """
         driver = self._get_driver()
         if driver is None:
             logger.warning("manual_decay: Neo4j 不可用")
-            return 0.0
+            return None
+
+        owner_clause = ""
+        owner_binds: dict = {}
+        if owner_key:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            owner_clause = f"AND {owner.neo4j_filter_condition('n')} "
+            owner_binds = dict(owner.neo4j_props())
 
         try:
             decay_factor = max(0.0, min(1.0, decay_factor))
             with driver.session() as session:
-                # 读取当前权重
+                # 读取当前权重（归属 + active 同时约束）
                 record = session.run(
-                    """
-                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity) AND (n.node_id = $memory_id OR n.id = $memory_id)
+                    f"""
+                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity)
+                      AND (n.node_id = $memory_id OR n.id = $memory_id)
+                      AND coalesce(n.is_active, true)
+                      {owner_clause}
                     RETURN n.weight AS weight
                     """,
                     memory_id=memory_id,
+                    **owner_binds,
                 ).single()
 
                 if record is None:
-                    return 0.0
+                    return None
 
                 # `weight` 在历史节点上普遍缺失（写入链路此前只写 tier/storage_tier，
                 # 从不写 weight）——Neo4j 返回的是**值为 None 的键**，`record.get`
@@ -312,19 +336,23 @@ class HebbianDecay:
                 # 属性名）；历史上这里写的是 `last_accessed_at`，全库 0 个节点
                 # 有该属性——即这次写入从未被任何读取方看到。
                 session.run(
-                    """
-                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity) AND (n.node_id = $memory_id OR n.id = $memory_id)
+                    f"""
+                    MATCH (n) WHERE (n:MemoryNode OR n:Episode OR n:Entity)
+                      AND (n.node_id = $memory_id OR n.id = $memory_id)
+                      AND coalesce(n.is_active, true)
+                      {owner_clause}
                     SET n.weight = $new_weight,
                         n.last_accessed = datetime()
                     """,
                     memory_id=memory_id,
                     new_weight=new_weight,
+                    **owner_binds,
                 ).consume()
 
             return new_weight
         except Exception:
             logger.error("manual_decay: 执行失败 memory=%s", memory_id, exc_info=True)
-            return 0.0
+            return None
 
     def _batch_cypher_update(self, driver, updates: list[dict]) -> None:
         """执行 Cypher 批量 SET 语句。

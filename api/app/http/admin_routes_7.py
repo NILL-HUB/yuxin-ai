@@ -805,12 +805,31 @@ def register_routes(quart_app):
         from internal.service.memory.admin_memory_read import AdminMemoryReadService
 
         admin_user_id = UUID(str(admin.get("id")))
-        page = _int_arg("page", 1)
-        page_size = _int_arg("page_size", 20)
+        # 参数校验：非法值不得静默回退成默认（type=bogus 曾按 episode 返回全量）
+        raw_page = request.args.get("page")
+        raw_page_size = request.args.get("page_size")
+        try:
+            page = int(raw_page) if raw_page not in (None, "") else 1
+            page_size = int(raw_page_size) if raw_page_size not in (None, "") else 20
+        except (TypeError, ValueError):
+            return a._json_resp(
+                code="validate_error", message="page/page_size 必须为整数", status=400
+            )
+        if page < 1 or page_size < 1:
+            return a._json_resp(
+                code="validate_error", message="page/page_size 必须大于 0", status=400
+            )
+        page_size = min(page_size, 100)
         # 双维度（2026-10-20）：episode=长期记忆（默认）、diary=今天干了什么、all=两者
-        memory_type = str(request.args.get("type") or "episode").strip().lower()
+        raw_type = request.args.get("type")
+        memory_type = str(raw_type or "episode").strip().lower()
         if memory_type not in {"episode", "diary", "all"}:
-            memory_type = "episode"
+            return a._json_resp(
+                code="validate_error",
+                message="type 仅支持 episode / diary / all",
+                data={"type": ["type 仅支持 episode / diary / all"]},
+                status=400,
+            )
 
         def _run():
             agent = a._get_service(AdminAgentService).get_agent(

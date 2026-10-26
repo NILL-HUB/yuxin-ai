@@ -11,7 +11,9 @@ def test_news_query_uses_profile_only_and_keeps_news_preference():
     plan = MemoryRecallPolicy.build("搜新闻并汇报三条")
 
     assert plan.profile_only is True
-    assert plan.views == ("profile",)
+    # profile 视图（落库画像）+ 带 explicit_category 的显式陈述 Episode；
+    # 普通活动流水由 retriever 的画像证据过滤挡掉（见 _is_profile_evidence）。
+    assert plan.views == ("profile", "episodes")
     assert plan.include_goals is False
     assert plan.allow_digest_fallback is False
     assert "新闻" in plan.topic_terms
@@ -63,3 +65,50 @@ def test_empty_query_has_no_recall_plan():
     assert plan.views == ()
     assert plan.include_goals is False
     assert plan.allow_digest_fallback is False
+
+
+# ---------------------------------------------------------------- P1 收尾回归
+
+_DIGEST = "【用户记忆摘要】\n- 用户画像：偏好：最喜欢蓝色\n- 近期事件：今天去了公园\n"
+
+
+def test_imperative_task_with_first_person_verb_is_not_self_reference():
+    """「帮我写一个快速排序」中的「我写」是主语，不是「关于我的记忆」。
+
+    P1 真机缺陷：该查询被判为自我指涉，System1 直接返回整份 Digest，
+    违反「无关查询不得返回同一份摘要」。
+    """
+    plan = MemoryRecallPolicy.build("帮我写一个快速排序")
+
+    assert plan.self_reference is False
+    assert plan.open_ended_recall is False
+    assert plan.digest_allowed(_DIGEST) is False
+
+
+def test_explicit_memory_recall_still_bypasses_topic_filter():
+    plan = MemoryRecallPolicy.build("你记得我什么")
+
+    assert plan.open_ended_recall is True
+    assert plan.digest_allowed(_DIGEST) is True
+    # 开放式自我追问：任何画像内容都算命中（不再要求字面主题词）。
+    assert plan.matches_query_topic("用户看新闻偏好简洁", 0.37) is True
+
+
+def test_attribute_question_requires_topic_relevance():
+    """第一人称属性问句仍需题材过滤，避免整批偏好一起注入。"""
+    plan = MemoryRecallPolicy.build("我最喜欢喝什么")
+
+    assert plan.self_reference is True
+    assert plan.open_ended_recall is False
+    assert plan.matches_query_topic("用户看新闻偏好简洁，最多三条", 0.37) is False
+    assert plan.matches_query_topic("用户最喜欢的饮品是青柠气泡水", 0.37) is True
+
+
+def test_external_unrelated_high_baseline_similarity_is_rejected():
+    """实测无关组合（天气 × 新闻偏好）相似度 0.551，不得靠语义兜底放行。"""
+    plan = MemoryRecallPolicy.build("上海周末天气怎么样")
+
+    assert plan.profile_only is True
+    assert plan.matches_external_topic("用户看新闻偏好简洁，最多三条", 0.551) is False
+    assert plan.matches_external_topic("用户关注上海天气，常查周末天气", 0.35) is True
+

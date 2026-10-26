@@ -75,7 +75,7 @@ from internal.service.memory.fulltext_query import (
     sanitize_fulltext_phrase,
     sanitize_fulltext_query,
 )
-from internal.service.memory.recall_policy import MemoryRecallPolicy
+from internal.service.memory.recall_policy import MemoryRecallPlan, MemoryRecallPolicy
 
 
 @dataclass
@@ -199,6 +199,7 @@ class MemoryRetriever:
         query: str,
         owner_key: str,
         options: Optional[RetrievalOptions] = None,
+        plan: Optional[MemoryRecallPlan] = None,
     ) -> list[RetrievalResult]:
         """主检索入口，先尝试 System 1 快速路径，未命中则走 System 2 深度搜索。
 
@@ -206,6 +207,9 @@ class MemoryRetriever:
             query: 查询文本
             owner_key: 记忆主体键（用户主体为裸 UUID，见 MemoryOwnerKey）
             options: 检索选项，None 时使用默认值
+            plan: ``MemoryRecallPolicy.build`` 产出的召回计划。**REST 与对话入口
+                必须传入**：视图子集、System1 闸门、主题相关性、评分门槛都来自
+                这份 plan（单一权威）；不传时保持历史直连语义（内部/测试调用）。
 
         Returns:
             检索结果列表
@@ -220,11 +224,19 @@ class MemoryRetriever:
 
         if options is None:
             options = RetrievalOptions()
+        if plan is not None and not options.view_names and plan.views:
+            # 视图限制由 plan 下推；显式 view_names 保留「召回测试探针」语义。
+            options = options.model_copy(update={"view_names": list(plan.views)})
 
         # System 1 快速路径（``prefer_deep`` 时跳过：调用方已决定直连深检，
-        # 避免重复读一次 Digest 缓存）
+        # 避免重复读一次 Digest 缓存）。plan 不允许时（外部资讯 / 无关主题）
+        # 一律跳过，防止 System1 对所有查询返回同一份 Digest。
         if not options.prefer_deep:
-            fast_result = self._system1_fast_path(query, owner_key)
+            fast_result = (
+                self._system1_fast_path(query, owner_key, plan)
+                if plan is not None
+                else self._system1_fast_path(query, owner_key)
+            )
             if fast_result is not None:
                 results = [
                     RetrievalResult(
@@ -239,10 +251,90 @@ class MemoryRetriever:
 
         # System 2 深度搜索
         results = self._system2_deep_search(query, owner_key, options)
+        if plan is not None:
+            results = self.apply_recall_plan(plan, results)
         # 访问反馈：只对最终返回集回写（System 1 的 Digest 文本不涉及具体节点）
         self._touch_access_best_effort(results, owner_key)
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
         return results
+
+    @staticmethod
+    def _result_memory_type(result) -> str:
+        """从检索结果元数据取记忆类型（goal / 画像证据过滤用）。"""
+        metadata = getattr(result, "metadata", None) or {}
+        return str(
+            metadata.get("memory_type")
+            or metadata.get("event_type")
+            or metadata.get("explicit_category")
+            or ""
+        ).lower()
+
+    @classmethod
+    def _is_profile_evidence(cls, result) -> bool:
+        """是否是「画像证据」：落库画像节点，或带 explicit_category 的显式陈述。
+
+        外部资讯查询放开 episodes 视图后，用本判定把**已知**的普通活动流水
+        （memory_type=episode/diary、无 explicit_category）挡在外面——它们不是
+        用户偏好。
+
+        来源标注缺失（memory_type / explicit_category / labels 全空，如聚合通道
+        或调用方自建的 RetrievalResult）时无法证明它是活动流水，**不得据此误杀**：
+        交给 ``MemoryRecallPlan.matches_external_topic``（唯一权威的主题相关性
+        判定）裁决。历史缺陷：这里对空标注一律返回 False，导致「写新闻偏好、
+        查新闻」被整批丢弃，正是 AGENTS.md 禁止的「新闻查询不召回记忆」。
+        """
+        metadata = getattr(result, "metadata", None) or {}
+        memory_type = cls._result_memory_type(result)
+        if memory_type in {"preference", "habit", "identity", "goal", "capability"}:
+            return True
+        if metadata.get("explicit_category"):
+            return True
+        labels = {str(label) for label in (metadata.get("labels") or [])}
+        if labels & {"User", "Trait", "Preference"}:
+            return True
+        return not memory_type and not labels
+
+    def apply_recall_plan(self, plan, results) -> list[RetrievalResult]:
+        """按 plan 过滤候选（所有入口共用的唯一实现）。
+
+        顺序：画像证据 → 主题相关性 → include_goals=false 时剔除目标类 →
+        相对相关性门槛。``min_score`` / ``score_ratio`` / ``topic_terms`` /
+        ``include_goals`` 全部来自 plan，调用点不得再各自写一套过滤。
+        """
+        candidates = list(results or [])
+        if plan is None:
+            return candidates
+        if plan.profile_only:
+            candidates = [
+                item
+                for item in candidates
+                if self._is_profile_evidence(item)
+                and plan.matches_external_topic(
+                    str(getattr(item, "content", "") or ""),
+                    float(getattr(item, "score", 0.0) or 0.0),
+                )
+            ]
+        else:
+            candidates = [
+                item
+                for item in candidates
+                if plan.matches_query_topic(
+                    str(getattr(item, "content", "") or ""),
+                    float(getattr(item, "score", 0.0) or 0.0),
+                )
+            ]
+        if not plan.include_goals:
+            candidates = [
+                item for item in candidates if self._result_memory_type(item) != "goal"
+            ]
+        if not candidates:
+            return []
+        scores = [float(getattr(item, "score", 0.0) or 0.0) for item in candidates]
+        top_score = max(scores, default=0.0)
+        threshold = max(plan.min_score, top_score * plan.score_ratio)
+        return [
+            item for item, score in zip(candidates, scores) if score >= threshold
+        ]
 
     def _touch_access_best_effort(self, results, owner_key: str) -> None:
         """回写命中节点的访问计数；失败只记日志，绝不影响召回。"""
@@ -402,22 +494,22 @@ class MemoryRetriever:
 
         if route.prefer_deep:
             allowed, withheld = _collect(
-                _prepare(self.retrieve(query, owner_key, options))
+                _prepare(self.retrieve(query, owner_key, options, plan=plan))
             )
             body = self._assemble_text(allowed, max_chars)
             # 外部资讯没有主题命中的画像时，宁可不用记忆；绝不回退整份 Digest
             # （Digest 会重新把视频/周报等无关画像塞回来）。
             if not body and plan.allow_digest_fallback:
-                body = (self._system1_fast_path(query, owner_key) or "")[:max_chars]
+                body = (self._system1_fast_path(query, owner_key, plan) or "")[:max_chars]
             return self._with_confidential_hint(body, withheld)
 
-        digest = self._system1_fast_path(query, owner_key)
+        digest = self._system1_fast_path(query, owner_key, plan)
         if digest:
             if status is not None:
                 status["withheld"] = []
             return digest[:max_chars]
         allowed, withheld = _collect(
-            _prepare(self.retrieve(query, owner_key, options))
+            _prepare(self.retrieve(query, owner_key, options, plan=plan))
         )
         return self._with_confidential_hint(self._assemble_text(allowed, max_chars), withheld)
 
@@ -569,16 +661,25 @@ class MemoryRetriever:
     # System 1: Digest 缓存快速路径
     # =========================================================
 
-    def _system1_fast_path(self, query: str, owner_key: str) -> Optional[str]:
+    def _system1_fast_path(
+        self,
+        query: str,
+        owner_key: str,
+        plan: Optional[MemoryRecallPlan] = None,
+    ) -> Optional[str]:
         """检查 Digest 缓存是否足够，足够则直接返回。
 
         若 digest_manager 可用，则返回 Digest 文本作为快速路径结果。
         对话链路（AssistantAgentService 的早启动句柄 / ``user_memory_recall``）
         与 REST /memory/retrieve 均会优先走本快速路径。
 
+        ``plan`` 非空时按 plan 判断摘要是否适用于本次查询（外部资讯、无关主题
+        一律不命中）；为空时保持历史语义（只做「有无实质内容」判定）。
+
         Args:
             query: 查询文本
             owner_key: 记忆主体键（用户主体为裸 UUID，见 MemoryOwnerKey）
+            plan: 召回计划（System1 闸门的唯一判据）
 
         Returns:
             Digest 文本或 None
@@ -588,11 +689,19 @@ class MemoryRetriever:
 
         try:
             digest_text = self._digest_manager.get_digest(owner_key)
-            if (
-                digest_text
-                and len(digest_text) > 50
-                and digest_has_substance(digest_text)
-            ):
+            # 是否有实质内容由 ``digest_has_substance`` 单点判定（占位摘要/纯
+            # 元数据行都会返回 False）。历史缺陷：这里另加了 ``len > 50`` 的
+            # 字符数门槛，导致「用户画像：偏好：最喜欢蓝色 + 近期事件」这类
+            # 真实但简短的摘要被当成未命中（self_reference 查询因此拿不到
+            # Digest，表现为 0 条召回）。同一语义不得有第二套门槛。
+            if digest_text and digest_has_substance(digest_text):
+                if plan is not None and not plan.digest_allowed(digest_text):
+                    logger.info(
+                        "_system1_fast_path: 摘要与查询主题无关，按未命中处理 owner=%s query=%r",
+                        owner_key,
+                        str(query or "")[:40],
+                    )
+                    return None
                 return digest_text
             if digest_text:
                 logger.info(
@@ -698,6 +807,7 @@ class MemoryRetriever:
                         score=activation * 0.8,
                         source="graph_spread",
                         timestamp=node_data.get("timestamp", datetime.now(UTC)),
+                        metadata={"memory_type": str(node_data.get("memory_type") or "")},
                     )
 
         if not all_candidates:
@@ -805,6 +915,9 @@ class MemoryRetriever:
             RETURN node.node_id AS node_id,
                    node.content AS content,
                    node.summary AS summary,
+                   node.memory_type AS memory_type,
+                   node.explicit_category AS explicit_category,
+                   labels(node) AS labels,
                    node.created_at AS created_at,
                    score
             """
@@ -828,6 +941,11 @@ class MemoryRetriever:
                     score=bm25_score,
                     source="bm25",
                     timestamp=created_at,
+                    metadata={
+                        "memory_type": str(record.get("memory_type") or ""),
+                        "explicit_category": str(record.get("explicit_category") or ""),
+                        "labels": list(record.get("labels") or []),
+                    },
                 )
                 rr.score_breakdown = RetrievalScore(keyword=bm25_score, total=bm25_score)
                 results.append(rr)
@@ -927,6 +1045,8 @@ class MemoryRetriever:
                 SELECT um.id AS memory_id,
                        um.content,
                        um.embedding_node_id,
+                       um.memory_type,
+                       um.metadata->>'explicit_category' AS explicit_category,
                        um.created_at,
                        1 - (v.embedding <=> CAST(:embedding AS vector)) AS score
                 FROM {table_name} v
@@ -962,6 +1082,10 @@ class MemoryRetriever:
                     score=semantic_score,
                     source="semantic",
                     timestamp=row.created_at or datetime.now(UTC),
+                    metadata={
+                        "memory_type": str(row.memory_type or ""),
+                        "explicit_category": str(row.explicit_category or ""),
+                    },
                 )
                 rr.score_breakdown = RetrievalScore(semantic=semantic_score, total=semantic_score)
                 results.append(rr)
@@ -1320,6 +1444,7 @@ class MemoryRetriever:
             WHERE {owner_predicate}
             RETURN n.content AS content,
                    n.summary AS summary,
+                   n.memory_type AS memory_type,
                    n.created_at AS created_at,
                    n.user_id AS user_id,
                    labels(n) AS labels
@@ -1339,6 +1464,7 @@ class MemoryRetriever:
             return {
                 "content": content,
                 "timestamp": created_at,
+                "memory_type": str(record.get("memory_type") or ""),
                 "labels": list(record.get("labels") or []),
             }
         except Exception:

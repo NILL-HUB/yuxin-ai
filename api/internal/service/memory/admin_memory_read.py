@@ -152,7 +152,8 @@ class AdminMemoryReadService:
             title 取节点 ``summary``（写入时为原文前 200 字符）。
         """
         page = max(int(page or 1), 1)
-        page_size = max(int(page_size or 20), 1)
+        # page_size 上限与用户端列表一致（100）：避免单次查询把整图拉回
+        page_size = min(max(int(page_size or 20), 1), 100)
         skip = (page - 1) * page_size
 
         driver = self._get_driver()
@@ -174,11 +175,15 @@ class AdminMemoryReadService:
         try:
             with driver.session() as session:
                 total = self._count(
-                    session, f"MATCH (n) WHERE {label_clause} AND {where} RETURN count(n) AS total", props
+                    session,
+                    f"MATCH (n) WHERE {label_clause} AND {where} "
+                    "AND coalesce(n.is_active, true) RETURN count(n) AS total",
+                    props,
                 )
                 records = session.run(
                     f"""
                     MATCH (n) WHERE {label_clause} AND {where}
+                      AND coalesce(n.is_active, true)
                     RETURN n.node_id AS id, n.summary AS title, n.content AS content,
                            n.updated_at AS updated_at
                     ORDER BY n.updated_at DESC

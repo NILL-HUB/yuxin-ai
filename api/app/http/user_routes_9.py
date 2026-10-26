@@ -20,6 +20,14 @@ from quart import request
 _MEMORY_SYSTEM_VERSION = "1.0.0"
 _SERVICE_START_TIME = time.time()
 
+# 记忆子系统的一级子路径（已被专用路由占用）。`GET /memory/<memory_id>`
+# catch-all 必须在这里显式 404，不能把 "search" / "confirmations" 当成节点 id
+# 返回空对象伪装成功（P2 缺陷）。
+_MEMORY_RESERVED_SUBPATHS = frozenset({
+    "search", "confirmations", "digest", "graph", "consolidate", "skills",
+    "retrieve", "write", "health", "edit", "soft-delete", "hard-delete", "decay",
+})
+
 _registered = False
 
 
@@ -398,28 +406,48 @@ def register_routes(quart_app):
         if privacy_err is not None:
             return privacy_err
 
+        import time as _time
+
+        from werkzeug.datastructures import MultiDict
+
         from internal.entity.memory_owner_entity import MemoryOwnerKey
         from internal.model.memory_models import RetrievalOptions
-        from internal.schema.memory_schema import MemoryRetrieveResp
+        from internal.schema.memory_schema import MemoryRetrieveReq, MemoryRetrieveResp
         from internal.service.memory.digest_manager import DigestManager
         from internal.service.memory.funnel_compressor import FunnelCompressor
+        from internal.service.memory.recall_policy import MemoryRecallPolicy
         from internal.service.memory.retriever import MemoryRetriever
 
+        started_at = _time.perf_counter()
         payload = await request.get_json(force=True, silent=True) or {}
-        query = str(payload.get("query") or "")
-        if not query.strip():
+        # 参数校验走 schema（top_k 1..100 / time_range_days>=1 / budget_tokens 100..8000 /
+        # query<=4000）：超界一律 400，不再静默放行 top_k=101、time_range_days=-5。
+        raw_payload = {
+            key: payload.get(key)
+            for key in ("query", "top_k", "time_range_days", "budget_tokens")
+            if key in payload
+        }
+        form = MemoryRetrieveReq(formdata=MultiDict(raw_payload))
+        if not form.validate():
+            return a._json_resp(
+                code="validate_error",
+                message="参数校验失败",
+                data=form.errors,
+                status=400,
+            )
+        query = str(form.query.data or "").strip()
+        if not query:
             return a._json_resp(
                 code="validate_error",
                 message="query不能为空",
                 data={"query": ["query不能为空"]},
                 status=400,
             )
-        top_k = _to_int(payload.get("top_k"), 20)
-        time_range_days = payload.get("time_range_days")
-        budget_tokens = _to_int(payload.get("budget_tokens"), 2000)
-        # 可选：显式限定视图子集（PREDEFINED_VIEWS 的键）。缺省为空 = 不限视图，
-        # 保持"召回测试"探针语义（便于排查"为什么没召回 X"）；
-        # 对话召回（用户侧 / admin 侧）则由 PolicyRouter 按意图自动限定视图。
+        top_k = int(form.top_k.data or 20)
+        time_range_days = form.time_range_days.data
+        budget_tokens = int(form.budget_tokens.data or 2000)
+        # 可选：显式限定视图子集（PREDEFINED_VIEWS 的键）。缺省为空 = 由唯一权威
+        # MemoryRecallPolicy 的 plan.views 决定；显式传入仅用于「召回测试」探针。
         raw_view_names = payload.get("view_names")
         view_names = (
             [str(v).strip() for v in raw_view_names if str(v).strip()]
@@ -428,17 +456,21 @@ def register_routes(quart_app):
         )
 
         owner_key = MemoryOwnerKey.for_user(account.id).to_key()
+        # 单一权威：REST 与对话入口共用同一份 plan（意图 / 视图 / 主题词 /
+        # include_goals / 门槛 / Digest 兜底），REST 不再只看 route.intent。
+        plan = await a._to_thread(MemoryRecallPolicy.build, query, owner_key)
         options = RetrievalOptions(
             top_k=top_k,
             time_range_days=time_range_days,
             budget_tokens=budget_tokens,
             view_names=view_names,
+            prefer_deep=plan.prefer_deep,
         )
 
         retriever = MemoryRetriever(digest_manager=a._get_service(DigestManager))
-        # 意图分类（规则通道，不调 LLM）：回填响应的 intent 字段
-        route = await a._to_thread(retriever.route_policy, query, owner_key)
-        results = await a._to_thread(retriever.retrieve, query, owner_key, options)
+        results = await a._to_thread(
+            retriever.retrieve, query, owner_key, options, plan
+        )
 
         summary = None
         retrieval_path = "system2"
@@ -461,9 +493,9 @@ def register_routes(quart_app):
                 for r in results
             ],
             "summary": summary,
-            "intent": route.intent,
+            "intent": plan.intent,
             "retrieval_path": retrieval_path,
-            "latency_ms": round(0.0, 2),
+            "latency_ms": round((_time.perf_counter() - started_at) * 1000.0, 2),
         })
         return a._ok(resp_data)
 
@@ -780,9 +812,14 @@ def register_routes(quart_app):
 
         from internal.schema.memory_schema import MemoryDetailResp
 
+        if memory_id in _MEMORY_RESERVED_SUBPATHS:
+            return a._json_resp(code="not_found", message="记忆不存在", status=404)
+
         driver = _flask_ext("neo4j")
         if driver is None:
-            return a._ok({})
+            return a._json_resp(
+                code="service_unavailable", message="记忆存储暂不可用", status=503
+            )
 
         user_id = str(account.id)
         from internal.entity.memory_owner_entity import MemoryOwnerKey
@@ -806,7 +843,7 @@ def register_routes(quart_app):
         try:
             record = await a._to_thread(_run_query, driver, memory_id, user_id)
             if record is None:
-                return a._ok({})
+                return a._json_resp(code="not_found", message="记忆不存在", status=404)
 
             node = _neo4j_to_json_safe(record.get("n", {}))
             from internal.service.account_setting_service import AccountSettingService
@@ -878,9 +915,9 @@ def register_routes(quart_app):
             })
             return a._ok(resp_data)
         except Exception:
-            return a._ok(MemoryDetailResp().dump({
-                "memory_id": memory_id, "content": "", "related": [],
-            }))
+            return a._json_resp(
+                code="internal_error", message="读取记忆详情失败", status=500
+            )
 
     @quart_app.post("/memory/<string:memory_id>/edit")
     async def memory_edit_memory(memory_id):
@@ -928,17 +965,26 @@ def register_routes(quart_app):
         if privacy_err is not None:
             return privacy_err
 
-        from internal.service.memory.memory_governor import MemoryGovernor
+        from internal.service.memory.memory_governor import (
+            MemoryGovernor,
+            MemoryRecycleBinError,
+        )
 
         payload = await request.get_json(force=True, silent=True) or {}
         governor = a._get_service(MemoryGovernor)
-        deleted = await a._to_thread(
-            governor.soft_delete_memory,
-            memory_id,
-            str(account.id),
-            retention_days=payload.get("retention_days"),
-            agent_id=payload.get("agent_id"),
-        )
+        try:
+            deleted = await a._to_thread(
+                governor.soft_delete_memory,
+                memory_id,
+                str(account.id),
+                retention_days=payload.get("retention_days"),
+                agent_id=payload.get("agent_id"),
+            )
+        except MemoryRecycleBinError as exc:
+            # 软删必须与回收站入站同生共死：失败明确报错，不假装 deleted=true
+            return a._json_resp(
+                code="recycle_bin_error", message=str(exc), status=500
+            )
         if deleted:
             # 内容变更 → 失效 Digest 缓存
             from internal.service.memory.digest_manager import DigestManager
@@ -983,6 +1029,7 @@ def register_routes(quart_app):
         if privacy_err is not None:
             return privacy_err
 
+        from internal.entity.memory_owner_entity import MemoryOwnerKey
         from internal.service.memory.hebbian_decay import HebbianDecay
 
         payload = await request.get_json(force=True, silent=True) or {}
@@ -992,16 +1039,20 @@ def register_routes(quart_app):
         except (ValueError, TypeError):
             decay_factor = 0.5
 
+        # 归属校验在服务层 + Cypher 内完成（不能只在路由判）：他人节点返回 404，
+        # 且权重保持不变（不做「先写后判」）。
+        owner_key = MemoryOwnerKey.for_user(account.id).to_key()
         decay = HebbianDecay()
         new_weight = await a._to_thread(
-            decay.manual_decay, memory_id, decay_factor
+            decay.manual_decay, memory_id, decay_factor, owner_key
         )
-        if new_weight is not None:
-            # 权重变更影响近期事件排序 → 失效 Digest 缓存
-            from internal.service.memory.digest_manager import DigestManager
+        if new_weight is None:
+            return a._json_resp(code="not_found", message="记忆不存在", status=404)
+        # 权重变更影响近期事件排序 → 失效 Digest 缓存
+        from internal.service.memory.digest_manager import DigestManager
 
-            digest_manager = a._get_service(DigestManager)
-            await a._to_thread(digest_manager.invalidate, str(account.id))
+        digest_manager = a._get_service(DigestManager)
+        await a._to_thread(digest_manager.invalidate, str(account.id))
         return a._ok({"memory_id": memory_id, "new_weight": new_weight})
 
     @quart_app.get("/memory/skills/<string:user_id>")

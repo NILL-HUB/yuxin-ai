@@ -258,7 +258,7 @@ class _FakeRetriever:
         self.digest_manager = digest_manager
         self.calls = []
 
-    def retrieve(self, query, user_id, options):
+    def retrieve(self, query, user_id, options, plan=None):
         self.calls.append((query, user_id, options))
         return [
             SimpleNamespace(
@@ -280,7 +280,7 @@ class _FakeConsolidationEngine:
 
 
 class _FakeHebbianDecay:
-    def manual_decay(self, memory_id, decay_factor):
+    def manual_decay(self, memory_id, decay_factor, owner_key=None):
         return 0.3
 
 
@@ -665,8 +665,9 @@ class TestMemoryRoutes:
                 return resp, await resp.json
 
         resp, payload = _run_coro(_run())
-        assert resp.status_code == 200
-        assert payload["data"] == {}
+        # 记忆存储不可用 → 明确 503，绝不返回 {} 伪装成功（P2 修复）
+        assert resp.status_code == 503
+        assert payload["code"] == "service_unavailable"
 
     def test_memory_edit(self, monkeypatch):
         self._setup(monkeypatch)

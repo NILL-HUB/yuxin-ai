@@ -463,6 +463,7 @@ class LedgerWriter:
             vector_id = None
 
         result = {
+            "memory_id": episode_node_id,
             "episode_node_id": episode_node_id,
             "entity_count": entity_count,
             "edge_count": edge_count,
@@ -642,6 +643,7 @@ class LedgerWriter:
             vector_id = None
 
         result = {
+            "memory_id": episode_node_id,
             "episode_node_id": episode_node_id,
             "entity_count": entity_count,
             "edge_count": edge_count,
@@ -741,7 +743,14 @@ class LedgerWriter:
             self.db.session.rollback()
             raise
 
-        return {"memory_id": memory_id, "diary_node_id": node_id, "day": day}
+        # 两路径统一口径：memory_id 一律是**图节点 id**（UUID）；projection_id
+        # 才是 user_memory 行 id（历史调用方若依赖行 id 可继续读它）。
+        return {
+            "memory_id": node_id or memory_id,
+            "diary_node_id": node_id,
+            "projection_id": memory_id,
+            "day": day,
+        }
 
     # =========================================================
     # Neo4j 内部方法
@@ -1007,6 +1016,39 @@ class LedgerWriter:
     # =========================================================
     # pgvector 内部方法
     # =========================================================
+
+    def upsert_memory_projection(
+        self,
+        *,
+        point_id: str,
+        content: str,
+        memory_type: str,
+        vector: list[float],
+        owner_key: MemoryOwnerKey,
+        metadata: Optional[dict] = None,
+        forced_memory_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """公开的投影写入入口（编辑重建 / 补偿复用同一套 ``_upsert_vector``）。
+
+        与写入路径共用「embedding_node_id == 图节点 node_id」不变式，避免出现
+        第二套 user_memory / 向量分表写逻辑。
+        """
+        payload = dict(metadata or {})
+        payload.update(
+            {
+                "content": content,
+                "event_type": memory_type,
+                "memory_type": memory_type,
+                "node_id": point_id,
+            }
+        )
+        return self._upsert_vector(
+            point_id=point_id,
+            vector=vector,
+            payload=payload,
+            forced_memory_id=forced_memory_id,
+            owner_key=owner_key,
+        )
 
     def _upsert_vector(
         self,

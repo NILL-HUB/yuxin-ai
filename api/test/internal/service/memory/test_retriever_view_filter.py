@@ -233,7 +233,10 @@ class TestVectorRecallViewFilter:
         retriever = MemoryRetriever(neo4j_driver=None, db=_Db())
         retriever._vector_recall([0.1] * 8, OWNER, 10, None)
 
-        assert "um.memory_type" not in captured["sql"]
+        # SELECT 列表本就包含 um.memory_type（用于回填返回元数据），不能据此判断。
+        # 本用例校验的是「WHERE 子句没有类型过滤」，故只断言类型谓词与其绑定参数。
+        assert "AND um.memory_type IN" not in captured["sql"]
+        assert not [key for key in captured["params"] if key.startswith("mt_")]
 
 
 class TestCommunityRecallViewFilter:
@@ -421,7 +424,7 @@ class TestRetrieveForChat:
 
         text = retriever.retrieve_for_chat("搜新闻并汇报三条", OWNER, max_chars=500)
 
-        assert captured["views"] == ["profile"]
+        assert captured["views"] == ["profile", "episodes"]
         assert "新闻" in text
         assert "视频" not in text
 
