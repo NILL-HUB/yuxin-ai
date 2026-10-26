@@ -138,6 +138,19 @@ const router = createRouter({
           name: 'membership-index',
           component: () => import('@/user/views/membership/MembershipView.vue'),
         },
+        // ------------------------------------------------------------------
+        // 历史/外部深链兼容：这些路径曾被文档、书签或旧版导航引用，
+        // 但当前路由表里没有对应页面，未做兼容时会落到 /errors/404。
+        // 统一重定向到现行真实路由，避免「URL 打开是 404」。
+        // /conversations：当前产品没有独立的会话列表页，会话入口就是 /home
+        // （新会话 + 最近会话弹层），故重定向到 /home。
+        // ------------------------------------------------------------------
+        { path: 'conversations', redirect: '/home' },
+        { path: 'space/files', redirect: '/files' },
+        { path: 'user/approvals', redirect: '/approvals' },
+        { path: 'user/schedules', redirect: '/schedules' },
+        { path: 'user/devices', redirect: '/devices' },
+        { path: 'user/memory-graph', redirect: '/memory' },
       ],
     },
     {
