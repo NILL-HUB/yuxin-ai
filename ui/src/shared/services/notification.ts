@@ -1,4 +1,4 @@
-import { get, post } from '@/shared/utils/request'
+import { del, get, post } from '@/shared/utils/request'
 import type { AgentNotification } from '@/shared/models/agent-notification'
 import type { DocumentIndexNotification } from '@/shared/models/notification'
 
@@ -48,8 +48,6 @@ export const markNotificationAsRead = async (notificationId: string) => {
  * 删除通知
  */
 export const deleteNotification = async (notificationId: string) => {
-  const response = await post<ApiEnvelope<{ message: string }>>(`/notifications/${notificationId}`, {
-    body: { _method: 'DELETE' },
-  })
+  const response = await del<ApiEnvelope<{ message: string }>>(`/notifications/${notificationId}`)
   return response.data
 }

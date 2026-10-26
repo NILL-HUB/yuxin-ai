@@ -3,6 +3,10 @@
 - `GET /.well-known/agent-card.json`：Agent Card 发现
 - `POST /a2a`：JSON-RPC 2.0（message/send、tasks/get）
 
+`/a2a` 是协议端点：响应体必须是**裸 JSON-RPC 对象**（jsonrpc/id/result|error），
+不得套业务信封（{code,message,data}），否则标准 A2A 客户端无法解析。
+业务路由的错误结构不受影响。
+
 支持 Bearer token 可选鉴权（`A2A_API_TOKEN` 配置后启用）。
 """
 
@@ -12,11 +16,27 @@ from typing import Any, AsyncGenerator
 from quart import Response, request
 
 from app.http import support as _support
-from app.http.support import _json_resp, _ok
+from app.http.support import _json_resp
 
 
 def _get_service(cls):
     return _support._get_service(cls)
+
+
+def _jsonrpc_response(payload: dict, status: int = 200) -> Response:
+    """裸 JSON-RPC 响应（/a2a 唯一出口，禁止再用 _ok 包裹）。"""
+    return Response(
+        json.dumps(payload, ensure_ascii=False, default=str),
+        mimetype="application/json",
+        status=status,
+    )
+
+
+def _jsonrpc_error(code: int, message: str, req_id=None, status: int = 200) -> Response:
+    return _jsonrpc_response(
+        {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}},
+        status=status,
+    )
 
 
 def _token_enabled() -> bool:
@@ -58,40 +78,46 @@ def register_routes(quart_app):
     @quart_app.post("/a2a")
     async def a2a_jsonrpc():
         if _token_enabled() and not _authorized():
-            return _json_resp(code="unauthorized", message="unauthorized", status=401)
+            return _jsonrpc_error(-32000, "unauthorized", None, status=401)
         from app.http import asgi_app as a
 
+        # 自行解析原始 body：/a2a 已从全局 JSON 对象守卫豁免，这里必须区分
+        # 「JSON 语法错误（-32700）」与「合法 JSON 但不是对象（-32600）」。
+        raw = await request.get_data()
+        if not raw or not raw.strip():
+            return _jsonrpc_error(-32700, "Parse error: empty body", None, status=400)
         try:
-            body = await request.get_json(force=True, silent=True)
-        except Exception:
-            body = None
+            body = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            return _jsonrpc_error(-32700, "Parse error", None, status=400)
         if not isinstance(body, dict):
-            return _json_resp(code="parse_error", message="invalid jsonrpc payload", status=400)
+            return _jsonrpc_error(-32600, "Invalid Request: payload must be an object", None)
         req_id = body.get("id")
-        method = str(body.get("method") or "")
-        params = body.get("params") or {}
-        if not isinstance(params, dict):
+        if body.get("jsonrpc") != "2.0":
+            return _jsonrpc_error(-32600, "Invalid Request: jsonrpc must be '2.0'", req_id)
+        method = body.get("method")
+        if not isinstance(method, str) or not method:
+            return _jsonrpc_error(-32600, "Invalid Request: method is required", req_id)
+        params = body.get("params")
+        if params is None:
             params = {}
+        elif not isinstance(params, dict):
+            return _jsonrpc_error(-32602, "Invalid params", req_id)
 
         service = a._get_service(A2AGatewayService)
-        if method == "message/send":
-            result = await a._to_thread(service.handle_message_send, req_id, params)
-            return _ok(result)
-        if method == "tasks/get":
-            result = await a._to_thread(service.handle_tasks_get, req_id, params)
-            return _ok(result)
-        if method == "tasks/cancel":
-            result = await a._to_thread(service.handle_tasks_cancel, req_id, params)
-            return _ok(result)
+        handlers = {
+            "message/send": service.handle_message_send,
+            "tasks/get": service.handle_tasks_get,
+            "tasks/cancel": service.handle_tasks_cancel,
+        }
         if method == "message/stream":
             return await _a2a_message_stream(service, req_id, params)
-        return _ok(
-            {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"method not found: {method}"},
-            }
-        )
+        handler = handlers.get(method)
+        if handler is None:
+            return _jsonrpc_error(-32601, f"method not found: {method}", req_id)
+        # 网关服务已返回完整 JSON-RPC 对象，直接透传（不再套业务信封）。
+        result = await a._to_thread(handler, req_id, params)
+        return _jsonrpc_response(result)
 
 
 async def _a2a_message_stream(service, req_id, params):

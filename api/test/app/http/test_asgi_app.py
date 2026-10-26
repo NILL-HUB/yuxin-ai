@@ -2708,8 +2708,10 @@ class TestAsgiExternalDataSourcesToolConfirmations:
         resp, payload = asyncio.run(_run())
 
         assert resp.status_code == 200
-        assert payload["data"]["result"]["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
-        answer = payload["data"]["result"]["task"]["messages"][0]["parts"][0]["text"]
+        assert payload["jsonrpc"] == "2.0"
+        assert payload["id"] == "req-1"
+        assert payload["result"]["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+        answer = payload["result"]["task"]["messages"][0]["parts"][0]["text"]
         assert "分析完成" in answer
 
     def test_a2a_message_stream(self, monkeypatch):
@@ -2787,7 +2789,79 @@ class TestAsgiExternalDataSourcesToolConfirmations:
         resp, payload = asyncio.run(_run())
 
         assert resp.status_code == 200
-        assert payload["data"]["result"]["task"]["status"]["state"] == "TASK_STATE_CANCELED"
+        assert payload["jsonrpc"] == "2.0"
+        assert payload["id"] == "cancel-1"
+        assert payload["result"]["task"]["status"]["state"] == "TASK_STATE_CANCELED"
+
+    def test_a2a_unknown_method_returns_bare_jsonrpc_error(self):
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/a2a",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "nope"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        assert payload["jsonrpc"] == "2.0"
+        assert payload["id"] == 1
+        assert payload["error"]["code"] == -32601
+        # 不得再被业务信封二次包裹
+        assert "data" not in payload
+        assert "code" not in payload
+
+    def test_a2a_non_object_and_bad_json_return_bare_jsonrpc_errors(self):
+        """数组/字符串/null/坏 JSON 不得被全局 JSON 对象守卫拦成业务信封。"""
+
+        async def _run():
+            results = []
+            async with asgi_app.quart_app.test_client() as client:
+                for raw in ("[]", '"str"', "null"):
+                    resp = await client.post(
+                        "/a2a",
+                        data=raw,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    results.append((resp.status_code, await resp.json))
+                resp = await client.post(
+                    "/a2a",
+                    data="{not-json",
+                    headers={"Content-Type": "application/json"},
+                )
+                results.append((resp.status_code, await resp.json))
+            return results
+
+        invalid_request_results = asyncio.run(_run())
+        for status, payload in invalid_request_results[:3]:
+            assert status == 200
+            assert payload["jsonrpc"] == "2.0"
+            assert payload["error"]["code"] == -32600
+            assert set(payload).isdisjoint({"code", "message", "data"})
+
+        status, payload = invalid_request_results[3]
+        assert status == 400
+        assert payload["jsonrpc"] == "2.0"
+        assert payload["error"]["code"] == -32700
+        assert set(payload).isdisjoint({"code", "message", "data"})
+
+    def test_non_a2a_string_body_still_uses_business_envelope(self):
+        """守卫豁免只针对 /a2a 精确路径，其他路由的非法 body 仍是业务信封 400。"""
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/schedule-tasks",
+                    data='"hello"',
+                    headers={"Content-Type": "application/json"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+        assert "jsonrpc" not in payload
 
 
 class _FakeKnowledgeBaseService:
@@ -2795,7 +2869,7 @@ class _FakeKnowledgeBaseService:
         self.calls = []
         self.db = object()
 
-    def list_user_content_bases(self, req, account):
+    def list_user_content_bases(self, req, account, requester_device_id=None):
         self.calls.append(("list", req))
         return [], _Paginator()
 
@@ -3595,7 +3669,7 @@ class _FakeAuthAccountService:
     def prepare_register(self, email, password, username=None):
         return None
 
-    def direct_register(self, username, password, invite_code=""):
+    def direct_register(self, username, password, invite_code="", phone="", phone_code=""):
         return {"access_token": "jwt-token", "expire_at": 1893456000, "challenge_required": False}
 
     def register_by_email_code(self, email, password, code, username=None, invite_code=""):
@@ -4187,11 +4261,14 @@ class TestAsgiInfraEndpoints:
         import internal.service.storage.local_storage_service as lss
 
         monkeypatch.setattr(lss, "_get_local_storage_root", lambda: str(tmp_path))
+        monkeypatch.setattr(lss, "_load_local_configs", lambda: {})
+        monkeypatch.setenv("LOCAL_STORAGE_URL_SECRET", "unit-test-secret")
         (tmp_path / "hello.txt").write_text("hello world", encoding="utf-8")
+        signed_url = lss.LocalStorageService.get_file_url("hello.txt")
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get("/storage/local/hello.txt")
+                resp = await client.get(signed_url)
                 body = await resp.get_data(as_text=True)
                 return resp, body
 
@@ -4199,6 +4276,21 @@ class TestAsgiInfraEndpoints:
 
         assert resp.status_code == 200
         assert body == "hello world"
+
+    def test_serve_local_storage_rejects_unsigned_url(self, monkeypatch, tmp_path):
+        """P1：/storage/local 裸 URL 必须 403，不再匿名可读。"""
+        import internal.service.storage.local_storage_service as lss
+
+        monkeypatch.setattr(lss, "_get_local_storage_root", lambda: str(tmp_path))
+        (tmp_path / "hello.txt").write_text("secret", encoding="utf-8")
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                return await client.get("/storage/local/hello.txt")
+
+        resp = asyncio.run(_run())
+
+        assert resp.status_code == 403
 
     def test_serve_local_storage_path_traversal(self, monkeypatch, tmp_path):
         import internal.service.storage.local_storage_service as lss
@@ -4218,10 +4310,13 @@ class TestAsgiInfraEndpoints:
         import internal.service.storage.local_storage_service as lss
 
         monkeypatch.setattr(lss, "_get_local_storage_root", lambda: str(tmp_path))
+        monkeypatch.setattr(lss, "_load_local_configs", lambda: {})
+        monkeypatch.setenv("LOCAL_STORAGE_URL_SECRET", "unit-test-secret")
+        signed_url = lss.LocalStorageService.get_file_url("no-such.txt")
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get("/storage/local/no-such.txt")
+                resp = await client.get(signed_url)
                 return resp
 
         resp = asyncio.run(_run())

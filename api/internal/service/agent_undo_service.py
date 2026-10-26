@@ -15,10 +15,11 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Optional
+from uuid import UUID
 
 from injector import inject
 
-from internal.exception import NotFoundException
+from internal.exception import NotFoundException, ValidateErrorException
 from internal.model.agent_action import AgentUndoEntry
 from internal.service.base_service import BaseService
 from pkg.sqlalchemy import SQLAlchemy
@@ -30,6 +31,31 @@ UNDO_SUPERSEDED = "superseded"
 UNDO_UNDONE = "undone"
 UNDO_INVALID = "invalid"
 UNDO_IRREVERSIBLE = "irreversible"
+
+
+class InvalidParamException(ValidateErrorException):
+    """请求参数非法（如 UUID 格式错误）：HTTP 400 + code=invalid_param。
+
+    既有 CustomException 契约固定 HTTP 200（前端按业务码判定），不适用于
+    "参数本身不合法、请求未被处理"的场景。该异常由 HTTP 层专用 errorhandler
+    映射为 400，避免把非法输入拖成数据库异常 → 500。
+    """
+
+    code = "invalid_param"
+
+
+def _normalize_conversation_id(conversation_id) -> Optional[UUID]:
+    """把外部传入的 conversation_id 归一化为 UUID（单一校验入口）。
+
+    `None` / 空串表示"无会话上下文"；其余值必须是可解析的 UUID，否则抛
+    `InvalidParamException`（400），绝不把原始字符串直接送进 UUID 列查询。
+    """
+    if conversation_id is None or str(conversation_id).strip() == "":
+        return None
+    try:
+        return UUID(str(conversation_id))
+    except (ValueError, TypeError, AttributeError):
+        raise InvalidParamException("conversation_id 参数无效")
 
 
 def _now() -> datetime:
@@ -82,6 +108,7 @@ class AgentUndoService(BaseService):
         - 传 conversation_id：只看该会话的槽位；
         - 不传：返回账号下**最近一条** active（审批页等无会话上下文的入口使用）。
         """
+        conversation_id = _normalize_conversation_id(conversation_id)
         query = self.db.session.query(AgentUndoEntry).filter(
             AgentUndoEntry.account_id == account_id,
             AgentUndoEntry.status == UNDO_ACTIVE,
@@ -105,6 +132,7 @@ class AgentUndoService(BaseService):
         return int(updated or 0)
 
     def _scope(self, account_id, conversation_id=None):
+        conversation_id = _normalize_conversation_id(conversation_id)
         query = self.db.session.query(AgentUndoEntry).filter(
             AgentUndoEntry.account_id == account_id
         )
@@ -132,7 +160,6 @@ class AgentUndoService(BaseService):
         reversible: bool = True,
     ) -> AgentUndoEntry:
         """登记一步动作；可逆动作会覆盖当前槽位，不可逆动作只留审计。"""
-        from uuid import UUID
 
         def _uuid_or_none(value):
             try:

@@ -367,6 +367,43 @@ class _SystemBorneAccount:
     id = None
 
 
+def _bearer_token() -> str:
+    """从 Authorization 头提取 Bearer token（缺失时返回空串）。"""
+    auth_header = request.headers.get("Authorization") or ""
+    return auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+
+
+def _verify_admin_token(token: str):
+    """校验 token 是否为**有效管理员 JWT**（realm=admin）。
+
+    这是管理端凭证 realm 判定与 401/403 语义的**单一权威入口**：
+    - 无 token / token 无法解析（过期、签名错误、密钥缺失）→ 401；
+    - 解析成功但不是管理员身份（有效用户 JWT，无 realm=admin）→ 403。
+
+    返回 (token, None) 或 (None, 错误响应)。管理员会话是否仍有效（吊销/过期）
+    由调用方继续通过 `AdminUserService.get_current_admin_from_token` 判定。
+    """
+    from internal.exception import UnauthorizedException
+
+    if not token:
+        return None, _err("unauthorized", "管理员凭证无效", 401)
+
+    try:
+        from internal.service.jwt_service import JwtService
+
+        payload = JwtService.parse_token(token)
+    except UnauthorizedException:
+        return None, _err("unauthorized", "管理员凭证无效", 401)
+    except Exception:
+        logger.exception("解析管理员凭证失败")
+        return None, _err("unauthorized", "管理员凭证无效", 401)
+
+    if payload.get("realm") != "admin":
+        # 有效用户 JWT 携带的是用户端身份：已认证，但该接口仅管理员可用。
+        return None, _err("forbidden", "该接口仅管理员可用", 403)
+    return token, None
+
+
 async def _resolve_admin_ai_account():
     """解析**管理端 AI 辅助端点**的调用身份。
 
@@ -374,7 +411,7 @@ async def _resolve_admin_ai_account():
     任何用户配额（系统承担成本）。**不会**回落到用户账号，保证管理员与用户端
     账号隔离。
 
-    错误语义：
+    错误语义见 `_verify_admin_token`：
     - 无 token / token 无法解析 / 非有效管理员 → 401（未认证）。
     - 携带**有效用户 JWT** 访问 → 403（已认证但该接口仅管理员可用），与
       `_is_user_api_blocked` 的 403 语义一致。
@@ -383,22 +420,9 @@ async def _resolve_admin_ai_account():
     """
     from internal.exception import UnauthorizedException
 
-    auth_header = request.headers.get("Authorization") or ""
-    token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
-    if not token:
-        return None, _err("unauthorized", "管理员凭证无效", 401)
-
-    # 用户 JWT 携带的是用户端身份，明确拒绝（403），避免被误判为"未登录"
-    try:
-        from internal.service.jwt_service import JwtService
-
-        payload = JwtService.parse_token(token)
-        if payload.get("realm") != "admin":
-            return None, _err("forbidden", "该接口仅管理员可用", 403)
-    except UnauthorizedException:
-        pass
-    except Exception:
-        return None, _err("unauthorized", "管理员凭证无效", 401)
+    token, err = _verify_admin_token(_bearer_token())
+    if err is not None:
+        return None, err
 
     try:
         from internal.service.admin_user_service import AdminUserService
@@ -419,17 +443,16 @@ async def _resolve_admin_ai_account():
 
 
 async def _resolve_admin_permission(permission_code: str | None = None):
-    """解析管理员 JWT 并校验指定权限点，返回 (admin_dict, None) 或 (None, error)。"""
+    """解析管理员 JWT 并校验指定权限点，返回 (admin_dict, None) 或 (None, error)。
+
+    错误语义：无凭证/无效凭证 → 401；有效用户凭证但非管理员 → 403
+    （统一由 `_verify_admin_token` 判定，禁止在各调用点各写一套）。
+    """
     from internal.exception import UnauthorizedException
 
-    auth_header = request.headers.get("Authorization") or ""
-    token = (
-        auth_header[7:].strip()
-        if auth_header.lower().startswith("bearer ")
-        else ""
-    )
-    if not token:
-        return None, _err("unauthorized", "管理员凭证无效", 401)
+    token, err = _verify_admin_token(_bearer_token())
+    if err is not None:
+        return None, err
 
     try:
         from internal.service.admin_user_service import AdminUserService
@@ -808,7 +831,8 @@ def _admin_route_permission(method: str, path: str) -> str | None:
     # 支付配置。
     if _admin_match(segments, ("admin", "payment-configs")):
         return "payment_config:read" if method == "GET" else "payment_config:manage"
-    # 邮件/短信发送配置、桌面客户端连接配置、桌面端更新检查、全局控制配置（系统配置域）。
+    # 邮件/短信发送配置、桌面客户端连接配置、桌面端更新检查、全局控制配置、
+    # 主动动态影子统计（系统配置域；handler 自身也要求 system_config:manage）。
     if (
         _admin_match(segments, ("admin", "mail-config"))
         or _admin_match(segments, ("admin", "sms-config"))
@@ -816,6 +840,7 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         or _admin_match(segments, ("admin", "desktop-update"))
         or _admin_match(segments, ("admin", "push-config"))
         or _admin_match(segments, ("admin", "global-control-config"))
+        or _admin_match(segments, ("admin", "proactive-stats"))
     ):
         return "system_config:manage"
 
@@ -876,9 +901,10 @@ def _is_user_api_blocked(path: str, method: str = "GET") -> bool:
     ):
         return True
 
-    if normalized.startswith("/conversations/") and (
-        "/variables" in normalized or normalized.endswith("/is-pinned")
-    ):
+    # 会话变量（变量抽屉）仅管理端调试消费，用户 JWT 一律拒绝；
+    # 置顶/取消置顶是用户端会话列表能力（shared/services/conversation.ts），必须放行，
+    # 否则用户 token 调 POST /conversations/<id>/is-pinned 会恒 403。
+    if normalized.startswith("/conversations/") and "/variables" in normalized:
         return True
     if normalized.startswith("/tool-confirmations") and not (
         # 列表放行：审批中心（用户端）用它列出**自己的**待审批与历史；

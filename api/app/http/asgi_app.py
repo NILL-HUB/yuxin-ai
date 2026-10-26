@@ -29,10 +29,12 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 from quart import Quart, Response, request
+from werkzeug.exceptions import HTTPException, MethodNotAllowed, NotFound
 
 from app.http.app import app as flask_app
 from internal.exception import CustomException
 from internal.extension.socketio_extension import resolve_cors_settings
+from internal.service.agent_undo_service import InvalidParamException
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +82,50 @@ async def _bind_request_scope():
     set_request_scope(request_scope)
 
 
+_ROUTE_MATCHED = "matched"
+_ROUTE_NOT_FOUND = "not_found"
+_ROUTE_METHOD_NOT_ALLOWED = "method_not_allowed"
+
+
+def _route_match_status(path: str, method: str) -> str:
+    """判断请求路径是否命中已注册路由（全站唯一判定入口）。
+
+    供管理端 RBAC 门禁在鉴权前区分「路径不存在」与「无权限」：
+    - NotFound → not_found（404）
+    - MethodNotAllowed → method_not_allowed（405）
+    - 其余命中（含自动 OPTIONS/HEAD、带参数路由、重定向规则）→ matched
+
+    直接使用 Quart url_map 的匹配能力，不自行解析路径，避免各处各写一套；
+    带参数路由（如 `/admin/admin-users/<uuid:admin_id>`）同样按真实规则匹配。
+    """
+    adapter = quart_app.url_map.bind("localhost")
+    try:
+        adapter.match(path, method=str(method or "GET").upper())
+    except MethodNotAllowed:
+        return _ROUTE_METHOD_NOT_ALLOWED
+    except NotFound:
+        return _ROUTE_NOT_FOUND
+    except HTTPException:
+        # 其它框架级路由异常（如尾斜杠重定向）说明路径本身存在。
+        return _ROUTE_MATCHED
+    return _ROUTE_MATCHED
+
+
 @quart_app.before_request
 async def _enforce_admin_rbac():
-    """全局管理端 RBAC 门禁：所有 /admin/* 必须先过认证与权限映射。"""
+    """全局管理端 RBAC 门禁：所有 /admin/* 先判路由，再认证与权限映射。
+
+    顺序：未注册路径 → 404、方法不支持 → 405，之后才进入认证；否则
+    fail-closed 会把「路径写错」也报成 403，调用方无法区分 404 与无权限。
+    """
     path = request.path or ""
     if not path.startswith("/admin/"):
         return None
+    match_status = _route_match_status(path, request.method or "GET")
+    if match_status == _ROUTE_NOT_FOUND:
+        return _support._err("not_found", "接口不存在", 404)
+    if match_status == _ROUTE_METHOD_NOT_ALLOWED:
+        return _support._err("method_not_allowed", "请求方法不被允许", 405)
     if path in _support._ADMIN_PUBLIC_PATHS:
         return None
     if path in _support._ADMIN_AUTH_ONLY_PATHS:
@@ -96,6 +136,36 @@ async def _enforce_admin_rbac():
         return _support._err("forbidden", "无权限访问该管理接口", 403)
     _, err = await _support._resolve_admin_permission(permission)
     return err
+
+
+@quart_app.before_request
+async def _require_json_object_body():
+    """application/json 请求体必须是 JSON 对象（全局守卫，避免各路由打补丁）。
+
+    - 仅处理 Content-Type 为 application/json 的请求；multipart/form-data、
+      非 JSON 原始 body（get_data 会命中缓存）与 SSE 请求链路不受影响。
+    - 解析失败不在此拦截（交给既有 UnicodeDecodeError / BadRequest 处理）。
+    - 解析成功但不是 dict（字符串 / 数组 / null）→ 400 validate_error，
+      避免路由内 `payload.get(...)` 抛 AttributeError 变成 500。
+    - 兼容：GET/HEAD/OPTIONS/DELETE 的**字面 null** 视为"无请求体"（部分客户端
+      与测试工具用 json=None 表达空 body）；写方法 POST/PUT/PATCH 的 null 仍拒绝。
+    - `/a2a` 精确豁免：JSON-RPC 2.0 的请求体允许数组/字符串/null，错误响应必须是
+      裸 JSON-RPC（-32600/-32700），由 a2a_routes 自行解析并返回，不能套业务信封。
+    """
+    if request.path == "/a2a":
+        return None
+    if not request.is_json:
+        return None
+    raw = await request.get_data()
+    if not raw or not raw.strip():
+        # 空 body 保持既有容错（路由普遍按 `or {}` 处理），不算非法参数。
+        return None
+    payload = await request.get_json()
+    if payload is None and (request.method or "").upper() in {"GET", "HEAD", "OPTIONS", "DELETE"}:
+        return None
+    if not isinstance(payload, dict):
+        return _support._err("validate_error", "请求体必须是 JSON 对象", 400)
+    return None
 
 
 @quart_app.teardown_request
@@ -119,6 +189,28 @@ async def _clear_request_scope(*_args):
 async def _handle_custom_exception(error: CustomException) -> Response:
     response, _status = flask_app._register_error_handler(error)
     return response
+
+
+@quart_app.errorhandler(InvalidParamException)
+async def _handle_invalid_param(error: InvalidParamException) -> Response:
+    """参数非法（如 ID 不是 UUID）：HTTP 400 + code=invalid_param。
+
+    业务异常默认固定 HTTP 200（前端按业务码判定）；该异常显式表示
+    "请求参数本身不合法"，因此走独立 handler 返回真实 400，避免 500。
+    """
+    return _support._err("invalid_param", error.message, 400)
+
+
+@quart_app.errorhandler(404)
+async def _handle_http_not_found(_error) -> Response:
+    """框架级 404（未匹配任何路由）统一 JSON，不再返回 HTML。"""
+    return _support._err("not_found", "接口不存在", 404)
+
+
+@quart_app.errorhandler(405)
+async def _handle_http_method_not_allowed(_error) -> Response:
+    """框架级 405（路径存在但方法不支持）统一 JSON，HTTP 状态保留 405。"""
+    return _support._err("method_not_allowed", "请求方法不被允许", 405)
 
 
 @quart_app.errorhandler(UnicodeDecodeError)
