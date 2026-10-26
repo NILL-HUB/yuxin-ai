@@ -55,6 +55,98 @@ class TestWechatServiceNoRequestContext:
                 query={"signature": "bad", "timestamp": "1", "nonce": "2", "echostr": "x"},
             )
 
+    @staticmethod
+    def _configured_app():
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            status=AppStatus.PUBLISHED,
+            wechat_config=SimpleNamespace(
+                status=WechatConfigStatus.CONFIGURED, wechat_token="test-token"
+            ),
+        )
+
+    @staticmethod
+    def _signature(token: str, timestamp: str, nonce: str) -> str:
+        import hashlib
+
+        return hashlib.sha1("".join(sorted([token, timestamp, nonce])).encode()).hexdigest()
+
+    def test_wechat_post_rejects_missing_or_invalid_signature(self):
+        """POST 消息推送必须验签：缺失/错误签名不得进入消息处理（防伪造注入）。"""
+        service = self._make_service(self._configured_app())
+        body = (
+            b"<xml><ToUserName><![CDATA[gh_1]]></ToUserName>"
+            b"<FromUserName><![CDATA[openid_1]]></FromUserName>"
+            b"<CreateTime>123</CreateTime><MsgType><![CDATA[text]]></MsgType>"
+            b"<Content><![CDATA[hello]]></Content><MsgId>1</MsgId></xml>"
+        )
+
+        for query in ({}, {"signature": "bad", "timestamp": "1", "nonce": "2"}):
+            with pytest.raises(FailException, match="签名校验失败"):
+                service.wechat(uuid.uuid4(), method="POST", body=body, query=query)
+
+    def test_wechat_post_valid_signature_enters_business_flow(self):
+        """合法签名可继续业务分支：非文本/语音类型返回明确的业务提示。"""
+        service = self._make_service(self._configured_app())
+        body = (
+            b"<xml><ToUserName><![CDATA[gh_1]]></ToUserName>"
+            b"<FromUserName><![CDATA[openid_1]]></FromUserName>"
+            b"<CreateTime>123</CreateTime><MsgType><![CDATA[image]]></MsgType>"
+            b"<PicUrl><![CDATA[https://example.com/a.jpg]]></PicUrl>"
+            b"<MsgId>1</MsgId></xml>"
+        )
+        query = {
+            "timestamp": "1",
+            "nonce": "2",
+        }
+        query["signature"] = self._signature("test-token", "1", "2")
+
+        reply = service.wechat(uuid.uuid4(), method="POST", body=body, query=query)
+
+        assert "只支持文本和语音消息" in reply
+
+    def test_wechat_post_unconfigured_app_returns_business_error(self):
+        """未配置公众号的应用：POST 返回业务提示而不是 500。"""
+        service = self._make_service(
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                status=AppStatus.PUBLISHED,
+                wechat_config=SimpleNamespace(status=WechatConfigStatus.UNCONFIGURED),
+            )
+        )
+        body = (
+            b"<xml><ToUserName><![CDATA[gh_1]]></ToUserName>"
+            b"<FromUserName><![CDATA[openid_1]]></FromUserName>"
+            b"<CreateTime>123</CreateTime><MsgType><![CDATA[text]]></MsgType>"
+            b"<Content><![CDATA[hello]]></Content><MsgId>1</MsgId></xml>"
+        )
+
+        reply = service.wechat(uuid.uuid4(), method="POST", body=body, query={})
+
+        assert "未发布到微信公众号" in reply
+
+    def test_wechat_post_malformed_body_returns_business_error(self):
+        """已配置应用：合法签名但消息体非法 → 明确业务异常，不得 500。"""
+        service = self._make_service(self._configured_app())
+        query = {"timestamp": "1", "nonce": "2"}
+        query["signature"] = self._signature("test-token", "1", "2")
+
+        with pytest.raises(FailException, match="消息格式非法"):
+            service.wechat(uuid.uuid4(), method="POST", body=b"not-xml", query=query)
+
+    def test_wechat_post_unconfigured_malformed_body_returns_business_error(self):
+        """未配置应用 + 非法消息体：退化为文案业务异常，不得 500。"""
+        service = self._make_service(
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                status=AppStatus.PUBLISHED,
+                wechat_config=SimpleNamespace(status=WechatConfigStatus.UNCONFIGURED),
+            )
+        )
+
+        with pytest.raises(FailException, match="未发布到微信公众号"):
+            service.wechat(uuid.uuid4(), method="POST", body=b"not-xml", query={})
+
     def test_transcribe_wechat_voice_uses_builtin_recognition(self):
         service = self._make_service(None)
         service.im_voice_service = SimpleNamespace(

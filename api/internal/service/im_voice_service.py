@@ -44,12 +44,17 @@ class ImVoiceService:
     """IM 语音笔记统一转写入口。"""
 
     audio_service: AudioService
-    _wechat_token_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
-    _wechat_token_lock: threading.Lock = field(default_factory=threading.Lock)
-    _feishu_token_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
-    _feishu_token_lock: threading.Lock = field(default_factory=threading.Lock)
-    _dingtalk_token_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
-    _dingtalk_token_lock: threading.Lock = field(default_factory=threading.Lock)
+    # 以下缓存/锁是**运行时状态，不是依赖**：@inject 按 __init__ 签名解析参数，
+    # 若它们参与初始化，injector 会尝试为 dict/threading.Lock 找 provider，抛
+    # UnknownProvider（历史故障：ImVoiceService 不可构造 → WechatService 构造失败
+    # → POST /wechat/<app_id> 500）。init=False 使其不进入 __init__ 签名，
+    # 同时保持每个实例独立的缓存与锁。
+    _wechat_token_cache: dict[str, tuple[str, float]] = field(default_factory=dict, init=False)
+    _wechat_token_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _feishu_token_cache: dict[str, tuple[str, float]] = field(default_factory=dict, init=False)
+    _feishu_token_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _dingtalk_token_cache: dict[str, tuple[str, float]] = field(default_factory=dict, init=False)
+    _dingtalk_token_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     def transcribe_platform_voice(
         self,

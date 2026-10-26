@@ -599,3 +599,18 @@ def test_download_wechat_media_error_json_raises(monkeypatch):
 
     with pytest.raises(FailException, match="invalid media_id"):
         _service().transcribe_wechat_voice(_config(), "media-1")
+
+
+def test_im_voice_service_init_excludes_runtime_caches_from_injection():
+    """回归：缓存/锁不得出现在 __init__ 签名，否则 injector 会为 dict/Lock 找 provider
+    并抛 UnknownProvider（历史故障：WechatService 无法构造、/wechat 500）。"""
+    import inspect
+
+    params = inspect.signature(ImVoiceService.__init__).parameters
+    assert "audio_service" in params
+    assert not any(name.startswith("_") for name in params)
+
+    first = _service()
+    second = _service()
+    first._wechat_token_cache["k"] = ("token", 1.0)
+    assert second._wechat_token_cache == {}

@@ -105,39 +105,39 @@ class WechatService(BaseService):
         """
         # 1.根据传递的app_id获取应用信息，并校验应用是否已发布
         app = self.get(App, app_id)
-        msg = parse_message(body or b"")
         if not app or app.status != AppStatus.PUBLISHED:
             # 2.根据不同的请求方法返回不同的数据，GET请求抛出错误、POST请求返回提示信息
-            if method == "GET":
-                raise FailException("该应用未发布或不存在，无法使用，请核实后重试")
-            else:
-                reply = TextReply(content="该应用未发布或不存在，无法使用，请核实后重试", message=msg)
-                return reply.render()
+            return self._wechat_business_reply(
+                "该应用未发布或不存在，无法使用，请核实后重试", method, body
+            )
 
         # 3.获取应用的Wechat发布配置信息，并根据GET/POST返回不同的数据
         wechat_config = app.wechat_config
         if wechat_config.status != WechatConfigStatus.CONFIGURED:
+            return self._wechat_business_reply(
+                "该应用未发布到微信公众号，无法使用，请核实后重试", method, body
+            )
+
+        # 4.校验签名：GET（接入校验）与 POST（消息推送）都必须验签。
+        #    历史缺陷：仅 GET 验签，任何人伪造 POST 即可绕过微信平台向应用注入消息。
+        signature = (query or {}).get("signature")
+        timestamp = (query or {}).get("timestamp")
+        nonce = (query or {}).get("nonce")
+        try:
+            check_signature(wechat_config.wechat_token, signature, timestamp, nonce)
+        except InvalidSignatureException:
             if method == "GET":
-                raise FailException("该应用未发布到微信公众号，无法使用，请核实后重试")
-            else:
-                reply = TextReply(content="该应用未发布到微信公众号，无法使用，请核实后重试", message=msg)
-                return reply.render()
-
-        # 4.校验通过，根据不同的方法执行不同的操作，GET方法校验权限，POST方法推送数据
-        if method == "GET":
-            # 5.从query中提取推送的签名、时间戳、nonce、echostr等数据
-            signature = (query or {}).get("signature")
-            timestamp = (query or {}).get("timestamp")
-            nonce = (query or {}).get("nonce")
-            echostr = (query or {}).get("echostr")
-
-            # 6.校验签名信息，如果成功则原样返回echostr，否则抛出异常
-            try:
-                check_signature(wechat_config.wechat_token, signature, timestamp, nonce)
-                return echostr
-            except InvalidSignatureException:
                 raise FailException("微信公众号服务器配置接入失败")
+            raise FailException("微信公众号回调签名校验失败，拒绝处理")
+
+        # 5.校验通过，根据不同的方法执行不同的操作：GET 原样回显 echostr，POST 推送数据
+        if method == "GET":
+            return (query or {}).get("echostr")
         else:
+            # 6.验签通过后才解析消息体：未认证输入不进入 XML 解析，
+            #   且非法 XML 转为明确业务异常而不是 500。
+            msg = self._parse_message(body)
+
             # 7.校验发送的消息类型，支持文本与语音笔记（语音先转写为文本再走 Agent）
             if msg.type not in ("text", "voice"):
                 reply = TextReply(content="抱歉，该Agent目前暂时只支持文本和语音消息。", message=msg)
@@ -220,7 +220,7 @@ class WechatService(BaseService):
             message = self.create(Message, **{
                 "app_id": app.id,
                 "conversation_id": conversation.id,
-                "invoke_from": InvokeFrom.SERVICE_API,
+                "invoke_from": InvokeFrom.SERVICE_API.value,
                 "created_by": wechat_end_user.end_user_id,
                 "query": content,
                 "image_urls": [],
@@ -249,6 +249,31 @@ class WechatService(BaseService):
             # 22.响应提示信息
             reply = TextReply(content="思考中，请回复“1”获取结果。", message=msg)
             return reply.render()
+
+    @staticmethod
+    def _parse_message(body: bytes | None):
+        """解析微信 XML 消息；非法 body 转为明确业务异常，避免 500。"""
+        try:
+            return parse_message(body or b"")
+        except Exception as exc:  # XML 语法错误 / 缺字段等客户端问题
+            logger.warning("微信消息解析失败: %s", exc)
+            raise FailException("微信消息格式非法，无法处理")
+
+    @staticmethod
+    def _wechat_business_reply(content: str, method: str, body: bytes | None):
+        """未发布/未配置时的业务回复：GET 抛业务异常；POST 返回微信 XML 文案。
+
+        非法 XML 无法构造 TextReply，退化为业务异常（业务信封 200），
+        保证公开回调不因 malformed 请求返回 500。
+        """
+        if method == "GET":
+            raise FailException(content)
+        try:
+            msg = parse_message(body or b"")
+        except Exception as exc:
+            logger.warning("微信业务提示回复失败（消息体非法）: %s", exc)
+            raise FailException(content)
+        return TextReply(content=content, message=msg).render()
 
     def _transcribe_wechat_voice(self, wechat_config: Any, msg: Any) -> str:
         """优先使用微信自带语音识别结果，否则下载媒体走平台 ASR。"""
@@ -334,7 +359,9 @@ class WechatService(BaseService):
                 account=SimpleNamespace(id=app.account_id),
                 app_id=app.id,
                 draft_app_config=runtime_app_config,
-                flask_app=flask_app._get_current_object(),
+                # flask_app 已是调用方传入的真实应用容器（current_app._get_current_object()
+                # 的结果），此处不得再次解引用，否则线程内抛 AttributeError。
+                flask_app=flask_app,
                 runtime_context={
                     "app_id": str(app.id),
                     "account_id": str(app.account_id),
@@ -363,7 +390,7 @@ class WechatService(BaseService):
                 llm=llm,
                 agent_config=AgentConfig(
                     user_id=app.account_id,
-                    invoke_from=InvokeFrom.SERVICE_API,
+                    invoke_from=InvokeFrom.SERVICE_API.value,
                     preset_prompt=preset_prompt,
                     enable_long_term_memory=(app_config.get("long_term_memory") or {}).get("enable", False),
                     language_model_service=self.language_model_service,
