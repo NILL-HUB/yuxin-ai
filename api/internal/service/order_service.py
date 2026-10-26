@@ -76,18 +76,34 @@ class OrderService:
     def create_and_handle(self, account_id: UUID, plan_id: UUID, pay_method: str, order_source: str = "normal", client_ip: str = "") -> tuple:
         """创建订单并立即处理支付（单一调用，避免跨 _to_thread 会话丢失）。
 
-        余额：创建→扣款→确认→即时返佣（commit 链在内部）；
-        在线：创建→返回支付参数（订单保持 pending 持久化，等待回调）。
+        余额：建单（不提交）→ 校验/扣款 → 确认支付 → 同一事务提交。
+        余额不足等失败会 rollback，**不落 pending 订单**；
+        在线：创建→提交 pending→返回支付参数，等待回调。
         返回 (order, payment_params)。
         """
-        order = self.create_order(account_id, plan_id, pay_method, order_source, client_ip)
-        if pay_method == BALANCE_METHOD:
-            paid = self.pay_with_balance(order)
+        if normalize_provider((pay_method or "").strip().lower()) == BALANCE_METHOD:
+            try:
+                order = self._prepare_order(account_id, plan_id, pay_method, order_source, client_ip)
+                paid = self.pay_with_balance(order)
+            except Exception:
+                self.session.rollback()
+                raise
             return paid, None
+        order = self.create_order(account_id, plan_id, pay_method, order_source, client_ip)
         params = self.pay_with_online(order)
         return order, params
 
     def create_order(self, account_id: UUID, plan_id: UUID, pay_method: str, order_source: str = "normal", client_ip: str = "") -> PurchaseOrder:
+        order = self._prepare_order(account_id, plan_id, pay_method, order_source, client_ip)
+        self.session.commit()
+        return order
+
+    def _prepare_order(self, account_id: UUID, plan_id: UUID, pay_method: str, order_source: str = "normal", client_ip: str = "") -> PurchaseOrder:
+        """校验套餐/支付方式/限购并构建订单（只 flush，不 commit）。
+
+        调用方决定提交时机：`create_order` 立即提交（在线支付需持久化 pending），
+        `create_and_handle` 的余额路径则与扣款、履约同事务提交。
+        """
         plan = self.session.query(Plan).filter(Plan.id == plan_id).one_or_none()
         if plan is None or not plan.is_active:
             raise FailException("套餐不存在或已禁用")
@@ -118,7 +134,8 @@ class OrderService:
         )
         order.order_no = order_no
         self.session.add(order)
-        self.session.commit()
+        # flush 取得 UUID 主键（余额流水的 source_id 需要它），事务由调用方提交/回滚。
+        self.session.flush()
         return order
 
     def pay_with_balance(self, order: PurchaseOrder) -> PurchaseOrder:
@@ -131,7 +148,11 @@ class OrderService:
         if _money(account.balance) < _money(order.amount):
             raise FailException(f"余额不足，当前余额 {account.balance} 元")
         if _money(order.amount) > 0:
-            self._debit_purchase(order.account_id, order)
+            try:
+                # debit 内部按 with_for_update 复核余额；并发抢扣时转为业务错误。
+                self._debit_purchase(order.account_id, order)
+            except ValueError as exc:
+                raise FailException(f"余额不足，当前余额 {account.balance} 元") from exc
         return self.confirm_paid(order)
 
     def pay_with_online(self, order: PurchaseOrder) -> dict:

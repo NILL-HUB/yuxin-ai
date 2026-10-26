@@ -146,6 +146,11 @@ class _SessionStub:
     def add(self, value):
         self.added.append(value)
 
+    def flush(self):
+        for item in self.added:
+            if getattr(item, "id", None) is None:
+                item.id = uuid4()
+
     def commit(self):
         self.commits += 1
         if self._commit_error:
@@ -249,6 +254,24 @@ class TestCreateOrder:
         assert payment_params is None
         assert len(balance_stub.debits) == 1
         assert len(distribution_stub.settles) == 1
+
+    def test_create_and_handle_should_not_persist_order_when_balance_insufficient(self):
+        """余额不足：建单与扣款同事务，失败回滚，不得留下 pending 订单。"""
+        account_id = uuid4()
+        plan = _plan()
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=plan),   # _prepare_order: plan
+            _QueryStub(first_result=None),         # order_no 唯一性
+        ])
+        balance_stub = _BalanceStub(balance=Decimal("1.00"))
+        service = make_service(session, balance_stub, _DistributionStub(), _PaymentConfigStub())
+
+        with pytest.raises(FailException, match="余额不足"):
+            service.create_and_handle(account_id, plan.id, "balance")
+
+        assert session.commits == 0
+        assert session.rollbacks == 1
+        assert balance_stub.debits == []
 
     def test_create_order_should_validate_plan_and_online_method(self):
         plan = _plan()

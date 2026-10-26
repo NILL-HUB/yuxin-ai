@@ -106,9 +106,12 @@ class DistributionService:
 
     def update_referral_code(self, account_id: UUID, new_code: str) -> ReferralCode:
         normalized = self.validate_new_code(new_code)
-        if self._code_exists(normalized):
-            raise FailException("该邀请码已被使用，请更换（大小写不敏感）")
         referral = self.ensure_referral_code(account_id)
+        # 幂等：改回自身当前码（大小写不敏感）视为成功，不能报「已被使用」。
+        if normalized == self.normalize_code(referral.code):
+            return referral
+        if self._code_exists(normalized, exclude_account_id=account_id):
+            raise FailException("该邀请码已被使用，请更换（大小写不敏感）")
         referral.code = normalized
         referral.updated_at = _UTCNOW
         self.session.commit()
@@ -164,13 +167,12 @@ class DistributionService:
             "inviter_name": inviter.name if inviter else "",
         }
 
-    def _code_exists(self, code: str) -> bool:
-        return (
-            self.session.query(ReferralCode.id)
-            .filter(ReferralCode.code == code)
-            .first()
-            is not None
-        )
+    def _code_exists(self, code: str, exclude_account_id: UUID | None = None) -> bool:
+        """邀请码是否已被占用；exclude_account_id 用于排除「改回自身当前码」。"""
+        query = self.session.query(ReferralCode.id).filter(ReferralCode.code == code)
+        if exclude_account_id is not None:
+            query = query.filter(ReferralCode.account_id != exclude_account_id)
+        return query.first() is not None
 
     # ------------------------------------------------------------------
     # 分销关系（一级）

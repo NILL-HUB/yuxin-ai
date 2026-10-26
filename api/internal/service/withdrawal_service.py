@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from internal.exception import FailException, NotFoundException
@@ -7,6 +7,9 @@ from internal.extension.database_extension import db
 from internal.model.distribution import WithdrawalRequest
 
 MIN_WITHDRAW_AMOUNT = Decimal("1.00")
+# 单笔上限：与运营口径一致，同时保证金额落在 withdrawal_request.amount(Numeric(12,2)) 内。
+MAX_WITHDRAW_AMOUNT = Decimal("50000.00")
+MONEY_QUANTUM = Decimal("0.01")
 
 
 class WithdrawalService:
@@ -24,12 +27,17 @@ class WithdrawalService:
         return self._balance_service
 
     def create(self, account_id: UUID, amount) -> WithdrawalRequest:
-        money = self._normalize_amount(amount)
+        money = self.normalize_amount(amount)
+        balance_service = self._get_balance_service()
+        available = balance_service.get_balance(account_id)
+        if available < money:
+            raise FailException(f"提现金额超过可用余额 {available} 元")
         request = WithdrawalRequest(account_id=account_id, amount=money, status="pending")
         self.session.add(request)
         self.session.flush()
         try:
-            self._get_balance_service().debit(
+            # debit 内部再按 with_for_update 校验一次余额，覆盖并发申请。
+            balance_service.debit(
                 account_id,
                 money,
                 source="withdrawal_request",
@@ -137,14 +145,33 @@ class WithdrawalService:
         return row
 
     @staticmethod
-    def _normalize_amount(amount) -> Decimal:
+    def normalize_amount(amount) -> Decimal:
+        """提现金额的唯一校验入口（service 与路由共用）。
+
+        规则：必须是可解析的 Decimal 有限值、> 0、≥ 最低金额、≤ 单笔上限。
+        NaN / Infinity / 超大数一律在此转为业务错误，绝不流入 Numeric(12,2)。
+        """
+        if isinstance(amount, bool):
+            raise FailException("提现金额无效")
+        raw = "" if amount is None else str(amount).strip()
+        if not raw:
+            raise FailException("提现金额不能为空")
         try:
-            money = Decimal(str(amount or 0)).quantize(Decimal("0.01"))
-        except Exception:
+            money = Decimal(raw)
+        except (InvalidOperation, ValueError, TypeError):
             raise FailException("提现金额无效") from None
+        if not money.is_finite():
+            raise FailException("提现金额无效")
+        if money <= 0:
+            raise FailException("提现金额必须大于 0")
         if money < MIN_WITHDRAW_AMOUNT:
             raise FailException(f"最低提现金额 {MIN_WITHDRAW_AMOUNT} 元")
-        return money
+        if money > MAX_WITHDRAW_AMOUNT:
+            raise FailException(f"单笔提现上限 {MAX_WITHDRAW_AMOUNT} 元")
+        try:
+            return money.quantize(MONEY_QUANTUM)
+        except InvalidOperation:
+            raise FailException("提现金额无效") from None
 
     @staticmethod
     def _now() -> datetime:

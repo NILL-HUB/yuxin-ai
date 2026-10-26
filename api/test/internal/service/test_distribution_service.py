@@ -156,14 +156,26 @@ class TestInviteCode:
 
     def test_update_referral_code_should_reject_duplicate_case_insensitively(self):
         account_id = uuid4()
-        existing = ReferralCode(account_id=account_id, code="ABCD1234")
+        existing = ReferralCode(account_id=account_id, code="OWN12345")
         session = _SessionStub([
+            _QueryStub(one_or_none_result=existing),      # own referral
             _QueryStub(first_result=uuid4()),             # code exists (case-insensitive)
-            _QueryStub(one_or_none_result=existing),      # own referral（未走到）
         ])
         service = DistributionService(session=session)
         with pytest.raises(FailException, match="已被使用"):
             service.update_referral_code(account_id, "abcd1234")
+
+    def test_update_referral_code_should_be_idempotent_for_own_current_code(self):
+        """改回自身当前码（大小写不敏感）应幂等成功，而非报「已被使用」。"""
+        account_id = uuid4()
+        existing = ReferralCode(account_id=account_id, code="ABCD1234")
+        session = _SessionStub([_QueryStub(one_or_none_result=existing)])
+        service = DistributionService(session=session)
+
+        referral = service.update_referral_code(account_id, "abcd1234")
+
+        assert referral.code == "ABCD1234"
+        assert "__commit__" not in session.added
 
     def test_resolve_inviter_by_code_should_require_active_inviter(self):
         active = _account()

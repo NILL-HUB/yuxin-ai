@@ -8,7 +8,7 @@
 分销开关的启停统一由「编排控制」页的功能开关（ENABLE_DISTRIBUTION）管理。
 """
 
-from uuid import UUID
+from app.http.commerce_routes import parse_uuid_param
 
 _registered = False
 
@@ -90,7 +90,7 @@ def register_routes(quart_app):
         admin, err = await a._resolve_admin_permission("order:view")
         if err is not None:
             return err
-        result = await a._to_thread(a._get_service(AdminOrderService).detail, UUID(order_id))
+        result = await a._to_thread(a._get_service(AdminOrderService).detail, parse_uuid_param(order_id, "order_id"))
         return a._ok(result)
 
     @quart_app.post("/admin/orders/<order_id>/close")
@@ -101,7 +101,7 @@ def register_routes(quart_app):
         admin, err = await a._resolve_admin_permission("order:manage")
         if err is not None:
             return err
-        result = await a._to_thread(a._get_service(AdminOrderService).close, UUID(order_id))
+        result = await a._to_thread(a._get_service(AdminOrderService).close, parse_uuid_param(order_id, "order_id"))
         _write_audit(admin["id"], "close_order", "purchase_order", order_id, {}, result)
         return a._ok(result)
 
@@ -135,10 +135,11 @@ def register_routes(quart_app):
         payload = await _json_payload()
         note = str((payload or {}).get("note") or "")
         service = a._get_service(WithdrawalService)
+        parsed_id = parse_uuid_param(withdraw_id, "withdraw_id")
         if action == "approve":
-            row = await a._to_thread(service.approve, UUID(withdraw_id), admin["id"], note)
+            row = await a._to_thread(service.approve, parsed_id, admin["id"], note)
         elif action == "reject":
-            row = await a._to_thread(service.reject, UUID(withdraw_id), admin["id"], note)
+            row = await a._to_thread(service.reject, parsed_id, admin["id"], note)
         else:
             return a._json_resp(code="validate_error", message="不支持的操作", status=400)
         _write_audit(admin["id"], f"withdraw_{action}", "withdrawal_request", withdraw_id, {}, {"status": row.status}, note)
@@ -174,10 +175,11 @@ def register_routes(quart_app):
         payload = await _json_payload()
         note = str((payload or {}).get("note") or "")
         service = a._get_service(RefundService)
+        parsed_id = parse_uuid_param(refund_id, "refund_id")
         if action == "approve":
-            row = await a._to_thread(service.approve, UUID(refund_id), admin["id"], note)
+            row = await a._to_thread(service.approve, parsed_id, admin["id"], note)
         elif action == "reject":
-            row = await a._to_thread(service.reject, UUID(refund_id), admin["id"], note)
+            row = await a._to_thread(service.reject, parsed_id, admin["id"], note)
         else:
             return a._json_resp(code="validate_error", message="不支持的操作", status=400)
         _write_audit(admin["id"], f"refund_{action}", "return_request", refund_id, {}, {"status": row.status}, note)

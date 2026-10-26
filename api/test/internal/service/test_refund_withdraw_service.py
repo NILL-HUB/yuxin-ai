@@ -80,13 +80,17 @@ class _SessionStub:
 
 
 class _BalanceStub:
-    def __init__(self, debit_error=None):
+    def __init__(self, debit_error=None, balance=Decimal("1000.00")):
         self.debit_error = debit_error
+        self.balance = balance
         self.credits = []
         self.debits = []
 
     def ensure_account(self, account_id):
         return object()
+
+    def get_balance(self, account_id):
+        return self.balance
 
     def credit(self, account_id, amount, *, source, source_id, amount_type, rate=None, description=""):
         self.credits.append({"account_id": account_id, "amount": amount, "amount_type": amount_type, "source": source, "source_id": source_id})
@@ -155,6 +159,30 @@ class TestWithdrawal:
         service = WithdrawalService(session=_SessionStub([]), balance_service=_BalanceStub())
         with pytest.raises(FailException, match="最低提现金额"):
             service.create(uuid4(), "0.50")
+
+    @pytest.mark.parametrize("raw", ["nan", "NaN", "Infinity", "-Infinity", "abc", "", "-1", "0", "999999999999999999999"])
+    def test_create_should_reject_non_finite_or_out_of_range_without_side_effects(self, raw):
+        """NaN / Infinity / 超大数 / 非法文本一律业务错误，绝不进入 Numeric(12,2)。"""
+        session = _SessionStub([])
+        balance_stub = _BalanceStub()
+        service = WithdrawalService(session=session, balance_service=balance_stub)
+
+        with pytest.raises(FailException):
+            service.create(uuid4(), raw)
+
+        assert session.added == []
+        assert balance_stub.debits == []
+
+    def test_create_should_reject_amount_over_balance(self):
+        session = _SessionStub([])
+        balance_stub = _BalanceStub(balance=Decimal("10.00"))
+        service = WithdrawalService(session=session, balance_service=balance_stub)
+
+        with pytest.raises(FailException, match="可用余额"):
+            service.create(uuid4(), "50.00")
+
+        assert session.added == []
+        assert balance_stub.debits == []
 
     def test_cancel_should_refund_balance(self):
         account_id = uuid4()

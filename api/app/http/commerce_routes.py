@@ -5,10 +5,67 @@
 """
 
 import time
+from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 from quart import Response, request
 
 _registered = False
+
+
+def parse_uuid_param(value, field: str = "id") -> UUID:
+    """商业化路由（用户端 + 管理端）统一的 UUID 入参解析入口。
+
+    非法 UUID 抛 ``InvalidParamException``（HTTP 400 / code=invalid_param），
+    由 asgi_app 的统一 errorhandler 映射；禁止各路由自行 try/except 复制一份。
+    """
+    from internal.service.agent_undo_service import InvalidParamException
+
+    try:
+        return UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        raise InvalidParamException(f"{field} 参数无效") from None
+
+
+def _money_str(value) -> str:
+    """金额统一序列化为两位小数字符串（前端 CommercePlan.price 契约为 string）。"""
+    try:
+        return f"{Decimal(str(value or 0)).quantize(Decimal('0.01')):.2f}"
+    except (InvalidOperation, ValueError, TypeError):
+        return "0.00"
+
+
+def _paginator(total: int, current_page: int, page_size: int) -> dict:
+    return {
+        "total_record": total,
+        "total_page": (total + page_size - 1) // page_size if total else 0,
+        "current_page": current_page,
+        "page_size": page_size,
+    }
+
+
+def _timestamp(value) -> int | None:
+    if value is None:
+        return None
+    from datetime import UTC
+
+    return int(value.replace(tzinfo=UTC).timestamp())
+
+
+def _serialize_balance_transaction(row) -> dict:
+    """余额流水单行序列化（与前端金额字段习惯一致：两位小数 number）。"""
+    return {
+        "id": str(row.id),
+        "account_id": str(row.account_id),
+        "amount": float(row.amount or 0),
+        "balance_after": float(row.balance_after or 0),
+        "amount_type": row.amount_type,
+        "rate": float(row.rate) if row.rate is not None else None,
+        "source": row.source or "",
+        "source_id": str(row.source_id) if row.source_id else "",
+        "description": row.description or "",
+        "created_at": _timestamp(row.created_at),
+    }
 
 
 def _int_arg(name, default):
@@ -34,13 +91,18 @@ def register_routes(quart_app):
         from internal.model.billing import Plan
         from internal.service.balance_service import BalanceService
 
+        current_page = max(_int_arg("current_page", 1), 1)
+        page_size = max(min(_int_arg("page_size", 20), 50), 1)
+
         def _load():
-            rows = (
-                a._get_service(BalanceService).session.query(Plan)
+            session = a._get_service(BalanceService).session
+            query = (
+                session.query(Plan)
                 .filter(Plan.status == "active", Plan.deleted_at.is_(None))
-                .order_by(Plan.sort_order.asc())
-                .all()
+                .order_by(Plan.sort_order.asc(), Plan.created_at.asc())
             )
+            total = query.count()
+            rows = query.offset((current_page - 1) * page_size).limit(page_size).all()
             return {
                 "list": [
                     {
@@ -51,17 +113,21 @@ def register_routes(quart_app):
                         "plan_type": plan.plan_type or "membership",
                         "duration_days": int(plan.duration_days or 0),
                         "grant_token_credits": int(plan.grant_token_credits or 0),
-                        "price": float(plan.price or 0),
+                        # 契约（ui/src/shared/models/commerce.ts: CommercePlan.price）为 string，
+                        # 统一输出两位小数文本，避免 number/string 两种形态并存。
+                        "price": _money_str(plan.price),
                         "auto_renew_threshold_percent": int(plan.auto_renew_threshold_percent or 5),
                         "auto_renew_threshold_days": int(plan.auto_renew_threshold_days or 1),
                         "purchase_limit": int(plan.purchase_limit or 0),
                         "purchase_limit_period": (plan.purchase_limit_period or "none").strip().lower(),
                         "quota_refresh_period": (plan.quota_refresh_period or "none").strip().lower(),
                         "auto_renew_default": bool(plan.auto_renew_default),
+                        "sort_order": int(plan.sort_order or 0),
                         "status": plan.status or "active",
                     }
                     for plan in rows
-                ]
+                ],
+                "paginator": _paginator(total, current_page, page_size),
             }
 
         result = await a._to_thread(_load)
@@ -232,11 +298,49 @@ def register_routes(quart_app):
         return a._ok(result)
 
     # =====================================================
+    # 余额流水
+    # =====================================================
+    @quart_app.get("/balance/transactions")
+    async def balance_transactions():
+        """当前账号的余额流水（分页，倒序）。
+
+        能力接口：用户端 UI 暂无调用入口，数据由 balance_service 的
+        credit / debit 全量写入，此处补齐唯一读取路径（原模型只写不读）。
+        """
+        from app.http import asgi_app as a
+        from internal.model.distribution import BalanceTransaction
+        from internal.service.balance_service import BalanceService
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        current_page = max(_int_arg("current_page", 1), 1)
+        page_size = max(min(_int_arg("page_size", 20), 50), 1)
+
+        def _load():
+            session = a._get_service(BalanceService).session
+            query = (
+                session.query(BalanceTransaction)
+                .filter(BalanceTransaction.account_id == account.id)
+                .order_by(BalanceTransaction.created_at.desc())
+            )
+            total = query.count()
+            rows = query.offset((current_page - 1) * page_size).limit(page_size).all()
+            return {
+                "list": [_serialize_balance_transaction(row) for row in rows],
+                "paginator": _paginator(total, current_page, page_size),
+            }
+
+        result = await a._to_thread(_load)
+        return a._ok(result)
+
+    # =====================================================
     # 提现
     # =====================================================
     @quart_app.post("/balance/withdraw")
     async def balance_withdraw():
         from app.http import asgi_app as a
+        from internal.exception import FailException
         from internal.schema.withdraw_schema import WithdrawResp
         from internal.service.withdrawal_service import WithdrawalService
 
@@ -244,9 +348,15 @@ def register_routes(quart_app):
         if err is not None:
             return err
         payload = await request.get_json(force=True, silent=True) or {}
-        amount = str(payload.get("amount") or "").strip()
+        raw_amount = payload.get("amount")
+        amount = "" if raw_amount is None else str(raw_amount).strip()
         if not amount:
             return a._json_resp(code="validate_error", message="提现金额不能为空", data={"amount": ["提现金额不能为空"]}, status=400)
+        # 与 service 共用同一校验入口：NaN / Infinity / 超大数在进入业务前即被拒绝。
+        try:
+            WithdrawalService.normalize_amount(amount)
+        except FailException as exc:
+            return a._json_resp(code="validate_error", message=exc.message, data={"amount": [exc.message]}, status=400)
         row = await a._to_thread(a._get_service(WithdrawalService).create, account.id, amount)
         return a._ok(WithdrawResp().dump({
             "id": str(row.id),
@@ -279,12 +389,12 @@ def register_routes(quart_app):
         from app.http import asgi_app as a
         from internal.schema.withdraw_schema import WithdrawResp
         from internal.service.withdrawal_service import WithdrawalService
-        from uuid import UUID
 
         account, err = await a._resolve_account()
         if err is not None:
             return err
-        row = await a._to_thread(a._get_service(WithdrawalService).cancel, account.id, UUID(withdraw_id))
+        request_id = parse_uuid_param(withdraw_id, "withdraw_id")
+        row = await a._to_thread(a._get_service(WithdrawalService).cancel, account.id, request_id)
         return a._ok(WithdrawResp().dump({
             "id": str(row.id),
             "account_id": str(row.account_id),
@@ -341,7 +451,6 @@ def register_routes(quart_app):
     async def auto_renewal_create():
         from app.http import asgi_app as a
         from internal.service.auto_renewal_service import AutoRenewalService
-        from uuid import UUID
 
         account, err = await a._resolve_account()
         if err is not None:
@@ -351,10 +460,11 @@ def register_routes(quart_app):
         pay_method = str(payload.get("pay_method") or "balance").strip()
         if not plan_id:
             return a._json_resp(code="validate_error", message="套餐不能为空", data={"plan_id": ["套餐不能为空"]}, status=400)
+        parsed_plan_id = parse_uuid_param(plan_id, "plan_id")
         renewal = await a._to_thread(
             a._get_service(AutoRenewalService).create,
             account.id,
-            UUID(plan_id),
+            parsed_plan_id,
             pay_method,
         )
         return a._ok({
@@ -381,17 +491,17 @@ def register_routes(quart_app):
     async def auto_renewal_action(renewal_id: str, action: str):
         from app.http import asgi_app as a
         from internal.service.auto_renewal_service import AutoRenewalService
-        from uuid import UUID
 
         account, err = await a._resolve_account()
         if err is not None:
             return err
         if action not in ("pause", "resume", "cancel"):
             return a._json_resp(code="validate_error", message="不支持的操作", status=400)
+        parsed_renewal_id = parse_uuid_param(renewal_id, "renewal_id")
         renewal = await a._to_thread(
             a._get_service(AutoRenewalService).set_status,
             account.id,
-            UUID(renewal_id),
+            parsed_renewal_id,
             action,
         )
         return a._ok({"id": str(renewal.id), "status": renewal.status})
@@ -404,7 +514,6 @@ def register_routes(quart_app):
         from app.http import asgi_app as a
         from internal.schema.order_schema import OrderCreateResultResp, OrderResp
         from internal.service.order_service import OrderService
-        from uuid import UUID
 
         account, err = await a._resolve_account()
         if err is not None:
@@ -419,11 +528,12 @@ def register_routes(quart_app):
                 data={"plan_id": ["套餐与支付方式不能为空"]},
                 status=400,
             )
+        parsed_plan_id = parse_uuid_param(plan_id, "plan_id")
         order_service = a._get_service(OrderService)
         order, payment_params = await a._to_thread(
             order_service.create_and_handle,
             account.id,
-            UUID(plan_id),
+            parsed_plan_id,
             pay_method,
             "normal",
             str(request.remote_addr or ""),
