@@ -9,6 +9,9 @@ class QueueEvent(str, Enum):
     AGENT_THOUGHT = "agent_thought"  # 智能体观察事件
     AGENT_MESSAGE = "agent_message"  # 智能体消息事件
     AGENT_ACTION = "agent_action"  # 智能体动作
+    # 流开始事件：仅承载本轮停止句柄（message_id / task_id / conversation_id），
+    # 让前端在**生成中途**就能拿到 task_id 调用 stop；前端静默消费，不建卡片。
+    AGENT_START = "agent_start"
     # 用户可见任务进度事件（用户面唯一权威）：口语化步骤/智能体卡片实时明细。
     # 技术事件（agent_thought 的 CoT、agent_action 的参数与原始结果、deep_step 的
     # technical_detail）只服务管理端/调试面，用户面不再渲染。载荷见

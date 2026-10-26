@@ -62,6 +62,50 @@ describe('chat-stream', () => {
     expect(message.agent_thoughts).toHaveLength(1)
   })
 
+  it('adopts the stop handle from the agent_start frame without any thought or card', () => {
+    const message = createMessage()
+
+    const result = applyChatStreamEvent(
+      message,
+      {
+        event: QueueEvent.agentStart,
+        data: {
+          event: QueueEvent.agentStart,
+          message_id: 'message-start',
+          task_id: 'message-start',
+          conversation_id: 'conversation-start',
+        },
+      },
+      createState(),
+    )
+
+    // 静默消费：不触发 UI 重渲染，但停止句柄（task_id）必须已注入
+    expect(result.didUpdate).toBe(false)
+    expect(result.state.message_id).toBe('message-start')
+    expect(result.state.task_id).toBe('message-start')
+    expect(result.state.conversation_id).toBe('conversation-start')
+    expect(message.id).toBe('message-start')
+    expect(message.agent_thoughts).toHaveLength(0)
+    expect(message.answer).toBe('')
+  })
+
+  it('falls back to message_id when the frame does not carry task_id', () => {
+    const result = applyChatStreamEvent(
+      createMessage(),
+      {
+        event: QueueEvent.agentMessage,
+        data: {
+          message_id: 'message-only',
+          conversation_id: 'conversation-only',
+        },
+      },
+      createState(),
+    )
+
+    expect(result.state.task_id).toBe('message-only')
+    expect(result.state.message_id).toBe('message-only')
+  })
+
   it('prefers aggregate metrics for message-level latency and token count', () => {
     const message = createMessage()
 

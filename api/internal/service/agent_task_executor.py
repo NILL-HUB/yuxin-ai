@@ -280,9 +280,19 @@ class AgentTaskExecutor:
             }
 
             blocked, blocking_reason = self._detect_blocked(collected_answer)
+            # 用户已点「停止」：跳过「可疑结果」的 LLM 自评——那是一次额外的模型调用，
+            # 会把已停止的那一轮 SSE 拖住数十秒（前端表现为停止后迟迟不收尾）。
+            stop_token = getattr(self.agent_config, "cancel_token", None)
+            user_cancelled = bool(
+                stop_token is not None and stop_token.is_cancelled()
+            )
             # 约定标记未命中时，对「可疑」结果补一次语义自评（覆盖模型未按约定
             # 输出标记、但实际并未完成任务的情况）。
-            if not blocked and self._looks_suspicious(item, collected_answer):
+            if (
+                not blocked
+                and not user_cancelled
+                and self._looks_suspicious(item, collected_answer)
+            ):
                 evaluated = self._evaluate_completion(item, collected_answer)
                 if evaluated is not None:
                     blocked, blocking_reason = evaluated
@@ -306,7 +316,7 @@ class AgentTaskExecutor:
                     "agent_thoughts": agent_thoughts,
                     "token_usage": tokens,
                     "latency": latency,
-                    "terminal_failure": saw_terminal_failure,
+                    "terminal_failure": saw_terminal_failure or user_cancelled,
                     "agent_blocked": blocked,
                 },
             }

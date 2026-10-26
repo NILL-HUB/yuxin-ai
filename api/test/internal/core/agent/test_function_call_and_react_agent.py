@@ -417,6 +417,67 @@ def test_function_call_agent_llm_node_should_handle_message_and_thought_and_erro
     assert "LLM节点发生错误" in agent_error.agent_queue_manager.failures[0][2]
 
 
+def test_function_call_agent_llm_node_should_stop_mid_stream_when_cancel_token_cancelled(monkeypatch):
+    """用户点「停止」后：即使上游流长时间不再产出，也必须立即结束本轮生成。"""
+    import time as _time
+
+    from internal.entity.cancel_token_entity import CancelToken
+
+    monkeypatch.setattr("internal.core.agent.agents.function_call_agent.tiktoken.get_encoding", lambda _name: _FakeEncoding())
+    task_id = uuid4()
+    token = CancelToken()
+
+    class _BlockingAfterFirstChunkLLM(_NodeLLM):
+        async def astream(self, _messages):
+            yield self.stream_chunks[0]
+            # 模拟上游长静默（长推理/网络等待）：只靠「下一个 chunk 到达再检查」
+            # 会让停止延迟数分钟。
+            token.cancel()
+            await asyncio.sleep(30)
+            yield self.stream_chunks[1]
+
+    llm = _BlockingAfterFirstChunkLLM(
+        features=[],
+        metadata={"pricing": {"input": 0.1, "output": 0.2, "unit": 0.001}},
+        stream_chunks=[_Chunk("hello "), _Chunk("world")],
+    )
+    agent = _new_function_call_agent(llm, _build_agent_config(cancel_token=token))
+    started = _time.monotonic()
+    result = _run_llm_node(
+        agent,
+        {"task_id": task_id, "messages": [HumanMessage(content="q")], "iteration_count": 0},
+    )
+    elapsed = _time.monotonic() - started
+
+    # 停止在 1 秒内生效（上游仍在 sleep 30s，若不主动 cancel 会一直等）
+    assert elapsed < 2.0
+    answers = [
+        thought.answer
+        for _, thought in agent.agent_queue_manager.published
+        if thought.event == QueueEvent.AGENT_MESSAGE and thought.answer
+    ]
+    assert "".join(answers) == "hello "
+    assert QueueEvent.AGENT_END not in [
+        thought.event for _, thought in agent.agent_queue_manager.published
+    ]
+    assert result["messages"][0].content == ""
+    assert result["iteration_count"] == 1
+
+    # 调用前已取消：连 LLM 都不调用（停止发生在路由/上一轮工具期间）
+    pre_cancelled = CancelToken()
+    pre_cancelled.cancel()
+    skipped_llm = _NodeLLM(features=[], stream_chunks=[_Chunk("should-not-run")])
+    skipped_agent = _new_function_call_agent(
+        skipped_llm, _build_agent_config(cancel_token=pre_cancelled)
+    )
+    skipped = _run_llm_node(
+        skipped_agent,
+        {"task_id": task_id, "messages": [HumanMessage(content="q")], "iteration_count": 0},
+    )
+    assert skipped["messages"][0].content == ""
+    assert skipped_agent.agent_queue_manager.published == []
+
+
 def test_function_call_agent_llm_node_should_cover_none_chunk_and_no_generation_type(monkeypatch):
     monkeypatch.setattr("internal.core.agent.agents.function_call_agent.tiktoken.get_encoding", lambda _name: _FakeEncoding())
     task_id = uuid4()

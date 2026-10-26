@@ -1562,11 +1562,16 @@ class TestAssistantAgentService:
             "request_clarification",
         ]
         assert executor_capture["kwargs"]["history"] == ["历史消息"]
-        assert len(events) == 4
-        assert events[0].startswith("event: billing_started")
-        assert events[1].startswith("event: agent_message")
-        assert events[2].startswith("event: billing_summary")
-        assert events[3].startswith("event: billing_final")
+        assert len(events) == 5
+        assert events[0].startswith(f"event: {QueueEvent.AGENT_START.value}")
+        start_payload = json.loads(events[0].split("data:", 1)[1].strip())
+        assert start_payload["message_id"] == str(message_id)
+        assert start_payload["task_id"] == str(message_id)
+        assert start_payload["conversation_id"] == str(conversation.id)
+        assert events[1].startswith("event: billing_started")
+        assert events[2].startswith("event: agent_message")
+        assert events[3].startswith("event: billing_summary")
+        assert events[4].startswith("event: billing_final")
         assert save_payload["account_id"] == account.id
         assert save_payload["app_id"] == assistant_agent_id
         assert save_payload["conversation_id"] == conversation.id
@@ -1591,6 +1596,7 @@ class TestAssistantAgentService:
         )
         routing_calls = []
         save_payload = {}
+        created_message_id = uuid4()
         service = AssistantAgentService(
             db=SimpleNamespace(
                 session=SimpleNamespace(query=lambda *_a, **_kw: _QueryStub())
@@ -1617,7 +1623,7 @@ class TestAssistantAgentService:
                 )
             ),
         )
-        monkeypatch.setattr(service, "create", lambda _model, **_kwargs: SimpleNamespace(id=uuid4()))
+        monkeypatch.setattr(service, "create", lambda _model, **_kwargs: SimpleNamespace(id=created_message_id))
         monkeypatch.setattr(service, "convert_create_app_to_tool", lambda _account_id: "create-app-tool")
 
         class _FakeLLM:
@@ -1663,12 +1669,18 @@ class TestAssistantAgentService:
         with app.app_context():
             events = list(service.chat(req, account))
 
-        assert len(events) == 5
-        assert events[0].startswith("event: billing_started")
-        assert events[1].startswith("event: agent_message")
-        assert events[2].startswith("event: billing_summary")
-        assert events[3].startswith("event: billing_final")
-        assert events[4].startswith("event: agent_end")
+        assert len(events) == 6
+        # 首帧必须是停止句柄帧：直答生成中途前端即可凭 task_id 停止
+        assert events[0].startswith(f"event: {QueueEvent.AGENT_START.value}")
+        start_payload = json.loads(events[0].split("data:", 1)[1].strip())
+        assert start_payload["message_id"] == str(created_message_id)
+        assert start_payload["task_id"] == str(created_message_id)
+        assert start_payload["conversation_id"] == str(conversation.id)
+        assert events[1].startswith("event: billing_started")
+        assert events[2].startswith("event: agent_message")
+        assert events[3].startswith("event: billing_summary")
+        assert events[4].startswith("event: billing_final")
+        assert events[5].startswith("event: agent_end")
         assert routing_calls[0][0] == req.query.data
         assert routing_calls[0][1]["account_id"] == account.id
         assert save_payload["routing_decision"] is None
@@ -1752,7 +1764,7 @@ class TestAssistantAgentService:
         conversation = SimpleNamespace(id=uuid4())
         message = SimpleNamespace(id=uuid4())
 
-        list(
+        frames = list(
             service._stream_direct_answer(
                 req,
                 account,
@@ -1765,6 +1777,9 @@ class TestAssistantAgentService:
             )
         )
 
+        # 停止句柄帧由 chat 入口统一发出（见 test_chat_should_... 的首帧断言），
+        # 直接调用本方法时首帧仍是 billing_started，顺序未变。
+        assert frames[0].startswith("event: billing_started")
         assert "model_tokens" in captured
         assert captured["model_tokens"]["moment"] is not None
 
@@ -2043,10 +2058,11 @@ class TestAssistantAgentService:
         with app.app_context():
             events = list(service.chat(req, account))
 
-        assert len(events) == 3
-        assert events[0].startswith("event: billing_started")
-        assert events[1].startswith("event: billing_summary")
-        assert events[2].startswith("event: billing_final")
+        assert len(events) == 4
+        assert events[0].startswith(f"event: {QueueEvent.AGENT_START.value}")
+        assert events[1].startswith("event: billing_started")
+        assert events[2].startswith("event: billing_summary")
+        assert events[3].startswith("event: billing_final")
         assert resolution_capture == {
             "model_config": {"provider": "openai", "model": "gpt-4o-mini"},
             "image_urls": req.image_urls.data,

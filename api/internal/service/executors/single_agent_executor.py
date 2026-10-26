@@ -2,6 +2,7 @@ import json
 import logging
 import queue
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -147,13 +148,26 @@ class SingleAgentExecutor:
             thread.start()
 
             results = None
+            cancelled = False
+            last_keepalive_at = time.monotonic()
             while True:
+                # 用户停止：不依赖「下一个事件到达」才收口（图收尾/上游关闭偶发阻塞时
+                # 下一事件可能很久不到），这里以 0.25s 粒度主动检查停止令牌。
+                if self.cancel_token is not None and self.cancel_token.is_cancelled():
+                    cancelled = True
+                    logger.info(
+                        "single_agent 已按停止请求结束 SSE: message_id=%s", message_id
+                    )
+                    break
                 try:
-                    item = sse_queue.get(timeout=15)
+                    item = sse_queue.get(timeout=0.25)
                 except queue.Empty:
                     # 长任务（如本机文件操作 preview）执行期间持续输出心跳，
                     # 避免 SSE 空闲超时把连接杀掉，也避免前端误以为流已中断。
-                    yield self._keepalive_sse(conversation_id, message_id)
+                    now = time.monotonic()
+                    if now - last_keepalive_at >= 15:
+                        last_keepalive_at = now
+                        yield self._keepalive_sse(conversation_id, message_id)
                     continue
                 if item is _SENTINEL:
                     break
@@ -169,7 +183,8 @@ class SingleAgentExecutor:
                     yield item
 
             # coordinator 执行完毕，发 billing + 主 thought + message
-            if results:
+            # （用户已停止时跳过：结果可能不完整，且停止轮不追加正文/计费明细）
+            if results and not cancelled:
                 final_answer = ""
                 for result in results:
                     token_usage = (result.metadata or {}).get("token_usage") or {}

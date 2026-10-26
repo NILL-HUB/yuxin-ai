@@ -7,11 +7,14 @@ import uuid
 from langchain_core.messages import AIMessage, messages_to_dict
 
 from internal.core.agent.entities.agent_entity import AgentState, get_max_iteration_response
+from internal.core.agent.cancelable_stream import iterate_cancelable
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.core.language_model.entities.model_entity import prune_message_images
 
 from .deep_thinking_agent import DeepThinkingAgent
+
+logger = logging.getLogger(__name__)
 
 
 class A2ADeepThinkingAgent(DeepThinkingAgent):
@@ -63,8 +66,22 @@ class A2ADeepThinkingAgent(DeepThinkingAgent):
         gathered = None
         saw_tool_calls = False
         buffered_text_chunks: list[str] = []
+        # 运行时停止令牌：逐 chunk 检查，命中后结束本轮生成并下发已缓冲片段
+        cancel_token = getattr(self.agent_config, "cancel_token", None)
+        if cancel_token is not None and cancel_token.is_cancelled():
+            logger.info(
+                "A2A 深度思考 LLM 节点调用前已收到停止请求: task_id=%s",
+                state["task_id"],
+            )
+            return {
+                "messages": [AIMessage(content="")],
+                "iteration_count": state["iteration_count"] + 1,
+            }
+        cancelled = False
         try:
-            async for chunk in llm.astream(prune_message_images(state["messages"])):
+            async for chunk in iterate_cancelable(
+                llm.astream(prune_message_images(state["messages"])), cancel_token
+            ):
                 if chunk is None:
                     continue
                 if gathered is None:
@@ -88,6 +105,37 @@ class A2ADeepThinkingAgent(DeepThinkingAgent):
                 context="LLM节点发生错误",
             )
             raise
+
+        cancelled = cancelled or (
+            cancel_token is not None and cancel_token.is_cancelled()
+        )
+
+        if cancelled:
+            # 用户已点击「停止」：本 Agent 是缓冲发布语义，把已生成片段以
+            # 单条 AGENT_MESSAGE 下发后结束（不再进入工具轮/收尾）。
+            partial = "".join(buffered_text_chunks)
+            if partial:
+                self.agent_queue_manager.publish(
+                    state["task_id"],
+                    AgentThought(
+                        id=event_id,
+                        task_id=state["task_id"],
+                        event=QueueEvent.AGENT_MESSAGE.value,
+                        thought="",
+                        message=messages_to_dict(state["messages"]),
+                        answer=partial,
+                        latency=(time.perf_counter() - start_at),
+                    ),
+                )
+            logger.info(
+                "A2A 深度思考 LLM 节点已按停止请求中断: task_id=%s 片段长度=%d",
+                state["task_id"],
+                len(partial),
+            )
+            return {
+                "messages": [AIMessage(content=partial)],
+                "iteration_count": state["iteration_count"] + 1,
+            }
 
         if gathered is None:
             return {

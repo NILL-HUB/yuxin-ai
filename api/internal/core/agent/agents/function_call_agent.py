@@ -14,6 +14,7 @@ from langgraph.constants import END
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from internal.core.agent.business_time import build_current_time_context
+from internal.core.agent.cancelable_stream import iterate_cancelable
 from internal.security.tool_input_redaction import redact_tool_input
 from internal.core.agent.entities.agent_entity import (
     AgentState,
@@ -380,9 +381,24 @@ class FunctionCallAgent(BaseAgent):
             llm = llm.bind_tools(self.agent_config.tools)
 
         # 4.流式调用LLM输出对应内容
+        # 运行时停止令牌：用户点「停止」后由上层取消。逐 chunk 检查，
+        # 命中即结束本轮生成（含工具轮），已推送的增量正文保留。
+        cancel_token = getattr(self.agent_config, "cancel_token", None)
+        if cancel_token is not None and cancel_token.is_cancelled():
+            logger.info(
+                "LLM 节点调用前已收到停止请求，跳过本轮生成: task_id=%s",
+                state["task_id"],
+            )
+            return {
+                "messages": [AIMessage(content="")],
+                "iteration_count": state["iteration_count"] + 1,
+                "pending_skill_prompts": [],
+                "narration_cue": "",
+            }
         gathered = None
         buffered_text_chunks: list[str] = []
         saw_tool_calls = False
+        cancelled = False
         # 伪工具调用剥离：当模型未真正绑定工具、却按 prompt 编造 XML 工具调用时，
         # 避免其泄漏到用户可见文本。流式跨 chunk 由状态机做前缀回撤缓冲处理。
         from internal.core.agent.entities.agent_text_sanitizer import (
@@ -422,7 +438,7 @@ class FunctionCallAgent(BaseAgent):
             entrypoint="agent_llm",
         )
         try:
-            async for chunk in llm.astream(llm_messages):
+            async for chunk in iterate_cancelable(llm.astream(llm_messages), cancel_token):
                 if chunk is None:  # 跳过无效 chunk
                     continue
                 if gathered is None:
@@ -477,6 +493,28 @@ class FunctionCallAgent(BaseAgent):
             raise
         finally:
             reset_model_failover_context(failover_token)
+
+        # 流是否因「用户停止」而提前结束：CancelledError 已被可取消迭代器消化，
+        # 上游 Task 已关闭，这里只需看令牌状态。
+        cancelled = cancelled or (
+            cancel_token is not None and cancel_token.is_cancelled()
+        )
+
+        if cancelled:
+            # 用户已点击「停止」：立即结束本节点，不再冲刷尾部/发布收尾卡，
+            # 也不进入工具轮；已通过 AGENT_MESSAGE 推送的增量正文保留
+            # （与 direct_answer 的停止语义一致）。
+            logger.info(
+                "LLM 节点已按停止请求中断: task_id=%s 已推送片段=%d",
+                state["task_id"],
+                len(buffered_text_chunks),
+            )
+            return {
+                "messages": [AIMessage(content="")],
+                "iteration_count": state["iteration_count"] + 1,
+                "pending_skill_prompts": [],
+                "narration_cue": "",
+            }
 
         # 流结束：冲刷伪工具调用剥离缓冲的尾部
         tail = stream_filter.flush()

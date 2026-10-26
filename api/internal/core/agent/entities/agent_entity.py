@@ -75,6 +75,11 @@ class AgentConfig(BaseModel):
     # 运行时语言模型服务，用于模型请求失败时获取默认兜底模型
     language_model_service: Any = None
 
+    # 运行时停止令牌（CancelToken）：用户点击「停止」时由上层取消。
+    # LLM 流式节点逐 chunk 检查，命中后立即结束本轮生成（不再继续工具轮）。
+    # 仅进程内使用，不参与序列化/落库。
+    cancel_token: Any = None
+
     # 智能体使用的工具列表
     tools: list[BaseTool] = Field(default_factory=list)
 

@@ -496,7 +496,9 @@ export const applyChatStreamEvent = (
   const nextState: StreamState = { ...currentState }
 
   if (nextState.message_id === '' && data.message_id) {
-    nextState.task_id = String(data.task_id ?? '')
+    // 停止接口 POST /assistant-agent/chat/<task_id>/stop 的 task_id 即 message.id；
+    // 服务端流开始帧显式下发 task_id，这里再做一层防御性回退（不是替代首帧契约）。
+    nextState.task_id = String(data.task_id || data.message_id)
     nextState.message_id = String(data.message_id)
     nextState.conversation_id = String(data.conversation_id ?? '')
     message.id = nextState.message_id
@@ -504,6 +506,12 @@ export const applyChatStreamEvent = (
   }
 
   if (event === '' || event === QueueEvent.ping) {
+    return { state: nextState, didUpdate: false }
+  }
+
+  if (event === QueueEvent.agentStart) {
+    // 流开始帧：只用于把停止句柄（task_id）交给前端，静默消费，
+    // 不产生思考条目 / 进度卡片（上面的 id 采纳逻辑已执行）。
     return { state: nextState, didUpdate: false }
   }
 

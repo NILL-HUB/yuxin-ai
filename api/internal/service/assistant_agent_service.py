@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import sys
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -726,6 +727,32 @@ class AssistantAgentService(BaseService):
         except Exception:
             return ""
 
+    @staticmethod
+    def _stream_start_frame(message, conversation) -> str:
+        """流开始帧（chat 入口统一发出的唯一构造入口）。
+
+        只下发本轮停止句柄（task_id = message.id），不承载正文或进度：前端拿到后
+        静默消费（队列事件 ``agent_start``），据此在**生成中途**即可点击「停止」
+        调 ``POST /assistant-agent/chat/<task_id>/stop``。
+
+        历史缺陷：直答流首个带 id 的帧是生成完成后才发出的 ``agent_message``，
+        生成全程前端没有 task_id，停止按钮恒为空操作。
+
+        必须在路由决策**之前**发出：指挥官的 LLM 路由本身就要数秒（实测 ~8s），
+        若放在各执行路径内部，前端在这段时间仍拿不到停止句柄。
+        """
+        payload = {
+            "event": QueueEvent.AGENT_START.value,
+            "id": str(message.id),
+            "message_id": str(message.id),
+            "task_id": str(message.id),
+            "conversation_id": str(conversation.id),
+        }
+        return (
+            f"event: {QueueEvent.AGENT_START.value}\n"
+            f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
+        )
+
     def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
 
@@ -883,6 +910,7 @@ class AssistantAgentService(BaseService):
             # 停止后只保留「计费收尾 + AGENT_END」，不再写记忆/追加正文。
             billing_summary = billing_aggregator.summary()
             yield f"event: {BillingEventType.SUMMARY.value}\ndata:{json.dumps(billing_summary.to_sse())}\n\n"
+
             # 外层 aggregator 在 final() 时根据累计的 total_tokens 触发实际扣费（问题6修复）
             billing_aggregator.credit_service = self.credit_service
             billing_aggregator.account_id = account.id
@@ -921,6 +949,11 @@ class AssistantAgentService(BaseService):
                 self._cancel_active_token(message.id)
             except Exception:
                 logger.warning("注销 direct_answer 停止 token 失败（忽略）", exc_info=True)
+            # 停止轮不写长期记忆摘要（半截回答；且摘要 LLM 调用会拖慢 SSE 收尾）
+            try:
+                message._user_stopped = stopped
+            except Exception:
+                pass
             # 将 executor 收集的 AgentThought（推理链等）挂到 message 上，
             # 供外层 _persist_assistant_thoughts 持久化，避免 reload 时思考内容丢失
             if executor is not None and executor.collected_thoughts:
@@ -1002,6 +1035,8 @@ class AssistantAgentService(BaseService):
                 conversation_id=conversation.id,
                 message_id=message.id,
                 pre_authorized_tools=list(pre_authorized_tools or []),
+                # 停止令牌：LLM 流式节点逐 chunk 检查，命中即结束生成（用户点「停止」）
+                cancel_token=cancel_token,
             )
             # 进程级 checkpoint：调用方（如定时任务/后台执行）传入稳定 thread_id
             # 时启用 LangGraph checkpoint 持久化，崩溃后同 thread 续跑
@@ -1035,13 +1070,29 @@ class AssistantAgentService(BaseService):
                 ),
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
-            for chunk in executor.execute(
+            executor_stream = executor.execute(
                 query=req.query.data,
                 conversation=conversation,
                 message=message,
                 execution_mode=execution_mode,
                 routing_decision=routing_decision,
-            ):
+            )
+            # 停止兜底（用户可见层）：即使执行器内部收尾偶发阻塞，SSE 也必须在
+            # 停止后立刻收口——命中停止即断流并关闭执行器生成器，与直答路径同语义。
+            stopped = False
+            last_stop_check = time.monotonic()
+            for chunk in executor_stream:
+                now = time.monotonic()
+                if cancel_token is not None and cancel_token.is_cancelled():
+                    stopped = True
+                elif now - last_stop_check >= 0.2:
+                    last_stop_check = now
+                    stopped = self._is_stop_requested(message.id)
+                if stopped:
+                    logger.info(
+                        "智能体流已按停止请求中断: message_id=%s", message.id
+                    )
+                    break
                 if chunk.startswith(f"event: {QueueEvent.AGENT_MESSAGE.value}"):
                     try:
                         data_part = chunk.split("data:", 1)[1].strip()
@@ -1089,6 +1140,18 @@ class AssistantAgentService(BaseService):
                 # 统一失败帧结构：error/timeout 帧补 error_code（observation 已中文化）
                 yield decorate_failure_frame(chunk)
 
+            stopped = stopped or (
+                cancel_token is not None and cancel_token.is_cancelled()
+            )
+            message._user_stopped = stopped
+            if stopped:
+                close_stream = getattr(executor_stream, "close", None)
+                if callable(close_stream):
+                    try:
+                        close_stream()
+                    except Exception:
+                        logger.warning("关闭智能体流失败（忽略）", exc_info=True)
+
             # 外层 aggregator 在 final() 时根据累计的 total_tokens 触发实际扣费（问题6修复）
             billing_aggregator.credit_service = self.credit_service
             billing_aggregator.account_id = account.id
@@ -1096,11 +1159,16 @@ class AssistantAgentService(BaseService):
             yield f"event: {BillingEventType.SUMMARY.value}\ndata:{json.dumps(billing_summary.to_sse())}\n\n"
             billing_final = billing_aggregator.final(reconciliation_service=reconciliation_service)
             yield f"event: {BillingEventType.FINAL.value}\ndata:{json.dumps(billing_final.to_sse())}\n\n"
-            yield from self._write_memory_from_conversation(
-                account, req.query.data, collected_answer, conversation.id,
-                (invoke_from or ""),
-                str(message.id),
-            )
+            if stopped:
+                # 停止时执行器可能来不及发出 AGENT_END（被上方断流跳过），
+                # 这里补一帧保持 billing_* → agent_end 的既有收尾顺序。
+                yield f"event: {QueueEvent.AGENT_END.value}\ndata:{json.dumps({'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+            if not stopped:
+                yield from self._write_memory_from_conversation(
+                    account, req.query.data, collected_answer, conversation.id,
+                    (invoke_from or ""),
+                    str(message.id),
+                )
         except Exception as e:
             logger.warning("单智能体经协调器执行失败: %s", e, exc_info=True)
             billing_cancelled = billing_aggregator.cancelled(pending_phases=["单智能体执行"])
@@ -1159,6 +1227,8 @@ class AssistantAgentService(BaseService):
                 tools=tools,
                 conversation_id=conversation.id,
                 message_id=message.id,
+                # 停止令牌：LLM 流式节点逐 chunk 检查（多智能体子任务继承同一配置）
+                cancel_token=cancel_token,
             )
             execution_mode = (
                 routing_decision.get("execution_mode")
@@ -1193,13 +1263,29 @@ class AssistantAgentService(BaseService):
                 ),
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
-            for chunk in executor.execute(
+            executor_stream = executor.execute(
                 query=req.query.data,
                 conversation=conversation,
                 message=message,
                 execution_mode=execution_mode,
                 routing_decision=routing_decision,
-            ):
+            )
+            # 停止兜底（用户可见层）：即使执行器内部收尾偶发阻塞，SSE 也必须在
+            # 停止后立刻收口——命中停止即断流并关闭执行器生成器，与直答路径同语义。
+            stopped = False
+            last_stop_check = time.monotonic()
+            for chunk in executor_stream:
+                now = time.monotonic()
+                if cancel_token is not None and cancel_token.is_cancelled():
+                    stopped = True
+                elif now - last_stop_check >= 0.2:
+                    last_stop_check = now
+                    stopped = self._is_stop_requested(message.id)
+                if stopped:
+                    logger.info(
+                        "智能体流已按停止请求中断: message_id=%s", message.id
+                    )
+                    break
                 if chunk.startswith(f"event: {QueueEvent.AGENT_MESSAGE.value}"):
                     try:
                         data_part = chunk.split("data:", 1)[1].strip()
@@ -1250,11 +1336,16 @@ class AssistantAgentService(BaseService):
             yield f"event: {BillingEventType.SUMMARY.value}\ndata:{json.dumps(billing_summary.to_sse())}\n\n"
             billing_final = billing_aggregator.final(reconciliation_service=reconciliation_service)
             yield f"event: {BillingEventType.FINAL.value}\ndata:{json.dumps(billing_final.to_sse())}\n\n"
-            yield from self._write_memory_from_conversation(
-                account, req.query.data, collected_answer, conversation.id,
-                (invoke_from or ""),
-                str(message.id),
-            )
+            if stopped:
+                # 停止时执行器可能来不及发出 AGENT_END（被上方断流跳过），
+                # 这里补一帧保持 billing_* → agent_end 的既有收尾顺序。
+                yield f"event: {QueueEvent.AGENT_END.value}\ndata:{json.dumps({'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+            if not stopped:
+                yield from self._write_memory_from_conversation(
+                    account, req.query.data, collected_answer, conversation.id,
+                    (invoke_from or ""),
+                    str(message.id),
+                )
         except Exception as e:
             logger.warning("多智能体经协调器执行失败: %s", e, exc_info=True)
             billing_cancelled = billing_aggregator.cancelled(pending_phases=["多智能体执行"])
@@ -2768,6 +2859,11 @@ class AssistantAgentService(BaseService):
         cancel_token = CancelToken()
         self.register_cancel_token(message.id, cancel_token)
 
+        # 流开始帧（首字节）：在路由/模型决策之前把停止句柄交给前端。
+        # 直答/单智能体/多智能体三条路径的分支都发生在这之后，因此三条路径的
+        # 第一帧都是它；前端凭其中的 task_id 可在生成中途调用 stop。
+        yield self._stream_start_frame(message, conversation)
+
         routing_decision = None
         os_automation_request = self._is_os_automation_request(req.query.data)
         if os_automation_request:
@@ -2947,6 +3043,7 @@ class AssistantAgentService(BaseService):
                     account, assistant_agent_id, conversation, message,
                     collected_thoughts, None, _chat_started_at,
                     resolved_model_name=resolved_model_name,
+                    skip_summary=bool(getattr(message, "_user_stopped", False)),
                 )
                 return
             if execution_mode in ("multi_agent", "multi_agent_parallel", "multi_agent_sequential"):
@@ -2972,6 +3069,7 @@ class AssistantAgentService(BaseService):
                         collected_thoughts, routing_decision,
                         _chat_started_at, resolved_model_name=resolved_model_name,
                         client_disconnected=sys.exc_info()[0] is GeneratorExit,
+                        skip_summary=bool(getattr(message, "_user_stopped", False)),
                     )
                 return
             if execution_mode == "reject_or_confirm":
@@ -3043,6 +3141,7 @@ class AssistantAgentService(BaseService):
                 collected_thoughts, routing_decision, _chat_started_at,
                 resolved_model_name=resolved_model_name,
                 client_disconnected=sys.exc_info()[0] is GeneratorExit,
+                skip_summary=bool(getattr(message, "_user_stopped", False)),
             )
         return
 
@@ -3100,9 +3199,13 @@ class AssistantAgentService(BaseService):
     def _persist_assistant_thoughts(
         self, account, assistant_agent_id, conversation, message, agent_thoughts,
         routing_decision, _chat_started_at: float = 0, resolved_model_name: str = "",
-        client_disconnected: bool = False,
+        client_disconnected: bool = False, skip_summary: bool = False,
     ):
-        """持久化消息与推理过程到数据库。"""
+        """持久化消息与推理过程到数据库。
+
+        ``skip_summary``：本轮被用户停止时置 True——半截回答不应写长期记忆摘要，
+        且摘要是一次额外的 LLM 调用（实测约 8-10s），会把停止后的 SSE 收尾拖慢。
+        """
         try:
             # 若 agent_thoughts 为空，从 Message 表读取已持久化的 answer 构造伪 thought，
             # 让 save_agent_thoughts 能更新 Message 状态并触发计费
@@ -3157,7 +3260,7 @@ class AssistantAgentService(BaseService):
                 account_id=account.id,
                 app_id=assistant_agent_id,
                 app_config={
-                    "long_term_memory": {"enable": True},
+                    "long_term_memory": {"enable": not skip_summary},
                 },
                 conversation_id=conversation.id,
                 message_id=message.id,

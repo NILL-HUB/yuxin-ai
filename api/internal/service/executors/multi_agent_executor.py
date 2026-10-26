@@ -10,6 +10,7 @@ import json
 import logging
 import queue
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -154,11 +155,23 @@ class MultiAgentExecutor:
             thread.start()
 
             results = None
+            cancelled = False
+            last_keepalive_at = time.monotonic()
             while True:
+                # 用户停止：0.25s 粒度主动检查，不依赖「下一个事件到达」才收口
+                if self.cancel_token is not None and self.cancel_token.is_cancelled():
+                    cancelled = True
+                    logger.info(
+                        "multi_agent 已按停止请求结束 SSE: message_id=%s", message_id
+                    )
+                    break
                 try:
-                    item = sse_queue.get(timeout=15)
+                    item = sse_queue.get(timeout=0.25)
                 except queue.Empty:
-                    yield self._keepalive_sse(conversation_id, message_id)
+                    now = time.monotonic()
+                    if now - last_keepalive_at >= 15:
+                        last_keepalive_at = now
+                        yield self._keepalive_sse(conversation_id, message_id)
                     continue
                 if item is _SENTINEL:
                     break
@@ -177,7 +190,7 @@ class MultiAgentExecutor:
                 if isinstance(item, str):
                     yield item
 
-            if results:
+            if results and not cancelled:
                 final_answer, synthesis_meta = self._aggregate(
                     results,
                     plan.aggregation_strategy,
