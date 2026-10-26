@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from sqlalchemy import delete
+
 from internal.core.rbac import (
     DEFAULT_ROLES,
     DEFAULT_ROLE_BY_CODE,
@@ -269,8 +271,17 @@ class AdminRbacService:
             "name": role.name,
             "description": role.description,
         }
-        self.session.query(RolePermission).filter(RolePermission.role_id == role.id).delete()
-        self.session.delete(role)
+        # 先删 role_permission 关联、再删 role，且必须绕开 ORM 的父删除级联：
+        # `Role.permissions` / `RolePermission.role` 都是 selectin 关系，模型未配置
+        # cascade/passive_deletes。此时 `session.delete(role)` 会让 UOW 把已加载的
+        # role_permission.role_id 置空 → AssertionError（blank-out primary key column）。
+        # 用 Core DELETE 显式按 FK 顺序删除，行为确定且不依赖关系配置。
+        self.session.execute(
+            delete(RolePermission).where(RolePermission.role_id == role.id)
+        )
+        self.session.execute(delete(Role).where(Role.id == role.id))
+        # 角色行已由 Core DELETE 移除：把 ORM 实例移出 session，避免后续 flush 再处理它。
+        self.session.expunge(role)
         self._emit_audit(
             operator_id=operator_id,
             action="delete",

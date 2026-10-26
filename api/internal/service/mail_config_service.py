@@ -20,8 +20,12 @@ DEFAULT_KEYS = {
     "timeout": "30",
 }
 
-_STR_KEYS = {"smtp_host", "smtp_port", "username", "password", "default_sender", "from_name", "timeout"}
 _BOOL_KEYS = {"use_tls", "use_ssl"}
+
+# 密钥掩码哨兵：与 sms/push 配置保持同一约定（固定 "******"）。
+# 对外读取（GET /admin/mail-config）只返回哨兵；回传哨兵表示“不修改”，
+# 绝不能用哨兵覆盖真实密码（否则一次“保存”就会毁掉 SMTP 凭据）。
+MASK = "******"
 
 
 class MailConfigService:
@@ -39,20 +43,40 @@ class MailConfigService:
         return row
 
     def get_config(self) -> dict:
+        """对外展示配置（GET /admin/mail-config）：password 已掩码。
+
+        密钥遮蔽是**读取契约**：非空密码一律返回哨兵 ``******``，空密码返回空串。
+        真实密码只能由 ``get_send_config()`` 获取（仅发送侧使用）。
+        """
+        return self._mask_password(self.get_send_config())
+
+    def get_send_config(self) -> dict:
+        """运行时发送配置：password 为真实值（仅服务端发信路径使用）。"""
         cfg = dict(DEFAULT_KEYS)
         row = self._row()
         if row.configs:
             cfg.update({k: v for k, v in row.configs.items() if k in DEFAULT_KEYS})
         return cfg
 
+    @staticmethod
+    def _mask_password(cfg: dict) -> dict:
+        masked = dict(cfg)
+        masked["password"] = MASK if str(cfg.get("password") or "") else ""
+        return masked
+
     def update_config(self, payload: dict) -> dict:
-        cfg = self.get_config()
+        cfg = self.get_send_config()
         for k in DEFAULT_KEYS:
             if k not in payload:
                 continue
             val = payload[k]
             if k in _BOOL_KEYS:
                 cfg[k] = str(val).lower() in ("true", "1", "yes", "on")
+            elif k == "password":
+                text = "" if val is None else str(val).strip()
+                # 掩码回传/空值都表示“保持原密码”，避免展示值把真实凭据覆盖掉。
+                if text and text != MASK:
+                    cfg["password"] = text
             elif val is not None and str(val).strip() != "":
                 cfg[k] = str(val).strip()
         host = cfg.get("smtp_host", "")
@@ -61,10 +85,10 @@ class MailConfigService:
         row = self._row()
         row.configs = cfg
         self.session.commit()
-        return cfg
+        return self._mask_password(cfg)
 
     def send_test(self, *, recipient: str) -> dict:
-        cfg = self.get_config()
+        cfg = self.get_send_config()
         if not recipient:
             raise ValueError("收件邮箱不能为空")
         result = send_smtp(
@@ -86,7 +110,11 @@ def _resolve_sender(cfg: dict):
 
 
 def send_smtp(cfg: dict, *, recipients: list[str], subject: str, body: str, html: str | None = None) -> dict:
-    """用 DB 配置发送邮件；成功返回 {"server": host, "recipients": n}。"""
+    """用 DB 配置发送邮件；成功返回 {"server": host, "recipients": n}。
+
+    ``cfg`` 必须是 ``MailConfigService.get_send_config()`` 的结果（password 为真实值）。
+    展示配置的掩码 ``******`` 不得传入本函数。
+    """
     host = cfg.get("smtp_host") or ""
     if not host:
         raise RuntimeError("邮件发送未配置：请先在系统配置-邮件发送中填写 SMTP 配置")
@@ -94,6 +122,7 @@ def send_smtp(cfg: dict, *, recipients: list[str], subject: str, body: str, html
     use_ssl = bool(cfg.get("use_ssl"))
     use_tls = bool(cfg.get("use_tls")) and not use_ssl
     username = cfg.get("username") or None
+    # cfg 必须来自 get_send_config()（真实值）；展示配置（掩码）不得进入发送参数。
     password = cfg.get("password") or None
     timeout = int(cfg.get("timeout") or 30)
 

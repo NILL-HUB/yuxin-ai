@@ -14,6 +14,7 @@ import pytest
 import app.http.asgi_app as asgi_app
 from app.http import support
 from app.http.admin_routes_6 import register_routes
+from internal.exception import ValidateErrorException
 from internal.service.admin_tool_governance_service import AdminToolGovernanceService
 from internal.service.admin_user_service import AdminUserService
 from internal.service.routing_optimization_suggestion_service import (
@@ -83,8 +84,10 @@ class _FakeAdminUserService:
         self.calls.append(("list", search, status, current_page, page_size))
         return self.page_result
 
-    def create_admin_user(self, *, email, name, password, role_codes, operator_id, ip, user_agent):
-        self.calls.append(("create", name, email, password, role_codes, operator_id))
+    def create_admin_user(self, *, email, name, password, username="", role_codes, operator_id, ip, user_agent):
+        if getattr(self, "create_error", None) is not None:
+            raise self.create_error
+        self.calls.append(("create", name, email, password, role_codes, operator_id, username))
         return dict(self.admin)
 
     def get_admin_user(self, admin_id):
@@ -92,8 +95,16 @@ class _FakeAdminUserService:
         return dict(self.admin)
 
     def update_admin_user(self, admin_id, *, name, email, status, role_codes, operator_id, ip, user_agent):
+        if getattr(self, "update_error", None) is not None:
+            raise self.update_error
         self.calls.append(("update", admin_id, name, email, status, role_codes))
         return dict(self.admin)
+
+    def set_own_theme(self, admin_user_id, theme):
+        if getattr(self, "theme_error", None) is not None:
+            raise self.theme_error
+        self.calls.append(("set_theme", admin_user_id, theme))
+        return theme
 
     def disable_admin_user(self, admin_id, *, operator_id, ip, user_agent):
         self.calls.append(("disable", admin_id))
@@ -196,6 +207,44 @@ class TestAdminAuthRoutes:
 
         assert resp.status_code == 401
         assert payload["code"] == "unauthorized"
+
+    def test_update_theme(self, monkeypatch):
+        admin_service = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/admin/auth/theme",
+                    headers={"Authorization": "Bearer token-abc"},
+                    json={"theme": "barbie"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        assert payload["data"]["theme"] == "barbie"
+        assert admin_service.calls[-1][0] == "set_theme"
+        assert admin_service.calls[-1][2] == "barbie"
+
+    def test_update_theme_invalid_returns_400(self, monkeypatch):
+        """P2：非法主题与空主题必须同状态码（400），不再 200 + code=fail。"""
+        admin_service = self._setup(monkeypatch)
+        admin_service.theme_error = ValidateErrorException("不支持的主题")
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/admin/auth/theme",
+                    headers={"Authorization": "Bearer token-abc"},
+                    json={"theme": "weird-theme"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 400
+        assert payload["message"] == "不支持的主题"
 
     def test_logout(self, monkeypatch):
         admin_service = self._setup(monkeypatch)
@@ -307,6 +356,71 @@ class TestAdminUserRoutes:
         assert call[1] == "新管理员"
         assert call[2] == "new@example.com"
         assert call[4] == ["role-1"]
+
+    def test_create_passes_username_through(self, monkeypatch):
+        """P1：请求体里的 username 必须透传给 service（此前被静默丢弃）。"""
+        admin_service = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/admin/admin-users",
+                    json={
+                        "username": " qa_uname2 ",
+                        "name": "QA",
+                        "email": "qa_uname2@example.com",
+                        "password": "pass1234",
+                    },
+                )
+                return resp, await resp.json
+
+        resp, _payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        # call 结构：("create", name, email, password, role_codes, operator_id, username)
+        assert admin_service.calls[0][6] == "qa_uname2"
+
+    def test_create_validation_error_returns_400(self, monkeypatch):
+        """账号重复/格式非法属于输入校验 → HTTP 400（而非 200 + code=fail）。"""
+        admin_service = self._setup(monkeypatch)
+        admin_service.create_error = ValidateErrorException("管理员账号已存在")
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/admin/admin-users",
+                    json={
+                        "username": "dup",
+                        "name": "QA",
+                        "email": "dup@example.com",
+                        "password": "pass1234",
+                    },
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 400
+        assert payload["message"] == "管理员账号已存在"
+
+    def test_update_invalid_status_returns_400(self, monkeypatch):
+        """P1：PATCH 非法 status 必须 400，不能落库。"""
+        admin_service = self._setup(monkeypatch)
+        admin_service.update_error = ValidateErrorException("管理员状态仅支持 active / disabled")
+        admin_id = uuid4()
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.patch(
+                    f"/admin/admin-users/{admin_id}",
+                    json={"status": "weird"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 400
+        assert payload["message"] == "管理员状态仅支持 active / disabled"
 
     def test_create_missing_name(self, monkeypatch):
         self._setup(monkeypatch)

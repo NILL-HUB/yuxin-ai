@@ -48,6 +48,8 @@ class _SessionStub:
         self._queries = list(queries or [])
         self.added = []
         self.deleted = []
+        self.executed = []
+        self.expunged = []
         self.flushes = 0
         self.commits = 0
 
@@ -55,6 +57,13 @@ class _SessionStub:
         if self._queries:
             return self._queries.pop(0)
         return _QueryStub()
+
+    def execute(self, statement):
+        self.executed.append(statement)
+        return SimpleNamespace(rowcount=0)
+
+    def expunge(self, obj):
+        self.expunged.append(obj)
 
     def add(self, obj):
         self.added.append(obj)
@@ -337,7 +346,11 @@ class TestAdminRbacService:
             user_agent="pytest",
         )
 
-        assert session.deleted == [role]
+        # 关联行与角色行都通过 Core DELETE 显式删除；角色实例移出 session，
+        # 避免 ORM 父删除级联 blank-out role_permission.role_id 主键列。
+        assert len(session.executed) == 2
+        assert session.deleted == []
+        assert session.expunged == [role]
         assert audit_log_service.records == [{
             "admin_user_id": operator_id,
             "action": "delete",

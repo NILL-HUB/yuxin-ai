@@ -2,10 +2,19 @@ import base64
 import logging
 import math
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from internal.exception import FailException, NotFoundException, UnauthorizedException
+from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
+
+from internal.exception import (
+    FailException,
+    NotFoundException,
+    UnauthorizedException,
+    ValidateErrorException,
+)
 from internal.core.rbac import SUPER_ADMIN_ROLE_CODE, all_permission_codes
 from internal.core.theme import ACCOUNT_THEME_IDS, DEFAULT_THEME
 from internal.extension.database_extension import db
@@ -25,6 +34,14 @@ logger = logging.getLogger(__name__)
 
 # 平台系统账号用户名（辅助 Agent 等内部服务使用的系统账号，不参与用户/应用分配管理）
 SYSTEM_OWNER_ACCOUNT_USERNAME = "yujianwo"
+
+# 管理员账号名（username）：3~64 位，字母/数字开头，允许字母、数字、下划线、点、短横线。
+# 这是服务层的**单一权威校验入口**（路由只做 HTTP 状态码映射，不重复实现规则）。
+_ADMIN_USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
+# 邮箱基本格式（只做"看起来像邮箱"的粗校验，不追求 RFC 全量）
+_ADMIN_EMAIL_PATTERN = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+# PATCH 允许写入的状态：deleted 只能由删除接口产生，不接受外部直接写入。
+_ADMIN_EDITABLE_STATUSES = frozenset({"active", "disabled"})
 
 # 禁止作为超级管理员初始密码的弱口令集合（H-2 部署默认凭据加固）。
 # 命中任意一项时拒绝自动创建超级管理员，防止服务以弱密码上线。
@@ -110,6 +127,69 @@ class AdminUserService:
     def _normalize_identifier(identifier: str) -> str:
         return (identifier or "").strip()
 
+    @staticmethod
+    def _validate_username(username: str) -> str:
+        """校验并归一化管理员账号名；空串表示"未显式指定"（回退 email）。"""
+        normalized = (username or "").strip()
+        if not normalized:
+            return ""
+        if not 3 <= len(normalized) <= 64:
+            raise ValidateErrorException("管理员账号长度需为3~64个字符")
+        if not _ADMIN_USERNAME_PATTERN.fullmatch(normalized):
+            raise ValidateErrorException(
+                "管理员账号只能包含字母、数字、下划线、点和短横线，且必须以字母或数字开头"
+            )
+        return normalized
+
+    @staticmethod
+    def _validate_email(email: str) -> str:
+        """校验并归一化管理员邮箱；空串表示清空/未填写（允许）。"""
+        normalized = (email or "").strip().lower()
+        if not normalized:
+            return ""
+        if len(normalized) > 255 or not _ADMIN_EMAIL_PATTERN.fullmatch(normalized):
+            raise ValidateErrorException("邮箱格式不正确")
+        return normalized
+
+    @staticmethod
+    def _validate_status(status: str) -> str:
+        """校验 PATCH 允许写入的状态（仅 active / disabled）。"""
+        normalized = (status or "").strip()
+        if normalized not in _ADMIN_EDITABLE_STATUSES:
+            raise ValidateErrorException("管理员状态仅支持 active / disabled")
+        return normalized
+
+    def _ensure_username_available(self, username: str) -> None:
+        """管理员账号名唯一（大小写不敏感）。"""
+        if not username:
+            return
+        query = self.session.query(AdminUser).filter(
+            func.lower(AdminUser.username) == username.lower()
+        )
+        if query.first() is not None:
+            raise FailException("管理员账号已存在")
+
+    def _ensure_email_available(self, email: str, *, exclude_admin_user_id=None) -> None:
+        """邮箱唯一（大小写不敏感），并禁止与其它管理员的**账号名**重名。
+
+        未显式传 username 时账号名回退为邮箱，因此登录标识可能出现在
+        `admin_user.username` 或 `admin_user.email` 任一列；两列都要查，
+        否则会插入“邮箱与他人账号名相同”的歧义数据（登录 one_or_none 报错）。
+        """
+        if not email:
+            return
+        lowered = email.lower()
+        query = self.session.query(AdminUser).filter(
+            or_(
+                func.lower(AdminUser.email) == lowered,
+                func.lower(AdminUser.username) == lowered,
+            )
+        )
+        if exclude_admin_user_id is not None:
+            query = query.filter(AdminUser.id != exclude_admin_user_id)
+        if query.first() is not None:
+            raise FailException("管理员邮箱已存在")
+
     def initialize_super_admin_from_env(self) -> dict[str, object]:
         username = self._normalize_username(os.getenv("ADMIN_INITIAL_USERNAME", "admin"))
         email = os.getenv("ADMIN_INITIAL_EMAIL", "").strip().lower()
@@ -182,6 +262,9 @@ class AdminUserService:
             compare_password(password, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAA")
             raise FailException("账号不存在", reason_code="ADMIN_ACCOUNT_NOT_FOUND")
         if not admin_user.is_active:
+            # 区分「已注销」与「被停用」：前者不可恢复，后者可由管理员重新启用。
+            if admin_user.is_deleted:
+                raise FailException("管理员账号已删除，无法登录")
             raise FailException("管理员账号已被禁用")
         if not compare_password(
             password,
@@ -380,18 +463,15 @@ class AdminUserService:
         ip: str = "",
         user_agent: str = "",
     ) -> dict[str, object]:
-        email = self._normalize_email(email)
-        explicit_username = self._normalize_username(username)
+        email = self._validate_email(email)
+        explicit_username = self._validate_username(username)
         username = explicit_username or email
         if not username:
             raise FailException("管理员账号不能为空")
-        existing_user = self.session.query(AdminUser).filter(AdminUser.username == username).one_or_none()
-        if existing_user is not None:
-            raise FailException("管理员账号已存在")
-        if explicit_username and email:
-            existing_email_user = self.session.query(AdminUser).filter(AdminUser.email == email).one_or_none()
-            if existing_email_user is not None:
-                raise FailException("管理员邮箱已存在")
+        if explicit_username:
+            self._ensure_username_available(explicit_username)
+        if email:
+            self._ensure_email_available(email)
         try:
             validate_password(password)
         except ValueError:
@@ -422,9 +502,15 @@ class AdminUserService:
             resource_id=str(admin_user.id),
             ip=ip,
             user_agent=user_agent,
-            after_data={"email": email, "name": name, "roles": list(role_codes or [])},
+            after_data={"username": username, "email": email, "name": name, "roles": list(role_codes or [])},
         )
-        self.session.commit()
+        try:
+            self.session.commit()
+        except IntegrityError:
+            # 并发创建可能绕过前置查重（两请求同时通过 available 检查），
+            # 由 DB 唯一约束兜底；转成业务错误而非 500。
+            self.session.rollback()
+            raise FailException("管理员账号或邮箱已存在")
         return serialized
 
     def update_admin_user(
@@ -456,23 +542,18 @@ class AdminUserService:
             target_roles = list(role_codes)
         else:
             target_roles = before_roles
+        if status is not None:
+            status = self._validate_status(status)
+        if email is not None:
+            email = self._validate_email(email)
+            if email:
+                self._ensure_email_available(email, exclude_admin_user_id=admin_user.id)
         target_status = status if status is not None else admin_user.status
         self._ensure_super_admin_still_available(admin_user.id, before_roles, target_roles, target_status)
         if name is not None:
             admin_user.name = name
         if email is not None:
-            normalized_email = self._normalize_email(email) if email else ""
-            # 校验邮箱唯一性（排除自身）
-            if normalized_email:
-                existing = (
-                    self.session.query(AdminUser)
-                    .filter(AdminUser.email == normalized_email)
-                    .filter(AdminUser.id != admin_user.id)
-                    .first()
-                )
-                if existing is not None:
-                    raise FailException("管理员邮箱已存在")
-            admin_user.email = normalized_email
+            admin_user.email = email
         if status is not None:
             admin_user.status = status
         if role_codes is not None:
@@ -501,7 +582,11 @@ class AdminUserService:
                 "roles": list(role_codes) if role_codes is not None else before_data["roles"],
             },
         )
-        self.session.commit()
+        try:
+            self.session.commit()
+        except IntegrityError:
+            self.session.rollback()
+            raise FailException("管理员邮箱已存在")
         return serialized
 
     def disable_admin_user(

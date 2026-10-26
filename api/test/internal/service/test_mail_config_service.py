@@ -62,6 +62,49 @@ def test_mail_config_update_and_get_roundtrip():
     assert session.commits >= 1
 
 
+def test_mail_config_get_masks_non_empty_password():
+    from internal.service.mail_config_service import MASK, MailConfigService
+
+    svc = MailConfigService(session=_fake_session_factory())
+    svc.update_config({"smtp_host": "smtp.qq.com", "password": "authcode"})
+
+    assert svc.get_config()["password"] == MASK
+    # 发送侧仍能拿到真实值
+    assert svc.get_send_config()["password"] == "authcode"
+
+
+def test_mail_config_get_returns_empty_password_when_unset():
+    from internal.service.mail_config_service import MailConfigService
+
+    svc = MailConfigService(session=_fake_session_factory())
+    svc.update_config({"smtp_host": "smtp.qq.com"})
+
+    assert svc.get_config()["password"] == ""
+
+
+def test_mail_config_update_with_mask_sentinel_keeps_existing_password():
+    from internal.service.mail_config_service import MASK, MailConfigService
+
+    svc = MailConfigService(session=_fake_session_factory())
+    svc.update_config({"smtp_host": "smtp.qq.com", "password": "authcode"})
+
+    # 前端把 GET 得到的掩码原样回传：不得覆盖真实密码
+    svc.update_config({"smtp_host": "smtp.qq.com", "password": MASK})
+
+    assert svc.get_send_config()["password"] == "authcode"
+
+
+def test_mail_config_update_with_new_password_replaces_value():
+    from internal.service.mail_config_service import MASK, MailConfigService
+
+    svc = MailConfigService(session=_fake_session_factory())
+    svc.update_config({"smtp_host": "smtp.qq.com", "password": "authcode"})
+    svc.update_config({"smtp_host": "smtp.qq.com", "password": "new-authcode"})
+
+    assert svc.get_send_config()["password"] == "new-authcode"
+    assert svc.update_config({"smtp_host": "smtp.qq.com"})["password"] == MASK
+
+
 def test_mail_config_update_bool_normalization():
     from internal.service.mail_config_service import MailConfigService
 
@@ -91,7 +134,7 @@ def test_mail_config_update_requires_smtp_host():
 
 def test_mail_config_send_test_calls_send_smtp_with_asserted_args(monkeypatch):
     from internal.service import mail_config_service
-    from internal.service.mail_config_service import MailConfigService
+    from internal.service.mail_config_service import MASK, MailConfigService
 
     calls = {}
 
@@ -105,7 +148,9 @@ def test_mail_config_send_test_calls_send_smtp_with_asserted_args(monkeypatch):
 
     monkeypatch.setattr(mail_config_service, "send_smtp", _fake_send_smtp)
     svc = MailConfigService(session=_fake_session_factory())
-    svc.update_config({"smtp_host": "smtp.qq.com", "username": "noreply@x.com"})
+    svc.update_config(
+        {"smtp_host": "smtp.qq.com", "username": "noreply@x.com", "password": "authcode"}
+    )
 
     result = svc.send_test(recipient="ops@x.com")
 
@@ -115,6 +160,9 @@ def test_mail_config_send_test_calls_send_smtp_with_asserted_args(monkeypatch):
     assert "配置成功" in calls["body"]
     assert "<h3>邮件通道配置成功</h3>" in calls["html"]
     assert calls["cfg"]["smtp_host"] == "smtp.qq.com"
+    # 发送参数必须是真实密码，掩码只能出现在对外 GET 契约里。
+    assert calls["cfg"]["password"] == "authcode"
+    assert calls["cfg"]["password"] != MASK
 
 
 def test_mail_config_send_test_requires_recipient():

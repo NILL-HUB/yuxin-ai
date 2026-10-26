@@ -18,7 +18,9 @@ def send_verification_email_task(
     code = EmailService.generate_verification_code()
     subject, body, html = EmailService.build_verification_email_content(code, scene)
     try:
-        cfg = MailConfigService().get_config()
+        # 发送路径读**真实值**：get_config() 是对外展示契约（password=******），
+        # 不能用它发信，也不在任何下游把掩码解析回真实密码。
+        cfg = MailConfigService().get_send_config()
         if not cfg.get("smtp_host"):
             raise RuntimeError("邮件发送未配置")
         send_smtp(cfg, recipients=[email], subject=subject, body=body, html=html)

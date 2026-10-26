@@ -6,7 +6,7 @@ import pytest
 from test.context import TestApp
 
 from internal.core.rbac import all_permission_codes
-from internal.exception import FailException, UnauthorizedException
+from internal.exception import FailException, UnauthorizedException, ValidateErrorException
 from internal.model.account import Account, AccountSession
 from internal.model.admin import AdminSession, AdminUser, AdminUserRole, Role
 from internal.service.admin_user_service import AdminUserService
@@ -36,6 +36,11 @@ class _QueryStub:
 
     def one_or_none(self):
         return self._one_or_none_result
+
+    def first(self):
+        if self._one_or_none_result is not None:
+            return self._one_or_none_result
+        return self._all_result[0] if self._all_result else None
 
     def all(self):
         return self._all_result
@@ -275,6 +280,28 @@ class TestAdminUserService:
 
         assert "管理员账号已被禁用" in str(exc_info.value)
         assert session.added == []
+        assert session.commits == 0
+
+    def test_password_login_should_distinguish_deleted_from_disabled(self, monkeypatch):
+        """软删除账号的登录提示必须与禁用区分（前者不可恢复）。"""
+        monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-32-bytes-min-123456")
+        password, salt = _hashed_password("Root123456")
+        admin_user = AdminUser(
+            id=uuid4(),
+            email="gone@example.com",
+            name="Gone",
+            password=password,
+            password_salt=salt,
+            status="deleted",
+        )
+        session = _SessionStub([_QueryStub(one_or_none_result=admin_user)])
+        service = AdminUserService(session=session)
+
+        with pytest.raises(FailException) as exc_info:
+            service.password_login("gone@example.com", "Root123456")
+
+        assert "已删除" in str(exc_info.value)
+        assert "禁用" not in str(exc_info.value)
         assert session.commits == 0
 
     def test_change_own_password_should_verify_current_password_and_update_hash(self):
@@ -539,8 +566,116 @@ class TestAdminUserService:
             "ip": "127.0.0.1",
             "user_agent": "pytest",
             "before_data": None,
-            "after_data": {"email": "new@example.com", "name": "New Admin", "roles": []},
+            "after_data": {
+                "username": "new@example.com",
+                "email": "new@example.com",
+                "name": "New Admin",
+                "roles": [],
+            },
         }]
+
+    def test_create_admin_user_should_pass_through_explicit_username(self):
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=None),  # username 唯一性
+            _QueryStub(one_or_none_result=None),  # email 唯一性
+            _QueryStub(),                          # 删除旧角色
+            _QueryStub(all_result=[]),             # 序列化角色
+        ])
+        service = AdminUserService(session=session)
+
+        result = service.create_admin_user(
+            email="qa@example.com",
+            name="QA",
+            password="Admin123456",
+            username="  qa.user-1_  ",
+            role_codes=[],
+        )
+
+        assert result["username"] == "qa.user-1_"
+        created = next(item for item in session.added if isinstance(item, AdminUser))
+        assert created.username == "qa.user-1_"
+
+    def test_create_admin_user_should_reject_invalid_username(self):
+        service = AdminUserService(session=_SessionStub())
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.create_admin_user(
+                email="qa@example.com",
+                name="QA",
+                password="Admin123456",
+                username="ab",
+            )
+
+        assert "3~64" in str(exc_info.value)
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.create_admin_user(
+                email="qa2@example.com",
+                name="QA",
+                password="Admin123456",
+                username="qa!name",
+            )
+
+        assert "只能包含字母、数字" in str(exc_info.value)
+
+    def test_create_admin_user_should_reject_duplicate_username(self):
+        existing = AdminUser(id=uuid4(), username="dupuser", email="dup@example.com", name="Dup", status="active")
+        service = AdminUserService(session=_SessionStub([_QueryStub(one_or_none_result=existing)]))
+
+        with pytest.raises(FailException) as exc_info:
+            service.create_admin_user(
+                email="new@example.com",
+                name="New",
+                password="Admin123456",
+                username="dupuser",
+            )
+
+        assert "管理员账号已存在" in str(exc_info.value)
+
+    def test_create_admin_user_should_reject_invalid_email(self):
+        service = AdminUserService(session=_SessionStub())
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.create_admin_user(
+                email="not-an-email",
+                name="QA",
+                password="Admin123456",
+                username="qauser",
+            )
+
+        assert "邮箱格式不正确" in str(exc_info.value)
+
+    def test_update_admin_user_should_reject_invalid_status(self):
+        admin_id = uuid4()
+        admin_user = AdminUser(id=admin_id, email="a@example.com", name="A", status="active")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=admin_user),
+            _QueryStub(all_result=[("viewer",)]),
+        ])
+        service = AdminUserService(session=session)
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.update_admin_user(admin_id, status="weird")
+
+        assert "active / disabled" in str(exc_info.value)
+        assert admin_user.status == "active"
+        assert session.commits == 0
+
+    def test_update_admin_user_should_reject_invalid_email(self):
+        admin_id = uuid4()
+        admin_user = AdminUser(id=admin_id, email="a@example.com", name="A", status="active")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=admin_user),
+            _QueryStub(all_result=[("viewer",)]),
+        ])
+        service = AdminUserService(session=session)
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.update_admin_user(admin_id, email="bad-email")
+
+        assert "邮箱格式不正确" in str(exc_info.value)
+        assert admin_user.email == "a@example.com"
+        assert session.commits == 0
 
     def test_update_admin_user_should_record_before_and_after_audit_data(self):
         operator_id = uuid4()

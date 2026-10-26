@@ -49,7 +49,13 @@ def _patch_task_deps(monkeypatch, cfg, *, send_smtp, setex_calls, delete_calls):
     fake_service = type(
         "_FakeMailConfigService",
         (),
-        {"get_config": lambda self: cfg},
+        {
+            # 发送路径只允许读真实值入口；get_config() 是对外展示掩码契约。
+            "get_send_config": lambda self: cfg,
+            "get_config": lambda self: (_ for _ in ()).throw(
+                AssertionError("发送链路不得读取展示配置（会拿到掩码）")
+            ),
+        },
     )
     monkeypatch.setattr(
         "internal.service.mail_config_service.MailConfigService",
@@ -83,6 +89,9 @@ def test_send_verification_email_task_should_send_via_db_config_and_store_code(m
     assert len(send_calls) == 1
     cfg, recipients, subject, body, html = send_calls[0]
     assert cfg["smtp_host"] == "smtp.qq.com"
+    # 发送参数里必须是真实密码（非展示掩码）。
+    assert cfg["password"] == "authcode"
+    assert cfg["password"] != "******"
     assert recipients == ["demo@example.com"]
     assert subject == "【钰见我】密码重置验证码"
     assert "123456" in body

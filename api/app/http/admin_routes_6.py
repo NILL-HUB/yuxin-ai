@@ -168,11 +168,22 @@ def register_routes(quart_app):
         current_admin = await a._to_thread(
             a._get_service(AdminUserService).get_current_admin_from_token, token
         )
-        saved = await a._to_thread(
-            a._get_service(AdminUserService).set_own_theme,
-            current_admin["id"],
-            theme,
-        )
+        from internal.exception import CustomException
+
+        try:
+            saved = await a._to_thread(
+                a._get_service(AdminUserService).set_own_theme,
+                current_admin["id"],
+                theme,
+            )
+        except CustomException as exc:
+            # 与"主题不能为空"保持同一接口内的状态码语义：非法主题同样返回 400
+            return a._json_resp(
+                code=exc.code.value if hasattr(exc.code, "value") else str(exc.code),
+                message=exc.message,
+                data=exc.data or {},
+                status=400,
+            )
         return a._ok({"theme": saved})
 
     @quart_app.post("/admin/auth/password")
@@ -238,6 +249,7 @@ def register_routes(quart_app):
 
         payload = await request.get_json(force=True, silent=True) or {}
         name = str(payload.get("name") or "").strip()
+        username = str(payload.get("username") or "").strip()
         password = str(payload.get("password") or "")
         if not name:
             return a._json_resp(
@@ -254,16 +266,29 @@ def register_routes(quart_app):
                 status=400,
             )
         operator_id, ip, user_agent = await _get_operator_context()
-        result = await a._to_thread(
-            a._get_service(AdminUserService).create_admin_user,
-            email=str(payload.get("email") or ""),
-            name=name,
-            password=password,
-            role_codes=payload.get("role_codes", []) or [],
-            operator_id=operator_id,
-            ip=ip,
-            user_agent=user_agent,
-        )
+        from internal.exception import CustomException
+
+        try:
+            result = await a._to_thread(
+                a._get_service(AdminUserService).create_admin_user,
+                email=str(payload.get("email") or ""),
+                name=name,
+                password=password,
+                username=username,
+                role_codes=payload.get("role_codes", []) or [],
+                operator_id=operator_id,
+                ip=ip,
+                user_agent=user_agent,
+            )
+        except CustomException as exc:
+            # 账号/邮箱的格式与唯一性属于输入校验：本端点返回 HTTP 400
+            # （框架默认把业务异常映射为 200 + 业务码，此处显式区分）。
+            return a._json_resp(
+                code=exc.code.value if hasattr(exc.code, "value") else str(exc.code),
+                message=exc.message,
+                data=exc.data or {},
+                status=400,
+            )
         resp = AdminUserResp()
         return a._ok(resp.dump(result))
 
@@ -287,17 +312,28 @@ def register_routes(quart_app):
 
         payload = await request.get_json(force=True, silent=True) or {}
         operator_id, ip, user_agent = await _get_operator_context()
-        result = await a._to_thread(
-            a._get_service(AdminUserService).update_admin_user,
-            admin_id,
-            name=str(payload["name"]) if payload.get("name") is not None else None,
-            email=str(payload["email"]) if payload.get("email") is not None else None,
-            status=str(payload["status"]) if payload.get("status") is not None else None,
-            role_codes=payload.get("role_codes") if "role_codes" in payload else None,
-            operator_id=operator_id,
-            ip=ip,
-            user_agent=user_agent,
-        )
+        from internal.exception import CustomException
+
+        try:
+            result = await a._to_thread(
+                a._get_service(AdminUserService).update_admin_user,
+                admin_id,
+                name=str(payload["name"]) if payload.get("name") is not None else None,
+                email=str(payload["email"]) if payload.get("email") is not None else None,
+                status=str(payload["status"]) if payload.get("status") is not None else None,
+                role_codes=payload.get("role_codes") if "role_codes" in payload else None,
+                operator_id=operator_id,
+                ip=ip,
+                user_agent=user_agent,
+            )
+        except CustomException as exc:
+            # 状态白名单 / 邮箱格式等校验失败：HTTP 400
+            return a._json_resp(
+                code=exc.code.value if hasattr(exc.code, "value") else str(exc.code),
+                message=exc.message,
+                data=exc.data or {},
+                status=400,
+            )
         resp = AdminUserResp()
         return a._ok(resp.dump(result))
 
