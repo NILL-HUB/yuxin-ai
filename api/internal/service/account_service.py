@@ -14,7 +14,12 @@ from injector import inject
 import requests
 from sqlalchemy.exc import SQLAlchemyError
 
-from internal.exception import FailException, NotFoundException, UnauthorizedException
+from internal.exception import (
+    FailException,
+    NotFoundException,
+    UnauthorizedException,
+    ValidateErrorException,
+)
 from internal.extension.redis_extension import redis_client
 from internal.model import Account, AccountOAuth, AccountSession, AdminUser
 from pkg.password import (
@@ -22,6 +27,7 @@ from pkg.password import (
     compare_password,
     hash_password,
     password_iterations_for_version,
+    validate_password,
 )
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
@@ -53,20 +59,24 @@ class AccountService(BaseService):
     LOGIN_CHALLENGE_TTL_SECONDS = 10 * 60
     USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9]{3,32}$")
     PHONE_PATTERN = re.compile(r"1[3-9]\d{9}")
+    # 控制字符（含 NUL / 换行 / DEL）：入口即拒绝，避免下游 DB/邮件通道报 500
+    CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
+    ACCOUNT_NAME_MAX_LENGTH = 255
+    ACCOUNT_AVATAR_MAX_LENGTH = 255
     IP_LOCATION_CACHE_TTL_SECONDS = 24 * 60 * 60
     IP_LOCATION_LOOKUP_TIMEOUT_SECONDS = 3
 
     @classmethod
-    def _login_email_fail_key(cls, email: str) -> str:
-        return f"auth:login_fail:email:{email}"
+    def _login_identifier_fail_key(cls, identifier: str) -> str:
+        return f"auth:login_fail:id:{identifier}"
 
     @classmethod
     def _login_ip_fail_key(cls, client_ip: str) -> str:
         return f"auth:login_fail:ip:{client_ip}"
 
     @classmethod
-    def _login_email_lock_key(cls, email: str) -> str:
-        return f"auth:login_lock:email:{email}"
+    def _login_identifier_lock_key(cls, identifier: str) -> str:
+        return f"auth:login_lock:id:{identifier}"
 
     @classmethod
     def _login_ip_lock_key(cls, client_ip: str) -> str:
@@ -109,6 +119,54 @@ class AccountService(BaseService):
         if cls.USERNAME_PATTERN.match(normalized_username) is None:
             raise FailException("用户名仅支持大小写字母和数字，长度3~32位")
         return normalized_username
+
+    @classmethod
+    def _ensure_no_control_chars(cls, value: str, *, field: str, label: str) -> str:
+        """统一入口校验：拒绝控制字符（NUL/换行/DEL 等），避免下游 DB/邮件通道 500。"""
+        normalized = str(value or "")
+        if cls.CONTROL_CHAR_PATTERN.search(normalized):
+            message = f"{label}包含非法控制字符"
+            raise ValidateErrorException(message, {field: [message]})
+        return normalized
+
+    @staticmethod
+    def _ensure_password_strength(password: str, *, field: str = "new_password") -> str:
+        """密码强度**单一权威入口**：所有设置/修改/重置密码路径统一走 validate_password。"""
+        normalized = str(password or "")
+        try:
+            validate_password(normalized)
+        except ValueError as exc:
+            message = str(exc)
+            raise ValidateErrorException(message, {field: [message]})
+        return normalized
+
+    @classmethod
+    def _normalize_account_name(cls, name: str) -> str:
+        """昵称归一化：去空白、非空、≤255（DB varchar(255)）、拒绝控制字符。"""
+        normalized = cls._ensure_no_control_chars(name, field="name", label="账号名称").strip()
+        if not normalized:
+            raise ValidateErrorException("账号名称不能为空", {"name": ["账号名称不能为空"]})
+        if len(normalized) > cls.ACCOUNT_NAME_MAX_LENGTH:
+            message = f"账号名称长度不能超过{cls.ACCOUNT_NAME_MAX_LENGTH}位"
+            raise ValidateErrorException(message, {"name": [message]})
+        return normalized
+
+    @classmethod
+    def _normalize_avatar(cls, avatar: str) -> str:
+        """头像归一化：空串=清空头像；非空必须是 http/https URL 且 ≤255（DB varchar(255)）。"""
+        normalized = cls._ensure_no_control_chars(avatar, field="avatar", label="头像地址").strip()
+        if not normalized:
+            return ""
+        if len(normalized) > cls.ACCOUNT_AVATAR_MAX_LENGTH:
+            message = f"头像地址长度不能超过{cls.ACCOUNT_AVATAR_MAX_LENGTH}位"
+            raise ValidateErrorException(message, {"avatar": [message]})
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(normalized)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            message = "头像地址仅支持 http/https URL"
+            raise ValidateErrorException(message, {"avatar": [message]})
+        return normalized
 
     @classmethod
     def _now(cls) -> datetime:
@@ -508,27 +566,48 @@ class AccountService(BaseService):
             "risk_reason": risk_reason,
         }
 
-    def _is_login_locked(self, email: str, client_ip: str) -> bool:
+    def _login_lock_remaining_seconds(self, identifier: str, client_ip: str) -> int:
+        """返回登录锁剩余秒数（0=未锁定）。
+
+        锁按 identifier + client_ip 两个维度检查；identifier 维度对**不存在的账号**
+        同样生效，避免攻击者通过枚举探测账号是否存在。
+        """
         try:
-            return bool(
-                redis_client.exists(self._login_email_lock_key(email))
-                or redis_client.exists(self._login_ip_lock_key(client_ip))
-            )
+            remaining = 0
+            for lock_key in (
+                self._login_identifier_lock_key(identifier),
+                self._login_ip_lock_key(client_ip),
+            ):
+                if not redis_client.exists(lock_key):
+                    continue
+                try:
+                    ttl = int(redis_client.ttl(lock_key))
+                except (TypeError, ValueError, AttributeError):
+                    ttl = -1
+                remaining = max(
+                    remaining,
+                    ttl if ttl > 0 else self.LOGIN_LOCK_SECONDS,
+                )
+            return remaining
         except Exception as e:
             logging.warning("读取登录锁状态失败，跳过登录锁校验: %s", e)
-            return False
+            return 0
 
-    def _record_login_failure(self, email: str, client_ip: str) -> bool:
-        """记录登录失败次数并在达到阈值时加锁，返回是否已触发锁定。"""
+    def _record_login_failure(self, identifier: str, client_ip: str) -> bool:
+        """记录登录失败次数，超过阈值时加锁并返回是否已触发锁定。
+
+        阈值语义：`MAX_LOGIN_FAILURE_PER_*` 是窗口内**允许**的最大失败次数，
+        超过才锁定（第 6 次密码错误触发锁，第 7 次请求直接命中锁）。
+        """
         lock_triggered = False
         try:
-            email_fail_key = self._login_email_fail_key(email)
-            email_fail_count = int(redis_client.incr(email_fail_key))
-            if email_fail_count == 1:
-                redis_client.expire(email_fail_key, self.LOGIN_FAILURE_WINDOW_SECONDS)
-            if email_fail_count >= self.MAX_LOGIN_FAILURE_PER_EMAIL:
+            identifier_fail_key = self._login_identifier_fail_key(identifier)
+            identifier_fail_count = int(redis_client.incr(identifier_fail_key))
+            if identifier_fail_count == 1:
+                redis_client.expire(identifier_fail_key, self.LOGIN_FAILURE_WINDOW_SECONDS)
+            if identifier_fail_count > self.MAX_LOGIN_FAILURE_PER_EMAIL:
                 redis_client.setex(
-                    self._login_email_lock_key(email),
+                    self._login_identifier_lock_key(identifier),
                     timedelta(seconds=self.LOGIN_LOCK_SECONDS),
                     "1",
                 )
@@ -538,7 +617,7 @@ class AccountService(BaseService):
             ip_fail_count = int(redis_client.incr(ip_fail_key))
             if ip_fail_count == 1:
                 redis_client.expire(ip_fail_key, self.LOGIN_FAILURE_WINDOW_SECONDS)
-            if ip_fail_count >= self.MAX_LOGIN_FAILURE_PER_IP:
+            if ip_fail_count > self.MAX_LOGIN_FAILURE_PER_IP:
                 redis_client.setex(
                     self._login_ip_lock_key(client_ip),
                     timedelta(seconds=self.LOGIN_LOCK_SECONDS),
@@ -549,16 +628,33 @@ class AccountService(BaseService):
             logging.warning("记录登录失败次数失败，跳过防暴力破解计数: %s", e)
         return lock_triggered
 
-    def _clear_login_failure(self, email: str, client_ip: str) -> None:
+    def _clear_login_failure(self, identifier: str, client_ip: str) -> None:
         try:
             redis_client.delete(
-                self._login_email_fail_key(email),
+                self._login_identifier_fail_key(identifier),
                 self._login_ip_fail_key(client_ip),
-                self._login_email_lock_key(email),
+                self._login_identifier_lock_key(identifier),
                 self._login_ip_lock_key(client_ip),
             )
         except Exception as e:
             logging.warning("清理登录失败计数失败: %s", e)
+
+    def _fail_login(
+        self,
+        identifier: str,
+        client_ip: str,
+        *,
+        message: str,
+        reason_code: str,
+    ) -> None:
+        """记录一次登录失败；超过阈值时统一升级为锁定错误（避免各分支各写一套）。"""
+        if self._record_login_failure(identifier, client_ip):
+            raise FailException(
+                "登录失败次数过多，账号已临时锁定，请15分钟后再试",
+                {"retry_after": self.LOGIN_LOCK_SECONDS},
+                reason_code="LOGIN_LOCKED",
+            )
+        raise FailException(message, reason_code=reason_code)
 
     def get_account(self, account_id: UUID) -> Account:
         """根据id获取指定的账号模型"""
@@ -676,7 +772,8 @@ class AccountService(BaseService):
         )
 
     def update_password(self, password: str, account: Account) -> Account:
-        """更新当前账号密码信息"""
+        """更新当前账号密码信息（所有设置密码路径共用的底层入口，强制强度校验）。"""
+        password = self._ensure_password_strength(password)
         # 1.生成密码随机盐值
         salt = secrets.token_bytes(16)
         base64_salt = base64.b64encode(salt).decode()
@@ -715,12 +812,6 @@ class AccountService(BaseService):
             password_version=PASSWORD_HASH_VERSION_CURRENT,
         )
 
-    def _rehash_if_outdated(self, account: Account, password: str) -> None:
-        """登录成功后透明升级旧参数哈希：若密码版本低于当前版本则重新哈希并原地升级。"""
-        if int(getattr(account, "password_version", 1) or 1) >= PASSWORD_HASH_VERSION_CURRENT:
-            return
-        self.update_password(password, account)
-
     def change_password(self, account: Account, current_password: str, new_password: str) -> Account:
         """校验当前密码后更新密码；首次设置密码时允许不传当前密码。"""
         current_password = (current_password or "").strip()
@@ -745,6 +836,8 @@ class AccountService(BaseService):
         if account.is_password_set and current_password == new_password:
             raise FailException("新密码不能与当前密码相同")
 
+        # 先做强度校验再写入：避免 change_password 直接落到 update_password 才暴露错误
+        self._ensure_password_strength(new_password)
         return self.update_password(new_password, account)
 
     def issue_credential(
@@ -929,7 +1022,11 @@ class AccountService(BaseService):
         return result
 
     def update_account(self, account: Account, **kwargs) -> Account:
-        """根据传递的信息更新账号"""
+        """根据传递的信息更新账号（name/avatar 统一在此做边界校验，路由与工具共用）。"""
+        if "name" in kwargs:
+            kwargs["name"] = self._normalize_account_name(kwargs["name"])
+        if "avatar" in kwargs:
+            kwargs["avatar"] = self._normalize_avatar(kwargs["avatar"])
         self.update(account, **kwargs)
         return account
 
@@ -1405,7 +1502,8 @@ class AccountService(BaseService):
             distribution.bind_superior(account.id, inviter.id, source="register")
 
     def prepare_register(self, email: str, password: str, username: str = "") -> None:
-        """为未注册邮箱发送注册验证码。"""
+        """为未注册邮箱发送注册验证码（先校验密码强度，避免弱密码白耗验证码）。"""
+        self._ensure_password_strength(password)
         normalized_email, _ = self._ensure_register_account_available(email, username)
         self.email_service.send_register_code(normalized_email)
 
@@ -1418,6 +1516,8 @@ class AccountService(BaseService):
         phone_code: str = "",
     ) -> dict[str, Any]:
         """直接注册（无需邮箱验证码；注册强制手机号开关开启时需手机号+注册验证码）。"""
+        # 密码强度优先校验：避免弱密码走到建号之后才失败，留下半创建账号
+        self._ensure_password_strength(password)
         inviter = self._validate_invite_code(invite_code)
         verified_phone = self.ensure_registration_phone_requirement(phone, phone_code)
         normalized_username = self._validate_username(username)
@@ -1447,6 +1547,8 @@ class AccountService(BaseService):
         phone_code: str = "",
     ) -> dict[str, Any]:
         """校验注册验证码后创建账号并直接登录（注册强制手机号开关开启时需手机号+注册验证码）。"""
+        # 密码强度优先校验：不消耗验证码，也不留下半创建账号
+        self._ensure_password_strength(password)
         inviter = self._validate_invite_code(invite_code)
         verified_phone = self.ensure_registration_phone_requirement(phone, phone_code)
         normalized_email, normalized_username = self._ensure_register_account_available(email, username)
@@ -1470,8 +1572,22 @@ class AccountService(BaseService):
         return self.begin_login(account)
 
     def password_login(self, identifier: str, password: str) -> dict[str, Any]:
-        """根据传递的账号标识和密码登录账号"""
-        normalized_identifier = (identifier or "").strip()
+        """根据传递的账号标识和密码登录账号（含防暴力破解锁定）。"""
+        normalized_identifier = self._ensure_no_control_chars(
+            (identifier or "").strip(), field="identifier", label="登录账号"
+        )
+        client_ip = self._resolve_client_ip()
+
+        # 1.先查锁：锁定期间即使密码正确也拒绝，并返回明确剩余时间
+        lock_remaining = self._login_lock_remaining_seconds(normalized_identifier, client_ip)
+        if lock_remaining > 0:
+            minutes = max(1, (lock_remaining + 59) // 60)
+            raise FailException(
+                f"登录失败次数过多，请{minutes}分钟后再试",
+                {"retry_after": lock_remaining},
+                reason_code="LOGIN_LOCKED",
+            )
+
         account = self.get_account_by_identifier(normalized_identifier)
         if not account and self.PHONE_PATTERN.fullmatch(self.normalize_phone(normalized_identifier)):
             from internal.service.auth_switch_service import get_auth_switches
@@ -1480,13 +1596,20 @@ class AccountService(BaseService):
                 account = self.get_account_by_phone(normalized_identifier)
         if not account:
             compare_password(password, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAA")
-            raise FailException("账号不存在", reason_code="ACCOUNT_NOT_FOUND")
+            # 账号不存在也计数：按 identifier 维度累计，防止枚举探测
+            self._fail_login(
+                normalized_identifier, client_ip,
+                message="账号不存在", reason_code="ACCOUNT_NOT_FOUND",
+            )
 
         self._ensure_account_enabled(account)
 
         if not account.is_password_set:
             compare_password(password, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAA")
-            raise FailException("账号不存在", reason_code="ACCOUNT_NOT_FOUND")
+            self._fail_login(
+                normalized_identifier, client_ip,
+                message="账号不存在", reason_code="ACCOUNT_NOT_FOUND",
+            )
 
         # 2.校验账号密码是否正确（按哈希版本选择迭代次数，兼容存量 10k 迭代哈希）
         if not compare_password(
@@ -1497,13 +1620,18 @@ class AccountService(BaseService):
                 getattr(account, "password_version", 1)
             ),
         ):
-            raise FailException("密码错误", reason_code="INVALID_PASSWORD")
+            self._fail_login(
+                normalized_identifier, client_ip,
+                message="密码错误", reason_code="INVALID_PASSWORD",
+            )
+
+        # 2.1 登录成功后清除失败计数与临时锁
+        self._clear_login_failure(normalized_identifier, client_ip)
+
+        # 2.2 登录成功后透明升级旧参数密码哈希（不吊销现有会话）
         self._rehash_account_password_if_outdated(account, password)
 
-        # 2.1 登录成功后透明升级旧参数密码哈希
-        self._rehash_if_outdated(account, password)
-
-        # 2.2 密码校验通过即证明持有该登录标识，顺带写入对应验证态（写入失败不阻断登录）
+        # 2.3 密码校验通过即证明持有该登录标识，顺带写入对应验证态（写入失败不阻断登录）
         now = self._now()
         try:
             account_phone = self.normalize_phone(getattr(account, "phone", "") or "")
@@ -1538,9 +1666,10 @@ class AccountService(BaseService):
         return self.begin_login(account)
 
     def _verify_phone_code(self, phone: str, code: str) -> None:
-        self.email_service.verify_code(
+        if not self.email_service.verify_code(
             "", code, scene=self.email_service.PHONE_LOGIN_SCENE, contact=phone
-        )
+        ):
+            raise FailException("验证码错误或已过期")
 
     def send_bind_phone_code(self, account: Account, *, phone: str) -> str:
         """向待绑定手机号发送绑定验证码。"""
@@ -1557,26 +1686,40 @@ class AccountService(BaseService):
         return self.email_service.send_code(self.email_service.PHONE_BIND_SCENE, phone=normalized_phone)
 
     def bind_phone(self, account: Account, *, phone: str, code: str) -> None:
-        """校验验证码后为当前账号绑定手机号。"""
+        """校验通道开关、手机号格式/占用与验证码后，为当前账号绑定手机号。"""
+        from internal.service.auth_switch_service import get_auth_switches
+
+        if not get_auth_switches()["AUTH_PHONE_ENABLED"]:
+            raise FailException("手机号通道未开启，请联系管理员")
         normalized_phone = self.normalize_phone(phone)
-        self.email_service.verify_code(
-            "", code, scene=self.email_service.PHONE_BIND_SCENE, contact=normalized_phone
-        )
+        if not self.is_valid_phone(normalized_phone):
+            message = "手机号格式不正确"
+            raise ValidateErrorException(message, {"phone": [message]})
         existing_account = self.get_account_by_phone(normalized_phone)
         if existing_account and str(existing_account.id) != str(account.id):
             raise FailException("该手机号已绑定其他账户")
+        # 验证码一次性消费：verify_code 成功后立即删除 Redis 中的 code
+        if not self.email_service.verify_code(
+            "", str(code or "").strip(), scene=self.email_service.PHONE_BIND_SCENE, contact=normalized_phone
+        ):
+            raise FailException("验证码错误或已过期")
         self.update(account, phone=normalized_phone, phone_verified_at=self._now())
 
     def unbind_phone(self, account: Account, *, code: str) -> None:
-        """校验验证码后解绑当前账号手机号。"""
+        """校验通道开关与验证码后解绑当前账号手机号。"""
+        from internal.service.auth_switch_service import get_auth_switches
+
+        if not get_auth_switches()["AUTH_PHONE_ENABLED"]:
+            raise FailException("手机号通道未开启，请联系管理员")
         current_phone = self.normalize_phone(getattr(account, "phone", "") or "")
         if not current_phone:
             raise FailException("当前未绑定手机号")
-        self.email_service.verify_code(
-            "", code, scene=self.email_service.PHONE_BIND_SCENE, contact=current_phone
-        )
         if not getattr(account, "email", "") and not account.is_password_set:
             raise FailException("请先设置邮箱或密码再解绑手机号")
+        if not self.email_service.verify_code(
+            "", str(code or "").strip(), scene=self.email_service.PHONE_BIND_SCENE, contact=current_phone
+        ):
+            raise FailException("验证码错误或已过期")
         self.update(account, phone="", phone_verified_at=None)
 
     def send_verify_email_code(self, account: Account) -> str:
@@ -1593,15 +1736,20 @@ class AccountService(BaseService):
         )
 
     def verify_email(self, account: Account, *, code: str) -> None:
-        """校验验证码后将当前账号邮箱标记为已验证。"""
+        """校验通道开关与验证码后，将当前账号邮箱标记为已验证。"""
+        from internal.service.auth_switch_service import get_auth_switches
+
+        if not get_auth_switches()["AUTH_EMAIL_ENABLED"]:
+            raise FailException("邮箱通道未开启，请联系管理员")
         if not getattr(account, "email", ""):
             raise FailException("尚未填写邮箱，请先在安全设置中绑定邮箱")
-        self.email_service.verify_code(
+        if not self.email_service.verify_code(
             "",
-            code,
+            str(code or "").strip(),
             scene=self.email_service.EMAIL_VERIFY_SCENE,
             contact=self._normalize_email(account.email),
-        )
+        ):
+            raise FailException("验证码错误或已过期")
         self.update(account, email_verified_at=self._now())
 
     def phone_code_login(self, phone: str, code: str) -> dict[str, Any]:
@@ -1676,19 +1824,26 @@ class AccountService(BaseService):
 
         if not get_auth_switches()["AUTH_PHONE_ENABLED"]:
             raise FailException("手机号通道未开启")
+        normalized_phone = self.normalize_phone(phone)
+        if not self.is_valid_phone(normalized_phone):
+            message = "手机号格式不正确"
+            raise ValidateErrorException(message, {"phone": [message]})
+        # 密码强度先校验：不消耗验证码
+        if password:
+            self._ensure_password_strength(password)
         if not self.email_service.verify_code(
-            "", code, scene=self.email_service.PHONE_REGISTER_SCENE, contact=phone
+            "", code, scene=self.email_service.PHONE_REGISTER_SCENE, contact=normalized_phone
         ):
             raise FailException("验证码错误或已过期")
-        if self.get_account_by_phone(phone):
+        if self.get_account_by_phone(normalized_phone):
             raise FailException("该手机号已注册，请直接登录")
         normalized_username = self._validate_username(username)
-        auto_username = normalized_username or f"user_{phone[-4:]}_{uuid4().hex[:6]}"
+        auto_username = normalized_username or f"user_{normalized_phone[-4:]}_{uuid4().hex[:6]}"
         account = Account(
             username=auto_username,
             name=auto_username,
             email="",
-            phone=self.normalize_phone(phone),
+            phone=normalized_phone,
             phone_verified_at=self._now(),
         )
         if password:
@@ -1709,7 +1864,8 @@ class AccountService(BaseService):
         self.email_service.send_verification_code(normalized_email)
 
     def reset_password(self, email: str, code: str, new_password: str) -> None:
-        """重置密码"""
+        """重置密码（先校验密码强度，避免弱密码白耗验证码）"""
+        self._ensure_password_strength(new_password)
         normalized_email = self._normalize_email(email)
         # 1.验证验证码
         if not self.email_service.verify_code(normalized_email, code):

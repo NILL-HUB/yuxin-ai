@@ -2,6 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from uuid import uuid4
 
 from app.http import account_auth_routes
 from app.http import asgi_app
@@ -966,3 +967,173 @@ class TestAccountSettingRoutes:
         assert resp.status_code == 200
         assert payload["data"]["token"] == "tok-1"
         assert calls == [("verify", "123456")]
+
+
+class TestAccountHardeningRoutes:
+    """账号认证 P0/P1 加固：参数校验 400、字段级校验 400、隐私时间契约、登出吊销当前会话。"""
+
+    def _setup(self, monkeypatch, service=None, account=None, setting_service=None):
+        from internal.service.account_service import AccountService as _AccountService
+        from internal.service.account_setting_service import AccountSettingService as _AccountSettingService
+
+        account = account or SimpleNamespace(id="account-1")
+
+        async def _resolve_account():
+            return account, None
+
+        def _get_service(cls):
+            if cls is _AccountService:
+                return service
+            if cls is _AccountSettingService:
+                return setting_service
+            raise AssertionError(f"unexpected service {cls}")
+
+        monkeypatch.setattr(account_auth_routes, "_resolve_account", _resolve_account)
+        monkeypatch.setattr(account_auth_routes, "_get_service", _get_service)
+        return account
+
+    def _run(self, method, path, body=None):
+        async def _go():
+            async with asgi_app.quart_app.test_client() as client:
+                if method == "GET":
+                    resp = await client.get(path)
+                else:
+                    resp = await client.post(path, json=body or {})
+                return resp, await resp.json
+
+        return asyncio.run(_go())
+
+    def test_sessions_should_reject_invalid_session_id_with_400(self, monkeypatch):
+        def _boom(*_args, **_kwargs):
+            raise AssertionError("非法 UUID 不得进入 service")
+
+        self._setup(monkeypatch, SimpleNamespace(get_account_sessions=_boom))
+
+        resp, payload = self._run("GET", "/account/sessions?session_id=not-a-uuid")
+
+        assert resp.status_code == 400
+        assert payload["code"] == "invalid_param"
+        assert "session_id" in payload["data"]
+
+    def test_login_history_should_reject_invalid_session_id_with_400(self, monkeypatch):
+        def _boom(*_args, **_kwargs):
+            raise AssertionError("非法 UUID 不得进入 service")
+
+        self._setup(monkeypatch, SimpleNamespace(get_account_login_history=_boom))
+
+        resp, payload = self._run("GET", "/account/login-history?session_id=not-a-uuid")
+
+        assert resp.status_code == 400
+        assert payload["code"] == "invalid_param"
+
+    def test_revoke_others_should_reject_invalid_session_id_with_400(self, monkeypatch):
+        def _boom(*_args, **_kwargs):
+            raise AssertionError("非法 UUID 不得进入 service")
+
+        self._setup(monkeypatch, SimpleNamespace(revoke_other_account_sessions=_boom))
+
+        resp, payload = self._run("POST", "/account/sessions/revoke-others?session_id=not-a-uuid")
+
+        assert resp.status_code == 400
+        assert payload["code"] == "invalid_param"
+
+    def test_revoke_session_should_reject_invalid_current_session_id_with_400(self, monkeypatch):
+        def _boom(*_args, **_kwargs):
+            raise AssertionError("非法 UUID 不得进入 service")
+
+        self._setup(monkeypatch, SimpleNamespace(revoke_account_session=_boom))
+
+        resp, payload = self._run(
+            "POST", f"/account/sessions/{uuid4()}/revoke?session_id=not-a-uuid"
+        )
+
+        assert resp.status_code == 400
+        assert payload["code"] == "invalid_param"
+
+    def test_password_change_should_return_400_field_error(self, monkeypatch):
+        from internal.exception import ValidateErrorException
+
+        def _change_password(*_args, **_kwargs):
+            raise ValidateErrorException("密码太弱", {"new_password": ["密码太弱"]})
+
+        self._setup(monkeypatch, SimpleNamespace(change_password=_change_password))
+
+        resp, payload = self._run(
+            "POST", "/account/password", {"current_password": "Qa123456", "new_password": "123"}
+        )
+
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+        assert payload["data"] == {"new_password": ["密码太弱"]}
+
+    def test_update_name_should_return_400_field_error(self, monkeypatch):
+        from internal.exception import ValidateErrorException
+
+        def _update_account(*_args, **_kwargs):
+            raise ValidateErrorException("账号名称过长", {"name": ["账号名称过长"]})
+
+        self._setup(monkeypatch, SimpleNamespace(update_account=_update_account))
+
+        resp, payload = self._run("POST", "/account/name", {"name": "a" * 300})
+
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+        assert payload["data"] == {"name": ["账号名称过长"]}
+
+    def test_update_avatar_should_allow_empty_string_to_clear(self, monkeypatch):
+        calls = []
+
+        def _update_account(account, **kwargs):
+            calls.append(kwargs)
+            return account
+
+        self._setup(monkeypatch, SimpleNamespace(update_account=_update_account))
+
+        resp, payload = self._run("POST", "/account/avatar", {"avatar": ""})
+
+        assert resp.status_code == 200
+        assert payload["code"] == "success"
+        assert calls == [{"avatar": ""}]
+
+    def test_privacy_status_should_keep_none_timestamps(self, monkeypatch):
+        self._setup(
+            monkeypatch,
+            setting_service=SimpleNamespace(
+                privacy_status=lambda account: {"enabled": False, "pin_set_at": None, "locked_until": None}
+            ),
+        )
+
+        resp, payload = self._run("GET", "/account/privacy")
+
+        assert resp.status_code == 200
+        assert payload["data"]["pin_set_at"] is None
+        assert payload["data"]["locked_until"] is None
+
+    def test_logout_should_revoke_current_token_session(self, monkeypatch):
+        session_id = uuid4()
+        revoked = []
+        account = SimpleNamespace(id="account-1")
+        service = SimpleNamespace(
+            revoke_account_session=lambda target, sid, **kwargs: revoked.append((target, sid, kwargs))
+        )
+        self._setup(monkeypatch, service, account=account)
+        monkeypatch.setattr(
+            account_auth_routes.JwtService,
+            "parse_token",
+            staticmethod(lambda _token: {"sub": "account-1", "jti": str(session_id)}),
+        )
+
+        async def _go():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    "/auth/logout", headers={"Authorization": "Bearer fake-token"}
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_go())
+
+        assert resp.status_code == 200
+        assert payload["code"] == "success"
+        assert revoked == [
+            (account, session_id, {"current_session_id": session_id, "allow_current": True})
+        ]

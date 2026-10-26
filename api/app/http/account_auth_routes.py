@@ -13,19 +13,69 @@ from app.http.support import (
     _resolve_account,
     _to_thread,
 )
+from internal.exception import NotFoundException, ValidateErrorException
 from internal.service.account_service import AccountService
 from internal.service.account_setting_service import AccountSettingService
+from internal.service.jwt_service import JwtService
 from internal.lib.helper import datetime_to_timestamp
 
 _registered = False
 
 
 def _privacy_status_payload(status: dict) -> dict:
+    def _optional_timestamp(value):
+        # 契约：未设置/未锁定必须是 null（前端模型为 number|null），不能把 None 转成 0
+        return None if value is None else datetime_to_timestamp(value)
+
     return {
         "enabled": bool(status.get("enabled", False)),
-        "pin_set_at": datetime_to_timestamp(status.get("pin_set_at")),
-        "locked_until": datetime_to_timestamp(status.get("locked_until")),
+        "pin_set_at": _optional_timestamp(status.get("pin_set_at")),
+        "locked_until": _optional_timestamp(status.get("locked_until")),
     }
+
+
+def _validation_error_response(error: ValidateErrorException) -> Response:
+    """把服务层字段级校验错误映射为 HTTP 400 + validate_error。"""
+    return _json_resp(
+        code="validate_error",
+        message=error.message,
+        data=error.data if isinstance(error.data, dict) else {},
+        status=400,
+    )
+
+
+def _optional_uuid_arg(name: str):
+    """解析可选 UUID query 参数；非法值返回 400 invalid_param 响应。"""
+    raw = (request.args.get(name) or "").strip()
+    if not raw:
+        return None, None
+    try:
+        return UUID(str(raw)), None
+    except (ValueError, TypeError, AttributeError):
+        message = f"{name} 参数格式非法"
+        return None, _json_resp(
+            code="invalid_param",
+            message=message,
+            data={name: [message]},
+            status=400,
+        )
+
+
+def _current_session_id_from_token() -> UUID | None:
+    """从 Authorization Bearer token 中解析当前会话 id（jti）；解析失败返回 None。"""
+    auth_header = request.headers.get("Authorization") or ""
+    if not auth_header.lower().startswith("bearer "):
+        return None
+    try:
+        payload = JwtService.parse_token(auth_header[7:].strip())
+    except Exception:
+        return None
+    if payload.get("realm") == "admin":
+        return None
+    try:
+        return UUID(str(payload.get("jti")))
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 def _get_service(cls):
@@ -113,12 +163,15 @@ def register_routes(quart_app):
         if not current_password or not new_password:
             return _err("invalid_param", "当前密码与新密码不能为空", 400)
 
-        await _to_thread(
-            _get_service(AccountService).change_password,
-            account,
-            current_password,
-            new_password,
-        )
+        try:
+            await _to_thread(
+                _get_service(AccountService).change_password,
+                account,
+                current_password,
+                new_password,
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok_msg("更新账号密码成功")
 
     @quart_app.post("/account/sms-notify")
@@ -149,26 +202,26 @@ def register_routes(quart_app):
             return err
 
         payload = await request.get_json(force=True) or {}
-        name = str(payload.get("name") or "").strip()
-        if not name:
-            return _err("invalid_param", "账号名称不能为空", 400)
-
-        await _to_thread(_get_service(AccountService).update_account, account, name=name)
+        name = str(payload.get("name") or "")
+        try:
+            await _to_thread(_get_service(AccountService).update_account, account, name=name)
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok_msg("更新账号名称成功")
 
     @quart_app.post("/account/avatar")
     async def async_update_avatar() -> Response:
-        """async 更新账号头像。"""
+        """async 更新账号头像（avatar 为空串表示清空头像）。"""
         account, err = await _resolve_account()
         if err is not None:
             return err
 
         payload = await request.get_json(force=True) or {}
         avatar = str(payload.get("avatar") or "")
-        if not avatar:
-            return _err("invalid_param", "头像地址不能为空", 400)
-
-        await _to_thread(_get_service(AccountService).update_account, account, avatar=avatar)
+        try:
+            await _to_thread(_get_service(AccountService).update_account, account, avatar=avatar)
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok_msg("更新账号头像成功")
 
     @quart_app.post("/account/theme")
@@ -343,8 +396,9 @@ def register_routes(quart_app):
 
         from internal.schema.account_schema import GetAccountSessionsResp
 
-        raw_session_id = request.args.get("session_id") or None
-        current_session_id = UUID(str(raw_session_id)) if raw_session_id else None
+        current_session_id, invalid = _optional_uuid_arg("session_id")
+        if invalid is not None:
+            return invalid
         sessions = await _to_thread(
             _get_service(AccountService).get_account_sessions,
             account,
@@ -369,8 +423,9 @@ def register_routes(quart_app):
 
         from internal.schema.account_schema import GetAccountLoginHistoryResp
 
-        raw_session_id = request.args.get("session_id") or None
-        current_session_id = UUID(str(raw_session_id)) if raw_session_id else None
+        current_session_id, invalid = _optional_uuid_arg("session_id")
+        if invalid is not None:
+            return invalid
 
         history = await _to_thread(
             _get_service(AccountService).get_account_login_history,
@@ -390,8 +445,9 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        raw_session_id = request.args.get("session_id") or None
-        current_session_id = UUID(str(raw_session_id)) if raw_session_id else None
+        current_session_id, invalid = _optional_uuid_arg("session_id")
+        if invalid is not None:
+            return invalid
         await _to_thread(
             _get_service(AccountService).revoke_other_account_sessions,
             account,
@@ -406,8 +462,9 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        raw_session_id = request.args.get("session_id") or None
-        current_session_id = UUID(str(raw_session_id)) if raw_session_id else None
+        current_session_id, invalid = _optional_uuid_arg("session_id")
+        if invalid is not None:
+            return invalid
         await _to_thread(
             _get_service(AccountService).revoke_account_session,
             account,
@@ -558,9 +615,12 @@ def register_routes(quart_app):
                 data={"identifier": ["账号与密码不能为空"]},
                 status=400,
             )
-        credential = await _to_thread(
-            _get_service(AccountService).password_login, identifier, password
-        )
+        try:
+            credential = await _to_thread(
+                _get_service(AccountService).password_login, identifier, password
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok(PasswordLoginResp().dump(credential))
 
     @quart_app.post("/auth/register/prepare")
@@ -576,12 +636,15 @@ def register_routes(quart_app):
                 data={"email": ["邮箱与密码不能为空"]},
                 status=400,
             )
-        await _to_thread(
-            _get_service(AccountService).prepare_register,
-            email,
-            password,
-            username=str(payload.get("username") or "").strip() or None,
-        )
+        try:
+            await _to_thread(
+                _get_service(AccountService).prepare_register,
+                email,
+                password,
+                username=str(payload.get("username") or "").strip() or None,
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok_msg("验证码已发送到您的邮箱,请查收")
 
     @quart_app.post("/auth/register/direct")
@@ -599,14 +662,17 @@ def register_routes(quart_app):
                 data={"username": ["用户名与密码不能为空"]},
                 status=400,
             )
-        credential = await _to_thread(
-            _get_service(AccountService).direct_register,
-            username,
-            password,
-            str(payload.get("invite_code") or "").strip(),
-            phone=str(payload.get("phone") or "").strip(),
-            phone_code=str(payload.get("phone_code") or "").strip(),
-        )
+        try:
+            credential = await _to_thread(
+                _get_service(AccountService).direct_register,
+                username,
+                password,
+                str(payload.get("invite_code") or "").strip(),
+                phone=str(payload.get("phone") or "").strip(),
+                phone_code=str(payload.get("phone_code") or "").strip(),
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok(PasswordLoginResp().dump(credential))
 
     @quart_app.post("/auth/register/verify")
@@ -625,16 +691,19 @@ def register_routes(quart_app):
                 data={"email": ["邮箱/密码/验证码不能为空"]},
                 status=400,
             )
-        credential = await _to_thread(
-            _get_service(AccountService).register_by_email_code,
-            email,
-            password,
-            code,
-            str(payload.get("username") or "").strip() or None,
-            str(payload.get("invite_code") or "").strip(),
-            phone=str(payload.get("phone") or "").strip(),
-            phone_code=str(payload.get("phone_code") or "").strip(),
-        )
+        try:
+            credential = await _to_thread(
+                _get_service(AccountService).register_by_email_code,
+                email,
+                password,
+                code,
+                str(payload.get("username") or "").strip() or None,
+                str(payload.get("invite_code") or "").strip(),
+                phone=str(payload.get("phone") or "").strip(),
+                phone_code=str(payload.get("phone_code") or "").strip(),
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok(PasswordLoginResp().dump(credential))
 
     @quart_app.get("/auth/register/invite-info")
@@ -649,23 +718,35 @@ def register_routes(quart_app):
 
     @quart_app.post("/auth/logout")
     async def async_auth_logout() -> Response:
-        """async 退出登录。"""
-        raw_session_id = request.args.get("session_id") or ""
+        """async 退出登录。
+
+        会话吊销优先级：query `session_id`（旧前端显式传参）> 当前 Bearer token 的 jti。
+        无凭证/凭证已失效时保持幂等成功，不改变既有前端契约。
+        """
+        # 登出对历史契约保持宽容：非法 session_id 视为未提供，继续按 token 吊销
+        session_id = None
+        raw_session_id = (request.args.get("session_id") or "").strip()
         if raw_session_id:
-            account, err = await _resolve_account()
-            if err is not None:
-                return err
             try:
                 session_id = UUID(str(raw_session_id))
             except (ValueError, TypeError):
-                return _ok_msg("退出登陆成功")
-            await _to_thread(
-                _get_service(AccountService).revoke_account_session,
-                account,
-                session_id,
-                current_session_id=session_id,
-                allow_current=True,
-            )
+                session_id = None
+
+        account, err = await _resolve_account()
+        if err is None and account is not None:
+            target_session_id = session_id or _current_session_id_from_token()
+            if target_session_id is not None:
+                try:
+                    await _to_thread(
+                        _get_service(AccountService).revoke_account_session,
+                        account,
+                        target_session_id,
+                        current_session_id=target_session_id,
+                        allow_current=True,
+                    )
+                except NotFoundException:
+                    # 会话已不存在/已吊销：登出保持幂等
+                    pass
         return _ok_msg("退出登陆成功")
 
     @quart_app.post("/auth/send-reset-code")
@@ -697,9 +778,12 @@ def register_routes(quart_app):
                 data={"email": ["邮箱/验证码/新密码不能为空"]},
                 status=400,
             )
-        await _to_thread(
-            _get_service(AccountService).reset_password, email, code, new_password
-        )
+        try:
+            await _to_thread(
+                _get_service(AccountService).reset_password, email, code, new_password
+            )
+        except ValidateErrorException as exc:
+            return _validation_error_response(exc)
         return _ok_msg("密码重置成功,请使用新密码登录")
 
     @quart_app.post("/auth/login-challenge/verify")

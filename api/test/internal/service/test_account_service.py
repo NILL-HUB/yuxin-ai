@@ -100,9 +100,13 @@ class _RedisStub:
         self.setex_calls = []
         self.delete_calls = []
         self.values = {}
+        self.ttl_values = {}
 
     def exists(self, key):
         return 1 if key in self.exists_keys else 0
+
+    def ttl(self, key):
+        return self.ttl_values.get(key, -1)
 
     def incr(self, key):
         next_value = self.incr_values.get(key, 0) + 1
@@ -133,6 +137,20 @@ class _RedisStub:
 def _new_account_service(**kwargs):
     kwargs.setdefault("email_service", SimpleNamespace())
     return _AccountService(**kwargs)
+
+
+def _enable_auth_switches(monkeypatch, *, phone=True, email=True):
+    """把认证通道开关替换为内存字典，避免单测触库。"""
+    from internal.service import auth_switch_service
+
+    switches = {
+        "AUTH_PHONE_ENABLED": phone,
+        "AUTH_EMAIL_ENABLED": email,
+        "AUTH_LOGIN_CHALLENGE_ENABLED": False,
+        "AUTH_REQUIRE_PHONE_AT_REGISTER": False,
+    }
+    monkeypatch.setattr(auth_switch_service, "get_auth_switches", lambda **kwargs: dict(switches))
+    return switches
 
 
 def _new_api_tool_service(**kwargs):
@@ -272,6 +290,55 @@ class TestAccountService:
         assert created_accounts == [{"email": "tester@example.com", "username": "AtlasUser1", "name": "AtlasUser1"}]
         assert updated_passwords[0][0] == "Abcd_1234."
 
+    def test_prepare_register_should_reject_weak_password_before_sending_code(self):
+        sent = []
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+            email_service=SimpleNamespace(send_register_code=lambda email: sent.append(email)),
+        )
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.prepare_register("tester@example.com", "123")
+
+        assert "new_password" in exc_info.value.data
+        assert sent == []
+
+    def test_register_by_email_code_should_reject_weak_password_before_creating_account(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+            email_service=SimpleNamespace(verify_register_code=lambda email, code: True),
+        )
+        service.distribution_service = SimpleNamespace(
+            is_enabled=lambda: False,
+            ensure_referral_code=lambda _account_id: None,
+            bind_superior=lambda *_args, **_kwargs: None,
+        )
+        monkeypatch.setattr(
+            service,
+            "create_account",
+            lambda **_kwargs: (_ for _ in ()).throw(AssertionError("弱密码不得创建账号")),
+        )
+
+        with pytest.raises(ValidateErrorException):
+            service.register_by_email_code("tester@example.com", "123", "123456")
+
+    def test_direct_register_should_reject_weak_password_before_creating_account(self, monkeypatch):
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        monkeypatch.setattr(
+            service,
+            "create_account",
+            lambda **_kwargs: (_ for _ in ()).throw(AssertionError("弱密码不得创建账号")),
+        )
+
+        with pytest.raises(ValidateErrorException):
+            service.direct_register("AtlasUser1", "123")
+
     def test_password_login_should_accept_username_identifier(self, monkeypatch):
         account = Account(id=uuid4(), username="AtlasUser1", email="tester@example.com", password="hashed", password_salt="salt", status="active")
         service = _new_account_service(
@@ -399,6 +466,72 @@ class TestAccountService:
 
         assert result is account
         assert update_calls == [("NewPass123", account)]
+
+    def test_change_password_should_reject_weak_password(self, monkeypatch):
+        service = self._build_service()
+        account = SimpleNamespace(
+            id=uuid4(),
+            is_password_set=True,
+            password="hashed",
+            password_salt="salt",
+        )
+        monkeypatch.setattr(
+            "internal.service.account_service.compare_password",
+            lambda *_args, **_kwargs: True,
+        )
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.change_password(account, "OldPass123", "123")
+
+        assert "new_password" in exc_info.value.data
+
+    def test_update_password_should_reject_weak_password(self):
+        service = self._build_service()
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.update_password("123", SimpleNamespace(id=uuid4()))
+
+        assert "new_password" in exc_info.value.data
+
+    def test_update_account_should_reject_too_long_name(self):
+        service = self._build_service()
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.update_account(SimpleNamespace(id=uuid4()), name="a" * 300)
+
+        assert "name" in exc_info.value.data
+        assert "255" in str(exc_info.value)
+
+    def test_update_account_should_reject_name_with_control_chars(self):
+        service = self._build_service()
+
+        with pytest.raises(ValidateErrorException):
+            service.update_account(SimpleNamespace(id=uuid4()), name="bad\u0000name")
+
+    def test_update_account_should_allow_empty_avatar_to_clear(self, monkeypatch):
+        service = self._build_service()
+        updates = []
+        monkeypatch.setattr(service, "update", lambda target, **kwargs: updates.append(kwargs) or target)
+
+        service.update_account(SimpleNamespace(id=uuid4()), avatar="")
+
+        assert updates == [{"avatar": ""}]
+
+    def test_update_account_should_reject_non_http_avatar(self):
+        service = self._build_service()
+
+        with pytest.raises(ValidateErrorException):
+            service.update_account(SimpleNamespace(id=uuid4()), avatar="javascript:alert(1)")
+
+    def test_update_account_should_reject_too_long_avatar(self):
+        service = self._build_service()
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.update_account(
+                SimpleNamespace(id=uuid4()), avatar="https://example.com/" + "a" * 3000
+            )
+
+        assert "avatar" in exc_info.value.data
 
     def test_issue_credential_should_create_session_and_embed_jti(self, monkeypatch):
         jwt_payload = {}
@@ -1194,7 +1327,13 @@ class TestAccountService:
         assert result["access_token"] == "jwt-token"
         assert result["expire_at"] == 123
         assert update_calls == [account]
-        assert len(redis_stub.delete_calls) == 0
+        # 登录成功清除失败计数与锁（按 identifier + IP 两个维度）
+        assert set(redis_stub.delete_calls) == {
+            service._login_identifier_fail_key("demo@example.com"),
+            service._login_ip_fail_key("10.0.0.5"),
+            service._login_identifier_lock_key("demo@example.com"),
+            service._login_ip_lock_key("10.0.0.5"),
+        }
 
     def test_password_login_should_return_login_challenge_when_ip_changes(self, monkeypatch):
         redis_stub = _RedisStub()
@@ -1255,7 +1394,8 @@ class TestAccountService:
         assert "masked_email" not in result
         assert email_calls == []
         assert service._login_challenge_key(result["challenge_id"]) in redis_stub.values
-        assert len(redis_stub.delete_calls) == 0
+        # 密码正确（即使进入二次验证）也应清除失败计数，但不得删除挑战本身
+        assert service._login_challenge_key(result["challenge_id"]) not in redis_stub.delete_calls
 
     def test_begin_login_should_reject_admin_bound_account(self, monkeypatch):
         account_id = uuid4()
@@ -1913,18 +2053,18 @@ class TestAccountService:
         with pytest.raises(FailException, match="验证码错误或已过期"):
             service.verify_login_challenge(challenge_id, "000000")
 
-    def test_password_login_should_raise_generic_message_when_failure_reaches_threshold(self, monkeypatch):
+    def test_password_login_should_not_lock_when_failure_count_reaches_max(self, monkeypatch):
         service = self._build_service()
         email = "demo@example.com"
         ip = "10.0.0.9"
         redis_stub = _RedisStub(
             incr_values={
-                service._login_email_fail_key(email): service.MAX_LOGIN_FAILURE_PER_EMAIL - 1,
+                service._login_identifier_fail_key(email): service.MAX_LOGIN_FAILURE_PER_EMAIL - 1,
                 service._login_ip_fail_key(ip): service.MAX_LOGIN_FAILURE_PER_IP - 1,
             }
         )
         monkeypatch.setattr("internal.service.account_service.redis_client", redis_stub)
-        monkeypatch.setattr(service, "get_account_by_email", lambda _email: None)
+        monkeypatch.setattr(service, "get_account_by_identifier", lambda _identifier: None)
 
         app = TestApp(__name__)
         with app.test_request_context("/", environ_base={"REMOTE_ADDR": ip}):
@@ -1932,9 +2072,91 @@ class TestAccountService:
                 service.password_login(email, "pwd")
 
         assert "账号不存在" in str(exc_info.value)
+        # MAX 是允许的最大失败次数：刚达到阈值时不锁，超过才锁
         assert len(redis_stub.setex_calls) == 0
+        # 账号不存在也计数（防枚举）
+        assert redis_stub.incr_values[service._login_identifier_fail_key(email)] == service.MAX_LOGIN_FAILURE_PER_EMAIL
 
-    def test_is_login_locked_should_fallback_to_false_when_redis_unavailable(self, monkeypatch):
+    def test_password_login_should_lock_when_failure_count_exceeds_max(self, monkeypatch):
+        service = self._build_service()
+        email = "demo@example.com"
+        redis_stub = _RedisStub(
+            incr_values={service._login_identifier_fail_key(email): service.MAX_LOGIN_FAILURE_PER_EMAIL}
+        )
+        monkeypatch.setattr("internal.service.account_service.redis_client", redis_stub)
+        monkeypatch.setattr(service, "get_account_by_identifier", lambda _identifier: None)
+
+        app = TestApp(__name__)
+        with app.test_request_context("/", environ_base={"REMOTE_ADDR": "10.0.0.11"}):
+            with pytest.raises(FailException) as exc_info:
+                service.password_login(email, "pwd")
+
+        assert "临时锁定" in str(exc_info.value)
+        assert exc_info.value.data["reason_code"] == "LOGIN_LOCKED"
+        assert len(redis_stub.setex_calls) == 1
+        assert redis_stub.setex_calls[0][0] == service._login_identifier_lock_key(email)
+
+    def test_password_login_should_reject_when_identifier_locked(self, monkeypatch):
+        service = self._build_service()
+        email = "demo@example.com"
+        ip = "10.0.0.12"
+        lock_key = service._login_identifier_lock_key(email)
+        redis_stub = _RedisStub(exists_keys={lock_key})
+        redis_stub.ttl_values[lock_key] = 125
+        monkeypatch.setattr("internal.service.account_service.redis_client", redis_stub)
+        monkeypatch.setattr(
+            service,
+            "get_account_by_identifier",
+            lambda _identifier: (_ for _ in ()).throw(AssertionError("锁定后不应查询账号")),
+        )
+
+        app = TestApp(__name__)
+        with app.test_request_context("/", environ_base={"REMOTE_ADDR": ip}):
+            with pytest.raises(FailException) as exc_info:
+                service.password_login(email, "Qa123456")
+
+        assert "登录失败次数过多" in str(exc_info.value)
+        assert exc_info.value.data["reason_code"] == "LOGIN_LOCKED"
+        assert exc_info.value.data["retry_after"] == 125
+
+    def test_password_login_should_reject_control_chars(self, monkeypatch):
+        service = self._build_service()
+        monkeypatch.setattr(
+            service,
+            "get_account_by_identifier",
+            lambda _identifier: (_ for _ in ()).throw(AssertionError("非法标识不应查询账号")),
+        )
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.password_login("qa\u0000user", "Qa123456")
+
+        assert "控制字符" in str(exc_info.value)
+        assert "identifier" in exc_info.value.data
+
+    def test_password_login_should_clear_failures_on_success(self, monkeypatch):
+        service = self._build_service()
+        account = SimpleNamespace(
+            id=uuid4(),
+            password="hashed",
+            password_salt="salt",
+            is_password_set=True,
+            password_version=2,
+        )
+        redis_stub = _RedisStub()
+        monkeypatch.setattr("internal.service.account_service.redis_client", redis_stub)
+        monkeypatch.setattr(service, "get_account_by_identifier", lambda _identifier: account)
+        monkeypatch.setattr("internal.service.account_service.compare_password", lambda *_a, **_k: True)
+        monkeypatch.setattr(service, "begin_login", lambda target: {"access_token": "jwt"})
+
+        app = TestApp(__name__)
+        with app.test_request_context("/", environ_base={"REMOTE_ADDR": "10.0.0.13"}):
+            result = service.password_login("demo@example.com", "Qa123456")
+
+        assert result == {"access_token": "jwt"}
+        assert service._login_identifier_fail_key("demo@example.com") in redis_stub.delete_calls
+        assert service._login_ip_fail_key("10.0.0.13") in redis_stub.delete_calls
+
+    def test_login_lock_remaining_seconds_should_fallback_to_zero_when_redis_unavailable(self, monkeypatch):
         class _BrokenRedis:
             @staticmethod
             def exists(_key):
@@ -1943,7 +2165,7 @@ class TestAccountService:
         service = self._build_service()
         monkeypatch.setattr("internal.service.account_service.redis_client", _BrokenRedis())
 
-        assert service._is_login_locked("demo@example.com", "10.0.0.1") is False
+        assert service._login_lock_remaining_seconds("demo@example.com", "10.0.0.1") == 0
 
     def test_record_login_failure_should_fallback_to_false_when_redis_unavailable(self, monkeypatch):
         class _BrokenRedis:
@@ -1974,7 +2196,7 @@ class TestAccountService:
         ip = "10.0.0.10"
         redis_stub = _RedisStub(
             incr_values={
-                service._login_email_fail_key(email): service.MAX_LOGIN_FAILURE_PER_EMAIL - 1,
+                service._login_identifier_fail_key(email): service.MAX_LOGIN_FAILURE_PER_EMAIL - 1,
             }
         )
         monkeypatch.setattr("internal.service.account_service.redis_client", redis_stub)
@@ -2152,7 +2374,7 @@ class TestAccountService:
         )
 
         with pytest.raises(FailException):
-            service.reset_password("demo@example.com", "123456", "new-pass")
+            service.reset_password("demo@example.com", "123456", "NewPass123")
 
     def test_reset_password_should_raise_when_account_missing(self):
         service = _new_account_service(
@@ -2166,7 +2388,7 @@ class TestAccountService:
         service.get_account_by_email = lambda _email: None
 
         with pytest.raises(FailException):
-            service.reset_password("demo@example.com", "123456", "new-pass")
+            service.reset_password("demo@example.com", "123456", "NewPass123")
 
     def test_reset_password_should_update_password_when_code_valid(self, monkeypatch):
         account = SimpleNamespace(id=uuid4())
@@ -2186,9 +2408,9 @@ class TestAccountService:
             lambda password, target_account: update_password_calls.append((password, target_account)),
         )
 
-        service.reset_password("demo@example.com", "123456", "new-pass")
+        service.reset_password("demo@example.com", "123456", "NewPass123")
 
-        assert update_password_calls == [("new-pass", account)]
+        assert update_password_calls == [("NewPass123", account)]
 
     def test_login_methods_should_read_auth_switches(self, monkeypatch):
         from internal.service import auth_switch_service
@@ -2299,6 +2521,26 @@ class TestAccountService:
         )
         with pytest.raises(FailException, match="手机号通道未开启"):
             service.phone_code_login("13800138000", "123456")
+
+    def test_phone_code_login_should_reject_invalid_code(self, monkeypatch):
+        """回归 P0：_verify_phone_code 忽略 verify_code 返回值时任意验证码可登录。"""
+        _enable_auth_switches(monkeypatch)
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+            email_service=SimpleNamespace(
+                PHONE_LOGIN_SCENE="phone_login",
+                verify_code=lambda email, code, scene="", contact=None: False,
+            ),
+        )
+        monkeypatch.setattr(
+            service,
+            "get_account_by_phone",
+            lambda _phone: (_ for _ in ()).throw(AssertionError("验证码错误不得查询/登录账号")),
+        )
+
+        with pytest.raises(FailException, match="验证码错误或已过期"):
+            service.phone_code_login("13800138000", "000000")
 
     def test_email_code_login_should_verify_and_issue_credential(self, monkeypatch):
         from internal.service import auth_switch_service
@@ -2600,6 +2842,7 @@ class TestSendBindPhoneCode:
 
 class TestBindPhone:
     def test_bind_phone_should_update_phone_when_code_valid(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         account = SimpleNamespace(id=uuid4())
         verify_calls = []
         service = _new_account_service(
@@ -2623,6 +2866,7 @@ class TestBindPhone:
         assert update_calls[0]["phone_verified_at"] is not None
 
     def test_bind_phone_should_raise_when_code_invalid(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         account = SimpleNamespace(id=uuid4())
         service = _new_account_service(
             db=SimpleNamespace(session=SimpleNamespace()),
@@ -2634,11 +2878,58 @@ class TestBindPhone:
                 ),
             ),
         )
+        monkeypatch.setattr(service, "get_account_by_phone", lambda phone: None)
 
         with pytest.raises(FailException, match="验证码错误或已过期"):
             service.bind_phone(account, phone="13800138000", code="000000")
 
+    def test_bind_phone_should_raise_when_verify_returns_false(self, monkeypatch):
+        """回归 P0：verify_code 返回 False 时必须失败（旧实现忽略返回值）。"""
+        _enable_auth_switches(monkeypatch)
+        account = SimpleNamespace(id=uuid4())
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+            email_service=SimpleNamespace(
+                PHONE_BIND_SCENE="phone_bind",
+                verify_code=lambda email, code, scene="", contact=None: False,
+            ),
+        )
+        monkeypatch.setattr(service, "get_account_by_phone", lambda phone: None)
+        monkeypatch.setattr(
+            service,
+            "update",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("验证码错误时不得写入手机号")),
+        )
+
+        with pytest.raises(FailException, match="验证码错误或已过期"):
+            service.bind_phone(account, phone="13800138000", code="000000")
+
+    def test_bind_phone_should_raise_when_channel_disabled(self, monkeypatch):
+        _enable_auth_switches(monkeypatch, phone=False)
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+
+        with pytest.raises(FailException, match="手机号通道未开启"):
+            service.bind_phone(SimpleNamespace(id=uuid4()), phone="13800138000", code="123456")
+
+    def test_bind_phone_should_raise_when_phone_invalid(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            service.bind_phone(SimpleNamespace(id=uuid4()), phone="12345", code="123456")
+
+        assert "phone" in exc_info.value.data
+        assert "手机号格式不正确" in str(exc_info.value)
+
     def test_bind_phone_should_raise_when_phone_bound_by_other(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         account = SimpleNamespace(id=uuid4())
         service = _new_account_service(
             db=SimpleNamespace(session=SimpleNamespace()),
@@ -2660,6 +2951,7 @@ class TestBindPhone:
 
 class TestUnbindPhone:
     def test_unbind_phone_should_raise_when_no_phone(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         service = _new_account_service(
             db=SimpleNamespace(session=SimpleNamespace()),
             jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
@@ -2669,7 +2961,19 @@ class TestUnbindPhone:
         with pytest.raises(FailException, match="当前未绑定手机号"):
             service.unbind_phone(account, code="123456")
 
+    def test_unbind_phone_should_raise_when_channel_disabled(self, monkeypatch):
+        _enable_auth_switches(monkeypatch, phone=False)
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+        account = SimpleNamespace(id=uuid4(), phone="13800138000", email="demo@example.com", is_password_set=True)
+
+        with pytest.raises(FailException, match="手机号通道未开启"):
+            service.unbind_phone(account, code="123456")
+
     def test_unbind_phone_should_raise_when_last_channel(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         service = _new_account_service(
             db=SimpleNamespace(session=SimpleNamespace()),
             jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
@@ -2683,7 +2987,24 @@ class TestUnbindPhone:
         with pytest.raises(FailException, match="请先设置邮箱或密码再解绑手机号"):
             service.unbind_phone(account, code="123456")
 
+    def test_unbind_phone_should_raise_when_verify_returns_false(self, monkeypatch):
+        """回归 P0：验证码错误时不得解绑。"""
+        _enable_auth_switches(monkeypatch)
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+            email_service=SimpleNamespace(
+                PHONE_BIND_SCENE="phone_bind",
+                verify_code=lambda email, code, scene="", contact=None: False,
+            ),
+        )
+        account = SimpleNamespace(id=uuid4(), phone="13800138000", email="demo@example.com", is_password_set=True)
+
+        with pytest.raises(FailException, match="验证码错误或已过期"):
+            service.unbind_phone(account, code="000000")
+
     def test_unbind_phone_should_clear_phone_when_code_valid(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         account = SimpleNamespace(id=uuid4(), phone="13800138000", email="demo@example.com", is_password_set=False)
         verify_calls = []
         service = _new_account_service(
@@ -2749,6 +3070,7 @@ class TestSendVerifyEmailCode:
 
 class TestVerifyEmail:
     def test_verify_email_should_update_verified_at_when_code_valid(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         account = SimpleNamespace(id=uuid4(), email="demo@example.com")
         verify_calls = []
         service = _new_account_service(
@@ -2769,7 +3091,39 @@ class TestVerifyEmail:
         assert len(update_calls) == 1
         assert update_calls[0]["email_verified_at"] is not None
 
+    def test_verify_email_should_raise_when_verify_returns_false(self, monkeypatch):
+        """回归 P0：验证码错误时不得置 email_verified。"""
+        _enable_auth_switches(monkeypatch)
+        account = SimpleNamespace(id=uuid4(), email="demo@example.com")
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+            email_service=SimpleNamespace(
+                EMAIL_VERIFY_SCENE="email_verify",
+                verify_code=lambda email, code, scene="", contact=None: False,
+            ),
+        )
+        monkeypatch.setattr(
+            service,
+            "update",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("验证码错误时不得写入验证态")),
+        )
+
+        with pytest.raises(FailException, match="验证码错误或已过期"):
+            service.verify_email(account, code="999999")
+
+    def test_verify_email_should_raise_when_channel_disabled(self, monkeypatch):
+        _enable_auth_switches(monkeypatch, email=False)
+        service = _new_account_service(
+            db=SimpleNamespace(session=SimpleNamespace()),
+            jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
+        )
+
+        with pytest.raises(FailException, match="邮箱通道未开启"):
+            service.verify_email(SimpleNamespace(id=uuid4(), email="demo@example.com"), code="123456")
+
     def test_verify_email_should_raise_when_email_missing(self, monkeypatch):
+        _enable_auth_switches(monkeypatch)
         service = _new_account_service(
             db=SimpleNamespace(session=SimpleNamespace()),
             jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
