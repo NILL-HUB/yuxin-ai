@@ -12,6 +12,12 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+# 知识库名称长度上限：与 knowledge_base.name 的 varchar(255) 严格对齐。
+# 服务层校验以此常量为唯一来源，避免「校验口径与 DB 列宽脱节」导致超长名称
+# 通过校验后在 DB 层截断/报错（P1：300 字符建库直接 500）。
+KNOWLEDGE_BASE_NAME_MAX_LENGTH = 255
+
+
 class KnowledgeBase(Base):
     __tablename__ = "knowledge_base"
     __table_args__ = (

@@ -307,3 +307,95 @@ class TestReassembleDocumentRoute:
 
         assert resp.status_code == 400
         assert "document_id" in payload["message"]
+
+class TestUpdateSegmentRoute:
+    """片段启停/编辑路由：字段契约必须与 UpdateKnowledgeSegmentReq（enabled/content）一致。
+
+    历史 bug：路由构造 is_enabled，服务读 req.enabled → 必 500；且 content 缺省
+    被补成 ""，只切启停会把内容清空。
+    """
+
+    def test_route_registered(self):
+        rules = [r.rule for r in asgi_app.quart_app.url_map.iter_rules()]
+        assert (
+            "/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>"
+            "/segments/<uuid:segment_id>" in rules
+        )
+
+    def test_toggle_enabled_passes_enabled_and_none_content(self, monkeypatch):
+        from internal.service import KnowledgeBaseService
+
+        captured = {}
+
+        class _FakeKb:
+            @staticmethod
+            def update_segment(knowledge_base_id, document_id, segment_id, req, account):
+                captured["enabled"] = req.enabled.data
+                captured["content"] = req.content.data
+
+        _setup(monkeypatch, service=None)
+        monkeypatch.setattr(
+            support, "_get_service",
+            lambda cls: _FakeKb() if cls is KnowledgeBaseService else None,
+        )
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/space/knowledge-bases/{uuid4()}/documents/{uuid4()}/segments/{uuid4()}",
+                    json={"enabled": False},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        assert payload["code"] == "success"
+        assert captured == {"enabled": False, "content": None}
+
+    def test_content_edit_passes_content_and_none_enabled(self, monkeypatch):
+        from internal.service import KnowledgeBaseService
+
+        captured = {}
+
+        class _FakeKb:
+            @staticmethod
+            def update_segment(knowledge_base_id, document_id, segment_id, req, account):
+                captured["enabled"] = req.enabled.data
+                captured["content"] = req.content.data
+
+        _setup(monkeypatch, service=None)
+        monkeypatch.setattr(
+            support, "_get_service",
+            lambda cls: _FakeKb() if cls is KnowledgeBaseService else None,
+        )
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/space/knowledge-bases/{uuid4()}/documents/{uuid4()}/segments/{uuid4()}",
+                    json={"content": "新内容"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        assert payload["code"] == "success"
+        assert captured == {"enabled": None, "content": "新内容"}
+
+    def test_invalid_enabled_type_returns_validate_error(self, monkeypatch):
+        _setup(monkeypatch, service=None)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/space/knowledge-bases/{uuid4()}/documents/{uuid4()}/segments/{uuid4()}",
+                    json={"enabled": "maybe"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"

@@ -1,5 +1,7 @@
 import logging
 import mimetypes
+import os
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -37,6 +39,7 @@ from internal.model import (
     KnowledgeSegment,
     UploadFile,
 )
+from internal.model.knowledge import KNOWLEDGE_BASE_NAME_MAX_LENGTH
 from internal.schema.knowledge_base_schema import (
     CreateKnowledgeBaseReq,
     UpdateKnowledgeBaseReq,
@@ -56,6 +59,10 @@ from .retrieval_service import RetrievalService
 RENDER_OUTPUT_BASE_NAME = "成品库"
 # 风格画像库（mixed）：对标账号的画像与参考素材归集处（按需创建，见 get_or_create_style_profile_base）
 STYLE_PROFILE_BASE_NAME = "风格画像"
+# 全文检索命中的固定基础分：全文分支是关键词精确命中、没有向量距离可算，
+# retrieval_service 该分支 metadata score 恒为 0。命中却显示 0 分会被用户/前端
+# 误判为「不相关」，故在召回测试响应出口统一给可解释的基础分（语义分优先）。
+FULL_TEXT_HIT_BASE_SCORE = 0.5
 
 
 @inject
@@ -71,6 +78,29 @@ class KnowledgeBaseService(BaseService):
     db: SQLAlchemy
     retrieval_service: RetrievalService
     icon_generator_service: IconGeneratorService
+
+    @staticmethod
+    def normalize_base_name(raw) -> str:
+        """知识库名称的**单一校验入口**（创建与更新共用）。
+
+        规则：trim 后长度 1..255（与 knowledge_base.name 的 varchar(255) 对齐），
+        空名/纯空白/超长/控制字符一律抛业务校验异常。返回归一化后的名称，
+        调用方必须使用返回值落库（避免「校验 trim 后、落库写原文」的口径分裂）。
+        """
+        name = str(raw or "").strip()
+        if not name:
+            raise ValidateErrorException("知识库名称不能为空", {"name": ["知识库名称不能为空"]})
+        if any(unicodedata.category(char) == "Cc" for char in name):
+            raise ValidateErrorException(
+                "知识库名称不能包含换行、制表符等控制字符",
+                {"name": ["知识库名称不能包含控制字符"]},
+            )
+        if len(name) > KNOWLEDGE_BASE_NAME_MAX_LENGTH:
+            raise ValidateErrorException(
+                f"知识库名称长度不能超过{KNOWLEDGE_BASE_NAME_MAX_LENGTH}个字符",
+                {"name": [f"最长{KNOWLEDGE_BASE_NAME_MAX_LENGTH}个字符"]},
+            )
+        return name
 
     def get_user_content_base(self, knowledge_base_id, account: Account) -> KnowledgeBase:
         base = (
@@ -398,8 +428,8 @@ class KnowledgeBaseService(BaseService):
         local_device_id: str = "",
         local_root: str = "",
     ) -> KnowledgeBase:
-        if not name or not name.strip():
-            raise ValidateErrorException("知识库名称不能为空")
+        # 名称校验收敛在此处：所有建库路径（用户库/记忆库/系统库）都经过 _create_base
+        name = self.normalize_base_name(name)
         if storage_location not in {member.value for member in StorageLocation}:
             raise ValidateErrorException(
                 f"不支持的存储位置：{storage_location}",
@@ -431,6 +461,28 @@ class KnowledgeBaseService(BaseService):
             settings={"operation_context": operation_context},
         )
 
+    @staticmethod
+    def _upload_stream_size(file) -> int | None:
+        """尽力取上传文件的字节数：优先 content_length，其次 seek 到流末尾。
+
+        取不到（流不可 seek / 无 content_length）返回 None，由调用方按「未知」放行，
+        避免把「无法判断」误判成「空文件」。
+        """
+        content_length = getattr(file, "content_length", None)
+        if isinstance(content_length, int) and content_length > 0:
+            return content_length
+        stream = getattr(file, "stream", None)
+        if stream is None:
+            return None
+        try:
+            position = stream.tell()
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(position)
+            return int(size)
+        except (AttributeError, OSError, ValueError):
+            return None
+
     def upload_document(
             self,
             knowledge_base_id,
@@ -457,6 +509,14 @@ class KnowledgeBaseService(BaseService):
         filename = getattr(file, "filename", "") or ""
         incoming_extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
         self._assert_media_type_allowed(knowledge_base, incoming_extension)
+
+        # 空文件（0 字节）必须在落存储前拒绝：否则会留下 completed/0 字符的「成功」文档，
+        # 既无法解析也无检索价值，用户只能看到一条永远为空的素材。
+        if self._upload_stream_size(file) == 0:
+            raise ValidateErrorException(
+                "上传文件内容为空，请选择有内容的文件后再上传",
+                {"file": ["文件内容为空"]},
+            )
 
         cos_service = self._get_cos_service()
         upload_file = cos_service.upload_file(file=file, only_image=False, account=account)
@@ -519,6 +579,9 @@ class KnowledgeBaseService(BaseService):
                 raise ValidateErrorException(f"本机文件不存在：{path_text}")
             if stat.get("is_dir"):
                 raise ValidateErrorException(f"请选择文件而不是目录：{path_text}")
+            # 空文件与本机导入同口径拒绝：0 字节素材无法解析，只会留下永远为空的记录
+            if int(stat.get("size") or 0) <= 0:
+                raise ValidateErrorException(f"本机文件内容为空：{path_text}")
 
             extension = path_text.rsplit(".", 1)[-1].lower() if "." in path_text else ""
             self._assert_media_type_allowed(knowledge_base, extension)
@@ -580,6 +643,14 @@ class KnowledgeBaseService(BaseService):
         extension = (upload_file.extension or "").lower()
         self._assert_media_type_allowed(knowledge_base, extension)
         media_type = media_type_for_extension(extension)
+
+        # 空文件统一在此拒绝：普通上传在落存储前已拦，但分片上传/工具/媒体抓取
+        # 也走这里建档，若尺寸为 0 仍会造出 completed/0 字符的空文档。
+        if int(getattr(upload_file, "size", 0) or 0) <= 0:
+            raise ValidateErrorException(
+                "上传文件内容为空，请选择有内容的文件后再上传",
+                {"file": ["文件内容为空"]},
+            )
 
         document = self.create(
             KnowledgeDocument,
@@ -1034,6 +1105,18 @@ class KnowledgeBaseService(BaseService):
         value = getattr(raw, "data", raw)
         return value or default
 
+    @staticmethod
+    def _req_optional(req, field: str):
+        """取**可选**字段：未提供（属性缺失或 None）返回 None，保留 False / "" 等假值。
+
+        与 `_req_value` 的区别：后者用 `value or default` 合并，会把 False 吞成默认值，
+        不适合 enabled 这类布尔可选字段。
+        """
+        raw = getattr(req, field, None)
+        if raw is None:
+            return None
+        return getattr(raw, "data", raw)
+
     def list_user_content_bases(
             self,
             req: GetKnowledgeBasesWithPageReq,
@@ -1103,25 +1186,28 @@ class KnowledgeBaseService(BaseService):
         # 1.校验知识库归属
         knowledge_base = self.get_user_content_base(knowledge_base_id, account)
 
-        # 2.校验同名知识库（排除自身）
+        # 2.名称校验（与创建同一入口）：空名/纯空白/超长/控制字符一律业务校验失败
+        name = self.normalize_base_name(req.name.data)
+
+        # 3.校验同名知识库（排除自身）
         duplicated = self.db.session.query(KnowledgeBase).filter(
             KnowledgeBase.owner_account_id == account.id,
             KnowledgeBase.knowledge_scope == KnowledgeScope.USER_CONTENT.value,
-            KnowledgeBase.name == req.name.data,
+            KnowledgeBase.name == name,
             KnowledgeBase.id != knowledge_base_id,
         ).one_or_none()
         if duplicated is not None:
-            raise ValidateErrorException(f"该知识库名称{req.name.data}已存在，请修改")
+            raise ValidateErrorException(f"该知识库名称{name}已存在，请修改")
 
-        # 3.合并 settings 并写入图标
+        # 4.合并 settings 并写入图标
         settings = dict(knowledge_base.settings or {})
         settings["icon"] = req.icon.data
 
-        # 4.更新基础字段（不修改 embedding_model_id）
+        # 5.更新基础字段（不修改 embedding_model_id）
         # 存储位置允许建后切换：**只影响后续产物落点**，不搬既有文件
         # （切到本地后旧云端文件仍在云端；切回云端后本地文件仍需用户自行处理）。
         update_fields: dict = {
-            "name": req.name.data,
+            "name": name,
             "description": req.description.data or "",
             "settings": settings,
         }
@@ -1183,6 +1269,26 @@ class KnowledgeBaseService(BaseService):
         # 3.组装响应数据
         return self._build_hit_result(lc_documents)
 
+    @staticmethod
+    def resolve_hit_score(lc_document) -> float:
+        """把检索链路 metadata 里的 score 归一化为**可解释**的展示分数。
+
+        - 语义/混合命中：直接用向量相似度（rerank 已覆盖时也是 rerank 分）；
+        - 全文检索命中：关键词精确命中但无向量距离（retrieval_service 该分支
+          metadata score 恒为 0），给固定基础分，避免「命中却 0 分」被误读为不相关；
+        - 缺失/非法分数视为 0，不抛异常（响应组装不得因脏 metadata 中断）。
+        """
+        metadata = getattr(lc_document, "metadata", None) or {}
+        try:
+            score = float(metadata.get("score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        if score > 0:
+            return score
+        if metadata.get("retrieval") == "full_text":
+            return FULL_TEXT_HIT_BASE_SCORE
+        return score
+
     def _build_hit_result(self, lc_documents) -> list[dict]:
         """将检索结果组装为命中测试响应数据（按检索顺序排序片段并携带匹配分数）"""
         # 1.提取 segment_id 列表并查询对应的片段与文档信息
@@ -1207,15 +1313,14 @@ class KnowledgeBaseService(BaseService):
         ]
 
         # 3.组装响应数据
+        hit_by_segment_id = {
+            str(lc_document.metadata.get("segment_id", "")): lc_document
+            for lc_document in lc_documents
+        }
         hit_result = []
         for segment in sorted_segments:
             document = segment.knowledge_document
-            # 通过 metadata 中的 score 取得匹配分数
-            score = 0.0
-            for lc_document in lc_documents:
-                if str(lc_document.metadata.get("segment_id", "")) == str(segment.id):
-                    score = float(lc_document.metadata.get("score", 0.0))
-                    break
+            score = self.resolve_hit_score(hit_by_segment_id.get(str(segment.id)))
             hit_result.append({
                 "id": segment.id,
                 "document": {
@@ -1570,13 +1675,32 @@ class KnowledgeBaseService(BaseService):
         ):
             raise NotFoundException("该文档片段不存在，或无权限修改，请核实后重试")
 
-        # 3.组装更新字段
+        # 3.组装更新字段（契约以 UpdateKnowledgeSegmentReq 为准：enabled / content；
+        #    路由层构造的 SimpleNamespace 必须是同名 .data 字段，见 knowledge_mcp_routes）
+        enabled = self._req_optional(req, "enabled")
+        content = self._req_optional(req, "content")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ValidateErrorException(
+                "片段启用状态必须是布尔值",
+                {"enabled": ["必须是 true 或 false"]},
+            )
+
         update_fields = {}
-        if req.enabled.data is not None:
-            update_fields["enabled"] = req.enabled.data
-        if req.content.data is not None:
-            update_fields["content"] = req.content.data
-            update_fields["character_count"] = len(req.content.data)
+        if enabled is not None:
+            update_fields["enabled"] = enabled
+        if content is not None:
+            if not isinstance(content, str):
+                raise ValidateErrorException("片段内容必须是字符串", {"content": ["必须是字符串"]})
+            content_text = content
+            if not content_text.strip():
+                raise ValidateErrorException("片段内容不能为空", {"content": ["片段内容不能为空"]})
+            if len(content_text) > 10000:
+                raise ValidateErrorException(
+                    "片段内容长度不能超过10000字符",
+                    {"content": ["最长10000个字符"]},
+                )
+            update_fields["content"] = content_text
+            update_fields["character_count"] = len(content_text)
 
         if not update_fields:
             return segment

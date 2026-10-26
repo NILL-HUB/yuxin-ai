@@ -14,6 +14,7 @@ from internal.entity.dataset_entity import RetrievalStrategy
 from internal.entity.knowledge_entity import KnowledgeBaseType, PartitionMode
 from internal.lib.helper import datetime_to_timestamp
 from internal.model import KnowledgeBase, KnowledgeDocument, KnowledgeSegment
+from internal.model.knowledge import KNOWLEDGE_BASE_NAME_MAX_LENGTH
 from pkg.paginator import PaginatorReq
 
 
@@ -29,7 +30,10 @@ class CreateKnowledgeBaseReq(Form):
     """创建知识库请求"""
     name = StringField("name", validators=[
         DataRequired("知识库名称不能为空"),
-        Length(max=100, message="知识库名称长度不能超过100字符"),
+        Length(
+            max=KNOWLEDGE_BASE_NAME_MAX_LENGTH,
+            message=f"知识库名称长度不能超过{KNOWLEDGE_BASE_NAME_MAX_LENGTH}字符",
+        ),
     ])
     # icon 非必填：生产环境使用 OSS 存储，未配置时允许为空，由前端显示默认占位图标
     icon = StringField("icon", default="", validators=[
@@ -65,7 +69,10 @@ class UpdateKnowledgeBaseReq(Form):
     """更新知识库请求"""
     name = StringField("name", validators=[
         DataRequired("知识库名称不能为空"),
-        Length(max=100, message="知识库名称长度不能超过100字符"),
+        Length(
+            max=KNOWLEDGE_BASE_NAME_MAX_LENGTH,
+            message=f"知识库名称长度不能超过{KNOWLEDGE_BASE_NAME_MAX_LENGTH}字符",
+        ),
     ])
     # icon 非必填：生产环境使用 OSS 存储，未配置时允许为空
     icon = StringField("icon", default="", validators=[

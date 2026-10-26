@@ -1070,9 +1070,24 @@ def register_routes(quart_app):
         from internal.service import KnowledgeBaseService
 
         payload = await request.get_json(force=True, silent=True) or {}
+        # 字段口径必须与 UpdateKnowledgeSegmentReq 及服务读取一致（enabled / content）。
+        # 历史 bug：此处构造 is_enabled，服务读 req.enabled → AttributeError（必 500）；
+        # 且 content 缺省被补成 ""，只切启停会把片段内容清空。未提供的字段一律传 None。
+        raw_enabled = payload.get("enabled")
+        if isinstance(raw_enabled, str):
+            normalized = raw_enabled.strip().lower()
+            if normalized in {"true", "1"}:
+                raw_enabled = True
+            elif normalized in {"false", "0"}:
+                raw_enabled = False
+            else:
+                return _err("validate_error", "enabled 必须是布尔值（true/false）", 400)
+        elif raw_enabled is not None and not isinstance(raw_enabled, bool):
+            return _err("validate_error", "enabled 必须是布尔值（true/false）", 400)
+
         req = SimpleNamespace(
-            content=_field(str(payload.get("content") or "")),
-            is_enabled=_field(bool(payload.get("is_enabled", True))),
+            enabled=_field(raw_enabled),
+            content=_field(payload.get("content")),
         )
         await _to_thread(
             _get_service(KnowledgeBaseService).update_segment,
