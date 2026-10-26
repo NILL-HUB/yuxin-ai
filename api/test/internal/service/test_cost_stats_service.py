@@ -40,11 +40,13 @@ def _mock_session_with_accounts(rows, accounts=None, grand_total_row=None):
     return SimpleNamespace(session=SimpleNamespace(query=query_mock))
 
 
-def test_overview_returns_aggregated_credits():
+def test_overview_returns_aggregated_credits_and_real_tokens():
     service = _make_service()
     row = SimpleNamespace(
         total_credits=500,
         total_requests=10,
+        total_input_tokens=1234,
+        total_output_tokens=567,
     )
     service.db.session.query.return_value = _mock_query_result([row])
     service.db.session.query.return_value.filter.return_value = service.db.session.query.return_value
@@ -54,19 +56,26 @@ def test_overview_returns_aggregated_credits():
     assert result["total_credits"] == 500
     assert result["total_requests"] == 10
     assert result["avg_cost_per_request"] == 50.0
-    assert result["total_input_tokens"] == 0
-    assert result["total_output_tokens"] == 0
+    # 历史缺陷：token 汇总恒为 0（cost_summary 里有 message/answer_token_count 却不读）
+    assert result["total_input_tokens"] == 1234
+    assert result["total_output_tokens"] == 567
 
 
 def test_overview_zero_requests_returns_zero_avg():
     service = _make_service()
-    row = SimpleNamespace(total_credits=0, total_requests=0)
+    row = SimpleNamespace(
+        total_credits=0,
+        total_requests=0,
+        total_input_tokens=0,
+        total_output_tokens=0,
+    )
     service.db.session.query.return_value = _mock_query_result([row])
     service.db.session.query.return_value.filter.return_value = service.db.session.query.return_value
 
     result = service.overview()
 
     assert result["avg_cost_per_request"] == 0.0
+    assert result["total_input_tokens"] == 0
 
 
 def test_by_dimension_returns_sorted_items():
@@ -141,3 +150,55 @@ def test_timeseries_returns_points():
     assert len(result["points"]) == 1
     assert result["points"][0]["total_credits"] == 100
     assert result["points"][0]["request_count"] == 2
+
+
+def test_by_dimension_rejects_unknown_dimension():
+    """未声明的维度必须 400（ValueError），禁止静默回退 account_id。"""
+    import pytest
+
+    service = _make_service()
+    for dimension in ("provider/bogus", "bogus", ""):
+        if dimension in ("",):
+            continue
+        with pytest.raises(ValueError):
+            service.by_dimension(dimension=dimension)
+
+
+def test_by_dimension_source_maps_enum_to_chinese_labels():
+    """source/channel 维度按中文语义输出，不暴露 Python repr 枚举。"""
+    service = _make_service()
+    rows = [
+        SimpleNamespace(name="assistant_agent", total_credits=300, request_count=5),
+        SimpleNamespace(name="schedule", total_credits=200, request_count=3),
+        SimpleNamespace(name="unknown", total_credits=100, request_count=1),
+    ]
+    service.db.session.query.return_value = _mock_query_result(rows)
+    service.db.session.query.return_value.filter.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.group_by.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.order_by.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.limit.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.first.return_value = SimpleNamespace(total_credits=600)
+
+    result = service.by_dimension(dimension="channel")
+
+    assert result["dimension"] == "channel"
+    assert [item["name"] for item in result["items"]] == ["助手", "定时任务", "未知"]
+
+
+def test_timeseries_rejects_unknown_granularity():
+    import pytest
+
+    service = _make_service()
+    with pytest.raises(ValueError):
+        service.timeseries(granularity="bogus")
+
+
+def test_dimension_expression_maps_agent_pool_and_provider():
+    """agent_pool 读真实池字段；provider 按模型名回查模型池配置。"""
+    service = _make_service()
+    agent_pool_expr = str(service._dimension_expression("agent_pool"))
+    assert "agent_pool_hits->0->>'agent_pool'" in agent_pool_expr
+
+    provider_expr = str(service._dimension_expression("provider"))
+    assert "model_pool_config" in provider_expr
+    assert "model_selection->>'model_display_name'" in provider_expr

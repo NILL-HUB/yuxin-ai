@@ -1,10 +1,35 @@
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
+import re
 
 from injector import inject
 
 from internal.model import RoutingLog, RoutingQualityFeedbackModel
 from pkg.sqlalchemy import SQLAlchemy
+
+
+# 系统生成的规范化标识（snake_case token）。用于判定执行模式等字段是否为
+# 机器枚举而非用户原文——不满足即视为不可展示（脱敏兜底）。
+_SAFE_TOKEN_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+# 归一化分类的兜底键（与 UI `semantic.*.unknown` 约定一致）
+UNKNOWN_GROUP = "unknown"
+
+
+@lru_cache(maxsize=1)
+def _canonical_intents() -> frozenset[str]:
+    """既有分类器的合法意图集合（单一权威：TaskClassifierService）。
+
+    延迟导入避免模块级循环依赖；分类器不可用时退化为空集合，
+    归一化仍会回落到执行模式（系统枚举），绝不输出用户原文。
+    """
+    try:
+        from .task_classifier_service import TaskClassifierService
+
+        return frozenset(TaskClassifierService._VALID_INTENTS)
+    except Exception:
+        return frozenset()
 
 
 @inject
@@ -60,7 +85,22 @@ class RoutingQualityMetricsService:
                 feedback_by_log_id,
                 self._model_tier,
             ),
+            # 脱敏真实状态：策略开关取自 admin 配置，实际覆盖数取自日志列
+            # （历史数据可能在被开启前写入，二者分别给出，避免给出假的安全感）
+            "redaction_enabled": self._redaction_policy_enabled(),
+            "redacted_log_count": sum(
+                1 for log in logs if getattr(log, "redaction_enabled", False)
+            ),
         }
+
+    @staticmethod
+    def _redaction_policy_enabled() -> bool:
+        try:
+            from .global_control_config_service import GlobalControlConfigService
+
+            return bool(GlobalControlConfigService.get_routing_log().get("redaction_enabled"))
+        except Exception:
+            return False
 
     def _load_routing_logs(self, start_at, end_at) -> list:
         if self.db is None:
@@ -116,20 +156,53 @@ class RoutingQualityMetricsService:
         return getattr(log, "routing_decision", None) or {}
 
     def _task_type(self, log) -> list[str]:
-        return [self._decision(log).get("intent") or "unknown"]
+        """任务类型归一化：既有意图词表 → 执行模式 → unknown。
+
+        历史实现直接使用 `routing_decision.intent`，而该字段经常是**完整用户句子**
+        （历史实测 300+ 个 key，绝大多数是原文），既无法聚合也会泄露用户输入。这里只接受
+        既有分类器的合法意图；不合法时回落到系统生成的执行模式 token，并用
+        snake_case 正则二次兜底，确保任何用户原文都不会被当作分类输出。
+        """
+        decision = self._decision(log)
+        intent = str(decision.get("intent") or "").strip()
+        if intent in _canonical_intents():
+            return [intent]
+
+        classification = getattr(log, "task_classification", None) or {}
+        execution_mode = str(
+            decision.get("execution_mode") or classification.get("execution_mode") or ""
+        ).strip()
+        if _SAFE_TOKEN_RE.match(execution_mode):
+            return [execution_mode]
+        return [UNKNOWN_GROUP]
 
     def _agent_pools(self, log) -> list[str]:
-        decision_pools = self._decision(log).get("agent_subset", {}).get(
-            "matched_agent_pools",
-            [],
-        )
+        decision = self._decision(log)
+        agent_subset = decision.get("agent_subset") or {}
+        decision_pools = agent_subset.get("matched_agent_pools") or []
         if decision_pools:
             return decision_pools
+        # 指挥官计划里每个子任务都带 agent_pool（真实池名）
+        selected_pools = self._selected_agent_pools(agent_subset)
+        if selected_pools:
+            return selected_pools
         pools = self._pool_names(
             getattr(log, "agent_pool_hits", None) or [],
             metadata_key="primary_pool",
         )
-        return pools or ["unknown"]
+        return pools or [UNKNOWN_GROUP]
+
+    @staticmethod
+    def _selected_agent_pools(agent_subset: dict) -> list[str]:
+        pools: list[str] = []
+        selected = agent_subset.get("selected_agents") or agent_subset.get("selected") or []
+        for item in selected:
+            if not isinstance(item, dict):
+                continue
+            pool = item.get("agent_pool")
+            if pool and str(pool) not in pools:
+                pools.append(str(pool))
+        return pools
 
     def _tool_pools(self, log) -> list[str]:
         decision_pools = self._decision(log).get("tool_subset", {}).get(
@@ -142,7 +215,7 @@ class RoutingQualityMetricsService:
             getattr(log, "tool_pool_hits", None) or [],
             metadata_key="tool_pool",
         )
-        return pools or ["unknown"]
+        return pools or [UNKNOWN_GROUP]
 
     @staticmethod
     def _pool_names(hits: list, *, metadata_key: str) -> list[str]:
@@ -151,12 +224,14 @@ class RoutingQualityMetricsService:
             if not isinstance(item, dict):
                 continue
             metadata = item.get("metadata") or {}
+            # 真实数据把池名写在 item.agent_pool / item.pool（元数据仅少量历史行）
             pool = (
-                metadata.get(metadata_key)
+                item.get("agent_pool")
                 or item.get("pool")
+                or metadata.get(metadata_key)
                 or item.get("source_type")
             )
-            if pool and pool not in pools:
+            if pool and str(pool) not in pools:
                 pools.append(str(pool))
         return pools
 

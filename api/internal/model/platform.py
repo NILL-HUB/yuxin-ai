@@ -83,7 +83,7 @@ class WechatEndUser(Base):
                 conversation = Conversation(
                     app_id=self.app_id,
                     name="New Conversation",
-                    invoke_from=InvokeFrom.SERVICE_API,
+                    invoke_from=InvokeFrom.SERVICE_API.value,
                     created_by=self.end_user_id,
                 )
                 db.session.add(conversation)

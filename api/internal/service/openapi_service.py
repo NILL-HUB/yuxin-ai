@@ -158,7 +158,7 @@ class OpenAPIService(BaseService):
         message = self.create(Message, **{
             "app_id": app.id,
             "conversation_id": conversation.id,
-            "invoke_from": InvokeFrom.SERVICE_API,
+            "invoke_from": InvokeFrom.SERVICE_API.value,
             "created_by": end_user.id,
             "query": req.query.data,
             "image_urls": req.image_urls.data,

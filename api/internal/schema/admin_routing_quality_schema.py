@@ -39,6 +39,9 @@ class RoutingQualityMetricsResp(Schema):
     quality_by_agent_pool = fields.Dict()
     quality_by_tool_pool = fields.Dict()
     quality_by_model = fields.Dict()
+    # 脱敏真实状态：策略开关 + 实际已脱敏日志条数
+    redaction_enabled = fields.Boolean()
+    redacted_log_count = fields.Integer()
 
 
 class RoutingOptimizationSuggestionResp(Schema):

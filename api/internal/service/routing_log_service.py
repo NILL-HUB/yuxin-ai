@@ -16,6 +16,72 @@ from .base_service import BaseService
 
 ROUTING_LOG_SENSITIVE_FIELDS = tuple({*DEFAULT_SENSITIVE_FIELDS, "user_query"})
 
+# 列表分页上限：与全站 `pkg.paginator.PaginatorReq`（1~50）保持一致，避免单页
+# 拉取上百条数百 KB 的 routing_decision 造成 MB 级响应。
+PAGE_SIZE_DEFAULT = 20
+PAGE_SIZE_MAX = 50
+
+# distribution 单维度最多返回的分组数（防止 `intent` 等长尾维度撑大响应）。
+DISTRIBUTION_LIMIT_DEFAULT = 20
+DISTRIBUTION_LIMIT_MAX = 100
+
+# distribution 支持的维度（未列出的维度一律 400，不再静默回退 account_id）。
+SUPPORTED_DIMENSIONS = (
+    "status",
+    "invoke_from",
+    "execution_mode",
+    "intent",
+    "model_tier",
+    "complexity",
+    "model",
+    "agent_pool",
+    "tool_pool",
+    "source",
+)
+
+# invoke_from 中文语义标签：成本看板 `source`/`channel` 维度与路由日志展示共用
+# 本映射（单一权威入口，禁止在别处再写一份）。
+INVOKE_FROM_LABELS = {
+    "assistant_agent": "助手",
+    "web_app": "Web 应用",
+    "debugger": "调试",
+    "schedule": "定时任务",
+    "service_api": "开放 API",
+    "sms": "短信",
+}
+
+INVOKE_FROM_UNKNOWN_LABEL = "未知"
+
+# 历史写入缺陷把 `InvokeFrom.XXX` 枚举 repr 直接落库（如 web_app_service 传入枚举
+# 而非 `.value`）。读取侧统一归一，避免展示/聚合出现 Python repr。
+_LEGACY_ENUM_PREFIX = "InvokeFrom."
+
+
+def normalize_invoke_from(value) -> str:
+    """把 invoke_from 归一为规范代码（`InvokeFrom.ASSISTANT_AGENT` → `assistant_agent`）。"""
+    text = str(value or "").strip()
+    if text.startswith(_LEGACY_ENUM_PREFIX):
+        text = text[len(_LEGACY_ENUM_PREFIX):].strip().lower()
+    return text
+
+
+def invoke_from_expr():
+    """invoke_from 归一化 SQL 表达式（唯一权威，供过滤器/分布/成本看板复用）。"""
+    return literal_column(
+        "COALESCE(NULLIF("
+        "CASE WHEN routing_log.invoke_from LIKE 'InvokeFrom.%' "
+        "THEN lower(substr(routing_log.invoke_from, 12)) "
+        "ELSE routing_log.invoke_from END, ''), 'unknown')"
+    )
+
+
+def invoke_from_label(value) -> str:
+    """invoke_from → 中文语义标签（已知枚举中文；未登记代码原样返回；空/unknown 兜底「未知」）。"""
+    canonical = normalize_invoke_from(value)
+    if canonical in ("", "unknown"):
+        return INVOKE_FROM_UNKNOWN_LABEL
+    return INVOKE_FROM_LABELS.get(canonical, canonical)
+
 
 @inject
 @dataclass
@@ -215,7 +281,7 @@ class RoutingLogService(BaseService):
         self,
         *,
         page: int = 1,
-        page_size: int = 20,
+        page_size: int = PAGE_SIZE_DEFAULT,
         account_id: UUID | None = None,
         status: str | None = None,
         agent_id: str | None = None,
@@ -224,9 +290,17 @@ class RoutingLogService(BaseService):
         tool_pool: str | None = None,
         model_id: str | None = None,
         key_id: str | None = None,
-        start_at: datetime | None = None,
-        end_at: datetime | None = None,
+        invoke_from: str | None = None,
+        start_at: datetime | str | int | None = None,
+        end_at: datetime | str | int | None = None,
     ) -> dict:
+        """分页查询路由日志（列表视图：大字段裁剪，详情走 `detail()`）。
+
+        分页参数在此收敛：page < 1 归一为 1，page_size 限制在 1~PAGE_SIZE_MAX，
+        非法值回落默认值——本接口不因负值/零值/超大值返回 500。
+        """
+        page = max(self._as_int(page, 1), 1)
+        page_size = min(max(self._as_int(page_size, PAGE_SIZE_DEFAULT), 1), PAGE_SIZE_MAX)
         filters = {
             "account_id": account_id,
             "status": status,
@@ -236,6 +310,7 @@ class RoutingLogService(BaseService):
             "tool_pool": tool_pool,
             "model_id": model_id,
             "key_id": key_id,
+            "invoke_from": invoke_from,
             "start_at": start_at,
             "end_at": end_at,
         }
@@ -260,6 +335,15 @@ class RoutingLogService(BaseService):
             "summary": self._build_summary(serialized_list, total_record),
         }
 
+    def detail(self, log_id: UUID) -> dict | None:
+        """按 ID 返回单条路由日志全量字段（列表已裁剪，详情抽屉按需拉取）。"""
+        log = (
+            self.db.session.query(RoutingLog)
+            .filter(RoutingLog.id == log_id)
+            .first()
+        )
+        return self._serialize(log, detail=True) if log is not None else None
+
     # ------------------------------------------------------------------
     # 观测中心聚合接口：stats_overview / trend / distribution
     # 与 page() 的「当前页窗口统计」不同，这里全部基于 SQL 全量聚合，
@@ -267,39 +351,38 @@ class RoutingLogService(BaseService):
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _parse_window_value(value) -> datetime | None:
+        """把秒级时间戳/ISO 字符串/datetime 统一成 naive UTC datetime（非法值→None）。"""
+        if value is None or value == "" or value == 0:
+            return None
+        if isinstance(value, datetime):
+            dt = value
+            return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
+        try:
+            return datetime.fromtimestamp(int(value), tz=UTC).replace(tzinfo=None)
+        except (TypeError, ValueError, OSError):
+            pass
+        try:
+            dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
+
+    @staticmethod
     def _normalize_window(start_at, end_at):
-        """把秒级时间戳/字符串/datetime 统一成 naive UTC datetime。"""
-        if start_at is None or start_at == "" or start_at == 0:
-            start_at = None
-        else:
-            if isinstance(start_at, datetime):
-                dt = start_at
-                if dt.tzinfo is not None:
-                    dt = dt.astimezone(UTC).replace(tzinfo=None)
-            else:
-                try:
-                    dt = datetime.fromtimestamp(int(start_at), tz=UTC).replace(tzinfo=None)
-                except (TypeError, ValueError, OSError):
-                    start_at = None
-                    dt = None
-            if dt is not None:
-                start_at = dt
-        if end_at is None or end_at == "" or end_at == 0:
-            end_at = None
-        else:
-            if isinstance(end_at, datetime):
-                dt = end_at
-                if dt.tzinfo is not None:
-                    dt = dt.astimezone(UTC).replace(tzinfo=None)
-            else:
-                try:
-                    dt = datetime.fromtimestamp(int(end_at), tz=UTC).replace(tzinfo=None)
-                except (TypeError, ValueError, OSError):
-                    end_at = None
-                    dt = None
-            if dt is not None:
-                end_at = dt
-        return start_at, end_at
+        """把秒级时间戳/ISO 字符串/datetime 统一成 naive UTC datetime。"""
+        return (
+            RoutingLogService._parse_window_value(start_at),
+            RoutingLogService._parse_window_value(end_at),
+        )
+
+    @staticmethod
+    def _as_int(value, default: int) -> int:
+        """宽松整型转换：非法值回落默认值（分页/limit 参数容错）。"""
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
 
     @staticmethod
     def _credits_sql_expr():
@@ -367,7 +450,7 @@ class RoutingLogService(BaseService):
         if status:
             agg = agg.filter(RoutingLog.status == status)
         if invoke_from:
-            agg = agg.filter(RoutingLog.invoke_from == invoke_from)
+            agg = agg.filter(invoke_from_expr() == normalize_invoke_from(invoke_from))
         row = agg.first()
 
         total_count = int(row.total_count or 0)
@@ -387,7 +470,7 @@ class RoutingLogService(BaseService):
         if status:
             status_rows = status_rows.filter(RoutingLog.status == status)
         if invoke_from:
-            status_rows = status_rows.filter(RoutingLog.invoke_from == invoke_from)
+            status_rows = status_rows.filter(invoke_from_expr() == normalize_invoke_from(invoke_from))
         status_rows = status_rows.group_by(RoutingLog.status).all()
 
         by_status = {}
@@ -449,7 +532,7 @@ class RoutingLogService(BaseService):
         if status:
             query = query.filter(RoutingLog.status == status)
         if invoke_from:
-            query = query.filter(RoutingLog.invoke_from == invoke_from)
+            query = query.filter(invoke_from_expr() == normalize_invoke_from(invoke_from))
         query = query.group_by(ts_col).order_by(ts_col)
 
         rows = query.all()
@@ -475,11 +558,20 @@ class RoutingLogService(BaseService):
         start_at=None,
         end_at=None,
         dimension: str = "execution_mode",
-        limit: int = 20,
+        limit: int = DISTRIBUTION_LIMIT_DEFAULT,
     ) -> dict:
-        """按维度做分布聚合（SQL 级，JSONB #>> 取值，空值归 unknown）。"""
+        """按维度做分布聚合（SQL 级，JSONB 取值，空值归 unknown）。
+
+        维度必须在 `SUPPORTED_DIMENSIONS` 内，否则抛 ValueError（路由层转 400）——
+        历史上未实现的维度会静默回退 account_id，导致图表出现 UUID 假分布。
+        """
+        normalized_dimension = str(dimension or "").strip().lower() or "execution_mode"
+        dimension_expr = self._dimension_expression(normalized_dimension)
+        limit = min(
+            max(self._as_int(limit, DISTRIBUTION_LIMIT_DEFAULT), 1),
+            DISTRIBUTION_LIMIT_MAX,
+        )
         credits_col = cast(self._credits_sql_expr(), Integer)
-        dimension_expr = self._dimension_expression(dimension)
 
         query = self.db.session.query(
             dimension_expr.label("name"),
@@ -499,8 +591,12 @@ class RoutingLogService(BaseService):
         for r in rows:
             count = int(r.count or 0)
             credits = int(r.credits or 0)
+            name = self._normalize_dimension_value(r.name)
+            if normalized_dimension == "invoke_from":
+                # 枚举 repr 历史脏值归一到规范代码（与过滤器/成本看板同源）
+                name = normalize_invoke_from(name) or "unknown"
             items.append({
-                "name": self._normalize_dimension_value(r.name),
+                "name": name,
                 "count": count,
                 "credits": credits,
                 "avg_latency_ms": round(float(r.avg_latency_ms or 0), 2),
@@ -508,24 +604,31 @@ class RoutingLogService(BaseService):
             })
 
         return {
-            "dimension": dimension,
+            "dimension": normalized_dimension,
             "items": items,
             "total_count": grand_total,
         }
 
     def _dimension_expression(self, dimension: str):
-        """构造 JSONB #>> 取值表达式（与 cost-stats 风格一致）。"""
+        """构造维度聚合表达式；未声明的维度显式抛 ValueError（不静默换维度）。"""
         if dimension == "status":
-            return self._normalize_dimension_value(RoutingLog.status).label("name")
+            return func.coalesce(func.nullif(RoutingLog.status, ""), "unknown").label("name")
         if dimension == "invoke_from":
-            return self._normalize_dimension_value(RoutingLog.invoke_from).label("name")
+            return invoke_from_expr().label("name")
         if dimension == "execution_mode":
-            return self._dimension_value_expr("routing_decision->>'execution_mode'").label("name")
+            return self._dimension_value_expr(
+                "COALESCE(NULLIF(routing_decision->>'execution_mode', ''), "
+                "NULLIF(task_classification->>'execution_mode', ''))"
+            ).label("name")
         if dimension == "intent":
-            return self._dimension_value_expr("routing_decision->>'intent'").label("name")
+            return self._dimension_value_expr(
+                "COALESCE(NULLIF(routing_decision->>'intent', ''), "
+                "NULLIF(task_classification->>'intent', ''))"
+            ).label("name")
         if dimension == "model_tier":
             return self._dimension_value_expr(
-                "routing_decision->>'recommended_model_tier'"
+                "COALESCE(NULLIF(routing_decision->>'recommended_model_tier', ''), "
+                "NULLIF(model_selection->>'model_tier', ''))"
             ).label("name")
         if dimension == "complexity":
             return self._dimension_value_expr(
@@ -539,8 +642,26 @@ class RoutingLogService(BaseService):
                 "NULLIF(model_selection->>'model_id', ''), "
                 "NULLIF(model_selection->>'model_tier', ''))"
             ).label("name")
-        # fallback 到 account_id
-        return self._dimension_value_expr("routing_log.account_id::text").label("name")
+        if dimension == "agent_pool":
+            # 真实池名写在 agent_pool_hits[*].agent_pool（部分来源是 metadata.primary_pool）
+            return self._dimension_value_expr(
+                "COALESCE(agent_pool_hits->0->>'agent_pool', "
+                "agent_pool_hits->0->'metadata'->>'primary_pool')"
+            ).label("name")
+        if dimension == "tool_pool":
+            # 工具子池：metadata.tool_pool → source_type → pool
+            return self._dimension_value_expr(
+                "COALESCE(tool_pool_hits->0->'metadata'->>'tool_pool', "
+                "tool_pool_hits->0->>'source_type', tool_pool_hits->0->>'pool')"
+            ).label("name")
+        if dimension == "source":
+            # 路由来源（agent_subset.source，如 conductor），非 invoke_from
+            return self._dimension_value_expr(
+                "routing_decision->'agent_subset'->>'source'"
+            ).label("name")
+        raise ValueError(
+            f"不支持的维度: {dimension}，可选值: {', '.join(SUPPORTED_DIMENSIONS)}"
+        )
 
     @staticmethod
     def _dimension_value_expr(expr: str):
@@ -557,8 +678,9 @@ class RoutingLogService(BaseService):
         tool_pool: str | None,
         model_id: str | None,
         key_id: str | None,
-        start_at: datetime | None,
-        end_at: datetime | None,
+        start_at: datetime | str | int | None = None,
+        end_at: datetime | str | int | None = None,
+        invoke_from: str | None = None,
     ):
         query = self.db.session.query(RoutingLog)
         if account_id is not None:
@@ -570,16 +692,33 @@ class RoutingLogService(BaseService):
                 RoutingLog.agent_candidates.contains([{"agent_id": agent_id}])
             )
         if agent_pool:
+            # 真实池名在 agent_pool_hits[*].agent_pool；少量历史行写在 pool/metadata。
+            # 过滤按「任一命中项匹配」计数，分布维度取首个命中项，两者口径不同属预期。
             query = query.filter(
-                RoutingLog.agent_pool_hits.contains([{"pool": agent_pool}])
+                or_(
+                    RoutingLog.agent_pool_hits.contains([{"agent_pool": agent_pool}]),
+                    RoutingLog.agent_pool_hits.contains([{"pool": agent_pool}]),
+                    RoutingLog.agent_pool_hits.contains(
+                        [{"metadata": {"primary_pool": agent_pool}}]
+                    ),
+                )
             )
         if tool_name:
             query = query.filter(
                 RoutingLog.tool_candidates.contains([{"name": tool_name}])
             )
         if tool_pool:
+            # 工具子池：metadata.tool_pool → source_type → pool，跨三种历史键匹配
+            # （分布维度按该优先级取首个值，因此 `knowledge` 在分布里可能显示为
+            #  user_content_retriever，属同一批数据的两种视角）。
             query = query.filter(
-                RoutingLog.tool_pool_hits.contains([{"pool": tool_pool}])
+                or_(
+                    RoutingLog.tool_pool_hits.contains(
+                        [{"metadata": {"tool_pool": tool_pool}}]
+                    ),
+                    RoutingLog.tool_pool_hits.contains([{"source_type": tool_pool}]),
+                    RoutingLog.tool_pool_hits.contains([{"pool": tool_pool}]),
+                )
             )
         if model_id:
             query = query.filter(
@@ -587,26 +726,131 @@ class RoutingLogService(BaseService):
             )
         if key_id:
             query = query.filter(RoutingLog.key_usage.contains({"key_id": key_id}))
+        if invoke_from:
+            canonical = normalize_invoke_from(invoke_from)
+            if canonical:
+                # 归一表达式会把历史 `InvokeFrom.XXX` 脏值折回规范代码
+                query = query.filter(invoke_from_expr() == canonical)
+        start_at, end_at = self._normalize_window(start_at, end_at)
         if start_at:
             query = query.filter(RoutingLog.created_at >= start_at)
         if end_at:
             query = query.filter(RoutingLog.created_at <= end_at)
         return query
 
-    @staticmethod
-    def _serialize(log: RoutingLog) -> dict:
+    # 列表视图裁剪：单条 routing_decision 可达 100KB（tool_subset.backup_tools /
+    # tool_catalog 占绝大部分），列表只需决策摘要。全量走 `detail()`。
+    _DECISION_SUMMARY_KEYS = (
+        "execution_mode",
+        "intent",
+        "complexity",
+        "risk_level",
+        "recommended_model_tier",
+        "needs_tools",
+        "needs_agent",
+        "needs_multi_agent",
+        "needs_deep_thinking",
+        "reason",
+        "status",
+        "execution_status",
+        "agent_executed",
+        "tool_calls",
+        "answer_length",
+        "model_failover",
+        "synthesis_summary",
+        "routing_log_id",
+        "cost_policy",
+        "billing_events",
+        "routing_events",
+    )
+    _LIST_ITEM_LIMIT = 5
+    _LIST_TOOL_NAME_LIMIT = 10
+
+    @classmethod
+    def _compact_decision(cls, decision) -> dict:
+        """把 routing_decision 压成列表摘要：保留决策字段 + 子集计数/前 N 名称。"""
+        if not isinstance(decision, dict):
+            return {}
+        summary = {key: decision[key] for key in cls._DECISION_SUMMARY_KEYS if key in decision}
+
+        tool_subset = decision.get("tool_subset")
+        if isinstance(tool_subset, dict):
+            selected = tool_subset.get("selected_tools") or []
+            names = [
+                str(item.get("name"))
+                for item in selected[: cls._LIST_TOOL_NAME_LIMIT]
+                if isinstance(item, dict) and item.get("name")
+            ]
+            summary["tool_subset"] = {
+                "selection_reason": tool_subset.get("selection_reason", ""),
+                "matched_count": tool_subset.get("matched_count"),
+                "selected_tool_count": len(selected) if isinstance(selected, list) else 0,
+                "selected_tool_names": names,
+                "backup_tool_count": len(tool_subset.get("backup_tools") or []),
+                "tool_catalog_count": len(tool_subset.get("tool_catalog") or []),
+                "capability_index_count": len(tool_subset.get("capability_index") or []),
+                "near_miss_tool_count": len(tool_subset.get("near_miss_tools") or []),
+            }
+
+        agent_subset = decision.get("agent_subset")
+        if isinstance(agent_subset, dict):
+            selected_agents = agent_subset.get("selected_agents") or agent_subset.get("selected") or []
+            summary["agent_subset"] = {
+                "source": agent_subset.get("source", ""),
+                "aggregation_strategy": agent_subset.get("aggregation_strategy", ""),
+                "agent_count": len(selected_agents) if isinstance(selected_agents, list) else 0,
+                "agents": [
+                    {
+                        "task_id": item.get("task_id"),
+                        "agent_pool": item.get("agent_pool"),
+                        "model_tier": item.get("model_tier"),
+                    }
+                    for item in (selected_agents or [])[: cls._LIST_ITEM_LIMIT]
+                    if isinstance(item, dict)
+                ],
+            }
+        return summary
+
+    @classmethod
+    def _compact_items(cls, items, *, keep_keys: tuple[str, ...]) -> list[dict]:
+        """裁剪候选列表：只保留白名单字段与前 N 条，避免整段描述撑大响应。"""
+        if not isinstance(items, list):
+            return []
+        return [
+            {key: item[key] for key in keep_keys if key in item}
+            for item in items[: cls._LIST_ITEM_LIMIT]
+            if isinstance(item, dict)
+        ]
+
+    @classmethod
+    def _serialize(cls, log: RoutingLog, *, detail: bool = False) -> dict:
+        """序列化路由日志；`detail=False`（列表）裁剪大字段，`detail=True` 返回全量。"""
+        if detail:
+            routing_decision = log.routing_decision
+            agent_candidates = log.agent_candidates
+            tool_candidates = log.tool_candidates
+        else:
+            routing_decision = cls._compact_decision(log.routing_decision)
+            agent_candidates = cls._compact_items(
+                log.agent_candidates,
+                keep_keys=("task_id", "agent_id", "agent_pool", "model_tier", "risk_level", "title"),
+            )
+            tool_candidates = cls._compact_items(
+                log.tool_candidates,
+                keep_keys=("name", "source_type", "score", "provider_name", "category"),
+            )
         return {
             "id": str(log.id),
             "account_id": str(log.account_id),
             "message_id": str(log.message_id) if log.message_id else "",
-            "routing_decision": log.routing_decision,
-            "agent_candidates": log.agent_candidates,
+            "routing_decision": routing_decision,
+            "agent_candidates": agent_candidates,
             "filtered_out_agents": log.filtered_out_agents,
-            "tool_candidates": log.tool_candidates,
+            "tool_candidates": tool_candidates,
             "filtered_out_tools": log.filtered_out_tools,
             "knowledge_hits": log.knowledge_hits,
             "billing_events": log.billing_events,
-            "invoke_from": log.invoke_from,
+            "invoke_from": normalize_invoke_from(log.invoke_from),
             "user_query": log.user_query,
             "task_classification": log.task_classification,
             "model_selection": log.model_selection,
@@ -645,7 +889,13 @@ class RoutingLogService(BaseService):
                 pass
             try:
                 cost_summary = item.get("cost_summary") or {}
-                credits = cost_summary.get("credits")
+                # 真实写入键为 estimated_credits / actual_credits，
+                # 老数据可能只有 total_credits / credits。
+                credits = None
+                for key in ("estimated_credits", "actual_credits", "total_credits", "credits"):
+                    if cost_summary.get(key) is not None:
+                        credits = cost_summary[key]
+                        break
                 if credits is not None:
                     total_credits += float(credits)
             except Exception:

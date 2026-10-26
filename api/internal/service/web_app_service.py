@@ -203,7 +203,7 @@ class WebAppService(BaseService):
             Message,
             app_id=app.id,
             conversation_id=conversation.id,
-            invoke_from=InvokeFrom.WEB_APP,
+            invoke_from=InvokeFrom.WEB_APP.value,
             created_by=account.id,
             query=req.query.data,
             image_urls=req.image_urls.data,

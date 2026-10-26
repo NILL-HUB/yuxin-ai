@@ -2,13 +2,30 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 
 from injector import inject
-from sqlalchemy import func, cast, Integer, literal_column
+from sqlalchemy import func, cast, Integer, literal_column, select
 from sqlalchemy.types import Text
 
+from internal.model import ModelPoolConfig
 from internal.model.routing_log import RoutingLog
 from internal.model.account import Account
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+from .routing_log_service import invoke_from_expr, invoke_from_label
+
+
+# 维度白名单：未声明的维度直接 400，禁止静默回退 account_id（历史缺陷：
+# agent_pool/tool_pool/provider 等未实现维度全部回退成账号 UUID 假分布）。
+SUPPORTED_DIMENSIONS = (
+    "user",
+    "model",
+    "status",
+    "agent_pool",
+    "source",
+    "channel",  # 与 source 同义（invoke_from），保留两个名字兼容不同调用方
+    "provider",
+)
+
+SUPPORTED_GRANULARITIES = ("day", "hour")
 
 
 @inject
@@ -30,15 +47,48 @@ class CostStatsService(BaseService):
         )
 
     @staticmethod
+    def _token_col(key: str):
+        """cost_summary 中的 token 计数表达式（非法/缺失值按 0 计，不抛 SQL 错误）。"""
+        raw = f"(cost_summary->>'{key}')"
+        return cast(
+            literal_column(
+                f"CASE WHEN {raw} ~ '^[0-9]+(\\.[0-9]+)?$' THEN {raw}::numeric ELSE 0 END"
+            ),
+            Integer,
+        )
+
+    @staticmethod
     def _dimension_value_expr(expr):
         """把空串/缺失值统一归一到 unknown，避免面板出现空白维度名。"""
         return literal_column(f"COALESCE(NULLIF(({expr})::text, ''), 'unknown')")
+
+    @staticmethod
+    def _as_int(value, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _model_name_expr():
+        """日志中记录的模型名（路由写入 model_id/execution_model/model_display_name）。"""
+        return literal_column(
+            "COALESCE(NULLIF(model_selection->>'model_display_name', ''), "
+            "NULLIF(model_selection->>'execution_model', ''), "
+            "NULLIF(model_selection->>'model_id', ''))"
+        )
 
     def overview(self, *, start_at: int | None = None, end_at: int | None = None) -> dict:
         credits_col = self._credits_col()
         query = self.db.session.query(
             func.coalesce(func.sum(credits_col), 0).label("total_credits"),
             func.count().label("total_requests"),
+            func.coalesce(func.sum(self._token_col("message_token_count")), 0).label(
+                "total_input_tokens"
+            ),
+            func.coalesce(func.sum(self._token_col("answer_token_count")), 0).label(
+                "total_output_tokens"
+            ),
         ).select_from(RoutingLog)
 
         query = self._apply_time_filter(query, start_at, end_at)
@@ -52,8 +102,8 @@ class CostStatsService(BaseService):
             "total_credits": total_credits,
             "total_requests": total_requests,
             "avg_cost_per_request": avg_cost,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
+            "total_input_tokens": int(row.total_input_tokens or 0),
+            "total_output_tokens": int(row.total_output_tokens or 0),
         }
 
     def by_dimension(
@@ -64,7 +114,15 @@ class CostStatsService(BaseService):
         end_at: int | None = None,
         limit: int = 100,
     ) -> dict:
-        dimension_expr = self._dimension_expression(dimension)
+        normalized_dimension = str(dimension or "").strip().lower() or "user"
+        if normalized_dimension not in SUPPORTED_DIMENSIONS:
+            raise ValueError(
+                f"不支持的维度: {normalized_dimension}，可选值: "
+                f"{', '.join(SUPPORTED_DIMENSIONS)}"
+            )
+        limit = max(min(self._as_int(limit, 100), 200), 1)
+
+        dimension_expr = self._dimension_expression(normalized_dimension)
         credits_col = self._credits_col()
 
         query = self.db.session.query(
@@ -96,7 +154,7 @@ class CostStatsService(BaseService):
                 pass
 
         account_name_map = {}
-        if dimension == "user" and account_ids:
+        if normalized_dimension == "user" and account_ids:
             account_name_map = self._resolve_account_names(account_ids)
 
         for r in rows:
@@ -105,8 +163,15 @@ class CostStatsService(BaseService):
             avg = round(credits / count, 2) if count > 0 else 0.0
             pct = round(credits / grand_total * 100, 1) if grand_total > 0 else 0.0
             raw_name = str(r.name or "unknown")
+            if normalized_dimension == "user":
+                name = account_name_map.get(raw_name, raw_name)
+            elif normalized_dimension in ("source", "channel"):
+                # 渠道枚举按中文语义输出（assistant_agent → 助手），不暴露 Python repr
+                name = invoke_from_label(raw_name)
+            else:
+                name = raw_name
             items.append({
-                "name": account_name_map.get(raw_name, raw_name) if dimension == "user" else raw_name,
+                "name": name,
                 "total_credits": credits,
                 "request_count": count,
                 "avg_credits": avg,
@@ -114,7 +179,7 @@ class CostStatsService(BaseService):
             })
 
         return {
-            "dimension": dimension,
+            "dimension": normalized_dimension,
             "items": items,
             "total_credits": grand_total,
         }
@@ -159,7 +224,13 @@ class CostStatsService(BaseService):
         start_at: int | None = None,
         end_at: int | None = None,
     ) -> dict:
-        trunc = "day" if granularity == "day" else "hour"
+        normalized_granularity = str(granularity or "").strip().lower() or "day"
+        if normalized_granularity not in SUPPORTED_GRANULARITIES:
+            raise ValueError(
+                f"不支持的粒度: {normalized_granularity}，可选值: "
+                f"{', '.join(SUPPORTED_GRANULARITIES)}"
+            )
+        trunc = normalized_granularity
         credits_col = self._credits_col()
         ts_col = func.date_trunc(trunc, RoutingLog.created_at).label("ts")
 
@@ -187,7 +258,7 @@ class CostStatsService(BaseService):
             })
 
         return {
-            "granularity": granularity,
+            "granularity": normalized_granularity,
             "points": points,
         }
 
@@ -195,7 +266,7 @@ class CostStatsService(BaseService):
         if dimension == "user":
             return RoutingLog.account_id.cast(Text()).label("name")
         if dimension == "model":
-            # 实际数据主要写 execution_model / model_tier，model_id 可能为空
+            # 实际数据主要写 execution_model / model_display_name，model_id 可能为空
             return self._dimension_value_expr(
                 "COALESCE(NULLIF(model_selection->>'model_display_name', ''), "
                 "NULLIF(model_selection->>'model_id', ''), "
@@ -203,12 +274,28 @@ class CostStatsService(BaseService):
                 "NULLIF(model_selection->>'model_tier', ''))"
             ).label("name")
         if dimension == "status":
-            return self._dimension_value_expr("routing_log.status").label("name")
+            return func.coalesce(func.nullif(RoutingLog.status, ""), "unknown").label("name")
         if dimension == "agent_pool":
-            return self._dimension_value_expr("model_selection->>'model_tier'").label("name")
-        if dimension == "source":
-            return self._dimension_value_expr("routing_log.invoke_from").label("name")
-        return self._dimension_value_expr("routing_log.account_id::text").label("name")
+            # 真实池名在 agent_pool_hits[*].agent_pool（部分来源为 metadata.primary_pool）
+            return self._dimension_value_expr(
+                "COALESCE(agent_pool_hits->0->>'agent_pool', "
+                "agent_pool_hits->0->'metadata'->>'primary_pool')"
+            ).label("name")
+        if dimension in ("source", "channel"):
+            return invoke_from_expr().label("name")
+        if dimension == "provider":
+            # provider 未写入 routing_log，按模型名回查 model_pool_config（chat 模型名唯一）
+            provider_subquery = (
+                select(ModelPoolConfig.provider)
+                .where(
+                    ModelPoolConfig.model_name == self._model_name_expr(),
+                    ModelPoolConfig.model_type == "chat",
+                )
+                .limit(1)
+                .scalar_subquery()
+            )
+            return func.coalesce(func.nullif(provider_subquery, ""), "unknown").label("name")
+        raise ValueError(f"不支持的维度: {dimension}")
 
     def _apply_time_filter(self, query, start_at: int | None, end_at: int | None):
         if start_at:

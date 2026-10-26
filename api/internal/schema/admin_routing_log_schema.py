@@ -38,6 +38,9 @@ class GetRoutingLogsReq(Form):
     key_id = StringField(
         "key_id", default="", validators=[Optional(), Length(max=128)]
     )
+    invoke_from = StringField(
+        "invoke_from", default="", validators=[Optional(), Length(max=32)]
+    )
     start_at = StringField(
         "start_at", default="", validators=[Optional(), Length(max=64)]
     )

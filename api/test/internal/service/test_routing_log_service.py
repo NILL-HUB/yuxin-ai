@@ -363,3 +363,221 @@ def test_create_pending_normalizes_blank_message_id_to_none(monkeypatch):
 
     service.create_pending(account_id="acc-1", user_query="q", message_id="25176a33-5454-4ca7-b762-85853a4e98fe")
     assert captured["message_id"] == "25176a33-5454-4ca7-b762-85853a4e98fe"
+
+
+class _RecordingQueryStub(_QueryStub):
+    def __init__(self, *, count_result=0, all_result=None, record=None):
+        super().__init__(count_result=count_result, all_result=all_result)
+        self.record = record if record is not None else {}
+
+    def offset(self, value):
+        self.record["offset"] = value
+        return self
+
+    def limit(self, value):
+        self.record["limit"] = value
+        return self
+
+    def filter(self, *criteria, **_kwargs):
+        self.record.setdefault("filters", []).extend(criteria)
+        return self
+
+
+def test_page_clamps_negative_page_and_page_size():
+    """负页码/超大 page_size 一律归一，不产生负 offset 或 MB 级单页响应。"""
+    record = {}
+    service = RoutingLogService(
+        db=_fake_db(
+            _SessionStub([
+                _RecordingQueryStub(count_result=480),
+                _RecordingQueryStub(all_result=[], record=record),
+            ])
+        )
+    )
+
+    result = service.page(page=-3, page_size=100000)
+
+    assert result["paginator"]["current_page"] == 1
+    assert result["paginator"]["page_size"] == 50
+    assert record["offset"] == 0
+    assert record["limit"] == 50
+
+    result = service.page(page=0, page_size=0)
+    assert result["paginator"]["current_page"] == 1
+    assert result["paginator"]["page_size"] == 1
+
+
+def _heavy_log():
+    return SimpleNamespace(
+        id=uuid4(),
+        account_id=uuid4(),
+        message_id=uuid4(),
+        routing_decision={
+            "execution_mode": "single_agent",
+            "intent": "查询用户本人的手机号",
+            "recommended_model_tier": "1",
+            "reason": "tool match",
+            "task_plan_summary": {"long": "x" * 100},
+            "tool_subset": {
+                "selection_reason": "ranked",
+                "matched_count": 3,
+                "selected_tools": [{"name": "web_search"}, {"name": "todo"}],
+                "backup_tools": [{"name": f"t{i}"} for i in range(300)],
+                "tool_catalog": [{"name": f"c{i}"} for i in range(200)],
+                "capability_index": [],
+            },
+            "agent_subset": {
+                "source": "conductor",
+                "selected_agents": [
+                    {"task_id": "t1", "agent_pool": "general", "model_tier": "2", "description": "x" * 500},
+                ],
+            },
+        },
+        agent_candidates=[{"task_id": "t1", "agent_id": "a1", "agent_pool": "general", "description": "x" * 500}],
+        filtered_out_agents=[],
+        tool_candidates=[{"name": "web_search", "source_type": "builtin", "score": 0.9, "description": "x" * 500}],
+        filtered_out_tools=[],
+        knowledge_hits=[],
+        billing_events=[],
+        invoke_from="InvokeFrom.ASSISTANT_AGENT",
+        user_query="你好",
+        task_classification={},
+        model_selection={"model_id": "m1"},
+        agent_pool_hits=[{"agent_pool": "general"}],
+        tool_pool_hits=[{"metadata": {"tool_pool": "builtin"}}],
+        key_usage={},
+        cost_summary={"estimated_credits": 3},
+        latency_ms=100,
+        fallback_reason="",
+        redaction_enabled=False,
+        retention_expires_at=None,
+        status="success",
+        created_at=None,
+    )
+
+
+def test_list_serialization_trims_heavy_decision_fields():
+    data = RoutingLogService._serialize(_heavy_log())
+
+    decision = data["routing_decision"]
+    assert "task_plan_summary" not in decision
+    # tool_subset 只保留计数与前 N 名称，backup_tools/tool_catalog 明细被移除
+    assert decision["tool_subset"]["backup_tool_count"] == 300
+    assert decision["tool_subset"]["tool_catalog_count"] == 200
+    assert decision["tool_subset"]["selected_tool_names"] == ["web_search", "todo"]
+    assert "backup_tools" not in decision["tool_subset"]
+    # agent_subset 只留池/档位，丢弃长描述
+    assert decision["agent_subset"]["agents"] == [
+        {"task_id": "t1", "agent_pool": "general", "model_tier": "2"}
+    ]
+    # 候选列表裁剪白名单
+    assert data["agent_candidates"][0] == {
+        "task_id": "t1", "agent_id": "a1", "agent_pool": "general",
+    }
+    assert data["tool_candidates"][0] == {
+        "name": "web_search", "source_type": "builtin", "score": 0.9,
+    }
+    # 历史枚举 repr 归一
+    assert data["invoke_from"] == "assistant_agent"
+
+
+def test_detail_serialization_keeps_full_payload():
+    data = RoutingLogService._serialize(_heavy_log(), detail=True)
+
+    assert data["routing_decision"]["task_plan_summary"] == {"long": "x" * 100}
+    assert len(data["routing_decision"]["tool_subset"]["backup_tools"]) == 300
+    assert data["routing_decision"]["agent_subset"]["selected_agents"][0]["description"] == "x" * 500
+
+
+def test_detail_returns_none_when_missing():
+    service = RoutingLogService(db=_fake_db(_SessionStub([_QueryStub(all_result=[])])))
+    service.db.session.query = lambda *_a, **_k: SimpleNamespace(
+        filter=lambda *_a, **_k: SimpleNamespace(first=lambda: None)
+    )
+    assert service.detail(uuid4()) is None
+
+
+def test_distribution_rejects_unsupported_dimension():
+    service = RoutingLogService(db=None)
+    import pytest
+
+    with pytest.raises(ValueError):
+        service.distribution(dimension="bogus")
+    with pytest.raises(ValueError):
+        service.distribution(dimension="provider/bogus")
+
+
+def test_dimension_expressions_cover_all_supported_dimensions():
+    service = RoutingLogService(db=None)
+    for dimension in (
+        "status", "invoke_from", "execution_mode", "intent", "model_tier",
+        "complexity", "model", "agent_pool", "tool_pool", "source",
+    ):
+        expr = service._dimension_expression(dimension)
+        assert expr is not None
+
+
+def test_invoke_from_filter_normalizes_legacy_enum_repr():
+    service = RoutingLogService(db=None)
+    captured = {}
+
+    class _Q:
+        def filter(self, criterion):
+            captured["criterion"] = criterion
+            return self
+
+    class _Session:
+        def query(self, *_a, **_k):
+            return _Q()
+
+    service.db = SimpleNamespace(session=_Session())
+    service._filtered_query(
+        account_id=None, status=None, agent_id=None, agent_pool=None,
+        tool_name=None, tool_pool=None, model_id=None, key_id=None,
+        invoke_from="InvokeFrom.ASSISTANT_AGENT",
+    )
+    # 归一化表达式 == 'assistant_agent'（历史 repr 与规范代码折到同一维度）
+    criterion = captured["criterion"]
+    assert getattr(criterion.right, "value", None) == "assistant_agent"
+    assert "InvokeFrom.%" in str(criterion.left)
+
+
+def test_parse_window_accepts_epoch_and_iso_strings():
+    from datetime import datetime
+
+    epoch = RoutingLogService._parse_window_value("1700000000")
+    assert epoch is not None and int(epoch.replace(tzinfo=__import__("datetime").UTC).timestamp()) == 1700000000
+    iso = RoutingLogService._parse_window_value("2026-10-01")
+    assert iso == datetime(2026, 10, 1)
+    assert RoutingLogService._parse_window_value("bad-value") is None
+
+
+def test_pool_filters_use_real_jsonb_keys():
+    """agent_pool/tool_pool 过滤必须命中真实数据键（历史实现查不存在的 `pool` 恒 0 行）。"""
+    service = RoutingLogService(db=None)
+    captured = {"criteria": []}
+
+    class _Q:
+        def filter(self, criterion):
+            captured["criteria"].append(criterion)
+            return self
+
+    class _Session:
+        def query(self, *_a, **_k):
+            return _Q()
+
+    service.db = SimpleNamespace(session=_Session())
+    service._filtered_query(
+        account_id=None, status=None, agent_id=None, agent_pool="general",
+        tool_name=None, tool_pool="skill", model_id=None, key_id=None,
+    )
+    leaves = []
+    for criterion in captured["criteria"]:
+        leaves.extend(getattr(criterion, "clauses", [criterion]))
+    sql = " ".join(str(leaf) for leaf in leaves)
+    values = [getattr(leaf.right, "value", None) for leaf in leaves]
+    assert "agent_pool_hits" in sql
+    assert "tool_pool_hits" in sql
+    assert [{"agent_pool": "general"}] in values
+    assert [{"source_type": "skill"}] in values
+    assert [{"metadata": {"tool_pool": "skill"}}] in values

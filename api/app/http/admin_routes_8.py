@@ -188,9 +188,12 @@ def _list_available_models(model_type):
 def _update_public_ai_feature(feature_key, payload):
     """更新公共 AI 功能配置（与 admin_public_ai_feature_handler.update_feature 一致）。
 
-    功能不存在时抛 NotFoundException；模型配置不存在时抛 FailException。
+    - 功能不存在：NotFoundException（404）
+    - 模型配置不存在 / 非 active：ValidateErrorException（字段级 400），
+      与读取侧「绑定失效则告警降级」互补——保存时就不允许落库无效绑定。
+    - model_config_id 传 null / 空串表示解绑，允许。
     """
-    from internal.exception import FailException, NotFoundException
+    from internal.exception import NotFoundException, ValidateErrorException
     from internal.extension.database_extension import db
     from internal.lib.runtime_context import app_session_scope
     from internal.model import PublicAIFeatureConfig
@@ -207,9 +210,27 @@ def _update_public_ai_feature(feature_key, payload):
 
         model_config_id = str(payload.get("model_config_id") or "").strip()
         if model_config_id:
+            try:
+                UUID(model_config_id)
+            except ValueError:
+                message = f"model_config_id 不合法: {model_config_id}"
+                raise ValidateErrorException(
+                    message, data={"model_config_id": [message]}
+                )
             model = db.session.query(ModelPoolConfig).filter_by(id=model_config_id).first()
             if model is None:
-                raise FailException(f"模型配置不存在: {model_config_id}")
+                message = f"模型配置不存在: {model_config_id}"
+                raise ValidateErrorException(
+                    message, data={"model_config_id": [message]}
+                )
+            if (model.status or "").strip().lower() != "active":
+                message = (
+                    "模型未启用，无法绑定: "
+                    f"{model.provider}/{model.model_name}（status={model.status or 'unknown'}）"
+                )
+                raise ValidateErrorException(
+                    message, data={"model_config_id": [message]}
+                )
             record.model_config_id = model_config_id
         else:
             record.model_config_id = None
@@ -795,7 +816,11 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        from internal.exception import FailException, NotFoundException
+        from internal.exception import (
+            FailException,
+            NotFoundException,
+            ValidateErrorException,
+        )
         from internal.schema.admin_public_ai_feature_schema import PublicAIFeatureItemSchema
 
         payload = await request.get_json(force=True, silent=True) or {}
@@ -803,6 +828,13 @@ def register_routes(quart_app):
             record = await a._to_thread(_update_public_ai_feature, feature_key, payload)
         except NotFoundException as exc:
             return a._json_resp(code="not_found", message=str(exc), status=404)
+        except ValidateErrorException as exc:
+            return a._json_resp(
+                code="validate_error",
+                message=str(exc),
+                data=exc.data,
+                status=400,
+            )
         except FailException as exc:
             return a._json_resp(code="fail", message=str(exc), status=400)
         return a._ok(PublicAIFeatureItemSchema().dump(record))
@@ -895,10 +927,37 @@ def register_routes(quart_app):
             tool_pool=request.args.get("tool_pool") or None,
             model_id=request.args.get("model_id") or None,
             key_id=request.args.get("key_id") or None,
+            invoke_from=request.args.get("invoke_from") or None,
             start_at=request.args.get("start_at") or None,
             end_at=request.args.get("end_at") or None,
         )
         return a._ok(RoutingLogPageResp().dump(result))
+
+    @quart_app.get("/admin/routing-logs/<uuid:log_id>")
+    async def admin_routing_log_detail(log_id):
+        """单条路由日志全量详情。
+
+        列表接口会裁剪 `routing_decision` 中的 tool_subset 明细（单条最大 ~100KB），
+        详情抽屉/排查需要完整字段时按 ID 拉取本接口。
+        注意：前端 RoutingLogsView.vue 的详情抽屉当前仍直接复用列表行数据，
+        本接口的接线待该页面改造为按需拉取（不在本包文件边界内）。
+        """
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        from internal.schema.admin_routing_log_schema import RoutingLogResp
+        from internal.service.routing_log_service import RoutingLogService
+
+        result = await a._to_thread(
+            a._get_service(RoutingLogService).detail,
+            log_id,
+        )
+        if result is None:
+            return a._json_resp(code="not_found", message="路由日志不存在", status=404)
+        return a._ok(RoutingLogResp().dump(result))
 
     @quart_app.get("/admin/routing-logs/stats")
     async def admin_routing_log_stats():
@@ -949,13 +1008,16 @@ def register_routes(quart_app):
 
         from internal.service.routing_log_service import RoutingLogService
 
-        result = await a._to_thread(
-            a._get_service(RoutingLogService).distribution,
-            start_at=request.args.get("start_at") or None,
-            end_at=request.args.get("end_at") or None,
-            dimension=request.args.get("dimension") or "execution_mode",
-            limit=_int_arg("limit", 20),
-        )
+        try:
+            result = await a._to_thread(
+                a._get_service(RoutingLogService).distribution,
+                start_at=request.args.get("start_at") or None,
+                end_at=request.args.get("end_at") or None,
+                dimension=request.args.get("dimension") or "execution_mode",
+                limit=_int_arg("limit", 20),
+            )
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
         return a._ok(result)
 
     @quart_app.get("/admin/routing-logs/retention")
@@ -1067,9 +1129,12 @@ def register_routes(quart_app):
         from internal.schema.skill_schema import SkillPackageResp
         from internal.service.skill_service import SkillService
 
+        # 分页参数统一走 _pagination_args（page>=1、page_size 1~50），
+        # 与全站 PaginatorReq 上限一致，避免 page_size=100000 拖垮查询。
+        current_page, page_size, _keyword = _pagination_args()
         req = SimpleNamespace(
-            current_page=a._field(_int_arg("current_page", 1), 1),
-            page_size=a._field(_int_arg("page_size", 20), 20),
+            current_page=a._field(current_page, 1),
+            page_size=a._field(page_size, 20),
             search_word=a._field(request.args.get("search_word"), None),
             category=a._field(request.args.get("category"), None),
         )
@@ -1254,13 +1319,16 @@ def register_routes(quart_app):
         from internal.schema.admin_cost_stats_schema import CostStatsByDimensionResp
         from internal.service.cost_stats_service import CostStatsService
 
-        result = await a._to_thread(
-            a._get_service(CostStatsService).by_dimension,
-            dimension=request.args.get("dimension") or "user",
-            start_at=_int_arg("start_at", 0) or None,
-            end_at=_int_arg("end_at", 0) or None,
-            limit=_int_arg("limit", 10) or 10,
-        )
+        try:
+            result = await a._to_thread(
+                a._get_service(CostStatsService).by_dimension,
+                dimension=request.args.get("dimension") or "user",
+                start_at=_int_arg("start_at", 0) or None,
+                end_at=_int_arg("end_at", 0) or None,
+                limit=_int_arg("limit", 10) or 10,
+            )
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
         return a._ok(CostStatsByDimensionResp().dump(result))
 
     @quart_app.get("/admin/cost-stats/timeseries")
@@ -1274,12 +1342,15 @@ def register_routes(quart_app):
         from internal.schema.admin_cost_stats_schema import CostStatsTimeseriesResp
         from internal.service.cost_stats_service import CostStatsService
 
-        result = await a._to_thread(
-            a._get_service(CostStatsService).timeseries,
-            granularity=request.args.get("granularity") or "day",
-            start_at=_int_arg("start_at", 0) or None,
-            end_at=_int_arg("end_at", 0) or None,
-        )
+        try:
+            result = await a._to_thread(
+                a._get_service(CostStatsService).timeseries,
+                granularity=request.args.get("granularity") or "day",
+                start_at=_int_arg("start_at", 0) or None,
+                end_at=_int_arg("end_at", 0) or None,
+            )
+        except ValueError as exc:
+            return a._json_resp(code="validate_error", message=str(exc), status=400)
         return a._ok(CostStatsTimeseriesResp().dump(result))
 
     # ------------------------------------------------------------------

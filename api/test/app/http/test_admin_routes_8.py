@@ -305,6 +305,18 @@ class _FakeRoutingLogService:
             "summary": {"total_cost": "0.1", "success_rate": "1.0"},
         }
 
+    def detail(self, log_id):
+        self.calls.append(("detail", log_id))
+        if str(log_id) == "00000000-0000-0000-0000-000000000000":
+            return None
+        return _routing_log_dict()
+
+    def distribution(self, *, start_at=None, end_at=None, dimension="execution_mode", limit=20):
+        self.calls.append(("distribution", dimension, start_at, end_at, limit))
+        if dimension == "bogus":
+            raise ValueError("不支持的维度: bogus")
+        return {"dimension": dimension, "items": [], "total_count": 0}
+
 
 class _FakeRoutingLogRetentionService:
     def __init__(self):
@@ -955,6 +967,147 @@ class TestAdminPublicAIFeature:
         )
         assert result.extra_config == {"max_bytes_fallback": 1073741824}
 
+    def _patch_public_ai_db(self, monkeypatch, record, model):
+        """把 _update_public_ai_feature 的 DB 依赖替换为按模型类分派的内存实现。"""
+        from contextlib import contextmanager
+        from internal.extension import database_extension
+        from internal.lib import runtime_context
+        from internal.model.model_pool_entity import ModelPoolConfig
+
+        class _Query:
+            def __init__(self, target):
+                self._target = target
+
+            def filter_by(self, **kwargs):
+                return self
+
+            def first(self):
+                return model if self._target is ModelPoolConfig else record
+
+        fake_db = SimpleNamespace(
+            session=SimpleNamespace(
+                query=lambda target: _Query(target),
+                commit=lambda: None,
+                refresh=lambda r: None,
+            )
+        )
+
+        @contextmanager
+        def _scope():
+            yield
+
+        monkeypatch.setattr(runtime_context, "app_session_scope", _scope)
+        monkeypatch.setattr(database_extension, "db", fake_db)
+
+    def _feature_record(self):
+        return SimpleNamespace(
+            feature_key="feature_routing",
+            model_config_id=None,
+            enabled=True,
+            fallback_tier="2",
+            billable=False,
+            extra_config={},
+        )
+
+    def test_update_feature_rejects_disabled_model(self, monkeypatch):
+        """绑定 disabled 模型：字段级 400，且记录不被修改。"""
+        from internal.exception import ValidateErrorException
+
+        model_id = uuid4()
+        record = self._feature_record()
+        model = SimpleNamespace(
+            id=model_id, status="disabled", provider="p", model_name="m"
+        )
+        self._patch_public_ai_db(monkeypatch, record, model)
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            admin_routes_8._update_public_ai_feature(
+                "feature_routing", {"model_config_id": str(model_id)}
+            )
+
+        assert exc_info.value.data["model_config_id"]
+        assert "未启用" in str(exc_info.value)
+        assert record.model_config_id is None
+
+    def test_update_feature_rejects_missing_model(self, monkeypatch):
+        from internal.exception import ValidateErrorException
+
+        record = self._feature_record()
+        self._patch_public_ai_db(monkeypatch, record, None)
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            admin_routes_8._update_public_ai_feature(
+                "feature_routing", {"model_config_id": str(uuid4())}
+            )
+
+        assert exc_info.value.data["model_config_id"]
+        assert record.model_config_id is None
+
+    def test_update_feature_rejects_malformed_model_id(self, monkeypatch):
+        from internal.exception import ValidateErrorException
+
+        record = self._feature_record()
+        self._patch_public_ai_db(monkeypatch, record, None)
+
+        with pytest.raises(ValidateErrorException) as exc_info:
+            admin_routes_8._update_public_ai_feature(
+                "feature_routing", {"model_config_id": "not-a-uuid"}
+            )
+
+        assert exc_info.value.data["model_config_id"]
+        assert record.model_config_id is None
+
+    def test_update_feature_accepts_active_model(self, monkeypatch):
+        model_id = uuid4()
+        record = self._feature_record()
+        model = SimpleNamespace(
+            id=model_id, status="active", provider="p", model_name="m"
+        )
+        self._patch_public_ai_db(monkeypatch, record, model)
+
+        result = admin_routes_8._update_public_ai_feature(
+            "feature_routing", {"model_config_id": str(model_id)}
+        )
+
+        assert result.model_config_id == str(model_id)
+
+    def test_update_feature_allows_unbind(self, monkeypatch):
+        record = self._feature_record()
+        record.model_config_id = str(uuid4())
+        self._patch_public_ai_db(monkeypatch, record, None)
+
+        result = admin_routes_8._update_public_ai_feature(
+            "feature_routing", {"model_config_id": None}
+        )
+
+        assert result.model_config_id is None
+
+    def test_update_feature_disabled_model_route_returns_field_level_400(self, monkeypatch):
+        """路由层把 ValidateErrorException 映射为 validate_error + 字段级 data。"""
+        from internal.exception import ValidateErrorException
+
+        self._setup(monkeypatch)
+
+        def _raise(key, payload):
+            raise ValidateErrorException(
+                "模型未启用", data={"model_config_id": ["模型未启用"]}
+            )
+
+        monkeypatch.setattr(admin_routes_8, "_update_public_ai_feature", _raise)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.patch(
+                    f"/admin/public-ai-features/feature_routing?account_id={uuid4()}",
+                    json={"model_config_id": str(uuid4())},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 400
+        assert payload["code"] == "validate_error"
+        assert payload["data"]["model_config_id"] == ["模型未启用"]
+
     def test_batch_bind_preview(self, monkeypatch):
         """批量绑定预览：调用模块 helper 并返回受影响功能清单。"""
         self._setup(monkeypatch)
@@ -1122,6 +1275,60 @@ class TestAdminRoutingLog:
         assert log_svc.calls[0][1]["status"] == "success"
         assert log_svc.calls[0][1]["page"] == 2
         assert log_svc.calls[0][1]["page_size"] == 10
+
+    def test_list_forwards_invoke_from_filter(self, monkeypatch):
+        log_svc, _ = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/admin/routing-logs?account_id={uuid4()}&invoke_from=assistant_agent"
+                )
+                return resp
+
+        resp = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert log_svc.calls[0][1]["invoke_from"] == "assistant_agent"
+
+    def test_detail_returns_full_record(self, monkeypatch):
+        log_svc, _ = self._setup(monkeypatch)
+        log_id = uuid4()
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(f"/admin/routing-logs/{log_id}?account_id={uuid4()}")
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+        assert resp.status_code == 200
+        assert payload["data"]["id"]
+        assert log_svc.calls[0][0] == "detail"
+
+    def test_detail_missing_returns_404(self, monkeypatch):
+        self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/admin/routing-logs/00000000-0000-0000-0000-000000000000?account_id={uuid4()}"
+                )
+                return resp
+
+        resp = asyncio.run(_run())
+        assert resp.status_code == 404
+
+    def test_distribution_returns_400_for_unknown_dimension(self, monkeypatch):
+        self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/admin/routing-logs/distribution?dimension=bogus&account_id={uuid4()}"
+                )
+                return resp
+
+        resp = asyncio.run(_run())
+        assert resp.status_code == 400
 
     def test_get_retention(self, monkeypatch):
         _, retention_svc = self._setup(monkeypatch)
@@ -1951,3 +2158,31 @@ class _FakeGlobalControlConfigService:
         merged = {**self._all[section], **patch}
         self._all[section] = merged
         return dict(merged)
+
+
+class TestAdminCostStatsValidation:
+    def test_by_dimension_unknown_dimension_returns_400(self, monkeypatch):
+        from internal.service.cost_stats_service import CostStatsService
+
+        class _RaisingService:
+            def by_dimension(self, **_kwargs):
+                raise ValueError("不支持的维度: bogus")
+
+            def timeseries(self, **_kwargs):
+                raise ValueError("不支持的粒度: bogus")
+
+        _setup(monkeypatch, {CostStatsService: _RaisingService()})
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                bad_dim = await client.get(
+                    f"/admin/cost-stats/by-dimension?dimension=bogus&account_id={uuid4()}"
+                )
+                bad_gran = await client.get(
+                    f"/admin/cost-stats/timeseries?granularity=bogus&account_id={uuid4()}"
+                )
+                return bad_dim, bad_gran
+
+        bad_dim, bad_gran = asyncio.run(_run())
+        assert bad_dim.status_code == 400
+        assert bad_gran.status_code == 400

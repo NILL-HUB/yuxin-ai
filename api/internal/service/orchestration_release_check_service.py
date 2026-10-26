@@ -232,7 +232,12 @@ class OrchestrationReleaseCheckService:
     # 路由指标
     # ------------------------------------------------------------------
     def _collect_routing_metrics(self) -> dict[str, Any]:
-        """收集路由日志与编排指标统计。"""
+        """收集路由日志与编排指标统计。
+
+        routing_log 表**没有** execution_mode 列（只有 routing_decision JSONB），
+        历史实现查 `RoutingLog.execution_mode` 直接 AttributeError 并被异常吞掉，
+        导致发布检查里的路由指标恒为 0/空。这里全部从 JSONB / 既有列聚合。
+        """
         result = {
             "total_routes": 0,
             "by_execution_mode": {},
@@ -243,31 +248,42 @@ class OrchestrationReleaseCheckService:
         try:
             from internal.model import RoutingLog
             from pkg.sqlalchemy import SQLAlchemy
-            from sqlalchemy import func
+            from sqlalchemy import func, literal_column, or_
             from injector import Injector
 
             injector: Injector = current_app.injector
             db = injector.get(SQLAlchemy)
 
             total = db.session.query(func.count(RoutingLog.id)).scalar() or 0
-            result["total_routes"] = total
+            result["total_routes"] = int(total)
 
             if total > 0:
-                # 按执行模式分组统计
+                # 按执行模式分组统计（routing_decision.execution_mode，空值归 unknown）
+                mode_expr = literal_column(
+                    "COALESCE(NULLIF(routing_decision->>'execution_mode', ''), 'unknown')"
+                )
                 mode_stats = db.session.query(
-                    RoutingLog.execution_mode,
+                    mode_expr,
                     func.count(RoutingLog.id),
-                ).group_by(RoutingLog.execution_mode).all()
+                ).group_by(mode_expr).all()
 
                 for mode, count in mode_stats:
-                    mode_name = mode or "unknown"
-                    result["by_execution_mode"][mode_name] = count
+                    mode_name = str(mode or "unknown").strip() or "unknown"
+                    result["by_execution_mode"][mode_name] = int(count or 0)
 
-                # 统计 fallback 次数
+                # 降级次数：状态为 fallback 或记录了 fallback_reason 的真实降级行
                 fallback_count = db.session.query(func.count(RoutingLog.id)).filter(
-                    RoutingLog.execution_mode == "fallback",
+                    or_(
+                        RoutingLog.status == "fallback",
+                        func.coalesce(RoutingLog.fallback_reason, "") != "",
+                    )
                 ).scalar() or 0
-                result["fallback_count"] = fallback_count
+                result["fallback_count"] = int(fallback_count)
+
+                avg_latency = db.session.query(
+                    func.coalesce(func.avg(RoutingLog.latency_ms), 0)
+                ).scalar() or 0
+                result["avg_latency_ms"] = round(float(avg_latency), 2)
 
         except Exception:
             logger.warning("收集路由指标失败", exc_info=True)

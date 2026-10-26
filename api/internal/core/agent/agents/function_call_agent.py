@@ -416,7 +416,9 @@ class FunctionCallAgent(BaseAgent):
             account_id=self.agent_config.user_id,
             message_id=self.agent_config.message_id,
             conversation_id=self.agent_config.conversation_id,
-            invoke_from=str(self.agent_config.invoke_from or ""),
+            # AgentConfig.invoke_from 是 InvokeFrom 枚举（pydantic 会强制转回枚举），
+            # 这里直接取 .value，禁止 str(enum) 写出 "InvokeFrom.XXX" 脏值。
+            invoke_from=self.agent_config.invoke_from.value if self.agent_config.invoke_from else "",
             entrypoint="agent_llm",
         )
         try:
