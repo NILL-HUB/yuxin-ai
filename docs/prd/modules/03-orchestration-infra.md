@@ -239,6 +239,14 @@ ExecutionCoordinator
   -> ResultSynthesizer 汇总已完成结果
 ```
 
+会话流首帧（停止句柄）：
+
+| 事件 | 触发时机 | 载荷 | 用途 |
+| --- | --- | --- | --- |
+| agent_start | 会话消息创建后、路由与模型调用前 | `message_id` / `task_id`（= message.id） / `conversation_id` | 前端在生成中途即可拿到停止句柄；该事件静默，不创建 thought/业务卡 |
+
+停止链路：`POST /assistant-agent/chat/<task_id>/stop` 取消 `CancelToken`；直答、单智能体、多智能体三条流均以 0.2–0.25s 粒度检查取消并中断上游 LLM 流；终态写 `status=stop` / `end_reason=user_stop`，仍补发 `billing_summary → billing_final → agent_end`，前端按已生成片段保留。
+
 统一计费事件：
 
 | 事件 | 触发时机 | 用途 |
