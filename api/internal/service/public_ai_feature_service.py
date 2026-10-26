@@ -12,22 +12,20 @@ from injector import inject
 
 from internal.model import PublicAIFeatureConfig
 from internal.model.model_pool_entity import ModelPoolConfig
+from internal.service.runtime_model_pool_service import (
+    DEFAULT_TIER,
+    canonical_tier_code,
+    is_tier_code,
+)
 from pkg.sqlalchemy import SQLAlchemy
 
 logger = logging.getLogger(__name__)
 
 
 # 功能未显式配置 fallback_tier 时的默认档位（标准型），与模型池数字档位口径一致。
-DEFAULT_FALLBACK_TIER = "2"
-# 历史字符串档位 → 数字档位映射，兜底兼容迁移前遗留数据（迁移 f1a2b3c4d5e6 已回填）。
-_LEGACY_TIER_ALIASES = {
-    "cheap": "1",
-    "standard": "2",
-    "strong": "3",
-    "premium": "3",
-    "vision": "4",
-    "long_context": "5",
-}
+# 档位词表（含历史 cheap/standard/strong 别名）的**单一权威**在
+# runtime_model_pool_service（canonical_tier_code / TIER_CODES），此处不另建映射表。
+DEFAULT_FALLBACK_TIER = DEFAULT_TIER
 
 
 # 系统预置的 feature_key 默认配置。
@@ -182,7 +180,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "tool",
         "feature_description": "联网搜索供应商调用（按次计价；开关=用户承担/系统承担，供应商与 KEY 配置在模型池）",
         "model_type": "web_search",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,       # 用户承担（2026-10-10 决策：搜索费用转嫁用户）
     },
     # ---- 2026-10-24 补登记：以下键在 DB 与运行时已存在，但不在内置清单 ----
@@ -194,7 +192,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "assistant",
         "feature_description": "从用户描述自动生成应用草稿",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -203,7 +201,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "conversation",
         "feature_description": "生成辅助 Agent 的开场白/介绍文案",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
     {
@@ -212,7 +210,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "assistant",
         "feature_description": "对话内代码编写、解释与调试",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
     {
@@ -221,7 +219,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "conversation",
         "feature_description": "为长会话生成可读摘要",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
     {
@@ -230,7 +228,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "conversation",
         "feature_description": "无需工具/编排的轻量直接回答",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
     {
@@ -248,7 +246,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "icon",
         "feature_description": "把名称/描述转成图标生成提示词",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -257,7 +255,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "routing",
         "feature_description": "首页/入口的轻量意图识别",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -266,7 +264,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "长记忆内容的压缩与要点提取",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -275,7 +273,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "检测新旧记忆之间的冲突",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -284,7 +282,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "把情景记忆巩固为长期知识",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -293,7 +291,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "生成用户记忆摘要",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -302,7 +300,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "从对话中抽取实体与关系",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -311,7 +309,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "判断用户是否显式要求记住某事",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -320,7 +318,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "记忆检索前的查询意图与视图选路",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -329,7 +327,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "评估记忆内容的显著性/值得记住程度",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -338,7 +336,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "从重复任务中归纳可复用技能",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -347,7 +345,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "memory",
         "feature_description": "写入记忆时判定覆盖/合并/冲突处理",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": False,
     },
     {
@@ -356,7 +354,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "assistant",
         "feature_description": "优化用户提供的提示词",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
     {
@@ -365,7 +363,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "conversation",
         "feature_description": "无专用 rerank 模型时的 LLM 重排兜底",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
     {
@@ -374,7 +372,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "assistant",
         "feature_description": "辅助生成/修正 OpenAPI 与 MCP Schema",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
     {
@@ -383,7 +381,7 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "feature_category": "assistant",
         "feature_description": "为应用/工作流/知识库自动分配标签",
         "model_type": "chat",
-        "fallback_tier": "cheap",
+        "fallback_tier": "1",
         "billable": True,
     },
 ]
@@ -452,13 +450,25 @@ class PublicAIFeatureService:
         if cfg is None or not cfg.enabled or cfg.model_config_id is None:
             return None
         try:
-            return self.db.session.query(ModelPoolConfig).filter_by(
+            model = self.db.session.query(ModelPoolConfig).filter_by(
                 id=cfg.model_config_id,
-                status="active",
             ).first()
         except Exception:
             logger.warning("get_feature_model_config: 模型查询失败 feature_key=%s", feature_key, exc_info=True)
             return None
+        if model is None or (model.status or "").lower() != "active":
+            # 绑定失效必须**显式**记录：调用方会按 fallback_tier 降级，
+            # 但管理员需要知道「配置里看起来绑了模型，实际没生效」。
+            logger.warning(
+                "公共 AI 绑定模型已失效，按 fallback_tier 显式降级 "
+                "feature_key=%s model_config_id=%s status=%s exists=%s",
+                feature_key,
+                cfg.model_config_id,
+                getattr(model, "status", "missing"),
+                model is not None,
+            )
+            return None
+        return model
 
     def touch_last_called(self, feature_key: str) -> None:
         """更新功能最后调用时间，用于管理员识别未使用的配置。
@@ -490,16 +500,25 @@ class PublicAIFeatureService:
     def get_feature_fallback_tier(self, feature_key: str) -> str:
         """读取功能的回退档位，未配置返回默认档位。
 
-        档位口径为模型池的数字档位字符串（"1"~"5"，见 model_pool_config.tier /
-        model_tier_policy.tier_code），缺省回落到标准档 "2"。历史上此处曾返回
-        字符串 "cheap"，与数字档位体系不一致，会导致档位解析落空、功能静默走高
-        成本兜底档，故统一为数字档位。
+        档位口径为模型池的数字档位字符串（"0"~"5"，见 model_pool_config.tier /
+        model_tier_policy.tier_code），缺省回落到标准档 "2"。历史字符串档位
+        （cheap/standard/strong）经 canonical_tier_code 归一化；无法识别时显式
+        告警并回落默认档，绝不把未知值透传给档位解析（否则会静默走默认模型）。
         """
         cfg = self.get_feature_config(feature_key)
-        tier = (cfg.fallback_tier or "").strip().lower() if cfg is not None else ""
-        if not tier:
+        raw_tier = (cfg.fallback_tier or "").strip() if cfg is not None else ""
+        if not raw_tier:
             return DEFAULT_FALLBACK_TIER
-        return _LEGACY_TIER_ALIASES.get(tier, tier)
+        tier = canonical_tier_code(raw_tier)
+        if not is_tier_code(tier):
+            logger.warning(
+                "功能 fallback_tier 非法，已回落默认档位 feature_key=%s raw=%r default=%s",
+                feature_key,
+                raw_tier,
+                DEFAULT_FALLBACK_TIER,
+            )
+            return DEFAULT_FALLBACK_TIER
+        return tier
 
     def get_feature_model_type(self, feature_key: str) -> str:
         """读取功能所需的模型类型，未配置返回 'chat'。"""

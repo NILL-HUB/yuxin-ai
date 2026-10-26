@@ -28,7 +28,7 @@ const saving = ref(false)
 const editForm = ref({
   model_config_id: '',
   enabled: true,
-  fallback_tier: 'cheap',
+  fallback_tier: '1',
   billable: false,
 })
 
@@ -49,11 +49,26 @@ const categories = [
   { value: 'general', label: t('admin.publicAIFeature.categories.general') },
 ]
 
-const fallbackTiers = [
-  { value: 'cheap', label: t('admin.publicAIFeature.tiers.cheap') },
-  { value: 'standard', label: t('admin.publicAIFeature.tiers.standard') },
-  { value: 'strong', label: t('admin.publicAIFeature.tiers.strong') },
-]
+// 档位口径与模型池一致：数字 0-5（后端已把历史 cheap/standard/strong 迁移为数字）。
+// 语义标签走 i18n（tier0..tier5），不在页面里写死文案。
+const TIER_VALUES = ['0', '1', '2', '3', '4', '5']
+const LEGACY_TIER_VALUES: Record<string, string> = {
+  cheap: '1',
+  standard: '2',
+  strong: '3',
+  premium: '3',
+  vision: '4',
+  long_context: '5',
+}
+const fallbackTiers = computed(() => TIER_VALUES.map(value => ({
+  value,
+  label: t(`admin.publicAIFeature.tiers.tier${value}`),
+})))
+
+function normalizeTier(value: string): string {
+  const normalized = String(value || '').trim().toLowerCase()
+  return LEGACY_TIER_VALUES[normalized] || normalized
+}
 
 function getModelLabel(modelId: string | null): string {
   if (!modelId) return ''
@@ -116,7 +131,9 @@ function startEdit(feature: PublicAIFeature) {
   editForm.value = {
     model_config_id: feature.model_config_id || '',
     enabled: feature.enabled,
-    fallback_tier: feature.fallback_tier,
+    fallback_tier: TIER_VALUES.includes(normalizeTier(feature.fallback_tier))
+      ? normalizeTier(feature.fallback_tier)
+      : '2',
     billable: feature.billable,
   }
   // 按功能的 model_type 加载对应类型的可选模型，防止误选不匹配的类型
@@ -182,15 +199,17 @@ function modelTypeLabel(type: string): string {
 }
 
 function tierLabel(tier: string): string {
-  const key = `admin.publicAIFeature.tiers.${tier}`
+  const normalized = normalizeTier(tier)
+  const key = `admin.publicAIFeature.tiers.tier${normalized}`
   const label = t(key)
-  return label === key ? tier : label
+  // 未知/自定义档位：显示原值（不能把裸 i18n key 交给用户）
+  return label === key ? (tier || '-') : label
 }
 
 function openBatchModal() {
   batchModalVisible.value = true
   batchPreview.value = null
-  batchForm.value = { model_type: 'chat', model_config_id: '', fallback_tier: 'cheap' }
+  batchForm.value = { model_type: 'chat', model_config_id: '', fallback_tier: '1' }
   batchModels.value = []
   // 默认加载 chat 类型可选模型
   loadBatchModels('chat')
@@ -307,7 +326,7 @@ onMounted(() => {
             <div class="text-sm mt-2">
               <span class="text-gray-500">{{ t('admin.publicAIFeature.boundModel') }}:</span>
               <span v-if="feature.model_config_id" class="ml-2 text-gray-800">{{ getModelLabel(feature.model_config_id) }}</span>
-              <span v-else class="ml-2 text-gray-400">{{ t('admin.publicAIFeature.unbound') }}（{{ t('admin.publicAIFeature.useFallback') }}: {{ feature.fallback_tier }}）</span>
+              <span v-else class="ml-2 text-gray-400">{{ t('admin.publicAIFeature.unbound') }}（{{ t('admin.publicAIFeature.useFallback') }}: {{ tierLabel(feature.fallback_tier) }}）</span>
             </div>
             <!-- 最后调用时间：帮助管理员识别未使用的配置 -->
             <div class="text-xs text-gray-400 mt-1">

@@ -156,6 +156,8 @@ class AdminAgentService:
         automation_policy=None,
         budget_config=None,
     ) -> AdminAgent:
+        # 名称是 Agent 的唯一人工标识：空串/纯空白必须拒绝（路由把 ValueError 映射为 400）。
+        name = self._normalize_agent_name(name)
         granted = list(granted_permissions or [])
         assert_grantable(requested=granted, admin_permissions=admin_permissions)
         policy = self._validate_policy(automation_policy)
@@ -201,7 +203,7 @@ class AdminAgentService:
         if budget_config is not None:
             agent.budget_config = self._validate_budget_config(budget_config)
         if name is not None:
-            agent.name = name
+            agent.name = self._normalize_agent_name(name)
         if description is not None:
             agent.description = description
         if prompt_key is not None:
@@ -261,6 +263,14 @@ class AdminAgentService:
         return removed
 
     # ---------- 内部 ----------
+
+    @staticmethod
+    def _normalize_agent_name(name: str) -> str:
+        """Agent 名称必填：去首尾空白后为空即拒绝（ValueError → 路由 400）。"""
+        normalized = str(name or "").strip()
+        if not normalized:
+            raise ValueError("Agent 名称不能为空")
+        return normalized
 
     @staticmethod
     def _validate_policy(policy) -> dict:

@@ -662,30 +662,53 @@ class ConductorService:
             estimated_cost_tier="low",
         )
 
-    # ── 档位对齐：capability 触发 tier 升级 ────────────────────
+    # ── 档位对齐：请求档位 → 模型池**实际可执行**档位 ──────────────
+    # 说明：视觉/长上下文不再「升级到 4/5 档」。历史实现把 capability 升级成
+    # tier4/tier5，但模型池没有这两个档位的策略/模型，下游按档位取模只能静默
+    # 回落到默认模型（routing 日志显示 tier4、实际跑的是别的档位）。
+    # 能力需求统一走 required_model_capabilities → 执行侧按能力选模
+    # （multi_agent_executor 的既定优先级），档位只表达算力/成本，且必须存在。
 
-    # capability → 升级后的档位映射
-    # 指挥官 model_tier 保持 1/2/3（算力档位），
-    # required_capabilities 含特定能力时自动升级到 4/5（能力档位），与 fallback_tier 体系对齐
-    _CAPABILITY_TIER_UPGRADE = {
-        "vision": "4",         # 视觉模型
-        "long_context": "5",   # 长上下文模型
-    }
+    def _resolve_effective_tier(
+        self,
+        agent: ConductorAgentTask,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """解析 Agent 子任务的实际可执行档位（单一权威：模型池）。
 
-    @classmethod
-    def _resolve_effective_tier(cls, agent: ConductorAgentTask) -> str:
-        """解析 Agent 子任务的实际档位。
-
-        指挥官输出的 model_tier (1/2/3) 是算力档位，
-        若 required_capabilities 含 vision/long_context，自动升级到对应能力档位 (4/5)。
-        取 model_tier 和 capability 升级档位中的较高值。
+        返回 ``(effective_tier, degradation)``：
+        - 请求档位有 active chat 模型 → 原样返回，``degradation=None``；
+        - 缺模型 → 显式降级到最近的可用档位并返回降级证据（写 routing 日志/告警字段）；
+        - 模型池完全为空 → 保留请求档位（下游按宿主模型兜底，同路径会记 warning）。
         """
-        base_tier = int(agent.model_tier) if agent.model_tier in {"1", "2", "3"} else 1
-        for cap in agent.required_capabilities or []:
-            upgraded = cls._CAPABILITY_TIER_UPGRADE.get(cap)
-            if upgraded and int(upgraded) > base_tier:
-                base_tier = int(upgraded)
-        return str(base_tier)
+        base_tier = agent.model_tier if agent.model_tier in {"1", "2", "3"} else "1"
+        try:
+            from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+
+            pool_service = RuntimeModelPoolService(db=self.language_model_service.db)
+            resolution = pool_service.resolve_dispatch_tier(base_tier, "chat")
+        except Exception:
+            logger.warning(
+                "指挥官档位解析失败，沿用请求档位 task=%s tier=%s",
+                agent.task_id,
+                base_tier,
+                exc_info=True,
+            )
+            return base_tier, None
+        if not resolution.effective_tier:
+            return base_tier, {
+                "task_id": agent.task_id,
+                "requested_tier": base_tier,
+                "effective_tier": "",
+                "reason": resolution.reason,
+            }
+        if resolution.degraded:
+            return resolution.effective_tier, {
+                "task_id": agent.task_id,
+                "requested_tier": base_tier,
+                "effective_tier": resolution.effective_tier,
+                "reason": resolution.reason,
+            }
+        return resolution.effective_tier, None
 
     # ── 转换为 RoutingDecision 兼容格式 ────────────────────────
 
@@ -713,18 +736,28 @@ class ConductorService:
         }
         needs_agent = execution_mode not in {"direct_answer", "reject_or_confirm"}
 
-        # 推荐模型档位：取 agents 中最高档位（含 capability 触发的档位升级）
-        # 指挥官 model_tier 保持 1/2/3（算力档位），
-        # required_capabilities 含 vision/long_context 时下游自动升级到 4/5（能力档位）
+        # 推荐模型档位：取 agents 中**实际可执行**的最高档位。
+        # 请求档位缺模型时先显式降级（否则 routing 日志的 model_tier 与实际执行模型不一致）。
         recommended_tier = "1"
+        tier_degradations: list[dict[str, Any]] = []
         if plan.agents:
-            tiers = [
-                int(self._resolve_effective_tier(a))
-                for a in plan.agents
-                if a.model_tier in {"1", "2", "3"}
-            ]
+            tiers: list[int] = []
+            for agent in plan.agents:
+                effective_tier, degradation = self._resolve_effective_tier(agent)
+                if degradation is not None:
+                    tier_degradations.append(degradation)
+                tiers.append(int(effective_tier) if effective_tier.isdigit() else 1)
             if tiers:
                 recommended_tier = str(max(tiers))
+        if tier_degradations:
+            logger.warning(
+                "指挥官推荐档位显式降级：%s",
+                "; ".join(
+                    f"task={item['task_id']} {item['requested_tier']}→"
+                    f"{item['effective_tier'] or '模型池空(下游兜底)'}"
+                    for item in tier_degradations
+                ),
+            )
 
         # agent_subset：供现有执行器读取的 Agent 子集
         selected_agents = [a.to_dict() for a in plan.agents]
@@ -747,6 +780,12 @@ class ConductorService:
             "clarification_question": plan.clarification_question,
             "reject_reason": plan.reject_reason,
             "estimated_cost_tier": plan.estimated_cost_tier,
+            # 档位降级证据：路由日志/task_plan_summary 可据此核对
+            # 「推荐档位 = 实际执行档位」，不再出现静默伪装。
+            "tier_resolution": {
+                "degraded": bool(tier_degradations),
+                "items": tier_degradations,
+            },
         }
 
         return {

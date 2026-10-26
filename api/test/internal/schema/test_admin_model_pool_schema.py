@@ -71,3 +71,26 @@ def test_response_schema_exposes_pricing_mode_and_per_call_tiers():
     assert dumped["peak_cost_per_call"] == "0.100000"
     assert dumped["valley_price_per_call"] == "0.150000"
     assert dumped["valley_cost_per_call"] == "0.080000"
+
+
+def test_response_schema_exposes_priority_and_fallback_model_id():
+    """白名单漏字段会让前端“编辑→保存”把 priority/fallback_model_id 清零（P1 回归）。"""
+    dumped = AdminModelResp().dump({
+        "id": "m1",
+        "priority": 7,
+        "fallback_model_id": "m2",
+    })
+
+    assert dumped["priority"] == 7
+    assert dumped["fallback_model_id"] == "m2"
+
+
+def test_response_schema_returns_boolean_flags():
+    dumped = AdminModelResp().dump({
+        "peak_valley_enabled": True,
+        "cache_pricing_enabled": False,
+    })
+
+    assert dumped["peak_valley_enabled"] is True
+    assert dumped["cache_pricing_enabled"] is False
+

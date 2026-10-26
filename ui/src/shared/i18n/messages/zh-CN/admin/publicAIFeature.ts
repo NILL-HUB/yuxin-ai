@@ -19,9 +19,12 @@ export default  {
       fallbackTierHint: '未绑定模型时，从模型池自动选择该档位的模型',
       enabledHint: '开启：该功能正常生效，系统会按需调用对应的 AI 能力；关闭：停用该功能，系统不再执行它的 AI 调用。',
       tiers: {
-        cheap: '经济（最便宜）',
-        standard: '标准',
-        strong: '高性能',
+        tier0: '0 - 免费/极低成本',
+        tier1: '1 - 经济',
+        tier2: '2 - 标准',
+        tier3: '3 - 高性能',
+        tier4: '4 - 视觉',
+        tier5: '5 - 长上下文',
       },
       categories: {
         all: '全部',

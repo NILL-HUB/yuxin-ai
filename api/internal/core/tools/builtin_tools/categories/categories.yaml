@@ -22,6 +22,21 @@
 - category: compute
   name: 计算
   icon: compute.svg
+# 以下 4 类此前只出现在 providers.yaml 的 category 字段里，未在分类表登记：
+# 管理端工具列表按分类分组时会取不到中文名/图标（显示裸码）。名称口径与
+# 前端 store-display 的 CATEGORY_LABEL_MAP 对齐（Productivity 等）。
+- category: automation
+  name: 自动化
+  icon: tool.svg
+- category: audio
+  name: 音频
+  icon: video.svg
+- category: productivity
+  name: 效率工具
+  icon: tool.svg
+- category: vision
+  name: 视觉识别
+  icon: image.svg
 - category: tool
   name: 工具
   icon: tool.svg

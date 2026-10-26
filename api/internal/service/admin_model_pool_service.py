@@ -8,7 +8,12 @@ from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from internal.exception import ConflictException, FailException, NotFoundException
+from internal.exception import (
+    ConflictException,
+    FailException,
+    NotFoundException,
+    ValidateErrorException,
+)
 from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
 from internal.model.model_pool_entity import (
@@ -16,6 +21,7 @@ from internal.model.model_pool_entity import (
     ModelPoolConfig,
     ModelTierPolicy,
 )
+from pkg.paginator.paginator import clamp_pagination
 
 
 logger = logging.getLogger(__name__)
@@ -115,6 +121,21 @@ class AdminModelPoolService:
     @staticmethod
     def _bool(value) -> bool:
         return str(value or "").lower() in ("true", "1", "yes", "on")
+
+    @staticmethod
+    def _require_fields(payload: dict, required: dict[str, str]) -> None:
+        """写入接口的字段级非空校验（缺参返回 400，而不是 KeyError→500）。
+
+        统一收敛在 service：路由只负责取 JSON，不各自再写一套必填校验，
+        直接调用 service（后台脚本/单测）也能得到相同的 400 契约。
+        """
+        errors = {
+            name: [f"{label}不能为空"]
+            for name, label in required.items()
+            if not isinstance(payload.get(name), str) or not payload.get(name).strip()
+        }
+        if errors:
+            raise ValidateErrorException("请求参数不完整", data=errors)
 
     @staticmethod
     def _peak_windows(value):
@@ -256,8 +277,7 @@ class AdminModelPoolService:
         return None
 
     def list_models(self, *, search: str = "", provider: str = "", tier: str = "", status: str = "", current_page: int = 1, page_size: int = 20) -> dict:
-        current_page = max(int(current_page or 1), 1)
-        page_size = max(min(int(page_size or 20), 100), 1)
+        current_page, page_size = clamp_pagination(current_page, page_size)
         query = self.session.query(ModelPoolConfig)
         search = (search or "").strip()
         if search:
@@ -288,6 +308,7 @@ class AdminModelPoolService:
         return self._serialize_model(self._get_model_or_raise(model_id))
 
     def create_model(self, payload: dict) -> dict:
+        self._require_fields(payload, {"provider": "供应商", "model_name": "模型名称"})
         # 校验 provider 存在且 active
         provider_name = payload["provider"]
         from internal.model.model_provider_entity import ModelProviderConfig
@@ -394,6 +415,15 @@ class AdminModelPoolService:
 
     def update_model(self, model_id: UUID, payload: dict) -> dict:
         model = self._get_model_or_raise(model_id)
+        # 仅校验本次显式提交的必填字段，避免把「未提交」误判为空值
+        self._require_fields(
+            payload,
+            {
+                name: label
+                for name, label in (("provider", "供应商"), ("model_name", "模型名称"))
+                if name in payload
+            },
+        )
         # 记录变更前的关键字段，用于判断是否需要重新探测维度
         old_provider = model.provider
         old_model_name = model.model_name
@@ -581,8 +611,7 @@ class AdminModelPoolService:
         return self._serialize_model(model)
 
     def list_keys(self, *, provider: str = "", status: str = "", current_page: int = 1, page_size: int = 20) -> dict:
-        current_page = max(int(current_page or 1), 1)
-        page_size = max(min(int(page_size or 20), 100), 1)
+        current_page, page_size = clamp_pagination(current_page, page_size)
         query = self.session.query(ModelKeyConfig)
         if provider:
             query = query.filter(ModelKeyConfig.provider == provider)
@@ -601,6 +630,10 @@ class AdminModelPoolService:
         }
 
     def create_key(self, payload: dict) -> dict:
+        self._require_fields(
+            payload,
+            {"provider": "供应商", "key_alias": "Key 别名", "key_value": "Key 值"},
+        )
         # 校验 provider 存在且 active
         from internal.model.model_provider_entity import ModelProviderConfig
         provider = self.session.query(ModelProviderConfig).filter_by(
@@ -986,8 +1019,8 @@ class AdminModelPoolService:
             "output_price_per_1k_tokens": f"{Decimal(str(model.output_price_per_1k_tokens or 0)):.6f}",
             "input_cost_per_1k_tokens": f"{Decimal(str(model.input_cost_per_1k_tokens or 0)):.6f}",
             "output_cost_per_1k_tokens": f"{Decimal(str(model.output_cost_per_1k_tokens or 0)):.6f}",
-            "peak_valley_enabled": "true" if bool(model.peak_valley_enabled) else "false",
-            "cache_pricing_enabled": "true" if bool(model.cache_pricing_enabled) else "false",
+            "peak_valley_enabled": bool(model.peak_valley_enabled),
+            "cache_pricing_enabled": bool(model.cache_pricing_enabled),
             "peak_windows": json.dumps(model.peak_windows or [], ensure_ascii=False),
             "input_cached_price_per_1k_tokens": f"{Decimal(str(model.input_cached_price_per_1k_tokens or 0)):.6f}",
             "input_cached_cost_per_1k_tokens": f"{Decimal(str(model.input_cached_cost_per_1k_tokens or 0)):.6f}",

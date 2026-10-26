@@ -11,6 +11,27 @@ def _int_arg(name, default):
         return default
 
 
+async def _to_thread_or_validate(fn, *args, **kwargs):
+    """执行写操作，并把字段级校验失败映射为 HTTP 400。
+
+    全局 CustomException 处理器对 VALIDATE_ERROR 只设置业务码、HTTP 仍为 200；
+    写入接口的契约要求「400 + 字段级 data」，因此在管理端写路由统一在此转换，
+    避免每个路由各写一套 try/except。
+    """
+    from app.http import asgi_app as a
+    from internal.exception import ValidateErrorException
+
+    try:
+        return await a._to_thread(fn, *args, **kwargs), None
+    except ValidateErrorException as exc:
+        return None, a._json_resp(
+            code="validate_error",
+            message=str(exc),
+            data=exc.data,
+            status=400,
+        )
+
+
 def register_routes(quart_app):
     global _registered
     if _registered:
@@ -220,9 +241,11 @@ def register_routes(quart_app):
         from internal.service.admin_model_pool_service import AdminModelPoolService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        result = await a._to_thread(
+        result, error_resp = await _to_thread_or_validate(
             a._get_service(AdminModelPoolService).create_model, payload
         )
+        if error_resp is not None:
+            return error_resp
         resp = AdminModelResp()
         return a._ok(resp.dump(result))
 
@@ -251,9 +274,11 @@ def register_routes(quart_app):
         from internal.service.admin_model_pool_service import AdminModelPoolService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        result = await a._to_thread(
+        result, error_resp = await _to_thread_or_validate(
             a._get_service(AdminModelPoolService).update_model, model_id, payload
         )
+        if error_resp is not None:
+            return error_resp
         resp = AdminModelResp()
         return a._ok(resp.dump(result))
 
@@ -402,9 +427,11 @@ def register_routes(quart_app):
         from internal.service.admin_model_pool_service import AdminModelPoolService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        result = await a._to_thread(
+        result, error_resp = await _to_thread_or_validate(
             a._get_service(AdminModelPoolService).create_key, payload
         )
+        if error_resp is not None:
+            return error_resp
         resp = AdminModelKeyResp()
         return a._ok(resp.dump(result))
 
@@ -418,9 +445,11 @@ def register_routes(quart_app):
         from internal.service.admin_model_pool_service import AdminModelPoolService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        result = await a._to_thread(
+        result, error_resp = await _to_thread_or_validate(
             a._get_service(AdminModelPoolService).update_key, key_id, payload
         )
+        if error_resp is not None:
+            return error_resp
         resp = AdminModelKeyResp()
         return a._ok(resp.dump(result))
 

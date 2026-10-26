@@ -15,6 +15,62 @@ from pkg.sqlalchemy import SQLAlchemy
 logger = logging.getLogger(__name__)
 
 
+# ── 档位词表（单一权威）─────────────────────────────────────────────
+# 模型池数字档位：0=免费/极低成本、1=经济、2=标准、3=高性能、4=视觉、5=长上下文。
+# 历史字符串档位（cheap/standard/strong/vision/long_context）只作为**迁移期别名**，
+# 任何调用方都必须经 canonical_tier_code() 归一化，禁止各自维护第二套映射表。
+TIER_CODES: tuple[str, ...] = ("0", "1", "2", "3", "4", "5")
+DEFAULT_TIER = "2"
+LEGACY_TIER_ALIASES: dict[str, str] = {
+    "cheap": "1",
+    "standard": "2",
+    "strong": "3",
+    "premium": "3",
+    "vision": "4",
+    "long_context": "5",
+}
+
+
+def canonical_tier_code(value: Any) -> str:
+    """把任意档位写法（数字/历史字符串/前后空白）归一化为数字档位字符串。"""
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    return LEGACY_TIER_ALIASES.get(text, text)
+
+
+def is_tier_code(value: Any) -> bool:
+    """是否模型池合法数字档位（0-5，接受历史别名输入）。"""
+    return canonical_tier_code(value) in TIER_CODES
+
+
+def _numeric_tier(value: Any) -> int | None:
+    """数据库里的 tier 值 → 数字档位；**只认字面数字**。
+
+    与 ``is_tier_code`` 的区别：后者接受 ``standard`` 等历史别名（用于**输入**归一化），
+    这里判断的是**库中实际存储**的档位值——``standard`` 属于历史 named 档位，
+    不能当成 2，否则会去查一个不存在的 tier=2 而漏掉真实数据。
+    """
+    text = str(value or "").strip()
+    return int(text) if text in TIER_CODES else None
+
+
+@dataclass(frozen=True)
+class TierResolution:
+    """一次档位解析的结果（含**显式降级证据**）。
+
+    - ``requested_tier``：调用方请求的档位（已归一化）
+    - ``effective_tier``：实际可用的档位；空串表示模型池中没有任何可用模型
+    - ``degraded``：是否发生了档位切换（requested != effective）
+    - ``reason``：降级/失败原因（写日志与告警字段用，不面向终端用户）
+    """
+
+    requested_tier: str
+    effective_tier: str
+    degraded: bool
+    reason: str = ""
+
+
 def _normalize_tag(value: Any) -> str:
     """能力标签 → **规范词**（单一权威：`canonical_capability`，中英互通）。"""
     from internal.core.language_model.language_model_manager import canonical_capability
@@ -104,19 +160,91 @@ class RuntimeModelPoolService:
         """查询档位策略配置（包含 default_model 和 allowed_models 白名单）。"""
         return self._session().query(ModelTierPolicy).filter(ModelTierPolicy.tier_code == tier).one_or_none()
 
+    def available_tiers(self, model_type: str | None = "chat") -> list[str]:
+        """返回模型池中**实际存在 active 模型**的档位（数字档位在前，按数值升序）。
+
+        这是「某个档位到底能不能跑」的唯一判据：档位策略（model_tier_policy）只是
+        选模规则，不能证明该档位有可用模型；缺模型时按档位选模只会静默落到别处。
+        """
+        tiers = {
+            str(model.tier or "").strip()
+            for model in self.get_active_models(None, model_type)
+            if str(model.tier or "").strip()
+        }
+        numeric = sorted(
+            {n for n in (_numeric_tier(tier) for tier in tiers) if n is not None}
+        )
+        named = sorted(tier for tier in tiers if _numeric_tier(tier) is None)
+        return [str(tier) for tier in numeric] + named
+
+    def resolve_dispatch_tier(
+        self,
+        tier: str | None,
+        model_type: str | None = "chat",
+    ) -> TierResolution:
+        """把请求档位解析为**实际有可用模型**的档位，并显式记录降级。
+
+        规则（单一权威，所有按档位取模的入口都必须走这里）：
+        1. 请求档位有 active 模型 → 原样返回；
+        2. 缺失 → 取**距离最近**的可用数字档位；距离相同时优先更便宜的（更低档）；
+        3. 模型池完全没有该类型模型 → ``effective_tier=""``，由调用方显式降级/报错。
+
+        绝不在缺档时静默返回「成功」：降级必然带 ``degraded=True`` 与原因，
+        供日志/路由决策记录「请求档位 ≠ 实际执行档位」的证据。
+        """
+        requested = canonical_tier_code(tier) or DEFAULT_TIER
+        tiers = self.available_tiers(model_type)
+        if requested in tiers:
+            return TierResolution(requested, requested, False, "")
+
+        if not tiers:
+            reason = f"模型池无任何 active {model_type or '*'} 模型"
+            logger.warning(
+                "档位解析失败：requested_tier=%s，%s（不会静默伪装成功）",
+                requested,
+                reason,
+            )
+            return TierResolution(requested, "", True, reason)
+
+        numeric = sorted({n for n in (_numeric_tier(code) for code in tiers) if n is not None})
+        if is_tier_code(requested) and numeric:
+            requested_int = int(requested)
+            effective = str(
+                min(numeric, key=lambda n: (abs(n - requested_int), 0 if n < requested_int else 1))
+            )
+        else:
+            effective = tiers[0]
+
+        available_text = ",".join(tiers)
+        reason = (
+            f"请求档位 tier={requested} 无 active {model_type or '*'} 模型；"
+            f"已显式降级到 tier={effective}（可用档位：{available_text}）"
+        )
+        logger.warning("模型档位显式降级：%s", reason)
+        return TierResolution(requested, effective, True, reason)
+
     def select_model_with_fallback(
         self,
         tier: str = "2",
         model_type: str | None = None,
     ) -> tuple[ModelPoolConfig | None, list[ModelPoolConfig]]:
-        models = self.get_active_models(tier, model_type)
+        """按档位选模；请求档位缺模型时走**显式降级**（与 resolve_dispatch_tier 同源）。
+
+        不在此处静默返回 None：否则上游（如 ModelGateway 的档位回填）会把
+        「请求档位」当成实际执行档位，造成 routing 日志与真实模型不一致。
+        """
+        resolution = self.resolve_dispatch_tier(tier, model_type)
+        if not resolution.effective_tier:
+            return None, []
+        effective_tier = resolution.effective_tier
+        models = self.get_active_models(effective_tier, model_type)
         if not models:
             return None, []
         # 同 priority 组内按成本参考值升序（省模型优先）；priority 仍为第一键
         models.sort(key=lambda m: (0 - int(m.priority or 0), self._cost_reference(m), m.created_at or self._now()))
 
         # 读取档位策略配置
-        policy = self._get_tier_policy(tier)
+        policy = self._get_tier_policy(effective_tier)
         chosen: ModelPoolConfig | None = None
         if policy is not None:
             # 应用 allowed_models 白名单过滤（如果配置了非空白名单）
@@ -138,7 +266,7 @@ class RuntimeModelPoolService:
             chosen = models[0]
 
         # 每条路径都记录「为什么选它」与成本排序是否生效（运营核对同档位价差用）
-        self._log_selection(tier, chosen, models)
+        self._log_selection(effective_tier, chosen, models)
         return chosen, [m for m in models if str(m.id) != str(chosen.id)]
 
     def _log_selection(self, tier: str, chosen: ModelPoolConfig, candidates: list[ModelPoolConfig]) -> None:

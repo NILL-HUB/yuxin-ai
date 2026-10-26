@@ -155,6 +155,26 @@ class TestAssignablePermissions:
 
 
 class TestCreateAgent:
+    def test_rejects_empty_name(self):
+        svc, session = _service()
+        with pytest.raises(ValueError, match="名称不能为空"):
+            svc.create_agent(
+                admin_user_id=uuid4(),
+                admin_permissions=["model_pool:read"],
+                name="",
+            )
+        assert session.added == []
+
+    def test_rejects_whitespace_only_name(self):
+        svc, session = _service()
+        with pytest.raises(ValueError, match="名称不能为空"):
+            svc.create_agent(
+                admin_user_id=uuid4(),
+                admin_permissions=["model_pool:read"],
+                name="   ",
+            )
+        assert session.added == []
+
     def test_rejects_granting_beyond_admin(self):
         svc, _ = _service()
         with pytest.raises(ValueError, match="无权下放"):

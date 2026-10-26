@@ -404,6 +404,33 @@ def test_builtin_category_manager_should_load_repo_video_category(monkeypatch):
     assert category_map["video"]["entity"].icon == "video.svg"
 
 
+def test_repo_categories_cover_every_provider_category(monkeypatch):
+    """providers.yaml 里使用的分类必须都在 categories.yaml 登记（否则后台显示裸码）。"""
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[5]
+    base = repo_root / "api/internal/core/tools/builtin_tools"
+    category_manager_path = base / "categories/builtin_category_manager.py"
+
+    monkeypatch.setattr(
+        "internal.core.tools.builtin_tools.categories.builtin_category_manager.os.path.abspath",
+        lambda _path: str(category_manager_path),
+    )
+    declared = set(BuiltinCategoryManager().get_category_map())
+
+    providers = yaml.safe_load(
+        (base / "providers/providers.yaml").read_text(encoding="utf-8")
+    ) or []
+    used = {
+        str(item["category"])
+        for item in providers
+        if isinstance(item, dict) and item.get("category")
+    }
+
+    assert used <= declared, f"未登记分类: {sorted(used - declared)}"
+    assert {"automation", "audio", "productivity", "vision"} <= declared
+
+
 def test_builtin_category_manager_should_skip_reinit_when_map_already_exists(
     monkeypatch,
 ):

@@ -399,3 +399,56 @@ class TestSelectModelByCapabilities:
         _make_model(db, provider="p2", model_name="t2_coder", capabilities=["编程"], tier="2")
         best, _, _ = self._svc(db).select_model_by_capabilities(["编程"], tier="2")
         assert best is not None and best.model_name == "t2_coder"
+
+
+class TestResolveDispatchTier:
+    """档位解析必须校验「目标档位有 active 模型」，缺失时显式降级而不是静默。"""
+
+    def test_returns_requested_tier_when_it_has_models(self, model_pool_db):
+        _make_model(model_pool_db, provider="p1", model_name="std", tier="2")
+        resolution = _service(model_pool_db).resolve_dispatch_tier("2", "chat")
+
+        assert resolution.requested_tier == "2"
+        assert resolution.effective_tier == "2"
+        assert resolution.degraded is False
+        assert resolution.reason == ""
+
+    def test_missing_tier_degrades_to_nearest_cheaper_tier(self, model_pool_db):
+        _make_model(model_pool_db, provider="p1", model_name="t1", tier="1")
+        _make_model(model_pool_db, provider="p2", model_name="t3", tier="3")
+        resolution = _service(model_pool_db).resolve_dispatch_tier("2", "chat")
+
+        assert resolution.requested_tier == "2"
+        assert resolution.effective_tier == "1", "距离相同时优先更便宜的档位"
+        assert resolution.degraded is True
+        assert "tier=1" in resolution.reason
+
+    def test_returns_empty_effective_when_pool_has_no_model(self, model_pool_db):
+        resolution = _service(model_pool_db).resolve_dispatch_tier("2", "chat")
+
+        assert resolution.effective_tier == ""
+        assert resolution.degraded is True
+        assert "无任何 active" in resolution.reason
+
+    def test_legacy_alias_is_canonicalized(self, model_pool_db):
+        _make_model(model_pool_db, provider="p1", model_name="t1", tier="1")
+        resolution = _service(model_pool_db).resolve_dispatch_tier("cheap", "chat")
+
+        assert resolution.requested_tier == "1"
+        assert resolution.effective_tier == "1"
+        assert resolution.degraded is False
+
+    def test_inactive_models_do_not_count_as_available(self, model_pool_db):
+        _make_model(model_pool_db, provider="p1", model_name="t2", tier="2", status="disabled")
+        _make_model(model_pool_db, provider="p2", model_name="t1", tier="1")
+        resolution = _service(model_pool_db).resolve_dispatch_tier("2", "chat")
+
+        assert resolution.effective_tier == "1"
+        assert resolution.degraded is True
+
+    def test_model_type_filter_is_respected(self, model_pool_db):
+        _make_model(model_pool_db, provider="p1", model_name="embed", tier="2", model_type="embedding")
+        resolution = _service(model_pool_db).resolve_dispatch_tier("2", "chat")
+
+        assert resolution.effective_tier == "", "embedding 模型不能当作 chat 档位可用"
+

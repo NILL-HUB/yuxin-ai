@@ -1804,9 +1804,21 @@ class LanguageModelService(BaseService):
                 llm, config = result
                 # 后台功能（记忆、摘要等）同样要有故障转移：绑定的模型/Key 失效时
                 # 不能让整个功能停摆。
-                return svc._wrap_runtime_fallback_model(llm, config, tier=tier)
-            # 降级到默认模型（也走 DB 配置，无硬编码）
-            return svc.load_default_language_model()
+                return svc._wrap_runtime_fallback_model(
+                    llm,
+                    config,
+                    tier=str(config.get("__tier_effective") or tier),
+                )
+            # 降级到默认模型（也走 DB 配置，无硬编码）。
+            # 显式记录：请求档位没有可用模型/Key 时，实际执行模型不再受档位约束，
+            # 不能把这次调用当成"档位成功"（排障时以本行为准）。
+            fallback_llm = svc.load_default_language_model()
+            logger.warning(
+                "档位解析失败，显式降级到默认模型 tier=%s model_type=%s（实际模型不受该档位约束）",
+                tier,
+                model_type or "chat",
+            )
+            return fallback_llm
 
     @classmethod
     def get_feature_model(cls, feature_key: str):
@@ -2272,7 +2284,11 @@ class LanguageModelService(BaseService):
                         fallback_model_config=fallback_model_config,
                     )
                     return RuntimeModelResolution(
-                        llm=self._wrap_runtime_fallback_model(pool_llm, pool_model_config),
+                        llm=self._wrap_runtime_fallback_model(
+                            pool_llm,
+                            pool_model_config,
+                            tier=str(pool_model_config.get("__tier_effective") or "") or None,
+                        ),
                         requested_model_config=normalized_model_config,
                         effective_model_config=pool_model_config,
                         capabilities=capabilities,
@@ -2461,13 +2477,33 @@ class LanguageModelService(BaseService):
         return None, None
 
     def _try_resolve_pool_llm(self, tier: str, model_type: str | None = None) -> tuple[BaseLanguageModel, dict[str, Any]] | None:
-        """尝试从 admin 模型池解析运行时模型与 Key，失败或无配置时返回 None。"""
+        """尝试从 admin 模型池解析运行时模型与 Key，失败或无配置时返回 None。
+
+        档位解析统一走 ``RuntimeModelPoolService.resolve_dispatch_tier``（单一权威）：
+        请求档位没有 active 模型时**显式降级**并在日志里给出证据，绝不静默把
+        tier2 的请求伪装成 tier2 成功、实际却跑 tier1 模型。
+        """
         try:
             from internal.service.runtime_model_pool_service import RuntimeModelPoolService
 
             pool_service = RuntimeModelPoolService(db=self.db)
-            primary, fallback_candidates = pool_service.select_model_with_fallback(tier, model_type)
+            resolution = pool_service.resolve_dispatch_tier(tier, model_type or "chat")
+            if not resolution.effective_tier:
+                logger.warning(
+                    "模型池档位不可用，跳过池解析 requested_tier=%s reason=%s",
+                    resolution.requested_tier,
+                    resolution.reason,
+                )
+                return None
+            primary, fallback_candidates = pool_service.select_model_with_fallback(
+                resolution.effective_tier, model_type
+            )
             if primary is None:
+                logger.warning(
+                    "模型池档位已解析但无候选模型 requested_tier=%s effective_tier=%s",
+                    resolution.requested_tier,
+                    resolution.effective_tier,
+                )
                 return None
             # 优先选择有可用 key 的模型：primary 无 key 时遍历候选链。
             # 全部无 key 时返回 None，交由上层走默认模型兜底路径，
@@ -2476,13 +2512,24 @@ class LanguageModelService(BaseService):
                 pool_service, primary, fallback_candidates
             )
             if selected is None:
-                logger.warning("模型池 tier=%s 无可用 key 的模型，跳过池解析", tier)
+                logger.warning(
+                    "模型池 tier=%s（请求 tier=%s）无可用 key 的模型，跳过池解析",
+                    resolution.effective_tier,
+                    resolution.requested_tier,
+                )
                 return None
             pool_model_config = {
                 "provider": selected.provider,
                 "model": selected.model_name,
                 "parameters": {},
+                # 档位解析证据：随 effective_model_config 透传给调用方/排障链路，
+                # 用于核对「请求档位 vs 实际执行档位」是否一致。
+                "__tier_requested": resolution.requested_tier,
+                "__tier_effective": resolution.effective_tier,
+                "__tier_degraded": resolution.degraded,
             }
+            if resolution.degraded:
+                pool_model_config["__tier_degradation_reason"] = resolution.reason
             key = selected_key
             attribute_overrides: dict[str, Any] | None = None
             llm_parameters: dict[str, Any] = {}
@@ -2522,6 +2569,8 @@ class LanguageModelService(BaseService):
         - 候选链覆盖「同档位 → 同价位 → 其他 active chat 模型」；
         - 失败事件通过 ``failure_reporter`` 写入 admin 观测。
         """
+        if tier is None:
+            tier = str(model_config.get("__tier_effective") or "").strip() or None
         candidate_loader = self._build_pool_candidate_loader(
             model_config=model_config,
             tier=tier,
@@ -2809,7 +2858,11 @@ class LanguageModelService(BaseService):
         if not self._runtime_fallback_candidate_enabled():
             return None
         try:
-            from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+            from internal.service.runtime_model_pool_service import (
+                DEFAULT_TIER,
+                RuntimeModelPoolService,
+                canonical_tier_code,
+            )
 
             pool_service = RuntimeModelPoolService(db=self.db, language_model_manager=self.language_model_manager)
         except Exception:
@@ -2818,13 +2871,15 @@ class LanguageModelService(BaseService):
 
         requested_ref = _normalize_model_ref(model_config)
         # 解析当前模型在模型池中的真实档位（保证「同档」精确匹配）；
-        # 查不到时回退到显式 tier 或默认兜底档位
-        effective_tier = tier
+        # 查不到时回退到显式 tier 或统一默认档位
+        effective_tier = canonical_tier_code(tier) or canonical_tier_code(
+            model_config.get("__tier_effective")
+        )
         model_type = "chat"
         if not effective_tier:
             effective_tier = self._lookup_pool_tier(requested_ref, pool_service)
         if not effective_tier:
-            effective_tier = "2"
+            effective_tier = DEFAULT_TIER
 
         def _loader() -> list[Any]:
             current_provider = requested_ref["provider"]

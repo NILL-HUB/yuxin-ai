@@ -387,7 +387,7 @@ const FLAT_PRICE_FIELD_KEYS = [
   'output_cost_per_1k_tokens',
 ] as const
 
-// 后端开关以字符串（'true'/'false'）返回，需做宽松布尔解析
+// 后端开关字段契约为 boolean；保留宽松解析兼容历史缓存/旧接口返回的字符串
 const toBool = (value: unknown): boolean => {
   if (typeof value === 'boolean') return value
   return ['true', '1', 'yes', 'on'].includes(String(value ?? '').toLowerCase())
@@ -984,7 +984,8 @@ const submitModel = async () => {
       payload.max_output_tokens = 0
     }
     payload.pricing_mode = modelForm.value.pricing_mode
-    payload.peak_valley_enabled = modelForm.value.peak_valley_enabled ? 'true' : 'false'
+    // 布尔字段按 bool 提交（与后端 AdminModelResp 契约一致，不再发 "true"/"false" 字符串）
+    payload.peak_valley_enabled = Boolean(modelForm.value.peak_valley_enabled)
     // 单次价格为元/次，原值提交；缓存仅 token 形态使用
     ;[
       'price_per_call', 'cost_per_call',
@@ -994,8 +995,8 @@ const submitModel = async () => {
       payload[key] = stringifyPriceField(payload[key])
     })
     payload.cache_pricing_enabled = modelForm.value.pricing_mode === 'per_call'
-      ? 'false'
-      : (modelForm.value.cache_pricing_enabled ? 'true' : 'false')
+      ? false
+      : Boolean(modelForm.value.cache_pricing_enabled)
     // 表单内 token 价格口径为 /M：无论当前形态都 ÷1000 换算回 /1k，
     // 避免单次形态保存时把隐藏的 token 价按 /M 原值写入（放大 1000 倍）。
     ;[...PRICING_FIELD_KEYS, ...FLAT_PRICE_FIELD_KEYS].forEach((key) => {

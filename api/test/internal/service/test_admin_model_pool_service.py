@@ -159,8 +159,8 @@ class TestAdminModelPoolPeakValleyPricing:
 
         created = service.create_model(req.data)
         assert created["id"]
-        assert created["peak_valley_enabled"] == "true"
-        assert created["cache_pricing_enabled"] == "true"
+        assert created["peak_valley_enabled"] is True
+        assert created["cache_pricing_enabled"] is True
         assert json.loads(created["peak_windows"]) == [
             {"days": "0-6", "start": "09:00", "end": "18:00"}
         ]
@@ -172,7 +172,7 @@ class TestAdminModelPoolPeakValleyPricing:
             "peak_valley_enabled": "0",
             "valley_output_price_per_1k_tokens": "3.000000",
         })
-        assert updated["peak_valley_enabled"] == "false"
+        assert updated["peak_valley_enabled"] is False
         assert updated["valley_output_price_per_1k_tokens"] == "3.000000"
         assert json.loads(updated["peak_windows"]) == [
             {"days": "0-6", "start": "09:00", "end": "18:00"}
@@ -284,7 +284,7 @@ class TestAdminModelPoolPeakValleyPricing:
                 {"days": "1-5", "start": "10:00", "end": "14:00"},
             ]),
         })
-        assert updated["peak_valley_enabled"] == "false"
+        assert updated["peak_valley_enabled"] is False
         assert len(json.loads(updated["peak_windows"])) == 2
 
 class TestAdminModelPoolPerCallPricing:
@@ -369,3 +369,70 @@ class TestAdminModelPoolPerCallPricing:
         assert model_pool_db.session.query(ModelPoolConfig).filter(
             ModelPoolConfig.model_name.in_(["call-loss", "call-empty"])
         ).count() == 0
+
+
+class TestWriteContractValidation:
+    """写入接口缺参必须返回字段级 400，而不是 KeyError→500。"""
+
+    def test_create_model_missing_payload_reports_both_fields(self, model_pool_db):
+        from internal.exception import ValidateErrorException
+
+        service = AdminModelPoolService(session=model_pool_db.session)
+
+        with pytest.raises(ValidateErrorException) as exc:
+            service.create_model({})
+
+        assert set(exc.value.data) == {"provider", "model_name"}
+        assert model_pool_db.session.query(ModelPoolConfig).count() == 0
+
+    def test_create_model_blank_string_is_rejected(self, model_pool_db):
+        from internal.exception import ValidateErrorException
+
+        service = AdminModelPoolService(session=model_pool_db.session)
+
+        with pytest.raises(ValidateErrorException) as exc:
+            service.create_model({"provider": "   ", "model_name": ""})
+
+        assert set(exc.value.data) == {"provider", "model_name"}
+
+    def test_create_key_missing_payload_reports_all_required_fields(self, model_pool_db):
+        from internal.exception import ValidateErrorException
+
+        service = AdminModelPoolService(session=model_pool_db.session)
+
+        with pytest.raises(ValidateErrorException) as exc:
+            service.create_key({})
+
+        assert set(exc.value.data) == {"provider", "key_alias", "key_value"}
+
+    def test_serialized_boolean_flags_are_bool_not_string(self, model_pool_db):
+        _ensure_new_pricing_columns(model_pool_db)
+        _seed_provider(model_pool_db)
+        service = AdminModelPoolService(session=model_pool_db.session)
+        created = service.create_model({
+            "provider": "openai",
+            "model_name": "bool-flags",
+            "peak_valley_enabled": True,
+            "cache_pricing_enabled": False,
+        })
+
+        assert created["peak_valley_enabled"] is True
+        assert created["cache_pricing_enabled"] is False
+
+    def test_serialized_priority_and_fallback_survive_update(self, model_pool_db):
+        _ensure_new_pricing_columns(model_pool_db)
+        _seed_provider(model_pool_db)
+        service = AdminModelPoolService(session=model_pool_db.session)
+        created = service.create_model({
+            "provider": "openai",
+            "model_name": "with-priority",
+            "priority": 9,
+            "fallback_model_id": "fallback-target-1",
+        })
+        assert created["priority"] == 9
+        assert created["fallback_model_id"] == "fallback-target-1"
+
+        # 模拟前端只改显示名：未提交的 priority/fallback_model_id 必须保留
+        updated = service.update_model(UUID(created["id"]), {"display_name": "renamed"})
+        assert updated["priority"] == 9
+        assert updated["fallback_model_id"] == "fallback-target-1"

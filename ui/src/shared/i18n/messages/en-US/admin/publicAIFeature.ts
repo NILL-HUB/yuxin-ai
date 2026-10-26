@@ -23,9 +23,12 @@ export default  {
       enabledHint:
         'ON: this feature works normally and its AI calls are made as needed; OFF: the feature is disabled and its AI calls are skipped.',
       tiers: {
-        cheap: 'Economy (cheapest)',
-        standard: 'Standard',
-        strong: 'High Performance',
+        tier0: '0 - Free / ultra-low cost',
+        tier1: '1 - Economy',
+        tier2: '2 - Standard',
+        tier3: '3 - High performance',
+        tier4: '4 - Vision',
+        tier5: '5 - Long context',
       },
       categories: {
         all: 'All',

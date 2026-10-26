@@ -66,6 +66,57 @@ def test_get_feature_fallback_tier_passes_through_numeric_value():
     assert svc.get_feature_fallback_tier("conductor") == "3"
 
 
+def test_get_feature_fallback_tier_falls_back_on_unknown_value():
+    """未知档位不得原样透传（会让档位解析落空），必须显式回落默认档。"""
+    svc = _feature_service(SimpleNamespace(fallback_tier="ultra"))
+    assert svc.get_feature_fallback_tier("conductor") == "2"
+
+
+def test_builtin_features_use_numeric_tiers_only():
+    """内置默认档位必须全部是模型池数字档位（禁止再写 cheap/standard/strong）。"""
+    from internal.service.public_ai_feature_service import _BUILTIN_FEATURES
+
+    tiers = {f["fallback_tier"] for f in _BUILTIN_FEATURES}
+    assert tiers <= {"0", "1", "2", "3", "4", "5"}, tiers
+
+
+def _binding_service(config, model):
+    from internal.service.public_ai_feature_service import PublicAIFeatureService
+
+    class _Query:
+        def __init__(self, result):
+            self._result = result
+
+        def filter_by(self, **_kwargs):
+            return self
+
+        def first(self):
+            return self._result
+
+    class _Db:
+        def __init__(self):
+            self.session = SimpleNamespace(
+                query=lambda cls: _Query(config if cls.__name__ == "PublicAIFeatureConfig" else model)
+            )
+
+    return PublicAIFeatureService(db=_Db())
+
+
+def test_disabled_binding_is_not_returned_and_is_logged(caplog):
+    """绑定 disabled 模型时不得静默：返回 None 并留下可检索的降级告警。"""
+    import logging
+
+    config = SimpleNamespace(enabled=True, model_config_id="m-disabled")
+    model = SimpleNamespace(status="disabled")
+    svc = _binding_service(config, model)
+
+    with caplog.at_level(logging.WARNING):
+        assert svc.get_feature_model_config("conductor") is None
+
+    assert "绑定模型已失效" in caplog.text
+    assert "conductor" in caplog.text
+
+
 def test_behavior_switch_features_not_in_builtin_features():
     """行为开关类 feature（runtime_fallback / media_fetch / agent_checkpoint_by_conversation）
     已迁移至「全局控制配置」板块（global_control_config 表），不得再被 seed。"""
