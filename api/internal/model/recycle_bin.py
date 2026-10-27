@@ -8,6 +8,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    BigInteger,
     Column,
     DateTime,
     Index,
@@ -33,6 +34,8 @@ class RecycleBin(Base):
         Index("recycle_bin_status_idx", "status"),
         Index("recycle_bin_expire_idx", "status", "expire_at"),
         Index("recycle_bin_resource_idx", "resource_type", "resource_id"),
+        # 用户回收站按账号汇总占用/上限：WHERE deleted_by=? AND status='pending'
+        Index("recycle_bin_account_status_idx", "deleted_by", "status"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -46,6 +49,9 @@ class RecycleBin(Base):
     resource_name = Column(String(255), nullable=False, server_default=text("''::character varying"))
     # 删除时的完整快照（JSONB，恢复时回填）
     snapshot = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    # 留存期内占用的云端字节（主文件 + 帧，按 key 去重、排除 desktop_local）。
+    # 用途：回收站占用可见、账号级回收站容量上限、用量汇总 recycle_bytes。
+    size_bytes = Column(BigInteger, nullable=False, server_default=text("0"))
     # 操作管理员 ID（deleted_by_type=user 时为用户账号 ID）
     deleted_by = Column(String(64), nullable=True)
     # 删除来源：admin=管理员删除 / user=用户侧删除 / agent=agent 代删

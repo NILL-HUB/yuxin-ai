@@ -40,6 +40,23 @@ import re as _re
 _KB_BASE_PATH_RE = _re.compile(r"^/space/knowledge-bases/([0-9a-fA-F-]{36})(?:/|$)")
 
 
+def _recycle_delete_payload(obj) -> dict:
+    """删除接口回执：是否直接永久删除、体积、自动清理了多少旧条目。
+
+    单条超过账号回收站上限时会被直接彻底销毁、不留在回收站
+    （oversize_purged=True），前端必须提示“不可恢复”；其余情况沿用既有成功语义，
+    仅多带体积与自动清理摘要。
+    """
+    result = getattr(obj, "recycle_delete_result", None)
+    return {
+        "deleted": True,
+        "oversize_purged": bool(getattr(result, "oversize_purged", False)),
+        "size_bytes": int(getattr(result, "size_bytes", 0) or 0),
+        "auto_purged_count": len(getattr(result, "purged_item_ids", []) or []),
+        "auto_purged_bytes": int(getattr(result, "auto_purged_bytes", 0) or 0),
+    }
+
+
 def _request_device_id() -> str:
     """请求方设备标识（桌面端经 X-Device-Id 头自报；web/手机为空）。
 
@@ -460,6 +477,25 @@ def register_routes(quart_app):
         )
         return _ok(summary)
 
+    @quart_app.get("/space/storage/knowledge-bases")
+    async def async_list_kb_storage_usage() -> Response:
+        """async 按知识库拆分存储占用（用量卡片 drill-down）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.storage_quota_service import StorageQuotaService
+
+        result = await _to_thread(
+            _get_service(StorageQuotaService).list_knowledge_base_usage,
+            account.id,
+            page=_int_arg("page", 1),
+            page_size=_int_arg("page_size", 20),
+            search_word=request.args.get("search_word") or "",
+            device_id=_request_device_id(),
+        )
+        return _ok(result)
+
     @quart_app.before_request
     async def _guard_kb_local_visibility():
         """本地知识库**设备可见性**守门（只作用于用户端单库路径）。
@@ -615,14 +651,14 @@ def register_routes(quart_app):
         from internal.service import KnowledgeBaseService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        await _to_thread(
+        deleted = await _to_thread(
             _get_service(KnowledgeBaseService).delete_user_content_base,
             knowledge_base_id,
             account,
             retention_days=payload.get("retention_days"),
             agent_id=payload.get("agent_id"),
         )
-        return _ok_msg("删除知识库成功")
+        return _ok(_recycle_delete_payload(deleted))
 
     @quart_app.get("/space/knowledge-bases/<uuid:knowledge_base_id>/partitions")
     async def async_list_partitions(knowledge_base_id) -> Response:
@@ -1001,7 +1037,7 @@ def register_routes(quart_app):
         from internal.service import KnowledgeBaseService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        await _to_thread(
+        deleted = await _to_thread(
             _get_service(KnowledgeBaseService).delete_document,
             knowledge_base_id,
             document_id,
@@ -1009,7 +1045,7 @@ def register_routes(quart_app):
             retention_days=payload.get("retention_days"),
             agent_id=payload.get("agent_id"),
         )
-        return _ok_msg("删除文档成功")
+        return _ok(_recycle_delete_payload(deleted))
 
     @quart_app.post("/space/knowledge-bases/<uuid:knowledge_base_id>/documents/<uuid:document_id>/l2")
     async def async_trigger_document_l2(knowledge_base_id, document_id) -> Response:

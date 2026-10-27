@@ -10,7 +10,26 @@ export default {
   breakdown: {
     fileCenter: '云端文件中心',
     knowledge: '云端知识库',
+    recycle: '回收站',
     other: '其他云端',
+  },
+  cleanRecycle: '去清理',
+  knowledgeDetail: {
+    title: '知识库占用明细',
+    description:
+      '「独占」是真正计入配额的字节；「共享」是也被该库引用、但已计入文件中心或其他库的字节，不重复占用容量。',
+    searchPlaceholder: '搜索知识库名称',
+    search: '搜索',
+    columns: {
+      name: '知识库',
+      exclusive: '独占',
+      shared: '共享',
+    },
+    fileCount: '{count} 个文件',
+    localBytes: '本机 {size}',
+    sharedHint: '共享字节只做展示，不会重复计入总容量；彻底删除源文件后，共享关系自动消失。',
+    empty: '还没有可统计的知识库',
+    loadFailed: '知识库占用加载失败，请稍后重试',
   },
   unaccounted: '对象统计比计费用量多 {bytes}，差额为历史/系统对象（未计入配额）',
   localTitle: '本机磁盘',

@@ -7,6 +7,8 @@ export type RecycleBinItem = {
   resource_id: string
   resource_key: string
   resource_name: string
+  /** 留存期内占用的云端字节（0 = 不占云端配额，如本机文件/会话/记忆） */
+  size_bytes: number
   deleted_by: string | null
   deleted_by_name: string | null
   deleted_by_type: 'admin' | 'user' | string

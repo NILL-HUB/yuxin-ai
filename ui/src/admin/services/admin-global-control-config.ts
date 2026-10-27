@@ -100,6 +100,18 @@ export interface ModelRoutingConfig {
   context_prompt_max_chars: number
 }
 
+/** 回收站容量管理（账号级上限 + 最旧优先自动清理） */
+export interface RecycleBinConfig {
+  /** 关闭后只记录占用，不自动删除 */
+  auto_purge_enabled: boolean
+  /** 上限占总配额百分比 */
+  account_cap_percent: number
+  /** 单账号上限封顶（字节） */
+  account_cap_max_bytes: number
+  /** 单账号上限下限（字节） */
+  account_cap_min_bytes: number
+}
+
 export interface GlobalControlConfigs {
   runtime_fallback: RuntimeFallbackConfig
   media_fetch: MediaFetchConfig
@@ -114,6 +126,7 @@ export interface GlobalControlConfigs {
   tool_selector: ToolSelectorConfig
   runtime_limits: RuntimeLimitsConfig
   model_routing: ModelRoutingConfig
+  recycle_bin: RecycleBinConfig
 }
 
 export const getGlobalControlConfigs = async (): Promise<GlobalControlConfigs> => {

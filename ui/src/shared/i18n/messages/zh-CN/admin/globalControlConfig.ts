@@ -64,6 +64,11 @@ export default {
       description:
         '在 LLM 语义选择工具前，先用向量相似度把候选工具缩窄到指定条数；候选越少，模型选得越准、成本越低。默认开启，embedding 不可用时自动回退全量候选。',
     },
+    recycleBin: {
+      title: '回收站容量管理',
+      description:
+        '账号回收站的占用上限与最旧优先自动清理。达到上限时先彻底销毁最旧条目为新删除腾空间；单条本身超过上限则直接永久删除。',
+    },
     desktopClient: {
       title: '桌面客户端',
       description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
@@ -119,6 +124,14 @@ export default {
     vectorRecallHint:
       '仅在走 LLM 语义选择时生效（关键词直接命中时零开销）；若发现想要的工具没被选到，可调大 top-k 或关闭该通道。',
     vectorTopKInvalid: '候选缩窄条数必须大于 0',
+    autoPurgeEnabled: '启用自动清理',
+    accountCapPercent: '上限占总容量比例 (%)',
+    accountCapMaxGb: '单账号上限封顶 (GB)',
+    accountCapMinGb: '单账号上限下限 (GB)',
+    recycleBinHint:
+      '上限 = min(总容量 × 比例, 封顶)，且不低于下限；仅统计用户删除与 Agent 代删的云端内容，本机文件不计入。关闭自动清理后只记录占用，不自动删除。',
+    recycleBinInvalid: '回收站上限参数必须为大于 0 的数值',
+    recycleBinRangeInvalid: '封顶必须不小于下限',
     assistantFallbackTier: '主模型未绑定时的兜底档位',
     tierLight: '1 档 · 轻量省钱',
     tierStandard: '2 档 · 标准',

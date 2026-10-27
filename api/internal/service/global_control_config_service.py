@@ -103,6 +103,15 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         # 正常轮次约 60–100k 字符，不会触发；硬上限是因为失控上下文按 token 计费。
         "context_prompt_max_chars": 200000,
     },
+    # 回收站容量管理：账号级上限 + 最旧优先自动彻底销毁。
+    # 上限 = clamp(总配额 × percent, min_bytes, max_bytes)；仅 user/agent 来源参与，
+    # admin 回收站与账号删除（account）不设上限。关闭 auto_purge 后只记账不自动清理。
+    "recycle_bin": {
+        "auto_purge_enabled": True,
+        "account_cap_percent": 20,
+        "account_cap_max_bytes": 20 * 1024 ** 3,
+        "account_cap_min_bytes": 1 * 1024 ** 3,
+    },
 }
 
 # 各 section 字段类型约束（admin 更新时校验）
@@ -150,6 +159,12 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "tool_awareness_near_miss": int,
         "tool_awareness_desc_chars": int,
         "context_prompt_max_chars": int,
+    },
+    "recycle_bin": {
+        "auto_purge_enabled": bool,
+        "account_cap_percent": int,
+        "account_cap_max_bytes": int,
+        "account_cap_min_bytes": int,
     },
 }
 
@@ -286,6 +301,25 @@ class GlobalControlConfigService:
             merged.update({k: v for k, v in value.items() if v is not None})
         return merged
 
+    # 回收站容量管理（30s 进程内缓存，与上同模式）
+    _recycle_bin_cache: dict = {}
+
+    @classmethod
+    def get_recycle_bin(cls) -> dict:
+        """读取 recycle_bin 板块（admin 权威，失败回内置默认）。
+
+        回收站删除路径每次都要判断上限，读取频次高；30s 缓存避免每条删除都打 DB。
+        """
+        value = cls._get_section_cached("recycle_bin", cls._recycle_bin_cache)
+        merged = dict(DEFAULT_CONFIGS["recycle_bin"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
+
+    @classmethod
+    def _invalidate_recycle_bin_cache(cls) -> None:
+        cls._recycle_bin_cache.clear()
+
     @classmethod
     def _invalidate_context_compression_cache(cls) -> None:
         cls._context_compression_cache.clear()
@@ -386,6 +420,8 @@ class GlobalControlConfigService:
             self._invalidate_routing_log_cache()
         if section == "model_routing":
             self._invalidate_model_routing_cache()
+        if section == "recycle_bin":
+            self._invalidate_recycle_bin_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 

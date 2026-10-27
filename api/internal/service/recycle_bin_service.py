@@ -16,14 +16,15 @@
 """
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from injector import inject
+from sqlalchemy import func
 from sqlalchemy.orm import defer
 
 from internal.exception import FailException, ForbiddenException, NotFoundException, ValidateErrorException
-from internal.model import Account, AdminUser, KnowledgeDocument, RecycleBin
+from internal.model import Account, AdminUser, AuditLog, KnowledgeDocument, RecycleBin
 from internal.service.recycle_bin_handlers import (
     physical_delete_resource,
     purge_resource,
@@ -40,6 +41,27 @@ AGENT_RETENTION_DAYS = 30
 
 def _utcnow_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@dataclass
+class RecycleDeleteResult:
+    """一次删除的完整结果。
+
+    ``bool(result)`` 只表示“删除动作成功”（资源存在且已物理删除），与是否真正
+    进入回收站无关——单条超过账号回收站上限时资源会被直接物理删除，
+    ``entered=False, oversize_purged=True``，调用方据此提示用户“不可恢复”。
+    既有的 ``if not deleted:`` 调用方无需改动。
+    """
+
+    ok: bool
+    entered: bool = False
+    size_bytes: int = 0
+    oversize_purged: bool = False
+    purged_item_ids: list[int] = field(default_factory=list)
+    auto_purged_bytes: int = 0
+
+    def __bool__(self) -> bool:
+        return bool(self.ok)
 
 
 @inject
@@ -102,6 +124,9 @@ class RecycleBinService:
     # 单轮到期销毁最多处理的条目数：避免一次加载全部到期快照（大知识库快照可达
     # 数十 MB，全量加载会让定时任务内存尖刺）。剩余条目下一轮继续处理。
     PURGE_BATCH_LIMIT = 200
+    # 单次删除为腾空间最多清理的旧条目数：防止一次删除请求做过多 IO；
+    # 剩余超出部分留给下一次删除/每日巡检继续收敛（软上限，不阻塞本次删除）。
+    MAX_AUTO_PURGE_PER_DELETE = 20
 
     def delete_resource(
         self,
@@ -114,7 +139,7 @@ class RecycleBinService:
         deleted_by_type: str = "admin",
         retention_days: int | None = None,
         agent_id=None,
-    ) -> bool:
+    ) -> RecycleDeleteResult:
         """把资源放入回收站并物理删除原记录。
 
         Args:
@@ -126,7 +151,9 @@ class RecycleBinService:
             retention_days: 留存天数；agent 来源时固定使用 30 天，忽略该参数。
 
         Returns:
-            True 成功入站；False 资源不存在
+            ``RecycleDeleteResult``：``bool(result)`` 表示删除动作是否成功；
+            ``entered`` 表示是否真正进入回收站（单条超过账号上限时为 False，
+            资源已被直接物理删除，不可恢复）。
         """
         if resource_type not in self.RESOURCE_TYPES:
             raise ValidateErrorException(f"不支持的资源类型: {resource_type}")
@@ -155,9 +182,34 @@ class RecycleBinService:
 
         snapshot = snapshot_resource(resource_type, resource_id, resource_key)
         if snapshot is None:
-            return False
+            return RecycleDeleteResult(ok=False)
         if deleted_by_type in ("agent", "admin_agent") and agent_id is not None:
             snapshot["_agent_id"] = str(agent_id)
+
+        # 留存期占用的云端字节（主文件 + 帧，按 key 去重，排除 desktop_local）。
+        # os_file 是本机文件，不占云端配额，_snapshot_cloud_bytes 天然返回 0。
+        size_bytes = self._snapshot_cloud_bytes(snapshot)
+        purged_item_ids: list[int] = []
+        auto_purged_bytes = 0
+
+        # 账号级回收站上限：仅 user/agent 来源、有真实账号、且条目占云端字节时生效。
+        cap = None
+        if (
+            size_bytes > 0
+            and deleted_by_type in ("user", "agent")
+            and deleted_by
+        ):
+            cap = self._resolve_account_recycle_cap(deleted_by)
+        # 单条就超过上限：仍走“入站→立即彻底销毁”的同一条安全路径。
+        # 不能只 physical_delete：底层对象与配额释放必须经 purge 完成，否则
+        # 文件被永久删除但 used_bytes 仍占着（配额泄漏）。
+        oversize_purged = cap is not None and size_bytes > cap
+        if cap is not None and size_bytes > 0 and not oversize_purged:
+            purged_item_ids, auto_purged_bytes = self._make_room_for_recycle(
+                account_id=deleted_by,
+                incoming_bytes=size_bytes,
+                cap=cap,
+            )
 
         now = _utcnow_naive()
         item = RecycleBin(
@@ -166,6 +218,7 @@ class RecycleBinService:
             resource_key=resource_key or str(resource_id),
             resource_name=resource_name,
             snapshot=snapshot,
+            size_bytes=size_bytes,
             deleted_by=str(deleted_by) if deleted_by else None,
             deleted_by_type=deleted_by_type,
             deleted_at=now,
@@ -178,9 +231,23 @@ class RecycleBinService:
         physical_delete_resource(resource_type, resource_id, resource_key)
         db.session.commit()
         logger.info(
-            "资源进入回收站 type=%s id=%s key=%s retention=%s天",
-            resource_type, resource_id, resource_key, retention_days,
+            "资源进入回收站 type=%s id=%s key=%s retention=%s天 size=%s "
+            "auto_purged=%s/%s",
+            resource_type, resource_id, resource_key, retention_days, size_bytes,
+            len(purged_item_ids), auto_purged_bytes,
         )
+        if oversize_purged:
+            self._purge_oversize_recycle_item(
+                item=item,
+                account_id=deleted_by,
+                cap=int(cap),
+            )
+            return RecycleDeleteResult(
+                ok=True,
+                entered=False,
+                size_bytes=size_bytes,
+                oversize_purged=True,
+            )
         # B-7 单槽撤销：用户侧 agent 删除登记撤销（补偿=回收站恢复）。
         # admin_agent 条目用户端不可恢复（_check_user_owned 只认 user/agent），不登记。
         if deleted_by_type == "agent" and deleted_by:
@@ -201,7 +268,210 @@ class RecycleBinService:
                 )
             except Exception:
                 logger.warning("删除撤销槽位登记失败（不影响删除）", exc_info=True)
-        return True
+        return RecycleDeleteResult(
+            ok=True,
+            entered=True,
+            size_bytes=size_bytes,
+            purged_item_ids=purged_item_ids,
+            auto_purged_bytes=auto_purged_bytes,
+        )
+
+    def _resolve_account_recycle_cap(self, account_id) -> int | None:
+        """解析账号回收站上限（字节）；关闭自动清理或读取失败返回 None。
+
+        上限 = clamp(总配额 × account_cap_percent, min_bytes, max_bytes)。
+        总配额走既有 StorageQuotaService（会员权益 + 扩展包），不另算一套。
+        """
+        from internal.service.global_control_config_service import GlobalControlConfigService
+
+        cfg = GlobalControlConfigService.get_recycle_bin()
+        if not cfg.get("auto_purge_enabled", True):
+            return None
+
+        try:
+            from uuid import UUID
+
+            account_uuid = (
+                account_id if isinstance(account_id, UUID) else UUID(str(account_id))
+            )
+            from internal.service.storage_quota_service import StorageQuotaService
+
+            total = int(StorageQuotaService(db=db).resolve_total_quota_bytes(account_uuid))
+        except Exception:
+            logger.warning("回收站上限：读取账号总配额失败，跳过上限", exc_info=True)
+            return None
+
+        percent = max(int(cfg.get("account_cap_percent") or 0), 0)
+        max_bytes = max(int(cfg.get("account_cap_max_bytes") or 0), 0)
+        min_bytes = max(int(cfg.get("account_cap_min_bytes") or 0), 0)
+        cap = total * percent // 100
+        if max_bytes > 0:
+            cap = min(cap, max_bytes)
+        if min_bytes > 0:
+            cap = max(cap, min_bytes)
+        return cap
+
+    @staticmethod
+    def _pending_recycle_bytes(account_id) -> int:
+        """该账号回收站待销毁条目占用的云端字节；读取失败降级为 0。"""
+        try:
+            value = (
+                db.session.query(func.coalesce(func.sum(RecycleBin.size_bytes), 0))
+                .filter(
+                    RecycleBin.deleted_by == str(account_id),
+                    RecycleBin.deleted_by_type.in_(("user", "agent")),
+                    RecycleBin.status == "pending",
+                )
+                .scalar()
+            )
+            return int(value or 0)
+        except Exception:
+            logger.warning("读取账号回收站占用失败（降级为 0）", exc_info=True)
+            return 0
+
+    def _purge_oversize_recycle_item(self, *, item: RecycleBin, account_id, cap: int) -> None:
+        """单条超过回收站上限：入站后立即彻底销毁（底层对象 + 配额释放）。
+
+        走 purge 而不是只 physical_delete：否则对象与 used_bytes 都还在（配额泄漏）。
+        销毁失败时保留 pending（可恢复）并记 remark，由下一次删除/巡检重试；
+        删除接口本身仍返回成功，避免“资源已删但请求报错”。
+        """
+        item_id = item.id
+        resource_type = item.resource_type
+        resource_id = str(item.resource_id)
+        size_bytes = int(item.size_bytes or 0)
+        snapshot = dict(item.snapshot or {})
+        try:
+            purge_resource(resource_type, snapshot)
+            self._persist_status(
+                item_id,
+                status="expired",
+                remark=(
+                    "超过回收站上限，已直接彻底销毁"
+                    f"（{_utcnow_naive().isoformat()}）"
+                ),
+            )
+            self._write_recycle_audit(
+                account_id=account_id,
+                action="recycle_oversize_purge",
+                resource_type=resource_type,
+                resource_id=resource_id,
+                detail={
+                    "reason": "exceeds_recycle_cap",
+                    "size_bytes": size_bytes,
+                    "cap_bytes": int(cap),
+                },
+            )
+            db.session.commit()
+            logger.warning(
+                "回收站单条超过账号上限，已直接彻底销毁 type=%s id=%s size=%s cap=%s",
+                resource_type, resource_id, size_bytes, cap,
+            )
+        except Exception:
+            logger.warning(
+                "回收站单条超过上限，立即销毁失败（保留 pending 待重试）id=%s type=%s",
+                item_id, resource_type, exc_info=True,
+            )
+            try:
+                self._persist_status(
+                    item_id,
+                    remark="超过回收站上限，自动清理失败，待下次重试",
+                )
+                db.session.commit()
+            except Exception:
+                logger.exception("记录超限销毁失败状态失败 id=%s", item_id)
+
+    def _make_room_for_recycle(
+        self, *, account_id, incoming_bytes: int, cap: int
+    ) -> tuple[list[int], int]:
+        """按最旧优先彻底销毁旧条目，为新条目腾出回收站空间。
+
+        软上限：单次最多清理 ``MAX_AUTO_PURGE_PER_DELETE`` 条；清理失败（如桌面
+        离线导致本机文件删不掉）只记 warning 并停止，不阻塞本次删除。剩余超出
+        部分由后续删除或每日巡检继续收敛（账号总配额仍是最终硬约束）。
+        """
+        pending = self._pending_recycle_bytes(account_id)
+        purged_ids: list[int] = []
+        freed_bytes = 0
+        for _ in range(self.MAX_AUTO_PURGE_PER_DELETE):
+            if pending + incoming_bytes <= cap:
+                break
+            item = (
+                db.session.query(RecycleBin)
+                .filter(
+                    RecycleBin.deleted_by == str(account_id),
+                    RecycleBin.deleted_by_type.in_(("user", "agent")),
+                    RecycleBin.status == "pending",
+                )
+                .order_by(RecycleBin.expire_at.asc(), RecycleBin.id.asc())
+                .first()
+            )
+            if item is None:
+                break
+            item_id = item.id
+            resource_type = item.resource_type
+            resource_id = str(item.resource_id)
+            item_bytes = int(item.size_bytes or 0)
+            snapshot = dict(item.snapshot or {})
+            try:
+                purge_resource(resource_type, snapshot)
+                self._persist_status(
+                    item_id,
+                    status="expired",
+                    remark=(
+                        "回收站容量上限，已自动彻底销毁"
+                        f"（{_utcnow_naive().isoformat()}）"
+                    ),
+                )
+                self._write_recycle_audit(
+                    account_id=account_id,
+                    action="recycle_auto_purge",
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    detail={
+                        "reason": "recycle_cap",
+                        "cap_bytes": int(cap),
+                        "size_bytes": item_bytes,
+                    },
+                )
+                purged_ids.append(item_id)
+                freed_bytes += item_bytes
+                pending = max(pending - item_bytes, 0)
+            except Exception:
+                logger.warning(
+                    "回收站上限自动清理失败 id=%s type=%s（保持 pending 待重试）",
+                    item_id, resource_type, exc_info=True,
+                )
+                break
+        if pending + incoming_bytes > cap:
+            logger.warning(
+                "回收站上限仍未满足（软上限）：account=%s pending=%s incoming=%s cap=%s "
+                "purged=%s",
+                account_id, pending, incoming_bytes, cap, len(purged_ids),
+            )
+        return purged_ids, freed_bytes
+
+    @staticmethod
+    def _write_recycle_audit(
+        *, account_id, action: str, resource_type: str, resource_id: str, detail: dict
+    ) -> None:
+        """写回收站自动清理审计（best-effort，失败不影响删除）。"""
+        try:
+            db.session.add(
+                AuditLog(
+                    account_id=account_id,
+                    actor_type="human",
+                    action=action,
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    after_data=detail,
+                )
+            )
+            # 自提交：审计必须在“旧条目已销毁/配额已释放”之后独立留存，
+            # 不能被后续删除事务的回滚带走（与审计提交守卫的契约一致）。
+            db.session.commit()
+        except Exception:
+            logger.warning("写回收站自动清理审计失败", exc_info=True)
 
     def list_items(
         self,
@@ -298,10 +568,21 @@ class RecycleBinService:
                 RecycleBin.resource_type == resource_type
             )
         pending_total = pending_count.scalar() or 0
+        try:
+            pending_bytes = (
+                db.session.query(func.coalesce(func.sum(RecycleBin.size_bytes), 0))
+                .filter(RecycleBin.status == "pending")
+                .scalar()
+                or 0
+            )
+        except Exception:
+            logger.warning("读取回收站总占用失败（降级为 0）", exc_info=True)
+            pending_bytes = 0
 
         return {
             "total": total,
             "pending_total": int(pending_total),
+            "pending_bytes": int(pending_bytes),
             "by_status": [
                 {"name": row.status or "unknown", "count": int(row.count or 0)}
                 for row in status_rows
@@ -382,10 +663,19 @@ class RecycleBinService:
                 RecycleBin.resource_type == resource_type
             )
         pending_total = pending_count.scalar() or 0
+        pending_bytes = self._pending_recycle_bytes(account_id)
+        from internal.service.global_control_config_service import GlobalControlConfigService
+
+        recycle_cfg = GlobalControlConfigService.get_recycle_bin()
+        cap_bytes = self._resolve_account_recycle_cap(account_id)
 
         return {
             "total": total,
             "pending_total": int(pending_total),
+            "pending_bytes": int(pending_bytes),
+            "cap_bytes": int(cap_bytes or 0),
+            "cap_percent": int(recycle_cfg.get("account_cap_percent") or 0),
+            "auto_purge_enabled": bool(recycle_cfg.get("auto_purge_enabled", True)),
             "by_status": [
                 {"name": row.status or "unknown", "count": int(row.count or 0)}
                 for row in status_rows

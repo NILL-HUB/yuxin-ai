@@ -234,8 +234,12 @@ class FileCenterService:
         *,
         deleted_by_type: str = "user",
         retention_days: int | None = None,
-    ) -> None:
+    ) -> dict:
         """删除节点：文件节点 → 当前版本入回收站并清理隐藏原始快照；目录节点 → 递归删除全部后代。
+
+        Returns:
+            删除回执：``oversize_purged``（是否有条目超过回收站上限被直接永久删除）、
+            ``size_bytes``（本次入回收站的总字节）、``auto_purged_*``（为腾空间自动清理的旧条目）。
 
         目录删除必须**同时移除后代目录与后代文件节点**。此前只删除 folder_ids，
         文件 entry 行残留：其 parent_id 仍指向已删除目录，导致
@@ -243,6 +247,13 @@ class FileCenterService:
         （2026-10-26 P1）。
         """
         entry = self._get_owned_entry(account_id, entry_id)
+        summary = {
+            "deleted": True,
+            "oversize_purged": False,
+            "size_bytes": 0,
+            "auto_purged_count": 0,
+            "auto_purged_bytes": 0,
+        }
         if entry.is_folder:
             folder_ids = [entry.id] + [
                 e.id for e in self._collect_descendant_folder_entries(account_id, entry.id)
@@ -259,13 +270,16 @@ class FileCenterService:
                 for e in self._collect_descendant_file_entries(account_id, entry.id)
             ]
             for _file_id, name, upload_file_id, original_upload_file_id in file_nodes:
-                self._recycle_file(
-                    account_id,
-                    name=name,
-                    upload_file_id=upload_file_id,
-                    original_upload_file_id=original_upload_file_id,
-                    deleted_by_type=deleted_by_type,
-                    retention_days=retention_days,
+                self._merge_recycle_summary(
+                    summary,
+                    self._recycle_file(
+                        account_id,
+                        name=name,
+                        upload_file_id=upload_file_id,
+                        original_upload_file_id=original_upload_file_id,
+                        deleted_by_type=deleted_by_type,
+                        retention_days=retention_days,
+                    ),
                 )
             all_entry_ids = folder_ids + [node[0] for node in file_nodes]
             db.session.query(FileCenterEntry).filter(
@@ -274,19 +288,39 @@ class FileCenterService:
             ).delete(synchronize_session=False)
             db.session.commit()
         else:
-            self._recycle_file(
-                account_id,
-                name=entry.name,
-                upload_file_id=entry.upload_file_id,
-                original_upload_file_id=entry.original_upload_file_id,
-                deleted_by_type=deleted_by_type,
-                retention_days=retention_days,
+            self._merge_recycle_summary(
+                summary,
+                self._recycle_file(
+                    account_id,
+                    name=entry.name,
+                    upload_file_id=entry.upload_file_id,
+                    original_upload_file_id=entry.original_upload_file_id,
+                    deleted_by_type=deleted_by_type,
+                    retention_days=retention_days,
+                ),
             )
             db.session.query(FileCenterEntry).filter(
                 FileCenterEntry.account_id == account_id,
                 FileCenterEntry.id == entry.id,
             ).delete(synchronize_session=False)
             db.session.commit()
+        return summary
+
+    @staticmethod
+    def _merge_recycle_summary(summary: dict, result) -> None:
+        """把单次回收结果并入删除回执（result 为空表示仅移除组织层）。"""
+        if result is None:
+            return
+        summary["oversize_purged"] = bool(
+            summary["oversize_purged"] or getattr(result, "oversize_purged", False)
+        )
+        summary["size_bytes"] += int(getattr(result, "size_bytes", 0) or 0)
+        summary["auto_purged_count"] += len(
+            getattr(result, "purged_item_ids", []) or []
+        )
+        summary["auto_purged_bytes"] += int(
+            getattr(result, "auto_purged_bytes", 0) or 0
+        )
 
     # ------------------------------------------------------------------ #
     #  文件内容（读 / 存）
@@ -702,7 +736,7 @@ class FileCenterService:
         original_upload_file_id,
         deleted_by_type: str,
         retention_days,
-    ) -> None:
+    ):
         """删除文件节点时的版本清理（双快照模型）。
 
         - **当前版本**进回收站（用户可恢复）。
@@ -714,6 +748,7 @@ class FileCenterService:
         """
         current_id = upload_file_id
         original_id = original_upload_file_id
+        result = None
         if current_id and self.recycle_bin_service is not None:
             # 文件中心上传可被「加入知识库」复用同一个 upload_file；此时删文件中心
             # 节点只能移除组织层，不能把知识库仍引用的底层文件一起回收。
@@ -723,7 +758,7 @@ class FileCenterService:
                     current_id,
                 )
             else:
-                self.recycle_bin_service.delete_resource(
+                result = self.recycle_bin_service.delete_resource(
                     resource_type="upload_file",
                     resource_id=current_id,
                     resource_name=name,
@@ -733,6 +768,7 @@ class FileCenterService:
                 )
         if original_id and str(original_id) != str(current_id):
             self._purge_hidden_version(account_id, original_id)
+        return result
 
     def _is_upload_file_shared_with_knowledge(self, upload_file_id) -> bool:
         """判断某 upload_file 是否仍被知识库文档引用。"""

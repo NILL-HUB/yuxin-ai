@@ -64,6 +64,11 @@ export default {
       description:
         "Before the LLM picks tools, vector similarity narrows the candidate set to a configured size; fewer candidates make the model choose more accurately and cheaply. Enabled by default; falls back to the full candidate set when embeddings are unavailable.",
     },
+    recycleBin: {
+      title: 'Recycle Bin Capacity',
+      description:
+        'Account-level recycle bin cap with oldest-first auto-purge. When the cap is reached, the oldest items are destroyed first to make room; an item that exceeds the cap by itself is permanently deleted immediately.',
+    },
     desktopClient: {
       title: 'Desktop Client',
       description:
@@ -120,6 +125,14 @@ export default {
     vectorRecallHint:
       'Applies only when the LLM semantic selection runs (keyword hits cost nothing extra). If a wanted tool is missed, increase top-k or disable this channel.',
     vectorTopKInvalid: 'The candidate cap must be greater than 0',
+    autoPurgeEnabled: 'Enable auto-purge',
+    accountCapPercent: 'Cap as % of total quota',
+    accountCapMaxGb: 'Per-account cap ceiling (GB)',
+    accountCapMinGb: 'Per-account cap floor (GB)',
+    recycleBinHint:
+      'Cap = min(total quota × percent, ceiling), and never below the floor. Only cloud content deleted by the user or an Agent counts; local files are excluded. When auto-purge is off, usage is recorded but nothing is deleted automatically.',
+    recycleBinInvalid: 'Recycle bin cap values must be greater than 0',
+    recycleBinRangeInvalid: 'The ceiling must not be lower than the floor',
     assistantFallbackTier: 'Fallback tier when no main model is bound',
     tierLight: 'Tier 1 · lightweight',
     tierStandard: 'Tier 2 · standard',

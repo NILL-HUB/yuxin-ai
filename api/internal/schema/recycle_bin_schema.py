@@ -24,6 +24,8 @@ class RecycleBinItemSchema(Schema):
     resource_id = fields.String()
     resource_key = fields.String()
     resource_name = fields.String()
+    # 留存期内占用的云端字节（0 = 不占云端配额，如本机文件/会话/记忆）
+    size_bytes = fields.Integer()
     deleted_by = fields.String(allow_none=True)
     deleted_by_name = fields.String(allow_none=True)
     deleted_by_type = fields.String(allow_none=True)
@@ -46,6 +48,7 @@ class RecycleBinItemSchema(Schema):
             "resource_id": data.resource_id,
             "resource_key": data.resource_key,
             "resource_name": data.resource_name,
+            "size_bytes": int(getattr(data, "size_bytes", 0) or 0),
             "deleted_by": data.deleted_by,
             "deleted_by_name": getattr(data, "deleted_by_name", None),
             "deleted_by_type": data.deleted_by_type,

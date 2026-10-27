@@ -1,6 +1,7 @@
 # 全局容量云盘 + 回收站计量与按知识库拆分（2026-10-27）
 
-> 状态：**待评审**；Phase 0（三处断链）已于 2026-10-27 落地并提交。Phase 1+ 需用户确认口径后开工。
+> 状态：**Phase 0–2 已落地（2026-10-28）**；Phase 3（80%/90% 容量预警与超限引导）待排期。
+> Phase 0（三处断链）2026-10-27 落地；Phase 1（`size_bytes` 迁移、回收站分类、按库拆分、账号级上限）与 Phase 2（卡片/回收站/管理端 UI）2026-10-28 落地并完成真实接口冒烟。
 > 前置计划：[存储容量统计与本地文件中心（2026-10-21）](2026-10-21-storage-usage-and-local-file-center.md)（仍在途；本计划在其之上扩展，不另起配额机制）。
 
 ## 一、结论先行：底座已存在，缺的是“可见性与归因”
@@ -32,7 +33,7 @@
 | R3 | 按知识库拆分：每个文件**只计一次配额**；库内行同时展示「独占」与「共享（已计入其他分类）」两列 | 独占 = 该库是文件最早引用方且未进文件中心；共享 = 还被其他库/文件中心引用。这样 `Σ独占 + 文件中心 + 回收站 + 其他 ≈ used_bytes`，用户也能看到“含共享”的直觉数字 |
 | R4 | 可扩容：复用会员套餐与存储扩展包，不新增计费项 | 维持现状 |
 | R5 | 超限行为：素材上传严格拒绝、成品入库宽让（仅剩余 ≤ 0 拒绝），均维持现状 | 维持现状 |
-| R6 | **账号级回收站容量上限 + 最旧优先自动彻底销毁** | **已采纳（2026-10-27 用户决定：当前无真实用户数据，直接做账号级容量管理）**。默认：上限 = `min(总配额 × 20%, 20GiB)`、下限 1GiB；删除新条目时若超限，按 `expire_at` 最旧优先清理旧条目（同一事务），新条目自身超上限则不入站、直接物理删除并提示；每日巡检兜底套餐降级/上限调低；全程写审计与站内通知。开关 `auto_purge_enabled` 默认 true |
+| R6 | **账号级回收站容量上限 + 最旧优先自动彻底销毁** | **已采纳（2026-10-27 用户决定：当前无真实用户数据，直接做账号级容量管理）**。默认：上限 = `min(总配额 × 20%, 20GiB)`、下限 1GiB；删除新条目时若超限，按 `expire_at` 最旧优先清理旧条目（同一事务），新条目自身超上限则「入站 → 立即 purge」（不留在回收站，底层对象与配额一并释放）并提示；每日巡检兜底套餐降级/上限调低；自动清理写 `audit_log`（站内通知归 Phase 3）。开关 `auto_purge_enabled` 默认 true |
 | R7 | 账号删除（`account` 资源）不套用回收站配额口径 | 固定 30 天、不计入用户可见回收站占用 |
 
 ### 2.1 术语澄清：“桶”是逻辑统计分类，不是 COS 存储桶
@@ -149,7 +150,8 @@ COS 存储桶（`storage_config.configs.bucket`）是**物理容器**：所有�
 - **回收站上限**：`cap = min(total_quota × account_cap_percent, account_cap_max_bytes)`，下限 `account_cap_min_bytes`；
   默认 20%、20GiB、1GiB，全部走 `global_control_config.recycle_bin`（admin 可调）。
 - **删除时准入**：`delete_resource` 在同一事务内按 `expire_at` 最旧优先彻底销毁旧条目，直到新条目能容纳；
-  新条目自身超过 cap 时**不入站**，直接物理删除并在删除接口响应中返回 `oversize_purged: true`，前端明确提示。
+  新条目自身超过 cap 时**入站后立即 purge**（不留在回收站，保证底层对象与配额一并释放），
+  删除接口响应返回 `oversize_purged: true`，前端明确提示。
 - **每日巡检**：套餐降级/上限调低导致超限时，继续按最旧优先清理，写 `audit_log` 与站内通知（复用 `ProactiveEventService`）。
 - **开关**：`auto_purge_enabled` 默认 true；关闭后只做超额告警，不自动删除。
 - **账号删除（`account`）**：不参与回收站上限（R7），避免“用户注销后资产被回收站上限提前清空”。
@@ -168,29 +170,29 @@ COS 存储桶（`storage_config.configs.bucket`）是**物理容器**：所有�
 - 恢复后 `reindex_document_vectors` + 异步任务重建文本/视觉向量。
 - 验收：`api/test/internal/service/test_recycle_bin_*.py`、`api/test/internal/task/test_recycle_bin_expiration_task.py` 全绿（实测 120 passed）。
 
-### Phase 1：计量底座 + 账号级容量管理
+### Phase 1：计量底座 + 账号级容量管理（✅ 2026-10-28 落地）
 
 - 迁移：`recycle_bin.size_bytes` + 索引 + 存量回填；`global_control_config` 新增 `recycle_bin` section
   （`auto_purge_enabled` / `account_cap_percent` / `account_cap_max_bytes` / `account_cap_min_bytes`）。
-- `delete_resource` 写入体积；超上限时同事务最旧优先清理；新条目自身超限则不入站并返回 `oversize_purged`。
+- `delete_resource` 写入体积；超上限时同事务最旧优先清理；新条目自身超限则「入站 → 立即 purge」并返回 `oversize_purged`。
 - 每日巡检任务：套餐降级/上限调低后的超限清理 + 审计 + 站内通知。
 - `get_usage_summary` 新增 `recycle_bytes`；`other_bytes` 口径调整。
 - 新接口 `GET /space/storage/knowledge-bases`（分页 + 搜索，返回 `cloud_bytes` / `shared_bytes`）。
 - 测试：
   - 删除知识库/文档/上传文件后 `size_bytes` 正确（含帧、去重、桌面本地排除）；
   - `recycle_bytes` 与 pending 行求和一致；
-  - 账号上限：超限时最旧先清、新条目自身超限不入站、开关关闭只告警；
+  - 账号上限：超限时最旧先清、新条目自身超限入站后立即 purge、开关关闭只告警；
   - 按库聚合：共享文件唯一归属、文件中心优先、`cloud_bytes + shared_bytes` 语义正确；
   - 存量回填脚本幂等。
 
-### Phase 2：前端可见性
+### Phase 2：前端可见性（✅ 2026-10-28 落地）
 
 - `StorageUsageCard` 四分类 + 回收站行 + 知识库 drill-down 弹窗（独占/共享两列）。
 - 回收站页显示单条体积、总占用、上限与「彻底删除可释放」。
 - 删除确认弹窗：内容超过回收站上限时明确提示“将直接彻底删除、不可恢复”。
 - 测试：组件单测（props → 行渲染、点击 → 弹窗、`released_bytes` 提示）+ i18n parity。
 
-### Phase 3：预警与引导
+### Phase 3：预警与引导（待排期）
 
 - 80% / 90% 容量预警（带回收站占用与一键清理入口）。
 - 超限时的用户引导（去回收站清理 / 扩容）。

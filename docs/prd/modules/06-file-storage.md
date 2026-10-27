@@ -163,7 +163,27 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
 
 校验失败时抛 `ForbiddenException`（`reason_code='storage_quota_exceeded'`，携带 `total_bytes` / `used_bytes` / `incoming_bytes`），引导用户购买存储扩展包。
 
+### 全局容量分类与回收站计量（2026-10-28）
+
+配额总量仍是**全局单计数器** `used_bytes`，本轮把“账本”摊开，不新建第二套配额机制：
+
+- **用量四分类**（`GET /space/storage/usage` 的 `cloud`）：文件中心 / 知识库 / **回收站** / 其他。
+  `recycle_bytes` 从 `other_bytes` 中拆出，仅统计 `status='pending'` 且来源为 `user` / `agent` 的回收站条目；
+  admin 回收站与账号删除（`account`）不计入当前账号。分类之和与 `used_bytes` 的差异继续用 `unaccounted_bytes` 显式暴露。
+- **按知识库拆分**（`GET /space/storage/knowledge-bases`）：每个库返回 `cloud_bytes`（独占，真正计入配额）与
+  `shared_bytes`（也被该库引用、但已计入文件中心/其他库，仅展示）。归属规则：按 `upload_file.key` 去重 →
+  文件中心优先 → 跨库按最早创建的库归属；只统计 `user_content` 且属于当前账号的库。详见 `docs/api/storage-api.md`。
+- **回收站条目体积**：`recycle_bin.size_bytes`（迁移 `a7c1e9f2b4d6`）在删除时由 `_snapshot_cloud_bytes`
+  计算（主文件 + 帧，按 key 去重，排除 `desktop_local`），列表/概览直接返回，不再为统计加载完整快照。
+- **账号级回收站上限**：配置在 `global_control_config.configs.recycle_bin`（admin「全局控制配置 → 回收站容量管理」）。
+  默认 `auto_purge_enabled=true`、`account_cap_percent=20`、`account_cap_max_bytes=20GiB`、`account_cap_min_bytes=1GiB`；
+  `cap = clamp(总配额 × percent, min, max)`。删除新条目时按 `expire_at` 最旧优先彻底销毁旧条目（单次最多 20 条）；
+  新条目自身超过上限时仍走「入站 → 立即 purge」，确保底层对象与配额一并释放。自动清理写
+  `audit_log`（`recycle_auto_purge` / `recycle_oversize_purge`），销毁失败保持 `pending` 待下次重试。
+
 > **已知限制**：`check_quota` 与实际写入之间未加事务锁，高并发下存在轻微超额窗口；完整原子化留待后续迭代。
+> 回收站上限的“最旧优先”清理是软上限：单次请求最多清理 20 条，剩余超出部分由后续删除/每日巡检继续收敛；
+> 账号总配额仍是最终硬约束。
 
 ### 17.5 后端实现
 

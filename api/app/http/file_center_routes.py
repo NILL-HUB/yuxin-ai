@@ -277,14 +277,14 @@ def register_routes(quart_app):
         if err is not None:
             return err
         try:
-            await a._to_thread(
+            result = await a._to_thread(
                 lambda: a._get_service(FileCenterService).delete_node(
                     account.id, UUID(entry_id)
                 )
             )
         except NotFoundException as exc:
             return a._json_resp(code="not_found", message=str(exc), status=404)
-        return a._ok_msg("已移入回收站")
+        return a._ok(result or {"deleted": True})
 
     @quart_app.post("/space/files/import")
     async def file_center_import():

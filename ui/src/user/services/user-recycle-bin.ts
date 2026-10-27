@@ -67,6 +67,12 @@ export const cleanupExpiredUserRecycleBin = async (): Promise<CleanupExpiredResu
 export type UserRecycleBinOverviewData = {
   total: number
   pending_total: number
+  /** 回收站待销毁条目占用的云端字节 */
+  pending_bytes: number
+  /** 账号回收站上限（字节，0 = 未启用） */
+  cap_bytes: number
+  cap_percent: number
+  auto_purge_enabled: boolean
   by_status: Array<{ name: string; count: number }>
   by_resource_type: Array<{ name: string; count: number }>
   by_deleted_by_type: Array<{ name: string; count: number }>

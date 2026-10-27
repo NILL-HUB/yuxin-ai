@@ -699,7 +699,7 @@ def test_delete_resource_agent_deletion_registers_undo(monkeypatch):
         agent_id="app-1",
     )
 
-    assert ok is True
+    assert ok.ok is True
     assert calls and calls[0][0] == "acc-1"
     kwargs = calls[0][1]
     assert kwargs["action_type"] == "recycle_delete"

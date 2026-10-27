@@ -83,6 +83,13 @@ const form = reactive({
     schedule_stale_run_hours: 8,
     app_timezone: 'Asia/Shanghai',
   },
+  recycle_bin: {
+    auto_purge_enabled: true,
+    account_cap_percent: 20,
+    // 以 GB 输入，保存时换算为字节
+    account_cap_max_gb: 20,
+    account_cap_min_gb: 1,
+  },
 })
 
 const apiOrigin = ref('')
@@ -152,6 +159,15 @@ const loadConfig = async () => {
     form.runtime_limits.schedule_stale_run_hours =
       configs.runtime_limits?.schedule_stale_run_hours ?? 8
     form.runtime_limits.app_timezone = configs.runtime_limits?.app_timezone || 'Asia/Shanghai'
+    form.recycle_bin.auto_purge_enabled =
+      configs.recycle_bin?.auto_purge_enabled ?? true
+    form.recycle_bin.account_cap_percent = configs.recycle_bin?.account_cap_percent ?? 20
+    form.recycle_bin.account_cap_max_gb = Math.round(
+      (configs.recycle_bin?.account_cap_max_bytes ?? 20 * 1073741824) / 1073741824,
+    )
+    form.recycle_bin.account_cap_min_gb = Math.round(
+      (configs.recycle_bin?.account_cap_min_bytes ?? 1073741824) / 1073741824,
+    )
     apiOrigin.value = desktop.api_origin || ''
     updateFeedUrl.value = desktop.update_feed_url || ''
     updateEnabled.value = Boolean(desktop.update_enabled)
@@ -223,6 +239,21 @@ const handleSave = async () => {
     Message.error(t('admin.globalControlConfig.fields.vectorTopKInvalid'))
     return
   }
+  if (
+    !Number.isFinite(form.recycle_bin.account_cap_percent) ||
+    form.recycle_bin.account_cap_percent <= 0 ||
+    !Number.isFinite(form.recycle_bin.account_cap_max_gb) ||
+    form.recycle_bin.account_cap_max_gb <= 0 ||
+    !Number.isFinite(form.recycle_bin.account_cap_min_gb) ||
+    form.recycle_bin.account_cap_min_gb <= 0
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.recycleBinInvalid'))
+    return
+  }
+  if (form.recycle_bin.account_cap_max_gb < form.recycle_bin.account_cap_min_gb) {
+    Message.error(t('admin.globalControlConfig.fields.recycleBinRangeInvalid'))
+    return
+  }
   saving.value = true
   try {
     await Promise.all([
@@ -289,6 +320,16 @@ const handleSave = async () => {
         midturn_redirect_ttl_seconds: Math.round(form.runtime_limits.midturn_redirect_ttl_seconds),
         schedule_stale_run_hours: Math.round(form.runtime_limits.schedule_stale_run_hours),
         app_timezone: form.runtime_limits.app_timezone.trim(),
+      }),
+      saveGlobalControlSection('recycle_bin', {
+        auto_purge_enabled: form.recycle_bin.auto_purge_enabled,
+        account_cap_percent: Math.round(form.recycle_bin.account_cap_percent),
+        account_cap_max_bytes: Math.round(
+          form.recycle_bin.account_cap_max_gb * 1073741824,
+        ),
+        account_cap_min_bytes: Math.round(
+          form.recycle_bin.account_cap_min_gb * 1073741824,
+        ),
       }),
       saveDesktopClientConfig({
         api_origin: apiOrigin.value.trim(),
@@ -754,6 +795,54 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.modelRoutingHint') }}</p>
+        </section>
+
+        <!-- 回收站容量管理：账号级上限 + 最旧优先自动清理 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.recycleBin.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.recycleBin.description') }}</p>
+          </div>
+          <a-form :model="form.recycle_bin" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.autoPurgeEnabled')"
+              field="auto_purge_enabled"
+            >
+              <a-switch v-model="form.recycle_bin.auto_purge_enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.accountCapPercent')"
+              field="account_cap_percent"
+            >
+              <a-input-number
+                v-model="form.recycle_bin.account_cap_percent"
+                :min="1"
+                :max="100"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.accountCapMaxGb')"
+              field="account_cap_max_gb"
+            >
+              <a-input-number
+                v-model="form.recycle_bin.account_cap_max_gb"
+                :min="1"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.accountCapMinGb')"
+              field="account_cap_min_gb"
+            >
+              <a-input-number
+                v-model="form.recycle_bin.account_cap_min_gb"
+                :min="1"
+                class="w-full"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.recycleBinHint') }}</p>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

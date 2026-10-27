@@ -35,6 +35,10 @@ const totalRecord = ref(0)
 const overview = ref<UserRecycleBinOverviewData>({
   total: 0,
   pending_total: 0,
+  pending_bytes: 0,
+  cap_bytes: 0,
+  cap_percent: 0,
+  auto_purge_enabled: true,
   by_status: [],
   by_resource_type: [],
   by_deleted_by_type: [],
@@ -208,12 +212,20 @@ const sourceDistribution = computed(() => {
   }))
 })
 
+const recycleCapPercent = computed(() => {
+  const cap = Number(overview.value.cap_bytes || 0)
+  if (cap <= 0) return 0
+  const used = Number(overview.value.pending_bytes || 0)
+  return Math.min(100, Math.round((used / cap) * 100))
+})
+
 const kpiCards = computed(() => [
   {
     key: 'pending',
     label: t('userRecycleBin.pendingTotal'),
     hint: t('userRecycleBin.pendingTotalHint'),
     value: overview.value.pending_total,
+    display: Number(overview.value.pending_total).toLocaleString(),
     accentClass: 'text-brand',
   },
   {
@@ -221,7 +233,18 @@ const kpiCards = computed(() => [
     label: t('userRecycleBin.totalCount'),
     hint: t('userRecycleBin.totalCountHint'),
     value: overview.value.total,
+    display: Number(overview.value.total).toLocaleString(),
     accentClass: 'text-text',
+  },
+  {
+    key: 'bytes',
+    label: t('userRecycleBin.usageTotal'),
+    hint: overview.value.cap_bytes > 0
+      ? t('userRecycleBin.usageHintCap', { cap: formatBytes(overview.value.cap_bytes) })
+      : t('userRecycleBin.usageHintNoCap'),
+    value: overview.value.pending_bytes,
+    display: formatBytes(overview.value.pending_bytes),
+    accentClass: 'text-text-2',
   },
 ])
 
@@ -426,8 +449,23 @@ onMounted(() => {
             </div>
             <div v-if="overviewLoading" class="mt-3 h-8 w-20 animate-pulse rounded bg-surface-2" aria-hidden="true" />
             <strong v-else class="mt-3 block text-3xl font-semibold tracking-tight" :class="card.accentClass">
-              {{ Number(card.value).toLocaleString() }}
+              {{ card.display }}
             </strong>
+            <div
+              v-if="!overviewLoading && card.key === 'bytes' && overview.cap_bytes > 0"
+              class="mt-2 space-y-1"
+            >
+              <div class="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                <div
+                  class="h-full rounded-full transition-all"
+                  :class="recycleCapPercent >= 100 ? 'bg-[var(--aicss-danger)]' : 'bg-brand'"
+                  :style="{ width: `${recycleCapPercent}%` }"
+                />
+              </div>
+              <p v-if="!overview.auto_purge_enabled" class="text-[10px] text-muted">
+                {{ t('userRecycleBin.autoPurgeDisabled') }}
+              </p>
+            </div>
           </article>
 
           <article class="rounded-[var(--aicss-radius-lg)] border border-border-c bg-surface p-4 shadow-[var(--aicss-shadow-card)] md:col-span-2 xl:col-span-1">
@@ -600,6 +638,13 @@ onMounted(() => {
                 <span class="mock-chip-type rounded-[var(--aicss-radius)] px-2.5 py-0.5 text-xs font-medium">{{ getTypeLabel(record.resource_type) }}</span>
                 <span class="mock-chip-source rounded-[var(--aicss-radius)] px-2.5 py-0.5 text-xs">{{ getSourceLabel(record.deleted_by_type) }}</span>
                 <time class="text-xs text-muted">删除于 {{ formatDate(record.deleted_at) }}</time>
+                <span
+                  v-if="record.size_bytes > 0"
+                  class="inline-flex items-center gap-1 text-xs text-muted"
+                >
+                  <icon-storage class="h-3.5 w-3.5" />
+                  {{ formatBytes(record.size_bytes) }}
+                </span>
                 <!-- 跨设备文件：展示删除设备 -->
                 <span
                   v-if="record.resource_type === 'os_file' && record.device_info"

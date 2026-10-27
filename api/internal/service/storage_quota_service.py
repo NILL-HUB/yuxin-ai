@@ -9,11 +9,12 @@
     total_quota = max(基线 5GB, 生效套餐 storage_quota_gb) + sum(已购扩展包 GB)
 """
 import logging
+import math
 from dataclasses import dataclass
 from uuid import UUID
 
 from injector import inject
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 
 from internal.entity.storage_quota_entity import (
@@ -25,7 +26,13 @@ from internal.entity.storage_quota_entity import (
     StorageAddonPlanType,
 )
 from internal.exception import ForbiddenException
-from internal.model import AccountStorageUsage, PlanEntitlement, PurchaseOrder
+from internal.model import (
+    AccountStorageUsage,
+    KnowledgeBase,
+    PlanEntitlement,
+    PurchaseOrder,
+    RecycleBin,
+)
 from internal.service.membership_resolver import resolve_effective_membership
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
@@ -110,6 +117,96 @@ SELECT
      WHERE d.owner_account_id = CAST(:account_id AS uuid)
        AND f.storage_backend = 'desktop_local'
        AND (:device_id <> '' AND f.device_id = :device_id)) AS local_knowledge_count
+"""
+
+
+# 按知识库拆分：每个文件只计一次配额。
+# - 独占：该库是该文件的唯一归属方（文件中心优先；跨库按最早创建的库归属）；
+# - 共享：该库也引用、但归属在文件中心/其他库，仅展示，不重复计入总账；
+# - 本机（desktop_local）单独计 local_*，不占云端配额。
+# 以 file_key（upload_file.key，缺省回退 id）去重，兼容历史同 key 多记录。
+_KB_USAGE_SQL = """
+WITH refs AS (
+    SELECT d.knowledge_base_id AS kb_id,
+           f.id AS file_id,
+           COALESCE(NULLIF(f.key, ''), f.id::text) AS file_key,
+           COALESCE(f.size, 0) AS size,
+           COALESCE(f.storage_backend, '') AS storage_backend,
+           COALESCE(f.device_id, '') AS device_id
+    FROM knowledge_document d
+    JOIN upload_file f ON f.id = d.upload_file_id
+    WHERE d.knowledge_base_id = ANY(CAST(:kb_ids AS uuid[]))
+    UNION
+    SELECT d.knowledge_base_id,
+           f.id,
+           COALESCE(NULLIF(f.key, ''), f.id::text),
+           COALESCE(f.size, 0),
+           COALESCE(f.storage_backend, ''),
+           COALESCE(f.device_id, '')
+    FROM knowledge_segment s
+    JOIN knowledge_document d ON d.id = s.knowledge_document_id
+    JOIN upload_file f ON f.key = (s.metadata ->> 'frame_url')
+    WHERE d.knowledge_base_id = ANY(CAST(:kb_ids AS uuid[]))
+      AND COALESCE(s.metadata ->> 'frame_url', '') <> ''
+),
+dedup AS (
+    SELECT kb_id,
+           MIN(file_id::text)::uuid AS file_id,
+           file_key,
+           MAX(size) AS size,
+           MAX(storage_backend) AS storage_backend,
+           MAX(device_id) AS device_id
+    FROM refs
+    GROUP BY kb_id, file_key
+),
+fc AS (
+    SELECT DISTINCT upload_file_id AS file_id
+    FROM file_center_entry
+    WHERE account_id = CAST(:account_id AS uuid)
+      AND upload_file_id IS NOT NULL
+    UNION
+    SELECT DISTINCT original_upload_file_id
+    FROM file_center_entry
+    WHERE account_id = CAST(:account_id AS uuid)
+      AND original_upload_file_id IS NOT NULL
+),
+ranked AS (
+    SELECT dd.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY dd.file_key
+               ORDER BY kb.created_at ASC, kb.id ASC
+           ) AS rn
+    FROM dedup dd
+    JOIN knowledge_base kb ON kb.id = dd.kb_id
+)
+SELECT ranked.kb_id,
+       COALESCE(SUM(CASE
+           WHEN ranked.storage_backend <> 'desktop_local'
+                AND fc.file_id IS NULL AND ranked.rn = 1
+           THEN ranked.size ELSE 0 END), 0) AS cloud_bytes,
+       COUNT(DISTINCT CASE
+           WHEN ranked.storage_backend <> 'desktop_local'
+                AND fc.file_id IS NULL AND ranked.rn = 1
+           THEN ranked.file_key END) AS cloud_file_count,
+       COALESCE(SUM(CASE
+           WHEN ranked.storage_backend <> 'desktop_local'
+                AND (fc.file_id IS NOT NULL OR ranked.rn > 1)
+           THEN ranked.size ELSE 0 END), 0) AS shared_bytes,
+       COUNT(DISTINCT CASE
+           WHEN ranked.storage_backend <> 'desktop_local'
+                AND (fc.file_id IS NOT NULL OR ranked.rn > 1)
+           THEN ranked.file_key END) AS shared_file_count,
+       COALESCE(SUM(CASE
+           WHEN ranked.storage_backend = 'desktop_local'
+                AND :device_id <> '' AND ranked.device_id = :device_id
+           THEN ranked.size ELSE 0 END), 0) AS local_bytes,
+       COUNT(DISTINCT CASE
+           WHEN ranked.storage_backend = 'desktop_local'
+                AND :device_id <> '' AND ranked.device_id = :device_id
+           THEN ranked.file_key END) AS local_file_count
+FROM ranked
+LEFT JOIN fc ON fc.file_id = ranked.file_id
+GROUP BY ranked.kb_id
 """
 
 
@@ -220,10 +317,17 @@ class StorageQuotaService(BaseService):
 
         file_center_bytes = int(buckets.get("cloud_file_center", {}).get("bytes", 0) or 0)
         knowledge_bytes = int(buckets.get("cloud_knowledge", {}).get("bytes", 0) or 0)
+        # 回收站留存中的字节仍计入 used_bytes（删除不释放、purge 才释放）；
+        # 单独成分类后用户才能归因“空间被谁占了”，并从回收站一键释放。
+        recycle_bytes = self._recycle_bytes(account_id)
         # 分类之和与 used 的差异显式暴露：used 还包含无 UploadFile 的占用
-        # （外部数据源文本、回收站留存等），不能伪造「完全相等」。
-        other_bytes = max(used - file_center_bytes - knowledge_bytes, 0)
-        unaccounted_bytes = max(file_center_bytes + knowledge_bytes - used, 0)
+        # （外部数据源文本等），不能伪造「完全相等」。
+        other_bytes = max(
+            used - file_center_bytes - knowledge_bytes - recycle_bytes, 0
+        )
+        unaccounted_bytes = max(
+            file_center_bytes + knowledge_bytes + recycle_bytes - used, 0
+        )
 
         return {
             "total_bytes": total,
@@ -235,6 +339,7 @@ class StorageQuotaService(BaseService):
                 "file_center_count": int(counts.get("cloud_file_center", 0) or 0),
                 "knowledge_bytes": knowledge_bytes,
                 "knowledge_count": int(counts.get("cloud_knowledge", 0) or 0),
+                "recycle_bytes": recycle_bytes,
                 "other_bytes": other_bytes,
                 "unaccounted_bytes": unaccounted_bytes,
             },
@@ -246,6 +351,29 @@ class StorageQuotaService(BaseService):
                 "other_bytes": int(buckets.get("local_other", {}).get("bytes", 0) or 0),
             },
         }
+
+    def _recycle_bytes(self, account_id: UUID) -> int:
+        """账号回收站中仍占用云端配额的字节（仅 pending、user/agent 来源）。
+
+        admin 回收站里的条目属于系统资源，不属于当前账号的可见回收站；
+        账号删除（account）也不计入，避免注销后资产被回收站上限提前清空。
+        """
+        try:
+            value = (
+                self.db.session.query(
+                    func.coalesce(func.sum(RecycleBin.size_bytes), 0)
+                )
+                .filter(
+                    RecycleBin.deleted_by == str(account_id),
+                    RecycleBin.deleted_by_type.in_(("user", "agent")),
+                    RecycleBin.status == "pending",
+                )
+                .scalar()
+            )
+            return int(value or 0)
+        except Exception:
+            logger.warning("读取回收站占用失败（降级为 0）", exc_info=True)
+            return 0
 
     def _collect_usage_breakdown(
         self, account_id: UUID, device_id: str
@@ -275,6 +403,97 @@ class StorageQuotaService(BaseService):
         except Exception:
             logger.warning("存储分类数量统计失败（降级为 0）", exc_info=True)
         return buckets, counts
+
+    def list_knowledge_base_usage(
+        self,
+        account_id: UUID,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+        search_word: str = "",
+        device_id: str = "",
+    ) -> dict:
+        """按知识库拆分云端/本机占用（用量卡片 drill-down）。
+
+        只统计当前账号的 user_content 库；`cloud_bytes` 是真正计入配额的独占部分，
+        `shared_bytes` 是“也被该库引用、但已计入文件中心/其他库”的部分，仅展示。
+        两者的归属规则见 ``_KB_USAGE_SQL``（文件中心优先、跨库按最早创建库）。
+        """
+        page = max(int(page or 1), 1)
+        page_size = max(min(int(page_size or 20), 100), 1)
+        device = str(device_id or "").strip()
+
+        query = self.db.session.query(
+            KnowledgeBase.id,
+            KnowledgeBase.name,
+            KnowledgeBase.storage_location,
+            KnowledgeBase.created_at,
+        ).filter(
+            KnowledgeBase.owner_account_id == account_id,
+            KnowledgeBase.knowledge_scope == "user_content",
+        )
+        if search_word:
+            query = query.filter(KnowledgeBase.name.ilike(f"%{search_word}%"))
+
+        total = query.count()
+        rows = (
+            query.order_by(KnowledgeBase.created_at.desc(), KnowledgeBase.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+
+        stats: dict[str, dict] = {}
+        if rows:
+            kb_ids = "{" + ",".join(str(row.id) for row in rows) + "}"
+            try:
+                result = self.db.session.execute(
+                    text(_KB_USAGE_SQL),
+                    {
+                        "kb_ids": kb_ids,
+                        "account_id": str(account_id),
+                        "device_id": device,
+                    },
+                )
+                for row in result.mappings().all():
+                    stats[str(row["kb_id"])] = {
+                        "cloud_bytes": int(row["cloud_bytes"] or 0),
+                        "cloud_file_count": int(row["cloud_file_count"] or 0),
+                        "shared_bytes": int(row["shared_bytes"] or 0),
+                        "shared_file_count": int(row["shared_file_count"] or 0),
+                        "local_bytes": int(row["local_bytes"] or 0),
+                        "local_file_count": int(row["local_file_count"] or 0),
+                    }
+            except Exception:
+                # 分类明细失败不能阻断卡片主视图：返回 0 并记 warning
+                logger.warning("按知识库统计占用失败（降级为 0）", exc_info=True)
+
+        items = []
+        for row in rows:
+            item_stats = stats.get(str(row.id), {})
+            items.append(
+                {
+                    "id": str(row.id),
+                    "name": row.name,
+                    "storage_location": row.storage_location,
+                    "cloud_bytes": int(item_stats.get("cloud_bytes", 0)),
+                    "cloud_file_count": int(item_stats.get("cloud_file_count", 0)),
+                    "shared_bytes": int(item_stats.get("shared_bytes", 0)),
+                    "shared_file_count": int(item_stats.get("shared_file_count", 0)),
+                    "local_bytes": int(item_stats.get("local_bytes", 0)),
+                    "local_file_count": int(item_stats.get("local_file_count", 0)),
+                }
+            )
+
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": math.ceil(total / page_size) if total else 0,
+            "total_record": total,
+            "attribution_rule": "file_center_first_earliest_kb",
+        }
 
     def check_quota(self, account_id: UUID, incoming_bytes: int) -> None:
         """上传前校验：超出配额时抛 ForbiddenException。

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
 import AppButton from '@/shared/components/AppButton.vue'
 import AppCard from '@/shared/components/AppCard.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import KnowledgeStorageBreakdownModal from '@/user/components/storage-usage/KnowledgeStorageBreakdownModal.vue'
 import { formatBytes } from '@/shared/utils/format-bytes'
 import type { StorageUsage } from '@/shared/models/storage-usage'
 
@@ -75,6 +77,7 @@ const localFileBytes = computed(() => Number(props.localFileCenter?.bytes || 0))
 const localFileCount = computed(() => Number(props.localFileCenter?.count || 0))
 const localKnowledgeBytes = computed(() => Number(props.usage?.local?.knowledge_bytes || 0))
 const localKnowledgeCount = computed(() => Number(props.usage?.local?.knowledge_count || 0))
+const showKnowledgeBreakdown = ref(false)
 
 const breakdownRows = computed(() => {
   const cloud = props.usage?.cloud
@@ -93,6 +96,13 @@ const breakdownRows = computed(() => {
       bytes: cloud.knowledge_bytes,
       count: cloud.knowledge_count,
       countType: 'documents' as const,
+    },
+    {
+      key: 'recycle',
+      label: t('storageUsage.breakdown.recycle'),
+      bytes: cloud.recycle_bytes,
+      count: null,
+      countType: 'files' as const,
     },
     {
       key: 'other',
@@ -171,7 +181,24 @@ const countLabel = (count: number, type: 'files' | 'documents') => {
           :key="row.key"
           class="flex items-center justify-between gap-3 text-xs"
         >
-          <span class="text-muted">{{ row.label }}</span>
+          <button
+            v-if="row.key === 'knowledge'"
+            type="button"
+            class="storage-usage-card__link"
+            @click="showKnowledgeBreakdown = true"
+          >
+            {{ row.label }}
+            <span class="storage-usage-card__chevron">›</span>
+          </button>
+          <RouterLink
+            v-else-if="row.key === 'recycle'"
+            to="/recycle-bin"
+            class="storage-usage-card__link"
+          >
+            {{ row.label }}
+            <span class="storage-usage-card__hint">{{ t('storageUsage.cleanRecycle') }}</span>
+          </RouterLink>
+          <span v-else class="text-muted">{{ row.label }}</span>
           <span class="text-text-2">
             {{ formatBytes(row.bytes) }}
             <template v-if="row.count !== null">
@@ -260,6 +287,8 @@ const countLabel = (count: number, type: 'files' | 'documents') => {
       <template v-else>{{ t('storageUsage.localUnavailable') }}</template>
     </span>
   </div>
+
+  <KnowledgeStorageBreakdownModal v-model:visible="showKnowledgeBreakdown" />
 </template>
 
 <style scoped>
@@ -283,5 +312,28 @@ const countLabel = (count: number, type: 'files' | 'documents') => {
 
 .storage-usage-card__fill.is-danger {
   background: var(--aicss-danger);
+}
+
+.storage-usage-card__link {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--aicss-accent);
+  text-align: left;
+}
+
+.storage-usage-card__link:hover {
+  text-decoration: underline;
+}
+
+.storage-usage-card__chevron {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.storage-usage-card__hint {
+  color: var(--aicss-muted);
+  font-size: 10px;
 }
 </style>

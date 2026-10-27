@@ -5,6 +5,8 @@ export type StorageUsageCloud = {
   file_center_count: number
   knowledge_bytes: number
   knowledge_count: number
+  /** 回收站留存中仍占用云端配额的字节（彻底删除可立即释放） */
+  recycle_bytes: number
   other_bytes: number
   unaccounted_bytes: number
 }
@@ -30,3 +32,30 @@ export type StorageUsage = {
 
 // 接口响应：返回完整信封，调用方需按 resp.data 取值
 export type GetStorageUsageResponse = BaseResponse<StorageUsage>
+
+// 按知识库拆分：cloud_bytes 是真正计入配额的“独占”部分；
+// shared_bytes 是也被该库引用、但已计入文件中心/其他库的部分（仅展示）。
+export type StorageKnowledgeBaseUsageItem = {
+  id: string
+  name: string
+  storage_location: string
+  cloud_bytes: number
+  cloud_file_count: number
+  shared_bytes: number
+  shared_file_count: number
+  local_bytes: number
+  local_file_count: number
+}
+
+export type StorageKnowledgeBaseUsageData = {
+  items: StorageKnowledgeBaseUsageItem[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+  total_record: number
+  attribution_rule: string
+}
+
+export type GetStorageKnowledgeBaseUsageResponse =
+  BaseResponse<StorageKnowledgeBaseUsageData>

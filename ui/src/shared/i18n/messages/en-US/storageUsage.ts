@@ -10,7 +10,26 @@ export default {
   breakdown: {
     fileCenter: 'Cloud File Center',
     knowledge: 'Cloud Knowledge Bases',
+    recycle: 'Recycle Bin',
     other: 'Other Cloud',
+  },
+  cleanRecycle: 'Clean up',
+  knowledgeDetail: {
+    title: 'Knowledge Base Usage',
+    description:
+      '"Exclusive" bytes count against your quota. "Shared" bytes are also referenced by this knowledge base but are already counted under the file center or another knowledge base, so they do not consume additional quota.',
+    searchPlaceholder: 'Search knowledge base name',
+    search: 'Search',
+    columns: {
+      name: 'Knowledge Base',
+      exclusive: 'Exclusive',
+      shared: 'Shared',
+    },
+    fileCount: '{count} files',
+    localBytes: 'Local {size}',
+    sharedHint: 'Shared bytes are display-only and never counted twice. Removing the source file clears the share automatically.',
+    empty: 'No knowledge bases to show yet',
+    loadFailed: 'Failed to load knowledge base usage, please retry',
   },
   unaccounted: 'Object totals exceed billed usage by {bytes}; the difference is historical/system objects not counted in quota',
   localTitle: 'Local Disk',

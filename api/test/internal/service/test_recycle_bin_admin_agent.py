@@ -65,7 +65,7 @@ class TestAdminAgentSource:
             deleted_by_type="admin_agent",
             agent_id=agent_id,
         )
-        assert ok is True
+        assert ok.ok is True
         assert len(added) == 1
         item = added[0]
         assert item.deleted_by_type == "admin_agent"
@@ -148,7 +148,7 @@ class TestAdminAgentSource:
             deleted_by=uuid4(),
             deleted_by_type="admin",
         )
-        assert ok is True
+        assert ok.ok is True
         assert added[0].resource_type == "account"
         # 人工手动删除默认 7 天
         assert added[0].retention_days == 7

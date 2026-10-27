@@ -1249,6 +1249,8 @@ class KnowledgeBaseService(BaseService):
         if not deleted:
             raise NotFoundException("知识库不存在，请核实后重试")
 
+        # 路由层据此提示“单条超过回收站上限、已直接永久删除”
+        knowledge_base.recycle_delete_result = deleted
         return knowledge_base
 
     def hit_test(self, knowledge_base_id: UUID, req: HitReq, account: Account) -> list[dict]:
@@ -1556,6 +1558,8 @@ class KnowledgeBaseService(BaseService):
         if not deleted:
             raise NotFoundException("该文档不存在，请核实后重试")
 
+        # 路由层据此提示“单条超过回收站上限、已直接永久删除”
+        document.recycle_delete_result = deleted
         return document
 
     def _delete_document_data(self, document: KnowledgeDocument, *, delete_upload_file: bool = True) -> None:
