@@ -1,5 +1,4 @@
 import { get, post } from '@/shared/utils/request'
-import { getCredentialSessionId, getStoredCredential } from '@/shared/utils/auth'
 import { type BaseResponse } from '@/shared/models/base'
 import {
   type LoginChallengeCodeResponse,
@@ -45,15 +44,9 @@ export const getRegisterInviteInfo = (code: string) => {
   return get<RegisterInviteInfoResponse>(`/auth/register/invite-info`, { params: { code } })
 }
 
-// 退出登录请求
+// 退出登录请求（后端按 Bearer token 的 jti 吊销当前会话）
 export const logout = () => {
-  const session_id = getCredentialSessionId(getStoredCredential())
-  if (!session_id) {
-    return post<BaseResponse<Record<string, unknown>>>(`/auth/logout`)
-  }
-  return post<BaseResponse<Record<string, unknown>>>(`/auth/logout`, {
-    params: { session_id },
-  })
+  return post<BaseResponse<Record<string, unknown>>>(`/auth/logout`)
 }
 
 // 发送密码重置验证码

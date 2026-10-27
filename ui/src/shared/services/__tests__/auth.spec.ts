@@ -170,19 +170,9 @@ describe('auth service', () => {
     })
   })
 
-  it('posts logout without a session id for legacy credentials', async () => {
+  it('posts logout without a session id (backend revokes by token jti)', async () => {
     await logout()
 
     expect(request.post).toHaveBeenCalledWith('/auth/logout')
-  })
-
-  it('passes the current session id to logout so the device is revoked', async () => {
-    vi.mocked(auth.getCredentialSessionId).mockReturnValue('session-current')
-
-    await logout()
-
-    expect(request.post).toHaveBeenCalledWith('/auth/logout', {
-      params: { session_id: 'session-current' },
-    })
   })
 })

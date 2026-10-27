@@ -724,15 +724,13 @@ class AccountService(BaseService):
         ).one_or_none()
 
     def get_account_by_identifier(self, identifier: str) -> Account:
-        """根据登录账号查询账号信息，优先用户名，邮箱作为兼容路径。"""
+        """按登录标识查询账号：含 `@` 按邮箱，否则按用户名（不做交叉回退）。"""
         normalized_identifier = (identifier or "").strip()
         if not normalized_identifier:
             return None
-        if "@" not in normalized_identifier:
-            account = self.get_account_by_username(normalized_identifier)
-            if account:
-                return account
-        return self.get_account_by_email(normalized_identifier)
+        if "@" in normalized_identifier:
+            return self.get_account_by_email(normalized_identifier)
+        return self.get_account_by_username(normalized_identifier)
 
     def get_account_session(self, session_id: UUID | str) -> AccountSession | None:
         """根据会话 id 获取账号会话。"""
@@ -929,7 +927,7 @@ class AccountService(BaseService):
         }
 
     def validate_access_session(self, payload: dict[str, Any]) -> AccountSession | None:
-        """校验当前 JWT 绑定的账号会话，兼容旧 token 无 jti 的情况。"""
+        """校验当前 JWT 绑定的账号会话；无 `jti` 的 token 一律视为无效。"""
         session_id = payload.get("jti")
         account_id = payload.get("sub")
         if not session_id:

@@ -720,21 +720,11 @@ def register_routes(quart_app):
     async def async_auth_logout() -> Response:
         """async 退出登录。
 
-        会话吊销优先级：query `session_id`（旧前端显式传参）> 当前 Bearer token 的 jti。
-        无凭证/凭证已失效时保持幂等成功，不改变既有前端契约。
+        吊销当前 Bearer token 绑定的会话（jti）；无凭证/凭证已失效时保持幂等成功。
         """
-        # 登出对历史契约保持宽容：非法 session_id 视为未提供，继续按 token 吊销
-        session_id = None
-        raw_session_id = (request.args.get("session_id") or "").strip()
-        if raw_session_id:
-            try:
-                session_id = UUID(str(raw_session_id))
-            except (ValueError, TypeError):
-                session_id = None
-
         account, err = await _resolve_account()
         if err is None and account is not None:
-            target_session_id = session_id or _current_session_id_from_token()
+            target_session_id = _current_session_id_from_token()
             if target_session_id is not None:
                 try:
                     await _to_thread(

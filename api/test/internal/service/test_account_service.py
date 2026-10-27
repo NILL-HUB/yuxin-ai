@@ -216,7 +216,8 @@ class TestAccountService:
             jwt_service=SimpleNamespace(generate_token=lambda _payload: "jwt-token"),
         )
 
-    def test_get_account_by_identifier_should_find_username_before_email(self):
+    def test_get_account_by_identifier_routes_by_at_sign(self):
+        """含 @ 按邮箱查询，否则按用户名查询；两者不交叉回退。"""
         username_account = Account(id=uuid4(), username="AtlasUser", email="atlas@example.com")
         email_account = Account(id=uuid4(), username="EmailUser", email="email@example.com")
         session = _SessionStub({
