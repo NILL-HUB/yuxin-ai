@@ -1936,9 +1936,12 @@ class FunctionCallAgent(BaseAgent):
                                 name=tool_call["name"],
                             ))
                             continue
-                        authorized_tools.append(
-                            f"{tool_call['name']}{current_task_marker}"
-                        )
+                        # 资金/不可逆删除等硬规则不进入轮内授权缓存：
+                        # 用户批准的是「这一次」，下一次调用必须重新确认。
+                        if review_decision is None or review_decision.cacheable:
+                            authorized_tools.append(
+                                f"{tool_call['name']}{current_task_marker}"
+                            )
 
                 # 用户面进度：开始执行该工具（完成后以同一 event_id 原地更新为 success/error）
                 invoke_started_at = time.perf_counter()

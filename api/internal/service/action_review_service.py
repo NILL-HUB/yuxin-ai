@@ -73,6 +73,9 @@ class ActionReviewDecision:
     reason: str
     rule_hits: list[str] = field(default_factory=list)
     model_verdict: Optional[dict] = None
+    # 用户批准后能否加入「本轮已授权」缓存：
+    # 资金 / 不可逆删除必须每次重新确认（false），其余按轮次记忆（true）
+    cacheable: bool = True
 
     @property
     def allowed(self) -> bool:
@@ -196,7 +199,7 @@ class ActionReviewService(BaseService):
                 hits,
             )
 
-        # 4) 资金：永远确认（用户授权也不放开）
+        # 4) 资金：永远确认（用户授权也不放开，且不进入轮内授权缓存）
         if consequence == CONSEQUENCE_MONEY:
             hits.append("rule:money_always_confirm")
             return ActionReviewDecision(
@@ -204,9 +207,10 @@ class ActionReviewService(BaseService):
                 consequence,
                 "涉及资金的操作必须由你确认",
                 hits,
+                cacheable=False,
             )
 
-        # 5) 删除：授权只覆盖可回滚删除
+        # 5) 删除：授权只覆盖可回滚删除；不可逆删除每次都确认
         if consequence == CONSEQUENCE_DELETE and not resolved.reversible:
             hits.append("rule:irreversible_delete")
             return ActionReviewDecision(
@@ -214,6 +218,7 @@ class ActionReviewService(BaseService):
                 consequence,
                 "这次删除不可恢复，需要你确认",
                 hits,
+                cacheable=False,
             )
 
         # 6) 用户授权

@@ -214,3 +214,23 @@ class TestGrants:
 
         service.update.assert_called_once_with(row, grant_external_send=True)
         assert result[CONSEQUENCE_EXTERNAL] is True
+
+
+class TestCacheability:
+    def test_hard_rules_are_not_cached_within_turn(self):
+        money = _service({CONSEQUENCE_MONEY: True}).review("a", "transfer_funds", {})
+        sql = _service({CONSEQUENCE_DELETE: True}).review(
+            "a", "execute_sql", {"sql": "drop table x"}
+        )
+
+        assert money.cacheable is False
+        assert sql.cacheable is False
+
+    def test_normal_confirmation_is_cacheable(self):
+        service = _service()
+        service._admin_allows_auto = MagicMock(return_value=False)
+
+        decision = service.review("a", "write_file", {"path": "a.txt"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert decision.cacheable is True
