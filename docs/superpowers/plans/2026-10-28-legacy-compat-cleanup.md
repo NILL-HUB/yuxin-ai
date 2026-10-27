@@ -28,7 +28,7 @@
 | 5（完成） | 账号/令牌：无 `jti` 旧 token、邮箱双登录路径 | `account_service.py` | 后端 184 passed + 前端 auth 10 passed |
 | 6（完成） | 应用与工作流导入导出：`openagent-app` / `openagent-workflow` 旧格式、`share_to_square` 兼容默认值、单参数旧调用方 | `app_service.py`、`workflow_service.py`、`app_config_service.py`、两处导入路由 | 应用 191 passed + 路由 214 passed |
 | 7（完成） | 其余兼容分支：`conductor_entity` 别名、`approval_token`、`model_type` 别名、`node_id` 兜底、`home` 旧缓存、MCP 吞异常、列表 `total` 双写、`credits_per_yuan` 兼容形参、`limit` 历史参数与兼容路由 | 见提交 `846a53ef` | 相关模块 345 passed |
-| 8（完成，结论保留） | 迁移脚本：**保留** 226 个迁移（含存量回填）。迁移是一次性独立数据迁移，属规范允许的例外；删除会断 `down_revision` 链。实测迁移图为单 head（`b1e2f3a4c5d6`）、无悬空引用 | `api/internal/migration/versions/*` | 迁移图单 head、无悬空 |
+| 8（完成，结论保留） | 迁移脚本：**保留** 227 个迁移（含存量回填）。迁移是一次性独立数据迁移，属规范允许的例外；删除会断 `down_revision` 链。实测迁移图为单 head、无悬空引用；另将未提交的 `l8c9d0e1f2a3_user_tool_grants` 的父节点从 `k7b8c9d0e1f2` 纠正为最新 head `b1e2f3a4c5d6`（原接线会让图出现两个 head） | `api/internal/migration/versions/*` | 迁移图单 head、无悬空 |
 
 ## 三、每个批次的固定动作
 
