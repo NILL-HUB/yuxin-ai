@@ -274,9 +274,8 @@ class TestE2EDigest:
             "text": cached_text,
             "updated_at": datetime.now(UTC).isoformat(),
         })
-        fake_redis.setex(f"memory:digest:{user_id}", 300, cache_payload)
-
         manager = DigestManager(redis_client=fake_redis)
+        fake_redis.setex(manager._cache_key(user_id), 300, cache_payload)
 
         # 第一次请求（命中缓存）
         result1 = manager.get_digest(user_id)

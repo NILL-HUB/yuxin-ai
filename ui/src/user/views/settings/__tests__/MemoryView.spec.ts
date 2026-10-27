@@ -183,4 +183,28 @@ describe('MemoryView', () => {
     expect(wrapper.text()).not.toContain('aversion')
     expect(wrapper.text()).not.toContain('legacy_unmapped')
   })
+
+  it('converts legacy non-markdown digest cache into markdown headings', async () => {
+    const wrapper = await renderView()
+    mocks.getMemoryDigest.mockResolvedValueOnce({
+      user_id: 'test-user-id',
+      digest:
+        '【用户记忆摘要（精炼）】\n\n== 用户画像 ==\n\n【偏好】简洁新闻\n\n== 已习得技能 ==\n\n- 暂无',
+      cached: true,
+    })
+
+    const digestTab = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('摘要 Digest'))
+    expect(digestTab).toBeTruthy()
+    await digestTab!.trigger('click')
+    await flushPromises()
+
+    const card = wrapper.find('.mem-digest-text')
+    expect(card.exists()).toBe(true)
+    expect(card.html()).toContain('<h1')
+    expect(card.html()).toContain('<h2')
+    expect(card.text()).not.toContain('【')
+    expect(card.text()).not.toContain('==')
+  })
 })

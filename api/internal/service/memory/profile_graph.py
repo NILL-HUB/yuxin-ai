@@ -318,7 +318,7 @@ class ProfileGraphService:
         return result
 
     def get_profile_text(self, user_id: str) -> str:
-        """从 Trait/Preference 节点渲染六组画像文本（与 Digest 输出兼容）。
+        """从 Trait/Preference 节点渲染六组画像文本（Markdown 列表，与 Digest 输出兼容）。
 
         无数据或 Neo4j 不可用时返回空字符串，让 digest 回退到旧路径。
         """
@@ -362,7 +362,7 @@ class ProfileGraphService:
                 groups[group].append(text)
 
         lines = [
-            f"【{name}】{'、'.join(items)}"
+            f"- **{name}**：{'、'.join(items)}"
             for name, items in groups.items()
             if items
         ]

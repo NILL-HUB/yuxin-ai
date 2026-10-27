@@ -574,6 +574,9 @@ class ConsolidationReport(BaseModel):
 
 **兼容性语义（P3b 已落地）**：用户主体键就是历史四层存储实际写入的裸 `str(account.id)`
 （Neo4j 属性值、Redis `memory:digest:{uuid}`、冷存储路径片段），故**用户路径零迁移、零行为变化**。
+Digest 缓存键现为 `memory:digest:v2:{uuid}`：`v2` 是**输出格式版本**（Markdown 契约），
+由 `digest_manager.build_digest_cache_key` 单一构造；格式升级只递增版本即可让旧缓存自然 miss 重建，
+主体仍是裸 UUID（治理侧清理键同源，不按前缀通配误删他人缓存）。
 这与治理设计 §8 字面的 `user:{uuid}` 有意偏离——`admin:` 前缀已足以区分三类主体，
 而带前缀需迁移全部 Neo4j 节点属性、重建唯一约束与索引，失败模式是「静默召回为空」。
 管理员 / Agent 主体的**读写调用方**接入属 **P3c**（P3b 只让链路可表达）。

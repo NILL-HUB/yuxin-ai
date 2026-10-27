@@ -1798,6 +1798,18 @@ class FunnelLayer(str, Enum):
 > 默认 **86400**（变更驱动重建 + 长 TTL 兜底）。本节示例里的 `300` 与曾在
 > `internal/model/memory_models.py` 的第二份死副本同源，该死副本已于 ADMIN-P3c-3 删除（C2）。
 
+> **输出格式与缓存版本（2026-10-28）**：Digest 对外文本是 **Markdown**（`# 用户记忆摘要` +
+> `## 用户画像/已习得技能/长期主题/近期事件/待办任务` + `-` 列表），`/memory` 摘要页按 Markdown 渲染。
+> 两条渲染路径统一：模板 `memory_digest_template` 直接是 Markdown 模板；LLM 精炼 prompt
+> `memory_digest_refine_prompt` 明确要求 Markdown，且 `_render_digest` 用 `is_markdown_digest()`
+> 校验 LLM 结果（缺 ATX 标题或含 `【】`/`== x ==` 即回退模板）。
+> 缓存键由 `build_digest_cache_key()` 单一构造为 `memory:digest:v2:{owner_key}`，`v2` 是输出格式版本；
+> 格式再升级只递增 `DIGEST_FORMAT_VERSION`，旧缓存自然 miss 重建，**不需要清空用户记忆**。
+> 画像分组渲染（`DigestManager._render_explicit_profile` 与 `ProfileGraphService.get_profile_text`）
+> 同为 `- **偏好**：…` 形式，不再产出 `【偏好】`。
+> 过渡补丁：`ui/src/user/views/settings/MemoryView.vue` 的 `normalizeLegacyDigest` 会把旧格式
+> （`【x】` / `== x ==`）保守转换为 Markdown 供展示，收编计划是旧缓存 TTL（≤1 天）全部过期后删除。
+
 > **替代说明（v5.1）**：MemoryDigest（DigestManager）**只替代** `token_buffer_memory` 中的 `relevant_facts`（原 relevant_facts 500 tokens 部分），不接管整个对话缓冲。
 >
 > - **属于记忆系统（DigestManager 负责）**：用户画像 / 已习得技能 / 近期事件 / 待办任务的结构化摘要（≤ 2K tokens），由 Neo4j 重建 + Redis 缓存。

@@ -114,6 +114,8 @@
 
 **恢复后重建向量（2026-10-27 修复）**：知识库/文档/系统提示词入站时向量已从维度分表移除；恢复成功后由 `reindex_restored_document_vectors_task` 按**已恢复的分段内容**重新 embedding（不重新解析文件），带帧分段同时重建视觉向量。派发失败只记 warning，不影响恢复本身；任务未执行前恢复内容仍可经全文分支命中。
 
+**条目体积与账号级回收站上限（2026-10-28）**：`recycle_bin.size_bytes` 记录留存期占用的云端字节（主文件 + 帧，排除 `desktop_local`），删除时由 `_snapshot_cloud_bytes` 计算；列表/概览/用量汇总（`cloud.recycle_bytes`）直接读取，不再扫快照。账号回收站上限配置在 `global_control_config.configs.recycle_bin`（默认总配额 20%、封顶 20GiB、下限 1GiB，可关闭自动清理）：超限时按 `expire_at` 最旧优先彻底销毁旧条目为新删除腾空间（单次最多 20 条）；单条自身超过上限时仍走「入站 → 立即 purge」，保证底层对象与配额一并释放，并在删除响应返回 `oversize_purged=true`。自动清理写 `audit_log`（`recycle_auto_purge` / `recycle_oversize_purge`）；销毁失败保持 pending 待重试。账号删除（`account`）不参与该上限。详见 `06-file-storage.md` 与 `docs/api/storage-api.md`。
+
 **资源类型（15 种，`RESOURCE_TYPES`）**：`knowledge_base` / `system_prompt` / `app` / `workflow` / `skill` / `mcp` / `api_tool` /
 `knowledge_document` / `upload_file` / `os_file` / `schedule_task` / `external_data_source` / `conversation` /
 `memory` / `account`。其中 `account` 为 **admin 专属**（`ADMIN_ONLY_RESOURCE_TYPES`，user/agent 来源被 `ValidateErrorException` 拒绝），
@@ -154,7 +156,7 @@
      distribution_relation、balance_account/transaction、withdrawal_request）/ 计费（purchase_order、return_request、
      auto_renewal、membership、credit_account/transaction、billing_reconciliation）/ `tool_confirmation` /
      `video_visual_embedding` / `tag`+`app_tag`+`workflow_tag`；
-   - **缓存**：Redis 主体键（`memory:digest:` / `skill:*` / `nudge:*`，经 `MemoryGovernor._clear_all_user_cache`）；
+   - **缓存**：Redis 主体键（`memory:digest:v2:` / `skill:*` / `nudge:*`，经 `MemoryGovernor._clear_all_user_cache`；digest 键含输出格式版本，由 `build_digest_cache_key` 单一构造）；
    - 最后**物理删除 `account` 行**（先将 `admin_user.account_id` / `audit_log.account_id` 置空以断开外键）——**不留孤儿**。
    - **审计例外**：`audit_log` 按合规留痕保留，仅断开与账号的引用（`tool_invocation_audit` 死表已于 2026-10-24 删除）。
 

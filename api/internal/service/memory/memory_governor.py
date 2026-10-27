@@ -18,8 +18,6 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from internal.config.memory_settings import settings
-
 logger = logging.getLogger(__name__)
 
 
@@ -853,18 +851,20 @@ class MemoryGovernor:
         """清理主体相关 Redis 缓存。
 
         键必须与实际写入方同源（否则删不掉）：
-        - ``memory:digest:{owner_key}`` ← ``DigestManager._cache_key``
-          （前缀统一取 ``settings.digest.cache_key_prefix``，勿再硬编码）
+        - ``memory:digest:v2:{owner_key}`` ← ``DigestManager._cache_key``
+          （唯一构造入口 ``build_digest_cache_key``，含输出格式版本，勿再硬编码）
         - ``skill:pool:{owner_key}``    ← ``DigestManager._fetch_skills``
         - ``skill:stats:{owner_key}``   ← ``SkillEmergence``（技能使用统计）
         注：``profile:`` 无写入方（画像走 Neo4j），已从白名单移除。
         """
+        from internal.service.memory.digest_manager import build_digest_cache_key
+
         redis_client = self._get_redis()
         if redis_client is None:
             return
         try:
             keys = [
-                f"{settings.digest.cache_key_prefix}{owner_key}",
+                build_digest_cache_key(owner_key),
                 f"skill:pool:{owner_key}",
                 f"skill:stats:{owner_key}",
             ]
@@ -882,6 +882,8 @@ class MemoryGovernor:
         把主体混入哈希/摘要的键（如 ``schedule_suggestion:{md5}``）天然无法命中，
         需各自实现清理。
         """
+        from internal.service.memory.digest_manager import build_digest_cache_key
+
         redis_client = self._get_redis()
         if redis_client is None:
             return 0
@@ -890,7 +892,7 @@ class MemoryGovernor:
             patterns = [
                 f"*:{owner_key}",       # 尾部为主体键（digest / skill:pool / skill:stats / nudge:prompt …）
                 f"*:{owner_key}:*",     # 主体键在中间（nudge:stats:{owner}:{conv} / seed:{owner}:{name}）
-                f"{settings.digest.cache_key_prefix}{owner_key}",
+                build_digest_cache_key(owner_key),
             ]
             for pattern in patterns:
                 keys.extend(redis_client.keys(pattern))

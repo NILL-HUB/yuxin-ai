@@ -1,8 +1,8 @@
 """Digest 缓存键与查询的主体化守卫。
 
 不变量（P3b Task 4）：
-1. **用户主体零变化**：缓存键必须是 `memory:digest:{裸uuid}`——与历史实际写入键
-   逐字节一致（否则全部用户冷启动重建）。
+1. **用户主体零变化**：缓存键主体仍是 `{裸uuid}`——与历史实际写入键的主体逐字节一致；
+   键前缀含输出格式版本 `v2`（格式升级时旧缓存自然失效）。
 2. **7 个 Cypher 点按主体下推归属谓词**：用户态用 `{alias}.user_id = $user_id`，
    admin 态用 `{alias}.admin_user_id = $admin_user_id` [+ agent 维度]，
    且**不得丢失任何既有 WHERE / ORDER BY / LIMIT / RETURN 子句**。
@@ -57,12 +57,13 @@ def _norm(text: str) -> str:
     return textwrap.dedent(text).strip()
 
 
-def test_cache_key_matches_legacy_format_for_user():
+def test_cache_key_contains_format_version_and_owner():
+    """缓存键含输出格式版本（v2）且主体零变化：`memory:digest:v2:{裸uuid}`。"""
     account_id = uuid4()
     owner_key = MemoryOwnerKey.for_user(account_id).to_key()
     manager = DigestManager(redis_client=None)
 
-    assert manager._cache_key(owner_key) == f"memory:digest:{account_id}"
+    assert manager._cache_key(owner_key) == f"memory:digest:v2:{account_id}"
 
 
 # 用户态期望 Cypher：MATCH 行去掉内联属性，归属谓词下推到 WHERE 首位。

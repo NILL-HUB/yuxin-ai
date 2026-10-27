@@ -134,6 +134,25 @@ class TestDigestSubstance:
         assert digest_has_substance("- 机密信息：手机号/身份证号\n") is False
         assert digest_has_substance("- 联系方式：手机号 138xxxx，身份证号 110xxx\n") is True
 
+    def test_markdown_digest_matches_substance_contract(self):
+        """Markdown 模板（v2 输出格式）下占位摘要不算内容、真实画像条目算内容。"""
+        markdown_placeholder = (
+            "# 用户记忆摘要\n\n更新时间：2026-10-28 10:00\n\n"
+            "## 用户画像\n\n暂无用户画像数据\n\n"
+            "## 已习得技能\n\n- 暂无\n\n"
+            "## 长期主题\n\n- 暂无\n\n"
+            "## 近期事件\n\n（近期活动按时间记录在日记中；需要回顾时直接问「我今天/最近做了什么」）\n\n"
+            "## 待办任务\n\n- 暂无\n\n"
+            "> 机密记忆（身份证/手机号/银行卡/密码/验证码/密钥等）不进入摘要，需在对话中确认后读取。\n"
+        )
+        assert digest_has_substance(markdown_placeholder) is False
+
+        markdown_rich = (
+            "# 用户记忆摘要\n\n## 用户画像\n\n"
+            "- **偏好**：简洁新闻、关注 AI 技术新闻\n"
+        )
+        assert digest_has_substance(markdown_rich) is True
+
     def test_system1_skips_placeholder_digest(self):
         class _Stub:
             def __init__(self, text):

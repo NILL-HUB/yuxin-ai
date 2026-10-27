@@ -9,11 +9,16 @@ System 1 快速路径与对话 system prompt 注入的数据源。
     偏好/厌恶/习惯/身份/目标/能力 六组展示，无 token 预算硬限制（用户体验优先）。
 
 缓存策略:
-    - Redis 缓存键: ``memory:digest:{owner_key}``（用户主体为裸 UUID，见
-      ``MemoryOwnerKey.to_key()``），TTL 默认 86400s（1 天兜底）
+    - Redis 缓存键: ``memory:digest:v2:{owner_key}``（用户主体为裸 UUID，见
+      ``MemoryOwnerKey.to_key()``；``v2`` 是**输出格式版本**，格式升级时递增即可
+      让旧格式缓存自然失效、按需重建，无需清空用户记忆），TTL 默认 86400s（1 天兜底）
     - 缓存命中直接返回，miss 则从 Neo4j 重建
     - 变更驱动失效：记忆写入/编辑/删除/降权/巩固完成后调用 ``invalidate``
       主动删除缓存，未变更时长期复用，避免重复消耗 token 重建
+
+输出格式:
+    - 模板拼接与 LLM 精炼两条路径都必须产出 Markdown（``#`` / ``##`` 标题 + ``-`` 列表），
+      前端 ``/memory`` 摘要页按 Markdown 渲染；LLM 结果若不满足 Markdown 契约则回退模板。
 
 降级策略:
     - Redis 不可用时直接走 Neo4j 重建
@@ -30,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 
 from dataclasses import dataclass
@@ -42,6 +48,36 @@ from internal.service.language_model_service import LanguageModelService
 from internal.service.memory.metrics import MetricsCollector
 
 logger = logging.getLogger(__name__)
+
+# Digest 输出格式版本：参与 Redis 缓存键。
+# 模板/精炼 prompt 的输出格式变更时递增，旧格式缓存自然 miss 重建；
+# 不要为此清空用户记忆或全量 FLUSH。
+DIGEST_FORMAT_VERSION = "v2"
+
+# Markdown 契约：必须有 ATX 标题行（# / ## / ...）
+_MARKDOWN_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+\S", re.MULTILINE)
+# 旧格式标记：【分组】 与 == 分组 ==（只用于校验 LLM 结果，不用于改写）
+_LEGACY_DIGEST_MARKER_RE = re.compile(r"【[^】\n]*】|^[ \t]*==.*==[ \t]*$", re.MULTILINE)
+
+
+def build_digest_cache_key(owner_key: str) -> str:
+    """构造 Digest 缓存键（唯一入口，写入与治理侧清理共用）。
+
+    结构：``{cache_key_prefix}{DIGEST_FORMAT_VERSION}:{owner_key}``，
+    例如 ``memory:digest:v2:{裸uuid}``。
+    """
+    return f"{settings.digest.cache_key_prefix}{DIGEST_FORMAT_VERSION}:{owner_key}"
+
+
+def is_markdown_digest(text: str) -> bool:
+    """判断文本是否满足 Digest 的 Markdown 输出契约。
+
+    契约：至少一个 ATX 标题行，且不含 ``【】`` / ``== x ==`` 这类旧分节标记，
+    也不允许把整篇内容包进代码块。
+    """
+    if not text or "```" in text or not _MARKDOWN_HEADING_RE.search(text):
+        return False
+    return _LEGACY_DIGEST_MARKER_RE.search(text) is None
 
 
 @inject
@@ -169,6 +205,7 @@ class DigestManager:
                 "text": digest_text,
                 "tokens": token_count,
                 "updated_at": datetime.now(UTC).isoformat(),
+                "format_version": DIGEST_FORMAT_VERSION,
             },
             ensure_ascii=False,
         )
@@ -316,7 +353,8 @@ class DigestManager:
         lines = []
         for group_name, items in groups.items():
             if items:
-                lines.append(f"【{group_name}】{'、'.join(items)}")
+                # Markdown 列表 + 加粗分组名（前端 /memory 摘要页按 Markdown 渲染）
+                lines.append(f"- **{group_name}**：{'、'.join(items)}")
 
         return "\n".join(lines)
 
@@ -724,7 +762,12 @@ class DigestManager:
             )
             content = getattr(result, "content", None)
             if content and len(content) > 50:
-                return content
+                if is_markdown_digest(content):
+                    return content
+                logger.warning(
+                    "_render_digest: LLM 精炼结果不满足 Markdown 契约（缺标题或含旧格式标记），"
+                    "回退模板结果",
+                )
         except LLMActivityTimeoutError as exc:
             logger.warning(
                 "_render_digest: LLM 探针检测到死机，使用模板结果（不写垃圾）: %s",
@@ -740,8 +783,8 @@ class DigestManager:
     # =========================================================
 
     def _cache_key(self, owner_key: str) -> str:
-        """构造 Redis 缓存键（用户主体为 ``memory:digest:{裸uuid}``）。"""
-        return f"{settings.digest.cache_key_prefix}{owner_key}"
+        """构造 Redis 缓存键（含输出格式版本，见 ``build_digest_cache_key``）。"""
+        return build_digest_cache_key(owner_key)
 
     @staticmethod
     def _count_tokens(text: str) -> int:

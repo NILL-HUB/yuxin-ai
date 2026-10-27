@@ -1,8 +1,8 @@
 """治理侧 Redis 清理键必须与实际写入键一致（C3）。
 
 实测缺陷：`_clear_user_cache` 白名单写 `digest:{uid}`，
-实际键为 `memory:digest:{uid}`（前缀来自 settings.digest.cache_key_prefix），
-导致清理恒 miss。
+实际键为 `memory:digest:v2:{uid}`（前缀来自 settings.digest.cache_key_prefix，
+版本来自 digest_manager.DIGEST_FORMAT_VERSION），导致清理恒 miss。
 """
 from uuid import uuid4
 
@@ -29,7 +29,7 @@ def _governor(redis_client):
 
 
 def test_clear_user_cache_deletes_real_digest_key():
-    from internal.config.memory_settings import settings
+    from internal.service.memory.digest_manager import build_digest_cache_key
 
     account_id = uuid4()
     redis = _RecordingRedis()
@@ -37,7 +37,7 @@ def test_clear_user_cache_deletes_real_digest_key():
 
     gov._clear_user_cache(str(account_id))
 
-    expected_digest_key = f"{settings.digest.cache_key_prefix}{account_id}"
+    expected_digest_key = build_digest_cache_key(str(account_id))
     assert expected_digest_key in redis.deleted, (
         "清理键必须与 digest_manager._cache_key 产物一致，否则 Digest 缓存删不掉"
     )
@@ -82,7 +82,7 @@ def test_clear_user_cache_follows_configured_prefix(monkeypatch):
 
     gov._clear_user_cache(str(account_id))
 
-    assert f"sentinel:digest:{account_id}" in redis.deleted
+    assert f"sentinel:digest:v2:{account_id}" in redis.deleted
     assert f"memory:digest:{account_id}" not in redis.deleted
 
 
@@ -122,8 +122,10 @@ def test_clear_all_user_cache_hits_every_owner_scoped_key():
     """
     account_id = uuid4()
     owner = str(account_id)
+    from internal.service.memory.digest_manager import build_digest_cache_key
+
     existing = [
-        f"memory:digest:{owner}",
+        build_digest_cache_key(owner),
         f"skill:pool:{owner}",
         f"skill:stats:{owner}",
         f"nudge:prompt:{owner}",
@@ -133,7 +135,7 @@ def test_clear_all_user_cache_hits_every_owner_scoped_key():
         f"memory:agent_curated:quota:{owner}",
     ]
     other = str(uuid4())
-    existing.append(f"memory:digest:{other}")
+    existing.append(build_digest_cache_key(other))
 
     redis = _FakeKeysRedis(existing)
     gov = _governor(redis)
@@ -142,7 +144,7 @@ def test_clear_all_user_cache_hits_every_owner_scoped_key():
 
     for key in existing[:-1]:
         assert key in redis.deleted, f"{key} 必须被清理"
-    assert f"memory:digest:{other}" not in redis.deleted, "不得误删他人主体的键"
+    assert build_digest_cache_key(other) not in redis.deleted, "不得误删他人主体的键"
 
 
 def test_clear_all_user_cache_returns_zero_without_redis():
@@ -153,12 +155,14 @@ def test_clear_all_user_cache_returns_zero_without_redis():
 def test_clear_all_user_cache_dedupes_count():
     """缺口十一：同一键被两个模式命中时，计数不得重复。
 
-    ``memory:digest:{owner}`` 同时匹配 ``*:{owner}``（尾部主体键）与精确前缀
-    ``memory:digest:{owner}``。``delete(*keys)`` 幂等，故清理正确性不受影响，
-    但 ``len(keys)`` 会把它计两次，使 stats["redis_keys"] 偏大。
+    Digest 键（含格式版本，如 ``memory:digest:v2:{owner}``）同时匹配
+    ``*:{owner}``（尾部主体键）与精确键。``delete(*keys)`` 幂等，故清理正确性
+    不受影响，但 ``len(keys)`` 会把它计两次，使 stats["redis_keys"] 偏大。
     """
+    from internal.service.memory.digest_manager import build_digest_cache_key
+
     account_id = uuid4()
-    digest_key = f"memory:digest:{account_id}"
+    digest_key = build_digest_cache_key(str(account_id))
 
     class _Redis:
         def keys(self, pattern):

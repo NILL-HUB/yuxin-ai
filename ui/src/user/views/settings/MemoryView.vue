@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useAccountStore } from '@/shared/stores/account'
-import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
 import { getErrorMessage } from '@/shared/utils/error'
 import moment from 'moment'
 import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
@@ -30,6 +29,8 @@ import type {
 import { getPrivacyStatus, verifyPrivacyPin } from '@/shared/services/privacy'
 import { getPrivacyToken, setPrivacyEnabled, setPrivacyUnlock } from '@/shared/stores/privacy'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 
 const { t } = useI18n()
 const accountStore = useAccountStore()
@@ -101,13 +102,6 @@ const digestLoading = ref(false)
 const digestCached = ref(false)
 // 本次会话内是否已请求过摘要：避免每次切 tab / 打开页面都重复请求后端
 const digestLoadedOnce = ref(false)
-
-// markdown 渲染（摘要由 LLM 生成，后端存 md 原文）
-const { renderMarkdown, handleMarkdownCopyClick } = useMarkdownRenderer()
-const digestHtml = computed(() => (digestText.value ? renderMarkdown(digestText.value) : ''))
-const handleDigestClick = async (event: MouseEvent) => {
-  await handleMarkdownCopyClick(event, { successMessage: t('chat.messages.codeCopied') })
-}
 
 // ============ 技能视图状态 ============
 const skills = ref<SkillInfo[]>([])
@@ -304,6 +298,21 @@ const handleDecaySave = async (factor: number) => {
 }
 
 // ============ Digest ============
+/**
+ * PATCH(digest-legacy-format): 历史缓存可能仍是旧的非 Markdown 分节格式
+ * （`【用户记忆摘要】` / `== 用户画像 ==`）。
+ * 后端已把 Digest 缓存键升到 v2 且不再产出旧格式，这里仅做跨版本过渡展示兜底；
+ * 收编计划：旧缓存 TTL（1 天）全部过期后删除本函数，显示层不再改写后端文本。
+ */
+const normalizeLegacyDigest = (text: string): string => {
+  if (!text || !/【|^[ \t]*==.*==[ \t]*$/m.test(text)) return text
+  return text
+    .replace(/^[ \t]*【用户记忆摘要[^】\n]*】[ \t]*$/gm, '# 用户记忆摘要')
+    .replace(/^[ \t]*==[ \t]*(.+?)[ \t]*==[ \t]*$/gm, '## $1')
+    .replace(/^[ \t]*【([^】\n]+)】/gm, '**$1**')
+    .replace(/【([^】\n]+)】/g, '**$1**')
+}
+
 // refresh=false 读缓存（切 tab 触发）；refresh=true 强制重新生成（仅"刷新摘要"按钮触发）
 const loadDigest = async (refresh = false) => {
   if (!userId.value || digestLoading.value) return
@@ -312,7 +321,7 @@ const loadDigest = async (refresh = false) => {
   digestLoading.value = true
   try {
     const resp = await getMemoryDigest(userId.value, refresh)
-    digestText.value = resp.digest || ''
+    digestText.value = normalizeLegacyDigest(resp.digest || '')
     digestCached.value = resp.cached
   } catch (error) {
     Message.error(getErrorMessage(error, t('memory.graph.digestLoadFailed')))
@@ -637,12 +646,11 @@ watch(
             </span>
           </div>
           <a-spin :loading="digestLoading" class="block">
-            <div
+            <MarkdownContent
               v-if="digestText"
-              class="mem-digest-text markdown-body"
-              @click="handleDigestClick"
-              v-html="digestHtml"
-            ></div>
+              :content="digestText"
+              class="mem-digest-text"
+            />
             <div v-else class="py-12 text-center text-muted">
               <icon-file class="mem-empty-ico" />
               <p class="mt-3">{{ t('memory.graph.digestEmpty') }}</p>
@@ -664,7 +672,7 @@ watch(
                 <h3 class="mem-skill-name">{{ skill.name }}</h3>
                 <span class="mem-pill" :class="skillStatusCls(skill.status)">{{ skillStatusLabel(skill.status) }}</span>
               </div>
-              <p v-if="skill.description" class="mem-skill-desc">{{ skill.description }}</p>
+              <PlainTextBlock v-if="skill.description" class="mem-skill-desc" :content="skill.description" />
               <div class="mem-skill-meta">
                 <span v-if="skill.maturity !== undefined">成熟度 {{ (skill.maturity * 100).toFixed(0) }}%</span>
                 <span v-if="skill.use_count !== undefined">使用 {{ skill.use_count }} 次</span>
@@ -1093,10 +1101,13 @@ watch(
   padding: 24px 26px;
 }
 
-/* 摘要 markdown 正文（复用 github-markdown-css，覆盖为粉色主题） */
+/* 摘要 markdown 正文（基础排版来自全局 markdown.css，这里覆盖为粉色主题） */
 .mem-digest-text {
   margin-top: 18px;
   font-size: 14px;
+  line-height: 1.9;
+}
+.mem-digest-text :deep(.markdown-body) {
   line-height: 1.9;
 }
 .mem-digest-text :deep(h1),
@@ -1166,42 +1177,6 @@ watch(
   color: var(--aicss-accent-text);
   font-size: 13px;
   font-family: var(--aicss-font-mono, ui-monospace, monospace);
-}
-.mem-digest-text :deep(.md-code-block) {
-  margin: 12px 0;
-  border: 1px solid var(--aicss-border);
-  border-radius: var(--aicss-radius-sm);
-  overflow: hidden;
-  background: var(--aicss-bg-subtle);
-}
-.mem-digest-text :deep(.md-code-header) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
-  background: var(--aicss-surface-2);
-  border-bottom: 1px solid var(--aicss-border);
-  font-size: 12px;
-}
-.mem-digest-text :deep(.md-code-lang) {
-  color: var(--aicss-muted);
-}
-.mem-digest-text :deep(.md-code-copy-btn) {
-  border: none;
-  background: transparent;
-  color: var(--aicss-accent-text);
-  font-size: 12px;
-  cursor: pointer;
-}
-.mem-digest-text :deep(.md-code-block pre) {
-  margin: 0;
-  padding: 12px 14px;
-  background: transparent;
-}
-.mem-digest-text :deep(.md-code-block pre code) {
-  background: transparent;
-  padding: 0;
-  color: var(--aicss-text-2);
 }
 .mem-digest-text :deep(table) {
   border-collapse: collapse;
