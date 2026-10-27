@@ -154,31 +154,33 @@ def test_get_distant_summary_should_combine_segments_when_exceeding_recent_limit
     assert "最新摘要" in result
 
 
-def test_get_total_token_budget_should_use_model_max_tokens():
+def test_get_total_token_budget_falls_back_to_default_without_context_window():
     memory = TokenBufferMemory(
         db=SimpleNamespace(),
         conversation=None,
-        model_instance=SimpleNamespace(max_tokens=10000),
+        model_instance=SimpleNamespace(),
     )
 
-    assert memory._get_total_token_budget() == int(10000 * TokenBufferMemory.CONTEXT_TOKEN_RATIO)
+    assert memory._get_total_token_budget() == int(
+        TokenBufferMemory.DEFAULT_MODEL_MAX_TOKENS * TokenBufferMemory.CONTEXT_TOKEN_RATIO
+    )
 
 
 def test_get_total_token_budget_should_prefer_context_window_from_metadata():
     memory = TokenBufferMemory(
         db=SimpleNamespace(),
         conversation=None,
-        model_instance=SimpleNamespace(metadata={"context_window": 100000}, max_tokens=10000),
+        model_instance=SimpleNamespace(metadata={"context_window": 100000}),
     )
 
     assert memory._get_total_token_budget() == int(100000 * TokenBufferMemory.CONTEXT_TOKEN_RATIO)
 
 
-def test_get_total_token_budget_should_prefer_context_window_attribute_over_max_tokens():
+def test_get_total_token_budget_should_prefer_context_window_attribute():
     memory = TokenBufferMemory(
         db=SimpleNamespace(),
         conversation=None,
-        model_instance=SimpleNamespace(context_window=60000, max_tokens=10000),
+        model_instance=SimpleNamespace(context_window=60000),
     )
 
     assert memory._get_total_token_budget() == int(60000 * TokenBufferMemory.CONTEXT_TOKEN_RATIO)
@@ -201,7 +203,7 @@ def test_build_context_should_allocate_recent_budget_as_remaining(monkeypatch):
     memory = TokenBufferMemory(
         db=SimpleNamespace(),
         conversation=None,
-        model_instance=SimpleNamespace(max_tokens=10000),
+        model_instance=SimpleNamespace(context_window=10000),
     )
     monkeypatch.setattr(memory, "_get_conversation", lambda cid: SimpleNamespace(id=cid, summary="", distant_summaries=[]))
     monkeypatch.setattr(memory, "extract_recent", lambda cid: [])

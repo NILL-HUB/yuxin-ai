@@ -621,7 +621,7 @@ class TestAdminSystemKnowledgeRoutes:
 
         assert resp.status_code == 200
         assert payload["code"] == "success"
-        assert payload["data"]["total"] == 1
+        assert payload["data"]["total_record"] == 1
         assert payload["data"]["items"][0]["name"] == "系统知识库"
         assert payload["data"]["page"] == 2
         assert payload["data"]["page_size"] == 10

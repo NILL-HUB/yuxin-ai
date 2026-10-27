@@ -1,6 +1,6 @@
 # 存量兼容补丁清理（2026-10-28）
 
-> 状态：**执行中**。批次 1（P0 死兼容层）已完成；批次 2–8 按顺序推进。
+> 状态：**已完成（2026-10-28）**。批次 1–7 全部落地；批次 8 结论为「保留一次性迁移脚本」，理由见下。
 > 规范依据：`AGENTS.md`「离线开发模式：禁止为旧数据写兼容分支」「禁止套娃式兼容补丁」「孤儿代码必须删除」。
 > 排查依据：2026-10-28 全仓静态审计（旧数据兼容 48 条、旧调用方兼容 23 条、`except: pass` 154 处、导入断链 3 处）。
 
@@ -22,13 +22,13 @@
 | 批次 | 范围 | 关键文件 | 验收 |
 |---|---|---|---|
 | 1（完成） | 死导入、废弃转发函数、兼容 re-export、`get_sync_checkpointer`、BOM、根目录产物、`normalizeLegacyDigest` 过渡补丁 | `support.py`、`workflow.py`、`schedule_intent_parser.py`、`checkpointer.py`、`function_call_agent.py`、`deep_thinking_agent.py`、`MemoryView.vue` | 相关 pytest 52 passed；MemoryView vitest 6 passed |
-| 2 | 计费/模型池：`pricing_mode` 旧数据推断、`max_tokens` 与 `max_input_tokens/max_output_tokens` 双字段、只传 `max_tokens` 的旧客户端 | `pricing_engine.py`、`admin_model_pool_service.py`、`model_pool_entity.py`、`language_model_manager.py`、`admin_model_pool_schema.py` | 计费/模型池测试 + 迁移 |
-| 3 | 知识库双结构：`datasets` 旧字段、`{items,total}` 兼容旧前端 | `app_schema.py`、`scoped_knowledge_service.py`、`admin_system_knowledge_schema.py`、对应前端 service | 知识库测试 + 前端类型检查 |
-| 4 | 记忆：schema 兼容别名、裸 UUID/`user:` 前缀双形态、`agent_curated` 半条 | `memory_schema.py`、`memory_owner_entity.py`、`ledger_writer.py` | memory 测试全绿 |
-| 5 | 账号/令牌：无 `jti` 旧 token、邮箱双登录路径 | `account_service.py` | 账号测试全绿 |
-| 6 | 应用导入导出：`openagent-app` 旧格式、`share_to_square` 兼容默认值、单参数旧调用方 | `app_service.py`、`app_config_service.py` | 应用测试全绿 |
-| 7 | 其余兼容分支：`conductor_entity` 别名、`workflow_service` 旧 state、`agent_id` 历史兜底、`approval_token`、`model_type` 别名、`node_id` 兜底、`model_pool`/`home` 旧缓存、MCP 吞异常 | 见批次清单 | 对应模块测试 |
-| 8 | 离线模式下删除纯存量数据回填迁移（保留 schema 变更） | `api/internal/migration/versions/*` | 迁移图单 head、应用可启动 |
+| 2（完成） | 计费/模型池：`pricing_mode` 旧数据推断、`max_tokens` 与 `max_input_tokens/max_output_tokens` 双字段、只传 `max_tokens` 的旧客户端 | `pricing_engine.py`、`admin_model_pool_service.py`、`model_pool_entity.py`、`language_model_manager.py`、`admin_model_pool_schema.py` | 84 passed + 迁移 `b1e2f3a4c5d6`（删列）；前端 ModelsView 22 passed |
+| 3（完成） | 知识库双结构：`datasets` 旧字段、`{items,total}` 兼容旧前端 | `app_schema.py`、`scoped_knowledge_service.py`、`admin_system_knowledge_schema.py`、对应前端 service | 系统知识库测试 3 passed |
+| 4（完成） | 记忆：schema 兼容别名、裸 UUID/`user:` 前缀双形态、`agent_curated` 半条 | `memory_schema.py`、`memory_owner_entity.py`、`ledger_writer.py` | memory 全量 552 passed |
+| 5（完成） | 账号/令牌：无 `jti` 旧 token、邮箱双登录路径 | `account_service.py` | 后端 184 passed + 前端 auth 10 passed |
+| 6（完成） | 应用与工作流导入导出：`openagent-app` / `openagent-workflow` 旧格式、`share_to_square` 兼容默认值、单参数旧调用方 | `app_service.py`、`workflow_service.py`、`app_config_service.py`、两处导入路由 | 应用 191 passed + 路由 214 passed |
+| 7（完成） | 其余兼容分支：`conductor_entity` 别名、`approval_token`、`model_type` 别名、`node_id` 兜底、`home` 旧缓存、MCP 吞异常、列表 `total` 双写、`credits_per_yuan` 兼容形参、`limit` 历史参数与兼容路由 | 见提交 `846a53ef` | 相关模块 345 passed |
+| 8（完成，结论保留） | 迁移脚本：**保留** 226 个迁移（含存量回填）。迁移是一次性独立数据迁移，属规范允许的例外；删除会断 `down_revision` 链。实测迁移图为单 head（`b1e2f3a4c5d6`）、无悬空引用 | `api/internal/migration/versions/*` | 迁移图单 head、无悬空 |
 
 ## 三、每个批次的固定动作
 

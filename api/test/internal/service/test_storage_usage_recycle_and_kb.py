@@ -139,7 +139,7 @@ def test_list_knowledge_base_usage_merges_stats_and_marks_shared():
         uuid4(), page=1, page_size=20, device_id="dev-1"
     )
 
-    assert result["total"] == 1
+    assert result["total_record"] == 1
     assert result["total_pages"] == 1
     assert result["attribution_rule"] == "file_center_first_earliest_kb"
     item = result["items"][0]
@@ -159,5 +159,5 @@ def test_list_knowledge_base_usage_empty_page_skips_stats_query():
     result = service.list_knowledge_base_usage(uuid4())
 
     assert result["items"] == []
-    assert result["total"] == 0
+    assert result["total_record"] == 0
     assert session.executed == []

@@ -22,7 +22,6 @@ def _make_model(db, **overrides):
         price_per_1k_tokens=overrides.pop("price_per_1k_tokens", Decimal("0.03")),
         input_cost_per_1k_tokens=overrides.pop("input_cost_per_1k_tokens", Decimal("0")),
         output_cost_per_1k_tokens=overrides.pop("output_cost_per_1k_tokens", Decimal("0")),
-        max_tokens=overrides.pop("max_tokens", 128000),
         max_input_tokens=overrides.pop("max_input_tokens", 128000),
         max_output_tokens=overrides.pop("max_output_tokens", 0),
         status=overrides.pop("status", "active"),
@@ -312,7 +311,7 @@ class TestRuntimeModelPoolService:
     def test_build_llm_config_should_inject_output_max_tokens(self, model_pool_db):
         model = _make_model(
             model_pool_db, provider="openai", model_name="m", priority=10,
-            max_tokens=131072, max_input_tokens=131072, max_output_tokens=4096,
+            max_input_tokens=131072, max_output_tokens=4096,
         )
         key = _make_key(model_pool_db, key_alias="k", provider="openai")
 
@@ -333,7 +332,7 @@ class TestRuntimeModelPoolService:
     def test_build_llm_config_should_not_inject_for_context_less_model(self, model_pool_db):
         model = _make_model(
             model_pool_db, provider="openai", model_name="m", priority=10,
-            model_type="tts", max_tokens=0, max_input_tokens=0, max_output_tokens=0,
+            model_type="tts", max_input_tokens=0, max_output_tokens=0,
         )
         key = _make_key(model_pool_db, key_alias="k", provider="openai")
 

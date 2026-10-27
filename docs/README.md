@@ -67,7 +67,7 @@
   - [配置治理：admin 统一化审计清单](research/config-inventory.md)：env 读取点分级（已修复/死代码/合理保留/待评估），存储 configs 接入入口；**F 节（2026-10-11）**记录 env 覆盖点清理（视觉/超时/转写优先级反转）、`runtime_limits` 收编、死 env 清理与未迁项待办
 - [已完成计划的归档](archive/)：已落地的 roadmap / 执行历史 / 计划与规格（orchestration / knowledge / admin-refactor / memory-system execution / superpowers-plans / superpowers-specs / research-completed）
 - [superpowers plans & specs](superpowers/)：**仅保留尚未落地或仍在途**的实现计划与规格
-  - [存量兼容补丁清理](superpowers/plans/2026-10-28-legacy-compat-cleanup.md)：按「离线开发模式禁止旧数据兼容分支」清理业务兼容层——先删死导入/兼容转发/过渡补丁（P0），再按「计费模型池 → 知识库双结构 → 记忆 → 账号令牌 → 应用导入导出 → 其余分支」逐模块删除旧数据/旧字段/旧客户端兼容并同步改调用方与测试；不包含前端文案减法与巨型文件拆分；**执行中（批次 1 完成，2026-10-28）**
+  - [存量兼容补丁清理](superpowers/plans/2026-10-28-legacy-compat-cleanup.md)：按「离线开发模式禁止旧数据兼容分支」清理业务兼容层——先删死导入/兼容转发/过渡补丁（P0），再按「计费模型池 → 知识库双结构 → 记忆 → 账号令牌 → 应用与工作流导入导出 → 其余分支」逐模块删除旧数据/旧字段/旧客户端兼容并同步改调用方与测试；迁移脚本作为一次性独立迁移保留（迁移图单 head）；不包含前端文案减法与巨型文件拆分；**已完成（2026-10-28）**
   - [全局容量云盘 + 回收站计量与按知识库拆分](superpowers/plans/2026-10-27-global-storage-disk-and-recycle-accounting.md)：把现有**全局** `StorageQuotaService` 从“只有知识库总占用可见”扩展为“云盘式四分类账本”（逻辑统计分类，不是 COS 桶）——新增回收站 `size_bytes` 计量（主文件/帧/整库文档，排除本机文件）、`/space/storage/usage` 新增 `recycle_bytes`、按知识库拆分的“独占 + 共享”双列与卡片 drill-down；**账号级容量管理已定**（回收站上限 = min(总配额×20%, 20GiB)，最旧优先自动清理，可 admin 关闭）；同时修复三处断链（到期记录自动清理、列表不加载完整快照、恢复后重建向量）；**Phase 0–3 已落地（2026-10-28）**——迁移加 `size_bytes`、`recycle_bytes` 分类、按库拆分接口与卡片 drill-down、回收站占用/上限 UI、admin 配置板块、超限自动清理与审计、每小时巡检、80%/90% 预警、自动清理主动动态与超限引导；Phase 4 文档已同步，UI 已重建待视觉验收
   - [Admin 治理面收敛与「内部可信模式」实施计划](superpowers/plans/2026-10-24-admin-governance-consolidation.md)：把 admin 治理入口收敛为「治理中心 / 模型与路由 / Agent 与池」三平面；先移走 4 处“配了不生效”（成本策略空转、工具审计死表、工具治理 3 个死字段、Agent 池路由无关字段），再合并 17 个编排开关（引擎二选一 + App 池治理模式四选一，6 个旧编排回退项按引擎依赖展开），认证/分销归位；`internal_trusted` 预设只隐藏/折叠当前部署用不到的旧编排与 App 池治理门，保留 RBAC/审批/审计/静态红线/预算，可逆且不自动改安全开关值；Agent 自动化按「只读审计 → 草稿提案 → 低风险自治」推进；**已定稿（2026-10-24），待排期实施**
   - [死接线 / 未消费清理与治理收敛实施计划](superpowers/plans/2026-10-24-dead-wiring-and-unconsumed-cleanup.md)：按「先删零调用、再收假面板、后补有价值入口」推进——P0 处理成本策略空转页、工具治理审计死表/3 个死字段、工作流商店假上架、Agent 池双源、Studio 占位入口；P1 删除 6 个零调用后端模块与 16 个前端孤儿文件、3 条 Agent 定时任务兼容别名、补全型应用/深度思考二阶段/工作流广场三条半成品链路；P1 数据迁移（`agent_metadata` 旧键、内置工具重复行、7 张历史空表、22 个未注册 feature key）；P2 接线路由日志留存+脱敏、审批洞察、MCP 探测、OpenAPI 导入、路由策略变更预览/应用/回滚、应用导入导出；P3 新增死接线审计脚本与 allowlist；**已完成（2026-10-24）**
@@ -96,4 +96,4 @@
 
 ## 说明
 
-项目已由 OpenAgent 更名为 **钰见我**，全量品牌迁移已完成。旧 `openagent-app` / `openagent-workflow` 导入格式仅作为兼容入口保留。根目录不维护 `CONTEXT.md` / `docs/adr/`；领域事实以本导航下文档 + 代码为准。
+项目已由 OpenAgent 更名为 **钰见我**，全量品牌迁移已完成。旧 `openagent-app` / `openagent-workflow` 导入格式已下线，只接受 `yujianwo-app` / `yujianwo-workflow`。根目录不维护 `CONTEXT.md` / `docs/adr/`；领域事实以本导航下文档 + 代码为准。

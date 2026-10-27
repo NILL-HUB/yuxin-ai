@@ -45,7 +45,6 @@ def _insert_provider(session, provider, *, priority, status="active", price="0.0
             priority=priority,
             price_per_call=price,
             cost_per_call="0.003600",
-            max_tokens=0,
             max_input_tokens=0,
             max_output_tokens=0,
         )

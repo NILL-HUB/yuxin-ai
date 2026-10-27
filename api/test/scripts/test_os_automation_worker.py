@@ -5,8 +5,6 @@ from pathlib import Path
 import pytest
 
 from scripts.os_automation_worker import (
-    _approvals,
-    _create_approval,
     _file_apply_patch,
     _file_operation,
     _file_search,
@@ -28,12 +26,6 @@ def _update_patch(path, old_line, new_line):
         "*** End Patch\n"
     )
 
-
-@pytest.fixture(autouse=True)
-def _clear_approvals():
-    _approvals.clear()
-    yield
-    _approvals.clear()
 
 
 def test_file_read_returns_content(tmp_path, monkeypatch):

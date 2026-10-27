@@ -732,23 +732,13 @@ class AppConfigService(BaseService):
         validate_tools = []
         tools = []
         for tool in origin_tools:
-            # 兼容历史发布配置里的展示格式（provider.id/tool.name）
             tool = {
                 **tool,
-                "provider_id": str(
-                    tool.get("provider_id")
-                    or tool.get("provider", {}).get("id")
-                    or ""
-                ).strip(),
-                "tool_id": str(
-                    tool.get("tool_id")
-                    or tool.get("tool", {}).get("id")
-                    or tool.get("tool", {}).get("name")
-                    or ""
-                ).strip(),
+                "provider_id": str(tool.get("provider_id") or "").strip(),
+                "tool_id": str(tool.get("tool_id") or "").strip(),
                 "params": tool.get("params")
                 if tool.get("params") is not None
-                else tool.get("tool", {}).get("params", {}),
+                else {},
             }
             if tool["type"] == "builtin_tool":
                 # 2.查询内置工具提供者，并检测是否存在

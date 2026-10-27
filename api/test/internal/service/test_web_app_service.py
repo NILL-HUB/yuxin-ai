@@ -148,7 +148,7 @@ class TestWebAppService:
         }
 
         monkeypatch.setattr(service, "get_web_app", lambda _token: app)
-        service.app_config_service = SimpleNamespace(get_app_config=lambda _app: app_config)
+        service.app_config_service = SimpleNamespace(get_app_config=lambda _app, persist_changes=True: app_config)
         service.language_model_service = SimpleNamespace(
             describe_runtime_capabilities=lambda model_config, entrypoint: capture.update(
                 {"model_config": model_config, "entrypoint": entrypoint}
@@ -190,7 +190,7 @@ class TestWebAppService:
         }
 
         monkeypatch.setattr(service, "get_web_app", lambda _token: app)
-        service.app_config_service = SimpleNamespace(get_app_config=lambda _app: app_config)
+        service.app_config_service = SimpleNamespace(get_app_config=lambda _app, persist_changes=True: app_config)
         service.language_model_service = SimpleNamespace(
             describe_runtime_capabilities=lambda model_config, entrypoint: capture.update(
                 {"model_config": model_config, "entrypoint": entrypoint}
@@ -328,9 +328,9 @@ class TestWebAppService:
             "review_config": {"enable": False},
         }
         service.app_config_service = SimpleNamespace(
-            get_app_config=lambda _app: app_config,
+            get_app_config=lambda _app, persist_changes=True: app_config,
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: ["builtin-tool"],
-            get_langchain_tools_by_workflow_ids=lambda _workflow_ids: ["workflow-tool"],
+            get_langchain_tools_by_workflow_ids=lambda _workflow_ids, **_kwargs: ["workflow-tool"],
         )
         retrieval_capture = {}
         service.retrieval_service = SimpleNamespace(
@@ -462,7 +462,7 @@ class TestWebAppService:
             "review_config": {"enable": False},
         }
         service.app_config_service = SimpleNamespace(
-            get_app_config=lambda _app: app_config,
+            get_app_config=lambda _app, persist_changes=True: app_config,
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: [],
         )
         llm = SimpleNamespace(
@@ -566,7 +566,7 @@ class TestWebAppService:
         capabilities = {"image_input": {"enabled": True, "via_fallback": False}}
         resolution_capture = {}
         service.app_config_service = SimpleNamespace(
-            get_app_config=lambda _app: app_config,
+            get_app_config=lambda _app, persist_changes=True: app_config,
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: [],
         )
         service.language_model_service = SimpleNamespace(

@@ -495,13 +495,12 @@ class AssistantAgentService(BaseService):
         FOR UPDATE 锁，再检查指针，能保证同一账号只创建一个会话、指针不被覆盖。
         """
         if not isinstance(account, Account):
-            # 兼容历史测试/调用方传入的会话占位对象
+            # 非 ORM 账号对象（测试替身）：直接返回其挂载的助手会话
             return account.assistant_agent_conversation
 
         def _is_valid(candidate: Conversation | None) -> bool:
             return bool(
-                candidate
-                and not candidate.is_deleted
+                candidate                and not candidate.is_deleted
                 and candidate.created_by == account.id
                 and candidate.invoke_from == InvokeFrom.ASSISTANT_AGENT.value
             )

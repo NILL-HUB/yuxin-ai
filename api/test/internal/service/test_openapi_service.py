@@ -219,7 +219,7 @@ class TestOpenAPIService:
             "review_config": {"enable": False},
         }
         service.app_config_service = SimpleNamespace(
-            get_app_config=lambda _app: app_config,
+            get_app_config=lambda _app, persist_changes=True: app_config,
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: [],
         )
 
@@ -399,9 +399,9 @@ class TestOpenAPIService:
             "review_config": {"enable": False},
         }
         service.app_config_service = SimpleNamespace(
-            get_app_config=lambda _app: app_config,
+            get_app_config=lambda _app, persist_changes=True: app_config,
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: ["builtin-tool"],
-            get_langchain_tools_by_workflow_ids=lambda _ids: ["workflow-tool"],
+            get_langchain_tools_by_workflow_ids=lambda _ids, **_kwargs: ["workflow-tool"],
         )
 
         retrieval_call = {}

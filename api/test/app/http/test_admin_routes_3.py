@@ -566,10 +566,10 @@ class TestAdminModelPoolRoutes:
         assert resp.status_code == 200
         assert payload["code"] == "success"
         # 售价元/1k = 成本 0.003 × 1.3 = 0.0039（不再 × credits_per_yuan）
-        assert payload["data"]["peak_input_price_per_1k_tokens"] == "0.003900"
+        assert payload["data"]["suggestions"]["peak_input_price_per_1k_tokens"] == "0.003900"
 
     def test_pricing_suggest_new_structure(self, monkeypatch):
-        """新结构：suggestions/applied/warnings 与旧顶层键并存，official 可传入。"""
+        """suggestions/applied/warnings 结构，official 可传入。"""
         self._setup(monkeypatch)
 
         async def _run():
@@ -597,7 +597,6 @@ class TestAdminModelPoolRoutes:
         }
         assert data["applied"] is False
         assert data["warnings"] == []
-        assert data["peak_input_price_per_1k_tokens"] == "0.003900"
 
     def test_pricing_suggest_new_structure_with_warnings(self, monkeypatch):
         """新前端预览：min_margin_ratio 下界过低/官方价上限冲突时 warnings 非空。"""

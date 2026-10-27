@@ -154,10 +154,8 @@ class TestAuthNegativePaths:
             ("POST", "/api/async/chat/completion"),
             ("POST", "/async/chat/completion"),
             ("POST", "/upload-files/file"),
-            (
-                "POST",
-                "/conversations/00000000-0000-0000-0000-000000000011/is-pinned",
-            ),
+            # 注意：/conversations/<id>/is-pinned 不在此列——置顶是用户端会话列表能力，
+            # 已在 support 放行列表显式放行；语义见 support._is_user_api_blocked。
         ],
     )
     def test_user_token_should_reject_non_consumed_user_api(self, monkeypatch, method, path):

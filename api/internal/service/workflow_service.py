@@ -839,12 +839,7 @@ class WorkflowService(BaseService):
     # 工作流导入导出（阶段 6）
     # ------------------------------------------------------------------
     EXPORT_FORMAT = "yujianwo-workflow"
-    LEGACY_EXPORT_FORMATS = frozenset({"openagent-workflow"})
     EXPORT_VERSION = "1.0"
-
-    @classmethod
-    def _is_supported_export_format(cls, fmt: str | None) -> bool:
-        return fmt == cls.EXPORT_FORMAT or fmt in cls.LEGACY_EXPORT_FORMATS
 
     def export_workflow(self, workflow_id: UUID, *, include_versions: bool = False) -> dict[str, Any]:
         """导出工作流为 JSON 字典结构（不含权限校验，调用方需先验证权限）。
@@ -937,7 +932,7 @@ class WorkflowService(BaseService):
             raise ValidateErrorException("导入数据格式错误，必须是JSON对象")
 
         fmt = json_data.get("format")
-        if not self._is_supported_export_format(fmt):
+        if fmt != self.EXPORT_FORMAT:
             raise ValidateErrorException(
                 f"不支持的工作流导出格式: {fmt}，应为 {self.EXPORT_FORMAT}"
             )

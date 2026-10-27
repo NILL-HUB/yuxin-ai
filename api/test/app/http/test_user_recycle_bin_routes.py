@@ -118,7 +118,7 @@ class TestUserRecycleBinRoutes:
 
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
-        assert payload["data"]["total"] == 1
+        assert payload["data"]["total_record"] == 1
         assert svc.calls[0][0] == "list"
         assert svc.calls[0][1]["status"] == "pending"
 
