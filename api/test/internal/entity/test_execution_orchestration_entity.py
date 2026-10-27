@@ -47,6 +47,7 @@ def test_task_plan_should_dump_summary_without_internal_details():
     assert plan.to_summary() == {
         "execution_mode": "multi_agent_parallel",
         "reason": "complex_multi_domain",
+        "reasoning_effort": "medium",
         "task_count": 1,
         "items": [
             {
@@ -55,6 +56,7 @@ def test_task_plan_should_dump_summary_without_internal_details():
                 "agent_pool": "research",
                 "execution_order": 0,
                 "risk_level": "safe",
+                "reasoning_effort": "",
                 "timeout_seconds": 0.0,
                 "retry_count": 0,
                 "retry_interval": 0.0,

@@ -512,19 +512,19 @@ class TestE2bProtocolSandboxBackend:
 class TestAgentConfig:
     """AgentConfig 扩展字段测试。"""
 
-    def test_enable_deep_thinking_default_false(self):
-        """enable_deep_thinking 默认应为 False。"""
+    def test_reasoning_effort_defaults_to_medium(self):
+        """reasoning_effort 默认应为 medium。"""
         config = AgentConfig(user_id=uuid4(), invoke_from=InvokeFrom.DEBUGGER.value)
-        assert config.enable_deep_thinking is False
+        assert config.reasoning_effort == "medium"
 
-    def test_enable_deep_thinking_can_be_set(self):
-        """enable_deep_thinking 应可设置为 True。"""
+    def test_reasoning_effort_can_be_set_to_max(self):
+        """reasoning_effort 应可设置为 max。"""
         config = AgentConfig(
             user_id=uuid4(),
             invoke_from=InvokeFrom.DEBUGGER.value,
-            enable_deep_thinking=True,
+            reasoning_effort="max",
         )
-        assert config.enable_deep_thinking is True
+        assert config.reasoning_effort == "max"
 
     def test_deep_thinking_prompt_has_required_placeholders(self):
         """深度思考系统提示词应包含 {preset_prompt} / {long_term_memory} / {user_memory} 占位符。"""

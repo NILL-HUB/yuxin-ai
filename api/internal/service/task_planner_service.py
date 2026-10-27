@@ -98,9 +98,10 @@ class TaskPlannerService:
             )
         return TaskPlan(
             original_query=original_query,
-            execution_mode="deep_thinking",
-            reason="deep_thinking",
+            execution_mode="single_agent",
+            reason="max_reasoning_staged_plan",
             items=items,
+            reasoning_effort="max",
         )
 
     @staticmethod

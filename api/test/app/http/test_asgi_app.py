@@ -3,7 +3,7 @@
 覆盖：
 - 路由注册
 - POST /api/async/chat/completion 输出 SSE 帧（text/event-stream）
-- 请求参数透传（query / enable_deep_thinking / conversation_id 等）
+- 请求参数透传（query / reasoning_effort / conversation_id 等）
 - 流内异常时输出 error 帧
 """
 
@@ -127,7 +127,7 @@ class TestAsgiApp:
                         "app_id": str(uuid4()),
                         "account_id": str(uuid4()),
                         "query": "hello",
-                        "enable_deep_thinking": True,
+                        "reasoning_effort": "high",
                     },
                 )
                 assert resp.status_code == 200
@@ -143,7 +143,7 @@ class TestAsgiApp:
         assert len(runtime_service.calls) == 1
         call = runtime_service.calls[0]
         assert call["query"] == "hello"
-        assert call["enable_deep_thinking"] is True
+        assert call["reasoning_effort"] == "high"
         assert call["flask_app"] is asgi_app.flask_app
 
     def test_chat_completion_passes_optional_fields(self, monkeypatch):

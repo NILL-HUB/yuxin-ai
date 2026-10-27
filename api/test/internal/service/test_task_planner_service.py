@@ -79,12 +79,13 @@ def test_task_planner_should_create_deep_thinking_stage_tasks():
         "制定复杂产品战略",
         _decision(
             complexity="complex",
-            execution_mode="deep_thinking",
+            execution_mode="single_agent",
+            reasoning_effort="max",
             cost_policy={"max_agent_count": 5},
         ),
     )
 
-    assert plan.execution_mode == "deep_thinking"
+    assert plan.execution_mode == "single_agent"
     assert [item.agent_pool for item in plan.items] == [
         "research",
         "analysis",
