@@ -168,3 +168,19 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 | `admin-*` 前缀服务未拆分读写 | 26 处用户端只读消费与大量管理端写操作共存于同一文件；拆成两份会产生平行机制，暂不处理 |
 | 约 215 个「静态不可达」文件 | 多为 i18n 通过相对路径 `import './messages/...'` 聚合，脚本无法跟随；需用真实工具复核，不等于死代码 |
 | 用户端工具/技能/MCP 商店已下线 | 后端将这些读接口列入“用户端已收敛”清单（403），侧边栏入口早已移除；本轮删除残留路由并把 `store-views` 归入 `admin/`。用户端仅保留应用商店（`/store/public-apps`） |
+
+## 九、用户端回显与格式规范（强制）
+
+用户在页面上看到的**任何文本**都必须按语义选择渲染方式，禁止把 Markdown 源码、JSON 原文或换行塌陷的文本直接展示。
+
+| 内容类型 | 统一入口 | 规则 |
+| --- | --- | --- |
+| 模型生成内容、文档正文、摘要、描述、理由、通知正文 | `@/shared/components/markdown/MarkdownContent.vue` | 默认 `variant="full"`；卡片内用 `variant="compact"`；禁止再手写 `v-html` 或各自 `new MarkdownIt()` |
+| 用户输入、系统错误、日志、需要保留换行的纯文本 | `@/shared/components/markdown/PlainTextBlock.vue` | `white-space: pre-wrap; overflow-wrap: anywhere`；用户输入**不得**当 Markdown 渲染 |
+| 结构化 JSON、工具参数/结果、终端输出 | `<pre>` 等宽块（`ChatTerminalCard` / `ChatToolCallCard` technical） | JSON 用 2 空格缩进；不把 JSON 塞进 Markdown 段落 |
+| Markdown 文件预览 | `FilePreviewPanel` → `MarkdownContent` | 与对话同源渲染与代码复制 |
+| 流式回答 | `AiMessage` → `MarkdownContent` | rAF 节流；禁止每个 token 同步全量重渲染 |
+
+安全与能力基线（`useMarkdownRenderer`）：`html:false`；链接仅允许 `http/https/mailto/#/站内相对路径`，外链 `target="_blank" rel="noopener noreferrer"`；图片 `loading="lazy"` + `referrerpolicy="no-referrer"`；代码块统一语言标签/高亮/复制按钮；JSON fence 自动美化。禁止绕过 `safe-url` 直接绑定 `:href`。
+
+新增回显点时按此表选组件；新增 Markdown 能力（任务列表/数学/Mermaid）必须收敛到 `useMarkdownRenderer` 单一入口并补能力测试，不得在页面内各写一套。
