@@ -146,12 +146,12 @@ class TestMemoryListEndpoint:
         assert resp.status_code == 200
         assert memory_svc.calls[0][-1] == "diary"
 
-    def test_unknown_type_falls_back_to_episode(self, monkeypatch):
+    def test_unknown_type_is_rejected_instead_of_silent_fallback(self, monkeypatch):
         admin_id = uuid4()
         _, memory_svc = _wire(monkeypatch, admin_id, ["agent_pool:read"])
         resp = _get(f"/admin/agents/{AGENT_ID}/memory/list?type=bogus")
-        assert resp.status_code == 200
-        assert memory_svc.calls[0][-1] == "episode"
+        assert resp.status_code == 400
+        assert memory_svc.calls == []
 
     def test_unknown_agent_returns_404(self, monkeypatch):
         _, memory_svc = _wire(

@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+import sys
+
 import pytest
 
 import scripts.os_app_mover as mover
@@ -54,10 +56,11 @@ def test_scan_candidates_filters_by_source_drive_and_deny_list(tmp_path, monkeyp
         {"name": "OtherApp", "install_dir": str(other_drive), "main_exe": ""},
     ]
     monkeypatch.setattr(mover, "_registry_installed_apps", lambda: entries)
-    # 让 source_drive 匹配 tmp 路径（Linux 下无盘符概念）
+    # 平台无关：把条目盘符固定为 Z:，确保「不在源盘 C:」的分支可复现
+    monkeypatch.setattr(mover, "_drive_of", lambda _p: "Z:")
     monkeypatch.setattr(mover, "_norm", lambda p: mover.os.path.normcase(str(p)))
 
-    result = mover.scan_candidates("C:", registry_entries=entries, size_deadline_seconds=5)
+    result = mover.scan_candidates("Z:", registry_entries=entries, size_deadline_seconds=5)
 
     names = [c["name"] for c in result["candidates"]]
     rejected = {r["name"]: r["reason"] for r in result["rejected"]}
@@ -69,12 +72,13 @@ def test_scan_candidates_filters_by_source_drive_and_deny_list(tmp_path, monkeyp
 def test_scan_candidates_reports_denied_and_sizes(tmp_path, monkeypatch):
     app_dir = _write(tmp_path / "Program Files" / "CoolApp" / "cool.exe", b"a" * 4096).parent
     entries = [{"name": "CoolApp", "install_dir": str(app_dir), "main_exe": str(app_dir / "cool.exe")}]
+    monkeypatch.setattr(mover, "_drive_of", lambda _p: "Z:")
     monkeypatch.setattr(mover, "_norm", lambda p: mover.os.path.normcase(str(p)))
     monkeypatch.setattr(mover, "scan_candidates", mover.scan_candidates)  # 保留原函数
 
     # 直接构造「源盘前缀 = tmp 根」的场景：用 include_sizes 校验体积统计
     result = mover.scan_candidates(
-        "C:",
+        "Z:",
         registry_entries=[{"name": "CoolApp", "install_dir": str(app_dir), "main_exe": ""}],
         include_sizes=True,
     )
@@ -85,6 +89,10 @@ def test_scan_candidates_reports_denied_and_sizes(tmp_path, monkeypatch):
     assert entries  # 保留变量避免未使用告警
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="用例以 POSIX 路径语义构造（同盘/链接/junction 行为与 Windows 实机不同）",
+)
 def test_move_app_dry_run_does_not_touch_files(tmp_path, monkeypatch):
     app_dir = _write(tmp_path / "C" / "Program Files" / "CoolApp" / "cool.exe", b"a" * 1024).parent
     target_root = tmp_path / "D" / "moved"
@@ -105,6 +113,10 @@ def test_move_app_refuses_same_drive(tmp_path, monkeypatch):
     assert any("相同" in e for e in result["errors"])
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="用例以 POSIX 路径语义构造（同盘/链接/junction 行为与 Windows 实机不同）",
+)
 def test_move_app_full_flow_with_injected_io(tmp_path, monkeypatch):
     app_dir = _write(tmp_path / "C" / "Program Files" / "CoolApp" / "cool.exe", b"a" * 2048).parent
     target_root = tmp_path / "D" / "moved"
@@ -146,6 +158,10 @@ def test_move_app_full_flow_with_injected_io(tmp_path, monkeypatch):
     assert json.loads(manifest.read_text(encoding="utf-8").splitlines()[0])["id"] == entry["id"]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="用例以 POSIX 路径语义构造（同盘/链接/junction 行为与 Windows 实机不同）",
+)
 def test_move_app_restores_when_link_creation_fails(tmp_path, monkeypatch):
     app_dir = _write(tmp_path / "C" / "Program Files" / "CoolApp" / "cool.exe", b"a" * 512).parent
     target_root = tmp_path / "D" / "moved"

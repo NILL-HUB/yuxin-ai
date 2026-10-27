@@ -27,6 +27,45 @@ from internal.core.agent.entities.sandbox_policy_entity import SandboxPolicy
 
 logger = logging.getLogger(__name__)
 
+# 标准 MIME 映射：Windows 的 mimetypes 会把 .zip 猜成 application/x-zip-compressed 等
+# 平台私有值，落库/下载时统一收敛到 IANA 标准值。
+_STANDARD_MIME_BY_EXT = {
+    ".zip": "application/zip",
+    ".tar": "application/x-tar",
+    ".gz": "application/gzip",
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".json": "application/json",
+    ".csv": "text/csv",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+}
+
+
+def _normalize_mime_type(filename: str) -> str:
+    """按扩展名给出标准 MIME；未知扩展名回退系统猜测。"""
+    ext = os.path.splitext(filename)[1].lower()
+    mapped = _STANDARD_MIME_BY_EXT.get(ext)
+    if mapped:
+        return mapped
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
 __all__ = [
     "ArtifactPersistResult",
     "ArtifactScanResult",
@@ -199,7 +238,7 @@ def persist_sandbox_file(
 
     artifact_path = str(path)
     artifact_name = os.path.basename(artifact_path)
-    mime_type = mimetypes.guess_type(artifact_name)[0] or "application/octet-stream"
+    mime_type = _normalize_mime_type(artifact_name)
 
     saved = injector.get(FileCenterService).save_generated_asset(
         account_id,

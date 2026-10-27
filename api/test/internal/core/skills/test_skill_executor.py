@@ -5,6 +5,8 @@ import json as json_module
 import os
 from contextlib import contextmanager
 
+import sys
+
 import pytest
 
 from internal.core.skills.skill_executor import SkillSandboxExecutor, SkillScfClient
@@ -241,6 +243,10 @@ def test_skill_sandbox_executor_local_run_times_out_and_kills_child(monkeypatch)
             )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="resource 模块仅 Unix 可用；Windows 本地执行不设 rlimit（产品侧已降级）",
+)
 def test_skill_sandbox_executor_local_run_applies_resource_limits(monkeypatch):
     """S5：子进程内确实设置了资源上限（防 setrlimit 静默失效）。"""
     monkeypatch.delenv("E2B_API_KEY", raising=False)

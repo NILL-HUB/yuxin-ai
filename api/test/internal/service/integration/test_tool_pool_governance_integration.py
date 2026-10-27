@@ -14,6 +14,8 @@
 """
 
 from types import SimpleNamespace
+
+import pytest
 from uuid import UUID, uuid4
 
 from internal.entity.tool_inventory_entity import ToolSourceType
@@ -36,6 +38,13 @@ from internal.service.tool_inventory_service import (
 
 
 ACCOUNT_ID = UUID("00000000-0000-0000-0000-000000000001")
+
+@pytest.fixture(autouse=True)
+def _reset_collect_cache():
+    """收集器有 30s 进程内缓存：每个用例前后清空，避免跨用例污染。"""
+    ToolCandidateCollector.reset_collect_cache()
+    yield
+    ToolCandidateCollector.reset_collect_cache()
 
 
 # ------------------------------------------------------------------ #
@@ -328,6 +337,8 @@ def test_tool_id_globally_unique_after_collect():
 
     构造多类工具（含同名 mcp tool_names），collect() 后所有 tool_id 无重复。
     """
+    # 收集器有 30s 进程内缓存：先清空，避免同进程其它用例污染
+    ToolCandidateCollector.reset_collect_cache()
     api_tool = _make_api_tool(name="t1")
     # 2 个 mcp provider 都含同名 tool "shared_tool"，tool_id 应因 provider_id 不同而唯一
     mcp_a = _make_mcp_provider(tool_names=["shared_tool"])

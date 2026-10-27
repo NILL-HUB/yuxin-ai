@@ -70,7 +70,7 @@ def test_create_confirmation_should_start_pending(monkeypatch):
 def test_confirm_and_cancel_should_only_allow_owner():
     account_id = uuid4()
     confirmation = SimpleNamespace(
-        id=uuid4(), owner_account_id=account_id, status="pending"
+        id=uuid4(), owner_account_id=account_id, status="pending", tool_name="delete_user"
     )
     service = ToolConfirmationService(
         db=_fake_db(_SessionStub([_QueryStub(one_or_none_result=confirmation)]))
@@ -287,8 +287,8 @@ def test_confirm_should_refetch_after_commit_for_serializable_return():
     """
     account_id = uuid4()
     cid = uuid4()
-    original = SimpleNamespace(id=cid, owner_account_id=account_id, status="pending")
-    refreshed = SimpleNamespace(id=cid, owner_account_id=account_id, status="confirmed")
+    original = SimpleNamespace(id=cid, owner_account_id=account_id, status="pending", tool_name="delete_user")
+    refreshed = SimpleNamespace(id=cid, owner_account_id=account_id, status="confirmed", tool_name="delete_user")
     session = _SessionStub([
         _QueryStub(one_or_none_result=original),
         _QueryStub(one_or_none_result=refreshed),
@@ -305,7 +305,7 @@ def test_cancel_should_refetch_after_commit_for_serializable_return():
     """回归（2026-10-11）：cancel 同样需在提交后重查（同上）。"""
     account_id = uuid4()
     cid = uuid4()
-    original = SimpleNamespace(id=cid, owner_account_id=account_id, status="pending")
+    original = SimpleNamespace(id=cid, owner_account_id=account_id, status="pending", tool_name="delete_user")
     refreshed = SimpleNamespace(id=cid, owner_account_id=account_id, status="cancelled")
     session = _SessionStub([
         _QueryStub(one_or_none_result=original),

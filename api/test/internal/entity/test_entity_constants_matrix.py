@@ -82,7 +82,7 @@ def test_dataset_entity_should_keep_expected_enums():
 
 
 def test_workflow_entity_should_keep_expected_defaults_and_enums():
-    assert _enum_values(WorkflowStatus) == ["draft", "published"]
+    assert _enum_values(WorkflowStatus) == ["draft", "published", "offline"]
     assert _enum_values(WorkflowResultStatus) == ["running", "succeeded", "failed"]
     assert DEFAULT_WORKFLOW_CONFIG == {
         "graph": {},
@@ -117,7 +117,7 @@ def test_cache_entity_lock_patterns_should_support_formatting():
 
 
 def test_conversation_and_jieba_entities_should_keep_expected_values():
-    assert _enum_values(InvokeFrom) == ["service_api", "web_app", "debugger", "assistant_agent", "schedule"]
+    assert _enum_values(InvokeFrom) == ["service_api", "web_app", "debugger", "assistant_agent", "schedule", "sms"]
     assert _enum_values(MessageStatus) == ["normal", "stop", "timeout", "error"]
 
     # stopword 集合很大，这里断言关键中英文停用词与标点存在，避免资源文件被误删或截断。
