@@ -118,6 +118,56 @@ describe('ChatToolCallCard user_action', () => {
     expect(wrapper.emitted('send')?.[0]).toEqual(['产品评审'])
   })
 
+  it('renders a model-generated clarification question as markdown', async () => {
+    const wrapper = mount(ChatToolCallCard, {
+      props: {
+        payload: payload({
+          type: 'clarify',
+          question: [
+            '请选择要整理的记录：',
+            '',
+            '- **产品评审**',
+            '- 周会',
+            '',
+            '```json',
+            '{"type":"meeting"}',
+            '```',
+          ].join('\n'),
+          options: ['产品评审', '周会'],
+        }),
+      },
+      global: { stubs: { 'a-button': ButtonStub } },
+    })
+    await flushPromises()
+
+    const question = wrapper.get('[data-test="chat-tool-call-clarify-question"]')
+    expect(question.find('ul').exists()).toBe(true)
+    expect(question.findAll('li')).toHaveLength(2)
+    expect(question.find('strong').text()).toBe('产品评审')
+    expect(question.find('.md-code-block').exists()).toBe(true)
+    expect(question.text()).not.toContain('```')
+  })
+
+  it('keeps clarification option labels as plain text', async () => {
+    const wrapper = mount(ChatToolCallCard, {
+      props: {
+        payload: payload({
+          type: 'clarify',
+          question: '选一个',
+          options: ['**不要加粗**', '`不要代码`'],
+        }),
+      },
+      global: { stubs: { 'a-button': ButtonStub } },
+    })
+    await flushPromises()
+
+    const options = wrapper.findAll('.chat-tool-call__clarify-option')
+    expect(options[0].text()).toBe('**不要加粗**')
+    expect(options[1].text()).toBe('`不要代码`')
+    expect(options[0].find('strong').exists()).toBe(false)
+    expect(options[1].find('code').exists()).toBe(false)
+  })
+
   it('shows a free-text hint when clarification has no options', async () => {
     const wrapper = mount(ChatToolCallCard, {
       props: {

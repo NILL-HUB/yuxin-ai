@@ -8,6 +8,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatCollapsibleCard from './ChatCollapsibleCard.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
 
 const props = withDefaults(
@@ -233,8 +234,17 @@ const runUserAction = async () => {
       class="chat-tool-call__clarify"
       data-test="chat-tool-call-clarify"
     >
-      <p class="chat-tool-call__clarify-question">
-        {{ clarifyQuestion || t('chat.narration.ask') }}
+      <!-- 澄清问题由模型生成，可能包含列表/代码/多行：按 Markdown 渲染；
+           选项按钮是用户点选的动作文本，保持纯文本（避免把 `**` 等当成格式）。 -->
+      <MarkdownContent
+        v-if="clarifyQuestion"
+        :content="clarifyQuestion"
+        variant="compact"
+        class="chat-tool-call__clarify-question"
+        data-test="chat-tool-call-clarify-question"
+      />
+      <p v-else class="chat-tool-call__clarify-question">
+        {{ t('chat.narration.ask') }}
       </p>
       <div v-if="clarifyOptions.length" class="chat-tool-call__clarify-options">
         <button
@@ -325,6 +335,21 @@ const runUserAction = async () => {
   margin: 0;
   line-height: 1.55;
   overflow-wrap: anywhere;
+}
+
+/* 紧凑卡内沿用正文色与 13px 字号（markdown-body 默认 14px !important） */
+.chat-tool-call__clarify-question :deep(.markdown-body) {
+  color: inherit;
+  font-size: 13px !important;
+  line-height: 1.55;
+}
+
+.chat-tool-call__clarify-question :deep(.markdown-body > :first-child) {
+  margin-top: 0;
+}
+
+.chat-tool-call__clarify-question :deep(.markdown-body > :last-child) {
+  margin-bottom: 0;
 }
 
 .chat-tool-call__clarify-options {

@@ -9,6 +9,8 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import type { ProgressEntry } from '@/shared/views/chat-progress'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
 
@@ -105,6 +107,34 @@ type NarrationLine = {
   status: string
   text: string
   label: string
+  /** 模型生成、可能含 Markdown（列表/代码/多行）的叙述才按 Markdown 渲染 */
+  markdown: boolean
+}
+
+/**
+ * 哪些叙述来自模型自由生成、需要 Markdown 渲染：
+ * - thought.text：模型思考原文；
+ * - tool.summary：模型/异步摘要给出的结果概述；
+ * - ask(clarify).question：模型向用户追问的问题。
+ * 其余都是模板化短句（记忆条目、计划步骤、子代理名等），保持纯文本，
+ * 避免把用户数据里的 `_`、`*` 误解析成格式。
+ */
+const isMarkdownNarration = (narration: Narration): boolean => {
+  const kind = String(narration.kind || '')
+  const status = String(narration.status || '')
+  if (kind === 'thought') {
+    return Boolean(String(narration.text || '').trim())
+  }
+  if (kind === 'tool') {
+    return status !== 'pending' && Boolean(String(narration.summary || '').trim())
+  }
+  if (kind === 'ask') {
+    return (
+      String(narration.ask_kind || '') === 'clarify'
+      && Boolean(String(narration.question || '').trim())
+    )
+  }
+  return false
 }
 
 const lines = computed<NarrationLine[]>(() =>
@@ -132,6 +162,7 @@ const lines = computed<NarrationLine[]>(() =>
         status,
         text: renderLine(narration),
         label,
+        markdown: isMarkdownNarration(narration),
       }
     })
     .filter((line) => line.text),
@@ -177,7 +208,13 @@ const canExpand = computed(() => lines.value.length > visibleLines.value.length)
         ]"
       >
         <span class="chat-narration__label">{{ line.label }}</span>
-        <span class="chat-narration__text">{{ line.text }}</span>
+        <MarkdownContent
+          v-if="line.markdown"
+          :content="line.text"
+          variant="compact"
+          class="chat-narration__text"
+        />
+        <PlainTextBlock v-else :content="line.text" class="chat-narration__text" />
       </li>
     </ol>
   </div>
@@ -266,6 +303,21 @@ const canExpand = computed(() => lines.value.length > visibleLines.value.length)
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* 紧凑 Markdown 叙述：跟随叙述行字号/颜色，去掉首尾段间距 */
+.chat-narration__text :deep(.markdown-body) {
+  color: inherit;
+  font-size: 13px !important;
+  line-height: 1.55;
+}
+
+.chat-narration__text :deep(.markdown-body > :first-child) {
+  margin-top: 0;
+}
+
+.chat-narration__text :deep(.markdown-body > :last-child) {
+  margin-bottom: 0;
 }
 
 .chat-narration__line--thought .chat-narration__label {

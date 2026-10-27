@@ -1,14 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { codeAssistantChat } from '@/shared/services/ai'
-import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import { getErrorMessage } from '@/shared/utils/error'
-import 'github-markdown-css/github-markdown-light.css'
 import 'highlight.js/styles/github.css'
 import { useI18n } from 'vue-i18n'
-
-const { renderMarkdown, handleMarkdownCopyClick } = useMarkdownRenderer()
 
 const props = defineProps({
   visible: {
@@ -32,7 +29,27 @@ const localVisible = computed({
 
 const userQuestion = ref('')
 const aiResponse = ref('')
+/** 实际交给 Markdown 渲染的文本：按帧合并 SSE 增量，避免每个 token 全量重渲染 */
+const renderedResponse = ref('')
 const isLoading = ref(false)
+let renderRafId: number | null = null
+
+const scheduleRender = () => {
+  if (renderRafId !== null) return
+  renderRafId = requestAnimationFrame(() => {
+    renderRafId = null
+    renderedResponse.value = aiResponse.value
+  })
+}
+
+watch(aiResponse, scheduleRender)
+
+onBeforeUnmount(() => {
+  if (renderRafId !== null) {
+    cancelAnimationFrame(renderRafId)
+    renderRafId = null
+  }
+})
 
 watch(
   () => props.visible,
@@ -40,6 +57,7 @@ watch(
     if (newVisible) {
       userQuestion.value = ''
       aiResponse.value = ''
+      renderedResponse.value = ''
     }
   },
 )
@@ -106,10 +124,6 @@ const handleInsertCode = () => {
   Message.success(isEnglish.value ? 'Code inserted' : '代码已插入')
   handleClose()
 }
-
-const handleMarkdownClick = async (event: MouseEvent) => {
-  await handleMarkdownCopyClick(event)
-}
 </script>
 
 <template>
@@ -139,12 +153,11 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               <span>{{ isEnglish ? 'AI is generating code...' : 'AI 正在生成代码...' }}</span>
             </div>
 
-            <div
-              v-if="aiResponse"
-              class="assistant-markdown markdown-body"
-              v-html="renderMarkdown(aiResponse)"
-              @click="handleMarkdownClick"
-            ></div>
+            <MarkdownContent
+              v-if="renderedResponse"
+              :content="renderedResponse"
+              class="assistant-markdown"
+            />
 
             <div class="mt-3 flex items-center gap-2">
               <a-button type="primary" size="small" :disabled="!canUseCode" @click="handleInsertCode">
@@ -204,27 +217,5 @@ const handleMarkdownClick = async (event: MouseEvent) => {
   @apply bg-blue-100 text-blue-800 px-1 py-0.5 rounded text-xs;
 }
 
-:deep(.assistant-markdown .md-code-block) {
-  @apply my-2 border border-gray-200 rounded-lg overflow-hidden;
-}
-
-:deep(.assistant-markdown .md-code-header) {
-  @apply h-8 px-3 flex items-center justify-between bg-white border-b border-gray-200;
-}
-
-:deep(.assistant-markdown .md-code-lang) {
-  @apply text-xs text-gray-500;
-}
-
-:deep(.assistant-markdown .md-code-copy-btn) {
-  @apply text-xs text-gray-700 bg-transparent border-0 cursor-pointer;
-}
-
-:deep(.assistant-markdown .md-code-copy-btn:hover) {
-  @apply text-gray-900;
-}
-
-:deep(.assistant-markdown .md-code-copy-btn:disabled) {
-  @apply text-gray-400 cursor-default;
-}
+/* 代码块外壳（.md-code-*）统一由全局 markdown.css 提供 */
 </style>

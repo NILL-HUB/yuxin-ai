@@ -50,4 +50,16 @@ describe('HumanMessage.vue', () => {
     // 历史缺陷：气泡曾硬编码粉色玻璃拟态（rgba/渐变/blur），违反主题 token 规范
     expect(wrapper.find('.glass-message-bubble').exists()).toBe(false)
   })
+
+  it('preserves user line breaks and indentation without parsing markdown', () => {
+    const query = '第一行\n  缩进的第二行\n\n**不是加粗**\n# 不是标题'
+    const wrapper = mountHumanMessage({ query })
+
+    const block = wrapper.get('.chat-user-message__bubble .plain-text-block')
+    expect(block.text()).toContain('第一行\n  缩进的第二行\n\n**不是加粗**\n# 不是标题')
+    // 用户输入禁止按 Markdown 解析：不应出现 strong / h1
+    expect(wrapper.find('.markdown-body').exists()).toBe(false)
+    expect(wrapper.find('strong').exists()).toBe(false)
+    expect(wrapper.find('h1').exists()).toBe(false)
+  })
 })

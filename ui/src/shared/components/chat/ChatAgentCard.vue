@@ -9,6 +9,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatCollapsibleCard from './ChatCollapsibleCard.vue'
 import ChatStepCard from './ChatStepCard.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
 
 export type ChatAgentCardData = {
@@ -75,7 +76,15 @@ const defaultOpen = computed(() => status.value === 'running')
         :technical="props.technical"
       />
     </div>
-    <p v-if="card.text" class="chat-agent-card__text">{{ card.text }}</p>
+    <!-- 子代理结果是模型生成文本：按 Markdown 渲染（多行/列表/代码不塌陷）；
+         标题与折叠摘要仍是单行纯文本。 -->
+    <MarkdownContent
+      v-if="card.text"
+      :content="card.text"
+      variant="compact"
+      class="chat-agent-card__text"
+      data-test="chat-agent-card-text"
+    />
   </ChatCollapsibleCard>
 </template>
 
@@ -91,5 +100,19 @@ const defaultOpen = computed(() => status.value === 'running')
   color: var(--aicss-muted);
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+.chat-agent-card__text :deep(.markdown-body) {
+  color: inherit;
+  font-size: 12.5px !important;
+  line-height: 1.6;
+}
+
+.chat-agent-card__text :deep(.markdown-body > :first-child) {
+  margin-top: 0;
+}
+
+.chat-agent-card__text :deep(.markdown-body > :last-child) {
+  margin-bottom: 0;
 }
 </style>

@@ -7,6 +7,7 @@ import { getUserAvatarUrl } from '@/shared/utils/helper'
 import { containsSensitiveText, maskSensitiveText } from '@/shared/utils/sensitive-text'
 import { privacyEnabled } from '@/shared/stores/privacy'
 import PrivacyPinDialog from '@/shared/components/PrivacyPinDialog.vue'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 
 // 1.定义自定义组件所需数据
 const props = defineProps({
@@ -63,7 +64,8 @@ const handleCopyHumanMessage = async () => {
         <div class="flex max-w-full min-w-0 flex-col items-end gap-1">
           <div class="chat-user-message__bubble">
             <a-image v-for="(image_url, idx) in props.image_urls" :key="idx" :src="String(image_url)" />
-            {{ displayQuery }}
+            <!-- 用户输入不是 Markdown：原样保留换行/缩进，禁止把 `#`、`*`、代码围栏解析成格式 -->
+            <PlainTextBlock :content="displayQuery" class="chat-user-message__text" />
           </div>
           <button
             v-if="hasSensitiveContent && !revealed"

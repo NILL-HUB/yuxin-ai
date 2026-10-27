@@ -89,4 +89,54 @@ describe('ChatNarration', () => {
     })
     expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(false)
   })
+
+  it('renders model-generated thought and clarify question as markdown', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry(
+            {
+              kind: 'thought',
+              status: 'success',
+              text: '先看 **重点**\n\n- 第一步\n- 第二步',
+            },
+            0,
+          ),
+          entry(
+            {
+              kind: 'ask',
+              status: 'pending',
+              ask_kind: 'clarify',
+              question: '请确认：\n\n- A 方案\n- B 方案',
+            },
+            1,
+          ),
+        ],
+      },
+    })
+
+    const markdownLines = wrapper.findAll('.markdown-body')
+    expect(markdownLines).toHaveLength(2)
+    expect(wrapper.find('strong').text()).toBe('重点')
+    // 两段列表共 4 项，代码/列表没有被当成纯文本塌陷
+    expect(wrapper.findAll('.markdown-body li')).toHaveLength(4)
+    expect(wrapper.text()).not.toContain('**重点**')
+  })
+
+  it('keeps template-composed memory lines as plain text', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry(
+            { kind: 'memory', status: 'success', memory_items: ['**原样**记忆'] },
+            0,
+          ),
+        ],
+      },
+    })
+
+    expect(wrapper.find('.markdown-body').exists()).toBe(false)
+    expect(wrapper.get('.plain-text-block').text()).toContain('**原样**记忆')
+    expect(wrapper.find('strong').exists()).toBe(false)
+  })
 })
