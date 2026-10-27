@@ -10,7 +10,6 @@ from langchain_core.documents import Document as LCDocument
 from langchain_community.document_loaders import (
     PyPDFLoader,
     UnstructuredExcelLoader,
-    UnstructuredMarkdownLoader,
     UnstructuredHTMLLoader,
     UnstructuredCSVLoader,
     UnstructuredPowerPointLoader,
@@ -64,7 +63,10 @@ class FileExtractor:
             # 单机 4C4G 部署不可接受；PDF 正文抽取用 pypdf 即可满足检索与文档理解。
             loader = PyPDFLoader(file_path)
         elif file_extension in [".md", ".markdown"]:
-            loader = UnstructuredMarkdownLoader(file_path)
+            # Markdown 直接读取 UTF-8 原文：UnstructuredMarkdownLoader 会把文档
+            # 拆成元素再拼接，标题、表格管道符、代码围栏与语言标记全部丢失，
+            # 分段内容被拍平成一行。知识库要求保留原始结构，供前端按 Markdown 渲染。
+            return cls._load_markdown_raw(file_path, return_text)
         elif file_extension in [".htm", ".html"]:
             loader = UnstructuredHTMLLoader(file_path)
         elif file_extension == ".csv":
@@ -81,4 +83,31 @@ class FileExtractor:
         # 3.返回加载的文档列表或者文本
         return delimiter.join([document.page_content for document in loader.load()]) if return_text else loader.load()
 
+    @staticmethod
+    def _load_markdown_raw(file_path: str, return_text: bool) -> Union[list[LCDocument], str]:
+        """读取 Markdown 原文，不做任何元素拼接，保留标题/表格/围栏/列表/链接。
 
+        编码优先 UTF-8（含 BOM）；非 UTF-8 的历史文件回退到 TextLoader 自动探测，
+        仍然是一整段原文，不会退化成 Unstructured 的元素拼接。
+        """
+        try:
+            with open(file_path, "r", encoding="utf-8-sig") as file:
+                text = file.read()
+        except UnicodeDecodeError:
+            text = TextLoader(file_path).load()[0].page_content
+
+        # 统一换行符，避免 \r\n 干扰后续围栏/表格切分
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+        if return_text:
+            return text
+
+        return [
+            LCDocument(
+                page_content=text,
+                metadata={
+                    "source": file_path,
+                    "file_extension": Path(file_path).suffix.lower(),
+                },
+            ),
+        ]

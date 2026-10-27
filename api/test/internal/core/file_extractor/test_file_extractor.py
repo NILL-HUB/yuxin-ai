@@ -23,7 +23,6 @@ def _patch_all_loaders(monkeypatch):
 
     monkeypatch.setattr(extractor_module, "UnstructuredExcelLoader", _loader_factory("excel"))
     monkeypatch.setattr(extractor_module, "PyPDFLoader", _loader_factory("pdf"))
-    monkeypatch.setattr(extractor_module, "UnstructuredMarkdownLoader", _loader_factory("markdown"))
     monkeypatch.setattr(extractor_module, "UnstructuredHTMLLoader", _loader_factory("html"))
     monkeypatch.setattr(extractor_module, "UnstructuredCSVLoader", _loader_factory("csv"))
     monkeypatch.setattr(extractor_module, "UnstructuredPowerPointLoader", _loader_factory("ppt"))
@@ -39,8 +38,6 @@ def _patch_all_loaders(monkeypatch):
         ("demo.xlsx", True, "excel"),
         ("demo.xls", True, "excel"),
         ("demo.pdf", True, "pdf"),
-        ("demo.md", True, "markdown"),
-        ("demo.markdown", True, "markdown"),
         ("demo.htm", True, "html"),
         ("demo.html", True, "html"),
         ("demo.csv", True, "csv"),
@@ -75,6 +72,58 @@ def test_load_from_file_should_join_text_when_return_text(monkeypatch):
     )
 
     assert text == "text-part-1\n\ntext-part-2"
+
+
+MARKDOWN_SOURCE = """# 一级标题
+
+## 二级标题
+
+| 字段 | 说明 |
+| --- | --- |
+| a | 第一行 |
+| b | 第二行 |
+
+```json
+{
+  "name": "demo",
+  "items": [1, 2]
+}
+```
+
+- 列表项一
+- 列表项二
+
+[链接](https://example.com/docs)
+"""
+
+
+def test_load_from_file_should_keep_markdown_structure(tmp_path):
+    """Markdown 必须读取原文，标题/表格/围栏/列表/链接不能被拍平。"""
+    md_file = tmp_path / "demo.md"
+    md_file.write_text(MARKDOWN_SOURCE, encoding="utf-8")
+
+    docs = FileExtractor.load_from_file(str(md_file), return_text=False)
+
+    assert len(docs) == 1
+    content = docs[0].page_content
+    assert content == MARKDOWN_SOURCE
+    assert "# 一级标题" in content
+    assert "| --- |" in content
+    assert "```json" in content
+    assert "- 列表项一" in content
+    assert "[链接](https://example.com/docs)" in content
+    assert docs[0].metadata["file_extension"] == ".md"
+
+
+def test_load_from_file_should_return_raw_markdown_text(tmp_path):
+    md_file = tmp_path / "demo.markdown"
+    md_file.write_bytes(("\ufeff" + MARKDOWN_SOURCE.replace("\n", "\r\n")).encode("utf-8"))
+
+    text = FileExtractor.load_from_file(str(md_file), return_text=True)
+
+    assert "\ufeff" not in text
+    assert "\r" not in text
+    assert text == MARKDOWN_SOURCE
 
 
 def test_load_should_download_file_and_delegate_to_load_from_file(monkeypatch):

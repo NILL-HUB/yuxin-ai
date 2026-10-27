@@ -9,6 +9,7 @@ import {
   useUpdateKnowledgeSegment,
 } from '@/user/hooks/use-knowledge-base'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 // 1.定义页面所需的基础数据
 const route = useRoute()
@@ -22,6 +23,10 @@ const { handleUpdate: handleUpdateSegment } = useUpdateKnowledgeSegment()
 const editModalVisible = ref(false)
 const editingSegment = ref<{ id: string; content: string } | null>(null)
 const editSubmitting = ref(false)
+
+// 分段内容详情模态窗（完整 Markdown 渲染，卡片内只做可滚动摘要）
+const detailModalVisible = ref(false)
+const detailSegment = ref<{ position: number; content: string } | null>(null)
 
 // 2.滚动数据分页处理器
 const handleScroll = async (event: UIEvent) => {
@@ -56,6 +61,22 @@ const handleSegmentEnabledChange = async (
 const handleOpenEditSegment = (segment: Record<string, unknown>) => {
   editingSegment.value = { id: String(segment.id), content: String(segment.content ?? '') }
   editModalVisible.value = true
+}
+
+// 4.1 打开分段详情模态窗（完整渲染，避免卡片高度裁切）
+const handleOpenSegmentDetail = (segment: Record<string, unknown>) => {
+  detailSegment.value = {
+    position: Number(segment.position ?? 0),
+    content: String(segment.content ?? ''),
+  }
+  detailModalVisible.value = true
+}
+
+// 4.2 点击卡片内容打开详情；链接/代码复制按钮保留自身交互，不抢事件
+const handleSegmentContentClick = (event: MouseEvent, segment: Record<string, unknown>) => {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('a, button, .md-code-copy-btn')) return
+  handleOpenSegmentDetail(segment)
 }
 
 // 5.提交分段内容修改（会触发后端向量重建）
@@ -230,9 +251,14 @@ onMounted(() => {
                 />
               </div>
             </div>
-            <!-- 中间片段内容 -->
-            <div class="leading-[18px] text-text-2 h-[72px] line-clamp-4 mb-2 break-all">
-              {{ segment.content }}
+            <!-- 中间片段内容：按 Markdown 渲染；卡片内限制最大高度但可滚动，
+                 不再用 overflow-hidden 硬裁切（表格/代码块可完整查看或打开详情） -->
+            <div
+              class="leading-[18px] text-text-2 max-h-[240px] mb-2 overflow-auto scrollbar-thin break-words cursor-pointer"
+              :title="t('space.datasets.documents.segments.detailHint')"
+              @click="handleSegmentContentClick($event, segment)"
+            >
+              <MarkdownContent :content="segment.content" variant="compact" />
             </div>
             <!-- 底部扩展信息 -->
             <div class="flex items-center gap-3">
@@ -248,6 +274,13 @@ onMounted(() => {
                 size="mini"
                 type="text"
                 class="ml-auto"
+                @click="handleOpenSegmentDetail(segment)"
+              >
+                {{ t('space.datasets.documents.segments.detailBtn') }}
+              </a-button>
+              <a-button
+                size="mini"
+                type="text"
                 :disabled="segment.status !== 'completed'"
                 @click="handleOpenEditSegment(segment)"
               >
@@ -299,6 +332,21 @@ onMounted(() => {
       />
       <div class="mt-2 text-xs text-muted">
         {{ t('space.datasets.documents.segments.editHint') }}
+      </div>
+    </a-modal>
+
+    <!-- 分段详情模态窗：完整 Markdown（表格/代码块）在弹窗内滚动查看 -->
+    <a-modal
+      v-model:visible="detailModalVisible"
+      :title="t('space.datasets.documents.segments.detailTitle', { position: detailSegment?.position ?? 0 })"
+      :footer="false"
+      width="720px"
+    >
+      <div
+        v-if="detailSegment"
+        class="max-h-[60vh] overflow-auto scrollbar-thin pr-1"
+      >
+        <MarkdownContent :content="detailSegment.content" />
       </div>
     </a-modal>
   </div>

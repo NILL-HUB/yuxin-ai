@@ -63,6 +63,16 @@ _DEFAULT_PROCESS_RULE = {
 }
 
 
+# Markdown 块级切分用正则：
+# - 围栏块（``` / ~~~）与表格行必须在同一分段内，不能在内部切断；
+# - 标题作为块边界，避免标题与正文被拆到两段。
+_MARKDOWN_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+_MARKDOWN_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
+_MARKDOWN_TABLE_SEPARATOR_RE = re.compile(
+    r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$",
+)
+
+
 @inject
 @dataclass
 class KnowledgeIndexingService(BaseService):
@@ -800,21 +810,40 @@ class KnowledgeIndexingService(BaseService):
 
     def _splitting(self, document: KnowledgeDocument, lc_documents: list[LCDocument]) -> list[LCDocument]:
         rule = _DEFAULT_PROCESS_RULE["rule"]
+        segment_rule = rule["segment"]
 
         text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=rule["segment"]["chunk_size"],
-            chunk_overlap=rule["segment"]["chunk_overlap"],
-            separators=rule["segment"]["separators"],
+            chunk_size=segment_rule["chunk_size"],
+            chunk_overlap=segment_rule["chunk_overlap"],
+            separators=segment_rule["separators"],
             is_separator_regex=True,
             length_function=self.embeddings_service.calculate_token_count,
         )
 
+        lc_segments: list[LCDocument] = []
         for lc_document in lc_documents:
+            if self._is_markdown_document(lc_document):
+                # Markdown 不走通用文本清洗与字符级切分：
+                # - remove_url_and_email 会把 [文本](链接) 的链接删空、抹掉图片地址；
+                # - remove_extra_space 会把代码围栏内的缩进压成单空格，破坏代码语义；
+                # - 字符级切分会在围栏/表格内部下刀，导致前后半段都不是合法 Markdown。
+                metadata = dict(lc_document.metadata or {})
+                chunks = self._split_markdown_text(
+                    lc_document.page_content,
+                    chunk_size=segment_rule["chunk_size"],
+                    chunk_overlap=segment_rule["chunk_overlap"],
+                    length_function=self.embeddings_service.calculate_token_count,
+                    fallback_separators=segment_rule["separators"],
+                )
+                lc_segments.extend(
+                    LCDocument(page_content=chunk, metadata=dict(metadata)) for chunk in chunks
+                )
+                continue
+
             lc_document.page_content = self._clean_text_by_process_rule(
                 lc_document.page_content, rule,
             )
-
-        lc_segments = text_splitter.split_documents(lc_documents)
+            lc_segments.extend(text_splitter.split_documents([lc_document]))
 
         position = self.db.session.query(func.coalesce(func.max(KnowledgeSegment.position), 0)).filter(
             KnowledgeSegment.knowledge_document_id == document.id,
@@ -850,6 +879,259 @@ class KnowledgeIndexingService(BaseService):
             status=DocumentStatus.INDEXING.value,
         )
         return lc_segments
+
+    @staticmethod
+    def _is_markdown_document(lc_document: LCDocument) -> bool:
+        """根据元数据识别 Markdown 文档，避免把通用清洗/切分套到结构化文本上。"""
+        metadata = getattr(lc_document, "metadata", None) or {}
+        extension = str(metadata.get("file_extension") or "").lower()
+        if extension in (".md", ".markdown"):
+            return True
+        source = str(metadata.get("source") or "").lower()
+        return source.endswith((".md", ".markdown"))
+
+    @classmethod
+    def _split_markdown_text(cls,
+                             text: str,
+                             chunk_size: int,
+                             chunk_overlap: int,
+                             length_function,
+                             fallback_separators: list[str]) -> list[str]:
+        """按 Markdown 块级元素切分，保证围栏/表格不被切断。
+
+        切分顺序：围栏块、表格块、标题/段落块 → 超长块单独拆（围栏拆行后重新包裹
+        围栏标记、表格拆行后重复表头）→ 块级贪心合并到 chunk_size。
+        """
+        if not text or not text.strip():
+            return []
+
+        blocks: list[str] = []
+        for block in cls._markdown_blocks(text):
+            blocks.extend(
+                cls._fragment_oversized_markdown_block(
+                    block,
+                    chunk_size=chunk_size,
+                    chunk_overlap=chunk_overlap,
+                    length_function=length_function,
+                    fallback_separators=fallback_separators,
+                ),
+            )
+
+        overlap_limit = min(chunk_overlap, max(chunk_size // 2, 0))
+        chunks: list[str] = []
+        current: list[str] = []
+        current_tokens = 0
+
+        for block in blocks:
+            block_tokens = max(length_function(block), 1)
+            if current and current_tokens + block_tokens > chunk_size:
+                chunks.append("\n\n".join(current))
+                overlap_blocks: list[str] = []
+                overlap_tokens = 0
+                for previous in reversed(current):
+                    previous_tokens = max(length_function(previous), 1)
+                    if overlap_tokens + previous_tokens > overlap_limit:
+                        break
+                    overlap_blocks.insert(0, previous)
+                    overlap_tokens += previous_tokens
+                current = overlap_blocks
+                current_tokens = overlap_tokens
+            current.append(block)
+            current_tokens += block_tokens
+
+        if current:
+            chunks.append("\n\n".join(current))
+
+        return cls._merge_heading_only_chunks([chunk for chunk in chunks if chunk.strip()])
+
+    @classmethod
+    def _markdown_blocks(cls, text: str) -> list[str]:
+        """把 Markdown 原文切成块：围栏块、表格块、段落/标题/列表块。"""
+        lines = text.split("\n")
+        blocks: list[str] = []
+        index = 0
+        total = len(lines)
+
+        while index < total:
+            line = lines[index]
+            if not line.strip():
+                index += 1
+                continue
+
+            fence = _MARKDOWN_FENCE_RE.match(line)
+            if fence:
+                index = cls._collect_fenced_block(lines, index, fence, blocks)
+                continue
+
+            if cls._is_table_start(lines, index):
+                index = cls._collect_table_block(lines, index, blocks)
+                continue
+
+            start = index
+            index += 1
+            while index < total and lines[index].strip():
+                if (
+                    _MARKDOWN_FENCE_RE.match(lines[index])
+                    or cls._is_table_start(lines, index)
+                    or _MARKDOWN_HEADING_RE.match(lines[index])
+                ):
+                    break
+                index += 1
+            blocks.append("\n".join(lines[start:index]))
+
+        return blocks
+
+    @staticmethod
+    def _collect_fenced_block(lines: list[str], index: int, fence: re.Match, blocks: list[str]) -> int:
+        """收集完整围栏块（未闭合时吞到文末，保持原文不被拆散）。"""
+        marker = fence.group(1)
+        closing_re = re.compile(rf"^\s{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}\s*$")
+        end = index + 1
+        while end < len(lines):
+            if closing_re.match(lines[end]):
+                end += 1
+                break
+            end += 1
+        blocks.append("\n".join(lines[index:end]))
+        return end
+
+    @classmethod
+    def _collect_table_block(cls, lines: list[str], index: int, blocks: list[str]) -> int:
+        end = index + 1
+        while end < len(lines) and lines[end].strip() and "|" in lines[end]:
+            if _MARKDOWN_FENCE_RE.match(lines[end]) or _MARKDOWN_HEADING_RE.match(lines[end]):
+                break
+            end += 1
+        blocks.append("\n".join(lines[index:end]))
+        return end
+
+    @staticmethod
+    def _is_table_separator(line: str) -> bool:
+        return "|" in line and bool(_MARKDOWN_TABLE_SEPARATOR_RE.match(line))
+
+    @classmethod
+    def _is_table_start(cls, lines: list[str], index: int) -> bool:
+        if index + 1 >= len(lines) or "|" not in lines[index]:
+            return False
+        return cls._is_table_separator(lines[index + 1])
+
+    @classmethod
+    def _fragment_oversized_markdown_block(cls,
+                                           block: str,
+                                           chunk_size: int,
+                                           chunk_overlap: int,
+                                           length_function,
+                                           fallback_separators: list[str]) -> list[str]:
+        """超长单块单独拆分：围栏/表格保持结构，普通段落沿用递归字符切分。"""
+        if length_function(block) <= chunk_size:
+            return [block]
+
+        lines = block.split("\n")
+        fence = _MARKDOWN_FENCE_RE.match(lines[0])
+        if fence:
+            return cls._split_fenced_markdown_block(lines, fence, chunk_size, length_function)
+
+        if len(lines) >= 2 and "|" in lines[0] and cls._is_table_separator(lines[1]):
+            return cls._split_markdown_table_block(lines, chunk_size, length_function)
+
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=min(chunk_overlap, max(chunk_size // 5, 0)),
+            separators=fallback_separators,
+            is_separator_regex=True,
+            length_function=length_function,
+        )
+        pieces = [piece for piece in splitter.split_text(block) if piece.strip()]
+        return pieces or [block]
+
+    @staticmethod
+    def _split_fenced_markdown_block(lines: list[str],
+                                     fence: re.Match,
+                                     chunk_size: int,
+                                     length_function) -> list[str]:
+        """超长围栏块按行拆分，每片都重新包上原围栏（保留语言标记）。"""
+        opening = lines[0]
+        marker = fence.group(1)
+        closing_re = re.compile(rf"^\s{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}\s*$")
+        closing = marker
+        inner = lines[1:]
+        if inner and closing_re.match(inner[-1]):
+            closing = inner[-1]
+            inner = inner[:-1]
+
+        wrapper_tokens = max(length_function(f"{opening}\n{closing}") + 1, 1)
+        budget = max(chunk_size - wrapper_tokens, 1)
+        pieces: list[str] = []
+        buffer: list[str] = []
+        buffer_tokens = 0
+
+        for line in inner:
+            line_tokens = max(length_function(f"{line}\n"), 1)
+            if buffer and buffer_tokens + line_tokens > budget:
+                pieces.append("\n".join([opening, *buffer, closing]))
+                buffer, buffer_tokens = [], 0
+            buffer.append(line)
+            buffer_tokens += line_tokens
+
+        if buffer:
+            pieces.append("\n".join([opening, *buffer, closing]))
+        return pieces or [f"{opening}\n{closing}"]
+
+    @classmethod
+    def _split_markdown_table_block(cls, lines: list[str], chunk_size: int, length_function) -> list[str]:
+        """超长表格按行拆分，每片重复表头与分隔行，保证仍是合法表格。"""
+        header_lines = [lines[0]]
+        rows = lines[1:]
+        if rows and cls._is_table_separator(rows[0]):
+            header_lines.append(rows[0])
+            rows = rows[1:]
+        header = "\n".join(header_lines)
+        budget = max(chunk_size - max(length_function(f"{header}\n"), 1), 1)
+
+        pieces: list[str] = []
+        buffer: list[str] = []
+        buffer_tokens = 0
+        for row in rows:
+            row_tokens = max(length_function(f"{row}\n"), 1)
+            if buffer and buffer_tokens + row_tokens > budget:
+                pieces.append(f"{header}\n" + "\n".join(buffer))
+                buffer, buffer_tokens = [], 0
+            buffer.append(row)
+            buffer_tokens += row_tokens
+
+        if buffer or not pieces:
+            pieces.append(f"{header}\n" + "\n".join(buffer) if buffer else header)
+        return pieces
+
+    @classmethod
+    def _merge_heading_only_chunks(cls, chunks: list[str]) -> list[str]:
+        """避免出现只含标题的分段：把标题并到下一段（或上一段）。
+
+        分段重叠可能让下一段已经以同一标题开头，此时直接复用，避免标题重复。
+        """
+        merged: list[str] = []
+        pending = ""
+        for chunk in chunks:
+            if pending:
+                text = chunk if chunk.startswith(pending) else f"{pending}\n\n{chunk}"
+                pending = ""
+            else:
+                text = chunk
+            if cls._is_heading_only_markdown(text):
+                pending = text
+                continue
+            merged.append(text)
+        if pending:
+            if merged:
+                merged[-1] = f"{merged[-1]}\n\n{pending}"
+            else:
+                merged.append(pending)
+        return merged
+
+    @staticmethod
+    def _is_heading_only_markdown(text: str) -> bool:
+        lines = [line for line in text.split("\n") if line.strip()]
+        return bool(lines) and all(_MARKDOWN_HEADING_RE.match(line) for line in lines)
 
     def _indexing(self, document: KnowledgeDocument, lc_segments: list[LCDocument]) -> None:
         knowledge_base = document.knowledge_base

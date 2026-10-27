@@ -315,3 +315,111 @@ def test_segment_frame_keeps_explicit_time_offset_when_present():
     frame = KnowledgeIndexingService._segment_frame(segment)
 
     assert frame["time_offset"] == 4.0
+
+
+# ---------------------------------------------------------------------------
+# Markdown 分段：结构保护（围栏 / 表格 / 标题 / 小文档整段保留）
+# ---------------------------------------------------------------------------
+
+_MARKDOWN_SEPARATORS = ["\n\n", "\n", "。|！|？", r"\.\s|\!\s|\?\s", " ", ""]
+
+
+def _split_markdown(text: str, chunk_size: int = 500, chunk_overlap: int = 0) -> list[str]:
+    return KnowledgeIndexingService._split_markdown_text(
+        text,
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        # 用字符长度作为 token 近似，便于精确构造超长边界
+        length_function=len,
+        fallback_separators=_MARKDOWN_SEPARATORS,
+    )
+
+
+def test_markdown_splitter_keeps_small_document_in_one_segment():
+    """小文档整段保留，标题/表格/围栏/列表/链接一个都不丢。"""
+    text = (
+        "# 标题\n\n"
+        "## 子标题\n\n"
+        "| 字段 | 说明 |\n| --- | --- |\n| a | 1 |\n\n"
+        "```json\n{\"name\": \"demo\"}\n```\n\n"
+        "- 列表项\n\n"
+        "[链接](https://example.com/docs)\n"
+    )
+
+    chunks = _split_markdown(text)
+
+    assert len(chunks) == 1
+    assert chunks[0].startswith("# 标题")
+    assert "| --- |" in chunks[0]
+    assert "```json" in chunks[0]
+    assert "- 列表项" in chunks[0]
+    assert "[链接](https://example.com/docs)" in chunks[0]
+
+
+def test_markdown_splitter_never_cuts_inside_code_fence():
+    """超长围栏按行拆分，每片都重新包裹原围栏与语言标记。"""
+    code_lines = [f'  "key{i}": {i},' for i in range(80)]
+    text = "# 代码示例\n\n```json\n{\n" + "\n".join(code_lines) + "\n}\n```\n\n" + "正文段落。" * 120
+
+    chunks = _split_markdown(text, chunk_size=200)
+
+    assert len(chunks) > 1
+    for chunk in chunks:
+        # 每段围栏必须成对，不能出现「只开不关」
+        assert chunk.count("```") % 2 == 0
+    code_text = "\n".join(chunk for chunk in chunks if "```json" in chunk)
+    for line in code_lines:
+        assert line in code_text
+    # 围栏块不能被普通段落合并后丢掉语言标记
+    assert "```json" in chunks[0]
+
+
+def test_markdown_splitter_never_cuts_inside_table():
+    """超长表格按行拆分，每片重复表头与分隔行，行内容保持完整。"""
+    rows = [f"| row{i} | value{i} |" for i in range(80)]
+    text = "| name | value |\n| --- | --- |\n" + "\n".join(rows)
+
+    chunks = _split_markdown(text, chunk_size=200)
+
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert "| name | value |" in chunk
+        assert "| --- |" in chunk
+    all_text = "\n".join(chunks)
+    for row in rows:
+        assert row in all_text
+
+
+def test_markdown_splitter_merges_heading_only_segment():
+    """只含标题的分段会并入下一段，避免出现无正文的碎片。"""
+    text = "# 孤立标题\n\n" + "正文内容。" * 40
+
+    chunks = _split_markdown(text, chunk_size=50)
+
+    assert len(chunks) >= 1
+    assert all(chunk.strip() != "# 孤立标题" for chunk in chunks)
+    assert chunks[0].startswith("# 孤立标题")
+
+
+def test_is_markdown_document_recognizes_source_extension():
+    assert KnowledgeIndexingService._is_markdown_document(
+        LCDocument(page_content="x", metadata={"source": "/tmp/demo.md"})
+    ) is True
+    assert KnowledgeIndexingService._is_markdown_document(
+        LCDocument(page_content="x", metadata={"file_extension": ".markdown"})
+    ) is True
+    assert KnowledgeIndexingService._is_markdown_document(
+        LCDocument(page_content="x", metadata={"source": "/tmp/demo.txt"})
+    ) is False
+
+
+def test_markdown_splitter_does_not_duplicate_heading_on_overlap():
+    """标题段与下一段做重叠时不能把标题复制两遍。"""
+    code = "\n".join(f'  "k{i}": "{i}",' for i in range(20))
+    text = f"# H1\n\n## H2\n\n```json\n{{\n{code}\n}}\n```"
+
+    chunks = _split_markdown(text, chunk_size=80, chunk_overlap=50)
+
+    assert chunks[0].count("# H1") == 1
+    assert chunks[0].count("## H2") == 1
+    assert chunks[0].count("```") % 2 == 0

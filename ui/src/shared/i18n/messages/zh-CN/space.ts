@@ -303,6 +303,9 @@ export default  {
           loadedAll: '数据已加载完成',
           // 分段内容编辑
           editBtn: '编辑',
+          detailBtn: '查看',
+          detailTitle: '分段详情 #{position}',
+          detailHint: '点击查看完整分段内容',
           editTitle: '编辑片段内容',
           editSuccess: '片段内容已更新，向量已重建',
           contentRequired: '片段内容不能为空',

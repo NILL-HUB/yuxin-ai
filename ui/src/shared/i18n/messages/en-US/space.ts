@@ -310,6 +310,9 @@ export default  {
           loadedAll: 'All data loaded',
           // Segment content editing
           editBtn: 'Edit',
+          detailBtn: 'View',
+          detailTitle: 'Segment #{position}',
+          detailHint: 'Click to view the full segment content',
           editTitle: 'Edit Segment Content',
           editSuccess: 'Segment content updated, vector rebuilt',
           contentRequired: 'Segment content cannot be empty',
