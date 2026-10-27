@@ -186,7 +186,7 @@
 | ENABLE_MULTI_AGENT_EXECUTION | 是否允许多 Agent 计划与执行（回退 `single_or_direct`） |
 | ENABLE_RESULT_SYNTHESIZER | 是否启用结果汇总器（默认关闭，回退 `empty_summary`） |
 | ENABLE_ROUTING_LOGS | 是否生成路由日志载荷（回退 `skip_routing_log_payload`） |
-| ENABLE_AUTO_DEEP_THINKING | 是否用 LLM 意图识别自动触发深度思考（回退关键词+手动开关） |
+| ENABLE_AUTO_DEEP_THINKING | 是否允许路由自动提升推理强度（关闭时 high/max 压回 low） |
 | ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY | 池治理阶段一：仅观测不阻断（默认开启） |
 | ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE | 池治理阶段二：阻断 sensitive/dangerous 工具（默认关闭） |
 | ENABLE_POOL_GOVERNANCE_BLOCK_ALL | 池治理阶段三：全量治理过滤（默认关闭） |

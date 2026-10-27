@@ -432,15 +432,15 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 | single_agent_with_tools | 单 Agent + 工具 | 需要查询/操作 | 用户承担 |
 | multi_agent_parallel | 多 Agent 并行 | 多角度分析 | 用户承担 |
 | multi_agent_sequential | 多 Agent 串行 | 前后依赖任务 | 用户承担 |
-| deep_thinking | 深度思考执行 | 复杂产物、长任务 | 用户承担 |
 | reject_or_confirm | 拒绝或请求确认 | 高风险任务 | 不计费 |
 
-> **深度思考的触发权（2026-09 同步）**：深度思考**只由入口指挥官决策**，用户不再有手动开关。
-> - `assistant_agent_service.chat()` 调用 `orchestrator.decide()` 时固定传 `enable_deep_thinking=False`——用户请求体里的 `confirm_deep_thinking`（旧前端/旧开关遗留）不再作为输入，也不能强制/绕过指挥官决策。
-> - 执行判定 `should_deep_think = (execution_mode == "deep_thinking")`：仅当指挥官（传统规则路径的 `TaskClassifier` 命中深度思考关键词/意图，受 `ENABLE_AUTO_DEEP_THINKING` 开关约束；或 Conductor 决策后由 orchestrator 的关键词增强升级）判定为 `deep_thinking` 才执行。
-> - 原「deep_thinking_proposal 二阶段确认」不再下发（`_stream_deep_thinking_proposal` 不再被 chat 调用）——指挥官判定后直接自动执行，避免用户在开/关之间误操作（开了不关会让简单问题也走深度思考烧钱）。
-> - 前端已彻底删除深度思考手动开关（2026-09）：`ChatComposer` 的 `showDeepThinkingToggle`/`deepThinkingEnabled` props 与灯泡按钮 UI 已移除，HomeView/WebApp 预览/应用调试等所有聊天入口不再暴露 toggle，也不向请求体传 `confirm_deep_thinking`（web-app/assistant-agent/app 调试的 model、service、hook 均已清理该字段）；前端仅保留对指挥官决策后的 `deep_thinking` 过程事件做展示。
-> - Conductor（LLM 指挥官）本身不输出 `deep_thinking` 模式，orchestrator 在 conductor 决策后对其 single/multi agent 类结果做**关键词层深度思考增强**（复用 `TaskClassifier._classify_with_keywords`，零 LLM 成本），命中且 `ENABLE_AUTO_DEEP_THINKING` 开启时升级为 `deep_thinking`。
+> **推理强度取代深度思考模式（2026-10-28）**：不再有「深度思考」布尔开关或独立执行模式，统一为模型原生的推理强度。
+> - 指挥官与任务分类器输出 `reasoning_effort`（`none | low | medium | high | max`），计划级与子任务级均可携带（子任务未指定则继承计划）。
+> - 执行层：`max` 档启用 `DeepThinkingAgent`（保留结构化长文/规划/沙箱能力），其余档按模型能力选择 `FunctionCallAgent` / `ReACTAgent`；`ExecutionMode.DEEP_THINKING` 已删除。
+> - LLM 参数：由 `language_model_service.apply_reasoning_effort`（唯一权威入口）按模型 `features` 是否标注 `agent_thought` 注入 `reasoning_effort` 请求参数；`none` 关闭、`max` 映射为 `high`（OpenAI 兼容接口上限）。
+> - 旧字段 `needs_deep_thinking` / `confirm_deep_thinking` / `enable_deep_thinking` 全部删除；成本策略输出 `reasoning_effort`，模型分配在 `high/max` 时提升到强档。
+> - `ENABLE_AUTO_DEEP_THINKING` 开关保留编码，语义改为「允许路由自动提升推理强度」；关闭时把 `high/max` 压回 `low`。
+> - 前端仅保留对执行器 `deep_thinking` 过程事件的展示（后端 `QueueEvent.DEEP_THINKING`），不再有开/关 UI。
 
 > **路由决策置信度门控（2026-09-27 新增）**：旧规则链路的 LLM 兜底（`TaskClassifierService.classify` 第③步）与首页意图识别（`IntentRecognitionService.recognize`）此前只把 `confidence` 写进 `reason` / 随结果返回，**从不参与任何判断**。现接入统一门控：LLM 结果置信度低于阈值时**不采信其路由升级**，回退保守路径——任务分类回退关键词判定（该分支即 `general_qa`）、意图识别回退 `DEFAULT_INTENT`，与既有的「解析失败 / 调用失败」降级路径保持一致。阈值来自 admin「全局控制配置」section `routing_confidence`（字段 `task_classification_min_confidence` / `intent_recognition_min_confidence`，取值 `[0,1]`），**默认 0.0 = 不门控**（行为与改造前完全一致），由管理员按所绑模型的实际置信度分布调高后生效。Conductor 走 `structured_output` 的 `ConductorPlan` 且其置信度语义不同，不在本次门控范围内。
 
@@ -594,7 +594,7 @@ ConductorService.plan
 | ENABLE_ORCHESTRATOR | 是否启用编排路由（默认开，关闭时直接回退 `direct_answer`） |
 | ENABLE_CONDUCTOR | 是否启用 Conductor（LLM 指挥官）替代规则编排（默认关，fallback=orchestrator 旧链路） |
 | ENABLE_MULTI_AGENT_EXECUTION | 是否允许多 Agent 规划（执行层按 TaskPlan 跑并行/串行子 Agent） |
-| ENABLE_AUTO_DEEP_THINKING | 是否由 LLM 意图检测自动触发 deep thinking |
+| ENABLE_AUTO_DEEP_THINKING | 是否允许路由自动提升推理强度（关闭时 high/max 压回 low） |
 | ENABLE_RESULT_SYNTHESIZER | 任务计划明细开关（结果合成执行未接线，见实体描述） |
 
 > 注：Feature Flag 的真实实体见 [orchestration_feature_flag_entity.py](../../../api/internal/entity/orchestration_feature_flag_entity.py)，共 14 个编排开关 + `list_flags` 附加的 3 个 `AUTH_*` 认证开关（`auth_switch_service.AUTH_CODES`），详见 [architecture-design.md §22](../architecture-design.md#22-feature-flag-与回滚策略)。
