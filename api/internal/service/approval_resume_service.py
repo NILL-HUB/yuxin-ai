@@ -41,7 +41,7 @@ def _build_resume_req(conversation_id: str, directive: str):
         query=_field(directive),
         conversation_id=_field(conversation_id),
         image_urls=_field([]),
-        confirm_deep_thinking=_field(False),
+        reasoning_effort=_field(""),
         device_id=None,
     )
 

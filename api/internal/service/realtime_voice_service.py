@@ -403,7 +403,7 @@ class RealtimeVoiceService:
                 query=SimpleNamespace(data=transcript),
                 conversation_id=SimpleNamespace(data=""),
                 image_urls=SimpleNamespace(data=[]),
-                confirm_deep_thinking=SimpleNamespace(data=False),
+                reasoning_effort=SimpleNamespace(data=""),
             )
             try:
                 generator = assistant_service.chat(req, account)

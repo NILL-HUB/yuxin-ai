@@ -2,14 +2,14 @@ import logging
 
 from injector import inject
 
-from internal.entity.orchestrator_entity import RequestContext
+from internal.entity.orchestrator_entity import RequestContext, normalize_reasoning_effort
 from internal.model.billing import CreditAccount
 from pkg.sqlalchemy import SQLAlchemy
 
 
 logger = logging.getLogger(__name__)
 
-MINIMUM_BALANCE_FOR_DEEP_THINKING = 1
+MINIMUM_BALANCE_FOR_AGENT = 1
 
 
 @inject
@@ -21,7 +21,11 @@ class RequestContextBuilder:
         self.db = db
 
     def build(self, query: str, **context) -> RequestContext:
-        enable_deep_thinking = bool(context.get("enable_deep_thinking"))
+        # 推理强度提示：空表示由指挥官自行决定（调用方仅在需要强制档位时传入）
+        effort_hint = str(context.get("reasoning_effort") or "").strip().lower()
+        reasoning_effort = (
+            normalize_reasoning_effort(effort_hint, default="") if effort_hint else ""
+        )
         account_id = self._text(context.get("account_id"))
         balance_credits = self._resolve_balance(account_id, context.get("balance_credits"))
         return RequestContext(
@@ -30,11 +34,10 @@ class RequestContextBuilder:
             conversation_id=self._text(context.get("conversation_id")),
             message_id=self._text(context.get("message_id")),
             image_urls=self._image_urls(context.get("image_urls")),
-            enable_deep_thinking=enable_deep_thinking,
-            deep_thinking_requested=enable_deep_thinking,
+            reasoning_effort=reasoning_effort,
             budget_level=self._budget_level(context.get("budget_level")),
             balance_credits=balance_credits,
-            budget_allowed=balance_credits >= MINIMUM_BALANCE_FOR_DEEP_THINKING,
+            budget_allowed=balance_credits >= MINIMUM_BALANCE_FOR_AGENT,
             routing_log_id=context.get("routing_log_id"),
         )
 

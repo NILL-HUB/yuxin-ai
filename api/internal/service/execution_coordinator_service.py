@@ -508,8 +508,6 @@ class ExecutionCoordinatorService:
         result = OrchestratedAgentResult.from_dict(
             self.executor.execute(item, context=context)
         )
-        if execution_mode == ExecutionMode.DEEP_THINKING.value:
-            result.warnings.append(f"deep_thinking_stage:{item.task_id}")
         if self.escalation_policy_service is not None:
             self._check_escalation(result, item)
         return result

@@ -11,7 +11,7 @@ class TaskPlannerService:
                 reason="reject_or_confirm",
                 items=[],
             )
-        if decision.execution_mode == ExecutionMode.DEEP_THINKING.value:
+        if str(getattr(decision, "reasoning_effort", "")) == "max":
             return self._deep_thinking_plan(original_query)
         if decision.execution_mode in (
             ExecutionMode.MULTI_AGENT.value,

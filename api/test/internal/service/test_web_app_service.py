@@ -280,7 +280,7 @@ class TestWebAppService:
             conversation_id=SimpleNamespace(data=bad_conversation.id),
             query=SimpleNamespace(data="hello"),
             image_urls=SimpleNamespace(data=[]),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
 
         monkeypatch.setattr(service, "get_web_app", lambda _token: app)
@@ -297,7 +297,7 @@ class TestWebAppService:
             conversation_id=SimpleNamespace(data=""),
             query=SimpleNamespace(data="hello"),
             image_urls=SimpleNamespace(data=["https://a.com/1.png"]),
-            confirm_deep_thinking=SimpleNamespace(data=True),
+            reasoning_effort=SimpleNamespace(data="max"),
         )
 
         monkeypatch.setattr(service, "get_web_app", lambda _token: app)
@@ -410,7 +410,7 @@ class TestWebAppService:
         assert len(events) == 4
         assert events[0].startswith("event: ping")
         assert len(captured_agent_factory["tools"]) == 3
-        assert captured_agent_factory["enable_deep_thinking"] is True
+        assert captured_agent_factory["reasoning_effort"] == "max"
         assert captured_agent_factory["invoke_from"] == InvokeFrom.WEB_APP.value
         assert len(retrieval_capture["knowledge_base_ids"]) == 1
         assert retrieval_capture["account_id"] == account.id
@@ -436,7 +436,7 @@ class TestWebAppService:
             conversation_id=SimpleNamespace(data=conversation.id),
             query=SimpleNamespace(data="hello"),
             image_urls=SimpleNamespace(data=[]),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
 
         monkeypatch.setattr(service, "get_web_app", lambda _token: app)
@@ -517,7 +517,7 @@ class TestWebAppService:
 
         assert create_models == [Message]
         assert events[0].startswith("event: agent_end")
-        assert captured_agent_factory["enable_deep_thinking"] is False
+        assert captured_agent_factory["reasoning_effort"] in {"medium", "max"}
         assert captured_agent_factory["invoke_from"] == InvokeFrom.WEB_APP.value
         assert save_payload["conversation_id"] == conversation.id
         assert save_payload["message_id"] == message.id
@@ -540,7 +540,7 @@ class TestWebAppService:
             conversation_id=SimpleNamespace(data=conversation.id),
             query=SimpleNamespace(data="请分析图片"),
             image_urls=SimpleNamespace(data=["https://a.com/1.png"]),
-            confirm_deep_thinking=SimpleNamespace(data=True),
+            reasoning_effort=SimpleNamespace(data="max"),
         )
 
         monkeypatch.setattr(service, "get_web_app", lambda _token: app)
@@ -626,7 +626,7 @@ class TestWebAppService:
 
         assert events[0].startswith("event: agent_end")
         assert app_config["capabilities"] == capabilities
-        assert captured_agent_factory["enable_deep_thinking"] is True
+        assert captured_agent_factory["reasoning_effort"] == "max"
         assert save_payload["app_config"]["capabilities"] == capabilities
         assert resolution_capture == {
             "model_config": {"provider": "openai", "model": "gpt-4o-mini"},

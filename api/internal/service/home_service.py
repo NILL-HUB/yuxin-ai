@@ -106,7 +106,7 @@ class HomeService(BaseService):
                 task_complexity="simple",
                 budget_level="normal",
                 balance_credits=1,
-                deep_thinking_requested=False,
+                reasoning_effort="low",
             )
             billing_event = BillingUsageAggregator(
                 task_id=user_id

@@ -7,18 +7,19 @@ from internal.entity.orchestrator_entity import (
 from internal.service.model_assignment_policy_service import ModelAssignmentPolicy
 
 
-def _decision(execution_mode, complexity="simple", risk=RoutingRiskLevel.SAFE.value, tier="cheap"):
+def _decision(execution_mode, complexity="simple", risk=RoutingRiskLevel.SAFE.value, tier="cheap", effort="medium"):
     return RoutingDecision(
         intent="test",
         complexity=complexity,
         execution_mode=execution_mode,
         recommended_model_tier=tier,
         risk_level=risk,
+        reasoning_effort=effort,
     )
 
 
 def test_assign_should_force_strong_for_deep_thinking_mode():
-    decision = _decision(ExecutionMode.DEEP_THINKING.value, tier="cheap")
+    decision = _decision(ExecutionMode.SINGLE_AGENT.value, tier="cheap", effort="high")
 
     assert ModelAssignmentPolicy().assign(decision) == "strong"
 
@@ -59,7 +60,7 @@ def test_assign_should_use_cheap_for_simple_direct_answer():
 
 def test_assign_should_upgrade_to_strong_when_context_enables_deep_thinking():
     decision = _decision(ExecutionMode.SINGLE_AGENT.value, complexity="simple", tier="cheap")
-    ctx = RequestContext(query="q", enable_deep_thinking=True)
+    ctx = RequestContext(query="q", reasoning_effort="high")
 
     assert ModelAssignmentPolicy().assign(decision, ctx) == "strong"
 

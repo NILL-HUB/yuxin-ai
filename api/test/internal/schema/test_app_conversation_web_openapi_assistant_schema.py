@@ -41,8 +41,11 @@ MULTIMODAL_ARTIFACT_THOUGHT_ID = UUID("ff1e16f0-2c22-426b-b3c4-fa11435f4a02")
 
 
 def _validate_form(form_request, form_cls, *, data=None, json=None, content_type=None):
+    from werkzeug.datastructures import MultiDict
+
     with form_request(data=data, json=json, content_type=content_type):
-        form = form_cls(formdata=build_formdata(), meta={"csrf": False})
+        formdata = MultiDict(data) if data is not None else build_formdata()
+        form = form_cls(formdata=formdata, meta={"csrf": False})
         return form.validate(), form
 
 
@@ -350,9 +353,9 @@ def test_conversation_schema_should_validate_and_dump(form_request):
     assert payload["artifacts"] == []
     assert payload["total_token_count"] == 10
 
-    ok, form = _validate_form(form_request, UpdateConversationNameReq, data={"name": "n" * 100})
+    ok, form = _validate_form(form_request, UpdateConversationNameReq, data={"name": "n" * 255})
     assert ok, form.errors
-    ok, form = _validate_form(form_request, UpdateConversationNameReq, data={"name": "n" * 101})
+    ok, form = _validate_form(form_request, UpdateConversationNameReq, data={"name": "n" * 256})
     assert not ok
     assert "name" in form.errors
 
@@ -564,10 +567,10 @@ def test_web_app_chat_req_should_validate_image_url_length_and_format(form_reque
     ok, form = _validate_form(
         form_request,
         WebAppChatReq,
-        data={"query": "hello", "confirm_deep_thinking": "true"},
+        data={"query": "hello", "reasoning_effort": "high"},
     )
     assert ok, form.errors
-    assert form.confirm_deep_thinking.data is True
+    assert form.reasoning_effort.data == "high"
 
     ok, form = _validate_form(
         form_request,
@@ -593,11 +596,11 @@ def test_web_app_chat_req_validate_image_urls_should_ignore_non_list_input(form_
         assert form.validate_image_urls(form.image_urls) == []
 
 
-def test_assistant_agent_chat_should_accept_confirm_deep_thinking(form_request):
+def test_assistant_agent_chat_should_accept_reasoning_effort(form_request):
     ok, form = _validate_form(
         form_request,
         AssistantAgentChat,
-        data={"query": "hello", "confirm_deep_thinking": "true"},
+        data={"query": "hello", "reasoning_effort": "high"},
     )
     assert ok, form.errors
-    assert form.confirm_deep_thinking.data is True
+    assert form.reasoning_effort.data == "high"

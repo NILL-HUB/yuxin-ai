@@ -37,6 +37,16 @@ from ..core.language_model.entities.model_entity import ModelFeature
 
 logger = logging.getLogger(__name__)
 
+def _runtime_db_for_tool_policy():
+    """取进程级数据库实例供工具策略解析（classmethod 无 self.db）。"""
+    try:
+        from internal.extension.database_extension import db as _db
+
+        return _db
+    except Exception:
+        return None
+
+
 # 已绑定技能正文注入 system prompt 的长度预算（防多技能绑定把每轮固定成本推高）：
 # 单技能正文与总附录各自封顶，超出按「头 70% + 尾 30%」截断并注明原始长度。
 SKILL_APPENDIX_MAX_CHARS_PER_SKILL = 4000
@@ -782,17 +792,22 @@ class AppRuntimeService(BaseService):
         account: Account,
         draft_app_config: dict[str, Any],
         tools: list[Any],
-        enable_deep_thinking: bool = False,
+        reasoning_effort: str = "medium",
         flask_app: Any | None = None,
         language_model_service: Any | None = None,
         invoke_from: InvokeFrom = InvokeFrom.DEBUGGER.value,
     ) -> FunctionCallAgent | ReACTAgent | DeepThinkingAgent:
         """根据运行时配置创建Agent实例
 
-        enable_deep_thinking=True 时选择 DeepThinkingAgent，
-        否则按模型能力选择 FunctionCallAgent 或 ReACTAgent。
+        reasoning_effort 控制思考强度（none/low/medium/high/max）；仅最高档 max
+        启用 DeepThinkingAgent（结构化长文/规划执行器），其余档按模型能力选择
+        FunctionCallAgent 或 ReACTAgent。
         """
-        if enable_deep_thinking:
+        # 思考强度按模型能力注入请求参数（唯一权威入口，见 language_model_service）
+        from internal.service.language_model_service import apply_reasoning_effort
+
+        apply_reasoning_effort(llm, reasoning_effort)
+        if reasoning_effort == "max":
             agent_class = DeepThinkingAgent
         else:
             agent_class = FunctionCallAgent if ModelFeature.TOOL_CALL.value in (getattr(llm, "features", None) or []) else ReACTAgent
@@ -831,8 +846,10 @@ class AppRuntimeService(BaseService):
                 invoke_from=invoke_from,
                 preset_prompt=preset_prompt,
                 enable_long_term_memory=(draft_app_config.get("long_term_memory") or {}).get("enable", False),
-                enable_deep_thinking=enable_deep_thinking,
-                tool_policy=resolve_tool_policy(self.db),
+                reasoning_effort=reasoning_effort,
+                tool_policy=resolve_tool_policy(
+                    _runtime_db_for_tool_policy()
+                ),
                 runtime_flask_app=flask_app,
                 language_model_service=language_model_service,
                 tools=tools,
@@ -853,7 +870,7 @@ class AppRuntimeService(BaseService):
         conversation_id: str = "",
         message_id: str = "",
         agent_thoughts: dict[str, Any] | None = None,
-        enable_deep_thinking: bool = False,
+        reasoning_effort: str = "medium",
         flask_app: Any | None = None,
         user_memory: str = "",
     ) -> Generator[str, None, None]:
@@ -864,7 +881,7 @@ class AppRuntimeService(BaseService):
             account,
             draft_app_config,
             tools,
-            enable_deep_thinking,
+            reasoning_effort,
             flask_app=flask_app,
             language_model_service=self.language_model_service,
         )
@@ -930,7 +947,7 @@ class AppRuntimeService(BaseService):
         conversation_id: str = "",
         message_id: str = "",
         agent_thoughts: dict[str, Any] | None = None,
-        enable_deep_thinking: bool = False,
+        reasoning_effort: str = "medium",
         flask_app: Any | None = None,
         user_memory: str = "",
     ) -> AsyncGenerator[str, None]:
@@ -951,7 +968,7 @@ class AppRuntimeService(BaseService):
             account,
             draft_app_config,
             tools,
-            enable_deep_thinking,
+            reasoning_effort,
             flask_app=flask_app,
             language_model_service=self.language_model_service,
         )

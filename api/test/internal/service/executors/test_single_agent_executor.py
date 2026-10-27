@@ -182,11 +182,11 @@ class TestSingleAgentExecutor:
         with manager.patcher_agent, manager.patcher_coord as mock_coord_cls:
             mock_coord_cls.return_value = manager.coordinator
             events = _run_execute(
-                executor, execution_mode=ExecutionMode.DEEP_THINKING.value
+                executor, execution_mode=ExecutionMode.SINGLE_AGENT.value
             )
 
         plan_arg = manager.coordinator.execute.call_args.args[0]
-        assert plan_arg.execution_mode == ExecutionMode.DEEP_THINKING.value
+        assert plan_arg.execution_mode == ExecutionMode.SINGLE_AGENT.value
 
         thoughts = [
             e for e in events

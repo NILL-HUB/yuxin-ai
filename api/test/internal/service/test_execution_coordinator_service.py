@@ -107,17 +107,17 @@ def test_execution_coordinator_should_run_serial_tasks_by_order():
     assert executor.calls == ["task-1", "task-2"]
 
 
-def test_execution_coordinator_should_run_deep_thinking_with_stage_warnings():
+def test_execution_coordinator_should_run_sequential_tasks_without_stage_warnings():
     executor = FakeExecutor()
     coordinator = ExecutionCoordinatorService(executor=executor)
     plan = _plan(
-        "deep_thinking", [_item("research"), _item("analysis", order=1)]
+        "multi_agent_sequential", [_item("research"), _item("analysis", order=1)]
     )
 
     results = coordinator.execute(plan)
 
     assert executor.calls == ["research", "analysis"]
-    assert results[0].warnings == ["deep_thinking_stage:research"]
+    assert results[0].warnings == []
 
 
 def test_execution_coordinator_should_isolate_single_agent_failure():

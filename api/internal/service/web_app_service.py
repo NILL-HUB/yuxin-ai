@@ -291,14 +291,14 @@ class WebAppService(BaseService):
             governance_gate=getattr(self.app_runtime_service, 'runtime_tool_governance_gate', None),
         )
 
-        # 9.复用运行时Agent工厂，确保已发布WebApp与调试态应用共用深度思考链路
+        # 9.复用运行时Agent工厂，确保已发布WebApp与调试态应用共用推理强度与执行器选择
         runtime_flask_app = current_app._get_current_object()
         agent = AppRuntimeService.create_runtime_agent(
             llm=llm,
             account=account,
             draft_app_config=app_config,
             tools=tools,
-            enable_deep_thinking=bool(req.confirm_deep_thinking.data),
+            reasoning_effort=str(req.reasoning_effort.data or "") or "medium",
             flask_app=runtime_flask_app,
             invoke_from=InvokeFrom.WEB_APP.value,
         )

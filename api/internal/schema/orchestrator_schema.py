@@ -10,7 +10,7 @@ class RoutingDecisionResp(Schema):
     needs_tools = fields.Boolean(dump_default=False)
     needs_agent = fields.Boolean(dump_default=False)
     needs_multi_agent = fields.Boolean(dump_default=False)
-    needs_deep_thinking = fields.Boolean(dump_default=False)
+    reasoning_effort = fields.String(dump_default="medium")
     recommended_model_tier = fields.String(dump_default="1")
     risk_level = fields.String(dump_default="safe")
     reason = fields.String(dump_default="")

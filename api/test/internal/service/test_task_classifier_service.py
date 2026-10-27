@@ -43,11 +43,11 @@ class TestTaskClassifierHighRiskIntercept:
 
 class TestTaskClassifierLLMDriven:
     @patch.object(LLMActivityProbe, "invoke_structured_with_probe")
-    def test_llm_deep_thinking_should_route_to_deep_thinking(self, mock_probe):
+    def test_llm_high_effort_should_route_to_agent_with_tools(self, mock_probe):
         mock_probe.return_value = TaskClassificationResult(
             intent="deep_thinking_task",
-            execution_mode="DEEP_THINKING",
-            needs_deep_thinking=True,
+            execution_mode="SINGLE_AGENT_WITH_TOOLS",
+            reasoning_effort="high",
             needs_tools=True,
             confidence=0.9,
             reason="需要多步推理与可行性评估",
@@ -55,8 +55,8 @@ class TestTaskClassifierLLMDriven:
         service = _build_service()
         decision = service.classify("评估迁移到 gRPC 的利弊并给出迁移计划")
         assert decision.intent == "deep_thinking_task"
-        assert decision.execution_mode == ExecutionMode.DEEP_THINKING.value
-        assert decision.needs_deep_thinking is True
+        assert decision.execution_mode == ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value
+        assert decision.reasoning_effort == "high"
         assert decision.complexity == "complex"
         assert decision.recommended_model_tier == "3"
 
@@ -109,20 +109,20 @@ class TestTaskClassifierLLMDriven:
         assert decision.recommended_model_tier == "1"
 
     @patch.object(LLMActivityProbe, "invoke_structured_with_probe")
-    def test_llm_needs_deep_thinking_flag_overrides_intent(self, mock_probe):
+    def test_llm_high_effort_overrides_intent(self, mock_probe):
         mock_probe.return_value = TaskClassificationResult(
             intent="tool_task",
             execution_mode="SINGLE_AGENT_WITH_TOOLS",
-            needs_deep_thinking=True,
+            reasoning_effort="high",
             needs_tools=True,
             confidence=0.7,
         )
-        # query 不含工具/agent 关键词，确保走 LLM 路径验证 needs_deep_thinking 覆盖逻辑
+        # query 不含工具/agent 关键词，确保走 LLM 路径验证 reasoning_effort 覆盖逻辑
         service = _build_service()
         decision = service.classify("评估迁移到 gRPC 的利弊并给出迁移计划")
         assert decision.intent == "deep_thinking_task"
-        assert decision.execution_mode == ExecutionMode.DEEP_THINKING.value
-        assert decision.needs_deep_thinking is True
+        assert decision.execution_mode == ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value
+        assert decision.reasoning_effort == "high"
 
     @patch.object(LLMActivityProbe, "invoke_structured_with_probe")
     def test_llm_invalid_intent_falls_back_to_general_qa(self, mock_probe):
@@ -186,8 +186,8 @@ class TestTaskClassifierConfidenceGate:
     def test_low_confidence_should_fall_back_to_keyword_decision(self, mock_probe, _threshold):
         mock_probe.return_value = TaskClassificationResult(
             intent="deep_thinking_task",
-            execution_mode="DEEP_THINKING",
-            needs_deep_thinking=True,
+            execution_mode="SINGLE_AGENT_WITH_TOOLS",
+            reasoning_effort="high",
             confidence=0.2,
             reason="不太确定",
         )
@@ -202,8 +202,8 @@ class TestTaskClassifierConfidenceGate:
     def test_confidence_equal_to_threshold_should_use_llm_result(self, mock_probe, _threshold):
         mock_probe.return_value = TaskClassificationResult(
             intent="deep_thinking_task",
-            execution_mode="DEEP_THINKING",
-            needs_deep_thinking=True,
+            execution_mode="SINGLE_AGENT_WITH_TOOLS",
+            reasoning_effort="high",
             confidence=0.6,
             reason="刚好达标",
         )
@@ -217,8 +217,8 @@ class TestTaskClassifierConfidenceGate:
         """默认阈值 0.0 时门控不生效，行为与改造前一致。"""
         mock_probe.return_value = TaskClassificationResult(
             intent="deep_thinking_task",
-            execution_mode="DEEP_THINKING",
-            needs_deep_thinking=True,
+            execution_mode="SINGLE_AGENT_WITH_TOOLS",
+            reasoning_effort="high",
             confidence=0.05,
         )
         service = _build_service()
@@ -323,8 +323,8 @@ class TestTaskClassifierKeywordFirst:
         """关键词未命中明确意图（general_qa）时走 LLM 兜底。"""
         mock_probe.return_value = TaskClassificationResult(
             intent="deep_thinking_task",
-            execution_mode="DEEP_THINKING",
-            needs_deep_thinking=True,
+            execution_mode="SINGLE_AGENT_WITH_TOOLS",
+            reasoning_effort="high",
             confidence=0.85,
             reason="需要深度分析",
         )

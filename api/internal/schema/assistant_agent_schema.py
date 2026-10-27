@@ -12,7 +12,7 @@ from .schema import ListField
 
 class AssistantAgentChat(Form):
     """辅助Agent会话请求结构体"""
-    confirm_deep_thinking = BooleanField("confirm_deep_thinking", default=False)
+    reasoning_effort = StringField("reasoning_effort", default="", validators=[Optional()])
     image_urls = ListField("image_urls", default=[])
     conversation_id = StringField("conversation_id", default="", validators=[Optional()])
     # 会话级设备绑定（桌面设备 device_id）：

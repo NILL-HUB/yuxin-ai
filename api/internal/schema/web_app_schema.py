@@ -34,7 +34,7 @@ class GetWebAppResp(Schema):
 
 class WebAppChatReq(Form):
     """WebApp对话请求结构体"""
-    confirm_deep_thinking = BooleanField("confirm_deep_thinking", default=False)
+    reasoning_effort = StringField("reasoning_effort", default="", validators=[Optional()])
     conversation_id = StringField("conversation_id", default="", validators=[
         Optional(),
         UUID(message="会话id格式必须为uuid")

@@ -7,18 +7,8 @@ def _selector():
 
 
 def test_high_risk_should_always_select_reject_or_confirm():
-    mode = _selector().select(risk_level=RoutingRiskLevel.HIGH.value, needs_deep_thinking=True)
+    mode = _selector().select(risk_level=RoutingRiskLevel.HIGH.value)
     assert mode == ExecutionMode.REJECT_OR_CONFIRM.value
-
-
-def test_deep_thinking_keyword_should_select_deep_thinking():
-    mode = _selector().select(needs_deep_thinking=True)
-    assert mode == ExecutionMode.DEEP_THINKING.value
-
-
-def test_deep_thinking_requested_flag_should_select_deep_thinking():
-    mode = _selector().select(deep_thinking_requested=True)
-    assert mode == ExecutionMode.DEEP_THINKING.value
 
 
 def test_multi_agent_with_multiple_pools_should_select_parallel():
@@ -56,19 +46,10 @@ def test_default_should_return_preliminary_mode():
     assert mode == ExecutionMode.DIRECT_ANSWER.value
 
 
-def test_priority_high_risk_overrides_deep_thinking():
+def test_priority_high_risk_overrides_multi_agent():
     mode = _selector().select(
         risk_level=RoutingRiskLevel.HIGH.value,
-        needs_deep_thinking=True,
-        deep_thinking_requested=True,
-    )
-    assert mode == ExecutionMode.REJECT_OR_CONFIRM.value
-
-
-def test_priority_deep_thinking_overrides_multi_agent():
-    mode = _selector().select(
-        needs_deep_thinking=True,
         needs_multi_agent=True,
         available_pool_count=5,
     )
-    assert mode == ExecutionMode.DEEP_THINKING.value
+    assert mode == ExecutionMode.REJECT_OR_CONFIRM.value

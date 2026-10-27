@@ -254,11 +254,16 @@ prompts:
       - 记忆按敏感度分级：普通记忆不需要任何确认；仅机密记忆（身份证/手机号/银行卡/密码/
         验证码/密钥）需用户确认后读取（由执行侧承接）。
 
+      # 推理强度（reasoning_effort）
+      - none：不思考直接回答；low：简单工具/归纳；medium：常规多步；
+        high：分析/对比/方案；max：长文/结构化交付/复杂规划。按难度与成本权衡，不要一律给 max。
+
       # 硬约束
       1. execution_mode 必须是枚举值之一
-      2. direct_answer 模式下 agents 必须为空
-      3. agent 数量 ≤ {max_agents}
-      4. model_tier 必须是 1/2/3 之一
+      2. reasoning_effort 必须是 none/low/medium/high/max 之一
+      3. direct_answer 模式下 agents 必须为空
+      4. agent 数量 ≤ {max_agents}
+      5. model_tier 必须是 1/2/3 之一
 
       严格按 schema 输出。
 
@@ -382,33 +387,40 @@ prompts:
       - medium：单一领域的中等问题、需调用工具、需垂直 Agent
       - simple：直接问答、闲聊、事实查询
 
+      ## 推理强度（reasoning_effort，替代布尔"深度思考"开关）
+      - none：不思考，直接回答（闲聊、事实查询、格式转换、翻译）
+      - low：轻量推理（单步工具调用、简单归纳）
+      - medium：常规推理（多步工具、领域问答）
+      - high：高强度推理（分析、对比、方案设计）
+      - max：最高强度（长文/结构化交付、复杂规划）
+
       ## few-shot 示例
       查询："帮我调研一下主流大模型的架构对比，并给出选型建议"
-      输出：intent=deep_thinking_task, complexity=complex, needs_deep_thinking=true, needs_tools=false, confidence=0.95, reason="调研+架构对比+选型建议需要深度分析"
+      输出：intent=deep_thinking_task, complexity=complex, reasoning_effort=high, needs_tools=false, confidence=0.95, reason="调研+架构对比+选型建议需要高强度推理"
 
       查询："查一下北京今天的天气"
-      输出：intent=tool_task, complexity=simple, needs_tools=true, needs_deep_thinking=false, confidence=0.98, reason="需要调用天气工具"
+      输出：intent=tool_task, complexity=simple, reasoning_effort=low, needs_tools=true, confidence=0.98, reason="需要调用天气工具"
 
       查询："现在几点了？"
-      输出：intent=tool_task, complexity=simple, needs_tools=true, needs_deep_thinking=false, confidence=0.98, reason="需要调用时间工具获取当前时间"
+      输出：intent=tool_task, complexity=simple, reasoning_effort=none, needs_tools=true, confidence=0.98, reason="只需读取时间工具结果"
 
       查询："今天星期几？"
-      输出：intent=tool_task, complexity=simple, needs_tools=true, needs_deep_thinking=false, confidence=0.97, reason="需要调用时间工具获取日期信息"
+      输出：intent=tool_task, complexity=simple, reasoning_effort=none, needs_tools=true, confidence=0.97, reason="只需读取日期工具结果"
 
       查询："让法务Agent审查这份合同"
-      输出：intent=vertical_agent_task, complexity=medium, needs_tools=true, needs_deep_thinking=false, confidence=0.95, reason="明确委托法务 Agent"
+      输出：intent=vertical_agent_task, complexity=medium, reasoning_effort=medium, needs_tools=true, confidence=0.95, reason="明确委托法务 Agent"
 
       查询："分别从财务和运营两个角度分析这次并购"
-      输出：intent=multi_agent_task, complexity=complex, needs_multi_agent=true, needs_deep_thinking=false, confidence=0.9, reason="分别+两个角度+分析需要多 Agent 协作"
+      输出：intent=multi_agent_task, complexity=complex, reasoning_effort=high, needs_multi_agent=true, confidence=0.9, reason="分别+两个角度+分析需要多 Agent 协作"
 
       查询："你好，介绍一下你自己"
-      输出：intent=general_qa, complexity=simple, needs_tools=false, needs_deep_thinking=false, confidence=0.99, reason="闲聊型问答"
+      输出：intent=general_qa, complexity=simple, reasoning_effort=none, needs_tools=false, confidence=0.99, reason="闲聊型问答"
 
       ## 输出要求
       - intent：上述 5 个类别之一（必须严格匹配枚举值）
-      - execution_mode：DEEP_THINKING / SINGLE_AGENT_WITH_TOOLS / MULTI_AGENT_PARALLEL / DIRECT_ANSWER
+      - execution_mode：SINGLE_AGENT_WITH_TOOLS / MULTI_AGENT_PARALLEL / DIRECT_ANSWER
       - complexity：complex / medium / simple
-      - needs_deep_thinking：是否需要深度思考
+      - reasoning_effort：none / low / medium / high / max（按任务难度与成本权衡，不要一律给 max）
       - needs_multi_agent：是否需要多智能体协作
       - needs_tools：是否需要调用工具
       - confidence：0 到 1 之间的分类置信度

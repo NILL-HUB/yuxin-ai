@@ -466,7 +466,7 @@ def register_routes(quart_app):
             query=_field(query),
             conversation_id=_field(str(payload.get("conversation_id") or "")),
             image_urls=_field(payload.get("image_urls") or []),
-            confirm_deep_thinking=_field(bool(payload.get("confirm_deep_thinking", False))),
+            reasoning_effort=_field(str(payload.get("reasoning_effort") or "")),
         )
         response = await _to_thread(
             _get_service(AppDebugService).debug_chat, app_id, req, account
@@ -559,7 +559,7 @@ def register_routes(quart_app):
             query=_field(query),
             conversation_id=_field(str(payload.get("conversation_id") or "")),
             image_urls=_field(payload.get("image_urls") or []),
-            confirm_deep_thinking=_field(bool(payload.get("confirm_deep_thinking", False))),
+            reasoning_effort=_field(str(payload.get("reasoning_effort") or "")),
         )
         response = await _to_thread(
             _get_service(AppDebugService).debug_chat,
@@ -625,7 +625,7 @@ def register_routes(quart_app):
             query=_field(query),
             conversation_id=_field(str(payload.get("conversation_id") or "")),
             image_urls=_field(payload.get("image_urls") or []),
-            confirm_deep_thinking=_field(bool(payload.get("confirm_deep_thinking", False))),
+            reasoning_effort=_field(str(payload.get("reasoning_effort") or "")),
         )
         response = await _to_thread(
             _get_service(WebAppService).web_app_chat, token, req, account

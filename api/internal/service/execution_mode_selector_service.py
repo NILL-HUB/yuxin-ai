@@ -2,12 +2,16 @@ from internal.entity.orchestrator_entity import ExecutionMode, RoutingRiskLevel
 
 
 class ExecutionModeSelectorService:
+    """执行形态选择：只按风险、多 Agent 与工具需求决定，不承担思考强度决策。
+
+    思考强度由指挥官输出的 reasoning_effort 独立控制（写入 RoutingDecision），
+    不再通过 execution_mode 表达。
+    """
+
     def select(
         self,
         *,
         risk_level: str = RoutingRiskLevel.SAFE.value,
-        needs_deep_thinking: bool = False,
-        deep_thinking_requested: bool = False,
         needs_multi_agent: bool = False,
         needs_tools: bool = False,
         needs_agent: bool = False,
@@ -17,8 +21,6 @@ class ExecutionModeSelectorService:
     ) -> str:
         if risk_level == RoutingRiskLevel.HIGH.value:
             return ExecutionMode.REJECT_OR_CONFIRM.value
-        if needs_deep_thinking or deep_thinking_requested:
-            return ExecutionMode.DEEP_THINKING.value
         if needs_multi_agent:
             if available_pool_count > 1:
                 return ExecutionMode.MULTI_AGENT_PARALLEL.value

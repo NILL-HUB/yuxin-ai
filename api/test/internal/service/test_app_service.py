@@ -816,14 +816,14 @@ class TestAppService:
             account=account,
             draft_app_config=draft_app_config,
             tools=["tool-a"],
-            enable_deep_thinking=True,
+            reasoning_effort="max",
             flask_app="flask-app",
             invoke_from=InvokeFrom.WEB_APP.value,
         )
 
         assert isinstance(agent, _FakeDeepThinkingAgent)
         assert capture["llm"] is llm
-        assert capture["agent_config"].enable_deep_thinking is True
+        assert capture["agent_config"].reasoning_effort == "max"
         assert capture["agent_config"].runtime_flask_app == "flask-app"
         assert capture["agent_config"].invoke_from == InvokeFrom.WEB_APP.value
         assert capture["agent_config"].tools == ["tool-a"]
@@ -868,7 +868,7 @@ class TestAppService:
             account=account,
             draft_app_config=draft_app_config,
             tools=["tool-a"],
-            enable_deep_thinking=True,
+            reasoning_effort="max",
             flask_app="flask-app",
             invoke_from=InvokeFrom.WEB_APP.value,
         )
@@ -918,7 +918,7 @@ class TestAppService:
             account=account,
             draft_app_config=draft_app_config,
             tools=["tool-a"],
-            enable_deep_thinking=True,
+            reasoning_effort="max",
             flask_app="flask-app",
             invoke_from=InvokeFrom.WEB_APP.value,
         )
@@ -968,7 +968,7 @@ class TestAppService:
                 _FakeTool("mcp__12306-mcp__query_train_info_by_station", "按车站查询列车信息"),
                 _FakeTool("dataset_retrieval", "知识库检索"),
             ],
-            enable_deep_thinking=True,
+            reasoning_effort="max",
             flask_app="flask-app",
             invoke_from=InvokeFrom.WEB_APP.value,
         )
@@ -1783,7 +1783,7 @@ class TestAppService:
             query=SimpleNamespace(data="你好"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         draft_config = {
             "model_config": {"provider": "openai", "model": "gpt-4o-mini"},
@@ -1903,7 +1903,7 @@ class TestAppService:
             query=SimpleNamespace(data="帮我写周报"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         draft_config = {
             "model_config": {"provider": "openai", "model": "gpt-4o-mini"},
@@ -1959,7 +1959,7 @@ class TestAppService:
             query=SimpleNamespace(data="你好"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         draft_config = {
             "model_config": {"provider": "openai", "model": "gpt-4o-mini"},
@@ -2073,7 +2073,7 @@ class TestAppService:
             query=SimpleNamespace(data="你好"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         draft_config = {
             "model_config": {"provider": "openai", "model": "gpt-4o-mini"},
@@ -2163,7 +2163,7 @@ class TestAppService:
             query=SimpleNamespace(data="请分析图片"),
             image_urls=SimpleNamespace(data=["https://a.com/1.png"]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=True),
+            reasoning_effort=SimpleNamespace(data="max"),
         )
         draft_config = {
             "model_config": {"provider": "openai", "model": "gpt-4o-mini"},
@@ -2222,7 +2222,7 @@ class TestAppService:
         }
         assert draft_config["capabilities"] == capabilities
         assert stream_capture["llm"] is llm
-        assert stream_capture["enable_deep_thinking"] is True
+        assert stream_capture["reasoning_effort"] == "max"
         assert save_calls[0]["app_config"]["capabilities"] == capabilities
 
     def test_stop_debug_chat_should_validate_app_then_set_stop_flag(self, monkeypatch):

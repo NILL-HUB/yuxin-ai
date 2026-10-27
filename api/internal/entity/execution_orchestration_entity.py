@@ -21,6 +21,8 @@ class TaskPlanItem:
     complexity: str = "simple"
     balance_credits: float = 0.0
     risk_level: str = "safe"
+    # 子任务推理强度（none/low/medium/high/max；空=继承 TaskPlan 的档位）
+    reasoning_effort: str = ""
     agent_id: str = ""
     # 执行侧解析出的 Agent 显示名（用于任务卡；为空时回退 title）
     agent_name: str = ""
@@ -45,6 +47,7 @@ class TaskPlanItem:
             complexity=_text(data.get("complexity")) or "simple",
             balance_credits=_non_negative_float(data.get("balance_credits")),
             risk_level=_risk_level(data.get("risk_level")),
+            reasoning_effort=_reasoning_effort(data.get("reasoning_effort")),
             agent_id=_text(data.get("agent_id")),
             tools=_unique_text_list(data.get("tools")),
             timeout_seconds=_non_negative_float(data.get("timeout_seconds")),
@@ -59,6 +62,7 @@ class TaskPlanItem:
             "agent_pool": self.agent_pool,
             "execution_order": self.execution_order,
             "risk_level": self.risk_level,
+            "reasoning_effort": self.reasoning_effort,
             "timeout_seconds": self.timeout_seconds,
             "retry_count": self.retry_count,
             "retry_interval": self.retry_interval,
@@ -72,11 +76,14 @@ class TaskPlan:
     execution_mode: str = "direct_answer"
     reason: str = ""
     aggregation_strategy: str = "concat"
+    # 计划级推理强度（子任务未指定时继承）
+    reasoning_effort: str = "medium"
 
     def to_summary(self) -> dict:
         return {
             "execution_mode": self.execution_mode,
             "reason": self.reason,
+            "reasoning_effort": self.reasoning_effort,
             "task_count": len(self.items),
             "items": [item.to_summary() for item in self.items],
         }
@@ -166,6 +173,15 @@ def _non_negative_float(value: Any) -> float:
         return max(float(value), 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+REASONING_EFFORTS = ("none", "low", "medium", "high", "max")
+
+
+def _reasoning_effort(value: Any) -> str:
+    """子任务推理强度：非法/缺失一律回退空串（=继承计划级档位）。"""
+    text = _text(value).lower()
+    return text if text in REASONING_EFFORTS else ""
 
 
 def _confidence(value: Any) -> float:

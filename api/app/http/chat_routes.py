@@ -51,7 +51,7 @@ def register_routes(quart_app):
         long_term_memory = str(payload.get("long_term_memory") or "")
         conversation_id = str(payload.get("conversation_id") or "")
         message_id = str(payload.get("message_id") or "")
-        enable_deep_thinking = bool(payload.get("enable_deep_thinking") or False)
+        reasoning_effort = str(payload.get("reasoning_effort") or "").strip().lower() or "medium"
 
         # 鉴权：Bearer token 必须有效（用户 JWT sub 与 account_id 一致，或管理员 JWT）
         _, err = await _resolve_account(str(account_id))
@@ -82,7 +82,7 @@ def register_routes(quart_app):
                     long_term_memory=long_term_memory,
                     conversation_id=conversation_id,
                     message_id=message_id,
-                    enable_deep_thinking=enable_deep_thinking,
+                    reasoning_effort=reasoning_effort,
                     flask_app=flask_app,
                 ):
                     yield frame.encode("utf-8")

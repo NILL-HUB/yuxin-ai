@@ -30,6 +30,7 @@ from internal.entity.conductor_entity import (
     MAX_AGENTS_PER_PLAN,
 )
 from internal.entity.execution_orchestration_entity import TaskPlan, TaskPlanItem
+from internal.entity.orchestrator_entity import normalize_reasoning_effort
 from internal.service.language_model_service import LanguageModelService
 from internal.service.prompt_sync_service import PromptSyncService
 from internal.service.cost_policy_service import CostPolicyService
@@ -61,6 +62,13 @@ class ConductorAgentTaskModel(BaseModel):
     required_capabilities: list[str] = Field(
         default_factory=list,
         description="所需能力标签，如 coding/translation/data_analysis",
+    )
+    reasoning_effort: str = Field(
+        default="",
+        description=(
+            "可选：该子任务的推理强度 none|low|medium|high|max。"
+            "留空表示继承整体档位；只在子任务明显比整体更轻/更重时填写。"
+        ),
     )
     required_model_capabilities: list[str] = Field(
         default_factory=list,
@@ -150,6 +158,14 @@ class ConductorPlanModel(BaseModel):
     estimated_cost_tier: str = Field(
         default="low",
         description="预估成本档位：low | medium | high",
+    )
+    reasoning_effort: str = Field(
+        default="medium",
+        description=(
+            "整体推理强度：none（不思考，直接回答/格式转换）| low（单步工具/简单归纳）| "
+            "medium（常规多步工具/领域问答）| high（分析/对比/方案设计）| "
+            "max（长文/结构化交付/复杂规划）。按任务难度与成本权衡选择，不要一律给 max。"
+        ),
     )
 
 
@@ -481,6 +497,7 @@ class ConductorService:
                 depends_on=list(agent.depends_on),
                 execution_order=index,
                 risk_level=agent.risk_level,
+                reasoning_effort=normalize_reasoning_effort(agent.reasoning_effort, default=""),
                 agent_id=agent.agent_id or agent.task_id,
                 retry_count=agent.retry_count,
                 retry_interval=agent.retry_interval,
@@ -493,6 +510,7 @@ class ConductorService:
             execution_mode=execution_mode,
             reason=plan.reason,
             aggregation_strategy=plan.aggregation_strategy,
+            reasoning_effort=normalize_reasoning_effort(plan.reasoning_effort),
         )
 
     # ── LLM 调用 ───────────────────────────────────────────────
@@ -622,6 +640,7 @@ class ConductorService:
                 model_id_hint=str(a.model_id_hint or "").strip() or None,
                 depends_on=list(a.depends_on),
                 risk_level=a.risk_level,
+                reasoning_effort=normalize_reasoning_effort(a.reasoning_effort, default=""),
                 expected_output=a.expected_output,
                 retry_count=a.retry_count,
                 retry_interval=a.retry_interval,
@@ -641,6 +660,7 @@ class ConductorService:
             reject_reason=model.reject_reason,
             risk_level=model.risk_level,
             estimated_cost_tier=model.estimated_cost_tier,
+            reasoning_effort=normalize_reasoning_effort(model.reasoning_effort),
         )
 
     @staticmethod
@@ -795,7 +815,7 @@ class ConductorService:
             "needs_tools": needs_agent and bool(plan.agents),
             "needs_agent": needs_agent,
             "needs_multi_agent": is_multi_agent,
-            "needs_deep_thinking": False,
+            "reasoning_effort": normalize_reasoning_effort(plan.reasoning_effort),
             "recommended_model_tier": recommended_tier,
             "risk_level": plan.risk_level,
             "reason": plan.reason,
@@ -817,7 +837,6 @@ class ConductorService:
         budget_level: str = "normal",
         balance_credits: float = float("inf"),
         image_url_count: int = 0,
-        deep_thinking_requested: bool = False,
     ) -> dict:
         """生成可直接消费的 RoutingDecision（补齐成本策略）。
 
@@ -835,7 +854,6 @@ class ConductorService:
             plan,
             budget_level=budget_level,
             balance_credits=balance_credits,
-            deep_thinking_requested=deep_thinking_requested,
         )
         return decision
 
@@ -845,7 +863,6 @@ class ConductorService:
         *,
         budget_level: str,
         balance_credits: float,
-        deep_thinking_requested: bool,
     ) -> dict:
         if self.cost_policy_service is None:
             return {"allowed": True, "reason": "no_cost_policy_service"}
@@ -853,5 +870,5 @@ class ConductorService:
             task_complexity=plan.complexity,
             budget_level=budget_level,
             balance_credits=balance_credits,
-            deep_thinking_requested=deep_thinking_requested,
+            reasoning_effort=plan.reasoning_effort,
         )

@@ -64,6 +64,8 @@ from .assistant_agent_resolver import (
     try_resolve_assistant_agent_app_id,
 )
 
+from internal.entity.orchestrator_entity import normalize_reasoning_effort
+
 from .base_service import BaseService
 from .app_config_service import AppConfigService
 from .conversation_service import ConversationService
@@ -996,14 +998,14 @@ class AssistantAgentService(BaseService):
         return _repair
 
     def _stream_single_agent(
-        self, req, account, conversation, message, routing_decision, llm, tools, history, should_deep_think,
+        self, req, account, conversation, message, routing_decision, llm, tools, history, reasoning_effort,
         distant_summary="", user_memory_text="", invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
         checkpoint_thread_id: str = "",
         pre_authorized_tools: list[str] | None = None,
         tool_context: dict[str, str] | None = None,
     ):
-        """single_agent / deep_thinking 路径：经 ExecutionCoordinatorService 编排单 Agent。"""
+        """单 Agent 执行路径：经 ExecutionCoordinatorService 编排。"""
         from internal.entity.billing_metering_entity import BillingEventType
         from internal.service.billing_metering_service import BillingUsageAggregator
         from internal.service.billing_reconciliation_service import BillingReconciliationService
@@ -1023,13 +1025,20 @@ class AssistantAgentService(BaseService):
         collected_answer = ""
         executor = None  # 确保初始化，finally 能安全访问
         try:
-            agent_class = A2ADeepThinkingAgent if should_deep_think else FunctionCallAgent
+            # 最高强度档才启用结构化执行器（DeepThinkingAgent），其余档走普通 Agent；
+            # 思考强度本身由 AgentConfig.reasoning_effort 控制，不再作为执行模式。
+            from internal.service.language_model_service import apply_reasoning_effort
+
+            apply_reasoning_effort(llm, reasoning_effort)
+            agent_class = (
+                A2ADeepThinkingAgent if reasoning_effort == "max" else FunctionCallAgent
+            )
             agent_config_kwargs = dict(
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                 preset_prompt=self._build_assistant_system_prompt(routing_decision),
                 enable_long_term_memory=True,
-                enable_deep_thinking=should_deep_think,
+                reasoning_effort=reasoning_effort,
                 runtime_flask_app=current_app._get_current_object(),
                 language_model_service=self.language_model_service,
                 tools=tools,
@@ -1049,9 +1058,9 @@ class AssistantAgentService(BaseService):
                 agent_config_kwargs["checkpoint_thread_id"] = checkpoint_thread_id
             agent_config = AgentConfig(**agent_config_kwargs)
             execution_mode = (
-                ExecutionMode.DEEP_THINKING.value
-                if should_deep_think
-                else (routing_decision.get("execution_mode") if routing_decision else ExecutionMode.SINGLE_AGENT.value)
+                routing_decision.get("execution_mode")
+                if routing_decision
+                else ExecutionMode.SINGLE_AGENT.value
             )
             executor = SingleAgentExecutor(
                 agent_class=agent_class,
@@ -1224,7 +1233,7 @@ class AssistantAgentService(BaseService):
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                 preset_prompt=self._build_assistant_system_prompt(routing_decision),
                 enable_long_term_memory=True,
-                enable_deep_thinking=False,
+                reasoning_effort="medium",
                 runtime_flask_app=current_app._get_current_object(),
                 language_model_service=self.language_model_service,
                 tools=tools,
@@ -2880,23 +2889,20 @@ class AssistantAgentService(BaseService):
                 "needs_tools": True,
                 "needs_agent": True,
                 "needs_multi_agent": False,
-                "needs_deep_thinking": False,
+                "reasoning_effort": "medium",
                 "recommended_model_tier": "2",
                 "risk_level": "medium",
                 "reason": "os_automation_request",
                 "cost_policy": {"allowed": True},
             }
         # 路由统一入口：不再在此直连 conductor.plan()。旧实现（直连 plan +
-        # to_routing_decision_dict）会丢失 tool_subset / 成本策略 / 深度思考增强 /
+        # to_routing_decision_dict）会丢失 tool_subset / 成本策略 /
         # 路由日志，构成与 OrchestratorService 并行的第二套实现（违反"禁止平行机制"）。
         # 现统一交由 OrchestratorService.decide() 产出：其内部在 ENABLE_CONDUCTOR
-        # 开启时调用完整的 conductor.decide()（补齐工具子集、成本策略、深度思考增强与路由日志）。
+        # 开启时调用完整的 conductor.decide()（补齐工具子集、成本策略与路由日志）。
         if routing_decision is None and self.orchestrator_service is not None:
             try:
-                # 深度思考是否启用完全交给入口指挥官（orchestrator/conductor）按请求本身
-                # 的复杂度/意图决策，不再把用户手动开关（confirm_deep_thinking）作为输入——
-                # 用户开了开关可能忘记关，导致简单问题也走深度思考烧钱。指挥官只依据
-                # query 分类（ENABLE_AUTO_DEEP_THINKING 控制自动深度思考判定）。
+                # 推理强度完全交给入口指挥官按任务复杂度/意图决策，调用方不下发提示。
                 # 指挥官/分类器同样走模型池；绑定的模型/Key 失效时也必须自动转移
                 # 并写 admin 观测，而不是让整轮对话在路由阶段就失败。
                 from internal.service.model_failover_context import model_failover_scope
@@ -2914,7 +2920,6 @@ class AssistantAgentService(BaseService):
                         conversation_id=conversation.id,
                         message_id=message.id,
                         image_urls=req.image_urls.data,
-                        enable_deep_thinking=False,
                         invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
                     )
                 routing_log_id = getattr(decision_result, "routing_log_id", None)
@@ -3019,8 +3024,8 @@ class AssistantAgentService(BaseService):
         # 7.构建辅助Agent专用智能体。根据路由决策的 execution_mode 选择执行路径：
         # 深度思考是否启用完全由入口指挥官决策（见上方 decide 调用）：指挥官判定
         # execution_mode=deep_thinking 时自动执行深度思考（用户无需手动开关，避免
-        # 开了不关导致简单问题也烧钱）；confirm_deep_thinking 仅调试入口使用，
-        # 主对话链路不读取该字段。
+        # 开了不关导致简单问题也烧钱）；用户请求里的 reasoning_effort 仅调试入口可显式指定，
+        # 主对话链路由指挥官决定思考强度。
         execution_mode = routing_decision.get("execution_mode") if routing_decision else None
 
         if routing_decision is not None:
@@ -3099,12 +3104,13 @@ class AssistantAgentService(BaseService):
                 )
                 return
 
-        # 深度思考执行判定：仅当指挥官决策 execution_mode=deep_thinking 时启用。
-        # 不再读取用户开关 confirm_deep_thinking（该字段已从 decide 输入移除，
-        # 此处也忽略，用户无法再强制/绕过指挥官决策）。
-        should_deep_think = execution_mode == "deep_thinking"
+        # 推理强度：由指挥官按任务决定（none/low/medium/high/max），缺失时回退 medium。
+        # max 档启用高强度执行器（DeepThinkingAgent），其余档走普通 Agent。
+        reasoning_effort = normalize_reasoning_effort(
+            (routing_decision or {}).get("reasoning_effort"), default="medium"
+        )
 
-        # 统一执行入口：single_agent / single_agent_with_tools / deep_thinking(已确认) /
+        # 统一执行入口：single_agent / single_agent_with_tools / multi_agent /
         # reject_or_confirm / 路由决策缺失，全部经 ExecutionCoordinatorService 编排。
         if routing_decision is None:
             logger.warning("辅助 Agent 路由决策缺失，回退到默认单智能体执行路径")
@@ -3115,6 +3121,7 @@ class AssistantAgentService(BaseService):
                 "needs_tools": bool(tools),
                 "needs_agent": True,
                 "needs_multi_agent": False,
+                "reasoning_effort": "medium",
                 "recommended_model_tier": "2",
                 "risk_level": "safe",
                 "reason": "路由决策缺失，回退到默认单智能体执行",
@@ -3123,7 +3130,7 @@ class AssistantAgentService(BaseService):
 
         try:
             yield from self._stream_single_agent(
-                req, account, conversation, message, routing_decision, llm, tools, history, should_deep_think,
+                req, account, conversation, message, routing_decision, llm, tools, history, reasoning_effort,
                 distant_summary=distant_summary,
                 user_memory_text=user_memory_text,
                 invoke_from=invoke_from,
@@ -3495,7 +3502,7 @@ class AssistantAgentService(BaseService):
                     "needs_tools": decision.get("needs_tools"),
                     "needs_agent": decision.get("needs_agent"),
                     "needs_multi_agent": decision.get("needs_multi_agent"),
-                    "needs_deep_thinking": decision.get("needs_deep_thinking"),
+                    "reasoning_effort": decision.get("reasoning_effort"),
                 },
             )
         except Exception:

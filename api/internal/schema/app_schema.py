@@ -222,7 +222,7 @@ class DebugChatReq(Form):
     query = StringField("query", validators=[
         DataRequired("用户提问query不能为空"),
     ])
-    confirm_deep_thinking = BooleanField("confirm_deep_thinking", default=False)
+    reasoning_effort = StringField("reasoning_effort", default="", validators=[Optional()])
 
     def validate_conversation_id(self, field: StringField) -> None:
         """校验传递的会话id是否是UUID"""

@@ -749,7 +749,7 @@ class RoutingLogService(BaseService):
         "needs_tools",
         "needs_agent",
         "needs_multi_agent",
-        "needs_deep_thinking",
+        "reasoning_effort",
         "reason",
         "status",
         "execution_status",

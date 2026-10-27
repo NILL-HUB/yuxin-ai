@@ -173,7 +173,7 @@ class SmsReplyService:
                         query=_field(f"（来自短信的意见/指示）{text[:500]}"),
                         conversation_id=_field(conversation_id),
                         image_urls=_field([]),
-                        confirm_deep_thinking=_field(False),
+                        reasoning_effort=_field(""),
                         device_id=None,
                     )
                     for _event in service.chat(req, current, invoke_from=InvokeFrom.SMS.value):

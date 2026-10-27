@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from internal.entity.orchestrator_entity import normalize_reasoning_effort
+
 
 @dataclass
 class CostPolicyService:
@@ -11,15 +13,16 @@ class CostPolicyService:
         task_complexity: str,
         budget_level: str,
         balance_credits: float,
-        deep_thinking_requested: bool,
+        reasoning_effort: str = "medium",
     ) -> dict:
+        effort = normalize_reasoning_effort(reasoning_effort, default="medium")
         if balance_credits < self.minimum_balance_credits:
             return {
                 "allowed": False,
                 "model_tier": "1",
                 "max_agent_count": 0,
                 "max_tool_count": 0,
-                "deep_thinking": False,
+                "reasoning_effort": "none",
                 "reason": "insufficient_balance",
             }
         if budget_level == "low":
@@ -28,7 +31,7 @@ class CostPolicyService:
                 "model_tier": "1",
                 "max_agent_count": 2,
                 "max_tool_count": 4,
-                "deep_thinking": False,
+                "reasoning_effort": "low",
                 "reason": "budget_downgraded",
             }
         if task_complexity == "complex":
@@ -37,7 +40,7 @@ class CostPolicyService:
                 "model_tier": "3",
                 "max_agent_count": 5,
                 "max_tool_count": 10,
-                "deep_thinking": deep_thinking_requested,
+                "reasoning_effort": effort if effort in {"high", "max"} else "high",
                 "reason": "complex_task_full_reasoning",
             }
         if task_complexity == "medium":
@@ -46,7 +49,7 @@ class CostPolicyService:
                 "model_tier": "2",
                 "max_agent_count": 3,
                 "max_tool_count": 6,
-                "deep_thinking": False,
+                "reasoning_effort": effort if effort in {"medium", "high"} else "medium",
                 "reason": "medium_task_standard_cost",
             }
         return {
@@ -54,7 +57,7 @@ class CostPolicyService:
             "model_tier": "1",
             "max_agent_count": 1,
             "max_tool_count": 3,
-            "deep_thinking": False,
+            "reasoning_effort": "low",
             "reason": "simple_task_low_cost",
         }
 

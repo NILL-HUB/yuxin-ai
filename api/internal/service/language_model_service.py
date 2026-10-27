@@ -23,6 +23,42 @@ from .base_service import BaseService
 logger = logging.getLogger(__name__)
 
 
+# 推理强度 → 请求参数映射（max 对齐 OpenAI 兼容接口上限）
+_REASONING_EFFORT_PARAM_MAP = {
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "high",
+}
+
+
+def apply_reasoning_effort(llm: Any, effort: str) -> None:
+    """把推理强度写入 LLM 请求参数（**唯一权威入口**）。
+
+    - 仅当模型 features 标注了推理能力（AGENT_THOUGHT）时注入，避免不支持该参数的模型 400；
+    - `none` 移除参数（关闭思考）；`max` 映射为 high（OpenAI 兼容接口上限）；
+    - 对运行时兜底代理取底层实例写入 model_kwargs。
+    """
+    normalized = str(effort or "").strip().lower()
+    if normalized not in {"none", "low", "medium", "high", "max"}:
+        return
+    features = getattr(llm, "features", None)
+    if not isinstance(features, (list, tuple, set)):
+        # 测试替身/非标准实现：无能力声明即视为不支持，跳过注入
+        return
+    if ModelFeature.AGENT_THOUGHT.value not in features:
+        return
+    target = getattr(llm, "_model", None) or llm
+    model_kwargs = getattr(target, "model_kwargs", None)
+    if not isinstance(model_kwargs, dict):
+        return
+    if normalized == "none":
+        model_kwargs.pop("reasoning_effort", None)
+        return
+    model_kwargs["reasoning_effort"] = _REASONING_EFFORT_PARAM_MAP[normalized]
+
+
+
 def _estimate_num_tokens_from_messages(messages: Any) -> int:
     """估算消息 token 数：优先 tiktoken cl100k_base，再退化为字符数/4。"""
     try:

@@ -266,12 +266,14 @@ class SingleAgentExecutor:
             title="单智能体任务",
             description=query,
             execution_order=0,
+            reasoning_effort=str(getattr(self.agent_config, "reasoning_effort", "") or ""),
         )
         return TaskPlan(
             original_query=query,
             items=[item],
             execution_mode=mode,
             reason="single_agent_via_coordinator",
+            reasoning_effort=str(getattr(self.agent_config, "reasoning_effort", "") or "medium"),
         )
 
     @staticmethod

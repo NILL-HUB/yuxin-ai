@@ -47,8 +47,8 @@ class AgentConfig(BaseModel):
     # 智能体长期记忆是否开启
     enable_long_term_memory: bool = False  # 是否开启会话信息汇总/长期记忆
 
-    # 深度思考模式
-    enable_deep_thinking: bool = False  # 是否开启深度思考（DeepAgent）
+    # 推理强度：none | low | medium | high | max（由指挥官/调用方按任务决定）
+    reasoning_effort: str = "medium"
 
     # LangGraph checkpoint 持久化（对话状态/断点恢复/time travel 基础设施）
     # 启用后需通过 astream/ainvoke 并携带 thread_id（跨请求恢复对话状态）

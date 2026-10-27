@@ -681,7 +681,7 @@ def register_routes(quart_app):
             query=a._field(query),
             conversation_id=a._field(str(payload.get("conversation_id") or "")),
             image_urls=a._field(payload.get("image_urls") or []),
-            confirm_deep_thinking=a._field(bool(payload.get("confirm_deep_thinking", False))),
+            reasoning_effort=a._field(str(payload.get("reasoning_effort") or "")),
         )
         response = await a._to_thread(
             a._get_service(AppDebugService).debug_chat_for_admin,

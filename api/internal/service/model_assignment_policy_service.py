@@ -15,13 +15,11 @@ class ModelAssignmentPolicy:
         tier = self._by_execution_mode(decision.execution_mode, requested_tier)
         tier = self._by_complexity(decision.complexity, tier)
         tier = self._by_risk(decision.risk_level, tier)
-        tier = self._by_context(context, decision, tier)
+        tier = self._by_reasoning_effort(decision, context, tier)
         return _RANK_TIER[_TIER_RANK[tier]]
 
     @staticmethod
     def _by_execution_mode(execution_mode: str, fallback: str) -> str:
-        if execution_mode == ExecutionMode.DEEP_THINKING.value:
-            return "strong"
         if execution_mode in (
             ExecutionMode.MULTI_AGENT.value,
             ExecutionMode.MULTI_AGENT_PARALLEL.value,
@@ -51,10 +49,12 @@ class ModelAssignmentPolicy:
         return fallback
 
     @staticmethod
-    def _by_context(context, decision, fallback: str) -> str:
-        if context is None:
-            return fallback
-        if getattr(context, "enable_deep_thinking", False):
+    def _by_reasoning_effort(decision, context, fallback: str) -> str:
+        efforts = {
+            str(getattr(decision, "reasoning_effort", "") or ""),
+            str(getattr(context, "reasoning_effort", "") or "") if context is not None else "",
+        }
+        if efforts & {"high", "max"}:
             return "strong"
         return fallback
 

@@ -20,18 +20,16 @@ def test_build_should_normalize_query_and_map_account_context():
     assert ctx.message_id == "msg-1"
 
 
-def test_build_should_map_enable_deep_thinking_to_deep_thinking_requested():
-    ctx = RequestContextBuilder().build("query", enable_deep_thinking=True)
+def test_build_should_keep_reasoning_effort_hint():
+    ctx = RequestContextBuilder().build("query", reasoning_effort="high")
 
-    assert ctx.enable_deep_thinking is True
-    assert ctx.deep_thinking_requested is True
+    assert ctx.reasoning_effort == "high"
 
 
-def test_build_should_default_deep_thinking_requested_to_false():
+def test_build_should_default_reasoning_effort_to_empty():
     ctx = RequestContextBuilder().build("query")
 
-    assert ctx.enable_deep_thinking is False
-    assert ctx.deep_thinking_requested is False
+    assert ctx.reasoning_effort == ""
 
 
 def test_build_should_validate_budget_level_and_default_unknown_values():

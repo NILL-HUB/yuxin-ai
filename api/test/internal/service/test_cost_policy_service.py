@@ -10,7 +10,7 @@ def test_cost_policy_should_use_cheap_model_for_simple_task():
         task_complexity="simple",
         budget_level="normal",
         balance_credits=10,
-        deep_thinking_requested=False,
+        reasoning_effort="low",
     )
 
     assert policy == {
@@ -18,22 +18,22 @@ def test_cost_policy_should_use_cheap_model_for_simple_task():
         "model_tier": "1",
         "max_agent_count": 1,
         "max_tool_count": 3,
-        "deep_thinking": False,
+        "reasoning_effort": "low",
         "reason": "simple_task_low_cost",
     }
 
 
-def test_cost_policy_should_allow_strong_model_and_deep_thinking_for_complex_task():
+def test_cost_policy_should_allow_strong_model_and_high_effort_for_complex_task():
     policy = CostPolicyService().build_policy(
         task_complexity="complex",
         budget_level="normal",
         balance_credits=10,
-        deep_thinking_requested=True,
+        reasoning_effort="high",
     )
 
     assert policy["allowed"] is True
     assert policy["model_tier"] == "3"
-    assert policy["deep_thinking"] is True
+    assert policy["reasoning_effort"] == "high"
     assert policy["max_agent_count"] == 5
 
 
@@ -42,12 +42,12 @@ def test_cost_policy_should_downgrade_for_low_budget():
         task_complexity="complex",
         budget_level="low",
         balance_credits=10,
-        deep_thinking_requested=True,
+        reasoning_effort="high",
     )
 
     assert policy["allowed"] is True
     assert policy["model_tier"] == "1"
-    assert policy["deep_thinking"] is False
+    assert policy["reasoning_effort"] == "low"
     assert policy["max_agent_count"] == 2
     assert policy["reason"] == "budget_downgraded"
 
@@ -57,7 +57,7 @@ def test_cost_policy_should_reject_when_balance_is_insufficient():
         task_complexity="medium",
         budget_level="normal",
         balance_credits=0.1,
-        deep_thinking_requested=False,
+        reasoning_effort="low",
     )
 
     assert policy == {
@@ -65,7 +65,7 @@ def test_cost_policy_should_reject_when_balance_is_insufficient():
         "model_tier": "1",
         "max_agent_count": 0,
         "max_tool_count": 0,
-        "deep_thinking": False,
+        "reasoning_effort": "none",
         "reason": "insufficient_balance",
     }
 
@@ -75,7 +75,7 @@ def test_cost_policy_should_use_standard_model_for_medium_task():
         task_complexity="medium",
         budget_level="normal",
         balance_credits=10,
-        deep_thinking_requested=False,
+        reasoning_effort="low",
     )
 
     assert policy["allowed"] is True

@@ -20,7 +20,7 @@
       long_term_memory: str         长期记忆摘要（可选）
       conversation_id: str          会话 ID（可选）
       message_id: str               消息 ID（可选）
-      enable_deep_thinking: bool    是否启用深度思考（可选）
+      reasoning_effort: str         推理强度 none|low|medium|high|max（可选，默认 medium）
     响应: text/event-stream（SSE 事件流）
 """
 

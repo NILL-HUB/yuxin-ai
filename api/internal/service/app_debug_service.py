@@ -249,7 +249,7 @@ class AppDebugService(BaseService):
                     conversation_id=debug_conversation.id,
                     message_id=message.id,
                     image_urls=req.image_urls.data,
-                    enable_deep_thinking=bool(req.confirm_deep_thinking.data),
+                    reasoning_effort=str(req.reasoning_effort.data or ""),
                     invoke_from=InvokeFrom.DEBUGGER.value,
                 ).to_dict()
             except Exception as exc:
@@ -322,13 +322,11 @@ class AppDebugService(BaseService):
         execution_mode = None
         if routing_decision is not None and routing_decision.get("intent") != "fallback" and self.ENABLE_ORCHESTRATOR_FOR_DEBUG:
             execution_mode = routing_decision.get("execution_mode")
-            if execution_mode in ("deep_thinking",):
-                execution_mode = ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value
 
         try:
             if execution_mode and self.ENABLE_ORCHESTRATOR_FOR_DEBUG:
-                enable_deep_thinking = bool(req.confirm_deep_thinking.data)
-                agent_class = DeepThinkingAgent if enable_deep_thinking else (
+                reasoning_effort = str(req.reasoning_effort.data or "") or "medium"
+                agent_class = DeepThinkingAgent if reasoning_effort == "max" else (
                     FunctionCallAgent if ModelFeature.TOOL_CALL.value in llm.features else ReACTAgent
                 )
                 # 治理联动：当路由决策 needs_tools=True 时，把 orchestrator 选出的 builtin 工具
@@ -372,7 +370,7 @@ class AppDebugService(BaseService):
                     account,
                     draft_app_config,
                     tools,
-                    enable_deep_thinking,
+                    reasoning_effort,
                     flask_app=runtime_flask_app,
                     language_model_service=self.language_model_service,
                 )
@@ -413,7 +411,7 @@ class AppDebugService(BaseService):
                     conversation_id=str(debug_conversation.id),
                     message_id=str(message.id),
                     agent_thoughts=agent_thoughts,
-                    enable_deep_thinking=bool(req.confirm_deep_thinking.data),
+                    reasoning_effort=str(req.reasoning_effort.data or ""),
                     flask_app=runtime_flask_app,
                     user_memory=user_memory_text,
                 )

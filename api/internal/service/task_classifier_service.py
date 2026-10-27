@@ -4,7 +4,12 @@ from dataclasses import dataclass
 from injector import inject
 from pydantic import BaseModel, Field
 
-from internal.entity.orchestrator_entity import ExecutionMode, RoutingRiskLevel, RoutingDecision
+from internal.entity.orchestrator_entity import (
+    ExecutionMode,
+    RoutingRiskLevel,
+    RoutingDecision,
+    normalize_reasoning_effort,
+)
 from internal.service.language_model_service import LanguageModelService
 
 
@@ -18,13 +23,16 @@ class TaskClassificationResult(BaseModel):
         description="任务意图：deep_thinking_task / vertical_agent_task / multi_agent_task / tool_task / general_qa"
     )
     execution_mode: str = Field(
-        description="执行模式：DEEP_THINKING / SINGLE_AGENT_WITH_TOOLS / MULTI_AGENT_PARALLEL / DIRECT_ANSWER"
+        description="执行模式：SINGLE_AGENT_WITH_TOOLS / MULTI_AGENT_PARALLEL / DIRECT_ANSWER"
     )
     complexity: str = Field(
         default="simple",
         description="任务复杂度：complex / medium / simple，与 intent 解耦",
     )
-    needs_deep_thinking: bool = Field(default=False, description="是否需要深度思考")
+    reasoning_effort: str = Field(
+        default="medium",
+        description="推理强度：none / low / medium / high / max",
+    )
     needs_multi_agent: bool = Field(default=False, description="是否需要多智能体协作")
     needs_tools: bool = Field(default=False, description="是否需要调用工具")
     confidence: float = Field(default=0.0, description="分类置信度，0 到 1 之间")
@@ -48,7 +56,7 @@ class TaskClassifierService:
     )
 
     # 深度思考关键词：仅保留明确的深度思考信号词，避免常见词误触发
-    DEEP_THINKING_KEYWORDS = (
+    HIGH_EFFORT_KEYWORDS = (
         "深度分析",
         "深入分析",
         "深度思考",
@@ -171,7 +179,7 @@ class TaskClassifierService:
         "general_qa",
     }
     _INTENT_TO_EXECUTION_MODE = {
-        "deep_thinking_task": ExecutionMode.DEEP_THINKING.value,
+        "deep_thinking_task": ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value,
         "vertical_agent_task": ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value,
         "multi_agent_task": ExecutionMode.MULTI_AGENT_PARALLEL.value,
         "tool_task": ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value,
@@ -188,6 +196,13 @@ class TaskClassifierService:
         "complex": "3",
         "medium": "2",
         "simple": "1",
+    }
+    _EFFORT_BY_INTENT = {
+        "deep_thinking_task": "high",
+        "multi_agent_task": "high",
+        "vertical_agent_task": "medium",
+        "tool_task": "low",
+        "general_qa": "none",
     }
 
     def classify(self, query: str, *, budget_allowed: bool = True) -> RoutingDecision:
@@ -295,7 +310,7 @@ class TaskClassifierService:
             else "general_qa"
         )
 
-        if llm_result.needs_deep_thinking and intent != "deep_thinking_task":
+        if normalize_reasoning_effort(llm_result.reasoning_effort, default="") == "high":
             intent = "deep_thinking_task"
 
         execution_mode = self._INTENT_TO_EXECUTION_MODE.get(
@@ -319,7 +334,10 @@ class TaskClassifierService:
         needs_tools = intent != "general_qa"
         needs_agent = intent != "general_qa"
         needs_multi_agent = intent == "multi_agent_task"
-        needs_deep_thinking = intent == "deep_thinking_task"
+        # 推理强度：优先采用 LLM 给出的档位；缺失时按意图/复杂度映射
+        effort = normalize_reasoning_effort(llm_result.reasoning_effort, default="")
+        if not effort:
+            effort = self._EFFORT_BY_INTENT.get(intent, "low")
 
         confidence = max(0.0, min(1.0, float(llm_result.confidence or 0.0)))
         reason = llm_result.reason or f"LLM 分类结果：{intent}"
@@ -332,25 +350,25 @@ class TaskClassifierService:
             needs_tools=needs_tools,
             needs_agent=needs_agent,
             needs_multi_agent=needs_multi_agent,
-            needs_deep_thinking=needs_deep_thinking,
+            reasoning_effort=effort,
             recommended_model_tier=recommended_model_tier,
             risk_level=RoutingRiskLevel.SAFE.value,
             reason=reason,
         )
 
     def _classify_with_keywords(self, normalized: str) -> RoutingDecision:
-        # 1. 深度思考关键词命中（最高优先级，仅次于高风险）
-        if self._contains_any(normalized, self.DEEP_THINKING_KEYWORDS):
+        # 1. 高强度推理信号词命中（最高优先级，仅次于高风险）
+        if self._contains_any(normalized, self.HIGH_EFFORT_KEYWORDS):
             return RoutingDecision(
                 intent="deep_thinking_task",
                 complexity="complex",
-                execution_mode=ExecutionMode.DEEP_THINKING.value,
+                execution_mode=ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value,
                 needs_tools=False,
                 needs_agent=True,
-                needs_deep_thinking=True,
+                reasoning_effort="high",
                 recommended_model_tier="3",
                 risk_level=RoutingRiskLevel.SAFE.value,
-                reason="用户请求包含深度思考信号词（深度分析/可行性分析/架构设计/方案设计/报告等）",
+                reason="用户请求包含高强度推理信号词（深度分析/可行性分析/架构设计/方案设计/报告等）",
             )
 
         # 2. 垂直 Agent 任务

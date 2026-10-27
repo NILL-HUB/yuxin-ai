@@ -117,6 +117,8 @@ class ConductorAgentTask:
     expected_output: str = ""                 # 期望输出说明（供 Agent 参考）
     retry_count: int = 0                      # 失败重试次数
     retry_interval: float = 0.0               # 重试间隔（秒）
+    # 子任务推理强度（none/low/medium/high/max；空=继承计划级档位）
+    reasoning_effort: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -132,6 +134,7 @@ class ConductorAgentTask:
             "model_id_hint": self.model_id_hint,
             "depends_on": list(self.depends_on),
             "risk_level": self.risk_level,
+            "reasoning_effort": self.reasoning_effort,
             "expected_output": self.expected_output,
             "retry_count": self.retry_count,
             "retry_interval": self.retry_interval,
@@ -164,6 +167,7 @@ class ConductorPlan:
     # 元信息
     risk_level: str = ConductorRiskLevel.SAFE.value
     estimated_cost_tier: str = "low"          # low | medium | high
+    reasoning_effort: str = "medium"          # none | low | medium | high | max
     conductor_model_id: str | None = None     # 实际使用的指挥官模型 ID
 
     def to_dict(self) -> dict[str, Any]:

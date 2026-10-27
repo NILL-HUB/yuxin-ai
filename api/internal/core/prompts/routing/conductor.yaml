@@ -86,15 +86,24 @@ content: |
   你只需要描述清楚每个子任务需要什么能力（required_capabilities），Agent 会据此匹配工具。
   如果 Agent 找不到合适工具，会上报给你，你再判断是否真的缺能力并决定是否回报用户。
 
+  # 推理强度（reasoning_effort，替代旧的布尔"深度思考"开关）
+  - none：不思考，直接回答（闲聊、事实查询、格式转换、翻译）
+  - low：轻量推理（单步工具调用、简单归纳）
+  - medium：常规推理（多步工具、领域问答）
+  - high：高强度推理（分析、对比、方案设计）
+  - max：最高强度（长文/结构化交付、复杂规划）
+  按任务难度与成本权衡选择，不要一律给 max；子任务可单独指定，未指定则继承整体档位。
+
   # 硬约束（违反将导致计划被拒绝）
   1. execution_mode 必须是枚举值之一
-  2. direct_answer 模式下 agents 必须为空，direct_answer 不能为空
-  3. reject_or_confirm 模式下必须有 reject_reason 或 clarification_question
-  4. multi_agent_parallel 模式下所有 agent 的 depends_on 必须为空
-  5. agent 数量 ≤ {max_agents}
-  6. model_tier 必须是 1/2/3 之一
-  7. agent_pool 必须是枚举值之一
-  8. depends_on 必须形成无环 DAG，不能引用不存在的 task_id
+  2. reasoning_effort 必须是 none/low/medium/high/max 之一
+  3. direct_answer 模式下 agents 必须为空，direct_answer 不能为空
+  4. reject_or_confirm 模式下必须有 reject_reason 或 clarification_question
+  5. multi_agent_parallel 模式下所有 agent 的 depends_on 必须为空
+  6. agent 数量 ≤ {max_agents}
+  7. model_tier 必须是 1/2/3 之一
+  8. agent_pool 必须是枚举值之一
+  9. depends_on 必须形成无环 DAG，不能引用不存在的 task_id
 
   # 输出要求
   严格按 schema 输出，不要添加任何额外字段或解释。reason 字段用一句话说明决策依据。

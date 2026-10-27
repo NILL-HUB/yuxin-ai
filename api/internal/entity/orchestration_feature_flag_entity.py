@@ -113,11 +113,11 @@ def get_default_orchestration_feature_flags() -> list[OrchestrationFeatureFlag]:
         ),
         OrchestrationFeatureFlag(
             code="ENABLE_AUTO_DEEP_THINKING",
-            name="Auto deep thinking",
-            description="Enable LLM intent detection to auto-trigger deep thinking (disable to fall back to keywords + manual switch)",
+            name="Auto reasoning effort",
+            description="Allow the router to raise reasoning effort automatically (disable to cap at low)",
             enabled=True,
             risk_level="medium",
-            fallback_behavior="keyword_matching_manual_switch",
+            fallback_behavior="cap_reasoning_effort_at_low",
         ),
         OrchestrationFeatureFlag(
             code="ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY",

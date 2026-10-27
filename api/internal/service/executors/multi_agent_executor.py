@@ -241,6 +241,7 @@ class MultiAgentExecutor:
                     complexity=str(agent.get("complexity") or "simple"),
                     balance_credits=float(agent.get("balance_credits") or 0),
                     risk_level=str(agent.get("risk_level") or "safe"),
+                    reasoning_effort=str(agent.get("reasoning_effort") or ""),
                     agent_id=str(agent.get("agent_id") or task_id),
                     tools=list(agent.get("tools") or []),
                     timeout_seconds=float(agent.get("timeout_seconds") or 0),
@@ -265,6 +266,7 @@ class MultiAgentExecutor:
             execution_mode=mode,
             reason=str(routing_decision.get("reason") or "multi_agent"),
             aggregation_strategy=self._aggregation_strategy(routing_decision),
+            reasoning_effort=str(routing_decision.get("reasoning_effort") or "medium"),
         )
 
     @staticmethod
@@ -745,11 +747,20 @@ class _SubtaskTaskExecutor:
                 if sse:
                     self.sse_queue.put(sse)
 
+            sub_llm = self._resolve_llm_for_item(item, identity)
+            # 子任务推理强度：子任务显式档位优先，否则继承计划级档位（宿主配置）
+            from internal.service.language_model_service import apply_reasoning_effort
+
+            apply_reasoning_effort(
+                sub_llm,
+                str(getattr(item, "reasoning_effort", "") or "")
+                or str(getattr(self.host.agent_config, "reasoning_effort", "") or "medium"),
+            )
             task_executor = AgentTaskExecutor(
                 agent_class=self.host.agent_class,
                 agent_config=self.host.agent_config,
                 tools=resolved_tools,
-                llm=self._resolve_llm_for_item(item, identity),
+                llm=sub_llm,
                 history=self.host.history or [],
                 query=item.description or self.host.query,
                 image_urls=getattr(self.host, "image_urls", None) or [],

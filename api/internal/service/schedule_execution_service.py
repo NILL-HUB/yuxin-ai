@@ -405,7 +405,7 @@ end
             req.query.data = schedule_task.prompt
             req.conversation_id.data = str(conversation.id)
             req.image_urls.data = []
-            req.confirm_deep_thinking.data = False
+            req.reasoning_effort.data = ""
 
             for _event in assistant_service.chat(
                 req,

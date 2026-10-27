@@ -74,7 +74,7 @@ class OrchestratorService:
             account_id=context.get("account_id"),
             budget_level=context.get("budget_level", "normal"),
             balance_credits=context.get("balance_credits", 1.0),
-            deep_thinking_requested=bool(context.get("enable_deep_thinking")),
+            reasoning_effort=str(context.get("reasoning_effort") or ""),
             image_urls=context.get("image_urls", []),
         )
         routing_log_id = ctx.routing_log_id
@@ -115,7 +115,6 @@ class OrchestratorService:
                             budget_level=ctx.budget_level,
                             balance_credits=ctx.balance_credits,
                             image_url_count=len(ctx.image_urls),
-                            deep_thinking_requested=ctx.deep_thinking_requested,
                         )
                     decision = RoutingDecision.from_dict(decision_data)
                     # 工具子集统一由本服务（唯一权威入口）填充：指挥官只负责「派活 + 定档位」，
@@ -125,37 +124,6 @@ class OrchestratorService:
                         query=ctx.query,
                         max_tools=(decision.cost_policy or {}).get("max_tool_count"),
                     )
-                    # 深度思考增强：Conductor 本身不输出 deep_thinking 模式，但复杂/分析类
-                    # 任务（命中 DEEP_THINKING 意图分类，受 ENABLE_AUTO_DEEP_THINKING 开关约束）
-                    # 仍应走深度思考。只用关键词层判定（零 LLM 成本——conductor 已做过
-                    # 一次 LLM 决策，避免重复分类），命中时把 single/multi agent 类模式
-                    # 升级为 DEEP_THINKING——让深度思考始终由入口指挥官（含 conductor）
-                    # 按请求复杂度决策，而非用户手动开关。
-                    if self._flag_enabled("ENABLE_AUTO_DEEP_THINKING", default=True):
-                        try:
-                            keyword_decision = self.task_classifier_service._classify_with_keywords(
-                                self.task_classifier_service._normalize(ctx.query)
-                            )
-                            needs_deep = bool(
-                                getattr(keyword_decision, "needs_deep_thinking", False)
-                            )
-                        except Exception:
-                            logger.warning("Conductor 深度思考增强分类失败，跳过", exc_info=True)
-                            needs_deep = False
-                        if needs_deep and decision.execution_mode in {
-                            ExecutionMode.SINGLE_AGENT.value,
-                            ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value,
-                            ExecutionMode.MULTI_AGENT.value,
-                            ExecutionMode.MULTI_AGENT_PARALLEL.value,
-                            ExecutionMode.MULTI_AGENT_SEQUENTIAL.value,
-                        }:
-                            logger.info(
-                                "Conductor 决策升级为深度思考 intent=%s mode=%s→%s",
-                                decision.intent,
-                                decision.execution_mode,
-                                ExecutionMode.DEEP_THINKING.value,
-                            )
-                            decision.execution_mode = ExecutionMode.DEEP_THINKING.value
                     decision.routing_log_id = str(routing_log_id) if routing_log_id else None
                     self._emit(
                         "conductor_decision",
@@ -171,9 +139,10 @@ class OrchestratorService:
                 except Exception as exc:
                     logger.warning("Conductor 决策失败，回退旧 Orchestrator: %s", exc, exc_info=True)
             decision = self.task_classifier_service.classify(query, budget_allowed=budget_allowed)
-            # ENABLE_AUTO_DEEP_THINKING 关闭时，不自动触发深度思考（用户手动请求仍生效）
+            # 自动推理强度开关：关闭时把高强度自动提升压回 low（用户在调试入口显式指定的档位不受影响）
             if not self._flag_enabled("ENABLE_AUTO_DEEP_THINKING", default=True):
-                decision.needs_deep_thinking = False
+                if decision.reasoning_effort in {"high", "max"}:
+                    decision.reasoning_effort = "low"
             self._emit(
                 "task_classified",
                 routing_log_id,
@@ -211,8 +180,6 @@ class OrchestratorService:
             if self.execution_mode_selector is not None:
                 decision.execution_mode = self.execution_mode_selector.select(
                     risk_level=decision.risk_level,
-                    needs_deep_thinking=decision.needs_deep_thinking,
-                    deep_thinking_requested=ctx.deep_thinking_requested,
                     needs_multi_agent=decision.needs_multi_agent,
                     needs_tools=decision.needs_tools,
                     needs_agent=decision.needs_agent,
@@ -272,7 +239,7 @@ class OrchestratorService:
                             "needs_tools": decision.needs_tools,
                             "needs_agent": decision.needs_agent,
                             "needs_multi_agent": decision.needs_multi_agent,
-                            "needs_deep_thinking": decision.needs_deep_thinking,
+                            "reasoning_effort": decision.reasoning_effort,
                         },
                         model_selection={
                             "model_tier": decision.recommended_model_tier,
@@ -395,7 +362,7 @@ class OrchestratorService:
                     "complexity": decision.complexity,
                     "risk_level": decision.risk_level,
                     "recommended_model_tier": decision.recommended_model_tier,
-                    "needs_deep_thinking": decision.needs_deep_thinking,
+                    "reasoning_effort": decision.reasoning_effort,
                     "needs_multi_agent": decision.needs_multi_agent,
                     "cost_policy_allowed": decision.cost_policy.get("allowed", True) if decision.cost_policy else True,
                     "latency_ms": latency_ms,
@@ -469,7 +436,7 @@ class OrchestratorService:
                 task_complexity=decision.complexity,
                 budget_level=ctx.budget_level,
                 balance_credits=ctx.balance_credits,
-                deep_thinking_requested=ctx.deep_thinking_requested,
+                reasoning_effort=ctx.reasoning_effort,
             )
         else:
             decision.cost_policy = self._safe_cost_policy()
@@ -493,14 +460,14 @@ class OrchestratorService:
                 task_complexity="simple",
                 budget_level="normal",
                 balance_credits=1,
-                deep_thinking_requested=False,
+                reasoning_effort="low",
             )
         return {
             "allowed": True,
             "model_tier": "cheap",
             "max_agent_count": 0,
             "max_tool_count": 0,
-            "deep_thinking": False,
+            "reasoning_effort": "low",
             "reason": "fallback:no_cost_policy_service",
         }
 

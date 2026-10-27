@@ -1438,7 +1438,7 @@ class TestAssistantAgentService:
             query=SimpleNamespace(data="帮我创建一个客服Agent"),
             image_urls=SimpleNamespace(data=["https://example.com/demo.png"]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
 
         save_payload = {}
@@ -1592,7 +1592,7 @@ class TestAssistantAgentService:
             query=SimpleNamespace(data="Python 中 list 和 tuple 有什么区别？"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         routing_calls = []
         save_payload = {}
@@ -1798,7 +1798,7 @@ class TestAssistantAgentService:
             query=SimpleNamespace(data="评估迁移到 gRPC 的利弊"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         service = AssistantAgentService(
             db=SimpleNamespace(session=SimpleNamespace()),
@@ -1814,7 +1814,8 @@ class TestAssistantAgentService:
                 decide=lambda query, **kwargs: SimpleNamespace(
                     to_dict=lambda: {
                         "intent": "deep_thinking_task",
-                        "execution_mode": "deep_thinking",
+                        "execution_mode": "single_agent",
+                        "reasoning_effort": "max",
                         "cost_policy": {"allowed": True},
                         "reason": "需要多步推理",
                     }
@@ -1867,7 +1868,7 @@ class TestAssistantAgentService:
 
         # 指挥官判定 deep_thinking → 直接执行深度思考（A2ADeepThinkingAgent）
         assert all("deep_thinking_proposal" not in e for e in events)
-        assert executor_capture["kwargs"]["agent_config"].enable_deep_thinking is True
+        assert executor_capture["kwargs"]["agent_config"].reasoning_effort == "max"
 
     def test_chat_should_stream_insufficient_balance_when_cost_policy_not_allowed(
         self, monkeypatch, app
@@ -1883,7 +1884,7 @@ class TestAssistantAgentService:
             query=SimpleNamespace(data="随便问个问题"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         service = AssistantAgentService(
             db=SimpleNamespace(session=SimpleNamespace()),
@@ -1950,7 +1951,7 @@ class TestAssistantAgentService:
             query=SimpleNamespace(data="请分析这张图"),
             image_urls=SimpleNamespace(data=["https://example.com/demo.png"]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
         llm = SimpleNamespace(
             features=["tool_call"],
@@ -2101,7 +2102,7 @@ class TestAssistantAgentService:
             query=SimpleNamespace(data="帮我生成一个可下载的需求文档"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=True),
+            reasoning_effort=SimpleNamespace(data="max"),
         )
 
         service = AssistantAgentService(
@@ -2177,8 +2178,8 @@ class TestAssistantAgentService:
         with app.app_context():
             list(service.chat(req, account))
 
-        # 用户开关不再生效：无指挥官决策时回退普通 single_agent（enable_deep_thinking=False）
-        assert executor_capture["kwargs"]["agent_config"].enable_deep_thinking is False
+        # 无指挥官决策时回退普通 single_agent，强度默认 medium
+        assert executor_capture["kwargs"]["agent_config"].reasoning_effort == "medium"
         assert executor_capture["kwargs"]["agent_config"].runtime_flask_app is not None
         assert executor_capture["kwargs"]["agent_config"].invoke_from == InvokeFrom.ASSISTANT_AGENT.value
 
@@ -2196,7 +2197,7 @@ class TestAssistantAgentService:
             query=SimpleNamespace(data="请使用护肤智能体回答我油痘肌该怎么护肤"),
             image_urls=SimpleNamespace(data=[]),
             conversation_id=SimpleNamespace(data=""),
-            confirm_deep_thinking=SimpleNamespace(data=False),
+            reasoning_effort=SimpleNamespace(data=""),
         )
 
         service = AssistantAgentService(
