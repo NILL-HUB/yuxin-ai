@@ -442,7 +442,8 @@ class RecycleBinService:
 
         软上限：单次最多清理 ``MAX_AUTO_PURGE_PER_DELETE`` 条；清理失败（如桌面
         离线导致本机文件删不掉）只记 warning 并停止，不阻塞本次删除。剩余超出
-        部分由后续删除或每日巡检继续收敛（账号总配额仍是最终硬约束）。
+        部分由后续删除或每小时维护任务 ``enforce_account_caps`` 继续收敛
+        （账号总配额仍是最终硬约束）。
         """
         pending = self._pending_recycle_bytes(account_id)
         purged_ids: list[int] = []
