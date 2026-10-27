@@ -96,8 +96,6 @@ class ModelPoolConfig(Base):
     valley_input_cached_cost_per_1k_tokens = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
     # 峰谷窗口 JSON：如 [{"start":"08:00","end":"23:00"}]
     peak_windows = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
-    # max_tokens: 历史兼容字段（总上下文窗口），新版本使用 max_input_tokens / max_output_tokens 拆分控制
-    max_tokens = Column(Integer, nullable=False, server_default=text("0"))
     # 最大输入长度：送入模型的 prompt/context 上限，用于上下文裁剪与记忆预算
     max_input_tokens = Column(Integer, nullable=False, server_default=text("0"))
     # 最大输出长度：模型生成内容的上限，注入 LLM 调用作为 max_tokens 输出参数

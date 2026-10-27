@@ -411,11 +411,12 @@ def test_plan_usage_survives_failed_transaction_with_logs(caplog):
     assert plan.sell_credits == 1
     assert any("pricing_engine savepoint_begin_failed" in r.getMessage() for r in caplog.records)
 
-# ─── 按次计价（price_per_call > 0，服务模态模型与搜索供应商）──────────────────
+# ─── 按次计价（pricing_mode='per_call'，服务模态模型与搜索供应商）──────────────────
 
 def _call_model(price_per_call=Decimal("0.010000"), cost_per_call=Decimal("0.003600"),
                 model_type="web_search"):
     model = _model(in_price=Decimal("0"), out_price=Decimal("0"), price=Decimal("0"))
+    model.pricing_mode = "per_call"
     model.price_per_call = price_per_call
     model.cost_per_call = cost_per_call
     model.model_type = model_type
@@ -446,8 +447,9 @@ def test_plan_usage_per_call_quantity_multiplier():
 
 
 def test_plan_usage_per_call_ignores_token_prices():
-    """配了按次价时忽略 token 价格列（即使 token 价也配置了）。"""
+    """pricing_mode=per_call 时忽略 token 价格列（即使 token 价也配置了）。"""
     model = _model()  # token 价 in=1.2 / out=4.8
+    model.pricing_mode = "per_call"
     model.price_per_call = Decimal("0.050000")
     model.cost_per_call = Decimal("0")
     model.model_type = "web_search"
@@ -461,7 +463,7 @@ def test_plan_usage_per_call_ignores_token_prices():
 
 
 def test_plan_usage_zero_per_call_falls_back_to_token_pricing():
-    """price_per_call=0 → 回退 token 计价（对既有 chat 模型零影响）。"""
+    """pricing_mode 非 per_call → 按 token 计价（即使配置了 price_per_call）。"""
     model = _model()
     model.price_per_call = Decimal("0")
     model.cost_per_call = Decimal("0")

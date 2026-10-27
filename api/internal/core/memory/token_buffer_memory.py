@@ -225,9 +225,8 @@ class TokenBufferMemory:
         读取优先级：
         1. model_instance.metadata["context_window"]（模型池配置注入，来源 max_input_tokens）
         2. model_instance.context_window（实体属性，来源 max_input_tokens）
-        3. model_instance.max_tokens（历史兼容：输出上限，作为输入预算的最后兜底）
-        4. 辅助 Agent 模型配置
-        5. 内置默认值
+        3. 辅助 Agent 模型配置
+        4. 内置默认值
         """
         max_tokens = 0
         if self.model_instance is not None:
@@ -236,8 +235,6 @@ class TokenBufferMemory:
                 max_tokens = instance_metadata.get("context_window", 0) or 0
             if not max_tokens:
                 max_tokens = getattr(self.model_instance, "context_window", 0) or 0
-            if not max_tokens:
-                max_tokens = getattr(self.model_instance, "max_tokens", 0) or 0
         if not max_tokens and self.language_model_service is not None:
             try:
                 config = self.language_model_service.get_assistant_agent_model_config()

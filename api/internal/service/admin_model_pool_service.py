@@ -26,7 +26,7 @@ from pkg.paginator.paginator import clamp_pagination
 
 logger = logging.getLogger(__name__)
 
-# 无上下文概念的模型类型：不展示也不校验 max_tokens，后端自动置 0
+# 无上下文概念的模型类型：不展示也不校验 token 上限，后端自动置 0
 CONTEXT_LESS_MODEL_TYPES = frozenset(
     {"image_generation", "video_generation", "tts", "asr", "ocr", "visual_embedding"}
 )
@@ -186,18 +186,9 @@ class AdminModelPoolService:
 
     @staticmethod
     def _pricing_mode(payload: dict) -> str:
-        """解析计价形态；旧数据无 pricing_mode 时按 price_per_call>0 兼容为 per_call。"""
+        """解析计价形态：只认 pricing_mode 字段，非法值按按 token 处理。"""
         raw = str(payload.get("pricing_mode") or "").strip().lower()
-        if raw in ("per_call", "per-call", "percall", "call", "single"):
-            return "per_call"
-        if raw in ("token", "regular"):
-            return "token"
-        try:
-            if Decimal(str(payload.get("price_per_call") or 0)) > 0:
-                return "per_call"
-        except Exception:
-            pass
-        return "token"
+        return "per_call" if raw == "per_call" else "token"
 
     def _validate_pricing_payload(
         self,
@@ -337,17 +328,8 @@ class AdminModelPoolService:
             max_input_tokens = 0
             max_output_tokens = 0
         else:
-            # 新字段优先；兼容仅传 max_tokens 的旧客户端（输入沿用总窗口，输出给安全默认）
-            max_input_tokens = int(
-                payload.get("max_input_tokens")
-                if payload.get("max_input_tokens") is not None
-                else (payload.get("max_tokens") or 0)
-            )
-            max_output_tokens = int(
-                payload.get("max_output_tokens")
-                if payload.get("max_output_tokens") is not None
-                else 4096
-            )
+            max_input_tokens = int(payload.get("max_input_tokens") or 0)
+            max_output_tokens = int(payload.get("max_output_tokens") or 4096)
 
         model = ModelPoolConfig(
             provider=payload["provider"],
@@ -361,7 +343,6 @@ class AdminModelPoolService:
             output_price_per_1k_tokens=self._decimal(payload.get("output_price_per_1k_tokens")),
             input_cost_per_1k_tokens=self._decimal(payload.get("input_cost_per_1k_tokens")),
             output_cost_per_1k_tokens=self._decimal(payload.get("output_cost_per_1k_tokens")),
-            max_tokens=max_input_tokens + max_output_tokens,
             max_input_tokens=max_input_tokens,
             max_output_tokens=max_output_tokens,
             status=payload.get("status") or "active",
@@ -519,13 +500,6 @@ class AdminModelPoolService:
         if model.model_type in CONTEXT_LESS_MODEL_TYPES:
             model.max_input_tokens = 0
             model.max_output_tokens = 0
-            model.max_tokens = 0
-        else:
-            # 兼容旧客户端：仅传 max_tokens（总窗口）时，作为输入窗口更新，输出侧保持原值
-            if "max_input_tokens" not in payload and "max_tokens" in payload:
-                model.max_input_tokens = int(payload.get("max_tokens") or 0)
-            # 兼容字段 = 输入 + 输出总窗口
-            model.max_tokens = (model.max_input_tokens or 0) + (model.max_output_tokens or 0)
 
         # 判断是否需要重新探测维度：
         # 1. model_type 变为嵌入类（embedding / visual_embedding），且之前不是同一类型
@@ -1043,7 +1017,6 @@ class AdminModelPoolService:
             "peak_cost_per_call": f"{Decimal(str(model.peak_cost_per_call or 0)):.6f}",
             "valley_price_per_call": f"{Decimal(str(model.valley_price_per_call or 0)):.6f}",
             "valley_cost_per_call": f"{Decimal(str(model.valley_cost_per_call or 0)):.6f}",
-            "max_tokens": int((model.max_input_tokens or 0) + (model.max_output_tokens or 0)),
             "max_input_tokens": int(model.max_input_tokens or 0),
             "max_output_tokens": int(model.max_output_tokens or 0),
             "status": model.status,

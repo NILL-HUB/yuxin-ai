@@ -342,9 +342,8 @@ class LanguageModelManager(BaseModel):
             if feature is not None and feature not in features:
                 features.append(feature)
 
-        # 上下文窗口与输出上限拆分：输入侧用 max_input_tokens，输出侧用 max_output_tokens
-        # （兼容历史 max_tokens 总窗口字段）
-        context_window = model_config.max_input_tokens or model_config.max_tokens or 4096
+        # 上下文窗口与输出上限：输入侧用 max_input_tokens，输出侧用 max_output_tokens
+        context_window = model_config.max_input_tokens or 4096
         max_output_tokens = model_config.max_output_tokens or 4096
 
         fallback_price = float(model_config.price_per_1k_tokens or 0)

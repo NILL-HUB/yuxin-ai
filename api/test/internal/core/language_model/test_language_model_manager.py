@@ -133,7 +133,6 @@ class TestBuildModelEntityPricingMetadata:
         config.model_type = "chat"
         config.capabilities = []
         config.max_input_tokens = 8000
-        config.max_tokens = 0
         config.max_output_tokens = 2000
         config.price_per_1k_tokens = 0
         config.input_price_per_1k_tokens = Decimal("0.002")
@@ -240,7 +239,6 @@ class TestBuildModelEntityPricingMetadata:
             model_type="chat",
             capabilities=[],
             max_input_tokens=0,
-            max_tokens=0,
             max_output_tokens=0,
             price_per_1k_tokens=None,
         )

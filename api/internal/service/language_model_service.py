@@ -1492,7 +1492,7 @@ class LanguageModelService(BaseService):
                     "label": m.display_name or m.model_name,
                     "model_type": getattr(m, "model_type", None) or "chat",
                     "features": m.capabilities or [],
-                    "context_windows": (m.max_input_tokens or m.max_tokens or 0),
+                    "context_windows": (m.max_input_tokens or 0),
                     "max_output_tokens": (m.max_output_tokens or 0),
                     "attributes": {"tier": m.tier, "base_url": ""},
                     "metadata": {

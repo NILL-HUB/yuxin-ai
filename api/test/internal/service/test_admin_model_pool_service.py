@@ -288,8 +288,8 @@ class TestAdminModelPoolPeakValleyPricing:
         assert len(json.loads(updated["peak_windows"])) == 2
 
 class TestAdminModelPoolPerCallPricing:
-    def test_create_per_call_infers_mode_and_roundtrips_flat_price(self, model_pool_db):
-        """未显式传 pricing_mode 时，按 price_per_call>0 兼容推断为 per_call。"""
+    def test_create_per_call_roundtrips_flat_price(self, model_pool_db):
+        """显式传 pricing_mode=per_call 时按次计价字段完整往返。"""
         _ensure_new_pricing_columns(model_pool_db)
         _seed_provider(model_pool_db)
         service = AdminModelPoolService(session=model_pool_db.session)
@@ -297,6 +297,7 @@ class TestAdminModelPoolPerCallPricing:
         created = service.create_model({
             "provider": "openai",
             "model_name": "call-flat",
+            "pricing_mode": "per_call",
             "price_per_call": "0.200000",
             "cost_per_call": "0.100000",
             "input_price_per_1k_tokens": "9.000000",

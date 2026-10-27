@@ -37,7 +37,6 @@ type ModelRecord = {
   output_price_per_1k_tokens?: string
   input_cost_per_1k_tokens?: string
   output_cost_per_1k_tokens?: string
-  max_tokens: number
   max_input_tokens: number
   max_output_tokens: number
   status: string
@@ -109,7 +108,7 @@ const ALL_MODEL_TYPES = [
   'visual_embedding', 'web_search',
 ]
 const COMPATIBLE_APIS = ['openai', 'claude']
-// 无上下文概念的模型类型：不展示也不校验 max_tokens
+// 无上下文概念的模型类型：不展示也不校验 token 上限
 const CONTEXT_LESS_MODEL_TYPES = [
   'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'visual_embedding', 'web_search',
 ]
@@ -230,7 +229,6 @@ const modelForm = ref({
   valley_output_cost_per_1k_tokens: 0,
   valley_input_cached_price_per_1k_tokens: 0,
   valley_input_cached_cost_per_1k_tokens: 0,
-  max_tokens: 0,
   max_input_tokens: 0,
   max_output_tokens: 0,
   fallback_model_id: '',
@@ -706,7 +704,7 @@ const num = (v?: string): number => Number(v || 0)
 const fmtM = (v?: string): string => perKToPerM(v)
 const fmtCall = (v?: string): string => `${Number(v || 0).toFixed(6)}/次`
 const pricingModeOf = (model: ModelRecord): 'token' | 'per_call' =>
-  String(model.pricing_mode || (num(model.price_per_call) > 0 ? 'per_call' : 'token')) === 'per_call'
+  String(model.pricing_mode || 'token') === 'per_call'
     ? 'per_call'
     : 'token'
 const handlePricingModeChange = () => {
@@ -777,7 +775,6 @@ watch(
     if (CONTEXT_LESS_MODEL_TYPES.includes(newType)) {
       modelForm.value.max_input_tokens = 0
       modelForm.value.max_output_tokens = 0
-      modelForm.value.max_tokens = 0
     } else if (CONTEXT_LESS_MODEL_TYPES.includes(oldType) && modelForm.value.max_input_tokens === 0) {
       modelForm.value.max_input_tokens = 131072
       if (modelForm.value.max_output_tokens === 0) {
@@ -893,7 +890,6 @@ const openCreateModel = () => {
     valley_output_cost_per_1k_tokens: 0,
     valley_input_cached_price_per_1k_tokens: 0,
     valley_input_cached_cost_per_1k_tokens: 0,
-    max_tokens: 131072,
     max_input_tokens: 131072,
     max_output_tokens: 4096,
     fallback_model_id: '',
@@ -946,7 +942,6 @@ const openEditModel = (model: ModelRecord) => {
     valley_output_cost_per_1k_tokens: Number(perKToPerM(model.valley_output_cost_per_1k_tokens)) || 0,
     valley_input_cached_price_per_1k_tokens: Number(perKToPerM(model.valley_input_cached_price_per_1k_tokens)) || 0,
     valley_input_cached_cost_per_1k_tokens: Number(perKToPerM(model.valley_input_cached_cost_per_1k_tokens)) || 0,
-    max_tokens: model.max_tokens,
     max_input_tokens: model.max_input_tokens,
     max_output_tokens: model.max_output_tokens,
     fallback_model_id: model.fallback_model_id || '',
@@ -976,8 +971,6 @@ const submitModel = async () => {
     const payload = { ...modelForm.value } as Record<string, unknown>
     // embedding_dimension 由后端自动探测，前端不传该字段
     delete payload.embedding_dimension
-    // max_tokens（总窗口）由后端按输入+输出派生，前端不直接提交
-    delete payload.max_tokens
     // 无上下文概念的模型类型，强制 token 上限为 0，避免残留值干扰
     if (!hasContextField.value) {
       payload.max_input_tokens = 0

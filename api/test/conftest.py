@@ -121,7 +121,6 @@ CREATE TABLE model_pool_config (
     valley_output_cost_per_1k_tokens NUMERIC NOT NULL DEFAULT 0,
     valley_input_cached_cost_per_1k_tokens NUMERIC NOT NULL DEFAULT 0,
     peak_windows TEXT NOT NULL DEFAULT '[]',
-    max_tokens INTEGER NOT NULL DEFAULT 0,
     max_input_tokens INTEGER NOT NULL DEFAULT 0,
     max_output_tokens INTEGER NOT NULL DEFAULT 0,
     status VARCHAR(64) NOT NULL DEFAULT 'active',

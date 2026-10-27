@@ -54,7 +54,6 @@ class TestBuildModelEntityFeatures:
             model_type="chat",
             capabilities=capabilities,
             max_input_tokens=0,
-            max_tokens=0,
             max_output_tokens=0,
             price_per_1k_tokens=None,
         )

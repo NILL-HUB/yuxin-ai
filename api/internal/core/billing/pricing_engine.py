@@ -4,7 +4,7 @@
 1. **按 token**（chat / embedding / rerank 等）：售价/成本列口径为 人民币元/1k token，
    扣费算力 = Σ tokens × 售价(元/1k) ÷ 1000 × credits_per_yuan（向上取整）；
 2. **按次**（image_generation / video_generation / tts / asr / ocr / web_search 等）：
-   `pricing_mode='per_call'` 时生效（旧数据无该字段但 `price_per_call > 0` 仍兼容），
+   `pricing_mode='per_call'` 时生效，
    扣费算力 = price_per_call(元/次) × quantity × credits_per_yuan，忽略 token 价格列；
    billing_basis='per_call'。开启谷峰时按峰/谷 `*_price_per_call` 取价，缺省回退常规价。
 
@@ -144,15 +144,12 @@ class PricingEngine:
             tz_name = "Asia/Shanghai"
         tier = self._resolve_price_tier(moment, windows, tz_name, enabled_pv)
 
-        # 按次计价分支：显式 pricing_mode=per_call 优先；旧数据（无模式且 price_per_call>0）
-        # 保持既有按次行为。单次同样支持峰/谷档，未配置档位价时回退常规价。
+        # 按次计价分支：仅由显式 pricing_mode=per_call 决定。
+        # 单次同样支持峰/谷档，未配置档位价时回退常规价。
         # 全程用 Decimal 计算再取整：浮点会引入误差导致 ceil 多进位
         # （如 0.1×3×100 浮点得 30.000000000000004 → ceil 成 31）。
         pricing_mode = str(getattr(model, "pricing_mode", "") or "").strip().lower()
-        flat_call_price = Decimal(str(getattr(model, "price_per_call", 0) or 0))
-        is_per_call = pricing_mode == "per_call" or (
-            not pricing_mode and flat_call_price > 0
-        )
+        is_per_call = pricing_mode == "per_call"
         if model is not None and is_per_call:
             def _call_col(kind: str) -> Decimal:
                 flat = Decimal(str(getattr(model, f"{kind}_per_call", 0) or 0))
