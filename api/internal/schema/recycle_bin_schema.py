@@ -72,7 +72,6 @@ class RecycleBinDetailSchema(RecycleBinItemSchema):
 
 class RecycleBinListSchema(Schema):
     items = fields.List(fields.Nested(RecycleBinItemSchema))
-    total = fields.Integer(dump_default=0)
     page = fields.Integer(dump_default=1)
     page_size = fields.Integer(dump_default=20)
     total_pages = fields.Integer(dump_default=0)

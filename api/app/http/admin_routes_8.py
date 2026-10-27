@@ -159,15 +159,7 @@ def _list_available_models(model_type):
     with app_session_scope():
         query = db.session.query(ModelPoolConfig).filter_by(status="active")
         if model_type:
-            # 兼容历史数据：功能的 model_type 与模型池类型存在别名差异时，
-            # 仍把可用的同族模型列出来，避免下拉框为空导致无法配置。
-            aliases = {
-                "image": {"image", "image_generation", "text_to_image"},
-                "audio": {"audio", "speech_to_text", "tts", "asr"},
-            }
-            model_types = {model_type}
-            model_types.update(aliases.get(model_type, set()))
-            query = query.filter(ModelPoolConfig.model_type.in_(list(model_types)))
+            query = query.filter(ModelPoolConfig.model_type == model_type)
         models = query.order_by(
             ModelPoolConfig.provider.asc(),
             ModelPoolConfig.model_name.asc(),

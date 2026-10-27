@@ -175,9 +175,6 @@ class AdminModelPoolService:
             pass
         return Decimal(default)
 
-    def _config_credits_per_yuan(self) -> Decimal:
-        return self._billing_config("credits_per_yuan", "100")
-
     def _config_min_margin_ratio(self) -> Decimal:
         return self._billing_config("min_margin_ratio", "0.1")
 
@@ -223,7 +220,6 @@ class AdminModelPoolService:
 
         errors = validate_pricing_bounds(
             payload,
-            credits_per_yuan=self._config_credits_per_yuan(),
             min_margin_ratio=self._config_min_margin_ratio(),
             peak_valley_enabled=peak_valley_enabled,
             cache_pricing_enabled=cache_pricing_enabled,

@@ -296,7 +296,6 @@ class McpImportService:
         }
 
         # 直接调用 _list_remote_tools 以便清晰抛出 URL 不可达等错误
-        # （公开方法 list_remote_tool_definitions 会吞掉异常返回 []，无法区分"无工具"和"请求失败"）
         try:
             tool_definitions = self._tool_factory._list_remote_tools(binding)
         except Exception as exc:

@@ -252,7 +252,7 @@ export const getAdminDashboardSummary = async (
   summary.routingTrend = routingTrend?.points ?? []
   summary.recentRoutingLogs = routingData?.list ?? []
   summary.audits = auditData?.list ?? []
-  summary.recycleBin = recycleBin?.total_record ?? recycleBin?.total ?? 0
+  summary.recycleBin = recycleBin?.total_record ?? 0
   summary.costs = {
     total_credits: costs?.total_credits ?? 0,
     total_requests: costs?.total_requests ?? 0,

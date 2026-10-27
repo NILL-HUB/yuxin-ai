@@ -51,14 +51,3 @@ def test_probe_success_and_tool_name_filter(monkeypatch):
     assert [t["name"] for t in filtered.tools] == ["a"]
 
 
-def test_list_remote_tool_definitions_backward_compatible(monkeypatch):
-    """旧方法保持返回 list（异常时为空列表），不破坏既有调用方。"""
-    factory = McpToolFactory()
-    monkeypatch.setattr(factory, "_list_remote_tools", lambda _b: [{"name": "a"}])
-    assert factory.list_remote_tool_definitions(_http_binding()) == [{"name": "a"}]
-
-    def _boom(_binding):
-        raise RuntimeError("down")
-
-    monkeypatch.setattr(factory, "_list_remote_tools", _boom)
-    assert factory.list_remote_tool_definitions(_http_binding()) == []

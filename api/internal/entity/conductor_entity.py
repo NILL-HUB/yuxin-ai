@@ -66,8 +66,6 @@ BUILTIN_VALID_AGENT_POOLS = {
     "general", "coding", "office", "data",
     "research", "customer_service", "internal_admin",
 }
-# 兼容旧引用名（测试与既有 import 可继续使用；新代码请用 resolve_valid_agent_pools）
-VALID_AGENT_POOLS = BUILTIN_VALID_AGENT_POOLS
 
 
 def resolve_valid_agent_pools() -> set[str]:

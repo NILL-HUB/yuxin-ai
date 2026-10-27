@@ -119,7 +119,7 @@ const loadList = async () => {
       search_word: searchWord.value.trim(),
     })
     items.value = result.items || []
-    totalRecord.value = result.total_record ?? result.total ?? 0
+    totalRecord.value = result.total_record ?? 0
   } catch (error) {
     Message.error(getErrorMessage(error, t('userRecycleBin.loadFailed')))
   } finally {

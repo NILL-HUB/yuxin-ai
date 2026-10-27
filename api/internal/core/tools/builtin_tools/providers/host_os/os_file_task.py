@@ -40,10 +40,6 @@ class OsFileTaskInput(BaseModel):
         "apply",
         description="preview=只读 dry-run 校验补丁可应用性与影响（不落盘）；apply=直接执行修改（默认，写前自动快照，可经 os_snapshot 回滚）",
     )
-    approval_token: str = Field(
-        "",
-        description="历史兼容字段：apply 已无需审批令牌（写前快照兜底），可省略；preview 响应仍返回 token 仅为旧客户端兼容",
-    )
     working_dir: str = Field(
         "",
         description="宿主机工作目录；留空表示安全根目录（默认用户主目录）",
@@ -118,7 +114,6 @@ class OsFileTaskTool(BaseTool):
             "path": _normalize_text(kwargs.get("path")),
             "patch": str(kwargs.get("patch") or ""),
             "mode": _normalize_text(kwargs.get("mode") or "apply").lower(),
-            "approval_token": _normalize_text(kwargs.get("approval_token")),
             "working_dir": _normalize_text(kwargs.get("working_dir")),
             "requester": _normalize_text(kwargs.get("requester") or self.requester),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),

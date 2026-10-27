@@ -52,7 +52,6 @@ logger = logging.getLogger("os_automation_worker")
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
-APPROVAL_TTL_SECONDS = 1800
 DEFAULT_SAFE_ROOT = ""
 RECYCLE_DIR_NAME = ".yujianwo_recycle"
 SNAPSHOT_DIR_NAME = ".yujianwo_snapshots"
@@ -62,8 +61,6 @@ DEFAULT_RECYCLE_RETENTION_DAYS = 30
 DEFAULT_SNAPSHOT_RETENTION_DAYS = 7
 DEFAULT_SNAPSHOT_MAX_BYTES = 50 * 1024 * 1024
 
-_approvals: dict[str, dict[str, Any]] = {}
-_approval_lock = threading.Lock()
 # 可重入锁：_delete_into_recycle 持有锁后调用 _append_recycle_manifest（内部再次加锁）
 _recycle_lock = threading.RLock()
 # 快照全局锁：保护快照 manifest 的追加/重写与快照文件写（内容寻址，幂等可重入）
@@ -104,16 +101,6 @@ class _locked_paths:
 
 def _env(key: str, default: str = "") -> str:
     return str(os.environ.get(key, default) or "").strip()
-
-
-def _create_approval(task: str) -> str:
-    token = uuid.uuid4().hex
-    with _approval_lock:
-        _approvals[token] = {
-            "task": task,
-            "created_at": time.time(),
-        }
-    return token
 
 
 def _resolve_safe_root(requested_root: str) -> str:
@@ -858,19 +845,15 @@ def _file_operation(payload: dict[str, Any]) -> dict[str, Any]:
         if mode == "preview":
             # 只读 dry-run：在临时副本上模拟补丁，只做路径/格式/可应用性校验并返回
             # 影响结果；不修改真实文件、不删除文件、不移入回收站（B1 回归）。
-            # 仍签发 approval_token 仅为兼容旧客户端响应结构；apply 已不校验它。
             validation = _file_apply_patch(
                 patch, root, working_dir, dry_run=True
             )
             if not validation.get("ok"):
                 return validation
-            token = _create_approval("file_patch")
             return {
                 "ok": True,
                 "mode": "preview",
                 "validation": validation,
-                "approval_token": token,
-                "approval_expires_in_seconds": APPROVAL_TTL_SECONDS,
             }
         return {"ok": False, "error": "mode 必须为 preview 或 apply"}
 

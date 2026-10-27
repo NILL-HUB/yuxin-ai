@@ -274,7 +274,7 @@ class TestAsgiRecentConversations:
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
                 resp = await client.get(
-                    f"/conversations/recent?account_id={account.id}&limit=5"
+                    f"/conversations/recent?account_id={account.id}&page_size=5"
                 )
                 return resp, await resp.json
 

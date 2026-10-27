@@ -18,7 +18,6 @@ def test_validate_rejects_loss_making_valley_sell():
     }
     errors = validate_pricing_bounds(
         costs,
-        credits_per_yuan=100,
         min_margin_ratio=Decimal("0.1"),
         peak_valley_enabled=True,
         cache_pricing_enabled=False,
@@ -27,14 +26,13 @@ def test_validate_rejects_loss_making_valley_sell():
     assert any("谷档" in e and "成本" in e for e in errors)
 
 
-def test_suggest_sell_prices_scales_cost_by_margin_with_exchange_rate():
+def test_suggest_sell_prices_scales_cost_by_margin():
     out = suggest_sell_prices(
         {"peak_input_cost_per_1k_tokens": Decimal("0.003")},
         margin_ratio=Decimal("0.3"),
-        credits_per_yuan=Decimal("100"),
         peak_valley_enabled=True, cache_pricing_enabled=False,
     )
-    # 售价元/1k = 成本元/1k × 1.3 = 0.0039；credits_per_yuan 不再参与
+    # 售价元/1k = 成本元/1k × 1.3 = 0.0039
     assert out["peak_input_price_per_1k_tokens"] == "0.003900"
 
 
@@ -45,7 +43,6 @@ def test_validate_allows_profitable_and_cap_ok():
     }
     errors = validate_pricing_bounds(
         costs,
-        credits_per_yuan=100,
         min_margin_ratio=Decimal("0.1"),
         peak_valley_enabled=True,
         cache_pricing_enabled=False,
@@ -62,7 +59,6 @@ def test_validate_checks_input_cached_dim_when_cache_enabled():
     }
     errors = validate_pricing_bounds(
         costs,
-        credits_per_yuan=100,
         min_margin_ratio=Decimal("0.1"),
         peak_valley_enabled=False,
         cache_pricing_enabled=True,
@@ -172,7 +168,6 @@ def test_build_pricing_preview_returns_suggestions_structure():
             "valley_output_cost_per_1k_tokens": Decimal("0.004"),
         },
         margin_ratio=Decimal("0.3"),
-        credits_per_yuan=Decimal("100"),
         peak_valley_enabled=True,
         cache_pricing_enabled=True,
     )
@@ -192,7 +187,6 @@ def test_build_pricing_preview_warns_when_suggestion_still_loses_money():
             "peak_output_cost_per_1k_tokens": Decimal("0.009"),
         },
         margin_ratio=Decimal("0.3"),
-        credits_per_yuan=Decimal("100"),
         min_margin_ratio=Decimal("0.9"),
         peak_valley_enabled=True,
         cache_pricing_enabled=False,
@@ -208,7 +202,6 @@ def test_build_pricing_preview_empty_when_no_costs():
             "input_price_per_1k_tokens": Decimal("1"),
         },
         margin_ratio=Decimal("0.3"),
-        credits_per_yuan=Decimal("100"),
         peak_valley_enabled=True,
         cache_pricing_enabled=False,
     )
@@ -225,7 +218,6 @@ def test_build_pricing_preview_cap_warning_with_official():
             "input_cost_per_1k_tokens": Decimal("0.02"),
         },
         margin_ratio=Decimal("0.3"),
-        credits_per_yuan=Decimal("100"),
         min_margin_ratio=Decimal("0.1"),
         peak_valley_enabled=False,
         cache_pricing_enabled=False,

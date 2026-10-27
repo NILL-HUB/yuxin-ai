@@ -236,7 +236,7 @@ const loadMigrationFiles = async () => {
       search_word: migrationSearch.value.trim() || undefined,
     })
     migrationFiles.value = result.data.items || []
-    migrationTotal.value = result.data.total_record ?? result.data.total ?? 0
+    migrationTotal.value = result.data.total_record ?? 0
     migrationSummary.value = result.data.summary || migrationSummary.value
     extensionOptions.value = result.data.extensions || []
     selectedKeys.value = selectedKeys.value.filter((id) =>

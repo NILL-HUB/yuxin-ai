@@ -576,7 +576,7 @@ class WorkflowService(BaseService):
                     event_type = event.get("event", "message")
                     data = event.get("data") or {}
 
-                    # 收集节点执行结果（兼容旧版 state 结构）
+                    # 收集节点执行结果
                     if event_type in ("node_finished", "node_failed"):
                         node_results.append({
                             "id": str(uuid.uuid4()),

@@ -136,7 +136,6 @@ def _is_sync_iterator(obj):
 
 
 SSE_HEARTBEAT_INTERVAL = 15.0  # 单帧静默超过该时长输出心跳注释帧，维持连接活性
-SSE_ACTIVITY_TIMEOUT = 60.0    # 兼容保留：keep-alive 已同步刷新 last_activity，该值不再触发误杀
 # 单帧(单次 next)可执行的最长时间。Agent 图内单节点（如 deep_agent 内部长 LLM 调用/
 # 深度思考）可能持续数十秒~分钟级，期间只发 keep-alive；超过该上限仍无实质事件产出，
 # 判定生成器线程异常卡死（非慢执行），终止流避免永久挂起。

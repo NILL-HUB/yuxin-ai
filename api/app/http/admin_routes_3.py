@@ -358,7 +358,6 @@ def register_routes(quart_app):
                 pass
             return Decimal(default)
 
-        credits_per_yuan = _config_value("credits_per_yuan", "100")
         min_margin_ratio = _config_value("min_margin_ratio", "0.1")
         official_price_cap_ratio = _config_value("official_price_cap_ratio", "1.1")
 
@@ -375,21 +374,17 @@ def register_routes(quart_app):
         preview = build_pricing_preview(
             fields,
             margin_ratio=margin_ratio,
-            credits_per_yuan=credits_per_yuan,
             peak_valley_enabled=peak_valley_enabled,
             cache_pricing_enabled=cache_pricing_enabled,
             official=official,
             official_price_cap_ratio=official_price_cap_ratio,
             min_margin_ratio=min_margin_ratio,
         )
-        # 顶层同时保留旧结构（suggestions 键展开放到 data 顶层），
-        # 使旧前端按 Object.entries 回填仍可用；新前端消费 suggestions/warnings/applied。
         data = {
             "suggestions": preview["suggestions"],
             "applied": preview["applied"],
             "warnings": preview["warnings"],
         }
-        data.update(preview["suggestions"])
         return a._ok(data)
 
     @quart_app.get("/admin/model-keys")

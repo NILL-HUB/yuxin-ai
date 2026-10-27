@@ -1460,7 +1460,7 @@ class TestAdminRecycleBin:
 
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
-        assert payload["data"]["total"] == 1
+        assert payload["data"]["total_record"] == 1
         assert svc.calls[0][1]["status"] == "pending"
         assert svc.calls[0][1]["resource_type"] == "knowledge_base"
 

@@ -77,9 +77,9 @@ export const updateConversationIsPinned = (conversation_id: string, is_pinned: b
 //
 // `deviceId`（可选）：移动端「按执行位置分区」——传 `'cloud'` 仅云端会话、
 // 传设备 id 仅该设备会话；不传保持既有混排（桌面端行为不变）。
-export const getRecentConversations = (limit: number = 20, deviceId?: string) => {
+export const getRecentConversations = (pageSize: number = 20, deviceId?: string) => {
   return get<GetRecentConversationsResponse>(`/conversations/recent`, {
-    params: deviceId ? { limit, device_id: deviceId } : { limit },
+    params: deviceId ? { page_size: pageSize, device_id: deviceId } : { page_size: pageSize },
   })
 }
 
@@ -96,7 +96,7 @@ export interface ConversationPlacement {
 /**
  * 按执行位置聚合「有会话的」位置（云端置顶、设备按最近活跃降序）。
  *
- * 与 `getRecentConversations(limit, deviceId)` 的计数口径一致：
+ * 与 `getRecentConversations(pageSize, deviceId)` 的计数口径一致：
  * 入口显示的会话数 = 点进去看到的列表条数。
  */
 export const getConversationPlacements = () => {

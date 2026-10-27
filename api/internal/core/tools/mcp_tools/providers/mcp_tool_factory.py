@@ -525,17 +525,6 @@ class McpToolFactory:
 
         return tools
 
-    def list_remote_tool_definitions(self, binding: dict[str, Any]) -> list[dict[str, Any]]:
-        """读取远程 MCP 的工具定义，用于广场详情和绑定选择。
-
-        **注意**：为兼容既有调用方，异常时返回空列表（错误被吞）。若需要区分
-        「服务端无工具」与「连接/鉴权失败」，请改用 :meth:`probe_remote_tool_definitions`。
-        """
-        result = self.probe_remote_tool_definitions(binding)
-        if result.error:
-            logging.warning("读取 MCP 工具列表失败（已吞，reason=%s）: %s", result.reason_code, result.error)
-        return result.tools
-
     def probe_remote_tool_definitions(self, binding: dict[str, Any]) -> McpToolListResult:
         """探测远程 MCP 工具定义，**不吞异常**：区分"无工具"与"失败/前置缺失"。"""
         if not isinstance(binding, dict):

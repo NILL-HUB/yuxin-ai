@@ -37,7 +37,7 @@ const isDone = computed(() =>
 const inputRows = computed(() => {
   const input = props.prompt.tool_input || {}
   return Object.entries(input)
-    .filter(([key]) => !['approval_token', 'preview_summary'].includes(key))
+    .filter(([key]) => key !== 'preview_summary')
     .map(([key, value]) => ({
       key,
       value: formatInputValue(value),

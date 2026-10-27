@@ -66,7 +66,6 @@ def _official_value(official, tier, dim):
 
 def validate_pricing_bounds(
     fields: dict[str, Any], *,
-    credits_per_yuan=None,
     min_margin_ratio,
     peak_valley_enabled: bool,
     cache_pricing_enabled: bool,
@@ -77,7 +76,7 @@ def validate_pricing_bounds(
 
     fields 键示例：peak_input_price_per_1k_tokens / peak_output_cost_per_1k_tokens /
     valley_input_cached_price_per_1k_tokens / input_price_per_1k_tokens ...
-    售价/成本列口径均为 人民币元/1k（同单位直比），credits_per_yuan 仅作兼容形参保留。
+    售价/成本列口径均为 人民币元/1k（同单位直比）。
     成本未填（<=0）的维度跳过校验。
     """
     errors: list[str] = []
@@ -257,14 +256,12 @@ def validate_peak_windows(windows: list) -> list[str]:
 def suggest_sell_prices(
     fields: dict[str, Any], *,
     margin_ratio,
-    credits_per_yuan=None,
     peak_valley_enabled: bool,
     cache_pricing_enabled: bool,
 ) -> dict[str, str]:
     """为每个 档位×维度 生成建议售价（元/1k），6 位小数。
 
     售价元/1k = cost_rmb_per_1k × (1 + margin_ratio)（售价与成本同为人民币元）。
-    credits_per_yuan 仅作兼容形参保留（历史调用方传入，不再参与计算）。
     未填成本（<=0）的维度不产出建议。
     """
     margin = _d(margin_ratio, Decimal("0.3")) or Decimal("0.3")
@@ -282,7 +279,6 @@ def suggest_sell_prices(
 def build_pricing_preview(
     fields: dict[str, Any], *,
     margin_ratio,
-    credits_per_yuan,
     peak_valley_enabled: bool,
     cache_pricing_enabled: bool,
     official: dict | None = None,
@@ -299,7 +295,6 @@ def build_pricing_preview(
     suggestions = suggest_sell_prices(
         fields,
         margin_ratio=margin_ratio,
-        credits_per_yuan=credits_per_yuan,
         peak_valley_enabled=peak_valley_enabled,
         cache_pricing_enabled=cache_pricing_enabled,
     )
@@ -309,7 +304,6 @@ def build_pricing_preview(
         merged.update(suggestions)
         warnings = validate_pricing_bounds(
             merged,
-            credits_per_yuan=credits_per_yuan,
             min_margin_ratio=min_margin_ratio,
             peak_valley_enabled=peak_valley_enabled,
             cache_pricing_enabled=cache_pricing_enabled,

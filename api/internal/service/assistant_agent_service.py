@@ -3015,8 +3015,8 @@ class AssistantAgentService(BaseService):
         # 7.构建辅助Agent专用智能体。根据路由决策的 execution_mode 选择执行路径：
         # 深度思考是否启用完全由入口指挥官决策（见上方 decide 调用）：指挥官判定
         # execution_mode=deep_thinking 时自动执行深度思考（用户无需手动开关，避免
-        # 开了不关导致简单问题也烧钱）；用户请求里的 confirm_deep_thinking 字段仅
-        # 作为历史兼容保留（旧前端可能仍传），不再改变执行路径。
+        # 开了不关导致简单问题也烧钱）；confirm_deep_thinking 仅调试入口使用，
+        # 主对话链路不读取该字段。
         execution_mode = routing_decision.get("execution_mode") if routing_decision else None
 
         if routing_decision is not None:

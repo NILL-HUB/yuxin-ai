@@ -36,8 +36,7 @@ def register_routes(quart_app):
     async def async_recent_conversations() -> Response:
         """async 最近会话列表：async session 直查，不占用工作线程。
 
-        分页：`page` / `page_size`（默认 1/20）；`limit` 为历史兼容参数，等价于
-        「只传 page_size 的第 1 页」，两者同时出现时以 `page_size` 为准。
+        分页：`page` / `page_size`（默认 1/20）。
         """
         account, err = await _resolve_account()
         if err is not None:
@@ -50,7 +49,6 @@ def register_routes(quart_app):
         )
 
         raw_page_size = request.args.get("page_size")
-        raw_limit = request.args.get("limit")
 
         def _int_param(name: str, default: int) -> int:
             raw = request.args.get(name)
@@ -63,12 +61,7 @@ def register_routes(quart_app):
 
         try:
             page = _int_param("page", 1)
-            if raw_page_size not in (None, ""):
-                page_size = _int_param("page_size", 20)
-            elif raw_limit not in (None, ""):
-                page_size = _int_param("limit", 20)
-            else:
-                page_size = 20
+            page_size = _int_param("page_size", 20)
             page, page_size = normalize_pagination(
                 page,
                 page_size,
@@ -293,9 +286,8 @@ def register_routes(quart_app):
         return _ok_msg("删除会话成功")
 
     @quart_app.post("/conversations/<uuid:conversation_id>/messages/<uuid:message_id>/delete")
-    @quart_app.post("/conversations/<uuid:conversation_id>/messages/<uuid:message_id>")
     async def async_delete_message(conversation_id, message_id) -> Response:
-        """async 删除会话消息（含历史客户端无 /delete 后缀的兼容路由）。"""
+        """async 删除会话消息。"""
         account, err = await _resolve_account()
         if err is not None:
             return err
