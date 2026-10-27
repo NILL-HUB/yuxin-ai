@@ -727,16 +727,11 @@ class AppService(BaseService):
         return new_app
 
     # ------------------------------------------------------------------ #
-    #  应用导出 / 导入（format=yujianwo-app，兼容旧版 openagent-app）       #
+    #  应用导出 / 导入（format=yujianwo-app）                              #
     # ------------------------------------------------------------------ #
 
     EXPORT_FORMAT = "yujianwo-app"
-    LEGACY_EXPORT_FORMATS = frozenset({"openagent-app"})
     EXPORT_VERSION = "1.0"
-
-    @classmethod
-    def _is_supported_export_format(cls, fmt: str | None) -> bool:
-        return fmt == cls.EXPORT_FORMAT or fmt in cls.LEGACY_EXPORT_FORMATS
 
     # AppConfigVersion 中随应用导出的配置字段（完整快照，导入时原样写入）
     _CONFIG_EXPORT_FIELDS = [
@@ -818,7 +813,7 @@ class AppService(BaseService):
             raise ValidateErrorException("导入数据格式错误，必须是 JSON 对象")
 
         fmt = json_data.get("format")
-        if not self._is_supported_export_format(fmt):
+        if fmt != self.EXPORT_FORMAT:
             raise ValidateErrorException(f"不支持的应用导出格式: {fmt}，应为 {self.EXPORT_FORMAT}")
 
         version = str(json_data.get("version", "") or "")
@@ -1033,13 +1028,13 @@ class AppService(BaseService):
             logger.warning("应用发布审计写入失败（不影响发布）", exc_info=True)
         return published
 
-    def publish_draft_app_config(self, app_id: UUID, account: Account, share_to_square: bool = True) -> App:
+    def publish_draft_app_config(self, app_id: UUID, account: Account, *, share_to_square: bool) -> App:
         """根据传递的应用id+账号，发布/更新指定的应用草稿配置为运行时配置
 
         Args:
             app_id: 应用ID
             account: 账号信息
-            share_to_square: 是否同时分享到应用广场，默认为True（保持向后兼容）
+            share_to_square: 是否同时分享到应用广场（调用方必须显式指定）
         """
         # 1.获取应用的信息以及草稿信息
         app = self.get_app(app_id, account)

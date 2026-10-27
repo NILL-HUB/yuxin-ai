@@ -1435,7 +1435,7 @@ class TestAppService:
             lambda app_id, config_type: prewarm_calls.append((app_id, config_type)),
         )
 
-        result = service.publish_draft_app_config(app_id, account)
+        result = service.publish_draft_app_config(app_id, account, share_to_square=False)
 
         assert result is app
         assert any(payload.get("status") == AppStatus.PUBLISHED.value for _, payload in updates)
@@ -2710,7 +2710,7 @@ class TestAppService:
         )
 
         payload = {
-            "format": "openagent-app",
+            "format": "yujianwo-app",
             "version": "1.0",
             "app": {"name": "已有应用", "icon": "", "description": "desc", "app_type": "chatbot"},
             "config": {},
@@ -2725,8 +2725,11 @@ class TestAppService:
 
         with pytest.raises(ValidateErrorException):
             service.import_app({"format": "unknown", "version": "1.0", "app": {"name": "x"}}, uuid4())
+        # 旧版 openagent-app 格式已下线，不再接受
         with pytest.raises(ValidateErrorException):
-            service.import_app({"format": "openagent-app", "version": "2.0", "app": {"name": "x"}}, uuid4())
+            service.import_app({"format": "openagent-app", "version": "1.0", "app": {"name": "x"}}, uuid4())
+        with pytest.raises(ValidateErrorException):
+            service.import_app({"format": "yujianwo-app", "version": "2.0", "app": {"name": "x"}}, uuid4())
 
 
 class _ValidationQuery:
@@ -3904,7 +3907,7 @@ class TestAppServiceDraftConfigValidation:
         )
         monkeypatch.setattr(service, "_enqueue_mcp_tool_snapshot_prewarm", lambda *_args, **_kwargs: None)
 
-        result = service.publish_draft_app_config(app_id, account)
+        result = service.publish_draft_app_config(app_id, account, share_to_square=False)
 
         assert result is app
         assert updates[0][1]["status"] == AppStatus.PUBLISHED.value

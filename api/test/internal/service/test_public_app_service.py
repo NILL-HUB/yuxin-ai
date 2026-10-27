@@ -575,7 +575,7 @@ class TestPublicAppService:
         published = []
 
         class _StubAppService:
-            def publish_draft_app_config(self, app_id, account, *, share_to_square=True):
+            def publish_draft_app_config(self, app_id, account, *, share_to_square):
                 published.append((str(app_id), share_to_square))
                 return SimpleNamespace(id=app_id)
 

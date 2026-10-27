@@ -1188,7 +1188,7 @@ class _FakeAppService:
     def update_draft_app_config(self, app_id, config, account):
         self.calls.append(("draft", app_id))
 
-    def publish_draft_app_config(self, app_id, account, share_to_square=True):
+    def publish_draft_app_config(self, app_id, account, *, share_to_square):
         self.calls.append(("publish", app_id, share_to_square))
 
     def cancel_publish_app_config(self, app_id, account):

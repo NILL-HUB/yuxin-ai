@@ -1,7 +1,6 @@
 import logging
 from dataclasses import dataclass
 from copy import deepcopy
-from inspect import Parameter, signature
 from typing import Any, Union
 from uuid import UUID
 
@@ -58,25 +57,8 @@ def knowledge_base_binding_denial(kb: Any, current_account_id: Any) -> str | Non
 
 
 def call_config_loader(loader: Any, app: App, *, persist_changes: bool) -> dict[str, Any]:
-    """调用 app 配置读取函数。
-
-    兼容旧的单参数调用方，同时允许支持 `persist_changes` 的新实现显式关闭读时写回。
-    """
-    try:
-        loader_signature = signature(loader)
-    except (TypeError, ValueError):
-        loader_signature = None
-
-    if loader_signature is not None:
-        parameters = loader_signature.parameters
-        accepts_persist_changes = (
-            "persist_changes" in parameters
-            or any(param.kind == Parameter.VAR_KEYWORD for param in parameters.values())
-        )
-        if accepts_persist_changes:
-            return loader(app, persist_changes=persist_changes)
-
-    return loader(app)
+    """调用 app 配置读取函数（loader 必须接受 `persist_changes` 关键字）。"""
+    return loader(app, persist_changes=persist_changes)
 
 
 @inject
