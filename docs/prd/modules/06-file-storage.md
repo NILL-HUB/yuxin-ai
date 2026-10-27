@@ -182,7 +182,8 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
   `audit_log`（`recycle_auto_purge` / `recycle_oversize_purge`），销毁失败保持 `pending` 待下次重试。
 
 > **已知限制**：`check_quota` 与实际写入之间未加事务锁，高并发下存在轻微超额窗口；完整原子化留待后续迭代。
-> 回收站上限的“最旧优先”清理是软上限：单次请求最多清理 20 条，剩余超出部分由后续删除/每日巡检继续收敛；
+> 回收站上限的“最旧优先”清理是软上限：单次请求最多清理 20 条；剩余超出部分由后续删除/
+> 每小时维护任务（`enforce_account_caps`，每账号单轮 20 条、单轮最多 50 个账号）继续收敛；
 > 账号总配额仍是最终硬约束。
 
 ### 17.5 后端实现

@@ -100,4 +100,6 @@
   `account_cap_min_bytes=1GiB`；`cap = clamp(总配额 × percent, min_bytes, max_bytes)`。
 - 行为：删除新条目时若超限，按 `expire_at` 最旧优先彻底销毁旧条目（单次最多 20 条）；
   新条目自身超过上限时仍走「入站 → 立即 purge」，保证底层对象与配额一并释放。
+  每小时维护任务 `run_recycle_bin_expiration` 会追加 `enforce_account_caps` 巡检，
+  按占用降序继续清理超限账号（每账号单轮最多 20 条、单轮最多 50 个账号）。
   每次自动清理写 `audit_log`（`action=recycle_auto_purge` / `recycle_oversize_purge`）。

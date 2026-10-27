@@ -125,8 +125,10 @@ class RecycleBinService:
     # 数十 MB，全量加载会让定时任务内存尖刺）。剩余条目下一轮继续处理。
     PURGE_BATCH_LIMIT = 200
     # 单次删除为腾空间最多清理的旧条目数：防止一次删除请求做过多 IO；
-    # 剩余超出部分留给下一次删除/每日巡检继续收敛（软上限，不阻塞本次删除）。
+    # 剩余超出部分留给下一次删除/每小时维护任务继续收敛（软上限，不阻塞本次删除）。
     MAX_AUTO_PURGE_PER_DELETE = 20
+    # 每小时维护任务单轮最多巡检的账号数（按待销毁占用降序），避免全表扫描。
+    CAP_ENFORCE_ACCOUNT_LIMIT = 50
 
     def delete_resource(
         self,
@@ -380,6 +382,58 @@ class RecycleBinService:
                 db.session.commit()
             except Exception:
                 logger.exception("记录超限销毁失败状态失败 id=%s", item_id)
+
+    def enforce_account_caps(self) -> dict:
+        """巡检超限账号并按最旧优先清理（每小时维护任务调用）。
+
+        删除请求里的腾空间最多清 20 条，极端情况下（一次涌入大量删除）可能仍
+        高于软上限；本方法按占用降序挑账号，每账号单轮再清最多
+        ``MAX_AUTO_PURGE_PER_DELETE`` 条，随小时级任务收敛。
+        ``auto_purge_enabled=false`` 时 `_resolve_account_recycle_cap` 返回 None，
+        全部跳过（只记账不自动删）。
+        """
+        rows = (
+            db.session.query(
+                RecycleBin.deleted_by,
+                func.sum(RecycleBin.size_bytes).label("total"),
+            )
+            .filter(
+                RecycleBin.status == "pending",
+                RecycleBin.deleted_by_type.in_(("user", "agent")),
+                RecycleBin.size_bytes > 0,
+                RecycleBin.deleted_by.isnot(None),
+            )
+            .group_by(RecycleBin.deleted_by)
+            .order_by(func.sum(RecycleBin.size_bytes).desc())
+            .limit(self.CAP_ENFORCE_ACCOUNT_LIMIT)
+            .all()
+        )
+        accounts = 0
+        purged_total = 0
+        freed_total = 0
+        for account_id, total in rows:
+            cap = self._resolve_account_recycle_cap(account_id)
+            if cap is None or int(total or 0) <= cap:
+                continue
+            purged_ids, freed = self._make_room_for_recycle(
+                account_id=account_id,
+                incoming_bytes=0,
+                cap=cap,
+            )
+            if purged_ids:
+                accounts += 1
+                purged_total += len(purged_ids)
+                freed_total += freed
+        if purged_total:
+            logger.info(
+                "回收站上限巡检完成 accounts=%s purged=%s freed=%s",
+                accounts, purged_total, freed_total,
+            )
+        return {
+            "accounts": accounts,
+            "purged": purged_total,
+            "freed_bytes": freed_total,
+        }
 
     def _make_room_for_recycle(
         self, *, account_id, incoming_bytes: int, cap: int

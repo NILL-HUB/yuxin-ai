@@ -114,7 +114,7 @@
 
 **恢复后重建向量（2026-10-27 修复）**：知识库/文档/系统提示词入站时向量已从维度分表移除；恢复成功后由 `reindex_restored_document_vectors_task` 按**已恢复的分段内容**重新 embedding（不重新解析文件），带帧分段同时重建视觉向量。派发失败只记 warning，不影响恢复本身；任务未执行前恢复内容仍可经全文分支命中。
 
-**条目体积与账号级回收站上限（2026-10-28）**：`recycle_bin.size_bytes` 记录留存期占用的云端字节（主文件 + 帧，排除 `desktop_local`），删除时由 `_snapshot_cloud_bytes` 计算；列表/概览/用量汇总（`cloud.recycle_bytes`）直接读取，不再扫快照。账号回收站上限配置在 `global_control_config.configs.recycle_bin`（默认总配额 20%、封顶 20GiB、下限 1GiB，可关闭自动清理）：超限时按 `expire_at` 最旧优先彻底销毁旧条目为新删除腾空间（单次最多 20 条）；单条自身超过上限时仍走「入站 → 立即 purge」，保证底层对象与配额一并释放，并在删除响应返回 `oversize_purged=true`。自动清理写 `audit_log`（`recycle_auto_purge` / `recycle_oversize_purge`）；销毁失败保持 pending 待重试。账号删除（`account`）不参与该上限。详见 `06-file-storage.md` 与 `docs/api/storage-api.md`。
+**条目体积与账号级回收站上限（2026-10-28）**：`recycle_bin.size_bytes` 记录留存期占用的云端字节（主文件 + 帧，排除 `desktop_local`），删除时由 `_snapshot_cloud_bytes` 计算；列表/概览/用量汇总（`cloud.recycle_bytes`）直接读取，不再扫快照。账号回收站上限配置在 `global_control_config.configs.recycle_bin`（默认总配额 20%、封顶 20GiB、下限 1GiB，可关闭自动清理）：超限时按 `expire_at` 最旧优先彻底销毁旧条目为新删除腾空间（单次最多 20 条）；单条自身超过上限时仍走「入站 → 立即 purge」，保证底层对象与配额一并释放，并在删除响应返回 `oversize_purged=true`。自动清理写 `audit_log`（`recycle_auto_purge` / `recycle_oversize_purge`）；销毁失败保持 pending 待重试。每小时维护任务 `run_recycle_bin_expiration` 在到期销毁后调用 `enforce_account_caps`，按占用降序继续收敛超限账号（每账号单轮最多 20 条、单轮最多 50 个账号）。账号删除（`account`）不参与该上限。详见 `06-file-storage.md` 与 `docs/api/storage-api.md`。
 
 **资源类型（15 种，`RESOURCE_TYPES`）**：`knowledge_base` / `system_prompt` / `app` / `workflow` / `skill` / `mcp` / `api_tool` /
 `knowledge_document` / `upload_file` / `os_file` / `schedule_task` / `external_data_source` / `conversation` /

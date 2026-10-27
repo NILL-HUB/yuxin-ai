@@ -18,11 +18,20 @@ def test_expiration_task_uses_purge_and_cleanup(monkeypatch):
     monkeypatch.setattr(
         RecycleBinService, "purge_and_cleanup_expired", fake_purge_and_cleanup
     )
+    cap_calls: list[str] = []
+
+    def fake_enforce_caps(self):
+        cap_calls.append("called")
+        return {"accounts": 1, "purged": 3, "freed_bytes": 1024}
+
+    monkeypatch.setattr(RecycleBinService, "enforce_account_caps", fake_enforce_caps)
 
     result = recycle_bin_tasks.run_recycle_bin_expiration()
 
     assert calls == {"limit": RecycleBinService.PURGE_BATCH_LIMIT}
+    assert cap_calls == ["called"]
     assert result["cleaned"] == 2
+    assert result["cap_enforcement"]["purged"] == 3
 
 
 def test_purge_and_cleanup_forwards_limit_and_cleans(monkeypatch):

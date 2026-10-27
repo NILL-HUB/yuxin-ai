@@ -174,6 +174,76 @@ def test_delete_resource_purges_oldest_to_make_room(monkeypatch):
     assert session.added[-1].size_bytes == 200
 
 
+class _SweepQuery:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def group_by(self, *_args, **_kwargs):
+        return self
+
+    def order_by(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def all(self):
+        return self.rows
+
+
+class _SweepSession:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def query(self, *_args, **_kwargs):
+        return _SweepQuery(self.rows)
+
+
+def test_enforce_account_caps_only_touches_over_cap_accounts(monkeypatch):
+    session = _SweepSession([("acc-1", 5000), ("acc-2", 100)])
+    monkeypatch.setattr(recycle_bin_service, "db", SimpleNamespace(session=session))
+    caps = {"acc-1": 1000, "acc-2": 1000}
+    monkeypatch.setattr(
+        RecycleBinService,
+        "_resolve_account_recycle_cap",
+        lambda self, account_id: caps.get(str(account_id)),
+    )
+    calls: list[dict] = []
+
+    def fake_make_room(self, **kwargs):
+        calls.append(kwargs)
+        return [1, 2], 800
+
+    monkeypatch.setattr(RecycleBinService, "_make_room_for_recycle", fake_make_room)
+
+    result = RecycleBinService().enforce_account_caps()
+
+    assert len(calls) == 1
+    assert calls[0]["account_id"] == "acc-1"
+    assert calls[0]["incoming_bytes"] == 0
+    assert result == {"accounts": 1, "purged": 2, "freed_bytes": 800}
+
+
+def test_enforce_account_caps_skips_when_auto_purge_disabled(monkeypatch):
+    session = _SweepSession([("acc-1", 5000)])
+    monkeypatch.setattr(recycle_bin_service, "db", SimpleNamespace(session=session))
+    monkeypatch.setattr(
+        RecycleBinService, "_resolve_account_recycle_cap", lambda self, _acc: None
+    )
+    monkeypatch.setattr(
+        RecycleBinService,
+        "_make_room_for_recycle",
+        lambda self, **_kwargs: (_ for _ in ()).throw(AssertionError("不应清理")),
+    )
+
+    result = RecycleBinService().enforce_account_caps()
+
+    assert result == {"accounts": 0, "purged": 0, "freed_bytes": 0}
+
+
 def test_recycle_bin_config_defaults():
     from internal.service.global_control_config_service import DEFAULT_CONFIGS
 

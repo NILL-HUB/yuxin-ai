@@ -33,7 +33,7 @@
 | R3 | 按知识库拆分：每个文件**只计一次配额**；库内行同时展示「独占」与「共享（已计入其他分类）」两列 | 独占 = 该库是文件最早引用方且未进文件中心；共享 = 还被其他库/文件中心引用。这样 `Σ独占 + 文件中心 + 回收站 + 其他 ≈ used_bytes`，用户也能看到“含共享”的直觉数字 |
 | R4 | 可扩容：复用会员套餐与存储扩展包，不新增计费项 | 维持现状 |
 | R5 | 超限行为：素材上传严格拒绝、成品入库宽让（仅剩余 ≤ 0 拒绝），均维持现状 | 维持现状 |
-| R6 | **账号级回收站容量上限 + 最旧优先自动彻底销毁** | **已采纳（2026-10-27 用户决定：当前无真实用户数据，直接做账号级容量管理）**。默认：上限 = `min(总配额 × 20%, 20GiB)`、下限 1GiB；删除新条目时若超限，按 `expire_at` 最旧优先清理旧条目（同一事务），新条目自身超上限则「入站 → 立即 purge」（不留在回收站，底层对象与配额一并释放）并提示；每日巡检兜底套餐降级/上限调低；自动清理写 `audit_log`（站内通知归 Phase 3）。开关 `auto_purge_enabled` 默认 true |
+| R6 | **账号级回收站容量上限 + 最旧优先自动彻底销毁** | **已采纳（2026-10-27 用户决定：当前无真实用户数据，直接做账号级容量管理）**。默认：上限 = `min(总配额 × 20%, 20GiB)`、下限 1GiB；删除新条目时若超限，按 `expire_at` 最旧优先清理旧条目（同一事务），新条目自身超上限则「入站 → 立即 purge」（不留在回收站，底层对象与配额一并释放）并提示；每小时维护任务兜底套餐降级/上限调低（每账号单轮最多 20 条、单轮最多 50 个账号）；自动清理写 `audit_log`（站内通知归 Phase 3）。开关 `auto_purge_enabled` 默认 true |
 | R7 | 账号删除（`account` 资源）不套用回收站配额口径 | 固定 30 天、不计入用户可见回收站占用 |
 
 ### 2.1 术语澄清：“桶”是逻辑统计分类，不是 COS 存储桶
@@ -152,7 +152,9 @@ COS 存储桶（`storage_config.configs.bucket`）是**物理容器**：所有�
 - **删除时准入**：`delete_resource` 在同一事务内按 `expire_at` 最旧优先彻底销毁旧条目，直到新条目能容纳；
   新条目自身超过 cap 时**入站后立即 purge**（不留在回收站，保证底层对象与配额一并释放），
   删除接口响应返回 `oversize_purged: true`，前端明确提示。
-- **每日巡检**：套餐降级/上限调低导致超限时，继续按最旧优先清理，写 `audit_log` 与站内通知（复用 `ProactiveEventService`）。
+- **每小时维护任务巡检**：`run_recycle_bin_expiration` 在到期销毁后调用
+  `enforce_account_caps`，按占用降序挑账号，每账号单轮最多清 20 条、单轮最多 50 个账号；
+  套餐降级/上限调低导致的超限在小时级收敛，写 `audit_log`（站内通知归 Phase 3）。
 - **开关**：`auto_purge_enabled` 默认 true；关闭后只做超额告警，不自动删除。
 - **账号删除（`account`）**：不参与回收站上限（R7），避免“用户注销后资产被回收站上限提前清空”。
 
@@ -175,7 +177,7 @@ COS 存储桶（`storage_config.configs.bucket`）是**物理容器**：所有�
 - 迁移：`recycle_bin.size_bytes` + 索引 + 存量回填；`global_control_config` 新增 `recycle_bin` section
   （`auto_purge_enabled` / `account_cap_percent` / `account_cap_max_bytes` / `account_cap_min_bytes`）。
 - `delete_resource` 写入体积；超上限时同事务最旧优先清理；新条目自身超限则「入站 → 立即 purge」并返回 `oversize_purged`。
-- 每日巡检任务：套餐降级/上限调低后的超限清理 + 审计 + 站内通知。
+- 每小时维护任务巡检：`enforce_account_caps` 收敛套餐降级/上限调低后的超限（每账号单轮 20 条、单轮 50 个账号）+ 审计。
 - `get_usage_summary` 新增 `recycle_bytes`；`other_bytes` 口径调整。
 - 新接口 `GET /space/storage/knowledge-bases`（分页 + 搜索，返回 `cloud_bytes` / `shared_bytes`）。
 - 测试：
