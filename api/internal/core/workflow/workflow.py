@@ -12,7 +12,6 @@ from .entities.workflow_entity import WorkflowConfig
 from .graph_engine import GraphEngine
 from .real_node_executor import RealNodeExecutor
 from .variable_pool import VariablePool
-from .nodes import NodeClasses  # noqa: F401 — 向后兼容重新导出
 
 logger = logging.getLogger(__name__)
 

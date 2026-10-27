@@ -1,4 +1,4 @@
-﻿from contextlib import contextmanager
+from contextlib import contextmanager
 import json
 from types import SimpleNamespace
 from uuid import uuid4

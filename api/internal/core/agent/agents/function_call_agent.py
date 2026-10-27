@@ -114,9 +114,9 @@ class FunctionCallAgent(BaseAgent):
         # 4.编译应用并返回（兼容 object.__new__ 构造的测试实例：agent_config 可能不存在）
         agent_config = getattr(self, "agent_config", None)
         if agent_config is not None and getattr(agent_config, "enable_checkpoint", False):
-            from internal.core.agent.checkpointer import get_sync_checkpointer
+            from internal.core.agent.checkpointer import get_async_checkpointer
 
-            checkpointer = get_sync_checkpointer()
+            checkpointer = get_async_checkpointer()
             if checkpointer is not None:
                 agent = graph.compile(checkpointer=checkpointer)
                 return agent

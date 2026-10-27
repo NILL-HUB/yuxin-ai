@@ -144,14 +144,3 @@ def get_async_checkpointer() -> Any:
         logger.warning("LangGraph AsyncRedisSaver 初始化失败，checkpoint 持久化未启用", exc_info=True)
         _async_redis_saver = None
     return _async_redis_saver
-
-
-def get_sync_checkpointer() -> Any:
-    """获取同步 RedisSaver 单例（兼容层）。
-
-    说明：同步 RedisSaver 只提供同步方法，无法驱动 async 化节点（LangGraph
-    同步 invoke 遇到 async 节点会报错），不适合本仓库「async 节点 + ainvoke」
-    的执行形态。统一推荐 :func:`get_async_checkpointer`；本函数保留仅为兼容
-    历史引用（等价返回 async checkpointer）。
-    """
-    return get_async_checkpointer()

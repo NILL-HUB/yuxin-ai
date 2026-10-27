@@ -220,6 +220,5 @@ class TestCheckpointerFactoryDegradation:
 
         monkeypatch.setattr(checkpointer, "LoopAwareAsyncRedisSaver", _BoomSaver)
 
-        # get_sync_checkpointer 委托 get_async_checkpointer，同样降级为 None
+        # Redis 不可用时降级为 None
         assert checkpointer.get_async_checkpointer() is None
-        assert checkpointer.get_sync_checkpointer() is None

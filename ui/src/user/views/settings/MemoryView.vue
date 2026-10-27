@@ -298,20 +298,6 @@ const handleDecaySave = async (factor: number) => {
 }
 
 // ============ Digest ============
-/**
- * PATCH(digest-legacy-format): 历史缓存可能仍是旧的非 Markdown 分节格式
- * （`【用户记忆摘要】` / `== 用户画像 ==`）。
- * 后端已把 Digest 缓存键升到 v2 且不再产出旧格式，这里仅做跨版本过渡展示兜底；
- * 收编计划：旧缓存 TTL（1 天）全部过期后删除本函数，显示层不再改写后端文本。
- */
-const normalizeLegacyDigest = (text: string): string => {
-  if (!text || !/【|^[ \t]*==.*==[ \t]*$/m.test(text)) return text
-  return text
-    .replace(/^[ \t]*【用户记忆摘要[^】\n]*】[ \t]*$/gm, '# 用户记忆摘要')
-    .replace(/^[ \t]*==[ \t]*(.+?)[ \t]*==[ \t]*$/gm, '## $1')
-    .replace(/^[ \t]*【([^】\n]+)】/gm, '**$1**')
-    .replace(/【([^】\n]+)】/g, '**$1**')
-}
 
 // refresh=false 读缓存（切 tab 触发）；refresh=true 强制重新生成（仅"刷新摘要"按钮触发）
 const loadDigest = async (refresh = false) => {
@@ -321,7 +307,7 @@ const loadDigest = async (refresh = false) => {
   digestLoading.value = true
   try {
     const resp = await getMemoryDigest(userId.value, refresh)
-    digestText.value = normalizeLegacyDigest(resp.digest || '')
+    digestText.value = resp.digest || ''
     digestCached.value = resp.cached
   } catch (error) {
     Message.error(getErrorMessage(error, t('memory.graph.digestLoadFailed')))

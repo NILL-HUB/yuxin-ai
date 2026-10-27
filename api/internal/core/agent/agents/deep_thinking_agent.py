@@ -157,9 +157,9 @@ class DeepThinkingAgent(FunctionCallAgent):
         graph.add_edge("tools", "llm")
         agent_config = getattr(self, "agent_config", None)
         if agent_config is not None and getattr(agent_config, "enable_checkpoint", False):
-            from internal.core.agent.checkpointer import get_sync_checkpointer
+            from internal.core.agent.checkpointer import get_async_checkpointer
 
-            checkpointer = get_sync_checkpointer()
+            checkpointer = get_async_checkpointer()
             if checkpointer is not None:
                 return graph.compile(checkpointer=checkpointer)
         return graph.compile()

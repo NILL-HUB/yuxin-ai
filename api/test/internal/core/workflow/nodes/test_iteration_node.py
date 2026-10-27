@@ -278,7 +278,7 @@ class TestIterationNodeTypeRegistered:
         assert RegisteredData is IterationNodeData
 
     def test_iteration_node_class_in_workflow_node_classes(self):
-        """IterationNode 在 workflow.NodeClasses 中注册"""
-        from internal.core.workflow.workflow import NodeClasses
+        """IterationNode 在 nodes.NodeClasses 中注册"""
+        from internal.core.workflow.nodes import NodeClasses
 
         assert NodeClasses[NodeType.ITERATION.value] is IterationNode

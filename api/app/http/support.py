@@ -960,8 +960,3 @@ def _to_thread(fn, *args, **kwargs):
     from internal.lib.runtime_context import run_in_app_context
 
     return asyncio.to_thread(run_in_app_context(fn), *args, **kwargs)
-
-
-def _resolve_webapp_actor():
-    """（已废弃）WebApp 已改为强制登录，统一走 _resolve_account；此函数保留为兼容转发占位。"""
-    return None, None

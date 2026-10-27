@@ -271,7 +271,7 @@ class TestSubWorkflowNodeRegistered:
 
     def test_sub_workflow_node_registered_in_node_classes(self):
         """NodeClasses 中注册了 sub_workflow"""
-        from internal.core.workflow.workflow import NodeClasses
+        from internal.core.workflow.nodes import NodeClasses
 
         assert NodeType.SUB_WORKFLOW.value in NodeClasses
         assert NodeClasses[NodeType.SUB_WORKFLOW.value] is SubWorkflowNode

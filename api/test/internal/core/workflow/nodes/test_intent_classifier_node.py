@@ -309,7 +309,7 @@ class TestIntentClassifierNodeRegistered:
 
     def test_intent_classifier_node_registered_in_node_classes(self):
         """NodeClasses 中注册了 intent_classifier"""
-        from internal.core.workflow.workflow import NodeClasses
+        from internal.core.workflow.nodes import NodeClasses
 
         assert NodeType.INTENT_CLASSIFIER.value in NodeClasses
         assert NodeClasses[NodeType.INTENT_CLASSIFIER.value] is IntentClassifierNode

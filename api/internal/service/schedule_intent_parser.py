@@ -36,27 +36,15 @@ class ScheduleIntentParser:
         return self._parse_json(raw)
 
     def _build_messages(self, system_prompt: str, user_input: str, history: list[dict] | None) -> list:
-        try:
-            from internal.core.entities.prompt import Prompt
-        except ImportError:
-            from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-            messages = [SystemMessage(system_prompt)]
-            for turn in history or []:
-                if turn.get("user"):
-                    messages.append(HumanMessage(turn["user"]))
-                if turn.get("assistant"):
-                    messages.append(AIMessage(turn["assistant"]))
-            messages.append(HumanMessage(user_input))
-            return messages
-
-        messages = [Prompt("system", system_prompt)]
+        messages = [SystemMessage(system_prompt)]
         for turn in history or []:
             if turn.get("user"):
-                messages.append(Prompt("user", turn["user"]))
+                messages.append(HumanMessage(turn["user"]))
             if turn.get("assistant"):
-                messages.append(Prompt("assistant", turn["assistant"]))
-        messages.append(Prompt("user", user_input))
+                messages.append(AIMessage(turn["assistant"]))
+        messages.append(HumanMessage(user_input))
         return messages
 
     def _parse_json(self, raw: str) -> dict:
