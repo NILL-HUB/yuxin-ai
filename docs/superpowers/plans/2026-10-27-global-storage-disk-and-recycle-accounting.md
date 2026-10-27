@@ -29,11 +29,51 @@
 |---|---|---|
 | R1 | 云端配额口径 = 所有非 `desktop_local` 的 `upload_file.size` + 回收站 `pending` 条目字节；本机文件不计云端配额，单独展示 | 维持现状，仅把回收站从 `other` 拆出 |
 | R2 | 回收站条目计量 = 主文件 + 帧文件 + 整库文档主文件（复用 `_snapshot_cloud_bytes`，按 key 去重、排除 `desktop_local`） | 新增 `recycle_bin.size_bytes`，仅统计 `pending` |
-| R3 | 按知识库拆分：**每个文件只归属一个桶**（文件中心优先；知识库内共享文件按最早引用库归属；其余记“共享/其他”） | 保证 `Σ各库 + 文件中心 + 回收站 + 其他 ≈ used_bytes`，差异仍用 `unaccounted_bytes` 显式暴露 |
+| R3 | 按知识库拆分：每个文件**只计一次配额**；库内行同时展示「独占」与「共享（已计入其他分类）」两列 | 独占 = 该库是文件最早引用方且未进文件中心；共享 = 还被其他库/文件中心引用。这样 `Σ独占 + 文件中心 + 回收站 + 其他 ≈ used_bytes`，用户也能看到“含共享”的直觉数字 |
 | R4 | 可扩容：复用会员套餐与存储扩展包，不新增计费项 | 维持现状 |
 | R5 | 超限行为：素材上传严格拒绝、成品入库宽让（仅剩余 ≤ 0 拒绝），均维持现状 | 维持现状 |
-| R6 | 是否引入“账号级回收站容量上限 + 最旧优先自动彻底销毁” | **建议 Phase 3 再定**：先上可见性 + 一键释放，观察真实使用后再决定是否自动驱逐（自动销毁用户内容风险高） |
+| R6 | **账号级回收站容量上限 + 最旧优先自动彻底销毁** | **已采纳（2026-10-27 用户决定：当前无真实用户数据，直接做账号级容量管理）**。默认：上限 = `min(总配额 × 20%, 20GiB)`、下限 1GiB；删除新条目时若超限，按 `expire_at` 最旧优先清理旧条目（同一事务），新条目自身超上限则不入站、直接物理删除并提示；每日巡检兜底套餐降级/上限调低；全程写审计与站内通知。开关 `auto_purge_enabled` 默认 true |
 | R7 | 账号删除（`account` 资源）不套用回收站配额口径 | 固定 30 天、不计入用户可见回收站占用 |
+
+### 2.1 术语澄清：“桶”是逻辑统计分类，不是 COS 存储桶
+
+本文与接口里的“分桶 / bucket”指**用量账本的逻辑分类**（`_USAGE_BUCKET_SQL` 的 `GROUP BY bucket`）：
+`cloud_file_center` / `cloud_knowledge` / `cloud_recycle`（新增）/ `cloud_other`，以及 `local_*`。
+它只影响“这笔字节算在谁的账上、前端怎么展示”，**不改变文件实际存在哪里**。
+
+COS 存储桶（`storage_config.configs.bucket`）是**物理容器**：所有账号的文件都在同一个物理桶里，
+按对象 key 前缀区分；系统里没有“每个知识库一个 COS 桶”，也不需要为计量新建物理桶。
+前端文案统一用“容量分类 / 占用明细”，避免与 COS 桶混淆。
+
+### 2.2 共享文件：定义与例子
+
+**定义**：同一份物理字节（同一个 `upload_file.id`）被两个及以上归属方同时引用。
+容量只能计一次，否则分类之和会超过 `used_bytes`。
+
+**例 1：文件中心“加入知识库”**
+- 用户在文件中心上传 `产品手册.pdf`（100MB）→ 创建 1 个 `upload_file`（UF1）+ 1 个文件中心节点；`used_bytes += 100MB`。
+- 点“加入知识库 A” → 在 A 里创建 `knowledge_document`，`upload_file_id = UF1`；**没有再次上传**，物理仍只有 100MB。
+- 此时 UF1 同时被文件中心与 A 库引用。若两边都计 100MB，明细会显示 200MB，但实际只占 100MB。
+- 现行 `_USAGE_BUCKET_SQL` 的规则是“文件中心优先”，所以 UF1 只算在文件中心；A 库那一行显示“共享 100MB（已计入文件中心）”。
+- 若用户随后删掉文件中心节点，`FileCenterService._is_upload_file_shared_with_knowledge` 会发现 A 库仍引用 UF1，只删节点不删对象；UF1 变成 A 库独占，账本随之迁移。
+
+**例 2：同一个文件加入两个知识库**
+- 文件中心上传 1 次（UF1，100MB），分别“加入知识库 A / B”。
+- A、B 各有一条 `knowledge_document` 指向 UF1；物理仍 100MB。
+- 推荐规则：按 `ROW_NUMBER() OVER (PARTITION BY file_id ORDER BY kb.created_at, kb.id)` 归给最早引用的 A 库（独占 100MB），B 库显示“共享 100MB（已计入 A 库）”。
+- 若产品上更希望 B 也显示 100MB，则用 R3 的“共享”列展示，不重复计入总账。
+
+**例 3：视频帧文件**
+- 一个视频素材抽取 100 张关键帧，每帧是独立 `upload_file`（例如 50KB/张），通过
+  `knowledge_segment.metadata->>'frame_url'` 关联 `upload_file.key`。
+- 它们属于该视频所在知识库；若历史数据里两个 segment 指向同一帧，按 `key` 去重只计一次
+  （`_snapshot_cloud_bytes` 与 `_USAGE_BUCKET_SQL` 都已按 key 去重）。
+- 帧不会被“加入文件中心”，所以通常不构成跨分类共享；但整库删除时帧与主文件一起进回收站计量。
+
+**例 4：文件编辑的双快照**
+- 文件中心编辑后保留“原始版本 + 当前版本”两条 `upload_file` 记录（`original_upload_file_id` 指向原版）。
+- 这不是“共享”，而是两份真实字节，配额两份都计；删除节点时原版会被物理清理并释放配额。
+- 它说明按 `upload_file.id` 计量、不能按“文件中心节点数”计量的原因。
 
 ## 三、技术设计
 
@@ -71,10 +111,14 @@
 {
   "items": [
     { "id": "...", "name": "A 库", "storage_location": "cloud",
+      // 独占：真正计入该库配额的字节（文件中心优先、跨库按最早引用归属）
       "cloud_bytes": 123, "cloud_file_count": 4,
+      // 共享：仍被该库引用、但已计入文件中心/其他库的字节（仅展示，不进总账）
+      "shared_bytes": 100, "shared_file_count": 1,
       "local_bytes": 0, "local_file_count": 0 }
   ],
-  "total": 12, "page": 1, "page_size": 20, "total_pages": 1
+  "total": 12, "page": 1, "page_size": 20, "total_pages": 1,
+  "attribution_rule": "file_center_first_earliest_kb"
 }
 ```
 
@@ -85,7 +129,10 @@
 3. 排除 `desktop_local`（单独计入 `local_*`，仅展示不计云端）；
 4. 与文件中心共用的文件**只计入文件中心**（`file_center_entry.upload_file_id / original_upload_file_id`）；
 5. 跨库共享文件按 `ROW_NUMBER() OVER (PARTITION BY file_id ORDER BY kb.created_at, kb.id)` 取最早库归属，其余库不再计；
-6. 仅统计 `knowledge_scope='user_content' AND owner_account_id = 当前账号`。
+6. 仅统计 `knowledge_scope='user_content' AND owner_account_id = 当前账号`；
+7. `cloud_bytes` 只含“本库是唯一归属方”的文件；`shared_bytes` 含“本库也引用、但归属在别处”的文件；
+   两列都按 `upload_file.id`（帧按 `key`）去重，故 `Σcloud_bytes` 与 `knowledge_bytes` 的差异只来自
+   `unaccounted`（无 UploadFile 的占用），不再有重复计数。
 
 ### 3.4 前端
 
@@ -97,7 +144,17 @@
 - 全局入口：文件中心顶部卡片升级为完整云盘视图（总容量/已用/剩余/四桶/本机/扩容），知识库详情页卡片保留；暂不新增独立路由，避免与文件中心重复。
 - i18n：`storageUsage`、`userRecycleBin` 两个模块 zh-CN/en-US 同步新增键，跑 `npx vitest run src/i18n/__tests__/parity.spec.ts`。
 
-### 3.5 预警（可选 Phase 3）
+### 3.5 账号级容量管理（已定，Phase 1 一并落地）
+
+- **回收站上限**：`cap = min(total_quota × account_cap_percent, account_cap_max_bytes)`，下限 `account_cap_min_bytes`；
+  默认 20%、20GiB、1GiB，全部走 `global_control_config.recycle_bin`（admin 可调）。
+- **删除时准入**：`delete_resource` 在同一事务内按 `expire_at` 最旧优先彻底销毁旧条目，直到新条目能容纳；
+  新条目自身超过 cap 时**不入站**，直接物理删除并在删除接口响应中返回 `oversize_purged: true`，前端明确提示。
+- **每日巡检**：套餐降级/上限调低导致超限时，继续按最旧优先清理，写 `audit_log` 与站内通知（复用 `ProactiveEventService`）。
+- **开关**：`auto_purge_enabled` 默认 true；关闭后只做超额告警，不自动删除。
+- **账号删除（`account`）**：不参与回收站上限（R7），避免“用户注销后资产被回收站上限提前清空”。
+
+### 3.6 预警（Phase 3）
 
 - 80% / 90% 阈值触发主动动态（复用 `ProactiveEventService` + 投递分级 L0–L3），文案带“回收站占 X GB，可一键释放”。
 - 不在本阶段新建通知通道。
@@ -111,35 +168,39 @@
 - 恢复后 `reindex_document_vectors` + 异步任务重建文本/视觉向量。
 - 验收：`api/test/internal/service/test_recycle_bin_*.py`、`api/test/internal/task/test_recycle_bin_expiration_task.py` 全绿（实测 120 passed）。
 
-### Phase 1：计量底座
+### Phase 1：计量底座 + 账号级容量管理
 
-- 迁移：`recycle_bin.size_bytes` + 索引 + 存量回填。
-- `delete_resource` 写入体积；列表/概览返回体积。
+- 迁移：`recycle_bin.size_bytes` + 索引 + 存量回填；`global_control_config` 新增 `recycle_bin` section
+  （`auto_purge_enabled` / `account_cap_percent` / `account_cap_max_bytes` / `account_cap_min_bytes`）。
+- `delete_resource` 写入体积；超上限时同事务最旧优先清理；新条目自身超限则不入站并返回 `oversize_purged`。
+- 每日巡检任务：套餐降级/上限调低后的超限清理 + 审计 + 站内通知。
 - `get_usage_summary` 新增 `recycle_bytes`；`other_bytes` 口径调整。
-- 新接口 `GET /space/storage/knowledge-bases`（分页 + 搜索）。
+- 新接口 `GET /space/storage/knowledge-bases`（分页 + 搜索，返回 `cloud_bytes` / `shared_bytes`）。
 - 测试：
   - 删除知识库/文档/上传文件后 `size_bytes` 正确（含帧、去重、桌面本地排除）；
   - `recycle_bytes` 与 pending 行求和一致；
-  - 按库聚合：共享文件唯一归属、文件中心优先、Σ 与 `knowledge_bytes` 的差异可解释；
+  - 账号上限：超限时最旧先清、新条目自身超限不入站、开关关闭只告警；
+  - 按库聚合：共享文件唯一归属、文件中心优先、`cloud_bytes + shared_bytes` 语义正确；
   - 存量回填脚本幂等。
 
 ### Phase 2：前端可见性
 
-- `StorageUsageCard` 四桶 + 回收站行 + 知识库 drill-down 弹窗。
-- 回收站页显示单条体积与总占用。
+- `StorageUsageCard` 四分类 + 回收站行 + 知识库 drill-down 弹窗（独占/共享两列）。
+- 回收站页显示单条体积、总占用、上限与「彻底删除可释放」。
+- 删除确认弹窗：内容超过回收站上限时明确提示“将直接彻底删除、不可恢复”。
 - 测试：组件单测（props → 行渲染、点击 → 弹窗、`released_bytes` 提示）+ i18n parity。
 
-### Phase 3：治理增强（待定）
+### Phase 3：预警与引导
 
-- 账号级回收站上限（默认关闭）+ 最旧优先驱逐 + 通知。
-- 80/90% 容量预警。
+- 80% / 90% 容量预警（带回收站占用与一键清理入口）。
 - 超限时的用户引导（去回收站清理 / 扩容）。
 
 ### Phase 4：文档与验收
 
-- 更新 `docs/prd/modules/06-file-storage.md`（全局云盘口径、回收站桶、按库拆分）、`docs/prd/product-vision.md` 第 27 条。
+- 更新 `docs/prd/modules/06-file-storage.md`（全局云盘口径、容量分类、按库拆分）、`docs/prd/product-vision.md` 第 27 条。
 - 新增 API 文档到 `docs/api/` 并在 `docs/README.md` 登记。
-- 真机验收：删除大知识库 → 卡片显示回收站占用 → 逐库清理 → 容量释放；桌面/Web 双端。
+- 真机验收：删除大知识库 → 卡片显示回收站占用 → 逐库清理 → 容量释放；账号回收站超上限时自动清理可见；
+  桌面/Web 双端。
 
 ## 五、风险与回滚
 
@@ -151,8 +212,13 @@
 | 前端卡片改动影响知识库详情/文件中心 | 卡片 props 向后兼容，新增字段可选；两条入口单测覆盖 |
 | 迁移锁表 | 仅加列 + 索引；回填分批（按 id 区间），可重入 |
 
-## 六、待确认
+## 六、已定与待定
 
-1. R3 共享文件归属规则是否接受“唯一归属（文件中心优先、知识库按最早引用）”？若更想看“每库含共享”的直觉数字，可改为双列（独立 + 共享）。
-2. 是否现在就做 R6（账号级回收站上限 + 自动驱逐），还是先只做可见性 + 一键释放？
-3. 全局入口放文件中心顶部（推荐，复用现有路由与卡片）还是新增独立“存储空间”页？
+**已定（2026-10-27）**
+1. 账号级容量管理直接落地：全局配额（现有）+ 回收站上限 + 最旧优先自动清理（R6）。
+2. 按库拆分采用“独占 + 共享”双列，配额只计独占（R3）。
+3. 全局入口放文件中心顶部，复用现有卡片与路由；知识库详情页卡片保留。
+
+**待定（不阻塞 Phase 1 后端）**
+1. 回收站上限默认 20% / 20GiB 是否符合运营预期；可先用默认值上线，admin 随时调。
+2. 前端弹窗的具体信息层级（先按“总量 → 四分类 → 按库明细”实现，视觉验收时再调）。
