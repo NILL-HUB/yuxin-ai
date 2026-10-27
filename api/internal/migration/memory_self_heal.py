@@ -327,6 +327,20 @@ def _run_repair(nodes: list[dict]) -> dict:
             ):
                 forced = node["node_id"]
 
+            if forced:
+                # 旧版半条（id == node_id 但 embedding_node_id 为空）已不再兼容：
+                # 重建前定向删除该行，避免新插入触发主键冲突。
+                from sqlalchemy import text as _sql_text
+
+                ledger_writer.db.session.execute(
+                    _sql_text(
+                        "DELETE FROM user_memory "
+                        "WHERE id = :mid AND embedding_node_id IS NULL"
+                    ),
+                    {"mid": forced},
+                )
+                ledger_writer.db.session.commit()
+
             mid = ledger_writer._upsert_vector(
                 point_id=node["node_id"],
                 vector=embedding,

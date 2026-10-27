@@ -18,16 +18,11 @@ class MemoryWriteReq(Form):
 class MemoryWriteResp(Schema):
     """记忆写入响应。
 
-    ``memory_id`` 为**图节点 id**（FULL / SUMMARY / DIARY 三路径统一口径，均为 UUID）；
-    ``episode_node_id`` / ``diary_node_id`` / ``projection_id`` 保留为向后兼容别名
-    （``projection_id`` 是 user_memory 行 id，与图节点 id 不同）。
+    ``memory_id`` 为**图节点 id**（FULL / SUMMARY / DIARY 三路径统一口径，均为 UUID）。
     """
 
     status = fields.String()
     memory_id = fields.String(allow_none=True)
-    episode_node_id = fields.String(allow_none=True)
-    diary_node_id = fields.String(allow_none=True)
-    projection_id = fields.String(allow_none=True)
     created_at = fields.String()
     score = fields.Float()
     entity_count = fields.Integer(allow_none=True)

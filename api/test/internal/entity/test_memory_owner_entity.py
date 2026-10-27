@@ -69,12 +69,6 @@ def test_parses_legacy_bare_uuid_as_user_key():
     assert key.owner_account_id == account_id
 
 
-def test_parses_prefixed_user_key_for_backward_compat():
-    """容忍带前缀形态（历史日志 / 手写输入），解析结果与裸 UUID 等价。"""
-    account_id = uuid4()
-    assert MemoryOwnerKey.parse(f"user:{account_id}").to_key() == str(account_id)
-
-
 def test_parses_user_key_roundtrip():
     account_id = uuid4()
     key = MemoryOwnerKey.parse(MemoryOwnerKey.for_user(account_id).to_key())
@@ -144,16 +138,14 @@ def test_parse_rejects_malformed_uuid():
         MemoryOwnerKey.parse("user:not-a-uuid")
 
 
-def test_from_legacy_user_id_treats_non_uuid_as_user_key():
-    """旧数据里 `user_id` 未必是 UUID（历史写入，如 'platform'）。
+def test_from_user_id_treats_non_uuid_as_user_key():
+    """`user_id` 未必是 UUID（如 'platform'）。
 
-    **行为必须与既有 `_upsert_vector` 一致**（[ledger_writer.py:846-860](../../api/internal/service/memory/ledger_writer.py#L846-L860)）：
-    既有实现是 `UUID(str(...))` 失败 → 记 warning → **跳过写入**（不抛错）。
-    故此处解析失败必须抛错，由调用方捕获后跳过——不得静默降级成
+    解析失败必须抛错，由调用方捕获后跳过——不得静默降级成
     "account 为空的 user 键"（那会让后续归属判定拿到坏 key）。
     """
     with pytest.raises(MemoryOwnerKeyError):
-        MemoryOwnerKey.from_legacy_user_id("not-a-uuid")
+        MemoryOwnerKey.from_user_id("not-a-uuid")
 
 
 def test_user_type_rejects_non_uuid_account_id():

@@ -865,45 +865,6 @@ class TestMemoryReadEndpointsSubjectized:
         assert "n.user_id = $user_id" in cypher
         assert params["user_id"] == str(account.id)
 
-    def test_memory_cluster_subgraph_backfills_missing_id(self, monkeypatch):
-        """历史 agent_curated 节点只有 node_id：图谱必须补 id 才能点击看详情。"""
-        self._recording_setup(
-            monkeypatch,
-            record={
-                "nodes": [{"node_id": "curated-1", "memory_type": "preference", "content": "爱吃苹果"}],
-                "edges": [],
-                "node_count": 1,
-            },
-        )
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(
-                    f"/memory/graph/{uuid4()}/cluster/preference?account_id={uuid4()}"
-                )
-                return resp, await resp.json
-
-        _resp, payload = _run_coro(_run())
-        assert payload["data"]["nodes"][0]["id"] == "curated-1"
-
-    def test_memory_detail_falls_back_to_node_id(self, monkeypatch):
-        """详情同样按 node_id 兜底，否则历史节点点开仍是空详情。"""
-        self._recording_setup(
-            monkeypatch,
-            record={
-                "n": {"node_id": "curated-1", "content": "爱吃苹果", "memory_type": "preference"},
-                "related": [],
-            },
-        )
-
-        async def _run():
-            async with asgi_app.quart_app.test_client() as client:
-                resp = await client.get(f"/memory/curated-1?account_id={uuid4()}")
-                return resp, await resp.json
-
-        _resp, payload = _run_coro(_run())
-        assert payload["data"]["memory_id"] == "curated-1"
-
     def test_memory_detail_keeps_is_null_exemption(self, monkeypatch):
         driver, account = self._recording_setup(monkeypatch, records=[{"n": {}, "related": []}])
 

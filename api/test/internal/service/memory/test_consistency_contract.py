@@ -261,40 +261,6 @@ class TestUpsertVectorIdempotent:
         assert db.session.added == []
         assert db.session.executed == []
 
-    def test_forced_id_falls_back_to_legacy_row_by_id(self):
-        """旧版 agent_curated 半条（id==node_id 但 embedding_node_id 空）→
-        按 id 回退命中并复用，UPDATE 补齐 embedding_node_id。"""
-        db = FakeDB()
-        graph_node_id = str(uuid4())
-        # 第一次查 embedding_node_id 无结果；第二次按 id 查到旧行
-        db.session.select_results["WHERE embedding_node_id = :node_id"] = []
-        db.session.select_results["WHERE id = :mid AND created_from"] = [
-            (graph_node_id,)
-        ]
-        db.session.select_results["SELECT tablename FROM pg_tables"] = []
-        writer = LedgerWriter(db=db)
-        user_id = str(uuid4())
-
-        mid = writer._upsert_vector(
-            point_id=graph_node_id,
-            vector=[0.4] * 16,
-            payload={
-                "content": "用户喜欢简洁",
-                "user_id": user_id,
-                "event_type": "preference",
-                "created_from": "agent_curated",
-            },
-            forced_memory_id=graph_node_id,
-        )
-
-        assert mid == graph_node_id
-        # 走 UPDATE 分支（不新增行），且 UPDATE 带 embedding_node_id 补齐
-        assert db.session.added == []
-        assert any(
-            "UPDATE user_memory" in e[0] and "embedding_node_id = :node_id" in e[0]
-            for e in db.session.executed
-        )
-
     def test_rebuild_payload_maps_graph_node(self):
         """图节点属性 → _upsert_vector payload 映射（自愈重建用）。"""
         from internal.migration.memory_self_heal import _build_payload

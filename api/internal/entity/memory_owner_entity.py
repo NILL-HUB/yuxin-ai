@@ -44,7 +44,6 @@ __all__ = [
     "NEO4J_ADMIN_LEVEL_AGENT_SENTINEL",
 ]
 
-_USER_PREFIX = "user"
 _ADMIN_PREFIX = "admin"
 
 # Neo4j「管理员级」Agent 哨兵值。
@@ -294,7 +293,7 @@ class MemoryOwnerKey:
 
     @classmethod
     def parse(cls, key: str) -> "MemoryOwnerKey":
-        """解析 `to_key()` 产物；兼容历史裸 UUID 与带 `user:` 前缀形态。
+        """解析 `to_key()` 产物：用户主体为裸 UUID，管理员主体为 admin: 前缀形态。
 
         非法输入抛 `MemoryOwnerKeyError`。
         """
@@ -314,16 +313,13 @@ class MemoryOwnerKey:
                 f"admin 主体键格式应为 admin:<uuid> 或 admin:<uuid>:<uuid>，实际：{key}"
             )
 
-        # 用户：带前缀（历史兼容）或裸 UUID（当前规范形态）
-        if key.startswith(f"{_USER_PREFIX}:"):
-            return cls.for_user(_parse_uuid(key[len(_USER_PREFIX) + 1 :], key))
         return cls.for_user(_parse_uuid(key, key))
 
     @classmethod
-    def from_legacy_user_id(cls, user_id: str) -> "MemoryOwnerKey":
-        """把历史 `user_id` 字符串（= `str(account.id)`）转为主体键。
+    def from_user_id(cls, user_id: str) -> "MemoryOwnerKey":
+        """把 `user_id` 字符串（= `str(account.id)`）转为主体重键。
 
-        历史 `user_id` 只可能是用户主体；非 UUID 一律抛错而不是降级
+        `user_id` 只可能是用户主体；非 UUID 一律抛错而不是降级
         （降级会造出 account 为空的坏键，污染归属判定）。
         """
         return cls.for_user(_parse_uuid(user_id, str(user_id)))

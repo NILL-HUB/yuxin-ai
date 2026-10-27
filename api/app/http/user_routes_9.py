@@ -774,11 +774,6 @@ def register_routes(quart_app):
 
             for raw_node in (record.get("nodes") or []):
                 node = _neo4j_to_json_safe(raw_node)
-                # 历史数据兜底：agent_curated 早期只写 node_id、没写 id，前端点击
-                # 只认 id → 偏好/习惯/身份等聚类节点"点了没反应"。这里统一补齐，
-                # 避免必须等数据回填才恢复交互。
-                if isinstance(node, dict) and not node.get("id") and node.get("node_id"):
-                    node["id"] = node["node_id"]
                 # 机密记忆的 content 是 Fernet 密文：未授权展示只能用打码预览，
                 # 绝不能把密文当正文下发给前端。
                 node = ConfidentialContentService.sanitize_record(node)
@@ -892,8 +887,7 @@ def register_routes(quart_app):
                 if r.get("node") is not None
             ]
             resp_data = MemoryDetailResp().dump({
-                # 同 subgraph 兜底：早期 agent_curated 节点只有 node_id。
-                "memory_id": node.get("id") or node.get("node_id", ""),
+                "memory_id": node.get("id", ""),
                 "content": node.get("content", ""),
                 "has_confidential": has_confidential,
                 # 实体节点没有 content（设计上 content 仅情景可能有），

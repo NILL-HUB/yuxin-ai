@@ -41,11 +41,11 @@ def test_admin_owner_keeps_account_column_empty():
     assert kwargs["owner_agent_id"] == agent_id
 
 
-def test_resolve_owner_key_from_legacy_user_id():
+def test_resolve_owner_key_from_user_id():
     """系统路径从 `event.user_id`（str）还原主体键。"""
     account_id = uuid4()
 
-    key = MemoryOwnerKey.from_legacy_user_id(str(account_id))
+    key = MemoryOwnerKey.from_user_id(str(account_id))
 
     assert key.owner_account_id == account_id
     assert key.to_key() == str(account_id)
@@ -55,7 +55,7 @@ def test_resolve_owner_key_rejects_non_uuid():
     from internal.entity.memory_owner_entity import MemoryOwnerKeyError
 
     with pytest.raises(MemoryOwnerKeyError):
-        MemoryOwnerKey.from_legacy_user_id("platform")
+        MemoryOwnerKey.from_user_id("platform")
 
 
 # =========================================================

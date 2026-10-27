@@ -362,11 +362,10 @@ class TestHomeService:
             messages, memory_context="", conversation_context=""
         )
 
-    def test_get_user_intent_cache_hit(self, service, mock_intent_service):
-        """测试缓存命中"""
+    def test_get_user_intent_ignores_cache_without_message_signature(self, service, mock_intent_service):
+        """无 message_signature 的旧缓存不再命中：清缓存并走模型识别。"""
         user = SimpleNamespace(id=uuid4())
 
-        # Mock消息
         messages = [
             {"role": "user", "content": "你好", "created_at": "2026-03-17T10:00:00Z"},
             {
@@ -377,7 +376,6 @@ class TestHomeService:
         ]
         service._get_recent_messages = Mock(return_value=messages)
 
-        # Mock缓存命中
         cached_intent = {
             "intent": "缓存的意图",
             "confidence": 0.8,
@@ -385,11 +383,17 @@ class TestHomeService:
             "last_message_timestamp": "2026-03-17T10:01:00Z",
         }
         mock_intent_service.get_cached_intent.return_value = cached_intent
+        mock_intent_service.recognize.return_value = {
+            "intent": "用户想创建应用",
+            "confidence": 0.9,
+            "suggested_actions": [],
+            "is_default": False,
+        }
 
         result = service.get_user_intent(user)
-        assert result["intent"] == "缓存的意图"
-        mock_intent_service.recognize.assert_not_called()
-        mock_intent_service.cache_intent.assert_called_once()
+        assert result["intent"] == "用户想创建应用"
+        mock_intent_service.recognize.assert_called_once()
+        mock_intent_service.clear_cache.assert_called_once()
 
     def test_get_user_intent_cache_hit_with_message_signature(
         self,

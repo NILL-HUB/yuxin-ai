@@ -1098,7 +1098,7 @@ class LedgerWriter:
         owner_key_obj = owner_key
         if owner_key_obj is None and user_id_raw is not None:
             try:
-                owner_key_obj = MemoryOwnerKey.from_legacy_user_id(str(user_id_raw))
+                owner_key_obj = MemoryOwnerKey.from_user_id(str(user_id_raw))
             except MemoryOwnerKeyError:
                 logger.warning(
                     "_upsert_vector: user_id 非合法 UUID，owner_account_id 置空 user_id=%r",
@@ -1158,34 +1158,11 @@ class LedgerWriter:
                 "_upsert_vector: 查询已有投影行失败 point_id=%s", point_id, exc_info=True
             )
 
-        # 兼容旧版 agent_curated 半条：id == node_id 但 embedding_node_id 为空。
-        # 按 embedding_node_id 查不到时，若给了 forced_memory_id 再按主键 id 查，
-        # 命中则复用该行并补齐 embedding_node_id。
-        if existing_memory_id is None and forced_memory_id:
-            try:
-                existing = self.db.session.execute(
-                    _text(
-                        "SELECT id FROM user_memory "
-                        "WHERE id = :mid AND created_from = 'agent_curated' LIMIT 1"
-                    ),
-                    {"mid": forced_memory_id},
-                ).first()
-                if existing is not None:
-                    existing_memory_id = str(existing[0])
-            except Exception:
-                logger.warning(
-                    "_upsert_vector: 按 id 回退查询投影行失败 point_id=%s",
-                    point_id,
-                    exc_info=True,
-                )
-
         memory_id = existing_memory_id or forced_memory_id or str(uuid4())
 
         try:
             if existing_memory_id is not None:
                 # 复用已存在的 user_memory 行：更新元数据与内容，投影与图保持一致。
-                # 兼容旧版 agent_curated 半条（id==node_id 但 embedding_node_id 空）：
-                # 同时补齐 embedding_node_id。
                 self.db.session.execute(
                     _text(
                         "UPDATE user_memory SET "

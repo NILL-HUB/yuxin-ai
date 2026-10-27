@@ -67,21 +67,13 @@ class HomeService(BaseService):
             cached_intent = self.intent_recognition_service.get_cached_intent(user_id)
             if cached_intent:
                 cached_signature = cached_intent.get("message_signature")
-                cached_timestamp = cached_intent.get("last_message_timestamp")
 
                 # 新版本优先使用消息签名判断，避免同一条消息的回答更新后误用旧缓存。
                 if cached_signature and cached_signature == message_signature:
                     logging.info(f"Cache hit for user {user_id}")
                     return cached_intent
 
-                # 兼容旧缓存：旧缓存没有 message_signature 时，仍按最后消息时间戳命中一次并回填签名。
-                if not cached_signature and cached_timestamp == last_message_timestamp:
-                    logging.info(f"Legacy cache hit for user {user_id}")
-                    cached_intent["message_signature"] = message_signature
-                    self.intent_recognition_service.cache_intent(user_id, cached_intent)
-                    return cached_intent
-
-                # 如果签名不同，清除缓存
+                # 签名不同（或无签名）一律清除缓存
                 logging.info(
                     f"Cache invalidated for user {user_id}, message signature changed"
                 )
