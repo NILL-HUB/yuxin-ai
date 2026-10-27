@@ -46,7 +46,7 @@ def test_list_candidates_sorted_by_priority_and_skips_unknown_adapter(model_pool
             description="", tier="0", capabilities=[], model_type="web_search",
             status="active", priority=99, price_per_call=Decimal("0.02"),
             cost_per_call=Decimal("0"), pricing_mode="per_call",
-            max_tokens=0, max_input_tokens=0, max_output_tokens=0,
+            max_input_tokens=0, max_output_tokens=0,
         )
     )
     model_pool_db.session.commit()
@@ -121,7 +121,7 @@ def test_charge_search_charges_per_call_units_and_is_idempotent(model_pool_db, m
         description="", tier="0", capabilities=[], model_type="web_search",
         status="active", priority=50, price_per_call=Decimal("0.020000"),
         cost_per_call=Decimal("0.003600"), pricing_mode="per_call",
-        max_tokens=0, max_input_tokens=0, max_output_tokens=0,
+        max_input_tokens=0, max_output_tokens=0,
     )
     model_pool_db.session.add(row)
     model_pool_db.session.commit()

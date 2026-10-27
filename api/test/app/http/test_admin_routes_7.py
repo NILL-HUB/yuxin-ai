@@ -716,7 +716,7 @@ class TestAdminStorageRoutes:
         resp, payload = asyncio.run(_run())
         assert resp.status_code == 200
         assert payload["code"] == "success"
-        assert payload["data"]["total"] == 1
+        assert payload["data"]["total_record"] == 1
         assert len(payload["data"]["items"]) == 1
         assert payload["data"]["extensions"] == ["pdf", "png"]
 
