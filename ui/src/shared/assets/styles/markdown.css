@@ -1,3 +1,7 @@
+/* 语法高亮主题：全局唯一引入点。此前只在 AiMessage / MarkdownEditor / AICodeAssistant /
+   CodeHighLight 各自 import，文件预览、记忆摘要、技能页的代码块没有 token 配色。 */
+@import 'highlight.js/styles/github.css';
+
 .markdown-body {
   -ms-text-size-adjust: 100%;
   -webkit-text-size-adjust: 100%;
@@ -122,6 +126,7 @@
 .markdown-body img {
   border-style: none;
   max-width: 100%;
+  height: auto;
   box-sizing: content-box;
   background-color: var(--color-canvas-default);
 }
@@ -965,6 +970,80 @@
 
 .markdown-body .react-syntax-highlighter-line-number {
   color: var(--color-fg-subtle);
+}
+
+/* ── 代码块外壳（对话 / 文件预览 / 记忆摘要 / 技能页共用）────────────────────
+   历史问题：.md-code-* 的样式在 AiMessage / MarkdownEditor / AICodeAssistant /
+   MemoryView 各复制一份，技能页与文件预览的代码块没有头部与复制反馈。
+   这里作为唯一来源；页面只允许在此基础上做容器间距微调，不得再复制一套。 */
+.markdown-body .md-code-block {
+  max-width: 100%;
+  min-width: 0;
+  margin: 0 0 12px 0;
+  border: 1px solid var(--aicss-border, var(--color-border-default));
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--aicss-surface, transparent);
+}
+
+.markdown-body .md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px;
+  background: var(--aicss-surface-2, var(--color-canvas-subtle));
+  border-bottom: 1px solid var(--aicss-border, var(--color-border-default));
+}
+
+.markdown-body .md-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--aicss-muted, var(--color-fg-muted));
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.markdown-body .md-code-copy-btn {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--aicss-text-2, var(--color-fg-default));
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.markdown-body .md-code-copy-btn:hover {
+  color: var(--aicss-text, var(--color-fg-default));
+}
+
+.markdown-body .md-code-copy-btn:disabled {
+  color: var(--aicss-subtle, var(--color-fg-subtle));
+  cursor: default;
+}
+
+.markdown-body .md-code-block pre,
+.markdown-body .md-code-block pre.hljs {
+  max-width: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 0;
+  overflow-x: auto;
+  background: var(--color-canvas-subtle);
+}
+
+.markdown-body .md-code-block pre code {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--aicss-text-2, var(--color-fg-default));
 }
 
 /* 深色主题（barbie-dark）下的 markdown 变量：表格/代码块/引用/边框跟随**应用主题**。

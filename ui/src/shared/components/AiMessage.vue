@@ -6,8 +6,9 @@ import { formatDuration } from '@/shared/utils/duration'
 import { useLiveElapsedSeconds } from '@/shared/hooks/use-live-elapsed-seconds'
 import DotFlashing from '@/shared/components/DotFlashing.vue'
 import { useAudioPlayer } from '@/shared/hooks/use-audio'
-import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
 import { copyTextToClipboard } from '@/shared/utils/clipboard'
+import { toSafeResourceHref } from '@/shared/utils/safe-url'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import {
   mergeChatArtifacts,
   normalizeChatOutputParts,
@@ -26,7 +27,8 @@ import { openWorkbench } from '@/shared/views/workbench'
 
 /** 产物卡片「预览」：打开右侧工作台「文件」作业面（统一预览组件，按扩展名分派） */
 const openArtifactPreview = (part: { name?: string; url?: string; extension?: string }) => {
-  const url = String(part.url || '').trim()
+  // 产物地址同样走安全白名单：非 http(s)/站内路径不交给预览器
+  const url = toSafeResourceHref(part.url)
   if (!url) return
   openWorkbench({
     type: 'file',
@@ -42,7 +44,6 @@ import AiThinkingState from './ai-chat-ui/AiThinkingState.vue'
 import AiStreamingText from './ai-chat-ui/AiStreamingText.vue'
 import { QueueEvent } from '@/shared/config'
 import { getActivePinia } from 'pinia'
-import 'github-markdown-css/github-markdown-light.css'
 import 'highlight.js/styles/github.css'
 
 const {
@@ -112,7 +113,6 @@ const props = defineProps({
 })
 const emits = defineEmits(['selectSuggestedQuestion'])
 const { t } = useI18n()
-const { renderMarkdown, handleMarkdownCopyClick } = useMarkdownRenderer()
 // Pinia 可能尚未安装（组件被独立挂载时，如部分单测）；缺失时退化为「无回填产物」，
 // 而不是让整个消息组件挂掉——回填是增强能力，不该成为渲染的硬依赖。
 const artifactBackfillStore = getActivePinia() ? useArtifactBackfillStore() : null
@@ -128,7 +128,7 @@ const normalizedArtifacts = computed(() => {
 const resolvedAnswerParts = computed(() => {
   return normalizeChatOutputParts(props.answer_parts, props.answer, normalizedArtifacts.value) as ChatOutputPart[]
 })
-const renderedTextParts = ref<Array<{ key: string, html: string }>>([])
+const renderedTextParts = ref<Array<{ key: string, text: string }>>([])
 const revealedSensitive = ref(false)
 const showPrivacyDialog = ref(false)
 const hasSensitiveContent = computed(() =>
@@ -148,7 +148,7 @@ const computeRenderedTextParts = () => {
         : part.text
       return {
         key: `text-${index}`,
-        html: renderMarkdown(text),
+        text,
       }
     })
 }
@@ -354,9 +354,8 @@ const handleCopyAnswer = async () => {
   Message.success(t('chat.messages.aiCopied'))
 }
 
-const handleMarkdownClick = async (event: MouseEvent) => {
-  await handleMarkdownCopyClick(event, { successMessage: t('chat.messages.codeCopied') })
-}
+/** 产物下载链接白名单：只允许 http(s) 与站内路径，其余不渲染为可点击链接。 */
+const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
 </script>
 
 <template>
@@ -436,23 +435,19 @@ const handleMarkdownClick = async (event: MouseEvent) => {
         </div>
         <template v-else>
           <template v-for="part in renderedTextParts" :key="part.key">
-            <div
-              :class="[
-                'chat-ai-message__body markdown-body',
-                props.message_class,
-                isCurrentPlaying ? 'ai-message-playing' : '',
-              ]"
-              @click="handleMarkdownClick"
+            <MarkdownContent
+              :content="part.text"
+              class="chat-ai-message__body"
+              :class="[props.message_class, isCurrentPlaying ? 'ai-message-playing' : '']"
             >
-              <div class="chat-ai-message__body-inner" v-html="part.html"></div>
               <!-- 流式期仅显示光标：不传 :text——该组件会把 text 原样输出（裸 markdown），
-                   与上方 v-html 渲染层叠加显示造成「格式全掉成裸 MD」的观感
-                   （2026-10-07 实测）。内容展示统一由 renderedTextParts 的 markdown 层负责。 -->
+                   与上方 markdown 渲染层叠加显示造成「格式全掉成裸 MD」的观感
+                   （2026-10-07 实测）。内容展示统一由 MarkdownContent 负责。 -->
               <ai-streaming-text
                 v-if="props.loading && props.answer"
                 :streaming="true"
               />
-            </div>
+            </MarkdownContent>
           </template>
           <button
             v-if="hasSensitiveContent && !revealedSensitive"
@@ -483,7 +478,7 @@ const handleMarkdownClick = async (event: MouseEvent) => {
               </div>
               <div class="message-artifact-card__actions">
                 <button
-                  v-if="part.url"
+                  v-if="safeArtifactHref(part.url)"
                   type="button"
                   class="message-artifact-card__link"
                   @click="openArtifactPreview(part)"
@@ -491,10 +486,11 @@ const handleMarkdownClick = async (event: MouseEvent) => {
                   {{ t('chat.deepTimeline.previewAttachment') }}
                 </button>
                 <a
+                  v-if="safeArtifactHref(part.url)"
                   class="message-artifact-card__link"
-                  :href="part.url"
+                  :href="safeArtifactHref(part.url)"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                 >
                   {{ t('chat.deepTimeline.downloadAttachment') }}
                 </a>
@@ -606,6 +602,14 @@ const handleMarkdownClick = async (event: MouseEvent) => {
   word-break: break-word;
 }
 
+/* markdown-body 的默认 color/line-height 由全局 markdown.css 提供；
+   对话正文需要沿用主题文字色与原有行高，避免深色皮肤下正文变暗。 */
+.chat-ai-message__body :deep(.markdown-body) {
+  color: var(--aicss-text);
+  font-size: 14px;
+  line-height: 1.72;
+}
+
 .chat-ai-message__reveal {
   align-self: flex-start;
   border: 0;
@@ -614,10 +618,6 @@ const handleMarkdownClick = async (event: MouseEvent) => {
   font-size: 11px;
   cursor: pointer;
   padding: 0;
-}
-
-.chat-ai-message__body-inner {
-  min-width: 0;  overflow-wrap: anywhere;
 }
 
 .chat-ai-message__body :deep(p),
@@ -748,76 +748,10 @@ button.message-artifact-card__link {
   box-shadow: var(--aicss-shadow-elevated) !important;
 }
 
-:deep(.markdown-body) {
-  background: transparent;
-}
-
 :deep(.markdown-body p),
 :deep(.markdown-body li),
 :deep(.markdown-body blockquote) {
   overflow-wrap: anywhere;
-}
-
-:deep(.markdown-body .md-code-block) {
-  max-width: 100%;
-  min-width: 0;
-  margin: 0 0 12px 0;
-  border: 1px solid var(--aicss-border);
-  border-radius: 10px;
-  overflow-x: auto;
-}
-
-:deep(.markdown-body .md-code-header) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  padding: 6px 10px;
-  background: var(--aicss-surface-2);
-  border-bottom: 1px solid var(--aicss-border);
-}
-
-:deep(.markdown-body .md-code-lang) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--aicss-muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-:deep(.markdown-body .md-code-copy-btn) {
-  flex-shrink: 0;
-  border: none;
-  background: transparent;
-  color: var(--aicss-text-2);
-  font-size: 12px;
-  line-height: 16px;
-  cursor: pointer;
-}
-
-:deep(.markdown-body .md-code-copy-btn:hover) {
-  color: var(--aicss-text);
-}
-
-:deep(.markdown-body .md-code-copy-btn:disabled) {
-  color: var(--aicss-subtle);
-  cursor: default;
-}
-
-:deep(.markdown-body pre.hljs) {
-  max-width: 100%;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  overflow-x: auto;
-}
-
-:deep(.markdown-body table) {
-  max-width: 100%;
-  overflow-x: auto;
 }
 
 .ai-message-playing {

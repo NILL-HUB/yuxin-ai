@@ -6,10 +6,9 @@ import { useRouter } from 'vue-router'
 import { apiPrefix } from '@/shared/config'
 import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
-import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
-import 'github-markdown-css/github-markdown-light.css'
 import type { GetSkillsWithPageRequest, SkillPackage } from '@/shared/models/skill'
 import {
   deleteAdminSkill,
@@ -67,7 +66,6 @@ const activeSkill = ref<SkillPackage | null>(null)
 const showVersionsVisible = ref(false)
 const versions = ref<SkillVersion[]>([])
 const versionsLoading = ref(false)
-const { renderMarkdown } = useMarkdownRenderer()
 
 // CRUD 弹窗状态
 const showCreateModal = ref(false)
@@ -348,8 +346,8 @@ const syncReasonTextClass = (status?: string) => {
   return 'text-gray-500'
 }
 
-const detailMarkdown = computed(() =>
-  renderMarkdown(activeSkill.value?.readme || activeSkill.value?.description || t('admin.skillsAdmin.noBody')),
+const detailMarkdownContent = computed(() =>
+  activeSkill.value?.readme || activeSkill.value?.description || t('admin.skillsAdmin.noBody'),
 )
 
 /**
@@ -737,7 +735,11 @@ onMounted(() => {
 
         <div class="rounded-lg bg-white p-3.5">
           <a-spin v-if="detailLoading" />
-          <div v-else class="markdown-body skill-markdown" v-html="detailMarkdown" />
+          <MarkdownContent
+            v-else
+            :content="detailMarkdownContent"
+            class="skill-markdown"
+          />
         </div>
 
         <div class="grid grid-cols-2 gap-3">

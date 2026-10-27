@@ -37,6 +37,7 @@ vi.mock('@/shared/hooks/use-audio', () => ({
 vi.mock('@/shared/hooks/use-markdown-renderer', () => ({
   useMarkdownRenderer: () => ({
     renderMarkdown: (value: string) => value,
+    renderMarkdownWithPlaceholder: (value: string) => value,
     handleMarkdownCopyClick: vi.fn(),
   }),
 }))
@@ -96,7 +97,8 @@ describe('AiMessage.vue', () => {
 
     expect(root.classes()).toEqual(expect.arrayContaining(['max-w-full', 'min-w-0']))
     // 对齐 ZCode：助手回复无气泡（无玻璃/背景容器），只保留 markdown 正文层
-    expect(body.classes()).toContain('markdown-body')
+    expect(body.classes()).toContain('markdown-content')
+    expect(body.find('.markdown-body').exists()).toBe(true)
     expect(wrapper.find('.glass-message-bubble').exists()).toBe(false)
   })
 
@@ -345,6 +347,27 @@ describe('AiMessage.vue', () => {
     // 单例状态复位，避免污染后续用例
     workbenchState.open = false
     workbenchState.stack = []
+  })
+
+  it('does not render unsafe artifact urls as clickable links', async () => {
+    const wrapper = mountAiMessage({
+      answer: '已生成附件',
+      answer_parts: [
+        {
+          type: 'artifact',
+          url: 'javascript:alert(document.cookie)',
+          name: 'evil.html',
+          extension: 'html',
+        },
+      ],
+    })
+
+    const card = wrapper.get('.message-artifact-card')
+    expect(card.text()).toContain('evil.html')
+    // 危险协议不得进入 href，也不给「预览」入口
+    expect(card.findAll('a')).toHaveLength(0)
+    expect(card.find('button.message-artifact-card__link').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('href="javascript')
   })
 
   it('renders one unified gallery for images from different groups', async () => {

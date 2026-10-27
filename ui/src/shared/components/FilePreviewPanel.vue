@@ -28,8 +28,7 @@ import VueOfficePdf from '@vue-office/pdf'
 import VueOfficePptx from '@vue-office/pptx'
 import '@vue-office/docx/lib/index.css'
 import '@vue-office/excel/lib/index.css'
-import 'github-markdown-css/github-markdown-light.css'
-import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -61,7 +60,6 @@ const contentHeight = computed(() => (props.fill ? '100%' : props.maxHeight))
 const pdfStaticFileUrl = `${String(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}pdfjs/`
 
 const { t } = useI18n()
-const { renderMarkdown, handleMarkdownCopyClick } = useMarkdownRenderer()
 
 const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'bmp', 'avif']
 const VIDEO_EXT = ['mp4', 'mov', 'webm', 'mkv', 'avi']
@@ -147,8 +145,7 @@ const loadText = async () => {
   }
 }
 
-/** Markdown 渲染（与对话同源：html:false + 仅允许 http/https 链接）。 */
-const markdownHtml = computed(() => renderMarkdown(textContent.value))
+/** Markdown 渲染统一走 MarkdownContent（与对话同一套安全策略与代码块样式）。 */
 
 /** CSV/TSV 解析：支持引号包裹、引号内换行与 "" 转义。 */
 const parseDelimited = (raw: string, delimiter: string): string[][] => {
@@ -327,11 +324,10 @@ const onOfficeError = async (event: unknown) => {
           <a :href="url" target="_blank" rel="noreferrer">{{ t('filePreview.download') }}</a>
         </div>
         <template v-else>
-          <div
-            class="markdown-body file-preview__markdown"
+          <MarkdownContent
+            :content="textContent"
+            class="file-preview__markdown"
             data-test="file-preview-markdown"
-            @click="handleMarkdownCopyClick"
-            v-html="markdownHtml"
           />
           <p v-if="textTruncated" class="file-preview__notice">
             {{ t('filePreview.textTruncated', { size: '200 KB' }) }}
@@ -443,18 +439,17 @@ const onOfficeError = async (event: unknown) => {
   background: var(--aicss-surface-2);
 }
 
-/* Markdown 渲染结果：沿用 github-markdown-css 的排版，只补容器间距与主题适配 */
+/* Markdown 渲染结果：排版来自全局 markdown.css，这里只补容器间距与滚动 */
 .file-preview__markdown {
   padding: 12px 16px;
   font-size: 14px;
   line-height: 1.7;
   color: var(--aicss-text);
-  background: transparent;
 }
 
-.file-preview__markdown :deep(pre),
-.file-preview__markdown :deep(code) {
-  background: var(--aicss-surface-1, rgba(127, 127, 127, 0.12));
+.file-preview__markdown :deep(.markdown-body) {
+  color: var(--aicss-text);
+  line-height: 1.7;
 }
 
 .file-preview__markdown :deep(table) {

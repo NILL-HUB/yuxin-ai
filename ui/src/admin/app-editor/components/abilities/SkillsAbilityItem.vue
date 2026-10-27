@@ -3,7 +3,7 @@ import { computed, nextTick, type PropType, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { cloneDeep, isEqual } from 'lodash'
 import { apiPrefix } from '@/shared/config'
-import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import { useUpdateDraftAppConfig } from '@/admin/hooks/use-update-draft-app-config'
 import { useRealm } from '@/shared/hooks/use-realm'
 import type { SkillBinding, SkillPackage } from '@/shared/models/skill'
@@ -11,7 +11,6 @@ import { getSkill } from '@/shared/services/skill'
 import { getAdminSkill } from '@/shared/services/admin-skills'
 import { useI18n } from 'vue-i18n'
 import { getStoreCategoryDisplayName } from '@/admin/utils/store-display'
-import 'github-markdown-css/github-markdown-light.css'
 import SkillsMarketplacePickerModal from './SkillsMarketplacePickerModal.vue'
 
 type SkillBindingForm = SkillBinding
@@ -55,11 +54,8 @@ const originSkills = ref<SkillBindingForm[]>([])
 const showMarketplacePickerModal = ref(false)
 const skillDetailLoading = ref(false)
 const skillDetail = ref<SkillPackage | null>(null)
-const { renderMarkdown } = useMarkdownRenderer()
-const skillDetailMarkdown = computed(() =>
-  renderMarkdown(
-    skillDetail.value?.readme || skillDetail.value?.description || t('appStudio.abilities.skills.noDescription'),
-  ),
+const skillDetailContent = computed(() =>
+  skillDetail.value?.readme || skillDetail.value?.description || t('appStudio.abilities.skills.noDescription'),
 )
 
 const getCategoryLabel = (category: string) => {
@@ -303,7 +299,10 @@ watch(
                 <div class="text-xs text-gray-500 truncate">{{ skillDetail.source_key }} · {{ getCategoryLabel(skillDetail.category) }}</div>
               </div>
             </div>
-            <div class="markdown-body skill-markdown max-h-56 overflow-auto" v-html="skillDetailMarkdown" />
+            <MarkdownContent
+              :content="skillDetailContent"
+              class="skill-markdown max-h-56 overflow-auto"
+            />
           </div>
 
           <div class="grid grid-cols-2 gap-3">

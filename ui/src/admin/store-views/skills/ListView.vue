@@ -5,9 +5,8 @@ import { Message } from '@arco-design/web-vue'
 import { apiPrefix } from '@/shared/config'
 import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
-import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import { getErrorMessage } from '@/shared/utils/error'
-import 'github-markdown-css/github-markdown-light.css'
 import { getSkillCategories, getSkill, getSkillsWithPage } from '@/shared/services/skill'
 import type { SkillCategory, SkillPackage } from '@/shared/models/skill'
 import { getSkillCategoryDisplayName } from '@/admin/utils/store-display'
@@ -32,7 +31,6 @@ const hasMore = ref(true)
 const showDetailVisible = ref(false)
 const detailLoading = ref(false)
 const activeSkill = ref<SkillPackage | null>(null)
-const { renderMarkdown } = useMarkdownRenderer()
 const avatarPalettes = [
   ['#334155', '#0f172a'],
   ['#0369a1', '#1d4ed8'],
@@ -190,8 +188,8 @@ const getCategoryButtonClass = (active: boolean) =>
     active ? 'skills-category-btn-active' : 'skills-category-btn-inactive',
   ].join(' ')
 
-const detailMarkdown = computed(() =>
-  renderMarkdown(activeSkill.value?.readme || activeSkill.value?.description || t('store.skills.noBody')),
+const detailMarkdownContent = computed(() =>
+  activeSkill.value?.readme || activeSkill.value?.description || t('store.skills.noBody'),
 )
 
 const getCategoryLabel = (category: string) => {
@@ -362,7 +360,7 @@ onMounted(async () => {
           </div>
 
           <div class="rounded-lg bg-white p-3.5">
-            <div class="markdown-body skill-markdown" v-html="detailMarkdown" />
+            <MarkdownContent :content="detailMarkdownContent" class="skill-markdown" />
           </div>
 
           <div class="grid grid-cols-2 gap-3">

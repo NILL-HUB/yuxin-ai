@@ -2,7 +2,6 @@
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMarkdownRenderer } from '@/shared/hooks/use-markdown-renderer'
-import 'github-markdown-css/github-markdown-light.css'
 import 'highlight.js/styles/github.css'
 
 const props = defineProps({
@@ -661,60 +660,7 @@ const handleMarkdownClick = async (event: MouseEvent) => {
     monospace;
 }
 
-:deep(.markdown-body .md-code-block) {
-  margin: 1rem 0;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-:deep(.markdown-body .md-code-header) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  background: #f9fafb;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-:deep(.markdown-body .md-code-lang) {
-  color: #6b7280;
-  font-size: 12px;
-  font-weight: 500;
-  text-transform: uppercase;
-}
-
-:deep(.markdown-body .md-code-copy-btn) {
-  border: none;
-  background: transparent;
-  color: #374151;
-  font-size: 12px;
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 4px;
-  transition: all 0.2s;
-}
-
-:deep(.markdown-body .md-code-copy-btn:hover) {
-  background: #e5e7eb;
-  color: #111827;
-}
-
-:deep(.markdown-body .md-code-copy-btn:disabled) {
-  color: #9ca3af;
-  cursor: default;
-  background: transparent;
-}
-
-:deep(.markdown-body pre.hljs) {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  padding: 16px;
-  background: #ffffff;
-}
-
+/* 代码块外壳（.md-code-*）统一由全局 markdown.css 提供，这里只保留页面排版增强 */
 :deep(.markdown-body a) {
   color: #3b82f6;
   text-decoration: none;

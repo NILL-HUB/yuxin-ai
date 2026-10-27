@@ -22,6 +22,8 @@ vi.mock('@/shared/services/skill', () => ({
 vi.mock('@/shared/hooks/use-markdown-renderer', () => ({
   useMarkdownRenderer: () => ({
     renderMarkdown: (value: string) => value,
+    renderMarkdownWithPlaceholder: (value: string) => value,
+    handleMarkdownCopyClick: vi.fn(),
   }),
 }))
 
