@@ -40,3 +40,40 @@ def build_document_task(self, document_id: str, account_id: str | None = None):
     except Exception as exc:
         logger.exception("build_document_task: 文档索引任务失败 document_id=%s", document_id)
         raise self.retry(exc=exc)
+
+
+@shared_task(
+    name="internal.task.knowledge_indexing_tasks.reindex_restored_document_vectors_task",
+    bind=True,
+    max_retries=2,
+    default_retry_delay=30,
+)
+def reindex_restored_document_vectors_task(self, document_ids: list[str]):
+    """Celery 任务：回收站恢复后按已恢复分段重建向量索引。
+
+    删除时向量已移除、恢复只回填记录；不重建则恢复的知识库只剩全文检索通道。
+    单条失败只记录并继续（向量写入本身是 best-effort），基础设施级异常才重试。
+    """
+    from app.http.module import injector
+    from internal.service.knowledge_indexing_service import KnowledgeIndexingService
+
+    try:
+        indexing_service = injector.get(KnowledgeIndexingService)
+    except Exception as exc:
+        logger.exception("reindex_restored_document_vectors_task: 服务注入失败")
+        raise self.retry(exc=exc)
+
+    results = []
+    for document_id in document_ids or []:
+        try:
+            results.append(indexing_service.reindex_document_vectors(document_id))
+        except Exception:
+            logger.exception(
+                "reindex_restored_document_vectors_task: 单文档重建失败 document_id=%s",
+                document_id,
+            )
+            results.append(
+                {"document_id": str(document_id), "segments": 0, "reason": "error"}
+            )
+    logger.info("reindex_restored_document_vectors_task 完成: %s", results)
+    return {"documents": len(results), "results": results}

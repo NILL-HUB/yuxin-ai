@@ -216,6 +216,9 @@ class TestAdminAgentListingFilter:
                 captured.extend(crits)
                 return self
 
+            def options(self, *a, **kw):
+                return self
+
             def with_entities(self, *a, **kw):
                 return self
 

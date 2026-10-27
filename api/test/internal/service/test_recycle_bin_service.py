@@ -20,6 +20,9 @@ class _Query:
         self.filters.extend(args)
         return self
 
+    def options(self, *_args):
+        return self
+
     def order_by(self, *_args):
         return self
 
@@ -226,6 +229,12 @@ def test_purge_expired_keeps_pending_when_purge_fails(monkeypatch):
         def filter(self, *_a):
             return self
 
+        def order_by(self, *_a):
+            return self
+
+        def limit(self, *_a):
+            return self
+
         def update(self, values, synchronize_session=False):
             # 对齐生产实现：_persist_status 走按主键的 SQL UPDATE，
             # 桩在此把值应用到内存记录上，用例才能断言状态与备注。
@@ -271,6 +280,12 @@ def test_purge_expired_marks_expired_when_purge_succeeds(monkeypatch):
             self.records = records
 
         def filter(self, *_a):
+            return self
+
+        def order_by(self, *_a):
+            return self
+
+        def limit(self, *_a):
             return self
 
         def update(self, values, synchronize_session=False):

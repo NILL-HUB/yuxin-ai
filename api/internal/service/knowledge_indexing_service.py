@@ -143,6 +143,68 @@ class KnowledgeIndexingService(BaseService):
         except Exception:
             logger.warning("上报素材解析失败事件失败", exc_info=True)
 
+    def reindex_document_vectors(self, document_id: UUID) -> dict:
+        """恢复回收站文档后重建向量索引（不重新解析文件）。
+
+        删除入回收站时向量已从维度分表移除；恢复只回填了分段记录与原始文件，
+        语义检索通道因此缺失。这里**复用已恢复的分段内容**重新 embedding，
+        不重新解析/切分，避免重复分段与帧配额抖动；带帧的分段同时重建视觉向量。
+
+        Returns:
+            ``{"document_id", "segments", "visual_reindexed"}`` 执行摘要；
+            文档不存在或不可索引时返回 0 段。
+        """
+        document = self.get(KnowledgeDocument, document_id)
+        if document is None:
+            return {
+                "document_id": str(document_id),
+                "segments": 0,
+                "visual_reindexed": False,
+                "reason": "document_not_found",
+            }
+
+        knowledge_base = getattr(document, "knowledge_base", None)
+        if knowledge_base is None:
+            return {
+                "document_id": str(document_id),
+                "segments": 0,
+                "visual_reindexed": False,
+                "reason": "knowledge_base_not_found",
+            }
+
+        segments = (
+            self.db.session.query(KnowledgeSegment)
+            .filter(KnowledgeSegment.knowledge_document_id == document.id)
+            .order_by(KnowledgeSegment.position.asc())
+            .all()
+        )
+        for segment in segments:
+            self.knowledge_vector_service.index_segment(segment, knowledge_base)
+
+        has_frames = any(
+            str((getattr(segment, "metadata_", None) or {}).get("frame_url") or "").strip()
+            for segment in segments
+        )
+        visual_reindexed = False
+        can_index_visual = (
+            getattr(self, "visual_embedding_service", None) is not None
+            and getattr(self, "cos_service", None) is not None
+        )
+        if segments and has_frames and can_index_visual:
+            try:
+                self._index_visual_vectors(document, segments)
+                visual_reindexed = True
+            except Exception:
+                logger.warning(
+                    "恢复后重建视觉向量失败 document_id=%s", document_id, exc_info=True
+                )
+
+        return {
+            "document_id": str(document_id),
+            "segments": len(segments),
+            "visual_reindexed": visual_reindexed,
+        }
+
     def build_documents(self, document_ids: list[UUID], account) -> None:
         for document_id in document_ids:
             try:

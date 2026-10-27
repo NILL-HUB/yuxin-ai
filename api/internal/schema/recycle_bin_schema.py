@@ -37,7 +37,9 @@ class RecycleBinItemSchema(Schema):
 
     @pre_dump
     def process_data(self, data, **kwargs):
-        snapshot = data.snapshot if isinstance(getattr(data, "snapshot", None), dict) else {}
+        # 列表查询对 snapshot 做了 defer，这里不得再读 data.snapshot——否则每个
+        # 条目都会触发一次完整 JSONB 懒加载（大知识库快照可达数十 MB）。设备信息
+        # 由 service 通过 JSONB 路径单独挂到 item.device_info 上。
         return {
             "id": data.id,
             "resource_type": data.resource_type,
@@ -52,12 +54,17 @@ class RecycleBinItemSchema(Schema):
             "expire_at": datetime_to_timestamp(data.expire_at),
             "status": data.status,
             "remark": data.remark,
-            "device_info": snapshot.get("device_info"),
+            "device_info": getattr(data, "device_info", None),
         }
 
 
 class RecycleBinDetailSchema(RecycleBinItemSchema):
-    snapshot = fields.Dict()
+    """详情与列表同字段：完整快照不返回给前端。
+
+    `pre_dump` 只输出显式字段，快照正文（可能含数万条分段文本）从未出现在
+    API 响应里；恢复也不需要前端回传快照。这里不声明 `snapshot` 字段，
+    避免后代误以为详情会把整库快照下发。
+    """
 
 
 class RecycleBinListSchema(Schema):

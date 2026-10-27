@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from injector import inject
+from sqlalchemy.orm import defer
 
 from internal.exception import FailException, ForbiddenException, NotFoundException, ValidateErrorException
-from internal.model import Account, AdminUser, RecycleBin
+from internal.model import Account, AdminUser, KnowledgeDocument, RecycleBin
 from internal.service.recycle_bin_handlers import (
     physical_delete_resource,
     purge_resource,
@@ -98,6 +99,9 @@ class RecycleBinService:
     # admin Agent 代删与用户侧 agent 同口径（均 30 天）：两者都是 agent 代理删除。
     ADMIN_AGENT_RETENTION_DAYS = AGENT_RETENTION_DAYS
     RETENTION_CHOICES = (7, 30, 90, 180)
+    # 单轮到期销毁最多处理的条目数：避免一次加载全部到期快照（大知识库快照可达
+    # 数十 MB，全量加载会让定时任务内存尖刺）。剩余条目下一轮继续处理。
+    PURGE_BATCH_LIMIT = 200
 
     def delete_resource(
         self,
@@ -223,12 +227,14 @@ class RecycleBinService:
             query = query.filter(RecycleBin.resource_name.ilike(f"%{search_word}%"))
         total = query.count()
         items = (
-            query.order_by(RecycleBin.deleted_at.desc())
+            query.options(defer(RecycleBin.snapshot))
+            .order_by(RecycleBin.deleted_at.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
         )
         self._attach_deleted_by_names(items)
+        self._attach_device_info(items)
         return {
             "items": items,
             "total": total,
@@ -449,6 +455,29 @@ class RecycleBinService:
             else:
                 item.deleted_by_name = None
 
+    def _attach_device_info(self, items: list[RecycleBin]) -> None:
+        """为列表条目补充设备信息，但不加载完整快照。
+
+        列表查询已 ``defer(snapshot)``：大知识库快照（含全部分段文本）若随列表
+        一并加载，单页 20 条即可造成明显内存与延迟。设备信息只对 ``os_file``
+        有意义（跨设备恢复提示），因此按 JSONB 路径单独取这一小块，其余条目
+        保持 None。详情接口仍按需读取完整快照。
+        """
+        for item in items:
+            item.device_info = None
+        os_file_ids = [item.id for item in items if item.resource_type == "os_file"]
+        if not os_file_ids:
+            return
+        rows = (
+            db.session.query(RecycleBin.id, RecycleBin.snapshot["device_info"])
+            .filter(RecycleBin.id.in_(os_file_ids))
+            .all()
+        )
+        info_by_id = {row[0]: row[1] for row in rows}
+        for item in items:
+            if item.resource_type == "os_file":
+                item.device_info = info_by_id.get(item.id)
+
     @staticmethod
     def _apply_deleted_by_type_filter(query, deleted_by_type: str):
         """按删除来源过滤。
@@ -467,6 +496,9 @@ class RecycleBinService:
         item = db.session.query(RecycleBin).filter(RecycleBin.id == item_id).one_or_none()
         if item is None:
             raise NotFoundException("回收站条目不存在")
+        # 详情/恢复按需读取完整快照；device_info 只从快照里取这一小块给序列化层，
+        # 保持与列表接口同一字段语义（列表走 JSONB 路径单独取，不加载快照）。
+        item.device_info = (item.snapshot or {}).get("device_info")
         return item
 
     def _check_user_owned(self, item: RecycleBin, account_id) -> None:
@@ -499,6 +531,42 @@ class RecycleBinService:
             if item.expire_at <= _utcnow_naive():
                 raise ValidateErrorException("该条目已到留存期，即将销毁，不能恢复")
 
+    def _dispatch_restore_vector_reindex(self, item: RecycleBin) -> None:
+        """恢复知识库/文档后异步重建向量索引。
+
+        删除入回收站时向量已从维度分表移除，恢复只回填了分段记录；不重建则
+        语义检索通道缺失（只剩全文分支）。派发失败只记 warning，不影响恢复本身。
+        """
+        doc_ids: list[str] = []
+        if item.resource_type == "knowledge_document":
+            doc_ids = [str(item.resource_id)]
+        elif item.resource_type == "knowledge_base":
+            rows = (
+                db.session.query(KnowledgeDocument.id)
+                .filter(KnowledgeDocument.knowledge_base_id == item.resource_id)
+                .all()
+            )
+            doc_ids = [str(row[0]) for row in rows]
+        elif item.resource_type == "system_prompt":
+            doc_id = ((item.snapshot or {}).get("document") or {}).get("id")
+            if doc_id:
+                doc_ids = [str(doc_id)]
+        if not doc_ids:
+            return
+        try:
+            from internal.task.knowledge_indexing_tasks import (
+                reindex_restored_document_vectors_task,
+            )
+
+            reindex_restored_document_vectors_task.delay(doc_ids)
+            logger.info(
+                "恢复后向量重建任务已派发 type=%s documents=%s",
+                item.resource_type,
+                len(doc_ids),
+            )
+        except Exception:
+            logger.warning("恢复后向量重建任务派发失败（不影响恢复）", exc_info=True)
+
     def restore_item(self, item_id: int, admin_user_id=None, operator_type: str = "admin") -> RecycleBin:
         """恢复回收站条目（按快照重建原表记录）。
 
@@ -523,6 +591,7 @@ class RecycleBinService:
         )
         self._persist_status(item_id, status="restored", remark=remark)
         db.session.commit()
+        self._dispatch_restore_vector_reindex(item)
         # 直接 UPDATE 后 identity map 仍是旧状态；expire 让返回对象反映持久化结果
         db.session.expire_all()
         logger.info("回收站条目已恢复 id=%s type=%s by=%s", item_id, item.resource_type, operator_type)
@@ -562,12 +631,14 @@ class RecycleBinService:
             query = query.filter(RecycleBin.resource_name.ilike(f"%{search_word}%"))
         total = query.count()
         items = (
-            query.order_by(RecycleBin.deleted_at.desc())
+            query.options(defer(RecycleBin.snapshot))
+            .order_by(RecycleBin.deleted_at.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
         )
         self._attach_deleted_by_names(items)
+        self._attach_device_info(items)
         return {
             "items": items,
             "total": total,
@@ -615,6 +686,7 @@ class RecycleBinService:
             remark=f"已由用户恢复（{_utcnow_naive().isoformat()}）",
         )
         db.session.commit()
+        self._dispatch_restore_vector_reindex(item)
         db.session.expire_all()
         logger.info(
             "用户端回收站条目已恢复 id=%s type=%s account=%s",
@@ -871,13 +943,20 @@ class RecycleBinService:
         return count
 
     def purge_expired(
-        self, *, account_id=None, deleted_by_type=None
+        self,
+        *,
+        account_id=None,
+        deleted_by_type=None,
+        limit: int | None = None,
     ) -> dict:
         """扫描到期条目并彻底销毁（celery 定时任务 / 一键清理调用）。
 
         逐个调用 ``purge_resource`` 做物理清尾（存储文件/向量/DB 残留）；
         成功才标记 ``expired``，失败保持 ``pending`` 并记录失败原因，待下次重试。
         状态写入走独立 SQL：purge/restore 内部可能 remove session，ORM 实例会脱管。
+
+        ``limit`` 为单轮处理上限（按 ``expire_at`` 最早优先）。定时任务传
+        ``PURGE_BATCH_LIMIT`` 防止一次加载全部到期快照；剩余条目下一轮继续。
         """
         now = _utcnow_naive()
         query = db.session.query(RecycleBin).filter(
@@ -893,6 +972,9 @@ class RecycleBinService:
                 else tuple(deleted_by_type)
             )
             query = query.filter(RecycleBin.deleted_by_type.in_(types))
+        query = query.order_by(RecycleBin.expire_at.asc())
+        if limit is not None and int(limit) > 0:
+            query = query.limit(int(limit))
         expired = query.all()
         purged = 0
         failed = 0
@@ -920,11 +1002,16 @@ class RecycleBinService:
         return {"purged": purged, "failed": failed, "total": len(expired)}
 
     def purge_and_cleanup_expired(
-        self, *, account_id=None, deleted_by_type=None
+        self, *, account_id=None, deleted_by_type=None, limit: int | None = None
     ) -> dict:
-        """一键清理：先销毁已到期 pending，再移除 expired 记录。"""
+        """一键清理：先销毁已到期 pending，再移除 expired 记录。
+
+        定时任务与用户/管理员手动清理共用本方法：**销毁后必须清理 expired 行**，
+        否则记录与 JSONB 快照会永久留在库里（历史断链：celery 只调 ``purge_expired``，
+        从不删行，回收站表无界增长）。
+        """
         result = self.purge_expired(
-            account_id=account_id, deleted_by_type=deleted_by_type
+            account_id=account_id, deleted_by_type=deleted_by_type, limit=limit
         )
         result["cleaned"] = self.cleanup_expired_records(
             account_id=account_id, deleted_by_type=deleted_by_type
