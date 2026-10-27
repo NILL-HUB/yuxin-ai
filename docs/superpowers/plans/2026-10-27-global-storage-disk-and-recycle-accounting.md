@@ -189,6 +189,8 @@ COS 存储桶（`storage_config.configs.bucket`）是**物理容器**：所有�
 
 - `StorageUsageCard` 四分类 + 回收站行 + 知识库 drill-down 弹窗（独占/共享两列）。
 - 回收站页显示单条体积、总占用、上限与「彻底删除可释放」。
+- `list_recycle_bin_items` 工具同步返回每条 `size_bytes` 与账号回收站 `usage`（总占用/上限），
+  小钰可直接回答“回收站占了多少、清哪些能释放”。
 - 删除确认弹窗：内容超过回收站上限时明确提示“将直接彻底删除、不可恢复”。
 - 测试：组件单测（props → 行渲染、点击 → 弹窗、`released_bytes` 提示）+ i18n parity。
 

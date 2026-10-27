@@ -14,6 +14,7 @@ class _Item:
     id = 7
     resource_type = "knowledge_document"
     resource_name = "a.txt"
+    size_bytes = 2048
     status = "pending"
     deleted_by_type = "user"
     deleted_at = datetime(2026, 10, 1, 8, 0, 0)
@@ -28,6 +29,14 @@ class _FakeService:
     def list_user_items(self, **kwargs):
         self.list_kwargs = kwargs
         return {"items": [_Item()], "total": 1}
+
+    def user_recycle_usage(self, _account_id):
+        return {
+            "pending_bytes": 2048,
+            "cap_bytes": 1073741824,
+            "cap_percent": 20,
+            "auto_purge_enabled": True,
+        }
 
     def purge_user_item(self, item_id, account_id):
         self.purged = (item_id, account_id)
@@ -55,6 +64,8 @@ def test_list_tool_returns_items_and_passes_account(monkeypatch):
     assert payload["ok"] is True
     assert payload["total"] == 1
     assert payload["items"][0]["item_id"] == 7
+    assert payload["items"][0]["size_bytes"] == 2048
+    assert payload["usage"]["pending_bytes"] == 2048
     assert service.list_kwargs["account_id"] == account_id
     assert service.list_kwargs["page_size"] == 10
 

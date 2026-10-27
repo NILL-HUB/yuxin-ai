@@ -1,6 +1,6 @@
 name: list_recycle_bin_items
 label: 查看用户回收站
-description: 列出平台用户回收站条目（默认待销毁），返回 item_id、名称、类型、状态与到期时间；用于确认彻底删除目标。
+description: 列出平台用户回收站条目（默认待销毁），返回 item_id、名称、类型、状态、到期时间与占用字节，并附带账号回收站总占用/上限；用于确认彻底删除目标与评估可释放容量。
 params: []
 task_keywords:
   - 回收站

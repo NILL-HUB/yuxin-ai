@@ -600,6 +600,18 @@ class RecycleBinService:
             ],
         }
 
+    def user_recycle_usage(self, account_id) -> dict:
+        """账号回收站占用与上限（用户概览 / Agent 工具共用同一口径）。"""
+        from internal.service.global_control_config_service import GlobalControlConfigService
+
+        cfg = GlobalControlConfigService.get_recycle_bin()
+        return {
+            "pending_bytes": self._pending_recycle_bytes(account_id),
+            "cap_bytes": int(self._resolve_account_recycle_cap(account_id) or 0),
+            "cap_percent": int(cfg.get("account_cap_percent") or 0),
+            "auto_purge_enabled": bool(cfg.get("auto_purge_enabled", True)),
+        }
+
     def user_overview(
         self,
         *,
@@ -666,19 +678,15 @@ class RecycleBinService:
                 RecycleBin.resource_type == resource_type
             )
         pending_total = pending_count.scalar() or 0
-        pending_bytes = self._pending_recycle_bytes(account_id)
-        from internal.service.global_control_config_service import GlobalControlConfigService
-
-        recycle_cfg = GlobalControlConfigService.get_recycle_bin()
-        cap_bytes = self._resolve_account_recycle_cap(account_id)
+        recycle_usage = self.user_recycle_usage(account_id)
 
         return {
             "total": total,
             "pending_total": int(pending_total),
-            "pending_bytes": int(pending_bytes),
-            "cap_bytes": int(cap_bytes or 0),
-            "cap_percent": int(recycle_cfg.get("account_cap_percent") or 0),
-            "auto_purge_enabled": bool(recycle_cfg.get("auto_purge_enabled", True)),
+            "pending_bytes": int(recycle_usage["pending_bytes"]),
+            "cap_bytes": int(recycle_usage["cap_bytes"]),
+            "cap_percent": int(recycle_usage["cap_percent"]),
+            "auto_purge_enabled": bool(recycle_usage["auto_purge_enabled"]),
             "by_status": [
                 {"name": row.status or "unknown", "count": int(row.count or 0)}
                 for row in status_rows
