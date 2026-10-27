@@ -402,6 +402,9 @@ class RecycleBinService:
                     RecycleBin.deleted_by == str(account_id),
                     RecycleBin.deleted_by_type.in_(("user", "agent")),
                     RecycleBin.status == "pending",
+                    # 只清理真正占云端字节的条目：会话/记忆/本机文件 size_bytes=0，
+                    # 清掉它们不释放任何容量，反而会误删用户可恢复的内容。
+                    RecycleBin.size_bytes > 0,
                 )
                 .order_by(RecycleBin.expire_at.asc(), RecycleBin.id.asc())
                 .first()
