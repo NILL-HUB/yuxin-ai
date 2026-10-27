@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import moment from 'moment'
 import type { MemoryDetail, RelatedNode } from '@/shared/models/memory-graph'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 const props = defineProps<{
   detail: MemoryDetail | null
@@ -136,7 +137,12 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
 
         <!-- 记忆内容：情景给正文，实体给"名称：描述" -->
         <div class="detail-content mt-4">
-          <p class="text-sm leading-relaxed text-text-2">{{ detailBody || '（无正文）' }}</p>
+          <MarkdownContent
+            :content="detailBody"
+            variant="compact"
+            empty-text="（无正文）"
+            class="text-sm leading-relaxed text-text-2"
+          />
         </div>
 
         <!-- 元信息行 -->

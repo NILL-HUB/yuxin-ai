@@ -20,6 +20,7 @@ import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycle
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -408,7 +409,14 @@ onMounted(() => {
                           <span class="schedule-status inline-flex rounded-[var(--aicss-radius)] px-2 py-0.5 font-medium" :class="`schedule-status-${run.status || 'never'}`">
                             {{ getRunStatusText(run.status) }}
                           </span>
-                          <span class="text-muted">{{ run.result_summary || run.error_message || '-' }}</span>
+                          <!-- 单行运行摘要：保留换行语义并截断，不把 Markdown 源码直接展示 -->
+                          <div class="min-w-0 flex-1">
+                            <PlainTextBlock
+                              :content="run.result_summary || run.error_message || '-'"
+                              :line-clamp="1"
+                              class="text-muted"
+                            />
+                          </div>
                         </li>
                       </ul>
                       <p v-else class="mt-3 text-xs text-muted">{{ t('space.schedules.runsEmpty') }}</p>

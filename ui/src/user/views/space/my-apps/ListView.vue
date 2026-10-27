@@ -18,6 +18,7 @@ import type { MyApp } from '@/shared/models/app-assignment'
 import { getErrorMessage } from '@/shared/utils/error'
 import MyAppChatPanel from './components/MyAppChatPanel.vue'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 const { t } = useI18n()
 
@@ -179,9 +180,13 @@ onMounted(loadApps)
             </div>
 
             <h3 class="mt-4 truncate text-base font-semibold text-text">{{ app.name }}</h3>
-            <p class="mt-1.5 line-clamp-2 text-sm leading-relaxed text-muted">
-              {{ app.description || t('myApps.noDescription') }}
-            </p>
+            <div class="mt-1.5 max-h-[46px] overflow-hidden text-sm leading-relaxed text-muted">
+              <MarkdownContent
+                :content="app.description"
+                variant="compact"
+                :empty-text="t('myApps.noDescription')"
+              />
+            </div>
 
             <!-- 状态徽标 -->
             <div class="mt-4">

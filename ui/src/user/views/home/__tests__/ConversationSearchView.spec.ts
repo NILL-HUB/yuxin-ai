@@ -245,4 +245,91 @@ describe('ConversationSearchView（对齐 search.html 原型 · 真实接口）'
     await wrapper.get('[data-testid="conversation-card"]').trigger('click')
     expect(routerPush).toHaveBeenCalled()
   })
+
+  describe('存储型 XSS 回归（snippetAround → v-html）', () => {
+    const payload = '<img src=x onerror=alert(1)>'
+
+    const expectEscapedOnly = (wrapper: ReturnType<typeof mountView>) => {
+      // 不得生成真实标签（浏览器不会执行 onerror），只出现转义后的文本
+      expect(wrapper.find('img').exists()).toBe(false)
+      expect(wrapper.html()).not.toContain(payload)
+      expect(wrapper.html()).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    }
+
+    it('空关键词（最近会话）分支返回转义文本', async () => {
+      vi.mocked(conversationHooks.useGetRecentConversations).mockReturnValue({
+        loading: ref(false),
+        conversations: ref([buildConversation({ human_message: payload, ai_message: '' })]),
+        loadRecentConversations: vi.fn().mockResolvedValue(undefined),
+      } as never)
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain(payload)
+      expectEscapedOnly(wrapper)
+    })
+
+    it('关键词命中分支：高亮在转义文本上做，原文标签不生效', async () => {
+      vi.mocked(conversationSearchService.searchConversations).mockResolvedValue({
+        data: [buildConversation({ human_message: `${payload} 竞品定价分析`, matched_fields: ['human_message'] })],
+      } as never)
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="conversation-search-input"]').setValue('竞品')
+      await vi.waitFor(() => {
+        expect(conversationSearchService.searchConversations).toHaveBeenCalled()
+      })
+      await flushPromises()
+
+      expectEscapedOnly(wrapper)
+      expect(wrapper.findAll('mark.search-hit').length).toBeGreaterThan(0)
+      expect(wrapper.get('.search-snippet').text()).toContain('竞品')
+    })
+
+    it('关键词未命中分支（后端标记 message 命中但正文不含关键词）仍返回转义文本', async () => {
+      vi.mocked(conversationSearchService.searchConversations).mockResolvedValue({
+        data: [buildConversation({ human_message: payload, matched_fields: ['human_message'] })],
+      } as never)
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="conversation-search-input"]').setValue('竞品')
+      await vi.waitFor(() => {
+        expect(conversationSearchService.searchConversations).toHaveBeenCalled()
+      })
+      await flushPromises()
+
+      expectEscapedOnly(wrapper)
+      // 标题命中仍会高亮，但正文摘录未命中关键词时不得注入 mark
+      expect(wrapper.get('.search-snippet').findAll('mark.search-hit')).toHaveLength(0)
+    })
+
+    it('answer 分支同样只输出转义文本', async () => {
+      vi.mocked(conversationSearchService.searchConversations).mockResolvedValue({
+        data: [
+          buildConversation({
+            human_message: '',
+            ai_message: `${payload} 竞品结论`,
+            matched_fields: ['ai_message'],
+          }),
+        ],
+      } as never)
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      await wrapper.get('[data-testid="conversation-search-input"]').setValue('竞品')
+      await vi.waitFor(() => {
+        expect(conversationSearchService.searchConversations).toHaveBeenCalled()
+      })
+      await flushPromises()
+
+      expectEscapedOnly(wrapper)
+      expect(wrapper.get('.search-snippet').text()).toContain('竞品结论')
+    })
+  })
 })

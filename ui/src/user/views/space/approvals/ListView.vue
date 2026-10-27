@@ -248,7 +248,8 @@
             <span class="font-medium text-text">{{ feedDetail.title }}</span>
             <AppTag variant="info">{{ kindLabel(feedDetail.kind) }}</AppTag>
           </div>
-          <p class="text-text-2">{{ feedDetail.summary }}</p>
+          <!-- 主动式动态的 summary 可能来自 Agent 回答，按 Markdown 渲染；reason 为系统短文案保持纯文本 -->
+          <MarkdownContent :content="feedDetail.summary" variant="compact" class="text-text-2" />
           <div>
             <div class="text-xs text-subtle">
               {{ t('approvals.proactiveFeed.feedDetailReason') }}
@@ -283,9 +284,11 @@
               {{ t('approvals.proactiveFeed.goalTargetDate', { date: goalDetail.target_date }) }}
             </span>
           </div>
-          <p v-if="goalDetail.description && !goalDetail.progress.length" class="text-sm text-text-2">
-            {{ goalDetail.description }}
-          </p>
+          <PlainTextBlock
+            v-if="goalDetail.description && !goalDetail.progress.length"
+            :content="goalDetail.description"
+            class="text-sm text-text-2"
+          />
           <div v-if="goalDetail.progress.length" class="flex flex-col gap-1.5">
             <div
               v-for="entry in goalDetail.progress"
@@ -334,7 +337,7 @@
               </AppTag>
             </div>
           </template>
-          <p class="text-sm text-text-2">{{ item.summary }}</p>
+          <MarkdownContent :content="item.summary" variant="compact" class="text-sm text-text-2" />
           <p class="mt-1 text-xs text-subtle">{{ item.reason }}</p>
           <template #actions>
             <AppButton variant="text" size="small" @click="openFeedDetail(item)">
@@ -382,7 +385,7 @@
                 </AppTag>
               </div>
             </template>
-            <p class="text-sm text-text-2">{{ item.summary }}</p>
+            <MarkdownContent :content="item.summary" variant="compact" class="text-sm text-text-2" />
             <p class="mt-1 text-xs text-subtle">{{ item.reason }}</p>
             <template #actions>
               <AppButton size="small" @click="openItem(item)">
@@ -423,9 +426,13 @@
             </div>
           </template>
 
-          <p v-if="item.execution_summary || item.reason" class="text-sm text-primary">
-            {{ item.execution_summary || item.reason }}
-          </p>
+          <!-- 执行摘要由 Agent 生成，按 Markdown 渲染；回退到 reason 时也保持换行语义 -->
+          <MarkdownContent
+            v-if="item.execution_summary || item.reason"
+            :content="item.execution_summary || item.reason"
+            variant="compact"
+            class="text-sm text-primary"
+          />
 
           <!-- 执行详情：批准前供用户判断（参数 / 目标 / 影响 / 回滚 / 审计） -->
           <details v-if="hasDetails(item)" class="mt-2 rounded-md border border-border-c px-3 py-2">
@@ -575,6 +582,8 @@ import {
   type UserGoalItem,
 } from '@/user/services/goals'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import {
   useProactiveFeedWebSocket,
   type ProactiveFeedNotification,

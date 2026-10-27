@@ -230,13 +230,30 @@ const escapeHtml = (text: string) =>
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-const highlightText = (text: string) => {
-  const safeText = escapeHtml(text)
-  const keyword = searchQuery.value.trim()
-  if (!keyword) return safeText
-  const regex = new RegExp(`(${escapeRegExp(keyword)})`, 'gi')
-  return safeText.replace(regex, '<mark class="search-hit">$1</mark>')
+/**
+ * 关键词高亮（唯一实现）：输入必须是**已经过 `escapeHtml` 的文本**。
+ *
+ * 历史缺陷：`snippetAround` 在「无关键词 / 未命中」分支直接返回未转义原文，
+ * 却被模板用 `v-html` 拼接 —— 存储型 XSS。现在所有进入 `v-html` 的文本
+ * 都先走 `escapeHtml`，高亮只在这份转义文本上包 `<mark>`。
+ *
+ * 正则同时匹配 HTML 实体（`&amp;` 等）并原样保留，避免关键字恰好落在
+ * 实体内部（如关键字 `amp`）把 `&amp;` 拆成 `&<mark>amp</mark>;`。
+ */
+const highlightEscapedText = (escapedText: string, rawKeyword: string) => {
+  const keyword = rawKeyword.trim()
+  if (!keyword) return escapedText
+  const escapedKeyword = escapeHtml(keyword)
+  const regex = new RegExp(
+    `(&(?:#\\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);)|(${escapeRegExp(escapedKeyword)})`,
+    'gi',
+  )
+  return escapedText.replace(regex, (_match, entity?: string, hit?: string) =>
+    entity ? entity : `<mark class="search-hit">${hit}</mark>`,
+  )
 }
+
+const highlightText = (text: string) => highlightEscapedText(escapeHtml(text), searchQuery.value)
 
 const highlightTitle = (name: string) => {
   const keyword = normalizedQuery.value
@@ -252,20 +269,19 @@ const highlightTitle = (name: string) => {
 const snippetAround = (text: string, maxLen = 60) => {
   const normalized = String(text || '').replace(/\s+/g, ' ').trim()
   if (!normalized) return ''
+  // 无关键词 / 未命中：返回转义后的纯文本（不得再走 v-html 原始值）
+  const clip = () =>
+    escapeHtml(normalized.length > maxLen ? `${normalized.slice(0, maxLen)}…` : normalized)
   const keyword = normalizedQuery.value
-  if (!keyword) {
-    return normalized.length > maxLen ? `${normalized.slice(0, maxLen)}…` : normalized
-  }
+  if (!keyword) return clip()
   const index = normalized.toLowerCase().indexOf(keyword)
-  if (index === -1) {
-    return normalized.length > maxLen ? `${normalized.slice(0, maxLen)}…` : normalized
-  }
+  if (index === -1) return clip()
   let start = Math.max(0, index - Math.floor((maxLen - keyword.length) / 2))
   const end = Math.min(normalized.length, start + maxLen)
   if (end - start < maxLen) start = Math.max(0, end - maxLen)
   const prefix = start > 0 ? '…' : ''
   const suffix = end < normalized.length ? '…' : ''
-  return `${prefix}${highlightText(normalized.slice(start, end))}${suffix}`
+  return `${prefix}${highlightEscapedText(escapeHtml(normalized.slice(start, end)), keyword)}${suffix}`
 }
 
 const hasMessageMatch = (fields: string[]) =>

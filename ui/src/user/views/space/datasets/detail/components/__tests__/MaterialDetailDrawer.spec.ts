@@ -98,6 +98,32 @@ describe('MaterialDetailDrawer', () => {
     expect(wrapper.text()).toContain('some segment content')
   })
 
+  it('分段内容按 Markdown 渲染并保留换行与列表', async () => {
+    mocks.getKnowledgeSegmentsWithPage.mockResolvedValue({
+      data: {
+        list: [
+          {
+            id: 's2',
+            position: 1,
+            content: '第一行\n第二行\n\n- 条目一\n- 条目二',
+          },
+        ],
+        paginator: { current_page: 1, page_size: 20, total_page: 1, total_record: 1 },
+      },
+    })
+    const wrapper = mount(MaterialDetailDrawer, {
+      props,
+      global: { plugins: [i18n], stubs },
+    })
+    await flushPromises()
+
+    const markdown = wrapper.find('.markdown-content')
+    expect(markdown.exists()).toBe(true)
+    expect(markdown.findAll('li')).toHaveLength(2)
+    // breaks: true —— 单个换行渲染为 <br>，不再换行塌陷
+    expect(markdown.html()).toContain('<br>')
+  })
+
   it('点击 L2 深度解析调用 triggerDocumentL2 并复位 loading', async () => {
     const wrapper = mount(MaterialDetailDrawer, {
       props,

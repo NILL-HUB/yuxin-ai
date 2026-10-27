@@ -15,6 +15,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/shared/utils/error'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import { useCredentialStore } from '@/shared/stores/credential'
 import {
   getVideoDraft,
@@ -746,7 +747,13 @@ const fmt = (value: unknown, digits = 1) => {
           </button>
         </div>
       </div>
-      <p v-if="draft.summary" class="vd-summary" :title="draft.summary">{{ draft.summary }}</p>
+      <PlainTextBlock
+        v-if="draft.summary"
+        class="vd-summary"
+        :title="draft.summary"
+        :content="draft.summary"
+        :line-clamp="2"
+      />
       <p v-if="draft.last_error" class="vd-hint vd-hint-error">{{ draft.last_error }}</p>
 
       <!-- 时间轴 -->

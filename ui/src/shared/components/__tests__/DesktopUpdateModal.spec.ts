@@ -35,9 +35,21 @@ const ButtonStub = {
   template: '<button @click="$emit(\'click\')"><slot /></button>',
 }
 
+const MarkdownContentStub = {
+  name: 'MarkdownContent',
+  props: ['content', 'variant'],
+  template: '<div class="markdown-stub">{{ content }}</div>',
+}
+
 const mountModal = () =>
   shallowMount(DesktopUpdateModal, {
-    global: { stubs: { 'a-modal': ModalStub, 'a-button': ButtonStub } },
+    global: {
+      stubs: {
+        'a-modal': ModalStub,
+        'a-button': ButtonStub,
+        MarkdownContent: MarkdownContentStub,
+      },
+    },
   })
 
 describe('DesktopUpdateModal', () => {

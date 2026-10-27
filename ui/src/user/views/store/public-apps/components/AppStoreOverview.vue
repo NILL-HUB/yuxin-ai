@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 const { t } = useI18n()
 
@@ -53,9 +54,11 @@ const abilityItems = computed(() => {
 <template>
   <div class="flex h-full min-h-0 w-full flex-col">
     <div class="px-5 pt-5">
-      <div v-if="description" class="text-sm leading-relaxed text-text-2">
-        {{ description }}
-      </div>
+      <MarkdownContent
+        v-if="description"
+        :content="description"
+        class="text-sm leading-relaxed text-text-2"
+      />
 
       <div class="mt-3 flex flex-wrap items-center gap-2">
         <a-tag v-if="modelName" color="arcoblue" size="small">

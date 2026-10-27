@@ -273,4 +273,26 @@ describe('ApprovalsListView', () => {
 
     expect(wrapper.text()).not.toContain('SMS alerts')
   })
+
+  it('执行摘要按 Markdown 渲染（表格 / 列表不再以源码形式展示）', async () => {
+    const wrapper = await renderView([
+      {
+        ...pendingItem,
+        execution_summary: [
+          '| 项目 | 结果 |',
+          '| --- | --- |',
+          '| 状态 | 完成 |',
+          '',
+          '- 步骤一',
+          '- 步骤二',
+        ].join('\n'),
+      },
+    ])
+
+    expect(wrapper.find('.markdown-content table').exists()).toBe(true)
+    expect(wrapper.findAll('.markdown-content li')).toHaveLength(2)
+    expect(wrapper.text()).toContain('步骤一')
+    // 原始 Markdown 源码不再直接出现
+    expect(wrapper.text()).not.toContain('| --- |')
+  })
 })

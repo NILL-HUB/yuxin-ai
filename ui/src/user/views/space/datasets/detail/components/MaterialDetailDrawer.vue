@@ -9,6 +9,7 @@ import {
 import { deleteKnowledgeDocument, triggerDocumentL2 } from '@/shared/services/knowledge-base'
 import { getErrorMessage } from '@/shared/utils/error'
 import TimelineEditorModal from './TimelineEditorModal.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 const props = defineProps<{
   knowledgeBaseId: string
@@ -138,7 +139,9 @@ const formatTime = (sec?: number) => {
               <p v-if="seg.start_sec && seg.start_sec > 0" class="text-xs text-muted">
                 {{ formatTime(seg.start_sec) }} ~ {{ formatTime(seg.end_sec) }}
               </p>
-              <p class="line-clamp-3 text-sm text-text-2">{{ seg.content }}</p>
+              <div class="max-h-[63px] overflow-hidden">
+                <MarkdownContent :content="seg.content" variant="compact" class="text-sm text-text-2" />
+              </div>
               <p class="mt-1 text-xs text-muted">#{{ seg.position }}</p>
             </div>
           </div>

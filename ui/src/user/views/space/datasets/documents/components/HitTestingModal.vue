@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { useHitKnowledgeBase } from '@/user/hooks/use-knowledge-base'
 import type { HitRequest, HitResponse } from '@/shared/models/knowledge-base'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 type RetrievalSetting = Pick<HitRequest, 'retrieval_strategy' | 'k' | 'score'>
 type HitTestingForm = RetrievalSetting & { query: string }
@@ -168,9 +169,9 @@ watch(
                       <a-progress :stroke-width="6" :show-text="false" :percent="segment.score" />
                       <div class="text-text-2 text-xs">{{ segment.score.toFixed(2) }}</div>
                     </div>
-                    <!-- 中间内容部分 -->
-                    <div class="text-muted line-clamp-4 h-[88px] break-all">
-                      {{ segment.content }}
+                    <!-- 中间内容部分：Markdown 渲染，保留 4 行高度限制 -->
+                    <div class="text-muted h-[88px] overflow-hidden break-all">
+                      <MarkdownContent :content="segment.content" variant="compact" />
                     </div>
                     <!-- 文档归属信息 -->
                     <a-divider class="my-2" />

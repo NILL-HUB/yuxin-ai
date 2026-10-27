@@ -3,6 +3,7 @@ import ChatComposer from '@/shared/components/ChatComposer.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
 import ChatMessageTimeline from '@/shared/components/chat/ChatMessageTimeline.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import { useAudioToText } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
@@ -357,7 +358,7 @@ watch(
           <div class="text-lg text-text-2">{{ props.app?.name }}</div>
         </div>
         <div v-if="props.opening_statement" class="bg-surface-2 w-full px-4 py-3 rounded-lg text-text-2">
-          {{ props.opening_statement }}
+          <MarkdownContent :content="props.opening_statement" variant="compact" />
         </div>
         <div class="flex flex-col items-start gap-2 w-full">
           <div

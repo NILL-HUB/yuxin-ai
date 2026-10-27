@@ -4,6 +4,7 @@ import router from '@/router'
 import { markNotificationAsRead } from '@/shared/services/notification'
 import type { DocumentIndexNotification } from '@/shared/models/notification'
 import { useI18n } from 'vue-i18n'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 
 const { locale } = useI18n()
 const isEnglish = computed(() => locale.value === 'en-US')
@@ -138,10 +139,12 @@ defineExpose({
             <p class="text-sm text-gray-600 truncate">
               {{ notification.document_name }}
             </p>
-            <!-- 错误信息 -->
-            <p v-if="notification.status === 'error' && notification.error_message" class="text-xs text-red-600 mt-1 truncate">
-              {{ notification.error_message }}
-            </p>
+            <!-- 错误信息：保留完整多行内容（不再单行截断到不可读） -->
+            <PlainTextBlock
+              v-if="notification.status === 'error' && notification.error_message"
+              :content="notification.error_message"
+              class="text-xs text-red-600 mt-1"
+            />
           </div>
 
           <!-- 右侧关闭按钮 -->

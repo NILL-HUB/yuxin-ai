@@ -19,6 +19,7 @@ import ExternalDataSourceModal from './components/ExternalDataSourceModal.vue'
 import { useUploadImage } from '@/shared/hooks/use-upload-file'
 import { useAccountStore } from '@/shared/stores/account'
 import IconUploadGenerator from '@/shared/components/IconUploadGenerator.vue'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import { Message } from '@arco-design/web-vue'
 import { getUserAvatarUrl } from '@/shared/utils/helper'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -491,8 +492,10 @@ const handleCardClick = (datasetId: string) => {
                   </template>
                 </a-dropdown>
               </div>
-              <!-- 描述 -->
-              <p class="dataset-desc line-clamp-3 break-all">{{ dataset.description || '-' }}</p>
+              <!-- 描述：纯文本按原样换行，保留 3 行截断 -->
+              <div class="dataset-desc max-h-[62px] overflow-hidden break-all">
+                <PlainTextBlock :content="dataset.description || '-'" :line-clamp="3" />
+              </div>
               <!-- 底部归属信息 -->
               <div class="dataset-footer mt-auto flex items-center gap-1.5">
                 <a-avatar

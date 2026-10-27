@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 // 桌面端更新弹窗：发现新版本时弹出并展示更新历程。
 // 下载与安装全自动（主进程 autoDownload / autoInstallOnAppQuit），用户无需操作；
@@ -69,12 +70,12 @@ onUnmounted(() => {
 
       <div>
         <div class="mb-1 text-sm font-medium">{{ t('desktopDevice.updateNotesTitle') }}</div>
-        <div
+        <MarkdownContent
           v-if="releaseNotes"
-          class="max-h-56 overflow-auto whitespace-pre-wrap rounded border px-3 py-2 text-sm leading-relaxed"
-        >
-          {{ releaseNotes }}
-        </div>
+          :content="releaseNotes"
+          variant="compact"
+          class="max-h-56 overflow-auto rounded border px-3 py-2 text-sm leading-relaxed"
+        />
         <div v-else class="text-sm text-[var(--color-text-3)]">
           {{ t('desktopDevice.updateNotesEmpty') }}
         </div>

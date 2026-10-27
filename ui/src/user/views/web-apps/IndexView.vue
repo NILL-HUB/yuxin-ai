@@ -5,6 +5,7 @@ import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
 import UserRecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
@@ -871,7 +872,7 @@ onUnmounted(() => {
           v-if="web_app?.app_config?.opening_statement"
           class="bg-surface-2 w-full px-4 py-3 rounded-lg text-text-2"
         >
-          {{ web_app?.app_config?.opening_statement }}
+          <MarkdownContent :content="web_app?.app_config?.opening_statement" variant="compact" />
         </div>
         <!-- 开场白建议问题 -->
         <div class="flex items-center flex-wrap gap-2 w-full">

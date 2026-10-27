@@ -15,6 +15,8 @@ import {
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -173,9 +175,21 @@ onMounted(() => {
               {{ t('space.schedules.runDuration') }} {{ durationText(run) }}
             </div>
           </div>
-          <div class="mb-3 line-clamp-2 whitespace-pre-wrap break-all text-sm text-text-2">
-            {{ run.result_summary || run.error_message || t('space.schedules.noReport') }}
-          </div>
+          <!-- 结果摘要：Agent 最终回答按 Markdown 渲染（列表内限制高度）；
+               失败时 error_message 为系统日志，按纯文本 mono 展示 -->
+          <MarkdownContent
+            v-if="run.result_summary"
+            :content="run.result_summary"
+            variant="compact"
+            class="mb-3 max-h-[48px] overflow-hidden text-sm text-text-2"
+          />
+          <PlainTextBlock
+            v-else
+            :content="run.error_message || t('space.schedules.noReport')"
+            :mono="Boolean(run.error_message)"
+            :line-clamp="2"
+            class="mb-3 text-sm text-text-2"
+          />
           <a-button size="mini" class="rounded-lg" @click="openReport(run)">
             {{ t('space.schedules.viewReport') }}
           </a-button>
@@ -226,22 +240,22 @@ onMounted(() => {
           <div class="mb-2 text-sm font-semibold text-text-2">
             {{ t('space.schedules.reportContent') }}
           </div>
-          <div
-            class="max-h-[420px] overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-c bg-surface p-4 text-sm leading-relaxed text-text-2"
-          >
-            {{ currentRun.result_summary || t('space.schedules.noReport') }}
-          </div>
+          <MarkdownContent
+            :content="currentRun.result_summary || ''"
+            :empty-text="t('space.schedules.noReport')"
+            class="max-h-[420px] overflow-auto rounded-lg border border-border-c bg-surface p-4 text-sm leading-relaxed text-text-2"
+          />
         </div>
 
         <div v-if="currentRun.error_message">
           <div class="mb-2 text-sm font-semibold text-red-600">
             {{ t('space.schedules.errorDetail') }}
           </div>
-          <div
-            class="max-h-[200px] overflow-auto whitespace-pre-wrap break-all rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700"
-          >
-            {{ currentRun.error_message }}
-          </div>
+          <PlainTextBlock
+            :content="currentRun.error_message"
+            mono
+            class="max-h-[200px] overflow-auto rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+          />
         </div>
       </div>
     </a-drawer>

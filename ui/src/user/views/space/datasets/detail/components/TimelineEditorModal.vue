@@ -8,6 +8,7 @@ import {
 } from '@/user/hooks/use-knowledge-base'
 import { reassembleKnowledgeDocument } from '@/shared/services/knowledge-base'
 import { getErrorMessage } from '@/shared/utils/error'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 type TimelineClip = {
   document_id: string
@@ -213,9 +214,13 @@ const formatTime = (sec?: number) => {
             alt=""
           />
           <div class="min-w-0 flex-1">
-            <p class="line-clamp-1 text-sm font-medium text-text">
-              {{ clip.content || clip.speech_text || `#${index + 1}` }}
-            </p>
+            <div class="max-h-[22px] overflow-hidden">
+              <MarkdownContent
+                :content="clip.content || clip.speech_text || `#${index + 1}`"
+                variant="compact"
+                class="text-sm font-medium text-text"
+              />
+            </div>
             <p class="mt-0.5 text-xs text-muted">
               {{ formatTime(clip.start_sec) }} ~ {{ formatTime(clip.end_sec) }}
             </p>
@@ -278,7 +283,10 @@ const formatTime = (sec?: number) => {
             :data-test="`pick-segment-${segIndex}`"
             @click="applyReplace(seg)"
           >
-            {{ seg.content || seg.speech_text || `#${segIndex + 1}` }}
+            <MarkdownContent
+              :content="seg.content || seg.speech_text || `#${segIndex + 1}`"
+              variant="compact"
+            />
             <span class="ml-1 text-xs text-muted">
               {{ formatTime(seg.start_sec) }} ~ {{ formatTime(seg.end_sec) }}
             </span>

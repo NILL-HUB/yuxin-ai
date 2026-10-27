@@ -31,7 +31,11 @@
           <span class="m-notify__title">
             {{ t('mobile.notifications.approvalTitle', { tool: item.tool_name }) }}
           </span>
-          <span class="m-notify__sub">{{ item.execution_summary || item.reason }}</span>
+          <PlainTextBlock
+            class="m-notify__sub"
+            :content="item.execution_summary || item.reason"
+            :line-clamp="2"
+          />
         </span>
         <span class="m-notify__time">{{ formatTime(item.created_at) }}</span>
       </button>
@@ -58,6 +62,7 @@ import { useI18n } from 'vue-i18n'
 import { getToolConfirmations } from '@/shared/services/tool-confirmation'
 import type { ToolConfirmation } from '@/shared/models/tool-confirmation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
+import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 
 const { t } = useI18n()
 const router = useRouter()
