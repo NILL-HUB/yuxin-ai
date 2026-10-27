@@ -112,9 +112,7 @@ class SystemKnowledgeResp(Schema):
 
 
 class SystemKnowledgeListResp(Schema):
-    # 兼容旧前端：保留 items 和 total
     items = fields.List(fields.Nested(SystemKnowledgeResp))
-    total = fields.Integer(dump_default=0)
     # 分页器字段，对齐项目 paginator 模式
     page = fields.Integer(dump_default=1)
     page_size = fields.Integer(dump_default=20)

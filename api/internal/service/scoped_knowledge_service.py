@@ -65,8 +65,7 @@ class SystemKnowledgeService(KnowledgeBaseService):
     ) -> dict:
         """查询系统知识库列表，支持分页与按名称模糊搜索。
 
-        返回结构同时包含兼容旧前端的 {items, total} 与分页器字段
-        {page, page_size, total_pages, total_record}。
+        返回 items + 分页器字段 {page, page_size, total_pages, total_record}。
         """
         # 规范化分页参数，page 不小于 1，page_size 限制在 1~100（项目硬约束）
         page = max(int(page or 1), 1)
@@ -93,7 +92,6 @@ class SystemKnowledgeService(KnowledgeBaseService):
         total_pages = math.ceil(total / page_size) if total else 0
         return {
             "items": items,
-            "total": total,
             "page": page,
             "page_size": page_size,
             "total_pages": total_pages,

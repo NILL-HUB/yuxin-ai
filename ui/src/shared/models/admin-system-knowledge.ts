@@ -38,11 +38,9 @@ export type UpdateSystemKnowledgeRequest = {
   enabled?: boolean
 }
 
-// 系统知识库列表响应的数据部分（后端返回 items + 分页器字段，前端按服务端分页+搜索使用）
+// 系统知识库列表响应的数据部分（items + 分页器字段，前端按服务端分页+搜索使用）
 export type SystemKnowledgePageData = {
   items: SystemKnowledgeRecord[]
-  // 兼容旧前端的 total 字段（值与 total_record 一致）
-  total: number
   // 服务端分页器字段
   page: number
   page_size: number

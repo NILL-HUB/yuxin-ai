@@ -129,8 +129,7 @@ const loadList = async () => {
       search_word: searchWord.value.trim(),
     })
     records.value = result.items || []
-    // 优先使用服务端返回的 total_record，回退到 total 兼容旧响应
-    totalRecord.value = result.total_record ?? result.total ?? 0
+    totalRecord.value = result.total_record ?? 0
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.systemKnowledge.loadFailed')))
   } finally {

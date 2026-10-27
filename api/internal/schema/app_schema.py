@@ -169,7 +169,7 @@ class GetPublishHistoriesWithPageResp(Schema):
                 ),
                 "skills": display_config.get("skills", getattr(data, "skills", [])),
                 "workflows": display_config.get("workflows", data.workflows),
-                # 新版知识库 id 列表，替代旧版 datasets 字段
+                # 知识库 id 列表（AppConfig 绑定字段）
                 "knowledge_base_ids": display_config.get(
                     "knowledge_base_ids",
                     getattr(data, "knowledge_base_ids", None) or [],
