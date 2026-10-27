@@ -26,6 +26,7 @@ from .tag import Tag, AppTag, WorkflowTag
 from .tool_confirmation import ToolConfirmation
 from .proactive_feed import ProactiveFeedItem
 from .agent_action import AgentActionReview, AgentUndoEntry
+from .user_tool_grant import UserToolGrant
 from .user_goal import UserGoal
 from .cli import CliProvider, CliTool
 from .mcp import McpProvider, McpTool

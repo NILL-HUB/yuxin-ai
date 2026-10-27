@@ -1407,9 +1407,9 @@ const handleSubmit = async () => {
   // 播放按钮触发（startAudioStream 保留，供手动播放）。实时语音模式仍由语音会话自行朗读。
 }
 
-const handleConfirmTool = async (id: string) => {
+const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    const response = await postToolConfirmationConfirm(id)
+    const response = await postToolConfirmationConfirm(id, remember)
     const confirmation = response?.data
     if (toolConfirmationPrompt.value) {
       toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'

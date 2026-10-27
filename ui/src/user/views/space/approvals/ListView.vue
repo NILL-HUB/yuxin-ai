@@ -160,6 +160,30 @@
       </p>
 
       <div
+        v-if="toolGrants.length"
+        class="flex flex-wrap items-center gap-2 border-t border-border-c/50 pt-2"
+      >
+        <span class="text-xs text-muted">
+          {{ t('approvals.actionGrants.remembered') }}
+        </span>
+        <span
+          v-for="grant in toolGrants"
+          :key="grant.tool_name"
+          class="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-text-2"
+        >
+          {{ consequenceLabel(grant.consequence) }}
+          <button
+            type="button"
+            class="text-subtle hover:text-danger"
+            :title="t('approvals.actionGrants.revokeHint')"
+            @click="revokeGrant(grant.tool_name)"
+          >
+            ×
+          </button>
+        </span>
+      </div>
+
+      <div
         v-if="undoEntry"
         class="flex flex-wrap items-center gap-2 border-t border-border-c/50 pt-2"
       >
@@ -493,6 +517,13 @@
 
           <template #actions>
             <template v-if="item.status === 'pending'">
+              <label
+                v-if="item.grantable"
+                class="flex items-center gap-1 text-xs text-muted"
+              >
+                <input v-model="rememberGrants[item.id]" type="checkbox" />
+                <span>{{ t('approvals.rememberGrant') }}</span>
+              </label>
               <AppButton
                 variant="primary"
                 size="small"
@@ -591,10 +622,13 @@ import {
 import {
   getActionGrants,
   getCurrentUndo,
+  listToolGrants,
+  revokeToolGrant,
   undoLastAction,
   updateActionGrants,
   type ActionConsequence,
   type ActionGrants,
+  type ToolGrant,
   type UndoEntry,
 } from '@/user/services/action-grants'
 import { useProactiveUnread } from '@/user/hooks/use-proactive-unread'
@@ -652,6 +686,7 @@ const actionGrants = ref<ActionGrants>({
   spend_money_locked: true,
 })
 const grantSaving = ref('')
+const toolGrants = ref<ToolGrant[]>([])
 const undoEntry = ref<UndoEntry | null>(null)
 const undoSaving = ref(false)
 const GRANT_ITEMS: ActionConsequence[] = [
@@ -799,6 +834,33 @@ const loadActionGrants = async () => {
     actionGrants.value = resp.data
   } catch {
     // 授权读取失败保持默认值：默认即最保守（对外/删除需确认）
+  }
+  await loadToolGrants()
+}
+
+const loadToolGrants = async () => {
+  try {
+    const resp = await listToolGrants()
+    toolGrants.value = resp.data?.list || []
+  } catch {
+    toolGrants.value = []
+  }
+}
+
+const consequenceLabel = (value: string) => {
+  const allowed = GRANT_ITEMS as string[]
+  return allowed.includes(value)
+    ? t(`approvals.actionGrants.items.${value}`)
+    : t('approvals.actionGrants.unknownConsequence')
+}
+
+const revokeGrant = async (toolName: string) => {
+  try {
+    await revokeToolGrant(toolName)
+    toolGrants.value = toolGrants.value.filter((item) => item.tool_name !== toolName)
+    Message.success(t('approvals.actionGrants.revoked'))
+  } catch {
+    Message.error(t('approvals.actionGrants.saveFailed'))
   }
 }
 
@@ -1241,10 +1303,12 @@ const removeItem = (id: string) => {
   items.value = items.value.filter((item) => item.id !== id)
 }
 
+const rememberGrants = ref<Record<string, boolean>>({})
+
 const confirm = async (item: ToolConfirmation) => {
   actionId.value = item.id
   try {
-    await postToolConfirmationConfirm(item.id)
+    await postToolConfirmationConfirm(item.id, Boolean(rememberGrants.value[item.id]))
     removeItem(item.id)
     Message.success(t('approvals.confirmed'))
   } catch {

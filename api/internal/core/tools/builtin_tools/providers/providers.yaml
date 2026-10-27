@@ -292,6 +292,13 @@
   background: "#F3EEFF"
   category: productivity
   created_at: 1790700000
+- name: approval_tools
+  label: 审批授权
+  description: 用户明确要求「以后这种事直接做」时，把这类审批记为自动执行；资金/凭据/不可逆操作不可授权。
+  icon: ""
+  background: "#F0F9FF"
+  category: tool
+  created_at: 1793000000
 - name: account_tools
   label: 账号设置
   description: 小钰代改账号设置：主题、昵称、头像、登录邮箱与登录密码；敏感参数统一脱敏，高风险变更逐次确认。

@@ -478,9 +478,9 @@ const handleStop = async () => {
   await handleStopWebAppChat(String(route.params?.token), task_id.value)
 }
 
-const handleConfirmTool = async (id: string) => {
+const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    const response = await postToolConfirmationConfirm(id)
+    const response = await postToolConfirmationConfirm(id, remember)
     const confirmation = response?.data
     if (toolConfirmationPrompt.value) {
       toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'

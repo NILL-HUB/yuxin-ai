@@ -57,6 +57,8 @@ class ToolConfirmationResp(Schema):
     tool_name = fields.String()
     risk_level = fields.String()
     tool_input = fields.Dict()
+    # 是否允许用户勾选「以后不再询问」：资金/凭据/不可逆/管理员强制确认的工具为 false
+    grantable = fields.Boolean(dump_default=True)
     status = fields.String()
     spent_credits = fields.Integer()
     reason = fields.String()

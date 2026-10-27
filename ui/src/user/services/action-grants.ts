@@ -1,6 +1,6 @@
 // 行动授权与单槽撤销（B-7）：用户只看到「后果」，看不到任何工具清单。
 import { type BaseResponse } from '@/shared/models/base'
-import { get, post, put } from '@/shared/utils/request'
+import { del, get, post, put } from '@/shared/utils/request'
 
 export type ActionConsequence =
   | 'read'
@@ -36,6 +36,23 @@ export const updateActionGrants = (
   payload: Partial<Record<ActionConsequence, boolean>>,
 ) =>
   put<BaseResponse<ActionGrants>>('/account/action-grants', { body: payload })
+
+/** 用户级「以后不再询问」授权（tool_name 仅用于撤销，不在界面上展示）。 */
+export interface ToolGrant {
+  tool_name: string
+  consequence: ActionConsequence | 'unknown'
+  source: string
+  reason: string
+  created_at: string | null
+}
+
+export const listToolGrants = () =>
+  get<BaseResponse<{ list: ToolGrant[] }>>('/account/tool-grants')
+
+export const revokeToolGrant = (toolName: string) =>
+  del<BaseResponse<{ revoked: boolean }>>(
+    `/account/tool-grants/${encodeURIComponent(toolName)}`,
+  )
 
 export const getCurrentUndo = () =>
   get<BaseResponse<UndoEntry | null>>('/account/undo-current')

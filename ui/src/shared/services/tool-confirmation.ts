@@ -32,8 +32,11 @@ export const getToolConfirmation = (id: string) => {
   return get<BaseResponse<ToolConfirmation>>(`/tool-confirmations/${id}`)
 }
 
-export const postToolConfirmationConfirm = (id: string) => {
-  return post<BaseResponse<ToolConfirmation>>(`/tool-confirmations/${id}/confirm`)
+/** remember=true：同时写入「以后不再询问」授权（后端按安全边界决定是否可授权）。 */
+export const postToolConfirmationConfirm = (id: string, remember = false) => {
+  return post<BaseResponse<ToolConfirmation>>(`/tool-confirmations/${id}/confirm`, {
+    body: { remember },
+  })
 }
 
 export const postToolConfirmationCancel = (id: string) => {

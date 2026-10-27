@@ -13,6 +13,7 @@ export default  {
     auditHint: 'Audit Hint',
     confirm: 'Confirm Execution',
     authorize: 'Authorize',
+    rememberGrant: "Don't ask again — always allow this kind of action",
     cancel: 'Cancel',
     pending: 'Pending',
     confirmed: 'Confirmed',

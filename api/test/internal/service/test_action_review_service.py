@@ -27,6 +27,8 @@ from internal.service.action_review_service import (
 def _service(grants=None):
     service = ActionReviewService.__new__(ActionReviewService)
     service.db = MagicMock()
+    # 默认没有任何管理员强制确认策略 / 用户工具授权（否则 MagicMock 恒真会全部拦截）
+    service.db.session.query.return_value.filter.return_value.first.return_value = None
     service.create = MagicMock()
     service.update = MagicMock()
     service.get_grants = MagicMock(
@@ -234,3 +236,37 @@ class TestCacheability:
 
         assert decision.action == ACTION_REQUIRE_CONFIRM
         assert decision.cacheable is True
+
+
+class TestUserApprovalSurface:
+    def test_user_tool_grant_auto_allows_even_without_consequence_grant(self):
+        service = _service()  # 后果授权全部关闭
+        service._has_user_grant = MagicMock(return_value=True)
+
+        decision = service.review("a", "send_email", {"content": "hi"})
+
+        assert decision.action == ACTION_AUTO_ALLOW
+        assert "grant:user_tool" in decision.rule_hits
+
+    def test_admin_force_confirm_beats_user_grant(self):
+        service = _service()
+        service._has_user_grant = MagicMock(return_value=True)
+        service._admin_force_confirm = MagicMock(return_value=True)
+
+        decision = service.review("a", "write_file", {"path": "a.txt"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert "rule:admin_force_confirm" in decision.rule_hits
+        assert decision.grantable is False
+        assert decision.cacheable is False
+
+    def test_grantable_flags(self):
+        service = _service()
+        service._admin_force_confirm = MagicMock(return_value=False)
+
+        assert service.is_grantable("write_file") is True
+        assert service.is_grantable("send_email") is True
+        assert service.is_grantable("transfer_funds") is False   # 资金
+        assert service.is_grantable("purge_recycle_bin_item") is False  # always_confirm
+        assert service.is_grantable("format_disk") is False      # 危险
+        assert service.is_grantable("weird_tool") is False       # 未知后果

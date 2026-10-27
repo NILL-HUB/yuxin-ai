@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 import logging
 
+from internal.service.tool_policy_resolver import resolve_tool_policy
 from internal.context import current_app
 from injector import inject
 from sqlalchemy import desc
@@ -395,6 +396,7 @@ class WechatService(BaseService):
                     enable_long_term_memory=(app_config.get("long_term_memory") or {}).get("enable", False),
                     language_model_service=self.language_model_service,
                     tools=tools,
+                    tool_policy=resolve_tool_policy(self.db),
                     review_config=review_config,
                 ),
             )

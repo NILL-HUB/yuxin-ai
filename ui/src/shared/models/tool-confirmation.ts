@@ -10,6 +10,8 @@ export type ToolConfirmationPrompt = {
   rollback_strategy?: string
   audit_hint?: string
   status?: 'pending' | 'confirmed' | 'cancelled'
+  /** 是否允许勾选「以后不再询问」（资金/凭据/不可逆/管理员强制确认 = false） */
+  grantable?: boolean
   execution_summary?: string
 }
 
@@ -19,6 +21,8 @@ export type ToolConfirmation = {
   risk_level: 'medium' | 'high' | 'sensitive'
   tool_input: Record<string, unknown>
   status: 'pending' | 'confirmed' | 'cancelled'
+  /** 是否允许勾选「以后不再询问」（后端按工具安全边界计算） */
+  grantable?: boolean
   spent_credits: number
   reason: string
   execution_summary?: string

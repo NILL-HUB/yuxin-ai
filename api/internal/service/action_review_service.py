@@ -76,6 +76,8 @@ class ActionReviewDecision:
     # 用户批准后能否加入「本轮已授权」缓存：
     # 资金 / 不可逆删除必须每次重新确认（false），其余按轮次记忆（true）
     cacheable: bool = True
+    # 是否允许用户「以后不再询问」的持久授权（勾选框是否出现）
+    grantable: bool = True
 
     @property
     def allowed(self) -> bool:
@@ -159,6 +161,63 @@ class ActionReviewService(BaseService):
         self._audit(account_id, conversation_id, tool_name, resolved, decision)
         return decision
 
+    def is_grantable(self, tool_name: str) -> bool:
+        """该工具是否允许用户「以后不再询问」的持久授权。
+
+        不安全/不可逆/管理员强制确认的关卡一律不允许记住；其余允许。
+        """
+        from internal.core.agent.entities.tool_policy_entity import ToolPolicy
+
+        policy = ToolPolicy()
+        normalized = str(tool_name or "").strip()
+        if not normalized:
+            return False
+        if policy.is_dangerous_tool(normalized):
+            return False
+        if policy.always_requires_confirmation(normalized):
+            return False
+        resolved = resolve_consequence(normalized, {})
+        if resolved.consequence == CONSEQUENCE_MONEY:
+            return False
+        if resolved.consequence == CONSEQUENCE_DELETE and not resolved.reversible:
+            return False
+        if resolved.consequence == CONSEQUENCE_UNKNOWN:
+            return False
+        if self._admin_force_confirm(normalized):
+            return False
+        return True
+
+    def _admin_force_confirm(self, tool_name: str) -> bool:
+        """管理员在工具治理里强制要求确认（对普通工具也生效）。"""
+        try:
+            from internal.model.tool_governance_entity import ToolGovernancePolicy
+
+            row = (
+                self.db.session.query(ToolGovernancePolicy)
+                .filter(
+                    ToolGovernancePolicy.enabled.is_(True),
+                    ToolGovernancePolicy.require_confirmation.is_(True),
+                    (ToolGovernancePolicy.tool_id == tool_name)
+                    | (ToolGovernancePolicy.tool_name == tool_name),
+                )
+                .first()
+            )
+            return row is not None
+        except Exception:
+            logger.warning("查询管理员强制确认策略失败，按强制确认处理", exc_info=True)
+            return True
+
+    def _has_user_grant(self, account_id, tool_name: str) -> bool:
+        if not account_id:
+            return False
+        try:
+            from internal.service.user_tool_grant_service import UserToolGrantService
+
+            return UserToolGrantService(db=self.db).has_grant(account_id, tool_name)
+        except Exception:
+            logger.warning("查询用户工具授权失败，按未授权处理", exc_info=True)
+            return False
+
     def _decide(
         self,
         account_id,
@@ -186,10 +245,14 @@ class ActionReviewService(BaseService):
         if policy.always_requires_confirmation(tool_name):
             hits.append("rule:always_confirm")
             return ActionReviewDecision(
-                ACTION_REQUIRE_CONFIRM, consequence, "该操作不可逆，需要你确认", hits
+                ACTION_REQUIRE_CONFIRM,
+                consequence,
+                "该操作不可逆，需要你确认",
+                hits,
+                grantable=False,
             )
 
-        # 3) 后果无法判定：fail-closed
+        # 3) 后果无法判定：fail-closed（不允许被「以后不再询问」记住）
         if consequence == CONSEQUENCE_UNKNOWN:
             hits.append("rule:unknown_consequence")
             return ActionReviewDecision(
@@ -197,6 +260,7 @@ class ActionReviewService(BaseService):
                 consequence,
                 "无法判断这次操作的后果，按需确认处理",
                 hits,
+                grantable=False,
             )
 
         # 4) 资金：永远确认（用户授权也不放开，且不进入轮内授权缓存）
@@ -208,6 +272,7 @@ class ActionReviewService(BaseService):
                 "涉及资金的操作必须由你确认",
                 hits,
                 cacheable=False,
+                grantable=False,
             )
 
         # 5) 删除：授权只覆盖可回滚删除；不可逆删除每次都确认
@@ -219,9 +284,32 @@ class ActionReviewService(BaseService):
                 "这次删除不可恢复，需要你确认",
                 hits,
                 cacheable=False,
+                grantable=False,
             )
 
-        # 6) 用户授权
+        # 5.5) 管理员全局强制确认：优先级高于用户授权（全局压过个人）
+        if self._admin_force_confirm(tool_name):
+            hits.append("rule:admin_force_confirm")
+            return ActionReviewDecision(
+                ACTION_REQUIRE_CONFIRM,
+                consequence,
+                "管理员要求这类操作必须逐次确认",
+                hits,
+                cacheable=False,
+                grantable=False,
+            )
+
+        # 5.6) 用户级工具授权（审批卡勾选 / 自然语言授权）：明确授权后直接放行
+        if self._has_user_grant(account_id, tool_name):
+            hits.append("grant:user_tool")
+            return ActionReviewDecision(
+                ACTION_AUTO_ALLOW,
+                consequence,
+                "你已授权这类操作直接执行",
+                hits,
+            )
+
+        # 6) 用户授权（后果级）
         grants = self.get_grants(account_id)
         if not grants.get(consequence, False):
             hits.append(f"grant:denied:{consequence}")

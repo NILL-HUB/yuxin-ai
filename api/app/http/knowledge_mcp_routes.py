@@ -87,6 +87,7 @@ def _dump_confirmation_in_thread(fn):
         )
 
         result = fn()
+        _mark_grantable(result)
         if isinstance(result, tuple):
             # 分页查询：(rows, paginator) → items + 总条数
             rows, paginator = result
@@ -98,6 +99,69 @@ def _dump_confirmation_in_thread(fn):
         return ToolConfirmationResp().dump(result)
 
     return _run
+
+
+def _mark_grantable(result) -> None:
+    """给确认记录挂上 grantable（是否允许「以后不再询问」），供前端决定是否显示勾选框。
+
+    ORM 实例上加临时属性即可被 marshmallow 读取；按 tool_name 去重，避免逐行查库。
+    """
+    rows = []
+    if isinstance(result, tuple):
+        rows = list(result[0] or [])
+    elif isinstance(result, list):
+        rows = list(result)
+    elif result is not None:
+        rows = [result]
+    if not rows:
+        return
+    try:
+        from internal.service.action_review_service import ActionReviewService
+
+        reviewer = _get_service(ActionReviewService)
+        cache: dict[str, bool] = {}
+        for row in rows:
+            name = str(getattr(row, "tool_name", "") or "")
+            if not name:
+                continue
+            if name not in cache:
+                cache[name] = bool(reviewer.is_grantable(name))
+            try:
+                row.grantable = cache[name]
+            except Exception:
+                pass
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("计算确认卡片 grantable 失败", exc_info=True)
+
+
+
+def _grant_after_confirm(account, confirmation) -> None:
+    """审批卡勾选「以后不再询问」→ 写入用户级工具授权（不可授权的工具静默跳过）。"""
+    try:
+        from internal.service.action_consequence import resolve_consequence
+        from internal.service.action_review_service import ActionReviewService
+        from internal.service.user_tool_grant_service import UserToolGrantService
+
+        reviewer = _get_service(ActionReviewService)
+        tool_name = str(getattr(confirmation, "tool_name", "") or "")
+        if not tool_name or not reviewer.is_grantable(tool_name):
+            return
+        consequence = resolve_consequence(
+            tool_name, getattr(confirmation, "tool_input", None) or {}
+        ).consequence
+        _get_service(UserToolGrantService).grant(
+            account.id,
+            tool_name,
+            consequence,
+            source="card",
+            reason="审批卡勾选「以后不再询问」",
+        )
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("审批卡授权写入失败（不影响本次确认）", exc_info=True)
 
 
 def register_routes(quart_app):
@@ -317,19 +381,27 @@ def register_routes(quart_app):
 
     @quart_app.post("/tool-confirmations/<uuid:confirmation_id>/confirm")
     async def async_tool_confirmation_confirm(confirmation_id) -> Response:
-        """async 确认工具执行。"""
+        """确认工具执行；body.remember=true 时同时写入「以后不再询问」授权。"""
         account, err = await _resolve_confirmation_actor()
         if err is not None:
             return err
 
-        from internal.schema.tool_confirmation_schema import ToolConfirmationResp
+        from quart import request
+
         from internal.service.tool_confirmation_service import ToolConfirmationService
 
-        return _ok(await _to_thread(_dump_confirmation_in_thread(
-            lambda: _get_service(ToolConfirmationService).confirm(
+        payload = await request.get_json(force=True, silent=True) or {}
+        remember = bool(payload.get("remember"))
+
+        def _confirm_and_maybe_grant():
+            confirmation = _get_service(ToolConfirmationService).confirm(
                 confirmation_id, account
             )
-        )))
+            if remember:
+                _grant_after_confirm(account, confirmation)
+            return confirmation
+
+        return _ok(await _to_thread(_dump_confirmation_in_thread(_confirm_and_maybe_grant)))
 
     @quart_app.post("/tool-confirmations/<uuid:confirmation_id>/cancel")
     async def async_tool_confirmation_cancel(confirmation_id) -> Response:

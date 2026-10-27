@@ -1,0 +1,38 @@
+name: remember_approval
+label: 记住授权（以后不再询问）
+description: 用户明确说「以后这种事直接做」时调用：把当前这类审批设为自动执行，并顺便确认当前这一条。
+params:
+- name: scope
+  label: 授权范围
+  type: select
+  required: false
+  options:
+  - value: tool
+    label: 这一类操作
+  - value: consequence
+    label: 这一整类后果
+- name: consequence
+  label: 后果类型
+  type: select
+  required: false
+  options:
+  - value: read
+    label: 读取
+  - value: write_local
+    label: 保存修改
+  - value: external_send
+    label: 对外发送
+  - value: delete
+    label: 删除
+- name: confirm_pending
+  label: 顺便确认当前审批
+  type: boolean
+  required: false
+task_keywords:
+- 以后直接做
+- 不用再问
+- 不用问我
+- 别再问
+- 自动执行
+- 记住
+- 以后都同意

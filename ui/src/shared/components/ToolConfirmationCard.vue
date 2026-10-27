@@ -8,7 +8,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  confirm: [id: string]
+  confirm: [id: string, remember?: boolean]
   cancel: [id: string]
   dismiss: []
 }>()
@@ -115,7 +115,15 @@ onMounted(() => {
   element.$el?.focus()
 })
 
-const handleConfirm = () => emit('confirm', props.prompt.id)
+const rememberGrant = ref(false)
+
+// 仅当后端判定该工具允许「以后不再询问」时才显示勾选框
+const canRemember = computed(
+  () => !isDone.value && props.prompt.grantable === true,
+)
+
+const handleConfirm = () =>
+  emit('confirm', props.prompt.id, canRemember.value ? rememberGrant.value : false)
 const handleCancel = () => emit('cancel', props.prompt.id)
 </script>
 
@@ -166,6 +174,11 @@ const handleCancel = () => emit('cancel', props.prompt.id)
       </div>
     </details>
 
+    <label v-if="canRemember" class="aicss-tool-confirm__remember">
+      <input v-model="rememberGrant" type="checkbox" data-test="tool-remember-grant" />
+      <span>{{ t('toolConfirmation.rememberGrant') }}</span>
+    </label>
+
     <div v-if="!isDone" class="aicss-tool-confirm__actions">
       <button ref="cancelButtonRef" type="button" class="aicss-btn aicss-btn--secondary" data-test="tool-cancel" @click="handleCancel">
         {{ t('toolConfirmation.cancel') }}
@@ -183,6 +196,20 @@ const handleCancel = () => emit('cancel', props.prompt.id)
 </template>
 
 <style scoped>
+.aicss-tool-confirm__remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--aicss-text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.aicss-tool-confirm__remember input {
+  accent-color: var(--aicss-accent);
+}
+
 .aicss-tool-confirm {
   width: 100%;
   max-width: 560px;

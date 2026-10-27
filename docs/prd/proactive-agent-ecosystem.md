@@ -5,7 +5,7 @@
 > | 项 | 值 |
 > |---|---|
 > | 文档名称 | 钰见我 主动式 Agent 生态设计 — Personal Agent 能力栈与本土化 |
-> | 版本 | v2.4 |
+> | 版本 | v2.5 |
 > | 日期 | 2026-10-22 |
 > | v1.1 变更 | 新增 §4.4 宿主策略（执行面外置 / 控制面集中）与 §4.5 三端分工；新增警戒线 14–17；落地状态表补充设备心跳与远程控制通道缺口 |
 > | v1.2 变更 | 落地设备在线心跳与租约（§4.5 缺口 1 已修复、警戒线 14 已落实） |
@@ -14,6 +14,7 @@
 > | v2.2 变更 | 文档状态对齐（2026-10-22）：§7.2 / §7.3 / §7.4 / §7.5 / §7.6 / §9.1 / §9.2 与 §14 代码验证结果统一；补充 WebApp 写入、行为层部分接入、目标最小闭环、预执行首个动作、同类聚合与按周加权 |
 > | v2.3 变更 | 表达层通道分级落地（2026-10-22）：L1 动态流 + 侧栏未读角标、L2 站内 WS 实时提醒、L3 `requires_ack` 常驻确认；修复 `AsyncServer` 误用 `message_queue` 导致的跨进程广播全断（改注入 `AsyncRedisManager`）；§7.3 / §7.5 / §7.6 / §8.5 / §14 同步 |
 > | v2.4 变更 | 行动授权与撤销落地（B-7，2026-10-22）：用户只授权五类后果（读/本机写/对外发送/花钱/删除），规则引擎四档筛选 + 独立模型内容审查兜底（只升不降、未绑定即确认），单槽撤销「下一步操作前一直有效」；§7.3 / §7.6 / §14 同步 |
+> | v2.5 变更 | 双层审批面（2026-10-26）：用户按工具持久授权（审批卡勾选 / 自然语言「以后直接做」），管理员全局强制确认（工具治理 require_confirmation=true，优先于用户授权）；资金/凭据/不可逆/平台红线不可授权；§7.3 / §14 同步 |
 > | 定位 | 定义「主动式 Agent」的产品形态、能力栈模型、目标环境差异变量、入口与宿主路线决策、推进次序、优劣势与警戒线；不含执行计划与任务拆分 |
 > | 对标来源 | Instinct 创始人 Noah Shinn 深度访谈（《Invest Like the Best》，2026-09），行业媒体整理稿 |
 > | 配套文档 | [architecture-design.md](./architecture-design.md) §1（产品形态与生态蓝图）、[product-vision.md](./product-vision.md) §一（产品形态）、[memory-system/00-overview.md](./memory-system/00-overview.md)（记忆系统实现）、[deployment-single-node.md](../deployment-single-node.md)（渲染执行位置与资源规划）、[execution-roadmap.md](./execution-roadmap.md) |
@@ -459,6 +460,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 - ✅ 三档模型、每日预算、1 小时同类聚合、可解释字段、信任账本、智能调节已实现。
 - ✅ 投递分级已实现：0 静默 / 1 动态流 / 2 动态流 + 站内实时提醒 / 3 实时提醒且要求确认（`proactive_delivery_service.py`）。
 - ✅ 面向终端用户的授权中心已实现：只授权五类后果（读/本机写/对外发送/花钱/删除），用户看不到任何工具清单；入口在审批板块「小钰可以替我做什么」。
+- ✅ 双层审批面（2026-10-26）：**用户层**——审批卡勾选「以后这类操作不再询问」即持久化按工具授权（`user_tool_grant`），或在对话里说「这种事以后直接做」由 `remember_approval` 工具绑定当前待确认项并授权；授权后同类操作直接执行。**管理员层**——「工具治理」把任意工具的 `require_confirmation` 设为 true 即进入全局强制确认，优先级高于用户授权（用户也看不到/勾不了「记住」）。资金、凭据变更、不可逆删除、平台红线（`always_confirm`）与未知后果始终不可授权。
 - ✅ 独立行动前审查已成形：规则引擎第一道筛选（四档、未知即确认、平台红线直接拒绝），对外内容交给独立模型二次审查（只升不降、未绑定即确认）。
 - ✅ 单槽撤销已落地：只保留最近一步，下一步操作（用户新指令或新的写动作）即覆盖。
 - ✅ 撤销补偿器已覆盖三类动作：定时任务「重新启用」（恢复 enabled/status）；**删除类**——用户侧 agent 删除（知识库/应用/工作流/MCP/API 工具与本机文件批量删除）在入回收站的同时自动登记撤销，补偿=回收站恢复，os_file 恢复需删除设备在线，失败时给出明确原因且回收站条目保持 pending 可手动恢复；**修改类**——复用改前快照 + 白名单字段回写（`update_scheduled_task` 恢复名称/内容/cron/启停/下次执行时间；`account_set_theme` 恢复主题；`account_update_profile` 只恢复本次改过的昵称/头像字段）。
@@ -818,6 +820,8 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 判断 | 通用决策请求（复用审批） | ⚠️ 部分（N2/P1） | 审批已支持工具确认与预执行动作（`proactive_action`）；尚未覆盖所有 `decision=confirm` 的动态 |
 | 判断 | 决策统计 | ✅ 单一权威（2026-10-22） | `ProactiveFeedService.stats(account_id=None)`：用户视图（total/shown/silent）与全局视图（by_decision/shadow/active_users/by_kind）共用同一聚合 SQL |
 | 判断 | 后果授权（用户面） | ✅ 已实现（B-7，2026-10-22） | `account_setting.grant_*` 五个开关 + `GET/PUT /account/action-grants`；用户只看「读/本机写/对外发送/花钱/删除」，工具清单永不下发；花钱恒需确认 |
+| 判断 | 用户级工具授权 | ✅ 已实现（2026-10-26） | `user_tool_grant` + `GET /account/tool-grants`、`DELETE /account/tool-grants/<tool>`；来源：审批卡勾选（confirm body `remember=true`）或对话自然语言（`remember_approval` 工具绑定待确认项）；资金/凭据/不可逆/未知后果/always_confirm 不可授权 |
+| 判断 | 管理员全局强制确认 | ✅ 已实现（2026-10-26） | `tool_governance_policy.require_confirmation=true` 经 `tool_policy_resolver` 注入 Agent 运行时 `ToolPolicy`；优先级高于用户授权，确认卡不显示「记住」勾选框 |
 | 判断 | 规则引擎审查 | ✅ 已实现（B-7，2026-10-22） | `action_review_service.py`：危险工具 deny、always_confirm/未知/资金/不可逆删除一律确认、未授权确认；每次判定写 `agent_action_review` 审计 |
 | 判断 | 独立内容审查 | ✅ 已实现（B-7，2026-10-22） | `action_content_reviewer.py` + `feature_key=action_content_review` + `action_content_review_prompt`；只看用户原话与待发内容、只升不降、未绑定/失败即确认 |
 | 行动 | 单槽撤销 | ⚠️ 部分（B-7，2026-10-22/23） | `agent_undo_service.py`：只保留最近一步，下一步操作（新指令/新写动作）覆盖；补偿器覆盖 `schedule_reenable/retry`、删除类 `recycle_delete(_batch)`（回收站恢复，os_file 需设备在线）与修改类 `schedule_task_update`/`account_update`（改前快照+白名单回写）；凭据类修改与不可逆动作不提供撤销 |

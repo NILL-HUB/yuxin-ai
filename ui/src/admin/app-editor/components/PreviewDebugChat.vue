@@ -630,9 +630,9 @@ const handleClearConversation = async () => {
   emitRecentConversationsRefresh()
 }
 
-const handleConfirmTool = async (id: string) => {
+const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    const response = await postToolConfirmationConfirm(id)
+    const response = await postToolConfirmationConfirm(id, remember)
     const confirmation = response?.data
     if (toolConfirmationPrompt.value) {
       toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'

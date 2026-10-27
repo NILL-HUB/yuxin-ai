@@ -13,6 +13,7 @@ export default  {
     auditHint: '审计提示',
     confirm: '确认执行',
     authorize: '确认授权',
+    rememberGrant: '以后这类操作不再询问，直接执行',
     cancel: '取消',
     pending: '待确认',
     confirmed: '已确认',

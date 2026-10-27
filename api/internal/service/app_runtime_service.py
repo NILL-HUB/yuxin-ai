@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Generator
 from uuid import UUID
 
+from internal.service.tool_policy_resolver import resolve_tool_policy
 from internal.context import current_app, g, has_app_context
 from injector import inject
 from langchain_core.tools import BaseTool, tool
@@ -831,6 +832,7 @@ class AppRuntimeService(BaseService):
                 preset_prompt=preset_prompt,
                 enable_long_term_memory=(draft_app_config.get("long_term_memory") or {}).get("enable", False),
                 enable_deep_thinking=enable_deep_thinking,
+                tool_policy=resolve_tool_policy(self.db),
                 runtime_flask_app=flask_app,
                 language_model_service=language_model_service,
                 tools=tools,

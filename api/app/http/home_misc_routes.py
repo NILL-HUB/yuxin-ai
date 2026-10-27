@@ -739,6 +739,34 @@ def register_routes(quart_app):
             return _err("invalid_request", str(exc), 400)
         return _ok(grants)
 
+    @quart_app.get("/account/tool-grants")
+    async def async_list_tool_grants() -> Response:
+        """用户级「以后不再询问」授权列表（按工具，非工具清单展示）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.user_tool_grant_service import UserToolGrantService
+
+        rows = await _to_thread(
+            _get_service(UserToolGrantService).list_grants, account.id
+        )
+        return _ok({"list": rows})
+
+    @quart_app.delete("/account/tool-grants/<tool_name>")
+    async def async_revoke_tool_grant(tool_name) -> Response:
+        """撤销某个工具的「以后不再询问」授权（恢复逐次确认）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.user_tool_grant_service import UserToolGrantService
+
+        revoked = await _to_thread(
+            _get_service(UserToolGrantService).revoke, account.id, tool_name
+        )
+        return _ok({"revoked": revoked})
+
     @quart_app.get("/account/undo-current")
     async def async_current_undo() -> Response:
         """当前可撤销的最近一步（无则返回 null）。"""

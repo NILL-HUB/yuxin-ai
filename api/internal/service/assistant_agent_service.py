@@ -13,6 +13,7 @@ from threading import Lock, Thread
 from typing import Any, Generator
 from uuid import UUID
 
+from internal.service.tool_policy_resolver import resolve_tool_policy
 from internal.context import current_app, has_app_context
 from injector import inject
 from redis import Redis
@@ -223,6 +224,8 @@ _ON_DEMAND_BUILTIN_TOOLS: frozenset[tuple[str, str]] = frozenset({
     ("account_tools", "account_update_profile"),
     ("account_tools", "account_change_email"),
     ("account_tools", "account_change_password"),
+    # 用户审批面：用户说「以后这种事直接做」时记住授权
+    ("approval_tools", "remember_approval"),
 })
 
 
@@ -1030,6 +1033,7 @@ class AssistantAgentService(BaseService):
                 runtime_flask_app=current_app._get_current_object(),
                 language_model_service=self.language_model_service,
                 tools=tools,
+                tool_policy=resolve_tool_policy(self.db),
                 # 审批挂起-复活（阶段 2）上下文：会话/消息定位 + 预授权工具
                 conversation_id=conversation.id,
                 message_id=message.id,
@@ -1224,6 +1228,7 @@ class AssistantAgentService(BaseService):
                 runtime_flask_app=current_app._get_current_object(),
                 language_model_service=self.language_model_service,
                 tools=tools,
+                tool_policy=resolve_tool_policy(self.db),
                 conversation_id=conversation.id,
                 message_id=message.id,
                 # 停止令牌：LLM 流式节点逐 chunk 检查（多智能体子任务继承同一配置）
