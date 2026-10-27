@@ -108,6 +108,12 @@
 按类型分派到 `recycle_bin_handlers.py` 的「快照 / 物理删除 / 恢复 / 到期销毁」四件套；
 到期由 celery `internal.task.recycle_bin_tasks.run_recycle_bin_expiration`（每小时，见 `config/config.py` 的 `recycle-bin-expiration`）扫描 `expire_at` 执行销毁，成功后标记 `expired`，失败保持 `pending` 待重试。
 
+**销毁与记录清理成对执行（2026-10-27 修复）**：定时任务调用 `purge_and_cleanup_expired`（而非只调 `purge_expired`），在销毁后同步删除 `expired` 记录行；单轮最多处理 `PURGE_BATCH_LIMIT = 200` 条（按 `expire_at` 最早优先），避免一次加载全部到期快照。此前任务只销毁不删行，`expired` 行与其 JSONB 快照只能在用户/管理员点「一键清理」时删除，长期无人操作会让回收站表无界增长。
+
+**列表不加载完整快照（2026-10-27 修复）**：`list_items` / `list_user_items` 对 `snapshot` 做 `defer`，`device_info` 按 JSONB 路径单独读取；序列化层不再读 `data.snapshot`。大知识库快照含全部分段文本，随列表加载会造成明显内存与延迟尖刺。详情/恢复仍按需读取完整快照。
+
+**恢复后重建向量（2026-10-27 修复）**：知识库/文档/系统提示词入站时向量已从维度分表移除；恢复成功后由 `reindex_restored_document_vectors_task` 按**已恢复的分段内容**重新 embedding（不重新解析文件），带帧分段同时重建视觉向量。派发失败只记 warning，不影响恢复本身；任务未执行前恢复内容仍可经全文分支命中。
+
 **资源类型（15 种，`RESOURCE_TYPES`）**：`knowledge_base` / `system_prompt` / `app` / `workflow` / `skill` / `mcp` / `api_tool` /
 `knowledge_document` / `upload_file` / `os_file` / `schedule_task` / `external_data_source` / `conversation` /
 `memory` / `account`。其中 `account` 为 **admin 专属**（`ADMIN_ONLY_RESOURCE_TYPES`，user/agent 来源被 `ValidateErrorException` 拒绝），

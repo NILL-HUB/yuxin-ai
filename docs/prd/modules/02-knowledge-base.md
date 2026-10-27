@@ -697,6 +697,8 @@ KB-P3 为检索链路补上四类结构化过滤，使「自翻素材」可按�
 - `c9d0e1f2a3b4_add_video_visual_embedding.py`（`down_revision = q2b3c4d5e6f7`）：建表 + 三个外键 + 三个索引 + HNSW 余弦索引。
 - `dae1f2a3b4c5_seed_siliconflow_vl_embedding.py`：幂等 seed `SiliconFlow` provider 与 `Qwen/Qwen3-VL-Embedding-8B` 模型（`model_type='visual_embedding'`、`embedding_dimension=1536`）；**不写密钥**，密钥由管理员在 admin 端配置。
 
+**回收站恢复后的向量重建（2026-10-27）**：删除入回收站时向量已从维度分表移除，恢复只回填分段记录与原始文件；`KnowledgeIndexingService.reindex_document_vectors()` 按**已恢复的分段内容**重新 embedding（不重新解析/切分，避免重复分段与帧配额抖动），带 `frame_url` 的分段同时调用 `_index_visual_vectors` 重建视觉向量。由 `internal.task.knowledge_indexing_tasks.reindex_restored_document_vectors_task` 异步执行，派发点在 `RecycleBinService.restore_item` / `restore_user_item`（恢复成功后 best-effort 派发，失败不影响恢复）。任务执行前，恢复内容仍可经全文分支命中，语义召回通道待重建完成。
+
 #### 11.10.4 视觉向量读取侧接入（自动补充召回）
 
 `RetrievalService._visual_recall_knowledge_base` 把 `VideoVisualEmbedding` 的**读取侧**接进检索主链路——此前只写不读（表有数据、服务有方法，但检索零调用点），导致「以图搜图 / 文本跨模态召回画面」在运行时不可达。
