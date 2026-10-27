@@ -2091,7 +2091,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 | 工具 | 行为 |
 |---|---|
-| `list_recycle_bin_items` | 列出**平台用户回收站**（知识库、文件中心、定时任务、记忆等）条目：item_id / 名称 / 类型 / 状态 / 到期时间；只读，免确认 |
+| `list_recycle_bin_items` | 列出**平台用户回收站**（知识库、文件中心、定时任务、记忆等）条目：item_id / 名称 / 类型 / 状态 / 到期时间 / **size_bytes**，并返回账号 `usage`（总占用 / 上限 / 是否自动清理）；只读，免确认。2026-10-28 补体积与上限，小钰可直接回答“回收站占了多少、清哪些能释放” |
 | `purge_recycle_bin_item` | 彻底删除一条 pending 条目并立即释放云端容量；不可恢复 |
 
 - provider：`recycle_bin_tools`（`providers.yaml` + 四件套 + `positions.yaml`），按需挂载（`assistant_agent_service`）。
