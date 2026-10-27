@@ -105,6 +105,7 @@ export default {
       deviceOffline: '设备离线',
       membershipExpiring: '会员到期',
       storageQuota: '存储空间',
+      storageRecycleAutoPurge: '回收站自动清理',
       documentFailed: '素材解析失败',
       proactivity: '汇报方式',
     },

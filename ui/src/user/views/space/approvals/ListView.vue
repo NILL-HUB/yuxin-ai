@@ -620,6 +620,7 @@ const FEED_KINDS = [
   'device_offline',
   'membership_expiring',
   'storage_quota',
+  'storage_recycle_auto_purge',
   'document_failed',
   'insight',
   'system',
@@ -982,6 +983,7 @@ const kindLabel = (kind: string) => {
     device_offline: 'deviceOffline',
     membership_expiring: 'membershipExpiring',
     storage_quota: 'storageQuota',
+    storage_recycle_auto_purge: 'storageRecycleAutoPurge',
     document_failed: 'documentFailed',
     proactivity: 'proactivity',
   }[kind]
@@ -1050,6 +1052,10 @@ const openItem = async (item: ProactiveFeedItem) => {
   }
   if (item.kind === 'storage_quota') {
     router.push('/files')
+    return
+  }
+  if (item.kind === 'storage_recycle_auto_purge') {
+    router.push('/recycle-bin')
     return
   }
   if (item.kind === 'document_failed') {

@@ -90,6 +90,8 @@ export default  {
     usageHintCap: '账号上限 {cap}，超限自动清理最旧内容',
     usageHintNoCap: '未启用账号回收站上限',
     autoPurgeDisabled: '自动清理已关闭，请手动彻底删除释放容量',
+    oversizePurged: '内容超过回收站上限，已直接彻底删除（不可恢复）',
+    autoPurgedToMakeRoom: '为腾出回收站空间，已自动彻底删除 {count} 项最旧内容',
     pendingTotal: '待处理',
     pendingTotalHint: '留存期内待销毁的资源数量',
     totalCount: '总记录',

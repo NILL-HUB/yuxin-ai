@@ -521,7 +521,7 @@ class StorageQuotaService(BaseService):
         used = self.get_used_bytes(account_id)
         if total - used <= 0:
             raise ForbiddenException(
-                "存储空间已满，请购买存储扩展包后重试",
+                "存储空间已满，可先到回收站彻底删除不再需要的内容，或购买存储扩展包后重试",
                 {
                     "total_bytes": total,
                     "used_bytes": used,
@@ -587,7 +587,7 @@ class StorageQuotaService(BaseService):
         """校验 used + incoming 是否超总量；超出则抛 ForbiddenException。"""
         if used + incoming_bytes > total:
             raise ForbiddenException(
-                "存储空间不足，请购买存储扩展包后重试",
+                "存储空间不足，可先到回收站彻底删除不再需要的内容，或购买存储扩展包后重试",
                 {
                     "total_bytes": total,
                     "used_bytes": used,

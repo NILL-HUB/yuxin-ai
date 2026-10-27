@@ -23,6 +23,10 @@ import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import { Message } from '@arco-design/web-vue'
 import { getUserAvatarUrl } from '@/shared/utils/helper'
 import { getErrorMessage } from '@/shared/utils/error'
+import {
+  notifyRecycleDeleteReceipt,
+  type RecycleDeleteReceipt,
+} from '@/shared/utils/recycle-delete-feedback'
 import type {
   GetKnowledgeBasesWithPageResponse,
   KnowledgeBaseType,
@@ -68,8 +72,9 @@ const confirmDelete = async (retentionDays: number) => {
   if (!deleteTarget.value) return
   deleteLoading.value = true
   try {
-    await deleteKnowledgeBase(deleteTarget.value.id, retentionDays)
+    const resp = await deleteKnowledgeBase(deleteTarget.value.id, retentionDays)
     Message.success(t('space.datasets.deleteSuccess'))
+    notifyRecycleDeleteReceipt(t, resp.data as RecycleDeleteReceipt)
     deleteTarget.value = null
     await loadDatasets(true)
   } catch (error) {

@@ -218,12 +218,26 @@ def test_enforce_account_caps_only_touches_over_cap_accounts(monkeypatch):
         return [1, 2], 800
 
     monkeypatch.setattr(RecycleBinService, "_make_room_for_recycle", fake_make_room)
+    notifications: list[dict] = []
+    monkeypatch.setattr(
+        RecycleBinService,
+        "_notify_recycle_auto_purged",
+        staticmethod(lambda **kwargs: notifications.append(kwargs)),
+    )
 
     result = RecycleBinService().enforce_account_caps()
 
     assert len(calls) == 1
     assert calls[0]["account_id"] == "acc-1"
     assert calls[0]["incoming_bytes"] == 0
+    assert notifications == [
+        {
+            "account_id": "acc-1",
+            "purged_count": 2,
+            "freed_bytes": 800,
+            "cap_bytes": 1000,
+        }
+    ]
     assert result == {"accounts": 1, "purged": 2, "freed_bytes": 800}
 
 

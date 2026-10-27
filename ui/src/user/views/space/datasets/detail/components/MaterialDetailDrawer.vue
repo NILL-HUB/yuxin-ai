@@ -8,6 +8,10 @@ import {
 } from '@/user/hooks/use-knowledge-base'
 import { deleteKnowledgeDocument, triggerDocumentL2 } from '@/shared/services/knowledge-base'
 import { getErrorMessage } from '@/shared/utils/error'
+import {
+  notifyRecycleDeleteReceipt,
+  type RecycleDeleteReceipt,
+} from '@/shared/utils/recycle-delete-feedback'
 import TimelineEditorModal from './TimelineEditorModal.vue'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
@@ -56,7 +60,8 @@ const handleDelete = async () => {
   if (!props.documentId) return
   deleteLoading.value = true
   try {
-    await deleteKnowledgeDocument(props.knowledgeBaseId, props.documentId)
+    const resp = await deleteKnowledgeDocument(props.knowledgeBaseId, props.documentId)
+    notifyRecycleDeleteReceipt(t, resp.data as RecycleDeleteReceipt)
     emit('deleted')
     emit('update:visible', false)
   } catch (error) {

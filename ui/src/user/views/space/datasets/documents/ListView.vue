@@ -15,6 +15,10 @@ import HitTestingModal from '@/user/views/space/datasets/documents/components/Hi
 import { formatTimestampLong } from '@/shared/utils/time-formatter'
 import { Message } from '@arco-design/web-vue'
 import { getErrorMessage } from '@/shared/utils/error'
+import {
+  notifyRecycleDeleteReceipt,
+  type RecycleDeleteReceipt,
+} from '@/shared/utils/recycle-delete-feedback'
 import { getDesktopDeviceId } from '@/shared/config'
 import { importLocalKnowledgeDocuments } from '@/shared/services/knowledge-base'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
@@ -55,8 +59,9 @@ const confirmDelete = async (retentionDays: number) => {
   if (!deleteTarget.value) return
   deleteLoading.value = true
   try {
-    await deleteKnowledgeDocument(datasetId.value, deleteTarget.value.id, retentionDays)
+    const resp = await deleteKnowledgeDocument(datasetId.value, deleteTarget.value.id, retentionDays)
     Message.success(t('space.datasets.documents.deleteSuccess'))
+    notifyRecycleDeleteReceipt(t, resp.data as RecycleDeleteReceipt)
     deleteTarget.value = null
     await loadDocuments(datasetId.value, req.value)
     await loadDataset(datasetId.value)

@@ -26,6 +26,7 @@ import {
 import type { FileCenterAllFile, FileCenterEntry } from '@/shared/models/file-center'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatBytes } from '@/shared/utils/format-bytes'
+import { notifyRecycleDeleteReceipt } from '@/shared/utils/recycle-delete-feedback'
 import { getDesktopDeviceId } from '@/shared/config'
 import { openWorkbench } from '@/shared/views/workbench'
 import StorageUsageCard from '@/user/components/StorageUsageCard.vue'
@@ -380,8 +381,9 @@ const submitDelete = async () => {
   if (!deleteTarget.value) return
   deleteSubmitting.value = true
   try {
-    await deleteFileCenterEntry(deleteTarget.value.id)
+    const receipt = await deleteFileCenterEntry(deleteTarget.value.id)
     Message.success(t('fileCenter.deleteSuccess'))
+    notifyRecycleDeleteReceipt(t, receipt)
     deleteVisible.value = false
     refresh()
   } catch (error) {

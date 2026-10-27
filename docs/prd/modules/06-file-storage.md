@@ -180,6 +180,11 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
   `cap = clamp(总配额 × percent, min, max)`。删除新条目时按 `expire_at` 最旧优先彻底销毁旧条目（单次最多 20 条）；
   新条目自身超过上限时仍走「入站 → 立即 purge」，确保底层对象与配额一并释放。自动清理写
   `audit_log`（`recycle_auto_purge` / `recycle_oversize_purge`），销毁失败保持 `pending` 待下次重试。
+- **预警与引导**：日巩固任务调用 `ProactiveEventService.check_storage_quota`，80% 软提醒、
+  90% 高优先级，摘要带回收站占用；每小时巡检清理后写 `storage_recycle_auto_purge`
+  主动动态（同账号每天一条，审批页可直达回收站）。配额不足错误文案引导“先到回收站
+  彻底删除，或购买扩展包”；删除接口回执中的 `oversize_purged` / `auto_purged_count`
+  由前端提示用户（不可恢复 / 已自动清理几项）。
 
 > **已知限制**：`check_quota` 与实际写入之间未加事务锁，高并发下存在轻微超额窗口；完整原子化留待后续迭代。
 > 回收站上限的“最旧优先”清理是软上限：单次请求最多清理 20 条；剩余超出部分由后续删除/

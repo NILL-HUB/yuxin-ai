@@ -94,6 +94,10 @@ export default  {
     usageHintCap: 'Account cap {cap}; oldest items are purged first when exceeded',
     usageHintNoCap: 'Account recycle bin cap is disabled',
     autoPurgeDisabled: 'Auto-purge is off. Permanently delete items to free space.',
+    oversizePurged:
+      'This item exceeds the recycle bin cap and was permanently deleted (cannot be restored).',
+    autoPurgedToMakeRoom:
+      'To make room in the recycle bin, {count} oldest item(s) were permanently deleted automatically.',
     pendingTotal: 'Pending',
     pendingTotalHint: 'Resources pending destruction within the retention period',
     totalCount: 'Total records',

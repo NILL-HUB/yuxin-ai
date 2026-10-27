@@ -38,7 +38,9 @@ from internal.service.user_goal_service import UserGoalService
 from pkg.sqlalchemy import SQLAlchemy
 
 DEFAULT_QUOTA_THRESHOLD = 100
-DEFAULT_STORAGE_PERCENT_THRESHOLD = 90
+# 存储预警两级：80% 软提醒、90% 高优先级；默认按软阈值进入判断。
+DEFAULT_STORAGE_PERCENT_THRESHOLD = 80
+DEFAULT_STORAGE_HIGH_PERCENT = 90
 DEFAULT_MEMBERSHIP_EXPIRY_DAYS = 7
 # 每日唤醒预算：超过后只写影子，不再产生决策/打扰（防事件源扩张后成本失控）。
 DEFAULT_DAILY_WAKE_LIMIT = 10
@@ -263,24 +265,80 @@ class ProactiveEventService(BaseService):
         percent = float(usage.get("usage_percent") or 0.0)
         if percent < threshold:
             return None
+        cloud = usage.get("cloud") or {}
+        recycle_bytes = int(cloud.get("recycle_bytes") or 0)
         used_gb = round(float(usage.get("used_bytes") or 0) / (1024**3), 1)
         total_gb = round(float(usage.get("total_bytes") or 0) / (1024**3), 1)
+        recycle_gb = round(recycle_bytes / (1024**3), 1)
+        level = "high" if percent >= DEFAULT_STORAGE_HIGH_PERCENT else "soft"
+        if level == "high":
+            title = "存储空间即将用尽"
+            priority = "high"
+            risk = "medium"
+        else:
+            title = f"存储空间已用 {percent:.0f}%"
+            priority = "normal"
+            risk = "low"
+        summary = f"已用 {percent}%（{used_gb}GB / {total_gb}GB）"
+        if recycle_bytes > 0:
+            summary += f"，其中回收站占 {recycle_gb}GB，可到回收站彻底删除释放"
         return self.ingest(
             ProactiveEvent(
                 kind="storage_quota",
                 account_id=account_id,
-                title="存储空间即将用尽",
-                summary=f"已用 {percent}%（{used_gb}GB / {total_gb}GB）",
-                reason="空间不足会导致上传失败、成品无法入库",
+                title=title,
+                summary=summary,
+                reason="空间不足会导致上传失败、成品无法入库；回收站内容可在彻底删除后立即释放",
                 source_type="storage",
-                source_id=f"storage-quota:{date.today().isoformat()}",
+                # 80% 与 90% 分开幂等，跨天各提醒一次
+                source_id=f"storage-quota-{level}:{date.today().isoformat()}",
+                priority=priority,
                 is_result=True,
                 requires_action=True,
-                risk="low",
+                risk=risk,
                 payload={
                     "usage_percent": percent,
                     "used_bytes": usage.get("used_bytes"),
                     "total_bytes": usage.get("total_bytes"),
+                    "recycle_bytes": recycle_bytes,
+                    "level": level,
+                },
+            )
+        )
+
+    def report_recycle_auto_purged(
+        self,
+        account_id,
+        *,
+        purged_count: int,
+        freed_bytes: int,
+        cap_bytes: int,
+    ) -> Optional[dict]:
+        """回收站每小时巡检自动清理后告知用户（同账号每天最多一条）。"""
+        if purged_count <= 0:
+            return None
+        freed_gb = round(freed_bytes / (1024**3), 2)
+        cap_gb = round(cap_bytes / (1024**3), 2)
+        return self.ingest(
+            ProactiveEvent(
+                kind="storage_recycle_auto_purge",
+                account_id=account_id,
+                title="回收站已自动清理旧内容",
+                summary=(
+                    f"为保持在容量上限内，已彻底删除 {purged_count} 项最旧的回收站内容"
+                    f"（释放约 {freed_gb}GB；当前上限 {cap_gb}GB）。"
+                ),
+                reason="回收站占用达到账号上限；更早的内容已超出保留能力",
+                source_type="storage",
+                source_id=f"recycle-auto-purge:{date.today().isoformat()}",
+                priority="high",
+                is_result=True,
+                requires_action=False,
+                risk="medium",
+                payload={
+                    "purged_count": purged_count,
+                    "freed_bytes": freed_bytes,
+                    "cap_bytes": cap_bytes,
                 },
             )
         )

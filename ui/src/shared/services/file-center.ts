@@ -5,6 +5,7 @@ import type {
   FileCenterChildren,
   FileCenterEntry,
 } from '@/shared/models/file-center'
+import type { RecycleDeleteReceipt } from '@/shared/utils/recycle-delete-feedback'
 
 /**
  * 列出某目录下的直接子节点（parentId 为空表示账号根）。
@@ -59,9 +60,15 @@ export const updateFileCenterEntry = async (
 
 /**
  * 删除节点（文件入回收站可恢复；目录递归）。
+ *
+ * 返回删除回执：目录删除会汇总后代文件的体积/自动清理摘要；单条超过回收站
+ * 上限时 `oversize_purged=true`（已直接永久删除）。
  */
-export const deleteFileCenterEntry = async (entryId: string): Promise<void> => {
-  await del<BaseResponse<unknown>>(`/space/files/${entryId}`)
+export const deleteFileCenterEntry = async (
+  entryId: string,
+): Promise<RecycleDeleteReceipt | null> => {
+  const response = await del<BaseResponse<RecycleDeleteReceipt>>(`/space/files/${entryId}`)
+  return response.data ?? null
 }
 
 /**

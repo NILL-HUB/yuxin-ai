@@ -822,7 +822,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 判断 | 独立内容审查 | ✅ 已实现（B-7，2026-10-22） | `action_content_reviewer.py` + `feature_key=action_content_review` + `action_content_review_prompt`；只看用户原话与待发内容、只升不降、未绑定/失败即确认 |
 | 行动 | 单槽撤销 | ⚠️ 部分（B-7，2026-10-22/23） | `agent_undo_service.py`：只保留最近一步，下一步操作（新指令/新写动作）覆盖；补偿器覆盖 `schedule_reenable/retry`、删除类 `recycle_delete(_batch)`（回收站恢复，os_file 需设备在线）与修改类 `schedule_task_update`/`account_update`（改前快照+白名单回写）；凭据类修改与不可逆动作不提供撤销 |
 | 感知 | 定时触发 | ✅ 已实现 | `api/config/config.py:177-194`、`api/app/http/celery_app.py:140-186` |
-| 感知 | 事件驱动唤醒 | ⚠️ 部分（N3/P1/P2，2026-10-21/22） | 内部事件已接决策内核：连续失败、配额将尽、设备离线、目标停滞、会员到期、存储将满、素材解析失败（`document_failed`，同一文档只提醒一次）；外部事件（邮件/日历/IM）明确不做 |
+| 感知 | 事件驱动唤醒 | ⚠️ 部分（N3/P1/P2，2026-10-21/22） | 内部事件已接决策内核：连续失败、配额将尽、设备离线、目标停滞、会员到期、存储将满（80% 软提醒 / 90% 高优先级，摘要含回收站占用）、回收站自动清理（`storage_recycle_auto_purge`，同账号每天一条）、素材解析失败（`document_failed`，同一文档只提醒一次）；外部事件（邮件/日历/IM）明确不做 |
 | 感知 | 事件预筛（廉价过滤） | ✅ 已实现（P1，2026-10-22） | `ProactiveEventService._prefilter_reason`：缺摘要 / 置信度不足 / 唤醒预算耗尽直接转影子 |
 | 感知 | 唤醒预算 | ✅ 已实现（P1，2026-10-22） | 每日 10 次（Redis 计数，按 `proactive:wake:<account>:<date>`；Redis 不可用不阻塞） |
 | 表达 | 站内通知 | ⚠️ 语义受限 | `api/internal/service/notification_service.py`（仅 `document` / `agent` 两类）；主动动态已改走独立 WS 通道 |

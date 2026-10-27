@@ -424,6 +424,12 @@ class RecycleBinService:
                 accounts += 1
                 purged_total += len(purged_ids)
                 freed_total += freed
+                self._notify_recycle_auto_purged(
+                    account_id=account_id,
+                    purged_count=len(purged_ids),
+                    freed_bytes=freed,
+                    cap_bytes=cap,
+                )
         if purged_total:
             logger.info(
                 "回收站上限巡检完成 accounts=%s purged=%s freed=%s",
@@ -434,6 +440,24 @@ class RecycleBinService:
             "purged": purged_total,
             "freed_bytes": freed_total,
         }
+
+    @staticmethod
+    def _notify_recycle_auto_purged(
+        *, account_id, purged_count: int, freed_bytes: int, cap_bytes: int
+    ) -> None:
+        """巡检自动清理后写一条主动动态（每小时任务内执行，best-effort）。"""
+        try:
+            from internal.extension.redis_extension import redis_client
+            from internal.service.proactive_event_service import ProactiveEventService
+
+            ProactiveEventService(db=db, redis_client=redis_client).report_recycle_auto_purged(
+                account_id,
+                purged_count=purged_count,
+                freed_bytes=freed_bytes,
+                cap_bytes=int(cap_bytes),
+            )
+        except Exception:
+            logger.warning("回收站自动清理通知失败（不影响清理）", exc_info=True)
 
     def _make_room_for_recycle(
         self, *, account_id, incoming_bytes: int, cap: int

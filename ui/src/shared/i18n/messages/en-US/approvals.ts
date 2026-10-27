@@ -105,6 +105,7 @@ export default {
       deviceOffline: 'Device offline',
       membershipExpiring: 'Membership expiring',
       storageQuota: 'Storage quota',
+      storageRecycleAutoPurge: 'Recycle bin auto-purge',
       documentFailed: 'Document parsing failed',
       proactivity: 'Reporting style',
     },

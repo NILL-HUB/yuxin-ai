@@ -152,6 +152,68 @@ class TestNewSources:
         assert service.check_storage_quota("a", threshold=90) is None
         service.ingest.assert_not_called()
 
+    def test_storage_quota_soft_level_includes_recycle_bytes(self, monkeypatch):
+        import internal.service.storage_quota_service as mod
+
+        fake = MagicMock()
+        fake.get_usage_summary.return_value = {
+            "usage_percent": 85.0,
+            "used_bytes": 85 * 1024**3,
+            "total_bytes": 100 * 1024**3,
+            "cloud": {"recycle_bytes": 3 * 1024**3},
+        }
+        monkeypatch.setattr(mod, "StorageQuotaService", lambda **kwargs: fake)
+        service = _service()
+        service.ingest = MagicMock(return_value={"id": "x", "action": "confirm"})
+
+        service.check_storage_quota("a")
+
+        event = service.ingest.call_args.args[0]
+        assert event.payload["level"] == "soft"
+        assert event.source_id.startswith("storage-quota-soft:")
+        assert event.payload["recycle_bytes"] == 3 * 1024**3
+        assert "回收站" in event.summary
+
+    def test_storage_quota_high_level_is_priority(self, monkeypatch):
+        import internal.service.storage_quota_service as mod
+
+        fake = MagicMock()
+        fake.get_usage_summary.return_value = {
+            "usage_percent": 95.0,
+            "used_bytes": 95 * 1024**3,
+            "total_bytes": 100 * 1024**3,
+            "cloud": {"recycle_bytes": 0},
+        }
+        monkeypatch.setattr(mod, "StorageQuotaService", lambda **kwargs: fake)
+        service = _service()
+        service.ingest = MagicMock(return_value={"id": "x", "action": "confirm"})
+
+        service.check_storage_quota("a")
+
+        event = service.ingest.call_args.args[0]
+        assert event.payload["level"] == "high"
+        assert event.priority == "high"
+        assert event.source_id.startswith("storage-quota-high:")
+
+
+def test_report_recycle_auto_purged_builds_event():
+    service = _service()
+    captured = []
+    service.ingest = lambda event: captured.append(event)
+
+    service.report_recycle_auto_purged(
+        "a",
+        purged_count=3,
+        freed_bytes=2 * 1024**3,
+        cap_bytes=20 * 1024**3,
+    )
+
+    event = captured[0]
+    assert event.kind == "storage_recycle_auto_purge"
+    assert event.payload["purged_count"] == 3
+    assert event.payload["cap_bytes"] == 20 * 1024**3
+    assert event.source_id.startswith("recycle-auto-purge:")
+
 
 def test_report_document_index_failed_builds_explainable_event():
     service = _service()
