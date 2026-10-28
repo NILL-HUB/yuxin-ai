@@ -6,7 +6,9 @@ from internal.entity.agent_entity import normalize_agent_metadata
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.lib.helper import datetime_to_timestamp, escape_like_pattern
+from internal.model.account import Account
 from internal.model.admin import AdminUser, AuditLog
+from internal.model.agent_creation_proposal import AgentCreationProposal
 from internal.model.app import App
 
 logger = logging.getLogger(__name__)
@@ -38,8 +40,9 @@ class AdminAppService:
             query = query.filter(App.status == status)
         total = query.count()
         apps = query.order_by(App.created_at.desc()).offset((current_page - 1) * page_size).limit(page_size).all()
+        creator_maps = self._build_creator_maps(apps)
         return {
-            "list": [self._serialize_app(app) for app in apps],
+            "list": [self._serialize_app(app, creator_maps) for app in apps],
             "paginator": {
                 "total_record": total,
                 "total_page": math.ceil(total / page_size) if total else 0,
@@ -52,7 +55,7 @@ class AdminAppService:
         app = self.session.query(App).filter(App.id == app_id).one_or_none()
         if app is None:
             raise NotFoundException("应用不存在")
-        return self._serialize_app(app)
+        return self._serialize_app(app, self._build_creator_maps([app]))
 
     def update_app(
         self,
@@ -80,7 +83,7 @@ class AdminAppService:
         if agent_metadata is not None:
             app.agent_metadata = normalize_agent_metadata(agent_metadata)
         self.session.commit()
-        return self._serialize_app(app)
+        return self._serialize_app(app, self._build_creator_maps([app]))
 
     def offline_app(self, app_id: UUID) -> None:
         app = self.session.query(App).filter(App.id == app_id).one_or_none()
@@ -167,7 +170,7 @@ class AdminAppService:
         before = bool(getattr(app, "is_system", False))
         after = bool(enabled)
         if before == after:
-            return self._serialize_app(app)
+            return self._serialize_app(app, self._build_creator_maps([app]))
 
         app.is_system = after
         self.session.add(AuditLog(
@@ -183,18 +186,89 @@ class AdminAppService:
             "系统内置保护变更 app=%s(%s) %s->%s by=%s reason=%s",
             app.id, app.name, before, after, admin_user_id, normalized_reason,
         )
-        return self._serialize_app(app)
+        return self._serialize_app(app, self._build_creator_maps([app]))
 
-    def _resolve_creator_name(self, created_by_admin) -> str:
-        """根据创建管理员 id 解析展示名（平台级资源归属显示为创建者）"""
-        if not created_by_admin:
-            return ""
-        admin_user = self.session.query(AdminUser.name).filter(AdminUser.id == created_by_admin).one_or_none()
-        if admin_user is None:
-            return ""
-        return admin_user[0] or ""
+    def _build_creator_maps(self, apps: list[App]) -> dict:
+        """批量解析创建者展示信息，避免列表逐行查库（N+1）。
 
-    def _serialize_app(self, app: App) -> dict[str, object]:
+        返回 {admin_names, account_names, approvers}：
+        - admin_names: 管理员 id → 名字
+        - account_names: 用户账号 id → 展示名
+        - approvers: app_id → 提案审批人 id（指挥官/平台提案由谁批准）
+        """
+        app_ids = [app.id for app in apps if getattr(app, "id", None)]
+        admin_ids = {app.created_by_admin for app in apps if getattr(app, "created_by_admin", None)}
+        account_ids = {app.account_id for app in apps if getattr(app, "account_id", None)}
+
+        admin_names: dict[str, str] = {}
+        if admin_ids:
+            rows = (
+                self.session.query(AdminUser.id, AdminUser.name)
+                .filter(AdminUser.id.in_(admin_ids))
+                .all()
+            )
+            admin_names = {str(row[0]): (row[1] or "") for row in rows}
+
+        account_names: dict[str, str] = {}
+        if account_ids:
+            rows = (
+                self.session.query(Account.id, Account.name, Account.username)
+                .filter(Account.id.in_(account_ids))
+                .all()
+            )
+            account_names = {
+                str(row[0]): (row[1] or row[2] or "") for row in rows
+            }
+
+        approvers: dict[str, object] = {}
+        if app_ids:
+            rows = (
+                self.session.query(
+                    AgentCreationProposal.created_app_id,
+                    AgentCreationProposal.reviewed_by,
+                )
+                .filter(
+                    AgentCreationProposal.created_app_id.in_(app_ids),
+                    AgentCreationProposal.reviewed_by.isnot(None),
+                )
+                .all()
+            )
+            approvers = {str(row[0]): row[1] for row in rows}
+
+        return {
+            "admin_names": admin_names,
+            "account_names": account_names,
+            "approvers": approvers,
+        }
+
+    def _resolve_creator(self, app: App, maps: dict | None = None) -> tuple[str, str]:
+        """解析 (创建者展示名, 来源类型)。
+
+        规则（2026-10-28 产品口径）：
+        - 指挥官/平台提案创建的 Agent → 显示审批通过的管理员名字（approver）；
+        - 管理员手动创建 → 显示管理员名字（admin）；
+        - 用户创建/复制的应用 → 显示用户名字（user）；
+        - 无任何创建者信息（系统/脚本自动创建）→ 「系统自动创建」。
+        """
+        maps = maps or {}
+        admin_names = maps.get("admin_names") or {}
+        account_names = maps.get("account_names") or {}
+        approvers = maps.get("approvers") or {}
+
+        approver_id = approvers.get(str(getattr(app, "id", "") or ""))
+        if approver_id:
+            return admin_names.get(str(approver_id)) or "未知审批人", "approver"
+        if getattr(app, "created_by_admin", None):
+            return (
+                admin_names.get(str(app.created_by_admin)) or "未知管理员",
+                "admin",
+            )
+        if getattr(app, "account_id", None):
+            return account_names.get(str(app.account_id)) or "未知用户", "user"
+        return "系统自动创建", "system"
+
+    def _serialize_app(self, app: App, maps: dict | None = None) -> dict[str, object]:
+        creator_name, creator_type = self._resolve_creator(app, maps)
         return {
             "id": str(app.id),
             "name": app.name,
@@ -206,7 +280,8 @@ class AdminAppService:
             "is_system": bool(getattr(app, "is_system", False)),
             "agent_metadata": app.normalized_agent_metadata,
             "debug_conversation_id": str(app.debug_conversation_id) if app.debug_conversation_id else None,
-            "creator_name": self._resolve_creator_name(app.created_by_admin),
+            "creator_name": creator_name,
+            "creator_type": creator_type,
             "created_at": datetime_to_timestamp(app.created_at),
             "updated_at": datetime_to_timestamp(app.updated_at),
         }

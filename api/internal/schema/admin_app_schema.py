@@ -38,6 +38,8 @@ class AdminAppResp(Schema):
     agent_metadata = fields.Dict()
     debug_conversation_id = fields.String(allow_none=True)
     creator_name = fields.String(dump_default="")
+    # admin / approver / user / system
+    creator_type = fields.String(dump_default="system")
     created_at = fields.Integer()
     updated_at = fields.Integer()
 

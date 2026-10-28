@@ -27,6 +27,8 @@ export type AdminAppRecord = {
   is_system?: boolean
   account_id?: string
   creator_name?: string
+  /** 创建来源：admin / approver（提案审批人）/ user / system */
+  creator_type?: 'admin' | 'approver' | 'user' | 'system'
   agent_metadata?: AgentMetadata
   debug_conversation_id?: string
   created_at?: number

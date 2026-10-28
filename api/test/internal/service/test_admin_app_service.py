@@ -16,6 +16,9 @@ class _QueryStub:
     def one_or_none(self):
         return self._one_or_none_result
 
+    def all(self):
+        return []
+
 
 class _SessionStub:
     def __init__(self, app):
@@ -178,3 +181,50 @@ class TestSystemAppProtection:
         result = service.get_app(uuid4())
 
         assert result["is_system"] is True
+
+
+class TestCreatorDisplay:
+    def test_system_created_when_no_creator_info(self):
+        service = AdminAppService(session=_SessionStub(None))
+        app = _app(account_id=None, created_by_admin=None)
+
+        name, kind = service._resolve_creator(app, {})
+
+        assert (name, kind) == ("系统自动创建", "system")
+
+    def test_admin_created_shows_admin_name(self):
+        service = AdminAppService(session=_SessionStub(None))
+        admin_id = uuid4()
+        app = _app(account_id=None, created_by_admin=admin_id)
+
+        name, kind = service._resolve_creator(
+            app, {"admin_names": {str(admin_id): "超级管理员"}}
+        )
+
+        assert (name, kind) == ("超级管理员", "admin")
+
+    def test_proposal_app_shows_approver_name(self):
+        service = AdminAppService(session=_SessionStub(None))
+        app = _app(account_id=None, created_by_admin=None)
+        approver_id = uuid4()
+
+        name, kind = service._resolve_creator(
+            app,
+            {
+                "approvers": {str(app.id): approver_id},
+                "admin_names": {str(approver_id): "审批管理员"},
+            },
+        )
+
+        assert (name, kind) == ("审批管理员", "approver")
+
+    def test_user_app_shows_account_name(self):
+        service = AdminAppService(session=_SessionStub(None))
+        account_id = uuid4()
+        app = _app(account_id=account_id, created_by_admin=None)
+
+        name, kind = service._resolve_creator(
+            app, {"account_names": {str(account_id): "NILL"}}
+        )
+
+        assert (name, kind) == ("NILL", "user")
