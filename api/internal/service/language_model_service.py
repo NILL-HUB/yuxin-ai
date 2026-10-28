@@ -23,8 +23,20 @@ from .base_service import BaseService
 logger = logging.getLogger(__name__)
 
 
-# 推理强度 → 请求参数映射（max 对齐 OpenAI 兼容接口上限）
-_REASONING_EFFORT_PARAM_MAP = {
+# 推理强度 → 请求参数映射。
+# 两类网关的取值集合实测不同（2026-10-28 实测）：
+# - 扩展网关（commandcode / opencode）：支持 off|low|medium|high|xhigh|max；
+#   `off` 经实测 reasoning_tokens=0（真正关闭思考），`max` 为最高档；
+# - 其他 OpenAI 兼容接口：保守取 low|medium|high，none 移除参数（关闭仅对默认不思考的模型成立）。
+_EXTENDED_REASONING_GATEWAYS = ("commandcode.ai", "opencode.ai")
+_EXTENDED_EFFORT_MAP = {
+    "none": "off",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "max": "max",
+}
+_OPENAI_EFFORT_MAP = {
     "low": "low",
     "medium": "medium",
     "high": "high",
@@ -36,7 +48,7 @@ def apply_reasoning_effort(llm: Any, effort: str) -> None:
     """把推理强度写入 LLM 请求参数（**唯一权威入口**）。
 
     - 仅当模型 features 标注了推理能力（AGENT_THOUGHT）时注入，避免不支持该参数的模型 400；
-    - `none` 移除参数（关闭思考）；`max` 映射为 high（OpenAI 兼容接口上限）；
+    - 扩展网关：none→off（关闭思考）、max→max；其他网关：none 移除参数、max→high；
     - 对运行时兜底代理取底层实例写入 model_kwargs。
     """
     normalized = str(effort or "").strip().lower()
@@ -52,10 +64,17 @@ def apply_reasoning_effort(llm: Any, effort: str) -> None:
     model_kwargs = getattr(target, "model_kwargs", None)
     if not isinstance(model_kwargs, dict):
         return
-    if normalized == "none":
+    base_url = str(
+        getattr(target, "openai_api_base", None)
+        or getattr(target, "base_url", None)
+        or ""
+    ).lower()
+    extended = any(host in base_url for host in _EXTENDED_REASONING_GATEWAYS)
+    if normalized == "none" and not extended:
         model_kwargs.pop("reasoning_effort", None)
         return
-    model_kwargs["reasoning_effort"] = _REASONING_EFFORT_PARAM_MAP[normalized]
+    mapping = _EXTENDED_EFFORT_MAP if extended else _OPENAI_EFFORT_MAP
+    model_kwargs["reasoning_effort"] = mapping[normalized]
 
 
 
