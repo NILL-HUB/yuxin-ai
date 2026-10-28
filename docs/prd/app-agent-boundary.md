@@ -1,6 +1,6 @@
 # App 与 Agent 的边界
 
-> 本文档定义「应用（App）」与「Agent」的职责边界，是判断“新需求该建 App 还是建 Agent”的唯一口径；同时说明 Agent 池/指挥官的选择机制与「垂直 App」模式。
+> 本文档定义「应用（App）」与「Agent」的职责边界，是判断“新需求该建 App 还是建 Agent”的唯一口径；同时说明 Agent 池/指挥官的选择机制、「垂直 App」模式与指挥官自动进化的融合方式。
 > 与代码冲突时以代码为准，并立即修正本文。
 
 ## 1. 一句话定义
@@ -138,3 +138,51 @@
 - 好处是链路稳定、可复用、可独立演进与计费；代价是多一跳调用，且子应用需要自己处理输入/输出契约（`query` 文本）。
 
 两种模式不是互斥的：开放创作留在宿主，成熟的标准链路逐步沉淀为垂直 App。
+
+## 9. 指挥官自动进化如何融合
+
+### 9.1 定位
+
+**自进化 = App 目录的供给管线，不是运行时 Agent 的自我修改。**
+
+- 进化对象永远是 **App（持久化产品资产）**：新建垂直 App，或给已发布 App 打补丁（新版本）；
+- 运行时 Agent（含指挥官派发的子代理）只负责产生信号（失败、反馈、任务片段），**不被原地改写**；
+- 新能力要经过审批/质量门禁/版本化才进入目录，随后才可能被指挥官路由到。
+
+### 9.2 现有实现（2026-10-28）
+
+| 能力 | 入口 | 行为 |
+|---|---|---|
+| 失败聚类 → 创建提案 | 巩固阶段 `_phase_agent_gap_proposal` → `propose_from_failure_clusters` | 同类任务签名 30 天内失败 ≥3 次 → 写 `AgentCreationProposal`（pending，去重，每轮 ≤3 条） |
+| 提案审批 → 建 App | `AgentCreationProposalService.approve` | 管理员批准后创建并发布平台 App（`created_by_admin=审批人`） |
+| 存量 App 免审批进化 | `AppService.evolve_platform_agent` | 仅平台级已发布 App；字段白名单；质量门禁不过不发布；每次发布生成新版本可回滚 |
+| 质量信号 | `QualityInsightService`（task_episodes / feedback / agent_health） | 提供失败归因、健康度与看板 |
+
+### 9.3 融合原则
+
+1. **进化产物只能是 App**：新提案 = 新垂直 App；改进 = 既有 App 的新版本。禁止为临时子代理建 App 记录。
+2. **先查重再建新**：提案前用 `find_similar_agents` 判断是否已有相近能力；相似度高时**转为对既有 App 的 patch**，而不是再建一个空壳。
+3. **提案必须带完整配置**：`draft_config` 至少包含 `preset_prompt + tools/knowledge_base_ids/workflows + model_config + agent_metadata(capabilities/task_types/primary_pool)`。只写 name/description 的提案会产出空壳，不能进入路由池。
+4. **画像与配置同批交付**：`agent_metadata` 是路由画像，缺失即等于“建了但没人用”；审批通过前校验必填。
+5. **审批与门禁不放宽**：新建走管理员审批；存量进化走质量门禁 + 版本回滚；进化不得修改审批/授权规则本身；新加工具仍受用户/管理员审批面约束。
+6. **发布后必须闭环**：按 App 观测 `agent_health`、调用量、任务成功率与反馈；长期无调用或质量下降 → 合并/回滚/下架（当前只到健康度，尚无自动退役）。
+
+### 9.4 建议管线
+
+```
+运行时信号（失败/反馈/任务片段）
+  → 聚类（task_signature + 能力指纹）
+  → 查重（find_similar_agents）
+      ├─ 相似度高 → 对既有 App 生成 patch（evolve_platform_agent，质量门禁）
+      ├─ 无匹配且有完整配置 → 新垂直 App 提案（管理员审批 → 发布）
+      └─ 无匹配但配置拼不齐 → 只记「能力缺口」洞察，不建 App
+  → 发布 → 指挥官按 agent_metadata 路由
+  → 观测（健康度/使用率/反馈）→ 保留 / 回滚 / 下架
+```
+
+### 9.5 当前缺口（按优先级）
+
+1. **提案太薄**：`propose_from_failure_clusters` 只写 name/description/`capabilities`，没有 prompt/tools/知识库/工作流 → 批准后就是空壳（「周报摘要助手」即此类）。应改为从工具池/工作流/知识库装配完整草稿，或降级为“能力缺口”记录。
+2. **相似度未分流**：`similar_agents` 只作为提示，不改变“新建”动作；应按阈值自动转为 patch 提案。
+3. **缺发布后闭环**：`agent_health` 已有，但没有“无使用/质量下降 → 自动回滚或下架”的策略与任务。
+4. **画像必填未强校验**：审批时未验证 `agent_metadata.capabilities/task_types`，导致可发布但不可路由。
