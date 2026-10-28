@@ -321,3 +321,35 @@ def test_agent_proposal_permission_mapping():
         _admin_route_permission("POST", "/admin/agent-proposals/x/reject")
         == "app:update"
     )
+
+
+def test_approve_forwards_full_extra_config(monkeypatch):
+    proposal = _proposal(
+        draft_config={
+            "name": "报表助手",
+            "preset_prompt": "你是报表专家",
+            "tools": [],
+            "skills": [{"id": "skill-1"}],
+            "retrieval_config": {"k": 6},
+            "long_term_memory": {"enable": True},
+        }
+    )
+    service = _service([_QueryStub(first=proposal)])
+    created = {}
+
+    class _AppService:
+        def create_and_publish_platform_agent(self, **kwargs):
+            created.update(kwargs)
+            return SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(service, "_app_service", lambda: _AppService())
+    _restore_audit(monkeypatch)
+
+    service.approve(proposal.id, admin_user_id=uuid4(), comment="ok")
+
+    extra = created.get("extra_config") or {}
+    assert extra["skills"] == [{"id": "skill-1"}]
+    assert extra["retrieval_config"] == {"k": 6}
+    assert extra["long_term_memory"] == {"enable": True}
+    assert "preset_prompt" not in extra
+    assert "tools" not in extra

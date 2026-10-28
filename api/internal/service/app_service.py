@@ -19,6 +19,30 @@ from internal.entity.app_entity import AppStatus, AppConfigType, DEFAULT_APP_CON
 from internal.entity.agent_entity import normalize_agent_metadata
 from internal.exception import NotFoundException, ForbiddenException, ValidateErrorException, FailException
 from internal.lib.helper import remove_fields, get_value_type, escape_like_pattern
+
+# App 可配置面（进化补丁与平台创建的唯一白名单）。
+# workflow_id 故意排除：它会改变应用类型（chatbot↔workflow），必须人工决策。
+EVOLVABLE_APP_CONFIG_FIELDS = (
+    "preset_prompt",
+    "model_config",
+    "dialog_round",
+    "tools",
+    "mcp_bindings",
+    "mcp_tool_snapshots",
+    "skills",
+    "agent_bindings",
+    "workflows",
+    "knowledge_base_ids",
+    "embedding_model_id",
+    "retrieval_config",
+    "long_term_memory",
+    "opening_statement",
+    "opening_questions",
+    "speech_to_text",
+    "text_to_speech",
+    "suggested_after_answer",
+    "review_config",
+)
 from internal.model import (
     App,
     Account,
@@ -383,6 +407,7 @@ class AppService(BaseService):
         agent_metadata: dict | None = None,
         created_by_admin=None,
         is_public: bool = True,
+        extra_config: dict | None = None,
     ) -> App:
         """创建平台级 Agent（account_id=NULL，用户只使用）。
 
@@ -402,6 +427,12 @@ class AppService(BaseService):
             self.db.session.add(app)
             self.db.session.flush()
 
+            extras = dict(extra_config or {})
+            unknown = set(extras.keys()) - set(EVOLVABLE_APP_CONFIG_FIELDS)
+            if unknown:
+                raise ValidateErrorException(
+                    f"不支持的配置字段：{', '.join(sorted(unknown))}"
+                )
             draft_app_config = AppConfigVersion(
                 app_id=app.id,
                 version=0,
@@ -413,6 +444,7 @@ class AppService(BaseService):
                     "tools": list(tools or []),
                     "knowledge_base_ids": list(knowledge_base_ids or []),
                     "workflows": list(workflows or []),
+                    **extras,
                 },
             )
             self.db.session.add(draft_app_config)
@@ -433,6 +465,7 @@ class AppService(BaseService):
         workflows: list | None = None,
         agent_metadata: dict | None = None,
         created_by_admin=None,
+        extra_config: dict | None = None,
     ) -> App:
         """创建平台 Agent 并立即发布（进入路由池）。
 
@@ -450,6 +483,7 @@ class AppService(BaseService):
             agent_metadata=agent_metadata,
             created_by_admin=created_by_admin,
             is_public=True,
+            extra_config=extra_config,
         )
         draft_app_config = self.app_config_service.get_draft_app_config(
             app, persist_changes=False
@@ -475,30 +509,8 @@ class AppService(BaseService):
         if str(app.status or "") != AppStatus.PUBLISHED.value:
             raise FailException("只有已发布的平台 Agent 支持进化")
 
-        # 可进化字段 = App 编辑器的可配置面（workflow_id 除外：它会改变应用类型，
-        # 必须人工决策）。所有字段仍走 _validate_draft_app_config 校验。
-        allowed = {
-            "preset_prompt",
-            "model_config",
-            "dialog_round",
-            "tools",
-            "mcp_bindings",
-            "mcp_tool_snapshots",
-            "skills",
-            "agent_bindings",
-            "workflows",
-            "knowledge_base_ids",
-            "embedding_model_id",
-            "retrieval_config",
-            "long_term_memory",
-            "opening_statement",
-            "opening_questions",
-            "speech_to_text",
-            "text_to_speech",
-            "suggested_after_answer",
-            "review_config",
-            "agent_metadata",
-        }
+        # 可进化字段 = 共享白名单 + 画像；所有字段仍走 _validate_draft_app_config 校验。
+        allowed = {*EVOLVABLE_APP_CONFIG_FIELDS, "agent_metadata"}
         merged = {key: value for key, value in (patch or {}).items() if key in allowed}
         if not merged:
             raise ValidateErrorException(
@@ -525,29 +537,7 @@ class AppService(BaseService):
             self.update(app, agent_metadata=normalize_agent_metadata(current))
 
         draft_patch = {
-            key: merged[key]
-            for key in (
-                "preset_prompt",
-                "model_config",
-                "dialog_round",
-                "tools",
-                "mcp_bindings",
-                "mcp_tool_snapshots",
-                "skills",
-                "agent_bindings",
-                "workflows",
-                "knowledge_base_ids",
-                "embedding_model_id",
-                "retrieval_config",
-                "long_term_memory",
-                "opening_statement",
-                "opening_questions",
-                "speech_to_text",
-                "text_to_speech",
-                "suggested_after_answer",
-                "review_config",
-            )
-            if key in merged
+            key: merged[key] for key in EVOLVABLE_APP_CONFIG_FIELDS if key in merged
         }
         if draft_patch:
             validated = self._validate_draft_app_config(draft_patch, None, app_id)

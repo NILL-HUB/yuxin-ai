@@ -191,7 +191,7 @@
 4. ✅ 身份统一：进化审计的 actor 使用「小钰」身份锚点 App id（见 §10）。
 
 剩余缺口：
-1. **审批落库字段仍偏窄**：`create_and_publish_platform_agent` 只接收提示词/工具/知识库/工作流/模型/画像，`skills / mcp_bindings / agent_bindings / retrieval_config` 等尚未随提案落库（进化补丁已支持，需补创建链路）；
+1. ✅ 审批落库字段已补齐（2026-10-28）：创建链路透传 `skills / mcp_bindings / mcp_tool_snapshots / agent_bindings / retrieval_config / long_term_memory` 等全部可配置面（`workflow_id` 除外）；
 2. **发布后闭环未自动退役**：有健康度但没有「长期无调用/质量下降 → 自动回滚或下架」策略；
 3. **进化可观测性**：管理端还没有“自动沉淀/最近进化”视图与指标（调用量、成功率、版本 diff）；
 4. **成本控制**：每次草稿生成调用一次 LLM，尚未按账户/天限额，也没有命中率统计。

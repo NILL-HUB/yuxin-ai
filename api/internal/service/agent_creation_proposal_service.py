@@ -215,6 +215,22 @@ class AgentCreationProposalService(BaseService):
 
         draft = dict(proposal.draft_config or {})
         now = datetime.now(UTC).replace(tzinfo=None)
+        # 除显式字段外的其余可配置面（skills / mcp / agent_bindings / retrieval_config 等）
+        # 一并随提案落库，避免“草稿有、创建链路丢字段”的断链。
+        from internal.service.app_service import EVOLVABLE_APP_CONFIG_FIELDS
+
+        explicit = {
+            "preset_prompt",
+            "model_config",
+            "tools",
+            "knowledge_base_ids",
+            "workflows",
+        }
+        extra_config = {
+            key: draft[key]
+            for key in EVOLVABLE_APP_CONFIG_FIELDS
+            if key in draft and key not in explicit
+        }
         try:
             app = self._app_service().create_and_publish_platform_agent(
                 name=str(draft.get("name") or "未命名 Agent")[:255],
@@ -226,6 +242,7 @@ class AgentCreationProposalService(BaseService):
                 workflows=draft.get("workflows") or [],
                 agent_metadata=draft.get("agent_metadata") or {},
                 created_by_admin=admin_user_id,
+                extra_config=extra_config or None,
             )
             self.update(
                 proposal,
