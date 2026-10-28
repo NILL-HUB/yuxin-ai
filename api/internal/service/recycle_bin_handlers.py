@@ -1135,6 +1135,17 @@ def purge_conversation(snapshot: dict[str, Any]) -> None:
     conversation_id = main_data.get("id")
     if not conversation_id:
         return
+    # 先递归清理子会话（任务会话），避免父删子留成孤儿。
+    child_ids = [
+        row[0]
+        for row in db.session.query(Conversation.id)
+        .filter(Conversation.parent_conversation_id == conversation_id)
+        .all()
+    ]
+    for child_id in child_ids:
+        child_snapshot = snapshot_conversation(child_id)
+        if child_snapshot is not None:
+            purge_conversation(child_snapshot)
     message_ids = db.session.query(Message.id).filter(
         Message.conversation_id == conversation_id,
     )
@@ -1147,6 +1158,14 @@ def purge_conversation(snapshot: dict[str, Any]) -> None:
     db.session.query(ConversationVariable).filter(
         ConversationVariable.conversation_id == conversation_id,
     ).delete(synchronize_session=False)
+    try:
+        from internal.model import ContextArtifact
+
+        db.session.query(ContextArtifact).filter(
+            ContextArtifact.conversation_id == conversation_id,
+        ).delete(synchronize_session=False)
+    except Exception:
+        logger.debug("清理会话 artifact 失败", exc_info=True)
     db.session.query(Conversation).filter(
         Conversation.id == conversation_id,
     ).delete(synchronize_session=False)

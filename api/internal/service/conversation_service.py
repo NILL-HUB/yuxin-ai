@@ -938,6 +938,8 @@ class ConversationService(BaseService):
                     | (Conversation.invoke_from == InvokeFrom.SERVICE_API.value)
                 ),
                 ~Conversation.is_deleted,
+                # 嵌套任务会话不进最近会话列表（在主会话任务树里查看）。
+                Conversation.parent_conversation_id.is_(None),
                 *self._device_scope_filters(device_scope),
             )
             .all()

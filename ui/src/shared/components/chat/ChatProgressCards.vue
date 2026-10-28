@@ -14,7 +14,12 @@ import ChatAgentCard from './ChatAgentCard.vue'
 import ChatDiskToolCard from './ChatDiskToolCard.vue'
 import ChatNarration from './ChatNarration.vue'
 import ChatTaskOverview from './ChatTaskOverview.vue'
-import { getBackgroundTaskStatus } from '@/shared/services/assistant-agent'
+import AppEmpty from '@/shared/components/AppEmpty.vue'
+import {
+  getBackgroundTaskStatus,
+  getConversationTaskDetail,
+  getConversationTasks,
+} from '@/shared/services/assistant-agent'
 import {
   collectProgressEntries,
   groupProgressEntries,
@@ -25,16 +30,68 @@ import type { TaskProgressPayload } from '@/shared/views/chat-stream'
 const props = withDefaults(
   defineProps<{
     thoughts: Array<Record<string, unknown>>
+    /** 当前会话 id（任务详情接口需要） */
+    conversationId?: string
     /** 管理端调试面：工具卡展开显示参数/原始结果 */
     technical?: boolean
   }>(),
-  { technical: false },
+  { technical: false, conversationId: '' },
 )
 
 /** 磁盘卡按钮 → 一条对话指令（由上层转成用户消息发回给小钰）。 */
 const emit = defineEmits<{ (e: 'send', text: string): void }>()
 
 const { t } = useI18n()
+
+// ── 任务详情（只读回看）────────────────────────────────────────────────────
+// 子任务卡片上的「查看任务详情」：先按 task_id 找 task_session，再取详情。
+// inline 任务从父消息轨迹回看；detached 任务额外返回子会话消息。
+const taskDrawerOpen = ref(false)
+const taskLoading = ref(false)
+const taskError = ref('')
+const taskDetail = ref<Record<string, unknown> | null>(null)
+
+const openTaskDetail = async (taskId: string) => {
+  if (!props.conversationId) return
+  taskDrawerOpen.value = true
+  taskLoading.value = true
+  taskError.value = ''
+  taskDetail.value = null
+  try {
+    const listResponse = await getConversationTasks(props.conversationId)
+    const tasks = (listResponse as { data?: Array<Record<string, unknown>> }).data || []
+    const target = tasks.find((item) => String(item.task_id || '') === String(taskId))
+    if (!target) {
+      taskError.value = t('chat.tasks.empty')
+      return
+    }
+    const detailResponse = await getConversationTaskDetail(
+      props.conversationId,
+      String(target.id || ''),
+    )
+    taskDetail.value =
+      (detailResponse as { data?: Record<string, unknown> }).data || null
+  } catch {
+    taskError.value = t('chat.tasks.empty')
+  } finally {
+    taskLoading.value = false
+  }
+}
+
+const taskTrace = computed(() => {
+  const rows = (taskDetail.value?.trace as Array<Record<string, unknown>>) || []
+  return rows
+    .filter((row) => row.thought || row.observation)
+    .slice(-100)
+})
+
+const taskMessages = computed(
+  () => (taskDetail.value?.messages as Array<Record<string, unknown>>) || [],
+)
+
+const taskMeta = computed(
+  () => (taskDetail.value?.task as Record<string, unknown>) || {},
+)
 
 const entries = computed(() => collectProgressEntries(props.thoughts))
 const grouped = computed(() => groupProgressEntries(entries.value))
@@ -208,7 +265,48 @@ onUnmounted(() => {
       :key="card.id"
       :card="card"
       :technical="props.technical"
+      @open="openTaskDetail"
     />
+
+    <a-drawer
+      v-model:visible="taskDrawerOpen"
+      :width="560"
+      :footer="false"
+      :title="t('chat.tasks.title')"
+      unmount-on-close
+    >
+      <div v-if="taskLoading" class="chat-task-detail__hint">
+        {{ t('chat.tasks.loading') }}
+      </div>
+      <AppEmpty v-else-if="taskError" variant="inline" :title="taskError" />
+      <div v-else-if="taskDetail" class="chat-task-detail">
+        <div class="chat-task-detail__meta">
+          <strong>{{ taskMeta.agent_name || taskMeta.task_id }}</strong>
+          <span>{{ taskMeta.status }} · {{ taskMeta.summary }}</span>
+        </div>
+        <section v-if="taskMessages.length">
+          <h4>{{ t('chat.tasks.messages') }}</h4>
+          <article
+            v-for="item in taskMessages"
+            :key="String(item.id)"
+            class="chat-task-detail__message"
+          >
+            <p v-if="item.query">{{ item.query }}</p>
+            <p v-if="item.answer">{{ item.answer }}</p>
+          </article>
+        </section>
+        <section v-if="taskTrace.length">
+          <h4>{{ t('chat.tasks.trace') }}</h4>
+          <p
+            v-for="(row, index) in taskTrace"
+            :key="index"
+            class="chat-task-detail__trace"
+          >
+            {{ row.thought || row.observation }}
+          </p>
+        </section>
+      </div>
+    </a-drawer>
   </div>
 </template>
 
@@ -272,5 +370,36 @@ onUnmounted(() => {
   .chat-progress-cards__dot--running {
     animation: none;
   }
+}
+
+.chat-task-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.chat-task-detail__hint {
+  color: var(--aicss-muted);
+}
+
+.chat-task-detail__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--aicss-border);
+}
+
+.chat-task-detail__message,
+.chat-task-detail__trace {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--aicss-surface-2);
+  color: var(--aicss-text);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 </style>

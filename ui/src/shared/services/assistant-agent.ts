@@ -85,6 +85,32 @@ export type BackgroundTaskStatusResponse = {
   error?: string
 }
 
+// 任务会话：主会话下的子任务（inline 只读回看 / detached 子会话）
+export const getConversationTasks = (conversation_id: string) => {
+  return get<BaseResponse<Array<Record<string, unknown>>>>(
+    `/conversations/${conversation_id}/tasks`,
+  )
+}
+
+export const getConversationTaskDetail = (
+  conversation_id: string,
+  task_session_id: string,
+) => {
+  return get<BaseResponse<Record<string, unknown>>>(
+    `/conversations/${conversation_id}/tasks/${task_session_id}`,
+  )
+}
+
+export const detachConversationTask = (
+  conversation_id: string,
+  task_session_id: string,
+) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/conversations/${conversation_id}/tasks/${task_session_id}/detach`,
+    {},
+  )
+}
+
 // 查询本机后台任务状态（后台卡片在 SSE 结束后继续轮询，完成后覆盖为终态）
 export const getBackgroundTaskStatus = (task_id: string) => {
   return get<BaseResponse<BackgroundTaskStatusResponse>>(

@@ -209,6 +209,14 @@ export default  {
         success: 'Done · {count} step(s)',
         error: 'Failed · {count} step(s)',
       },
+      tasks: {
+        open: 'View task details',
+        title: 'Task details',
+        loading: 'Loading…',
+        empty: 'No task records',
+        messages: 'Task messages',
+        trace: 'Execution trace',
+      },
     },
     thought: {
       showTechnicalDetails: 'Show technical details',

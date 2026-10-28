@@ -99,6 +99,16 @@ class MultiAgentExecutor:
         routing_decision = routing_decision or {}
         try:
             plan = self._build_plan(query, execution_mode, routing_decision)
+            # task_session 持久投影（执行态仍以 SubtaskRegistry 为准）。
+            try:
+                from internal.extension.database_extension import db as _db
+                from internal.service.task_session_service import TaskSessionService
+
+                TaskSessionService(db=_db).register_plan(
+                    conversation.id, message.id, list(plan.items)
+                )
+            except Exception:
+                logger.debug("task_session 注册失败（不影响执行）", exc_info=True)
             if self.subtask_registry is not None and self.cancel_token is not None:
                 try:
                     self.subtask_registry.register_cancel_token(message_id, self.cancel_token)
@@ -685,6 +695,7 @@ class _SubtaskTaskExecutor:
         return base_tools
 
     def execute(self, item: TaskPlanItem, context: dict | None = None) -> dict:
+        self._started_at = time.monotonic()
         try:
             identity = self._resolve_subagent_identity(item)
             identity_tools = (
@@ -709,6 +720,7 @@ class _SubtaskTaskExecutor:
                     self.message_id,
                 )
             )
+            self._mark_task_running(item)
             self._emit_agent_progress(item, status=ProgressStatus.RUNNING)
 
             def _event_emitter_with_activity(thought: AgentThought) -> None:
@@ -792,6 +804,7 @@ class _SubtaskTaskExecutor:
                 )
             )
             errors = list(result.get("errors") or [])
+            self._mark_task_completed(item, result)
             self._emit_agent_progress(
                 item,
                 status=ProgressStatus.ERROR if errors else ProgressStatus.SUCCESS,
@@ -817,7 +830,91 @@ class _SubtaskTaskExecutor:
                 )
             )
             self._emit_agent_progress(item, status=ProgressStatus.ERROR)
+            self._mark_task_failed(item, str(e))
             return result
+
+    # ------------------------------------------------------------------
+    # task_session 投影（失败只记日志，不影响执行）
+    # ------------------------------------------------------------------
+    def _task_service(self):
+        from internal.extension.database_extension import db as _db
+        from internal.service.task_session_service import TaskSessionService
+
+        return TaskSessionService(db=_db)
+
+    def _task_ids(self):
+        return uuid.UUID(self.conversation_id), uuid.UUID(self.message_id)
+
+    def _mark_task_running(self, item) -> None:
+        try:
+            root_id, message_id = self._task_ids()
+            self._task_service().mark_running(
+                root_id,
+                message_id,
+                str(item.task_id),
+                agent_id=str(getattr(item, "agent_id", "") or "")[:64],
+                agent_name=str(
+                    getattr(item, "agent_name", "") or getattr(item, "title", "") or ""
+                )[:128],
+            )
+        except Exception:
+            logger.debug("task_session running 更新失败", exc_info=True)
+
+    def _mark_task_completed(self, item, result: dict) -> None:
+        try:
+            root_id, message_id = self._task_ids()
+            service = self._task_service()
+            service.mark_completed(
+                root_id,
+                message_id,
+                str(item.task_id),
+                summary=self._result_preview(result),
+                result=result,
+                tokens=int(result.get("total_token_count") or 0),
+                cost=float(result.get("total_price") or 0),
+            )
+            elapsed = time.monotonic() - getattr(self, "_started_at", time.monotonic())
+            self._maybe_promote_long_task(item, result, service, root_id, message_id, elapsed)
+        except Exception:
+            logger.debug("task_session completed 更新失败", exc_info=True)
+
+    def _maybe_promote_long_task(
+        self, item, result, service, root_id, message_id, elapsed: float
+    ) -> None:
+        """长任务（>60s）自动提升为子会话；已提升的追加结果供回看。"""
+        tasks = service.list_tasks(root_id, message_id)
+        task_meta = next(
+            (row for row in tasks if row["task_id"] == str(item.task_id)), None
+        )
+        if task_meta is None:
+            return
+        if not task_meta.get("child_conversation_id") and elapsed >= 60:
+            service.detach(root_id, uuid.UUID(task_meta["id"]))
+            task_meta = next(
+                (
+                    row
+                    for row in service.list_tasks(root_id, message_id)
+                    if row["id"] == task_meta["id"]
+                ),
+                task_meta,
+            )
+        if task_meta.get("child_conversation_id"):
+            task = service.get_task(root_id, uuid.UUID(task_meta["id"]))
+            if task is not None:
+                service.append_result_to_child(
+                    task,
+                    result,
+                    description=str(getattr(item, "description", "") or ""),
+                )
+
+    def _mark_task_failed(self, item, reason: str) -> None:
+        try:
+            root_id, message_id = self._task_ids()
+            self._task_service().mark_failed(
+                root_id, message_id, str(item.task_id), reason
+            )
+        except Exception:
+            logger.debug("task_session failed 更新失败", exc_info=True)
 
     @staticmethod
     def _result_preview(result: dict) -> str:

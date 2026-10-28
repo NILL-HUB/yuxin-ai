@@ -207,6 +207,14 @@ export default  {
         success: '已完成 · {count} 个步骤',
         error: '失败 · {count} 个步骤',
       },
+      tasks: {
+        open: '查看任务详情',
+        title: '任务详情',
+        loading: '加载中…',
+        empty: '暂无任务记录',
+        messages: '任务消息',
+        trace: '执行过程',
+      },
     },
     thought: {
       showTechnicalDetails: '查看技术细节',

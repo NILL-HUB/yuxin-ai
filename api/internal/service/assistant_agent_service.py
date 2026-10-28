@@ -1752,6 +1752,18 @@ class AssistantAgentService(BaseService):
                             if account_obj is None:
                                 logger.warning("记忆写入后台线程跳过: account 不存在 id=%s", account_id)
                                 return
+                            # 子会话（任务会话）的过程不写用户日记/长期记忆：
+                            # 只有主会话（session_kind=chat）的事实才属于用户。
+                            conversation_obj = self.db.session.get(Conversation, conversation_id)
+                            if conversation_obj is not None and str(
+                                getattr(conversation_obj, "session_kind", "chat") or "chat"
+                            ) != "chat":
+                                logger.debug(
+                                    "子会话跳过记忆写入 conversation=%s kind=%s",
+                                    conversation_id,
+                                    conversation_obj.session_kind,
+                                )
+                                return
                             memory_write_service = injector.get(MemoryWriteService)
                             from internal.entity.conversation_entity import InvokeFrom
 

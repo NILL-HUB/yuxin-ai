@@ -423,6 +423,7 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
              与建议问题走同一条「点击 → 发送消息」链路。 -->
         <chat-progress-cards
           :thoughts="taskProgressThoughts"
+          :conversation-id="props.conversation_id"
           :technical="props.show_technical_details"
           @send="(text: string) => emits('selectSuggestedQuestion', text)"
         />

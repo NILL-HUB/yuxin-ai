@@ -306,6 +306,131 @@ def register_routes(quart_app):
             return _err("nothing_to_compact", str(exc), 400)
         return _ok(result)
 
+    @quart_app.get("/conversations/<uuid:conversation_id>/tasks")
+    async def async_list_tasks(conversation_id) -> Response:
+        """任务树：本轮/本会话派发的子任务（inline + detached）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+        from internal.exception import NotFoundException
+        from internal.model import Conversation, Message, TaskSession
+
+        def _list():
+            service = _get_conversation_service()
+            service.get_conversation(conversation_id, account)
+            db = service.db
+            latest = (
+                db.session.query(Message)
+                .filter(Message.conversation_id == conversation_id)
+                .order_by(Message.created_at.desc())
+                .first()
+            )
+            from internal.service.task_session_service import TaskSessionService
+
+            return TaskSessionService(db=db).list_tasks(
+                conversation_id, latest.id if latest else None
+            )
+
+        try:
+            tasks = await _to_thread(_list)
+        except NotFoundException:
+            return _err("conversation_not_found", "该会话不存在或被删除", 404)
+        return _ok(tasks)
+
+    @quart_app.get("/conversations/<uuid:conversation_id>/tasks/<uuid:task_session_id>")
+    async def async_task_detail(conversation_id, task_session_id) -> Response:
+        """任务详情：inline 返回父消息轨迹；detached 额外返回子会话消息。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+        from internal.exception import NotFoundException
+        from internal.model import Message, MessageAgentThought
+
+        def _detail():
+            service = _get_conversation_service()
+            service.get_conversation(conversation_id, account)
+            db = service.db
+            from internal.service.task_session_service import TaskSessionService
+
+            task_service = TaskSessionService(db=db)
+            task = task_service.get_task(conversation_id, task_session_id)
+            if task is None:
+                raise ValueError("task not found")
+            trace = (
+                db.session.query(MessageAgentThought)
+                .filter(MessageAgentThought.message_id == task.parent_message_id)
+                .order_by(MessageAgentThought.created_at.asc())
+                .limit(300)
+                .all()
+            )
+            messages = []
+            if task.child_conversation_id:
+                rows = (
+                    db.session.query(Message)
+                    .filter(Message.conversation_id == task.child_conversation_id)
+                    .order_by(Message.created_at.asc())
+                    .limit(100)
+                    .all()
+                )
+                messages = [
+                    {
+                        "id": str(row.id),
+                        "query": row.query,
+                        "answer": row.answer,
+                        "created_at": row.created_at.isoformat() if row.created_at else None,
+                    }
+                    for row in rows
+                ]
+            detail = [item for item in task_service.list_tasks(conversation_id) if item["id"] == str(task.id)]
+            return {
+                "task": detail[0] if detail else None,
+                "messages": messages,
+                "trace": [
+                    {
+                        "event": row.event,
+                        "thought": row.thought,
+                        "observation": row.observation,
+                        "tool": row.tool,
+                        "tool_input": row.tool_input,
+                        "created_at": row.created_at.isoformat() if row.created_at else None,
+                    }
+                    for row in trace
+                ],
+            }
+
+        try:
+            data = await _to_thread(_detail)
+        except NotFoundException:
+            return _err("conversation_not_found", "该会话不存在或被删除", 404)
+        except ValueError:
+            return _err("task_not_found", "任务不存在", 404)
+        return _ok(data)
+
+    @quart_app.post("/conversations/<uuid:conversation_id>/tasks/<uuid:task_session_id>/detach")
+    async def async_detach_task(conversation_id, task_session_id) -> Response:
+        """把长任务提升为子会话（幂等）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+        from internal.exception import NotFoundException
+
+        def _detach():
+            service = _get_conversation_service()
+            service.get_conversation(conversation_id, account)
+            from internal.service.task_session_service import TaskSessionService
+
+            return TaskSessionService(db=service.db).detach(
+                conversation_id, task_session_id
+            )
+
+        try:
+            data = await _to_thread(_detach)
+        except NotFoundException:
+            return _err("conversation_not_found", "该会话不存在或被删除", 404)
+        except ValueError as exc:
+            return _err("detach_failed", str(exc), 400)
+        return _ok(data)
+
     @quart_app.post("/conversations/<uuid:conversation_id>/messages/<uuid:message_id>/delete")
     async def async_delete_message(conversation_id, message_id) -> Response:
         """async 删除会话消息。"""

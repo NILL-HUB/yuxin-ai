@@ -9,6 +9,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatCollapsibleCard from './ChatCollapsibleCard.vue'
 import ChatStepCard from './ChatStepCard.vue'
+import AppButton from '@/shared/components/AppButton.vue'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import type { TaskProgressPayload } from '@/shared/views/chat-stream'
 
@@ -28,6 +29,8 @@ const props = withDefaults(
   }>(),
   { technical: false },
 )
+
+const emit = defineEmits<{ (e: 'open', taskId: string): void }>()
 
 const { t } = useI18n()
 
@@ -85,6 +88,11 @@ const defaultOpen = computed(() => status.value === 'running')
       class="chat-agent-card__text"
       data-test="chat-agent-card-text"
     />
+    <div v-if="card.details.length > 0" class="chat-agent-card__actions">
+      <AppButton variant="text" size="mini" @click="emit('open', card.id)">
+        {{ t('chat.tasks.open') }}
+      </AppButton>
+    </div>
   </ChatCollapsibleCard>
 </template>
 
@@ -100,6 +108,12 @@ const defaultOpen = computed(() => status.value === 'running')
   color: var(--aicss-muted);
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+.chat-agent-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
 }
 
 .chat-agent-card__text :deep(.markdown-body) {
