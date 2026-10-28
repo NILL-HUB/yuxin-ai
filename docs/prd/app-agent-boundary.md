@@ -1,6 +1,6 @@
 # App 与 Agent 的边界
 
-> 本文档定义「应用（App）」与「Agent」的职责边界，是判断“新需求该建 App 还是建 Agent”的唯一口径。
+> 本文档定义「应用（App）」与「Agent」的职责边界，是判断“新需求该建 App 还是建 Agent”的唯一口径；同时说明 Agent 池/指挥官的选择机制与「垂直 App」模式。
 > 与代码冲突时以代码为准，并立即修正本文。
 
 ## 1. 一句话定义
@@ -72,3 +72,69 @@
 - **撤销**：只记录动作与目标，不改变 App/Agent 的边界；Agent 仍是运行时角色。
 - **多代理**：指挥官 + 子代理是“执行编排”，不产生新的 App；需要沉淀为产品时才走创建提案 → 新建 App。
 - **工作流应用**：`app_type=workflow` 时 App 直接执行工作流，不存在“对话 Agent”包装。
+
+## 7. Agent 池与指挥官的选择机制
+
+### 7.1 「Agent 池」到底是什么
+
+- **实体层**：指挥官拿到的「已发布 Agent 清单」= `app` 表里 `status=published AND is_public=true AND agent_metadata.enabled != false` 的记录（`conductor_service._build_agent_summary`）。**一条记录就是一个 App**。
+- **分类层**：`agent_pool`（general / coding / office / data / research / customer_service / internal_admin）是执行分类与默认能力标签（`AgentSubPoolRegistry`），不是实体表。
+- 所以准确说法是：**Agent 池里的「Agent」= 带 `agent_metadata` 画像的 App；池 = 这些 App 的分类与执行配置。**
+
+### 7.2 指挥官按什么选
+
+指挥官一次拿到三份摘要：
+
+1. **Agent 池摘要**：池名 + 默认能力 + 任务关键词；
+2. **已发布 Agent 清单**：每个 App 的 `id / name / description / capabilities / task_types / pool / risk_level`；
+3. **模型摘要**：模型 capabilities / 子池 / 成本档位。
+
+据此产出计划，关键字段：
+
+- `agent_id`：清单里明确匹配的 App（可选）；
+- `agent_pool`：没匹配到具体 App 时的执行池；
+- `required_capabilities` / `required_model_capabilities` / `model_tier`：能力与模型偏好；
+- `risk_level`、依赖、重试等。
+
+执行侧：`agent_id` → `SubAgentIdentityService.resolve` 把该 **App** 翻译成子代理身份（角色提示词、模型、按 AppConfig 构建的工具面）；解析失败/未填写 → 回退 `agent_pool` 的通用执行器（宿主身份 + 工具 + `request_more_tools`）。
+
+### 7.3 空壳 App 会怎样
+
+- `agent_metadata.capabilities / task_types` 为空 → 清单里没有任何能力标签，指挥官无法把它匹配到具体子任务，**不会被选中**；
+- 它也不会自动获得工具：公开应用运行时的工具严格来自 AppConfig；
+- 结果就是「存在但不参与路由」的空壳。要么补齐画像与配置，要么删除。
+
+## 8. 垂直 App 模式：把一条完整链路打包成一个 App
+
+### 8.1 结论
+
+可以，而且这是系统推荐的「产品化」方式：把可重复、多步骤、需要专门提示词与工具边界的链路，收敛成一个 App（AppConfig = 提示词 + 工具 + 知识库 + 工作流 + 子应用），再让宿主（小钰/其他 App）调用它。
+
+### 8.2 两条调用路径
+
+| 路径 | 机制 | 适用 |
+|---|---|---|
+| **App 作为工具**（`agent_bindings`） | 被绑定 App 生成一个工具 `agent_app_<id>`，入参是 `query`，模型直接调用；支持 tool/a2a 两种调用模式，有循环检测与深度上限 | 宿主明确知道“这件事交给它”，希望确定性调用 |
+| **指挥官委派**（`agent_id`） | 指挥官从已发布清单按能力画像挑选，执行侧按该 App 的角色/模型/工具起子代理 | 开放式任务，需要系统自动选专家 |
+
+### 8.3 权衡
+
+**收益**：可复用、可版本化/回滚、可发布/上架、上下文隔离、专门提示词与工具边界、可单独测试与观测（子代理卡）、宿主不必背一整包工具。
+
+**成本**：多一次 LLM 调用与上下文交接（宿主需把输入讲清楚）；子应用内部工具审批与宿主审批可能叠加；链路过长会放大时延与费用（已有 `APP_BINDING_MAX_DEPTH` 护栏）；空壳 App 反而增加噪音。
+
+**判定**：
+- 一件事会被反复做、步骤稳定、需要专门知识/工具 → 做成垂直 App；
+- 一次性、探索性、跨领域临时任务 → 留在宿主 + 工具池（`request_more_tools`）；
+- 打包后必须补齐 `agent_metadata`（capabilities/task_types/pool），否则指挥官选不中它。
+
+### 8.4 以视频创作为例
+
+当前「小钰视频创作」= 小钰宿主 App + 内置工具池（`video_create_draft` / `video_edit_draft` / `video_render_draft` 等）+ 提示词约束，属于「宿主 + 工具」模式，灵活但不确定性高。
+
+如果把它收敛成「短视频成片」垂直 App（固定提示词 + 出片工具集 + 风格/模板知识库 + 必要时工作流），再通过 `agent_bindings` 绑到小钰：
+
+- 用户说“做个 15 秒竖屏视频”时，小钰调用该子应用工具，子应用内部按固定链路完成草稿→编辑→渲染；
+- 好处是链路稳定、可复用、可独立演进与计费；代价是多一跳调用，且子应用需要自己处理输入/输出契约（`query` 文本）。
+
+两种模式不是互斥的：开放创作留在宿主，成熟的标准链路逐步沉淀为垂直 App。
