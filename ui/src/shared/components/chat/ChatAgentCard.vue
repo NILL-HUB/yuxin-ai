@@ -90,7 +90,7 @@ const defaultOpen = computed(() => status.value === 'running')
     />
     <div v-if="card.details.length > 0" class="chat-agent-card__actions">
       <AppButton variant="text" size="mini" @click="emit('open', card.id)">
-        {{ t('chat.tasks.open') }}
+        {{ t('chat.progress.tasks.open') }}
       </AppButton>
     </div>
   </ChatCollapsibleCard>

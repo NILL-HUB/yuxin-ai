@@ -55,6 +55,11 @@ export default {
       description:
         "Compression applied before long tool results enter the conversation context: oversized JSON arrays are sampled structurally, logs are folded by template, and overlong text is head/tail truncated. Prevents the context from being blown up by large results. Enabled by default.",
     },
+    contextBudget: {
+      title: 'Session Context Governance',
+      description:
+        'Segment compaction buffer, number of recent tool-result groups kept, checkpoint retention, and request-level snapshot slimming/deletion days. Long-session performance is controlled here.',
+    },
     modelRouting: {
       title: 'Model routing & tool disclosure',
       description: 'Fallback tier for the main model and the tool catalog budget shown to the model',
@@ -120,6 +125,14 @@ export default {
     contextCompressionHint:
       'Compression runs only when content exceeds both the char and token thresholds; error lines and statistics are preserved, which keeps more information than dropping content outright. When off, long tool results enter the context as-is.',
     contextCompressionInvalid: 'Compression thresholds must be numbers greater than 0',
+    compactBufferTokens: 'Compaction buffer (tokens)',
+    microcompactKeepRecentGroups: 'Recent tool-result groups to keep',
+    checkpointTtlMinutes: 'Checkpoint retention (minutes)',
+    agentThoughtPromptDays: 'Thought prompt slimming days',
+    agentThoughtDays: 'Thought record deletion days',
+    contextBudgetHint:
+      'Segment compaction triggers only near the effective window (window − output reserve − buffer); microcompact clears older tool results first. Thought prompts are slimmed to empty first, then deleted after the retention period.',
+    contextBudgetInvalid: 'Context governance values must be integers greater than 0',
     vectorRecallEnabled: 'Enable vector recall',
     vectorTopK: 'Candidate cap after narrowing (top-k)',
     vectorRecallHint:
@@ -143,7 +156,6 @@ export default {
     toolAwarenessHardCeiling: 'Safety ceiling (context protection only)',
     toolAwarenessNearMiss: 'Max near-miss candidates',
     toolAwarenessDescChars: 'Max description characters per tool',
-    contextPromptMaxChars: 'Per-request context character safety valve',
     modelRoutingHint:
       'The main model uses the binding from Public AI Features when present; this fallback tier applies only when unbound. The catalog is a **soft budget**: when it exceeds the initial line count it auto-expands up to initial × factor, and only beyond the safety ceiling does it degrade to per-domain summaries (a domain is never cut in half), so an initially small value loses nothing. Recommended: 80–150 lines, factor 3, ceiling 400.',
     apiOrigin: 'Connection Address (API Server)',

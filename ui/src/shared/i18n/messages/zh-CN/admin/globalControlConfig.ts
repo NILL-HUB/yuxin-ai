@@ -55,6 +55,11 @@ export default {
       description:
         '工具返回的长内容进入对话上下文前的压缩：超长 JSON 数组按结构采样、日志按模板折叠、超长文本头尾截断，防止上下文被大结果撑爆。默认开启。',
     },
+    contextBudget: {
+      title: '会话上下文治理',
+      description:
+        '分段摘要触发缓冲、旧工具结果清理组数、checkpoint 保留时长，以及请求级快照（思考全文）的瘦身与删除天数。长会话性能由这里控制。',
+    },
     modelRouting: {
       title: '模型路由与工具披露',
       description: '主模型兜底档位，以及给模型看的工具清单预算',
@@ -119,6 +124,14 @@ export default {
     contextCompressionHint:
       '内容超过字符与 Token 阈值才会压缩；压缩保留错误行与统计信息，比直接丢弃更完整。关闭后长工具结果将原样进入上下文。',
     contextCompressionInvalid: '压缩阈值必须为大于 0 的数值',
+    compactBufferTokens: '分段压缩预留缓冲 (token)',
+    microcompactKeepRecentGroups: '保留最近工具结果组数',
+    checkpointTtlMinutes: 'Checkpoint 保留时长（分钟）',
+    agentThoughtPromptDays: '思考全文瘦身天数',
+    agentThoughtDays: '思考记录删除天数',
+    contextBudgetHint:
+      '分段压缩在接近有效窗口时才触发（窗口 - 输出预留 - 缓冲）；microcompact 先清理更早的工具结果。思考全文先瘦身为空、再按删除天数物理清理。',
+    contextBudgetInvalid: '上下文治理数值必须为大于 0 的整数',
     vectorRecallEnabled: '启用向量召回',
     vectorTopK: '候选缩窄条数上限 (top-k)',
     vectorRecallHint:
@@ -142,7 +155,6 @@ export default {
     toolAwarenessHardCeiling: '安全上限（仅防撑爆上下文）',
     toolAwarenessNearMiss: '近失候选最大条数',
     toolAwarenessDescChars: '每个工具用途的字数上限',
-    contextPromptMaxChars: '单次请求上下文字符安全阀',
     modelRoutingHint:
       '主模型优先取「公共 AI 配置」里绑定的模型；未绑定时才按这里的兜底档位选。工具清单是**软预算**：超出初始行数会自动扩展到「初始 × 倍数」，只有超过安全上限才按整域摘要降级（不会把一个域切一半），因此初始值偏小也不会丢工具。建议初始 80–150 行、倍数 3、上限 400。',
     apiOrigin: '连接地址（API 服务器）',

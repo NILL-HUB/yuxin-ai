@@ -62,7 +62,7 @@ const openTaskDetail = async (taskId: string) => {
     const tasks = (listResponse as { data?: Array<Record<string, unknown>> }).data || []
     const target = tasks.find((item) => String(item.task_id || '') === String(taskId))
     if (!target) {
-      taskError.value = t('chat.tasks.empty')
+      taskError.value = t('chat.progress.tasks.empty')
       return
     }
     const detailResponse = await getConversationTaskDetail(
@@ -72,7 +72,7 @@ const openTaskDetail = async (taskId: string) => {
     taskDetail.value =
       (detailResponse as { data?: Record<string, unknown> }).data || null
   } catch {
-    taskError.value = t('chat.tasks.empty')
+    taskError.value = t('chat.progress.tasks.empty')
   } finally {
     taskLoading.value = false
   }
@@ -272,11 +272,11 @@ onUnmounted(() => {
       v-model:visible="taskDrawerOpen"
       :width="560"
       :footer="false"
-      :title="t('chat.tasks.title')"
+      :title="t('chat.progress.tasks.title')"
       unmount-on-close
     >
       <div v-if="taskLoading" class="chat-task-detail__hint">
-        {{ t('chat.tasks.loading') }}
+        {{ t('chat.progress.tasks.loading') }}
       </div>
       <AppEmpty v-else-if="taskError" variant="inline" :title="taskError" />
       <div v-else-if="taskDetail" class="chat-task-detail">
@@ -285,7 +285,7 @@ onUnmounted(() => {
           <span>{{ taskMeta.status }} · {{ taskMeta.summary }}</span>
         </div>
         <section v-if="taskMessages.length">
-          <h4>{{ t('chat.tasks.messages') }}</h4>
+          <h4>{{ t('chat.progress.tasks.messages') }}</h4>
           <article
             v-for="item in taskMessages"
             :key="String(item.id)"
@@ -296,7 +296,7 @@ onUnmounted(() => {
           </article>
         </section>
         <section v-if="taskTrace.length">
-          <h4>{{ t('chat.tasks.trace') }}</h4>
+          <h4>{{ t('chat.progress.tasks.trace') }}</h4>
           <p
             v-for="(row, index) in taskTrace"
             :key="index"

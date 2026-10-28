@@ -421,6 +421,24 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
   在同轮内只解析一次（工具构建涉及知识库/工作流/MCP 查询）。
 - 身份解析无写库副作用（`get_app_config(persist_changes=False)`）；构建异常静默降级。
 
+### 13.0.3 任务会话（task_session，2026-10-29）
+
+子任务除了实时卡片，还落一条 `task_session` 持久投影：
+
+- **执行态权威不变**：谁在跑、进度、取消仍由 `SubtaskRegistryService`（Redis）负责；
+  `task_session` 只在 `register_plan` / `mark_running` / `mark_completed` / `mark_failed`
+  时写入，不参与调度，禁止反向驱动执行。
+- **默认 inline**：绝大多数子任务只写投影 + 主会话卡片，不创建 conversation；
+  避免会话列表、记忆、计费、检索被任务过程污染。
+- **只读详情**：`GET /conversations/<root>/tasks/<id>`；inline 从
+  `message_agent_thought`（按父消息）回看，detached 额外返回子会话消息。
+  前端卡片「查看任务详情」打开右侧抽屉（`ChatProgressCards` + `ChatAgentCard`）。
+- **按需提升**：`POST /conversations/<root>/tasks/<id>/detach` 创建 `session_kind=sub_agent`
+  的子会话（depth ≤ 2，幂等）；长任务（>60s）完成后自动提升并把结果写入子会话供回看。
+  当前子任务不会在 detach 后实时改跑子会话，实时执行仍发生在主会话链路。
+- **边界**：子会话不进最近会话列表；`session_kind != chat` 的消息不写用户日记/长期记忆；
+  父会话回收站彻底销毁时级联删除子会话与 artifact。
+
 ### 13.1 执行模式
 
 编排决策层输出 `execution_mode`（Conductor 侧为 `ConductorPlan.execution_mode`；旧链路为 `RoutingDecision.execution_mode`）：

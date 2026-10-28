@@ -59,6 +59,14 @@ const form = reactive({
     max_items: 15,
     max_log_lines: 60,
   },
+  context_budget: {
+    enabled: true,
+    compact_buffer_tokens: 13000,
+    microcompact_keep_recent_groups: 5,
+    checkpoint_ttl_minutes: 4320,
+    agent_thought_prompt_days: 7,
+    agent_thought_days: 90,
+  },
   tool_selector: {
     vector_recall_enabled: true,
     vector_top_k: 80,
@@ -74,7 +82,6 @@ const form = reactive({
     tool_awareness_hard_ceiling: 400,
     tool_awareness_near_miss: 10,
     tool_awareness_desc_chars: 60,
-    context_prompt_max_chars: 200000,
   },
   runtime_limits: {
     agent_listen_timeout_seconds: 86400,
@@ -131,6 +138,17 @@ const loadConfig = async () => {
     form.context_compression.min_tokens = configs.context_compression?.min_tokens ?? 250
     form.context_compression.max_items = configs.context_compression?.max_items ?? 15
     form.context_compression.max_log_lines = configs.context_compression?.max_log_lines ?? 60
+    form.context_budget.enabled = configs.context_budget?.enabled ?? true
+    form.context_budget.compact_buffer_tokens =
+      configs.context_budget?.compact_buffer_tokens ?? 13000
+    form.context_budget.microcompact_keep_recent_groups =
+      configs.context_budget?.microcompact_keep_recent_groups ?? 5
+    form.context_budget.checkpoint_ttl_minutes =
+      configs.context_budget?.checkpoint_ttl_minutes ?? 4320
+    form.context_budget.agent_thought_prompt_days =
+      configs.context_budget?.agent_thought_prompt_days ?? 7
+    form.context_budget.agent_thought_days =
+      configs.context_budget?.agent_thought_days ?? 90
     form.tool_selector.vector_recall_enabled =
       configs.tool_selector?.vector_recall_enabled ?? true
     form.tool_selector.vector_top_k = configs.tool_selector?.vector_top_k ?? 80
@@ -148,8 +166,6 @@ const loadConfig = async () => {
       configs.model_routing?.tool_awareness_near_miss ?? 10
     form.model_routing.tool_awareness_desc_chars =
       configs.model_routing?.tool_awareness_desc_chars ?? 60
-    form.model_routing.context_prompt_max_chars =
-      configs.model_routing?.context_prompt_max_chars ?? 200000
     form.runtime_limits.agent_listen_timeout_seconds =
       configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
     form.runtime_limits.tool_confirmation_wait_seconds =
@@ -239,9 +255,19 @@ const handleSave = async () => {
     Message.error(t('admin.globalControlConfig.fields.vectorTopKInvalid'))
     return
   }
+  const budgetNumbers = [
+    form.context_budget.compact_buffer_tokens,
+    form.context_budget.microcompact_keep_recent_groups,
+    form.context_budget.checkpoint_ttl_minutes,
+    form.context_budget.agent_thought_prompt_days,
+    form.context_budget.agent_thought_days,
+  ]
+  if (budgetNumbers.some((value) => !Number.isFinite(value) || value <= 0)) {
+    Message.error(t('admin.globalControlConfig.fields.contextBudgetInvalid'))
+    return
+  }
   if (
-    !Number.isFinite(form.recycle_bin.account_cap_percent) ||
-    form.recycle_bin.account_cap_percent <= 0 ||
+    !Number.isFinite(form.recycle_bin.account_cap_percent) ||    form.recycle_bin.account_cap_percent <= 0 ||
     !Number.isFinite(form.recycle_bin.account_cap_max_gb) ||
     form.recycle_bin.account_cap_max_gb <= 0 ||
     !Number.isFinite(form.recycle_bin.account_cap_min_gb) ||
@@ -298,6 +324,18 @@ const handleSave = async () => {
         max_items: Math.round(form.context_compression.max_items),
         max_log_lines: Math.round(form.context_compression.max_log_lines),
       }),
+      saveGlobalControlSection('context_budget', {
+        enabled: form.context_budget.enabled,
+        compact_buffer_tokens: Math.round(form.context_budget.compact_buffer_tokens),
+        microcompact_keep_recent_groups: Math.round(
+          form.context_budget.microcompact_keep_recent_groups,
+        ),
+        checkpoint_ttl_minutes: Math.round(form.context_budget.checkpoint_ttl_minutes),
+        agent_thought_prompt_days: Math.round(
+          form.context_budget.agent_thought_prompt_days,
+        ),
+        agent_thought_days: Math.round(form.context_budget.agent_thought_days),
+      }),
       saveGlobalControlSection('tool_selector', {
         vector_recall_enabled: form.tool_selector.vector_recall_enabled,
         vector_top_k: Math.round(form.tool_selector.vector_top_k),
@@ -310,7 +348,6 @@ const handleSave = async () => {
         tool_awareness_hard_ceiling: Math.round(form.model_routing.tool_awareness_hard_ceiling),
         tool_awareness_near_miss: Math.round(form.model_routing.tool_awareness_near_miss),
         tool_awareness_desc_chars: Math.round(form.model_routing.tool_awareness_desc_chars),
-        context_prompt_max_chars: Math.round(form.model_routing.context_prompt_max_chars),
       }),
       saveGlobalControlSection('runtime_limits', {
         agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
@@ -683,6 +720,75 @@ onMounted(() => {
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.contextCompressionHint') }}</p>
         </section>
 
+        <!-- 会话上下文治理：压缩阈值 / microcompact / checkpoint / 请求级保留 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.contextBudget.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.contextBudget.description') }}</p>
+          </div>
+          <a-form :model="form.context_budget" layout="vertical">
+            <a-form-item :label="t('admin.globalControlConfig.fields.enabled')" field="enabled">
+              <a-switch v-model="form.context_budget.enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.compactBufferTokens')"
+              field="compact_buffer_tokens"
+            >
+              <a-input-number
+                v-model="form.context_budget.compact_buffer_tokens"
+                :min="1000"
+                :step="1000"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.microcompactKeepRecentGroups')"
+              field="microcompact_keep_recent_groups"
+            >
+              <a-input-number
+                v-model="form.context_budget.microcompact_keep_recent_groups"
+                :min="1"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.checkpointTtlMinutes')"
+              field="checkpoint_ttl_minutes"
+            >
+              <a-input-number
+                v-model="form.context_budget.checkpoint_ttl_minutes"
+                :min="60"
+                :step="60"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentThoughtPromptDays')"
+              field="agent_thought_prompt_days"
+            >
+              <a-input-number
+                v-model="form.context_budget.agent_thought_prompt_days"
+                :min="1"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentThoughtDays')"
+              field="agent_thought_days"
+            >
+              <a-input-number
+                v-model="form.context_budget.agent_thought_days"
+                :min="2"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.contextBudgetHint') }}</p>
+        </section>
+
         <!-- 工具选择器（向量召回） -->
         <section class="config-card">
           <div class="card-header">
@@ -768,17 +874,6 @@ onMounted(() => {
                 v-model="form.model_routing.tool_awareness_near_miss"
                 :min="0"
                 :step="1"
-                :precision="0"
-              />
-            </a-form-item>
-            <a-form-item
-              :label="t('admin.globalControlConfig.fields.contextPromptMaxChars')"
-              field="context_prompt_max_chars"
-            >
-              <a-input-number
-                v-model="form.model_routing.context_prompt_max_chars"
-                :min="20000"
-                :step="10000"
                 :precision="0"
               />
             </a-form-item>

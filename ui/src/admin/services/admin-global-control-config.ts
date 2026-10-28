@@ -65,6 +65,16 @@ export interface ContextCompressionConfig {
   max_log_lines: number
 }
 
+/** 会话上下文治理配置（分段压缩/旧工具结果/checkpoint/请求级保留） */
+export interface ContextBudgetConfig {
+  enabled: boolean
+  compact_buffer_tokens: number
+  microcompact_keep_recent_groups: number
+  checkpoint_ttl_minutes: number
+  agent_thought_prompt_days: number
+  agent_thought_days: number
+}
+
 /** 工具选择器配置（向量召回：走 LLM 前按语义相似度缩窄候选集） */
 export interface ToolSelectorConfig {
   /** 是否启用向量召回通道（embedding 不可用时自动回退全量候选） */
@@ -97,7 +107,6 @@ export interface ModelRoutingConfig {
   tool_awareness_hard_ceiling: number
   tool_awareness_near_miss: number
   tool_awareness_desc_chars: number
-  context_prompt_max_chars: number
 }
 
 /** 回收站容量管理（账号级上限 + 最旧优先自动清理） */
@@ -123,6 +132,7 @@ export interface GlobalControlConfigs {
   model_key_pool: ModelKeyPoolConfig
   routing_confidence: RoutingConfidenceConfig
   context_compression: ContextCompressionConfig
+  context_budget: ContextBudgetConfig
   tool_selector: ToolSelectorConfig
   runtime_limits: RuntimeLimitsConfig
   model_routing: ModelRoutingConfig
