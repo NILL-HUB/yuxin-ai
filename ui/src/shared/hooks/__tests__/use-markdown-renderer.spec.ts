@@ -30,6 +30,22 @@ describe('useMarkdownRenderer', () => {
     expect(anchor).not.toContain('target="_blank"')
   })
 
+  it('allows ./ ../ and plain relative links without opening a new tab', () => {
+    const { renderMarkdown } = useMarkdownRenderer()
+
+    const cases = [
+      ['[文档](./guide/readme.md)', 'href="./guide/readme.md"'],
+      ['[上级](../assets/logo.png)', 'href="../assets/logo.png"'],
+      ['[图片](images/cover.png)', 'href="images/cover.png"'],
+    ] as const
+
+    for (const [markdown, href] of cases) {
+      const html = renderMarkdown(markdown)
+      expect(html).toContain(href)
+      expect(html).not.toContain('target="_blank"')
+    }
+  })
+
   it('allows mailto without opening a new tab', () => {
     const { renderMarkdown } = useMarkdownRenderer()
 
@@ -42,27 +58,31 @@ describe('useMarkdownRenderer', () => {
   it('rejects dangerous and malformed link protocols', () => {
     const { renderMarkdown } = useMarkdownRenderer()
 
-    const script = renderMarkdown('[点我](javascript:alert(1))')
-    expect(script).not.toContain('href="javascript')
-    expect(script).toContain('javascript:alert(1)')
+    const outcomes: Array<[string, string]> = [
+      ['[点我](javascript:alert(1))', 'href="javascript'],
+      ['[数据](data:text/html;base64,PHNjcmlwdD4=)', 'href="data:'],
+      ['[脚本](vbscript:msgbox(1))', 'href="vbscript'],
+      ['[本地](file:///etc/passwd)', 'href="file:'],
+      ['[站外](//evil.example.com)', 'href="//evil.example.com"'],
+      ['[反斜杠](sandbox:/mnt/data/file.svg)', 'href="sandbox:/mnt/data/file.svg"'],
+      ['[坏的](http://)', 'href="http://"'],
+    ]
 
-    const data = renderMarkdown('[数据](data:text/html;base64,PHNjcmlwdD4=)')
-    expect(data).not.toContain('href="data:')
+    for (const [markdown, forbidden] of outcomes) {
+      expect(renderMarkdown(markdown)).not.toContain(forbidden)
+    }
 
-    const protocolRelative = renderMarkdown('[站外](//evil.example.com)')
-    expect(protocolRelative).not.toContain('href="//evil.example.com"')
-
-    const malformed = renderMarkdown('[坏的](http://)')
-    expect(malformed).not.toContain('href="http://"')
+    // 危险协议保留原文，让用户看到「这是一个被拒绝的链接」而不是无声消失
+    expect(renderMarkdown('[点我](javascript:alert(1))')).toContain('javascript:alert(1)')
   })
 
-  it('rejects sandbox links from markdown output', () => {
+  it('rejects protocol-relative and backslash-prefixed links', () => {
     const { renderMarkdown } = useMarkdownRenderer()
 
-    const html = renderMarkdown('[下载附件](sandbox:/mnt/data/file.svg)')
-
-    expect(html).not.toContain('href="sandbox:/mnt/data/file.svg"')
-    expect(html).toContain('[下载附件](sandbox:/mnt/data/file.svg)')
+    expect(renderMarkdown('[站外](//evil.example.com)')).not.toContain('href="//evil.example.com"')
+    expect(renderMarkdown('[反斜杠](/\\evil.example.com)')).not.toContain(
+      'href="/\\evil.example.com"',
+    )
   })
 
   it('renders GFM tables', () => {
@@ -83,6 +103,75 @@ describe('useMarkdownRenderer', () => {
     expect(html).toContain('<s>旧结论</s>')
   })
 
+  it('renders task list checkboxes with the checked state preserved', () => {
+    const { renderMarkdown } = useMarkdownRenderer()
+
+    const html = renderMarkdown('- [ ] 待办事项\n- [x] 已完成事项')
+
+    expect(html).toContain('class="contains-task-list"')
+    expect(html).toContain('class="task-list-item-checkbox"')
+    expect(html).toContain('type="checkbox"')
+    expect(html).toContain('checked=""')
+    expect(html).not.toContain('disabled')
+    expect(html).toContain('待办事项')
+    expect(html).toContain('已完成事项')
+  })
+
+  it('renders footnotes', () => {
+    const { renderMarkdown } = useMarkdownRenderer()
+
+    const html = renderMarkdown('正文[^1]\n\n[^1]: 脚注内容')
+
+    expect(html).toContain('class="footnote-ref"')
+    expect(html).toContain('class="footnotes"')
+    expect(html).toContain('footnote-backref')
+    expect(html).toContain('脚注内容')
+  })
+
+  it('renders definition lists', () => {
+    const { renderMarkdown } = useMarkdownRenderer()
+
+    const html = renderMarkdown('术语\n: 定义内容')
+
+    expect(html).toContain('<dl>')
+    expect(html).toContain('<dt>术语</dt>')
+    expect(html).toContain('<dd>定义内容</dd>')
+  })
+
+  it('renders inline and block KaTeX without throwing on bad syntax', () => {
+    const { renderMarkdown } = useMarkdownRenderer()
+
+    const inline = renderMarkdown('公式 $x^2$ 结束')
+    expect(inline).toContain('class="katex"')
+    expect(inline).not.toContain('katex-display')
+
+    const block = renderMarkdown('$$\nx^2 + y^2\n$$')
+    expect(block).toContain('katex-display')
+    expect(block).toContain('katex')
+
+    const broken = renderMarkdown('$\\notACommand$')
+    expect(broken).toBeTruthy()
+
+    // 回归：@vscode/markdown-it-katex 的多版本 katex 曾把 \int 拆成 \i + nt（红色错误）
+    const integral = renderMarkdown('$$\n\\int_0^1 x^2 dx\n$$')
+    expect(integral).toContain('∫')
+    expect(integral).not.toContain('cf222e')
+
+    // 货币符号与转义美元不应被当作公式
+    expect(renderMarkdown('$5 and $6')).not.toContain('class="katex"')
+    expect(renderMarkdown('\\$x\\$')).not.toContain('class="katex"')
+  })
+
+  it('renders inline markdown without a paragraph wrapper', () => {
+    const { renderMarkdownInline } = useMarkdownRenderer()
+
+    const html = renderMarkdownInline('**加粗** 与 `code`')
+
+    expect(html).toContain('<strong>加粗</strong>')
+    expect(html).toContain('<code>code</code>')
+    expect(html).not.toContain('<p>')
+  })
+
   it('wraps fenced code with header, language label and copy payload', () => {
     const { renderMarkdown } = useMarkdownRenderer()
 
@@ -93,6 +182,16 @@ describe('useMarkdownRenderer', () => {
     expect(html).toContain('class="md-code-copy-btn"')
     expect(html).toContain('hljs-keyword')
     expect(extractCopyPayload(html)).toBe('const answer = 42\n')
+  })
+
+  it('keeps mermaid source as a language-mermaid code block for lazy rendering', () => {
+    const { renderMarkdown } = useMarkdownRenderer()
+
+    const html = renderMarkdown('```mermaid\ngraph TD;\nA-->B;\n```')
+
+    expect(html).toContain('class="md-code-lang">mermaid<')
+    expect(html).toContain('class="language-mermaid"')
+    expect(extractCopyPayload(html)).toBe('graph TD;\nA-->B;\n')
   })
 
   it('pretty-prints JSON fences and keeps the original code for copy', () => {
@@ -133,16 +232,22 @@ describe('useMarkdownRenderer', () => {
     expect(html).toContain('referrerpolicy="no-referrer"')
   })
 
-  it('does not produce broken images for relative or dangerous image urls (alt is kept)', () => {
+  it('allows relative images and keeps alt text for dangerous image urls', () => {
     const { renderMarkdown } = useMarkdownRenderer()
 
-    const relative = renderMarkdown('![相对图](images/cover.png)')
-    expect(relative).not.toContain('<img')
-    expect(relative).toContain('相对图')
+    for (const src of ['images/cover.png', './cover.png', '../assets/cover.png', '/api/files/1']) {
+      const html = renderMarkdown(`![相对图](${src})`)
+      expect(html).toContain('<img')
+      expect(html).toContain(`src="${src}"`)
+      expect(html).toContain('loading="lazy"')
+    }
 
     const dataImage = renderMarkdown('![内联](data:image/png;base64,AAAA)')
     expect(dataImage).not.toContain('<img')
     expect(dataImage).toContain('内联')
+
+    const protocolRelative = renderMarkdown('![站外](//evil.example.com/a.png)')
+    expect(protocolRelative).not.toContain('<img')
   })
 
   it('escapes raw HTML instead of executing it', () => {

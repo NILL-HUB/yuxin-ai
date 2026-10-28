@@ -5,6 +5,81 @@ import vue from '@vitejs/plugin-vue'
 
 const appTitle = (process.env.VITE_TITLE || '').trim() || '钰见我'
 
+/**
+ * mermaid 及其「仅 mermaid 可达」的依赖必须排除出 vendor（交给默认懒加载分包）。
+ *
+ * mermaid 通过 `await import('mermaid')` 懒加载；如果这些包落进 vendor（首屏静态
+ * chunk），首屏就会白拉 1MB+。列表来自 package-lock 依赖闭包（只保留其他依赖
+ * 不可达的包）；升级 mermaid 后需按同样口径重新核对。
+ */
+const MERMAID_ONLY_PACKAGES = [
+  'mermaid',
+  '@mermaid-js/',
+  '@braintree/',
+  '@chevrotain/',
+  '@iconify/',
+  '@upsetjs/',
+  '@antfu/',
+  'chevrotain',
+  'cytoscape',
+  'cytoscape-cose-bilkent',
+  'cytoscape-fcose',
+  'cose-base',
+  'layout-base',
+  'dagre-d3-es',
+  'elkjs',
+  'roughjs',
+  'points-on-curve',
+  'points-on-path',
+  'path-data-parser',
+  'hachure-fill',
+  'khroma',
+  'stylis',
+  'ts-dedent',
+  'es-toolkit',
+  'lodash-es',
+  'rw',
+  'internmap',
+  'delaunator',
+  'robust-predicates',
+  'package-manager-detector',
+  'import-meta-resolve',
+  // d3 主包与仅 mermaid 使用的子包；d3-drag/-interpolate/-selection/-zoom 等
+  // 由 @vue-flow 静态依赖，必须留在 vendor，不能进本清单。
+  'd3',
+  'd3-array',
+  'd3-axis',
+  'd3-brush',
+  'd3-chord',
+  'd3-contour',
+  'd3-delaunay',
+  'd3-dsv',
+  'd3-fetch',
+  'd3-force',
+  'd3-format',
+  'd3-geo',
+  'd3-hierarchy',
+  'd3-path',
+  'd3-polygon',
+  'd3-quadtree',
+  'd3-random',
+  'd3-sankey',
+  'd3-scale',
+  'd3-scale-chromatic',
+  'd3-shape',
+  'd3-time',
+  'd3-time-format',
+]
+
+const isMermaidOnlyModule = (id: string) => {
+  const normalized = id.replace(/\\/g, '/')
+  return MERMAID_ONLY_PACKAGES.some((name) =>
+    name.endsWith('/')
+      ? normalized.includes(`/node_modules/${name}`)
+      : normalized.includes(`/node_modules/${name}/`),
+  )
+}
+
 // 桌面端（Electron loadFile / Capacitor）以 file:// / 自定义协议加载产物，
 // 绝对路径 base（'/'）会让 /assets/* 解析到磁盘根目录而全部 404 → 白屏。
 // 桌面构建（--mode desktop，见 .env.desktop）使用相对 base './' + 独立 outDir，避免覆盖 Web 的 ui/dist。
@@ -58,6 +133,11 @@ export default defineConfig(({ mode }) => {
         manualChunks(id) {
           if (!id.includes('node_modules')) return
 
+          // 懒加载图表库独立分包：只由 `await import('mermaid')` 触达，不进首屏 vendor。
+          // 这里返回 undefined（交给默认分包）而不是命名 chunk：命名 chunk 会被 Vite 的
+          // modulepreload 助手当成共享块静态依赖，反而把 mermaid 拉进首屏。
+          if (isMermaidOnlyModule(id)) return undefined
+
           if (
             id.includes('/node_modules/vue/') ||
             id.includes('/node_modules/@vue/') ||
@@ -91,11 +171,7 @@ export default defineConfig(({ mode }) => {
             return 'vendor-echarts'
           }
 
-          if (
-            id.includes('markdown-it') ||
-            id.includes('highlight.js') ||
-            id.includes('github-markdown-css')
-          ) {
+          if (id.includes('markdown-it') || id.includes('highlight.js') || id.includes('katex')) {
             return 'vendor-markdown'
           }
 

@@ -1,6 +1,8 @@
 /* 语法高亮主题：全局唯一引入点。此前只在 AiMessage / MarkdownEditor / AICodeAssistant /
    CodeHighLight 各自 import，文件预览、记忆摘要、技能页的代码块没有 token 配色。 */
 @import 'highlight.js/styles/github.css';
+/* KaTeX 字体/CSS 由 use-markdown-renderer.ts 以 JS import 引入：
+   写在 CSS 的 @import 里不会被 Vite 重写 url(fonts/...)，字体不会产出到 dist。 */
 
 .markdown-body {
   -ms-text-size-adjust: 100%;
@@ -393,21 +395,6 @@
   text-decoration: none;
 }
 
-.markdown-body .absent {
-  color: var(--color-danger-fg);
-}
-
-.markdown-body .anchor {
-  float: left;
-  padding-right: 4px;
-  margin-left: -20px;
-  line-height: 1;
-}
-
-.markdown-body .anchor:focus {
-  outline: none;
-}
-
 .markdown-body blockquote,
 .markdown-body details,
 .markdown-body dl,
@@ -428,14 +415,6 @@
   margin-bottom: 0;
 }
 
-.markdown-body h1:hover .anchor,
-.markdown-body h2:hover .anchor,
-.markdown-body h3:hover .anchor,
-.markdown-body h4:hover .anchor,
-.markdown-body h5:hover .anchor,
-.markdown-body h6:hover .anchor {
-  text-decoration: none;
-}
 
 .markdown-body h1 code,
 .markdown-body h1 tt,
@@ -462,14 +441,6 @@
   display: inline-block;
 }
 
-.markdown-body summary h1 .anchor,
-.markdown-body summary h2 .anchor,
-.markdown-body summary h3 .anchor,
-.markdown-body summary h4 .anchor,
-.markdown-body summary h5 .anchor,
-.markdown-body summary h6 .anchor {
-  margin-left: -40px;
-}
 
 .markdown-body summary h1,
 .markdown-body summary h2 {
@@ -569,99 +540,6 @@
   padding-right: 20px;
 }
 
-.markdown-body .emoji {
-  max-width: none;
-  vertical-align: text-top;
-  background-color: transparent;
-}
-
-.markdown-body span.frame {
-  display: block;
-  overflow: hidden;
-}
-
-.markdown-body span.frame > span {
-  display: block;
-  float: left;
-  width: auto;
-  padding: 7px;
-  margin: 13px 0 0;
-  overflow: hidden;
-  border: 1px solid var(--color-border-default);
-}
-
-.markdown-body span.frame span img {
-  display: block;
-  float: left;
-}
-
-.markdown-body span.frame span span {
-  display: block;
-  padding: 5px 0 0;
-  clear: both;
-  color: var(--color-fg-default);
-}
-
-.markdown-body span.align-center {
-  display: block;
-  overflow: hidden;
-  clear: both;
-}
-
-.markdown-body span.align-center > span {
-  display: block;
-  margin: 13px auto 0;
-  overflow: hidden;
-  text-align: center;
-}
-
-.markdown-body span.align-center span img {
-  margin: 0 auto;
-  text-align: center;
-}
-
-.markdown-body span.align-right {
-  display: block;
-  overflow: hidden;
-  clear: both;
-}
-
-.markdown-body span.align-right > span {
-  display: block;
-  margin: 13px 0 0;
-  overflow: hidden;
-  text-align: right;
-}
-
-.markdown-body span.align-right span img {
-  margin: 0;
-  text-align: right;
-}
-
-.markdown-body span.float-left {
-  display: block;
-  float: left;
-  margin-right: 13px;
-  overflow: hidden;
-}
-
-.markdown-body span.float-left span {
-  margin: 13px 0 0;
-}
-
-.markdown-body span.float-right {
-  display: block;
-  float: right;
-  margin-left: 13px;
-  overflow: hidden;
-}
-
-.markdown-body span.float-right > span {
-  display: block;
-  margin: 13px auto 0;
-  overflow: hidden;
-  text-align: right;
-}
 
 .markdown-body code,
 .markdown-body tt {
@@ -700,16 +578,6 @@
   border: 0;
 }
 
-.markdown-body .highlight {
-  margin-bottom: 16px;
-}
-
-.markdown-body .highlight pre {
-  margin-bottom: 0;
-  word-break: normal;
-}
-
-.markdown-body .highlight pre,
 .markdown-body pre {
   padding: 16px;
   background: var(--color-canvas-subtle);
@@ -736,32 +604,6 @@
   border: 0;
 }
 
-.markdown-body .csv-data td,
-.markdown-body .csv-data th {
-  padding: 5px;
-  overflow: hidden;
-  font-size: 12px;
-  line-height: 1;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.markdown-body .csv-data .blob-num {
-  padding: 10px 8px 9px;
-  text-align: right;
-  background: var(--color-canvas-default);
-  border: 0;
-}
-
-.markdown-body .csv-data tr {
-  border-top: 0;
-}
-
-.markdown-body .csv-data th {
-  font-weight: var(--base-text-weight-semibold, 600);
-  background: var(--color-canvas-subtle);
-  border-top: 0;
-}
 
 .markdown-body [data-footnote-ref]:before {
   content: '[';
@@ -807,120 +649,6 @@
   color: var(--color-fg-default);
 }
 
-.markdown-body .pl-c {
-  color: var(--color-prettylights-syntax-comment);
-}
-
-.markdown-body .pl-c1,
-.markdown-body .pl-s .pl-v {
-  color: var(--color-prettylights-syntax-constant);
-}
-
-.markdown-body .pl-e,
-.markdown-body .pl-en {
-  color: var(--color-prettylights-syntax-entity);
-}
-
-.markdown-body .pl-s .pl-s1,
-.markdown-body .pl-smi {
-  color: var(--color-prettylights-syntax-storage-modifier-import);
-}
-
-.markdown-body .pl-ent {
-  color: var(--color-prettylights-syntax-entity-tag);
-}
-
-.markdown-body .pl-k {
-  color: var(--color-prettylights-syntax-keyword);
-}
-
-.markdown-body .pl-pds,
-.markdown-body .pl-s,
-.markdown-body .pl-s .pl-pse .pl-s1,
-.markdown-body .pl-sr,
-.markdown-body .pl-sr .pl-cce,
-.markdown-body .pl-sr .pl-sra,
-.markdown-body .pl-sr .pl-sre {
-  color: var(--color-prettylights-syntax-string);
-}
-
-.markdown-body .pl-smw,
-.markdown-body .pl-v {
-  color: var(--color-prettylights-syntax-variable);
-}
-
-.markdown-body .pl-bu {
-  color: var(--color-prettylights-syntax-brackethighlighter-unmatched);
-}
-
-.markdown-body .pl-ii {
-  color: var(--color-prettylights-syntax-invalid-illegal-text);
-  background-color: var(--color-prettylights-syntax-invalid-illegal-bg);
-}
-
-.markdown-body .pl-c2 {
-  color: var(--color-prettylights-syntax-carriage-return-text);
-  background-color: var(--color-prettylights-syntax-carriage-return-bg);
-}
-
-.markdown-body .pl-sr .pl-cce {
-  font-weight: 700;
-  color: var(--color-prettylights-syntax-string-regexp);
-}
-
-.markdown-body .pl-ml {
-  color: var(--color-prettylights-syntax-markup-list);
-}
-
-.markdown-body .pl-mh,
-.markdown-body .pl-mh .pl-en,
-.markdown-body .pl-ms {
-  font-weight: 700;
-  color: var(--color-prettylights-syntax-markup-heading);
-}
-
-.markdown-body .pl-mi {
-  font-style: italic;
-  color: var(--color-prettylights-syntax-markup-italic);
-}
-
-.markdown-body .pl-mb {
-  font-weight: 700;
-  color: var(--color-prettylights-syntax-markup-bold);
-}
-
-.markdown-body .pl-md {
-  color: var(--color-prettylights-syntax-markup-deleted-text);
-  background-color: var(--color-prettylights-syntax-markup-deleted-bg);
-}
-
-.markdown-body .pl-mi1 {
-  color: var(--color-prettylights-syntax-markup-inserted-text);
-  background-color: var(--color-prettylights-syntax-markup-inserted-bg);
-}
-
-.markdown-body .pl-mc {
-  color: var(--color-prettylights-syntax-markup-changed-text);
-  background-color: var(--color-prettylights-syntax-markup-changed-bg);
-}
-
-.markdown-body .pl-mi2 {
-  color: var(--color-prettylights-syntax-markup-ignored-text);
-  background-color: var(--color-prettylights-syntax-markup-ignored-bg);
-}
-
-.markdown-body .pl-mdr {
-  font-weight: 700;
-  color: var(--color-prettylights-syntax-meta-diff-range);
-}
-
-.markdown-body .pl-ba {
-  color: var(--color-prettylights-syntax-brackethighlighter-angle);
-}
-
-.markdown-body .pl-sg {
-  color: var(--color-prettylights-syntax-sublimelinter-gutter-mark);
-}
 
 .markdown-body .task-list-item {
   list-style-type: none;
@@ -938,9 +666,6 @@
   margin-top: 4px;
 }
 
-.markdown-body .task-list-item .handle {
-  display: none;
-}
 
 .markdown-body .task-list-item-checkbox {
   margin: 0 0.2em 0.25em -1.4em;
@@ -955,22 +680,11 @@
   position: relative;
 }
 
-.markdown-body .contains-task-list:focus-within .task-list-item-convert-container,
-.markdown-body .contains-task-list:hover .task-list-item-convert-container {
-  display: block;
-  width: auto;
-  height: 24px;
-  overflow: visible;
-  clip: auto;
-}
 
 .markdown-body ::-webkit-calendar-picker-indicator {
   filter: invert(50%);
 }
 
-.markdown-body .react-syntax-highlighter-line-number {
-  color: var(--color-fg-subtle);
-}
 
 /* ── 代码块外壳（对话 / 文件预览 / 记忆摘要 / 技能页共用）────────────────────
    历史问题：.md-code-* 的样式在 AiMessage / MarkdownEditor / AICodeAssistant /
@@ -1046,11 +760,12 @@
   color: var(--aicss-text-2, var(--color-fg-default));
 }
 
-/* 深色主题（barbie-dark）下的 markdown 变量：表格/代码块/引用/边框跟随**应用主题**。
-   历史缺陷（2026-10-09 实测）：此前只有 :root 一套浅色变量，且 github-markdown-css
-   默认导入是 auto 模式（@media prefers-color-scheme），导致 markdown 配色只跟系统
-   深浅色、不跟应用主题——浅色主题下系统为深色时表格会变黑，反之亦然。 */
-[data-theme="barbie-dark"] {
+/* 深色主题（barbie-dark / business-dark）下的 markdown 变量：表格/代码块/引用/边框
+   跟随**应用主题**，而不是系统 prefers-color-scheme。
+   历史缺陷（2026-10-09 实测）：此前只有 :root 一套浅色变量，且外部 markdown 样式库
+   默认是 auto 模式（@media prefers-color-scheme），导致浅色主题下系统为深色时表格变黑。
+   新增暗色皮肤只需 id 以 `-dark` 结尾，即自动命中这里。 */
+[data-theme$='-dark'] {
   color-scheme: dark;
   --color-fg-default: #e6edf3;
   --color-fg-muted: #8b949e;
@@ -1064,4 +779,234 @@
   --color-accent-emphasis: #1f6feb;
   --color-attention-subtle: rgba(187, 128, 9, 0.15);
   --color-danger-fg: #f85149;
+}
+
+/* 暗色代码高亮（GitHub Dark）：highlight.js 的 github.css 是浅色主题，
+   这里按 token 覆盖；浅色主题不做任何覆盖。 */
+[data-theme$='-dark'] .markdown-body .hljs {
+  color: #c9d1d9;
+  background: #0d1117;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-comment,
+[data-theme$='-dark'] .markdown-body .hljs-quote {
+  color: #8b949e;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-keyword,
+[data-theme$='-dark'] .markdown-body .hljs-selector-tag,
+[data-theme$='-dark'] .markdown-body .hljs-doctag,
+[data-theme$='-dark'] .markdown-body .hljs-formula {
+  color: #ff7b72;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-string,
+[data-theme$='-dark'] .markdown-body .hljs-regexp,
+[data-theme$='-dark'] .markdown-body .hljs-char.escape_ {
+  color: #a5d6ff;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-number,
+[data-theme$='-dark'] .markdown-body .hljs-literal,
+[data-theme$='-dark'] .markdown-body .hljs-symbol,
+[data-theme$='-dark'] .markdown-body .hljs-bullet,
+[data-theme$='-dark'] .markdown-body .hljs-link {
+  color: #79c0ff;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-function,
+[data-theme$='-dark'] .markdown-body .hljs-title,
+[data-theme$='-dark'] .markdown-body .hljs-title.class_,
+[data-theme$='-dark'] .markdown-body .hljs-title.function_,
+[data-theme$='-dark'] .markdown-body .hljs-section {
+  color: #d2a8ff;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-attr,
+[data-theme$='-dark'] .markdown-body .hljs-attribute,
+[data-theme$='-dark'] .markdown-body .hljs-selector-attr,
+[data-theme$='-dark'] .markdown-body .hljs-selector-class,
+[data-theme$='-dark'] .markdown-body .hljs-selector-id {
+  color: #79c0ff;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-variable,
+[data-theme$='-dark'] .markdown-body .hljs-template-variable,
+[data-theme$='-dark'] .markdown-body .hljs-params,
+[data-theme$='-dark'] .markdown-body .hljs-type,
+[data-theme$='-dark'] .markdown-body .hljs-built_in {
+  color: #ffa657;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-meta,
+[data-theme$='-dark'] .markdown-body .hljs-meta .hljs-keyword {
+  color: #a5d6ff;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-emphasis {
+  font-style: italic;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-strong {
+  font-weight: 700;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-addition {
+  color: #aff5b4;
+  background-color: #033a16;
+}
+
+[data-theme$='-dark'] .markdown-body .hljs-deletion {
+  color: #ffdcd7;
+  background-color: #67060c;
+}
+
+
+/* ── 插件渲染样式：任务列表 / 脚注 / 定义列表 / KaTeX / Mermaid ───────────────
+   插件由 `use-markdown-renderer.ts` 统一挂载，这里只补排版；新增插件一律在
+   MarkdownContent 的全局样式里加一节，禁止复制到页面组件。 */
+
+/* 任务列表：checkbox 跟随主题 accent，完成项弱化并加删除线 */
+.markdown-body .contains-task-list {
+  padding-left: 1.4em;
+}
+
+.markdown-body .task-list-item {
+  list-style-type: none;
+}
+
+.markdown-body .task-list-item-checkbox {
+  width: 1em;
+  height: 1em;
+  margin: 0 0.45em 0.15em -1.4em;
+  vertical-align: middle;
+  accent-color: var(--aicss-accent, var(--color-accent-fg));
+  cursor: pointer;
+}
+
+.markdown-body .task-list-item:has(> label > input[type='checkbox']:checked) > label,
+.markdown-body li.task-list-item:has(> input[type='checkbox']:checked) {
+  color: var(--color-fg-muted);
+  text-decoration: line-through;
+}
+
+.markdown-body .task-list-item label {
+  cursor: pointer;
+}
+
+.markdown-body .task-list-item .contains-task-list {
+  margin-top: 4px;
+}
+
+/* 脚注 */
+.markdown-body .footnotes {
+  margin-top: 20px;
+  padding-top: 8px;
+}
+
+.markdown-body .footnotes-sep {
+  margin: 20px 0 8px;
+  border: 0;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.markdown-body .footnote-ref a,
+.markdown-body .footnote-backref {
+  color: var(--color-accent-fg);
+  text-decoration: none;
+}
+
+.markdown-body .footnote-item {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 定义列表 */
+.markdown-body dl {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.markdown-body dl dt {
+  margin-top: 10px;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.markdown-body dl dd {
+  padding-left: 16px;
+  margin: 2px 0 8px;
+  color: var(--color-fg-muted);
+}
+
+/* KaTeX：行内公式不撑破行高，块级公式可横向滚动 */
+.markdown-body .katex {
+  font-size: 1.05em;
+}
+
+.markdown-body .katex-display {
+  padding: 2px 0;
+  margin: 8px 0 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.markdown-body .katex-error {
+  color: var(--color-danger-fg);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+/* Mermaid：SVG 居中、限宽，深色主题跟随容器背景 */
+.markdown-body .md-mermaid {
+  display: flex;
+  justify-content: center;
+  max-width: 100%;
+  margin: 0 0 12px;
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--aicss-border, var(--color-border-default));
+  border-radius: 10px;
+  background: var(--aicss-surface, var(--color-canvas-subtle));
+}
+
+.markdown-body .md-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.markdown-body .md-mermaid-error {
+  padding: 6px 10px;
+  border-top: 1px dashed var(--color-border-default);
+  color: var(--color-danger-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 行内 Markdown（variant="inline"）：与块级复用同一套 token 视觉 */
+.markdown-inline strong,
+.markdown-inline b {
+  font-weight: 600;
+}
+
+.markdown-inline code {
+  padding: 0.15em 0.35em;
+  border-radius: 4px;
+  background: var(--color-neutral-muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.markdown-inline a {
+  color: var(--color-accent-fg);
+  text-decoration: none;
+}
+
+.markdown-inline a:hover {
+  text-decoration: underline;
+}
+
+.markdown-inline del,
+.markdown-inline s {
+  color: var(--color-fg-muted);
 }

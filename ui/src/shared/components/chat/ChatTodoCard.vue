@@ -8,6 +8,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatCollapsibleCard from './ChatCollapsibleCard.vue'
+import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -63,7 +64,7 @@ const cardStatus = computed(() => {
     <ul class="chat-todo-card__list">
       <li v-for="(step, index) in normalizedSteps" :key="index" class="chat-todo-card__item">
         <span class="chat-todo-card__dot" :class="`chat-todo-card__dot--${step.status}`" />
-        <span class="chat-todo-card__text">{{ step.text }}</span>
+        <MarkdownContent class="chat-todo-card__text" variant="inline" :content="step.text" />
         <span class="chat-todo-card__state">
           {{ t(STATUS_KEYS[step.status] || STATUS_KEYS.pending) }}
         </span>
