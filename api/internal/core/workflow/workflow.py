@@ -1,6 +1,9 @@
 import logging
+import re
 import time
+from datetime import date, datetime
 from typing import Any, Optional, Iterator
+from uuid import UUID
 
 from pydantic import PrivateAttr, BaseModel, Field, create_model
 from langchain_core.runnables import RunnableConfig
@@ -86,6 +89,16 @@ class WorkflowToolAdapter(BaseTool):
         """同步执行工作流，返回 end 节点输出；记录组件调用（best-effort）。"""
         started = time.perf_counter()
         try:
+            start_node = next(
+                (
+                    node
+                    for node in self._workflow_config.nodes
+                    if node.node_type == NodeType.START.value
+                ),
+                None,
+            )
+            if start_node is not None:
+                self._validate_values(kwargs, start_node.inputs, "输入")
             engine = self._build_engine(kwargs)
             outputs: dict[str, Any] = {}
             for event in engine.execute(kwargs):
@@ -94,12 +107,9 @@ class WorkflowToolAdapter(BaseTool):
             self._record_call("succeeded", "", started)
             return outputs
         except Exception as exc:
-            error_code = (
-                "output_validation_failed"
-                if isinstance(exc, FailException) and "输出校验" in str(exc)
-                else type(exc).__name__[:64]
+            self._record_call(
+                "failed", self._error_code_for_exception(exc), started
             )
-            self._record_call("failed", error_code, started)
             raise
 
     def _record_call(self, status: str, error_code: str, started: float) -> None:
@@ -159,38 +169,137 @@ class WorkflowToolAdapter(BaseTool):
         self._validate_outputs(result, end_node)
         return result
 
-    @staticmethod
-    def _validate_outputs(outputs: dict[str, Any], end_node: Any) -> None:
-        """按 end 节点声明校验输出：字段必须存在、必填不能为 None、类型匹配。
+    @classmethod
+    def _validate_outputs(cls, outputs: dict[str, Any], end_node: Any) -> None:
+        """按 end 节点声明校验输出：存在/必填/类型 + 业务语义规则（meta.validation）。"""
+        cls._validate_values(outputs, getattr(end_node, "outputs", None) or [], "输出")
 
-        这是组件契约的「出口」：调用方（App/Agent）依赖声明的输出字段，
-        缺失或类型不符时必须明确失败，而不是把 None 静默传下去。
-        """
-        for variable in getattr(end_node, "outputs", None) or []:
+    @classmethod
+    def _validate_values(
+        cls, values: dict[str, Any], variables: list[Any], label: str
+    ) -> None:
+        """通用契约校验：存在、必填、类型与 meta.validation 业务规则。"""
+        for variable in variables or []:
             name = str(getattr(variable, "name", "") or "").strip()
             if not name:
                 continue
-            if name not in outputs:
-                raise FailException(f"工作流输出校验失败：缺少输出字段 {name}")
-            value = outputs[name]
+            required = bool(getattr(variable, "required", True))
+            if name not in values:
+                if required:
+                    raise FailException(f"工作流{label}校验失败：缺少字段 {name}")
+                continue
+            value = values[name]
             if value is None:
-                if bool(getattr(variable, "required", True)):
-                    raise FailException(f"工作流输出校验失败：必填输出 {name} 为空")
+                if required:
+                    raise FailException(f"工作流{label}校验失败：必填{label} {name} 为空")
                 continue
             expected = VARIABLE_TYPE_MAP.get(
                 str(getattr(variable, "type", "") or ""), str
             )
             if expected is float and isinstance(value, int) and not isinstance(value, bool):
-                continue
-            if expected is int and isinstance(value, bool):
+                pass
+            elif expected is int and isinstance(value, bool):
                 raise FailException(
-                    f"工作流输出校验失败：字段 {name} 期望 int，实际 boolean"
+                    f"工作流{label}校验失败：字段 {name} 期望 int，实际 boolean"
                 )
-            if not isinstance(value, expected):
+            elif not isinstance(value, expected):
                 raise FailException(
-                    f"工作流输出校验失败：字段 {name} 期望 {expected.__name__}，"
+                    f"工作流{label}校验失败：字段 {name} 期望 {expected.__name__}，"
                     f"实际 {type(value).__name__}"
                 )
+            meta = getattr(variable, "meta", None) or {}
+            rules = meta.get("validation") if isinstance(meta, dict) else {}
+            if not isinstance(rules, dict):
+                rules = {}
+            if isinstance(value, str):
+                allow_empty = bool(rules.get("allow_empty", not required))
+                if not allow_empty and not value.strip():
+                    raise FailException(
+                        f"工作流{label}语义校验失败：字段 {name} 不能为空"
+                    )
+            if rules:
+                cls._apply_semantic_rules(name, value, rules, label, required)
+
+    @classmethod
+    def _apply_semantic_rules(
+        cls,
+        name: str,
+        value: Any,
+        rules: dict[str, Any],
+        label: str,
+        required: bool,
+    ) -> None:
+        """业务语义规则（声明在变量 meta.validation 中）。
+
+        支持：allow_empty / min_length / max_length / pattern / enum / min / max /
+        format（date/datetime/email/url/uuid）。规则非法时忽略该条，不影响执行。
+        """
+        prefix = f"工作流{label}语义校验失败：字段 {name}"
+        allowed = rules.get("enum")
+        if isinstance(allowed, list) and allowed and value not in allowed:
+            raise FailException(f"{prefix} 不在允许值 {allowed} 内")
+
+        if isinstance(value, str):
+            allow_empty = bool(rules.get("allow_empty", not required))
+            if not allow_empty and not value.strip():
+                raise FailException(f"{prefix} 不能为空")
+            min_length = rules.get("min_length")
+            if isinstance(min_length, int) and len(value) < min_length:
+                raise FailException(f"{prefix} 长度不能小于 {min_length}")
+            max_length = rules.get("max_length")
+            if isinstance(max_length, int) and len(value) > max_length:
+                raise FailException(f"{prefix} 长度不能超过 {max_length}")
+            pattern = rules.get("pattern")
+            if isinstance(pattern, str) and pattern:
+                try:
+                    if re.search(pattern, value) is None:
+                        raise FailException(f"{prefix} 不匹配格式要求")
+                except re.error:
+                    pass
+            fmt = str(rules.get("format") or "").strip().lower()
+            if fmt:
+                cls._validate_format(name, value, fmt, label)
+
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            minimum = rules.get("min")
+            if isinstance(minimum, (int, float)) and value < minimum:
+                raise FailException(f"{prefix} 不能小于 {minimum}")
+            maximum = rules.get("max")
+            if isinstance(maximum, (int, float)) and value > maximum:
+                raise FailException(f"{prefix} 不能大于 {maximum}")
+
+    @staticmethod
+    def _validate_format(name: str, value: str, fmt: str, label: str) -> None:
+        prefix = f"工作流{label}语义校验失败：字段 {name}"
+        try:
+            if fmt == "date":
+                date.fromisoformat(value)
+            elif fmt == "datetime":
+                datetime.fromisoformat(value)
+            elif fmt == "email":
+                if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", value):
+                    raise ValueError
+            elif fmt == "url":
+                if not re.match(r"^https?://[^\s]+$", value):
+                    raise ValueError
+            elif fmt == "uuid":
+                UUID(value)
+        except (ValueError, TypeError):
+            raise FailException(f"{prefix} 不是合法的 {fmt}")
+
+    @staticmethod
+    def _error_code_for_exception(exc: Exception) -> str:
+        if isinstance(exc, FailException):
+            text = str(exc)
+            if "输出语义校验失败" in text:
+                return "output_semantic_failed"
+            if "输出校验失败" in text:
+                return "output_validation_failed"
+            if "输入语义校验失败" in text:
+                return "input_semantic_failed"
+            if "输入校验失败" in text:
+                return "input_validation_failed"
+        return type(exc).__name__[:64]
 
 
 

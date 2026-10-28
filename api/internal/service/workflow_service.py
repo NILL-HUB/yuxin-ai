@@ -130,7 +130,9 @@ class WorkflowService(BaseService):
         "node_failed",          # 任意节点执行失败
         "sub_workflow_cycle",   # 子流程循环调用
         "sub_workflow_depth",   # 子流程嵌套超限
+        "input_semantic_failed",     # 输入不满足 meta.validation 业务规则
         "output_validation_failed",  # end 节点输出缺失/必填为空/类型不符
+        "output_semantic_failed",    # 输出不满足 meta.validation 业务规则
         "runtime_error",        # 其他运行时异常
     )
 
@@ -153,6 +155,11 @@ class WorkflowService(BaseService):
                                 "type": str(item.get("type") or "string"),
                                 "required": bool(item.get("required")),
                                 "description": str(item.get("description") or ""),
+                                "validation": (
+                                    (item.get("meta") or {}).get("validation") or {}
+                                    if isinstance(item.get("meta"), dict)
+                                    else {}
+                                ),
                             }
                         )
             elif node_type == NodeType.END.value:
@@ -163,6 +170,11 @@ class WorkflowService(BaseService):
                                 "name": str(item.get("name") or ""),
                                 "type": str(item.get("type") or "string"),
                                 "description": str(item.get("description") or ""),
+                                "validation": (
+                                    (item.get("meta") or {}).get("validation") or {}
+                                    if isinstance(item.get("meta"), dict)
+                                    else {}
+                                ),
                             }
                         )
         return {

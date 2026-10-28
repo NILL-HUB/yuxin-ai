@@ -172,3 +172,23 @@
 - 更细的业务字段语义校验（当前已做输出字段存在/必填/类型校验，业务含义校验未做）；
 - 管理端组件页已上线（契约/调用统计/待审批版本）；原工作流编辑器保留用于编排；
 - 30 天决策门：统计被 App/小钰调用的组件数与月调用量，任一为 0 则整体删除。
+
+## 10. 组件契约与业务语义规则（2026-10-28 落地）
+
+工作流组件的变量在 `meta.validation` 中声明业务规则，输入与输出共用同一套校验：
+
+| 规则 | 适用类型 | 说明 |
+|---|---|---|
+| `allow_empty` | string | 是否允许空串；必填字段默认不允许 |
+| `min_length` / `max_length` | string | 长度范围 |
+| `pattern` | string | 正则匹配（非法正则会忽略该条） |
+| `enum` | 任意 | 允许值列表 |
+| `min` / `max` | int / float | 数值范围 |
+| `format` | string | `date` / `datetime` / `email` / `url` / `uuid` |
+
+执行语义：
+
+- 输入在进入图之前校验，违反规则 → `input_semantic_failed`；
+- 输出在 end 节点产出后校验，违反规则 → `output_semantic_failed`；
+- 字段缺失/类型不符 → `input_validation_failed` / `output_validation_failed`；
+- 所有失败都会写入 `workflow_component_call.error_code`，契约接口同步返回 `validation` 规则，管理端可直接看到。
