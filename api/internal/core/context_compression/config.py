@@ -94,3 +94,13 @@ def get_max_items() -> int:
 
 def get_max_log_lines() -> int:
     return _admin_int("max_log_lines") or _env_int(ENV_MAX_LOG_LINES, DEFAULT_MAX_LOG_LINES)
+
+
+def get_microcompact_keep_recent_groups() -> int:
+    """microcompact 保留的最近工具组数（默认 5）。"""
+    return _admin_int("microcompact_keep_recent_groups") or 5
+
+
+def get_microcompact_min_token_savings() -> int:
+    """microcompact 生效的最小节省量（默认 256 token）。"""
+    return _admin_int("microcompact_min_token_savings") or 256

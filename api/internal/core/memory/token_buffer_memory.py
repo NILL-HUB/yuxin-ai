@@ -32,7 +32,7 @@ class TokenBufferMemory:
 
     RECENT_MESSAGE_LIMIT: ClassVar[int] = 20
     DISTANT_SUMMARY_TOKENS: ClassVar[int] = 1000
-    CONTEXT_TOKEN_RATIO: ClassVar[float] = 0.3
+    CONTEXT_TOKEN_RATIO: ClassVar[float] = 0.4
     DEFAULT_MODEL_MAX_TOKENS: ClassVar[int] = 8192
     GUARANTEED_USER_MESSAGE_TAIL: ClassVar[int] = 3
 
@@ -46,26 +46,10 @@ class TokenBufferMemory:
     MAX_HISTORY_IMAGES: ClassVar[int] = 8
 
     def _fallback_token_counter(self, messages: list[AnyMessage]) -> int:
-        try:
-            encoding = tiktoken.get_encoding("cl100k_base")
-            num_tokens = 0
-            for message in messages:
-                num_tokens += 4
-                if isinstance(message.content, str):
-                    num_tokens += len(encoding.encode(message.content))
-                elif isinstance(message.content, list):
-                    for item in message.content:
-                        if isinstance(item, dict) and item.get("type") == "text":
-                            num_tokens += len(encoding.encode(item.get("text", "")))
-            num_tokens += 2
-            return num_tokens
-        except Exception:
-            total_chars = sum(
-                len(msg.content) if isinstance(msg.content, str)
-                else sum(len(item.get("text", "")) for item in msg.content if isinstance(item, dict) and item.get("type") == "text")
-                for msg in messages
-            )
-            return total_chars // 4
+        """统一走 ``token_estimate``：正文 + reasoning + tool call 输入一起估算。"""
+        from internal.core.memory.token_estimate import estimate_messages_tokens
+
+        return estimate_messages_tokens(messages)
 
     def build_context(self, conversation_id, current_query: str, account) -> dict:
         conversation = self._get_conversation(conversation_id)
@@ -88,7 +72,11 @@ class TokenBufferMemory:
                 )
 
         recent_messages = self._trim_recent_messages(recent_messages, recent_budget)
-        distant_summary = self._truncate_text_to_tokens(distant_summary, self.DISTANT_SUMMARY_TOKENS)
+        # 摘要按「旧段 → 新段 → 当前 summary」拼接，超长时必须保留**尾部**
+        # （最新 summary）；旧实现保留头部会把最新上下文丢掉（2026-10-29 修复）。
+        distant_summary = self._truncate_text_to_tokens(
+            distant_summary, self.DISTANT_SUMMARY_TOKENS, keep_tail=True
+        )
 
         combined_token_count = (
             self._count_messages_tokens(recent_messages)
@@ -220,30 +208,46 @@ class TokenBufferMemory:
         ).scalar() or 0
 
     def _get_total_token_budget(self) -> int:
-        """计算上下文裁剪预算：基于模型"输入窗口"（max_input_tokens/context_window）而非输出上限。
+        """计算上下文裁剪预算：基于模型**有效输入窗口**（窗口 - 输出预留）。
 
         读取优先级：
         1. model_instance.metadata["context_window"]（模型池配置注入，来源 max_input_tokens）
         2. model_instance.context_window（实体属性，来源 max_input_tokens）
         3. 辅助 Agent 模型配置
         4. 内置默认值
+
+        预算不再使用固定的 30% 窗口：先扣掉输出预留（最多 21k），再按
+        ``CONTEXT_TOKEN_RATIO``（40%）取历史预算。40% 是 P0 的安全水位；
+        P1 的 ContextOrchestrator 会按层分配完整预算。
         """
         max_tokens = 0
+        max_output = 0
         if self.model_instance is not None:
             instance_metadata = getattr(self.model_instance, "metadata", None) or {}
             if isinstance(instance_metadata, dict):
                 max_tokens = instance_metadata.get("context_window", 0) or 0
+                max_output = instance_metadata.get("max_output_tokens", 0) or 0
             if not max_tokens:
                 max_tokens = getattr(self.model_instance, "context_window", 0) or 0
+            if not max_output:
+                max_output = (
+                    getattr(self.model_instance, "max_output_tokens", 0)
+                    or getattr(self.model_instance, "max_tokens", 0)
+                    or 0
+                )
         if not max_tokens and self.language_model_service is not None:
             try:
                 config = self.language_model_service.get_assistant_agent_model_config()
                 max_tokens = config.get("context_window", 0) or config.get("max_tokens", 0) or 0
+                max_output = max_output or config.get("max_output_tokens", 0) or 0
             except Exception:
                 max_tokens = 0
         if not max_tokens:
             max_tokens = self.DEFAULT_MODEL_MAX_TOKENS
-        return int(max_tokens * self.CONTEXT_TOKEN_RATIO)
+
+        output_reserve = min(max_output, 21000) if max_output else min(21000, max(1024, max_tokens // 4))
+        effective_window = max(max_tokens - output_reserve, max_tokens // 2)
+        return max(int(effective_window * self.CONTEXT_TOKEN_RATIO), 2048)
 
     def _smart_compress(
         self,
@@ -326,13 +330,9 @@ class TokenBufferMemory:
         return protected
 
     def _count_text_tokens(self, text: str) -> int:
-        if not text:
-            return 0
-        try:
-            encoding = tiktoken.get_encoding("cl100k_base")
-            return len(encoding.encode(text))
-        except Exception:
-            return max(len(text) // 4, 0)
+        from internal.core.memory.token_estimate import estimate_text_tokens
+
+        return estimate_text_tokens(text)
 
     def _count_messages_tokens(self, messages: list[AnyMessage]) -> int:
         if not messages:
@@ -342,7 +342,10 @@ class TokenBufferMemory:
         except Exception:
             return 0
 
-    def _truncate_text_to_tokens(self, text: str, max_tokens: int) -> str:
+    def _truncate_text_to_tokens(
+        self, text: str, max_tokens: int, *, keep_tail: bool = False
+    ) -> str:
+        """按 token 截断文本；``keep_tail=True`` 时保留尾部（最新的内容）。"""
         if not text or max_tokens <= 0:
             return ""
         try:
@@ -350,7 +353,10 @@ class TokenBufferMemory:
             tokens = encoding.encode(text)
             if len(tokens) <= max_tokens:
                 return text
-            return encoding.decode(tokens[:max_tokens])
+            kept = tokens[-max_tokens:] if keep_tail else tokens[:max_tokens]
+            return encoding.decode(kept)
         except Exception:
             char_limit = max_tokens * 4
-            return text[:char_limit] if len(text) > char_limit else text
+            if len(text) <= char_limit:
+                return text
+            return text[-char_limit:] if keep_tail else text[:char_limit]

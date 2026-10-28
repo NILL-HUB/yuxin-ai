@@ -300,6 +300,37 @@ class FunctionCallAgent(BaseAgent):
             kept = [rest[-1]]
         return head + kept, True
 
+    @staticmethod
+    def _microcompact_tool_results(messages: list[Any]) -> list[Any]:
+        """清理较早的工具结果；任何异常都原样放行（不阻塞模型请求）。"""
+        try:
+            from internal.core.context_compression import (
+                is_enabled,
+                maybe_clear_old_tool_results,
+            )
+            from internal.core.context_compression.config import (
+                get_microcompact_keep_recent_groups,
+                get_microcompact_min_token_savings,
+            )
+
+            if not is_enabled():
+                return messages
+            result = maybe_clear_old_tool_results(
+                messages,
+                keep_recent_groups=get_microcompact_keep_recent_groups(),
+                min_token_savings=get_microcompact_min_token_savings(),
+            )
+            if result.applied:
+                logger.debug(
+                    "microcompact 清理旧工具结果: cleared=%s saved=%s",
+                    result.cleared_count,
+                    result.tokens_saved,
+                )
+            return result.messages
+        except Exception:
+            logger.debug("microcompact 失败，使用原始消息", exc_info=True)
+            return messages
+
     async def _llm_node(self, state: AgentState) -> AgentState:
         """大语言模型节点（async：LLM 流式调用使用 astream，不阻塞事件循环）"""
         # 1.检测当前Agent迭代次数是否符合需求
@@ -338,6 +369,9 @@ class FunctionCallAgent(BaseAgent):
         # 历史图片裁剪：checkpoint 会把历史轮次的图片块带进本轮，图片数随轮次累积
         # 直到触发上游硬限制（实测 400 Too many images），故按「保留最近」统一裁剪
         llm_messages = prune_message_images(llm_messages)
+        # microcompact：先清理较早的工具结果（保留最近 N 组），再做字符安全阀。
+        # 只改本次请求投影，不改 state / 持久化 transcript。
+        llm_messages = self._microcompact_tool_results(llm_messages)
         # 单次 prompt 字符安全阀：单轮工具循环异常膨胀时兜底（正常轮次不会触发）
         llm_messages, prompt_trimmed = self._bound_prompt_messages(
             llm_messages, max_chars=self._prompt_char_budget()

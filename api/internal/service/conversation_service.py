@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import re
+import tiktoken
 from dataclasses import dataclass
 from threading import RLock
 from typing import Any, ClassVar
@@ -150,6 +151,8 @@ class ConversationService(BaseService):
     _conversation_name_cache: ClassVar[OrderedDict[str, tuple[str, str]]] = OrderedDict()
     SUMMARY_SINGLE_THRESHOLD: ClassVar[int] = 30
     SUMMARY_SEGMENT_SIZE: ClassVar[int] = 20
+    # 摘要硬上限：超过后先做二次压缩，避免单条 summary 无限膨胀把预算吃光。
+    SUMMARY_MAX_TOKENS: ClassVar[int] = 1200
     _conversation_name_cache_limit: ClassVar[int] = 1024
 
     @staticmethod
@@ -670,12 +673,23 @@ class ConversationService(BaseService):
     ):
         conversation = self.get(Conversation, conversation_id)
 
-        new_summary = self.summary(
-            query,
-            answer,
-            conversation.summary,
-            account_id=account_id,
-        )
+        # 摘要失败/为空时**保留旧摘要**：宁可少更新一次，也不能用空串把已有
+        # 上下文抹掉（2026-10-29 修复）。
+        try:
+            new_summary = self.summary(
+                query,
+                answer,
+                conversation.summary,
+                account_id=account_id,
+            )
+        except Exception:
+            logger.warning("会话摘要生成失败，保留旧摘要", exc_info=True)
+            return
+        new_summary = (new_summary or "").strip()
+        if not new_summary:
+            logger.warning("会话摘要为空，保留旧摘要")
+            return
+        new_summary = self._shrink_summary_if_needed(new_summary)
 
         message_count = self._count_conversation_messages(conversation_id)
 
@@ -697,11 +711,77 @@ class ConversationService(BaseService):
         else:
             self.update(conversation, summary=new_summary)
 
+    @classmethod
+    def _shrink_summary_if_needed(cls, summary: str) -> str:
+        """摘要超过硬上限时做二次压缩；失败则按 token 头部截断兜底。"""
+        if cls._count_text_tokens(summary) <= cls.SUMMARY_MAX_TOKENS:
+            return summary
+        try:
+            llm = cls._load_summary_llm()
+            prompt = ChatPromptTemplate.from_template(
+                "请把下面的会话总结压缩到 1000 token 以内，保留用户目标、约束、"
+                "关键事实、已做决策和未解决事项；只输出总结正文。\n\n{summary}"
+            )
+            shrunk = str((prompt | llm | StrOutputParser()).invoke(
+                {"summary": summary}
+            )).strip()
+            if shrunk and cls._count_text_tokens(shrunk) < cls._count_text_tokens(summary):
+                return shrunk
+        except Exception:
+            logger.warning("摘要二次压缩失败，按 token 截断兜底", exc_info=True)
+        try:
+            encoding = tiktoken.get_encoding("cl100k_base")
+            return encoding.decode(encoding.encode(summary)[: cls.SUMMARY_MAX_TOKENS])
+        except Exception:
+            return summary[: cls.SUMMARY_MAX_TOKENS * 3]
+
+    @staticmethod
+    def _count_text_tokens(text: str) -> int:
+        if not text:
+            return 0
+        try:
+            encoding = tiktoken.get_encoding("cl100k_base")
+            return len(encoding.encode(text))
+        except Exception:
+            return max(len(text) // 4, 0)
+
     def _count_conversation_messages(self, conversation_id: UUID) -> int:
-        return self.db.session.query(func.count(Message.id)).filter(
+        """消息数：优先读计数器（长会话 O(1)），未回填时 COUNT 一次并缓存。"""
+        conversation = (
+            self.db.session.query(Conversation)
+            .filter(Conversation.id == conversation_id)
+            .first()
+        )
+        if conversation is not None and int(conversation.message_seq or 0) > 0:
+            return int(conversation.message_seq)
+        count = self.db.session.query(func.count(Message.id)).filter(
             Message.conversation_id == conversation_id,
             Message.is_deleted == False,
         ).scalar() or 0
+        if conversation is not None and count:
+            try:
+                self.update(conversation, message_seq=count)
+            except Exception:
+                logger.debug("回填 message_seq 失败（不影响计数）", exc_info=True)
+        return int(count)
+
+    def bump_message_seq(self, conversation_id: UUID, delta: int = 1) -> None:
+        """消息创建/删除时维护计数器；失败只记日志（读取侧会回退 COUNT）。"""
+        try:
+            with self.db.auto_commit():
+                self.db.session.query(Conversation).filter(
+                    Conversation.id == conversation_id
+                ).update(
+                    {
+                        Conversation.message_seq: func.coalesce(
+                            Conversation.message_seq, 0
+                        )
+                        + delta
+                    },
+                    synchronize_session=False,
+                )
+        except Exception:
+            logger.debug("更新 message_seq 失败（读取侧回退 COUNT）", exc_info=True)
 
     def _generate_conversation_name_and_update(
             self,

@@ -52,6 +52,27 @@ def _redis_connection_args() -> dict[str, Any]:
     }
 
 
+def _checkpoint_ttl_config() -> dict[str, Any] | None:
+    """读取 checkpoint TTL（分钟）；来源 admin context_budget，默认 3 天。
+
+    ``AsyncRedisSaver`` 的 ttl 结构是 ``{"default_ttl": minutes}``；
+    读不到配置时返回默认值，避免无 TTL 导致 Redis 单会话无上限增长。
+    """
+    minutes = 3 * 24 * 60
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        section = GlobalControlConfigService.get_config("context_budget") or {}
+        value = section.get("checkpoint_ttl_minutes")
+        if isinstance(value, (int, float)) and value > 0:
+            minutes = int(value)
+    except Exception:
+        logger.debug("读取 checkpoint TTL 失败，使用默认值", exc_info=True)
+    return {"default_ttl": minutes}
+
+
 if _AsyncRedisSaverBase is not None:
 
     class LoopAwareAsyncRedisSaver(_AsyncRedisSaverBase):  # type: ignore[misc,valid-type]
@@ -69,7 +90,8 @@ if _AsyncRedisSaverBase is not None:
             import redis.asyncio as aioredis
 
             redis_client = aioredis.Redis(**connection_args)
-            super().__init__(redis_client=redis_client)
+            # TTL 是长会话的兜底：没有它，单会话 checkpoint 会永久累积。
+            super().__init__(redis_client=redis_client, ttl=_checkpoint_ttl_config())
             self._bound_loop_id: int | None = None
 
         async def _ensure_loop(self) -> None:
@@ -144,3 +166,55 @@ def get_async_checkpointer() -> Any:
         logger.warning("LangGraph AsyncRedisSaver 初始化失败，checkpoint 持久化未启用", exc_info=True)
         _async_redis_saver = None
     return _async_redis_saver
+
+
+def _run_async_saver_call(coro_factory) -> bool:
+    """在同步上下文执行一次 saver 协程；失败只记日志，不影响主流程。
+
+    仅允许在**没有运行中事件循环**的上下文调用（请求收尾、回收站 purge、
+    Celery 任务）；事件循环内调用会直接跳过，避免 ``asyncio.run`` 嵌套报错。
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        logger.debug("跳过 checkpoint 清理：当前处于事件循环内")
+        return False
+    saver = get_async_checkpointer()
+    if saver is None:
+        return False
+    try:
+        asyncio.run(coro_factory(saver))
+        return True
+    except Exception:
+        logger.warning("checkpoint 清理失败", exc_info=True)
+        return False
+
+
+def prune_thread_checkpoints(thread_id: str, keep_last: int = 50) -> bool:
+    """每个 thread 只保留最近 N 个 checkpoint，避免超长会话线性增长。"""
+    thread_id = str(thread_id or "").strip()
+    if not thread_id or keep_last <= 0:
+        return False
+
+    async def _prune(saver: Any) -> None:
+        await saver.asetup()
+        await saver.aprune(
+            [thread_id], strategy="keep_latest", keep_last=keep_last
+        )
+
+    return _run_async_saver_call(_prune)
+
+
+def delete_thread_checkpoints(thread_id: str) -> bool:
+    """物理删除一个 thread 的全部 checkpoint（会话彻底销毁时调用）。"""
+    thread_id = str(thread_id or "").strip()
+    if not thread_id:
+        return False
+
+    async def _delete(saver: Any) -> None:
+        await saver.asetup()
+        await saver.adelete_thread(thread_id)
+
+    return _run_async_saver_call(_delete)

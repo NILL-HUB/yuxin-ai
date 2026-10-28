@@ -47,6 +47,9 @@ class Conversation(Base):
     summary = Column(Text, nullable=False, server_default=text("''::text"))  # 会话摘要/长期记忆
     distant_summaries = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 远期分段摘要列表
     last_summarized_message_index = Column(Integer, nullable=False, server_default=text("0"))  # 最后已摘要的消息序号
+    # 消息计数缓存：长会话每轮 COUNT(*) 会随消息数线性变慢，改用计数器；
+    # 未接入自增的入口在读取时回退 COUNT 并回填（仅缓存，不是数据源）。
+    message_seq = Column(Integer, nullable=False, server_default=text("0"))
     is_pinned = Column(Boolean, nullable=False, server_default=text("false"))  # 是否置顶
     is_deleted = Column(Boolean, nullable=False, server_default=text("false"))  # 是否删除
     invoke_from = Column(String(255), nullable=False, server_default=text("''::character varying"))  # 调用来源

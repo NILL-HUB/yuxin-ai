@@ -2802,6 +2802,11 @@ class AssistantAgentService(BaseService):
         if not (checkpoint_thread_id or "").strip() and _is_checkpoint_by_conversation_enabled():
             checkpoint_thread_id = f"conv:{conversation.id}"
 
+        # checkpoint 只保留最近 N 个：长会话每轮都会新增若干快照，不裁剪会让
+        # Redis 单会话线性增长（TTL 只是兜底，不能阻止当天内爆量）。
+        if checkpoint_thread_id:
+            self._prune_checkpoint_thread(checkpoint_thread_id)
+
         # 2.2 记忆召回早启动（不阻塞）：深检实测中位 0.48s、偶发数秒抖动，若等到
         #     「要注入」的那一刻才发起，抖动会变成用户等待（超预算还只能空手而归）。
         #     这里先启动，在下方注入点再 result()——中间的指挥官 LLM 决策/工具装配
@@ -2857,6 +2862,11 @@ class AssistantAgentService(BaseService):
             image_urls=req.image_urls.data,
             status=MessageStatus.NORMAL.value,
         )
+        # 计数器自增（长会话 COUNT(*) 的替代）；失败由读取侧回退 COUNT。
+        try:
+            self.conversation_service.bump_message_seq(conversation.id)
+        except Exception:
+            logger.debug("message_seq 自增失败（读取侧回退 COUNT）", exc_info=True)
         # B-7 单槽撤销：用户发出新指令即覆盖上一步可撤销动作。
         try:
             from internal.service.agent_undo_service import AgentUndoService
@@ -3792,6 +3802,16 @@ class AssistantAgentService(BaseService):
             redis.delete(f"{CONVERSATION_RUNNING_KEY_PREFIX}{conversation_id}")
         except Exception:
             logger.warning("清除会话执行标记失败（靠 TTL 兜底）", exc_info=True)
+
+    @staticmethod
+    def _prune_checkpoint_thread(thread_id: str) -> None:
+        """把单会话 checkpoint 裁剪到最近 N 个；失败不影响本轮对话。"""
+        try:
+            from internal.core.agent.checkpointer import prune_thread_checkpoints
+
+            prune_thread_checkpoints(thread_id, keep_last=50)
+        except Exception:
+            logger.debug("裁剪 checkpoint 失败（不影响对话）", exc_info=True)
 
     def _terminate_agent_if_running(self, message_id: UUID, account_id: UUID) -> None:
         """SSE 客户端断开或正常结束时终止后台 agent 线程。

@@ -110,6 +110,7 @@ TASK_MODULES = [
     "internal.task.bailian_video_tasks",
     "internal.task.talking_video_tasks",
     "internal.task.routing_log_tasks",
+    "internal.task.data_retention_tasks",
 ]
 
 
@@ -134,6 +135,7 @@ import internal.task.video_edit_tasks as _task_video_edit  # noqa: F401,E402
 import internal.task.media_fetch_tasks as _task_media_fetch  # noqa: F401,E402
 import internal.task.bailian_video_tasks as _task_bailian_video  # noqa: F401,E402
 import internal.task.routing_log_tasks as _task_routing_log  # noqa: F401,E402
+import internal.task.data_retention_tasks as _task_data_retention  # noqa: F401,E402
 
 # 补充记忆系统定时任务（每日巩固/权重扫描/技能治理/统计合并），与 Config 内置 4 项合并
 from celery.schedules import crontab  # noqa: E402
@@ -187,6 +189,11 @@ beat_schedule.update(
         "routing-log-retention": {
             "task": "internal.task.routing_log_tasks.cleanup_expired_routing_logs",
             "schedule": crontab(hour=4, minute=30),  # 每日 04:30 清理过期路由日志
+            "args": [],
+        },
+        "agent-thought-retention": {
+            "task": "internal.task.data_retention_tasks.cleanup_expired_agent_thoughts",
+            "schedule": crontab(hour=4, minute=40),  # 每日 04:40 瘦身/删除过期思考快照
             "args": [],
         },
     }

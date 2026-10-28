@@ -112,6 +112,27 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "account_cap_max_bytes": 20 * 1024 ** 3,
         "account_cap_min_bytes": 1 * 1024 ** 3,
     },
+    # 会话上下文治理（2026-10-29）：预算比例、压缩阈值、checkpoint TTL 与
+    # 请求级数据保留。所有项都是运行时读取，禁止再散落 env。
+    "context_budget": {
+        "enabled": True,
+        "system_ratio": 10,
+        "task_state_ratio": 6,
+        "persona_ratio": 8,
+        "summary_ratio": 14,
+        "recent_ratio": 42,
+        "tools_ratio": 12,
+        "headroom_ratio": 8,
+        "compact_buffer_tokens": 13000,
+        "microcompact_keep_recent_groups": 5,
+        "microcompact_min_token_savings": 256,
+        "prompt_safety_ratio": 60,
+        "checkpoint_ttl_minutes": 4320,
+        "checkpoint_keep_last": 50,
+        # 请求级数据保留：思考步骤全文（prompt 快照）先瘦身，再按天删除。
+        "agent_thought_prompt_days": 7,
+        "agent_thought_days": 90,
+    },
 }
 
 # 各 section 字段类型约束（admin 更新时校验）
@@ -149,6 +170,24 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "tool_selector": {
         "vector_recall_enabled": bool,
         "vector_top_k": int,
+    },
+    "context_budget": {
+        "enabled": bool,
+        "system_ratio": int,
+        "task_state_ratio": int,
+        "persona_ratio": int,
+        "summary_ratio": int,
+        "recent_ratio": int,
+        "tools_ratio": int,
+        "headroom_ratio": int,
+        "compact_buffer_tokens": int,
+        "microcompact_keep_recent_groups": int,
+        "microcompact_min_token_savings": int,
+        "prompt_safety_ratio": int,
+        "checkpoint_ttl_minutes": int,
+        "checkpoint_keep_last": int,
+        "agent_thought_prompt_days": int,
+        "agent_thought_days": int,
     },
     "model_routing": {
         "assistant_fallback_tier": str,
@@ -236,6 +275,7 @@ class GlobalControlConfigService:
     _SECTION_CACHE_TTL = 30.0
     _context_compression_cache: dict = {}
     _tool_selector_cache: dict = {}
+    _context_budget_cache: dict = {}
 
     @classmethod
     def _get_section_cached(cls, section: str, cache: dict) -> dict | None:
@@ -268,6 +308,15 @@ class GlobalControlConfigService:
         返回 None 表示 DB 不可用/读取失败——调用方按「向量召回不可用」fail-open。
         """
         return cls._get_section_cached("tool_selector", cls._tool_selector_cache)
+
+    @classmethod
+    def get_context_budget(cls) -> dict:
+        """读取 context_budget 板块（30s 缓存；DB 不可用时回内置默认）。"""
+        value = cls._get_section_cached("context_budget", cls._context_budget_cache)
+        merged = dict(DEFAULT_CONFIGS["context_budget"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
 
     # 路由日志治理（30s 进程内缓存，与上同模式）
     _routing_log_cache: dict = {}
@@ -327,6 +376,10 @@ class GlobalControlConfigService:
     @classmethod
     def _invalidate_tool_selector_cache(cls) -> None:
         cls._tool_selector_cache.clear()
+
+    @classmethod
+    def _invalidate_context_budget_cache(cls) -> None:
+        cls._context_budget_cache.clear()
 
     @classmethod
     def _invalidate_model_routing_cache(cls) -> None:
@@ -422,6 +475,8 @@ class GlobalControlConfigService:
             self._invalidate_model_routing_cache()
         if section == "recycle_bin":
             self._invalidate_recycle_bin_cache()
+        if section == "context_budget":
+            self._invalidate_context_budget_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 

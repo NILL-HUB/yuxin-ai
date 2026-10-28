@@ -1151,6 +1151,14 @@ def purge_conversation(snapshot: dict[str, Any]) -> None:
         Conversation.id == conversation_id,
     ).delete(synchronize_session=False)
 
+    # 会话彻底销毁时同步清理 Redis checkpoint，避免孤儿 thread 永久占内存。
+    try:
+        from internal.core.agent.checkpointer import delete_thread_checkpoints
+
+        delete_thread_checkpoints(f"conv:{conversation_id}")
+    except Exception:
+        logger.debug("清理会话 checkpoint 失败（靠 TTL 兜底）", exc_info=True)
+
 
 # ---------------------------------------------------------------------------
 # memory：个人记忆（软删除模式，存于 Neo4j + pgvector user_memory 表）

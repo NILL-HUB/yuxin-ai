@@ -576,16 +576,36 @@ class DirectAnswerExecutor:
             # 工具调用循环：首轮可出工具（知识库检索等），执行后带结果再请求，
             # 最多 MAX_TOOL_ROUNDS 轮工具执行，随后回合强制只出最终答案
             for round_index in range(self.MAX_TOOL_ROUNDS + 1):
+                # microcompact：只改本次请求投影，保留完整 messages 供后续工具/落库。
+                request_messages = messages
+                try:
+                    from internal.core.context_compression import (
+                        is_enabled,
+                        maybe_clear_old_tool_results_dict,
+                    )
+                    from internal.core.context_compression.config import (
+                        get_microcompact_keep_recent_groups,
+                        get_microcompact_min_token_savings,
+                    )
+
+                    if is_enabled():
+                        request_messages = maybe_clear_old_tool_results_dict(
+                            messages,
+                            keep_recent_groups=get_microcompact_keep_recent_groups(),
+                            min_token_savings=get_microcompact_min_token_savings(),
+                        )
+                except Exception:
+                    request_messages = messages
                 if native_client is not None:
                     tool_calls, round_usage = yield from self._stream_round(
-                        reasoning_llm, native_client, model_name, messages, tool_schemas,
+                        reasoning_llm, native_client, model_name, request_messages, tool_schemas,
                         answer_parts, reasoning_parts, _stream_started_at,
                         message_id, conversation_id,
                     )
                 else:
                     # 无原生 client 时回退 langchain stream（无法获得推理过程）
                     tool_calls, round_usage = yield from self._stream_round_langchain(
-                        reasoning_llm, messages, tool_schemas,
+                        reasoning_llm, request_messages, tool_schemas,
                         answer_parts, reasoning_parts, _stream_started_at,
                         message_id, conversation_id,
                     )

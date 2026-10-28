@@ -17,14 +17,21 @@ from .compressor import (
     is_enabled,
     reset_compression_stats,
 )
+from .microcompact import (
+    MicrocompactResult,
+    maybe_clear_old_tool_results,
+    maybe_clear_old_tool_results_dict,
+)
 
 __all__ = [
     "CompressionResult",
+    "MicrocompactResult",
     "compress_content",
     "compress_dict_messages",
     "compress_langchain_tool_messages",
     "get_compression_stats",
     "is_available",
     "is_enabled",
+    "maybe_clear_old_tool_results",
     "reset_compression_stats",
 ]

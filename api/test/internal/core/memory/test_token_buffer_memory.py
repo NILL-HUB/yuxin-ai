@@ -154,6 +154,16 @@ def test_get_distant_summary_should_combine_segments_when_exceeding_recent_limit
     assert "最新摘要" in result
 
 
+def _expected_budget(context_window: int, max_output: int = 0) -> int:
+    reserve = (
+        min(max_output, 21000)
+        if max_output
+        else min(21000, max(1024, context_window // 4))
+    )
+    effective = max(context_window - reserve, context_window // 2)
+    return max(int(effective * TokenBufferMemory.CONTEXT_TOKEN_RATIO), 2048)
+
+
 def test_get_total_token_budget_falls_back_to_default_without_context_window():
     memory = TokenBufferMemory(
         db=SimpleNamespace(),
@@ -161,8 +171,8 @@ def test_get_total_token_budget_falls_back_to_default_without_context_window():
         model_instance=SimpleNamespace(),
     )
 
-    assert memory._get_total_token_budget() == int(
-        TokenBufferMemory.DEFAULT_MODEL_MAX_TOKENS * TokenBufferMemory.CONTEXT_TOKEN_RATIO
+    assert memory._get_total_token_budget() == _expected_budget(
+        TokenBufferMemory.DEFAULT_MODEL_MAX_TOKENS
     )
 
 
@@ -173,7 +183,7 @@ def test_get_total_token_budget_should_prefer_context_window_from_metadata():
         model_instance=SimpleNamespace(metadata={"context_window": 100000}),
     )
 
-    assert memory._get_total_token_budget() == int(100000 * TokenBufferMemory.CONTEXT_TOKEN_RATIO)
+    assert memory._get_total_token_budget() == _expected_budget(100000)
 
 
 def test_get_total_token_budget_should_prefer_context_window_attribute():
@@ -183,7 +193,7 @@ def test_get_total_token_budget_should_prefer_context_window_attribute():
         model_instance=SimpleNamespace(context_window=60000),
     )
 
-    assert memory._get_total_token_budget() == int(60000 * TokenBufferMemory.CONTEXT_TOKEN_RATIO)
+    assert memory._get_total_token_budget() == _expected_budget(60000)
 
 
 def test_get_total_token_budget_should_fallback_to_default_when_model_max_tokens_missing():
@@ -194,8 +204,8 @@ def test_get_total_token_budget_should_fallback_to_default_when_model_max_tokens
         language_model_service=None,
     )
 
-    assert memory._get_total_token_budget() == int(
-        TokenBufferMemory.DEFAULT_MODEL_MAX_TOKENS * TokenBufferMemory.CONTEXT_TOKEN_RATIO
+    assert memory._get_total_token_budget() == _expected_budget(
+        TokenBufferMemory.DEFAULT_MODEL_MAX_TOKENS
     )
 
 
@@ -212,7 +222,7 @@ def test_build_context_should_allocate_recent_budget_as_remaining(monkeypatch):
     total_budget = memory._get_total_token_budget()
     context = memory.build_context(uuid4(), "query", SimpleNamespace(id=uuid4()))
 
-    assert total_budget == int(10000 * 0.3)
+    assert total_budget == _expected_budget(10000)
     assert context["combined_token_count"] == 0
     assert context["recent_messages"] == []
     assert context["distant_summary"] == ""
