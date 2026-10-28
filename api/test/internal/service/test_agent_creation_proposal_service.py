@@ -305,49 +305,6 @@ def test_propose_agent_creation_tool_submits_proposal(monkeypatch):
     assert captured["draft_config"]["name"] == "报表助手"
 
 
-# ── 失败聚类自动提案 ─────────────────────────────────────────────
-
-
-def test_propose_from_failure_clusters_creates_proposal():
-    row = SimpleNamespace(task_signature="导出销售报表", cnt=4, category="data")
-    service = _service([
-        _QueryStub(rows=[row]),   # 聚类查询
-        _QueryStub(first=None),   # 同需求 pending 检查
-        _QueryStub(first=None),   # create_proposal 去重
-        _QueryStub(rows=[]),      # 相似 Agent 检索
-    ])
-
-    result = service.propose_from_failure_clusters(account_id=str(uuid4()))
-
-    assert result == {"clusters": 1, "proposals": 1}
-    created = [item for item in service.db.session.added if isinstance(item, AgentCreationProposal)]
-    assert len(created) == 1
-    assert "导出销售报表" in created[0].requirement
-    assert created[0].draft_config["agent_metadata"]["capabilities"] == ["data"]
-
-
-def test_propose_from_failure_clusters_skips_existing_pending():
-    row = SimpleNamespace(task_signature="导出销售报表", cnt=4, category="data")
-    service = _service([
-        _QueryStub(rows=[row]),
-        _QueryStub(first=object()),  # 已有 pending 提案
-    ])
-
-    result = service.propose_from_failure_clusters(account_id=str(uuid4()))
-
-    assert result == {"clusters": 1, "proposals": 0}
-    assert service.db.session.added == []
-
-
-def test_propose_from_failure_clusters_returns_zero_without_rows():
-    service = _service([_QueryStub(rows=[])])
-
-    assert service.propose_from_failure_clusters(account_id=str(uuid4())) == {
-        "clusters": 0,
-        "proposals": 0,
-    }
-
-
 # ── 权限映射 ─────────────────────────────────────────────────────
 
 

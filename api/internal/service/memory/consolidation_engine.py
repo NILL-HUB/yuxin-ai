@@ -379,31 +379,32 @@ class ConsolidationEngine:
         }
 
     def _phase_agent_gap_proposal(self, owner_key: str) -> dict:
-        """失败聚类 → Agent 创建提案（离线，不直接创建）。
+        """重复任务 → 垂直 App 提案 / 已有 App 持续进化（离线，不直接建）。
 
-        同类任务反复失败（默认 ≥3 次）时写一条提案，交给管理员审批；
-        同需求 pending 去重，每轮最多 3 条。失败静默降级。
+        与旧版「失败聚类→薄提案」的区别：现在由 `AgentEvolutionService` 统一处理
+        成功与失败两类重复任务，生成**完整**草稿（提示词/工具/知识库/模型/画像），
+        拼不齐时不建空壳；已有进化管理的 App 按新样本持续优化（质量门禁）。
+        失败静默降级，不影响巩固主流程。
         """
-        empty = {"clusters": 0, "proposals": 0}
+        empty = {"clusters": 0, "proposals": 0, "evolved": 0}
         owner = MemoryOwnerKey.parse(owner_key)
         if owner.owner_account_id is None:
             return empty
 
         from app.http.app import injector
-        from internal.service.agent_creation_proposal_service import (
-            AgentCreationProposalService,
-        )
+        from internal.service.agent_evolution_service import AgentEvolutionService
 
         try:
-            result = injector.get(AgentCreationProposalService).propose_from_failure_clusters(
-                account_id=str(owner.owner_account_id)
+            result = injector.get(AgentEvolutionService).run_for_account(
+                str(owner.owner_account_id)
             )
         except Exception:
-            logger.warning("agent_gap_proposal 降级", exc_info=True)
+            logger.warning("agent_evolution 降级", exc_info=True)
             return empty
         return {
             "clusters": int(result.get("clusters", 0) or 0),
             "proposals": int(result.get("proposals", 0) or 0),
+            "evolved": int(result.get("evolved", 0) or 0),
         }
 
     def _phase_behavior_digest(self, owner_key: str) -> dict:

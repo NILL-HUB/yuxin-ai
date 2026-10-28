@@ -74,6 +74,17 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,
     },
     {
+        # 垂直 Agent 自进化：从重复任务生成完整应用草稿（提示词/工具/知识库/画像）。
+        # 平台侧成本，不计费；未绑定模型时使用确定性兜底草稿。
+        "feature_key": "agent_evolution",
+        "feature_name": "垂直 Agent 自进化",
+        "feature_category": "chat",
+        "feature_description": "识别用户重复任务并生成/优化垂直应用配置（平台成本，不计费）",
+        "model_type": "chat",
+        "fallback_tier": "2",
+        "billable": False,
+    },
+    {
         "feature_key": "conductor",
         "feature_name": "指挥官决策",
         "feature_category": "routing",

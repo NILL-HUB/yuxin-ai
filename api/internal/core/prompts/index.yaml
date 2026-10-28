@@ -21,3 +21,7 @@
 - key: action_content_review_prompt
   category: action_review
   file: action_review/content_review.yaml
+
+- key: vertical_agent_draft_prompt
+  category: agent_evolution
+  file: agent_evolution/vertical_agent_draft.yaml

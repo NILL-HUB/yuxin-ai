@@ -475,19 +475,34 @@ class AppService(BaseService):
         if str(app.status or "") != AppStatus.PUBLISHED.value:
             raise FailException("只有已发布的平台 Agent 支持进化")
 
+        # 可进化字段 = App 编辑器的可配置面（workflow_id 除外：它会改变应用类型，
+        # 必须人工决策）。所有字段仍走 _validate_draft_app_config 校验。
         allowed = {
             "preset_prompt",
             "model_config",
+            "dialog_round",
             "tools",
-            "knowledge_base_ids",
+            "mcp_bindings",
+            "mcp_tool_snapshots",
+            "skills",
+            "agent_bindings",
             "workflows",
+            "knowledge_base_ids",
+            "embedding_model_id",
+            "retrieval_config",
+            "long_term_memory",
+            "opening_statement",
+            "opening_questions",
+            "speech_to_text",
+            "text_to_speech",
+            "suggested_after_answer",
+            "review_config",
             "agent_metadata",
         }
         merged = {key: value for key, value in (patch or {}).items() if key in allowed}
         if not merged:
             raise ValidateErrorException(
-                "没有可更新的字段（仅支持 preset_prompt/model_config/tools/"
-                "knowledge_base_ids/workflows/agent_metadata）"
+                "没有可更新的字段（仅支持 App 可配置项，workflow_id 除外）"
             )
 
         health = None
@@ -514,9 +529,23 @@ class AppService(BaseService):
             for key in (
                 "preset_prompt",
                 "model_config",
+                "dialog_round",
                 "tools",
-                "knowledge_base_ids",
+                "mcp_bindings",
+                "mcp_tool_snapshots",
+                "skills",
+                "agent_bindings",
                 "workflows",
+                "knowledge_base_ids",
+                "embedding_model_id",
+                "retrieval_config",
+                "long_term_memory",
+                "opening_statement",
+                "opening_questions",
+                "speech_to_text",
+                "text_to_speech",
+                "suggested_after_answer",
+                "review_config",
             )
             if key in merged
         }

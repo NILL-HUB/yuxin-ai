@@ -114,6 +114,7 @@ def test_phase2_default_agent_metadata_should_include_routing_fields():
         "latency_p95": 0,
         "max_context_tokens": 0,
         "enabled": True,
+        "evolution_managed": False,
     }
 
 

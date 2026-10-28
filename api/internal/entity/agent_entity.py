@@ -52,6 +52,8 @@ DEFAULT_AGENT_METADATA = {
     "latency_p95": 0,
     "max_context_tokens": 0,
     "enabled": True,
+    # 是否由指挥官自进化创建/维护（仅平台 App 使用；用户不可见）
+    "evolution_managed": False,
 }
 
 
@@ -106,6 +108,9 @@ def normalize_agent_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
         normalized.get("max_context_tokens"), 0, minimum=0
     )
     normalized["enabled"] = _normalize_bool(normalized.get("enabled"), True)
+    normalized["evolution_managed"] = _normalize_bool(
+        normalized.get("evolution_managed"), False
+    )
     return normalized
 
 

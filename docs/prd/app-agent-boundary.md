@@ -153,9 +153,11 @@
 
 | 能力 | 入口 | 行为 |
 |---|---|---|
-| 失败聚类 → 创建提案 | 巩固阶段 `_phase_agent_gap_proposal` → `propose_from_failure_clusters` | 同类任务签名 30 天内失败 ≥3 次 → 写 `AgentCreationProposal`（pending，去重，每轮 ≤3 条） |
-| 提案审批 → 建 App | `AgentCreationProposalService.approve` | 管理员批准后创建并发布平台 App（`created_by_admin=审批人`） |
-| 存量 App 免审批进化 | `AppService.evolve_platform_agent` | 仅平台级已发布 App；字段白名单；质量门禁不过不发布；每次发布生成新版本可回滚 |
+| 重复任务检测 | 巩固阶段 `_phase_agent_gap_proposal` → `AgentEvolutionService.mine_repeated_tasks` | 按 `task_signature` 聚类 ≥3 次；过滤问候/空分类闲聊；同时覆盖成功与失败任务 |
+| 完整草稿生成 | `AgentEvolutionService.build_draft` | LLM（`agent_evolution` 功能键 + `vertical_agent_draft_prompt`）生成提示词/工具/知识库/画像；模型不可用时用确定性兜底（模板提示词 + 关键词命中工具）。草稿不完整则不建 App |
+| 去重与状态 | `agent_evolution_state` | 同一签名唯一；相似度 ≥0.9 视为重复不建新 App；提案批准后自动回填 app_id |
+| 提案审批 → 建 App | `AgentCreationProposalService.approve` | 管理员批准后创建并发布平台 App（`created_by_admin=审批人`），画像含 `evolution_managed=true` |
+| 存量 App 持续进化 | `AgentEvolutionService._evolve_existing` → `AppService.evolve_platform_agent` | 只进化 `evolution_managed` 的平台 App；样本比上次多 ≥3 且距上次 ≥3 天才触发；补丁覆盖 App 全部可配置面（workflow_id 除外）；质量门禁 + 版本回滚 |
 | 质量信号 | `QualityInsightService`（task_episodes / feedback / agent_health） | 提供失败归因、健康度与看板 |
 
 ### 9.3 融合原则
@@ -180,9 +182,23 @@
   → 观测（健康度/使用率/反馈）→ 保留 / 回滚 / 下架
 ```
 
-### 9.5 当前缺口（按优先级）
+### 9.5 当前状态与剩余缺口
 
-1. **提案太薄**：`propose_from_failure_clusters` 只写 name/description/`capabilities`，没有 prompt/tools/知识库/工作流 → 批准后就是空壳（「周报摘要助手」即此类）。应改为从工具池/工作流/知识库装配完整草稿，或降级为“能力缺口”记录。
-2. **相似度未分流**：`similar_agents` 只作为提示，不改变“新建”动作；应按阈值自动转为 patch 提案。
-3. **缺发布后闭环**：`agent_health` 已有，但没有“无使用/质量下降 → 自动回滚或下架”的策略与任务。
-4. **画像必填未强校验**：审批时未验证 `agent_metadata.capabilities/task_types`，导致可发布但不可路由。
+已落地（2026-10-28）：
+1. ✅ 草稿完整化：不再写薄提案；无有效提示词或配置拼不齐时只记状态、不建 App；
+2. ✅ 去重与状态：签名唯一 + 相似度阈值跳过重复建设，审批通过自动回填 app_id；
+3. ✅ 持续进化：样本积累后自动补提示词/工具/知识库/模型/画像，质量门禁拦截退化，版本可回滚；
+4. ✅ 身份统一：进化审计的 actor 使用「小钰」身份锚点 App id（见 §10）。
+
+剩余缺口：
+1. **审批落库字段仍偏窄**：`create_and_publish_platform_agent` 只接收提示词/工具/知识库/工作流/模型/画像，`skills / mcp_bindings / agent_bindings / retrieval_config` 等尚未随提案落库（进化补丁已支持，需补创建链路）；
+2. **发布后闭环未自动退役**：有健康度但没有「长期无调用/质量下降 → 自动回滚或下架」策略；
+3. **进化可观测性**：管理端还没有“自动沉淀/最近进化”视图与指标（调用量、成功率、版本 diff）；
+4. **成本控制**：每次草稿生成调用一次 LLM，尚未按账户/天限额，也没有命中率统计。
+
+## 10. 身份边界：小钰 = 指挥官 = 全局调度者
+
+- **小钰是产品人格与调度主体**：她直接面对用户，既能自己回答，也能调用工具、调用已发布应用（子应用）、派发子代理。系统内部把这一层叫 Conductor / 指挥官，但对外始终是「小钰」。
+- **`app` 表里名为「小钰」的记录只是身份锚点**（`assistant_agent_resolver` 按名称解析，给会话/定时任务提供 `app_id` 归属），**不是“小钰这个 App”**；它不在 Agent 池里，也不是可路由的垂直能力。
+- **边界表述**：小钰（调度者）→ 调用工具 / 调用 App（垂直能力）/ 派发子代理；App 和工具都是被调用方，不是小钰本身。
+- 代码对应：小钰的运行时由 `AssistantAgentService` 组装（模型走公共 AI 配置 `assistant_agent`，工具动态挂载），不读取锚点 App 的 AppConfig；锚点 App 为空是有意为之。
