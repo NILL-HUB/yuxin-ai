@@ -10,7 +10,8 @@ from sqlalchemy import (
     Float,
     text,
     PrimaryKeyConstraint, func,
-    Index
+    Index,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
@@ -39,17 +40,26 @@ class Conversation(Base):
             "invoke_from",
             "schedule_task_id",
         ),
+        Index("conversation_parent_conversation_idx", "parent_conversation_id"),
+        Index("conversation_root_conversation_idx", "root_conversation_id"),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
     app_id = Column(UUID, nullable=False)  # 关联应用id
     name = Column(String(255), nullable=False, server_default=text("''::character varying"))  # 会话名称
-    summary = Column(Text, nullable=False, server_default=text("''::text"))  # 会话摘要/长期记忆
-    distant_summaries = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 远期分段摘要列表
-    last_summarized_message_index = Column(Integer, nullable=False, server_default=text("0"))  # 最后已摘要的消息序号
     # 消息计数缓存：长会话每轮 COUNT(*) 会随消息数线性变慢，改用计数器；
     # 未接入自增的入口在读取时回退 COUNT 并回填（仅缓存，不是数据源）。
     message_seq = Column(Integer, nullable=False, server_default=text("0"))
+    # 嵌套任务会话（默认单会话）：root 为 NULL；子会话指回父/根，深度上限 2。
+    parent_conversation_id = Column(UUID, nullable=True)
+    root_conversation_id = Column(UUID, nullable=True)
+    session_kind = Column(
+        String(32), nullable=False, server_default=text("'chat'")
+    )  # chat / sub_agent / background
+    depth = Column(Integer, nullable=False, server_default=text("0"))
+    # 会话级事实台账：用户明确说过的姓名、偏好、约束、ID、路径、决策；
+    # 每轮完整注入，不参与摘要压缩（硬上限由 SegmentService 控制）。
+    fact_ledger = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     is_pinned = Column(Boolean, nullable=False, server_default=text("false"))  # 是否置顶
     is_deleted = Column(Boolean, nullable=False, server_default=text("false"))  # 是否删除
     invoke_from = Column(String(255), nullable=False, server_default=text("''::character varying"))  # 调用来源
@@ -236,3 +246,64 @@ class MessageAgentThought(Base):
         default=_utcnow_naive,
     )  # 更新时间
     created_at = Column(DateTime, nullable=False, server_default=text('CURRENT_TIMESTAMP(0)'))  # 创建时间
+
+
+class ConversationSegment(Base):
+    """会话上下文分段（持久化边界 + 章摘要 + 本段事实）。"""
+
+    __tablename__ = "conversation_segment"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="pk_conversation_segment_id"),
+        UniqueConstraint(
+            "conversation_id", "seq", name="uq_conversation_segment_conversation_seq"
+        ),
+        Index("conversation_segment_conversation_idx", "conversation_id", "seq"),
+    )
+
+    id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
+    conversation_id = Column(UUID, nullable=False)
+    seq = Column(Integer, nullable=False)
+    start_message_id = Column(UUID, nullable=True)
+    end_message_id = Column(UUID, nullable=False)
+    summary = Column(Text, nullable=False, server_default=text("''::text"))
+    facts = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    token_count = Column(Integer, nullable=False, server_default=text("0"))
+    # pressure / manual / topic_switch / model_downshift / migration
+    trigger = Column(String(32), nullable=False, server_default=text("''"))
+    created_at = Column(
+        DateTime, nullable=False, server_default=text('CURRENT_TIMESTAMP(0)')
+    )
+
+
+class TaskSession(Base):
+    """子任务持久投影；执行态权威仍是 SubtaskRegistry（Redis）。"""
+
+    __tablename__ = "task_session"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="pk_task_session_id"),
+        UniqueConstraint(
+            "root_conversation_id",
+            "parent_message_id",
+            "task_id",
+            name="uq_task_session_root_message_task",
+        ),
+        Index("task_session_root_message_idx", "root_conversation_id", "parent_message_id"),
+    )
+
+    id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
+    root_conversation_id = Column(UUID, nullable=False)
+    parent_message_id = Column(UUID, nullable=False)
+    task_id = Column(String(64), nullable=False)
+    agent_id = Column(String(64), nullable=True)
+    agent_name = Column(String(128), nullable=True)
+    status = Column(String(16), nullable=False, server_default=text("'pending'"))
+    summary = Column(Text, nullable=False, server_default=text("''::text"))
+    result_payload = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    child_conversation_id = Column(UUID, nullable=True)
+    depth = Column(Integer, nullable=False, server_default=text("1"))
+    tokens = Column(Integer, nullable=False, server_default=text("0"))
+    cost = Column(Numeric(12, 7), nullable=False, server_default=text("0"))
+    created_at = Column(
+        DateTime, nullable=False, server_default=text('CURRENT_TIMESTAMP(0)')
+    )
+    ended_at = Column(DateTime, nullable=True)

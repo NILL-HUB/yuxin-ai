@@ -64,7 +64,14 @@ class AppDebugService(BaseService):
         if draft_app_config["long_term_memory"]["enable"] is False:
             raise FailException("该应用并未开启长期记忆，无法获取")
 
-        return app.debug_conversation.summary
+        return self._debug_summary(app.debug_conversation_id)
+
+    def _debug_summary(self, conversation_id) -> str:
+        if not conversation_id:
+            return ""
+        from internal.service.context_segment_service import ContextSegmentService
+
+        return ContextSegmentService(db=self.db).latest_summary(conversation_id)
 
     def update_debug_conversation_summary(self, app_id: UUID, summary: str, account: Account) -> Conversation:
         """根据传递的应用id+总结更新指定应用的调试长期记忆"""
@@ -76,9 +83,14 @@ class AppDebugService(BaseService):
         if draft_app_config["long_term_memory"]["enable"] is False:
             raise FailException("该应用并未开启长期记忆，无法获取")
 
-        # 3.更新应用长期记忆
+        # 3.写入一条 manual 分段（摘要与边界绑定，不再直接改会话字段）
         debug_conversation = app.debug_conversation
-        self.update(debug_conversation, summary=summary)
+        if debug_conversation is not None:
+            from internal.service.context_segment_service import ContextSegmentService
+
+            ContextSegmentService(db=self.db).set_manual_summary(
+                debug_conversation.id, summary
+            )
 
         return debug_conversation
 
@@ -388,7 +400,7 @@ class AppDebugService(BaseService):
                     llm=llm,
                     history=history,
                     query=req.query.data,
-                    long_term_memory=debug_conversation.summary,
+                    long_term_memory=self._debug_summary(debug_conversation.id),
                     user_memory=user_memory_text,
                     subtask_registry=self.subtask_registry_service,
                 )
@@ -408,7 +420,7 @@ class AppDebugService(BaseService):
                     query=req.query.data,
                     image_urls=req.image_urls.data,
                     history=history,
-                    long_term_memory=debug_conversation.summary,
+                    long_term_memory=self._debug_summary(debug_conversation.id),
                     conversation_id=str(debug_conversation.id),
                     message_id=str(message.id),
                     agent_thoughts=agent_thoughts,
@@ -669,7 +681,7 @@ class AppDebugService(BaseService):
             Conversation.is_deleted == False,
         ).one_or_none()
 
-        return debug_conversation.summary if debug_conversation else ""
+        return self._debug_summary(debug_conversation.id) if debug_conversation else ""
 
     @staticmethod
     def _normalize_paginated_ids(paginated_items: list[Any]) -> list[Any]:

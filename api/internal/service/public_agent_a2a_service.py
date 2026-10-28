@@ -712,11 +712,16 @@ class PublicAgentA2AService(BaseService):
         cancelled = False
         agent_thoughts: dict[str, Any] = {}
 
+        from internal.service.context_segment_service import ContextSegmentService
+
+        long_term_memory = ContextSegmentService(db=self.db).latest_summary(
+            conversation.id
+        )
         try:
             for agent_thought in agent.stream({
                 "messages": [llm.convert_to_human_message(query, [])],
                 "history": [],
-                "long_term_memory": conversation.summary,
+                "long_term_memory": long_term_memory,
             }):
                 event_id = str(agent_thought.id)
 

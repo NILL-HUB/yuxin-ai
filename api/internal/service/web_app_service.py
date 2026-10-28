@@ -307,7 +307,11 @@ class WebAppService(BaseService):
         # 13.任务生命周期与 SSE 解耦：后台 worker 线程完整消费 Agent 流并负责落库，
         #     SSE 生成器只负责转发事件。即使前端断线/刷新，任务仍在后台继续，
         #     确认授权后结果也会写入数据库，供会话恢复时读取。
-        long_term_memory = token_buffer_memory.get_distant_summary(conversation) or (conversation.summary or "")
+        from internal.service.context_segment_service import ContextSegmentService
+
+        long_term_memory = ContextSegmentService(db=self.db).context_text(
+            conversation.id, req.query.data, max_tokens=1500
+        )
         # 记忆读回闭环：WebApp 需登录，account 即当前登录用户，故与首页助手/我的应用
         # 一致地注入其长期记忆（fail-open，不阻断对话）。
         # 机密记忆确认卡片暂只接入首页助手/管理端对话；此处保留召回文本提示

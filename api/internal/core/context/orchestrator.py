@@ -66,6 +66,7 @@ class ContextOrchestrator:
         message_id: str | None = None,
     ) -> PromptBundle:
         from internal.core.memory.token_buffer_memory import TokenBufferMemory
+        from internal.service.context_segment_service import ContextSegmentService
 
         conversation_id = conversation_id or getattr(self.conversation, "id", None)
         budget = ContextBudget.from_model(
@@ -77,15 +78,28 @@ class ContextOrchestrator:
             model_instance=self.model_instance,
             language_model_service=self.language_model_service,
         )
-        context = memory.build_context(
-            conversation_id,
-            query,
-            account,
-            token_budget=budget.history_budget,
-            summary_budget=budget.summary,
+        segment_service = ContextSegmentService(db=self.db)
+        latest_segment = (
+            segment_service.latest_segment(conversation_id) if conversation_id else None
         )
-        recent = context.get("recent_messages") or []
-        summary = context.get("distant_summary") or ""
+        boundary_message_id = (
+            getattr(latest_segment, "end_message_id", None) if latest_segment else None
+        )
+        if boundary_message_id:
+            recent = memory.extract_recent_after(conversation_id, boundary_message_id)
+        else:
+            recent = memory.extract_recent(conversation_id)
+        recent = memory._trim_recent_messages(recent, budget.recent)
+        summary = (
+            segment_service.context_text(
+                conversation_id,
+                query,
+                max_tokens=budget.summary,
+                recall_limit=3,
+            )
+            if conversation_id
+            else ""
+        )
         recent_tokens = estimate_messages_tokens(recent)
         summary_tokens = estimate_text_tokens(summary)
         total, token_source = resolve_baseline_tokens(
@@ -104,7 +118,10 @@ class ContextOrchestrator:
                 "persona": 0,
                 "tools": 0,
             },
-            actions={"compacted": False},
+            actions={
+                "compacted": bool(latest_segment),
+                "segment_seq": getattr(latest_segment, "seq", 0),
+            },
             token_source=token_source,
         )
         ledger_dict = ledger.to_dict()

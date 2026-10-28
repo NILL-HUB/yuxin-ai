@@ -67,7 +67,7 @@ class TestConversationServiceSaveAgentThoughts:
             "_generate_conversation_name_and_update",
             lambda **kwargs: rename_calls.append(kwargs),
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
 
         service.save_agent_thoughts(
             account_id=uuid4(),
@@ -93,7 +93,7 @@ class TestConversationServiceSaveAgentThoughts:
             "_generate_conversation_name_and_update",
             lambda **kwargs: rename_calls.append(kwargs),
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
 
         service.save_agent_thoughts(
             account_id=uuid4(),
@@ -118,7 +118,7 @@ class TestConversationServiceSaveAgentThoughts:
             "_generate_conversation_name_and_update",
             lambda **kwargs: rename_calls.append(kwargs),
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
 
         service.save_agent_thoughts(
             account_id=uuid4(),
@@ -131,7 +131,7 @@ class TestConversationServiceSaveAgentThoughts:
 
         assert rename_calls == []
 
-    def test_should_update_summary_when_long_term_memory_enabled(self, monkeypatch):
+    def test_should_schedule_segment_close_regardless_of_long_term_memory(self, monkeypatch):
         conversation = SimpleNamespace(id=uuid4(), is_new=False, name="自定义", summary="old")
         message = SimpleNamespace(id=uuid4(), query="这个问题", answer="", invoke_from=InvokeFrom.ASSISTANT_AGENT.value)
         service = _build_service(monkeypatch, conversation, message)
@@ -139,7 +139,7 @@ class TestConversationServiceSaveAgentThoughts:
         summary_calls = []
         monkeypatch.setattr(
             service,
-            "_generate_summary_and_update",
+            "_schedule_segment_close",
             lambda **kwargs: summary_calls.append(kwargs),
         )
         monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
@@ -147,23 +147,22 @@ class TestConversationServiceSaveAgentThoughts:
         service.save_agent_thoughts(
             account_id=uuid4(),
             app_id=uuid4(),
-            app_config={"long_term_memory": {"enable": True}},
+            app_config={"long_term_memory": {"enable": False}},
             conversation_id=conversation.id,
             message_id=message.id,
             agent_thoughts=[_build_agent_message_thought(answer="这是答案")],
         )
 
+        # 分段摘要是上下文治理能力，不再依赖长期记忆开关。
         assert len(summary_calls) == 1
         assert summary_calls[0]["conversation_id"] == conversation.id
-        assert summary_calls[0]["query"] == "这个问题"
-        assert summary_calls[0]["answer"] == "这是答案"
 
     def test_should_mark_message_error_on_error_event(self, monkeypatch):
         conversation = SimpleNamespace(id=uuid4(), is_new=False, name="自定义", summary="")
         message = SimpleNamespace(id=uuid4(), query="hello", answer="", status="", error="")
         service = _build_service(monkeypatch, conversation, message)
 
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
         monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
 
         service.save_agent_thoughts(
@@ -187,7 +186,7 @@ class TestConversationServiceSaveAgentThoughts:
         service.credit_service = SimpleNamespace(
             consume_for_message=lambda *args, **kwargs: consume_calls.append((args, kwargs))
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
         monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
 
         service.save_agent_thoughts(
@@ -210,7 +209,7 @@ class TestConversationServiceSaveAgentThoughts:
         service.credit_service = SimpleNamespace(
             consume_for_message=lambda *args, **kwargs: consume_calls.append((args, kwargs))
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
         monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
 
         service.save_agent_thoughts(
@@ -234,7 +233,7 @@ class TestConversationServiceSaveAgentThoughts:
             "create",
             lambda *_args, **_kwargs: created.append(_kwargs) or SimpleNamespace(),
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
         monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
 
         service.save_agent_thoughts(
@@ -266,7 +265,7 @@ class TestConversationServiceSaveAgentThoughts:
             "create",
             lambda *_args, **_kwargs: created.append(_kwargs) or SimpleNamespace(),
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
         monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
 
         from internal.core.agent.user_progress import (
@@ -313,7 +312,7 @@ class TestConversationServiceSaveAgentThoughts:
             "create",
             lambda *_args, **_kwargs: created.append(_kwargs) or SimpleNamespace(),
         )
-        monkeypatch.setattr(service, "_generate_summary_and_update", lambda **_kwargs: None)
+        monkeypatch.setattr(service, "_schedule_segment_close", lambda **_kwargs: None)
         monkeypatch.setattr(service, "_generate_conversation_name_and_update", lambda **_kwargs: None)
 
         stream_id = uuid4()
@@ -655,64 +654,6 @@ class TestConversationServiceBasics:
         questions = ConversationService.generate_suggested_questions("history")
 
         assert questions == []
-
-    def test_generate_summary_and_update_should_update_conversation_summary(self, monkeypatch):
-        service = self._build_service()
-        conversation = SimpleNamespace(
-            id=uuid4(), summary="旧摘要", distant_summaries=[], last_summarized_message_index=0
-        )
-        captured = {}
-        monkeypatch.setattr(service, "get", lambda *_args, **_kwargs: conversation)
-        monkeypatch.setattr(service, "_count_conversation_messages", lambda _cid: 5)
-        monkeypatch.setattr(
-            service,
-            "summary",
-            lambda query, answer, old_summary, **_kwargs: captured.update(
-                {"query": query, "answer": answer, "old_summary": old_summary}
-            )
-            or "新摘要",
-        )
-        updates = []
-        monkeypatch.setattr(
-            service,
-            "update",
-            lambda target, **kwargs: updates.append((target, kwargs)) or target,
-        )
-
-        service._generate_summary_and_update(
-            conversation_id=conversation.id,
-            query="Q",
-            answer="A",
-        )
-
-        assert captured == {"query": "Q", "answer": "A", "old_summary": "旧摘要"}
-        assert updates == [(conversation, {"summary": "新摘要"})]
-
-    def test_generate_summary_and_update_should_archive_segment_when_exceeding_threshold(self, monkeypatch):
-        service = self._build_service()
-        conversation = SimpleNamespace(
-            id=uuid4(), summary="旧摘要", distant_summaries=[], last_summarized_message_index=0
-        )
-        monkeypatch.setattr(service, "get", lambda *_args, **_kwargs: conversation)
-        monkeypatch.setattr(service, "_count_conversation_messages", lambda _cid: 45)
-        monkeypatch.setattr(service, "summary", lambda _q, _a, _s, **_kwargs: "新摘要")
-        updates = []
-        monkeypatch.setattr(
-            service,
-            "update",
-            lambda target, **kwargs: updates.append((target, kwargs)) or target,
-        )
-
-        service._generate_summary_and_update(
-            conversation_id=conversation.id,
-            query="Q",
-            answer="A",
-        )
-
-        assert updates[0][0] is conversation
-        assert updates[0][1]["summary"] == "新摘要"
-        assert updates[0][1]["distant_summaries"] == ["旧摘要"]
-        assert updates[0][1]["last_summarized_message_index"] == 45
 
     def test_generate_conversation_name_and_update_should_update_name(self, monkeypatch):
         service = self._build_service()

@@ -4,7 +4,13 @@ from .api_key import ApiKey
 from .api_tool import ApiTool, ApiToolProvider
 from .builtin_tool import BuiltinTool, BuiltinToolProvider
 from .app import App, AppConfig, AppConfigVersion
-from .conversation import Conversation, Message, MessageAgentThought
+from .conversation import (
+    Conversation,
+    ConversationSegment,
+    Message,
+    MessageAgentThought,
+    TaskSession,
+)
 from .task_episode import TaskEpisode
 from .message_feedback import MessageFeedback
 from .agent_creation_proposal import AgentCreationProposal

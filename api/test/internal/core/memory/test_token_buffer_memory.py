@@ -140,18 +140,23 @@ def test_get_distant_summary_should_return_empty_when_within_recent_limit(monkey
     assert memory.get_distant_summary(conversation) == ""
 
 
-def test_get_distant_summary_should_combine_segments_when_exceeding_recent_limit(monkeypatch):
+def test_get_distant_summary_reads_segments_and_facts(monkeypatch):
     memory = TokenBufferMemory(db=SimpleNamespace(), conversation=None, model_instance=None)
-    conversation = SimpleNamespace(
-        id=1, summary="最新摘要", distant_summaries=["早期段1", "早期段2"]
-    )
-    monkeypatch.setattr(memory, "_count_conversation_messages", lambda cid: TokenBufferMemory.RECENT_MESSAGE_LIMIT + 5)
+    conversation = SimpleNamespace(id=1)
+
+    def _fake_context_text(self, conversation_id, query="", **_kwargs):
+        assert conversation_id == 1
+        return "【更早的对话摘要】\n早期段1\n\n【上一段对话摘要】\n最新摘要\n\n【已确认的事实】\n- 称呼: 小王"
+
+    from internal.service.context_segment_service import ContextSegmentService
+
+    monkeypatch.setattr(ContextSegmentService, "context_text", _fake_context_text)
 
     result = memory.get_distant_summary(conversation)
 
     assert "早期段1" in result
-    assert "早期段2" in result
     assert "最新摘要" in result
+    assert "称呼" in result
 
 
 def _expected_budget(context_window: int, max_output: int = 0) -> int:

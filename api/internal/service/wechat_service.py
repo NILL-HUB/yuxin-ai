@@ -402,11 +402,15 @@ class WechatService(BaseService):
                 ),
             )
 
-            # 5.定义智能体状态基础数据
+            # 5.定义智能体状态基础数据：摘要/台账统一从分段服务读取
+            from internal.service.context_segment_service import ContextSegmentService
+
             agent_state = {
                 "messages": [llm.convert_to_human_message(query, [])],
                 "history": history,
-                "long_term_memory": conversation.summary,
+                "long_term_memory": ContextSegmentService(db=self.db).latest_summary(
+                    conversation.id
+                ),
             }
 
             # 6.调用智能体获取执行结果

@@ -468,6 +468,25 @@ prompts:
 
       新的总结:
 
+  - key: conversation_facts_extractor
+    name: 会话事实台账抽取模板
+    description: 从一批对话消息中抽取稳定事实，输出 JSON（含 conversation 占位符）
+    content: |
+      你是会话事实抽取器。从下面的对话片段中抽取**对后续对话长期有用**的稳定事实：
+      用户姓名/称呼、偏好与禁忌、明确约束、重要 ID/路径/配置、已确认的决策、仍未解决的待办。
+
+      规则：
+      1. 只输出 JSON 对象：{"facts": [{"key": "...", "value": "..."}]}；
+      2. key 用简短中文（如「称呼」「偏好-回复长度」「项目路径」）；
+      3. 不要编造，不确定的不要输出；
+      4. 最多 12 条；每条 value 不超过 80 字；
+      5. 只输出 JSON，不要解释、不要 Markdown 代码块。
+
+      对话片段：
+      {conversation}
+
+      仅输出 JSON：
+
   - key: conversation_name_template
     name: 会话主题提取模板
     description: 从用户输入提取会话主题（结构化返回）

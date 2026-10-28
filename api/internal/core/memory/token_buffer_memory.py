@@ -125,6 +125,45 @@ class TokenBufferMemory:
                 ])
         return prompt_messages
 
+    def extract_recent_after(
+        self,
+        conversation_id,
+        after_message_id=None,
+        limit: int | None = None,
+    ) -> list[AnyMessage]:
+        """取某个分段边界之后的消息（用于分段摘要后的近期原文）。"""
+        limit = max(1, int(limit or self.RECENT_MESSAGE_LIMIT))
+        query = self.db.session.query(Message).filter(
+            Message.conversation_id == conversation_id,
+            Message.answer != "",
+            Message.is_deleted == False,
+            Message.status.in_([MessageStatus.NORMAL, MessageStatus.STOP, MessageStatus.TIMEOUT]),
+        )
+        if after_message_id:
+            boundary = (
+                self.db.session.query(Message.created_at)
+                .filter(Message.id == after_message_id)
+                .first()
+            )
+            if boundary is not None:
+                query = query.filter(Message.created_at > boundary[0])
+        messages = query.order_by(Message.created_at.asc()).limit(limit).all()
+        image_budgets = self._allocate_history_image_budgets(messages)
+        prompt_messages: list[AnyMessage] = []
+        for index, message in enumerate(messages):
+            history_images = image_budgets.get(index, [])
+            if self.model_instance is not None:
+                prompt_messages.extend([
+                    self.model_instance.convert_to_human_message(message.query, history_images),
+                    AIMessage(content=message.answer),
+                ])
+            else:
+                prompt_messages.extend([
+                    HumanMessage(content=message.query),
+                    AIMessage(content=message.answer),
+                ])
+        return prompt_messages
+
     def _allocate_history_image_budgets(self, messages: list[Any]) -> dict[int, list[str]]:
         """按「由新到旧」把历史图片预算分配给各条消息，返回 {消息下标: 要带的图片}。
 
@@ -145,20 +184,20 @@ class TokenBufferMemory:
         return budgets
 
     def get_distant_summary(self, conversation) -> str:
+        """历史摘要 + 事实台账（统一从分段服务读取）。"""
         if conversation is None:
             return ""
-        message_count = self._count_conversation_messages(conversation.id)
-        if message_count <= self.RECENT_MESSAGE_LIMIT:
-            return ""
+        try:
+            from internal.service.context_segment_service import (
+                ContextSegmentService,
+            )
 
-        parts: list[str] = []
-        distant_summaries = getattr(conversation, "distant_summaries", None) or []
-        if distant_summaries:
-            parts.extend([segment for segment in distant_summaries if segment])
-        summary = getattr(conversation, "summary", "") or ""
-        if summary:
-            parts.append(summary)
-        return "\n".join(parts)
+            return ContextSegmentService(db=self.db).context_text(
+                conversation.id, max_tokens=self.DISTANT_SUMMARY_TOKENS
+            )
+        except Exception:
+            logger.debug("读取分段摘要失败，返回空摘要", exc_info=True)
+            return ""
 
     def get_history_prompt_messages(
             self,

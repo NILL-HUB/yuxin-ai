@@ -4,7 +4,6 @@ import json
 import logging
 import math
 import re
-import tiktoken
 from dataclasses import dataclass
 from threading import RLock
 from typing import Any, ClassVar
@@ -151,8 +150,6 @@ class ConversationService(BaseService):
     _conversation_name_cache: ClassVar[OrderedDict[str, tuple[str, str]]] = OrderedDict()
     SUMMARY_SINGLE_THRESHOLD: ClassVar[int] = 30
     SUMMARY_SEGMENT_SIZE: ClassVar[int] = 20
-    # 摘要硬上限：超过后先做二次压缩，避免单条 summary 无限膨胀把预算吃光。
-    SUMMARY_MAX_TOKENS: ClassVar[int] = 1200
     _conversation_name_cache_limit: ClassVar[int] = 1024
 
     @staticmethod
@@ -643,13 +640,11 @@ class ConversationService(BaseService):
         # 且仅在**本轮确有回答**（存在 AGENT_MESSAGE）时才做——无回答的轮次（纯错误/中断）
         # 本就没有可摘要内容，避免白调 LLM。
         if last_message_thought is not None:
-            if (app_config.get("long_term_memory") or {}).get("enable", False):
-                self._generate_summary_and_update(
-                    conversation_id=conversation_id,
-                    query=message.query,
-                    answer=message.answer,
-                    account_id=account_id,
-                )
+            # 分段摘要不再依赖「长期记忆开关」：它是上下文治理的核心能力，
+            # 关闭长期记忆不应导致 20 轮后失忆。异步执行，避免拖慢流收尾。
+            self._schedule_segment_close(
+                conversation_id=conversation_id, account_id=account_id
+            )
             if conversation.is_new or conversation.name == "New Conversation":
                 self._generate_conversation_name_and_update(
                     conversation_id=conversation.id,
@@ -664,86 +659,37 @@ class ConversationService(BaseService):
                 token_count=usage_summary.total_token_count,
             )
 
-    def _generate_summary_and_update(
-            self,
-            conversation_id: UUID,
-            query: str,
-            answer: str,
-            account_id: UUID | None = None,
-    ):
-        conversation = self.get(Conversation, conversation_id)
+    def _schedule_segment_close(
+        self, conversation_id: UUID, account_id: UUID | None = None
+    ) -> None:
+        """轮后异步判断是否关段（分段摘要 + 事实台账）。
 
-        # 摘要失败/为空时**保留旧摘要**：宁可少更新一次，也不能用空串把已有
-        # 上下文抹掉（2026-10-29 修复）。
+        放在后台线程：摘要是一次 LLM 调用（可能 8–10s），不能拖慢 SSE 收尾；
+        线程内通过 injector 新建服务，避免跨线程复用 scoped session。
+        """
         try:
-            new_summary = self.summary(
-                query,
-                answer,
-                conversation.summary,
-                account_id=account_id,
-            )
+            import threading
+
+            from internal.lib.runtime_context import run_in_app_context
+
+            def _run() -> None:
+                try:
+                    from app.http.module import injector
+                    from internal.service.context_segment_service import (
+                        ContextSegmentService,
+                    )
+
+                    injector.get(ContextSegmentService).maybe_close_after_turn(
+                        conversation_id, account_id=account_id
+                    )
+                except Exception:
+                    logger.warning("分段摘要异步执行失败（保留原文）", exc_info=True)
+
+            threading.Thread(
+                target=run_in_app_context(_run), daemon=True
+            ).start()
         except Exception:
-            logger.warning("会话摘要生成失败，保留旧摘要", exc_info=True)
-            return
-        new_summary = (new_summary or "").strip()
-        if not new_summary:
-            logger.warning("会话摘要为空，保留旧摘要")
-            return
-        new_summary = self._shrink_summary_if_needed(new_summary)
-
-        message_count = self._count_conversation_messages(conversation_id)
-
-        if message_count <= self.SUMMARY_SINGLE_THRESHOLD:
-            self.update(conversation, summary=new_summary)
-            return
-
-        last_index = conversation.last_summarized_message_index or 0
-        if message_count - last_index >= self.SUMMARY_SEGMENT_SIZE:
-            distant_summaries = list(conversation.distant_summaries or [])
-            if conversation.summary:
-                distant_summaries.append(conversation.summary)
-            self.update(
-                conversation,
-                summary=new_summary,
-                distant_summaries=distant_summaries,
-                last_summarized_message_index=message_count,
-            )
-        else:
-            self.update(conversation, summary=new_summary)
-
-    @classmethod
-    def _shrink_summary_if_needed(cls, summary: str) -> str:
-        """摘要超过硬上限时做二次压缩；失败则按 token 头部截断兜底。"""
-        if cls._count_text_tokens(summary) <= cls.SUMMARY_MAX_TOKENS:
-            return summary
-        try:
-            llm = cls._load_summary_llm()
-            prompt = ChatPromptTemplate.from_template(
-                "请把下面的会话总结压缩到 1000 token 以内，保留用户目标、约束、"
-                "关键事实、已做决策和未解决事项；只输出总结正文。\n\n{summary}"
-            )
-            shrunk = str((prompt | llm | StrOutputParser()).invoke(
-                {"summary": summary}
-            )).strip()
-            if shrunk and cls._count_text_tokens(shrunk) < cls._count_text_tokens(summary):
-                return shrunk
-        except Exception:
-            logger.warning("摘要二次压缩失败，按 token 截断兜底", exc_info=True)
-        try:
-            encoding = tiktoken.get_encoding("cl100k_base")
-            return encoding.decode(encoding.encode(summary)[: cls.SUMMARY_MAX_TOKENS])
-        except Exception:
-            return summary[: cls.SUMMARY_MAX_TOKENS * 3]
-
-    @staticmethod
-    def _count_text_tokens(text: str) -> int:
-        if not text:
-            return 0
-        try:
-            encoding = tiktoken.get_encoding("cl100k_base")
-            return len(encoding.encode(text))
-        except Exception:
-            return max(len(text) // 4, 0)
+            logger.debug("启动分段摘要线程失败（保留原文）", exc_info=True)
 
     def _count_conversation_messages(self, conversation_id: UUID) -> int:
         """消息数：优先读计数器（长会话 O(1)），未回填时 COUNT 一次并缓存。"""
@@ -1690,6 +1636,27 @@ class ConversationService(BaseService):
         paginator.total_record = total
         paginator.total_page = math.ceil(total / page_size) if total else 0
         return messages, paginator
+
+    def compact_conversation(
+        self,
+        conversation_id: UUID,
+        account: Account,
+        *,
+        instructions: str | None = None,
+    ) -> dict:
+        """手动压缩当前会话（写入一条 manual 段）。"""
+        self.get_conversation(conversation_id, account)
+        from internal.service.context_segment_service import ContextSegmentService
+
+        result = ContextSegmentService(db=self.db).maybe_close_after_turn(
+            conversation_id,
+            force=True,
+            trigger="manual",
+            custom_instructions=instructions,
+        )
+        if not result:
+            raise ValidateErrorException("当前没有可压缩的新消息")
+        return result
 
     def delete_conversation(
         self,

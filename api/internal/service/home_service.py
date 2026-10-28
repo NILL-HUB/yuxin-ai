@@ -356,15 +356,19 @@ class HomeService(BaseService):
                 .filter(
                     Conversation.created_by == user.id,
                     Conversation.is_deleted == False,
-                    Conversation.summary != "",
                 )
                 .order_by(desc(Conversation.updated_at))
                 .limit(self.RECENT_CONVERSATION_SUMMARIES_LIMIT)
                 .all()
             )
+            from internal.service.context_segment_service import ContextSegmentService
+
+            segment_service = ContextSegmentService(db=self.db)
             lines = []
             for conversation in conversations:
-                summary = str(conversation.summary or "").strip()
+                summary = str(
+                    segment_service.latest_summary(conversation.id) or ""
+                ).strip()
                 if not summary:
                     continue
                 name = str(conversation.name or "").strip()

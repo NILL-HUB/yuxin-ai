@@ -285,6 +285,27 @@ def register_routes(quart_app):
             return _err("conversation_not_found", "该会话不存在或被删除", 404)
         return _ok_msg("删除会话成功")
 
+    @quart_app.post("/conversations/<uuid:conversation_id>/compact")
+    async def async_compact_conversation(conversation_id) -> Response:
+        """手动压缩会话上下文：生成一条 manual 分段（摘要 + 事实台账）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import ValidateErrorException
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            result = await _to_thread(
+                _get_conversation_service().compact_conversation,
+                conversation_id,
+                account,
+                instructions=payload.get("instructions"),
+            )
+        except ValidateErrorException as exc:
+            return _err("nothing_to_compact", str(exc), 400)
+        return _ok(result)
+
     @quart_app.post("/conversations/<uuid:conversation_id>/messages/<uuid:message_id>/delete")
     async def async_delete_message(conversation_id, message_id) -> Response:
         """async 删除会话消息。"""

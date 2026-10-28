@@ -255,9 +255,12 @@ class OpenAPIService(BaseService):
             ),
         )
 
-        # 15.定义智能体状态基础数据
-        # 获取完整长期记忆：包含 distant_summaries（远期分段摘要）和 summary（当前滚动摘要）
-        long_term_memory = token_buffer_memory.get_distant_summary(conversation) or (conversation.summary or "")
+        # 15.定义智能体状态基础数据：摘要/台账统一从分段服务读取
+        from internal.service.context_segment_service import ContextSegmentService
+
+        long_term_memory = ContextSegmentService(db=self.db).context_text(
+            conversation.id, req.query.data, max_tokens=1500
+        )
         agent_state = {
             "messages": [llm.convert_to_human_message(req.query.data, req.image_urls.data)],
             "history": history,
