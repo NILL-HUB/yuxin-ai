@@ -50,6 +50,7 @@ EVOLVE_COOLDOWN = timedelta(days=3)
 DUPLICATE_THRESHOLD = 0.9
 MAX_TOOL_CANDIDATES = 8
 TOOL_CATALOG_LIMIT = 120
+MAX_LLM_DRAFTS_PER_DAY = 20
 
 _TRIVIAL_SIGNATURES = {
     "hi",
@@ -281,12 +282,14 @@ class AgentEvolutionService(BaseService):
             return {}
 
     def build_draft(
-        self, cluster: RepeatedTaskCluster
+        self, cluster: RepeatedTaskCluster, *, account_id=None
     ) -> Optional[dict[str, Any]]:
         """生成完整草稿；拼不齐时返回 None（不建空壳）。"""
         catalog = self._tool_catalog()
         knowledge_bases = self._platform_knowledge_bases()
-        draft = self._llm_draft(cluster, catalog, knowledge_bases)
+        draft = self._llm_draft(
+            cluster, catalog, knowledge_bases, account_id=account_id
+        )
         if draft is None:
             draft = self._fallback_draft(cluster, catalog)
         if draft is None:
@@ -298,7 +301,11 @@ class AgentEvolutionService(BaseService):
         cluster: RepeatedTaskCluster,
         catalog: list[dict[str, Any]],
         knowledge_bases: list[dict[str, str]],
+        *,
+        account_id=None,
     ) -> Optional[dict[str, Any]]:
+        if not self._consume_llm_budget(account_id):
+            return None
         try:
             from internal.service.language_model_service import LanguageModelService
             from internal.service.system_prompt_library_service import (
@@ -337,6 +344,24 @@ class AgentEvolutionService(BaseService):
         except Exception:
             logger.info("垂直 Agent 草稿 LLM 不可用，使用确定性兜底", exc_info=True)
             return None
+
+    @staticmethod
+    def _consume_llm_budget(account_id) -> bool:
+        """每日草稿生成 LLM 预算（按账号）；Redis 不可用时不阻塞。"""
+        if not account_id:
+            return True
+        try:
+            from datetime import date
+
+            from internal.extension.redis_extension import redis_client
+
+            key = f"agent_evolution:draft:{account_id}:{date.today().isoformat()}"
+            count = int(redis_client.incr(key))
+            if count == 1:
+                redis_client.expire(key, 2 * 86400)
+            return count <= MAX_LLM_DRAFTS_PER_DAY
+        except Exception:
+            return True
 
     @staticmethod
     def _parse_json(raw: str) -> Optional[dict[str, Any]]:
@@ -608,6 +633,7 @@ class AgentEvolutionService(BaseService):
         min_count: int = DEFAULT_MIN_COUNT,
     ) -> dict[str, int]:
         self._sync_states()
+        retired = self._retire_stale_agents(account_id)
         clusters = self.mine_repeated_tasks(
             account_id, days=days, min_count=min_count
         )
@@ -630,7 +656,7 @@ class AgentEvolutionService(BaseService):
             if proposals >= MAX_PROPOSALS_PER_RUN:
                 skipped += 1
                 continue
-            draft = self.build_draft(cluster)
+            draft = self.build_draft(cluster, account_id=account_id)
             if draft is None:
                 self._upsert_state(cluster, last_error="草稿配置无法生成")
                 skipped += 1
@@ -665,7 +691,158 @@ class AgentEvolutionService(BaseService):
             "clusters": len(clusters),
             "proposals": proposals,
             "evolved": evolved,
+            "retired": retired,
             "skipped": skipped,
+        }
+
+    def _retire_stale_agents(self, account_id) -> int:
+        """30 天无任务片段引用的自进化 App → 自动下架（保留记录）。"""
+        try:
+            from datetime import timedelta
+
+            from app.http.module import injector
+            from internal.model import App
+            from internal.service.app_service import AppService
+
+            states = (
+                self.db.session.query(AgentEvolutionState)
+                .filter(AgentEvolutionState.app_id.isnot(None))
+                .limit(200)
+                .all()
+            )
+            if not states:
+                return 0
+            app_ids = [state.app_id for state in states]
+            app_map = {
+                row.id: row
+                for row in self.db.session.query(App).filter(App.id.in_(app_ids)).all()
+            }
+            cutoff = _now() - timedelta(days=30)
+            retired = 0
+            for state in states:
+                app = app_map.get(state.app_id)
+                if app is None or str(app.status or "") != "published":
+                    continue
+                meta = getattr(app, "normalized_agent_metadata", None) or {}
+                if app.account_id is not None or not meta.get("evolution_managed"):
+                    continue
+                created_at = getattr(app, "created_at", None)
+                if created_at is not None and _now() - created_at < timedelta(days=7):
+                    continue
+                used = (
+                    self.db.session.query(TaskEpisode.id)
+                    .filter(
+                        TaskEpisode.created_at >= cutoff,
+                        (TaskEpisode.app_id == app.id)
+                        | (TaskEpisode.agent_ids.contains([str(app.id)])),
+                    )
+                    .first()
+                )
+                if used is not None:
+                    continue
+                try:
+                    actor = ""
+                    try:
+                        from internal.service.assistant_agent_resolver import (
+                            resolve_assistant_agent_app_id,
+                        )
+
+                        actor = str(resolve_assistant_agent_app_id(self.db))
+                    except Exception:
+                        actor = ""
+                    injector.get(AppService).retire_platform_agent(
+                        app.id,
+                        reason="30 天无任务片段引用，自动退役",
+                        actor_agent_id=actor,
+                    )
+                    self.update(
+                        state,
+                        last_error="已自动退役：30 天无调用",
+                        updated_at=_now(),
+                    )
+                    retired += 1
+                except Exception:
+                    logger.warning("自动退役失败 app=%s", app.id, exc_info=True)
+            return retired
+        except Exception:
+            logger.warning("自动退役扫描失败（不影响本轮）", exc_info=True)
+            return 0
+
+    def evolution_overview(self, *, limit: int = 100) -> dict[str, Any]:
+        """管理端只读概览：自进化状态 + App 使用/质量指标。"""
+        from internal.model import App
+
+        states = (
+            self.db.session.query(AgentEvolutionState)
+            .order_by(AgentEvolutionState.updated_at.desc())
+            .limit(max(int(limit or 100), 1))
+            .all()
+        )
+        if not states:
+            return {"items": [], "totals": {"managed": 0, "published": 0}}
+        app_ids = [state.app_id for state in states if state.app_id]
+        app_map = {}
+        if app_ids:
+            app_map = {
+                row.id: row
+                for row in self.db.session.query(App).filter(App.id.in_(app_ids)).all()
+            }
+        metrics: dict[str, dict[str, int]] = {}
+        if app_ids:
+            rows = (
+                self.db.session.query(
+                    TaskEpisode.app_id,
+                    func.count(),
+                    func.sum(case((TaskEpisode.outcome == "resolved", 1), else_=0)),
+                    func.sum(
+                        case(
+                            (TaskEpisode.outcome.in_(("failed", "unresolved")), 1),
+                            else_=0,
+                        )
+                    ),
+                )
+                .filter(TaskEpisode.app_id.in_(app_ids))
+                .group_by(TaskEpisode.app_id)
+                .all()
+            )
+            metrics = {
+                str(row[0]): {
+                    "episodes": int(row[1] or 0),
+                    "resolved": int(row[2] or 0),
+                    "failed": int(row[3] or 0),
+                }
+                for row in rows
+            }
+        items = []
+        for state in states:
+            app = app_map.get(state.app_id) if state.app_id else None
+            stat = metrics.get(str(state.app_id), {}) if state.app_id else {}
+            meta = getattr(app, "normalized_agent_metadata", None) or {} if app else {}
+            items.append(
+                {
+                    "signature": state.source_signature,
+                    "category": state.cluster_category,
+                    "app_id": str(state.app_id) if state.app_id else "",
+                    "app_name": getattr(app, "name", "") if app else "",
+                    "status": getattr(app, "status", "") if app else "",
+                    "managed": bool(meta.get("evolution_managed")) if app else False,
+                    "sample_count": int(state.last_sample_count or 0),
+                    "evolution_count": int(state.evolution_count or 0),
+                    "last_evolved_at": state.last_evolved_at.isoformat()
+                    if state.last_evolved_at
+                    else None,
+                    "last_error": state.last_error,
+                    "episodes": stat.get("episodes", 0),
+                    "resolved": stat.get("resolved", 0),
+                    "failed": stat.get("failed", 0),
+                }
+            )
+        return {
+            "items": items,
+            "totals": {
+                "managed": len(items),
+                "published": sum(1 for item in items if item["status"] == "published"),
+            },
         }
 
     def _is_duplicate(self, draft: dict[str, Any]) -> bool:

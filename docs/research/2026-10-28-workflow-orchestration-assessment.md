@@ -151,3 +151,20 @@
 - 现在：小钰 + 零散 `video_create_draft / video_edit_draft / video_render_draft` 工具；
 - 保留工作流后：做一个「短视频装配」组件（输入：素材/风格/时长/平台；输出：草稿或成片），由「短视频」垂直 App 调用；小钰只调用这个 App；
 - 组件内部是固定顺序（清洗→裁剪→字幕→BGM→渲染），可单测、可版本锁定；任何“要不要换风格/换平台”的判断留在 App/小钰，不写进图里。
+
+
+## 9. 实施状态（2026-10-28）
+
+已落地：
+
+- ✅ 冻结工作流应用产品面：`_publish_app_draft` 拒绝 `app_type=workflow`；导入 workflow 型应用直接 400；演示应用「多语言翻译」已下架（offline / 非公开）；
+- ✅ 组件化调用：工作流以 `wf_<tool_call_name>` 工具暴露；`app_config.workflows` 支持 `{id, version}` 版本锁定（读取 `workflow_version` 快照，未指定则用当前发布 graph）；
+- ✅ 统一审批：`ToolPolicy` 将 `wf_` 前缀纳入高风险确认链路（内部可调用工具/代码/网络节点，逐次确认；未知后果不可永久授权）；
+- ✅ 子流程护栏：调用栈检测循环、嵌套深度上限 5 层；修正子流程 `WorkflowConfig` 必填字段（此前可能静默返回空输出）；
+- ✅ 输入契约：工具参数由 start 节点自动派生（required/type/description），输出取 end 节点。
+
+仍待做：
+
+- 工作流组件的显式 `output_schema / error_codes` 与版本升级策略；
+- 管理端“组件目录 + 版本 + 调用统计”视图（当前仍有原工作流编辑器）；
+- 30 天决策门：统计被 App/小钰调用的组件数与月调用量，任一为 0 则整体删除。

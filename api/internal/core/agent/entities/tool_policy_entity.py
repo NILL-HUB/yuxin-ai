@@ -119,7 +119,13 @@ class ToolPolicy(BaseModel):
 
     def is_high_risk_tool(self, tool_name: str | None) -> bool:
         normalized = self._normalize_tool_name(tool_name)
-        return bool(normalized and normalized in self.high_risk_tool_names)
+        if not normalized:
+            return False
+        # 工作流组件（wf_ 前缀）内部可调用工具/代码/网络节点，按高风险处理：
+        # 每次调用都走确认链路，用户可在确认卡上选择授权（未知后果不可永久授权）。
+        if normalized.startswith("wf_"):
+            return True
+        return normalized in self.high_risk_tool_names
 
     def always_requires_confirmation(self, tool_name: str | None) -> bool:
         """每次调用都必须用户确认（不受轮内已授权列表/智能审批影响）。

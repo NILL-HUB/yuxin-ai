@@ -824,6 +824,21 @@ def register_routes(quart_app):
         )
         return a._ok(result)
 
+    @quart_app.get("/admin/agent-evolution")
+    async def admin_agent_evolution_overview():
+        """自进化概览：任务签名 → 已沉淀 App、样本量、进化次数与质量指标。"""
+        from app.http import asgi_app as a
+        from internal.service.agent_evolution_service import AgentEvolutionService
+
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        result = await a._to_thread(
+            a._get_service(AgentEvolutionService).evolution_overview,
+            limit=_int_arg("limit", 100),
+        )
+        return a._ok(result)
+
     @quart_app.post("/admin/agent-proposals")
     async def admin_agent_proposal_create():
         from app.http import asgi_app as a

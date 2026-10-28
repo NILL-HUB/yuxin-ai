@@ -339,7 +339,7 @@ class AppRuntimeService(BaseService):
 
         if draft_app_config.get("workflows"):
             workflow_tools = app_config_service.get_langchain_tools_by_workflow_ids(
-                [workflow["id"] for workflow in draft_app_config.get("workflows", [])],
+                draft_app_config.get("workflows", []),
                 account_id=getattr(account, "id", None),
             )
             tools.extend(workflow_tools)

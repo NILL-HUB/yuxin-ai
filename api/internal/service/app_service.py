@@ -79,6 +79,16 @@ from ..entity.workflow_entity import WorkflowStatus
 logger = logging.getLogger(__name__)
 
 
+def _import_app_type(app_data: dict) -> str:
+    """导入应用时拒绝工作流型（产品面已冻结，仅允许作为组件）。"""
+    app_type = str((app_data or {}).get("app_type") or AppType.CHATBOT.value)
+    if app_type == AppType.WORKFLOW.value:
+        raise FailException(
+            "工作流应用类型已冻结：该类型不能作为独立应用导入，请改为在工作流组件中引用"
+        )
+    return app_type
+
+
 @inject
 @dataclass
 class AppService(BaseService):
@@ -557,6 +567,27 @@ class AppService(BaseService):
             "health": health,
         }
 
+    def retire_platform_agent(
+        self,
+        app_id: UUID,
+        *,
+        reason: str,
+        actor_agent_id: str = "",
+    ) -> dict[str, Any]:
+        """自动退役自进化的平台 App：下架 + 取消公开（保留记录与版本）。"""
+        app = self._get_app_for_admin(app_id)
+        if app.account_id is not None:
+            raise FailException("只有平台级 Agent 支持自动退役")
+        if getattr(app, "is_system", False):
+            raise FailException("系统内置应用不支持自动退役")
+        if str(app.status or "") == "offline":
+            return {"retired": True, "app_id": str(app_id), "reason": reason}
+        self.update(app, status="offline", is_public=False)
+        self._audit_agent_evolution(
+            app_id, "retired", {"reason": str(reason or "")[:500]}, actor_agent_id
+        )
+        return {"retired": True, "app_id": str(app_id), "reason": reason}
+
     @staticmethod
     def _audit_agent_evolution(app_id, action: str, health, actor_agent_id: str) -> None:
         try:
@@ -884,7 +915,7 @@ class AppService(BaseService):
                 name=name,
                 icon=icon,
                 description=str(app_data.get("description") or ""),
-                app_type=str(app_data.get("app_type") or AppType.CHATBOT.value),
+                app_type=_import_app_type(app_data),
                 tags=list(app_data.get("tags") or []),
                 agent_metadata=app_data.get("agent_metadata") or {},
                 status=AppStatus.DRAFT.value,
@@ -1067,6 +1098,13 @@ class AppService(BaseService):
 
         `account=None` 的平台级应用与普通应用共用本实现，避免出现第二套发布逻辑。
         """
+        # 2026-10-28 产品决策：工作流不再作为独立应用类型对外提供，只允许作为
+        # 组件被 App/Agent 以工具方式调用（绑定在 app_config.workflows）。
+        if str(getattr(app, "app_type", "") or "") == AppType.WORKFLOW.value:
+            raise FailException(
+                "工作流应用类型已冻结：请将工作流作为组件绑定到应用（app_config.workflows），"
+                "由 App/小钰调用，而不是发布为独立应用"
+            )
         app_id = app.id
 
         # 2.创建应用运行配置（在这里暂时不删除历史的运行配置）

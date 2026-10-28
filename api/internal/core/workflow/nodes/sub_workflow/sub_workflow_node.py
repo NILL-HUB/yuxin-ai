@@ -1,6 +1,7 @@
 """子流程节点执行器模块。"""
 import logging
 import time
+from contextvars import ContextVar
 from typing import Any, Optional
 from uuid import UUID
 
@@ -14,6 +15,12 @@ from internal.exception import FailException
 from .sub_workflow_entity import SubWorkflowNodeData
 
 logger = logging.getLogger(__name__)
+
+# 子流程调用栈：同一线程内检测循环与嵌套深度（GraphEngine 递归调用）
+_SUB_WORKFLOW_STACK: ContextVar[tuple[str, ...]] = ContextVar(
+    "workflow_sub_stack", default=()
+)
+MAX_SUB_WORKFLOW_DEPTH = 5
 
 
 class SubWorkflowNode(BaseNode):
@@ -60,6 +67,24 @@ class SubWorkflowNode(BaseNode):
     def _execute_sub_workflow(
         self, inputs: dict[str, Any], config: Optional[RunnableConfig]
     ) -> dict[str, Any]:
+        """调用栈护栏：循环或超深嵌套直接失败，而不是静默返回空输出。"""
+        workflow_id = str(self.node_data.workflow_id)
+        stack = _SUB_WORKFLOW_STACK.get()
+        if workflow_id in stack:
+            raise FailException(f"检测到子流程循环调用：{' -> '.join([*stack, workflow_id])}")
+        if len(stack) >= MAX_SUB_WORKFLOW_DEPTH:
+            raise FailException(
+                f"子流程嵌套超过上限 {MAX_SUB_WORKFLOW_DEPTH} 层，已终止"
+            )
+        token = _SUB_WORKFLOW_STACK.set((*stack, workflow_id))
+        try:
+            return self._execute_sub_workflow_inner(inputs, config)
+        finally:
+            _SUB_WORKFLOW_STACK.reset(token)
+
+    def _execute_sub_workflow_inner(
+        self, inputs: dict[str, Any], config: Optional[RunnableConfig]
+    ) -> dict[str, Any]:
         """加载子工作流图配置并通过 GraphEngine 执行，返回 end 节点输出。
 
         降级策略：
@@ -101,7 +126,13 @@ class SubWorkflowNode(BaseNode):
                 return self._empty_outputs()
 
             # 3.构建 WorkflowConfig
-            sub_config = WorkflowConfig(nodes=nodes_data, edges=edges_data)
+            sub_config = WorkflowConfig(
+                account_id=sub_workflow.account_id,
+                name=f"sub_{str(sub_workflow.id).replace('-', '')[:16]}",
+                description=(sub_workflow.description or "子流程")[:1024],
+                nodes=nodes_data,
+                edges=edges_data,
+            )
 
             # 4.构建 VariablePool 和 RealNodeExecutor
             variable_pool = VariablePool()

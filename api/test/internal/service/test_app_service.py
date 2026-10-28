@@ -752,7 +752,7 @@ class TestAppService:
             get_langchain_tools_by_mcp_bindings=lambda mcp_bindings, mcp_tool_snapshots=None: (
                 ["mcp-a"] if mcp_bindings == [{"name": "mcp"}] and mcp_tool_snapshots == [] else []
             ),
-            get_langchain_tools_by_workflow_ids=lambda workflow_ids, **_kwargs: ["wf-a"] if workflow_ids == ["wf-1"] else [],
+            get_langchain_tools_by_workflow_ids=lambda bindings, **_kwargs: ["wf-a"] if bindings == [{"id": "wf-1"}] else [],
         )
         service.retrieval_service = SimpleNamespace()
         runtime_service.get_langchain_tools_by_agent_bindings = lambda agent_bindings, **kwargs: agent_binding_calls.append(
@@ -2054,7 +2054,7 @@ class TestAppService:
         assert events[0].startswith("event: ping")
         assert retrieval_capture["knowledge_base_ids"] == [UUID(dataset_id)]
         assert retrieval_capture["retrieval_strategy"] == "semantic"
-        assert workflow_capture["ids"] == [workflow_id]
+        assert workflow_capture["ids"] == [{"id": workflow_id}]
         assert len(agent_capture["tools"]) == 3
         assert len(save_calls[0]["agent_thoughts"]) == 2
         merged = [item for item in save_calls[0]["agent_thoughts"] if item.event == QueueEvent.AGENT_MESSAGE][0]

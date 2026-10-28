@@ -642,14 +642,46 @@ class AppConfigService(BaseService):
         return tools
 
     def get_langchain_tools_by_workflow_ids(
-        self, workflow_ids: list[UUID], *, account_id: UUID | None = None
+        self, workflow_bindings: list, *, account_id: UUID | None = None
     ) -> list[BaseTool]:
         """根据传递的工作流配置列表获取langchain工具列表。
 
         `account_id` 非空时只加载「该账号 + 平台级（account_id 为空）」的工作流，
         避免跨账号同名/越权加载（子代理组合能力会按 AppConfig 绑定工作流）。
         """
-        # 1.根据传递的工作流id查询工作流信息
+        # 1.解析绑定：支持 UUID/str 与 {id, version} 两种形态
+        pins: list[tuple[UUID, int | None]] = []
+        for item in workflow_bindings or []:
+            version: int | None = None
+            raw_id = item
+            if isinstance(item, dict):
+                raw_id = item.get("id") or item.get("workflow_id")
+                raw_version = item.get("version")
+                try:
+                    version = int(raw_version) if raw_version not in (None, "") else None
+                except (TypeError, ValueError):
+                    version = None
+            try:
+                pins.append((UUID(str(raw_id)), version))
+            except (TypeError, ValueError):
+                continue
+        workflow_ids = [pin[0] for pin in pins]
+        version_map: dict[tuple[UUID, int], dict] = {}
+        pinned = [(wid, ver) for wid, ver in pins if ver is not None]
+        if pinned:
+            from internal.model.workflow import WorkflowVersion
+
+            rows = (
+                self.db.session.query(WorkflowVersion)
+                .filter(
+                    WorkflowVersion.workflow_id.in_([wid for wid, _ in pinned])
+                )
+                .all()
+            )
+            for row in rows:
+                version_map[(row.workflow_id, int(row.version or 0))] = row.graph or {}
+
+        # 2.根据传递的工作流id查询工作流信息
         query = self.db.session.query(Workflow).filter(
             Workflow.id.in_(workflow_ids),
             Workflow.status == WorkflowStatus.PUBLISHED.value
@@ -670,12 +702,31 @@ class AppConfigService(BaseService):
         for workflow_record in workflow_records:
             try:
                 # 3.创建工作流工具
+                # 版本锁定：绑定里声明 version 时用该版本快照，否则用当前已发布 graph
+                record_id = getattr(workflow_record, "id", None)
+                version = (
+                    next(
+                        (
+                            ver
+                            for wid, ver in pins
+                            if wid == record_id and ver is not None
+                        ),
+                        None,
+                    )
+                    if record_id is not None
+                    else None
+                )
+                graph = (
+                    version_map.get((record_id, version or 0))
+                    if record_id is not None
+                    else None
+                ) or workflow_record.graph or {}
                 workflow_tool = WorkflowTool(workflow_config=WorkflowConfig(
                     account_id=workflow_record.account_id,
                     name=f"wf_{workflow_record.tool_call_name}",
                     description=workflow_record.description,
-                    nodes=workflow_record.graph.get("nodes", []),
-                    edges=workflow_record.graph.get("edges", []),
+                    nodes=graph.get("nodes", []),
+                    edges=graph.get("edges", []),
                 ))
                 workflows.append(workflow_tool)
             except Exception as e:

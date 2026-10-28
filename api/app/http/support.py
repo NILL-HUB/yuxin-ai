@@ -783,6 +783,10 @@ def _admin_route_permission(method: str, path: str) -> str | None:
             return "app:create"
         return None
 
+    # 自进化概览（只读）
+    if _admin_match(segments, ("admin", "agent-evolution")):
+        return "app:read" if method == "GET" else None
+
     # 应用、工作流、技能、MCP、工具等通用资源：GET=read，POST 子路径=update。
     generic_resources = {
         ("apps",): ("app", "app:read", "app:create", "app:update", "app:delete"),
