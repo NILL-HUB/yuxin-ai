@@ -34,6 +34,7 @@ export default  {
         routingQualitySuggestions: '调优建议管理',
         taskQuality: '任务质量',
         auditLogs: '审计日志',
+        agentEvolution: '自进化观测',
         recycleBin: '回收站',
         storage: '内容存储',
         sandbox: '沙箱配置',

@@ -1,0 +1,20 @@
+export default {
+  title: '自进化观测',
+  subtitle: '重复任务如何被沉淀为垂直 App、进化了几次、实际调用与失败情况',
+  totals: '已沉淀 {managed} 个 · 已发布 {published} 个',
+  emptyTitle: '还没有自进化记录',
+  emptyHint: '巩固阶段发现重复任务后，会先生成提案，审批通过后出现在这里',
+  managedTag: '自进化维护',
+  lastEvolved: '最近进化',
+  dashboardTitle: '小钰自进化',
+  dashboardDescription: '重复任务沉淀为垂直 App 的规模与运行质量',
+  viewDetails: '查看详细看板',
+  stats: {
+    managed: '已沉淀',
+    published: '已发布',
+    calls: '调用量',
+    failed: '失败',
+    samples: '样本',
+    evolutions: '进化次数',
+  },
+}

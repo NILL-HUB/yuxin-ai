@@ -213,6 +213,30 @@ class WorkflowService(BaseService):
             }
             for row in stats_rows
         }
+        from internal.model.workflow import WorkflowVersion as _WorkflowVersion
+
+        pending_rows = (
+            self.db.session.query(_WorkflowVersion)
+            .filter(
+                _WorkflowVersion.workflow_id.in_([w.id for w in workflows]),
+                _WorkflowVersion.review_status == "pending",
+            )
+            .order_by(_WorkflowVersion.version.desc())
+            .all()
+            if workflows
+            else []
+        )
+        pending_map: dict[str, list[dict[str, Any]]] = {}
+        for row in pending_rows:
+            pending_map.setdefault(str(row.workflow_id), []).append(
+                {
+                    "id": str(row.id),
+                    "version": int(row.version or 0),
+                    "summary": str(row.summary or ""),
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+            )
+
         items = []
         for workflow in workflows:
             contract = self.extract_component_contract(workflow.graph)
@@ -233,6 +257,7 @@ class WorkflowService(BaseService):
                     "success": stat["success"],
                     "success_rate": success_rate,
                     "avg_latency_ms": stat["avg_latency_ms"],
+                    "pending_versions": pending_map.get(str(workflow.id), []),
                 }
             )
         total_calls = sum(item["calls"] for item in items)
@@ -335,11 +360,19 @@ class WorkflowService(BaseService):
         account = self._get_owner_account(workflow.account_id)
         return self.update_draft_graph(workflow_id, draft_graph, account)
 
-    def publish_workflow_for_admin(self, workflow_id: UUID, summary: str = "") -> Workflow:
-        """管理员发布工作流，复用空间端逻辑（以工作流归属账号执行）"""
+    def publish_workflow_for_admin(
+        self, workflow_id: UUID, summary: str = "", admin_user_id=None
+    ) -> Workflow:
+        """管理员发布工作流：管理员动作即审批，版本立即生效。"""
         workflow = self._get_workflow_for_admin(workflow_id)
         account = self._get_owner_account(workflow.account_id)
-        return self.publish_workflow(workflow_id, account, summary=summary)
+        return self.publish_workflow(
+            workflow_id,
+            account,
+            summary=summary,
+            auto_approve=True,
+            reviewed_by=admin_user_id,
+        )
 
     def get_workflow_versions(self, workflow_id: UUID, account: Account) -> list[WorkflowVersion]:
         """获取工作流的版本历史列表（按版本号倒序）"""
@@ -752,7 +785,16 @@ class WorkflowService(BaseService):
 
         return handle_stream()
 
-    def publish_workflow(self, workflow_id: UUID, account: Account, summary: str = "") -> Workflow:
+    def publish_workflow(
+        self,
+        workflow_id: UUID,
+        account: Account,
+        summary: str = "",
+        *,
+        auto_approve: bool = True,
+        reviewed_by=None,
+        review_comment: str = "",
+    ) -> Workflow:
         """根据传递的工作流id，发布指定的工作流
 
         发布时同时创建一条 WorkflowVersion 记录，标记为当前发布版本，
@@ -786,23 +828,22 @@ class WorkflowService(BaseService):
             })
             raise ValidateErrorException("工作流配置校验失败，请核实后重试")
 
-        # 4.更新工作流的发布状态
-        self.update(workflow, **{
-            "graph": executable_graph,
-            "status": WorkflowStatus.PUBLISHED.value,
-            # 保留 is_debug_passed=True：本次发布已通过调试门禁，图未变化；
-            # 历史实现在这里重置为 False，导致每次再发布都要重新调试一次。
-        })
+        # 4.管理员发布：立即生效；普通用户发布：进入管理员审批，不切换线上图
+        if auto_approve:
+            self.update(workflow, **{
+                "graph": executable_graph,
+                "status": WorkflowStatus.PUBLISHED.value,
+                # 保留 is_debug_passed=True：本次发布已通过调试门禁，图未变化。
+            })
 
-        # 5.创建版本记录：计算新版本号，并将历史版本的 is_current_published 置为 False
+        # 5.创建版本记录：计算新版本号；审批未通过时不切换 is_current_published
         try:
             latest_version = self.db.session.query(WorkflowVersion).filter(
                 WorkflowVersion.workflow_id == workflow.id
             ).order_by(WorkflowVersion.version.desc()).first()
             new_version_no = (latest_version.version + 1) if latest_version else 1
 
-            if latest_version is not None:
-                # 将所有历史版本标记为非当前发布
+            if auto_approve and latest_version is not None:
                 self.db.session.query(WorkflowVersion).filter(
                     WorkflowVersion.workflow_id == workflow.id,
                     WorkflowVersion.is_current_published.is_(True),
@@ -812,12 +853,81 @@ class WorkflowService(BaseService):
                 "workflow_id": workflow.id,
                 "version": new_version_no,
                 "graph": executable_graph,
-                "is_current_published": True,
+                "is_current_published": bool(auto_approve),
                 "summary": summary or "",
+                "review_status": "approved" if auto_approve else "pending",
+                "reviewed_by": reviewed_by if auto_approve else None,
+                "reviewed_at": datetime.now(UTC).replace(tzinfo=None) if auto_approve else None,
+                "review_comment": review_comment if auto_approve else "",
             })
         except Exception as e:
             logger.warning("创建工作流版本记录失败: workflow_id=%s, error=%s", workflow.id, e)
 
+        return workflow
+
+    def approve_workflow_version(
+        self, workflow_id: UUID, version_id: UUID, *, admin_user_id=None, comment: str = ""
+    ) -> Workflow:
+        """管理员审批通过组件版本：切换线上图并设为当前发布。"""
+        workflow = self._get_workflow_for_admin(workflow_id)
+        version = (
+            self.db.session.query(WorkflowVersion)
+            .filter(
+                WorkflowVersion.id == version_id,
+                WorkflowVersion.workflow_id == workflow.id,
+            )
+            .one_or_none()
+        )
+        if version is None:
+            raise NotFoundException("工作流版本不存在")
+        if str(version.review_status or "") != "pending":
+            return workflow
+        now = datetime.now(UTC).replace(tzinfo=None)
+        self.db.session.query(WorkflowVersion).filter(
+            WorkflowVersion.workflow_id == workflow.id,
+            WorkflowVersion.is_current_published.is_(True),
+        ).update({WorkflowVersion.is_current_published: False}, synchronize_session=False)
+        self.update(
+            version,
+            review_status="approved",
+            reviewed_by=admin_user_id,
+            reviewed_at=now,
+            review_comment=str(comment or "")[:2000],
+            is_current_published=True,
+        )
+        self.update(
+            workflow,
+            graph=version.graph or {},
+            status=WorkflowStatus.PUBLISHED.value,
+        )
+        self.db.session.commit()
+        return workflow
+
+    def reject_workflow_version(
+        self, workflow_id: UUID, version_id: UUID, *, admin_user_id=None, comment: str = ""
+    ) -> Workflow:
+        """管理员驳回组件版本（线上图保持不变）。"""
+        workflow = self._get_workflow_for_admin(workflow_id)
+        version = (
+            self.db.session.query(WorkflowVersion)
+            .filter(
+                WorkflowVersion.id == version_id,
+                WorkflowVersion.workflow_id == workflow.id,
+            )
+            .one_or_none()
+        )
+        if version is None:
+            raise NotFoundException("工作流版本不存在")
+        if str(version.review_status or "") != "pending":
+            return workflow
+        self.update(
+            version,
+            review_status="rejected",
+            reviewed_by=admin_user_id,
+            reviewed_at=datetime.now(UTC).replace(tzinfo=None),
+            review_comment=str(comment or "")[:2000],
+        )
+        self.db.session.commit()
         return workflow
 
     @staticmethod

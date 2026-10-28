@@ -5,6 +5,10 @@ import { useI18n } from 'vue-i18n'
 import { useAdminStore } from '@/shared/stores/admin'
 import type { AdminDashboardSummary } from '@/admin/services/admin-dashboard'
 import { getAdminDashboardSummary } from '@/admin/services/admin-dashboard'
+import {
+  getAgentEvolutionOverview,
+  type AgentEvolutionOverview,
+} from '@/shared/services/admin-agent-evolution'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 import { formatMilliseconds } from '@/shared/utils/duration'
@@ -15,6 +19,7 @@ const { t } = useI18n()
 const adminStore = useAdminStore()
 
 const loading = ref(false)
+const evolution = ref<AgentEvolutionOverview | null>(null)
 const loadedAt = ref(0)
 const summary = ref<AdminDashboardSummary>({
   workflows: { total: 0, published: 0, draft: 0 },
@@ -287,6 +292,25 @@ const quickEntries = computed(() => {
   ].filter((entry) => permissions.includes(entry.permission))
 })
 
+const evolutionTotals = computed(() => {
+  const items = evolution.value?.items || []
+  return {
+    managed: evolution.value?.totals.managed ?? 0,
+    published: evolution.value?.totals.published ?? 0,
+    calls: items.reduce((total, item) => total + item.episodes, 0),
+    failed: items.reduce((total, item) => total + item.failed, 0),
+  }
+})
+
+const loadEvolution = async () => {
+  try {
+    const resp = await getAgentEvolutionOverview(50)
+    evolution.value = resp.data
+  } catch {
+    evolution.value = null
+  }
+}
+
 const loadSummary = async () => {
   loading.value = true
   try {
@@ -301,6 +325,7 @@ const loadSummary = async () => {
 
 onMounted(() => {
   void loadSummary()
+  void loadEvolution()
 })
 </script>
 
@@ -360,6 +385,41 @@ onMounted(() => {
             </span>
           </div>
         </article>
+      </div>
+    </section>
+
+    <section
+      v-if="evolution && evolutionTotals.managed > 0"
+      class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-semibold text-slate-900">
+            {{ t('admin.agentEvolution.dashboardTitle') }}
+          </h2>
+          <p class="mt-1 text-sm text-slate-500">
+            {{ t('admin.agentEvolution.dashboardDescription') }}
+          </p>
+        </div>
+        <router-link
+          to="/admin/observability/agent-evolution"
+          class="text-sm font-medium text-blue-600 hover:underline"
+        >
+          {{ t('admin.agentEvolution.viewDetails') }}
+        </router-link>
+      </div>
+      <div class="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div v-for="entry in [
+          { key: 'managed', value: evolutionTotals.managed },
+          { key: 'published', value: evolutionTotals.published },
+          { key: 'calls', value: evolutionTotals.calls },
+          { key: 'failed', value: evolutionTotals.failed },
+        ]" :key="entry.key" class="rounded-md bg-slate-50 p-3">
+          <p class="text-xs text-slate-500">{{ t(`admin.agentEvolution.stats.${entry.key}`) }}</p>
+          <strong class="mt-1 block text-2xl font-semibold text-slate-900">
+            {{ formatNumber(entry.value) }}
+          </strong>
+        </div>
       </div>
     </section>
 

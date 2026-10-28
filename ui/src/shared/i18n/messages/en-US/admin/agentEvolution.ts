@@ -1,0 +1,20 @@
+export default {
+  title: 'Self-evolution observability',
+  subtitle: 'How repeated tasks are distilled into vertical apps, how often they evolve, and real usage/failures',
+  totals: '{managed} distilled · {published} published',
+  emptyTitle: 'No evolution records yet',
+  emptyHint: 'When consolidation finds repeated tasks, a proposal is created and appears here after approval',
+  managedTag: 'Evolution-managed',
+  lastEvolved: 'Last evolved',
+  dashboardTitle: 'Xiaoyu self-evolution',
+  dashboardDescription: 'Scale and runtime quality of repeated tasks distilled into vertical apps',
+  viewDetails: 'View detailed board',
+  stats: {
+    managed: 'Distilled',
+    published: 'Published',
+    calls: 'Calls',
+    failed: 'Failed',
+    samples: 'Samples',
+    evolutions: 'Evolutions',
+  },
+}

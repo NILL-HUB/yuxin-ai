@@ -371,6 +371,12 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['audit_log:read'] },
             },
             {
+              path: 'observability/agent-evolution',
+              name: 'admin-agent-evolution',
+              component: () => import('@/admin/views/AgentEvolutionView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
+            },
+            {
               path: 'errors/403',
               name: 'admin-errors-forbidden',
               component: () => import('@/admin/views/AdminForbiddenView.vue'),

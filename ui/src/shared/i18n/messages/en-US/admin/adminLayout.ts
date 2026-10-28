@@ -34,6 +34,7 @@ export default  {
         routingQualitySuggestions: 'Tuning Suggestions',
         taskQuality: 'Task Quality',
         auditLogs: 'Audit Logs',
+        agentEvolution: 'Agent Evolution',
         recycleBin: 'Recycle Bin',
         storage: 'Content Storage',
         sandbox: 'Sandbox Config',

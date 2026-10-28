@@ -231,8 +231,51 @@ def register_routes(quart_app):
             a._get_service(WorkflowService).publish_workflow_for_admin,
             workflow_id,
             summary=summary,
+            admin_user_id=str(account.id) if account is not None else None,
         )
         return a._ok_msg("发布工作流成功")
+
+    @quart_app.post(
+        "/admin/workflows/<uuid:workflow_id>/versions/<uuid:version_id>/approve"
+    )
+    async def async_admin_workflow_version_approve(workflow_id, version_id):
+        """审批通过组件版本：切换线上图并设为当前发布。"""
+        from app.http import asgi_app as a
+        from internal.service.workflow_service import WorkflowService
+
+        operator, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        await a._to_thread(
+            a._get_service(WorkflowService).approve_workflow_version,
+            workflow_id,
+            version_id,
+            admin_user_id=str(operator.id) if operator else None,
+            comment=str(payload.get("comment") or ""),
+        )
+        return a._ok_msg("已通过并切换组件版本")
+
+    @quart_app.post(
+        "/admin/workflows/<uuid:workflow_id>/versions/<uuid:version_id>/reject"
+    )
+    async def async_admin_workflow_version_reject(workflow_id, version_id):
+        """驳回组件版本（线上图保持不变）。"""
+        from app.http import asgi_app as a
+        from internal.service.workflow_service import WorkflowService
+
+        operator, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        await a._to_thread(
+            a._get_service(WorkflowService).reject_workflow_version,
+            workflow_id,
+            version_id,
+            admin_user_id=str(operator.id) if operator else None,
+            comment=str(payload.get("comment") or ""),
+        )
+        return a._ok_msg("已驳回组件版本")
 
     @quart_app.get("/admin/workflows/<uuid:workflow_id>/versions")
     async def async_admin_workflow_get_versions(workflow_id):

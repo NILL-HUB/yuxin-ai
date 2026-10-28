@@ -14,4 +14,10 @@ export default {
   successRate: '成功率 {rate}%',
   avgLatency: '平均 {ms}ms',
   errorCodes: '错误码',
+  pendingTitle: '待审批版本（通过后才会生效）',
+  approve: '通过',
+  reject: '驳回',
+  approved: '已通过并切换组件版本',
+  rejected: '已驳回组件版本',
+  actionFailed: '审批操作失败',
 }

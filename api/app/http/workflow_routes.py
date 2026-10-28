@@ -172,9 +172,12 @@ def register_routes(quart_app):
         from internal.service import WorkflowService
 
         await _to_thread(
-            _get_service(WorkflowService).publish_workflow, workflow_id, account
+            _get_service(WorkflowService).publish_workflow,
+            workflow_id,
+            account,
+            auto_approve=False,
         )
-        return _ok_msg("发布工作流成功")
+        return _ok_msg("已提交管理员审批，通过后组件版本才会生效")
 
     @quart_app.post("/workflows/<uuid:workflow_id>/cancel-publish")
     async def async_cancel_publish_workflow(workflow_id) -> Response:

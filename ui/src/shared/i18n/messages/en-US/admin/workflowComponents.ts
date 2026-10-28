@@ -14,4 +14,10 @@ export default {
   successRate: 'Success {rate}%',
   avgLatency: 'Avg {ms}ms',
   errorCodes: 'Error codes',
+  pendingTitle: 'Pending versions (take effect after approval)',
+  approve: 'Approve',
+  reject: 'Reject',
+  approved: 'Approved and switched component version',
+  rejected: 'Component version rejected',
+  actionFailed: 'Review action failed',
 }

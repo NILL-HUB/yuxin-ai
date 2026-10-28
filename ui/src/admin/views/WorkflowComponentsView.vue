@@ -5,14 +5,19 @@ import AppCard from '@/shared/components/AppCard.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import { Message } from '@arco-design/web-vue'
+import AppButton from '@/shared/components/AppButton.vue'
 import {
+  approveWorkflowVersion,
   listWorkflowComponents,
+  rejectWorkflowVersion,
   type WorkflowComponentCatalog,
   type WorkflowComponentItem,
 } from '@/shared/services/admin-workflow-components'
 
 const { t } = useI18n()
 const loading = ref(false)
+const acting = ref('')
 const catalog = ref<WorkflowComponentCatalog | null>(null)
 
 const items = computed<WorkflowComponentItem[]>(() => catalog.value?.items || [])
@@ -26,6 +31,28 @@ const load = async () => {
     catalog.value = null
   } finally {
     loading.value = false
+  }
+}
+
+const reviewVersion = async (
+  workflowId: string,
+  versionId: string,
+  action: 'approve' | 'reject',
+) => {
+  acting.value = `${action}:${versionId}`
+  try {
+    if (action === 'approve') {
+      await approveWorkflowVersion(workflowId, versionId)
+      Message.success(t('admin.workflowComponents.approved'))
+    } else {
+      await rejectWorkflowVersion(workflowId, versionId)
+      Message.success(t('admin.workflowComponents.rejected'))
+    }
+    await load()
+  } catch {
+    Message.error(t('admin.workflowComponents.actionFailed'))
+  } finally {
+    acting.value = ''
   }
 }
 
@@ -111,6 +138,39 @@ onMounted(load)
                     {{ t('admin.workflowComponents.noOutputs') }}
                   </span>
                 </div>
+              </div>
+            </div>
+
+            <div
+              v-if="item.pending_versions.length"
+              class="mt-3 rounded-md border border-orange-200 bg-orange-50/50 p-2"
+            >
+              <div class="text-xs font-medium text-orange-700">
+                {{ t('admin.workflowComponents.pendingTitle') }}
+              </div>
+              <div
+                v-for="version in item.pending_versions"
+                :key="version.id"
+                class="mt-1 flex flex-wrap items-center gap-2 text-xs"
+              >
+                <span class="text-text-2">v{{ version.version }}</span>
+                <span class="truncate text-subtle">{{ version.summary || '—' }}</span>
+                <AppButton
+                  size="mini"
+                  :loading="acting === `approve:${version.id}`"
+                  @click="reviewVersion(item.id, version.id, 'approve')"
+                >
+                  {{ t('admin.workflowComponents.approve') }}
+                </AppButton>
+                <AppButton
+                  size="mini"
+                  variant="text"
+                  status="danger"
+                  :loading="acting === `reject:${version.id}`"
+                  @click="reviewVersion(item.id, version.id, 'reject')"
+                >
+                  {{ t('admin.workflowComponents.reject') }}
+                </AppButton>
               </div>
             </div>
 

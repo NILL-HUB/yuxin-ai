@@ -128,6 +128,7 @@ const menuGroups = computed(() => ([
       { to: '/admin/routing-quality/suggestions', label: t('admin.adminLayout.menu.routingQualitySuggestions'), permission: 'routing_quality:read' },
       { to: '/admin/routing-quality/task-quality', label: t('admin.adminLayout.menu.taskQuality'), permission: 'routing_quality:read' },
       { to: '/admin/audit-logs', label: t('admin.adminLayout.menu.auditLogs'), permission: 'audit_log:read' },
+      { to: '/admin/observability/agent-evolution', label: t('admin.adminLayout.menu.agentEvolution'), permission: 'app:read' },
       { to: '/admin/recycle-bin', label: t('admin.adminLayout.menu.recycleBin'), permission: 'recycle_bin:read' },
     ],
   },

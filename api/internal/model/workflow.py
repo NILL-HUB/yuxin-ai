@@ -122,6 +122,13 @@ class WorkflowVersion(Base):
         server_default=text("false"),
     )  # 是否是当前发布版本
     summary = Column(Text, nullable=False, server_default=text("''::text"))  # 版本说明/发布备注
+    # 组件版本审批（管理员）：pending → approved/rejected；approved 才可被绑定使用
+    review_status = Column(
+        String(32), nullable=False, server_default=text("'approved'::character varying")
+    )
+    reviewed_by = Column(UUID, ForeignKey("admin_user.id"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    review_comment = Column(Text, nullable=False, server_default=text("''::text"))
     updated_at = Column(
         DateTime,
         nullable=False,
