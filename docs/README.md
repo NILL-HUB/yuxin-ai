@@ -9,6 +9,7 @@
 ## 项目文档
 
 - [架构设计](prd/architecture-design.md)：核心架构、模块设计、产品形态与生态蓝图
+- [App 与 Agent 的边界](prd/app-agent-boundary.md)：App=持久化产品与配置容器、Agent=单次执行体；判定规则、代码映射与反模式（新需求“建 App 还是建 Agent”的唯一口径）
 - [主动式 Agent 生态设计](prd/proactive-agent-ecosystem.md)：Personal Agent 本质与五层能力栈（感知/记忆/判断/行动/表达）、逐层现状诊断与断链清单、**推进次序（记忆优先、表达后置）**、记忆系统专项要求、Instinct 对标与本土化、入口与宿主决策、优劣势与警戒线
 - [演进任务与执行路线](prd/execution-roadmap.md)：阶段任务与完成状态（唯一仍在维护的 roadmap）
 - [扩展性设计](prd/extensibility-design.md)：第三方能力接入机制（工具池/治理/OS 自动化）

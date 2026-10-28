@@ -183,6 +183,8 @@
 
 **数据所有权原则**：同一份数据只能在一个板块编辑，其他板块只读展示。例如 Agent 的 primary_pool/risk_level/routing_priority 只在池治理的 AgentPoolView 编辑，资源编排的 AppsView 只读展示。
 
+**App 与 Agent 的边界**：App 是持久化产品与配置容器，Agent 是单次执行中的运行时角色；判定规则、代码映射与反模式见 [app-agent-boundary.md](./app-agent-boundary.md)。
+
 **系统内置应用保护（2026-10-23）**：`app.is_system` 标记系统锚点应用（当前唯一一条：首页助手「小钰」的身份锚点——会话与定时任务的 `app_id` 归属载体，由 `assistant_agent_resolver` 按名称解析，删除会直接断掉首页助手链路）。保护语义：
 
 - admin 端修改 / 下架 / 批量下架 / 批量删除一律拒绝（`AdminAppService` 服务层拦截，前端 AppsView 显示「系统内置」标签并禁用编辑/删除/勾选）；
