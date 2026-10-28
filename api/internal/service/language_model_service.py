@@ -24,10 +24,21 @@ logger = logging.getLogger(__name__)
 
 
 # 推理强度 → 请求参数映射。
-# 两类网关的取值集合实测不同（2026-10-28 实测）：
-# - 扩展网关（commandcode / opencode）：支持 off|low|medium|high|xhigh|max；
-#   `off` 经实测 reasoning_tokens=0（真正关闭思考），`max` 为最高档；
-# - 其他 OpenAI 兼容接口：保守取 low|medium|high，none 移除参数（关闭仅对默认不思考的模型成立）。
+# 不同供应商/网关的取值集合不同（2026-10-28 实测 + 官方文档核对）：
+# - DeepSeek 官方（api.deepseek.com）：reasoning_effort 取 none|low|high|max，
+#   其中 none 关闭思考；medium 官方兼容映射为 high，默认 high；
+#   另支持 thinking.type=enabled|disabled（extra_body，默认 enabled）。
+# - 扩展网关（commandcode / opencode）：off|low|medium|high|xhigh|max；
+#   实测 off 使 reasoning_tokens=0、max 为最高档；thinking 字段会被网关忽略。
+# - 其他 OpenAI 兼容接口：保守取 low|medium|high，none 移除参数（OpenAI 推理模型无真正关闭档）。
+_DEEPSEEK_OFFICIAL_HOSTS = ("api.deepseek.com",)
+_DEEPSEEK_EFFORT_MAP = {
+    "none": "none",
+    "low": "low",
+    "medium": "high",  # 官方兼容映射：medium -> high
+    "high": "high",
+    "max": "max",
+}
 _EXTENDED_REASONING_GATEWAYS = ("commandcode.ai", "opencode.ai")
 _EXTENDED_EFFORT_MAP = {
     "none": "off",
@@ -44,12 +55,37 @@ _OPENAI_EFFORT_MAP = {
 }
 
 
+def _model_base_url(target: Any) -> str:
+    return str(
+        getattr(target, "openai_api_base", None)
+        or getattr(target, "base_url", None)
+        or ""
+    ).lower()
+
+
+def _set_deepseek_thinking(target: Any, enabled: bool) -> None:
+    """DeepSeek 官方：通过 extra_body 设置 thinking.type（关闭思考的标准开关）。
+
+    LangChain 会把 extra_body 合并到请求体顶层；不能放进 model_kwargs
+    （那会变成 SDK 的 create() 关键字参数并抛 TypeError）。
+    """
+    extra_body = dict(getattr(target, "extra_body", None) or {})
+    extra_body["thinking"] = {"type": "enabled" if enabled else "disabled"}
+    try:
+        target.extra_body = extra_body
+    except Exception:
+        # 非标准实现（测试替身）不支持该字段时忽略
+        return
+
+
 def apply_reasoning_effort(llm: Any, effort: str) -> None:
     """把推理强度写入 LLM 请求参数（**唯一权威入口**）。
 
     - 仅当模型 features 标注了推理能力（AGENT_THOUGHT）时注入，避免不支持该参数的模型 400；
-    - 扩展网关：none→off（关闭思考）、max→max；其他网关：none 移除参数、max→high；
-    - 对运行时兜底代理取底层实例写入 model_kwargs。
+    - DeepSeek 官方：none→reasoning_effort=none 且 thinking.disabled；medium→high；max→max；
+    - 扩展网关：none→off（实测关闭思考）、max→max；
+    - 其他 OpenAI 兼容接口：none 移除参数、max→high；
+    - 对运行时兜底代理取底层实例写入。
     """
     normalized = str(effort or "").strip().lower()
     if normalized not in {"none", "low", "medium", "high", "max"}:
@@ -64,11 +100,13 @@ def apply_reasoning_effort(llm: Any, effort: str) -> None:
     model_kwargs = getattr(target, "model_kwargs", None)
     if not isinstance(model_kwargs, dict):
         return
-    base_url = str(
-        getattr(target, "openai_api_base", None)
-        or getattr(target, "base_url", None)
-        or ""
-    ).lower()
+    base_url = _model_base_url(target)
+
+    if any(host in base_url for host in _DEEPSEEK_OFFICIAL_HOSTS):
+        _set_deepseek_thinking(target, enabled=normalized != "none")
+        model_kwargs["reasoning_effort"] = _DEEPSEEK_EFFORT_MAP[normalized]
+        return
+
     extended = any(host in base_url for host in _EXTENDED_REASONING_GATEWAYS)
     if normalized == "none" and not extended:
         model_kwargs.pop("reasoning_effort", None)

@@ -437,7 +437,7 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 > **推理强度取代深度思考模式（2026-10-28）**：不再有「深度思考」布尔开关或独立执行模式，统一为模型原生的推理强度。
 > - 指挥官与任务分类器输出 `reasoning_effort`（`none | low | medium | high | max`），计划级与子任务级均可携带（子任务未指定则继承计划）。
 > - 执行层：`max` 档启用 `DeepThinkingAgent`（保留结构化长文/规划/沙箱能力），其余档按模型能力选择 `FunctionCallAgent` / `ReACTAgent`；`ExecutionMode.DEEP_THINKING` 已删除。
-> - LLM 参数：由 `language_model_service.apply_reasoning_effort`（唯一权威入口）按模型 `features` 是否标注 `agent_thought` 注入。扩展网关（commandcode / opencode）实测支持 `off|low|medium|high|xhigh|max`：`none→off`（实测 reasoning_tokens=0）、`max→max`；其他 OpenAI 兼容接口按保守集合 `low|medium|high`（`none` 移除参数、`max→high`）。**模型池必须给推理模型标注「深度推理/reasoning」能力，否则不会注入**（主链路模型已补标注）。
+> - LLM 参数：由 `language_model_service.apply_reasoning_effort`（唯一权威入口）按模型 `features` 是否标注 `agent_thought` 注入，按供应商语义分三套映射（2026-10-28 实测 + 官方文档核对）：**DeepSeek 官方** `reasoning_effort` 取 `none|low|high|max`（`none` 关闭思考；`medium` 官方映射为 `high`），同时通过 `extra_body` 设置 `thinking.type=enabled|disabled`；**命令网关**（commandcode / opencode）支持 `off|low|medium|high|xhigh|max`，`none→off`（实测 reasoning_tokens=0）、`max→max`；**通用 OpenAI 兼容** 取 `low|medium|high`（`none` 移除参数、`max→high`）。**模型池必须给推理模型标注「深度推理/reasoning」能力，否则不会注入**（主链路模型已补标注）。
 > - 旧字段 `needs_deep_thinking` / `confirm_deep_thinking` / `enable_deep_thinking` 全部删除；成本策略输出 `reasoning_effort`，模型分配在 `high/max` 时提升到强档。
 > - `ENABLE_AUTO_DEEP_THINKING` 开关保留编码，语义改为「允许路由自动提升推理强度」；关闭时把 `high/max` 压回 `low`。
 > - 前端仅保留对执行器 `deep_thinking` 过程事件的展示（后端 `QueueEvent.DEEP_THINKING`），不再有开/关 UI。

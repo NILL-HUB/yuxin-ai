@@ -69,3 +69,27 @@ def test_proxy_writes_to_underlying_model_kwargs():
 
     apply_reasoning_effort(proxy, "high")
     assert inner.model_kwargs["reasoning_effort"] == "high"
+
+
+def test_deepseek_official_maps_none_to_none_and_disables_thinking():
+    llm = _llm(base_url="https://api.deepseek.com/v1")
+
+    apply_reasoning_effort(llm, "none")
+    assert llm.model_kwargs["reasoning_effort"] == "none"
+    assert llm.extra_body["thinking"] == {"type": "disabled"}
+
+    apply_reasoning_effort(llm, "medium")
+    assert llm.model_kwargs["reasoning_effort"] == "high"  # 官方兼容映射
+    assert llm.extra_body["thinking"] == {"type": "enabled"}
+
+    apply_reasoning_effort(llm, "max")
+    assert llm.model_kwargs["reasoning_effort"] == "max"
+
+
+def test_deepseek_official_preserves_existing_extra_body_keys():
+    llm = _llm(base_url="https://api.deepseek.com/v1")
+    llm.extra_body = {"custom_flag": True}
+
+    apply_reasoning_effort(llm, "high")
+    assert llm.extra_body["custom_flag"] is True
+    assert llm.extra_body["thinking"] == {"type": "enabled"}
