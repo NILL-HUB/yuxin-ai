@@ -5,6 +5,7 @@ from .api_tool import ApiTool, ApiToolProvider
 from .builtin_tool import BuiltinTool, BuiltinToolProvider
 from .app import App, AppConfig, AppConfigVersion
 from .conversation import (
+    ContextArtifact,
     Conversation,
     ConversationSegment,
     Message,

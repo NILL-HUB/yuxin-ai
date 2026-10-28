@@ -1991,13 +1991,18 @@ def test_long_term_memory_recall_clears_previous_turns_messages():
 def test_bound_prompt_messages_keeps_system_and_recent_tail():
     from langchain_core.messages import ToolMessage
 
+    from internal.core.memory.token_estimate import estimate_messages_tokens
+
     messages = [SystemMessage(content="S" * 50)]
     messages += [HumanMessage(content=f"h{i}-" + "x" * 100) for i in range(10)]
-    trimmed, changed = FunctionCallAgent._bound_prompt_messages(messages, max_chars=400)
+    max_tokens = 120
+    trimmed, changed = FunctionCallAgent._bound_prompt_messages(
+        messages, max_tokens=max_tokens
+    )
     assert changed is True
     assert isinstance(trimmed[0], SystemMessage), "系统提示必须保留"
     assert trimmed[-1] is messages[-1], "最后一条必须保留"
-    assert sum(len(str(m.content)) for m in trimmed) <= 400
+    assert estimate_messages_tokens(trimmed) <= max_tokens
     assert all(not isinstance(m, ToolMessage) for m in trimmed)
 
 
@@ -2011,14 +2016,18 @@ def test_bound_prompt_messages_drops_orphan_tool_messages():
         ToolMessage(content="r" * 500, tool_call_id="c1"),
         AIMessage(content="done"),
     ]
-    trimmed, changed = FunctionCallAgent._bound_prompt_messages(messages, max_chars=300)
+    trimmed, changed = FunctionCallAgent._bound_prompt_messages(
+        messages, max_tokens=100
+    )
     assert changed is True
     assert not isinstance(trimmed[1], ToolMessage), "孤立的工具结果必须丢弃（上游会 400）"
 
 
 def test_bound_prompt_messages_noop_when_under_budget():
     messages = [SystemMessage(content="sys"), HumanMessage(content="q")]
-    trimmed, changed = FunctionCallAgent._bound_prompt_messages(messages, max_chars=10000)
+    trimmed, changed = FunctionCallAgent._bound_prompt_messages(
+        messages, max_tokens=10000
+    )
     assert changed is False and trimmed is messages
 
 

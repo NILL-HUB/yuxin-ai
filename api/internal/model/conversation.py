@@ -307,3 +307,24 @@ class TaskSession(Base):
         DateTime, nullable=False, server_default=text('CURRENT_TIMESTAMP(0)')
     )
     ended_at = Column(DateTime, nullable=True)
+
+
+class ContextArtifact(Base):
+    """超长工具结果全文（artifact 化）：prompt 只放摘要 + id，按需回读。"""
+
+    __tablename__ = "context_artifact"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="pk_context_artifact_id"),
+        Index("context_artifact_conversation_idx", "conversation_id", "created_at"),
+    )
+
+    id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
+    conversation_id = Column(UUID, nullable=False)
+    message_id = Column(UUID, nullable=True)
+    tool_call_id = Column(String(128), nullable=False, server_default=text("''"))
+    tool_name = Column(String(128), nullable=False, server_default=text("''"))
+    content = Column(Text, nullable=False)
+    size_bytes = Column(Integer, nullable=False, server_default=text("0"))
+    created_at = Column(
+        DateTime, nullable=False, server_default=text('CURRENT_TIMESTAMP(0)')
+    )

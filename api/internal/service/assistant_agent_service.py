@@ -2072,6 +2072,17 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.warning("构建主动澄清工具失败，不影响其他工具", exc_info=True)
 
+        # artifact 回读：超长工具结果被分档为 artifact 后，模型按需分页读取全文。
+        if conversation_id:
+            try:
+                from internal.core.agent.meta_tools.read_artifact import (
+                    build_read_artifact_tool,
+                )
+
+                tools.append(build_read_artifact_tool(conversation_id))
+            except Exception:
+                logger.warning("构建 read_artifact 工具失败，不影响其他工具", exc_info=True)
+
         return tools
 
     def _build_subtask_tool_resolver(self, *, account, message_id: str, base_tools: list):

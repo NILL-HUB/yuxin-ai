@@ -332,57 +332,70 @@ class AgentTaskExecutor:
             }
 
     def _attach_meta_tools(self, agent) -> None:
-        """把 ``request_more_tools`` 元工具注入 Agent 实例的工具列表。
+        """把元工具注入 Agent 实例的工具列表。
+
+        - ``request_more_tools``：按能力申请追加工具（需注入 provider）；
+        - ``read_artifact``：分页回读被 artifact 化的旧工具结果（需 conversation_id）。
 
         追加的工具直接写回 ``agent.agent_config.tools``：``FunctionCallAgent`` 每轮
         LLM 调用都会重读该列表，因此本轮申请到的工具在**同一执行的后续轮次**即生效。
-        未注入 provider（如无编排链路）时不挂载，保持原行为。
         """
-        provider = self.extra_tool_provider
-        if provider is None:
-            return
         config = getattr(agent, "agent_config", None)
         if config is None or not hasattr(config, "model_copy"):
             return
-        try:
-            from internal.core.agent.meta_tools.request_more_tools import (
-                REQUEST_MORE_TOOLS_NAME,
-                build_request_more_tools_tool,
-            )
-        except Exception:
-            logger.warning("加载 request_more_tools 元工具失败", exc_info=True)
-            return
-
-        def _provide(query: str, reason: str) -> str:
-            current = list(
-                getattr(getattr(agent, "agent_config", None), "tools", None) or []
-            )
-            try:
-                result = provider(query, reason, current)
-            except Exception:
-                logger.warning("申请追加工具失败", exc_info=True)
-                return "申请追加工具失败，请继续用现有工具尽力完成。"
-            text, new_tools = "", []
-            if isinstance(result, tuple) and len(result) == 2:
-                text, new_tools = result
-            elif isinstance(result, str):
-                text = result
-            if new_tools:
-                self._merge_into_agent_tools(agent, new_tools)
-            return text or "已处理工具申请，请继续完成任务。"
-
         existing = list(getattr(config, "tools", None) or [])
-        if any(
-            getattr(tool, "name", "") == REQUEST_MORE_TOOLS_NAME for tool in existing
+        tools = list(existing)
+
+        provider = self.extra_tool_provider
+        if provider is not None and not any(
+            getattr(tool, "name", "") == "request_more_tools" for tool in tools
         ):
+            try:
+                from internal.core.agent.meta_tools.request_more_tools import (
+                    build_request_more_tools_tool,
+                )
+
+                def _provide(query: str, reason: str) -> str:
+                    current = list(
+                        getattr(getattr(agent, "agent_config", None), "tools", None) or []
+                    )
+                    try:
+                        result = provider(query, reason, current)
+                    except Exception:
+                        logger.warning("申请追加工具失败", exc_info=True)
+                        return "申请追加工具失败，请继续用现有工具尽力完成。"
+                    text, new_tools = "", []
+                    if isinstance(result, tuple) and len(result) == 2:
+                        text, new_tools = result
+                    elif isinstance(result, str):
+                        text = result
+                    if new_tools:
+                        self._merge_into_agent_tools(agent, new_tools)
+                    return text or "已处理工具申请，请继续完成任务。"
+
+                tools.append(build_request_more_tools_tool(_provide))
+            except Exception:
+                logger.warning("加载 request_more_tools 元工具失败", exc_info=True)
+
+        conversation_id = getattr(config, "conversation_id", None)
+        if conversation_id and not any(
+            getattr(tool, "name", "") == "read_artifact" for tool in tools
+        ):
+            try:
+                from internal.core.agent.meta_tools.read_artifact import (
+                    build_read_artifact_tool,
+                )
+
+                tools.append(build_read_artifact_tool(conversation_id))
+            except Exception:
+                logger.warning("加载 read_artifact 元工具失败", exc_info=True)
+
+        if len(tools) == len(existing):
             return
-        meta_tool = build_request_more_tools_tool(_provide)
         try:
-            agent.agent_config = config.model_copy(
-                update={"tools": [*existing, meta_tool]}
-            )
+            agent.agent_config = config.model_copy(update={"tools": tools})
         except Exception:
-            logger.warning("挂载 request_more_tools 失败", exc_info=True)
+            logger.warning("挂载元工具失败", exc_info=True)
 
     @staticmethod
     def _merge_into_agent_tools(agent, new_tools) -> None:

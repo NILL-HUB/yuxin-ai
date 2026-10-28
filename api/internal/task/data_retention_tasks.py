@@ -89,9 +89,35 @@ def cleanup_expired_agent_thoughts(self):
             if len(ids) < _BATCH_SIZE:
                 break
 
+        # 上下文 artifact（超长工具结果全文）同样按保留期清理，避免 DB 无限膨胀。
+        artifacts_deleted = 0
+        try:
+            from internal.model import ContextArtifact
+
+            for _ in range(_MAX_BATCHES):
+                ids = [
+                    row[0]
+                    for row in db.session.query(ContextArtifact.id)
+                    .filter(ContextArtifact.created_at < delete_cutoff)
+                    .limit(_BATCH_SIZE)
+                    .all()
+                ]
+                if not ids:
+                    break
+                db.session.query(ContextArtifact).filter(
+                    ContextArtifact.id.in_(ids)
+                ).delete(synchronize_session=False)
+                db.session.commit()
+                artifacts_deleted += len(ids)
+                if len(ids) < _BATCH_SIZE:
+                    break
+        except Exception:
+            logger.warning("清理过期 context_artifact 失败", exc_info=True)
+
         result = {
             "slimmed": slimmed,
             "deleted": deleted,
+            "artifacts_deleted": artifacts_deleted,
             "prompt_days": prompt_days,
             "delete_days": delete_days,
         }

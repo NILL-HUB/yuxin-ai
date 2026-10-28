@@ -252,24 +252,30 @@ class FunctionCallAgent(BaseAgent):
         }
 
     @staticmethod
-    def _prompt_char_budget() -> int:
-        """单次 prompt 的字符安全阀（admin `model_routing.context_prompt_max_chars`）。
+    def _prompt_token_budget(model: Any = None) -> int:
+        """单次 prompt 的 token 安全阀（admin `context_budget.prompt_safety_ratio`）。
 
-        默认 200k 字符（≈70k tokens）：正常一轮（系统提示 + 工具清单 + 预算内历史 +
-        工具结果）约 60–100k 字符，远低于此值。它只在**单轮工具循环异常膨胀**时兜底，
-        不是精度裁剪线——超限时保留系统提示与最近消息，不切断工具调用组。
+        默认 60% 有效窗口：正常一轮（系统提示 + 工具清单 + 预算内历史 + 工具结果）
+        远低于此值。它只在**单轮工具循环异常膨胀**时兜底，不是精度裁剪线——
+        超限时保留系统提示与最近消息，不切断工具调用组。
         """
         try:
-            from internal.service.global_control_config_service import GlobalControlConfigService
+            from internal.core.context.budget import ContextBudget
+            from internal.service.global_control_config_service import (
+                GlobalControlConfigService,
+            )
 
-            value = int(GlobalControlConfigService.get_model_routing().get("context_prompt_max_chars") or 0)
-            return value if value > 0 else 200_000
+            cfg = GlobalControlConfigService.get_context_budget()
+            budget = ContextBudget.from_model(model, config=cfg)
+            ratio = int(cfg.get("prompt_safety_ratio") or 60)
+            ratio = min(max(ratio, 30), 90)
+            return max(int(budget.effective_window * ratio / 100), 4096)
         except Exception:
-            return 200_000
+            return 60_000
 
     @staticmethod
-    def _bound_prompt_messages(messages: list[Any], *, max_chars: int) -> tuple[list[Any], bool]:
-        """把发给模型的 prompt 限制在 max_chars 内：**保留系统提示 + 最近消息**。
+    def _bound_prompt_messages(messages: list[Any], *, max_tokens: int) -> tuple[list[Any], bool]:
+        """把发给模型的 prompt 限制在 max_tokens 内：**保留系统提示 + 最近消息**。
 
         不切断工具调用组：若保留区以 ToolMessage 开头（其对应的 AI tool_calls 已被裁掉），
         直接丢弃该条——孤立的工具结果会让上游 400（tool message without tool call）。
@@ -278,8 +284,10 @@ class FunctionCallAgent(BaseAgent):
         """
         if not messages:
             return messages, False
-        size_of = lambda m: len(str(getattr(m, "content", "") or ""))  # noqa: E731
-        if sum(size_of(m) for m in messages) <= max_chars:
+        from internal.core.memory.token_estimate import estimate_message_tokens
+
+        size_of = estimate_message_tokens
+        if sum(size_of(m) for m in messages) <= max_tokens:
             return messages, False
 
         head: list[Any] = [messages[0]] if isinstance(messages[0], SystemMessage) else []
@@ -288,7 +296,7 @@ class FunctionCallAgent(BaseAgent):
         used = sum(size_of(m) for m in head)
         for message in reversed(rest):
             size = size_of(message)
-            if kept and used + size > max_chars:
+            if kept and used + size > max_tokens:
                 break
             kept.append(message)
             used += size
@@ -299,6 +307,21 @@ class FunctionCallAgent(BaseAgent):
         if not kept:
             kept = [rest[-1]]
         return head + kept, True
+
+    @staticmethod
+    def _apply_tool_result_policy(messages: list[Any], agent_config: Any) -> list[Any]:
+        """工具结果分档：结构压缩 or artifact 化（失败原样放行）。"""
+        try:
+            from internal.core.context.tool_policy import apply_tool_result_policy
+
+            return apply_tool_result_policy(
+                messages,
+                conversation_id=getattr(agent_config, "conversation_id", None),
+                message_id=getattr(agent_config, "message_id", None),
+            )
+        except Exception:
+            logger.debug("工具结果分档失败，保留原文", exc_info=True)
+            return messages
 
     @staticmethod
     def _microcompact_tool_results(messages: list[Any]) -> list[Any]:
@@ -374,7 +397,7 @@ class FunctionCallAgent(BaseAgent):
         llm_messages = self._microcompact_tool_results(llm_messages)
         # 单次 prompt 字符安全阀：单轮工具循环异常膨胀时兜底（正常轮次不会触发）
         llm_messages, prompt_trimmed = self._bound_prompt_messages(
-            llm_messages, max_chars=self._prompt_char_budget()
+            llm_messages, max_tokens=self._prompt_token_budget(self.llm)
         )
         if prompt_trimmed:
             logger.warning(
@@ -1346,6 +1369,8 @@ class FunctionCallAgent(BaseAgent):
         except Exception:
             logger.exception("context compression skipped for parallel tool messages")
 
+        messages = self._apply_tool_result_policy(messages, self.agent_config)
+
         return {
             "messages": messages,
             "pending_skill_prompts": self._deduplicate_pending_skill_prompts(
@@ -2292,6 +2317,8 @@ class FunctionCallAgent(BaseAgent):
                 )
             except Exception:
                 logger.warning("提交异步思考摘要失败（不影响主流程）", exc_info=True)
+
+        messages = self._apply_tool_result_policy(messages, self.agent_config)
 
         return {
             "messages": messages,
