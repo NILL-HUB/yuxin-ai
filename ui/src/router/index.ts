@@ -239,6 +239,12 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
             },
             {
+              path: 'workflow-components',
+              name: 'admin-workflow-components',
+              component: () => import('@/admin/views/WorkflowComponentsView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['workflow:read'] },
+            },
+            {
               path: 'system-knowledge',
               name: 'admin-system-knowledge',
               component: () => import('@/admin/views/AdminSystemKnowledgeView.vue'),

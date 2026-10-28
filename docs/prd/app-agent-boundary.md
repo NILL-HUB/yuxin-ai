@@ -193,7 +193,7 @@
 剩余缺口：
 1. ✅ 审批落库字段已补齐（2026-10-28）：创建链路透传 `skills / mcp_bindings / mcp_tool_snapshots / agent_bindings / retrieval_config / long_term_memory` 等全部可配置面（`workflow_id` 除外）；
 2. ✅ 自动退役（2026-10-28）：`evolution_managed` 平台 App 若 30 天无任何任务片段引用且发布满 7 天，自动下架（`retire_platform_agent`，保留记录与版本）；
-3. ⚠️ 进化可观测性：已提供 `GET /admin/agent-evolution`（签名→App、样本量、进化次数、调用/成功/失败），管理端**页面**尚未接入；
+3. ✅ 进化可观测性：`GET /admin/agent-evolution` + 管理端「Agent 创建提案」页顶部的自进化概览卡片（沉淀数、发布数、样本/进化/调用/失败）；
 4. ✅ 成本控制（2026-10-28）：草稿生成 LLM 按账号每日上限 20 次（Redis 计数），超限自动降级为确定性兜底；命中率统计仍未做。
 
 ## 10. 身份边界：小钰 = 指挥官 = 全局调度者

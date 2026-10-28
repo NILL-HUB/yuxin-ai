@@ -28,6 +28,7 @@ from .proactive_feed import ProactiveFeedItem
 from .agent_action import AgentActionReview, AgentUndoEntry
 from .user_tool_grant import UserToolGrant
 from .agent_evolution_state import AgentEvolutionState
+from .workflow_component_call import WorkflowComponentCall
 from .user_goal import UserGoal
 from .cli import CliProvider, CliTool
 from .mcp import McpProvider, McpTool

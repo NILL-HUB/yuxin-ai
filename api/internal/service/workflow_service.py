@@ -5,12 +5,12 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, UTC
 from typing import Any, Generator
 from uuid import UUID
 from internal.context import current_app
 from injector import inject
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from internal.core.tools.builtin_tools.providers import BuiltinProviderManager
 from internal.core.workflow.entities.edge_entity import BaseEdgeData
 from internal.core.workflow.entities.node_entity import NodeType, BaseNodeData
@@ -120,6 +120,131 @@ class WorkflowService(BaseService):
                 return candidate
             candidate = f"{base[:35]}_{uuid.uuid4().hex[:4]}"
         return f"wf_{uuid.uuid4().hex[:8]}"
+
+    # ------------------------------------------------------------------
+    # 组件契约与调用统计（工作流降为组件层后的管理面）
+    # ------------------------------------------------------------------
+
+    COMPONENT_ERROR_CODES = (
+        "invalid_input",        # start 节点必填/类型校验失败
+        "node_failed",          # 任意节点执行失败
+        "sub_workflow_cycle",   # 子流程循环调用
+        "sub_workflow_depth",   # 子流程嵌套超限
+        "runtime_error",        # 其他运行时异常
+    )
+
+    @staticmethod
+    def extract_component_contract(graph: dict[str, Any] | None) -> dict[str, Any]:
+        """从图里派生组件契约：start 输入 + end 输出 + 标准错误码。"""
+        data = graph if isinstance(graph, dict) else {}
+        inputs: list[dict[str, Any]] = []
+        outputs: list[dict[str, Any]] = []
+        for node in data.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            node_type = str(node.get("node_type") or "")
+            if node_type == NodeType.START.value:
+                for item in node.get("inputs") or []:
+                    if isinstance(item, dict):
+                        inputs.append(
+                            {
+                                "name": str(item.get("name") or ""),
+                                "type": str(item.get("type") or "string"),
+                                "required": bool(item.get("required")),
+                                "description": str(item.get("description") or ""),
+                            }
+                        )
+            elif node_type == NodeType.END.value:
+                for item in node.get("outputs") or []:
+                    if isinstance(item, dict):
+                        outputs.append(
+                            {
+                                "name": str(item.get("name") or ""),
+                                "type": str(item.get("type") or "string"),
+                                "description": str(item.get("description") or ""),
+                            }
+                        )
+        return {
+            "inputs": inputs,
+            "outputs": outputs,
+            "error_codes": list(WorkflowService.COMPONENT_ERROR_CODES),
+        }
+
+    def component_catalog(self, *, days: int = 30) -> dict[str, Any]:
+        """组件目录：契约 + 近 N 天调用量/成功率/平均耗时（30 天去留决策依据）。"""
+        from internal.model.workflow_component_call import WorkflowComponentCall
+
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=max(int(days), 1))
+        workflows = (
+            self.db.session.query(Workflow)
+            .order_by(Workflow.updated_at.desc())
+            .limit(200)
+            .all()
+        )
+        stats_rows = (
+            self.db.session.query(
+                WorkflowComponentCall.workflow_id,
+                func.count(),
+                func.avg(WorkflowComponentCall.latency_ms),
+            )
+            .filter(WorkflowComponentCall.created_at >= cutoff)
+            .group_by(WorkflowComponentCall.workflow_id)
+            .all()
+        )
+        # 用条件聚合统计成功数（避免数据库方言差异，逐行统计）
+        success_rows = (
+            self.db.session.query(
+                WorkflowComponentCall.workflow_id,
+                func.count(),
+            )
+            .filter(
+                WorkflowComponentCall.created_at >= cutoff,
+                WorkflowComponentCall.status == "succeeded",
+            )
+            .group_by(WorkflowComponentCall.workflow_id)
+            .all()
+        )
+        success_map = {str(row[0]): int(row[1] or 0) for row in success_rows}
+        stats = {
+            str(row[0]): {
+                "calls": int(row[1] or 0),
+                "success": success_map.get(str(row[0]), 0),
+                "avg_latency_ms": int(float(row[2] or 0)),
+            }
+            for row in stats_rows
+        }
+        items = []
+        for workflow in workflows:
+            contract = self.extract_component_contract(workflow.graph)
+            stat = stats.get(str(workflow.id), {"calls": 0, "success": 0, "avg_latency_ms": 0})
+            success_rate = (
+                round(stat["success"] / stat["calls"], 3) if stat["calls"] else 0.0
+            )
+            items.append(
+                {
+                    "id": str(workflow.id),
+                    "name": workflow.name,
+                    "tool_name": f"wf_{workflow.tool_call_name}",
+                    "status": workflow.status,
+                    "description": workflow.description,
+                    "is_system": bool(getattr(workflow, "is_system", False)),
+                    "contract": contract,
+                    "calls": stat["calls"],
+                    "success": stat["success"],
+                    "success_rate": success_rate,
+                    "avg_latency_ms": stat["avg_latency_ms"],
+                }
+            )
+        total_calls = sum(item["calls"] for item in items)
+        return {
+            "days": int(days),
+            "items": items,
+            "totals": {
+                "components": len(items),
+                "published": sum(1 for item in items if item["status"] == "published"),
+                "calls": total_calls,
+            },
+        }
 
     def get_workflow(self, workflow_id: UUID, account: Account) -> Workflow:
         """根据传递的工作流id，获取指定的工作流基础信息"""

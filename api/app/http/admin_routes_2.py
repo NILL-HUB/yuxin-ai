@@ -49,6 +49,25 @@ def register_routes(quart_app):
         )
         return a._ok(AdminWorkflowPageResp().dump(result))
 
+    @quart_app.get("/admin/workflows/components")
+    async def async_admin_workflow_components():
+        """工作流组件目录：契约（输入/输出/错误码）+ 近 N 天调用与成功率。"""
+        from app.http import asgi_app as a
+        from internal.service.workflow_service import WorkflowService
+
+        admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        raw_days = request.args.get("days")
+        try:
+            days = int(raw_days) if raw_days is not None else 30
+        except (TypeError, ValueError):
+            days = 30
+        result = await a._to_thread(
+            a._get_service(WorkflowService).component_catalog, days=days
+        )
+        return a._ok(result)
+
     @quart_app.get("/admin/workflows/<uuid:workflow_id>")
     async def async_admin_workflow_get(workflow_id):
         from app.http import asgi_app as a

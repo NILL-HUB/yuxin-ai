@@ -38,6 +38,9 @@ class WorkflowConfig(BaseModel):
     account_id: UUID  # 用户的唯一标识数据
     name: str = ""  # 工作流名称，必须是英文
     description: str = ""  # 工作流描述信息，用于告知LLM什么时候需要调用工作流
+    # 组件标识与版本（用于调用统计与版本锁定；子流程/测试构造时可为空）
+    workflow_id: UUID | None = None
+    version: int | None = None
     nodes: list[BaseNodeData] = Field(default_factory=list)  # 工作流对应的节点列表信息
     edges: list[BaseEdgeData] = Field(default_factory=list)  # 工作流对应的边列表信息
 

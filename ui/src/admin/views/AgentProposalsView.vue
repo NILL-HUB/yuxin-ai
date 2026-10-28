@@ -14,6 +14,10 @@ import {
   listAgentProposals,
   rejectAgentProposal,
 } from '@/shared/services/admin-agent-proposals'
+import {
+  getAgentEvolutionOverview,
+  type AgentEvolutionOverview,
+} from '@/shared/services/admin-agent-evolution'
 import { getErrorMessage } from '@/shared/utils/error'
 
 const { t } = useI18n()
@@ -28,6 +32,7 @@ const paginator = ref({
   total_page: 1,
 })
 const actionLoading = ref('')
+const evolution = ref<AgentEvolutionOverview | null>(null)
 
 const { page, pageSize } = paginationFromState(paginator)
 const { onPageChange, onPageSizeChange } = usePagination({
@@ -151,7 +156,19 @@ const confirmReject = async () => {
   }
 }
 
-onMounted(load)
+const loadEvolution = async () => {
+  try {
+    const resp = await getAgentEvolutionOverview(20)
+    evolution.value = resp.data
+  } catch {
+    evolution.value = null
+  }
+}
+
+onMounted(() => {
+  void load()
+  void loadEvolution()
+})
 </script>
 
 <template>
@@ -187,6 +204,53 @@ onMounted(load)
         </AppButton>
       </div>
     </header>
+
+    <section
+      v-if="evolution && evolution.items.length"
+      class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold text-slate-900">
+          {{ t('admin.agentProposals.evolutionTitle') }}
+        </h2>
+        <span class="text-xs text-slate-400">
+          {{ t('admin.agentProposals.evolutionTotals', {
+            managed: evolution.totals.managed,
+            published: evolution.totals.published,
+          }) }}
+        </span>
+      </div>
+      <div class="mt-3 grid gap-2 md:grid-cols-2">
+        <div
+          v-for="item in evolution.items.slice(0, 6)"
+          :key="item.signature"
+          class="rounded-md border border-slate-100 bg-slate-50/60 p-3"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-medium text-slate-800">
+              {{ item.app_name || item.signature }}
+            </span>
+            <AppTag :variant="item.status === 'published' ? 'success' : 'neutral'">
+              {{ item.status || '—' }}
+            </AppTag>
+          </div>
+          <p class="mt-1 truncate text-xs text-slate-500" :title="item.signature">
+            {{ item.signature }}
+          </p>
+          <p class="mt-1 text-xs text-slate-400">
+            {{ t('admin.agentProposals.evolutionStats', {
+              samples: item.sample_count,
+              evolutions: item.evolution_count,
+              calls: item.episodes,
+              failed: item.failed,
+            }) }}
+          </p>
+          <p v-if="item.last_error" class="mt-1 text-xs text-orange-500">
+            {{ item.last_error }}
+          </p>
+        </div>
+      </div>
+    </section>
 
     <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
       <div class="overflow-x-auto">

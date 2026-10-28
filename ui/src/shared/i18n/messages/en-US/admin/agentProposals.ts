@@ -3,6 +3,9 @@ export default {
   subtitle:
     'Submitted by the conductor when it finds a capability gap; after admin approval the system creates and publishes a platform Agent automatically',
   refresh: 'Refresh',
+  evolutionTitle: 'Self-evolution: repeated tasks distilled',
+  evolutionTotals: '{managed} distilled · {published} published',
+  evolutionStats: 'Samples {samples} · evolutions {evolutions} · calls {calls} · failed {failed}',
   loadFailed: 'Failed to load proposals',
   filterPending: 'Pending',
   filterCreated: 'Created',

@@ -88,6 +88,7 @@ const menuGroups = computed(() => ([
     items: [
       { to: '/admin/apps', label: t('admin.adminLayout.menu.apps'), permission: 'app:read' },
       { to: '/admin/workflows', label: t('admin.adminLayout.menu.workflows'), permission: 'workflow:read' },
+      { to: '/admin/workflow-components', label: t('admin.adminLayout.menu.workflowComponents'), permission: 'workflow:read' },
       { to: '/admin/system-knowledge', label: t('admin.adminLayout.menu.systemKnowledge'), permission: 'system_knowledge:read' },
       { to: '/admin/tools', label: t('admin.adminLayout.menu.tools'), permission: 'tool:read' },
       { to: '/admin/mcp', label: t('admin.adminLayout.menu.mcp'), permission: 'mcp:read' },

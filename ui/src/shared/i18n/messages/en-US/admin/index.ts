@@ -1,6 +1,7 @@
 import dashboard from './dashboard'
 import proactiveStats from './proactiveStats'
 import workflowsAdmin from './workflowsAdmin'
+import workflowComponents from './workflowComponents'
 import storeOps from './storeOps'
 import systemKnowledge from './systemKnowledge'
 import recycleBin from './recycleBin'
@@ -44,7 +45,8 @@ import agents from './agents'
 export default {
   dashboard,
   proactiveStats,
-  workflowsAdmin,
+  workflowComponents,
+    workflowsAdmin,
   storeOps,
   systemKnowledge,
   recycleBin,

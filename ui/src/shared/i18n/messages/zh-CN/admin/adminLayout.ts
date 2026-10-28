@@ -9,6 +9,7 @@ export default  {
         resourceOrchestration: '资源编排',
         apps: '应用编排',
         workflows: '工作流编排',
+        workflowComponents: '工作流组件',
         datasets: '知识库管理',
         systemKnowledge: '系统知识库',
         tools: 'API工具管理',

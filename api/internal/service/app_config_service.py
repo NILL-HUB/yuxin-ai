@@ -725,6 +725,8 @@ class AppConfigService(BaseService):
                     account_id=workflow_record.account_id,
                     name=f"wf_{workflow_record.tool_call_name}",
                     description=workflow_record.description,
+                    workflow_id=getattr(workflow_record, "id", None),
+                    version=version,
                     nodes=graph.get("nodes", []),
                     edges=graph.get("edges", []),
                 ))

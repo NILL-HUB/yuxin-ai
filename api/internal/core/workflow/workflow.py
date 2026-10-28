@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Any, Optional, Iterator
 
 from pydantic import PrivateAttr, BaseModel, Field, create_model
@@ -81,13 +82,48 @@ class WorkflowToolAdapter(BaseTool):
         )
 
     def _run(self, *args: Any, **kwargs: Any) -> Any:
-        """同步执行工作流，返回 end 节点输出。"""
-        engine = self._build_engine(kwargs)
-        outputs: dict[str, Any] = {}
-        for event in engine.execute(kwargs):
-            if event.get("event") == "workflow_finished":
-                outputs = self._extract_end_outputs(engine.variable_pool)
-        return outputs
+        """同步执行工作流，返回 end 节点输出；记录组件调用（best-effort）。"""
+        started = time.perf_counter()
+        try:
+            engine = self._build_engine(kwargs)
+            outputs: dict[str, Any] = {}
+            for event in engine.execute(kwargs):
+                if event.get("event") == "workflow_finished":
+                    outputs = self._extract_end_outputs(engine.variable_pool)
+            self._record_call("succeeded", "", started)
+            return outputs
+        except Exception as exc:
+            self._record_call("failed", type(exc).__name__[:64], started)
+            raise
+
+    def _record_call(self, status: str, error_code: str, started: float) -> None:
+        """记录一次组件调用；失败只记日志，绝不影响工作流执行。"""
+        workflow_id = getattr(self._workflow_config, "workflow_id", None)
+        if workflow_id is None:
+            return
+        try:
+            from app.http.module import injector
+            from internal.model.workflow_component_call import WorkflowComponentCall
+            from pkg.sqlalchemy import SQLAlchemy
+
+            db = injector.get(SQLAlchemy)
+            db.session.add(
+                WorkflowComponentCall(
+                    workflow_id=workflow_id,
+                    version=getattr(self._workflow_config, "version", None),
+                    account_id=getattr(self._workflow_config, "account_id", None),
+                    status=status,
+                    error_code=error_code,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                )
+            )
+            db.session.commit()
+        except Exception:
+            logger.debug("工作流组件调用记录写入失败", exc_info=True)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
 
     def stream(
         self,

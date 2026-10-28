@@ -9,6 +9,7 @@ export default  {
         resourceOrchestration: 'Resource Orchestration',
         apps: 'App Orchestration',
         workflows: 'Workflow Orchestration',
+        workflowComponents: 'Workflow Components',
         datasets: 'Dataset Management',
         systemKnowledge: 'System Knowledge',
         tools: 'API Tool Management',
