@@ -9,6 +9,7 @@ from langchain_core.tools import BaseTool
 
 from .entities.node_entity import NodeType
 from .entities.variable_entity import VARIABLE_TYPE_MAP
+from internal.exception import FailException
 from .entities.workflow_entity import WorkflowConfig
 from .graph_engine import GraphEngine
 from .real_node_executor import RealNodeExecutor
@@ -93,7 +94,12 @@ class WorkflowToolAdapter(BaseTool):
             self._record_call("succeeded", "", started)
             return outputs
         except Exception as exc:
-            self._record_call("failed", type(exc).__name__[:64], started)
+            error_code = (
+                "output_validation_failed"
+                if isinstance(exc, FailException) and "输出校验" in str(exc)
+                else type(exc).__name__[:64]
+            )
+            self._record_call("failed", error_code, started)
             raise
 
     def _record_call(self, status: str, error_code: str, started: float) -> None:
@@ -141,7 +147,7 @@ class WorkflowToolAdapter(BaseTool):
             yield event
 
     def _extract_end_outputs(self, variable_pool: VariablePool) -> dict[str, Any]:
-        """从 VariablePool 提取 end 节点输出。"""
+        """从 VariablePool 提取 end 节点输出，并按声明做业务级校验。"""
         end_node = next(
             (node for node in self._workflow_config.nodes if node.node_type == NodeType.END.value),
             None,
@@ -149,9 +155,42 @@ class WorkflowToolAdapter(BaseTool):
         if end_node is None:
             return {}
         outputs = variable_pool.get_node_output(str(end_node.id))
-        if isinstance(outputs, dict):
-            return dict(outputs)
-        return {}
+        result = dict(outputs) if isinstance(outputs, dict) else {}
+        self._validate_outputs(result, end_node)
+        return result
+
+    @staticmethod
+    def _validate_outputs(outputs: dict[str, Any], end_node: Any) -> None:
+        """按 end 节点声明校验输出：字段必须存在、必填不能为 None、类型匹配。
+
+        这是组件契约的「出口」：调用方（App/Agent）依赖声明的输出字段，
+        缺失或类型不符时必须明确失败，而不是把 None 静默传下去。
+        """
+        for variable in getattr(end_node, "outputs", None) or []:
+            name = str(getattr(variable, "name", "") or "").strip()
+            if not name:
+                continue
+            if name not in outputs:
+                raise FailException(f"工作流输出校验失败：缺少输出字段 {name}")
+            value = outputs[name]
+            if value is None:
+                if bool(getattr(variable, "required", True)):
+                    raise FailException(f"工作流输出校验失败：必填输出 {name} 为空")
+                continue
+            expected = VARIABLE_TYPE_MAP.get(
+                str(getattr(variable, "type", "") or ""), str
+            )
+            if expected is float and isinstance(value, int) and not isinstance(value, bool):
+                continue
+            if expected is int and isinstance(value, bool):
+                raise FailException(
+                    f"工作流输出校验失败：字段 {name} 期望 int，实际 boolean"
+                )
+            if not isinstance(value, expected):
+                raise FailException(
+                    f"工作流输出校验失败：字段 {name} 期望 {expected.__name__}，"
+                    f"实际 {type(value).__name__}"
+                )
 
 
 

@@ -130,6 +130,7 @@ class WorkflowService(BaseService):
         "node_failed",          # 任意节点执行失败
         "sub_workflow_cycle",   # 子流程循环调用
         "sub_workflow_depth",   # 子流程嵌套超限
+        "output_validation_failed",  # end 节点输出缺失/必填为空/类型不符
         "runtime_error",        # 其他运行时异常
     )
 
