@@ -51,13 +51,22 @@ class TokenBufferMemory:
 
         return estimate_messages_tokens(messages)
 
-    def build_context(self, conversation_id, current_query: str, account) -> dict:
+    def build_context(
+        self,
+        conversation_id,
+        current_query: str,
+        account,
+        *,
+        token_budget: int | None = None,
+        summary_budget: int | None = None,
+    ) -> dict:
         conversation = self._get_conversation(conversation_id)
         recent_messages = self.extract_recent(conversation_id)
         distant_summary = self.get_distant_summary(conversation)
 
-        total_budget = self._get_total_token_budget()
-        recent_budget = max(total_budget - self.DISTANT_SUMMARY_TOKENS, 0)
+        total_budget = token_budget or self._get_total_token_budget()
+        summary_tokens = summary_budget or self.DISTANT_SUMMARY_TOKENS
+        recent_budget = max(total_budget - summary_tokens, 0)
 
         # 智能压缩：超预算时优先用 LLM 压缩早期消息，避免直接丢弃关键信息
         if self.ENABLE_SMART_COMPRESSION and recent_messages:
@@ -75,7 +84,7 @@ class TokenBufferMemory:
         # 摘要按「旧段 → 新段 → 当前 summary」拼接，超长时必须保留**尾部**
         # （最新 summary）；旧实现保留头部会把最新上下文丢掉（2026-10-29 修复）。
         distant_summary = self._truncate_text_to_tokens(
-            distant_summary, self.DISTANT_SUMMARY_TOKENS, keep_tail=True
+            distant_summary, summary_tokens, keep_tail=True
         )
 
         combined_token_count = (

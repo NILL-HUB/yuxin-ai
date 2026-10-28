@@ -14,7 +14,6 @@ from sqlalchemy.orm import selectinload
 
 from internal.core.agent.agents import AgentQueueManager, DeepThinkingAgent, FunctionCallAgent, ReACTAgent
 from internal.core.language_model.entities.model_entity import ModelFeature
-from internal.core.memory import TokenBufferMemory
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from internal.entity.orchestrator_entity import ExecutionMode
 from internal.exception import FailException, NotFoundException
@@ -293,13 +292,15 @@ class AppDebugService(BaseService):
         except Exception as dedup_exc:
             logger.debug("定时任务建议检测跳过: %s", dedup_exc)
 
-        # 6.实例化TokenBufferMemory用于提取短期记忆
-        token_buffer_memory = TokenBufferMemory(
+        # 6.实例化上下文编排器提取短期历史（单一权威，禁止调用点自行裁剪）
+        from internal.core.context import ContextOrchestrator
+
+        orchestrator = ContextOrchestrator(
             db=self.db,
             conversation=debug_conversation,
             model_instance=llm,
         )
-        history = token_buffer_memory.get_history_prompt_messages(
+        history = orchestrator.build_history(
             message_limit=draft_app_config["dialog_round"],
         )
 
@@ -644,15 +645,12 @@ class AppDebugService(BaseService):
                 end_on="ai",
             )
         except NotImplementedError:
-            token_buffer_memory = TokenBufferMemory(
-                db=self.db,
-                conversation=None,
-                model_instance=llm,
-            )
+            from internal.core.memory.token_estimate import estimate_messages_tokens
+
             return trim_messages(
                 messages=prompt_messages,
                 max_tokens=max_token_limit,
-                token_counter=token_buffer_memory._fallback_token_counter,
+                token_counter=estimate_messages_tokens,
                 strategy="last",
                 start_on="human",
                 end_on="ai",

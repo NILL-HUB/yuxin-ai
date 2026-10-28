@@ -135,6 +135,8 @@ class Message(Base):
     error = Column(Text, nullable=False, server_default=text("''::text"))  # 发生错误时记录的信息
     total_token_count = Column(Integer, nullable=False, server_default=text("0"))  # 消耗的总token数，计算步骤的消耗
     total_price = Column(Numeric(10, 7), nullable=False, server_default=text("0.0"))  # 消耗的总价格，计算步骤的总消耗
+    # 本轮上下文账本（各层 token / 折叠 / 压缩动作），可空；用于长会话问题定位。
+    context_ledger = Column(JSONB, nullable=True)
     suggested_questions = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # AI生成的建议问题列表
 
     # 消息时间相关信息

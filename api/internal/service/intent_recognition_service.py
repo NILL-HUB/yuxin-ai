@@ -66,19 +66,15 @@ class IntentRecognitionService(BaseService):
             # 1. 构建LangChain消息列表
             lc_messages = self._build_langchain_messages(messages)
 
-            # 2. 使用trim_messages限制token
-            model = LanguageModelService.get_feature_model("intent_recognition")
+            # 2. 按统一预算裁剪（单一实现对 token_counter 的选择）
+            from internal.core.context.budget import trim_messages_to_budget
+
             try:
-                trimmed_messages = trim_messages(
-                    messages=lc_messages,
-                    max_tokens=self.MAX_TOKENS,
-                    token_counter=model,
-                    strategy="last",
-                    start_on="human",
-                    end_on="ai",
+                trimmed_messages = trim_messages_to_budget(
+                    lc_messages, self.MAX_TOKENS
                 )
             except Exception as e:
-                logging.warning("intent trim_messages 失败，使用原始消息: %s", e)
+                logging.warning("intent trim 失败，使用原始消息: %s", e)
                 trimmed_messages = lc_messages
 
             # 3. 构建prompt（系统提示词库可管理，YAML 兜底）

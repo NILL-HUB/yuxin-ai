@@ -45,7 +45,6 @@ from internal.core.tools.builtin_tools.providers.builtin_provider_manager import
 from internal.entity.assistant_agent_entity import ASSISTANT_AGENT_DISPLAY_NAME
 from internal.entity.cancel_token_entity import CancelToken
 from internal.core.language_model.entities.model_entity import ModelFeature
-from internal.core.memory import TokenBufferMemory
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from internal.lib.helper import datetime_to_timestamp
 from internal.model import Account, Conversation, Message
@@ -2961,15 +2960,23 @@ class AssistantAgentService(BaseService):
 
         # 5.构建三层混合上下文（近期原文层/远期摘要层/关键事实层）
         # 记忆检索不发送 progress thought，直接融入到 Agent 上下文
-        token_buffer_memory = TokenBufferMemory(
+        # 单一权威：所有入口只经 ContextOrchestrator 取上下文。
+        from internal.core.context import ContextOrchestrator
+
+        orchestrator = ContextOrchestrator(
             db=self.db,
             conversation=conversation,
             model_instance=llm,
             language_model_service=self.language_model_service,
         )
-        context = token_buffer_memory.build_context(conversation.id, req.query.data, account)
-        history = context["recent_messages"]
-        distant_summary = context.get("distant_summary", "")
+        bundle = orchestrator.build_turn(
+            conversation.id,
+            req.query.data,
+            account,
+            message_id=str(message.id),
+        )
+        history = bundle.recent_messages
+        distant_summary = bundle.distant_summary
 
         # 5.1 记忆读回闭环：对话时召回用户长期记忆（Digest/记忆检索）注入 Agent。
         # 采用"尽力而为、绝不阻塞"策略：召回在会话开始处已启动（见 2.2），此处只取回；
@@ -3616,10 +3623,12 @@ class AssistantAgentService(BaseService):
         # 8.对提示消息做截断，防止上下文过长导致高耗时与高消耗
         max_token_limit = 1800
         try:
+            from internal.core.memory.token_estimate import estimate_messages_tokens
+
             prompt_messages = trim_messages(
                 messages=prompt_messages,
                 max_tokens=max_token_limit,
-                token_counter=llm,
+                token_counter=estimate_messages_tokens,
                 strategy="last",
                 start_on="human",
                 end_on="human",

@@ -10,7 +10,6 @@ from injector import inject
 from internal.core.agent.agents import FunctionCallAgent, ReACTAgent
 from internal.core.agent.entities.agent_entity import AgentConfig
 from internal.core.agent.entities.queue_entity import QueueEvent
-from internal.core.memory import TokenBufferMemory
 from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from internal.exception import NotFoundException, ForbiddenException
@@ -182,13 +181,15 @@ class OpenAPIService(BaseService):
                 logger.warning("OpenAPI 调度决策失败，继续原流程", exc_info=True)
                 routing_decision = None
 
-        # 10.实例化TokenBufferMemory用于提取短期记忆
-        token_buffer_memory = TokenBufferMemory(
+        # 10.经上下文编排器提取短期记忆（单一权威）
+        from internal.core.context import ContextOrchestrator
+
+        orchestrator = ContextOrchestrator(
             db=self.db,
             conversation=conversation,
             model_instance=llm,
         )
-        history = token_buffer_memory.get_history_prompt_messages(
+        history = orchestrator.build_history(
             message_limit=app_config["dialog_round"],
         )
 

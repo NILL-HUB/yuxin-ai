@@ -17,7 +17,6 @@ from wechatpy.utils import check_signature
 from internal.core.agent.agents import FunctionCallAgent, ReACTAgent
 from internal.core.agent.entities.agent_entity import AgentConfig
 from internal.core.language_model.entities.model_entity import ModelFeature
-from internal.core.memory import TokenBufferMemory
 from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
 from internal.entity.conversation_entity import MessageStatus, InvokeFrom
 from internal.entity.platform_entity import WechatConfigStatus
@@ -326,14 +325,16 @@ class WechatService(BaseService):
                     logger.warning("WeChat 调度决策失败，继续原流程", exc_info=True)
                     routing_decision = None
 
-            # 2.实例化TokenBufferMemory用于提取短期记忆
+            # 2.经上下文编排器提取短期记忆（单一权威）
+            from internal.core.context import ContextOrchestrator
+
             conversation = self.get(Conversation, conversation_id)
-            token_buffer_memory = TokenBufferMemory(
+            orchestrator = ContextOrchestrator(
                 db=self.db,
                 conversation=conversation,
                 model_instance=llm,
             )
-            history = token_buffer_memory.get_history_prompt_messages(
+            history = orchestrator.build_history(
                 message_limit=app_config["dialog_round"],
             )
 

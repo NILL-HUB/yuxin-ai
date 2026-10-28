@@ -1,0 +1,203 @@
+"""上下文编排器（单一权威入口）。
+
+所有需要「历史 + 摘要 + 预算」的执行入口（assistant / direct_answer /
+app_debug / intent_recognition）都从这里取上下文，禁止在调用点自行裁剪。
+
+P1 阶段编排器复用 ``TokenBufferMemory`` 的读取与裁剪实现（保证行为等价），
+但预算、账本与压缩决策由本模块统一产出；P2 会把内部实现替换为
+``conversation_segment`` + 事实台账，调用方无需再改。
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from internal.core.context.budget import ContextBudget
+from internal.core.context.ledger import ContextLedger
+from internal.core.memory.token_estimate import (
+    estimate_messages_tokens,
+    estimate_text_tokens,
+    resolve_baseline_tokens,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class PromptBundle:
+    """一轮上下文构建结果：调用方只消费本对象。"""
+
+    recent_messages: list[Any] = field(default_factory=list)
+    distant_summary: str = ""
+    combined_token_count: int = 0
+    budget: ContextBudget | None = None
+    ledger: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class CompactDecision:
+    should_compact: bool
+    token_count: int
+    threshold: int
+    token_source: str
+    reason: str = ""
+
+
+@dataclass
+class ContextOrchestrator:
+    """上下文构建唯一入口。"""
+
+    db: Any
+    conversation: Any = None
+    model_instance: Any = None
+    language_model_service: Any = None
+
+    # ------------------------------------------------------------------
+    # 构建
+    # ------------------------------------------------------------------
+    def build_turn(
+        self,
+        conversation_id=None,
+        query: str = "",
+        account=None,
+        *,
+        provider_input_tokens: int | None = None,
+        message_id: str | None = None,
+    ) -> PromptBundle:
+        from internal.core.memory.token_buffer_memory import TokenBufferMemory
+
+        conversation_id = conversation_id or getattr(self.conversation, "id", None)
+        budget = ContextBudget.from_model(
+            self.model_instance, self.language_model_service
+        )
+        memory = TokenBufferMemory(
+            db=self.db,
+            conversation=self.conversation,
+            model_instance=self.model_instance,
+            language_model_service=self.language_model_service,
+        )
+        context = memory.build_context(
+            conversation_id,
+            query,
+            account,
+            token_budget=budget.history_budget,
+            summary_budget=budget.summary,
+        )
+        recent = context.get("recent_messages") or []
+        summary = context.get("distant_summary") or ""
+        recent_tokens = estimate_messages_tokens(recent)
+        summary_tokens = estimate_text_tokens(summary)
+        total, token_source = resolve_baseline_tokens(
+            provider_input_tokens, recent
+        )
+        if provider_input_tokens is None:
+            total = recent_tokens + summary_tokens
+
+        ledger = ContextLedger.build(
+            budget,
+            model=str(getattr(self.model_instance, "model_name", "") or ""),
+            actual={
+                "recent": recent_tokens,
+                "summary": summary_tokens,
+                "task_state": 0,
+                "persona": 0,
+                "tools": 0,
+            },
+            actions={"compacted": False},
+            token_source=token_source,
+        )
+        ledger_dict = ledger.to_dict()
+        self._log_ledger(conversation_id, ledger_dict)
+        if message_id:
+            self._persist_ledger(message_id, ledger_dict)
+
+        return PromptBundle(
+            recent_messages=recent,
+            distant_summary=summary,
+            combined_token_count=total,
+            budget=budget,
+            ledger=ledger_dict,
+        )
+
+    # ------------------------------------------------------------------
+    # 调试/轻量历史（不做摘要，只要最近 N 轮）
+    # ------------------------------------------------------------------
+    def build_history(
+        self,
+        *,
+        message_limit: int = 10,
+        max_token_limit: int = 2000,
+    ) -> list[Any]:
+        from internal.core.memory.token_buffer_memory import TokenBufferMemory
+
+        memory = TokenBufferMemory(
+            db=self.db,
+            conversation=self.conversation,
+            model_instance=self.model_instance,
+            language_model_service=self.language_model_service,
+        )
+        return memory.get_history_prompt_messages(
+            max_token_limit=max_token_limit,
+            message_limit=message_limit,
+        )
+
+    # ------------------------------------------------------------------
+    # 压缩决策
+    # ------------------------------------------------------------------
+    def should_compact(
+        self,
+        messages: list[Any] | None = None,
+        *,
+        provider_input_tokens: int | None = None,
+    ) -> CompactDecision:
+        budget = ContextBudget.from_model(
+            self.model_instance, self.language_model_service
+        )
+        total, source = resolve_baseline_tokens(provider_input_tokens, messages or [])
+        threshold = max(
+            budget.effective_window - budget.compact_buffer_tokens, 0
+        )
+        should = total >= threshold
+        return CompactDecision(
+            should_compact=should,
+            token_count=total,
+            threshold=threshold,
+            token_source=source,
+            reason="above_threshold" if should else "below_threshold",
+        )
+
+    # ------------------------------------------------------------------
+    # 内部
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _log_ledger(conversation_id: Any, ledger: dict[str, Any]) -> None:
+        try:
+            logger.debug(
+                "context_ledger conversation=%s used=%s/%s ratio=%s source=%s",
+                conversation_id,
+                ledger.get("used_tokens"),
+                ledger.get("effective_window"),
+                ledger.get("usage_ratio"),
+                ledger.get("token_source"),
+            )
+            if float(ledger.get("usage_ratio") or 0) >= 0.95:
+                logger.warning(
+                    "上下文使用率超过 95%%（conversation=%s, used=%s）",
+                    conversation_id,
+                    ledger.get("used_tokens"),
+                )
+        except Exception:
+            pass
+
+    def _persist_ledger(self, message_id: str, ledger: dict[str, Any]) -> None:
+        """把账本挂到消息上（列不存在时静默跳过，便于分阶段迁移）。"""
+        try:
+            from internal.model import Message
+
+            self.db.session.query(Message).filter(Message.id == message_id).update(
+                {Message.context_ledger: ledger}, synchronize_session=False
+            )
+            self.db.session.commit()
+        except Exception:
+            logger.debug("持久化 context_ledger 失败", exc_info=True)

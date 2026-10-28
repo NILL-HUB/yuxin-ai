@@ -18,7 +18,6 @@ from internal.schema.web_app_schema import WebAppChatReq
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.usage_utils import summarize_agent_thoughts
 from internal.core.language_model.entities.model_entity import ModelFeature
-from internal.core.memory import TokenBufferMemory
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from .app_config_service import AppConfigService, call_config_loader
 from .app_runtime_service import AppRuntimeService
@@ -238,13 +237,15 @@ class WebAppService(BaseService):
                 len((routing_decision.get("tool_subset") or {}).get("selected_tools", [])),
             )
 
-        # 7.实例化TokenBufferMemory用于提取短期记忆
-        token_buffer_memory = TokenBufferMemory(
+        # 7.经上下文编排器提取短期记忆（单一权威）
+        from internal.core.context import ContextOrchestrator
+
+        orchestrator = ContextOrchestrator(
             db=self.db,
             conversation=conversation,
             model_instance=llm,
         )
-        history = token_buffer_memory.get_history_prompt_messages(
+        history = orchestrator.build_history(
             message_limit=app_config["dialog_round"],
         )
 
