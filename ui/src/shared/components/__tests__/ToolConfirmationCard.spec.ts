@@ -36,7 +36,7 @@ describe('ToolConfirmationCard.vue', () => {
 
     await wrapper.get('[data-test="tool-confirm"]').trigger('click')
 
-    expect(wrapper.emitted('confirm')?.[0]).toEqual([prompt.id])
+    expect(wrapper.emitted('confirm')?.[0]).toEqual([prompt.id, false])
   })
 
   it('should emit cancel event', async () => {

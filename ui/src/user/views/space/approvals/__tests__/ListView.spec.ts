@@ -226,7 +226,7 @@ describe('ApprovalsListView', () => {
     await confirmButton!.trigger('click')
     await flushPromises()
 
-    expect(mocks.postToolConfirmationConfirm).toHaveBeenCalledWith('conf-1')
+    expect(mocks.postToolConfirmationConfirm).toHaveBeenCalledWith('conf-1', false)
     expect(mocks.messageSuccess).toHaveBeenCalledWith('Confirmed')
     expect(wrapper.text()).not.toContain('os_terminal')
   })

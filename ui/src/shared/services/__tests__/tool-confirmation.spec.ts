@@ -20,7 +20,9 @@ describe('tool confirmation service', () => {
 
     await postToolConfirmationConfirm('conf-1')
 
-    expect(request.post).toHaveBeenCalledWith('/tool-confirmations/conf-1/confirm')
+    expect(request.post).toHaveBeenCalledWith('/tool-confirmations/conf-1/confirm', {
+      body: { remember: false },
+    })
   })
 
   it('posts cancel URL without visitor param', async () => {
