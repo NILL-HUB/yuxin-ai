@@ -43,3 +43,7 @@
 - 批次 B：对话与共享组件（HumanMessage、Chat*）、AICodeAssistant 性能。
 - 批次 C：业务页面（审批/定时任务/知识库/记忆节点/应用商店/通知/更新说明）+ 会话搜索 XSS。
 - 收尾：全量回归、UI 重建、文档同步、分逻辑提交。
+
+## 落地补充（2026-10-28）
+
+任务列表、脚注、定义列表、数学公式、Mermaid、相对路径、暗色代码高亮已全部补齐；`github-markdown-css` 依赖移除。数学不使用第三方 markdown-it 插件（多版本 katex 在浏览器构建中导致 `\int` 解析错误），改由 `useMarkdownRenderer` 内置规则直接调用顶层 katex。真实浏览器验收发现并修复 CJS interop 造成的全站 Markdown 空白 P0；`MarkdownContent` 渲染异常时降级为纯文本而不是空块。

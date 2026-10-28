@@ -183,4 +183,15 @@ npx eslint src         # no-restricted-imports 违规必须为 0
 
 安全与能力基线（`useMarkdownRenderer`）：`html:false`；链接仅允许 `http/https/mailto/#/站内相对路径`，外链 `target="_blank" rel="noopener noreferrer"`；图片 `loading="lazy"` + `referrerpolicy="no-referrer"`；代码块统一语言标签/高亮/复制按钮；JSON fence 自动美化。禁止绕过 `safe-url` 直接绑定 `:href`。
 
-新增回显点时按此表选组件；新增 Markdown 能力（任务列表/数学/Mermaid）必须收敛到 `useMarkdownRenderer` 单一入口并补能力测试，不得在页面内各写一套。
+扩展能力（2026-10-28 补齐）：
+
+- 任务列表（`- [ ]` / `- [x]`）、脚注、定义列表：markdown-it 插件接入，样式统一在全局 `markdown.css`。
+- 数学公式：行内 `$...$` 与块级 `$$...$$`，由 `useMarkdownRenderer` 内置规则直接调用顶层 `katex`。**禁止再引入依赖其它 katex 版本的 markdown-it 插件**——多版本并存时浏览器构建会把 `\int` 解析成 `\i`+`nt`，块级公式不可用（历史事故）。
+- Mermaid：````mermaid` 代码块由 `MarkdownContent` 动态 `import('mermaid')` 渲染为 SVG（`securityLevel:'strict'`）；失败保留源码并显示可读错误；mermaid 必须保持独立动态 chunk，不得进入首屏 vendor。
+- 相对路径：Markdown 链接/图片允许站内相对路径（`/`、`./`、`../`、普通相对名），仍拒绝 `javascript:/data:/vbscript:/file:`、`//host` 与控制字符。
+- 暗色：`[data-theme$="-dark"] .markdown-body .hljs` 覆盖代码高亮配色（GitHub Dark），浅色主题保持原样。
+- 依赖：`markdown-it-task-lists` / `markdown-it-footnote` / `markdown-it-deflist` / `katex` / `mermaid`；`github-markdown-css` 已移除，全局 `markdown.css` 是唯一样式来源。
+
+验收要求：Markdown 能力不能只靠 jsdom 单测——浏览器构建存在 CJS/ESM interop 差异（历史 P0：`@vscode/markdown-it-katex` 在浏览器里拿到模块对象，`md.use` 抛错导致全站 Markdown 空白，而 Node 单测全绿）。新增/升级插件后必须用真实浏览器验证：任务列表 checkbox、脚注、定义列表、`$E=mc^2$`/`$$...$$`、Mermaid SVG、相对图片、代码块复制、暗色 `.hljs`。
+
+新增回显点时按此表选组件；新增 Markdown 能力必须收敛到 `useMarkdownRenderer` 单一入口并补能力测试与真实浏览器验收，不得在页面内各写一套。
