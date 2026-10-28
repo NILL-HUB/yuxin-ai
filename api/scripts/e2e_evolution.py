@@ -345,6 +345,35 @@ def case_workflow_protection() -> tuple[str, str]:
     return "fail", "系统内置工作流下架未被拦截"
 
 
+def _purge_proposal_fixture(service, *, app_id, proposal_ids) -> None:
+    """删除验收创建的应用与提案，避免测试数据进入应用目录与路由池。"""
+    from internal.model import App
+    from internal.model.agent_creation_proposal import AgentCreationProposal
+    from internal.model.app import AppConfig, AppConfigVersion
+
+    try:
+        if app_id:
+            service.db.session.query(AppConfigVersion).filter(
+                AppConfigVersion.app_id == app_id
+            ).delete(synchronize_session=False)
+            service.db.session.query(AppConfig).filter(
+                AppConfig.app_id == app_id
+            ).delete(synchronize_session=False)
+            service.db.session.query(App).filter(App.id == app_id).delete(
+                synchronize_session=False
+            )
+        for proposal_id in proposal_ids:
+            if proposal_id is None:
+                continue
+            service.db.session.query(AgentCreationProposal).filter(
+                AgentCreationProposal.id == proposal_id
+            ).delete(synchronize_session=False)
+        service.db.session.commit()
+    except Exception:
+        service.db.session.rollback()
+        logger.warning("清理验收提案夹具失败", exc_info=True)
+
+
 def case_proposal_chain() -> tuple[str, str]:
     from app.http.module import injector
     from internal.model import App
@@ -411,6 +440,7 @@ def case_proposal_chain() -> tuple[str, str]:
     )
     if rejected_existing is not None:
         rejected = {"status": str(rejected_existing.status)}
+        reject_proposal_id = rejected_existing.id
     else:
         rejectable = service.create_proposal(
             requirement=reject_requirement,
@@ -419,9 +449,20 @@ def case_proposal_chain() -> tuple[str, str]:
             proposer_agent="e2e-acceptance",
         )
         rejected = service.reject(rejectable.id, comment="验收脚本驳回")
+        reject_proposal_id = rejectable.id
     if str(rejected.get("status")) != "rejected":
         return "fail", f"驳回后状态异常：{rejected.get('status')}"
-    return "pass", f"提案 {str(proposal.id)[:8]} 审批→自动发布 {app.name[:12]}（status=published, public）→幂等；驳回状态机正常"
+    detail = (
+        f"提案 {str(proposal.id)[:8]} 审批→自动发布 {app.name[:12]}"
+        "（status=published, public）→幂等；驳回状态机正常；测试数据已清理"
+    )
+    # 验收夹具不留在产品目录：删除创建出的 App/配置/提案（含历史复用项）
+    _purge_proposal_fixture(
+        service,
+        app_id=app_id,
+        proposal_ids=[proposal.id, reject_proposal_id],
+    )
+    return "pass", detail
 
 
 def case_admin_dashboard_http() -> tuple[str, str]:
