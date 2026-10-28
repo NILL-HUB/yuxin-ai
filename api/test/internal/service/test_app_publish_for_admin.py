@@ -22,6 +22,20 @@ class _QueryStub:
     def filter(self, *_args, **_kwargs):
         return self
 
+    def order_by(self, *_args, **_kwargs):
+        return self
+
+    def offset(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
+    def all(self):
+        if self._result is None:
+            return []
+        return self._result if isinstance(self._result, list) else [self._result]
+
     def one_or_none(self):
         return self._result
 
@@ -32,7 +46,11 @@ class _SessionStub:
         self._account = account
         self.committed = False
 
-    def query(self, model):
+    def query(self, model, *args, **kwargs):
+        # 兼容 SQLAlchemy 2.x 的列级投影查询（query(Model.col, ...).all()）；
+        # 本组用例不关心创建者名字，返回空行即可
+        if args:
+            return _QueryStub([])
         if model is Account:
             return _QueryStub(self._account)
         return _QueryStub(self._app)
