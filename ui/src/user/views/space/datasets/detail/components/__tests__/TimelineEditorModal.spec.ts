@@ -115,6 +115,37 @@ const timelineSegments = [
 
 const paginator = { current_page: 1, page_size: 20, total_page: 1, total_record: 1 }
 
+/** 打开替换面板并选好替换素材（到达「选段落」列表） */
+const mountAtSegmentPicker = async () => {
+  mocks.getKnowledgeDocumentsWithPage.mockResolvedValue(
+    documentsResponse([documentFixture('repl-1', '替换源.mp4')]),
+  )
+  mocks.getKnowledgeSegmentsWithPage.mockResolvedValueOnce(segmentsResponse(timelineSegments)) // 主文档
+    .mockResolvedValueOnce(
+      segmentsResponse([
+        segmentFixture('r1', 1, {
+          knowledge_document_id: 'repl-1',
+          content: '替换段',
+          source: 'vision_timeline',
+          start_sec: 2,
+          end_sec: 7,
+          frame_url: '',
+          speech_text: '替换台词',
+        }),
+      ]),
+    )
+  const wrapper = mount(TimelineEditorModal, {
+    props,
+    global: { plugins: [i18n], stubs },
+  })
+  await flushPromises()
+  await wrapper.find('button[data-test="replace-clip-0"]').trigger('click')
+  await flushPromises()
+  await wrapper.find('button[data-test="pick-doc-repl-1"]').trigger('click')
+  await flushPromises()
+  return wrapper
+}
+
 const segmentsResponse = (list: SegmentFixture[]) => ({
   code: 'success',
   message: '',
@@ -209,7 +240,7 @@ describe('TimelineEditorModal', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('替换段')
 
-    await wrapper.find('button[data-test="pick-segment-0"]').trigger('click')
+    await wrapper.find('[data-test="pick-segment-0"]').trigger('click')
     await flushPromises()
 
     await wrapper.find('button[data-test="submit"]').trigger('click')
@@ -222,5 +253,43 @@ describe('TimelineEditorModal', () => {
       ],
       name: '',
     })
+  })
+
+  it('段内容含块级 Markdown 时用可聚焦容器而非 <button>', async () => {
+    const wrapper = await mountAtSegmentPicker()
+
+    const item = wrapper.get('[data-test="pick-segment-0"]')
+    expect(item.element.tagName).toBe('DIV')
+    expect(item.attributes('role')).toBe('button')
+    expect(item.attributes('tabindex')).toBe('0')
+    // 块级 Markdown 容器不在 <button> 内（HTML 不允许）
+    expect(item.find('.markdown-body').exists()).toBe(true)
+
+    await item.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="pick-segment-0"]').exists()).toBe(false)
+  })
+
+  it('段选择项支持 Enter / Space 键盘等价的替换动作', async () => {
+    for (const key of ['Enter', ' ']) {
+      const wrapper = await mountAtSegmentPicker()
+
+      await wrapper.get('[data-test="pick-segment-0"]').trigger('keydown', { key })
+      await flushPromises()
+      // 替换面板收起 = applyReplace 已执行
+      expect(wrapper.find('[data-test="pick-segment-0"]').exists()).toBe(false)
+
+      await wrapper.find('button[data-test="submit"]').trigger('click')
+      await flushPromises()
+      expect(mocks.reassembleKnowledgeDocument).toHaveBeenLastCalledWith('kb-1', 'doc-1', {
+        clips: [
+          { document_id: 'repl-1', segment_index: 1 },
+          { document_id: 'doc-1', segment_index: 2 },
+          { document_id: 'doc-1', segment_index: 3 },
+        ],
+        name: '',
+      })
+      wrapper.unmount()
+    }
   })
 })

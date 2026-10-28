@@ -109,6 +109,15 @@ type NarrationLine = {
   label: string
   /** 模型生成、可能含 Markdown（列表/代码/多行）的叙述才按 Markdown 渲染 */
   markdown: boolean
+  /**
+   * Markdown 叙述的模板前缀（纯文本，如「我想了一下：」）。
+   * 仅当模型文本首行是块级 Markdown 标记时才拆出来：整段拼成一个字符串
+   * 交给 Markdown 时，`- ` 等标记会被并进前缀那一行，列表/代码块不解析。
+   * 普通散文不拆（prefix/body 均为 undefined），沿用整段渲染。
+   */
+  prefix?: string
+  /** Markdown 叙述的模型文本（仅拆前缀时给出） */
+  body?: string
 }
 
 /**
@@ -137,6 +146,45 @@ const isMarkdownNarration = (narration: Narration): boolean => {
   return false
 }
 
+/**
+ * 模板前缀 + 模型文本 的拆分（仅覆盖「前缀在句首、模型文本在句尾」的模板）。
+ *
+ * 只有模型文本**首行**是 Markdown 块级标记（列表/标题/引用/围栏代码/表格/分隔线）
+ * 时才拆分：这类文本拼在前缀后面会被当成普通段落，标记不生效。普通散文
+ * （如「先确认一下你的偏好」）仍按原样整段渲染，保持「前缀 + 正文」一行的视觉。
+ *
+ * tool 的 error 分支把摘要嵌在句中括号里（`这一步没成功（{summary}）…`），
+ * 拆成前/中/后三段会让句子断成三行，故保持整段 Markdown 渲染（见报告遗留项）。
+ */
+const startsWithBlockMarkdown = (text: string): boolean =>
+  /^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>\s|```|\||(?:---|===)\s*$)/.test(text)
+
+const splitNarration = (prefix: string, body: string): { prefix: string; body: string } | null =>
+  startsWithBlockMarkdown(body) ? { prefix, body } : null
+
+const markdownParts = (narration: Narration): { prefix: string; body: string } | null => {
+  const kind = String(narration.kind || '')
+  const status = String(narration.status || '')
+  const tool = String(narration.tool_label || t('chat.progress.fallbackTool'))
+  if (kind === 'thought') {
+    const text = String(narration.text || '').trim()
+    return text ? splitNarration(t('chat.narration.thoughtPrefix'), text) : null
+  }
+  if (kind === 'tool' && status !== 'pending' && status !== 'error') {
+    const summary = String(narration.summary || '').trim()
+    if (!summary) return null
+    const prefix = status === 'success'
+      ? t('chat.narration.toolSuccessPrefix', { tool })
+      : t('chat.narration.toolRunningPrefix', { tool })
+    return splitNarration(prefix, summary)
+  }
+  if (kind === 'ask' && String(narration.ask_kind || '') === 'clarify') {
+    const question = String(narration.question || '').trim()
+    return question ? splitNarration(t('chat.narration.askClarifyPrefix'), question) : null
+  }
+  return null
+}
+
 const lines = computed<NarrationLine[]>(() =>
   props.entries
     .filter((entry) => entry.payload.narration && String(entry.payload.narration.kind || ''))
@@ -144,6 +192,7 @@ const lines = computed<NarrationLine[]>(() =>
       const narration = entry.payload.narration as Narration
       const kind = String(narration.kind || '')
       const status = String(narration.status || '')
+      const parts = markdownParts(narration)
       let label = t('chat.narration.labels.thought')
       if (kind === 'memory') label = t('chat.narration.labels.memory')
       else if (kind === 'plan') label = t('chat.narration.labels.plan')
@@ -163,6 +212,8 @@ const lines = computed<NarrationLine[]>(() =>
         text: renderLine(narration),
         label,
         markdown: isMarkdownNarration(narration),
+        prefix: parts?.prefix,
+        body: parts?.body,
       }
     })
     .filter((line) => line.text),
@@ -208,13 +259,17 @@ const canExpand = computed(() => lines.value.length > visibleLines.value.length)
         ]"
       >
         <span class="chat-narration__label">{{ line.label }}</span>
-        <MarkdownContent
-          v-if="line.markdown"
-          :content="line.text"
-          variant="compact"
-          class="chat-narration__text"
-        />
-        <PlainTextBlock v-else :content="line.text" class="chat-narration__text" />
+        <div class="chat-narration__content">
+          <template v-if="line.markdown">
+            <span v-if="line.prefix" class="chat-narration__prefix">{{ line.prefix }}</span>
+            <MarkdownContent
+              :content="line.body || line.text"
+              variant="compact"
+              class="chat-narration__text"
+            />
+          </template>
+          <PlainTextBlock v-else :content="line.text" class="chat-narration__text" />
+        </div>
       </li>
     </ol>
   </div>
@@ -297,6 +352,20 @@ const canExpand = computed(() => lines.value.length > visibleLines.value.length)
   font-size: 10.5px;
   line-height: 17px;
   text-align: center;
+}
+
+.chat-narration__content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* 模板前缀保持纯文本：与模型文本分开渲染，避免前缀吞掉首行列表标记 */
+.chat-narration__prefix {
+  color: inherit;
+  overflow-wrap: anywhere;
 }
 
 .chat-narration__text {

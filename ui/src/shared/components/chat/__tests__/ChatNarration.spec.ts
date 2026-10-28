@@ -121,6 +121,47 @@ describe('ChatNarration', () => {
     // 两段列表共 4 项，代码/列表没有被当成纯文本塌陷
     expect(wrapper.findAll('.markdown-body li')).toHaveLength(4)
     expect(wrapper.text()).not.toContain('**重点**')
+    // 普通散文不拆前缀：仍是「我想了一下：先看 重点」的整段渲染
+    expect(wrapper.text()).toContain('我想了一下：先看')
+  })
+
+  it('parses a leading list in model text after splitting off the template prefix', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry({ kind: 'thought', status: 'success', text: '- 第一步\n- 第二步' }, 0),
+        ],
+      },
+    })
+
+    expect(wrapper.get('.chat-narration__prefix').text()).toBe('我想了一下：')
+    const markdown = wrapper.get('.markdown-body')
+    // 前缀不再拼进 Markdown：首行 `- 第一步` 正常解析为列表项
+    expect(markdown.findAll('li')).toHaveLength(2)
+    expect(markdown.text()).not.toContain('我想了一下')
+    expect(markdown.text()).not.toContain('- 第一步')
+  })
+
+  it('splits tool summary prefixes only when the summary starts with a block marker', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry(
+            { kind: 'tool', status: 'success', tool_label: '联网搜索', summary: '- 结果一\n- 结果二' },
+            0,
+          ),
+          entry(
+            { kind: 'tool', status: 'success', tool_label: '联网搜索', summary: '找到 3 条结果' },
+            1,
+          ),
+        ],
+      },
+    })
+
+    expect(wrapper.get('.chat-narration__prefix').text()).toBe('我用了联网搜索，')
+    expect(wrapper.findAll('.markdown-body li')).toHaveLength(2)
+    // 普通散文摘要保持原来的整段「我用了…，找到 3 条结果」
+    expect(wrapper.text()).toContain('我用了联网搜索，找到 3 条结果')
   })
 
   it('keeps template-composed memory lines as plain text', () => {

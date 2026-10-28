@@ -19,12 +19,17 @@
     <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
 
     <template v-else>
-      <button
+      <!-- 卡片内的摘要是块级容器（PlainTextBlock），不能放在 <button> 里；
+           用可聚焦容器保持点击与键盘行为一致 -->
+      <div
         v-for="item in items"
         :key="item.id"
-        type="button"
+        role="button"
+        tabindex="0"
         class="m-notify"
         @click="openApproval(item)"
+        @keydown.enter.prevent="openApproval(item)"
+        @keydown.space.prevent="openApproval(item)"
       >
         <span class="m-notify__ico"><icon-check-circle /></span>
         <span class="m-notify__main">
@@ -38,7 +43,7 @@
           />
         </span>
         <span class="m-notify__time">{{ formatTime(item.created_at) }}</span>
-      </button>
+      </div>
 
       <div v-if="!items.length" class="m-empty">
         <icon-notification class="m-empty__icon" />
@@ -138,12 +143,20 @@ onMounted(load)
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  /* 卡片由 <button> 改为可聚焦容器：块级元素不会像 button 那样收缩，
+     显式按原视觉宽度（父宽 - 左右 margin）收口 */
+  width: calc(100% - 24px);
+  box-sizing: border-box;
   margin: 0 12px 8px;
   padding: 11px 12px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
   border-radius: var(--aicss-radius);
   cursor: pointer;
+}
+.m-notify:focus-visible {
+  outline: 2px solid var(--aicss-accent);
+  outline-offset: 2px;
 }
 .m-notify__ico {
   width: 32px;

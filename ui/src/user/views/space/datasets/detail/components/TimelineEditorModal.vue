@@ -275,13 +275,18 @@ const formatTime = (sec?: number) => {
             {{ t('space.datasets.detail.material.reassembleBack') }}
           </button>
           <a-skeleton v-if="sourceSegLoading" :animation="true" />
-          <button
+          <!-- 段内容由 MarkdownContent 渲染为块级结构，不能放进 <button>；
+               用可聚焦容器保持点击与键盘行为一致 -->
+          <div
             v-for="(seg, segIndex) in replaceSegments"
             :key="segIndex"
-            type="button"
-            class="block w-full rounded px-2 py-1.5 text-left text-sm text-text hover:bg-surface"
+            role="button"
+            tabindex="0"
+            class="block w-full cursor-pointer rounded px-2 py-1.5 text-left text-sm text-text hover:bg-surface focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-brand-soft"
             :data-test="`pick-segment-${segIndex}`"
             @click="applyReplace(seg)"
+            @keydown.enter.prevent="applyReplace(seg)"
+            @keydown.space.prevent="applyReplace(seg)"
           >
             <MarkdownContent
               :content="seg.content || seg.speech_text || `#${segIndex + 1}`"
@@ -290,7 +295,7 @@ const formatTime = (sec?: number) => {
             <span class="ml-1 text-xs text-muted">
               {{ formatTime(seg.start_sec) }} ~ {{ formatTime(seg.end_sec) }}
             </span>
-          </button>
+          </div>
         </div>
       </div>
 

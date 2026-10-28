@@ -32,7 +32,12 @@ const detailBody = computed(() => {
   const detail = props.detail
   if (!detail) return ''
   if (detail.content) return detail.content
-  if (detail.name && detail.summary) return `${detail.name}：${detail.summary}`
+  if (detail.name && detail.summary) {
+    return t('memory.graph.detail.nameSummaryJoin', {
+      name: detail.name,
+      summary: detail.summary,
+    })
+  }
   return detail.name || detail.summary || ''
 })
 
@@ -82,10 +87,10 @@ const formatTime = (value?: string) => {
 const timeAgo = (value?: string) => {
   if (!value) return '-'
   const diff = moment().diff(moment(value), 'hour')
-  if (diff < 1) return '刚刚更新'
-  if (diff < 24) return `${diff} 小时前`
+  if (diff < 1) return t('memory.graph.detail.timeJustNow')
+  if (diff < 24) return t('memory.graph.detail.timeHoursAgo', { count: diff })
   const days = moment().diff(moment(value), 'day')
-  if (days < 30) return `${days} 天前`
+  if (days < 30) return t('memory.graph.detail.timeDaysAgo', { count: days })
   return formatTime(value)
 }
 
@@ -112,7 +117,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
       class="flex flex-1 flex-col items-center justify-center py-16 text-center text-muted"
     >
       <span class="detail-empty-ico"><icon-bookmark /></span>
-      <p class="mt-3 text-sm font-medium text-text-2">记忆详情</p>
+      <p class="mt-3 text-sm font-medium text-text-2">{{ t('memory.graph.detail.title') }}</p>
       <p class="mt-1 text-xs">{{ t('memory.graph.selectNodeHint') }}</p>
     </div>
 
@@ -122,16 +127,16 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
         <!-- 头部：标题 + 类型胶囊 -->
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
-            <h3 class="detail-title text-lg font-bold tracking-tight">{{ detailTitle || '记忆详情' }}</h3>
+            <h3 class="detail-title text-lg font-bold tracking-tight">{{ detailTitle || t('memory.graph.detail.title') }}</h3>
             <p class="mt-1 text-xs text-muted">
               {{ typeLabel(detail!.memory_type) }}
               <template v-if="detail!.entity_type"> · {{ detail!.entity_type }}</template>
-              <template v-if="detail!.confidence !== undefined && detail!.confidence !== null"> · {{ formatConfidence(detail!.confidence) }} 置信</template>
+              <template v-if="detail!.confidence !== undefined && detail!.confidence !== null"> · {{ t('memory.graph.detail.confidence', { value: formatConfidence(detail!.confidence) }) }}</template>
             </p>
           </div>
           <span class="detail-type-pill" :class="currentWeight > 0.7 ? 'pill-hot' : currentWeight > 0.35 ? 'pill-warm' : 'pill-cold'">
             <span class="pill-dot"></span>
-            {{ currentWeight > 0.7 ? 'HOT' : currentWeight > 0.35 ? 'WARM' : 'COLD' }}
+            {{ currentWeight > 0.7 ? t('memory.graph.detail.tierHot') : currentWeight > 0.35 ? t('memory.graph.detail.tierWarm') : t('memory.graph.detail.tierCold') }}
           </span>
         </div>
 
@@ -140,7 +145,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
           <MarkdownContent
             :content="detailBody"
             variant="compact"
-            empty-text="（无正文）"
+            :empty-text="t('memory.graph.detail.emptyText')"
             class="text-sm leading-relaxed text-text-2"
           />
         </div>
@@ -149,19 +154,21 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
         <div class="mt-4 space-y-2.5 text-xs text-muted">
           <p class="flex items-center gap-2">
             <icon-message class="detail-meta-ico shrink-0" />
-            来源：{{ detail!.source_conversation_id ? `对话 ${detail!.source_conversation_id.slice(0, 8)}` : '对话沉淀' }}
+            {{ detail!.source_conversation_id
+              ? t('memory.graph.detail.sourceConversation', { id: detail!.source_conversation_id.slice(0, 8) })
+              : t('memory.graph.detail.sourceDefault') }}
           </p>
           <p class="flex items-center gap-2">
             <icon-clock-circle class="detail-meta-ico shrink-0" />
-            更新于 {{ timeAgo(detail!.last_accessed_at || detail!.created_at) }}
+            {{ t('memory.graph.detail.updatedAt', { time: timeAgo(detail!.last_accessed_at || detail!.created_at) }) }}
           </p>
           <p v-if="detail!.created_at" class="flex items-center gap-2">
             <icon-schedule class="detail-meta-ico shrink-0" />
-            创建于 {{ formatTime(detail!.created_at) }}
+            {{ t('memory.graph.detail.createdAt', { time: formatTime(detail!.created_at) }) }}
           </p>
           <p class="flex items-center gap-2">
             <icon-safe class="detail-meta-ico shrink-0" />
-            权重：<span class="detail-weight">{{ currentWeight.toFixed(2) }}</span>
+            {{ t('memory.graph.detail.weightLabel') }}<span class="detail-weight">{{ currentWeight.toFixed(2) }}</span>
           </p>
         </div>
 
@@ -170,7 +177,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
           <div class="flex items-center justify-between text-xs">
             <span class="flex items-center gap-1.5 text-muted">
               <icon-minus-circle class="detail-meta-ico" />
-              手动降权
+              {{ t('memory.graph.detail.decayTitle') }}
             </span>
             <span class="font-mono text-text">{{ decayPreview.toFixed(2) }}</span>
           </div>
@@ -180,7 +187,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
             min="0"
             max="0.9"
             step="0.05"
-            aria-label="记忆降权强度"
+            :aria-label="t('memory.graph.detail.decayAriaLabel')"
             class="detail-range mt-2"
           />
           <button
@@ -191,7 +198,7 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
             @click="applyDecay"
           >
             <icon-down v-if="!decaySaving" class="detail-btn-ico" />
-            {{ decaySaving ? '降权中…' : '应用降权' }}
+            {{ decaySaving ? t('memory.graph.detail.decaySaving') : t('memory.graph.detail.decayApply') }}
           </button>
         </div>
 
@@ -216,15 +223,15 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
         <div class="mt-auto space-y-2 border-t border-border pt-4" style="margin-top: auto">
           <button type="button" class="detail-action" @click="handleEdit">
             <icon-edit class="detail-btn-ico" />
-            编辑记忆
+            {{ t('memory.graph.detail.editAction') }}
           </button>
           <button type="button" class="detail-action" @click="handleSoftDelete">
             <icon-delete class="detail-btn-ico" />
-            删除（进入回收站）
+            {{ t('memory.graph.detail.softDeleteAction') }}
           </button>
           <button type="button" class="detail-action detail-action-danger" @click="handleHardDelete">
             <icon-delete class="detail-btn-ico" />
-            彻底删除
+            {{ t('memory.graph.detail.hardDeleteAction') }}
           </button>
         </div>
       </div>
