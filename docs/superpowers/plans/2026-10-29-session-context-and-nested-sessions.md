@@ -1,7 +1,7 @@
 # 会话上下文治理与嵌套任务会话实施计划
 
 - 日期：2026-10-29
-- 状态：**P0–P4 已落地（2026-10-29）；P5 验收与收尾进行中**，本计划保留在 `docs/superpowers/plans/` 直至验收完成
+- 状态：**P0–P5 已落地（2026-10-29）**；真实 1000 轮 soak 按用户要求延后（已用有界性单测覆盖核心约束）
 - 设计规格：[会话上下文治理与嵌套任务会话（设计）](../specs/2026-10-29-session-context-and-nested-sessions-design.md)
 - 相关模块：`api/internal/core/memory/*`、`api/internal/core/agent/*`、`api/internal/service/*`、`api/internal/model/*`、`api/internal/migration/versions/*`、`ui/src/shared/components/chat/*`、`ui/src/shared/views/*`
 
@@ -14,7 +14,7 @@
 - P2：`conversation_segment` + `conversation.fact_ledger` + 增量摘要 + 跨段召回（关键词/新近度）+ 手动 `/conversations/<id>/compact` 已落地；旧摘要三列已删除。
 - P3：工具结果分档、`context_artifact`、`read_artifact`、旧结果折叠、prompt 安全阀改 token 已落地。
 - P4：`task_session` 投影、任务详情 API + 前端抽屉、按需 detach、完成时写回子会话、列表/记忆/回收站边界已落地。
-- 仍在收尾：1000 轮压测（已加有界性单测）、接线/死代码审计、文档同步；向量召回、子会话计费 roll-up、子会话内容从用户检索排除、detach 后实时改跑子会话为后续项。
+- 仍在收尾：真实 1000 轮 soak 按用户要求**延后**；已落地的是「1000 轮每轮预算有界 + 分段只读最近 K/召回 M」的单测。向量召回、子会话计费 roll-up、子会话内容从用户检索排除、detach 后实时改跑子会话为后续项。
 
 
 | 阶段 | 主题 | 目标 | 预估 |

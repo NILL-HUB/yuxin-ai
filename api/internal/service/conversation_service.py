@@ -10,7 +10,6 @@ from typing import Any, ClassVar
 from uuid import UUID, uuid4
 from internal.context import current_app
 from injector import inject
-from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from internal.entity.assistant_agent_entity import ASSISTANT_AGENT_DISPLAY_NAME
 from sqlalchemy import and_, desc, func, or_, select
@@ -148,8 +147,6 @@ class ConversationService(BaseService):
     # 会话主题生成结果缓存：仅在最近query变化时才重新调用模型，避免重复消耗token
     _conversation_name_cache_lock: ClassVar[RLock] = RLock()
     _conversation_name_cache: ClassVar[OrderedDict[str, tuple[str, str]]] = OrderedDict()
-    SUMMARY_SINGLE_THRESHOLD: ClassVar[int] = 30
-    SUMMARY_SEGMENT_SIZE: ClassVar[int] = 20
     _conversation_name_cache_limit: ClassVar[int] = 1024
 
     @staticmethod
@@ -309,38 +306,6 @@ class ConversationService(BaseService):
             return injector.get(CreditService)
         except Exception:
             return None
-
-    @classmethod
-    def summary(cls, human_message: str, ai_message: str, old_summary: str = "", account_id: UUID | None = None) -> str:
-        """根据传递的人类消息、AI消息还有原始的摘要信息总结生成一段新的摘要"""
-        # 1.创建prompt
-        prompt = ChatPromptTemplate.from_template(SystemPromptLibraryService().get_prompt_or_default("conversation_summarizer_template"))
-
-        # 2.通过动态模型注册表加载模型（带 API key 注入），避免硬编码静态配置导致 401
-        llm = cls._load_summary_llm()
-
-        # 3.构建链应用
-        summary_chain = prompt | llm | StrOutputParser()
-
-        # 4.调用链并获取新摘要信息，同时捕获 token 用量用于计费
-        invoke_input = {
-            "summary": old_summary,
-            "new_lines": f"Human: {human_message}\nAI: {ai_message}",
-        }
-        if get_openai_callback is not None:
-            with get_openai_callback() as cb:
-                new_summary = summary_chain.invoke(invoke_input)
-            token_count = cb.total_tokens
-        else:
-            handler = _UsageTrackingHandler()
-            new_summary = summary_chain.invoke(invoke_input, config={"callbacks": [handler]})
-            token_count = handler.total_tokens
-
-        # 5.计费（失败不影响主流程）
-        if account_id is not None:
-            charge_for_feature(cls._get_credit_service(), account_id, "conversation_summary", token_count)
-
-        return new_summary
 
     @classmethod
     def _load_summary_llm(cls):

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from internal.schema.web_app_schema import WebAppChatReq
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.usage_utils import summarize_agent_thoughts
+from internal.core.context import ContextOrchestrator
 from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from .app_config_service import AppConfigService, call_config_loader
@@ -238,8 +239,6 @@ class WebAppService(BaseService):
             )
 
         # 7.经上下文编排器提取短期记忆（单一权威）
-        from internal.core.context import ContextOrchestrator
-
         orchestrator = ContextOrchestrator(
             db=self.db,
             conversation=conversation,

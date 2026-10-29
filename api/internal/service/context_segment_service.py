@@ -324,7 +324,7 @@ class ContextSegmentService(BaseService):
                 len(messages),
             )
             return None
-        facts = self._extract_facts(messages)
+        facts = self._extract_facts(messages, account_id=account_id)
         segment = self.close_segment(
             conversation,
             summary=new_summary,
@@ -351,7 +351,6 @@ class ContextSegmentService(BaseService):
         custom_instructions: str | None = None,
     ) -> str:
         try:
-            from langchain_core.output_parsers import StrOutputParser
             from langchain_core.prompts import ChatPromptTemplate
 
             from internal.service.conversation_service import ConversationService
@@ -377,19 +376,17 @@ class ContextSegmentService(BaseService):
                 new_lines = (
                     f"[用户手动压缩要求]\n{custom_instructions}\n\n{new_lines}"
                 )
-            summary = str(
-                (prompt | llm | StrOutputParser()).invoke(
-                    {"summary": previous_summary, "new_lines": new_lines}
-                )
-            ).strip()
-            return summary
+            summary, tokens = self._invoke_with_usage(
+                prompt, llm, {"summary": previous_summary, "new_lines": new_lines}
+            )
+            self._charge_summary(account_id, tokens)
+            return summary.strip()
         except Exception:
             logger.warning("分段摘要生成失败，保留原文", exc_info=True)
             return ""
 
-    def _extract_facts(self, messages: list) -> list[dict[str, str]]:
+    def _extract_facts(self, messages: list, *, account_id=None) -> list[dict[str, str]]:
         try:
-            from langchain_core.output_parsers import StrOutputParser
             from langchain_core.prompts import ChatPromptTemplate
 
             from internal.service.conversation_service import ConversationService
@@ -407,9 +404,11 @@ class ContextSegmentService(BaseService):
                 f"Human: {m.query}\nAI: {m.answer}" for m in messages if m.answer
             )
             prompt = ChatPromptTemplate.from_template(template)
-            raw = str(
-                (prompt | llm | StrOutputParser()).invoke({"conversation": conversation})
-            ).strip()
+            raw, tokens = self._invoke_with_usage(
+                prompt, llm, {"conversation": conversation}
+            )
+            self._charge_summary(account_id, tokens)
+            raw = raw.strip()
             raw = re.sub(r"^```(?:json)?\s*", "", raw)
             raw = re.sub(r"\s*```$", "", raw)
             match = re.search(r"\{.*\}", raw, re.S)
@@ -422,3 +421,40 @@ class ContextSegmentService(BaseService):
         except Exception:
             logger.debug("事实抽取失败（不阻塞分段）", exc_info=True)
             return []
+
+    @staticmethod
+    def _invoke_with_usage(prompt, llm, payload: dict) -> tuple[str, int]:
+        """调用摘要模型并返回 (文本, 实际 token 用量)。"""
+        from langchain_core.output_parsers import StrOutputParser
+
+        chain = prompt | llm | StrOutputParser()
+        try:
+            from internal.core.agent.usage_utils import _UsageTrackingHandler
+
+            handler = _UsageTrackingHandler()
+            text = chain.invoke(payload, config={"callbacks": [handler]})
+            return str(text or ""), int(handler.total_tokens or 0)
+        except Exception:
+            text = chain.invoke(payload)
+            raw = str(text or "")
+            return raw, _count_tokens(raw) + _count_tokens(str(payload))
+
+    @staticmethod
+    def _charge_summary(account_id, token_count: int) -> None:
+        """分段摘要/事实抽取按 conversation_summary 计费（失败不影响主流程）。"""
+        if not account_id or token_count <= 0:
+            return
+        try:
+            from app.http.module import injector
+
+            from internal.core.agent.usage_utils import charge_for_feature
+            from internal.service.credit_service import CreditService
+
+            charge_for_feature(
+                injector.get(CreditService),
+                account_id,
+                "conversation_summary",
+                token_count,
+            )
+        except Exception:
+            logger.debug("分段摘要计费失败（不影响主流程）", exc_info=True)

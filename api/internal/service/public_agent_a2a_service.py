@@ -714,9 +714,13 @@ class PublicAgentA2AService(BaseService):
 
         from internal.service.context_segment_service import ContextSegmentService
 
-        long_term_memory = ContextSegmentService(db=self.db).latest_summary(
-            conversation.id
-        )
+        try:
+            long_term_memory = ContextSegmentService(db=self.db).latest_summary(
+                conversation.id
+            )
+        except Exception:
+            logger.debug("读取会话摘要失败（A2A 降级为空）", exc_info=True)
+            long_term_memory = ""
         try:
             for agent_thought in agent.stream({
                 "messages": [llm.convert_to_human_message(query, [])],

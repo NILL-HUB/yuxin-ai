@@ -1,7 +1,7 @@
 # 会话上下文治理与嵌套任务会话（设计规格）
 
 - 日期：2026-10-29
-- 状态：**设计定稿，已按计划落地 P0–P4（2026-10-29）**；实现边界见[实施计划](../plans/2026-10-29-session-context-and-nested-sessions.md)
+- 状态：**设计定稿，已按计划落地 P0–P5（2026-10-29）**；真实 1000 轮 soak 延后，实现边界见[实施计划](../plans/2026-10-29-session-context-and-nested-sessions.md)
 - 决策来源：2026-10-29 会话系统重构讨论（单会话长期使用、ZCode 开源实现对照、嵌套任务会话）
 - 相关文档：[实施计划](../plans/2026-10-29-session-context-and-nested-sessions.md)、[架构设计](../../prd/architecture-design.md)、[编排基础设施](../../prd/modules/03-orchestration-infra.md)、[记忆系统概览](../../prd/memory-system/00-overview.md)
 

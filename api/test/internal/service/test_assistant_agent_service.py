@@ -1480,18 +1480,13 @@ class TestAssistantAgentService:
                 llm_capture["human_message"] = (query, image_urls)
                 return {"query": query, "image_urls": image_urls}
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **kwargs):
                 llm_capture["memory_args"] = kwargs
 
-            def build_context(self, conversation_id, current_query, account):
-                llm_capture["build_context_args"] = (conversation_id, current_query, account)
-                return {
-                    "recent_messages": ["历史消息"],
-                    "distant_summary": "历史摘要",
-                    "relevant_facts": [],
-                    "combined_token_count": 0,
-                }
+            def build_turn(self, conversation_id, query="", account=None, **kwargs):
+                llm_capture["build_context_args"] = (conversation_id, query, account)
+                return SimpleNamespace(recent_messages=["历史消息"], distant_summary="历史摘要", ledger={})
 
         executor_capture = {}
 
@@ -1529,8 +1524,8 @@ class TestAssistantAgentService:
             classmethod(lambda cls, tier: _FakeLLM()),
         )
         monkeypatch.setattr(
-            "internal.service.assistant_agent_service.TokenBufferMemory",
-            _FakeTokenBufferMemory,
+            "internal.service.assistant_agent_service.ContextOrchestrator",
+            _FakeOrchestrator,
         )
         monkeypatch.setattr(
             "internal.service.executors.single_agent_executor.SingleAgentExecutor",
@@ -1560,6 +1555,7 @@ class TestAssistantAgentService:
             "list-goals-tool",
             "update-goal-progress-tool",
             "request_clarification",
+            "read_artifact",
         ]
         assert executor_capture["kwargs"]["history"] == ["历史消息"]
         assert len(events) == 5
@@ -1633,17 +1629,12 @@ class TestAssistantAgentService:
             def convert_to_human_message(self, query, image_urls):
                 return {"query": query, "image_urls": image_urls}
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def build_context(self, conversation_id, current_query, account):
-                return {
-                    "recent_messages": [],
-                    "distant_summary": "",
-                    "relevant_facts": [],
-                    "combined_token_count": 0,
-                }
+            def build_turn(self, conversation_id, query="", account=None, **kwargs):
+                return SimpleNamespace(recent_messages=[], distant_summary="", ledger={})
 
         class _FakeDirectAnswerExecutor:
             last_answer = "答案"
@@ -1660,7 +1651,7 @@ class TestAssistantAgentService:
 
         monkeypatch.setattr("internal.service.assistant_agent_service.AgentConfig", lambda **kwargs: SimpleNamespace(**kwargs))
         monkeypatch.setattr("internal.service.language_model_service.LanguageModelService.get_chat_model_by_tier", classmethod(lambda cls, tier: _FakeLLM()))
-        monkeypatch.setattr("internal.service.assistant_agent_service.TokenBufferMemory", _FakeTokenBufferMemory)
+        monkeypatch.setattr("internal.service.assistant_agent_service.ContextOrchestrator", _FakeOrchestrator)
         monkeypatch.setattr(
             "internal.service.executors.direct_answer_executor.DirectAnswerExecutor",
             _FakeDirectAnswerExecutor,
@@ -1832,17 +1823,12 @@ class TestAssistantAgentService:
             def convert_to_human_message(self, query, image_urls):
                 return {"query": query, "image_urls": image_urls}
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def build_context(self, conversation_id, current_query, account):
-                return {
-                    "recent_messages": [],
-                    "distant_summary": "",
-                    "relevant_facts": [],
-                    "combined_token_count": 0,
-                }
+            def build_turn(self, conversation_id, query="", account=None, **kwargs):
+                return SimpleNamespace(recent_messages=[], distant_summary="", ledger={})
 
         executor_capture = {}
 
@@ -1857,7 +1843,7 @@ class TestAssistantAgentService:
 
         monkeypatch.setattr("internal.service.assistant_agent_service.AgentConfig", lambda **kwargs: SimpleNamespace(**kwargs))
         monkeypatch.setattr("internal.service.language_model_service.LanguageModelService.get_chat_model_by_tier", classmethod(lambda cls, tier: _FakeLLM()))
-        monkeypatch.setattr("internal.service.assistant_agent_service.TokenBufferMemory", _FakeTokenBufferMemory)
+        monkeypatch.setattr("internal.service.assistant_agent_service.ContextOrchestrator", _FakeOrchestrator)
         monkeypatch.setattr(
             "internal.service.executors.single_agent_executor.SingleAgentExecutor",
             _FakeSingleAgentExecutor,
@@ -1915,21 +1901,16 @@ class TestAssistantAgentService:
             def convert_to_human_message(self, query, image_urls):
                 return {"query": query, "image_urls": image_urls}
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def build_context(self, conversation_id, current_query, account):
-                return {
-                    "recent_messages": [],
-                    "distant_summary": "",
-                    "relevant_facts": [],
-                    "combined_token_count": 0,
-                }
+            def build_turn(self, conversation_id, query="", account=None, **kwargs):
+                return SimpleNamespace(recent_messages=[], distant_summary="", ledger={})
 
         monkeypatch.setattr("internal.service.assistant_agent_service.AgentConfig", lambda **kwargs: SimpleNamespace(**kwargs))
         monkeypatch.setattr("internal.service.language_model_service.LanguageModelService.get_chat_model_by_tier", classmethod(lambda cls, tier: _FakeLLM()))
-        monkeypatch.setattr("internal.service.assistant_agent_service.TokenBufferMemory", _FakeTokenBufferMemory)
+        monkeypatch.setattr("internal.service.assistant_agent_service.ContextOrchestrator", _FakeOrchestrator)
 
         with app.app_context():
             events = list(service.chat(req, account))
@@ -2007,17 +1988,12 @@ class TestAssistantAgentService:
             lambda _account_id: "create-app-tool",
         )
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def build_context(self, conversation_id, current_query, account):
-                return {
-                    "recent_messages": [],
-                    "distant_summary": "",
-                    "relevant_facts": [],
-                    "combined_token_count": 0,
-                }
+            def build_turn(self, conversation_id, query="", account=None, **kwargs):
+                return SimpleNamespace(recent_messages=[], distant_summary="", ledger={})
 
         executor_capture = {}
 
@@ -2048,8 +2024,8 @@ class TestAssistantAgentService:
             lambda **kwargs: ["create-goal-tool", "list-goals-tool", "update-goal-progress-tool"],
         )
         monkeypatch.setattr(
-            "internal.service.assistant_agent_service.TokenBufferMemory",
-            _FakeTokenBufferMemory,
+            "internal.service.assistant_agent_service.ContextOrchestrator",
+            _FakeOrchestrator,
         )
         monkeypatch.setattr(
             "internal.service.executors.single_agent_executor.SingleAgentExecutor",
@@ -2084,6 +2060,7 @@ class TestAssistantAgentService:
             "list-goals-tool",
             "update-goal-progress-tool",
             "request_clarification",
+            "read_artifact",
         ]
         assert save_payload["agent_thoughts"] == []
 
@@ -2135,17 +2112,12 @@ class TestAssistantAgentService:
             def convert_to_human_message(self, query, image_urls):
                 return {"query": query, "image_urls": image_urls}
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def build_context(self, conversation_id, current_query, account):
-                return {
-                    "recent_messages": [],
-                    "distant_summary": "",
-                    "relevant_facts": [],
-                    "combined_token_count": 0,
-                }
+            def build_turn(self, conversation_id, query="", account=None, **kwargs):
+                return SimpleNamespace(recent_messages=[], distant_summary="", ledger={})
 
         executor_capture = {}
 
@@ -2167,8 +2139,8 @@ class TestAssistantAgentService:
             classmethod(lambda cls, tier: _FakeLLM()),
         )
         monkeypatch.setattr(
-            "internal.service.assistant_agent_service.TokenBufferMemory",
-            _FakeTokenBufferMemory,
+            "internal.service.assistant_agent_service.ContextOrchestrator",
+            _FakeOrchestrator,
         )
         monkeypatch.setattr(
             "internal.service.executors.single_agent_executor.SingleAgentExecutor",
@@ -2235,17 +2207,12 @@ class TestAssistantAgentService:
             def convert_to_human_message(self, query, image_urls):
                 return {"query": query, "image_urls": image_urls}
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def build_context(self, conversation_id, current_query, account):
-                return {
-                    "recent_messages": [],
-                    "distant_summary": "",
-                    "relevant_facts": [],
-                    "combined_token_count": 0,
-                }
+            def build_turn(self, conversation_id, query="", account=None, **kwargs):
+                return SimpleNamespace(recent_messages=[], distant_summary="", ledger={})
 
         executor_capture = {}
 
@@ -2280,8 +2247,8 @@ class TestAssistantAgentService:
             classmethod(lambda cls, tier: _FakeLLM()),
         )
         monkeypatch.setattr(
-            "internal.service.assistant_agent_service.TokenBufferMemory",
-            _FakeTokenBufferMemory,
+            "internal.service.assistant_agent_service.ContextOrchestrator",
+            _FakeOrchestrator,
         )
         monkeypatch.setattr(
             "internal.service.executors.single_agent_executor.SingleAgentExecutor",
@@ -2305,6 +2272,7 @@ class TestAssistantAgentService:
             "list-goals-tool",
             "update-goal-progress-tool",
             "request_clarification",
+            "read_artifact",
         ]
 
     def test_generate_introduction_should_skip_empty_chunks(self, monkeypatch):

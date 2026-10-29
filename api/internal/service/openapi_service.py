@@ -10,6 +10,7 @@ from injector import inject
 from internal.core.agent.agents import FunctionCallAgent, ReACTAgent
 from internal.core.agent.entities.agent_entity import AgentConfig
 from internal.core.agent.entities.queue_entity import QueueEvent
+from internal.core.context import ContextOrchestrator
 from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from internal.exception import NotFoundException, ForbiddenException
@@ -182,8 +183,6 @@ class OpenAPIService(BaseService):
                 routing_decision = None
 
         # 10.经上下文编排器提取短期记忆（单一权威）
-        from internal.core.context import ContextOrchestrator
-
         orchestrator = ContextOrchestrator(
             db=self.db,
             conversation=conversation,

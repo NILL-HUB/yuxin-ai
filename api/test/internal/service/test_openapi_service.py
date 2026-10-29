@@ -141,18 +141,22 @@ class TestOpenAPIService:
         )
         service.language_model_service = SimpleNamespace(load_language_model=lambda _model_config: llm)
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def get_history_prompt_messages(self, message_limit):
+            def build_history(self, *, message_limit=10, max_token_limit=2000):
                 assert message_limit == 3
                 return ["history-message"]
 
-            def get_distant_summary(self, conversation):
+            def context_text(self, *args, **kwargs):
                 return ""
 
-        monkeypatch.setattr("internal.service.openapi_service.TokenBufferMemory", _FakeTokenBufferMemory)
+        monkeypatch.setattr("internal.service.openapi_service.ContextOrchestrator", _FakeOrchestrator)
+        monkeypatch.setattr(
+            "internal.service.context_segment_service.ContextSegmentService.context_text",
+            lambda self, *args, **kwargs: "",
+        )
 
         agent_thought = AgentThought(
             id=uuid4(),
@@ -263,18 +267,22 @@ class TestOpenAPIService:
             or SimpleNamespace(llm=llm, capabilities=capabilities)
         )
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def get_history_prompt_messages(self, message_limit):
+            def build_history(self, *, message_limit=10, max_token_limit=2000):
                 assert message_limit == 1
                 return ["history-message"]
 
-            def get_distant_summary(self, conversation):
+            def context_text(self, *args, **kwargs):
                 return ""
 
-        monkeypatch.setattr("internal.service.openapi_service.TokenBufferMemory", _FakeTokenBufferMemory)
+        monkeypatch.setattr("internal.service.openapi_service.ContextOrchestrator", _FakeOrchestrator)
+        monkeypatch.setattr(
+            "internal.service.context_segment_service.ContextSegmentService.context_text",
+            lambda self, *args, **kwargs: "",
+        )
 
         agent_thought = AgentThought(
             id=uuid4(),
@@ -415,18 +423,22 @@ class TestOpenAPIService:
         )
         service.language_model_service = SimpleNamespace(load_language_model=lambda _model_config: llm)
 
-        class _FakeTokenBufferMemory:
+        class _FakeOrchestrator:
             def __init__(self, **_kwargs):
                 pass
 
-            def get_history_prompt_messages(self, message_limit):
+            def build_history(self, *, message_limit=10, max_token_limit=2000):
                 assert message_limit == 2
                 return ["history-1"]
 
-            def get_distant_summary(self, conversation):
+            def context_text(self, *args, **kwargs):
                 return ""
 
-        monkeypatch.setattr("internal.service.openapi_service.TokenBufferMemory", _FakeTokenBufferMemory)
+        monkeypatch.setattr("internal.service.openapi_service.ContextOrchestrator", _FakeOrchestrator)
+        monkeypatch.setattr(
+            "internal.service.context_segment_service.ContextSegmentService.context_text",
+            lambda self, *args, **kwargs: "",
+        )
 
         shared_event_id = uuid4()
         shared_task_id = uuid4()

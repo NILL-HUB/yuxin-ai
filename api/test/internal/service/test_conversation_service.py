@@ -426,50 +426,6 @@ class TestConversationServiceBasics:
         assert normalized_query.startswith("a" * 300)
         assert normalized_query.endswith("b" * 300)
 
-    def test_summary_should_build_chain_and_return_new_summary(self, monkeypatch):
-        captured = {}
-
-        class _ChainAfterLLM:
-            def __or__(self, parser):
-                captured["parser"] = parser
-                return self
-
-            def invoke(self, payload, **_kwargs):
-                captured["payload"] = payload
-                return "新的摘要结果"
-
-        class _Prompt:
-            def __or__(self, llm):
-                captured["llm"] = llm
-                return _ChainAfterLLM()
-
-        monkeypatch.setattr(
-            "internal.service.conversation_service.ChatPromptTemplate.from_template",
-            lambda _template: _Prompt(),
-        )
-        monkeypatch.setattr(
-            "internal.service.conversation_service.ConversationService._load_summary_llm",
-            lambda: SimpleNamespace(model="deepseek-chat"),
-        )
-        monkeypatch.setattr(
-            "internal.service.conversation_service.StrOutputParser",
-            lambda: "output-parser",
-        )
-
-        summary = ConversationService.summary(
-            human_message="用户问题",
-            ai_message="模型回答",
-            old_summary="旧摘要",
-        )
-
-        assert summary == "新的摘要结果"
-        assert captured["payload"] == {
-            "summary": "旧摘要",
-            "new_lines": "Human: 用户问题\nAI: 模型回答",
-        }
-        assert captured["llm"].model == "deepseek-chat"
-        assert captured["parser"] == "output-parser"
-
     def test_generate_conversation_name_should_fallback_when_subject_extract_failed(self, monkeypatch):
         class _Prompt:
             def __or__(self, other):

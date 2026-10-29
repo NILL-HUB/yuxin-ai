@@ -35,6 +35,7 @@ from internal.core.agent.agents import (
 from internal.core.agent.entities.agent_entity import AgentConfig
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.failure_utils import decorate_failure_frame
+from internal.core.context import ContextOrchestrator
 from internal.core.agent.usage_utils import (
     charge_for_feature,
     extract_token_usage_from_stream,
@@ -2878,7 +2879,13 @@ class AssistantAgentService(BaseService):
             Message,
             app_id=assistant_agent_id,
             conversation_id=conversation.id,
-            invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
+            # 子会话（任务会话）统一标为 sub_agent：不进最近会话/搜索，
+            # 也不写用户日记（记忆写入侧按 session_kind 再兜一层）。
+            invoke_from=(
+                "sub_agent"
+                if str(getattr(conversation, "session_kind", "chat") or "chat") != "chat"
+                else (invoke_from or InvokeFrom.ASSISTANT_AGENT.value)
+            ),
             created_by=account.id,
             query=req.query.data,
             image_urls=req.image_urls.data,
@@ -2984,8 +2991,6 @@ class AssistantAgentService(BaseService):
         # 5.构建三层混合上下文（近期原文层/远期摘要层/关键事实层）
         # 记忆检索不发送 progress thought，直接融入到 Agent 上下文
         # 单一权威：所有入口只经 ContextOrchestrator 取上下文。
-        from internal.core.context import ContextOrchestrator
-
         orchestrator = ContextOrchestrator(
             db=self.db,
             conversation=conversation,
@@ -3571,20 +3576,28 @@ class AssistantAgentService(BaseService):
         )
 
         # 2.查询账号维度最近会话摘要，增强跨会话语义理解
-        summary_rows = (
-            self.db.session.query(Conversation.summary)
+        from internal.service.context_segment_service import ContextSegmentService
+
+        conversation_rows = (
+            self.db.session.query(Conversation.id)
             .filter(
                 Conversation.created_by == account.id,
-                Conversation.summary != "",
                 ~Conversation.is_deleted,
             )
             .order_by(desc(Conversation.updated_at))
             .limit(3)
             .all()
         )
-        summary_parts = [
-            row[0].strip() for row in summary_rows if row and row[0] and row[0].strip()
-        ]
+        segment_service = ContextSegmentService(db=self.db)
+        summary_parts = []
+        for row in conversation_rows:
+            try:
+                summary = segment_service.latest_summary(row[0])
+            except Exception:
+                logger.debug("读取会话摘要失败（介绍生成降级）", exc_info=True)
+                continue
+            if summary and summary.strip():
+                summary_parts.append(summary.strip())
         summary = "\n\n".join(summary_parts).strip()
         display_name = (account.name or "").strip() or "朋友"
 
