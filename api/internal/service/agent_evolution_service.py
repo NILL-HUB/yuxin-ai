@@ -292,6 +292,10 @@ class AgentEvolutionService(BaseService):
         )
         if draft is None:
             draft = self._fallback_draft(cluster, catalog)
+            if draft is not None:
+                draft["_draft_source"] = "fallback"
+        else:
+            draft["_draft_source"] = "llm"
         if draft is None:
             return None
         return draft
@@ -674,7 +678,7 @@ class AgentEvolutionService(BaseService):
 
                 proposal = AgentCreationProposalService(db=self.db).create_proposal(
                     requirement=f"重复任务沉淀：{cluster.signature[:200]}（{cluster.count} 次）",
-                    draft_config=draft,
+                    draft_config={k: v for k, v in draft.items() if k != "_draft_source"},
                     account_id=account_id,
                     proposer_agent="conductor",
                 )
@@ -911,6 +915,16 @@ class AgentEvolutionService(BaseService):
             draft = self.build_draft(cluster)
             if draft is None:
                 self.update(state, last_error="进化草稿生成失败", updated_at=_now())
+                return False
+            # 兜底模板只用于“首次建 App”；已有 App 不能被降级模板覆盖，
+            # 否则一次 LLM 草稿失败会把专业 prompt 换回通用模板。
+            if draft.get("_draft_source") != "llm":
+                self.update(
+                    state,
+                    last_sample_count=cluster.count,
+                    last_error="进化草稿降级为兜底模板，跳过覆盖",
+                    updated_at=_now(),
+                )
                 return False
             patch = self._build_patch(app, draft)
             if not patch:
