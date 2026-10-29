@@ -13,6 +13,7 @@ export default {
     managed: '已沉淀',
     published: '已发布',
     calls: '调用量',
+    used: 'App 使用',
     failed: '失败',
     samples: '样本',
     evolutions: '进化次数',

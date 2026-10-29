@@ -13,6 +13,7 @@ export default {
     managed: 'Distilled',
     published: 'Published',
     calls: 'Calls',
+    used: 'App uses',
     failed: 'Failed',
     samples: 'Samples',
     evolutions: 'Evolutions',

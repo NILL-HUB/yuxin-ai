@@ -76,6 +76,7 @@ onMounted(load)
               <span>{{ t('admin.agentEvolution.stats.samples') }}: {{ item.sample_count }}</span>
               <span>{{ t('admin.agentEvolution.stats.evolutions') }}: {{ item.evolution_count }}</span>
               <span>{{ t('admin.agentEvolution.stats.calls') }}: {{ item.episodes }}</span>
+              <span>{{ t('admin.agentEvolution.stats.used') }}: {{ item.used_episodes }}</span>
               <span>{{ t('admin.agentEvolution.stats.failed') }}: {{ item.failed }}</span>
               <span v-if="item.last_evolved_at">
                 {{ t('admin.agentEvolution.lastEvolved') }}: {{ item.last_evolved_at.slice(0, 16).replace('T', ' ') }}

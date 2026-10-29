@@ -14,6 +14,7 @@ export interface AgentEvolutionItem {
   last_evolved_at: string | null
   last_error: string
   episodes: number
+  used_episodes: number
   resolved: number
   failed: number
 }
