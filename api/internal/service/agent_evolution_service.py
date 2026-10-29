@@ -792,10 +792,11 @@ class AgentEvolutionService(BaseService):
                 for row in self.db.session.query(App).filter(App.id.in_(app_ids)).all()
             }
         metrics: dict[str, dict[str, int]] = {}
-        if app_ids:
+        signatures = [state.source_signature for state in states if state.source_signature]
+        if signatures:
             rows = (
                 self.db.session.query(
-                    TaskEpisode.app_id,
+                    TaskEpisode.task_signature,
                     func.count(),
                     func.sum(case((TaskEpisode.outcome == "resolved", 1), else_=0)),
                     func.sum(
@@ -805,8 +806,8 @@ class AgentEvolutionService(BaseService):
                         )
                     ),
                 )
-                .filter(TaskEpisode.app_id.in_(app_ids))
-                .group_by(TaskEpisode.app_id)
+                .filter(TaskEpisode.task_signature.in_(signatures))
+                .group_by(TaskEpisode.task_signature)
                 .all()
             )
             metrics = {
@@ -820,7 +821,7 @@ class AgentEvolutionService(BaseService):
         items = []
         for state in states:
             app = app_map.get(state.app_id) if state.app_id else None
-            stat = metrics.get(str(state.app_id), {}) if state.app_id else {}
+            stat = metrics.get(state.source_signature, {})
             meta = getattr(app, "normalized_agent_metadata", None) or {} if app else {}
             items.append(
                 {
