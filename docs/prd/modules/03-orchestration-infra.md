@@ -439,6 +439,17 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 - **边界**：子会话不进最近会话列表；`session_kind != chat` 的消息不写用户日记/长期记忆；
   父会话回收站彻底销毁时级联删除子会话与 artifact。
 
+### 13.0.4 进化 App 的确定性复用（2026-10-29）
+
+Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环：`ConductorService.plan()`
+在调用 LLM 前先按 `normalize_task_signature(query)` 查 `agent_evolution_state`；
+命中 `published + is_public + evolution_managed` 的平台 App 时，直接产出
+`multi_agent_parallel` 单任务计划（`agent_id=该 App`），复用既有子代理身份解析
+与工具面。失败/带图/无命中都返回 None，交回 LLM 正常决策，不阻断主链路。
+
+这样「重复任务 → 提案 → 建 App → 以后同一任务直接走 App → 继续进化」形成闭环；
+任务片段 `agent_ids` 会记录实际执行的 App id，可用于质量门禁与使用情况核对。
+
 ### 13.1 执行模式
 
 编排决策层输出 `execution_mode`（Conductor 侧为 `ConductorPlan.execution_mode`；统一入口消费为 `RoutingDecision.execution_mode`）：

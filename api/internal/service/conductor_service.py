@@ -28,6 +28,8 @@ from internal.entity.conductor_entity import (
     ConductorPlanValidator,
     ConductorRiskLevel,
     MAX_AGENTS_PER_PLAN,
+    VALID_MODEL_TIERS,
+    resolve_valid_agent_pools,
 )
 from internal.entity.execution_orchestration_entity import TaskPlan, TaskPlanItem
 from internal.entity.orchestrator_entity import normalize_reasoning_effort
@@ -408,6 +410,15 @@ class ConductorService:
             LLM 调用或校验失败时回退到 single_agent 模式。
         """
         try:
+            # 已沉淀能力快路径：同一任务签名已有自进化 App 时，直接派发给它。
+            # 这是 Conductor 内部的确定性决策（不是第二套规则引擎），用于闭合
+            # 「重复任务 → 建 App → 以后复用 → 继续进化」的回路。
+            # 带图请求不走快路径：进化 App 未必支持多模态，交回 LLM 判断。
+            evolved_plan = (
+                self._evolved_app_plan(query) if image_url_count <= 0 else None
+            )
+            if evolved_plan is not None:
+                return evolved_plan
             plan_model = self._invoke_llm(
                 query=query,
                 conversation_summary=conversation_summary,
@@ -440,6 +451,89 @@ class ConductorService:
         except Exception as exc:
             logger.exception("指挥官决策失败，回退到 single_agent: %s", exc)
             return self._fallback_plan(query, f"exception: {exc}")
+
+    def _evolved_app_plan(self, query: str) -> ConductorPlan | None:
+        """按任务签名命中已沉淀的进化 App，生成确定性派发计划。
+
+        - 只认 `status=published` + `is_public=true` + `evolution_managed=true` 的平台 App；
+        - 命中失败/任何异常都返回 None，交回 LLM 正常决策，不阻断主链路；
+        - 用 multi_agent_parallel + 单任务，复用既有子代理身份解析与工具面。
+        """
+        try:
+            from internal.extension.database_extension import db
+            from internal.model import AgentEvolutionState, App
+            from internal.service.task_episode_service import normalize_task_signature
+
+            signature = normalize_task_signature(query)
+            if not signature:
+                return None
+            state = (
+                db.session.query(AgentEvolutionState)
+                .filter(
+                    AgentEvolutionState.source_signature == signature,
+                    AgentEvolutionState.app_id.isnot(None),
+                )
+                .first()
+            )
+            if state is None:
+                return None
+            app = db.session.query(App).filter(App.id == state.app_id).first()
+            if (
+                app is None
+                or str(app.status or "") != "published"
+                or app.account_id is not None
+                or not bool(getattr(app, "is_public", False))
+            ):
+                return None
+            meta = getattr(app, "normalized_agent_metadata", None) or {}
+            if not bool(meta.get("evolution_managed")):
+                return None
+            tier = str(meta.get("model_tier") or "2").strip()
+            tier = {"light": "1", "standard": "2", "strong": "3"}.get(tier, tier)
+            if tier not in VALID_MODEL_TIERS:
+                tier = "2"
+            pool = str(meta.get("primary_pool") or "general").strip()
+            if pool not in resolve_valid_agent_pools():
+                pool = "general"
+            risk = str(meta.get("risk_level") or "safe").strip()
+            if risk not in {level.value for level in ConductorRiskLevel}:
+                risk = ConductorRiskLevel.SAFE.value
+            logger.info(
+                "Conductor 命中已沉淀 App signature=%s app=%s name=%s",
+                signature[:60],
+                app.id,
+                app.name,
+            )
+            plan = ConductorPlan(
+                execution_mode=ConductorMode.MULTI_AGENT_PARALLEL.value,
+                intent=f"复用已沉淀能力：{app.name}",
+                complexity="moderate",
+                reason="evolution_signature_match",
+                agents=[
+                    ConductorAgentTask(
+                        task_id="t1",
+                        title=app.name or "已沉淀能力",
+                        description=query,
+                        agent_pool=pool,
+                        agent_id=str(app.id),
+                        model_tier=tier,
+                        risk_level=risk,
+                        reasoning_effort="low",
+                    )
+                ],
+                aggregation_strategy=AggregationStrategy.BEST_OF.value,
+                risk_level=risk,
+                estimated_cost_tier="low",
+                reasoning_effort="low",
+            )
+            ok, err = ConductorPlanValidator.validate(plan)
+            if not ok:
+                logger.warning("进化 App 快路径计划校验失败: %s", err)
+                return None
+            return plan
+        except Exception:
+            logger.warning("Conductor 进化 App 快路径失败，回退 LLM 决策", exc_info=True)
+            return None
 
     def repair_plan(
         self,

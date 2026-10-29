@@ -304,3 +304,61 @@ def test_validator_rejects_invalid_agent_id():
 
     assert ok is False
     assert "agent_id" in err
+
+
+def test_evolved_app_plan_routes_matching_signature(monkeypatch):
+    """回归：签名命中自进化 App 时，Conductor 直接派发给该 App（闭合进化回路）。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    app_id = uuid4()
+    state = SimpleNamespace(source_signature="sig", app_id=app_id)
+    app = SimpleNamespace(
+        id=app_id,
+        name="手冲滤杯选购对比",
+        status="published",
+        account_id=None,
+        is_public=True,
+        normalized_agent_metadata={
+            "evolution_managed": True,
+            "model_tier": "standard",
+            "primary_pool": "general",
+            "risk_level": "safe",
+        },
+    )
+
+    class _Query:
+        def __init__(self, row):
+            self.row = row
+
+        def filter(self, *_args, **_kwargs):
+            return self
+
+        def first(self):
+            return self.row
+
+    class _Session:
+        def query(self, model):
+            if getattr(model, "__name__", "") == "AgentEvolutionState":
+                return _Query(state)
+            return _Query(app)
+
+    monkeypatch.setattr(
+        "internal.extension.database_extension.db",
+        SimpleNamespace(session=_Session()),
+    )
+    monkeypatch.setattr(
+        "internal.service.task_episode_service.normalize_task_signature",
+        lambda _query: "sig",
+    )
+    monkeypatch.setattr(
+        "internal.service.conductor_service.resolve_valid_agent_pools",
+        lambda: {"general"},
+    )
+
+    plan = _service()._evolved_app_plan("帮我对比三款滤杯")
+
+    assert plan is not None
+    assert plan.execution_mode == ConductorMode.MULTI_AGENT_PARALLEL.value
+    assert plan.agents[0].agent_id == str(app_id)
+    assert plan.agents[0].model_tier == "2"
