@@ -289,7 +289,32 @@ class AgentCreationProposalService(BaseService):
             logger.warning(
                 "提案自动创建失败 proposal=%s: %s", proposal.id, exc, exc_info=True
             )
+            self._release_evolution_state(proposal.id, f"提案创建失败：{exc}")
             raise
+
+    def _release_evolution_state(self, proposal_id, reason: str) -> None:
+        """释放进化状态对提案的占用，让下一轮可以重新提案。
+
+        只处理 `app_id IS NULL` 的状态：已建 App 的状态不能被失败/驳回清掉。
+        """
+        try:
+            from internal.model.agent_evolution_state import AgentEvolutionState
+
+            with self.db.auto_commit():
+                self.db.session.query(AgentEvolutionState).filter(
+                    AgentEvolutionState.last_proposal_id == proposal_id,
+                    AgentEvolutionState.app_id.is_(None),
+                ).update(
+                    {
+                        "last_proposal_id": None,
+                        "last_error": str(reason or "")[:500],
+                    },
+                    synchronize_session=False,
+                )
+        except Exception:
+            logger.warning(
+                "释放进化状态失败 proposal=%s", proposal_id, exc_info=True
+            )
 
     def reject(
         self, proposal_id: UUID, *, admin_user_id=None, comment: str = ""
@@ -312,6 +337,7 @@ class AgentCreationProposalService(BaseService):
             proposal_id=proposal.id,
             after={"status": "rejected"},
         )
+        self._release_evolution_state(proposal.id, "提案被驳回")
         return self._result(proposal, "rejected")
 
     # ── 内部 ──────────────────────────────────────────────────────

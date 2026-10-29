@@ -352,6 +352,10 @@ def test_evolved_app_plan_routes_matching_signature(monkeypatch):
         lambda _query: "sig",
     )
     monkeypatch.setattr(
+        "internal.service.agent_evolution_matcher.AgentEvolutionMatcher.match",
+        classmethod(lambda _cls, _query: state),
+    )
+    monkeypatch.setattr(
         "internal.service.conductor_service.resolve_valid_agent_pools",
         lambda: {"general"},
     )

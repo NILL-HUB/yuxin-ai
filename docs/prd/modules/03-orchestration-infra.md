@@ -443,9 +443,13 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 
 Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环：`ConductorService.plan()`
 在调用 LLM 前先按 `normalize_task_signature(query)` 查 `agent_evolution_state`；
+精确签名未命中时，`AgentEvolutionMatcher` 再做一层**保守字面近似**（序列相似度
+≥0.50 + 中文 bigram Jaccard ≥0.12 + 领先第二名 ≥0.03），只处理换标点/轻微改写，
+命中不了就返回 None，交回 LLM 正常决策（不做 embedding 语义匹配：当前短中文
+embedding 区分度不足，相关/无关句 cosine 仅差约 0.03，会大量误命中）。
 命中 `published + is_public + evolution_managed` 的平台 App 时，直接产出
 `multi_agent_parallel` 单任务计划（`agent_id=该 App`），复用既有子代理身份解析
-与工具面。失败/带图/无命中都返回 None，交回 LLM 正常决策，不阻断主链路。
+与工具面。失败/带图/无命中都不阻断主链路。
 
 这样「重复任务 → 提案 → 建 App → 以后同一任务直接走 App → 继续进化」形成闭环；
 审批通过时即回填 `agent_evolution_state.app_id`，无需等下一次每日巩固；

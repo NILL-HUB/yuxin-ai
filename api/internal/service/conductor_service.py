@@ -461,20 +461,17 @@ class ConductorService:
         """
         try:
             from internal.extension.database_extension import db
-            from internal.model import AgentEvolutionState, App
+            from internal.model import App
+            from internal.service.agent_evolution_matcher import (
+                AgentEvolutionMatcher,
+            )
             from internal.service.task_episode_service import normalize_task_signature
 
             signature = normalize_task_signature(query)
             if not signature:
                 return None
-            state = (
-                db.session.query(AgentEvolutionState)
-                .filter(
-                    AgentEvolutionState.source_signature == signature,
-                    AgentEvolutionState.app_id.isnot(None),
-                )
-                .first()
-            )
+            # 精确签名优先；未命中时 matcher 内部做语义近似（带阈值与字面重叠约束）。
+            state = AgentEvolutionMatcher.match(query)
             if state is None:
                 return None
             app = db.session.query(App).filter(App.id == state.app_id).first()
