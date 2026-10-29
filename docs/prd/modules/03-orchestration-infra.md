@@ -444,9 +444,11 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环：`ConductorService.plan()`
 在调用 LLM 前先按 `normalize_task_signature(query)` 查 `agent_evolution_state`；
 精确签名未命中时，`AgentEvolutionMatcher` 再做一层**保守字面近似**（序列相似度
-≥0.50 + 中文 bigram Jaccard ≥0.12 + 领先第二名 ≥0.03），只处理换标点/轻微改写，
-命中不了就返回 None，交回 LLM 正常决策（不做 embedding 语义匹配：当前短中文
-embedding 区分度不足，相关/无关句 cosine 仅差约 0.03，会大量误命中）。
+≥0.50 + 中文 bigram Jaccard ≥0.12 + 领先第二名 ≥0.03）；字面接近但不够确定
+（灰区）时，交 `agent_evolution_signature_match` 提示词做一次**严格任务类型判定**
+（3 秒硬超时、Redis 缓存 1 小时）；多任务混合请求（如「对比三款并写文案」）直接
+不匹配。命中不了就返回 None，交回 LLM 正常决策（不做 embedding 语义匹配：当前
+短中文 embedding 区分度不足，相关/无关句 cosine 仅差约 0.03，会大量误命中）。
 命中 `published + is_public + evolution_managed` 的平台 App 时，直接产出
 `multi_agent_parallel` 单任务计划（`agent_id=该 App`），复用既有子代理身份解析
 与工具面。失败/带图/无命中都不阻断主链路。

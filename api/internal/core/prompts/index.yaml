@@ -25,3 +25,7 @@
 - key: vertical_agent_draft_prompt
   category: agent_evolution
   file: agent_evolution/vertical_agent_draft.yaml
+
+- key: agent_evolution_signature_match
+  category: agent_evolution
+  file: agent_evolution/signature_match.yaml
