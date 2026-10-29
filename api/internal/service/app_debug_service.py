@@ -247,7 +247,7 @@ class AppDebugService(BaseService):
         )
 
         # 5.1 治理架构接入：通过 OrchestratorService 进行任务分类、成本路由与 Agent/工具池决策。
-        #     受 ENABLE_ORCHESTRATOR_FOR_DEBUG 特性开关控制，默认关闭以保持兼容；
+        #     受 ENABLE_ORCHESTRATOR_FOR_DEBUG 特性开关控制，默认开启（调试入口与主链路同源）；
         #     未注入 OrchestratorService 或决策异常时回退到既有 stream_agent_events 流程。
         #     应用调试路径始终以应用自身配置的 Agent 作为最终执行器（stream_agent_events），
         #     多智能体/直接应答执行器由 assistant_agent_service 负责，此处不接管。
