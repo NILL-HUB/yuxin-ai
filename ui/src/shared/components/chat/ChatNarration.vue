@@ -3,7 +3,7 @@
  * 小钰的第一人称过程叙述（对话 UI 组件层）。
  *
  * 输入是 `agent_progress` 里的结构化 `narration` 事实（thought/memory/plan/tool/
- * dispatch/agent），本组件按当前语言组织成「我想了一下 / 我记得你 / 我用了…」的
+ * dispatch/agent），本组件按当前语言组织成「我想了一下 / 我记得你 / {tool}…」的
  * 口语流。工具参数、JSON、原始输出仍留在下方折叠卡里，叙述层不展示技术字段。
  */
 import { computed, ref } from 'vue'

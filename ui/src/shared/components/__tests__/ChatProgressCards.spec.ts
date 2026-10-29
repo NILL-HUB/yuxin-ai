@@ -60,7 +60,7 @@ describe('ChatProgressCards.vue', () => {
     ])
 
     const tool = wrapper.get('[data-test="chat-tool-call-card"]')
-    expect(tool.text()).toContain('我用了知识库检索')
+    expect(tool.text()).toContain('知识库检索')
     expect(tool.text()).toContain('1秒')
   })
 
@@ -105,7 +105,7 @@ describe('ChatProgressCards.vue', () => {
     expect(card.text()).toContain('运行中')
     expect(card.text()).toContain('1 个步骤')
     // 运行中的卡片默认展开，实时明细可见
-    expect(card.text()).toContain('我用了统一网页搜索')
+    expect(card.text()).toContain('统一网页搜索')
   })
 
   it('narrates memory recall in plain language', () => {

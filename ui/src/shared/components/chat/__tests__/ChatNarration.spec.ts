@@ -41,7 +41,7 @@ describe('ChatNarration', () => {
     expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('我记得你之前提到过：偏好用终端和搜索')
     expect(wrapper.text()).toContain('我打算分 2 步来做')
-    expect(wrapper.text()).toContain('我用了联网搜索，找到 3 条结果')
+    expect(wrapper.text()).toContain('联网搜索，找到 3 条结果')
     expect(wrapper.text()).toContain('思考')
     expect(wrapper.text()).toContain('记忆')
     expect(wrapper.text()).toContain('汇报')
@@ -158,10 +158,10 @@ describe('ChatNarration', () => {
       },
     })
 
-    expect(wrapper.get('.chat-narration__prefix').text()).toBe('我用了联网搜索，')
+    expect(wrapper.get('.chat-narration__prefix').text()).toBe('联网搜索，')
     expect(wrapper.findAll('.markdown-body li')).toHaveLength(2)
-    // 普通散文摘要保持原来的整段「我用了…，找到 3 条结果」
-    expect(wrapper.text()).toContain('我用了联网搜索，找到 3 条结果')
+    // 普通散文摘要保持原来的整段「联网搜索，找到 3 条结果」
+    expect(wrapper.text()).toContain('联网搜索，找到 3 条结果')
   })
 
   it('keeps template-composed memory lines as plain text', () => {
