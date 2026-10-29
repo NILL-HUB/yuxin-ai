@@ -657,6 +657,8 @@ const promptCategoryOptions = computed(() => [
   { value: 'routing', label: t('admin.systemKnowledge.prompt.categories.routing') },
   { value: 'agent', label: t('admin.systemKnowledge.prompt.categories.agent') },
   { value: 'admin_agent', label: t('admin.systemKnowledge.prompt.categories.admin_agent') },
+  { value: 'action_review', label: t('admin.systemKnowledge.prompt.categories.action_review') },
+  { value: 'agent_evolution', label: t('admin.systemKnowledge.prompt.categories.agent_evolution') },
   { value: 'assistant', label: t('admin.systemKnowledge.prompt.categories.assistant') },
   { value: 'memory', label: t('admin.systemKnowledge.prompt.categories.memory') },
   { value: 'general', label: t('admin.systemKnowledge.prompt.categories.general') },

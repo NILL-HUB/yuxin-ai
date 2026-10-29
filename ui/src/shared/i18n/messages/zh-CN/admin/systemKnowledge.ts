@@ -177,6 +177,8 @@ export default  {
           routing: '任务路由',
           agent: 'Agent 身份',
           admin_agent: '管理端 Agent',
+          action_review: '动作审查',
+          agent_evolution: 'Agent 进化',
           assistant: '首页助手',
           memory: '记忆与摘要',
           general: '通用',

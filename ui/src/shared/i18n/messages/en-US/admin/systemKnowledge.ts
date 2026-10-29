@@ -182,6 +182,8 @@ export default  {
           routing: 'Task Routing',
           agent: 'Agent Identity',
           admin_agent: 'Admin Agent',
+          action_review: 'Action Review',
+          agent_evolution: 'Agent Evolution',
           assistant: 'Assistant',
           memory: 'Memory & Summary',
           general: 'General',
