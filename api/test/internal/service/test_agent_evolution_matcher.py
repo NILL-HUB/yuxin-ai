@@ -42,6 +42,12 @@ def test_fuzzy_match_accepts_minor_rewrite(monkeypatch):
         type("DB", (), {"session": _Session()})(),
     )
 
+    monkeypatch.setattr(
+        AgentEvolutionMatcher,
+        "_llm_match",
+        classmethod(lambda _cls, _signature, _candidates: state),
+    )
+
     matched = AgentEvolutionMatcher.match(
         "请比较三款 500 元以下的手冲滤杯，推荐买哪款，适合什么人"
     )

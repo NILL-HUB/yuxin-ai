@@ -25,8 +25,6 @@ logger = logging.getLogger(__name__)
 FUZZY_RATIO_THRESHOLD = 0.50
 # 中文 bigram Jaccard：过滤「共享常用词但主题不同」的伪相似。
 OVERLAP_THRESHOLD = 0.12
-# 最佳候选必须领先第二名，避免多个 App 分数接近时误派发。
-MARGIN_THRESHOLD = 0.03
 MAX_STATES_FOR_FUZZY = 100
 # 灰区：字面不够确定、但也不是完全无关时，交 LLM 做一次严格判定。
 GRAY_RATIO_THRESHOLD = 0.15
@@ -34,7 +32,7 @@ GRAY_OVERLAP_THRESHOLD = 0.05
 # LLM 判定缓存（同签名 + 同候选集）1 小时；避免同一改写反复烧模型。
 LLM_MATCH_CACHE_TTL_SECONDS = 3600
 LLM_MATCH_MAX_CANDIDATES = 20
-LLM_MATCH_TIMEOUT_SECONDS = 3.0
+LLM_MATCH_TIMEOUT_SECONDS = 6.0
 MATCH_PROMPT_KEY = "agent_evolution_signature_match"
 
 # 多任务请求的粗判：同时出现两类意图时不走单 App 复用，交回 Conductor 拆解。
@@ -121,36 +119,24 @@ class AgentEvolutionMatcher:
                 return None
             scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
 
-            # 2a. 字面足够确定：直接命中（带领先余量）
-            strict = [
-                item
+            # 字面相似只能说明「模板像」，不能说明「同一对象」：
+            # 「对比三款 500 元以内的相机」与「对比三款滤杯」可以到 0.6+，
+            # 因此所有非精确命中都必须过 LLM 的「同任务 + 同对象」判定。
+            candidates = [
+                item[2]
                 for item in scored
-                if item[0] >= FUZZY_RATIO_THRESHOLD
-                and item[1] >= OVERLAP_THRESHOLD
-            ]
-            if strict and (
-                len(strict) == 1 or strict[0][0] - strict[1][0] >= MARGIN_THRESHOLD
-            ):
-                logger.info(
-                    "进化签名近似命中 signature=%s matched=%s ratio=%.3f overlap=%.3f",
-                    signature[:60],
-                    (strict[0][2].source_signature or "")[:60],
-                    strict[0][0],
-                    strict[0][1],
+                if (
+                    item[0] >= FUZZY_RATIO_THRESHOLD
+                    and item[1] >= OVERLAP_THRESHOLD
                 )
-                return strict[0][2]
-
-            # 2b. 灰区：字面不够确定但也不是完全无关 → LLM 严格判定
-            gray = [
-                item
-                for item in scored
-                if item[0] >= GRAY_RATIO_THRESHOLD
+                or item[0] >= GRAY_RATIO_THRESHOLD
                 or item[1] >= GRAY_OVERLAP_THRESHOLD
             ]
-            if not gray:
+            if not candidates:
                 return None
-            candidates = [item[2] for item in gray[:LLM_MATCH_MAX_CANDIDATES]]
-            return cls._llm_match(signature, candidates)
+            return cls._llm_match(
+                signature, candidates[:LLM_MATCH_MAX_CANDIDATES]
+            )
         except Exception:
             logger.debug("进化签名近似匹配失败（回退 LLM 决策）", exc_info=True)
             return None
