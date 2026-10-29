@@ -969,14 +969,14 @@ class AssistantAgentService(BaseService):
     def _build_plan_repairer(self):
         """构造执行失败后的计划修复器，失败时交给 Conductor 重新规划。
 
-        与主路由保持同一门控语义：仅在 ENABLE_CONDUCTOR 开启时启用。否则关闭
-        conductor 后，失败重规划仍会绕过开关调用 conductor（旁路）。
+        Conductor 是唯一决策引擎；只要注入了 conductor 且总路由开关
+        `ENABLE_ORCHESTRATOR` 开启就启用（与主路由同一门控）。
         """
         if self.conductor_service is None:
             return None
         if (
-            self.orchestration_feature_flag_service is None
-            or not self.orchestration_feature_flag_service.is_enabled("ENABLE_CONDUCTOR")
+            self.orchestration_feature_flag_service is not None
+            and not self.orchestration_feature_flag_service.is_enabled("ENABLE_ORCHESTRATOR")
         ):
             return None
 
@@ -2937,8 +2937,8 @@ class AssistantAgentService(BaseService):
         # 路由统一入口：不再在此直连 conductor.plan()。旧实现（直连 plan +
         # to_routing_decision_dict）会丢失 tool_subset / 成本策略 /
         # 路由日志，构成与 OrchestratorService 并行的第二套实现（违反"禁止平行机制"）。
-        # 现统一交由 OrchestratorService.decide() 产出：其内部在 ENABLE_CONDUCTOR
-        # 开启时调用完整的 conductor.decide()（补齐工具子集、成本策略与路由日志）。
+        # 现统一交由 OrchestratorService.decide() 产出：其内部统一调用
+        # conductor.decide()（补齐工具子集、成本策略与路由日志），不再有第二套规则链路。
         if routing_decision is None and self.orchestrator_service is not None:
             try:
                 # 推理强度完全交给入口指挥官按任务复杂度/意图决策，调用方不下发提示。

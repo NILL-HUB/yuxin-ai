@@ -537,7 +537,50 @@ class LLMActivityProbe:
                 feature_key, reason="LLM 结构化输出未产出任何 chunk"
             )
 
-        return final_result
+        try:
+            return LLMActivityProbe._coerce_structured_result(
+                final_result, response_model
+            )
+        except Exception as exc:
+            # 部分 provider 的 structured.stream() 返回 AIMessageChunk / 半成品
+            # Pydantic 对象（缺字段），最后一个 chunk 不一定是完整结果。
+            # 此时回退 invoke() 拿完整对象，避免 `.agents` 之类的 AttributeError
+            # 被 Conductor 捕获后静默降级为 direct_answer。
+            logger.warning(
+                "结构化流式输出不是完整对象（type=%s），回退 invoke: %s",
+                type(final_result).__name__,
+                exc,
+            )
+            return structured.invoke(prompt)
+
+    @staticmethod
+    def _coerce_structured_result(result: Any, response_model: type) -> Any:
+        """把 stream 的最后一个 chunk 归一为完整的 response_model 实例。
+
+        兼容三种 provider 行为：
+        - 正常的完整 Pydantic 对象；
+        - dict；
+        - AIMessage / AIMessageChunk（内容为 JSON 文本）。
+        解析失败抛异常，由调用方回退 invoke()。
+        """
+        from langchain_core.messages import BaseMessage
+
+        from internal.lib.structured_output import (
+            _extract_text_from_response,
+            parse_json_blob,
+        )
+
+        if isinstance(result, response_model):
+            # 重新校验一次：流式 partial 对象可能缺必填字段
+            return response_model.model_validate(result.model_dump())
+        if isinstance(result, dict):
+            return response_model.model_validate(result)
+        if isinstance(result, BaseMessage) or hasattr(result, "content"):
+            text = _extract_text_from_response(result)
+            return response_model.model_validate(parse_json_blob(text))
+        raise ValueError(
+            f"unexpected structured chunk type: {type(result).__name__}"
+        )
 
     @staticmethod
     def _check_celery_task_state() -> Optional[str]:

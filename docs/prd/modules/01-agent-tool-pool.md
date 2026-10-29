@@ -85,7 +85,7 @@ AgentCandidateCollector 负责按任务在相关 Agent 子池内分别召回候�
 召回信号包括：
 
 - query 语义相似度。
-- 编排层（Conductor / 旧链路 TaskClassifier）输出的 intent。
+- 编排层（Conductor）输出的 intent；`TaskClassifier` 仅服务首页等轻量场景，不再参与主路由。
 - required_capabilities。
 - task_types。
 - complexity。
@@ -184,9 +184,9 @@ score = capability_score * 0.35
 
 ### 8.3 跨子池 Agent 子集输出
 
-CrossPoolAgentSubsetBuilder 输出本次任务允许使用的跨子池 Agent 子集。
+CrossPoolAgentSubsetBuilder 是池层的跨子池 Agent 子集构建工具。
 
-> **实现备注**：`CrossPoolAgentSubsetBuilder`（`agent_pool_service.py`）对外入口为 `build(account_id, *, primary_pool=None)` 与 `build_subset(...)` / `build_subset_from_candidates(...)`，供 Conductor / Orchestrator / 执行器在拿到编排决策后调用，产出结果再送入 ExecutionCoordinatorService 分派执行。
+> **实现备注（2026-10-29 统一后）**：`CrossPoolAgentSubsetBuilder`（`agent_pool_service.py`）保留为池层扩展工具，但**主路由不再调用**——ConductorPlan 直接输出每个子任务的 `agent_pool` / `required_capabilities`，执行层按池与能力解析。该构建器当前仅由池层测试/后续策略使用；若长期无生产接入点，应删除而不是继续扩展。
 
 ```json
 {
@@ -580,11 +580,11 @@ Agent 池第一阶段复用现有 App：
 
 ### 9.4 Agent 路由/选择策略
 
-> **现状说明**：本文档早期版本设想的独立 `AgentRouter` 模块已被替代。真实链路中，Agent 的最终选定由编排决策层完成：Conductor（指挥官，`ENABLE_CONDUCTOR` 开启时）通过单次 LLM `ConductorPlan` 输出每个子任务的 `agent_pool` / `required_capabilities` / `model_tier` 等字段；旧 Orchestrator 链路则基于规则决策；两者产出的子任务约束再交给本文第 8 章的池层组件做候选收集/过滤/排序/裁剪。因此"路由策略"实际由两层协作完成，需要综合的信号包括：
+> **现状说明**：本文档早期版本设想的独立 `AgentRouter` 模块已被替代。真实链路中，Agent 的最终选定由**唯一决策引擎 Conductor** 完成：通过单次 LLM `ConductorPlan` 输出每个子任务的 `agent_pool` / `required_capabilities` / `model_tier` 等字段，再由执行层按池与能力解析；**旧 Orchestrator 规则链路已于 2026-10-29 物理删除**。池层组件（`AgentCandidateCollector` / `AgentPolicyFilter` / `AgentRanker`）仍服务首页推荐等场景，不再承担主路由的候选裁剪。因此“路由策略”需要综合的信号包括：
 
 - 用户问题语义。
 - 编排层给出的任务类型（intent）。
-- 复杂度（ConductorPlan.complexity / 旧链路 TaskClassifier 输出）。
+- 复杂度（ConductorPlan.complexity；TaskClassifier 仅首页场景）。
 - Agent 能力标签。
 - Agent 模型档位。
 - Agent 成本等级。

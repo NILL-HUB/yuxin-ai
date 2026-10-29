@@ -135,7 +135,7 @@ class TestRoutingFeaturesRegistered:
 
     背景（回归防护）：迁移 m8b9c0d1e2f3 曾以「指挥官已完全替代 orchestrator」为由
     删除 task_classification / pool_intent_resolution / tool_selection，但 home_service
-    （首页，与 ENABLE_CONDUCTOR 无关）与 orchestrator_service 仍在调用它们。记录缺失时
+    （首页）与统一入口 OrchestratorService.build_tool_subset 仍在调用它们。记录缺失时
     is_feature_enabled 返回 True、tier 回落默认档，功能会静默降级且管理员在
     /admin/public-ai-features 看不到、绑不了模型——违反「AI 配置走 admin」强制规则。
     """

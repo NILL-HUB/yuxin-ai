@@ -301,7 +301,7 @@ class TestRoutingPolicyChangeService:
         assert proposed["action"] == "downgrade_risk_level"
         assert proposed["enabled"] is True
 
-    def test_apply_draft_should_update_feature_flag_for_model_routing(self):
+    def test_apply_draft_model_routing_does_not_toggle_removed_flag(self):
         suggestion = self._make_suggestion(status="accepted")
         service = self._make_service(suggestion=suggestion)
 
@@ -326,10 +326,8 @@ class TestRoutingPolicyChangeService:
 
         service.apply_draft(suggestion.id, uuid4(), preview_data)
 
-        assert any(
-            c["code"] == "ENABLE_COST_MODEL_ROUTING" and c["enabled"] is True
-            for c in flag_calls
-        )
+        # Conductor 统一决策后不再有 ENABLE_COST_MODEL_ROUTING 开关
+        assert flag_calls == []
 
     def test_apply_draft_should_update_feature_flag_for_tool_policy(self):
         suggestion = self._make_suggestion(

@@ -93,10 +93,11 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "fallback_tier": "3",  # 指挥官需要强模型，默认档位 3
         "billable": False,     # 系统治理功能，系统承担成本（平台路由决策，用户不直接受益）
     },
-    # ---- 旧编排链路（Orchestrator）的三个路由决策点 ----
+    # ---- 仍需保留的路由辅助能力 ----
     # 迁移 m8b9c0d1e2f3 曾以「指挥官已完全替代 orchestrator」为由删除这三条记录，
-    # 但该理由不成立：home_service（首页，与 ENABLE_CONDUCTOR 无关）与
-    # orchestrator_service（ENABLE_CONDUCTOR=false 时）仍会实际调用它们。
+    # 但该理由不成立：home_service（首页）仍调用 task_classification /
+    # pool_intent_resolution；tool_selection 仍由统一入口
+    # OrchestratorService.build_tool_subset 调用（指挥官只派活、不碰工具清单）。
     # 记录缺失时 is_feature_enabled 返回 True、tier 回落默认档，导致静默降级
     # 且管理员在 /admin/public-ai-features 看不到、绑不了模型。此处显式登记以恢复
     # admin 可配；fallback_tier 取当前隐式生效的默认档 "2"，保证行为不变。

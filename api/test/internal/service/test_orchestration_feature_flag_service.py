@@ -114,13 +114,13 @@ def test_list_flags_should_return_known_flags():
     assert "ENABLE_ORCHESTRATOR" in codes
 
 
-def test_list_flags_should_backfill_conductor_and_other_missing_codes():
+def test_list_flags_should_backfill_missing_codes():
     service = OrchestrationFeatureFlagService(db=_fake_db(_SessionStub()))
 
     flags = service.list_flags()
 
     codes = {flag["code"] for flag in flags}
-    assert "ENABLE_CONDUCTOR" in codes
+    assert "ENABLE_ORCHESTRATOR" in codes
     assert len(codes) == len(ORCHESTRATION_FEATURE_FLAG_CODES)
 
 

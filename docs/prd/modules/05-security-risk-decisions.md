@@ -174,23 +174,18 @@
 
 ### 22.1 编排 Feature Flag
 
-真实开关以代码实现为准，编排域开关统一持久化在 `orchestration_feature_flag` 表，单一事实源见 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`（14 个编排开关）与 `get_default_orchestration_feature_flags()`（含各开关默认值、风险等级、回退行为）。核心编排开关：
+真实开关以代码实现为准，编排域开关统一持久化在 `orchestration_feature_flag` 表，单一事实源见 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`（9 个编排开关）与 `get_default_orchestration_feature_flags()`（含各开关默认值、风险等级、回退行为）。**2026-10-29 起 Conductor 是唯一决策引擎**，旧规则链路及其 5 个专属开关（`ENABLE_CONDUCTOR` / `ENABLE_AGENT_METADATA_ROUTING` / `ENABLE_COST_MODEL_ROUTING` / `ENABLE_MODEL_ASSIGNMENT_POLICY` / `ENABLE_RESULT_SYNTHESIZER`）已由迁移 `a8f3c2d1b7e9` 删除。核心编排开关：
 
 | 开关 | 作用 |
 | --- | --- |
-| ENABLE_ORCHESTRATOR | 是否启用 Orchestrator 路由（回退 `direct_answer`） |
-| ENABLE_AGENT_METADATA_ROUTING | 是否启用 Agent 元数据路由（回退 `skip_agent_subset`） |
+| ENABLE_ORCHESTRATOR | 是否启用统一路由入口（回退 `direct_answer`） |
 | ENABLE_TOOL_POOL_RETRIEVAL | 是否启用受治理的工具池检索（回退 `skip_tool_subset`） |
-| ENABLE_COST_MODEL_ROUTING | 是否启用成本模型路由（回退 `safe_cheap_policy`） |
-| ENABLE_MODEL_ASSIGNMENT_POLICY | 是否启用模型档位分配（回退 `default_tier`） |
-| ENABLE_MULTI_AGENT_EXECUTION | 是否允许多 Agent 计划与执行（回退 `single_or_direct`） |
-| ENABLE_RESULT_SYNTHESIZER | 是否启用结果汇总器（默认关闭，回退 `empty_summary`） |
+| ENABLE_MULTI_AGENT_EXECUTION | 是否允许指挥官输出多 Agent 计划（关闭时降级为单 Agent） |
 | ENABLE_ROUTING_LOGS | 是否生成路由日志载荷（回退 `skip_routing_log_payload`） |
-| ENABLE_AUTO_DEEP_THINKING | 是否允许路由自动提升推理强度（关闭时 high/max 压回 low） |
+| ENABLE_AUTO_DEEP_THINKING | 是否允许自动提升推理强度（关闭时 high/max 压回 low） |
 | ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY | 池治理阶段一：仅观测不阻断（默认开启） |
 | ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE | 池治理阶段二：阻断 sensitive/dangerous 工具（默认关闭） |
 | ENABLE_POOL_GOVERNANCE_BLOCK_ALL | 池治理阶段三：全量治理过滤（默认关闭） |
-| ENABLE_CONDUCTOR | 是否由 LLM 指挥官替代规则编排（默认关闭，失败回退旧链路） |
 | ENABLE_DISTRIBUTION | 分销系统开关（默认关闭；开启=注册邀请码必填+佣金结算） |
 
 ### 22.2 业务开关（AUTH_*，附加展示）

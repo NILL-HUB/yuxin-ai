@@ -497,7 +497,7 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 
 ### 差异 7：路由类 feature_key 记录缺失导致静默降级 + 一处绕过 admin 配置（✅ 已修复，2026-09-27）
 
-**问题**：迁移 `m8b9c0d1e2f3` 以「指挥官已完全替代 orchestrator」为由删除了 `task_classification` / `pool_intent_resolution` / `tool_selection` 三条路由配置，但该理由**不成立**——`task_classifier_service` / `pool_intent_resolver_service` / `tool_selector_service` 仍被 `home_service`（首页，与 `ENABLE_CONDUCTOR` 无关）与 `orchestrator_service`（`ENABLE_CONDUCTOR=false` 时）实际调用。记录缺失时 `is_feature_enabled` 返回 True、`fallback_tier` 回落默认档，形成**静默降级**：管理员在 `/admin/public-ai-features` 既看不到、也绑不了模型。另有 `public_agent_a2a_service` 的公共 Agent 二次裁决此前走 `load_default_language_model`，从不经过 admin 配置（同一类「绕过单一权威入口」）。
+**问题**：迁移 `m8b9c0d1e2f3` 以「指挥官已完全替代 orchestrator」为由删除了 `task_classification` / `pool_intent_resolution` / `tool_selection` 三条路由配置，但该理由**不成立**——`task_classifier_service` / `pool_intent_resolver_service` 仍被 `home_service`（首页）实际调用，`tool_selector_service` 仍由统一入口 `OrchestratorService.build_tool_subset` 调用（主路由决策本身已统一到 Conductor）。记录缺失时 `is_feature_enabled` 返回 True、`fallback_tier` 回落默认档，形成**静默降级**：管理员在 `/admin/public-ai-features` 既看不到、也绑不了模型。另有 `public_agent_a2a_service` 的公共 Agent 二次裁决此前走 `load_default_language_model`，从不经过 admin 配置（同一类「绕过单一权威入口」）。
 
 **修复**：① 三条路由 feature 显式重新登记回 `PublicAIFeatureService._BUILTIN_FEATURES`；② 新增登记 `public_agent_router`；③ `public_agent_a2a_service` 改为 `LanguageModelService.get_feature_model("public_agent_router")`。`fallback_tier` 全部取当时**隐式生效的默认档 `2`**，保证**行为零变化**，仅恢复 admin 可配可观测。
 
@@ -637,7 +637,8 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | **后端 Tier 命名统一** | `task_classifier_service.py` | ✅ 已统一为数字档位码（`1`/`2`/`3`） |
 | **修复 UserMemory.scope 硬编码** | `scoped_knowledge_service.py` + migration | ✅ scope 参数与过滤已生效（`memory_candidate` 表已随后续重构删除） |
 | **接入 ResultSynthesizer 到多 Agent 路径** | `multi_agent_executor.py` | ✅ 已接入 `ResultSynthesizerService`，synthesis_meta 嵌入 SSE |
-| **OrchestratorService 委托 Conductor** | `orchestrator_service.py`、`orchestrator_entity.py` | ✅ `ENABLE_CONDUCTOR` 开启时由 Conductor 决策，失败回退旧链路 |
+| **Orchestrator 收敛为薄入口** | `orchestrator_service.py` | ✅ 2026-10-29：Conductor 唯一决策引擎；旧规则链路（TaskClassifier/TaskPlanner/PoolIntentResolver/ExecutionModeSelector）与 5 个专属开关物理删除（迁移 `a8f3c2d1b7e9`）；Conductor 不可用时 direct_answer 安全回退；路由日志成功/回退都最终化 |
+| **结构化输出 chunk 归一** | `llm_activity_probe.py` | ✅ 2026-10-29：`structured.stream()` 返回 AIMessageChunk/半成品 Pydantic 时归一或回退 invoke，避免 Conductor 静默降级 |
 | **ExecutionCoordinator Resume** | `execution_coordinator_service.py` | ✅ 支持基于 SubtaskRegistry 快照恢复未完成任务 |
 | **Replan 能力** | `execution_coordinator_service.py`、`conductor_service.py`、`assistant_agent_service.py` | ✅ 首页助手执行器已接入 replan |
 | **SSE 事件契约测试** | `test_sse_contracts.py` | ✅ subtask/agent_message 事件载荷已固定 |

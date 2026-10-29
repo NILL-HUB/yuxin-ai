@@ -80,7 +80,7 @@
 
 > **记录来源有两条通道**：① 迁移 seed（`b5c6d7e8f9a0` 写入 27 条，`m8b9c0d1e2f3` 删 4 条 → 23 条，`h4e5f6a7b8c9` 再删 `memory_entity_resolution`）；② 应用启动时 `PublicAIFeatureService.ensure_builtin_features()` 按 `_BUILTIN_FEATURES` 补齐。**代码登记 36 条**是 `ensure_builtin_features` 的事实源；`assistant_agent` 也已显式登记（早期仅被读取、无补齐写入点的漂移已修正）。
 >
-> **说明（2026-09-27 回收 4 条路由 feature）**：`task_classification` / `pool_intent_resolution` / `tool_selection` 三条曾被迁移 `m8b9c0d1e2f3` 以「指挥官已完全替代 orchestrator」为由删除，但该理由不成立——`task_classifier_service` / `pool_intent_resolver_service` / `tool_selector_service` 仍被 `home_service`（首页，与 `ENABLE_CONDUCTOR` 无关）与 `orchestrator_service`（`ENABLE_CONDUCTOR=false` 时）实际调用；记录缺失时 `is_feature_enabled` 返回 True、档位回落默认档 `2`，形成**静默降级**（admin 看不到、绑不了模型）。另 `public_agent_router`（`public_agent_a2a_service` 的公共 Agent 二次裁决）此前走了 `load_default_language_model`，从不经过 admin 配置。本次一并显式登记回 `_BUILTIN_FEATURES`，`fallback_tier` 取当时隐式生效的默认档 `2`，**行为零变化**、仅恢复 admin 可配可观测。
+> **说明（2026-09-27 回收 4 条路由 feature）**：`task_classification` / `pool_intent_resolution` / `tool_selection` 三条曾被迁移 `m8b9c0d1e2f3` 以「指挥官已完全替代 orchestrator」为由删除，但该理由不成立——`task_classifier_service` / `pool_intent_resolver_service` 仍被 `home_service`（首页）实际调用，`tool_selector_service` 仍由 `OrchestratorService.build_tool_subset` 使用；记录缺失时 `is_feature_enabled` 返回 True、档位回落默认档 `2`，形成**静默降级**（admin 看不到、绑不了模型）。另 `public_agent_router`（`public_agent_a2a_service` 的公共 Agent 二次裁决）此前走了 `load_default_language_model`，从不经过 admin 配置。本次一并显式登记回 `_BUILTIN_FEATURES`，`fallback_tier` 取当时隐式生效的默认档 `2`，**行为零变化**、仅恢复 admin 可配可观测。
 
 ### 24.3.1 图标类（2 个，全部 billable=false）
 
@@ -114,8 +114,8 @@
 
 > **v5.2 变更（已被 2026-09-27 修正）**：原判断「4 个路由类 feature_key（pool_intent_resolution / task_classification / task_decomposition / tool_selection）已被指挥官 `ConductorService` 一体化替代，不再作为独立调用点」**部分不成立**：
 > - `task_decomposition` 确属死代码（`_stream_multi_agent` 已降级为 single_agent，`TaskDecomposer` 无调用点），保持删除，仍标记 `deprecated`。
-> - 但 `task_classification` / `pool_intent_resolution` / `tool_selection` **仍有真实调用点**（`task_classifier_service.py` / `pool_intent_resolver_service.py` / `tool_selector_service.py`，被 `home_service` 与 `orchestrator_service` 调用），记录缺失只会造成静默降级。三条已于 2026-09-27 重新登记回 `_BUILTIN_FEATURES`。
-> - `conductor` 与上述旧链路**并存**：`ENABLE_CONDUCTOR=true` 走指挥官，否则回退旧链路，两者不是非此即彼。
+> - 但 `task_classification` / `pool_intent_resolution` / `tool_selection` **仍有真实调用点**：`home_service` 使用前两者，`OrchestratorService.build_tool_subset` 使用 `tool_selection`（工具子集仍是唯一权威入口）。记录缺失只会造成静默降级。三条已于 2026-09-27 重新登记回 `_BUILTIN_FEATURES`。
+> - **2026-10-29 起 Conductor 是唯一主路由决策引擎**：旧规则链路已物理删除，`ENABLE_CONDUCTOR` 开关已删除；上述三条 feature 保留是因为首页/工具子集仍需独立模型调用，不再代表“两套编排并存”。
 
 | feature_key | 说明 |
 |---|---|
@@ -123,9 +123,9 @@
 | `intent_recognition` | 首页用户意图识别（推荐问题、个性化介绍），与指挥官路由决策无关 |
 | `schedule_intent_parser` | 定时任务配置解析（一句话 → cron + 精化 prompt） |
 | `admin_agent` | 管理端 Agent 对话与板块动作执行 |
-| `task_classification` | 旧 Orchestrator / 首页的任务意图·复杂度·执行模式分类 |
-| `pool_intent_resolution` | 按语义把用户意图匹配到 Agent 子池（首页与旧 Orchestrator 共用） |
-| `tool_selection` | 按查询语义选择最相关的 builtin 工具（首页与旧 Orchestrator 共用） |
+| `task_classification` | 首页的任务意图·复杂度·执行模式分类（主路由复杂度已由 ConductorPlan 承担） |
+| `pool_intent_resolution` | 按语义把用户意图匹配到 Agent 子池（首页） |
+| `tool_selection` | 按查询语义选择最相关的 builtin 工具（`OrchestratorService.build_tool_subset` 唯一入口） |
 | `public_agent_router` | 公共 Agent 路由裁决：在召回的公共 Agent 候选中做二次相关性裁决 |
 | `subtask_completion_evaluation` | 子任务完成度评估（`agent_task_executor` 判定子代理结果是否达标） |
 | `quality_attribution` | 失败任务离线归因（9 类枚举，不计费） |
@@ -482,7 +482,7 @@ fallback_tier 池 (Level 2)
 
 ### 24.8.3 与 §13 Orchestrator 的关系
 
-Orchestrator 的复杂度判断由 `TaskClassifierService` 承担（[task_classifier_service.py](../../../api/internal/service/task_classifier_service.py)），其 LLM 分支使用 `get_feature_model("task_classification")`；工具选择由 `ToolSelectorService` 使用 `get_feature_model("tool_selection")`。这些是**同步路径**（用户等待），推荐配置为较低的模型池档位（如 `1`）保证响应速度。
+主路由的复杂度判断由指挥官 `ConductorPlan.complexity` 承载；`TaskClassifierService` 仅服务首页 `home_service`（`get_feature_model("task_classification")`）。工具选择由 `ToolSelectorService` 经 `OrchestratorService.build_tool_subset` 使用 `get_feature_model("tool_selection")`。这些是**同步路径**（用户等待），推荐配置为较低的模型池档位（如 `1`）保证响应速度。
 
 > **历史注记**：文档早期版本此处列出的 `complexity_judge` / `intent_router` / `app_selection` / `web_search_decision` 四个名称在代码中**不存在**（全仓零命中），已按真实调用点更正。
 

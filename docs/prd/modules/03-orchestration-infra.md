@@ -5,7 +5,7 @@
 > **主文档**: [architecture-design.md](../architecture-design.md)
 > **相关模块**: [01-agent-tool-pool.md](./01-agent-tool-pool.md) | [02-knowledge-base.md](./02-knowledge-base.md)
 >
-> **定位与现状**：本模块的编排主导权已由旧 Orchestrator 串行决策移交至 **Conductor（指挥官）+ ExecutionCoordinatorService（执行编排）** 主导的现状。OrchestratorService 仍保留为旧链路（规则决策），并在 `ENABLE_CONDUCTOR` 开启时委托 Conductor、失败回退旧链路（见 [architecture-design.md](../architecture-design.md) 与 [execution-roadmap.md](../execution-roadmap.md) 2026-08-26 记录）。早期叙事中的 DAGEngine（`dag_entity` / `dag_engine_service` / `agent_instance_pool` / `test_dag_engine`）已删除，统一为 `TaskPlan + ExecutionCoordinatorService`。模型 Key 管理已并入**模型池/提供商体系**（`RuntimeModelPoolService` 管理模型池与 Key 池），独立 `ModelPoolService`/`KeyPoolService` 空壳已物理删除。
+> **定位与现状**：编排主导权已由旧 Orchestrator 串行决策移交至 **Conductor（指挥官）+ ExecutionCoordinatorService（执行编排）**。**2026-10-29 起旧规则链路已物理删除**：`OrchestratorService` 仅保留为统一路由入口（路由日志、工具子集、可观测）与 Conductor 不可用时的简单安全回退（direct_answer）；`ENABLE_CONDUCTOR` 及旧链路专属开关已删除（迁移 `a8f3c2d1b7e9`）。早期叙事中的 DAGEngine（`dag_entity` / `dag_engine_service` / `agent_instance_pool` / `test_dag_engine`）已删除，统一为 `TaskPlan + ExecutionCoordinatorService`。模型 Key 管理已并入**模型池/提供商体系**（`RuntimeModelPoolService` 管理模型池与 Key 池），独立 `ModelPoolService`/`KeyPoolService` 空壳已物理删除。
 
 ---
 
@@ -139,7 +139,7 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 
 ### 12.2 复杂度判断
 
-> **v5.2 变更（现状修正）**：`ENABLE_CONDUCTOR` 开启时，复杂度判断由指挥官 `ConductorService` 单次 LLM `structured_output` 输出的 `ConductorPlan.complexity` 字段承载；但 **`TaskClassifierService` 并未被删除**——它仍是旧规则回落链路与关键词快路径的活跃实现（`orchestrator_service.py` 调用，见 [task_classifier_service.py](../../../api/internal/service/task_classifier_service.py)），其 LLM 分支使用 `get_feature_model("task_classification")`。下表规则同样作为指挥官 prompt 的参考规则。
+> **v5.2 变更 + 2026-10-29 统一**：主路由复杂度判断由指挥官 `ConductorService` 单次 LLM `structured_output` 输出的 `ConductorPlan.complexity` 字段承载。`TaskClassifierService` 仍保留，但**不再参与主路由决策**——它只服务 `home_service`（首页意图摘要）与 `routing_quality_metrics_service`（合法意图集合）；其 LLM 分支使用 `get_feature_model("task_classification")`。下表规则同样作为指挥官 prompt 的参考规则。
 
 `simple / medium / complex` 初始规则不是给用户看的产品概念，而是给指挥官使用的调度规则。它决定：
 
@@ -325,9 +325,9 @@ UI 展示原则：
 
 ## 13. 编排执行：Conductor + ExecutionCoordinatorService
 
-> **现状说明（取代原 v5.2 注记）**：原 Orchestrator 多模块串行（TaskClassifier → TaskPlanner → PoolIntentResolver → ExecutionModeSelector）已被 ConductorService 替代。现状链路为：
-> - 编排决策（**唯一权威入口**）：助手等所有渠道统一经 `OrchestratorService.decide()`；`ENABLE_CONDUCTOR` 开启时其内部委托 **ConductorService.decide()**（= `plan()` + 补齐 `tool_subset` / `cost_policy` + 深度思考增强 + 路由日志），异常时回退旧规则链路（`orchestrator_service.py` 日志"Conductor 决策失败，回退旧 Orchestrator"）。**2026-09-29 起 `assistant_agent_service.py` 不再直连 `conductor.plan()`**——旧实现会丢失 `tool_subset`（动态工具不挂载）/ 深度思考增强 / 路由日志，构成与 Orchestrator 的平行实现，已删除并收敛到唯一入口。
-> - 执行编排：`ConductorPlan` 经 `to_task_plan()` 转为 `TaskPlan`，由 **ExecutionCoordinatorService** 按并行/波次/串行分派执行；执行失败经 `repair_plan()` 修复（`_build_plan_repairer`，见 `assistant_agent_service.py`，**与主路由同一门控：仅 `ENABLE_CONDUCTOR` 开启时启用**，否则关闭开关后重规划会绕过开关调用 conductor）。
+> **现状说明（2026-10-29 统一）**：原 Orchestrator 多模块串行（TaskClassifier → TaskPlanner → PoolIntentResolver → ExecutionModeSelector）已被 ConductorService 替代，**旧规则链路已物理删除**。现状链路为：
+> - 编排决策（**唯一权威入口**）：助手等所有渠道统一经 `OrchestratorService.decide()`；其内部**无条件**委托 **ConductorService.decide()**（= `plan()` + 补齐 `tool_subset` / `cost_policy` + 深度思考增强 + 路由日志）。Conductor 内部异常/校验失败返回 direct_answer fallback；Orchestrator 在 Conductor 未注入/抛错时使用简单安全回退（direct_answer），**不再回退 TaskClassifier/TaskPlanner 旧链路**。**2026-09-29 起 `assistant_agent_service.py` 不再直连 `conductor.plan()`**——旧实现会丢失 `tool_subset`（动态工具不挂载）/ 深度思考增强 / 路由日志，构成与 Orchestrator 的平行实现，已删除并收敛到唯一入口。
+> - 执行编排：`ConductorPlan` 经 `to_task_plan()` 转为 `TaskPlan`，由 **ExecutionCoordinatorService** 按并行/波次/串行分派执行；执行失败经 `repair_plan()` 修复（`_build_plan_repairer`，见 `assistant_agent_service.py`，**与主路由同一门控：`ENABLE_ORCHESTRATOR` 开启时启用**）。
 > - **计划校验与 Agent 池同源（2026-10-06 根修）**：`ConductorPlanValidator` 的 `agent_pool` 白名单由硬编码常量改为**以 Agent 池注册表为唯一权威来源**（`conductor_entity.resolve_valid_agent_pools()` → `AgentSubPoolRegistry`，DB 优先、内置兜底；`BUILTIN_VALID_AGENT_POOLS` 仅作注册表不可用时的兜底）。修复前：校验白名单（general/coding/office/…）与 DB 实际池（tenant/general/code/translation/knowledge）**脱节**，模型按提示词资源区合法输出 `knowledge` 等池却被判非法，导致计划校验失败、整链回退 fallback；同时提示词 `conductor.yaml` 的池列表改为动态引用「可用资源」区块（消除第三处硬编码）。
 > - **计划校验失败回喂重试（2026-10-06）**：`ConductorService.plan()` 对硬约束校验失败会**把失败原因附回提示词重试一次**，仅在重试后仍失败时才回退 fallback 计划（防御未来其他类型的校验失败；池同源修复后主因已消除）。回归用例：`test_conductor_service.py::test_resolve_valid_agent_pools_matches_registry` / `test_validator_accepts_pool_name_from_registry` / `test_conductor_plan_retries_once_with_validation_feedback`。
 > - 执行器真实现分部：`internal/service/executors/` 下为 `single_agent_executor.py` / `multi_agent_executor.py` / `direct_answer_executor.py`；`AgentTaskExecutor`（`agent_task_executor.py`）位于 `internal/service/` 根目录（不在 `executors/`），负责具体子任务执行，并在 `_resolve_query` 中把上游子任务结果（`upstream_results`）拼进 query。
@@ -441,7 +441,7 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 
 ### 13.1 执行模式
 
-编排决策层输出 `execution_mode`（Conductor 侧为 `ConductorPlan.execution_mode`；旧链路为 `RoutingDecision.execution_mode`）：
+编排决策层输出 `execution_mode`（Conductor 侧为 `ConductorPlan.execution_mode`；统一入口消费为 `RoutingDecision.execution_mode`）：
 
 | 模式 | 说明 | 适用场景 | 计费方式 |
 | --- | --- | --- | --- |
@@ -609,17 +609,15 @@ ConductorService.plan
 
 | 开关 | 作用 |
 | --- | --- |
-| ENABLE_ORCHESTRATOR | 是否启用编排路由（默认开，关闭时直接回退 `direct_answer`） |
-| ENABLE_CONDUCTOR | 是否启用 Conductor（LLM 指挥官）替代规则编排（默认关，fallback=orchestrator 旧链路） |
-| ENABLE_MULTI_AGENT_EXECUTION | 是否允许多 Agent 规划（执行层按 TaskPlan 跑并行/串行子 Agent） |
+| ENABLE_ORCHESTRATOR | 是否启用统一路由入口（默认开，关闭时直接回退 `direct_answer`） |
+| ENABLE_MULTI_AGENT_EXECUTION | 是否允许指挥官输出多 Agent 计划（关闭时降级为单 Agent） |
 | ENABLE_AUTO_DEEP_THINKING | 是否允许路由自动提升推理强度（关闭时 high/max 压回 low） |
-| ENABLE_RESULT_SYNTHESIZER | 任务计划明细开关（结果合成执行未接线，见实体描述） |
 
-> 注：Feature Flag 的真实实体见 [orchestration_feature_flag_entity.py](../../../api/internal/entity/orchestration_feature_flag_entity.py)，共 14 个编排开关 + `list_flags` 附加的 3 个 `AUTH_*` 认证开关（`auth_switch_service.AUTH_CODES`），详见 [architecture-design.md §22](../architecture-design.md#22-feature-flag-与回滚策略)。
+> 注：Feature Flag 的真实实体见 [orchestration_feature_flag_entity.py](../../../api/internal/entity/orchestration_feature_flag_entity.py)，共 9 个编排开关 + `list_flags` 附加的 3 个 `AUTH_*` 认证开关（`auth_switch_service.AUTH_CODES`），详见 [architecture-design.md §22](../architecture-design.md#22-feature-flag-与回滚策略)。
 
-### 13.6 Orchestrator 旧链路的保留形态
+### 13.6 Orchestrator 统一入口的保留形态
 
-`OrchestratorService` 仍保留为旧规则链路（`ENABLE_CONDUCTOR` 关闭时的默认路径），其 `decide()` 内部：先做 `task_classifier_service.classify()`（规则分类）→ 意图识别/成本策略/执行模式选择等规则决策；`ENABLE_CONDUCTOR` 开启时在分类前委托 `conductor_service.decide()` 输出 `RoutingDecision`，异常时回退到分类链路。`PoolIntentResolver`（`pool_intent_resolver_service.py`）不再位于主入口调度主链路，仅被 `home_service.py`（`/home` 意图摘要路径，`PoolIntentResolver().resolve(...)`）等轻量场景引用。
+`OrchestratorService` 不再包含规则决策链路，只保留四件事：① 路由日志创建/最终化；② 调 `ConductorService.decide()`；③ 用 `build_tool_subset` 唯一填充工具子集；④ 把保留下来的两个全局安全开关（`ENABLE_MULTI_AGENT_EXECUTION` / `ENABLE_AUTO_DEEP_THINKING`）应用到指挥官决策。Conductor 不可用时返回 direct_answer 简单安全回退，不跑第二套决策引擎。`PoolIntentResolver`（`pool_intent_resolver_service.py`）与 `TaskClassifierService` 不再位于主入口调度主链路，仅被 `home_service.py`（`/home` 意图摘要路径）等轻量场景引用；`ToolSelectorService` 仍由 `build_tool_subset` 使用。
 
 #### 13.6.1 `/home` 意图摘要的推荐产出（2026-09-13 修复）
 

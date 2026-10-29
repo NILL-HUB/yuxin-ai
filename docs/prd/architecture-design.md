@@ -417,7 +417,7 @@
 >
 > **v7.3 记忆治理与运行约束（P4）**：四项收口——① **记忆 GDPR 删除入口** `POST /admin/memory/gdpr-delete`（主体分解入参，服务端构造 `MemoryOwnerKey` 后交 `MemoryGovernor.gdpr_delete`，不信任客户端裸 key）；② **预算闸门** `AdminAgentBudgetGate` 三入口施加（`invoke` / `chat` / admin 定时任务执行），`budget_config` 空则恒放行、Redis 不可用 fail-open；③ **定时任务 admin_agent 通道**（`schedule_task.admin_agent_id` + `task_type='admin_agent_execution'` → `schedule_execution_service` admin 分支 → `AdminAgentExecutionService.run`）；④ **管理端前端对话页 + 记忆面板**（`ui/src/admin/views/agents/*`）。交付与验证见 [execution-roadmap.md ADMIN-P4 节](./execution-roadmap.md#admin-p4-记忆治理与对话入口2026-09-20-完成)，API 契约见 [管理端 Agent API §7–§9](../api/admin-agents-api.md)。
 
-> **v5.2 架构变更说明**：原 `OrchestratorService` 内部的 `TaskClassifier` + `TaskPlanner` + `PoolIntentResolver` + `CostPolicyService` + `ExecutionModeSelector` 等串行决策模块已由 `ConductorService` 一体化决策替代。**`OrchestratorService` 本身仍保留**为统一路由入口（路由日志、工具子集、可观测）与 **Conductor 异常回退**：`ENABLE_CONDUCTOR` 关闭或 Conductor 抛错时走旧规则链路；当前部署默认开启 Conductor（DB 开关 `ENABLE_CONDUCTOR`）。指挥官用单次 LLM `structured_output` 一体化完成意图识别、复杂度判断、任务拆解和执行模式选择，消除了多模块串行的延迟和上下文丢失问题。`CostPolicyService` 的预算判断职责合并到指挥官 prompt 中（budget_level + balance_credits 作为上下文输入）。
+> **v5.2 架构变更说明 + 2026-10-29 统一**：原 `OrchestratorService` 内部的 `TaskClassifier` + `TaskPlanner` + `PoolIntentResolver` + `CostPolicyService` + `ExecutionModeSelector` 等串行决策模块已由 `ConductorService` 一体化决策替代；**2026-10-29 起旧规则链路已物理删除**，指挥官是唯一决策引擎。`OrchestratorService` 仅保留为**统一路由入口**（路由日志、工具子集、可观测）与 **Conductor 不可用时的简单安全回退**（direct_answer）；`ENABLE_CONDUCTOR` 及五个旧链路专属开关已随迁移 `a8f3c2d1b7e9` 删除。指挥官用单次 LLM `structured_output` 一体化完成意图识别、复杂度判断、任务拆解和执行模式选择，消除了多模块串行的延迟和上下文丢失问题。`CostPolicyService` 的预算判断职责合并到指挥官 prompt 中（budget_level + balance_credits 作为上下文输入）。
 
 ### 5.4 目标数据流
 
@@ -852,7 +852,7 @@ Agent 不应只依赖名称和描述被路由。每个可调度 Agent 需要结�
 
 > 内容已拆分至子文档，本节为标题索引。
 
-本章为整体内容，包含全部编排 Feature Flag（单一事实源 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`，含 `ENABLE_CONDUCTOR` / `ENABLE_MULTI_AGENT_EXECUTION` 等 14 项）+ 业务开关（`auth_switch_service.AUTH_CODES`，`list_flags` 会附加展示）及回滚原则。详见 [modules/05-security-risk-decisions.md](./modules/05-security-risk-decisions.md)。
+本章为整体内容，包含全部编排 Feature Flag（单一事实源 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`，含 `ENABLE_ORCHESTRATOR` / `ENABLE_MULTI_AGENT_EXECUTION` 等 9 项；旧链路的 `ENABLE_CONDUCTOR` / `ENABLE_AGENT_METADATA_ROUTING` / `ENABLE_COST_MODEL_ROUTING` / `ENABLE_MODEL_ASSIGNMENT_POLICY` / `ENABLE_RESULT_SYNTHESIZER` 已于 2026-10-29 删除）+ 业务开关（`auth_switch_service.AUTH_CODES`，`list_flags` 会附加展示）及回滚原则。详见 [modules/05-security-risk-decisions.md](./modules/05-security-risk-decisions.md)。
 
 ## 23. 成功指标
 

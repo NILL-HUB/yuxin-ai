@@ -24,11 +24,9 @@ from internal.service.file_center_service import FileCenterService
 from internal.service.document_export_service import DocumentExportService
 from internal.service.orchestration_feature_flag_service import OrchestrationFeatureFlagService
 from internal.service.task_classifier_service import TaskClassifierService
-from internal.service.execution_mode_selector_service import ExecutionModeSelectorService
 from internal.service.request_context_builder_service import RequestContextBuilder
 from internal.service.cost_policy_service import CostPolicyService
 from internal.service.model_assignment_policy_service import ModelAssignmentPolicy
-from internal.service.task_planner_service import TaskPlannerService
 from internal.service.pool_intent_resolver_service import PoolIntentResolver
 from internal.service.language_model_service import LanguageModelService
 from internal.service.public_ai_feature_service import PublicAIFeatureService
@@ -141,11 +139,9 @@ class ExtensionModule(Module):
         binder.bind(RoutingLogService, to=RoutingLogService)
         binder.bind(RoutingEventLogger, to=RoutingEventLogger)
         binder.bind(TaskClassifierService, to=TaskClassifierService)
-        binder.bind(ExecutionModeSelectorService, to=ExecutionModeSelectorService)
         binder.bind(RequestContextBuilder, to=RequestContextBuilder)
         binder.bind(CostPolicyService, to=CostPolicyService)
         binder.bind(ModelAssignmentPolicy, to=ModelAssignmentPolicy)
-        binder.bind(TaskPlannerService, to=TaskPlannerService)
         binder.bind(PoolIntentResolver, to=PoolIntentResolver)
         binder.bind(OrchestratorService, to=OrchestratorService)
         binder.bind(ConductorService, to=ConductorService)

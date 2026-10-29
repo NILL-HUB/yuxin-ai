@@ -207,11 +207,9 @@ class RoutingPolicyChangeService:
         admin_user_id: UUID,
     ) -> None:
         try:
-            if policy_type == "model_routing":
-                self._update_feature_flag(
-                    "ENABLE_COST_MODEL_ROUTING", True, admin_user_id
-                )
-            elif policy_type == "tool_policy":
+            # model_routing 不再对应独立开关：Conductor 是唯一决策引擎，
+            # 成本策略/模型档位由指挥官统一产出，无旧规则链路可切换。
+            if policy_type == "tool_policy":
                 self._update_feature_flag(
                     "ENABLE_TOOL_POOL_RETRIEVAL", True, admin_user_id
                 )

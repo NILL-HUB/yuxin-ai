@@ -1,6 +1,8 @@
 import logging
 import time
+
 logger = logging.getLogger(__name__)
+
 from types import SimpleNamespace
 
 from injector import inject
@@ -8,20 +10,13 @@ from injector import inject
 from internal.entity.orchestrator_entity import ExecutionMode, RoutingRiskLevel, RoutingDecision
 from internal.service.billing_metering_service import BillingUsageAggregator
 from internal.service.cost_policy_service import CostPolicyService
-from internal.service.tool_selector_service import ToolSelectorService
-from internal.service.execution_mode_selector_service import ExecutionModeSelectorService
-from internal.service.model_assignment_policy_service import ModelAssignmentPolicy
-from internal.service.model_gateway_service import ModelGatewayService
 from internal.service.orchestration_feature_flag_service import OrchestrationFeatureFlagService
 from internal.service.request_context_builder_service import RequestContextBuilder
 from internal.service.routing_event_logger import RoutingEventLogger
 from internal.service.routing_log_service import RoutingLogService
 from internal.service.routing_observability_service import RoutingObservabilityService
-from internal.service.task_planner_service import TaskPlannerService
-from .agent_pool_service import CrossPoolAgentSubsetBuilder
+from internal.service.tool_selector_service import ToolSelectorService
 from .tool_inventory_service import CrossPoolToolSubsetBuilder
-from .pool_intent_resolver_service import PoolIntentResolver
-from .task_classifier_service import TaskClassifierService
 from .conductor_service import ConductorService
 
 
@@ -29,41 +24,35 @@ class OrchestratorService:
     @inject
     def __init__(
         self,
-        task_classifier_service: TaskClassifierService,
-        pool_intent_resolver: PoolIntentResolver | None = None,
-        subset_builder: CrossPoolAgentSubsetBuilder | None = None,
-        tool_subset_builder: CrossPoolToolSubsetBuilder | None = None,
-        task_planner: TaskPlannerService | None = None,
         feature_flag_service: OrchestrationFeatureFlagService | None = None,
         event_logger: RoutingEventLogger | None = None,
         routing_log_service: RoutingLogService | None = None,
         request_context_builder: RequestContextBuilder | None = None,
-        model_assignment_policy: ModelAssignmentPolicy | None = None,
-        model_gateway_service: ModelGatewayService | None = None,
-        cost_policy_service: CostPolicyService | None = None,
-        execution_mode_selector: ExecutionModeSelectorService | None = None,
         routing_observability_service: RoutingObservabilityService | None = None,
         tool_selector_service: ToolSelectorService | None = None,
+        tool_subset_builder: CrossPoolToolSubsetBuilder | None = None,
+        cost_policy_service: CostPolicyService | None = None,
         conductor_service: ConductorService | None = None,
     ):
-        self.task_classifier_service = task_classifier_service
-        self.pool_intent_resolver = pool_intent_resolver
-        self.subset_builder = subset_builder
-        self.tool_subset_builder = tool_subset_builder
-        self.task_planner = task_planner
         self.feature_flag_service = feature_flag_service
         self.event_logger = event_logger
         self.routing_log_service = routing_log_service
         self.request_context_builder = request_context_builder
-        self.model_assignment_policy = model_assignment_policy
-        self.model_gateway_service = model_gateway_service
-        self.cost_policy_service = cost_policy_service
-        self.execution_mode_selector = execution_mode_selector
         self.routing_observability_service = routing_observability_service
         self.tool_selector_service = tool_selector_service
+        self.tool_subset_builder = tool_subset_builder
+        self.cost_policy_service = cost_policy_service
         self.conductor_service = conductor_service
 
     def decide(self, query: str, **context) -> RoutingDecision:
+        """统一路由入口：Conductor 是唯一决策引擎。
+
+        - 工具子集、路由日志、可观测与执行开关统一在这里收口；
+        - Conductor 内部异常/校验失败会返回 fallback 计划（direct_answer），
+          本方法把它标记为 fallback 并落日志；
+        - Conductor 自身不可用（未注入/抛错）时使用简单安全回退（direct_answer），
+          不再回退旧 TaskClassifier/TaskPlanner 链路。
+        """
         start_time = time.monotonic()
         ctx = self.request_context_builder.build(query, **context) if self.request_context_builder is not None else SimpleNamespace(
             query=query,
@@ -79,7 +68,6 @@ class OrchestratorService:
         )
         routing_log_id = ctx.routing_log_id
         # ENABLE_ROUTING_LOGS 开启且调用方未传 routing_log_id 时，自动创建 pending 记录
-        routing_log_created = False
         if routing_log_id is None and self._flag_enabled("ENABLE_ROUTING_LOGS", default=False):
             if self.routing_log_service is not None and ctx.account_id is not None:
                 try:
@@ -90,221 +78,199 @@ class OrchestratorService:
                         message_id=ctx.message_id,
                     )
                     routing_log_id = routing_log.id
-                    routing_log_created = True
                 except Exception:
                     logger.warning("创建 routing_log 记录失败", exc_info=True)
-        budget_allowed = ctx.budget_allowed and bool(context.get("budget_allowed", True))
+
         try:
             self._emit("routing_started", routing_log_id, {"query": ctx.query})
             if not self._flag_enabled("ENABLE_ORCHESTRATOR", default=True):
-                return self._feature_disabled_decision()
-            if self._flag_enabled("ENABLE_CONDUCTOR", default=False) and self.conductor_service is not None:
-                try:
-                    # 指挥官同样走模型池；绑定的模型/Key 失效时也必须自动转移并留观测。
-                    from internal.service.model_failover_context import model_failover_scope
+                decision = self._feature_disabled_decision()
+                self._finalize_routing_log(
+                    routing_log_id, decision, ctx, start_time,
+                    status="fallback", fallback_reason="feature_flag_disabled",
+                )
+                return decision
 
-                    with model_failover_scope(
-                        account_id=ctx.account_id or None,
-                        message_id=ctx.message_id or None,
-                        conversation_id=ctx.conversation_id or None,
-                        invoke_from=context.get("invoke_from") or "",
-                        entrypoint="conductor",
-                    ):
-                        decision_data = self.conductor_service.decide(
-                            ctx.query,
-                            budget_level=ctx.budget_level,
-                            balance_credits=ctx.balance_credits,
-                            image_url_count=len(ctx.image_urls),
-                        )
-                    decision = RoutingDecision.from_dict(decision_data)
-                    # 工具子集统一由本服务（唯一权威入口）填充：指挥官只负责「派活 + 定档位」，
-                    # 永不接触工具清单。上限取自 cost_policy.max_tool_count（随复杂度档位变化）。
+            if self.conductor_service is None:
+                decision = self._simple_fallback_decision("conductor_unavailable")
+                self._finalize_routing_log(
+                    routing_log_id, decision, ctx, start_time,
+                    status="fallback", fallback_reason=decision.reason,
+                )
+                return decision
+
+            try:
+                # 指挥官同样走模型池；绑定的模型/Key 失效时也必须自动转移并留观测。
+                from internal.service.model_failover_context import model_failover_scope
+
+                with model_failover_scope(
+                    account_id=ctx.account_id or None,
+                    message_id=ctx.message_id or None,
+                    conversation_id=ctx.conversation_id or None,
+                    invoke_from=context.get("invoke_from") or "",
+                    entrypoint="conductor",
+                ):
+                    decision_data = self.conductor_service.decide(
+                        ctx.query,
+                        budget_level=ctx.budget_level,
+                        balance_credits=ctx.balance_credits,
+                        image_url_count=len(ctx.image_urls),
+                    )
+                decision = RoutingDecision.from_dict(decision_data)
+                self._apply_execution_gates(decision)
+
+                # 工具子集统一由本服务（唯一权威入口）填充：指挥官只负责「派活 + 定档位」。
+                # direct_answer / reject_or_confirm 不消费工具，跳过工具选择（省一次选择开销）。
+                if decision.execution_mode in {
+                    ExecutionMode.DIRECT_ANSWER.value,
+                    ExecutionMode.REJECT_OR_CONFIRM.value,
+                }:
+                    decision.tool_subset = self._empty_tool_subset("not_needed_for_execution_mode")
+                else:
                     decision.tool_subset = self.build_tool_subset(
                         ctx.account_id,
                         query=ctx.query,
                         max_tools=(decision.cost_policy or {}).get("max_tool_count"),
                     )
-                    decision.routing_log_id = str(routing_log_id) if routing_log_id else None
-                    self._emit(
-                        "conductor_decision",
-                        routing_log_id,
-                        {
-                            "intent": decision.intent,
-                            "complexity": decision.complexity,
-                            "execution_mode": decision.execution_mode,
-                        },
-                    )
-                    self._record_observability(routing_log_id, decision, ctx, start_time)
-                    return decision
-                except Exception as exc:
-                    logger.warning("Conductor 决策失败，回退旧 Orchestrator: %s", exc, exc_info=True)
-            decision = self.task_classifier_service.classify(query, budget_allowed=budget_allowed)
-            # 自动推理强度开关：关闭时把高强度自动提升压回 low（用户在调试入口显式指定的档位不受影响）
-            if not self._flag_enabled("ENABLE_AUTO_DEEP_THINKING", default=True):
-                if decision.reasoning_effort in {"high", "max"}:
-                    decision.reasoning_effort = "low"
-            self._emit(
-                "task_classified",
+
+                decision.routing_log_id = str(routing_log_id) if routing_log_id else None
+                self._emit(
+                    "conductor_decision",
+                    routing_log_id,
+                    {
+                        "intent": decision.intent,
+                        "complexity": decision.complexity,
+                        "execution_mode": decision.execution_mode,
+                    },
+                )
+                self._record_observability(routing_log_id, decision, ctx, start_time)
+                is_fallback = decision.intent == "fallback"
+                self._finalize_routing_log(
+                    routing_log_id, decision, ctx, start_time,
+                    status="fallback" if is_fallback else "success",
+                    fallback_reason=decision.reason if is_fallback else "",
+                )
+                return decision
+            except Exception as exc:
+                logger.warning("Conductor 决策异常，使用简单安全回退: %s", exc, exc_info=True)
+                self._emit("conductor_failed", routing_log_id, {"error": str(exc)})
+                decision = self._simple_fallback_decision(f"conductor_exception: {exc}")
+                if routing_log_id is not None:
+                    decision.routing_log_id = str(routing_log_id)
+                self._finalize_routing_log(
+                    routing_log_id, decision, ctx, start_time,
+                    status="fallback", fallback_reason=decision.reason,
+                )
+                return decision
+        except Exception as exc:
+            logger.warning("路由决策异常，使用简单安全回退: %s", exc)
+            self._emit("routing_failed", routing_log_id, {"error": str(exc)})
+            decision = self._simple_fallback_decision(f"routing_exception: {exc}")
+            if routing_log_id is not None:
+                decision.routing_log_id = str(routing_log_id)
+            self._finalize_routing_log(
+                routing_log_id, decision, ctx, start_time,
+                status="fallback", fallback_reason=decision.reason,
+            )
+            return decision
+
+    def _simple_fallback_decision(self, reason: str) -> RoutingDecision:
+        """Conductor 不可用时的确定性回退：直接回答，不跑第二套规则引擎。"""
+        return RoutingDecision(
+            intent="fallback",
+            complexity="unknown",
+            execution_mode=ExecutionMode.DIRECT_ANSWER.value,
+            needs_tools=False,
+            needs_agent=False,
+            needs_multi_agent=False,
+            recommended_model_tier="1",
+            risk_level=RoutingRiskLevel.UNKNOWN.value,
+            reason=reason,
+            agent_subset={
+                "matched_agent_pools": [],
+                "selected_agents": [],
+                "backup_agents": [],
+                "filtered_out_agents": [],
+                "selection_reason": f"fallback:{reason}",
+            },
+            tool_subset=self._empty_tool_subset(f"fallback:{reason}"),
+            cost_policy=self._safe_cost_policy(),
+            billing_events=self._billing_started_events(),
+            task_plan_summary=self._safe_task_plan_summary(),
+            synthesis_summary=self._empty_synthesis_summary(),
+        )
+
+    def _apply_execution_gates(self, decision: RoutingDecision) -> None:
+        """把保留的两个全局安全开关应用到指挥官决策。"""
+        if not self._flag_enabled("ENABLE_MULTI_AGENT_EXECUTION", default=True):
+            decision.needs_multi_agent = False
+            if decision.execution_mode in {
+                ExecutionMode.MULTI_AGENT.value,
+                ExecutionMode.MULTI_AGENT_PARALLEL.value,
+                ExecutionMode.MULTI_AGENT_SEQUENTIAL.value,
+            }:
+                decision.execution_mode = ExecutionMode.SINGLE_AGENT.value
+        if not self._flag_enabled("ENABLE_AUTO_DEEP_THINKING", default=True):
+            if decision.reasoning_effort in {"high", "max"}:
+                decision.reasoning_effort = "low"
+
+    def _finalize_routing_log(
+        self,
+        routing_log_id,
+        decision: RoutingDecision,
+        ctx,
+        start_time: float,
+        *,
+        status: str,
+        fallback_reason: str = "",
+    ) -> None:
+        """把最终决策写回 routing_log（成功与回退都必须调用）。"""
+        if routing_log_id is None or self.routing_log_service is None:
+            return
+        try:
+            agent_subset = decision.agent_subset or {}
+            tool_subset = decision.tool_subset or {}
+            latency_ms = int((time.monotonic() - start_time) * 1000)
+            cost_policy = decision.cost_policy or {}
+            self.routing_log_service.finalize(
                 routing_log_id,
-                {
+                routing_decision=decision.to_dict(),
+                agent_candidates=agent_subset.get("selected_agents", []),
+                filtered_out_agents=agent_subset.get("filtered_out_agents", []),
+                tool_candidates=tool_subset.get("selected_tools", []),
+                filtered_out_tools=tool_subset.get("filtered_out_tools", []),
+                knowledge_hits=[],
+                billing_events=decision.billing_events or [],
+                task_classification={
                     "intent": decision.intent,
                     "complexity": decision.complexity,
                     "execution_mode": decision.execution_mode,
+                    "risk_level": decision.risk_level,
+                    "needs_tools": decision.needs_tools,
+                    "needs_agent": decision.needs_agent,
+                    "needs_multi_agent": decision.needs_multi_agent,
+                    "reasoning_effort": decision.reasoning_effort,
                 },
-            )
-            if not self._flag_enabled("ENABLE_MULTI_AGENT_EXECUTION", default=True):
-                decision.needs_multi_agent = False
-                if decision.execution_mode in (
-                    ExecutionMode.MULTI_AGENT.value,
-                    ExecutionMode.MULTI_AGENT_PARALLEL.value,
-                    ExecutionMode.MULTI_AGENT_SEQUENTIAL.value,
-                ):
-                    decision.execution_mode = ExecutionMode.SINGLE_AGENT.value
-            pool_result = (
-                self.pool_intent_resolver.resolve(query, classifier_result=decision.to_dict())
-                if self.pool_intent_resolver is not None
-                else {"matched_pools": ["general"]}
-            )
-            self._emit(
-                "agent_candidates_found",
-                routing_log_id,
-                {"matched_pools": pool_result.get("matched_pools", [])},
-            )
-            subset = self._build_agent_subset(pool_result, ctx.account_id)
-            decision.agent_subset = subset
-            self._emit(
-                "agent_selected",
-                routing_log_id,
-                {"selected_agents": subset.get("selected_agents", [])},
-            )
-            if self.execution_mode_selector is not None:
-                decision.execution_mode = self.execution_mode_selector.select(
-                    risk_level=decision.risk_level,
-                    needs_multi_agent=decision.needs_multi_agent,
-                    needs_tools=decision.needs_tools,
-                    needs_agent=decision.needs_agent,
-                    available_pool_count=len(pool_result.get("matched_pools", [])),
-                    image_count=len(ctx.image_urls),
-                    preliminary_mode=decision.execution_mode,
-                )
-            # 先定成本策略（含 max_tool_count 档位），再据此构建工具子集
-            self._attach_cost_policy(decision, ctx)
-            decision.tool_subset = self.build_tool_subset(
-                ctx.account_id,
-                query=ctx.query,
-                max_tools=(decision.cost_policy or {}).get("max_tool_count"),
-            )
-            self._emit(
-                "tool_candidates_found",
-                routing_log_id,
-                {"selected_tools": decision.tool_subset.get("selected_tools", [])},
-            )
-            self._emit(
-                "tool_selected",
-                routing_log_id,
-                {"selected_tools": decision.tool_subset.get("selected_tools", [])},
-            )
-            self._attach_model_assignment(decision, ctx)
-            self._emit(
-                "model_selected",
-                routing_log_id,
-                {
-                    "recommended_model_tier": decision.recommended_model_tier,
-                    "cost_policy": decision.cost_policy,
+                model_selection={
+                    "model_tier": decision.recommended_model_tier,
+                    "cost_policy_allowed": bool(cost_policy.get("allowed", True)),
+                    "cost_policy": cost_policy,
                 },
-            )
-            self._attach_phase6_summaries(ctx.query, decision)
-            self._record_observability(routing_log_id, decision, ctx, start_time)
-            # 更新 routing_log 记录为最终状态
-            if routing_log_created and self.routing_log_service is not None:
-                try:
-                    agent_subset = decision.agent_subset or {}
-                    tool_subset = decision.tool_subset or {}
-                    latency_ms = int((time.monotonic() - start_time) * 1000)
-                    cost_policy = decision.cost_policy or {}
-                    self.routing_log_service.finalize(
-                        routing_log_id,
-                        routing_decision=decision.to_dict(),
-                        agent_candidates=agent_subset.get("selected_agents", []),
-                        filtered_out_agents=agent_subset.get("filtered_out_agents", []),
-                        tool_candidates=tool_subset.get("selected_tools", []),
-                        filtered_out_tools=tool_subset.get("filtered_out_tools", []),
-                        knowledge_hits=[],
-                        billing_events=decision.billing_events or [],
-                        task_classification={
-                            "intent": decision.intent,
-                            "complexity": decision.complexity,
-                            "execution_mode": decision.execution_mode,
-                            "risk_level": decision.risk_level,
-                            "needs_tools": decision.needs_tools,
-                            "needs_agent": decision.needs_agent,
-                            "needs_multi_agent": decision.needs_multi_agent,
-                            "reasoning_effort": decision.reasoning_effort,
-                        },
-                        model_selection={
-                            "model_tier": decision.recommended_model_tier,
-                            "cost_policy_allowed": bool(cost_policy.get("allowed", True)),
-                            "cost_policy": cost_policy,
-                        },
-                        cost_summary={
-                            "estimated_credits": 0,
-                            "billing_events_count": len(decision.billing_events or []),
-                            "budget_level": ctx.budget_level,
-                            "balance_credits": ctx.balance_credits,
-                        },
-                        key_usage={},
-                        status="success",
-                        agent_pool_hits=agent_subset.get("selected_agents", []) if isinstance(agent_subset, dict) else [],
-                        tool_pool_hits=tool_subset.get("selected_tools", []) if isinstance(tool_subset, dict) else [],
-                        latency_ms=latency_ms,
-                    )
-                except Exception:
-                    logger.warning("更新 routing_log 记录失败", exc_info=True)
-            if routing_log_id is not None:
-                decision.routing_log_id = str(routing_log_id)
-            return decision
-        except Exception as exc:
-            logger.warning("调度决策失败，回退到原 Assistant Agent 流程: %s", exc)
-            self._emit("routing_failed", routing_log_id, {"error": str(exc)})
-            self._emit("fallback_triggered", routing_log_id, {"reason": "classifier_error"})
-            # 更新 routing_log 记录为 fallback 状态
-            if routing_log_created and self.routing_log_service is not None:
-                try:
-                    latency_ms = int((time.monotonic() - start_time) * 1000)
-                    self.routing_log_service.finalize(
-                        routing_log_id,
-                        status="fallback",
-                        fallback_reason="classifier_error",
-                        latency_ms=latency_ms,
-                    )
-                except Exception:
-                    logger.warning("更新 routing_log fallback 记录失败", exc_info=True)
-            fallback_decision = RoutingDecision(
-                intent="fallback",
-                complexity="unknown",
-                execution_mode=ExecutionMode.DIRECT_ANSWER.value,
-                needs_tools=False,
-                needs_agent=False,
-                needs_multi_agent=False,
-                recommended_model_tier="1",
-                risk_level=RoutingRiskLevel.UNKNOWN.value,
-                reason=f"路由决策异常，回退到直接回答: {exc}",
-                agent_subset={
-                    "matched_agent_pools": [],
-                    "selected_agents": [],
-                    "backup_agents": [],
-                    "filtered_out_agents": [],
-                    "selection_reason": "fallback:classifier_error",
+                cost_summary={
+                    "estimated_credits": 0,
+                    "billing_events_count": len(decision.billing_events or []),
+                    "budget_level": ctx.budget_level,
+                    "balance_credits": ctx.balance_credits,
                 },
-                tool_subset=self._empty_tool_subset("fallback:classifier_error"),
-                cost_policy=self._safe_cost_policy(),
-                billing_events=self._billing_started_events(),
-                task_plan_summary=self._safe_task_plan_summary(),
-                synthesis_summary=self._empty_synthesis_summary(),
+                key_usage={},
+                status=status,
+                fallback_reason=(fallback_reason or "")[:255] or None,
+                agent_pool_hits=agent_subset.get("selected_agents", []) if isinstance(agent_subset, dict) else [],
+                tool_pool_hits=tool_subset.get("selected_tools", []) if isinstance(tool_subset, dict) else [],
+                latency_ms=latency_ms,
             )
-            if routing_log_id is not None:
-                fallback_decision.routing_log_id = str(routing_log_id)
-            return fallback_decision
+        except Exception:
+            logger.warning("更新 routing_log 记录失败", exc_info=True)
 
     def _feature_disabled_decision(self) -> RoutingDecision:
         return RoutingDecision(
@@ -394,24 +360,11 @@ class OrchestratorService:
             except Exception:
                 logger.warning("路由可观测摘要记录失败", exc_info=True)
 
-    def _attach_phase6_summaries(self, query: str, decision: RoutingDecision) -> None:
-        # ENABLE_RESULT_SYNTHESIZER 关闭时，跳过 TaskPlanner 详细规划，使用简化摘要
-        if not self._flag_enabled("ENABLE_RESULT_SYNTHESIZER", default=False):
-            decision.task_plan_summary = self._safe_task_plan_summary()
-            decision.synthesis_summary = self._empty_synthesis_summary()
-            return
-        if self.task_planner is not None:
-            task_plan = self.task_planner.plan(query, decision)
-            decision.task_plan_summary = task_plan.to_summary()
-        else:
-            decision.task_plan_summary = self._safe_task_plan_summary()
-        decision.synthesis_summary = self._empty_synthesis_summary()
-
     @staticmethod
     def _safe_task_plan_summary() -> dict:
         return {
             "execution_mode": "direct_answer",
-            "reason": "fallback:classifier_error",
+            "reason": "fallback:decision_error",
             "task_count": 0,
             "items": [],
         }
@@ -425,34 +378,6 @@ class OrchestratorService:
             "visible_sources": [],
             "user_warnings": [],
         }
-
-    def _attach_cost_policy(self, decision: RoutingDecision, ctx) -> None:
-        if not self._flag_enabled("ENABLE_COST_MODEL_ROUTING", default=True):
-            decision.cost_policy = self._safe_cost_policy()
-            decision.billing_events = self._billing_started_events()
-            return
-        if self.cost_policy_service is not None:
-            decision.cost_policy = self.cost_policy_service.build_policy(
-                task_complexity=decision.complexity,
-                budget_level=ctx.budget_level,
-                balance_credits=ctx.balance_credits,
-                reasoning_effort=ctx.reasoning_effort,
-            )
-        else:
-            decision.cost_policy = self._safe_cost_policy()
-        decision.billing_events = self._billing_started_events()
-
-    def _attach_model_assignment(self, decision: RoutingDecision, ctx) -> None:
-        if not self._flag_enabled("ENABLE_MODEL_ASSIGNMENT_POLICY", default=True):
-            return
-        if self.model_gateway_service is not None:
-            try:
-                decision.recommended_model_tier = self.model_gateway_service.resolve_model_tier(decision, ctx)
-                return
-            except Exception:
-                logger.warning("ModelGateway 档位解析失败，回退直接策略", exc_info=True)
-        if self.model_assignment_policy is not None:
-            decision.recommended_model_tier = self.model_assignment_policy.assign(decision, ctx)
 
     def _safe_cost_policy(self) -> dict:
         if self.cost_policy_service is not None:
@@ -693,37 +618,3 @@ class OrchestratorService:
             "filtered_out_tools": [],
             "selection_reason": selection_reason,
         }
-
-    def _build_agent_subset(self, pool_result: dict, account_id=None) -> dict:
-        if not self._flag_enabled("ENABLE_AGENT_METADATA_ROUTING", default=True):
-            return {
-                "matched_agent_pools": [],
-                "selected_agents": [],
-                "backup_agents": [],
-                "filtered_out_agents": [],
-                "selection_reason": "feature_flag_disabled",
-            }
-        matched_pools = pool_result.get("matched_pools", ["general"])
-        if self.subset_builder is None:
-            return {
-                "matched_agent_pools": matched_pools,
-                "selected_agents": [],
-                "backup_agents": [],
-                "filtered_out_agents": [],
-                "selection_reason": f"matched pools: {','.join(matched_pools)}",
-            }
-        candidates = []
-        if account_id is not None:
-            try:
-                collected = self.subset_builder.build(account_id)
-                candidates = collected.get("candidates", []) if isinstance(collected, dict) else []
-            except Exception as exc:
-                # fail closed：候选收集失败必须退化为空候选，不得绕过 AgentPolicyFilter。
-                # 历史实现会 fallback 到 AgentPoolService.list_agents()（直读子池清单、
-                # 不过滤、不按 account 隔离），等于在异常时静默放行全部 Agent，
-                # 使 pool_not_visible / risk_level / cost_level 等治理规则集体失效。
-                # 与工具侧 _build_tool_subset 的处理保持一致（异常即空候选）。
-                logger.warning("Agent 候选收集失败，使用空候选列表: %s", exc, exc_info=True)
-        return self.subset_builder.build_subset_from_candidates(
-            candidates, matched_pools=matched_pools
-        )
