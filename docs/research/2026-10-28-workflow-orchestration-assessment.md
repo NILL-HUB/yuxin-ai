@@ -165,11 +165,12 @@
 - ✅ 调用统计：每次组件调用写 `workflow_component_call`（只记状态/耗时，不落内容），`GET /admin/workflows/components` 返回契约 + 近 30 天调用/成功率；管理端新增「工作流组件」页；
 - ✅ 组件版本审批：用户发布新版本进入 `pending`，管理员在「工作流组件」页通过后才切换线上图；管理员直接发布视为审批通过；版本锁定只认 approved 版本；
 - ✅ 输出契约执行：end 节点声明的输出必须存在、必填不能为空、类型匹配（错误码 `output_validation_failed`）；
+- ✅ 业务语义校验：变量 `meta.validation` 声明长度/正则/枚举/数值范围/格式（日期、邮箱、URL、UUID），输入与输出共用同一套执行逻辑（`input_semantic_failed` / `output_semantic_failed`）；
+- ✅ 校验规则可视化编辑：工作流编辑器 start / end 节点面板底部「校验规则」折叠区，按变量类型渲染可用规则（字符串给长度/正则/枚举/格式，数值给范围/枚举），留空即删除该条规则，无需手写 JSON；
 - ✅ 30 天决策门数据源已就绪（组件数、调用量、成功率），可据此决定保留或删除。
 
 仍待做：
 
-- 更细的业务字段语义校验（当前已做输出字段存在/必填/类型校验，业务含义校验未做）；
 - 管理端组件页已上线（契约/调用统计/待审批版本）；原工作流编辑器保留用于编排；
 - 30 天决策门：统计被 App/小钰调用的组件数与月调用量，任一为 0 则整体删除。
 
@@ -192,3 +193,5 @@
 - 输出在 end 节点产出后校验，违反规则 → `output_semantic_failed`；
 - 字段缺失/类型不符 → `input_validation_failed` / `output_validation_failed`；
 - 所有失败都会写入 `workflow_component_call.error_code`，契约接口同步返回 `validation` 规则，管理端可直接看到。
+
+编辑入口：工作流编辑器 → start / end 节点详情面板 → 变量行下方「校验规则」折叠区（`WorkflowValidationEditor.vue`，start 与 end 共用）。规则随节点保存进变量 `meta.validation`，无需管理端另配；规则留空时该键被移除，不会写入空对象污染契约。

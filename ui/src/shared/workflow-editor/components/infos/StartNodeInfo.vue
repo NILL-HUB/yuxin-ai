@@ -3,12 +3,14 @@ import { nextTick, onBeforeUnmount, ref, watch, inject } from 'vue'
 import { type ValidatedError, Message } from '@arco-design/web-vue'
 import { cloneDeep, debounce } from 'lodash'
 import { useI18n } from 'vue-i18n'
+import WorkflowValidationEditor from '@/shared/workflow-editor/components/WorkflowValidationEditor.vue'
 
 type StartInputField = {
   name: string
   type: string
   description: string
   required: boolean
+  meta?: { validation?: Record<string, unknown>; [key: string]: unknown }
 }
 
 type StartNodeForm = {
@@ -53,7 +55,7 @@ const debounceAutoSave = debounce(() => {
 
 // 2.定义添加字段函数
 const addFormInputField = () => {
-  form.value?.inputs.push({ name: '', type: 'string', description: '', required: true })
+  form.value?.inputs.push({ name: '', type: 'string', description: '', required: true, meta: { validation: {} } })
   Message.success(t('workflowEditor.addInputSuccess'))
 }
 
@@ -93,7 +95,10 @@ watch(
       type: newNode.type,
       title: newNode.data.title,
       description: newNode.data.description,
-      inputs: [...cloneDeep(newNode.data.inputs)],
+      inputs: cloneDeep(newNode.data.inputs).map((input: StartInputField) => ({
+        ...input,
+        meta: { ...(input.meta || {}), validation: { ...((input.meta || {}).validation || {}) } },
+      })),
     }
     nextTick(() => {
       isSyncingForm.value = false
@@ -263,6 +268,11 @@ onBeforeUnmount(() => {
               >
                 <a-switch size="small" v-model="input.required" />
               </a-form-item>
+              <WorkflowValidationEditor
+                v-if="!isReadonly"
+                v-model="input.meta!.validation"
+                :type="input.type"
+              />
             </div>
             <!-- 没数据UI -->
             <a-empty v-if="form?.inputs.length <= 0" class="my-4">{{ t('workflowEditor.noInputs') }}</a-empty>

@@ -5,9 +5,11 @@ import { cloneDeep, debounce } from 'lodash'
 import { getReferencedVariables } from '@/shared/utils/helper'
 import { type ValidatedError, Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
+import WorkflowValidationEditor from '@/shared/workflow-editor/components/WorkflowValidationEditor.vue'
 type NodeOutputField = {
   name: string
   type: string
+  meta?: { validation?: Record<string, unknown>; [key: string]: unknown }
   value: {
     type: string
     content: {
@@ -22,6 +24,7 @@ type FormOutputField = {
   type: string
   ref: string
   content?: string
+  meta?: { validation?: Record<string, unknown>; [key: string]: unknown }
 }
 
 type EndNodeForm = {
@@ -81,7 +84,7 @@ const outputRefOptions = computed<RefOptionGroup[]>(() => {
 
 // 3.定义添加表单字段函数
 const addFormField = () => {
-  form.value?.outputs.push({ name: '', type: 'string', content: '', ref: '' })
+  form.value?.outputs.push({ name: '', type: 'string', content: '', ref: '', meta: { validation: {} } })
   Message.success(t('workflowEditor.addOutputSuccess'))
 }
 
@@ -118,7 +121,7 @@ const onSubmit = async ({ errors }: { errors: Record<string, ValidatedError> | u
                 }
               : output.content,
         },
-        meta: {},
+        meta: output.meta || { validation: {} },
       }
     }),
   })
@@ -158,7 +161,11 @@ watch(
           }
         }
         return {
-          name: output.name, // 变量名
+          name: output.name,
+          meta: {
+            ...(output.meta || {}),
+            validation: { ...(((output.meta || {}) as any).validation || {}) },
+          }, // 变量名
           type: output.value.type === 'literal' ? output.type : 'ref', // 数据类型(涵盖ref/string/int/float/boolean
           content: output.value.type === 'literal' ? String(output.value.content ?? '') : '', // 变量值内容
           ref: output.value.type === 'ref' && refExists ? ref : '', // 变量引用信息，存储引用节点id+引用变量名
@@ -263,7 +270,8 @@ onBeforeUnmount(() => {
           <div class="w-[8%]"></div>
         </div>
         <!-- 循环遍历字段列表 -->
-        <div v-for="(output, idx) in form?.outputs" :key="idx" class="flex items-center gap-1">
+        <div v-for="(output, idx) in form?.outputs" :key="idx" class="flex flex-col gap-1">
+        <div class="flex items-center gap-1">
           <div class="w-[20%] shrink-0">
             <a-input v-model="output.name" size="mini" :placeholder="t('workflowEditor.parameterName')" class="!px-2" />
           </div>
@@ -292,6 +300,12 @@ onBeforeUnmount(() => {
               @click="() => removeFormField(idx)"
             />
           </div>
+        </div>
+        <WorkflowValidationEditor
+          v-if="!isReadonly"
+          v-model="output.meta!.validation"
+          :type="output.type === 'ref' ? 'string' : output.type"
+        />
         </div>
         <!-- 空数据状态 -->
         <a-empty v-if="form?.outputs.length <= 0" class="my-4">{{ t('workflowEditor.noOutputs') }}</a-empty>
