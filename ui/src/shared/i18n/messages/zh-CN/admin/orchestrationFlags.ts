@@ -29,18 +29,13 @@ export default  {
       },
       flagNames: {
         ENABLE_ORCHESTRATOR: '编排路由',
-        ENABLE_AGENT_METADATA_ROUTING: 'Agent 元数据路由',
         ENABLE_TOOL_POOL_RETRIEVAL: '工具池检索',
-        ENABLE_COST_MODEL_ROUTING: '成本模型路由',
-        ENABLE_MODEL_ASSIGNMENT_POLICY: '模型分配策略',
         ENABLE_MULTI_AGENT_EXECUTION: '多 Agent 路由规划',
-        ENABLE_RESULT_SYNTHESIZER: '任务计划详情',
         ENABLE_ROUTING_LOGS: '调度日志记录',
         ENABLE_AUTO_DEEP_THINKING: '自动深度思考',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY: '池治理-观测期',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE: '池治理-敏感阻断',
         ENABLE_POOL_GOVERNANCE_BLOCK_ALL: '池治理-全量启用',
-        ENABLE_CONDUCTOR: '指挥官决策层',
         ENABLE_DISTRIBUTION: '分销系统',
         AUTH_EMAIL_ENABLED: '邮箱登录注册通道',
         AUTH_PHONE_ENABLED: '手机号登录注册通道',
@@ -49,20 +44,15 @@ export default  {
       },
       flagDesc: {
         ENABLE_ORCHESTRATOR: '启用编排路由处理首页意图分发',
-        ENABLE_AGENT_METADATA_ROUTING: '使用 Agent 元数据筛选候选 Agent 池',
         ENABLE_TOOL_POOL_RETRIEVAL: '使用受治理的工具池检索候选工具',
-        ENABLE_COST_MODEL_ROUTING: '使用成本策略选择模型层级和预算',
-        ENABLE_MODEL_ASSIGNMENT_POLICY: '根据路由决策和上下文分配模型层级',
         ENABLE_MULTI_AGENT_EXECUTION:
           '路由决策层允许多 Agent 规划；执行端按 TaskPlan 并行/串行执行多个子任务',
-        ENABLE_RESULT_SYNTHESIZER: '生成详细任务计划元数据；结果合成执行尚未接入',
         ENABLE_ROUTING_LOGS: '生成详细调度日志（含命中、成本、降级信息）',
         ENABLE_AUTO_DEEP_THINKING:
           '由 LLM 识别意图并自动触发深度思考（关闭后回退到关键词+手动开关）',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY: '阶段一：池治理门仅观测不阻断（默认启用）',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE: '阶段二：池治理门阻断敏感/危险工具',
         ENABLE_POOL_GOVERNANCE_BLOCK_ALL: '阶段三：池治理门强制执行完整策略过滤',
-        ENABLE_CONDUCTOR: '由 LLM 指挥官替代规则编排，输出结构化编排计划',
         ENABLE_DISTRIBUTION: '开启后注册邀请码必填且结算一级分佣；关闭后邀请码可选且不再产生新佣金',
         AUTH_EMAIL_ENABLED: '开启后支持邮箱+密码登录、邮箱验证码登录/注册/找回/换绑/挑战验证',
         AUTH_PHONE_ENABLED: '开启后支持手机号+验证码登录、手机号验证码注册/绑定/挑战验证',
@@ -73,13 +63,8 @@ export default  {
       enableEffect: {
         ENABLE_ORCHESTRATOR:
           '首页对话将通过编排流程进行意图分发、Agent 选择、工具选择和模型分配，启用阶段化路由能力',
-        ENABLE_AGENT_METADATA_ROUTING:
-          '使用 Agent 元数据（能力标签、池归属）筛选候选 Agent 池，提升 Agent 匹配精度',
         ENABLE_TOOL_POOL_RETRIEVAL: '使用受治理的工具池检索候选工具，仅返回符合治理策略的工具',
-        ENABLE_COST_MODEL_ROUTING: '使用成本策略选择模型层级和预算，根据任务复杂度匹配最经济的模型',
-        ENABLE_MODEL_ASSIGNMENT_POLICY: '根据路由决策和上下文动态分配模型层级，优化成本和性能',
         ENABLE_MULTI_AGENT_EXECUTION: '路由决策可输出多 Agent 模式；执行端会降级为单 Agent',
-        ENABLE_RESULT_SYNTHESIZER: '由 TaskPlanner 生成详细任务计划摘要',
         ENABLE_ROUTING_LOGS:
           '生成详细调度日志，记录 Agent 命中、工具命中、成本和降级信息，用于可观测性',
         ENABLE_AUTO_DEEP_THINKING: '由 LLM 识别意图并自动触发深度思考，复杂问题获得更深入的分析',
@@ -89,8 +74,6 @@ export default  {
           '池治理门阻断标记为敏感/危险的工具，防止高风险工具被调用',
         ENABLE_POOL_GOVERNANCE_BLOCK_ALL:
           '池治理门强制执行完整策略过滤，所有工具必须通过治理策略才能被调用',
-        ENABLE_CONDUCTOR:
-          '首页助手优先调用指挥官 LLM，统一完成意图、复杂度、Agent 派发和模型档位匹配',
         ENABLE_DISTRIBUTION: '新用户注册必须填写邀请码；下级充值/购买按比例向邀请人结算佣金',
         AUTH_EMAIL_ENABLED: '登录页出现"邮箱验证码"方式；注册页出现"邮箱验证码注册"',
         AUTH_PHONE_ENABLED:
@@ -101,19 +84,14 @@ export default  {
       },
       disableEffect: {
         ENABLE_ORCHESTRATOR: '编排路由关闭后返回直接回答，不进入 Agent/工具池',
-        ENABLE_AGENT_METADATA_ROUTING: '跳过 Agent 元数据筛选，候选 Agent 子集为空',
         ENABLE_TOOL_POOL_RETRIEVAL: '跳过工具池检索，候选工具子集为空',
-        ENABLE_COST_MODEL_ROUTING: '跳过成本策略，使用默认模型层级，可能导致简单任务使用昂贵的模型',
-        ENABLE_MODEL_ASSIGNMENT_POLICY: '跳过模型分配策略，所有任务使用相同模型层级，无法动态优化',
         ENABLE_MULTI_AGENT_EXECUTION: '路由决策直接使用单 Agent 模式',
-        ENABLE_RESULT_SYNTHESIZER: '使用简化任务计划摘要',
         ENABLE_ROUTING_LOGS: '停止生成调度日志，调度日志页面将无新数据，无法追溯路由决策',
         ENABLE_AUTO_DEEP_THINKING: '回退到关键词匹配+手动开关，仅当用户显式请求深度思考时才触发',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY: '池治理门完全禁用，不再观测或阻断任何工具调用',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE:
           '池治理门不再阻断敏感工具，仅保持观测（若观测期启用）',
         ENABLE_POOL_GOVERNANCE_BLOCK_ALL: '池治理门不再强制执行完整策略，回退到敏感阻断或观测模式',
-        ENABLE_CONDUCTOR: '回退到规则编排（OrchestratorService）',
         ENABLE_DISTRIBUTION: '注册时邀请码变为可选；已产生的佣金记录仍保留',
         AUTH_EMAIL_ENABLED: '登录/注册/挑战不再使用邮箱验证码；已存在邮箱仍可用于密码登录',
         AUTH_PHONE_ENABLED: '登录/注册/绑定不再使用手机号验证码；已绑定手机号仍可作为密码登录标识',
@@ -138,17 +116,12 @@ export default  {
       },
       fallback: {
         direct_answer: '直接回答',
-        skip_agent_subset: '跳过 Agent 筛选',
         skip_tool_subset: '跳过工具筛选',
-        safe_cheap_policy: '安全低价策略',
-        default_tier: '默认模型层级',
         single_or_direct: '单 Agent 或直接回答',
-        empty_summary: '空摘要',
         skip_routing_log_payload: '跳过调度日志',
-        keyword_matching_manual_switch: '关键词匹配+手动开关',
+        cap_reasoning_effort_at_low: '高强度推理压回 low',
         observe_only: '仅观测不阻断',
         no_commission: '不结算佣金',
-        orchestrator: '规则编排器',
         disabled: '已禁用',
         block: '阻断',
       },
