@@ -3990,6 +3990,8 @@ class AssistantAgentService(BaseService):
                 Conversation.created_by == account.id,
                 Conversation.invoke_from == InvokeFrom.ASSISTANT_AGENT.value,
                 ~Conversation.is_deleted,
+                # 嵌套任务会话不进最近会话列表（在主会话任务树里查看）。
+                Conversation.parent_conversation_id.is_(None),
                 has_valid_message,
             )
             .order_by(desc(Conversation.updated_at))

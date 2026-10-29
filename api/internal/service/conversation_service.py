@@ -1100,6 +1100,8 @@ class ConversationService(BaseService):
                                 )
                             ),
                             ~Conversation.is_deleted,
+                            # 嵌套任务会话不进最近会话列表（与同步版一致）。
+                            Conversation.parent_conversation_id.is_(None),
                             *self._device_scope_filters(device_scope),
                         )
                     )

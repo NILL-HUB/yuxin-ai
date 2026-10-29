@@ -387,8 +387,6 @@ class ContextSegmentService(BaseService):
 
     def _extract_facts(self, messages: list, *, account_id=None) -> list[dict[str, str]]:
         try:
-            from langchain_core.prompts import ChatPromptTemplate
-
             from internal.service.conversation_service import ConversationService
             from internal.service.system_prompt_library_service import (
                 SystemPromptLibraryService,
@@ -403,10 +401,10 @@ class ContextSegmentService(BaseService):
             conversation = "\n".join(
                 f"Human: {m.query}\nAI: {m.answer}" for m in messages if m.answer
             )
-            prompt = ChatPromptTemplate.from_template(template)
-            raw, tokens = self._invoke_with_usage(
-                prompt, llm, {"conversation": conversation}
-            )
+            # 提示词里含 JSON 花括号，不能走 ChatPromptTemplate（会把 {"facts": ...}
+            # 当成模板变量）。直接字符串替换后调用模型。
+            prompt_text = str(template).replace("{conversation}", conversation)
+            raw, tokens = self._invoke_text_with_usage(llm, prompt_text)
             self._charge_summary(account_id, tokens)
             raw = raw.strip()
             raw = re.sub(r"^```(?:json)?\s*", "", raw)
@@ -421,6 +419,22 @@ class ContextSegmentService(BaseService):
         except Exception:
             logger.debug("事实抽取失败（不阻塞分段）", exc_info=True)
             return []
+
+    @staticmethod
+    def _invoke_text_with_usage(llm, prompt_text: str) -> tuple[str, int]:
+        """直接文本 prompt 调用模型并返回 (文本, 实际 token 用量)。"""
+        try:
+            from internal.core.agent.usage_utils import _UsageTrackingHandler
+
+            handler = _UsageTrackingHandler()
+            response = llm.invoke(prompt_text, config={"callbacks": [handler]})
+            content = getattr(response, "content", response)
+            return str(content or ""), int(handler.total_tokens or 0)
+        except Exception:
+            response = llm.invoke(prompt_text)
+            content = getattr(response, "content", response)
+            raw = str(content or "")
+            return raw, _count_tokens(raw) + _count_tokens(prompt_text)
 
     @staticmethod
     def _invoke_with_usage(prompt, llm, payload: dict) -> tuple[str, int]:

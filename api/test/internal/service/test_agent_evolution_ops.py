@@ -46,3 +46,41 @@ def test_llm_budget_blocks_after_daily_limit(monkeypatch):
 
 def test_llm_budget_without_account_is_allowed():
     assert AgentEvolutionService._consume_llm_budget(None) is True
+
+
+def test_llm_draft_reads_prompt_from_prompt_template(monkeypatch):
+    """回归：草稿 prompt 必须走 prompt_template（PromptSyncService）。
+
+    历史缺陷：误用 SystemPromptLibraryService（只读 system_prompts.yaml）拿到空串，
+    永远走确定性兜底，导致「已有 App 持续进化」的补丁恒为空。
+    """
+    service = _service()
+    service._consume_llm_budget = lambda _account_id: True
+    service._validate_draft = lambda data, cluster, catalog, kbs: data
+    captured = {}
+
+    class _Model:
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+            return SimpleNamespace(content='{"name": "x"}')
+
+    monkeypatch.setattr(
+        "internal.service.language_model_service.LanguageModelService.get_feature_model",
+        classmethod(lambda cls, _key: _Model()),
+    )
+    monkeypatch.setattr(
+        "internal.service.prompt_sync_service.PromptSyncService.get_prompt",
+        classmethod(lambda cls, _key, **variables: "PROMPT:" + variables["signature"]),
+    )
+    cluster = mod.RepeatedTaskCluster(
+        signature="sig",
+        category="",
+        count=3,
+        resolved=0,
+        failed=0,
+        tool_calls=0,
+        samples=["sample"],
+    )
+
+    assert service._llm_draft(cluster, [], []) == {"name": "x"}
+    assert captured["prompt"].startswith("PROMPT:sig")

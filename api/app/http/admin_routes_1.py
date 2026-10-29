@@ -95,7 +95,7 @@ def register_routes(quart_app):
             a._get_service(AppService).publish_draft_app_config_for_admin,
             app_id,
             share_to_square=bool(payload.get("share_to_square", False)),
-            admin_user_id=(account or {}).get("id"),
+            admin_user_id=getattr(account, "id", None),
         )
         return a._ok(
             {
@@ -881,7 +881,7 @@ def register_routes(quart_app):
             result = await a._to_thread(
                 a._get_service(AgentCreationProposalService).approve,
                 proposal_id,
-                admin_user_id=(account or {}).get("id"),
+                admin_user_id=getattr(account, "id", None),
                 comment=payload.get("comment") or "",
             )
         except NotFoundException:
@@ -908,7 +908,7 @@ def register_routes(quart_app):
             result = await a._to_thread(
                 a._get_service(AgentCreationProposalService).reject,
                 proposal_id,
-                admin_user_id=(account or {}).get("id"),
+                admin_user_id=getattr(account, "id", None),
                 comment=payload.get("comment") or "",
             )
         except NotFoundException:

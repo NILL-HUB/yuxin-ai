@@ -308,13 +308,14 @@ class AgentEvolutionService(BaseService):
             return None
         try:
             from internal.service.language_model_service import LanguageModelService
-            from internal.service.system_prompt_library_service import (
-                SystemPromptLibraryService,
-            )
+            from internal.service.prompt_sync_service import PromptSyncService
 
             model = LanguageModelService.get_feature_model(FEATURE_KEY)
-            template = SystemPromptLibraryService().get_prompt_or_default(PROMPT_KEY)
-            prompt = str(template).format(
+            # agent 类 prompt 的权威在 prompt_template（PromptSyncService），
+            # 不是 system_prompts.yaml 的 SystemPromptLibraryService —— 用错服务
+            # 会拿到空串，导致永远走确定性兜底、进化补丁恒为空。
+            prompt = PromptSyncService.get_prompt(
+                PROMPT_KEY,
                 signature=cluster.signature[:400],
                 category=cluster.category or "未分类",
                 samples=json.dumps(cluster.samples, ensure_ascii=False),
@@ -330,6 +331,9 @@ class AgentEvolutionService(BaseService):
                 tool_catalog=json.dumps(catalog, ensure_ascii=False),
                 knowledge_bases=json.dumps(knowledge_bases, ensure_ascii=False),
             )
+            if not prompt:
+                logger.warning("垂直 Agent 草稿 prompt 不存在 key=%s", PROMPT_KEY)
+                return None
             response = model.invoke(prompt)
             raw = getattr(response, "content", response)
             if isinstance(raw, list):
