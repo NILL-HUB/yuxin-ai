@@ -38,7 +38,7 @@ const filteredFeatures = computed(() => {
   return features.value.filter(f => f.feature_category === categoryFilter.value)
 })
 
-const categories = [
+const categories = computed(() => [
   { value: '', label: t('admin.publicAIFeature.categories.all') },
   { value: 'icon', label: t('admin.publicAIFeature.categories.icon') },
   { value: 'memory', label: t('admin.publicAIFeature.categories.memory') },
@@ -46,8 +46,9 @@ const categories = [
   { value: 'assistant', label: t('admin.publicAIFeature.categories.assistant') },
   { value: 'conversation', label: t('admin.publicAIFeature.categories.conversation') },
   { value: 'chat', label: t('admin.publicAIFeature.categories.chat') },
+  { value: 'tool', label: t('admin.publicAIFeature.categories.tool') },
   { value: 'general', label: t('admin.publicAIFeature.categories.general') },
-]
+])
 
 // 档位口径与模型池一致：数字 0-5（后端已把历史 cheap/standard/strong 迁移为数字）。
 // 语义标签走 i18n（tier0..tier5），不在页面里写死文案。
@@ -192,6 +193,13 @@ const batchForm = ref({
 // 弹层内目标模型下拉的可选列表（按所选 model_type 过滤，来自模型池）
 const batchModels = ref<AvailableModel[]>([])
 
+function categoryLabel(category: string): string {
+  const key = `admin.publicAIFeature.categories.${category}`
+  const label = t(key)
+  // 未知/新增分类：显示原值，绝不把裸 i18n key 交给用户
+  return label === key ? (category || '-') : label
+}
+
 function modelTypeLabel(type: string): string {
   const key = `admin.publicAIFeature.modelTypes.${type}`
   const label = t(key)
@@ -310,8 +318,8 @@ onMounted(() => {
             <!-- 主标题：中文名 -->
             <div class="flex items-center gap-2 mb-1">
               <span class="font-medium text-base">{{ feature.feature_name }}</span>
-              <span class="text-xs px-2 py-0.5 bg-gray-100 rounded">{{ t(`admin.publicAIFeature.categories.${feature.feature_category}`) }}</span>
-              <span class="text-xs px-2 py-0.5 bg-blue-50 text-blue-600 rounded">{{ t(`admin.publicAIFeature.modelTypes.${feature.model_type}`) }}</span>
+              <span class="text-xs px-2 py-0.5 bg-gray-100 rounded">{{ categoryLabel(feature.feature_category) }}</span>
+              <span class="text-xs px-2 py-0.5 bg-blue-50 text-blue-600 rounded">{{ modelTypeLabel(feature.model_type) }}</span>
               <span v-if="feature.billable" class="text-xs px-2 py-0.5 bg-amber-50 text-amber-700 rounded">{{ t('admin.publicAIFeature.billable') }}</span>
               <span v-else class="text-xs px-2 py-0.5 bg-gray-100 text-gray-500 rounded">{{ t('admin.publicAIFeature.systemBorne') }}</span>
               <span v-if="feature.enabled" class="text-xs px-2 py-0.5 bg-green-100 text-green-700 rounded">{{ t('common.enabled') }}</span>
@@ -353,7 +361,7 @@ onMounted(() => {
             <label class="block text-sm font-medium mb-1">{{ t('admin.publicAIFeature.boundModel') }}</label>
             <div class="text-xs text-gray-500 mb-2">
               {{ t('admin.publicAIFeature.modelTypeLabel') }}:
-              <span class="font-medium">{{ t(`admin.publicAIFeature.modelTypes.${editingFeature?.model_type || 'chat'}`) }}</span>
+              <span class="font-medium">{{ modelTypeLabel(editingFeature?.model_type || 'chat') }}</span>
             </div>
             <select v-model="editForm.model_config_id" class="w-full border rounded px-3 py-2">
               <option value="">{{ t('admin.publicAIFeature.unbound') }}（{{ t('admin.publicAIFeature.useFallback') }}）</option>

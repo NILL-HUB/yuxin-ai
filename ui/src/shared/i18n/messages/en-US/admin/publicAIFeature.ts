@@ -38,6 +38,7 @@ export default  {
         assistant: 'Assistants',
         conversation: 'Conversation',
         chat: 'Chat',
+        tool: 'Tools',
         general: 'General',
       },
       modelTypeLabel: 'Model Type',

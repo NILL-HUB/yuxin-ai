@@ -34,6 +34,7 @@ export default  {
         assistant: '辅助助手',
         conversation: '会话辅助',
         chat: '对话',
+        tool: '工具',
         general: '通用',
       },
       modelTypeLabel: '模型类型',
