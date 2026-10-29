@@ -177,7 +177,8 @@ def test_conductor_exception_uses_simple_safe_fallback():
     assert "conductor_exception" in routing_log.finalized[0][1]["fallback_reason"]
 
 
-def test_multi_agent_flag_downgrades_conductor_plan():
+def test_multi_agent_flag_is_passed_to_conductor_as_planning_input():
+    """多 Agent 开关是 Conductor 的规划输入，不再由执行层事后改写计划。"""
     conductor = _Conductor(
         result=_decision_dict(
             execution_mode=ExecutionMode.MULTI_AGENT_PARALLEL.value,
@@ -191,11 +192,26 @@ def test_multi_agent_flag_downgrades_conductor_plan():
 
     decision = service.decide("分析市场并写报告")
 
-    assert decision.execution_mode == ExecutionMode.SINGLE_AGENT.value
-    assert decision.needs_multi_agent is False
+    assert conductor.kwargs["allow_multi_agent"] is False
+    # 替身 Conductor 不执行策略收敛，因此这里保持其原始返回；真实 Conductor 会输出单 Agent。
+    assert decision.execution_mode == ExecutionMode.MULTI_AGENT_PARALLEL.value
 
 
-def test_auto_deep_thinking_flag_caps_reasoning_effort():
+def test_multi_agent_flag_enabled_passes_true_to_conductor():
+    conductor = _Conductor(
+        result=_decision_dict(execution_mode=ExecutionMode.SINGLE_AGENT.value)
+    )
+    service = OrchestratorService(
+        conductor_service=conductor,
+        feature_flag_service=_Flags(),
+    )
+
+    service.decide("分析市场并写报告")
+
+    assert conductor.kwargs["allow_multi_agent"] is True
+
+
+def test_reasoning_effort_is_no_longer_capped_by_legacy_flag():
     conductor = _Conductor(
         result=_decision_dict(
             execution_mode=ExecutionMode.SINGLE_AGENT_WITH_TOOLS.value,
@@ -204,12 +220,12 @@ def test_auto_deep_thinking_flag_caps_reasoning_effort():
     )
     service = OrchestratorService(
         conductor_service=conductor,
-        feature_flag_service=_Flags({"ENABLE_AUTO_DEEP_THINKING"}),
+        feature_flag_service=_Flags(),
     )
 
     decision = service.decide("帮我做一个复杂方案")
 
-    assert decision.reasoning_effort == "low"
+    assert decision.reasoning_effort == "high"
 
 
 def test_tool_pool_retrieval_flag_disabled_skips_tool_selection():

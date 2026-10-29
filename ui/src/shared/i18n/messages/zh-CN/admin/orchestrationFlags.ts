@@ -28,11 +28,10 @@ export default  {
         unknown: '未知',
       },
       flagNames: {
-        ENABLE_ORCHESTRATOR: '编排路由',
-        ENABLE_TOOL_POOL_RETRIEVAL: '工具池检索',
-        ENABLE_MULTI_AGENT_EXECUTION: '多 Agent 路由规划',
-        ENABLE_ROUTING_LOGS: '调度日志记录',
-        ENABLE_AUTO_DEEP_THINKING: '自动深度思考',
+        ENABLE_ORCHESTRATOR: '编排总开关',
+        ENABLE_TOOL_POOL_RETRIEVAL: '工具挂载总开关',
+        ENABLE_MULTI_AGENT_EXECUTION: '允许规划多 Agent',
+        ENABLE_ROUTING_LOGS: '路由日志详细采集',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY: '池治理-观测期',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE: '池治理-敏感阻断',
         ENABLE_POOL_GOVERNANCE_BLOCK_ALL: '池治理-全量启用',
@@ -43,13 +42,11 @@ export default  {
         AUTH_LOGIN_CHALLENGE_ENABLED: '新IP登录二次验证',
       },
       flagDesc: {
-        ENABLE_ORCHESTRATOR: '启用编排路由处理首页意图分发',
-        ENABLE_TOOL_POOL_RETRIEVAL: '使用受治理的工具池检索候选工具',
+        ENABLE_ORCHESTRATOR: '关闭后所有对话直接回答：不进入 Agent、工具、多 Agent 与进化 App 复用',
+        ENABLE_TOOL_POOL_RETRIEVAL: '关闭后所有 Agent 不挂载任何工具，仅纯文本回答',
         ENABLE_MULTI_AGENT_EXECUTION:
-          '路由决策层允许多 Agent 规划；执行端按 TaskPlan 并行/串行执行多个子任务',
-        ENABLE_ROUTING_LOGS: '生成详细调度日志（含命中、成本、降级信息）',
-        ENABLE_AUTO_DEEP_THINKING:
-          '由 LLM 识别意图并自动触发深度思考（关闭后回退到关键词+手动开关）',
+          '允许指挥官规划并行/串行子 Agent；关闭时只规划单 Agent（不再由执行层事后改写）',
+        ENABLE_ROUTING_LOGS: '采集详细路由日志与离散事件（排障/观测）；不影响任务片段与进化',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY: '阶段一：池治理门仅观测不阻断（默认启用）',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE: '阶段二：池治理门阻断敏感/危险工具',
         ENABLE_POOL_GOVERNANCE_BLOCK_ALL: '阶段三：池治理门强制执行完整策略过滤',
@@ -62,12 +59,11 @@ export default  {
       },
       enableEffect: {
         ENABLE_ORCHESTRATOR:
-          '首页对话将通过编排流程进行意图分发、Agent 选择、工具选择和模型分配，启用阶段化路由能力',
-        ENABLE_TOOL_POOL_RETRIEVAL: '使用受治理的工具池检索候选工具，仅返回符合治理策略的工具',
-        ENABLE_MULTI_AGENT_EXECUTION: '路由决策可输出多 Agent 模式；执行端会降级为单 Agent',
+          '所有入口经 Conductor 决策，按任务分配 Agent、工具、模型与推理强度',
+        ENABLE_TOOL_POOL_RETRIEVAL: '按任务检索并挂载受治理的工具集',
+        ENABLE_MULTI_AGENT_EXECUTION: '指挥官可规划多个子 Agent/子任务',
         ENABLE_ROUTING_LOGS:
-          '生成详细调度日志，记录 Agent 命中、工具命中、成本和降级信息，用于可观测性',
-        ENABLE_AUTO_DEEP_THINKING: '由 LLM 识别意图并自动触发深度思考，复杂问题获得更深入的分析',
+          '生成详细路由日志，记录 Agent 命中、工具命中、成本和降级信息，用于可观测性',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY:
           '池治理门进入观测模式，记录工具调用但不阻断，用于收集治理数据',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE:
@@ -83,11 +79,10 @@ export default  {
           '异地新IP登录时按已启用且已验证的通道（邮箱/手机）发送验证码；双通道时先选择',
       },
       disableEffect: {
-        ENABLE_ORCHESTRATOR: '编排路由关闭后返回直接回答，不进入 Agent/工具池',
-        ENABLE_TOOL_POOL_RETRIEVAL: '跳过工具池检索，候选工具子集为空',
-        ENABLE_MULTI_AGENT_EXECUTION: '路由决策直接使用单 Agent 模式',
-        ENABLE_ROUTING_LOGS: '停止生成调度日志，调度日志页面将无新数据，无法追溯路由决策',
-        ENABLE_AUTO_DEEP_THINKING: '回退到关键词匹配+手动开关，仅当用户显式请求深度思考时才触发',
+        ENABLE_ORCHESTRATOR: '所有对话退化为直接回答，不进入 Agent/工具/多 Agent/进化 App 复用',
+        ENABLE_TOOL_POOL_RETRIEVAL: '所有 Agent 不挂载工具，仅能纯文本回答（高风险）',
+        ENABLE_MULTI_AGENT_EXECUTION: '指挥官只规划单 Agent，不会出现多子任务计划',
+        ENABLE_ROUTING_LOGS: '停止自动创建路由日志与离散事件；调用方已创建的日志仍会写终态',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY: '池治理门完全禁用，不再观测或阻断任何工具调用',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE:
           '池治理门不再阻断敏感工具，仅保持观测（若观测期启用）',
@@ -116,10 +111,9 @@ export default  {
       },
       fallback: {
         direct_answer: '直接回答',
-        skip_tool_subset: '跳过工具筛选',
-        single_or_direct: '单 Agent 或直接回答',
-        skip_routing_log_payload: '跳过调度日志',
-        cap_reasoning_effort_at_low: '高强度推理压回 low',
+        skip_tool_subset: '不挂载工具',
+        single_agent_plan: '只规划单 Agent',
+        skip_routing_log_payload: '跳过路由日志',
         observe_only: '仅观测不阻断',
         no_commission: '不结算佣金',
         disabled: '已禁用',

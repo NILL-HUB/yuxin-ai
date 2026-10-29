@@ -395,6 +395,7 @@ class ConductorService:
         budget_level: str = "normal",
         balance_credits: float = 1.0,
         image_url_count: int = 0,
+        allow_multi_agent: bool = True,
     ) -> ConductorPlan:
         """分析用户请求，输出编排计划。
 
@@ -404,6 +405,8 @@ class ConductorService:
             budget_level: 预算等级 normal/strict/loose
             balance_credits: 用户余额（用于预算判断）
             image_url_count: 输入图片数量
+            allow_multi_agent: 是否允许规划多 Agent；False 时要求模型只规划单 Agent，
+                并在事后做兜底收敛（不再由执行层强行改写计划）。
 
         Returns:
             ConductorPlan: 经过硬约束校验的编排计划。
@@ -415,7 +418,9 @@ class ConductorService:
             # 「重复任务 → 建 App → 以后复用 → 继续进化」的回路。
             # 带图请求不走快路径：进化 App 未必支持多模态，交回 LLM 判断。
             evolved_plan = (
-                self._evolved_app_plan(query) if image_url_count <= 0 else None
+                self._evolved_app_plan(query)
+                if image_url_count <= 0 and allow_multi_agent
+                else None
             )
             if evolved_plan is not None:
                 return evolved_plan
@@ -425,6 +430,7 @@ class ConductorService:
                 budget_level=budget_level,
                 balance_credits=balance_credits,
                 image_url_count=image_url_count,
+                allow_multi_agent=allow_multi_agent,
             )
             plan = self._to_plan(plan_model)
             ok, err = ConductorPlanValidator.validate(plan)
@@ -441,16 +447,60 @@ class ConductorService:
                     balance_credits=balance_credits,
                     image_url_count=image_url_count,
                     validation_error=err,
+                    allow_multi_agent=allow_multi_agent,
                 )
                 plan = self._to_plan(plan_model)
                 ok, err = ConductorPlanValidator.validate(plan)
                 if not ok:
                     logger.warning("指挥官纠错重试后仍校验失败: %s, 回退到 single_agent", err)
                     return self._fallback_plan(query, f"validation_failed: {err}")
-            return plan
+            return self._apply_multi_agent_policy(plan, allow_multi_agent, query)
         except Exception as exc:
             logger.exception("指挥官决策失败，回退到 single_agent: %s", exc)
             return self._fallback_plan(query, f"exception: {exc}")
+
+    def _apply_multi_agent_policy(
+        self, plan: ConductorPlan, allow_multi_agent: bool, query: str = ""
+    ) -> ConductorPlan:
+        """把「是否允许多 Agent」作为规划约束收敛计划。
+
+        正常情况下模型已按提示词输出单 Agent；这里是防御性兜底：
+        若仍返回 multi_agent_*，收敛为单 Agent 计划（不再由执行层事后改写）。
+        """
+        if allow_multi_agent or plan.execution_mode not in {
+            ConductorMode.MULTI_AGENT_PARALLEL.value,
+            ConductorMode.MULTI_AGENT_SEQUENTIAL.value,
+            "multi_agent",
+        }:
+            return plan
+        if not plan.agents:
+            return self._fallback_plan(plan.intent or "multi_agent_disabled", "multi_agent_disabled")
+        tiers = [
+            int(agent.model_tier) if str(agent.model_tier).isdigit() else 1
+            for agent in plan.agents
+        ]
+        merged = ConductorAgentTask(
+            task_id="t1",
+            title=plan.agents[0].title or "综合处理",
+            description=query or plan.reason or plan.intent or "",
+            agent_pool=plan.agents[0].agent_pool or "general",
+            # 不指定具体 App：多子任务被合并后，任意单个子 Agent 的身份都不再准确。
+            agent_id="",
+            model_tier=str(max(tiers) if tiers else 2),
+            risk_level=plan.risk_level,
+            reasoning_effort=plan.reasoning_effort,
+        )
+        return ConductorPlan(
+            execution_mode=ConductorMode.SINGLE_AGENT.value,
+            intent=plan.intent,
+            complexity=plan.complexity,
+            reason=f"{plan.reason} | multi_agent_disabled",
+            agents=[merged],
+            aggregation_strategy=AggregationStrategy.CONCAT.value,
+            risk_level=plan.risk_level,
+            estimated_cost_tier=plan.estimated_cost_tier,
+            reasoning_effort=plan.reasoning_effort,
+        )
 
     def _evolved_app_plan(self, query: str) -> ConductorPlan | None:
         """按任务签名命中已沉淀的进化 App，生成确定性派发计划。
@@ -614,6 +664,7 @@ class ConductorService:
         balance_credits: float,
         image_url_count: int,
         validation_error: str = "",
+        allow_multi_agent: bool = True,
     ) -> ConductorPlanModel:
         """调用指挥官 LLM，返回结构化计划。
 
@@ -660,6 +711,16 @@ class ConductorService:
 {validation_error}
 
 请严格对照「硬约束」重新输出**完整**计划：agent_pool 只能取上面列出的枚举值（general / coding / office / data / research / customer_service / internal_admin），model_tier 只能取 1/2/3，depends_on 只能引用本次计划内已存在的 task_id。不要解释，直接输出修正后的 JSON。"""
+        multi_agent_section = ""
+        if not allow_multi_agent:
+            multi_agent_section = """
+
+---
+
+# 本次运行约束（优先级最高）
+- 禁止使用 multi_agent_parallel / multi_agent_sequential；
+- execution_mode 只能是 direct_answer / single_agent / reject_or_confirm；
+- 即使任务复杂，也交给一个 Agent 完成。"""
         prompt = f"""{system_prompt}
 
 ---
@@ -672,7 +733,7 @@ class ConductorService:
 
 ---
 
-{plan_instruction}{correction_section}"""
+{plan_instruction}{multi_agent_section}{correction_section}"""
         # 复用 LLMActivityProbe 探针：用 stream() 替代 invoke() 获取 token 活性，
         # 后台线程每 60s 检测一次，LLM 持续产出 chunk 则不干扰（复杂需求可运行数小时），
         # 仅在 LLM 死机（60s 无 chunk）时才终止调用。
@@ -928,6 +989,7 @@ class ConductorService:
         budget_level: str = "normal",
         balance_credits: float = float("inf"),
         image_url_count: int = 0,
+        allow_multi_agent: bool = True,
     ) -> dict:
         """生成可直接消费的 RoutingDecision（补齐成本策略）。
 
@@ -939,6 +1001,7 @@ class ConductorService:
             budget_level=budget_level,
             balance_credits=balance_credits,
             image_url_count=image_url_count,
+            allow_multi_agent=allow_multi_agent,
         )
         decision = self.to_routing_decision_dict(plan)
         decision["cost_policy"] = self._build_cost_policy(

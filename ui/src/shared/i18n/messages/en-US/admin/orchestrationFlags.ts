@@ -31,11 +31,10 @@ export default  {
         unknown: 'Unknown',
       },
       flagNames: {
-        ENABLE_ORCHESTRATOR: 'Orchestrator',
-        ENABLE_TOOL_POOL_RETRIEVAL: 'Tool pool retrieval',
-        ENABLE_MULTI_AGENT_EXECUTION: 'Multi-agent routing planning',
-        ENABLE_ROUTING_LOGS: 'Routing logs',
-        ENABLE_AUTO_DEEP_THINKING: 'Auto deep thinking',
+        ENABLE_ORCHESTRATOR: 'Orchestration master switch',
+        ENABLE_TOOL_POOL_RETRIEVAL: 'Tool mounting master switch',
+        ENABLE_MULTI_AGENT_EXECUTION: 'Allow multi-agent planning',
+        ENABLE_ROUTING_LOGS: 'Detailed routing logs',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY: 'Pool governance - Observe only',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE: 'Pool governance - Block sensitive',
         ENABLE_POOL_GOVERNANCE_BLOCK_ALL: 'Pool governance - Block all',
@@ -46,13 +45,14 @@ export default  {
         AUTH_LOGIN_CHALLENGE_ENABLED: 'New-IP login verification',
       },
       flagDesc: {
-        ENABLE_ORCHESTRATOR: 'Enable orchestration router for home intent dispatch',
-        ENABLE_TOOL_POOL_RETRIEVAL: 'Use governed tool pool retrieval for tool candidates',
+        ENABLE_ORCHESTRATOR:
+          'When off, every conversation returns a direct answer: no Agent, tools, multi-agent or evolved App reuse',
+        ENABLE_TOOL_POOL_RETRIEVAL:
+          'When off, no Agent mounts any tool and can only answer in plain text',
         ENABLE_MULTI_AGENT_EXECUTION:
-          'Allow multi-agent planning in routing decisions; execution layer runs parallel/sequential sub-agents from the TaskPlan',
-        ENABLE_ROUTING_LOGS: 'Generate detailed routing logs (hits, cost, fallback info)',
-        ENABLE_AUTO_DEEP_THINKING:
-          'LLM intent detection auto-triggers deep thinking (disable to fall back to keywords + manual switch)',
+          'Allow Conductor to plan parallel/sequential sub-agents; when off it plans single-agent only (no post-decision override)',
+        ENABLE_ROUTING_LOGS:
+          'Collect detailed routing logs and discrete events (troubleshooting/observability); does not affect task episodes or evolution',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY:
           'Stage 1: pool governance gate observes only without blocking (default enabled)',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE:
@@ -72,15 +72,13 @@ export default  {
       },
       enableEffect: {
         ENABLE_ORCHESTRATOR:
-          'Home conversations will go through orchestration flow for intent dispatch, agent selection, tool selection and model assignment, enabling staged routing capabilities',
+          'All entry points are decided by Conductor, assigning Agent, tools, model and reasoning effort per task',
         ENABLE_TOOL_POOL_RETRIEVAL:
-          'Use governed tool pool retrieval for candidate tools, returning only tools that pass governance policies',
+          'Retrieve and mount a governed tool set per task',
         ENABLE_MULTI_AGENT_EXECUTION:
-          'Routing decisions may output multi-agent modes; execution layer downgrades to single_agent',
+          'Conductor may plan multiple sub-agents/subtasks',
         ENABLE_ROUTING_LOGS:
           'Generate detailed routing logs recording agent hits, tool hits, cost and fallback info for observability',
-        ENABLE_AUTO_DEEP_THINKING:
-          'LLM identifies intent and auto-triggers deep thinking, complex questions get deeper analysis',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY:
           'Pool governance gate enters observe mode, logs tool calls without blocking, for governance data collection',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE:
@@ -100,13 +98,13 @@ export default  {
       },
       disableEffect: {
         ENABLE_ORCHESTRATOR:
-          'Orchestration routing is disabled and returns a direct answer without entering Agent/tool pools',
-        ENABLE_TOOL_POOL_RETRIEVAL: 'Skip tool pool retrieval and return an empty tool subset',
-        ENABLE_MULTI_AGENT_EXECUTION: 'Routing decisions always use single-agent mode',
+          'All conversations fall back to direct answers; no Agent/tools/multi-agent/evolved App reuse',
+        ENABLE_TOOL_POOL_RETRIEVAL:
+          'No Agent mounts any tool; plain-text answers only (high risk)',
+        ENABLE_MULTI_AGENT_EXECUTION:
+          'Conductor plans single-agent only; no multi-subtask plans',
         ENABLE_ROUTING_LOGS:
-          'Stop generating routing logs, routing logs page will have no new data, cannot trace routing decisions',
-        ENABLE_AUTO_DEEP_THINKING:
-          'Fall back to keyword matching + manual switch, deep thinking only triggers on explicit user request',
+          'Stop auto-creating routing logs and discrete events; caller-provided logs still finalize',
         ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY:
           'Pool governance gate fully disabled, no longer observes or blocks any tool calls',
         ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE:
@@ -142,10 +140,9 @@ export default  {
       },
       fallback: {
         direct_answer: 'Direct answer',
-        skip_tool_subset: 'Skip tool filtering',
-        single_or_direct: 'Single agent or direct answer',
+        skip_tool_subset: 'No tools mounted',
+        single_agent_plan: 'Single-agent plan only',
         skip_routing_log_payload: 'Skip routing logs',
-        cap_reasoning_effort_at_low: 'Cap high reasoning effort to low',
         observe_only: 'Observe only, no blocking',
         no_commission: 'No commission settlement',
         disabled: 'Disabled',

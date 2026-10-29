@@ -475,7 +475,7 @@ Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环�
 > - 执行层：`max` 档启用 `DeepThinkingAgent`（保留结构化长文/规划/沙箱能力），其余档按模型能力选择 `FunctionCallAgent` / `ReACTAgent`；`ExecutionMode.DEEP_THINKING` 已删除。
 > - LLM 参数：由 `language_model_service.apply_reasoning_effort`（唯一权威入口）按模型 `features` 是否标注 `agent_thought` 注入，按供应商语义分三套映射（2026-10-28 实测 + 官方文档核对）：**DeepSeek 官方** `reasoning_effort` 取 `none|low|high|max`（`none` 关闭思考；`medium` 官方映射为 `high`），同时通过 `extra_body` 设置 `thinking.type=enabled|disabled`；**命令网关**（commandcode / opencode）支持 `off|low|medium|high|xhigh|max`，`none→off`（实测 reasoning_tokens=0）、`max→max`；**通用 OpenAI 兼容** 取 `low|medium|high`（`none` 移除参数、`max→high`）。**模型池必须给推理模型标注「深度推理/reasoning」能力，否则不会注入**（主链路模型已补标注）。
 > - 旧字段 `needs_deep_thinking` / `confirm_deep_thinking` / `enable_deep_thinking` 全部删除；成本策略输出 `reasoning_effort`，模型分配在 `high/max` 时提升到强档。
-> - `ENABLE_AUTO_DEEP_THINKING` 开关保留编码，语义改为「允许路由自动提升推理强度」；关闭时把 `high/max` 压回 `low`。
+> - `ENABLE_AUTO_DEEP_THINKING` 已删除（迁移 `ce25023b57e8`）：推理强度由 `reasoning_effort` 统一决策，不再保留“决策后再压回 low”的第二层开关。
 > - 前端仅保留对执行器 `deep_thinking` 过程事件的展示（后端 `QueueEvent.DEEP_THINKING`），不再有开/关 UI。
 
 > **路由决策置信度门控（2026-09-27 新增）**：旧规则链路的 LLM 兜底（`TaskClassifierService.classify` 第③步）与首页意图识别（`IntentRecognitionService.recognize`）此前只把 `confidence` 写进 `reason` / 随结果返回，**从不参与任何判断**。现接入统一门控：LLM 结果置信度低于阈值时**不采信其路由升级**，回退保守路径——任务分类回退关键词判定（该分支即 `general_qa`）、意图识别回退 `DEFAULT_INTENT`，与既有的「解析失败 / 调用失败」降级路径保持一致。阈值来自 admin「全局控制配置」section `routing_confidence`（字段 `task_classification_min_confidence` / `intent_recognition_min_confidence`，取值 `[0,1]`），**默认 0.0 = 不门控**（行为与改造前完全一致），由管理员按所绑模型的实际置信度分布调高后生效。Conductor 走 `structured_output` 的 `ConductorPlan` 且其置信度语义不同，不在本次门控范围内。
@@ -627,15 +627,14 @@ ConductorService.plan
 
 | 开关 | 作用 |
 | --- | --- |
-| ENABLE_ORCHESTRATOR | 是否启用统一路由入口（默认开，关闭时直接回退 `direct_answer`） |
-| ENABLE_MULTI_AGENT_EXECUTION | 是否允许指挥官输出多 Agent 计划（关闭时降级为单 Agent） |
-| ENABLE_AUTO_DEEP_THINKING | 是否允许路由自动提升推理强度（关闭时 high/max 压回 low） |
+| ENABLE_ORCHESTRATOR | 编排总开关（默认开，关闭时所有对话直接回退 `direct_answer`） |
+| ENABLE_MULTI_AGENT_EXECUTION | 是否允许指挥官规划多 Agent（作为 Conductor 规划输入，关闭时只规划单 Agent） |
 
-> 注：Feature Flag 的真实实体见 [orchestration_feature_flag_entity.py](../../../api/internal/entity/orchestration_feature_flag_entity.py)，共 9 个编排开关 + `list_flags` 附加的 3 个 `AUTH_*` 认证开关（`auth_switch_service.AUTH_CODES`），详见 [architecture-design.md §22](../architecture-design.md#22-feature-flag-与回滚策略)。
+> 注：Feature Flag 的真实实体见 [orchestration_feature_flag_entity.py](../../../api/internal/entity/orchestration_feature_flag_entity.py)，共 8 个编排开关 + `list_flags` 附加的 3 个 `AUTH_*` 认证开关（`auth_switch_service.AUTH_CODES`），详见 [architecture-design.md §22](../architecture-design.md#22-feature-flag-与回滚策略)。
 
 ### 13.6 Orchestrator 统一入口的保留形态
 
-`OrchestratorService` 不再包含规则决策链路，只保留四件事：① 路由日志创建/最终化；② 调 `ConductorService.decide()`；③ 用 `build_tool_subset` 唯一填充工具子集；④ 把保留下来的两个全局安全开关（`ENABLE_MULTI_AGENT_EXECUTION` / `ENABLE_AUTO_DEEP_THINKING`）应用到指挥官决策。Conductor 不可用时返回 direct_answer 简单安全回退，不跑第二套决策引擎。`PoolIntentResolver`（`pool_intent_resolver_service.py`）与 `TaskClassifierService` 不再位于主入口调度主链路，仅被 `home_service.py`（`/home` 意图摘要路径）等轻量场景引用；`ToolSelectorService` 仍由 `build_tool_subset` 使用。
+`OrchestratorService` 不再包含规则决策链路，只保留三件事：① 路由日志创建/最终化；② 调 `ConductorService.decide()`（把 `ENABLE_MULTI_AGENT_EXECUTION` 作为规划输入传入，不再事后改写计划）；③ 用 `build_tool_subset` 唯一填充工具子集。Conductor 不可用时返回 direct_answer 简单安全回退，不跑第二套决策引擎。`PoolIntentResolver`（`pool_intent_resolver_service.py`）与 `TaskClassifierService` 不再位于主入口调度主链路，仅被 `home_service.py`（`/home` 意图摘要路径）等轻量场景引用；`ToolSelectorService` 仍由 `build_tool_subset` 使用。
 
 #### 13.6.1 `/home` 意图摘要的推荐产出（2026-09-13 修复）
 

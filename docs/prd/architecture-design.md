@@ -852,7 +852,7 @@ Agent 不应只依赖名称和描述被路由。每个可调度 Agent 需要结�
 
 > 内容已拆分至子文档，本节为标题索引。
 
-本章为整体内容，包含全部编排 Feature Flag（单一事实源 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`，含 `ENABLE_ORCHESTRATOR` / `ENABLE_MULTI_AGENT_EXECUTION` 等 9 项；旧链路的 `ENABLE_CONDUCTOR` / `ENABLE_AGENT_METADATA_ROUTING` / `ENABLE_COST_MODEL_ROUTING` / `ENABLE_MODEL_ASSIGNMENT_POLICY` / `ENABLE_RESULT_SYNTHESIZER` 已于 2026-10-29 删除）+ 业务开关（`auth_switch_service.AUTH_CODES`，`list_flags` 会附加展示）及回滚原则。详见 [modules/05-security-risk-decisions.md](./modules/05-security-risk-decisions.md)。
+本章为整体内容，包含全部编排 Feature Flag（单一事实源 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`，含 `ENABLE_ORCHESTRATOR` / `ENABLE_MULTI_AGENT_EXECUTION` 等 8 项；旧链路的 `ENABLE_CONDUCTOR` / `ENABLE_AGENT_METADATA_ROUTING` / `ENABLE_COST_MODEL_ROUTING` / `ENABLE_MODEL_ASSIGNMENT_POLICY` / `ENABLE_RESULT_SYNTHESIZER` 已于 2026-10-29 删除，`ENABLE_AUTO_DEEP_THINKING` 由迁移 `ce25023b57e8` 删除）+ 业务开关（`auth_switch_service.AUTH_CODES`，`list_flags` 会附加展示）及回滚原则。详见 [modules/05-security-risk-decisions.md](./modules/05-security-risk-decisions.md)。
 
 ## 23. 成功指标
 

@@ -174,15 +174,14 @@
 
 ### 22.1 编排 Feature Flag
 
-真实开关以代码实现为准，编排域开关统一持久化在 `orchestration_feature_flag` 表，单一事实源见 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`（9 个编排开关）与 `get_default_orchestration_feature_flags()`（含各开关默认值、风险等级、回退行为）。**2026-10-29 起 Conductor 是唯一决策引擎**，旧规则链路及其 5 个专属开关（`ENABLE_CONDUCTOR` / `ENABLE_AGENT_METADATA_ROUTING` / `ENABLE_COST_MODEL_ROUTING` / `ENABLE_MODEL_ASSIGNMENT_POLICY` / `ENABLE_RESULT_SYNTHESIZER`）已由迁移 `a8f3c2d1b7e9` 删除。核心编排开关：
+真实开关以代码实现为准，编排域开关统一持久化在 `orchestration_feature_flag` 表，单一事实源见 `api/internal/entity/orchestration_feature_flag_entity.py` 的 `ORCHESTRATION_FEATURE_FLAG_CODES`（8 个编排开关）与 `get_default_orchestration_feature_flags()`（含各开关默认值、风险等级、回退行为）。**2026-10-29 起 Conductor 是唯一决策引擎**，旧规则链路及其 5 个专属开关（`ENABLE_CONDUCTOR` / `ENABLE_AGENT_METADATA_ROUTING` / `ENABLE_COST_MODEL_ROUTING` / `ENABLE_MODEL_ASSIGNMENT_POLICY` / `ENABLE_RESULT_SYNTHESIZER`）已由迁移 `a8f3c2d1b7e9` 删除；`ENABLE_AUTO_DEEP_THINKING` 由迁移 `ce25023b57e8` 删除（推理强度统一由 `reasoning_effort` 决策）。核心编排开关：
 
 | 开关 | 作用 |
 | --- | --- |
-| ENABLE_ORCHESTRATOR | 是否启用统一路由入口（回退 `direct_answer`） |
-| ENABLE_TOOL_POOL_RETRIEVAL | 是否启用受治理的工具池检索（回退 `skip_tool_subset`） |
-| ENABLE_MULTI_AGENT_EXECUTION | 是否允许指挥官输出多 Agent 计划（关闭时降级为单 Agent） |
-| ENABLE_ROUTING_LOGS | 是否生成路由日志载荷（回退 `skip_routing_log_payload`） |
-| ENABLE_AUTO_DEEP_THINKING | 是否允许自动提升推理强度（关闭时 high/max 压回 low） |
+| ENABLE_ORCHESTRATOR | 编排总开关：关闭后所有对话直接回答，不进入 Agent/工具/多 Agent/进化 App 复用 |
+| ENABLE_TOOL_POOL_RETRIEVAL | 工具挂载总开关：关闭后所有 Agent 不挂载任何工具 |
+| ENABLE_MULTI_AGENT_EXECUTION | 是否允许指挥官规划多 Agent（作为 Conductor 规划输入，关闭时只规划单 Agent） |
+| ENABLE_ROUTING_LOGS | 是否采集详细路由日志与离散事件（不影响任务片段/进化） |
 | ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY | 池治理阶段一：仅观测不阻断（默认开启） |
 | ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE | 池治理阶段二：阻断 sensitive/dangerous 工具（默认关闭） |
 | ENABLE_POOL_GOVERNANCE_BLOCK_ALL | 池治理阶段三：全量治理过滤（默认关闭） |

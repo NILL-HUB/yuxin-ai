@@ -98,8 +98,8 @@ def test_ensure_defaults_should_update_metadata_without_overriding_enabled():
 
     service.ensure_defaults()
 
-    assert flag.name == "Orchestrator"
-    assert flag.description == "Enable orchestration router for assistant intent handling"
+    assert flag.name == "Orchestration master switch"
+    assert "all conversations return a direct answer" in flag.description
     assert flag.enabled is False
     assert flag.risk_level == "medium"
     assert flag.fallback_behavior == "direct_answer"

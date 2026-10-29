@@ -8,7 +8,6 @@ ORCHESTRATION_FEATURE_FLAG_CODES = [
     "ENABLE_TOOL_POOL_RETRIEVAL",
     "ENABLE_MULTI_AGENT_EXECUTION",
     "ENABLE_ROUTING_LOGS",
-    "ENABLE_AUTO_DEEP_THINKING",
     # 池治理渐进式启用三阶段开关（P1-2）
     "ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY",
     "ENABLE_POOL_GOVERNANCE_BLOCK_SENSITIVE",
@@ -43,43 +42,44 @@ def get_default_orchestration_feature_flags() -> list[OrchestrationFeatureFlag]:
     return [
         OrchestrationFeatureFlag(
             code="ENABLE_ORCHESTRATOR",
-            name="Orchestrator",
-            description="Enable orchestration router for assistant intent handling",
+            name="Orchestration master switch",
+            description=(
+                "When off, all conversations return a direct answer: no Agent, "
+                "tools, multi-agent or evolved App reuse."
+            ),
             enabled=True,
             risk_level="medium",
             fallback_behavior="direct_answer",
         ),
         OrchestrationFeatureFlag(
             code="ENABLE_TOOL_POOL_RETRIEVAL",
-            name="Tool pool retrieval",
-            description="Use governed tool pool retrieval for tool candidates",
+            name="Tool mounting master switch",
+            description=(
+                "When off, no Agent mounts any tool and can only answer in plain text."
+            ),
             enabled=True,
             risk_level="high",
             fallback_behavior="skip_tool_subset",
         ),
         OrchestrationFeatureFlag(
             code="ENABLE_MULTI_AGENT_EXECUTION",
-            name="Multi-agent routing planning",
-            description="Allow multi-agent planning in routing decisions; execution layer runs parallel/sequential sub-agents from the TaskPlan",
+            name="Multi-agent planning",
+            description=(
+                "Allow Conductor to plan parallel/sequential sub-agents. "
+                "Disabled means the planner only produces single-agent plans "
+                "(no post-decision override)."
+            ),
             enabled=True,
             risk_level="high",
-            fallback_behavior="single_or_direct",
+            fallback_behavior="single_agent_plan",
         ),
         OrchestrationFeatureFlag(
             code="ENABLE_ROUTING_LOGS",
             name="Routing logs",
-            description="Enable detailed routing log payload generation",
+            description="Enable detailed routing log payload and discrete routing events",
             enabled=True,
             risk_level="medium",
             fallback_behavior="skip_routing_log_payload",
-        ),
-        OrchestrationFeatureFlag(
-            code="ENABLE_AUTO_DEEP_THINKING",
-            name="Auto reasoning effort",
-            description="Allow the router to raise reasoning effort automatically (disable to cap at low)",
-            enabled=True,
-            risk_level="medium",
-            fallback_behavior="cap_reasoning_effort_at_low",
         ),
         OrchestrationFeatureFlag(
             code="ENABLE_POOL_GOVERNANCE_OBSERVE_ONLY",

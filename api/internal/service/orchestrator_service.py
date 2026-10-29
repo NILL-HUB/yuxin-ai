@@ -115,9 +115,11 @@ class OrchestratorService:
                         budget_level=ctx.budget_level,
                         balance_credits=ctx.balance_credits,
                         image_url_count=len(ctx.image_urls),
+                        allow_multi_agent=self._flag_enabled(
+                            "ENABLE_MULTI_AGENT_EXECUTION", default=True
+                        ),
                     )
                 decision = RoutingDecision.from_dict(decision_data)
-                self._apply_execution_gates(decision)
 
                 # 工具子集统一由本服务（唯一权威入口）填充：指挥官只负责「派活 + 定档位」。
                 # direct_answer / reject_or_confirm 不消费工具，跳过工具选择（省一次选择开销）。
@@ -199,20 +201,6 @@ class OrchestratorService:
             task_plan_summary=self._safe_task_plan_summary(),
             synthesis_summary=self._empty_synthesis_summary(),
         )
-
-    def _apply_execution_gates(self, decision: RoutingDecision) -> None:
-        """把保留的两个全局安全开关应用到指挥官决策。"""
-        if not self._flag_enabled("ENABLE_MULTI_AGENT_EXECUTION", default=True):
-            decision.needs_multi_agent = False
-            if decision.execution_mode in {
-                ExecutionMode.MULTI_AGENT.value,
-                ExecutionMode.MULTI_AGENT_PARALLEL.value,
-                ExecutionMode.MULTI_AGENT_SEQUENTIAL.value,
-            }:
-                decision.execution_mode = ExecutionMode.SINGLE_AGENT.value
-        if not self._flag_enabled("ENABLE_AUTO_DEEP_THINKING", default=True):
-            if decision.reasoning_effort in {"high", "max"}:
-                decision.reasoning_effort = "low"
 
     def _finalize_routing_log(
         self,

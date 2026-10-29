@@ -366,3 +366,28 @@ def test_evolved_app_plan_routes_matching_signature(monkeypatch):
     assert plan.execution_mode == ConductorMode.MULTI_AGENT_PARALLEL.value
     assert plan.agents[0].agent_id == str(app_id)
     assert plan.agents[0].model_tier == "2"
+
+
+def test_multi_agent_policy_collapses_plan_when_disallowed():
+    service = _service()
+    plan = ConductorPlan(
+        execution_mode=ConductorMode.MULTI_AGENT_PARALLEL.value,
+        intent="analysis",
+        complexity="complex",
+        reason="需要并行",
+        agents=[
+            ConductorAgentTask(task_id="t1", title="A", description="任务A", model_tier="2"),
+            ConductorAgentTask(task_id="t2", title="B", description="任务B", model_tier="3"),
+        ],
+        aggregation_strategy="summarize",
+    )
+
+    collapsed = service._apply_multi_agent_policy(plan, False, "分析市场并写报告")
+
+    assert collapsed.execution_mode == ConductorMode.SINGLE_AGENT.value
+    assert len(collapsed.agents) == 1
+    assert collapsed.agents[0].description == "分析市场并写报告"
+    assert collapsed.agents[0].model_tier == "3"
+    assert "multi_agent_disabled" in collapsed.reason
+
+    assert service._apply_multi_agent_policy(plan, True) is plan
