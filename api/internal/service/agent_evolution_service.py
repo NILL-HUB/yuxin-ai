@@ -451,9 +451,8 @@ class AgentEvolutionService(BaseService):
     ) -> Optional[dict[str, Any]]:
         name = self._clean_name("", cluster)
         tools = self._heuristic_tools(cluster, catalog)
-        sample_hint = f"\n参考样例：{cluster.samples[0][:120]}" if cluster.samples else ""
         preset_prompt = (
-            f"你是「{name}」，负责处理用户反复委托的这类任务：{cluster.signature}。\n"
+            f"你是「{name}」，负责处理用户在固定领域内反复委托的这类任务。\n"
             "工作方式：\n"
             "1. 先确认输入信息是否完整，缺失时明确说明需要什么；\n"
             "2. 优先使用可用工具获取真实数据，禁止编造事实或数字；\n"
@@ -462,8 +461,8 @@ class AgentEvolutionService(BaseService):
         )
         pool = self._pool_for(cluster)
         return {
-            "name": name or "自动沉淀助手",
-            "description": f"自动沉淀：{cluster.signature[:200]}",
+            "name": name or "自动化任务助手",
+            "description": "由重复任务自动沉淀的垂直能力助手",
             "preset_prompt": preset_prompt,
             "tools": self._to_tools_config(tools),
             "knowledge_base_ids": [],
@@ -471,7 +470,7 @@ class AgentEvolutionService(BaseService):
             "workflows": [],
             "agent_metadata": normalize_agent_metadata(
                 {
-                    "capabilities": [(cluster.category or cluster.signature)[:12]],
+                    "capabilities": [(cluster.category or "自动沉淀")[:12]],
                     "task_types": [cluster.category or "general"],
                     "primary_pool": pool,
                     "model_tier": "2",
@@ -497,9 +496,8 @@ class AgentEvolutionService(BaseService):
             return raw[:40]
         label = _CATEGORY_LABELS.get(cluster.category or "")
         if label:
-            return label
-        snippet = cluster.signature.strip()[:18]
-        return f"{snippet}助手" if snippet else "自动沉淀助手"
+            return f"{label}助手"
+        return "自动化任务助手"
 
     @staticmethod
     def _string_list(value: Any) -> list[str]:
@@ -822,6 +820,19 @@ class AgentEvolutionService(BaseService):
         for state in states:
             app = app_map.get(state.app_id) if state.app_id else None
             stat = metrics.get(state.source_signature, {})
+            used_episodes = 0
+            if state.app_id:
+                try:
+                    used_episodes = int(
+                        self.db.session.query(func.count(TaskEpisode.id))
+                        .filter(
+                            TaskEpisode.agent_ids.contains([str(state.app_id)])
+                        )
+                        .scalar()
+                        or 0
+                    )
+                except Exception:
+                    used_episodes = 0
             meta = getattr(app, "normalized_agent_metadata", None) or {} if app else {}
             items.append(
                 {
@@ -838,6 +849,7 @@ class AgentEvolutionService(BaseService):
                     else None,
                     "last_error": state.last_error,
                     "episodes": stat.get("episodes", 0),
+                    "used_episodes": used_episodes,
                     "resolved": stat.get("resolved", 0),
                     "failed": stat.get("failed", 0),
                 }

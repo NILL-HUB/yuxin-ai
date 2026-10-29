@@ -253,6 +253,23 @@ class AgentCreationProposalService(BaseService):
                 reviewed_at=now,
                 failure_reason="",
             )
+            # 审批即回填进化状态：Conductor 的签名快路径按 app_id 命中，
+            # 若等下一次每日巩固才同步，管理员刚批的 App 当天不会被使用。
+            try:
+                from internal.model.agent_evolution_state import AgentEvolutionState
+
+                with self.db.auto_commit():
+                    self.db.session.query(AgentEvolutionState).filter(
+                        AgentEvolutionState.last_proposal_id == proposal.id,
+                        AgentEvolutionState.app_id.is_(None),
+                    ).update(
+                        {"app_id": app.id}, synchronize_session=False
+                    )
+            except Exception:
+                logger.warning(
+                    "回填进化状态失败（下次巩固会补） proposal=%s", proposal.id,
+                    exc_info=True,
+                )
             self._audit(
                 admin_user_id=admin_user_id,
                 action="agent_proposal_approve",
