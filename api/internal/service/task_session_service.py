@@ -216,6 +216,14 @@ class TaskSessionService(BaseService):
             self.db.session.query(TaskSession).filter(TaskSession.id == task.id).update(
                 {"child_conversation_id": child.id}, synchronize_session=False
             )
+        # 已完成任务手动提升时补写结果，避免子会话打开是空的（自动提升路径已写）。
+        if str(task.status or "") == "completed":
+            task.child_conversation_id = child.id
+            self.append_result_to_child(
+                task,
+                task.result_payload or {},
+                description=task.agent_name or task.task_id,
+            )
         return {"conversation_id": str(child.id), "created": True}
 
     def append_result_to_child(self, task, result: dict[str, Any], description: str = "") -> None:
