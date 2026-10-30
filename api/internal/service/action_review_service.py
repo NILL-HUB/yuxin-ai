@@ -12,10 +12,14 @@
     3. 后果无法判定 → require_confirm（fail-closed）
     4. 资金 → 永远 require_confirm（不受授权开关影响）
     5. 不可逆删除 → require_confirm（授权只覆盖可回滚删除）
-    6. 用户未授权该后果 → require_confirm
-    7. 管理员免确认策略未命中 → require_confirm（沿用现有治理）
+    6. 管理员强制确认 → require_confirm；管理员显式免确认 → 跳过后果授权
+    7. 用户未授权该后果 → require_confirm
     8. 对外发送 → 独立模型内容审查（仅 low 放行；失败按需确认）
     9. auto_allow
+
+    **默认不再因为“没有管理员免确认策略”而弹卡**：工具风险名单只决定是否进入
+    本审查；最终是否打断用户由后果授权 + 上面的硬红线决定。历史上第 7 条把
+    “策略未命中”当确认，导致用户已授权本机写入，主题/代码/电脑操作等仍反复弹卡。
 """
 
 from __future__ import annotations
@@ -299,39 +303,42 @@ class ActionReviewService(BaseService):
                 grantable=False,
             )
 
-        # 5.6) 用户级工具授权（审批卡勾选 / 自然语言授权）：明确授权后直接放行
-        if self._has_user_grant(account_id, tool_name):
+        # 5.6) 用户级工具授权（审批卡勾选 / 自然语言授权）：明确授权后直接放行。
+        # 对外发送是例外：即使授权了工具，也要继续走独立内容审查（不能靠“以后
+        # 不再询问”跳过外发内容的风险检查）。
+        user_tool_grant = self._has_user_grant(account_id, tool_name)
+        if user_tool_grant:
             hits.append("grant:user_tool")
-            return ActionReviewDecision(
-                ACTION_AUTO_ALLOW,
-                consequence,
-                "你已授权这类操作直接执行",
-                hits,
-            )
+            if consequence != CONSEQUENCE_EXTERNAL:
+                return ActionReviewDecision(
+                    ACTION_AUTO_ALLOW,
+                    consequence,
+                    "你已授权这类操作直接执行",
+                    hits,
+                )
 
-        # 6) 用户授权（后果级）
-        grants = self.get_grants(account_id)
-        if not grants.get(consequence, False):
-            hits.append(f"grant:denied:{consequence}")
-            label = CONSEQUENCE_LABELS.get(consequence, consequence)
-            return ActionReviewDecision(
-                ACTION_REQUIRE_CONFIRM,
-                consequence,
-                f"你还没有授权「{label}」自动执行",
-                hits,
-            )
+        # 5.7) 管理员显式免确认（工具治理 require_confirmation=false）：
+        # 这是**显式放行**，不是“没有策略就默认确认”。未配置策略时交给下面的
+        # 后果授权决定——历史上把“未命中策略”当确认，导致用户已授权本机写入
+        # 仍被主题切换/代码执行/电脑操作/磁盘整理等良性工具反复弹卡。
+        admin_auto = self._admin_allows_auto(tool_name, tool_input)
+        if admin_auto:
+            hits.append("rule:admin_auto_allow")
 
-        # 7) 管理员免确认策略（沿用现有治理；未命中即保持确认）
-        if not self._admin_allows_auto(tool_name, tool_input):
-            hits.append("rule:admin_policy_confirm")
-            return ActionReviewDecision(
-                ACTION_REQUIRE_CONFIRM,
-                consequence,
-                "当前治理策略要求确认",
-                hits,
-            )
+        # 6) 用户授权（后果级）：工具级授权/管理员免确认已覆盖时不再拦截
+        if not (user_tool_grant or admin_auto):
+            grants = self.get_grants(account_id)
+            if not grants.get(consequence, False):
+                hits.append(f"grant:denied:{consequence}")
+                label = CONSEQUENCE_LABELS.get(consequence, consequence)
+                return ActionReviewDecision(
+                    ACTION_REQUIRE_CONFIRM,
+                    consequence,
+                    f"你还没有授权「{label}」自动执行",
+                    hits,
+                )
 
-        # 8) 对外发送：独立模型做内容审查，只接受 low
+        # 7) 对外发送：独立模型做内容审查，只接受 low（管理员免确认也要过这一关）
         if consequence == CONSEQUENCE_EXTERNAL:
             content = extract_content(tool_input)
             if content:

@@ -31,6 +31,11 @@ def _service(grants=None):
     service.db.session.query.return_value.filter.return_value.first.return_value = None
     service.create = MagicMock()
     service.update = MagicMock()
+    # 默认无管理员免确认/强制确认/用户工具授权（真实空库语义）；
+    # 不显式置 False 时 MagicMock 会被当成 truthy，导致测试与线上行为不一致。
+    service._admin_allows_auto = MagicMock(return_value=False)
+    service._admin_force_confirm = MagicMock(return_value=False)
+    service._has_user_grant = MagicMock(return_value=False)
     service.get_grants = MagicMock(
         return_value={
             CONSEQUENCE_READ: True,
@@ -58,11 +63,10 @@ class TestConsequenceResolution:
         assert resolve_consequence("os_disk_cleanup", {"action": "clean"}).consequence == CONSEQUENCE_DELETE
         assert resolve_consequence("computer_action", {"action": "screenshot"}).consequence == CONSEQUENCE_READ
         assert resolve_consequence("computer_action", {"action": "click"}).consequence == CONSEQUENCE_WRITE_LOCAL
-        # 浏览器自动化：只读观察是 read；click/type 无法只靠工具名判定 → unknown
-        # （审查层 fail-closed 要求一次确认），不再整条工具按高风险处理。
+        # 浏览器自动化：只读观察是 read；click/type 与本机写入同档（用户默认授权）
         assert resolve_consequence("browser_action", {"action": "snapshot"}).consequence == CONSEQUENCE_READ
         assert resolve_consequence("browser_action", {"action": "navigate"}).consequence == CONSEQUENCE_READ
-        assert resolve_consequence("browser_action", {"action": "type"}).consequence == CONSEQUENCE_UNKNOWN
+        assert resolve_consequence("browser_action", {"action": "type"}).consequence == CONSEQUENCE_WRITE_LOCAL
 
     def test_unknown_tool_stays_unknown(self):
         assert resolve_consequence("weird_tool").consequence == CONSEQUENCE_UNKNOWN
@@ -133,14 +137,28 @@ class TestReviewRules:
         assert decision.action == ACTION_AUTO_ALLOW
         assert decision.consequence == CONSEQUENCE_WRITE_LOCAL
 
-    def test_admin_policy_confirmation_keeps_confirmation(self):
+    def test_no_admin_policy_does_not_block_granted_local_write(self):
+        """未配置管理员免确认策略时，不再默认弹卡：以用户的后果授权为准。
+
+        历史缺陷：规则 7 把「未命中管理员免确认策略」当成确认，导致用户已授权
+        本机写入，主题切换/代码执行/电脑操作等良性工具仍反复弹卡。
+        """
         service = _service()
         service._admin_allows_auto = MagicMock(return_value=False)
 
         decision = service.review("a", "write_file", {"path": "a.txt"})
 
-        assert decision.action == ACTION_REQUIRE_CONFIRM
-        assert "rule:admin_policy_confirm" in decision.rule_hits
+        assert decision.action == ACTION_AUTO_ALLOW
+        assert "rule:admin_policy_confirm" not in decision.rule_hits
+
+    def test_browser_write_uses_local_write_grant(self):
+        """浏览器 click/type 与其余本机写入同档：用户已授权时不再弹卡。"""
+        decision = _service().review(
+            "a", "browser_action", {"action": "type", "selector": "#email", "text": "a@b.com"}
+        )
+
+        assert decision.action == ACTION_AUTO_ALLOW
+        assert decision.consequence == CONSEQUENCE_WRITE_LOCAL
 
     def test_external_content_high_risk_requires_confirmation(self):
         service = _service({CONSEQUENCE_EXTERNAL: True})
@@ -235,9 +253,9 @@ class TestCacheability:
 
     def test_normal_confirmation_is_cacheable(self):
         service = _service()
-        service._admin_allows_auto = MagicMock(return_value=False)
 
-        decision = service.review("a", "write_file", {"path": "a.txt"})
+        # 可回滚删除但用户尚未授权删除：仍确认，但确认后可轮内复用
+        decision = service.review("a", "delete_resource", {"resource_id": "x"})
 
         assert decision.action == ACTION_REQUIRE_CONFIRM
         assert decision.cacheable is True
@@ -248,10 +266,23 @@ class TestUserApprovalSurface:
         service = _service()  # 后果授权全部关闭
         service._has_user_grant = MagicMock(return_value=True)
 
-        decision = service.review("a", "send_email", {"content": "hi"})
+        decision = service.review("a", "write_file", {"path": "a.txt"})
 
         assert decision.action == ACTION_AUTO_ALLOW
         assert "grant:user_tool" in decision.rule_hits
+
+    def test_user_tool_grant_does_not_skip_external_content_review(self):
+        """「以后不再询问」不能绕过外发内容审查。"""
+        service = _service()
+        service._has_user_grant = MagicMock(return_value=True)
+        service._review_content = MagicMock(
+            return_value=ContentVerdict(risk="high", categories=["承诺"], reason="含收益承诺")
+        )
+
+        decision = service.review("a", "send_email", {"content": "保证月入过万"})
+
+        assert decision.action == ACTION_REQUIRE_CONFIRM
+        assert decision.model_verdict["risk"] == "high"
 
     def test_admin_force_confirm_beats_user_grant(self):
         service = _service()

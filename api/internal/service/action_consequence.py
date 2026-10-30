@@ -85,13 +85,13 @@ _OPERATION_TOOLS: dict[str, tuple[tuple[str, ...], frozenset[str], str]] = {
         frozenset({"screenshot", "capture", "list_apps", "list_windows"}),
         CONSEQUENCE_WRITE_LOCAL,
     ),
-    # 浏览器自动化：打开页面/读取快照/滚动/截图是只读；click/type/press 可能提交
-    # 表单或触发对外请求，后果无法只靠工具名判定 → unknown（审查层 fail-closed
-    # 要求确认），确认卡按 medium 风险展示。
+    # 浏览器自动化：打开页面/读取快照/滚动/截图是只读；click/type/press 视为
+    # 「本机写入」级后果（用户默认已授权本机写入，不再每次弹卡；关闭该授权或
+    # 管理员强制确认时仍会确认）。真实的对外发布/资金/不可逆删除走各自工具的红线。
     "browser_action": (
         ("action", "operation", "op"),
         BROWSER_ACTION_READ_ACTIONS,
-        CONSEQUENCE_UNKNOWN,
+        CONSEQUENCE_WRITE_LOCAL,
     ),
     "os_disk_cleanup": (
         ("action", "operation", "op", "mode"),

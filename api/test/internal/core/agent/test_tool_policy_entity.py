@@ -33,9 +33,15 @@ def test_computer_action_is_image_result_tool_by_default():
     policy = ToolPolicy()
 
     assert policy.is_image_result_tool("computer_action")
-    # 截图回填不改变审批语义：computer_action 仍只属高风险、不属 hard-fail
+    # 截图回填不改变审批语义：computer_action 属 medium（可撤销 GUI 写），不属 hard-fail
     assert not policy.is_hard_fail_tool("computer_action")
-    assert policy.is_high_risk_tool("computer_action")
+    assert policy.is_medium_risk_tool("computer_action")
+    assert not policy.is_high_risk_tool("computer_action")
+    # 账号主题/资料有单槽撤销，不再进入确认链路
+    assert not policy.is_high_risk_tool("account_set_theme")
+    assert not policy.is_high_risk_tool("account_update_profile")
+    assert not policy.requires_confirmation("account_set_theme", {"theme": "barbie-dark"})
+    assert not policy.requires_confirmation("account_update_profile", {"name": "x"})
     # 原有默认成员不回归
     assert policy.is_image_result_tool("qwen_image_text_to_image")
     assert policy.is_hard_fail_tool("qwen_image_edit")

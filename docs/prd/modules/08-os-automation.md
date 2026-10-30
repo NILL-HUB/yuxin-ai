@@ -77,8 +77,10 @@ worker 必须持有持久页面：
   await 的 Playwright 动作立即以 `Target closed` 结束。审批等待中也检查令牌，避免
   用户停止后仍留下 600s pending 确认。
 - **风险分档**：`browser_action` 不再整条登记为 high；navigate/snapshot/scroll/back/
-  get_images/console/screenshot/wait 只读免确认，click/type/press 按 **medium** 风险
-  轮内确认一次；管理端在工具治理中设 `require_confirmation=true` 可强制升级为 high。
+  get_images/console/screenshot/wait 只读免确认；click/type/press 归入 **medium + 本机写入
+  后果**，用户默认已授权本机写入时由 ActionReviewService 直接放行，**不再每次弹卡**。
+  用户关闭「本机写入」自动授权、或管理员在工具治理中设 `require_confirmation=true` 时，
+  才按 medium/high 确认；真实的发布/支付/删除仍走各自工具的红线。
 - **右侧工作台**：工具结果携带 `workbench={"type":"browser_session","id":<conversation_id>,
   "device_id":...}`，前端打开 `BrowserSessionPanel`，经 `GET /space/browser-sessions/
   <conversation_id>` 轮询 worker 截图（只读，按会话归属校验）；用户可在面板里关闭浏览器。
@@ -117,9 +119,10 @@ worker 必须持有持久页面：
    - 误删 → `os_recycle_bin` `list` + `restore`。
    - 快照全存宿主机本机隐藏目录（`<safe_root>/.yujianwo_snapshots`），默认留存 7 天后 GC 清理。
 4. `os_file_task` 已移出 `ToolPolicy._DEFAULT_HIGH_RISK_TOOL_NAMES`：Agent 修改本机文件不再弹
-   高风险确认窗口（由快照+回收站自愈闭环兜底）。其余高风险工具（send_email/execute_code/
-   computer_action 等）仍走原确认链路；**browser_action 自 2026-10-30 起降为 medium**，
-   只读动作免确认、点击/填写等写动作轮内确认一次（见下方「浏览器自动化」）。
+   高风险确认窗口（由快照+回收站自愈闭环兜底）。其余工具（send_email/execute_code/
+   computer_action 等）仍进入审查链路，但**用户已授权对应后果时不再弹卡**；**browser_action
+   自 2026-10-30 起降为 medium，2026-10-31 起 click/type 按「本机写入」后果授权自动放行**
+   （用户关闭本机写入授权或管理员强制确认时仍会确认，见下方「浏览器自动化」）。
 5. **动作审计不放开**：os_file_task/os_recycle_bin/os_snapshot 的每次调用仍以
    AgentThought（AGENT_ACTION 事件，含谁/哪台设备/工具入参/结果）全程记录，
    与高风险名单解耦（名单只决定是否弹确认，不决定是否审计）。
@@ -198,7 +201,7 @@ worker 必须持有持久页面：
 | `os_recycle_bin`（删除） | 移入本机回收站 + 平台回收站同步（按 deleted_by_type 区分留存期） | 安全根 | — |
 | `os_terminal`（命令） | 删除命令硬阻断 + 写前快照（cwd + 命令引用目录）+ `changes` 清单 + `recovery_hint` 自愈信号 | 安全根内、跟随命令实际写入面 | 排除目录（node_modules 等）不回滚；目录超限降级并明示 |
 | `os_workspace_scope`（范围扩展） | 用户逐次确认（`always_confirm_tool_names`，不受轮内放行/智能审批影响）+ TTL 12h + 上限 8 个/会话 + 可撤销 | 扩展至任意目录，但每次扩展都是**用户显式批准** | 授权目录应由用户判断是否可信（确认弹窗显示目录与原因） |
-| `computer_action`（GUI） | **按入参分档确认**（`ToolPolicy.requires_confirmation`）：纯观察动作（screenshot/capture/list_apps/list_windows）免确认；会改 GUI 状态的动作轮内首次确认、批准后本轮回合内放行（`authorized_tools` 随 state 累积）；文件操作禁令（工具描述与系统提示词双层） | 整机（GUI 天然全机可达） | 模型违反禁令经 GUI 改文件时无快照兜底——由确认弹窗的人审把关，这是刻意的分档而非漏洞 |
+| `computer_action`（GUI） | **medium + 后果授权**：纯观察动作（screenshot/capture/list_apps/list_windows）免确认；会改 GUI 状态的动作进入 ActionReviewService，用户已授权「本机写入」时自动放行（关闭授权/管理员强制确认时才弹 medium 卡）；文件操作禁令（工具描述与系统提示词双层） | 整机（GUI 天然全机可达） | 模型违反禁令经 GUI 改文件时无快照兜底——由本机写入授权与确认弹窗两层把关 |
 
 **边界成立性论证**：
 1. 文件三件套的一切写/删都在安全根内且可回滚——自动化区域的治理是完备的；
@@ -351,8 +354,8 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
     着色器缓存 / 崩溃转储 / 缩略图缓存 / 最近使用痕迹命中，report_only 项正确只报告。
 
 - 2026-10-19 软件搬家与磁盘整理内化（同一逆向批次，自研独立实现）：
-  - **`os_app_mover`（软件搬家 · high；`list_drives`/`scan`/`list_moves` 只读免确认，
-    `move`/`rollback` 逐次确认）**：把装在系统盘的程序搬到其他盘释放 C 盘空间。
+  - **`os_app_mover`（软件搬家 · medium；`list_drives`/`scan`/`list_moves` 只读免确认，
+    `move`/`rollback` 进入审查，用户已授权本机写入时自动放行）**：把装在系统盘的程序搬到其他盘释放 C 盘空间。
     实现 = `robocopy /E /COPYALL` 复制 → 删除原目录 → 原路径建 **junction**（程序绝对路径
     不变，注册表/服务/快捷方式无需改写）→ 记录 manifest 可一键 `rollback` 搬回。
     fail-closed 守卫：系统区域（Windows / WindowsApps / ProgramData\\Package Cache /
@@ -362,8 +365,8 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
     一律拒绝；目标盘空间需 ≥ 体积 × 1.1，单次上限 500 GB；链接创建失败自动搬回原处。
     真机扫描（本机）：51 个候选、82 个被拒；已搬过的程序正确识别为 `junction_ok`
     （剪映/Photoshop/QQ/Trae 等），被服务引用（Docker/元宝/罗技）与反作弊/驱动项正确拒绝。
-  - **`os_disk_defrag`（磁盘整理 · high；`list_volumes`/`analyze`/`status` 只读免确认，
-    `optimize` 逐次确认）**：走 **Windows 官方 `defrag.exe`**（受支持、随系统更新、自带
+  - **`os_disk_defrag`（磁盘整理 · medium；`list_volumes`/`analyze`/`status` 只读免确认，
+    `optimize` 进入审查，用户已授权本机写入时自动放行）**：走 **Windows 官方 `defrag.exe`**（受支持、随系统更新、自带
     介质感知）：`analyze` = `defrag /A /V` 只读解析碎片率与介质类型（SSD/HDD）并给建议；
     `optimize` = `/O`（按介质自动：SSD 重修剪、HDD 整理）或显式 `/D` `/X` `/K` `/L`。
     仅允许固定本地盘；需要管理员权限（非管理员返回可操作提示而非静默失败）；

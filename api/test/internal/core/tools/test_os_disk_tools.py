@@ -137,8 +137,10 @@ def test_disk_defrag_passes_payload_and_endpoint(monkeypatch):
 def test_disk_tools_policy_observation_ops_are_free():
     policy = ToolPolicy()
 
-    assert policy.is_high_risk_tool("os_app_mover") is True
-    assert policy.is_high_risk_tool("os_disk_defrag") is True
+    assert policy.is_medium_risk_tool("os_app_mover") is True
+    assert policy.is_medium_risk_tool("os_disk_defrag") is True
+    assert policy.is_high_risk_tool("os_app_mover") is False
+    assert policy.is_high_risk_tool("os_disk_defrag") is False
 
     # 只读观察动作免确认
     assert policy.requires_confirmation("os_app_mover", {"op": "scan"}) is False

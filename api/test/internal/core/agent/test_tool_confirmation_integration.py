@@ -85,7 +85,8 @@ class TestToolConfirmationIntegration:
         assert policy.is_high_risk_tool("run_os_task") is False
         # 其余高风险工具不受影响
         assert policy.is_high_risk_tool("send_email") is True
-        assert policy.is_high_risk_tool("execute_code") is True
+        assert policy.is_medium_risk_tool("execute_code") is True
+        assert policy.is_high_risk_tool("execute_code") is False
 
     def test_wait_for_confirmation_returns_redirect_when_correction_sent(self, monkeypatch):
         account_id = uuid4()
@@ -308,13 +309,20 @@ class TestToolConfirmationIntegration:
         assert policy.is_high_risk_tool("delete_resource") is True
         assert policy.is_high_risk_tool("modify_billing") is True
         assert policy.is_high_risk_tool("transfer_funds") is True
-        assert policy.is_high_risk_tool("execute_code") is True
+        # 沙箱代码/GUI/可回滚搬家/非破坏性整理降为 medium：仍需进入审查，
+        # 但用户已授权本机写入时由 ActionReviewService 自动放行，不弹卡。
+        assert policy.is_medium_risk_tool("execute_code") is True
+        assert policy.is_high_risk_tool("execute_code") is False
         # browser_action 已降为 medium：只读动作免确认，写动作按入参分档确认
         assert policy.is_high_risk_tool("browser_action") is False
         assert policy.is_medium_risk_tool("browser_action") is True
         assert policy.requires_confirmation("browser_action", {"action": "snapshot"}) is False
         assert policy.requires_confirmation("browser_action", {"action": "type"}) is True
-        assert policy.is_high_risk_tool("computer_action") is True
+        assert policy.is_medium_risk_tool("computer_action") is True
+        assert policy.is_high_risk_tool("computer_action") is False
+        # 账号主题/资料有撤销，不再确认
+        assert policy.is_high_risk_tool("account_set_theme") is False
+        assert policy.requires_confirmation("account_set_theme", {"theme": "barbie-dark"}) is False
         assert policy.is_high_risk_tool("safe_tool") is False
         assert policy.is_high_risk_tool("") is False
 

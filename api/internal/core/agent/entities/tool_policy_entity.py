@@ -24,35 +24,33 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "delete_resource",
     "modify_billing",
     "transfer_funds",
-    "execute_code",
-    "computer_action",
     # 会话工作区授权申请：安全根之外的目录必须经用户显式批准
     "os_workspace_scope",
     # 本机系统写操作：终止进程 / 注册表写入与删除（不可恢复）
     "os_system_control",
     # 本机磁盘清理：clean 为永久删除（scan/list 只读观察，见 requires_confirmation 豁免）
     "os_disk_cleanup",
-    # 本机软件搬家：move/rollback 会搬移程序目录并改链接（scan/list 只读观察豁免）
-    "os_app_mover",
-    # 本机磁盘整理：optimize 全盘重排（analyze/status 只读观察豁免）
-    "os_disk_defrag",
     # 对外发布（内容会公开到平台、账号风险由用户承担）：高风险
     "platform_publish",
     # 平台回收站彻底删除：不可恢复且立即释放云端容量（每次调用都必须确认）
     "purge_recycle_bin_item",
-    # 账号设置：改主题/昵称/头像/邮箱/密码（写账号，需用户确认）
-    "account_set_theme",
-    "account_update_profile",
+    # 账号凭据变更：改邮箱/密码不可回滚，必须每次确认
     "account_change_email",
     "account_change_password",
 )
 
-# 中风险工具：只对「会改变页面/提交数据」的动作要求一次轮内确认；
-# 打开页面、读取快照、滚动、截图等只读观察不需要打断用户。
-# 历史（2026-10-30 用户实测）：browser_action 被登记为高风险，用户查余额这种
-# 日常任务也要看一张「高风险」确认卡，且卡片确认后不消失。浏览器自动化的真实
-# 风险取决于动作而不是工具名，故从 high 降为 medium，并按 action 入参分档。
-_DEFAULT_MEDIUM_RISK_TOOL_NAMES = ("browser_action",)
+# 中风险工具：按入参分档确认，且由 ActionReviewService 按「后果授权」决定是否
+# 真正打断用户。默认用户已授权本机写入，因此这些工具通常直接执行；仅当用户关闭
+# 本机写入授权、或管理员强制确认时才弹 medium 确认卡。
+# 2026-10-31 从 high 降为 medium：隔离沙箱代码、GUI 操作、可回滚软件搬家、
+# 非破坏性磁盘整理——它们的共同点是可撤销/被隔离，不应每次按不可逆操作拦。
+_DEFAULT_MEDIUM_RISK_TOOL_NAMES = (
+    "browser_action",
+    "computer_action",
+    "execute_code",
+    "os_app_mover",
+    "os_disk_defrag",
+)
 
 # browser_action 的只读动作：与 action_consequence 的 read 档保持一致。
 BROWSER_ACTION_READ_ACTIONS: frozenset[str] = frozenset(
@@ -168,33 +166,36 @@ class ToolPolicy(BaseModel):
         """本次工具调用是否需要用户确认（比 is_high_risk_tool 更细：按入参分档）。
 
         分档：
-        - 高风险工具：默认确认；computer_action 的纯观察动作与磁盘类 list/scan
+        - 高风险工具：进入确认链路；computer_action 的纯观察动作与磁盘类 list/scan
           只读动作免确认（零写入、零焦点影响）。
-        - 中风险工具：browser_action 只在 click/type/press 等会改变页面或提交数据的
-          动作上要求一次轮内确认；navigate/snapshot/scroll/back/get_images/console/
-          screenshot/wait 为只读观察，不打断用户。
+        - 中风险工具：进入确认链路（例如 browser_action 的写动作、GUI 操作、沙箱
+          代码、可回滚搬家/非破坏性整理）；最终是否真正弹卡由 ActionReviewService
+          按后果授权决定，用户已授权本机写入时通常直接执行。
         - 其余工具：不进入确认链路。
         """
         normalized = self._normalize_tool_name(tool_name)
-        if self.is_high_risk_tool(normalized):
-            if normalized == "computer_action":
-                actions = (tool_input or {}).get("actions") or []
-                if actions and all(
-                    isinstance(action, dict)
-                    and str(action.get("action") or "").strip().lower()
-                    in _COMPUTER_OBSERVATION_ACTIONS
-                    for action in actions
-                ):
-                    return False
-            observation_ops = _DISK_TOOL_OBSERVATION_OPS.get(normalized)
-            if observation_ops is not None:
-                op = str((tool_input or {}).get("op") or "").strip().lower()
-                if op in observation_ops:
-                    return False
-            return True
-        if self.is_medium_risk_tool(normalized):
-            if normalized == "browser_action":
-                action = str((tool_input or {}).get("action") or "").strip().lower()
-                return action not in BROWSER_ACTION_READ_ACTIONS
-            return True
-        return False
+        if not (self.is_high_risk_tool(normalized) or self.is_medium_risk_tool(normalized)):
+            return False
+
+        # 纯观察动作（截图/元素树/列表/磁盘 scan/list）零写入、零焦点影响：
+        # 高/中风险工具都免确认，避免 GUI/磁盘任务每一步观察都被打断。
+        if normalized == "computer_action":
+            actions = (tool_input or {}).get("actions") or []
+            if actions and all(
+                isinstance(action, dict)
+                and str(action.get("action") or "").strip().lower()
+                in _COMPUTER_OBSERVATION_ACTIONS
+                for action in actions
+            ):
+                return False
+        observation_ops = _DISK_TOOL_OBSERVATION_OPS.get(normalized)
+        if observation_ops is not None:
+            op = str((tool_input or {}).get("op") or "").strip().lower()
+            if op in observation_ops:
+                return False
+
+        # browser_action 的只读动作（打开/读取/滚动/截图）不改变页面数据
+        if normalized == "browser_action":
+            action = str((tool_input or {}).get("action") or "").strip().lower()
+            return action not in BROWSER_ACTION_READ_ACTIONS
+        return True
