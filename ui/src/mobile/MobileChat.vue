@@ -20,6 +20,16 @@
       </button>
     </header>
 
+    <div class="m-chat__meta">
+      <span class="m-chat__place">
+        <icon-computer v-if="deviceId" />
+        <icon-message v-else />
+        {{ placeLabel }}
+      </span>
+      <span v-if="deviceId && !deviceOnline" class="m-chat__offline">{{ t('mobile.devices.offline') }}</span>
+      <span v-if="chatLoading" class="m-chat__running">{{ t('mobile.chat.statusRunning') }}</span>
+    </div>
+
     <div ref="streamEl" class="m-chat__stream">
       <p v-if="historyLoading" class="m-chat__state">{{ t('mobile.common.loading') }}</p>
 
@@ -52,7 +62,10 @@
           :feedback="item.feedback || null"
           agent_thought_variant="inline"
           :agent_thought_default_visible="false"
+          :artifact-preview="openArtifactPreview"
+          progress-drawer-width="100vw"
           message_class=""
+          @select-suggested-question="onSuggestedQuestion"
         />
       </div>
 
@@ -69,13 +82,30 @@
         :placeholder="t('mobile.chat.placeholder')"
         :streaming="chatLoading"
         :show-clear-button="false"
+        :image-urls="imageUrls"
+        :show-image-previews="true"
+        :upload-loading="uploadFileLoading"
+        :upload-disabled="!canImageInput"
+        :upload-disabled-title="t('chat.composer.uploadDisabled')"
+        :audio-to-text-loading="audioToTextLoading"
+        :is-recording="isRecording"
         size="default"
         @submit="send"
         @stop="stop"
+        @upload="triggerFileInput"
+        @file-change="onFileChange"
+        @remove-image="removeImage"
+        @start-record="startRecord"
+        @stop-record="stopRecord"
       />
+      <input ref="fileInput" type="file" accept="image/*" class="m-hidden" @change="onFileChange" />
     </div>
 
     <MobilePlacePicker v-model:visible="pickerVisible" @select="onPickPlace" />
+    <MobileArtifactPreview
+      v-model:visible="artifactPreviewVisible"
+      :artifact="artifactPreview"
+    />
   </div>
 </template>
 
@@ -87,21 +117,32 @@
  * 历史加载与流式处理全部复用共享实现（useGetConversationMessagesWithPage /
  * applyChatStreamEvent / useStopAssistantAgentChat），与桌面 HomeView 同源。
  *
- * `?device_id=` 仅用于**新建会话**（从「我的 → 会话」的设备板块进入时绑定位置，
- * 云端传空串=解绑）；已存在的会话不改动其绑定（后端缺省语义）。
+ * `?device_id=` 既用于**新建会话**绑定位置，也用于打开已有会话时保持/展示其执行位置；
+ * 缺失表示不改动已有绑定，空串=解绑（后端缺省语义）。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { Message } from '@arco-design/web-vue'
+import AudioRecorder from 'js-audio-recorder'
 import { useAccountStore } from '@/shared/stores/account'
 import { QueueEvent } from '@/shared/config'
 import { ASSISTANT_APP } from '@/shared/config/brand'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
-import { useAssistantAgentChat, useStopAssistantAgentChat } from '@/shared/hooks/use-assistant-agent'
+import {
+  useAssistantAgentChat,
+  useGetAssistantAgentCapabilities,
+  useStopAssistantAgentChat,
+} from '@/shared/hooks/use-assistant-agent'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
+import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
+import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
+import { uploadImage } from '@/shared/services/upload-file'
 import { getConversationName } from '@/shared/services/conversation'
+import { listDesktopDevices } from '@/shared/services/desktop-device'
+import MobileArtifactPreview, { type MobileArtifact } from './MobileArtifactPreview.vue'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 import {
   applyChatStreamEvent,
@@ -124,6 +165,48 @@ const streamEl = ref<HTMLElement | null>(null)
 const conversationId = ref('')
 const taskId = ref('')
 const chatTitle = ref('')
+// 图片附件：与桌面 HomeView 共用 useChatImageUpload / uploadImage
+const imageUrls = ref<string[]>([])
+const uploadFileLoading = ref(false)
+const fileInput = ref<HTMLInputElement | null>(null)
+const { triggerFileInput, handleFileChange } = useChatImageUpload({
+  imageUrls,
+  uploadFileLoading,
+  fileInput,
+  uploadImage,
+  onError: (message) => Message.error(message),
+  onSuccess: (message) => Message.success(message),
+})
+// 语音输入：录音库与桌面端一致（WAV → /audio/audio-to-text）
+const { loading: audioToTextLoading, text: audioText, handleAudioToText } = useAudioToText()
+const isRecording = ref(false)
+type RecorderLike = {
+  start: () => Promise<unknown>
+  stop: () => Promise<unknown> | void
+  getWAVBlob: () => Blob
+}
+let recorder: RecorderLike | null = null
+
+// 执行位置：仅作为展示（真正的绑定由请求参数 device_id 决定）
+const deviceId = computed(() => String(route.query.device_id || '').trim())
+const deviceName = ref('')
+const deviceOnline = ref(true)
+const placeLabel = computed(() =>
+  deviceId.value
+    ? t('mobile.chat.placeDevice', {
+        name: deviceName.value || t('mobile.place.unknownDevice'),
+      })
+    : t('mobile.chat.placeCloud'),
+)
+
+// 图片输入能力：模型不支持时禁用上传，避免上传后才在服务端报错
+const { capabilities, loadAssistantAgentCapabilities } = useGetAssistantAgentCapabilities()
+const canImageInput = computed(() => capabilities.value?.image_input?.enabled === true)
+
+// 产物预览：移动端不挂桌面工作台，改用本页弹窗（否则 AiMessage 的「预览」是空转）
+const artifactPreview = ref<MobileArtifact | null>(null)
+const artifactPreviewVisible = ref(false)
+
 // 当前轮次的 SSE 中止器：用户点停止时同时中止请求（后端随即取消本轮令牌）
 let activeStreamAbortController: AbortController | null = null
 
@@ -181,6 +264,7 @@ const openSession = async () => {
   const param = String(route.params.id || '').trim()
   messages.value = []
   taskId.value = ''
+  imageUrls.value = []
   if (!param || param === 'new') {
     conversationId.value = ''
     chatTitle.value = ''
@@ -195,13 +279,14 @@ const openSession = async () => {
 /** 发送（流式处理与桌面同源：applyChatStreamEvent）。 */
 const send = async () => {
   const text = query.value.trim()
-  if (!text || chatLoading.value) return
+  if ((!text && imageUrls.value.length === 0) || chatLoading.value) return
+  const sendingImages = [...imageUrls.value]
 
   const streaming = {
     id: '',
     conversation_id: conversationId.value,
     query: text,
-    image_urls: [] as string[],
+    image_urls: sendingImages,
     answer: '',
     answer_parts: [] as unknown[],
     artifacts: [] as unknown[],
@@ -214,6 +299,7 @@ const send = async () => {
 
   messages.value = [streaming as never, ...(messages.value as never[])]
   query.value = ''
+  imageUrls.value = []
   taskId.value = ''
   await scrollToBottom()
 
@@ -231,7 +317,7 @@ const send = async () => {
   try {
     await handleAssistantAgentChat(
       text,
-      [],
+      sendingImages,
       conversationId.value,
       (eventResponse) => {
         const result = applyChatStreamEvent(
@@ -300,8 +386,130 @@ const onPickPlace = (payload: { type: 'cloud' | 'device'; deviceId: string }) =>
   })
 }
 
-onMounted(openSession)
+/* ---------------- 附件 / 语音 / 产物预览 ---------------- */
+
+const onFileChange = (event: Event) => {
+  void handleFileChange(event)
+}
+
+const removeImage = (index: number) => {
+  imageUrls.value.splice(index, 1)
+}
+
+const startRecord = async () => {
+  if (isRecording.value) return
+  // 录音即打断当前回答：与桌面 HomeView 的 barge-in 语义一致
+  if (chatLoading.value) {
+    await stop()
+    await waitForRef(chatLoading)
+  }
+  recorder = new AudioRecorder() as unknown as RecorderLike
+  try {
+    isRecording.value = true
+    await recorder.start()
+    Message.success(t('mobile.chat.recordingStarted'))
+  } catch {
+    isRecording.value = false
+    recorder = null
+    Message.error(t('mobile.chat.recordingFailed'))
+  }
+}
+
+const stopRecord = async () => {
+  if (!recorder) return
+  try {
+    await recorder.stop()
+    const blob = recorder.getWAVBlob()
+    await handleAudioToText(blob)
+    query.value = audioText.value
+  } catch {
+    Message.error(t('mobile.chat.recordingFailed'))
+  } finally {
+    isRecording.value = false
+    recorder = null
+  }
+}
+
+const openArtifactPreview = (part: {
+  name?: string
+  url?: string
+  extension?: string
+}) => {
+  const url = String(part.url || '').trim()
+  // 与 AiMessage 同一安全边界：只接受 http(s) 或站内路径
+  if (!/^https?:\/\//i.test(url) && !url.startsWith('/')) return
+  artifactPreview.value = {
+    name: String(part.name || ''),
+    url,
+    extension: String(part.extension || ''),
+  }
+  artifactPreviewVisible.value = true
+}
+
+const onSuggestedQuestion = (text: string) => {
+  const next = String(text || '').trim()
+  if (!next) return
+  query.value = next
+  void send()
+}
+
+/* ---------------- 执行位置与能力 ---------------- */
+
+const loadDevice = async () => {
+  if (!deviceId.value) {
+    deviceName.value = ''
+    deviceOnline.value = true
+    return
+  }
+  try {
+    const resp = await listDesktopDevices()
+    const target = (resp.data || []).find((device) => device.device_id === deviceId.value)
+    deviceName.value = target?.name || ''
+    deviceOnline.value = target?.status === 'online'
+  } catch {
+    deviceName.value = ''
+    deviceOnline.value = true
+  }
+}
+
+const loadCapabilities = async () => {
+  try {
+    await loadAssistantAgentCapabilities()
+  } catch {
+    // 能力读取失败时保守禁用图片上传，避免上传后才失败
+  }
+}
+
+/**
+ * 回到前台时补齐历史：iOS/Android 都可能挂起页面导致 SSE 断开，后端会把
+ * 已生成内容落库；这里重拉一次，避免用户只看到半截气泡。
+ */
+const onVisibilityChange = () => {
+  if (document.visibilityState !== 'visible' || chatLoading.value) return
+  if (conversationId.value) {
+    void loadConversationMessagesWithPage(conversationId.value, true)
+  }
+}
+
+onMounted(() => {
+  void loadCapabilities()
+  void loadDevice()
+  void openSession()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
 watch(() => route.params.id, openSession)
+watch(deviceId, loadDevice)
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (recorder) {
+    try {
+      void recorder.stop()
+    } catch {
+      /* 卸载时停止录音失败不阻断页面销毁 */
+    }
+    recorder = null
+  }
+})
 </script>
 
 <style scoped>
@@ -345,6 +553,40 @@ watch(() => route.params.id, openSession)
   flex: 0 0 auto;
 }
 .m-iconbtn:hover { background: var(--aicss-surface-2); }
+
+.m-chat__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 4px;
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--aicss-muted);
+}
+.m-chat__place {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-chat__running {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent-text);
+}
+.m-chat__offline {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--aicss-warning-soft);
+  color: var(--aicss-warning);
+}
+.m-hidden { display: none; }
 
 .m-chat__stream {
   flex: 1;

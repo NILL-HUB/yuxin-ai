@@ -34,8 +34,10 @@ const props = withDefaults(
     conversationId?: string
     /** 管理端调试面：工具卡展开显示参数/原始结果 */
     technical?: boolean
+    /** 任务详情抽屉宽度（移动端传 100vw，桌面保持 560） */
+    drawerWidth?: number | string
   }>(),
-  { technical: false, conversationId: '' },
+  { technical: false, conversationId: '', drawerWidth: 560 },
 )
 
 /** 磁盘卡按钮 → 一条对话指令（由上层转成用户消息发回给小钰）。 */
@@ -270,7 +272,7 @@ onUnmounted(() => {
 
     <a-drawer
       v-model:visible="taskDrawerOpen"
-      :width="560"
+      :width="drawerWidth"
       :footer="false"
       :title="t('chat.progress.tasks.title')"
       unmount-on-close

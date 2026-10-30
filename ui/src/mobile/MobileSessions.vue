@@ -39,6 +39,28 @@
     <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
 
     <template v-else>
+      <!-- 定时任务：新版会话结构按任务聚合，不再混在 recent 里逐条出现 -->
+      <section v-if="scheduleGroups.length && !scopedPlace" class="m-group">
+        <h2 class="m-group__title">{{ t('mobile.schedules.title') }}</h2>
+        <button
+          v-for="group in scheduleGroups"
+          :key="group.schedule_task_id"
+          type="button"
+          class="m-card m-card--schedule"
+          @click="openScheduleGroup(group)"
+        >
+          <span class="m-card__main">
+            <span class="m-card__title">{{ group.task_name }}</span>
+            <span class="m-card__meta">
+              {{ t('mobile.schedules.runCount', { count: group.run_count }) }}
+              <template v-if="group.last_run_at"> · {{ t('mobile.schedules.latest', { time: relativeTime(group.last_run_at) }) }}</template>
+            </span>
+          </span>
+          <span v-if="!group.enabled" class="m-badge m-badge--muted">{{ t('mobile.schedules.disabled') }}</span>
+          <icon-right v-else class="m-card__chev" />
+        </button>
+      </section>
+
       <!-- 时间分区：今天 / 昨天 / 本周 / 更早（组内按所选字段倒序） -->
       <section v-for="group in groups" :key="group.key" class="m-group">
         <h2 class="m-group__title">{{ group.label }}</h2>
@@ -64,7 +86,7 @@
         </button>
       </section>
 
-      <div v-if="!groups.length" class="m-empty">
+      <div v-if="!groups.length && !scheduleGroups.length" class="m-empty">
         <icon-message class="m-empty__icon" />
         <p class="m-empty__title">
           {{ scopedPlace ? t('mobile.sessions.empty') : t('mobile.sessions.emptyAll') }}
@@ -75,6 +97,11 @@
     </template>
 
     <MobilePlacePicker v-model:visible="pickerVisible" @select="onPickPlace" />
+    <MobileScheduleGroupSheet
+      v-model:visible="scheduleSheetVisible"
+      :group="activeScheduleGroup"
+      @open="openScheduleRun"
+    />
   </div>
 </template>
 
@@ -93,10 +120,15 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getConversationPlacements, getRecentConversations } from '@/shared/services/conversation'
-import type { RecentConversation } from '@/shared/models/conversation'
+import {
+  getConversationPlacements,
+  getRecentConversations,
+  getScheduleGroups,
+} from '@/shared/services/conversation'
+import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 import MobilePlacePicker from './MobilePlacePicker.vue'
+import MobileScheduleGroupSheet from './MobileScheduleGroupSheet.vue'
 
 type SessionItem = RecentConversation & { is_running?: boolean }
 
@@ -108,6 +140,9 @@ const openDrawer = context?.openDrawer
 const { nav } = useMobileShell()
 
 const items = ref<SessionItem[]>([])
+const scheduleGroups = ref<ScheduleGroup[]>([])
+const scheduleSheetVisible = ref(false)
+const activeScheduleGroup = ref<ScheduleGroup | null>(null)
 const loading = ref(false)
 const deviceNames = ref<Record<string, string>>({})
 /** 排序字段：默认按更新时间（与 ZCode 手机端默认一致） */
@@ -183,17 +218,35 @@ const load = async () => {
     } catch {
       deviceNames.value = {}
     }
-    const resp = await getRecentConversations(50, scopedPlace.value || undefined)
-    items.value = (resp.data || []) as SessionItem[]
+    const [recentResp, scheduleResp] = await Promise.all([
+      getRecentConversations(50, scopedPlace.value || undefined),
+      scopedPlace.value ? Promise.resolve({ data: [] }) : getScheduleGroups(20).catch(() => ({ data: [] })),
+    ])
+    items.value = (recentResp.data || []) as SessionItem[]
+    scheduleGroups.value = (scheduleResp.data || []) as ScheduleGroup[]
   } catch {
     items.value = []
+    scheduleGroups.value = []
   } finally {
     loading.value = false
   }
 }
 
 const openConversation = (item: SessionItem) => {
-  void router.push({ path: `/m/session/${item.id}` })
+  // 带上执行位置：会话页据此展示「在 XX 上执行」，也让后续请求保持绑定
+  void router.push({
+    path: `/m/session/${item.id}`,
+    query: item.desktop_device_id ? { device_id: item.desktop_device_id } : {},
+  })
+}
+
+const openScheduleGroup = (group: ScheduleGroup) => {
+  activeScheduleGroup.value = group
+  scheduleSheetVisible.value = true
+}
+
+const openScheduleRun = (conversationId: string) => {
+  void router.push({ path: `/m/session/${conversationId}` })
 }
 
 const pickerVisible = ref(false)
@@ -342,6 +395,12 @@ watch(() => route.query.place, load)
   background: #22c55e;
 }
 .m-badge__icon { font-size: 12px; }
+.m-badge--muted {
+  color: var(--aicss-muted);
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface-2);
+}
+.m-card__chev { color: var(--aicss-subtle); flex: 0 0 auto; align-self: center; }
 .m-badge__spinner {
   width: 10px;
   height: 10px;

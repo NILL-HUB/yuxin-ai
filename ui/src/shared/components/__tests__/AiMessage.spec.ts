@@ -349,6 +349,27 @@ describe('AiMessage.vue', () => {
     workbenchState.stack = []
   })
 
+  it('hands artifact preview to the caller when an override is provided', async () => {
+    const onPreview = vi.fn()
+    const wrapper = mountAiMessage({
+      answer: '已生成附件',
+      answer_parts: [
+        { type: 'artifact', url: 'https://example.com/plan.docx', name: 'plan.docx', extension: 'docx' },
+      ],
+      artifact_preview: onPreview,
+    })
+
+    await wrapper.get('button.message-artifact-card__link').trigger('click')
+
+    expect(onPreview).toHaveBeenCalledWith({
+      name: 'plan.docx',
+      url: 'https://example.com/plan.docx',
+      extension: 'docx',
+    })
+    // 移动端接管后不再打开桌面工作台
+    expect(workbenchState.open).toBe(false)
+  })
+
   it('does not render unsafe artifact urls as clickable links', async () => {
     const wrapper = mountAiMessage({
       answer: '已生成附件',

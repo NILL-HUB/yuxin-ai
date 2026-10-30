@@ -618,7 +618,7 @@ import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import {
   useProactiveFeedWebSocket,
   type ProactiveFeedNotification,
-} from '@/user/hooks/use-proactive-feed-websocket'
+} from '@/shared/hooks/use-proactive-feed-websocket'
 import {
   getActionGrants,
   getCurrentUndo,
@@ -631,7 +631,8 @@ import {
   type ToolGrant,
   type UndoEntry,
 } from '@/user/services/action-grants'
-import { useProactiveUnread } from '@/user/hooks/use-proactive-unread'
+import { useProactiveUnread } from '@/shared/hooks/use-proactive-unread'
+import { proactiveKindI18nKey } from '@/shared/views/proactive-feed-display'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -1035,20 +1036,7 @@ const toolLabel = (name: string) => {
 }
 
 const kindLabel = (kind: string) => {
-  const key = {
-    schedule_result: 'scheduleResult',
-    task_failed: 'taskFailed',
-    insight: 'insight',
-    system: 'system',
-    goal_stalled: 'goalStalled',
-    quota_low: 'quotaLow',
-    device_offline: 'deviceOffline',
-    membership_expiring: 'membershipExpiring',
-    storage_quota: 'storageQuota',
-    storage_recycle_auto_purge: 'storageRecycleAutoPurge',
-    document_failed: 'documentFailed',
-    proactivity: 'proactivity',
-  }[kind]
+  const key = proactiveKindI18nKey(kind)
   return key ? t(`approvals.proactiveFeed.kinds.${key}`) : kind
 }
 

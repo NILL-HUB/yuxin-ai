@@ -178,10 +178,12 @@ const router = createRouter({
           component: () => import('@/mobile/MobileChat.vue'),
         },
         {
-          path: 'notifications',
-          name: 'mobile-notifications',
-          component: () => import('@/mobile/MobileNotifications.vue'),
+          path: 'approvals',
+          name: 'mobile-approvals',
+          component: () => import('@/mobile/MobileApprovals.vue'),
         },
+        // 旧书签兜底：通知入口已并入审批（待处理 + 小钰动态）
+        { path: 'notifications', redirect: '/m/approvals' },
         {
           path: 'devices',
           name: 'mobile-devices',

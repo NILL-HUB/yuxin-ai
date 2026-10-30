@@ -25,11 +25,19 @@ import PrivacyPinDialog from '@/shared/components/PrivacyPinDialog.vue'
 import FeedbackRatingCard from '@/shared/components/FeedbackRatingCard.vue'
 import { openWorkbench } from '@/shared/views/workbench'
 
-/** 产物卡片「预览」：打开右侧工作台「文件」作业面（统一预览组件，按扩展名分派） */
+/** 产物卡片「预览」：优先交给调用方的预览器（移动端弹窗）；缺省打开桌面工作台。 */
 const openArtifactPreview = (part: { name?: string; url?: string; extension?: string }) => {
   // 产物地址同样走安全白名单：非 http(s)/站内路径不交给预览器
   const url = toSafeResourceHref(part.url)
   if (!url) return
+  if (props.artifact_preview) {
+    props.artifact_preview({
+      name: String(part.name || ''),
+      url,
+      extension: String(part.extension || ''),
+    })
+    return
+  }
   openWorkbench({
     type: 'file',
     url,
@@ -110,6 +118,20 @@ const props = defineProps({
   // 用户面默认隐藏技术细节（CoT / 英文工具名 / 工具参数 / 原始结果）：用户只看任务进度叙述。
   // 管理端调试面（如 PreviewDebugChat 的 adminMode）显式传 true。
   show_technical_details: { type: Boolean, default: false, required: false },
+  // 产物预览接管：移动端传自己的弹窗预览；不传保持桌面工作台行为
+  artifact_preview: {
+    type: Function as PropType<
+      (part: { name: string; url: string; extension: string }) => void
+    >,
+    default: undefined,
+    required: false,
+  },
+  // 任务详情抽屉宽度：移动端传 100vw，桌面缺省 560
+  progress_drawer_width: {
+    type: [Number, String] as PropType<number | string>,
+    default: 560,
+    required: false,
+  },
 })
 const emits = defineEmits(['selectSuggestedQuestion'])
 const { t } = useI18n()
@@ -425,6 +447,7 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
           :thoughts="taskProgressThoughts"
           :conversation-id="props.conversation_id"
           :technical="props.show_technical_details"
+          :drawer-width="props.progress_drawer_width"
           @send="(text: string) => emits('selectSuggestedQuestion', text)"
         />
         <!-- AI消息（仅在无思考框且无答案时显示加载动画，避免与思考框重复） -->

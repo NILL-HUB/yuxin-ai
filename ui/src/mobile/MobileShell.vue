@@ -13,7 +13,16 @@
         class="m-tabbar__item"
         :class="{ 'is-on': isActive(item.to) }"
       >
-        <component :is="item.icon" class="m-tabbar__icon" />
+        <span class="m-tabbar__iconwrap">
+          <component :is="item.icon" class="m-tabbar__icon" />
+          <span
+            v-if="item.key === 'approvals' && badgeCount > 0"
+            class="m-navbadge"
+            :aria-label="t('mobile.approvals.badgeLabel', { count: badgeCount })"
+          >
+            {{ badgeCount > 99 ? '99+' : badgeCount }}
+          </span>
+        </span>
         <span>{{ t(item.label) }}</span>
       </RouterLink>
     </nav>
@@ -42,7 +51,14 @@
             @click="drawerOpen = false"
           >
             <component :is="item.icon" class="m-drawer__icon" />
-            <span>{{ t(item.label) }}</span>
+            <span class="m-drawer__label">{{ t(item.label) }}</span>
+            <span
+              v-if="item.key === 'approvals' && badgeCount > 0"
+              class="m-navbadge m-navbadge--drawer"
+              :aria-label="t('mobile.approvals.badgeLabel', { count: badgeCount })"
+            >
+              {{ badgeCount > 99 ? '99+' : badgeCount }}
+            </span>
           </RouterLink>
         </aside>
       </div>
@@ -54,23 +70,25 @@
 /**
  * 移动端布局壳：两种导航形态共用一个内容区。
  *
- * - `tabs`：底部常驻标签（对话 / 通知 / 设备 / 我的）；
+ * - `tabs`：底部常驻标签（对话 / 审批 / 设备 / 我的）；
  * - `drawer`：无底栏，子页面顶栏左侧的 ☰ 调用 `useMobileShellContext().openDrawer()`
  *   唤起本壳的抽屉。形态由新手引导首选、可在「我的 → 主题与外观」修改。
  *
  * 业务逻辑（services / models / i18n / 组件基座）与桌面端完全共用。
  */
-import { computed, onMounted, provide, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAccountStore } from '@/shared/stores/account'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
+import { useMobileApprovalsLive } from './use-mobile-approvals-live'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const accountStore = useAccountStore()
 const { nav, onboarded } = useMobileShell()
+const { badgeCount, start: startApprovalsLive, stop: stopApprovalsLive } = useMobileApprovalsLive()
 
 const drawerOpen = ref(false)
 
@@ -78,7 +96,7 @@ provide(MOBILE_SHELL_CONTEXT, { openDrawer: () => (drawerOpen.value = true) })
 
 const navItems = [
   { key: 'chat', label: 'mobile.shell.sessions', to: '/m/chat', icon: 'icon-message' },
-  { key: 'notifications', label: 'mobile.shell.notifications', to: '/m/notifications', icon: 'icon-notification' },
+  { key: 'approvals', label: 'mobile.shell.approvals', to: '/m/approvals', icon: 'icon-check-circle' },
   { key: 'devices', label: 'mobile.shell.devices', to: '/m/devices', icon: 'icon-computer' },
   { key: 'mine', label: 'mobile.shell.mine', to: '/m/mine', icon: 'icon-user' },
 ] as const
@@ -92,10 +110,15 @@ const isActive = (to: string) =>
 const accountInitial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
 
 onMounted(() => {
+  startApprovalsLive()
   // 首次进入且未完成引导 → 引导页（引导完成后再回会话列表）
   if (!onboarded.value) {
     void router.replace({ path: '/m/onboarding' })
   }
+})
+
+onUnmounted(() => {
+  stopApprovalsLive()
 })
 
 // 页面切换时收起残留抽屉（drawer 形态）
@@ -147,6 +170,33 @@ watch(
 .m-tabbar__icon {
   font-size: 18px;
 }
+.m-tabbar__iconwrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.m-navbadge {
+  position: absolute;
+  top: -5px;
+  left: 11px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--aicss-accent);
+  color: #fff;
+  font-size: 9.5px;
+  line-height: 15px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--aicss-surface);
+}
+.m-navbadge--drawer {
+  position: static;
+  margin-left: auto;
+  box-shadow: none;
+}
+.m-drawer__label { flex: 1; min-width: 0; }
 
 /* ---------- 抽屉 ---------- */
 .m-drawer {
