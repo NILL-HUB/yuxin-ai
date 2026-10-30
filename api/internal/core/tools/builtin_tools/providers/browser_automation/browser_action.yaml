@@ -1,6 +1,6 @@
 name: browser_action
 label: 浏览器自动化
-description: 在受控浏览器中打开网页、读取页面、点击元素、填写表单、滚动或返回；默认关闭，需配置 browser worker 且按高风险审批。
+description: 在受控浏览器中打开网页、读取页面与可交互元素、点击、填写表单、滚动、返回或截图；同一会话复用同一页面。默认关闭，需配置 browser worker；打开/读取/截图免确认，点击/填写等写操作按 medium 风险确认一次。
 params: []
 task_keywords:
   - 打开网页

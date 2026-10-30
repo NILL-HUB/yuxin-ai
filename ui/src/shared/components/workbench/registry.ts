@@ -39,4 +39,9 @@ export const WORKBENCH_PANELS: Record<string, WorkbenchPanelDef> = {
     titleKey: 'workbench.panels.imageEdit',
     component: () => import('./panels/ImageEditPanel.vue'),
   },
+  // 浏览器自动化实时画面：工具声明 browser_session 时打开（只读，按会话隔离）
+  browser_session: {
+    titleKey: 'workbench.panels.browserSession',
+    component: () => import('./panels/BrowserSessionPanel.vue'),
+  },
 }

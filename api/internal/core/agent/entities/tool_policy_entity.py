@@ -25,7 +25,6 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "modify_billing",
     "transfer_funds",
     "execute_code",
-    "browser_action",
     "computer_action",
     # 会话工作区授权申请：安全根之外的目录必须经用户显式批准
     "os_workspace_scope",
@@ -46,6 +45,18 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     "account_update_profile",
     "account_change_email",
     "account_change_password",
+)
+
+# 中风险工具：只对「会改变页面/提交数据」的动作要求一次轮内确认；
+# 打开页面、读取快照、滚动、截图等只读观察不需要打断用户。
+# 历史（2026-10-30 用户实测）：browser_action 被登记为高风险，用户查余额这种
+# 日常任务也要看一张「高风险」确认卡，且卡片确认后不消失。浏览器自动化的真实
+# 风险取决于动作而不是工具名，故从 high 降为 medium，并按 action 入参分档。
+_DEFAULT_MEDIUM_RISK_TOOL_NAMES = ("browser_action",)
+
+# browser_action 的只读动作：与 action_consequence 的 read 档保持一致。
+BROWSER_ACTION_READ_ACTIONS: frozenset[str] = frozenset(
+    {"navigate", "snapshot", "scroll", "back", "get_images", "console", "screenshot", "wait"}
 )
 
 # 每次调用都必须用户确认的工具（不受「轮内已授权列表」与智能审批策略影响）：
@@ -92,6 +103,7 @@ class ToolPolicy(BaseModel):
     tool_alias_synonyms: dict[str, str] = Field(default_factory=lambda: dict(_DEFAULT_TOOL_ALIAS_SYNONYMS))
     image_result_tool_names: tuple[str, ...] = _DEFAULT_IMAGE_RESULT_TOOL_NAMES
     high_risk_tool_names: tuple[str, ...] = _DEFAULT_HIGH_RISK_TOOL_NAMES
+    medium_risk_tool_names: tuple[str, ...] = _DEFAULT_MEDIUM_RISK_TOOL_NAMES
     dangerous_tool_names: tuple[str, ...] = _DEFAULT_DANGEROUS_TOOL_NAMES
     always_confirm_tool_names: tuple[str, ...] = _DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES
 
@@ -127,6 +139,23 @@ class ToolPolicy(BaseModel):
             return True
         return normalized in self.high_risk_tool_names
 
+    def is_medium_risk_tool(self, tool_name: str | None) -> bool:
+        normalized = self._normalize_tool_name(tool_name)
+        return bool(normalized and normalized in self.medium_risk_tool_names)
+
+    def risk_level_for(self, tool_name: str | None, tool_input: dict | None = None) -> str:
+        """确认卡展示的风险等级（与是否需要确认分开：medium 也可能需要一次确认）。"""
+        normalized = self._normalize_tool_name(tool_name)
+        if normalized in {"send_email", "send_sms"}:
+            return "sensitive"
+        # 管理端可把 browser_action 强制升级为 high（tool_policy_resolver 会并入
+        # high_risk_tool_names），此时确认卡必须如实显示高风险。
+        if self.is_high_risk_tool(normalized):
+            return "high"
+        if self.is_medium_risk_tool(normalized):
+            return "medium"
+        return "high"
+
     def always_requires_confirmation(self, tool_name: str | None) -> bool:
         """每次调用都必须用户确认（不受轮内已授权列表/智能审批影响）。
 
@@ -138,24 +167,34 @@ class ToolPolicy(BaseModel):
     def requires_confirmation(self, tool_name: str | None, tool_input: dict | None = None) -> bool:
         """本次工具调用是否需要用户确认（比 is_high_risk_tool 更细：按入参分档）。
 
-        唯一分档：computer_action 的 actions 全部为纯观察动作（截图/元素树/列表）时
-        免确认——零写入、零焦点影响，逐次弹窗只会拖垮 GUI 任务的体验；
-        其余 GUI 动作与全部高风险工具维持确认语义。
+        分档：
+        - 高风险工具：默认确认；computer_action 的纯观察动作与磁盘类 list/scan
+          只读动作免确认（零写入、零焦点影响）。
+        - 中风险工具：browser_action 只在 click/type/press 等会改变页面或提交数据的
+          动作上要求一次轮内确认；navigate/snapshot/scroll/back/get_images/console/
+          screenshot/wait 为只读观察，不打断用户。
+        - 其余工具：不进入确认链路。
         """
-        if not self.is_high_risk_tool(tool_name):
-            return False
-        if self._normalize_tool_name(tool_name) == "computer_action":
-            actions = (tool_input or {}).get("actions") or []
-            if actions and all(
-                isinstance(action, dict)
-                and str(action.get("action") or "").strip().lower()
-                in _COMPUTER_OBSERVATION_ACTIONS
-                for action in actions
-            ):
-                return False
-        observation_ops = _DISK_TOOL_OBSERVATION_OPS.get(self._normalize_tool_name(tool_name))
-        if observation_ops is not None:
-            op = str((tool_input or {}).get("op") or "").strip().lower()
-            if op in observation_ops:
-                return False
-        return True
+        normalized = self._normalize_tool_name(tool_name)
+        if self.is_high_risk_tool(normalized):
+            if normalized == "computer_action":
+                actions = (tool_input or {}).get("actions") or []
+                if actions and all(
+                    isinstance(action, dict)
+                    and str(action.get("action") or "").strip().lower()
+                    in _COMPUTER_OBSERVATION_ACTIONS
+                    for action in actions
+                ):
+                    return False
+            observation_ops = _DISK_TOOL_OBSERVATION_OPS.get(normalized)
+            if observation_ops is not None:
+                op = str((tool_input or {}).get("op") or "").strip().lower()
+                if op in observation_ops:
+                    return False
+            return True
+        if self.is_medium_risk_tool(normalized):
+            if normalized == "browser_action":
+                action = str((tool_input or {}).get("action") or "").strip().lower()
+                return action not in BROWSER_ACTION_READ_ACTIONS
+            return True
+        return False

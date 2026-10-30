@@ -12,6 +12,7 @@ export default {
     file: '文件预览',
     image: '图片查看',
     imageEdit: '图片编辑',
+    browserSession: '浏览器画面',
   },
   // 工作台首页：通用容器落点（不是草稿列表）
   home: {
@@ -235,5 +236,16 @@ export default {
     savedToCenter: '已保存到文件中心',
     saveFailed: '保存失败',
     exportFailed: '导出失败（图片源可能不允许跨域导出）',
+  },
+  browserSession: {
+    untitled: '浏览器',
+    refresh: '刷新',
+    close: '关闭浏览器',
+    waiting: '等待浏览器画面…',
+    ended: '浏览器会话已结束',
+    closed: '浏览器会话已关闭',
+    closeFailed: '关闭浏览器失败',
+    loadFailed: '读取浏览器画面失败',
+    screenshotAlt: '浏览器当前页面截图',
   },
 }

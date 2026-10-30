@@ -366,6 +366,7 @@ from app.http.a2a_routes import register_routes as _register_a2a_routes
 from app.http.desktop_routes import register_routes as _register_desktop_routes
 from app.http.im_voice_routes import register_routes as _register_im_voice_routes
 from app.http.user_recycle_bin_routes import register_routes as _register_user_recycle_bin_routes
+from app.http.browser_session_routes import register_routes as _register_browser_session_routes
 from app.http.chunked_upload_routes import register_routes as _register_chunked_upload_routes
 from app.http.file_center_routes import register_routes as _register_file_center_routes
 from app.http.push_routes import register_routes as _register_push_routes
@@ -399,6 +400,7 @@ _register_a2a_routes(quart_app)
 _register_desktop_routes(quart_app)
 _register_im_voice_routes(quart_app)
 _register_user_recycle_bin_routes(quart_app)
+_register_browser_session_routes(quart_app)
 _register_chunked_upload_routes(quart_app)
 _register_file_center_routes(quart_app)
 _register_push_routes(quart_app)

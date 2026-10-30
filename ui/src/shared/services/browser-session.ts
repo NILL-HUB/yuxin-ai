@@ -1,0 +1,46 @@
+import { type BaseResponse } from '@/shared/models/base'
+import { get, post } from '@/shared/utils/request'
+
+/** 浏览器会话画面（右侧工作台轮询用）。session_id = conversation_id。 */
+export type BrowserSessionSnapshot = {
+  ok: boolean
+  session_id: string
+  url?: string
+  title?: string
+  image_data_url?: string
+  width?: number
+  height?: number
+  error?: string
+  error_code?: string
+}
+
+const sessionPath = (sessionId: string) =>
+  `/space/browser-sessions/${encodeURIComponent(sessionId)}`
+
+export const getBrowserSessionSnapshot = async (
+  sessionId: string,
+  deviceId = '',
+): Promise<BrowserSessionSnapshot> => {
+  const resp = await get<BaseResponse<BrowserSessionSnapshot>>(sessionPath(sessionId), {
+    params: deviceId ? { device_id: deviceId } : {},
+  })
+  return (
+    resp.data || {
+      ok: false,
+      session_id: sessionId,
+      error: '',
+      error_code: 'empty_response',
+    }
+  )
+}
+
+export const closeBrowserSession = async (
+  sessionId: string,
+  deviceId = '',
+): Promise<{ ok: boolean; session_id: string; error?: string }> => {
+  const resp = await post<BaseResponse<{ ok: boolean; session_id: string; error?: string }>>(
+    `${sessionPath(sessionId)}/close`,
+    { params: deviceId ? { device_id: deviceId } : {} },
+  )
+  return resp.data || { ok: false, session_id: sessionId }
+}

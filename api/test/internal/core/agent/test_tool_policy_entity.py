@@ -92,7 +92,18 @@ def test_requires_confirmation_other_tools_unaffected():
 
     assert policy.requires_confirmation("send_email", {}) is True
     assert policy.requires_confirmation("execute_code", {"command": "print(1)"}) is True
-    assert policy.requires_confirmation("browser_action", {"action": "snapshot"}) is True
+    # browser_action 已从 high 降为 medium：只读观察不打断用户
+    assert policy.is_high_risk_tool("browser_action") is False
+    assert policy.is_medium_risk_tool("browser_action") is True
+    assert policy.requires_confirmation("browser_action", {"action": "snapshot"}) is False
+    assert policy.requires_confirmation("browser_action", {"action": "navigate"}) is False
+    assert policy.requires_confirmation("browser_action", {"action": "screenshot"}) is False
+    # 会改变页面/提交数据的动作仍需一次轮内确认，且风险等级显示 medium
+    assert policy.requires_confirmation("browser_action", {"action": "type"}) is True
+    assert policy.requires_confirmation("browser_action", {"action": "click"}) is True
+    assert policy.requires_confirmation("browser_action", {"action": "press"}) is True
+    assert policy.risk_level_for("browser_action", {"action": "type"}) == "medium"
+    assert policy.risk_level_for("send_email", {}) == "sensitive"
     assert policy.requires_confirmation("os_file_task", {"op": "read", "path": "x"}) is False
     assert policy.requires_confirmation("os_terminal", {"command": "ls"}) is False
 

@@ -30,7 +30,6 @@ import {
 import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
-  getToolConfirmation,
   postToolConfirmationConfirm,
   postToolConfirmationCancel,
 } from '@/shared/services/tool-confirmation'
@@ -250,6 +249,10 @@ let voiceStreamRequestId = 0
 const activeStreamRequestId = ref(0)
 // 活跃轮次所属会话：用于「能否发送」的判定——同一会话内禁止并发，切到别的会话可发
 const activeStreamConversationId = ref('')
+// 当前轮次的 SSE 中止器：用户点「停止」时同时中止请求与调用 stop 接口。
+// 只调 stop 接口时后端只取消令牌，已进入阻塞工具（如浏览器自动化）的调用仍会
+// 跑满自身超时；中止 SSE 会让后端生成器立即退出并 cancel 本轮。
+let activeStreamAbortController: AbortController | null = null
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -808,7 +811,17 @@ const loadAssistantIntroduction = async () => {
 // 6.定义停止辅助 Agent 会话函数
 const handleStop = async () => {
   if (task_id.value === '' || !assistantAgentChatLoading.value) return
-  await handleStopAssistantAgentChat(task_id.value)
+  // 先中止 SSE：后端生成器在 GeneratorExit 的 finally 中取消本轮令牌，
+  // 正在执行的浏览器工具会立即收到 cancel；随后 stop 接口负责落库 STOP 标记。
+  activeStreamAbortController?.abort()
+  activeStreamAbortController = null
+  // 停止后不再保留待确认卡：后端已把确认记录收口为 cancelled，卡片留着只会误导
+  toolConfirmationPrompt.value = null
+  try {
+    await handleStopAssistantAgentChat(task_id.value)
+  } catch {
+    // 任务可能已经自然结束（404）：中止 SSE 已达成停止展示的目的，不阻塞用户
+  }
 }
 
 /** 放弃展示当前流式轮次（切换/新建会话时调用）。
@@ -1314,6 +1327,10 @@ const handleSubmit = async () => {
   query.value = ''
   image_urls.value = []
 
+  // 本轮 SSE 中止器：与 stop 按钮共享（见 activeStreamAbortController 声明）。
+  const abortController = new AbortController()
+  activeStreamAbortController = abortController
+
   // 5.6 调用hooks发起请求
   try {
     await handleAssistantAgentChat(
@@ -1362,8 +1379,20 @@ const handleSubmit = async () => {
           scheduleScrollToBottom()
         }
       },
+      abortController.signal,
     )
+  } catch (error) {
+    // 用户主动停止导致的 AbortError 是预期路径，不作为请求失败提示
+    if (!abortController.signal.aborted) throw error
   } finally {
+    if (activeStreamAbortController === abortController) {
+      activeStreamAbortController = null
+    }
+    // 中止轮次不再保留待确认卡（后端 _wait_for_confirmation 已按停止收口）
+    const pendingToolPrompt = toolConfirmationPrompt.value as ToolConfirmationPrompt | null
+    if (abortController.signal.aborted && pendingToolPrompt?.status === 'pending') {
+      toolConfirmationPrompt.value = null
+    }
     // 仅当本轮仍是当前展示的轮次时才收尾 UI（被放弃展示的旧轮次不得复位新轮次的状态）
     const isActiveRound = activeStreamRequestId.value === requestId
     if (isActiveRound) {
@@ -1409,59 +1438,26 @@ const handleSubmit = async () => {
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    const response = await postToolConfirmationConfirm(id, remember)
-    const confirmation = response?.data
-    if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'
-      toolConfirmationPrompt.value.execution_summary = confirmation?.execution_summary || '任务执行中，请稍候...'
-    }
-    pollToolConfirmation(id)
+    await postToolConfirmationConfirm(id, remember)
+    // 确认即收起确认卡：执行进度由对话内的工具调用卡承载。历史行为是在卡片里
+    // 回填「任务执行中，请稍候…」并停留，用户必须再点「知道了」才消失，
+    // 白白占用一大块屏幕（2026-10-30 用户实测反馈）。
+    toolConfirmationPrompt.value = null
   } catch {
-    // 确认失败时不阻塞用户体验
+    // 确认失败时保留卡片并恢复为可操作状态，避免用户误以为已放行
     if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = 'cancelled'
+      toolConfirmationPrompt.value.status = 'pending'
       toolConfirmationPrompt.value.execution_summary = '确认失败，请重试'
     }
   }
 }
 
-const pollToolConfirmation = (id: string) => {
-  let attempts = 0
-  const timer = window.setInterval(async () => {
-    attempts += 1
-    try {
-      const response = await getToolConfirmation(id)
-      const confirmation = response?.data
-      const previewSummary = (confirmation?.tool_input as Record<string, unknown> | undefined)?.preview_summary
-      const isStillPreviewSummary = Boolean(
-        previewSummary && confirmation?.execution_summary === String(previewSummary),
-      )
-      if (
-        toolConfirmationPrompt.value &&
-        confirmation?.execution_summary &&
-        !isStillPreviewSummary
-      ) {
-        toolConfirmationPrompt.value.execution_summary = confirmation.execution_summary
-        window.clearInterval(timer)
-        return
-      }
-    } catch {
-      // 轮询失败时继续等待，不阻塞
-    }
-    if (!toolConfirmationPrompt.value || attempts >= 90) {
-      window.clearInterval(timer)
-    }
-  }, 2000)
-}
-
 const handleCancelTool = async (id: string) => {
   try {
     await postToolConfirmationCancel(id)
-    if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = 'cancelled'
-    }
+    toolConfirmationPrompt.value = null
   } catch {
-    // 取消失败时不阻塞用户体验
+    // 取消失败时保留卡片，用户可重试
   }
 }
 

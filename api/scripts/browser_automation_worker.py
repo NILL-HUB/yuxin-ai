@@ -1,13 +1,27 @@
 """浏览器自动化 worker。
 
 运行在隔离环境（宿主机或独立容器），通过受保护的本机 HTTP 接口接收平台请求，
-使用 Playwright 执行受限的浏览器操作。平台侧 `browser_action` 工具调用本服务。
+使用 Playwright（异步 API）执行受限的浏览器操作。平台侧 `browser_action` 工具调用本服务。
+
+为什么必须是**持久会话**（2026-10-30 修复）：
+历史实现每次请求都 ``launch(browser) -> new_page() -> close()``，于是
+``navigate`` 打开的页面在响应返回时就被销毁；紧接着的 ``type`` 请求拿到的是一个
+全新空白页，``page.fill`` 只能等 30 秒超时——用户看到的正是
+``Page.fill: Timeout 30000ms exceeded. waiting for locator(...)``。
+浏览器自动化天然是「打开 → 读取 → 点击 → 填写 → 再读取」的多步过程，
+因此本 worker 按 ``session_id``（平台传入 conversation_id）持有 context/page，
+后续动作复用同一页面；会话空闲超时或显式 close/cancel 时才销毁。
+
+取消模型：
+- 所有 Playwright 调用都在**同一个 asyncio 事件循环线程**里执行；
+- ``cancel`` / ``close`` 请求不拿会话动作锁，直接关闭页面 → 正在 await 的动作
+  会以 ``Target closed`` 立即失败，而不是等满超时；
+- 工具侧在用户点「停止」时经工具执行器发出 cancel，见 browser_action.py。
 
 安全模型：
 - 仅接受 Authorization: Bearer <BROWSER_AUTOMATION_TOKEN> 的请求。
 - 仅允许 http/https URL，并拦截 localhost/私网/环回地址（SSRF 防护）。
-- 每次请求创建独立 browser context，操作完成后关闭。
-- 默认监听本机回环地址；如部署在容器可访问的地址，必须配置强 token。
+- 每个会话独立 browser context；默认 headless；不读取本机文件/剪贴板。
 
 依赖：pip install playwright && playwright install chromium
 """
@@ -15,13 +29,17 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import base64
 import hmac
 import ipaddress
 import json
 import logging
 import os
+import re
 import socket
-import traceback
+import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -32,15 +50,30 @@ logger = logging.getLogger("browser_automation_worker")
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8766
 MAX_TEXT_CHARS = 12000
+MAX_ELEMENTS = 60
+# 会话空闲回收：用户离开后浏览器不应永久占用内存/CPU。
+SESSION_IDLE_SECONDS = 10 * 60
+MAX_SESSIONS = 8
+# 单次 locator 等待上限：30s 只会让失败体验更差；失败应尽快返回候选元素让模型纠正。
+LOCATOR_TIMEOUT_CAP_MS = 10_000
 
 _ALLOWED_ACTIONS = frozenset(
-    {"navigate", "snapshot", "click", "type", "scroll", "back", "press", "get_images", "console"}
+    {
+        "navigate",
+        "snapshot",
+        "click",
+        "type",
+        "scroll",
+        "back",
+        "press",
+        "get_images",
+        "console",
+        "screenshot",
+        "wait",
+        "close",
+        "cancel",
+    }
 )
-
-
-def _env(key: str, default: str = "") -> str:
-    return str(os.environ.get(key, default) or "").strip()
-
 
 # 代理软件的 **fake-IP** 段（Clash/Surge 默认 198.18.0.0/15，RFC 2544 基准测试段）。
 # 实测（2026-10-14）：开着 fake-IP 代理的机器上，**任何域名**都解析到 198.18.x.x，
@@ -48,6 +81,10 @@ def _env(key: str, default: str = "") -> str:
 # 浏览器工具在代理环境下整条不可用（症状：一律报「不允许访问私网地址」）。
 # 该段不是真实可路由网段（无代理时不可达，有代理时由本机代理解析），放行不构成 SSRF。
 _FAKE_IP_NETWORKS = (ipaddress.ip_network("198.18.0.0/15"),)
+
+
+def _env(key: str, default: str = "") -> str:
+    return str(os.environ.get(key, default) or "").strip()
 
 
 def _is_fake_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -100,6 +137,22 @@ def _safe_url(url: str) -> str:
     return parsed.geturl()
 
 
+def _session_key(payload: dict[str, Any]) -> str:
+    """浏览器会话键：优先平台会话 id（conversation_id），否则设备/账号兜底。
+
+    同一会话内的多次 browser_action 必须命中同一个页面；这里不做哈希，保持键可读，
+    便于日志排障。长度截断防止异常超长 key。
+    """
+    raw = (
+        payload.get("session_id")
+        or payload.get("conversation_id")
+        or payload.get("device_id")
+        or payload.get("requester")
+        or "default"
+    )
+    return str(raw).strip()[:200] or "default"
+
+
 def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     """校验浏览器操作参数，返回错误 dict 或 None。"""
     action = str(payload.get("action") or "navigate").strip().lower()
@@ -108,10 +161,8 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     text = str(payload.get("text") or "")
     if action not in _ALLOWED_ACTIONS:
         return {"ok": False, "error": f"不支持的浏览器操作: {action}"}
-    if action == "navigate" and not url:
-        return {"ok": False, "error": "navigate 操作需要 url"}
-    if action == "console" and not url:
-        return {"ok": False, "error": "console 操作需要 url"}
+    if action in {"navigate", "console"} and not url:
+        return {"ok": False, "error": f"{action} 操作需要 url"}
     if action in {"click", "type", "scroll"} and not selector:
         return {"ok": False, "error": f"{action} 操作需要 selector"}
     if action == "type" and not text:
@@ -121,47 +172,213 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _run_playwright(payload: dict[str, Any]) -> dict[str, Any]:
-    """用 Playwright 执行受限浏览器操作。"""
-    validation_error = _validate_payload(payload)
-    if validation_error is not None:
-        return validation_error
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        return {
-            "ok": False,
-            "error": "浏览器 worker 未安装 Playwright，请先安装 playwright 与 chromium",
-        }
+def _normalize_selector(selector: str) -> str:
+    return str(selector or "").strip()
 
-    action = str(payload.get("action") or "navigate").strip().lower()
-    url = str(payload.get("url") or "").strip()
-    selector = str(payload.get("selector") or "").strip()
-    text = str(payload.get("text") or "")
-    wait_ms = max(int(payload.get("wait_ms") or 0), 0)
-    timeout = max(int(payload.get("timeout") or 30000), 1000)
 
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
+def _is_probably_css(selector: str) -> bool:
+    raw = _normalize_selector(selector)
+    if not raw:
+        return False
+    if raw.startswith(("css=", "xpath=", "text=", "role=", "placeholder=", "label=", "testid=")):
+        return True
+    # 纯文本（含空格/中文）优先按可见文本找；CSS 选择器通常含 . # [ > : 或标签名
+    return bool(re.search(r"[.#\[\]>:=()]", raw))
+
+
+class _Session:
+    """一个浏览器会话（conversation）的持久页面。"""
+
+    __slots__ = ("key", "context", "page", "lock", "last_used", "closed", "cancelled")
+
+    def __init__(self, key: str, context: Any, page: Any) -> None:
+        self.key = key
+        self.context = context
+        self.page = page
+        self.lock = asyncio.Lock()
+        self.last_used = time.monotonic()
+        self.closed = False
+        self.cancelled = False
+
+
+class BrowserRuntime:
+    """单事件循环线程 + 多会话 Playwright 运行时。
+
+    所有 Playwright 对象只在 ``self._loop`` 线程内使用；HTTP 线程只做
+    ``run_coroutine_threadsafe`` 提交与等待。这样 cancel/close 可以安全地在
+    动作执行期间关闭页面，而不会触发 sync API 的线程亲和性错误。
+    """
+
+    def __init__(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        # 先建好所有状态再启动线程：_run_loop 会立刻 set _started，属性晚于
+        # thread.start() 赋值会触发 AttributeError（实测 2026-10-30）。
+        self._sessions: dict[str, _Session] = {}
+        self._playwright: Any = None
+        self._browser: Any = None
+        self._reaper: asyncio.Task | None = None
+        self._started = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run_loop, name="browser-automation-loop", daemon=True
+        )
+        self._thread.start()
+        self._started.wait(timeout=5)
+
+    def _run_loop(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        self._reaper = self._loop.create_task(self._reap_forever())
+        self._started.set()
+        self._loop.run_forever()
+
+    def run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        validation_error = _validate_payload(payload)
+        if validation_error is not None:
+            return validation_error
+        timeout_ms = max(int(payload.get("timeout") or 30000), 1000)
+        # HTTP 客户端本身的超时是 timeout + 30s；这里再多给 10s 收尾，避免客户端先断。
+        wait_seconds = (timeout_ms / 1000) + 10
+        future = asyncio.run_coroutine_threadsafe(self._handle(payload), self._loop)
+        try:
+            return future.result(timeout=wait_seconds)
+        except Exception as exc:  # noqa: BLE001 - 统一转成可读结果
+            future.cancel()
+            logger.warning("浏览器动作执行失败: %s", exc, exc_info=True)
+            return {"ok": False, "error": f"浏览器操作失败: {exc}", "error_code": "runtime_error"}
+
+    async def _handle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action") or "navigate").strip().lower()
+        key = _session_key(payload)
+        if action == "close":
+            await self._close_key(key)
+            return {"ok": True, "action": "close", "session_id": key, "closed": True}
+        if action == "cancel":
+            await self._cancel_key(key)
+            return {"ok": True, "action": "cancel", "session_id": key, "cancelled": True}
+
+        timeout_ms = max(int(payload.get("timeout") or 30000), 1000)
+        wait_ms = max(int(payload.get("wait_ms") or 0), 0)
+        url = str(payload.get("url") or "").strip()
+
+        # 纯截图用于工作台实时画面：没有会话时返回明确 no_session，不偷偷新建空白页。
+        if action == "screenshot" and key not in self._sessions:
+            return {
+                "ok": False,
+                "action": action,
+                "session_id": key,
+                "error": "浏览器会话不存在或已结束",
+                "error_code": "no_session",
+            }
+
+        session = await self._get_or_create(key)
+        # 工作台每 2s 轮询截图：动作执行中不要在锁上排队（否则 30s 动作会堆
+        # 十几个截图请求），直接告诉前端 busy，下一轮再来。
+        if action == "screenshot" and session.lock.locked():
+            return {
+                "ok": False,
+                "action": action,
+                "session_id": key,
+                "error": "浏览器正在执行操作，请稍后刷新",
+                "error_code": "busy",
+            }
+        async with session.lock:
+            session.last_used = time.monotonic()
             try:
                 if action == "navigate":
-                    page.goto(url, wait_until="domcontentloaded", timeout=timeout)
-                elif action == "snapshot":
-                    page.goto(url, wait_until="domcontentloaded", timeout=timeout)
-                elif action == "back":
-                    page.go_back(wait_until="domcontentloaded", timeout=timeout)
-                elif action == "click":
-                    page.click(selector, timeout=timeout)
-                elif action == "type":
-                    page.fill(selector, text)
-                elif action == "scroll":
-                    page.locator(selector).scroll_into_view_if_needed(timeout=timeout)
-                elif action == "press":
-                    page.press(selector or "body", text)
-                elif action == "get_images":
-                    images = page.evaluate(
+                    await self._navigate(session, url, timeout_ms, wait_ms)
+                    return await self._page_result(session, action)
+                if action == "snapshot":
+                    if url:
+                        await self._navigate(session, url, timeout_ms, wait_ms)
+                    return await self._page_result(session, action)
+                if action == "back":
+                    await session.page.go_back(
+                        wait_until="domcontentloaded", timeout=timeout_ms
+                    )
+                    if wait_ms:
+                        await session.page.wait_for_timeout(wait_ms)
+                    return await self._page_result(session, action)
+                if action == "click":
+                    selector = _normalize_selector(str(payload.get("selector") or ""))
+                    locator = await self._resolve_locator(
+                        session.page, selector, timeout_ms
+                    )
+                    if locator is None:
+                        return await self._error_result(
+                            session,
+                            f"找不到可点击的元素: {selector}",
+                            "selector_not_found",
+                        )
+                    await locator.click(timeout=min(timeout_ms, LOCATOR_TIMEOUT_CAP_MS))
+                    if wait_ms:
+                        await session.page.wait_for_timeout(wait_ms)
+                    return await self._page_result(session, action)
+                if action == "type":
+                    selector = _normalize_selector(str(payload.get("selector") or ""))
+                    text = str(payload.get("text") or "")
+                    locator = await self._resolve_locator(
+                        session.page, selector, timeout_ms
+                    )
+                    if locator is None:
+                        locator = await self._fallback_input_locator(
+                            session.page, selector, text
+                        )
+                    if locator is None:
+                        return await self._error_result(
+                            session,
+                            f"找不到可填写的输入框: {selector}",
+                            "selector_not_found",
+                        )
+                    try:
+                        await locator.fill(
+                            text, timeout=min(timeout_ms, LOCATOR_TIMEOUT_CAP_MS)
+                        )
+                    except Exception:
+                        # 少数自定义组件不接受 fill：聚焦后逐字符输入兜底
+                        await locator.click(
+                            timeout=min(timeout_ms, LOCATOR_TIMEOUT_CAP_MS)
+                        )
+                        await session.page.keyboard.type(text, delay=10)
+                    if wait_ms:
+                        await session.page.wait_for_timeout(wait_ms)
+                    return await self._page_result(session, action)
+                if action == "scroll":
+                    selector = _normalize_selector(str(payload.get("selector") or ""))
+                    locator = await self._resolve_locator(
+                        session.page, selector, timeout_ms
+                    )
+                    if locator is None:
+                        return await self._error_result(
+                            session,
+                            f"找不到要滚动到的元素: {selector}",
+                            "selector_not_found",
+                        )
+                    await locator.scroll_into_view_if_needed(
+                        timeout=min(timeout_ms, LOCATOR_TIMEOUT_CAP_MS)
+                    )
+                    if wait_ms:
+                        await session.page.wait_for_timeout(wait_ms)
+                    return await self._page_result(session, action)
+                if action == "press":
+                    selector = _normalize_selector(str(payload.get("selector") or ""))
+                    key_name = str(payload.get("text") or "").strip()
+                    if selector:
+                        locator = await self._resolve_locator(
+                            session.page, selector, timeout_ms
+                        )
+                        if locator is None:
+                            return await self._error_result(
+                                session,
+                                f"找不到按键目标: {selector}",
+                                "selector_not_found",
+                            )
+                        await locator.press(key_name)
+                    else:
+                        await session.page.keyboard.press(key_name)
+                    if wait_ms:
+                        await session.page.wait_for_timeout(wait_ms)
+                    return await self._page_result(session, action)
+                if action == "get_images":
+                    images = await session.page.evaluate(
                         "() => Array.from(document.images).map(img => ({"
                         "src: img.currentSrc || img.src,"
                         "alt: img.alt || '',"
@@ -171,39 +388,545 @@ def _run_playwright(payload: dict[str, Any]) -> dict[str, Any]:
                     return {
                         "ok": True,
                         "action": action,
+                        "session_id": key,
                         "images": images,
                         "count": len(images),
                     }
-                elif action == "console":
-                    collected = []
-                    page.on("console", lambda msg: collected.append(msg.text[:500]))
-                    page.goto(url, wait_until="domcontentloaded", timeout=timeout)
-                    import time as _time
-
-                    _time.sleep(wait_ms / 1000 if wait_ms else 0.3)
+                if action == "console":
+                    collected: list[dict[str, str]] = []
+                    session.page.on(
+                        "console",
+                        lambda msg: collected.append(
+                            {"type": str(msg.type), "text": msg.text[:500]}
+                        ),
+                    )
+                    session.page.on(
+                        "pageerror",
+                        lambda exc: collected.append(
+                            {"type": "pageerror", "text": str(exc)[:500]}
+                        ),
+                    )
+                    await self._navigate(session, url, timeout_ms, wait_ms or 300)
                     return {
                         "ok": True,
                         "action": action,
+                        "session_id": key,
+                        "url": session.page.url,
+                        "title": await session.page.title(),
                         "console": collected,
                         "count": len(collected),
                     }
-                if wait_ms:
-                    page.wait_for_timeout(wait_ms)
-                title = page.title() or ""
-                final_url = page.url or ""
-                body_text = page.evaluate("() => document.body ? document.body.innerText.slice(0, 12000) : ''")
-                return {
-                    "ok": True,
-                    "action": action,
-                    "title": title,
-                    "url": final_url,
-                    "text": (body_text or "")[:MAX_TEXT_CHARS],
-                }
-            finally:
-                browser.close()
-    except Exception as exc:
-        logger.warning("浏览器操作失败: %s", exc, exc_info=True)
-        return {"ok": False, "error": f"浏览器操作失败: {exc}"}
+                if action == "screenshot":
+                    return await self._screenshot_result(session)
+                if action == "wait":
+                    await session.page.wait_for_timeout(max(wait_ms, 100))
+                    return await self._page_result(session, action)
+                return {"ok": False, "error": f"不支持的动作: {action}"}
+            except Exception as exc:  # noqa: BLE001
+                if session.cancelled or session.closed:
+                    return {
+                        "ok": False,
+                        "action": action,
+                        "session_id": key,
+                        "cancelled": True,
+                        "error": "浏览器操作已停止",
+                        "error_code": "cancelled",
+                    }
+                logger.warning(
+                    "浏览器操作失败 session=%s action=%s: %s",
+                    key,
+                    action,
+                    exc,
+                    exc_info=True,
+                )
+                code = (
+                    "timeout"
+                    if "timeout" in type(exc).__name__.lower()
+                    or "timeout" in str(exc).lower()
+                    else "browser_error"
+                )
+                return await self._error_result(
+                    session, f"浏览器操作失败: {exc}", code
+                )
+
+    # ── 会话生命周期 ─────────────────────────────────────────────────────
+
+    async def _get_or_create(self, key: str) -> _Session:
+        existing = self._sessions.get(key)
+        if existing is not None and not existing.closed:
+            return existing
+        if existing is not None:
+            self._sessions.pop(key, None)
+
+        # 超过上限时关闭最久未用的会话，避免无界增长。
+        if len(self._sessions) >= MAX_SESSIONS:
+            oldest = min(self._sessions.values(), key=lambda item: item.last_used)
+            await self._close_session(oldest)
+            self._sessions.pop(oldest.key, None)
+
+        await self._ensure_browser()
+        context = await self._browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            locale="zh-CN",
+            timezone_id="Asia/Shanghai",
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            extra_http_headers={
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            },
+        )
+        page = await context.new_page()
+        page.set_default_timeout(LOCATOR_TIMEOUT_CAP_MS)
+        page.set_default_navigation_timeout(30000)
+        page.on("dialog", lambda dialog: asyncio.ensure_future(dialog.dismiss()))
+        session = _Session(key, context, page)
+        self._sessions[key] = session
+        logger.info("浏览器会话创建 session=%s 当前会话数=%s", key, len(self._sessions))
+        return session
+
+    async def _ensure_browser(self) -> None:
+        try:
+            if self._browser is not None and self._browser.is_connected():
+                return
+        except Exception:
+            pass
+        if self._playwright is None:
+            from playwright.async_api import async_playwright
+
+            self._playwright = await async_playwright().start()
+        # Docker 内以 root 运行时 Chromium 必须 no-sandbox；本地同样可用。
+        self._browser = await self._playwright.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+
+    async def _close_key(self, key: str) -> None:
+        session = self._sessions.pop(key, None)
+        if session is not None:
+            await self._close_session(session)
+
+    async def _cancel_key(self, key: str) -> None:
+        session = self._sessions.get(key)
+        if session is None:
+            return
+        session.cancelled = True
+        # 不拿 session.lock：cancel 的语义就是打断正在持锁的动作。
+        await self._close_session(session)
+        self._sessions.pop(key, None)
+
+    async def _close_session(self, session: _Session) -> None:
+        if session.closed:
+            return
+        session.closed = True
+        try:
+            if session.page is not None:
+                await session.page.close()
+        except Exception:
+            logger.debug("关闭浏览器页面失败 session=%s", session.key, exc_info=True)
+        try:
+            if session.context is not None:
+                await session.context.close()
+        except Exception:
+            logger.debug("关闭浏览器上下文失败 session=%s", session.key, exc_info=True)
+
+    async def _reap_forever(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(60)
+                now = time.monotonic()
+                for session in list(self._sessions.values()):
+                    if session.lock.locked():
+                        continue
+                    if now - session.last_used > SESSION_IDLE_SECONDS:
+                        logger.info("回收空闲浏览器会话 session=%s", session.key)
+                        await self._close_session(session)
+                        self._sessions.pop(session.key, None)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("浏览器会话回收失败", exc_info=True)
+
+    # ── 页面动作 ─────────────────────────────────────────────────────────
+
+    async def _navigate(
+        self, session: _Session, url: str, timeout_ms: int, wait_ms: int
+    ) -> None:
+        safe_url = _safe_url(url)
+        await session.page.goto(
+            safe_url, wait_until="domcontentloaded", timeout=timeout_ms
+        )
+        # SPA 在 domcontentloaded 后仍会拉数据；给一个有限等待，但不能用 networkidle
+        # 作为硬条件（长轮询/WebSocket 页面会永远不 idle）。
+        try:
+            await session.page.wait_for_load_state("load", timeout=min(5000, timeout_ms))
+        except Exception:
+            pass
+        if wait_ms:
+            await session.page.wait_for_timeout(wait_ms)
+
+    async def _page_result(self, session: _Session, action: str) -> dict[str, Any]:
+        page = session.page
+        title = ""
+        url = ""
+        text = ""
+        elements: list[dict[str, Any]] = []
+        try:
+            title = await page.title()
+        except Exception:
+            pass
+        try:
+            url = page.url or ""
+        except Exception:
+            pass
+        try:
+            text = await page.evaluate(
+                "() => document.body ? document.body.innerText.slice(0, 12000) : ''"
+            )
+        except Exception:
+            pass
+        try:
+            elements = await self._collect_elements(page)
+        except Exception:
+            logger.debug("收集页面元素失败 session=%s", session.key, exc_info=True)
+        return {
+            "ok": True,
+            "action": action,
+            "session_id": session.key,
+            "title": title or "",
+            "url": url or "",
+            "text": (text or "")[:MAX_TEXT_CHARS],
+            "elements": elements,
+            "element_count": len(elements),
+        }
+
+    async def _screenshot_result(self, session: _Session) -> dict[str, Any]:
+        png = await session.page.screenshot(
+            type="jpeg", quality=65, full_page=False, timeout=LOCATOR_TIMEOUT_CAP_MS
+        )
+        encoded = base64.b64encode(png).decode("ascii")
+        viewport = session.page.viewport_size or {"width": 1280, "height": 800}
+        return {
+            "ok": True,
+            "action": "screenshot",
+            "session_id": session.key,
+            "title": await session.page.title(),
+            "url": session.page.url or "",
+            "image_mime": "image/jpeg",
+            "image_base64": encoded,
+            "image_data_url": f"data:image/jpeg;base64,{encoded}",
+            "width": viewport.get("width", 1280),
+            "height": viewport.get("height", 800),
+        }
+
+    async def _error_result(
+        self, session: _Session, message: str, error_code: str
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "ok": False,
+            "session_id": session.key,
+            "error": message,
+            "error_code": error_code,
+        }
+        try:
+            result["url"] = session.page.url or ""
+            result["title"] = await session.page.title()
+            result["elements"] = await self._collect_elements(session.page)
+        except Exception:
+            pass
+        return result
+
+    # ── 定位器 ───────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _role_locator(page_or_frame: Any, spec: str) -> Any:
+        """解析 ``role=button[name="登录"]`` 形式的 role 定位器。"""
+        match = re.match(
+            r"^([a-zA-Z]+)(?:\[name=(?:\"([^\"]+)\"|'([^']+)'|([^\]]+))\])?$",
+            spec.strip(),
+        )
+        if not match:
+            return page_or_frame.get_by_role(spec.strip())
+        role = match.group(1)
+        name = match.group(2) or match.group(3) or match.group(4)
+        if name:
+            return page_or_frame.get_by_role(role, name=name.strip())
+        return page_or_frame.get_by_role(role)
+
+    @classmethod
+    def _locator_candidates(cls, page_or_frame: Any, selector: str) -> list[Any]:
+        raw = _normalize_selector(selector)
+        if not raw:
+            return []
+        if raw.startswith("css="):
+            return [page_or_frame.locator(raw[4:])]
+        if raw.startswith("xpath="):
+            return [page_or_frame.locator(raw)]
+        if raw.startswith("text="):
+            return [page_or_frame.get_by_text(raw[5:], exact=False)]
+        if raw.startswith("role="):
+            return [cls._role_locator(page_or_frame, raw[5:])]
+        if raw.startswith("placeholder="):
+            return [page_or_frame.get_by_placeholder(raw[12:], exact=False)]
+        if raw.startswith("label="):
+            return [page_or_frame.get_by_label(raw[6:], exact=False)]
+        if raw.startswith("testid="):
+            return [page_or_frame.get_by_test_id(raw[7:])]
+        candidates = [page_or_frame.locator(raw)]
+        # 裸文本（如「登录」）补一个可见文本定位；CSS 选择器失败时也可能命中按钮文字。
+        if not _is_probably_css(raw):
+            candidates.append(page_or_frame.get_by_text(raw, exact=False))
+        return candidates
+
+    async def _resolve_locator(
+        self, page: Any, selector: str, timeout_ms: int
+    ) -> Any | None:
+        """在主页与所有 iframe 中查找选择器，返回第一个可见元素。
+
+        失败时不重试同一个选择器——调用方会返回 ``elements`` 候选，让模型按页面
+        实际状态重建选择器（与 ZCode 的 snapshot→locator 工作流同源）。
+        """
+        budget = min(timeout_ms, LOCATOR_TIMEOUT_CAP_MS)
+        frames = [page.main_frame, *[frame for frame in page.frames if frame != page.main_frame]]
+        last_error: Exception | None = None
+        for frame in frames:
+            for locator in self._locator_candidates(frame, selector):
+                try:
+                    count = await locator.count()
+                except Exception as exc:  # 非法 CSS 等
+                    last_error = exc
+                    continue
+                if count <= 0:
+                    continue
+                target = locator.first if count > 1 else locator
+                try:
+                    await target.wait_for(state="visible", timeout=budget)
+                    return target
+                except Exception as exc:
+                    last_error = exc
+                    continue
+        if last_error is not None:
+            logger.info("定位失败 selector=%s: %s", selector, last_error)
+        return None
+
+    async def _fallback_input_locator(
+        self, page: Any, selector: str, text: str
+    ) -> Any | None:
+        """选择器找不到时，按输入框类型/名称/占位符与待填文本做保守兜底。
+
+        登录页最常见的情况：模型给出 ``input[placeholder]`` 这种过于宽泛的选择器，
+        或页面用 React 动态挂载导致 CSS 路径失效。这里只在高置信度时兜底：
+        - 文本像邮箱（含 @ / email）→ 优先 type=email 或名称含 email/邮箱；
+        - selector 含 password → 优先 type=password；
+        - 只有一个可见输入框 → 直接用它；
+        - 否则不猜，返回 None 让模型重新 snapshot 选择。
+        """
+        hints = f"{selector} {text}".lower()
+        email_hint = "@" in text or "email" in hints or "邮箱" in hints
+        password_hint = "password" in hints or "密码" in hints
+        phone_hint = any(token in hints for token in ("phone", "tel", "手机", "电话"))
+        username_hint = any(token in hints for token in ("username", "account", "账号", "用户名"))
+
+        frames = [page.main_frame, *[frame for frame in page.frames if frame != page.main_frame]]
+        candidates: list[tuple[int, Any, dict[str, Any]]] = []
+        for frame in frames:
+            locator = frame.locator(
+                "input:not([type=hidden]), textarea, [contenteditable='true']"
+            )
+            try:
+                count = await locator.count()
+            except Exception:
+                continue
+            for index in range(min(count, 40)):
+                element = locator.nth(index)
+                try:
+                    if not await element.is_visible():
+                        continue
+                    info = await element.evaluate(
+                        """el => ({
+                            tag: (el.tagName || '').toLowerCase(),
+                            type: (el.getAttribute('type') || '').toLowerCase(),
+                            name: (el.getAttribute('name') || '').toLowerCase(),
+                            id: (el.id || '').toLowerCase(),
+                            placeholder: (el.getAttribute('placeholder') || '').toLowerCase(),
+                            aria: (el.getAttribute('aria-label') || '').toLowerCase(),
+                            autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
+                            value: String(el.value || '')
+                        })"""
+                    )
+                except Exception:
+                    continue
+                haystack = " ".join(
+                    str(info.get(key) or "")
+                    for key in ("name", "id", "placeholder", "aria", "autocomplete", "type")
+                )
+                score = 0
+                input_type = str(info.get("type") or "")
+                if email_hint and (
+                    input_type == "email"
+                    or "email" in haystack
+                    or "邮箱" in haystack
+                    or "e-mail" in haystack
+                ):
+                    score += 6
+                if password_hint and (
+                    input_type == "password" or "password" in haystack or "密码" in haystack
+                ):
+                    score += 8
+                if phone_hint and (
+                    input_type in {"tel", "number"} or "phone" in haystack or "手机" in haystack
+                ):
+                    score += 5
+                if username_hint and any(
+                    token in haystack for token in ("username", "account", "user", "账号", "用户名")
+                ):
+                    score += 4
+                if info.get("tag") == "input":
+                    score += 1
+                if not info.get("value"):
+                    score += 1
+                if score > 0:
+                    candidates.append((score, element, info))
+
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        best_score, best_element, best_info = candidates[0]
+        # 只有一个可见输入框时允许无提示兜底；否则必须有明确语义命中。
+        if len(candidates) == 1 or best_score >= 3:
+            logger.info(
+                "输入框兜底命中 selector=%s type=%s name=%s score=%s",
+                selector,
+                best_info.get("type"),
+                best_info.get("name"),
+                best_score,
+            )
+            return best_element
+        return None
+
+    # ── 页面元素快照 ─────────────────────────────────────────────────────
+
+    async def _collect_elements(self, page: Any) -> list[dict[str, Any]]:
+        """收集可见交互元素与建议选择器，供模型下一轮准确操作。
+
+        只读、无副作用；输出是「页面事实」而不是指令（页面内容不可信）。
+        """
+        script = """
+        () => {
+          const out = [];
+          const seen = new Set();
+          const selectorFor = (el) => {
+            if (el.id) return '#' + CSS.escape(el.id);
+            const name = el.getAttribute('name');
+            if (name) return el.tagName.toLowerCase() + '[name="' + CSS.escape(name) + '"]';
+            const type = el.getAttribute('type');
+            if (type && el.tagName.toLowerCase() === 'input') {
+              return 'input[type="' + CSS.escape(type) + '"]';
+            }
+            const placeholder = el.getAttribute('placeholder');
+            if (placeholder) {
+              return el.tagName.toLowerCase() + '[placeholder="' + CSS.escape(placeholder) + '"]';
+            }
+            const aria = el.getAttribute('aria-label');
+            if (aria) return '[aria-label="' + CSS.escape(aria) + '"]';
+            const role = el.getAttribute('role');
+            const label = (el.innerText || el.textContent || '').trim();
+            // 纯文本按钮/链接：让模型可以直接用 text=登录 定位，而不是猜 CSS 路径
+            if (label) return 'text=' + label.slice(0, 80);
+            if (role) return 'role=' + role;
+            return '';
+          };
+          const visible = (el) => {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return rect.width > 0 && rect.height > 0 &&
+              style.visibility !== 'hidden' && style.display !== 'none';
+          };
+          const nodes = document.querySelectorAll(
+            'input,textarea,select,button,a,[role=button],[contenteditable=true]'
+          );
+          for (const el of nodes) {
+            if (out.length >= 60) break;
+            if (!visible(el)) continue;
+            const tag = el.tagName.toLowerCase();
+            const type = (el.getAttribute('type') || '').toLowerCase();
+            const isField = tag === 'input' || tag === 'textarea' || tag === 'select'
+              || el.isContentEditable;
+            // 绝不把输入框的值回传给模型/日志：登录密码、邮箱、验证码都可能在这里。
+            // 只给「是否已有值」这一布尔事实，供模型判断是否需要填写。
+            const rawValue = String(el.value || '');
+            const text = isField ? '' : (el.innerText || el.textContent || '').trim().slice(0, 80);
+            const key = [tag, type, el.id, el.getAttribute('name'), text,
+              el.getAttribute('placeholder') || '', el.getAttribute('aria-label') || ''].join('|');
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push({
+              tag,
+              type,
+              id: el.id || '',
+              name: el.getAttribute('name') || '',
+              placeholder: el.getAttribute('placeholder') || '',
+              aria_label: el.getAttribute('aria-label') || '',
+              text,
+              value_present: Boolean(rawValue),
+              selector: selectorFor(el),
+              disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+            });
+          }
+          return out;
+        }
+        """
+        results: list[dict[str, Any]] = []
+        frames = [page.main_frame, *[frame for frame in page.frames if frame != page.main_frame]]
+        for frame_index, frame in enumerate(frames):
+            try:
+                items = await frame.evaluate(script)
+            except Exception:
+                continue
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if len(results) >= MAX_ELEMENTS:
+                    return results
+                if not isinstance(item, dict):
+                    continue
+                item["frame_index"] = frame_index
+                results.append(item)
+        return results
+
+
+# 进程级单例：HTTP 线程共享同一个事件循环与浏览器。
+_RUNTIME: BrowserRuntime | None = None
+_RUNTIME_LOCK = threading.Lock()
+
+
+def _get_runtime() -> BrowserRuntime:
+    global _RUNTIME
+    with _RUNTIME_LOCK:
+        if _RUNTIME is None:
+            _RUNTIME = BrowserRuntime()
+        return _RUNTIME
+
+
+def _run_playwright(payload: dict[str, Any]) -> dict[str, Any]:
+    """执行一次浏览器动作（同步入口，供 HTTP handler 与单测调用）。"""
+    validation_error = _validate_payload(payload)
+    if validation_error is not None:
+        return validation_error
+    try:
+        return _get_runtime().run(payload)
+    except Exception as exc:  # noqa: BLE001 - 缺依赖/启动失败给可读错误
+        logger.warning("浏览器 worker 不可用: %s", exc, exc_info=True)
+        return {
+            "ok": False,
+            "error": (
+                "浏览器 worker 未就绪：请确认已安装 playwright 与 chromium"
+                f"（{exc}）"
+            ),
+            "error_code": "worker_unavailable",
+        }
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -247,7 +970,11 @@ class _Handler(BaseHTTPRequestHandler):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Browser automation worker")
     parser.add_argument("--host", default=_env("BROWSER_AUTOMATION_HOST", DEFAULT_HOST))
-    parser.add_argument("--port", type=int, default=int(_env("BROWSER_AUTOMATION_PORT", str(DEFAULT_PORT))))
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(_env("BROWSER_AUTOMATION_PORT", str(DEFAULT_PORT))),
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)

@@ -17,6 +17,7 @@ export const assistantAgentChat = (
   conversation_id: string = '',
   onData: (event_response: Record<string, unknown>) => void,
   device_id?: string,
+  signal?: AbortSignal,
 ) => {
   return ssePost(
     `/assistant-agent/chat`,
@@ -27,6 +28,10 @@ export const assistantAgentChat = (
         conversation_id,
         ...(typeof device_id === 'string' ? { device_id } : {}),
       },
+      // 用户点「停止」时中止 SSE：后端生成器收到 GeneratorExit 后立即取消本轮
+      // CancelToken，浏览器等阻塞工具随之终止；只调 stop 接口的话，正在执行的
+      // 工具要等自身超时才退出（用户实测：中断后浏览器自动化仍在跑）。
+      signal,
       headers: {
         'Accept-Language': getAppLocale(),
         'X-App-Locale': getAppLocale(),

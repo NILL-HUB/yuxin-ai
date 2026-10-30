@@ -12,6 +12,7 @@ export default {
     file: 'File preview',
     image: 'Image viewer',
     imageEdit: 'Image editor',
+    browserSession: 'Browser view',
   },
   // Workbench home: generic container landing (not a drafts list)
   home: {
@@ -239,5 +240,16 @@ export default {
     savedToCenter: 'Saved to the file center',
     saveFailed: 'Failed to save',
     exportFailed: 'Export failed (the image source may not allow cross-origin export)',
+  },
+  browserSession: {
+    untitled: 'Browser',
+    refresh: 'Refresh',
+    close: 'Close browser',
+    waiting: 'Waiting for the browser view…',
+    ended: 'The browser session has ended',
+    closed: 'Browser session closed',
+    closeFailed: 'Failed to close the browser',
+    loadFailed: 'Failed to read the browser view',
+    screenshotAlt: 'Screenshot of the current browser page',
   },
 }

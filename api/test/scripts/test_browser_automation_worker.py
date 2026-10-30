@@ -2,7 +2,13 @@ import socket
 
 import pytest
 
-from scripts.browser_automation_worker import _run_playwright, _safe_url
+from scripts.browser_automation_worker import (
+    _is_probably_css,
+    _run_playwright,
+    _safe_url,
+    _session_key,
+    _validate_payload,
+)
 
 
 def test_safe_url_allows_public_https():
@@ -56,3 +62,44 @@ def test_safe_url_rejects_unparseable_resolved_address(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("x", 443))])
     with pytest.raises(ValueError, match="解析异常"):
         _safe_url("https://weird.example.com")
+
+
+# ── 持久会话键（2026-10-30：修复 navigate 后 type 在空白页超时） ──
+
+
+def test_session_key_prefers_conversation_id():
+    assert (
+        _session_key(
+            {
+                "session_id": "conv-1",
+                "device_id": "device-1",
+                "requester": "acct-1",
+            }
+        )
+        == "conv-1"
+    )
+
+
+def test_session_key_falls_back_to_device_then_requester():
+    assert _session_key({"device_id": "device-1", "requester": "acct-1"}) == "device-1"
+    assert _session_key({"requester": "acct-1"}) == "acct-1"
+    assert _session_key({}) == "default"
+
+
+def test_validate_payload_allows_screenshot_and_session_control():
+    assert _validate_payload({"action": "screenshot"}) is None
+    assert _validate_payload({"action": "close"}) is None
+    assert _validate_payload({"action": "cancel"}) is None
+
+
+def test_validate_payload_requires_text_for_type():
+    error = _validate_payload({"action": "type", "selector": "#email", "text": ""})
+    assert error is not None
+    assert "text" in error["error"]
+
+
+def test_probably_css_distinguishes_text_from_selectors():
+    assert _is_probably_css("#email") is True
+    assert _is_probably_css('input[type="email"]') is True
+    assert _is_probably_css("登录") is False
+    assert _is_probably_css("Sign in") is False

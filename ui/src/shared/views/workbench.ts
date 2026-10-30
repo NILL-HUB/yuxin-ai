@@ -14,7 +14,7 @@
 import { reactive } from 'vue'
 
 export type WorkbenchPayload = {
-  /** 作业面类型（registry 键）：workbench_home / video_draft / video_draft_list / file / image / image_edit */
+  /** 作业面类型（registry 键）：workbench_home / video_draft / video_draft_list / file / image / image_edit / browser_session */
   type: string
   /** 作业面主键（草稿 id / 文档 id 等） */
   id?: string
@@ -35,6 +35,8 @@ export type WorkbenchPayload = {
   knowledge_base_id?: string
   /** 多图浏览（图片作业面）：[{url, name, document_id?}]；缺省为单图模式 */
   items?: Array<{ url?: string; name?: string; document_id?: string }>
+  /** 浏览器作业面：会话绑定的桌面设备（空=自动解析最近在线设备） */
+  device_id?: string
 }
 
 export const workbenchState = reactive({
@@ -244,6 +246,7 @@ export const consumeWorkbenchDeclaration = (
     entry_id: String(candidate.entry_id || '').trim(),
     upload_file_id: String(candidate.upload_file_id || '').trim(),
     document_id: String(candidate.document_id || '').trim(),
+    device_id: String(candidate.device_id || '').trim(),
   }
   if (workbenchState.open && currentWorkbenchKey() === keyOf(payload)) return
   openWorkbench(payload)

@@ -13,6 +13,8 @@ read / write_local / external_send / spend_money / delete。
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from internal.core.agent.entities.tool_policy_entity import BROWSER_ACTION_READ_ACTIONS
+
 CONSEQUENCE_READ = "read"
 CONSEQUENCE_WRITE_LOCAL = "write_local"
 CONSEQUENCE_EXTERNAL = "external_send"
@@ -82,6 +84,14 @@ _OPERATION_TOOLS: dict[str, tuple[tuple[str, ...], frozenset[str], str]] = {
         ("action", "operation", "op"),
         frozenset({"screenshot", "capture", "list_apps", "list_windows"}),
         CONSEQUENCE_WRITE_LOCAL,
+    ),
+    # 浏览器自动化：打开页面/读取快照/滚动/截图是只读；click/type/press 可能提交
+    # 表单或触发对外请求，后果无法只靠工具名判定 → unknown（审查层 fail-closed
+    # 要求确认），确认卡按 medium 风险展示。
+    "browser_action": (
+        ("action", "operation", "op"),
+        BROWSER_ACTION_READ_ACTIONS,
+        CONSEQUENCE_UNKNOWN,
     ),
     "os_disk_cleanup": (
         ("action", "operation", "op", "mode"),

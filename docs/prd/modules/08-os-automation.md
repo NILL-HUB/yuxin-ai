@@ -56,6 +56,34 @@
 > 随机生成，只有注册到 `desktop_device` 才能解析到（见上文「历史缺陷」）。`purpose` 传入目标路由
 > （如 `/render`、`/artifact`、`/file`），解析结果即该账号默认在线设备的 bridge 地址与 token。
 
+### 浏览器自动化（`/browser`，2026-10-30 修复）
+
+`browser_action` 是**同一会话内多步操作**（打开 → 读取 → 点击 → 填写 → 再读取），
+worker 必须持有持久页面：
+
+- **会话键 = conversation_id**：工具工厂从 `_build_tool_context` 取 `session_id`，随每次
+  动作传给 worker；worker 按会话持有 Playwright `context/page`，空闲 10 分钟或
+  `close`/`cancel` 时销毁。历史实现每次请求 `launch → new_page → close`，`navigate`
+  返回时页面已销毁，后续 `type` 在空白页等 30s 超时——这就是 `Page.fill: Timeout
+  30000ms exceeded` 的根因。
+- **页面事实优先**：`navigate`/`snapshot` 返回 `text` 与 `elements`（可见输入框/按钮/
+  链接的 tag/type/name/placeholder/aria/text + 建议 selector）。模型应按 snapshot
+  事实选择 selector，失败时 worker 回传新的 `elements`，不重复同一选择器。支持
+  CSS / `text=` / `role=` / `placeholder=` / `label=` / `testid=`，并在主页与 iframe
+  中查找。
+- **取消链路**：用户点停止 → 前端中止 SSE → 后端生成器 `finally` 取消本轮 CancelToken
+  → `function_call_agent` 在工具执行前后检查令牌，并为未执行工具补 ToolMessage 闭合；
+  `browser_action` 的看门狗线程检测到令牌后向 worker 发 `cancel`（关闭页面），正在
+  await 的 Playwright 动作立即以 `Target closed` 结束。审批等待中也检查令牌，避免
+  用户停止后仍留下 600s pending 确认。
+- **风险分档**：`browser_action` 不再整条登记为 high；navigate/snapshot/scroll/back/
+  get_images/console/screenshot/wait 只读免确认，click/type/press 按 **medium** 风险
+  轮内确认一次；管理端在工具治理中设 `require_confirmation=true` 可强制升级为 high。
+- **右侧工作台**：工具结果携带 `workbench={"type":"browser_session","id":<conversation_id>,
+  "device_id":...}`，前端打开 `BrowserSessionPanel`，经 `GET /space/browser-sessions/
+  <conversation_id>` 轮询 worker 截图（只读，按会话归属校验）；用户可在面板里关闭浏览器。
+  没有会话时返回 `no_session`，不会因轮询而新建 Chromium。
+
 **解析路径只有一条（工具与平台回收站同源）**：Agent 工具（`os_file_task` /
 `os_recycle_bin` / `os_snapshot` / `os_terminal` / `computer_action`）与平台回收站的
 `restore` / `purge` 本机文件，**都经 `resolve_desktop_bridge`** 解析 bridge，
@@ -90,7 +118,8 @@
    - 快照全存宿主机本机隐藏目录（`<safe_root>/.yujianwo_snapshots`），默认留存 7 天后 GC 清理。
 4. `os_file_task` 已移出 `ToolPolicy._DEFAULT_HIGH_RISK_TOOL_NAMES`：Agent 修改本机文件不再弹
    高风险确认窗口（由快照+回收站自愈闭环兜底）。其余高风险工具（send_email/execute_code/
-   browser_action/computer_action 等）仍走原确认链路。
+   computer_action 等）仍走原确认链路；**browser_action 自 2026-10-30 起降为 medium**，
+   只读动作免确认、点击/填写等写动作轮内确认一次（见下方「浏览器自动化」）。
 5. **动作审计不放开**：os_file_task/os_recycle_bin/os_snapshot 的每次调用仍以
    AgentThought（AGENT_ACTION 事件，含谁/哪台设备/工具入参/结果）全程记录，
    与高风险名单解耦（名单只决定是否弹确认，不决定是否审计）。

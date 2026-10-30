@@ -18,7 +18,10 @@ describe('ToolConfirmationCard.vue', () => {
     })
 
     expect(wrapper.text()).toContain('高风险')
-    expect(wrapper.text()).toContain('12')
+    // 历史 UI 在确认卡上展示「N 算力值」；该值确认前恒为 0、确认后也无实际记录，
+    // 只会误导用户，已移除（2026-10-30）。
+    expect(wrapper.text()).not.toContain('算力值')
+    expect(wrapper.text()).not.toContain('12')
     expect(wrapper.text()).toContain('这一步需要你确认后')
     expect(wrapper.text()).not.toContain('high')
 

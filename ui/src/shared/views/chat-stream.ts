@@ -140,6 +140,8 @@ export type TaskProgressPayload = {
     name?: string
     extension?: string
     document_id?: string
+    /** 浏览器作业面：会话绑定的桌面设备 */
+    device_id?: string
   }
   /** 工具声明的「磁盘作业面板」（清理 / 软件搬家 / 磁盘整理）→ 对话内渲染现状 + 操作卡 */
   disk_card?: DiskCardPayload

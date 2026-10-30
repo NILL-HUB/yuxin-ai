@@ -1405,8 +1405,26 @@ class FunctionCallAgent(BaseAgent):
             or f"{state.get('task_id') or ''}:{tool_calls[0].get('id') if tool_calls else ''}"
         )
         batch_total = len(tool_calls)
+        cancel_token = getattr(self.agent_config, "cancel_token", None)
 
-        # 3.0 并行快路径：同一批**全是只读检索类**工具时并发执行（无副作用/无审批/
+        # 3.0 用户已点「停止」：工具节点不再执行任何工具，但必须为每个 tool_call
+        # 补一条 ToolMessage 闭合消息序列（否则留下悬空 tool_calls，下一轮模型/严格
+        # 供应商会拒收）。历史缺陷：停止只在 LLM 流里检查，已进入工具执行的浏览器
+        # 动作仍会跑满 30 秒，用户看到「中断了但浏览器还在跑」。
+        if cancel_token is not None and cancel_token.is_cancelled():
+            return {
+                "messages": self._cancelled_tool_messages(tool_calls),
+                "pending_skill_prompts": self._deduplicate_pending_skill_prompts(
+                    state.get("pending_skill_prompts") or []
+                ),
+                "authorized_tools": list(state.get("authorized_tools") or []),
+                "denied_tools": list(state.get("denied_tools") or []),
+                "loaded_skill_prompt_keys": list(state.get("loaded_skill_prompt_keys") or []),
+                "todo_steps": list(state.get("todo_steps") or []),
+                "approval_suspended": False,
+            }
+
+        # 3.1 并行快路径：同一批**全是只读检索类**工具时并发执行（无副作用/无审批/
         #     无状态变更）。有副作用、需审批、会改 todo/skill 状态的工具仍走下方串行主循环。
         if len(tool_calls) >= 2 and all(
             self._is_parallel_safe_tool_call(
@@ -1442,6 +1460,11 @@ class FunctionCallAgent(BaseAgent):
         narration_actions = list(state.get("narration_actions") or [])
         narration_revision = int(state.get("narration_revision") or 0)
         for call_index, tool_call in enumerate(tool_calls):
+            # 用户可能在上一批工具执行/确认等待期间点了停止：本批剩余工具不再执行，
+            # 但必须逐个补 ToolMessage 闭合（见 _cancelled_tool_messages）。
+            if cancel_token is not None and cancel_token.is_cancelled():
+                messages.extend(self._cancelled_tool_messages(tool_calls[call_index:]))
+                break
             # 4.创建智能体动作事件id并记录开始时间
             id = uuid.uuid4()
             start_at = time.perf_counter()
@@ -2025,6 +2048,9 @@ class FunctionCallAgent(BaseAgent):
                 # 快照 manifest，rollback_turn 才能按用户消息轮批量回滚。
                 if tool_call["name"] in {"os_file_task", "os_snapshot"}:
                     self._bind_tool_session_context(tool, state)
+                # 浏览器动作是阻塞调用：把本轮停止令牌绑到工具，用户点停止时
+                # 工具看门狗会发 cancel 关闭 worker 页面（否则会跑满 30s 超时）。
+                self._bind_tool_cancel_token(tool, state)
 
                 # 终端增量输出：注入 emitter（工具经 /exec_stream 边跑边回传 stdout/stderr），
                 # 非终端工具/独立调用 emitter 为 None，工具自动回退一次性 /exec。
@@ -2249,6 +2275,12 @@ class FunctionCallAgent(BaseAgent):
                 confirmation_id=confirmation_id or "",
                 latency=(time.perf_counter() - start_at),
             ))
+
+            # 工具执行期间用户点了停止：不再执行本批剩余工具，并为它们补闭合消息。
+            # 当前工具的结果已写入 messages，保留现场供后续审计/历史回看。
+            if cancel_token is not None and cancel_token.is_cancelled():
+                messages.extend(self._cancelled_tool_messages(tool_calls[call_index + 1:]))
+                break
 
         try:
             from internal.core.context_compression import compress_langchain_tool_messages
@@ -2564,8 +2596,12 @@ class FunctionCallAgent(BaseAgent):
             )
 
             tool_name = tool_call.get("name", "")
-            is_sensitive = tool_name in {"send_email", "send_sms"}
-            risk_level = "sensitive" if is_sensitive else "high"
+            # 风险等级由 ToolPolicy 单点决定：send_email/sms=sensitive；
+            # browser_action=medium（只读动作通常不弹卡，click/type/press 才确认）；
+            # 其余需确认的工具=high。
+            risk_level = tool_policy.risk_level_for(
+                tool_name, tool_call.get("args") or {}
+            )
             state_dict = state if isinstance(state, dict) else {}
             account_id = (
                 getattr(self.agent_config, "user_id", None)
@@ -2659,7 +2695,17 @@ class FunctionCallAgent(BaseAgent):
         from internal.lib.runtime_context import app_session_scope
 
         wait_started_at = time.monotonic()
+        cancel_token = getattr(self.agent_config, "cancel_token", None)
         while True:
+            # 用户点「停止」时不必再等确认卡：把确认记录收口为 cancelled，
+            # 让审批中心/其他端同步收起，而不是留下 600s 的 pending 悬挂。
+            if cancel_token is not None and cancel_token.is_cancelled():
+                self._update_confirmation_summary(
+                    confirmation_id,
+                    "用户已停止本轮执行，确认已取消",
+                    status="cancelled",
+                )
+                return "cancelled"
             status = "pending"
             try:
                 # 轮询用 app_session_scope（退出必归还 session）：本函数在 to_thread
@@ -2887,6 +2933,54 @@ class FunctionCallAgent(BaseAgent):
                 getattr(tool, "name", ""),
                 exc_info=True,
             )
+
+    @staticmethod
+    def _cancelled_tool_messages(
+        tool_calls: list[dict], reason: str = "用户已停止本轮执行，该工具未执行。"
+    ) -> list:
+        """为用户停止时未执行的工具补闭合消息，避免悬空 tool_calls。"""
+        messages = []
+        for tool_call in tool_calls or []:
+            messages.append(
+                ToolMessage(
+                    tool_call_id=str(tool_call.get("id") or ""),
+                    content=reason,
+                    name=str(tool_call.get("name") or ""),
+                )
+            )
+        return messages
+
+    def _bind_tool_cancel_token(self, tool: Any, state: AgentState) -> None:
+        """把当前轮 CancelToken 绑到支持取消的工具（当前为 browser_action）。
+
+        浏览器动作是阻塞式本机 HTTP 调用，工具本身无法感知 LLM 流的取消令牌；
+        browser_action 在独立看门狗线程里轮询该令牌，命中后向 worker 发 cancel
+        关闭页面，从而立即打断正在等待的 Playwright 操作。
+        """
+        token = getattr(self.agent_config, "cancel_token", None)
+        if token is None:
+            return
+        try:
+            if hasattr(tool, "cancel_token"):
+                tool.cancel_token = token
+        except Exception:
+            logger.debug(
+                "绑定工具取消令牌失败 tool=%s",
+                getattr(tool, "name", ""),
+                exc_info=True,
+            )
+            return
+        # 按需挂载的 browser_action 可能没有 conversation_id；这里用统一解析补齐，
+        # 保证同一会话的多次工具调用命中 worker 的同一个浏览器页面。
+        if getattr(tool, "name", "") == "browser_action" and not getattr(
+            tool, "session_id", ""
+        ):
+            try:
+                session_id, _turn = self._resolve_tool_session_context(state)
+                if session_id:
+                    tool.session_id = session_id
+            except Exception:
+                logger.debug("补齐 browser_action session_id 失败", exc_info=True)
 
     @staticmethod
     def _normalize_tool_alias(tool_name: str | None) -> str:

@@ -58,6 +58,11 @@ class TestConsequenceResolution:
         assert resolve_consequence("os_disk_cleanup", {"action": "clean"}).consequence == CONSEQUENCE_DELETE
         assert resolve_consequence("computer_action", {"action": "screenshot"}).consequence == CONSEQUENCE_READ
         assert resolve_consequence("computer_action", {"action": "click"}).consequence == CONSEQUENCE_WRITE_LOCAL
+        # 浏览器自动化：只读观察是 read；click/type 无法只靠工具名判定 → unknown
+        # （审查层 fail-closed 要求一次确认），不再整条工具按高风险处理。
+        assert resolve_consequence("browser_action", {"action": "snapshot"}).consequence == CONSEQUENCE_READ
+        assert resolve_consequence("browser_action", {"action": "navigate"}).consequence == CONSEQUENCE_READ
+        assert resolve_consequence("browser_action", {"action": "type"}).consequence == CONSEQUENCE_UNKNOWN
 
     def test_unknown_tool_stays_unknown(self):
         assert resolve_consequence("weird_tool").consequence == CONSEQUENCE_UNKNOWN

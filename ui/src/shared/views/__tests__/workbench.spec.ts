@@ -126,6 +126,24 @@ describe('workbench store', () => {
     expect(currentWorkbench()?.extension).toBe('png')
   })
 
+  it('opens the browser session panel with its device binding', () => {
+    // 浏览器自动化工具声明 browser_session：工作台不再只服务出片草稿，
+    // 并把会话绑定的设备带到面板（面板经后端读取同一设备上的页面截图）。
+    consumeWorkbenchDeclaration(
+      {
+        type: 'browser_session',
+        id: 'conv-1',
+        title: '登录页',
+        url: 'https://example.com/login',
+        device_id: 'dev-1',
+      },
+      'success',
+    )
+    expect(currentWorkbench()?.type).toBe('browser_session')
+    expect(currentWorkbench()?.id).toBe('conv-1')
+    expect(currentWorkbench()?.device_id).toBe('dev-1')
+  })
+
   it('keeps independent stacks per conversation and restores on switch', () => {
     switchWorkbenchScope('conv-a')
     openWorkbench({ type: 'video_draft', id: 'd-a' })

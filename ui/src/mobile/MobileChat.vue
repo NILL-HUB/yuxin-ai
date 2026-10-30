@@ -124,6 +124,8 @@ const streamEl = ref<HTMLElement | null>(null)
 const conversationId = ref('')
 const taskId = ref('')
 const chatTitle = ref('')
+// 当前轮次的 SSE 中止器：用户点停止时同时中止请求（后端随即取消本轮令牌）
+let activeStreamAbortController: AbortController | null = null
 
 type DisplayMessage = {
   id: string
@@ -223,46 +225,65 @@ const send = async () => {
     billingEvents: [],
   }
   const startedAt = Date.now()
+  const controller = new AbortController()
+  activeStreamAbortController = controller
 
   try {
-    await handleAssistantAgentChat(text, [], conversationId.value, (eventResponse) => {
-      const result = applyChatStreamEvent(
-        streaming as never,
-        eventResponse as never,
-        streamState,
-      )
-      streamState = result.state
+    await handleAssistantAgentChat(
+      text,
+      [],
+      conversationId.value,
+      (eventResponse) => {
+        const result = applyChatStreamEvent(
+          streaming as never,
+          eventResponse as never,
+          streamState,
+        )
+        streamState = result.state
 
-      if (streamState.task_id && !taskId.value) taskId.value = streamState.task_id
+        if (streamState.task_id && !taskId.value) taskId.value = streamState.task_id
 
-      // 首轮由服务端建会话：同步路由与标题，便于刷新/分享
-      if (
-        streamState.conversation_id &&
-        streamState.conversation_id !== conversationId.value
-      ) {
-        conversationId.value = streamState.conversation_id
-        void router.replace({
-          path: `/m/session/${conversationId.value}`,
-          query: route.query,
-        })
-        void loadConversationName(conversationId.value)
-      }
+        // 首轮由服务端建会话：同步路由与标题，便于刷新/分享
+        if (
+          streamState.conversation_id &&
+          streamState.conversation_id !== conversationId.value
+        ) {
+          conversationId.value = streamState.conversation_id
+          void router.replace({
+            path: `/m/session/${conversationId.value}`,
+            query: route.query,
+          })
+          void loadConversationName(conversationId.value)
+        }
 
-      if (String(eventResponse?.event || '') === QueueEvent.agentEnd) {
-        streaming.loading = false
-        streaming.latency = Math.round((Date.now() - startedAt) / 100) / 10
-      }
-    })
+        if (String(eventResponse?.event || '') === QueueEvent.agentEnd) {
+          streaming.loading = false
+          streaming.latency = Math.round((Date.now() - startedAt) / 100) / 10
+        }
+      },
+      controller.signal,
+    )
   } catch {
     streaming.loading = false
   } finally {
+    if (activeStreamAbortController === controller) {
+      activeStreamAbortController = null
+    }
     streaming.loading = false
   }
 }
 
 const stop = async () => {
+  // 与桌面端一致：先中止 SSE 触发后端取消令牌，再调 stop 落库 STOP 状态。
+  // 只调 stop 会让已进入浏览器等阻塞工具的调用继续跑。
+  activeStreamAbortController?.abort()
+  activeStreamAbortController = null
   if (!taskId.value) return
-  await handleStopAssistantAgentChat(taskId.value)
+  try {
+    await handleStopAssistantAgentChat(taskId.value)
+  } catch {
+    // 任务可能已经自然结束（404），中止 SSE 已达成停止展示的目的
+  }
 }
 
 const goBack = () => {

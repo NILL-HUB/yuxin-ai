@@ -9,11 +9,13 @@
 
 ## 审批（工具确认）机制速查
 
-**只有高风险工具需要审批**，清单在 `internal/core/agent/entities/tool_policy_entity.py`
-（代码常量，admin 不可改）：`send_email` / `send_sms` / `execute_sql` / `deploy_application` /
-`delete_resource` / `modify_billing` / `transfer_funds` / `execute_code` / `browser_action` /
+**只有高风险工具与中风险写动作需要审批**，清单在 `internal/core/agent/entities/tool_policy_entity.py`
+（代码常量，admin 不可改）：高风险为 `send_email` / `send_sms` / `execute_sql` / `deploy_application` /
+`delete_resource` / `modify_billing` / `transfer_funds` / `execute_code` /
 `computer_action` / `os_workspace_scope` / `account_set_theme` / `account_update_profile` /
-`account_change_email` / `account_change_password`；危险工具（`drop_table`/`format_disk`/`execute_shell`）
+`account_change_email` / `account_change_password`；`browser_action` 为 **medium**（只读动作
+navigate/snapshot/scroll/back/get_images/console/screenshot/wait 免确认，click/type/press 轮内
+确认一次；管理端治理可强制升级为 high）。危险工具（`drop_table`/`format_disk`/`execute_shell`）
 永不放行。其余工具（搜索、知识库、文件中心、文档导出、图片/视频、定时任务…）**从不弹卡**。
 `account_change_email` / `account_change_password` 属于 **always confirm**：账号凭据变更不能靠
 「本轮已授权」复用。
@@ -81,7 +83,7 @@
 
 **实现锚点（与上述要求一致，已真实落地）**：
 
-- 高风险/危险工具登记表：`api/internal/core/agent/entities/tool_policy_entity.py` 的 `ToolPolicy`，`_DEFAULT_HIGH_RISK_TOOL_NAMES` 含 `send_email` / `send_sms` / `execute_sql` / `deploy_application` / `delete_resource` / `modify_billing` / `transfer_funds` / `execute_code` / `browser_action` / `computer_action`（`run_os_task` 已随 Codex 链路清理删除；`os_file_task` 因写前快照+回收站兜底移出名单、修改本机文件免确认）；`_DEFAULT_DANGEROUS_TOOL_NAMES` 含 `drop_table` / `format_disk` / `execute_shell`（危险工具始终拒绝，危险/高风险名单经 `_normalize_tool_name` 规范化后匹配，注入改写无法绕过）。
+- 高风险/中风险/危险工具登记表：`api/internal/core/agent/entities/tool_policy_entity.py` 的 `ToolPolicy`。`_DEFAULT_HIGH_RISK_TOOL_NAMES` 含 `send_email` / `send_sms` / `execute_sql` / `deploy_application` / `delete_resource` / `modify_billing` / `transfer_funds` / `execute_code` / `computer_action`（`run_os_task` 已随 Codex 链路清理删除；`os_file_task` 因写前快照+回收站兜底移出名单、修改本机文件免确认）；`_DEFAULT_MEDIUM_RISK_TOOL_NAMES` 含 `browser_action`（按 `action` 入参分档：只读动作免确认，click/type/press 轮内确认一次）；`_DEFAULT_DANGEROUS_TOOL_NAMES` 含 `drop_table` / `format_disk` / `execute_shell`（危险工具始终拒绝，名单经 `_normalize_tool_name` 规范化后匹配，注入改写无法绕过）。
 - 确认记录模型与读写：`api/internal/model/tool_confirmation.py`（`ToolConfirmation`，pending/confirmed/cancelled 状态）+ `ToolConfirmationService`（`api/internal/service/tool_confirmation_service.py`）落库确认记录并联动 `ToolInvocationAuditService` 审计。
 - 确认阻塞机制：`function_call_agent.py` 的 `_create_tool_confirmation` 创建 pending 确认，`_wait_for_confirmation` 挂起等待用户确认卡片选择，超时按安全默认取消；未确认前不执行，确认机制创建失败时阻止执行。
 - Prompt 注入检测：`api/internal/security/prompt_injection_detector.py`（`PromptInjectionDetector`，含系统指令覆写/角色扮演/分隔符绕过/编码绕过/越狱等模式），由 `ToolInvokerService._security_error` 在调用前检测，高严重度注入返回 `prompt_injection_detected` 拒绝执行。

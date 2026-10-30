@@ -23,7 +23,6 @@ import {
 } from '@/user/hooks/use-web-app'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
-  getToolConfirmation,
   postToolConfirmationConfirm,
   postToolConfirmationCancel,
   postToolConfirmationRedirect,
@@ -480,57 +479,21 @@ const handleStop = async () => {
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    const response = await postToolConfirmationConfirm(id, remember)
-    const confirmation = response?.data
-    if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'
-      toolConfirmationPrompt.value.execution_summary = confirmation?.execution_summary || ''
-    }
-    pollToolConfirmation(id)
+    await postToolConfirmationConfirm(id, remember)
+    // 确认即收起卡片；执行进度由对话内工具卡承载
+    toolConfirmationPrompt.value = null
   } catch {
-    // 确认失败时不阻塞用户体验
     if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = 'cancelled'
+      toolConfirmationPrompt.value.status = 'pending'
       toolConfirmationPrompt.value.execution_summary = '确认失败，请重试'
     }
   }
 }
 
-const pollToolConfirmation = (id: string) => {
-  let attempts = 0
-  const timer = window.setInterval(async () => {
-    attempts += 1
-    try {
-      const response = await getToolConfirmation(id)
-      const confirmation = response?.data
-      const previewSummary = (confirmation?.tool_input as Record<string, unknown> | undefined)?.preview_summary
-      const isStillPreviewSummary = Boolean(
-        previewSummary && confirmation?.execution_summary === String(previewSummary),
-      )
-      if (
-        toolConfirmationPrompt.value &&
-        confirmation?.execution_summary &&
-        !isStillPreviewSummary
-      ) {
-        toolConfirmationPrompt.value.execution_summary = confirmation.execution_summary
-        window.clearInterval(timer)
-        return
-      }
-    } catch {
-      // 轮询失败时继续等待，不阻塞
-    }
-    if (!toolConfirmationPrompt.value || attempts >= 90) {
-      window.clearInterval(timer)
-    }
-  }, 2000)
-}
-
 const handleCancelTool = async (id: string) => {
   try {
     await postToolConfirmationCancel(id)
-    if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = 'cancelled'
-    }
+    toolConfirmationPrompt.value = null
   } catch {
     // 取消失败时不阻塞用户体验
   }

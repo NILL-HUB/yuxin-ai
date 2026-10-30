@@ -309,7 +309,11 @@ class TestToolConfirmationIntegration:
         assert policy.is_high_risk_tool("modify_billing") is True
         assert policy.is_high_risk_tool("transfer_funds") is True
         assert policy.is_high_risk_tool("execute_code") is True
-        assert policy.is_high_risk_tool("browser_action") is True
+        # browser_action 已降为 medium：只读动作免确认，写动作按入参分档确认
+        assert policy.is_high_risk_tool("browser_action") is False
+        assert policy.is_medium_risk_tool("browser_action") is True
+        assert policy.requires_confirmation("browser_action", {"action": "snapshot"}) is False
+        assert policy.requires_confirmation("browser_action", {"action": "type"}) is True
         assert policy.is_high_risk_tool("computer_action") is True
         assert policy.is_high_risk_tool("safe_tool") is False
         assert policy.is_high_risk_tool("") is False

@@ -54,12 +54,6 @@ const formatInputValue = (value: unknown): string => {
   }
 }
 
-const statusLabel = computed(() => {
-  if (props.prompt.status === 'confirmed') return t('toolConfirmation.confirmed')
-  if (props.prompt.status === 'cancelled') return t('toolConfirmation.cancelled')
-  return t('toolConfirmation.pending')
-})
-
 const RISK_LABEL_KEYS: Record<string, string> = {
   low: 'toolConfirmation.riskLow',
   medium: 'toolConfirmation.riskMedium',
@@ -145,12 +139,6 @@ const handleCancel = () => emit('cancel', props.prompt.id)
       <div class="aicss-tool-confirm__summary-text">
         {{ props.prompt.execution_summary || t('toolConfirmation.defaultDescription') }}
       </div>
-    </div>
-
-    <div class="aicss-tool-confirm__cost">
-      <span class="aicss-tool-confirm__cost-value">{{ props.prompt.spent_credits }}</span>
-      <span>{{ t('billing.usage.unit') }}</span>
-      <span class="aicss-tool-confirm__status"> · {{ statusLabel }}</span>
     </div>
 
     <dl v-if="optionalMetaRows.length > 0" class="aicss-tool-confirm__meta">
@@ -303,21 +291,6 @@ const handleCancel = () => emit('cancel', props.prompt.id)
   color: var(--aicss-text);
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.aicss-tool-confirm__cost {
-  margin-bottom: 12px;
-  color: var(--aicss-muted);
-}
-
-.aicss-tool-confirm__cost-value {
-  font-weight: 650;
-  color: var(--aicss-accent-text);
-  margin-right: 2px;
-}
-
-.aicss-tool-confirm__status {
-  color: var(--aicss-muted);
 }
 
 .aicss-tool-confirm__meta {

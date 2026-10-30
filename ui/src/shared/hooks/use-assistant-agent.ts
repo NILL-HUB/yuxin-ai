@@ -31,6 +31,7 @@ export const useAssistantAgentChat = () => {
     image_urls: string[] = [],
     conversation_id: string = '',
     onData: (event_response: Record<string, unknown>) => void,
+    signal?: AbortSignal,
   ) => {
     // 会话级设备绑定（P0）：由设备列表页经 /home?device_id=… 下传；
     // 查询参数存在时随每次请求透传（空串=解绑），不存在时保持不改动。
@@ -51,6 +52,7 @@ export const useAssistantAgentChat = () => {
         conversation_id,
         onData,
         deviceId,
+        signal,
       )
     } finally {
       activeRequestCount.value = Math.max(activeRequestCount.value - 1, 0)

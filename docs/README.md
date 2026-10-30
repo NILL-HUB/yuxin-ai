@@ -47,6 +47,7 @@
 - [审计日志 API](api/audit-log-api.md)
 - [管理端 Agent API](api/admin-agents-api.md)
 - [存储容量 API（用户端）](api/storage-api.md)：`/space/storage/usage` 四分类（含回收站）、按知识库拆分（独占/共享）、回收站 `size_bytes` 与账号级上限
+- [浏览器会话画面 API（用户端）](api/browser-session-api.md)：`/space/browser-sessions/<conversation_id>` 只读截图与关闭会话；右侧工作台浏览器作业面、按会话归属校验、无会话不新建 Chromium
 
 ## 调研与计划归档
 

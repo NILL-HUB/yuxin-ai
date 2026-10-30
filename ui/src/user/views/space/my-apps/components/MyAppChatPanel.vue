@@ -239,15 +239,13 @@ const handleStopRecord = async () => {
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
-    const response = await postToolConfirmationConfirm(id, remember)
-    const confirmation = response?.data
-    if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = confirmation?.status || 'confirmed'
-      toolConfirmationPrompt.value.execution_summary = confirmation?.execution_summary || ''
-    }
+    await postToolConfirmationConfirm(id, remember)
+    // 确认即收起卡片；执行进度由对话内工具卡承载，不再要求用户点「知道了」
+    toolConfirmationPrompt.value = null
   } catch {
     if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = 'cancelled'
+      toolConfirmationPrompt.value.status = 'pending'
+      toolConfirmationPrompt.value.execution_summary = '确认失败，请重试'
     }
   }
 }
@@ -255,9 +253,7 @@ const handleConfirmTool = async (id: string, remember = false) => {
 const handleCancelTool = async (id: string) => {
   try {
     await postToolConfirmationCancel(id)
-    if (toolConfirmationPrompt.value) {
-      toolConfirmationPrompt.value.status = 'cancelled'
-    }
+    toolConfirmationPrompt.value = null
   } catch {
     // 取消失败不阻塞用户体验
   }

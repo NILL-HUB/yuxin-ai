@@ -127,3 +127,74 @@ def test_browser_action_passes_device_id_to_payload(monkeypatch):
     )
 
     assert captured["device_id"] == "dev-2"
+
+
+def test_browser_action_passes_session_id_and_declares_workbench(monkeypatch):
+    """同一会话必须复用 worker 页面（session_id），并在结果中声明工作台作业面。"""
+    captured = {}
+
+    def fake_call_worker(payload):
+        captured.update(payload)
+        return {"ok": True, "title": "Example", "url": "https://example.com/login"}
+
+    monkeypatch.setattr(browser_action_module, "_call_worker", fake_call_worker)
+
+    result = json.loads(
+        BrowserActionTool(
+            requester="acct-1", device_id="dev-2", session_id="conv-9"
+        )._run(action="navigate", url="https://example.com/login")
+    )
+
+    assert captured["session_id"] == "conv-9"
+    assert result["workbench"]["type"] == "browser_session"
+    assert result["workbench"]["id"] == "conv-9"
+    assert result["workbench"]["device_id"] == "dev-2"
+
+
+def test_browser_action_returns_cancelled_without_calling_worker(monkeypatch):
+    """用户已点停止：不再发起新的浏览器动作。"""
+    called = {"value": False}
+
+    def fake_call_worker(payload):
+        called["value"] = True
+        return {"ok": True}
+
+    class _CancelledToken:
+        def is_cancelled(self):
+            return True
+
+    monkeypatch.setattr(browser_action_module, "_call_worker", fake_call_worker)
+
+    result = json.loads(
+        BrowserActionTool(cancel_token=_CancelledToken())._run(
+            action="navigate", url="https://example.com"
+        )
+    )
+
+    assert called["value"] is False
+    assert result["cancelled"] is True
+    assert result["error_code"] == "cancelled"
+
+
+def test_browser_action_strips_screenshot_payload_from_model_context(monkeypatch):
+    """截图只走工作台后端接口：不能把 base64 回灌模型上下文/工具消息。"""
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "title": "Login",
+            "url": "https://example.com/login",
+            "image_base64": "abc",
+            "image_data_url": "data:image/jpeg;base64,abc",
+        },
+    )
+
+    result = json.loads(
+        BrowserActionTool(session_id="conv-1")._run(action="screenshot")
+    )
+
+    assert "image_base64" not in result
+    assert "image_data_url" not in result
+    assert result["image_available"] is True
+    assert result["workbench"]["type"] == "browser_session"
