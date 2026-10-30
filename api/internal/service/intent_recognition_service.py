@@ -66,6 +66,11 @@ class IntentRecognitionService(BaseService):
             # 1. 构建LangChain消息列表
             lc_messages = self._build_langchain_messages(messages)
 
+            # 意图识别模型必须在调用前解析；缺失会让整个 recognize() 直接抛
+            # NameError，被 HomeService 静默吞掉后永远返回默认意图（首页个性化、
+            # 推荐 Agent/工具全部失效）。模型走公共 AI 配置的 intent_recognition。
+            model = LanguageModelService.get_feature_model("intent_recognition")
+
             # 2. 按统一预算裁剪（单一实现对 token_counter 的选择）
             from internal.core.context.budget import trim_messages_to_budget
 

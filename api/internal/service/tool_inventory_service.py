@@ -309,6 +309,15 @@ class ToolCandidateCollector:
         builtin_pool = self.inventory.normalize_pool_name("builtin")
         result = []
         for provider in self.builtin_tool_service.get_builtin_tools():
+            # 凭证未配置的内置 provider（如未配 NEWSAPI_API_KEY 的 newsapi）
+            # 不能进入候选池：它会被关键词/LLM 选中并挂载，调用时必然返回
+            # “未配置 KEY”，既浪费一轮工具调用，也可能让模型误以为“平台没有联网能力”。
+            # 统一在候选收集层过滤，避免每个选择/挂载入口各写一遍。
+            if (
+                provider.get("has_credential_requirements")
+                and str(provider.get("credential_status") or "ready") == "not_configured"
+            ):
+                continue
             for tool in provider.get("tools", []):
                 metadata = normalize_tool_metadata({
                     **(provider.get("metadata") or {}),

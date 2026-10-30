@@ -162,6 +162,53 @@ def test_collect_includes_skill_candidates():
     assert skill_candidates[0]["id"] == f"skill:{package.id}"
 
 
+def test_collect_builtin_tools_skips_provider_with_missing_credentials():
+    """未配置 KEY 的 provider（如 newsapi）不能进入候选，否则会被挂载后必然失败。"""
+
+    class _BuiltinService:
+        def get_builtin_tools(self):
+            return [
+                {
+                    "name": "newsapi",
+                    "label": "NewsAPI",
+                    "has_credential_requirements": True,
+                    "credential_status": "not_configured",
+                    "credential_missing": ["NEWSAPI_API_KEY"],
+                    "tools": [
+                        {
+                            "name": "newsapi_top_headlines",
+                            "description": "头条新闻",
+                            "task_keywords": ["新闻", "头条"],
+                            "inputs": [],
+                        }
+                    ],
+                },
+                {
+                    "name": "web_tools",
+                    "label": "网页工具",
+                    "has_credential_requirements": False,
+                    "credential_status": "ready",
+                    "tools": [
+                        {
+                            "name": "web_search",
+                            "description": "联网搜索",
+                            "task_keywords": ["新闻", "搜索"],
+                            "inputs": [],
+                        }
+                    ],
+                },
+            ]
+
+    collector = ToolCandidateCollector(
+        session=_SessionStub({}),
+        builtin_tool_service=_BuiltinService(),
+    )
+
+    names = [item["name"] for item in collector._collect_builtin_tools()]
+
+    assert names == ["web_search"]
+
+
 def test_with_runtime_fields_should_decorate_governance_fields():
     candidates = [
         {

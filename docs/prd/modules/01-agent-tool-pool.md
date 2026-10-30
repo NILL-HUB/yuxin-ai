@@ -1409,6 +1409,10 @@ MCP 工具同步此前**失败被两层静默吞掉**：`McpToolFactory.list_rem
     内置工具列表（`BuiltinToolService.get_builtin_tools`）随之返回 `credential_status` / `credential_missing`，
     前端在卡片标红「依赖未配置」——避免"工具 `enabled=true` 却根本跑不通"的静默失效。
     **占位符 env（`.env.example` 默认值如 `your-tavily-key-here`）视为未配置**；`web_tools` 无凭证需求，恒为 `ready`。
+  - **候选层直接剔除未配置 provider（2026-10-30）**：`ToolCandidateCollector._collect_builtin_tools`
+    对 `has_credential_requirements=true` 且 `credential_status=not_configured` 的 provider 直接跳过。
+    此前它们仍会进入候选并被关键词/LLM 选中、挂载，调用时必然返回「未配置 KEY」——既浪费一轮工具调用，
+    也可能让模型误判平台没有联网能力（实测 `newsapi` 抢占 `web_search` 的选择位）。
   - 详见 [工具凭证收编 admin 设计](../../archive/superpowers-specs/2026-09-29-tool-provider-credential-admin-design.md)。
 - **供应商级请求头**（`model_provider_config.extra_headers`，2026-10-10 落地）：调用该 provider
   的所有模型时合并进 `default_headers`（模型级同名头优先）；值支持 `{session_id}` 占位符
@@ -2104,8 +2108,8 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 工具 | 行为 | 风险 |
 |---|---|---|
 | `account_get_settings` | 读取当前账号昵称、脱敏邮箱、头像、主题、隐私密码状态 | 只读，免确认 |
-| `account_set_theme` | 切换 `barbie` / `barbie-dark`，写 `account_setting.theme`，随账号跨设备 | high（标准确认卡） |
-| `account_update_profile` | 修改昵称和/或头像 URL | high（标准确认卡） |
+| `account_set_theme` | 切换 `barbie` / `barbie-dark`，写 `account_setting.theme`，随账号跨设备 | safe（有单槽撤销，免确认） |
+| `account_update_profile` | 修改昵称和/或头像 URL | safe（有单槽撤销，免确认） |
 | `account_change_email` | `op=send_code` 发码到新邮箱；`op=confirm` 用验证码 + 当前密码完成换绑 | high + always confirm |
 | `account_change_password` | 校验当前密码后改登录密码；成功后其它设备会话可能失效 | high + always confirm |
 

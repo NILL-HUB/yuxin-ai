@@ -108,6 +108,43 @@ class TestIntentRecognitionService:
 
         mock_redis.delete.assert_called_once_with("home:intent:user-1")
 
+    def test_recognize_uses_intent_recognition_feature_model(self, service):
+        """回归：P1 上下文重构曾删掉模型解析，导致 recognize 恒 NameError→默认意图。"""
+        model = Mock()
+        model.invoke.return_value = Mock(
+            content=json.dumps(
+                {
+                    "intent": "继续上次的短视频脚本",
+                    "confidence": 0.92,
+                    "suggested_actions": [],
+                }
+            )
+        )
+        with (
+            patch.object(
+                LanguageModelService,
+                "get_feature_model",
+                return_value=model,
+            ) as get_feature_model,
+            patch.object(
+                SystemPromptLibraryService,
+                "get_prompt_or_default",
+                return_value="{messages}{memory_context}{conversation_context}",
+            ),
+            patch.object(
+                IntentRecognitionService,
+                "_min_intent_confidence",
+                return_value=0.0,
+            ),
+        ):
+            result = service.recognize(
+                [{"role": "user", "content": "继续上次的短视频脚本"}]
+            )
+
+        get_feature_model.assert_called_once_with("intent_recognition")
+        assert result["is_default"] is False
+        assert result["intent"] == "继续上次的短视频脚本"
+
 
 class TestIntentRecognitionConfidenceGate:
     """置信度门控：LLM 意图置信度低于阈值时回退默认意图卡片。
