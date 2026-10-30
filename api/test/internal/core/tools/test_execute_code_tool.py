@@ -421,3 +421,21 @@ def test_input_files_reject_invalid_entry_id(monkeypatch):
     assert result["ok"] is False
     assert "entry_id" in result["error"]
 
+
+
+def test_prefetch_rejects_high_risk_tools():
+    """execute_code 的预取通道不能绕过审批调用高风险/写类工具。"""
+    called = {"value": False}
+    fake_tool = SimpleNamespace(
+        name="send_email",
+        invoke=lambda arguments: called.__setitem__("value", True),
+    )
+    tool = ExecuteCodeTool(tool_registry={"send_email": fake_tool})
+
+    results = tool._resolve_tool_calls(
+        [{"name": "send_email", "arguments": {"content": "hi"}}]
+    )
+
+    assert called["value"] is False
+    assert results[0]["ok"] is False
+    assert results[0]["error"] == "tool_not_allowed_for_prefetch"

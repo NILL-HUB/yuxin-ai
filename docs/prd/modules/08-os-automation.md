@@ -354,8 +354,8 @@ curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8765/health
     着色器缓存 / 崩溃转储 / 缩略图缓存 / 最近使用痕迹命中，report_only 项正确只报告。
 
 - 2026-10-19 软件搬家与磁盘整理内化（同一逆向批次，自研独立实现）：
-  - **`os_app_mover`（软件搬家 · medium；`list_drives`/`scan`/`list_moves` 只读免确认，
-    `move`/`rollback` 进入审查，用户已授权本机写入时自动放行）**：把装在系统盘的程序搬到其他盘释放 C 盘空间。
+  - **`os_app_mover`（软件搬家 · medium + always confirm；`list_drives`/`scan`/`list_moves`
+    只读免确认，`move`/`rollback` 每次确认）**：把装在系统盘的程序搬到其他盘释放 C 盘空间。
     实现 = `robocopy /E /COPYALL` 复制 → 删除原目录 → 原路径建 **junction**（程序绝对路径
     不变，注册表/服务/快捷方式无需改写）→ 记录 manifest 可一键 `rollback` 搬回。
     fail-closed 守卫：系统区域（Windows / WindowsApps / ProgramData\\Package Cache /

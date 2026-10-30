@@ -138,6 +138,7 @@ def test_disk_tools_policy_observation_ops_are_free():
     policy = ToolPolicy()
 
     assert policy.is_medium_risk_tool("os_app_mover") is True
+    assert policy.always_requires_confirmation("os_app_mover") is True
     assert policy.is_medium_risk_tool("os_disk_defrag") is True
     assert policy.is_high_risk_tool("os_app_mover") is False
     assert policy.is_high_risk_tool("os_disk_defrag") is False

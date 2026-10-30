@@ -306,3 +306,20 @@ class TestUserApprovalSurface:
         assert service.is_grantable("purge_recycle_bin_item") is False  # always_confirm
         assert service.is_grantable("format_disk") is False      # 危险
         assert service.is_grantable("weird_tool") is False       # 未知后果
+        assert service.is_grantable("browser_action") is True    # 浏览器写=可授权本机写入
+        assert service.is_grantable("os_app_mover") is False     # 搬家 always confirm
+
+
+def test_dangerous_container_command_keeps_confirmation_with_write_grant():
+    """「本机写入」授权不能放行特权容器/宿主权限命令。"""
+    service = _service({CONSEQUENCE_WRITE_LOCAL: True})
+
+    decision = service.review(
+        "a",
+        "execute_code",
+        {"command": "docker run --privileged -v /:/host alpine sh"},
+    )
+
+    assert decision.action == ACTION_REQUIRE_CONFIRM
+    assert "rule:dangerous_container_command" in decision.rule_hits
+    assert decision.grantable is False

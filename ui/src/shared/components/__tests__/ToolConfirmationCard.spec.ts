@@ -52,3 +52,38 @@ describe('ToolConfirmationCard.vue', () => {
     expect(wrapper.emitted('cancel')?.[0]).toEqual([prompt.id])
   })
 })
+
+describe('ToolConfirmationCard remember grant', () => {
+  it('renders the checkbox only when the backend allows a persistent grant', () => {
+    const grantable = mount(ToolConfirmationCard, {
+      props: { prompt: { ...prompt, grantable: true } },
+    })
+    expect(grantable.find('[data-test="tool-remember-grant"]').exists()).toBe(true)
+
+    const locked = mount(ToolConfirmationCard, {
+      props: { prompt: { ...prompt, grantable: false } },
+    })
+    expect(locked.find('[data-test="tool-remember-grant"]').exists()).toBe(false)
+  })
+
+  it('passes remember=true to confirm when checked', async () => {
+    const wrapper = mount(ToolConfirmationCard, {
+      props: { prompt: { ...prompt, grantable: true } },
+    })
+    await wrapper.get('[data-test="tool-remember-grant"]').setValue(true)
+    await wrapper.get('[data-test="tool-confirm"]').trigger('click')
+
+    expect(wrapper.emitted('confirm')?.[0]).toEqual([prompt.id, true])
+  })
+})
+
+
+describe('ToolConfirmationCard risk label', () => {
+  it('renders medium risk as 中风险, not the default 高风险', () => {
+    const wrapper = mount(ToolConfirmationCard, {
+      props: { prompt: { ...prompt, risk_level: 'medium' } },
+    })
+    expect(wrapper.text()).toContain('中等风险')
+    expect(wrapper.text()).not.toContain('高风险')
+  })
+})

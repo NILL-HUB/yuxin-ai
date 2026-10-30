@@ -68,7 +68,7 @@ class SmartApprovalPolicyService:
         normalized = str(tool_name or "").strip()
         if not normalized:
             return False
-        command = self._extract_command_text(tool_input)
+        command = self.extract_command_text(tool_input)
         if command and self.contains_dangerous_container_command(command):
             return False
         try:
@@ -101,7 +101,7 @@ class SmartApprovalPolicyService:
         return True
 
     @staticmethod
-    def _extract_command_text(tool_input: dict[str, Any] | None) -> str:
+    def extract_command_text(tool_input: dict[str, Any] | None) -> str:
         if not isinstance(tool_input, dict):
             return ""
         for key in ("command", "script", "task", "code", "cmd"):

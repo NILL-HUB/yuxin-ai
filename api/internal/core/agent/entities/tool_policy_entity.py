@@ -63,6 +63,9 @@ BROWSER_ACTION_READ_ACTIONS: frozenset[str] = frozenset(
 _DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES = (
     "os_workspace_scope",
     "os_system_control",
+    # 搬家会移动程序目录并重建 junction（虽可回滚，但失败可能让程序暂时不可用）：
+    # 低频、高影响，scan/list 只读观察仍免确认，move/rollback 每次确认。
+    "os_app_mover",
     # 发布是**对外可见且不可撤回**的动作：每次都必须用户确认
     # （同意发 A 条不等于同意发 B 条，与目录授权同源）
     "platform_publish",

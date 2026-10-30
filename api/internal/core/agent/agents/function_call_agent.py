@@ -1765,6 +1765,7 @@ class FunctionCallAgent(BaseAgent):
                             state,
                             tool_call,
                             tool_policy,
+                            review_decision=review_decision,
                         )
                         if confirmation is None:
                             # 确认机制创建失败时阻止执行，不允许高风险工具绕过确认直接执行
@@ -1817,6 +1818,8 @@ class FunctionCallAgent(BaseAgent):
                             confirmation_id=confirmation_id,
                             confirmation_status="pending",
                             execution_summary=summary,
+                            risk_level=str(confirmation.get("risk_level") or ""),
+                            grantable=bool(confirmation.get("grantable")),
                             latency=(time.perf_counter() - start_at),
                         ))
                         decision = self._wait_for_confirmation(
@@ -2582,6 +2585,8 @@ class FunctionCallAgent(BaseAgent):
         state: AgentState,
         tool_call: dict[str, Any],
         tool_policy: ToolPolicy,
+        *,
+        review_decision: Any = None,
     ) -> dict[str, Any] | None:
         try:
             from datetime import UTC, datetime, timedelta
@@ -2651,7 +2656,15 @@ class FunctionCallAgent(BaseAgent):
                 notify_confirmation_required(confirmation)
             except Exception:
                 logger.warning("审批通知发送失败（不影响确认创建）", exc_info=True)
-            return {"id": str(confirmation.id), "status": confirmation.status}
+            # 是否允许对话卡勾选「以后不再询问」：以行动审查的 grantable 为准
+            # （资金/凭据/不可逆/管理员强制确认 = False）。
+            grantable = bool(getattr(review_decision, "grantable", False))
+            return {
+                "id": str(confirmation.id),
+                "status": confirmation.status,
+                "risk_level": risk_level,
+                "grantable": grantable,
+            }
         except Exception:
             logger.exception("创建高风险工具确认记录失败: tool=%s", tool_call.get("name", ""))
             return None

@@ -278,6 +278,39 @@ class ExecuteCodeTool(BaseTool):
             logger.warning("沙箱产物收集失败", exc_info=True)
             return [], [{"path": "", "error": f"产物收集失败：{exc}"}]
 
+    @staticmethod
+    def _prefetch_allowed(tool_name: str, arguments: Any) -> bool:
+        """预取只服务只读数据；写/外发/资金/删除/需确认工具一律拒绝。"""
+        try:
+            from internal.core.agent.entities.tool_policy_entity import ToolPolicy
+            from internal.service.action_consequence import (
+                CONSEQUENCE_DELETE,
+                CONSEQUENCE_EXTERNAL,
+                CONSEQUENCE_MONEY,
+                CONSEQUENCE_WRITE_LOCAL,
+                resolve_consequence,
+            )
+
+            policy = ToolPolicy()
+            if (
+                policy.is_dangerous_tool(tool_name)
+                or policy.is_high_risk_tool(tool_name)
+                or policy.is_medium_risk_tool(tool_name)
+            ):
+                return False
+            consequence = resolve_consequence(
+                tool_name, arguments if isinstance(arguments, dict) else {}
+            ).consequence
+            return consequence not in {
+                CONSEQUENCE_WRITE_LOCAL,
+                CONSEQUENCE_EXTERNAL,
+                CONSEQUENCE_MONEY,
+                CONSEQUENCE_DELETE,
+            }
+        except Exception:
+            logger.warning("execute_code 预取安全判定失败，按拒绝处理", exc_info=True)
+            return False
+
     def _resolve_tool_calls(self, tool_calls: list[dict]) -> list[dict]:
         results: list[dict] = []
         for call in tool_calls:
@@ -286,6 +319,18 @@ class ExecuteCodeTool(BaseTool):
             name = str(call.get("name") or "").strip()
             arguments = call.get("arguments") or {}
             if not name:
+                continue
+            # 预取通道不得旁路审批：高风险/中风险工具，以及后果为写入/外发/资金/
+            # 删除的工具，一律拒绝预取。否则 execute_code(tool_calls=[...]) 会变成
+            # 绕过 ToolConfirmation 的万能入口（2026-10-31 策略收敛时补的硬门）。
+            if not self._prefetch_allowed(name, arguments):
+                results.append(
+                    {
+                        "name": name,
+                        "ok": False,
+                        "error": "tool_not_allowed_for_prefetch",
+                    }
+                )
                 continue
             tool = (self.tool_registry or {}).get(name)
             if tool is None:

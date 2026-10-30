@@ -257,3 +257,31 @@ class TestSingleAgentExecutor:
         assert kwargs["cancel_token"] is cancel_token
         assert kwargs["request_id"] == str(message.id)
         registry.register_cancel_token.assert_called_once_with(str(message.id), cancel_token)
+
+
+def test_confirmation_sse_keeps_risk_level_and_grantable():
+    """SSE 白名单漏字段会让前端把中风险确认卡显示成高风险，且看不到记住授权。"""
+    thought = SimpleNamespace(
+        id=uuid4(),
+        event=QueueEvent.TOOL_CONFIRMATION_REQUIRED,
+        thought="",
+        observation="需要确认",
+        tool="browser_action",
+        tool_input={},
+        confirmation_id="c-1",
+        confirmation_status="pending",
+        execution_summary="登录表单填写",
+        risk_level="medium",
+        grantable=True,
+        answer="",
+        latency=0,
+        total_token_count=0,
+    )
+
+    payload = _parse_payload(
+        SingleAgentExecutor._thought_to_realtime_sse(thought, "conv-1", "msg-1")
+    )
+
+    assert payload["risk_level"] == "medium"
+    assert payload["grantable"] is True
+    assert payload["confirmation_id"] == "c-1"

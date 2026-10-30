@@ -21,7 +21,7 @@
 - **审查 ≠ 弹卡（2026-10-31 收敛）**：高风险/中风险只表示“要经过 ActionReviewService”，
   不是“必须确认”。用户已授权对应后果（默认读取/本机写入开启，对外发送/花钱/删除关闭）时，
   审查直接放行；只有以下硬红线或未授权后果才弹卡：
-  - 危险工具 / `always_confirm`（目录授权、系统写、发布、彻底删除、改邮箱/密码）；
+  - 危险工具 / `always_confirm`（目录授权、系统写、软件搬家、发布、彻底删除、改邮箱/密码）；
   - 资金；不可逆删除；后果无法判定（fail-closed）；
   - 用户未授权该后果；管理员在工具治理里显式 `require_confirmation=true`。
   - **不再因为“管理员没配置免确认策略”而默认弹卡**（历史规则 7 的根因）。
@@ -32,6 +32,9 @@
   即使该工具属于高风险/中风险也直接放行；查询按 **tool_name / tool_id 双列**匹配（策略行
   tool_name 存显示名、tool_id 存工具代码），危险容器命令（`--privileged`、宿主网络/挂载根目录等）
   即使标了免确认也**仍拦截**。未配置策略时不再反向要求确认，按上面的后果授权执行。
+- **用户级工具授权（以后不再询问）**：审批中心和对话确认卡都支持勾选；授权后同类工具直接执行。
+  对外发送仍会继续走独立内容审查（工具级授权不能跳过内容风险检查）；资金、凭据变更、
+  不可逆删除、管理员强制确认的工具不显示该选项。
 - **等待与挂起**：默认阻塞等待 600s；`approval_suspend_resume` 开启时等待窗口收窄为 30s，
   未决即登记挂起结束本轮（释放资源），用户确认后经「复活轨道」以预授权续跑（不重放已完成工具）。
 - **留存**：待决有效期 7 天（超时只取消、**绝不自动继续**）；已决议记录展示留存 30 天，
@@ -89,7 +92,8 @@
 
 **实现锚点（与上述要求一致，已真实落地）**：
 
-- 高风险/中风险/危险工具登记表：`api/internal/core/agent/entities/tool_policy_entity.py` 的 `ToolPolicy`。`_DEFAULT_HIGH_RISK_TOOL_NAMES` 含 `send_email` / `send_sms` / `execute_sql` / `deploy_application` / `delete_resource` / `modify_billing` / `transfer_funds` / `os_workspace_scope` / `os_system_control` / `os_disk_cleanup` / `platform_publish` / `purge_recycle_bin_item` / `account_change_email` / `account_change_password`（`run_os_task` 已随 Codex 链路清理删除；`os_file_task` 因写前快照+回收站兜底移出名单）；`_DEFAULT_MEDIUM_RISK_TOOL_NAMES` 含 `browser_action` / `computer_action` / `execute_code` / `os_app_mover` / `os_disk_defrag`（进入审查，但用户已授权本机写入时自动放行；关闭授权或管理员强制确认时才弹 medium 卡）；`_DEFAULT_DANGEROUS_TOOL_NAMES` 含 `drop_table` / `format_disk` / `execute_shell`（危险工具始终拒绝，名单经 `_normalize_tool_name` 规范化后匹配，注入改写无法绕过）。
+- 高风险/中风险/危险工具登记表：`api/internal/core/agent/entities/tool_policy_entity.py` 的 `ToolPolicy`。`_DEFAULT_HIGH_RISK_TOOL_NAMES` 含 `send_email` / `send_sms` / `execute_sql` / `deploy_application` / `delete_resource` / `modify_billing` / `transfer_funds` / `os_workspace_scope` / `os_system_control` / `os_disk_cleanup` / `platform_publish` / `purge_recycle_bin_item` / `account_change_email` / `account_change_password`（`run_os_task` 已随 Codex 链路清理删除；`os_file_task` 因写前快照+回收站兜底移出名单）；`_DEFAULT_MEDIUM_RISK_TOOL_NAMES` 含 `browser_action` / `computer_action` / `execute_code` / `os_app_mover` / `os_disk_defrag`（进入审查；除 `os_app_mover` 的 move/rollback 属
+always confirm 外，其余在用户已授权本机写入时自动放行；关闭授权或管理员强制确认时才弹 medium 卡）；`_DEFAULT_DANGEROUS_TOOL_NAMES` 含 `drop_table` / `format_disk` / `execute_shell`（危险工具始终拒绝，名单经 `_normalize_tool_name` 规范化后匹配，注入改写无法绕过）。
 - 确认记录模型与读写：`api/internal/model/tool_confirmation.py`（`ToolConfirmation`，pending/confirmed/cancelled 状态）+ `ToolConfirmationService`（`api/internal/service/tool_confirmation_service.py`）落库确认记录并联动 `ToolInvocationAuditService` 审计。
 - 确认阻塞机制：`function_call_agent.py` 的 `_create_tool_confirmation` 创建 pending 确认，`_wait_for_confirmation` 挂起等待用户确认卡片选择，超时按安全默认取消；未确认前不执行，确认机制创建失败时阻止执行。
 - Prompt 注入检测：`api/internal/security/prompt_injection_detector.py`（`PromptInjectionDetector`，含系统指令覆写/角色扮演/分隔符绕过/编码绕过/越狱等模式），由 `ToolInvokerService._security_error` 在调用前检测，高严重度注入返回 `prompt_injection_detected` 拒绝执行。

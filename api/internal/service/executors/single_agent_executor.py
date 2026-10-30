@@ -337,6 +337,9 @@ class SingleAgentExecutor:
             "confirmation_id": str(getattr(thought, "confirmation_id", "") or ""),
             "confirmation_status": str(getattr(thought, "confirmation_status", "") or ""),
             "execution_summary": str(getattr(thought, "execution_summary", "") or ""),
+            # 确认卡风险等级/持久授权资格：SSE 白名单漏传会让前端按 high 兜底
+            "risk_level": str(getattr(thought, "risk_level", "") or ""),
+            "grantable": bool(getattr(thought, "grantable", False)),
             "answer": answer,
             "conversation_id": conversation_id,
             "message_id": message_id,

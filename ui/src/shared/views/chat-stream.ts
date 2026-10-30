@@ -42,6 +42,7 @@ type StreamEventData = {
   confirmation_id?: string
   confirmation_status?: string
   execution_summary?: string
+  grantable?: boolean
   candidate_id?: string
   content?: string
   confidence?: number
@@ -643,6 +644,7 @@ export const applyChatStreamEvent = (
       tool_input: normalizeToolInput(data.tool_input),
       status: (String(data.confirmation_status ?? 'pending') as ToolConfirmationPrompt['status']),
       execution_summary: String(data.execution_summary ?? ''),
+      grantable: Boolean(data.grantable),
       target_system: String(data.target_system ?? ''),
       target_environment: String(data.target_environment ?? ''),
       impact_scope: String(data.impact_scope ?? ''),

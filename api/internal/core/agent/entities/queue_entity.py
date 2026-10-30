@@ -58,6 +58,10 @@ class AgentThought(BaseModel):
     confirmation_id: str = ""  # 高风险工具确认记录ID
     confirmation_status: str = ""  # 确认记录状态：pending/confirmed/cancelled
     execution_summary: str = ""  # 预览计划或执行结果摘要
+    # 确认卡风险等级与「以后不再询问」资格。历史 SSE 白名单漏了这两个字段，
+    # 前端只能按默认 high 渲染，导致中风险确认也显示“高风险”。
+    risk_level: str = ""
+    grantable: bool = False
 
     # 工具相关的字段
     tool: str = ""  # 调用工具的名字

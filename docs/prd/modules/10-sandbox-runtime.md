@@ -182,6 +182,11 @@ backends/factory.build_sandbox_backend(runtime)  -> 后端句柄 / None
 
 > **不再散读 env**：收编后 `grep -rn "E2B_\|SANDBOX_" api/internal --include=*.py` 仅剩工厂 / 服务层 / 后端 SDK 作用域注入。
 
+> **预取通道不得旁路审批**（2026-10-31）：`execute_code` 的 `tool_calls` 预取只允许只读工具；
+> 高风险/中风险工具，以及后果为写入/外发/资金/删除的工具一律返回
+> `tool_not_allowed_for_prefetch`。否则 `execute_code(tool_calls=[send_email...])` 会成为绕过
+> `ToolConfirmation` 的万能入口。
+
 ### 时间下限保护
 
 `code_interpreter` 的超时保留历史下限（`_TIMEOUT_FLOORS`：`execute_timeout_seconds >= 3600`、`sandbox_timeout_seconds >= 86400`），在 `resolve_runtime` 中钳制——对齐迁移前 `read_positive_int_env(..., minimum=default)` 的行为。

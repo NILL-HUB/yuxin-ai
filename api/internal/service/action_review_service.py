@@ -251,7 +251,7 @@ class ActionReviewService(BaseService):
             return ActionReviewDecision(
                 ACTION_REQUIRE_CONFIRM,
                 consequence,
-                "该操作不可逆，需要你确认",
+                "这类操作需要你逐次确认（不可逆或影响较大）",
                 hits,
                 grantable=False,
             )
@@ -298,6 +298,21 @@ class ActionReviewService(BaseService):
                 ACTION_REQUIRE_CONFIRM,
                 consequence,
                 "管理员要求这类操作必须逐次确认",
+                hits,
+                cacheable=False,
+                grantable=False,
+            )
+
+        # 5.55) 高危容器命令（特权/宿主网络/挂载根目录等）：不能被「本机写入」
+        # 后果授权或管理员免确认绕过。历史上这是 SmartApproval 的兜底；去掉
+        # 「无策略即确认」后必须把这条红线显式前移，否则 execute_code 会漏放。
+        command = self._extract_command_text(tool_input)
+        if command and self._contains_dangerous_container_command(command):
+            hits.append("rule:dangerous_container_command")
+            return ActionReviewDecision(
+                ACTION_REQUIRE_CONFIRM,
+                consequence,
+                "这次命令包含高危容器/宿主权限参数，必须由你确认",
                 hits,
                 cacheable=False,
                 grantable=False,
@@ -380,6 +395,22 @@ class ActionReviewService(BaseService):
         return ActionReviewDecision(
             ACTION_AUTO_ALLOW, consequence, "已获授权且规则通过", hits
         )
+
+    @staticmethod
+    def _extract_command_text(tool_input: dict[str, Any] | None) -> str:
+        from internal.service.smart_approval_policy_service import (
+            SmartApprovalPolicyService,
+        )
+
+        return SmartApprovalPolicyService.extract_command_text(tool_input)
+
+    @staticmethod
+    def _contains_dangerous_container_command(command: str) -> bool:
+        from internal.service.smart_approval_policy_service import (
+            SmartApprovalPolicyService,
+        )
+
+        return SmartApprovalPolicyService.contains_dangerous_container_command(command)
 
     def _admin_allows_auto(self, tool_name: str, tool_input: dict[str, Any]) -> bool:
         try:
