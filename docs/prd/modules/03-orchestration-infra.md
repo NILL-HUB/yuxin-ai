@@ -655,8 +655,25 @@ schema 未声明这四个字段，导致即便后端产出也会被 marshmallow 
 - 全流程 **fail-open**：Agent/工具任一收集环节异常都 `logging.warning` 后降级为空列表，首页摘要不因推荐失败而报错。
 - 契约层：`GetIntentResp` 补全 `matched_agent_pools` / `matched_tool_pools` / `recommended_agents` / `recommended_tools` 四个字段（新增 `RecommendedAgentSchema` / `RecommendedToolSchema`）。
 - 前端：首页渲染「推荐 Agent」「推荐工具」两个区块，点击推荐 Agent 直接以该 Agent 名发起对话。
+- **意图模型解析回归（2026-10-30）**：P1 上下文重构曾把 `IntentRecognitionService.recognize()` 里的
+  `LanguageModelService.get_feature_model("intent_recognition")` 一并删除，导致该方法每次抛 `NameError`；
+  `HomeService` 捕获后静默返回 `DEFAULT_INTENT`，首页个性化与推荐 Agent/工具全部失效。现已恢复模型解析，
+  回归用例 `test_intent_recognition_service.py::test_recognize_uses_intent_recognition_feature_model`。
 
+#### 13.6.2 时效性查询的确定性路由（2026-10-30）
 
+`internal/core/agent/freshness_policy.py` 是「是否需要实时信息」的**唯一判定入口**（纯规则、无 DB/LLM）：
+
+| 入口 | 行为 |
+|---|---|
+| `ConductorService.plan()` | 调 LLM 前先判定；命中新闻/天气/价格/当前时间等时效查询时直接产出 `single_agent` 计划（`required_capabilities=["web_search"]`），不再让 LLM 决定是否直答 |
+| `ConductorService._fallback_plan()` | 校验/调用失败时，普通问题仍回退 `direct_answer`；时效查询回退带工具的 `single_agent` |
+| `OrchestratorService._simple_fallback_decision()` | Conductor 未注入/抛错时，时效查询同样保留单 Agent + 工具，避免退化成“没有联网权限”的直答 |
+| 用户明确拒绝 | 命中“不用搜索/凭你的知识回答”时不触发，尊重用户指令 |
+
+提示词侧：`system_prompts.yaml` 新增 `freshness_policy`（首页助手与直答共用）与 `current_time_context`
+注入指挥官上下文；`routing/conductor.yaml` 明确“时效查询禁止 direct_answer”。
+回归用例：`test_freshness_policy.py`（矩阵）、`test_conductor_service.py`、`test_orchestrator_service.py`。
 
 ## 14. ResultSynthesizer 设计
 

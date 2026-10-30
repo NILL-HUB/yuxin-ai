@@ -33,6 +33,7 @@ from internal.entity.conductor_entity import (
 )
 from internal.entity.execution_orchestration_entity import TaskPlan, TaskPlanItem
 from internal.entity.orchestrator_entity import normalize_reasoning_effort
+from internal.core.agent.freshness_policy import classify_freshness
 from internal.service.language_model_service import LanguageModelService
 from internal.service.prompt_sync_service import PromptSyncService
 from internal.service.cost_policy_service import CostPolicyService
@@ -329,6 +330,16 @@ def _build_user_context_section(
     parts.append(f"## 预算约束\nbudget_level={budget_level}, balance_credits={balance_credits:.2f}")
     if image_url_count > 0:
         parts.append(f"## 输入模态\n包含 {image_url_count} 张图片")
+    # 指挥官在规划前必须知道“今天”是哪一天，否则会把「今天的新闻」按训练知识
+    # 判成无需检索的常识问答。时间文案与工具/直答路径共用同一权威来源。
+    try:
+        from internal.core.agent.business_time import build_current_time_context
+
+        current_time_context = build_current_time_context()
+        if current_time_context:
+            parts.append(current_time_context)
+    except Exception:
+        logger.warning("指挥官时间上下文注入失败（不影响规划）", exc_info=True)
     return "\n\n".join(parts)
 
 
@@ -424,6 +435,23 @@ class ConductorService:
             )
             if evolved_plan is not None:
                 return evolved_plan
+            # 时效性查询的确定性兜底：不要把「今天的新闻」交给 LLM 决定是否检索。
+            # 指挥官偶尔会把它判成 direct_answer，模型只能用训练知识作答，用户
+            # 会拿到「知识截止 2024 年」这类过时信息。这里先于 LLM 收口为带工具的
+            # 单 Agent；属于路由安全策略，不是第二套规划引擎。
+            freshness = classify_freshness(query)
+            if freshness.requires_live_info:
+                logger.info(
+                    "时效性查询强制走带工具 Agent: category=%s reason=%s query=%s",
+                    freshness.category,
+                    freshness.reason,
+                    query[:80],
+                )
+                return self._live_info_plan(
+                    query,
+                    freshness.reason,
+                    category=freshness.category,
+                )
             plan_model = self._invoke_llm(
                 query=query,
                 conversation_summary=conversation_summary,
@@ -816,13 +844,69 @@ class ConductorService:
         )
 
     @staticmethod
-    def _fallback_plan(query: str, reason: str) -> ConductorPlan:
-        """校验或调用失败时回退到 direct_answer 模式。
+    def _live_info_plan(
+        query: str,
+        reason: str,
+        *,
+        category: str = "",
+    ) -> ConductorPlan:
+        """为时效性查询构造确定性的单 Agent 计划（必须带检索工具）。
 
-        回退到 direct_answer 而非 single_agent，避免 FunctionCallAgent 循环
-        导致持续烧 token 且前端无内容回显的问题。direct_answer 路径直接调用
-        LLM 流式生成回答，简单高效。
+        不交给 LLM 决定是否检索：新闻/天气/价格/当前时间等查询一旦被误判为
+        direct_answer，模型只能凭训练知识回答，必然产生过时信息。
         """
+        pools = resolve_valid_agent_pools()
+        pool = "research" if "research" in pools else "general"
+        if pool not in pools and pools:
+            pool = sorted(pools)[0]
+        effort = "low" if category in {
+            "news", "time", "fresh_domain", "search", "english_fresh",
+        } else "medium"
+        complexity = "moderate" if category in {
+            "current_event", "search_domain",
+        } else "simple"
+        return ConductorPlan(
+            execution_mode=ConductorMode.SINGLE_AGENT.value,
+            intent="实时信息查询",
+            complexity=complexity,
+            reason=f"时效性查询，必须检索后再回答: {reason}",
+            agents=[
+                ConductorAgentTask(
+                    task_id="t1",
+                    title="检索实时信息",
+                    description=query,
+                    agent_pool=pool,
+                    required_capabilities=["web_search"],
+                    model_tier="2",
+                    risk_level=ConductorRiskLevel.SAFE.value,
+                    expected_output=(
+                        "基于实时检索结果回答，标注日期与来源；"
+                        "检索失败时明确说明无法获取实时信息，不得用训练数据冒充。"
+                    ),
+                    reasoning_effort=effort,
+                )
+            ],
+            aggregation_strategy=AggregationStrategy.CONCAT.value,
+            risk_level=ConductorRiskLevel.SAFE.value,
+            estimated_cost_tier="medium" if complexity == "moderate" else "low",
+            reasoning_effort=effort,
+        )
+
+    @staticmethod
+    def _fallback_plan(query: str, reason: str) -> ConductorPlan:
+        """校验或调用失败时回退。
+
+        普通问题回退到 direct_answer，避免 FunctionCallAgent 循环持续烧 token；
+        但时效性查询不能这样退化——直答没有检索保证，会把旧知识当新闻回答。
+        因此时效查询即使指挥官失败，也回退到带工具的 single_agent。
+        """
+        freshness = classify_freshness(query)
+        if freshness.requires_live_info:
+            return ConductorService._live_info_plan(
+                query,
+                f"指挥官回退: {reason}（{freshness.reason}）",
+                category=freshness.category,
+            )
         return ConductorPlan(
             execution_mode=ConductorMode.DIRECT_ANSWER.value,
             intent="fallback",

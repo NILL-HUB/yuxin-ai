@@ -391,3 +391,60 @@ def test_multi_agent_policy_collapses_plan_when_disallowed():
     assert "multi_agent_disabled" in collapsed.reason
 
     assert service._apply_multi_agent_policy(plan, True) is plan
+
+
+# ── 时效性查询：不允许退化成直答 ──────────────────────────────
+
+
+def test_plan_for_time_sensitive_query_short_circuits_llm(monkeypatch):
+    """“今天的新闻”必须确定性派单，不能交给 LLM 决定是否检索。"""
+    service = _service()
+    called = {"invoke": False}
+
+    def _fail_invoke(**_kwargs):
+        called["invoke"] = True
+        raise AssertionError("时效性查询不应再调用指挥官 LLM 决定直答")
+
+    service._invoke_llm = _fail_invoke
+    monkeypatch.setattr(
+        "internal.service.conductor_service.resolve_valid_agent_pools",
+        lambda: {"general", "research"},
+    )
+
+    plan = service.plan("今天的新闻")
+
+    assert called["invoke"] is False
+    assert plan.execution_mode == ConductorMode.SINGLE_AGENT.value
+    assert len(plan.agents) == 1
+    assert plan.agents[0].description == "今天的新闻"
+    assert "web_search" in plan.agents[0].required_capabilities
+    assert "时效" in plan.reason
+
+
+def test_fallback_plan_keeps_time_sensitive_query_as_tool_agent(monkeypatch):
+    """Conductor 校验/调用失败时，时效查询也不能退化成直答。"""
+    monkeypatch.setattr(
+        "internal.service.conductor_service.resolve_valid_agent_pools",
+        lambda: {"general"},
+    )
+
+    live = ConductorService._fallback_plan("今天的新闻", "model down")
+    normal = ConductorService._fallback_plan("什么是 RPC", "model down")
+
+    assert live.execution_mode == ConductorMode.SINGLE_AGENT.value
+    assert live.agents[0].agent_pool == "general"
+    assert normal.execution_mode == ConductorMode.DIRECT_ANSWER.value
+
+
+def test_conductor_user_context_includes_current_time(monkeypatch):
+    from internal.service import conductor_service as conductor_mod
+
+    monkeypatch.setattr(
+        "internal.core.agent.business_time.build_current_time_context",
+        lambda: "## 当前时间\\n- 当前时间：2026-10-30 18:00:00 CST（周五）",
+    )
+
+    section = conductor_mod._build_user_context_section("今天的新闻")
+
+    assert "2026-10-30" in section
+    assert "当前时间" in section

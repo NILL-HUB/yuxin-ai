@@ -1387,6 +1387,16 @@ class AssistantAgentService(BaseService):
         """
         preset = _get_markdown_preset_prompt()
         parts = [preset]
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        # 实时信息规范：直答与单 Agent 共用同一段 system prompt（direct_answer
+        # 会把本方法结果作为 override），确保任何执行路径都不会用训练数据
+        # 冒充“今天的新闻/最新价格”。文案在系统提示词库，管理员可覆盖。
+        freshness = SystemPromptLibraryService().get_prompt_or_default(
+            "freshness_policy"
+        )
+        if freshness:
+            parts.append("## 实时信息（必须检索）\n" + freshness.strip())
         system_knowledge = _get_system_knowledge_context(self.db)
         if system_knowledge:
             parts.append(f"## 系统知识库（必须遵守）\n{system_knowledge}")
@@ -1398,8 +1408,6 @@ class AssistantAgentService(BaseService):
             parts.append(director)
         # 主动澄清：信息不足/有歧义时先问一个简短问题（request_clarification 元工具）。
         # 提示词存系统提示词库，管理员可改；只对挂载了该工具的首页助手注入。
-        from internal.service.system_prompt_library_service import SystemPromptLibraryService
-
         clarification = SystemPromptLibraryService().get_prompt_or_default(
             "clarification_instruction"
         )

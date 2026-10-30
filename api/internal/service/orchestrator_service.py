@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from injector import inject
 
+from internal.core.agent.freshness_policy import classify_freshness
 from internal.entity.orchestrator_entity import ExecutionMode, RoutingRiskLevel, RoutingDecision
 from internal.service.billing_metering_service import BillingUsageAggregator
 from internal.service.cost_policy_service import CostPolicyService
@@ -92,7 +93,9 @@ class OrchestratorService:
                 return decision
 
             if self.conductor_service is None:
-                decision = self._simple_fallback_decision("conductor_unavailable")
+                decision = self._simple_fallback_decision(
+                    "conductor_unavailable", ctx.query
+                )
                 self._finalize_routing_log(
                     routing_log_id, decision, ctx, start_time,
                     status="fallback", fallback_reason=decision.reason,
@@ -156,7 +159,9 @@ class OrchestratorService:
             except Exception as exc:
                 logger.warning("Conductor 决策异常，使用简单安全回退: %s", exc, exc_info=True)
                 self._emit("conductor_failed", routing_log_id, {"error": str(exc)})
-                decision = self._simple_fallback_decision(f"conductor_exception: {exc}")
+                decision = self._simple_fallback_decision(
+                    f"conductor_exception: {exc}", ctx.query
+                )
                 if routing_log_id is not None:
                     decision.routing_log_id = str(routing_log_id)
                 self._finalize_routing_log(
@@ -167,7 +172,9 @@ class OrchestratorService:
         except Exception as exc:
             logger.warning("路由决策异常，使用简单安全回退: %s", exc)
             self._emit("routing_failed", routing_log_id, {"error": str(exc)})
-            decision = self._simple_fallback_decision(f"routing_exception: {exc}")
+            decision = self._simple_fallback_decision(
+                f"routing_exception: {exc}", ctx.query
+            )
             if routing_log_id is not None:
                 decision.routing_log_id = str(routing_log_id)
             self._finalize_routing_log(
@@ -176,8 +183,54 @@ class OrchestratorService:
             )
             return decision
 
-    def _simple_fallback_decision(self, reason: str) -> RoutingDecision:
-        """Conductor 不可用时的确定性回退：直接回答，不跑第二套规则引擎。"""
+    def _simple_fallback_decision(
+        self, reason: str, query: str = ""
+    ) -> RoutingDecision:
+        """Conductor 不可用时的确定性回退。
+
+        普通问题直接回答，不跑第二套规则引擎；但时效性查询（新闻/天气/价格/
+        当前时间等）不能退化为直答——直答没有检索保证，会把训练数据当实时
+        信息。此类查询复用 Conductor 的确定性单 Agent 计划（同一份构造），
+        保证回退路径也带工具。
+        """
+        freshness = classify_freshness(query)
+        if freshness.requires_live_info:
+            plan = ConductorService._live_info_plan(
+                query,
+                f"路由回退: {reason}（{freshness.reason}）",
+                category=freshness.category,
+            )
+            agent = plan.agents[0]
+            agent_dict = agent.to_dict()
+            return RoutingDecision(
+                intent=plan.intent,
+                complexity=plan.complexity,
+                execution_mode=ExecutionMode.SINGLE_AGENT.value,
+                needs_tools=True,
+                needs_agent=True,
+                needs_multi_agent=False,
+                reasoning_effort=plan.reasoning_effort,
+                recommended_model_tier=agent.model_tier,
+                risk_level=plan.risk_level,
+                reason=plan.reason,
+                agent_subset={
+                    "matched_agent_pools": [agent.agent_pool],
+                    "selected_agents": [agent_dict],
+                    "backup_agents": [],
+                    "filtered_out_agents": [],
+                    "selection_reason": f"freshness_fallback:{reason}",
+                },
+                tool_subset=self._empty_tool_subset("freshness_fallback"),
+                cost_policy=self._safe_cost_policy(),
+                billing_events=self._billing_started_events(),
+                task_plan_summary={
+                    "execution_mode": plan.execution_mode,
+                    "reason": plan.reason,
+                    "task_count": 1,
+                    "items": [agent_dict],
+                },
+                synthesis_summary=self._empty_synthesis_summary(),
+            )
         return RoutingDecision(
             intent="fallback",
             complexity="unknown",

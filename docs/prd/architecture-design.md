@@ -979,6 +979,8 @@ direct_answer 路径不调用 `CreditService.consume_for_feature`，避免双重
 
 `build_tool_subset` 是工具选择的**唯一权威路径**，主链路 routing 与子任务自检索共用，不得引入第二套实现。指挥官决策（`ConductorService.decide`）不再自行构建工具子集，其返回的 `tool_subset` 恒为 `None`，由 `OrchestratorService.decide` 消费该决策时统一填充。
 
+**时效性查询的确定性收口（2026-10-30）**：`internal/core/agent/freshness_policy.py` 是「是否需要实时信息」的唯一判定入口（纯规则、无 DB/LLM）。`ConductorService.plan()` 在调用 LLM 前先判定：命中新闻/天气/价格/当前时间等时效查询时直接产出 `single_agent` 计划（`required_capabilities=["web_search"]`），不再让 LLM 决定是否直答；`ConductorService._fallback_plan()` 与 `OrchestratorService._simple_fallback_decision()` 同样对时效查询保留带工具的单 Agent，避免 Conductor 异常时退化回「没有联网权限」的直答。用户明确说「不用搜索/凭你的知识回答」时不触发。实时信息提示词集中在系统提示词库 `freshness_policy`，首页助手与直答路径共用。
+
 **工具数量上限**来自 `cost_policy.max_tool_count`（`CostPolicyService.build_policy`：simple 3 / medium 6 / complex 10 / budget=low 4 / 余额不足 0），经 `OrchestratorService.build_tool_subset(..., max_tools=...)` 传入（为 `None`/非正数时回退默认 5）。关键词快通道的命中上限为 `min(max_tools, ToolSelectorService._MAX_KEYWORD_HITS)`（`_MAX_KEYWORD_HITS = 6`），避免「明明有关键词命中却只取 3 个」的漏选。
 
 **执行中追加工具（request_more_tools）**：子代理执行中发现现有工具不足时，可调用运行时注入的元工具 `request_more_tools`（`internal/core/agent/meta_tools/request_more_tools.py`，**不**走 builtin provider 注册体系）。它复用同一入口 `build_tool_subset` 按能力描述选择、再经 `RuntimeToolMountService` 治理加载，由 `AgentTaskExecutor._attach_meta_tools` 写回 `agent.agent_config.tools`（`FunctionCallAgent._llm_node` 每轮重读该列表，故本次执行的后续轮次即生效）；provider 由 `assistant_agent_service._build_extra_tool_provider` 构造，仅经编排层，**不经过指挥官**。工具池无匹配能力时明确告知缺什么（承接原已删除 `handle_escalation` 的「缺能力告知」语义）。

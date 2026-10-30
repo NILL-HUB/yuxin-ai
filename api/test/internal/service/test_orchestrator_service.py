@@ -177,6 +177,27 @@ def test_conductor_exception_uses_simple_safe_fallback():
     assert "conductor_exception" in routing_log.finalized[0][1]["fallback_reason"]
 
 
+def test_conductor_exception_for_time_sensitive_query_uses_tool_agent(monkeypatch):
+    """Conductor 挂掉时，时效性查询也不能退化成“没有联网权限”的直答。"""
+    monkeypatch.setattr(
+        "internal.service.conductor_service.resolve_valid_agent_pools",
+        lambda: {"general"},
+    )
+    conductor = _Conductor(exc=RuntimeError("model down"))
+    service = OrchestratorService(
+        conductor_service=conductor,
+        feature_flag_service=_Flags(),
+    )
+
+    decision = service.decide("今天的新闻")
+
+    assert decision.execution_mode == ExecutionMode.SINGLE_AGENT.value
+    assert decision.needs_tools is True
+    assert decision.agent_subset["selected_agents"][0]["description"] == "今天的新闻"
+    assert "web_search" in decision.agent_subset["selected_agents"][0]["required_capabilities"]
+    assert "conductor_exception" in decision.reason
+
+
 def test_multi_agent_flag_is_passed_to_conductor_as_planning_input():
     """多 Agent 开关是 Conductor 的规划输入，不再由执行层事后改写计划。"""
     conductor = _Conductor(
