@@ -1,5 +1,12 @@
 from pathlib import Path
 
+import yaml
+
+
+def _compose_services() -> dict:
+    compose_path = Path(__file__).resolve().parents[4] / "docker" / "docker-compose.yaml"
+    return yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"]
+
 
 def test_docker_compose_should_not_interpolate_postgres_credentials_into_sqlalchemy_uri():
     compose_path = Path(__file__).resolve().parents[4] / "docker" / "docker-compose.yaml"
@@ -39,3 +46,23 @@ def test_api_env_example_should_document_vite_api_prefix():
     env_example_text = env_example_path.read_text(encoding="utf-8")
 
     assert "VITE_API_PREFIX=" in env_example_text
+
+
+def test_chat_execution_workers_should_share_browser_and_computer_worker_env():
+    """对话任务化后在 Celery 执行，桌面端相关 worker 变量不能只配在 llmops-api。
+
+    历史故障（2026-10-31）：任务在 llmops-celery 中运行，容器缺少
+    BROWSER_AUTOMATION_*，browser_action 误报「未配置/无在线设备」，而 API
+    进程看起来一切正常。
+    """
+    services = _compose_services()
+    required = {
+        "BROWSER_AUTOMATION_URL",
+        "BROWSER_AUTOMATION_TOKEN",
+        "COMPUTER_CONTROL_URL",
+        "COMPUTER_CONTROL_TOKEN",
+    }
+    for service_name in ("llmops-api", "llmops-celery", "llmops-celery-beat"):
+        environment = services[service_name].get("environment") or {}
+        missing = required - set(environment)
+        assert not missing, f"{service_name} 缺少环境变量: {sorted(missing)}"

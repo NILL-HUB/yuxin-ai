@@ -103,6 +103,13 @@ services:
       # Neo4j 连接（记忆系统 TKG）
       NEO4J_URI: bolt://llmops-neo4j:7687
       NEO4J_USER: ${NEO4J_USER:-neo4j}
+      # 浏览器自动化 / 电脑控制 worker：对话已任务化，实际执行发生在 Celery，
+      # 不是 llmops-api 进程。这两组变量必须与 api 段保持一致，否则任务化后
+      # browser_action / computer_action 会误报「未配置」，而 API 进程却看起来正常。
+      BROWSER_AUTOMATION_URL: http://llmops-browser-worker:8766
+      BROWSER_AUTOMATION_TOKEN: ${BROWSER_AUTOMATION_TOKEN:-}
+      COMPUTER_CONTROL_URL: http://llmops-computer-worker:8767
+      COMPUTER_CONTROL_TOKEN: ${COMPUTER_CONTROL_TOKEN:-}
     depends_on:
       llmops-db:
         condition: service_healthy
@@ -194,6 +201,13 @@ services:
       REDIS_PORT: 6379
       NEO4J_URI: bolt://llmops-neo4j:7687
       NEO4J_USER: ${NEO4J_USER:-neo4j}
+      # 与 llmops-celery 保持同一份 worker 连接配置：beat 本身只调度，
+      # 但任何需要 app 上下文的代码（含手工触发/排障）都能读到同一组变量，
+      # 避免「换个 Celery 进程就报未配置」的漂移。
+      BROWSER_AUTOMATION_URL: http://llmops-browser-worker:8766
+      BROWSER_AUTOMATION_TOKEN: ${BROWSER_AUTOMATION_TOKEN:-}
+      COMPUTER_CONTROL_URL: http://llmops-computer-worker:8767
+      COMPUTER_CONTROL_TOKEN: ${COMPUTER_CONTROL_TOKEN:-}
     depends_on:
       llmops-db:
         condition: service_healthy
