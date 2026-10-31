@@ -27,7 +27,7 @@
         {{ placeLabel }}
       </span>
       <span v-if="deviceId && !deviceOnline" class="m-chat__offline">{{ t('mobile.devices.offline') }}</span>
-      <span v-if="chatLoading" class="m-chat__running">{{ t('mobile.chat.statusRunning') }}</span>
+      <span v-if="busy" class="m-chat__running">{{ t('mobile.chat.statusRunning') }}</span>
     </div>
 
     <div ref="streamEl" class="m-chat__stream">
@@ -80,7 +80,7 @@
       <ChatComposer
         v-model="query"
         :placeholder="t('mobile.chat.placeholder')"
-        :streaming="chatLoading"
+        :streaming="busy"
         :show-clear-button="false"
         :image-urls="imageUrls"
         :show-image-previews="true"
@@ -136,6 +136,7 @@ import {
   useGetAssistantAgentCapabilities,
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
+import { getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
@@ -207,8 +208,19 @@ const canImageInput = computed(() => capabilities.value?.image_input?.enabled ==
 const artifactPreview = ref<MobileArtifact | null>(null)
 const artifactPreviewVisible = ref(false)
 
-// 当前轮次的 SSE 中止器：用户点停止时同时中止请求（后端随即取消本轮令牌）
+// 当前轮次的 SSE 中止器：用户点停止时同时中止订阅（任务本身由 run stop 取消）
 let activeStreamAbortController: AbortController | null = null
+
+// 任务化对话：SSE 断开后任务仍在跑，用 run_id 轮询状态并回填结果
+const runId = ref('')
+const runPolling = ref(false)
+const busy = computed(() => chatLoading.value || runPolling.value)
+let runPollTimer: ReturnType<typeof setInterval> | null = null
+let runPollStartedAt = 0
+let activeStreamingMessage: { answer: string; loading?: boolean } | null = null
+let userStopped = false
+const RUN_POLL_INTERVAL_MS = 2000
+const RUN_POLL_MAX_MS = 30 * 60 * 1000
 
 type DisplayMessage = {
   id: string
@@ -262,6 +274,16 @@ const loadConversationName = async (id: string) => {
 /** 按路由参数打开会话：`new` = 空白流；其余 = 加载该会话历史。 */
 const openSession = async () => {
   const param = String(route.params.id || '').trim()
+  // 首轮由服务端建会话后我们会 router.replace 到真实 id；这里不能把它当成
+  // “切换到另一个会话”，否则会把正在流式的这一轮清空。
+  if (param && param !== 'new' && param === conversationId.value) return
+
+  activeStreamAbortController?.abort()
+  activeStreamAbortController = null
+  userStopped = true
+  stopRunPolling()
+  runId.value = ''
+  activeStreamingMessage = null
   messages.value = []
   taskId.value = ''
   imageUrls.value = []
@@ -276,11 +298,86 @@ const openSession = async () => {
   await scrollToBottom()
 }
 
+const stopRunPolling = () => {
+  if (runPollTimer !== null) {
+    clearInterval(runPollTimer)
+    runPollTimer = null
+  }
+  runPolling.value = false
+}
+
+const syncRunConversation = (nextId: string) => {
+  const next = String(nextId || '').trim()
+  if (!next || next === conversationId.value) return
+  conversationId.value = next
+  void router.replace({ path: `/m/session/${next}`, query: route.query })
+  void loadConversationName(next)
+}
+
+const pollRunOnce = async () => {
+  if (!runId.value) {
+    stopRunPolling()
+    return
+  }
+  let status
+  try {
+    status = (await getChatRunStatus(runId.value)).data
+  } catch {
+    return
+  }
+  if (!status) return
+
+  if (status.conversation_id) syncRunConversation(status.conversation_id)
+  if (status.answer_preview && activeStreamingMessage) {
+    activeStreamingMessage.answer = status.answer_preview
+    activeStreamingMessage.loading = true
+    void scrollToBottom()
+  }
+
+  if (['completed', 'failed', 'cancelled'].includes(status.status)) {
+    stopRunPolling()
+    if (activeStreamingMessage) activeStreamingMessage.loading = false
+    if (status.conversation_id) {
+      try {
+        await loadConversationMessagesWithPage(status.conversation_id, true)
+      } catch {
+        /* 保留已展示的预览；下次进入会话会重新加载 */
+      }
+    }
+    if (status.status === 'failed' && status.error) {
+      Message.error(status.error)
+    }
+    activeStreamingMessage = null
+    runId.value = ''
+  }
+}
+
+const startRunPolling = () => {
+  if (!runId.value) return
+  if (runPolling.value) return
+  runPolling.value = true
+  runPollStartedAt = Date.now()
+  if (runPollTimer !== null) clearInterval(runPollTimer)
+  runPollTimer = setInterval(() => {
+    if (Date.now() - runPollStartedAt > RUN_POLL_MAX_MS) {
+      stopRunPolling()
+      if (activeStreamingMessage) activeStreamingMessage.loading = false
+      Message.error(t('mobile.chat.runTimeout'))
+      return
+    }
+    void pollRunOnce()
+  }, RUN_POLL_INTERVAL_MS)
+  void pollRunOnce()
+}
+
 /** 发送（流式处理与桌面同源：applyChatStreamEvent）。 */
 const send = async () => {
   const text = query.value.trim()
-  if ((!text && imageUrls.value.length === 0) || chatLoading.value) return
+  if ((!text && imageUrls.value.length === 0) || busy.value) return
   const sendingImages = [...imageUrls.value]
+  userStopped = false
+  runId.value = ''
+  stopRunPolling()
 
   const streaming = {
     id: '',
@@ -296,6 +393,7 @@ const send = async () => {
     loading: true,
     render_id: createChatRenderId('mobile-chat'),
   } as unknown as Record<string, unknown> & { answer: string; agent_thoughts: unknown[] }
+  activeStreamingMessage = streaming
 
   messages.value = [streaming as never, ...(messages.value as never[])]
   query.value = ''
@@ -313,6 +411,7 @@ const send = async () => {
   const startedAt = Date.now()
   const controller = new AbortController()
   activeStreamAbortController = controller
+  let sawAgentEnd = false
 
   try {
     await handleAssistantAgentChat(
@@ -320,12 +419,17 @@ const send = async () => {
       sendingImages,
       conversationId.value,
       (eventResponse) => {
+        if (String(eventResponse?.event || '') === QueueEvent.runStarted) {
+          const data = eventResponse.data as { run_id?: string } | undefined
+          if (data?.run_id) runId.value = String(data.run_id)
+        }
         const result = applyChatStreamEvent(
           streaming as never,
           eventResponse as never,
           streamState,
         )
         streamState = result.state
+        if (streamState.run_id) runId.value = streamState.run_id
 
         if (streamState.task_id && !taskId.value) taskId.value = streamState.task_id
 
@@ -334,15 +438,11 @@ const send = async () => {
           streamState.conversation_id &&
           streamState.conversation_id !== conversationId.value
         ) {
-          conversationId.value = streamState.conversation_id
-          void router.replace({
-            path: `/m/session/${conversationId.value}`,
-            query: route.query,
-          })
-          void loadConversationName(conversationId.value)
+          syncRunConversation(streamState.conversation_id)
         }
 
         if (String(eventResponse?.event || '') === QueueEvent.agentEnd) {
+          sawAgentEnd = true
           streaming.loading = false
           streaming.latency = Math.round((Date.now() - startedAt) / 100) / 10
         }
@@ -356,14 +456,32 @@ const send = async () => {
       activeStreamAbortController = null
     }
     streaming.loading = false
+    if (!sawAgentEnd && !userStopped && runId.value) {
+      // SSE 断开但任务仍在 Celery 里跑：改为轮询 run 状态，直到终态再重拉历史
+      startRunPolling()
+    } else {
+      activeStreamingMessage = null
+      if (sawAgentEnd) runId.value = ''
+    }
   }
 }
 
 const stop = async () => {
-  // 与桌面端一致：先中止 SSE 触发后端取消令牌，再调 stop 落库 STOP 状态。
-  // 只调 stop 会让已进入浏览器等阻塞工具的调用继续跑。
+  userStopped = true
   activeStreamAbortController?.abort()
   activeStreamAbortController = null
+  stopRunPolling()
+  if (activeStreamingMessage) activeStreamingMessage.loading = false
+  activeStreamingMessage = null
+  if (runId.value) {
+    try {
+      await stopChatRun(runId.value)
+    } catch {
+      // 任务可能刚好自然结束；run 状态查询会给出终态
+    }
+    runId.value = ''
+    return
+  }
   if (!taskId.value) return
   try {
     await handleStopAssistantAgentChat(taskId.value)
@@ -399,9 +517,9 @@ const removeImage = (index: number) => {
 const startRecord = async () => {
   if (isRecording.value) return
   // 录音即打断当前回答：与桌面 HomeView 的 barge-in 语义一致
-  if (chatLoading.value) {
+  if (busy.value) {
     await stop()
-    await waitForRef(chatLoading)
+    await waitForRef(busy)
   }
   recorder = new AudioRecorder() as unknown as RecorderLike
   try {
@@ -485,8 +603,14 @@ const loadCapabilities = async () => {
  * 已生成内容落库；这里重拉一次，避免用户只看到半截气泡。
  */
 const onVisibilityChange = () => {
-  if (document.visibilityState !== 'visible' || chatLoading.value) return
-  if (conversationId.value) {
+  if (document.visibilityState !== 'visible') return
+  if (runId.value) {
+    // 任务可能在后台继续跑；回前台先补一次状态，再决定是否重拉历史
+    startRunPolling()
+    void pollRunOnce()
+    return
+  }
+  if (!busy.value && conversationId.value) {
     void loadConversationMessagesWithPage(conversationId.value, true)
   }
 }
@@ -501,6 +625,7 @@ watch(() => route.params.id, openSession)
 watch(deviceId, loadDevice)
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  stopRunPolling()
   if (recorder) {
     try {
       void recorder.stop()

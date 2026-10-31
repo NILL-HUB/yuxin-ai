@@ -193,6 +193,8 @@ export const QueueEvent = {
   agentAction: 'agent_action',
   // 流开始帧：只下发停止句柄（task_id/message_id/conversation_id），前端静默消费
   agentStart: 'agent_start',
+  // 任务化对话：run_id（断线重连/状态轮询用），静默消费
+  runStarted: 'run_started',
   // 用户面任务进度（口语化步骤 / 智能体卡片实时明细）；载荷在 tool_input.progress
   agentProgress: 'agent_progress',
   datasetRetrieval: 'dataset_retrieval',

@@ -1,6 +1,5 @@
 """定时任务与助手路由模块（从 asgi_app.py 拆分）：/schedule-tasks*、/assistant-agent*、/openapi/*。"""
 import logging
-import re
 from dataclasses import asdict
 from types import SimpleNamespace
 from uuid import UUID
@@ -22,39 +21,57 @@ from app.http.support import (
 
 logger = logging.getLogger(__name__)
 
-_SSE_CONVERSATION_ID_PATTERN = re.compile(r'"conversation_id":\s*"([0-9a-fA-F-]{36})"')
 
+async def _create_chat_run(account, payload: dict):
+    """创建 run 并投递 Celery；返回 (run, run_service, error_response)。"""
+    from internal.service.chat_run_service import ChatRunService
 
-def _wrap_with_running_mark(iterator, service, conversation_id: str):
-    """SSE 生命周期的会话运行标记（覆盖 service 内全部分支）。
-
-    - 已有会话：进入流前即标记；
-    - **首轮（服务端新建会话）**：请求里没有 conversation_id，从流事件中
-      解析出服务端下发的会话 id 后补标记（首个携带 id 的事件通常是
-      agent_message / agent_end 之前的早期事件）；
-    - 清除：流正常结束或客户端断开（GeneratorExit）时立即清除，
-      另有 TTL 兜底防进程异常。
-    """
-    marked_id = conversation_id or ""
-    if marked_id:
-        service.mark_conversation_running(marked_id)
+    run_service = _get_service(ChatRunService)
     try:
-        for chunk in iterator:
-            if not marked_id:
-                text = (
-                    chunk
-                    if isinstance(chunk, str)
-                    else chunk.decode("utf-8", "ignore") if isinstance(chunk, (bytes, bytearray)) else ""
-                )
-                if text:
-                    hit = _SSE_CONVERSATION_ID_PATTERN.search(text)
-                    if hit:
-                        marked_id = hit.group(1)
-                        service.mark_conversation_running(marked_id)
-            yield chunk
-    finally:
-        if marked_id:
-            service.unmark_conversation_running(marked_id)
+        run = await _to_thread(run_service.create, account.id)
+    except Exception as exc:
+        logger.exception("创建对话 run 失败")
+        return None, run_service, _json_resp(
+            code="fail",
+            message=f"创建对话任务失败：{exc}",
+            data={},
+            status=503,
+        )
+
+    task_payload = {
+        "query": str(payload.get("query") or ""),
+        "conversation_id": str(payload.get("conversation_id") or ""),
+        "image_urls": list(payload.get("image_urls") or []),
+        "device_id": payload.get("device_id"),
+        "reasoning_effort": str(payload.get("reasoning_effort") or ""),
+    }
+    try:
+        from internal.task.assistant_agent_tasks import run_assistant_agent_chat
+
+        await _to_thread(
+            run_assistant_agent_chat.delay,
+            run["run_id"],
+            str(account.id),
+            task_payload,
+        )
+    except Exception as exc:
+        logger.exception("投递对话 run 失败 run_id=%s", run["run_id"])
+        try:
+            await _to_thread(
+                run_service.finish,
+                run["run_id"],
+                "failed",
+                error="任务队列不可用",
+            )
+        except Exception:
+            logger.warning("标记对话 run 失败失败", exc_info=True)
+        return None, run_service, _json_resp(
+            code="service_unavailable",
+            message=f"任务队列不可用，请稍后重试：{exc}",
+            data={},
+            status=503,
+        )
+    return run, run_service, None
 
 
 _registered = False
@@ -596,12 +613,14 @@ def register_routes(quart_app):
 
     @quart_app.post("/assistant-agent/chat")
     async def async_assistant_agent_chat() -> Response:
-        """async 与辅助智能体对话（SSE 流式）。"""
+        """提交对话任务，并以 SSE 订阅 run 事件。
+
+        关键语义：SSE 只是订阅者。客户端断开只会关闭订阅生成器，Celery worker
+        继续执行并把终态落库；用户可凭 run_id 重新订阅/查询状态。
+        """
         account, err = await _resolve_account()
         if err is not None:
             return err
-
-        from internal.service import AssistantAgentService
 
         payload = await request.get_json(force=True, silent=True) or {}
         query = str(payload.get("query") or "").strip()
@@ -612,26 +631,118 @@ def register_routes(quart_app):
                 data={"query": ["用户提问query不能为空"]},
                 status=400,
             )
-        req = SimpleNamespace(
-            query=_field(query),
-            conversation_id=_field(str(payload.get("conversation_id") or "")),
-            image_urls=_field(payload.get("image_urls") or []),
-            reasoning_effort=_field(str(payload.get("reasoning_effort") or "")),
-            # 会话级设备绑定：缺省/None=不改动；空串=解绑；非空=绑定（归属校验在 service 层）
-            device_id=_field(payload.get("device_id")),
-        )
-        service = _get_service(AssistantAgentService)
-        response = await _to_thread(service.chat, req, account)
-        if _is_sync_iterator(response):
-            # 会话「运行中」标记：在 SSE 消费的生命周期内成对写入/清除，
-            # 覆盖 service 内的全部分支（direct_answer / 多智能体 / 单智能体…）；
-            # 首轮请求无 conversation_id（服务端随后建会话），不标记即可。
-            return _sse_response(
-                _wrap_with_running_mark(
-                    response, service, str(payload.get("conversation_id") or "").strip()
-                )
+
+        run, run_service, error = await _create_chat_run(account, payload)
+        if error is not None:
+            return error
+        # 支持断线重连：after = 已消费的原始帧数
+        after = _int_arg("after", 0)
+        return _sse_response(run_service.iter_frames(run["run_id"], after=after))
+
+    @quart_app.post("/assistant-agent/chat/background")
+    async def async_assistant_agent_chat_background() -> Response:
+        """提交对话任务后立即返回 run_id（不占用 HTTP 连接，任务后台执行）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            return _json_resp(
+                code="validate_error",
+                message="用户提问query不能为空",
+                data={"query": ["用户提问query不能为空"]},
+                status=400,
             )
-        return _ok(response.data)
+
+        run, _run_service, error = await _create_chat_run(account, payload)
+        if error is not None:
+            return error
+        return _json_resp(
+            code="success",
+            message="任务已提交，将在后台执行",
+            data={"run_id": run["run_id"], "status": run["status"]},
+            status=202,
+        )
+
+    @quart_app.get("/assistant-agent/chat/runs/<uuid:run_id>")
+    async def async_assistant_agent_chat_run_status(run_id) -> Response:
+        """查询对话 run 的运行态（移动端轮询/重连用）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_run_service import ChatRunService
+
+        run_service = _get_service(ChatRunService)
+        status = await _to_thread(run_service.get_for_account, str(run_id), account.id)
+        if status is None:
+            return _json_resp(
+                code="not_found",
+                message="任务不存在或已过期",
+                data={},
+                status=404,
+            )
+        return _ok(status)
+
+    @quart_app.get("/assistant-agent/chat/runs/<uuid:run_id>/stream")
+    async def async_assistant_agent_chat_run_stream(run_id) -> Response:
+        """重新订阅一个 run 的 SSE 事件（after 为已消费帧数）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_run_service import ChatRunService
+
+        run_service = _get_service(ChatRunService)
+        status = await _to_thread(run_service.get_for_account, str(run_id), account.id)
+        if status is None:
+            return _json_resp(
+                code="not_found",
+                message="任务不存在或已过期",
+                data={},
+                status=404,
+            )
+        after = _int_arg("after", 0)
+        return _sse_response(run_service.iter_frames(str(run_id), after=after))
+
+    @quart_app.post("/assistant-agent/chat/runs/<uuid:run_id>/stop")
+    async def async_assistant_agent_chat_run_stop(run_id) -> Response:
+        """显式取消一个 run（只有这里和旧 stop 接口会取消任务）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_run_service import ChatRunService
+
+        run_service = _get_service(ChatRunService)
+        status = await _to_thread(run_service.get_for_account, str(run_id), account.id)
+        if status is None:
+            return _json_resp(
+                code="not_found",
+                message="任务不存在或已过期",
+                data={},
+                status=404,
+            )
+        await _to_thread(run_service.request_cancel, str(run_id))
+
+        message_id = str(status.get("message_id") or "").strip()
+        if message_id:
+            from internal.service import AssistantAgentService
+
+            service = _get_service(AssistantAgentService)
+            try:
+                await _to_thread(
+                    AssistantAgentService.stop_chat,
+                    UUID(message_id),
+                    account,
+                    service,
+                )
+            except Exception:
+                # 任务可能刚好自然结束；cancel_requested 仍会阻止后续执行
+                logger.warning("run stop 调用 stop_chat 失败 run_id=%s", run_id, exc_info=True)
+        return _ok({"run_id": str(run_id), "cancel_requested": True})
 
     @quart_app.get("/assistant-agent/background-tasks/<task_id>")
     async def async_background_task_status(task_id: str) -> Response:

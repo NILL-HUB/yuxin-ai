@@ -28,6 +28,7 @@ export default {
     placeCloud: 'Runs in the cloud',
     placeDevice: 'Runs on {name}',
     statusRunning: 'Running',
+    runTimeout: 'The background task has not updated for a long time. Reopen the chat for the result or retry later.',
   },
   approvals: {
     title: 'Approvals',

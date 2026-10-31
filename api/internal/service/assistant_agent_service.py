@@ -2914,8 +2914,9 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.warning("覆盖撤销槽位失败（不影响新指令）", exc_info=True)
 
-        # 注册 CancelToken：SSE 客户端断开时（GeneratorExit）由 finally 块取消，
-        # 终止后台 agent 线程避免空烧 token。云端执行功能将走独立 Celery 通道，不受影响。
+        # 注册 CancelToken：直接调用方（非任务化 SSE）断开时（GeneratorExit）由
+        # finally 块取消；任务化对话由 Celery 消费到终态，不受 HTTP 断连影响。
+        # 显式 stop 仍会取消，避免用户主动停止后继续烧 token。
         cancel_token = CancelToken()
         self.register_cancel_token(message.id, cancel_token)
 
@@ -3193,8 +3194,8 @@ class AssistantAgentService(BaseService):
                 pre_authorized_tools=pre_authorized_tools,
             )
         finally:
-            # 客户端断开（GeneratorExit）或正常结束时终止后台 agent 线程，避免空烧 token
-            # 正常结束时无害（任务已完成）；云端执行走独立 Celery 通道不受影响
+            # 直接调用方断开（GeneratorExit）或正常结束时终止后台 agent 线程；
+            # 任务化对话由 Celery 消费，不会因 HTTP 断连走到这里。
             self._terminate_agent_if_running(message.id, account.id)
             # 无论 Agent 流正常完成还是异常终止，都尝试落库
             # _persist_assistant_thoughts 内部已有 try/except，不会抛异常出去
@@ -3867,7 +3868,7 @@ class AssistantAgentService(BaseService):
             logger.debug("裁剪 checkpoint 失败（不影响对话）", exc_info=True)
 
     def _terminate_agent_if_running(self, message_id: UUID, account_id: UUID) -> None:
-        """SSE 客户端断开或正常结束时终止后台 agent 线程。
+        """直接调用方断开或正常结束时终止后台 agent 线程。
 
         双信号终止：
         1. AgentQueueManager.set_stop_flag：设置 Redis flag，让 agent 的 queue listen

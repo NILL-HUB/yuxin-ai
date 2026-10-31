@@ -111,7 +111,7 @@
 | 18 | 小红书图文生成 | ⛔ 未实现 | 无相关能力 |
 | 19 | 生活服务：高德 | ✅ 真可用 | gaode_poi_search |
 | 20 | 生活服务：滴滴/美团 | ⛔ 未实现 | 无对应接入 |
-| 21 | 手机端 | ⚠️ 部分可用（2026-10-31） | Capacitor/H5 壳 + 会话与执行位置 + 设备远程执行 + 审批中心（待处理 + 小钰动态 + 未读角标）+ 定时任务会话；对话已接图片/语音/产物预览。未做：原生推送 SDK、iOS 出包、设备网关长连接、移动端管理面（知识库/文件/应用/工作台） | `mobile/`、`11-mobile-client.md` |
+| 21 | 手机端 | ⚠️ 部分可用（2026-10-31） | Capacitor/H5 壳 + 会话与执行位置 + 设备远程执行 + **任务化对话（提交后断线继续，run 状态轮询/重连/显式取消）** + 审批中心（待处理 + 小钰动态 + 未读角标）+ 定时任务会话；对话已接图片/语音/产物预览。未做：原生推送 SDK、iOS 出包、设备网关长连接、移动端管理面（知识库/文件/应用/工作台） | `mobile/`、`11-mobile-client.md` |
 | 22 | AI + 硬件 | ⛔ 未实现 | 远期 |
 | 23 | 首页意图推荐（recommended_agents/tools） | ✅ 真可用 | 已修复：`HomeService._build_intent_recommendations` 复用编排主链路候选收集器真实产出推荐 Agent（`AgentCandidateCollector.collect_by_pools` 按子池+query 打分取 Top3）与推荐工具（`ToolCandidateCollector` + `ToolSelectorService` 关键词/LLM 选择取 Top5）；schema 补全四个字段（此前被 marshmallow 静默丢弃）；前端首页渲染「推荐 Agent / 推荐工具」并可点击发起对话 |
 | 24 | AI 助手计费 | ✅ 真可用 | §4.3 已修复：`account_id` 由路由层显式传入，计费真实触发（含单测覆盖） |

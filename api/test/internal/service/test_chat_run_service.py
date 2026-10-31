@@ -1,0 +1,260 @@
+import json
+from datetime import UTC, datetime, timedelta
+
+from internal.service.chat_run_service import ChatRunService
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.store = {}
+        self.zsets = {}
+
+    def _encode(self, value):
+        return value if isinstance(value, bytes) else str(value).encode("utf-8")
+
+    def setex(self, key, ttl, value):
+        self.store[key] = self._encode(value)
+        return True
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.store:
+            return None
+        self.store[key] = self._encode(value)
+        return True
+
+    def rpush(self, key, value):
+        self.store.setdefault(key, []).append(self._encode(value))
+        return len(self.store[key])
+
+    def lrange(self, key, start, end):
+        values = self.store.get(key, [])
+        start = max(int(start), 0)
+        if end is None or int(end) < 0:
+            return values[start:]
+        return values[start:int(end) + 1]
+
+    def llen(self, key):
+        return len(self.store.get(key, []))
+
+    def expire(self, key, ttl):
+        return True
+
+    def zadd(self, key, mapping):
+        self.zsets.setdefault(key, {}).update(mapping)
+        return len(mapping)
+
+    def zrem(self, key, member):
+        self.zsets.get(key, {}).pop(member, None)
+        return 1
+
+    def zrangebyscore(self, key, minimum, maximum):
+        rows = self.zsets.get(key, {})
+        return [
+            member.encode("utf-8")
+            for member, score in rows.items()
+            if float(minimum) <= float(score) <= float(maximum)
+        ]
+
+
+def _service():
+    return ChatRunService(redis_client=_FakeRedis())
+
+
+def test_create_and_claim_are_single_owner():
+    service = _service()
+    run = service.create("account-1")
+
+    assert run["status"] == "queued"
+    assert service.get(run["run_id"])["account_id"] == "account-1"
+    assert service.claim(run["run_id"]) is True
+    assert service.claim(run["run_id"]) is False
+
+
+def test_frames_replay_and_terminal_close():
+    service = _service()
+    run = service.create("account-1")
+    service.mark_running(run["run_id"], conversation_id="c-1", message_id="m-1")
+    service.append_frame(run["run_id"], "event: one\ndata:{}\n\n")
+    service.append_frame(run["run_id"], "event: two\ndata:{}\n\n")
+    service.finish(run["run_id"], "completed")
+
+    frames = list(service.iter_frames(run["run_id"], after=0, max_idle_seconds=1))
+    assert frames[0].startswith("event: run_started")
+    assert frames[1] == "event: one\ndata:{}\n\n"
+    assert frames[2] == "event: two\ndata:{}\n\n"
+
+    replayed = list(service.iter_frames(run["run_id"], after=1, max_idle_seconds=1))
+    assert replayed[0].startswith("event: run_started")
+    assert replayed[1] == "event: two\ndata:{}\n\n"
+
+
+def test_cancel_flag_and_stale_cleanup():
+    service = _service()
+    run = service.create("account-1")
+    service.request_cancel(run["run_id"])
+    assert service.is_cancel_requested(run["run_id"]) is True
+
+    status = service.get(run["run_id"])
+    status["updated_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    service.redis_client.setex(
+        service._status_key(run["run_id"]),
+        3600,
+        json.dumps(status),
+    )
+    service.redis_client.zadd("assistant:chat:runs:active", {run["run_id"]: 0})
+
+    assert service.cleanup_stale_runs(max_age_seconds=60) == 1
+    assert service.get(run["run_id"])["status"] == "failed"
+
+
+def test_task_is_registered_and_dispatched():
+    """任务必须有 TASK_MODULES 登记、显式 import 与派发点（接线审查）。"""
+    import inspect
+
+    from app.http.celery_app import TASK_MODULES
+    import app.http.schedule_assistant_routes as routes
+    from internal.task.assistant_agent_tasks import run_assistant_agent_chat
+
+    assert "internal.task.assistant_agent_tasks" in TASK_MODULES
+    assert (
+        run_assistant_agent_chat.name
+        == "internal.task.assistant_agent_tasks.run_assistant_agent_chat"
+    )
+    source = inspect.getsource(routes)
+    assert "run_assistant_agent_chat.delay" in source
+
+
+def test_missing_run_returns_error_frame():
+    service = _service()
+    frames = list(service.iter_frames("missing", after=0, max_idle_seconds=1))
+    assert len(frames) == 1
+    assert "event: error" in frames[0]
+    assert json.loads(frames[0].split("data:", 1)[1])["observation"]
+
+
+def test_task_parse_frame_extracts_event_and_payload():
+    from internal.task.assistant_agent_tasks import _parse_frame
+
+    event, data = _parse_frame(
+        'event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n'
+    )
+    assert event == "agent_start"
+    assert data["message_id"] == "m-1"
+    assert data["conversation_id"] == "c-1"
+
+    assert _parse_frame("not-sse") == ("", {})
+
+
+class _RunRecorder:
+    def __init__(self, cancel: bool = False):
+        self.frames = []
+        self.finished = None
+        self.progress = []
+        self.cancel = cancel
+        self.touched = 0
+
+    def mark_running(self, run_id, **kwargs):
+        return {"run_id": run_id, "status": "running", **kwargs}
+
+    def append_frame(self, run_id, frame):
+        self.frames.append(frame)
+
+    def touch(self, run_id):
+        self.touched += 1
+
+    def is_cancel_requested(self, run_id):
+        return self.cancel
+
+    def update_progress(self, run_id, **kwargs):
+        self.progress.append(kwargs)
+
+    def finish(self, run_id, status, **kwargs):
+        self.finished = {"status": status, **kwargs}
+
+    @staticmethod
+    def error_frame(message):
+        return f"event: error\ndata:{message}\n\n"
+
+
+class _ChatService:
+    def __init__(self, frames):
+        self.frames = frames
+        self.marked = []
+        self.unmarked = []
+        self.closed = False
+
+    def chat(self, req, account, invoke_from=""):
+        def gen():
+            try:
+                for frame in self.frames:
+                    yield frame
+            finally:
+                self.closed = True
+
+        return gen()
+
+    def mark_conversation_running(self, conversation_id):
+        self.marked.append(conversation_id)
+
+    def unmark_conversation_running(self, conversation_id):
+        self.unmarked.append(conversation_id)
+
+
+def test_execute_chat_run_persists_terminal_and_marks_conversation():
+    from internal.task.assistant_agent_tasks import _execute_chat_run
+
+    run = _RunRecorder()
+    service = _ChatService(
+        [
+            'event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n',
+            'event: agent_message\ndata:{"answer":"hel"}\n\n',
+            'event: agent_message\ndata:{"answer":"lo"}\n\n',
+            'event: agent_end\ndata:{}\n\n',
+        ]
+    )
+
+    result = _execute_chat_run(
+        run_service=run,
+        service=service,
+        account=object(),
+        req=object(),
+        run_id="run-1",
+    )
+
+    assert result["status"] == "completed"
+    assert run.finished == {
+        "status": "completed",
+        "error": "",
+        "conversation_id": "c-1",
+        "message_id": "m-1",
+    }
+    assert service.marked == ["c-1"]
+    assert service.unmarked == ["c-1"]
+    assert run.frames[0].startswith("event: agent_start")
+    assert run.progress[-1]["answer_preview"] == "hello"
+
+
+def test_execute_chat_run_honours_cancel_flag():
+    from internal.task.assistant_agent_tasks import _execute_chat_run
+
+    run = _RunRecorder(cancel=True)
+    service = _ChatService(
+        ['event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n']
+    )
+
+    result = _execute_chat_run(
+        run_service=run,
+        service=service,
+        account=object(),
+        req=object(),
+        run_id="run-1",
+    )
+
+    assert result["status"] == "cancelled"
+    assert service.closed is True
+    assert service.unmarked == ["c-1"]
+
+

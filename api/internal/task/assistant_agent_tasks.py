@@ -1,0 +1,255 @@
+"""用户对话的后台执行任务（detached chat）。
+
+核心语义
+--------
+- 用户提交后，Agent 在 Celery worker 中独立执行，不再与 HTTP SSE 连接同生命周期；
+- 每一帧写入 ``ChatRunService`` 的事件日志，HTTP SSE 只是订阅者；
+- 客户端断开只取消订阅，任务继续；显式 stop 才取消；
+- 终态（answer / thoughts / billing / memory）由 ``AssistantAgentService.chat``
+  自身的收尾逻辑完成——本任务只负责「把它消费到终态」并维护 run 状态。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+from uuid import UUID
+
+from celery import shared_task
+
+logger = logging.getLogger(__name__)
+
+_PREVIEW_FLUSH_SECONDS = 1.0
+
+_EVENT_STOP = "stop"
+_EVENT_ERROR = "error"
+_EVENT_BILLING_CANCELLED = "billing_cancelled"
+_EVENT_AGENT_START = "agent_start"
+_EVENT_AGENT_MESSAGE = "agent_message"
+
+
+def _parse_frame(frame: str) -> tuple[str, dict[str, Any]]:
+    """把一帧 SSE 解析成 (event, data)；解析失败返回 ('', {})。"""
+    event = ""
+    data_text = ""
+    for raw_line in str(frame or "").splitlines():
+        line = raw_line.strip()
+        if line.startswith("event:"):
+            event = line[len("event:"):].strip()
+        elif line.startswith("data:"):
+            payload = line[len("data:"):].strip()
+            data_text = f"{data_text}\n{payload}" if data_text else payload
+    if not event or not data_text:
+        return event, {}
+    try:
+        data = json.loads(data_text)
+    except Exception:
+        return event, {}
+    return event, data if isinstance(data, dict) else {}
+
+
+def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dict:
+    """把一次 chat 生成器消费到终态（可单测的纯执行段）。"""
+    from internal.entity.conversation_entity import InvokeFrom
+
+    conversation_id = ""
+    message_id = ""
+    answer_preview = ""
+    saw_stop = False
+    last_error = ""
+    last_preview_flush = time.monotonic()
+    last_touch = time.monotonic()
+    last_cancel_check = 0.0
+
+    def _publish_preview(force: bool = False) -> None:
+        nonlocal last_preview_flush
+        now = time.monotonic()
+        if not force and now - last_preview_flush < _PREVIEW_FLUSH_SECONDS:
+            return
+        last_preview_flush = now
+        if answer_preview:
+            run_service.update_progress(
+                run_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                answer_preview=answer_preview,
+            )
+
+    try:
+        run_service.mark_running(run_id)
+        chat_stream = service.chat(
+            req,
+            account,
+            invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+        )
+        for frame in chat_stream:
+            event, data = _parse_frame(frame)
+            run_service.append_frame(run_id, frame)
+            now = time.monotonic()
+            if now - last_touch >= 30:
+                last_touch = now
+                run_service.touch(run_id)
+                if conversation_id:
+                    try:
+                        service.mark_conversation_running(conversation_id)
+                    except Exception:
+                        logger.debug(
+                            "刷新会话运行标记失败 conversation=%s",
+                            conversation_id,
+                            exc_info=True,
+                        )
+
+            if event == _EVENT_AGENT_START and not message_id:
+                conversation_id = str(data.get("conversation_id") or "")
+                message_id = str(data.get("message_id") or data.get("task_id") or "")
+                run_service.mark_running(
+                    run_id,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                )
+                if conversation_id:
+                    try:
+                        service.mark_conversation_running(conversation_id)
+                    except Exception:
+                        logger.warning(
+                            "标记会话运行中失败 conversation=%s", conversation_id, exc_info=True
+                        )
+
+            if event == _EVENT_AGENT_MESSAGE:
+                chunk = str(data.get("answer") or data.get("thought") or "")
+                if chunk:
+                    answer_preview = f"{answer_preview}{chunk}"
+                    _publish_preview()
+
+            if event in (_EVENT_STOP, _EVENT_BILLING_CANCELLED):
+                saw_stop = True
+            elif event == _EVENT_ERROR:
+                last_error = str(data.get("observation") or data.get("error") or "")[:1000]
+
+            if now - last_cancel_check >= 1.0:
+                last_cancel_check = now
+                if run_service.is_cancel_requested(run_id):
+                    saw_stop = True
+                    close_stream = getattr(chat_stream, "close", None)
+                    if callable(close_stream):
+                        try:
+                            close_stream()
+                        except Exception:
+                            logger.warning("关闭对话生成器失败 run_id=%s", run_id, exc_info=True)
+                    break
+
+        _publish_preview(force=True)
+        if run_service.is_cancel_requested(run_id) or saw_stop:
+            status_code = "cancelled"
+            error = ""
+        elif last_error:
+            status_code = "failed"
+            error = last_error
+        else:
+            status_code = "completed"
+            error = ""
+        run_service.finish(
+            run_id,
+            status_code,
+            error=error,
+            conversation_id=conversation_id,
+            message_id=message_id,
+        )
+        return {
+            "executed": True,
+            "status": status_code,
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+        }
+    except Exception as exc:
+        logger.exception("对话 run 执行失败 run_id=%s", run_id)
+        run_service.append_frame(run_id, run_service.error_frame(f"任务执行失败：{exc}"))
+        run_service.finish(
+            run_id,
+            "failed",
+            error=str(exc),
+            conversation_id=conversation_id,
+            message_id=message_id,
+        )
+        return {"executed": False, "reason": "exception", "error": str(exc)}
+    finally:
+        if conversation_id and service is not None:
+            try:
+                service.unmark_conversation_running(conversation_id)
+            except Exception:
+                logger.warning(
+                    "清除会话运行标记失败 conversation=%s", conversation_id, exc_info=True
+                )
+
+
+@shared_task(
+    name="internal.task.assistant_agent_tasks.run_assistant_agent_chat",
+    bind=True,
+    max_retries=0,
+    acks_late=False,
+)
+def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) -> dict:
+    """执行一次用户对话 run（消费 chat 生成器到终态）。"""
+    from app.http.module import injector
+    from internal.extension.database_extension import db
+    from internal.model import Account
+    from internal.schema.assistant_agent_schema import AssistantAgentChat
+    from internal.service.assistant_agent_service import AssistantAgentService
+    from internal.service.chat_run_service import ChatRunService
+
+    run_service = injector.get(ChatRunService)
+    if not run_service.claim(run_id):
+        logger.info("对话 run 已被消费或已终态，跳过: %s", run_id)
+        return {"executed": False, "reason": "claimed_or_terminal"}
+
+    if run_service.is_cancel_requested(run_id):
+        run_service.finish(run_id, "cancelled", error="任务在开始前被取消")
+        return {"executed": False, "reason": "cancelled_before_start"}
+
+    try:
+        account_uuid = UUID(str(account_id))
+    except Exception:
+        run_service.finish(run_id, "failed", error="账号 id 非法")
+        return {"executed": False, "reason": "invalid_account"}
+
+    account = db.session.query(Account).filter(Account.id == account_uuid).one_or_none()
+    if account is None:
+        run_service.finish(run_id, "failed", error="账号不存在")
+        return {"executed": False, "reason": "account_not_found"}
+
+    req = AssistantAgentChat()
+    req.query.data = str(payload.get("query") or "")
+    req.conversation_id.data = str(payload.get("conversation_id") or "")
+    req.image_urls.data = list(payload.get("image_urls") or [])
+    req.device_id.data = payload.get("device_id")
+    req.reasoning_effort.data = str(payload.get("reasoning_effort") or "")
+
+    try:
+        service = injector.get(AssistantAgentService)
+    except Exception as exc:
+        logger.exception("获取 AssistantAgentService 失败 run_id=%s", run_id)
+        run_service.finish(run_id, "failed", error=f"执行器不可用：{exc}")
+        return {"executed": False, "reason": "service_unavailable"}
+
+    return _execute_chat_run(
+        run_service=run_service,
+        service=service,
+        account=account,
+        req=req,
+        run_id=run_id,
+    )
+
+
+
+@shared_task(name="internal.task.assistant_agent_tasks.cleanup_stale_chat_runs")
+def cleanup_stale_chat_runs() -> dict:
+    """周期清理僵尸 run（worker 崩溃/消息丢失导致的 queued/running 残留）。"""
+    from app.http.module import injector
+    from internal.service.chat_run_service import ChatRunService
+
+    cleaned = injector.get(ChatRunService).cleanup_stale_runs()
+    if cleaned:
+        logger.warning("已清理 %d 个僵尸对话 run", cleaned)
+    return {"cleaned": cleaned}

@@ -111,6 +111,7 @@ TASK_MODULES = [
     "internal.task.talking_video_tasks",
     "internal.task.routing_log_tasks",
     "internal.task.data_retention_tasks",
+    "internal.task.assistant_agent_tasks",
 ]
 
 
@@ -136,6 +137,7 @@ import internal.task.media_fetch_tasks as _task_media_fetch  # noqa: F401,E402
 import internal.task.bailian_video_tasks as _task_bailian_video  # noqa: F401,E402
 import internal.task.routing_log_tasks as _task_routing_log  # noqa: F401,E402
 import internal.task.data_retention_tasks as _task_data_retention  # noqa: F401,E402
+import internal.task.assistant_agent_tasks as _task_assistant_agent  # noqa: F401,E402
 
 # 补充记忆系统定时任务（每日巩固/权重扫描/技能治理/统计合并），与 Config 内置 4 项合并
 from celery.schedules import crontab  # noqa: E402
@@ -169,6 +171,13 @@ beat_schedule.update(
         "schedule-stale-run-cleanup": {
             "task": "internal.task.schedule_tasks.cleanup_stale_runs",
             "schedule": crontab(minute="*/15"),  # 每 15 分钟清理僵尸 running 记录
+            "args": [],
+        },
+        # 对话 run 的僵尸清理：worker 崩溃/消息丢失时，活动 zset 中的 queued/running
+        # 超过 30 分钟会被标记 failed，避免前端永远转圈。
+        "chat-run-stale-cleanup": {
+            "task": "internal.task.assistant_agent_tasks.cleanup_stale_chat_runs",
+            "schedule": crontab(minute="*/10"),
             "args": [],
         },
         "external-data-source-auto-sync": {

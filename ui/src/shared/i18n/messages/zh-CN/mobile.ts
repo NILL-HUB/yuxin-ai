@@ -28,6 +28,7 @@ export default {
     placeCloud: '云端执行',
     placeDevice: '在 {name} 上执行',
     statusRunning: '运行中',
+    runTimeout: '后台任务长时间没有更新，请回到会话查看结果或稍后重试',
   },
   approvals: {
     title: '审批',

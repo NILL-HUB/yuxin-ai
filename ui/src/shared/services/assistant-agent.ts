@@ -128,6 +128,34 @@ export const stopAssistantAgentChat = (task_id: string) => {
   return post<BaseResponse<Record<string, unknown>>>(`/assistant-agent/chat/${task_id}/stop`)
 }
 
+// ---- 任务化对话 run（断线后任务继续，客户端可查状态/重订阅/取消）----
+
+export type ChatRunStatus = {
+  run_id: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  conversation_id: string
+  message_id: string
+  error: string
+  answer_preview: string
+  created_at: string
+  updated_at: string
+  started_at: string
+  finished_at: string
+  cancel_requested: boolean
+}
+
+export const getChatRunStatus = (run_id: string) => {
+  return get<BaseResponse<ChatRunStatus>>(
+    `/assistant-agent/chat/runs/${encodeURIComponent(run_id)}`,
+  )
+}
+
+export const stopChatRun = (run_id: string) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/assistant-agent/chat/runs/${encodeURIComponent(run_id)}/stop`,
+  )
+}
+
 // 获取当前登录账号的辅助 Agent 对话历史列表
 export const getAssistantAgentMessagesWithPage = (
   req?: GetAssistantAgentMessagesWithPageRequest,

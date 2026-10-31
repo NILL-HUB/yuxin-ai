@@ -25,7 +25,7 @@
 
 输入区已接：**图片上传**（与桌面同一 `useChatImageUpload`，按模型 `image_input` 能力禁用）、**语音输入**（`js-audio-recorder` → `/audio/audio-to-text`，录音即打断当前回答）、**产物预览**（移动端弹窗复用 `FilePreviewPanel`，不再依赖桌面右侧工作台）。任务进度卡里的「任务详情」抽屉在移动端按 `100vw` 展开，能看到 `task_session` 的 trace 与 detached 子会话消息。
 
-回到前台时（`visibilitychange`）会自动重拉一次历史：移动浏览器可能挂起页面导致 SSE 断开，服务端会把已生成内容落库，重拉后用户不会只看到半截气泡。
+任务化对话下，SSE 断开不会中断任务：移动端拿到 `run_started.run_id` 后，断线/回前台会轮询 `GET /assistant-agent/chat/runs/<run_id>`，终态再重拉历史；不会只看到半截气泡，任务也不会因页面挂起被取消。
 
 ### 1.4 「我的」（`/m/mine`）
 用户卡 + **会话板块**（按执行位置分区的入口）+ 偏好（主题与外观 / 导航形态 / 我的设备 / 重看新手引导）。
@@ -58,7 +58,8 @@
 | 会话位置聚合 | `GET /conversations/placements` | 只返回产生过会话的位置（云端置顶、设备按最近活跃），计数与列表口径一致 |
 | 会话位置过滤 | `GET /conversations/recent?device_id=cloud\|<id>` | 缺省为既有混排（桌面端行为不变） |
 | 列表字段 | `recent` 返回 `desktop_device_id` + `is_running` | 移动端位置标识与运行徽标的数据源 |
-| 执行态标记 | Redis `agent:conv-running:<id>`（TTL 600s） | 写入/清除由 `/assistant-agent/chat` 的 SSE 包装器负责（覆盖全部分支）；键前缀常量单一权威 |
+| 执行态标记 | Redis `agent:conv-running:<id>`（TTL 600s） | 写入/清除由 **Celery 对话任务**负责（任务拿到 conversation_id 后 mark，finally unmark）；不再由 SSE 生命周期控制 |
+| 对话 run | `POST /assistant-agent/chat`、`POST /assistant-agent/chat/background`、`GET /assistant-agent/chat/runs/<run_id>`、`GET .../runs/<run_id>/stream?after=N`、`POST .../runs/<run_id>/stop` | 创建 run + Celery 执行 + Redis 事件日志；SSE 只是订阅，断线不取消；`after` 支持回放 |
 | 审批与动态 | `GET /tool-confirmations`、`GET /proactive-feed`、`POST /proactive-feed/<id>/{read,dismiss,feedback}`、`GET /proactive-feed/unread-count` | 移动审批页与桌面审批页同一批接口；正常工具审批与「小钰需要你决定」同屏 |
 | 任务会话 | `GET /conversations/<id>/tasks`、`GET .../tasks/<task_session_id>`、`POST .../detach` | 移动端进度卡的任务详情抽屉直接复用，子会话消息按需展示 |
 | 动态实时 | Socket.IO `proactive_feed_notification`（房间 `proactive:<account_id>`） | 移动壳与审批页共享单例连接；断线时 30s 轮询兜底角标 |
@@ -70,20 +71,22 @@
 - **Capacitor 原生能力**：推送 SDK / 厂商通道资质（离屏通知）、原生文件保存/分享、深链、iOS 出包，见落地计划阶段 3–4；当前移动审批/动态只在**应用内前台**实时（WS + 轮询），关掉 App 后没有系统推送；
 - **设备网关长连接**（P1：离线派发、断网续传、审批挂起-复活）仍未实现；当前手机驱动电脑依赖设备在线 + 服务端按 `device_id` 解析 bridge 的短连接链路；
 - 更多主动事件类型按需接入动态流（动态流本身已是统一收件箱，不需要另建通知表）；
-- 真机（Android 各版本/ROM、iOS Safari）整体验收；重点覆盖登录、流式对话、切后台恢复、图片上传、语音、产物预览、审批确认/取消、键盘与安全区。
+- 真机（Android 各版本/ROM、iOS Safari）整体验收；重点覆盖登录、任务化对话、切后台恢复、断线重连、图片上传、语音、产物预览、审批确认/取消、键盘与安全区。
 
-## 5. 断流语义与远程工作边界（2026-10-31 补充）
+## 5. 任务化对话与断线语义（2026-10-31 落地）
 
-**为什么关掉浏览器/App 后这一轮会断？** 当前交互式对话不是「提交后转后台任务」，而是**与 HTTP SSE 连接同生命周期的流式生成**：
+交互式对话已从「SSE 生成器直接执行」改为 **任务化执行 + SSE 订阅**：
 
-1. 移动端 `handleAssistantAgentChat` 通过 `fetch` 读取 `/assistant-agent/chat` 的 SSE；
-2. 页面被关闭/切后台挂起时，浏览器会中止请求，服务端生成器收到 `GeneratorExit`；
-3. `assistant_agent_service` 在 `finally` 中调用 `_terminate_agent_if_running`：设置 `AgentQueueManager` stop flag 并取消 `CancelToken`，同时把已生成的部分 `answer` 落库（`client_disconnected=True`）；
-4. 设计目的是**避免客户端已经离开后还继续烧模型 token**；已派发到 Celery 的渲染/剪辑/定时任务不受影响，会继续执行并落库，但结果不会主动推送到已关闭的 App。
+1. `POST /assistant-agent/chat` 创建 run（`queued`），立即投递 Celery；
+2. worker 消费 `AssistantAgentService.chat` 到终态，逐帧写 Redis 事件日志，运行态写 `assistant:chat:run:<id>:status`；
+3. HTTP SSE 只是订阅者：客户端断开只关闭订阅生成器，**worker 继续执行**；
+4. 只有显式 stop（`POST /assistant-agent/chat/runs/<id>/stop` 或旧 `chat/<message_id>/stop`）才取消；
+5. 终态后 answer / thoughts / billing / memory 由 worker 消费生成器时完成落库；
+6. 移动端 SSE 断开后按 `run_id` 轮询 `/chat/runs/<id>`，终态重拉历史；回到前台也会补一次状态；`/runs/<id>/stream?after=N` 支持事件回放。
 
-因此：
+**边界与治理**：
 
-- **「已提交的云端长任务继续跑」成立**（Celery 任务）；
-- **「Agent 在后台继续思考完整一轮」目前不成立**（交互式 SSE 会随连接终止）；
-- 移动端回到前台会重拉历史，能看到已落库的部分/终态；
-- 真正的后台执行需要把交互轮次改成「提交 → 云端队列消费 → 事件持久化 → 客户端重连/轮询」的 detached 模式（当前只在工具级后台任务上有类似能力），属于后续架构项，不在本次移动端接入范围内。
+- 事件/状态保留 24h；`/runs/<id>/stream` 的 `after` 是已消费原始帧数；
+- worker 崩溃/消息丢失由 `cleanup_stale_chat_runs`（每 10 分钟）扫描活动 run，按 `updated_at` 超过 30 分钟标记 `failed`；
+- 任务执行期间每 30s `touch` 一次运行态，长任务不会被误判僵尸；
+- 用户提交后可以离开页面/关掉 App，任务继续；回到会话看结果即可。费用治理改为「run 状态 + 显式取消 + 僵尸清理」，不再用「断线即取消」；按用户/会话的预算与并发上限仍由现有 Agent/Celery 治理，后续可继续收敛。

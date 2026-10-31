@@ -1,0 +1,401 @@
+"""对话任务运行态与事件日志（单一权威）。
+
+背景
+----
+交互式对话此前直接由 HTTP SSE 生成器执行：客户端断开 → ``GeneratorExit`` →
+服务端主动取消 Agent，导致手机切后台/锁屏就丢任务。这不是产品应有的语义。
+
+本服务把「运行态」和「事件」从 HTTP 连接里抽出来：
+
+- 提交时建 run（queued）；
+- Celery worker 消费 ``AssistantAgentService.chat`` 生成器，把每一帧写入
+  Redis 事件日志，终态写回 run 状态；
+- HTTP SSE 只是订阅者：断开只取消订阅，不影响 worker；
+- 客户端可用 ``after`` 游标重连并回放事件；显式 stop 才取消。
+
+Redis 结构（均带 TTL，避免无界增长）
+------------------------------------
+- ``assistant:chat:run:<run_id>:status``  JSON 运行态
+- ``assistant:chat:run:<run_id>:events``  list，元素为原始 SSE 帧
+- ``assistant:chat:run:<run_id>:lock``    执行锁（防 Celery 重复消费）
+- ``assistant:chat:runs:active``          zset，run_id → 创建时间（僵尸清理）
+
+``events`` 使用 list 而非 Stream 是为了与现有 Redis 客户端/测试替身保持最小依赖；
+不裁剪活动 run 的事件，终态后靠 TTL 回收。``after`` 是「已消费的帧数」，与
+``LRANGE`` 索引一致；重连时从该下标继续。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Generator, Optional
+from uuid import UUID, uuid4
+
+from injector import inject
+from redis import Redis
+
+logger = logging.getLogger(__name__)
+
+RUN_KEY_PREFIX = "assistant:chat:run:"
+STATUS_SUFFIX = ":status"
+EVENTS_SUFFIX = ":events"
+LOCK_SUFFIX = ":lock"
+ACTIVE_RUNS_KEY = "assistant:chat:runs:active"
+
+DEFAULT_TTL_SECONDS = 24 * 60 * 60
+DEFAULT_LOCK_SECONDS = 6 * 60 * 60
+DEFAULT_MAX_IDLE_SECONDS = 6 * 60 * 60
+DEFAULT_STALE_SECONDS = 30 * 60
+POLL_INTERVAL_SECONDS = 0.2
+
+TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _decode(value) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "ignore")
+    return str(value)
+
+
+@inject
+@dataclass
+class ChatRunService:
+    """对话 run 的创建、事件追加、订阅与清理。"""
+
+    redis_client: Redis
+
+    # ------------------------------------------------------------------
+    # key helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _base(run_id: str) -> str:
+        return f"{RUN_KEY_PREFIX}{run_id}"
+
+    @classmethod
+    def _status_key(cls, run_id: str) -> str:
+        return f"{cls._base(run_id)}{STATUS_SUFFIX}"
+
+    @classmethod
+    def _events_key(cls, run_id: str) -> str:
+        return f"{cls._base(run_id)}{EVENTS_SUFFIX}"
+
+    @classmethod
+    def _lock_key(cls, run_id: str) -> str:
+        return f"{cls._base(run_id)}{LOCK_SUFFIX}"
+
+    def _save(self, status: dict) -> dict:
+        status["updated_at"] = _now_iso()
+        self.redis_client.setex(
+            self._status_key(status["run_id"]),
+            DEFAULT_TTL_SECONDS,
+            json.dumps(status, ensure_ascii=False),
+        )
+        return status
+
+    # ------------------------------------------------------------------
+    # create / read
+    # ------------------------------------------------------------------
+
+    def create(self, account_id: UUID | str) -> dict:
+        run_id = str(uuid4())
+        now = _now_iso()
+        status = {
+            "run_id": run_id,
+            "account_id": str(account_id),
+            "status": "queued",
+            "conversation_id": "",
+            "message_id": "",
+            "error": "",
+            "answer_preview": "",
+            "created_at": now,
+            "updated_at": now,
+            "started_at": "",
+            "finished_at": "",
+            "cancel_requested": False,
+        }
+        self._save(status)
+        try:
+            self.redis_client.zadd(ACTIVE_RUNS_KEY, {run_id: time.time()})
+        except Exception:
+            logger.warning("记录活动 run 失败（不影响执行）: %s", run_id, exc_info=True)
+        return status
+
+    def get(self, run_id: str) -> Optional[dict]:
+        try:
+            raw = self.redis_client.get(self._status_key(run_id))
+        except Exception:
+            logger.warning("读取 run 状态失败: %s", run_id, exc_info=True)
+            return None
+        if not raw:
+            return None
+        try:
+            status = json.loads(_decode(raw))
+        except Exception:
+            logger.warning("解析 run 状态失败: %s", run_id, exc_info=True)
+            return None
+        return status if isinstance(status, dict) else None
+
+    def get_for_account(self, run_id: str, account_id) -> Optional[dict]:
+        status = self.get(run_id)
+        if status is None:
+            return None
+        if str(status.get("account_id") or "") != str(account_id):
+            return None
+        return status
+
+    # ------------------------------------------------------------------
+    # lifecycle
+    # ------------------------------------------------------------------
+
+    def claim(self, run_id: str) -> bool:
+        """抢占执行锁；已终态或已被其他 worker 抢占时返回 False。"""
+        status = self.get(run_id)
+        if status is None or str(status.get("status") or "") in TERMINAL_STATUSES:
+            return False
+        try:
+            claimed = self.redis_client.set(
+                self._lock_key(run_id), "1", nx=True, ex=DEFAULT_LOCK_SECONDS
+            )
+        except Exception:
+            logger.warning("抢占 run 执行锁失败: %s", run_id, exc_info=True)
+            return False
+        return bool(claimed)
+
+    def mark_running(
+        self,
+        run_id: str,
+        *,
+        conversation_id: str = "",
+        message_id: str = "",
+    ) -> Optional[dict]:
+        status = self.get(run_id)
+        if status is None:
+            return None
+        status["status"] = "running"
+        if conversation_id:
+            status["conversation_id"] = str(conversation_id)
+        if message_id:
+            status["message_id"] = str(message_id)
+        if not status.get("started_at"):
+            status["started_at"] = _now_iso()
+        return self._save(status)
+
+    def touch(self, run_id: str) -> None:
+        """刷新运行态 updated_at（长任务心跳，供僵尸清理判断）。"""
+        status = self.get(run_id)
+        if status is None:
+            return
+        if str(status.get("status") or "") in TERMINAL_STATUSES:
+            return
+        self._save(status)
+
+    def update_progress(
+        self,
+        run_id: str,
+        *,
+        conversation_id: str = "",
+        message_id: str = "",
+        answer_preview: str = "",
+    ) -> Optional[dict]:
+        status = self.get(run_id)
+        if status is None:
+            return None
+        if conversation_id:
+            status["conversation_id"] = str(conversation_id)
+        if message_id:
+            status["message_id"] = str(message_id)
+        if answer_preview:
+            status["answer_preview"] = answer_preview[-2000:]
+        return self._save(status)
+
+    def finish(
+        self,
+        run_id: str,
+        status_code: str,
+        *,
+        error: str = "",
+        conversation_id: str = "",
+        message_id: str = "",
+    ) -> Optional[dict]:
+        status = self.get(run_id)
+        if status is None:
+            return None
+        status["status"] = status_code
+        status["error"] = str(error or "")[:1000]
+        status["finished_at"] = _now_iso()
+        if conversation_id:
+            status["conversation_id"] = str(conversation_id)
+        if message_id:
+            status["message_id"] = str(message_id)
+        saved = self._save(status)
+        try:
+            self.redis_client.zrem(ACTIVE_RUNS_KEY, run_id)
+        except Exception:
+            logger.warning("移除活动 run 失败: %s", run_id, exc_info=True)
+        try:
+            self.redis_client.expire(self._events_key(run_id), DEFAULT_TTL_SECONDS)
+        except Exception:
+            pass
+        return saved
+
+    def request_cancel(self, run_id: str) -> Optional[dict]:
+        status = self.get(run_id)
+        if status is None:
+            return None
+        status["cancel_requested"] = True
+        return self._save(status)
+
+    def is_cancel_requested(self, run_id: str) -> bool:
+        status = self.get(run_id) or {}
+        return bool(status.get("cancel_requested"))
+
+    # ------------------------------------------------------------------
+    # events
+    # ------------------------------------------------------------------
+
+    def append_frame(self, run_id: str, frame: str) -> None:
+        text = str(frame or "")
+        if not text:
+            return
+        try:
+            self.redis_client.rpush(self._events_key(run_id), text)
+            self.redis_client.expire(self._events_key(run_id), DEFAULT_TTL_SECONDS)
+        except Exception:
+            logger.warning("追加 run 事件失败: %s", run_id, exc_info=True)
+
+    def frames(self, run_id: str, after: int = 0) -> list[str]:
+        try:
+            raw = self.redis_client.lrange(self._events_key(run_id), max(int(after or 0), 0), -1)
+        except Exception:
+            logger.warning("读取 run 事件失败: %s", run_id, exc_info=True)
+            return []
+        return [_decode(item) for item in (raw or [])]
+
+    @staticmethod
+    def started_frame(status: dict) -> str:
+        payload = {
+            "run_id": status.get("run_id", ""),
+            "status": status.get("status", "queued"),
+            "conversation_id": status.get("conversation_id", ""),
+            "message_id": status.get("message_id", ""),
+        }
+        return (
+            "event: run_started\n"
+            f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
+        )
+
+    @staticmethod
+    def error_frame(message: str) -> str:
+        payload = {"observation": str(message or "任务执行失败")}
+        return (
+            "event: error\n"
+            f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
+        )
+
+    def iter_frames(
+        self,
+        run_id: str,
+        *,
+        after: int = 0,
+        max_idle_seconds: int = DEFAULT_MAX_IDLE_SECONDS,
+    ) -> Generator[str, None, None]:
+        """订阅 run 事件；客户端断开只会关闭本生成器，不影响 worker。
+
+        ``after`` 是已消费的**原始帧数**（不含 run_started 合成帧）。重连时传入
+        上次消费到的下标即可回放；事件列表在终态后仍保留 TTL，供短时间重连。
+        """
+        status = self.get(run_id)
+        if status is None:
+            yield self.error_frame("任务不存在或已过期")
+            return
+
+        yield self.started_frame(status)
+
+        cursor = max(int(after or 0), 0)
+        idle_since = time.monotonic()
+        while True:
+            new_frames = self.frames(run_id, cursor)
+            if new_frames:
+                idle_since = time.monotonic()
+                for frame in new_frames:
+                    cursor += 1
+                    yield frame
+                status = self.get(run_id) or status
+                if str(status.get("status") or "") in TERMINAL_STATUSES:
+                    # 再读一次，确保终态写入前的最后一帧不会漏
+                    continue
+
+            status = self.get(run_id) or status
+            if str(status.get("status") or "") in TERMINAL_STATUSES:
+                # 终态已到且没有新帧：收口
+                if not self.frames(run_id, cursor):
+                    return
+                continue
+
+            if time.monotonic() - idle_since > max_idle_seconds:
+                yield self.error_frame("任务长时间无事件，已停止等待")
+                return
+
+            time.sleep(POLL_INTERVAL_SECONDS)
+
+    # ------------------------------------------------------------------
+    # cleanup
+    # ------------------------------------------------------------------
+
+    def cleanup_stale_runs(self, *, max_age_seconds: int = DEFAULT_STALE_SECONDS) -> int:
+        """把超过阈值没有心跳的 queued/running 僵尸 run 标记 failed。
+
+        触发场景：worker 崩溃、进程被 kill、Celery 消息丢失。判断依据是
+        ``updated_at``（worker 每个事件/心跳都会 touch），不是创建时间——长任务
+        只要还在产出事件就不会被误杀。
+        """
+        cutoff = time.time() - max(60, int(max_age_seconds))
+        try:
+            candidates = self.redis_client.zrangebyscore(ACTIVE_RUNS_KEY, 0, cutoff)
+        except Exception:
+            logger.warning("扫描僵尸 run 失败", exc_info=True)
+            return 0
+        cleaned = 0
+        for raw_id in candidates or []:
+            run_id = _decode(raw_id)
+            status = self.get(run_id)
+            if status is None:
+                try:
+                    self.redis_client.zrem(ACTIVE_RUNS_KEY, run_id)
+                except Exception:
+                    pass
+                continue
+            if str(status.get("status") or "") in TERMINAL_STATUSES:
+                try:
+                    self.redis_client.zrem(ACTIVE_RUNS_KEY, run_id)
+                except Exception:
+                    pass
+                continue
+            updated_raw = str(status.get("updated_at") or status.get("created_at") or "")
+            try:
+                updated_at = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
+                if updated_at.tzinfo is None:
+                    updated_at = updated_at.replace(tzinfo=UTC)
+                age = (datetime.now(UTC) - updated_at).total_seconds()
+            except Exception:
+                age = max_age_seconds + 1
+            if age <= max_age_seconds:
+                continue
+            self.finish(
+                run_id,
+                "failed",
+                error="任务执行中断（worker 异常或超时）",
+                conversation_id=str(status.get("conversation_id") or ""),
+                message_id=str(status.get("message_id") or ""),
+            )
+            cleaned += 1
+        return cleaned

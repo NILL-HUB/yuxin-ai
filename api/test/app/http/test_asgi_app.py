@@ -1972,7 +1972,7 @@ class _FakeWorkflowService:
     def get_draft_graph(self, workflow_id, account):
         return {"nodes": [], "edges": []}
 
-    def publish_workflow(self, workflow_id, account):
+    def publish_workflow(self, workflow_id, account, *, auto_approve=False):
         self.calls.append(("publish", workflow_id))
 
     def cancel_publish_workflow(self, workflow_id, account):
@@ -3984,6 +3984,7 @@ class TestAsgiSseEndpoints:
     def _setup(self, monkeypatch):
         from internal.service import AssistantAgentService, WorkflowAppService
         from internal.service.app_debug_service import AppDebugService
+        from internal.service.chat_run_service import ChatRunService
 
         account = SimpleNamespace(id=uuid4())
         debug_service = _FakeSseAppDebugService()
@@ -4000,19 +4001,64 @@ class TestAsgiSseEndpoints:
                     yield "event: message\ndata:hi\n\n"
                 return gen()
 
+        class _FakeChatRunService:
+            def __init__(self):
+                self.cancelled = []
+                self.status = {
+                    "run_id": "run-1",
+                    "account_id": str(account.id),
+                    "status": "running",
+                    "conversation_id": "",
+                    "message_id": "",
+                    "error": "",
+                    "answer_preview": "",
+                    "created_at": "",
+                    "updated_at": "",
+                    "started_at": "",
+                    "finished_at": "",
+                    "cancel_requested": False,
+                }
+
+            def create(self, account_id):
+                return {"run_id": "run-1", "status": "queued"}
+
+            def iter_frames(self, run_id, after=0):
+                yield 'event: run_started\ndata:{"run_id":"run-1"}\n\n'
+                yield 'event: agent_message\ndata:{"answer":"hi"}\n\n'
+
+            def finish(self, *args, **kwargs):
+                return self.status
+
+            def get_for_account(self, run_id, account_id):
+                return self.status
+
+            def request_cancel(self, run_id):
+                self.cancelled.append(run_id)
+                return self.status
+
         assistant_service = _SseAssistantService()
+        run_service = _FakeChatRunService()
         monkeypatch.setattr(support, "_load_account", lambda _aid: account)
         _mock_resolve_account(monkeypatch, account)
         services = {
             AppDebugService: debug_service,
             WorkflowAppService: workflow_service,
             AssistantAgentService: assistant_service,
+            ChatRunService: run_service,
         }
         monkeypatch.setattr(support, "_get_service", lambda cls: services.get(cls))
-        return account, debug_service
+
+        from internal.task import assistant_agent_tasks
+
+        monkeypatch.setattr(
+            assistant_agent_tasks.run_assistant_agent_chat,
+            "delay",
+            lambda *args, **kwargs: None,
+        )
+        return account, debug_service, run_service
 
     def test_debug_chat_sse(self, monkeypatch):
-        _, debug_service = self._setup(monkeypatch)
+        _, debug_service, _ = self._setup(monkeypatch)
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
@@ -4064,7 +4110,7 @@ class TestAsgiSseEndpoints:
 
 
     def test_prompt_compare_chat_sse(self, monkeypatch):
-        _, debug_service = self._setup(monkeypatch)
+        _, debug_service, _ = self._setup(monkeypatch)
 
         async def _run():
             async with asgi_app.quart_app.test_client() as client:
@@ -4113,6 +4159,54 @@ class TestAsgiSseEndpoints:
         assert resp.status_code == 200
         assert resp.mimetype == "text/event-stream"
         assert "hi" in body
+
+    def test_assistant_agent_chat_background_returns_run_id(self, monkeypatch):
+        self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/assistant-agent/chat/background?account_id={uuid4()}",
+                    json={"query": "hi"},
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 202
+        assert payload["data"]["run_id"] == "run-1"
+        assert payload["data"]["status"] == "queued"
+
+    def test_assistant_agent_chat_run_status(self, monkeypatch):
+        self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.get(
+                    f"/assistant-agent/chat/runs/{uuid4()}?account_id={uuid4()}"
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        assert payload["data"]["status"] == "running"
+
+    def test_assistant_agent_chat_run_stop(self, monkeypatch):
+        _, _, run_service = self._setup(monkeypatch)
+
+        async def _run():
+            async with asgi_app.quart_app.test_client() as client:
+                resp = await client.post(
+                    f"/assistant-agent/chat/runs/{uuid4()}/stop?account_id={uuid4()}"
+                )
+                return resp, await resp.json
+
+        resp, payload = asyncio.run(_run())
+
+        assert resp.status_code == 200
+        assert payload["data"]["cancel_requested"] is True
+        assert len(run_service.cancelled) == 1
 
     def test_assistant_agent_introduction_sse(self, monkeypatch):
         self._setup(monkeypatch)

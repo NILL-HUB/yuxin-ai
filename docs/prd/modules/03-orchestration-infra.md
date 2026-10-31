@@ -243,9 +243,19 @@ ExecutionCoordinator
 
 | 事件 | 触发时机 | 载荷 | 用途 |
 | --- | --- | --- | --- |
+| run_started | run 创建后、worker 消费前 | `run_id` / `status` / 可用的 `conversation_id`、`message_id` | 前端记录 run_id；断线后查询状态或 `stream?after=N` 重连 |
 | agent_start | 会话消息创建后、路由与模型调用前 | `message_id` / `task_id`（= message.id） / `conversation_id` | 前端在生成中途即可拿到停止句柄；该事件静默，不创建 thought/业务卡 |
 
 停止链路：`POST /assistant-agent/chat/<task_id>/stop` 取消 `CancelToken`；直答、单智能体、多智能体三条流均以 0.2–0.25s 粒度检查取消并中断上游 LLM 流；终态写 `status=stop` / `end_reason=user_stop`，仍补发 `billing_summary → billing_final → agent_end`，前端按已生成片段保留。
+
+**任务化执行（2026-10-31）**：用户对话不再由 HTTP SSE 生成器直接执行，改为「run + Celery + Redis 事件日志 + SSE 订阅」：
+
+- `POST /assistant-agent/chat` 创建 run 并投递 `internal.task.assistant_agent_tasks.run_assistant_agent_chat`；SSE 返回的首帧为 `run_started`（`run_id` / 状态 / 已有 ids），随后是 worker 写入的事件；
+- Celery worker 消费 `AssistantAgentService.chat` 到终态，逐帧 `RPUSH` 到 `assistant:chat:run:<run_id>:events`，状态写 `...:status`；answer / thoughts / billing / memory 仍由 `chat` 自身收尾完成；
+- 客户端断开只关闭订阅生成器，worker 继续；只有 `POST /assistant-agent/chat/runs/<run_id>/stop`（或旧 `<message_id>/stop`）才取消；
+- 断线重连：`GET /assistant-agent/chat/runs/<run_id>/stream?after=<已消费帧数>`；状态查询：`GET /assistant-agent/chat/runs/<run_id>`；后台提交：`POST /assistant-agent/chat/background`；
+- 僵尸 run：`cleanup_stale_chat_runs` 每 10 分钟扫描活动 zset，按 `updated_at` 超过 30 分钟标记 failed；worker 每 30s `touch` 运行态，长任务不会被误杀；
+- 运行标记 `agent:conv-running:<id>` 由 worker 在拿到 conversation_id 后写入、finally 清除，不再由 SSE 生命周期控制。
 
 统一计费事件：
 

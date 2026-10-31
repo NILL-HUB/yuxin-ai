@@ -155,8 +155,10 @@ def _sse_response(generator):
       期间持续心跳不被误判失活；
     - 单帧卡死兜底：单次 next() 超过 SSE_MAX_FRAME_SECONDS（默认 30min）判定线程死锁，
       终止流避免永久挂起；
-    - 断连协作：客户端断开（CancelledError）时调用 generator.close()，
-      触发生成器 finally 落库，避免孤儿线程继续运行。
+    - 断连协作：客户端断开（CancelledError）时调用 generator.close()。
+      对直接执行型生成器，这会让其 finally 落库并停止后台线程；对**订阅型**
+      生成器（如任务化对话的 run 事件流），关闭只停止订阅，执行任务由独立
+      worker 继续，断线不等于取消。
     """
 
     def _next_in_context(gen):
@@ -219,7 +221,8 @@ def _sse_response(generator):
                 last_activity = time.monotonic()
                 yield frame
         except asyncio.CancelledError:
-            # 客户端断连：协作关闭生成器（触发 finally 落库），避免孤儿线程
+            # 客户端断连：协作关闭生成器。直接执行型生成器会触发 finally 落库并
+            # 停止后台线程；订阅型生成器只停止订阅，任务由独立 worker 继续。
             try:
                 generator.close()
             except Exception:
