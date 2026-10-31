@@ -185,6 +185,13 @@ raise the heap (NODE_OPTIONS=--max-old-space-size=8192) or pass --workers 1.
 > 所以「桌面端有没有电脑控制」与「这两个容器开不开」是两件独立的事：
 > - 桌面端场景 → 靠桌面端自带 worker（且 cua-driver 提供后台定向控制）；
 > - 纯 Web 场景 → 浏览器自动化靠容器内 `BROWSER_AUTOMATION_URL`；电脑控制**无容器回退**（默认关闭），需引导安装桌面端。
+>
+> ⚠️ **任务化对话在 `llmops-celery` 执行**：`BROWSER_AUTOMATION_URL/TOKEN` 与
+> `COMPUTER_CONTROL_URL/TOKEN` 已在 compose 的 `llmops-api`、`llmops-celery`、
+> `llmops-celery-beat` 三处同配。只给 api 配会导致「API 自测正常、对话在 Celery 里
+> 报未配置」；改完 compose 后需重建这三个容器（`docker compose up -d llmops-api
+> llmops-celery llmops-celery-beat`）。
+
 
 > ⚠️ **不要关 neo4j**。它是功能必需项：
 > - `neo4j` 是整个记忆系统 TKG 的存储底座（`ledger_writer` / `consolidation_engine` /

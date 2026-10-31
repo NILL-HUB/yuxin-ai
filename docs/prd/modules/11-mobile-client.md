@@ -82,7 +82,8 @@
 3. HTTP SSE 只是订阅者：客户端断开只关闭订阅生成器，**worker 继续执行**；
 4. 只有显式 stop（`POST /assistant-agent/chat/runs/<id>/stop` 或旧 `chat/<message_id>/stop`）才取消；
 5. 终态后 answer / thoughts / billing / memory 由 worker 消费生成器时完成落库；
-6. 移动端 SSE 断开后按 `run_id` 轮询 `/chat/runs/<id>`，终态重拉历史；回到前台也会补一次状态；`/runs/<id>/stream?after=N` 支持事件回放。
+6. 移动端 SSE 断开后按 `run_id` 轮询 `/chat/runs/<id>`，终态重拉历史；回到前台也会补一次状态；`/runs/<id>/stream?after=N` 支持事件回放；
+7. **停止后不立即清空/重拉**：点停止只发 `stop`（跨进程 Redis 停止标记让 Celery 内的 Agent/工具在 0.5s 内收口），保留 `run_id` 与轮询，等 run 进入 `cancelled` 终态、worker 落库完成后再重拉历史；停止瞬间保留已展示内容，避免「点了停止内容全消失」。
 
 **边界与治理**：
 

@@ -2188,7 +2188,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 根因是**工具选择与回退纪律**，不是浏览器能力缺失：
 
-- 容器内 `llmops-browser-worker` 已配置（`BROWSER_AUTOMATION_URL/TOKEN`），`browser_action` 实测可打开 commandcode.ai；
+- `llmops-browser-worker` 本身可用（API 容器内实测 `browser_action` 可打开 commandcode.ai），但同一组 `BROWSER_AUTOMATION_URL/TOKEN` 当时只配在 `llmops-api`，任务化后真正执行的 `llmops-celery` 读不到；
 - 但 Agent 未调用 `browser_action`，而是把「网页登录」当成静态抓取/终端任务；
 - 旧提示词在补充工具申请失败后明确建议 `os_terminal` / `execute_code` 兜底，诱导模型绕路；
 - 默认 `max_iteration_count=10` 过低，正常多步任务也会被截断。
@@ -2197,8 +2197,23 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 - **浏览器意图预挂载**：`AssistantAgentService._is_browser_interaction_request()` 命中 URL/登录/表单/验证码等关键词时，预挂载 `browser_action`，模型在「本轮已挂载」清单中直接可见；
 - **工具纪律**：网页登录/表单/验证码/动态页面必须用 `browser_action`；禁止 `web_extract` / `os_terminal` / `execute_code` 抓 HTML 冒充登录；
-- **桌面端错误硬停止**：`browser_action` / `computer_action` 返回 `desktop_offline` / `desktop_unreachable` / `desktop_unauthorized` / `desktop_outdated` 时，结果带 `hard_stop=true` 与 `fallback_forbidden=[os_terminal, execute_code, web_extract]`，模型必须停止并告知用户启动桌面端；
+- **桌面端错误硬停止**：`browser_action` / `computer_action` 返回 `desktop_offline` / `desktop_unreachable` / `desktop_unauthorized` / `desktop_outdated` 时，结果带 `hard_stop=true` 与 `fallback_forbidden=[os_terminal, execute_code, web_extract]`；`FunctionCallAgent._tools_node` 在循环层立即结束本批剩余工具、发布用户可读结论并置 `state.hard_stop`，条件边直接结束本轮——不再依赖模型「自觉停止」（实测只写提示词时模型仍会继续绕路）；
 - **凭据**：无登录态时先查上下文/记忆，没有则向用户索取，由 `browser_action.type` 填入；工作台是只读画面，不能声称用户可在其中操作。
+
+### 14.1.1 任务化后的执行环境与停止语义（2026-10-31 补修）
+
+对话任务化后，**Agent 实际在 `llmops-celery` 执行，不在 `llmops-api`**。由此产生过两类断链，均已修复：
+
+| 断链 | 现象 | 修复 |
+| --- | --- | --- |
+| 执行环境不一致 | 浏览器任务在 Celery 里报「未找到可用的浏览器自动化连接，且 `BROWSER_AUTOMATION_URL/TOKEN` 未配置」，而 API 进程自测正常 | `docker/docker-compose.yaml` 的 `llmops-api` / `llmops-celery` / `llmops-celery-beat` 同配 `BROWSER_AUTOMATION_*`、`COMPUTER_CONTROL_*`；`test_docker_compose_env.py` 守卫三处不得漂移 |
+| 停止只在同进程生效 | API 收到停止请求，Celery 里的工具仍在跑；用户看到「已报告卡点但仍在执行」 | `CancelToken` 支持 `external_check`（节流 0.5s 读 Redis 停止标记），LLM 流、工具循环、执行器循环与工具看门狗统一跨进程收口；`stop_chat` 在归属校验后 `force=True` 写停止标记，任务首帧前也能停 |
+
+停止后的展示语义：
+
+- worker 的 `finally` 继续落库已生成 answer 与 `_collected_thoughts`；只有**完全没有正文**且命中显式停止时才补「用户打断」标记，部分正文绝不被覆盖；
+- 桌面端停止后**不再立即 abort SSE**：abort 只关闭订阅，会让前端抢在后端落库前重拉历史、显示空白；改由 SSE 收到收尾事件后统一刷新，8 秒未收口才兜底断开；
+- 移动端停止后保留 `run_id` 与轮询，等 run 终态（`cancelled`）再重拉历史，不在停止瞬间清空消息。
 
 ### 14.2 单轮最大执行步数（admin 可调）
 
