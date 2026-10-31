@@ -257,7 +257,7 @@ ExecutionCoordinator
 - 客户端断开只关闭订阅生成器，worker 继续；只有 `POST /assistant-agent/chat/runs/<run_id>/stop`（或旧 `<message_id>/stop`）才取消；
 - **执行环境一致**：Celery 是真实执行进程，`BROWSER_AUTOMATION_*` / `COMPUTER_CONTROL_*` 必须与 `llmops-api` 同配（compose 三个服务同源，`test_docker_compose_env.py` 守卫）；缺失时桌面端工具会误报「未配置」；
 - **hard_stop 循环级收口**：工具结果 `hard_stop=true`（如桌面端离线）时，`FunctionCallAgent._tools_node` 不执行本批剩余工具，发布用户可读结论 + `agent_end` 并置 `state.hard_stop`，条件边直接结束本轮，不再回 LLM 绕路；
-- **停止后的落库/展示**：worker `finally` 落库已生成 answer 与 thoughts；仅完全无正文的显式停止才补「用户打断」标记；桌面端停止后不再立即 abort SSE（避免抢在落库前重拉成空白），移动端保留 run 轮询到终态再重拉；
+- **停止后的落库/展示**：worker `finally` 落库已生成 answer 与 thoughts；仅完全无正文的显式停止才补「用户打断」标记；桌面端在首个 ping 帧立即记录 `run_id`，停止后等 run 终态 + 本轮流收尾再主动重拉一次历史（避免 `handleSubmit` finally 抢在落库前刷新成空白）；移动端保留 run 轮询到终态再重拉；
 - 断线重连：`GET /assistant-agent/chat/runs/<run_id>/stream?after=<已消费帧数>`；状态查询：`GET /assistant-agent/chat/runs/<run_id>`；后台提交：`POST /assistant-agent/chat/background`；
 - 僵尸 run：`cleanup_stale_chat_runs` 每 10 分钟扫描活动 zset，按 `updated_at` 超过 30 分钟标记 failed；worker 每 30s `touch` 运行态，长任务不会被误杀；
 - 运行标记 `agent:conv-running:<id>` 由 worker 在拿到 conversation_id 后写入、finally 清除，不再由 SSE 生命周期控制；

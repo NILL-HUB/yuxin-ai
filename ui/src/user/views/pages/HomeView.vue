@@ -28,7 +28,7 @@ import {
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
 import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
-import { stopChatRun } from '@/shared/services/assistant-agent'
+import { stopChatRun, getChatRunStatus } from '@/shared/services/assistant-agent'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
   postToolConfirmationConfirm,
@@ -813,33 +813,75 @@ const loadAssistantIntroduction = async () => {
 }
 
 // 6.定义停止辅助 Agent 会话函数
+const waitForRunTerminal = async (runId: string, timeoutMs = 10000): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const status = (await getChatRunStatus(runId)).data
+      if (['completed', 'failed', 'cancelled'].includes(String(status?.status || ''))) {
+        return true
+      }
+    } catch {
+      // 状态查询失败不阻塞停止；继续轮询到超时
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
+  return false
+}
+
 const handleStop = async () => {
-  if (task_id.value === '' || !assistantAgentChatLoading.value) return
+  if (!assistantAgentChatLoading.value) return
   // 停止后不再保留待确认卡：后端已把确认记录收口为 cancelled，卡片留着只会误导
   toolConfirmationPrompt.value = null
   const runId = activeRunId
+  const stoppedConversationId = selectedConversationId.value
   const controller = activeStreamAbortController
+  let stopAccepted = false
   try {
     // 任务化对话：按 run 取消（同时会写 message 停止标记）。
     // 旧客户端/旧任务回退到 task_id 停止接口。
     if (runId) {
       await stopChatRun(runId)
-    } else {
+      stopAccepted = true
+    } else if (task_id.value) {
       await handleStopAssistantAgentChat(task_id.value)
+      stopAccepted = true
+    } else {
+      controller?.abort()
+      return
     }
   } catch {
-    // 任务可能已经自然结束（404）：不影响前端继续收口
+    // run 可能已过期/自然结束：回退旧停止接口，至少把消息标成停止
+    if (task_id.value) {
+      try {
+        await handleStopAssistantAgentChat(task_id.value)
+        stopAccepted = true
+      } catch {
+        // 任务已自然结束（404）：继续走收尾刷新
+      }
+    }
   }
-  // 关键：不要在这里 abort。abort 只是断开订阅，不会停止 Celery 执行，
-  // 却会让 handleSubmit 的 finally 立刻重拉历史——此时后端尚未落库，
-  // 用户看到的就是「内容全部消失」。让 SSE 自己收到 agent_end 后再统一刷新。
-  // 兜底：8 秒仍未收口（网络异常/旧任务）才主动断开，避免界面一直转圈。
+  // 兜底：8 秒仍未收口（网络异常/旧任务）才主动断开订阅，避免界面一直转圈。
   if (controller) {
     window.setTimeout(() => {
       if (activeStreamAbortController === controller) {
         controller.abort()
       }
     }, 8000)
+  }
+  // 关键：不要在此 abort。abort 只关闭订阅，不会停止 Celery 执行，却会让
+  // handleSubmit 的 finally 抢在 worker 落库前重拉历史，显示成空白。
+  // 等 run 终态 + 本轮流收尾后再主动刷新一次，确保看到「已停止 + 已生成内容」。
+  if (runId && stopAccepted) {
+    await waitForRunTerminal(runId)
+  }
+  await waitForRef(assistantAgentChatLoading)
+  if (stoppedConversationId && selectedConversationId.value === stoppedConversationId) {
+    try {
+      await reloadAssistantMessages(true, stoppedConversationId)
+    } catch {
+      // 刷新失败时保留当前已展示内容；下次进入会话会重新加载
+    }
   }
 }
 
@@ -1359,16 +1401,16 @@ const handleSubmit = async () => {
       humanImageUrls,
       selectedConversationId.value,
       (event_response) => {
+        // run 引导帧（event: ping）与后续任意帧都可能带 run_id：必须最先捕获，
+        // 不能依赖「当前消息是否还在列表里」——切会话/历史刷新可能短暂替换列表，
+        // 漏掉 run_id 会让停止退化到旧接口（只能等模型自己停）。
+        const eventData = event_response?.data as { run_id?: string } | undefined
+        if (eventData?.run_id) activeRunId = String(eventData.run_id)
         // 已放弃展示的轮次（用户切换/新建了会话）：忽略 UI 更新，避免旧轮次的事件
         // 写进新会话的消息；后端仍会执行并落库，切回旧会话时从历史恢复。
         if (activeStreamRequestId.value !== requestId) return
         const currentMessage = messages.value[0] as StreamMessage | undefined
         if (!currentMessage) return
-
-        // run 引导帧（event: ping）与后续任意帧都可能带 run_id：停止时按 run 取消，
-        // 保证「停止」落在 Celery 执行的那一轮上，而不是只断开前端订阅。
-        const eventData = event_response?.data as { run_id?: string } | undefined
-        if (eventData?.run_id) activeRunId = String(eventData.run_id)
 
         const streamResult = applyChatStreamEvent(currentMessage, event_response, streamState)
         streamState = streamResult.state
