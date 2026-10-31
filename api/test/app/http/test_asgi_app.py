@@ -4023,7 +4023,7 @@ class TestAsgiSseEndpoints:
                 return {"run_id": "run-1", "status": "queued"}
 
             def iter_frames(self, run_id, after=0):
-                yield 'event: run_started\ndata:{"run_id":"run-1"}\n\n'
+                yield 'event: ping\ndata:{"run_id":"run-1"}\n\n'
                 yield 'event: agent_message\ndata:{"answer":"hi"}\n\n'
 
             def finish(self, *args, **kwargs):

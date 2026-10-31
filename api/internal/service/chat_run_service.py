@@ -282,16 +282,18 @@ class ChatRunService:
 
     @staticmethod
     def started_frame(status: dict) -> str:
+        """run 引导帧：用 ping 事件承载 run_id。
+
+        为什么不新增 `run_started` 事件：旧版桌面客户端会把未知事件当 thought
+        渲染；`ping` 是所有客户端都静默忽略的事件，新客户端从 data.run_id 取值。
+        """
         payload = {
             "run_id": status.get("run_id", ""),
             "status": status.get("status", "queued"),
             "conversation_id": status.get("conversation_id", ""),
             "message_id": status.get("message_id", ""),
         }
-        return (
-            "event: run_started\n"
-            f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
-        )
+        return f"event: ping\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
 
     @staticmethod
     def error_frame(message: str) -> str:
@@ -310,7 +312,7 @@ class ChatRunService:
     ) -> Generator[str, None, None]:
         """订阅 run 事件；客户端断开只会关闭本生成器，不影响 worker。
 
-        ``after`` 是已消费的**原始帧数**（不含 run_started 合成帧）。重连时传入
+        ``after`` 是已消费的**原始帧数**（不含 run 引导 ping 帧）。重连时传入
         上次消费到的下标即可回放；事件列表在终态后仍保留 TTL，供短时间重连。
         """
         status = self.get(run_id)

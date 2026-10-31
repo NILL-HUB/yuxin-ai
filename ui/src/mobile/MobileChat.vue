@@ -419,17 +419,16 @@ const send = async () => {
       sendingImages,
       conversationId.value,
       (eventResponse) => {
-        if (String(eventResponse?.event || '') === QueueEvent.runStarted) {
-          const data = eventResponse.data as { run_id?: string } | undefined
-          if (data?.run_id) runId.value = String(data.run_id)
-        }
+        // run 引导帧是 ping 事件，data 里带 run_id；所有事件都检查一次，
+        // 兼容重连时服务端在后续帧里补发 run_id 的情况。
+        const eventData = eventResponse.data as { run_id?: string } | undefined
+        if (eventData?.run_id) runId.value = String(eventData.run_id)
         const result = applyChatStreamEvent(
           streaming as never,
           eventResponse as never,
           streamState,
         )
         streamState = result.state
-        if (streamState.run_id) runId.value = streamState.run_id
 
         if (streamState.task_id && !taskId.value) taskId.value = streamState.task_id
 

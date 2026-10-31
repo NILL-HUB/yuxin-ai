@@ -25,7 +25,7 @@
 
 输入区已接：**图片上传**（与桌面同一 `useChatImageUpload`，按模型 `image_input` 能力禁用）、**语音输入**（`js-audio-recorder` → `/audio/audio-to-text`，录音即打断当前回答）、**产物预览**（移动端弹窗复用 `FilePreviewPanel`，不再依赖桌面右侧工作台）。任务进度卡里的「任务详情」抽屉在移动端按 `100vw` 展开，能看到 `task_session` 的 trace 与 detached 子会话消息。
 
-任务化对话下，SSE 断开不会中断任务：移动端拿到 `run_started.run_id` 后，断线/回前台会轮询 `GET /assistant-agent/chat/runs/<run_id>`，终态再重拉历史；不会只看到半截气泡，任务也不会因页面挂起被取消。
+任务化对话下，SSE 断开不会中断任务：移动端从首帧 ping 的 `data.run_id` 拿到 run_id 后，断线/回前台会轮询 `GET /assistant-agent/chat/runs/<run_id>`，终态再重拉历史；不会只看到半截气泡，任务也不会因页面挂起被取消。
 
 ### 1.4 「我的」（`/m/mine`）
 用户卡 + **会话板块**（按执行位置分区的入口）+ 偏好（主题与外观 / 导航形态 / 我的设备 / 重看新手引导）。

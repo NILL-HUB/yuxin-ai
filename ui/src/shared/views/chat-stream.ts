@@ -19,8 +19,6 @@ type StreamEventData = {
   message_id?: string
   task_id?: string
   conversation_id?: string
-  /** 任务化对话的 run_id（run_started 事件） */
-  run_id?: string
   event?: string
   thought?: string
   answer?: string
@@ -303,8 +301,6 @@ export type StreamState = {
   message_id: string
   task_id: string
   conversation_id: string
-  /** 任务化对话的 run_id（断线后查询状态/重新订阅用） */
-  run_id?: string
   billingEvents: BillingUsageEvent[]
   routingDecision?: RoutingDecision | null
   orchestratorReject?: { reason: string; message: string } | null
@@ -513,20 +509,6 @@ export const applyChatStreamEvent = (
   }
 
   if (event === '' || event === QueueEvent.ping) {
-    return { state: nextState, didUpdate: false }
-  }
-
-  if (event === QueueEvent.runStarted) {
-    nextState.run_id = String(data.run_id ?? '')
-    // 重连时服务端可能已知道 message/conversation；有就采纳，没有等 agent_start
-    if (data.message_id && !nextState.message_id) {
-      nextState.message_id = String(data.message_id)
-      nextState.task_id = String(data.message_id)
-    }
-    if (data.conversation_id && !nextState.conversation_id) {
-      nextState.conversation_id = String(data.conversation_id)
-      message.conversation_id = nextState.conversation_id
-    }
     return { state: nextState, didUpdate: false }
   }
 

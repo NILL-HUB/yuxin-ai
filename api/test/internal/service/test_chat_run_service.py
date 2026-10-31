@@ -82,12 +82,13 @@ def test_frames_replay_and_terminal_close():
     service.finish(run["run_id"], "completed")
 
     frames = list(service.iter_frames(run["run_id"], after=0, max_idle_seconds=1))
-    assert frames[0].startswith("event: run_started")
+    assert frames[0].startswith("event: ping")
+    assert '"run_id"' in frames[0]
     assert frames[1] == "event: one\ndata:{}\n\n"
     assert frames[2] == "event: two\ndata:{}\n\n"
 
     replayed = list(service.iter_frames(run["run_id"], after=1, max_idle_seconds=1))
-    assert replayed[0].startswith("event: run_started")
+    assert replayed[0].startswith("event: ping")
     assert replayed[1] == "event: two\ndata:{}\n\n"
 
 

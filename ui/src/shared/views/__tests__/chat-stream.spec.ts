@@ -30,22 +30,6 @@ const createState = (): StreamState => ({
 })
 
 describe('chat-stream', () => {
-  it('consumes run_started silently and stores run_id', () => {
-    const message = createMessage()
-    const state = createState()
-    const event: StreamEventResponse = {
-      event: QueueEvent.runStarted,
-      data: { run_id: 'run-1', status: 'queued' },
-    }
-
-    const result = applyChatStreamEvent(message, event, state)
-
-    expect(result.didUpdate).toBe(false)
-    expect(result.state.run_id).toBe('run-1')
-    expect(result.state.position).toBe(0)
-    expect(message.agent_thoughts).toHaveLength(0)
-  })
-
   it('appends agent message content and initializes ids', () => {
     const message = createMessage()
     const state = createState()
