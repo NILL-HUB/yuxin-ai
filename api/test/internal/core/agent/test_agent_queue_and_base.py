@@ -278,6 +278,22 @@ def test_agent_queue_manager_set_stop_flag_should_validate_task_owner(monkeypatc
     assert redis_client.setex_calls[-1][1] == 600
 
 
+def test_agent_queue_manager_forced_stop_works_before_task_starts(monkeypatch):
+    """显式停止落在首帧之前（belong key 不存在）时也必须写停止标记。"""
+    redis_client = _FakeRedis()
+    monkeypatch.setattr("app.http.module.injector", _FakeInjector(redis_client))
+    task_id = uuid4()
+
+    AgentQueueManager.set_stop_flag(
+        task_id, InvokeFrom.ASSISTANT_AGENT, uuid4(), force=True
+    )
+
+    assert redis_client.setex_calls[-1][0] == (
+        AgentQueueManager.generate_task_stopped_cache_key(task_id)
+    )
+    assert redis_client.setex_calls[-1][1] == 600
+
+
 def test_agent_queue_manager_should_cover_stop_listen_is_stopped_and_empty_branch(monkeypatch):
     redis_client = _FakeRedis()
     monkeypatch.setattr("app.http.module.injector", _FakeInjector(redis_client))

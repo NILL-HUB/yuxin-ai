@@ -367,26 +367,43 @@ class AgentQueueManager:
         return q
 
     @classmethod
-    def set_stop_flag(cls, task_id: UUID, invoke_from: InvokeFrom, user_id: UUID) -> None:
-        """根据传递的任务id+调用来源停止某次会话"""
+    def set_stop_flag(
+        cls,
+        task_id: UUID,
+        invoke_from: InvokeFrom,
+        user_id: UUID,
+        *,
+        force: bool = False,
+    ) -> None:
+        """根据传递的任务id+调用来源停止某次会话。
+
+        ``force``：任务刚提交、Celery 尚未发布首帧时 belong key 还不存在；
+        此时显式停止仍必须落停止标记，否则跨进程取消令牌看不到，任务会继续跑。
+        调用方须先校验消息归属，再传 ``force=True``。
+        """
         # 1.获取redis_client客户端
         from app.http.module import injector
         redis_client = injector.get(Redis)
 
-        # 2.获取当前任务的缓存键，如果任务没执行，则不需要停止
+        stopped_cache_key = cls.generate_task_stopped_cache_key(task_id)
+
+        # 2.获取当前任务的缓存键
         result = redis_client.get(cls.generate_task_belong_cache_key(task_id))
         if not result:
+            # 3.任务尚未开始：非强制调用保持原语义（没有执行中的任务可停）；
+            #    显式停止（已校验归属）则直接落停止标记，供执行侧启动时立即退出。
+            if force:
+                redis_client.setex(stopped_cache_key, 600, 1)
             return
 
-        # 3.计算对应缓存键的结果
+        # 4.计算对应缓存键的结果
         user_prefix = "account" if invoke_from in [
             InvokeFrom.WEB_APP, InvokeFrom.DEBUGGER, InvokeFrom.ASSISTANT_AGENT
         ] else "end-user"
         if result.decode("utf-8") != f"{user_prefix}-{str(user_id)}":
             return
 
-        # 4.生成停止键标识
-        stopped_cache_key = cls.generate_task_stopped_cache_key(task_id)
+        # 5.生成停止键标识
         redis_client.setex(stopped_cache_key, 600, 1)
 
     @classmethod

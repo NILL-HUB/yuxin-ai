@@ -469,18 +469,20 @@ const stop = async () => {
   userStopped = true
   activeStreamAbortController?.abort()
   activeStreamAbortController = null
-  stopRunPolling()
   if (activeStreamingMessage) activeStreamingMessage.loading = false
-  activeStreamingMessage = null
   if (runId.value) {
+    const stoppingRunId = runId.value
     try {
-      await stopChatRun(runId.value)
+      await stopChatRun(stoppingRunId)
     } catch {
       // 任务可能刚好自然结束；run 状态查询会给出终态
     }
-    runId.value = ''
+    // 保留 runId 与轮询：后端落库完成后终态才到，届时 pollRunOnce 再重拉历史，
+    // 避免在这里立即清空/重载导致「停止后内容消失」。轮询已在跑则直接复用。
+    if (runId.value === stoppingRunId) startRunPolling()
     return
   }
+  activeStreamingMessage = null
   if (!taskId.value) return
   try {
     await handleStopAssistantAgentChat(taskId.value)

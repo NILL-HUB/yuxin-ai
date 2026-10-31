@@ -308,7 +308,7 @@ class TestAssistantAgentService:
         calls = []
         monkeypatch.setattr(
             "internal.service.assistant_agent_service.AgentQueueManager.set_stop_flag",
-            lambda task_id, invoke_from, account_id: calls.append(
+            lambda task_id, invoke_from, account_id, **_kwargs: calls.append(
                 (task_id, invoke_from, account_id)
             ),
         )
@@ -375,6 +375,86 @@ class TestAssistantAgentService:
 
         assert message.answer == ""
         assert message.status == "normal"
+
+    def test_terminate_agent_skips_cross_process_stop_flag_on_normal_completion(
+        self, monkeypatch
+    ):
+        """正常完成不能写 Redis 停止标记：它现在是跨进程取消信号。"""
+        stop_calls = []
+        token_calls = []
+        monkeypatch.setattr(
+            "internal.service.assistant_agent_service.AgentQueueManager.set_stop_flag",
+            lambda *args, **kwargs: stop_calls.append((args, kwargs)),
+        )
+        message_id = uuid4()
+        service = SimpleNamespace(
+            _cancel_active_token=lambda mid: token_calls.append(mid)
+        )
+
+        AssistantAgentService._terminate_agent_if_running(
+            service, message_id, uuid4(), cancel=False
+        )
+
+        assert stop_calls == []
+        assert token_calls == [message_id]
+
+    def test_terminate_agent_writes_stop_flag_on_abnormal_exit(self, monkeypatch):
+        stop_calls = []
+        monkeypatch.setattr(
+            "internal.service.assistant_agent_service.AgentQueueManager.set_stop_flag",
+            lambda *args, **kwargs: stop_calls.append((args, kwargs)),
+        )
+        message_id = uuid4()
+        account_id = uuid4()
+        service = SimpleNamespace(_cancel_active_token=lambda _mid: None)
+
+        AssistantAgentService._terminate_agent_if_running(
+            service, message_id, account_id, cancel=True
+        )
+
+        assert stop_calls
+        assert stop_calls[0][0][0] == message_id
+        assert stop_calls[0][0][2] == account_id
+
+    def test_stopped_answer_fallback_marks_only_empty_answers(self):
+        message = SimpleNamespace(id=uuid4(), answer="", status="normal")
+        updates = []
+        service = SimpleNamespace(
+            _is_stop_requested=lambda _message_id: True,
+            get=lambda _model, _pk: message,
+            update=lambda _msg, **kwargs: updates.append(kwargs),
+        )
+
+        AssistantAgentService._persist_stopped_answer_fallback(service, message)
+
+        assert updates == [
+            {
+                "answer": "（用户打断了上一条回复，请等待新的指令）",
+                "status": "stop",
+            }
+        ]
+
+    def test_stopped_answer_fallback_keeps_partial_answer_and_normal_completion(self):
+        updates = []
+        partial = SimpleNamespace(id=uuid4(), answer="已经查到一半的资料", status="normal")
+        service = SimpleNamespace(
+            _is_stop_requested=lambda _message_id: True,
+            get=lambda _model, _pk: partial,
+            update=lambda _msg, **kwargs: updates.append(kwargs),
+        )
+        AssistantAgentService._persist_stopped_answer_fallback(service, partial)
+        assert updates == []
+
+        normal = SimpleNamespace(id=uuid4(), answer="", status="normal")
+        service_not_stopped = SimpleNamespace(
+            _is_stop_requested=lambda _message_id: False,
+            get=lambda _model, _pk: normal,
+            update=lambda _msg, **kwargs: updates.append(kwargs),
+        )
+        AssistantAgentService._persist_stopped_answer_fallback(
+            service_not_stopped, normal
+        )
+        assert updates == []
 
     def test_delete_conversation_should_clear_account_reference(self, monkeypatch):
         from internal.model import Account

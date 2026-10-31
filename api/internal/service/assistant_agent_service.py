@@ -1000,6 +1000,32 @@ class AssistantAgentService(BaseService):
 
         return _repair
 
+    def _persist_stopped_answer_fallback(self, message) -> None:
+        """停止轮没有任何正文时，补一条用户可读的打断标记。
+
+        只在**显式停止**（Redis 停止标记命中）且 answer 仍为空时写入：
+        - 正常结束：不写；
+        - 客户端断开（任务化后订阅断开不影响执行）：不写；
+        - 有正文：保留正文，不覆盖。
+        """
+        try:
+            if not self._is_stop_requested(message.id):
+                return
+            msg = self.get(Message, message.id)
+            if msg is None or (msg.answer or "").strip():
+                return
+            self.update(
+                msg,
+                answer=_INTERRUPTED_ANSWER_MARKER,
+                status=MessageStatus.STOP.value,
+            )
+        except Exception:
+            logger.warning(
+                "持久化停止标记失败（不影响主流程）: message_id=%s",
+                getattr(message, "id", ""),
+                exc_info=True,
+            )
+
     def _stream_single_agent(
         self, req, account, conversation, message, routing_decision, llm, tools, history, reasoning_effort,
         distant_summary="", user_memory_text="", invoke_from: str | None = None,
@@ -1199,6 +1225,8 @@ class AssistantAgentService(BaseService):
                         self.update(msg, answer=collected_answer)
                 except Exception:
                     logger.warning("持久化 single_agent answer 到 Message.answer 失败（finally）", exc_info=True)
+            else:
+                self._persist_stopped_answer_fallback(message)
             # 将收集到的 AgentThought 挂到 message 对象上，供外层 _persist_assistant_thoughts 使用
             # 修复 reload 丢失根因：之前传入空 {} 导致中间事件全部丢失
             if executor is not None and executor.collected_thoughts:
@@ -1377,6 +1405,8 @@ class AssistantAgentService(BaseService):
                         self.update(msg, answer=collected_answer)
                 except Exception:
                     logger.warning("持久化 multi_agent answer 到 Message.answer 失败（finally）", exc_info=True)
+            else:
+                self._persist_stopped_answer_fallback(message)
             if executor is not None and executor.collected_thoughts:
                 try:
                     message._collected_thoughts = executor.collected_thoughts
@@ -2995,13 +3025,25 @@ class AssistantAgentService(BaseService):
         # 注册 CancelToken：直接调用方（非任务化 SSE）断开时（GeneratorExit）由
         # finally 块取消；任务化对话由 Celery 消费到终态，不受 HTTP 断连影响。
         # 显式 stop 仍会取消，避免用户主动停止后继续烧 token。
-        cancel_token = CancelToken()
+        # 外部检查接 Redis 停止标记：任务化后「停止」请求在 API 进程，而 Agent
+        # 在 Celery 进程执行，仅靠内存 Event 取消不到；LLM 流/工具循环通过
+        # is_cancelled() 的节流外部检查即可跨进程收口。
+        cancel_token = CancelToken(
+            external_check=lambda: bool(self._is_stop_requested(message.id))
+        )
         self.register_cancel_token(message.id, cancel_token)
 
         # 流开始帧（首字节）：在路由/模型决策之前把停止句柄交给前端。
         # 直答/单智能体/多智能体三条路径的分支都发生在这之后，因此三条路径的
         # 第一帧都是它；前端凭其中的 task_id 可在生成中途调用 stop。
         yield self._stream_start_frame(message, conversation)
+
+        # 停止请求可能早于任何执行（刚提交就停 / 排队期间停）：不再启动
+        # 指挥官与模型，直接收口，避免「已停止但仍在跑」。
+        if cancel_token.is_cancelled():
+            self._persist_stopped_answer_fallback(message)
+            yield f"event: {QueueEvent.AGENT_END.value}\ndata:{json.dumps({'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+            return
 
         routing_decision = None
         os_automation_request = self._is_os_automation_request(req.query.data)
@@ -3259,7 +3301,13 @@ class AssistantAgentService(BaseService):
                         tool_context=tool_context,
                     )
                 finally:
-                    self._terminate_agent_if_running(message.id, account.id)
+                    # 只有异常/客户端断开才写跨进程停止标记；正常完成写标记会让
+                    # 同一 message 的后续检查（重试/续跑）误以为已被停止。
+                    self._terminate_agent_if_running(
+                        message.id,
+                        account.id,
+                        cancel=sys.exc_info()[0] is not None,
+                    )
                     collected_thoughts = getattr(message, "_collected_thoughts", None) or []
                     self._persist_assistant_thoughts(
                         account, assistant_agent_id, conversation, message,
@@ -3328,9 +3376,14 @@ class AssistantAgentService(BaseService):
                 pre_authorized_tools=pre_authorized_tools,
             )
         finally:
-            # 直接调用方断开（GeneratorExit）或正常结束时终止后台 agent 线程；
+            # 直接调用方断开（GeneratorExit）或异常时才写跨进程停止标记；
+            # 正常完成不写——否则同一 message 的后续检查会误判为「已停止」。
             # 任务化对话由 Celery 消费，不会因 HTTP 断连走到这里。
-            self._terminate_agent_if_running(message.id, account.id)
+            self._terminate_agent_if_running(
+                message.id,
+                account.id,
+                cancel=sys.exc_info()[0] is not None,
+            )
             # 无论 Agent 流正常完成还是异常终止，都尝试落库
             # _persist_assistant_thoughts 内部已有 try/except，不会抛异常出去
             # 修复 reload 丢失：从 message._collected_thoughts 读取流式期间收集的 AgentThought
@@ -3933,6 +3986,14 @@ class AssistantAgentService(BaseService):
                     account.id,
                 )
                 return
+            # 归属已校验：即便 Celery 尚未发布首帧（belong key 不存在），也要落
+            # 停止标记，保证执行侧的跨进程取消令牌能立刻看到并收口。
+            AgentQueueManager.set_stop_flag(
+                task_id,
+                InvokeFrom.ASSISTANT_AGENT.value,
+                account.id,
+                force=True,
+            )
             try:
                 if not (message.answer or "").strip():
                     message.answer = _INTERRUPTED_ANSWER_MARKER
@@ -4001,27 +4062,35 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.debug("裁剪 checkpoint 失败（不影响对话）", exc_info=True)
 
-    def _terminate_agent_if_running(self, message_id: UUID, account_id: UUID) -> None:
-        """直接调用方断开或正常结束时终止后台 agent 线程。
+    def _terminate_agent_if_running(
+        self,
+        message_id: UUID,
+        account_id: UUID,
+        *,
+        cancel: bool = True,
+    ) -> None:
+        """异常/客户端断开时终止后台 agent 线程。
 
-        双信号终止：
+        双信号终止（``cancel=True`` 时）：
         1. AgentQueueManager.set_stop_flag：设置 Redis flag，让 agent 的 queue listen
            循环检测到 STOP 事件退出（覆盖 single_agent/deep_thinking 路径）
         2. _cancel_active_token：取消 CancelToken，让检测 token 的执行器退出
 
-        正常结束时这些操作无害（任务已完成，stop flag 仅写入 Redis 缓存，过期自动清理）。
-        云端执行功能将走独立 Celery 通道，不经过此方法，不受影响。
+        ``cancel=False``（正常完成）只做本地令牌注销，不写 Redis 停止标记——
+        停止标记现在是跨进程取消信号，正常完成写它会让同一 message 的后续检查
+        （重试/续跑）误判为「已被用户停止」。
         """
-        try:
-            AgentQueueManager.set_stop_flag(
-                message_id,
-                InvokeFrom.ASSISTANT_AGENT.value,
-                account_id,
-            )
-        except Exception:
-            logger.warning(
-                "设置 agent stop flag 失败: message_id=%s", message_id, exc_info=True
-            )
+        if cancel:
+            try:
+                AgentQueueManager.set_stop_flag(
+                    message_id,
+                    InvokeFrom.ASSISTANT_AGENT.value,
+                    account_id,
+                )
+            except Exception:
+                logger.warning(
+                    "设置 agent stop flag 失败: message_id=%s", message_id, exc_info=True
+                )
         self._cancel_active_token(message_id)
 
     def get_conversation_messages_with_page(
