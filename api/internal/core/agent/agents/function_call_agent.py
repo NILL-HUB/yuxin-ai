@@ -1457,6 +1457,7 @@ class FunctionCallAgent(BaseAgent):
         todo_steps = list(state.get("todo_steps") or [])
         todo_steps_updated = False
         clarification_pending = False
+        hard_stop = False
         narration_actions = list(state.get("narration_actions") or [])
         narration_revision = int(state.get("narration_revision") or 0)
         for call_index, tool_call in enumerate(tool_calls):
@@ -2279,6 +2280,34 @@ class FunctionCallAgent(BaseAgent):
                 latency=(time.perf_counter() - start_at),
             ))
 
+            # 工具明确声明「依赖能力不可用」（如桌面端离线）：立即结束本轮，
+            # 不再让模型拿终端/沙箱/静态抓取绕路。仅靠提示词不足以约束模型，
+            # 必须在循环层收口（2026-10-31 实测：模型收到停止指令后仍继续调工具）。
+            hard_stop_answer = self._extract_hard_stop_answer(tool_result)
+            if hard_stop_answer:
+                messages.extend(
+                    self._cancelled_tool_messages(
+                        tool_calls[call_index + 1:],
+                        reason="因依赖能力不可用，本批剩余工具未执行。",
+                    )
+                )
+                self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                    id=uuid.uuid4(),
+                    task_id=state["task_id"],
+                    event=QueueEvent.AGENT_MESSAGE.value,
+                    thought="",
+                    message=messages_to_dict(state["messages"] + messages),
+                    answer=hard_stop_answer,
+                    latency=0,
+                ))
+                self.agent_queue_manager.publish(state["task_id"], AgentThought(
+                    id=uuid.uuid4(),
+                    task_id=state["task_id"],
+                    event=QueueEvent.AGENT_END.value,
+                ))
+                hard_stop = True
+                break
+
             # 工具执行期间用户点了停止：不再执行本批剩余工具，并为它们补闭合消息。
             # 当前工具的结果已写入 messages，保留现场供后续审计/历史回看。
             if cancel_token is not None and cancel_token.is_cancelled():
@@ -2298,6 +2327,7 @@ class FunctionCallAgent(BaseAgent):
         if (
             narration_actions
             and not clarification_pending
+            and not hard_stop
             and bool(getattr(self.agent_config, "enable_long_term_memory", False))
             and not str(state.get("narration_cue") or "").strip()
         ):
@@ -2364,6 +2394,7 @@ class FunctionCallAgent(BaseAgent):
             "todo_steps": todo_steps,
             "todo_steps_updated": todo_steps_updated,
             "clarification_pending": clarification_pending,
+            "hard_stop": hard_stop,
             "narration_actions": narration_actions,
             "narration_revision": narration_revision,
             # 显式复位：checkpoint 会把上轮的挂起标记带回本轮状态，
@@ -3277,12 +3308,43 @@ class FunctionCallAgent(BaseAgent):
 
         等待审批窗口耗尽并登记挂起时，``approval_suspended`` 置位——
         本轮到此结束（释放 worker/流），不再回 LLM 继续推理；
-        用户确认后由复活轨道以预授权续跑。未挂起时行为与原先的固定边完全一致。
+        用户确认后由复活轨道以预授权续跑。
+
+        ``hard_stop``：工具明确声明依赖能力不可用（如桌面端离线）。
+        必须在图层面收口，不能只靠提示词——实测模型会无视「停止」指令，
+        继续调终端/沙箱抓 HTML 绕路，把迭代预算烧完。
         """
-        if state.get("approval_suspended") or state.get("clarification_pending"):
+        if (
+            state.get("approval_suspended")
+            or state.get("clarification_pending")
+            or state.get("hard_stop")
+        ):
             return END
 
         return "llm"
+
+    @staticmethod
+    def _extract_hard_stop_answer(tool_result: Any) -> str:
+        """从工具结果提取 hard_stop 的用户可见结论；非 hard_stop 返回空串。
+
+        工具结果可能是 dict 或 JSON 字符串（工具统一序列化后进 ToolMessage）。
+        """
+        payload: Any = tool_result
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                return ""
+        if not isinstance(payload, dict) or not payload.get("hard_stop"):
+            return ""
+        error = str(payload.get("error") or "").strip()
+        # 防止把整段工具报错原样重复一遍：只保留「【停止】」前的可读原因。
+        reason = error.split("【停止】", 1)[0].strip() or "依赖的能力当前不可用"
+        return (
+            f"{reason}\n\n"
+            "任务已停止：不会再用终端、沙箱或静态抓取替代执行。"
+            "请先在桌面端启动并登录后重试，或告诉我改用其他方案。"
+        )
 
     @classmethod
     def _preset_operation_condition(cls, state: AgentState) -> Literal["long_term_memory_recall", "__end__"]:

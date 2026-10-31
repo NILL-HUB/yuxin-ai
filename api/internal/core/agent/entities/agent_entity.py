@@ -151,6 +151,9 @@ class AgentState(MessagesState):
     todo_steps_updated: bool = False
     # 模型已调用 request_clarification：本轮到此结束，等用户补充信息后再开新一轮。
     clarification_pending: bool = False
+    # 工具结果声明 hard_stop（如桌面端离线）：本轮立即结束，禁止模型继续用
+    # 终端/沙箱/静态抓取绕路。由 _tools_node 置位，_tools_after_condition 收口。
+    hard_stop: bool = False
     # 本轮已完成的工具动作台账（异步思考摘要的快照来源；跨批累积，整轮可见）
     narration_actions: list[dict[str, Any]] = Field(default_factory=list)
     # 异步摘要版本号（每批递增；前端只接受更高 revision，防乱序覆盖）
