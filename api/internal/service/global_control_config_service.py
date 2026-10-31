@@ -46,6 +46,8 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         # 单轮 Agent 最大工具循环步数（默认 60；历史默认 10 步会让
         # 「网页登录 + 读取结果」这类多步任务在完成前被截断）
         "agent_max_iterations": 60,
+        # 管理员允许配置的上限；运行时实际步数超过它时按它钳制
+        "agent_max_iterations_limit": 500,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
@@ -148,6 +150,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "runtime_limits": {
         "agent_listen_timeout_seconds": int,
         "agent_max_iterations": int,
+        "agent_max_iterations_limit": int,
         "tool_confirmation_wait_seconds": int,
         "midturn_redirect_ttl_seconds": int,
         "schedule_stale_run_hours": int,
@@ -452,6 +455,13 @@ class GlobalControlConfigService:
 
         if section == "runtime_limits" and not _is_valid_timezone(cfg["app_timezone"]):
             raise ValueError(f"调度时区无效: {cfg['app_timezone']}（需 IANA 名称，如 Asia/Shanghai）")
+        if section == "runtime_limits" and int(cfg["agent_max_iterations"]) > int(
+            cfg["agent_max_iterations_limit"]
+        ):
+            raise ValueError(
+                "单轮最大执行步数不能超过管理员可调上限"
+                f"（当前上限 {cfg['agent_max_iterations_limit']}）"
+            )
 
         for key in _UNIT_INTERVAL_FIELDS.get(section, ()):
             if not 0.0 <= cfg[key] <= 1.0:

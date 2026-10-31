@@ -29,10 +29,15 @@ def get_max_iteration_response() -> str:
 
 
 DEFAULT_AGENT_MAX_ITERATIONS = 60
+DEFAULT_AGENT_MAX_ITERATIONS_LIMIT = 500
 
 
 def resolve_agent_max_iterations() -> int:
-    """单轮 Agent 最大工具循环步数（admin runtime_limits 权威，60 为默认）。
+    """单轮 Agent 最大工具循环步数（admin runtime_limits 权威）。
+
+    - ``agent_max_iterations``：实际步数，默认 60；
+    - ``agent_max_iterations_limit``：管理员允许的上限，默认 500；
+    - 实际步数始终被管理员上限钳制（DB 里即使出现越界值也不会突破上限）。
 
     历史默认 10 步：一个「网页登录 + 读取余额」会被 10 步耗尽，用户看到
     「迭代次数超限」被迫回来说继续。步数上限应交运营按成本/任务复杂度调，
@@ -43,9 +48,15 @@ def resolve_agent_max_iterations() -> int:
             GlobalControlConfigService,
         )
 
+        limit = GlobalControlConfigService.get_runtime_limit(
+            "agent_max_iterations_limit"
+        )
+        if not limit or limit <= 0:
+            limit = DEFAULT_AGENT_MAX_ITERATIONS_LIMIT
         value = GlobalControlConfigService.get_runtime_limit("agent_max_iterations")
-        if value and value > 0:
-            return min(int(value), 500)
+        if not value or value <= 0:
+            value = DEFAULT_AGENT_MAX_ITERATIONS
+        return max(1, min(int(value), int(limit)))
     except Exception:
         pass
     return DEFAULT_AGENT_MAX_ITERATIONS
@@ -57,8 +68,8 @@ class AgentConfig(BaseModel):
     user_id: UUID
     invoke_from: InvokeFrom = InvokeFrom.WEB_APP.value
 
-    # 最大迭代次数（admin runtime_limits.agent_max_iterations 可调；Agent 构造时
-    # 应传 resolve_agent_max_iterations()，不要依赖这里的兜底）
+    # 最大迭代次数（admin runtime_limits.agent_max_iterations 可调，受
+    # agent_max_iterations_limit 钳制；Agent 构造时应传 resolve_agent_max_iterations()）
     max_iteration_count: int = DEFAULT_AGENT_MAX_ITERATIONS
 
     # 智能体预设提示词

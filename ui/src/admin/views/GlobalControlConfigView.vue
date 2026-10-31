@@ -86,6 +86,7 @@ const form = reactive({
   runtime_limits: {
     agent_listen_timeout_seconds: 86400,
     agent_max_iterations: 60,
+    agent_max_iterations_limit: 500,
     tool_confirmation_wait_seconds: 1200,
     midturn_redirect_ttl_seconds: 600,
     schedule_stale_run_hours: 8,
@@ -171,6 +172,8 @@ const loadConfig = async () => {
       configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
     form.runtime_limits.agent_max_iterations =
       configs.runtime_limits?.agent_max_iterations ?? 60
+    form.runtime_limits.agent_max_iterations_limit =
+      configs.runtime_limits?.agent_max_iterations_limit ?? 500
     form.runtime_limits.tool_confirmation_wait_seconds =
       configs.runtime_limits?.tool_confirmation_wait_seconds ?? 1200
     form.runtime_limits.midturn_redirect_ttl_seconds =
@@ -230,12 +233,20 @@ const handleSave = async () => {
   const runtimeLimitKeys = [
     'agent_listen_timeout_seconds',
     'agent_max_iterations',
+    'agent_max_iterations_limit',
     'tool_confirmation_wait_seconds',
     'midturn_redirect_ttl_seconds',
     'schedule_stale_run_hours',
   ] as const
   if (runtimeLimitKeys.some((key) => !Number.isFinite(form.runtime_limits[key]) || form.runtime_limits[key] <= 0)) {
     Message.error(t('admin.globalControlConfig.fields.runtimeLimitInvalid'))
+    return
+  }
+  if (
+    form.runtime_limits.agent_max_iterations >
+    form.runtime_limits.agent_max_iterations_limit
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.agentMaxIterationsInvalid'))
     return
   }
   if (!form.runtime_limits.app_timezone.trim().includes('/')) {
@@ -356,6 +367,9 @@ const handleSave = async () => {
       saveGlobalControlSection('runtime_limits', {
         agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
         agent_max_iterations: Math.round(form.runtime_limits.agent_max_iterations),
+        agent_max_iterations_limit: Math.round(
+          form.runtime_limits.agent_max_iterations_limit,
+        ),
         tool_confirmation_wait_seconds: Math.round(
           form.runtime_limits.tool_confirmation_wait_seconds,
         ),
@@ -659,8 +673,18 @@ onMounted(() => {
               <a-input-number
                 v-model="form.runtime_limits.agent_max_iterations"
                 :min="1"
-                :max="500"
                 :step="10"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentMaxIterationsLimit')"
+              field="agent_max_iterations_limit"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.agent_max_iterations_limit"
+                :min="1"
+                :step="50"
                 :precision="0"
               />
             </a-form-item>

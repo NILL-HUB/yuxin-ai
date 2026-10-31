@@ -89,6 +89,8 @@ export interface RuntimeLimitsConfig {
   agent_listen_timeout_seconds: number
   /** 单轮 Agent 最大工具循环步数 */
   agent_max_iterations: number
+  /** 管理员允许配置的单轮步数上限 */
+  agent_max_iterations_limit: number
   /** 高风险工具审批等待窗口（秒），同时作为纠正消息 TTL */
   tool_confirmation_wait_seconds: number
   /** 按执行 request_id 暂存的纠正消息 TTL（秒） */

@@ -255,12 +255,31 @@ def test_runtime_limits_section_registered_with_defaults():
     assert DEFAULT_CONFIGS["runtime_limits"] == {
         "agent_listen_timeout_seconds": 86400,
         "agent_max_iterations": 60,
+        "agent_max_iterations_limit": 500,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
         "app_timezone": "Asia/Shanghai",
     }
     assert _service().get_config("runtime_limits")["app_timezone"] == "Asia/Shanghai"
+
+
+def test_runtime_limits_reject_actual_iterations_above_admin_limit():
+    import pytest
+
+    svc = _service()
+    with pytest.raises(ValueError, match="不能超过管理员可调上限"):
+        svc.update_config(
+            "runtime_limits",
+            {"agent_max_iterations": 800, "agent_max_iterations_limit": 500},
+        )
+
+    cfg = svc.update_config(
+        "runtime_limits",
+        {"agent_max_iterations": 800, "agent_max_iterations_limit": 1000},
+    )
+    assert cfg["agent_max_iterations"] == 800
+    assert cfg["agent_max_iterations_limit"] == 1000
 
 
 def test_update_runtime_limits_accepts_valid_values():

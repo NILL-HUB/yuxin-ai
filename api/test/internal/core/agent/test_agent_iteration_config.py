@@ -18,20 +18,45 @@ def test_agent_default_max_iterations_is_not_ten():
     assert DEFAULT_CONFIGS["runtime_limits"]["agent_max_iterations"] >= 60
 
 
-def test_runtime_limit_overrides_default_and_caps(monkeypatch):
-    monkeypatch.setattr(
-        GlobalControlConfigService,
-        "get_runtime_limit",
-        classmethod(lambda cls, key: 120),
-    )
-    assert resolve_agent_max_iterations() == 120
+def test_runtime_limit_overrides_default_and_clamps_to_admin_limit(monkeypatch):
+    def _value(key):
+        return {
+            "agent_max_iterations": 120,
+            "agent_max_iterations_limit": 500,
+        }.get(key)
 
     monkeypatch.setattr(
         GlobalControlConfigService,
         "get_runtime_limit",
-        classmethod(lambda cls, key: 9999),
+        classmethod(lambda cls, key: _value(key)),
+    )
+    assert resolve_agent_max_iterations() == 120
+
+    def _capped(key):
+        return {
+            "agent_max_iterations": 9999,
+            "agent_max_iterations_limit": 500,
+        }.get(key)
+
+    monkeypatch.setattr(
+        GlobalControlConfigService,
+        "get_runtime_limit",
+        classmethod(lambda cls, key: _capped(key)),
     )
     assert resolve_agent_max_iterations() == 500
+
+    def _raised_limit(key):
+        return {
+            "agent_max_iterations": 800,
+            "agent_max_iterations_limit": 1000,
+        }.get(key)
+
+    monkeypatch.setattr(
+        GlobalControlConfigService,
+        "get_runtime_limit",
+        classmethod(lambda cls, key: _raised_limit(key)),
+    )
+    assert resolve_agent_max_iterations() == 800
 
 
 def test_browser_login_intent_is_detected():

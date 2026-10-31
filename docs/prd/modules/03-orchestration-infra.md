@@ -256,7 +256,7 @@ ExecutionCoordinator
 - 断线重连：`GET /assistant-agent/chat/runs/<run_id>/stream?after=<已消费帧数>`；状态查询：`GET /assistant-agent/chat/runs/<run_id>`；后台提交：`POST /assistant-agent/chat/background`；
 - 僵尸 run：`cleanup_stale_chat_runs` 每 10 分钟扫描活动 zset，按 `updated_at` 超过 30 分钟标记 failed；worker 每 30s `touch` 运行态，长任务不会被误杀；
 - 运行标记 `agent:conv-running:<id>` 由 worker 在拿到 conversation_id 后写入、finally 清除，不再由 SSE 生命周期控制；
-- **单轮最大执行步数**：`runtime_limits.agent_max_iterations`（默认 60，上限 500，admin「全局控制配置 → 运行时限额」可调）；所有 AgentConfig 构造统一经 `resolve_agent_max_iterations()` 读取，不再使用写死的 10 步。
+- **单轮最大执行步数**：`runtime_limits.agent_max_iterations`（实际步数，默认 60）+ `runtime_limits.agent_max_iterations_limit`（管理员可调上限，默认 500）；所有 AgentConfig 构造统一经 `resolve_agent_max_iterations()` 读取，实际步数按管理员上限钳制，不再使用写死的 10 步。
 
 统一计费事件：
 

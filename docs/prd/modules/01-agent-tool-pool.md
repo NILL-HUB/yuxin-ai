@@ -2202,11 +2202,12 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 ### 14.2 单轮最大执行步数（admin 可调）
 
-`runtime_limits.agent_max_iterations`（默认 **60**，上限 500）替代代码里写死的 10：
+`runtime_limits.agent_max_iterations`（实际步数，默认 **60**）与 `runtime_limits.agent_max_iterations_limit`（管理员可调上限，默认 **500**）：
 
 - 读取入口：`resolve_agent_max_iterations()`（`internal/core/agent/entities/agent_entity.py`）→ `GlobalControlConfigService.get_runtime_limit()`；
+- 实际步数始终被管理员上限钳制；admin 保存时若实际步数 > 上限会被拒绝；
 - 接入点：assistant / app_runtime / openapi / wechat 全部 `AgentConfig` 构造；
-- admin 入口：`/admin/global-control-config` → 运行时限额 → 「单轮最大执行步数」；
+- admin 入口：`/admin/global-control-config` → 运行时限额 → 「单轮最大执行步数」+「可调上限（步）」；
 - 超限文案改为「步数上限，任务暂停；调高上限或拆分任务」，不再要求用户反复说「继续」。
 
 ### 14.3 工具补充上限与“已挂载”判定
