@@ -217,6 +217,13 @@ const galleryImages = computed(() => {
 
   return images
 })
+const galleryTitle = computed(() => {
+  const images = galleryImages.value
+  if (images.length > 0 && images.every(image => /截图|screenshot/i.test(image.name))) {
+    return t('chat.gallery.screenshots')
+  }
+  return t('chat.gallery.generatedImages')
+})
 const renderedArtifactParts = computed(() => {
   return resolvedAnswerParts.value
     .filter((part): part is Extract<ChatOutputPart, { type: 'artifact' }> => part.type === 'artifact')
@@ -484,7 +491,7 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
           <chat-image-gallery
             v-if="galleryImages.length > 0"
             :images="galleryImages"
-            :title="t('chat.gallery.generatedImages')"
+            :title="galleryTitle"
             class="message-gallery-card"
           />
           <chat-video-gallery

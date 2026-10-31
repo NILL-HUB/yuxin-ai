@@ -124,15 +124,51 @@ def resolve_direct_worker(
     elif requested_device:
         # 指定设备不可用（离线/已解绑）：不回退静态配置，且不使用「无桌面设备」特化文案
         # （computer_control/browser 的 unavailable_error 是“去装桌面端”语义，此处不适用）
-        return {"ok": False, "error": resolve_unavailable_message(requested_device)}
+        return {
+            "ok": False,
+            "error": resolve_unavailable_message(requested_device),
+            "error_code": "desktop_offline",
+        }
     else:
         # 回退静态配置（独立 worker / 容器内 worker）
         endpoint = get_tool_credential(static_url_env)
         token = get_tool_credential(static_token_env)
     if not endpoint or not token:
-        return {"ok": False, "error": unavailable_error or resolve_unavailable_message(requested_device)}
+        return {
+            "ok": False,
+            "error": unavailable_error or resolve_unavailable_message(requested_device),
+            "error_code": "desktop_offline",
+        }
     url = endpoint if endpoint.rstrip("/").endswith(purpose) else endpoint.rstrip("/") + purpose
     return url, token
+
+
+def annotate_desktop_unavailable(result: Any) -> Any:
+    """给桌面端不可用错误补「硬停止」语义。
+
+    browser_action / computer_action 依赖用户桌面端；桌面端离线时，模型最容易
+    的错误是改用 os_terminal / execute_code / web_extract 抓 HTML 冒充完成。
+    在工具结果里显式标记 hard_stop / fallback_forbidden，并追加停止指令，
+    让模型下一轮按纪律停止而不是继续绕路。
+    """
+    if not isinstance(result, dict) or result.get("ok"):
+        return result
+    code = str(result.get("error_code") or "")
+    if code not in {
+        "desktop_offline",
+        "desktop_unreachable",
+        "desktop_unauthorized",
+        "desktop_outdated",
+    }:
+        return result
+    result["hard_stop"] = True
+    result["fallback_forbidden"] = ["os_terminal", "execute_code", "web_extract"]
+    result["error"] = (
+        f"{result.get('error') or '桌面端不可用'}\n"
+        "【停止】依赖桌面端的能力不可用；不要用终端、沙箱或静态抓取替代，"
+        "请告知用户启动桌面端并登录后重试，或询问是否改用其他方案。"
+    )
+    return result
 
 
 def call_host_worker(
@@ -241,7 +277,15 @@ def call_host_worker(
             )
             if gateway_result is not None:
                 return gateway_result
-        return {"ok": False, "error": f"{error_prefix}: {exc}"}
+        return {
+            "ok": False,
+            "error": (
+                f"{error_prefix}: 桌面端未连接或不可达（{exc}）。"
+                "请确认桌面端已启动并登录（登录后约几秒自动注册），再重试。"
+            ),
+            "error_code": "desktop_unreachable",
+            "detail": str(exc),
+        }
 
 
 def stream_host_worker(

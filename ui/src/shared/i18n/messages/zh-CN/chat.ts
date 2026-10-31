@@ -343,6 +343,7 @@ export default  {
     },
     gallery: {
       generatedImages: '生成图片',
+      screenshots: '屏幕截图',
       download: '下载',
       image: '图片',
       imageIndexed: '图片 {index}',

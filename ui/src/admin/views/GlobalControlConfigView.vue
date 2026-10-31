@@ -85,6 +85,7 @@ const form = reactive({
   },
   runtime_limits: {
     agent_listen_timeout_seconds: 86400,
+    agent_max_iterations: 60,
     tool_confirmation_wait_seconds: 1200,
     midturn_redirect_ttl_seconds: 600,
     schedule_stale_run_hours: 8,
@@ -168,6 +169,8 @@ const loadConfig = async () => {
       configs.model_routing?.tool_awareness_desc_chars ?? 60
     form.runtime_limits.agent_listen_timeout_seconds =
       configs.runtime_limits?.agent_listen_timeout_seconds ?? 86400
+    form.runtime_limits.agent_max_iterations =
+      configs.runtime_limits?.agent_max_iterations ?? 60
     form.runtime_limits.tool_confirmation_wait_seconds =
       configs.runtime_limits?.tool_confirmation_wait_seconds ?? 1200
     form.runtime_limits.midturn_redirect_ttl_seconds =
@@ -226,6 +229,7 @@ const handleSave = async () => {
   }
   const runtimeLimitKeys = [
     'agent_listen_timeout_seconds',
+    'agent_max_iterations',
     'tool_confirmation_wait_seconds',
     'midturn_redirect_ttl_seconds',
     'schedule_stale_run_hours',
@@ -351,6 +355,7 @@ const handleSave = async () => {
       }),
       saveGlobalControlSection('runtime_limits', {
         agent_listen_timeout_seconds: Math.round(form.runtime_limits.agent_listen_timeout_seconds),
+        agent_max_iterations: Math.round(form.runtime_limits.agent_max_iterations),
         tool_confirmation_wait_seconds: Math.round(
           form.runtime_limits.tool_confirmation_wait_seconds,
         ),
@@ -644,6 +649,18 @@ onMounted(() => {
                 v-model="form.runtime_limits.agent_listen_timeout_seconds"
                 :min="60"
                 :step="60"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentMaxIterations')"
+              field="agent_max_iterations"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.agent_max_iterations"
+                :min="1"
+                :max="500"
+                :step="10"
                 :precision="0"
               />
             </a-form-item>

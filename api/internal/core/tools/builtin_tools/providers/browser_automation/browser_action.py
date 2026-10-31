@@ -30,7 +30,7 @@ from typing import Any, Literal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from ..worker_client import call_host_worker
+from ..worker_client import annotate_desktop_unavailable, call_host_worker
 
 
 logger = logging.getLogger(__name__)
@@ -212,6 +212,7 @@ class BrowserActionTool(BaseTool):
 
         if not isinstance(result, dict):
             result = {"ok": False, "error": str(result), "session_id": session_key}
+        result = annotate_desktop_unavailable(result)
         result.setdefault("session_id", session_key)
         # 截图只走工作台后端接口，不回灌模型上下文/工具消息（base64 会撑爆上下文，
         # 且页面可能含登录态/隐私内容）。模型需要页面事实时用 snapshot 的 text/elements。

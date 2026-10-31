@@ -307,7 +307,7 @@ prompts:
     name: 迭代超限回复
     description: Agent 迭代次数超限时的固定回复文案
     content: |
-      当前Agent迭代次数已超过限制，请重试
+      本轮执行步数已达到上限，任务已暂停以避免无限循环。已完成的步骤和中间结果已保留；请在管理端「全局控制配置 → 运行时限额」调高「单轮最大执行步数」后重试，或把任务拆成更小的步骤。
 
   - key: deep_thinking_fallback_instruction
     name: 深度思考纯文本兜底指令

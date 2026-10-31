@@ -254,6 +254,7 @@ def test_runtime_limits_section_registered_with_defaults():
     assert "runtime_limits" in SUPPORTED_SECTIONS
     assert DEFAULT_CONFIGS["runtime_limits"] == {
         "agent_listen_timeout_seconds": 86400,
+        "agent_max_iterations": 60,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,

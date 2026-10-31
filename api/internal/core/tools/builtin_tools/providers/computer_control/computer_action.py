@@ -17,7 +17,7 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from ..worker_client import call_host_worker
+from ..worker_client import annotate_desktop_unavailable, call_host_worker
 
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,7 @@ class ComputerActionTool(BaseTool):
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
         }
         result = _replace_screenshot(_call_worker(payload), str(payload["requester"]))
+        result = annotate_desktop_unavailable(result)
         return json.dumps(result, ensure_ascii=False, default=str)
 
     async def _arun(self, **kwargs: Any) -> str:

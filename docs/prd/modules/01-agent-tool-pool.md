@@ -2177,3 +2177,46 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 **同族实体核查**（同期）：`mcp_tool.sync_status`（`pending` / `ready` / `stale`）未在任何管理端界面展示，MCP 在应用能力侧另有 `mcp-status.ts` 的兜底呈现，无同等误导；`external_data_source.sync_status`（`idle` / `syncing` / `success` / `failed`）前端映射完整且失败经 `last_error` 如实回显。故本类缺陷仅 `skill_package` 一侧成立。
 
+
+---
+
+## 14. 浏览器任务路由、迭代上限与产物语义（2026-10-31）
+
+### 14.1 浏览器登录/表单必须走 browser_action
+
+**实测故障（2026-10-31）**：用户「帮我登录 commandcode.ai 查看账户余额」，Agent 先 `web_extract` 抓首页，再两次 `os_terminal`（桌面端离线 → Connection refused），接着 4 次 `request_more_tools`、5 次 `execute_code` 抓 HTML，最后因 10 步迭代上限停止，并把页面 `og:image` 当作「生成图片」返回。
+
+根因是**工具选择与回退纪律**，不是浏览器能力缺失：
+
+- 容器内 `llmops-browser-worker` 已配置（`BROWSER_AUTOMATION_URL/TOKEN`），`browser_action` 实测可打开 commandcode.ai；
+- 但 Agent 未调用 `browser_action`，而是把「网页登录」当成静态抓取/终端任务；
+- 旧提示词在补充工具申请失败后明确建议 `os_terminal` / `execute_code` 兜底，诱导模型绕路；
+- 默认 `max_iteration_count=10` 过低，正常多步任务也会被截断。
+
+修复：
+
+- **浏览器意图预挂载**：`AssistantAgentService._is_browser_interaction_request()` 命中 URL/登录/表单/验证码等关键词时，预挂载 `browser_action`，模型在「本轮已挂载」清单中直接可见；
+- **工具纪律**：网页登录/表单/验证码/动态页面必须用 `browser_action`；禁止 `web_extract` / `os_terminal` / `execute_code` 抓 HTML 冒充登录；
+- **桌面端错误硬停止**：`browser_action` / `computer_action` 返回 `desktop_offline` / `desktop_unreachable` / `desktop_unauthorized` / `desktop_outdated` 时，结果带 `hard_stop=true` 与 `fallback_forbidden=[os_terminal, execute_code, web_extract]`，模型必须停止并告知用户启动桌面端；
+- **凭据**：无登录态时先查上下文/记忆，没有则向用户索取，由 `browser_action.type` 填入；工作台是只读画面，不能声称用户可在其中操作。
+
+### 14.2 单轮最大执行步数（admin 可调）
+
+`runtime_limits.agent_max_iterations`（默认 **60**，上限 500）替代代码里写死的 10：
+
+- 读取入口：`resolve_agent_max_iterations()`（`internal/core/agent/entities/agent_entity.py`）→ `GlobalControlConfigService.get_runtime_limit()`；
+- 接入点：assistant / app_runtime / openapi / wechat 全部 `AgentConfig` 构造；
+- admin 入口：`/admin/global-control-config` → 运行时限额 → 「单轮最大执行步数」；
+- 超限文案改为「步数上限，任务暂停；调高上限或拆分任务」，不再要求用户反复说「继续」。
+
+### 14.3 工具补充上限与“已挂载”判定
+
+- `request_more_tools` 每轮最多 **3 次**；超限直接要求停止/上报，不再无限申请；
+- 补充结果为「已挂载」时附上**当前已挂载工具名**，让模型直接调用 `browser_action` 等，而不是换说法反复申请；
+- 候选存在但**没有加载出可调用工具**（治理/权限/provider 未启用）时，明确报「未加载出工具」，不再误报“已挂载”。
+
+### 14.4 图片产物语义
+
+- 前端不再扫描**任意**工具 observation 中的图片 URL；只有 `computer_action`（屏幕截图）和图片生成/编辑工具（生成图片）的 observation 才提取内联图片；
+- `execute_code` 返回的网页 HTML 里的 `og:image` 不再被挂成“生成图片”；
+- 图片画廊标题按产物名区分「生成图片」/「屏幕截图」（`chat.gallery.screenshots`）。

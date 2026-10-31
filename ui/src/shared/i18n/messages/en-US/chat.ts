@@ -342,6 +342,7 @@ export default  {
     },
     gallery: {
       generatedImages: 'Generated images',
+      screenshots: 'Screenshots',
       download: 'Download',
       image: 'Image',
       imageIndexed: 'Image {index}',

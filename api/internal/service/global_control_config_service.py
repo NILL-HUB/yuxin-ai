@@ -43,6 +43,9 @@ DEFAULT_CONFIGS: dict[str, dict] = {
     # 2026-10-11 随「env 对 admin 覆盖点清理」收编进 admin（env 仅作首启兜底）。
     "runtime_limits": {
         "agent_listen_timeout_seconds": 86400,
+        # 单轮 Agent 最大工具循环步数（默认 60；历史默认 10 步会让
+        # 「网页登录 + 读取结果」这类多步任务在完成前被截断）
+        "agent_max_iterations": 60,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
@@ -144,6 +147,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
     "model_key_pool": {"failure_threshold": int, "cooldown_seconds": int},
     "runtime_limits": {
         "agent_listen_timeout_seconds": int,
+        "agent_max_iterations": int,
         "tool_confirmation_wait_seconds": int,
         "midturn_redirect_ttl_seconds": int,
         "schedule_stale_run_hours": int,

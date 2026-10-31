@@ -28,14 +28,38 @@ def get_max_iteration_response() -> str:
     return SystemPromptLibraryService().get_prompt_or_default("max_iteration_response")
 
 
+DEFAULT_AGENT_MAX_ITERATIONS = 60
+
+
+def resolve_agent_max_iterations() -> int:
+    """单轮 Agent 最大工具循环步数（admin runtime_limits 权威，60 为默认）。
+
+    历史默认 10 步：一个「网页登录 + 读取余额」会被 10 步耗尽，用户看到
+    「迭代次数超限」被迫回来说继续。步数上限应交运营按成本/任务复杂度调，
+    而不是写死在代码里。
+    """
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        value = GlobalControlConfigService.get_runtime_limit("agent_max_iterations")
+        if value and value > 0:
+            return min(int(value), 500)
+    except Exception:
+        pass
+    return DEFAULT_AGENT_MAX_ITERATIONS
+
+
 class AgentConfig(BaseModel):
     """智能体配置信息，涵盖：LLM大语言模型、预设prompt、关联插件、知识库、工作流、是否开启长期记忆等内容，后期可以随时扩展"""
     # 代表用户的唯一标识及调用来源，默认来源是WEB_APP
     user_id: UUID
     invoke_from: InvokeFrom = InvokeFrom.WEB_APP.value
 
-    # 最大迭代次数
-    max_iteration_count: int = 10
+    # 最大迭代次数（admin runtime_limits.agent_max_iterations 可调；Agent 构造时
+    # 应传 resolve_agent_max_iterations()，不要依赖这里的兜底）
+    max_iteration_count: int = DEFAULT_AGENT_MAX_ITERATIONS
 
     # 智能体预设提示词
     # 注意：系统提示词模板不再硬编码在代码中，统一从系统提示词库读取

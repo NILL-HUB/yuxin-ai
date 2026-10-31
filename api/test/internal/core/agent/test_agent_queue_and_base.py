@@ -336,10 +336,10 @@ class _DummyAgent(BaseAgent):
         return SimpleNamespace(invoke=_invoke, ainvoke=_ainvoke)
 
 
-def test_agent_config_should_default_iteration_limit_to_ten():
+def test_agent_config_should_default_iteration_limit_to_sixty():
     config = AgentConfig(user_id=uuid4())
 
-    assert config.max_iteration_count == 10
+    assert config.max_iteration_count == 60
 
 
 def test_base_agent_stream_should_prepare_state_and_delegate_to_queue(monkeypatch):

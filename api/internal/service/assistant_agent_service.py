@@ -32,7 +32,10 @@ from internal.core.agent.agents import (
     FunctionCallAgent,
     AgentQueueManager,
 )
-from internal.core.agent.entities.agent_entity import AgentConfig
+from internal.core.agent.entities.agent_entity import (
+    AgentConfig,
+    resolve_agent_max_iterations,
+)
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.failure_utils import decorate_failure_frame
 from internal.core.context import ContextOrchestrator
@@ -1036,6 +1039,7 @@ class AssistantAgentService(BaseService):
             agent_config_kwargs = dict(
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
+                max_iteration_count=resolve_agent_max_iterations(),
                 preset_prompt=self._build_assistant_system_prompt(routing_decision),
                 enable_long_term_memory=True,
                 reasoning_effort=reasoning_effort,
@@ -1231,6 +1235,7 @@ class AssistantAgentService(BaseService):
             agent_config = AgentConfig(
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
+                max_iteration_count=resolve_agent_max_iterations(),
                 preset_prompt=self._build_assistant_system_prompt(routing_decision),
                 enable_long_term_memory=True,
                 reasoning_effort="medium",
@@ -1667,15 +1672,24 @@ class AssistantAgentService(BaseService):
 
         guidance = (
             "### 工具使用纪律（按顺序执行）\n"
-            "1. 完成任务优先用**平台原生工具**；存在对应原生工具时，不要改用通用工具"
-            "（沙箱/终端）自己写脚本绕远路。\n"
+            "1. 完成任务优先用**平台原生工具**；网页登录、表单填写、验证码、动态页面"
+            "**必须用 `browser_action`**（同一会话复用浏览器页面；浏览器任务会在本轮"
+            "预挂载，直接调用，不要先去申请）。禁止用 `web_extract` / "
+            "`os_terminal` / `execute_code` 抓 HTML 冒充登录或浏览器操作。"
+            "需要账号密码/验证码而当前浏览器没有登录态时：先查上下文/记忆里是否已有凭据，"
+            "没有就向用户索取（工作台只是只读画面，用户不能在里面操作）；"
+            "拿到后用 browser_action 的 type 动作填入，不要把密码写进终端/脚本猜测。\n"
             "2. 上面的清单里没有你需要的工具时，用 `request_more_tools` **按能力描述**申请"
-            "（例如「把内容导出成 Word」）；一次没申请到就换个说法再申请一次，"
-            "别重复申请同一个说法。\n"
-            "3. 申请两次仍没有合适工具时，才用通用手段兜底（`os_terminal` 执行命令、"
-            "`execute_code` 跑脚本）。\n"
-            "4. **仍然做不到就不要硬做**：如实说明缺什么能力、卡在哪一步，"
-            "并让回答中独立成行出现「无法完成：<原因>」，然后停止这条任务——"
+            "（最多 3 次；换说法可以，但不要重复同一说法）。已挂载的工具直接调用，"
+            "不要反复申请已存在的工具。\n"
+            "3. 工具返回 `error_code` 为 `desktop_offline` / `desktop_unauthorized` / "
+            "`desktop_outdated` / `desktop_unreachable` 时，表示桌面端能力不可用。"
+            "**立即停止这条任务**：不要用终端、沙箱或静态抓取替代，直接告诉用户"
+            "「请启动桌面端并登录后重试」，或询问是否改用其他方案。\n"
+            "4. `os_terminal` / `execute_code` 只用于**纯代码/网络计算类**任务；"
+            "需要用户登录态、真实浏览器、本机文件或 GUI 的任务不适用。\n"
+            "5. **仍然做不到就不要硬做**：同一失败最多重试 2 次，然后如实说明缺什么能力、"
+            "卡在哪一步，并让回答中独立成行出现「无法完成：<原因>」，停止这条任务——"
             "禁止用近似工具假装完成，也禁止反复重试同一件事。"
         )
         return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
@@ -2197,11 +2211,20 @@ class AssistantAgentService(BaseService):
         # 同一轮执行内的「申请记忆」：同一句能力描述不再重复走选择器（省一次 LLM 调用），
         # 也让模型知道"这句已经问过了、拿到的是这些"，避免它换着说法反复试探。
         applied: dict[str, list[str]] = {}
+        request_state = {"count": 0}
 
         def _provide(query: str, reason: str, current_tools: list):
             description = (query or "").strip()
             if not description:
                 return "申请无效：请描述你需要的能力（例如「企业工商信息查询」）。", []
+            request_state["count"] += 1
+            if request_state["count"] > 3:
+                return (
+                    "本轮补充工具申请已达上限（3 次）。请立即使用已挂载工具完成任务；"
+                    "若仍缺能力，按工具纪律停止并如实上报「无法完成：<原因>」，"
+                    "不要继续申请、也不要反复重试同一件事。",
+                    [],
+                )
             if self.orchestrator_service is None:
                 return "当前环境不支持动态追加工具，请用现有工具尽力完成。", []
             previous = applied.get(description)
@@ -2209,9 +2232,8 @@ class AssistantAgentService(BaseService):
                 mounted = "、".join(previous) if previous else "（无新增）"
                 return (
                     f"这个能力你已经申请过（当时拿到：{mounted}）。"
-                    "已挂载的工具可直接调用；若仍不够，请换一种能力描述、"
-                    "或按「工具使用纪律」改用通用手段（os_terminal / execute_code），"
-                    "确实做不到就如实上报「无法完成：<原因>」。",
+                    "已挂载的工具可直接调用；若仍不够，请换一种能力描述，"
+                    "或按工具纪律停止并如实上报「无法完成：<原因>」。",
                     [],
                 )
             # 单次追加上限：取保守默认值（编排层无档位信息时的口径）
@@ -2228,10 +2250,9 @@ class AssistantAgentService(BaseService):
             if not (tool_subset or {}).get("selected_tools"):
                 applied[description] = []
                 return (
-                    "当前工具池没有匹配该能力的工具。按顺序处理："
-                    "① 换一个更通用的能力说法再申请一次；"
-                    "② 仍没有 → 用通用手段兜底（os_terminal 执行命令 / execute_code 跑脚本）；"
-                    "③ 都做不到 → 不要硬做，让回答里独立成行写「无法完成：<具体原因>」并停止这条任务。",
+                    "当前工具池没有匹配该能力的工具。若是网页登录/浏览器操作/本机文件/GUI，"
+                    "说明桌面端能力不可用，请按工具纪律停止并如实上报「无法完成：<具体原因>」，"
+                    "不要用终端/沙箱/静态抓取替代；其他纯代码/网络任务才考虑通用兜底。",
                     [],
                 )
             try:
@@ -2246,6 +2267,22 @@ class AssistantAgentService(BaseService):
             except Exception:
                 logger.warning("申请追加工具挂载失败", exc_info=True)
                 return "申请追加工具失败，请继续用现有工具尽力完成。", []
+            loaded = list(loaded or [])
+            loaded_names = [
+                str(getattr(tool, "name", "") or "") for tool in loaded
+            ]
+            logger.info(
+                "request_more_tools 挂载结果 message=%s loaded=%s",
+                message_id,
+                loaded_names,
+            )
+            if not loaded:
+                return (
+                    "申请到了候选能力，但没有加载出可调用工具（可能被治理/权限拦截，"
+                    "或对应 provider 未启用）。不要重复申请；请按工具纪律停止并"
+                    "如实上报「无法完成：<原因>」，或改用已挂载工具。",
+                    [],
+                )
             existing_names = {getattr(t, "name", "") for t in (current_tools or [])}
             added = [
                 tool for tool in loaded
@@ -2254,8 +2291,14 @@ class AssistantAgentService(BaseService):
             added_names = [getattr(tool, "name", "") for tool in added]
             applied[description] = added_names
             if not added:
+                mounted_names = "、".join(sorted(existing_names)[:30])
+                mounted_hint = f"当前已挂载：{mounted_names}。" if mounted_names else ""
                 return (
-                    "申请的候选工具均已挂载，无需重复申请；直接调用已挂载的同名工具即可。",
+                    "申请的候选工具均已挂载，无需重复申请。"
+                    f"{mounted_hint}请直接调用已挂载的工具（例如 browser_action / "
+                    "computer_action / os_terminal 中与任务匹配的那个）；"
+                    "若依赖桌面端的能力返回 desktop_* 错误，按工具纪律立即停止并告知用户"
+                    "启动桌面端，不要用终端/沙箱替代。",
                     [],
                 )
             # 带用途回传（模型据此判断工具是否真的够用；只有名字时它无从判断）
@@ -2658,6 +2701,41 @@ class AssistantAgentService(BaseService):
             return []
 
     @staticmethod
+    def _is_browser_interaction_request(query: str) -> bool:
+        """判断请求是否必须走真实浏览器（登录/表单/验证码/动态网页）。
+
+        命中后预挂载 browser_action，避免模型把「网页登录」误走
+        web_extract / os_terminal / execute_code 抓 HTML 的绕路。
+        """
+        text = str(query or "").strip().lower()
+        if not text:
+            return False
+        if re.search(r"https?://", text):
+            return True
+        # 裸域名也算网页意图；用负向环视排除邮箱里的域名（a@qq.com）
+        if re.search(
+            r"(?<![@\w.-])(?:[a-z0-9-]+\.)+(?:com|cn|ai|io|net|org|dev|app|co)\b",
+            text,
+        ):
+            return True
+        return any(
+            keyword in text
+            for keyword in (
+                "网页登录",
+                "登录网页",
+                "浏览器",
+                "打开网页",
+                "打开网站",
+                "网页操作",
+                "填写表单",
+                "填表",
+                "验证码",
+                "点击页面",
+                "网页截图",
+            )
+        )
+
+    @staticmethod
     def _is_os_automation_request(query: str) -> bool:
         """判断用户请求是否属于宿主机系统自动化任务。
 
@@ -2927,6 +3005,7 @@ class AssistantAgentService(BaseService):
 
         routing_decision = None
         os_automation_request = self._is_os_automation_request(req.query.data)
+        browser_request = self._is_browser_interaction_request(req.query.data)
         if os_automation_request:
             # 系统自动化任务固定走带工具的单 Agent，避免模型/指挥官不支持结构化输出时
             # 被降级成 direct_answer 而无法调用 os_file_task / os_recycle_bin。
@@ -3066,6 +3145,33 @@ class AssistantAgentService(BaseService):
             device_id=bound_device_id,
         )
 
+        # 浏览器意图：把 browser_action 预挂载，避免模型在 web_extract /
+        # os_terminal / execute_code 之间绕路（登录/表单/验证码只能走真实浏览器）。
+        if self._is_browser_interaction_request(req.query.data):
+            try:
+                browser_factory = (
+                    self.app_config_service.builtin_provider_manager.get_tool(
+                        "browser_automation", "browser_action"
+                    )
+                    if self.app_config_service is not None
+                    else None
+                )
+                if browser_factory is not None and not any(
+                    getattr(tool, "name", "") == "browser_action" for tool in prebound_tools
+                ):
+                    prebound_tools.append(
+                        browser_factory(
+                            requester=str(account.id),
+                            device_id=bound_device_id,
+                            session_id=str(conversation.id),
+                        )
+                    )
+                    logger.info(
+                        "浏览器意图：已预挂载 browser_action conversation=%s", conversation.id
+                    )
+            except Exception:
+                logger.warning("预挂载浏览器自动化工具失败", exc_info=True)
+
         # 6.0 工具池治理挂载：读取 orchestrator 决策的 tool_subset，与固有工具合并
         tools = self._mount_runtime_tools(
             prebound_tools=prebound_tools,
@@ -3074,12 +3180,40 @@ class AssistantAgentService(BaseService):
             message_id=str(message.id),
             tool_context=tool_context,
         )
+        # 工具数量上限是 20，selected_tools 先于 prebound 被截断；浏览器意图
+        # 必须保证 browser_action 在最终工具表里（否则模型只能嘴遁/绕路）。
+        if browser_request and not any(
+            getattr(tool, "name", "") == "browser_action" for tool in tools
+        ):
+            browser_tool = next(
+                (
+                    tool
+                    for tool in prebound_tools
+                    if getattr(tool, "name", "") == "browser_action"
+                ),
+                None,
+            )
+            if browser_tool is not None:
+                tools.append(browser_tool)
+                logger.warning(
+                    "browser_action 被工具数量上限截断，已强制补回 conversation=%s",
+                    conversation.id,
+                )
 
         # 7.构建辅助Agent专用智能体。根据路由决策的 execution_mode 选择执行路径：
         # 深度思考是否启用完全由入口指挥官决策（见上方 decide 调用）：指挥官判定
         # execution_mode=deep_thinking 时自动执行深度思考（用户无需手动开关，避免
         # 开了不关导致简单问题也烧钱）；用户请求里的 reasoning_effort 仅调试入口可显式指定，
         # 主对话链路由指挥官决定思考强度。
+        # 浏览器意图不允许降级成 direct_answer（否则模型没有工具只能嘴遁，实测会
+        # 编造“无法访问/受限”）。已有工具循环由 browser_action 承担。
+        if browser_request and isinstance(routing_decision, dict):
+            if str(routing_decision.get("execution_mode") or "") == "direct_answer":
+                routing_decision["execution_mode"] = "single_agent_with_tools"
+                routing_decision["needs_tools"] = True
+                routing_decision["reason"] = (
+                    f"{routing_decision.get('reason') or ''}；浏览器任务强制带工具执行"
+                ).strip("；")
         execution_mode = routing_decision.get("execution_mode") if routing_decision else None
 
         if routing_decision is not None:

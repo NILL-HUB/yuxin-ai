@@ -14,6 +14,32 @@ import {
 } from './chat-output'
 import { consumeWorkbenchDeclaration } from './workbench'
 
+/**
+ * 工具产物 → 图片标签。
+ *
+ * 历史缺陷：任何 tool observation 里的图片 URL 都会被当成「生成图片」，
+ * 导致 execute_code 返回的网页 HTML 里 og:image 被误挂成 AI 生成图。
+ * 只有真正产出图片的工具才扫描 observation：
+ * - computer_action：屏幕截图；
+ * - 图片生成/编辑工具：生成图片。
+ * 其他工具（浏览器抓取、沙箱代码、终端）不扫描，避免把网页素材当产物。
+ */
+const imageLabelForTool = (toolName: string): string => {
+  const name = String(toolName || '').split('__').pop()?.trim().toLowerCase() || ''
+  if (!name) return ''
+  if (name === 'computer_action') return '屏幕截图'
+  if (
+    name.includes('text_to_image')
+    || name.includes('image_edit')
+    || name.includes('gpt_image')
+    || name.includes('kolors')
+    || (name.includes('image') && (name.includes('generate') || name.includes('generation')))
+  ) {
+    return '生成图片'
+  }
+  return ''
+}
+
 type StreamEventData = {
   id?: string
   message_id?: string
@@ -554,10 +580,15 @@ export const applyChatStreamEvent = (
     const observation = String(data.observation ?? '')
     const existingUrls = mergeChatArtifacts([], message.artifacts)
       .map(artifact => String(artifact.url || '').trim())
-    const inlineImageUrls = extractInlineImageUrls(observation, existingUrls)
+    const inlineImageLabel = imageLabelForTool(String(data.tool || ''))
+    const inlineImageUrls = inlineImageLabel
+      ? extractInlineImageUrls(observation, existingUrls)
+      : []
     if (inlineImageUrls.length > 0) {
       const extractedArtifacts = inlineImageUrls.map((url, index) => ({
-        name: inlineImageUrls.length === 1 ? '生成图片' : `生成图片 ${index + 1}`,
+        name: inlineImageUrls.length === 1
+          ? inlineImageLabel
+          : `${inlineImageLabel} ${index + 1}`,
         url,
       }))
       message.artifacts = mergeChatArtifacts(message.artifacts, extractedArtifacts)

@@ -366,6 +366,53 @@ describe('chat-stream', () => {
     ])
   })
 
+  it('does not treat page images from code execution as generated artifacts', () => {
+    const message = createMessage()
+
+    applyChatStreamEvent(
+      message,
+      {
+        event: QueueEvent.agentAction,
+        data: {
+          id: 'tool-action-page',
+          event: QueueEvent.agentAction,
+          observation:
+            '{"ok":true,"output":"<meta property=\\"og:image\\" content=\\"https://commandcode.ai/cover.jpg\\">"}',
+          tool: 'execute_code',
+        },
+      },
+      createState(),
+    )
+
+    expect(message.artifacts).toEqual([])
+    expect(message.answer_parts).toEqual([])
+  })
+
+  it('labels computer screenshots as screenshots instead of generated images', () => {
+    const message = createMessage()
+
+    applyChatStreamEvent(
+      message,
+      {
+        event: QueueEvent.agentAction,
+        data: {
+          id: 'tool-action-screen',
+          event: QueueEvent.agentAction,
+          observation: '![screenshot](https://example.com/screen.png)',
+          tool: 'computer_action',
+        },
+      },
+      createState(),
+    )
+
+    expect(message.artifacts).toEqual([
+      {
+        name: '屏幕截图',
+        url: 'https://example.com/screen.png',
+      },
+    ])
+  })
+
   it('extracts image parts from streamed answer text when only a URL is returned', () => {
     const message = createMessage()
 

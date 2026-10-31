@@ -8,7 +8,10 @@ from internal.context import current_app, has_app_context
 from injector import inject
 
 from internal.core.agent.agents import FunctionCallAgent, ReACTAgent
-from internal.core.agent.entities.agent_entity import AgentConfig
+from internal.core.agent.entities.agent_entity import (
+    AgentConfig,
+    resolve_agent_max_iterations,
+)
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.context import ContextOrchestrator
 from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
@@ -245,6 +248,7 @@ class OpenAPIService(BaseService):
             agent_config=AgentConfig(
                 user_id=account.id,
                 invoke_from=InvokeFrom.SERVICE_API.value,
+                max_iteration_count=resolve_agent_max_iterations(),
                 preset_prompt=preset_prompt,
                 enable_long_term_memory=(app_config.get("long_term_memory") or {}).get("enable", False),
                 language_model_service=self.language_model_service,

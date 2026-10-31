@@ -23,6 +23,28 @@ def test_browser_action_returns_disabled_error_when_not_configured(monkeypatch):
     assert "默认关闭" in result["error"]
 
 
+def test_browser_action_marks_desktop_offline_as_hard_stop(monkeypatch):
+    """桌面端离线时必须硬停止，禁止模型改用终端/沙箱抓 HTML 冒充登录。"""
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": False,
+            "error": "桌面端未连接",
+            "error_code": "desktop_offline",
+        },
+    )
+
+    result = json.loads(
+        BrowserActionTool()._run(action="navigate", url="https://example.com")
+    )
+
+    assert result["hard_stop"] is True
+    assert "os_terminal" in result["fallback_forbidden"]
+    assert "execute_code" in result["fallback_forbidden"]
+    assert "不要用终端" in result["error"]
+
+
 def test_browser_action_calls_worker(monkeypatch):
     captured = {}
 

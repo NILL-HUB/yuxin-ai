@@ -12,7 +12,10 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
 
 from internal.core.agent.agents import FunctionCallAgent, ReACTAgent, DeepThinkingAgent
-from internal.core.agent.entities.agent_entity import AgentConfig
+from internal.core.agent.entities.agent_entity import (
+    AgentConfig,
+    resolve_agent_max_iterations,
+)
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.usage_utils import summarize_agent_thoughts
 from internal.core.language_model import LanguageModelManager
@@ -844,6 +847,7 @@ class AppRuntimeService(BaseService):
             agent_config=AgentConfig(
                 user_id=account.id,
                 invoke_from=invoke_from,
+                max_iteration_count=resolve_agent_max_iterations(),
                 preset_prompt=preset_prompt,
                 enable_long_term_memory=(draft_app_config.get("long_term_memory") or {}).get("enable", False),
                 reasoning_effort=reasoning_effort,
