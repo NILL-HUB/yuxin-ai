@@ -35,7 +35,14 @@ const SettingModal = defineAsyncComponent(
 // 1.定义页面所需数据
 const settingModalVisible = ref(false)
 const settingModalInitialTab = ref<
-  'profile' | 'security' | 'bindings' | 'devices' | 'language' | 'appearance' | 'privacy'
+  | 'profile'
+  | 'security'
+  | 'bindings'
+  | 'devices'
+  | 'myDevices'
+  | 'language'
+  | 'appearance'
+  | 'privacy'
 >('profile')
 const sidebarCollapsed = ref(false)
 const popoverVisible = ref(false)
@@ -243,6 +250,7 @@ const openSettingsFromRoute = () => {
     tab === 'security' ||
     tab === 'bindings' ||
     tab === 'devices' ||
+    tab === 'myDevices' ||
     tab === 'language' ||
     tab === 'appearance' ||
     tab === 'privacy'

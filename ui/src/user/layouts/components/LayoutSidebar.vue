@@ -101,13 +101,6 @@ const navSections = computed<SidebarNavSection[]>(() => [
         active: route.path.startsWith('/recycle-bin'),
       },
       {
-        key: 'devices',
-        label: t('layout.sidebar.devices'),
-        to: '/devices',
-        icon: 'icon-computer',
-        active: route.path.startsWith('/devices'),
-      },
-      {
         key: 'approvals',
         label: t('layout.sidebar.approvals'),
         to: '/approvals',

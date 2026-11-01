@@ -17,7 +17,6 @@ export default  {
       myApps: 'My Apps',
       fileCenter: 'File Center',
       recycleBin: 'Recycle Bin',
-      devices: 'My Devices',
       approvals: 'Approvals',
       store: 'App Store',
       schedules: 'Scheduled Tasks',

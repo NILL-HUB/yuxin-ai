@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useAccountStore } from '@/shared/stores/account'
@@ -32,6 +33,8 @@ import { buildSessionMetaItems } from '@/user/layouts/components/setting-session
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/shared/i18n'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
+import DeviceListPanel from '@/user/components/DeviceListPanel.vue'
+import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 import {
   changePrivacyPin,
@@ -48,6 +51,7 @@ type SettingsTabKey =
   | 'security'
   | 'bindings'
   | 'devices'
+  | 'myDevices'
   | 'language'
   | 'appearance'
   | 'privacy'
@@ -72,6 +76,14 @@ const props = withDefaults(
 const emits = defineEmits<{
   (event: 'update:visible', value: boolean): void
 }>()
+
+const router = useRouter()
+
+/** 从「我的设备」选择设备：先写路由再关闭设置，避免关闭时的 query 清理覆盖 device_id。 */
+const handleUseDeviceFromSettings = async (device: DesktopDeviceItem) => {
+  await router.push({ path: '/home', query: { device_id: device.device_id } })
+  emits('update:visible', false)
+}
 
 const { t, locale } = useI18n()
 const accountStore = useAccountStore()
@@ -253,6 +265,7 @@ const normalizeTab = (tab?: string): SettingsTabKey => {
     tab === 'security' ||
     tab === 'bindings' ||
     tab === 'devices' ||
+    tab === 'myDevices' ||
     tab === 'language' ||
     tab === 'appearance' ||
     tab === 'privacy'
@@ -915,6 +928,18 @@ onBeforeUnmount(() => {
             type="button"
             :class="[
               'text-left rounded-lg px-4 h-10 transition-colors whitespace-nowrap shrink-0',
+              selectedTab === 'myDevices'
+                ? 'bg-brand-soft text-brand-text'
+                : 'text-text-2 hover:bg-surface-2',
+            ]"
+            @click="selectedTab = 'myDevices'"
+          >
+            {{ $t('settings.tabs.myDevices') }}
+          </button>
+          <button
+            type="button"
+            :class="[
+              'text-left rounded-lg px-4 h-10 transition-colors whitespace-nowrap shrink-0',
               selectedTab === 'language'
                 ? 'bg-brand-soft text-brand-text'
                 : 'text-text-2 hover:bg-surface-2',
@@ -1561,6 +1586,12 @@ onBeforeUnmount(() => {
               </div>
             </button>
           </div>
+        </template>
+
+        <template v-else-if="selectedTab === 'myDevices'">
+          <div class="text-xl font-bold text-text mb-2">{{ $t('devices.title') }}</div>
+          <div class="text-sm text-muted mb-6">{{ $t('devices.subtitle') }}</div>
+          <DeviceListPanel @use-device="handleUseDeviceFromSettings" />
         </template>
 
         <template v-else>

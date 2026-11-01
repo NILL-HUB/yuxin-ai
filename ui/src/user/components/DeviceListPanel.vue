@@ -1,17 +1,16 @@
 <template>
-  <AppPageScroll max-width="4xl" padding="md" gap="md">
-    <header class="flex items-start justify-between gap-4">
-      <div>
-        <h1 class="text-lg font-semibold text-primary">{{ t('devices.title') }}</h1>
-        <p class="mt-1 text-sm text-muted">{{ t('devices.subtitle') }}</p>
-      </div>
+  <div class="device-list-panel flex flex-col gap-3">
+    <div class="flex justify-end">
       <a-button size="small" :loading="loading" @click="load">
         {{ t('devices.refresh') }}
       </a-button>
-    </header>
+    </div>
 
     <a-spin :loading="loading" class="w-full">
-      <div v-if="!devices.length" class="rounded-lg border border-dashed border-[var(--color-border)] p-8 text-center">
+      <div
+        v-if="!devices.length"
+        class="rounded-lg border border-dashed border-[var(--color-border)] p-8 text-center"
+      >
         <p class="text-sm font-medium text-primary">{{ t('devices.empty') }}</p>
         <p class="mt-1 text-xs text-muted">{{ t('devices.emptyHint') }}</p>
       </div>
@@ -32,7 +31,12 @@
                 :placeholder="t('devices.renamePlaceholder')"
                 @press-enter="submitRename(device)"
               />
-              <a-button size="mini" type="primary" :loading="actionLoading" @click="submitRename(device)">
+              <a-button
+                size="mini"
+                type="primary"
+                :loading="actionLoading"
+                @click="submitRename(device)"
+              >
                 {{ t('devices.renameSave') }}
               </a-button>
               <a-button size="mini" @click="cancelRename">{{ t('devices.renameCancel') }}</a-button>
@@ -64,7 +68,11 @@
             >
               {{ t('devices.use') }}
             </a-button>
-            <a-button size="small" :disabled="device.status === 'revoked'" @click="startRename(device)">
+            <a-button
+              size="small"
+              :disabled="device.status === 'revoked'"
+              @click="startRename(device)"
+            >
               {{ t('devices.rename') }}
             </a-button>
             <a-button
@@ -84,12 +92,11 @@
         </article>
       </div>
     </a-spin>
-  </AppPageScroll>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import {
@@ -98,10 +105,11 @@ import {
   updateDesktopDevice,
   type DesktopDeviceItem,
 } from '@/shared/services/desktop-device'
-import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const { t } = useI18n()
-const router = useRouter()
+const emit = defineEmits<{
+  (event: 'use-device', device: DesktopDeviceItem): void
+}>()
 
 const devices = ref<DesktopDeviceItem[]>([])
 const loading = ref(false)
@@ -133,10 +141,10 @@ const statusColor = (status: string) => {
   return 'orange'
 }
 
-// 选择设备后进入对话：device_id 经 URL 查询参数下传，HomeView 在发送时
-// 透传给 /assistant-agent/chat，由服务端写入会话绑定（会话内本机操作随该设备执行）。
+// 选择设备后由宿主关闭设置并进入对话；device_id 经 URL 下传，HomeView 发送时
+// 透传给 /assistant-agent/chat，由服务端写入会话绑定。
 const useDevice = (device: DesktopDeviceItem) => {
-  router.push({ path: '/home', query: { device_id: device.device_id } })
+  emit('use-device', device)
 }
 
 const startRename = (device: DesktopDeviceItem) => {

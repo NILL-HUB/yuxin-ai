@@ -108,7 +108,7 @@ Electron 主进程（desktop/main.js，唯一入口）
 - **会话级设备绑定**：`conversation.desktop_device_id`（迁移 `b7c8d9e0f1a2`）记录该会话的执行设备；`POST /assistant-agent/chat` 的 `device_id` 语义：**缺省/None=不改动、空串=解绑、非空=绑定**（绑定校验归属；离线可绑、已解绑拒绝）。绑定值在 `assistant_agent_service._build_assistant_runtime_tools` 的**唯一注入点**透传给走设备 bridge 的工具（os_file_task / os_snapshot / os_terminal / os_recycle_bin / computer_action / browser_action）。
 - **按设备解析 bridge**：`resolve_desktop_bridge(account_id, device_id=...)` 指定设备时只解析该设备（归属 + 心跳租约，与 `resolve_bridge` 同口径），**不命中不回退静态配置**（避免静默换机执行），并以 `resolve_unavailable_message` 返回「指定的设备不可用」统一文案。
 - **设备定向推送**：Socket.IO 房间 `device:<device_id>`（`subscribe_device_notification`，订阅前校验归属）；设备注册「非在线→在线」跃迁与吊销广播 `device_status_changed`（心跳不广播，避免 60s 噪音）。
-- **前端**：`/devices` 设备列表页（在线态/重命名/设默认/解绑/使用此设备）；「使用此设备」→ `/home?device_id=…` → 发送时随 `/assistant-agent/chat` 透传。
+- **前端**：设备管理已收纳到「设置中心 → 我的设备」（`DeviceListPanel`，在线态/重命名/设默认/解绑/使用此设备）；侧边栏不再单独占「我的设备」入口，旧 `/devices` 路由兼容跳转到 `?settings=account&tab=myDevices`。「使用此设备」→ `/home?device_id=…` → 发送时随 `/assistant-agent/chat` 透传。
 - **手机壳构建链**：`mobile/` 补齐 `typescript` 依赖（`capacitor.config.ts` 需要），`cap sync` 可通过；APK/模拟器验证走 CI（`.github/workflows/mobile-build.yml`）。
 
 ### 1e. 设备网关：云端 → 设备常驻下行通道（P1，2026-10-04 落地）

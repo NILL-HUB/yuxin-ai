@@ -51,7 +51,8 @@ const router = createRouter({
         {
           path: 'devices',
           name: 'user-devices',
-          component: () => import('@/user/views/space/devices/ListView.vue'),
+          // 设备管理已收纳进「设置 → 我的设备」；保留旧路径做兼容跳转。
+          redirect: { path: '/home', query: { settings: 'account', tab: 'myDevices' } },
           meta: { requiresAuth: true },
         },
         {
@@ -149,7 +150,7 @@ const router = createRouter({
         { path: 'space/files', redirect: '/files' },
         { path: 'user/approvals', redirect: '/approvals' },
         { path: 'user/schedules', redirect: '/schedules' },
-        { path: 'user/devices', redirect: '/devices' },
+        { path: 'user/devices', redirect: { path: '/home', query: { settings: 'account', tab: 'myDevices' } } },
         { path: 'user/memory-graph', redirect: '/memory' },
       ],
     },

@@ -7,6 +7,7 @@ export default  {
       privacy: 'Privacy & Security',
       bindings: 'Linked Accounts',
       devices: 'Devices',
+      myDevices: 'My Devices',
       language: 'Language',
     },
     privacy: {

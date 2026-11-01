@@ -7,6 +7,7 @@ export default  {
       privacy: '隐私与安全',
       bindings: '账号绑定',
       devices: '登录设备',
+      myDevices: '我的设备',
       language: '语言设置',
     },
     privacy: {
