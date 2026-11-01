@@ -1043,7 +1043,11 @@ const handleStop = async () => {
 const handleResumeFailedRun = async () => {
   if (assistantAgentChatLoading.value) return
   runFailureHint.value = ''
-  query.value = t('home.execution.resumePrompt')
+  const originalQuery = (lastUserMessage.value?.query || '').trim()
+  // 必须把原始任务带上：指挥官按 query 做意图/路由，「只写继续」会被判成需澄清。
+  query.value = originalQuery
+    ? t('home.execution.resumePrompt', { query: originalQuery })
+    : t('home.execution.resumePromptFallback')
   await handleSubmit()
 }
 

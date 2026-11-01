@@ -111,6 +111,8 @@ kind ∈ transient | rate_limit | overloaded | timeout | auth | invalid | contex
   `error_code` 推给前端，`RunFailureBanner` 提供「继续执行」。续跑以**会话上下文**为基础
   （历史中已有已完成步骤与工具结果），与服务端提示词一起避免重复已完成步骤；
   与普通提交共享停止/计费/落库语义，不维护第二条流式管线。
+  **实测约束**：继续提示必须携带原始任务（`继续上次未完成的任务：<原始 query>`）；
+  裸「继续」会被指挥官判为需澄清（实测返回「没有上文」）。
 - **P2（未实现）**：`resume_token` = `checkpoint_thread_id` + 最后失败工具 id，
   用 LangGraph checkpoint 从图中间态恢复（现有 `BaseAgent.resume_agent` 已实现但**未接线**，
   属于断链，需在 P2 单独接路由与预授权）。
