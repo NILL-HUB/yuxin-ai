@@ -94,7 +94,8 @@ Electron 主进程（desktop/main.js，唯一入口）
 - **设备心跳（2026-09-30）**：注册成功后 `main.js` 启动 `setInterval`，每 60s（`DEVICE_HEARTBEAT_INTERVAL_MS`）复用 `registerDevice` 上报一次以刷新服务端 `last_seen_at`；登出（`desktop:clear-credential`）与退出（`before-quit`）时停止。心跳是「设备在线」的唯一凭据——没有心跳，服务端无法区分设备是在线还是已关机。
 - UI：`desktop-credential-sync.ts` 在 `setCredential` 成功后调用 `registerDevice()`（可选桥方法）。
 - 服务端：`desktop_device` 表 + `DesktopDeviceService`（幂等 UPSERT / 按账号解析默认在线设备 / list / revoke）+ `resolve_desktop_bridge(account_id, purpose)`；工具层（os_* / computer_action / 渲染 / 浏览器自动化）统一经该解析器取 bridge，静态配置回退。详见 [08-os-automation.md](./08-os-automation.md) 与 [product-vision.md §4.1](../product-vision.md)。
-- **设备租约（2026-09-30）**：`resolve_bridge` 在 `status = online` 之外，还要求 `last_seen_at` 落在 `DEVICE_ONLINE_TTL_SECONDS`（180s）内；`list_devices` 返回的 `status` 为**读时计算**（`_effective_status`，心跳超期显示 `offline`，不写库）。修复「`status` 由注册直接置位、无心跳维持」导致设备关机后仍被判在线、任务被派给死设备的主链路缺陷。约束：TTL 必须显著大于客户端心跳间隔（当前取 3 倍），改动需两端同步核对。
+- **设备租约（2026-09-30）**：`resolve_bridge` 在 `status = online` 之外，还要求 `last_seen_at` 落在 `DEVICE_ONLINE_TTL_SECONDS`（**300s**）内；`list_devices` 返回的 `status` 为**读时计算**（`_effective_status`，心跳超期显示 `offline`，不写库）。修复「`status` 由注册直接置位、无心跳维持」导致设备关机后仍被判在线、任务被派给死设备的主链路缺陷。约束：TTL 必须显著大于客户端心跳间隔（心跳 60s，当前取 5 倍），改动需两端同步核对。
+
 - **兼容性**：旧版客户端（无心跳）在服务端升级后，注册满 TTL 即被判离线，本机操作将回退静态配置或返回明确错误；服务端与客户端需同批升级。
 - `browser_action` 已接入 `resolve_desktop_bridge`（按账号动态解析在线设备）并已在
   `assistant_agent_service` 挂载（`requester=account_id`），不再依赖静态 env 才能可用；
