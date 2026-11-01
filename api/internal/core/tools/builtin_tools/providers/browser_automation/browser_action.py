@@ -93,6 +93,96 @@ def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
 
 
+# 单个 Agent 轮次内的浏览器动作预算：超过后强制停止，避免模型在验证码/登录页
+# 反复填表提交把迭代和 token 预算烧光（2026-11-01 实测：Cloudflare Turnstile
+# 反复重置表单，模型连续重试十几轮、累计 541 条 thought）。
+MAX_ACTIONS_PER_RUN = 20
+
+# 只有强信号才判定 Captcha，避免把普通页面里提到 captcha 的文案误判。
+_CAPTCHA_STRONG_MARKERS = (
+    "captcha verification failed",
+    "cf-chl",
+    "verify you are human",
+    "人机验证",
+)
+_CAPTCHA_SOFT_MARKERS = ("turnstile", "challenges.cloudflare.com")
+# 不能把 "challenge" 当作失败标记：软信号 "challenges.cloudflare.com" 自身就含该词，
+# 会让「正常加载 Turnstile 组件」的页面被误判成拦截。
+_CAPTCHA_FAILURE_MARKERS = (
+    "failed",
+    "content security policy",
+    "csp",
+    "refused",
+    "err_connection",
+    "data:,",
+    "reset",
+)
+
+
+def _detect_captcha_signal(result: dict[str, Any]) -> bool:
+    """从工具结果/控制台/页面文本识别 Cloudflare Turnstile 等验证拦截。"""
+    chunks: list[str] = []
+    console = result.get("console")
+    if isinstance(console, list):
+        for item in console:
+            if isinstance(item, dict):
+                chunks.append(str(item.get("text") or ""))
+            else:
+                chunks.append(str(item))
+    error = str(result.get("error") or "")
+    if error:
+        chunks.append(error)
+    for key in ("text", "elements", "body_text"):
+        value = result.get(key)
+        if value:
+            try:
+                chunks.append(json.dumps(value, ensure_ascii=False))
+            except Exception:
+                chunks.append(str(value))
+    haystack = "\n".join(chunks).lower()
+    if any(marker in haystack for marker in _CAPTCHA_STRONG_MARKERS):
+        return True
+    # 单纯加载 Turnstile 资源不算拦截；必须同时出现失败/CSP/重置等证据。
+    return any(marker in haystack for marker in _CAPTCHA_SOFT_MARKERS) and any(
+        marker in haystack for marker in _CAPTCHA_FAILURE_MARKERS
+    )
+
+
+def _captcha_blocked_result(
+    *, session_key: str, url: str, original: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "action": str(original.get("action") or ""),
+        "session_id": session_key,
+        "url": url or str(original.get("url") or ""),
+        "title": str(original.get("title") or ""),
+        "error_code": "captcha_blocked",
+        "error": (
+            "站点触发了 Cloudflare Turnstile / 人机验证，当前云端受控浏览器无法完成验证"
+            "（Turnstile 脚本被 CSP/网络限制拦截，表单提交会被静默重置）。\n"
+            "【停止】不要重复填写/提交同一个登录表单。请选择桌面设备或在本机 Chrome "
+            "完成登录后重试，或向用户索取 Cookie / API Key / 已登录页面截图。"
+        ),
+        "hard_stop": True,
+        "fallback_forbidden": ["os_terminal", "execute_code", "web_extract"],
+    }
+
+
+def _action_budget_result(*, session_key: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "session_id": session_key,
+        "error_code": "browser_action_budget_exceeded",
+        "error": (
+            f"本轮浏览器操作已达上限（{MAX_ACTIONS_PER_RUN} 次），可能卡在登录/验证码或重复动作循环。"
+            "【停止】请检查页面状态；需要登录时请改用桌面设备/本机 Chrome，或向用户索取 Cookie / API Key。"
+        ),
+        "hard_stop": True,
+        "fallback_forbidden": ["os_terminal", "execute_code", "web_extract"],
+    }
+
+
 def _call_worker(payload: dict[str, Any], *, timeout: int | None = None) -> dict[str, Any]:
     # urllib 超时 = 页面动作超时(ms) + 30s 缓冲，避免动作未完成即被客户端掐断
     effective_timeout = timeout or ((int(payload.get("timeout") or 30000) // 1000) + 30)
@@ -125,6 +215,8 @@ class BrowserActionTool(BaseTool):
     requester: str = ""
     device_id: str = ""
     session_id: str = ""
+    # 本工具实例在本轮内的动作计数（防验证码/登录页死循环）
+    action_count: int = 0
     # 执行器在调用前绑定（见 function_call_agent._bind_tool_cancel_token）
     cancel_token: Any = None
 
@@ -161,6 +253,17 @@ class BrowserActionTool(BaseTool):
                     "error_code": "cancelled",
                 },
                 ensure_ascii=False,
+            )
+
+        self.action_count += 1
+        if self.action_count > MAX_ACTIONS_PER_RUN:
+            logger.warning(
+                "浏览器动作超预算，强制停止 session=%s count=%s",
+                session_key,
+                self.action_count,
+            )
+            return json.dumps(
+                _action_budget_result(session_key=session_key), ensure_ascii=False
             )
 
         payload = {
@@ -213,6 +316,17 @@ class BrowserActionTool(BaseTool):
         if not isinstance(result, dict):
             result = {"ok": False, "error": str(result), "session_id": session_key}
         result = annotate_desktop_unavailable(result)
+        if not result.get("cancelled") and _detect_captcha_signal(result):
+            logger.warning(
+                "浏览器命中验证码/人机验证，强制停止 session=%s url=%s",
+                session_key,
+                payload.get("url"),
+            )
+            result = _captcha_blocked_result(
+                session_key=session_key,
+                url=str(result.get("url") or payload.get("url") or ""),
+                original=result,
+            )
         result.setdefault("session_id", session_key)
         # 截图只走工作台后端接口，不回灌模型上下文/工具消息（base64 会撑爆上下文，
         # 且页面可能含登录态/隐私内容）。模型需要页面事实时用 snapshot 的 text/elements。

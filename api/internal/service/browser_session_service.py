@@ -47,6 +47,31 @@ class BrowserSessionService(BaseService):
             raise NotFoundException("浏览器会话不存在或无权访问")
         return conversation
 
+    def _call_worker_for_conversation(
+        self,
+        conversation: Conversation,
+        payload: dict[str, Any],
+        *,
+        timeout: int = 20,
+    ) -> dict[str, Any]:
+        """按会话执行目标调用 worker：云端会话不得隐式解析到某台设备。
+
+        工作台直调不在 Agent 工具循环里，默认没有 execution_target_context；
+        若不显式注入，``resolve_desktop_bridge`` 会走 legacy「默认设备」回退，
+        把云端会话的手动操作发到用户某台电脑上。这里以会话为唯一事实源注入目标。
+        """
+        from internal.core.agent.execution_target_context import (
+            reset_execution_target,
+            set_execution_target,
+        )
+        from internal.entity.execution_target_entity import ExecutionTarget
+
+        token = set_execution_target(ExecutionTarget.from_conversation(conversation))
+        try:
+            return self._call_worker(payload, timeout=timeout)
+        finally:
+            reset_execution_target(token)
+
     def read_snapshot(
         self, *, account_id, session_id: str, device_id: str = ""
     ) -> dict[str, Any]:
@@ -58,7 +83,7 @@ class BrowserSessionService(BaseService):
             "device_id": str(device_id or conversation.desktop_device_id or ""),
             "timeout": 15000,
         }
-        result = self._call_worker(payload)
+        result = self._call_worker_for_conversation(conversation, payload)
         if not result.get("ok"):
             return {
                 "ok": False,
@@ -76,6 +101,91 @@ class BrowserSessionService(BaseService):
             "height": int(result.get("height") or 800),
         }
 
+    def execute_action(
+        self,
+        *,
+        account_id,
+        session_id: str,
+        device_id: str = "",
+        action: str,
+        url: str = "",
+        selector: str = "",
+        text: str = "",
+        wait_ms: int = 0,
+    ) -> dict[str, Any]:
+        """工作台手动操作（导航/后退/刷新/点击/输入/按键/滚动）。
+
+        与 Agent 的 browser_action 共用同一个 worker 会话；只允许会话所有者操作，
+        不新建第二套浏览器执行链。手动操作不经过 Agent 审批（用户本人在操作自己的
+        浏览器），但仍受会话归属校验。
+        """
+        conversation = self._assert_owned(account_id, session_id)
+        normalized_action = str(action or "").strip().lower()
+        allowed = {
+            "navigate",
+            "back",
+            "click",
+            "type",
+            "press",
+            "scroll",
+            "wait",
+        }
+        if normalized_action == "reload":
+            snapshot = self.read_snapshot(
+                account_id=account_id,
+                session_id=session_id,
+                device_id=device_id,
+            )
+            url = str(snapshot.get("url") or "").strip()
+            normalized_action = "navigate"
+            if not url:
+                return {
+                    "ok": False,
+                    "session_id": str(session_id),
+                    "error": "当前浏览器还没有可刷新的页面",
+                }
+        if normalized_action not in allowed:
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": f"不支持的手动操作：{normalized_action or '(empty)'}",
+            }
+        if normalized_action == "navigate":
+            if not url.lower().startswith(("http://", "https://")):
+                return {
+                    "ok": False,
+                    "session_id": str(session_id),
+                    "error": "只支持 http/https 网址",
+                }
+        if normalized_action in {"click", "type", "scroll"} and not selector:
+            return {
+                "ok": False,
+                "session_id": str(session_id),
+                "error": "该操作需要页面元素 selector",
+            }
+
+        payload = {
+            "action": normalized_action,
+            "session_id": str(session_id),
+            "requester": str(account_id),
+            "device_id": str(device_id or conversation.desktop_device_id or ""),
+            "url": str(url or ""),
+            "selector": str(selector or ""),
+            "text": str(text or ""),
+            "wait_ms": max(0, int(wait_ms or 0)),
+            "timeout": 30000,
+        }
+        result = self._call_worker_for_conversation(conversation, payload, timeout=60)
+        # 截图类返回也可能带 base64；这里只返回操作结果，下一轮 read_snapshot 取画面。
+        if isinstance(result, dict):
+            result.pop("image_base64", None)
+            result.pop("image_data_url", None)
+        return (
+            result
+            if isinstance(result, dict)
+            else {"ok": False, "session_id": str(session_id), "error": str(result)}
+        )
+
     def close_session(
         self, *, account_id, session_id: str, device_id: str = ""
     ) -> dict[str, Any]:
@@ -87,7 +197,7 @@ class BrowserSessionService(BaseService):
             "device_id": str(device_id or conversation.desktop_device_id or ""),
             "timeout": 10000,
         }
-        result = self._call_worker(payload)
+        result = self._call_worker_for_conversation(conversation, payload)
         return {
             "ok": bool(result.get("ok")),
             "session_id": str(session_id),
@@ -95,7 +205,9 @@ class BrowserSessionService(BaseService):
         }
 
     @staticmethod
-    def _call_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    def _call_worker(
+        payload: dict[str, Any], *, timeout: int = 20
+    ) -> dict[str, Any]:
         from internal.core.tools.builtin_tools.providers.worker_client import (
             call_host_worker,
         )
@@ -110,5 +222,5 @@ class BrowserSessionService(BaseService):
                 "未找到可用的浏览器自动化连接（当前账号未注册在线设备），"
                 "且 BROWSER_AUTOMATION_URL/TOKEN 未配置，浏览器自动化默认关闭"
             ),
-            timeout=20,
+            timeout=timeout,
         )

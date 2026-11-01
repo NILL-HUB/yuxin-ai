@@ -220,3 +220,86 @@ def test_browser_action_strips_screenshot_payload_from_model_context(monkeypatch
     assert "image_data_url" not in result
     assert result["image_available"] is True
     assert result["workbench"]["type"] == "browser_session"
+
+
+def test_browser_action_hard_stops_on_cloudflare_captcha(monkeypatch):
+    """登录页被 Turnstile/Captcha 拦截：第一次就硬停止，禁止模型反复填表提交。"""
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": False,
+            "session_id": "conv-1",
+            "url": "https://example.com/login",
+            "title": "Login",
+            "error": "Captcha verification failed",
+            "console": [
+                {
+                    "type": "error",
+                    "text": (
+                        "Refused to connect to 'data:,' because it violates the CSP; "
+                        "https://challenges.cloudflare.com/turnstile blocked"
+                    ),
+                }
+            ],
+        },
+    )
+
+    result = json.loads(
+        BrowserActionTool(session_id="conv-1")._run(
+            action="click", selector="#login"
+        )
+    )
+
+    assert result["ok"] is False
+    assert result["error_code"] == "captcha_blocked"
+    assert result["hard_stop"] is True
+    assert "不要重复填写" in result["error"]
+    assert "桌面设备" in result["error"]
+
+
+def test_browser_action_does_not_misread_loaded_turnstile_widget(monkeypatch):
+    """页面只是正常加载 Turnstile 组件（无失败/CSP 证据）时不得硬停止。"""
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": True,
+            "session_id": "conv-1",
+            "url": "https://example.com/login",
+            "title": "Login",
+            "console": [
+                {
+                    "type": "info",
+                    "text": "loaded script https://challenges.cloudflare.com/turnstile/v0/api.js",
+                }
+            ],
+        },
+    )
+
+    result = json.loads(
+        BrowserActionTool(session_id="conv-1")._run(action="snapshot")
+    )
+
+    assert result["ok"] is True
+    assert "error_code" not in result
+
+
+def test_browser_action_budget_stops_runaway_loop(monkeypatch):
+    """连续 20 次动作后强制停止，避免登录/验证码页面无限重试。"""
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload: {"ok": True, "session_id": "conv-1", "title": "Login"},
+    )
+    tool = BrowserActionTool(session_id="conv-1")
+
+    results = [
+        json.loads(tool._run(action="snapshot"))
+        for _ in range(browser_action_module.MAX_ACTIONS_PER_RUN + 1)
+    ]
+
+    assert results[-2]["ok"] is True
+    assert results[-1]["ok"] is False
+    assert results[-1]["error_code"] == "browser_action_budget_exceeded"
+    assert results[-1]["hard_stop"] is True

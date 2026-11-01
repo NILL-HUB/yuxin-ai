@@ -42,8 +42,9 @@ def test_read_snapshot_returns_image_for_owned_conversation(monkeypatch):
     session_id = str(uuid4())
     captured = {}
 
-    def fake_call_worker(payload):
+    def fake_call_worker(payload, *, timeout=20):
         captured.update(payload)
+        captured["timeout"] = timeout
         return {
             "ok": True,
             "url": "https://example.com/login",
@@ -78,7 +79,7 @@ def test_read_snapshot_passes_through_no_session(monkeypatch):
     monkeypatch.setattr(
         service,
         "_call_worker",
-        lambda payload: {
+        lambda payload, *, timeout=20: {
             "ok": False,
             "error": "浏览器会话不存在或已结束",
             "error_code": "no_session",
@@ -98,7 +99,7 @@ def test_close_session_sends_close_action(monkeypatch):
     session_id = str(uuid4())
     captured = {}
 
-    def fake_call_worker(payload):
+    def fake_call_worker(payload, *, timeout=20):
         captured.update(payload)
         return {"ok": True}
 
@@ -110,3 +111,74 @@ def test_close_session_sends_close_action(monkeypatch):
     assert captured["action"] == "close"
     assert captured["session_id"] == session_id
     assert captured["device_id"] == "dev-2"
+
+
+def test_worker_call_injects_conversation_execution_target(monkeypatch):
+    """工作台直调必须注入会话执行目标：云端会话不得回退到 legacy 默认设备。"""
+    from internal.core.agent.execution_target_context import current_execution_target
+
+    cloud_service = _service(SimpleNamespace(desktop_device_id=""))
+    seen = {}
+
+    def fake_call_worker(payload, *, timeout=20):
+        seen["target"] = current_execution_target()
+        return {"ok": True, "url": "", "title": "", "image_data_url": ""}
+
+    monkeypatch.setattr(cloud_service, "_call_worker", fake_call_worker)
+    cloud_service.read_snapshot(account_id="acct-1", session_id=str(uuid4()))
+    assert seen["target"] is not None
+    assert seen["target"].is_cloud
+
+    device_service = _service(SimpleNamespace(desktop_device_id="dev-9"))
+    monkeypatch.setattr(device_service, "_call_worker", fake_call_worker)
+    device_service.read_snapshot(account_id="acct-1", session_id=str(uuid4()))
+    assert seen["target"].is_device
+    assert seen["target"].device_id == "dev-9"
+
+
+def test_execute_action_validates_url_and_selector(monkeypatch):
+    service = _service(SimpleNamespace(desktop_device_id="dev-1"))
+    called = []
+    monkeypatch.setattr(
+        service, "_call_worker", lambda *a, **kw: called.append(a) or {"ok": True}
+    )
+    session_id = str(uuid4())
+
+    bad_url = service.execute_action(
+        account_id="acct-1",
+        session_id=session_id,
+        action="navigate",
+        url="file:///etc/passwd",
+    )
+    assert bad_url["ok"] is False
+    assert "http" in bad_url["error"]
+
+    missing_selector = service.execute_action(
+        account_id="acct-1", session_id=session_id, action="click"
+    )
+    assert missing_selector["ok"] is False
+    assert called == []
+
+
+def test_execute_action_reload_navigates_to_snapshot_url(monkeypatch):
+    service = _service(SimpleNamespace(desktop_device_id=""))
+    captured = {}
+
+    monkeypatch.setattr(
+        service,
+        "read_snapshot",
+        lambda **kwargs: {"ok": True, "url": "https://example.com/account"},
+    )
+
+    def fake_call_worker(payload, *, timeout=20):
+        captured.update(payload)
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "_call_worker", fake_call_worker)
+    result = service.execute_action(
+        account_id="acct-1", session_id=str(uuid4()), action="reload"
+    )
+
+    assert result["ok"] is True
+    assert captured["action"] == "navigate"
+    assert captured["url"] == "https://example.com/account"

@@ -56,6 +56,41 @@ def register_routes(quart_app):
             )
         return a._ok(result)
 
+    @quart_app.post("/space/browser-sessions/<session_id>/action")
+    async def async_browser_session_action(session_id: str) -> Response:
+        """工作台手动浏览器操作（导航/后退/刷新/点击/输入等）。"""
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException
+
+        account, service, err = await _resolve_session()
+        if err is not None:
+            return err
+        body = await request.get_json(force=True, silent=True) or {}
+        device_id = str(
+            body.get("device_id") or request.args.get("device_id") or ""
+        ).strip()
+        try:
+            result = await a._to_thread(
+                service.execute_action,
+                account_id=account.id,
+                session_id=session_id,
+                device_id=device_id,
+                action=str(body.get("action") or ""),
+                url=str(body.get("url") or ""),
+                selector=str(body.get("selector") or ""),
+                text=str(body.get("text") or ""),
+                wait_ms=int(body.get("wait_ms") or 0),
+            )
+        except NotFoundException as exc:
+            return a._json_resp(
+                code="not_found", message=str(exc), data={}, status=404
+            )
+        except (TypeError, ValueError) as exc:
+            return a._json_resp(
+                code="validate_error", message=str(exc), data={}, status=400
+            )
+        return a._ok(result)
+
     @quart_app.post("/space/browser-sessions/<session_id>/close")
     async def async_browser_session_close(session_id: str) -> Response:
         from app.http import asgi_app as a
