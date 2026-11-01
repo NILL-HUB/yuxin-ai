@@ -8,6 +8,7 @@ import DesktopDevicePanel from '@/user/components/DesktopDevicePanel.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
+import RunFailureBanner from '@/user/components/RunFailureBanner.vue'
 import ScheduleSuggestionCard, { type ScheduleSuggestion } from '@/user/components/ScheduleSuggestionCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
@@ -265,6 +266,8 @@ let activeStreamAbortController: AbortController | null = null
 let activeRunId = ''
 // 已发出停止、正在等待后端收口：按钮显示「正在停止…」并禁止重复发送
 const stopRequestPending = ref(false)
+// 本轮失败/超时的可读原因：非空时显示「继续执行」提示条（用户主动停止不显示）
+const runFailureHint = ref('')
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -1032,6 +1035,18 @@ const handleStop = async () => {
   }
 }
 
+/** 失败/超时后「继续执行」：以当前会话上下文继续未完成的任务。
+ *
+ * 对话历史里已有已完成的步骤与工具结果，模型按提示从中断处继续，不重跑已完成步骤。
+ * 不走独立的 resume 接口，避免维护第二条流式管线；与普通提交共享停止/计费/落库语义。
+ */
+const handleResumeFailedRun = async () => {
+  if (assistantAgentChatLoading.value) return
+  runFailureHint.value = ''
+  query.value = t('home.execution.resumePrompt')
+  await handleSubmit()
+}
+
 /** 放弃展示当前流式轮次（切换/新建会话时调用）。
  *
  * 旧轮次可能仍在后台收尾（stop 是异步的），放弃展示后它的 SSE 事件不再写 UI，
@@ -1436,6 +1451,8 @@ const handleScroll = (event: Event) => {
 
 // 5.定义输入框提交函数
 const handleSubmit = async () => {
+  // 新一轮开始：关闭上一轮的失败提示（未点「继续执行」也视为放弃）
+  runFailureHint.value = ''
   // 5.1 检测是否录入了query，如果没有则结束
   if (query.value.trim() === '') {
     Message.warning(t('home.messages.emptyQueryWarning'))
@@ -1562,6 +1579,16 @@ const handleSubmit = async () => {
 
         const streamResult = applyChatStreamEvent(currentMessage, event_response, streamState)
         streamState = streamResult.state
+
+        // 失败/超时：记录可读原因，流结束后显示「继续执行」提示条。
+        // 用户主动停止走 agent_end/stop，不在这里提示。
+        if (
+          event_response?.event === QueueEvent.error ||
+          event_response?.event === QueueEvent.timeout
+        ) {
+          const failureData = event_response?.data as { observation?: string } | undefined
+          runFailureHint.value = String(failureData?.observation || '')
+        }
 
         if (event_response?.event === QueueEvent.scheduleSuggestion) {
           scheduleSuggestion.value = event_response.data as ScheduleSuggestion
@@ -2381,6 +2408,13 @@ onUnmounted(() => {
             />
           </div>
           <DesktopDevicePanel />
+          <RunFailureBanner
+            v-if="runFailureHint"
+            :hint="runFailureHint"
+            :busy="assistantAgentChatLoading"
+            @resume="handleResumeFailedRun"
+            @dismiss="runFailureHint = ''"
+          />
           <div class="grid gap-3 pb-2 sm:grid-cols-[minmax(0,1fr)_230px] sm:items-start">
             <chat-composer
               v-model="query"
