@@ -490,6 +490,17 @@ const handleExecutionLocationSelect = async (payload: {
   executionDeviceId.value = nextDeviceId
   executionDeviceIdOverride.value = nextDeviceId
 
+  // URL 只保留当前选择，避免设备页带来的旧 device_id 在刷新/抢跑时重新绑定。
+  const nextQuery = { ...route.query }
+  if (nextScope === 'device') {
+    nextQuery.device_id = nextDeviceId
+  } else {
+    delete nextQuery.device_id
+  }
+  if (String(nextQuery.device_id || '') !== String(route.query.device_id || '')) {
+    void router.replace({ path: route.path, query: nextQuery })
+  }
+
   // 新会话尚未落库：选择先留在本地，第一条消息携带 device_id 完成绑定。
   if (!selectedConversationId.value) return
 
