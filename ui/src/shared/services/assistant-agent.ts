@@ -156,6 +156,13 @@ export const stopChatRun = (run_id: string) => {
   )
 }
 
+/** 停止超时兜底：强制把 run 状态机收口到 cancelled。 */
+export const forceStopChatRun = (run_id: string) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/assistant-agent/chat/runs/${encodeURIComponent(run_id)}/force-stop`,
+  )
+}
+
 // 获取当前登录账号的辅助 Agent 对话历史列表
 export const getAssistantAgentMessagesWithPage = (
   req?: GetAssistantAgentMessagesWithPageRequest,

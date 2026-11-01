@@ -35,6 +35,7 @@ from internal.core.agent.agents import (
 from internal.core.agent.entities.agent_entity import (
     AgentConfig,
     resolve_agent_max_iterations,
+    resolve_agent_max_runtime_seconds,
 )
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.failure_utils import decorate_failure_frame
@@ -1727,7 +1728,11 @@ class AssistantAgentService(BaseService):
             "需要用户登录态、真实浏览器、本机文件或 GUI 的任务不适用。\n"
             "5. **仍然做不到就不要硬做**：同一失败最多重试 2 次，然后如实说明缺什么能力、"
             "卡在哪一步，并让回答中独立成行出现「无法完成：<原因>」，停止这条任务——"
-            "禁止用近似工具假装完成，也禁止反复重试同一件事。"
+            "禁止用近似工具假装完成，也禁止反复重试同一件事。\n"
+            "6. 遇到 Cloudflare Turnstile / Captcha / 人机验证，或登录表单提交后反复清空、"
+            "页面不跳转：**最多尝试 1 次**，立即停止并告知用户云端受控浏览器无法完成验证；"
+            "请用户改用桌面设备/本机 Chrome 登录后提供截图、Cookie 或 API Key。"
+            "禁止反复填写同一个登录表单、换选择器硬试或改用脚本抓登录接口。"
         )
         return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
 
@@ -3040,9 +3045,23 @@ class AssistantAgentService(BaseService):
         # 外部检查接 Redis 停止标记：任务化后「停止」请求在 API 进程，而 Agent
         # 在 Celery 进程执行，仅靠内存 Event 取消不到；LLM 流/工具循环通过
         # is_cancelled() 的节流外部检查即可跨进程收口。
-        cancel_token = CancelToken(
-            external_check=lambda: bool(self._is_stop_requested(message.id))
-        )
+        # 同时带墙钟死线：步数上限挡不住「每步都慢/卡住」的长任务。
+        max_runtime_seconds = resolve_agent_max_runtime_seconds()
+        chat_deadline = time.monotonic() + max_runtime_seconds
+
+        def _external_cancel_check() -> bool:
+            if self._is_stop_requested(message.id):
+                return True
+            if time.monotonic() > chat_deadline:
+                logger.warning(
+                    "Agent 超过最长执行时间，触发停止: message_id=%s limit=%ss",
+                    message.id,
+                    max_runtime_seconds,
+                )
+                return True
+            return False
+
+        cancel_token = CancelToken(external_check=_external_cancel_check)
         self.register_cancel_token(message.id, cancel_token)
 
         # 流开始帧（首字节）：在路由/模型决策之前把停止句柄交给前端。

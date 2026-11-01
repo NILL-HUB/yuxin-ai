@@ -52,6 +52,7 @@ export default  {
       loadFailed: 'Failed to read execution location',
       updateFailed: 'Failed to switch execution location',
       updateSuccess: 'Execution location updated',
+      forceStopped: 'Task force-stopped; the worker may still be cleaning up',
       noDevices: 'No device yet. Install the desktop client from My Devices first.',
       streamingDisabled: 'Cannot switch execution location while a task is running',
     },

@@ -40,6 +40,8 @@ const props = defineProps({
   isInputBreathing: { type: Boolean, default: false },
   /** 流式生成中：发送按钮变为停止按钮 */
   streaming: { type: Boolean, default: false },
+  /** 已发起停止、等待后端收口：按钮置灰并显示「正在停止…」 */
+  stopping: { type: Boolean, default: false },
   /** 流式中是否允许发送（默认不允许，交由停止按钮） */
   allowSubmitWhileStreaming: { type: Boolean, default: false },
 })
@@ -73,7 +75,12 @@ const resolvedUploadDisabledTitle = computed(
 )
 const resolvedClearTitle = computed(() => props.clearTitle || t('chat.composer.clearConversation'))
 const isStopMode = computed(() => props.streaming && !props.allowSubmitWhileStreaming)
-const canSubmit = computed(() => (isStopMode.value ? true : !props.submitLoading))
+const canSubmit = computed(() =>
+  isStopMode.value ? !props.stopping : !props.submitLoading,
+)
+const stopLabel = computed(() =>
+  props.stopping ? t('chat.composer.stopping') : t('chat.composer.stopResponse'),
+)
 
 const shellClass = computed(() => [
   'chat-composer__shell',
@@ -309,8 +316,8 @@ const handleSubmitClick = () => {
             :disabled="!canSubmit"
             class="chat-composer__submit-btn"
             :class="{ 'chat-composer__submit-btn--stop': isStopMode }"
-            :title="isStopMode ? t('chat.composer.stopResponse') : t('chat.composer.sendMessage')"
-            :aria-label="isStopMode ? t('chat.composer.stopResponse') : t('chat.composer.sendMessage')"
+            :title="isStopMode ? stopLabel : t('chat.composer.sendMessage')"
+            :aria-label="isStopMode ? stopLabel : t('chat.composer.sendMessage')"
             :data-test="isStopMode ? 'chat-composer-stop' : 'chat-composer-send'"
             @click.stop="handleSubmitClick"
           >

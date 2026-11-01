@@ -2,8 +2,10 @@ from uuid import uuid4
 
 from internal.core.agent.entities.agent_entity import (
     DEFAULT_AGENT_MAX_ITERATIONS,
+    DEFAULT_AGENT_MAX_RUNTIME_SECONDS,
     AgentConfig,
     resolve_agent_max_iterations,
+    resolve_agent_max_runtime_seconds,
 )
 from internal.service.global_control_config_service import (
     DEFAULT_CONFIGS,
@@ -59,12 +61,34 @@ def test_runtime_limit_overrides_default_and_clamps_to_admin_limit(monkeypatch):
     assert resolve_agent_max_iterations() == 800
 
 
+def test_runtime_seconds_defaults_overrides_and_clamps(monkeypatch):
+    """单轮墙钟上限：默认 30 分钟，admin 可调，并钳制在 60s–24h。"""
+    assert DEFAULT_AGENT_MAX_RUNTIME_SECONDS == 1800
+    assert (
+        DEFAULT_CONFIGS["runtime_limits"]["agent_max_runtime_seconds"]
+        == DEFAULT_AGENT_MAX_RUNTIME_SECONDS
+    )
+
+    def _with(value):
+        monkeypatch.setattr(
+            GlobalControlConfigService,
+            "get_runtime_limit",
+            classmethod(lambda cls, key: value if key == "agent_max_runtime_seconds" else None),
+        )
+        return resolve_agent_max_runtime_seconds()
+
+    assert _with(600) == 600
+    assert _with(10) == 60
+    assert _with(999999) == 86400
+    assert _with(None) == DEFAULT_AGENT_MAX_RUNTIME_SECONDS
+
+
 def test_browser_login_intent_is_detected():
     from internal.service.assistant_agent_service import AssistantAgentService
 
     assert (
         AssistantAgentService._is_browser_interaction_request(
-            "帮我登录 commandcode.ai 查看账户余额"
+            "帮我登录 example.com 查看账户余额"
         )
         is True
     )
@@ -74,7 +98,7 @@ def test_browser_login_intent_is_detected():
     )
     assert (
         AssistantAgentService._is_browser_interaction_request(
-            "账号 a1623884620@qq.com 是什么"
+            "账号 user@example.com 是什么"
         )
         is False
     )

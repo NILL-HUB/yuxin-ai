@@ -229,6 +229,10 @@ class ChatRunService:
         status = self.get(run_id)
         if status is None:
             return None
+        # 强制收口（用户强制停止 / 运行超时看门狗）后，worker 迟到的 finish
+        # 不得把终态改回 completed/failed 或覆盖错误文案。
+        if status.get("force_closed") and str(status.get("status") or "") in TERMINAL_STATUSES:
+            return status
         status["status"] = status_code
         status["error"] = str(error or "")[:1000]
         status["finished_at"] = _now_iso()
@@ -236,6 +240,37 @@ class ChatRunService:
             status["conversation_id"] = str(conversation_id)
         if message_id:
             status["message_id"] = str(message_id)
+        saved = self._save(status)
+        try:
+            self.redis_client.zrem(ACTIVE_RUNS_KEY, run_id)
+        except Exception:
+            logger.warning("移除活动 run 失败: %s", run_id, exc_info=True)
+        try:
+            self.redis_client.expire(self._events_key(run_id), DEFAULT_TTL_SECONDS)
+        except Exception:
+            pass
+        return saved
+
+    def force_finish(
+        self,
+        run_id: str,
+        status_code: str = "cancelled",
+        *,
+        error: str = "",
+    ) -> Optional[dict]:
+        """强制把 run 收口到终态（用户强制停止 / 运行超时看门狗）。
+
+        只负责让状态机与 UI 不再卡在 running；执行线程由 CancelToken/停止标记
+        尽力收口。worker 后续 finish 会被 ``force_closed`` 守卫忽略。
+        """
+        status = self.get(run_id)
+        if status is None:
+            return None
+        status["force_closed"] = True
+        status["cancel_requested"] = True
+        status["status"] = status_code
+        status["error"] = str(error or "")[:1000]
+        status["finished_at"] = _now_iso()
         saved = self._save(status)
         try:
             self.redis_client.zrem(ACTIVE_RUNS_KEY, run_id)

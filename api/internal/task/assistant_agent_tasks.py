@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from typing import Any
 from uuid import UUID
@@ -62,6 +63,19 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
     last_preview_flush = time.monotonic()
     last_touch = time.monotonic()
     last_cancel_check = 0.0
+    # 墙钟死线：即使执行器卡住/没有新帧，也必须在阈值内把 run 收口，
+    # 否则前端会一直停在 running，用户点停止也没有终态可等。
+    from internal.core.agent.entities.agent_entity import (
+        resolve_agent_max_runtime_seconds,
+    )
+
+    max_runtime_seconds = resolve_agent_max_runtime_seconds()
+    timeout_error = (
+        f"任务超过最长执行时间（{max_runtime_seconds} 秒），已强制停止。"
+        "可在管理端调整运行时限，或把任务拆小后重试。"
+    )
+    timeout_event = threading.Event()
+    timed_out = {"value": False}
 
     def _publish_preview(force: bool = False) -> None:
         nonlocal last_preview_flush
@@ -84,6 +98,40 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
             account,
             invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
         )
+
+        def _watch_timeout() -> None:
+            if timeout_event.wait(max_runtime_seconds):
+                return
+            try:
+                current = run_service.get(run_id) or {}
+                if str(current.get("status") or "") in {
+                    "completed",
+                    "failed",
+                    "cancelled",
+                }:
+                    return
+                timed_out["value"] = True
+                logger.warning(
+                    "对话 run 超过最长执行时间，强制收口 run_id=%s limit=%ss",
+                    run_id,
+                    max_runtime_seconds,
+                )
+                run_service.request_cancel(run_id)
+                run_service.append_frame(
+                    run_id, run_service.error_frame(timeout_error)
+                )
+                run_service.force_finish(
+                    run_id, "failed", error=timeout_error
+                )
+            except Exception:
+                logger.warning("运行超时看门狗执行失败 run_id=%s", run_id, exc_info=True)
+
+        threading.Thread(
+            target=_watch_timeout,
+            name=f"chat-run-timeout-{run_id[:8]}",
+            daemon=True,
+        ).start()
+
         for frame in chat_stream:
             event, data = _parse_frame(frame)
             run_service.append_frame(run_id, frame)
@@ -141,7 +189,10 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
                     break
 
         _publish_preview(force=True)
-        if run_service.is_cancel_requested(run_id) or saw_stop:
+        if timed_out["value"]:
+            status_code = "failed"
+            error = timeout_error
+        elif run_service.is_cancel_requested(run_id) or saw_stop:
             status_code = "cancelled"
             error = ""
         elif last_error:
@@ -175,6 +226,7 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
         )
         return {"executed": False, "reason": "exception", "error": str(exc)}
     finally:
+        timeout_event.set()
         if conversation_id and service is not None:
             try:
                 service.unmark_conversation_running(conversation_id)

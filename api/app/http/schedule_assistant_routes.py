@@ -747,6 +747,55 @@ def register_routes(quart_app):
                 logger.warning("run stop 调用 stop_chat 失败 run_id=%s", run_id, exc_info=True)
         return _ok({"run_id": str(run_id), "cancel_requested": True})
 
+    @quart_app.post("/assistant-agent/chat/runs/<uuid:run_id>/force-stop")
+    async def async_assistant_agent_chat_run_force_stop(run_id) -> Response:
+        """强制收口一个卡住的 run（前端停止超时后的兜底）。
+
+        先把执行侧停止标记置上，再把 run 状态机强制写终态；即使 worker 线程
+        卡在外部调用里，UI/轮询也不会继续停在 running。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_run_service import ChatRunService
+
+        run_service = _get_service(ChatRunService)
+        status = await _to_thread(run_service.get_for_account, str(run_id), account.id)
+        if status is None:
+            return _json_resp(
+                code="not_found",
+                message="任务不存在或已过期",
+                data={},
+                status=404,
+            )
+        await _to_thread(run_service.request_cancel, str(run_id))
+        message_id = str(status.get("message_id") or "").strip()
+        if message_id:
+            from internal.service import AssistantAgentService
+
+            service = _get_service(AssistantAgentService)
+            try:
+                await _to_thread(
+                    AssistantAgentService.stop_chat,
+                    UUID(message_id),
+                    account,
+                    service,
+                )
+            except Exception:
+                logger.warning(
+                    "run force-stop 调用 stop_chat 失败 run_id=%s",
+                    run_id,
+                    exc_info=True,
+                )
+        await _to_thread(
+            run_service.force_finish,
+            str(run_id),
+            "cancelled",
+            error="用户强制停止：任务未在停止请求后及时收口",
+        )
+        return _ok({"run_id": str(run_id), "force_closed": True})
+
     @quart_app.get("/assistant-agent/background-tasks/<task_id>")
     async def async_background_task_status(task_id: str) -> Response:
         """查询本机后台任务状态（前端轮询；完成后返回终态 + 输出预览）。"""

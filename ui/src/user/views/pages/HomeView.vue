@@ -34,7 +34,7 @@ import {
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
 import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
-import { stopChatRun, getChatRunStatus } from '@/shared/services/assistant-agent'
+import { stopChatRun, forceStopChatRun, getChatRunStatus } from '@/shared/services/assistant-agent'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
   postToolConfirmationConfirm,
@@ -263,6 +263,8 @@ const activeStreamConversationId = ref('')
 let activeStreamAbortController: AbortController | null = null
 // 任务化对话的 run_id（由 run 引导帧携带）：停止时优先按 run 取消并等待终态。
 let activeRunId = ''
+// 已发出停止、正在等待后端收口：按钮显示「正在停止…」并禁止重复发送
+const stopRequestPending = ref(false)
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -952,7 +954,8 @@ const waitForRunTerminal = async (runId: string, timeoutMs = 10000): Promise<boo
 }
 
 const handleStop = async () => {
-  if (!assistantAgentChatLoading.value) return
+  if (!assistantAgentChatLoading.value || stopRequestPending.value) return
+  stopRequestPending.value = true
   // 停止后不再保留待确认卡：后端已把确认记录收口为 cancelled，卡片留着只会误导
   toolConfirmationPrompt.value = null
   const runId = activeRunId
@@ -963,7 +966,11 @@ const handleStop = async () => {
     // 任务化对话：按 run 取消（同时会写 message 停止标记）。
     // 旧客户端/旧任务回退到 task_id 停止接口。
     if (runId) {
-      await stopChatRun(runId)
+      // 停止请求本身也加超时：API/DB 抖动时不能让按钮永远停在“正在停止”。
+      await Promise.race([
+        stopChatRun(runId).catch(() => null),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ])
       stopAccepted = true
     } else if (task_id.value) {
       await handleStopAssistantAgentChat(task_id.value)
@@ -982,27 +989,45 @@ const handleStop = async () => {
         // 任务已自然结束（404）：继续走收尾刷新
       }
     }
-  }
-  // 兜底：8 秒仍未收口（网络异常/旧任务）才主动断开订阅，避免界面一直转圈。
-  if (controller) {
-    window.setTimeout(() => {
-      if (activeStreamAbortController === controller) {
-        controller.abort()
-      }
-    }, 8000)
-  }
-  // 关键：不要在此 abort。abort 只关闭订阅，不会停止 Celery 执行，却会让
-  // handleSubmit 的 finally 抢在 worker 落库前重拉历史，显示成空白。
-  // 等 run 终态 + 本轮流收尾后再主动刷新一次，确保看到「已停止 + 已生成内容」。
-  if (runId && stopAccepted) {
-    await waitForRunTerminal(runId)
-  }
-  await waitForRef(assistantAgentChatLoading)
-  if (stoppedConversationId && selectedConversationId.value === stoppedConversationId) {
+  } finally {
+    // 兜底：8 秒仍未收口（网络异常/旧任务）才主动断开订阅，避免界面一直转圈。
+    if (controller) {
+      window.setTimeout(() => {
+        if (activeStreamAbortController === controller) {
+          controller.abort()
+        }
+      }, 8000)
+    }
     try {
-      await reloadAssistantMessages(true, stoppedConversationId)
-    } catch {
-      // 刷新失败时保留当前已展示内容；下次进入会话会重新加载
+      // 关键：不要在此 abort。abort 只关闭订阅，不会停止 Celery 执行，却会让
+      // handleSubmit 的 finally 抢在 worker 落库前重拉历史，显示成空白。
+      // 等 run 终态 + 本轮流收尾后再主动刷新一次，确保看到「已停止 + 已生成内容」。
+      if (runId && stopAccepted) {
+        const terminal = await waitForRunTerminal(runId, 8000)
+        if (!terminal) {
+          // 后端卡在外部调用/持久化时，普通 stop 可能迟迟不落终态；
+          // 强制收口状态机，至少让 UI 和轮询不再停留在 running。
+          try {
+            await forceStopChatRun(runId)
+            Message.warning(t('home.execution.forceStopped'))
+          } catch {
+            // 强制收口也失败：继续走本地断流兜底
+          }
+        }
+      }
+      await waitForRef(assistantAgentChatLoading)
+      if (
+        stoppedConversationId &&
+        selectedConversationId.value === stoppedConversationId
+      ) {
+        try {
+          await reloadAssistantMessages(true, stoppedConversationId)
+        } catch {
+          // 刷新失败时保留当前已展示内容；下次进入会话会重新加载
+        }
+      }
+    } finally {
+      stopRequestPending.value = false
     }
   }
 }
@@ -2370,6 +2395,7 @@ onUnmounted(() => {
               :upload-loading="uploadFileLoading"
               :submit-loading="assistantAgentChatLoading"
               :streaming="assistantAgentChatLoading && activeStreamRequestId !== 0"
+              :stopping="stopRequestPending"
               :audio-to-text-loading="audioToTextLoading"
               :is-recording="isRecording"
               :is-input-breathing="isInputBreathing"

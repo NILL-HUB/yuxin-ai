@@ -256,6 +256,7 @@ def test_runtime_limits_section_registered_with_defaults():
         "agent_listen_timeout_seconds": 86400,
         "agent_max_iterations": 60,
         "agent_max_iterations_limit": 500,
+        "agent_max_runtime_seconds": 1800,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,

@@ -111,6 +111,25 @@ def test_cancel_flag_and_stale_cleanup():
     assert service.get(run["run_id"])["status"] == "failed"
 
 
+def test_force_finish_closes_run_and_ignores_late_worker_finish():
+    """强制收口后，worker 迟到的 finish 不得改回终态（用户点停止却等不到终态）。"""
+    service = _service()
+    run = service.create("account-1")
+    service.mark_running(run["run_id"], conversation_id="c-1", message_id="m-1")
+
+    forced = service.force_finish(run["run_id"], "cancelled", error="用户强制停止")
+    assert forced["status"] == "cancelled"
+    assert forced["force_closed"] is True
+    assert forced["cancel_requested"] is True
+    assert forced["error"] == "用户强制停止"
+
+    # worker 仍在跑，迟到的 completed 不得覆盖强制收口
+    late = service.finish(run["run_id"], "completed")
+    assert late["status"] == "cancelled"
+    assert late["error"] == "用户强制停止"
+    assert late["force_closed"] is True
+
+
 def test_task_is_registered_and_dispatched():
     """任务必须有 TASK_MODULES 登记、显式 import 与派发点（接线审查）。"""
     import inspect
@@ -153,12 +172,25 @@ class _RunRecorder:
     def __init__(self, cancel: bool = False):
         self.frames = []
         self.finished = None
+        self.forced = None
         self.progress = []
         self.cancel = cancel
         self.touched = 0
 
     def mark_running(self, run_id, **kwargs):
         return {"run_id": run_id, "status": "running", **kwargs}
+
+    def get(self, run_id):
+        if self.forced:
+            return {"run_id": run_id, "status": self.forced["status"]}
+        return {"run_id": run_id, "status": "running"}
+
+    def request_cancel(self, run_id):
+        self.cancel = True
+
+    def force_finish(self, run_id, status="cancelled", **kwargs):
+        self.forced = {"status": status, **kwargs}
+        self.finished = {"status": status, **kwargs}
 
     def append_frame(self, run_id, frame):
         self.frames.append(frame)
@@ -259,3 +291,42 @@ def test_execute_chat_run_honours_cancel_flag():
     assert service.unmarked == ["c-1"]
 
 
+
+
+def test_execute_chat_run_timeout_watchdog_force_finishes(monkeypatch):
+    """worker 卡在慢工具里时，墙钟看门狗必须主动收口 running 状态。"""
+    import time as _time
+
+    from internal.core.agent.entities import agent_entity
+    from internal.task.assistant_agent_tasks import _execute_chat_run
+
+    monkeypatch.setattr(
+        agent_entity, "resolve_agent_max_runtime_seconds", lambda: 0.2
+    )
+
+    class _BlockingChatService(_ChatService):
+        def chat(self, req, account, invoke_from=""):
+            def gen():
+                yield 'event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n'
+                deadline = _time.monotonic() + 1.5
+                while _time.monotonic() < deadline:
+                    yield 'event: agent_message\ndata:{"answer":"."}\n\n'
+                    _time.sleep(0.05)
+
+            return gen()
+
+    run = _RunRecorder()
+    result = _execute_chat_run(
+        run_service=run,
+        service=_BlockingChatService([]),
+        account=object(),
+        req=object(),
+        run_id="run-1",
+    )
+
+    assert run.forced is not None
+    assert run.forced["status"] == "failed"
+    assert "最长执行时间" in run.forced["error"]
+    assert run.cancel is True
+    assert result["status"] == "failed"
+    assert result["conversation_id"] == "c-1"

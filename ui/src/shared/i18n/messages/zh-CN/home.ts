@@ -51,6 +51,7 @@ export default  {
       loadFailed: '读取执行位置失败',
       updateFailed: '切换执行位置失败',
       updateSuccess: '执行位置已切换',
+      forceStopped: '任务已强制结束；后台可能仍在收尾，已停止展示与计费',
       noDevices: '还没有已绑定的设备，可先在「我的设备」安装桌面端',
       streamingDisabled: '任务执行中不能切换执行位置',
     },

@@ -62,6 +62,31 @@ def resolve_agent_max_iterations() -> int:
     return DEFAULT_AGENT_MAX_ITERATIONS
 
 
+DEFAULT_AGENT_MAX_RUNTIME_SECONDS = 1800
+
+
+def resolve_agent_max_runtime_seconds() -> int:
+    """单轮 Agent 最长墙钟时间（admin runtime_limits 权威，默认 30 分钟）。
+
+    步数上限无法阻止「每步都慢/卡在浏览器或网络」的任务烧几个小时；
+    2026-11-01 实测一次登录任务跑了约 4 小时、541 条 thought、244 万 token。
+    这里给任务一个可调的硬截止时间，超时后由 CancelToken/运行看门狗收口。
+    """
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        value = GlobalControlConfigService.get_runtime_limit(
+            "agent_max_runtime_seconds"
+        )
+        if value and value > 0:
+            return max(60, min(int(value), 86400))
+    except Exception:
+        pass
+    return DEFAULT_AGENT_MAX_RUNTIME_SECONDS
+
+
 class AgentConfig(BaseModel):
     """智能体配置信息，涵盖：LLM大语言模型、预设prompt、关联插件、知识库、工作流、是否开启长期记忆等内容，后期可以随时扩展"""
     # 代表用户的唯一标识及调用来源，默认来源是WEB_APP

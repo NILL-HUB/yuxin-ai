@@ -48,6 +48,9 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "agent_max_iterations": 60,
         # 管理员允许配置的上限；运行时实际步数超过它时按它钳制
         "agent_max_iterations_limit": 500,
+        # 单轮 Agent 最长墙钟时间（秒，默认 30 分钟）：防止卡在浏览器/网络/死循环
+        # 时按步数上限也停不下来（2026-11-01 实测一次任务跑了约 4 小时）
+        "agent_max_runtime_seconds": 1800,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
@@ -151,6 +154,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "agent_listen_timeout_seconds": int,
         "agent_max_iterations": int,
         "agent_max_iterations_limit": int,
+        "agent_max_runtime_seconds": int,
         "tool_confirmation_wait_seconds": int,
         "midturn_redirect_ttl_seconds": int,
         "schedule_stale_run_hours": int,

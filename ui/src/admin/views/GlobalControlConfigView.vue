@@ -87,6 +87,7 @@ const form = reactive({
     agent_listen_timeout_seconds: 86400,
     agent_max_iterations: 60,
     agent_max_iterations_limit: 500,
+    agent_max_runtime_seconds: 1800,
     tool_confirmation_wait_seconds: 1200,
     midturn_redirect_ttl_seconds: 600,
     schedule_stale_run_hours: 8,
@@ -174,6 +175,8 @@ const loadConfig = async () => {
       configs.runtime_limits?.agent_max_iterations ?? 60
     form.runtime_limits.agent_max_iterations_limit =
       configs.runtime_limits?.agent_max_iterations_limit ?? 500
+    form.runtime_limits.agent_max_runtime_seconds =
+      configs.runtime_limits?.agent_max_runtime_seconds ?? 1800
     form.runtime_limits.tool_confirmation_wait_seconds =
       configs.runtime_limits?.tool_confirmation_wait_seconds ?? 1200
     form.runtime_limits.midturn_redirect_ttl_seconds =
@@ -234,6 +237,7 @@ const handleSave = async () => {
     'agent_listen_timeout_seconds',
     'agent_max_iterations',
     'agent_max_iterations_limit',
+    'agent_max_runtime_seconds',
     'tool_confirmation_wait_seconds',
     'midturn_redirect_ttl_seconds',
     'schedule_stale_run_hours',
@@ -369,6 +373,9 @@ const handleSave = async () => {
         agent_max_iterations: Math.round(form.runtime_limits.agent_max_iterations),
         agent_max_iterations_limit: Math.round(
           form.runtime_limits.agent_max_iterations_limit,
+        ),
+        agent_max_runtime_seconds: Math.round(
+          form.runtime_limits.agent_max_runtime_seconds,
         ),
         tool_confirmation_wait_seconds: Math.round(
           form.runtime_limits.tool_confirmation_wait_seconds,
@@ -685,6 +692,17 @@ onMounted(() => {
                 v-model="form.runtime_limits.agent_max_iterations_limit"
                 :min="1"
                 :step="50"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentMaxRuntimeSeconds')"
+              field="agent_max_runtime_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.agent_max_runtime_seconds"
+                :min="60"
+                :step="300"
                 :precision="0"
               />
             </a-form-item>
