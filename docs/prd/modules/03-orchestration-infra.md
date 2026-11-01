@@ -274,11 +274,12 @@ Agent 的失败处理此前是「任何异常 → 本轮失败 + 通用文案」
 
 | 层 | 单一权威 | 行为 |
 | --- | --- | --- |
-| 模型网关 | `RuntimeFallbackLanguageModelProxy` | 只重试可重试错误；每次重试前指数退避 + jitter（0.4s 起，单次上限 1.5s；服务端 `Retry-After` 优先，最多 30s）；异步链路用 `asyncio.sleep`，用户停止可立即打断；401/403/404/400/422/配额耗尽立即换 Key/模型或失败 |
+| 模型网关 | `RuntimeFallbackLanguageModelProxy` | 只重试可重试错误；每次重试前指数退避 + jitter（0.4s 起，单次上限 1.5s；服务端 `Retry-After` 优先，最多 30s）；异步链路用 `asyncio.sleep`，用户停止可立即打断；401/403/404/400/422/配额耗尽立即换 Key/模型或失败；重试前经 `retry_notifier` 推一行「连接波动，正在自动重试（第 N/M 次）」，恢复后原地收口为「已恢复」 |
 | 任务语义 | `internal/core/agent/failure_policy.py` | 统一失败分类（transient/timeout/rate_limit/overloaded/auth/invalid/context_exceeded/capability/blocked/cancelled）；输出 `retryable`、用户提示与动作签名 |
 | 工具调用 | `FunctionCallAgent._invoke_tool_with_retry` | 仅「瞬时错误 + 幂等调用」自动重试（默认 2 次）；非幂等调用把结构化错误回灌模型，由模型决定重试/换方案 |
 | 循环控制 | `FunctionCallAgent._evaluate_action_guard` | 同一动作签名重复（非幂等 3 次 / 幂等 6 次）不再执行并回灌「无新进展」；工具可用 `agent_directive.stop_tool` 做作用域停止，不结束任务 |
-| 失败展示 | `failure_utils.build_failure_observation` | 按失败类别给出可操作文案（网络波动/限流/鉴权/上下文超长/能力缺失），不再全部显示「请稍后重试」 |
+| 失败展示 | `failure_utils.build_failure_observation` | 按失败类别给出可操作文案（网络波动/限流/鉴权/上下文超长/能力缺失），不再全部显示「请稍后重试」；失败/超时事件附带 `error_code / failure_kind / retryable`，前端据此显示提示条 |
+| 继续执行 | `RunFailureBanner.vue` + 既有提交管线 | 失败/超时后提示条给出「继续执行」：以当前会话上下文继续未完成的任务（历史中已有步骤与工具结果），与普通提交共享停止/计费/落库语义；用户主动停止不提示 |
 
 `hard_stop` 的语义已收窄：只用于「依赖能力不可用」（桌面端离线、云端未配置浏览器）与绝对安全上限；
 验证码、瞬时失败、重复动作均不得用 hard_stop 结束整个任务。

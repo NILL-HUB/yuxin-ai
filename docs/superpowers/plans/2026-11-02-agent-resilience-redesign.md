@@ -105,11 +105,16 @@ kind ∈ transient | rate_limit | overloaded | timeout | auth | invalid | contex
   不打断执行；硬预算到点才 `force_finish`（已有看门狗）。
 - 默认硬上限保持 admin 可调（1800s），文档明确「这是兜底，不是任务尺寸建议」。
 
-### 3.6 失败后的可恢复性（P1，先设计后实现）
+### 3.6 失败后的可恢复性（V1 已实现，图状态续跑为 P2）
 
-- run 终态附加 `resume_token`（checkpoint_thread_id + 最后失败的工具调用 id）。
-- 前端错误卡提供「继续执行」：以预授权 + checkpoint 续跑，不重跑已完成步骤。
-- 工具执行登记表（`tool_execution_registry`）已有 running/done，可直接作为断点依据。
+- **V1（已实现）**：run 状态记录 `failure_kind / retryable`；失败/超时事件把可读原因与
+  `error_code` 推给前端，`RunFailureBanner` 提供「继续执行」。续跑以**会话上下文**为基础
+  （历史中已有已完成步骤与工具结果），与服务端提示词一起避免重复已完成步骤；
+  与普通提交共享停止/计费/落库语义，不维护第二条流式管线。
+- **P2（未实现）**：`resume_token` = `checkpoint_thread_id` + 最后失败工具 id，
+  用 LangGraph checkpoint 从图中间态恢复（现有 `BaseAgent.resume_agent` 已实现但**未接线**，
+  属于断链，需在 P2 单独接路由与预授权）。
+- 工具执行登记表（`tool_execution_registry`）已有 running/done，可作为 P2 的断点依据。
 
 ## 4. 实施分期
 
@@ -122,8 +127,10 @@ kind ∈ transient | rate_limit | overloaded | timeout | auth | invalid | contex
 6. 软时间预算提示。
 7. 测试：分类矩阵、退避、工具重试、守卫、Captcha 交接、预算提醒。
 
-**P1（后续）**：`model_retry` 可见事件、resume_token + 继续执行、错误卡 UI。
-**P2（后续）**：上下文超窗的 reactive compaction、跨轮 checkpoint 恢复演练。
+**P1（已实现）**：`model_retry` 可见事件（`retry_notifier` → 进度行）、失败/超时提示条 +
+「继续执行」（会话上下文续跑）、多智能体继承软时间预算。
+**P2（未实现，愿景）**：resume_token + LangGraph checkpoint 图状态续跑（`resume_agent`
+未接线）、上下文超窗的 reactive compaction、跨进程故障注入演练。
 
 ## 5. 验收标准（模拟用户实测）
 
