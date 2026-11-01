@@ -24,6 +24,10 @@ from internal.core.agent.entities.agent_entity import (
 from internal.core.agent.entities.sandbox_policy_entity import SandboxPolicy
 from internal.core.agent.entities.tool_policy_entity import ToolPolicy
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.core.agent.execution_target_context import (
+    reset_execution_target,
+    set_execution_target,
+)
 from internal.core.agent.tool_output_stream import (
     reset_background_task_registrar,
     reset_tool_output_emitter,
@@ -1257,7 +1261,18 @@ class FunctionCallAgent(BaseAgent):
                         )
                     if tool_policy.is_dangerous_tool(str(tool_call.get("name") or "")):
                         raise PermissionError("危险工具禁止自动调用，请联系管理员处理")
-                    value = tool.invoke(tool_call.get("args") or {})
+                    execution_target = getattr(
+                        self.agent_config, "execution_target", None
+                    )
+                    target_token = (
+                        set_execution_target(execution_target)
+                        if execution_target is not None
+                        else None
+                    )
+                    try:
+                        value = tool.invoke(tool_call.get("args") or {})
+                    finally:
+                        reset_execution_target(target_token)
                     return {
                         "ok": True,
                         "value": value,
@@ -2077,11 +2092,20 @@ class FunctionCallAgent(BaseAgent):
                 )
                 emitter_token = set_tool_output_emitter(emitter)
                 registrar_token = set_background_task_registrar(registrar)
+                execution_target = getattr(
+                    self.agent_config, "execution_target", None
+                )
+                target_token = (
+                    set_execution_target(execution_target)
+                    if execution_target is not None
+                    else None
+                )
                 try:
                     tool_result = tool.invoke(tool_call["args"])
                 finally:
                     reset_tool_output_emitter(emitter_token)
                     reset_background_task_registrar(registrar_token)
+                    reset_execution_target(target_token)
 
                 # 工具执行成功：登记 done + 结果。崩溃恢复时重放此结果（不重复执行）。
                 if self._tool_registry_thread_id():

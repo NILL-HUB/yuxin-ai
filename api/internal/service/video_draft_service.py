@@ -24,9 +24,10 @@ from uuid import UUID
 from injector import inject
 
 from internal.core.video.ffmpeg_finish import normalize_plan
+from internal.entity.execution_target_entity import ExecutionTarget
 from internal.exception import NotFoundException, ValidateErrorException
 from internal.lib.helper import datetime_to_timestamp
-from internal.model import KnowledgeDocument, VideoDraft, VideoDraftRevision
+from internal.model import Conversation, KnowledgeDocument, VideoDraft, VideoDraftRevision
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -569,7 +570,9 @@ class VideoDraftService(BaseService):
 
     # ── 渲染 ──────────────────────────────────────────────────────────── #
 
-    def start_render(self, *, account: Any, draft_id: Any) -> dict[str, Any]:
+    def start_render(
+        self, *, account: Any, draft_id: Any, device_id: str = ""
+    ) -> dict[str, Any]:
         """**提交**草稿渲染：校验 → 置 rendering → 派发 Celery → 立即返回（不等待）。
 
         渲染在用户桌面端执行（分钟级），服务端不再同步阻塞（历史缺陷：同步等待
@@ -577,16 +580,37 @@ class VideoDraftService(BaseService):
         ``draft.status``（rendering → rendered/failed）；任务体见
         ``internal/task/video_edit_tasks.render_video_draft_task``。
         状态机保证同一草稿同时只有一个渲染（rendering 中拒绝重复提交）。
+
+        `device_id`：从 Agent 工具调用时由 ExecutionTarget 注入，Celery 任务据此
+        恢复「只走指定设备」；工作台直调时为空的 legacy 路径，保留默认设备解析。
         """
         draft = self.get_owned_row(account_id=account.id, draft_id=draft_id)
         if draft.status == "rendering":
             raise ValidateErrorException("该草稿正在渲染中，请稍候")
+        if not str(device_id or "").strip() and draft.source_conversation_id:
+            # 工作台手动渲染：沿用来源会话的执行位置，避免云端会话又隐式挑默认设备。
+            conversation = self.get(Conversation, draft.source_conversation_id)
+            target = (
+                ExecutionTarget.from_conversation(conversation)
+                if conversation is not None
+                else None
+            )
+            if target is not None and target.is_cloud:
+                from internal.service.desktop_bridge_resolver import (
+                    CLOUD_DEVICE_REQUIRED_MESSAGE,
+                )
+
+                raise ValidateErrorException(CLOUD_DEVICE_REQUIRED_MESSAGE)
+            if target is not None:
+                device_id = target.device_id
         self.update(draft, status="rendering", last_error="")
 
         # 延迟导入：服务层 import 期不引入 Celery 任务链
         from internal.task.video_edit_tasks import render_video_draft_task
 
-        render_video_draft_task.delay(str(draft.id), str(account.id))
+        render_video_draft_task.delay(
+            str(draft.id), str(account.id), device_id=str(device_id or "")
+        )
 
         refreshed = self.get_owned_row(account_id=account.id, draft_id=draft_id)
         return {"queued": True, "draft": self.build_payload(refreshed)}

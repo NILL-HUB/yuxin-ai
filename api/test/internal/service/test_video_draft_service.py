@@ -335,8 +335,8 @@ def test_start_render_marks_rendering_and_dispatches_task(monkeypatch):
 
     class _TaskStub:
         @staticmethod
-        def delay(draft_id, account_id):
-            dispatched.append((draft_id, account_id))
+        def delay(draft_id, account_id, device_id=""):
+            dispatched.append((draft_id, account_id, device_id))
 
     monkeypatch.setattr(tasks, "render_video_draft_task", _TaskStub)
     result = _service(session).start_render(
@@ -346,7 +346,7 @@ def test_start_render_marks_rendering_and_dispatches_task(monkeypatch):
     assert row.status == "rendering"
     assert result["queued"] is True
     assert result["draft"]["status"] == "rendering"
-    assert dispatched == [(str(row.id), str(row.owner_account_id))]
+    assert dispatched == [(str(row.id), str(row.owner_account_id), "")]
 
 
 def test_start_render_rejects_while_rendering_in_progress():

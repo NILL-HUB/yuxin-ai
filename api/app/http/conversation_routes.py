@@ -501,6 +501,50 @@ def register_routes(quart_app):
             return _err("conversation_not_found", "该会话不存在或被删除", 404)
         return _ok({"name": conversation.name})
 
+    @quart_app.get("/conversations/<uuid:conversation_id>/execution-target")
+    async def async_get_conversation_execution_target(conversation_id) -> Response:
+        """读取会话执行位置：cloud（NULL）或 device（指定设备）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import NotFoundException
+
+        try:
+            target = await _to_thread(
+                _get_conversation_service().get_execution_target,
+                conversation_id,
+                account,
+            )
+        except NotFoundException:
+            return _err("conversation_not_found", "该会话不存在或被删除", 404)
+        return _ok(target.to_payload())
+
+    @quart_app.patch("/conversations/<uuid:conversation_id>/execution-target")
+    async def async_update_conversation_execution_target(conversation_id) -> Response:
+        """切换会话执行位置；只写绑定，在线状态由执行时解析器判定。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        scope = str(payload.get("scope") or "").strip().lower()
+        device_id = str(payload.get("device_id") or "").strip()
+
+        from internal.exception import NotFoundException
+
+        try:
+            target = await _to_thread(
+                _get_conversation_service().update_execution_target,
+                conversation_id,
+                account,
+                scope=scope,
+                device_id=device_id,
+            )
+        except NotFoundException as exc:
+            return _err("conversation_execution_target_invalid", str(exc), 404)
+        return _ok(target.to_payload())
+
     @quart_app.post("/conversations/<uuid:conversation_id>/name")
     async def async_update_conversation_name(conversation_id) -> Response:
         """async 更新会话名称。"""

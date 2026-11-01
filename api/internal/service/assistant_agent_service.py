@@ -50,6 +50,7 @@ from internal.entity.assistant_agent_entity import ASSISTANT_AGENT_DISPLAY_NAME
 from internal.entity.cancel_token_entity import CancelToken
 from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
+from internal.entity.execution_target_entity import ExecutionTarget
 from internal.lib.helper import datetime_to_timestamp
 from internal.model import Account, Conversation, Message
 from internal.schema.assistant_agent_schema import (
@@ -1033,6 +1034,7 @@ class AssistantAgentService(BaseService):
         checkpoint_thread_id: str = "",
         pre_authorized_tools: list[str] | None = None,
         tool_context: dict[str, str] | None = None,
+        execution_target: ExecutionTarget | None = None,
     ):
         """单 Agent 执行路径：经 ExecutionCoordinatorService 编排。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -1079,6 +1081,8 @@ class AssistantAgentService(BaseService):
                 pre_authorized_tools=list(pre_authorized_tools or []),
                 # 停止令牌：LLM 流式节点逐 chunk 检查，命中即结束生成（用户点「停止」）
                 cancel_token=cancel_token,
+                # 执行目标：云端会话禁止工具层隐式挑默认设备；设备会话只走指定设备
+                execution_target=execution_target,
             )
             # 进程级 checkpoint：调用方（如定时任务/后台执行）传入稳定 thread_id
             # 时启用 LangGraph checkpoint 持久化，崩溃后同 thread 续跑
@@ -1240,6 +1244,7 @@ class AssistantAgentService(BaseService):
         distant_summary="", user_memory_text="", invoke_from: str | None = None,
         cancel_token: CancelToken | None = None,
         tool_context: dict[str, str] | None = None,
+        execution_target: ExecutionTarget | None = None,
     ):
         """multi_agent 路径：经 MultiAgentExecutor 按 TaskPlan 执行多个子任务。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -1275,6 +1280,8 @@ class AssistantAgentService(BaseService):
                 message_id=message.id,
                 # 停止令牌：LLM 流式节点逐 chunk 检查（多智能体子任务继承同一配置）
                 cancel_token=cancel_token,
+                # 子任务继承同一执行目标，避免每个子 Agent 各自猜默认设备
+                execution_target=execution_target,
             )
             execution_mode = (
                 routing_decision.get("execution_mode")
@@ -1878,8 +1885,9 @@ class AssistantAgentService(BaseService):
         看到成片（否则只能自己去成品库翻）。
 
         device_id：会话绑定的桌面设备（手机/Web 显式选设备后写入 conversation）。
-        透传给 os_*/computer/browser 等**走设备 bridge** 的工具；为空时保持
-        「默认设备 > 最近在线」的自动解析。
+        透传给 os_*/computer/browser 等**走设备 bridge** 的工具；为空时不再
+        自动挑默认设备——由 AgentConfig.execution_target 决定云端（禁止设备）
+        或设备（只走指定设备）。
         """
         search_public_agents_tool = (
             self.public_agent_registry_service.convert_public_agent_search_to_tool()
@@ -2932,6 +2940,10 @@ class AssistantAgentService(BaseService):
         bound_device_id = self._apply_conversation_device_binding(
             account, conversation, getattr(req, "device_id", None)
         )
+        # 会话 `desktop_device_id` 是执行目标唯一事实源：
+        # - NULL（含本次显式解绑）= 云端：禁止工具层自动挑默认设备；
+        # - 非空 = 指定设备：只走该设备，离线不回退容器。
+        execution_target = ExecutionTarget.from_conversation(conversation)
 
         # 进程级 checkpoint 的 thread_id 默认策略：调用方未显式指定时，
         # 若管理员在公共 AI 配置开启「会话级 Checkpoint 续跑」则以会话维度启用——
@@ -3299,6 +3311,7 @@ class AssistantAgentService(BaseService):
                         invoke_from=invoke_from,
                         cancel_token=cancel_token,
                         tool_context=tool_context,
+                        execution_target=execution_target,
                     )
                 finally:
                     # 只有异常/客户端断开才写跨进程停止标记；正常完成写标记会让
@@ -3374,6 +3387,7 @@ class AssistantAgentService(BaseService):
                 checkpoint_thread_id=checkpoint_thread_id,
                 tool_context=tool_context,
                 pre_authorized_tools=pre_authorized_tools,
+                execution_target=execution_target,
             )
         finally:
             # 直接调用方断开（GeneratorExit）或异常时才写跨进程停止标记；

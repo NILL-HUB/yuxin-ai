@@ -16,7 +16,9 @@ from internal.core.agent.agents.function_call_agent import FunctionCallAgent
 from internal.core.agent.entities.agent_entity import AgentConfig
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.entities.tool_policy_entity import ToolPolicy
+from internal.core.agent.execution_target_context import current_execution_target
 from internal.entity.conversation_entity import InvokeFrom
+from internal.entity.execution_target_entity import ExecutionTarget
 
 
 class _FakeQueueManager:
@@ -57,7 +59,7 @@ class _ShouldNotRunTool:
         raise AssertionError("hard_stop 后不得继续执行同批工具")
 
 
-def _build_config(tools):
+def _build_config(tools, execution_target=None):
     return AgentConfig.model_construct(
         user_id=uuid4(),
         invoke_from=InvokeFrom.ASSISTANT_AGENT,
@@ -66,6 +68,7 @@ def _build_config(tools):
         enable_long_term_memory=False,
         tools=tools,
         tool_policy=ToolPolicy(),
+        execution_target=execution_target,
         review_config={
             "enable": False,
             "keywords": [],
@@ -75,9 +78,10 @@ def _build_config(tools):
     )
 
 
-def _build_agent(monkeypatch, tools):
+def _build_agent(monkeypatch, tools, execution_target=None):
     agent = FunctionCallAgent.model_construct(
-        llm=SimpleNamespace(), agent_config=_build_config(tools=tools)
+        llm=SimpleNamespace(),
+        agent_config=_build_config(tools=tools, execution_target=execution_target),
     )
     agent._agent_queue_manager = _FakeQueueManager()
     monkeypatch.setattr(agent, "_publish_tool_progress", lambda *a, **kw: None)
@@ -152,3 +156,41 @@ def test_extract_hard_stop_answer_parses_serialized_tool_result():
     assert "任务已停止" in answer
     # 工具卡已完整展示错误原因，最终回答不重复【停止】后的长指令
     assert "【停止】" not in answer
+
+
+class _ExecutionTargetProbeTool:
+    name = "execution_target_probe"
+
+    def __init__(self):
+        self.seen = []
+
+    def invoke(self, args):
+        target = current_execution_target()
+        self.seen.append(target)
+        return {"ok": True, "scope": getattr(target, "scope", "")}
+
+
+def test_tool_invocation_receives_agent_execution_target(monkeypatch):
+    tool = _ExecutionTargetProbeTool()
+    agent = _build_agent(
+        monkeypatch,
+        [tool],
+        execution_target=ExecutionTarget.device("device-1"),
+    )
+    state = {
+        "task_id": uuid4(),
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "call-1", "name": "execution_target_probe", "args": {}}
+                ],
+            )
+        ],
+    }
+
+    agent._tools_node(state)
+
+    assert len(tool.seen) == 1
+    assert tool.seen[0].is_device is True
+    assert tool.seen[0].device_id == "device-1"

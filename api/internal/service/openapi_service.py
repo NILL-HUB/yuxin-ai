@@ -16,6 +16,7 @@ from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.context import ContextOrchestrator
 from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
+from internal.entity.execution_target_entity import ExecutionTarget
 from internal.exception import NotFoundException, ForbiddenException
 from internal.lib.helper import build_input_parts, build_output_payload
 from internal.model import Account, EndUser, Conversation, Message
@@ -255,6 +256,7 @@ class OpenAPIService(BaseService):
                 tools=tools,
                 tool_policy=resolve_tool_policy(self.db),
                 review_config=review_config,
+                execution_target=ExecutionTarget.cloud(),
             ),
         )
 

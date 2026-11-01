@@ -22,6 +22,7 @@ from internal.core.language_model import LanguageModelManager
 from internal.core.tools.builtin_tools.providers import BuiltinProviderManager
 from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
 from internal.entity.conversation_entity import InvokeFrom
+from internal.entity.execution_target_entity import ExecutionTarget
 from internal.entity.dataset_entity import RetrievalStrategy
 from internal.model import App, Account
 from internal.lib.runtime_context import to_thread_in_app_context
@@ -858,6 +859,8 @@ class AppRuntimeService(BaseService):
                 language_model_service=language_model_service,
                 tools=tools,
                 review_config=review_config,
+                # 应用运行没有会话级设备选择：默认云端，禁止工具层隐式挑设备
+                execution_target=ExecutionTarget.cloud(),
             ),
         )
 

@@ -179,16 +179,28 @@ class DesktopDeviceService(BaseService):
 
         为什么单独暴露：**本地知识库**的文件只存在于某台电脑上，登记时必须知道
         "文件在哪台机器上"（`upload_file.device_id`）——只拿 origin/token 不足以表达归属。
+
+        ExecutionTarget 注入时：cloud 直接返回 None（不猜设备），device 只解析目标设备。
         """
+        from internal.core.agent.execution_target_context import (
+            current_execution_target,
+        )
+
+        target = current_execution_target()
         lease_threshold = _utcnow_naive() - timedelta(seconds=DEVICE_ONLINE_TTL_SECONDS)
+        query = self.db.session.query(DesktopDevice).filter(
+            DesktopDevice.account_id == account_id,
+            DesktopDevice.status == "online",
+            DesktopDevice.last_seen_at >= lease_threshold,
+        )
+        if target is not None:
+            if target.is_cloud:
+                return None
+            query = query.filter(DesktopDevice.device_id == target.device_id)
         return (
-            self.db.session.query(DesktopDevice)
-            .filter(
-                DesktopDevice.account_id == account_id,
-                DesktopDevice.status == "online",
-                DesktopDevice.last_seen_at >= lease_threshold,
+            query.order_by(
+                DesktopDevice.is_default.desc(), DesktopDevice.last_seen_at.desc()
             )
-            .order_by(DesktopDevice.is_default.desc(), DesktopDevice.last_seen_at.desc())
             .first()
         )
 

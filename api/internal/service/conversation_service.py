@@ -18,6 +18,7 @@ from internal.entity.conversation_entity import (
     ConversationInfo,
     SuggestedQuestions, InvokeFrom, MessageStatus,
 )
+from internal.entity.execution_target_entity import ExecutionTarget
 from internal.lib.helper import datetime_to_timestamp
 from internal.lib.runtime_context import to_thread_in_app_context
 from pkg.paginator import Paginator
@@ -792,6 +793,49 @@ class ConversationService(BaseService):
 
         # 2.校验通过返回会话d
         return conversation
+
+    def get_execution_target(
+        self, conversation_id: UUID, account: Account
+    ) -> ExecutionTarget:
+        """读取会话执行位置：desktop_device_id 为空=云端，否则=指定设备。"""
+        return ExecutionTarget.from_conversation(
+            self.get_conversation(conversation_id, account)
+        )
+
+    def update_execution_target(
+        self,
+        conversation_id: UUID,
+        account: Account,
+        *,
+        scope: str,
+        device_id: str = "",
+    ) -> ExecutionTarget:
+        """切换会话执行位置（云 -> 设备 / 设备 -> 云 / 换设备）。
+
+        这里只写绑定，不检查设备在线：离线可先绑定，执行时由 resolver 给出
+        「指定设备不可用」明确错误（与聊天请求 `device_id` 语义一致）。
+        """
+        conversation = self.get_conversation(conversation_id, account)
+        normalized_scope = str(scope or "").strip().lower()
+        normalized_device = str(device_id or "").strip()
+        if normalized_scope == "cloud":
+            if conversation.desktop_device_id:
+                self.update(conversation, desktop_device_id=None)
+            return ExecutionTarget.cloud()
+        if normalized_scope != "device":
+            raise NotFoundException("执行位置不合法：仅支持 cloud / device")
+        if not normalized_device:
+            raise NotFoundException("选择设备执行时 device_id 不能为空")
+        from internal.service.desktop_device_service import DesktopDeviceService
+
+        if not DesktopDeviceService(db=self.db).device_bindable(
+            account.id, normalized_device
+        ):
+            raise NotFoundException(
+                "指定的设备不存在或已解绑，请在设备列表中选择其他设备后重试"
+            )
+        self.update(conversation, desktop_device_id=normalized_device)
+        return ExecutionTarget.device(normalized_device)
 
     @staticmethod
     def _running_conversation_ids(conversation_ids) -> set:

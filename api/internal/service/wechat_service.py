@@ -22,6 +22,7 @@ from internal.core.agent.entities.agent_entity import (
 from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.entity.app_entity import AppStatus, DEFAULT_APP_CONFIG
 from internal.entity.conversation_entity import MessageStatus, InvokeFrom
+from internal.entity.execution_target_entity import ExecutionTarget
 from internal.entity.platform_entity import WechatConfigStatus
 from internal.exception import FailException
 from internal.model import App, WechatEndUser, EndUser, Message, WechatMessage, Conversation
@@ -403,6 +404,7 @@ class WechatService(BaseService):
                     tools=tools,
                     tool_policy=resolve_tool_policy(self.db),
                     review_config=review_config,
+                    execution_target=ExecutionTarget.cloud(),
                 ),
             )
 

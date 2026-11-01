@@ -17,6 +17,46 @@ from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
+# 云端执行目标下仍允许走 worker 的端点：浏览器是唯一有云端等价能力的设备类工具
+# （容器 llmops-browser-worker）。终端/文件/GUI/电脑控制必须显式选设备，不能把
+# 云端会话静默派给某台电脑或共享宿主机。
+CLOUD_ALLOWED_WORKER_PURPOSES = frozenset({"/browser"})
+
+
+def _cloud_device_required_result() -> dict[str, Any]:
+    from internal.service.desktop_bridge_resolver import (
+        CLOUD_DEVICE_REQUIRED_MESSAGE,
+    )
+
+    return {
+        "ok": False,
+        "error": CLOUD_DEVICE_REQUIRED_MESSAGE,
+        "error_code": "device_required",
+        # 与 desktop_offline 同语义：模型必须停止，不要改用终端/沙箱/静态抓取绕路
+        "hard_stop": True,
+        "fallback_forbidden": ["os_terminal", "execute_code", "web_extract"],
+    }
+
+
+def _execution_target_device_id(payload: dict[str, Any]) -> tuple[str, Any]:
+    """返回本次调用的有效 device_id 与当前执行目标。
+
+    - 设备目标：覆盖工具 payload 里的空 device_id（工具实例在云端/设备两种场景
+      共用，不能在构造时写死）；
+    - 云端目标：保持空 device_id，由 resolver 跳过默认设备；
+    - 未注入目标（legacy 后台调用）：沿用 payload。
+    """
+    from internal.core.agent.execution_target_context import (
+        current_execution_target,
+    )
+
+    target = current_execution_target()
+    requested = str(payload.get("device_id") or "").strip()
+    if target is not None and target.is_device:
+        requested = target.device_id
+    return requested, target
+
+
 
 def _inject_session_scopes(payload: dict[str, Any]) -> dict[str, Any]:
     """注入会话工作区授权目录（payload.session_scopes）。
@@ -110,8 +150,16 @@ def resolve_direct_worker(
     )
     from internal.service.tool_credential_resolver import get_tool_credential
 
-    requested_device = str(payload.get("device_id") or "").strip()
-    # 优先按账号动态解析已注册的桌面设备 bridge（解决随机 token 无法静态配置的断链）
+    requested_device, target = _execution_target_device_id(payload)
+    if (
+        target is not None
+        and target.is_cloud
+        and not requested_device
+        and purpose not in CLOUD_ALLOWED_WORKER_PURPOSES
+    ):
+        # 云端会话 + 没选设备：本机类工具必须显式失败，绝不猜一台机器执行
+        return _cloud_device_required_result()
+    # 优先按账号动态解析已注册的桌面设备 bridge；cloud 目标由 resolver 直接返回 None
     resolved = resolve_desktop_bridge(
         payload.get("requester"),
         purpose=purpose,
@@ -130,10 +178,20 @@ def resolve_direct_worker(
             "error_code": "desktop_offline",
         }
     else:
-        # 回退静态配置（独立 worker / 容器内 worker）
+        # 回退静态配置（独立 worker / 容器内 worker）。
+        # 云端执行目标只有 /browser 会走到这里（其它端点已在上方直接失败）。
         endpoint = get_tool_credential(static_url_env)
         token = get_tool_credential(static_token_env)
     if not endpoint or not token:
+        if target is not None and target.is_cloud:
+            return {
+                "ok": False,
+                "error": (
+                    "云端浏览器未配置（BROWSER_AUTOMATION_URL/TOKEN），且当前会话没有选择桌面设备。"
+                    "请让管理员配置云端浏览器，或在会话中选择一台在线设备后重试。"
+                ),
+                "error_code": "desktop_offline",
+            }
         return {
             "ok": False,
             "error": unavailable_error or resolve_unavailable_message(requested_device),
@@ -194,9 +252,11 @@ def call_host_worker(
     """
     payload = _inject_session_scopes(payload)
 
-    # 0.会话绑定的设备（可选）：非空时只解析该设备，不回退静态配置——避免
-    #   「指定设备」语义下静默换到别的机器执行。
-    requested_device = str(payload.get("device_id") or "").strip()
+    # 0.执行目标（会话级）：设备目标覆盖工具 payload 里的空 device_id；云端目标
+    #   不注入。工具实例是预构建的，不能在构造时写死设备。
+    requested_device, execution_target = _execution_target_device_id(payload)
+    if execution_target is not None and execution_target.is_device:
+        payload = {**payload, "device_id": requested_device}
     gateway_mode = _resolve_gateway_mode()
 
     # 0.1 网关优先（gateway_mode=prefer 且已绑定设备）：下行走常驻链路，绕过 NAT。

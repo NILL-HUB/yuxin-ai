@@ -115,6 +115,11 @@ class AgentConfig(BaseModel):
     # 仅进程内使用，不参与序列化/落库。
     cancel_token: Any = None
 
+    # 本轮执行目标（ExecutionTarget）：云端/设备。工具调用期间写入
+    # execution_target_context，设备解析器据此禁止云端隐式选默认设备。
+    # None=legacy（非对话后台调用保留旧的默认设备解析）。
+    execution_target: Any = None
+
     # 智能体使用的工具列表
     tools: list[BaseTool] = Field(default_factory=list)
 

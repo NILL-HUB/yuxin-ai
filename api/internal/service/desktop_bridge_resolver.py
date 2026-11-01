@@ -15,6 +15,14 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# 云端会话调用**本机类**工具时的统一文案：用户没有选设备，系统不能猜一台机器执行。
+CLOUD_DEVICE_REQUIRED_MESSAGE = (
+    "当前会话在云端执行，但你还没有选择桌面设备。"
+    "本机操作必须先选择一台设备（或使用桌面客户端）后重试；"
+    "云端只会执行浏览器等云端能力，不会自动挑一台电脑代替你操作。"
+)
+
+
 # 「无可用桌面连接」的**统一用户可见文案**（单一事实源，4 处消费方共用）：
 #   os_file_task / os_recycle_bin / os_snapshot（内置工具）与 recycle_bin_handlers（平台回收站）。
 # 收敛原因：此前四处各写一份、措辞不一（"均未配置" vs "…或…未配置"），且只讲内部 env 名，
@@ -63,12 +71,37 @@ def resolve_desktop_bridge(
         account_id: 当前账号 ID（工具实例的 requester）。缺失时跳过动态解析。
         purpose: 仅用于日志（如 "/file" / "/control"）。
         device_id: 会话绑定的设备标识。
-            - 为空：保持既有行为（默认设备 > 最近在线 → 静态环境变量回退）；
+            - 为空：legacy 调用保持既有行为（默认设备 > 最近在线 → 静态回退）；
+              但**注入了 ExecutionTarget 时**，cloud 目标直接返回 None（禁止隐式挑设备），
+              device 目标使用目标里的 device_id；
             - 非空：**只解析指定设备**（校验归属 + 心跳租约），不命中直接返回 None，
               **不回退静态配置**——「指定设备」语义下静默换到别的机器执行是错误行为，
               调用方应以 resolve_unavailable_message(device_id) 返回明确文案。
     """
+    from internal.core.agent.execution_target_context import (
+        current_execution_target,
+    )
+
+    target = current_execution_target()
     requested = _normalize(device_id)
+    if target is not None:
+        if target.is_cloud:
+            if not requested:
+                logger.info(
+                    "云端执行目标：跳过默认设备解析(%s) account=%s", purpose, account_id
+                )
+                return None
+        else:
+            if requested and requested != target.device_id:
+                logger.warning(
+                    "设备执行目标与显式设备不一致，拒绝解析(%s) account=%s target=%s requested=%s",
+                    purpose,
+                    account_id,
+                    target.device_id,
+                    requested,
+                )
+                return None
+            requested = target.device_id
     if requested:
         if account_id:
             try:

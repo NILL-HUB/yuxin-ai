@@ -363,9 +363,18 @@ class VideoRenderDraftTool(BaseTool):
         from internal.exception import NotFoundException, ValidateErrorException
         from app.http.module import injector
         from internal.service.video_draft_service import VideoDraftService
+        from internal.core.agent.execution_target_context import (
+            device_target_or_error,
+        )
+
+        device_id, target_error = device_target_or_error()
+        if target_error:
+            return json.dumps(target_error, ensure_ascii=False)
 
         try:
-            result = injector.get(VideoDraftService).start_render(account=account, draft_id=draft_id)
+            result = injector.get(VideoDraftService).start_render(
+                account=account, draft_id=draft_id, device_id=device_id
+            )
         except NotFoundException as exc:
             return _error(str(exc))
         except ValidateErrorException as exc:

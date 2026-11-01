@@ -98,11 +98,19 @@ class VideoSubtitleTool(BaseTool):
             normalized = checked
 
         try:
+            from internal.core.agent.execution_target_context import (
+                device_target_or_error,
+            )
+
+            device_id, target_error = device_target_or_error()
+            if target_error:
+                return json.dumps(target_error, ensure_ascii=False)
             async_result = _load_task().delay(
                 str(knowledge_base_id), str(document_id), normalized,
                 str(name or "").strip(), account_id,
                 message_id=str(kwargs.get("message_id") or self.message_id or ""),
                 conversation_id=str(kwargs.get("conversation_id") or self.conversation_id or ""),
+                device_id=device_id,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("字幕任务提交失败 account_id=%s", account_id, exc_info=True)

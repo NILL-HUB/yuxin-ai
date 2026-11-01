@@ -23,6 +23,8 @@ import logging
 
 from celery import shared_task
 
+from internal.core.agent.execution_target_context import run_with_device_context
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -253,7 +255,7 @@ def video_concat_task(
 def video_subtitle_task(
     self, knowledge_base_id: str, document_id: str, cues,
     name: str, account_id: str,
-    message_id: str = "", conversation_id: str = "",
+    message_id: str = "", conversation_id: str = "", device_id: str = "",
 ):
     """给库内视频烧录字幕并存入成品库，完成后回填到原对话消息（**烧录在用户电脑上执行**）。
 
@@ -298,7 +300,8 @@ def video_subtitle_task(
         )
 
     result = _delegate(
-        self, "subtitle", _run,
+        self, "subtitle",
+        lambda: run_with_device_context(device_id, _run),
         notify=lambda message: notify_video_edit_failed(
             account_id=account_id, name=name, error_message=message, tool="video_subtitle",
         ),
@@ -357,7 +360,9 @@ def video_reassemble_task(
     reject_on_worker_lost=True,
     soft_time_limit=1800,  # 30 分钟：覆盖长片；渲染在用户桌面端执行，服务端只编排+等待
 )
-def render_video_draft_task(self, draft_id: str, account_id: str):
+def render_video_draft_task(
+    self, draft_id: str, account_id: str, device_id: str = ""
+):
     """草稿渲染（**算力在用户桌面端**，服务端经 bridge 编排并落库）。
 
     与 video_subtitle 同为「Celery 编排 → 桌面 bridge → 落库」范式；差异在
@@ -371,7 +376,10 @@ def render_video_draft_task(self, draft_id: str, account_id: str):
     service = _load_draft_service()
     account = _load_account(account_id)
 
-    result = service.execute_render(account=account, draft_id=draft_id)
+    result = run_with_device_context(
+        device_id,
+        lambda: service.execute_render(account=account, draft_id=draft_id),
+    )
     render = result.get("render") or {}
     if not render.get("ok"):
         draft = result.get("draft") or {}

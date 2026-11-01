@@ -793,6 +793,86 @@ class TestConversationServiceBasics:
 
         assert result is conversation
 
+    def test_get_execution_target_maps_null_to_cloud_and_id_to_device(self, monkeypatch):
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+        conversation = SimpleNamespace(
+            id=uuid4(), created_by=account.id, is_deleted=False, desktop_device_id=None
+        )
+        monkeypatch.setattr(service, "get", lambda *_args, **_kwargs: conversation)
+
+        assert service.get_execution_target(conversation.id, account).is_cloud is True
+
+        conversation.desktop_device_id = "device-1"
+        target = service.get_execution_target(conversation.id, account)
+        assert target.is_device is True
+        assert target.device_id == "device-1"
+
+    def test_update_execution_target_cloud_clears_binding(self, monkeypatch):
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+        conversation = SimpleNamespace(
+            id=uuid4(),
+            created_by=account.id,
+            is_deleted=False,
+            desktop_device_id="device-1",
+        )
+        monkeypatch.setattr(
+            service, "get_conversation", lambda *_args, **_kwargs: conversation
+        )
+        updates = []
+        monkeypatch.setattr(
+            service,
+            "update",
+            lambda target, **kwargs: updates.append((target, kwargs)) or target,
+        )
+
+        target = service.update_execution_target(
+            conversation.id, account, scope="cloud"
+        )
+
+        assert target.is_cloud is True
+        assert updates == [(conversation, {"desktop_device_id": None})]
+
+    def test_update_execution_target_device_validates_bindable(self, monkeypatch):
+        service = self._build_service()
+        account = SimpleNamespace(id=uuid4())
+        conversation = SimpleNamespace(
+            id=uuid4(),
+            created_by=account.id,
+            is_deleted=False,
+            desktop_device_id=None,
+        )
+        monkeypatch.setattr(
+            service, "get_conversation", lambda *_args, **_kwargs: conversation
+        )
+        updates = []
+        monkeypatch.setattr(
+            service,
+            "update",
+            lambda target, **kwargs: updates.append((target, kwargs)) or target,
+        )
+
+        from internal.service.desktop_device_service import DesktopDeviceService
+
+        monkeypatch.setattr(
+            DesktopDeviceService,
+            "device_bindable",
+            lambda self, account_id, device_id: device_id == "device-1",
+        )
+
+        target = service.update_execution_target(
+            conversation.id, account, scope="device", device_id="device-1"
+        )
+
+        assert target.is_device is True
+        assert updates == [(conversation, {"desktop_device_id": "device-1"})]
+
+        with pytest.raises(NotFoundException):
+            service.update_execution_target(
+                conversation.id, account, scope="device", device_id="device-2"
+            )
+
     def test_delete_message_should_mark_message_deleted_when_conversation_matched(self, monkeypatch):
         service = self._build_service()
         account = SimpleNamespace(id=uuid4())
