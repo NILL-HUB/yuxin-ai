@@ -225,6 +225,8 @@ class ChatRunService:
         error: str = "",
         conversation_id: str = "",
         message_id: str = "",
+        failure_kind: str = "",
+        retryable: bool | None = None,
     ) -> Optional[dict]:
         status = self.get(run_id)
         if status is None:
@@ -235,6 +237,10 @@ class ChatRunService:
             return status
         status["status"] = status_code
         status["error"] = str(error or "")[:1000]
+        if failure_kind:
+            status["failure_kind"] = str(failure_kind)
+        if retryable is not None:
+            status["retryable"] = bool(retryable)
         status["finished_at"] = _now_iso()
         if conversation_id:
             status["conversation_id"] = str(conversation_id)
@@ -257,6 +263,8 @@ class ChatRunService:
         status_code: str = "cancelled",
         *,
         error: str = "",
+        failure_kind: str = "",
+        retryable: bool | None = None,
     ) -> Optional[dict]:
         """强制把 run 收口到终态（用户强制停止 / 运行超时看门狗）。
 
@@ -270,6 +278,10 @@ class ChatRunService:
         status["cancel_requested"] = True
         status["status"] = status_code
         status["error"] = str(error or "")[:1000]
+        if failure_kind:
+            status["failure_kind"] = str(failure_kind)
+        if retryable is not None:
+            status["retryable"] = bool(retryable)
         status["finished_at"] = _now_iso()
         saved = self._save(status)
         try:

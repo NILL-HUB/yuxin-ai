@@ -60,6 +60,9 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
     answer_preview = ""
     saw_stop = False
     last_error = ""
+    last_error_code = ""
+    last_failure_kind = ""
+    last_retryable = None
     last_preview_flush = time.monotonic()
     last_touch = time.monotonic()
     last_cancel_check = 0.0
@@ -121,7 +124,11 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
                     run_id, run_service.error_frame(timeout_error)
                 )
                 run_service.force_finish(
-                    run_id, "failed", error=timeout_error
+                    run_id,
+                    "failed",
+                    error=timeout_error,
+                    failure_kind="timeout",
+                    retryable=True,
                 )
             except Exception:
                 logger.warning("运行超时看门狗执行失败 run_id=%s", run_id, exc_info=True)
@@ -175,6 +182,12 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
                 saw_stop = True
             elif event == _EVENT_ERROR:
                 last_error = str(data.get("observation") or data.get("error") or "")[:1000]
+                last_error_code = str(data.get("error_code") or "")
+                last_failure_kind = str(data.get("failure_kind") or "")
+                retryable_value = data.get("retryable")
+                last_retryable = (
+                    retryable_value if isinstance(retryable_value, bool) else None
+                )
 
             if now - last_cancel_check >= 1.0:
                 last_cancel_check = now
@@ -192,6 +205,8 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
         if timed_out["value"]:
             status_code = "failed"
             error = timeout_error
+            last_failure_kind = "timeout"
+            last_retryable = True
         elif run_service.is_cancel_requested(run_id) or saw_stop:
             status_code = "cancelled"
             error = ""
@@ -201,13 +216,16 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
         else:
             status_code = "completed"
             error = ""
-        run_service.finish(
-            run_id,
-            status_code,
-            error=error,
-            conversation_id=conversation_id,
-            message_id=message_id,
-        )
+        finish_kwargs = {
+            "error": error,
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+        }
+        if last_failure_kind:
+            finish_kwargs["failure_kind"] = last_failure_kind
+        if last_retryable is not None:
+            finish_kwargs["retryable"] = last_retryable
+        run_service.finish(run_id, status_code, **finish_kwargs)
         return {
             "executed": True,
             "status": status_code,
@@ -223,6 +241,8 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
             error=str(exc),
             conversation_id=conversation_id,
             message_id=message_id,
+            failure_kind="runtime",
+            retryable=False,
         )
         return {"executed": False, "reason": "exception", "error": str(exc)}
     finally:

@@ -40,6 +40,10 @@ from internal.core.agent.failure_policy import (
     is_idempotent_tool_call,
     sleep_before_retry,
 )
+from internal.core.agent.retry_notifier import (
+    reset_retry_notifier,
+    set_retry_notifier,
+)
 from internal.core.agent.tool_output_stream import (
     reset_background_task_registrar,
     reset_tool_output_emitter,
@@ -510,10 +514,50 @@ class FunctionCallAgent(BaseAgent):
             invoke_from=self.agent_config.invoke_from.value if self.agent_config.invoke_from else "",
             entrypoint="agent_llm",
         )
+        # 模型重试可见化：网关退避前回调这里，推一行「连接波动，正在自动重试」。
+        # 使用独立 event_id，避免覆盖本轮思考卡；恢复后原地收口为 success。
+        retry_event_id = uuid.uuid5(
+            uuid.NAMESPACE_URL, f"model-retry:{state['task_id']}"
+        )
+        retry_state = {"count": 0, "closed": False}
+
+        def _publish_retry(info: dict[str, Any]) -> None:
+            attempt = int(info.get("attempt") or 0)
+            max_attempts = int(info.get("max_attempts") or 0)
+            delay_s = max(0.0, float(info.get("delay_ms") or 0) / 1000)
+            retry_state["count"] = attempt
+            retry_state["closed"] = False
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                build_thought_progress_thought(
+                    task_id=state["task_id"],
+                    event_id=retry_event_id,
+                    status=ProgressStatus.RUNNING,
+                    text=(
+                        f"连接有些波动，正在自动重试（第 {attempt}/{max_attempts} 次，"
+                        f"约 {delay_s:.1f} 秒后继续）"
+                    ),
+                    source="model_retry",
+                ),
+            )
+
+        retry_token = set_retry_notifier(_publish_retry)
         try:
             async for chunk in iterate_cancelable(llm.astream(llm_messages), cancel_token):
                 if chunk is None:  # 跳过无效 chunk
                     continue
+                if retry_state["count"] and not retry_state["closed"]:
+                    retry_state["closed"] = True
+                    self.agent_queue_manager.publish(
+                        state["task_id"],
+                        build_thought_progress_thought(
+                            task_id=state["task_id"],
+                            event_id=retry_event_id,
+                            status=ProgressStatus.SUCCESS,
+                            text="连接已恢复，继续执行",
+                            source="model_retry",
+                        ),
+                    )
                 if gathered is None:
                     gathered = chunk
                 else:
@@ -565,6 +609,7 @@ class FunctionCallAgent(BaseAgent):
             )
             raise
         finally:
+            reset_retry_notifier(retry_token)
             reset_model_failover_context(failover_token)
 
         # 流是否因「用户停止」而提前结束：CancelledError 已被可取消迭代器消化，

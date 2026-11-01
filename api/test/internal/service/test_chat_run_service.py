@@ -330,3 +330,47 @@ def test_execute_chat_run_timeout_watchdog_force_finishes(monkeypatch):
     assert run.cancel is True
     assert result["status"] == "failed"
     assert result["conversation_id"] == "c-1"
+
+
+def test_finish_records_failure_classification():
+    """失败类别/可重试要进 run 状态，供前端展示「继续执行」与排查。"""
+    service = _service()
+    run = service.create("account-1")
+    service.mark_running(run["run_id"])
+
+    saved = service.finish(
+        run["run_id"],
+        "failed",
+        error="网络波动",
+        failure_kind="transient",
+        retryable=True,
+    )
+
+    assert saved["status"] == "failed"
+    assert saved["failure_kind"] == "transient"
+    assert saved["retryable"] is True
+
+
+def test_execute_chat_run_parses_structured_error_frame():
+    from internal.task.assistant_agent_tasks import _execute_chat_run
+
+    run = _RunRecorder()
+    service = _ChatService(
+        [
+            'event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n',
+            'event: error\ndata:{"observation":"网络波动，已自动重试","error_code":"network_error","failure_kind":"transient","retryable":true}\n\n',
+        ]
+    )
+
+    result = _execute_chat_run(
+        run_service=run,
+        service=service,
+        account=object(),
+        req=object(),
+        run_id="run-1",
+    )
+
+    assert result["status"] == "failed"
+    assert run.finished["status"] == "failed"
+    assert run.finished["failure_kind"] == "transient"
+    assert run.finished["retryable"] is True

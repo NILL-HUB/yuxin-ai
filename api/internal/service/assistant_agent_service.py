@@ -42,6 +42,7 @@ from internal.core.agent.failure_utils import (
     build_failure_observation,
     decorate_failure_frame,
 )
+from internal.core.agent.failure_policy import classify_exception
 from internal.core.context import ContextOrchestrator
 from internal.core.agent.usage_utils import (
     charge_for_feature,
@@ -1228,6 +1229,10 @@ class AssistantAgentService(BaseService):
             yield f"event: {BillingEventType.CANCELLED.value}\ndata:{json.dumps(billing_cancelled.to_sse())}\n\n"
             failure_text = build_failure_observation(e, "单智能体执行")
             yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': failure_text, 'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+            # 结构化失败帧：让 run 状态机与前端拿到失败类别/是否可重试，
+            # 而不是只有一段中文文本（「继续执行」入口据此显示）。
+            failure = classify_exception(e)
+            yield f"event: {QueueEvent.ERROR.value}\ndata:{json.dumps({'id': str(message.id), 'task_id': str(message.id), 'message_id': str(message.id), 'conversation_id': str(conversation.id), 'observation': failure_text, 'error_code': failure.code, 'failure_kind': failure.kind, 'retryable': failure.retryable}, ensure_ascii=False)}\n\n"
         finally:
             # 无论正常完成、异常、还是 GeneratorExit（用户关闭页面），都持久化已收集的 answer
             if collected_answer:
@@ -1253,6 +1258,7 @@ class AssistantAgentService(BaseService):
         cancel_token: CancelToken | None = None,
         tool_context: dict[str, str] | None = None,
         execution_target: ExecutionTarget | None = None,
+        soft_deadline: float = 0.0,
     ):
         """multi_agent 路径：经 MultiAgentExecutor 按 TaskPlan 执行多个子任务。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -1290,6 +1296,8 @@ class AssistantAgentService(BaseService):
                 cancel_token=cancel_token,
                 # 子任务继承同一执行目标，避免每个子 Agent 各自猜默认设备
                 execution_target=execution_target,
+                # 子任务继承同一软时间预算，避免多智能体绕过收尾提示
+                soft_deadline=soft_deadline,
             )
             execution_mode = (
                 routing_decision.get("execution_mode")
@@ -3345,6 +3353,7 @@ class AssistantAgentService(BaseService):
                         cancel_token=cancel_token,
                         tool_context=tool_context,
                         execution_target=execution_target,
+                        soft_deadline=soft_deadline,
                     )
                 finally:
                     # 只有异常/客户端断开才写跨进程停止标记；正常完成写标记会让

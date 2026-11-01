@@ -663,6 +663,7 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 self._retry_attempts,
                 type(exc).__name__,
             )
+            self._notify_retry(exc, attempt_index, delay_ms)
             _time.sleep(delay_ms / 1000)
         return delay_ms
 
@@ -681,8 +682,24 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 self._retry_attempts,
                 type(exc).__name__,
             )
+            self._notify_retry(exc, attempt_index, delay_ms)
             await asyncio.sleep(delay_ms / 1000)
         return delay_ms
+
+    def _notify_retry(self, exc: Exception, attempt_index: int, delay_ms: int) -> None:
+        """把「即将重试」推给 Agent 的可观测层（无发布器时静默）。"""
+        try:
+            from internal.core.agent.failure_policy import classify_exception
+            from internal.core.agent.retry_notifier import notify_retry
+
+            notify_retry(
+                attempt=attempt_index + 1,
+                max_attempts=self._retry_attempts,
+                delay_ms=delay_ms,
+                reason=classify_exception(exc).kind,
+            )
+        except Exception:
+            logger.debug("发送模型重试可见事件失败（忽略）", exc_info=True)
 
     @staticmethod
     def _model_descriptor(model: Any) -> dict[str, Any]:
