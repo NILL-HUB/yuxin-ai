@@ -58,19 +58,30 @@ def build_failure_observation(error: Any, context: str = "") -> str:
     历史缺陷：这里直接拼 ``str(error)``，把 asyncpg 的
     ``badly formed hexadecimal UUID string`` 原样塞进 SSE error 帧。
     现在只保留中文语境（context）+ 归类后的用户文案，内部异常类型/文本写入日志。
+
+    用户文案按失败语义选择（网络波动/限流/鉴权/上下文超长/能力缺失…），
+    不再所有错误都显示同一句「请稍后重试」——用户需要知道能不能重试。
     """
+    from internal.core.agent.failure_policy import classify_exception
+
     code = failure_error_code(error)
+    failure = classify_exception(error)
     normalized_context = str(context or "").strip()
     logger.warning(
-        "执行失败（详情仅记日志）: error_code=%s context=%s error_type=%s detail=%s",
+        "执行失败（详情仅记日志）: error_code=%s failure_kind=%s retryable=%s "
+        "context=%s error_type=%s detail=%s",
         code,
+        failure.kind,
+        failure.retryable,
         normalized_context or "-",
         type(error).__name__,
         str(error or "").strip()[:2000],
     )
 
     base_message = (
-        _USER_TIMEOUT_MESSAGE if code == ERROR_CODE_TIMEOUT else _USER_ERROR_MESSAGE
+        _USER_TIMEOUT_MESSAGE
+        if code == ERROR_CODE_TIMEOUT
+        else (failure.user_hint or _USER_ERROR_MESSAGE)
     )
     if normalized_context:
         return f"{normalized_context}：{base_message}"

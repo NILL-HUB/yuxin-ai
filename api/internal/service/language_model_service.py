@@ -636,6 +636,55 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
         return _is_retryable_runtime_error(exc)
 
     @staticmethod
+    def _retry_wait_ms(exc: Exception, attempt_index: int) -> int:
+        """重试前的退避毫秒（指数 + jitter，服务端 Retry-After 优先）。"""
+        from internal.core.agent.failure_policy import (
+            extract_retry_after_ms,
+            retry_delay_ms,
+        )
+
+        return retry_delay_ms(
+            attempt_index + 1,
+            base_ms=400,
+            cap_ms=1500,
+            retry_after_ms=extract_retry_after_ms(exc),
+        )
+
+    def _wait_before_retry(self, exc: Exception, attempt_index: int) -> int:
+        """同步链路的退避（异步链路用 ``_await_before_retry``，可被取消打断）。"""
+        if attempt_index + 1 >= self._retry_attempts:
+            return 0
+        delay_ms = self._retry_wait_ms(exc, attempt_index)
+        if delay_ms > 0:
+            logger.warning(
+                "LLM 重试退避 %sms（第 %d/%d 次）: %s",
+                delay_ms,
+                attempt_index + 1,
+                self._retry_attempts,
+                type(exc).__name__,
+            )
+            _time.sleep(delay_ms / 1000)
+        return delay_ms
+
+    async def _await_before_retry(self, exc: Exception, attempt_index: int) -> int:
+        """异步链路的退避；``asyncio.sleep`` 会被上层取消立即打断（停止语义）。"""
+        import asyncio
+
+        if attempt_index + 1 >= self._retry_attempts:
+            return 0
+        delay_ms = self._retry_wait_ms(exc, attempt_index)
+        if delay_ms > 0:
+            logger.warning(
+                "LLM 重试退避 %sms（第 %d/%d 次）: %s",
+                delay_ms,
+                attempt_index + 1,
+                self._retry_attempts,
+                type(exc).__name__,
+            )
+            await asyncio.sleep(delay_ms / 1000)
+        return delay_ms
+
+    @staticmethod
     def _model_descriptor(model: Any) -> dict[str, Any]:
         """提取模型/Key 的可观测标识（写入 routing_log 的 attempt 列表）。"""
         if isinstance(model, RuntimeFallbackLanguageModelProxy):
@@ -876,6 +925,7 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 )
                 if _is_immediate_failover_error(exc):
                     break
+                self._wait_before_retry(exc, attempt_index)
             else:
                 if attempts:
                     self._report_failover(
@@ -984,6 +1034,7 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 )
                 if _is_immediate_failover_error(exc):
                     break
+                await self._await_before_retry(exc, attempt_index)
             else:
                 if attempts:
                     self._report_failover(
@@ -1099,6 +1150,7 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 )
                 if _is_immediate_failover_error(exc):
                     break
+                self._wait_before_retry(exc, attempt_index)
             else:
                 if attempts:
                     self._report_failover(
@@ -1239,6 +1291,7 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 )
                 if _is_immediate_failover_error(exc):
                     break
+                await self._await_before_retry(exc, attempt_index)
             else:
                 if attempts:
                     self._report_failover(
@@ -1409,6 +1462,7 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 )
                 if _is_immediate_failover_error(exc):
                     break
+                self._wait_before_retry(exc, attempt_index)
             else:
                 if attempts:
                     self._report_failover(

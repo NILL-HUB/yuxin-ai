@@ -28,6 +28,18 @@ from internal.core.agent.execution_target_context import (
     reset_execution_target,
     set_execution_target,
 )
+from internal.core.agent.failure_policy import (
+    MAX_REPEATED_ACTIONS,
+    MAX_REPEATED_IDEMPOTENT_ACTIONS,
+    MAX_TOOL_RETRIES,
+    TOOL_RETRY_BASE_MS,
+    TOOL_RETRY_CAP_MS,
+    action_signature,
+    classify_exception,
+    classify_tool_payload,
+    is_idempotent_tool_call,
+    sleep_before_retry,
+)
 from internal.core.agent.tool_output_stream import (
     reset_background_task_registrar,
     reset_tool_output_emitter,
@@ -1223,6 +1235,7 @@ class FunctionCallAgent(BaseAgent):
         from internal.lib.runtime_context import run_in_app_context
 
         batch_total = len(tool_calls)
+        cancel_token = getattr(self.agent_config, "cancel_token", None)
         event_ids = [uuid.uuid4() for _ in tool_calls]
         resolved_tools = [
             self._resolve_tool(str(tc.get("name") or ""), tools_by_name, tools_by_alias)
@@ -1270,7 +1283,9 @@ class FunctionCallAgent(BaseAgent):
                         else None
                     )
                     try:
-                        value = tool.invoke(tool_call.get("args") or {})
+                        value = self._invoke_tool_with_retry(
+                            tool, tool_call, cancel_token=cancel_token
+                        )
                     finally:
                         reset_execution_target(target_token)
                     return {
@@ -1473,6 +1488,18 @@ class FunctionCallAgent(BaseAgent):
         todo_steps_updated = False
         clarification_pending = False
         hard_stop = False
+        current_task_id = str(state.get("task_id") or "")
+        if str(state.get("guard_task_id") or "") != current_task_id:
+            # 新一轮（checkpoint 会跨轮恢复 state）：计数/停用/预算提示必须归零
+            action_counts: dict[str, int] = {}
+            blocked_tools: dict[str, str] = {}
+            budget_warning_sent = False
+            guard_task_id = current_task_id
+        else:
+            action_counts = dict(state.get("action_counts") or {})
+            blocked_tools = dict(state.get("blocked_tools") or {})
+            budget_warning_sent = bool(state.get("budget_warning_sent"))
+            guard_task_id = current_task_id
         narration_actions = list(state.get("narration_actions") or [])
         narration_revision = int(state.get("narration_revision") or 0)
         for call_index, tool_call in enumerate(tool_calls):
@@ -1501,6 +1528,49 @@ class FunctionCallAgent(BaseAgent):
                 parallel_index=call_index + 1,
                 parallel_total=batch_total,
             )
+
+            # 4.01 循环守卫（作用域停止，不做任务级 hard_stop）：
+            # - 工具已通过 agent_directive 停用（如验证码拦截）：不再执行，把原因回灌模型；
+            # - 同一动作签名重复超过 MAX_REPEATED_ACTIONS：不再执行，告诉模型「没有新进展」。
+            # 这两类都不结束本轮，模型仍可换方案或向用户交接。
+            tool_name = str(tool_call.get("name") or "")
+            guard_reason, repeat_count, blocked_reason = self._evaluate_action_guard(
+                action_counts, blocked_tools, tool_name, tool_call.get("args")
+            )
+            if guard_reason:
+                blocked_payload = {
+                    "ok": False,
+                    "error_code": guard_reason,
+                    "error": (
+                        f"本轮已停用 {tool_name}："
+                        + (
+                            "上一次调用被拦截，需要人工处理后才能继续。"
+                            if guard_reason == "tool_blocked"
+                            else f"同一动作已重复 {repeat_count - 1} 次且没有产生新进展。"
+                        )
+                    ),
+                    "retryable": False,
+                    "agent_directive": {
+                        "kind": "stop_signature" if guard_reason == "repeated_action" else "stop_tool",
+                        "stop_tool": tool_name,
+                        "reason": blocked_reason or "repeated_action",
+                    },
+                }
+                messages.append(ToolMessage(
+                    tool_call_id=tool_call["id"],
+                    content=json.dumps(blocked_payload, ensure_ascii=False),
+                    name=tool_name,
+                ))
+                self._publish_tool_progress(
+                    state,
+                    id,
+                    tool_call,
+                    status=ProgressStatus.ERROR,
+                    tool=tools_by_name.get(tool_name),
+                    reason="blocked",
+                    duration_ms=0,
+                )
+                continue
 
             # 4.0 主动澄清：工具只产出结构化 user_action，不执行任何副作用；
             # 本轮立即结束，等用户补充信息后由下一条消息继续，避免模型问完还瞎猜着做。
@@ -2101,7 +2171,9 @@ class FunctionCallAgent(BaseAgent):
                     else None
                 )
                 try:
-                    tool_result = tool.invoke(tool_call["args"])
+                    tool_result = self._invoke_tool_with_retry(
+                        tool, tool_call, cancel_token=cancel_token
+                    )
                 finally:
                     reset_tool_output_emitter(emitter_token)
                     reset_background_task_registrar(registrar_token)
@@ -2260,10 +2332,26 @@ class FunctionCallAgent(BaseAgent):
                 if isinstance(public_tool_result, str)
                 else json.dumps(public_tool_result, ensure_ascii=False, default=str)
             )
+            # 工具可声明作用域停止（如验证码拦截）：只停用该工具，不结束整轮；
+            # 模型仍可换方案或把人工验证步骤交接给用户。
+            directive = self._extract_agent_directive(public_tool_result)
+            if directive:
+                stop_tool = str(directive.get("stop_tool") or "").strip()
+                if stop_tool:
+                    blocked_tools[stop_tool] = str(directive.get("reason") or "blocked")
             user_visible_tool_result = self._build_user_visible_tool_result(
                 tool_call["name"],
                 serialized_tool_result,
             )
+            # 软时间预算：接近硬上限时提示模型收尾（不打断执行；硬截止由看门狗负责）。
+            soft_deadline = float(getattr(self.agent_config, "soft_deadline", 0) or 0)
+            if not budget_warning_sent and soft_deadline > 0 and time.monotonic() >= soft_deadline:
+                budget_warning_sent = True
+                serialized_tool_result = (
+                    serialized_tool_result
+                    + "\n\n[系统提示] 本轮已用掉大部分执行时间，请优先收尾："
+                    "给出当前已完成的结果与下一步；需要更多时间请让用户回复「继续」。"
+                )
 
             # 工具输出注入观测（外发内容入上下文前的隐患采集）：命中只记日志，
             # 不修改内容、不拦截调用——关键词式检测误报会打断正常任务（用户可能
@@ -2419,6 +2507,10 @@ class FunctionCallAgent(BaseAgent):
             "todo_steps_updated": todo_steps_updated,
             "clarification_pending": clarification_pending,
             "hard_stop": hard_stop,
+            "action_counts": action_counts,
+            "blocked_tools": blocked_tools,
+            "budget_warning_sent": budget_warning_sent,
+            "guard_task_id": guard_task_id,
             "narration_actions": narration_actions,
             "narration_revision": narration_revision,
             # 显式复位：checkpoint 会把上轮的挂起标记带回本轮状态，
@@ -3018,6 +3110,112 @@ class FunctionCallAgent(BaseAgent):
             )
         return messages
 
+    @staticmethod
+    def _evaluate_action_guard(
+        action_counts: dict[str, int],
+        blocked_tools: dict[str, str],
+        tool_name: str,
+        args: Any,
+    ) -> tuple[str, int, str]:
+        """循环守卫判定（纯函数，便于单测）。
+
+        返回 ``(guard_reason, repeat_count, blocked_reason)``：
+        - ``tool_blocked``：该工具已被 agent_directive 停用（如验证码）；
+        - ``repeated_action``：同一动作签名重复超过上限；
+        - 空串：正常执行。
+        """
+        signature = action_signature(tool_name, args)
+        repeat_count = int(action_counts.get(signature, 0)) + 1
+        action_counts[signature] = repeat_count
+        blocked_reason = str(blocked_tools.get(tool_name) or "")
+        if blocked_reason:
+            return "tool_blocked", repeat_count, blocked_reason
+        limit = (
+            MAX_REPEATED_IDEMPOTENT_ACTIONS
+            if is_idempotent_tool_call(tool_name, args)
+            else MAX_REPEATED_ACTIONS
+        )
+        if repeat_count > limit:
+            return "repeated_action", repeat_count, ""
+        return "", repeat_count, ""
+
+    @staticmethod
+    def _invoke_tool_with_retry(
+        tool: Any,
+        tool_call: dict,
+        *,
+        cancel_token: Any = None,
+    ) -> Any:
+        """执行工具，仅对「瞬时错误 + 幂等调用」自动重试。
+
+        设计取舍（参照 ZCode 运行时）：
+        - 瞬时错误（网络重置/超时/429/5xx）值得重试，但只限重复执行不会产生副作用的
+          调用（读页面/检索/导航）；点击、输入、发布、终端写操作一律不自动重试，
+          否则会把一次网络抖动放大成重复副作用。
+        - 非幂等调用失败仍作为 tool_result 回灌模型，由模型决定是否重试或换方案。
+        """
+        name = str(tool_call.get("name") or "")
+        args = tool_call.get("args") or {}
+        idempotent = is_idempotent_tool_call(name, args)
+        attempts = 0
+
+        def _cancelled() -> bool:
+            return bool(cancel_token is not None and cancel_token.is_cancelled())
+
+        while True:
+            try:
+                result = tool.invoke(args)
+            except Exception as exc:
+                info = classify_exception(exc, source="tool")
+                if (
+                    info.retryable
+                    and idempotent
+                    and attempts < MAX_TOOL_RETRIES
+                    and not _cancelled()
+                ):
+                    attempts += 1
+                    logger.warning(
+                        "工具瞬时失败，自动重试 %s/%s: tool=%s kind=%s error=%s",
+                        attempts,
+                        MAX_TOOL_RETRIES,
+                        name,
+                        info.kind,
+                        str(exc)[:200],
+                    )
+                    sleep_before_retry(
+                        attempts,
+                        base_ms=TOOL_RETRY_BASE_MS,
+                        cap_ms=TOOL_RETRY_CAP_MS,
+                        retry_after_ms=info.retry_after_ms,
+                    )
+                    continue
+                raise
+
+            info = classify_tool_payload(result, tool_name=name)
+            if (
+                info is not None
+                and info.retryable
+                and idempotent
+                and attempts < MAX_TOOL_RETRIES
+                and not _cancelled()
+            ):
+                attempts += 1
+                logger.warning(
+                    "工具返回瞬时失败，自动重试 %s/%s: tool=%s kind=%s",
+                    attempts,
+                    MAX_TOOL_RETRIES,
+                    name,
+                    info.kind,
+                )
+                sleep_before_retry(
+                    attempts,
+                    base_ms=TOOL_RETRY_BASE_MS,
+                    cap_ms=TOOL_RETRY_CAP_MS,
+                    retry_after_ms=info.retry_after_ms,
+                )
+                continue
+            return result
+
     def _bind_tool_cancel_token(self, tool: Any, state: AgentState) -> None:
         """把当前轮 CancelToken 绑到支持取消的工具（当前为 browser_action）。
 
@@ -3346,6 +3544,20 @@ class FunctionCallAgent(BaseAgent):
             return END
 
         return "llm"
+
+    @staticmethod
+    def _extract_agent_directive(tool_result: Any) -> dict[str, Any]:
+        """提取工具声明的作用域指令（如 ``{"stop_tool": "browser_action"}``）。"""
+        payload: Any = tool_result
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                return {}
+        if not isinstance(payload, dict):
+            return {}
+        directive = payload.get("agent_directive")
+        return directive if isinstance(directive, dict) else {}
 
     @staticmethod
     def _extract_hard_stop_answer(tool_result: Any) -> str:

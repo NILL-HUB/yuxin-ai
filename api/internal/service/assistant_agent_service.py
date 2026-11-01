@@ -38,7 +38,10 @@ from internal.core.agent.entities.agent_entity import (
     resolve_agent_max_runtime_seconds,
 )
 from internal.core.agent.entities.queue_entity import QueueEvent
-from internal.core.agent.failure_utils import decorate_failure_frame
+from internal.core.agent.failure_utils import (
+    build_failure_observation,
+    decorate_failure_frame,
+)
 from internal.core.context import ContextOrchestrator
 from internal.core.agent.usage_utils import (
     charge_for_feature,
@@ -1036,6 +1039,7 @@ class AssistantAgentService(BaseService):
         pre_authorized_tools: list[str] | None = None,
         tool_context: dict[str, str] | None = None,
         execution_target: ExecutionTarget | None = None,
+        soft_deadline: float = 0.0,
     ):
         """单 Agent 执行路径：经 ExecutionCoordinatorService 编排。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -1084,6 +1088,8 @@ class AssistantAgentService(BaseService):
                 cancel_token=cancel_token,
                 # 执行目标：云端会话禁止工具层隐式挑默认设备；设备会话只走指定设备
                 execution_target=execution_target,
+                # 软时间预算：到点提示模型收尾，不打断执行（硬截止由看门狗负责）
+                soft_deadline=soft_deadline,
             )
             # 进程级 checkpoint：调用方（如定时任务/后台执行）传入稳定 thread_id
             # 时启用 LangGraph checkpoint 持久化，崩溃后同 thread 续跑
@@ -1220,7 +1226,8 @@ class AssistantAgentService(BaseService):
             logger.warning("单智能体经协调器执行失败: %s", e, exc_info=True)
             billing_cancelled = billing_aggregator.cancelled(pending_phases=["单智能体执行"])
             yield f"event: {BillingEventType.CANCELLED.value}\ndata:{json.dumps(billing_cancelled.to_sse())}\n\n"
-            yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': '单智能体执行遇到问题，请稍后重试。', 'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
+            failure_text = build_failure_observation(e, "单智能体执行")
+            yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': failure_text, 'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
         finally:
             # 无论正常完成、异常、还是 GeneratorExit（用户关闭页面），都持久化已收集的 answer
             if collected_answer:
@@ -1729,10 +1736,14 @@ class AssistantAgentService(BaseService):
             "5. **仍然做不到就不要硬做**：同一失败最多重试 2 次，然后如实说明缺什么能力、"
             "卡在哪一步，并让回答中独立成行出现「无法完成：<原因>」，停止这条任务——"
             "禁止用近似工具假装完成，也禁止反复重试同一件事。\n"
-            "6. 遇到 Cloudflare Turnstile / Captcha / 人机验证，或登录表单提交后反复清空、"
-            "页面不跳转：**最多尝试 1 次**，立即停止并告知用户云端受控浏览器无法完成验证；"
-            "请用户改用桌面设备/本机 Chrome 登录后提供截图、Cookie 或 API Key。"
-            "禁止反复填写同一个登录表单、换选择器硬试或改用脚本抓登录接口。"
+            "6. 验证码/人机验证（Cloudflare Turnstile 等）与「提交后表单反复清空、页面不跳转」"
+            "属于**需要人工**，不是再试一次就能过：确认被拦截后不要再重填同一表单、"
+            "不要换选择器硬试，也不要改用脚本抓登录接口；直接停止该工具并向用户交接——"
+            "可改用桌面设备/本机 Chrome 完成登录，或索取 Cookie / API Key / 已登录页面截图，"
+            "也可以让用户在工作台画面里手动完成验证后回复「继续」。\n"
+            "7. 网络超时、连接重置、服务短暂不可用属于**瞬时错误**，系统会自动退避重试；"
+            "你不需要反复调用同一个工具。重试仍失败时，如实说明卡点并给出下一步，"
+            "不要假装完成，也不要把整轮任务判死。"
         )
         return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
 
@@ -3047,7 +3058,10 @@ class AssistantAgentService(BaseService):
         # is_cancelled() 的节流外部检查即可跨进程收口。
         # 同时带墙钟死线：步数上限挡不住「每步都慢/卡住」的长任务。
         max_runtime_seconds = resolve_agent_max_runtime_seconds()
-        chat_deadline = time.monotonic() + max_runtime_seconds
+        chat_started_at = time.monotonic()
+        chat_deadline = chat_started_at + max_runtime_seconds
+        # 软预算（80%）：只提示模型收尾，不打断；硬截止仍由 CancelToken/看门狗负责。
+        soft_deadline = chat_started_at + max_runtime_seconds * 0.8
 
         def _external_cancel_check() -> bool:
             if self._is_stop_requested(message.id):
@@ -3407,6 +3421,7 @@ class AssistantAgentService(BaseService):
                 tool_context=tool_context,
                 pre_authorized_tools=pre_authorized_tools,
                 execution_target=execution_target,
+                soft_deadline=soft_deadline,
             )
         finally:
             # 直接调用方断开（GeneratorExit）或异常时才写跨进程停止标记；

@@ -145,6 +145,10 @@ class AgentConfig(BaseModel):
     # None=legacy（非对话后台调用保留旧的默认设备解析）。
     execution_target: Any = None
 
+    # 软时间预算（time.monotonic 值）：到点后向工具结果追加「优先收尾」提示，
+    # 但不打断执行；真正的硬截止由 CancelToken/运行看门狗负责。0=未设置。
+    soft_deadline: float = 0.0
+
     # 智能体使用的工具列表
     tools: list[BaseTool] = Field(default_factory=list)
 
@@ -183,7 +187,19 @@ class AgentState(MessagesState):
     clarification_pending: bool = False
     # 工具结果声明 hard_stop（如桌面端离线）：本轮立即结束，禁止模型继续用
     # 终端/沙箱/静态抓取绕路。由 _tools_node 置位，_tools_after_condition 收口。
+    # 注意：hard_stop 只用于「依赖能力不可用」与绝对安全上限，验证码/瞬时失败
+    # 必须走 agent_directive（作用域停止），不得让单个工具结束整个任务。
     hard_stop: bool = False
+    # 循环守卫：同一动作签名（tool + 规范化参数）在本轮出现的次数。
+    # 第 MAX_REPEATED_ACTIONS 次起不再执行，改为把「没有新进展」回灌模型。
+    action_counts: dict[str, int] = Field(default_factory=dict)
+    # 本轮被 agent_directive 停用的工具（工具名 → 原因码，如 captcha）。
+    blocked_tools: dict[str, str] = Field(default_factory=dict)
+    # 软时间预算提示是否已发送（避免每批重复提示）。
+    budget_warning_sent: bool = False
+    # 循环守卫所属任务 id：checkpoint（thread_id=conv:<id>）会跨轮恢复 AgentState，
+    # 计数/停用工具必须按「当轮 task_id」重置，否则上一轮的验证码停用会带到下一轮。
+    guard_task_id: str = ""
     # 本轮已完成的工具动作台账（异步思考摘要的快照来源；跨批累积，整轮可见）
     narration_actions: list[dict[str, Any]] = Field(default_factory=list)
     # 异步摘要版本号（每批递增；前端只接受更高 revision，防乱序覆盖）
