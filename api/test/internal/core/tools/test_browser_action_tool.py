@@ -222,8 +222,8 @@ def test_browser_action_strips_screenshot_payload_from_model_context(monkeypatch
     assert result["workbench"]["type"] == "browser_session"
 
 
-def test_browser_action_hard_stops_on_cloudflare_captcha(monkeypatch):
-    """登录页被 Turnstile/Captcha 拦截：第一次就硬停止，禁止模型反复填表提交。"""
+def test_browser_action_captcha_is_scoped_stop_not_task_hard_stop(monkeypatch):
+    """验证码只停用浏览器工具，不结束整个任务（交给模型换方案/交接用户）。"""
     monkeypatch.setattr(
         browser_action_module,
         "_call_worker",
@@ -253,7 +253,11 @@ def test_browser_action_hard_stops_on_cloudflare_captcha(monkeypatch):
 
     assert result["ok"] is False
     assert result["error_code"] == "captcha_blocked"
-    assert result["hard_stop"] is True
+    assert result.get("blocked") is True
+    assert not result.get("hard_stop")
+    assert result["agent_directive"]["stop_tool"] == "browser_action"
+    assert result["agent_directive"]["handoff"] == "user"
+    assert result["retryable"] is False
     assert "不要重复填写" in result["error"]
     assert "桌面设备" in result["error"]
 
@@ -303,3 +307,42 @@ def test_browser_action_budget_stops_runaway_loop(monkeypatch):
     assert results[-1]["ok"] is False
     assert results[-1]["error_code"] == "browser_action_budget_exceeded"
     assert results[-1]["hard_stop"] is True
+
+
+def test_browser_action_budget_warns_at_80_percent(monkeypatch):
+    """预算只做安全网：到 80% 先给收尾提醒，不打断正常多步任务。"""
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload: {"ok": True, "session_id": "conv-1", "title": "Login"},
+    )
+    tool = BrowserActionTool(session_id="conv-1")
+    threshold = int(browser_action_module.MAX_ACTIONS_PER_RUN * browser_action_module.BUDGET_WARNING_RATIO)
+
+    results = [
+        json.loads(tool._run(action="snapshot")) for _ in range(threshold)
+    ]
+
+    assert results[-2].get("budget_warning") is None
+    assert "优先收尾" in results[-1]["budget_warning"]
+
+
+def test_browser_action_marks_transient_worker_error_retryable(monkeypatch):
+    """超时/连接类失败标 retryable，交给 Agent 对幂等动作自动重试。"""
+    monkeypatch.setattr(
+        browser_action_module,
+        "_call_worker",
+        lambda payload: {
+            "ok": False,
+            "session_id": "conv-1",
+            "error": "Timeout 30000ms exceeded",
+        },
+    )
+
+    result = json.loads(
+        BrowserActionTool(session_id="conv-1")._run(action="snapshot")
+    )
+
+    assert result["ok"] is False
+    assert result["retryable"] is True
+    assert result["error_code"] in {"agent_timeout", "network_error"}

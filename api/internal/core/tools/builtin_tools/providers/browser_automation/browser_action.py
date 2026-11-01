@@ -93,10 +93,11 @@ def _normalize_text(value: Any) -> str:
     return str(value or "").strip()
 
 
-# 单个 Agent 轮次内的浏览器动作预算：超过后强制停止，避免模型在验证码/登录页
-# 反复填表提交把迭代和 token 预算烧光（2026-11-01 实测：Cloudflare Turnstile
-# 反复重置表单，模型连续重试十几轮、累计 541 条 thought）。
-MAX_ACTIONS_PER_RUN = 20
+# 单个 Agent 轮次内的浏览器动作预算：这是**安全网**，不是行为控制。
+# 行为控制交给 Agent 循环守卫（同一动作签名重复 3 次即拦截，见 failure_policy）。
+# 预算默认 60 次，80% 时返回收尾提醒；到顶才结束本轮，并明确告知可继续。
+MAX_ACTIONS_PER_RUN = 60
+BUDGET_WARNING_RATIO = 0.8
 
 # 只有强信号才判定 Captcha，避免把普通页面里提到 captcha 的文案误判。
 _CAPTCHA_STRONG_MARKERS = (
@@ -151,35 +152,57 @@ def _detect_captcha_signal(result: dict[str, Any]) -> bool:
 def _captcha_blocked_result(
     *, session_key: str, url: str, original: dict[str, Any]
 ) -> dict[str, Any]:
+    """验证码拦截：作用域停止（停用本工具），不做任务级 hard_stop。
+
+    为什么不再 hard_stop：验证码是「当前入口需要人工」，不等于任务无法完成。
+    模型可能还有合法路径（用户已登录的 Cookie、改用桌面设备、换子页面）。
+    任务级硬停会把「需要交接」误判成「彻底失败」。
+    """
     return {
         "ok": False,
+        "blocked": True,
         "action": str(original.get("action") or ""),
         "session_id": session_key,
         "url": url or str(original.get("url") or ""),
         "title": str(original.get("title") or ""),
         "error_code": "captcha_blocked",
+        "retryable": False,
         "error": (
             "站点触发了 Cloudflare Turnstile / 人机验证，当前云端受控浏览器无法完成验证"
-            "（Turnstile 脚本被 CSP/网络限制拦截，表单提交会被静默重置）。\n"
-            "【停止】不要重复填写/提交同一个登录表单。请选择桌面设备或在本机 Chrome "
-            "完成登录后重试，或向用户索取 Cookie / API Key / 已登录页面截图。"
+            "（Turnstile 脚本可能被 CSP/网络限制拦截，表单提交会被静默重置）。\n"
+            "【不要重复填写/提交同一表单】请改用桌面设备或本机 Chrome 完成登录，"
+            "或向用户索取 Cookie / API Key / 已登录页面截图；也可以让用户在工作台画面里"
+            "手动完成验证后回复「继续」。"
         ),
-        "hard_stop": True,
         "fallback_forbidden": ["os_terminal", "execute_code", "web_extract"],
+        "agent_directive": {
+            "kind": "stop_tool",
+            "stop_tool": "browser_action",
+            "reason": "captcha",
+            "handoff": "user",
+        },
     }
 
 
-def _action_budget_result(*, session_key: str) -> dict[str, Any]:
+def _action_budget_result(*, session_key: str, action_count: int = 0) -> dict[str, Any]:
     return {
         "ok": False,
         "session_id": session_key,
         "error_code": "browser_action_budget_exceeded",
+        "retryable": False,
         "error": (
-            f"本轮浏览器操作已达上限（{MAX_ACTIONS_PER_RUN} 次），可能卡在登录/验证码或重复动作循环。"
-            "【停止】请检查页面状态；需要登录时请改用桌面设备/本机 Chrome，或向用户索取 Cookie / API Key。"
+            f"本轮浏览器操作已达安全上限（{MAX_ACTIONS_PER_RUN} 次，已执行 {action_count} 次），"
+            "可能卡在登录/验证码或重复动作循环。"
+            "【停止】请检查页面状态；需要登录时请改用桌面设备/本机 Chrome，"
+            "或向用户索取 Cookie / API Key。已完成的步骤会保留，可回复「继续」接着做。"
         ),
         "hard_stop": True,
         "fallback_forbidden": ["os_terminal", "execute_code", "web_extract"],
+        "agent_directive": {
+            "kind": "budget",
+            "stop_tool": "browser_action",
+            "reason": "action_budget",
+        },
     }
 
 
@@ -263,7 +286,10 @@ class BrowserActionTool(BaseTool):
                 self.action_count,
             )
             return json.dumps(
-                _action_budget_result(session_key=session_key), ensure_ascii=False
+                _action_budget_result(
+                    session_key=session_key, action_count=self.action_count
+                ),
+                ensure_ascii=False,
             )
 
         payload = {
@@ -328,6 +354,27 @@ class BrowserActionTool(BaseTool):
                 original=result,
             )
         result.setdefault("session_id", session_key)
+        # 瞬时失败（超时/连接重置/5xx）标记 retryable：Agent 循环只对幂等动作
+        # （navigate/snapshot/back 等）自动重试，click/type 仍交给模型判断。
+        if (
+            not result.get("ok")
+            and not result.get("cancelled")
+            and not result.get("error_code")
+        ):
+            from internal.core.agent.failure_policy import classify_exception
+
+            failure = classify_exception(
+                RuntimeError(str(result.get("error") or "")), source="browser"
+            )
+            result["error_code"] = failure.code
+            result["retryable"] = failure.retryable
+        # 预算软提醒：只提示、不打断；行为控制由 Agent 循环守卫负责。
+        warning_threshold = int(MAX_ACTIONS_PER_RUN * BUDGET_WARNING_RATIO)
+        if self.action_count == warning_threshold and not result.get("blocked"):
+            result["budget_warning"] = (
+                f"本轮浏览器动作已用 {self.action_count}/{MAX_ACTIONS_PER_RUN}，"
+                "请优先收尾并给用户阶段性结论；需要更多步骤可让用户回复「继续」。"
+            )
         # 截图只走工作台后端接口，不回灌模型上下文/工具消息（base64 会撑爆上下文，
         # 且页面可能含登录态/隐私内容）。模型需要页面事实时用 snapshot 的 text/elements。
         image_base64 = result.pop("image_base64", None)
