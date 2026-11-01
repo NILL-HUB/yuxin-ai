@@ -2215,6 +2215,19 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - 桌面端停止：`run_id` 必须在**收到首个 ping 帧时立即捕获**（不能依赖「当前消息还在列表里」——切会话/历史刷新会短暂替换列表，漏掉后会退化到旧停止接口）；停止后先等 run 终态与本地流收尾，再**主动重拉一次历史**，避免 `handleSubmit` 的 finally 抢在 worker 落库前刷新成空白；8 秒未收口才兜底断开；
 - 移动端停止后保留 `run_id` 与轮询，等 run 终态（`cancelled`）再重拉历史，不在停止瞬间清空消息。
 
+### 14.1.2 执行位置解耦：云端归云端、设备归设备（2026-11-01）
+
+**问题**：Web 没选设备时会话 `desktop_device_id=NULL`，但工具解析器把空 `device_id` 当成「自动选默认设备」，于是云端会话可能被静默派到一台在线电脑；有设备 bridge 不通时还会报设备错误，容器浏览器没机会用。
+
+**修复**：
+
+- 新增 `ExecutionTarget`（`internal/entity/execution_target_entity.py`）：`desktop_device_id NULL=cloud`、非空=device，是会话执行位置的唯一事实源；
+- `AssistantAgentService.chat()` 派生目标并写入 `AgentConfig.execution_target`；`FunctionCallAgent` 在每次工具调用期间写入 `execution_target_context`，工具及其调用的渲染/平台/本地库服务统一读取；
+- `resolve_desktop_bridge` 在 cloud 目标下不再解析默认设备；`resolve_direct_worker` 云端只允许 `/browser` 走容器 `BROWSER_AUTOMATION_URL/TOKEN`，`/exec`、`/control`、`/file` 等直接返回 `device_required` + `hard_stop`；
+- 设备目标只解析指定设备，离线/不可达不回退容器；
+- 应用运行时/OpenAPI/微信入站默认 cloud；定时任务通过 `schedule_task.desktop_device_id`（迁移 `f7e8d9c0b1a2`）显式选择云端/设备，执行时写入独立会话；桌面客户端由前端自动携带本机 device_id → device；
+- `GET/PATCH /conversations/<id>/execution-target` 提供会话位置读写，Web 首页输入区上方 `ExecutionLocationChip.vue` 展示/切换「云端 / 设备」；定时任务创建向导复用同一 chip。
+
 ### 14.2 单轮最大执行步数（admin 可调）
 
 `runtime_limits.agent_max_iterations`（实际步数，默认 **60**）与 `runtime_limits.agent_max_iterations_limit`（管理员可调上限，默认 **500**）：

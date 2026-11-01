@@ -118,9 +118,23 @@ Electron 主进程（desktop/main.js，唯一入口）
 - **桌面端**（`desktop/device-gateway.js`）：注册成功后建立到云端 Socket.IO `/device` 命名空间的常驻连接，鉴权 `device_id + bridge_token`（复用注册凭证，吊销即失效）；自管指数退避重连（1s→60s）、30s `device_ping` 续期；收到 `device_dispatch` 后按白名单调本地 bridge（`127.0.0.1:<port><purpose>`），再经 HTTP `POST /desktop/gateway/result` 回传（上行无 NAT 问题）。
 - **服务端**：`device_gateway_handlers.py`（connect/断开/ping，Redis 键 `device-link:<id>` 标记可下发性，TTL 180s）、`DeviceGatewayService`（`is_online` / `call_device` 经 RedisManager 广播下发 + 按 `request_id` 订阅等待，多 worker 下靠 Redis pub/sub 关联回发起进程 / `publish_result`）、`POST /desktop/gateway/result`（设备 Bearer 鉴权）。
 - **路由模式**：`desktop_client_config.gateway_mode`（admin 配置，env `DESKTOP_GATEWAY_MODE` 兜底，**默认 off 零行为变化**）：`prefer`=网关优先（公网部署推荐；一旦下发即最终结果，绝不回退直连防重复执行）；`fallback`=直连仅网络类失败（OSError）且链路在线时经网关重试一次。
-- **边界**：网关路由仅对**已绑定设备**的调用生效（网关按 device_id 路由）；未绑定设备的自动解析调用仍走直连，`execution_target`（P2）再统一。
+- **边界**：网关路由仅对**已绑定设备**的调用生效（网关按 device_id 路由）；未绑定设备的自动解析调用仍走直连。2026-11-01 起聊天/应用/定时任务统一注入 `ExecutionTarget`，云端会话不再触发未绑定设备的自动解析（见 §1e.1）。
 - 测试：服务端 19 例（服务/处理器/路由/配置）+ 工具路由 7 例 + 桌面端 9 例；真机冒烟清单（启动桌面端 → Redis 出现 `device-link:*` → 服务端 `call_device` 收到回传）待执行。
 - **系统推送（个推为主、友盟为辅）服务端骨架已落地（2026-10-04）**：`push_config`（凭证 Fernet 加密/掩码）+ Provider 适配器与主备自动切换（个推 auth SHA256 签名、token 缓存与 10001 被动刷新；友盟 MD5 签名 unicast）+ 令牌注册接口（`POST /push/devices/register|unregister`）+ 调度结果事件接线（`schedule_execution_service._push_notification`）；admin 入口 `GET/PUT /admin/push-config` 与 `/test` 联调。移动端双 SDK 集成与厂商资质（企业认证/App 备案/软著）并行推进；admin 前端配置页 `/admin/push-config` 已落地（含联调测试）。新表需重启 `llmops-api`（或 `alembic upgrade head`）后生效。
+
+### 1e.1 执行目标（ExecutionTarget，2026-11-01 落地）
+
+**产品语义**：Web/手机未选设备 = 云端；显式选设备或桌面客户端 = 设备。云端只执行云端能力（浏览器走容器 worker），本机文件/终端/GUI 必须显式选设备，系统**不再猜默认设备**。
+
+- **唯一事实源**：`conversation.desktop_device_id`（NULL=cloud，非空=device）→ `ExecutionTarget`（`internal/entity/execution_target_entity.py`）。
+- **注入点**：`AssistantAgentService.chat()` 从会话派生目标并写入 `AgentConfig.execution_target`；`FunctionCallAgent._tools_node` 在每次工具调用期间写入 `execution_target_context`，工具及其调用的服务统一读取（含 `run_in_app_context` 线程复制）。
+- **解析策略**：`resolve_desktop_bridge` 在 cloud 目标且未显式指定资源设备时直接返回 None；device 目标只解析该设备，离线不回退。`resolve_direct_worker` 在 cloud 目标下仅允许 `/browser`（容器 `BROWSER_AUTOMATION_URL/TOKEN`）；`/exec`、`/control`、`/file` 等返回 `device_required` + `hard_stop`，由 Agent 循环立即停止。
+- **应用执行**：App Runtime / OpenAPI / 微信入站没有会话级设备选择，统一按 cloud 执行；桌面客户端仍由前端自动携带本机 device_id。
+- **会话位置切换**：`GET/PATCH /conversations/<id>/execution-target`（cloud / device，PATCH 校验设备归属，离线可先绑定）；Web 首页输入区上方提供执行位置 chip + 选择器（`ExecutionLocationChip.vue`），默认云端，桌面客户端默认本机。
+- **定时任务**：`schedule_task.desktop_device_id`（迁移 `f7e8d9c0b1a2`，NULL=cloud）；创建/更新向导可选云端或设备，执行时写入独立会话的 `desktop_device_id`，与聊天共用同一 ExecutionTarget 解析；未选择设备时本机类工具明确报 `device_required`。
+- **异步设备任务**：`video_subtitle` / `video_render_draft` 等派发时携带当前 device_id，Celery 任务内用 `run_with_device_context` 恢复目标，避免后台线程丢失选择；云端会话在派发前即被 `device_target_or_error` 拦截。
+- **非 Agent 后台调用**（纯渲染/发布/本地库独立链路）未注入目标时保留 legacy「默认设备」行为，避免误伤；从 Agent 工具触发的同步调用已随 contextvar 收口。
+
 
 ### 1f. 审批中心（阶段 1/2a/2b 已落地：可看可决可通知 + 挂起-复活）
 

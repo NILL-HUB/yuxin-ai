@@ -212,6 +212,7 @@
 | 深度思考 Agent | `A2ADeepThinkingAgent`、`DeepThinkingAgent` | 可作为复杂任务执行路径 |
 | SSE 事件 | `agent_message`、`agent_action`、`deep_step` 等；2026-10-31 起对话走「run + Celery + Redis 事件日志 + SSE 订阅」，断线只取消订阅、任务继续，支持 `after` 回放；停止经 Redis 停止标记跨进程收口（Celery 内的 `CancelToken.external_check`） | 可扩展为调度过程可观测事件 |
 | 用户面任务进度 | `agent_progress` 事件（单一权威 `internal/core/agent/user_progress.py`，载荷在 `tool_input.progress`）：口语化步骤清单 + 多智能体卡片实时明细；技术细节（CoT/英文工具名/参数/原始结果）只走管理端 | 用户面与调试面彻底分离，进度叙述可扩展为调度可观测事件（见 [03 模块 §15.7](modules/03-orchestration-infra.md)） |
+| 执行目标 | `ExecutionTarget`（`internal/entity/execution_target_entity.py`）：`conversation.desktop_device_id NULL=cloud / 非空=device`；经 `AgentConfig.execution_target` + `execution_target_context` 传给工具/解析器。云端只允许浏览器走容器，OS/电脑控制明确 `device_required`；设备离线不回退 | 云端/设备彻底解耦，工具不再隐式挑选默认设备；Web 默认云端、桌面客户端默认本机 |
 | 配置中心 | `/space/*` | 管理员配置 Agent、工具、知识库、工作流 |
 | 我的 AI | `/my-ai`、`/my/apps` | 普通用户显式使用本人从应用商店添加（fork）的应用；`GET /my/apps` 仅返回 `status=published` 的应用（草稿不上架）。管理员分配应用功能已下线 |
 | 后台 RBAC | `AdminRbacService` | 可作为管理员权限基础 |
