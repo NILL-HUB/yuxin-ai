@@ -25,6 +25,7 @@ import {
 } from '@/shared/services/schedule-task'
 import { getAppsWithPage } from '@/shared/services/app'
 import { listAgents, type AdminAgent } from '@/shared/services/admin-agents'
+import ExecutionLocationChip from '@/shared/components/ExecutionLocationChip.vue'
 
 type HistoryTurn = { user: string; assistant: string }
 
@@ -84,6 +85,9 @@ const history = ref<HistoryTurn[]>([])
 const taskName = ref('')
 const refinedPrompt = ref('')
 const boundAppId = ref<string>('')
+// 定时任务执行位置：默认云端；用户显式选设备才落 desktop_device_id
+const executionScope = ref<'cloud' | 'device'>('cloud')
+const executionDeviceId = ref('')
 const userApps = ref<Array<{ id: string; name: string; icon: string }>>([])
 const boundAgentId = ref<string>('')
 const adminAgents = ref<AdminAgent[]>([])
@@ -334,6 +338,8 @@ const resetAll = () => {
   taskName.value = ''
   refinedPrompt.value = ''
   boundAppId.value = ''
+  executionScope.value = 'cloud'
+  executionDeviceId.value = ''
   userApps.value = []
   boundAgentId.value = ''
   triggerType.value = 'cron'
@@ -375,6 +381,15 @@ const applyIntervalConfig = (config?: IntervalConfig | Record<string, never>) =>
   intervalMinutes.value = config.minutes ?? 0
 }
 
+const onExecutionSelect = (payload: {
+  scope: 'cloud' | 'device'
+  deviceId: string
+}) => {
+  executionScope.value = payload.scope === 'device' ? 'device' : 'cloud'
+  executionDeviceId.value =
+    payload.scope === 'device' ? String(payload.deviceId || '') : ''
+}
+
 // 编辑模式：打开时直接回填已有任务，跳到确认步骤
 const fillFromTask = () => {
   const task = props.task
@@ -383,6 +398,8 @@ const fillFromTask = () => {
   refinedPrompt.value = task.prompt || ''
   boundAppId.value = task.app_id || ''
   boundAgentId.value = task.admin_agent_id || ''
+  executionScope.value = task.desktop_device_id ? 'device' : 'cloud'
+  executionDeviceId.value = task.desktop_device_id || ''
   triggerType.value = task.trigger_type === 'once' ? 'once' : task.trigger_type === 'interval' ? 'interval' : 'cron'
   if (task.trigger_type === 'once') {
     if (task.run_at) onceRunAt.value = dayjs.unix(task.run_at)
@@ -529,6 +546,10 @@ const handleCreate = async () => {
           ? ('app_execution' as const)
           : ('assistant_chat' as const),
       input_params: {},
+      desktop_device_id:
+        !isAdminContext.value && executionScope.value === 'device'
+          ? executionDeviceId.value || ''
+          : '',
     }
     if (isEditing.value && props.task) {
       await updateScheduleTask(props.task.id, payload, isAdminContext.value)
@@ -1202,6 +1223,25 @@ watch(
             {{ boundAgentId ? t('space.schedules.agentBoundHint') : t('space.schedules.agentUnboundHint') }}
           </div>
         </template>
+      </div>
+
+      <!-- 执行位置：默认云端；本机任务必须显式选设备 -->
+      <div v-if="!isAdminContext" class="csw-card">
+        <div class="csw-card-head">
+          <span class="csw-card-head-ico"><icon-computer /></span>
+          <div>
+            <div class="csw-card-title">{{ t('space.schedules.executionSectionTitle') }}</div>
+            <div class="csw-card-sub">{{ t('space.schedules.executionSectionDesc') }}</div>
+          </div>
+        </div>
+        <div class="flex items-center justify-between gap-3">
+          <span class="text-sm text-muted">{{ t('space.schedules.executionLocation') }}</span>
+          <ExecutionLocationChip
+            :scope="executionScope"
+            :device-id="executionDeviceId"
+            @select="onExecutionSelect"
+          />
+        </div>
       </div>
 
       <!-- 精化需求 + 名称 -->

@@ -3,6 +3,7 @@ import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import BillingUsageIndicator from '@/user/components/BillingUsageIndicator.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ExecutionLocationChip from '@/shared/components/ExecutionLocationChip.vue'
 import DesktopDevicePanel from '@/user/components/DesktopDevicePanel.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
@@ -10,7 +11,7 @@ import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 import ScheduleSuggestionCard, { type ScheduleSuggestion } from '@/user/components/ScheduleSuggestionCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
-import { QueueEvent } from '@/shared/config'
+import { QueueEvent, getDesktopDeviceId } from '@/shared/config'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useGetHomeIntent } from '@/user/hooks/use-home'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
@@ -18,7 +19,12 @@ import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { getActivePinia } from 'pinia'
 import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
 import { useGetConversationName } from '@/shared/hooks/use-conversation'
-import { getConversationCredits } from '@/shared/services/conversation'
+import {
+  getConversationCredits,
+  getConversationExecutionTarget,
+  updateConversationExecutionTarget,
+} from '@/shared/services/conversation'
+import type { ConversationExecutionTarget } from '@/shared/models/conversation'
 import {
   useAssistantAgentChat,
   useGetAssistantAgentCapabilities,
@@ -264,6 +270,20 @@ const isHomeRoute = computed(() => route.path === '/home')
 const introductionAbortController = ref<AbortController | null>(null)
 const accountStore = useAccountStore()
 const credentialStore = useCredentialStore()
+
+// 执行位置：云端 / 指定设备。会话 `desktop_device_id` 是后端唯一事实源；
+// 前端只做展示与切换，Web 默认云端，桌面客户端默认本机。
+const initialRouteDeviceId =
+  typeof route.query.device_id === 'string' ? route.query.device_id.trim() : ''
+const initialHasConversation = String(route.query.conversation_id || '').trim() !== ''
+const initialDesktopDeviceId = initialHasConversation ? '' : getDesktopDeviceId()
+const executionScope = ref<'cloud' | 'device'>(
+  initialRouteDeviceId || initialDesktopDeviceId ? 'device' : 'cloud',
+)
+const executionDeviceId = ref(initialRouteDeviceId || initialDesktopDeviceId || '')
+// 只有用户主动切换后才覆盖请求里的 device_id；未切换时保持“缺省=不改动”，
+// 避免打开历史会话时抢在后端返回前误把设备绑定清空。
+const executionDeviceIdOverride = ref<string | undefined>(undefined)
 const { current_user, loadCurrentUser } = useGetCurrentUser()
 const selectedConversationId = ref(String(route.query.conversation_id || '').trim())
 const isHandlingNewConversationRequest = ref(false)
@@ -414,6 +434,80 @@ const reloadAssistantMessages = async (
   normalizeAllMessageMetrics()
   // 历史会话的算力回显（每条消息 + 会话累计）
   await loadConversationCredits(conversation_id)
+}
+
+const applyExecutionTarget = (target: ConversationExecutionTarget) => {
+  executionScope.value = target.scope === 'device' ? 'device' : 'cloud'
+  executionDeviceId.value = String(target.device_id || '')
+}
+
+/** 新会话/无会话：按 URL 选择 > 桌面本机 > 云端 初始化。 */
+const resetExecutionLocation = () => {
+  const routeDeviceId =
+    typeof route.query.device_id === 'string' ? route.query.device_id.trim() : ''
+  const desktopDeviceId = getDesktopDeviceId()
+  executionDeviceIdOverride.value = undefined
+  executionScope.value = routeDeviceId || desktopDeviceId ? 'device' : 'cloud'
+  executionDeviceId.value = routeDeviceId || desktopDeviceId || ''
+}
+
+/** 打开历史会话：以服务端 `desktop_device_id` 为准，避免 UI 猜错位置。 */
+const loadExecutionLocation = async (conversationId: string) => {
+  if (!conversationId) {
+    resetExecutionLocation()
+    return
+  }
+  executionDeviceIdOverride.value = undefined
+  try {
+    const resp = await getConversationExecutionTarget(conversationId)
+    applyExecutionTarget(resp.data)
+    // 历史会话以服务端绑定为准：即使桌面客户端默认本机，也不要在续聊云端
+    // 会话时静默把它改成设备；显式空串用于阻止 hook 回退到本机 device id。
+    executionDeviceIdOverride.value =
+      resp.data.scope === 'device' ? resp.data.device_id : ''
+  } catch {
+    // 读取失败保留当前展示；下一次进入会话会重试
+  }
+}
+
+const handleExecutionLocationSelect = async (payload: {
+  scope: 'cloud' | 'device'
+  deviceId: string
+}) => {
+  if (assistantAgentChatLoading.value) {
+    Message.warning(t('home.execution.streamingDisabled'))
+    return
+  }
+  const previous = {
+    scope: executionScope.value,
+    deviceId: executionDeviceId.value,
+  }
+  const nextScope = payload.scope === 'device' ? 'device' : 'cloud'
+  const nextDeviceId = nextScope === 'device' ? String(payload.deviceId || '') : ''
+  if (nextScope === 'device' && !nextDeviceId) return
+
+  executionScope.value = nextScope
+  executionDeviceId.value = nextDeviceId
+  executionDeviceIdOverride.value = nextDeviceId
+
+  // 新会话尚未落库：选择先留在本地，第一条消息携带 device_id 完成绑定。
+  if (!selectedConversationId.value) return
+
+  try {
+    const resp = await updateConversationExecutionTarget(selectedConversationId.value, {
+      scope: nextScope,
+      device_id: nextDeviceId,
+    })
+    applyExecutionTarget(resp.data)
+    executionDeviceIdOverride.value =
+      resp.data.scope === 'device' ? resp.data.device_id : ''
+    Message.success(t('home.execution.updateSuccess'))
+  } catch {
+    executionScope.value = previous.scope
+    executionDeviceId.value = previous.deviceId
+    executionDeviceIdOverride.value = undefined
+    Message.error(t('home.execution.updateFailed'))
+  }
 }
 
 const handleQueryKeydown = (event: KeyboardEvent) => {
@@ -611,10 +705,12 @@ const initializeHomeAfterLogin = async () => {
     if (selectedConversationId.value) {
       await reloadAssistantMessages(true, selectedConversationId.value)
       await loadSelectedConversationName(selectedConversationId.value)
+      await loadExecutionLocation(selectedConversationId.value)
     } else {
       messages.value = []
       resetSessionCredits()
       currentConversationName.value = ''
+      resetExecutionLocation()
       await loadSelectedConversationName('')
     }
   } catch (error) {
@@ -672,10 +768,25 @@ watch(
     try {
       await reloadAssistantMessages(true, selectedConversationId.value)
       await loadSelectedConversationName(selectedConversationId.value)
+      await loadExecutionLocation(selectedConversationId.value)
       await nextTick(() => scrollChatToBottom())
     } catch (error) {
       console.error('Failed to reload messages when conversation_id changed:', error)
     }
+  },
+)
+
+// 从「我的设备 → 使用此设备」进入时，URL 带了 device_id：同步为当前执行位置。
+// 空串/缺省不在这里重置（历史会话由服务端 binding 决定）。
+watch(
+  () => route.query.device_id,
+  (value) => {
+    if (typeof value !== 'string') return
+    const deviceId = value.trim()
+    if (!deviceId) return
+    executionScope.value = 'device'
+    executionDeviceId.value = deviceId
+    executionDeviceIdOverride.value = deviceId
   },
 )
 
@@ -953,6 +1064,7 @@ const startNewAssistantConversation = async (
     task_id.value = ''
     suggested_questions.value = []
     shouldAutoScrollToBottom.value = true
+    resetExecutionLocation()
 
     await syncRouteConversationId('')
     await reloadAssistantMessages(true, '')
@@ -1448,6 +1560,7 @@ const handleSubmit = async () => {
         }
       },
       abortController.signal,
+      executionDeviceIdOverride.value,
     )
   } catch (error) {
     // 用户主动停止导致的 AbortError 是预期路径，不作为请求失败提示
@@ -2223,6 +2336,14 @@ onUnmounted(() => {
           <BillingUsageIndicator :events="billingEvents" :session-total="sessionCredits" />
         </div>
         <div class="w-full max-w-[860px] mx-auto px-2 sm:px-4">
+          <div class="mb-2 flex items-center justify-end">
+            <ExecutionLocationChip
+              :scope="executionScope"
+              :device-id="executionDeviceId"
+              :disabled="assistantAgentChatLoading"
+              @select="handleExecutionLocationSelect"
+            />
+          </div>
           <DesktopDevicePanel />
           <div class="grid gap-3 pb-2 sm:grid-cols-[minmax(0,1fr)_230px] sm:items-start">
             <chat-composer

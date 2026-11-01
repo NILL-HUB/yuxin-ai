@@ -17,6 +17,10 @@ vi.mock('@/shared/services/app', () => ({
   getAppsWithPage: vi.fn().mockResolvedValue({ data: { list: [] } }),
 }))
 
+vi.mock('@/shared/components/ExecutionLocationChip.vue', () => ({
+  default: { name: 'ExecutionLocationChip', template: '<div />' },
+}))
+
 const routeState = vi.hoisted(() => ({ path: '/', meta: {} as Record<string, unknown> }))
 
 vi.mock('vue-router', () => ({

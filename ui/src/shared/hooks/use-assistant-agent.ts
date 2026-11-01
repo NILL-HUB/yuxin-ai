@@ -32,18 +32,23 @@ export const useAssistantAgentChat = () => {
     conversation_id: string = '',
     onData: (event_response: Record<string, unknown>) => void,
     signal?: AbortSignal,
+    execution_device_id?: string,
   ) => {
-    // 会话级设备绑定（P0）：由设备列表页经 /home?device_id=… 下传；
-    // 查询参数存在时随每次请求透传（空串=解绑），不存在时保持不改动。
-    // 桌面端**默认绑定本机**（2026-10-17）：桌面上的对话面向本机执行
-    // （渲染/文件/本机库产物落盘）；手机控制本机仍走显式选择设备。
+    // 会话级设备绑定：
+    // - 显式 override（HomeView 的位置选择器）优先，空串=切回云端/解绑；
+    // - 设备列表页 `/home?device_id=…` 其次；
+    // - 新建会话（conversation_id 为空）在桌面客户端默认本机；
+    // - 已有会话未显式指定时**不发 device_id**（缺省=保持服务端绑定），
+    //   避免桌面端续聊云端会话时静默改成设备、也避免 UI 尚未加载完时误绑。
     const rawDeviceId = route.query.device_id
     const deviceId =
-      typeof rawDeviceId === 'string'
-        ? rawDeviceId
-        : getDesktopDeviceId() !== ''
-          ? getDesktopDeviceId()
-          : undefined
+      execution_device_id !== undefined
+        ? execution_device_id
+        : typeof rawDeviceId === 'string'
+          ? rawDeviceId
+          : !conversation_id && getDesktopDeviceId() !== ''
+            ? getDesktopDeviceId()
+            : undefined
     try {
       activeRequestCount.value += 1
       await assistantAgentChat(

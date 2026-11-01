@@ -12,6 +12,12 @@ export type ConversationCreditsSummary = {
   message_credits: Record<string, number>
 }
 
+/** 会话执行位置：cloud=云端（desktop_device_id=NULL），device=指定设备。 */
+export type ConversationExecutionTarget = {
+  scope: 'cloud' | 'device'
+  device_id: string
+}
+
 export type GetConversationMessagesWithPageResponse = BasePaginatorResponse<{
   id: string
   conversation_id: string

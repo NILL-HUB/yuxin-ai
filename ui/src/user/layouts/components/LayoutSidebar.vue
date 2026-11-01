@@ -268,7 +268,12 @@ const changeConversation = async (conversation: RecentConversation) => {
   if (conversation.source_type === 'assistant_agent') {
     await router.push({
       path: '/home',
-      query: { conversation_id: conversation.id },
+      query: {
+        conversation_id: conversation.id,
+        ...(conversation.desktop_device_id
+          ? { device_id: conversation.desktop_device_id }
+          : {}),
+      },
     })
     return
   }

@@ -1,6 +1,7 @@
-import { get, post } from '@/shared/utils/request'
+import { get, patch, post } from '@/shared/utils/request'
 import type {
   ConversationCreditsSummary,
+  ConversationExecutionTarget,
   GetConversationMessagesWithPageRequest,
   GetConversationMessagesWithPageResponse,
   GetRecentConversationsResponse,
@@ -59,6 +60,24 @@ export const submitMessageFeedback = (
 // 获取指定会话的名称
 export const getConversationName = (conversation_id: string) => {
   return get<BaseResponse<{ name: string }>>(`/conversations/${conversation_id}/name`)
+}
+
+/** 会话执行位置（云端 / 指定设备）。 */
+export const getConversationExecutionTarget = (conversation_id: string) => {
+  return get<BaseResponse<ConversationExecutionTarget>>(
+    `/conversations/${conversation_id}/execution-target`,
+  )
+}
+
+/** 切换会话执行位置；只写绑定，在线状态由执行时判定。 */
+export const updateConversationExecutionTarget = (
+  conversation_id: string,
+  target: ConversationExecutionTarget,
+) => {
+  return patch<BaseResponse<ConversationExecutionTarget>>(
+    `/conversations/${conversation_id}/execution-target`,
+    { body: target },
+  )
 }
 
 // 修改指定会话的名称

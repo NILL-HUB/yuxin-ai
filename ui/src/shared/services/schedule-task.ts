@@ -28,6 +28,7 @@ export type ScheduleTaskItem = {
   enabled: boolean
   status: string
   description: string
+  desktop_device_id?: string | null
   run_count: number
   last_run_at: number | null
   last_run_status: string | null
@@ -85,13 +86,14 @@ export const createScheduleTask = (
     admin_agent_id?: string | null
     task_type?: 'app_execution' | 'assistant_chat' | 'admin_agent_chat' | 'admin_agent_execution'
     input_params?: Record<string, unknown>
+    desktop_device_id?: string | null
   },
   admin = false,
 ) => post<BaseResponse<ScheduleTaskItem>>(scheduleTaskBasePath(admin), { body })
 
 export const updateScheduleTask = (
   id: string,
-  body: Partial<{ name: string; prompt: string; cron_expression: string; cron_humanized: string; description: string; enabled: boolean; trigger_type: ScheduleTriggerType; interval_config: IntervalConfig | Record<string, never>; run_at: number | null; app_id: string | null; admin_agent_id: string | null; task_type: 'app_execution' | 'assistant_chat' | 'admin_agent_chat' | 'admin_agent_execution'; input_params: Record<string, unknown> }>,
+  body: Partial<{ name: string; prompt: string; cron_expression: string; cron_humanized: string; description: string; enabled: boolean; trigger_type: ScheduleTriggerType; interval_config: IntervalConfig | Record<string, never>; run_at: number | null; app_id: string | null; admin_agent_id: string | null; task_type: 'app_execution' | 'assistant_chat' | 'admin_agent_chat' | 'admin_agent_execution'; input_params: Record<string, unknown>; desktop_device_id: string | null }>,
   admin = false,
 ) => put<BaseResponse<ScheduleTaskItem>>(`${scheduleTaskBasePath(admin)}/${id}`, { body })
 

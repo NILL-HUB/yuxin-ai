@@ -301,13 +301,14 @@ describe('HomeView deep thinking submit', () => {
     await flushPromises()
 
     // 请求不携带任何用户深度思考开关：是否深度思考由入口指挥官自动决策；
-    // 第 5 个参数是停止用的 AbortSignal（用户点停止时同时中止 SSE）。
+    // 第 5 个参数是停止用的 AbortSignal，第 6 个是执行位置 override（未切换时 undefined）。
     expect(mocks.handleAssistantAgentChat).toHaveBeenCalledWith(
       '帮我整理需求',
       [],
       '',
       expect.any(Function),
       expect.any(AbortSignal),
+      undefined,
     )
   })
 

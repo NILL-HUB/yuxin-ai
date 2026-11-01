@@ -588,6 +588,10 @@ export default  {
       appPlaceholder: 'Select an app, or leave empty for the generic assistant',
       appBoundHint: 'This task will run with the selected app\u2019s capabilities and config.',
       appUnboundHint: 'No app bound. This task will run with the generic assistant.',
+      executionSectionTitle: 'Execution location',
+      executionSectionDesc:
+        'Cloud by default. Choose an online device when the task needs local files, terminal, or computer control.',
+      executionLocation: 'Where this task runs',
       agentPlaceholder: 'Select an admin agent, or leave empty for the generic assistant',
       agentBoundHint: 'This task will run as the selected admin agent, with its permissions and memory.',
       agentUnboundHint: 'No admin agent bound.',
