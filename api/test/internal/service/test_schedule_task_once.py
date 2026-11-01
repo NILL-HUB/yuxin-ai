@@ -100,6 +100,55 @@ class TestCreateTaskOnce:
         with pytest.raises(FailException):
             service.create_task(None, "整理文档", "把文档整理一遍", "", trigger_type="once")
 
+    def test_create_task_persists_explicit_execution_device(self, monkeypatch):
+        service = ScheduleTaskService.__new__(ScheduleTaskService)
+        service.db = None
+        created = {}
+
+        def fake_create(model, **kwargs):
+            created.update(kwargs)
+            return SimpleNamespace(**kwargs, id=uuid4())
+
+        monkeypatch.setattr(service, "create", fake_create)
+        from internal.service.desktop_device_service import DesktopDeviceService
+
+        monkeypatch.setattr(
+            DesktopDeviceService,
+            "device_bindable",
+            lambda self, account_id, device_id: device_id == "device-1",
+        )
+        account = SimpleNamespace(id=uuid4())
+
+        service.create_task(
+            account,
+            "本机整理",
+            "整理本机文件",
+            "0 0 9 * * *",
+            desktop_device_id="device-1",
+        )
+
+        assert created["desktop_device_id"] == "device-1"
+
+    def test_create_task_rejects_unbound_device(self, monkeypatch):
+        service = ScheduleTaskService.__new__(ScheduleTaskService)
+        service.db = None
+        from internal.service.desktop_device_service import DesktopDeviceService
+
+        monkeypatch.setattr(
+            DesktopDeviceService,
+            "device_bindable",
+            lambda self, account_id, device_id: False,
+        )
+
+        with pytest.raises(FailException):
+            service.create_task(
+                SimpleNamespace(id=uuid4()),
+                "本机整理",
+                "整理本机文件",
+                "0 0 9 * * *",
+                desktop_device_id="missing",
+            )
+
 
 class TestAdvanceNextRunOnce:
     def test_once_clears_next_run_and_keeps_enabled(self, monkeypatch):

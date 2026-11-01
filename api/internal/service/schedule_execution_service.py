@@ -406,6 +406,8 @@ end
             req.conversation_id.data = str(conversation.id)
             req.image_urls.data = []
             req.reasoning_effort.data = ""
+            # 执行位置由定时任务写入会话 desktop_device_id；显式 None 防止默认空串清掉绑定
+            req.device_id.data = None
 
             for _event in assistant_service.chat(
                 req,
@@ -447,6 +449,7 @@ end
             invoke_from=InvokeFrom.SCHEDULE.value,
             schedule_task_id=schedule_task.id,
             schedule_trigger_type=str(schedule_task.trigger_type or ""),
+            desktop_device_id=getattr(schedule_task, "desktop_device_id", None) or None,
             created_by=account.id,
         )
 

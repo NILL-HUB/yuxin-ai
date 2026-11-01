@@ -24,6 +24,7 @@ class ScheduleTaskResp(Schema):
     enabled = fields.Boolean(dump_default=True)
     status = fields.String(dump_default="")
     description = fields.String(dump_default="")
+    desktop_device_id = fields.String(allow_none=True, dump_default=None)
     run_count = fields.Integer(dump_default=0)
     last_run_at = fields.Integer(allow_none=True)
     last_run_status = fields.String(allow_none=True)
@@ -42,6 +43,7 @@ class ScheduleTaskResp(Schema):
             "admin_agent_id": getattr(data, "admin_agent_id", None),
             "task_type": data.task_type or "assistant_chat",
             "input_params": data.input_params or {},
+            "desktop_device_id": getattr(data, "desktop_device_id", None),
             "trigger_type": data.trigger_type or "cron",
             "cron_expression": data.cron_expression,
             "cron_humanized": data.cron_humanized,

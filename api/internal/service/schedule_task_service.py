@@ -347,6 +347,7 @@ class ScheduleTaskService(BaseService):
         admin_agent_id=None,
         admin_user_id=None,
         admin_agent_chat: bool = True,
+        desktop_device_id: str | None = None,
     ) -> ScheduleTask:
         trigger_type = trigger_type or TRIGGER_TYPE_CRON
         if trigger_type not in TRIGGER_TYPES:
@@ -373,6 +374,16 @@ class ScheduleTaskService(BaseService):
         normalized_app_id = None
         normalized_task_type = TASK_TYPE_ASSISTANT_CHAT
         normalized_admin_agent_id = None
+        normalized_device_id = str(desktop_device_id or "").strip() or None
+        if normalized_device_id and account_id:
+            from internal.service.desktop_device_service import DesktopDeviceService
+
+            if not DesktopDeviceService(db=self.db).device_bindable(
+                account_id, normalized_device_id
+            ):
+                raise FailException(
+                    "指定的设备不存在或已解绑，请在设备列表中选择其他设备后重试"
+                )
         if admin_agent_id:
             if owner_type != "admin":
                 raise FailException("仅平台级（owner_type=admin）任务可绑定管理端 Agent")
@@ -405,6 +416,7 @@ class ScheduleTaskService(BaseService):
             admin_agent_id=normalized_admin_agent_id,
             task_type=normalized_task_type,
             input_params=input_params or {},
+            desktop_device_id=normalized_device_id,
             trigger_type=trigger_type,
             cron_expression=cron_expression,
             cron_humanized=humanized,
@@ -460,6 +472,7 @@ class ScheduleTaskService(BaseService):
         run_at=None,
         admin_agent_id=None,
         admin_user_id=None,
+        desktop_device_id=None,
     ) -> ScheduleTask:
         task = self.get_task(task_id, account, owner_type=owner_type)
         updates = {}
@@ -488,6 +501,20 @@ class ScheduleTaskService(BaseService):
             updates["task_type"] = task_type
         if input_params is not None:
             updates["input_params"] = input_params
+        if desktop_device_id is not None:
+            normalized_device_id = str(desktop_device_id or "").strip() or None
+            if normalized_device_id:
+                from internal.service.desktop_device_service import (
+                    DesktopDeviceService,
+                )
+
+                if not DesktopDeviceService(db=self.db).device_bindable(
+                    task.account_id, normalized_device_id
+                ):
+                    raise FailException(
+                        "指定的设备不存在或已解绑，请在设备列表中选择其他设备后重试"
+                    )
+            updates["desktop_device_id"] = normalized_device_id
         if enabled is not None:
             updates["enabled"] = enabled
             updates["status"] = ScheduleTaskStatus.ACTIVE.value if enabled else ScheduleTaskStatus.PAUSED.value

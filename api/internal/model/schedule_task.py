@@ -48,6 +48,8 @@ class ScheduleTask(Base):
     enabled = Column(db.Boolean, nullable=False, server_default=text("true"))
     status = Column(String(32), nullable=False, server_default=text("'active'::character varying"))
     description = Column(String(512), nullable=False, server_default=text("''::character varying"))
+    # 执行位置：NULL=云端（默认）；非空=指定桌面设备（与会话 desktop_device_id 同语义）
+    desktop_device_id = Column(String(128), nullable=True)
     context = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     run_count = Column(Integer, nullable=False, server_default=text("0"))
     last_run_at = Column(DateTime, nullable=True)

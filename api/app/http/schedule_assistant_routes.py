@@ -156,6 +156,7 @@ def register_routes(quart_app):
                 app_id=body.get("app_id") or None,
                 task_type=body.get("task_type") or None,
                 input_params=body.get("input_params") or None,
+                desktop_device_id=body.get("desktop_device_id"),
             )
         except Exception as exc:
             return _json_resp(
@@ -236,6 +237,7 @@ def register_routes(quart_app):
             app_id=body.get("app_id") or None,
             task_type=body.get("task_type") or None,
             input_params=body.get("input_params") or None,
+            desktop_device_id=body.get("desktop_device_id"),
         )
         if fingerprint:
             await _to_thread(
@@ -331,6 +333,7 @@ def register_routes(quart_app):
                 app_id=body.get("app_id"),
                 task_type=body.get("task_type"),
                 input_params=body.get("input_params"),
+                desktop_device_id=body.get("desktop_device_id"),
             )
         except Exception as exc:
             return _json_resp(
