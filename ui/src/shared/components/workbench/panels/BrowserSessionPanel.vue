@@ -4,19 +4,21 @@
  *
  * 浏览器自动化不再只把过程写在对话里：工具结果携带
  * `workbench={type:"browser_session", id:<conversation_id>}` 时，工作台打开本面板，
- * 轮询后端读取当前页面截图。这样用户在「小钰操作网页」时能直接看到登录页/验证码/
+ * 轮询后端读取当前页面画面。这样用户在「小钰操作网页」时能直接看到登录页/验证码/
  * 表单状态，而不是只有一行「浏览器自动化运行中」。
  *
- * 边界：
- * - 只读展示，不在面板里发起任意页面操作（操作仍由 Agent 的 browser_action 完成）；
+ * 交互边界（2026-11-02）：
+ * - 画面轮询只读；手动导航/后退/刷新通过会话 action 接口复用同一个 worker 会话，
+ *   不新建第二套浏览器执行链，也不经过 Agent 审批（用户本人操作自己的浏览器）。
  * - 会话归属由后端 BrowserSessionService 校验，前端不持有跨会话的浏览器画面；
  * - 没有会话时明确显示「已结束」，不会因为轮询而新建浏览器。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import {
+  executeBrowserSessionAction,
   closeBrowserSession,
   getBrowserSessionSnapshot,
   type BrowserSessionSnapshot,
@@ -30,8 +32,14 @@ const POLL_INTERVAL_MS = 2000
 
 const snapshot = ref<BrowserSessionSnapshot | null>(null)
 const loading = ref(false)
-const errorText = ref('')
+const actionBusy = ref(false)
 const closing = ref(false)
+const errorText = ref('')
+const urlDraft = ref('')
+const urlFocused = ref(false)
+const fitMode = ref<'fit' | 'actual'>('fit')
+const expanded = ref(false)
+const lastUpdated = ref(0)
 // no_session 是终态：停止轮询，避免会话结束后每 2s 仍打一次后端；临时网络错误继续重试。
 const sessionGone = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -48,6 +56,13 @@ const pageTitle = computed(
 )
 const ended = computed(
   () => sessionGone.value || snapshot.value?.error_code === 'no_session',
+)
+const lastUpdatedLabel = computed(() =>
+  lastUpdated.value
+    ? t('workbench.browserSession.lastUpdated', {
+        time: new Date(lastUpdated.value).toLocaleTimeString(),
+      })
+    : '',
 )
 
 const stopPolling = () => {
@@ -77,6 +92,8 @@ const refresh = async () => {
     if (data.ok) {
       errorText.value = ''
       sessionGone.value = false
+      lastUpdated.value = Date.now()
+      if (!urlFocused.value) urlDraft.value = pageUrl.value
     } else {
       if (data.error) errorText.value = data.error
       if (data.error_code === 'no_session') sessionGone.value = true
@@ -100,6 +117,45 @@ const refresh = async () => {
       stopPolling()
     }
   }
+}
+
+const runAction = async (
+  action: 'navigate' | 'back' | 'reload',
+  url = '',
+) => {
+  if (!sessionId.value || actionBusy.value || sessionGone.value) return
+  actionBusy.value = true
+  try {
+    const result = await executeBrowserSessionAction(
+      sessionId.value,
+      { action, url },
+      deviceId.value,
+    )
+    if (!result.ok) {
+      Message.warning(result.error || t('workbench.browserSession.actionFailed'))
+    }
+    await refresh()
+  } catch {
+    Message.warning(t('workbench.browserSession.actionFailed'))
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+const handleBack = () => void runAction('back')
+const handleReload = () => void runAction('reload')
+const handleGo = () => {
+  const target = urlDraft.value.trim()
+  if (!target) return
+  void runAction('navigate', target)
+}
+
+const toggleFitMode = () => {
+  fitMode.value = fitMode.value === 'fit' ? 'actual' : 'fit'
+}
+
+const toggleExpanded = () => {
+  expanded.value = !expanded.value
 }
 
 const handleClose = async () => {
@@ -131,46 +187,115 @@ const onVisibilityChange = () => {
   }
 }
 
+const onKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && expanded.value) {
+    expanded.value = false
+  }
+}
+
+watch(pageUrl, (value) => {
+  if (!urlFocused.value) urlDraft.value = value
+})
+
 onMounted(() => {
   void refresh()
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
   unmounted = true
   stopPolling()
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
 <template>
-  <div class="wb-browser">
+  <div class="wb-browser" :class="{ 'wb-browser--expanded': expanded }">
     <div class="wb-browser__bar">
       <div class="wb-browser__meta">
         <span class="wb-browser__title" :title="pageTitle">
           {{ pageTitle || t('workbench.browserSession.untitled') }}
         </span>
-        <span class="wb-browser__url" :title="pageUrl">{{ pageUrl }}</span>
+        <span v-if="lastUpdatedLabel" class="wb-browser__updated">
+          {{ lastUpdatedLabel }}
+        </span>
       </div>
       <div class="wb-browser__actions">
         <AppButton
-          variant="secondary"
+          variant="ghost"
           size="small"
-          :loading="loading"
-          @click="refresh"
+          icon-only
+          :title="fitMode === 'fit' ? t('workbench.browserSession.actual') : t('workbench.browserSession.fit')"
+          @click="toggleFitMode"
         >
-          {{ t('workbench.browserSession.refresh') }}
+          <template #icon><icon-swap /></template>
         </AppButton>
         <AppButton
-          variant="danger"
+          variant="ghost"
           size="small"
+          icon-only
+          :title="expanded ? t('workbench.browserSession.collapse') : t('workbench.browserSession.expand')"
+          @click="toggleExpanded"
+        >
+          <template #icon><icon-expand /></template>
+        </AppButton>
+        <AppButton
+          variant="ghost"
+          size="small"
+          icon-only
           :loading="closing"
           :disabled="!sessionId || ended"
+          :title="t('workbench.browserSession.close')"
           @click="handleClose"
         >
-          {{ t('workbench.browserSession.close') }}
+          <template #icon><icon-close /></template>
         </AppButton>
       </div>
+    </div>
+
+    <div class="wb-browser__toolbar">
+      <AppButton
+        variant="ghost"
+        size="small"
+        icon-only
+        :disabled="actionBusy || ended"
+        :title="t('workbench.browserSession.back')"
+        @click="handleBack"
+      >
+        <template #icon><icon-left /></template>
+      </AppButton>
+      <AppButton
+        variant="ghost"
+        size="small"
+        icon-only
+        :loading="loading"
+        :disabled="actionBusy || ended"
+        :title="t('workbench.browserSession.reload')"
+        @click="handleReload"
+      >
+        <template #icon><icon-refresh /></template>
+      </AppButton>
+      <a-input
+        v-model="urlDraft"
+        size="small"
+        allow-clear
+        :placeholder="t('workbench.browserSession.urlPlaceholder')"
+        class="wb-browser__url-input"
+        @focus="urlFocused = true"
+        @blur="urlFocused = false"
+        @press-enter="handleGo"
+      />
+      <AppButton
+        variant="outline"
+        size="small"
+        :loading="actionBusy"
+        :disabled="!urlDraft.trim() || ended"
+        @click="handleGo"
+      >
+        {{ t('workbench.browserSession.go') }}
+      </AppButton>
     </div>
 
     <div class="wb-browser__stage">
@@ -178,6 +303,7 @@ onBeforeUnmount(() => {
         v-if="imageUrl"
         :src="imageUrl"
         class="wb-browser__image"
+        :class="{ 'wb-browser__image--actual': fitMode === 'actual' }"
         :alt="t('workbench.browserSession.screenshotAlt')"
       />
       <div v-else class="wb-browser__empty">
@@ -200,6 +326,17 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+
+.wb-browser--expanded {
+  position: fixed;
+  inset: 12px;
+  z-index: 80;
+  height: auto;
+  border: 1px solid var(--aicss-border);
+  border-radius: var(--aicss-radius);
+  background: var(--aicss-surface);
+  box-shadow: var(--aicss-shadow-elevated);
 }
 
 .wb-browser__bar {
@@ -228,18 +365,29 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.wb-browser__url {
-  font-size: 11px;
+.wb-browser__updated {
+  font-size: 10.5px;
   color: var(--aicss-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .wb-browser__actions {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   flex: none;
+}
+
+.wb-browser__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--aicss-border);
+  flex: none;
+}
+
+.wb-browser__url-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .wb-browser__stage {
@@ -260,6 +408,11 @@ onBeforeUnmount(() => {
   border-radius: 6px;
   border: 1px solid var(--aicss-border);
   background: var(--aicss-surface);
+}
+
+.wb-browser__image--actual {
+  width: auto;
+  max-width: none;
 }
 
 .wb-browser__empty {

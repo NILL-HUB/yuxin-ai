@@ -1,0 +1,97 @@
+/**
+ * 浏览器会话作业面：画面轮询只读，手动后退/刷新/打开网址复用同一 worker 会话。
+ *
+ * 这里守住两条容易回归的边界：
+ * 1. 会话已结束（no_session）时必须停止轮询，不能每 2s 白打后端；
+ * 2. 工具栏操作必须打到会话 action 接口，而不是另开一条浏览器执行链。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+
+const mocks = vi.hoisted(() => ({
+  getBrowserSessionSnapshot: vi.fn(),
+  executeBrowserSessionAction: vi.fn(),
+  closeBrowserSession: vi.fn(),
+}))
+
+vi.mock('@/shared/services/browser-session', () => mocks)
+
+import BrowserSessionPanel from '../BrowserSessionPanel.vue'
+
+const mountPanel = () =>
+  mount(BrowserSessionPanel, {
+    props: {
+      payload: {
+        type: 'browser_session',
+        id: 'conv-1',
+        device_id: 'device-1',
+      },
+    },
+    global: {
+      stubs: { 'a-input': true },
+    },
+  })
+
+describe('BrowserSessionPanel', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mocks.getBrowserSessionSnapshot.mockResolvedValue({
+      ok: true,
+      session_id: 'conv-1',
+      url: 'https://example.com/login',
+      title: 'Example 登录',
+      image_data_url: 'data:image/png;base64,AAAA',
+    })
+    mocks.executeBrowserSessionAction.mockResolvedValue({ ok: true })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('renders the current page title and screenshot', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    expect(mocks.getBrowserSessionSnapshot).toHaveBeenCalledWith('conv-1', 'device-1')
+    expect(wrapper.get('.wb-browser__title').text()).toBe('Example 登录')
+    expect(wrapper.get('.wb-browser__image').attributes('src')).toBe(
+      'data:image/png;base64,AAAA',
+    )
+    wrapper.unmount()
+  })
+
+  it('routes toolbar actions through the browser session action api', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.get('a-button[title="后退"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.executeBrowserSessionAction).toHaveBeenCalledWith(
+      'conv-1',
+      { action: 'back', url: '' },
+      'device-1',
+    )
+    wrapper.unmount()
+  })
+
+  it('stops polling once the session is gone', async () => {
+    mocks.getBrowserSessionSnapshot.mockResolvedValue({
+      ok: false,
+      error_code: 'no_session',
+      error: '会话不存在',
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(mocks.getBrowserSessionSnapshot).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(6000)
+    await nextTick()
+
+    expect(mocks.getBrowserSessionSnapshot).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('浏览器会话已结束')
+    wrapper.unmount()
+  })
+})

@@ -34,6 +34,28 @@ export const getBrowserSessionSnapshot = async (
   )
 }
 
+export const executeBrowserSessionAction = async (
+  sessionId: string,
+  payload: {
+    action: 'navigate' | 'back' | 'reload' | 'click' | 'type' | 'press' | 'scroll' | 'wait'
+    url?: string
+    selector?: string
+    text?: string
+    wait_ms?: number
+  },
+  deviceId = '',
+): Promise<{ ok: boolean; session_id: string; error?: string; url?: string; title?: string }> => {
+  const resp = await post<
+    BaseResponse<{ ok: boolean; session_id: string; error?: string; url?: string; title?: string }>
+  >(`${sessionPath(sessionId)}/action`, {
+    body: {
+      ...payload,
+      ...(deviceId ? { device_id: deviceId } : {}),
+    },
+  })
+  return resp.data || { ok: false, session_id: sessionId }
+}
+
 export const closeBrowserSession = async (
   sessionId: string,
   deviceId = '',

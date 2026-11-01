@@ -21,11 +21,11 @@ import {
 } from '@/shared/views/workbench'
 import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
 
-const DEFAULT_WIDTH = 420
+const DEFAULT_WIDTH = 520
 const MIN_WIDTH = 320
-const MAX_WIDTH = 760
+const MAX_WIDTH = 1200
 const WIDTH_STEP = 16
-const STORAGE_KEY = 'workbench:width'
+const STORAGE_KEY = 'workbench:width:v2'
 
 const route = useRoute()
 const router = useRouter()
@@ -145,7 +145,7 @@ onBeforeUnmount(() => {
   position: relative;
   flex: none;
   width: var(--workbench-width, 420px);
-  max-width: 60vw;
+  max-width: 70vw;
   height: 100%;
   min-height: 0;
   display: flex;
