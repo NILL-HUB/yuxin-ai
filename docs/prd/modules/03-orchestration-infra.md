@@ -263,6 +263,9 @@ ExecutionCoordinator
 - 僵尸 run：`cleanup_stale_chat_runs` 每 10 分钟扫描活动 zset，按 `updated_at` 超过 30 分钟标记 failed；worker 每 30s `touch` 运行态，长任务不会被误杀；
 - 运行标记 `agent:conv-running:<id>` 由 worker 在拿到 conversation_id 后写入、finally 清除，不再由 SSE 生命周期控制；
 - **单轮最大执行步数**：`runtime_limits.agent_max_iterations`（实际步数，默认 60）+ `runtime_limits.agent_max_iterations_limit`（管理员可调上限，默认 500）；所有 AgentConfig 构造统一经 `resolve_agent_max_iterations()` 读取，实际步数按管理员上限钳制，不再使用写死的 10 步。
+- **单轮最长墙钟（2026-11-02）**：`runtime_limits.agent_max_runtime_seconds`（默认 1800 秒，钳制 60–86400），经 `resolve_agent_max_runtime_seconds()` 读取。`AssistantAgentService.chat()` 把它换算成 `chat_deadline` 挂到 `CancelToken.external_check`，LLM 流/工具循环/执行器循环在每轮检查时超时即中断；仅靠步数上限挡不住「每步都卡在浏览器/网络」的任务（实测一次登录任务跑了约 4 小时、541 条 thought、244 万 token）。
+- **运行看门狗与强制收口**：Celery `_execute_chat_run` 启动 daemon 线程，等待满 `agent_max_runtime_seconds` 后若 run 仍未终态，则写停止标记 → 追加 `error` 帧 → `force_finish(run_id, "failed", timeout_error)`。`force_finish` 同时置 `force_closed=True`，worker 后续迟到的 `finish` 会被守卫忽略，不会把终态改回 `completed`。
+- **用户强制停止兜底**：`POST /assistant-agent/chat/runs/<run_id>/force-stop`（`request_cancel` + `stop_chat` + `force_finish("cancelled")`）；前端点停止先走普通 stop 并最多等 4 秒，再等 run 终态最多 8 秒，仍未收口才调用 force-stop，按钮期间显示「正在停止…」且不可重复提交。
 
 统一计费事件：
 

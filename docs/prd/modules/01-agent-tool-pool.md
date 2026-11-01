@@ -2198,7 +2198,27 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - **浏览器意图预挂载**：`AssistantAgentService._is_browser_interaction_request()` 命中 URL/登录/表单/验证码等关键词时，预挂载 `browser_action`，模型在「本轮已挂载」清单中直接可见；
 - **工具纪律**：网页登录/表单/验证码/动态页面必须用 `browser_action`；禁止 `web_extract` / `os_terminal` / `execute_code` 抓 HTML 冒充登录；
 - **桌面端错误硬停止**：`browser_action` / `computer_action` 返回 `desktop_offline` / `desktop_unreachable` / `desktop_unauthorized` / `desktop_outdated` 时，结果带 `hard_stop=true` 与 `fallback_forbidden=[os_terminal, execute_code, web_extract]`；`FunctionCallAgent._tools_node` 在循环层立即结束本批剩余工具、发布用户可读结论并置 `state.hard_stop`，条件边直接结束本轮——不再依赖模型「自觉停止」（实测只写提示词时模型仍会继续绕路）；
-- **凭据**：无登录态时先查上下文/记忆，没有则向用户索取，由 `browser_action.type` 填入；工作台是只读画面，不能声称用户可在其中操作。
+- **凭据**：无登录态时先查上下文/记忆，没有则向用户索取，由 `browser_action.type` 填入；工作台画面可供用户观察与手动操作（见 08 文档），但 Agent 不得声称用户已在工作台完成登录。
+
+### 14.1.3 浏览器反死循环：Captcha 硬停止与动作预算（2026-11-02）
+
+**实测故障**：一次「登录 commandcode.ai 查余额」在云端浏览器里跑了数十轮、报告 Cloudflare
+Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模型反复重填同一个登录表单、
+`browser_action` 单轮动作数量无上限、run 状态机缺少墙钟收口（后者见 03 文档）。
+
+`browser_action` 现在有两条硬约束（`internal/core/tools/builtin_tools/providers/browser_automation/browser_action.py`）：
+
+- **Captcha 硬停止**：强信号（`captcha verification failed` / `cf-chl` / `verify you are human` /
+  `人机验证`）直接命中；弱信号（`turnstile` / `challenges.cloudflare.com`）需与失败标记
+  （`failed` / `csp` / `refused` / `data:,` / `challenge` / `reset`）同时出现。命中后返回
+  `error_code=captcha_blocked` + `hard_stop=true` + `fallback_forbidden=[os_terminal, execute_code,
+  web_extract]`，由循环层立即结束本轮，提示用户改用桌面设备/本机 Chrome、提供截图/Cookie/API Key。
+- **单轮动作预算**：`MAX_ACTIONS_PER_RUN = 20`。第 21 次调用返回
+  `error_code=browser_action_budget_exceeded` + `hard_stop=true`，禁止「无限重填表单」；
+  预算按单次任务（工具实例）计数，不是会话级封禁。
+- **提示词纪律第 6 条**：遇到 Turnstile/Captcha 或提交后表单反复清空、页面不跳转，最多尝试
+  **1 次**即停止并告知用户，禁止反复填写同一表单、换选择器硬试或改脚本抓登录接口。
+
 
 ### 14.1.1 任务化后的执行环境与停止语义（2026-10-31 补修）
 
@@ -2237,6 +2257,15 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - 接入点：assistant / app_runtime / openapi / wechat 全部 `AgentConfig` 构造；
 - admin 入口：`/admin/global-control-config` → 运行时限额 → 「单轮最大执行步数」+「可调上限（步）」；
 - 超限文案改为「步数上限，任务暂停；调高上限或拆分任务」，不再要求用户反复说「继续」。
+
+### 14.2.1 单轮最长墙钟（admin 可调，2026-11-02）
+
+`runtime_limits.agent_max_runtime_seconds`（默认 **1800** 秒，钳制 60–86400）：
+
+- 读取入口：`resolve_agent_max_runtime_seconds()`（`internal/core/agent/entities/agent_entity.py`）→ `GlobalControlConfigService.get_runtime_limit()`；
+- `AssistantAgentService.chat()` 用 `time.monotonic() + 上限` 生成 `chat_deadline`，挂进 `CancelToken.external_check`；
+- Celery `_execute_chat_run` 另有 daemon 看门狗：到点仍未终态即 `force_finish("failed")` 并追加超时错误帧；
+- admin 入口：`/admin/global-control-config` → 运行时限额 → 「单轮最长执行时间（秒）」（最小 60）。
 
 ### 14.3 工具补充上限与“已挂载”判定
 
