@@ -2200,24 +2200,31 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 - **桌面端错误硬停止**：`browser_action` / `computer_action` 返回 `desktop_offline` / `desktop_unreachable` / `desktop_unauthorized` / `desktop_outdated` 时，结果带 `hard_stop=true` 与 `fallback_forbidden=[os_terminal, execute_code, web_extract]`；`FunctionCallAgent._tools_node` 在循环层立即结束本批剩余工具、发布用户可读结论并置 `state.hard_stop`，条件边直接结束本轮——不再依赖模型「自觉停止」（实测只写提示词时模型仍会继续绕路）；
 - **凭据**：无登录态时先查上下文/记忆，没有则向用户索取，由 `browser_action.type` 填入；工作台画面可供用户观察与手动操作（见 08 文档），但 Agent 不得声称用户已在工作台完成登录。
 
-### 14.1.3 浏览器反死循环：Captcha 硬停止与动作预算（2026-11-02）
+### 14.1.3 浏览器反死循环：作用域停止 + 循环守卫 + 动作预算（2026-11-02）
 
 **实测故障**：一次「登录 commandcode.ai 查余额」在云端浏览器里跑了数十轮、报告 Cloudflare
 Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模型反复重填同一个登录表单、
 `browser_action` 单轮动作数量无上限、run 状态机缺少墙钟收口（后者见 03 文档）。
 
-`browser_action` 现在有两条硬约束（`internal/core/tools/builtin_tools/providers/browser_automation/browser_action.py`）：
+**二次修订（2026-11-02）**：第一版用「验证码一次即 hard_stop + 20 次动作上限」解决症状，
+但用户指出硬限制会误伤（网络抖动本可重试、验证码只是需要人工）。现改为**分层恢复**，
+控制逻辑收敛到 `internal/core/agent/failure_policy.py`，工具不再独自决定任务生死：
 
-- **Captcha 硬停止**：强信号（`captcha verification failed` / `cf-chl` / `verify you are human` /
-  `人机验证`）直接命中；弱信号（`turnstile` / `challenges.cloudflare.com`）需与失败标记
-  （`failed` / `csp` / `refused` / `data:,` / `challenge` / `reset`）同时出现。命中后返回
-  `error_code=captcha_blocked` + `hard_stop=true` + `fallback_forbidden=[os_terminal, execute_code,
-  web_extract]`，由循环层立即结束本轮，提示用户改用桌面设备/本机 Chrome、提供截图/Cookie/API Key。
-- **单轮动作预算**：`MAX_ACTIONS_PER_RUN = 20`。第 21 次调用返回
-  `error_code=browser_action_budget_exceeded` + `hard_stop=true`，禁止「无限重填表单」；
-  预算按单次任务（工具实例）计数，不是会话级封禁。
-- **提示词纪律第 6 条**：遇到 Turnstile/Captcha 或提交后表单反复清空、页面不跳转，最多尝试
-  **1 次**即停止并告知用户，禁止反复填写同一表单、换选择器硬试或改脚本抓登录接口。
+- **失败分类**：区分瞬时（网络重置/超时/429/5xx）与永久（401/403/参数/上下文超窗/配额耗尽/
+  用户取消）；只对「瞬时 + 幂等」调用自动重试（默认 2 次，指数退避 + jitter，优先
+  `Retry-After`），点击/输入/发布/终端写操作永不自动重试。
+- **Captcha = 作用域停止，不是任务失败**：强信号（`captcha verification failed` / `cf-chl` /
+  `verify you are human` / `人机验证`）直接命中；弱信号（`turnstile` /
+  `challenges.cloudflare.com`）需配合 CSP/失败/重置证据。命中后返回
+  `blocked=true` + `agent_directive.stop_tool=browser_action` + `retryable=false`，
+  **不设 hard_stop**：本轮停用该工具，模型继续解释与交接（桌面设备 / 本机 Chrome /
+  工作台手动完成验证后回复「继续」）。
+- **循环守卫**：按 `(工具, 规范化参数)` 计签名；非幂等动作第 4 次、幂等动作第 7 次不再执行，
+  回灌「同一动作没有新进展」，由模型换方案或交接——替代「20 次一律停」的粗粒度限制。
+- **动作预算只做安全网**：`MAX_ACTIONS_PER_RUN = 60`，80% 时返回收尾提醒；到顶才
+  `hard_stop`，并明确告知「已执行 N 步，可回复继续」。
+- **提示词语义化**：验证码属于「需要人工」而不是「再试一次就能过」；网络超时等瞬时错误
+  由系统自动退避重试，模型不需要反复调用同一工具，也不得把整轮任务判死。
 
 
 ### 14.1.1 任务化后的执行环境与停止语义（2026-10-31 补修）

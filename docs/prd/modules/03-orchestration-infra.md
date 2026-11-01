@@ -263,9 +263,25 @@ ExecutionCoordinator
 - 僵尸 run：`cleanup_stale_chat_runs` 每 10 分钟扫描活动 zset，按 `updated_at` 超过 30 分钟标记 failed；worker 每 30s `touch` 运行态，长任务不会被误杀；
 - 运行标记 `agent:conv-running:<id>` 由 worker 在拿到 conversation_id 后写入、finally 清除，不再由 SSE 生命周期控制；
 - **单轮最大执行步数**：`runtime_limits.agent_max_iterations`（实际步数，默认 60）+ `runtime_limits.agent_max_iterations_limit`（管理员可调上限，默认 500）；所有 AgentConfig 构造统一经 `resolve_agent_max_iterations()` 读取，实际步数按管理员上限钳制，不再使用写死的 10 步。
-- **单轮最长墙钟（2026-11-02）**：`runtime_limits.agent_max_runtime_seconds`（默认 1800 秒，钳制 60–86400），经 `resolve_agent_max_runtime_seconds()` 读取。`AssistantAgentService.chat()` 把它换算成 `chat_deadline` 挂到 `CancelToken.external_check`，LLM 流/工具循环/执行器循环在每轮检查时超时即中断；仅靠步数上限挡不住「每步都卡在浏览器/网络」的任务（实测一次登录任务跑了约 4 小时、541 条 thought、244 万 token）。
+- **单轮最长墙钟（2026-11-02）**：`runtime_limits.agent_max_runtime_seconds`（默认 1800 秒，钳制 60–86400），经 `resolve_agent_max_runtime_seconds()` 读取。`AssistantAgentService.chat()` 把它换算成 `chat_deadline` 挂到 `CancelToken.external_check`，LLM 流/工具循环/执行器循环在每轮检查时超时即中断；仅靠步数上限挡不住「每步都卡在浏览器/网络」的任务（实测一次登录任务跑了约 4 小时、541 条 thought、244 万 token）。**软预算**：到 80% 时向工具结果追加「优先收尾」提示（`AgentConfig.soft_deadline`），不打断执行；硬截止才由看门狗收口。
 - **运行看门狗与强制收口**：Celery `_execute_chat_run` 启动 daemon 线程，等待满 `agent_max_runtime_seconds` 后若 run 仍未终态，则写停止标记 → 追加 `error` 帧 → `force_finish(run_id, "failed", timeout_error)`。`force_finish` 同时置 `force_closed=True`，worker 后续迟到的 `finish` 会被守卫忽略，不会把终态改回 `completed`。
 - **用户强制停止兜底**：`POST /assistant-agent/chat/runs/<run_id>/force-stop`（`request_cancel` + `stop_chat` + `force_finish("cancelled")`）；前端点停止先走普通 stop 并最多等 4 秒，再等 run 终态最多 8 秒，仍未收口才调用 force-stop，按钮期间显示「正在停止…」且不可重复提交。
+
+### 韧性层：错误分类与分层恢复（2026-11-02）
+
+Agent 的失败处理此前是「任何异常 → 本轮失败 + 通用文案」，再加上几条硬限制兜底，导致两类问题：
+瞬时网络抖动直接判死、验证码/重复动作误伤整个任务。现按层收敛（参照 ZCode 运行时语义）：
+
+| 层 | 单一权威 | 行为 |
+| --- | --- | --- |
+| 模型网关 | `RuntimeFallbackLanguageModelProxy` | 只重试可重试错误；每次重试前指数退避 + jitter（0.4s 起，单次上限 1.5s；服务端 `Retry-After` 优先，最多 30s）；异步链路用 `asyncio.sleep`，用户停止可立即打断；401/403/404/400/422/配额耗尽立即换 Key/模型或失败 |
+| 任务语义 | `internal/core/agent/failure_policy.py` | 统一失败分类（transient/timeout/rate_limit/overloaded/auth/invalid/context_exceeded/capability/blocked/cancelled）；输出 `retryable`、用户提示与动作签名 |
+| 工具调用 | `FunctionCallAgent._invoke_tool_with_retry` | 仅「瞬时错误 + 幂等调用」自动重试（默认 2 次）；非幂等调用把结构化错误回灌模型，由模型决定重试/换方案 |
+| 循环控制 | `FunctionCallAgent._evaluate_action_guard` | 同一动作签名重复（非幂等 3 次 / 幂等 6 次）不再执行并回灌「无新进展」；工具可用 `agent_directive.stop_tool` 做作用域停止，不结束任务 |
+| 失败展示 | `failure_utils.build_failure_observation` | 按失败类别给出可操作文案（网络波动/限流/鉴权/上下文超长/能力缺失），不再全部显示「请稍后重试」 |
+
+`hard_stop` 的语义已收窄：只用于「依赖能力不可用」（桌面端离线、云端未配置浏览器）与绝对安全上限；
+验证码、瞬时失败、重复动作均不得用 hard_stop 结束整个任务。
 
 统一计费事件：
 
