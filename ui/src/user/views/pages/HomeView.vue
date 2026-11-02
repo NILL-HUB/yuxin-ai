@@ -273,6 +273,13 @@ let activeRunId = ''
 const stopRequestPending = ref(false)
 // 本轮失败/超时的可读原因：非空时显示「继续执行」提示条（用户主动停止不显示）
 const runFailureHint = ref('')
+// 仅当「当前会话」有活跃轮次时，输入区才进入停止/禁用态。
+// 其他会话仍在后台收尾时不能把新会话的发送按钮变成停止（实测会把新消息吞掉）。
+const isCurrentConversationStreaming = computed(
+  () =>
+    assistantAgentChatLoading.value &&
+    activeStreamConversationId.value === selectedConversationId.value,
+)
 // 失败 run 的断点续跑令牌（仅存在 pending checkpoint 时由后端下发）
 const runResumeToken = ref<Record<string, string> | null>(null)
 const runFailureRunId = ref('')
@@ -2497,8 +2504,8 @@ onUnmounted(() => {
               :clear-disabled="deleteAssistantAgentConversationLoading || messages.length === 0"
               :clear-loading="deleteAssistantAgentConversationLoading"
               :upload-loading="uploadFileLoading"
-              :submit-loading="assistantAgentChatLoading"
-              :streaming="assistantAgentChatLoading && activeStreamRequestId !== 0"
+              :submit-loading="isCurrentConversationStreaming"
+              :streaming="isCurrentConversationStreaming && activeStreamRequestId !== 0"
               :stopping="stopRequestPending"
               :audio-to-text-loading="audioToTextLoading"
               :is-recording="isRecording"
