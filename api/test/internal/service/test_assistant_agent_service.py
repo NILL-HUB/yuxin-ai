@@ -2591,6 +2591,11 @@ class TestAssistantAgentService:
         assert "用户历史会话摘要如下" not in "\n".join(contents)
         assert any("最近在做测试" in content for content in contents)
         assert all("建议先补单元测试" not in content for content in contents)
+        # 历史 query 只能作为「背景」出现，最后必须有一条明确的生成指令：
+        # 否则模型会把最后一条提问当成当前请求直接作答（实测开场白变拒答）。
+        assert any("不要直接回答" in content for content in contents)
+        assert "输出这位用户的开场介绍" in contents[-1]
+        assert "不要重复同一段内容" in contents[-1]
 
     def test_build_introduction_prompt_messages_should_not_include_ai_history(self):
         account = SimpleNamespace(name="开发者")

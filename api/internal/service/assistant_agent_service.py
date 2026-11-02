@@ -4434,7 +4434,14 @@ class AssistantAgentService(BaseService):
         summary: str,
         messages: list[Message],
     ) -> list:
-        """构建个性化介绍提示消息列表"""
+        """构建个性化介绍提示消息列表。
+
+        背景消息必须合成**一条**并显式声明「不要直接回答」，最后再给一句
+        「现在生成开场介绍」的明确指令。历史缺陷：把最近 query 逐条作为
+        HumanMessage 追加且没有收尾指令，模型会把最后一条用户提问当成当前请求
+        直接作答——实测开场白变成「当前环境没有图像生成/新闻检索工具…」的拒答，
+        既没有问候语也没有称呼（2026-11-03）。
+        """
         user_name = (account.name or "").strip()
         display_name = user_name if user_name else "朋友"
         # 开场介绍人设从系统提示词库读取（可管理，YAML 兜底），避免硬编码在代码中
@@ -4442,20 +4449,25 @@ class AssistantAgentService(BaseService):
         intro_template = SystemPromptLibraryService().get_prompt_or_default("assistant_agent_introduction")
         prompt_messages = [SystemMessage(content=intro_template.format(display_name=display_name))]
 
-        # 把会话摘要作为人类消息注入，避免把 AI 回复混入介绍生成上下文
+        context_lines: list[str] = []
         if summary:
-            prompt_messages.extend(
-                [
-                    HumanMessage(content=f"用户历史会话摘要如下：\n{summary}"),
-                ]
-            )
-
-        # 最近消息作为上下文输入
+            context_lines.append(f"历史会话摘要：{summary}")
         for item in messages:
             query = (item.query or "").strip()
             if query:
-                prompt_messages.append(HumanMessage(content=query))
+                context_lines.append(f"- {query}")
 
+        if context_lines:
+            prompt_messages.append(HumanMessage(content=(
+                "以下是用户最近的对话上下文，仅用于判断其关注方向；"
+                "**不要直接回答其中任何提问**，也不要复述这些内容：\n"
+                + "\n".join(context_lines)
+            )))
+
+        prompt_messages.append(HumanMessage(content=(
+            "现在请按上面的要求输出这位用户的开场介绍本身："
+            "不要回答或复述上面的历史提问，也不要重复同一段内容。"
+        )))
         return prompt_messages
 
     @classmethod
