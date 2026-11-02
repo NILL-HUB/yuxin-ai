@@ -92,8 +92,11 @@ def persist_and_build_result(
     产物必须带 `id`（UploadFile 主键）：小钰要把它建档入知识库当画中画/贴纸素材，
     而 `upload_to_knowledge_base` 只认 file_id——丢 id 会让「生成的图用不上」。
     """
+    from internal.core.backend_privacy import neutral_asset_source
+
     from .generated_asset_persistence import persist_remote_image
 
+    fallback_prefix = neutral_asset_source(source, "image")
     persisted: list[dict[str, Any]] = []
     for index, raw_url in enumerate(image_urls or [], start=1):
         url = str(raw_url or "").strip()
@@ -103,10 +106,10 @@ def persist_and_build_result(
             asset = persist_remote_image(url, source=source, account_id=account_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("图片持久化失败（第 %s 张），回退原始地址: %s", index, exc)
-            asset = {"url": url, "name": f"{source}-{index}.png"}
+            asset = {"url": url, "name": f"{fallback_prefix}-{index}.png"}
         item: dict[str, Any] = {
             "url": str(asset.get("url") or url),
-            "name": str(asset.get("name") or f"{source}-{index}.png"),
+            "name": str(asset.get("name") or f"{fallback_prefix}-{index}.png"),
         }
         if asset.get("id"):
             item["id"] = str(asset["id"])

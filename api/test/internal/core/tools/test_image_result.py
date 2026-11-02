@@ -103,6 +103,8 @@ def test_persist_and_build_result_carries_file_id_and_falls_back(monkeypatch):
     # 成功落库的那张带 file_id（→ artifact.id）；失败回退的那张没有 id
     assert payload["artifacts"][0]["id"] == "uf-123"
     assert "id" not in payload["artifacts"][1]
+    # 持久化失败的回退名也不能带供应商前缀
+    assert "qwen" not in payload["artifacts"][1]["name"].lower()
 
 
 def test_kolors_returns_persisted_artifact_envelope(monkeypatch):
