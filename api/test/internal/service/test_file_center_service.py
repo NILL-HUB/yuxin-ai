@@ -412,3 +412,17 @@ def test_invalid_names_are_rejected(env, bad_name):
     env.append(acc)
     with pytest.raises(ValidateErrorException):
         _svc().mkdir(acc, parent_id=None, name=bad_name)
+
+
+def test_versioned_name_marks_artifact_versions(env):
+    """产物重名用 _v2 表达「第二版」，用户能一眼看出哪份新。"""
+    acc = uuid.uuid4()
+    env.append(acc)
+    svc = _svc()
+    parent = svc.mkdir(acc, parent_id=None, name="产物")
+    svc.mkdir(acc, parent_id=parent.id, name="周报.pdf")
+
+    assert svc._versioned_name(acc, parent.id, "周报.pdf") == "周报_v2.pdf"
+
+    svc.mkdir(acc, parent_id=parent.id, name="周报_v2.pdf")
+    assert svc._versioned_name(acc, parent.id, "周报.pdf") == "周报_v3.pdf"

@@ -663,8 +663,9 @@ class FileCenterService:
                 # 生成的产物天然会重名（同一脚本反复跑、同一工具反复出片）。上传路径走
                 # _dedupe_name，Agent 产物路径此前漏了它——同级同名直接抛错并被下面
                 # 的 except 吞成 warning，产物在「产物/」里**静默消失**（2026-10-19 验收
-                # 实测：e2e_report.txt 第二次运行即命中）。与上传同语义自动改名，不打断。
-                name=self._dedupe_name(account_id, parent_id, upload_file.name),
+                # 实测：e2e_report.txt 第二次运行即命中）。产物使用 _versioned_name：
+                # `(1)` 只多一个括号，用户分不清哪份新；`_v2` 明确表达「第二版」。
+                name=self._versioned_name(account_id, parent_id, upload_file.name),
                 source="artifact",
             )
         except Exception:
@@ -934,6 +935,36 @@ class FileCenterService:
             if not occupied(candidate):
                 return candidate
         raise ValidateErrorException("同名文件过多，请先整理目录后再上传")
+
+    def _versioned_name(self, account_id, parent_id, name: str) -> str:
+        """生成产物重名时用 `name_v2.ext` 表达「第二版」。
+
+        与上传的 `(1)` 后缀不同：产物是同一任务的多次重跑，用户需要一眼看出
+        哪份更新（2026-11-02 走查：「产物/」里两份同名 PDF 分不清）。
+        """
+
+        def occupied(candidate: str) -> bool:
+            query = db.session.query(FileCenterEntry.id).filter(
+                FileCenterEntry.account_id == account_id,
+                FileCenterEntry.name == candidate,
+            )
+            if parent_id is None:
+                query = query.filter(FileCenterEntry.parent_id.is_(None))
+            else:
+                query = query.filter(FileCenterEntry.parent_id == parent_id)
+            return query.first() is not None
+
+        base = self._validate_name(name)
+        if not occupied(base):
+            return base
+        stem, dot, ext = base.rpartition(".")
+        if not dot:
+            stem, ext = base, ""
+        for i in range(2, 100):
+            candidate = f"{stem}_v{i}.{ext}" if ext else f"{stem}_v{i}"
+            if not occupied(candidate):
+                return candidate
+        raise ValidateErrorException("同名产物过多，请先整理产物目录")
 
     def _assert_not_cycle(self, entry: FileCenterEntry, new_parent_id) -> None:
         """沿 new_parent_id 向上回溯，若遇到 entry 自身即为成环。"""
