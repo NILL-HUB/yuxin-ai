@@ -476,3 +476,39 @@ def action_signature(tool_name: str, args: Any, *, max_length: int = 512) -> str
     if len(normalized) > max_length:
         normalized = normalized[:max_length]
     return f"{str(tool_name or '').strip()}:{normalized}"
+
+
+# ---------------------------------------------------------------------------
+# 系统失败叙述识别：失败/交接文本是「执行状态」，不是用户经历或意图。
+# ---------------------------------------------------------------------------
+
+# 由本仓库各层生成且会被拼进最终回答的失败/交接句式。记忆写入与首页意图
+# 都不得把它们当作用户做过的事（2026-11-02：日记把「未选择设备」写成用户
+# 经历，首页意图卡因此显示「因未选择设备中断」）。
+SYSTEM_FAILURE_MARKERS: tuple[str, ...] = (
+    "任务已停止：不会再用终端、沙箱或静态抓取替代执行",
+    "本机操作必须先选择一台桌面设备",
+    "指定的设备当前不可用（离线或已解绑）",
+    "当前会话在云端执行，但你还没有选择桌面设备",
+    "上一次调用被拦截，需要人工处理后才能继续",
+    "请先在桌面端启动并登录后重试",
+    "本轮检索次数已用完",
+)
+
+
+def strip_system_failure_text(text: str) -> str:
+    """移除文本中系统生成的失败/交接段落，保留用户目标与真实产出。
+
+    按空行切段：某段命中任意失败标记即整段丢弃（这些句子通常是独立段落，
+    不会与用户内容混排）；没有命中时原样返回，避免误删用户自己写的「失败」。
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    blocks = re.split(r"\n\s*\n", raw)
+    kept = [
+        block
+        for block in blocks
+        if block.strip() and not any(marker in block for marker in SYSTEM_FAILURE_MARKERS)
+    ]
+    return "\n\n".join(kept).strip()

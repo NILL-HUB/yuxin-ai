@@ -170,15 +170,25 @@ class MemoryWriteService:
         覆盖 content、metadata 与 context_messages。
         """
         try:
+            from internal.core.agent.failure_policy import strip_system_failure_text
             from internal.security.text_redaction import (
                 redact_payload,
                 redact_sensitive_text,
             )
 
+            metadata = redact_payload(dict(event.metadata or {}))
+            if isinstance(metadata, dict) and metadata.get("answer"):
+                metadata["answer"] = strip_system_failure_text(
+                    str(metadata.get("answer") or "")
+                )
             return event.model_copy(
                 update={
-                    "content": redact_sensitive_text(event.content),
-                    "metadata": redact_payload(dict(event.metadata or {})),
+                    # 失败/交接段落只代表执行状态，不是用户经历：长期记忆与日记
+                    # 都不应把它当事实（2026-11-02 意图卡「未选择设备」污染）。
+                    "content": strip_system_failure_text(
+                        redact_sensitive_text(event.content)
+                    ),
+                    "metadata": metadata,
                     "context_messages": [
                         redact_sensitive_text(item)
                         for item in (event.context_messages or [])
@@ -430,7 +440,16 @@ class MemoryWriteService:
                 break
             if not query:
                 query = raw[:100].strip()
-        summary = f"用户：{query[:100]}；助手：{answer[:160]}".strip("；")
+        # 系统失败/交接段落不是用户经历：日记只记用户目标与真实产出，
+        # 否则「未选择设备」这类执行状态会被当成用户做过的事（2026-11-02 实测
+        # 首页意图卡因此显示「因未选择设备中断」）。
+        from internal.core.agent.failure_policy import strip_system_failure_text
+
+        answer = strip_system_failure_text(answer)
+        if answer:
+            summary = f"用户：{query[:100]}；助手：{answer[:160]}".strip("；")
+        else:
+            summary = f"用户：{query[:100]}；本次未完成".strip("；")
         try:
             return self.ledger_writer.write_diary_path(
                 event=event, content=summary, owner_key=owner_key

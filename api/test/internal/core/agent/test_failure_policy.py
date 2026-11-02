@@ -135,3 +135,38 @@ def test_action_signature_is_stable_across_key_order():
     assert action_signature("browser_action", {"action": "click"}).startswith(
         "browser_action:"
     )
+
+
+def test_strip_system_failure_text_keeps_user_goal_and_real_output():
+    from internal.core.agent.failure_policy import strip_system_failure_text
+
+    text = (
+        "已经为你生成两版小红书封面图。\n\n"
+        "当前会话在云端执行，但你还没有选择桌面设备。本机操作必须先选择一台桌面设备"
+        "（或使用桌面客户端）后重试；云端只会执行浏览器等云端能力，不会自动挑一台电脑"
+        "代替你操作。"
+    )
+
+    cleaned = strip_system_failure_text(text)
+
+    assert "两版小红书封面图" in cleaned
+    assert "桌面设备" not in cleaned
+
+
+def test_strip_system_failure_text_returns_empty_when_only_failure():
+    from internal.core.agent.failure_policy import strip_system_failure_text
+
+    cleaned = strip_system_failure_text(
+        "任务已停止：不会再用终端、沙箱或静态抓取替代执行。"
+        "请先在桌面端启动并登录后重试，或告诉我改用其他方案。"
+    )
+
+    assert cleaned == ""
+
+
+def test_strip_system_failure_text_does_not_touch_user_authored_failure_words():
+    from internal.core.agent.failure_policy import strip_system_failure_text
+
+    text = "用户说：这次登录失败了，帮我看看原因。"
+
+    assert strip_system_failure_text(text) == text

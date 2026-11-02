@@ -1014,6 +1014,11 @@ prompts:
       3. should_ask_continue 为 true 时，suggested_actions 第一条应为“继续上次任务”（action=resume_task），第二条可为“开启新任务”（action=view_capabilities）。
       4. 如果只有一般闲聊或临时问答，should_ask_continue 为 false，resume_question 为空字符串。
       5. 不要编造用户记忆或会话摘要中不存在的内容。
+      6. intent 必须描述「用户想完成的事」，不能写系统执行结果或故障原因
+         （如「因未选择设备中断」「接口失败」「等待审批」）。会话摘要里的失败/中断
+         是执行状态，不是用户意图；遇到这种摘要时，回答用户真正要做的那件事。
+      7. should_ask_continue 只在「用户的请求本身还没完成」时为 true；若请求其实已完成、
+         只是收尾提示失败，或失败原因与用户目标无关，则为 false。
       请确保返回有效的JSON格式。
 
   - key: memory_write_time_conflict_resolver_prompt
