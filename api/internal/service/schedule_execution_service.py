@@ -496,6 +496,21 @@ end
             self._maybe_disable_after_consecutive_failures(task)
         self._archive_once_task(task)
 
+    @staticmethod
+    def _clean_feed_result(success: bool, summary: str, error: str) -> tuple[bool, str, str]:
+        """动态流结果净化：系统失败/交接段落不算任务产出。
+
+        定时任务在云端执行本机操作时会回答「未选择设备/任务已停止」；这类文本
+        既不是用户要的结果，也不该以「已完成」出现在小钰动态里（2026-11-03 走查）。
+        """
+        from internal.core.agent.failure_policy import strip_system_failure_text
+
+        clean_summary = strip_system_failure_text(summary)
+        clean_error = strip_system_failure_text(error)
+        if success and (summary or error) and not (clean_summary or clean_error):
+            success = False
+        return success, clean_summary, clean_error or ("任务未完成" if not success else "")
+
     def _publish_feed(
         self,
         task: ScheduleTask,
@@ -507,6 +522,8 @@ end
     ) -> None:
         """把任务结果写入统一动态流（N1：只落库，不做推送升级）。"""
         try:
+            success, summary, error = self._clean_feed_result(success, summary, error)
+
             from app.http.app import injector
             from internal.service.proactive_decision_service import (
                 ProactiveCandidate,
