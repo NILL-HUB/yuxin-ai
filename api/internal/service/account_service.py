@@ -668,6 +668,9 @@ class AccountService(BaseService):
             "email_enabled": sw["AUTH_EMAIL_ENABLED"],
             "phone_enabled": sw["AUTH_PHONE_ENABLED"],
             "challenge_enabled": sw["AUTH_LOGIN_CHALLENGE_ENABLED"],
+            # 分销开启时注册必须填邀请码：前端据此把「选填」改为「必填」，
+            # 避免用户提交后才看到「注册需要填写邀请码」。
+            "invite_required": self._get_distribution_service().is_enabled(),
         }
 
     def get_account_oauth_by_provider_name_and_openid(

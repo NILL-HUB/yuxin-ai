@@ -591,3 +591,16 @@ class TestNarrationPayload:
         narration = _progress(thought)["narration"]
         assert narration["kind"] == "thought"
         assert "确认一下你的偏好" in narration["text"]
+
+
+def test_extract_memory_items_skips_digest_placeholder():
+    """Digest 的「近期活动按时间记录…」是系统提示，不是用户记忆。"""
+    from internal.core.agent.user_progress import extract_memory_items
+
+    items = extract_memory_items(
+        "## 近期事件\n（近期活动按时间记录在日记中；需要回顾时直接问「我今天/最近做了什么」）"
+    )
+    assert items == []
+
+    items = extract_memory_items("用户偏好简洁回答；近期活动按时间记录在日记中")
+    assert items == ["用户偏好简洁回答"]
