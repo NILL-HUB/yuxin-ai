@@ -841,6 +841,21 @@ class TestAssistantAgentService:
         )
         assert fingerprint1 != different_fingerprint
 
+    def test_generate_message_fingerprint_changes_with_display_name(self):
+        """昵称参与指纹：改名后开场白缓存必须失效（否则标题叫 NILL、正文叫「朋友」）。"""
+        service = AssistantAgentService(
+            db=SimpleNamespace(),
+            faiss_service=SimpleNamespace(),
+            conversation_service=SimpleNamespace(),
+            redis_client=SimpleNamespace(),
+        )
+        message_ids = ["msg1"]
+        summary = "摘要"
+
+        assert service._generate_message_fingerprint(
+            message_ids, summary, "NILL"
+        ) != service._generate_message_fingerprint(message_ids, summary, "朋友")
+
     def test_get_cached_introduction_should_return_none_when_cache_miss(self):
         redis_mock = SimpleNamespace(get=lambda key: None)
         service = AssistantAgentService(

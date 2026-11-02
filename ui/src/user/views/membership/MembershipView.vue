@@ -627,7 +627,7 @@ onMounted(loadAll)
             <div v-if="openPanel === 'redeem'" class="entry-body">
               <label class="field-label" for="redeem-code">卡密码</label>
               <div class="field-row">
-                <input id="redeem-code" v-model="code" type="text" placeholder="请输入 16 位卡密码" class="input" @keyup.enter="handleRedeem" />
+                <input id="redeem-code" v-model="code" type="text" :placeholder="t('membership.balance.redeemPlaceholder')" class="input" @keyup.enter="handleRedeem" />
                 <button type="button" class="btn-primary" :disabled="redeeming" @click="handleRedeem">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg>{{ redeeming ? '兑换中…' : '兑换' }}</button>
               </div>

@@ -8,7 +8,7 @@ export default  {
       totalWithdrawn: '累计提现(元)',
       totalPurchased: '累计消费(元)',
       redeemTitle: '卡密兑换',
-      redeemPlaceholder: '输入卡密',
+      redeemPlaceholder: '请输入卡密码（OA- 开头）',
       redeem: '兑换',
       redeemSuccess: '兑换成功',
       redeemFailed: '兑换失败',

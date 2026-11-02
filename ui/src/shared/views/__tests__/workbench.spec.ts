@@ -109,6 +109,22 @@ describe('workbench store', () => {
     expect(currentWorkbench()?.title).toBe('保留标题')
   })
 
+  it('same panel declaration refreshes changed fields (new signed url)', () => {
+    openWorkbench({ type: 'file', id: 'x', title: '保留标题', url: 'https://x/old.pdf' })
+    consumeWorkbenchDeclaration({ type: 'file', id: 'x', url: 'https://x/new.pdf' }, 'success')
+    expect(currentWorkbench()?.title).toBe('保留标题')
+    expect(currentWorkbench()?.url).toBe('https://x/new.pdf')
+    expect(workbenchState.stack).toHaveLength(1)
+  })
+
+  it('url-only file previews switch instead of staying on the previous file', () => {
+    // 早前生成 docx 没有 document_id/id，只带 url：keys 都是 `file:` 时
+    // 第二份文档不会切换（2026-11-02 真实走查）。
+    consumeWorkbenchDeclaration({ type: 'file', url: 'https://x/a.docx', name: 'a.docx' }, 'success')
+    consumeWorkbenchDeclaration({ type: 'file', url: 'https://x/b.docx', name: 'b.docx' }, 'success')
+    expect(currentWorkbench()?.url).toBe('https://x/b.docx')
+  })
+
   it('different panel declaration switches the panel', () => {
     openWorkbench({ type: 'file', id: 'x', title: '文件' })
     consumeWorkbenchDeclaration({ type: 'video_draft', id: 'd9' }, 'success')

@@ -9,7 +9,7 @@ export default  {
       totalWithdrawn: 'Total Withdrawn (CNY)',
       totalPurchased: 'Total Spent (CNY)',
       redeemTitle: 'Redeem Code',
-      redeemPlaceholder: 'Enter redeem code',
+      redeemPlaceholder: 'Enter the code (starts with OA-)',
       redeem: 'Redeem',
       redeemSuccess: 'Redeemed successfully',
       redeemFailed: 'Redeem failed',

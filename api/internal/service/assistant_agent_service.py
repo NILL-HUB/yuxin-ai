@@ -3924,7 +3924,9 @@ class AssistantAgentService(BaseService):
 
         # 4.生成消息指纹并尝试从缓存获取
         message_ids = [str(msg.id) for msg in latest_messages]
-        fingerprint = self._generate_message_fingerprint(message_ids, summary)
+        fingerprint = self._generate_message_fingerprint(
+            message_ids, summary, (account.name or "").strip()
+        )
         cached_data = self._get_cached_introduction(account.id, fingerprint)
 
         # 5.如果缓存命中，直接返回缓存内容（模拟流式输出）
@@ -4375,11 +4377,10 @@ class AssistantAgentService(BaseService):
         return f"assistant_agent:introduction:{account_id}:{fingerprint}"
 
     def _generate_message_fingerprint(
-        self, message_ids: list[str], summary: str
+        self, message_ids: list[str], summary: str, display_name: str = ""
     ) -> str:
-        """生成消息指纹，用于检测内容是否变化"""
-        # 将消息ID列表和摘要内容组合后生成MD5哈希
-        content = f"{','.join(message_ids)}:{summary}"
+        """生成消息指纹，用于检测内容是否变化（含昵称，改名后缓存自动失效）。"""
+        content = f"{display_name}:{','.join(message_ids)}:{summary}"
         return hashlib.md5(content.encode("utf-8")).hexdigest()
 
     def _get_cached_introduction(

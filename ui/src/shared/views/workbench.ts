@@ -134,8 +134,20 @@ export const resetWorkbenchScopes = () => {
   workbenchState.conversationId = ''
 }
 
-const keyOf = (payload: WorkbenchPayload) =>
-  `${String(payload.type || '')}:${String(payload.id || payload.document_id || '')}`
+const keyOf = (payload: WorkbenchPayload) => {
+  const type = String(payload.type || '')
+  // 文件中心条目 / 文档 / URL / 文件名都可以唯一标识一个文件作业面；
+  // 只认 id 时，按 URL 打开的两次不同文档会塌成同一个 key → 预览停在上一份。
+  const identity =
+    String(payload.id || '').trim()
+    || String(payload.document_id || '').trim()
+    || String(payload.entry_id || '').trim()
+    || String(payload.url || '').trim()
+    || String(payload.items?.[0]?.document_id || '').trim()
+    || String(payload.items?.[0]?.url || '').trim()
+    || String(payload.name || '').trim()
+  return `${type}:${identity}`
+}
 
 /** 当前作业面（栈顶）；栈空返回 null。 */
 export const currentWorkbench = (): WorkbenchPayload | null =>
@@ -248,6 +260,18 @@ export const consumeWorkbenchDeclaration = (
     document_id: String(candidate.document_id || '').trim(),
     device_id: String(candidate.device_id || '').trim(),
   }
-  if (workbenchState.open && currentWorkbenchKey() === keyOf(payload)) return
+  if (workbenchState.open && currentWorkbenchKey() === keyOf(payload)) {
+    // 同一作业面：合并新数据（新 url / 新标题），不新增一层也不抖动；
+    // 新载荷缺省的字段沿用栈顶，避免把已展示的标题清空。
+    const previous: WorkbenchPayload = currentWorkbench() || { type: payload.type }
+    const merged: WorkbenchPayload = { ...previous }
+    for (const [field, value] of Object.entries(payload)) {
+      if (value === '' || value === undefined || value === null) continue
+      ;(merged as Record<string, unknown>)[field] = value
+    }
+    workbenchState.stack = [...workbenchState.stack.slice(0, -1), merged]
+    persistActiveScope()
+    return
+  }
   openWorkbench(payload)
 }
