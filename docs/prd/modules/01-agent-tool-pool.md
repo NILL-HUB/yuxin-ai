@@ -1980,7 +1980,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
   - **调色扩展**：4→8 预设（+cinematic 电影感 / mono 黑白 / fresh 清新 / film 胶片；中文别名归一；预览用 CSS filter 近似映射）。
   - **验证**：真实 ffmpeg 数值用例——子弹时间曲线（源 2s）输出 **2.464s == 积分推导**（±0.25）；光流 0.5x 慢放输出 ≈2s；前端 `video-plan.spec.ts` 以**同一数值跨端锁定**（预览时长不得偏离成片）。
 - **画面轨道 + 连续播放预览（2026-10-16 用户反馈"时间轴完全看不懂、只有小钰看得懂"→"别丢半成品""最后这个也做完"）**：时间轴从纯色数据条升级为**剪映式完整预览**——① **胶片条**：片段块底图走 `GET /documents/<id>/poster-strip`（ffmpeg `tile=Nx1` 一次拼出多帧长图，每秒 1 帧、上限 12 帧；贴纸块用 `poster` 单帧原图）；② **监视器 = Canvas 实时合成播放器**（`TimelinePreview.vue`）：点播放，画面按计划连续流动——多片段顺序、fade 转场（双 video 轮换 + 预载，交叉淡出）、画中画/贴纸（锚点定位与后端 `_overlay_position` 同口径）、字幕（ASS 比例近似：标题 7% 高度横幅、正文 3.2% 底部安全区）、调色（`GRADE_PRESETS` 的 CSS filter 近似）、BGM（`gain_db` → 线性音量，ducking 动态压低为预览近似不做）；**rAF 主时钟**推进成片时间轴（video 仅作画面源、漂移 >0.25s 校正），播放头/时间轴/控制条双向联动（播放推进播放头、拖刻度尺 seek 播放器、点片段跳起点）；素材直链 `GET /documents/<id>/play-url`（浏览器直连存储；canvas drawImage 跨域仅污染画布、不影响呈现）。服务 `DocumentPosterService`（`storage/poster-cache/` 磁盘缓存；实测 13MB 素材首抽 1.6s（冷启动一次 15s 后消除）、缓存命中 0.02s；**只认 document_id**——服务端按素材真实归属解析库，plan 里 items 级 kb 可能为空（模型漏填），要求调用方传 kb 会静默丢封面；ffmpeg 对 HTTPS 输入会 SIGSEGV，统一"下载后本地抽帧"）。时间几何（片段时长/偏移/总长/定位）收敛为 `ui/src/shared/views/video-plan.ts` **单一权威**（面板与播放器共用，禁止各写一份）。
-- **打开协议（与 `user_action` 同一机制）**：工具结果含 `workbench={type,id,...}` → `FunctionCallAgent._extract_workbench`（与 `_extract_user_action` 共用 `_extract_result_declaration`）→ `build_tool_progress_thought(workbench=...)` 进进度载荷 → 前端 `consumeWorkbenchDeclaration` 在**终态**打开（同作业面幂等，流式不抖动）。
+- **打开协议（与 `user_action` 同一机制）**：工具结果含 `workbench={type,id,...}` → `FunctionCallAgent._extract_workbench`（与 `_extract_user_action` 共用 `_extract_result_declaration`）→ `build_tool_progress_thought(workbench=...)` 进进度载荷 → 前端 `consumeWorkbenchDeclaration` 在**终态**打开（同作业面幂等，流式不抖动）。作业面身份键依次取 `id / document_id / entry_id / url / items[0] / name`（2026-11-03：只认 id 时，按 URL 打开的两份文档会塌成同一 key，第二份预览不切换）；同 key 新声明合并新字段（刷新签名 URL），不新增导航层。
 
 | 作业面 | 能力 | 关键实现 |
 | --- | --- | --- |
@@ -2225,6 +2225,9 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
   `hard_stop`，并明确告知「已执行 N 步，可回复继续」。
 - **提示词语义化**：验证码属于「需要人工」而不是「再试一次就能过」；网络超时等瞬时错误
   由系统自动退避重试，模型不需要反复调用同一工具，也不得把整轮任务判死。
+- **检索类工具另有同轮预算**（搜索 3 / 抓取 4 / 合计 6，见
+  `internal/core/agent/retrieval_budget.py` 与 03 文档韧性层）：用尽后不再发网络请求，
+  回灌「基于已有结果作答」，防止新闻/资料任务无限换词重查。
 
 
 ### 14.1.1 任务化后的执行环境与停止语义（2026-10-31 补修）

@@ -278,6 +278,7 @@ Agent 的失败处理此前是「任何异常 → 本轮失败 + 通用文案」
 | 任务语义 | `internal/core/agent/failure_policy.py` | 统一失败分类（transient/timeout/rate_limit/overloaded/auth/invalid/context_exceeded/capability/blocked/cancelled）；输出 `retryable`、用户提示与动作签名 |
 | 工具调用 | `FunctionCallAgent._invoke_tool_with_retry` | 仅「瞬时错误 + 幂等调用」自动重试（默认 2 次）；幂等判定=内置白名单 + MCP `annotations`（`destructiveHint` 优先否决，`readOnlyHint/idempotentHint/parallel_safe` 允许）；非幂等调用把结构化错误回灌模型，由模型决定重试/换方案 |
 | 循环控制 | `FunctionCallAgent._evaluate_action_guard` | 同一动作签名重复（非幂等 3 次 / 幂等 6 次）不再执行并回灌「无新进展」；`os_terminal` 带 `task_id` 的轮询豁免；工具可用 `agent_directive.stop_tool` 做作用域停止，不结束任务 |
+| 检索预算 | `internal/core/agent/retrieval_budget.py` | 每个任务（`task_id`）搜索最多 3 次、网页提取最多 4 次、合计最多 6 次；用尽后不再发网络请求，回灌「基于已有结果作答」并停用该检索工具。防「3 条新闻触发 4 次搜索 + 多次抓取、55 秒无答案」的无限换词重查（2026-11-02 实测） |
 | 工具结果重放 | `tool_execution_registry` | 崩溃续跑时：`done` 的工具跳过执行、直接重放结果；`running`（已发起但结果未知）不盲跑，回灌模型判断。仅在真图续跑（checkpoint `next` 非空）时可达，节点内异常不触发 |
 | 外部 MCP 不可达 | `McpToolFactory._list_remote_tools_cached` | 自动发现失败后 60s 冷却，不在每轮对话重复连死服务；连接类失败只记一行警告（不刷完整堆栈），管理员手动刷新不走冷却 |
 | 失败展示 | `failure_utils.build_failure_observation` | 按失败类别给出可操作文案（网络波动/限流/鉴权/上下文超长/能力缺失），不再全部显示「请稍后重试」；失败/超时事件附带 `error_code / failure_kind / retryable`，前端据此显示提示条 |
@@ -601,7 +602,7 @@ ConductorService.plan
 | 环节 | 实现 | 说明 |
 | --- | --- | --- |
 | 字段 | `schedule_task.run_at`（`DateTime`，UTC naive），迁移 `o9d0e1f2a3b4` | 单次任务的绝对执行时刻；`cron`/`interval` 任务该列为 NULL |
-| 意图识别 | `ScheduleIntentParser` 输出 `trigger_type` + `run_at`（ISO8601 或秒级时间戳） | 提示词 `schedule_intent_parser_prompt`（`system_prompts.yaml`）判定一次性 vs 重复诉求；裸时间按业务时区（Asia/Shanghai）解释后转 UTC |
+| 意图识别 | `ScheduleIntentParser` 输出 `trigger_type` + `run_at`（ISO8601 或秒级时间戳） | 提示词 `schedule_intent_parser_prompt`（`system_prompts.yaml`）判定一次性 vs 重复诉求；裸时间按业务时区（Asia/Shanghai）解释后转 UTC。运行时把**当前业务时区时间**（含星期）注入系统消息，模型自行换算「今天/明天/下周一」，不得反问用户「今天是几号」（2026-11-02 走查） |
 | 创建校验 | `ScheduleTaskService.validate_once_run_at` / `describe_once` | 未提供或非法时刻报「单次任务需要指定合法的执行时间」；早于当前时间（60s 容差）报「执行时间不能早于当前时间」；`cron_expression` 置空，`next_run_at = run_at` |
 | 扫描后不重跑 | `advance_next_run`：单次任务清空 `next_run_at`（保持 `enabled=True`） | `scan_due_tasks` 要求 `next_run_at` 非空，清空即阻止下个 tick 重复扫描；保持 enabled 是为了让 `schedule_task_execute` 不命中「已停用」分支而跳过本次执行 |
 | 执行后自动归档 | `ScheduleExecutionService._archive_once_task`（`_finish_run` 末尾调用） | 无论成功或失败，执行结束即经 `RecycleBinService.delete_resource` 入回收站；快照含任务与全部运行记录；留存期跟随系统默认（30 天），期间用户/admin 可在回收站恢复 |
@@ -1110,11 +1111,11 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 | --- | --- |
 | `FunctionCallAgent._tools_node` | 每次工具调用先发 `tool/running`，再按分支更新终态：成功/失败、危险工具拦截（`blocked`）、确认机制不可用（`blocked`）、用户取消（`cancelled`）、授权超时（`timeout`）、执行中纠正（`redirected`）、崩溃重放（`replayed`）、进程中断（`interrupted`）；**`todo` 成功执行后追加 `plan` 卡镜像**（结果全量 + 稳定 `event_id`），并把待办写回 `AgentState.todo_steps` 供收尾 |
 | `FunctionCallAgent._llm_node` | 每轮 `thought` running → success（模型前言/推理摘要，稳定 `event_id` 原地更新）；最终回答分支在本轮 `todo_steps_updated=True` 时发 `plan` 收尾快照（否则跳过，避免重发 checkpoint 里的旧计划） |
-| `FunctionCallAgent` / `ReACTAgent` 的 `_long_term_memory_recall_node` | `memory` 阶段 + 从 `user_memory`/会话摘要抽取的 `memory_items`；每轮开始清空 `todo_steps`/`todo_steps_updated` |
+| `FunctionCallAgent` / `ReACTAgent` 的 `_long_term_memory_recall_node` | `memory` 阶段 + 从 `user_memory`/会话摘要抽取的 `memory_items`；每轮开始清空 `todo_steps`/`todo_steps_updated`。**子代理（`AgentConfig.is_subagent=True`）不发布该进度行**：记忆只用于子任务推理，主代理已有「我记得你…」，重复展示会让用户以为系统重复记忆 |
 | `DeepTimelineMiddleware.publish_step` | deep 步骤镜像为 `plan`/`tool`/`subagent` 进度（`state_backend`、`reflection`（非 todo 快照）、`artifact` 等内部步骤返回 `None` 不发布）；`todo` 成功步骤的载荷携带**结果全量清单**（merge 语义下参数只是增量，不能作卡片数据源），`start` 步骤不产出 plan |
 | `DeepTimelineMiddleware.publish_complete` | `plan` 收尾快照（`_publish_final_todo_snapshot`，与 FunctionCallAgent 共用 `finalize_todo_items`） |
 | `MultiAgentExecutor.execute` | 派发 roster → `dispatch`（多智能体路径的「任务拆解」即这份清单，不再单独发 plan） |
-| `MultiAgentExecutor._SubtaskTaskExecutor` | 每个智能体卡片生命周期（`agent` running → success/error，含结果摘要）+ 子代理进度打归属后转发 |
+| `MultiAgentExecutor._SubtaskTaskExecutor` | 每个智能体卡片生命周期（`agent` running → success/error/cancelled，含结果摘要）+ 子代理进度打归属后转发；协调器收尾时 `finalize_missing_cards` 给「依赖失败被跳过 / 取消后未调度」的子任务补终态（否则卡片永远停在「等待中」） |
 | `DirectAnswerExecutor._execute_tool_calls` | 直接回答路径的工具 `running` → `success`/`error` |
 | `DirectAnswerExecutor.stream` | 直答路径的 `memory` 叙述（`_memory_progress_sse`，有召回才发） |
 
