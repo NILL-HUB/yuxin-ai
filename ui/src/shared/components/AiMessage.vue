@@ -541,7 +541,10 @@ const safeArtifactHref = (url?: string) => toSafeResourceHref(url)
             <template #split>
               <a-divider direction="vertical" class="m-0" />
             </template>
-            <div class="flex items-center gap-1 text-gray-500">
+            <div
+              v-if="props.message_id && (props.loading || safeLatency > 0)"
+              class="flex items-center gap-1 text-gray-500"
+            >
               <icon-clock-circle v-if="props.loading" />
               <icon-check v-else />
               {{ formatDuration(props.loading ? liveElapsedSeconds : safeLatency, t) }}

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import type { BillingUsageEvent } from '@/shared/models/billing-metering'
 
 const props = withDefaults(
@@ -13,6 +14,11 @@ const props = withDefaults(
 )
 
 const { t } = useI18n()
+const router = useRouter()
+// 算力不足提示必须可点击：小白用户看到「请充值」却点不动会直接卡死。
+const goRecharge = () => {
+  void router.push('/membership')
+}
 const finalEvent = computed(() => props.events.filter((e) => e.event === 'billing_final').pop() ?? null)
 const summaryEvent = computed(() => props.events.filter((e) => e.event === 'billing_summary').pop() ?? null)
 const latestEvent = computed(() => props.events[props.events.length - 1])
@@ -38,9 +44,14 @@ const insufficient = computed(() => {
     <span v-if="isCancelled" class="text-orange-600">
       {{ t('billing.usage.cancelled') }}
     </span>
-    <span v-else-if="insufficient" class="text-orange-600">
+    <button
+      v-else-if="insufficient"
+      type="button"
+      class="cursor-pointer text-orange-600 underline underline-offset-2"
+      @click="goRecharge"
+    >
       {{ t('billing.usage.insufficient') }}
-    </span>
+    </button>
     <span v-else-if="hasSessionTotal">{{ t('billing.usage.sessionTotal') }}</span>
     <span v-else-if="finalEvent">{{ t('billing.realtime.final') }}</span>
     <span v-else-if="summaryEvent">中间汇总</span>

@@ -653,7 +653,12 @@ const buildIntentIntroduction = (intentData: HomeIntentData) => {
   return sections.join('\n')
 }
 
-const applyHomeIntentResult = (intentData: HomeIntentData) => {
+const applyHomeIntentResult = (intentData: HomeIntentData): boolean => {
+  // 新账号/无历史时后端返回 is_default 的占位意图（置信度 0%），
+  // 不能当成「基于你最近的对话识别的意图」展示；回退到默认开场白。
+  if (intentData.is_default && !intentData.should_ask_continue) {
+    return false
+  }
   assistantIntroduction.value = buildIntentIntroduction(intentData)
   const intentActions = Array.isArray(intentData.suggested_actions)
     ? intentData.suggested_actions
@@ -684,6 +689,7 @@ const applyHomeIntentResult = (intentData: HomeIntentData) => {
   introductionLatency.value = 0
   introductionTotalTokenCount.value = estimateTokenCount(assistantIntroduction.value)
   homeIntentApplied.value = true
+  return true
 }
 
 const tryLoadHomeIntent = async () => {
@@ -693,8 +699,7 @@ const tryLoadHomeIntent = async () => {
   try {
     const intentData = await loadHomeIntent()
     if (requestVersion !== homeIntentRequestVersion.value) return false
-    applyHomeIntentResult(intentData)
-    return true
+    return applyHomeIntentResult(intentData)
   } catch {
     return false
   }

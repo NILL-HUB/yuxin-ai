@@ -128,10 +128,16 @@ const loginForm = ref({ identifier: '', password: '' })
 const phoneLoginForm = ref({ phone: '', code: '' })
 const emailLoginForm = ref({ email: '', code: '' })
 const phoneRegisterForm = ref({ phone: '', code: '', username: '', password: '' })
-const methods = ref<{ email_enabled: boolean; phone_enabled: boolean; challenge_enabled: boolean }>({
+const methods = ref<{
+  email_enabled: boolean
+  phone_enabled: boolean
+  challenge_enabled: boolean
+  invite_required: boolean
+}>({
   email_enabled: true,
   phone_enabled: true,
   challenge_enabled: true,
+  invite_required: false,
 })
 const registerForm = ref<RegisterFormState>(createEmptyRegisterForm())
 const inviteCodeLocked = ref(false)
@@ -234,7 +240,16 @@ const challengeVerificationHint = computed(() => {
   if (masked) return t('login.verifyCodeSentTo', { masked })
   return t('login.verifyCodeSentToGeneric')
 })
-const registerEntryDescription = computed(() => t('login.registerEntryHint', { email: t('login.yourEmail') }))
+const registerEntryDescription = computed(() =>
+  methods.value.invite_required
+    ? t('login.registerEntryHintInvite')
+    : t('login.registerEntryHintFree'),
+)
+const inviteCodePlaceholder = computed(() =>
+  methods.value.invite_required
+    ? t('login.inviteCodePlaceholderRequired')
+    : t('login.inviteCodePlaceholder'),
+)
 const registerVerifyDescription = computed(() => {
   const email = loginForm.value.identifier.trim()
   if (email) return t('login.registerVerifyHint', { email })
@@ -576,6 +591,7 @@ const loadLoginMethods = async () => {
       email_enabled: Boolean(data.email_enabled),
       phone_enabled: Boolean(data.phone_enabled),
       challenge_enabled: Boolean(data.challenge_enabled),
+      invite_required: Boolean(data.invite_required),
     }
     if (!methods.value.phone_enabled && loginTab.value === 'phone') {
       loginTab.value = 'password'
@@ -590,7 +606,12 @@ const loadLoginMethods = async () => {
       registerTab.value = 'direct'
     }
   } catch {
-    methods.value = { email_enabled: true, phone_enabled: true, challenge_enabled: true }
+    methods.value = {
+      email_enabled: true,
+      phone_enabled: true,
+      challenge_enabled: true,
+      invite_required: false,
+    }
   }
 }
 
@@ -1613,7 +1634,7 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
               v-model="registerForm.invite_code"
               size="large"
               :disabled="inviteCodeLocked"
-              :placeholder="$t('login.inviteCodePlaceholder')"
+              :placeholder="inviteCodePlaceholder"
               @keyup.enter="handleStartRegister"
             />
             <div v-if="inviteCodeLocked" class="mt-1 text-xs text-brand-text">
@@ -1673,7 +1694,7 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
               v-model="registerForm.invite_code"
               size="large"
               :disabled="inviteCodeLocked"
-              :placeholder="$t('login.inviteCodePlaceholder')"
+              :placeholder="inviteCodePlaceholder"
             />
           </a-form-item>
 

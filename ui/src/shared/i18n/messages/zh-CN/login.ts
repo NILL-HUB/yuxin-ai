@@ -1,6 +1,6 @@
 export default  {
     loginSubtitle: '使用用户名或邮箱登录，继续你的 AI 工作台',
-    registerSubtitle: '设置用户名并使用邮箱验证，完成后即可登录',
+    registerSubtitle: '设置用户名和密码即可注册',
     registerVerifySubtitle: '首次注册需要完成邮箱验证码验证',
     challengeSubtitle: '检测到新的登录环境，请完成验证',
     forgotEmailSubtitle: '输入您的邮箱',
@@ -79,12 +79,15 @@ export default  {
     boundEmail: '绑定邮箱',
     yourEmail: '您的邮箱',
     inviteCodePlaceholder: '邀请码（选填）',
+    inviteCodePlaceholderRequired: '邀请码（必填）',
     inviteCodeLockedHint: '已为你预填邀请码，注册后将与邀请人绑定分销关系',
     inviterName: '邀请人：{name}',
     challengeNewIpHint:
       '检测到本次登录来自新的 IP 环境。请输入发送到 {email} 的验证码，确认是你本人操作。',
     challengeDefaultHint: '请输入发送到 {email} 的验证码，完成本次登录验证。',
     registerEntryHint: '使用邮箱完成注册，我们会向 {email} 发送验证码。',
+    registerEntryHintInvite: '注册需要一个邀请码，可向邀请你的朋友获取。',
+    registerEntryHintFree: '设置用户名和密码即可开始使用。',
     registerVerifyHint: '该邮箱尚未注册。请输入发送到 {email} 的验证码，完成注册并登录。',
     adminConsoleTitle: '管理控制台',
     heroPanelTitle: '后台能力与用户侧登录完全隔离',

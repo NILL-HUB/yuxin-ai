@@ -307,7 +307,7 @@ describe('LoginForm auto register flow', () => {
     await registerEntryButton!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('设置用户名并使用邮箱验证，完成后即可登录')
+    expect(wrapper.text()).toContain('设置用户名和密码即可注册')
 
     const registerButton = findButtonContainingText(wrapper, '注册')
     expect(registerButton).toBeTruthy()
@@ -317,7 +317,7 @@ describe('LoginForm auto register flow', () => {
 
     expect(mocks.directRegister).toHaveBeenCalledWith('existinguser', 'Abcd1234')
     expect(wrapper.text()).toContain('账号已存在，请直接登录')
-    expect(wrapper.text()).toContain('设置用户名并使用邮箱验证，完成后即可登录')
+    expect(wrapper.text()).toContain('设置用户名和密码即可注册')
   })
 
   it('hides oauth-only provider suggestions when direct register falls back to an oauth-only account', async () => {
@@ -359,7 +359,7 @@ describe('LoginForm auto register flow', () => {
     await registerEntryButton!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('设置用户名并使用邮箱验证，完成后即可登录')
+    expect(wrapper.text()).toContain('设置用户名和密码即可注册')
 
     const registerButton = findButtonContainingText(wrapper, '注册')
     expect(registerButton).toBeTruthy()
@@ -577,7 +577,7 @@ describe('LoginForm phone registration', () => {
     await registerEntry!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('设置用户名并使用邮箱验证')
+    expect(wrapper.text()).toContain('设置用户名和密码即可注册')
 
     const phoneRegisterTab = wrapper.findAll('.tab-pane-stub').find((el) => el.attributes('data-title')?.includes('手机验证码'))
     expect(phoneRegisterTab).toBeTruthy()

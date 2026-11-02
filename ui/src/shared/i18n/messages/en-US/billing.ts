@@ -5,7 +5,7 @@ export default  {
       unit: 'credits',
       sessionTotal: 'Session total',
       messageTotal: 'This message',
-      insufficient: 'Insufficient credits, please top up',
+      insufficient: 'Insufficient credits — top up',
     },
     realtime: {
       occurred: 'Usage occurred',

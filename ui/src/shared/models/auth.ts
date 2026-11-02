@@ -31,6 +31,7 @@ export type LoginMethodsResponse = BaseResponse<{
   email_enabled: boolean
   phone_enabled: boolean
   challenge_enabled: boolean
+  invite_required?: boolean
 }>
 
 // 统一验证码发送请求参数

@@ -1,6 +1,6 @@
 export default  {
     loginSubtitle: 'Sign in with your username or email to continue to your AI workspace',
-    registerSubtitle: 'Set a username and verify your email, then sign in.',
+    registerSubtitle: 'Set a username and password to finish registration',
     registerVerifySubtitle: 'Complete email verification to finish registration.',
     challengeSubtitle: 'New login environment detected. Please complete verification.',
     forgotEmailSubtitle: 'Enter your email',
@@ -83,6 +83,7 @@ export default  {
     boundEmail: 'the linked email',
     yourEmail: 'your email',
     inviteCodePlaceholder: 'Invitation code (optional)',
+    inviteCodePlaceholderRequired: 'Invitation code (required)',
     inviteCodeLockedHint:
       'Invitation code prefilled. You will be bound to the inviter after registration.',
     inviterName: 'Inviter: {name}',
@@ -91,6 +92,8 @@ export default  {
     challengeDefaultHint:
       'Please enter the verification code sent to {email} to complete this sign-in verification.',
     registerEntryHint: 'Register with your email. We will send a verification code to {email}.',
+    registerEntryHintInvite: 'Registration requires an invite code. Ask the friend who invited you.',
+    registerEntryHintFree: 'Set a username and password to get started.',
     registerVerifyHint:
       'This email is not registered yet. Please enter the verification code sent to {email} to complete registration and sign in.',
     adminConsoleTitle: 'Admin Console',
