@@ -14,7 +14,7 @@ import { useI18n } from 'vue-i18n'
 import { formatDuration } from '@/shared/utils/duration'
 import { useLiveElapsedSeconds } from '@/shared/hooks/use-live-elapsed-seconds'
 
-type CardStatus = 'pending' | 'running' | 'success' | 'error'
+type CardStatus = 'pending' | 'running' | 'success' | 'error' | 'cancelled'
 type CardTone = 'neutral' | 'brand' | 'success' | 'danger'
 
 const props = withDefaults(
@@ -76,7 +76,8 @@ const liveElapsedSeconds = useLiveElapsedSeconds(
 // 这类需要用户心算的格式；亚秒级由权威实现收束为 `0.03秒` 式读数）。
 const durationLabel = computed(() => {
   const ms = Number(props.durationMs)
-  if (Number.isFinite(ms) && ms > 0) {
+  // 亚 100ms 的读数对用户没有信息量（会显示成 0.00秒），直接不展示
+  if (Number.isFinite(ms) && ms >= 100) {
     return formatDuration(ms / 1000, t)
   }
   if (props.status === 'running' || liveElapsedSeconds.value > 0) {
@@ -187,6 +188,10 @@ const durationLabel = computed(() => {
 
 .chat-card__dot--error {
   background: var(--aicss-danger);
+}
+
+.chat-card__dot--cancelled {
+  background: var(--aicss-muted);
 }
 
 .chat-card__icon {

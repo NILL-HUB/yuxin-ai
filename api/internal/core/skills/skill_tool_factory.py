@@ -143,6 +143,10 @@ class SkillToolFactory:
             name=namespaced_tool_name,
             description=description,
             args_schema=args_schema,
+            # 用户面进度用展示名（否则进度卡只显示泛化的「工具」）
+            metadata={
+                "display_label": f"{_normalize_text(package_payload.get('label'))} · {tool_label}"
+            },
         )
 
     def _build_args_schema(self, input_schema: dict[str, Any]) -> type:

@@ -28,6 +28,7 @@ class CreateGoalTool(BaseTool):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = "create_goal"
+    display_label: str = "创建长期目标"
     description: str = (
         "创建一个跨会话的长期目标。适用于用户表达长期诉求（如坚持更新短视频、把账号做到多少粉、"
         "三个月内完成某个项目）。不要用于一次性任务。"
@@ -78,6 +79,7 @@ class ListGoalsTool(BaseTool):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = "list_goals"
+    display_label: str = "查看长期目标"
     description: str = "列出用户的长期目标及其状态与最后进展时间。"
     args_schema: type[BaseModel] = ListGoalsInput
     account_id: str = ""
@@ -116,6 +118,7 @@ class UpdateGoalProgressTool(BaseTool):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = "update_goal_progress"
+    display_label: str = "记录目标进展"
     description: str = "记录长期目标的最新进展（会刷新「最后进展时间」，避免被判定停滞）。"
     args_schema: type[BaseModel] = UpdateGoalProgressInput
     account_id: str = ""

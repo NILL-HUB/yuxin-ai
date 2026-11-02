@@ -99,6 +99,9 @@ class ProgressStatus(str, Enum):
     RUNNING = "running"
     SUCCESS = "success"
     ERROR = "error"
+    # 未真正执行就结束（用户取消）——与「执行失败」区分：失败是尝试过但没成，
+    # 取消是根本没跑，用户需要看到「已取消」而不是误以为系统出错。
+    CANCELLED = "cancelled"
 
 
 # deep_step 的 status → 用户进度 status
@@ -155,7 +158,14 @@ def normalize_todo_status(status: Any) -> str:
 
 
 def _metadata_label(tool: Any) -> str:
-    """读取工具对象 metadata 中的展示名（MCP/CLI 的 binding_label/tool_title、技能 display_label）。"""
+    """读取工具对象的展示名。
+
+    优先级：``display_label`` 属性（本仓库自建工具直接声明）→ metadata
+    （MCP/CLI 的 binding_label/tool_title、技能 display_label）。
+    """
+    direct = str(getattr(tool, "display_label", "") or "").strip()
+    if direct:
+        return direct
     metadata = getattr(tool, "metadata", None)
     if not isinstance(metadata, dict):
         return ""

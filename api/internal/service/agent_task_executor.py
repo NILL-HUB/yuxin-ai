@@ -47,6 +47,7 @@ class AgentTaskExecutor:
         # 而不是继续复用宿主主助手的人设；None 时行为与旧版完全一致。
         identity=None,
         resume: bool = False,
+        is_subagent: bool = False,
     ):
         self.agent_class = agent_class
         self.agent_config = agent_config
@@ -66,6 +67,8 @@ class AgentTaskExecutor:
         self.identity = identity
         # 从断点续跑：仅执行一次（``agent.resume()``），不再注入新的用户输入
         self.resume = bool(resume)
+        # 多智能体派发的子任务：记忆仅用于推理，不推用户面「我记得…」重复进度
+        self.is_subagent = bool(is_subagent)
 
     def execute(self, item, context: dict | None = None) -> dict:
         """执行单个 Agent 任务（带一次安全续跑）。
@@ -179,6 +182,10 @@ class AgentTaskExecutor:
     def _run_once(self, item, context: dict | None = None) -> dict:
         try:
             agent_config = self._resolve_agent_config(item)
+            if self.is_subagent:
+                agent_config = agent_config.model_copy(
+                    update={"is_subagent": True}
+                )
             agent = self.agent_class(llm=self.llm, agent_config=agent_config)
             self._attach_meta_tools(agent)
 
@@ -485,7 +492,9 @@ class AgentTaskExecutor:
         )
         if identity_tools:
             try:
-                return agent_config.model_copy(update={"tools": identity_tools})
+                return agent_config.model_copy(
+                    update={"tools": identity_tools, "is_subagent": True}
+                )
             except Exception:
                 logger.warning("子代理工具注入失败，回退子任务工具", exc_info=True)
 

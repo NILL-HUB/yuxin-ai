@@ -103,6 +103,7 @@ class MemoryAddTool(BaseTool):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = "memory_add"
+    display_label: str = "记住这件事"
     description: str = (
         "主动记录用户的重要信息到长期记忆。"
         "适用于：用户明确表达的偏好/习惯/目标、重要事实、需要记住的约定，"
@@ -151,6 +152,7 @@ class MemoryReplaceTool(BaseTool):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = "memory_replace"
+    display_label: str = "更新记忆"
     description: str = (
         "替换已有记忆。旧记忆标记为已过时，新记忆写入。"
         "适用于：用户偏好改变、信息更新、纠正错误记忆。"
@@ -206,6 +208,7 @@ class MemoryRemoveTool(BaseTool):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = "memory_remove"
+    display_label: str = "删除记忆"
     description: str = (
         "移除已有记忆（标记为已废弃）。"
         "适用于：用户要求忘记某事、记忆过时且无需替换。"

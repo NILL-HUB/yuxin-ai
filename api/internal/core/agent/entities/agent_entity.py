@@ -149,6 +149,10 @@ class AgentConfig(BaseModel):
     # 但不打断执行；真正的硬截止由 CancelToken/运行看门狗负责。0=未设置。
     soft_deadline: float = 0.0
 
+    # 子代理标记：多智能体派发的子任务为 True。子代理仍可召回记忆供推理，
+    # 但不发布用户面「我记得你…」进度行（主代理已有一条，重复展示会让用户困惑）。
+    is_subagent: bool = False
+
     # 智能体使用的工具列表
     tools: list[BaseTool] = Field(default_factory=list)
 
@@ -195,6 +199,9 @@ class AgentState(MessagesState):
     action_counts: dict[str, int] = Field(default_factory=dict)
     # 本轮被 agent_directive 停用的工具（工具名 → 原因码，如 captcha）。
     blocked_tools: dict[str, str] = Field(default_factory=dict)
+    # 同轮检索预算（search/extract/total 计数，按 guard_task_id 复位）。
+    # 见 internal/core/agent/retrieval_budget.py：用尽后不再发起网络检索。
+    retrieval_counts: dict[str, int] = Field(default_factory=dict)
     # 软时间预算提示是否已发送（避免每批重复提示）。
     budget_warning_sent: bool = False
     # 循环守卫所属任务 id：checkpoint（thread_id=conv:<id>）会跨轮恢复 AgentState，

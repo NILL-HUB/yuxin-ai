@@ -127,4 +127,6 @@ def build_prompt_only_loader_tool(
         func=tool_func,
         name=tool_name,
         description=description_text,
+        # 用户面进度用展示名（否则进度卡只显示泛化的「工具」）
+        metadata={"display_label": f"加载技能：{skill_label}"},
     )

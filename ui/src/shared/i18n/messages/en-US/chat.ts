@@ -52,7 +52,7 @@ export default  {
       toolRunningPrefix: 'I am using {tool}: ',
       toolSuccess: '{tool}. {summary}',
       toolSuccessPrefix: '{tool}. ',
-      toolSuccessNoSummary: '{tool} completed.',
+      toolSuccessNoSummary: 'Step completed.',
       toolError: 'That step did not work ({summary}). I will try another way.',
       toolPending: 'I am about to use {tool}.',
       dispatch: 'I asked {count} helpers to work on this together: {names}',
@@ -209,6 +209,7 @@ export default  {
         running: 'Running · {count} step(s)',
         success: 'Done · {count} step(s)',
         error: 'Failed · {count} step(s)',
+        cancelled: 'Cancelled · {count} step(s)',
       },
       tasks: {
         open: 'View task details',

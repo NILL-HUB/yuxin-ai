@@ -36,8 +36,8 @@ const { t } = useI18n()
 
 const status = computed(() => {
   const raw = String(props.card.status || '')
-  if (raw === 'running' || raw === 'success' || raw === 'error' || raw === 'pending') {
-    return raw as 'pending' | 'running' | 'success' | 'error'
+  if (raw === 'running' || raw === 'success' || raw === 'error' || raw === 'pending' || raw === 'cancelled') {
+    return raw as 'pending' | 'running' | 'success' | 'error' | 'cancelled'
   }
   return 'pending' as const
 })
@@ -47,6 +47,7 @@ const STATUS_KEYS: Record<string, string> = {
   running: 'chat.progress.agentSummary.running',
   success: 'chat.progress.agentSummary.success',
   error: 'chat.progress.agentSummary.error',
+  cancelled: 'chat.progress.agentSummary.cancelled',
 }
 
 /** 折叠摘要：状态 + 已完成/进行中的步骤数，让用户一眼看出子代理干到哪了。 */

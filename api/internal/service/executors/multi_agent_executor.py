@@ -151,6 +151,17 @@ class MultiAgentExecutor:
                         escalation_policy_service=resolve_escalation_policy_service(),
                     )
                     results = coordinator.execute(plan, request_id=message_id)
+                    # 没被真正执行过的子任务（依赖失败被跳过、用户取消）不会经过
+                    # TaskExecutor，卡片会永远停在「等待中」。收尾时统一补终态，
+                    # 保证每张卡都有确定结果。
+                    task_executor.finalize_missing_cards(
+                        plan.items,
+                        results,
+                        cancelled=bool(
+                            self.cancel_token is not None
+                            and self.cancel_token.is_cancelled()
+                        ),
+                    )
                     sse_queue.put((_RESULT_MARKER, results))
                 except Exception as e:  # noqa: BLE001
                     sse_queue.put((_ERROR_MARKER, e))
@@ -548,6 +559,9 @@ class _SubtaskTaskExecutor:
         self.sse_queue = sse_queue
         self.conversation_id = conversation_id
         self.message_id = message_id
+        # 已收到终态（success/error/cancelled）的子任务；收尾时只补未收到终态的卡片，
+        # 避免把已正常结束的卡片覆盖成「已取消」。
+        self._terminal_task_ids: set[str] = set()
 
     def _resolve_subagent_identity(self, item: TaskPlanItem):
         """按 item.agent_id 解析子代理身份；无 id/无效/不可用时返回 None（回退宿主）。
@@ -597,6 +611,45 @@ class _SubtaskTaskExecutor:
         )
         if sse:
             self.sse_queue.put(sse)
+        if status in (
+            ProgressStatus.SUCCESS,
+            ProgressStatus.ERROR,
+            ProgressStatus.CANCELLED,
+        ):
+            self._terminal_task_ids.add(str(item.task_id))
+
+    def finalize_missing_cards(
+        self,
+        items: list[TaskPlanItem],
+        results: list,
+        *,
+        cancelled: bool = False,
+    ) -> None:
+        """给未执行过的子任务补终态（依赖失败跳过 / 用户取消）。
+
+        协调器对「依赖失败被跳过」与「取消后未调度」的子任务直接给出结果，不会经过
+        ``execute``，因此卡片会永远停在「等待中」（2026-11-02 真实走查缺陷）。
+        """
+        result_by_id = {str(getattr(result, "task_id", "")): result for result in results}
+        for item in items:
+            task_id = str(item.task_id)
+            if task_id in self._terminal_task_ids:
+                continue
+            result = result_by_id.get(task_id)
+            if result is not None:
+                status = (
+                    ProgressStatus.ERROR if getattr(result, "failed", False)
+                    else ProgressStatus.SUCCESS
+                )
+                text = self._result_preview({"answer": getattr(result, "answer", "")})
+            elif cancelled:
+                status = ProgressStatus.CANCELLED
+                text = ""
+            else:
+                # 计划已列出但既无结果也没被调度：不能让用户对着「等待中」猜。
+                status = ProgressStatus.ERROR
+                text = ""
+            self._emit_agent_progress(item, status=status, text=text)
 
     def _resolve_llm_for_item(self, item: TaskPlanItem, identity=None):
         """子任务独立配模（**按指挥官的三级意图**逐级回退，每级都记日志）：
@@ -781,6 +834,7 @@ class _SubtaskTaskExecutor:
                 event_emitter=_event_emitter_with_activity,
                 extra_tool_provider=getattr(self.host, "extra_tool_provider", None),
                 identity=identity,
+                is_subagent=True,
             )
             if getattr(item, "model_id_hint", ""):
                 if context is None:

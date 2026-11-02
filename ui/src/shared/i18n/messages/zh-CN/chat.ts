@@ -51,7 +51,7 @@ export default  {
       toolRunningPrefix: '我正在用{tool}：',
       toolSuccess: '{tool}，{summary}',
       toolSuccessPrefix: '{tool}，',
-      toolSuccessNoSummary: '{tool} 已完成。',
+      toolSuccessNoSummary: '这一步已完成。',
       toolError: '这一步没成功（{summary}），我换个办法继续。',
       toolPending: '我准备用{tool}处理。',
       dispatch: '我安排了 {count} 个帮手一起做：{names}',
@@ -207,6 +207,7 @@ export default  {
         running: '运行中 · {count} 个步骤',
         success: '已完成 · {count} 个步骤',
         error: '失败 · {count} 个步骤',
+        cancelled: '已取消 · {count} 个步骤',
       },
       tasks: {
         open: '查看任务详情',

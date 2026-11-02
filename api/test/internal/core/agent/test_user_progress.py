@@ -42,6 +42,11 @@ class TestResolveToolLabel:
         tool = SimpleNamespace(metadata={"binding_label": "谷歌Serper搜索"})
         assert resolve_tool_label("web_search", tool) == "谷歌Serper搜索"
 
+    def test_uses_display_label_attribute(self):
+        """自建工具（目标/记忆等）直接声明展示名，不能退化成泛化的「工具」。"""
+        tool = SimpleNamespace(display_label="记住这件事")
+        assert resolve_tool_label("memory_add", tool) == "记住这件事"
+
     def test_falls_back_to_internal_map_for_system_tools(self):
         assert resolve_tool_label("search_knowledge_base") == "知识库检索"
         assert resolve_tool_label("task") == "子任务"

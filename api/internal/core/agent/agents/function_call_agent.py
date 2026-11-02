@@ -41,6 +41,10 @@ from internal.core.agent.failure_policy import (
     is_polling_tool_call,
     sleep_before_retry,
 )
+from internal.core.agent.retrieval_budget import (
+    build_budget_exhausted_payload,
+    evaluate_retrieval_budget,
+)
 from internal.core.agent.retry_notifier import (
     reset_retry_notifier,
     set_retry_notifier,
@@ -194,16 +198,17 @@ class FunctionCallAgent(BaseAgent):
                 observation=long_term_memory,
             ))
             # 用户面进度：记忆召回也属于用户可见的任务步骤。
-            # 带上真实 user_memory 摘要，前端才能说「我记得你...」，而不是只显示
-            # 一个没有信息量的「回忆完成」。
-            self.agent_queue_manager.publish(
-                state["task_id"],
-                build_memory_progress_thought(
-                    task_id=state["task_id"],
-                    memory_text=user_memory,
-                    long_term_memory=long_term_memory,
-                ),
-            )
+            # 子代理只把记忆用于推理，不再推一条「我记得你…」——主代理已有一条，
+            # 两条重复会让用户以为系统重复记忆（2026-11-02 实测）。
+            if not getattr(self.agent_config, "is_subagent", False):
+                self.agent_queue_manager.publish(
+                    state["task_id"],
+                    build_memory_progress_thought(
+                        task_id=state["task_id"],
+                        memory_text=user_memory,
+                        long_term_memory=long_term_memory,
+                    ),
+                )
 
         # 2.构建预设消息列表，并将preset_prompt+long_term_memory+user_memory填充到系统消息中
         user_memory = state.get("user_memory", "") or ""
@@ -1606,11 +1611,13 @@ class FunctionCallAgent(BaseAgent):
             action_counts: dict[str, int] = {}
             blocked_tools: dict[str, str] = {}
             budget_warning_sent = False
+            retrieval_counts: dict[str, int] = {}
             guard_task_id = current_task_id
         else:
             action_counts = dict(state.get("action_counts") or {})
             blocked_tools = dict(state.get("blocked_tools") or {})
             budget_warning_sent = bool(state.get("budget_warning_sent"))
+            retrieval_counts = dict(state.get("retrieval_counts") or {})
             guard_task_id = current_task_id
         narration_actions = list(state.get("narration_actions") or [])
         narration_revision = int(state.get("narration_revision") or 0)
@@ -1656,9 +1663,13 @@ class FunctionCallAgent(BaseAgent):
                     "error": (
                         f"本轮已停用 {tool_name}："
                         + (
-                            "上一次调用被拦截，需要人工处理后才能继续。"
-                            if guard_reason == "tool_blocked"
-                            else f"同一动作已重复 {repeat_count - 1} 次且没有产生新进展。"
+                            "本轮检索次数已用完，请基于已有材料作答。"
+                            if blocked_reason == "retrieval_budget_exhausted"
+                            else (
+                                "上一次调用被拦截，需要人工处理后才能继续。"
+                                if guard_reason == "tool_blocked"
+                                else f"同一动作已重复 {repeat_count - 1} 次且没有产生新进展。"
+                            )
                         )
                     ),
                     "retryable": False,
@@ -1671,6 +1682,31 @@ class FunctionCallAgent(BaseAgent):
                 messages.append(ToolMessage(
                     tool_call_id=tool_call["id"],
                     content=json.dumps(blocked_payload, ensure_ascii=False),
+                    name=tool_name,
+                ))
+                self._publish_tool_progress(
+                    state,
+                    id,
+                    tool_call,
+                    status=ProgressStatus.ERROR,
+                    tool=tools_by_name.get(tool_name),
+                    reason="blocked",
+                    duration_ms=0,
+                )
+                continue
+
+            # 4.05 同轮检索预算：搜索/网页提取有上限，用尽后不再发网络请求，
+            # 回灌「基于已有结果作答」的指令，避免模型无限换词重查（2026-11-02 实测
+            # 3 条新闻触发 4 次搜索 + 多次抓取，55 秒无答案）。
+            retrieval_allowed, retrieval_counts = evaluate_retrieval_budget(
+                retrieval_counts, tool_name
+            )
+            if not retrieval_allowed:
+                blocked_tools[tool_name] = "retrieval_budget_exhausted"
+                budget_payload = build_budget_exhausted_payload(tool_name, retrieval_counts)
+                messages.append(ToolMessage(
+                    tool_call_id=tool_call["id"],
+                    content=json.dumps(budget_payload, ensure_ascii=False),
                     name=tool_name,
                 ))
                 self._publish_tool_progress(
@@ -2644,6 +2680,7 @@ class FunctionCallAgent(BaseAgent):
             "hard_stop": hard_stop,
             "action_counts": action_counts,
             "blocked_tools": blocked_tools,
+            "retrieval_counts": retrieval_counts,
             "budget_warning_sent": budget_warning_sent,
             "guard_task_id": guard_task_id,
             "narration_actions": narration_actions,

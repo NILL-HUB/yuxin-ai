@@ -343,3 +343,75 @@ class TestMultiAgentUserProgress:
             p for p in sse_queue.progress_payloads() if p["stage"] == "agent"
         ]
         assert [p["status"] for p in agent_payloads] == ["running", "error"]
+
+    def test_skipped_dependency_subtask_gets_terminal_card(self):
+        """依赖失败被跳过的子任务不会经过 execute，也必须补终态（历史：永远「等待中」）。"""
+        from internal.entity.execution_orchestration_entity import TaskPlanItem
+
+        executor = MultiAgentExecutor(agent_class=MagicMock(), llm=MagicMock())
+
+        def _execute(item, context=None):
+            if item.task_id == "t1":
+                raise RuntimeError("上游失败")
+            return {
+                "agent_id": item.task_id,
+                "task_id": item.task_id,
+                "answer": "不该执行",
+                "errors": [],
+                "warnings": [],
+                "sources": [],
+                "confidence": 0,
+            }
+
+        with patch(
+            "internal.service.executors.multi_agent_executor.AgentTaskExecutor"
+        ) as mock_class:
+            mock_class.return_value.execute.side_effect = _execute
+            events = list(executor.execute(
+                query="任务",
+                conversation=_conv(),
+                message=_msg(),
+                execution_mode="multi_agent_sequential",
+                routing_decision=_routing_decision(),
+            ))
+
+        progress_payloads = [
+            _progress_payload(e) for e in events
+            if e.startswith("event: agent_progress")
+        ]
+        agent_payloads = [p for p in progress_payloads if p["stage"] == "agent"]
+        t2_statuses = [p["status"] for p in agent_payloads if p["agent_id"] == "t2"]
+        # 依赖失败的 t2 从未执行，但卡片不能停在 pending
+        assert t2_statuses == ["error"]
+        assert all(p["status"] != "pending" for p in agent_payloads)
+
+    def test_finalize_missing_cards_marks_cancelled(self):
+        from internal.core.agent.user_progress import ProgressStatus
+        from internal.entity.execution_orchestration_entity import TaskPlanItem
+
+        sse_queue = _ListQueue()
+        task_executor = _SubtaskTaskExecutor(
+            host=_host(),
+            sse_queue=sse_queue,
+            conversation_id="c1",
+            message_id=str(uuid4()),
+        )
+        item = TaskPlanItem(task_id="t1", title="资料检索", description="查资料")
+
+        task_executor.finalize_missing_cards([item], [], cancelled=True)
+
+        agent_payloads = [
+            p for p in sse_queue.progress_payloads() if p["stage"] == "agent"
+        ]
+        assert [(p["agent_id"], p["status"]) for p in agent_payloads] == [
+            ("t1", "cancelled")
+        ]
+
+        # 已收到终态的卡片不会被收尾覆盖
+        task_executor._emit_agent_progress(item, status=ProgressStatus.SUCCESS)
+        task_executor.finalize_missing_cards([item], [], cancelled=True)
+        statuses = [
+            p["status"] for p in sse_queue.progress_payloads() if p["stage"] == "agent"
+        ]
+        assert statuses == ["cancelled", "success"]
+

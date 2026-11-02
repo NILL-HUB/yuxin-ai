@@ -19,9 +19,10 @@ describe('ChatCollapsibleCard 耗时显示（会话框统一格式）', () => {
     vi.useRealTimers()
   })
 
-  it('collapses sub-second durations into seconds（30ms → 0.03秒）', () => {
+  it('hides sub-100ms noise and keeps sub-second durations in seconds', () => {
+    // 30ms 对用户没有信息量（会渲染成 0.03秒），直接不展示；450ms 仍有意义
     const wrapper = mountCard({ status: 'success', durationMs: 30 })
-    expect(wrapper.get('.chat-card__duration').text()).toBe('0.03秒')
+    expect(wrapper.find('.chat-card__duration').exists()).toBe(false)
 
     const wrapper450 = mountCard({ status: 'success', durationMs: 450 })
     expect(wrapper450.get('.chat-card__duration').text()).toBe('0.45秒')

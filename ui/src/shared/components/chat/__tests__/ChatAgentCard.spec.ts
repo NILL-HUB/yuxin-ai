@@ -45,4 +45,15 @@ describe('ChatAgentCard', () => {
 
     wrapper.unmount()
   })
+
+  it('shows a cancelled terminal state instead of staying on waiting', () => {
+    // 未执行就结束（用户取消）时，卡片必须收敛到「已取消」，不能停在「等待中」。
+    const wrapper = mount(ChatAgentCard, {
+      props: { card: card({ status: 'cancelled' }) },
+    })
+
+    expect(wrapper.get('.chat-card__summary').text()).toContain('已取消')
+
+    wrapper.unmount()
+  })
 })
