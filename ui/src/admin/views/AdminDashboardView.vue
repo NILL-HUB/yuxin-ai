@@ -30,6 +30,8 @@ const summary = ref<AdminDashboardSummary>({
   mcp: { total: 0, published: 0 },
   tools: { total: 0 },
   skills: { total: 0, enabled: 0 },
+  plans: { total: 0, active: 0 },
+  redeemCodes: { total: 0, unused: 0 },
   storage: { active_backend: '', files: 0, size: 0 },
   routing: {
     total_count: 0,
@@ -212,9 +214,41 @@ const domainCards = computed(() => {
       value: summary.value.skills.total,
       details: [{ label: t('admin.dashboard.enabled'), value: summary.value.skills.enabled }],
     },
+    {
+      key: 'plans',
+      permission: 'plan:read',
+      title: t('admin.dashboard.plans'),
+      value: summary.value.plans.total,
+      details: [{ label: t('admin.dashboard.enabled'), value: summary.value.plans.active }],
+    },
+    {
+      key: 'redeemCodes',
+      permission: 'redeem_code:read',
+      title: t('admin.dashboard.redeemCodes'),
+      value: summary.value.redeemCodes.total,
+      details: [
+        { label: t('admin.dashboard.unused'), value: summary.value.redeemCodes.unused },
+      ],
+    },
   ]
   return cards.filter((card) => permissions.includes(card.permission))
 })
+
+/**
+ * 各区块按权限显隐。
+ *
+ * 历史缺陷：路由/存储/运营/最近记录等区块**无条件渲染**，无权限的管理员（如
+ * finance）看到的是「0 请求、0 文件、空列表」的整屏零值，误以为系统数据不共通
+ * 或后台坏了（2026-11-03 实测）。公共数据本来就全局共用，无权限的板块应直接
+ * 隐藏，只展示该角色能读的域。
+ */
+const canReadRouting = computed(() => adminPermissions.value.includes('routing_log:read'))
+const canReadStorage = computed(() => adminPermissions.value.includes('storage:read'))
+const canReadRecycle = computed(() => adminPermissions.value.includes('recycle_bin:read'))
+const canReadCost = computed(() => adminPermissions.value.includes('cost_stats:read'))
+const canReadAudit = computed(() => adminPermissions.value.includes('audit_log:read'))
+const showOpsCard = computed(() => canReadRecycle.value || canReadCost.value)
+const showRecentSection = computed(() => canReadAudit.value || canReadRouting.value)
 
 const quickEntries = computed(() => {
   const permissions = adminPermissions.value
@@ -348,7 +382,7 @@ onMounted(() => {
       </a-button>
     </header>
 
-    <section>
+    <section v-if="domainCards.length">
       <div class="flex items-end justify-between gap-4">
         <div>
           <h2 class="text-xl font-semibold text-slate-900">
@@ -423,8 +457,14 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="grid gap-4 xl:grid-cols-3">
-      <article class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+    <section
+      v-if="canReadRouting || canReadStorage || showOpsCard"
+      class="grid gap-4 xl:grid-cols-3"
+    >
+      <article
+        v-if="canReadRouting"
+        class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+      >
         <div class="flex items-start justify-between gap-4">
           <div>
             <h2 class="text-lg font-semibold text-slate-900">
@@ -480,7 +520,10 @@ onMounted(() => {
         </div>
       </article>
 
-      <article class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+      <article
+        v-if="canReadStorage"
+        class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+      >
         <div class="flex items-start justify-between gap-4">
           <div>
             <h2 class="text-lg font-semibold text-slate-900">
@@ -512,7 +555,10 @@ onMounted(() => {
         </dl>
       </article>
 
-      <article class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+      <article
+        v-if="showOpsCard"
+        class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+      >
         <div class="flex items-start justify-between gap-4">
           <div>
             <h2 class="text-lg font-semibold text-slate-900">
@@ -531,25 +577,25 @@ onMounted(() => {
           </router-link>
         </div>
         <div class="mt-4 grid grid-cols-2 gap-3">
-          <div>
+          <div v-if="canReadRecycle">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.pendingRecycle') }}</p>
             <strong class="mt-1 block text-xl text-rose-600">{{
               formatNumber(summary.recycleBin)
             }}</strong>
           </div>
-          <div>
+          <div v-if="canReadCost">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.costCredits') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
               formatNumber(summary.costs.total_credits)
             }}</strong>
           </div>
-          <div>
+          <div v-if="canReadCost">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.costRequests') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
               formatNumber(summary.costs.total_requests)
             }}</strong>
           </div>
-          <div>
+          <div v-if="canReadCost">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.costAvg') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
               summary.costs.avg_cost_per_request
@@ -560,7 +606,7 @@ onMounted(() => {
     </section>
 
     <section
-      v-if="summary.routingTrend.length"
+      v-if="canReadRouting && summary.routingTrend.length"
       class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
     >
       <div class="flex items-start justify-between gap-4">
@@ -637,8 +683,11 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="grid gap-4 xl:grid-cols-2">
-      <article class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+    <section v-if="showRecentSection" class="grid gap-4 xl:grid-cols-2">
+      <article
+        v-if="canReadAudit"
+        class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+      >
         <div class="flex items-start justify-between gap-4">
           <div>
             <h2 class="text-lg font-semibold text-slate-900">
@@ -683,7 +732,10 @@ onMounted(() => {
         </p>
       </article>
 
-      <article class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+      <article
+        v-if="canReadRouting"
+        class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+      >
         <div class="flex items-start justify-between gap-4">
           <div>
             <h2 class="text-lg font-semibold text-slate-900">

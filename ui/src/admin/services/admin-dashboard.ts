@@ -6,6 +6,7 @@ import { listSubPoolDefinitions } from '@/admin/services/sub-pool-definition'
 import { listAdminMcpProviders } from '@/shared/services/admin-mcp'
 import { listAdminApiTools } from '@/shared/services/admin-tools'
 import { listAdminSkills } from '@/shared/services/admin-skills'
+import { listPlans, listRedeemCodes } from '@/admin/services/admin-billing'
 import { getStorageOverview } from '@/admin/services/admin-storage'
 import {
   getRoutingLogStats,
@@ -28,6 +29,8 @@ export type AdminDashboardSummary = {
   mcp: { total: number; published: number }
   tools: { total: number }
   skills: { total: number; enabled: number }
+  plans: { total: number; active: number }
+  redeemCodes: { total: number; unused: number }
   storage: { active_backend: string; files: number; size: number }
   routing: AdminRoutingLogSummary
   routingStats: RoutingLogStatsOverview
@@ -64,6 +67,8 @@ const createEmptySummary = (): AdminDashboardSummary => ({
   mcp: { total: 0, published: 0 },
   tools: { total: 0 },
   skills: { total: 0, enabled: 0 },
+  plans: { total: 0, active: 0 },
+  redeemCodes: { total: 0, unused: 0 },
   storage: { active_backend: '', files: 0, size: 0 },
   routing: {
     total_count: 0,
@@ -132,6 +137,10 @@ export const getAdminDashboardSummary = async (
     mcp,
     tools,
     skills,
+    plansTotal,
+    plansActive,
+    redeemCodesTotal,
+    redeemCodesUnused,
     storage,
     routingResponse,
     routingStats,
@@ -175,6 +184,16 @@ export const getAdminDashboardSummary = async (
     guarded('mcp:read', () => listAdminMcpProviders({ current_page: 1, page_size: 100 })),
     guarded('tool:read', () => listAdminApiTools({ current_page: 1, page_size: 1 })),
     guarded('skill:read', () => listAdminSkills({ current_page: 1, page_size: 100 })),
+    guarded('plan:read', () => listPlans({ current_page: 1, page_size: 1 })),
+    guarded('plan:read', () =>
+      listPlans({ current_page: 1, page_size: 1, status: 'active' }),
+    ),
+    guarded('redeem_code:read', () =>
+      listRedeemCodes({ current_page: 1, page_size: 1 }),
+    ),
+    guarded('redeem_code:read', () =>
+      listRedeemCodes({ current_page: 1, page_size: 1, status: 'unused' }),
+    ),
     guarded('storage:read', () => getStorageOverview()),
     guarded('routing_log:read', () => listAdminRoutingLogs({ current_page: 1, page_size: 6 })),
     guarded('routing_log:read', () =>
@@ -241,6 +260,14 @@ export const getAdminDashboardSummary = async (
   summary.skills = {
     total: pageTotal(skills),
     enabled: (skills?.list ?? []).filter((item) => item.enabled).length,
+  }
+  summary.plans = {
+    total: pageTotal(plansTotal),
+    active: pageTotal(plansActive),
+  }
+  summary.redeemCodes = {
+    total: pageTotal(redeemCodesTotal),
+    unused: pageTotal(redeemCodesUnused),
   }
   summary.storage = {
     active_backend: storageData?.active_backend || '',

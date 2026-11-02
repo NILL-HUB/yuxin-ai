@@ -911,6 +911,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 成本键读取顺序为 `estimated_credits → actual_credits → total_credits → credits`（`RoutingLogService._build_summary` 与 `cost_stats_service` 同源）；列表 `summary` 也按该顺序取第一个非空值。
 - 时间戳统一为秒级；`_normalize_window` 同时接受秒级时间戳/字符串/`datetime` 输入并归一为 naive UTC。
 - 审计与回收站 overview 沿用各表既有索引（`created_at`/`status`/`resource_type`），分布均为 Top N 截断（15/8 等），保证大表下查询可控。
+- **首页仪表盘按权限渲染，不共用「全零占位」**（2026-11-03）：仪表盘数据本身是全局公共数据（各管理员看到同一份），但各域请求与区块显示按当前角色权限门控——无 `routing_log:read` 不显示「路由与成本」，无 `storage:read` 不显示「内容存储」，无 `recycle_bin:read` / `cost_stats:read` 不显示运营卡。财务角色额外展示「套餐 / 卡密」两张卡（`plan:read` / `redeem_code:read`）。历史缺陷是无权限区块仍渲染 0 值，finance 管理员登录后误以为「后台数据不共通或坏了」。
 
 #### 15.4.1 调优建议持久化与可操作闭环（2026-09 修复）
 

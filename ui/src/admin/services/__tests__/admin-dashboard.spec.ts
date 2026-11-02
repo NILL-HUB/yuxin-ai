@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   listAdminMcpProviders: vi.fn(),
   listAdminApiTools: vi.fn(),
   listAdminSkills: vi.fn(),
+  listPlans: vi.fn(),
+  listRedeemCodes: vi.fn(),
   getStorageOverview: vi.fn(),
   listAdminRoutingLogs: vi.fn(),
   listAuditLogs: vi.fn(),
@@ -40,6 +42,10 @@ vi.mock('@/shared/services/admin-tools', () => ({
 }))
 vi.mock('@/shared/services/admin-skills', () => ({
   listAdminSkills: mocks.listAdminSkills,
+}))
+vi.mock('@/admin/services/admin-billing', () => ({
+  listPlans: mocks.listPlans,
+  listRedeemCodes: mocks.listRedeemCodes,
 }))
 vi.mock('@/admin/services/admin-storage', () => ({
   getStorageOverview: mocks.getStorageOverview,
@@ -81,6 +87,8 @@ const ALL_PERMISSIONS = [
   'mcp:read',
   'tool:read',
   'skill:read',
+  'plan:read',
+  'redeem_code:read',
   'storage:read',
   'routing_log:read',
   'audit_log:read',
@@ -127,6 +135,12 @@ describe('admin dashboard service', () => {
         { id: 'skill-3', enabled: false },
       ],
     })
+    mocks.listPlans
+      .mockResolvedValueOnce({ ...paginator(4), list: [] })
+      .mockResolvedValueOnce({ ...paginator(3), list: [] })
+    mocks.listRedeemCodes
+      .mockResolvedValueOnce({ ...paginator(25), list: [] })
+      .mockResolvedValueOnce({ ...paginator(10), list: [] })
     mocks.getStorageOverview.mockResolvedValueOnce(
       envelope({
         active_backend: 's3',
@@ -200,6 +214,8 @@ describe('admin dashboard service', () => {
     expect(result.mcp).toEqual({ total: 7, published: 2 })
     expect(result.tools).toEqual({ total: 11 })
     expect(result.skills).toEqual({ total: 6, enabled: 2 })
+    expect(result.plans).toEqual({ total: 4, active: 3 })
+    expect(result.redeemCodes).toEqual({ total: 25, unused: 10 })
     expect(result.storage).toEqual({
       active_backend: 's3',
       files: 6,
@@ -229,6 +245,8 @@ describe('admin dashboard service', () => {
     expect(mocks.listCustomerUsers).not.toHaveBeenCalled()
     expect(mocks.listModels).not.toHaveBeenCalled()
     expect(mocks.listSubPoolDefinitions).not.toHaveBeenCalled()
+    expect(mocks.listPlans).not.toHaveBeenCalled()
+    expect(mocks.listRedeemCodes).not.toHaveBeenCalled()
     expect(result).toMatchObject({
       workflows: { total: 0, published: 0, draft: 0 },
       apps: { total: 0, published: 0 },
@@ -238,6 +256,40 @@ describe('admin dashboard service', () => {
       mcp: { total: 0, published: 0 },
       tools: { total: 0 },
       skills: { total: 0, enabled: 0 },
+      plans: { total: 0, active: 0 },
+      redeemCodes: { total: 0, unused: 0 },
     })
+  })
+
+  it('loads the finance overview without touching unrelated domains', async () => {
+    mocks.listPlans
+      .mockResolvedValueOnce({ ...paginator(4), list: [] })
+      .mockResolvedValueOnce({ ...paginator(3), list: [] })
+    mocks.listRedeemCodes
+      .mockResolvedValueOnce({ ...paginator(25), list: [] })
+      .mockResolvedValueOnce({ ...paginator(10), list: [] })
+    mocks.getCostStatsOverview.mockResolvedValueOnce({
+      total_credits: 500,
+      total_requests: 100,
+      avg_cost_per_request: 5,
+      total_input_tokens: 10,
+      total_output_tokens: 20,
+    })
+
+    const result = await getAdminDashboardSummary([
+      'admin:access',
+      'plan:read',
+      'redeem_code:read',
+      'cost_stats:read',
+    ])
+
+    expect(result.plans).toEqual({ total: 4, active: 3 })
+    expect(result.redeemCodes).toEqual({ total: 25, unused: 10 })
+    expect(result.costs.total_credits).toBe(500)
+    // 财务角色没有的资源域不应发起请求（避免满屏 0 值被误读为「系统没数据」）
+    expect(mocks.listAdminWorkflows).not.toHaveBeenCalled()
+    expect(mocks.listCustomerUsers).not.toHaveBeenCalled()
+    expect(mocks.getStorageOverview).not.toHaveBeenCalled()
+    expect(mocks.listAdminRoutingLogs).not.toHaveBeenCalled()
   })
 })

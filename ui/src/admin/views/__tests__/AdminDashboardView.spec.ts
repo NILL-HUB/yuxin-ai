@@ -33,6 +33,8 @@ const summary = {
   mcp: { total: 7, published: 2 },
   tools: { total: 11 },
   skills: { total: 6, enabled: 2 },
+  plans: { total: 4, active: 3 },
+  redeemCodes: { total: 25, unused: 10 },
   storage: { active_backend: 's3', files: 6, size: 3072 },
   routing: {
     total_count: 42,
@@ -116,6 +118,8 @@ describe('AdminDashboardView', () => {
         'mcp:read',
         'tool:read',
         'skill:read',
+        'plan:read',
+        'redeem_code:read',
         'storage:read',
         'routing_log:read',
         'audit_log:read',
@@ -141,6 +145,8 @@ describe('AdminDashboardView', () => {
       'mcp:read',
       'tool:read',
       'skill:read',
+      'plan:read',
+      'redeem_code:read',
       'storage:read',
       'routing_log:read',
       'audit_log:read',
@@ -156,12 +162,43 @@ describe('AdminDashboardView', () => {
     expect(wrapper.text()).toContain('MCP')
     expect(wrapper.text()).toContain('API 工具')
     expect(wrapper.text()).toContain('Skills')
+    expect(wrapper.text()).toContain('套餐')
+    expect(wrapper.text()).toContain('卡密')
+    expect(wrapper.text()).toContain('未使用')
     expect(wrapper.text()).toContain('hello')
     expect(wrapper.text()).toContain('创建')
     expect(wrapper.text()).toContain('工作流')
     expect(wrapper.text()).toContain('Onboarding Flow')
     expect(wrapper.html()).toContain('/admin/workflows')
     expect(wrapper.html()).toContain('/admin/cost-stats')
+  })
+
+  it('shows only finance domains for a finance admin (no zero-value sections)', async () => {
+    useAdminStore().update({
+      id: 'finance-1',
+      username: 'finance',
+      email: '',
+      name: '财务',
+      avatar: '',
+      status: 'active',
+      roles: ['finance'],
+      permissions: ['admin:access', 'plan:read', 'redeem_code:read', 'cost_stats:read'],
+    })
+    mocks.getAdminDashboardSummary.mockResolvedValue(summary)
+
+    const wrapper = mountDashboard()
+
+    await flushPromises()
+
+    // 有权重的域：套餐 / 卡密 / 成本
+    expect(wrapper.text()).toContain('套餐')
+    expect(wrapper.text()).toContain('卡密')
+    expect(wrapper.text()).toContain('近 7 日算力值')
+    // 无权限的公共数据区块直接隐藏，而不是渲染一屏 0
+    expect(wrapper.text()).not.toContain('路由与成本')
+    expect(wrapper.text()).not.toContain('内容存储')
+    expect(wrapper.text()).not.toContain('最近审计')
+    expect(wrapper.text()).not.toContain('最近路由')
   })
 
   it('shows error message when summary loading fails', async () => {
