@@ -57,6 +57,7 @@ export default  {
       resumePrompt: '继续上次未完成的任务：{query}\n不要重复已经完成的步骤；缺少信息时直接说明需要什么。',
       resumePromptFallback: '继续上次未完成的任务，不要重复已经完成的步骤；缺少信息时直接说明需要什么。',
       dismissFailure: '忽略',
+      failureFallback: '本次执行未成功完成，可重试或继续执行。',
       noDevices: '还没有已绑定的设备，可先在「我的设备」安装桌面端',
       streamingDisabled: '任务执行中不能切换执行位置',
     },

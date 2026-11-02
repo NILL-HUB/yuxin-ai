@@ -1679,6 +1679,8 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
     }
     // 仅当本轮仍是当前展示的轮次时才收尾 UI（被放弃展示的旧轮次不得复位新轮次的状态）
     const isActiveRound = activeStreamRequestId.value === requestId
+    // finally 会清空 activeRunId，先留下本轮 run_id 供终态兜底查询
+    const runIdForFinalCheck = activeRunId
     if (isActiveRound) {
       activeStreamRequestId.value = 0
       activeStreamConversationId.value = ''
@@ -1688,6 +1690,29 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
       stopAutoScrollTicker()
       const requestDurationMs = Math.max(Date.now() - requestStartAt, 0)
       normalizeMessageMetrics(messages.value[0] as MessageMetrics, requestDurationMs)
+      // 兜底：流结束但没有 error 帧（worker 崩溃/重启等）时按 run 终态提示，
+      // 避免用户只看到「什么都没发生」；用户主动停止不提示。
+      if (
+        runIdForFinalCheck &&
+        !abortController.signal.aborted &&
+        !runFailureHint.value
+      ) {
+        void (async () => {
+          try {
+            await new Promise((resolve) => window.setTimeout(resolve, 800))
+            const status = (await getChatRunStatus(runIdForFinalCheck)).data
+            if (status?.status === 'failed') {
+              runFailureHint.value =
+                String(status.error || '') || t('home.execution.failureFallback')
+              runResumeToken.value =
+                (status.resume_token as Record<string, string> | undefined) || null
+              runFailureRunId.value = runIdForFinalCheck
+            }
+          } catch {
+            // 状态查询失败：不制造新的错误提示
+          }
+        })()
+      }
     }
     // 「允许读取 → 重发上一问」这一轮流结束后，收起已允许态提示卡片；
     // 若本轮又命中了新的机密记忆，卡片已是新的 pending 态，保持不变。

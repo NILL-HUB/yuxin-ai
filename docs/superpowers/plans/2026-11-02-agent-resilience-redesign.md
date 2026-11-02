@@ -135,6 +135,8 @@ kind ∈ transient | rate_limit | overloaded | timeout | auth | invalid | contex
 「继续执行」（会话上下文续跑）、多智能体继承软时间预算。
 **P2（已实现）**：reactive compaction（超窗压缩后重试一次）、resume_token + 图状态续跑
 （带 `next` 闸门；节点内异常回退上下文继续）、`invoke_from` 默认值修复。
+**补充优化（本轮）**：MCP 只读注解纳入幂等重试、MCP 发现 60s 冷却与简洁日志、
+os_terminal 轮询豁免循环守卫、流结束无 error 帧时按 run 终态兜底提示。
 **仍未做**：跨进程故障注入演练（需要故障注入环境）、工具级断点续跑。
 
 ## 5. 验收标准（模拟用户实测）

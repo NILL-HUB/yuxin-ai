@@ -58,6 +58,7 @@ export default  {
       resumePrompt: 'Continue the unfinished task: {query}\nDo not repeat completed steps; if something is missing, say what you need.',
       resumePromptFallback: 'Continue the unfinished task. Do not repeat completed steps; if something is missing, say what you need.',
       dismissFailure: 'Dismiss',
+      failureFallback: 'This run did not finish. You can retry or continue.',
       noDevices: 'No device yet. Install the desktop client from My Devices first.',
       streamingDisabled: 'Cannot switch execution location while a task is running',
     },

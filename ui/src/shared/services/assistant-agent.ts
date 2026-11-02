@@ -157,6 +157,12 @@ export type ChatRunStatus = {
   message_id: string
   error: string
   answer_preview: string
+  /** 失败分类（transient/timeout/...）：用于提示与排查 */
+  failure_kind?: string
+  /** 失败是否可重试（后端分类结果） */
+  retryable?: boolean
+  /** 真断点续跑令牌（仅存在 pending checkpoint 时下发） */
+  resume_token?: { thread_id?: string; agent?: string }
   created_at: string
   updated_at: string
   started_at: string
