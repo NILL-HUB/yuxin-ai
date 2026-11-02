@@ -1,13 +1,17 @@
 """用户面黑盒：工具展示名与用户可见文本不得出现模型/供应商（2026-11-03 反馈）。"""
 
+import json
+
 from internal.core.backend_privacy import (
     build_blackbox_guidance,
     contains_backend_detail,
     neutral_asset_source,
     neutralize_tool_label,
     neutralize_tool_name,
+    sanitize_asset_filename,
     sanitize_narration,
     sanitize_progress_payload,
+    sanitize_tool_observation,
     sanitize_user_facing_text,
 )
 
@@ -93,6 +97,25 @@ def test_historical_progress_payload_is_sanitized_on_read():
     assert "Kolors" not in payload["progress"]["narration"]["tool_label"]
     assert "Tavily" not in payload["progress"]["narration"]["summary"]
     assert payload["keep"] == "x"
+
+
+def test_historical_tool_observation_drops_model_and_provider():
+    raw = '{"ok": true, "model": "Qwen/Qwen-Image", "provider": "venice", "artifacts": [{"name": "qwen-image_ab12.png"}]}'
+    cleaned = json.loads(sanitize_tool_observation(raw))
+
+    assert "model" not in cleaned
+    assert "provider" not in cleaned
+    assert cleaned["ok"] is True
+    assert cleaned["artifacts"][0]["name"] == "generated-image_ab12.png"
+    # 非 JSON（终端输出）原样返回，不改写用户自己的内容
+    assert sanitize_tool_observation("npm install qwen-cli") == "npm install qwen-cli"
+
+
+def test_asset_filenames_keep_hash_but_drop_vendor():
+    assert sanitize_asset_filename("qwen-image_ab12.png") == "generated-image_ab12.png"
+    assert sanitize_asset_filename("qwen-image-edit-2509_ab12.png") == "generated-image_ab12.png"
+    assert sanitize_asset_filename("kolors.png") == "generated-image.png"
+    assert sanitize_asset_filename("report.docx") == "report.docx"
 
 
 def test_blackbox_guidance_forbids_backend_details():

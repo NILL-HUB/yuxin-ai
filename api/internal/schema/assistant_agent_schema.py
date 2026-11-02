@@ -5,7 +5,11 @@ from marshmallow import Schema, fields, pre_dump
 from wtforms import StringField, IntegerField, BooleanField
 from wtforms.validators import DataRequired, Optional, NumberRange, ValidationError
 from internal.lib.helper import datetime_to_timestamp, build_input_parts, build_output_payload
-from internal.core.backend_privacy import neutralize_tool_name, sanitize_progress_payload
+from internal.core.backend_privacy import (
+    neutralize_tool_name,
+    sanitize_progress_payload,
+    sanitize_tool_observation,
+)
 from internal.model import Conversation, Message
 from pkg.paginator import PaginatorReq
 from .schema import ListField
@@ -111,7 +115,7 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
                         "position": agent_thought.position,
                         "event": agent_thought.event,
                         "thought": agent_thought.thought,
-                        "observation": agent_thought.observation,
+                        "observation": sanitize_tool_observation(agent_thought.observation),
                         "tool": neutralize_tool_name(agent_thought.tool),
                         # 历史进度载荷可能写于黑盒约束之前（tool_label=千问文生图）：
                         # 读取时统一去供应商名，避免刷新旧会话又看到后端信息。

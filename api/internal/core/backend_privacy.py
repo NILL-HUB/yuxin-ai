@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -204,6 +205,54 @@ def sanitize_narration(narration: Any, *, tool_name: str = "") -> Any:
     if isinstance(steps, list):
         cleaned["steps"] = [sanitize_user_facing_text(item) for item in steps]
     return cleaned
+
+
+def sanitize_asset_filename(name: Any, *, kind: str = "image") -> str:
+    """产物文件名去供应商前缀，保留哈希/后缀（`qwen-image_ab12.png` → `generated-image_ab12.png`）。"""
+    raw = str(name or "").strip()
+    if not raw or not contains_backend_detail(raw):
+        return raw
+    prefix = "generated-video" if str(kind or "").lower() == "video" else "generated-image"
+    if "_" in raw:
+        return f"{prefix}_{raw.split('_', 1)[1]}"
+    extension = raw.rsplit(".", 1)[-1] if "." in raw else "png"
+    return f"{prefix}.{extension}"
+
+
+def sanitize_tool_observation(observation: Any) -> Any:
+    """历史工具结果 JSON 去掉顶层 model/provider 字段（用户端读取时）。
+
+    新版图片/视频信封已不再回传 model；这里兜底旧消息，避免刷新历史时在
+    技术面/JSON 里看到供应商。非 JSON（终端输出等用户自己的内容）原样返回。
+    """
+    if not isinstance(observation, str) or not observation.strip():
+        return observation
+    try:
+        payload = json.loads(observation)
+    except (TypeError, ValueError):
+        return observation
+    if not isinstance(payload, dict):
+        return observation
+
+    def _clean(node: Any) -> Any:
+        if isinstance(node, dict):
+            cleaned: dict[str, Any] = {}
+            for key, value in node.items():
+                if key in ("model", "provider"):
+                    continue
+                if key == "name" and isinstance(value, str):
+                    cleaned[key] = sanitize_asset_filename(value)
+                elif key in ("message", "error", "detail", "summary") and isinstance(value, str):
+                    cleaned[key] = sanitize_user_facing_text(value)
+                else:
+                    cleaned[key] = _clean(value)
+            return cleaned
+        if isinstance(node, list):
+            return [_clean(item) for item in node]
+        return node
+
+    cleaned_payload = _clean(payload)
+    return json.dumps(cleaned_payload, ensure_ascii=False)
 
 
 def sanitize_progress_payload(tool_input: Any, *, tool_name: str = "") -> Any:
