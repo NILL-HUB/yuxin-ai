@@ -328,6 +328,67 @@ class FunctionCallAgent(BaseAgent):
             kept = [rest[-1]]
         return head + kept, True
 
+    async def _stream_llm_with_context_recovery(
+        self,
+        llm: Any,
+        messages: list[Any],
+        *,
+        state: AgentState,
+    ):
+        """模型上下文超窗时压缩一次并重试；其它异常原样抛出。
+
+        参照 ZCode 的 reactive compaction：超窗不是任务失败，压缩后继续。
+        只重试一次，避免在无法压缩时陷入循环。
+        """
+        try:
+            async for chunk in llm.astream(messages):
+                yield chunk
+            return
+        except Exception as exc:
+            failure = classify_exception(exc)
+            if failure.kind != "context_exceeded":
+                raise
+            compacted = self._compact_messages_for_context_recovery(messages, llm)
+            if compacted is None:
+                raise
+            logger.warning(
+                "模型上下文超窗，压缩后重试一次: before=%s after=%s",
+                len(messages),
+                len(compacted),
+            )
+            self.agent_queue_manager.publish(
+                state["task_id"],
+                build_thought_progress_thought(
+                    task_id=state["task_id"],
+                    event_id=uuid.uuid5(
+                        uuid.NAMESPACE_URL, f"context-compact:{state['task_id']}"
+                    ),
+                    status=ProgressStatus.RUNNING,
+                    text="上下文过长，正在压缩历史后继续",
+                    source="context_compaction",
+                ),
+            )
+            async for chunk in llm.astream(compacted):
+                yield chunk
+
+    def _compact_messages_for_context_recovery(
+        self, messages: list[Any], llm: Any
+    ) -> list[Any] | None:
+        """压缩工具结果并按半预算裁剪；无法进一步压缩时返回 None。"""
+        if not messages:
+            return None
+        try:
+            from internal.core.context_compression import (
+                compress_langchain_tool_messages,
+            )
+
+            compress_langchain_tool_messages(messages, protect_recent=0)
+        except Exception:
+            logger.debug("上下文超窗压缩工具结果失败（继续裁剪）", exc_info=True)
+        budget = max(self._prompt_token_budget(llm) // 2, 4096)
+        compacted, changed = self._bound_prompt_messages(messages, max_tokens=budget)
+        return compacted if changed else None
+
     @staticmethod
     def _apply_tool_result_policy(messages: list[Any], agent_config: Any) -> list[Any]:
         """工具结果分档：结构压缩 or artifact 化（失败原样放行）。"""
@@ -511,7 +572,7 @@ class FunctionCallAgent(BaseAgent):
             conversation_id=self.agent_config.conversation_id,
             # AgentConfig.invoke_from 是 InvokeFrom 枚举（pydantic 会强制转回枚举），
             # 这里直接取 .value，禁止 str(enum) 写出 "InvokeFrom.XXX" 脏值。
-            invoke_from=self.agent_config.invoke_from.value if self.agent_config.invoke_from else "",
+            invoke_from=getattr(self.agent_config.invoke_from, "value", self.agent_config.invoke_from) or "",
             entrypoint="agent_llm",
         )
         # 模型重试可见化：网关退避前回调这里，推一行「连接波动，正在自动重试」。
@@ -543,7 +604,12 @@ class FunctionCallAgent(BaseAgent):
 
         retry_token = set_retry_notifier(_publish_retry)
         try:
-            async for chunk in iterate_cancelable(llm.astream(llm_messages), cancel_token):
+            async for chunk in iterate_cancelable(
+                self._stream_llm_with_context_recovery(
+                    llm, llm_messages, state=state
+                ),
+                cancel_token,
+            ):
                 if chunk is None:  # 跳过无效 chunk
                     continue
                 if retry_state["count"] and not retry_state["closed"]:

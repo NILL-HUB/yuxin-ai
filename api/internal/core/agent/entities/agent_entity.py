@@ -91,7 +91,7 @@ class AgentConfig(BaseModel):
     """智能体配置信息，涵盖：LLM大语言模型、预设prompt、关联插件、知识库、工作流、是否开启长期记忆等内容，后期可以随时扩展"""
     # 代表用户的唯一标识及调用来源，默认来源是WEB_APP
     user_id: UUID
-    invoke_from: InvokeFrom = InvokeFrom.WEB_APP.value
+    invoke_from: InvokeFrom = InvokeFrom.WEB_APP
 
     # 最大迭代次数（admin runtime_limits.agent_max_iterations 可调，受
     # agent_max_iterations_limit 钳制；Agent 构造时应传 resolve_agent_max_iterations()）
