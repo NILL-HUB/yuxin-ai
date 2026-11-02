@@ -113,10 +113,12 @@ kind ∈ transient | rate_limit | overloaded | timeout | auth | invalid | contex
   与普通提交共享停止/计费/落库语义，不维护第二条流式管线。
   **实测约束**：继续提示必须携带原始任务（`继续上次未完成的任务：<原始 query>`）；
   裸「继续」会被指挥官判为需澄清（实测返回「没有上文」）。
-- **P2（未实现）**：`resume_token` = `checkpoint_thread_id` + 最后失败工具 id，
-  用 LangGraph checkpoint 从图中间态恢复（现有 `BaseAgent.resume_agent` 已实现但**未接线**，
-  属于断链，需在 P2 单独接路由与预授权）。
-- 工具执行登记表（`tool_execution_registry`）已有 running/done，可作为 P2 的断点依据。
+- **P2（已实现，带闸门）**：`resume_token` = `thread_id + agent`；仅当 checkpoint
+  同时满足「pending_writes 非空 + next 非空」（真正的 super-step 边界崩溃）才宣传可续跑，
+  路由 `POST /assistant-agent/chat/runs/<id>/resume` → `chat(resume=True)` →
+  `agent.resume()`（不注入新输入）。**实测限制**：节点内部异常只留下 pending_writes，
+  `next` 为空，`ainvoke(None)` 不会重跑该节点——这类失败走「会话上下文继续」，
+  不做假续跑。工具执行登记表可作为后续「工具级断点」依据。
 
 ## 4. 实施分期
 
@@ -131,8 +133,9 @@ kind ∈ transient | rate_limit | overloaded | timeout | auth | invalid | contex
 
 **P1（已实现）**：`model_retry` 可见事件（`retry_notifier` → 进度行）、失败/超时提示条 +
 「继续执行」（会话上下文续跑）、多智能体继承软时间预算。
-**P2（未实现，愿景）**：resume_token + LangGraph checkpoint 图状态续跑（`resume_agent`
-未接线）、上下文超窗的 reactive compaction、跨进程故障注入演练。
+**P2（已实现）**：reactive compaction（超窗压缩后重试一次）、resume_token + 图状态续跑
+（带 `next` 闸门；节点内异常回退上下文继续）、`invoke_from` 默认值修复。
+**仍未做**：跨进程故障注入演练（需要故障注入环境）、工具级断点续跑。
 
 ## 5. 验收标准（模拟用户实测）
 

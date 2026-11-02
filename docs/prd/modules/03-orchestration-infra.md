@@ -279,7 +279,8 @@ Agent 的失败处理此前是「任何异常 → 本轮失败 + 通用文案」
 | 工具调用 | `FunctionCallAgent._invoke_tool_with_retry` | 仅「瞬时错误 + 幂等调用」自动重试（默认 2 次）；非幂等调用把结构化错误回灌模型，由模型决定重试/换方案 |
 | 循环控制 | `FunctionCallAgent._evaluate_action_guard` | 同一动作签名重复（非幂等 3 次 / 幂等 6 次）不再执行并回灌「无新进展」；工具可用 `agent_directive.stop_tool` 做作用域停止，不结束任务 |
 | 失败展示 | `failure_utils.build_failure_observation` | 按失败类别给出可操作文案（网络波动/限流/鉴权/上下文超长/能力缺失），不再全部显示「请稍后重试」；失败/超时事件附带 `error_code / failure_kind / retryable`，前端据此显示提示条 |
-| 继续执行 | `RunFailureBanner.vue` + 既有提交管线 | 失败/超时后提示条给出「继续执行」：以当前会话上下文继续未完成的任务（历史中已有步骤与工具结果），与普通提交共享停止/计费/落库语义；用户主动停止不提示。提示词必须携带**原始任务**（裸「继续」会被指挥官判为需澄清），前端用上一条用户消息拼接 |
+| 上下文超窗 | `FunctionCallAgent._stream_llm_with_context_recovery` | 模型报 context_length_exceeded 时压缩工具结果 + 按半预算裁剪后**重试一次**；无法再压缩才交回上层，不把超窗直接判成任务失败 |
+| 继续执行 | `RunFailureBanner.vue` + `POST /assistant-agent/chat/runs/<id>/resume` | 失败/超时后提示条给出「继续执行」：有真断点（`pending_writes` 非空**且 `next` 非空**）时走 LangGraph `agent.resume()`，不重放已完成步骤；否则退回「以会话上下文继续」，提示词携带**原始任务**（裸「继续」会被指挥官判为需澄清）。用户主动停止不提示 |
 
 `hard_stop` 的语义已收窄：只用于「依赖能力不可用」（桌面端离线、云端未配置浏览器）与绝对安全上限；
 验证码、瞬时失败、重复动作均不得用 hard_stop 结束整个任务。
