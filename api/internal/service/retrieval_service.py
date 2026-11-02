@@ -644,6 +644,13 @@ class RetrievalService(BaseService):
                 if owned is None:
                     return "未找到你名下的该知识库"
                 effective_kb_ids = [candidate]
+            # 非法 partition_id 不能静默忽略——那会退化成「不过滤」并召回全库；
+            # 明确告知模型参数错误，让它改用正确的分区 ID 或 knowledge_base_id。
+            if partition_id:
+                try:
+                    UUID(str(partition_id))
+                except (TypeError, ValueError):
+                    return "分区 ID 不合法"
             retrieval_filter = self._build_retrieval_filter(
                 partition_id=partition_id,
                 media_types=media_types,

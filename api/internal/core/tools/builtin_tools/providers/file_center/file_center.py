@@ -13,11 +13,14 @@ from pydantic import BaseModel, Field
 class FileCenterInput(BaseModel):
     """文件中心操作输入。"""
 
-    op: Literal["list", "mkdir", "move", "rename", "delete", "read", "save_artifact"] = Field(
+    op: Literal[
+        "list", "mkdir", "move", "rename", "delete", "read", "save_artifact", "recent"
+    ] = Field(
         ...,
         description=(
             "list=列目录；mkdir=建目录；move=移动；rename=重命名；"
-            "delete=删除（进入回收站，可恢复）；read=读取文本文件；save_artifact=保存文本产物"
+            "delete=删除（进入回收站，可恢复）；read=读取文本文件；save_artifact=保存文本产物；"
+            "recent=列出最近生成的产物（用户说「刚才那张图/上一个文件」时先用它找到产物）"
         ),
     )
     parent_id: str = Field(
@@ -36,7 +39,7 @@ class FileCenterTool(BaseTool):
     name: str = "file_center"
     description: str = (
         "在用户的文件中心（虚拟目录树）上操作：列目录 / 建目录 / 移动 / 重命名 / "
-        "删除 / 读取 / 保存文本产物。删除会进入用户回收站可恢复。"
+        "删除 / 读取 / 保存文本产物 / 查看最近产物。删除会进入用户回收站可恢复。"
         "所有操作只作用于当前账号自己的文件中心。"
     )
     args_schema: type[BaseModel] = FileCenterInput
@@ -113,6 +116,28 @@ class FileCenterTool(BaseTool):
                     parent_id=kwargs.get("parent_id") or None,
                 )
                 return json.dumps(result, ensure_ascii=False, default=str)
+            if op == "recent":
+                # 最近生成产物（图片/视频/导出文档）：给模型可引用的 URL，
+                # 用户说「刚才那张图改一下」时直接编辑，不必重新生成。
+                limit = min(max(int(kwargs.get("limit") or 10), 1), 20)
+                result = service.list_all_files(
+                    account_id=account_id, page=1, page_size=limit * 3
+                )
+                items = [
+                    {
+                        "entry_id": item.get("entry_id"),
+                        "upload_file_id": item.get("upload_file_id"),
+                        "name": item.get("name"),
+                        "url": item.get("url"),
+                        "source": item.get("source"),
+                        "created_at": item.get("created_at"),
+                    }
+                    for item in (result.get("items") or [])
+                    if item.get("source") == "artifact"
+                ][:limit]
+                return json.dumps(
+                    {"ok": True, "items": items}, ensure_ascii=False, default=str
+                )
             return json.dumps({"ok": False, "error": f"未知操作: {op}"}, ensure_ascii=False)
         except Exception as exc:  # noqa: BLE001 - 工具层统一转结构化错误
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)

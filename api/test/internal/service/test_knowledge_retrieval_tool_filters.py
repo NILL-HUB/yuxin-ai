@@ -173,6 +173,16 @@ class TestRetrievalToolFilters:
         assert "知识库 ID 不合法" in result
         assert "kb_ids" not in captured
 
+    def test_tool_rejects_invalid_partition_id_instead_of_searching_all(self):
+        captured = {}
+        svc = _service(captured)
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+
+        result = tool.invoke({"query": "q", "partition_id": "测试知识库-1103"})
+
+        assert "分区 ID 不合法" in result
+        assert "retrieval_filter" not in captured
+
     def test_tool_passes_retrieval_config_unchanged(self):
         captured = {}
         svc = _service(captured)
