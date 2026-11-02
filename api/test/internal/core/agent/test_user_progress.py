@@ -604,3 +604,8 @@ def test_extract_memory_items_skips_digest_placeholder():
 
     items = extract_memory_items("用户偏好简洁回答；近期活动按时间记录在日记中")
     assert items == ["用户偏好简洁回答"]
+
+    items = extract_memory_items(
+        "用户偏好简洁回答\n> 机密记忆（身份证/手机号/银行卡/密码）不进入摘要，需在对话中确认后读取。"
+    )
+    assert items == ["用户偏好简洁回答"]

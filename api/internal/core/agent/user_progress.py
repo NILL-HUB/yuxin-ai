@@ -577,6 +577,9 @@ def extract_memory_items(memory_text: Any, *, limit: int = 2, item_limit: int = 
         # 实测它被当成「我记得...」展示给全新账号，必须过滤。
         if "近期活动按时间记录" in line or "需要回顾时直接问" in line:
             continue
+        # Digest 末尾的机密记忆提示同样是系统说明，不是用户记忆。
+        if line.startswith(">") and ("机密记忆" in line or "不进入摘要" in line):
+            continue
         preview = redacted_preview(line, item_limit).strip()
         if not preview or preview in items:
             continue

@@ -69,7 +69,8 @@ class CreateGoalTool(BaseTool):
 
 class ListGoalsInput(BaseModel):
     status: Optional[str] = Field(
-        default=None, description="过滤状态：active/paused/completed/archived"
+        default="active",
+        description="过滤状态：active/paused/completed/archived；默认只看 active",
     )
 
 
