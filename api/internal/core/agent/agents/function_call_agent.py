@@ -1461,6 +1461,9 @@ class FunctionCallAgent(BaseAgent):
                 )
             else:
                 tool_result = outcome.get("value")
+                # 结构化失败（{"ok": false, ...}）同样按失败渲染，避免「已完成但无结果」
+                if classify_tool_payload(tool_result, tool_name=tool_name) is not None:
+                    tool_failed = True
             serialized = (
                 tool_result
                 if isinstance(tool_result, str)
@@ -2354,6 +2357,16 @@ class FunctionCallAgent(BaseAgent):
                     reset_tool_output_emitter(emitter_token)
                     reset_background_task_registrar(registrar_token)
                     reset_execution_target(target_token)
+
+                # 结构化失败（工具返回 {"ok": false, "error": ...} 而非抛异常）：
+                # 卡片必须显示失败。历史缺陷：设备未选择/参数校验失败都被渲染成
+                # 「已完成」，用户看到成功卡却没有任何结果（2026-11-03 走查）。
+                if not tool_failed:
+                    failure_info = classify_tool_payload(
+                        tool_result, tool_name=tool_call["name"]
+                    )
+                    if failure_info is not None:
+                        tool_failed = True
 
                 # 工具执行成功：登记 done + 结果。崩溃恢复时重放此结果（不重复执行）。
                 if self._tool_registry_thread_id():
