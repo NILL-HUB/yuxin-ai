@@ -737,7 +737,7 @@ def register_routes(quart_app):
                 except NotFoundException:
                     # 会话已不存在/已吊销：登出保持幂等
                     pass
-        return _ok_msg("退出登陆成功")
+        return _ok_msg("退出登录成功")
 
     @quart_app.post("/auth/send-reset-code")
     async def async_send_reset_code() -> Response:
