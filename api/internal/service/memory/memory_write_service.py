@@ -162,6 +162,32 @@ class MemoryWriteService:
     # 核心写入编排（A4 / A5 共用）
     # =========================================================
 
+    @staticmethod
+    def _redact_event(event: MemoryEvent) -> MemoryEvent:
+        """写入前脱敏：邮箱/密码/手机号/API Key 不得进入记忆与日记。
+
+        界面气泡已脱敏，但记忆/标题是持久化路径；这里作为单一入口兜底，
+        覆盖 content、metadata 与 context_messages。
+        """
+        try:
+            from internal.security.text_redaction import (
+                redact_payload,
+                redact_sensitive_text,
+            )
+
+            return event.model_copy(
+                update={
+                    "content": redact_sensitive_text(event.content),
+                    "metadata": redact_payload(dict(event.metadata or {})),
+                    "context_messages": [
+                        redact_sensitive_text(item)
+                        for item in (event.context_messages or [])
+                    ],
+                }
+            )
+        except Exception:
+            return event
+
     def write_from_event(
         self,
         event: MemoryEvent,
@@ -189,6 +215,9 @@ class MemoryWriteService:
         if not settings.memory_engine_enabled:
             logger.warning("记忆引擎已禁用，跳过写入")
             return None
+
+        # 持久化前脱敏（邮箱/密码/手机号/API Key）：记忆与日记绝不能落原文
+        event = self._redact_event(event)
 
         try:
             # ===== 零成本预筛：寒暄/极短轮次直接不写（省掉后面 4 次 LLM 评分） =====

@@ -227,10 +227,12 @@ class PolicyRouter:
             ``["knowledge"]``，保证任何意图都有可检索的视图集。
         """
         mapping: dict[ConversationIntent, list[str]] = {
-            # FACTUAL 补 profile/episodes：事实型提问常**关于用户自己**
-            # （"我的车牌尾号是多少""我喜欢什么样的回答风格"），只查 knowledge
-            # 视图会漏掉画像与情景记忆（2026-10-12 实测：深检 0 条，仅靠摘要兜底）。
-            ConversationIntent.FACTUAL: ["profile", "episodes", "knowledge"],
+            # FACTUAL 只查 profile + knowledge：事实型提问常关于用户自己
+            # （"我的车牌尾号""我喜欢什么回答风格"），profile 足够；
+            # **不查 episodes** —— 事件记忆是「某天做过什么」，一次性/测试任务
+            # 也会落成 Episode，注入普通问答会出现「我记得你在做抄经视频」这类
+            # 与当前问题无关的断言（2026-11-02 用户实测反馈）。
+            ConversationIntent.FACTUAL: ["profile", "knowledge"],
             # 时间类提问（"今天/上周做了什么"）先看**日记**（按时间记录的活动流水），
             # 再看长期事件记忆（高价值 Episode）。
             ConversationIntent.TEMPORAL: ["diary", "episodes"],

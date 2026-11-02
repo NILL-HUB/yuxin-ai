@@ -332,8 +332,11 @@ class ConversationService(BaseService):
         # 3.构建链应用
         chain = prompt | structured_llm
 
-        # 4.提取并整理query，截取长度过长的部分
-        query = cls._normalize_conversation_name_query(query)
+        # 4.提取并整理query，截取长度过长的部分；并脱敏邮箱/密码等敏感信息，
+        #    避免会话标题成为 PII 泄漏点（侧边栏标题对全站可见）。
+        from internal.security.text_redaction import redact_sensitive_text
+
+        query = redact_sensitive_text(cls._normalize_conversation_name_query(query))
 
         # 5.调用链并获取会话信息，同时捕获 token 用量用于计费
         invoke_input = {"query": query}
@@ -361,6 +364,7 @@ class ConversationService(BaseService):
                 name = conversation_info.subject
         except Exception as e:
             logging.exception(f"提取会话名称出错, conversation_info: {conversation_info}, 错误信息: {str(e)}")
+        name = redact_sensitive_text(str(name or "")).strip() or "新的会话"
         if len(name) > 120:
             name = name[:120] + "..."
 

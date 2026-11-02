@@ -1359,6 +1359,35 @@ class LedgerWriter:
         if not content or owner_key is None:
             return None
 
+        # 去重：同一主体、同类型、同内容的活跃记忆只保留一条。
+        # 实测缺陷：主动提醒反馈会把同一条「用户认为 X 类提醒有用」写 6 次，
+        # 画像与摘要重复注入，用户会看到重复的「我记得…」。
+        normalized_content = " ".join(str(content).split()).strip()
+        if not normalized_content:
+            return None
+        try:
+            from sqlalchemy import text as _sql_text
+
+            where_fragment, bind_params = owner_key.pg_sql_predicate("user_memory")
+            existing_id = self.db.session.execute(
+                _sql_text(
+                    "SELECT id FROM user_memory "
+                    f"WHERE {where_fragment} AND memory_type = :memory_type "
+                    "AND status = 'active' "
+                    "AND regexp_replace(content, '\s+', ' ', 'g') = :content LIMIT 1"
+                ),
+                {
+                    **bind_params,
+                    "memory_type": memory_type,
+                    "content": normalized_content,
+                },
+            ).scalar()
+            if existing_id is not None:
+                logger.info("agent_curated 记忆已存在，跳过重复写入: %s", existing_id)
+                return str(existing_id)
+        except Exception:
+            logger.warning("agent_curated 去重查询失败，继续写入", exc_info=True)
+
         now = datetime.now(UTC)
         memory_id = uuid4()
         props = owner_key.neo4j_props()
