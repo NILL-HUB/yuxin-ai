@@ -23,6 +23,7 @@ def _service(captured):
     ):
         captured["retrieval_config"] = retrieval_config or {}
         captured["retrieval_filter"] = retrieval_filter
+        captured["kb_ids"] = list(knowledge_base_ids)
         return []
 
     svc.layered_search = _fake_layered_search
@@ -35,7 +36,7 @@ class TestRetrievalToolFilters:
         tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
 
         props = tool.args_schema.model_json_schema()["properties"]
-        for field in ("query", "partition_id", "media_types", "tags", "score_threshold"):
+        for field in ("query", "knowledge_base_id", "partition_id", "media_types", "tags", "score_threshold"):
             assert field in props, f"工具入参缺少 {field}"
 
     def test_tool_builds_retrieval_filter_from_args(self):
@@ -121,6 +122,56 @@ class TestRetrievalToolFilters:
         assert spec is not None, "带标签名的检索必须带上过滤条件，不能整体丢弃"
         assert spec.tag_ids == [], "解析不到的标签必须保留为空列表以触发 fail closed"
         assert "没有" in result
+
+    def test_tool_can_scope_to_dynamic_knowledge_base_owned_by_account(self):
+        """对话内新建的知识库不在绑定列表里：允许按 ID 限定，但必须校验归属。"""
+        captured = {}
+        svc = _service(captured)
+        owned_kb_id = uuid4()
+        bound_kb_id = uuid4()
+
+        class _Query:
+            def filter(self, *_args, **_kwargs):
+                return self
+
+            def first(self):
+                return (owned_kb_id,)
+
+        svc.db = SimpleNamespace(session=SimpleNamespace(query=lambda *_a, **_kw: _Query()))
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [bound_kb_id], uuid4())
+
+        tool.invoke({"query": "q", "knowledge_base_id": str(owned_kb_id)})
+
+        assert captured["kb_ids"] == [owned_kb_id]
+
+    def test_tool_rejects_knowledge_base_not_owned_by_account(self):
+        captured = {}
+        svc = _service(captured)
+
+        class _Query:
+            def filter(self, *_args, **_kwargs):
+                return self
+
+            def first(self):
+                return None
+
+        svc.db = SimpleNamespace(session=SimpleNamespace(query=lambda *_a, **_kw: _Query()))
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+
+        result = tool.invoke({"query": "q", "knowledge_base_id": str(uuid4())})
+
+        assert "未找到你名下的该知识库" in result
+        assert "kb_ids" not in captured
+
+    def test_tool_rejects_invalid_knowledge_base_id(self):
+        captured = {}
+        svc = _service(captured)
+        tool = svc.create_knowledge_retrieval_tool(_AppStub(), [uuid4()], uuid4())
+
+        result = tool.invoke({"query": "q", "knowledge_base_id": "测试知识库-1103"})
+
+        assert "知识库 ID 不合法" in result
+        assert "kb_ids" not in captured
 
     def test_tool_passes_retrieval_config_unchanged(self):
         captured = {}

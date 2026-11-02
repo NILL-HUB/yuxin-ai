@@ -21,6 +21,8 @@ from .visual_embedding_service import VisualEmbeddingService
 from internal.core.agent.entities.tool_policy_entity import KNOWLEDGE_RETRIEVAL_TOOL_NAME
 from internal.lib.runtime_context import app_session_scope
 
+logger = logging.getLogger(__name__)
+
 
 # 分层检索的作用域优先级顺序：用户个人 → 项目 → 租户 → 系统
 # 对应架构文档 11.4 的分层检索要求
@@ -590,6 +592,10 @@ class RetrievalService(BaseService):
         class KnowledgeRetrievalInput(BaseModel):
             """知识库检索工具接入结构"""
             query: str = Field(description="知识库搜索query语句,类型为字符串")
+            knowledge_base_id: str | None = Field(
+                default=None,
+                description="可选，限定在某个知识库内检索（传知识库 ID，不是分区 ID）；不传则检索当前已绑定的全部知识库",
+            )
             partition_id: str | None = Field(
                 default=None,
                 description="可选，限定在某分区内检索，传分区 ID",
@@ -610,12 +616,34 @@ class RetrievalService(BaseService):
         @tool(KNOWLEDGE_RETRIEVAL_TOOL_NAME, args_schema=KnowledgeRetrievalInput)
         def knowledge_retrieval(
             query: str,
+            knowledge_base_id: str | None = None,
             partition_id: str | None = None,
             media_types: list[str] | None = None,
             tags: list[str] | None = None,
             score_threshold: float | None = None,
         ) -> str:
             """如果需要搜索用户知识库中的相关内容,当你觉得用户的提问超过你的知识范围时,可以尝试调用工具,输入为检索query语句,返回数据为检索内容字符串"""
+            # 动态创建的知识库（如对话内 create_knowledge_base 新建）不在工具构造时
+            # 绑定的 knowledge_base_ids 里：允许按 ID 显式限定，但必须先校验归属，
+            # 否则等于把任意账号的知识库暴露给当前会话。
+            effective_kb_ids = list(knowledge_base_ids)
+            if knowledge_base_id:
+                try:
+                    candidate = UUID(str(knowledge_base_id))
+                except (TypeError, ValueError):
+                    return "知识库 ID 不合法"
+                owned = (
+                    self.db.session.query(KnowledgeBase.id)
+                    .filter(
+                        KnowledgeBase.id == candidate,
+                        KnowledgeBase.owner_account_id == account_id,
+                        KnowledgeBase.enabled.is_(True),
+                    )
+                    .first()
+                )
+                if owned is None:
+                    return "未找到你名下的该知识库"
+                effective_kb_ids = [candidate]
             retrieval_filter = self._build_retrieval_filter(
                 partition_id=partition_id,
                 media_types=media_types,
@@ -629,7 +657,7 @@ class RetrievalService(BaseService):
                 search_results = self.layered_search(
                     account_id=account_id,
                     query=query,
-                    knowledge_base_ids=knowledge_base_ids,
+                    knowledge_base_ids=effective_kb_ids,
                     retrieval_config={
                         "retrieval_strategy": retrieval_strategy,
                         "k": k,
