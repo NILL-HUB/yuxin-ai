@@ -38,6 +38,7 @@ from internal.core.agent.failure_policy import (
     classify_exception,
     classify_tool_payload,
     is_idempotent_tool_call,
+    is_polling_tool_call,
     sleep_before_retry,
 )
 from internal.core.agent.retry_notifier import (
@@ -3241,6 +3242,8 @@ class FunctionCallAgent(BaseAgent):
         blocked_reason = str(blocked_tools.get(tool_name) or "")
         if blocked_reason:
             return "tool_blocked", repeat_count, blocked_reason
+        if is_polling_tool_call(tool_name, args):
+            return "", repeat_count, ""
         limit = (
             MAX_REPEATED_IDEMPOTENT_ACTIONS
             if is_idempotent_tool_call(tool_name, args)
@@ -3267,7 +3270,7 @@ class FunctionCallAgent(BaseAgent):
         """
         name = str(tool_call.get("name") or "")
         args = tool_call.get("args") or {}
-        idempotent = is_idempotent_tool_call(name, args)
+        idempotent = FunctionCallAgent._is_idempotent_tool(tool, name, args)
         attempts = 0
 
         def _cancelled() -> bool:
@@ -3326,6 +3329,23 @@ class FunctionCallAgent(BaseAgent):
                 )
                 continue
             return result
+
+    @staticmethod
+    def _is_idempotent_tool(tool: Any, name: str, args: Any) -> bool:
+        """幂等判定：内置白名单 + 工具自身元数据（MCP annotations）。"""
+        if is_idempotent_tool_call(name, args):
+            return True
+        metadata = getattr(tool, "metadata", None)
+        if not isinstance(metadata, dict):
+            return False
+        annotations = metadata.get("annotations")
+        if isinstance(annotations, dict):
+            # MCP 规范：destructiveHint 优先于 idempotentHint
+            if annotations.get("destructiveHint") is True:
+                return False
+            if annotations.get("readOnlyHint") is True or annotations.get("idempotentHint") is True:
+                return True
+        return metadata.get("parallel_safe") is True
 
     def _bind_tool_cancel_token(self, tool: Any, state: AgentState) -> None:
         """把当前轮 CancelToken 绑到支持取消的工具（当前为 browser_action）。

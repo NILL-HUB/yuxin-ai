@@ -150,3 +150,48 @@ def test_idempotent_calls_allow_more_repeats_for_polling():
 
     assert outcomes[:MAX_REPEATED_IDEMPOTENT_ACTIONS] == [""] * MAX_REPEATED_IDEMPOTENT_ACTIONS
     assert outcomes[-1] == "repeated_action"
+
+
+def test_polling_calls_are_not_treated_as_runaway_loop():
+    """os_terminal 用 task_id 轮询后台任务可以重复，不能被守卫拦截。"""
+    counts: dict[str, int] = {}
+    blocked: dict[str, str] = {}
+    args = {"task_id": "bg-1"}
+
+    outcomes = [
+        FunctionCallAgent._evaluate_action_guard(
+            counts, blocked, "os_terminal", args
+        )[0]
+        for _ in range(10)
+    ]
+
+    assert outcomes == [""] * 10
+
+    # 普通终端执行（无 task_id）仍然受重复守卫保护
+    command_args = {"command": "ls"}
+    outcomes2 = [
+        FunctionCallAgent._evaluate_action_guard(
+            counts, blocked, "os_terminal", command_args
+        )[0]
+        for _ in range(MAX_REPEATED_ACTIONS + 1)
+    ]
+    assert outcomes2[-1] == "repeated_action"
+
+
+def test_mcp_readonly_annotation_allows_retry():
+    class _ReadOnly:
+        metadata = {"annotations": {"readOnlyHint": True}}
+
+    class _Destructive:
+        metadata = {"annotations": {"destructiveHint": True, "idempotentHint": True}}
+
+    class _Parallel:
+        metadata = {"parallel_safe": True}
+
+    class _Plain:
+        metadata = {"annotations": {"openWorldHint": True}}
+
+    assert FunctionCallAgent._is_idempotent_tool(_ReadOnly(), "mcp_search", {}) is True
+    assert FunctionCallAgent._is_idempotent_tool(_Destructive(), "mcp_delete", {}) is False
+    assert FunctionCallAgent._is_idempotent_tool(_Parallel(), "mcp_list", {}) is True
+    assert FunctionCallAgent._is_idempotent_tool(_Plain(), "mcp_mutate", {}) is False

@@ -441,6 +441,18 @@ _BROWSER_IDEMPOTENT_ACTIONS = frozenset(
 )
 
 
+def is_polling_tool_call(tool_name: str, args: Any) -> bool:
+    """轮询类调用（如 os_terminal 查后台任务）允许重复同一参数。
+
+    循环守卫用于拦截「卡在同一动作」的死循环；但轮询本身就是重复查同一任务，
+    不能被当成死循环。只豁免明确的轮询形态，不豁免普通终端执行。
+    """
+    name = str(tool_name or "").strip()
+    if name == "os_terminal" and isinstance(args, dict):
+        return bool(str(args.get("task_id") or "").strip())
+    return False
+
+
 def is_idempotent_tool_call(tool_name: str, args: Any) -> bool:
     """该次调用能否安全自动重试（不会重复产生副作用）。"""
     name = str(tool_name or "").strip()

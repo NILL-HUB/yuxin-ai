@@ -4,6 +4,7 @@ import json
 import logging
 import hashlib
 import shutil
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from datetime import UTC, datetime
@@ -20,6 +21,11 @@ DEFAULT_MCP_TOOL_TIMEOUT_SECONDS = 30
 SUPPORTED_HTTP_TRANSPORTS = {"http", "sse", "streamable_http", "streamable-http"}
 SUPPORTED_STDIO_TRANSPORTS = {"stdio"}
 SUPPORTED_CLI_TRANSPORTS = {"cli"}
+
+# 自动发现失败后的冷却（秒）：MCP 服务不可达时不要在每一轮对话里重复连、
+# 重复打完整堆栈；管理员手动「测试/刷新」不走该冷却。
+_MCP_DISCOVERY_COOLDOWN_SECONDS = 60
+_REMOTE_DISCOVERY_COOLDOWN: dict[str, float] = {}
 
 
 @dataclass(slots=True)
@@ -384,7 +390,7 @@ class McpToolFactory:
                 continue
 
             try:
-                tool_definitions = self._list_remote_tools(binding)
+                tool_definitions = self._list_remote_tools_cached(binding)
                 allow_tool_names = {
                     _normalize_text(tool_name)
                     for tool_name in (binding.get("tool_names") or [])
@@ -409,7 +415,7 @@ class McpToolFactory:
                     )
                 )
             except Exception as exc:
-                logging.exception("读取 MCP 工具列表失败，已记录为快照状态: %s", exc)
+                self._log_discovery_failure(exc, binding)
                 existing_tool_definitions = existing_snapshot.get("tool_definitions") if isinstance(existing_snapshot, dict) else []
                 has_existing_tools = isinstance(existing_tool_definitions, list) and bool(existing_tool_definitions)
                 retry_count = int(existing_snapshot.get("retry_count") or 0) + 1 if isinstance(existing_snapshot, dict) else 1
@@ -446,9 +452,9 @@ class McpToolFactory:
                 continue
 
             try:
-                tool_definitions = self._list_remote_tools(binding)
+                tool_definitions = self._list_remote_tools_cached(binding)
             except Exception as exc:
-                logging.exception("读取 MCP 工具列表失败，已跳过该绑定: %s", exc)
+                self._log_discovery_failure(exc, binding)
                 continue
 
             allow_tool_names = {
@@ -671,6 +677,34 @@ class McpToolFactory:
             metadata=metadata,
             tags=tags,
         )
+
+    def _list_remote_tools_cached(self, binding: dict[str, Any]) -> list[dict[str, Any]]:
+        """自动发现带冷却：失败后 60s 内直接跳过，避免每轮对话重复连死服务。"""
+        key = self._binding_hash(binding)
+        now = time.monotonic()
+        until = _REMOTE_DISCOVERY_COOLDOWN.get(key)
+        if until and now < until:
+            raise RuntimeError("MCP 服务暂时不可用（冷却中，稍后自动重试）")
+        try:
+            result = self._list_remote_tools(binding)
+        except Exception:
+            _REMOTE_DISCOVERY_COOLDOWN[key] = now + _MCP_DISCOVERY_COOLDOWN_SECONDS
+            raise
+        _REMOTE_DISCOVERY_COOLDOWN.pop(key, None)
+        return result
+
+    @staticmethod
+    def _log_discovery_failure(exc: Exception, binding: dict[str, Any]) -> None:
+        """连接类失败只记一行；其它异常保留堆栈便于排查。"""
+        name = type(exc).__name__
+        if isinstance(exc, (ConnectionError, TimeoutError)) or "ConnectionError" in name:
+            logging.warning(
+                "MCP 服务不可达，跳过本次工具发现并冷却 %ss: url=%s",
+                _MCP_DISCOVERY_COOLDOWN_SECONDS,
+                _normalize_text(binding.get("url") or binding.get("command")) or "unknown",
+            )
+            return
+        logging.warning("读取 MCP 工具列表失败: %s", exc, exc_info=True)
 
     def _list_remote_tools(self, binding: dict[str, Any]) -> list[dict[str, Any]]:
         transport = self._normalize_transport(binding.get("transport"))

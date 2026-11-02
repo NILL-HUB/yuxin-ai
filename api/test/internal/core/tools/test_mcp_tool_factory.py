@@ -352,3 +352,44 @@ def test_mcp_tool_factory_should_build_tools_from_snapshots_without_live_discove
     assert len(tools) == 1
     assert tools[0].name == "mcp__weather_gateway__weather"
     assert tools[0].metadata["binding_name"] == "weather_gateway"
+
+
+def test_mcp_discovery_cools_down_after_connection_failure(monkeypatch):
+    """MCP 服务不可达时不要每轮对话重复连：失败后 60s 内跳过，冷却结束再试。"""
+    import time
+
+    import requests
+
+    from internal.core.tools.mcp_tools.providers import mcp_tool_factory as mod
+
+    mod._REMOTE_DISCOVERY_COOLDOWN.clear()
+    factory = McpToolFactory()
+    binding = {
+        "name": "offline",
+        "server_name": "offline",
+        "transport": "http",
+        "url": "http://host.docker.internal:8790/mcp",
+        "headers": {},
+        "enabled": True,
+        "tool_names": [],
+    }
+    calls = {"n": 0}
+
+    def _fail(_binding):
+        calls["n"] += 1
+        raise requests.exceptions.ConnectionError("Connection refused")
+
+    monkeypatch.setattr(factory, "_list_remote_tools", _fail)
+
+    first = factory.refresh_binding_snapshots([binding])
+    second = factory.refresh_binding_snapshots([binding])
+
+    assert calls["n"] == 1
+    assert first[0]["status"] in {"failed", "stale"}
+    assert second[0]["status"] in {"failed", "stale"}
+
+    # 冷却结束后重新尝试
+    key = factory._binding_hash(binding)
+    mod._REMOTE_DISCOVERY_COOLDOWN[key] = time.monotonic() - 1
+    factory.refresh_binding_snapshots([binding])
+    assert calls["n"] == 2
