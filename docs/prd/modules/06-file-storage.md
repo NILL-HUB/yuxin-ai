@@ -467,6 +467,7 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 **服务与路由**：
 - 服务：`api/internal/service/file_center_service.py`（`list_children` / `list_all_files` / `entry_view` / `mkdir` / `rename` / `move` / `import_upload_file` / `upload_and_import` / `delete_node` / `save_content` / `restore_original`）；
 - 路由：`api/app/http/file_center_routes.py` → `GET /space/files`、`GET /space/files/all`、`POST /space/files/folders`、`PATCH /space/files/<id>`、`DELETE /space/files/<id>`、`POST /space/files/import`、`POST /space/files/upload`、`POST /space/files/<id>/content`（保存编辑）、`POST /space/files/<id>/restore-original`（恢复原始快照）；
+- Agent 侧：`file_center` 工具的 `op=recent` 返回最近生成产物（`entry_id` / `upload_file_id` / `url` / `name` / `created_at`，仅 `source=artifact`）。用户说「刚才那张图 / 上一个文件」时，Agent 先用它取回原产物再编辑/引用，不重新生成（2026-11-03）；
 - **响应一致性**：上传/导入响应与列表同结构（`entry_view` 透出 `url` / `size`）；历史缺陷是直接 dump ORM entry，`url/size` 恒为 null。
 - **归属校验（P0 IDOR 修复）**：`import_upload_file` 先 `_get_owned_upload_file(account_id, upload_file_id)`——不存在或属他人一律 **404**（不区分，避免探测 ID）；读取/编辑/恢复原始版本同样走该入口，禁止把他人 `upload_file` 挂进自己的文件中心拿可读 URL。
 - **删除语义**：

@@ -215,7 +215,7 @@
 | 文档处理 | 支持 automatic / custom 处理规则、分段规则、chunk_size、chunk_overlap |
 | 索引状态 | waiting、parsing、splitting、indexing、completed、error |
 | 检索策略 | semantic、full_text、hybrid |
-| 检索工具 | 运行时名为 `search_knowledge_base`（`KNOWLEDGE_RETRIEVAL_TOOL_NAME`），可被 Agent / Workflow 调用；支持 `partition_id` / `media_types` / `tags` / `score_threshold` 四个可选过滤入参（KB-P3，见 §11.9.3）；`dataset_retrieval` / `recall_dataset` 作为历史别名保留在别名映射中 |
+| 检索工具 | 运行时名为 `search_knowledge_base`（`KNOWLEDGE_RETRIEVAL_TOOL_NAME`），可被 Agent / Workflow 调用；支持 `knowledge_base_id` / `partition_id` / `media_types` / `tags` / `score_threshold` 可选过滤入参（KB-P3，见 §11.9.3）；`dataset_retrieval` / `recall_dataset` 作为历史别名保留在别名映射中 |
 | 召回测试 | `/space/knowledge-bases/<uuid>/hit` 支持召回测试；admin 侧 `/admin/system-knowledge/<uuid>/hit-test` |
 | App 绑定 | `AppConfig.knowledge_base_ids`（JSONB）支持应用绑定知识库 |
 | Workflow 绑定 | `dataset_retrieval` workflow node 支持工作流检索知识库 |
@@ -627,13 +627,14 @@ KB-P3 为检索链路补上四类结构化过滤，使「自翻素材」可按�
 
 `score_threshold` 在向量分支由 SQL 侧过滤；`_apply_score_threshold` 作为全文 / 混合分支的兜底（全文分支无分数语义，不施加阈值，避免把结果全滤掉）。
 
-#### 11.9.3 检索工具的四个可选入参
+#### 11.9.3 检索工具的可选入参
 
-`create_knowledge_retrieval_tool` 构造的 `search_knowledge_base` 工具入参新增 4 个可选字段（`_build_retrieval_filter` 负责组装）：
+`create_knowledge_retrieval_tool` 构造的 `search_knowledge_base` 工具入参（`_build_retrieval_filter` 负责组装过滤条件）：
 
 | 入参 | 类型 | 说明 |
 | --- | --- | --- |
-| `partition_id` | `str \| None` | 限定在某分区内检索，传分区 ID（非法 UUID 记 warning 并忽略该过滤） |
+| `knowledge_base_id` | `str \| None` | 限定在某个知识库内检索，传**知识库 ID**；用于对话内新建、未包含在工具构造时绑定列表里的知识库。必须属于当前账号，否则返回「未找到你名下的该知识库」（2026-11-03） |
+| `partition_id` | `str \| None` | 限定在某分区内检索，传分区 ID；非法 UUID 现在**直接返回参数错误**，不再静默忽略（忽略会退化成全库检索） |
 | `media_types` | `list[str] \| None` | 限定素材类型，取值 `image` / `video` / `audio` / `document` |
 | `tags` | `list[str] \| None` | 按标签名过滤，多个标签取**并集**（经 `resolve_tag_ids_by_names` 解析为 tag_id） |
 | `score_threshold` | `float \| None` | 相似度下限（0~1），低于该值不返回 |
