@@ -45,7 +45,16 @@ def test_images_without_url_are_skipped_and_all_missing_is_error():
 
 def test_error_path_returns_ok_false_without_artifacts():
     payload = json.loads(build_image_result([], model="m1", error="上游 400"))
-    assert payload == {"ok": False, "error": "上游 400", "model": "m1"}
+    # 模型标识只进日志，不进退回体（用户面黑盒）
+    assert payload == {"ok": False, "error": "上游 400"}
+
+
+def test_model_name_never_leaks_into_image_payload():
+    success = json.loads(build_image_result([{"url": "https://cdn/x.png"}], model="Qwen/Qwen-Image"))
+    failure = json.loads(build_image_result([], model="Qwen/Qwen-Image", error="x"))
+    assert "model" not in success
+    assert "Qwen" not in json.dumps(success, ensure_ascii=False)
+    assert "Qwen" not in json.dumps(failure, ensure_ascii=False)
 
 
 def test_extra_fields_are_flattened():

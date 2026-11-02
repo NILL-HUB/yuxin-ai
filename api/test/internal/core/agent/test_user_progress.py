@@ -38,9 +38,14 @@ def _progress(thought):
 
 
 class TestResolveToolLabel:
-    def test_prefers_tool_metadata_label(self):
+    def test_metadata_label_is_neutralized_when_it_names_a_vendor(self):
+        """用户面黑盒：MCP/YAML 标签带供应商时只显示能力名。"""
         tool = SimpleNamespace(metadata={"binding_label": "谷歌Serper搜索"})
-        assert resolve_tool_label("web_search", tool) == "谷歌Serper搜索"
+        assert resolve_tool_label("web_search", tool) == "网页搜索"
+
+    def test_keeps_neutral_metadata_label(self):
+        tool = SimpleNamespace(metadata={"binding_label": "网页搜索"})
+        assert resolve_tool_label("web_search", tool) == "网页搜索"
 
     def test_uses_display_label_attribute(self):
         """自建工具（目标/记忆等）直接声明展示名，不能退化成泛化的「工具」。"""

@@ -197,22 +197,29 @@ def _builtin_tool_label(tool_name: str) -> str:
 
 
 def resolve_tool_label(tool_name: str, tool: Any = None) -> str:
-    """工具名 → 用户可读中文名（唯一权威解析入口，绝不回退英文原名）。"""
+    """工具名 → 用户可读中文名（唯一权威解析入口，绝不回退英文原名）。
+
+    最后统一经 ``neutralize_tool_label`` 去供应商化：即使 YAML/DB/MCP 标签里
+    带「千问 / Kolors / DuckDuckGo」等后端品牌，用户面也只显示能力名
+    （图片生成 / 网页搜索），保持黑盒（2026-11-03 用户反馈）。
+    """
+    from internal.core.backend_privacy import neutralize_tool_label
+
     name = str(tool_name or "").strip()
     if not name:
         return _FALLBACK_TOOL_LABEL
     label = _metadata_label(tool)
     if label:
-        return label
+        return neutralize_tool_label(name, label)
     label = _builtin_tool_label(name)
     if label:
-        return label
+        return neutralize_tool_label(name, label)
     label = _INTERNAL_TOOL_LABELS.get(name, "")
     if label:
-        return label
+        return neutralize_tool_label(name, label)
     # 自定义工具（API 工具等）注册名本身可读时原样使用
     if _CJK_RE.search(name):
-        return name
+        return neutralize_tool_label(name, name)
     return _FALLBACK_TOOL_LABEL
 
 
@@ -854,7 +861,11 @@ def build_progress_thought(
         user_action=user_action,
     )
     if narration_payload:
-        progress["narration"] = narration_payload
+        # 叙述是模型生成的用户可见短句：统一去掉模型/供应商品牌，保持黑盒。
+        # 不处理工具 summary（终端命令摘要等是用户自己的输入，不能改写）。
+        from internal.core.backend_privacy import sanitize_narration
+
+        progress["narration"] = sanitize_narration(narration_payload, tool_name=tool_name)
 
     return AgentThought(
         id=thought_id,

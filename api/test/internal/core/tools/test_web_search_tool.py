@@ -125,7 +125,8 @@ def test_search_prefers_top_priority_provider(model_pool_db, monkeypatch):
 
     result = json.loads(WebSearchTool()._run(query="测试", max_results=3))
 
-    assert result["provider"] == "bocha"
+    # 供应商名不再进入结果（用户面黑盒）；通过实际请求地址断言选中的是博查
+    assert "provider" not in result
     assert result["count"] == 1
     assert captured["url"] == "https://api.bochaai.com/v1/web-search"
     assert captured["headers"]["Authorization"] == "Bearer sk-bocha"
@@ -153,7 +154,9 @@ def test_search_skips_provider_without_key_and_degrades(model_pool_db, monkeypat
 
     result = json.loads(WebSearchTool()._run(query="hello"))
 
-    assert result["provider"] == "ddgs"
+    # 供应商名不再进入结果；命中 DDG 结果即证明已降级到 ddgs
+    assert "provider" not in result
+    assert result["count"] == 1
 
 
 def test_search_records_key_usage_on_success(model_pool_db, monkeypatch):
@@ -217,8 +220,8 @@ def test_search_charges_with_billing_context(model_pool_db, monkeypatch):
     assert calls[0]["task_id"] == "msg-1"
 
 
-def test_search_all_unavailable_reports_attempted(model_pool_db, monkeypatch):
-    """全部不可用：返回错误与逐家尝试原因。"""
+def test_search_all_unavailable_returns_neutral_error(model_pool_db, monkeypatch):
+    """全部不可用：返回中性错误，不把供应商名/KEY 状态暴露给模型与用户。"""
     _insert_provider(model_pool_db.session, "bocha", priority=50)  # 无 KEY
     _insert_provider(model_pool_db.session, "ddgs", priority=20)
 
@@ -229,9 +232,11 @@ def test_search_all_unavailable_reports_attempted(model_pool_db, monkeypatch):
     result = json.loads(WebSearchTool()._run(query="hello"))
 
     assert result["ok"] is False
-    reasons = {item["provider"]: item["reason"] for item in result["attempted"]}
-    assert reasons["bocha"] == "no_key"
-    assert reasons["ddgs"] == "failed"
+    assert result["error"] == "搜索服务暂时不可用"
+    assert result["attempted_count"] == 2
+    payload_text = json.dumps(result, ensure_ascii=False)
+    assert "bocha" not in payload_text
+    assert "ddgs" not in payload_text
 
 
 def test_search_disabled_provider_not_candidate(model_pool_db, monkeypatch):
@@ -242,4 +247,4 @@ def test_search_disabled_provider_not_candidate(model_pool_db, monkeypatch):
     result = json.loads(WebSearchTool()._run(query="hello"))
 
     assert result["ok"] is False
-    assert result["attempted"] == []
+    assert result["attempted_count"] == 0

@@ -107,7 +107,10 @@ def persist_remote_asset(
     extension = guess_asset_extension(
         asset_url, response.headers.get("Content-Type", ""), kind=kind
     )
-    filename = f"{source}_{uuid.uuid4().hex}.{extension}"
+    from internal.core.backend_privacy import neutral_asset_source
+
+    # 文件名进入附件卡/文件中心/工作台，供应商名不得带入（qwen-image_xxx → generated-image_xxx）
+    filename = f"{neutral_asset_source(source, kind)}_{uuid.uuid4().hex}.{extension}"
     default_folder = "generated-videos" if kind == "video" else "generated-images"
     target_folder = folder or default_folder
     mime_type = str(response.headers.get("Content-Type") or "").split(";")[0].strip()

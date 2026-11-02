@@ -30,15 +30,15 @@ def build_image_result(
 
     Args:
         images: 已持久化的图片，每项至少含 `url`，可选 `name` / `size` / `mime_type` / `extension`
-        model: 模型标识（如 `Qwen/Qwen-Image-Edit-2509`），仅作展示与排障
+        model: 模型标识（仅记日志，**不进入返回体**——用户面保持黑盒）
         message: 给用户/模型的可读结论（缺省时按图片数生成）
         extra: 额外字段（耗时、种子等），平铺进返回体
         error: 失败原因；非空时返回 `ok=false`（不构造 artifacts）
     """
+    if model:
+        logger.debug("图片生成结果 model=%s", model)
     if error:
         payload: dict[str, Any] = {"ok": False, "error": error}
-        if model:
-            payload["model"] = model
         return json.dumps(payload, ensure_ascii=False)
 
     artifacts: list[dict[str, Any]] = []
@@ -65,7 +65,6 @@ def build_image_result(
 
     payload = {
         "ok": True,
-        "model": model,
         "count": len(artifacts),
         "message": message or f"已生成 {len(artifacts)} 张图片，可直接查看或下载。",
         "artifacts": artifacts,

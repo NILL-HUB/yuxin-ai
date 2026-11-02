@@ -27,15 +27,15 @@ def build_video_result(
 
     Args:
         videos: 已持久化的视频，每项至少含 `url`，可选 `id` / `name` / `mime_type` / `extension`
-        model: 模型标识（如 `bytedance/seedance-2.0/text-to-video`），仅作展示与排障
+        model: 模型标识（仅记日志，**不进入返回体**——用户面保持黑盒）
         message: 给用户/模型的可读结论
         extra: 额外字段（时长、尺寸等），平铺进返回体
         error: 失败原因；非空时返回 `ok=false`
     """
+    if model:
+        logger.debug("视频生成结果 model=%s", model)
     if error:
         payload: dict[str, Any] = {"ok": False, "error": error}
-        if model:
-            payload["model"] = model
         return json.dumps(payload, ensure_ascii=False)
 
     artifacts: list[dict[str, Any]] = []
@@ -62,7 +62,6 @@ def build_video_result(
 
     payload = {
         "ok": True,
-        "model": model,
         "count": len(artifacts),
         "message": message or f"已生成 {len(artifacts)} 个视频，可直接查看或下载。",
         "artifacts": artifacts,

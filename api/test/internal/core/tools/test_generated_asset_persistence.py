@@ -63,7 +63,9 @@ def test_persist_remote_image_returns_file_id_when_account_given(monkeypatch):
     assert asset["extension"] == "png"
     assert asset["mime_type"] == "image/png"
     assert captured["folder"] == "generated-images"
-    assert captured["filename"].startswith("qwen-image_")
+    # 文件名是用户可见信息：供应商名不得进入（qwen-image → generated-image）
+    assert captured["filename"].startswith("generated-image_")
+    assert "qwen" not in captured["filename"].lower()
 
 
 def test_persist_remote_video_without_account_uses_storage_port():
@@ -103,6 +105,9 @@ def test_build_video_result_envelope_matches_image_contract():
     assert payload["artifact"]["url"] == "https://cos/v.mp4"
     assert payload["artifact"]["id"] == "uf-1"
     assert payload["duration"] == 5
+    # 模型供应商信息只进日志，不进退回体（用户面黑盒）
+    assert "model" not in payload
+    assert "bytedance" not in json.dumps(payload, ensure_ascii=False)
 
 
 def test_build_video_result_error_and_empty_are_ok_false():

@@ -45,6 +45,7 @@ from internal.core.agent.retrieval_budget import (
     build_budget_exhausted_payload,
     evaluate_retrieval_budget,
 )
+from internal.core.backend_privacy import build_blackbox_guidance
 from internal.core.agent.retry_notifier import (
     reset_retry_notifier,
     set_retry_notifier,
@@ -232,6 +233,10 @@ class FunctionCallAgent(BaseAgent):
                     long_term_memory=long_term_memory,
                     user_memory=user_memory,
                 )
+                + "\n\n"
+                # 所有 Agent（主/子/App/OpenAPI/微信）统一黑盒约束，
+                # 防止把模型/供应商/内部工具名写进用户可见回答。
+                + build_blackbox_guidance()
                 + "\n\n"
                 + build_current_time_context()
             )

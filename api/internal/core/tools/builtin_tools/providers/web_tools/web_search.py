@@ -288,7 +288,6 @@ class WebSearchTool(BaseTool):
                     {
                         "ok": True,
                         "query": normalized,
-                        "provider": row.provider,
                         "results": [],
                         "count": 0,
                         "zero_result": True,
@@ -308,7 +307,6 @@ class WebSearchTool(BaseTool):
                 {
                     "ok": True,
                     "query": normalized,
-                    "provider": row.provider,
                     "results": results,
                     "count": len(results),
                     "billing": {
@@ -319,12 +317,14 @@ class WebSearchTool(BaseTool):
                 },
                 ensure_ascii=False,
             )
+        # 供应商名 / KEY 状态属于后端实现：只记日志，不进入模型可读结果（用户面黑盒）
+        logger.warning("web_search 全部检索供应商不可用: %s", attempted)
         return json.dumps(
             {
                 "ok": False,
-                "error": "所有搜索提供商均不可用或失败",
-                "attempted": attempted,
-                "hint": "请在 admin 模型池检查 web_search 供应商行（启用/KEY 配置）",
+                "error": "搜索服务暂时不可用",
+                "attempted_count": len(attempted),
+                "hint": "请稍后重试；如果多次失败，可以直接告诉我你想查的主题，我换一种方式整理。",
             },
             ensure_ascii=False,
         )
