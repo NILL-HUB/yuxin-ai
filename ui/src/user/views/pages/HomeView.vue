@@ -735,6 +735,13 @@ const initializeHomeAfterLogin = async () => {
     // 能力接口失败时保持默认文本模式，不阻塞新建会话加载。
   }
 
+  // 初始化是异步的：期间用户可能已经输入并发送了消息（已创建会话、messages 非空）。
+  // 此时不能再按「空会话」清空 messages，否则刚发出的对话视图会被吞掉，页面退回
+  // 意图卡/开场白（实测：/home 发送图片任务后界面仍停在首页，会话在后台跑）。
+  if (activeStreamRequestId.value !== 0 || messages.value.length > 0) {
+    return
+  }
+
   // 主页已由新建会话承担：未指定 conversation_id 时只展示开场白，
   // 只有从最近对话进入时才恢复对应会话的消息。
   try {
