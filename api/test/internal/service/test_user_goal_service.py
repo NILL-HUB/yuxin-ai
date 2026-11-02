@@ -14,6 +14,8 @@ from internal.service.user_goal_service import UserGoalService
 def _goal_service():
     service = UserGoalService.__new__(UserGoalService)
     service.db = MagicMock()
+    # 默认无同标题活跃目标（去重查询返回 None）
+    service.db.session.query.return_value.filter.return_value.first.return_value = None
     service.create = MagicMock(return_value=SimpleNamespace(id="g1", title="目标"))
     service.update = MagicMock()
     service.get_owned = MagicMock(
@@ -34,6 +36,16 @@ class TestUserGoal:
         assert kwargs["status"] == "active"
         assert kwargs["last_progress_at"] is not None
         assert kwargs["title"] == "把小红书做到 1 万粉"
+
+    def test_duplicate_active_goal_returns_existing(self):
+        service = _goal_service()
+        existing = SimpleNamespace(id="g-existing", title="把小红书做到 1 万粉")
+        service.db.session.query.return_value.filter.return_value.first.return_value = existing
+
+        result = service.create_goal("a", "把小红书做到 1 万粉")
+
+        assert result is existing
+        service.create.assert_not_called()
 
     def test_invalid_status_rejected(self):
         with pytest.raises(FailException):

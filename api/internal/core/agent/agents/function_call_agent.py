@@ -1726,6 +1726,29 @@ class FunctionCallAgent(BaseAgent):
                     parallel_total=batch_total,
                 )
                 if question:
+                    # 模型有时先把完整回答流出来，再把同一段文字作为澄清问题提交；
+                    # 澄清卡会截断主流式回答（用户看到半句）。若问题是已流内容的续写，
+                    # 把剩余部分补成一条 AGENT_MESSAGE，保证正文完整。
+                    ai_content = str(
+                        getattr(state["messages"][-1], "content", "") or ""
+                    ).strip()
+                    if ai_content and question.startswith(ai_content):
+                        remainder = question[len(ai_content):].lstrip()
+                        if remainder:
+                            self.agent_queue_manager.publish(
+                                state["task_id"],
+                                AgentThought(
+                                    id=uuid.uuid4(),
+                                    task_id=state["task_id"],
+                                    event=QueueEvent.AGENT_MESSAGE.value,
+                                    thought="",
+                                    message=messages_to_dict(
+                                        state["messages"] + messages
+                                    ),
+                                    answer=remainder,
+                                    latency=0,
+                                ),
+                            )
                     self.agent_queue_manager.publish(state["task_id"], AgentThought(
                         id=id,
                         task_id=state["task_id"],

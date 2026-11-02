@@ -37,6 +37,20 @@ class UserGoalService(BaseService):
         normalized = str(title or "").strip()
         if not normalized:
             raise FailException("目标标题不能为空")
+        # 去重：同一账号下标题相同的活跃目标只保留一条。
+        # 实测缺陷：同一句「把小红书做到 1 万粉」在 9 分钟内建了两条，
+        # 目标列表、画像与模型回答都会出现重复项。
+        existing = (
+            self.db.session.query(UserGoal)
+            .filter(
+                UserGoal.account_id == account_id,
+                UserGoal.status == "active",
+                func.lower(UserGoal.title) == normalized.lower(),
+            )
+            .first()
+        )
+        if existing is not None:
+            return existing
         return self.create(
             UserGoal,
             account_id=account_id,
