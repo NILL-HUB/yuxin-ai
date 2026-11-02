@@ -278,6 +278,7 @@ Agent 的失败处理此前是「任何异常 → 本轮失败 + 通用文案」
 | 任务语义 | `internal/core/agent/failure_policy.py` | 统一失败分类（transient/timeout/rate_limit/overloaded/auth/invalid/context_exceeded/capability/blocked/cancelled）；输出 `retryable`、用户提示与动作签名 |
 | 工具调用 | `FunctionCallAgent._invoke_tool_with_retry` | 仅「瞬时错误 + 幂等调用」自动重试（默认 2 次）；幂等判定=内置白名单 + MCP `annotations`（`destructiveHint` 优先否决，`readOnlyHint/idempotentHint/parallel_safe` 允许）；非幂等调用把结构化错误回灌模型，由模型决定重试/换方案 |
 | 循环控制 | `FunctionCallAgent._evaluate_action_guard` | 同一动作签名重复（非幂等 3 次 / 幂等 6 次）不再执行并回灌「无新进展」；`os_terminal` 带 `task_id` 的轮询豁免；工具可用 `agent_directive.stop_tool` 做作用域停止，不结束任务 |
+| 工具结果重放 | `tool_execution_registry` | 崩溃续跑时：`done` 的工具跳过执行、直接重放结果；`running`（已发起但结果未知）不盲跑，回灌模型判断。仅在真图续跑（checkpoint `next` 非空）时可达，节点内异常不触发 |
 | 外部 MCP 不可达 | `McpToolFactory._list_remote_tools_cached` | 自动发现失败后 60s 冷却，不在每轮对话重复连死服务；连接类失败只记一行警告（不刷完整堆栈），管理员手动刷新不走冷却 |
 | 失败展示 | `failure_utils.build_failure_observation` | 按失败类别给出可操作文案（网络波动/限流/鉴权/上下文超长/能力缺失），不再全部显示「请稍后重试」；失败/超时事件附带 `error_code / failure_kind / retryable`，前端据此显示提示条 |
 | 上下文超窗 | `FunctionCallAgent._stream_llm_with_context_recovery` | 模型报 context_length_exceeded 时压缩工具结果 + 按半预算裁剪后**重试一次**；无法再压缩才交回上层，不把超窗直接判成任务失败 |

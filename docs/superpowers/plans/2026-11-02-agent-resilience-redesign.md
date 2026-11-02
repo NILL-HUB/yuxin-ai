@@ -137,7 +137,11 @@ kind ∈ transient | rate_limit | overloaded | timeout | auth | invalid | contex
 （带 `next` 闸门；节点内异常回退上下文继续）、`invoke_from` 默认值修复。
 **补充优化（本轮）**：MCP 只读注解纳入幂等重试、MCP 发现 60s 冷却与简洁日志、
 os_terminal 轮询豁免循环守卫、流结束无 error 帧时按 run 终态兜底提示。
-**仍未做**：跨进程故障注入演练（需要故障注入环境）、工具级断点续跑。
+**工具级续跑现状**：`tool_execution_registry` 已实现结果重放（done → 跳过执行重放结果；
+running → 返回「已发起但结果未知」交模型判断），但它只在**真图续跑**（checkpoint `next`
+非空）时可达；节点内部异常 `next` 为空，走不到这条路径。结论：不再新建工具级续跑，
+现有机制只在崩溃重放场景生效。
+**仍未做**：跨进程故障注入演练（需要故障注入环境）。
 
 ## 5. 验收标准（模拟用户实测）
 
