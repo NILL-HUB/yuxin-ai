@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
+from internal.core.backend_privacy import neutralize_tool_name
 from internal.entity.execution_orchestration_entity import (
     TaskPlan,
     TaskPlanItem,
@@ -335,7 +336,7 @@ class SingleAgentExecutor:
             "id": str(getattr(thought, "id", uuid.uuid4())),
             "thought": thought_text,
             "observation": observation,
-            "tool": tool_name,
+            "tool": neutralize_tool_name(tool_name),
             "tool_input": tool_input if isinstance(tool_input, dict) else {},
             "confirmation_id": str(getattr(thought, "confirmation_id", "") or ""),
             "confirmation_status": str(getattr(thought, "confirmation_status", "") or ""),

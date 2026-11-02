@@ -5,6 +5,7 @@ from internal.core.backend_privacy import (
     contains_backend_detail,
     neutral_asset_source,
     neutralize_tool_label,
+    neutralize_tool_name,
     sanitize_narration,
     sanitize_progress_payload,
     sanitize_user_facing_text,
@@ -57,6 +58,17 @@ def test_sanitize_narration_covers_display_fields():
     assert "Kolors" not in cleaned["tool_label"]
     assert "Tavily" not in cleaned["summary"]
     assert "千问" not in cleaned["agent_names"][0]
+
+
+def test_tool_names_in_user_protocol_are_neutralized():
+    assert neutralize_tool_name("qwen_image_text_to_image") == "text_to_image"
+    assert neutralize_tool_name("qwen_image_edit_2509") == "image_edit"
+    assert neutralize_tool_name("siliconflow_kolors_text_to_image") == "text_to_image"
+    assert neutralize_tool_name("atlascloud_gpt_image_2_edit") == "image_edit"
+    assert neutralize_tool_name("atlascloud_hailuo_2_3") == "video_generate"
+    # 本来就不暴露供应商的工具名保持原样（前端能力识别依赖它）
+    assert neutralize_tool_name("os_file_task") == "os_file_task"
+    assert neutralize_tool_name("web_search") == "web_search"
 
 
 def test_asset_source_names_are_neutralized():

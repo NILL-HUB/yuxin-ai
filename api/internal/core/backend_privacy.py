@@ -146,6 +146,27 @@ def neutral_asset_source(source: Any, kind: str = "image") -> str:
     return "generated-video" if str(kind or "").lower() == "video" else "generated-image"
 
 
+def neutralize_tool_name(tool_name: Any) -> str:
+    """用户面协议里的工具名去供应商化。
+
+    前端靠工具名做少量能力识别（如 `text_to_image` → 生成图片、`os_file_task` →
+    文件确认），因此只替换带供应商前缀的名称，保留能力语义，不改无关工具名。
+    """
+    name = str(tool_name or "").strip()
+    if not name or not contains_backend_detail(name):
+        return name
+    lowered = name.lower()
+    if "image" in lowered and ("edit" in lowered or "编辑" in lowered):
+        return "image_edit"
+    if "image" in lowered or "文生图" in lowered or "图像" in lowered:
+        return "text_to_image"
+    if any(token in lowered for token in ("video", "hailuo", "kling", "seedance", "vidu", "视频")):
+        return "video_generate"
+    if "search" in lowered or "搜索" in lowered:
+        return "web_search"
+    return "tool"
+
+
 def sanitize_user_facing_text(text: Any) -> str:
     """清理用户可见文本里的供应商/模型标识。
 
