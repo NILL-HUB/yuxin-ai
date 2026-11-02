@@ -1640,17 +1640,24 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
         if (message_id.value === '' && streamResult.state.message_id) {
           task_id.value = streamResult.state.task_id
           message_id.value = streamResult.state.message_id
+        }
 
-          const latestConversationId = normalizeConversationId(streamResult.state.conversation_id)
-          if (latestConversationId) {
-            selectedConversationId.value = latestConversationId
-            // 首轮由服务端创建会话：同步活跃轮次的会话归属，
-            // 保证同一会话内仍然禁止并发（否则会被误判为"已切换会话"而放行）
-            activeStreamConversationId.value = latestConversationId
-            void syncRouteConversationId(latestConversationId)
-            void loadSelectedConversationName(latestConversationId)
-            emitRecentConversationsRefresh()
-          }
+        // 会话 id 可能晚于首帧出现（或首帧 conversation_id 为空）：只要拿到且与
+        // 地址栏不一致，就同步路由与当前会话归属，避免刷新后丢失刚发的会话。
+        const latestConversationId = normalizeConversationId(
+          streamResult.state.conversation_id,
+        )
+        if (
+          latestConversationId &&
+          latestConversationId !== normalizeConversationId(route.query.conversation_id)
+        ) {
+          selectedConversationId.value = latestConversationId
+          // 首轮由服务端创建会话：同步活跃轮次的会话归属，
+          // 保证同一会话内仍然禁止并发（否则会被误判为"已切换会话"而放行）
+          activeStreamConversationId.value = latestConversationId
+          void syncRouteConversationId(latestConversationId)
+          void loadSelectedConversationName(latestConversationId)
+          emitRecentConversationsRefresh()
         }
 
         if (streamResult.didUpdate) {

@@ -108,3 +108,28 @@ def test_build_video_result_envelope_matches_image_contract():
 def test_build_video_result_error_and_empty_are_ok_false():
     assert json.loads(build_video_result([], error="上游超时"))["ok"] is False
     assert json.loads(build_video_result([{"url": ""}]))["ok"] is False
+
+
+def test_octet_stream_image_falls_back_to_extension_mime(monkeypatch):
+    """供应商直链返回 application/octet-stream 时，图片 mime 必须按扩展名归一。"""
+    monkeypatch.setattr(
+        gap.requests,
+        "get",
+        lambda url, timeout=None: _FakeResponse(content_type="application/octet-stream"),
+    )
+
+    class FakeFileCenter:
+        def save_generated_asset(self, account_id, *, filename, content, folder, mime_type=None):
+            return {
+                "url": f"https://cos/{filename}",
+                "upload_file": SimpleNamespace(id="uf-1"),
+            }
+
+    import app.http.module as module
+
+    monkeypatch.setattr(module.injector, "get", lambda cls: FakeFileCenter(), raising=False)
+
+    asset = gap.persist_remote_image("https://up/a", source="kolors", account_id="acc-1")
+
+    assert asset["extension"] == "png"
+    assert asset["mime_type"] == "image/png"

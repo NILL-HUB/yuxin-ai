@@ -29,6 +29,17 @@ logger = logging.getLogger(__name__)
 _IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif"}
 _VIDEO_EXTENSIONS = {"mp4", "webm", "mov", "avi", "mkv"}
 
+_EXTENSION_MIME = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "mov": "video/quicktime",
+}
+
 _DEFAULT_EXTENSION = {"image": "png", "video": "mp4"}
 
 # 下载超时：视频产物比图片大，给更宽的上限（模型侧生成已完成，这里只是回传）
@@ -100,6 +111,10 @@ def persist_remote_asset(
     default_folder = "generated-videos" if kind == "video" else "generated-images"
     target_folder = folder or default_folder
     mime_type = str(response.headers.get("Content-Type") or "").split(";")[0].strip()
+    # 供应商直链常返回 application/octet-stream；图片/视频的 mime 以扩展名为准，
+    # 否则前端产物卡会显示「png · application/octet-stream」这种不一致信息。
+    if mime_type in {"", "application/octet-stream", "binary/octet-stream"}:
+        mime_type = _EXTENSION_MIME.get(extension, mime_type)
 
     asset_id = ""
     url = ""
