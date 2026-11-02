@@ -218,3 +218,28 @@ def delete_thread_checkpoints(thread_id: str) -> bool:
         await saver.adelete_thread(thread_id)
 
     return _run_async_saver_call(_delete)
+
+
+def thread_has_pending_checkpoint(thread_id: str) -> bool:
+    """线程是否存在未完成的 checkpoint（pending_writes 非空）。
+
+    用于「失败后从断点继续」：只有存在未完成执行时才能安全 ``ainvoke(None)``；
+    正常跑完的 checkpoint 没有 pending_writes。
+    """
+    thread_id = str(thread_id or "").strip()
+    if not thread_id:
+        return False
+    saver = get_async_checkpointer()
+    if saver is None:
+        return False
+    try:
+        snapshot = saver.get_tuple({"configurable": {"thread_id": thread_id}})
+        if snapshot is None:
+            return False
+        # 与 BaseAgent.has_pending_checkpoint 同语义：必须有待写数据 + 待执行节点
+        pending_writes = getattr(snapshot, "pending_writes", None) or []
+        next_nodes = getattr(snapshot, "next", None) or ()
+        return bool(pending_writes) and bool(next_nodes)
+    except Exception:
+        logger.warning("查询 checkpoint 待续跑状态失败 thread_id=%s", thread_id, exc_info=True)
+        return False

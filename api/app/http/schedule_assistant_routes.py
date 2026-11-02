@@ -44,7 +44,20 @@ async def _create_chat_run(account, payload: dict):
         "image_urls": list(payload.get("image_urls") or []),
         "device_id": payload.get("device_id"),
         "reasoning_effort": str(payload.get("reasoning_effort") or ""),
+        "resume": bool(payload.get("resume")),
     }
+    # 记录原始请求：断点续跑需要会话定位与原始目标（不依赖前端内存）。
+    try:
+        await _to_thread(
+            run_service.set_request,
+            run["run_id"],
+            query=task_payload["query"],
+            conversation_id=task_payload["conversation_id"],
+        )
+    except Exception:
+        logger.warning(
+            "记录 run 请求信息失败（不影响执行）: %s", run["run_id"], exc_info=True
+        )
     try:
         from internal.task.assistant_agent_tasks import run_assistant_agent_chat
 
@@ -795,6 +808,45 @@ def register_routes(quart_app):
             error="用户强制停止：任务未在停止请求后及时收口",
         )
         return _ok({"run_id": str(run_id), "force_closed": True})
+
+    @quart_app.post("/assistant-agent/chat/runs/<uuid:run_id>/resume")
+    async def async_assistant_agent_chat_run_resume(run_id) -> Response:
+        """从断点续跑一个失败 run（仅当存在 pending checkpoint 时可用）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_run_service import ChatRunService
+
+        run_service = _get_service(ChatRunService)
+        status = await _to_thread(run_service.get_for_account, str(run_id), account.id)
+        if status is None:
+            return _json_resp(
+                code="not_found", message="任务不存在或已过期", data={}, status=404
+            )
+        resume_token = status.get("resume_token")
+        conversation_id = str(status.get("conversation_id") or "")
+        if not isinstance(resume_token, dict) or not resume_token or not conversation_id:
+            return _json_resp(
+                code="conflict",
+                message="该任务没有可续跑的断点，请重试原任务",
+                data={},
+                status=409,
+            )
+        payload = {
+            "query": str(status.get("query") or ""),
+            "conversation_id": conversation_id,
+            "image_urls": [],
+            "device_id": None,
+            "reasoning_effort": "",
+            "resume": True,
+        }
+        run, new_run_service, error = await _create_chat_run(account, payload)
+        if error is not None:
+            return error
+        return _sse_response(
+            new_run_service.iter_frames(run["run_id"], after=0)
+        )
 
     @quart_app.get("/assistant-agent/background-tasks/<task_id>")
     async def async_background_task_status(task_id: str) -> Response:

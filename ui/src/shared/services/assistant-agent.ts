@@ -41,6 +41,26 @@ export const assistantAgentChat = (
   )
 }
 
+/** 从断点续跑一个失败 run（后端仅在存在 pending checkpoint 时可用）。 */
+export const resumeAssistantAgentChat = (
+  run_id: string,
+  onData: (event_response: Record<string, unknown>) => void,
+  signal?: AbortSignal,
+) => {
+  return ssePost(
+    `/assistant-agent/chat/runs/${encodeURIComponent(run_id)}/resume`,
+    {
+      body: {},
+      signal,
+      headers: {
+        'Accept-Language': getAppLocale(),
+        'X-App-Locale': getAppLocale(),
+      },
+    },
+    onData,
+  )
+}
+
 // 生成辅助Agent首页个性化介绍
 export const assistantAgentGenerateIntroduction = (
   onData: (event_response: Record<string, unknown>) => void,

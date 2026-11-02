@@ -183,14 +183,18 @@ class TestBaseAgentCheckpointHooks:
         agent._agent = _DummyAgent(MemorySaver())
         assert agent.has_pending_checkpoint() is False
 
-    def test_has_pending_checkpoint_true_after_crash(self):
-        """崩溃后 thread 有 pending 节点 → has_pending_checkpoint 为 True。"""
+    def test_has_pending_checkpoint_false_when_next_is_empty(self):
+        """节点内部异常会留下 pending_writes，但 next 为空 → 不可续跑。
+
+        ``ainvoke(None)`` 在没有待执行节点时不会重跑失败节点，只会空等；
+        只有崩溃发生在 super-step 边界（next 非空）才是真正可续跑的断点。
+        """
         from internal.core.agent.agents.function_call_agent import FunctionCallAgent
 
         graph, _ = _build_crash_graph(crash_after_ai_round=1)
         saver = MemorySaver()
         app = graph.compile(checkpointer=saver)
-        cfg = {"configurable": {"thread_id": "conv-123"}}
+        cfg = {"configurable": {"thread_id": "conv-123:default_agent"}}
 
         with pytest.raises(RuntimeError):
             asyncio.run(app.ainvoke({"messages": [HumanMessage(content="hi")]}, cfg))
@@ -200,7 +204,7 @@ class TestBaseAgentCheckpointHooks:
             agent_config=_build_config(checkpoint_thread_id="conv-123"),
         )
         agent._agent = _DummyAgent(saver)
-        assert agent.has_pending_checkpoint() is True
+        assert agent.has_pending_checkpoint() is False
 
 
 class TestCheckpointerFactoryDegradation:

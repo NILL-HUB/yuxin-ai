@@ -59,6 +59,8 @@ class SingleAgentExecutor:
     plan_repairer: object = None
     # 申请追加工具的 provider：(query, reason, current_tools) -> (说明文本, 新工具列表)。
     extra_tool_provider: object = None
+    # 从断点续跑：仅执行一次 agent.resume()，不注入新的用户输入
+    resume: bool = False
 
     def execute(
         self,
@@ -124,6 +126,7 @@ class SingleAgentExecutor:
                         user_memory=self.user_memory,
                         event_emitter=_event_emitter,
                         extra_tool_provider=self.extra_tool_provider,
+                        resume=self.resume,
                     )
                     coordinator = ExecutionCoordinatorService(
                         executor=executor,

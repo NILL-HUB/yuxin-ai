@@ -51,7 +51,7 @@ def _parse_frame(frame: str) -> tuple[str, dict[str, Any]]:
     return event, data if isinstance(data, dict) else {}
 
 
-def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dict:
+def _execute_chat_run(*, run_service, service, account, req, run_id: str, resume: bool = False) -> dict:
     """把一次 chat 生成器消费到终态（可单测的纯执行段）。"""
     from internal.entity.conversation_entity import InvokeFrom
 
@@ -63,6 +63,7 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
     last_error_code = ""
     last_failure_kind = ""
     last_retryable = None
+    last_resume_token = None
     last_preview_flush = time.monotonic()
     last_touch = time.monotonic()
     last_cancel_check = 0.0
@@ -100,6 +101,7 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
             req,
             account,
             invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+            resume=resume,
         )
 
         def _watch_timeout() -> None:
@@ -188,6 +190,10 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
                 last_retryable = (
                     retryable_value if isinstance(retryable_value, bool) else None
                 )
+                resume_value = data.get("resume_token")
+                last_resume_token = (
+                    resume_value if isinstance(resume_value, dict) else None
+                )
 
             if now - last_cancel_check >= 1.0:
                 last_cancel_check = now
@@ -225,6 +231,8 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str) -> dic
             finish_kwargs["failure_kind"] = last_failure_kind
         if last_retryable is not None:
             finish_kwargs["retryable"] = last_retryable
+        if last_resume_token:
+            finish_kwargs["resume_token"] = last_resume_token
         run_service.finish(run_id, status_code, **finish_kwargs)
         return {
             "executed": True,
@@ -311,6 +319,7 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
         account=account,
         req=req,
         run_id=run_id,
+        resume=bool(payload.get("resume")),
     )
 
 

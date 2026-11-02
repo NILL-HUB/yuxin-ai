@@ -5,6 +5,7 @@ from typing import Callable, Optional
 
 from internal.core.agent.entities.queue_entity import AgentThought, QueueEvent
 from internal.core.agent.usage_utils import summarize_agent_thoughts
+from internal.exception import FailException
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ class AgentTaskExecutor:
         # 子代理执行身份（SubAgentIdentity）：有值时把角色段追加到 preset_prompt，
         # 而不是继续复用宿主主助手的人设；None 时行为与旧版完全一致。
         identity=None,
+        resume: bool = False,
     ):
         self.agent_class = agent_class
         self.agent_config = agent_config
@@ -62,6 +64,8 @@ class AgentTaskExecutor:
         self.event_emitter = event_emitter
         self.extra_tool_provider = extra_tool_provider
         self.identity = identity
+        # 从断点续跑：仅执行一次（``agent.resume()``），不再注入新的用户输入
+        self.resume = bool(resume)
 
     def execute(self, item, context: dict | None = None) -> dict:
         """执行单个 Agent 任务（带一次安全续跑）。
@@ -73,6 +77,8 @@ class AgentTaskExecutor:
         等极端场景。一旦执行过程中已调用过工具，则不再重放（避免副作用重复）。
         """
         result = self._run_once(item, context)
+        if (result.get("metadata") or {}).get("resumed"):
+            return result
         if self._is_replayable_failure(result):
             logger.warning(
                 "Agent 执行无副作用失败（无工具调用/无可见输出），继承上下文续跑一次 task_id=%s",
@@ -186,17 +192,29 @@ class AgentTaskExecutor:
             total_cached_tokens = 0
             saw_terminal_failure = False
 
-            for thought in agent.stream({
-                "messages": [
-                    self.llm.convert_to_human_message(
-                        self._resolve_query(item, context),
-                        self.image_urls,
+            resumed = False
+            if self.resume:
+                if not agent.has_pending_checkpoint():
+                    raise FailException(
+                        "没有可续跑的断点（任务可能已完成或已过期），请直接重试原任务"
                     )
-                ],
-                "history": self.history,
-                "long_term_memory": self.long_term_memory,
-                "user_memory": self.user_memory,
-            }):
+                # 断点只消费一次：后续同一次执行内的重放不再续跑
+                self.resume = False
+                stream_iter = agent.resume()
+                resumed = True
+            else:
+                stream_iter = agent.stream({
+                    "messages": [
+                        self.llm.convert_to_human_message(
+                            self._resolve_query(item, context),
+                            self.image_urls,
+                        )
+                    ],
+                    "history": self.history,
+                    "long_term_memory": self.long_term_memory,
+                    "user_memory": self.user_memory,
+                })
+            for thought in stream_iter:
                 thought_objects.append(thought)
                 event_name = getattr(thought, "event", "") or ""
                 if hasattr(event_name, "value"):
@@ -318,6 +336,7 @@ class AgentTaskExecutor:
                     "latency": latency,
                     "terminal_failure": saw_terminal_failure or user_cancelled,
                     "agent_blocked": blocked,
+                    "resumed": resumed,
                 },
             }
         except Exception as e:

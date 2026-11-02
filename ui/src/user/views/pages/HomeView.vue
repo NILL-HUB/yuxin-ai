@@ -35,7 +35,12 @@ import {
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
 import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
-import { stopChatRun, forceStopChatRun, getChatRunStatus } from '@/shared/services/assistant-agent'
+import {
+  stopChatRun,
+  forceStopChatRun,
+  getChatRunStatus,
+  resumeAssistantAgentChat,
+} from '@/shared/services/assistant-agent'
 import { uploadImage } from '@/shared/services/upload-file'
 import {
   postToolConfirmationConfirm,
@@ -268,6 +273,9 @@ let activeRunId = ''
 const stopRequestPending = ref(false)
 // 本轮失败/超时的可读原因：非空时显示「继续执行」提示条（用户主动停止不显示）
 const runFailureHint = ref('')
+// 失败 run 的断点续跑令牌（仅存在 pending checkpoint 时由后端下发）
+const runResumeToken = ref<Record<string, string> | null>(null)
+const runFailureRunId = ref('')
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -1042,9 +1050,18 @@ const handleStop = async () => {
  */
 const handleResumeFailedRun = async () => {
   if (assistantAgentChatLoading.value) return
+  const resumeToken = runResumeToken.value
+  const failedRunId = runFailureRunId.value
   runFailureHint.value = ''
+  runResumeToken.value = null
+  if (resumeToken && failedRunId) {
+    // 有 pending checkpoint：从断点继续（不重放已完成的工具/LLM 轮）
+    query.value = t('home.execution.resumeAction')
+    await handleSubmit({ resumeRunId: failedRunId })
+    return
+  }
+  // 无断点：以会话上下文继续，必须携带原始任务（裸「继续」会被判为需澄清）
   const originalQuery = (lastUserMessage.value?.query || '').trim()
-  // 必须把原始任务带上：指挥官按 query 做意图/路由，「只写继续」会被判成需澄清。
   query.value = originalQuery
     ? t('home.execution.resumePrompt', { query: originalQuery })
     : t('home.execution.resumePromptFallback')
@@ -1454,11 +1471,13 @@ const handleScroll = (event: Event) => {
 }
 
 // 5.定义输入框提交函数
-const handleSubmit = async () => {
+const handleSubmit = async (options?: { resumeRunId?: string }) => {
   // 新一轮开始：关闭上一轮的失败提示（未点「继续执行」也视为放弃）
   runFailureHint.value = ''
-  // 5.1 检测是否录入了query，如果没有则结束
-  if (query.value.trim() === '') {
+  runResumeToken.value = null
+  runFailureRunId.value = ''
+  // 5.1 检测是否录入了query，如果没有则结束（断点续跑不要求用户输入）
+  if (!options?.resumeRunId && query.value.trim() === '') {
     Message.warning(t('home.messages.emptyQueryWarning'))
     return
   }
@@ -1551,7 +1570,8 @@ const handleSubmit = async () => {
   activeStreamRequestId.value = requestId
   activeStreamConversationId.value = selectedConversationId.value
   isStreamingResponse.value = true
-  const humanQuery = query.value
+  const humanQuery =
+    query.value || (options?.resumeRunId ? t('home.execution.resumeAction') : '')
   const humanImageUrls = image_urls.value
   if (humanQuery.trim()) {
     lastUserMessage.value = { query: humanQuery, image_urls: [...humanImageUrls] }
@@ -1563,13 +1583,8 @@ const handleSubmit = async () => {
   const abortController = new AbortController()
   activeStreamAbortController = abortController
 
-  // 5.6 调用hooks发起请求
-  try {
-    await handleAssistantAgentChat(
-      humanQuery,
-      humanImageUrls,
-      selectedConversationId.value,
-      (event_response) => {
+  // 5.6 发起请求（普通提交 / 断点续跑共用同一套流处理）
+  const onStreamEvent = (event_response: Record<string, unknown>) => {
         // run 引导帧（event: ping）与后续任意帧都可能带 run_id：必须最先捕获，
         // 不能依赖「当前消息是否还在列表里」——切会话/历史刷新可能短暂替换列表，
         // 漏掉 run_id 会让停止退化到旧接口（只能等模型自己停）。
@@ -1590,8 +1605,13 @@ const handleSubmit = async () => {
           event_response?.event === QueueEvent.error ||
           event_response?.event === QueueEvent.timeout
         ) {
-          const failureData = event_response?.data as { observation?: string } | undefined
+          const failureData = event_response?.data as {
+            observation?: string
+            resume_token?: Record<string, string>
+          } | undefined
           runFailureHint.value = String(failureData?.observation || '')
+          runResumeToken.value = failureData?.resume_token || null
+          runFailureRunId.value = activeRunId
         }
 
         if (event_response?.event === QueueEvent.scheduleSuggestion) {
@@ -1625,10 +1645,26 @@ const handleSubmit = async () => {
           }
           scheduleScrollToBottom()
         }
-      },
-      abortController.signal,
-      executionDeviceIdOverride.value,
-    )
+  }
+
+  try {
+    if (options?.resumeRunId) {
+      // 断点续跑：后端从 pending checkpoint 继续，不注入新的用户输入
+      await resumeAssistantAgentChat(
+        options.resumeRunId,
+        onStreamEvent,
+        abortController.signal,
+      )
+    } else {
+      await handleAssistantAgentChat(
+        humanQuery,
+        humanImageUrls,
+        selectedConversationId.value,
+        onStreamEvent,
+        abortController.signal,
+        executionDeviceIdOverride.value,
+      )
+    }
   } catch (error) {
     // 用户主动停止导致的 AbortError 是预期路径，不作为请求失败提示
     if (!abortController.signal.aborted) throw error

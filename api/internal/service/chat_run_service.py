@@ -152,6 +152,23 @@ class ChatRunService:
             return None
         return status
 
+    def set_request(
+        self,
+        run_id: str,
+        *,
+        query: str = "",
+        conversation_id: str = "",
+    ) -> Optional[dict]:
+        """记录本轮请求：失败后「从断点继续」需要原始目标与会话定位。"""
+        status = self.get(run_id)
+        if status is None:
+            return None
+        if query:
+            status["query"] = str(query)[:4000]
+        if conversation_id:
+            status["conversation_id"] = str(conversation_id)
+        return self._save(status)
+
     # ------------------------------------------------------------------
     # lifecycle
     # ------------------------------------------------------------------
@@ -227,6 +244,7 @@ class ChatRunService:
         message_id: str = "",
         failure_kind: str = "",
         retryable: bool | None = None,
+        resume_token: dict | None = None,
     ) -> Optional[dict]:
         status = self.get(run_id)
         if status is None:
@@ -241,6 +259,8 @@ class ChatRunService:
             status["failure_kind"] = str(failure_kind)
         if retryable is not None:
             status["retryable"] = bool(retryable)
+        if resume_token:
+            status["resume_token"] = dict(resume_token)
         status["finished_at"] = _now_iso()
         if conversation_id:
             status["conversation_id"] = str(conversation_id)

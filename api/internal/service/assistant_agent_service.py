@@ -1041,6 +1041,7 @@ class AssistantAgentService(BaseService):
         tool_context: dict[str, str] | None = None,
         execution_target: ExecutionTarget | None = None,
         soft_deadline: float = 0.0,
+        resume: bool = False,
     ):
         """单 Agent 执行路径：经 ExecutionCoordinatorService 编排。"""
         from internal.entity.billing_metering_entity import BillingEventType
@@ -1061,6 +1062,7 @@ class AssistantAgentService(BaseService):
 
         collected_answer = ""
         executor = None  # 确保初始化，finally 能安全访问
+        agent_name = "default_agent"
         try:
             # 最高强度档才启用结构化执行器（DeepThinkingAgent），其余档走普通 Agent；
             # 思考强度本身由 AgentConfig.reasoning_effort 控制，不再作为执行模式。
@@ -1070,6 +1072,7 @@ class AssistantAgentService(BaseService):
             agent_class = (
                 A2ADeepThinkingAgent if reasoning_effort == "max" else FunctionCallAgent
             )
+            agent_name = str(getattr(agent_class, "name", "") or "default_agent")
             agent_config_kwargs = dict(
                 user_id=account.id,
                 invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
@@ -1122,6 +1125,7 @@ class AssistantAgentService(BaseService):
                     message_id=str(message.id),
                     tool_context=tool_context,
                 ),
+                resume=resume,
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
             executor_stream = executor.execute(
@@ -1232,7 +1236,36 @@ class AssistantAgentService(BaseService):
             # 结构化失败帧：让 run 状态机与前端拿到失败类别/是否可重试，
             # 而不是只有一段中文文本（「继续执行」入口据此显示）。
             failure = classify_exception(e)
-            yield f"event: {QueueEvent.ERROR.value}\ndata:{json.dumps({'id': str(message.id), 'task_id': str(message.id), 'message_id': str(message.id), 'conversation_id': str(conversation.id), 'observation': failure_text, 'error_code': failure.code, 'failure_kind': failure.kind, 'retryable': failure.retryable}, ensure_ascii=False)}\n\n"
+            resume_token: dict[str, str] = {}
+            # 只有存在 pending checkpoint 时才宣传「断点续跑」；图结构按 agent 类型
+            # 隔离，因此续跑只支持普通单 Agent（default_agent）。
+            if checkpoint_thread_id and agent_name == "default_agent":
+                try:
+                    from internal.core.agent.checkpointer import (
+                        thread_has_pending_checkpoint,
+                    )
+
+                    thread_id = f"{checkpoint_thread_id}:{agent_name}"
+                    if thread_has_pending_checkpoint(thread_id):
+                        resume_token = {
+                            "thread_id": thread_id,
+                            "agent": agent_name,
+                        }
+                except Exception:
+                    logger.debug("查询待续跑 checkpoint 失败", exc_info=True)
+            failure_payload = {
+                'id': str(message.id),
+                'task_id': str(message.id),
+                'message_id': str(message.id),
+                'conversation_id': str(conversation.id),
+                'observation': failure_text,
+                'error_code': failure.code,
+                'failure_kind': failure.kind,
+                'retryable': failure.retryable,
+            }
+            if resume_token:
+                failure_payload["resume_token"] = resume_token
+            yield f"event: {QueueEvent.ERROR.value}\ndata:{json.dumps(failure_payload, ensure_ascii=False)}\n\n"
         finally:
             # 无论正常完成、异常、还是 GeneratorExit（用户关闭页面），都持久化已收集的 answer
             if collected_answer:
@@ -2930,7 +2963,8 @@ class AssistantAgentService(BaseService):
         }
 
     def chat(self, req: AssistantAgentChat, account: Account, invoke_from: str | None = None,
-             checkpoint_thread_id: str = "", pre_authorized_tools: list[str] | None = None) -> Generator:
+             checkpoint_thread_id: str = "", pre_authorized_tools: list[str] | None = None,
+             resume: bool = False) -> Generator:
         """传递query与账号实现与辅助Agent进行会话
 
         Args:
@@ -2979,7 +3013,8 @@ class AssistantAgentService(BaseService):
 
         # checkpoint 只保留最近 N 个：长会话每轮都会新增若干快照，不裁剪会让
         # Redis 单会话线性增长（TTL 只是兜底，不能阻止当天内爆量）。
-        if checkpoint_thread_id:
+        if checkpoint_thread_id and not resume:
+            # 续跑必须保留待恢复的 checkpoint：裁剪会把它一起删掉
             self._prune_checkpoint_thread(checkpoint_thread_id)
 
         # 2.2 记忆召回早启动（不阻塞）：深检实测中位 0.48s、偶发数秒抖动，若等到
@@ -3115,6 +3150,22 @@ class AssistantAgentService(BaseService):
                 "recommended_model_tier": "2",
                 "risk_level": "medium",
                 "reason": "os_automation_request",
+                "cost_policy": {"allowed": True},
+            }
+        if resume:
+            # 断点续跑不重新规划：沿用原会话/原 checkpoint，避免换模型/换模式
+            # 导致图结构不匹配（thread 按 agent 类型隔离）。
+            routing_decision = {
+                "intent": "resume",
+                "execution_mode": "single_agent_with_tools",
+                "complexity": "unknown",
+                "needs_tools": True,
+                "needs_agent": True,
+                "needs_multi_agent": False,
+                "reasoning_effort": "medium",
+                "recommended_model_tier": "2",
+                "risk_level": "safe",
+                "reason": "从断点继续执行（不重新规划）",
                 "cost_policy": {"allowed": True},
             }
         # 路由统一入口：不再在此直连 conductor.plan()。旧实现（直连 plan +
@@ -3431,6 +3482,7 @@ class AssistantAgentService(BaseService):
                 pre_authorized_tools=pre_authorized_tools,
                 execution_target=execution_target,
                 soft_deadline=soft_deadline,
+                resume=resume,
             )
         finally:
             # 直接调用方断开（GeneratorExit）或异常时才写跨进程停止标记；

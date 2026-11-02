@@ -294,6 +294,11 @@ class BaseAgent(Serializable, Runnable):
         ).strip()
         if not thread_id:
             return False
+        # 与 _resolve_checkpoint_config 保持同一命名：稳定 thread 还需追加 agent 类型，
+        # 否则查的是不存在的裸 thread，永远判定「无断点」。
+        agent_name = str(getattr(self, "name", "") or "").strip()
+        if agent_name:
+            thread_id = f"{thread_id}:{agent_name}"
         checkpointer = getattr(self._agent, "checkpointer", None)
         if checkpointer is None:
             return False
@@ -303,10 +308,13 @@ class BaseAgent(Serializable, Runnable):
             )
             if snapshot is None:
                 return False
-            # 进程崩溃/异常终止会留下 pending_writes（含 __error__ 或待写节点数据）；
-            # 它非空说明图有未完成的执行。正常跑完的 checkpoint 无 pending_writes。
+            # 必须同时满足：有待写数据，且 checkpoint 里有**待执行节点**（next 非空）。
+            # 节点内部抛错会留下 pending_writes（如 __error__），但 next 可能为空——
+            # 这种状态 ``ainvoke(None)`` 不会重新执行任何节点，续跑会空等；
+            # 只有崩溃发生在 super-step 边界（next 非空）才是真正可续跑的断点。
             pending_writes = getattr(snapshot, "pending_writes", None) or []
-            return len(pending_writes) > 0
+            next_nodes = getattr(snapshot, "next", None) or ()
+            return bool(pending_writes) and bool(next_nodes)
         except Exception:
             logging.warning(
                 "查询 checkpoint 待续跑状态失败 thread_id=%s", thread_id, exc_info=True

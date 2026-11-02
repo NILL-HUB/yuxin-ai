@@ -219,7 +219,7 @@ class _ChatService:
         self.unmarked = []
         self.closed = False
 
-    def chat(self, req, account, invoke_from=""):
+    def chat(self, req, account, invoke_from="", resume=False):
         def gen():
             try:
                 for frame in self.frames:
@@ -305,7 +305,7 @@ def test_execute_chat_run_timeout_watchdog_force_finishes(monkeypatch):
     )
 
     class _BlockingChatService(_ChatService):
-        def chat(self, req, account, invoke_from=""):
+        def chat(self, req, account, invoke_from="", resume=False):
             def gen():
                 yield 'event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n'
                 deadline = _time.monotonic() + 1.5
@@ -374,3 +374,45 @@ def test_execute_chat_run_parses_structured_error_frame():
     assert run.finished["status"] == "failed"
     assert run.finished["failure_kind"] == "transient"
     assert run.finished["retryable"] is True
+
+
+def test_finish_records_resume_token():
+    service = _service()
+    run = service.create("account-1")
+    saved = service.finish(
+        run["run_id"],
+        "failed",
+        resume_token={"thread_id": "conv:c1:default_agent", "agent": "default_agent"},
+    )
+    assert saved["resume_token"]["thread_id"] == "conv:c1:default_agent"
+
+
+def test_execute_chat_run_parses_resume_token_and_passes_resume_flag():
+    from internal.task.assistant_agent_tasks import _execute_chat_run
+
+    run = _RunRecorder()
+    service = _ChatService(
+        [
+            'event: agent_start\ndata:{"message_id":"m-1","conversation_id":"c-1"}\n\n',
+            'event: error\ndata:{"observation":"执行失败","error_code":"agent_execution_failed","resume_token":{"thread_id":"conv:c-1:default_agent","agent":"default_agent"}}\n\n',
+        ]
+    )
+    service.resume_seen = None
+
+    original_chat = service.chat
+    def _chat(req, account, invoke_from="", resume=False):
+        service.resume_seen = resume
+        return original_chat(req, account, invoke_from=invoke_from, resume=resume)
+    service.chat = _chat
+
+    _execute_chat_run(
+        run_service=run,
+        service=service,
+        account=object(),
+        req=object(),
+        run_id="run-1",
+        resume=True,
+    )
+
+    assert service.resume_seen is True
+    assert run.finished["resume_token"]["agent"] == "default_agent"
