@@ -38,7 +38,9 @@ class ScheduleIntentParser:
     def _build_messages(self, system_prompt: str, user_input: str, history: list[dict] | None) -> list:
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-        messages = [SystemMessage(system_prompt)]
+        # 业务时间上下文：没有它模型会把「明天上午 9 点」当成缺信息，反问用户
+        # 「今天是几号」（2026-11-02 真实走查）。换算责任在系统侧，不在用户。
+        messages = [SystemMessage(system_prompt + self._time_context())]
         for turn in history or []:
             if turn.get("user"):
                 messages.append(HumanMessage(turn["user"]))
@@ -46,6 +48,22 @@ class ScheduleIntentParser:
                 messages.append(AIMessage(turn["assistant"]))
         messages.append(HumanMessage(user_input))
         return messages
+
+    @staticmethod
+    def _time_context() -> str:
+        """当前业务时区时间（供模型换算「今天/明天/下周一」）。"""
+        from internal.service.schedule_task_service import _app_timezone
+
+        tz = _app_timezone()
+        now = datetime.now(UTC).astimezone(tz)
+        weekday = "一二三四五六日"[now.weekday()]
+        return (
+            f"\n\n当前时间：{now.strftime('%Y-%m-%d %H:%M:%S')}"
+            f"（周{weekday}，时区 {getattr(tz, 'key', str(tz))}）。\n"
+            "用户说的「今天/明天/后天/下周X/下个月」一律基于该当前时间换算，"
+            "不要反问用户今天是几号；只有确实无法从上下文确定日期时，"
+            "才把日期问题放进 missing_fields。"
+        )
 
     def _parse_json(self, raw: str) -> dict:
         match = re.search(r"\{.*\}", raw, re.DOTALL)
