@@ -116,7 +116,8 @@ class ExportDocumentTool(BaseTool):
             "file_id": result.file_id,
             "name": result.name,
             "size": result.size,
-            "url": result.url,
+            # 不把签名 URL 放在顶层：模型会把顶层 url 原文抄进回答（含 q-ak/签名）。
+            # 下载地址只放 artifacts/workbench，由附件卡与工作台消费。
             "folder": result.folder,
             "format": FORMAT_LABELS[result_format],
             "message": (

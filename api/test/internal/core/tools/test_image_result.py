@@ -94,3 +94,51 @@ def test_persist_and_build_result_carries_file_id_and_falls_back(monkeypatch):
     # 成功落库的那张带 file_id（→ artifact.id）；失败回退的那张没有 id
     assert payload["artifacts"][0]["id"] == "uf-123"
     assert "id" not in payload["artifacts"][1]
+
+
+def test_kolors_returns_persisted_artifact_envelope(monkeypatch):
+    """Kolors 必须返回统一 artifacts（持久化后的地址），不得回传临时 URL 文本。"""
+    import json
+
+    import importlib
+
+    from internal.core.tools.builtin_tools.providers import generated_asset_persistence
+
+    kolors = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.siliconflow."
+        "siliconflow_kolors_text_to_image"
+    )
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "images": [{"url": "https://tmp.example/a.png"}],
+                "timings": {"inference": 1.2},
+                "seed": 7,
+            }
+
+    monkeypatch.setattr(kolors.requests, "post", lambda *args, **kwargs: _Resp())
+    monkeypatch.setattr(
+        kolors.LanguageModelService,
+        "get_provider_credentials",
+        classmethod(lambda cls, provider=None: {"api_key": "k", "base_url": "https://api"}),
+    )
+    monkeypatch.setattr(
+        generated_asset_persistence,
+        "persist_remote_image",
+        lambda url, source, account_id=None: {
+            "url": "https://cos.example/a.png",
+            "name": "a.png",
+            "id": "file-1",
+        },
+    )
+
+    payload = json.loads(kolors._generate_image("a cat"))
+
+    assert payload["ok"] is True
+    assert payload["artifacts"][0]["url"] == "https://cos.example/a.png"
+    assert payload["artifacts"][0]["id"] == "file-1"
+    assert "tmp.example" not in json.dumps(payload)

@@ -3,6 +3,7 @@ from langchain_core.tools import Tool
 from pydantic import BaseModel, Field
 from internal.lib.helper import add_attribute
 from internal.service.language_model_service import LanguageModelService
+from ..image_result import persist_and_build_result
 
 
 class SiliconFlowKolorsTextToImageArgsSchema(BaseModel):
@@ -63,33 +64,29 @@ def _generate_image(prompt: str, **kwargs) -> str:
         data = response.json()
 
         if "images" in data and len(data["images"]) > 0:
-            result_lines = [
-                f"✓ 成功生成 {len(data['images'])} 张图像",
-                f"模型: Kwai-Kolors/Kolors",
-                f"尺寸: {image_size}",
-                f"推理步数: {num_inference_steps}",
-                f"引导系数: {guidance_scale}",
-                ""
+            image_urls = [
+                str(img.get("url") or "")
+                for img in data["images"]
+                if str(img.get("url") or "").strip()
             ]
+            if not image_urls:
+                return "图像生成失败：未返回可用图像地址"
 
-            # 添加每张图片的信息
-            for idx, img in enumerate(data["images"], 1):
-                img_url = img.get("url", "")
-                result_lines.append(f"图片 {idx}:")
-                result_lines.append(f"  URL: {img_url}")
-                result_lines.append(f"  提示: 图片URL有效期为1小时，请及时下载保存")
-                result_lines.append("")
-
-            # 添加时间信息
-            if "timings" in data:
-                timings = data["timings"]
-                result_lines.append(f"生成耗时: {timings.get('inference', 'N/A')}秒")
-
-            # 添加种子信息
-            if "seed" in data:
-                result_lines.append(f"随机种子: {data['seed']}")
-
-            return "\n".join(result_lines)
+            # 统一图片产物信封：先下载并持久化到平台存储，再返回 artifacts。
+            # 历史缺陷：直接回传供应商临时 URL（1 小时失效、含临时路径），
+            # 前端拿不到 artifact 约定、多张图只显示一张，模型还会把签名 URL 原文发给用户。
+            timings = data.get("timings") or {}
+            return persist_and_build_result(
+                image_urls,
+                source="kolors",
+                model="Kwai-Kolors/Kolors",
+                message="已按描述生成图片，可直接查看或下载。",
+                account_id=kwargs.get("account_id"),
+                extra={
+                    "inference_seconds": timings.get("inference"),
+                    "seed": data.get("seed"),
+                },
+            )
         else:
             return "图像生成失败：未返回图像数据"
 
