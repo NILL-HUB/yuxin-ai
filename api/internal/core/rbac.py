@@ -159,6 +159,7 @@ DEFAULT_ROLES = [
         "运营管理员",
         "管理应用、工作流、知识库、工具、用户和日常运营",
         _permission_codes(
+            "admin:access",
             "app:read",
             "app:create",
             "app:update",
@@ -215,6 +216,7 @@ DEFAULT_ROLES = [
         "财务管理员",
         "管理套餐、卡密和收入数据",
         _permission_codes(
+            "admin:access",
             "plan:read",
             "plan:update",
             "redeem_code:read",
@@ -227,6 +229,7 @@ DEFAULT_ROLES = [
         "客服人员",
         "查询用户和基础资料",
         _permission_codes(
+            "admin:access",
             "user:read",
             "app:read",
             "workflow:read",
@@ -238,6 +241,7 @@ DEFAULT_ROLES = [
         "审核人员",
         "审核应用、工作流、插件等内容",
         _permission_codes(
+            "admin:access",
             "user:read",
             "app:read",
             "workflow:read",
@@ -254,6 +258,7 @@ DEFAULT_ROLES = [
         "只读观察员",
         "只读查看后台数据",
         _permission_codes(
+            "admin:access",
             "app:read",
             "workflow:read",
             "dataset:read",

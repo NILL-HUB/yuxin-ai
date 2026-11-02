@@ -423,6 +423,43 @@ class TestAdminUserService:
         assert "超级管理员账号已存在" in str(exc_info.value)
         assert session.commits == 0
 
+    def test_create_super_admin_tolerates_existing_duplicate_super_admins(self):
+        """历史数据已有多个 active 超管时，应按「已存在超管」拒绝，而不是 500。
+
+        规则只拦截新增、不回溯清理旧数据；查询写 one_or_none 会抛
+        MultipleResultsFound，管理端创建超管直接 500。
+        """
+        duplicates = [
+            AdminUser(id=uuid4(), email="root1@example.com", name="Root1", status="active"),
+            AdminUser(id=uuid4(), email="root2@example.com", name="Root2", status="active"),
+        ]
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=None),
+            _QueryStub(all_result=duplicates),
+        ])
+        service = AdminUserService(session=session)
+
+        with pytest.raises(FailException) as exc_info:
+            service.create_admin_user(
+                email="new@example.com",
+                name="New Admin",
+                password="Admin123456",
+                role_codes=["super_admin"],
+            )
+
+        assert "超级管理员账号已存在" in str(exc_info.value)
+        assert session.commits == 0
+
+    def test_get_active_super_admin_returns_first_when_duplicated(self):
+        duplicates = [
+            AdminUser(id=uuid4(), email="root1@example.com", name="Root1", status="active"),
+            AdminUser(id=uuid4(), email="root2@example.com", name="Root2", status="active"),
+        ]
+        session = _SessionStub([_QueryStub(all_result=duplicates)])
+        service = AdminUserService(session=session)
+
+        assert service._get_active_super_admin_user() is duplicates[0]
+
     def test_update_admin_user_should_reject_removing_only_super_admin_role(self):
         super_admin_id = uuid4()
         admin_user = AdminUser(id=super_admin_id, email="root@example.com", name="Root", status="active")

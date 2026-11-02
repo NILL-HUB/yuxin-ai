@@ -837,7 +837,9 @@ class AdminUserService:
         )
         if exclude_admin_user_id is not None:
             query = query.filter(AdminUser.id != exclude_admin_user_id)
-        return query.one_or_none()
+        # 只用于「是否已存在」判断：历史数据可能已存在多个 active 超管（规则只拦截
+        # 新增，不回溯清理），用 one_or_none 会抛 MultipleResultsFound → 500。
+        return query.first()
 
     def _ensure_super_admin_assignment_allowed(self, role_codes: list[str], current_admin_user_id=None) -> None:
         if SUPER_ADMIN_ROLE_CODE not in role_codes:

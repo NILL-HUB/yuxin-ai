@@ -119,6 +119,13 @@ class TestAdminRbacService:
             assert ":" in code
             assert code != str(uuid4())
 
+    def test_every_default_role_can_enter_admin_backend(self):
+        """/admin 默认页需要 admin:access；所有内置管理角色都必须能落地，而不是先看 403。"""
+        for spec in DEFAULT_ROLES:
+            if spec.code == "super_admin":
+                continue
+            assert "admin:access" in spec.permission_codes, spec.code
+
     def test_initialize_defaults_should_create_missing_permissions_roles_and_grants(self):
         permissions = _catalog_permissions()
         roles = _catalog_roles()
