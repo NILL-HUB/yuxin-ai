@@ -271,6 +271,15 @@ Electron 主进程（desktop/main.js，唯一入口）
   旧客户端不受影响。
 
 
+### 1i. 媒体权限：麦克风/摄像头（2026-11-04）
+
+- 主窗口 renderer 以 `file://` 加载（Origin: null），Electron 没有可交互的授权气泡；`main.js` 在 `app.whenReady()` 内对 `session.defaultSession` 显式配置：
+  - `setPermissionRequestHandler`：仅放行 `media`（`getUserMedia` 的麦克风/摄像头），其余权限一律拒绝；
+  - `setPermissionCheckHandler`：同样仅 `media` 返回 true，避免 `navigator.permissions` 预检把语音能力判死。
+- **系统级闸门仍存在**：Windows「隐私和安全性 → 麦克风 → 允许桌面应用访问你的麦克风」必须开启，应用无法绕过；被系统禁用时 `getUserMedia` 报 `NotAllowedError`，首页语音面板显示「麦克风不可用」，点「恢复聆听」重试。
+- 生效方式：`npm run dev`（electron.exe）即时生效；打包版需重新打包（`npm run dist`）后随安装包生效。
+- 语音入口：首页输入框语音图标 → 「互动式对话」（输入区替换为内嵌实时语音面板）或「语音转文字」（录音转写填入输入框），见 `03-orchestration-infra.md` 的对话 UI 章节。
+
 ### 1h. 单实例、托盘图标与进程命名（2026-10-21）
 
 - **单实例（防多开抢端口）**：`main.js` 在 `app.whenReady()` 之前调用

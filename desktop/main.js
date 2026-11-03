@@ -1216,6 +1216,15 @@ app.whenReady().then(async () => {
   // 移除默认应用菜单栏（File/Edit/View...），呈现原生客户端外观
   Menu.setApplicationMenu(null)
 
+  // 麦克风/摄像头权限：renderer 以 file:// 加载（Origin: null），Electron 没有
+  // 可交互的授权气泡，显式放行 media 权限，保证语音对话/录音在桌面端可用。
+  // 说明：Windows 的「隐私和安全性 → 麦克风 → 允许桌面应用访问」仍是系统级
+  // 闸门，应用无法绕过；被系统禁用时 getUserMedia 会报错，走 UI 的「麦克风不可用」。
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission === 'media')
+  })
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === 'media')
+
   credentialStore = createCredentialStore({
     filePath: path.join(app.getPath('userData'), 'credential.bin'),
     safeStorage: safeStorage.isEncryptionAvailable() ? safeStorage : null,
