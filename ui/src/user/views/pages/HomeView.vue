@@ -12,6 +12,7 @@ import RunFailureBanner from '@/user/components/RunFailureBanner.vue'
 import ScheduleSuggestionCard, { type ScheduleSuggestion } from '@/user/components/ScheduleSuggestionCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
+import ChatTurnNavigator from '@/shared/components/chat/ChatTurnNavigator.vue'
 import { QueueEvent, getDesktopDeviceId } from '@/shared/config'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useGetHomeIntent } from '@/user/hooks/use-home'
@@ -111,6 +112,10 @@ defineOptions({
 // 1.定义页面所需数据
 const homePageRef = ref<HTMLElement | null>(null)
 const bottomAnchorRef = ref<HTMLElement | null>(null)
+// 轮次导航只在对话区足够宽时出现，宽度变化（含工作台开合）由 ResizeObserver 驱动
+const TURN_NAV_MIN_CONTAINER_WIDTH = 1080
+const showTurnNavigator = ref(false)
+let homePageResizeObserver: ResizeObserver | null = null
 const image_urls = ref<string[]>([])
 const HOME_QUERY_DRAFT_STORAGE_KEY = 'draft:home:query'
 const HOME_INTRO_AUDIO_PLAYED_KEY = 'home:intro:audio:played' // localStorage key for tracking audio play status
@@ -184,7 +189,6 @@ const shouldAutoScrollToBottom = ref(true)
 const showScrollToBottomButton = ref(false)
 const humanMessageElements = ref<HTMLElement[]>([])
 const currentHumanMessageIndex = ref(-1)
-const hoveredHumanMessageIndex = ref<number | null>(null)
 const HUMAN_NAV_BOTTOM_DISTANCE_THRESHOLD = 500
 const isStreamingResponse = ref(false)
 const billingEvents = ref<BillingUsageEvent[]>([])
@@ -560,7 +564,7 @@ const handleQueryInput = () => {
   adjustQueryTextareaHeight()
 }
 
-const truncateHumanNavPreview = (text: string, maxLength: number = 12) => {
+const truncateHumanNavPreview = (text: string, maxLength: number = 320) => {
   const normalizedText = String(text || '').trim()
   const characters = Array.from(normalizedText)
   if (characters.length <= maxLength) return normalizedText
@@ -582,18 +586,18 @@ const humanNavItems = computed(() => {
     .reverse()
     .map((item, index) => {
       const query = String(item.query || '').trim()
+      const answer = String(item.answer || '').trim()
       const imageCount = Array.isArray(item.image_urls) ? item.image_urls.length : 0
 
       return {
         key: item.id || `${item.created_at}-${index}`,
-        label: String(index + 1),
         previewText: truncateHumanNavPreview(
           query ||
             (imageCount > 0
               ? t('home.messages.imageCount', { count: imageCount })
               : t('home.messages.empty')),
         ),
-        imageCount,
+        assistantPreview: answer ? truncateHumanNavPreview(answer) : '',
       }
     })
 })
@@ -836,12 +840,6 @@ watch(
 watch(
   () => messages.value.length,
   async () => {
-    if (
-      hoveredHumanMessageIndex.value !== null &&
-      hoveredHumanMessageIndex.value >= messages.value.length
-    ) {
-      hoveredHumanMessageIndex.value = null
-    }
     await nextTick(() => {
       collectHumanMessageElements()
       updateScrollToBottomButtonVisibility()
@@ -1268,6 +1266,27 @@ const updateScrollToBottomButtonHorizontalPosition = () => {
 
 const handleViewportChange = () => {
   updateScrollToBottomButtonHorizontalPosition()
+}
+
+const observeHomePageWidth = () => {
+  if (typeof ResizeObserver === 'undefined') return
+  homePageResizeObserver?.disconnect()
+  const element = homePageRef.value
+  if (!element) return
+
+  const applyWidth = (width: number) => {
+    showTurnNavigator.value = width >= TURN_NAV_MIN_CONTAINER_WIDTH
+  }
+  applyWidth(element.clientWidth)
+  homePageResizeObserver = new ResizeObserver((entries) => {
+    applyWidth(entries[0]?.contentRect.width ?? 0)
+  })
+  homePageResizeObserver.observe(element)
+}
+
+const stopObservingHomePageWidth = () => {
+  homePageResizeObserver?.disconnect()
+  homePageResizeObserver = null
 }
 
 const collectHumanMessageElements = () => {
@@ -2152,6 +2171,7 @@ onMounted(async () => {
     updateScrollToBottomButtonVisibility()
     updateScrollToBottomButtonHorizontalPosition()
     adjustQueryTextareaHeight()
+    observeHomePageWidth()
   })
 
   if (typeof window !== 'undefined') {
@@ -2185,6 +2205,7 @@ onActivated(async () => {
     updateScrollToBottomButtonVisibility()
     updateScrollToBottomButtonHorizontalPosition()
     adjustQueryTextareaHeight()
+    observeHomePageWidth()
   })
 
   if (typeof window !== 'undefined') {
@@ -2209,6 +2230,7 @@ onUnmounted(() => {
   introductionAbortController.value = null
   stopAutoScrollObserver()
   stopAutoScrollTicker()
+  stopObservingHomePageWidth()
   stopAudioStream()
 
   if (typeof window !== 'undefined') {
@@ -2234,14 +2256,14 @@ onUnmounted(() => {
     <div class="relative z-10 flex h-full min-h-0 w-full flex-col overflow-hidden">
       <div
         v-if="getAssistantAgentMessagesWithPageLoading && messages.length === 0"
-        class="flex-1 min-h-0 w-full max-w-[760px] mx-auto px-4 sm:px-6 pt-6"
+        class="flex-1 min-h-0 w-full max-w-[1020px] mx-auto px-4 sm:px-6 pt-6"
       >
         <chat-conversation-skeleton :pair-count="6" />
       </div>
       <!-- 历史对话列表 -->
       <div
         v-else-if="messages.length > 0"
-        class="home-chat-thread flex-1 min-h-0 flex flex-col w-full max-w-[760px] mx-auto px-4 sm:px-6"
+        class="home-chat-thread flex-1 min-h-0 flex flex-col w-full max-w-[1020px] mx-auto px-4 sm:px-6"
       >
         <div
           class="mb-4 flex min-h-[64px] items-center justify-center rounded-2xl border border-border-c/60 bg-surface/60 px-4 py-3 backdrop-blur-md shadow-[var(--aicss-shadow-card)]"
@@ -2321,55 +2343,19 @@ onUnmounted(() => {
           >
             <icon-down class="text-lg" />
           </button>
-
-          <div
-            v-if="humanNavItems.length > 0"
-            class="fixed right-3 top-1/2 z-20 flex -translate-y-1/2 flex-col items-end gap-3 sm:right-6 lg:right-8"
-          >
-            <div
-              v-for="(navItem, index) in humanNavItems"
-              :key="navItem.key"
-              class="relative flex justify-end"
-              @mouseenter="hoveredHumanMessageIndex = index"
-              @mouseleave="
-                hoveredHumanMessageIndex =
-                  hoveredHumanMessageIndex === index ? null : hoveredHumanMessageIndex
-              "
-            >
-              <div
-                v-if="hoveredHumanMessageIndex === index"
-                class="pointer-events-none absolute right-full top-1/2 mr-4 hidden -translate-y-1/2 md:block"
-              >
-                <div
-                  class="human-nav-preview-bubble max-w-[320px] px-4 py-2.5 text-sm text-text-2"
-                >
-                  {{ navItem.previewText }}
-                </div>
-              </div>
-
-              <button
-                class="group flex h-6 w-6 items-center justify-center"
-                @click="scrollToHumanMessageByIndex(index)"
-                :aria-label="t('home.messages.jumpToMessage', { index: index + 1 })"
-              >
-                <span
-                  class="block transition-all duration-300"
-                  :class="
-                    index === currentHumanMessageIndex
-                      ? 'human-nav-active-dot h-4 w-4 rounded-full'
-                      : 'h-2.5 w-2.5 rounded-full bg-subtle/75 group-hover:scale-110 group-hover:bg-muted/80'
-                  "
-                />
-              </button>
-            </div>
-          </div>
         </div>
+        <chat-turn-navigator
+          :items="humanNavItems"
+          :active-index="currentHumanMessageIndex"
+          :visible="showTurnNavigator"
+          @jump="scrollToHumanMessageByIndex"
+        />
       </div>
       <!-- 对话列表为空时展示的对话开场白 -->
       <div
         v-else
         ref="emptyStateScroller"
-        class="home-chat-empty-state flex-1 min-h-0 flex flex-col w-full max-w-[760px] mx-auto p-6 pt-8 gap-2 items-center justify-start overflow-y-auto scrollbar-w-none"
+        class="home-chat-empty-state flex-1 min-h-0 flex flex-col w-full max-w-[1020px] mx-auto p-6 pt-8 gap-2 items-center justify-start overflow-y-auto scrollbar-w-none"
       >
         <div class="mb-9 w-full max-w-[600px]">
           <div class="text-[40px] font-bold text-text mt-[52px] mb-4">
@@ -2611,48 +2597,4 @@ onUnmounted(() => {
 
 /* 右侧工作台布局（坞容器 / 浮标 / 主内容让位）已上提 DefaultLayout，
    见 views/layouts/components/WorkbenchDock.vue 与 .layout-main */
-
-.human-nav-preview-bubble {
-  width: fit-content;
-  max-width: 320px;
-  background: color-mix(in srgb, var(--aicss-surface) 96%, transparent);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  border: 1px solid var(--aicss-border);
-  border-radius: 18px;
-  box-shadow: var(--aicss-shadow-card);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.human-nav-active-dot {
-  background: linear-gradient(
-    135deg,
-    var(--aicss-accent-text) 0%,
-    var(--aicss-accent) 50%,
-    var(--aicss-violet) 100%
-  );
-  background-size: 200% 200%;
-  border: 1px solid color-mix(in srgb, var(--aicss-surface) 86%, transparent);
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--aicss-surface) 28%, transparent),
-    0 10px 22px var(--aicss-accent-soft);
-  animation: human-nav-active-shift 3s ease-in-out infinite;
-}
-
-@keyframes human-nav-active-shift {
-  0% {
-    background-position: 0% 50%;
-    transform: scale(1);
-  }
-  50% {
-    background-position: 100% 50%;
-    transform: scale(1.08);
-  }
-  100% {
-    background-position: 0% 50%;
-    transform: scale(1);
-  }
-}
 </style>

@@ -71,6 +71,7 @@ export default  {
       disclaimer: '我的内容由AI生成，无法确保真实准确，仅供参考',
       scrollToBottom: '滚动到底部',
       jumpToMessage: '跳转到第 {index} 条用户消息',
+      navigationLabel: '消息导航',
       clearConversationFailed: '清空会话失败，请重试',
       emptyQueryWarning: '用户提问不能为空',
       pendingQueryWarning: '上一次提问还未结束，请稍等',

@@ -10,7 +10,7 @@
  * 「让小钰改」跨页：非对话页点击后把指令写入 compose store 并跳转对话页，
  * 由 HomeView 消费预填（不在布局层直接操作输入框）。
  */
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import WorkbenchPanel from '@/shared/components/workbench/WorkbenchPanel.vue'
@@ -21,11 +21,14 @@ import {
 } from '@/shared/views/workbench'
 import { useWorkbenchComposeStore } from '@/user/stores/workbench-compose'
 
-const DEFAULT_WIDTH = 520
 const MIN_WIDTH = 320
 const MAX_WIDTH = 1200
 const WIDTH_STEP = 16
-const STORAGE_KEY = 'workbench:width:v2'
+// 默认宽度按 ZCode 的比例跟随视口（1920 宽屏 → 760px）；用户拖拽后以拖拽值为准
+const DEFAULT_WIDTH_RATIO = 0.4
+const DEFAULT_WIDTH_MIN = 480
+const DEFAULT_WIDTH_MAX = 760
+const STORAGE_KEY = 'workbench:width:v3'
 
 const route = useRoute()
 const router = useRouter()
@@ -35,21 +38,39 @@ const composeStore = useWorkbenchComposeStore()
 const clampWidth = (value: number) =>
   Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(value)))
 
-const readStoredWidth = (): number => {
-  if (typeof window === 'undefined') return DEFAULT_WIDTH
-  const raw = Number(window.localStorage.getItem(STORAGE_KEY))
-  return Number.isFinite(raw) && raw > 0 ? clampWidth(raw) : DEFAULT_WIDTH
+const resolveDefaultWidth = () => {
+  if (typeof window === 'undefined') return DEFAULT_WIDTH_MAX
+  const ratioWidth = window.innerWidth * DEFAULT_WIDTH_RATIO
+  return clampWidth(Math.min(DEFAULT_WIDTH_MAX, Math.max(DEFAULT_WIDTH_MIN, ratioWidth)))
 }
 
-const width = ref(readStoredWidth())
+const readStoredWidth = (): number | null => {
+  if (typeof window === 'undefined') return null
+  const raw = Number(window.localStorage.getItem(STORAGE_KEY))
+  return Number.isFinite(raw) && raw > 0 ? clampWidth(raw) : null
+}
+
+const storedWidth = readStoredWidth()
+const width = ref(storedWidth ?? resolveDefaultWidth())
+let userAdjustedWidth = storedWidth !== null
+
 const resizing = ref(false)
 let startX = 0
 let startWidth = 0
 
 watch(width, (value) => {
-  if (typeof window !== 'undefined') {
-    window.localStorage.setItem(STORAGE_KEY, String(Math.round(value)))
-  }
+  if (!userAdjustedWidth || typeof window === 'undefined') return
+  window.localStorage.setItem(STORAGE_KEY, String(Math.round(value)))
+})
+
+/** 未手动拖拽时，默认宽度随窗口宽度变化（工作台开合/窗口缩放都保持 ZCode 比例） */
+const onWindowResize = () => {
+  if (userAdjustedWidth) return
+  width.value = resolveDefaultWidth()
+}
+
+onMounted(() => {
+  window.addEventListener('resize', onWindowResize)
 })
 
 const onCompose = (text: string) => {
@@ -83,6 +104,7 @@ const onResizeStart = (event: PointerEvent) => {
 const onResizeMove = (event: PointerEvent) => {
   if (!resizing.value) return
   // 手柄在卡片左缘：向左拖动 = 变宽
+  userAdjustedWidth = true
   width.value = clampWidth(startWidth + (startX - event.clientX))
 }
 
@@ -94,15 +116,19 @@ const onResizeEnd = () => {
 }
 
 const resetWidth = () => {
-  width.value = DEFAULT_WIDTH
+  userAdjustedWidth = false
+  if (typeof window !== 'undefined') window.localStorage.removeItem(STORAGE_KEY)
+  width.value = resolveDefaultWidth()
 }
 
 const adjustWidth = (delta: number) => {
+  userAdjustedWidth = true
   width.value = clampWidth(width.value + delta)
 }
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onResizeMove)
+  window.removeEventListener('resize', onWindowResize)
   document.body.style.cursor = ''
   document.body.style.userSelect = ''
 })
@@ -144,8 +170,9 @@ onBeforeUnmount(() => {
 .workbench-dock {
   position: relative;
   flex: none;
-  width: var(--workbench-width, 420px);
-  max-width: 70vw;
+  width: var(--workbench-width, 760px);
+  /* 中间列至少保留约 400px（侧栏 264 + 卡片间距 24 + 中间 412） */
+  max-width: min(70vw, calc(100vw - 700px));
   height: 100%;
   min-height: 0;
   display: flex;

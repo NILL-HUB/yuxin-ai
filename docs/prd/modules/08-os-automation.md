@@ -88,7 +88,7 @@ worker 必须持有持久页面：
   `POST /space/browser-sessions/<conversation_id>/action` 复用同一个 worker 会话
   （`navigate` / `back` / `click` / `type` / `press` / `scroll` / `wait`；`reload` 由快照 URL
   转 `navigate`），按会话归属校验，不新建第二套执行链，也不经过 Agent 审批（用户本人操作
-  自己的浏览器）。工作台宽度可拖拽（默认 520px，上限 1200px 且不超过 70vw）。
+  自己的浏览器）。工作台宽度可拖拽（默认按视口 40% 取 480–760px，1920 宽屏为 760px；上限 1200px 且不超过 70vw 与中间列最小宽度）。
 
 **解析路径只有一条（工具与平台回收站同源）**：Agent 工具（`os_file_task` /
 `os_recycle_bin` / `os_snapshot` / `os_terminal` / `computer_action`）与平台回收站的
