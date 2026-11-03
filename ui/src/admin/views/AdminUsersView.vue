@@ -15,6 +15,7 @@ import {
 } from '@/admin/services/admin-admin-users'
 import { listRoles, type Role } from '@/admin/services/admin-roles'
 import { getErrorMessage } from '@/shared/utils/error'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 import { useAdminStore } from '@/shared/stores/admin'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
@@ -366,7 +367,7 @@ onMounted(async () => {
             <template v-else-if="col.slotName === 'status'">
               <a-tag v-if="record.status === 'active'" size="small" color="green">{{ t('admin.adminUsers.tagActive') }}</a-tag>
               <a-tag v-else-if="record.status === 'disabled'" size="small" color="red">{{ t('admin.adminUsers.tagDisabled') }}</a-tag>
-              <a-tag v-else size="small" color="orange">{{ record.status }}</a-tag>
+              <a-tag v-else size="small" color="orange">{{ semanticLabel('admin_user_status', record.status, '—') }}</a-tag>
             </template>
             <template v-else-if="col.slotName === 'online_status'">
               <a-tag v-if="record.is_online" size="small" color="green">{{ t('admin.adminUsers.online') }}</a-tag>

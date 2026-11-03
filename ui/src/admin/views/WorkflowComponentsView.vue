@@ -7,6 +7,7 @@ import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import AppTag from '@/shared/components/AppTag.vue'
 import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 import {
   approveWorkflowVersion,
   listWorkflowComponents,
@@ -95,7 +96,7 @@ onMounted(load)
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-medium text-text">{{ item.name }}</span>
                 <AppTag :variant="item.status === 'published' ? 'success' : 'neutral'">
-                  {{ item.status }}
+                  {{ semanticLabel('workflow_status', item.status, '—') }}
                 </AppTag>
                 <AppTag v-if="item.is_system" variant="warning">
                   {{ t('admin.workflowComponents.systemTag') }}

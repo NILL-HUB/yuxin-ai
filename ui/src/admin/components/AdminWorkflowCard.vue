@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import type { AdminWorkflowRecord } from '@/shared/models/admin-workflow'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 
 /**
  * 后台工作流卡片，展示单条工作流摘要和可执行动作。
@@ -45,7 +46,7 @@ const { t } = useI18n()
         </p>
       </div>
       <div class="flex shrink-0 flex-col items-end gap-2 text-xs text-slate-500">
-        <span class="rounded-full bg-slate-100 px-2 py-1">{{ workflow.status }}</span>
+        <span class="rounded-full bg-slate-100 px-2 py-1">{{ semanticLabel('workflow_status', workflow.status, '—') }}</span>
         <a-tag v-if="workflow.is_system" color="red" size="small">
           {{ t('admin.workflowsAdmin.systemTag') }}
         </a-tag>

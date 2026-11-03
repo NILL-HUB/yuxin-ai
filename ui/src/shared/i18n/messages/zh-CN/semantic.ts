@@ -62,6 +62,17 @@ export default  {
       draft: '草稿',
       published: '已发布',
     },
+    workflowStatus: {
+      draft: '草稿',
+      published: '已发布',
+      offline: '已下架',
+    },
+    adminUserStatus: {
+      active: '正常',
+      disabled: '已禁用',
+      pending: '待激活',
+      deleted: '已删除',
+    },
     invokeFrom: {
       assistant_agent: '助手',
       web_app: 'Web 应用',

@@ -62,6 +62,17 @@ export default  {
       draft: 'Draft',
       published: 'Published',
     },
+    workflowStatus: {
+      draft: 'Draft',
+      published: 'Published',
+      offline: 'Offline',
+    },
+    adminUserStatus: {
+      active: 'Active',
+      disabled: 'Disabled',
+      pending: 'Pending',
+      deleted: 'Deleted',
+    },
     invokeFrom: {
       assistant_agent: 'Assistant',
       web_app: 'Web app',

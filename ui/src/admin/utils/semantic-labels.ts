@@ -24,6 +24,8 @@ const CATEGORY_KEY_MAP: Record<string, string> = {
   risk_level: 'riskLevel',
   model_tier: 'modelTier',
   app_status: 'appStatus',
+  workflow_status: 'workflowStatus',
+  admin_user_status: 'adminUserStatus',
   invoke_from: 'invokeFrom',
   routing_status: 'routingStatus',
   resource_type: 'resourceType',
