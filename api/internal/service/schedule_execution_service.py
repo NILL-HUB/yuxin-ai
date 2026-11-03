@@ -15,6 +15,13 @@ from internal.exception import FailException, NotFoundException
 from internal.model import Account, Conversation, Message, ScheduleTask, ScheduleTaskRun
 from internal.service.base_service import BaseService
 from internal.service.assistant_agent_resolver import resolve_assistant_agent_app_id
+from internal.service.work_item_service import (
+    KIND_SCHEDULE_RUN,
+    STATE_DONE,
+    STATE_FAILED,
+    STATE_RUNNING,
+    WorkItemService,
+)
 from pkg.sqlalchemy import SQLAlchemy
 
 
@@ -454,7 +461,7 @@ end
         )
 
     def _create_run(self, schedule_task: ScheduleTask) -> ScheduleTaskRun:
-        return self.create(
+        run = self.create(
             ScheduleTaskRun,
             schedule_task_id=schedule_task.id,
             account_id=schedule_task.account_id,
@@ -463,6 +470,31 @@ end
             trigger_source="schedule",
             status=ScheduleRunStatus.RUNNING.value,
         )
+        try:
+            work_item = WorkItemService(db=self.db, redis_client=self.redis_client).create(
+                owner_account_id=schedule_task.account_id,
+                kind=KIND_SCHEDULE_RUN,
+                ref_id=str(run.id),
+                title=str(schedule_task.name or "定时任务")[:255],
+                state=STATE_RUNNING,
+                summary="定时任务执行中",
+                priority="normal",
+                assignment={
+                    "executor_kind": KIND_SCHEDULE_RUN,
+                    "schedule_task_id": str(schedule_task.id),
+                    "run_id": str(run.id),
+                },
+                resume={
+                    "kind": KIND_SCHEDULE_RUN,
+                    "payload": {"schedule_task_id": str(schedule_task.id)},
+                },
+                actor_type="system",
+                reason="定时任务开始执行",
+            )
+            self.update(run, work_item_id=work_item.id)
+        except Exception:
+            logger.warning("创建定时任务工作项失败 run=%s", getattr(run, "id", ""), exc_info=True)
+        return run
 
     def _finish_run(
         self,
@@ -488,6 +520,7 @@ end
             last_run_status=ScheduleRunStatus.SUCCESS.value if success else ScheduleRunStatus.FAILED.value,
             last_result=summary or error or "",
         )
+        self._sync_work_item(run, success=success, summary=summary, error=error)
         self._push_notification(task, run)
         self._publish_feed(task, run, success=success, summary=summary, error=error)
         if not success and ("离线" in (error or "") or "不在线" in (error or "")):
@@ -495,6 +528,23 @@ end
         if not success:
             self._maybe_disable_after_consecutive_failures(task)
         self._archive_once_task(task)
+
+    def _sync_work_item(self, run, *, success: bool, summary: str, error: str) -> None:
+        work_item_id = getattr(run, "work_item_id", None)
+        if not work_item_id:
+            return
+        target = STATE_DONE if success else STATE_FAILED
+        reason = "定时任务完成" if success else f"定时任务失败：{(error or '')[:500]}"
+        try:
+            WorkItemService(db=self.db, redis_client=self.redis_client).transition(
+                work_item_id,
+                target,
+                reason,
+                summary=(summary or error or "")[:4000] or None,
+                actor_type="system",
+            )
+        except Exception:
+            logger.warning("同步定时任务工作项失败 run=%s", getattr(run, "id", ""), exc_info=True)
 
     @staticmethod
     def _clean_feed_result(success: bool, summary: str, error: str) -> tuple[bool, str, str]:
@@ -663,8 +713,10 @@ end
             from app.http.app import injector
             from internal.service.proactive_event_service import ProactiveEventService
 
-            injector.get(ProactiveEventService).report_device_offline(
-                task.account_id, device_name="你的设备"
+            injector.get(ProactiveEventService).run_source(
+                "device_offline",
+                account_id=task.account_id,
+                device_name="你的设备",
             )
         except Exception:
             logger.warning("_report_device_offline: 写入失败（不影响任务结果）", exc_info=True)

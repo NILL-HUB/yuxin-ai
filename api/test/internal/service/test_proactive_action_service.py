@@ -12,13 +12,25 @@ from internal.service.proactive_action_service import (
 def _service():
     service = ProactiveActionService.__new__(ProactiveActionService)
     service.db = MagicMock()
-    service.create = MagicMock(return_value="created")
     service.update = MagicMock()
     return service
 
 
 class TestPrepare:
-    def test_disabled_task_creates_pending_action(self):
+    def test_disabled_task_creates_pending_action(self, monkeypatch):
+        import internal.service.proactive_action_service as mod
+
+        calls = []
+
+        class _ConfirmationService:
+            def __init__(self, **kwargs):
+                pass
+
+            def create_confirmation(self, **kwargs):
+                calls.append(kwargs)
+                return "created"
+
+        monkeypatch.setattr(mod, "ToolConfirmationService", _ConfirmationService)
         service = _service()
         task = SimpleNamespace(id="t1", enabled=False, name="日报")
         service.db.session.query.return_value.filter.return_value.first.side_effect = [
@@ -29,11 +41,11 @@ class TestPrepare:
         result = service.prepare_schedule_reenable("a", "t1", "f1")
 
         assert result == "created"
-        kwargs = service.create.call_args.kwargs
+        kwargs = calls[0]
         assert kwargs["tool_name"] == "proactive_action"
         assert kwargs["tool_input"]["action_type"] == ACTION_SCHEDULE_REENABLE
         assert kwargs["tool_input"]["task_id"] == "t1"
-        assert kwargs["status"] == "pending"
+        assert kwargs["source"] == "proactive"
 
     def test_enabled_task_returns_none(self):
         service = _service()
@@ -42,7 +54,6 @@ class TestPrepare:
         )
 
         assert service.prepare_schedule_reenable("a", "t1") is None
-        service.create.assert_not_called()
 
     def test_existing_pending_action_is_reused(self):
         service = _service()
@@ -54,7 +65,6 @@ class TestPrepare:
         ]
 
         assert service.prepare_schedule_reenable("a", "t1") is existing
-        service.create.assert_not_called()
 
 
 class TestExecute:
@@ -90,24 +100,29 @@ class TestRetryAction:
         assert "立即运行" in kwargs["reason"]
 
     def test_execute_retry_enables_and_dispatches(self, monkeypatch):
-        import internal.task.schedule_tasks as schedule_tasks
+        import internal.service.proactive_action_service as mod
 
-        dispatched = []
-        monkeypatch.setattr(
-            schedule_tasks,
-            "schedule_task_execute",
-            SimpleNamespace(delay=lambda task_id: dispatched.append(task_id)),
-        )
+        calls = []
+
+        class _EffectService:
+            def __init__(self, **kwargs):
+                pass
+
+            def enqueue(self, kind, dedupe_key, payload, **kwargs):
+                calls.append((kind, dedupe_key, payload))
+
+        monkeypatch.setattr(mod, "EffectService", _EffectService)
         service = _service()
         task = SimpleNamespace(id="t1", name="日报")
         service.db.session.query.return_value.filter.return_value.first.return_value = task
         confirmation = SimpleNamespace(
+            id="c1",
             owner_account_id="a",
             tool_input={"action_type": "schedule_retry", "task_id": "t1"},
         )
 
         service.execute(confirmation)
 
-        assert dispatched == ["t1"]
+        assert calls[0][2]["schedule_task_id"] == "t1"
         assert service.update.call_args_list[0].kwargs["enabled"] is True
         assert "立即执行" in service.update.call_args_list[1].kwargs["execution_summary"]

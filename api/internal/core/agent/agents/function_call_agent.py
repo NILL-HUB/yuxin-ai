@@ -2970,15 +2970,13 @@ class FunctionCallAgent(BaseAgent):
         review_decision: Any = None,
     ) -> dict[str, Any] | None:
         try:
-            from datetime import UTC, datetime, timedelta
+            from types import SimpleNamespace
 
             from internal.extension.database_extension import db
-            from internal.model.tool_confirmation import ToolConfirmation
             from internal.service.tool_confirmation_service import (
-                CONFIRMATION_RETENTION_DAYS,
+                ToolConfirmationService,
                 build_resume_context,
                 extract_user_query_from_state,
-                notify_confirmation_required,
             )
 
             tool_name = tool_call.get("name", "")
@@ -2994,9 +2992,6 @@ class FunctionCallAgent(BaseAgent):
                 or state_dict.get("user_id")
                 or state_dict.get("account_id")
             )
-            tool_input = redact_tool_input(
-                str(tool_call.get("name") or ""), dict(tool_call.get("args", {}) or {})
-            )
             # 来源上下文：审批中心/深链需要（迁移新增列 conversation_id/message_id，
             # 此前一直为空 → 审批记录无法关联会话与消息）。message_id 用 task_id
             # （助手链路 task_id 即 message.id），conversation_id 走统一的会话解析。
@@ -3010,39 +3005,31 @@ class FunctionCallAgent(BaseAgent):
                 except (ValueError, TypeError):
                     return None
 
-            with db.sync_auto_commit() as session:
-                confirmation = ToolConfirmation(
-                    owner_account_id=account_id,
-                    tool_name=tool_name,
-                    risk_level=risk_level,
-                    tool_input=tool_input,
-                    status="pending",
-                    spent_credits=0,
-                    conversation_id=_to_uuid_or_none(conversation_id_text),
-                    message_id=_to_uuid_or_none(message_id_value),
-                    reason=f"等待你确认：{self._describe_tool_action(tool_name)}",
-                    # 复活轨道上下文（阶段 2）：suspended 由挂起实现置 True，
-                    # 当前恒 False → 复活分发器惰性，不改变现有等待语义
-                    resume_context=build_resume_context(
-                        thread_id=str(getattr(self.agent_config, "checkpoint_thread_id", "") or ""),
-                        user_query=extract_user_query_from_state(state),
-                    ),
-                    # 兜底取消期限：到期仍未决由定时任务取消（绝不自动继续）
-                    expires_at=datetime.now(UTC).replace(tzinfo=None)
-                    + timedelta(days=CONFIRMATION_RETENTION_DAYS),
-                )
-                session.add(confirmation)
-            # 审批通知（WS + 系统推送，带深链）：让用户尽早看到待审批；失败不影响主流程
-            try:
-                notify_confirmation_required(confirmation)
-            except Exception:
-                logger.warning("审批通知发送失败（不影响确认创建）", exc_info=True)
+            # 统一入口：创建审批 + 工作项 + Mandate + 投递 effect，禁止在 Agent 内直接写表。
+            confirmation = ToolConfirmationService(db=db).create_confirmation(
+                account=SimpleNamespace(id=account_id),
+                tool_name=tool_name,
+                risk_level=risk_level,
+                tool_input=dict(tool_call.get("args", {}) or {}),
+                spent_credits=0,
+                reason=f"等待你确认：{self._describe_tool_action(tool_name)}",
+                conversation_id=_to_uuid_or_none(conversation_id_text),
+                message_id=_to_uuid_or_none(message_id_value),
+                # 复活轨道上下文（阶段 2）：suspended 由挂起实现置 True，
+                # 当前恒 False → 复活分发器惰性，不改变现有等待语义
+                resume_context=build_resume_context(
+                    thread_id=str(getattr(self.agent_config, "checkpoint_thread_id", "") or ""),
+                    user_query=extract_user_query_from_state(state),
+                ),
+                review_decision=review_decision,
+                source="agent",
+            )
             # 是否允许对话卡勾选「以后不再询问」：以行动审查的 grantable 为准
             # （资金/凭据/不可逆/管理员强制确认 = False）。
             grantable = bool(getattr(review_decision, "grantable", False))
             return {
                 "id": str(confirmation.id),
-                "status": confirmation.status,
+                "status": str(getattr(confirmation, "status", "pending") or "pending"),
                 "risk_level": risk_level,
                 "grantable": grantable,
             }

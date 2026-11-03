@@ -28,11 +28,14 @@
     <!-- 状态标签页：待处理 / 已批准 / 已取消 / 全部 -->
     <a-tabs v-model:active-key="activeStatus" @change="onTabChange">
       <a-tab-pane key="pending" :title="t('approvals.tabs.pending')" />
+      <a-tab-pane key="work_items" :title="t('approvals.tabs.workItems')" />
       <a-tab-pane key="proactive" :title="t('approvals.tabs.proactive')" />
       <a-tab-pane key="confirmed" :title="t('approvals.tabs.confirmed')" />
       <a-tab-pane key="cancelled" :title="t('approvals.tabs.cancelled')" />
       <a-tab-pane key="all" :title="t('approvals.tabs.all')" />
     </a-tabs>
+
+    <WorkItemsPanel v-if="activeStatus === 'work_items'" />
 
     <!-- 主动性设置：智能调节 + 三档 + 静默时段（宽屏一行，窄屏自动换行） -->
     <div
@@ -583,6 +586,7 @@ import AppEmpty from '@/shared/components/AppEmpty.vue'
 import AppModal from '@/shared/components/AppModal.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import WorkItemsPanel from '@/user/views/space/approvals/WorkItemsPanel.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import {
   getSmsNotifyPreference,
@@ -708,7 +712,7 @@ const {
   decrement: decrementUnreadCount,
 } = useProactiveUnread()
 
-type StatusTab = 'pending' | 'proactive' | 'confirmed' | 'cancelled' | 'all'
+type StatusTab = 'pending' | 'work_items' | 'proactive' | 'confirmed' | 'cancelled' | 'all'
 const activeStatus = ref<StatusTab>('pending')
 const statusParam = computed(() =>
   activeStatus.value === 'all' ? undefined : activeStatus.value,
@@ -764,6 +768,12 @@ const load = async () => {
       return
     }
     feedItems.value = []
+    if (activeStatus.value === 'work_items') {
+      items.value = []
+      actionItems.value = []
+      total.value = 0
+      return
+    }
     if (activeStatus.value === 'pending') {
       const [result, actions] = await Promise.all([
         getToolConfirmations({

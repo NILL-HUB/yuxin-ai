@@ -51,6 +51,8 @@ class ToolConfirmation(Base):
     # 挂起-复活（阶段 2）上下文：{suspended, thread_id, user_query}
     # suspended 由挂起实现置 True；复活分发器仅在 enabled 且 suspended 时触发（双保险）。
     resume_context = Column(JSONB, nullable=True)
+    # 工作项生命周期投影（2026-11-03）：审批本身是一个「待人处理」工作项
+    work_item_id = Column(UUID, nullable=True)
     updated_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"), server_onupdate=text("CURRENT_TIMESTAMP(0)"), default=_utcnow_naive)
     created_at = Column(DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)"))
 

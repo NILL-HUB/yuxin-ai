@@ -89,5 +89,7 @@ class ScheduleTaskRun(Base):
     result_data = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     error_message = Column(Text, nullable=True)
     message_id = Column(UUID, nullable=True)
+    # 工作项生命周期投影（2026-11-03）
+    work_item_id = Column(UUID, nullable=True)
 
     schedule_task = relationship("ScheduleTask", foreign_keys=[schedule_task_id], lazy="joined")

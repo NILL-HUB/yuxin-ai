@@ -303,6 +303,8 @@ class TaskSession(Base):
     depth = Column(Integer, nullable=False, server_default=text("1"))
     tokens = Column(Integer, nullable=False, server_default=text("0"))
     cost = Column(Numeric(12, 7), nullable=False, server_default=text("0"))
+    # 工作项生命周期投影（2026-11-03）
+    work_item_id = Column(UUID, nullable=True)
     created_at = Column(
         DateTime, nullable=False, server_default=text('CURRENT_TIMESTAMP(0)')
     )

@@ -143,7 +143,8 @@ class KnowledgeIndexingService(BaseService):
             from internal.extension.redis_extension import redis_client
             from internal.service.proactive_event_service import ProactiveEventService
 
-            ProactiveEventService(db=self.db, redis_client=redis_client).report_document_index_failed(
+            ProactiveEventService(db=self.db, redis_client=redis_client).run_source(
+                "document_index_failed",
                 account_id=account_id,
                 document_id=snapshot.get("id"),
                 document_name=snapshot.get("name") or "",

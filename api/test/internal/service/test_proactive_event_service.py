@@ -87,6 +87,73 @@ class TestPrefilter:
         assert result["action"] == "silent"
         assert "预算" in service._emit.call_args.kwargs["reason"]
 
+    def test_result_bypasses_low_confidence(self, monkeypatch):
+        """结果不是「机会」，不因置信度预筛被静默。"""
+        import internal.service.proactive_event_service as mod
+
+        service = _service()
+        decision = MagicMock()
+        decision.decide.return_value = SimpleNamespace(action="feed", reason="结果")
+        monkeypatch.setattr(mod, "ProactiveDecisionService", lambda **kwargs: decision)
+        service._emit = MagicMock(return_value={"id": "x", "action": "feed"})
+
+        result = service.ingest(_event(is_result=True, confidence=0.1))
+
+        assert result["action"] == "feed"
+
+    def test_result_does_not_consume_wake_budget(self, monkeypatch):
+        """用户交代的结果不应被主动唤醒预算静默。"""
+        import internal.service.proactive_event_service as mod
+
+        service = _service()
+        service.redis_client.incr.return_value = DEFAULT_DAILY_WAKE_LIMIT + 1
+        decision = MagicMock()
+        decision.decide.return_value = SimpleNamespace(action="feed", reason="结果")
+        monkeypatch.setattr(mod, "ProactiveDecisionService", lambda **kwargs: decision)
+        service._emit = MagicMock(return_value={"id": "x", "action": "feed"})
+
+        result = service.ingest(_event(is_result=True))
+
+        assert result["action"] == "feed"
+        service.redis_client.incr.assert_not_called()
+
+    def test_required_action_does_not_consume_wake_budget(self, monkeypatch):
+        """需用户决策的动作涉及资金/删除/外发，不能被主动预算静默。"""
+        import internal.service.proactive_event_service as mod
+
+        service = _service()
+        service.redis_client.incr.return_value = DEFAULT_DAILY_WAKE_LIMIT + 1
+        decision = MagicMock()
+        decision.decide.return_value = SimpleNamespace(action="confirm", reason="确认")
+        monkeypatch.setattr(mod, "ProactiveDecisionService", lambda **kwargs: decision)
+        service._emit = MagicMock(return_value={"id": "x", "action": "confirm"})
+
+        result = service.ingest(_event(requires_action=True))
+
+        assert result["action"] == "confirm"
+        service.redis_client.incr.assert_not_called()
+
+    def test_ambiguous_event_enqueues_assessment(self, monkeypatch):
+        import internal.service.proactive_event_service as mod
+
+        service = _service()
+        decision = SimpleNamespace(
+            needs_assessment=True,
+            provisional_action="silent",
+            reason="转模型研判",
+        )
+        monkeypatch.setattr(
+            mod,
+            "ProactiveDecisionService",
+            lambda **kwargs: SimpleNamespace(decide=lambda *a, **k: decision),
+        )
+        service._emit_assessment = MagicMock(return_value={"id": "x", "action": "assessing"})
+
+        result = service.ingest(_event(confidence=0.4))
+
+        assert result["action"] == "assessing"
+        service._emit_assessment.assert_called_once()
+
     def test_wake_budget_allows_within_limit(self, monkeypatch):
         import internal.service.proactive_event_service as mod
 
@@ -194,6 +261,27 @@ class TestNewSources:
         assert event.payload["level"] == "high"
         assert event.priority == "high"
         assert event.source_id.startswith("storage-quota-high:")
+
+
+def test_source_registry_lists_all_sources():
+    from internal.exception import FailException
+
+    service = ProactiveEventService(db=MagicMock(), redis_client=MagicMock())
+    assert set(service.source_kinds()) == {
+        "quota",
+        "device_offline",
+        "goal_stalled",
+        "membership_expiry",
+        "storage_quota",
+        "recycle_purged",
+        "document_index_failed",
+    }
+    try:
+        service.run_source("unknown")
+    except FailException:
+        pass
+    else:
+        raise AssertionError("未知 source 应抛 FailException")
 
 
 def test_report_recycle_auto_purged_builds_event():

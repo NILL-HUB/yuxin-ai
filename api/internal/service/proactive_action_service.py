@@ -12,7 +12,7 @@
 """
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Optional
 
 from injector import inject
@@ -21,6 +21,8 @@ from internal.entity.schedule_task_entity import ScheduleTaskStatus
 from internal.model.schedule_task import ScheduleTask
 from internal.model.tool_confirmation import ToolConfirmation
 from internal.service.base_service import BaseService
+from internal.service.effect_service import KIND_LAUNCH, EffectService
+from internal.service.tool_confirmation_service import ToolConfirmationService
 from pkg.sqlalchemy import SQLAlchemy
 
 PROACTIVE_ACTION_TOOL = "proactive_action"
@@ -63,10 +65,8 @@ class ProactiveActionService(BaseService):
         if existing is not None:
             return existing
 
-        now = datetime.now(UTC).replace(tzinfo=None)
-        return self.create(
-            ToolConfirmation,
-            owner_account_id=account_id,
+        return ToolConfirmationService(db=self.db).create_confirmation(
+            account=SimpleNamespace(id=account_id),
             tool_name=PROACTIVE_ACTION_TOOL,
             risk_level="medium",
             tool_input={
@@ -75,13 +75,14 @@ class ProactiveActionService(BaseService):
                 "task_name": task.name,
                 "feed_id": feed_id,
             },
-            status="pending",
             reason=f"定时任务「{task.name}」连续失败已自动停用，建议重新启用",
             target_system="schedule",
             target_environment="user",
             impact_scope="重新启用该定时任务（可再次停用）",
             rollback_strategy="在定时任务页关闭该任务即可",
-            expires_at=now + timedelta(days=1),
+            expires_in_days=1,
+            notify=True,
+            source="proactive",
         )
 
     def prepare_schedule_retry(
@@ -130,9 +131,12 @@ class ProactiveActionService(BaseService):
         )
         if action_type == ACTION_SCHEDULE_RETRY:
             try:
-                from internal.task.schedule_tasks import schedule_task_execute
-
-                schedule_task_execute.delay(str(task.id))
+                EffectService(db=self.db).enqueue(
+                    KIND_LAUNCH,
+                    f"schedule-retry:{confirmation.id}",
+                    {"schedule_task_id": str(task.id)},
+                    order_key=f"confirmation:{confirmation.id}",
+                )
                 summary = f"已重新启用定时任务「{task.name}」并派发一次立即执行"
             except Exception:
                 import logging

@@ -32,6 +32,8 @@ from .video_draft import VideoDraft, VideoDraftRevision
 from .tag import Tag, AppTag, WorkflowTag
 from .tool_confirmation import ToolConfirmation
 from .proactive_feed import ProactiveFeedItem
+from .work_item import WorkItem, WorkItemEvent, WorkMandate
+from .effect import Effect
 from .agent_action import AgentActionReview, AgentUndoEntry
 from .user_tool_grant import UserToolGrant
 from .agent_evolution_state import AgentEvolutionState
@@ -80,6 +82,7 @@ __all__ = [
     "DesktopDevice", "SessionWorkspaceScope",
     "KnowledgeBase", "KnowledgeDocument", "KnowledgeSegment", "KnowledgePartition", "KnowledgeBaseTag", "KnowledgeDocumentTag", "UserMemory", "ExternalDataSource",
     "ToolConfirmation",
+    "WorkItem", "WorkMandate", "WorkItemEvent", "Effect",
     "PlatformSession",
     "PlatformDraft", "VideoDraft", "VideoDraftRevision",
     "App", "AppConfig", "AppConfigVersion",

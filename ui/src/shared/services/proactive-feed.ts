@@ -49,6 +49,11 @@ export const getProactiveFeedUnreadCount = () => {
   return get<BaseResponse<{ count: number }>>('/proactive-feed/unread-count')
 }
 
+/** 待人处理数量（只算 confirm/execute/requires_action）。 */
+export const getProactiveFeedAttentionCount = () => {
+  return get<BaseResponse<{ count: number }>>('/proactive-feed/attention-count')
+}
+
 export const feedbackProactiveFeed = (
   id: string,
   action: 'useful' | 'not_useful' | 'mute_kind',

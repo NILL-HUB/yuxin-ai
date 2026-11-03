@@ -20,8 +20,17 @@ from uuid import UUID
 from injector import inject
 from sqlalchemy import desc
 
+from internal.extension.redis_extension import redis_client
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
+from .work_item_service import (
+    KIND_TASK_SESSION,
+    STATE_DONE,
+    STATE_FAILED,
+    STATE_QUEUED,
+    STATE_RUNNING,
+    WorkItemService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +71,7 @@ class TaskSessionService(BaseService):
             if exists:
                 continue
             try:
-                self.create(
+                session = self.create(
                     TaskSession,
                     root_conversation_id=root_conversation_id,
                     parent_message_id=parent_message_id,
@@ -73,6 +82,7 @@ class TaskSessionService(BaseService):
                     )[:128],
                     status="pending",
                 )
+                self._ensure_work_item(session)
             except Exception:
                 logger.debug("注册 task_session 失败 task=%s", task_id, exc_info=True)
 
@@ -126,8 +136,83 @@ class TaskSessionService(BaseService):
             )
             with self.db.auto_commit():
                 query.update(fields, synchronize_session=False)
+            self._sync_work_item(
+                root_conversation_id,
+                parent_message_id,
+                task_id,
+                status=str(fields.get("status") or ""),
+                summary=str(fields.get("summary") or ""),
+            )
         except Exception:
             logger.debug("更新 task_session 失败 task=%s", task_id, exc_info=True)
+
+    def _ensure_work_item(self, session) -> None:
+        if getattr(session, "work_item_id", None):
+            return
+        from internal.model import Conversation
+
+        conversation = (
+            self.db.session.query(Conversation)
+            .filter(Conversation.id == session.root_conversation_id)
+            .first()
+        )
+        if conversation is None:
+            return
+        work_item = WorkItemService(db=self.db, redis_client=redis_client).create(
+            owner_account_id=conversation.created_by,
+            kind=KIND_TASK_SESSION,
+            ref_id=str(session.id),
+            title=str(session.agent_name or session.task_id or "子任务")[:255],
+            state=STATE_QUEUED,
+            conversation_id=session.root_conversation_id,
+            message_id=session.parent_message_id,
+            priority="normal",
+            assignment={
+                "executor_kind": "subtask",
+                "task_id": session.task_id,
+                "agent_id": session.agent_id or "",
+            },
+            actor_type="system",
+            reason="子任务已登记",
+        )
+        self.update(session, work_item_id=work_item.id)
+
+    def _sync_work_item(
+        self,
+        root_conversation_id,
+        parent_message_id,
+        task_id,
+        *,
+        status: str,
+        summary: str = "",
+    ) -> None:
+        from internal.model import TaskSession
+
+        mapping = {"running": STATE_RUNNING, "completed": STATE_DONE, "failed": STATE_FAILED}
+        target = mapping.get(status)
+        if target is None:
+            return
+        session = (
+            self.db.session.query(TaskSession)
+            .filter(
+                TaskSession.root_conversation_id == root_conversation_id,
+                TaskSession.parent_message_id == parent_message_id,
+                TaskSession.task_id == str(task_id),
+            )
+            .first()
+        )
+        if session is None or not getattr(session, "work_item_id", None):
+            return
+        try:
+            WorkItemService(db=self.db, redis_client=redis_client).transition(
+                session.work_item_id,
+                target,
+                f"子任务状态：{status}",
+                summary=summary or None,
+                actor_type="system",
+            )
+        except Exception:
+            logger.debug("同步 task_session 工作项失败 task=%s", task_id, exc_info=True)
 
     # ------------------------------------------------------------------
     # 读取

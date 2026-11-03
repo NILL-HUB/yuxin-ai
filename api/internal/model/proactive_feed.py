@@ -13,11 +13,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
     UUID,
+    Boolean,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -62,6 +64,9 @@ class ProactiveFeedItem(Base):
     # 信任账本：useful / not_useful / mute_kind
     feedback = Column(String(32), nullable=True)
     feedback_at = Column(DateTime, nullable=True)
+    # 注意力排序（2026-11-03）：是否需要人处理 + 3/2/1/0 注意力等级
+    requires_action = Column(Boolean, nullable=False, server_default=text("false"))
+    attention_rank = Column(Integer, nullable=False, server_default=text("0"))
     updated_at = Column(
         DateTime,
         nullable=False,

@@ -52,16 +52,17 @@ class ActionContentReviewer:
             return None
 
         try:
-            from internal.service.system_prompt_library_service import (
-                SystemPromptLibraryService,
-            )
+            from internal.service.prompt_sync_service import PromptSyncService
 
-            template = SystemPromptLibraryService().get_prompt_or_default(PROMPT_KEY)
-            prompt = str(template).format(
+            prompt = PromptSyncService.get_prompt(
+                PROMPT_KEY,
                 user_query=str(user_query or "")[:MAX_CONTENT_CHARS],
                 tool_name=str(tool_name or ""),
                 content=text[:MAX_CONTENT_CHARS],
             )
+            if not prompt:
+                logger.warning("内容审查 prompt 未找到 key=%s，按需确认处理", PROMPT_KEY)
+                return None
             response = model.invoke(prompt)
             raw = getattr(response, "content", response)
             if isinstance(raw, list):

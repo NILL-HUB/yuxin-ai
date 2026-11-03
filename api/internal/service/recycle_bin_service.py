@@ -450,7 +450,8 @@ class RecycleBinService:
             from internal.extension.redis_extension import redis_client
             from internal.service.proactive_event_service import ProactiveEventService
 
-            ProactiveEventService(db=db, redis_client=redis_client).report_recycle_auto_purged(
+            ProactiveEventService(db=db, redis_client=redis_client).run_source(
+                "recycle_purged",
                 account_id,
                 purged_count=purged_count,
                 freed_bytes=freed_bytes,

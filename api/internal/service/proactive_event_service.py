@@ -19,11 +19,13 @@
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from injector import inject
 from redis import Redis
 
 from internal.model.billing import CreditAccount, Membership
+from internal.core.proactive.source import ProactiveSource, ProactiveSourceRegistry
 from internal.service.base_service import BaseService
 from internal.service.proactive_decision_service import (
     ACTION_SILENT,
@@ -72,6 +74,61 @@ class ProactiveEventService(BaseService):
     db: SQLAlchemy
     redis_client: Redis
 
+    def __post_init__(self) -> None:
+        registry = ProactiveSourceRegistry()
+        for source in (
+            ProactiveSource(
+                kind="quota",
+                description="积分/算力余额低于阈值",
+                handler=self.check_quota_low,
+                pull=True,
+                default_priority="high",
+            ),
+            ProactiveSource(
+                kind="device_offline",
+                description="需要本机执行的任务遇到设备离线",
+                handler=self.report_device_offline,
+                default_priority="high",
+            ),
+            ProactiveSource(
+                kind="goal_stalled",
+                description="长期目标超过 N 天没有进展",
+                handler=self.check_stalled_goals,
+                pull=True,
+            ),
+            ProactiveSource(
+                kind="membership_expiry",
+                description="会员/套餐即将到期",
+                handler=self.check_membership_expiring,
+                pull=True,
+            ),
+            ProactiveSource(
+                kind="storage_quota",
+                description="存储空间达到 80%/90% 阈值",
+                handler=self.check_storage_quota,
+                pull=True,
+            ),
+            ProactiveSource(
+                kind="recycle_purged",
+                description="回收站达到容量上限后自动清理",
+                handler=self.report_recycle_auto_purged,
+            ),
+            ProactiveSource(
+                kind="document_index_failed",
+                description="知识库素材解析失败，检索不到",
+                handler=self.report_document_index_failed,
+            ),
+        ):
+            registry.register(source)
+        self._source_registry = registry
+
+    def run_source(self, kind: str, **kwargs):
+        """按注册表调用事件源；新增源不再直接 import 具体方法。"""
+        return self._source_registry.get(kind).handler(**kwargs)
+
+    def source_kinds(self) -> list[str]:
+        return self._source_registry.kinds()
+
     # ------------------------------------------------------------------
     # 统一入口
     # ------------------------------------------------------------------
@@ -96,21 +153,66 @@ class ProactiveEventService(BaseService):
                 priority=event.priority,
             ),
         )
+        if getattr(decision, "needs_assessment", False):
+            return self._emit_assessment(event, decision)
         return self._emit(event, action=decision.action, reason=decision.reason)
+
+    def _emit_assessment(self, event: ProactiveEvent, decision) -> Optional[dict]:
+        """规则无法确定时先落影子，再异步研判；研判完成前不打扰用户。"""
+        item = ProactiveFeedService(db=self.db).publish(
+            account_id=event.account_id,
+            kind=event.kind,
+            title=event.title,
+            summary=event.summary,
+            reason=decision.reason or event.reason,
+            source_type=event.source_type,
+            source_id=event.source_id,
+            priority=event.priority,
+            status="shadow",
+            delivery_level=0,
+            payload={
+                **(event.payload or {}),
+                "decision": decision.provisional_action or ACTION_SILENT,
+                "delivery_level": 0,
+                "is_result": event.is_result,
+                "requires_action": event.requires_action,
+                "confidence": event.confidence,
+                "assessment_status": "pending",
+                "provisional_action": decision.provisional_action or ACTION_SILENT,
+            },
+        )
+        if item is None:
+            return None
+        try:
+            from internal.task.proactive_assessment_tasks import assess_proactive_feed
+
+            assess_proactive_feed.delay(str(item.id))
+        except Exception:
+            logger.warning("派发主动研判任务失败 feed=%s", item.id, exc_info=True)
+        return {"id": str(item.id), "action": "assessing"}
 
     def _prefilter_reason(self, event: ProactiveEvent) -> Optional[str]:
         """廉价的「是否值得唤醒」判断；返回原因表示直接静默。"""
         if not str(event.summary or "").strip():
             return "事件缺少摘要，不唤醒"
-        if event.confidence < _MIN_CONFIDENCE:
-            return "置信度不足，不唤醒"
-        if not self._consume_wake_budget(event.account_id):
-            return "今日唤醒预算已用尽，转影子记录"
+        # 结果与待决策动作优先于置信度/预算：它们不是「机会」，而是用户预期内的
+        # 交付或必须由人处理的后果，不能被预筛静默。
+        if not event.is_result and not event.requires_action:
+            if event.confidence < _MIN_CONFIDENCE:
+                return "置信度不足，不唤醒"
+            if not self._consume_wake_budget(event.account_id):
+                return "今日唤醒预算已用尽，转影子记录"
         return None
 
     def _consume_wake_budget(self, account_id) -> bool:
-        """每日唤醒预算（Redis 计数）；Redis 不可用时不阻塞。"""
-        key = f"proactive:wake:{account_id}:{date.today().isoformat()}"
+        """每日唤醒预算（Redis 计数）；按用户时区自然日重置，Redis 不可用时不阻塞。"""
+        local_date = date.today()
+        try:
+            tz = ZoneInfo(ProactiveDecisionService(db=self.db).get_timezone(account_id))
+            local_date = datetime.now(tz).date()
+        except Exception:
+            pass
+        key = f"proactive:wake:{account_id}:{local_date.isoformat()}"
         try:
             count = int(self.redis_client.incr(key))
             if count == 1:
@@ -136,6 +238,9 @@ class ProactiveEventService(BaseService):
                 **(event.payload or {}),
                 "decision": action,
                 "delivery_level": DELIVERY_LEVELS.get(action, 1),
+                # 预算与注意力排序的稳定字段：结果/待决策项不占主动机会预算。
+                "is_result": event.is_result,
+                "requires_action": event.requires_action,
             },
         )
         if item is None:

@@ -37,7 +37,8 @@ AGGREGATE_WINDOW = timedelta(hours=1)
 
 # P3-14 投递分级（实际投递见 proactive_delivery_service）：
 #   0 静默 / 1 动态流 / 2 动态流 + 站内实时提醒 / 3 实时提醒且要求确认
-DELIVERY_LEVELS = {"silent": 0, "feed": 1, "confirm": 2, "execute": 2}
+#   execute 待 P3 ProactiveActionExecutor 接入后再加入映射，当前决策不产出该值。
+DELIVERY_LEVELS = {"silent": 0, "feed": 1, "confirm": 2}
 
 
 @inject
@@ -85,6 +86,10 @@ class ProactiveFeedService(BaseService):
             if existing is not None:
                 return existing
 
+        requires_action, attention_rank = self._resolve_attention(
+            status, payload, delivery_level
+        )
+
         if aggregate and kind in AGGREGATABLE_KINDS:
             target = self._find_aggregate_target(account_id, kind)
             if target is not None:
@@ -98,6 +103,8 @@ class ProactiveFeedService(BaseService):
                     target,
                     summary=(f"共 {count} 条同类结果，最新：{summary or title}")[:2000],
                     payload=merged_payload,
+                    requires_action=bool(target.requires_action or requires_action),
+                    attention_rank=max(int(target.attention_rank or 0), attention_rank),
                     updated_at=datetime.now(UTC).replace(tzinfo=None),
                 )
                 return target
@@ -114,6 +121,8 @@ class ProactiveFeedService(BaseService):
             source_id=source_id or "",
             priority=priority or "normal",
             status=status or "unread",
+            requires_action=requires_action,
+            attention_rank=attention_rank,
         )
         # 落库即进入投递分级：L1 仅动态流，L2 起追加站内实时提醒（见 delivery service）。
         try:
@@ -127,6 +136,25 @@ class ProactiveFeedService(BaseService):
         except Exception:
             logger.warning("主动动态投递失败", exc_info=True)
         return item
+
+    @staticmethod
+    def _resolve_attention(
+        status: str, payload: Optional[dict], delivery_level: Optional[int]
+    ) -> tuple[bool, int]:
+        payload = payload or {}
+        decision = str(payload.get("decision") or "")
+        requires_action = bool(payload.get("requires_action")) or decision in ("confirm", "execute")
+        if str(status or "") == "shadow":
+            return requires_action, 0
+        if requires_action:
+            return True, 3
+        level = delivery_level
+        if level is None:
+            try:
+                level = int(payload.get("delivery_level", 1) or 0)
+            except (TypeError, ValueError):
+                level = 1
+        return False, 2 if int(level) >= 2 else 1
 
     def unread_count(self, account_id) -> int:
         """未读条数（侧栏角标）：只统计用户可见的 unread，不含 shadow/read。"""
@@ -160,11 +188,11 @@ class ProactiveFeedService(BaseService):
             query = query.filter(
                 ProactiveFeedItem.status.in_(("acted", "dismissed"))
             )
-        elif scope == "action":
-            # 需要用户决定的事项（决策内核输出 confirm），供审批「待处理」页签展示
+        elif scope in ("action", "attention"):
+            # 需要用户决定的事项（confirm/execute/requires_action），供审批「待处理」页签展示
             query = query.filter(
                 ProactiveFeedItem.status.in_(("unread", "read")),
-                ProactiveFeedItem.payload["decision"].astext == "confirm",
+                ProactiveFeedItem.requires_action.is_(True),
             )
         elif scope == "all":
             # 全部用户可见项（仍排除影子决策）
@@ -178,12 +206,27 @@ class ProactiveFeedService(BaseService):
         page = max(int(page or 1), 1)
         page_size = min(max(int(page_size or 20), 1), 100)
         items = (
-            query.order_by(desc(ProactiveFeedItem.created_at))
+            query.order_by(
+                desc(ProactiveFeedItem.attention_rank),
+                desc(ProactiveFeedItem.created_at),
+            )
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
         )
         return items, total
+
+    def attention_count(self, account_id) -> int:
+        """待人处理数量（比 unread 更窄：只算 confirm/execute/requires_action）。"""
+        return (
+            self.db.session.query(ProactiveFeedItem)
+            .filter(
+                ProactiveFeedItem.owner_account_id == account_id,
+                ProactiveFeedItem.status.in_(("unread", "read")),
+                ProactiveFeedItem.requires_action.is_(True),
+            )
+            .count()
+        )
 
     def _find_aggregate_target(self, account_id, kind: str):
         """找 1 小时内同类型、仍待看的条目作为聚合目标。"""

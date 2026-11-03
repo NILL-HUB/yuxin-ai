@@ -58,6 +58,54 @@ async def _create_chat_run(account, payload: dict):
         logger.warning(
             "记录 run 请求信息失败（不影响执行）: %s", run["run_id"], exc_info=True
         )
+
+    def _create_work_item() -> str:
+        from uuid import UUID
+
+        from internal.extension.database_extension import db
+        from internal.service.work_item_service import (
+            KIND_CHAT_RUN,
+            STATE_QUEUED,
+            WorkItemService,
+        )
+
+        def _uuid_or_none(value):
+            try:
+                return UUID(str(value)) if value else None
+            except (ValueError, TypeError):
+                return None
+
+        work_item = WorkItemService(db=db, redis_client=run_service.redis_client).create(
+            owner_account_id=account.id,
+            kind=KIND_CHAT_RUN,
+            ref_id=str(run["run_id"]),
+            title=(task_payload["query"] or "对话任务")[:255],
+            state=STATE_QUEUED,
+            summary=task_payload["query"][:2000],
+            conversation_id=_uuid_or_none(task_payload["conversation_id"]),
+            priority="normal",
+            assignment={"executor_kind": KIND_CHAT_RUN, "run_id": run["run_id"]},
+            resume={
+                "kind": KIND_CHAT_RUN,
+                "payload": {
+                    "query": task_payload["query"],
+                    "conversation_id": task_payload["conversation_id"],
+                    "image_urls": task_payload["image_urls"],
+                    "device_id": task_payload["device_id"],
+                    "reasoning_effort": task_payload["reasoning_effort"],
+                },
+            },
+            actor_type="user",
+            reason="用户发起对话",
+        )
+        return str(work_item.id)
+
+    try:
+        task_payload["work_item_id"] = await _to_thread(_create_work_item)
+    except Exception:
+        logger.warning("创建对话工作项失败 run=%s（不影响执行）", run["run_id"], exc_info=True)
+        task_payload["work_item_id"] = ""
+
     try:
         from internal.task.assistant_agent_tasks import run_assistant_agent_chat
 

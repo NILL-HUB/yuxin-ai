@@ -406,7 +406,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 
 #### 现状
 
-三档、每日预算、用户可调静默时段、1 小时同类聚合、可解释字段（`reason`）、信任账本与智能调节均已落地；预执行已有首个动作。行动授权（五类后果开关）、规则引擎审查、独立内容审查与单槽撤销已落地（见 §7.3 与 §14）。仍缺跨类型日报。
+三档、每日预算、用户可调静默时段、1 小时同类聚合、可解释字段（`reason`）、信任账本与智能调节均已落地；预执行已有首个动作。行动授权（五类后果开关）、规则引擎审查、独立内容审查与单槽撤销已落地（见 §7.3 与 §14）。仍缺跨类型日报。**2026-11-03 起**：`autonomous` 档位的 `execute` 分支在通用执行器接入前统一降级为 `confirm`，不再承诺系统不会执行的「先做后报」；结果与待决策动作也不再被主动提醒预算静默。
 
 已有的、可作为判断层输入的能力：
 
@@ -447,7 +447,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 
 - 逐项授权：日历 / 文件 / 邮箱 / 位置 / 设备控制 / 支付，每项独立开关。
 - 可一键撤销，授权变更留痕。
-- 现状：RBAC 与工具凭证治理已覆盖平台管理侧（[docs/rbac.md](../rbac.md)、`tool_credential_resolver.py`）；**面向终端用户的授权中心未实现**。
+- 现状：RBAC 与工具凭证治理覆盖平台管理侧（[docs/rbac.md](../rbac.md)、`tool_credential_resolver.py`）；**面向终端用户的五类后果授权已落地**（`account_setting.grant_*` + `GET/PUT /account/action-grants`，见 §14.1「后果授权（用户面）」）。
 
 **5）行动前独立审查（决定「做之前谁把关」）**
 
@@ -466,6 +466,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 - ✅ 撤销补偿器已覆盖三类动作：定时任务「重新启用」（恢复 enabled/status）；**删除类**——用户侧 agent 删除（知识库/应用/工作流/MCP/API 工具与本机文件批量删除）在入回收站的同时自动登记撤销，补偿=回收站恢复，os_file 恢复需删除设备在线，失败时给出明确原因且回收站条目保持 pending 可手动恢复；**修改类**——复用改前快照 + 白名单字段回写（`update_scheduled_task` 恢复名称/内容/cron/启停/下次执行时间；`account_set_theme` 恢复主题；`account_update_profile` 只恢复本次改过的昵称/头像字段）。
 - ⛔ 邮箱/密码等凭据类修改刻意不提供撤销（凭据变更需用户显式确认，自动回退可能造成困扰）；其余零散写动作按需按同一模式补登记；发布类不可逆动作只标注不提供撤销。
 - ⛔ 跨类型日报未实现。
+- ⚠️ `autonomous` 的通用执行器未接：当前决策统一降级为 `confirm`；`execute` 判定/常量与执行器在 P3 `ProactiveActionExecutor` 中一起恢复。
 - ⚠️ 审批链路已支持工具确认与预执行动作（`proactive_action`），但尚未覆盖所有 `decision=confirm` 的通用决策请求。
 
 ---
@@ -485,7 +486,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 安全兜底（回收站 + 快照） | ✅ | `recycle_bin_handlers.py`、`os_snapshot` |
 | 审批（阻塞等待 + 超时取消） | ✅ | `tool_confirmation_service.py`、审批中心前端 |
 | 长任务执行 | ✅ | Celery 独立任务 + Redis 防重入锁 + 并发上限 |
-| 断点续跑 | ⚠️ | LangGraph checkpoint 能力存在但**默认关闭**（`agent_entity.py:55`）；`base_agent.resume()` 存在，但**无后台扫描自动续跑** |
+| 断点续跑 | ⚠️ | LangGraph checkpoint 能力存在但**默认关闭**（`agent_entity.py:115`）；`base_agent.resume()` 存在，但**无后台扫描自动续跑** |
 | 目标对象（长期目标） | ✅ 最小闭环 | `user_goal` 表 + `goal_tool` + 停滞提醒 + 对话上下文 + 用户端目标卡 |
 | 预执行（prepare-then-confirm） | ✅ 首个动作 | 连续失败被停用的任务：准备「重新启用」待确认，确认后执行，可再次停用回滚 |
 
@@ -800,7 +801,10 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 行动 | OS 自动化与电脑控制 | ✅ 已实现 | `api/scripts/computer_control_worker.py`、[modules/08-os-automation.md](./modules/08-os-automation.md) |
 | 行动 | 安全兜底（回收站 + 快照） | ✅ 已实现 | `recycle_bin_handlers.py`、`os_snapshot` |
 | 行动 | 审批（阻塞 + 超时取消） | ✅ 已实现 | `api/internal/service/tool_confirmation_service.py` |
-| 行动 | 长任务断点续跑 | ⚠️ 部分 | checkpoint 能力存在但默认关闭（`agent_entity.py:55`）；`base_agent.resume()` 存在但无后台扫描续跑 |
+| 行动 | 长任务断点续跑 | ⚠️ 部分（2026-11-03） | chat_run / schedule_run 可从工作项恢复；`task_session` 只记录不自动重跑（缺可序列化 Agent 上下文）；checkpoint 默认关闭（`agent_entity.py:115`） |
+| 行动 | 工作项生命周期（WorkItem） | ✅ 已实现（2026-11-03） | `work_item` / `work_mandate` / `work_item_event` + `WorkItemService`；chat_run / schedule_run / task_session / tool_confirmation 全部接线；`GET/POST /work-items*`；审批页「工作项」页签 |
+| 行动 | 工作项授权快照（Mandate） | ✅ 已实现（2026-11-03） | `MandateService` 策略版本 = 工具治理 + 五类后果 + 用户工具授权 + 代码红线；恢复前 `revalidate`，策略变更要求重新确认 |
+| 行动 | 编排副作用队列（Effect） | ✅ 已实现（2026-11-03） | `effect` 表 + `internal.task.effect_tasks.dispatch_effects`（10s）；已接审批通知 `deliver` 与定时任务派发 `launch`；幂等/保序/退避/重启恢复 |
 | 行动 | 预执行（prepare-then-confirm） | ✅ 首个动作（2026-10-22） | 连续失败被停用的任务：准备「重新启用」待确认，确认后由 `ProactiveActionService` 执行，可再次停用回滚 |
 | 行动 | 长期目标对象 | ✅ 最小闭环（2026-10-22） | `user_goal` + `goal_tool` + 停滞提醒 + 对话上下文 + 用户端目标卡 |
 | 记忆 | Ledger / Views / Policy 架构 | ✅ 已实现 | [memory-system/00-overview.md](./memory-system/00-overview.md) |
@@ -814,11 +818,12 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 记忆 | 日记反哺长期记忆 | ✅ 已实现（2026-10-21） | 巩固阶段 0 `diary_digest`（`consolidation_engine._phase_diary_digest`） |
 | 记忆 | 检索访问反馈 | ✅ 已实现（2026-10-21） | `retriever._touch_access_best_effort` → `ledger_writer.touch_memory_access` |
 | 记忆 | 应用内写入 | ⚠️ 部分（2026-10-22） | WebApp 已写入登录用户记忆；应用调试保持不写（避免测试内容污染画像）；开放 API 待定 |
-| 判断 | 主动性三档 | ✅ 已实现（N2，2026-10-21） | `proactive_decision_service.py` + `GET/PUT /proactive-feed/settings` + 审批页档位选择 |
-| 判断 | 打扰预算与聚合 | ⚠️ 部分（N2/N3） | 每日上限（默认 5）、**用户可调**静默时段、**智能调节开关（默认开）**已生效：近 30 天窗口按周衰减加权（半衰期 7 天）推断静默窗口，并按信任账本自动升降档；关闭后完全尊重手动配置。同类聚合已实现（1 小时窗口，`AGGREGATABLE_KINDS`） |
+| 判断 | 主动性三档 | ✅ 已实现（N2，2026-10-21） | `proactive_decision_service.py` + `GET/PUT /proactive-feed/settings` + 审批页档位选择；**autonomous 的 `execute` 当前降级为 `confirm`**（通用执行器未接，2026-11-03） |
+| 判断 | 打扰预算与聚合 | ⚠️ 部分（N2/N3） | 每日上限（默认 5）、**用户可调**静默时段、**智能调节开关（默认开）**已生效：近 30 天窗口按周衰减加权（半衰期 7 天）推断静默窗口，并按信任账本自动升降档；关闭后完全尊重手动配置。同类聚合已实现（1 小时窗口，`AGGREGATABLE_KINDS`）。**2026-11-03 起**：结果与待决策动作不占预算；预算只统计非 shadow/非结果/非待决策项，日界按用户时区 |
 | 判断 | 信任账本 | ✅ 已实现（N1） | 审批页反馈 useful / not_useful / mute_kind → curated 记忆（`origin=proactive_feedback`） |
 | 判断 | 通用决策请求（复用审批） | ⚠️ 部分（N2/P1） | 审批已支持工具确认与预执行动作（`proactive_action`）；尚未覆盖所有 `decision=confirm` 的动态 |
 | 判断 | 决策统计 | ✅ 单一权威（2026-10-22） | `ProactiveFeedService.stats(account_id=None)`：用户视图（total/shown/silent）与全局视图（by_decision/shadow/active_users/by_kind）共用同一聚合 SQL |
+| 判断 | 模型研判（Assessment） | ✅ 已实现（2026-11-03） | `ProactiveAssessmentService` + `feature_key=proactive_assessment` + `proactive_assessment_prompt`；模糊候选先 shadow，accept 后升级 feed；observe 只记录 `would_accept`；模型失败按 unavailable 不投递 |
 | 判断 | 后果授权（用户面） | ✅ 已实现（B-7，2026-10-22） | `account_setting.grant_*` 五个开关 + `GET/PUT /account/action-grants`；用户只看「读/本机写/对外发送/花钱/删除」，工具清单永不下发；花钱恒需确认 |
 | 判断 | 用户级工具授权 | ✅ 已实现（2026-10-26） | `user_tool_grant` + `GET /account/tool-grants`、`DELETE /account/tool-grants/<tool>`；来源：审批卡勾选（confirm body `remember=true`）或对话自然语言（`remember_approval` 工具绑定待确认项）；资金/凭据/不可逆/未知后果/always_confirm 不可授权 |
 | 判断 | 管理员全局强制确认 | ✅ 已实现（2026-10-26） | `tool_governance_policy.require_confirmation=true` 经 `tool_policy_resolver` 注入 Agent 运行时 `ToolPolicy`；优先级高于用户授权，确认卡不显示「记住」勾选框 |
@@ -828,7 +833,8 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 感知 | 定时触发 | ✅ 已实现 | `api/config/config.py:177-194`、`api/app/http/celery_app.py:140-186` |
 | 感知 | 事件驱动唤醒 | ⚠️ 部分（N3/P1/P2，2026-10-21/22） | 内部事件已接决策内核：连续失败、配额将尽、设备离线、目标停滞、会员到期、存储将满（80% 软提醒 / 90% 高优先级，摘要含回收站占用）、回收站自动清理（`storage_recycle_auto_purge`，同账号每天一条）、素材解析失败（`document_failed`，同一文档只提醒一次）；外部事件（邮件/日历/IM）明确不做 |
 | 感知 | 事件预筛（廉价过滤） | ✅ 已实现（P1，2026-10-22） | `ProactiveEventService._prefilter_reason`：缺摘要 / 置信度不足 / 唤醒预算耗尽直接转影子 |
-| 感知 | 唤醒预算 | ✅ 已实现（P1，2026-10-22） | 每日 10 次（Redis 计数，按 `proactive:wake:<account>:<date>`；Redis 不可用不阻塞） |
+| 感知 | 唤醒预算 | ✅ 已实现（P1，2026-10-22） | 每日 10 次（Redis 计数，按 `proactive:wake:<account>:<date>`；Redis 不可用不阻塞；2026-11-03 起按用户时区日界，结果/待决策项不占预算） |
+| 感知 | 事件源注册表 | ✅ 已实现（2026-11-03） | `api/internal/core/proactive/source.py` + `ProactiveEventService.run_source`；7 类内部事件统一注册，新增源不再改 `ingest` 主链路 |
 | 表达 | 站内通知 | ⚠️ 语义受限 | `api/internal/service/notification_service.py`（仅 `document` / `agent` 两类）；主动动态已改走独立 WS 通道 |
 | 表达 | 系统推送后端 | ✅ 已实现 | `api/internal/service/push_service.py` |
 | 表达 | 客户端推送注册 | ⛔ 未实现 | 全仓无 `/push/devices/register` 调用方 |
@@ -836,6 +842,8 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 表达 | 动态流（统一收件箱） | ✅ 已实现（N1/P0/P3） | 表 + 服务 + 审批板块页签；支持未处理/已处理、条目跳转、1 小时同类聚合、confirm 条目进「待处理」、信任账本统计、admin 全局决策分布 |
 | 表达 | 通道分级投递 | ✅ 已实现（P3-14，2026-10-22） | `proactive_delivery_service.py`：L0 影子 / L1 动态流 / L2 +站内 WS / L3 `requires_ack`；结果写回 `payload.delivery` |
 | 表达 | 未读角标 | ✅ 已实现（2026-10-22） | `GET /proactive-feed/unread-count` + 侧栏 `LayoutSidebar` 角标（共享 `useProactiveUnread`） |
+| 表达 | 注意力排序 / 待人计数 | ✅ 已实现（2026-11-03） | `proactive_feed.requires_action` / `attention_rank` + `GET /proactive-feed/attention-count`；列表按注意力等级排序；confirm/execute/requires_action 置顶 |
+| 表达 | 审批页「工作项」页签 | ✅ 已实现（2026-11-03） | `WorkItemsPanel.vue`：列出待人工作项、恢复 chat_run/schedule_run、取消 chat_run、查看状态时间线 |
 | 表达 | WebSocket 跨进程广播 | ✅ 修复（2026-10-22） | `socketio_extension.init_socketio_asgi` 显式注入 `AsyncRedisManager`；此前 `message_queue` 被 `AsyncServer` 静默忽略，跨进程事件全断 |
 | 表达 | 短信（审批） | ✅ 已实现 | `api/internal/service/sms_notify_service.py` |
 | 表达 | 桌面 toast | ✅ 已实现 | `providers/host_os/os_notify.py`（要求设备在线） |
@@ -846,8 +854,8 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 平台 | 手机 → 电脑远程控制通道 | ⛔ 未实现 | [modules/09-desktop-client.md](./modules/09-desktop-client.md)（子项目 B） |
 | 平台 | A2A 调用底座 | ✅ 已实现 | `api/internal/service/a2a_gateway_service.py`、`public_agent_a2a_service.py` |
 | 平台 | 受信网络关系权限与越权告警 | ⛔ 未实现 | — |
-| 平台 | 独立行动前审查面 | ⛔ 未实现 | — |
-| 平台 | 面向终端用户的授权中心 | ⛔ 未实现 | RBAC 仅覆盖平台管理侧（[docs/rbac.md](../rbac.md)） |
+| 平台 | 独立行动前审查面 | ✅ 已实现（B-7，2026-10-22） | `action_review_service.py`（规则引擎）+ `action_content_reviewer.py`（独立模型内容审查） |
+| 平台 | 面向终端用户的授权中心 | ✅ 已实现（B-7，2026-10-22） | `account_setting.grant_*` + `GET/PUT /account/action-grants`（五类后果授权） |
 
 ### 14.2 已清理 / 仍待清理
 

@@ -7,10 +7,21 @@ from datetime import UTC, datetime, timedelta
 from injector import inject
 
 from internal.exception import NotFoundException
+from internal.extension.redis_extension import redis_client
 from internal.model import Account, ToolConfirmation
 from internal.security.tool_call_guard import build_non_interruptible_write_audit_hint
 from internal.security.tool_input_redaction import redact_tool_input
+from internal.service.action_consequence import resolve_consequence
+from internal.service.effect_service import KIND_DELIVER, EffectService
+from internal.service.mandate_service import MandateService
 from internal.service.tool_invocation_audit_service import ToolInvocationAuditService
+from internal.service.work_item_service import (
+    KIND_TOOL_CONFIRMATION,
+    STATE_CANCELLED,
+    STATE_DONE,
+    STATE_WAITING_PERSON,
+    WorkItemService,
+)
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -222,6 +233,9 @@ class ToolConfirmationService(BaseService):
         message_id=None,
         expires_in_days: int | None = None,
         notify: bool = True,
+        review_decision=None,
+        source: str = "system",
+        resume_context: dict | None = None,
     ) -> ToolConfirmation:
         if not audit_hint:
             audit_hint = build_non_interruptible_write_audit_hint(
@@ -248,11 +262,99 @@ class ToolConfirmationService(BaseService):
             audit_hint=audit_hint,
             conversation_id=conversation_id,
             message_id=message_id,
+            resume_context=resume_context,
             expires_at=_utcnow_naive() + timedelta(days=max(1, retention_days)),
         )
+        self._attach_work_item(
+            confirmation,
+            review_decision=review_decision,
+            source=source,
+            reason=reason,
+            tool_input=tool_input,
+        )
         if notify:
-            notify_confirmation_required(confirmation)
+            try:
+                EffectService(db=self.db).enqueue(
+                    KIND_DELIVER,
+                    f"tool-confirmation:{confirmation.id}:notify",
+                    {"confirmation_id": str(confirmation.id)},
+                    order_key=f"confirmation:{confirmation.id}",
+                )
+            except Exception:
+                logger.warning(
+                    "审批提醒入队失败 confirmation=%s（审批记录仍可用）",
+                    getattr(confirmation, "id", ""),
+                    exc_info=True,
+                )
         return confirmation
+
+    def _attach_work_item(
+        self,
+        confirmation: ToolConfirmation,
+        *,
+        review_decision,
+        source: str,
+        reason: str,
+        tool_input: dict,
+    ) -> None:
+        """为审批创建 WorkItem + Mandate；失败只记录，审批本身仍可用。"""
+        try:
+            work_items = WorkItemService(db=self.db, redis_client=redis_client)
+            work_item = work_items.create(
+                owner_account_id=confirmation.owner_account_id,
+                kind=KIND_TOOL_CONFIRMATION,
+                ref_id=str(confirmation.id),
+                title=reason or f"确认操作：{confirmation.tool_name}",
+                state=STATE_WAITING_PERSON,
+                summary=confirmation.execution_summary or confirmation.reason,
+                conversation_id=confirmation.conversation_id,
+                message_id=confirmation.message_id,
+                priority="high" if str(confirmation.risk_level) in ("high", "sensitive", "dangerous") else "normal",
+                assignment={
+                    "executor_kind": "approval",
+                    "tool_name": confirmation.tool_name,
+                    "risk_level": confirmation.risk_level,
+                },
+                expires_at=confirmation.expires_at,
+                actor_type="system",
+                reason="等待用户确认",
+            )
+            self.update(confirmation, work_item_id=work_item.id)
+            consequence = getattr(review_decision, "consequence", None)
+            if not consequence:
+                consequence = resolve_consequence(confirmation.tool_name, tool_input or {}).consequence
+            matched_rules = list(getattr(review_decision, "rule_hits", None) or [])
+            MandateService(db=self.db).create_for_work_item(
+                work_item=work_item,
+                strength="inferred" if source == "proactive" else "explicit",
+                scope="task",
+                matched_rules=matched_rules,
+                consequence=str(consequence or "unknown"),
+                tool_name=confirmation.tool_name,
+                expires_at=confirmation.expires_at,
+            )
+        except Exception:
+            logger.warning(
+                "创建审批工作项失败 confirmation=%s", getattr(confirmation, "id", ""), exc_info=True
+            )
+
+    def _transition_confirmation_work_item(
+        self, confirmation: ToolConfirmation, state: str, reason: str, *, actor_type: str = "user"
+    ) -> None:
+        work_item_id = getattr(confirmation, "work_item_id", None)
+        if not work_item_id:
+            return
+        try:
+            WorkItemService(db=self.db, redis_client=redis_client).transition(
+                work_item_id, state, reason, actor_type=actor_type
+            )
+        except Exception:
+            logger.warning(
+                "更新审批工作项状态失败 confirmation=%s state=%s",
+                getattr(confirmation, "id", ""),
+                state,
+                exc_info=True,
+            )
 
     def confirm(self, confirmation_id, account: Account) -> ToolConfirmation:
         confirmation = self._get_owned_confirmation(confirmation_id, account)
@@ -269,6 +371,7 @@ class ToolConfirmationService(BaseService):
         confirmation = self._get_owned_confirmation(confirmation_id, account)
         self._dispatch_lifecycle_event("tool.confirmed", confirmation, account)
         notify_confirmation_resolved(confirmation, status="confirmed")
+        self._transition_confirmation_work_item(confirmation, STATE_DONE, "用户已确认")
         # 预执行动作：确认后由小钰代劳（当前仅低风险、可回滚动作）
         if confirmation.tool_name == "proactive_action":
             try:
@@ -302,6 +405,7 @@ class ToolConfirmationService(BaseService):
             )
         # 同 confirm：重查询拿 attached 实例（避免路由层序列化 500）
         confirmation = self._get_owned_confirmation(confirmation_id, account)
+        self._transition_confirmation_work_item(confirmation, STATE_CANCELLED, "用户取消")
         self._dispatch_lifecycle_event("tool.cancelled", confirmation, account)
         notify_confirmation_resolved(confirmation, status="cancelled")
         return confirmation
@@ -383,6 +487,7 @@ class ToolConfirmationService(BaseService):
             try:
                 current_reason = str(row.reason or "")
                 self.update(row, status="cancelled", reason=(current_reason + "（审批超时自动取消）")[:2000])
+                self._transition_confirmation_work_item(row, STATE_CANCELLED, "审批超时自动取消")
                 notify_confirmation_resolved(row, status="cancelled")
                 expired += 1
             except Exception:

@@ -506,6 +506,21 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 
 
 
+### 5.7 工作项、授权快照与副作用队列（2026-11-03）
+
+长任务/审批/主动动作不再各自维护一套「需要人处理」的状态，统一到持久化工作项：
+
+| 组件 | 单一权威 | 边界 |
+|---|---|---|
+| 工作项 | `WorkItemService` + `work_item` / `work_mandate` / `work_item_event` | 持久化生命周期投影；底层 ChatRun / ScheduleTaskRun / TaskSession / ToolConfirmation 仍是执行明细；不新建执行器 |
+| 授权快照 | `MandateService` | 审批创建时固化 scope/strength/策略版本/命中规则；恢复前按当前策略复核，策略变更要求重新确认 |
+| 副作用队列 | `EffectService` + `effect` 表 + `effect_tasks.dispatch_effects` | 只承载编排类副作用（当前 `deliver` 审批通知、`launch` 定时任务派发）；幂等、保序、退避、重启恢复；Celery 仍是调度器 |
+| 事件源 | `ProactiveSourceRegistry` | 7 类内部事件注册为 source；调用方统一 `run_source(kind, **kwargs)`，新增源不改 `ingest` 主链路 |
+| 模型研判 | `ProactiveAssessmentService` | 规则 Gate 之后的轻量判断；模糊候选先 shadow，accept 后升级 feed；observe 只记录 `would_accept`；模型失败不投递 |
+| 注意力 | `proactive_feed.requires_action` / `attention_rank` | 列表按注意力等级排序；`/proactive-feed/attention-count`；审批页「工作项」页签提供恢复/取消/时间线 |
+
+接线：`GET/POST /work-items*`；`internal.task.work_item_tasks.reconcile_work_items` / `cleanup_work_items`；`internal.task.proactive_assessment_tasks.assess_proactive_feed`。明确边界：`task_session` 只记录不自动重跑；`autonomous` 的 `execute` 仍降级为 `confirm`（无通用执行器）；Effect 未接 `reply` / `relay`。
+
 ## 6. 设计原则
 
 ### 6.1 默认简单，必要时复杂

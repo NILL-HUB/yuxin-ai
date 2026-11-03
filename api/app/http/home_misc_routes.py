@@ -397,6 +397,8 @@ def register_routes(quart_app):
             "priority": item.priority,
             "status": item.status,
             "feedback": item.feedback,
+            "requires_action": bool(getattr(item, "requires_action", False)),
+            "attention_rank": int(getattr(item, "attention_rank", 0) or 0),
             "created_at": item.created_at.isoformat() if item.created_at else None,
         }
 
@@ -610,6 +612,20 @@ def register_routes(quart_app):
 
         count = await _to_thread(
             _get_service(ProactiveFeedService).unread_count, account.id
+        )
+        return _ok({"count": count})
+
+    @quart_app.get("/proactive-feed/attention-count")
+    async def async_proactive_feed_attention_count() -> Response:
+        """待人处理数量（只算 confirm/execute/requires_action）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.proactive_feed_service import ProactiveFeedService
+
+        count = await _to_thread(
+            _get_service(ProactiveFeedService).attention_count, account.id
         )
         return _ok({"count": count})
 

@@ -51,7 +51,46 @@ def _parse_frame(frame: str) -> tuple[str, dict[str, Any]]:
     return event, data if isinstance(data, dict) else {}
 
 
-def _execute_chat_run(*, run_service, service, account, req, run_id: str, resume: bool = False) -> dict:
+def _finish_work_item(work_item_id: str, status: str, error: str = "") -> None:
+    """把 chat run 终态同步到工作项；失败只记录，不影响 run 本身。"""
+    if not work_item_id:
+        return
+    try:
+        from internal.extension.database_extension import db
+        from internal.extension.redis_extension import redis_client
+        from internal.service.work_item_service import (
+            STATE_CANCELLED,
+            STATE_DONE,
+            STATE_FAILED,
+            WorkItemService,
+        )
+
+        target = {"completed": STATE_DONE, "failed": STATE_FAILED, "cancelled": STATE_CANCELLED}.get(
+            str(status or "")
+        )
+        if target is None:
+            return
+        WorkItemService(db=db, redis_client=redis_client).transition(
+            work_item_id,
+            target,
+            error or f"对话 run 状态：{status}",
+            summary=(error or "")[:4000] or None,
+            actor_type="system",
+        )
+    except Exception:
+        logger.warning("同步对话工作项失败 work_item=%s status=%s", work_item_id, status, exc_info=True)
+
+
+def _execute_chat_run(
+    *,
+    run_service,
+    service,
+    account,
+    req,
+    run_id: str,
+    resume: bool = False,
+    work_item_id: str = "",
+) -> dict:
     """把一次 chat 生成器消费到终态（可单测的纯执行段）。"""
     from internal.entity.conversation_entity import InvokeFrom
 
@@ -234,6 +273,7 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str, resume
         if last_resume_token:
             finish_kwargs["resume_token"] = last_resume_token
         run_service.finish(run_id, status_code, **finish_kwargs)
+        _finish_work_item(work_item_id, status_code, error=error)
         return {
             "executed": True,
             "status": status_code,
@@ -252,6 +292,7 @@ def _execute_chat_run(*, run_service, service, account, req, run_id: str, resume
             failure_kind="runtime",
             retryable=False,
         )
+        _finish_work_item(work_item_id, "failed", error=str(exc))
         return {"executed": False, "reason": "exception", "error": str(exc)}
     finally:
         timeout_event.set()
@@ -286,17 +327,20 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
 
     if run_service.is_cancel_requested(run_id):
         run_service.finish(run_id, "cancelled", error="任务在开始前被取消")
+        _finish_work_item(str(payload.get("work_item_id") or ""), "cancelled", error="任务在开始前被取消")
         return {"executed": False, "reason": "cancelled_before_start"}
 
     try:
         account_uuid = UUID(str(account_id))
     except Exception:
         run_service.finish(run_id, "failed", error="账号 id 非法")
+        _finish_work_item(str(payload.get("work_item_id") or ""), "failed", error="账号 id 非法")
         return {"executed": False, "reason": "invalid_account"}
 
     account = db.session.query(Account).filter(Account.id == account_uuid).one_or_none()
     if account is None:
         run_service.finish(run_id, "failed", error="账号不存在")
+        _finish_work_item(str(payload.get("work_item_id") or ""), "failed", error="账号不存在")
         return {"executed": False, "reason": "account_not_found"}
 
     req = AssistantAgentChat()
@@ -311,6 +355,7 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
     except Exception as exc:
         logger.exception("获取 AssistantAgentService 失败 run_id=%s", run_id)
         run_service.finish(run_id, "failed", error=f"执行器不可用：{exc}")
+        _finish_work_item(str(payload.get("work_item_id") or ""), "failed", error=f"执行器不可用：{exc}")
         return {"executed": False, "reason": "service_unavailable"}
 
     return _execute_chat_run(
@@ -320,6 +365,7 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
         req=req,
         run_id=run_id,
         resume=bool(payload.get("resume")),
+        work_item_id=str(payload.get("work_item_id") or ""),
     )
 
 

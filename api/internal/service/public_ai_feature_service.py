@@ -74,6 +74,17 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,
     },
     {
+        # 主动事件研判：规则 Gate 无法确定时，用轻量模型判断是否值得打扰用户。
+        # 只决定 feed/ignore，不执行动作；observe 模式只记录「本来会做什么」。
+        "feature_key": "proactive_assessment",
+        "feature_name": "主动事件研判",
+        "feature_category": "chat",
+        "feature_description": "判断模糊的主动候选是否值得进入动态流（不执行动作，默认 observe）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": False,
+    },
+    {
         # 垂直 Agent 自进化：从重复任务生成完整应用草稿（提示词/工具/知识库/画像）。
         # 平台侧成本，不计费；未绑定模型时使用确定性兜底草稿。
         "feature_key": "agent_evolution",

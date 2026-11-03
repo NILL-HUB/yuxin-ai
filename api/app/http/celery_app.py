@@ -112,6 +112,9 @@ TASK_MODULES = [
     "internal.task.routing_log_tasks",
     "internal.task.data_retention_tasks",
     "internal.task.assistant_agent_tasks",
+    "internal.task.effect_tasks",
+    "internal.task.work_item_tasks",
+    "internal.task.proactive_assessment_tasks",
 ]
 
 
@@ -138,6 +141,9 @@ import internal.task.bailian_video_tasks as _task_bailian_video  # noqa: F401,E4
 import internal.task.routing_log_tasks as _task_routing_log  # noqa: F401,E402
 import internal.task.data_retention_tasks as _task_data_retention  # noqa: F401,E402
 import internal.task.assistant_agent_tasks as _task_assistant_agent  # noqa: F401,E402
+import internal.task.effect_tasks as _task_effect  # noqa: F401,E402
+import internal.task.work_item_tasks as _task_work_item  # noqa: F401,E402
+import internal.task.proactive_assessment_tasks as _task_proactive_assessment  # noqa: F401,E402
 
 # 补充记忆系统定时任务（每日巩固/权重扫描/技能治理/统计合并），与 Config 内置 4 项合并
 from celery.schedules import crontab  # noqa: E402
@@ -203,6 +209,21 @@ beat_schedule.update(
         "agent-thought-retention": {
             "task": "internal.task.data_retention_tasks.cleanup_expired_agent_thoughts",
             "schedule": crontab(hour=4, minute=40),  # 每日 04:40 瘦身/删除过期思考快照
+            "args": [],
+        },
+        "effect-dispatch": {
+            "task": "internal.task.effect_tasks.dispatch_effects",
+            "schedule": 10.0,  # 每 10 秒执行到期 effect（幂等/保序/退避）
+            "args": [],
+        },
+        "work-item-reconcile": {
+            "task": "internal.task.work_item_tasks.reconcile_work_items",
+            "schedule": crontab(minute="*/10"),  # 每 10 分钟修正底层记录与工作项状态漂移
+            "args": [],
+        },
+        "work-item-cleanup": {
+            "task": "internal.task.work_item_tasks.cleanup_work_items",
+            "schedule": crontab(hour=4, minute=50),  # 每日 04:50 清理 30 天前终态工作项
             "args": [],
         },
     }
