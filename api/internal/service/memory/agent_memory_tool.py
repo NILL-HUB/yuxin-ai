@@ -63,7 +63,34 @@ class MemoryReplaceInput(BaseModel):
 class MemoryRemoveInput(BaseModel):
     """memory_remove 入参。"""
 
-    memory_id: str = Field(description="要移除的记忆 ID")
+    memory_id: str = Field(
+        default="",
+        description="要移除的记忆 ID；与 content 二选一，优先使用 ID",
+    )
+    content: str = Field(
+        default="",
+        description=(
+            "用于定位记忆的关键词或原句片段（多个关键词用空格分隔）；"
+            "不知道 ID 时用它按内容查找，找到唯一匹配才删除，多条会返回候选 ID"
+        ),
+    )
+
+
+def _match_memory_rows(rows: list[Any], keywords: str) -> tuple[str, list[tuple[str, str]]]:
+    """按关键词匹配记忆行：唯一命中返回 ID，多条返回候选，无命中返回空。"""
+    import re
+
+    tokens = [item for item in re.split(r"[\s，,。；;、]+", keywords) if len(item) >= 2]
+    if not tokens:
+        tokens = [keywords]
+    matches = [
+        row for row in rows if all(token in str(row.content or "") for token in tokens)
+    ]
+    if len(matches) == 1:
+        return str(matches[0].id), []
+    if len(matches) > 1:
+        return "", [(str(row.id), str(row.content or "")[:60]) for row in matches[:5]]
+    return "", []
 
 
 def _check_quota(account_id: Any) -> bool:
@@ -212,16 +239,27 @@ class MemoryRemoveTool(BaseTool):
     description: str = (
         "移除已有记忆（标记为已废弃）。"
         "适用于：用户要求忘记某事、记忆过时且无需替换。"
-        "此操作不可逆，请确认后再调用。"
+        "知道 memory_id 就直接传；不知道时用 content 传关键词（多个词用空格分隔），"
+        "工具会查找唯一匹配；多条匹配会返回候选 ID。此操作不可逆。"
     )
     args_schema: type[BaseModel] = MemoryRemoveInput
 
     flask_app: Any = None
     account_id: Any = None
 
-    def _run(self, memory_id: str, **kwargs: Any) -> str:
+    def _run(
+        self,
+        memory_id: str = "",
+        content: str = "",
+        **kwargs: Any,
+    ) -> str:
         if self.flask_app is None:
             return "记忆移除不可用：缺少应用上下文"
+
+        target_id = str(memory_id or "").strip()
+        keywords = str(content or "").strip()
+        if not target_id and not keywords:
+            return "请提供记忆 ID，或用 content 描述要删除的记忆"
 
         with app_session_scope():
             try:
@@ -230,20 +268,52 @@ class MemoryRemoveTool(BaseTool):
                 from internal.service.memory.ledger_writer import LedgerWriter
 
                 writer = injector.get(LedgerWriter)
+                if not target_id:
+                    target_id, candidates = self._find_memory_ids(keywords)
+                    if not target_id:
+                        if candidates:
+                            lines = "\n".join(
+                                f"- {item_id}：{excerpt}" for item_id, excerpt in candidates
+                            )
+                            return f"找到多条匹配记忆，请用 memory_id 指定要删除哪一条：\n{lines}"
+                        return "没有找到匹配的记忆，未删除"
                 ok = writer.invalidate_agent_curated(
                     owner_key=MemoryOwnerKey.for_user(self.account_id),
-                    memory_id=memory_id,
+                    memory_id=target_id,
                     action="remove",
                 )
                 if ok:
-                    return f"记忆 {memory_id} 已移除"
-                return f"记忆 {memory_id} 不存在或无权操作"
+                    return f"记忆 {target_id} 已移除"
+                return f"记忆 {target_id} 不存在或无权操作"
             except Exception:
                 logger.warning("MemoryRemoveTool._run: 失败", exc_info=True)
                 return "记忆移除失败"
 
-    async def _arun(self, memory_id: str, **kwargs: Any) -> str:
-        return self._run(memory_id, **kwargs)
+    def _find_memory_ids(
+        self, keywords: str
+    ) -> tuple[str, list[tuple[str, str]]]:
+        """按关键词查找 Agent 主动写入的记忆。
+
+        返回 ``(唯一ID, 候选列表)``：唯一匹配返回 ID；多条/无匹配返回空 ID，
+        多条时附 ``(id, 摘要)`` 让模型改用 memory_id。
+        只检索 ``created_from='agent_curated'``，系统自动记忆不在此工具权限内。
+        """
+        from internal.extension.database_extension import db
+        from internal.model import UserMemory
+
+        rows = (
+            db.session.query(UserMemory)
+            .filter(
+                UserMemory.owner_account_id == self.account_id,
+                UserMemory.status == "active",
+                UserMemory.created_from == "agent_curated",
+            )
+            .all()
+        )
+        return _match_memory_rows(rows, keywords)
+
+    async def _arun(self, memory_id: str = "", content: str = "", **kwargs: Any) -> str:
+        return self._run(memory_id=memory_id, content=content, **kwargs)
 
 
 def create_agent_memory_tools(
