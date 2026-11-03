@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from injector import inject
 
+from internal.core.agent.turn_context import strip_turn_context
 from internal.exception import NotFoundException
 from internal.extension.redis_extension import redis_client
 from internal.model import Account, ToolConfirmation
@@ -109,13 +110,17 @@ def notify_confirmation_required(confirmation: "ToolConfirmation") -> None:
 
 
 def extract_user_query_from_state(state) -> str:
-    """从 Agent 执行态取最近一条用户消息文本（复活续跑指令的上下文来源）。"""
+    """从 Agent 执行态取最近一条用户消息文本（复活续跑指令的上下文来源）。
+
+    执行态里的 human 消息已拼接「长期记忆 + 当前时间」，必须剥离这些每轮变化的
+    注入内容，否则续跑会把记忆摘要当成用户诉求。
+    """
     try:
         messages = list((state or {}).get("messages") or []) if isinstance(state, dict) else []
         for message in reversed(messages):
             content = getattr(message, "content", None)
             if content and "human" in type(message).__name__.lower():
-                return str(content)[:2000]
+                return strip_turn_context(str(content))[:2000]
     except Exception:
         pass
     return ""

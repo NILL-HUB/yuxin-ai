@@ -13,6 +13,28 @@ from typing import Any
 from internal.core.agent.business_time import build_current_time_context
 
 _EMPTY_MEMORY_BLOCK_PATTERN = re.compile(r"\n?<(长期记忆|用户长期记忆)>\s*</\1>\n?")
+_MEMORY_BLOCK_PATTERN = re.compile(r"<(长期记忆|用户长期记忆)>.*?</\1>", re.DOTALL)
+_CURRENT_TIME_HEADER = "## 当前时间（重要）"
+
+
+def strip_turn_context(content: str) -> str:
+    """从已注入本轮上下文的用户消息中还原原始诉求。
+
+    审批续跑、失败重试等场景需要的是用户真正说的话，而不是每轮都会变的
+    「长期记忆 + 当前时间」前缀。历史上直接把整段注入内容当作 user_query
+    存进审批记录，续跑时 Agent 会看到一大段记忆摘要，反而回头问用户
+    「你要我做什么」（2026-11-04 真实走查复现）。
+    """
+    text = _MEMORY_BLOCK_PATTERN.sub("", str(content or "")).strip()
+    if _CURRENT_TIME_HEADER not in text:
+        return text
+    before, after = text.split(_CURRENT_TIME_HEADER, 1)
+    # 时间区段是紧跟在标题后的第一段（当前时间 + 换算规则），原始诉求在空行之后。
+    _, separator, tail = after.partition("\n\n")
+    if separator and tail.strip():
+        return tail.strip()
+    # 没有原始诉求时宁可回退到记忆块之前的内容，也不要返回时间说明。
+    return before.strip()
 
 
 def strip_empty_memory_blocks(system_prompt: str) -> str:

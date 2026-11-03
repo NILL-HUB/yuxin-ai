@@ -41,6 +41,20 @@ _MAX_CONCURRENT_RUNS_PER_ACCOUNT = 10
 _MAX_CONSECUTIVE_FAILURES = 5
 _SUMMARY_MAX_LENGTH = 2000
 
+# 定时任务执行时，任务描述里仍保留用户原始措辞（如「每天 9 点提醒我…」）。
+# 若不告知模型「现在是执行时刻」，模型会把这句话再次当成“帮我建提醒”，
+# 回复“已经设置好了”而不执行任务本身（2026-11-04 真实走查复现）。
+_SCHEDULE_EXECUTION_PREFIX = (
+    "现在是定时任务的执行时刻。下面这项任务已经设置好，触发时间已到；"
+    "请直接执行任务内容，不要再次创建、修改、确认或解释定时任务，"
+    "也不要询问是否需要设置提醒。\n\n"
+)
+
+
+def build_schedule_execution_query(prompt: str) -> str:
+    """给定时任务描述加上执行上下文，避免模型把执行当成“创建提醒”。"""
+    return f"{_SCHEDULE_EXECUTION_PREFIX}{prompt or ''}".strip()
+
 
 def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
@@ -364,7 +378,7 @@ end
             raise NotFoundException("应用归属账号不存在")
 
         req = DebugChatReq()
-        req.query.data = schedule_task.prompt
+        req.query.data = build_schedule_execution_query(schedule_task.prompt)
         req.conversation_id.data = ""
         req.image_urls.data = []
 
@@ -409,7 +423,7 @@ end
 
             # 构造请求对象（非流式场景：直接填充 form 字段）
             req = AssistantAgentChat()
-            req.query.data = schedule_task.prompt
+            req.query.data = build_schedule_execution_query(schedule_task.prompt)
             req.conversation_id.data = str(conversation.id)
             req.image_urls.data = []
             req.reasoning_effort.data = ""

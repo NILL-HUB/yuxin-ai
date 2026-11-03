@@ -13,6 +13,7 @@ LangGraph checkpoint（`agent_checkpoint` 全局控制配置），同 thread_id 
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -86,7 +87,9 @@ class ApprovalResumeService(BaseService):
             if not conversation_id or not tool_name:
                 return {"resumed": False, "reason": "missing_context"}
             directive = self.build_directive(
-                tool_name=tool_name, user_query=str(context.get("user_query") or "")
+                tool_name=tool_name,
+                tool_input=dict(getattr(confirmation, "tool_input", None) or {}),
+                user_query=str(context.get("user_query") or ""),
             )
             self._dispatch(
                 confirmation,
@@ -100,18 +103,27 @@ class ApprovalResumeService(BaseService):
             return {"resumed": False, "reason": "error"}
 
     @staticmethod
-    def build_directive(*, tool_name: str, user_query: str = "") -> str:
-        """续跑指令：延续原任务语义，并声明该工具已获授权（不再重复弹确认）。"""
+    def build_directive(
+        *, tool_name: str, tool_input: dict[str, Any] | None = None, user_query: str = ""
+    ) -> str:
+        """续跑指令：明确「已批准的工具 + 参数」，避免 Agent 重新猜任务。
+
+        只写「继续完成上一轮任务」不够：历史实现把注入的记忆摘要当成了 user_query，
+        Agent 看不到原始诉求，会回头问用户要做什么，审批等于白批。
+        """
         from internal.core.agent.user_progress import resolve_tool_label
 
         label = resolve_tool_label(tool_name)
+        args = json.dumps(tool_input or {}, ensure_ascii=False, sort_keys=True)
         query = str(user_query or "").strip()
+        directive = (
+            f"（系统）用户已在审批中心确认执行「{label}」。"
+            f"请立即调用工具 `{tool_name}` 完成该操作，参数：{args}。"
+            "不要再询问用户，也不要重新规划其他任务。"
+        )
         if query:
-            return (
-                f"（系统）用户已在审批中心确认执行「{label}」，请继续完成上一轮未完成的任务。"
-                f"原始诉求：{query[:200]}"
-            )
-        return f"（系统）用户已在审批中心确认执行「{label}」，请继续完成上述任务。"
+            directive += f"原始诉求：{query[:200]}"
+        return directive
 
     def _dispatch(
         self,
