@@ -77,19 +77,41 @@ class MemoryRemoveInput(BaseModel):
 
 
 def _match_memory_rows(rows: list[Any], keywords: str) -> tuple[str, list[tuple[str, str]]]:
-    """按关键词匹配记忆行：唯一命中返回 ID，多条返回候选，无命中返回空。"""
+    """按关键词匹配记忆行：唯一命中返回 ID，多条返回候选，无命中返回空。
+
+    机密记忆的 ``content`` 是密文，直接做子串匹配永远找不到；这里先解密再匹配
+    （只在服务端内存中处理，不返回明文）。这是用户说「删掉那条密码」能生效的前提。
+    """
     import re
+
+    from internal.service.memory.confidential_content_service import (
+        ConfidentialContentService,
+    )
+
+    def _text(row: Any) -> str:
+        content = str(row.content or "")
+        if ConfidentialContentService.is_encrypted_content(content):
+            return ConfidentialContentService.decode(content)
+        return content
 
     tokens = [item for item in re.split(r"[\s，,。；;、]+", keywords) if len(item) >= 2]
     if not tokens:
         tokens = [keywords]
-    matches = [
-        row for row in rows if all(token in str(row.content or "") for token in tokens)
-    ]
+    # 用户描述与原句往往不完全一致（「测试密码」vs「测试环境密码」），
+    # 按「命中一半以上关键词」筛候选，再要求唯一才删除——宁可多问一次，不误删。
+    required = max(1, (len(tokens) + 1) // 2)
+    scored: list[tuple[int, Any]] = []
+    for row in rows:
+        text = _text(row)
+        score = sum(1 for token in tokens if token in text)
+        if score >= required:
+            scored.append((score, row))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    matches = [row for _score, row in scored]
     if len(matches) == 1:
         return str(matches[0].id), []
     if len(matches) > 1:
-        return "", [(str(row.id), str(row.content or "")[:60]) for row in matches[:5]]
+        return "", [(str(row.id), _text(row)[:60]) for row in matches[:5]]
     return "", []
 
 

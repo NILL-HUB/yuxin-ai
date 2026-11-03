@@ -7,6 +7,7 @@ from uuid import uuid4
 import app.http.app as app_module
 import internal.service.memory.agent_memory_tool as memory_tool
 from internal.service.memory.agent_memory_tool import MemoryRemoveTool, _match_memory_rows
+from internal.service.memory.confidential_content_service import ConfidentialContentService
 
 
 def _writer(monkeypatch):
@@ -46,6 +47,18 @@ def test_match_returns_candidates_when_ambiguous():
 
 def test_match_returns_empty_when_no_match():
     assert _match_memory_rows([], "完全不存在的偏好") == ("", [])
+
+
+def test_match_secret_memory_uses_decrypted_content():
+    """机密记忆 content 是密文，必须解密后匹配，否则「删掉那条密码」永远找不到。"""
+    encoded = ConfidentialContentService.encode("我的测试密码 QaSecret#2026", "secret")
+    memory_id = uuid4()
+    row = SimpleNamespace(id=memory_id, content=encoded["content"])
+
+    target, candidates = _match_memory_rows([row], "测试密码 QaSecret")
+
+    assert target == str(memory_id)
+    assert candidates == []
 
 
 def test_remove_by_content_uses_unique_match(monkeypatch):
