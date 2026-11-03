@@ -11,7 +11,6 @@ from internal.model import AccountSetting, ToolGovernancePolicy, UserToolGrant
 from internal.service.mandate_service import MandateService
 from internal.service.work_item_service import (
     STATE_DONE,
-    STATE_REVIEW,
     STATE_RUNNING,
     STATE_WAITING_PERSON,
     WorkItemService,
@@ -68,16 +67,6 @@ class TestWorkItemTransition:
 
         with pytest.raises(FailException):
             service.transition("w1", STATE_RUNNING, "不能从终态恢复")
-
-    def test_report_maps_ready_to_review(self):
-        service = _work_item_service(_row(STATE_RUNNING))
-        service.transition = MagicMock(return_value=_row(STATE_REVIEW))
-
-        service.report("w1", "ready", summary="结果已就绪")
-
-        args, kwargs = service.transition.call_args
-        assert args[1] == STATE_REVIEW
-        assert kwargs["summary"] == "结果已就绪"
 
     def test_get_for_account_rejects_other_owner(self):
         row = _row()

@@ -519,7 +519,7 @@ checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻�
 | 模型研判 | `ProactiveAssessmentService` | 规则 Gate 之后的轻量判断；模糊候选先 shadow，accept 后升级 feed；observe 只记录 `would_accept`；模型失败不投递 |
 | 注意力 | `proactive_feed.requires_action` / `attention_rank` | 列表按注意力等级排序；`/proactive-feed/attention-count`；审批页「工作项」页签提供恢复/取消/时间线 |
 
-接线：`GET/POST /work-items*`；`internal.task.work_item_tasks.reconcile_work_items` / `cleanup_work_items`；`internal.task.proactive_assessment_tasks.assess_proactive_feed`。明确边界：`task_session` 只记录不自动重跑；`autonomous` 的 `execute` 仍降级为 `confirm`（无通用执行器）；Effect 未接 `reply` / `relay`。
+接线：`GET/POST /work-items*`；`internal.task.work_item_tasks.reconcile_work_items` / `cleanup_work_items`；`internal.task.proactive_assessment_tasks.assess_proactive_feed`。当前生产路径只产生 `queued/running/waiting_person/failed/done/cancelled`；`idle/review/blocked` 为状态机预留，暂无生产者。明确边界：`task_session` 只记录不自动重跑；`autonomous` 的 `execute` 仍降级为 `confirm`（无通用执行器）；Effect 未接 `reply` / `relay`。
 
 ## 6. 设计原则
 

@@ -263,19 +263,10 @@ class TestNewSources:
         assert event.source_id.startswith("storage-quota-high:")
 
 
-def test_source_registry_lists_all_sources():
+def test_source_registry_rejects_unknown_source():
     from internal.exception import FailException
 
     service = ProactiveEventService(db=MagicMock(), redis_client=MagicMock())
-    assert set(service.source_kinds()) == {
-        "quota",
-        "device_offline",
-        "goal_stalled",
-        "membership_expiry",
-        "storage_quota",
-        "recycle_purged",
-        "document_index_failed",
-    }
     try:
         service.run_source("unknown")
     except FailException:

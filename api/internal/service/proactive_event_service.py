@@ -77,47 +77,13 @@ class ProactiveEventService(BaseService):
     def __post_init__(self) -> None:
         registry = ProactiveSourceRegistry()
         for source in (
-            ProactiveSource(
-                kind="quota",
-                description="积分/算力余额低于阈值",
-                handler=self.check_quota_low,
-                pull=True,
-                default_priority="high",
-            ),
-            ProactiveSource(
-                kind="device_offline",
-                description="需要本机执行的任务遇到设备离线",
-                handler=self.report_device_offline,
-                default_priority="high",
-            ),
-            ProactiveSource(
-                kind="goal_stalled",
-                description="长期目标超过 N 天没有进展",
-                handler=self.check_stalled_goals,
-                pull=True,
-            ),
-            ProactiveSource(
-                kind="membership_expiry",
-                description="会员/套餐即将到期",
-                handler=self.check_membership_expiring,
-                pull=True,
-            ),
-            ProactiveSource(
-                kind="storage_quota",
-                description="存储空间达到 80%/90% 阈值",
-                handler=self.check_storage_quota,
-                pull=True,
-            ),
-            ProactiveSource(
-                kind="recycle_purged",
-                description="回收站达到容量上限后自动清理",
-                handler=self.report_recycle_auto_purged,
-            ),
-            ProactiveSource(
-                kind="document_index_failed",
-                description="知识库素材解析失败，检索不到",
-                handler=self.report_document_index_failed,
-            ),
+            ProactiveSource(kind="quota", handler=self.check_quota_low),
+            ProactiveSource(kind="device_offline", handler=self.report_device_offline),
+            ProactiveSource(kind="goal_stalled", handler=self.check_stalled_goals),
+            ProactiveSource(kind="membership_expiry", handler=self.check_membership_expiring),
+            ProactiveSource(kind="storage_quota", handler=self.check_storage_quota),
+            ProactiveSource(kind="recycle_purged", handler=self.report_recycle_auto_purged),
+            ProactiveSource(kind="document_index_failed", handler=self.report_document_index_failed),
         ):
             registry.register(source)
         self._source_registry = registry
@@ -125,9 +91,6 @@ class ProactiveEventService(BaseService):
     def run_source(self, kind: str, **kwargs):
         """按注册表调用事件源；新增源不再直接 import 具体方法。"""
         return self._source_registry.get(kind).handler(**kwargs)
-
-    def source_kinds(self) -> list[str]:
-        return self._source_registry.kinds()
 
     # ------------------------------------------------------------------
     # 统一入口

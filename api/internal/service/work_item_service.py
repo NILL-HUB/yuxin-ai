@@ -31,13 +31,11 @@ KIND_CHAT_RUN = "chat_run"
 KIND_SCHEDULE_RUN = "schedule_run"
 KIND_TASK_SESSION = "task_session"
 KIND_TOOL_CONFIRMATION = "tool_confirmation"
-KIND_PROACTIVE_ACTION = "proactive_action"
 WORK_ITEM_KINDS = (
     KIND_CHAT_RUN,
     KIND_SCHEDULE_RUN,
     KIND_TASK_SESSION,
     KIND_TOOL_CONFIRMATION,
-    KIND_PROACTIVE_ACTION,
 )
 
 STATE_QUEUED = "queued"
@@ -316,37 +314,6 @@ class WorkItemService(BaseService):
             updated_id = row.id
         return self.get(WorkItem, updated_id)
 
-    def report(
-        self,
-        work_item_id: Any,
-        kind: str,
-        *,
-        summary: str = "",
-        payload: Optional[dict] = None,
-        actor_type: str = "system",
-    ) -> WorkItem:
-        mapping = {
-            "progress": STATE_RUNNING,
-            "waiting": STATE_IDLE,
-            "ready": STATE_REVIEW,
-            "blocked": STATE_BLOCKED,
-            "failed": STATE_FAILED,
-            "dropped": STATE_DONE,
-        }
-        to_state = mapping.get(str(kind or ""))
-        if to_state is None:
-            raise FailException(f"不支持的报告类型: {kind}")
-        report = {"kind": kind, "summary": summary or "", "at": _utcnow_naive().isoformat()}
-        return self.transition(
-            work_item_id,
-            to_state,
-            f"执行器报告：{kind}",
-            report=report,
-            summary=summary if summary else None,
-            actor_type=actor_type,
-            payload={"report": report, **(payload or {})},
-        )
-
     # ------------------------------------------------------------------
     # 恢复 / 取消
     # ------------------------------------------------------------------
@@ -446,6 +413,12 @@ class WorkItemService(BaseService):
         row = self.get_for_account(work_item_id, account_id)
         if str(row.state or "") in TERMINAL_STATES:
             return {"work_item_id": str(row.id), "state": row.state}
+        if row.mandate_id:
+            mandate = self.db.session.query(WorkMandate).get(_as_uuid(row.mandate_id))
+            if mandate is not None:
+                from internal.service.mandate_service import MandateService
+
+                MandateService(db=self.db).revoke(mandate, reason or "用户取消工作项")
         if str(row.kind or "") == KIND_CHAT_RUN:
             run_id = str((row.assignment or {}).get("run_id") or row.ref_id)
             try:
@@ -456,7 +429,7 @@ class WorkItemService(BaseService):
                 )
             except Exception:
                 logger.warning("取消对话 run 失败 work_item=%s run=%s", row.id, run_id, exc_info=True)
-        elif str(row.kind or "") in (KIND_TOOL_CONFIRMATION, KIND_PROACTIVE_ACTION):
+        elif str(row.kind or "") == KIND_TOOL_CONFIRMATION:
             raise FailException("审批类工作项请在审批中心确认或取消")
         elif str(row.kind or "") == KIND_SCHEDULE_RUN:
             raise FailException("定时任务运行无法中途取消，请到定时任务页停用")
@@ -503,7 +476,7 @@ class WorkItemService(BaseService):
                 if session is not None:
                     target = {"completed": STATE_DONE, "failed": STATE_FAILED}.get(str(session.status or ""))
                     reason = f"对账：任务会话状态 {session.status}"
-            elif row.kind in (KIND_TOOL_CONFIRMATION, KIND_PROACTIVE_ACTION):
+            elif row.kind == KIND_TOOL_CONFIRMATION:
                 confirmation = self.db.session.query(ToolConfirmation).get(_as_uuid(row.ref_id))
                 if confirmation is not None:
                     target = {"confirmed": STATE_DONE, "cancelled": STATE_CANCELLED}.get(

@@ -74,7 +74,6 @@ export default {
       schedule_run: 'Scheduled task',
       task_session: 'Subtask',
       tool_confirmation: 'Approval',
-      proactive_action: 'Proactive action',
     },
     scopes: {
       task: 'This task',

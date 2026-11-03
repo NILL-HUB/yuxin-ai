@@ -74,7 +74,6 @@ export default {
       schedule_run: '定时任务',
       task_session: '子任务',
       tool_confirmation: '审批',
-      proactive_action: '主动动作',
     },
     scopes: {
       task: '本任务',

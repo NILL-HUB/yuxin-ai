@@ -18,10 +18,7 @@ from internal.exception import FailException
 @dataclass(frozen=True)
 class ProactiveSource:
     kind: str
-    description: str
     handler: Callable[..., Any]
-    pull: bool = False
-    default_priority: str = "normal"
 
 
 class ProactiveSourceRegistry:
@@ -40,17 +37,3 @@ class ProactiveSourceRegistry:
         if source is None:
             raise FailException(f"未知的主动事件源: {kind}")
         return source
-
-    def kinds(self) -> list[str]:
-        return sorted(self._sources)
-
-    def describe(self) -> list[dict]:
-        return [
-            {
-                "kind": source.kind,
-                "description": source.description,
-                "pull": source.pull,
-                "default_priority": source.default_priority,
-            }
-            for source in self._sources.values()
-        ]
