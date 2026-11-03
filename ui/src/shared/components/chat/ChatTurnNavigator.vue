@@ -151,7 +151,7 @@ const barStyleOf = (index: number) => {
 
 .chat-turn-nav__list {
   position: absolute;
-  left: 1.5rem;
+  left: 2.25rem;
   top: 50%;
   width: 2.25rem;
   max-height: calc(100% - 6rem);

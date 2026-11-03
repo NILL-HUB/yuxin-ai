@@ -97,6 +97,9 @@ export default  {
       voiceDockStop: 'Stop current task',
       voiceDockPause: 'Pause',
       voiceDockResume: 'Resume listening',
+      voiceDockHint: 'Pause when you are done — I will pick it up.',
+      voiceDockBackToKeyboard: 'Back to keyboard',
+      voiceDockYouSaid: 'You said',
     },
     footer: {
       icpLabel: 'Guangxi ICP',

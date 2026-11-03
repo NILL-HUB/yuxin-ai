@@ -95,6 +95,9 @@ export default  {
       voiceDockStop: '停止当前任务',
       voiceDockPause: '暂停',
       voiceDockResume: '恢复聆听',
+      voiceDockHint: '说完停一下，我会接着聊',
+      voiceDockBackToKeyboard: '切回键盘',
+      voiceDockYouSaid: '你说',
     },
     footer: {
       icpLabel: '桂ICP备',

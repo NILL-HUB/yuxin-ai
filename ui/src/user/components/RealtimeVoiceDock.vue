@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import io, { Socket } from 'socket.io-client'
 import { socketConnectionUrl, socketPath } from '@/shared/config'
@@ -50,6 +50,9 @@ const accessToken = computed(() => getCredentialAccessToken(credentialStore.cred
 const enabled = ref(props.active)
 const state = ref<DockState>('idle')
 const level = ref(0)
+// 对话式展示：用户最近一句识别结果 + 助手正在流出的正文（不重复消息列表的完整渲染）
+const lastUserText = ref('')
+const assistantDraft = ref('')
 
 let socket: Socket | null = null
 let stream: MediaStream | null = null
@@ -152,14 +155,22 @@ const handleServerEvent = (payload: VoiceServerEvent) => {
     else if (serverState === 'paused') setState('paused')
   } else if (event === 'rt.transcript') {
     if (data.final) {
+      const text = String(data.text || '').trim()
+      if (text) {
+        lastUserText.value = text
+        assistantDraft.value = ''
+      }
       setState('thinking')
       emit('turn-start', String(data.text || ''))
     }
   } else if (event === 'rt.stream') {
-    emit('stream-event', {
-      event: String((data as { event?: string }).event || ''),
-      data: ((data as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>,
-    })
+    const innerEvent = String((data as { event?: string }).event || '')
+    const innerData = ((data as { data?: Record<string, unknown> }).data || {}) as Record<string, unknown>
+    if (innerEvent === 'agent_message') {
+      const chunk = String(innerData.answer ?? '')
+      if (chunk) assistantDraft.value = (assistantDraft.value + chunk).slice(-600)
+    }
+    emit('stream-event', { event: innerEvent, data: innerData })
   } else if (event === 'rt.audio') {
     setState('speaking')
     playSentence(String(data.audio || ''), String(data.sentence || ''))
@@ -361,6 +372,12 @@ watch(
   },
 )
 
+onMounted(() => {
+  // 从「互动式对话」菜单进入时组件就是 active：挂载即开始采集，
+  // 不再需要用户再点一次开关（浏览器手势上下文仍在点击后的调用链里）。
+  if (enabled.value) void start()
+})
+
 onUnmounted(() => {
   destroyed = true
   void cancel()
@@ -379,215 +396,221 @@ defineExpose({
 </script>
 
 <template>
-  <div class="voice-dock" :class="{ 'voice-dock--active': enabled }">
-    <div class="voice-dock__header">
+  <div v-if="enabled" class="voice-panel" :class="{ 'voice-panel--error': state === 'error' }">
+    <div class="voice-panel__head">
+      <span class="voice-panel__dot" :class="`voice-panel__dot--${state}`" />
+      <span class="voice-panel__status">{{ t(statusKey) }}</span>
+      <span class="voice-panel__spacer" />
       <button
         type="button"
-        class="voice-dock__toggle"
-        :aria-pressed="enabled"
-        :title="enabled ? t('home.messages.voiceDockToggleOff') : t('home.messages.voiceDockToggleOn')"
-        @click="toggle"
-      >
-        <svg v-if="!enabled" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <rect x="9" y="3" width="6" height="11" rx="3" stroke-width="1.8" />
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="1.8"
-            d="M6 10.5v1a6 6 0 0 0 12 0v-1M12 17.5V21M8.5 21h7"
-          />
-        </svg>
-        <svg v-else fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="1.8"
-            d="M3 3l18 18M9 5.5A3.5 3.5 0 0 1 12.5 2H15a3 3 0 0 1 3 3v5.2M6.5 9.8V11a6 6 0 0 0 9.3 4.9M12 17.5V21M8.5 21h7"
-          />
-        </svg>
-      </button>
-
-      <div class="voice-dock__status">
-        <span class="voice-dock__dot" :class="`voice-dock__dot--${state}`" />
-        <span class="voice-dock__status-text">{{ t(statusKey) }}</span>
-      </div>
-
-      <button
-        v-if="enabled"
-        type="button"
-        class="voice-dock__stop"
-        :title="state === 'paused' ? t('home.messages.voiceDockResume') : t('home.messages.voiceDockPause')"
+        class="voice-panel__action"
         @click="handlePauseResume"
       >
-        <svg v-if="state === 'paused'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 5.5v13l11-6.5z" />
-        </svg>
-        <svg v-else viewBox="0 0 24 24" fill="currentColor">
-          <path d="M6 6h12v12H6z" />
+        {{ state === 'paused' ? t('home.messages.voiceDockResume') : t('home.messages.voiceDockPause') }}
+      </button>
+      <button
+        type="button"
+        class="voice-panel__close"
+        :title="t('home.messages.voiceDockBackToKeyboard')"
+        :aria-label="t('home.messages.voiceDockBackToKeyboard')"
+        @click="toggle"
+      >
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M6 6l12 12M18 6L6 18" />
         </svg>
       </button>
     </div>
 
-    <div class="voice-dock__visual" :class="{ 'is-active': state === 'listening' }">
+    <div class="voice-panel__body">
+      <p v-if="lastUserText" class="voice-panel__user">{{ lastUserText }}</p>
+      <p v-if="assistantDraft" class="voice-panel__assistant">{{ assistantDraft }}</p>
+      <p v-else-if="!lastUserText" class="voice-panel__hint">
+        {{ t('home.messages.voiceDockHint') }}
+      </p>
+    </div>
+
+    <div class="voice-panel__visual" :class="{ 'is-active': state === 'listening' }">
       <span
         v-for="index in 5"
         :key="index"
-        class="voice-dock__bar"
+        class="voice-panel__bar"
         :class="{ 'is-listening': state === 'listening' }"
         :style="barStyle(index)"
       />
     </div>
-
   </div>
 </template>
 
 <style scoped>
-.voice-dock {
-  min-width: 0;
-  border: 1px solid var(--aicss-border-strong);
-  border-radius: 14px;
-  background: var(--aicss-surface);
-  box-shadow: var(--aicss-shadow-card);
-  padding: 10px 12px 12px;
+.voice-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  transition:
-    border-color 0.3s ease,
-    box-shadow 0.3s ease,
-    background 0.3s ease;
+  width: 100%;
+  min-height: 138px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--aicss-accent) 42%, var(--aicss-border));
+  border-radius: var(--aicss-radius, 16px);
+  background: var(--aicss-surface);
+  box-shadow: var(--aicss-shadow-card);
 }
 
-.voice-dock--active {
-  border-color: color-mix(in srgb, var(--aicss-accent) 52%, var(--aicss-border-strong));
-  box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--aicss-accent) 8%, transparent),
-    var(--aicss-shadow-elevated);
+.voice-panel--error {
+  border-color: color-mix(in srgb, var(--aicss-danger) 46%, var(--aicss-border));
 }
 
-.voice-dock__header {
+.voice-panel__head {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
 }
 
-.voice-dock__toggle,
-.voice-dock__stop {
-  width: 32px;
-  height: 32px;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 10px;
-  border: 1px solid var(--aicss-border);
-  background: var(--aicss-surface-2);
-  color: var(--aicss-muted);
-  transition:
-    color 0.2s ease,
-    background 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.voice-dock__toggle svg,
-.voice-dock__stop svg {
-  width: 17px;
-  height: 17px;
-}
-
-.voice-dock__toggle:hover,
-.voice-dock--active .voice-dock__toggle {
-  color: var(--aicss-accent);
-  border-color: color-mix(in srgb, var(--aicss-accent) 40%, var(--aicss-border));
-}
-
-.voice-dock__stop {
-  color: var(--aicss-danger);
-  border-color: color-mix(in srgb, var(--aicss-danger) 30%, var(--aicss-border));
-}
-
-.voice-dock__status {
-  min-width: 0;
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.voice-dock__dot {
+.voice-panel__dot {
   width: 8px;
   height: 8px;
-  flex: 0 0 auto;
   border-radius: 50%;
+  flex: 0 0 auto;
   background: var(--aicss-muted);
 }
 
-.voice-dock__dot--listening,
-.voice-dock__dot--transcribing,
-.voice-dock__dot--thinking,
-.voice-dock__dot--speaking {
+.voice-panel__dot--listening,
+.voice-panel__dot--transcribing,
+.voice-panel__dot--thinking,
+.voice-panel__dot--speaking {
   background: var(--aicss-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicss-accent) 18%, transparent);
 }
 
-.voice-dock__dot--error {
+.voice-panel__dot--listening,
+.voice-panel__dot--speaking {
+  animation: voice-panel-pulse 1.2s ease-in-out infinite;
+}
+
+.voice-panel__dot--error {
   background: var(--aicss-danger);
 }
 
-.voice-dock__dot--paused,
-.voice-dock__dot--connecting,
-.voice-dock__dot--idle {
-  background: var(--aicss-muted);
-}
-
-.voice-dock__status-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.voice-panel__status {
+  font-size: 12.5px;
   color: var(--aicss-muted);
-  font-size: 12px;
+  white-space: nowrap;
 }
 
-.voice-dock__visual {
-  height: 38px;
-  display: flex;
+.voice-panel__spacer {
+  flex: 1 1 auto;
+}
+
+.voice-panel__action,
+.voice-panel__close {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface-2);
+  color: var(--aicss-text-2);
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 
-.voice-dock__bar {
-  width: 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--aicss-accent) 34%, var(--aicss-border));
-  transition: height 0.2s ease;
-}
-
-.voice-dock__bar.is-listening {
-  animation: voice-dock-breathe 1s ease-in-out infinite;
-}
-
-.voice-dock__transcript {
-  max-height: 64px;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  margin: 0;
-  color: var(--aicss-muted);
+.voice-panel__action {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
   font-size: 12px;
+}
+
+.voice-panel__close {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.voice-panel__close svg {
+  width: 15px;
+  height: 15px;
+}
+
+.voice-panel__action:hover,
+.voice-panel__close:hover {
+  background: color-mix(in srgb, var(--aicss-accent) 10%, var(--aicss-surface-2));
+  border-color: color-mix(in srgb, var(--aicss-accent) 40%, var(--aicss-border));
+  color: var(--aicss-accent);
+}
+
+.voice-panel__body {
+  flex: 1 1 auto;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+.voice-panel__user {
+  align-self: flex-end;
+  max-width: 86%;
+  margin: 0;
+  padding: 7px 12px;
+  border-radius: 14px;
+  background: var(--aicss-surface-2);
+  color: var(--aicss-text);
+  font-size: 14px;
   line-height: 1.5;
   word-break: break-word;
 }
 
-@keyframes voice-dock-breathe {
+.voice-panel__assistant {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--aicss-text-2);
+  font-size: 13.5px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.voice-panel__hint {
+  margin: 0;
+  color: var(--aicss-subtle);
+  font-size: 13px;
+}
+
+.voice-panel__visual {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 14px;
+}
+
+.voice-panel__bar {
+  width: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--aicss-accent) 55%, var(--aicss-border));
+  transition: height 0.2s ease;
+}
+
+.voice-panel__visual.is-active .voice-panel__bar {
+  background: var(--aicss-accent);
+}
+
+@keyframes voice-panel-pulse {
   0%,
   100% {
-    transform: scaleY(0.55);
+    opacity: 1;
+    transform: scale(1);
   }
   50% {
-    transform: scaleY(1);
+    opacity: 0.55;
+    transform: scale(0.82);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-panel__dot--listening,
+  .voice-panel__dot--speaking {
+    animation: none;
   }
 }
 </style>

@@ -30,6 +30,11 @@ const props = defineProps({
   uploadDisabled: { type: Boolean, default: false },
   uploadDisabledTitle: { type: String, default: '' },
   showVoiceButton: { type: Boolean, default: true },
+  /** 语音入口模式：多选时点语音图标先弹菜单（互动式对话 / 语音转文字） */
+  voiceModes: {
+    type: Array as PropType<Array<'interactive' | 'transcribe'>>,
+    default: () => ['transcribe'],
+  },
   clearTitle: { type: String, default: '' },
   clearDisabled: { type: Boolean, default: false },
   clearLoading: { type: Boolean, default: false },
@@ -53,6 +58,7 @@ const emit = defineEmits([
   'remove-image',
   'start-record',
   'stop-record',
+  'voice-interactive',
   'submit',
   'stop',
   'input',
@@ -240,8 +246,38 @@ const handleSubmitClick = () => {
             </svg>
           </button>
 
+          <a-dropdown
+            v-if="showVoiceButton && !audioToTextLoading && !isRecording && voiceModes.length > 1"
+            position="tr"
+            trigger="click"
+          >
+            <button
+              type="button"
+              class="chat-composer__icon-btn"
+              :title="t('chat.composer.voiceEntry')"
+              :aria-label="t('chat.composer.voiceEntry')"
+            >
+              <svg :class="iconSizeClass" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <rect x="9" y="3" width="6" height="11" rx="3" stroke-width="1.9" />
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.9"
+                  d="M6 10.5v1a6 6 0 0 0 12 0v-1M12 17.5V21M8.5 21h7"
+                />
+              </svg>
+            </button>
+            <template #content>
+              <a-doption v-if="voiceModes.includes('interactive')" @click="$emit('voice-interactive')">
+                {{ t('chat.composer.voiceInteractive') }}
+              </a-doption>
+              <a-doption v-if="voiceModes.includes('transcribe')" @click="$emit('start-record')">
+                {{ t('chat.composer.voiceTranscribe') }}
+              </a-doption>
+            </template>
+          </a-dropdown>
           <button
-            v-if="showVoiceButton && !audioToTextLoading && !isRecording"
+            v-else-if="showVoiceButton && !audioToTextLoading && !isRecording"
             type="button"
             class="chat-composer__icon-btn"
             :title="t('chat.composer.startRecord')"

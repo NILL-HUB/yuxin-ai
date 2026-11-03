@@ -113,7 +113,7 @@ defineOptions({
 const homePageRef = ref<HTMLElement | null>(null)
 const bottomAnchorRef = ref<HTMLElement | null>(null)
 // 轮次导航只在对话区足够宽时出现，宽度变化（含工作台开合）由 ResizeObserver 驱动
-const TURN_NAV_MIN_CONTAINER_WIDTH = 1080
+const TURN_NAV_MIN_CONTAINER_WIDTH = 1580
 const showTurnNavigator = ref(false)
 let homePageResizeObserver: ResizeObserver | null = null
 const image_urls = ref<string[]>([])
@@ -2256,14 +2256,14 @@ onUnmounted(() => {
     <div class="relative z-10 flex h-full min-h-0 w-full flex-col overflow-hidden">
       <div
         v-if="getAssistantAgentMessagesWithPageLoading && messages.length === 0"
-        class="flex-1 min-h-0 w-full max-w-[1020px] mx-auto px-4 sm:px-6 pt-6"
+        class="flex-1 min-h-0 w-full max-w-[1530px] mx-auto px-4 sm:px-6 pt-6"
       >
         <chat-conversation-skeleton :pair-count="6" />
       </div>
       <!-- 历史对话列表 -->
       <div
         v-else-if="messages.length > 0"
-        class="home-chat-thread flex-1 min-h-0 flex flex-col w-full max-w-[1020px] mx-auto px-4 sm:px-6"
+        class="home-chat-thread flex-1 min-h-0 flex flex-col w-full max-w-[1530px] mx-auto px-4 sm:px-6"
       >
         <div
           class="mb-4 flex min-h-[64px] items-center justify-center rounded-2xl border border-border-c/60 bg-surface/60 px-4 py-3 backdrop-blur-md shadow-[var(--aicss-shadow-card)]"
@@ -2355,7 +2355,7 @@ onUnmounted(() => {
       <div
         v-else
         ref="emptyStateScroller"
-        class="home-chat-empty-state flex-1 min-h-0 flex flex-col w-full max-w-[1020px] mx-auto p-6 pt-8 gap-2 items-center justify-start overflow-y-auto scrollbar-w-none"
+        class="home-chat-empty-state flex-1 min-h-0 flex flex-col w-full max-w-[1530px] mx-auto p-6 pt-8 gap-2 items-center justify-start overflow-y-auto scrollbar-w-none"
       >
         <div class="mb-9 w-full max-w-[600px]">
           <div class="text-[40px] font-bold text-text mt-[52px] mb-4">
@@ -2475,7 +2475,7 @@ onUnmounted(() => {
         >
           <BillingUsageIndicator :events="billingEvents" :session-total="sessionCredits" />
         </div>
-        <div class="w-full max-w-[860px] mx-auto px-2 sm:px-4">
+        <div class="w-full max-w-[1530px] mx-auto px-2 sm:px-4">
           <div class="mb-2 flex items-center justify-end">
             <ExecutionLocationChip
               :scope="executionScope"
@@ -2492,8 +2492,9 @@ onUnmounted(() => {
             @resume="handleResumeFailedRun"
             @dismiss="runFailureHint = ''"
           />
-          <div class="grid gap-3 pb-2 sm:grid-cols-[minmax(0,1fr)_230px] sm:items-start">
+          <div class="pb-2">
             <chat-composer
+              v-if="!voiceMode"
               v-model="query"
               :textarea-ref-setter="setQueryTextareaRef"
               :file-input-ref-setter="setFileInputRef"
@@ -2501,6 +2502,7 @@ onUnmounted(() => {
               :show-image-previews="true"
               :show-upload-button="true"
               :show-voice-button="!voiceMode"
+              :voice-modes="['interactive', 'transcribe']"
               :clear-disabled="deleteAssistantAgentConversationLoading || messages.length === 0"
               :clear-loading="deleteAssistantAgentConversationLoading"
               :upload-loading="uploadFileLoading"
@@ -2525,9 +2527,11 @@ onUnmounted(() => {
               "
               @start-record="handleStartRecord"
               @stop-record="handleStopRecord"
+              @voice-interactive="voiceMode = true"
               @submit="handleSubmit"
             />
             <RealtimeVoiceDock
+              v-else
               v-model:active="voiceMode"
               @error="handleVoiceError"
               @turn-start="handleVoiceTurnStart"

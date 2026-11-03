@@ -1,7 +1,28 @@
 import { describe, expect, it } from 'vitest'
+import { defineComponent, h } from 'vue'
 import { mount } from '@vue/test-utils'
 
 import ChatComposer from '../ChatComposer.vue'
+
+const DropdownStub = defineComponent({
+  name: 'ADropdown',
+  setup(_props, { slots }) {
+    return () => h('div', { class: 'voice-menu' }, [slots.default?.(), slots.content?.()])
+  },
+})
+
+const DoptionStub = defineComponent({
+  name: 'ADoption',
+  emits: ['click'],
+  setup(_props, { emit, slots }) {
+    return () =>
+      h(
+        'button',
+        { type: 'button', class: 'voice-menu-item', onClick: () => emit('click') },
+        slots.default?.(),
+      )
+  },
+})
 
 describe('ChatComposer.vue', () => {
   it('renders upload button and emits upload when enabled', async () => {
@@ -94,5 +115,24 @@ describe('ChatComposer.vue', () => {
     expect(wrapper.emitted('submit')).toHaveLength(1)
     expect(wrapper.emitted('stop')).toBeUndefined()
   })
-})
 
+  it('opens a two-option voice menu when multiple voice modes are enabled', async () => {
+    const wrapper = mount(ChatComposer, {
+      props: {
+        modelValue: '',
+        showVoiceButton: true,
+        voiceModes: ['interactive', 'transcribe'],
+      },
+      global: { stubs: { 'a-dropdown': DropdownStub, 'a-doption': DoptionStub } },
+    })
+
+    const items = wrapper.findAll('.voice-menu-item')
+    expect(items).toHaveLength(2)
+
+    await items[0]!.trigger('click')
+    expect(wrapper.emitted('voice-interactive')).toEqual([[]])
+
+    await items[1]!.trigger('click')
+    expect(wrapper.emitted('start-record')).toEqual([[]])
+  })
+})
