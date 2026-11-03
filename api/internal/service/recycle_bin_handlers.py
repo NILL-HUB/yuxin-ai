@@ -207,6 +207,34 @@ def restore_generic(resource_type: str, snapshot: dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 # knowledge_base：特殊处理（含文档/分段/向量）
 # ---------------------------------------------------------------------------
+def _referenced_upload_file_ids(
+    upload_file_ids: list,
+    *,
+    exclude_document_id=None,
+    exclude_base_id=None,
+) -> set:
+    """物理文件是否仍被文件中心/其他知识文档引用（被引用则不能删 UploadFile）。"""
+    ids = [item for item in upload_file_ids if item is not None]
+    if not ids:
+        return set()
+    referenced: set = set()
+    file_rows = (
+        db.session.query(FileCenterEntry.upload_file_id)
+        .filter(FileCenterEntry.upload_file_id.in_(ids))
+        .all()
+    )
+    referenced.update(row[0] for row in file_rows if row and row[0] is not None)
+    doc_query = db.session.query(KnowledgeDocument.upload_file_id).filter(
+        KnowledgeDocument.upload_file_id.in_(ids)
+    )
+    if exclude_document_id is not None:
+        doc_query = doc_query.filter(KnowledgeDocument.id != exclude_document_id)
+    if exclude_base_id is not None:
+        doc_query = doc_query.filter(KnowledgeDocument.knowledge_base_id != exclude_base_id)
+    referenced.update(row[0] for row in doc_query.all() if row and row[0] is not None)
+    return referenced
+
+
 def snapshot_knowledge_base(resource_id) -> dict[str, Any] | None:
     base = db.session.query(KnowledgeBase).filter(KnowledgeBase.id == resource_id).one_or_none()
     if base is None:
@@ -261,15 +289,21 @@ def physical_delete_knowledge_base(resource_id) -> None:
         .all()
     )
     upload_file_ids = [d.upload_file_id for d in docs if getattr(d, "upload_file_id", None) is not None]
+    referenced_ids = _referenced_upload_file_ids(
+        upload_file_ids, exclude_base_id=resource_id
+    )
+    deletable_upload_ids = [
+        item for item in upload_file_ids if item not in referenced_ids
+    ]
     db.session.query(KnowledgeSegment).filter(
         KnowledgeSegment.knowledge_base_id == resource_id,
     ).delete(synchronize_session=False)
     db.session.query(KnowledgeDocument).filter(
         KnowledgeDocument.knowledge_base_id == resource_id,
     ).delete(synchronize_session=False)
-    if upload_file_ids:
+    if deletable_upload_ids:
         db.session.query(UploadFile).filter(
-            UploadFile.id.in_(upload_file_ids),
+            UploadFile.id.in_(deletable_upload_ids),
         ).delete(synchronize_session=False)
     db.session.query(KnowledgeBase).filter(
         KnowledgeBase.id == resource_id,
@@ -505,9 +539,13 @@ def physical_delete_knowledge_document(resource_id) -> None:
         KnowledgeDocument.id == doc.id,
     ).delete(synchronize_session=False)
     if upload_file_id is not None:
-        db.session.query(UploadFile).filter(
-            UploadFile.id == upload_file_id,
-        ).delete(synchronize_session=False)
+        referenced_ids = _referenced_upload_file_ids(
+            [upload_file_id], exclude_document_id=doc.id
+        )
+        if upload_file_id not in referenced_ids:
+            db.session.query(UploadFile).filter(
+                UploadFile.id == upload_file_id,
+            ).delete(synchronize_session=False)
     # 帧 UploadFile 记录独立于主文件，不删会成为永久孤儿记录
     # （无任何入口再引用它们，既占记录也无法在 purge 阶段被找到）。
     if frame_keys:
