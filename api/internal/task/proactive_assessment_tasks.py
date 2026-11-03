@@ -4,6 +4,7 @@
 研判完成后把它升级为 feed 或保持 shadow（observe 模式只记录 would_accept）。
 """
 import logging
+from uuid import UUID
 
 from celery import shared_task
 
@@ -27,7 +28,7 @@ def assess_proactive_feed(self, feed_id: str) -> dict:
         from internal.service.proactive_delivery_service import ProactiveDeliveryService
         from internal.service.proactive_feed_service import ProactiveFeedService
 
-        item = db.session.query(ProactiveFeedItem).get(feed_id)
+        item = db.session.query(ProactiveFeedItem).get(UUID(str(feed_id)))
         if item is None:
             return {"skipped": "not_found"}
         payload = dict(item.payload or {})

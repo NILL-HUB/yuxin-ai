@@ -51,6 +51,21 @@ def _parse_frame(frame: str) -> tuple[str, dict[str, Any]]:
     return event, data if isinstance(data, dict) else {}
 
 
+def _start_work_item(work_item_id: str) -> None:
+    if not work_item_id:
+        return
+    try:
+        from internal.extension.database_extension import db
+        from internal.extension.redis_extension import redis_client
+        from internal.service.work_item_service import STATE_RUNNING, WorkItemService
+
+        WorkItemService(db=db, redis_client=redis_client).transition(
+            work_item_id, STATE_RUNNING, "对话任务开始执行", actor_type="system"
+        )
+    except Exception:
+        logger.warning("同步对话工作项开始状态失败 work_item=%s", work_item_id, exc_info=True)
+
+
 def _finish_work_item(work_item_id: str, status: str, error: str = "") -> None:
     """把 chat run 终态同步到工作项；失败只记录，不影响 run 本身。"""
     if not work_item_id:
@@ -342,6 +357,8 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
         run_service.finish(run_id, "failed", error="账号不存在")
         _finish_work_item(str(payload.get("work_item_id") or ""), "failed", error="账号不存在")
         return {"executed": False, "reason": "account_not_found"}
+
+    _start_work_item(str(payload.get("work_item_id") or ""))
 
     req = AssistantAgentChat()
     req.query.data = str(payload.get("query") or "")
