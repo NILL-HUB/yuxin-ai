@@ -652,29 +652,26 @@ class _SubtaskTaskExecutor:
             self._emit_agent_progress(item, status=status, text=text)
 
     def _resolve_llm_for_item(self, item: TaskPlanItem, identity=None):
-        """子任务独立配模（**按指挥官的三级意图**逐级回退，每级都记日志）：
+        """子任务独立配模（按「硬约束 → 显式绑定 → 指挥官提示 → 档位」逐级回退）：
 
-        1. `model_id_hint`：指挥官直接点名模型 → 用它（只认池内 active + 有可用 Key）；
-        2. `required_model_capabilities`：指挥官说「需要擅长什么」→ 从模型池按能力挑；
-        3. 子代理身份的 `model_id`：指挥官没点名模型/能力时，用该 Agent 的设计模型；
+        1. `required_model_capabilities`：视觉/长上下文等**硬能力要求**优先，
+           不能为了稳定使用不支持该能力的绑定模型；
+        2. 子代理身份的 `model_id`：Agent 显式绑定优先于指挥官的模型提示——
+           同一 Agent 的子任务稳定走同一模型（缓存友好、成本可预期），
+           否则「绑定」形同虚设；
+        3. `model_id_hint`：仅在 Agent 没有显式绑定时生效；
         4. `model_tier`：只有预算档位 → 按档位取（失败再用身份档位）；
         5. 都不成立或解析失败 → host.llm（宿主主模型）。
 
-        与旧实现的关键差别：不再「tier 空或 "1" 一律复用宿主主模型」——宿主跑的是
-        admin 配的主模型（可能是强模型），指挥官标了轻量档却用强模型跑，既不省钱也不是
-        指挥官的本意。现在 tier 有值就真的去取该档位模型，取不到才回退宿主。
+        与旧实现的关键差别：旧顺序是 `hint → capabilities → 绑定 → tier`，
+        LLM 的随机输出会覆盖人工绑定，同一 Agent 每次规划可能落到不同模型；
+        新顺序把「人工绑定」放在 hint 之前，并让能力约束保持最高优先级。
         """
         from internal.service.language_model_service import LanguageModelService
 
-        hint = str(getattr(item, "model_id_hint", "") or "").strip()
-        if hint:
-            llm, reason = LanguageModelService.get_chat_model_by_model_id(hint)
-            if llm is not None:
-                logger.info("子任务按指定模型配模 task=%s model_id=%s", item.task_id, hint[:8])
-                return llm
-            logger.info("子任务指定模型不可用，继续回退 task=%s reason=%s", item.task_id, reason)
-
         caps = list(getattr(item, "required_model_capabilities", None) or [])
+        identity_model_id = str(getattr(identity, "model_id", "") or "").strip()
+
         if caps:
             llm, model, reason = LanguageModelService.get_chat_model_by_capabilities(caps)
             if llm is not None:
@@ -685,9 +682,8 @@ class _SubtaskTaskExecutor:
                     getattr(model, "model_name", ""),
                 )
                 return llm
-            logger.info("子任务按能力未选中模型，回退档位 task=%s reason=%s", item.task_id, reason)
+            logger.info("子任务按能力未选中模型，继续回退 task=%s reason=%s", item.task_id, reason)
 
-        identity_model_id = str(getattr(identity, "model_id", "") or "").strip()
         if identity is not None and identity_model_id:
             llm, reason = LanguageModelService.get_chat_model_by_model_id(identity_model_id)
             if llm is not None:
@@ -700,6 +696,14 @@ class _SubtaskTaskExecutor:
             logger.info(
                 "子任务 Agent 模型不可用，继续回退 task=%s reason=%s", item.task_id, reason
             )
+
+        hint = str(getattr(item, "model_id_hint", "") or "").strip()
+        if hint and not identity_model_id:
+            llm, reason = LanguageModelService.get_chat_model_by_model_id(hint)
+            if llm is not None:
+                logger.info("子任务按指定模型配模 task=%s model_id=%s", item.task_id, hint[:8])
+                return llm
+            logger.info("子任务指定模型不可用，继续回退 task=%s reason=%s", item.task_id, reason)
 
         tier = str(getattr(item, "model_tier", "") or "").strip()
         if not tier:

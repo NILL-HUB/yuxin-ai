@@ -1489,3 +1489,22 @@ class TestApplyTemperatureOnProxy:
             runtime_fallback_enabled=False,
         )
         proxy.apply_temperature(0)  # 不抛即可
+
+
+def test_model_failure_cooldown_should_expire():
+    from internal.service.language_model_service import (
+        _is_model_in_cooldown,
+        _mark_model_failure_cooldown,
+        _model_failure_until,
+    )
+
+    _model_failure_until.pop("model-cooldown-test", None)
+    assert _is_model_in_cooldown("model-cooldown-test") is False
+
+    _mark_model_failure_cooldown("model-cooldown-test")
+    assert _is_model_in_cooldown("model-cooldown-test") is True
+
+    # 手动把 deadline 拨到过去，验证过期后会清理
+    _model_failure_until["model-cooldown-test"] = 0.0
+    assert _is_model_in_cooldown("model-cooldown-test") is False
+    assert "model-cooldown-test" not in _model_failure_until

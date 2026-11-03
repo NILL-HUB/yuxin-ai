@@ -475,3 +475,72 @@ class TestMultiAgentExecutor:
             executor.execute(item)
 
         assert [t.name for t in mock_class.call_args.kwargs["tools"]] == ["host_tool"]
+
+
+def test_subtask_identity_binding_should_beat_model_hint(monkeypatch):
+    """Agent 显式绑定优先于指挥官的模型提示：同一 Agent 稳定走同一模型。"""
+    from internal.entity.execution_orchestration_entity import TaskPlanItem
+    from internal.service.executors.multi_agent_executor import _SubtaskTaskExecutor
+
+    calls = []
+    monkeypatch.setattr(
+        "internal.service.language_model_service.LanguageModelService.get_chat_model_by_model_id",
+        classmethod(lambda cls, model_id: (calls.append(model_id) or f"llm-{model_id}", "")),
+    )
+    host = SimpleNamespace(
+        agent_class=object,
+        agent_config={},
+        tools=[],
+        history=[],
+        llm="host-llm",
+        long_term_memory=None,
+        user_memory=None,
+        subtask_registry=None,
+        query="q",
+    )
+    executor = _SubtaskTaskExecutor(
+        host=host, sse_queue=object(), conversation_id="c1", message_id="m1"
+    )
+    identity = SimpleNamespace(model_id="bound-model", display_name="Agent")
+    item = TaskPlanItem(task_id="t1", title="t", model_id_hint="hint-model")
+
+    assert executor._resolve_llm_for_item(item, identity) == "llm-bound-model"
+    # hint 不再参与解析
+    assert calls == ["bound-model"]
+
+
+def test_subtask_capabilities_should_beat_identity_binding(monkeypatch):
+    """硬能力要求（视觉/长上下文）优先于稳定绑定，避免用不支持能力的模型。"""
+    from internal.entity.execution_orchestration_entity import TaskPlanItem
+    from internal.service.executors.multi_agent_executor import _SubtaskTaskExecutor
+
+    monkeypatch.setattr(
+        "internal.service.language_model_service.LanguageModelService.get_chat_model_by_capabilities",
+        classmethod(
+            lambda cls, caps: ("llm-vision", SimpleNamespace(model_name="vision"), "")
+        ),
+    )
+    monkeypatch.setattr(
+        "internal.service.language_model_service.LanguageModelService.get_chat_model_by_model_id",
+        classmethod(lambda cls, model_id: ("llm-bound", "")),
+    )
+    host = SimpleNamespace(
+        agent_class=object,
+        agent_config={},
+        tools=[],
+        history=[],
+        llm="host-llm",
+        long_term_memory=None,
+        user_memory=None,
+        subtask_registry=None,
+        query="q",
+    )
+    executor = _SubtaskTaskExecutor(
+        host=host, sse_queue=object(), conversation_id="c1", message_id="m1"
+    )
+    identity = SimpleNamespace(model_id="bound-model", display_name="Agent")
+    item = TaskPlanItem(
+        task_id="t1", title="t", required_model_capabilities=["vision"]
+    )
+
+    assert executor._resolve_llm_for_item(item, identity) == "llm-vision"

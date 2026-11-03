@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 import time as _time
 from uuid import UUID
 import tiktoken
@@ -21,6 +22,38 @@ from .base_service import BaseService
 
 
 logger = logging.getLogger(__name__)
+
+
+# 模型级故障冷却（进程内，2026-11-03）：
+# 运行时故障转移成功、且切换到**另一个模型**时，把原模型标记为短冷却；下一轮
+# 初始选模与候选链都会跳过它，避免「每轮先撞坏模型再切换」的抖动——每次抖动
+# 都会让新模型的缓存冷启动并多付一次失败延迟。同模型 Key 轮换不标记（Key 问题
+# 不归模型）。冷却表按进程隔离，多 worker 各自学习，不做跨进程共享。
+_MODEL_FAILURE_COOLDOWN_SECONDS = 60.0
+_model_failure_until: dict[str, float] = {}
+_model_failure_lock = threading.Lock()
+
+
+def _mark_model_failure_cooldown(pool_model_id: str) -> None:
+    key = str(pool_model_id or "").strip()
+    if not key:
+        return
+    with _model_failure_lock:
+        _model_failure_until[key] = _time.monotonic() + _MODEL_FAILURE_COOLDOWN_SECONDS
+
+
+def _is_model_in_cooldown(pool_model_id: Any) -> bool:
+    key = str(pool_model_id or "").strip()
+    if not key:
+        return False
+    with _model_failure_lock:
+        deadline = _model_failure_until.get(key)
+        if deadline is None:
+            return False
+        if deadline <= _time.monotonic():
+            _model_failure_until.pop(key, None)
+            return False
+        return True
 
 
 # 推理强度 → 请求参数映射。
@@ -767,6 +800,12 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
 
     def _promote_model(self, model: Any) -> None:
         """粘性切换：把成功的 Key/候选模型提升为主模型，后续轮次不再撞坏模型。"""
+        descriptor = self._model_descriptor(model)
+        previous_pool_model_id = self._pool_model_id
+        next_pool_model_id = descriptor.get("pool_model_id")
+        # 跨模型切换才标记原模型冷却；同模型 Key 轮换不标记（Key 问题不归模型）。
+        if previous_pool_model_id and str(previous_pool_model_id) != str(next_pool_model_id or ""):
+            _mark_model_failure_cooldown(str(previous_pool_model_id))
         raw_model = model
         if isinstance(model, RuntimeFallbackLanguageModelProxy):
             raw_model = object.__getattribute__(model, "_primary_model") or model
@@ -775,7 +814,6 @@ class RuntimeFallbackLanguageModelProxy(BaseLanguageModel):
                 raw_model, _RUNTIME_FALLBACK_SOFT_TIMEOUT_SECONDS
             )
         object.__setattr__(self, "_primary_model", raw_model)
-        descriptor = self._model_descriptor(model)
         object.__setattr__(self, "_effective_model_ref", descriptor)
         object.__setattr__(self, "_credential_key_id", descriptor.get("key_id"))
         object.__setattr__(self, "_pool_model_id", descriptor.get("pool_model_id"))
@@ -2620,6 +2658,12 @@ class LanguageModelService(BaseService):
         ② **复用已查到的 Key**：原实现选中后又 `select_key` 一次（同一条查询做两遍）。
         """
         for candidate in [primary] + list(fallback_candidates):
+            if _is_model_in_cooldown(getattr(candidate, "id", "")):
+                logger.info(
+                    "模型处于故障冷却期，跳过候选 model=%s",
+                    getattr(candidate, "model_name", ""),
+                )
+                continue
             key = pool_service.select_key(candidate.id)
             if key is not None:
                 return candidate, key
@@ -3128,6 +3172,13 @@ class LanguageModelService(BaseService):
                 if model_id and model_id in seen:
                     continue
                 if provider == current_provider and model_name == current_model:
+                    continue
+                if _is_model_in_cooldown(model_id):
+                    logger.info(
+                        "候选模型处于故障冷却期，跳过 provider=%s model=%s",
+                        provider,
+                        model_name,
+                    )
                     continue
                 try:
                     if not pool_service.get_keys_for_model(pool_model.id):
