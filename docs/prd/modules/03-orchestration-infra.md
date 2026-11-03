@@ -117,6 +117,8 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 - **终端**：挂起 = worker `/exec_pause`（psutil 进程树 `suspend()`，Windows NtSuspendProcess / POSIX SIGSTOP），恢复 = `/exec_resume`；终止 = `/exec_kill` 杀进程树。设备离线或不支持时返回明确错误，前端不伪装成功。
 - **待审批**：只展示与跳转，不在任务坞内决策（审批必须走确认卡/审批中心）。
 
+真机验证（2026-11-04，1600×900 + 默认 520px 工作台）：任务坞按钮显示、面板可打开、点击外部/Escape 可关闭；**轮次记录点在工作台打开后仍显示**（`TURN_NAV_MIN_CONTAINER_WIDTH` 由 1580 降到 560，导航宽度 24px 落在正文左 padding 内；旧阈值会让工作台一打开整条导航消失）。
+
 > **说明**：这是「单次调用内自动恢复 + 上下文续跑」的模型层断点续传。上游 LLM API 端点故障时，用户侧无感知，Agent 编排不会因单次模型 5xx 中断。
 
 #### 12.1.1.2 进程级 checkpoint（LangGraph Redis 断点续传）

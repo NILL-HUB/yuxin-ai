@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import AppButton from '@/shared/components/AppButton.vue'
@@ -16,6 +16,7 @@ const props = defineProps<{ conversationId: string }>()
 const { t } = useI18n()
 
 const open = ref(false)
+const root = ref<HTMLElement | null>(null)
 const loading = ref(false)
 const acting = ref('')
 const items = ref<RunningTaskItem[]>([])
@@ -85,6 +86,20 @@ const toggle = () => {
   else stopPolling()
 }
 
+const close = () => {
+  open.value = false
+  stopPolling()
+}
+
+const onDocumentPointerDown = (event: PointerEvent) => {
+  if (!open.value) return
+  if (root.value && !root.value.contains(event.target as Node)) close()
+}
+
+const onDocumentKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape') close()
+}
+
 const act = async (item: RunningTaskItem, action: RunningTaskAction) => {
   if (acting.value) return
   acting.value = `${item.id}:${action}`
@@ -110,11 +125,20 @@ watch(
   },
 )
 
-onBeforeUnmount(stopPolling)
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onDocumentKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onDocumentKeydown)
+  stopPolling()
+})
 </script>
 
 <template>
-  <div class="relative">
+  <div ref="root" class="relative">
     <button
       type="button"
       class="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-c/60 bg-surface/80 px-2.5 text-xs font-medium text-muted transition hover:bg-surface-2"

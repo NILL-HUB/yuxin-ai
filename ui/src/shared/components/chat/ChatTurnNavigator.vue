@@ -145,15 +145,15 @@ const barStyleOf = (index: number) => {
   inset-block: 0;
   left: 0;
   z-index: 20;
-  width: 3rem;
+  width: 1.5rem;
   pointer-events: none;
 }
 
 .chat-turn-nav__list {
   position: absolute;
-  left: 2.25rem;
+  left: 0.25rem;
   top: 50%;
-  width: 2.25rem;
+  width: 1.5rem;
   max-height: calc(100% - 6rem);
   transform: translateY(-50%);
   overflow-y: auto;
@@ -163,7 +163,7 @@ const barStyleOf = (index: number) => {
 
 .chat-turn-nav__item {
   display: flex;
-  width: 2.25rem;
+  width: 1.5rem;
   height: 0.625rem;
   align-items: center;
   justify-content: flex-start;

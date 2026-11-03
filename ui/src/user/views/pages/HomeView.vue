@@ -113,8 +113,10 @@ defineOptions({
 // 1.定义页面所需数据
 const homePageRef = ref<HTMLElement | null>(null)
 const bottomAnchorRef = ref<HTMLElement | null>(null)
-// 轮次导航只在对话区足够宽时出现，宽度变化（含工作台开合）由 ResizeObserver 驱动
-const TURN_NAV_MIN_CONTAINER_WIDTH = 1580
+// 轮次导航在对话区足够宽时出现，宽度变化（含工作台开合）由 ResizeObserver 驱动。
+// 阈值按「工作台默认打开后主内容区仍有 ~670px」取：导航贴左边缘只占 ~24px，
+// 落在正文左 padding 内，不会压住消息；旧值 1580 会让工作台一打开就整条导航消失。
+const TURN_NAV_MIN_CONTAINER_WIDTH = 560
 const showTurnNavigator = ref(false)
 let homePageResizeObserver: ResizeObserver | null = null
 const image_urls = ref<string[]>([])
