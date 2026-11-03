@@ -1597,6 +1597,11 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 `pip install python-docx` 再跑脚本——触发高危审批、依赖用户机器环境、失败率高；平台上没有任何
 文档导出能力可用。
 
+> **已有文档转格式（2026-11-03）**：用户要把文件中心里的 docx/xlsx/pptx 转成 PDF 时，
+> 正确路径是 `read_document` 读取结构与正文 → `export_document(format=pdf)` 重新导出；
+> 不要在沙箱 `pip install LibreOffice/python-docx` 自行转换（无图形环境、安装慢、经常失败）。
+> 该约束写进工具描述与 Agent 工具获取提示词；实测 124 秒生成 `_v3.pdf`，文字层可检索。
+
 | 项 | 值 |
 | --- | --- |
 | provider | `document_tools`（`category: tool`） |

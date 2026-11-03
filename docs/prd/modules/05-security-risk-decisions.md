@@ -14,9 +14,15 @@
 `send_email` / `send_sms` / `execute_sql` / `deploy_application` / `delete_resource` /
 `modify_billing` / `transfer_funds` / `os_workspace_scope` / `os_system_control` /
 `os_disk_cleanup` / `platform_publish` / `purge_recycle_bin_item` / `account_change_email` /
-`account_change_password`；中风险为 `browser_action` / `computer_action` / `execute_code` /
+`account_change_password` / `memory_remove`；中风险为 `browser_action` / `computer_action` / `execute_code` /
 `os_app_mover` / `os_disk_defrag`。危险工具（`drop_table`/`format_disk`/`execute_shell`）永不放行。
 其余工具（搜索、知识库、文件中心、文档导出、图片/视频、定时任务、账号主题/资料…）**从不弹卡**。
+
+> **身份字段不可由模型覆盖（2026-11-03）**：`requester` / `session_id` / `conversation_turn` 等
+> 账号与会话标识必须由平台运行时注入；工具 payload 优先取 `self.*`，模型传入的同名参数只作为
+> 无注入时的兜底。否则模型填 `requester="user"` 会触发 `account_id='user'::UUID` 的 DataError，
+> 让整个数据库事务进入 aborted 状态（后续文件/记忆/开关查询全崩）。worker 与
+> `SessionScopeService` 对非法账号标识一律 fail-closed（按无授权处理）。
 
 - **审查 ≠ 弹卡（2026-10-31 收敛）**：高风险/中风险只表示“要经过 ActionReviewService”，
   不是“必须确认”。用户已授权对应后果（默认读取/本机写入开启，对外发送/花钱/删除关闭）时，
