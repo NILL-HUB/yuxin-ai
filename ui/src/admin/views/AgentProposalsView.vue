@@ -19,6 +19,7 @@ import {
   type AgentEvolutionOverview,
 } from '@/shared/services/admin-agent-evolution'
 import { getErrorMessage } from '@/shared/utils/error'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 
 const { t } = useI18n()
 
@@ -231,7 +232,7 @@ onMounted(() => {
               {{ item.app_name || item.signature }}
             </span>
             <AppTag :variant="item.status === 'published' ? 'success' : 'neutral'">
-              {{ item.status || '—' }}
+              {{ semanticLabel('app_status', item.status, '—') }}
             </AppTag>
           </div>
           <p class="mt-1 truncate text-xs text-slate-500" :title="item.signature">

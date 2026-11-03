@@ -6,6 +6,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { getAppsWithPage } from '@/shared/services/app'
 import { listAdminApps } from '@/admin/services/admin-apps'
 import { getPublicApps, type PublicApp } from '@/shared/services/public-app'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 import { useRealm } from '@/shared/hooks/use-realm'
 import type { AgentBinding } from '@/shared/models/app'
 import { useI18n } from 'vue-i18n'
@@ -380,7 +381,7 @@ watch(
                       </a-tag>
                     </div>
                     <div class="text-xs text-gray-500 truncate">
-                      {{ app.status || 'published' }}
+                      {{ semanticLabel('app_status', app.status || 'published', '—') }}
                     </div>
                     <div class="text-sm text-gray-600 line-clamp-2">
                       {{ app.description || t('appStudio.abilities.emptyDescription') }}

@@ -58,6 +58,10 @@ export default  {
       '5': 'Long context',
       unknown: 'Unknown',
     },
+    appStatus: {
+      draft: 'Draft',
+      published: 'Published',
+    },
     invokeFrom: {
       assistant_agent: 'Assistant',
       web_app: 'Web app',

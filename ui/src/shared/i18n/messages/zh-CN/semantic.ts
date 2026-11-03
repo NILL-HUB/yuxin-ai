@@ -58,6 +58,10 @@ export default  {
       '5': '长上下文',
       unknown: '未知',
     },
+    appStatus: {
+      draft: '草稿',
+      published: '已发布',
+    },
     invokeFrom: {
       assistant_agent: '助手',
       web_app: 'Web 应用',

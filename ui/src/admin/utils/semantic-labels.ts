@@ -23,6 +23,7 @@ const CATEGORY_KEY_MAP: Record<string, string> = {
   complexity: 'complexity',
   risk_level: 'riskLevel',
   model_tier: 'modelTier',
+  app_status: 'appStatus',
   invoke_from: 'invokeFrom',
   routing_status: 'routingStatus',
   resource_type: 'resourceType',

@@ -5,6 +5,7 @@ import AppCard from '@/shared/components/AppCard.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import { semanticLabel } from '@/admin/utils/semantic-labels'
 import {
   getAgentEvolutionOverview,
   type AgentEvolutionOverview,
@@ -64,7 +65,7 @@ onMounted(load)
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-medium text-text">{{ item.app_name || item.signature }}</span>
                 <AppTag :variant="item.status === 'published' ? 'success' : 'neutral'">
-                  {{ item.status || '—' }}
+                  {{ semanticLabel('app_status', item.status, '—') }}
                 </AppTag>
                 <AppTag v-if="item.managed" variant="brand">
                   {{ t('admin.agentEvolution.managedTag') }}
