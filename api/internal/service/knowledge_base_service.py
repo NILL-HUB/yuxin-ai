@@ -34,6 +34,7 @@ from internal.lib.helper import datetime_to_timestamp, escape_like_pattern
 from internal.model import (
     Account,
     AdminUser,
+    FileCenterEntry,
     KnowledgeBase,
     KnowledgeDocument,
     KnowledgeSegment,
@@ -1562,6 +1563,22 @@ class KnowledgeBaseService(BaseService):
         document.recycle_delete_result = deleted
         return document
 
+    def _upload_file_referenced_elsewhere(self, upload_file_id, *, exclude_document_id=None) -> bool:
+        """物理文件是否仍被文件中心/其他知识文档引用（决定能否随文档一起删除）。"""
+        file_ref = (
+            self.db.session.query(FileCenterEntry.id)
+            .filter(FileCenterEntry.upload_file_id == upload_file_id)
+            .first()
+        )
+        if file_ref is not None:
+            return True
+        doc_query = self.db.session.query(KnowledgeDocument.id).filter(
+            KnowledgeDocument.upload_file_id == upload_file_id
+        )
+        if exclude_document_id is not None:
+            doc_query = doc_query.filter(KnowledgeDocument.id != exclude_document_id)
+        return doc_query.first() is not None
+
     def _delete_document_data(self, document: KnowledgeDocument, *, delete_upload_file: bool = True) -> None:
         """物理删除文档的向量数据、分段记录与文档记录（不校验归属，供用户端与 admin 端复用）
 
@@ -1575,6 +1592,13 @@ class KnowledgeBaseService(BaseService):
             upload_file = self.db.session.query(UploadFile).filter(
                 UploadFile.id == upload_file_id,
             ).one_or_none()
+            # 同一物理文件可能同时挂在文件中心（或另一条知识文档）上：
+            # 删知识库文档不能把它连根拔掉，否则文件中心留下打不开的孤儿节点
+            # （2026-11-03 实测：删除测试知识库后 docx entry 指向不存在的 UploadFile）。
+            if upload_file is not None and self._upload_file_referenced_elsewhere(
+                upload_file_id, exclude_document_id=document_id
+            ):
+                upload_file = None
         try:
             # 1.查询该文档下的所有片段，用于清理 pgvector 向量
             segments = self.db.session.query(KnowledgeSegment).filter(
