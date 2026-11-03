@@ -109,6 +109,14 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 
 **调度确定性（L3，2026-11-03）**：子任务选模顺序改为「`required_model_capabilities` → Agent 显式绑定 `model_id` → `model_id_hint` → `model_tier` → host」——硬能力要求优先（视觉/长上下文不能被绑定模型牺牲），其次 Agent 显式绑定优先于指挥官的模型提示（同一 Agent 稳定走同一模型，hint 只在没有绑定时生效）。运行时故障转移跨模型切换后，原模型进入 **60s 进程内冷却**（`_mark_model_failure_cooldown`），初始选模与候选链都会跳过它，避免「每轮先撞坏模型再切换」的抖动；同模型 Key 轮换不标记。会话级模型钉住**不做**：配置不变时模型解析本就是确定性的，钉模收益接近零，反而会让管理员改绑定后旧会话不生效。
 
+**任务坞（Task Dock，2026-11-04）**：会话标题卡右上角的运行任务面板，聚合四类任务——主任务（`ChatRunService` 活动 run）、子代理（`task_session` 持久投影）、终端后台任务（`MessageAgentThought` 的 `agent_progress` 载荷按 task_id 取最新一条 + worker `/exec_status` 刷新）、待审批（`tool_confirmation` pending）。查询入口 `GET /assistant-agent/conversations/<id>/running-tasks`，操作入口 `POST .../running-tasks/<kind>/<id>/suspend|resume|cancel`（服务 `RunningTaskService` 是唯一分派点）。
+
+挂起/终止语义：
+- **主任务**：挂起 = 写 `assistant:task:pause:<message_id>`，`FunctionCallAgent._llm_node` 在节点边界等待恢复（协作式，不丢上下文、不重放步骤）；终止 = `request_cancel + stop_chat`。
+- **子代理**：挂起 = 写 `<request_id>:<task_session_id>`，`ExecutionCoordinatorService._safe_execute_item` 在子任务开始前等待（当前子任务跑完即停）；终止 = 取消整轮（单子任务无独立执行句柄，最坏延迟一个子任务边界）。
+- **终端**：挂起 = worker `/exec_pause`（psutil 进程树 `suspend()`，Windows NtSuspendProcess / POSIX SIGSTOP），恢复 = `/exec_resume`；终止 = `/exec_kill` 杀进程树。设备离线或不支持时返回明确错误，前端不伪装成功。
+- **待审批**：只展示与跳转，不在任务坞内决策（审批必须走确认卡/审批中心）。
+
 > **说明**：这是「单次调用内自动恢复 + 上下文续跑」的模型层断点续传。上游 LLM API 端点故障时，用户侧无感知，Agent 编排不会因单次模型 5xx 中断。
 
 #### 12.1.1.2 进程级 checkpoint（LangGraph Redis 断点续传）

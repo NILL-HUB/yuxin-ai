@@ -1,0 +1,40 @@
+// 会话级运行任务（任务坞）：主任务 / 子代理 / 终端 / 待审批。
+import type { BaseResponse } from '@/shared/models/base'
+import { get, post } from '@/shared/utils/request'
+
+export type RunningTaskKind = 'chat_run' | 'subtask' | 'terminal' | 'confirmation'
+export type RunningTaskAction = 'suspend' | 'resume' | 'cancel'
+
+export interface RunningTaskItem {
+  id: string
+  kind: RunningTaskKind
+  title: string
+  status: string
+  started_at: number
+  conversation_id: string
+  message_id: string
+  parent_id: string
+  suspendable: boolean
+  resumable: boolean
+  cancellable: boolean
+  detail: Record<string, unknown>
+}
+
+/** 列出当前会话的运行任务。 */
+export const listRunningTasks = (conversationId: string) => {
+  return get<BaseResponse<{ items: RunningTaskItem[] }>>(
+    `/assistant-agent/conversations/${conversationId}/running-tasks`,
+  )
+}
+
+/** 挂起 / 恢复 / 终止一个运行任务。 */
+export const operateRunningTask = (
+  conversationId: string,
+  kind: RunningTaskKind,
+  taskId: string,
+  action: RunningTaskAction,
+) => {
+  return post<BaseResponse<{ ok: boolean; status?: string; error?: string }>>(
+    `/assistant-agent/conversations/${conversationId}/running-tasks/${kind}/${encodeURIComponent(taskId)}/${action}`,
+  )
+}

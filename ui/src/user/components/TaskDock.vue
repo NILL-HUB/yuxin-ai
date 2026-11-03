@@ -1,0 +1,239 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { Message } from '@arco-design/web-vue'
+import AppButton from '@/shared/components/AppButton.vue'
+import AppEmpty from '@/shared/components/AppEmpty.vue'
+import {
+  listRunningTasks,
+  operateRunningTask,
+  type RunningTaskAction,
+  type RunningTaskItem,
+} from '@/shared/services/running-tasks'
+import { getErrorMessage } from '@/shared/utils/error'
+
+const props = defineProps<{ conversationId: string }>()
+const { t } = useI18n()
+
+const open = ref(false)
+const loading = ref(false)
+const acting = ref('')
+const items = ref<RunningTaskItem[]>([])
+let timer: ReturnType<typeof setInterval> | null = null
+
+const count = computed(() => items.value.length)
+
+const STATUS_KEYS: Record<string, string> = {
+  queued: 'taskDock.status.queued',
+  running: 'taskDock.status.running',
+  suspended: 'taskDock.status.suspended',
+  waiting_person: 'taskDock.status.waiting_person',
+  killing: 'taskDock.status.killing',
+}
+
+const statusLabel = (status: string) => {
+  const key = STATUS_KEYS[status]
+  return key ? t(key) : status || '—'
+}
+
+const statusClass = (status: string) => {
+  if (status === 'suspended') return 'bg-amber-500'
+  if (status === 'waiting_person') return 'bg-orange-500'
+  if (status === 'queued' || status === 'killing') return 'bg-slate-400'
+  return 'bg-emerald-500'
+}
+
+const kindLabel = (kind: string) => t(`taskDock.kinds.${kind}`)
+
+const formatElapsed = (startedAt: number) => {
+  if (!startedAt) return ''
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - startedAt))
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return `${minutes}:${String(rest).padStart(2, '0')}`
+}
+
+const load = async () => {
+  if (!props.conversationId) return
+  loading.value = true
+  try {
+    const resp = await listRunningTasks(props.conversationId)
+    items.value = resp.data?.items || []
+  } catch {
+    // 面板轮询失败不打扰对话，保留上一次结果
+  } finally {
+    loading.value = false
+  }
+}
+
+const stopPolling = () => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+const startPolling = () => {
+  stopPolling()
+  load()
+  timer = setInterval(load, 2000)
+}
+
+const toggle = () => {
+  open.value = !open.value
+  if (open.value) startPolling()
+  else stopPolling()
+}
+
+const act = async (item: RunningTaskItem, action: RunningTaskAction) => {
+  if (acting.value) return
+  acting.value = `${item.id}:${action}`
+  try {
+    const resp = await operateRunningTask(props.conversationId, item.kind, item.id, action)
+    if (resp.data?.ok === false) {
+      Message.error(resp.data?.error || t('taskDock.actionFailed'))
+    } else {
+      Message.success(t('taskDock.actionDone'))
+      await load()
+    }
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('taskDock.actionFailed')))
+  } finally {
+    acting.value = ''
+  }
+}
+
+watch(
+  () => props.conversationId,
+  () => {
+    if (open.value) startPolling()
+  },
+)
+
+onBeforeUnmount(stopPolling)
+</script>
+
+<template>
+  <div class="relative">
+    <button
+      type="button"
+      class="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-c/60 bg-surface/80 px-2.5 text-xs font-medium text-muted transition hover:bg-surface-2"
+      :aria-expanded="open"
+      :aria-label="t('taskDock.title')"
+      @click.stop="toggle"
+    >
+      <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M4 6h16M4 12h10M4 18h7" stroke-linecap="round" />
+      </svg>
+      <span v-if="count" class="tabular-nums">{{ count }}</span>
+      <span
+        v-if="count"
+        class="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-semibold text-white"
+      >
+        {{ count }}
+      </span>
+    </button>
+
+    <div
+      v-if="open"
+      class="absolute right-0 top-full z-50 mt-2 w-[380px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border-c/70 bg-surface shadow-lg"
+      @click.stop
+    >
+      <header class="flex items-center justify-between border-b border-border-c/50 px-3 py-2">
+        <span class="text-sm font-semibold text-text">
+          {{ t('taskDock.title') }}
+          <span v-if="count" class="text-xs font-normal text-subtle">({{ count }})</span>
+        </span>
+        <button
+          type="button"
+          class="rounded px-1.5 py-0.5 text-xs text-subtle hover:bg-surface-2"
+          :disabled="loading"
+          @click="load"
+        >
+          {{ t('taskDock.refresh') }}
+        </button>
+      </header>
+
+      <div class="max-h-[420px] overflow-y-auto p-2">
+        <AppEmpty
+          v-if="!loading && items.length === 0"
+          variant="inline"
+          :title="t('taskDock.empty')"
+        />
+        <ul v-else class="flex flex-col gap-1.5">
+          <li
+            v-for="item in items"
+            :key="`${item.kind}:${item.id}`"
+            class="rounded-lg border border-border-c/40 bg-surface-2/40 px-2.5 py-2"
+          >
+            <div class="flex items-start gap-2">
+              <span
+                class="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                :class="statusClass(item.status)"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-muted">
+                    {{ kindLabel(item.kind) }}
+                  </span>
+                  <span class="truncate text-sm font-medium text-text" :title="item.title">
+                    {{ item.title }}
+                  </span>
+                </div>
+                <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-subtle">
+                  <span>{{ statusLabel(item.status) }}</span>
+                  <span v-if="item.started_at">{{ formatElapsed(item.started_at) }}</span>
+                  <span v-if="item.kind === 'terminal' && item.detail?.cwd" class="truncate">
+                    {{ item.detail.cwd }}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="mt-1.5 flex flex-wrap items-center justify-end gap-1">
+              <AppButton
+                v-if="item.suspendable"
+                variant="text"
+                size="mini"
+                :loading="acting === `${item.id}:suspend`"
+                :title="t('taskDock.hints.suspend')"
+                @click="act(item, 'suspend')"
+              >
+                {{ t('taskDock.actions.suspend') }}
+              </AppButton>
+              <AppButton
+                v-if="item.resumable"
+                variant="text"
+                size="mini"
+                :loading="acting === `${item.id}:resume`"
+                :title="t('taskDock.hints.resume')"
+                @click="act(item, 'resume')"
+              >
+                {{ t('taskDock.actions.resume') }}
+              </AppButton>
+              <AppButton
+                v-if="item.cancellable"
+                variant="text"
+                size="mini"
+                status="danger"
+                :loading="acting === `${item.id}:cancel`"
+                :title="t('taskDock.hints.cancel')"
+                @click="act(item, 'cancel')"
+              >
+                {{ t('taskDock.actions.cancel') }}
+              </AppButton>
+              <AppButton
+                v-if="item.kind === 'confirmation'"
+                variant="text"
+                size="mini"
+                @click="$router.push('/space/approvals')"
+              >
+                {{ t('taskDock.actions.goReview') }}
+              </AppButton>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</template>

@@ -516,6 +516,51 @@ def register_routes(quart_app):
         )
         return _ok_msg("停止辅助智能体会话成功")
 
+    @quart_app.get("/assistant-agent/conversations/<uuid:conversation_id>/running-tasks")
+    async def async_list_running_tasks(conversation_id) -> Response:
+        """会话内运行任务聚合：主任务 / 子代理 / 待审批（终端由前端合并进度）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.running_task_service import RunningTaskService
+
+        result = await _to_thread(
+            _get_service(RunningTaskService).list_for_conversation,
+            account,
+            str(conversation_id),
+        )
+        return _ok(result)
+
+    @quart_app.post(
+        "/assistant-agent/conversations/<uuid:conversation_id>/running-tasks/"
+        "<string:kind>/<string:task_id>/<string:action>"
+    )
+    async def async_operate_running_task(conversation_id, kind, task_id, action) -> Response:
+        """挂起 / 恢复 / 终止一个运行任务（按 kind 分派到对应执行层）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.running_task_service import RunningTaskService
+
+        service = _get_service(RunningTaskService)
+        if action == "suspend":
+            result = await _to_thread(
+                service.suspend, account, str(conversation_id), kind, task_id
+            )
+        elif action == "resume":
+            result = await _to_thread(
+                service.resume, account, str(conversation_id), kind, task_id
+            )
+        elif action == "cancel":
+            result = await _to_thread(
+                service.cancel, account, str(conversation_id), kind, task_id
+            )
+        else:
+            return _ok({"ok": False, "error": f"不支持的操作: {action}"})
+        return _ok(result)
+
     @quart_app.get("/assistant-agent/messages")
     async def async_get_assistant_agent_messages_with_page() -> Response:
         """async 获取与辅助智能体的消息分页列表。"""

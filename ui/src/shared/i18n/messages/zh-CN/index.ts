@@ -17,6 +17,7 @@ import conversationSearch from './conversationSearch'
 import workflowEditor from './workflowEditor'
 import openapi from './openapi'
 import chat from './chat'
+import taskDock from './taskDock'
 import store from './store'
 import appStudio from './appStudio'
 import publicApps from './publicApps'
@@ -54,6 +55,7 @@ export default {
   workflowEditor,
   openapi,
   chat,
+  taskDock,
   store,
   appStudio,
   publicApps,

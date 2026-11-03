@@ -414,12 +414,29 @@ class ExecutionCoordinatorService:
         except Exception:
             logger.warning("记录 agent_completed 事件失败", exc_info=True)
 
+    def _wait_if_item_paused(self, task_id: str) -> None:
+        """子任务挂起：按 (request_id, task_id) 标记等待恢复。"""
+        from internal.service.running_task_service import is_scope_paused
+
+        request_id = str(getattr(self, "request_id", "") or "")
+        if not request_id:
+            return
+        scope = f"{request_id}:{task_id}"
+        if not is_scope_paused(scope):
+            return
+        while is_scope_paused(scope):
+            if self.cancel_token is not None and self.cancel_token.is_cancelled():
+                return
+            time.sleep(0.5)
+
     def _safe_execute_item(
         self,
         item: TaskPlanItem,
         execution_mode: str,
         context: dict | None = None,
     ) -> OrchestratedAgentResult:
+        # 任务坞挂起：子任务在执行前等待恢复（协作式，不打断已在跑的子任务）。
+        self._wait_if_item_paused(item.task_id)
         attempts = max(int(item.retry_count or 0), 0) + 1
         result = None
         for attempt in range(attempts):

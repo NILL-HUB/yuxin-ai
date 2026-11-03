@@ -3110,6 +3110,8 @@ def _exec_background_status(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "后台任务不存在或已过期（完成后保留 30 分钟）"}
     preview, total_lines, truncated = _background_exec_preview(task)
     status = str(task.get("status") or "running")
+    if status == "running" and task.get("suspended"):
+        status = "suspended"
     response: dict[str, Any] = {
         "ok": True,
         "task_id": task_id,
@@ -3147,6 +3149,74 @@ def _exec_background_kill(payload: dict[str, Any]) -> dict[str, Any]:
     if proc is not None:
         _kill_process_tree(proc)
     return {"ok": True, "task_id": task_id, "status": "killing"}
+
+
+def _suspend_process_tree(proc: "subprocess.Popen[bytes]") -> tuple[bool, str]:
+    """挂起整棵进程树（psutil：Windows NtSuspendProcess / POSIX SIGSTOP）。
+
+    先挂子进程再挂父进程，避免父进程挂起后子进程仍在产出输出。
+    """
+    try:
+        import psutil
+
+        root = psutil.Process(proc.pid)
+        targets = list(root.children(recursive=True)) + [root]
+        for target in reversed(targets):
+            target.suspend()
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _resume_process_tree(proc: "subprocess.Popen[bytes]") -> tuple[bool, str]:
+    """恢复整棵进程树；顺序与挂起相反（先父后子）。"""
+    try:
+        import psutil
+
+        root = psutil.Process(proc.pid)
+        targets = [root] + list(root.children(recursive=True))
+        for target in targets:
+            target.resume()
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _exec_background_pause(payload: dict[str, Any], *, resume: bool) -> dict[str, Any]:
+    """/exec_pause / /exec_resume：进程级挂起与恢复（失败明确返回 unsupported）。"""
+    task_id = str(payload.get("task_id") or "").strip()
+    if not task_id:
+        return {"ok": False, "error": "task_id 不能为空"}
+    with _BACKGROUND_EXEC_LOCK:
+        task = _BACKGROUND_EXEC_TASKS.get(task_id)
+        if task is None:
+            return {"ok": False, "error": "后台任务不存在或已过期"}
+        if task.get("status") != "running":
+            return {"ok": True, "task_id": task_id, "status": task.get("status")}
+        suspended = bool(task.get("suspended"))
+        proc = task.get("proc")
+        if resume and not suspended:
+            return {"ok": True, "task_id": task_id, "status": "running"}
+        if not resume and suspended:
+            return {"ok": True, "task_id": task_id, "status": "suspended"}
+        if proc is None:
+            return {"ok": False, "error": "进程尚未启动，无法挂起"}
+    ok, error = (
+        _resume_process_tree(proc) if resume else _suspend_process_tree(proc)
+    )
+    if not ok:
+        return {
+            "ok": False,
+            "unsupported": True,
+            "error": error or "当前系统不支持挂起进程",
+        }
+    with _BACKGROUND_EXEC_LOCK:
+        task["suspended"] = not resume
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "status": "running" if resume else "suspended",
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -3898,6 +3968,12 @@ class OsAutomationHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/exec_kill":
                 self._send_json(200, _exec_background_kill(payload))
+                return
+            if parsed.path == "/exec_pause":
+                self._send_json(200, _exec_background_pause(payload, resume=False))
+                return
+            if parsed.path == "/exec_resume":
+                self._send_json(200, _exec_background_pause(payload, resume=True))
                 return
             if parsed.path == "/system":
                 result = _system_operation(payload)

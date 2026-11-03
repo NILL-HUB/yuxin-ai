@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -467,6 +468,23 @@ class FunctionCallAgent(BaseAgent):
             logger.debug("microcompact 失败，使用原始消息", exc_info=True)
             return messages
 
+    async def _wait_if_paused(self, state: AgentState) -> None:
+        """任务坞挂起：在 LLM 节点边界等待恢复。
+
+        协作式暂停：正在执行的 LLM/工具调用不会被强杀，等到本节点边界才生效；
+        等待期间响应取消令牌，用户点停止可立即退出。
+        """
+        from internal.service.running_task_service import is_scope_paused
+
+        task_id = str(state.get("task_id") or "")
+        if not task_id or not is_scope_paused(task_id):
+            return
+        cancel_token = getattr(self.agent_config, "cancel_token", None)
+        while is_scope_paused(task_id):
+            if cancel_token is not None and cancel_token.is_cancelled():
+                return
+            await asyncio.sleep(0.5)
+
     async def _llm_node(self, state: AgentState) -> AgentState:
         """大语言模型节点（async：LLM 流式调用使用 astream，不阻塞事件循环）"""
         # 1.检测当前Agent迭代次数是否符合需求
@@ -497,6 +515,8 @@ class FunctionCallAgent(BaseAgent):
             }
 
         # 2.从智能体配置中提取大语言模型
+        # 任务坞挂起：在 LLM 节点边界等待恢复（协作式暂停，不丢上下文、不重放步骤）。
+        await self._wait_if_paused(state)
         id = uuid.uuid4()
         start_at = time.perf_counter()
         llm = self.llm

@@ -9,6 +9,7 @@ import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 import RunFailureBanner from '@/user/components/RunFailureBanner.vue'
+import TaskDock from '@/user/components/TaskDock.vue'
 import ScheduleSuggestionCard, { type ScheduleSuggestion } from '@/user/components/ScheduleSuggestionCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
@@ -2266,9 +2267,10 @@ onUnmounted(() => {
         class="home-chat-thread flex-1 min-h-0 flex flex-col w-full max-w-[1530px] mx-auto px-4 sm:px-6"
       >
         <div
-          class="mb-4 flex min-h-[64px] items-center justify-center rounded-2xl border border-border-c/60 bg-surface/60 px-4 py-3 backdrop-blur-md shadow-[var(--aicss-shadow-card)]"
+          class="mb-4 flex min-h-[64px] items-center justify-between gap-3 rounded-2xl border border-border-c/60 bg-surface/60 px-4 py-3 backdrop-blur-md shadow-[var(--aicss-shadow-card)]"
         >
-          <div class="min-w-0 text-center">
+          <div class="hidden w-16 shrink-0 sm:block" aria-hidden="true"></div>
+          <div class="min-w-0 flex-1 text-center">
             <div class="truncate text-base font-semibold text-text">
               {{
                 getConversationNameLoading
@@ -2276,6 +2278,12 @@ onUnmounted(() => {
                   : currentConversationName.trim() || t('home.conversation.empty')
               }}
             </div>
+          </div>
+          <div class="flex w-16 shrink-0 justify-end">
+            <TaskDock
+              v-if="selectedConversationId"
+              :conversation-id="selectedConversationId"
+            />
           </div>
         </div>
         <div
