@@ -2668,13 +2668,13 @@ class FunctionCallAgent(BaseAgent):
 
         # 异步思考摘要：本批工具全部结束后触发一次，快照是**整轮动作台账**
         # （含本批的工具调用 + 写文件等），因此不会只总结第一个工具。
-        # 只有模型本批没给前言/推理时才花这次调用；不阻塞后面的 LLM 回流。
+        # 每批都生成（即使模型给了前言也用摘要统一语气，避免「前言 + 播报」
+        # 两种风格混排）；不阻塞后面的 LLM 回流。
         if (
             narration_actions
             and not clarification_pending
             and not hard_stop
             and bool(getattr(self.agent_config, "enable_long_term_memory", False))
-            and not str(state.get("narration_cue") or "").strip()
         ):
             narration_revision += 1
             query = ""

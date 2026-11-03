@@ -32,17 +32,6 @@ const { t } = useI18n()
 
 const emit = defineEmits<{ (e: 'send', text: string): void }>()
 
-const REASON_KEYS: Record<string, string> = {
-  blocked: 'chat.progress.reason.blocked',
-  cancelled: 'chat.progress.reason.cancelled',
-  timeout: 'chat.progress.reason.timeout',
-  redirected: 'chat.progress.reason.redirected',
-  interrupted: 'chat.progress.reason.interrupted',
-  replayed: 'chat.progress.reason.replayed',
-  suspended: 'chat.progress.reason.suspended',
-  error: 'chat.progress.reason.error',
-}
-
 /** 工具类别 → 图标（按名字关键字粗分，避免为每个工具建表） */
 const iconComponent = computed(() => {
   const name = String(props.payload.tool_label || '')
@@ -63,17 +52,11 @@ const status = computed(() => {
   return 'pending' as const
 })
 
-const title = computed(() => {
-  const label = String(props.payload.tool_label || t('chat.progress.fallbackTool'))
-  if (status.value === 'success') return t('chat.progress.toolSuccess', { tool: label })
-  if (status.value === 'error') {
-    const reasonKey = REASON_KEYS[String(props.payload.reason || '')]
-    return reasonKey
-      ? t('chat.progress.toolFailedWithReason', { tool: label, reason: t(reasonKey) })
-      : t('chat.progress.toolFailed', { tool: label })
-  }
-  return t('chat.progress.toolRunning', { tool: label })
-})
+// 标题只显示工具名，状态交给卡片左侧状态点与摘要，避免每张卡都重复
+// 「已完成 / 我正在用…」的播报腔（机械感来源）。
+const title = computed(() =>
+  String(props.payload.tool_label || t('chat.progress.fallbackTool')),
+)
 
 const hasTechnicalBody = computed(
   () => props.technical && (Object.keys(props.toolInput || {}).length > 0 || !!props.toolResult),

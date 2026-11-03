@@ -1134,7 +1134,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - **执行/汇报/调整**：工具 `running/success/error` 自动派生 `tool` 叙述；`summary` 为空时回退「已经处理好了」，失败时说明「这一步没成功，我换个办法继续」。工具参数/原始输出仍只在下方的 `ChatStepCard`/`ChatToolCallCard` 折叠区（技术面才展开）。
 - **确认/提问**：`tool_confirmation_required` / `memory_confirmation_required` 到达时，`chat-stream.ts` 追加一条 `kind=ask` 的合成叙述（工具确认通用文案、记忆确认带 `count`），与下方确认卡同屏；`ToolConfirmationCard` 默认展示「我准备这样做」+ 人话风险等级（低/中/高/敏感/危险），工具名与 JSON 参数收进「查看技术细节」，确认后同一字段改标「执行结果」。
 - **主动澄清（0 额外调用）**：`request_clarification` 元工具（`meta_tools/clarification_tool.py`）产出 `user_action.type=clarify`（question + 最多 4 个 options），`_tools_node` 置 `clarification_pending=True` 并结束本轮（同批剩余工具不执行）；直答路径 `DirectAnswerExecutor` 也识别该工具并立即收口；指挥官的 `reject_or_confirm`（`task_plan_summary.clarification_question`）由 `_stream_reject_or_confirm` 直接补同形 `ask` 进度，不再只有一段文字。前端在 `ChatToolCallCard` 渲染问题与可点选项，点击走既有 `send` 链路成为下一条用户消息；无选项时提示直接输入。提示词 seed：`clarification_instruction`（信息不足/有歧义时必须先调用，不许只用文字问）。**跨轮上下文（2026-11-03）**：三个生产点（FunctionCallAgent / DirectAnswerExecutor / reject_or_confirm）发出问题后都写入 `ClarificationContextService`（Redis，按会话、TTL 30 分钟）；下一轮 chat 取出一次，作为 Conductor/Agent 的执行 query 前缀（消息落库与记忆写入仍用原话），解决「上一轮问确认删除、用户回复确认却被当新任务再问一遍」。
-- **异步思考摘要（可选、非阻塞）**：`turn_narration_summarizer.py` 在**每批工具全部执行完后**触发（不是工具刚开始时），前提是本批没有模型前言/推理；快照取**整轮 `narration_actions` 台账**（同一批的工具调用 + 写文件都会包含，失败也包含），交给 `thought_summary` 公共 AI 功能（默认 tier 1、不计费）在独立线程池生成 1 句中文旁白。返回后用稳定 `thought` event_id + 单调 `revision` 更新；前端只接受更高 revision，旧摘要不会覆盖新摘要。后续批次会用全量台账再补一次，避免“第一次只总结工具调用、漏掉后面的写文件”。摘要不参与主回答，也不阻塞 LLM 回流；失败静默降级。
+- **异步思考摘要（非阻塞）**：`turn_narration_summarizer.py` 在**每批工具全部执行完后**都会触发（2026-11-03 起不再以“模型本批没有前言/推理”为前提——即使模型自己说了前言，也用摘要统一成口语旁白，避免前言与系统播报混排）；快照取**整轮 `narration_actions` 台账**（同一批的工具调用 + 写文件都会包含，失败也包含），交给 `thought_summary` 公共 AI 功能（默认 tier 1、不计费）在独立线程池生成 1 句中文旁白。返回后用稳定 `thought` event_id + 单调 `revision` 更新；前端只接受更高 revision，旧摘要不会覆盖新摘要。后续批次会用全量台账再补一次，避免“第一次只总结工具调用、漏掉后面的写文件”。摘要不参与主回答，也不阻塞 LLM 回流；失败静默降级。
 - **默认视图**：优先保留思考/记忆/计划/分工/帮手（各最多 4 条），工具只取最近 3 条；超过时「展开过程」查看全部。只有记忆/思考时隐藏 `ChatTaskOverview`，不显示「已处理 0 项」这类机械总览。
 
 **发射点接线**（逐个点名入口）：
@@ -1228,6 +1228,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 | `ChatAgentCard.vue` | 子代理卡：任务名 + 状态标签 + 卡内实时明细 + 完成摘要（运行中默认展开） |
 | `ChatTodoCard.vue` | 任务清单卡：步骤勾选态（待执行/进行中/已完成） |
 | `ChatProgressCards.vue` | 装配器：进度条目 → 上述卡片（归组逻辑在 `chat-progress.ts`） |
+| `ChatTurnNavigator.vue` | 轮次导航（ZCode turn navigator 同款）：左侧竖排短横线，悬停按距离逐级展开、右侧浮出该轮问答预览，点击跳到对应轮次；宽度 <880px 由宿主隐藏 |
 
 **交互与视觉对齐点**：
 
@@ -1241,10 +1242,13 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
   - 实测：容器内以真实账号 JWT 调用新接口 → `200 {"code":"success"}`；旧接口 → `403`。
 - 助手消息底部元信息（耗时/算力）常显（小字 muted），不再随技术细节开关隐藏。
 - 颜色/圆角/动效一律走 `--aicss-*` token（历史硬编码玻璃样式在 `HomeView` / `PreviewDebugChat` 的覆盖块一并清除）。
+- **人味优化（2026-11-03）**：叙述层不再输出空文本模板句（「我先理一下…」「我先用 X 处理一下」「我已经想清楚了」全部删除）；异步摘要以「进展」行直接呈现（不加「我想了一下：」前缀）；工具卡标题只显示工具名，状态交给卡片状态点，不再每张卡重复「已完成 / 我正在用…」；任务总览去掉「正在用 N 个工具 / N 个帮手」计数，只保留「还在弄，稍等 / 进度 x/y」「做完了 / 有 N 步没成，我在换办法」。正文格式规范 `assistant_agent_markdown_preset` 松绑：默认口语化自然段，信息确实多时才用列表/表格，简单结果、闲聊、确认类回复不再上标题/表格/emoji。小钰人格（女性、调皮、幽默、正能量；说话方式与边界）在 admin 系统知识库「身份认知 → 系统身份认知准则」维护（`api/scripts/seed_identity_persona.py` 可幂等初始化），经 `_get_system_knowledge_context` 注入首页助手 system prompt。
+- **会话轮次导航（2026-11-03）**：首页历史会话原来的右侧圆点记录点，改为左侧 `ChatTurnNavigator`（ZCode turn navigator 同款）——静默态为等长短横线（当前轮次更亮），悬停/聚焦时以指针项为中心按距离逐级展开（2.6 / 1.7 / 1.25 / 1 倍宽，透明度 1 / 0.86 / 0.72 / 0.58），150ms ease-out；右侧浮层展示该轮用户问题（2 行）与助手回答（3 行）。显隐由 `HomeView` 用 ResizeObserver 观察对话区宽度控制（<1080px 隐藏，工作台开合即时响应），不使用 `container-type`，避免 layout containment 改变 fixed 按钮的包含块。导航贴**主内容卡片左缘**（列表内距 24px），不跟随居中内容列偏移。
+- **布局比例对齐 ZCode 截图（2026-11-03）**：1920 宽屏下参考比例 ≈ 左栏 244 / 中间卡片 916 / 右栏 760。工作台默认宽度按视口 40% 取 480–760px（1920 → 760px，替代旧的固定 520px；未手动拖拽时随窗口缩放，双击重置并清持久化）；中间对话内容列上限为 `max-w-[1020px]`（在 760 基础上加宽约 1/3）——工作台展开时被中间卡片（约 872px）自适应压缩，关闭时居中留白。导航需要内容卡片预留约 62px（内距 24 + 展开后条宽约 55），因此卡片 <1080px 时隐藏。
 
 **被取代的实现（已删除）**：`TaskProgressTimeline.vue`（渲染改由 `ChatProgressCards` 承担）、`AiMessage` 的 `.glass-message-bubble` / `.aicss-message-bubble` 气泡实现、各入口的 `.glass-message-bubble` 样式覆盖块、未使用的 `stop*ChatLoading` 变量。
 
-**回归测试**：`chat-progress.spec.ts`（合并/归组）、`ChatProgressCards.spec.ts`（卡片渲染与折叠交互 9 例）、`ChatComposer.spec.ts`（停止按钮 2 例）、`AiMessage` / `HumanMessage` spec 按新契约更新。
+**回归测试**：`chat-progress.spec.ts`（合并/归组）、`ChatProgressCards.spec.ts`（卡片渲染与折叠交互 9 例）、`ChatComposer.spec.ts`（停止按钮 2 例）、`ChatTurnNavigator.spec.ts`（显隐/点击跳转/磁吸展开/离开复位/预览内容 6 例）、`AiMessage` / `HumanMessage` spec 按新契约更新。
 
 ### 15.11 沙箱/高风险工具审批链路复通（2026-10-09 实测修复）
 

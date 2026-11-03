@@ -66,15 +66,9 @@ const hasTaskData = computed(
 const isRunning = computed(() => runningTools.value > 0 || runningAgentCount.value > 0)
 
 const parts = computed(() => {
-  const output: string[] = []
+  // 只给人话：不再播报「正在用 N 个工具 / N 个帮手」这类工程计数。
   if (isRunning.value) {
-    output.push(t('chat.progress.overview.running'))
-    if (runningTools.value > 0) {
-      output.push(t('chat.progress.overview.runningTools', { count: runningTools.value }))
-    }
-    if (runningAgentCount.value > 0) {
-      output.push(t('chat.progress.overview.runningAgents', { count: runningAgentCount.value }))
-    }
+    const output = [t('chat.progress.overview.running')]
     if (totalSteps.value > 0) {
       output.push(
         t('chat.progress.overview.stepProgress', {
@@ -83,12 +77,12 @@ const parts = computed(() => {
         }),
       )
     }
-  } else if (failedTools.value > 0) {
-    output.push(t('chat.progress.overview.finishedWithErrors', { count: failedTools.value }))
-  } else {
-    output.push(t('chat.progress.overview.finished', { count: completedTools.value }))
+    return output
   }
-  return output
+  if (failedTools.value > 0) {
+    return [t('chat.progress.overview.finishedWithErrors', { count: failedTools.value })]
+  }
+  return [t('chat.progress.overview.finished')]
 })
 
 const percent = computed(() =>

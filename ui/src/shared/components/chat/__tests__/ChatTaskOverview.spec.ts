@@ -35,10 +35,11 @@ describe('ChatTaskOverview', () => {
         ],
       },
     })
-    expect(wrapper.text()).toContain('我正在帮你处理')
-    expect(wrapper.text()).toContain('正在用 1 个工具')
-    expect(wrapper.text()).toContain('1 个帮手在并行处理')
-    expect(wrapper.text()).toContain('已完成 1/2 步')
+    // 只保留人话：不再播报工具/帮手数量
+    expect(wrapper.text()).toContain('还在弄，稍等')
+    expect(wrapper.text()).toContain('进度 1/2')
+    expect(wrapper.text()).not.toContain('个工具')
+    expect(wrapper.text()).not.toContain('个帮手')
   })
 
   it('summarizes finished tasks with failures', () => {
@@ -50,8 +51,7 @@ describe('ChatTaskOverview', () => {
         ],
       },
     })
-    expect(wrapper.text()).toContain('处理完了')
-    expect(wrapper.text()).toContain('有 1 项没成功')
+    expect(wrapper.text()).toContain('有 1 步没成，我在换办法')
   })
 
 

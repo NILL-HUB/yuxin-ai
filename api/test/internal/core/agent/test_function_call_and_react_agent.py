@@ -797,6 +797,52 @@ def test_function_call_agent_tools_node_schedules_full_turn_summary(monkeypatch)
     assert captured["actions"][1]["summary"] == "已写入 weather.txt"
 
 
+def test_function_call_agent_tools_node_summarizes_even_with_model_cue(monkeypatch):
+    """模型已给前言时也生成摘要：统一成口语旁白，避免前言与播报体混排。"""
+    import internal.core.agent.turn_narration_summarizer as summarizer
+
+    class _Tool:
+        name = "web_search"
+
+        def __init__(self):
+            self.invocations = 0
+
+        def invoke(self, _args):
+            self.invocations += 1
+            return {"ok": True, "results": [{"title": "a"}]}
+
+    captured = {}
+
+    def _fake_schedule(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(summarizer, "schedule_turn_summary", _fake_schedule)
+
+    agent = _new_function_call_agent(
+        _NodeLLM(features=[]),
+        _build_agent_config(enable_long_term_memory=True, tools=[_Tool()]),
+    )
+    state = {
+        "task_id": uuid4(),
+        "messages": [
+            HumanMessage(content="帮我查下天气"),
+            AIMessage(
+                content="我先找一下最新的天气信息。",
+                tool_calls=[{"id": "s1", "name": "web_search", "args": {"q": "天气"}}],
+            ),
+        ],
+        "narration_cue": "我先找一下最新的天气信息。",
+        "narration_actions": [],
+        "narration_revision": 0,
+    }
+
+    result = agent._tools_node(state)
+
+    assert result["narration_revision"] == 1
+    assert captured["revision"] == 1
+    assert captured["actions"][0]["tool_label"] == "统一网页搜索"
+
+
 def test_function_call_agent_tools_node_clarification_ends_turn():
     """request_clarification 只产出结构化提问，本轮结束且同批剩余工具不执行。"""
     from internal.core.agent.meta_tools.clarification_tool import build_clarification_tool

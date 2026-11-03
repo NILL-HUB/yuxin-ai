@@ -180,4 +180,41 @@ describe('ChatNarration', () => {
     expect(wrapper.get('.plain-text-block').text()).toContain('**原样**记忆')
     expect(wrapper.find('strong').exists()).toBe(false)
   })
+
+  it('hides empty thought templates instead of showing robotic stock lines', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry({ kind: 'thought', status: 'success', text: '' }, 0),
+          entry({ kind: 'thought', status: 'running', text: '   ' }, 1),
+        ],
+      },
+    })
+
+    expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(false)
+  })
+
+  it('renders async summary as a plain progress line without the thought prefix', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry(
+            {
+              kind: 'thought',
+              status: 'success',
+              text: '我在文件中心找到了 6 份结果，正在核对是哪一份。',
+              source: 'async_summary',
+            },
+            0,
+          ),
+        ],
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('我在文件中心找到了 6 份结果')
+    expect(text).not.toContain('我想了一下')
+    expect(text).toContain('进展')
+  })
 })
+

@@ -32,17 +32,13 @@ const renderLine = (narration: Narration): string => {
   const tool = String(narration.tool_label || t('chat.progress.fallbackTool'))
   const summary = String(narration.summary || '').trim()
   if (kind === 'thought') {
-    if (String(narration.text || '').trim()) {
-      return t('chat.narration.thought', { text: String(narration.text).trim() })
-    }
-    if (status === 'success' && String(narration.tool_label || '').trim()) {
-      return t('chat.narration.thoughtWithTool', {
-        tool: String(narration.tool_label).trim(),
-      })
-    }
-    return status === 'success'
-      ? t('chat.narration.thoughtDone')
-      : t('chat.narration.thinking')
+    const text = String(narration.text || '').trim()
+    // 没有真实文本时不显示模板句（「我先理一下…」「我想清楚了」会显得机械），
+    // 进度反馈交给任务总览与工具卡。
+    if (!text) return ''
+    // 异步摘要已经是口语旁白，不再套「我想了一下：」前缀。
+    if (String(narration.source || '') === 'async_summary') return text
+    return t('chat.narration.thought', { text })
   }
   if (kind === 'memory') {
     const items = joinItems(narration.memory_items)
@@ -168,7 +164,10 @@ const markdownParts = (narration: Narration): { prefix: string; body: string } |
   const tool = String(narration.tool_label || t('chat.progress.fallbackTool'))
   if (kind === 'thought') {
     const text = String(narration.text || '').trim()
-    return text ? splitNarration(t('chat.narration.thoughtPrefix'), text) : null
+    if (!text) return null
+    // 异步摘要直接整段按 Markdown 渲染，不加前缀
+    if (String(narration.source || '') === 'async_summary') return null
+    return splitNarration(t('chat.narration.thoughtPrefix'), text)
   }
   if (kind === 'tool' && status !== 'pending' && status !== 'error') {
     const summary = String(narration.summary || '').trim()
@@ -193,7 +192,10 @@ const lines = computed<NarrationLine[]>(() =>
       const kind = String(narration.kind || '')
       const status = String(narration.status || '')
       const parts = markdownParts(narration)
-      let label = t('chat.narration.labels.thought')
+      let label =
+        kind === 'thought' && String(narration.source || '') === 'async_summary'
+          ? t('chat.narration.labels.progress')
+          : t('chat.narration.labels.thought')
       if (kind === 'memory') label = t('chat.narration.labels.memory')
       else if (kind === 'plan') label = t('chat.narration.labels.plan')
       else if (kind === 'tool') {
