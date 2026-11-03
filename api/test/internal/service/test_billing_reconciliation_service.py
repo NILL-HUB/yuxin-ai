@@ -446,6 +446,19 @@ def test_margin_summary_groups_by_tier_and_cache_total():
         "margin_credits": 8,
     }
     assert result["cached_input_tokens_total"] == 740
+    # input_tokens 落库的是未命中部分，总输入 = 未命中 + 命中
+    assert result["uncached_input_tokens_total"] == 400
+    assert result["prompt_tokens_total"] == 1140
+    assert result["cache_hit_rate"] == round(740 / 1140, 4)
+    assert peak["cached_input_tokens"] == 700
+    assert peak["cache_hit_rate"] == 0.7
+
+    by_model = result["by_model"]
+    assert [item["model_id"] for item in by_model] == ["m1", "m2"]
+    assert by_model[0]["prompt_tokens"] == 1000
+    assert by_model[0]["cache_hit_rate"] == 0.7
+    assert by_model[1]["prompt_tokens"] == 140
+    assert by_model[1]["cache_hit_rate"] == round(40 / 140, 4)
 
 
 def test_margin_summary_returns_empty_buckets_without_events():
@@ -457,3 +470,6 @@ def test_margin_summary_returns_empty_buckets_without_events():
     assert result["by_tier"] == []
     assert result["overall"] == {"actual_credits": 0, "cost_credits": 0, "margin_credits": 0}
     assert result["cached_input_tokens_total"] == 0
+    assert result["prompt_tokens_total"] == 0
+    assert result["cache_hit_rate"] == 0.0
+    assert result["by_model"] == []

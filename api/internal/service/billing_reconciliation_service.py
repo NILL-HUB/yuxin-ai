@@ -47,15 +47,33 @@ class BillingReconciliationService:
         self.session.add(event)
         return event
 
+    @staticmethod
+    def _cache_hit_rate(cached_tokens: int, prompt_tokens: int) -> float:
+        if prompt_tokens <= 0:
+            return 0.0
+        return round(min(max(cached_tokens / prompt_tokens, 0.0), 1.0), 4)
+
     def margin_summary(self) -> dict:
         """按计费档位聚合 billing_usage_event 毛利概览。
 
         usage event 的 estimated_credits 承载售价算力（sell_credits，落库时写入），
         汇总时充当「实际算力」口径；''/flat 等档位归入「常规」。
+
+        缓存口径（2026-11-03）：`input_tokens` 落库的是**未命中**部分，
+        `cached_input_tokens` 是命中部分，因此
+        `prompt_tokens = input_tokens + cached_input_tokens`，
+        命中率 = cached / (input + cached)。
         """
-        rows = self.session.query(BillingUsageEvent).all()
+        rows = self.session.query(BillingUsageEvent).all() or []
         buckets = {}
+        model_buckets = {}
+        uncached_total = 0
+        cached_total = 0
         for r in rows:
+            uncached = max(int(r.input_tokens or 0), 0)
+            cached = max(int(r.cached_input_tokens or 0), 0)
+            uncached_total += uncached
+            cached_total += cached
             tier = "常规" if str(r.price_tier or "") not in ("peak", "valley") else str(r.price_tier)
             bucket = buckets.setdefault(
                 tier,
@@ -65,6 +83,8 @@ class BillingReconciliationService:
                     "actual_credits": 0,
                     "cost_credits": 0,
                     "margin_credits": 0,
+                    "uncached_input_tokens": 0,
+                    "cached_input_tokens": 0,
                 },
             )
             actual = max(int(r.estimated_credits or 0), 0)
@@ -73,9 +93,67 @@ class BillingReconciliationService:
             bucket["actual_credits"] += actual
             bucket["cost_credits"] += cost
             bucket["margin_credits"] += actual - cost
+            bucket["uncached_input_tokens"] += uncached
+            bucket["cached_input_tokens"] += cached
+
+            model_key = str(r.model_id or "").strip() or "unknown"
+            model_bucket = model_buckets.setdefault(
+                model_key,
+                {
+                    "model_id": model_key,
+                    "calls": 0,
+                    "uncached_input_tokens": 0,
+                    "cached_input_tokens": 0,
+                },
+            )
+            model_bucket["calls"] += 1
+            model_bucket["uncached_input_tokens"] += uncached
+            model_bucket["cached_input_tokens"] += cached
+
         by_tier = [buckets[k] for k in ("peak", "valley", "常规") if k in buckets]
+        for bucket in by_tier:
+            prompt_tokens = bucket["uncached_input_tokens"] + bucket["cached_input_tokens"]
+            bucket["prompt_tokens"] = prompt_tokens
+            bucket["cache_hit_rate"] = self._cache_hit_rate(
+                bucket["cached_input_tokens"], prompt_tokens
+            )
+
         total_actual = sum(b["actual_credits"] for b in by_tier)
         total_cost = sum(b["cost_credits"] for b in by_tier)
+
+        # 模型名映射：模型池是小表，一次全量读取避免 N+1；失败时只返回 model_id。
+        model_labels = {}
+        try:
+            from internal.model.model_pool_entity import ModelPoolConfig
+
+            for model in self.session.query(ModelPoolConfig).all() or []:
+                model_labels[str(model.id)] = {
+                    "provider": str(getattr(model, "provider", "") or ""),
+                    "model_name": str(getattr(model, "model_name", "") or ""),
+                    "display_name": str(getattr(model, "display_name", "") or ""),
+                }
+        except Exception:
+            logger.debug("模型池名称映射加载失败，缓存报表仅返回 model_id", exc_info=True)
+
+        by_model = []
+        for item in model_buckets.values():
+            prompt_tokens = item["uncached_input_tokens"] + item["cached_input_tokens"]
+            label = model_labels.get(item["model_id"], {})
+            by_model.append(
+                {
+                    **item,
+                    "provider": label.get("provider", ""),
+                    "model_name": label.get("model_name", ""),
+                    "display_name": label.get("display_name", ""),
+                    "prompt_tokens": prompt_tokens,
+                    "cache_hit_rate": self._cache_hit_rate(
+                        item["cached_input_tokens"], prompt_tokens
+                    ),
+                }
+            )
+        by_model.sort(key=lambda item: (-item["prompt_tokens"], item["model_id"]))
+
+        prompt_total = uncached_total + cached_total
         return {
             "overall": {
                 "actual_credits": total_actual,
@@ -83,9 +161,11 @@ class BillingReconciliationService:
                 "margin_credits": total_actual - total_cost,
             },
             "by_tier": by_tier,
-            "cached_input_tokens_total": sum(
-                max(int(r.cached_input_tokens or 0), 0) for r in rows
-            ),
+            "cached_input_tokens_total": cached_total,
+            "uncached_input_tokens_total": uncached_total,
+            "prompt_tokens_total": prompt_total,
+            "cache_hit_rate": self._cache_hit_rate(cached_total, prompt_total),
+            "by_model": by_model,
         }
 
     def settle(self, *, task_id: str, account_id, events: list[dict]) -> dict:

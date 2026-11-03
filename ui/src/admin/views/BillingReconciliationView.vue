@@ -17,6 +17,10 @@ const marginSummary = ref<MarginSummary>({
   overall: { actual_credits: 0, cost_credits: 0, margin_credits: 0 },
   by_tier: [],
   cached_input_tokens_total: 0,
+  uncached_input_tokens_total: 0,
+  prompt_tokens_total: 0,
+  cache_hit_rate: 0,
+  by_model: [],
 })
 const reconciliations = ref<BillingReconciliation[]>([])
 
@@ -31,6 +35,13 @@ const alertCount = computed(() =>
 )
 const tierSummary = computed(() => marginSummary.value.by_tier ?? [])
 const cachedInputTokensTotal = computed(() => marginSummary.value.cached_input_tokens_total ?? 0)
+const byModelCache = computed(() => marginSummary.value.by_model ?? [])
+const cacheHitRatePercent = computed(() =>
+  Math.round((Number(marginSummary.value.cache_hit_rate) || 0) * 1000) / 10,
+)
+const formatRate = (rate: number) => `${Math.round((Number(rate) || 0) * 1000) / 10}%`
+const modelLabel = (record: { display_name?: string; model_name?: string; model_id?: string }) =>
+  record.display_name || record.model_name || record.model_id || '—'
 
 // 毛利 = 实际（售价）算力 - 成本算力；对账行不落模型级毛利时前端兜底计算
 const marginOf = (record: MarginSummaryItem) =>
@@ -125,6 +136,45 @@ onMounted(() => {
         </template>
       </a-table>
       <p class="empty-text">{{ t('admin.reconcile.tierSummary.cachedTotal', { total: cachedInputTokensTotal }) }}</p>
+    </section>
+
+    <section class="panel mt-4">
+      <h3 class="panel-title">{{ t('admin.reconcile.cache.title') }}</h3>
+      <div class="grid gap-4 md:grid-cols-4">
+        <article class="rounded-lg border bg-white p-3">
+          <p class="text-sm text-gray-500">{{ t('admin.reconcile.cache.hitRateLabel') }}</p>
+          <strong class="text-xl">{{ cacheHitRatePercent }}%</strong>
+        </article>
+        <article class="rounded-lg border bg-white p-3">
+          <p class="text-sm text-gray-500">{{ t('admin.reconcile.cache.promptTokensLabel') }}</p>
+          <strong class="text-xl">{{ marginSummary.prompt_tokens_total }}</strong>
+        </article>
+        <article class="rounded-lg border bg-white p-3">
+          <p class="text-sm text-gray-500">{{ t('admin.reconcile.cache.cachedTokensLabel') }}</p>
+          <strong class="text-xl">{{ marginSummary.cached_input_tokens_total }}</strong>
+        </article>
+        <article class="rounded-lg border bg-white p-3">
+          <p class="text-sm text-gray-500">{{ t('admin.reconcile.cache.uncachedTokensLabel') }}</p>
+          <strong class="text-xl">{{ marginSummary.uncached_input_tokens_total }}</strong>
+        </article>
+      </div>
+      <a-table :data="byModelCache" :pagination="false" size="small" row-key="model_id" class="mt-4">
+        <template #columns>
+          <a-table-column :title="t('admin.reconcile.cache.modelColumn')">
+            <template #cell="{ record }">{{ modelLabel(record) }}</template>
+          </a-table-column>
+          <a-table-column :title="t('admin.reconcile.cache.providerColumn')" data-index="provider" />
+          <a-table-column :title="t('admin.reconcile.cache.callsColumn')" data-index="calls" align="right" />
+          <a-table-column :title="t('admin.reconcile.cache.promptTokensColumn')" data-index="prompt_tokens" align="right" />
+          <a-table-column :title="t('admin.reconcile.cache.cachedTokensColumn')" data-index="cached_input_tokens" align="right" />
+          <a-table-column :title="t('admin.reconcile.cache.hitRateColumn')" align="right">
+            <template #cell="{ record }">
+              <a-tag :color="record.cache_hit_rate > 0 ? 'green' : 'gray'">{{ formatRate(record.cache_hit_rate) }}</a-tag>
+            </template>
+          </a-table-column>
+        </template>
+      </a-table>
+      <p v-if="byModelCache.length === 0" class="empty-text">{{ t('admin.reconcile.cache.empty') }}</p>
     </section>
 
     <section class="panel mt-4">

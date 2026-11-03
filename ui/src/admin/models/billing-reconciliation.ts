@@ -27,6 +27,22 @@ export interface MarginTierItem {
   actual_credits: number
   cost_credits: number
   margin_credits: number
+  uncached_input_tokens: number
+  cached_input_tokens: number
+  prompt_tokens: number
+  cache_hit_rate: number
+}
+
+export interface MarginModelCacheItem {
+  model_id: string
+  provider: string
+  model_name: string
+  display_name: string
+  calls: number
+  uncached_input_tokens: number
+  cached_input_tokens: number
+  prompt_tokens: number
+  cache_hit_rate: number
 }
 
 export interface MarginSummary {
@@ -40,6 +56,10 @@ export interface MarginSummary {
   }
   by_tier: MarginTierItem[]
   cached_input_tokens_total: number
+  uncached_input_tokens_total: number
+  prompt_tokens_total: number
+  cache_hit_rate: number
+  by_model: MarginModelCacheItem[]
 }
 
 export type AdminReconciliationListResponse = BaseResponse<{

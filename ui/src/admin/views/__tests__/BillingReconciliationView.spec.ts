@@ -88,10 +88,46 @@ const marginSummary = {
   total_actual: 290,
   overall: { actual_credits: 290, cost_credits: 190, margin_credits: 100 },
   by_tier: [
-    { tier: 'peak', calls: 2, actual_credits: 150, cost_credits: 80, margin_credits: 70 },
-    { tier: '常规', calls: 3, actual_credits: 140, cost_credits: 110, margin_credits: 30 },
+    {
+      tier: 'peak',
+      calls: 2,
+      actual_credits: 150,
+      cost_credits: 80,
+      margin_credits: 70,
+      uncached_input_tokens: 300,
+      cached_input_tokens: 700,
+      prompt_tokens: 1000,
+      cache_hit_rate: 0.7,
+    },
+    {
+      tier: '常规',
+      calls: 3,
+      actual_credits: 140,
+      cost_credits: 110,
+      margin_credits: 30,
+      uncached_input_tokens: 100,
+      cached_input_tokens: 40,
+      prompt_tokens: 140,
+      cache_hit_rate: 0.2857,
+    },
   ],
   cached_input_tokens_total: 700,
+  uncached_input_tokens_total: 400,
+  prompt_tokens_total: 1100,
+  cache_hit_rate: 0.6364,
+  by_model: [
+    {
+      model_id: 'm1',
+      provider: 'openai',
+      model_name: 'gpt-4o',
+      display_name: 'GPT-4o',
+      calls: 2,
+      uncached_input_tokens: 300,
+      cached_input_tokens: 700,
+      prompt_tokens: 1000,
+      cache_hit_rate: 0.7,
+    },
+  ],
 }
 
 const reconciliations = [
@@ -190,6 +226,10 @@ describe('BillingReconciliationView', () => {
       overall: { actual_credits: 0, cost_credits: 0, margin_credits: 0 },
       by_tier: [],
       cached_input_tokens_total: 0,
+      uncached_input_tokens_total: 0,
+      prompt_tokens_total: 0,
+      cache_hit_rate: 0,
+      by_model: [],
     })
     mocks.listReconciliations.mockResolvedValue({
       list: [],
@@ -208,9 +248,11 @@ describe('BillingReconciliationView', () => {
 
     expect(wrapper.text()).toContain('暂无毛利数据')
     expect(wrapper.text()).toContain('暂无对账记录')
+    expect(wrapper.text()).toContain('暂无缓存命中数据')
 
     const statValues = wrapper.findAll('strong').map((node) => node.text())
-    expect(statValues.every((value) => value === '0')).toBe(true)
+    expect(statValues.slice(0, 4).every((value) => value === '0')).toBe(true)
+    expect(statValues).toContain('0%')
   })
 
   it('renders margin summary grouped by tier with cache totals', async () => {
