@@ -1792,7 +1792,9 @@ class AssistantAgentService(BaseService):
             "直接说明「可在下方附件卡下载」，附件卡已经提供预览与下载。\n"
             "10. 用户说「刚才那张图 / 上次生成的文件 / 上一个文档」时，先调用"
             " file_center(op=recent) 找到最近产物，再用返回的 url / upload_file_id 做编辑或引用；"
-            "不要凭空重新生成一件相似产物。"
+            "不要凭空重新生成一件相似产物。\n"
+            "11. 删除记忆、发布、支付等不可逆操作直接调用对应工具，由系统弹出确认卡；"
+            "不要用 request_clarification 代替确认卡，也不要在文字里让用户回复「确认」就算授权。"
         )
         return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
 

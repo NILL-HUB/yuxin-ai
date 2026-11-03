@@ -37,6 +37,8 @@ _DEFAULT_HIGH_RISK_TOOL_NAMES = (
     # 账号凭据变更：改邮箱/密码不可回滚，必须每次确认
     "account_change_email",
     "account_change_password",
+    # 记忆删除：Agent 主动遗忘不可逆；确认卡比自然语言「确认」可靠（2026-11-03）
+    "memory_remove",
 )
 
 # 中风险工具：按入参分档确认，且由 ActionReviewService 按「后果授权」决定是否
@@ -73,6 +75,8 @@ _DEFAULT_ALWAYS_CONFIRM_TOOL_NAMES = (
     # 账号凭据变更：同意改 A 个密码不等于同意改 B 个密码，不能靠轮内授权复用
     "account_change_email",
     "account_change_password",
+    # 记忆删除：删除哪一条必须逐次确认，不能靠轮内授权复用
+    "memory_remove",
 )
 _DEFAULT_DANGEROUS_TOOL_NAMES = (
     "drop_table",

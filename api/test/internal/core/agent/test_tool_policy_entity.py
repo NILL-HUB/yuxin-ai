@@ -13,6 +13,9 @@ def test_tool_policy_should_expose_default_shared_strategy():
     assert policy.is_hard_fail_tool("qwen_image_edit")
     assert policy.is_hard_fail_tool("qwen_image_edit_2509")
     assert policy.is_image_result_tool("qwen_image_text_to_image")
+    # 记忆删除不可逆：必须走确认卡，而不是让模型用自然语言「确认」代替
+    assert policy.is_high_risk_tool("memory_remove")
+    assert policy.requires_confirmation("memory_remove", {})
 
 
 def test_tool_policy_should_support_custom_overrides():
