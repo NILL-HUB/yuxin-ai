@@ -163,7 +163,7 @@ class ComputerActionTool(BaseTool):
     def _run(self, **kwargs: Any) -> str:
         payload = {
             "actions": list(kwargs.get("actions") or []),
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
         }
         result = _replace_screenshot(_call_worker(payload), str(payload["requester"]))

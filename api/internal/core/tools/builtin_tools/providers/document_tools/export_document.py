@@ -57,7 +57,7 @@ class ExportDocumentTool(BaseTool):
     description: str = (
         "当用户要求「导出成 Word/Excel/PPT/PDF」「生成一份文档/报告/表格/演示文稿」"
         "「把上面的内容整理成文档」时调用。渲染在平台侧完成，无需用户电脑安装任何依赖；"
-        "导出成功后文档会存入用户文件中心「产物/」并在对话中给出下载入口。"
+        "导出成功后文档会存入用户文件中心「产物/」并在对话中给出下载入口。已有文档转格式时，先用 read_document 取正文，再用本工具目标格式导出；不要在沙箱安装 LibreOffice/python-docx。"
     )
     args_schema: type[BaseModel] = ExportDocumentInput
     account_id: str = ""

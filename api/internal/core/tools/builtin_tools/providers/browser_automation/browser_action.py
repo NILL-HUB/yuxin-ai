@@ -299,7 +299,7 @@ class BrowserActionTool(BaseTool):
             "text": str(kwargs.get("text") or ""),
             "wait_ms": int(kwargs.get("wait_ms") or 0),
             "timeout": int(kwargs.get("timeout") or 30000),
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             "session_id": _normalize_text(self.session_id),
         }

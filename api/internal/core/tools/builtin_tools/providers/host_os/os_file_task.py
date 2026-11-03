@@ -115,11 +115,11 @@ class OsFileTaskTool(BaseTool):
             "patch": str(kwargs.get("patch") or ""),
             "mode": _normalize_text(kwargs.get("mode") or "apply").lower(),
             "working_dir": _normalize_text(kwargs.get("working_dir")),
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
-            "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
+            "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
             "conversation_turn": _normalize_text(
-                kwargs.get("conversation_turn") or self.conversation_turn
+                self.conversation_turn or kwargs.get("conversation_turn")
             ),
             "pattern": _normalize_text(kwargs.get("pattern")),
             "offset": int(kwargs.get("offset") or 0),

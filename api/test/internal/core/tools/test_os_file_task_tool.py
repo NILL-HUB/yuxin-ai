@@ -59,6 +59,38 @@ def test_os_file_task_read_calls_host_worker(monkeypatch):
     assert captured["request"].headers["Authorization"] == "Bearer test-token"
 
 
+def test_os_file_task_ignores_model_supplied_requester(monkeypatch):
+    """账号标识只能由平台注入：模型传 requester="user" 不得覆盖，否则 SQL 崩事务。"""
+    monkeypatch.setenv("OS_AUTOMATION_URL", "http://127.0.0.1:8765")
+    monkeypatch.setenv("OS_AUTOMATION_TOKEN", "test-token")
+    captured = {}
+
+    class _FakeResponse:
+        def read(self):
+            return json.dumps({"ok": True, "content": "hello"}).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    worker_client = importlib.import_module(
+        "internal.core.tools.builtin_tools.providers.worker_client"
+    )
+    monkeypatch.setattr(
+        worker_client.urllib.request,
+        "urlopen",
+        lambda request, timeout: captured.update(request=request) or _FakeResponse(),
+    )
+    tool = OsFileTaskTool(requester="ce9a8cd1-3481-42a0-b808-91cd7de3d474")
+
+    tool._run(op="read", path="C:/tmp/notes.txt", requester="user")
+
+    body = json.loads(captured["request"].data)
+    assert body["requester"] == "ce9a8cd1-3481-42a0-b808-91cd7de3d474"
+
+
 def test_os_file_task_passes_session_context_to_worker(monkeypatch):
     """工具把 session_id / conversation_turn 随 payload 传给 worker（快照按轮回滚的链路）。"""
     monkeypatch.setenv("OS_AUTOMATION_URL", "http://127.0.0.1:8765")

@@ -98,9 +98,9 @@ class OsSystemControlTool(BaseTool):
                 ensure_ascii=False,
             )
         payload.update({
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
-            "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
+            "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
         })
         return json.dumps(_call_worker(payload), ensure_ascii=False, default=str)
 

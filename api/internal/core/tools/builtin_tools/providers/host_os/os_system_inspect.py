@@ -77,9 +77,9 @@ class OsSystemInspectTool(BaseTool):
             "hive": _normalize_text(kwargs.get("hive")) or "HKCU",
             "path": _normalize_text(kwargs.get("path")),
             "name": _normalize_text(kwargs.get("name")),
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
-            "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
+            "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
         }
         return json.dumps(_call_worker(payload), ensure_ascii=False, default=str)
 

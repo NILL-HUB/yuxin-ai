@@ -1,6 +1,6 @@
 name: export_document
 label: 导出文档
-description: 把内容导出为 Word/Excel/PPT/PDF 并存入文件中心（平台侧渲染，无需用户装依赖）。
+description: 把内容导出为 Word/Excel/PPT/PDF 并存入文件中心（平台侧渲染，无需用户装依赖）；已有文档转格式先用 read_document 取正文。
 params: []
 task_keywords:
   - 导出

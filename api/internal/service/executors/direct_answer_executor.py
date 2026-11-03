@@ -279,6 +279,20 @@ class DirectAnswerExecutor:
                 if question:
                     self._clarification_requested = True
                     self._clarification_question = question
+                    try:
+                        from internal.service.clarification_context_service import (
+                            ClarificationContextService,
+                        )
+
+                        ClarificationContextService.remember(
+                            conversation_id,
+                            question,
+                            (user_action or {}).get("options")
+                            if isinstance(user_action, dict)
+                            else [],
+                        )
+                    except Exception:
+                        logger.warning("记录澄清上下文失败（不阻断对话）", exc_info=True)
                     progress_id = uuid.uuid4()
                     thought = build_tool_progress_thought(
                         task_id=task_uuid,

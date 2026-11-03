@@ -98,12 +98,12 @@ class OsSnapshotTool(BaseTool):
             "path": _normalize_text(kwargs.get("path")),
             "snapshot_id": _normalize_text(kwargs.get("snapshot_id")),
             "conversation_turn": _normalize_text(
-                kwargs.get("conversation_turn") or self.conversation_turn
+                self.conversation_turn or kwargs.get("conversation_turn")
             ),
-            "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
+            "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
             "limit": int(kwargs.get("limit") or 0),
             "working_dir": _normalize_text(kwargs.get("working_dir")),
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
         }
         result = _call_worker(payload)

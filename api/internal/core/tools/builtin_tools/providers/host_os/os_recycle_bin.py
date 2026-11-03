@@ -106,9 +106,9 @@ class OsRecycleBinTool(BaseTool):
             "reason": _normalize_text(kwargs.get("reason")),
             "retention_days": int(kwargs.get("retention_days") or 30),
             "working_dir": _normalize_text(kwargs.get("working_dir")),
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
-            "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
+            "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
         }
         result = _call_worker(payload)
         self._sync_platform_recycle(op, payload, result)

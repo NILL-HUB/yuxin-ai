@@ -69,6 +69,16 @@ def _inject_session_scopes(payload: dict[str, Any]) -> dict[str, Any]:
     account_id = payload.get("requester")
     if not session_id or not account_id:
         return payload
+    # 身份参数曾被模型以 "user" 之类角色名覆盖 → SQL account_id='user'::UUID
+    # 抛 DataError 并让整个事务进入 aborted 状态（后续所有查询全崩）。
+    # 这里 fail-closed：非法账号标识直接按无授权处理，绝不下发坏 SQL。
+    try:
+        from uuid import UUID as _UUID
+
+        _UUID(str(account_id))
+    except (TypeError, ValueError):
+        logger.warning("会话授权查询跳过：非法 account_id=%r", account_id)
+        return payload
     try:
         from app.http.module import injector
         from internal.service.session_scope_service import SessionScopeService

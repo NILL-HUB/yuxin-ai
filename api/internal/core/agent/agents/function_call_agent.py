@@ -1770,6 +1770,20 @@ class FunctionCallAgent(BaseAgent):
                     parallel_total=batch_total,
                 )
                 if question:
+                    # 澄清问题落 Redis：下一轮 Conductor 也能看到「上一轮在问什么」，
+                    # 否则用户回复「确认删除」会被当新请求再次反问（2026-11-03 实测）。
+                    try:
+                        from internal.service.clarification_context_service import (
+                            ClarificationContextService,
+                        )
+
+                        ClarificationContextService.remember(
+                            getattr(self.agent_config, "conversation_id", ""),
+                            question,
+                            (user_action or {}).get("options") if isinstance(user_action, dict) else [],
+                        )
+                    except Exception:
+                        logger.warning("记录澄清上下文失败（不阻断对话）", exc_info=True)
                     # 模型有时先把完整回答流出来，再把同一段文字作为澄清问题提交；
                     # 澄清卡会截断主流式回答（用户看到半句）。若问题是已流内容的续写，
                     # 把剩余部分补成一条 AGENT_MESSAGE，保证正文完整。

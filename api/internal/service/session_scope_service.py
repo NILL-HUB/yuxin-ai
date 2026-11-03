@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from injector import inject
 
@@ -44,6 +45,15 @@ def _is_absolute_path(path: str) -> bool:
     return bool(_WIN_ABS_PATH_RE.match(path)) or path.startswith("/")
 
 
+def _is_account_uuid(value) -> bool:
+    """账号标识必须是 UUID；模型传 "user" 之类角色名时不能下发 SQL。"""
+    try:
+        UUID(str(value))
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
 @inject
 class SessionScopeService(BaseService):
     """会话工作区授权的授权/查询/撤销（账号 + 会话 + 目录 维度）。"""
@@ -65,6 +75,8 @@ class SessionScopeService(BaseService):
         仅做格式校验（绝对路径）；目录存在性由 worker 侧过滤兜底
         （服务端在容器内无法可靠判断用户机器路径），不存在时不生效也不报错。
         """
+        if not _is_account_uuid(account_id):
+            raise ValidateErrorException("账号标识不合法")
         normalized_root = str(scope_root or "").strip()
         if not normalized_root:
             raise ValidateErrorException("scope_root 不能为空")
@@ -131,7 +143,7 @@ class SessionScopeService(BaseService):
     def list_active_roots(self, *, account_id, session_id: str) -> list[str]:
         """该会话当前有效的授权目录（status=granted 且未过期）。查询失败按空列表处理。"""
         session = str(session_id or "").strip()
-        if not session or account_id is None:
+        if not session or not _is_account_uuid(account_id):
             return []
         try:
             rows = (

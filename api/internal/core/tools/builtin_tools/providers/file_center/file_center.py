@@ -51,7 +51,7 @@ class FileCenterTool(BaseTool):
         from internal.service.file_center_service import FileCenterService
 
         op = str(kwargs.get("op") or "list").strip().lower()
-        account_id = str(kwargs.get("requester") or self.requester or "").strip()
+        account_id = str(self.requester or kwargs.get("requester") or "").strip()
         if not account_id:
             return json.dumps({"ok": False, "error": "缺少调用方账号"}, ensure_ascii=False)
         service = injector.get(FileCenterService)

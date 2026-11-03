@@ -637,6 +637,15 @@ class AssistantAgentService(BaseService):
 
         summary = (routing_decision or {}).get("task_plan_summary") or {}
         question = str(summary.get("clarification_question") or "").strip()
+        if question:
+            try:
+                from internal.service.clarification_context_service import (
+                    ClarificationContextService,
+                )
+
+                ClarificationContextService.remember(conversation_id, question)
+            except Exception:
+                logger.warning("记录澄清上下文失败（不阻断对话）", exc_info=True)
         text = (
             question
             or summary.get("reject_reason")
@@ -841,7 +850,7 @@ class AssistantAgentService(BaseService):
             # 现在每帧检查 stop 信号（内存 token 每帧查；Redis 标志 0.2s 节流查），
             # 命中后关闭上游生成器，已 yield 的片段保留。
             stream = executor.stream(
-                query=req.query.data,
+                query=getattr(req, "agent_query", req.query.data),
                 history=None,
                 conversation_id=str(conversation.id),
                 message_id=str(message.id),
@@ -1113,7 +1122,7 @@ class AssistantAgentService(BaseService):
                 tools=tools,
                 llm=llm,
                 history=history or [],
-                query=req.query.data,
+                query=getattr(req, "agent_query", req.query.data),
                 image_urls=req.image_urls.data,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
@@ -1129,7 +1138,7 @@ class AssistantAgentService(BaseService):
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
             executor_stream = executor.execute(
-                query=req.query.data,
+                query=getattr(req, "agent_query", req.query.data),
                 conversation=conversation,
                 message=message,
                 execution_mode=execution_mode,
@@ -1343,7 +1352,7 @@ class AssistantAgentService(BaseService):
                 tools=tools,
                 llm=llm,
                 history=history or [],
-                query=req.query.data,
+                query=getattr(req, "agent_query", req.query.data),
                 image_urls=req.image_urls.data,
                 long_term_memory=distant_summary,
                 user_memory=user_memory_text,
@@ -1366,7 +1375,7 @@ class AssistantAgentService(BaseService):
             )
             billing_delta_prefix = f"event: {BillingEventType.DELTA.value}"
             executor_stream = executor.execute(
-                query=req.query.data,
+                query=getattr(req, "agent_query", req.query.data),
                 conversation=conversation,
                 message=message,
                 execution_mode=execution_mode,
@@ -1794,7 +1803,10 @@ class AssistantAgentService(BaseService):
             " file_center(op=recent) 找到最近产物，再用返回的 url / upload_file_id 做编辑或引用；"
             "不要凭空重新生成一件相似产物。\n"
             "11. 删除记忆、发布、支付等不可逆操作直接调用对应工具，由系统弹出确认卡；"
-            "不要用 request_clarification 代替确认卡，也不要在文字里让用户回复「确认」就算授权。"
+            "不要用 request_clarification 代替确认卡，也不要在文字里让用户回复「确认」就算授权。\n"
+            "12. 把已有文档（docx/xlsx/pptx）转成 PDF 或其他格式时：先用 read_document 读取"
+            "文档结构与正文，再用 export_document 以目标格式重新导出；不要在沙箱里"
+            "pip install LibreOffice/python-docx 自行转换（无图形环境、安装慢且经常失败）。"
         )
         return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
 
@@ -2996,6 +3008,27 @@ class AssistantAgentService(BaseService):
                 InvokeFrom.SCHEDULE.value,
             },
         )
+        # 2.0 澄清上下文：上一轮如果问过用户问题，把它带到本轮执行 query。
+        #    只影响 Conductor/Agent 输入；消息落库与记忆写入仍使用用户原话。
+        agent_query = str(req.query.data or "")
+        if not resume:
+            try:
+                from internal.service.clarification_context_service import (
+                    ClarificationContextService,
+                )
+
+                pending_clarification = ClarificationContextService.consume(
+                    conversation.id
+                )
+                agent_query = ClarificationContextService.build_query(
+                    agent_query, pending_clarification
+                )
+            except Exception:
+                logger.warning("加载澄清上下文失败（按无上下文处理）", exc_info=True)
+        try:
+            setattr(req, "agent_query", agent_query)
+        except Exception:
+            logger.debug("请求对象不支持附加 agent_query（忽略）", exc_info=True)
         # 2.0 生效来源**以会话自身为准**：续聊定时任务会话时，新消息仍标记为
         #     schedule（与同会话既有消息一致）。若沿用调用方传入的来源，同一会话
         #     会混入两种来源，导致"定时任务"标签、检索过滤与列表归属判断互相矛盾。
@@ -3198,7 +3231,7 @@ class AssistantAgentService(BaseService):
                     entrypoint="orchestrator",
                 ):
                     decision_result = self.orchestrator_service.decide(
-                        req.query.data,
+                        agent_query,
                         account_id=account.id,
                         conversation_id=conversation.id,
                         message_id=message.id,

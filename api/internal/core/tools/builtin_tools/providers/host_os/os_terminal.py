@@ -145,7 +145,7 @@ class OsTerminalTool(BaseTool):
             result = _call_worker(
                 {
                     "task_id": task_id,
-                    "requester": _normalize_text(kwargs.get("requester") or self.requester),
+                    "requester": _normalize_text(self.requester or kwargs.get("requester")),
                     "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
                 },
                 purpose=purpose,
@@ -158,12 +158,12 @@ class OsTerminalTool(BaseTool):
             "shell": _normalize_text(kwargs.get("shell") or "gitbash").lower() or "gitbash",
             "working_dir": _normalize_text(kwargs.get("working_dir")),
             "timeout_seconds": timeout_seconds,
-            "requester": _normalize_text(kwargs.get("requester") or self.requester),
+            "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
             # 写前快照按会话/轮次分组：os_snapshot rollback_turn 可回滚本轮全部终端改动
-            "session_id": _normalize_text(kwargs.get("session_id") or self.session_id),
+            "session_id": _normalize_text(self.session_id or kwargs.get("session_id")),
             "conversation_turn": _normalize_text(
-                kwargs.get("conversation_turn") or self.conversation_turn
+                self.conversation_turn or kwargs.get("conversation_turn")
             ),
         }
 

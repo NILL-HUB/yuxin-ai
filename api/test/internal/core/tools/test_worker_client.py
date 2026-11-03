@@ -201,3 +201,14 @@ def test_stream_host_worker_skips_gateway_mode(monkeypatch):
 
     assert result["ok"] is False
     assert result["fallback"] == "exec"
+
+
+def test_inject_session_scopes_skips_invalid_account_id():
+    """模型把 requester 写成 "user" 时不能查 SQL，否则事务 aborted 会拖垮整轮工具。"""
+    from internal.core.tools.builtin_tools.providers.worker_client import (
+        _inject_session_scopes,
+    )
+
+    payload = {"requester": "user", "session_id": "conv-1", "op": "read"}
+
+    assert _inject_session_scopes(payload) == payload
