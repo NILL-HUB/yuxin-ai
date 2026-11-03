@@ -2143,7 +2143,7 @@ class FunctionCallAgent(BaseAgent):
                             )
                             notice = (
                                 f"该操作需要你的确认，我已暂停本轮执行。"
-                                f"请在审批中心确认 `{tool_call['name']}` 后，"
+                                f"请在审批中心确认「{resolve_tool_label(tool_call['name'], tool)}」后，"
                                 "我会自动继续完成任务。"
                             )
                             self.agent_queue_manager.publish(state["task_id"], AgentThought(

@@ -102,13 +102,16 @@ class ApprovalResumeService(BaseService):
     @staticmethod
     def build_directive(*, tool_name: str, user_query: str = "") -> str:
         """续跑指令：延续原任务语义，并声明该工具已获授权（不再重复弹确认）。"""
+        from internal.core.agent.user_progress import resolve_tool_label
+
+        label = resolve_tool_label(tool_name)
         query = str(user_query or "").strip()
         if query:
             return (
-                f"（系统）用户已在审批中心确认执行 `{tool_name}`，请继续完成上一轮未完成的任务。"
+                f"（系统）用户已在审批中心确认执行「{label}」，请继续完成上一轮未完成的任务。"
                 f"原始诉求：{query[:200]}"
             )
-        return f"（系统）用户已在审批中心确认执行 `{tool_name}`，请继续完成上述任务。"
+        return f"（系统）用户已在审批中心确认执行「{label}」，请继续完成上述任务。"
 
     def _dispatch(
         self,
