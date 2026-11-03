@@ -1904,6 +1904,7 @@ def _levenshtein_distance(s1: str, s2: str) -> int:
   │   → 跳过 SalienceScorer（Agent 已判定有价值）
   │   → 直接走 FULL 写入路径
   │   → metadata 标记 source='agent_curated'
+  │   → 写 Redis 标记；本轮系统记忆写入看到标记后跳过（避免同轮 diary/episode 双写）
   │
   ├─ memory_replace(old_id, new_content)
   │   → 触发 SUPERSEDE 流程（复用 WriteTimeConflictResolver）
