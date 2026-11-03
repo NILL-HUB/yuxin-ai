@@ -728,7 +728,7 @@ KB-P3 为检索链路补上四类结构化过滤，使「自翻素材」可按�
 - **记录唯一性**：帧的 `UploadFile` 记录由 `upload_bytes` 内部创建，`_persist_frame` **直接复用其返回值**，不得再调 `create_upload_file`——同一对象 key 出现两条记录会让 purge 对同一份字节 `release_usage` 两次（配额多还）。purge 侧的 `_purge_storage_targets` 另按 key 去重，作为存量数据与未来回归的防御。
 - **purge 顺序（重试安全）**：多目标销毁必须**先删完全部对象、再统一释放配额**，且整库路径先汇总全部文档的目标后一次性处理。若「边删边释放」，删到一半失败时前面的配额已释放，`purge_expired` 保持 pending 重试会把同一份字节再释放一次（配额多还）。
 - **记录生命周期**：`physical_delete_knowledge_document` / `physical_delete_knowledge_base` 在物理删除时**一并删除帧 `UploadFile` 记录**（否则帧记录无任何入口再引用，成为永久孤儿）；恢复侧 `restore_*` 必须**成对重建**帧记录，否则恢复后再删除会采不到帧记录（欠释放）。
-- **共享物理文件保护（2026-11-03）**：删除知识库文档前检查 `FileCenterEntry` / 其他 `KnowledgeDocument` 是否引用同一 `UploadFile`；被引用时只删文档记录，保留物理文件与存储对象。历史缺陷：把文件中心里的 docx 上传到知识库后再删知识库，会连物理文件一起删掉，文件中心留下指向不存在文件的孤儿节点。
+- **共享物理文件保护（2026-11-03）**：删除知识库文档前检查 `FileCenterEntry` / 其他 `KnowledgeDocument` 是否引用同一 `UploadFile`；被引用时只删文档记录，保留物理文件与存储对象。**两条删除路径都要检查**：`KnowledgeBaseService._delete_document_data`（直接删文档）与 `recycle_bin_handlers.physical_delete_knowledge_base/document`（回收站物理销毁）。历史缺陷：把文件中心里的 docx 上传到知识库后再删知识库，会连物理文件一起删掉，文件中心留下指向不存在文件的孤儿节点。
 - **重解析清理**：`_release_stale_frames` 在 `_build_media_document` 清理旧片段**之前**删除上一轮的帧对象、`UploadFile` 记录并 `release_usage`。可达入口为「编辑文档重建索引」（`update_text_document_for_admin` 复用同一 document id）与 Celery `build_document_task`（`max_retries=2`）；不清理则每轮都留下永不释放的孤儿帧（持续配额泄漏）。清理失败只记 warning 不中断本轮解析。
 
 ---
