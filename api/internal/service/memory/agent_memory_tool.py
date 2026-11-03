@@ -163,6 +163,7 @@ class MemoryAddTool(BaseTool):
 
     flask_app: Any = None
     account_id: Any = None
+    conversation_id: str = ""
 
     def _run(self, content: str, memory_type: str = "preference", **kwargs: Any) -> str:
         if self.flask_app is None:
@@ -185,6 +186,20 @@ class MemoryAddTool(BaseTool):
                     memory_type=memory_type,
                 )
                 if memory_id:
+                    # 标记本轮已策展：系统记忆写路径看到后跳过同轮 episode，
+                    # 避免「删掉偏好后系统 episode 仍召回」的双写污染。
+                    try:
+                        from internal.context import current_app
+
+                        redis_client = current_app.extensions.get("redis")
+                        if redis_client is not None and str(self.conversation_id or "").strip():
+                            redis_client.set(
+                                f"memory:agent_curated:{self.conversation_id}",
+                                "1",
+                                ex=120,
+                            )
+                    except Exception:
+                        logger.debug("设置 Agent 策展标记失败（不影响写入）", exc_info=True)
                     return f"记忆已记录（ID: {memory_id}）"
                 return "记忆写入失败"
             except Exception:
@@ -342,6 +357,7 @@ def create_agent_memory_tools(
     *,
     flask_app: Any,
     account_id: UUID,
+    conversation_id: str = "",
 ) -> list[BaseTool]:
     """创建 Agent 记忆策展工具集（memory_add + memory_replace + memory_remove）。
 
@@ -353,7 +369,11 @@ def create_agent_memory_tools(
         包含三个 BaseTool 的列表
     """
     return [
-        MemoryAddTool(flask_app=flask_app, account_id=account_id),
+        MemoryAddTool(
+            flask_app=flask_app,
+            account_id=account_id,
+            conversation_id=str(conversation_id or ""),
+        ),
         MemoryReplaceTool(flask_app=flask_app, account_id=account_id),
         MemoryRemoveTool(flask_app=flask_app, account_id=account_id),
     ]

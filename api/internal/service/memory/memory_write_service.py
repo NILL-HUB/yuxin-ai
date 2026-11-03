@@ -101,6 +101,20 @@ class MemoryWriteService:
             logger.warning("记忆引擎已禁用（memory_engine_enabled=False），跳过写入")
             return None
 
+        # Agent 本轮已主动策展记忆（memory_add）时，不再让系统路径重复写一条
+        # 同轮 episode：否则用户删掉那条偏好后，系统 episode 仍会召回（2026-11-03）。
+        try:
+            from internal.context import current_app
+
+            redis_client = current_app.extensions.get("redis")
+            curated_key = f"memory:agent_curated:{conversation_id}"
+            if redis_client is not None and redis_client.get(curated_key):
+                redis_client.delete(curated_key)
+                logger.info("本轮已由 Agent 主动策展记忆，跳过系统记忆写入 conv=%s", conversation_id)
+                return {"status": "skipped", "reason": "agent_curated"}
+        except Exception:
+            logger.debug("检查 Agent 策展标记失败（继续系统写入）", exc_info=True)
+
         if not query or not ai_response:
             return None
 

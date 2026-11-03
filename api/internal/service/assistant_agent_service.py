@@ -2197,6 +2197,7 @@ class AssistantAgentService(BaseService):
                     create_agent_memory_tools(
                         flask_app=current_app._get_current_object(),
                         account_id=account_id,
+                        conversation_id=conversation_id,
                     )
                 )
         except Exception:
