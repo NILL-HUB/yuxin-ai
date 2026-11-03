@@ -23,6 +23,8 @@ from typing import Any
 from injector import inject
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from internal.core.agent.query_intent import filter_tools_for_query_intent
+
 from .builtin_tool_service import BuiltinToolService
 from .embeddings_service import EmbeddingsService
 from .language_model_service import LanguageModelService
@@ -146,6 +148,19 @@ class ToolSelectorService:
         all_candidates = self._normalize_candidates(candidates)
         if not all_candidates:
             return {"selected": [], "near_miss": []}
+
+        # 1.1 查询意图过滤：自我指涉记忆查询不挂载知识库/文件中心。
+        # 否则「你记得我在做抄经视频吗」会被「项目/视频」带进全库检索，
+        # 老账号几十秒拿不到答案，用户也无法确认/纠正记忆。
+        filtered_candidates = filter_tools_for_query_intent(normalized_query, all_candidates)
+        if len(filtered_candidates) != len(all_candidates):
+            logger.info(
+                "ToolSelector 自我指涉查询排除知识库/文件工具 query=%s excluded=%d",
+                normalized_query[:50], len(all_candidates) - len(filtered_candidates),
+            )
+            all_candidates = filtered_candidates
+            if not all_candidates:
+                return {"selected": [], "near_miss": []}
 
         # 2. 关键词快通道：优先匹配 task_keywords + tool_name + description 子串
         keyword_hits = self._fast_keyword_match(normalized_lower, all_candidates, max_tools=max_tools)

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from injector import inject
 
 from internal.core.agent.freshness_policy import classify_freshness
+from internal.core.agent.query_intent import filter_tools_for_query_intent
 from internal.entity.orchestrator_entity import ExecutionMode, RoutingRiskLevel, RoutingDecision
 from internal.service.billing_metering_service import BillingUsageAggregator
 from internal.service.cost_policy_service import CostPolicyService
@@ -483,6 +484,10 @@ class OrchestratorService:
                 candidates = collected.get("candidates", []) if isinstance(collected, dict) else []
             except Exception as exc:
                 logger.warning("工具候选收集失败，使用空候选列表: %s", exc, exc_info=True)
+
+        # 自我指涉记忆查询（「你记得我在做…」）不进入知识库/文件中心；过滤放在
+        # 选择器之前，确保选择为空时回退的默认排序也不会把被排除的工具带回来。
+        candidates = filter_tools_for_query_intent(query, candidates)
 
         # 工具选择器：关键词快通道 + LLM 语义兜底（覆盖全 source_type）
         # 同时产出「近失候选」与「能力域目录」：两者随子集一起回传，由入口拼进系统提示词，

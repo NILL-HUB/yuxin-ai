@@ -28,6 +28,7 @@ def _make_candidate(
     source_type: str = "builtin",
     name: str = "current_time",
     provider_id: str = "time",
+    provider_name: str | None = None,
     description: str = "Get current system time",
     task_keywords: list[str] | None = None,
 ) -> dict:
@@ -39,7 +40,7 @@ def _make_candidate(
         "source_type": source_type,
         "name": name,
         "provider_id": provider_id,
-        "provider_name": provider_id,
+        "provider_name": provider_name or provider_id,
         "description": description,
         "task_keywords": task_keywords or [],
     }
@@ -999,3 +1000,70 @@ def test_selector_flow_narrows_before_llm(monkeypatch):
     service.select_tools_with_ranking("随便问一个没有关键词的问题", candidates=candidates, max_tools=3)
 
     assert narrowed_calls == [5], "LLM 选择前应先经过向量缩窄"
+
+
+def test_self_referential_query_excludes_knowledge_and_file_tools():
+    """「你记得我在做…」应只走记忆，不能被知识库/文件中心抢走。"""
+    service = _build_service()
+    candidates = [
+        _make_candidate(
+            source_type="knowledge",
+            provider_id="memory",
+            provider_name="user_memory",
+            name="user_memory_retriever",
+            description="检索当前用户的历史记忆",
+            task_keywords=["记得", "做什么"],
+        ),
+        _make_candidate(
+            source_type="knowledge",
+            provider_id="kb-1",
+            provider_name="knowledge_base",
+            name="抄经素材库",
+            description="抄经视频素材",
+            task_keywords=["抄经", "视频"],
+        ),
+        _make_candidate(
+            source_type="builtin",
+            provider_id="file_center",
+            provider_name="file_center",
+            name="file_center",
+            description="文件中心",
+            task_keywords=["文件"],
+        ),
+    ]
+
+    selected = service.select_tools("你记得我在做抄经视频吗？", candidates=candidates, max_tools=5)
+    names = {item["tool_name"] for item in selected}
+
+    assert "user_memory_retriever" in names
+    assert "抄经素材库" not in names
+    assert "file_center" not in names
+
+
+def test_explicit_knowledge_query_keeps_knowledge_tool():
+    """明确问知识库/资料时不能误伤检索能力。"""
+    service = _build_service()
+    candidates = [
+        _make_candidate(
+            source_type="knowledge",
+            provider_id="memory",
+            provider_name="user_memory",
+            name="user_memory_retriever",
+            description="检索当前用户的历史记忆",
+            task_keywords=["记得"],
+        ),
+        _make_candidate(
+            source_type="knowledge",
+            provider_id="kb-1",
+            provider_name="knowledge_base",
+            name="抄经素材库",
+            description="抄经视频素材",
+            task_keywords=["抄经", "视频"],
+        ),
+    ]
+
+    selected = service.select_tools(
+        "帮我搜一下知识库里抄经视频的资料", candidates=candidates, max_tools=5,
+    )
+    names = {item["tool_name"] for item in selected}
+    assert "抄经素材库" in names

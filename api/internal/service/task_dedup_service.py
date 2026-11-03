@@ -2,6 +2,7 @@ import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
 
+from internal.core.agent.query_intent import is_self_referential_memory_query
 from internal.extension.database_extension import db
 from internal.extension.redis_extension import redis_client
 from internal.model import Message
@@ -28,6 +29,10 @@ class TaskDedupService:
         """检测是否应建议创建定时任务。命中返回建议 payload，否则 None。"""
         normalized = self._normalize(query)
         if len(normalized) < 6:
+            return None
+        # 「你记得我在做…」是自我指涉的记忆查询，重复提问不代表想定时执行，
+        # 不应弹「是否创建为定时任务」打断用户。
+        if is_self_referential_memory_query(query):
             return None
 
         window_start = _utcnow_naive() - timedelta(days=self.WINDOW_DAYS)
