@@ -611,8 +611,8 @@ Agent 池第一阶段复用现有 App：
 | 层 | 内容 | 成本 | 说明 |
 |---|---|---|---|
 | ① 预挂载核心集 | 几乎每个请求都会用到的内置工具（本机读写/文件中心/搜索/沙箱/待办/记忆/技能详情/元工具） | 16 个工具 ≈ 5.7k tokens | 判据见 `assistant_agent_service._ON_DEMAND_BUILTIN_TOOLS` 的反面：**只有确认"处处需要"才进核心集** |
-| ② 工具目录（完整清单） | **一行一个工具「名字：用途」，按来源分组**（已挂载的标注出来）；行数由 admin `global_control_config.model_routing.tool_awareness_max_tools` 控制（默认 120） | 默认约 3–4k tokens（可调） | **2026-10-19 取代旧的「能力域目录（域+数量+4 个代表名）」**：旧结构只给域摘要，模型看不到完整清单，只能「申请—试探—再用」（实测一轮 **28 次申请**、单轮 17 分钟）——为省这点 token 反而多烧几轮对话。旧字段 `capability_index` 已删除（零消费方，不留孤儿数据） |
-| ③ 近失候选 | 本请求语义排名紧随预算之后、未挂载的工具（一行一条，含用途） | ≈0.1-0.3k tokens | 来自 `ToolSelectorService.select_tools_with_ranking` 的 `near_miss`；条数由 `tool_awareness_near_miss`（默认 10）控制 |
+| ② 工具目录（完整清单） | **一行一个工具「名字：用途」，按域分组 + 固定排序**；行数由 admin `global_control_config.model_routing.tool_awareness_max_tools` 控制（默认 120） | 默认约 3–4k tokens（可调） | **2026-10-19 取代旧的「能力域目录（域+数量+4 个代表名）」**：旧结构只给域摘要，模型看不到完整清单，只能「申请—试探—再用」（实测一轮 **28 次申请**、单轮 17 分钟）——为省这点 token 反而多烧几轮对话。旧字段 `capability_index` 已删除（零消费方，不留孤儿数据）。**2026-11-03 静态化**：目录不再标注「已挂载」、不再注入「近失候选」，并按域/工具名固定排序——这三类信息随 query 变化会让 system 工具块每轮不同，provider 前缀缓存无法复用；本轮可调用工具由 `tools` 参数本身表达 |
+| ③ 近失候选 | 不再进入 system prompt | 0 | 原 `tool_awareness_near_miss` 配置已随静态化删除（配了不生效的配置不留）。工具申请仍由 `request_more_tools` 按能力描述触发，模型可依据完整目录判断该申请什么 |
 
 净效果：2026-10-11 那次把预挂载 36→16、schema 13.4k→6.9k tokens；2026-10-19 起披露段恢复**完整目录**但受 admin 预算约束——「披露成本 vs 申请往返成本」由运营按实际任务权衡，**代码不再写死行数**。
 
@@ -1368,7 +1368,7 @@ ToolPolicyFilter 通过此映射在运行时查询对应工具的治理策略。
 - **防御（伪工具调用剥离）**：当模型未真正绑定工具却按 system prompt 编造 XML 工具调用时，`internal/core/agent/entities/agent_text_sanitizer.py` 在唯一权威输出口剥离 `<tool>…</tool>`（标签名 ∈ 实际工具名 ∪ 通用工具标签）；流式经 `PseudoToolCallStreamFilter` 前缀回撤缓冲，避免跨 chunk 标签泄漏（`<`、`search`、`_knowledge_base>` 分片）。
 - **提示词一致性**：模型无法绑定工具时，`_long_term_memory_recall_node` 选用 `agent_system_prompt_template_no_tools`（不注入任何"调用某工具"指令），避免"提示词承诺工具、运行时没有工具"的错配。
 - **待办工具单一权威（2026-10-12）**：产品内待办工具唯一权威 = 仓库内置工具 `todo`（builtin_tool 登记，助手链白名单挂载）。deepagents 库的 `create_deep_agent` 会无条件注入 `TodoListMiddleware`（额外暴露 `write_todos` + 一段 todo 系统提示词），构成平行机制且进度镜像永不命中——已用官方 `HarnessProfile.excluded_middleware={"TodoListMiddleware"}` 排除（`deep_thinking_agent._exclude_deepagents_todo_middleware`，库对排除项做覆盖校验，未命中即 fail-loud）。深度模式对未挂载 `todo` 的应用链补齐（`_build_todo_tool_if_missing`）：`deep_thinking_system_prompt` 要求"先用 todo 工具列出计划"，运行时必须提供对应工具。
-- **当前时间注入（2026-10-12，单一权威）**：`internal/core/agent/business_time.py` 是唯一时间来源——`business_now()` / `format_current_time()`（业务时区，复用 `schedule_task_service._app_timezone()`：admin `runtime_limits.app_timezone` → env `APP_TIMEZONE` → 内置默认，失败回退 UTC）、`business_utc_offset_hours()`（`current_time` 工具默认时区，不再硬编码 +8）。用户端各路径（`FunctionCallAgent` / `ReACTAgent` / `DeepThinkingAgent` / `DirectAnswerExecutor`，含 override 分支）统一把系统提示词库条目 `current_time_context`（`{current_time}` 运行时替换）**追加**到系统提示词末尾：文案只维护一份，且管理员编辑身份模板不会意外丢掉注入。管理端 Agent 提示词的 `{current_time}`（`AdminAgentPromptService._format_now`）委托同一 formatter。历史缺陷：用户端未注入时间，模型凭训练知识臆测日期（实测把定时任务答成 2026-10-07）。
+- **当前时间注入（2026-10-12，单一权威；2026-11-03 位置调整）**：`internal/core/agent/business_time.py` 是唯一时间来源——`business_now()` / `format_current_time()`（业务时区，复用 `schedule_task_service._app_timezone()`：admin `runtime_limits.app_timezone` → env `APP_TIMEZONE` → 内置默认，失败回退 UTC）、`business_utc_offset_hours()`（`current_time` 工具默认时区，不再硬编码 +8）。用户端各路径（`FunctionCallAgent` / `ReACTAgent` / `DeepThinkingAgent` / `DirectAnswerExecutor`，含 override 分支）统一把系统提示词库条目 `current_time_context`（`{current_time}` 运行时替换）拼到**当前用户消息**里（`internal/core/agent/turn_context.py` 的 `build_turn_context` / `prepend_turn_context`），**不再追加到系统提示词末尾**：时间每轮都变，写进 system 会让其后所有历史消息落在变化前缀之后，provider 的前缀缓存无法跨轮命中。文案仍只维护一份，管理员编辑身份模板不会意外丢掉注入。管理端 Agent 提示词的 `{current_time}`（`AdminAgentPromptService._format_now`）委托同一 formatter。历史缺陷：用户端未注入时间，模型凭训练知识臆测日期（实测把定时任务答成 2026-10-07）。
 
 #### 10.5.4 MCP 工具同步失败可见（`mcp_provider.sync_status`）
 

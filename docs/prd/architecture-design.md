@@ -220,7 +220,7 @@
 ### 4.2 当前主要缺口
 
 > **阅读提示**：下表是 v5.2 改造起点的缺口盘点（历史分析）。多数条目已由后续模块落地：
-> 记忆系统已整体迁移至 `internal/service/memory/`（LedgerWriter/SalienceScorer/ConsolidationEngine/DigestManager/MemoryRetriever/MemoryGovernor/PolicyRouter，旧 `long_term_memory_service.py` 与 memory_candidate 表已删除）；知识库双层检索已落地（`RetrievalService` + `dataset→knowledge_base` 演进）；上下文管理已升级为 TokenBufferMemory 三层混合 + LLM 智能压缩；编排已由 Conductor 一体化决策取代（见 §25）。未实现条目以 ⏳ 标注。
+> 记忆系统已整体迁移至 `internal/service/memory/`（LedgerWriter/SalienceScorer/ConsolidationEngine/DigestManager/MemoryRetriever/MemoryGovernor/PolicyRouter，旧 `long_term_memory_service.py` 与 memory_candidate 表已删除）；知识库双层检索已落地（`RetrievalService` + `dataset→knowledge_base` 演进）；上下文管理已收口到 `ContextOrchestrator`（分段摘要 + 事实台账 + append-only 历史 + 预算裁剪；`TokenBufferMemory` 仅保留历史读取）；编排已由 Conductor 一体化决策取代（见 §25）。未实现条目以 ⏳ 标注。
 
 | 缺口 | 说明 | 影响 | 现状 |
 | --- | --- | --- | --- |

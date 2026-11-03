@@ -564,7 +564,7 @@ KB-KB-KB-P1 关键交付（实施计划 [2026-09-12-knowledge-base-p1-foundation
 | 任务 | 交付 | 验证 |
 | --- | --- | --- |
 | 指挥官看到 Agent 能力清单 | `_build_agent_summary()`：公开已发布 App 的 name/description/**capabilities**/task_types/pool，注入资源段；同时修 `AgentPoolView` 把能力标签写进 `App.agent_metadata`（此前写进不被路由消费的 pool config，「配了不生效」） | 真机资源段含 4 个 Agent；段长 5344 字符 |
-| 指挥官给子任务分配模型 | plan schema 新增 `required_model_capabilities` + 启用 `model_id_hint`；`RuntimeModelPoolService.select_model_by_capabilities()` 按**能力标签**从池挑（标签全部读 admin，代码无白名单）；`canonical_capability()` 统一中英词汇（编程/Vibe Coding→coding）；执行器三级回退（点名 → 能力 → 档位 → 宿主） | 真机：编码任务 → `pool=code, model_caps=['编程'], model_id_hint=<id>`；能力解析命中 qwen3.6-flash / deepseek-v4.1-flash |
+| 指挥官给子任务分配模型 | plan schema 新增 `required_model_capabilities` + 启用 `model_id_hint`；`RuntimeModelPoolService.select_model_by_capabilities()` 按**能力标签**从池挑（标签全部读 admin，代码无白名单）；`canonical_capability()` 统一中英词汇（编程/Vibe Coding→coding）；执行器回退顺序（2026-11-03 调整）：硬能力 → **Agent 显式绑定** → 点名 hint（仅无绑定时）→ 档位 → 宿主 | 真机：编码任务 → `pool=code, model_caps=['编程'], model_id_hint=<id>`；能力解析命中 qwen3.6-flash / deepseek-v4.1-flash |
 | 主模型以 admin 为准 | 注册 `assistant_agent` feature；`get_assistant_agent_model_with_source()`；未绑定时用 admin `model_routing.assistant_fallback_tier`（取代写死的 `tier="3"`） | 真机 source=`feature:assistant_agent` |
 | 模型池「回退模型」接线 | 无可用 Key 时按 `fallback_model_id` 单跳（防链环）；去掉重复 Key 查询 | +5 例单测 |
 | 工具清单给模型（不因省 token 反烧 token） | 完整目录「名字：用途」按来源分组 + 已挂载标注；行数/近失/描述长度走 admin `model_routing`（默认 120 行）；删除零消费方的 `capability_index` | 真机 288 候选按预算渲 120 行；+3 例披露单测 |

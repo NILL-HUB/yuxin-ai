@@ -94,7 +94,20 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 - **纯请求错误不转移**：400/422 中只有正文明确指向 Key/模型/额度问题才转移；工具 schema 写错、上下文超限等请求本身的问题换模型也无济于事，保持不可重试。
 - **可配置开关**：候选轮换默认开启，admin 全局控制配置 `runtime_fallback.enabled` 优先，env `RUNTIME_FALLBACK_ENABLE_POOL_CANDIDATES=0` 可关闭；重连次数用 `runtime_fallback.retry_attempts`（默认 5）调整。
 
-**缓存命中与计费（v2）**：同模型重试/续跑时，LLM 输入前缀不变（重试原样透传 args、不重放），provider 自动缓存可命中。Agent 主链路 token 统计已从「tiktoken 估算」升级为「优先读取 LLM 返回的真实 usage（含 `prompt_cache_hit_tokens` / `cached_tokens`）」：`_calculate_usage` 提取真实 cached 后，`AgentThought.cached_token_count` → `AgentTaskExecutor.metadata.token_usage.cached_input_tokens` → executor billing delta → `billing_aggregator.model_tokens` 透传，最终由 `PricingEngine.plan_usage` 在模型池行级 `cache_pricing_enabled=True` 时按 `input_cached_price_per_1k_tokens` 缓存价计费——缓存命中真实省钱。
+**缓存命中与计费（v3，2026-11-03）**：同模型重试/续跑时，LLM 输入前缀不变（重试原样透传 args、不重放），provider 自动缓存可命中。Agent 主链路 token 统计读取 LLM 返回的真实 usage：`usage_utils._extract_cached` 是**唯一解析入口**，按「第一个非零候选」兼容四种 provider 形状——LangChain 标准 `input_token_details.cache_read`（流式主链路）、OpenAI `prompt_tokens_details.cached_tokens`、DeepSeek `prompt_cache_hit_tokens`、Anthropic `cache_read_input_tokens`；`AgentThought.cached_token_count` → `AgentTaskExecutor.metadata.token_usage.cached_input_tokens` → executor billing delta → `billing_aggregator.model_tokens` 透传，最终由 `PricingEngine.plan_usage` 在模型池行级 `cache_pricing_enabled=True` 时按 `input_cached_price_per_1k_tokens` 缓存价计费——缓存命中真实省钱。
+
+**前缀稳定性（缓存命中率的结构前提）**：命中率 = 同一模型 × 同一前缀。为此 prompt 组装遵守「变化频率从低到高」：
+- `FunctionCallAgent._long_term_memory_recall_node` 的 system **只保留每轮不变**的内容（身份模板 + preset + 黑盒约束）；长期记忆、用户记忆、当前时间统一由 `internal/core/agent/turn_context.py` 拼到**当前用户消息**里（`prepend_turn_context`，兼容多模态 content），system + history 因此构成稳定前缀。
+- 工具数组在 `RuntimeToolMountService.mount_tools` 中按 `runtime_name` 稳定排序；首页助手的工具目录只渲染与 query 无关的全量清单（域按名称、域内按工具名排序），不再标注「已挂载」或注入「近失工具」。
+- 历史改为 append-only：`ContextOrchestrator.build_turn` 有分段边界时取边界之后的**全部**消息、无边界时取会话全部消息（`extract_recent*` 的 `limit=None`），不再用固定条数滑动窗口；预算仍由 `ContextBudget` 统一裁剪。
+- prompt-only 技能正文不再作为额外 SystemMessage 插入（那会让其后整段 history 位移），改为 `_inject_pending_skill_prompts` 拼到**当前用户消息**；技能租约回收后不影响 system 前缀。
+- App 的 MCP 快照状态只在 `warming/failed/unsupported/empty` 时写进 system（`build_mcp_snapshot_prompt_appendix` 返回「仅异常项」）；`ready/stale` 是正常状态，不再逐条输出。
+- Anthropic 协议由 `internal/core/agent/prompt_cache.py` 自动给 system 末尾加 `cache_control: {"type": "ephemeral"}`（`supports_explicit_prompt_cache` 按 `_llm_type` 判定）；OpenAI/DeepSeek 按前缀自动缓存，不加任何请求侧标记。
+- `_llm_node` 计算 `prefix_fingerprint`（`internal/core/agent/prefix_fingerprint.py`，system + tools schema 的 sha256 前 16 位）并随 `AgentThought.prefix_fingerprint` 落库，用于报表判断「同一会话相邻轮次前缀是否稳定」。
+- 命中率报表：`admin /admin/billing-reconciliations/margin` 返回整体/按档位/按模型的 `cache_hit_rate`（分母 = `input_tokens` 未命中 + `cached_input_tokens`）；口径以 `BillingUsageEvent` 落库语义为准（`input_tokens` 存的是未命中部分）。
+- 仍存在的低频例外：首页助手「短视频导演规范」按本轮是否涉及视频工具追加（`_build_director_section`），视频轮次会产生一次前缀变化；ReACT 路径仅在模型不支持原生 tool_call 时使用，但已同样优先读取真实 usage。
+
+**调度确定性（L3，2026-11-03）**：子任务选模顺序改为「`required_model_capabilities` → Agent 显式绑定 `model_id` → `model_id_hint` → `model_tier` → host」——硬能力要求优先（视觉/长上下文不能被绑定模型牺牲），其次 Agent 显式绑定优先于指挥官的模型提示（同一 Agent 稳定走同一模型，hint 只在没有绑定时生效）。运行时故障转移跨模型切换后，原模型进入 **60s 进程内冷却**（`_mark_model_failure_cooldown`），初始选模与候选链都会跳过它，避免「每轮先撞坏模型再切换」的抖动；同模型 Key 轮换不标记。会话级模型钉住**不做**：配置不变时模型解析本就是确定性的，钉模收益接近零，反而会让管理员改绑定后旧会话不生效。
 
 > **说明**：这是「单次调用内自动恢复 + 上下文续跑」的模型层断点续传。上游 LLM API 端点故障时，用户侧无感知，Agent 编排不会因单次模型 5xx 中断。
 
@@ -382,14 +395,17 @@ UI 展示原则：
 - **已发布 Agent 清单**（新增 `_build_agent_summary`）：每个公开已发布 App 的 `name` / `description` / **`capabilities`** / `task_types` / `primary_pool`。数据源就是 `App.agent_metadata`，与 admin「池治理中心 → Agent 路由」页编辑的是**同一份**——`agent_pool_config` 台账已删除，管理端不再有第二份能力标签/路由副本；
 - **可用对话模型清单**（`_build_model_summary`）：`model_id` / `model_name` / **`capabilities`** / `sub_pool` / `cost_tier` / `model_type`，并按「对话模型 / 其他模态模型」**分块**——只有对话模型能给子任务配模（图像/视频/语音/向量模型只作展示）。
 
-**子任务配模的三级意图**（`ConductorAgentTaskModel` → `TaskPlanItem` → `MultiAgentExecutor._resolve_llm_for_item`）：
+**子任务配模的意图优先级**（`ConductorAgentTaskModel` → `TaskPlanItem` → `MultiAgentExecutor._resolve_llm_for_item`，2026-11-03 调整）：
 
-1. `model_id_hint`：指挥官直接点名模型。只认池内 `active` + 有可用 Key，不满足则降级（不静默替换成别的模型）；
-2. `required_model_capabilities`：指挥官写「这个子任务需要模型擅长什么」（如 `["编程"]`）。运行时经 `RuntimeModelPoolService.select_model_by_capabilities()` 按**能力标签**从池里挑——标签全部读 admin `/admin/models`，**代码里没有模型白名单**；
+1. `required_model_capabilities`：指挥官写「这个子任务需要模型擅长什么」（如 `["编程"]`），这是**硬能力要求**，优先于稳定绑定——视觉/长上下文等能力不能被绑定模型牺牲。运行时经 `RuntimeModelPoolService.select_model_by_capabilities()` 按**能力标签**从池里挑——标签全部读 admin `/admin/models`，**代码里没有模型白名单**；
    - 匹配前双方都过 `canonical_capability()`（**能力词汇单一权威**，在 `language_model_manager.py`：「编程能力超强」「Vibe Coding」「coding」统一归一到 `coding`；「视觉」「vision」→ `image_input`；「深度推理」「推理模型」→ `reasoning`），否则运营手填的自由文本永远匹配不上需求侧的中/英写法；
    - **一位都不命中时返回空并给出可操作原因**（提示去 `/admin/models` 补标签），绝不静默降级成「随便给一个模型」；
-3. `model_tier`：只有预算档位时按档位取。**`tier` 有值就真的取该档位模型**——旧实现把 `"1"` 当作「复用宿主主模型」，而宿主跑的是 admin 配的主模型（可能是强模型），等于轻量档不省钱；
-4. 以上都不成立/解析失败 → 宿主主模型（`host.llm`）。
+2. **Agent 显式绑定 `model_id`**：子代理身份的 `App.agent_metadata.model_id`。**显式绑定优先于指挥官的 `model_id_hint`**——同一 Agent 的子任务稳定走同一模型（缓存友好、成本可预期），否则「绑定」形同虚设；只在池内 `active` + 有可用 Key 时生效；
+3. `model_id_hint`：指挥官直接点名模型，**仅在 Agent 没有显式绑定时生效**；只认池内 `active` + 有可用 Key，不满足则降级（不静默替换成别的模型）；
+4. `model_tier`：只有预算档位时按档位取。**`tier` 有值就真的取该档位模型**——旧实现把 `"1"` 当作「复用宿主主模型」，而宿主跑的是 admin 配的主模型（可能是强模型），等于轻量档不省钱；
+5. 以上都不成立/解析失败 → 宿主主模型（`host.llm`）。
+
+**故障模型冷却（2026-11-03）**：运行时故障转移**跨模型切换**成功后，原模型进入 60s 进程内冷却（`language_model_service._mark_model_failure_cooldown`），初始选模与候选链都会跳过它，避免「每轮先撞坏模型再切换」；同模型 Key 轮换不标记。会话级模型钉住**不做**——配置不变时解析本就确定，钉模收益接近零，反而会让管理员改绑定后旧会话不生效。
 
 **修复路径同样带模型意图**：`ConductorService.to_task_plan()`（`repair_plan` 使用）此前只搬 `required_capabilities`，丢掉 `model_tier`/`model_id_hint`，导致「失败后换个更强模型再试」的复盘指令**形同虚设**；现已补齐三字段。
 
@@ -407,11 +423,15 @@ UI 展示原则：
 
 ### 13.0.1 上下文装配与会话级检查点（2026-10-19 成本事故修复）
 
-**每轮发给模型的上下文由谁决定**：
-1. `TokenBufferMemory` 组装短期历史（最近 20 条消息、按模型输入窗口的 30% 裁剪、
-   超预算优先 LLM 压缩），经 `history` 字段传入；
-2. `_long_term_memory_recall_node` 把「系统提示（身份/规则/工具清单 + 长期记忆）」+
-   `history` + 当前提问作为**本轮 preset**；
+**每轮发给模型的上下文由谁决定**（2026-11-03 更新）：
+1. `ContextOrchestrator.build_turn` 是主链路的上下文入口：有分段边界时取边界之后的**全部**消息、
+   无边界时取会话全部消息（append-only），再由 `TokenBufferMemory._trim_recent_messages`
+   按模型输入窗口预算统一裁剪（预算保护，不是常规滑动窗口）。
+   `TokenBufferMemory.extract_recent` / `extract_recent_after` 仍保留 `limit` 参数供轻量入口使用，
+   但主链路传 `limit=None`，避免固定 20 条窗口每轮从头部丢消息、前缀逐轮后移。
+2. `_long_term_memory_recall_node` 只把**每轮不变**的内容写进 system（身份/规则/preset + 黑盒约束）；
+   长期记忆、用户记忆、当前时间由 `turn_context.build_turn_context` 拼到当前用户消息里，
+   使 system + history 形成稳定前缀（provider 缓存命中前提）。
 3. `_llm_node` 发送 `state["messages"]`，并做两道裁剪：历史图片按预算裁剪、
    **单次 prompt 字符安全阀**（`model_routing.context_prompt_max_chars`，默认 200k 字符；
    超限保留系统提示与最近消息，丢弃开头的孤立工具结果——不切断工具调用组）。
