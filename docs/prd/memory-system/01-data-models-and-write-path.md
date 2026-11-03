@@ -1910,8 +1910,10 @@ def _levenshtein_distance(s1: str, s2: str) -> int:
   │
   └─ memory_remove(memory_id | content)
       → 软删除（status='deprecated'）
-      → 不知道 ID 时可用 content 关键词定位：多个词空格分隔，全部命中才算匹配；
-        唯一命中才删除，多条返回候选 ID（不误删）
+      → 不知道 ID 时可用 content 关键词定位：多个词空格分隔，命中过半且唯一才删除；
+        多条返回候选 ID（不误删）
+      → 机密记忆 content 是密文，匹配前先经 ConfidentialContentService 解密
+      → 工具属于高风险「逐次确认」：必须走工具确认卡，不能用文字「确认」代替
       → 记录 Agent 主动遗忘原因
 ```
 
