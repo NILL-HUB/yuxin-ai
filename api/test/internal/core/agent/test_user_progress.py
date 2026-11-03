@@ -619,3 +619,11 @@ def test_extract_memory_items_skips_digest_placeholder():
         "用户偏好简洁回答\n> 机密记忆（身份证/手机号/银行卡/密码）不进入摘要，需在对话中确认后读取。"
     )
     assert items == ["用户偏好简洁回答"]
+
+
+def test_extract_memory_items_skips_confidential_note_without_quote_prefix():
+    """前端模板可能吞掉行首 `>`，机密记忆提示不能冒充「我记得」。"""
+    from internal.core.agent.user_progress import extract_memory_items
+
+    assert extract_memory_items("机密记忆（身份证/手机号/银行卡/密码）不进入摘要") == []
+    assert extract_memory_items("用户偏好简洁回答；机密记忆不进入摘要") == ["用户偏好简洁回答"]
