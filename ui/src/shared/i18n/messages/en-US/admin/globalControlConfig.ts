@@ -158,7 +158,6 @@ export default {
     toolAwarenessMaxTools: 'Initial catalog lines (soft budget)',
     toolAwarenessExpandFactor: 'Auto-expand factor when exceeded',
     toolAwarenessHardCeiling: 'Safety ceiling (context protection only)',
-    toolAwarenessNearMiss: 'Max near-miss candidates',
     toolAwarenessDescChars: 'Max description characters per tool',
     modelRoutingHint:
       'The main model uses the binding from Public AI Features when present; this fallback tier applies only when unbound. The catalog is a **soft budget**: when it exceeds the initial line count it auto-expands up to initial × factor, and only beyond the safety ceiling does it degrade to per-domain summaries (a domain is never cut in half), so an initially small value loses nothing. Recommended: 80–150 lines, factor 3, ceiling 400.',

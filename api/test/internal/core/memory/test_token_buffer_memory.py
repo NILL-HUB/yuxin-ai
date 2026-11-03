@@ -114,6 +114,39 @@ def test_extract_recent_should_query_recent_messages_and_convert():
     assert model_instance.calls == [("q1", ["u1"]), ("q2", ["u2"])]
 
 
+def test_extract_recent_with_limit_none_should_not_apply_window():
+    """append-only：limit=None 时不加固定条数窗口（预算交给编排器裁剪）。"""
+    raw_messages = [
+        SimpleNamespace(query="q1", image_urls=[], answer="a1"),
+    ]
+    session = _FakeSession(messages=raw_messages)
+    memory = TokenBufferMemory(
+        db=SimpleNamespace(session=session),
+        conversation=None,
+        model_instance=_FakeModelInstance(),
+    )
+
+    memory.extract_recent(conversation_id=1, limit=None)
+
+    assert session.query_obj.limit_count is None
+
+
+def test_extract_recent_after_with_limit_none_should_not_apply_window():
+    raw_messages = [
+        SimpleNamespace(query="q1", image_urls=[], answer="a1"),
+    ]
+    session = _FakeSession(messages=raw_messages)
+    memory = TokenBufferMemory(
+        db=SimpleNamespace(session=session),
+        conversation=None,
+        model_instance=_FakeModelInstance(),
+    )
+
+    memory.extract_recent_after("conv-1", limit=None)
+
+    assert session.query_obj.limit_count is None
+
+
 def test_protected_user_suffix_collects_n_human_messages():
     messages = []
     for i in range(5):

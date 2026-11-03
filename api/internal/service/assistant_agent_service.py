@@ -1578,7 +1578,6 @@ class AssistantAgentService(BaseService):
             "tool_awareness_max_tools": 120,       # 初始目标行数（软）
             "tool_awareness_expand_factor": 3,     # 超出目标时自动扩展到 N 倍（软）
             "tool_awareness_hard_ceiling": 400,    # 安全上限：只防极端撑爆上下文
-            "tool_awareness_near_miss": 10,
             "tool_awareness_desc_chars": 60,       # 用途字数初始值（富余时自动放宽）
         }
         try:
@@ -1597,7 +1596,6 @@ class AssistantAgentService(BaseService):
     @staticmethod
     def _render_tool_catalog(
         catalog: list,
-        mounted_set: set[str],
         *,
         target: int,
         expand_factor: int,
@@ -1615,6 +1613,9 @@ class AssistantAgentService(BaseService):
            「另有 N 个（示例…）」——模型仍可通过申请拿到，而不是"看不见就不存在"。
 
         `hard_ceiling` 只用于防极端工具量撑爆上下文，不是精度裁剪线。
+
+        排序必须与 query 无关（域按名称、域内按工具名）：工具块是 system 前缀的
+        一部分，顺序或「已挂载」标记随 query 变化会让 provider 缓存整段失效。
         """
         items: list[dict] = []
         seen: set[str] = set()
@@ -1644,16 +1645,16 @@ class AssistantAgentService(BaseService):
         rendered_rows = 0
         # 先按域聚合，再**整域**装（同一域内不会只出现一半）
         by_domain: dict[str, list[dict]] = {}
-        for item in items:
+        for item in sorted(items, key=lambda entry: (entry["domain"], entry["name"])):
             by_domain.setdefault(item["domain"], []).append(item)
 
-        for domain, entries in by_domain.items():
+        for domain in sorted(by_domain):
+            entries = by_domain[domain]
             if render_all or rendered_rows + len(entries) <= expand_to:
                 for entry in entries:
                     desc = entry["description"][:effective_desc]
-                    marker = "（已挂载）" if entry["name"] in mounted_set else ""
                     grouped.setdefault(domain, []).append(
-                        f"- {entry['name']}{marker}：{desc}" if desc else f"- {entry['name']}{marker}"
+                        f"- {entry['name']}：{desc}" if desc else f"- {entry['name']}"
                     )
                 rendered_rows += len(entries)
             else:
@@ -1696,13 +1697,12 @@ class AssistantAgentService(BaseService):
 
     @classmethod
     def _build_tool_awareness_section(cls, routing_decision: dict | None) -> str:
-        """把工具池的「已挂载 + 完整可申请清单 + 使用纪律」渲染成提示词片段。
+        """把工具池的「完整可申请清单 + 使用纪律」渲染成提示词片段。
 
-        2026-10-19 重做（此前只给「近失 ≤8 行 + 能力域 ≤40 行」）：
-        - **完整清单**：一行一个工具「名字：用途」，按来源分组；总量超过初始目标时
-          **自动扩展**（见 `_render_tool_catalog`），只有超出安全上限才按整域摘要；
-        - **纪律块**收口成一条可执行链：原生工具 → 申请补充 → 通用终端兜底 →
-          都没有就**不执行**并如实回报（不许用近似工具假装完成）。
+        静态化（2026-11-03）：只渲染与 query 无关的全量清单（固定排序）和纪律块。
+        「本轮已挂载 / 近失工具」这类按 query 变化的信息不再进 system——它们会让
+        工具块每轮变化，provider 前缀缓存无法复用；本轮可调用工具由 `tools`
+        参数本身表达，无需在提示词里重复标注。
         """
         if not isinstance(routing_decision, dict):
             return ""
@@ -1715,57 +1715,28 @@ class AssistantAgentService(BaseService):
             return ""
 
         desc_chars = int(budget.get("tool_awareness_desc_chars") or 60)
-        # selected_tools 是**候选字典**（含 name/description/domain），不是裸名字串
-        mounted: list[str] = []
-        for item in tool_subset.get("selected_tools") or []:
-            if isinstance(item, dict):
-                name = str(item.get("name") or "").strip()
-            else:
-                name = str(item or "").strip()
-            if name and name not in mounted:
-                mounted.append(name)
-        lines: list[str] = []
-
-        near_miss_lines = []
-        for item in (tool_subset.get("near_miss_tools") or [])[: int(budget["tool_awareness_near_miss"])]:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("tool_name") or "").strip()
-            if not name:
-                continue
-            desc = str(item.get("description") or "").strip()[:desc_chars]
-            near_miss_lines.append(f"- {name}：{desc}" if desc else f"- {name}")
-        if near_miss_lines:
-            lines.append("### 与本请求最相关的未挂载工具（需要时优先申请这些）")
-            lines.extend(near_miss_lines)
-
         catalog_lines, stats = cls._render_tool_catalog(
             tool_subset.get("tool_catalog") or [],
-            set(mounted),
             target=int(budget.get("tool_awareness_max_tools") or 120),
             expand_factor=int(budget.get("tool_awareness_expand_factor") or 3),
             hard_ceiling=int(budget.get("tool_awareness_hard_ceiling") or 400),
             desc_chars=desc_chars,
         )
-        if catalog_lines:
-            lines.extend(catalog_lines)
-            logger.info(
-                "工具披露：总数=%s 已列=%s 初始目标=%s 扩展上限=%s 已扩展=%s 未列域=%s",
-                stats["total"],
-                stats["rendered"],
-                stats["target"],
-                stats["expand_to"],
-                stats["expanded"],
-                stats["truncated_domains"],
-            )
-
-        if not lines:
+        if not catalog_lines:
             return ""
 
-        if mounted:
-            lines.insert(0, "### 本轮已挂载（可直接调用）\n" + "、".join(mounted))
+        logger.info(
+            "工具披露：总数=%s 已列=%s 初始目标=%s 扩展上限=%s 已扩展=%s 未列域=%s",
+            stats["total"],
+            stats["rendered"],
+            stats["target"],
+            stats["expand_to"],
+            stats["expanded"],
+            stats["truncated_domains"],
+        )
 
-        guidance = (
+        lines = list(catalog_lines)
+        lines.append(
             "### 工具使用纪律（按顺序执行）\n"
             "1. 完成任务优先用**平台原生工具**；网页登录、表单填写、验证码、动态页面"
             "**必须用 `browser_action`**（同一会话复用浏览器页面；浏览器任务会在本轮"
@@ -1808,7 +1779,7 @@ class AssistantAgentService(BaseService):
             "文档结构与正文，再用 export_document 以目标格式重新导出；不要在沙箱里"
             "pip install LibreOffice/python-docx 自行转换（无图形环境、安装慢且经常失败）。"
         )
-        return "## 工具获取\n" + "\n".join(lines) + "\n\n" + guidance
+        return "## 工具获取\n" + "\n".join(lines)
 
     def _start_user_memory_recall(
         self,

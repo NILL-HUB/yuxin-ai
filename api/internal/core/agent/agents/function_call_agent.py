@@ -13,8 +13,17 @@ from langchain_core.messages import messages_to_dict
 from langgraph.constants import END
 from langgraph.graph import StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from internal.core.agent.business_time import build_current_time_context
 from internal.core.agent.cancelable_stream import iterate_cancelable
+from internal.core.agent.prefix_fingerprint import build_prefix_fingerprint
+from internal.core.agent.prompt_cache import (
+    apply_cache_breakpoint,
+    supports_explicit_prompt_cache,
+)
+from internal.core.agent.turn_context import (
+    build_turn_context,
+    prepend_turn_context,
+    strip_empty_memory_blocks,
+)
 from internal.security.tool_input_redaction import redact_tool_input
 from internal.core.agent.entities.agent_entity import (
     AgentState,
@@ -211,11 +220,9 @@ class FunctionCallAgent(BaseAgent):
                     ),
                 )
 
-        # 2.构建预设消息列表，并将preset_prompt+long_term_memory+user_memory填充到系统消息中
-        user_memory = state.get("user_memory", "") or ""
-        # 工具可用性判定（与 _llm_node 的 bind_tools 闸门保持一致）：若模型不支持
-        # tool_call（features 无 tool_call）或本轮没有工具，则不注入任何"调用某工具"
-        # 的指令，避免"提示词承诺工具、运行时没有工具"造成模型编造伪工具调用文本。
+        # 2.构建预设消息列表：system 只保留**每轮不变**的内容（身份模板 + preset + 黑盒）。
+        # 记忆与当前时间移到当前用户消息（见 _build_turn_context）：它们每轮都会变，
+        # 放在 system 会让其后所有历史消息落在变化前缀之后，provider 前缀缓存无法跨轮命中。
         tools_available = (
             ModelFeature.TOOL_CALL.value in (getattr(self.llm, "features", None) or [])
             and hasattr(self.llm, "bind_tools")
@@ -226,21 +233,24 @@ class FunctionCallAgent(BaseAgent):
             if tools_available
             else "agent_system_prompt_template_no_tools"
         )
-        preset_messages = [
-            SystemMessage(
-                get_agent_system_prompt_template(prompt_template_key).format(
-                    preset_prompt=self.agent_config.preset_prompt,
-                    long_term_memory=long_term_memory,
-                    user_memory=user_memory,
-                )
-                + "\n\n"
-                # 所有 Agent（主/子/App/OpenAPI/微信）统一黑盒约束，
-                # 防止把模型/供应商/内部工具名写进用户可见回答。
-                + build_blackbox_guidance()
-                + "\n\n"
-                + build_current_time_context()
+        system_prompt = strip_empty_memory_blocks(
+            get_agent_system_prompt_template(prompt_template_key).format(
+                preset_prompt=self.agent_config.preset_prompt,
+                long_term_memory="",
+                user_memory="",
             )
-        ]
+        )
+        system_message = SystemMessage(
+            system_prompt
+            + "\n\n"
+            # 所有 Agent（主/子/App/OpenAPI/微信）统一黑盒约束，
+            # 防止把模型/供应商/内部工具名写进用户可见回答。
+            + build_blackbox_guidance()
+        )
+        # Anthropic 协议必须显式加 cache_control 才会命中；OpenAI/DeepSeek 自动缓存。
+        if supports_explicit_prompt_cache(self.llm):
+            system_message = apply_cache_breakpoint(system_message)
+        preset_messages = [system_message]
 
         # 3.将短期历史消息添加到消息列表中
         history = state["history"]
@@ -255,9 +265,20 @@ class FunctionCallAgent(BaseAgent):
             # 5.拼接历史消息
             preset_messages.extend(history)
 
-        # 6.拼接当前用户的提问信息
+        # 6.拼接当前用户的提问信息：记忆与时间放在本轮用户消息里，
+        # 使 system + history 成为稳定前缀（缓存命中的前提）。
         human_message = state["messages"][-1]
-        preset_messages.append(HumanMessage(human_message.content))
+        preset_messages.append(
+            HumanMessage(
+                content=prepend_turn_context(
+                    human_message.content,
+                    build_turn_context(
+                        long_term_memory=long_term_memory,
+                        user_memory=user_memory,
+                    ),
+                )
+            )
+        )
 
         # 7.处理预设消息：**清空上一轮遗留的消息**，只保留本轮（系统提示 + 历史 + 当前提问）。
         #
@@ -497,6 +518,12 @@ class FunctionCallAgent(BaseAgent):
                 len(llm_messages),
                 len(state.get("messages") or []),
             )
+        # 缓存前缀指纹：只反映「system + tools」是否稳定，用于报表判断缓存回归。
+        # 放在所有消息变换（技能注入/图片裁剪/microcompact/预算裁剪）之后，
+        # 确保度量的是实际发给 provider 的前缀。
+        prefix_fingerprint = build_prefix_fingerprint(
+            llm_messages, self.agent_config.tools
+        )
         try:
             from internal.core.agent.adapters.hermes.midturn_redirect import (
                 consume_request_redirect,
@@ -798,6 +825,7 @@ class FunctionCallAgent(BaseAgent):
                 message=messages_to_dict(state["messages"]),
                 message_token_count=input_token_count,  # 消息花费的token数
                 cached_token_count=cached_token_count,  # 命中缓存的token数（缓存价计费）
+                prefix_fingerprint=prefix_fingerprint,  # 同会话相邻轮次不变=前缀稳定
                 message_unit_price=input_price,  # 单价
                 message_price_unit=unit,  # 价格单位
                 # 答案相关字段
@@ -854,6 +882,7 @@ class FunctionCallAgent(BaseAgent):
                 message=messages_to_dict(state["messages"]),
                 message_token_count=input_token_count,  # 消息花费的token数
                 cached_token_count=cached_token_count,  # 命中缓存的token数（缓存价计费）
+                prefix_fingerprint=prefix_fingerprint,  # 同会话相邻轮次不变=前缀稳定
                 message_unit_price=input_price,  # 单价
                 message_price_unit=unit,  # 价格单位
                 # 答案相关字段
@@ -880,6 +909,7 @@ class FunctionCallAgent(BaseAgent):
                 thought="",
                 message=messages_to_dict(state["messages"]),
                 answer=final_content,
+                prefix_fingerprint=prefix_fingerprint,
                 latency=(time.perf_counter() - start_at),
             ))
 
@@ -3681,14 +3711,14 @@ class FunctionCallAgent(BaseAgent):
         return deduplicated
 
     @classmethod
-    def _build_pending_skill_prompt_messages(
+    def _build_pending_skill_prompt_text(
         cls,
         pending_skill_prompts: list[dict[str, Any]] | None,
-    ) -> list[SystemMessage]:
-        """把待注入的 prompt-only 技能全文合并成仅供当前轮次使用的系统消息。"""
+    ) -> str:
+        """把待注入的 prompt-only 技能全文合并成一段文本（仅当前轮次使用）。"""
         deduplicated = cls._deduplicate_pending_skill_prompts(pending_skill_prompts)
         if not deduplicated:
-            return []
+            return ""
 
         from internal.service.system_prompt_library_service import SystemPromptLibraryService
         wrapper = SystemPromptLibraryService().get_prompt_or_default(
@@ -3706,10 +3736,7 @@ class FunctionCallAgent(BaseAgent):
                 header += f" (`{source_key}`)"
             sections.extend([header, prompt_text, ""])
 
-        content = "\n".join(sections).strip()
-        if not content:
-            return []
-        return [SystemMessage(content=content)]
+        return "\n".join(sections).strip()
 
     @classmethod
     def _inject_pending_skill_prompts(
@@ -3717,21 +3744,31 @@ class FunctionCallAgent(BaseAgent):
         messages: list[Any],
         pending_skill_prompts: list[dict[str, Any]] | None,
     ) -> list[Any]:
+        """把技能正文拼到**当前用户消息**里，而不是插入一条 SystemMessage。
+
+        插入 SystemMessage 会让其后整段 history 位移，跨轮前缀无法复用（技能加载后
+        又会被回收，等于前缀变化两次）。拼到用户消息末尾既保证正文完整，又只影响
+        本轮尾部，不破坏 system + 历史前缀。
+        """
         if not isinstance(messages, list):
             return []
 
+        prompt_text = cls._build_pending_skill_prompt_text(pending_skill_prompts)
+        if not prompt_text:
+            return list(messages)
+
         injected_messages = list(messages)
-        prompt_messages = cls._build_pending_skill_prompt_messages(pending_skill_prompts)
-        if not prompt_messages:
-            return injected_messages
+        for index in range(len(injected_messages) - 1, -1, -1):
+            message = injected_messages[index]
+            if isinstance(message, HumanMessage):
+                injected_messages[index] = HumanMessage(
+                    content=prepend_turn_context(message.content, prompt_text)
+                )
+                return injected_messages
 
-        insert_at = 0
-        while insert_at < len(injected_messages) and isinstance(injected_messages[insert_at], SystemMessage):
-            insert_at += 1
-
-        for index, prompt_message in enumerate(prompt_messages):
-            injected_messages.insert(insert_at + index, prompt_message)
-
+        # 理论不会发生（每轮至少有一条用户消息）；找不到时不插 SystemMessage，
+        # 避免为了注入正文而打断前缀稳定。
+        logger.warning("技能正文注入跳过：本轮未找到用户消息")
         return injected_messages
 
     @classmethod

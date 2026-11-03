@@ -80,7 +80,6 @@ const form = reactive({
     tool_awareness_max_tools: 120,
     tool_awareness_expand_factor: 3,
     tool_awareness_hard_ceiling: 400,
-    tool_awareness_near_miss: 10,
     tool_awareness_desc_chars: 60,
   },
   runtime_limits: {
@@ -165,8 +164,6 @@ const loadConfig = async () => {
       configs.model_routing?.tool_awareness_expand_factor ?? 3
     form.model_routing.tool_awareness_hard_ceiling =
       configs.model_routing?.tool_awareness_hard_ceiling ?? 400
-    form.model_routing.tool_awareness_near_miss =
-      configs.model_routing?.tool_awareness_near_miss ?? 10
     form.model_routing.tool_awareness_desc_chars =
       configs.model_routing?.tool_awareness_desc_chars ?? 60
     form.runtime_limits.agent_listen_timeout_seconds =
@@ -365,7 +362,6 @@ const handleSave = async () => {
         tool_awareness_max_tools: Math.round(form.model_routing.tool_awareness_max_tools),
         tool_awareness_expand_factor: Math.round(form.model_routing.tool_awareness_expand_factor),
         tool_awareness_hard_ceiling: Math.round(form.model_routing.tool_awareness_hard_ceiling),
-        tool_awareness_near_miss: Math.round(form.model_routing.tool_awareness_near_miss),
         tool_awareness_desc_chars: Math.round(form.model_routing.tool_awareness_desc_chars),
       }),
       saveGlobalControlSection('runtime_limits', {
@@ -922,17 +918,6 @@ onMounted(() => {
                 v-model="form.model_routing.tool_awareness_hard_ceiling"
                 :min="10"
                 :step="50"
-                :precision="0"
-              />
-            </a-form-item>
-            <a-form-item
-              :label="t('admin.globalControlConfig.fields.toolAwarenessNearMiss')"
-              field="tool_awareness_near_miss"
-            >
-              <a-input-number
-                v-model="form.model_routing.tool_awareness_near_miss"
-                :min="0"
-                :step="1"
                 :precision="0"
               />
             </a-form-item>

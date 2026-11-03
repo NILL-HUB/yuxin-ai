@@ -202,13 +202,24 @@ class AppRuntimeService(BaseService):
 
     @staticmethod
     def build_mcp_snapshot_prompt_appendix(mcp_tool_snapshots: list[dict[str, Any]] | None) -> str:
-        """把 MCP 快照状态拼成一段额外提示词。"""
+        """把 MCP 快照状态拼成一段额外提示词。
+
+        静态化（2026-11-03）：`ready` / `stale` 是正常可用状态，不再逐条写入
+        system——工具是否可用由运行时工具列表本身表达，把正常状态写进提示词只会
+        让 system 随快照刷新而变化，破坏 provider 前缀缓存。只有 `warming` /
+        `failed` / `unsupported` / `empty` 等**需要提醒模型不要假设可用**的状态
+        才输出；全部正常时返回空串，system 保持稳定。
+        """
         if not isinstance(mcp_tool_snapshots, list) or not mcp_tool_snapshots:
             return ""
 
         sections: list[str] = []
         for snapshot in mcp_tool_snapshots:
             if not isinstance(snapshot, dict):
+                continue
+
+            status = str(snapshot.get("status") or "").strip().lower() or "unknown"
+            if status in {"ready", "stale"}:
                 continue
 
             binding = snapshot.get("binding") if isinstance(snapshot.get("binding"), dict) else {}
@@ -219,7 +230,6 @@ class AppRuntimeService(BaseService):
                 or snapshot.get("binding_identity")
                 or "MCP"
             ).strip()
-            status = str(snapshot.get("status") or "").strip().lower() or "unknown"
             tool_count = int(snapshot.get("tool_count") or len(snapshot.get("tool_definitions") or []) or 0)
             last_error = str(snapshot.get("last_error") or "").strip()
             retryable = bool(snapshot.get("retryable", False))
@@ -228,7 +238,7 @@ class AppRuntimeService(BaseService):
                 bullet += f"，工具数 {tool_count}"
             if retryable:
                 bullet += "，可重试"
-            if last_error and status in {"failed", "stale"}:
+            if last_error and status in {"failed", "unsupported", "empty"}:
                 bullet += f"，最近错误：{last_error}"
             sections.append(bullet)
 
@@ -236,9 +246,10 @@ class AppRuntimeService(BaseService):
             return ""
 
         appendix = [
-            "## MCP 快照状态",
+            "## MCP 快照状态（仅异常项）",
             "",
-            "只有状态为 ready 或 stale 且对应工具已进入运行时列表时，才优先按完整工具名调用；warming、failed、unsupported、empty 状态下不要假设该 MCP 可直接可用。",
+            "以下 MCP 当前不可直接用；不要假设其工具存在，也不要仅凭常识编造实时结果。",
+            "状态为 ready 或 stale 且工具已进入运行时列表的 MCP 不在此列，可直接按完整工具名调用。",
             "",
             *sections,
         ]

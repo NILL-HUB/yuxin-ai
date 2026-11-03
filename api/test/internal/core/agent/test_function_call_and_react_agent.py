@@ -243,7 +243,14 @@ def test_function_call_agent_long_term_memory_recall_should_validate_history_sha
     result = agent._long_term_memory_recall_node(ok_state)
     assert isinstance(result["messages"][0], RemoveMessage)
     assert isinstance(result["messages"][1], SystemMessage)
-    assert result["messages"][-1].content == "q"
+    system_text = result["messages"][1].content
+    # 记忆与时间必须在用户消息里，system 保持稳定前缀（缓存命中前提）
+    assert "memory" not in system_text
+    assert "当前时间" not in system_text
+    user_text = result["messages"][-1].content
+    assert user_text.endswith("q")
+    assert "memory" in user_text
+    assert "当前时间" in user_text
     assert agent.agent_queue_manager.published[0][1].event == QueueEvent.LONG_TERM_MEMORY_RECALL
 
     bad_state = {
@@ -1748,7 +1755,12 @@ def test_react_agent_should_delegate_and_cover_message_and_tool_json_branches(mo
     )
     assert prompt_loader_result["messages"][0].content == "react final answer"
     assert prompt_loader_result["pending_skill_prompts"] == []
+    # 技能正文拼到用户消息，不插 SystemMessage（避免整段 history 位移）
     assert any(
+        isinstance(message, HumanMessage) and prompt_full in message.content
+        for message in captured_prompt_messages["messages"]
+    )
+    assert not any(
         isinstance(message, SystemMessage) and prompt_full in message.content
         for message in captured_prompt_messages["messages"]
     )
@@ -1985,7 +1997,9 @@ def test_long_term_memory_recall_clears_previous_turns_messages():
     assert messages[0].id == REMOVE_ALL_MESSAGES, "必须清空上一轮消息，而非只删当前 human"
     assert isinstance(messages[1], SystemMessage)
     assert isinstance(messages[-1], HumanMessage)
-    assert messages[-1].content == "本轮提问"
+    # 记忆/时间前缀在用户消息内；原始提问保持在末尾
+    assert messages[-1].content.endswith("本轮提问")
+    assert "当前时间" not in messages[1].content
 
 
 def test_bound_prompt_messages_keeps_system_and_recent_tail():
@@ -2199,3 +2213,33 @@ def test_non_safe_tool_prevents_parallel_branch():
     assert agent._is_parallel_safe_tool_call(
         {"name": "os_terminal", "args": {}}, policy, by_name, {}
     ) is False
+
+
+def test_inject_pending_skill_prompts_should_prepend_to_user_message():
+    """技能正文不再插 SystemMessage：避免整段 history 位移、破坏前缀缓存。"""
+    from unittest.mock import patch
+
+    from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+    messages = [
+        SystemMessage(content="system"),
+        HumanMessage(content="历史问题"),
+        AIMessage(content="历史回答"),
+        HumanMessage(content="本轮问题"),
+    ]
+    with patch.object(
+        SystemPromptLibraryService,
+        "get_prompt_or_default",
+        return_value="[技能包装]",
+    ):
+        result = FunctionCallAgent._inject_pending_skill_prompts(
+            messages,
+            [{"name": "演示技能", "source_key": "demo", "prompt": "技能全文"}],
+        )
+
+    assert len(result) == len(messages)
+    assert all(not isinstance(message, SystemMessage) for message in result[1:])
+    assert isinstance(result[-1], HumanMessage)
+    assert result[-1].content.endswith("本轮问题")
+    assert "技能全文" in result[-1].content
+    assert "历史问题" not in result[-1].content

@@ -194,16 +194,33 @@ class ReACTAgent(FunctionCallAgent):
                             latency=(time.perf_counter() - start_at),
                         ))
         # 12.计算LLM的输入+输出的token总数
-        encoding = tiktoken.get_encoding("cl100k_base")
-        input_token_count = len(encoding.encode(normalize_usage_text(state["messages"])))
-        output_token_count = len(encoding.encode(normalize_usage_text(gathered)))
+        # 优先读 provider 真实 usage（含缓存命中）；提取不到再退回 tiktoken 估算。
+        cached_token_count = 0
+        usage = None
+        try:
+            from internal.core.agent.usage_utils import extract_token_usage
+
+            usage = extract_token_usage(gathered)
+        except Exception:
+            logging.debug("ReACT 提取真实 usage 失败，退回 tiktoken 估算", exc_info=True)
+        if usage:
+            input_token_count = int(usage.get("prompt_tokens") or 0)
+            output_token_count = int(usage.get("completion_tokens") or 0)
+            cached_token_count = int(usage.get("cached_tokens") or 0)
+        else:
+            encoding = tiktoken.get_encoding("cl100k_base")
+            input_token_count = len(encoding.encode(normalize_usage_text(state["messages"])))
+            output_token_count = len(encoding.encode(normalize_usage_text(gathered)))
 
         # 13.获取输入/输出价格和单位
         input_price, output_price, unit = self.llm.get_pricing()
 
-        # 14.计算总token+总成本
+        # 14.计算总token+总成本（命中缓存的部分不计入未命中输入价；缓存价由计费引擎处理）
         total_token_count = input_token_count + output_token_count
-        total_price = (input_token_count * input_price + output_token_count * output_price) * unit
+        total_price = (
+            (input_token_count - cached_token_count) * input_price
+            + output_token_count * output_price
+        ) * unit
 
         # 15.如果类型为推理则解析json，并添加智能体消息
         if generation_type == "thought":
@@ -226,6 +243,7 @@ class ReACTAgent(FunctionCallAgent):
                     # 消息相关字段
                     message=messages_to_dict(state["messages"]),
                     message_token_count=input_token_count,
+                    cached_token_count=cached_token_count,
                     message_unit_price=input_price,
                     message_price_unit=unit,
                     # 答案相关字段
@@ -274,6 +292,7 @@ class ReACTAgent(FunctionCallAgent):
                 # 消息相关字段
                 message=messages_to_dict(state["messages"]),
                 message_token_count=input_token_count,  # 消息花费的token数
+                cached_token_count=cached_token_count,  # 命中缓存的token数
                 message_unit_price=input_price,  # 单价
                 message_price_unit=unit,  # 价格单位
                 # 答案相关字段

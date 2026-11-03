@@ -80,8 +80,9 @@ class TestToolAwarenessSection:
         assert AssistantAgentService._build_tool_awareness_section({}) == ""
         assert AssistantAgentService._build_tool_awareness_section(self._decision()) == ""
 
-    def test_renders_near_miss_and_full_catalog_with_guidance(self):
-        # 2026-10-19：披露从「域 + 4 个代表名」升级为「一行一个工具：名字 + 用途」
+    def test_renders_static_catalog_and_guidance(self):
+        # 2026-11-03：目录静态化——只渲染与 query 无关的全量清单 + 纪律，
+        # 「已挂载 / 近失」不再进 system（否则工具块每轮变化，前缀缓存无法复用）。
         section = AssistantAgentService._build_tool_awareness_section(
             self._decision(
                 selected_tools=[{"name": "web_search", "description": "联网搜索"}],
@@ -101,13 +102,31 @@ class TestToolAwarenessSection:
         assert "export_document：导出为 Word" in section
         assert "qwen_image_edit_2509：图像编辑" in section
         assert "#### 文档工具" in section, "按来源分组"
-        # 已挂载的要标出来，避免重复申请
-        assert "web_search（已挂载）" in section
+        # 目录与 query 无关：不标注已挂载标记、不渲染近失候选
+        assert "（已挂载）" not in section
+        assert "与本请求最相关" not in section
         assert "request_more_tools" in section
         # 兜底链四步必须都在（申请 → 再申请 → 终端 → 无法完成）
         assert "原生工具" in section
         assert "os_terminal" in section
         assert "无法完成" in section
+
+    def test_catalog_order_is_stable_regardless_of_query(self):
+        """同一工具集合下，目录文本必须逐字节一致（缓存前缀稳定）。"""
+        catalog = [
+            {"name": "zeta", "description": "Z", "domain": "域B"},
+            {"name": "alpha", "description": "A", "domain": "域A"},
+            {"name": "middle", "description": "M", "domain": "域B"},
+        ]
+        forward = AssistantAgentService._build_tool_awareness_section(
+            self._decision(tool_catalog=catalog)
+        )
+        backward = AssistantAgentService._build_tool_awareness_section(
+            self._decision(tool_catalog=list(reversed(catalog)))
+        )
+
+        assert forward == backward
+        assert forward.index("alpha") < forward.index("middle") < forward.index("zeta")
 
     def _budget(self, **overrides):
         base = {
@@ -115,7 +134,6 @@ class TestToolAwarenessSection:
             "tool_awareness_max_tools": 5,
             "tool_awareness_expand_factor": 3,
             "tool_awareness_hard_ceiling": 400,
-            "tool_awareness_near_miss": 0,
             "tool_awareness_desc_chars": 60,
         }
         base.update(overrides)
@@ -184,7 +202,6 @@ class TestToolAwarenessSection:
             staticmethod(lambda: {
                 "tool_awareness_enabled": False,
                 "tool_awareness_max_tools": 120,
-                "tool_awareness_near_miss": 10,
                 "tool_awareness_desc_chars": 60,
             }),
         )

@@ -111,7 +111,6 @@ export interface ModelRoutingConfig {
   tool_awareness_max_tools: number
   tool_awareness_expand_factor: number
   tool_awareness_hard_ceiling: number
-  tool_awareness_near_miss: number
   tool_awareness_desc_chars: number
 }
 

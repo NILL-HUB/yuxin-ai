@@ -14,7 +14,7 @@ from internal.core.agent.user_progress import (
     build_tool_progress_thought,
     resolve_task_uuid,
 )
-from internal.core.agent.usage_utils import _extract_cached, charge_for_feature
+from internal.core.agent.usage_utils import charge_for_feature, extract_token_usage, normalize_token_usage
 from internal.service.language_model_service import (
     LanguageModelService,
     RuntimeFallbackLanguageModelProxy,
@@ -71,12 +71,11 @@ class DirectAnswerExecutor:
     def _resolve_system_prompt(self) -> str:
         """从系统提示词库读取可管理的 direct_answer system prompt，未配置时回退 YAML 内置默认。
 
-        时间注入：三个分支（外部 override / 提示词库 / YAML 兜底）统一追加
-        ``current_time_context`` 区段——直答路径通常没有可调用工具，模型不知道
-        当前时间时会凭训练知识臆测日期（用户端幻觉，2026-10-12）。
+        只返回**每轮不变**的内容：时间与用户记忆由 `_build_turn_context` 拼到
+        用户消息里，让 system 成为稳定前缀（provider 前缀缓存命中的前提）。
         """
         if self.system_prompt_override:
-            return self._with_current_time(self.system_prompt_override)
+            return self.system_prompt_override
         try:
             prompt = SystemPromptLibraryService().get_prompt_or_default("direct_answer_system_prompt")
         except Exception:
@@ -85,24 +84,10 @@ class DirectAnswerExecutor:
             prompt = SystemPromptLibraryService().load_yaml_prompts().get(
                 "direct_answer_system_prompt", ""
             )
-        return self._with_current_time(prompt)
+        return prompt
 
-    @staticmethod
-    def _with_current_time(system_prompt: str) -> str:
-        """在系统提示词末尾追加时间注入区段（文案单一源：系统提示词库 current_time_context）。"""
-        from internal.core.agent.business_time import build_current_time_context
-
-        context = build_current_time_context()
-        if not context:
-            return system_prompt
-        return f"{system_prompt}\n\n{context}" if system_prompt else context
-
-    def _system_prompt_with_memory(self) -> str:
-        """在 system prompt 末尾拼接召回的长期记忆（无记忆时原样返回）。
-
-        记忆读回闭环：direct_answer 的两个入口（stream / execute）都必须注入，
-        与 single_agent/multi_agent 经 ``<用户长期记忆>`` 区段注入的约定保持一致。
-        """
+    def _system_prompt(self) -> str:
+        """system prompt：仅静态内容 + 按需澄清规范；记忆与时间在用户消息里。"""
         system_prompt = self._resolve_system_prompt()
         # 直答路径也挂载了 request_clarification 时才注入澄清规范；其它入口
         # （WebApp/OpenAPI 等）没有该工具，不能提示模型去调用不存在的工具。
@@ -115,11 +100,13 @@ class DirectAnswerExecutor:
             )
             if clarification:
                 system_prompt = f"{system_prompt}\n\n## 主动澄清\n{clarification.strip()}"
-        if self.user_memory_text:
-            system_prompt = (
-                f"{system_prompt}\n\n<用户长期记忆>\n{self.user_memory_text}\n</用户长期记忆>"
-            )
         return system_prompt
+
+    def _build_turn_context(self) -> str:
+        """本轮动态上下文（用户记忆 + 当前时间）：拼在用户消息里而非 system。"""
+        from internal.core.agent.turn_context import build_turn_context
+
+        return build_turn_context(user_memory=self.user_memory_text)
 
     def _build_user_content(self, query: str, llm):
         """构造 user 消息内容：带图且模型支持视觉时返回多模态分块，否则返回纯文本。
@@ -137,6 +124,15 @@ class DirectAnswerExecutor:
             except Exception:
                 logger.warning("图片消息构造失败，回退纯文本", exc_info=True)
         return query
+
+    def _build_user_message_content(self, query: str, llm):
+        """构造本轮用户消息：动态上下文（记忆/时间）在前，用户原始内容在后。"""
+        from internal.core.agent.turn_context import prepend_turn_context
+
+        return prepend_turn_context(
+            self._build_user_content(query, llm),
+            self._build_turn_context(),
+        )
 
     def _build_tool_schemas(self):
         """把 langchain BaseTool 列表转换为 OpenAI 工具 schema；失败项跳过。"""
@@ -579,11 +575,11 @@ class DirectAnswerExecutor:
 
             # system prompt 从系统提示词库读取（可管理），未配置时回退内置默认；
             # 并拼接召回的长期记忆，与 single_agent/multi_agent 路径一致
-            system_prompt = self._system_prompt_with_memory()
+            system_prompt = self._system_prompt()
             messages = (
                 [{"role": "system", "content": system_prompt}]
                 + (history or [])
-                + [{"role": "user", "content": self._build_user_content(query, reasoning_llm)}]
+                + [{"role": "user", "content": self._build_user_message_content(query, reasoning_llm)}]
             )
             tool_schemas = self._build_tool_schemas()
 
@@ -669,9 +665,9 @@ class DirectAnswerExecutor:
             if self._clarification_requested:
                 self.last_answer = self._clarification_question
                 if isinstance(final_usage, dict):
-                    self.last_token_usage = self._extract_token_usage_from_dict(final_usage)
+                    self.last_token_usage = normalize_token_usage(final_usage)
                 else:
-                    self.last_token_usage = self._extract_token_usage(final_usage)
+                    self.last_token_usage = extract_token_usage(final_usage)
                 return
 
             # 流结束后填充实例属性，供外层计费和持久化
@@ -679,10 +675,10 @@ class DirectAnswerExecutor:
                 self.last_answer = "".join(answer_parts)
                 if isinstance(final_usage, dict):
                     # 原生路径：usage 记录在最后一个 chunk 的 usage 字段
-                    self.last_token_usage = self._extract_token_usage_from_dict(final_usage)
+                    self.last_token_usage = normalize_token_usage(final_usage)
                 else:
                     # langchain 回退路径：chunk 对象中提取 token_usage
-                    self.last_token_usage = self._extract_token_usage(final_usage)
+                    self.last_token_usage = extract_token_usage(final_usage)
             else:
                 self.last_answer = "".join(answer_parts)
                 self.last_token_usage = None
@@ -762,8 +758,8 @@ class DirectAnswerExecutor:
             llm = self._resolve_llm()
 
             messages = (
-                [SystemMessage(content=self._system_prompt_with_memory())]
-                + [HumanMessage(content=self._build_user_content(query, llm))]
+                [SystemMessage(content=self._system_prompt())]
+                + [HumanMessage(content=self._build_user_message_content(query, llm))]
             )
             # 使用流式调用，收集完整 answer 和 token 用量
             answer_parts = []
@@ -779,7 +775,7 @@ class DirectAnswerExecutor:
             answer = "".join(answer_parts) if answer_parts else (
                 final_chunk.content if final_chunk and hasattr(final_chunk, "content") else ""
             )
-            token_usage = self._extract_token_usage(final_chunk) if final_chunk else None
+            token_usage = extract_token_usage(final_chunk) if final_chunk else None
 
             # 公共 AI 功能计费（非消息上下文）
             if token_usage and self.account_id is not None:
@@ -852,46 +848,3 @@ class DirectAnswerExecutor:
         except Exception:
             logger.debug("启用 reasoning 模式失败，回退到普通模式", exc_info=True)
             return llm
-
-    @staticmethod
-    def _extract_token_usage_from_dict(usage):
-        """从原生 SDK 流式最终 chunk 的 usage 字段提取 token 用量。"""
-        if not usage:
-            return None
-        if isinstance(usage, dict):
-            return {
-                "prompt_tokens": usage.get("prompt_tokens", usage.get("input_tokens", 0)),
-                "completion_tokens": usage.get("completion_tokens", usage.get("output_tokens", 0)),
-                "total_tokens": usage.get("total_tokens", 0),
-                "cached_tokens": max(int((usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)), 0),
-            }
-        return {
-            "prompt_tokens": getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0,
-            "completion_tokens": getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0,
-            "total_tokens": getattr(usage, "total_tokens", 0) or 0,
-            "cached_tokens": _extract_cached(usage),
-        }
-
-    @staticmethod
-    def _extract_token_usage(response):
-        metadata = getattr(response, "response_metadata", None) or {}
-        usage = metadata.get("token_usage") or metadata.get("usage") or {}
-        if not usage:
-            # 原生 OpenAI SDK 的 Usage 对象（include_usage 顶层 usage）：
-            # response_metadata 不存在，直接读对象属性
-            prompt = getattr(response, "prompt_tokens", None) or getattr(response, "input_tokens", None)
-            completion = getattr(response, "completion_tokens", None) or getattr(response, "output_tokens", None)
-            if prompt is not None or completion is not None:
-                return {
-                    "prompt_tokens": int(prompt or 0),
-                    "completion_tokens": int(completion or 0),
-                    "total_tokens": int(getattr(response, "total_tokens", 0) or 0),
-                    "cached_tokens": _extract_cached(response),
-                }
-            return None
-        return {
-            "prompt_tokens": usage.get("prompt_tokens", usage.get("input_tokens", 0)),
-            "completion_tokens": usage.get("completion_tokens", usage.get("output_tokens", 0)),
-            "total_tokens": usage.get("total_tokens", 0),
-            "cached_tokens": _extract_cached(usage),
-        }

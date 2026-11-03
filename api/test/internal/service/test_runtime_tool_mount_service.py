@@ -37,18 +37,55 @@ def test_mount_service_should_merge_dynamic_and_prebound_tools_with_dynamic_prio
         max_tool_count=5,
     )
 
+    # 输出顺序按 runtime_name 稳定排序（缓存友好）；同名时 dynamic 覆盖 prebound
     assert [tool.runtime_name for tool in result["mounted_tools"]] == [
-        "search_docs",
         "read_file",
+        "search_docs",
     ]
-    assert result["mounted_tools"][0].tool_id == "dynamic-1"
+    by_name = {tool.runtime_name: tool for tool in result["mounted_tools"]}
+    assert by_name["search_docs"].tool_id == "dynamic-1"
+    assert by_name["read_file"].tool_id == "prebound-2"
     assert result["audit_context"] == {
         "account_id": "account-1",
         "agent_id": "agent-1",
         "request_id": "request-1",
         "mounted_tool_count": 2,
-        "mounted_runtime_names": ["search_docs", "read_file"],
+        "mounted_runtime_names": ["read_file", "search_docs"],
     }
+
+
+def test_mount_service_should_be_stable_regardless_of_input_order():
+    tools = [
+        _descriptor("tool-1", "zeta"),
+        _descriptor("tool-2", "alpha"),
+        _descriptor("tool-3", "middle"),
+    ]
+
+    forward = RuntimeToolMountService().mount_tools(
+        selected_tools=tools,
+        prebound_tools=[],
+        account_id="account-1",
+        agent_id="agent-1",
+        request_id="request-1",
+        max_tool_count=3,
+    )
+    backward = RuntimeToolMountService().mount_tools(
+        selected_tools=list(reversed(tools)),
+        prebound_tools=[],
+        account_id="account-1",
+        agent_id="agent-1",
+        request_id="request-1",
+        max_tool_count=3,
+    )
+
+    assert [tool.runtime_name for tool in forward["mounted_tools"]] == [
+        "alpha",
+        "middle",
+        "zeta",
+    ]
+    assert [tool.runtime_name for tool in forward["mounted_tools"]] == [
+        tool.runtime_name for tool in backward["mounted_tools"]
+    ]
 
 
 def test_mount_service_should_limit_tool_count_and_record_hidden_tools():

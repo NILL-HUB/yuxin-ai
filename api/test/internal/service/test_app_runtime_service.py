@@ -345,3 +345,36 @@ class TestAgentBindingDepthGuard:
         )
 
         assert "调用循环" in result
+
+
+def test_mcp_snapshot_prompt_should_be_empty_when_all_mcps_ready():
+    """正常可用状态不写入 system：快照刷新不应让前缀每轮变化。"""
+    assert (
+        AppRuntimeService.build_mcp_snapshot_prompt_appendix(
+            [
+                {"status": "ready", "tool_count": 3, "binding": {"name": "github"}},
+                {"status": "stale", "tool_count": 1, "binding": {"name": "slack"}},
+            ]
+        )
+        == ""
+    )
+
+
+def test_mcp_snapshot_prompt_should_include_only_abnormal_snapshots():
+    prompt = AppRuntimeService.build_mcp_snapshot_prompt_appendix(
+        [
+            {"status": "ready", "tool_count": 3, "binding": {"name": "github"}},
+            {
+                "status": "failed",
+                "tool_count": 0,
+                "retryable": True,
+                "last_error": "connection reset",
+                "binding": {"name": "slack"},
+            },
+        ]
+    )
+
+    assert "github" not in prompt
+    assert "slack" in prompt
+    assert "failed" in prompt
+    assert "仅异常项" in prompt

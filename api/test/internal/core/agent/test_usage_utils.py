@@ -149,6 +149,56 @@ def test_extract_token_usage_from_stream_should_include_cached_tokens():
     assert result["cached_tokens"] == 800
 
 
+def test_extract_token_usage_from_stream_should_read_langchain_cache_read():
+    """LangChain 标准流式形状：input_token_details.cache_read（OpenAI/Anthropic 共用）。"""
+    chunk = _ChunkWithUsage(
+        {
+            "input_tokens": 1000,
+            "output_tokens": 50,
+            "total_tokens": 1050,
+            "input_token_details": {"cache_read": 768, "cache_creation": 128},
+        }
+    )
+    result = extract_token_usage_from_stream([chunk])
+    assert result is not None
+    assert result["cached_tokens"] == 768
+
+
+def test_extract_token_usage_should_read_anthropic_cache_read_tokens():
+    """Anthropic 原生 usage 对象：cache_read_input_tokens。"""
+    response = SimpleNamespace(
+        response_metadata={
+            "usage": SimpleNamespace(
+                input_tokens=1200,
+                output_tokens=80,
+                cache_read_input_tokens=1024,
+            )
+        }
+    )
+    result = extract_token_usage(response)
+    assert result is not None
+    assert result["prompt_tokens"] == 1200
+    assert result["completion_tokens"] == 80
+    assert result["cached_tokens"] == 1024
+
+
+def test_extract_token_usage_should_prefer_non_zero_cache_candidate():
+    """同一份 usage 里多个缓存字段并存时，取非零值而非第一个字段。"""
+    chunk = _ChunkWithUsage(
+        {
+            "input_tokens": 1000,
+            "output_tokens": 50,
+            "total_tokens": 1050,
+            "prompt_tokens_details": {"cached_tokens": 0},
+            "input_token_details": {"cache_read": 800},
+        }
+    )
+    result = extract_token_usage_from_stream([chunk])
+    assert result is not None
+    assert result["cached_tokens"] == 800
+
+
+
 def test_extract_token_usage_should_read_prompt_cache_hit_tokens():
     """DeepSeek/硅基流动返回 prompt_cache_hit_tokens 时同样识别。"""
     response = SimpleNamespace(

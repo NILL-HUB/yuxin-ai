@@ -32,6 +32,11 @@ class RuntimeToolMountService:
             }
             for tool in merged_tools[max_tool_count:]
         ]
+        # 输出按 runtime_name 稳定排序：工具集合不变时，`tools` 参数的序列化结果
+        # 逐字节一致，provider 的前缀缓存才能复用工具块（顺序随 query 变化会整段失效）。
+        # 截断仍按「selected → prebound」的原有优先级，不改变可见工具集合。
+        mounted_tools = sorted(mounted_tools, key=lambda tool: tool.runtime_name)
+        hidden_tools = sorted(hidden_tools, key=lambda tool: tool["runtime_name"])
         return {
             "mounted_tools": mounted_tools,
             "hidden_tools": hidden_tools,

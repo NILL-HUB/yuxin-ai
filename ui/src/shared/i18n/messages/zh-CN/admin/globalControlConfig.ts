@@ -157,7 +157,6 @@ export default {
     toolAwarenessMaxTools: '工具清单初始行数（软预算）',
     toolAwarenessExpandFactor: '超出时自动扩展倍数',
     toolAwarenessHardCeiling: '安全上限（仅防撑爆上下文）',
-    toolAwarenessNearMiss: '近失候选最大条数',
     toolAwarenessDescChars: '每个工具用途的字数上限',
     modelRoutingHint:
       '主模型优先取「公共 AI 配置」里绑定的模型；未绑定时才按这里的兜底档位选。工具清单是**软预算**：超出初始行数会自动扩展到「初始 × 倍数」，只有超过安全上限才按整域摘要降级（不会把一个域切一半），因此初始值偏小也不会丢工具。建议初始 80–150 行、倍数 3、上限 400。',

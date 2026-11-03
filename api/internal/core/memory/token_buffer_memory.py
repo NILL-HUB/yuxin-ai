@@ -41,13 +41,23 @@ class TokenBufferMemory:
 
         return estimate_messages_tokens(messages)
 
-    def extract_recent(self, conversation_id) -> list[AnyMessage]:
-        messages = self.db.session.query(Message).filter(
+    def extract_recent(self, conversation_id, limit: int | None = RECENT_MESSAGE_LIMIT) -> list[AnyMessage]:
+        """取最近消息。
+
+        `limit=None` 表示不限制条数（append-only）：只靠分段摘要切分，不再用固定
+        条数滑动窗口；上下文预算由 ``ContextOrchestrator._trim_recent_messages``
+        统一裁剪。固定条数窗口会让长会话每轮从头部丢消息，前缀持续错位，provider
+        的前缀缓存无法跨轮命中。
+        """
+        query = self.db.session.query(Message).filter(
             Message.conversation_id == conversation_id,
             Message.answer != "",
             Message.is_deleted == False,
             Message.status.in_([MessageStatus.NORMAL, MessageStatus.STOP, MessageStatus.TIMEOUT]),
-        ).order_by(desc("created_at")).limit(self.RECENT_MESSAGE_LIMIT).all()
+        )
+        if limit is not None and int(limit) > 0:
+            query = query.limit(int(limit))
+        messages = query.order_by(desc("created_at")).all()
         messages = list(reversed(messages))
 
         # 历史图片预算按「由新到旧」分配：越近的图越可能被用户指代（"刚才那张"）。
@@ -72,10 +82,13 @@ class TokenBufferMemory:
         self,
         conversation_id,
         after_message_id=None,
-        limit: int | None = None,
+        limit: int | None = RECENT_MESSAGE_LIMIT,
     ) -> list[AnyMessage]:
-        """取某个分段边界之后的消息（用于分段摘要后的近期原文）。"""
-        limit = max(1, int(limit or self.RECENT_MESSAGE_LIMIT))
+        """取某个分段边界之后的消息（用于分段摘要后的近期原文）。
+
+        `limit=None` 表示取边界之后的全部消息（append-only），预算统一由
+        ``ContextOrchestrator`` 裁剪，避免固定条数窗口导致前缀逐轮后移。
+        """
         query = self.db.session.query(Message).filter(
             Message.conversation_id == conversation_id,
             Message.answer != "",
@@ -90,7 +103,9 @@ class TokenBufferMemory:
             )
             if boundary is not None:
                 query = query.filter(Message.created_at > boundary[0])
-        messages = query.order_by(Message.created_at.asc()).limit(limit).all()
+        if limit is not None and int(limit) > 0:
+            query = query.limit(int(limit))
+        messages = query.order_by(Message.created_at.asc()).all()
         image_budgets = self._allocate_history_image_budgets(messages)
         prompt_messages: list[AnyMessage] = []
         for index, message in enumerate(messages):

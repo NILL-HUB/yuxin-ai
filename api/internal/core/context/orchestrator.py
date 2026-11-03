@@ -85,10 +85,16 @@ class ContextOrchestrator:
         boundary_message_id = (
             getattr(latest_segment, "end_message_id", None) if latest_segment else None
         )
+        # append-only（2026-11-03）：有分段边界时取边界之后的全部消息，无边界时取
+        # 会话全部消息；不再用固定条数滑动窗口。固定窗口每轮从头部丢消息，会让
+        # system 之后的整段历史前缀逐轮错位，provider 前缀缓存永远无法跨轮命中。
+        # 上下文预算仍由 `_trim_recent_messages` 统一裁剪（预算保护，不是常规裁剪）。
         if boundary_message_id:
-            recent = memory.extract_recent_after(conversation_id, boundary_message_id)
+            recent = memory.extract_recent_after(
+                conversation_id, boundary_message_id, limit=None
+            )
         else:
-            recent = memory.extract_recent(conversation_id)
+            recent = memory.extract_recent(conversation_id, limit=None)
         recent = memory._trim_recent_messages(recent, budget.recent)
         summary = (
             segment_service.context_text(

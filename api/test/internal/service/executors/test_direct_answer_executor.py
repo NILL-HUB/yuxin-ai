@@ -3,13 +3,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from internal.core.agent.entities.queue_entity import QueueEvent
+from internal.core.agent.usage_utils import extract_token_usage, normalize_token_usage
 from internal.service.executors.direct_answer_executor import DirectAnswerExecutor
 from internal.service.system_prompt_library_service import SystemPromptLibraryService
 
 SYSTEM_PROMPT = "system-prompt"
 TIME_CONTEXT = "## 当前时间（重要）\n- 当前时间：2026-10-12 20:00:00 CST（周一）"
-# 直答路径统一追加时间上下文（文案单一源：系统提示词库 current_time_context）
-EXPECTED_SYSTEM = f"{SYSTEM_PROMPT}\n\n{TIME_CONTEXT}"
+# 直答路径的时间/记忆已移到用户消息（system 保持稳定前缀），system 只含静态提示词
+EXPECTED_SYSTEM = SYSTEM_PROMPT
 
 
 def _patch_prompts():
@@ -159,7 +160,10 @@ class TestDirectAnswerExecutor:
         llm.client.create.assert_called_once()
         invoked_messages = llm.client.create.call_args.kwargs["messages"]
         assert invoked_messages[0] == {"role": "system", "content": EXPECTED_SYSTEM}
-        assert invoked_messages[-1] == {"role": "user", "content": "你好"}
+        # 时间/记忆在用户消息里，原始提问保持末尾
+        assert invoked_messages[-1]["role"] == "user"
+        assert invoked_messages[-1]["content"].endswith("你好")
+        assert TIME_CONTEXT in invoked_messages[-1]["content"]
 
     def test_stream_success_includes_history_messages(self):
         llm = MagicMock()
@@ -178,10 +182,11 @@ class TestDirectAnswerExecutor:
         assert invoked_messages[0] == {"role": "system", "content": EXPECTED_SYSTEM}
         assert invoked_messages[1] is history[0]
         assert invoked_messages[2] is history[1]
-        assert invoked_messages[3] == {"role": "user", "content": "继续"}
+        assert invoked_messages[3]["role"] == "user"
+        assert invoked_messages[3]["content"].endswith("继续")
 
-    def test_stream_should_inject_user_memory_into_system_prompt(self):
-        """direct_answer 流式路径必须把召回的长期记忆拼进 system prompt（记忆读回闭环）"""
+    def test_stream_should_inject_user_memory_into_user_message(self):
+        """direct_answer 流式路径必须把召回的长期记忆注入用户消息（记忆读回闭环）"""
         llm = MagicMock()
         llm.client.create.return_value = [_FakeChunk(content="好的")]
         executor = DirectAnswerExecutor(llm=llm, user_memory_text="用户偏好简洁回答")
@@ -190,9 +195,11 @@ class TestDirectAnswerExecutor:
             list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         invoked_system = llm.client.create.call_args.kwargs["messages"][0]["content"]
-        assert invoked_system.startswith(SYSTEM_PROMPT)
-        assert "<用户长期记忆>" in invoked_system
-        assert "用户偏好简洁回答" in invoked_system
+        invoked_user = llm.client.create.call_args.kwargs["messages"][-1]["content"]
+        assert "<用户长期记忆>" not in invoked_system
+        assert "<用户长期记忆>" in invoked_user
+        assert "用户偏好简洁回答" in invoked_user
+        assert invoked_user.endswith("你好")
 
     def test_stream_should_omit_memory_block_without_user_memory(self):
         """无召回记忆时不得注入空的 <用户长期记忆> 区段"""
@@ -204,9 +211,11 @@ class TestDirectAnswerExecutor:
             list(executor.stream(query="你好", conversation_id="conv-1", message_id="msg-1"))
 
         invoked_system = llm.client.create.call_args.kwargs["messages"][0]["content"]
+        invoked_user = llm.client.create.call_args.kwargs["messages"][-1]["content"]
         assert invoked_system == EXPECTED_SYSTEM
+        assert "<用户长期记忆>" not in invoked_user
 
-    def test_execute_should_inject_user_memory_into_system_prompt(self):
+    def test_execute_should_inject_user_memory_into_user_message(self):
         """direct_answer 的 coordinator execute 路径同样必须注入长期记忆"""
         llm = MagicMock()
         llm.stream.return_value = [_FakeChunk(content="好的")]
@@ -216,10 +225,10 @@ class TestDirectAnswerExecutor:
         with _patch_prompts():
             executor.execute(item)
 
-        invoked_system = llm.stream.call_args.args[0][0].content
-        assert invoked_system.startswith(SYSTEM_PROMPT)
-        assert "<用户长期记忆>" in invoked_system
-        assert "用户偏好简洁回答" in invoked_system
+        invoked_messages = llm.stream.call_args.args[0]
+        assert "<用户长期记忆>" not in invoked_messages[0].content
+        assert "<用户长期记忆>" in invoked_messages[-1].content
+        assert "用户偏好简洁回答" in invoked_messages[-1].content
 
     def test_stream_error_yields_error_event(self):
         llm = MagicMock()
@@ -279,7 +288,7 @@ class TestDirectAnswerExecutor:
             total_tokens=15,
             response_metadata={},
         )
-        result = DirectAnswerExecutor._extract_token_usage(response)
+        result = extract_token_usage(response)
         assert result == {
             "prompt_tokens": 10,
             "completion_tokens": 5,
@@ -289,7 +298,7 @@ class TestDirectAnswerExecutor:
 
     def test_extract_token_usage_returns_none_without_any_usage(self):
         response = SimpleNamespace(response_metadata={})
-        assert DirectAnswerExecutor._extract_token_usage(response) is None
+        assert extract_token_usage(response) is None
 
     def test_stream_should_take_usage_from_final_choice_when_no_top_usage(self):
         llm = MagicMock()
@@ -310,7 +319,7 @@ class TestDirectAnswerExecutor:
             "total_tokens": 150,
             "prompt_tokens_details": {"cached_tokens": 40},
         }
-        result = DirectAnswerExecutor._extract_token_usage(
+        result = extract_token_usage(
             SimpleNamespace(response_metadata={"token_usage": usage})
         )
         assert result["cached_tokens"] == 40
@@ -326,7 +335,7 @@ class TestDirectAnswerExecutor:
             prompt_tokens_details=SimpleNamespace(cached_tokens=40),
             response_metadata={},
         )
-        result = DirectAnswerExecutor._extract_token_usage(response)
+        result = extract_token_usage(response)
         assert result["cached_tokens"] == 40
         assert result["prompt_tokens"] == 100
         assert result["completion_tokens"] == 50
@@ -339,5 +348,5 @@ class TestDirectAnswerExecutor:
             "total_tokens": 150,
             "prompt_tokens_details": {"cached_tokens": 40},
         }
-        result = DirectAnswerExecutor._extract_token_usage_from_dict(usage)
+        result = normalize_token_usage(usage)
         assert result["cached_tokens"] == 40

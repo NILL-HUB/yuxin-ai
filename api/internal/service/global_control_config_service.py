@@ -105,7 +105,6 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "tool_awareness_max_tools": 120,
         "tool_awareness_expand_factor": 3,
         "tool_awareness_hard_ceiling": 400,
-        "tool_awareness_near_miss": 10,
         "tool_awareness_desc_chars": 60,
     },
     # 回收站容量管理：账号级上限 + 最旧优先自动彻底销毁。
@@ -203,7 +202,6 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "tool_awareness_max_tools": int,
         "tool_awareness_expand_factor": int,
         "tool_awareness_hard_ceiling": int,
-        "tool_awareness_near_miss": int,
         "tool_awareness_desc_chars": int,
     },
     "recycle_bin": {

@@ -225,20 +225,81 @@ def track_language_model_usage(model: Any):
         tracker.restore()
 
 
+def _get_usage_field(container: Any, key: str, default: Any = None) -> Any:
+    """从 dict / 对象中读取字段，兼容 provider 的两种返回形状。"""
+    if container is None:
+        return default
+    if isinstance(container, dict):
+        return container.get(key, default)
+    return getattr(container, key, default)
+
+
 def _extract_cached(usage) -> int:
     """从 usage（对象或 dict）中提取缓存命中 token 数，缺失返回 0。
 
-    解析顺序：prompt_tokens_details.cached_tokens → prompt_cache_hit_tokens。
+    单一权威入口：所有 provider 的缓存字段都在这里归一，调用方禁止再写一套。
+
+    解析顺序（取第一个非零候选，而不是第一个存在的字段——部分 provider 会同时
+    给出多个形状，其中某个形状可能是缺省 0，按「存在」取值会读到假零值）：
+    1. LangChain 标准：`input_token_details.cache_read`（OpenAI/Anthropic 流式共用）
+    2. OpenAI 兼容：`prompt_tokens_details.cached_tokens`
+    3. DeepSeek：`prompt_cache_hit_tokens`
+    4. Anthropic 原生：`cache_read_input_tokens`
     """
-    try:
-        details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else getattr(usage, "prompt_tokens_details", None)
-        details = details or {}
-        cached = details.get("cached_tokens") if isinstance(details, dict) else getattr(details, "cached_tokens", None)
-        if cached is None:
-            cached = usage.get("prompt_cache_hit_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_cache_hit_tokens", None)
-        return max(int(cached or 0), 0)
-    except Exception:
-        return 0
+    candidates = (
+        _get_usage_field(_get_usage_field(usage, "input_token_details"), "cache_read"),
+        _get_usage_field(_get_usage_field(usage, "prompt_tokens_details"), "cached_tokens"),
+        _get_usage_field(usage, "prompt_cache_hit_tokens"),
+        _get_usage_field(usage, "cache_read_input_tokens"),
+    )
+    for candidate in candidates:
+        value = _to_non_negative_int(candidate)
+        if value:
+            return value
+    return 0
+
+
+def _build_usage_result(usage) -> dict | None:
+    """把任意 provider 的 usage 形状归一为统一结果；无法识别返回 None。"""
+    if not usage:
+        return None
+
+    _missing = object()
+    prompt_raw = _get_usage_field(
+        usage, "prompt_tokens", _get_usage_field(usage, "input_tokens", _missing)
+    )
+    completion_raw = _get_usage_field(
+        usage, "completion_tokens", _get_usage_field(usage, "output_tokens", _missing)
+    )
+    total_raw = _get_usage_field(usage, "total_tokens", _missing)
+    if prompt_raw is _missing and completion_raw is _missing and total_raw is _missing:
+        # 非 usage 对象（例如普通 AIMessage 本身）不应被当成「全 0 用量」。
+        return None
+
+    prompt_tokens = _to_non_negative_int(prompt_raw)
+    completion_tokens = _to_non_negative_int(completion_raw)
+    total_tokens = _to_non_negative_int(total_raw)
+    if not total_tokens:
+        # Anthropic 只给 input/output，不给 total；不补全会让报表分母失真。
+        total_tokens = prompt_tokens + completion_tokens
+
+    result = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "cached_tokens": _extract_cached(usage),
+    }
+    _log_call_usage(result)
+    return result
+
+
+def normalize_token_usage(usage) -> dict | None:
+    """公开入口：把任意 provider 的 usage（dict 或对象）归一为统一结构。
+
+    供「拿到的是 usage 本身」（原生 SDK 的 final chunk、Usage 对象）的调用方复用，
+    避免各处再写一套字段解析。
+    """
+    return _build_usage_result(usage)
 
 
 def extract_token_usage(response) -> dict | None:
@@ -246,39 +307,33 @@ def extract_token_usage(response) -> dict | None:
 
     支持多种格式：
     - response.response_metadata.token_usage（OpenAI 兼容）
+    - response.response_metadata.usage（Anthropic 原生）
     - response.usage_metadata（LangChain v0.2+）
-    - response.response_metadata.usage
+    - response 本身就是 Usage 对象（原生 SDK）
 
     Returns:
         {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int, "cached_tokens": int}
         或 None（无法提取时）
     """
-    # 1. 尝试 response_metadata.token_usage（OpenAI 兼容格式）
-    metadata = getattr(response, "response_metadata", None) or {}
-    usage = metadata.get("token_usage") or metadata.get("usage") or {}
-    if usage:
-        result = {
-            "prompt_tokens": usage.get("prompt_tokens", usage.get("input_tokens", 0)),
-            "completion_tokens": usage.get("completion_tokens", usage.get("output_tokens", 0)),
-            "total_tokens": usage.get("total_tokens", 0),
-            "cached_tokens": _extract_cached(usage),
-        }
-        _log_call_usage(result)
+    # 1. 尝试 response_metadata 下的 token_usage / usage
+    metadata = _get_usage_field(response, "response_metadata") or {}
+    usage = (
+        _get_usage_field(metadata, "token_usage")
+        or _get_usage_field(metadata, "usage")
+        or {}
+    )
+    result = _build_usage_result(usage)
+    if result is not None:
         return result
 
     # 2. 尝试 usage_metadata（LangChain v0.2+ AIMessage）
-    usage_meta = getattr(response, "usage_metadata", None) or {}
-    if usage_meta:
-        result = {
-            "prompt_tokens": usage_meta.get("input_tokens", 0),
-            "completion_tokens": usage_meta.get("output_tokens", 0),
-            "total_tokens": usage_meta.get("total_tokens", 0),
-            "cached_tokens": _extract_cached(usage_meta),
-        }
-        _log_call_usage(result)
+    usage_meta = _get_usage_field(response, "usage_metadata") or {}
+    result = _build_usage_result(usage_meta)
+    if result is not None:
         return result
 
-    return None
+    # 3. 原生 SDK：response 本身带 prompt_tokens / input_tokens
+    return _build_usage_result(response)
 
 
 def extract_token_usage_from_stream(chunks: list) -> dict | None:
@@ -298,32 +353,21 @@ def extract_token_usage_from_stream(chunks: list) -> dict | None:
     # 检查最后一个 chunk
     last_chunk = chunks[-1]
 
-    # 1. 检查 usage_metadata
-    usage_meta = getattr(last_chunk, "usage_metadata", None) or {}
-    if usage_meta:
-        result = {
-            "prompt_tokens": usage_meta.get("input_tokens", 0),
-            "completion_tokens": usage_meta.get("output_tokens", 0),
-            "total_tokens": usage_meta.get("total_tokens", 0),
-            "cached_tokens": _extract_cached(usage_meta),
-        }
-        _log_call_usage(result)
+    # 1. 检查 usage_metadata（LangChain 标准形状，缓存命中在 input_token_details）
+    usage_meta = _get_usage_field(last_chunk, "usage_metadata") or {}
+    result = _build_usage_result(usage_meta)
+    if result is not None:
         return result
 
     # 2. 检查 response_metadata.token_usage
-    metadata = getattr(last_chunk, "response_metadata", None) or {}
-    usage = metadata.get("token_usage") or metadata.get("usage") or {}
-    if usage:
-        result = {
-            "prompt_tokens": usage.get("prompt_tokens", usage.get("input_tokens", 0)),
-            "completion_tokens": usage.get("completion_tokens", usage.get("output_tokens", 0)),
-            "total_tokens": usage.get("total_tokens", 0),
-            "cached_tokens": _extract_cached(usage),
-        }
-        _log_call_usage(result)
-        return result
+    metadata = _get_usage_field(last_chunk, "response_metadata") or {}
+    usage = (
+        _get_usage_field(metadata, "token_usage")
+        or _get_usage_field(metadata, "usage")
+        or {}
+    )
+    return _build_usage_result(usage)
 
-    return None
 
 
 def charge_for_feature(credit_service, account_id, feature_key: str, token_count: int) -> bool:
