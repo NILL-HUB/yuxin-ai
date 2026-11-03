@@ -689,6 +689,12 @@ class ScheduleTaskService(BaseService):
             # 执行完成后由 ScheduleExecutionService 归档到回收站。
             return self.update(task, next_run_at=None)
         next_run_at = self.compute_task_next_run(
-            task.trigger_type, task.cron_expression, task.interval_config or {}, task.last_run_at or _utcnow_naive()
+            task.trigger_type,
+            task.cron_expression,
+            task.interval_config or {},
+            # 用「当前扫描时刻」而不是 last_run_at：最后一次运行可能在 06:18:05
+            # 结束，从它算每分钟任务只得到 06:19 之前的“过去时间”，导致
+            # next_run_at 永远滞后、UI 显示已过期（2026-11-03 实测）。
+            _utcnow_naive(),
         )
         return self.update(task, next_run_at=next_run_at)
