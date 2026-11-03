@@ -96,7 +96,7 @@ class ListGoalsTool(BaseTool):
                 if not goals:
                     return "暂无长期目标"
                 lines = [
-                    f"- {goal.title}（{goal.status}，最后进展 "
+                    f"- {goal.title}（ID: {goal.id}，{goal.status}，最后进展 "
                     f"{(goal.last_progress_at or goal.created_at).strftime('%Y-%m-%d')}）"
                     for goal in goals
                 ]
@@ -119,7 +119,7 @@ class UpdateGoalProgressTool(BaseTool):
 
     name: str = "update_goal_progress"
     display_label: str = "记录目标进展"
-    description: str = "记录长期目标的最新进展（会刷新「最后进展时间」，避免被判定停滞）。"
+    description: str = "记录长期目标的最新进展（会刷新「最后进展时间」，避免被判定停滞）。goal_id 必须取自 list_goals 返回的目标 ID。"
     args_schema: type[BaseModel] = UpdateGoalProgressInput
     account_id: str = ""
 
