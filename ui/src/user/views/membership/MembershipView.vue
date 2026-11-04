@@ -97,6 +97,8 @@ const orderStatusClass = (s: string) => {
 }
 const transactionTypeLabel = (type: string) => {
   if (type.includes('redeem')) return '兑换'
+  if (type.includes('adjust') || type.includes('reconcile')) return '调整'
+  if (type.includes('refund')) return '退款'
   if (type.includes('order') || type.includes('grant')) return '获得'
   if (type.includes('consume')) return '消费'
   return type
@@ -147,6 +149,11 @@ const planInfo = computed(() => ({
   name: summary.value?.membership?.plan?.name || '暂无会员',
   expire: formatDate(summary.value?.membership?.expires_at ?? null),
 }))
+// 没有有效套餐且没有任何续费记录时，不展示「自动续费」区块：
+// 否则非会员会看到「开启续费 / 暂未开启自动续费，到期前需手动续费」这种自相矛盾的提示。
+const showRenewalSection = computed(
+  () => Boolean(summary.value?.membership?.plan) || renewals.value.length > 0,
+)
 
 const creditAccount = computed(() => ({
   granted: `+${formatNum(summary.value?.credit_account?.total_granted)}`,
@@ -826,7 +833,7 @@ onMounted(loadAll)
           </div>
 
           <!-- 自动续费（并入套餐卡一体） -->
-          <div class="renew-box">
+          <div v-if="showRenewalSection" class="renew-box">
             <div class="renew-box-head">
               <span class="renew-box-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>自动续费</span>
               <button v-if="renewals.length === 0" type="button" class="btn-ghost" @click="renewOpen = !renewOpen">

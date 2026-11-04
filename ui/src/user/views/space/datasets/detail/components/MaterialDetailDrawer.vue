@@ -32,6 +32,13 @@ const l2Loading = ref(false)
 const deleteLoading = ref(false)
 const editorVisible = ref(false)
 const canReassemble = computed(() => document.value.media_type === 'video')
+// 解析状态必须显示语义化中文，不能把 completed/pending 等后端枚举直接丢给用户
+const statusLabel = computed(() => {
+  const raw = String(document.value?.status || 'pending')
+  const key = `space.datasets.documents.statuses.${raw}`
+  const label = t(key)
+  return label === key ? raw : label
+})
 
 watch(
   () => [props.visible, props.documentId] as const,
@@ -99,7 +106,7 @@ const formatTime = (sec?: number) => {
       <div v-loading="docLoading" class="space-y-2 rounded-xl border border-border-c bg-surface-2 p-4">
         <p class="text-sm text-text-2">
           {{ t('space.datasets.detail.material.status') }}:
-          <a-tag>{{ document.status || 'waiting' }}</a-tag>
+          <a-tag>{{ statusLabel }}</a-tag>
         </p>
         <p class="text-sm text-text-2">
           {{ t('space.datasets.detail.material.segmentCount') }}: {{ document.segment_count ?? 0 }}
