@@ -8,6 +8,12 @@ SCHEDULE_EXECUTION_PREFIX = (
     "也不要询问是否需要设置提醒。\n\n"
 )
 RECONCILE_PREFIX = "对账多退少补"
+# 澄清续答的包装：见 ClarificationContextService.build_query，末尾一定带用户原话。
+CLARIFICATION_PREFIX = "（上一轮你向用户提问："
+CLARIFICATION_USER_MARKER = "用户原话："
+# 审批续跑指令：见 ApprovalResumeService.build_directive，末尾可能带原始诉求。
+APPROVAL_RESUME_PREFIX = "（系统）用户已在审批中心确认执行"
+APPROVAL_RESUME_QUERY_MARKER = "原始诉求："
 
 
 def build_schedule_execution_query(prompt: str) -> str:
@@ -24,6 +30,16 @@ def display_task_query(text: str | None) -> str:
         value = value[len(SCHEDULE_EXECUTION_PREFIX):].strip()
     if value.startswith(RECONCILE_PREFIX):
         return "计费对账调整"
+    if value.startswith(CLARIFICATION_PREFIX):
+        # 澄清续答：展示用户本轮回答，而不是上一轮问题 + 续答指令。
+        _, separator, tail = value.rpartition(CLARIFICATION_USER_MARKER)
+        if separator and tail.strip():
+            value = tail.strip()
+    if value.startswith(APPROVAL_RESUME_PREFIX):
+        # 审批续跑：展示被续跑的原始诉求，而不是续跑指令本身。
+        _, separator, tail = value.rpartition(APPROVAL_RESUME_QUERY_MARKER)
+        if separator and tail.strip():
+            value = tail.strip()
     try:
         # 延迟导入：turn_context 会加载提示词/时间模块，避免 lib 层循环。
         from internal.core.agent.turn_context import strip_turn_context

@@ -7,6 +7,7 @@ from sqlalchemy import and_, func, cast, Integer, literal_column, case, or_
 
 from internal.entity.routing_observability_entity import DEFAULT_SENSITIVE_FIELDS
 from internal.lib.helper import datetime_to_timestamp
+from internal.lib.task_query_display import display_task_query
 from internal.model import RoutingLog
 from internal.service.global_control_config_service import GlobalControlConfigService
 from internal.service.routing_log_redaction_service import RoutingLogRedactionService
@@ -851,7 +852,9 @@ class RoutingLogService(BaseService):
             "knowledge_hits": log.knowledge_hits,
             "billing_events": log.billing_events,
             "invoke_from": normalize_invoke_from(log.invoke_from),
-            "user_query": log.user_query,
+            # 展示层还原用户原话：去掉定时任务执行前缀与注入的记忆/时间上下文，
+            # 原始 prompt 仍完整保留在会话消息里，排查时可回看。
+            "user_query": display_task_query(log.user_query),
             "task_classification": log.task_classification,
             "model_selection": log.model_selection,
             "agent_pool_hits": log.agent_pool_hits,

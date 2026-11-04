@@ -22,6 +22,7 @@ from typing import Any
 from injector import inject
 
 from pkg.sqlalchemy import SQLAlchemy
+from internal.lib.task_query_display import display_task_query
 from .base_service import BaseService
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ class ApprovalResumeService(BaseService):
 
         label = resolve_tool_label(tool_name)
         args = json.dumps(tool_input or {}, ensure_ascii=False, sort_keys=True)
-        query = str(user_query or "").strip()
+        query = display_task_query(user_query)
         directive = (
             f"（系统）用户已在审批中心确认执行「{label}」。"
             f"请立即调用工具 `{tool_name}` 完成该操作，参数：{args}。"

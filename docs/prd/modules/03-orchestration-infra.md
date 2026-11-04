@@ -938,6 +938,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - `retention_days`：写入时计算 `routing_log.retention_expires_at`；Celery 日任务 `internal.task.routing_log_tasks.cleanup_expired_routing_logs`（每日 04:30）按该列清理，历史 NULL 行按 `created_at` + 当前留存天数兜底。
 - `redaction_enabled`：开启后 `RoutingLogService` 在写入/收尾时对 `user_query` 与 `DEFAULT_SENSITIVE_FIELDS`（prompt/raw_prompt/api_key/secret/token/headers/arguments）执行脱敏，`routing_log.redaction_enabled` 记录当时是否脱敏；仅影响新写入，不改写历史行。
 - 管理端入口：路由日志页「留存与脱敏」设置抽屉（`GET/POST /admin/routing-logs/retention`）。
+- **`user_query` 展示归一**：DB 保留当轮真实入参（含定时任务执行前缀、注入记忆、澄清续答/审批续跑包装）；`RoutingLogService._serialize` 读取时统一经 `internal/lib/task_query_display.py::display_task_query()` 还原用户原话，`ApprovalResumeService.build_directive` 也用同一函数清洗后再写入续跑指令——展示归一只有这一个入口，禁止在页面或各 service 各写一套正则。
 
 ### 15.4 观测中心聚合接口（2026-09 新增）
 
