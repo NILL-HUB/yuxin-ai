@@ -20,6 +20,16 @@ from app.http.support import (
 
 _registered = False
 
+# 内置工具提供商未配置图标时的兜底图标（中性线条，避免 <img> 拿到空响应显示裂图）。
+# 44 个提供商里有 27 个没有自带图标，空 body 的 200 响应在浏览器里等同裂图。
+_DEFAULT_PROVIDER_ICON = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">'
+    '<rect width="40" height="40" rx="8" fill="#EEF2FF"/>'
+    '<path d="M12 26h16M12 20h10M12 14h16" stroke="#6366F1" stroke-width="2.4" '
+    'stroke-linecap="round"/>'
+    "</svg>"
+).encode("utf-8")
+
 
 def _get_service(cls):
     return _support._get_service(cls)
@@ -66,14 +76,21 @@ def register_routes(quart_app):
         icon 为公开静态资源（与 /language-models/<provider>/icon、admin store icon
         一致），免鉴权：<img> 标签请求无法携带 Authorization 头，强制登录会 401 裂图。
         """
+        from internal.exception import NotFoundException
         from internal.service import BuiltinToolService
 
-        icon, mimetype, icon_url = await _to_thread(
-            _get_service(BuiltinToolService).get_provider_icon, provider_name
-        )
+        try:
+            icon, mimetype, icon_url = await _to_thread(
+                _get_service(BuiltinToolService).get_provider_icon, provider_name
+            )
+        except NotFoundException:
+            # 未配置图标的提供商：统一返回兜底 SVG，而不是让 <img> 拿到 JSON 错误体裂图
+            return Response(_DEFAULT_PROVIDER_ICON, mimetype="image/svg+xml")
         if icon_url:
             return Response("", status=302, headers={"Location": icon_url})
-        return Response(icon or b"", mimetype=mimetype or "image/png")
+        if not icon:
+            return Response(_DEFAULT_PROVIDER_ICON, mimetype="image/svg+xml")
+        return Response(icon, mimetype=mimetype or "image/png")
 
     @quart_app.get("/builtin-tools/categories")
     async def async_get_categories() -> Response:
