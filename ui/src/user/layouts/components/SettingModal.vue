@@ -134,6 +134,8 @@ const privacyForm = ref({
   code: '',
 })
 const resetCodeSent = ref(false)
+// 隐私密码找回唯一通道是绑定邮箱；未绑定时提前说明并引导，避免点了没反应。
+const hasBoundEmail = computed(() => Boolean(String(accountStore.account.email || '').trim()))
 
 const loadPrivacyStatus = async () => {
   privacyLoading.value = true
@@ -210,6 +212,9 @@ const handleSendResetCode = async () => {
     await sendPrivacyResetCode()
     resetCodeSent.value = true
     Message.success(t('settings.privacy.resetCodeSent'))
+  } catch (error) {
+    // 例如账号未绑定邮箱：必须让用户看到原因，不能静默失败。
+    Message.error(getErrorMessage(error, t('settings.privacy.resetFailed')))
   } finally {
     privacySaving.value = false
   }
@@ -231,6 +236,8 @@ const handleResetPrivacy = async () => {
     privacyForm.value = { pin: '', confirm_pin: '', current_pin: '', new_pin: '', code: '' }
     resetCodeSent.value = false
     Message.success(t('settings.privacy.resetSuccess'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('settings.privacy.resetFailed')))
   } finally {
     privacySaving.value = false
   }
@@ -1516,8 +1523,19 @@ onBeforeUnmount(() => {
               <div class="text-base font-semibold text-text mt-8 mb-3">
                 {{ $t('settings.privacy.resetTitle') }}
               </div>
-              <p class="text-xs text-muted mb-3">{{ $t('settings.privacy.resetHint') }}</p>
-              <div class="flex flex-wrap items-end gap-2">
+              <p class="text-xs mb-3" :class="hasBoundEmail ? 'text-muted' : 'text-amber-700'">
+                {{
+                  hasBoundEmail
+                    ? $t('settings.privacy.resetHint')
+                    : $t('settings.privacy.resetNoEmailHint')
+                }}
+              </p>
+              <div v-if="!hasBoundEmail" class="flex items-center gap-2">
+                <a-button class="rounded-lg" @click="selectedTab = 'bindings'">
+                  {{ $t('settings.privacy.bindEmailNow') }}
+                </a-button>
+              </div>
+              <div v-else class="flex flex-wrap items-end gap-2">
                 <a-button class="rounded-lg" :loading="privacySaving" @click="handleSendResetCode">
                   {{ $t('settings.privacy.sendResetCode') }}
                 </a-button>

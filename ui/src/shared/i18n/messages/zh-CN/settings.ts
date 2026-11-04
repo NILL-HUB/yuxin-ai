@@ -32,6 +32,10 @@ export default  {
       disableBtn: '关闭隐私锁',
       resetTitle: '忘记隐私密码',
       resetHint: '验证码会发送到当前绑定邮箱；验证通过后可直接设置新的隐私密码。',
+      resetNoEmailHint:
+        '当前账号未绑定邮箱，无法通过邮箱验证码重置隐私密码。请先在「账号绑定」中绑定邮箱。',
+      bindEmailNow: '去绑定邮箱',
+      resetFailed: '重置隐私密码失败',
       sendResetCode: '发送验证码',
       resetCodePlaceholder: '邮箱验证码',
       resetBtn: '重置密码',

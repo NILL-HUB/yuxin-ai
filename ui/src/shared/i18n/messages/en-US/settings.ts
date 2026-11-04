@@ -35,6 +35,10 @@ export default  {
       resetTitle: 'Forgot privacy PIN',
       resetHint:
         'A verification code will be sent to your bound email. After verification you can set a new PIN.',
+      resetNoEmailHint:
+        'No email is bound to this account, so the PIN cannot be reset by email code. Bind an email under Account bindings first.',
+      bindEmailNow: 'Bind email',
+      resetFailed: 'Failed to reset the privacy PIN',
       sendResetCode: 'Send code',
       resetCodePlaceholder: 'Email code',
       resetBtn: 'Reset PIN',
