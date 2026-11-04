@@ -25,7 +25,23 @@ const acting = ref('')
 const items = ref<RunningTaskItem[]>([])
 let timer: ReturnType<typeof setInterval> | null = null
 
+const POLL_IDLE_MS = 5000
+const POLL_OPEN_MS = 2000
+
 const count = computed(() => items.value.length)
+const runningItems = computed(() =>
+  items.value.filter((item) => ['running', 'queued', 'suspended'].includes(item.status)),
+)
+const primaryTask = computed(() => runningItems.value[0] || null)
+const extraCount = computed(() => Math.max(0, runningItems.value.length - 1))
+const taskSignature = computed(() =>
+  runningItems.value
+    .map((item) => `${item.kind}:${item.id}`)
+    .sort()
+    .join('|'),
+)
+// 用户手动收起过的「任务批次」：同一批任务不再自动弹出；出现新任务会重新弹。
+const dismissedSignatures = ref<Set<string>>(new Set())
 
 const STATUS_KEYS: Record<string, string> = {
   queued: 'taskDock.status.queued',
@@ -63,11 +79,18 @@ const load = async () => {
   try {
     const resp = await listRunningTasks(props.conversationId)
     items.value = resp.data?.items || []
+    maybeAutoOpen()
   } catch {
     // 面板轮询失败不打扰对话，保留上一次结果
   } finally {
     loading.value = false
   }
+}
+
+const schedulePolling = () => {
+  if (typeof window === 'undefined') return
+  if (timer) clearInterval(timer)
+  timer = setInterval(load, open.value ? POLL_OPEN_MS : POLL_IDLE_MS)
 }
 
 const stopPolling = () => {
@@ -78,24 +101,34 @@ const stopPolling = () => {
 }
 
 const startPolling = () => {
-  stopPolling()
   load()
-  timer = setInterval(load, 2000)
+  schedulePolling()
+}
+
+/** 检测到新的运行中任务时自动展开（用户收起过的同一批任务不重复弹）。 */
+const maybeAutoOpen = () => {
+  const signature = taskSignature.value
+  if (!signature || open.value) return
+  if (dismissedSignatures.value.has(signature)) return
+  open.value = true
+  updatePanelPosition()
+  schedulePolling()
 }
 
 const toggle = () => {
-  open.value = !open.value
   if (open.value) {
-    updatePanelPosition()
-    startPolling()
-  } else {
-    stopPolling()
+    close()
+    return
   }
+  open.value = true
+  updatePanelPosition()
+  schedulePolling()
 }
 
 const close = () => {
+  if (taskSignature.value) dismissedSignatures.value.add(taskSignature.value)
   open.value = false
-  stopPolling()
+  schedulePolling()
 }
 
 const onDocumentPointerDown = (event: PointerEvent) => {
@@ -157,6 +190,7 @@ watch(
 
 watch(open, (value) => {
   if (typeof window === 'undefined') return
+  schedulePolling()
   if (value) {
     updatePanelPosition()
     window.addEventListener('resize', updatePanelPosition)
@@ -170,6 +204,8 @@ watch(open, (value) => {
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerDown)
   document.addEventListener('keydown', onDocumentKeydown)
+  // 常驻轮询：即使面板收起，也要能感知新任务并自动展开、更新收起态条目。
+  startPolling()
 })
 
 onBeforeUnmount(() => {
@@ -189,16 +225,20 @@ onBeforeUnmount(() => {
       :aria-label="t('taskDock.title')"
       @click.stop="toggle"
     >
-      <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8">
-        <path d="M4 6h16M4 12h10M4 18h7" stroke-linecap="round" />
-      </svg>
-      <span v-if="count" class="tabular-nums">{{ count }}</span>
-      <span
-        v-if="count"
-        class="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-semibold text-white"
-      >
-        {{ count }}
-      </span>
+      <template v-if="primaryTask">
+        <span
+          class="h-2 w-2 shrink-0 rounded-full"
+          :class="statusClass(primaryTask.status)"
+        />
+        <span class="max-w-[150px] truncate">{{ primaryTask.title }}</span>
+        <span v-if="extraCount" class="shrink-0 text-[10px] text-subtle">+{{ extraCount }}</span>
+      </template>
+      <template v-else>
+        <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M4 6h16M4 12h10M4 18h7" stroke-linecap="round" />
+        </svg>
+        <span v-if="count" class="tabular-nums">{{ count }}</span>
+      </template>
     </button>
 
     <Teleport to="body">
