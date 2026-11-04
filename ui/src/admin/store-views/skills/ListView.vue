@@ -48,9 +48,9 @@ const normalizeIconUrl = (icon: string = '') => {
   const basePath = apiUrl.pathname.replace(/\/+$/, '')
   let path = icon.startsWith('/') ? icon : `/${icon}`
 
-  if (props.adminMode && path.startsWith('/skills/')) {
-    path = `/admin/store${path}`
-  }
+  // 图标是公共静态资源：统一走免鉴权的 `/skills/<id>/icon` 单一入口。
+  // 不要再改写成 `/admin/store/skills/<id>/icon`——该 admin 副本已被后端删除
+  // （见 admin_routes_8.py 的说明），改写只会得到 404 裂图。
 
   if (path.startsWith('/api/') && !basePath.startsWith('/api')) {
     path = path.replace(/^\/api/, '')

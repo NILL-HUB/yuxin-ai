@@ -5,6 +5,7 @@ import { apiPrefix } from '@/shared/config'
 import { useGetBuiltinTools, useGetCategories } from '@/shared/hooks/use-builtin-tool'
 import { formatTimestampShort } from '@/shared/utils/time-formatter'
 import { getStoreCategoryDisplayName, getStoreTypeDisplayName } from '@/admin/utils/store-display'
+import ProviderIcon from '@/shared/components/ProviderIcon.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -138,10 +139,10 @@ onMounted(() => {
                   class="shrink-0"
                   :style="{ backgroundColor: builtinTool.background }"
                 >
-                  <img
+                  <provider-icon
                     :src="toolIconUrl(builtinTool.name)"
+                    :label="builtinTool.label"
                     :alt="builtinTool.name"
-                    class="w-full h-full object-contain"
                   />
                 </a-avatar>
                 <!-- 右侧工具信息 -->

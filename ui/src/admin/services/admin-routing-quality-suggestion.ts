@@ -71,10 +71,18 @@ export const applyPolicyChange = (id: string, previewData: PolicyChangePreview) 
   })
 }
 
-export const listPolicyChanges = (status?: string) => {
-  return get<BaseResponse<Array<PolicyChangeDraft>>>(`/admin/routing-quality/policy-changes`, {
-    params: status ? { status } : undefined,
-  })
+export const listPolicyChanges = async (status?: string) => {
+  // 后端返回 `{items: [...]}`（与其它列表接口一致），表格要求数组；
+  // 历史上直接把对象塞进 a-table:data，Arco 在迭代时抛 `n is not iterable`，
+  // 整个「调优建议管理」页渲染中断。归一放在 service 层，调用方拿到的永远是数组。
+  const resp = await get<BaseResponse<{ items: PolicyChangeDraft[] }>>(
+    `/admin/routing-quality/policy-changes`,
+    { params: status ? { status } : undefined },
+  )
+  return {
+    ...resp,
+    data: resp.data?.items || [],
+  } as BaseResponse<Array<PolicyChangeDraft>>
 }
 
 export const rollbackPolicyChange = (draftId: string, reason: string) => {

@@ -6,7 +6,6 @@ const OPTIONS = { width: 640, height: 160, padX: 8, padY: 16 }
 /** 从 points 串里取出所有坐标数字，用于断言"只含合法数字"。 */
 const numbersOf = (points: string) =>
   points
-    .replace(/[ML]/g, '')
     .split(/[,\s]+/)
     .filter((token) => token.length > 0)
 
@@ -36,13 +35,19 @@ describe('buildTrendPolyline', () => {
     const points = buildTrendPolyline([0, 0, 0], OPTIONS)
     expect(points).not.toContain('NaN')
     // max === min：跨度兜底为 1，所有点贴在基线（height - padY）
-    expect(points).toBe('M8.0,144.0 L320.0,144.0 L632.0,144.0')
+    expect(points).toBe('8.0,144.0 320.0,144.0 632.0,144.0')
+  })
+
+  it('输出必须是坐标对，不含 path 命令 M/L', () => {
+    const points = buildTrendPolyline([87, 5, 4], OPTIONS)
+    expect(points).not.toMatch(/[ML]/)
+    expect(points.split(' ')).toHaveLength(3)
   })
 
   it('首点取最大值贴顶、末点取最小值贴底', () => {
     const points = buildTrendPolyline([87, 5, 4], OPTIONS)
-    expect(points.startsWith('M8.0,16.0')).toBe(true)
-    expect(points.endsWith('L632.0,144.0')).toBe(true)
+    expect(points.startsWith('8.0,16.0')).toBe(true)
+    expect(points.endsWith('632.0,144.0')).toBe(true)
   })
 
   it('回归锁：序列含 undefined/null/NaN 时仍只输出合法数字', () => {
@@ -68,6 +73,6 @@ describe('buildTrendPolyline', () => {
   it('单点序列不除零（退化序列贴基线）', () => {
     // 单点时 max === min，跨度兜底为 1，(value - min) === 0 ⇒ 贴基线
     const points = buildTrendPolyline([5], OPTIONS)
-    expect(points).toBe('M8.0,144.0')
+    expect(points).toBe('8.0,144.0')
   })
 })
