@@ -19,6 +19,7 @@ import orchestrationFlags from './orchestrationFlags'
 import governanceMode from './governanceMode'
 import routingLogs from './routingLogs'
 import toolGovernance from './toolGovernance'
+import toolMarket from './toolMarket'
 import models from './models'
 import modelProviders from './modelProviders'
 import publicAIFeature from './publicAIFeature'
@@ -65,6 +66,7 @@ export default {
   governanceMode,
   routingLogs,
   toolGovernance,
+  toolMarket,
   models,
   modelProviders,
   publicAIFeature,

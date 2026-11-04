@@ -521,6 +521,18 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
             },
             {
+              path: 'tool-catalog',
+              name: 'admin-tool-catalog',
+              component: () => import('@/admin/views/ToolCatalogView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['tool_governance:read'] },
+            },
+            {
+              path: 'tool-proposals',
+              name: 'admin-tool-proposals',
+              component: () => import('@/admin/views/ToolProposalsView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['tool_governance:read'] },
+            },
+            {
               path: 'agents',
               name: 'admin-agents',
               component: () => import('@/admin/views/agents/ListView.vue'),
