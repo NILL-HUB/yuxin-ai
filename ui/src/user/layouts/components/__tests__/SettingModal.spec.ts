@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   unbindPhone: vi.fn(),
   sendVerifyEmailCode: vi.fn(),
   verifyEmail: vi.fn(),
+  getPrivacyStatus: vi.fn(),
 }))
 
 const account = (overrides: Record<string, unknown> = {}) => ({
@@ -86,6 +87,15 @@ vi.mock('@/shared/hooks/use-account', async () => {
     }),
   }
 })
+
+vi.mock('@/shared/services/privacy', () => ({
+  getPrivacyStatus: mocks.getPrivacyStatus,
+  setupPrivacyPin: vi.fn(),
+  changePrivacyPin: vi.fn(),
+  disablePrivacyPin: vi.fn(),
+  resetPrivacyPin: vi.fn(),
+  sendPrivacyResetCode: vi.fn(),
+}))
 
 vi.mock('@/shared/hooks/use-upload-file', () => ({
   useUploadImage: () => ({
@@ -277,5 +287,38 @@ describe('SettingModal security tab', () => {
     expect(mocks.verifyEmail).toHaveBeenCalledWith('123456')
     expect(mocks.loadCurrentUser).toHaveBeenCalled()
     expect(mocks.accountUpdate).toHaveBeenCalled()
+  })
+})
+
+
+describe('SettingModal privacy tab', () => {
+  it('loads privacy status when the tab is opened after mount', async () => {
+    mocks.getPrivacyStatus.mockResolvedValue({ enabled: true, pin_set_at: 1, locked_until: null })
+    mocks.account = baseAccount
+    const wrapper = mount(SettingModal, {
+      props: { visible: true, initialTab: 'profile' },
+      global: {
+        stubs: {
+          'a-modal': { template: '<div><slot /></div>' },
+          'a-input': inputStub,
+          'a-input-password': inputPasswordStub,
+          'a-button': buttonStub,
+          'a-tag': tagStub,
+          'a-form': formStub,
+          'a-form-item': formItemStub,
+          'a-pagination': true,
+          'a-select': true,
+          'a-input-search': true,
+        },
+      },
+    })
+    await flushPromises()
+    const privacyTab = wrapper.findAll('button').find((btn) => btn.text().includes('隐私与安全'))
+    expect(privacyTab).toBeTruthy()
+    await privacyTab!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.getPrivacyStatus).toHaveBeenCalled()
+    expect(wrapper.text()).toContain('已启用')
   })
 })

@@ -220,6 +220,23 @@ def register_routes(quart_app):
         )
         return a._ok_msg("更新工作流草稿配置成功")
 
+    @quart_app.post("/admin/workflows/<uuid:workflow_id>/debug")
+    async def async_admin_workflow_debug(workflow_id):
+        """管理员调试工作流（SSE 流式）：不校验用户端归属。"""
+        from app.http import asgi_app as a
+        from app.http.support import _is_sync_iterator, _sse_response
+        from internal.service import WorkflowService
+
+        inputs = (await request.get_json(force=True, silent=True)) or {}
+        response = await a._to_thread(
+            a._get_service(WorkflowService).debug_workflow_for_admin,
+            workflow_id,
+            inputs,
+        )
+        if _is_sync_iterator(response):
+            return _sse_response(response)
+        return a._ok(response.data)
+
     @quart_app.post("/admin/workflows/<uuid:workflow_id>/publish")
     async def async_admin_workflow_publish(workflow_id):
         from app.http import asgi_app as a

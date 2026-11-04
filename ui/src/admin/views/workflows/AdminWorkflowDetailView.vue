@@ -1055,6 +1055,7 @@ onBeforeUnmount(() => {
         <!-- 调试与预览窗口 -->
         <debug-modal
           :workflow_id="workflowId"
+          :admin="true"
           v-model:visible="isDebug"
           @debug-success="handleDebugSuccess"
         />

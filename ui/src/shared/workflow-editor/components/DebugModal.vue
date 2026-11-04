@@ -22,6 +22,7 @@ type WorkflowInput = {
 const props = defineProps({
   visible: { type: Boolean, required: true, default: false },
   workflow_id: { type: String, required: true, default: '' },
+  admin: { type: Boolean, default: false },
 })
 const emits = defineEmits(['update:visible', 'debug-success'])
 const { t } = useI18n()
@@ -33,7 +34,7 @@ const {
   error: debugWorkflowError,
   loading: debugWorkflowLoading,
   handleDebugWorkflow,
-} = useDebugWorkflow()
+} = useDebugWorkflow(props.admin)
 
 // 2.输入变量列表动态计算函数
 const inputs = computed<WorkflowInput[]>(() => {

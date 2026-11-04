@@ -1232,6 +1232,15 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 **回归**：`test_assistant_agent_service.py::test_get_or_create_assistant_agent_conversation_force_new_ignores_pointer`。
 
+### 15.9.2 工作流调试的双入口（2026-11-04）
+
+工作流调试有两个入口，鉴权边界不同：
+
+- 用户端：`POST /workflows/<id>/debug`，经 `_resolve_account` 校验工作流归属；
+- 管理端：`POST /admin/workflows/<id>/debug`，不校验用户归属；执行账号优先取 `workflow.account_id`，平台级工作流回退内置 `platform` 账号。管理端 `DebugModal` 传 `admin=true`，请求打到 admin 路径。
+
+历史缺陷：管理端编辑器复用用户端路径，管理员 JWT 被 `_resolve_account` 拒绝，调试失败提示「该接口仅管理员可用」。
+
 
 ### 15.10 对话 UI 对齐 ZCode：统一交互与组件抽象（2026-10-09）
 

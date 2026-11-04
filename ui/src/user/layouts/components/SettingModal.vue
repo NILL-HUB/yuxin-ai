@@ -830,8 +830,14 @@ watch(
 )
 
 watch(selectedTab, async (newValue) => {
-  if (!props.visible || newValue !== 'devices') return
-  await loadDeviceSecurityData()
+  if (!props.visible) return
+  if (newValue === 'devices') {
+    await loadDeviceSecurityData()
+  } else if (newValue === 'privacy') {
+    // 用户打开弹窗后再点「隐私与安全」时，visible/initialTab watcher 不会触发；
+    // 必须在页签切换时重新拉状态，否则已设置密码仍显示「未启用」。
+    await loadPrivacyStatus()
+  }
 })
 
 onBeforeUnmount(() => {

@@ -329,7 +329,7 @@ export const useCancelPublishWorkflow = () => {
   return { loading, handleCancelPublish }
 }
 
-export const useDebugWorkflow = () => {
+export const useDebugWorkflow = (admin: boolean = false) => {
   // 1.定义hooks所需数据
   const loading = ref(false)
   const error = ref('')
@@ -342,7 +342,7 @@ export const useDebugWorkflow = () => {
   ) => {
     try {
       loading.value = true
-      const resp = await debugWorkflow(workflow_id, inputs, onData)
+      const resp = await debugWorkflow(workflow_id, inputs, onData, admin)
 
       // 2.1 判断响应内容是否存在，如果存在则表示该接口为非流式输出，意味着接口出错
       if (typeof resp === 'object' && resp !== null && 'message' in resp) {

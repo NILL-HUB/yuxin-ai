@@ -702,6 +702,34 @@ class WorkflowService(BaseService):
         """
         # 1.根据传递的id获取工作流并校验权限
         workflow = self.get_workflow(workflow_id, account)
+        return self._debug_workflow_impl(workflow, inputs, account)
+
+    def debug_workflow_for_admin(
+        self, workflow_id: UUID, inputs: dict[str, Any]
+    ) -> Generator:
+        """管理员调试工作流：不校验账号归属，用工作流归属账号执行。
+
+        平台/管理端工作流不属于当前管理员用户 JWT，不能复用 `/workflows/<id>/debug`
+        （该接口只接受用户端账号）。执行上下文优先取工作流归属账号；平台级工作流
+        回退到内置 platform 账号。
+        """
+        workflow = self._get_workflow_for_admin(workflow_id)
+        account = None
+        if workflow.account_id:
+            account = self.get(Account, workflow.account_id)
+        if account is None:
+            account = (
+                self.db.session.query(Account)
+                .filter(Account.username == "platform")
+                .one_or_none()
+            )
+        if account is None:
+            raise FailException("工作流缺少可执行账号，无法调试")
+        return self._debug_workflow_impl(workflow, inputs, account)
+
+    def _debug_workflow_impl(
+        self, workflow: Workflow, inputs: dict[str, Any], account: Account
+    ) -> Generator:
         executable_graph = self._build_executable_graph(workflow.draft_graph)
 
         # 2.构建 WorkflowConfig + GraphEngine

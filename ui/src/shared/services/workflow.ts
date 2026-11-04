@@ -63,8 +63,10 @@ export const debugWorkflow = (
   workflow_id: string,
   inputs: Record<string, unknown>,
   onData: (event_response: Record<string, unknown>) => void,
+  admin: boolean = false,
 ) => {
-  return ssePost(`/workflows/${workflow_id}/debug`, { body: inputs }, onData)
+  const prefix = admin ? '/admin' : ''
+  return ssePost(`${prefix}/workflows/${workflow_id}/debug`, { body: inputs }, onData)
 }
 
 // 重新生成工作流图标
