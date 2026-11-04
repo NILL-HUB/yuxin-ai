@@ -47,16 +47,45 @@ class MemoryRecallHandle:
     为什么要句柄：深检实测中位 0.48s、偶发数秒抖动。若在"需要注入"的那一刻才发起召回，
     抖动会直接变成用户等待（超预算还只能空手而归）；放在对话早期启动、在下游不可省的
     等待（指挥官 LLM 决策、工具装配）之后再 join，抖动被这段等待吸收。
+
+    预算语义：``budget_seconds`` 是**从启动时刻算起的总预算**，不是"再等 N 秒"。
+    下游决策耗时会被自动抵扣，慢召回不会在原本已经等过的时长上再叠加一整份超时；
+    同时 ``_box`` 里预置了快速路径（画像摘要）结果，超时也会返回已就绪内容，
+    不会因为深检变慢就把记忆整轮降级为空。
     """
 
     _thread: threading.Thread
     _box: dict = field(default_factory=dict)
+    budget_seconds: float = 2.5
 
-    def result(self, timeout: float = 2.5) -> MemoryRecallOutcome:
-        """等待（至多 ``timeout`` 秒）并返回召回结果；未完成/失败一律返回空结果（fail-open）。"""
+    def result(self, timeout: float | None = None) -> MemoryRecallOutcome:
+        """等待至多剩余预算并返回召回结果；超时返回已就绪的兜底内容（fail-open）。"""
+        import time as _time
+
+        budget = float(self.budget_seconds if timeout is None else timeout)
+        elapsed = _time.monotonic() - self._started_at if hasattr(self, "_started_at") else 0.0
+        remaining = max(0.0, budget - elapsed)
         if self._thread.is_alive():
-            self._thread.join(timeout=max(float(timeout), 0.0))
+            self._thread.join(timeout=remaining)
+        if self._thread.is_alive():
+            logger.warning(
+                "记忆召回超出预算 %.1fs（已等待 %.1fs），返回已就绪的画像摘要（如有）",
+                budget,
+                elapsed + remaining,
+            )
+            try:
+                from internal.service.memory.metrics import memory_recall_timeout_total
+
+                memory_recall_timeout_total.inc()
+            except Exception:
+                pass
         return self._box.get("outcome") or MemoryRecallOutcome()
+
+    def __post_init__(self) -> None:
+        import time as _time
+
+        # dataclass 字段默认值在实例化时求值；用 __post_init__ 记录真实启动时刻。
+        self._started_at = _time.monotonic()
 
 
 def _started_noop_handle() -> MemoryRecallHandle:
@@ -90,10 +119,18 @@ def start_user_memory_recall(
         return _started_noop_handle()
 
     from internal.entity.memory_owner_entity import MemoryOwnerKey
+    from internal.service.memory.recall_policy import MemoryRecallPolicy
 
     owner_key = MemoryOwnerKey.for_user(account_id).to_key()
     char_budget = max(int(max_tokens) * 4, 500)
-    box: dict = {"outcome": MemoryRecallOutcome()}
+    # 预算按查询对记忆的依赖程度分档（开放式回忆 10s / 普通 6s / 外部资讯 3s），
+    # 并把「画像摘要」先同步放进 box：深检超时也能返回已就绪内容，而不是整轮空。
+    budget_seconds = MemoryRecallPolicy.recall_budget_seconds(query)
+    box: dict = {
+        "outcome": digest_partial_outcome(
+            owner_key=owner_key, query=query, max_chars=char_budget
+        )
+    }
 
     def _do_retrieve() -> None:
         try:
@@ -109,7 +146,35 @@ def start_user_memory_recall(
     except Exception:
         logger.warning("记忆召回线程启动失败，降级为空结果", exc_info=True)
         return _started_noop_handle()
-    return MemoryRecallHandle(worker, box)
+    return MemoryRecallHandle(worker, box, budget_seconds=budget_seconds)
+
+
+def digest_partial_outcome(
+    *, owner_key: str, query: str, max_chars: int
+) -> MemoryRecallOutcome:
+    """快速路径兜底：读取 Digest 并按召回计划判断是否可用于本次查询。
+
+    只做一次 Redis 读取（毫秒级），不触碰 Neo4j/向量库；深检超出预算时由
+    ``MemoryRecallHandle.result`` 返回这份结果，保证「记忆变多、深检变慢」不会
+    让整轮记忆注入直接降级为空。不满足摘要闸门（无关主题/外部资讯）时返回空。
+    """
+    try:
+        from app.http import asgi_app as a
+        from internal.service.memory.digest_manager import DigestManager
+        from internal.service.memory.recall_policy import MemoryRecallPolicy
+        from internal.service.memory.retriever import digest_has_substance
+
+        plan = MemoryRecallPolicy.build(query)
+        if not plan.allow_digest_fallback:
+            return MemoryRecallOutcome()
+        digest = a._get_service(DigestManager).get_digest(owner_key) or ""
+        if not digest or not digest_has_substance(digest):
+            return MemoryRecallOutcome()
+        if not plan.digest_allowed(digest):
+            return MemoryRecallOutcome()
+        return MemoryRecallOutcome(text=str(digest)[:max_chars])
+    except Exception:
+        return MemoryRecallOutcome()
 
 
 def recall_user_memory_for_chat(
@@ -117,7 +182,7 @@ def recall_user_memory_for_chat(
     account_id,
     query: str,
     conversation_id: str = "",
-    max_wait_seconds: float = 2.5,
+    max_wait_seconds: float | None = None,
     max_tokens: int = 1500,
 ) -> MemoryRecallOutcome:
     """召回用户长期记忆（同步入口：启动后立即等待）。
@@ -129,11 +194,12 @@ def recall_user_memory_for_chat(
         account_id: 账号 id；其主体键形态（见 ``MemoryOwnerKey.to_key()``）作为记忆系统归属键。
         query: 本轮用户提问，用于 System 2 语义检索。
         conversation_id: 会话 id（当前实现仅用于日志/未来扩展）。
-        max_wait_seconds: 召回超时上限，超时返回空结果（默认 2.5s，实测依据见模块 docstring）。
+        max_wait_seconds: 显式覆盖总预算；默认 None 使用
+            ``MemoryRecallPolicy.recall_budget_seconds`` 的分档预算。
         max_tokens: 返回文本的 token 量级上限（按 4 字符/token 估算）。
 
     Returns:
-        ``MemoryRecallOutcome``；任何异常或超时均返回空结果（fail-open）。
+        ``MemoryRecallOutcome``；任何异常或超时均返回已就绪的兜底内容（fail-open）。
     """
     return start_user_memory_recall(
         account_id=account_id,

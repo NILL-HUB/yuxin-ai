@@ -90,3 +90,30 @@ def test_exception_is_swallowed_returns_empty(monkeypatch):
         user_memory_recall.recall_user_memory_for_chat(account_id=uuid4(), query="hi").text
         == ""
     )
+
+
+def test_handle_returns_ready_digest_when_budget_exhausted():
+    """深检超预算时返回已就绪的摘要，而不是整轮空结果。"""
+    import threading
+    import time
+
+    from internal.service.memory.user_memory_recall import MemoryRecallHandle
+
+    release = threading.Event()
+
+    def _slow_worker() -> None:
+        release.wait(1.0)
+
+    worker = threading.Thread(target=_slow_worker, daemon=True)
+    worker.start()
+    handle = MemoryRecallHandle(
+        worker,
+        {"outcome": MemoryRecallOutcome(text="画像摘要")},
+        budget_seconds=0.05,
+    )
+    started = time.monotonic()
+    outcome = handle.result()
+    release.set()
+
+    assert outcome.text == "画像摘要"
+    assert time.monotonic() - started < 0.5

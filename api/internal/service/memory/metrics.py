@@ -66,6 +66,11 @@ memory_retrieve_results_count = Histogram(
     "单次检索返回结果数量分布",
     buckets=_RESULTS_COUNT_BUCKETS,
 )
+# 召回预算耗尽（深检未在总预算内完成）：用于观察“记忆变多后是否长期降级为空”。
+memory_recall_timeout_total = Counter(
+    "memory_recall_timeout_total",
+    "对话记忆召回超出预算次数",
+)
 
 # ---- Layer 2: USE（存储层） ----
 memory_storage_tier_nodes = Gauge(
@@ -322,6 +327,7 @@ __all__ = [
     "memory_retrieve_total",
     "memory_retrieve_latency_seconds",
     "memory_retrieve_results_count",
+    "memory_recall_timeout_total",
     "memory_storage_tier_nodes",
     "memory_skill_count",
     "memory_digest_cache_hit",

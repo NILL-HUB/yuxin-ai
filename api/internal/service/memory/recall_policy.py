@@ -33,6 +33,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MIN_SCORE = 0.35
 DEFAULT_SCORE_RATIO = 0.95
+# 对话召回总预算（从召回启动时刻算起，下游指挥/装配耗时自动抵扣）：
+# - 开放式记忆追问：记忆就是答案，允许更长等待；
+# - 外部资讯：记忆只是画像增强，短预算避免拖慢；
+# - 普通任务：居中。
+# 固定 2.5s 的历史问题：记忆变多、深检变慢后，每次都在预算内完不成 → 永远注入空。
+MEMORY_CENTRIC_RECALL_BUDGET_SECONDS = 10.0
+GENERAL_RECALL_BUDGET_SECONDS = 6.0
+EXTERNAL_RECALL_BUDGET_SECONDS = 3.0
 # 外部资讯的「无字面命中」语义兜底。2026-10-27 真机复测：无关组合
 # （「上海周末天气怎么样」× 新闻偏好）实测相似度 0.551，旧的 0.55 门槛会把
 # 完全不相关的偏好放进来；因此与一般查询统一采用 0.65 高置信门槛。
@@ -241,6 +249,24 @@ class MemoryRecallPolicy:
         ):
             return False
         return any(marker in lowered for marker in _SELF_REFERENCE_MARKERS)
+
+    @classmethod
+    def recall_budget_seconds(cls, query: str) -> float:
+        """对话召回总预算（秒，单一权威）。
+
+        按查询对记忆的依赖程度分档；下游若已有秒级等待（指挥官决策/工具装配），
+        实际额外等待会被自动抵扣。任何异常退化为普通档预算。
+        """
+        try:
+            plan = cls.build(query)
+        except Exception:
+            logger.warning("MemoryRecallPolicy: 预算判定失败，使用普通档", exc_info=True)
+            return GENERAL_RECALL_BUDGET_SECONDS
+        if plan.open_ended_recall:
+            return MEMORY_CENTRIC_RECALL_BUDGET_SECONDS
+        if plan.profile_only:
+            return EXTERNAL_RECALL_BUDGET_SECONDS
+        return GENERAL_RECALL_BUDGET_SECONDS
 
     @staticmethod
     def _is_open_ended_recall(text: str) -> bool:

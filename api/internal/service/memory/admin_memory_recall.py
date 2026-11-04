@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time as _time
 from typing import Optional
 from uuid import UUID
 
@@ -34,7 +35,7 @@ def recall_admin_agent_memory_for_chat(
     agent_id: Optional[UUID] = None,
     query: str,
     conversation_id: str = "",
-    max_wait_seconds: float = 2.5,
+    max_wait_seconds: float | None = None,
     max_tokens: int = 1500,
 ) -> MemoryRecallOutcome:
     """召回 admin / Agent 主体记忆，组装为可注入提示词的结果对象。
@@ -44,11 +45,11 @@ def recall_admin_agent_memory_for_chat(
         agent_id: 执行 Agent id；给出即为「每 Agent 一份记忆」的两级隔离。
         query: 本轮提问，用于 System 2 语义检索。
         conversation_id: 会话 id（当前仅日志/未来扩展）。
-        max_wait_seconds: 召回超时上限，超时返回空结果（默认 2.5s，实测依据见模块 docstring）。
+        max_wait_seconds: 显式覆盖总预算；默认 None 使用召回计划的分档预算。
         max_tokens: 返回文本 token 量级上限（按 4 字符/token 估算）。
 
     Returns:
-        ``MemoryRecallOutcome``；任何异常或超时均返回空结果（fail-open）。
+        ``MemoryRecallOutcome``；任何异常或超时均返回已就绪的兜底内容（fail-open）。
     """
     from internal.config.memory_settings import settings as memory_settings
 
@@ -58,10 +59,23 @@ def recall_admin_agent_memory_for_chat(
         return MemoryRecallOutcome()
 
     from internal.entity.memory_owner_entity import MemoryOwnerKey
+    from internal.service.memory.recall_policy import MemoryRecallPolicy
+    from internal.service.memory.user_memory_recall import digest_partial_outcome
 
     owner_key = MemoryOwnerKey.for_admin(admin_user_id, agent_id=agent_id).to_key()
     char_budget = max(int(max_tokens) * 4, 500)
-    result_box: dict = {}
+    # 与用户端同一套分档预算 + 摘要兜底：深检变慢时返回已就绪画像，而不是空。
+    budget_seconds = (
+        float(max_wait_seconds)
+        if max_wait_seconds is not None
+        else MemoryRecallPolicy.recall_budget_seconds(query)
+    )
+    result_box: dict = {
+        "outcome": digest_partial_outcome(
+            owner_key=owner_key, query=query, max_chars=char_budget
+        )
+    }
+    started_at = _time.monotonic()
 
     def _do_retrieve() -> None:
         try:
@@ -73,7 +87,17 @@ def recall_admin_agent_memory_for_chat(
 
     worker = threading.Thread(target=_do_retrieve, daemon=True)
     worker.start()
-    worker.join(timeout=max_wait_seconds)
+    worker.join(timeout=max(0.0, budget_seconds - (_time.monotonic() - started_at)))
+    if worker.is_alive():
+        logger.warning(
+            "admin 记忆召回超出预算 %.1fs，返回已就绪的画像摘要（如有）", budget_seconds
+        )
+        try:
+            from internal.service.memory.metrics import memory_recall_timeout_total
+
+            memory_recall_timeout_total.inc()
+        except Exception:
+            pass
     return result_box.get("outcome") or MemoryRecallOutcome()
 
 

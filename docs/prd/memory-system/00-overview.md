@@ -450,8 +450,11 @@ v5.2 修复了 3 个设计与实现之间的断裂点：
   不足时走 System 2（MemoryRetriever：Neo4j BM25 + pgvector + 图扩展），命中内容
   拼接注入。
 - **降级策略**：记忆引擎关闭（`memory_engine_enabled=false`）、Neo4j/pgvector/
-  Redis 不可用或检索超时（默认 2.5s）均静默返回空结果——记忆读回是增强项，
-  绝不阻塞或拖慢主回复流。
+  Redis 不可用均静默返回空结果——记忆读回是增强项，绝不阻塞或拖慢主回复流。
+  召回预算按查询对记忆的依赖分档（开放式回忆 10s / 普通 6s / 外部资讯 3s），
+  **从召回启动时刻计算**，下游指挥官/工具装配耗时自动抵扣；超出预算时返回已就绪的
+  Digest 画像（前提是摘要闸门判定与查询相关），不再整轮降级为空；
+  超预算次数记录 `memory_recall_timeout_total`，供「记忆变多后是否长期降级」观测。
 - **模板占位**：`agent_system_prompt_template` / `react_agent_system_prompt_template`
   原有 `<用户长期记忆>` 占位；`deep_thinking_system_prompt` 已补充该占位，
   `DeepThinkingAgent` 同步从 state 读取 `user_memory` 注入。

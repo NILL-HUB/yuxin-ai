@@ -664,8 +664,10 @@ class ColdStorageEntry(BaseModel):
 > 调用方各自决定，统一收敛到 `MemoryRetriever`：
 >
 > - `route_policy(query, owner_key)`：`PolicyRouter`（**规则分类**，`llm_available=False`，不占
->   对话召回的 2.5s 预算，且助手链路为「会话开始即启动、注入点再取回」）产出「意图 → `select_views` 视图子集 + `should_use_system2` 选路」；
->   异常退化为不限视图 + 摘要优先（fail-open）。
+>   对话召回预算，且助手链路为「会话开始即启动、注入点再取回」）产出「意图 → `select_views` 视图子集 + `should_use_system2` 选路」；
+>   异常退化为不限视图 + 摘要优先（fail-open）。召回预算由 `MemoryRecallPolicy.recall_budget_seconds`
+>   分档（开放式回忆 10s / 普通 6s / 外部资讯 3s），按「启动时刻起算」抵扣下游耗时；
+>   超预算返回已就绪 Digest（摘要闸门允许时），并累计 `memory_recall_timeout_total`。
 > - `retrieve_for_chat(query, owner_key)`：**用户侧（`user_memory_recall`）与 admin 侧
 >   （`admin_memory_recall`）共用的对话召回入口**——prefer_deep 时「深检优先、空则摘要兜底」，
 >   否则「摘要优先、空则深检」；返回文本按 `max_chars` 截断。
