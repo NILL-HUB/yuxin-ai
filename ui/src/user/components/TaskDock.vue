@@ -24,9 +24,11 @@ const loading = ref(false)
 const acting = ref('')
 const items = ref<RunningTaskItem[]>([])
 let timer: ReturnType<typeof setInterval> | null = null
-
+let inflight = false
 const POLL_IDLE_MS = 5000
 const POLL_OPEN_MS = 2000
+// 运行时长文本的刷新节拍：只更新文本节点，不替换 items 引用（避免整列表重渲染闪烁）
+const clockTick = ref(0)
 
 const count = computed(() => items.value.length)
 const runningItems = computed(() =>
@@ -73,24 +75,44 @@ const formatElapsed = (startedAt: number) => {
   return `${minutes}:${String(rest).padStart(2, '0')}`
 }
 
-const load = async () => {
-  if (!props.conversationId) return
-  loading.value = true
+/** 运行时长：依赖 clockTick 以按轮询节拍刷新，但不触发 items 替换。 */
+const elapsedLabel = (startedAt: number) => {
+  void clockTick.value
+  return formatElapsed(startedAt)
+}
+
+/** 用「ID + 状态 + 标题」判断数据是否变化；不变时不替换数组引用。 */
+const itemsSignature = (list: RunningTaskItem[]) =>
+  list
+    .map((item) => `${item.kind}:${item.id}:${item.status}:${item.title}`)
+    .sort()
+    .join('|')
+
+const load = async (options: { silent?: boolean } = {}) => {
+  if (!props.conversationId || inflight) return
+  inflight = true
+  if (!options.silent) loading.value = true
   try {
     const resp = await listRunningTasks(props.conversationId)
-    items.value = resp.data?.items || []
+    const next = resp.data?.items || []
+    if (itemsSignature(next) !== itemsSignature(items.value)) {
+      items.value = next
+    }
+    clockTick.value += 1
     maybeAutoOpen()
   } catch {
     // 面板轮询失败不打扰对话，保留上一次结果
   } finally {
-    loading.value = false
+    inflight = false
+    if (!options.silent) loading.value = false
   }
 }
 
 const schedulePolling = () => {
   if (typeof window === 'undefined') return
   if (timer) clearInterval(timer)
-  timer = setInterval(load, open.value ? POLL_OPEN_MS : POLL_IDLE_MS)
+  // 轮询静默：不改 loading（刷新按钮不闪），数据不变不替换 items（列表不闪）
+  timer = setInterval(() => load({ silent: true }), open.value ? POLL_OPEN_MS : POLL_IDLE_MS)
 }
 
 const stopPolling = () => {
@@ -101,7 +123,7 @@ const stopPolling = () => {
 }
 
 const startPolling = () => {
-  load()
+  load({ silent: true })
   schedulePolling()
 }
 
@@ -258,7 +280,7 @@ onBeforeUnmount(() => {
           type="button"
           class="rounded px-1.5 py-0.5 text-xs text-subtle hover:bg-surface-2"
           :disabled="loading"
-          @click="load"
+          @click="load()"
         >
           {{ t('taskDock.refresh') }}
         </button>
@@ -292,7 +314,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-subtle">
                   <span>{{ statusLabel(item.status) }}</span>
-                  <span v-if="item.started_at">{{ formatElapsed(item.started_at) }}</span>
+                  <span v-if="item.started_at">{{ elapsedLabel(item.started_at) }}</span>
                   <span v-if="item.kind === 'terminal' && item.detail?.cwd" class="truncate">
                     {{ item.detail.cwd }}
                   </span>
