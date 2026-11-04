@@ -81,7 +81,7 @@ class MailConfigService:
                 cfg[k] = str(val).strip()
         host = cfg.get("smtp_host", "")
         if not host:
-            raise ValueError("smtp_host 不能为空")
+            raise ValueError("SMTP 服务器地址不能为空")
         row = self._row()
         row.configs = cfg
         self.session.commit()

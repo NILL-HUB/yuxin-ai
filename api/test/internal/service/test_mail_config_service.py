@@ -128,7 +128,7 @@ def test_mail_config_update_requires_smtp_host():
     from internal.service.mail_config_service import MailConfigService
 
     svc = MailConfigService(session=_fake_session_factory())
-    with pytest.raises(ValueError, match="smtp_host 不能为空"):
+    with pytest.raises(ValueError, match="SMTP 服务器地址不能为空"):
         svc.update_config({"username": "noreply@x.com"})
 
 
