@@ -15,6 +15,7 @@ import { useI18n } from 'vue-i18n'
 import { buildHomeNewConversationQuery } from '@/user/views/pages/home-new-conversation'
 import { useProactiveFeedWebSocket } from '@/shared/hooks/use-proactive-feed-websocket'
 import { useProactiveUnread } from '@/shared/hooks/use-proactive-unread'
+import { displayConversationName } from '@/shared/utils/conversation-display'
 
 interface Props {
   collapsed?: boolean
@@ -564,7 +565,7 @@ onUnmounted(() => {
                 class="text-subtle group-hover:text-current shrink-0"
               />
               <icon-apps v-else class="text-subtle group-hover:text-current shrink-0" />
-              <div class="flex-1 line-clamp-1 break-all">{{ conversation.name }}</div>
+              <div class="flex-1 line-clamp-1 break-all">{{ displayConversationName(conversation.name, t) }}</div>
             </div>
             <a-dropdown position="br">
               <a-button

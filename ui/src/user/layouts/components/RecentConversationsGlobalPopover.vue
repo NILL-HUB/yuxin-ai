@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { XIAOYU_NAME } from '@/shared/config/brand'
 import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
 import ScheduleGroupCard from '@/shared/components/chat/ScheduleGroupCard.vue'
+import { displayConversationName } from '@/shared/utils/conversation-display'
 import { getScheduleGroups } from '@/shared/services/conversation'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -203,7 +204,7 @@ onUnmounted(() => {
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-1.5">
               <div class="font-medium text-sm text-text truncate">
-                {{ conversation.name }}
+                {{ displayConversationName(conversation.name, t) }}
               </div>
             </div>
             <div class="text-xs text-muted mt-0.5">

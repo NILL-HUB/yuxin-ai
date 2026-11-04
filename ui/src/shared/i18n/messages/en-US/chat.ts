@@ -1,4 +1,5 @@
 export default  {
+    untitledConversation: 'New conversation',
     composer: {
       placeholder: 'Send a message',
       uploadDisabled: 'Image upload is not supported here',

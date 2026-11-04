@@ -1,4 +1,5 @@
 export default  {
+    untitledConversation: '新对话',
     composer: {
       placeholder: '发送消息',
       uploadDisabled: '当前不支持图片上传',
