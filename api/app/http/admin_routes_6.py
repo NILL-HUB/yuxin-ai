@@ -872,6 +872,9 @@ def register_routes(quart_app):
         payload = await request.get_json(force=True, silent=True) or {}
         policy_ids = payload.get("policy_ids")
         risk_level = payload.get("risk_level")
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         if not policy_ids:
             return a._json_resp(
                 code="validate_error",

@@ -136,7 +136,12 @@ class AdminToolGovernanceService:
             description=payload.get("description"),
         )
         self.session.add(policy)
-        self.session.commit()
+        try:
+            self.session.commit()
+        except Exception as exc:
+            # tool_id 唯一约束：重复建档要让管理员看到可读原因，而不是 500
+            self.session.rollback()
+            raise ValueError(f"tool_id 已存在治理策略：{payload['tool_id']}") from exc
         result = self._serialize_policy(policy)
         self._audit(
             action="tool_governance.create",
@@ -169,7 +174,11 @@ class AdminToolGovernanceService:
         if "description" in payload:
             policy.description = payload["description"]
         policy.updated_at = self._now()
-        self.session.commit()
+        try:
+            self.session.commit()
+        except Exception as exc:
+            self.session.rollback()
+            raise ValueError(f"tool_id 已存在治理策略：{policy.tool_id}") from exc
         result = self._serialize_policy(policy)
         self._audit(
             action="tool_governance.update",
