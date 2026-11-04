@@ -110,7 +110,7 @@ export default  {
       setPassword: 'Set Password',
       confirmNewPassword: 'Confirm New Password',
       currentPasswordPlaceholder: 'Enter your current password',
-      newPasswordPlaceholder: 'Use 8 to 16 characters with at least one letter and one number',
+      newPasswordPlaceholder: 'Use 6–32 characters including at least one letter and one number',
       confirmNewPasswordPlaceholder: 'Enter the new password again',
       forgotPasswordHint:
         'If you forget your password, you can reset it from the login page with an email verification code.',
@@ -203,7 +203,7 @@ export default  {
         'Please enter your current password to confirm the email change',
       enterNewPassword: 'Please enter a new password',
       passwordMismatch: 'The two new passwords do not match',
-      passwordRuleInvalid: 'Use 8 to 16 characters with at least one letter and one number',
+      passwordRuleInvalid: 'Use 6–32 characters including at least one letter and one number',
       deviceLoadError: 'Failed to load device data. Refresh and try again.',
       confirmUnbind:
         'Unlink {provider}? You will no longer be able to use it to sign in to this account.',

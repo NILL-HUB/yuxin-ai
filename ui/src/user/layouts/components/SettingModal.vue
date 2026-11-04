@@ -29,6 +29,7 @@ import { formatTimestampLong } from '@/shared/utils/time-formatter'
 import { copyTextToClipboard } from '@/shared/utils/clipboard'
 import { type AccountLoginHistoryItem, type AccountSessionItem } from '@/shared/models/account'
 import { getErrorMessage } from '@/shared/utils/error'
+import { isPasswordValid } from '@/shared/utils/password-policy'
 import { buildSessionMetaItems } from '@/user/layouts/components/setting-session-display'
 import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from '@/shared/i18n'
 import AppPagination from '@/shared/components/AppPagination.vue'
@@ -687,8 +688,8 @@ const handleSavePassword = async () => {
     return
   }
 
-  const passwordRegex = /^(?=.*[a-zA-Z])(?=.*\d).{8,16}$/
-  if (!passwordRegex.test(new_password)) {
+  // 与后端 password_pattern 同源（6-32 位、含字母+数字），不再使用更严格的 8-16。
+  if (!isPasswordValid(new_password)) {
     Message.error(t('settings.messages.passwordRuleInvalid'))
     return
   }

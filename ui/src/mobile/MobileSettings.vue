@@ -109,6 +109,7 @@ import { getAppLocale, setAppLocale } from '@/shared/i18n'
 import type { AppLocale } from '@/shared/i18n'
 import { getUserAvatarUrl } from '@/shared/utils/helper'
 import { getErrorMessage } from '@/shared/utils/error'
+import { isPasswordValid } from '@/shared/utils/password-policy'
 
 const { t, locale } = useI18n()
 const router = useRouter()
@@ -132,7 +133,7 @@ const avatarUrl = computed(
 )
 const nameDirty = computed(() => nameInput.value.trim() !== (accountStore.account.name || '').trim())
 const canSavePassword = computed(
-  () => currentPassword.value.length > 0 && newPassword.value.length >= 6,
+  () => currentPassword.value.length > 0 && isPasswordValid(newPassword.value),
 )
 const currentLocale = computed(() => getAppLocale() as AppLocale)
 const localeOptions: Array<{ value: AppLocale; label: string }> = [
