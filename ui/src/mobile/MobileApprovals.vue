@@ -167,7 +167,17 @@
         </article>
       </template>
 
-      <div v-if="!pendingItems.length && !actionItems.length" class="m-empty">
+      <div
+        v-if="loadError && !pendingItems.length && !actionItems.length"
+        class="m-empty"
+        role="alert"
+      >
+        <icon-exclamation-circle class="m-empty__icon" />
+        <p class="m-empty__title">{{ t('approvals.loadFailed') }}</p>
+        <p class="m-empty__hint">{{ t('mobile.approvals.loadFailedHint') }}</p>
+        <AppButton size="small" @click="load">{{ t('mobile.approvals.loadRetry') }}</AppButton>
+      </div>
+      <div v-else-if="!pendingItems.length && !actionItems.length" class="m-empty">
         <icon-check-circle class="m-empty__icon" />
         <p class="m-empty__title">{{ t('mobile.approvals.emptyPending') }}</p>
         <p class="m-empty__hint">{{ t('mobile.approvals.emptyPendingHint') }}</p>
@@ -235,7 +245,13 @@
         </div>
       </article>
 
-      <div v-if="!feedItems.length" class="m-empty">
+      <div v-if="loadError && !feedItems.length" class="m-empty" role="alert">
+        <icon-exclamation-circle class="m-empty__icon" />
+        <p class="m-empty__title">{{ t('approvals.proactiveFeed.loadFailed') }}</p>
+        <p class="m-empty__hint">{{ t('mobile.approvals.loadFailedHint') }}</p>
+        <AppButton size="small" @click="load">{{ t('mobile.approvals.loadRetry') }}</AppButton>
+      </div>
+      <div v-else-if="!feedItems.length" class="m-empty">
         <icon-notification class="m-empty__icon" />
         <p class="m-empty__title">{{ t('approvals.proactiveFeed.empty') }}</p>
         <p class="m-empty__hint">{{ t('approvals.proactiveFeed.emptyHint') }}</p>
@@ -343,6 +359,8 @@ const actionItems = ref<ProactiveFeedItem[]>([])
 const feedItems = ref<ProactiveFeedItem[]>([])
 const feedScope = ref<'pending' | 'processed'>('pending')
 const loading = ref(false)
+// 加载失败时不能落到「暂无待处理」空态：那会让用户以为真的没有事项。
+const loadError = ref(false)
 const actionId = ref('')
 const remembered = ref<Set<string>>(new Set())
 const showDetails = ref<Set<string>>(new Set())
@@ -387,6 +405,7 @@ const loadFeed = async () => {
 
 const load = async () => {
   loading.value = true
+  loadError.value = false
   try {
     if (activeTab.value === 'pending') await loadPending()
     else await loadFeed()
@@ -403,6 +422,7 @@ const load = async () => {
       await loadFeed()
     }
   } catch {
+    loadError.value = true
     Message.error(
       activeTab.value === 'pending'
         ? t('approvals.loadFailed')
