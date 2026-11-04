@@ -36,6 +36,7 @@ export default  {
       imageInputUnsupported:
         'Image input is not supported in public app preview. Remove the image and try again.',
       sendFailed: 'Failed to send message',
+      timeout: 'The response timed out. Try again or rephrase your question.',
       uploadDisabled: 'Image input is not supported in public app preview',
       clearSession: 'Clear conversation',
       placeholder: 'Type your question…',

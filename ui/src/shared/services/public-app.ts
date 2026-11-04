@@ -85,6 +85,9 @@ export function sendPublicAppA2aMessage(
   contextId: string = '',
   imageUrls: string[] = [],
   onData?: Parameters<typeof ssePost>[2],
+  // 预览是“试用”场景，不能像后台任务一样无限等：无任何进展时 5 分钟收口，
+  // 避免模型/网络挂起后用户永远看到「正在思考」且无法重试。
+  timeoutMs: number = 300_000,
 ) {
   const req = {
     message: {
@@ -97,7 +100,7 @@ export function sendPublicAppA2aMessage(
     contextId,
   }
   if (onData) {
-    return ssePost(`/public/apps/${appId}/a2a/messages`, { body: req }, onData)
+    return ssePost(`/public/apps/${appId}/a2a/messages`, { body: req }, onData, timeoutMs)
   }
   return post<BaseResponse<{
     contextId: string

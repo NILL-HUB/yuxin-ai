@@ -247,7 +247,17 @@ const handleSubmit = async () => {
       },
     )
   } catch (error: unknown) {
-    Message.error(error instanceof Error ? error.message : t('publicApps.debug.sendFailed'))
+    // 超时/中止给可读提示：ssePost 的 AbortError message 是英文底层文案，不能直接展示
+    const aborted =
+      error instanceof Error &&
+      (error.name === 'AbortError' || /abort/i.test(error.message))
+    Message.error(
+      aborted
+        ? t('publicApps.debug.timeout')
+        : error instanceof Error
+          ? error.message
+          : t('publicApps.debug.sendFailed'),
+    )
   } finally {
     loading.value = false
     taskId.value = ''

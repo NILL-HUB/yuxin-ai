@@ -35,6 +35,7 @@ export default  {
       emptyQuery: '用户提问不能为空',
       imageInputUnsupported: '当前公共应用预览链路暂不支持图片输入，请移除图片后重试',
       sendFailed: '发送消息失败',
+      timeout: '响应超时，请稍后重试或换一种问法',
       uploadDisabled: '当前公共应用预览链路暂不支持图片输入',
       clearSession: '清空对话',
       placeholder: '输入你的问题…',
