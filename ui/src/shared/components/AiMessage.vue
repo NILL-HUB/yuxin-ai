@@ -177,10 +177,20 @@ const computeRenderedTextParts = () => {
 
 // 渲染节流：用 requestAnimationFrame 合并多次 SSE 事件为单帧渲染
 // 真流式模式下每个 LLM token 都会触发 resolvedAnswerParts 变化，
-// 不节流会导致每个 token 都全量重算 markdown（含语法高亮），造成严重闪烁
+// 不节流会导致每个 token 都全量重算 markdown（含语法高亮），造成严重闪烁。
+// 但**非流式（loading=false）时必须同步渲染**：后台标签页 / 窗口失焦时浏览器会
+// 暂停或大幅节流 rAF，历史消息与刚完成的回答会一直空白（实测预览页回答不显示）。
 watch(
-  () => [resolvedAnswerParts.value, revealedSensitive.value, privacyEnabled.value],
+  () => [resolvedAnswerParts.value, revealedSensitive.value, privacyEnabled.value, props.loading],
   () => {
+    if (!props.loading) {
+      if (renderRafId !== null) {
+        cancelAnimationFrame(renderRafId)
+        renderRafId = null
+      }
+      renderedTextParts.value = computeRenderedTextParts()
+      return
+    }
     if (renderRafId !== null) return
     renderRafId = requestAnimationFrame(() => {
       renderRafId = null
