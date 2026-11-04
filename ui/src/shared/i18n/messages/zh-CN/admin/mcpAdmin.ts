@@ -57,6 +57,7 @@ export default  {
       probeButton: '测试连接',
       probeSuccess: '连接成功：发现 {count} 个工具',
       probeFailed: '连接失败',
+      probeFailedDetail: '连接失败：{reason}',
       syncButton: '同步工具',
       syncRunning: '同步中…',
       syncReady: '工具已同步',

@@ -33,6 +33,22 @@ class CliProvider(Base):
         Index("cli_provider_account_id_idx", "account_id"),
         Index("cli_provider_is_public_idx", "is_public"),
         Index("cli_provider_task_keywords_idx", "task_keywords", postgresql_using="gin"),
+        # name 是工具来源的唯一标识：平台级（account_id IS NULL）与账号级
+        # 各自唯一。Postgres 默认唯一索引把 NULL 视为互不相等，故用两个
+        # 部分唯一索引分别覆盖两个作用域。
+        Index(
+            "uq_cli_provider_platform_name",
+            "name",
+            unique=True,
+            postgresql_where=text("account_id IS NULL"),
+        ),
+        Index(
+            "uq_cli_provider_account_name",
+            "account_id",
+            "name",
+            unique=True,
+            postgresql_where=text("account_id IS NOT NULL"),
+        ),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, nullable=False)

@@ -58,6 +58,7 @@ export default  {
       probeButton: 'Test connection',
       probeSuccess: 'Connected: {count} tools found',
       probeFailed: 'Connection failed',
+      probeFailedDetail: 'Connection failed: {reason}',
       syncButton: 'Sync tools',
       syncRunning: 'Syncing…',
       syncReady: 'Tools synced',

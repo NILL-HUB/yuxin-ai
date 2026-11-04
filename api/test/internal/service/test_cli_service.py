@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from internal.exception import FailException
 from internal.model.cli import CliProvider, CliTool
 from internal.service.cli_service import CliService
 
@@ -302,6 +303,27 @@ def test_sync_tools_uses_tool_schema_as_single_source():
     assert db.session.deleted == [CliTool]
     added_tools = [r for r in db.session.added if isinstance(r, CliTool)]
     assert [t.name for t in added_tools] == ["caption"]
+
+
+def test_create_provider_rejects_duplicate_name_in_same_scope():
+    svc, db = _service_with_fake_db()
+    # 预置一条同名平台级 provider（fake 查询按 id=None 命中）
+    db.session.added.append(CliProvider(account_id=None, name="vc"))
+
+    with pytest.raises(FailException):
+        svc.create_provider(
+            account_id=None,
+            name="vc",
+            label="VC",
+            description="d",
+            category="video",
+            command="c",
+            args=[],
+            env={},
+            tool_schema={"caption": {"description": "d"}},
+            task_keywords=[],
+            timeout_seconds=30,
+        )
 
 
 @pytest.mark.parametrize("tool_names", [None, ["caption"]])

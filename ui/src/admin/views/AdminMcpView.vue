@@ -379,8 +379,11 @@ const handleProbeMcp = async (provider: McpProvider) => {
         t('admin.mcpAdmin.probeSuccess', { count: result.tool_count ?? 0 }),
       )
     } else {
+      const reason = result?.error || result?.reason_code
       Message.error(
-        result?.error || result?.reason_code || t('admin.mcpAdmin.probeFailed'),
+        reason
+          ? t('admin.mcpAdmin.probeFailedDetail', { reason })
+          : t('admin.mcpAdmin.probeFailed'),
       )
     }
   } catch (error) {

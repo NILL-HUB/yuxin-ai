@@ -72,6 +72,7 @@
 CLI 是与 `builtin` / `api_tool` / `mcp` / `skill` 并列的**独立工具来源**（`source_type=cli`）：
 
 - **数据/服务/路由/UI 独立**：`cli_provider` / `cli_tool` 两张表 + `CliService` + `/admin/cli`，不寄生 `mcp_provider`。
+- **标识唯一**：`cli_provider.name` 是工具来源的唯一标识，平台级（`account_id IS NULL`）与账号级各自唯一（两个部分唯一索引 `uq_cli_provider_platform_name` / `uq_cli_provider_account_name`，`CliService.create_provider` 同时做前置校验并返回可读错误）；重复注册会产生同名 provider 与重复工具名，污染工具池候选。
 - **能力说明书**：`cli_provider.tool_schema`（`{tool_name: {description, parameters}}`）在注册/更新时展开写入 `cli_tool`（候选唯一事实源）。
 - **全量进池**：`cli_tool` 全部子命令以工具级 description 进入工具池候选，经 `ToolSelectorService`（关键词快通道 + LLM 兜底）选择，与其它来源同池竞争。
 - **执行复用**：选中后由 `CliService.build_selected_tools` 构造 binding 交给 `McpToolFactory`（内部走 `McpStdioClient` 的 `protocol=raw`）执行。

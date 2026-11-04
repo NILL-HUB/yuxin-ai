@@ -17,6 +17,7 @@ from injector import inject
 from pkg.sqlalchemy import SQLAlchemy
 
 from internal.core.tools.mcp_tools.providers.mcp_tool_factory import McpToolFactory
+from internal.exception import FailException
 from internal.model.cli import CliProvider, CliTool
 from internal.service.tool_credential_encryptor import encrypt_env
 
@@ -77,6 +78,20 @@ class CliService:
     # 写路径
     # ------------------------------------------------------------------ #
 
+    def _ensure_name_available(self, name: str, account_id: Any) -> None:
+        """校验 CLI 标识在所属作用域内唯一。
+
+        平台级（account_id=None）与账号级是两套命名空间：同名 CLI 允许分属
+        不同账号，但同一作用域内必须唯一。
+        """
+        query = self.db.session.query(CliProvider).filter(CliProvider.name == name)
+        if account_id is None:
+            query = query.filter(CliProvider.account_id.is_(None))
+        else:
+            query = query.filter(CliProvider.account_id == account_id)
+        if query.one_or_none() is not None:
+            raise FailException(f"CLI 标识「{name}」已存在，请换一个唯一标识")
+
     def create_provider(
         self,
         *,
@@ -99,6 +114,9 @@ class CliService:
         `account_id` 为 None 表示平台级（admin 创建，配合 `is_public=True`
         对全部账号可见）；账号自建的私有 provider 传自身账号 id。
         """
+        # 平台级与账号级各自保证唯一：name 是工具来源标识，重复注册会生成
+        # 同名 provider 与重复工具名，导致工具池候选歧义。
+        self._ensure_name_available(name, account_id)
         provider = CliProvider(
             account_id=account_id,
             name=name,
