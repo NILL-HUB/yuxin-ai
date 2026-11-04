@@ -143,7 +143,7 @@ def _build_tool_progress_index(agent_thoughts) -> dict[str, tuple[str, str]]:
     return index
 
 
-_INTERRUPTED_ANSWER_MARKER = "（用户打断了上一条回复，请等待新的指令）"
+_INTERRUPTED_ANSWER_MARKER = "（已停止生成，等待你的新指令）"
 
 # 按需挂载的内置工具（**不预挂载**）：每个请求都把它们塞进提示词会把 schema 撑到上万 token，
 # 而它们大多只在特定意图下才需要。它们仍会出现在「能力域目录」里（Agent 知道存在），

@@ -336,7 +336,7 @@ class TestAssistantAgentService:
 
         AssistantAgentService.stop_chat(task_id, account, service=service)
 
-        assert message.answer == "（用户打断了上一条回复，请等待新的指令）"
+        assert message.answer == "（已停止生成，等待你的新指令）"
         assert message.status == "stop"
         assert commits == [True]
 
@@ -429,7 +429,7 @@ class TestAssistantAgentService:
 
         assert updates == [
             {
-                "answer": "（用户打断了上一条回复，请等待新的指令）",
+                "answer": "（已停止生成，等待你的新指令）",
                 "status": "stop",
             }
         ]
