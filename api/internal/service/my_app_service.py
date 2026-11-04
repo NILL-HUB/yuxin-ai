@@ -4,6 +4,7 @@ from internal.entity.app_entity import AppStatus
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
 from internal.model.app import App
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 
 class MyAppService:
@@ -66,7 +67,7 @@ class MyAppService:
         return {
             "id": str(app.id),
             "name": app.name,
-            "icon": app.icon,
+            "icon": refresh_asset_url(app.icon),
             "description": app.description,
             "created_at": self._timestamp(app.created_at),
             "source": "forked",

@@ -33,6 +33,7 @@ export const useAssistantAgentChat = () => {
     onData: (event_response: Record<string, unknown>) => void,
     signal?: AbortSignal,
     execution_device_id?: string,
+    new_conversation: boolean = false,
   ) => {
     // 会话级设备绑定：
     // - 显式 override（HomeView 的位置选择器）优先，空串=切回云端/解绑；
@@ -58,6 +59,7 @@ export const useAssistantAgentChat = () => {
         onData,
         deviceId,
         signal,
+        new_conversation,
       )
     } finally {
       activeRequestCount.value = Math.max(activeRequestCount.value - 1, 0)

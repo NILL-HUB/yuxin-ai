@@ -5,6 +5,7 @@ from marshmallow import Schema, fields, pre_dump
 from wtforms import BooleanField, IntegerField, StringField
 from wtforms.validators import DataRequired, Length, NumberRange, Optional, Regexp, ValidationError
 
+from internal.lib.asset_url_resolver import refresh_asset_url
 from internal.lib.helper import datetime_to_timestamp
 from internal.schema import DictField, ListField
 from pkg.paginator import PaginatorReq
@@ -254,7 +255,7 @@ class SkillPackageResp(Schema):
             "source_path": data.source_path,
             "name": data.name,
             "label": data.label,
-            "icon": data.icon,
+            "icon": refresh_asset_url(data.icon),
             "description": data.description,
             "readme": getattr(data, "readme", ""),
             "category": data.category,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useGetKnowledgeBase } from '@/user/hooks/use-knowledge-base'
 import UsagePanel from './components/UsagePanel.vue'
 import PartitionTreeNav from './components/PartitionTreeNav.vue'
@@ -9,6 +10,7 @@ import MaterialDetailDrawer from './components/MaterialDetailDrawer.vue'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const route = useRoute()
+const { t } = useI18n()
 const knowledgeBaseId = computed(() => String(route.params.dataset_id ?? ''))
 
 const { knowledgeBase: dataset, loadKnowledgeBase } = useGetKnowledgeBase()
@@ -35,6 +37,13 @@ const onDeleted = () => {
         <a-button size="mini" type="text" class="!text-text-2">
           <template #icon><icon-left /></template>
           <span class="max-w-[320px] truncate">{{ dataset.name || '' }}</span>
+        </a-button>
+      </router-link>
+      <router-link
+        :to="{ name: 'space-datasets-documents-list', params: { dataset_id: knowledgeBaseId } }"
+      >
+        <a-button type="primary" size="small">
+          {{ t('space.datasets.documents.addFile') }}
         </a-button>
       </router-link>
     </div>

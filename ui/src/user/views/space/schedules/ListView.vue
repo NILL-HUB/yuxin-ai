@@ -127,6 +127,12 @@ const handleRunNow = async (task: ScheduleTaskItem) => {
   try {
     await runScheduleTaskNow(task.id, isAdminContext.value)
     Message.success(t('space.schedules.runNowSuccess'))
+    // 立即执行是同步完成的：刷新行数据与已展开的运行记录，避免仍显示
+    //「从未运行 / 0 次」让用户误以为没触发。
+    await loadTasks()
+    if (expandedRows.value[task.id]) {
+      await loadRuns(task, true)
+    }
   } catch (error: unknown) {
     Message.error(getErrorMessage(error, t('space.schedules.loadFailed')))
   }
@@ -137,11 +143,8 @@ const runsLoading = ref(false)
 const runsMap = ref<Record<string, ScheduleTaskRunItem[]>>({})
 const expandedRows = ref<Record<string, boolean>>({})
 
-const toggleExpand = async (task: ScheduleTaskItem) => {
-  const willOpen = !expandedRows.value[task.id]
-  expandedRows.value = { ...expandedRows.value, [task.id]: willOpen }
-  if (!willOpen) return
-  if (runsMap.value[task.id]) return
+const loadRuns = async (task: ScheduleTaskItem, force = false) => {
+  if (!force && runsMap.value[task.id]) return
   runsLoading.value = true
   try {
     const res = await listScheduleTaskRuns(task.id, 1, 10, isAdminContext.value)
@@ -151,6 +154,13 @@ const toggleExpand = async (task: ScheduleTaskItem) => {
   } finally {
     runsLoading.value = false
   }
+}
+
+const toggleExpand = async (task: ScheduleTaskItem) => {
+  const willOpen = !expandedRows.value[task.id]
+  expandedRows.value = { ...expandedRows.value, [task.id]: willOpen }
+  if (!willOpen) return
+  await loadRuns(task)
 }
 
 const getLastRunStatusText = (task: ScheduleTaskItem) => {

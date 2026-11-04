@@ -447,6 +447,8 @@ const send = async () => {
         }
       },
       controller.signal,
+      undefined,
+      !conversationId.value,
     )
   } catch {
     streaming.loading = false

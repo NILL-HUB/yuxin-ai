@@ -7,10 +7,15 @@ from wtforms.validators import DataRequired, Length, URL, ValidationError, Optio
 
 from internal.entity.agent_entity import normalize_agent_metadata
 from internal.entity.app_entity import AppConfigType, AppStatus
+from internal.lib.asset_url_resolver import (
+    refresh_asset_url,
+    refresh_asset_urls_in_text,
+)
 from internal.lib.helper import datetime_to_timestamp, build_input_parts, build_output_payload
+from internal.lib.task_query_display import display_task_query
 from internal.model import App, AppConfigVersion, Message
-from pkg.paginator import PaginatorReq
 from internal.schema import DictField, ListField
+from pkg.paginator import PaginatorReq
 
 
 class CreateAppReq(Form):
@@ -72,7 +77,7 @@ class GetAppsWithPageResp(Schema):
         return {
             "id": data.id,
             "name": data.name,
-            "icon": data.icon,
+            "icon": refresh_asset_url(data.icon),
             "description": data.description,
             "preset_prompt": app_config.preset_prompt,
             "model_config": {
@@ -82,7 +87,7 @@ class GetAppsWithPageResp(Schema):
             "status": data.status,
             "is_public": data.is_public,
             "creator_name": data.account.name if data.account else "",
-            "creator_avatar": data.account.avatar if data.account else "",
+            "creator_avatar": refresh_asset_url(data.account.avatar) if data.account else "",
             "draft_updated_at": datetime_to_timestamp(data.draft_app_config.updated_at),
             "updated_at": datetime_to_timestamp(data.updated_at),
             "created_at": datetime_to_timestamp(data.created_at),
@@ -110,7 +115,7 @@ class GetAppResp(Schema):
             "id": data.id,
             "debug_conversation_id": data.debug_conversation_id if data.debug_conversation_id else "",
             "name": data.name,
-            "icon": data.icon,
+            "icon": refresh_asset_url(data.icon),
             "description": data.description,
             "status": data.status,
             "is_public": data.is_public,
@@ -345,10 +350,10 @@ class GetDebugConversationMessagesWithPageResp(Schema):
         return {
             "id": data.id,
             "conversation_id": data.conversation_id,
-            "query": data.query,
+            "query": display_task_query(data.query),
             "image_urls": data.image_urls,
-            "input_parts": build_input_parts(data.query, data.image_urls),
-            "answer": data.answer,
+            "input_parts": build_input_parts(display_task_query(data.query), data.image_urls),
+            "answer": refresh_asset_urls_in_text(data.answer),
             "answer_parts": output_payload["answer_parts"],
             "artifacts": output_payload["artifacts"],
             "total_token_count": data.total_token_count,

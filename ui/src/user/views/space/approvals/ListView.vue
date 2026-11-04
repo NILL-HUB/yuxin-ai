@@ -563,7 +563,7 @@
       :visible="cancelTarget !== null"
       :title="t('approvals.cancel')"
       :message="t('approvals.cancelled')"
-      :target="cancelTarget?.tool_name || ''"
+      :target="cancelTarget ? toolLabel(cancelTarget.tool_name) : ''"
       :confirm-text="t('approvals.cancel')"
       :loading="cancelLoading"
       confirm-variant="danger"
@@ -1038,11 +1038,25 @@ const levelDescription = computed(() => {
   return t(`approvals.proactiveFeed.levels.${suffix}`)
 })
 
+const TOOL_NAME_I18N: Record<string, string> = {
+  proactive_action: 'proactiveAction',
+  os_workspace_scope: 'workspaceScope',
+  os_system_control: 'systemControl',
+  os_disk_cleanup: 'diskCleanup',
+  memory_remove: 'deleteMemory',
+  send_email: 'sendEmail',
+  send_sms: 'sendSms',
+  platform_publish: 'publish',
+  purge_recycle_bin_item: 'purge',
+  account_change_email: 'changeEmail',
+  account_change_password: 'changePassword',
+  computer_action: 'computerAction',
+  browser_action: 'browserAction',
+}
+
 const toolLabel = (name: string) => {
-  if (name === 'proactive_action') {
-    return t('approvals.toolNames.proactiveAction')
-  }
-  return name
+  const key = TOOL_NAME_I18N[name]
+  return key ? t(`approvals.toolNames.${key}`) : name
 }
 
 const kindLabel = (kind: string) => {

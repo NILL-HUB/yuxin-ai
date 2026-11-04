@@ -74,6 +74,7 @@ from .workflow_app_service import WorkflowAppService
 from ..core.language_model.entities.model_entity import ModelParameterType
 from ..entity.app_entity import AppType
 from ..entity.workflow_entity import WorkflowStatus
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 
 logger = logging.getLogger(__name__)
@@ -835,7 +836,7 @@ class AppService(BaseService):
             "exported_at": datetime.now(UTC).isoformat(),
             "app": {
                 "name": app.name,
-                "icon": app.icon,
+                "icon": refresh_asset_url(app.icon),
                 "description": app.description,
                 "app_type": app.app_type,
                 "tags": list(app.tags or []),

@@ -179,6 +179,7 @@ export default  {
       privacyUnlocking: 'Verifying…',
       privacyUnlockFailed: 'Verification failed, please try again',
       privacyLockHint: 'Set or reset the privacy PIN in Account Settings → Privacy & Security.',
+      privacyResetAction: 'Forgot your PIN? Reset it in settings',
       // Node detail panel (MemoryNodeDetail.vue): title / empty / meta / decay / actions
       detail: {
         title: 'Memory Details',

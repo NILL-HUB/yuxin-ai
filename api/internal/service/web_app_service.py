@@ -30,6 +30,7 @@ from .skill_service import SkillService
 from .memory.user_memory_recall import recall_user_memory_for_chat
 from internal.core.agent.agents import AgentQueueManager
 from internal.lib.runtime_context import session_scope
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,7 @@ class WebAppService(BaseService):
         # 3.提取信息并返回
         return {
             "id": str(app.id),
-            "icon": app.icon,
+            "icon": refresh_asset_url(app.icon),
             "name": app.name,
             "description": app.description,
             "app_config": {

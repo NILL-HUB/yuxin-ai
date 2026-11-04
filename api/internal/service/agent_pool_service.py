@@ -7,6 +7,7 @@ from internal.entity.agent_entity import AgentRiskLevel, normalize_agent_metadat
 from internal.entity.app_entity import AppStatus
 from internal.extension.database_extension import db
 from internal.model.app import App
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 
 BUILTIN_AGENT_CANDIDATES = [
@@ -233,7 +234,7 @@ class AgentCandidateCollector:
             "id": str(app.id),
             "agent_id": str(app.id),
             "name": app.name,
-            "icon": app.icon,
+            "icon": refresh_asset_url(app.icon),
             "description": app.description,
             "status": app.status,
             "is_public": app.is_public,
@@ -357,7 +358,7 @@ class AgentPolicyFilter:
             "id": str(app.id),
             "agent_id": str(app.id),
             "name": app.name,
-            "icon": app.icon,
+            "icon": refresh_asset_url(app.icon),
             "description": app.description,
             "status": app.status,
             "is_public": app.is_public,

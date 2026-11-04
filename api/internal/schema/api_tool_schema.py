@@ -3,6 +3,7 @@ from wtforms import StringField, ValidationError
 from wtforms.validators import DataRequired,Length,URL, Optional
 from .schema import ListField
 from marshmallow import Schema,fields,pre_dump
+from internal.lib.asset_url_resolver import refresh_asset_url
 from internal.model import ApiToolProvider,ApiTool
 from internal.lib.helper import datetime_to_timestamp
 from pkg.paginator import PaginatorReq
@@ -136,7 +137,7 @@ class GetApiToolResp(Schema):
             "provider": {
                 "id": provider.id,
                 "name": provider.name,
-                "icon": provider.icon,
+                "icon": refresh_asset_url(provider.icon),
                 "description": provider.description,
                 "headers": provider.headers
             }
@@ -161,7 +162,7 @@ class GetApiToolProvidersWithPageResp(Schema):
         return {
             "id": data.id,
             "name": data.name,
-            "icon": data.icon,
+            "icon": refresh_asset_url(data.icon),
             "description": data.description,
             "headers": data.headers,
             "tools": [{

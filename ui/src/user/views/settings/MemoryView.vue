@@ -212,11 +212,14 @@ const handleEditSave = async () => {
       editModalVisible.value = false
       // 内容已变更 → 重置摘要加载标记
       resetDigestLoadState()
-      // 重新加载详情和子图
-      await Promise.all([
-        handleSelectNode(selectedNodeId.value),
-        selectedClusterType.value && handleSelectCluster(selectedClusterType.value),
-      ])
+      // 编辑是「旧节点失效 + 新节点生效」：必须重新选中后端返回的新节点，
+      // 否则详情仍读旧节点（内容不变），看起来像没保存。
+      const nextNodeId = String(resp.new_memory_id || selectedNodeId.value)
+      const clusterType = selectedClusterType.value
+      if (clusterType) {
+        await handleSelectCluster(clusterType)
+      }
+      await handleSelectNode(nextNodeId)
     } else {
       Message.error(resp.error || t('memory.graph.editFailed'))
     }
@@ -449,6 +452,12 @@ watch(
           <p class="mt-3 text-center text-xs text-muted">
             {{ t('memory.graph.privacyLockHint') }}
           </p>
+          <router-link
+            :to="{ path: '/home', query: { settings: 'account', tab: 'privacy' } }"
+            class="mt-2 block text-center text-xs text-brand-text hover:underline"
+          >
+            {{ t('memory.graph.privacyResetAction') }}
+          </router-link>
         </div>
       </section>
 

@@ -515,7 +515,7 @@ class TestAssistantAgentService:
         monkeypatch.setattr(
             service,
             "_get_or_create_assistant_agent_conversation",
-            lambda target: active_conversation,
+            lambda target, force_new=False: active_conversation,
         )
 
         result = service._resolve_assistant_agent_conversation(
@@ -543,6 +543,47 @@ class TestAssistantAgentService:
         result = service._get_or_create_assistant_agent_conversation(account)
 
         assert result is existing
+
+    def test_get_or_create_assistant_agent_conversation_force_new_ignores_pointer(
+        self, app, monkeypatch
+    ):
+        """显式新建会话必须忽略账号当前会话指针，否则新消息继续写进旧会话。"""
+        service = self._build_service()
+        old_id = uuid4()
+        account = Account(id=uuid4(), assistant_agent_conversation_id=old_id)
+        existing = SimpleNamespace(
+            id=old_id,
+            is_deleted=False,
+            created_by=account.id,
+            invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+        )
+        locked_account = Account(id=account.id, assistant_agent_conversation_id=old_id)
+        monkeypatch.setattr(
+            "internal.service.assistant_agent_service.Conversation",
+            _ConversationDraft,
+        )
+        added = []
+        session = SimpleNamespace(
+            query=lambda *_args, **_kwargs: _LockedAccountQuery(locked_account),
+            add=added.append,
+            flush=lambda: None,
+        )
+        service.db = SimpleNamespace(
+            session=session,
+            auto_commit=lambda: _AutoCommitContext(),
+        )
+        monkeypatch.setattr(service, "get", lambda *_args, **_kwargs: existing)
+
+        with app.app_context():
+            app.config["ASSISTANT_AGENT_ID"] = str(uuid4())
+            result = service._get_or_create_assistant_agent_conversation(
+                account, force_new=True
+            )
+
+        assert result is not existing
+        assert result.id != old_id
+        assert locked_account.assistant_agent_conversation_id == result.id
+        assert added == [result]
 
     def test_get_or_create_assistant_agent_conversation_should_create_with_row_lock(
         self, app, monkeypatch

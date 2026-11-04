@@ -171,6 +171,7 @@ export default  {
       privacyUnlocking: '验证中…',
       privacyUnlockFailed: '验证失败，请重试',
       privacyLockHint: '隐私密码可在「账号设置 → 隐私与安全」中设置或重置。',
+      privacyResetAction: '忘记隐私密码？去设置页重置',
       // 节点详情面板（MemoryNodeDetail.vue）：标题/空态/元信息/降权/底部操作
       detail: {
         title: '记忆详情',

@@ -4,6 +4,8 @@ from wtforms import Form
 from marshmallow import Schema, fields, pre_dump
 from wtforms import IntegerField, StringField, BooleanField
 from wtforms.validators import Optional, NumberRange, DataRequired, Length, ValidationError
+from internal.lib.asset_url_resolver import refresh_asset_urls_in_text
+from internal.lib.task_query_display import display_task_query
 from internal.lib.helper import datetime_to_timestamp
 from internal.lib.helper import build_input_parts, build_output_payload
 from internal.model import Message
@@ -100,10 +102,10 @@ class GetConversationMessagesWithPageResp(Schema):
             "id": data.id,
             "conversation_id": data.conversation_id,
             "invoke_from": data.invoke_from,
-            "query": data.query,
+            "query": display_task_query(data.query),
             "image_urls": data.image_urls,
-            "input_parts": build_input_parts(data.query, data.image_urls),
-            "answer": data.answer,
+            "input_parts": build_input_parts(display_task_query(data.query), data.image_urls),
+            "answer": refresh_asset_urls_in_text(data.answer),
             "answer_parts": output_payload["answer_parts"],
             "artifacts": output_payload["artifacts"],
             "total_token_count": data.total_token_count,

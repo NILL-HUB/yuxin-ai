@@ -32,6 +32,18 @@ export default {
   // ---- Status tabs & history ----
   toolNames: {
     proactiveAction: "Xiaoyu's suggestion",
+    workspaceScope: 'Authorize workspace folder',
+    systemControl: 'Change system settings',
+    diskCleanup: 'Clean disk',
+    deleteMemory: 'Delete memory',
+    sendEmail: 'Send email',
+    sendSms: 'Send SMS',
+    publish: 'Publish externally',
+    purge: 'Delete permanently',
+    changeEmail: 'Change email',
+    changePassword: 'Change password',
+    computerAction: 'Computer action',
+    browserAction: 'Browser action',
   },
   tabs: {
     pending: 'Pending',

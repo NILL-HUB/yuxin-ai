@@ -45,6 +45,8 @@ async def _create_chat_run(account, payload: dict):
         "device_id": payload.get("device_id"),
         "reasoning_effort": str(payload.get("reasoning_effort") or ""),
         "resume": bool(payload.get("resume")),
+        # 用户显式新建会话：后端据此强制建新会话，而不是复用账号当前会话。
+        "new_conversation": bool(payload.get("new_conversation")),
     }
     # 记录原始请求：断点续跑需要会话定位与原始目标（不依赖前端内存）。
     try:
@@ -93,6 +95,7 @@ async def _create_chat_run(account, payload: dict):
                     "image_urls": task_payload["image_urls"],
                     "device_id": task_payload["device_id"],
                     "reasoning_effort": task_payload["reasoning_effort"],
+                    "new_conversation": task_payload["new_conversation"],
                 },
             },
             actor_type="user",
@@ -465,7 +468,9 @@ def register_routes(quart_app):
             _get_service(ScheduleTaskService).get_task, task_id, account
         )
         run = await _to_thread(
-            _get_service(ScheduleExecutionService).execute_task, task
+            _get_service(ScheduleExecutionService).execute_task,
+            task,
+            trigger_source="manual",
         )
         return _ok(ScheduleTaskRunResp.pre_dump_process(run))
 

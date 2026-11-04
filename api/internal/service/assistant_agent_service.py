@@ -465,6 +465,7 @@ class AssistantAgentService(BaseService):
         conversation_id: UUID | None = None,
         sync_active: bool = False,
         allowed_invoke_from: set[str] | None = None,
+        force_new: bool = False,
     ) -> Conversation:
         """解析并返回辅助Agent会话，必要时同步账号当前会话指针。
 
@@ -478,7 +479,9 @@ class AssistantAgentService(BaseService):
         设为账号当前助手会话会让用户回到首页时落进定时会话里。
         """
         if conversation_id is None:
-            return self._get_or_create_assistant_agent_conversation(account)
+            return self._get_or_create_assistant_agent_conversation(
+                account, force_new=force_new
+            )
 
         allowed = allowed_invoke_from or {InvokeFrom.ASSISTANT_AGENT.value}
         conversation = self.get(Conversation, conversation_id)
@@ -501,12 +504,17 @@ class AssistantAgentService(BaseService):
 
         return conversation
 
-    def _get_or_create_assistant_agent_conversation(self, account: Account) -> Conversation:
+    def _get_or_create_assistant_agent_conversation(
+        self, account: Account, *, force_new: bool = False
+    ) -> Conversation:
         """返回账号的辅助Agent会话；缺失时通过账号行锁串行创建。
 
         并发首次访问同一账号时会各自创建会话并写回同一行 account，
         直接依赖 UPDATE 互斥可能产生锁等待甚至超时。这里先对账号行加
         FOR UPDATE 锁，再检查指针，能保证同一账号只创建一个会话、指针不被覆盖。
+
+        ``force_new`` 用于用户显式「新建会话」：忽略当前指针，强制创建新会话并
+        更新指针，避免前端只是清了路由、消息却继续写进上一个会话。
         """
         if not isinstance(account, Account):
             # 非 ORM 账号对象（测试替身）：直接返回其挂载的助手会话
@@ -519,7 +527,7 @@ class AssistantAgentService(BaseService):
                 and candidate.invoke_from == InvokeFrom.ASSISTANT_AGENT.value
             )
 
-        if account.assistant_agent_conversation_id:
+        if not force_new and account.assistant_agent_conversation_id:
             existing = self.get(Conversation, account.assistant_agent_conversation_id)
             if _is_valid(existing):
                 return existing
@@ -532,7 +540,7 @@ class AssistantAgentService(BaseService):
                 .one_or_none()
             )
             target = locked_account or account
-            if target.assistant_agent_conversation_id:
+            if not force_new and target.assistant_agent_conversation_id:
                 existing = self.get(Conversation, target.assistant_agent_conversation_id)
                 if _is_valid(existing):
                     return existing
@@ -2971,14 +2979,25 @@ class AssistantAgentService(BaseService):
         # 2.获取当前会话信息（支持按conversation_id切换）
         #    允许集合含 schedule：定时任务会话可被打开并继续对话（用户在聚合卡里
         #    点进某次执行），续聊时新消息仍归属该会话。
+        # 显式新建会话：忽略前端残留的 conversation_id / 账号当前会话指针，
+        # 强制创建新会话（否则「新建会话」后的消息仍写入上一个会话）。
+        new_conversation_field = getattr(req, "new_conversation", None)
+        force_new = bool(
+            getattr(new_conversation_field, "data", new_conversation_field)
+        ) and not resume
         conversation = self._resolve_assistant_agent_conversation(
             account=account,
-            conversation_id=self._resolve_conversation_id(req.conversation_id.data),
+            conversation_id=(
+                None
+                if force_new
+                else self._resolve_conversation_id(req.conversation_id.data)
+            ),
             sync_active=True,
             allowed_invoke_from={
                 InvokeFrom.ASSISTANT_AGENT.value,
                 InvokeFrom.SCHEDULE.value,
             },
+            force_new=force_new,
         )
         # 2.0 澄清上下文：上一轮如果问过用户问题，把它带到本轮执行 query。
         #    只影响 Conductor/Agent 输入；消息落库与记忆写入仍使用用户原话。

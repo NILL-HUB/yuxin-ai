@@ -4,6 +4,7 @@ from wtforms import BooleanField, StringField
 from wtforms.validators import DataRequired, Length, Regexp, URL, Optional, AnyOf, ValidationError
 from internal.core.workflow.entities.workflow_entity import WORKFLOW_CONFIG_NAME_PATTERN
 from internal.entity.workflow_entity import WorkflowStatus
+from internal.lib.asset_url_resolver import refresh_asset_url
 from internal.lib.helper import datetime_to_timestamp
 from internal.model import Workflow
 from internal.schema import DictField, ListField
@@ -94,7 +95,7 @@ class GetWorkflowResp(Schema):
             "id": data.id,
             "name": data.name,
             "tool_call_name": data.tool_call_name,
-            "icon": data.icon,
+            "icon": refresh_asset_url(data.icon),
             "description": data.description,
             "status": data.status,
             "is_debug_passed": data.is_debug_passed,
@@ -136,7 +137,7 @@ class GetWorkflowsWithPageResp(Schema):
             "id": data.id,
             "name": data.name,
             "tool_call_name": data.tool_call_name,
-            "icon": data.icon,
+            "icon": refresh_asset_url(data.icon),
             "description": data.description,
             "status": data.status,
             "is_debug_passed": data.is_debug_passed,

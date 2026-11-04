@@ -1606,6 +1606,11 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
     billingEvents: [],
   }
   const requestStartAt = Date.now()
+  // 新建会话轮次：URL 没有 conversation_id，或刚点了「新建会话」。
+  // 必须显式告诉后端，否则后端会复用账号当前会话，新消息继续写进旧会话。
+  const startsNewConversation =
+    !normalizeConversationId(selectedConversationId.value) ||
+    hasHomeNewConversationQuery(route.query)
   // 本轮次标识：回调与收尾都据此判定「本轮是否仍属于当前展示的会话」
   const requestId = ++streamRequestSequence
   activeStreamRequestId.value = requestId
@@ -1711,6 +1716,7 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
         onStreamEvent,
         abortController.signal,
         executionDeviceIdOverride.value,
+        startsNewConversation,
       )
     }
   } catch (error) {

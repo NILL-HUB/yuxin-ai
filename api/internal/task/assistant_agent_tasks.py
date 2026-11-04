@@ -366,6 +366,8 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
     req.image_urls.data = list(payload.get("image_urls") or [])
     req.device_id.data = payload.get("device_id")
     req.reasoning_effort.data = str(payload.get("reasoning_effort") or "")
+    # 断点续跑必须沿用原会话，不能再次强制新建。
+    req.new_conversation.data = bool(payload.get("new_conversation")) and not bool(payload.get("resume"))
 
     try:
         service = injector.get(AssistantAgentService)

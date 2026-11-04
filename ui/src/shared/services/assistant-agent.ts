@@ -18,6 +18,7 @@ export const assistantAgentChat = (
   onData: (event_response: Record<string, unknown>) => void,
   device_id?: string,
   signal?: AbortSignal,
+  new_conversation: boolean = false,
 ) => {
   return ssePost(
     `/assistant-agent/chat`,
@@ -26,6 +27,7 @@ export const assistantAgentChat = (
         query,
         image_urls,
         conversation_id,
+        ...(new_conversation ? { new_conversation: true } : {}),
         ...(typeof device_id === 'string' ? { device_id } : {}),
       },
       // 用户点「停止」时中止 SSE：后端生成器收到 GeneratorExit 后立即取消本轮

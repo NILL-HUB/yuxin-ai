@@ -47,6 +47,7 @@ from pkg.paginator import Paginator
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 from .icon_generator_service import IconGeneratorService
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 
 logger = logging.getLogger(__name__)
@@ -646,7 +647,7 @@ class WorkflowService(BaseService):
                             "id": str(provider.id),
                             "name": provider.name,
                             "label": provider.name,
-                            "icon": provider.icon,
+                            "icon": refresh_asset_url(provider.icon),
                             "description": provider.description,
                         },
                         "tool": {
@@ -1123,7 +1124,7 @@ class WorkflowService(BaseService):
             "workflow": {
                 "name": workflow.name or "",
                 "tool_call_name": workflow.tool_call_name or "",
-                "icon": workflow.icon or "",
+                "icon": refresh_asset_url(workflow.icon) or "",
                 "description": workflow.description or "",
                 "graph": workflow.graph or {},
                 "draft_graph": workflow.draft_graph or {},

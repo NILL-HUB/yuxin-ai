@@ -521,8 +521,19 @@ def build_output_parts(answer, artifacts=None) -> list[dict]:
 
 def build_output_payload(answer, agent_thoughts) -> dict:
     """构建统一的多模态输出载荷。"""
+    # 延迟导入：helper 被 model 层依赖，顶层导入 service 包会形成循环导入。
+    from internal.lib.asset_url_resolver import (
+        refresh_asset_url,
+        refresh_asset_urls_in_text,
+    )
+
     artifacts = extract_output_artifacts(agent_thoughts)
+    for artifact in artifacts:
+        artifact["url"] = refresh_asset_url(artifact.get("url"))
+    # 历史消息里存的是 1 小时有效的 COS 预签名 URL；读取时按 key 重签，
+    # 否则刷新页面后图片/附件全部 403（2026-11-04 实测）。
+    refreshed_answer = refresh_asset_urls_in_text(answer)
     return {
-        "answer_parts": build_output_parts(answer, artifacts=artifacts),
+        "answer_parts": build_output_parts(refreshed_answer, artifacts=artifacts),
         "artifacts": artifacts,
     }

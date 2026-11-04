@@ -24,7 +24,7 @@
 | 组合 | `agent_bindings` 引用其他 App 作为子 Agent；`workflow_id` 绑定工作流 | 子 Agent 由指挥官临时创建，可由 `request_more_tools` 申请追加工具 |
 | 审计/归属锚点 | `conversation.app_id`、`schedule_task.app_id`、治理策略、计费、审批都锚定 App | 审计记录的是“某轮里谁执行了什么”，不改变 App 的持久化状态 |
 
-**图标存储（2026-11-04）**：`app.icon` 为 `TEXT`（迁移 `w4d5e6f7a8b9_widen_app_icon`）。自动建应用生成的图标是带签名的 COS URL（常见 300+ 字符），`varchar(255)` 会让 `auto_create_app` 任务直接抛 `StringDataRightTruncation`，表现为「对话说建好了、应用实际没落库」。
+**图标存储（2026-11-04）**：`app.icon` 为 `TEXT`（迁移 `w4d5e6f7a8b9_widen_app_icon`）。自动建应用生成的图标是带签名的 COS URL（常见 300+ 字符），`varchar(255)` 会让 `auto_create_app` 任务直接抛 `StringDataRightTruncation`，表现为「对话说建好了、应用实际没落库」。读取 `app.icon` 时必须经 `api/internal/lib/asset_url_resolver.py` 重签，否则 1 小时后图标全部 403。
 
 ## 3. 判定规则（新需求该建什么）
 

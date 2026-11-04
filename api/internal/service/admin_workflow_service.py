@@ -8,6 +8,7 @@ from internal.entity.workflow_entity import WorkflowStatus
 from internal.lib.helper import datetime_to_timestamp, escape_like_pattern
 from internal.model.admin import AdminUser, AuditLog
 from internal.model.workflow import Workflow
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +141,7 @@ class AdminWorkflowService:
             "id": str(workflow.id),
             "name": workflow.name,
             "tool_call_name": workflow.tool_call_name,
-            "icon": workflow.icon,
+            "icon": refresh_asset_url(workflow.icon),
             "description": workflow.description,
             "status": workflow.status,
             "task_keywords": list(getattr(workflow, "task_keywords", None) or []),

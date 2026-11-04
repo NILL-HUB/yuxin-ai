@@ -94,10 +94,9 @@ class AppIconService(BaseService):
             app_name: 应用名称
 
         Returns:
-            str: 空字符串占位符（app.icon 列为 VARCHAR(255)，无法容纳 data URI）
+            str: 空字符串占位符（前端基于应用名首字母渲染默认图标）
         """
-        # app.icon 列为 VARCHAR(255)，base64 SVG data URI 会超长导致写入失败
-        # 返回空字符串占位，前端可基于应用名首字母渲染默认图标
+        # 图标生成失败时不做假图：空串是明确的「无图标」信号，前端会用首字母兜底。
         return ""
 
     def get_app(self, app_id: UUID, account: Account) -> App:

@@ -3,6 +3,7 @@ from urllib.parse import urlparse
 from marshmallow import Schema, fields, pre_dump
 from wtforms import StringField, BooleanField, IntegerField
 from wtforms.validators import DataRequired, Optional, UUID, ValidationError, NumberRange
+from internal.lib.asset_url_resolver import refresh_asset_url
 from internal.lib.helper import datetime_to_timestamp
 from internal.model import App, Conversation
 from .schema import ListField
@@ -21,7 +22,7 @@ class GetWebAppResp(Schema):
         app_config = data.app_config
         return {
             "id": data.id,
-            "icon": data.icon,
+            "icon": refresh_asset_url(data.icon),
             "name": data.name,
             "description": data.description,
             "app_config": {

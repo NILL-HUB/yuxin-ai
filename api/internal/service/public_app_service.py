@@ -1,6 +1,7 @@
 """公共应用服务 - 处理应用广场相关逻辑"""
 import logging
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -33,6 +34,16 @@ from .app_service import AppService
 from .credit_service import CreditService
 from .language_model_service import LanguageModelService
 from .public_agent_registry_service import PublicAgentRegistryService
+from internal.lib.asset_url_resolver import refresh_asset_url
+
+
+_FORK_SUFFIX_PATTERN = re.compile(r"\s*\(副本\)\s*$")
+
+
+def build_forked_app_name(name: str | None) -> str:
+    """生成个人副本名：已带「(副本)」的来源不再重复追加。"""
+    base = _FORK_SUFFIX_PATTERN.sub("", str(name or "").strip()) or "应用"
+    return f"{base} (副本)"
 
 
 @inject
@@ -148,7 +159,7 @@ class PublicAppService(BaseService):
                         "id": str(api_provider.id),
                         "name": api_provider.name,
                         "label": api_provider.name,
-                        "icon": api_provider.icon,
+                        "icon": refresh_asset_url(api_provider.icon),
                         "description": api_provider.description,
                     },
                     "tool": {
@@ -222,7 +233,7 @@ class PublicAppService(BaseService):
                     {
                         "id": str(workflow.id),
                         "name": workflow.name,
-                        "icon": workflow.icon,
+                        "icon": refresh_asset_url(workflow.icon),
                         "description": workflow.description,
                     }
                 )
@@ -390,11 +401,11 @@ class PublicAppService(BaseService):
             app_dict = {
                 "id": str(app.id),
                 "name": app.name,
-                "icon": app.icon,
+                "icon": refresh_asset_url(app.icon),
                 "description": app.description,
                 "tags": resolved_tags,
                 "creator_name": creator_name,  # 添加发布者名称
-                "creator_avatar": creator_avatar or "",  # 添加发布者头像
+                "creator_avatar": refresh_asset_url(creator_avatar) or "",  # 添加发布者头像
                 "published_at": int(app.published_at.timestamp()) if app.published_at else 0,
                 "created_at": int(app.created_at.timestamp()),
                 "is_forked": False,  # 是否已fork
@@ -457,8 +468,8 @@ class PublicAppService(BaseService):
         # 4.复制应用基础信息
         app_dict = {
             "account_id": account.id,
-            "name": f"{public_app.name} (副本)",
-            "icon": public_app.icon,
+            "name": build_forked_app_name(public_app.name),
+            "icon": refresh_asset_url(public_app.icon),
             "description": public_app.description,
             "status": AppStatus.DRAFT.value,
             "app_type": app_type,
@@ -574,7 +585,7 @@ class PublicAppService(BaseService):
         app_detail = {
             "id": str(app.id),
             "name": app.name,
-            "icon": app.icon,
+            "icon": refresh_asset_url(app.icon),
             "description": app.description,
             "tags": self._resolve_public_app_tags(app),
             "status": app.status,

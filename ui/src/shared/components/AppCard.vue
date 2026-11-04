@@ -160,9 +160,20 @@ withDefaults(
 
 .app-card__actions--hover {
   opacity: 0;
+  pointer-events: none;
 }
 
-.app-card:hover .app-card__actions--hover {
+.app-card:hover .app-card__actions--hover,
+.app-card:focus-within .app-card__actions--hover {
   opacity: 1;
+  pointer-events: auto;
+}
+
+/* 触屏没有 hover：操作必须常显，否则用户无法重命名/移动/删除。 */
+@media (hover: none) {
+  .app-card__actions--hover {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 </style>

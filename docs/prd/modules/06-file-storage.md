@@ -217,6 +217,7 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
 - **SDK**：`cos_python_sdk_v5==1.9.36`
 - **存储路径**：`{year}/{month:02d}/{day:02d}/[folder/]{uuid}.{ext}`
 - **URL 格式**：默认返回**短时预签名 URL**（`COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS`，默认 3600 秒；显式设为 0 才返回裸 `{COS_DOMAIN}/{key}`）。预签名失败（凭证缺失/非法）时回退匿名 URL，并**只告警一次**（含堆栈）；此时是否仍可匿名读取取决于 bucket ACL，**必须**把 bucket 设为私有读才算真正收口。
+- **持久化 URL 必须读取时重签（2026-11-04）**：如果数据库里存过预签名 URL（`app.icon`、历史消息正文/artifacts 中的图片与附件），**不能直接回给前端**——签名 1 小时后必然 403（实测旧图 403、同 key 重签 200）。读路径统一调用 `api/internal/lib/asset_url_resolver.py` 的 `refresh_asset_url()` / `refresh_asset_urls_in_text()`，按 URL path 提取对象 key 后重新签名；新写入也建议存 key 或接受读取时重签。
 - **上传校验**：`upload_file` 经 `read_upload_file_content(file)` 统一校验——**空文件拒绝**，超过 `MAX_UPLOAD_FILE_BYTES = 15MB` 拒绝（与 nginx `client_max_body_size 15M` 对齐）。该函数是 Cos/Local 共用的单一入口。
 - **特性**：内置重试机制（`COS_UPLOAD_MAX_ATTEMPTS`）、幂等上传、预签名 URL
 - **classmethod 分发**：`get_file_url` 和 `upload_bytes_without_record` 按激活后端分发（`_load_active_backend()`，`storage_config` 激活记录优先、env 兜底），兼容现有直接调用 classmethod 的代码

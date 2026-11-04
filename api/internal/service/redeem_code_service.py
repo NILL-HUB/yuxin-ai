@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from internal.exception import FailException, NotFoundException
 from internal.extension.database_extension import db
+from internal.lib.task_query_display import display_task_query
 from internal.model.billing import CreditAccount, CreditTransaction, Membership, Plan, RedeemCode, RedeemCodeBatch
 from internal.model.conversation import Message
 from internal.service.admin_redeem_code_service import AdminRedeemCodeService
@@ -422,7 +423,7 @@ class RedeemCodeService:
                     "transaction_type": transaction.transaction_type,
                     "source": transaction.source,
                     "source_id": str(transaction.source_id) if transaction.source_id else None,
-                    "description": transaction.description or "",
+                    "description": display_task_query(transaction.description),
                     "_sort_at": transaction.created_at,
                     "tx_count": None,
                 })
@@ -442,13 +443,13 @@ class RedeemCodeService:
                     "transaction_type": "consume",
                     "source": transaction.source,
                     "source_id": str(transaction.source_id) if transaction.source_id else None,
-                    "description": (owner.query or "").strip() or "算力任务消耗"
+                    "description": display_task_query(owner.query) or "算力任务消耗"
                     if owner is not None
-                    else (transaction.description or "算力任务消耗"),
+                    else display_task_query(transaction.description) or "算力任务消耗",
                     "_sort_at": transaction.created_at,
                     "_last_at": transaction.created_at,
                     "tx_count": 0,
-                    "task_message": (owner.query or "").strip() if owner is not None else None,
+                    "task_message": display_task_query(owner.query) if owner is not None else None,
                     "_key": str(owner.id) if owner is not None else None,
                 }
                 if owner is not None:
@@ -545,11 +546,11 @@ class RedeemCodeService:
         }
 
     def _serialize_transaction(self, transaction: CreditTransaction, message_query: str | None = None) -> dict:
-        description = transaction.description
+        description = display_task_query(transaction.description)
         # 消费流水：若已关联到用户问题，则前台用「问题」替代 token 算式说明
         is_consume = transaction.transaction_type == "consume" or int(transaction.amount or 0) < 0
         if is_consume and message_query:
-            description = message_query
+            description = display_task_query(message_query)
         return {
             "id": str(transaction.id),
             "amount": int(transaction.amount or 0),

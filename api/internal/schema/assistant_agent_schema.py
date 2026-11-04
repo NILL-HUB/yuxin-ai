@@ -4,6 +4,8 @@ from urllib.parse import urlparse
 from marshmallow import Schema, fields, pre_dump
 from wtforms import StringField, IntegerField, BooleanField
 from wtforms.validators import DataRequired, Optional, NumberRange, ValidationError
+from internal.lib.asset_url_resolver import refresh_asset_urls_in_text
+from internal.lib.task_query_display import display_task_query
 from internal.lib.helper import datetime_to_timestamp, build_input_parts, build_output_payload
 from internal.core.backend_privacy import (
     neutralize_tool_name,
@@ -23,6 +25,9 @@ class AssistantAgentChat(Form):
     # 会话级设备绑定（桌面设备 device_id）：
     # - 缺省/None：不改动现有绑定；- 空串：解绑回自动解析；- 非空：绑定该校验通过的设备
     device_id = StringField("device_id", default="", validators=[Optional()])
+    # 显式新建会话：前端「新建会话」只清路由时，后端仍会复用账号当前会话；
+    # 该标志让后端强制创建新会话（2026-11-04 真实走查修复）。
+    new_conversation = BooleanField("new_conversation", default=False, validators=[Optional()])
     query = StringField("query", validators=[
         DataRequired("用户提问query不能为空")
     ])
@@ -134,10 +139,10 @@ class GetAssistantAgentMessagesWithPageResp(Schema):
             return {
                 "id": data.id,
                 "conversation_id": data.conversation_id,
-                "query": data.query,
+                "query": display_task_query(data.query),
                 "image_urls": data.image_urls,
-                "input_parts": build_input_parts(data.query, data.image_urls),
-                "answer": data.answer,
+                "input_parts": build_input_parts(display_task_query(data.query), data.image_urls),
+                "answer": refresh_asset_urls_in_text(data.answer),
                 "answer_parts": output_payload["answer_parts"],
                 "artifacts": output_payload["artifacts"],
                 "total_token_count": data.total_token_count,

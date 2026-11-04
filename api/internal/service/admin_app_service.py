@@ -10,6 +10,7 @@ from internal.model.account import Account
 from internal.model.admin import AdminUser, AuditLog
 from internal.model.agent_creation_proposal import AgentCreationProposal
 from internal.model.app import App
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 logger = logging.getLogger(__name__)
 
@@ -272,7 +273,7 @@ class AdminAppService:
         return {
             "id": str(app.id),
             "name": app.name,
-            "icon": app.icon,
+            "icon": refresh_asset_url(app.icon),
             "description": app.description,
             "status": app.status,
             "app_type": app.app_type,

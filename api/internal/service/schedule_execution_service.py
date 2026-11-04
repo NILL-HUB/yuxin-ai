@@ -12,6 +12,7 @@ from redis import Redis
 from internal.entity.conversation_entity import InvokeFrom
 from internal.entity.schedule_task_entity import ScheduleRunStatus
 from internal.exception import FailException, NotFoundException
+from internal.lib.task_query_display import build_schedule_execution_query
 from internal.model import Account, Conversation, Message, ScheduleTask, ScheduleTaskRun
 from internal.service.base_service import BaseService
 from internal.service.assistant_agent_resolver import resolve_assistant_agent_app_id
@@ -40,20 +41,6 @@ _LOCK_RENEW_INTERVAL_SECONDS = 60
 _MAX_CONCURRENT_RUNS_PER_ACCOUNT = 10
 _MAX_CONSECUTIVE_FAILURES = 5
 _SUMMARY_MAX_LENGTH = 2000
-
-# 定时任务执行时，任务描述里仍保留用户原始措辞（如「每天 9 点提醒我…」）。
-# 若不告知模型「现在是执行时刻」，模型会把这句话再次当成“帮我建提醒”，
-# 回复“已经设置好了”而不执行任务本身（2026-11-04 真实走查复现）。
-_SCHEDULE_EXECUTION_PREFIX = (
-    "现在是定时任务的执行时刻。下面这项任务已经设置好，触发时间已到；"
-    "请直接执行任务内容，不要再次创建、修改、确认或解释定时任务，"
-    "也不要询问是否需要设置提醒。\n\n"
-)
-
-
-def build_schedule_execution_query(prompt: str) -> str:
-    """给定时任务描述加上执行上下文，避免模型把执行当成“创建提醒”。"""
-    return f"{_SCHEDULE_EXECUTION_PREFIX}{prompt or ''}".strip()
 
 
 def _utcnow_naive() -> datetime:
@@ -126,7 +113,9 @@ class ScheduleExecutionService(BaseService):
     db: SQLAlchemy
     redis_client: Redis
 
-    def execute_task(self, schedule_task: ScheduleTask) -> ScheduleTaskRun | None:
+    def execute_task(
+        self, schedule_task: ScheduleTask, *, trigger_source: str = "schedule"
+    ) -> ScheduleTaskRun | None:
         """同步执行一次定时任务，返回运行记录。若任务已被其他进程执行中则跳过并返回 None。"""
         # 每用户并发上限：防止单用户创建大量定时任务把 worker 打满。
         # 限制语义是「同一账号同时运行中的任务数」，而非 celery worker 的
@@ -171,7 +160,10 @@ class ScheduleExecutionService(BaseService):
         renew_thread.start()
 
         try:
-            run = self._create_run(schedule_task)
+            run = self._create_run(
+                schedule_task,
+                trigger_source="manual" if trigger_source == "manual" else "schedule",
+            )
             try:
                 if (
                     schedule_task.task_type == "admin_agent_chat"
@@ -474,14 +466,16 @@ end
             created_by=account.id,
         )
 
-    def _create_run(self, schedule_task: ScheduleTask) -> ScheduleTaskRun:
+    def _create_run(
+        self, schedule_task: ScheduleTask, *, trigger_source: str = "schedule"
+    ) -> ScheduleTaskRun:
         run = self.create(
             ScheduleTaskRun,
             schedule_task_id=schedule_task.id,
             account_id=schedule_task.account_id,
             owner_type=schedule_task.owner_type or "user",
             admin_agent_id=schedule_task.admin_agent_id,
-            trigger_source="schedule",
+            trigger_source=trigger_source,
             status=ScheduleRunStatus.RUNNING.value,
         )
         try:

@@ -1224,6 +1224,14 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 
 **回归测试**：`ui/src/user/views/pages/__tests__/home-stream-round.spec.ts` 覆盖 5 个场景（无轮次 / 同会话拦截 / 切到别的会话放行 / 新建会话放行 / 已放弃轮次放行）。
 
+### 15.9.1 显式新建会话（2026-11-04）
+
+**症状**：点「新建会话」后 UI 已清空，但发送的新消息仍写入上一个会话（后端 `_get_or_create_assistant_agent_conversation` 在 `conversation_id` 为空时会复用 `account.assistant_agent_conversation_id`）。
+
+**契约**：`POST /assistant-agent/chat`（及 background / task payload）支持 `new_conversation: true`。后端 `AssistantAgentService.chat` 收到后调用 `_resolve_assistant_agent_conversation(..., force_new=True)`，忽略账号当前指针并创建新会话、更新指针；`resume=true` 时强制关闭该标志，保证断点续跑仍用原会话。前端 `HomeView` 在 URL 无 `conversation_id` 或带 `new_conversation` 查询参数时发送该标志；移动端 `!conversationId` 时同样发送。
+
+**回归**：`test_assistant_agent_service.py::test_get_or_create_assistant_agent_conversation_force_new_ignores_pointer`。
+
 
 ### 15.10 对话 UI 对齐 ZCode：统一交互与组件抽象（2026-10-09）
 

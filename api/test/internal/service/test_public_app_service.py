@@ -8,7 +8,7 @@ import pytest
 from internal.entity.app_category_entity import AppCategory
 from internal.entity.app_entity import AppStatus
 from internal.exception import FailException, ForbiddenException, NotFoundException, ValidateErrorException
-from internal.service.public_app_service import PublicAppService
+from internal.service.public_app_service import PublicAppService, build_forked_app_name
 
 
 def _field(value):
@@ -933,3 +933,8 @@ class TestPublicAppService:
         service = _build_service(session=_QueueSession([_Query(one_or_none_result=None)]))
         with pytest.raises(NotFoundException):
             service.get_public_app_detail(str(uuid4()), None)
+
+
+def test_build_forked_app_name_does_not_duplicate_suffix():
+    assert build_forked_app_name("通用助手") == "通用助手 (副本)"
+    assert build_forked_app_name("通用助手 (副本)") == "通用助手 (副本)"

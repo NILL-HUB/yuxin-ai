@@ -18,6 +18,7 @@ from .cost_policy_service import CostPolicyService
 from .intent_recognition_service import IntentRecognitionService
 from .language_model_service import LanguageModelService
 from .pool_intent_resolver_service import PoolIntentResolver
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 
 @inject
@@ -242,7 +243,7 @@ class HomeService(BaseService):
                         "agent_id": str(candidate.get("agent_id") or ""),
                         "name": str(candidate.get("name") or ""),
                         "description": str(candidate.get("description") or ""),
-                        "icon": str(candidate.get("icon") or ""),
+                        "icon": refresh_asset_url(str(candidate.get("icon") or "")),
                         "source_scope": str(candidate.get("source_scope") or ""),
                         "source_type": str(candidate.get("source_type") or ""),
                         "app_id": str(candidate.get("app_id") or ""),

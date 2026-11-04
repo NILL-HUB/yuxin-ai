@@ -32,6 +32,18 @@ export default {
   // ---- 状态标签页与历史 ----
   toolNames: {
     proactiveAction: '小钰建议操作',
+    workspaceScope: '授权工作区目录',
+    systemControl: '修改系统设置',
+    diskCleanup: '清理磁盘',
+    deleteMemory: '删除记忆',
+    sendEmail: '发送邮件',
+    sendSms: '发送短信',
+    publish: '对外发布',
+    purge: '彻底删除',
+    changeEmail: '修改邮箱',
+    changePassword: '修改密码',
+    computerAction: '电脑操作',
+    browserAction: '浏览器操作',
   },
   tabs: {
     pending: '待处理',

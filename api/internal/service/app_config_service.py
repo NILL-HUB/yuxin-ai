@@ -26,6 +26,7 @@ from internal.entity.workflow_entity import WorkflowStatus
 from internal.core.workflow.workflow import WorkflowToolAdapter as WorkflowTool
 from ..core.workflow.entities.workflow_entity import WorkflowConfig
 from internal.exception import NotFoundException, ValidateErrorException
+from internal.lib.asset_url_resolver import refresh_asset_url
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +278,7 @@ class AppConfigService(BaseService):
             display_bindings.append({
                 **normalized_binding,
                 "name": target_app.name,
-                "icon": target_app.icon,
+                "icon": refresh_asset_url(target_app.icon),
                 "description": target_app.description,
                 "source_scope": "public" if target_app.is_public else "own",
                 "is_public": target_app.is_public,
@@ -856,7 +857,7 @@ class AppConfigService(BaseService):
                         "id": str(provider.id),
                         "name": provider.name,
                         "label": provider.name,
-                        "icon": provider.icon,
+                        "icon": refresh_asset_url(provider.icon),
                         "description": provider.description,
                     },
                     "tool": {
@@ -1215,7 +1216,7 @@ class AppConfigService(BaseService):
             workflows.append({
                 "id": str(workflow_id),
                 "name": workflow.name,
-                "icon": workflow.icon,
+                "icon": refresh_asset_url(workflow.icon),
                 "description": workflow.description
             })
 
