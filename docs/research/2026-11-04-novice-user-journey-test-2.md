@@ -295,6 +295,7 @@
 | 后台退款/提现审核 | 退款列表可查看；提现「通过」弹出确认框（未提交资金动作） |
 | 后台公共 AI 配置 | 「编辑」面板正常展示模型绑定/回退档位/计费模式/启用开关 |
 | 后台工作流调试 API | `POST /admin/workflows/<id>/debug` 实测 SSE：start → llm → end，输出 `Hello, world` |
+| 后台工作流调试 UI | 「工作流调试」→ 填 `query`/`target_lang` → 开始运行 → 「输出」页签展示「运行成功 / 总用时 2秒 / 插件耗时 0秒」与格式化 JSON，控制台无报错 |
 
 ### 本轮修复
 
@@ -310,9 +311,14 @@
    - 修复：新增 `POST /admin/workflows/<id>/debug`，`WorkflowService.debug_workflow_for_admin()` 不校验用户归属，优先用工作流归属账号执行、平台工作流回退 `platform` 账号；`DebugModal` 支持 `admin` prop，管理端传 `true`。
    - 证据：直接调用 admin debug 接口返回 start → llm → end，翻译结果 `Hello, world`。
 
+3. **工作流调试「输出」页签始终空白**（P1，前后端事件契约漂移）
+   - 现象：调试请求 200、SSE 有 node_finished，但「输出」页签整块空白，既无结果也无空状态。
+   - 根因：后端 GraphEngine 推送扁平载荷（`node_type/title/outputs/elapsed_time`），前端 `debug-metrics.ts` 按 `node_data.node_type` 嵌套结构读取，且把所有事件（含 `workflow_started`）都塞进结果数组；`findWorkflowOutputs` 在渲染时抛 TypeError，输出页签渲染中断。
+   - 修复：`DebugNodeResult` 对齐后端扁平契约；只收集 `node_finished`/`node_failed`；`workflow_finished`/`node_failed` 的失败原因落到错误区；输出对象按 JSON 格式化展示（不再 `[object Object]`）；移除硬编码「500 Tokens」并把「插件消耗」纠正为「插件耗时」。
+   - 证据：管理端实测「运行成功 / 总用时 2秒 / 插件耗时 0秒」+ `{"translated_text": "Hello, world"}`；`debug-metrics` 单测 7 条通过。
+
 ### 仍未完成/需复核
 
-- 管理端工作流调试：提交已触发（浏览器网络记录 `POST /api/admin/workflows/<id>/debug` 返回 200，SSE 含 start/llm/node_finished），但「输出」页签未渲染结果；后端接口已确认可用，UI 结果渲染需修/复核。
 - 在线支付、退款、提现真实资金动作未操作。
 - 应用发布/分享、MCP/CLI/Skills 实际保存与连通性探测、套餐编辑保存未走完。
 - 后台路由日志仍展示定时任务内部前缀（仅管理员可见）。

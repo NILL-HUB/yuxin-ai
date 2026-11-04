@@ -7,6 +7,7 @@ import { useDebugWorkflow } from '@/shared/hooks/use-workflow'
 import type { ValidatedError } from '@arco-design/web-vue'
 import {
   findWorkflowOutputs,
+  isTerminalNodeEvent,
   sumWorkflowLatency,
   sumWorkflowToolLatency,
   type DebugNodeResult,
@@ -50,6 +51,21 @@ const outputs = computed(() => {
   return findWorkflowOutputs(nodeResults.value)
 })
 
+// 3.1 判断是否存在可展示的输出（0 / 空字符串同样是合法输出，不能用真值判断）
+const hasOutputs = computed(() => outputs.value !== null && outputs.value !== undefined)
+
+// 3.2 将输出渲染为可读文本：对象/数组按 JSON 展示，避免直接插值成 `[object Object]`
+const outputText = computed(() => {
+  const value = outputs.value
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
+})
+
 // 4.定义整个工作流的响应耗时
 const latency = computed(() => {
   return sumWorkflowLatency(nodeResults.value)
@@ -72,20 +88,39 @@ const onSubmit = async ({ errors }: { errors: Record<string, ValidatedError> | u
   // 6.3 将tab选项切换到输出选项卡
   activatedTab.value = 'output'
 
-  // 6.4 调用hooks发起请求
+  // 6.4 调用hooks发起请求：只收集节点终态事件（node_finished/node_failed），
+  //     workflow_started/workflow_finished 不携带节点结果，混入会污染输出计算
   await handleDebugWorkflow(
     props.workflow_id,
     form.value,
     (event_response: Record<string, unknown>) => {
-      const data = event_response?.data as DebugNodeResult | undefined
-      if (data) {
-        nodeResults.value.push(data)
+      const eventName = String(event_response?.event ?? '')
+      const data = event_response?.data as Record<string, unknown> | undefined
+      if (!data) return
+
+      if (isTerminalNodeEvent(eventName)) {
+        const nodeResult = data as unknown as DebugNodeResult
+        nodeResults.value.push(nodeResult)
+        if (eventName === 'node_failed' && !debugWorkflowError.value) {
+          const title = String(nodeResult.title || '')
+          const reason = String(nodeResult.error || t('workflowEditor.runFailed'))
+          debugWorkflowError.value = title ? `${title}：${reason}` : reason
+        }
+        return
+      }
+
+      // 工作流整体失败但没有节点终态错误时，也要让用户看到失败原因
+      if (eventName === 'workflow_finished') {
+        const status = String(data.status ?? '')
+        if (status !== 'succeeded' && !debugWorkflowError.value) {
+          debugWorkflowError.value = String(data.error || t('workflowEditor.runFailed'))
+        }
       }
     },
   )
 
   // 6.5 如果调试成功（没有错误且有输出结果），触发 debug-success 事件
-  if (!debugWorkflowError.value && outputs.value) {
+  if (!debugWorkflowError.value && hasOutputs.value) {
     emits('debug-success')
   }
 }
@@ -199,7 +234,7 @@ watch(
           </div>
           <!-- 当前执行完成的节点 -->
           <div class="text-gray-500 text-xs">
-            {{ t('workflowEditor.previewNodeSuccess', { name: nodeResults.slice(-1)[0]?.node_data?.title ?? '-' }) }}
+            {{ t('workflowEditor.previewNodeSuccess', { name: nodeResults.slice(-1)[0]?.title ?? '-' }) }}
           </div>
         </div>
         <!-- 非运行时状态 -->
@@ -217,7 +252,7 @@ watch(
           </div>
           <!-- 运行成功UI -->
           <div
-            v-if="outputs"
+            v-if="hasOutputs && !debugWorkflowError"
             class="flex flex-col gap-2 bg-green-100 p-3 rounded-lg border border-green-500"
           >
             <!-- 状态统计 -->
@@ -225,27 +260,26 @@ watch(
               <icon-check-circle-fill />
               <div class="">{{ t('workflowEditor.runSuccess') }}</div>
             </div>
-            <!-- 数据统计 -->
+            <!-- 数据统计（后端事件不含 token 用量，不展示臆造数字） -->
             <div class="flex items-center gap-2 text-xs">
-              <div class="flex-1 flex flex-col gap-2">
-                <div class="text-gray-500">{{ t('workflowEditor.totalConsumption') }}</div>
-                <div class="text-gray-700">500 Tokens</div>
-              </div>
               <div class="flex-1 flex flex-col gap-2">
                 <div class="text-gray-500">{{ t('workflowEditor.totalTime') }}</div>
                 <div class="text-gray-700">{{ formatDuration(latency, t) }}</div>
               </div>
               <div class="flex-1 flex flex-col gap-2">
-                <div class="text-gray-500">{{ t('workflowEditor.toolConsumption') }}</div>
+                <div class="text-gray-500">{{ t('workflowEditor.toolTime') }}</div>
                 <div class="text-gray-700">{{ formatDuration(toolLatency, t) }}</div>
               </div>
             </div>
           </div>
           <!-- 运行结果 -->
-          <div v-if="outputs" class="bg-gray-700 rounded-lg p-3 text-white">{{ outputs }}</div>
+          <pre
+            v-if="hasOutputs"
+            class="bg-gray-700 rounded-lg p-3 text-white text-xs whitespace-pre-wrap break-all font-mono"
+          >{{ outputText }}</pre>
         </div>
         <!-- 空数据状态 -->
-        <a-empty v-if="!debugWorkflowLoading && !outputs && !debugWorkflowError" class="my-4">
+        <a-empty v-if="!debugWorkflowLoading && !hasOutputs && !debugWorkflowError" class="my-4">
           {{ t('workflowEditor.noRunResults') }}
         </a-empty>
       </a-tab-pane>
