@@ -22,7 +22,6 @@ export default  {
     },
     intent: {
       title: '我已经基于你最近的对话识别了一个当前意图：',
-      confidence: '置信度：{percent}%',
       cta: '你可以直接点击下方推荐操作继续：',
       fallback: '继续探索你的需求',
       resumeTaskLabel: '继续上次任务',

@@ -642,15 +642,14 @@ const resetOpeningQuestions = () => {
 
 const buildIntentIntroduction = (intentData: HomeIntentData) => {
   const intent = String(intentData.intent || '').trim()
-  const confidence = Number(intentData.confidence || 0)
-  const confidencePercent = Math.max(0, Math.min(100, Math.round(confidence * 100)))
+  // 不向用户展示模型置信度：百分比会被当成真实概率，制造虚假精度；
+  // 低置信时后端已回退默认开场白，这里只保留意图句与操作。
   const sections = [
     `### Hi，${userDisplayName.value}`,
     '',
     t('home.intent.title'),
     '',
     `- ${intent || t('home.intent.fallback')}`,
-    `- ${t('home.intent.confidence', { percent: confidencePercent })}`,
     '',
     `**${t('home.intent.cta')}**`,
   ]

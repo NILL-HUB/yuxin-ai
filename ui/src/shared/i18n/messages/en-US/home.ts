@@ -23,7 +23,6 @@ export default  {
     },
     intent: {
       title: 'I have identified a current intent from your recent conversation:',
-      confidence: 'Confidence: {percent}%',
       cta: 'You can continue by clicking the recommended actions below:',
       fallback: 'Keep exploring what you need',
       resumeTaskLabel: 'Continue last task',
