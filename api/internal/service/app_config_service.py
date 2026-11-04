@@ -27,8 +27,18 @@ from internal.core.workflow.workflow import WorkflowToolAdapter as WorkflowTool
 from ..core.workflow.entities.workflow_entity import WorkflowConfig
 from internal.exception import NotFoundException, ValidateErrorException
 from internal.lib.asset_url_resolver import refresh_asset_url
+from internal.lib.tool_identity import stamp_tool_id
+from .tool_inventory_service import build_tool_id
 
 logger = logging.getLogger(__name__)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(str(value))
+        return True
+    except (ValueError, AttributeError, TypeError):
+        return False
 
 
 def knowledge_base_binding_denial(kb: Any, current_account_id: Any) -> str | None:
@@ -563,10 +573,77 @@ class AppConfigService(BaseService):
         mcp_bindings: list[dict],
         mcp_tool_snapshots: list[dict] | None = None,
     ) -> list[BaseTool]:
-        """根据传递的 MCP 绑定列表获取 LangChain 工具。"""
+        """根据传递的 MCP 绑定列表获取 LangChain 工具。
+
+        App 配置里的 mcp_bindings 只有 name/provider_key，没有 provider UUID；
+        这里按 source_key/name 反查一次并回填 provider_id，使运行时可注入
+        `mcp:{provider_id}:{tool}`，否则治理策略无法精确命中。
+        """
         if not isinstance(mcp_bindings, list):
             return []
-        return McpToolFactory().get_tools(mcp_bindings, mcp_tool_snapshots=mcp_tool_snapshots)
+        bindings = self._enrich_mcp_bindings_with_provider_id(mcp_bindings)
+        return McpToolFactory().get_tools(bindings, mcp_tool_snapshots=mcp_tool_snapshots)
+
+    def _enrich_mcp_bindings_with_provider_id(self, mcp_bindings: list[dict]) -> list[dict]:
+        """为缺少 provider_id 的 MCP 绑定回填 provider UUID（best-effort，查询失败不阻断）。"""
+        missing = [
+            item for item in mcp_bindings
+            if isinstance(item, dict) and not str(item.get("provider_id") or "").strip()
+        ]
+        if not missing:
+            return mcp_bindings
+        try:
+            from sqlalchemy import or_
+
+            from internal.model import McpProvider
+
+            keys: set[str] = set()
+            for item in missing:
+                for field in ("provider_key", "source_key", "name"):
+                    value = str(item.get(field) or "").strip()
+                    if value:
+                        keys.add(value)
+            if not keys:
+                return mcp_bindings
+            rows = (
+                self.db.session.query(McpProvider)
+                .filter(
+                    or_(
+                        McpProvider.source_key.in_(keys),
+                        McpProvider.name.in_(keys),
+                        McpProvider.id.in_(
+                            [key for key in keys if _is_uuid(key)]
+                        ),
+                    )
+                )
+                .all()
+            )
+            lookup: dict[str, str] = {}
+            for row in rows:
+                provider_id = str(row.id)
+                for field in ("source_key", "name"):
+                    value = str(getattr(row, field, "") or "").strip()
+                    if value:
+                        lookup.setdefault(value, provider_id)
+                lookup.setdefault(provider_id, provider_id)
+            enriched = []
+            for item in mcp_bindings:
+                if not isinstance(item, dict):
+                    enriched.append(item)
+                    continue
+                if str(item.get("provider_id") or "").strip():
+                    enriched.append(item)
+                    continue
+                provider_id = ""
+                for field in ("provider_key", "source_key", "name"):
+                    provider_id = lookup.get(str(item.get(field) or "").strip(), "")
+                    if provider_id:
+                        break
+                enriched.append({**item, "provider_id": provider_id} if provider_id else item)
+            return enriched
+        except Exception:
+            logger.warning("MCP binding provider_id enrichment failed", exc_info=True)
+            return mcp_bindings
 
     def prepare_mcp_tool_snapshots(
         self,
@@ -607,13 +684,21 @@ class AppConfigService(BaseService):
                 if not builtin_tool:
                     continue
                 try:
-                    tools.append(
-                        build_builtin_tool(
-                            builtin_tool,
-                            account_id=account_id,
-                            params=tool["tool"]["params"],
-                        )
+                    instance = build_builtin_tool(
+                        builtin_tool,
+                        account_id=account_id,
+                        params=tool["tool"]["params"],
                     )
+                    # 注入标准 tool_id：治理策略 / 调用统计 / 淘汰 / 审批的唯一定位键
+                    stamp_tool_id(
+                        instance,
+                        build_tool_id(
+                            "builtin",
+                            tool["provider"].get("id", ""),
+                            tool["tool"].get("name", ""),
+                        ),
+                    )
+                    tools.append(instance)
                 except Exception as exc:
                     # 工具实例化失败（如依赖缺失、凭证无效）时跳过，避免单个工具阻断整个流程
                     logger.warning(
@@ -626,19 +711,19 @@ class AppConfigService(BaseService):
                 api_tool = self.get(ApiTool, tool["tool"]["id"])
                 if not api_tool:
                     continue
-                tools.append(
-                    self.api_provider_manager.get_tool(
-                        ToolEntity(
-                            id=str(api_tool.id),
-                            name=api_tool.name,
-                            url=api_tool.url,
-                            method=api_tool.method,
-                            description=api_tool.description,
-                            headers=api_tool.provider.headers,
-                            parameters=api_tool.parameters,
-                        )
+                instance = self.api_provider_manager.get_tool(
+                    ToolEntity(
+                        id=str(api_tool.id),
+                        name=api_tool.name,
+                        url=api_tool.url,
+                        method=api_tool.method,
+                        description=api_tool.description,
+                        headers=api_tool.provider.headers,
+                        parameters=api_tool.parameters,
                     )
                 )
+                stamp_tool_id(instance, build_tool_id("api_tool", str(api_tool.id)))
+                tools.append(instance)
 
         return tools
 
@@ -731,6 +816,10 @@ class AppConfigService(BaseService):
                     nodes=graph.get("nodes", []),
                     edges=graph.get("edges", []),
                 ))
+                stamp_tool_id(
+                    workflow_tool,
+                    build_tool_id("workflow", str(getattr(workflow_record, "id", ""))),
+                )
                 workflows.append(workflow_tool)
             except Exception as e:
                 continue

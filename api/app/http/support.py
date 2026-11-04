@@ -710,6 +710,13 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         return "agent_pool:read" if method == "GET" else "agent_pool:manage"
     if _admin_match(segments, ("admin", "tool-governance")):
         return "tool_governance:read" if method == "GET" else "tool_governance:manage"
+    # 外部工具目录与获取提案（工具治理面）
+    if _admin_match(segments, ("admin", "tool-catalog")):
+        return "tool_governance:read" if method == "GET" else "tool_governance:manage"
+    if _admin_match(segments, ("admin", "tool-proposals")):
+        return "tool_governance:read" if method == "GET" else "tool_governance:manage"
+    if _admin_match(segments, ("admin", "capability-gaps")):
+        return "tool_governance:read"
 
     # 提示词、内置工具、公开 AI 能力。
     if _admin_match(segments, ("admin", "prompt-templates")):

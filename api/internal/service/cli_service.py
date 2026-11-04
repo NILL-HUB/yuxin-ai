@@ -256,6 +256,8 @@ class CliService:
                 "label": provider.label,
                 "description": provider.description,
                 "transport": "cli",
+                # 运行时 tool_id 定位键（与候选池 `cli:{provider_id}:{tool}` 一致）
+                "provider_id": str(provider.id),
                 "command": provider.command,
                 "args": list(provider.args or []),
                 "env": dict(provider.env or {}),

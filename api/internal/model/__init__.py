@@ -75,6 +75,9 @@ from .session_workspace_scope import SessionWorkspaceScope
 from .account_storage_usage import AccountStorageUsage
 from .video_visual_embedding import VideoVisualEmbedding
 from .tool_governance_entity import ToolGovernancePolicy
+from .tool_usage_daily import ToolUsageDaily
+from .tool_source_catalog import ToolSourceCatalog, ToolCatalogSourceState
+from .tool_acquisition import CapabilityGapEvent, ToolAcquisitionProposal
 from .ai_video_job import AiVideoJob
 
 __all__ = [
@@ -115,4 +118,6 @@ __all__ = [
     "PromptTemplate",
     "RecycleBin",
     "ToolGovernancePolicy",
+    "ToolUsageDaily", "ToolSourceCatalog", "ToolCatalogSourceState",
+    "CapabilityGapEvent", "ToolAcquisitionProposal",
 ]

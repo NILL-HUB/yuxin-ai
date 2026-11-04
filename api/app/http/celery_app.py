@@ -115,6 +115,9 @@ TASK_MODULES = [
     "internal.task.effect_tasks",
     "internal.task.work_item_tasks",
     "internal.task.proactive_assessment_tasks",
+    "internal.task.tool_usage_tasks",
+    "internal.task.tool_lifecycle_tasks",
+    "internal.task.tool_catalog_tasks",
 ]
 
 
@@ -144,6 +147,9 @@ import internal.task.assistant_agent_tasks as _task_assistant_agent  # noqa: F40
 import internal.task.effect_tasks as _task_effect  # noqa: F401,E402
 import internal.task.work_item_tasks as _task_work_item  # noqa: F401,E402
 import internal.task.proactive_assessment_tasks as _task_proactive_assessment  # noqa: F401,E402
+import internal.task.tool_usage_tasks as _task_tool_usage  # noqa: F401,E402
+import internal.task.tool_lifecycle_tasks as _task_tool_lifecycle  # noqa: F401,E402
+import internal.task.tool_catalog_tasks as _task_tool_catalog  # noqa: F401,E402
 
 # 补充记忆系统定时任务（每日巩固/权重扫描/技能治理/统计合并），与 Config 内置 4 项合并
 from celery.schedules import crontab  # noqa: E402
@@ -164,6 +170,30 @@ beat_schedule.update(
         "auto-renewal-scan": {
             "task": "internal.task.auto_renewal_tasks.run_auto_renewal_scan",
             "schedule": crontab(minute=30),  # 每小时 30 分兜底扫描
+            "args": [],
+        },
+        # 工具级调用统计：每日聚合昨天的调用量/成功率/延迟，供排序权重与淘汰判定使用
+        "tool-usage-rollup": {
+            "task": "internal.task.tool_usage_tasks.rollup_tool_usage",
+            "schedule": crontab(hour=1, minute=10),
+            "args": [],
+        },
+        # 工具生命周期淘汰：目录 stale / 实例连续探测失败 / 使用零调用（自带观察期保护）
+        "tool-lifecycle-sweep": {
+            "task": "internal.task.tool_lifecycle_tasks.sweep_tool_lifecycle",
+            "schedule": crontab(hour=4, minute=30),
+            "args": [],
+        },
+        # 外部工具目录：每小时增量同步官方 MCP Registry 元数据（只建索引，不安装）
+        "tool-catalog-sync": {
+            "task": "internal.task.tool_catalog_tasks.sync_tool_catalog",
+            "schedule": crontab(minute=20),
+            "args": [],
+        },
+        # 能力缺口聚合成获取提案 + 观察期转正/回滚
+        "tool-acquisition-sweep": {
+            "task": "internal.task.tool_catalog_tasks.sweep_tool_acquisitions",
+            "schedule": crontab(hour=2, minute=40),
             "args": [],
         },
         "ai-video-job-poll": {

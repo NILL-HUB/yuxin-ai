@@ -375,8 +375,49 @@ class TaskEpisodeService(BaseService):
             .first()
         )
         if existing is not None:
-            self.update(existing, **payload)
-            return existing
+            episode = self.update(existing, **payload)
+        else:
+            episode = self.create(TaskEpisode, **payload)
+        self._record_capability_gap(episode)
+        return episode
+
+    def _record_capability_gap(self, episode: TaskEpisode | None) -> None:
+        """把 `attribution=capability_gap` 的片段写成能力缺口事件（幂等）。
+
+        此前该归因只用于质量看板，`mine_repeated_tasks` 完全不读——导致「反复因缺
+        工具失败」不会转化为任何获取动作。这里补上唯一落库点。
+        """
+        if episode is None or str(episode.attribution or "") != "capability_gap":
+            return
+        try:
+            from internal.model import CapabilityGapEvent
+            from internal.service.tool_acquisition_service import ToolAcquisitionService
+
+            exists = (
+                self.db.session.query(CapabilityGapEvent.id)
+                .filter(CapabilityGapEvent.task_episode_id == episode.id)
+                .first()
+            )
+            if exists is not None:
+                return
+            ToolAcquisitionService(self.db.session).record_gap(
+                capability_descriptor=episode.query_excerpt or episode.end_reason or "capability_gap",
+                source="capability_gap_attribution",
+                account_id=episode.account_id,
+                conversation_id=episode.conversation_id,
+                message_id=episode.message_id,
+                task_episode_id=episode.id,
+                reason=str(episode.end_reason or ""),
+                evidence={
+                    "task_category": str(getattr(episode, "task_category", "") or ""),
+                    "subtask_total": int(getattr(episode, "subtask_total", 0) or 0),
+                    "subtask_failed": int(getattr(episode, "subtask_failed", 0) or 0),
+                    "tool_failures": int(getattr(episode, "tool_failures", 0) or 0),
+                    "tool_blocked": int(getattr(episode, "tool_blocked", 0) or 0),
+                },
+            )
+        except Exception:
+            logger.warning("能力缺口事件写入失败 episode=%s", getattr(episode, "id", ""), exc_info=True)
         return self.create(TaskEpisode, **payload)
 
     def mark_user_reaction(

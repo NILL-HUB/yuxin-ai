@@ -35,6 +35,9 @@ SENSITIVE_RISK_LEVEL_VALUES: frozenset[str] = frozenset(
 
 
 DEFAULT_TOOL_METADATA = {
+    # 标准工具标识（{source_type}:{parts}），候选收集时统一注入。
+    # 缺了它，治理策略、调用统计、淘汰与自动审批都无法定位到具体工具。
+    "tool_id": "",
     "tool_pool": "general",
     "tool_tags": [],
     "capabilities": [],
@@ -61,6 +64,7 @@ def normalize_tool_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
             {key: value for key, value in metadata.items() if key in normalized}
         )
     normalized["tool_pool"] = _normalize_string(normalized.get("tool_pool"), "general")
+    normalized["tool_id"] = _normalize_string(normalized.get("tool_id"), "")
     normalized["tool_tags"] = _normalize_string_list(normalized.get("tool_tags"))
     normalized["capabilities"] = _normalize_string_list(normalized.get("capabilities"))
     normalized["risk_level"] = _normalize_choice(

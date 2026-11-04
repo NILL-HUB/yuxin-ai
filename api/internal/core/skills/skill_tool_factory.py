@@ -9,6 +9,7 @@ from uuid import uuid4
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import Field, create_model
 
+from internal.lib.tool_identity import make_tool_id
 from .skill_executor import SkillExecutor
 
 logger = logging.getLogger(__name__)
@@ -145,7 +146,9 @@ class SkillToolFactory:
             args_schema=args_schema,
             # 用户面进度用展示名（否则进度卡只显示泛化的「工具」）
             metadata={
-                "display_label": f"{_normalize_text(package_payload.get('label'))} · {tool_label}"
+                "display_label": f"{_normalize_text(package_payload.get('label'))} · {tool_label}",
+                # 治理/统计/审批的唯一定位键（包粒度，与候选池 `skill:{package_id}` 一致）
+                "tool_id": make_tool_id("skill", package_payload.get("skill_id") or ""),
             },
         )
 

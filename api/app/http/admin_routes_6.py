@@ -755,9 +755,14 @@ def register_routes(quart_app):
         )
 
         payload = await request.get_json(force=True, silent=True) or {}
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         try:
             result = await a._to_thread(
-                a._get_service(AdminToolGovernanceService).create_policy, payload
+                a._get_service(AdminToolGovernanceService).create_policy,
+                payload,
+                admin_user_id=getattr(account, "id", None),
             )
         except ValueError as exc:
             return a._json_resp(code="validate_error", message=str(exc), status=400)
@@ -791,9 +796,15 @@ def register_routes(quart_app):
         )
 
         payload = await request.get_json(force=True, silent=True) or {}
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         try:
             result = await a._to_thread(
-                a._get_service(AdminToolGovernanceService).update_policy, policy_id, payload
+                a._get_service(AdminToolGovernanceService).update_policy,
+                policy_id,
+                payload,
+                admin_user_id=getattr(account, "id", None),
             )
         except ValueError as exc:
             return a._json_resp(code="validate_error", message=str(exc), status=400)
@@ -807,8 +818,13 @@ def register_routes(quart_app):
             AdminToolGovernanceService,
         )
 
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         await a._to_thread(
-            a._get_service(AdminToolGovernanceService).delete_policy, policy_id
+            a._get_service(AdminToolGovernanceService).delete_policy,
+            policy_id,
+            admin_user_id=getattr(account, "id", None),
         )
         return a._ok_msg("删除工具治理策略成功")
 
@@ -831,8 +847,14 @@ def register_routes(quart_app):
                 data={"enabled": ["enabled 必须为布尔值"]},
                 status=400,
             )
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         result = await a._to_thread(
-            a._get_service(AdminToolGovernanceService).set_enabled, policy_id, enabled
+            a._get_service(AdminToolGovernanceService).set_enabled,
+            policy_id,
+            enabled,
+            admin_user_id=getattr(account, "id", None),
         )
         resp = AdminToolGovernancePolicyResp()
         return a._ok(resp.dump(result))
@@ -868,6 +890,7 @@ def register_routes(quart_app):
             a._get_service(AdminToolGovernanceService).batch_update_risk,
             policy_ids,
             risk_level,
+            admin_user_id=getattr(account, "id", None),
         )
         resp = AdminToolGovernanceBatchRiskResp()
         return a._ok(resp.dump(result))

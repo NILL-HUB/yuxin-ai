@@ -62,6 +62,8 @@ class McpProvider(Base):
     last_synced_at = Column(DateTime, nullable=True)
     timeout_seconds = Column(Integer, nullable=False, server_default=text("30"))
     is_public = Column(Boolean, nullable=False, server_default=text("false"))
+    # 连续探测失败次数：淘汰扫描据此判定实例失联（成功一次即清零）。
+    consecutive_probe_failures = Column(Integer, nullable=False, server_default=text("0"))
     source_type = Column(String(255), nullable=False, server_default=text("''::character varying"))
     source_key = Column(String(255), nullable=False, server_default=text("''::character varying"))
     source_url = Column(String(1024), nullable=False, server_default=text("''::character varying"))

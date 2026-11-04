@@ -10,7 +10,8 @@ from internal.entity.tool_inventory_entity import RiskLevel, ToolSourceType, nor
 from internal.entity.tool_pool_entity import ToolSubPoolRegistry
 from internal.entity.workflow_entity import WorkflowStatus
 from internal.extension.database_extension import db
-from internal.model import ApiTool, CliProvider, ExternalDataSource, KnowledgeBase, McpProvider, SkillPackage, UserMemory, Workflow
+from internal.lib.tool_identity import make_tool_id
+from internal.model import ApiTool, CliProvider, ExternalDataSource, KnowledgeBase, McpProvider, McpTool, SkillPackage, UserMemory, Workflow
 from .builtin_tool_service import BuiltinToolService
 from .mcp_runtime_adapter import McpRuntimeAdapter
 
@@ -49,8 +50,10 @@ def build_tool_id(source_type: str, *parts) -> str:
         build_tool_id("mcp", str(provider.id), tool_name) -> "mcp:{provider_id}:{tool_name}"
         build_tool_id("builtin", provider, tool_name) -> "builtin:{provider}:{tool_name}"
         build_tool_id("knowledge", str(base.id)) -> "knowledge:{dataset_id}"
+
+    实现委托给 `internal.lib.tool_identity.make_tool_id`（无依赖层，工厂可直接用）。
     """
-    return ":".join([source_type, *[str(part) for part in parts]])
+    return make_tool_id(source_type, *parts)
 
 
 def parse_tool_id(tool_id: str) -> tuple[str, str]:
@@ -67,6 +70,43 @@ def parse_tool_id(tool_id: str) -> tuple[str, str]:
         return "", tool_id if isinstance(tool_id, str) else ""
     source_type, _, entity_id = tool_id.partition(":")
     return source_type, entity_id
+
+
+def _mcp_risk_level(annotations: dict) -> str:
+    """从 MCP 工具注解推断风险等级（保守：只升不降）。
+
+    - destructiveHint=True → high（工具自述有破坏性）
+    - readOnlyHint=False → medium（有副作用）
+    - 其余（含未声明）→ low
+    """
+    if not isinstance(annotations, dict):
+        return RiskLevel.LOW.value
+    if annotations.get("destructiveHint") is True:
+        return RiskLevel.HIGH.value
+    if annotations.get("readOnlyHint") is False:
+        return RiskLevel.MEDIUM.value
+    return RiskLevel.LOW.value
+
+
+def _mcp_inputs(input_schema) -> list[dict]:
+    """把 MCP inputSchema 的 properties 转成统一的 inputs 列表（供披露与选择使用）。"""
+    if not isinstance(input_schema, dict):
+        return []
+    properties = input_schema.get("properties") or {}
+    if not isinstance(properties, dict):
+        return []
+    required = set(input_schema.get("required") or [])
+    result = []
+    for name, schema in properties.items():
+        if not isinstance(schema, dict):
+            schema = {}
+        result.append({
+            "name": str(name),
+            "type": str(schema.get("type") or "str"),
+            "required": name in required,
+            "description": str(schema.get("description") or ""),
+        })
+    return result
 
 
 def with_runtime_fields(candidates: list[dict]) -> list[dict]:
@@ -173,6 +213,11 @@ class ToolCandidateCollector:
         candidates.extend(self._collect_external_data_tools(account_id))
         candidates.extend(self._collect_skill_tools(account_id))
         candidates.extend(self._collect_workflow_tools(account_id))
+        # 统一补全工具身份与效果数据（单一入口，避免 9 个 _collect_* 各写一遍）：
+        # tool_id 是治理策略/调用统计/淘汰/审批的唯一定位键；
+        # 统计回填让 ToolRanker 的 success_rate/health/latency 三项权重真正生效。
+        self._attach_tool_identity(candidates)
+        self._attach_usage_stats(candidates)
         cache = ToolCandidateCollector._collect_cache
         if len(cache) >= ToolCandidateCollector._COLLECT_CACHE_MAX_ENTRIES:
             cache.clear()  # 账号数暴涨时整体清空即可（缓存只是优化，非正确性依赖）
@@ -183,6 +228,54 @@ class ToolCandidateCollector:
     def reset_collect_cache(cls) -> None:
         """清空候选收集缓存（测试隔离 / 运维手动刷新用）。"""
         cls._collect_cache.clear()
+
+    @staticmethod
+    def _attach_tool_identity(candidates: list[dict[str, object]]) -> None:
+        """把每个候选的 `id`（标准 tool_id）写入 metadata，供治理门/统计/审批消费。"""
+        for candidate in candidates:
+            metadata = candidate.get("metadata")
+            if not isinstance(metadata, dict):
+                metadata = {}
+            metadata["tool_id"] = str(candidate.get("id") or "")
+            candidate["metadata"] = metadata
+
+    def _attach_usage_stats(
+        self,
+        candidates: list[dict[str, object]],
+        *,
+        days: int = 30,
+    ) -> None:
+        """回填最近 N 天调用统计。
+
+        小样本（成功+失败 < 5）只回填延迟，不改写 success_rate / health_status：
+        否则一个工具一次失败就会被打成 unhealthy，反而比「没有数据」更失真。
+        """
+        if not candidates:
+            return
+        try:
+            from .tool_usage_service import ToolUsageService
+
+            stats = ToolUsageService(self.session).load_stats(
+                [str(item.get("id") or "") for item in candidates], days=days
+            )
+        except Exception:
+            # 统计表未迁移 / 查询异常不得阻断候选收集（工具可用性优先）
+            logger.warning("tool usage stats load failed", exc_info=True)
+            return
+        for candidate in candidates:
+            item = stats.get(str(candidate.get("id") or ""))
+            if not item:
+                continue
+            metadata = candidate.get("metadata")
+            if not isinstance(metadata, dict):
+                metadata = {}
+            sample = int(item.get("success_count") or 0) + int(item.get("failure_count") or 0)
+            if sample >= 5:
+                metadata["success_rate"] = float(item.get("success_rate") or 0.0)
+                metadata["health_status"] = str(item.get("health_status") or "healthy")
+            if int(item.get("avg_latency") or 0) > 0:
+                metadata["avg_latency"] = int(item.get("avg_latency") or 0)
+            candidate["metadata"] = metadata
 
     def _collect_api_tools(self, account_id: UUID) -> list[dict[str, object]]:
         tools = self.session.query(ApiTool).filter(ApiTool.account_id == account_id).all()
@@ -222,38 +315,72 @@ class ToolCandidateCollector:
         return result
 
     def _collect_mcp_tools(self, account_id: UUID) -> list[dict[str, object]]:
+        """收集 MCP 工具候选，**以 `mcp_tool` 为唯一事实源**。
+
+        为什么不再读 `provider.tool_names`：
+        - `tool_names` 只有名字，没有工具级描述/输入 schema/关键词/启用状态，
+          导致一个挂 50 个工具的 provider 在候选池里就是 50 条相同描述的条目；
+        - 同步后消失的工具不会被移除（stale 工具仍进候选，选择必失败）；
+        - 真正 `ready` 的工具可能因 `tool_names` 为空而进不来。
+
+        `mcp_tool` 由 `McpService.sync_mcp_tools` 写入（schema_hash 去重），
+        带 `enabled` / `sync_status` / `description` / `task_keywords` / `input_schema`。
+        只收 `enabled=True` 且 `sync_status='ready'` 的工具；provider 级 `failed`
+        （探测/同步失败）整体跳过，等 P1 淘汰扫描置为禁用。
+        """
         providers = (
             self.session.query(McpProvider)
-            .filter((McpProvider.account_id == account_id) | (McpProvider.is_public == True))
+            .filter((McpProvider.account_id == account_id) | (McpProvider.is_public == True))  # noqa: E712
             .all()
         )
         mcp_pool = self.inventory.normalize_pool_name("mcp")
         result = []
         for provider in providers:
+            if str(getattr(provider, "sync_status", "") or "").lower() == "failed":
+                continue
+            if int(getattr(provider, "consecutive_probe_failures", 0) or 0) >= 3:
+                continue
+            tools = (
+                self.session.query(McpTool)
+                .filter(
+                    McpTool.provider_id == provider.id,
+                    McpTool.enabled.is_(True),
+                    McpTool.sync_status == "ready",
+                )
+                .all()
+            )
+            if not tools:
+                continue
             # MCP provider 级别的 task_keywords 作为所有 tool 的关键词候选
             provider_keywords = list(provider.task_keywords or [])
-            for tool_name in provider.tool_names or []:
+            for tool in tools:
+                annotations = tool.annotations if isinstance(tool.annotations, dict) else {}
                 metadata = normalize_tool_metadata({
                     **(getattr(provider, "metadata_", None) or {}),
                     "tool_pool": mcp_pool,
-                    "capabilities": [tool_name],
+                    "capabilities": [tool.name],
                     "permission_scope": "public" if provider.is_public else "user",
+                    "risk_level": _mcp_risk_level(annotations),
+                    "requires_confirmation": bool(annotations.get("destructiveHint")),
                 })
                 if not self._is_available(metadata):
                     continue
+                tool_keywords = list(tool.task_keywords or [])
+                if tool.name and tool.name not in tool_keywords:
+                    tool_keywords.append(tool.name)
                 result.append({
-                    "id": build_tool_id(ToolSourceType.MCP.value, str(provider.id), tool_name),
-                    "name": tool_name,
-                    "description": provider.description,
+                    "id": build_tool_id(ToolSourceType.MCP.value, str(provider.id), tool.name),
+                    "name": tool.name,
+                    "description": tool.description or tool.title or provider.description,
                     "source_type": ToolSourceType.MCP.value,
                     "provider_id": str(provider.id),
                     "provider_name": provider.label or provider.name,
-                    "inputs": [],
+                    "inputs": _mcp_inputs(tool.input_schema),
                     "metadata": metadata,
                     "visibility": "public" if provider.is_public else "private",
                     "enabled": True,
-                    # 关键词快速匹配通道（方案A）：MCP 工具的关键词 = provider.task_keywords + tool_name
-                    "task_keywords": provider_keywords + [tool_name] if tool_name else provider_keywords,
+                    # 关键词快速匹配通道：provider 关键词 + 工具级关键词 + 工具名
+                    "task_keywords": provider_keywords + tool_keywords,
                 })
         return result
 
@@ -525,6 +652,10 @@ class ToolCandidateCollector:
 
         result = []
         for package in packages:
+            # 可执行性门禁：SCF 技能必须先部署成功，否则调用必然失败。
+            # 未部署的 21 个 SCF 种子包此前全部进候选池，是「看着多实际不可用」的主要来源之一。
+            if not self._is_skill_runnable(package):
+                continue
             metadata = normalize_tool_metadata({
                 **(getattr(package, "metadata_", None) or {}),
                 "tool_pool": "skill",
@@ -604,6 +735,14 @@ class ToolCandidateCollector:
                 ],
             })
         return result
+
+    @staticmethod
+    def _is_skill_runnable(package) -> bool:
+        """技能是否真的能跑：SCF 必须已部署，prompt 型无需部署。"""
+        executor_type = str(getattr(package, "executor_type", "") or "").strip().lower()
+        if executor_type != "scf":
+            return True
+        return str(getattr(package, "sync_status", "") or "").strip().lower() == "synced"
 
     @staticmethod
     def _is_available(metadata: dict[str, object]) -> bool:
@@ -793,6 +932,7 @@ class CrossPoolToolSubsetBuilder:
     ) -> dict[str, object]:
         return self.build_subset(
             self.collector.collect(account_id),
+            account_id=str(account_id or ""),
             tool_pool=tool_pool,
             agent_pool=agent_pool,
             allow_confirmation=allow_confirmation,
@@ -822,12 +962,14 @@ class CrossPoolToolSubsetBuilder:
         self,
         candidates: list[dict[str, object]],
         *,
+        account_id: str | None = None,
         tool_pool: str | None = None,
         agent_pool: str | None = None,
         allow_confirmation: bool = False,
     ) -> dict[str, object]:
         filtered = self.policy_filter.filter(
             candidates,
+            account_id=account_id,
             allow_confirmation=allow_confirmation,
         )
         result = []

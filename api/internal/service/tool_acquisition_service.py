@@ -1,0 +1,850 @@
+"""能力缺口 → 工具获取提案 → 分级审批 → 安装 → 观察期 → 转正/回滚。
+
+设计要点（2026-11-05 用户确认）：
+- **不设每日自动通过配额**；改为「关键词精确防重 + 语义向量防重」，命中即拒绝；
+- 审批由规则引擎定档（A 自动通过 / B 自动通过+观察期 / C 人工 / D 拒绝），
+  LLM 不参与结论（只在人工审批时提供证据摘要）；
+- 自动通过的安装是**带观察期的临时授权**，到期按真实调用数据转正或回滚。
+
+单一权威：所有「缺工具」信号最终都写成 `capability_gap_event`，所有「装什么」都
+走本服务的 `create_proposal` → `apply`，禁止各入口自己装工具。
+"""
+
+import logging
+import math
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import func, or_
+
+from internal.extension.database_extension import db
+from internal.lib.tool_identity import make_tool_id
+from internal.model import (
+    BuiltinTool,
+    CapabilityGapEvent,
+    McpProvider,
+    McpTool,
+    SkillPackage,
+    ToolAcquisitionProposal,
+    ToolSourceCatalog,
+)
+
+logger = logging.getLogger(__name__)
+
+# 提案状态机
+STATUS_PENDING = "pending"
+STATUS_AUTO_APPROVED = "auto_approved"
+STATUS_APPROVED = "approved"
+STATUS_REJECTED = "rejected"
+STATUS_DENIED_DUPLICATE = "denied_duplicate"
+STATUS_APPLIED = "applied"
+STATUS_ROLLED_BACK = "rolled_back"
+STATUS_EXPIRED = "expired"
+
+ACTIVE_STATUSES = (
+    STATUS_PENDING,
+    STATUS_AUTO_APPROVED,
+    STATUS_APPROVED,
+    STATUS_APPLIED,
+)
+
+# 审批档位
+TIER_AUTO = "A"          # 自动通过（只读/远程/无凭证/单工具）
+TIER_AUTO_OBSERVE = "B"  # 自动通过 + 观察期（本地执行等中风险）
+TIER_MANUAL = "C"        # 人工审批
+TIER_DENY = "D"          # 直接拒绝
+
+OBSERVATION_DAYS = {TIER_AUTO: 7, TIER_AUTO_OBSERVE: 14}
+SEMANTIC_DUPLICATE_THRESHOLD = 0.92
+CHARACTER_DUPLICATE_THRESHOLD = 0.6  # 向量服务不可用时的字面兜底（Jaccard）
+SEMANTIC_WINDOW = 200
+# 观察期转正门槛
+PROMOTE_MIN_CALLS = 10
+PROMOTE_MIN_SUCCESS_RATE = 0.8
+
+_GAP_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "into", "需要", "一个", "帮我",
+    "可以", "当前", "没有", "无法", "工具", "功能", "能力", "任务",
+}
+
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def normalize_gap_key(text: str) -> str:
+    """能力描述归一化：小写、去标点、压缩空白、截断 512。
+
+    这是**关键词防重**的主键；语义防重由 `_find_semantic_duplicate` 补充。
+    """
+    raw = str(text or "").strip().lower()
+    if not raw:
+        return ""
+    chars = [char if (char.isalnum() or char == " ") else " " for char in raw]
+    normalized = " ".join("".join(chars).split())
+    return normalized[:512]
+
+
+def extract_keywords(text: str, *, limit: int = 8) -> list[str]:
+    """提取检索关键词（中文按 2-gram，英文按词）。"""
+    import re
+
+    raw = str(text or "").lower()
+    tokens = re.split(r"[\s,.;:!?/\\|()\[\]{}<>\"'`~@#$%^&*+=_-]+", raw)
+    result: list[str] = []
+    for token in tokens:
+        token = token.strip()
+        if not token or token in _GAP_STOPWORDS:
+            continue
+        if len(token) <= 2 and _is_cjk(token):
+            continue
+        result.append(token)
+        if _is_cjk(token) and len(token) >= 4:
+            for index in range(len(token) - 1):
+                result.append(token[index:index + 2])
+    deduped: list[str] = []
+    for item in result:
+        if item and item not in deduped:
+            deduped.append(item)
+        if len(deduped) >= limit:
+            break
+    return deduped
+
+
+def _is_cjk(text: str) -> bool:
+    return any("\u4e00" <= char <= "\u9fff" for char in text)
+
+
+def _bigram_overlap(left: str, right: str) -> float:
+    """中文友好字面相似度（向量服务不可用时的兜底）。
+
+    用 Jaccard（交集/并集）而非「交集/较短串」：后者会让「天气查询」与
+    「企业工商信息查询」因为共享「查询」得到 0.33 的虚高相似度。
+    """
+    def bigrams(text: str) -> set[str]:
+        compact = "".join(char for char in str(text or "") if char.isalnum())
+        return {compact[index:index + 2] for index in range(max(len(compact) - 1, 0))}
+
+    a, b = bigrams(left), bigrams(right)
+    if not a or not b:
+        return 0.0
+    union = a | b
+    return len(a & b) / len(union) if union else 0.0
+
+
+def _cosine(left: Any, right: Any) -> float:
+    try:
+        a = [float(item) for item in left]
+        b = [float(item) for item in right]
+        if len(a) != len(b):
+            return 0.0
+        dot = sum(x * y for x, y in zip(a, b))
+        norm_a = math.sqrt(sum(x * x for x in a))
+        norm_b = math.sqrt(sum(y * y for y in b))
+        if norm_a <= 0 or norm_b <= 0:
+            return 0.0
+        return dot / (norm_a * norm_b)
+    except Exception:
+        return 0.0
+
+
+class ToolAcquisitionService:
+    def __init__(self, session=None):
+        self.session = session or db.session
+
+    # ------------------------------------------------------------------ 缺口证据
+
+    def record_gap(
+        self,
+        *,
+        capability_descriptor: str,
+        source: str,
+        account_id=None,
+        conversation_id=None,
+        message_id=None,
+        task_episode_id=None,
+        tool_hint: str = "",
+        reason: str = "",
+        evidence: dict | None = None,
+    ) -> Any:
+        """记录一次「当前工具池无法满足」。所有入口最终都写这里。"""
+        gap_key = normalize_gap_key(capability_descriptor)
+        if not gap_key:
+            return None
+        event = CapabilityGapEvent(
+            gap_key=gap_key,
+            capability_descriptor=str(capability_descriptor or "")[:4000],
+            source=str(source or "unknown")[:64],
+            account_id=account_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            task_episode_id=task_episode_id,
+            tool_hint=str(tool_hint or "")[:256],
+            reason=str(reason or "")[:4000],
+            evidence=evidence or {},
+        )
+        self.session.add(event)
+        self.session.commit()
+        return event
+
+    def list_gap_clusters(self, *, days: int = 14, min_count: int = 3, limit: int = 20) -> list[dict]:
+        """按 gap_key 聚合缺口事件，返回达到阈值的簇（提案来源）。"""
+        cutoff = _utcnow_naive() - timedelta(days=max(int(days), 1))
+        rows = (
+            self.session.query(
+                CapabilityGapEvent.gap_key,
+                func.max(CapabilityGapEvent.capability_descriptor).label("descriptor"),
+                func.count().label("count"),
+                func.count(func.distinct(CapabilityGapEvent.account_id)).label("accounts"),
+                func.max(CapabilityGapEvent.created_at).label("last_seen"),
+            )
+            .filter(CapabilityGapEvent.created_at >= cutoff)
+            .group_by(CapabilityGapEvent.gap_key)
+            .having(func.count() >= max(int(min_count), 1))
+            .order_by(func.count().desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "gap_key": str(row.gap_key),
+                "descriptor": str(row.descriptor or ""),
+                "count": int(row.count or 0),
+                "accounts": int(row.accounts or 0),
+                "last_seen": row.last_seen,
+            }
+            for row in rows
+        ]
+
+    # ------------------------------------------------------------------ 提案
+
+    def create_proposal(
+        self,
+        *,
+        gap_key: str,
+        gap_descriptor: str = "",
+        evidence: dict | None = None,
+        proposer_agent: str = "tool_acquisition",
+        auto_decide: bool = True,
+    ) -> dict:
+        """创建获取提案。**防重命中直接拒绝并返回既有提案**，不设配额上限。"""
+        gap_key = normalize_gap_key(gap_key)
+        if not gap_key:
+            raise ValueError("gap_key 不能为空")
+        descriptor = str(gap_descriptor or gap_key)
+
+        duplicate = self._find_duplicate(gap_key, descriptor)
+        if duplicate is not None:
+            reason, similarity, dup_row = duplicate
+            return {
+                "status": STATUS_DENIED_DUPLICATE,
+                "reason": reason,
+                "similarity": similarity,
+                "duplicate_of": str(getattr(dup_row, "id", "")),
+            }
+
+        candidates = self._search_candidates(descriptor)
+        best = candidates[0] if candidates else None
+        tier, risk, decision_reason = self.assess_tier(best)
+        embedding = self._embed(descriptor)
+
+        proposal = ToolAcquisitionProposal(
+            status=STATUS_PENDING,
+            gap_key=gap_key,
+            gap_descriptor=descriptor[:4000],
+            evidence=evidence or {},
+            candidates=candidates,
+            recommended_action=str((best or {}).get("action") or "self_build"),
+            selected_candidate=best or {},
+            approval_tier=tier,
+            risk_level=risk,
+            decision_reason=decision_reason,
+            gap_embedding=embedding,
+            proposer_agent=str(proposer_agent or "tool_acquisition")[:64],
+        )
+        if tier == TIER_DENY:
+            proposal.status = STATUS_REJECTED
+            proposal.review_comment = decision_reason
+        self.session.add(proposal)
+        self.session.commit()
+
+        if auto_decide and tier in {TIER_AUTO, TIER_AUTO_OBSERVE}:
+            self._auto_approve(proposal)
+        return self._serialize(proposal)
+
+    def _find_duplicate(self, gap_key: str, descriptor: str) -> tuple[str, float, Any] | None:
+        """关键词 + 语义双重防重。命中返回 (原因, 相似度, 提案)。"""
+        exact = (
+            self.session.query(ToolAcquisitionProposal)
+            .filter(
+                ToolAcquisitionProposal.gap_key == gap_key,
+                ToolAcquisitionProposal.status.in_(ACTIVE_STATUSES),
+            )
+            .order_by(ToolAcquisitionProposal.created_at.desc())
+            .first()
+        )
+        if exact is not None:
+            return ("keyword_duplicate", 1.0, exact)
+        embedding = self._embed(descriptor)
+        rows = (
+            self.session.query(ToolAcquisitionProposal)
+            .filter(
+                ToolAcquisitionProposal.status.in_(ACTIVE_STATUSES),
+                ToolAcquisitionProposal.status != STATUS_REJECTED,
+            )
+            .order_by(ToolAcquisitionProposal.created_at.desc())
+            .limit(SEMANTIC_WINDOW)
+            .all()
+        )
+        best_row = None
+        best_score = 0.0
+        for row in rows:
+            if embedding and row.gap_embedding:
+                score = _cosine(embedding, row.gap_embedding)
+            else:
+                score = _bigram_overlap(descriptor, row.gap_descriptor or row.gap_key)
+            if score > best_score:
+                best_row, best_score = row, score
+        if best_row is not None:
+            if embedding and best_score >= SEMANTIC_DUPLICATE_THRESHOLD:
+                return ("semantic_duplicate", round(best_score, 4), best_row)
+            if not embedding and best_score >= CHARACTER_DUPLICATE_THRESHOLD:
+                return ("semantic_duplicate_fallback", round(best_score, 4), best_row)
+        return None
+
+    def _search_candidates(self, descriptor: str) -> list[dict]:
+        """候选来源优先级：本地已有未启用 → 已审目录 → 自造建议。"""
+        keywords = extract_keywords(descriptor)
+        candidates: list[dict] = []
+
+        # L0：本地已安装但被禁用/未同步
+        local = self._search_local_disabled(keywords)
+        candidates.extend(local)
+
+        # L1：已审目录
+        candidates.extend(self._search_catalog(keywords))
+
+        # L2：自造建议（目录与本地都无命中时的兜底）
+        if not candidates:
+            candidates.append({
+                "source": "self_build",
+                "action": "self_build",
+                "title": "自建 Skill / Workflow / OpenAPI 工具",
+                "description": "目录无命中，建议用 Skill 编写或 workflow 编排实现该能力",
+                "risk_hints": {"local_execution": False, "requires_credentials": False},
+            })
+        return candidates[:10]
+
+    def _search_local_disabled(self, keywords: list[str]) -> list[dict]:
+        if not keywords:
+            return []
+        pattern = f"%{keywords[0]}%"
+        results: list[dict] = []
+        disabled_mcp = (
+            self.session.query(McpTool, McpProvider)
+            .join(McpProvider, McpTool.provider_id == McpProvider.id)
+            .filter(McpTool.enabled.is_(False))
+            .filter(or_(McpTool.name.ilike(pattern), McpTool.description.ilike(pattern)))
+            .limit(3)
+            .all()
+        )
+        for tool, provider in disabled_mcp:
+            results.append({
+                "source": "local_existing",
+                "action": "enable_existing",
+                "source_type": "mcp",
+                "provider_id": str(provider.id),
+                "tool_id": make_tool_id("mcp", str(provider.id), tool.name),
+                "title": tool.name,
+                "description": tool.description or "",
+                "risk_hints": {"local_execution": provider.transport == "stdio", "requires_credentials": False},
+            })
+        disabled_skill = (
+            self.session.query(SkillPackage)
+            .filter(SkillPackage.enabled.is_(False))
+            .filter(or_(SkillPackage.name.ilike(pattern), SkillPackage.description.ilike(pattern)))
+            .limit(3)
+            .all()
+        )
+        for package in disabled_skill:
+            results.append({
+                "source": "local_existing",
+                "action": "enable_existing",
+                "source_type": "skill",
+                "provider_id": str(package.id),
+                "tool_id": make_tool_id("skill", str(package.id)),
+                "title": package.label or package.name,
+                "description": package.description or "",
+                "risk_hints": {"local_execution": False, "requires_credentials": False},
+            })
+        return results
+
+    def _search_catalog(self, keywords: list[str]) -> list[dict]:
+        if not keywords:
+            return []
+        clause = or_(*[
+            or_(
+                ToolSourceCatalog.external_id.ilike(f"%{keyword}%"),
+                ToolSourceCatalog.title.ilike(f"%{keyword}%"),
+                ToolSourceCatalog.description.ilike(f"%{keyword}%"),
+            )
+            for keyword in keywords[:6]
+        ])
+        rows = (
+            self.session.query(ToolSourceCatalog)
+            .filter(
+                clause,
+                ToolSourceCatalog.status.in_(("discovered", "approved")),
+                ToolSourceCatalog.is_latest.is_(True),
+            )
+            .order_by(ToolSourceCatalog.last_seen_at.desc())
+            .limit(8)
+            .all()
+        )
+        return [
+            {
+                "source": "catalog",
+                "action": "install_mcp",
+                "catalog_id": str(row.id),
+                "external_id": row.external_id,
+                "title": row.title or row.name or row.external_id,
+                "description": row.description or "",
+                "transport_kind": row.transport_kind,
+                "transport_spec": row.transport_spec or {},
+                "risk_hints": row.risk_hints or {},
+            }
+            for row in rows
+        ]
+
+    def assess_tier(self, candidate: dict | None) -> tuple[str, str, str]:
+        """规则引擎定档。LLM 不参与结论。
+
+        A：远程 + 无凭证 + 非本地执行（只读型目录工具）
+        B：本地执行但无凭证（有代码执行面，需观察期）
+        C：需凭证 / 自造 / 社区来源（人工审批）
+        D：明确禁止聚合的源或危险标记
+        """
+        if not candidate:
+            return TIER_MANUAL, "medium", "无候选，转人工评估自建方案"
+        hints = candidate.get("risk_hints") or {}
+        requires_credentials = bool(hints.get("requires_credentials"))
+        local_execution = bool(hints.get("local_execution"))
+        source = str(candidate.get("source") or "")
+        action = str(candidate.get("action") or "")
+
+        if action == "self_build":
+            return TIER_MANUAL, "medium", "目录与本地均无命中，需人工决定自建方案"
+        if hints.get("blocked_source") or hints.get("dangerous"):
+            return TIER_DENY, "high", "来源被标记为禁止聚合"
+        if action == "enable_existing":
+            return TIER_AUTO, "low", "启用本地已有工具，零外部依赖"
+        if requires_credentials:
+            return TIER_MANUAL, "high", "需要凭证/授权，必须人工确认密钥来源"
+        if local_execution:
+            return TIER_AUTO_OBSERVE, "medium", "本地执行第三方包，自动通过但进入 14 天观察期"
+        if source == "catalog":
+            return TIER_AUTO, "low", "远程目录工具、无凭证要求，自动通过并进入 7 天观察期"
+        return TIER_MANUAL, "medium", "来源或动作不满足自动通过条件"
+
+    # ------------------------------------------------------------------ 审批与执行
+
+    def _auto_approve(self, proposal: ToolAcquisitionProposal) -> None:
+        proposal.status = STATUS_AUTO_APPROVED
+        proposal.reviewer_agent = "tool_acquisition_agent"
+        proposal.reviewed_at = _utcnow_naive()
+        proposal.review_comment = f"规则引擎自动通过（{proposal.approval_tier} 档）"
+        self.session.commit()
+        try:
+            self.apply(proposal.id)
+        except Exception as exc:
+            logger.exception("自动审批安装失败 proposal=%s", proposal.id)
+            proposal.status = STATUS_PENDING
+            proposal.review_comment = f"自动安装失败，转人工：{exc}"[:4000]
+            self.session.commit()
+
+    def approve(self, proposal_id, *, admin_user_id=None, reviewer_agent: str = "") -> dict:
+        proposal = self._get_or_raise(proposal_id)
+        if proposal.status in {STATUS_APPLIED, STATUS_ROLLED_BACK}:
+            return self._serialize(proposal)
+        if proposal.status == STATUS_REJECTED:
+            raise ValueError("已拒绝的提案不能审批通过")
+        before = self._serialize(proposal)
+        proposal.status = STATUS_APPROVED
+        proposal.reviewer_agent = (reviewer_agent or "admin_agent")[:64]
+        proposal.reviewed_at = _utcnow_naive()
+        self.session.commit()
+        self._audit("tool_acquisition.approve", proposal, before, admin_user_id=admin_user_id)
+        return self.apply(proposal.id, admin_user_id=admin_user_id)
+
+    def reject(self, proposal_id, *, admin_user_id=None, reason: str = "") -> dict:
+        proposal = self._get_or_raise(proposal_id)
+        before = self._serialize(proposal)
+        proposal.status = STATUS_REJECTED
+        proposal.review_comment = str(reason or "")[:4000]
+        proposal.reviewed_at = _utcnow_naive()
+        self.session.commit()
+        self._audit("tool_acquisition.reject", proposal, before, admin_user_id=admin_user_id)
+        return self._serialize(proposal)
+
+    def apply(self, proposal_id, *, admin_user_id=None) -> dict:
+        """执行安装。幂等：已 applied 直接返回。"""
+        proposal = self._get_or_raise(proposal_id)
+        if proposal.status == STATUS_APPLIED:
+            return self._serialize(proposal)
+        candidate = proposal.selected_candidate or {}
+        action = str(candidate.get("action") or proposal.recommended_action or "")
+        before = self._serialize(proposal)
+
+        if action == "enable_existing":
+            self._enable_existing(candidate)
+        elif action == "install_mcp":
+            self._install_mcp(proposal, candidate)
+        else:
+            proposal.status = STATUS_PENDING
+            proposal.review_comment = "该候选需要人工设计自建方案，未自动安装"
+            self.session.commit()
+            return self._serialize(proposal)
+
+        proposal.status = STATUS_APPLIED
+        proposal.applied_at = _utcnow_naive()
+        days = OBSERVATION_DAYS.get(proposal.approval_tier)
+        proposal.observation_until = _utcnow_naive() + timedelta(days=days) if days else None
+        self.session.commit()
+        self._audit("tool_acquisition.apply", proposal, before, admin_user_id=admin_user_id)
+        return self._serialize(proposal)
+
+    def _enable_existing(self, candidate: dict) -> None:
+        source_type = str(candidate.get("source_type") or "")
+        provider_id = str(candidate.get("provider_id") or "")
+        tool_name = str(candidate.get("title") or "")
+        if source_type == "mcp":
+            row = (
+                self.session.query(McpTool)
+                .filter(McpTool.provider_id == UUID(provider_id), McpTool.name == tool_name)
+                .one_or_none()
+            )
+            if row is not None:
+                row.enabled = True
+        elif source_type == "skill":
+            row = self.session.query(SkillPackage).filter(SkillPackage.id == UUID(provider_id)).one_or_none()
+            if row is not None:
+                row.enabled = True
+        self.session.commit()
+
+    def _install_mcp(self, proposal: ToolAcquisitionProposal, candidate: dict) -> None:
+        from internal.service.mcp_service import McpService
+
+        catalog_id = candidate.get("catalog_id")
+        catalog_row = (
+            self.session.query(ToolSourceCatalog)
+            .filter(ToolSourceCatalog.id == UUID(str(catalog_id)))
+            .one_or_none()
+        )
+        if catalog_row is None:
+            raise ValueError("目录项不存在")
+        spec = catalog_row.transport_spec or {}
+        remotes = spec.get("remotes") or []
+        packages = spec.get("packages") or []
+
+        transport = ""
+        url = ""
+        command = ""
+        args: list[str] = []
+        if remotes:
+            remote = remotes[0] if isinstance(remotes[0], dict) else {}
+            transport = str(remote.get("type") or "streamable_http")
+            url = str(remote.get("url") or "")
+        elif packages:
+            package = packages[0] if isinstance(packages[0], dict) else {}
+            runtime = str(package.get("runtimeHint") or "npx")
+            identifier = str(package.get("identifier") or "")
+            transport = "stdio"
+            command = runtime
+            args = ["-y", identifier] if identifier else []
+        else:
+            raise ValueError("目录项没有可用的 transport 配置")
+
+        provider = McpProvider(
+            account_id=None,
+            name=catalog_row.name or catalog_row.external_id,
+            label=(catalog_row.title or catalog_row.name or catalog_row.external_id)[:128],
+            description=(catalog_row.description or "")[:2000],
+            transport=transport,
+            url=url,
+            command=command,
+            args=args,
+            env={},
+            headers=[],
+            is_public=True,
+            source_type="catalog",
+            source_key=catalog_row.external_id,
+            source_url=catalog_row.repository_url or "",
+        )
+        self.session.add(provider)
+        self.session.commit()
+
+        sync_result = McpService().sync_mcp_tools(provider.id)
+        proposal.installed_source_type = "mcp"
+        proposal.installed_provider_id = str(provider.id)
+        proposal.installed_tool_id = make_tool_id("mcp", str(provider.id))
+        catalog_row.status = "installed"
+        catalog_row.installed_provider_id = str(provider.id)
+        self.session.commit()
+        self._ensure_governance_policies(provider, sync_result)
+        logger.info(
+            "工具获取安装完成 proposal=%s provider=%s sync=%s",
+            proposal.id,
+            provider.id,
+            sync_result,
+        )
+
+    def _ensure_governance_policies(self, provider: McpProvider, sync_result: dict) -> None:
+        """为新装工具补默认治理策略（否则运行时无策略可命中，自动审批无抓手）。"""
+        from internal.model import ToolGovernancePolicy
+        from internal.service.tool_inventory_service import _mcp_risk_level
+
+        tools = (
+            self.session.query(McpTool)
+            .filter(McpTool.provider_id == provider.id, McpTool.enabled.is_(True))
+            .all()
+        )
+        for tool in tools:
+            tool_id = make_tool_id("mcp", str(provider.id), tool.name)
+            existing = (
+                self.session.query(ToolGovernancePolicy)
+                .filter(ToolGovernancePolicy.tool_id == tool_id)
+                .one_or_none()
+            )
+            if existing is not None:
+                continue
+            annotations = tool.annotations if isinstance(tool.annotations, dict) else {}
+            self.session.add(ToolGovernancePolicy(
+                tool_id=tool_id,
+                tool_name=tool.name,
+                source_type="mcp",
+                provider_id=str(provider.id),
+                risk_level=_mcp_risk_level(annotations),
+                enabled=True,
+                require_confirmation=bool(annotations.get("destructiveHint")),
+                description="工具获取流程自动建档",
+            ))
+        self.session.commit()
+
+    # ------------------------------------------------------------------ 观察期
+
+    def finalize_observations(self, *, limit: int = 50) -> dict:
+        """观察期到期：按真实调用数据转正或回滚。"""
+        now = _utcnow_naive()
+        rows = (
+            self.session.query(ToolAcquisitionProposal)
+            .filter(
+                ToolAcquisitionProposal.status == STATUS_APPLIED,
+                ToolAcquisitionProposal.observation_until.isnot(None),
+                ToolAcquisitionProposal.observation_until <= now,
+                ToolAcquisitionProposal.observation_result == "",
+            )
+            .limit(limit)
+            .all()
+        )
+        promoted, rolled_back = [], []
+        for proposal in rows:
+            metrics = self._observation_metrics(proposal)
+            if (
+                metrics["call_count"] >= PROMOTE_MIN_CALLS
+                and metrics["success_rate"] >= PROMOTE_MIN_SUCCESS_RATE
+            ):
+                proposal.observation_result = "promoted"
+                promoted.append(str(proposal.id))
+            else:
+                proposal.observation_result = "rolled_back"
+                rolled_back.append(str(proposal.id))
+                self.session.commit()
+                try:
+                    self.rollback(proposal.id, reason=f"观察期未达标：{metrics}")
+                except Exception:
+                    logger.exception("观察期回滚失败 proposal=%s", proposal.id)
+            self.session.commit()
+        return {"promoted": promoted, "rolled_back": rolled_back, "metrics_checked": len(rows)}
+
+    def _observation_metrics(self, proposal: ToolAcquisitionProposal) -> dict:
+        from internal.service.tool_usage_service import ToolUsageService
+
+        tool_id = proposal.installed_tool_id or ""
+        if not tool_id:
+            return {"call_count": 0, "success_rate": 0.0}
+        stats = ToolUsageService(self.session).tool_summary(tool_id, days=14)
+        return {
+            "call_count": int(stats.get("call_count") or 0),
+            "success_rate": float(stats.get("success_rate") or 0.0),
+        }
+
+    def rollback(self, proposal_id, *, reason: str = "", admin_user_id=None) -> dict:
+        """真回滚：禁用已安装实例/工具，并标记提案。"""
+        proposal = self._get_or_raise(proposal_id)
+        before = self._serialize(proposal)
+        if proposal.installed_provider_id and proposal.installed_source_type == "mcp":
+            provider = (
+                self.session.query(McpProvider)
+                .filter(McpProvider.id == UUID(str(proposal.installed_provider_id)))
+                .one_or_none()
+            )
+            if provider is not None:
+                provider.sync_status = "failed"
+                provider.sync_error = f"获取提案回滚：{reason}"[:2000]
+                self.session.query(McpTool).filter(
+                    McpTool.provider_id == provider.id
+                ).update({McpTool.enabled: False}, synchronize_session=False)
+            if proposal.installed_tool_id:
+                from internal.model import ToolGovernancePolicy
+
+                self.session.query(ToolGovernancePolicy).filter(
+                    ToolGovernancePolicy.tool_id.like(f"mcp:{proposal.installed_provider_id}:%")
+                ).update({ToolGovernancePolicy.enabled: False}, synchronize_session=False)
+        proposal.status = STATUS_ROLLED_BACK
+        proposal.rolled_back_at = _utcnow_naive()
+        proposal.rollback_reason = str(reason or "")[:4000]
+        self.session.commit()
+        self._audit("tool_acquisition.rollback", proposal, before, admin_user_id=admin_user_id)
+        return self._serialize(proposal)
+
+    # ------------------------------------------------------------------ 查询
+
+    def list_proposals(
+        self,
+        *,
+        current_page: int = 1,
+        page_size: int = 20,
+        status: str = "",
+        tier: str = "",
+        keyword: str = "",
+    ) -> dict:
+        current_page = max(int(current_page or 1), 1)
+        page_size = max(min(int(page_size or 20), 100), 1)
+        query = self.session.query(ToolAcquisitionProposal)
+        if status:
+            query = query.filter(ToolAcquisitionProposal.status == status)
+        if tier:
+            query = query.filter(ToolAcquisitionProposal.approval_tier == tier)
+        keyword = (keyword or "").strip()
+        if keyword:
+            like_value = f"%{keyword}%"
+            query = query.filter(
+                or_(
+                    ToolAcquisitionProposal.gap_key.ilike(like_value),
+                    ToolAcquisitionProposal.gap_descriptor.ilike(like_value),
+                )
+            )
+        total = query.count()
+        rows = (
+            query.order_by(ToolAcquisitionProposal.created_at.desc())
+            .offset((current_page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+        return {
+            "list": [self._serialize(row) for row in rows],
+            "paginator": {
+                "total_record": total,
+                "total_page": (total + page_size - 1) // page_size if total else 0,
+                "current_page": current_page,
+                "page_size": page_size,
+            },
+        }
+
+    def get_proposal(self, proposal_id) -> dict:
+        return self._serialize(self._get_or_raise(proposal_id))
+
+    def get_stats(self) -> dict:
+        status_rows = (
+            self.session.query(ToolAcquisitionProposal.status, func.count())
+            .group_by(ToolAcquisitionProposal.status)
+            .all()
+        )
+        tier_rows = (
+            self.session.query(ToolAcquisitionProposal.approval_tier, func.count())
+            .group_by(ToolAcquisitionProposal.approval_tier)
+            .all()
+        )
+        return {
+            "status_distribution": {str(status): int(count) for status, count in status_rows},
+            "tier_distribution": {str(tier): int(count) for tier, count in tier_rows},
+        }
+
+    # ------------------------------------------------------------------ 内部
+
+    def _get_or_raise(self, proposal_id) -> ToolAcquisitionProposal:
+        row = (
+            self.session.query(ToolAcquisitionProposal)
+            .filter(ToolAcquisitionProposal.id == UUID(str(proposal_id)))
+            .one_or_none()
+        )
+        if row is None:
+            raise ValueError("获取提案不存在")
+        return row
+
+    def _embed(self, text: str) -> list[float]:
+        try:
+            from app.http.module import injector
+            from internal.service.embeddings_service import EmbeddingsService
+
+            service = injector.get(EmbeddingsService)
+            vector = service.cache_backed_embeddings.embed_query(text)
+            return [float(item) for item in vector]
+        except Exception:
+            logger.debug("语义防重向量不可用，回退字面相似度", exc_info=True)
+            return []
+
+    def _audit(self, action: str, proposal, before: dict, *, admin_user_id=None) -> None:
+        try:
+            from internal.service.audit_log_service import AuditLogService
+
+            AuditLogService().record(
+                admin_user_id=admin_user_id,
+                action=action,
+                resource_type="tool_acquisition_proposal",
+                resource_id=str(proposal.id),
+                before_data=before,
+                after_data=self._serialize(proposal),
+                actor_type="agent" if admin_user_id is None else "human",
+            )
+        except Exception:
+            logger.warning("工具获取提案审计失败 action=%s", action, exc_info=True)
+
+    @staticmethod
+    def _serialize(row: ToolAcquisitionProposal) -> dict:
+        return {
+            "id": str(row.id),
+            "status": row.status,
+            "gap_key": row.gap_key,
+            "gap_descriptor": row.gap_descriptor or "",
+            "evidence": row.evidence or {},
+            "candidates": row.candidates or [],
+            "recommended_action": row.recommended_action or "",
+            "selected_candidate": row.selected_candidate or {},
+            "approval_tier": row.approval_tier or "",
+            "risk_level": row.risk_level or "",
+            "decision_reason": row.decision_reason or "",
+            "proposer_agent": row.proposer_agent or "",
+            "reviewer_agent": row.reviewer_agent or "",
+            "reviewed_at": _ts(row.reviewed_at),
+            "review_comment": row.review_comment or "",
+            "installed_source_type": row.installed_source_type or "",
+            "installed_provider_id": row.installed_provider_id or "",
+            "installed_tool_id": row.installed_tool_id or "",
+            "applied_at": _ts(row.applied_at),
+            "observation_until": _ts(row.observation_until),
+            "observation_result": row.observation_result or "",
+            "rolled_back_at": _ts(row.rolled_back_at),
+            "rollback_reason": row.rollback_reason or "",
+            "created_at": _ts(row.created_at),
+        }
+
+
+def _ts(value) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value.replace(tzinfo=UTC).timestamp())
+    except Exception:
+        return None

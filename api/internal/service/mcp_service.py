@@ -499,17 +499,19 @@ class McpService(BaseService):
                 result.error,
             )
             self._mark_tools_sync_status(provider_id, "stale")
+            provider.consecutive_probe_failures = int(provider.consecutive_probe_failures or 0) + 1
             self._set_provider_sync(provider, status, result.error)
             return {"synced": 0, "status": status, "error": result.error}
 
         synced = self._upsert_mcp_tools(provider, result.tools)
         status = "ready" if result.tools else "empty"
-        # 工具池（_collect_mcp_tools）依赖 provider.tool_names 发现 MCP 工具：
-        # 首次同步自动声明工具清单；已有值视为人工维护，不覆盖。
+        # provider.tool_names 仍是运行时 binding 的工具清单来源（McpToolFactory 用它探测）；
+        # 候选池自 2026-11 起改读 mcp_tool（工具级描述/关键词/enabled），不再依赖本列。
         if result.tools and not (provider.tool_names or []):
             provider.tool_names = [
                 str(tool.get("name")) for tool in result.tools if str(tool.get("name") or "").strip()
             ]
+        provider.consecutive_probe_failures = 0
         self._set_provider_sync(provider, status, "")
         return {"synced": synced, "status": status, "error": ""}
 
@@ -525,11 +527,23 @@ class McpService(BaseService):
             self.db.session.rollback()
 
     def probe_mcp_provider(self, provider_id: UUID) -> dict[str, Any]:
-        """管理员「测试连通性」：探测工具列表，不写库、不改状态。"""
+        """管理员「测试连通性」：探测工具列表。
+
+        只更新连续失败计数（淘汰扫描依据），不改 sync_status / 工具清单：
+        「测一下」不应改变生产可用状态。
+        """
         provider = self.db.session.query(McpProvider).filter(McpProvider.id == provider_id).one_or_none()
         if not provider:
             raise NotFoundException("MCP 不存在")
         result = self._tool_factory.probe_remote_tool_definitions(self._provider_to_binding(provider))
+        try:
+            provider.consecutive_probe_failures = (
+                0 if not result.error else int(provider.consecutive_probe_failures or 0) + 1
+            )
+            self.db.session.commit()
+        except Exception:
+            logging.exception("写入 MCP 探测结果失败 provider=%s", provider_id)
+            self.db.session.rollback()
         return {
             "ok": not result.error,
             "error": result.error,

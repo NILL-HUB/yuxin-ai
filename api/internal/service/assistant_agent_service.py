@@ -7,6 +7,18 @@ import time
 
 logger = logging.getLogger(__name__)
 
+
+def _uuid_or_none(value):
+    """把字符串/UUID 安全转成 UUID（非法值返回 None，供审计字段使用）。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, UUID):
+        return value
+    try:
+        return UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock, Thread
@@ -2346,6 +2358,24 @@ class AssistantAgentService(BaseService):
                 return "申请追加工具失败，请继续用现有工具尽力完成。", []
             if not (tool_subset or {}).get("selected_tools"):
                 applied[description] = []
+                # 能力缺口证据（唯一落库点）：供每日聚合生成工具获取提案。
+                # 记录失败不得影响本轮回答（工具可用性优先）。
+                try:
+                    from internal.service.tool_acquisition_service import ToolAcquisitionService
+
+                    ToolAcquisitionService().record_gap(
+                        capability_descriptor=description,
+                        source="request_more_tools_miss",
+                        account_id=getattr(account, "id", None),
+                        message_id=_uuid_or_none(message_id),
+                        reason=reason or "",
+                        evidence={
+                            "tool_context": tool_context or {},
+                            "selected_count": 0,
+                        },
+                    )
+                except Exception:
+                    logger.warning("记录能力缺口失败", exc_info=True)
                 return (
                     "当前工具池没有匹配该能力的工具。若是网页登录/浏览器操作/本机文件/GUI，"
                     "说明桌面端能力不可用，请按工具纪律停止并如实上报「无法完成：<具体原因>」，"

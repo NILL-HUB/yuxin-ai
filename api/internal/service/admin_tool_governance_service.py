@@ -1,3 +1,4 @@
+import logging
 import math
 from datetime import UTC, datetime
 from uuid import UUID
@@ -10,6 +11,9 @@ from internal.extension.database_extension import db
 from internal.lib.helper import escape_like_pattern
 from internal.model.sub_pool_definition import SubPoolDefinition
 from internal.model.tool_governance_entity import ToolGovernancePolicy
+
+
+logger = logging.getLogger(__name__)
 
 
 RISK_LEVELS = list(RISK_LEVEL_VALUES)
@@ -114,7 +118,7 @@ class AdminToolGovernanceService:
     def get_policy(self, policy_id: UUID) -> dict:
         return self._serialize_policy(self._get_policy_or_raise(policy_id))
 
-    def create_policy(self, payload: dict) -> dict:
+    def create_policy(self, payload: dict, *, admin_user_id=None) -> dict:
         require_confirmation = (
             bool(payload.get("require_confirmation"))
             if "require_confirmation" in payload
@@ -133,10 +137,19 @@ class AdminToolGovernanceService:
         )
         self.session.add(policy)
         self.session.commit()
-        return self._serialize_policy(policy)
+        result = self._serialize_policy(policy)
+        self._audit(
+            action="tool_governance.create",
+            policy_id=str(policy.id),
+            before_data={},
+            after_data=result,
+            admin_user_id=admin_user_id,
+        )
+        return result
 
-    def update_policy(self, policy_id: UUID, payload: dict) -> dict:
+    def update_policy(self, policy_id: UUID, payload: dict, *, admin_user_id=None) -> dict:
         policy = self._get_policy_or_raise(policy_id)
+        before = self._serialize_policy(policy)
         if "tool_id" in payload:
             policy.tool_id = payload["tool_id"]
         if "tool_name" in payload:
@@ -157,23 +170,60 @@ class AdminToolGovernanceService:
             policy.description = payload["description"]
         policy.updated_at = self._now()
         self.session.commit()
-        return self._serialize_policy(policy)
+        result = self._serialize_policy(policy)
+        self._audit(
+            action="tool_governance.update",
+            policy_id=str(policy.id),
+            before_data=before,
+            after_data=result,
+            admin_user_id=admin_user_id,
+        )
+        return result
 
-    def delete_policy(self, policy_id: UUID) -> None:
+    def delete_policy(self, policy_id: UUID, *, admin_user_id=None) -> None:
         policy = self._get_policy_or_raise(policy_id)
+        before = self._serialize_policy(policy)
         self.session.delete(policy)
         self.session.commit()
+        self._audit(
+            action="tool_governance.delete",
+            policy_id=str(policy_id),
+            before_data=before,
+            after_data={"deleted": True},
+            admin_user_id=admin_user_id,
+        )
 
-    def set_enabled(self, policy_id: UUID, enabled: bool) -> dict:
+    def set_enabled(self, policy_id: UUID, enabled: bool, *, admin_user_id=None) -> dict:
         policy = self._get_policy_or_raise(policy_id)
+        before = self._serialize_policy(policy)
         policy.enabled = bool(enabled)
         policy.updated_at = self._now()
         self.session.commit()
-        return self._serialize_policy(policy)
+        result = self._serialize_policy(policy)
+        self._audit(
+            action="tool_governance.set_enabled",
+            policy_id=str(policy.id),
+            before_data=before,
+            after_data=result,
+            admin_user_id=admin_user_id,
+        )
+        return result
 
-    def batch_update_risk(self, policy_ids: list[UUID], risk_level: str) -> dict:
+    def batch_update_risk(
+        self,
+        policy_ids: list[UUID],
+        risk_level: str,
+        *,
+        admin_user_id=None,
+    ) -> dict:
         if not policy_ids:
             return {"updated": 0, "risk_level": risk_level}
+        before_rows = (
+            self.session.query(ToolGovernancePolicy)
+            .filter(ToolGovernancePolicy.id.in_(policy_ids))
+            .all()
+        )
+        before = {str(row.id): row.risk_level for row in before_rows}
         updated = (
             self.session.query(ToolGovernancePolicy)
             .filter(ToolGovernancePolicy.id.in_(policy_ids))
@@ -183,7 +233,42 @@ class AdminToolGovernanceService:
             )
         )
         self.session.commit()
+        self._audit(
+            action="tool_governance.batch_update_risk",
+            policy_id=",".join(str(item) for item in policy_ids),
+            before_data=before,
+            after_data={"updated": int(updated), "risk_level": risk_level},
+            admin_user_id=admin_user_id,
+        )
         return {"updated": int(updated), "risk_level": risk_level}
+
+    def _audit(
+        self,
+        *,
+        action: str,
+        policy_id: str,
+        before_data: dict,
+        after_data: dict,
+        admin_user_id=None,
+    ) -> None:
+        """治理策略变更审计。
+
+        此前工具治理的增删改是**审计空白**：自动审批/淘汰一旦接入，必须能回答
+        「谁在什么时候把哪个工具的风险等级改成了什么」。
+        """
+        try:
+            from internal.service.audit_log_service import AuditLogService
+
+            AuditLogService().record(
+                admin_user_id=admin_user_id,
+                action=action,
+                resource_type="tool_governance_policy",
+                resource_id=policy_id,
+                before_data=before_data,
+                after_data=after_data,
+            )
+        except Exception:
+            logger.warning("tool governance audit skipped action=%s", action, exc_info=True)
 
     def get_governance_stats(self) -> dict:
         total = self.session.query(func.count(ToolGovernancePolicy.id)).scalar() or 0

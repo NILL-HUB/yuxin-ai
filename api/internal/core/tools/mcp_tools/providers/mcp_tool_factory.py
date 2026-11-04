@@ -14,6 +14,7 @@ from uuid import uuid4
 import requests
 from langchain_core.tools import BaseTool, StructuredTool
 
+from internal.lib.tool_identity import make_tool_id
 from .mcp_schema_compiler import McpSchemaCompiler
 from .mcp_stdio_client import McpStdioClient
 
@@ -629,8 +630,7 @@ class McpToolFactory:
             "transport": self._normalize_transport(binding.get("transport")),
             "tool_name": raw_tool_name,
             "tool_title": tool_title,
-            "tool_description": raw_description,
-            "input_schema": input_schema if isinstance(input_schema, dict) else {},
+            "tool_description": raw_description,            "input_schema": input_schema if isinstance(input_schema, dict) else {},
             "output_schema": output_schema if isinstance(output_schema, dict) else {},
             "annotations": annotations if isinstance(annotations, dict) else {},
             "schema_summary": self.schema_compiler.build_schema_summary(input_schema),
@@ -646,6 +646,13 @@ class McpToolFactory:
                 raw_description,
             ],
         }
+        # 注入标准 tool_id：只有 binding 显式携带 provider_id 时才注入。
+        # 不用 binding_name 兜底——它与候选池的 `mcp:{provider_uuid}:{tool}` 不一致，
+        # 会命中错误策略，比「解析不到」更糟。
+        provider_id = _normalize_text(binding.get("provider_id"))
+        if provider_id:
+            source_prefix = "cli" if self._normalize_transport(binding.get("transport")) == "cli" else "mcp"
+            metadata["tool_id"] = make_tool_id(source_prefix, provider_id, raw_tool_name)
         tags = [
             tag
             for tag in (
