@@ -17,6 +17,9 @@ const { t } = useI18n()
 
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLElement | null>(null)
+const panelRef = ref<HTMLElement | null>(null)
+const panelStyle = ref<Record<string, string>>({})
 const loading = ref(false)
 const acting = ref('')
 const items = ref<RunningTaskItem[]>([])
@@ -82,8 +85,12 @@ const startPolling = () => {
 
 const toggle = () => {
   open.value = !open.value
-  if (open.value) startPolling()
-  else stopPolling()
+  if (open.value) {
+    updatePanelPosition()
+    startPolling()
+  } else {
+    stopPolling()
+  }
 }
 
 const close = () => {
@@ -93,7 +100,30 @@ const close = () => {
 
 const onDocumentPointerDown = (event: PointerEvent) => {
   if (!open.value) return
-  if (root.value && !root.value.contains(event.target as Node)) close()
+  const target = event.target as Node
+  // 浮层 Teleport 到 body，不在 root 内，需单独判断
+  if (root.value?.contains(target) || panelRef.value?.contains(target)) return
+  close()
+}
+
+/**
+ * 浮层定位：标题卡带 backdrop-blur，会创建层叠上下文，absolute + z-index 会被
+ * 消息区盖住。改为 Teleport 到 body + fixed，位置按触发按钮的视口坐标实时计算。
+ */
+const updatePanelPosition = () => {
+  const element = triggerRef.value
+  if (!element) return
+  const rect = element.getBoundingClientRect()
+  const width = Math.min(380, Math.max(240, window.innerWidth - 24))
+  const right = Math.max(12, window.innerWidth - rect.right)
+  const top = Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 160))
+  panelStyle.value = {
+    position: 'fixed',
+    top: `${top}px`,
+    right: `${right}px`,
+    width: `${width}px`,
+    zIndex: '2147483000',
+  }
 }
 
 const onDocumentKeydown = (event: KeyboardEvent) => {
@@ -125,6 +155,18 @@ watch(
   },
 )
 
+watch(open, (value) => {
+  if (typeof window === 'undefined') return
+  if (value) {
+    updatePanelPosition()
+    window.addEventListener('resize', updatePanelPosition)
+    window.addEventListener('scroll', updatePanelPosition, true)
+  } else {
+    window.removeEventListener('resize', updatePanelPosition)
+    window.removeEventListener('scroll', updatePanelPosition, true)
+  }
+})
+
 onMounted(() => {
   document.addEventListener('pointerdown', onDocumentPointerDown)
   document.addEventListener('keydown', onDocumentKeydown)
@@ -140,6 +182,7 @@ onBeforeUnmount(() => {
 <template>
   <div ref="root" class="relative">
     <button
+      ref="triggerRef"
       type="button"
       class="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-c/60 bg-surface/80 px-2.5 text-xs font-medium text-muted transition hover:bg-surface-2"
       :aria-expanded="open"
@@ -158,11 +201,14 @@ onBeforeUnmount(() => {
       </span>
     </button>
 
-    <div
-      v-if="open"
-      class="absolute right-0 top-full z-50 mt-2 w-[380px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border-c/70 bg-surface shadow-lg"
-      @click.stop
-    >
+    <Teleport to="body">
+      <div
+        v-if="open"
+        ref="panelRef"
+        class="max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-border-c/70 bg-surface shadow-lg"
+        :style="panelStyle"
+        @click.stop
+      >
       <header class="flex items-center justify-between border-b border-border-c/50 px-3 py-2">
         <span class="text-sm font-semibold text-text">
           {{ t('taskDock.title') }}
@@ -259,5 +305,6 @@ onBeforeUnmount(() => {
         </ul>
       </div>
     </div>
+    </Teleport>
   </div>
 </template>
