@@ -18,6 +18,17 @@ describe('useMarkdownRenderer', () => {
     expect(html).toContain('rel="noopener noreferrer"')
   })
 
+  it('does not auto-link bare Chinese filenames as domains; explicit URLs stay clickable', () => {
+    const { renderMarkdown } = useMarkdownRenderer()
+
+    const filename = renderMarkdown('删好了，「走查审批测试.md」已经移入回收站。')
+    expect(filename).not.toContain('href=')
+    expect(filename).not.toContain('xn--')
+
+    const url = renderMarkdown('详见 https://example.com/a')
+    expect(url).toContain('href="https://example.com/a"')
+  })
+
   it('keeps site-relative links and anchors in the same tab (no target)', () => {
     const { renderMarkdown } = useMarkdownRenderer()
 

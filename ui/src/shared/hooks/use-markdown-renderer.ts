@@ -315,6 +315,9 @@ const getMarkdownInstance = (typographer: boolean): MarkdownIt => {
     breaks: true,
     typographer,
   })
+  // 只把带协议的显式 URL 变成链接。默认的 fuzzy 规则会把「走查审批测试.md」
+  // 这类中文文件名当成域名（渲染成 http://xn--….md），用户一点就跳出站外。
+  md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
   configureRenderer(md)
   markdownInstanceCache.set(typographer, md)
   return md
