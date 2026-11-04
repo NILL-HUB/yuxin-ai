@@ -441,7 +441,7 @@ export default  {
       deleteConfirmTitle: 'Delete this scheduled task?',
       deleteConfirmContent: 'Deleting a task also removes its run records. This cannot be undone.',
       deleteSuccess: 'Scheduled task deleted',
-      runNowSuccess: 'Task triggered. Check the run records for the result.',
+      runNowSuccess: 'Task executed. Check the run records for the result.',
       runsEmpty: 'No run records yet',
       runsLoadFailed: 'Failed to load run records',
       viewRuns: 'Results',

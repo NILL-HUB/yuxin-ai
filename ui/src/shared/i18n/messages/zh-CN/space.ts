@@ -432,7 +432,7 @@ export default  {
       deleteConfirmTitle: '删除这个定时任务？',
       deleteConfirmContent: '删除后该任务的运行记录也会一并删除，且不可恢复。',
       deleteSuccess: '定时任务已删除',
-      runNowSuccess: '任务已触发，请稍后在运行记录中查看结果',
+      runNowSuccess: '任务已执行，可在运行记录中查看结果',
       runsEmpty: '暂无运行记录',
       runsLoadFailed: '执行记录加载失败',
       viewRuns: '执行结果',
