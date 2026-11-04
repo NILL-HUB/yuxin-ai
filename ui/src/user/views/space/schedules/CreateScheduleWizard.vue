@@ -24,6 +24,7 @@ import {
   type ScheduleTriggerType,
 } from '@/shared/services/schedule-task'
 import { getAppsWithPage } from '@/shared/services/app'
+import { listMyApps } from '@/user/services/my-apps'
 import { listAgents, type AdminAgent } from '@/shared/services/admin-agents'
 import ExecutionLocationChip from '@/shared/components/ExecutionLocationChip.vue'
 
@@ -96,13 +97,25 @@ const cronHumanized = ref('')
 
 const loadUserApps = async () => {
   try {
-    const res = await getAppsWithPage({
-      current_page: 1,
-      page_size: 50,
-      search_word: '',
-      published_only: true,
-    })
-    userApps.value = (res.data.list || []).map((app) => ({
+    // 用户端只能绑定「我的应用」（后端 _validate_bound_app 校验归属账号）；
+    // `/apps` 是管理端接口，用户 JWT 请求会 403，导致下拉框长期为空。
+    // 管理端上下文可绑定任意应用，仍走管理端分页接口。
+    if (isAdminContext.value) {
+      const res = await getAppsWithPage({
+        current_page: 1,
+        page_size: 50,
+        search_word: '',
+        published_only: true,
+      })
+      userApps.value = (res.data.list || []).map((app) => ({
+        id: app.id,
+        name: app.name,
+        icon: app.icon || '',
+      }))
+      return
+    }
+    const res = await listMyApps()
+    userApps.value = (res.data?.list || []).map((app) => ({
       id: app.id,
       name: app.name,
       icon: app.icon || '',

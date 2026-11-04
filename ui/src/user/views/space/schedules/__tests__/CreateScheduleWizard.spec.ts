@@ -17,6 +17,12 @@ vi.mock('@/shared/services/app', () => ({
   getAppsWithPage: vi.fn().mockResolvedValue({ data: { list: [] } }),
 }))
 
+vi.mock('@/user/services/my-apps', () => ({
+  listMyApps: vi.fn().mockResolvedValue({
+    data: { list: [{ id: 'app-1', name: '我的助手', icon: '' }] },
+  }),
+}))
+
 vi.mock('@/shared/components/ExecutionLocationChip.vue', () => ({
   default: { name: 'ExecutionLocationChip', template: '<div />' },
 }))
@@ -40,6 +46,7 @@ import { nextTick } from 'vue'
 import CreateScheduleWizard from '../CreateScheduleWizard.vue'
 import { updateScheduleTask } from '@/shared/services/schedule-task'
 import { listAgents } from '@/shared/services/admin-agents'
+import { listMyApps } from '@/user/services/my-apps'
 
 const intervalTask = {
   id: 'task-interval-1',
@@ -98,6 +105,18 @@ const onceTask = {
 }
 
 describe('CreateScheduleWizard 日历与间隔同步', () => {
+  it('用户上下文从「我的应用」加载可绑定应用', async () => {
+    routeState.path = '/schedules'
+    const wrapper = shallowMount(CreateScheduleWizard, {
+      props: { visible: false, task: cronTask },
+    })
+    await nextTick()
+    await wrapper.setProps({ visible: true })
+    await flushPromises()
+
+    expect(listMyApps).toHaveBeenCalled()
+  })
+
   it('日历区渲染全部周期类型（含按分钟/按小时）', async () => {
     const wrapper = shallowMount(CreateScheduleWizard, {
       props: { visible: false, task: cronTask },
