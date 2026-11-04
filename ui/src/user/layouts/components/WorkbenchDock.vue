@@ -10,7 +10,7 @@
  * 「让小钰改」跨页：非对话页点击后把指令写入 compose store 并跳转对话页，
  * 由 HomeView 消费预填（不在布局层直接操作输入框）。
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import WorkbenchPanel from '@/shared/components/workbench/WorkbenchPanel.vue'
@@ -29,6 +29,9 @@ const DEFAULT_WIDTH_RATIO = 0.4
 const DEFAULT_WIDTH_MIN = 480
 const DEFAULT_WIDTH_MAX = 760
 const STORAGE_KEY = 'workbench:width:v3'
+const FAB_STORAGE_KEY = 'workbench:fab:pos:v1'
+const FAB_SIZE = 44
+const FAB_MARGIN = 8
 
 const route = useRoute()
 const router = useRouter()
@@ -71,6 +74,8 @@ const onWindowResize = () => {
 
 onMounted(() => {
   window.addEventListener('resize', onWindowResize)
+  fabPos.value = readStoredFabPos()
+  window.addEventListener('resize', onFabResize)
 })
 
 const onCompose = (text: string) => {
@@ -85,6 +90,73 @@ const onFab = () => {
   if (!reopenWorkbench()) {
     openWorkbenchHome()
   }
+}
+
+// ── 可拖动浮标：位置持久化，拖动超过 4px 视为移动，否则视为点击 ──────────────
+const fabPos = ref<{ left: number; top: number } | null>(null)
+const fabDragging = ref(false)
+let fabStart = { x: 0, y: 0, left: 0, top: 0, moved: false }
+
+const defaultFabPos = () => ({
+  left: Math.max(FAB_MARGIN, window.innerWidth - FAB_SIZE - 16),
+  top: Math.max(FAB_MARGIN, window.innerHeight - FAB_SIZE - 112),
+})
+
+const clampFabPos = (pos: { left: number; top: number }) => ({
+  left: Math.min(Math.max(FAB_MARGIN, pos.left), window.innerWidth - FAB_SIZE - FAB_MARGIN),
+  top: Math.min(Math.max(FAB_MARGIN, pos.top), window.innerHeight - FAB_SIZE - FAB_MARGIN),
+})
+
+const readStoredFabPos = (): { left: number; top: number } | null => {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(FAB_STORAGE_KEY) || 'null')
+    if (raw && Number.isFinite(raw.left) && Number.isFinite(raw.top)) {
+      return clampFabPos({ left: Number(raw.left), top: Number(raw.top) })
+    }
+  } catch {
+    // 忽略损坏的本地存储
+  }
+  return null
+}
+
+const fabStyle = computed(() => {
+  const pos = fabPos.value || defaultFabPos()
+  return { left: `${pos.left}px`, top: `${pos.top}px` }
+})
+
+const onFabPointerDown = (event: PointerEvent) => {
+  if (event.button !== 0) return
+  const pos = fabPos.value || defaultFabPos()
+  fabStart = { x: event.clientX, y: event.clientY, left: pos.left, top: pos.top, moved: false }
+  fabDragging.value = true
+  window.addEventListener('pointermove', onFabPointerMove)
+  window.addEventListener('pointerup', onFabPointerUp, { once: true })
+  event.preventDefault()
+}
+
+const onFabPointerMove = (event: PointerEvent) => {
+  if (!fabDragging.value) return
+  const dx = event.clientX - fabStart.x
+  const dy = event.clientY - fabStart.y
+  if (Math.abs(dx) > 4 || Math.abs(dy) > 4) fabStart.moved = true
+  fabPos.value = clampFabPos({ left: fabStart.left + dx, top: fabStart.top + dy })
+}
+
+const onFabPointerUp = () => {
+  fabDragging.value = false
+  window.removeEventListener('pointermove', onFabPointerMove)
+  if (fabStart.moved) {
+    if (fabPos.value && typeof window !== 'undefined') {
+      window.localStorage.setItem(FAB_STORAGE_KEY, JSON.stringify(fabPos.value))
+    }
+    return
+  }
+  onFab()
+}
+
+const onFabResize = () => {
+  if (fabPos.value) fabPos.value = clampFabPos(fabPos.value)
 }
 
 const isNarrow = () => (typeof window !== 'undefined' ? window.innerWidth < 1280 : false)
@@ -129,6 +201,7 @@ const adjustWidth = (delta: number) => {
 onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onResizeMove)
   window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('resize', onFabResize)
   document.body.style.cursor = ''
   document.body.style.userSelect = ''
 })
@@ -160,8 +233,20 @@ onBeforeUnmount(() => {
     </button>
     <WorkbenchPanel @compose="onCompose" />
   </aside>
-  <button v-else type="button" class="workbench-fab" @click="onFab">
-    {{ t('workbench.openFab') }}
+  <button
+    v-else
+    type="button"
+    class="workbench-fab"
+    :class="{ 'is-dragging': fabDragging }"
+    :style="fabStyle"
+    :aria-label="t('workbench.openFab')"
+    :title="t('workbench.openFab')"
+    @pointerdown="onFabPointerDown"
+  >
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M15 4v16M15 9h6" stroke-linecap="round" />
+    </svg>
   </button>
 </template>
 
@@ -235,21 +320,35 @@ onBeforeUnmount(() => {
 
 .workbench-fab {
   position: fixed;
-  right: 16px;
-  bottom: 112px;
   z-index: 30;
-  padding: 8px 14px;
+  display: inline-flex;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   border-radius: 999px;
   border: 1px solid var(--aicss-border, #e5e7eb);
   background: var(--aicss-card, #fff);
   color: var(--aicss-text, #111827);
-  font-size: 12.5px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
 .workbench-fab:hover {
   background: var(--aicss-surface-2, #f3f4f6);
+}
+
+.workbench-fab.is-dragging {
+  cursor: grabbing;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+}
+
+.workbench-fab:focus-visible {
+  outline: 2px solid var(--aicss-accent);
+  outline-offset: 2px;
 }
 
 /* 窄屏：覆盖式抽屉（不让位、不可拖拽），沿用既有交互 */
