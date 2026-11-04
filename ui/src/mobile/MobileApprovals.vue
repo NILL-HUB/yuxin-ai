@@ -337,6 +337,7 @@ const {
 } = useMobileApprovalsLive()
 
 const activeTab = ref<ApprovalsTab>('pending')
+const tabTouched = ref(false)
 const pendingItems = ref<ToolConfirmation[]>([])
 const actionItems = ref<ProactiveFeedItem[]>([])
 const feedItems = ref<ProactiveFeedItem[]>([])
@@ -355,6 +356,7 @@ const openDrawer = context?.openDrawer
 
 const switchTab = (tab: ApprovalsTab) => {
   if (activeTab.value === tab) return
+  tabTouched.value = true
   activeTab.value = tab
   void load()
 }
@@ -389,6 +391,17 @@ const load = async () => {
     if (activeTab.value === 'pending') await loadPending()
     else await loadFeed()
     await refreshAll()
+    // 底部角标来自小钰动态未读；若待处理为空，首次进入直接落到有内容的动态页，
+    // 避免「角标 1、页面空」让用户以为数据丢了。
+    if (
+      !tabTouched.value &&
+      activeTab.value === 'pending' &&
+      pendingTotal.value === 0 &&
+      proactiveUnread.value > 0
+    ) {
+      activeTab.value = 'feed'
+      await loadFeed()
+    }
   } catch {
     Message.error(
       activeTab.value === 'pending'

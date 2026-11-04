@@ -251,10 +251,13 @@ class AdminCustomerUserService:
             account.name = name
         if email is not None:
             email = (email or "").strip().lower()
-            if not email or "@" not in email:
-                raise FailException("邮箱格式不正确")
-            if email != account.email and self._account_email_exists(email):
-                raise FailException("该邮箱已被注册")
+            # 用户名注册的账号可以没有邮箱：编辑其他资料时不能强制补邮箱。
+            # 仅在填了邮箱时做格式/唯一性校验；空串表示保持/清空邮箱。
+            if email:
+                if "@" not in email:
+                    raise FailException("邮箱格式不正确")
+                if email != account.email and self._account_email_exists(email):
+                    raise FailException("该邮箱已被注册")
             account.email = email
         if phone is not None:
             account.phone = (phone or "").strip()

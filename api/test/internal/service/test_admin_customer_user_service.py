@@ -375,6 +375,22 @@ class TestAdminCustomerUserService:
         assert session.commits == 1
         assert audit_log_service.records[0]["action"] == "update"
 
+    def test_update_customer_user_allows_empty_email_for_username_accounts(self):
+        """用户名注册账号没有邮箱：编辑姓名/手机时不能强制补邮箱。"""
+        account_id = uuid4()
+        account = _account(id=account_id, name="旧名", email="", status="active")
+        session = _SessionStub([
+            _QueryStub(one_or_none_result=account),   # _get_account_or_raise
+            _QueryStub(one_or_none_result=None),      # _ensure_not_admin_bound
+        ])
+        service = AdminCustomerUserService(session=session, audit_log_service=_AuditLogServiceStub())
+
+        result = service.update_customer_user(account_id, name="新名", email="")
+
+        assert result["name"] == "新名"
+        assert result["email"] == ""
+        assert account.email == ""
+
     def test_delete_customer_user_should_enter_recycle_bin_and_lock(self, monkeypatch):
         """删除用户 = 进入回收站 + 锁定（status=recycled）：不清任何数据与资产。"""
         import internal.service.recycle_bin_service as _rb_mod

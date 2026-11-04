@@ -708,12 +708,14 @@ const pageSize = ref(20)
 const total = ref(0)
 const proactiveFeedSocket = useProactiveFeedWebSocket()
 const {
+  unreadCount: proactiveUnread,
   refresh: refreshUnreadCount,
   decrement: decrementUnreadCount,
 } = useProactiveUnread()
 
 type StatusTab = 'pending' | 'work_items' | 'proactive' | 'confirmed' | 'cancelled' | 'all'
 const activeStatus = ref<StatusTab>('pending')
+const tabTouched = ref(false)
 const statusParam = computed(() =>
   activeStatus.value === 'all' ? undefined : activeStatus.value,
 )
@@ -1226,6 +1228,7 @@ const { onPageChange, onPageSizeChange, resetPage } = usePagination({
 const onTabChange = (key: string | number) => {
   // Arco Tabs 的 change 回调触发时 v-model 可能尚未更新，
   // 必须先显式写入，否则 load() 会读到旧页签并请求错接口。
+  tabTouched.value = true
   activeStatus.value = key as StatusTab
   resetPage()
   void load()
@@ -1351,15 +1354,27 @@ const doCancel = async () => {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   // 推送深链：/approvals?confirmation_id=<id> 时高亮对应卡片
   const q = String(route.query.confirmation_id || '').trim()
   if (q) highlightedId.value = q
   void loadProactivitySettings()
   void loadGoals()
-  void load()
+  await load()
+  await refreshUnreadCount()
+  // 角标来自小钰动态未读；待处理为空而动态有未读时，首次进入直接展示动态，
+  // 避免「侧栏角标 1、页面空」让用户以为数据丢了。
+  if (
+    !tabTouched.value &&
+    activeStatus.value === 'pending' &&
+    total.value === 0 &&
+    proactiveUnread.value > 0
+  ) {
+    activeStatus.value = 'proactive'
+    resetPage()
+    await load()
+  }
   void loadSmsNotify()
-  void refreshUnreadCount()
   void loadActionGrants()
   void loadUndo()
   proactiveFeedSocket.subscribeToNotifications(handleProactiveFeedNotification)

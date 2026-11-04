@@ -59,6 +59,7 @@ export default  {
     cleanExpiredEmpty: '没有已到期或已销毁的记录',
     cleanExpiredPartial: '已清理 {cleaned} 条；{failed} 条销毁失败，请确认桌面端在线后重试',
     resourceTypes: {
+      upload_file: '上传文件',
       knowledge_base: '知识库',
       knowledge_document: '知识库文档',
       os_file: '本地文件',

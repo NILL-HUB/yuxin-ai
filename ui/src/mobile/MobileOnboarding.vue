@@ -89,6 +89,12 @@
         </button>
       </div>
 
+      <div class="ob__foot">
+        <span class="ob__dots"><i class="is-on" /><i class="is-on" /></span>
+        <button type="button" class="ob__primary" @click="finish">
+          {{ t('mobile.onboarding.start') }}
+        </button>
+      </div>
     </section>
   </div>
 </template>

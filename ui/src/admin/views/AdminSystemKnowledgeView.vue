@@ -662,6 +662,7 @@ const promptCategoryOptions = computed(() => [
   { value: 'assistant', label: t('admin.systemKnowledge.prompt.categories.assistant') },
   { value: 'memory', label: t('admin.systemKnowledge.prompt.categories.memory') },
   { value: 'general', label: t('admin.systemKnowledge.prompt.categories.general') },
+  { value: 'proactive', label: t('admin.systemKnowledge.prompt.categories.proactive') },
 ])
 
 const filteredPromptTemplates = computed(() => {

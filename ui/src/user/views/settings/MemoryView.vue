@@ -201,6 +201,10 @@ const handleEdit = () => {
   editModalVisible.value = true
 }
 
+const closeEditModal = () => {
+  editModalVisible.value = false
+}
+
 const handleEditSave = async () => {
   const trimmed = editContent.value.trim()
   if (!trimmed || !selectedNodeId.value) return
@@ -209,7 +213,7 @@ const handleEditSave = async () => {
     const resp = await editMemory(selectedNodeId.value, trimmed)
     if (resp.success) {
       Message.success(t('memory.graph.editSuccess'))
-      editModalVisible.value = false
+      closeEditModal()
       // 内容已变更 → 重置摘要加载标记
       resetDigestLoadState()
       // 编辑是「旧节点失效 + 新节点生效」：必须重新选中后端返回的新节点，
@@ -682,13 +686,15 @@ watch(
 
       <!-- ===== 编辑弹窗 ===== -->
       <a-modal
-        v-model:visible="editModalVisible"
+        v-if="editModalVisible"
+        :visible="editModalVisible"
         :title="t('memory.graph.editTitle')"
         :ok-text="t('common.actions.save')"
         :cancel-text="t('common.actions.cancel')"
         :ok-loading="editSaving"
+        @update:visible="(visible: boolean) => { if (!visible) closeEditModal() }"
         @ok="handleEditSave"
-        @cancel="editModalVisible = false"
+        @cancel="closeEditModal"
       >
         <a-form layout="vertical" :model="{}">
           <a-form-item :label="t('memory.graph.contentLabel')">

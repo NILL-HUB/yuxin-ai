@@ -182,6 +182,7 @@ export default  {
           assistant: '首页助手',
           memory: '记忆与摘要',
           general: '通用',
+          proactive: '主动事件',
         },
       },
     }

@@ -168,11 +168,12 @@ const closeUserModal = () => {
 const validateUserForm = () => {
   const email = form.value.email.trim()
   const name = form.value.name.trim()
-  if (!email) {
+  // 新建必须填邮箱；编辑用户名注册的账号时允许邮箱为空（只改姓名/手机/密码）。
+  if (!email && !editingUser.value) {
     Message.error(t('admin.customerUsers.emailRequired'))
     return null
   }
-  if (!emailPattern.test(email)) {
+  if (email && !emailPattern.test(email)) {
     Message.error(t('admin.customerUsers.emailInvalid'))
     return null
   }

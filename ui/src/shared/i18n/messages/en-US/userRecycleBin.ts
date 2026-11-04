@@ -62,6 +62,7 @@ export default  {
     cleanExpiredEmpty: 'No expired or destroyed records',
     cleanExpiredPartial: 'Cleaned {cleaned}; {failed} failed to destroy. Make sure the desktop client is online and retry.',
     resourceTypes: {
+      upload_file: 'Uploaded File',
       knowledge_base: 'Knowledge Base',
       knowledge_document: 'Knowledge Document',
       os_file: 'Local File',

@@ -187,6 +187,7 @@ export default  {
           assistant: 'Assistant',
           memory: 'Memory & Summary',
           general: 'General',
+          proactive: 'Proactive Events',
         },
       },
     }

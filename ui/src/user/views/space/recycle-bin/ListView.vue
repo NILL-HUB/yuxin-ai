@@ -54,6 +54,7 @@ type DeviceInfo = { ip: string; name: string }
 
 // 资源类型 → 图标名（仅使用已全局注册的 Arco 图标）
 const TYPE_ICON: Record<string, string> = {
+  upload_file: 'icon-file',
   knowledge_base: 'icon-storage',
   knowledge_document: 'icon-file',
   os_file: 'icon-file',
@@ -564,6 +565,7 @@ onMounted(() => {
               @change="handleSearch"
             >
               <option value="">全部类型</option>
+              <option value="upload_file">{{ t('userRecycleBin.resourceTypes.upload_file') }}</option>
               <option value="knowledge_base">知识库</option>
               <option value="knowledge_document">知识库文档</option>
               <option value="os_file">本地文件</option>
