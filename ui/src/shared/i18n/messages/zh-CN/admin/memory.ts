@@ -1,5 +1,10 @@
 export default {
   title: '记忆图谱',
+  subtitle: '按用户账号、当前管理员或自己创建的 Agent 查看记忆图谱',
+  unknownUser: '未知用户',
+  selfHint: '当前展示的是你（管理员）自己的记忆；用户记忆请切换到「用户账号」。',
+  selectOwnerHint: '从左侧选择一个用户账号或 Agent',
+  search: '搜索',
   ownerSelf: '我的记忆',
   ownerUser: '用户账号',
   ownerAgent: '我的 Agent',

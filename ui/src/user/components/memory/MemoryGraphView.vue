@@ -74,6 +74,15 @@ const buildChartOption = () => {
     return { series: [{ type: 'graph', data: [], links: [] }] }
   }
 
+  const nodeCount = props.subgraph.nodes.length
+  // 节点多时只给权重最高的 12 个显示常驻标签，其余 hover 看 tooltip；
+  // 否则 48 个「用户：每天早上…」会糊成一片。
+  const topLabelIds = new Set(
+    [...props.subgraph.nodes]
+      .sort((a, b) => Number(b.weight || 0) - Number(a.weight || 0))
+      .slice(0, 12)
+      .map((item) => item.id || item.node_id),
+  )
   const nodes = props.subgraph.nodes.map((node: MemoryNode) => ({
     // 历史数据兜底：早期 agent_curated 节点只有 node_id，没有 id。
     id: node.id || node.node_id,
@@ -89,11 +98,11 @@ const buildChartOption = () => {
       borderWidth: node.weight && node.weight > 0.7 ? 2 : 1,
     },
     label: {
-      show: true,
+      show: nodeCount <= 20 || topLabelIds.has(node.id || node.node_id),
       position: 'bottom',
-      fontSize: 10,
+      fontSize: 9,
       color: '#a64b74',
-      width: 80,
+      width: 72,
       overflow: 'truncate',
     },
     rawData: node,
@@ -146,8 +155,14 @@ const buildChartOption = () => {
         layout: 'force',
         roam: true,
         draggable: true,
+        // 节点多时默认缩小视图，避免力导向布局把节点甩出画布；
+        // 标签在 >30 节点时隐藏，hover/tooltip 仍可看内容。
+        zoom: nodes.length > 40 ? 0.55 : nodes.length > 20 ? 0.72 : 0.9,
         label: {
           show: true,
+        },
+        labelLayout: {
+          hideOverlap: true,
         },
         force: {
           repulsion: 200,
@@ -160,6 +175,9 @@ const buildChartOption = () => {
           focus: 'adjacency',
           lineStyle: {
             width: 4,
+          },
+          label: {
+            show: true,
           },
         },
       },

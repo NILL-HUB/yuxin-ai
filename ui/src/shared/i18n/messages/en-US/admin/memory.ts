@@ -1,5 +1,10 @@
 export default {
   title: 'Memory Graph',
+  subtitle: 'Inspect memory graphs for user accounts, yourself, or Agents you created',
+  unknownUser: 'Unknown user',
+  selfHint: 'Showing your own (admin) memory. Switch to "User Account" to inspect users.',
+  selectOwnerHint: 'Select a user account or Agent on the left',
+  search: 'Search',
   ownerSelf: 'My Memory',
   ownerUser: 'User Account',
   ownerAgent: 'My Agents',
