@@ -207,7 +207,7 @@ def test_diary_timeline_query_and_assemble():
     )
 
     cypher, params = driver.session_obj.calls[0]
-    assert "d.day >= $start_day" in cypher
+    assert "d.period_end >= $start_day" in cypher
     assert "coalesce(d.digest_kind, 'raw') IN $kinds" in cypher
     assert params["start_day"] == "2026-11-01"
     # 同一天 raw 优先于 daily

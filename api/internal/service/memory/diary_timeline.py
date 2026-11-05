@@ -69,9 +69,14 @@ class DiaryTimeline:
         MATCH (d:Diary)
         WHERE {owner.neo4j_filter_condition("d")}
           AND coalesce(d.is_active, true) <> false
-          AND d.day >= $start_day
-          AND d.day <= $end_day
           AND coalesce(d.digest_kind, 'raw') IN $kinds
+          AND (
+            (coalesce(d.digest_kind, 'raw') = 'raw'
+             AND d.day >= $start_day AND d.day <= $end_day)
+            OR
+            (coalesce(d.digest_kind, 'raw') <> 'raw'
+             AND d.period_end >= $start_day AND d.period_start <= $end_day)
+          )
         RETURN d.node_id AS node_id,
                d.day AS day,
                coalesce(d.digest_kind, 'raw') AS digest_kind,
