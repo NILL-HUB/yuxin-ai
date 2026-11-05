@@ -1175,16 +1175,19 @@ class ConsolidationEngine:
 
             try:
                 owner_where, owner_bind = owner.pg_sql_predicate("um")
+                # 以 period_start/day 为准（摘要可能是最近才生成的旧周期）；
+                # 旧行没有 period_start 时回退 created_at。
                 row_count = int(
                     db.session.execute(
                         _sql_text(
                             "DELETE FROM user_memory um "
                             "WHERE um.memory_type = 'diary' "
                             "AND coalesce(um.metadata->>'digest_kind', 'raw') = :kind "
-                            "AND um.created_at < :cutoff "
+                            "AND coalesce(um.metadata->>'period_start', "
+                            "             to_char(um.created_at, 'YYYY-MM-DD')) < :cutoff_day "
                             f"AND {owner_where}"
                         ),
-                        {**owner_bind, "kind": kind, "cutoff": cutoff},
+                        {**owner_bind, "kind": kind, "cutoff_day": cutoff_day},
                     ).rowcount
                     or 0
                 )
