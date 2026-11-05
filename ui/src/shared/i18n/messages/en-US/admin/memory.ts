@@ -1,0 +1,17 @@
+export default {
+  title: 'Memory Graph',
+  ownerSelf: 'My Memory',
+  ownerUser: 'User Account',
+  ownerAgent: 'My Agents',
+  searchUser: 'Search users',
+  userPlaceholder: 'Name or email',
+  selectAgent: 'Select an Agent',
+  emptyUsers: 'No matching users',
+  emptyAgents: 'No Agents yet',
+  emptyGraph: 'No visualizable memory for this subject',
+  totalNodes: '{count} nodes',
+  loadFailed: 'Failed to load memory graph',
+  decaySuccess: 'Memory decayed',
+  decayFailed: 'Failed to decay memory',
+  selectHint: 'Pick a memory type on the left to view the graph',
+}

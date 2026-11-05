@@ -68,6 +68,11 @@
 > - **再巩固**：冷层命中后 `reconsolidate_cold_nodes` 升回 hot、刷新访问、提升显著性。
 > - **画像漂移**：当前画像按「近期 + 显著性」加权；「三年前的我」由
 >   `ProfileAsOfService` 按时间点重算，不覆盖当前画像。
+>
+> **2026-11-05 管理端与冷桶**：`MemoryGraphService` 统一按主体读图，管理端
+> `/admin/memory` 支持查看「我的记忆 / 用户账号 / 我的 Agent」图谱（`memory:read`，
+> 降权需 `memory:manage`）；冷层可配置独立 COS 冷桶（`cold_bucket` 等），未配置
+> 回退统一存储后端。旧格式记忆由 `scripts/memory_normalize_legacy.py` 一次性归一。
 
 ### 16.3 最小闭包抽象：(Ledger, Views, Policy)
 

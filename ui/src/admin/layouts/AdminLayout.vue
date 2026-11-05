@@ -145,6 +145,7 @@ const menuGroups = computed(() => ([
     title: t('admin.adminLayout.menu.systemConfig'),
     icon: 'M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12',
     items: [
+      { to: '/admin/memory', label: t('admin.adminLayout.menu.memory'), permission: 'memory:read' },
       { to: '/admin/storage', label: t('admin.adminLayout.menu.storage'), permission: 'storage:read' },
       { to: '/admin/sandbox', label: t('admin.adminLayout.menu.sandbox'), permission: 'sandbox:read' },
       { to: '/admin/payment-config', label: t('admin.adminLayout.menu.paymentConfig'), permission: 'payment_config:read' },

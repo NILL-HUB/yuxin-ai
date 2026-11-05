@@ -1,0 +1,17 @@
+export default {
+  title: '记忆图谱',
+  ownerSelf: '我的记忆',
+  ownerUser: '用户账号',
+  ownerAgent: '我的 Agent',
+  searchUser: '搜索用户',
+  userPlaceholder: '输入昵称或邮箱',
+  selectAgent: '选择 Agent',
+  emptyUsers: '没有匹配的用户',
+  emptyAgents: '还没有创建 Agent',
+  emptyGraph: '该主体暂无可视化记忆',
+  totalNodes: '共 {count} 个节点',
+  loadFailed: '加载记忆图谱失败',
+  decaySuccess: '已降权',
+  decayFailed: '降权失败',
+  selectHint: '选择左侧记忆类型查看图谱',
+}

@@ -41,6 +41,7 @@ import withdrawals from './withdrawals'
 import paymentConfig from './paymentConfig'
 import costStats from './costStats'
 import auditLogs from './auditLogs'
+import memory from './memory'
 import customerUsers from './customerUsers'
 import agents from './agents'
 
@@ -88,6 +89,7 @@ export default {
   paymentConfig,
   costStats,
   auditLogs,
+  memory,
   customerUsers,
   agents,
 }

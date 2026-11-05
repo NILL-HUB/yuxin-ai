@@ -85,6 +85,8 @@ class ColdStorageManager:
         """
         self._config = config or settings.cold_storage
         self._driver = neo4j_driver
+        self._cold_store = None
+        self._cold_store_checked = False
 
     # =========================================================
     # 归档与读取
@@ -99,8 +101,9 @@ class ColdStorageManager:
         Returns:
             归档对象的访问 URL，失败时返回 None
         """
-        storage = self._get_storage_service()
-        if storage is None:
+        cold_store = self._get_cold_store()
+        storage = None if cold_store is not None else self._get_storage_service()
+        if cold_store is None and storage is None:
             logger.warning("archive: 存储服务不可用，跳过归档")
             return None
 
@@ -111,16 +114,22 @@ class ColdStorageManager:
 
         owner = MemoryOwnerKey.parse(entry.user_id)
         now = entry.archived_at or datetime.now(UTC)
-        s3_key = self._archive_key(owner.to_key(), now, entry.node_id)
-
-        # ADMIN-P3c-4（C4）：改走 upload_local_file 保 target_key——先把 gzip
-        # 字节写本地临时文件，再由后端流式落到 s3_key（local move / OSS 流式），
-        # 主体路径片段**真正落盘**。此前 upload_bytes_without_record 只收 basename。
-        import tempfile
+        prefix = cold_store.prefix if cold_store is not None else self._config.s3_prefix
+        s3_key = self._archive_key(owner.to_key(), now, entry.node_id, prefix=prefix)
 
         try:
             payload = entry.model_dump_json().encode("utf-8")
             compressed = gzip.compress(payload)
+            if cold_store is not None:
+                # 独立冷桶（低频/归档存储类）：只存对象，不建 upload_file 记录
+                if not cold_store.put(s3_key, compressed):
+                    return None
+                entry.s3_key = s3_key
+                return s3_key
+
+            # 回退主存储：upload_local_file 保 target_key
+            import tempfile
+
             fd, tmp_path = tempfile.mkstemp(suffix=".json.gz")
             try:
                 with os.fdopen(fd, "wb") as fh:
@@ -131,19 +140,51 @@ class ColdStorageManager:
                     os.unlink(tmp_path)
                 except OSError:
                     pass
-            url = storage.get_file_url(s3_key)
-            entry.s3_key = url
-            return url
+            entry.s3_key = s3_key
+            return s3_key
         except Exception:
             logger.warning("archive: 写入存储失败 key=%s", s3_key, exc_info=True)
             return None
 
-    def _archive_key(self, owner_key: str, archived_at: datetime, node_id: str) -> str:
+    def _archive_key(
+        self,
+        owner_key: str,
+        archived_at: datetime,
+        node_id: str,
+        *,
+        prefix: Optional[str] = None,
+    ) -> str:
         """对象键（唯一格式）：{prefix}{owner}/{year}/{month}/{node_id}.json.gz。"""
         return (
-            f"{self._config.s3_prefix}{owner_key}/"
+            f"{prefix if prefix is not None else self._config.s3_prefix}{owner_key}/"
             f"{archived_at.year}/{archived_at.month:02d}/{node_id}.json.gz"
         )
+
+    def _get_cold_store(self):
+        """读取 admin 冷桶配置；未配置 cold_bucket 时返回 None（回退主存储）。"""
+        if self._cold_store_checked:
+            return self._cold_store
+        self._cold_store_checked = True
+        try:
+            from internal.extension.database_extension import db
+            from internal.service.storage.storage_config_service import StorageConfigService
+
+            config = StorageConfigService(db).get_config("cos")
+            configs = dict(getattr(config, "configs", None) or {})
+            if not str(configs.get("cold_bucket") or "").strip():
+                return None
+            from internal.service.memory.cold_object_store import ColdObjectStore
+
+            self._cold_store = ColdObjectStore(configs)
+            logger.info(
+                "冷存储使用独立冷桶 bucket=%s class=%s",
+                configs.get("cold_bucket"),
+                configs.get("cold_storage_class") or "STANDARD_IA",
+            )
+        except Exception:
+            logger.debug("读取冷桶配置失败，回退主存储", exc_info=True)
+            self._cold_store = None
+        return self._cold_store
 
     def archive_owner_cold_nodes(self, owner_key: str) -> dict:
         """把某主体的 COLD 层节点归档到冷存储并标记（C4 接线入口）。
@@ -208,7 +249,8 @@ class ColdStorageManager:
                     metadata={"cooccurrence_count": row.get("cooccurrence_count", 0)},
                     archived_at=archived_at,
                 )
-                if self.archive(entry) is None:
+                archive_key = self.archive(entry)
+                if archive_key is None:
                     continue
                 # 标记已归档（保留节点、不物理删除，可逆）
                 with driver.session() as session:
@@ -222,9 +264,7 @@ class ColdStorageManager:
                         """,
                         node_id=str(node_id),
                         now=archived_at.isoformat(),
-                        archive_key=self._archive_key(
-                            owner_key, archived_at, str(node_id)
-                        ),
+                        archive_key=archive_key,
                         **props,
                     ).consume()
                 archived += 1
@@ -250,6 +290,17 @@ class ColdStorageManager:
         Returns:
             ColdStorageEntry，对象不存在或异常时返回 None
         """
+        cold_store = self._get_cold_store()
+        if cold_store is not None and not str(s3_key).startswith(("http://", "https://")):
+            raw = cold_store.get(s3_key)
+            if raw is None:
+                return None
+            try:
+                return ColdStorageEntry.model_validate_json(gzip.decompress(raw))
+            except Exception:
+                logger.debug("read_archive: 冷桶对象解析失败 key=%s", s3_key, exc_info=True)
+                return None
+
         storage = self._get_storage_service()
         if storage is None:
             logger.warning("read_archive: 存储服务不可用")

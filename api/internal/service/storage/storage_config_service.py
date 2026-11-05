@@ -28,7 +28,20 @@ SUPPORTED_BACKENDS = ("local", "cos", "oss")
 # 各后端允许持久化的配置键（其余键不入库，避免密钥泄露）
 _ALLOWED_CONFIG_KEYS = {
     "local": ("root", "base_url"),
-    "cos": ("bucket", "region", "scheme", "domain", "enable_internal_domain", "auto_switch_domain_on_retry"),
+    "cos": (
+        "bucket",
+        "region",
+        "scheme",
+        "domain",
+        "enable_internal_domain",
+        "auto_switch_domain_on_retry",
+        # 冷存储（独立冷桶；空 cold_bucket 时回退主存储）
+        "cold_bucket",
+        "cold_region",
+        "cold_domain",
+        "cold_storage_class",
+        "cold_prefix",
+    ),
     "oss": ("bucket", "endpoint", "domain"),
 }
 

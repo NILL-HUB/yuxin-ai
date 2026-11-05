@@ -392,6 +392,12 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['recycle_bin:read'] },
             },
             {
+              path: 'memory',
+              name: 'admin-memory',
+              component: () => import('@/admin/views/AdminMemoryView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['memory:read'] },
+            },
+            {
               path: 'storage',
               name: 'admin-storage',
               component: () => import('@/admin/views/AdminStorageView.vue'),

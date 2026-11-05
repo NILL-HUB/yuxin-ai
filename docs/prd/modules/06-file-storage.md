@@ -324,7 +324,12 @@ COS_DOMAIN=https://your-bucket.cos.ap-beijing.myqcloud.com
 
 ### 17.10 与记忆系统冷存储的关系
 
-记忆系统的冷存储（`cold_storage_manager.py`）**已纳入 `ObjectStoragePort` 抽象**：通过 DI 注入端口实例（`injector.get(ObjectStoragePort)`）分发到当前 `STORAGE_BACKEND` 配置的后端，上传走 `upload_bytes_without_record`，不再直接调用 `CosService._get_client()` / `_get_bucket()`。
+记忆系统的冷存储（`cold_storage_manager.py`）**支持独立冷桶**：
+- `/admin/storage` 的 `cos` configs 可配置 `cold_bucket/cold_region/cold_domain/cold_storage_class/cold_prefix`；
+- 配置 `cold_bucket` 后经 `ColdObjectStore` 直传 COS 冷桶（`StorageClass` 默认 `STANDARD_IA`，可设 `ARCHIVE`），
+  归档对象键写回节点 `archive_key`；
+- 未配置冷桶时**回退原 `ObjectStoragePort`**（当前 `STORAGE_BACKEND`），保持旧行为。
+注意 ARCHIVE/DEEP_ARCHIVE 读取有解冻延迟，深回忆要求秒级返回时用 `STANDARD_IA`。
 
 详见 `docs/prd/memory-system/02-storage-and-retrieval.md` §5.3。
 

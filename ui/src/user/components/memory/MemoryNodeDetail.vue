@@ -9,6 +9,8 @@ const props = defineProps<{
   detail: MemoryDetail | null
   loading?: boolean
   decaySaving?: boolean
+  /** 管理端只读视图关闭编辑/删除入口（降权仍可用） */
+  showLifecycleActions?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -220,7 +222,11 @@ const handleSelectRelated = (nodeId: string) => emit('select-related', nodeId)
         </div>
 
         <!-- 底部操作组 -->
-        <div class="mt-auto space-y-2 border-t border-border pt-4" style="margin-top: auto">
+        <div
+          v-if="showLifecycleActions !== false"
+          class="mt-auto space-y-2 border-t border-border pt-4"
+          style="margin-top: auto"
+        >
           <button type="button" class="detail-action" @click="handleEdit">
             <icon-edit class="detail-btn-ico" />
             {{ t('memory.graph.detail.editAction') }}

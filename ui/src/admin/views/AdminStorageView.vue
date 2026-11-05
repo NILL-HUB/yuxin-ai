@@ -756,6 +756,9 @@ onMounted(() => {
     >
       <a-textarea v-model="configText" :auto-size="{ minRows: 8, maxRows: 16 }" class="font-mono text-xs" />
       <p class="mt-2 text-xs text-slate-400">{{ t('admin.storage.configPlaceholder') }}</p>
+      <p v-if="configEditingBackend === 'cos'" class="mt-2 text-xs text-slate-400">
+        {{ t('admin.storage.coldBucketHint') }}
+      </p>
     </a-modal>
 
     <!-- 迁移确认弹窗 -->

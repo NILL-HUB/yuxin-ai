@@ -286,6 +286,68 @@ async def _admin_memory_confirmation_decision(agent_id, confirmation_id, *, appr
         return a._json_resp(code="not_found", message=str(exc), status=404)
 
 
+async def _admin_memory_owner(permission: str):
+    """解析 admin 记忆图谱的 owner_key：user / agent / self。
+
+    返回 ``(owner_key, admin, error_response)``；错误响应已构造，调用方直接 return。
+    """
+    from app.http import asgi_app as a
+
+    admin, err = await a._resolve_admin_permission(permission)
+    if err is not None:
+        return None, None, err
+
+    from uuid import UUID
+
+    from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+    owner_type = str(request.args.get("owner_type") or "self").strip().lower()
+    admin_id = UUID(str(admin.get("id")))
+
+    if owner_type == "user":
+        account_id = str(request.args.get("account_id") or "").strip()
+        if not account_id:
+            return None, None, a._json_resp(
+                code="validate_error",
+                message="account_id 不能为空",
+                status=400,
+            )
+        try:
+            owner = MemoryOwnerKey.for_user(UUID(account_id))
+        except ValueError:
+            return None, None, a._json_resp(
+                code="validate_error", message="account_id 非法", status=400
+            )
+        return owner, admin, None
+
+    if owner_type == "agent":
+        agent_id_raw = str(request.args.get("agent_id") or "").strip()
+        if not agent_id_raw:
+            return None, None, a._json_resp(
+                code="validate_error", message="agent_id 不能为空", status=400
+            )
+        try:
+            agent_id = UUID(agent_id_raw)
+        except ValueError:
+            return None, None, a._json_resp(
+                code="validate_error", message="agent_id 非法", status=400
+            )
+        from internal.service.admin_agent_service import AdminAgentService
+
+        agent = await a._to_thread(
+            a._get_service(AdminAgentService).get_agent,
+            agent_id=agent_id,
+            admin_user_id=admin_id,
+        )
+        if agent is None:
+            return None, None, a._json_resp(
+                code="not_found", message="Agent 不存在", status=404
+            )
+        return MemoryOwnerKey.for_admin(admin_id, agent_id=agent_id), admin, None
+
+    return MemoryOwnerKey.for_admin(admin_id), admin, None
+
+
 def register_routes(quart_app):
     """把批次 7 的 Admin 端点注册到 quart_app（幂等，重复调用直接返回）。"""
     global _registered
@@ -849,6 +911,112 @@ def register_routes(quart_app):
         if result is None:
             return a._json_resp(code="not_found", message="Agent 不存在", status=404)
         return a._ok(result)
+
+    # ------------------------------------------------------------------
+    # 记忆图谱（按用户账号 / 当前管理员 / 管理员创建的 Agent）
+    # ------------------------------------------------------------------
+    @quart_app.get("/admin/memory/graph")
+    async def admin_memory_graph():
+        """记忆图谱聚类（owner_type=user|agent|self）。"""
+        from app.http import asgi_app as a
+        from internal.service.memory.memory_graph_service import MemoryGraphService
+
+        owner, _admin, err = await _admin_memory_owner("memory:read")
+        if err is not None:
+            return err
+        result = await a._to_thread(
+            a._get_service(MemoryGraphService).clusters, owner.to_key()
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/memory/graph/cluster/<string:cluster_type>")
+    async def admin_memory_cluster(cluster_type):
+        """记忆图谱单簇子图。"""
+        from app.http import asgi_app as a
+        from internal.service.memory.memory_graph_service import MemoryGraphService
+
+        owner, _admin, err = await _admin_memory_owner("memory:read")
+        if err is not None:
+            return err
+        result = await a._to_thread(
+            a._get_service(MemoryGraphService).subgraph,
+            owner.to_key(),
+            cluster_type,
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/memory/nodes/<string:memory_id>")
+    async def admin_memory_node_detail(memory_id):
+        """记忆节点详情（含关联节点；机密内容已打码）。"""
+        from app.http import asgi_app as a
+        from internal.service.memory.memory_graph_service import MemoryGraphService
+
+        owner, _admin, err = await _admin_memory_owner("memory:read")
+        if err is not None:
+            return err
+        result = await a._to_thread(
+            a._get_service(MemoryGraphService).detail, owner.to_key(), memory_id
+        )
+        if result is None:
+            return a._json_resp(code="not_found", message="记忆不存在", status=404)
+        node = result["node"]
+        from internal.service.memory.confidential_content_service import (
+            ConfidentialContentService,
+        )
+
+        raw_content = str(node.get("content") or "")
+        has_confidential = ConfidentialContentService.is_encrypted_content(raw_content)
+        content = (
+            str(node.get("content_preview") or "【机密内容】")
+            if has_confidential
+            else raw_content
+        )
+        return a._ok(
+            {
+                "memory_id": node.get("node_id") or node.get("id", ""),
+                "content": content,
+                "has_confidential": has_confidential,
+                "name": node.get("name", ""),
+                "summary": node.get("summary", ""),
+                "entity_type": node.get("type", ""),
+                "memory_type": node.get("memory_type"),
+                "created_at": node.get("created_at", ""),
+                "last_accessed_at": node.get("last_accessed")
+                or node.get("last_accessed_at", ""),
+                "weight": 1.0 if node.get("weight") is None else node.get("weight"),
+                "tier": node.get("storage_tier") or node.get("tier", ""),
+                "importance": node.get("importance", "normal"),
+                "retention": node.get("retention", "normal"),
+                "related": result["related"],
+            }
+        )
+
+    @quart_app.post("/admin/memory/nodes/<string:memory_id>/decay")
+    async def admin_memory_node_decay(memory_id):
+        """管理员手动降权（memory:manage）。"""
+        from app.http import asgi_app as a
+        from internal.service.memory.hebbian_decay import HebbianDecay
+
+        owner, _admin, err = await _admin_memory_owner("memory:manage")
+        if err is not None:
+            return err
+        payload = await request.get_json(force=True, silent=True) or {}
+        try:
+            factor = float(payload.get("decay_factor") or 0.5)
+        except (TypeError, ValueError):
+            factor = 0.5
+        factor = max(0.0, min(1.0, factor))
+        result = await a._to_thread(
+            HebbianDecay().manual_decay,
+            memory_id,
+            factor,
+            owner.to_key(),
+        )
+        if result is None:
+            return a._json_resp(
+                code="not_found", message="记忆不存在或不属于该主体", status=404
+            )
+        return a._ok({"success": True, "new_weight": result})
 
     @quart_app.get("/admin/agents/<uuid:agent_id>/memory/confirmations/<string:confirmation_id>")
     async def admin_agent_memory_confirmation_detail(agent_id, confirmation_id):
