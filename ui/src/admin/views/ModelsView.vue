@@ -170,7 +170,7 @@ const models = ref<ModelRecord[]>([])
 const keys = ref<ModelKeyRecord[]>([])
 const apiToolProviders = ref<Array<Record<string, any>>>([])
 // Key 池按资源类型筛选：''=全部 / model / search / api_tool
-const filterKeyKind = ref('')
+const filterKeyKind = ref('model')
 const tiers = ref<TierPolicy[]>([])
 
 type PoolPaginator = {
@@ -212,6 +212,18 @@ const keyKindOf = (key: ModelKeyRecord) => {
   return kind === 'web_search' ? 'search' : kind === 'api_tool' ? 'api_tool' : 'model'
 }
 
+/** Key 的来源名称：API 工具显示工具名，不显示 api_tool:<uuid> 前缀。 */
+const keySourceName = (key: ModelKeyRecord) => {
+  if (keyKindOf(key) !== 'api_tool') return key.provider
+  const providerId = String(key.provider || '').replace(/^api_tool:/, '')
+  const tool = apiToolProviders.value.find((item) => String(item.id) === providerId)
+  return String(tool?.name || 'API 工具')
+}
+
+const goManageApiTools = () => {
+  window.location.href = '/admin/tools'
+}
+
 const filteredKeys = computed(() => {
   if (!filterKeyKind.value) return keys.value
   return keys.value.filter((key) => keyKindOf(key) === filterKeyKind.value)
@@ -219,7 +231,7 @@ const filteredKeys = computed(() => {
 
 const loadApiToolProviders = async () => {
   try {
-    const page = await listAdminApiTools({ current_page: 1, page_size: 100 })
+    const page = await listAdminApiTools({ current_page: 1, page_size: 50 })
     apiToolProviders.value = (page.list || []) as Array<Record<string, any>>
   } catch {
     apiToolProviders.value = []
@@ -1415,7 +1427,7 @@ onMounted(() => {
                   </a-tag>
                 </td>
                 <td class="p-3">
-                  <a-button size="mini" @click="window.location.href = '/admin/tools'">
+                  <a-button size="mini" @click="goManageApiTools">
                     {{ t('admin.models.apiToolManage') }}
                   </a-button>
                 </td>
@@ -1427,12 +1439,11 @@ onMounted(() => {
 
       <a-tab-pane key="keys" :title="t('admin.models.tabs.apiKeys')">
         <div class="mb-3 flex items-center justify-between gap-3">
-          <a-select v-model="filterKeyKind" allow-clear style="width: 180px">
-            <a-option value="">{{ t('admin.models.filterKeyKindAll') }}</a-option>
-            <a-option value="model">{{ t('admin.models.keyKindModel') }}</a-option>
-            <a-option value="search">{{ t('admin.models.keyKindSearch') }}</a-option>
-            <a-option value="api_tool">{{ t('admin.models.keyKindApiTool') }}</a-option>
-          </a-select>
+          <a-tabs v-model:active-key="filterKeyKind" type="rounded" size="small" class="flex-1">
+            <a-tab-pane key="model" :title="t('admin.models.keyKindModel')" />
+            <a-tab-pane key="search" :title="t('admin.models.keyKindSearch')" />
+            <a-tab-pane key="api_tool" :title="t('admin.models.keyKindApiTool')" />
+          </a-tabs>
           <a-button type="primary" @click="openCreateKey">{{ t('admin.models.actions.createKey') }}</a-button>
         </div>
         <a-spin :loading="loading" class="block">
@@ -1454,7 +1465,7 @@ onMounted(() => {
                   <td class="p-6 text-center text-gray-400" colspan="7">{{ t('admin.models.empty.keys') }}</td>
                 </tr>
                 <tr v-for="key in filteredKeys" :key="key.id" class="border-t">
-                  <td class="p-3">{{ key.provider }}</td>
+                  <td class="p-3">{{ keySourceName(key) }}</td>
                   <td class="p-3">{{ key.key_alias }}</td>
                   <td class="p-3 font-mono">{{ key.key_mask }}</td>
                   <td class="p-3">{{ key.tenant_quota }}</td>

@@ -192,3 +192,106 @@ def resolve_header_map(provider) -> list[dict[str, str]]:
         for item in decrypt_headers(getattr(provider, "headers", None))
         if isinstance(item, dict) and item.get("key")
     ]
+
+
+def ensure_api_tool_resources() -> int:
+    """启动幂等补齐：把尚未绑定资源池的 API 工具迁移到「资源池行 + KEY 行」。
+
+    旧数据（`resource_id` 为空）从 `api_tool_provider.headers` 解密后写入资源池；
+    已绑定的跳过，避免每次启动覆盖管理员后改的凭证。返回本次迁移条数。
+    """
+    from internal.model.api_tool import ApiToolProvider
+
+    session = _session()
+    migrated = 0
+    try:
+        providers = session.query(ApiToolProvider).all()
+    except Exception:
+        logger.warning("读取 API 工具 provider 失败，跳过资源池补齐", exc_info=True)
+        return 0
+
+    for provider in providers:
+        if str(getattr(provider, "resource_id", "") or "").strip():
+            continue
+        try:
+            plain_headers = (
+                decrypt_headers(provider.headers) if provider.headers else []
+            )
+        except Exception:
+            logger.warning(
+                "API 工具旧 headers 解密失败 provider=%s", provider.id, exc_info=True
+            )
+            plain_headers = []
+        try:
+            resource_id = sync_provider_resource(
+                provider=provider,
+                plain_headers=plain_headers,
+                openapi_schema=provider.openapi_schema or "",
+            )
+            provider.resource_id = resource_id
+            migrated += 1
+        except Exception:
+            logger.warning(
+                "API 工具迁移资源池失败 provider=%s", provider.id, exc_info=True
+            )
+    if migrated:
+        session.commit()
+        logger.info("API 工具资源池补齐完成 %d 条", migrated)
+    orphan_removed = cleanup_orphan_api_tool_resources()
+    if orphan_removed:
+        logger.info("清理孤儿 API 工具资源 %d 条", orphan_removed)
+    return migrated
+
+
+def delete_provider_resource(provider) -> None:
+    """删除 API 工具时清理资源池行与 KEY 行，避免删除后留下孤儿凭证。"""
+    resource_id = str(getattr(provider, "resource_id", "") or "").strip()
+    if not resource_id:
+        return
+    session = _session()
+    try:
+        session.query(ModelKeyConfig).filter(ModelKeyConfig.model_id == resource_id).delete()
+        session.query(ModelPoolConfig).filter(ModelPoolConfig.id == resource_id).delete()
+        session.commit()
+    except Exception:
+        session.rollback()
+        logger.warning(
+            "清理 API 工具资源池失败 provider=%s",
+            getattr(provider, "id", ""),
+            exc_info=True,
+        )
+
+
+def cleanup_orphan_api_tool_resources() -> int:
+    """清理没有对应 api_tool_provider 的资源池行与 KEY（历史删除遗留）。"""
+    from internal.model.api_tool import ApiToolProvider
+
+    session = _session()
+    try:
+        resources = (
+            session.query(ModelPoolConfig)
+            .filter(ModelPoolConfig.model_type == "api_tool")
+            .all()
+        )
+    except Exception:
+        return 0
+
+    removed = 0
+    for resource in resources:
+        provider_id = str(resource.provider or "").replace("api_tool:", "").strip()
+        if provider_id:
+            exists = (
+                session.query(ApiToolProvider.id)
+                .filter(ApiToolProvider.id == provider_id)
+                .first()
+            )
+            if exists:
+                continue
+        session.query(ModelKeyConfig).filter(
+            ModelKeyConfig.model_id == str(resource.id)
+        ).delete()
+        session.delete(resource)
+        removed += 1
+    if removed:
+        session.commit()
+    return removed

@@ -187,6 +187,13 @@ def run_startup_sync_initialization() -> None:
         except Exception:
             logging.exception("启动时初始化搜索供应商失败")
 
+        try:
+            from internal.service.api_tool_resource_service import ensure_api_tool_resources
+
+            ensure_api_tool_resources()
+        except Exception:
+            logging.exception("启动时迁移 API 工具凭证到资源池失败")
+
     # 启动时确保全局控制配置默认行存在
     if os.getenv("MODE", "api") != "celery":
         try:

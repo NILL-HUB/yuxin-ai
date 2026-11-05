@@ -491,6 +491,11 @@ class ApiToolService(BaseService):
         if not deleted:
             raise NotFoundException("该工具提供者不存在")
 
+        # 清理模型池资源行与 KEY（凭证已统一到 KEY 池，避免删除后留孤儿）
+        from internal.service.api_tool_resource_service import delete_provider_resource
+
+        delete_provider_resource(api_tool_provider)
+
     def get_api_tool_providers_with_page_for_admin(
             self,
             req: GetApiToolProvidersWithPageReq,
@@ -660,6 +665,11 @@ class ApiToolService(BaseService):
         )
         if not deleted:
             raise NotFoundException("该工具提供者不存在")
+
+        # 清理模型池资源行与 KEY（凭证已统一到 KEY 池，避免删除后留孤儿）
+        from internal.service.api_tool_resource_service import delete_provider_resource
+
+        delete_provider_resource(api_tool_provider)
 
     def regenerate_icon(self, provider_id: UUID, account: Account) -> str:
         """根据传递的provider_id重新生成插件图标"""
