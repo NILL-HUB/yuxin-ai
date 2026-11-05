@@ -85,6 +85,10 @@
 - 日记：1 条 raw → 1 条 daily（`digest_kind/period/retention` 落库）；7 条 daily →
   1 条 weekly；weekly → monthly（`retention=permanent`）。
 - 清理：raw(40d)/daily(100d)/weekly(400d) 删除，monthly(500d) 保留；PG 按 kind 删除。
+- 归档语义修正：`archive_owner_cold_nodes` 只写 `archived_at` + 对象存储备份，
+  **不再 `is_active=false`**——否则每日归档会把刚实现的可深召回 cold 节点重新变成不可读。
+- 时间线窗口：摘要按周期**重叠**命中（`period_end >= start AND period_start <= end`），
+  跨周的「上周」查询不会漏掉覆盖该周的周摘要。
 
 ## 5. 实施顺序
 
@@ -101,3 +105,5 @@
 - 容量治理（hot 上限、月摘要下沉策略）。
 - 日记删除同步删除对象存储归档（需先落 `archive_key`）。
 - 历史已归档 Episode 的一次性复苏迁移（按新曲线重算后决定）。
+- monthly 晚到的 weekly：同月已有 monthly 时当前直接跳过（幂等优先），
+  需要「合并晚到周」时再改成更新已有 monthly 内容。
