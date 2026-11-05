@@ -71,6 +71,34 @@ class TestPermissionMapping:
             == "agent_pool:manage"
         )
 
+    def test_memory_graph_routes_map_to_memory_permissions(self):
+        """管理端记忆图谱：读 graph/nodes → memory:read，降权 → memory:manage。"""
+        assert (
+            support._admin_route_permission("GET", "/admin/memory/graph")
+            == "memory:read"
+        )
+        assert (
+            support._admin_route_permission(
+                "GET", "/admin/memory/graph/cluster/diary"
+            )
+            == "memory:read"
+        )
+        assert (
+            support._admin_route_permission("GET", "/admin/memory/nodes/n1")
+            == "memory:read"
+        )
+        assert (
+            support._admin_route_permission(
+                "POST", "/admin/memory/nodes/n1/decay"
+            )
+            == "memory:manage"
+        )
+        # 未登记方法继续 fail closed
+        assert (
+            support._admin_route_permission("DELETE", "/admin/memory/nodes/n1")
+            is None
+        )
+
 
 class TestGdprDeleteEndpoint:
     def test_user_subject_translates_to_bare_uuid(self, monkeypatch):
