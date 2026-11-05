@@ -57,6 +57,7 @@ class MemoryRecallHandle:
     _thread: threading.Thread
     _box: dict = field(default_factory=dict)
     budget_seconds: float = 2.5
+    intent: str = "unknown"
 
     def result(self, timeout: float | None = None) -> MemoryRecallOutcome:
         """等待至多剩余预算并返回召回结果；超时返回已就绪的兜底内容（fail-open）。"""
@@ -67,11 +68,12 @@ class MemoryRecallHandle:
         remaining = max(0.0, budget - elapsed)
         if self._thread.is_alive():
             self._thread.join(timeout=remaining)
-        if self._thread.is_alive():
+        timed_out = self._thread.is_alive()
+        if timed_out:
             logger.warning(
                 "记忆召回超出预算 %.1fs（已等待 %.1fs），返回已就绪的画像摘要（如有）",
                 budget,
-                elapsed + remaining,
+                _time.monotonic() - self._started_at,
             )
             try:
                 from internal.service.memory.metrics import memory_recall_timeout_total
@@ -79,7 +81,21 @@ class MemoryRecallHandle:
                 memory_recall_timeout_total.inc()
             except Exception:
                 pass
-        return self._box.get("outcome") or MemoryRecallOutcome()
+        outcome = self._box.get("outcome") or MemoryRecallOutcome()
+        if not getattr(self, "_recorded", False):
+            self._recorded = True
+            try:
+                from internal.service.memory.recall_stats import record_recall
+
+                record_recall(
+                    intent=self.intent,
+                    duration_ms=(_time.monotonic() - self._started_at) * 1000.0,
+                    timed_out=timed_out,
+                    has_text=bool(str(outcome.text or "").strip()),
+                )
+            except Exception:
+                pass
+        return outcome
 
     def __post_init__(self) -> None:
         import time as _time
@@ -123,12 +139,21 @@ def start_user_memory_recall(
 
     owner_key = MemoryOwnerKey.for_user(account_id).to_key()
     char_budget = max(int(max_tokens) * 4, 500)
-    # 预算按查询对记忆的依赖程度分档（开放式回忆 10s / 普通 6s / 外部资讯 3s），
+    # 预算按查询对记忆的依赖程度分档（开放式回忆 10s / 普通 6s / 外部资讯 5s），
     # 并把「画像摘要」先同步放进 box：深检超时也能返回已就绪内容，而不是整轮空。
-    budget_seconds = MemoryRecallPolicy.recall_budget_seconds(query)
+    plan = None
+    try:
+        plan = MemoryRecallPolicy.build(query)
+    except Exception:
+        logger.warning("召回计划构建失败，使用默认预算", exc_info=True)
+    budget_seconds = (
+        MemoryRecallPolicy.recall_budget_for_plan(plan)
+        if plan is not None
+        else 6.0
+    )
     box: dict = {
         "outcome": digest_partial_outcome(
-            owner_key=owner_key, query=query, max_chars=char_budget
+            owner_key=owner_key, query=query, max_chars=char_budget, plan=plan
         )
     }
 
@@ -146,11 +171,16 @@ def start_user_memory_recall(
     except Exception:
         logger.warning("记忆召回线程启动失败，降级为空结果", exc_info=True)
         return _started_noop_handle()
-    return MemoryRecallHandle(worker, box, budget_seconds=budget_seconds)
+    return MemoryRecallHandle(
+        worker,
+        box,
+        budget_seconds=budget_seconds,
+        intent=str(getattr(plan, "intent", "unknown") or "unknown"),
+    )
 
 
 def digest_partial_outcome(
-    *, owner_key: str, query: str, max_chars: int
+    *, owner_key: str, query: str, max_chars: int, plan=None
 ) -> MemoryRecallOutcome:
     """快速路径兜底：读取 Digest 并按召回计划判断是否可用于本次查询。
 
@@ -164,7 +194,8 @@ def digest_partial_outcome(
         from internal.service.memory.recall_policy import MemoryRecallPolicy
         from internal.service.memory.retriever import digest_has_substance
 
-        plan = MemoryRecallPolicy.build(query)
+        if plan is None:
+            plan = MemoryRecallPolicy.build(query)
         if not plan.allow_digest_fallback:
             return MemoryRecallOutcome()
         digest = a._get_service(DigestManager).get_digest(owner_key) or ""

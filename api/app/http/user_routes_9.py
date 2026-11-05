@@ -386,6 +386,13 @@ def register_routes(quart_app):
         else:
             overall = "degraded"
 
+        try:
+            from internal.service.memory.recall_stats import snapshot as recall_snapshot
+
+            recall_stats = recall_snapshot()
+        except Exception:
+            recall_stats = {}
+
         return a._ok({
             "status": overall,
             "version": _MEMORY_SYSTEM_VERSION,
@@ -393,6 +400,8 @@ def register_routes(quart_app):
             "pgvector": pgvector_status,
             "redis": redis_status,
             "uptime_seconds": round(time.time() - _SERVICE_START_TIME, 2),
+            # 当前进程视角的召回 SLO 快照：p50/p95、超预算率、空注入率、意图分布。
+            "recall": recall_stats,
         })
 
     @quart_app.post("/memory/retrieve")

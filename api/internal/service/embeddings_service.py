@@ -169,11 +169,15 @@ class EmbeddingsService:
     @property
     def cache_backed_embeddings(self) -> CacheBackedEmbeddings:
         if self._cache_backed_embeddings is None:
+            # query_embedding_cache=True：LangChain 默认**不缓存查询向量**，
+            # 导致每次召回都重新打 embedding API（实测 1-2s，是记忆召回超预算主因）。
+            # 开启后重复查询（定时任务同一句、用户重试、常见问法）直接命中 Redis。
             self._cache_backed_embeddings = CacheBackedEmbeddings.from_bytes_store(
                 self.embeddings,
                 self._store,
                 namespace="embeddings",
                 key_encoder="sha256",
+                query_embedding_cache=True,
             )
         return self._cache_backed_embeddings
 

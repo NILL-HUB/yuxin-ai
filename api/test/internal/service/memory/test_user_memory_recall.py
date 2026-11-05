@@ -79,12 +79,19 @@ def test_char_budget_derived_from_max_tokens(monkeypatch):
 
 def test_exception_is_swallowed_returns_empty(monkeypatch):
     """召回异常必须 fail-open（不得让对话挂掉）。"""
+    from internal.entity.memory_recall_entity import MemoryRecallOutcome
     from internal.service.memory import user_memory_recall
 
     def _boom(*args, **kwargs):
         raise RuntimeError("neo4j down")
 
     monkeypatch.setattr(user_memory_recall, "_retrieve_memory", _boom)
+    # 隔离真实 Digest：本用例只验证深检异常被吞掉，不验证兜底内容。
+    monkeypatch.setattr(
+        user_memory_recall,
+        "digest_partial_outcome",
+        lambda **kwargs: MemoryRecallOutcome(),
+    )
 
     assert (
         user_memory_recall.recall_user_memory_for_chat(account_id=uuid4(), query="hi").text

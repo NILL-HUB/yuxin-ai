@@ -65,14 +65,23 @@ def recall_admin_agent_memory_for_chat(
     owner_key = MemoryOwnerKey.for_admin(admin_user_id, agent_id=agent_id).to_key()
     char_budget = max(int(max_tokens) * 4, 500)
     # 与用户端同一套分档预算 + 摘要兜底：深检变慢时返回已就绪画像，而不是空。
+    plan = None
+    try:
+        plan = MemoryRecallPolicy.build(query)
+    except Exception:
+        logger.warning("admin 召回计划构建失败，使用默认预算", exc_info=True)
     budget_seconds = (
         float(max_wait_seconds)
         if max_wait_seconds is not None
-        else MemoryRecallPolicy.recall_budget_seconds(query)
+        else (
+            MemoryRecallPolicy.recall_budget_for_plan(plan)
+            if plan is not None
+            else 6.0
+        )
     )
     result_box: dict = {
         "outcome": digest_partial_outcome(
-            owner_key=owner_key, query=query, max_chars=char_budget
+            owner_key=owner_key, query=query, max_chars=char_budget, plan=plan
         )
     }
     started_at = _time.monotonic()
@@ -88,7 +97,8 @@ def recall_admin_agent_memory_for_chat(
     worker = threading.Thread(target=_do_retrieve, daemon=True)
     worker.start()
     worker.join(timeout=max(0.0, budget_seconds - (_time.monotonic() - started_at)))
-    if worker.is_alive():
+    timed_out = worker.is_alive()
+    if timed_out:
         logger.warning(
             "admin 记忆召回超出预算 %.1fs，返回已就绪的画像摘要（如有）", budget_seconds
         )
@@ -98,7 +108,19 @@ def recall_admin_agent_memory_for_chat(
             memory_recall_timeout_total.inc()
         except Exception:
             pass
-    return result_box.get("outcome") or MemoryRecallOutcome()
+    outcome = result_box.get("outcome") or MemoryRecallOutcome()
+    try:
+        from internal.service.memory.recall_stats import record_recall
+
+        record_recall(
+            intent=str(getattr(plan, "intent", "unknown") or "unknown"),
+            duration_ms=(_time.monotonic() - started_at) * 1000.0,
+            timed_out=timed_out,
+            has_text=bool(str(outcome.text or "").strip()),
+        )
+    except Exception:
+        pass
+    return outcome
 
 
 def _retrieve_memory(*, owner_key: str, query: str, max_chars: int) -> MemoryRecallOutcome:
