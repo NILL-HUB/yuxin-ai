@@ -50,7 +50,7 @@ export default  {
       activateSuccess: 'Storage switched. New uploads will go to the new storage',
       activateFailed: 'Failed to switch storage',
       configTitle: 'Configure {backend}',
-      coldBucketHint: 'Cold memory can use a dedicated COS bucket: cold_bucket / cold_region / cold_storage_class (STANDARD_IA or ARCHIVE) / cold_prefix. Leave empty to fall back to the main bucket.',
+      coldBucketHint: 'Cold memory can use a dedicated COS bucket: cold_bucket / cold_region / cold_storage_class (STANDARD_IA or ARCHIVE) / cold_prefix. Leave empty to use the standard main bucket; configure it after launch.',
   configPlaceholder: 'Enter config (JSON)',
       jsonInvalid: 'Invalid JSON format',
       configSaved: 'Config saved',

@@ -49,7 +49,7 @@ export default  {
       activateSuccess: '存储源已切换，新上传文件将进入新存储',
       activateFailed: '切换存储源失败',
       configTitle: '配置 {backend}',
-      coldBucketHint: '冷存储可选独立 COS 桶：cold_bucket / cold_region / cold_storage_class（STANDARD_IA 或 ARCHIVE）/ cold_prefix；不填则回退主存储。',
+      coldBucketHint: '冷存储可选独立 COS 桶：cold_bucket / cold_region / cold_storage_class（STANDARD_IA 或 ARCHIVE）/ cold_prefix。当前不填即用标准主存储；正式上线后再配置。',
   configPlaceholder: '请输入配置项（JSON）',
       jsonInvalid: 'JSON 格式不正确',
       configSaved: '配置已保存',
