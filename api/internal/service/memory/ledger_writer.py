@@ -243,6 +243,9 @@ class LedgerWriter:
         owner_key: Optional[MemoryOwnerKey] = None,
         summary: Optional[str] = None,
         salience_score: Optional[float] = None,
+        importance: str = "normal",
+        retention: str = "normal",
+        salience_source: Optional[str] = None,
     ) -> dict:
         """完整写入路径：**要点**（summary）+ 原文留档 + 实体、关系与向量。
 
@@ -277,6 +280,9 @@ class LedgerWriter:
                 owner_key,
                 summary,
                 salience_score,
+                importance,
+                retention,
+                salience_source,
             )
 
     def _write_full_path_impl(
@@ -289,6 +295,9 @@ class LedgerWriter:
         owner_key: Optional[MemoryOwnerKey] = None,
         summary: Optional[str] = None,
         salience_score: Optional[float] = None,
+        importance: str = "normal",
+        retention: str = "normal",
+        salience_source: Optional[str] = None,
     ) -> dict:
         """write_full_path 的原始实现。"""
         # 敏感度分级：机密记忆（身份证/手机号/银行卡/密码/验证码/密钥）**照常存储**，
@@ -343,9 +352,15 @@ class LedgerWriter:
             try:
                 # 1. 创建 Episode 节点（**要点**为内容，原文进 raw_content 留档）
                 points = summary or event.content[:200]
-                episode_extra_props = {"raw_content": event.content}
+                episode_extra_props = {
+                    "raw_content": event.content,
+                    "importance": importance,
+                    "retention": retention,
+                }
                 if salience_score is not None:
                     episode_extra_props["salience_score"] = float(salience_score)
+                if salience_source:
+                    episode_extra_props["salience_source"] = salience_source
                 episode_node_id = self._create_episode_node(
                     driver, event, now, owner=owner_key,
                     content_override=points,
@@ -486,9 +501,13 @@ class LedgerWriter:
                 "created_from": "memory_system",
                 "sensitivity": sensitivity,
                 "sensitivity_types": list(sensitivity_types or []),
+                "importance": importance,
+                "retention": retention,
             }
             if salience_score is not None:
                 vector_payload["salience_score"] = float(salience_score)
+            if salience_source:
+                vector_payload["salience_source"] = salience_source
             if explicit_detection and explicit_detection.is_explicit:
                 vector_payload["explicit_category"] = (
                     explicit_detection.category.value if explicit_detection.category else None
@@ -531,6 +550,9 @@ class LedgerWriter:
         embedding: list[float],
         owner_key: Optional[MemoryOwnerKey] = None,
         salience_score: Optional[float] = None,
+        importance: str = "normal",
+        retention: str = "normal",
+        salience_source: Optional[str] = None,
     ) -> dict:
         """摘要写入路径：仅写入摘要内容与前 5 个实体/关系。
 
@@ -555,6 +577,9 @@ class LedgerWriter:
                 embedding,
                 owner_key,
                 salience_score,
+                importance,
+                retention,
+                salience_source,
             )
 
     def _write_summary_path_impl(
@@ -566,6 +591,9 @@ class LedgerWriter:
         embedding: list[float],
         owner_key: Optional[MemoryOwnerKey] = None,
         salience_score: Optional[float] = None,
+        importance: str = "normal",
+        retention: str = "normal",
+        salience_source: Optional[str] = None,
     ) -> dict:
         """write_summary_path 的原始实现。"""
         now = datetime.now(UTC)
@@ -583,9 +611,14 @@ class LedgerWriter:
         else:
             try:
                 # 1. 创建 Episode 节点（摘要内容，hot 层）
-                summary_extra_props = {}
+                summary_extra_props = {
+                    "importance": importance,
+                    "retention": retention,
+                }
                 if salience_score is not None:
                     summary_extra_props["salience_score"] = float(salience_score)
+                if salience_source:
+                    summary_extra_props["salience_source"] = salience_source
                 episode_node_id = self._create_episode_node(
                     driver,
                     event,
@@ -700,6 +733,13 @@ class LedgerWriter:
                         if salience_score is not None
                         else {}
                     ),
+                    "importance": importance,
+                    "retention": retention,
+                    **(
+                        {"salience_source": salience_source}
+                        if salience_source
+                        else {}
+                    ),
                 },
                 owner_key=owner_key,
             )
@@ -736,6 +776,7 @@ class LedgerWriter:
         source_ids: Optional[list[str]] = None,
         retention: str = "normal",
         day: Optional[str] = None,
+        salience_score: Optional[float] = None,
     ) -> dict:
         """日记路径（2026-10-19）：记录「今天用户干了什么」，**不参与常规召回**。
 
@@ -759,6 +800,7 @@ class LedgerWriter:
                 source_ids=source_ids,
                 retention=retention,
                 day=day,
+                salience_score=salience_score,
             )
 
     def _write_diary_path_impl(
@@ -773,6 +815,7 @@ class LedgerWriter:
         source_ids: Optional[list[str]] = None,
         retention: str = "normal",
         day: Optional[str] = None,
+        salience_score: Optional[float] = None,
     ) -> dict:
         now = datetime.now(UTC)
         day = day or now.strftime("%Y-%m-%d")
@@ -799,6 +842,11 @@ class LedgerWriter:
                         "period_end": period_end,
                         "source_ids": list(source_ids or []),
                         "retention": retention,
+                        **(
+                            {"salience_score": float(salience_score)}
+                            if salience_score is not None
+                            else {}
+                        ),
                     },
                 )
             except Exception:
@@ -817,6 +865,11 @@ class LedgerWriter:
                 "period_end": period_end,
                 "source_ids": list(source_ids or []),
                 "retention": retention,
+                **(
+                    {"salience_score": float(salience_score)}
+                    if salience_score is not None
+                    else {}
+                ),
                 "content": content,
                 "node_id": node_id or "",
                 "session_id": event.session_id,
@@ -863,9 +916,76 @@ class LedgerWriter:
             "period_end": period_end,
         }
 
+    def reconsolidate_cold_nodes(self, owner_key: str, node_ids: list[str]) -> int:
+        """冷层命中后「再巩固」：升回热层并强化显著性。
+
+        人脑回忆不是只读：被线索重新提取的记忆会重新变得可及。这里把 cold 节点
+        升到 hot、刷新访问时间、做一次小幅显著性提升（上限 1.0），并同步 PG
+        投影的 storage_tier，保证后续常规召回可命中。
+
+        失败只记日志，不影响召回。
+        """
+        ids = [str(i) for i in (node_ids or []) if i]
+        if not ids:
+            return 0
+        driver = self._get_driver()
+        if driver is None:
+            return 0
+        owner = MemoryOwnerKey.parse(owner_key)
+        now = datetime.now(UTC).isoformat()
+        cypher = f"""
+        MATCH (n)
+        WHERE n.node_id IN $node_ids
+          AND (n:Episode OR n:Diary)
+          AND {owner.neo4j_filter_condition("n")}
+          AND coalesce(n.storage_tier, 'hot') = 'cold'
+        SET n.storage_tier = 'hot',
+            n.last_accessed = $now,
+            n.access_count = coalesce(n.access_count, 0) + 1,
+            n.reconsolidated_at = $now,
+            n.salience_score = CASE
+                WHEN n.salience_score IS NULL THEN 0.5
+                WHEN n.salience_score + 0.1 > 1.0 THEN 1.0
+                ELSE n.salience_score + 0.1
+            END
+        RETURN count(n) AS promoted
+        """
+        promoted = 0
+        try:
+            with driver.session() as session:
+                record = session.run(
+                    cypher,
+                    node_ids=ids,
+                    now=now,
+                    **owner.neo4j_props(),
+                ).single()
+                promoted = int((record or {}).get("promoted") or 0)
+        except Exception:
+            logger.warning("reconsolidate_cold_nodes: 图更新失败", exc_info=True)
+            return 0
+
+        if promoted:
+            try:
+                from sqlalchemy import text
+
+                self.db.session.execute(
+                    text(
+                        "UPDATE user_memory "
+                        "SET metadata = jsonb_set("
+                        "coalesce(metadata, '{}'::jsonb), "
+                        "'{storage_tier}', to_jsonb(CAST('hot' AS text)), true) "
+                        "WHERE embedding_node_id = ANY(:ids)"
+                    ),
+                    {"ids": ids},
+                )
+                self.db.session.commit()
+            except Exception:
+                self.db.session.rollback()
+                logger.warning("reconsolidate_cold_nodes: PG 镜像失败", exc_info=True)
+        return promoted
+
     # =========================================================
     # Neo4j 内部方法
-    # =========================================================
 
     def _create_episode_node(
         self,

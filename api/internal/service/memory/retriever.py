@@ -322,6 +322,18 @@ class MemoryRetriever:
 
         if not picked:
             return results
+        # 再巩固：被线索重新提取的 cold 记忆升回热层（失败不影响召回）
+        try:
+            from app.http.app import injector
+            from internal.service.memory.ledger_writer import LedgerWriter
+
+            injector.get(LedgerWriter).reconsolidate_cold_nodes(
+                owner_key, [item.memory_id for item in picked]
+            )
+        except Exception:
+            logger.warning(
+                "_append_cold_recall: 冷层再巩固失败（不影响召回）", exc_info=True
+            )
         logger.info(
             "_append_cold_recall: 冷层补召回 %d 条 owner=%s query=%r",
             len(picked),
@@ -567,6 +579,28 @@ class MemoryRetriever:
                 status["relevant_count"] = len(relevant)
                 status["score_threshold"] = threshold
             return allowed, withheld
+
+        # 「三年前的我」→ 按时间点重建当时的画像（不是当前画像，也不是活动时间线）
+        try:
+            from internal.service.memory.profile_as_of import (
+                ProfileAsOfService,
+                resolve_as_of,
+            )
+
+            as_of = resolve_as_of(query)
+            if as_of is not None:
+                as_of_text = ProfileAsOfService(
+                    self._driver or self._get_driver()
+                ).summarize(owner_key, as_of)
+                if as_of_text:
+                    if status is not None:
+                        status["profile_as_of"] = as_of.isoformat()
+                        status["withheld"] = []
+                    return as_of_text[:max_chars]
+        except Exception:
+            logger.warning(
+                "retrieve_for_chat: 历史画像读取失败（继续普通召回）", exc_info=True
+            )
 
         # 时间/回顾类查询走确定性时间线（2026-11-05）：日记/摘要与查询文本
         # 没有共同词，BM25 短语召回恒空（实测「我昨天做了什么」= 0 条）。
@@ -975,6 +1009,8 @@ class MemoryRetriever:
                         metadata={
                             "memory_type": str(node_data.get("memory_type") or ""),
                             "salience_score": float(node_data.get("salience_score") or 0.0),
+                            "importance": str(node_data.get("importance") or "normal"),
+                            "retention": str(node_data.get("retention") or "normal"),
                         },
                     )
 
@@ -986,7 +1022,9 @@ class MemoryRetriever:
         scored: list[RetrievalResult] = []
         for result in all_candidates.values():
             hybrid = self._hybrid_score(result, query_embedding, query_text)
-            decay = self._time_decay(result.timestamp)
+            decay = self._time_decay(
+                result.timestamp, metadata=result.metadata
+            )
             # 杏仁核显著性（写入时的六因子评分）作为注意力权重：
             # 同等相关性下，情绪强/目标相关/高新颖的记忆更容易被召回；
             # 上限 +15%，只做排序微调，不改变主题相关性过滤。
@@ -1088,6 +1126,8 @@ class MemoryRetriever:
                    node.memory_type AS memory_type,
                    node.explicit_category AS explicit_category,
                    node.salience_score AS salience_score,
+                   node.importance AS importance,
+                   node.retention AS retention,
                    labels(node) AS labels,
                    node.created_at AS created_at,
                    score
@@ -1117,6 +1157,8 @@ class MemoryRetriever:
                         "explicit_category": str(record.get("explicit_category") or ""),
                         "labels": list(record.get("labels") or []),
                         "salience_score": float(record.get("salience_score") or 0.0),
+                        "importance": str(record.get("importance") or "normal"),
+                        "retention": str(record.get("retention") or "normal"),
                     },
                 )
                 rr.score_breakdown = RetrievalScore(keyword=bm25_score, total=bm25_score)
@@ -1231,6 +1273,8 @@ class MemoryRetriever:
                        um.memory_type,
                        um.metadata->>'explicit_category' AS explicit_category,
                        (um.metadata->>'salience_score') AS salience_score,
+                       (um.metadata->>'importance') AS importance,
+                       (um.metadata->>'retention') AS retention,
                        um.created_at,
                        1 - (v.embedding <=> CAST(:embedding AS vector)) AS score
                 FROM {table_name} v
@@ -1273,6 +1317,8 @@ class MemoryRetriever:
                         "memory_type": str(row.memory_type or ""),
                         "explicit_category": str(row.explicit_category or ""),
                         "salience_score": float(getattr(row, "salience_score", 0) or 0.0),
+                        "importance": str(getattr(row, "importance", "") or "normal"),
+                        "retention": str(getattr(row, "retention", "") or "normal"),
                     },
                 )
                 rr.score_breakdown = RetrievalScore(semantic=semantic_score, total=semantic_score)
@@ -1543,36 +1589,30 @@ class MemoryRetriever:
         salience = max(0.0, min(1.0, salience))
         return 1.0 + 0.15 * salience
 
-    def _time_decay(self, timestamp: datetime, now: Optional[datetime] = None) -> float:
-        """时间衰减：exp(-ln2 * Δt / half_life)，Δt 以小时计。
+    def _time_decay(
+        self,
+        timestamp: datetime,
+        now: Optional[datetime] = None,
+        metadata: Optional[dict] = None,
+    ) -> float:
+        """连续保留分（委托 RetentionPolicy；不再使用第二套半衰期曲线）。"""
+        from internal.service.memory.retention_policy import RetentionPolicy
 
-        保留最低 0.01 防完全消失。
-
-        Args:
-            timestamp: 记忆时间戳（datetime 或 ISO 字符串）
-            now: 当前时间，None 时使用 UTC 当前时刻
-
-        Returns:
-            衰减因子 [0.01, 1.0]
-        """
-        if now is None:
-            now = datetime.now(timezone.utc)
-
-        ts = self._coerce_datetime(timestamp)
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=timezone.utc)
-
-        delta_hours = (now - ts).total_seconds() / 3600.0
-        delta_hours = max(delta_hours, 0.0)
-
-        half_life = self._config.time_decay_half_life_hours
-        if half_life <= 0:
-            return 1.0
-
-        decay = math.exp(-math.log(2) * delta_hours / half_life)
-        return max(0.01, min(1.0, decay))
+        meta = metadata or {}
+        category = str(
+            meta.get("explicit_category")
+            or meta.get("memory_type")
+            or ""
+        )
+        score = RetentionPolicy(settings.decay).score(
+            explicit_category=category,
+            salience_score=meta.get("salience_score"),
+            last_accessed=self._coerce_datetime(timestamp),
+            retention=meta.get("retention"),
+            importance=meta.get("importance"),
+            now=now,
+        )
+        return max(0.01, min(1.0, score))
 
     def _apply_early_stop(
         self,
@@ -1657,6 +1697,8 @@ class MemoryRetriever:
                    n.created_at AS created_at,
                    n.user_id AS user_id,
                    n.salience_score AS salience_score,
+                   n.importance AS importance,
+                   n.retention AS retention,
                    labels(n) AS labels
             """
             with driver.session() as session:
@@ -1676,6 +1718,8 @@ class MemoryRetriever:
                 "timestamp": created_at,
                 "memory_type": str(record.get("memory_type") or ""),
                 "salience_score": float(record.get("salience_score") or 0.0),
+                "importance": str(record.get("importance") or "normal"),
+                "retention": str(record.get("retention") or "normal"),
                 "labels": list(record.get("labels") or []),
             }
         except Exception:

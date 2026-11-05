@@ -101,7 +101,7 @@ def test_scheduled_run_writes_diary_only(monkeypatch):
     calls = {}
 
     class _Ledger:
-        def write_diary_path(self, *, event, content, owner_key=None):
+        def write_diary_path(self, *, event, content, owner_key=None, **kwargs):
             calls["diary"] = content
             return {"memory_id": "m1", "diary_node_id": "n1", "day": "2026-10-19"}
 
@@ -129,7 +129,7 @@ def test_diary_line_parses_dialogue_without_metadata():
     calls = {}
 
     class _Ledger:
-        def write_diary_path(self, *, event, content, owner_key=None):
+        def write_diary_path(self, *, event, content, owner_key=None, **kwargs):
             calls["diary"] = content
             return {"memory_id": "m1", "diary_node_id": "n1", "day": "2026-10-19"}
 

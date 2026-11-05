@@ -49,6 +49,35 @@ from internal.service.memory.metrics import MetricsCollector
 
 logger = logging.getLogger(__name__)
 
+
+def _profile_weight(record, *, now=None) -> float:
+    """画像条目权重：近期优先 + 显著性加成。
+
+    weight = (0.5 + salience) / (1 + age_days / 180)
+    - 90 天前的条目权重约为近期的一半；
+    - 高显著事件在同等年龄下更靠前。
+    """
+    from datetime import UTC, datetime
+
+    if now is None:
+        now = datetime.now(UTC)
+    created = record.get("created_at")
+    age_days = 0.0
+    try:
+        if isinstance(created, str):
+            created = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        if created is not None:
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            age_days = max((now - created).total_seconds() / 86400.0, 0.0)
+    except (TypeError, ValueError):
+        age_days = 0.0
+    try:
+        salience = max(0.0, min(1.0, float(record.get("salience_score") or 0.0)))
+    except (TypeError, ValueError):
+        salience = 0.0
+    return (0.5 + salience) / (1.0 + age_days / 180.0)
+
 # Digest 输出格式版本：参与 Redis 缓存键。
 # 模板/精炼 prompt 的输出格式变更时递增，旧格式缓存自然 miss 重建；
 # 不要为此清空用户记忆或全量 FLUSH。
@@ -289,21 +318,27 @@ class DigestManager:
             RETURN e.explicit_category AS category,
                    e.explicit_polarity AS polarity,
                    e.content AS content,
-                   e.summary AS summary
+                   e.summary AS summary,
+                   e.created_at AS created_at,
+                   e.salience_score AS salience_score
             ORDER BY e.created_at DESC
             LIMIT $limit
             """
+            limit = int(settings.digest.explicit_max_items)
             with driver.session() as session:
                 result = session.run(
                     cypher,
-                    {"limit": settings.digest.explicit_max_items, **owner.neo4j_props()},
+                    # 多取候选，按「近期 + 显著性」加权后再截断：
+                    # 只按 created_at DESC LIMIT 会让三年前的旧偏好一直占位。
+                    {"limit": max(limit * 4, limit), **owner.neo4j_props()},
                 )
                 records = list(result)
 
             if not records:
                 return ""
 
-            return self._render_explicit_profile(records)
+            records.sort(key=lambda record: _profile_weight(record), reverse=True)
+            return self._render_explicit_profile(records[:limit])
         except Exception:
             logger.warning("_fetch_explicit_memories: 查询失败", exc_info=True)
             return ""

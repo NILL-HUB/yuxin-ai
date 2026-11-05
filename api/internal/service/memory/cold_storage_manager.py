@@ -111,10 +111,7 @@ class ColdStorageManager:
 
         owner = MemoryOwnerKey.parse(entry.user_id)
         now = entry.archived_at or datetime.now(UTC)
-        s3_key = (
-            f"{self._config.s3_prefix}{owner.to_key()}/"
-            f"{now.year}/{now.month:02d}/{entry.node_id}.json.gz"
-        )
+        s3_key = self._archive_key(owner.to_key(), now, entry.node_id)
 
         # ADMIN-P3c-4（C4）：改走 upload_local_file 保 target_key——先把 gzip
         # 字节写本地临时文件，再由后端流式落到 s3_key（local move / OSS 流式），
@@ -140,6 +137,13 @@ class ColdStorageManager:
         except Exception:
             logger.warning("archive: 写入存储失败 key=%s", s3_key, exc_info=True)
             return None
+
+    def _archive_key(self, owner_key: str, archived_at: datetime, node_id: str) -> str:
+        """对象键（唯一格式）：{prefix}{owner}/{year}/{month}/{node_id}.json.gz。"""
+        return (
+            f"{self._config.s3_prefix}{owner_key}/"
+            f"{archived_at.year}/{archived_at.month:02d}/{node_id}.json.gz"
+        )
 
     def archive_owner_cold_nodes(self, owner_key: str) -> dict:
         """把某主体的 COLD 层节点归档到冷存储并标记（C4 接线入口）。
@@ -194,6 +198,7 @@ class ColdStorageManager:
             if not node_id:
                 continue
             scanned += 1
+            archived_at = datetime.now(UTC)
             try:
                 entry = ColdStorageEntry(
                     node_id=node_id,
@@ -201,6 +206,7 @@ class ColdStorageManager:
                     weight=float(row.get("weight", 0.0) or 0.0),
                     content=row.get("content", "") or "",
                     metadata={"cooccurrence_count": row.get("cooccurrence_count", 0)},
+                    archived_at=archived_at,
                 )
                 if self.archive(entry) is None:
                     continue
@@ -211,10 +217,14 @@ class ColdStorageManager:
                         MATCH (n:MemoryNode)
                         WHERE {owner.neo4j_filter_condition("n")}
                           AND n.node_id = $node_id
-                        SET n.archived_at = $now
+                        SET n.archived_at = $now,
+                            n.archive_key = $archive_key
                         """,
                         node_id=str(node_id),
-                        now=datetime.now(UTC).isoformat(),
+                        now=archived_at.isoformat(),
+                        archive_key=self._archive_key(
+                            owner_key, archived_at, str(node_id)
+                        ),
                         **props,
                     ).consume()
                 archived += 1

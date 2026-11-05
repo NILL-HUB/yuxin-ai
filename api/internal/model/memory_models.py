@@ -528,9 +528,6 @@ class RetrievalConfig(BaseModel):
     w_cosine: float = Field(default=0.4, description="语义余弦相似度权重")
     w_bm25: float = Field(default=0.3, description="BM25 关键词权重")
     w_graph: float = Field(default=0.3, description="图遍历权重")
-    time_decay_half_life_hours: float = Field(
-        default=168.0, description="时间衰减半衰期（小时），默认 7 天"
-    )
     early_stop_top_k: int = Field(default=10, description="早停 Top K 阈值")
     early_stop_score_gap: float = Field(default=0.15, description="早停分数间隔阈值")
 

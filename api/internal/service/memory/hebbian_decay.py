@@ -188,49 +188,25 @@ class HebbianDecay:
         created_at: Optional[datetime] = None,
         now: Optional[datetime] = None,
         salience_score: Optional[float] = None,
+        retention: Optional[str] = None,
+        importance: Optional[str] = None,
     ) -> StorageTier:
-        """按「节点自身最后使用时间」计算保留层级（与边无关）。
+        """节点保留层级（委托 RetentionPolicy，避免第二套遗忘曲线）。
 
-        为什么需要它：边只覆盖有关联的记忆。实测 qatest 29 条 Episode 里 24 条
-        **没有任何边**（实体抽取为空 / 关系未克隆），这些记忆永远不进
-        ``batch_update_weights``，于是永不衰减——「遗忘」只对少数记忆生效。
-        节点自身的时间衰减补上这一块，并天然覆盖「最近被召回但边很旧」的情况。
-
-        衰减沿用与边一致的公式与豁免，并叠加杏仁核显著性：
-        ``λ_eff = λ * exemption * (1 - relief * salience)``。
-        高显著事件（情绪强/目标相关/结果影响大）衰减更慢，符合「重要的事记得久」；
-        relief 由 ``DecayConfig.salience_decay_relief`` 控制，缺失/非法按 0 处理。
-
-        ``last_accessed`` 缺失时回退 ``created_at``；两者都缺失按「刚访问」处理
-        （宽容放行，不因数据缺字段而误删可召回性）。
+        `RetentionPolicy` 统一处理类别豁免、显著性调节与永久层；
+        这里只保留旧签名供调用方平滑迁移。
         """
-        if now is None:
-            now = datetime.now(UTC)
-        reference = last_accessed or created_at
-        if reference is None:
-            reference = now
-        if reference.tzinfo is None:
-            reference = reference.replace(tzinfo=timezone.utc)
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=timezone.utc)
+        from internal.service.memory.retention_policy import RetentionPolicy
 
-        delta_days = max((now - reference).total_seconds() / 86400.0, 0.0)
-        exemption = self._get_exemption_factor(explicit_category)
-        try:
-            salience = float(salience_score or 0.0)
-        except (TypeError, ValueError):
-            salience = 0.0
-        salience = max(0.0, min(1.0, salience))
-        relief = max(
-            0.0,
-            min(
-                1.0,
-                float(getattr(self._config, "salience_decay_relief", 0.0) or 0.0),
-            ),
-        )
-        effective_lambda = self._config.lambda_decay * exemption * (1.0 - relief * salience)
-        weight = math.exp(-effective_lambda * delta_days)
-        return self.determine_tier(weight)
+        return RetentionPolicy(self._config).evaluate(
+            explicit_category=explicit_category,
+            salience_score=salience_score,
+            last_accessed=last_accessed,
+            created_at=created_at,
+            retention=retention,
+            importance=importance,
+            now=now,
+        ).tier
 
     def apply_node_tiers(self, driver, node_tiers: dict[str, str]) -> dict[str, str]:
         """把节点 → tier 映射写入图（只写 Episode/Diary），返回实际命中的子集。"""

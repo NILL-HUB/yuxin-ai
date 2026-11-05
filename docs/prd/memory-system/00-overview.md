@@ -59,6 +59,16 @@
 > temporal/reflection 查询改走 `DiaryTimeline` 按 `day` 读取，不再依赖 BM25 短语
 > （实测「我昨天做了什么」此前恒 0 条）。
 
+> **2026-11-05 脑启发架构**：
+> - **编码**：`EncodingPolicy` 是唯一闸门。非显式轮次先规则预筛，命中高情绪/损失/
+>   获得/身份等信号才评分；高显著事件（丢手机/中彩票）写入 Episode 并可标记
+>   `importance='milestone'`、`retention='permanent'`，不再只活 30 天。
+> - **遗忘**：`RetentionPolicy` 是唯一曲线（λ / 类别豁免 / 显著性调节 / 永久层），
+>   `HebbianDecay` 与 `MemoryRetriever` 共用；删除第二套 7 天半衰期。
+> - **再巩固**：冷层命中后 `reconsolidate_cold_nodes` 升回 hot、刷新访问、提升显著性。
+> - **画像漂移**：当前画像按「近期 + 显著性」加权；「三年前的我」由
+>   `ProfileAsOfService` 按时间点重算，不覆盖当前画像。
+
 ### 16.3 最小闭包抽象：(Ledger, Views, Policy)
 
 整个记忆系统的功能归约为三个不可再分的原语：

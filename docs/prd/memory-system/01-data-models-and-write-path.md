@@ -598,6 +598,11 @@ Neo4j 走**属性级分离**谓词（`neo4j_filter_condition` / `neo4j_props`：
 写入路径描述事件从 SalienceScorer 评分到 LedgerWriter 持久化的完整流程。**SalienceScorer 评分后根据分数自动决定写入路径，无需用户逐条确认**。写入完成后，用户可通过图可视化界面事后管理自己的记忆（查看、编辑、删除），详见 [02-storage-and-retrieval.md](./02-storage-and-retrieval.md) §图可视化。
 
 **双维度写入（2026-10-19 重构）**：记忆分成「**长期记忆**」与「**日记**」两个维度，
+> **2026-11-05 更新**：写入路径的唯一决策对象是 `EncodingPolicy.assess()` →
+> `EncodingDecision`。显式陈述沿用原阈值；非显式先规则预筛，命中信号才评分，
+> 高显著事件可写 Episode / milestone；调用点不再自行判断 `is_explicit`。
+> milestone 节点属性：`importance='milestone'`、`retention='permanent'`。
+
 写入路径由「是否用户显式陈述」+ 显著性评分共同决定：
 
 | 条件 | 写入路径 | 存储 | 是否参与常规召回 |

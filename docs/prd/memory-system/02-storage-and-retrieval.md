@@ -354,6 +354,11 @@ class StorageTier(enum.IntEnum):
 >   「（较早记忆）」并跳过 `min_score`（时间衰减必然低分）；命中后下一轮巩固按访问
 >   时间自然升温。cold 只在常规检索中默认不注入，不是不可读。
 > - **monthly 摘要** `retention='permanent'`：不参与自动降级/清理，可被容量治理下沉 cold。
+> - **连续保留分**：`RetentionPolicy.evaluate()` 是唯一遗忘曲线（λ / 类别豁免 /
+>   显著性调节 / 永久层）。`HebbianDecay.compute_node_tier` 与
+>   `MemoryRetriever._time_decay` 共用它，`time_decay_half_life_hours` 第二套曲线已删除。
+> - **再巩固**：cold 命中后 `reconsolidate_cold_nodes` 升 hot、刷新访问、显著性 +0.1
+>   （上限 1.0），并同步 PG 投影。
 > - **归档不等于删除**：`archive_owner_cold_nodes` 只写 `archived_at` 与对象存储备份，
 >   **不再把 `is_active` 置 false**；cold 节点仍可被显式深回忆读取，归档仅用于
 >   异地备份/导出。

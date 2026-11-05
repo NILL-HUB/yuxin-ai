@@ -44,6 +44,7 @@ from internal.model.memory_models import (
 )
 from internal.service.embeddings_service import EmbeddingsService
 from internal.service.memory.entity_extractor import MemoryEntityExtractor
+from internal.service.memory.encoding_policy import EncodingPolicy
 from internal.service.memory.explicit_detector import ExplicitStatementDetector
 from internal.service.memory.ledger_writer import LedgerWriter
 from internal.service.memory.salience_scorer import SalienceScorer
@@ -72,6 +73,38 @@ class MemoryWriteService:
     entity_extractor: MemoryEntityExtractor
     explicit_detector: ExplicitStatementDetector
     conflict_resolver: WriteTimeConflictResolver
+
+    @property
+    def encoding_policy(self) -> EncodingPolicy:
+        """编码闸门（懒构建）：复用注入的 SalienceScorer（含 Redis 限流客户端）。
+
+        懒构建而不是 __post_init__：测试与历史调用会用 `__new__` 短路构造服务，
+        仍在调用点保留单一权威对象，不引入第二套判断。
+        """
+        policy = getattr(self, "_encoding_policy_obj", None)
+        if policy is None:
+            policy = EncodingPolicy(self.salience_scorer)
+            self._encoding_policy_obj = policy
+        return policy
+
+    @staticmethod
+    def _decision_metadata(decision, detection) -> dict:
+        """把编码决策附到写入结果，便于审计/前端排查。"""
+        return {
+            "write_path": decision.write_path.value,
+            "salience_score": decision.salience_score,
+            "salience_reasons": decision.salience_reasons,
+            "importance": decision.importance,
+            "retention": decision.retention,
+            "explicit": decision.explicit,
+            "reason": decision.reason,
+            "detection": {
+                "is_explicit": getattr(detection, "is_explicit", False),
+                "category": getattr(getattr(detection, "category", None), "value", None),
+                "confidence": getattr(detection, "confidence", 0.0),
+                "fallback_used": getattr(detection, "fallback_used", False),
+            },
+        }
 
     # =========================================================
     # 对话后自动触发入口（A5 调用）
@@ -253,48 +286,49 @@ class MemoryWriteService:
                     "created_at": datetime.now(UTC).isoformat(),
                 }
 
-            # 定时任务/后台执行：**只记日记、不进长期记忆**（运维日志不该污染用户画像）
-            if not allow_long_term:
-                result = self._write_diary(event, owner_key=owner_key)
-                if result is not None:
-                    result.setdefault("status", "diary")
-                    result.setdefault("created_at", datetime.now(UTC).isoformat())
-                    result["score"] = 0.0
-                self._invalidate_digest_cache(owner_key, event)
-                return result
-
             # ===== 第一层：显式陈述检测（正则预筛 + 条件 LLM） =====
-            detection = self.explicit_detector.detect(event)
+            # 后台事件（定时任务/运维）只记日记，不需要跑检测/评分。
+            detection = (
+                self.explicit_detector.detect(event) if allow_long_term else None
+            )
+            # ===== 编码闸门（唯一权威）：显式/非显式统一决策 =====
+            decision = self.encoding_policy.assess(
+                event, detection, allow_long_term=allow_long_term
+            )
             logger.info(
-                "显式检测完成: user=%s is_explicit=%s category=%s confidence=%.2f",
+                "编码决策: user=%s explicit=%s path=%s score=%.2f importance=%s reason=%s",
                 event.user_id,
-                detection.is_explicit,
-                detection.category.value if detection.category else None,
-                detection.confidence,
+                decision.explicit,
+                decision.write_path.value,
+                decision.salience_score or 0.0,
+                decision.importance,
+                decision.reason,
             )
 
-            # ===== 非显式 → **日记**（2026-10-19 双维度） =====
-            #
-            # 关键取舍：非显式轮次**不走显著性评分**（原先每轮 4 次 LLM）。
-            # 日记只回答"今天用户干了什么"，判断它值不值得记并不需要 4 次模型调用；
-            # 而长期记忆只收显式陈述/高价值事件（下面的显式分支）。
-            if not detection.is_explicit:
-                result = self._write_diary(event, owner_key=owner_key)
+            # 日记/拒绝：原始流水仍保留（除非明确无信息量）
+            if decision.write_path in (WritePath.DIARY, WritePath.REJECT):
+                if decision.write_path == WritePath.REJECT:
+                    return {
+                        "status": "rejected",
+                        "memory_id": None,
+                        "created_at": datetime.now(UTC).isoformat(),
+                        "score": decision.salience_score,
+                        "encoding": self._decision_metadata(decision, detection),
+                    }
+                result = self._write_diary(
+                    event,
+                    owner_key=owner_key,
+                    salience_score=decision.salience_score,
+                )
                 if result is not None:
                     result.setdefault("status", "diary")
                     result.setdefault("created_at", datetime.now(UTC).isoformat())
-                    result["score"] = 0.0
-                    result["explicit_detection"] = {
-                        "is_explicit": False,
-                        "category": None,
-                        "polarity": getattr(detection.polarity, "value", None),
-                        "confidence": detection.confidence,
-                        "fallback_used": detection.fallback_used,
-                    }
+                    result["score"] = decision.salience_score or 0.0
+                    result["encoding"] = self._decision_metadata(decision, detection)
                 self._invalidate_digest_cache(owner_key, event)
                 return result
 
-            # ===== 第二层：写时冲突解决（只对长期记忆有意义） =====
+            # ===== 长期记忆：写时冲突解决 =====
             conflict_result = self.conflict_resolver.resolve(event, detection)
             if conflict_result.conflict_detected:
                 logger.info(
@@ -304,76 +338,44 @@ class MemoryWriteService:
                     conflict_result.superseded_ids,
                 )
 
-            # ===== 种子提示注册（显式 capability 类陈述 → SkillEmergence 种子） =====
-            if detection.category == ExplicitCategory.CAPABILITY and detection.subject:
+            # 种子提示注册（显式 capability 类陈述 → SkillEmergence 种子）
+            if (
+                detection.is_explicit
+                and detection.category == ExplicitCategory.CAPABILITY
+                and detection.subject
+            ):
                 self._register_capability_seed_hint(event, detection)
 
-            # ===== 第三层：显式内容的显著性评分（决定 FULL / SUMMARY / DIARY） =====
-            # 高置信显式陈述（≥0.85）走快路径直接 FULL；其余显式陈述评分，
-            # 高分 FULL、否则 SUMMARY（显式事实即使情绪平缓也值得长期保留；
-            # 只有评分极低才降级为日记，避免把噪声当事实）。
-            cfg = settings.explicit_detection
-            if detection.confidence >= cfg.fast_path_threshold:
-                write_path = WritePath.FULL
-                # 高置信显式陈述跳过 LLM 评分，但显著性应按最高处理：
-                # 否则最强的「明确记住」反而拿不到注意力加权。
-                salience_total = 1.0
-                logger.info(
-                    "快路径触发: confidence=%.2f >= %.2f，直接 FULL 写入",
-                    detection.confidence,
-                    cfg.fast_path_threshold,
-                )
-            else:
-                salience_result = self.salience_scorer.score(
-                    event, explicitness=0.8, explicit=True
-                )
-                salience_total = salience_result.total_score
-                # 显式内容仍走统一阈值阶梯：>full → FULL，>summary → SUMMARY，
-                # 更低（≤0.15）→ REJECT（无信息量；显式低分仍会落 SUMMARY）
-                write_path = self.salience_scorer.route(
-                    salience_total, explicit=True
-                )
-                logger.info(
-                    "显式内容评分: user=%s score=%.4f → %s",
-                    event.user_id,
-                    salience_total,
-                    write_path.value,
-                )
-
-            # ===== 按路径分流写入 =====
-            if write_path == WritePath.FULL:
+            salience_source = "explicit" if decision.explicit else "event"
+            if decision.write_path == WritePath.FULL:
                 result = self._write_full(
-                    event, detection, owner_key=owner_key, salience_score=salience_total
+                    event,
+                    detection,
+                    owner_key=owner_key,
+                    salience_score=decision.salience_score,
+                    importance=decision.importance,
+                    retention=decision.retention,
+                    salience_source=salience_source,
                 )
-            elif write_path == WritePath.SUMMARY:
+            else:  # SUMMARY（非显式只有 FULL 会走到这里）
                 result = self._write_summary(
-                    event, owner_key=owner_key, salience_score=salience_total
+                    event,
+                    owner_key=owner_key,
+                    salience_score=decision.salience_score,
+                    importance=decision.importance,
+                    retention=decision.retention,
+                    salience_source=salience_source,
                 )
-            elif write_path == WritePath.DIARY:
-                result = self._write_diary(event, owner_key=owner_key)
-            else:
-                logger.info("写入路径 %s，跳过写入", write_path.value)
-                return {
-                    "status": "rejected",
-                    "memory_id": None,
-                    "created_at": datetime.now(UTC).isoformat(),
-                    "score": salience_total,
-                }
 
             if result is None:
                 return None
 
-            result.setdefault("status", write_path.value)
+            result.setdefault("status", decision.write_path.value)
             result.setdefault("created_at", datetime.now(UTC).isoformat())
-            result["score"] = salience_total if salience_total is not None else 1.0
-            # 附加显式检测与冲突解决元数据
-            result["explicit_detection"] = {
-                "is_explicit": detection.is_explicit,
-                "category": detection.category.value if detection.category else None,
-                "polarity": detection.polarity.value,
-                "confidence": detection.confidence,
-                "fallback_used": detection.fallback_used,
-            }
+            result["score"] = (
+                decision.salience_score if decision.salience_score is not None else 1.0
+            )
+            result["encoding"] = self._decision_metadata(decision, detection)
             result["conflict_resolution"] = {
                 "conflict_detected": conflict_result.conflict_detected,
                 "conflict_type": conflict_result.conflict_type,
@@ -434,7 +436,10 @@ class MemoryWriteService:
         return bool(trivial.match(query)) and len(event.content or "") < 60
 
     def _write_diary(
-        self, event: MemoryEvent, owner_key: Optional[MemoryOwnerKey] = None
+        self,
+        event: MemoryEvent,
+        owner_key: Optional[MemoryOwnerKey] = None,
+        salience_score: Optional[float] = None,
     ) -> Optional[dict[str, Any]]:
         """日记：记录「今天用户干了什么」，**不参与长期召回**。
 
@@ -472,7 +477,10 @@ class MemoryWriteService:
             summary = f"用户：{query[:100]}；本次未完成".strip("；")
         try:
             return self.ledger_writer.write_diary_path(
-                event=event, content=summary, owner_key=owner_key
+                event=event,
+                content=summary,
+                owner_key=owner_key,
+                salience_score=salience_score,
             )
         except Exception:
             logger.warning("日记写入失败（不阻断主流程）", exc_info=True)
@@ -488,6 +496,9 @@ class MemoryWriteService:
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         owner_key: Optional[MemoryOwnerKey] = None,
         salience_score: Optional[float] = None,
+        importance: str = "normal",
+        retention: str = "normal",
+        salience_source: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """FULL 路径：**要点** + 原文留档 + 全量实体/关系 + 写入。
 
@@ -528,6 +539,9 @@ class MemoryWriteService:
             owner_key=owner_key,
             summary=summary,
             salience_score=salience_score,
+            importance=importance,
+            retention=retention,
+            salience_source=salience_source,
         )
         return result
 
@@ -536,6 +550,9 @@ class MemoryWriteService:
         event: MemoryEvent,
         owner_key: Optional[MemoryOwnerKey] = None,
         salience_score: Optional[float] = None,
+        importance: str = "normal",
+        retention: str = "normal",
+        salience_source: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """SUMMARY 路径：生成摘要 + embed 摘要 + 截断实体/关系(≤5) + 写入。"""
         # 1. 生成摘要
@@ -564,6 +581,9 @@ class MemoryWriteService:
             embedding=embedding,
             owner_key=owner_key,
             salience_score=salience_score,
+            importance=importance,
+            retention=retention,
+            salience_source=salience_source,
         )
         return result
 

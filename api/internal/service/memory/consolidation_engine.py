@@ -196,6 +196,7 @@ class ConsolidationEngine:
                     digest_kind="daily",
                     period_start=day,
                     period_end=day,
+                    salience_score=self._max_salience(day_entries),
                 )
                 if digest_node_id:
                     written += 1
@@ -267,6 +268,7 @@ class ConsolidationEngine:
                     digest_kind="weekly",
                     period_start=week_start,
                     period_end=week_end,
+                    salience_score=self._max_salience(entries),
                 )
                 if node_id:
                     result["weekly_written"] += 1
@@ -305,6 +307,7 @@ class ConsolidationEngine:
                         period_start=month_start,
                         period_end=month_end,
                         retention="permanent",
+                        salience_score=self._max_salience(entries),
                     )
                     if node_id:
                         result["monthly_written"] += 1
@@ -334,7 +337,8 @@ class ConsolidationEngine:
           AND d.period_start >= $cutoff
           AND coalesce(d.is_active, true) = true
         RETURN d.node_id AS node_id, d.content AS content,
-               d.period_start AS period_start, d.period_end AS period_end
+               d.period_start AS period_start, d.period_end AS period_end,
+               d.salience_score AS salience_score
         ORDER BY d.period_start ASC
         """
         with driver.session() as session:
@@ -344,6 +348,7 @@ class ConsolidationEngine:
                     "content": record.get("content") or "",
                     "period_start": record.get("period_start"),
                     "period_end": record.get("period_end"),
+                    "salience_score": record.get("salience_score"),
                 }
                 for record in session.run(
                     cypher, cutoff=cutoff, **owner.neo4j_props()
@@ -388,7 +393,8 @@ class ConsolidationEngine:
           AND d.period_start <= $cutoff
           AND coalesce(d.is_active, true) = true
         RETURN d.node_id AS node_id, d.content AS content,
-               d.period_start AS period_start, d.period_end AS period_end
+               d.period_start AS period_start, d.period_end AS period_end,
+               d.salience_score AS salience_score
         ORDER BY d.period_start ASC
         LIMIT $limit
         """
@@ -399,6 +405,7 @@ class ConsolidationEngine:
                     "content": record.get("content") or "",
                     "period_start": record.get("period_start"),
                     "period_end": record.get("period_end"),
+                    "salience_score": record.get("salience_score"),
                 }
                 for record in session.run(
                     cypher,
@@ -423,7 +430,8 @@ class ConsolidationEngine:
           AND coalesce(d.digest_kind, 'raw') = 'raw'
           AND coalesce(d.is_active, true) = true
         RETURN d.node_id AS node_id, d.content AS content,
-               d.created_at AS created_at, d.day AS day
+               d.created_at AS created_at, d.day AS day,
+               d.salience_score AS salience_score
         ORDER BY d.created_at ASC
         LIMIT $limit
         """
@@ -434,19 +442,36 @@ class ConsolidationEngine:
                     "content": record.get("content") or "",
                     "created_at": record.get("created_at"),
                     "day": record.get("day"),
+                    "salience_score": record.get("salience_score"),
                 }
                 for record in session.run(
                     cypher, cutoff=cutoff, limit=limit, **owner.neo4j_props()
                 )
             ]
 
+    @staticmethod
+    def _max_salience(entries: list[dict]) -> float:
+        values = []
+        for entry in entries or []:
+            try:
+                values.append(float(entry.get("salience_score") or 0.0))
+            except (TypeError, ValueError):
+                continue
+        return max(values, default=0.0)
+
     def _distill_diary(self, entries: list[dict]) -> Optional[str]:
-        """用 LLM 把日记流水提炼为 0–5 条要点（JSON 输出）。"""
+        """用 LLM 把日记流水提炼为 0–5 条要点（JSON 输出）。
+
+        输入行带显著性：模型优先保留高显著事件（丢手机/中彩票），
+        而不是和普通流水等权。
+        """
         lines = []
         for entry in entries:
             content = str(entry.get("content") or "").strip()
             if content:
-                lines.append(f"- {content[:300]}")
+                score = entry.get("salience_score")
+                prefix = f"[显著性={float(score):.2f}] " if score is not None else ""
+                lines.append(f"- {prefix}{content[:300]}")
         if not lines:
             return None
 
@@ -499,6 +524,7 @@ class ConsolidationEngine:
         period_start: Optional[str] = None,
         period_end: Optional[str] = None,
         retention: str = "normal",
+        salience_score: Optional[float] = None,
     ) -> str | None:
         """把日记要点写成一条 **Diary**（不抽实体、不写向量、不进 Episode 召回）。
 
@@ -540,6 +566,7 @@ class ConsolidationEngine:
                 source_ids=source_ids,
                 retention=retention,
                 day=period_start,
+                salience_score=salience_score,
             )
             return str(result.get("diary_node_id") or "") or None
         except Exception:
@@ -1013,7 +1040,8 @@ class ConsolidationEngine:
                n.created_at AS created_at,
                n.storage_tier AS current_tier,
                n.salience_score AS salience_score,
-               coalesce(n.retention, 'normal') AS retention
+               coalesce(n.retention, 'normal') AS retention,
+               coalesce(n.importance, 'normal') AS importance
         LIMIT {limit}
         UNION ALL
         MATCH (n:Diary)
@@ -1025,7 +1053,8 @@ class ConsolidationEngine:
                n.created_at AS created_at,
                n.storage_tier AS current_tier,
                n.salience_score AS salience_score,
-               coalesce(n.retention, 'normal') AS retention
+               coalesce(n.retention, 'normal') AS retention,
+               coalesce(n.importance, 'normal') AS importance
         LIMIT {limit}
         """
         now = datetime.now(UTC)
@@ -1050,6 +1079,8 @@ class ConsolidationEngine:
                 _coerce_datetime(row.get("created_at")),
                 now=now,
                 salience_score=row.get("salience_score"),
+                retention=row.get("retention"),
+                importance=row.get("importance"),
             ).value
             current = str(row.get("current_tier") or "hot")
             edge_tier = edge_tiers.get(node_id)

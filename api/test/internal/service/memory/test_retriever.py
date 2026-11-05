@@ -31,7 +31,8 @@ class TestMemoryRetriever:
 
         decay = retriever._time_decay(old)
 
-        assert 0.45 < decay < 0.55  # 半衰期 168h → 约 0.5
+        # 与层级扫描同一曲线：λ=0.05，7 天 → exp(-0.35)≈0.70
+        assert 0.65 < decay < 0.75
 
     def test_external_info_queries_restrict_memory_to_profile(self):
         # 外部资讯仍可用画像偏好，但不用 episode/diary；回忆过去则放开全视图。

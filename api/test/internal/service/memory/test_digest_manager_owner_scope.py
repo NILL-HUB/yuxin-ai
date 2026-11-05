@@ -81,7 +81,9 @@ USER_CASES = [
         RETURN e.explicit_category AS category,
                e.explicit_polarity AS polarity,
                e.content AS content,
-               e.summary AS summary
+               e.summary AS summary,
+               e.created_at AS created_at,
+               e.salience_score AS salience_score
         ORDER BY e.created_at DESC
         LIMIT $limit
         """,

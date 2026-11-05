@@ -121,6 +121,25 @@ class WriteConfig(BaseModel):
     nudge_model: str = "gpt-4o-mini"
 
 
+class EncodingConfig(BaseModel):
+    """记忆编码闸门配置（2026-11-05）。
+
+    非显式轮次先规则预筛，仅候选调用显著性评分；会话限流防止刷屏开销。
+    """
+
+    # 非显式事件显著性评分总开关
+    event_salience_enabled: bool = True
+    # 同一会话最多评分次数（Redis 计数，TTL 1 天）
+    event_salience_max_per_session: int = 5
+    # 里程碑：至少一个因子达到阈值 + 综合分最低线。
+    # 不能用 0.8 综合分：非显式 explicitness=0，权重上限只有 0.8，
+    # 高情绪事件（丢手机 emotion=0.75）综合分可能只有 0.42。
+    milestone_salience_threshold: float = 0.3
+    milestone_factor_threshold: float = 0.7
+    # 显式 identity/aversion 进入里程碑的分数下限
+    explicit_milestone_threshold: float = 0.7
+
+
 class DecayConfig(BaseModel):
     """记忆衰减与遗忘配置。"""
 
@@ -150,7 +169,6 @@ class RetrievalConfig(BaseModel):
     w_bm25: float = 0.3
     w_graph: float = 0.3
     # 时间衰减半衰期（小时），默认一周
-    time_decay_half_life_hours: float = 168.0
     # 早停参数：命中 top_k 后若分数差距不足 gap 则提前停止
     early_stop_top_k: int = 10
     early_stop_score_gap: float = 0.15
@@ -326,6 +344,7 @@ class Settings(BaseSettings):
     memory_engine_enabled: bool = True
 
     salience: SalienceConfig = Field(default_factory=SalienceConfig)
+    encoding: EncodingConfig = Field(default_factory=EncodingConfig)
     explicit_detection: ExplicitDetectionConfig = Field(default_factory=ExplicitDetectionConfig)
     pgvector: PgvectorConfig = Field(default_factory=PgvectorConfig)
     neo4j: Neo4jConfig = Field(default_factory=Neo4jConfig)

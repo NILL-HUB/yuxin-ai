@@ -173,6 +173,8 @@ def test_diary_timeline_query_and_assemble():
 
         def run(self, cypher, **params):
             self.calls.append((cypher, params))
+            if "MATCH (n:Episode)" in cypher:
+                return _Result([])
             return _Result(
                 [
                     {"node_id": "d1", "day": "2026-11-04", "digest_kind": "raw",

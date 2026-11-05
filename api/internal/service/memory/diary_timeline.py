@@ -21,9 +21,14 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-DIARY_KINDS: tuple[str, ...] = ("raw", "daily", "weekly", "monthly")
-_KIND_ORDER = {"raw": 0, "daily": 1, "weekly": 2, "monthly": 3}
-_KIND_LABEL = {"daily": "日摘要", "weekly": "周摘要", "monthly": "月摘要"}
+DIARY_KINDS: tuple[str, ...] = ("raw", "daily", "weekly", "monthly", "milestone")
+_KIND_ORDER = {"raw": 0, "daily": 1, "weekly": 2, "monthly": 3, "milestone": 4}
+_KIND_LABEL = {
+    "daily": "日摘要",
+    "weekly": "周摘要",
+    "monthly": "月摘要",
+    "milestone": "里程碑",
+}
 
 
 class DiaryTimeline:
@@ -111,6 +116,8 @@ class DiaryTimeline:
             }
             for row in rows
         ]
+        # 里程碑是 Episode（可被常规召回），但也必须出现在「那段时间发生了什么」里。
+        entries.extend(self._query_milestones(driver, owner, start, end, allowed, limit))
         entries = [entry for entry in entries if entry["content"]]
         # 同一天：raw 优先于摘要（摘要只是压缩版本，细节以 raw 为准）
         entries.sort(
@@ -121,6 +128,53 @@ class DiaryTimeline:
             reverse=True,
         )
         return entries
+
+    def _query_milestones(
+        self, driver, owner, start: str, end: str, kinds: list[str], limit: int
+    ) -> list[dict]:
+        """查询时间窗内的里程碑 Episode（importance=milestone）。"""
+        if "milestone" not in kinds:
+            return []
+        cypher = f"""
+        MATCH (n:Episode)
+        WHERE {owner.neo4j_filter_condition("n")}
+          AND coalesce(n.is_active, true) <> false
+          AND coalesce(n.importance, 'normal') = 'milestone'
+          AND substring(toString(n.created_at), 0, 10) >= $start_day
+          AND substring(toString(n.created_at), 0, 10) <= $end_day
+        RETURN n.node_id AS node_id,
+               substring(toString(n.created_at), 0, 10) AS day,
+               'milestone' AS digest_kind,
+               substring(toString(n.created_at), 0, 10) AS period_start,
+               substring(toString(n.created_at), 0, 10) AS period_end,
+               n.content AS content
+        ORDER BY n.created_at DESC
+        LIMIT $limit
+        """
+        try:
+            with driver.session() as session:
+                rows = session.run(
+                    cypher,
+                    start_day=start,
+                    end_day=end,
+                    limit=max(int(limit), 1),
+                    **owner.neo4j_props(),
+                ).data()
+        except Exception:
+            logger.warning("DiaryTimeline._query_milestones: 查询失败", exc_info=True)
+            return []
+        return [
+            {
+                "node_id": str(row.get("node_id") or ""),
+                "day": str(row.get("day") or ""),
+                "digest_kind": "milestone",
+                "period_start": str(row.get("period_start") or ""),
+                "period_end": str(row.get("period_end") or ""),
+                "content": str(row.get("content") or "").strip(),
+            }
+            for row in rows
+            if str(row.get("content") or "").strip()
+        ]
 
     @staticmethod
     def assemble(entries: list[dict], *, max_chars: int = 900, max_items: int = 5) -> str:
@@ -139,26 +193,47 @@ class DiaryTimeline:
         lines: list[str] = []
         for day in sorted(grouped, reverse=True):
             candidates = grouped[day]
+            milestones = [
+                e for e in candidates if (e.get("digest_kind") or "raw") == "milestone"
+            ]
+            others = [
+                e for e in candidates if (e.get("digest_kind") or "raw") != "milestone"
+            ]
             if day == today:
                 order = {"raw": 0, "daily": 1, "weekly": 2, "monthly": 3}
             else:
                 order = {"daily": 0, "weekly": 1, "monthly": 2, "raw": 3}
-            entry = min(
-                candidates,
-                key=lambda e: order.get(e.get("digest_kind") or "raw", 9),
+            primary = (
+                min(others, key=lambda e: order.get(e.get("digest_kind") or "raw", 9))
+                if others
+                else None
             )
-            content = str(entry.get("content") or "").strip()
-            if not content:
-                continue
-            kind = entry.get("digest_kind") or "raw"
-            if kind == "raw":
-                label = day
-            else:
-                start = entry.get("period_start") or day
-                end = entry.get("period_end") or day
-                span = start if start == end else f"{start}~{end}"
-                label = f"{span} {_KIND_LABEL.get(kind, '摘要')}"
-            lines.append(f"{label}：{content}")
+
+            def _line(entry: dict) -> str:
+                kind = entry.get("digest_kind") or "raw"
+                content = str(entry.get("content") or "").strip()
+                if not content:
+                    return ""
+                if kind == "raw":
+                    label = day
+                elif kind == "milestone":
+                    label = f"{day} 里程碑"
+                else:
+                    start_day = entry.get("period_start") or day
+                    end_day = entry.get("period_end") or day
+                    span = start_day if start_day == end_day else f"{start_day}~{end_day}"
+                    label = f"{span} {_KIND_LABEL.get(kind, '摘要')}"
+                return f"{label}：{content}"
+
+            # 里程碑单独保留（不挤掉当天的活动摘要/流水）
+            for entry in milestones:
+                line = _line(entry)
+                if line:
+                    lines.append(line)
+            if primary is not None:
+                line = _line(primary)
+                if line:
+                    lines.append(line)
             if len(lines) >= max_items:
                 break
         return "\n".join(lines)[:max_chars]

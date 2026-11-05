@@ -1,0 +1,222 @@
+"""记忆编码策略（EncodingPolicy）——「什么值得记」的单一权威。
+
+背景（2026-11-05 审计）：
+- `SalienceScorer.route()` 本身支持「非显式高显著 → FULL」，但
+  `MemoryWriteService` 在评分之前把所有非显式轮次短路进日记；
+- 结果是「丢手机 / 中彩票」这类高情绪事件只要没被显式检测命中，就只活 30 天。
+
+本模块把「是否进长期记忆 / 是否里程碑 / 存多少天」收敛成一个决策对象：
+
+    EncodingDecision(write_path, salience_score, importance, retention, ...)
+
+所有写入入口（用户对话 / admin / 未来事件源）只消费它，禁止在调用点再写
+`if is_explicit` 或第二套阈值。
+
+成本控制：
+- 非显式轮次先跑**零成本规则预筛**；无信号直接进日记，不调用 LLM；
+- 有信号才调用 `SalienceScorer`（4 个 LLM 因子并发），并按会话限流
+  （`encoding.event_salience_max_per_session`），防止刷屏式开销。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Optional
+
+from internal.config.memory_settings import settings
+from internal.model.memory_models import (
+    ExplicitCategory,
+    MemoryEvent,
+    WritePath,
+)
+from internal.service.memory.salience_scorer import SalienceScorer
+
+logger = logging.getLogger(__name__)
+
+
+# 零成本预筛：命中任一信号才值得花 LLM 评分。
+# 注意只匹配**用户侧文本**（metadata.query），不匹配助手回答，避免把助手的
+# 解释性长文误判为用户经历。
+_SIGNAL_MARKERS: tuple[str, ...] = (
+    # 损失 / 获得
+    "丢了", "丢了手机", "丢手机", "被偷", "被盗", "被骗", "亏了", "亏损", "赔了",
+    "中奖", "中彩票", "赚了", "涨了", "拿到", "拿下", "签了", "录取", "通过",
+    # 身份 / 关系 / 健康 / 安全
+    "离职", "被裁", "辞职", "入职", "升职", "加薪", "结婚", "离婚", "分手",
+    "怀孕", "生了", "生病", "住院", "手术", "事故", "车祸", "报警", "去世",
+    "我爸", "我妈", "我老婆", "我老公", "我儿子", "我女儿", "我朋友",
+    # 强情绪 / 意外 / 第一次
+    "崩溃", "害怕", "生气", "开心", "难过", "焦虑", "惊喜", "震惊", "后悔",
+    "第一次", "终于", "竟然", "没想到", "太惨", "太好了",
+    # 目标结果
+    "完成了", "搞定了", "失败了", "放弃了", "决定了", "承诺",
+)
+
+_EXPLICIT_MILESTONE_CATEGORIES = {
+    ExplicitCategory.IDENTITY.value,
+    ExplicitCategory.AVERSION.value,
+}
+
+
+@dataclass(frozen=True)
+class EncodingDecision:
+    """一次写入的完整编码决策（不可变）。"""
+
+    write_path: WritePath
+    salience_score: Optional[float]
+    salience_reasons: str
+    importance: str  # normal | milestone
+    retention: str  # normal | permanent
+    explicit: bool
+    reason: str
+
+    @property
+    def is_milestone(self) -> bool:
+        return self.importance == "milestone"
+
+
+class EncodingPolicy:
+    """编码闸门：显式/非显式统一决策。
+
+    `SalienceScorer` 由调用方注入（复用其 Redis 客户端做会话限流）。
+    """
+
+    def __init__(self, salience_scorer: SalienceScorer) -> None:
+        self._scorer = salience_scorer
+
+    def assess(
+        self,
+        event: MemoryEvent,
+        detection,
+        *,
+        allow_long_term: bool = True,
+    ) -> EncodingDecision:
+        """评估一次事件，返回唯一决策。"""
+        if not allow_long_term:
+            return EncodingDecision(
+                write_path=WritePath.DIARY,
+                salience_score=0.0,
+                salience_reasons="background_event",
+                importance="normal",
+                retention="normal",
+                explicit=bool(getattr(detection, "is_explicit", False)),
+                reason="background_event_only_diary",
+            )
+
+        if getattr(detection, "is_explicit", False):
+            return self._assess_explicit(event, detection)
+        return self._assess_implicit(event, detection)
+
+    # ------------------------------------------------------------------
+    # 显式陈述：沿用既有阈值语义
+    # ------------------------------------------------------------------
+
+    def _assess_explicit(self, event: MemoryEvent, detection) -> EncodingDecision:
+        cfg = settings.explicit_detection
+        if detection.confidence >= cfg.fast_path_threshold:
+            score = 1.0
+            reasons = "explicit_fast_path"
+            write_path = WritePath.FULL
+        else:
+            result = self._scorer.score(event, explicitness=0.8, explicit=True)
+            score = float(result.total_score)
+            reasons = result.reasoning
+            write_path = result.write_path
+
+        category = getattr(getattr(detection, "category", None), "value", None)
+        milestone = bool(
+            category in _EXPLICIT_MILESTONE_CATEGORIES
+            and score >= settings.encoding.explicit_milestone_threshold
+        )
+        return EncodingDecision(
+            write_path=write_path,
+            salience_score=score,
+            salience_reasons=reasons,
+            importance="milestone" if milestone else "normal",
+            retention="permanent" if milestone else "normal",
+            explicit=True,
+            reason="explicit",
+        )
+
+    # ------------------------------------------------------------------
+    # 非显式：规则预筛 → 仅候选调 LLM
+    # ------------------------------------------------------------------
+
+    def _assess_implicit(self, event: MemoryEvent, detection) -> EncodingDecision:
+        cfg = settings.encoding
+        text = self._user_text(event)
+        if not cfg.event_salience_enabled:
+            return self._implicit_decision(detection, "event_salience_disabled")
+        if not self._has_signal(text):
+            return self._implicit_decision(detection, "no_signal")
+        if not self._consume_session_quota(event):
+            return self._implicit_decision(detection, "session_quota_exceeded")
+
+        result = self._scorer.score(event, explicitness=0.0, explicit=False)
+        score = float(result.total_score)
+        factors = result.factors
+        strong_factor = (
+            float(factors.emotion_intensity) >= cfg.milestone_factor_threshold
+            or float(factors.outcome_impact) >= cfg.milestone_factor_threshold
+        )
+        milestone = bool(score >= cfg.milestone_salience_threshold and strong_factor)
+        # 非显式：高显著因子（丢手机/中彩票）或综合分过 FULL 线 → 长期记忆；
+        # 其余落日记（原始流水保留，摘要阶段按 salience 加权）。
+        write_path = (
+            WritePath.FULL
+            if milestone or result.write_path == WritePath.FULL
+            else WritePath.DIARY
+        )
+        return EncodingDecision(
+            write_path=write_path,
+            salience_score=score,
+            salience_reasons=result.reasoning,
+            importance="milestone" if milestone else "normal",
+            retention="permanent" if milestone else "normal",
+            explicit=False,
+            reason="implicit_signal",
+        )
+
+    @staticmethod
+    def _implicit_decision(detection, reason: str) -> EncodingDecision:
+        return EncodingDecision(
+            write_path=WritePath.DIARY,
+            salience_score=0.0,
+            salience_reasons=reason,
+            importance="normal",
+            retention="normal",
+            explicit=False,
+            reason=reason,
+        )
+
+    @staticmethod
+    def _user_text(event: MemoryEvent) -> str:
+        query = str((event.metadata or {}).get("query") or "").strip()
+        return query or str(event.content or "")
+
+    @staticmethod
+    def _has_signal(text: str) -> bool:
+        lowered = str(text or "").lower()
+        return any(marker in lowered for marker in _SIGNAL_MARKERS)
+
+    def _consume_session_quota(self, event: MemoryEvent) -> bool:
+        """会话级 LLM 评分限流（Redis 不可用时 fail-open）。"""
+        max_per_session = int(
+            getattr(settings.encoding, "event_salience_max_per_session", 5) or 5
+        )
+        if max_per_session <= 0:
+            return True
+        redis_client = getattr(self._scorer, "redis_client", None)
+        if redis_client is None:
+            return True
+        session = str(event.session_id or "global")
+        key = f"memory:encoding_salience:{event.user_id}:{session}"
+        try:
+            count = int(redis_client.incr(key))
+            if count == 1:
+                redis_client.expire(key, 86400)
+            return count <= max_per_session
+        except Exception:
+            logger.debug("EncodingPolicy 会话限流失败（fail-open）", exc_info=True)
+            return True

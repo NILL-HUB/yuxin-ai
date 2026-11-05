@@ -101,6 +101,14 @@
 > - **时间线读取**：`DiaryTimeline` 按 `day` 时间窗查询（不依赖 BM25/向量），
 >   temporal/reflection 意图在 `retrieve_for_chat` 中优先注入「最近活动」；
 >   「昨天/今天/前天」用精确单日，历史日期优先摘要、今天优先 raw。
+> - **显著性加权（2026-11-05）**：daily/weekly/monthly 提炼的输入行带
+>   `[显著性=0.xx]`，prompt 要求优先保留高显著条目；摘要节点保存 `salience_score`
+>   （取源条目最大值），供画像/排序使用。
+> - **里程碑**：`importance='milestone'`、`retention='permanent'` 的 Episode 不参与
+>   层级降级/清理；`DiaryTimeline` 单独查询并在时间线中优先展示。
+> - **历史画像**：`ProfileAsOfService.summarize(as_of)` 按时间点重建当时的显式陈述
+>   画像（`t_valid_at <= as_of < t_invalidated_at`），对话入口识别「三年前的我/
+>   当年的我」；当前 Digest 画像按「近期 + 显著性」加权。
 >
 > **v5.1 设计更新（2026-07-09）**
 >
@@ -2702,7 +2710,7 @@ async def prometheus_metrics() -> Response:
 | `w_cosine` | float | 0.4 | MemoryRetriever | 向量相似度权重 |
 | `w_bm25` | float | 0.3 | MemoryRetriever | BM25 权重 |
 | `w_graph` | float | 0.3 | MemoryRetriever | 图扩展权重 |
-| `time_decay_half_life_hours` | float | 168.0 | MemoryRetriever | 时间衰减半衰期（7天） |
+| ~~`time_decay_half_life_hours`~~ | ~~float~~ | 已删除 | MemoryRetriever | 2026-11-05 起统一走 `RetentionPolicy` |
 | `early_stop_top_k` | int | 10 | MemoryRetriever | Early Stop 最大数 |
 | `early_stop_score_gap` | float | 0.15 | MemoryRetriever | Early Stop 分差阈值 |
 | `pgvector_table` | str | "user_memory" | MemoryRetriever | pgvector 向量表名 |
