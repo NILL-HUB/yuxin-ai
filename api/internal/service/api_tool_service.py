@@ -23,7 +23,7 @@ from sqlalchemy import desc
 from .base_service import BaseService
 from internal.core.tools.api_tools.providers import ApiProviderManager
 from .icon_generator_service import IconGeneratorService
-from .tool_credential_encryptor import encrypt_headers, mask_headers
+from .tool_credential_encryptor import encrypt_headers, encrypt_value, mask_headers
 
 _HTTP_TIMEOUT_SECONDS = 30
 
@@ -77,11 +77,16 @@ class ApiToolService(BaseService):
             ).delete()
 
         # 6.修改工具提供者信息（headers 落库前加密）
+        # 编辑弹窗回填的是脱敏值（如 sk-a****wxyz），不能当新凭证加密覆盖：
+        # 掩码值 / 空值沿用库里原密文，只有真实新值才重新加密。
+        merged_headers = self._merge_headers_for_update(
+            getattr(api_tool_provider, "headers", None), req.headers.data
+        )
         self.update(
             api_tool_provider,
             name=req.name.data,
             icon=req.icon.data,
-            headers=encrypt_headers(req.headers.data),
+            headers=merged_headers,
             description=openapi_schema.description,
             openapi_schema=req.openapi_schema.data,
         )
@@ -506,6 +511,42 @@ class ApiToolService(BaseService):
             api_tool_provider.headers = mask_headers(api_tool_provider.headers)
         return api_tool_provider
 
+    @staticmethod
+    def _merge_headers_for_update(
+        stored_headers: list[dict] | None,
+        incoming_headers: list[dict] | None,
+    ) -> list[dict]:
+        """合并编辑提交的 headers：掩码/空值沿用原密文，避免把脱敏值当新凭证。
+
+        admin 详情的 headers 是脱敏后的展示值（保留首尾 4 字符、中间 ****）；
+        若原样加密保存，会把真实密钥替换成「掩码字符串的密文」，编辑一次即失效。
+        真实新值才重新加密，原密文（gAAAAA 前缀）原样保留。
+        """
+        stored = {
+            str(item.get("key") or ""): str(item.get("value") or "")
+            for item in (stored_headers or [])
+            if isinstance(item, dict)
+        }
+        result: list[dict] = []
+        for item in incoming_headers or []:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or "").strip()
+            if not key:
+                continue
+            value = str(item.get("value") or "")
+            if not value or "****" in value:
+                # 未填写或仍是掩码：沿用原密文；原本不存在则丢弃（不能把掩码当凭证）
+                original = stored.get(key)
+                if original:
+                    result.append({"key": key, "value": original})
+                continue
+            if value.startswith("gAAAAA"):
+                result.append({"key": key, "value": value})
+                continue
+            result.append({"key": key, "value": encrypt_value(value)})
+        return result
+
     def update_api_tool_provider_for_admin(
             self,
             provider_id: UUID,
@@ -536,11 +577,16 @@ class ApiToolService(BaseService):
             ).delete()
 
         # 6.修改工具提供者信息（headers 落库前加密）
+        # 编辑弹窗回填的是脱敏值（如 sk-a****wxyz），不能当新凭证加密覆盖：
+        # 掩码值 / 空值沿用库里原密文，只有真实新值才重新加密。
+        merged_headers = self._merge_headers_for_update(
+            getattr(api_tool_provider, "headers", None), req.headers.data
+        )
         self.update(
             api_tool_provider,
             name=req.name.data,
             icon=req.icon.data,
-            headers=encrypt_headers(req.headers.data),
+            headers=merged_headers,
             description=openapi_schema.description,
             openapi_schema=req.openapi_schema.data,
         )

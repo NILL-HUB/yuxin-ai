@@ -802,3 +802,32 @@ class TestApiToolService:
 
         with pytest.raises(ValidateErrorException):
             service.import_from_url("", "天气API", "", [], SimpleNamespace(id=uuid4()), overwrite=False)
+
+
+def test_merge_headers_for_update_should_keep_original_for_masked_or_empty(monkeypatch):
+    """编辑弹窗回填的掩码值不能被当新凭证加密覆盖。"""
+    import internal.service.api_tool_service as api_tool_service_module
+
+    monkeypatch.setattr(
+        api_tool_service_module, "encrypt_value", lambda value: f"enc({value})"
+    )
+    stored = [
+        {"key": "Authorization", "value": "gAAAAA-original-cipher"},
+        {"key": "Content-Type", "value": "gAAAAA-content-type"},
+    ]
+    incoming = [
+        {"key": "Authorization", "value": "sk-a****wxyz"},  # 掩码 → 保留原密文
+        {"key": "Content-Type", "value": ""},  # 空值 → 保留原密文
+        {"key": "X-New", "value": "real-new-secret"},  # 新值 → 加密
+        {"key": "X-Masked-New", "value": "abc****xyz"},  # 新键但掩码 → 丢弃
+    ]
+
+    merged = api_tool_service_module.ApiToolService._merge_headers_for_update(
+        stored, incoming
+    )
+
+    by_key = {item["key"]: item["value"] for item in merged}
+    assert by_key["Authorization"] == "gAAAAA-original-cipher"
+    assert by_key["Content-Type"] == "gAAAAA-content-type"
+    assert by_key["X-New"] == "enc(real-new-secret)"
+    assert "X-Masked-New" not in by_key
