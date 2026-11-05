@@ -51,6 +51,8 @@ export default  {
       addHeader: '增加参数',
       headerKeyPlaceholder: '请输入请求头键名',
       headerValuePlaceholder: '请输入请求头键值内容',
+      credentialPoolHint:
+        '凭证统一存入模型池 KEY 池（额度/熔断/计费在此生效）；已配置的值显示为掩码，留空表示不修改。',
       delete: '删除',
       cancel: '取消',
       save: '保存',

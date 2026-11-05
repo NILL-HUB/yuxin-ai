@@ -178,16 +178,24 @@ const keyPaginator = ref<PoolPaginator>({ total_record: 0, total_page: 0, curren
 
 // 模型列表档位筛选：空字符串表示"全部档位"
 const filterTier = ref('')
+// 资源类型筛选：chat / web_search / api_tool ...；空字符串表示全部
+const filterModelType = ref('')
 
 const getTierLabel = (tierCode: string) => {
   const tier = tiers.value.find((t) => t.tier_code === tierCode)
   return tier ? `${tier.tier_code} - ${tier.tier_name}` : tierCode
 }
 
-// 按档位筛选后的模型列表
+// 按资源类型 + 档位筛选后的列表
 const filteredModels = computed(() => {
-  if (!filterTier.value) return models.value
-  return models.value.filter((m) => m.tier === filterTier.value)
+  let list = models.value
+  if (filterModelType.value) {
+    list = list.filter((m) => (m.model_type || 'chat') === filterModelType.value)
+  }
+  if (filterTier.value) {
+    list = list.filter((m) => m.tier === filterTier.value)
+  }
+  return list
 })
 
 const stats = computed(() => ({
@@ -1198,18 +1206,31 @@ onMounted(() => {
     <a-tabs v-model:active-key="activeTab" type="rounded">
       <a-tab-pane key="models" :title="t('admin.models.tabs.modelConfig')">
         <div class="mb-3 flex items-center justify-between gap-3">
-          <a-select
-            v-model="filterTier"
-            allow-clear
-            allow-search
-            :placeholder="t('admin.models.filterTierPlaceholder')"
-            style="width: 240px"
-          >
-            <a-option value="">{{ t('admin.models.filterTierAll') }}</a-option>
-            <a-option v-for="tier in tiers" :key="tier.tier_code" :value="tier.tier_code">
-              {{ tier.tier_code }} - {{ tier.tier_name }}
-            </a-option>
-          </a-select>
+          <div class="flex items-center gap-2">
+            <a-select
+              v-model="filterModelType"
+              allow-clear
+              :placeholder="t('admin.models.modelType')"
+              style="width: 180px"
+            >
+              <a-option value="">{{ t('admin.models.filterTierAll') }}</a-option>
+              <a-option v-for="type in ALL_MODEL_TYPES" :key="type" :value="type">
+                {{ t(`admin.models.modelTypeOptions.${type}`) }}
+              </a-option>
+            </a-select>
+            <a-select
+              v-model="filterTier"
+              allow-clear
+              allow-search
+              :placeholder="t('admin.models.filterTierPlaceholder')"
+              style="width: 240px"
+            >
+              <a-option value="">{{ t('admin.models.filterTierAll') }}</a-option>
+              <a-option v-for="tier in tiers" :key="tier.tier_code" :value="tier.tier_code">
+                {{ tier.tier_code }} - {{ tier.tier_name }}
+              </a-option>
+            </a-select>
+          </div>
           <a-button type="primary" @click="openCreateModel">{{ t('admin.models.actions.createModel') }}</a-button>
         </div>
         <a-spin :loading="loading" class="block">

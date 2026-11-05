@@ -1024,6 +1024,9 @@ onMounted(() => {
               </div>
 
               <div class="rounded-lg border border-gray-200 w-full overflow-x-auto">
+                <p class="px-3 pt-2 text-xs text-gray-500">
+                  {{ t('space.tools.credentialPoolHint') }}
+                </p>
                 <table class="w-full leading-[18px] text-xs text-gray-700 font-normal">
                   <thead class="text-gray-500">
                     <tr class="border-b border-gray-200">
