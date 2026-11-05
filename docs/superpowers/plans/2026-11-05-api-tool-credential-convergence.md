@@ -39,6 +39,38 @@
 
 ## 4. 方案
 
+### 4.0 方向升级（2026-11-05 追加）：模型池扩展为「可调度资源池」
+
+管理员进一步提出：与其维护两套体系，不如**扩展模型池 + KEY 池，让它承载后续所有可调度资源的管理**。评估结论：**可行，且已有先例**——`model_type='web_search'` 的搜索供应商就是同构实现：
+
+| 层 | 搜索供应商（现成） | API 工具（目标） |
+|---|---|---|
+| 资源定义 | `model_pool_config(model_type='web_search')` | `model_pool_config(model_type='api_tool')` |
+| 密钥 | `model_key_config` | 同一 KEY 池 |
+| 执行 | `web_search.SEARCH_PROVIDER_ADAPTERS` | `api_provider_manager` + `resource_config` |
+| 计费 | `PricingEngine.plan_usage(quantity=1)` | 同一引擎 |
+| 开关 | `public_ai_feature_config(feature_key='web_search')` | `feature_key='api_tool'` |
+
+要真正承载「后续管理调度」，模型池还需补三个缺口：
+
+1. **作用域**：`model_pool_config` 目前是全局资源，没有 `account_id`/`scope`；API 工具有账号级私有工具。需要加 `scope`（`platform`/`account`）+ `account_id`，调度时按作用域过滤。
+2. **多字段凭证**：`model_key_config` 是「一行一个 secret」；API 工具可能需要 `app_id + secret_key`、`base_url + token`。需要加 `credential_schema`（字段名/顺序/是否敏感）与 `credentials_encrypted`（JSONB，逐字段加密），旧 `key_value_encrypted` 保留为单字段快捷路径。
+3. **资源定义**：`model_provider_config` 只有 `default_base_url`/`extra_headers`；API 工具需要 OpenAPI schema、每个操作的 URL/method、非敏感 header。需要加 `resource_config`（JSONB），或保留 `api_tool_provider` 作为 `resource_config` 的存储、模型池只做 `resource_id` 关联。
+
+补齐后，`RuntimeModelPoolService` 泛化为 `RuntimeResourcePoolService`：`select_key` / `record_key_failure` / `record_key_success` 对所有资源类型一致（额度/熔断/过期/轮换），计费统一 `PricingEngine` + `billing_usage_event`；新增资源类型只需加 `resource_kind` 枚举 + 执行适配器，不再新建凭证表。
+
+**分期（替代原 P1/P2）**：
+
+- **R1**：`model_pool_config` 加 `scope`/`account_id`/`resource_config`；`model_key_config` 加 `credential_schema`/`credentials_encrypted`；`MODEL_TYPES` 增 `api_tool`；迁移与兼容旧单 secret。
+- **R2**：`RuntimeResourcePoolService` 统一调度 + 计费内核（`charge_api_tool`）。
+- **R3**：`api_tool_provider` 迁移为资源池行（工具定义进 `resource_config`，凭证进 KEY 池），旧 headers 退役；三个工具构造点改走资源池 resolver。
+- **R4**：前端模型池按 `resource_kind` 分 Tab（模型 / 搜索 / API 工具 / 内置工具…），工具页只保留「选择资源」入口。
+- **R5（可选）**：内置工具、MCP、CLI 按同一模型接入；`builtin_tool_provider.credentials` / `mcp_provider.headers` / `cli_provider.env` 逐步收敛。
+
+**风险**：`model_key_config` 的「单 secret」假设遍布 LLM/搜索/embedding/rerank 路径，多字段扩展必须保持旧字段兼容；模型池全局 vs 账号作用域要在所有查询点加过滤；模型池页面要分 Tab，避免非模型资源污染现有模型下拉。
+
+---
+
 ### P0 先修掩码缺陷（独立于合并）
 
 - 详情接口返回 `headers` 时标记「已配置」而不是可回填的值；前端编辑时**不把掩码值放进表单提交**；
