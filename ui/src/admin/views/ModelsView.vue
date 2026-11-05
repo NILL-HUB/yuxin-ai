@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { listAdminApiTools } from '@/shared/services/admin-tools'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -107,6 +108,8 @@ const ALL_MODEL_TYPES = [
   'image_generation', 'video_generation', 'ocr', 'tts', 'asr', 'rerank',
   'visual_embedding', 'web_search', 'api_tool',
 ]
+// 模型配置页只展示模型类资源；api_tool 在独立 Tab 管理
+const MODEL_ONLY_TYPES = ALL_MODEL_TYPES.filter((type) => type !== 'api_tool')
 const COMPATIBLE_APIS = ['openai', 'claude']
 // 无上下文概念的模型类型：不展示也不校验 token 上限
 const CONTEXT_LESS_MODEL_TYPES = [
@@ -163,6 +166,9 @@ const activeTab = ref('models')
 
 const models = ref<ModelRecord[]>([])
 const keys = ref<ModelKeyRecord[]>([])
+const apiToolProviders = ref<Array<Record<string, any>>>([])
+// Key 池按资源类型筛选：''=全部 / model / search / api_tool
+const filterKeyKind = ref('')
 const tiers = ref<TierPolicy[]>([])
 
 type PoolPaginator = {
@@ -186,9 +192,9 @@ const getTierLabel = (tierCode: string) => {
   return tier ? `${tier.tier_code} - ${tier.tier_name}` : tierCode
 }
 
-// 按资源类型 + 档位筛选后的列表
+// 模型配置页只列模型类资源（api_tool 走独立 Tab），再按类型 + 档位筛选
 const filteredModels = computed(() => {
-  let list = models.value
+  let list = models.value.filter((m) => (m.model_type || 'chat') !== 'api_tool')
   if (filterModelType.value) {
     list = list.filter((m) => (m.model_type || 'chat') === filterModelType.value)
   }
@@ -198,12 +204,41 @@ const filteredModels = computed(() => {
   return list
 })
 
-const stats = computed(() => ({
-  modelTotal: models.value.length,
-  modelEnabled: models.value.filter((item) => item.status === 'active').length,
-  keyTotal: keys.value.length,
-  tierTotal: tiers.value.length,
-}))
+/** Key 归属的资源类型：api_tool 前缀 / 模型池行的 web_search / 其余为模型。 */
+const keyKindOf = (key: ModelKeyRecord) => {
+  const provider = String(key.provider || '')
+  if (provider.startsWith('api_tool:')) return 'api_tool'
+  const model = models.value.find(
+    (m) => m.id === key.model_id || (!key.model_id && m.provider === provider),
+  )
+  if ((model?.model_type || '') === 'web_search') return 'search'
+  return 'model'
+}
+
+const filteredKeys = computed(() => {
+  if (!filterKeyKind.value) return keys.value
+  return keys.value.filter((key) => keyKindOf(key) === filterKeyKind.value)
+})
+
+const loadApiToolProviders = async () => {
+  try {
+    const page = await listAdminApiTools({ current_page: 1, page_size: 100 })
+    apiToolProviders.value = (page.list || []) as Array<Record<string, any>>
+  } catch {
+    apiToolProviders.value = []
+  }
+}
+
+const stats = computed(() => {
+  const modelOnly = models.value.filter((item) => (item.model_type || 'chat') !== 'api_tool')
+  return {
+    modelTotal: modelOnly.length,
+    modelEnabled: modelOnly.filter((item) => item.status === 'active').length,
+    keyTotal: keys.value.length,
+    tierTotal: tiers.value.length,
+    apiToolTotal: apiToolProviders.value.length,
+  }
+})
 
 const modelModalVisible = ref(false)
 const modelEditMode = ref(false)
@@ -1174,6 +1209,7 @@ const removeTier = async (tier: TierPolicy) => {
 
 onMounted(() => {
   loadAll()
+  loadApiToolProviders()
 })
 </script>
 
@@ -1184,7 +1220,7 @@ onMounted(() => {
       <p class="mt-1 text-sm text-gray-500">{{ t('admin.models.description') }}</p>
     </header>
 
-    <div class="grid gap-4 md:grid-cols-4">
+    <div class="grid gap-4 md:grid-cols-5">
       <article class="rounded-lg border bg-white p-4">
         <p class="text-sm text-gray-500">{{ t('admin.models.stats.modelTotal') }}</p>
         <strong class="text-xl">{{ stats.modelTotal }}</strong>
@@ -1201,6 +1237,10 @@ onMounted(() => {
         <p class="text-sm text-gray-500">{{ t('admin.models.stats.tierTotal') }}</p>
         <strong class="text-xl">{{ stats.tierTotal }}</strong>
       </article>
+      <article class="rounded-lg border bg-white p-4">
+        <p class="text-sm text-gray-500">{{ t('admin.models.stats.apiToolTotal') }}</p>
+        <strong class="text-xl">{{ stats.apiToolTotal }}</strong>
+      </article>
     </div>
 
     <a-tabs v-model:active-key="activeTab" type="rounded">
@@ -1214,7 +1254,7 @@ onMounted(() => {
               style="width: 180px"
             >
               <a-option value="">{{ t('admin.models.filterTierAll') }}</a-option>
-              <a-option v-for="type in ALL_MODEL_TYPES" :key="type" :value="type">
+              <a-option v-for="type in MODEL_ONLY_TYPES" :key="type" :value="type">
                 {{ t(`admin.models.modelTypeOptions.${type}`) }}
               </a-option>
             </a-select>
@@ -1340,8 +1380,62 @@ onMounted(() => {
         </div>
       </a-tab-pane>
 
+      <a-tab-pane key="api_tools" :title="t('admin.models.tabs.apiTools')">
+        <div class="overflow-hidden rounded-lg border bg-white">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-gray-50 text-gray-500">
+              <tr>
+                <th class="p-3">{{ t('admin.models.apiToolColumns.name') }}</th>
+                <th class="p-3">{{ t('admin.models.apiToolColumns.description') }}</th>
+                <th class="p-3">{{ t('admin.models.apiToolColumns.headers') }}</th>
+                <th class="p-3">{{ t('admin.models.apiToolColumns.credential') }}</th>
+                <th class="p-3">{{ t('admin.models.apiToolColumns.actions') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!apiToolProviders.length">
+                <td class="p-6 text-center text-gray-400" colspan="5">
+                  {{ t('admin.models.empty.apiTools') }}
+                </td>
+              </tr>
+              <tr v-for="tool in apiToolProviders" :key="String(tool.id)" class="border-t">
+                <td class="p-3 font-medium">{{ tool.name || '-' }}</td>
+                <td class="p-3 max-w-[320px] truncate">{{ tool.description || '-' }}</td>
+                <td class="p-3 font-mono text-xs">
+                  {{
+                    Array.isArray(tool.headers) && tool.headers.length
+                      ? tool.headers.map((h: any) => h.key).join(', ')
+                      : '-'
+                  }}
+                </td>
+                <td class="p-3">
+                  <a-tag :color="Array.isArray(tool.headers) && tool.headers.length ? 'green' : 'gray'">
+                    {{
+                      Array.isArray(tool.headers) && tool.headers.length
+                        ? t('admin.models.apiToolConfigured')
+                        : t('admin.models.apiToolUnconfigured')
+                    }}
+                  </a-tag>
+                </td>
+                <td class="p-3">
+                  <a-button size="mini" @click="window.location.href = '/admin/tools'">
+                    {{ t('admin.models.apiToolManage') }}
+                  </a-button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </a-tab-pane>
+
       <a-tab-pane key="keys" :title="t('admin.models.tabs.apiKeys')">
-        <div class="mb-3 flex justify-end">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <a-select v-model="filterKeyKind" allow-clear style="width: 180px">
+            <a-option value="">{{ t('admin.models.filterKeyKindAll') }}</a-option>
+            <a-option value="model">{{ t('admin.models.keyKindModel') }}</a-option>
+            <a-option value="search">{{ t('admin.models.keyKindSearch') }}</a-option>
+            <a-option value="api_tool">{{ t('admin.models.keyKindApiTool') }}</a-option>
+          </a-select>
           <a-button type="primary" @click="openCreateKey">{{ t('admin.models.actions.createKey') }}</a-button>
         </div>
         <a-spin :loading="loading" class="block">
@@ -1359,10 +1453,10 @@ onMounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!keys.length">
+                <tr v-if="!filteredKeys.length">
                   <td class="p-6 text-center text-gray-400" colspan="7">{{ t('admin.models.empty.keys') }}</td>
                 </tr>
-                <tr v-for="key in keys" :key="key.id" class="border-t">
+                <tr v-for="key in filteredKeys" :key="key.id" class="border-t">
                   <td class="p-3">{{ key.provider }}</td>
                   <td class="p-3">{{ key.key_alias }}</td>
                   <td class="p-3 font-mono">{{ key.key_mask }}</td>
