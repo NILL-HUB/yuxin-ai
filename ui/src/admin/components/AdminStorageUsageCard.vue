@@ -463,15 +463,14 @@ const topAccountShare = computed(() => {
   opacity: 0.26;
 }
 .legend {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
   margin-top: 10px;
 }
 .legend-item {
-  display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto auto;
-  align-items: center;
+  display: inline-flex;
+  align-items: baseline;
   gap: 6px;
   font-size: 12px;
 }
@@ -682,7 +681,8 @@ const topAccountShare = computed(() => {
     grid-template-columns: minmax(0, 1fr);
   }
   .legend {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 </style>
