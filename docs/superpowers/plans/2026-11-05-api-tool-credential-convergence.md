@@ -132,6 +132,12 @@
 | P2 | 计费接线 | API 工具调用产生 `billing_usage_event`，额度扣减与搜索一致 |
 | P3 | 文档、i18n、测试、迁移守卫 | 文档登记「只合并 secret 层」的原因；回滚脚本可用 |
 
+## 5.1 孤儿清理事故记录（2026-11-05）
+
+- 清理前未导出 `model_pool_config(model_type='api_tool')` + `model_key_config` 的名单，只记录了数量（20 条），导致事后无法完整还原「被清理的孤儿对应哪些工具名」。
+- 核查结论：这些孤儿对应的 `api_tool_provider` 在清理前已是 0 条（工具本身已不存在、无法运行）；`audit_log` 在 2026-10-07~11-05 的 2242 次工具调用中没有任何 API 工具，`routing_log.tool_candidates` 也没有 `api_tool` 候选，因此**没有正在使用的 API 工具被误删**。
+- 规范：此后清理资源必须先把待删行的 `id/provider/model_name/key_alias` 导出为快照（写入 `docs/research/` 或日志），再执行删除。
+
 ## 6. 风险
 
 1. **迁移期双读**：旧 headers 与新 key 池并存，必须 dual-read 且上线后观察一个版本再删旧路径。
