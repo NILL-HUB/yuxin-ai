@@ -68,9 +68,10 @@ def test_archive_accepts_admin_key_without_crashing():
     mgr._config = settings.cold_storage
 
     entry = ColdStorageEntry(node_id=node_id, user_id=f"admin:{admin_id}", content="c")
-    url = mgr.archive(entry)
+    archive_key = mgr.archive(entry)
 
-    assert url == f"https://url/{captured['target_key']}"
+    # archive 返回稳定对象键（写回节点 archive_key；URL 仅用于外部访问）
+    assert archive_key == captured["target_key"]
     assert f"admin:{admin_id}" in captured["target_key"], (
         "对象键必须含 admin 主体路径片段（C4 保 key）"
     )

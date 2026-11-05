@@ -162,8 +162,8 @@ class ColdStorageManager:
 
     def _get_cold_store(self):
         """读取 admin 冷桶配置；未配置 cold_bucket 时返回 None（回退主存储）。"""
-        if self._cold_store_checked:
-            return self._cold_store
+        if getattr(self, "_cold_store_checked", False):
+            return getattr(self, "_cold_store", None)
         self._cold_store_checked = True
         try:
             from internal.extension.database_extension import db
