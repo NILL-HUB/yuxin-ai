@@ -173,3 +173,14 @@ class TestGraphSpreadOwnerScope:
 
         assert captured["owner_key"] == uid
         assert captured["start_nodes"] == ["n1", "n2"]
+
+
+def test_attention_boost_from_salience_score():
+    from internal.service.memory.retriever import MemoryRetriever
+
+    assert MemoryRetriever._attention_boost({"salience_score": 0.0}) == 1.0
+    assert MemoryRetriever._attention_boost({"salience_score": 1.0}) == 1.15
+    # 缺失/非法/越界都收敛到合法区间
+    assert MemoryRetriever._attention_boost({}) == 1.0
+    assert MemoryRetriever._attention_boost({"salience_score": "bad"}) == 1.0
+    assert MemoryRetriever._attention_boost({"salience_score": 2.0}) == 1.15

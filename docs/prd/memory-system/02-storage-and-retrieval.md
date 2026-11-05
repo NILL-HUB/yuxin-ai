@@ -321,6 +321,15 @@ class StorageTier(enum.IntEnum):
                                             return tier_counts
 ```
 
+> **实际实现（2026-11-05）**：`_batch_cypher_update` 同时更新边权重与**源/目标各端**
+> 的节点层级——但只对 `Episode` / `Diary` 生效；`Entity` 节点跨记忆共享，单条边衰减
+> 不得把实体整体打入冷层。召回只读 `storage_tier IN ['hot','warm']`，因此层级迁移
+> 就是「遗忘」的生效点：冷的原始数据仍保留，可恢复。
+>
+> **显著性注意力**：写入时的 `salience_score` 会落到 Episode 节点属性与
+> `user_memory.metadata`；召回融合分 = `hybrid * time_decay * (1 + 0.15 * salience)`。
+> 上限 15%，只做同等相关性下的排序微调，主题相关性过滤仍然优先。
+
 #### 5.2.1 节点删除与编辑策略（配合图可视化）
 
 HebbianDecay 仅负责权重计算与层级迁移，节点删除/编辑由图可视化界面触发，分以下三种策略：

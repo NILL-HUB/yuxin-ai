@@ -367,10 +367,21 @@ class HebbianDecay:
         SET r.weight = u.weight,
             r.storage_tier = u.tier,
             r.last_accessed_at = u.now
+        // 只对 Episode/Diary 做层级迁移：Entity 节点跨记忆共享，单条边衰减
+        // 不能把实体整体打进冷层（否则一条旧边会让所有引用该实体的记忆失联）。
         SET s.storage_tier = CASE
-            WHEN u.tier = 'hot' THEN 'hot'
-            WHEN u.tier = 'warm' THEN 'warm'
-            ELSE 'cold'
+            WHEN s:Episode OR s:Diary THEN
+                CASE WHEN u.tier = 'hot' THEN 'hot'
+                     WHEN u.tier = 'warm' THEN 'warm'
+                     ELSE 'cold' END
+            ELSE coalesce(s.storage_tier, 'hot')
+        END
+        SET t.storage_tier = CASE
+            WHEN t:Episode OR t:Diary THEN
+                CASE WHEN u.tier = 'hot' THEN 'hot'
+                     WHEN u.tier = 'warm' THEN 'warm'
+                     ELSE 'cold' END
+            ELSE coalesce(t.storage_tier, 'hot')
         END
         """
         with driver.session() as session:

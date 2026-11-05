@@ -209,6 +209,7 @@ class LedgerWriter:
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         owner_key: Optional[MemoryOwnerKey] = None,
         summary: Optional[str] = None,
+        salience_score: Optional[float] = None,
     ) -> dict:
         """完整写入路径：**要点**（summary）+ 原文留档 + 实体、关系与向量。
 
@@ -227,6 +228,7 @@ class LedgerWriter:
                 ``MemoryOwnerKey.for_admin(...)`` 以写 ``admin_user_id`` [+ ``agent_id``]
             summary: 提炼后的要点（2026-10-20）。召回与向量都用它；原文写入
                 ``raw_content`` 属性仅供审计/追溯，不参与召回。
+            salience_score: 杏仁核显著性评分（0-1），写入节点与投影供召回加权。
 
         Returns:
             ``{episode_node_id, entity_count, edge_count, vector_id}``；
@@ -234,7 +236,14 @@ class LedgerWriter:
         """
         with observe_latency(lambda s: MetricsCollector.record_write(s)):
             return self._write_full_path_impl(
-                event, entities, relations, embedding, explicit_detection, owner_key, summary
+                event,
+                entities,
+                relations,
+                embedding,
+                explicit_detection,
+                owner_key,
+                summary,
+                salience_score,
             )
 
     def _write_full_path_impl(
@@ -246,6 +255,7 @@ class LedgerWriter:
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         owner_key: Optional[MemoryOwnerKey] = None,
         summary: Optional[str] = None,
+        salience_score: Optional[float] = None,
     ) -> dict:
         """write_full_path 的原始实现。"""
         # 敏感度分级：机密记忆（身份证/手机号/银行卡/密码/验证码/密钥）**照常存储**，
@@ -300,13 +310,16 @@ class LedgerWriter:
             try:
                 # 1. 创建 Episode 节点（**要点**为内容，原文进 raw_content 留档）
                 points = summary or event.content[:200]
+                episode_extra_props = {"raw_content": event.content}
+                if salience_score is not None:
+                    episode_extra_props["salience_score"] = float(salience_score)
                 episode_node_id = self._create_episode_node(
                     driver, event, now, owner=owner_key,
                     content_override=points,
                     explicit_detection=explicit_detection,
                     sensitivity=sensitivity,
                     sensitivity_types=sensitivity_types,
-                    extra_props={"raw_content": event.content},
+                    extra_props=episode_extra_props,
                 )
 
                 # 2. 合并实体并建立 Episode -> Entity 的 CONTAINS 边
@@ -441,6 +454,8 @@ class LedgerWriter:
                 "sensitivity": sensitivity,
                 "sensitivity_types": list(sensitivity_types or []),
             }
+            if salience_score is not None:
+                vector_payload["salience_score"] = float(salience_score)
             if explicit_detection and explicit_detection.is_explicit:
                 vector_payload["explicit_category"] = (
                     explicit_detection.category.value if explicit_detection.category else None
@@ -482,6 +497,7 @@ class LedgerWriter:
         relations: list[dict],
         embedding: list[float],
         owner_key: Optional[MemoryOwnerKey] = None,
+        salience_score: Optional[float] = None,
     ) -> dict:
         """摘要写入路径：仅写入摘要内容与前 5 个实体/关系。
 
@@ -492,13 +508,20 @@ class LedgerWriter:
             relations: 关系列表（仅处理前 5 个）
             embedding: 摘要内容的嵌入向量
             owner_key: 可选主体键（P3c-1）；为空时按历史语义用 ``event.user_id``
+            salience_score: 显著性评分（0-1），写入节点与投影供召回加权
 
         Returns:
             写入结果摘要字典
         """
         with observe_latency(lambda s: MetricsCollector.record_write(s)):
             return self._write_summary_path_impl(
-                event, summary, entities, relations, embedding, owner_key
+                event,
+                summary,
+                entities,
+                relations,
+                embedding,
+                owner_key,
+                salience_score,
             )
 
     def _write_summary_path_impl(
@@ -509,6 +532,7 @@ class LedgerWriter:
         relations: list[dict],
         embedding: list[float],
         owner_key: Optional[MemoryOwnerKey] = None,
+        salience_score: Optional[float] = None,
     ) -> dict:
         """write_summary_path 的原始实现。"""
         now = datetime.now(UTC)
@@ -526,8 +550,16 @@ class LedgerWriter:
         else:
             try:
                 # 1. 创建 Episode 节点（摘要内容，hot 层）
+                summary_extra_props = {}
+                if salience_score is not None:
+                    summary_extra_props["salience_score"] = float(salience_score)
                 episode_node_id = self._create_episode_node(
-                    driver, event, now, owner=owner_key, content_override=summary
+                    driver,
+                    event,
+                    now,
+                    owner=owner_key,
+                    content_override=summary,
+                    extra_props=summary_extra_props,
                 )
 
                 # 2. 仅处理前 5 个实体与关系
@@ -630,6 +662,11 @@ class LedgerWriter:
                     "created_from": "memory_system",
                     "sensitivity": sensitivity,
                     "sensitivity_types": list(sensitivity_types or []),
+                    **(
+                        {"salience_score": float(salience_score)}
+                        if salience_score is not None
+                        else {}
+                    ),
                 },
                 owner_key=owner_key,
             )

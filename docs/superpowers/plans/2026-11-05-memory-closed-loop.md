@@ -84,6 +84,8 @@
 - [x] 超预算返回已就绪 Digest
 - [x] 超预算指标 + `/memory/health.recall` 快照
 - [x] 规模基准（141→2,961 条）与文档
+- [x] 杏仁核显著性接入召回排序（`salience_score` 落库 + 融合分 +0~15%，不绕过主题过滤）
+- [x] Hebbian 层级迁移覆盖 Episode/Diary 源/目标两端，Entity 不降级
 
 ### P1（在途）
 

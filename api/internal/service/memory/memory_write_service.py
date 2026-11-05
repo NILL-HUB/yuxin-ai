@@ -315,7 +315,9 @@ class MemoryWriteService:
             cfg = settings.explicit_detection
             if detection.confidence >= cfg.fast_path_threshold:
                 write_path = WritePath.FULL
-                salience_total = None
+                # 高置信显式陈述跳过 LLM 评分，但显著性应按最高处理：
+                # 否则最强的「明确记住」反而拿不到注意力加权。
+                salience_total = 1.0
                 logger.info(
                     "快路径触发: confidence=%.2f >= %.2f，直接 FULL 写入",
                     detection.confidence,
@@ -340,9 +342,13 @@ class MemoryWriteService:
 
             # ===== 按路径分流写入 =====
             if write_path == WritePath.FULL:
-                result = self._write_full(event, detection, owner_key=owner_key)
+                result = self._write_full(
+                    event, detection, owner_key=owner_key, salience_score=salience_total
+                )
             elif write_path == WritePath.SUMMARY:
-                result = self._write_summary(event, owner_key=owner_key)
+                result = self._write_summary(
+                    event, owner_key=owner_key, salience_score=salience_total
+                )
             elif write_path == WritePath.DIARY:
                 result = self._write_diary(event, owner_key=owner_key)
             else:
@@ -481,6 +487,7 @@ class MemoryWriteService:
         event: MemoryEvent,
         explicit_detection: Optional[ExplicitDetectionResult] = None,
         owner_key: Optional[MemoryOwnerKey] = None,
+        salience_score: Optional[float] = None,
     ) -> Optional[dict[str, Any]]:
         """FULL 路径：**要点** + 原文留档 + 全量实体/关系 + 写入。
 
@@ -493,6 +500,7 @@ class MemoryWriteService:
             explicit_detection: 显式陈述检测结果（可选），传递给 LedgerWriter
                 用于实体种子注入与 explicit_* 属性写入
             owner_key: 可选主体键（ADMIN-P3c-2），透传给 LedgerWriter
+            salience_score: 杏仁核显著性总分（0-1）；写入节点/投影供召回加权
         """
         # 1. 提炼要点（与 SUMMARY 同一实现，避免两套摘要口径）
         summary = self.entity_extractor.generate_summary(event.content)
@@ -519,11 +527,15 @@ class MemoryWriteService:
             explicit_detection=explicit_detection,
             owner_key=owner_key,
             summary=summary,
+            salience_score=salience_score,
         )
         return result
 
     def _write_summary(
-        self, event: MemoryEvent, owner_key: Optional[MemoryOwnerKey] = None
+        self,
+        event: MemoryEvent,
+        owner_key: Optional[MemoryOwnerKey] = None,
+        salience_score: Optional[float] = None,
     ) -> Optional[dict[str, Any]]:
         """SUMMARY 路径：生成摘要 + embed 摘要 + 截断实体/关系(≤5) + 写入。"""
         # 1. 生成摘要
@@ -551,6 +563,7 @@ class MemoryWriteService:
             relations=relations,
             embedding=embedding,
             owner_key=owner_key,
+            salience_score=salience_score,
         )
         return result
 

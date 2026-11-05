@@ -42,6 +42,12 @@
 | 前额叶 | Policy Layer | 执行控制与决策路由，不直接操作存储 |
 | 睡眠 SWRs | Consolidation Engine | 非交互时段离线整理：冲突消解、权重衰减、冗余合并、语义→Community 主题归纳（阶段 1b） |
 
+> **2026-11-05 漂移修复**：杏仁核显著性此前只用于选择写入路径（FULL/SUMMARY/DIARY），
+> 写入后即丢失；现已把 `salience_score` 写入 Episode 节点与 `user_memory.metadata`，
+> 召回时作为注意力权重（同等相关性下 +0~15%）参与排序，不绕过主题相关性过滤。
+> Hebbian 层级迁移同步覆盖 Episode/Diary 的**源/目标两端**；Entity 节点跨记忆共享，
+> 不因单条边衰减而整体降级。
+
 ### 16.3 最小闭包抽象：(Ledger, Views, Policy)
 
 整个记忆系统的功能归约为三个不可再分的原语：

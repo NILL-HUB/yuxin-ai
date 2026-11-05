@@ -807,7 +807,10 @@ class MemoryRetriever:
                         score=activation * 0.8,
                         source="graph_spread",
                         timestamp=node_data.get("timestamp", datetime.now(UTC)),
-                        metadata={"memory_type": str(node_data.get("memory_type") or "")},
+                        metadata={
+                            "memory_type": str(node_data.get("memory_type") or ""),
+                            "salience_score": float(node_data.get("salience_score") or 0.0),
+                        },
                     )
 
         if not all_candidates:
@@ -819,7 +822,11 @@ class MemoryRetriever:
         for result in all_candidates.values():
             hybrid = self._hybrid_score(result, query_embedding, query_text)
             decay = self._time_decay(result.timestamp)
-            final_score = hybrid * decay
+            # 杏仁核显著性（写入时的六因子评分）作为注意力权重：
+            # 同等相关性下，情绪强/目标相关/高新颖的记忆更容易被召回；
+            # 上限 +15%，只做排序微调，不改变主题相关性过滤。
+            attention = self._attention_boost(result.metadata)
+            final_score = hybrid * decay * attention
 
             scored_result = RetrievalResult(
                 memory_id=result.memory_id,
@@ -917,6 +924,7 @@ class MemoryRetriever:
                    node.summary AS summary,
                    node.memory_type AS memory_type,
                    node.explicit_category AS explicit_category,
+                   node.salience_score AS salience_score,
                    labels(node) AS labels,
                    node.created_at AS created_at,
                    score
@@ -945,6 +953,7 @@ class MemoryRetriever:
                         "memory_type": str(record.get("memory_type") or ""),
                         "explicit_category": str(record.get("explicit_category") or ""),
                         "labels": list(record.get("labels") or []),
+                        "salience_score": float(record.get("salience_score") or 0.0),
                     },
                 )
                 rr.score_breakdown = RetrievalScore(keyword=bm25_score, total=bm25_score)
@@ -1047,6 +1056,7 @@ class MemoryRetriever:
                        um.embedding_node_id,
                        um.memory_type,
                        um.metadata->>'explicit_category' AS explicit_category,
+                       (um.metadata->>'salience_score') AS salience_score,
                        um.created_at,
                        1 - (v.embedding <=> CAST(:embedding AS vector)) AS score
                 FROM {table_name} v
@@ -1085,6 +1095,7 @@ class MemoryRetriever:
                     metadata={
                         "memory_type": str(row.memory_type or ""),
                         "explicit_category": str(row.explicit_category or ""),
+                        "salience_score": float(getattr(row, "salience_score", 0) or 0.0),
                     },
                 )
                 rr.score_breakdown = RetrievalScore(semantic=semantic_score, total=semantic_score)
@@ -1337,6 +1348,21 @@ class MemoryRetriever:
                 pass
         return fallback or datetime.now(UTC)
 
+    @staticmethod
+    def _attention_boost(metadata: Optional[dict]) -> float:
+        """杏仁核显著性 → 注意力权重（1.0–1.15）。
+
+        只读 metadata 的 ``salience_score``（0-1），缺失/非法按 0 处理。
+        设计约束：显著性只做同等相关性下的排序微调，不能绕过主题相关性过滤，
+        否则高情绪噪声会重新污染所有查询。
+        """
+        try:
+            salience = float((metadata or {}).get("salience_score") or 0.0)
+        except (TypeError, ValueError):
+            salience = 0.0
+        salience = max(0.0, min(1.0, salience))
+        return 1.0 + 0.15 * salience
+
     def _time_decay(self, timestamp: datetime, now: Optional[datetime] = None) -> float:
         """时间衰减：exp(-ln2 * Δt / half_life)，Δt 以小时计。
 
@@ -1447,6 +1473,7 @@ class MemoryRetriever:
                    n.memory_type AS memory_type,
                    n.created_at AS created_at,
                    n.user_id AS user_id,
+                   n.salience_score AS salience_score,
                    labels(n) AS labels
             """
             with driver.session() as session:
@@ -1465,6 +1492,7 @@ class MemoryRetriever:
                 "content": content,
                 "timestamp": created_at,
                 "memory_type": str(record.get("memory_type") or ""),
+                "salience_score": float(record.get("salience_score") or 0.0),
                 "labels": list(record.get("labels") or []),
             }
         except Exception:
