@@ -683,36 +683,13 @@ def register_routes(quart_app):
 
         owner = MemoryOwnerKey.for_user(account.id)
 
-        def _run_query(driver, user_id):
-            cypher = f"""
-            MATCH (n:MemoryNode)
-            WHERE {owner.neo4j_filter_condition("n")} AND n.is_active = true
-            RETURN coalesce(n.memory_type, labels(n)[0]) AS memory_type,
-                   count(n) AS node_count,
-                   max(toString(coalesce(n.last_accessed, n.created_at))) AS last_updated_at
-            ORDER BY memory_type
-            """
-            with driver.session() as session:
-                result = session.run(cypher, **owner.neo4j_props())
-                return list(result)
+        from internal.service.memory.memory_graph_service import MemoryGraphService
 
         try:
-            records = await a._to_thread(_run_query, driver, user_id)
-            clusters = []
-            total_nodes = 0
-            for record in records:
-                count = record.get("node_count", 0)
-                total_nodes += count
-                clusters.append({
-                    "memory_type": record.get("memory_type", ""),
-                    "node_count": count,
-                    "last_updated_at": str(record.get("last_updated_at", "")),
-                })
-            resp_data = GraphResp().dump({
-                "user_id": user_id,
-                "clusters": clusters,
-                "total_nodes": total_nodes,
-            })
+            result = await a._to_thread(
+                a._get_service(MemoryGraphService).clusters, owner.to_key()
+            )
+            resp_data = GraphResp().dump({"user_id": user_id, **result})
             return a._ok(resp_data)
         except Exception:
             return a._ok(GraphResp().dump({
@@ -745,59 +722,15 @@ def register_routes(quart_app):
 
         owner = MemoryOwnerKey.for_user(account.id)
 
-        def _run_query(driver, user_id, cluster_type):
-            cypher = f"""
-            MATCH (n:MemoryNode)
-            WHERE {owner.neo4j_filter_condition("n")} AND n.is_active = true
-              AND ($cluster_type IN labels(n) OR n.memory_type = $cluster_type)
-            WITH n ORDER BY coalesce(n.access_count, 0) DESC LIMIT 200
-            OPTIONAL MATCH (n)-[r]-(m:MemoryNode)
-            WHERE {owner.neo4j_filter_condition("m")} AND m.is_active = true
-            WITH n, r, startNode(r) AS sn, endNode(r) AS en
-            RETURN collect(DISTINCT n) AS nodes,
-                   collect(DISTINCT {{
-                     source: sn.id, target: en.id,
-                     type: type(r), weight: coalesce(r.weight, 0.5),
-                     edge_id: coalesce(r.edge_id, elementId(r))
-                   }}) AS edges,
-                   count(DISTINCT n) AS node_count
-            """
-            with driver.session() as session:
-                result = session.run(
-                    cypher,
-                    cluster_type=cluster_type,
-                    **owner.neo4j_props(),
-                )
-                return result.single()
+        from internal.service.memory.memory_graph_service import MemoryGraphService
 
         try:
-            record = await a._to_thread(_run_query, driver, user_id, cluster_type)
-            if record is None:
-                return a._ok(ClusterSubgraphResp().dump({
-                    "nodes": [], "edges": [], "truncated": False,
-                }))
-            nodes = []
-            from internal.service.memory.confidential_content_service import (
-                ConfidentialContentService,
+            result = await a._to_thread(
+                a._get_service(MemoryGraphService).subgraph,
+                owner.to_key(),
+                cluster_type,
             )
-
-            for raw_node in (record.get("nodes") or []):
-                node = _neo4j_to_json_safe(raw_node)
-                # 机密记忆的 content 是 Fernet 密文：未授权展示只能用打码预览，
-                # 绝不能把密文当正文下发给前端。
-                node = ConfidentialContentService.sanitize_record(node)
-                nodes.append(node)
-            edges = [
-                _neo4j_to_json_safe(r) for r in (record.get("edges") or [])
-                if r.get("source") and r.get("target")
-            ]
-            node_count = record.get("node_count", 0)
-            resp_data = ClusterSubgraphResp().dump({
-                "nodes": nodes,
-                "edges": edges,
-                "truncated": node_count >= 200,
-            })
-            return a._ok(resp_data)
+            return a._ok(ClusterSubgraphResp().dump(result))
         except Exception:
             return a._ok(ClusterSubgraphResp().dump({
                 "nodes": [], "edges": [], "truncated": False,
