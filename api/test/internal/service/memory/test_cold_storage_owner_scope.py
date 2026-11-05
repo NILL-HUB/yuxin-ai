@@ -169,10 +169,12 @@ def test_archive_owner_cold_nodes_queries_marks_and_archives():
     result = mgr2.archive_owner_cold_nodes(str(account_id))
 
     assert result["archived"] == 2
-    # 归档标记：SET n.archived_at / n.is_active=false 的 Cypher 恰好 2 次
-    # （查询自身的 `archived_at IS NULL` 条件不计数）
+    # 归档标记：SET n.archived_at 的 Cypher 恰好 2 次
+    # （查询自身的 `archived_at IS NULL` 条件不计数；cold 仍可深召回，
+    #  因此不得顺手 is_active=false——归档是备份，不是删除）
     mark_cyphers = [c for c, _ in driver2.session_obj.calls if "SET n.archived_at" in c]
     assert len(mark_cyphers) == 2
+    assert all("is_active" not in c for c in mark_cyphers)
     # 查询含主体谓词（用户态 user_id）
     query_cyphers = [c for c, _ in driver2.session_obj.calls if "storage_tier = 'cold'" in c]
     assert query_cyphers

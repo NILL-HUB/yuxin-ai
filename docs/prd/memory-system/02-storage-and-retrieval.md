@@ -354,6 +354,9 @@ class StorageTier(enum.IntEnum):
 >   「（较早记忆）」并跳过 `min_score`（时间衰减必然低分）；命中后下一轮巩固按访问
 >   时间自然升温。cold 只在常规检索中默认不注入，不是不可读。
 > - **monthly 摘要** `retention='permanent'`：不参与自动降级/清理，可被容量治理下沉 cold。
+> - **归档不等于删除**：`archive_owner_cold_nodes` 只写 `archived_at` 与对象存储备份，
+>   **不再把 `is_active` 置 false**；cold 节点仍可被显式深回忆读取，归档仅用于
+>   异地备份/导出。
 
 #### 5.2.1 节点删除与编辑策略（配合图可视化）
 

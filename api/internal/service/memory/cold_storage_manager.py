@@ -146,7 +146,9 @@ class ColdStorageManager:
 
         ADMIN-P3c-4：供 consolidation 每日任务调用——查询该主体 ``storage_tier='cold'``
         且未归档（``archived_at IS NULL``）的节点，逐条 ``archive()`` 落盘，
-        成功后标记 ``archived_at`` 与 ``is_active=false``（保留节点、不物理删除，可逆）。
+        成功后只标记 ``archived_at``：**不置 is_active=false**。cold 的语义是
+        「默认不注入」，不是不可读——显式深回忆仍要从图里召回；归档对象只是
+        异地备份/导出，不能反向把在线节点变成不可读。
 
         Args:
             owner_key: 记忆主体键（用户主体为裸 UUID，admin 为 ``admin:{uuid}``）
@@ -209,7 +211,7 @@ class ColdStorageManager:
                         MATCH (n:MemoryNode)
                         WHERE {owner.neo4j_filter_condition("n")}
                           AND n.node_id = $node_id
-                        SET n.archived_at = $now, n.is_active = false
+                        SET n.archived_at = $now
                         """,
                         node_id=str(node_id),
                         now=datetime.now(UTC).isoformat(),
