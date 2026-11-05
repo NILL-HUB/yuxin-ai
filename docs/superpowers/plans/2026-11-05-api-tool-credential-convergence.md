@@ -1,7 +1,19 @@
 # API 工具凭证并入模型池 KEY 池实施计划
 
-> 状态：**实施中**（2026-11-05）
+> 状态：**R1–R3 与按次计费已落地（2026-11-05）**；R4 工具页凭证入口改造待做
 > 背景：管理员反馈「API 工具管理的凭证配置栏位」设计不合理——绕过计费、系统存在两套 key 池与配置表，应并入模型池管理。
+
+## 落地记录（2026-11-05）
+
+| 项 | 状态 |
+|---|---|
+| 迁移 `b8c9d0e1f2a4` | 已执行：`model_pool_config.scope/account_id/resource_config`、`model_key_config.credential_schema/credentials_encrypted`、`api_tool_provider.resource_id` |
+| 资源类型 | `ModelType.API_TOOL` + `MODEL_TYPES` + 前端类型/i18n 已加 `api_tool` |
+| 凭证同步 | `ApiToolResourceService.sync_provider_resource` 在创建/编辑时写资源池行 + KEY 行；掩码/空值沿用原密文 |
+| 运行时 | `resolve_header_map` 优先 KEY 池、旧 `headers` 双读兜底；三个构造点（助手/App/工作流）已切换 |
+| 计费 | `ApiToolBillingService.charge_api_tool`：成功调用后按次扣费 + `billing_usage_event(source_type='api_tool')`；无账号/无定价行/不可计费时跳过 |
+| 回归 | 196 个后端用例通过（API 工具/搜索/模型池/类型一致性/迁移图/助手/Agent） |
+| 待做 | 工具页凭证栏位改为「选择资源 / 新建 KEY」；模型池页按资源类型分 Tab（当前可直接在模型下拉选 `api_tool` 创建） |
 
 ## 1. 结论先行
 
