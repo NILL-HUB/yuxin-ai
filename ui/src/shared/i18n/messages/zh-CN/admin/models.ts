@@ -6,7 +6,7 @@ export default  {
         modelEnabled: '启用模型',
         keyTotal: 'Key 总数',
         tierTotal: '档位策略数',
-        apiToolTotal: 'API 工具',
+        apiToolTotal: 'API 工具凭证',
       },
       tabs: {
         modelConfig: '模型配置',

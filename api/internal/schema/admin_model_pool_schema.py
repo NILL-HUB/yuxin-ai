@@ -223,6 +223,10 @@ class AdminModelKeyResp(Schema):
     provider = fields.String()
     key_alias = fields.String()
     key_mask = fields.String()
+    # 资源类型：chat / embedding / web_search / api_tool（后端权威字段）
+    resource_kind = fields.String()
+    has_credentials = fields.Boolean()
+    credential_fields = fields.List(fields.String())
     tenant_quota = fields.String()
     status = fields.String()
     failure_count = fields.Integer()

@@ -6,7 +6,7 @@ export default  {
         modelEnabled: 'Enabled models',
         keyTotal: 'Total keys',
         tierTotal: 'Tier policies',
-        apiToolTotal: 'API tools',
+        apiToolTotal: 'API tool keys',
       },
       tabs: {
         modelConfig: 'Model Config',

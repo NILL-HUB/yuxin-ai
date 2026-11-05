@@ -196,6 +196,11 @@ const getTierLabel = (tierCode: string) => {
   return tier ? `${tier.tier_code} - ${tier.tier_name}` : tierCode
 }
 
+// 模型类资源（排除 api_tool）：列表与所有模型下拉共用
+const modelOnlyList = computed(() =>
+  models.value.filter((m) => (m.model_type || 'chat') !== 'api_tool'),
+)
+
 // 模型配置页只列模型类资源（api_tool 走独立 Tab），再按类型 + 档位筛选
 const filteredModels = computed(() => {
   let list = models.value.filter((m) => (m.model_type || 'chat') !== 'api_tool')
@@ -223,22 +228,6 @@ const keySourceName = (key: ModelKeyRecord) => {
   return String(tool?.name || 'API 工具')
 }
 
-const goManageApiTools = () => {
-  window.location.href = '/admin/tools'
-}
-
-/** API 工具对应的 KEY 行（provider 命名空间固定为 api_tool:<provider_id>）。 */
-const apiToolKeyOf = (tool: Record<string, any>) =>
-  keys.value.find((key) => String(key.provider) === `api_tool:${String(tool.id)}`)
-
-const apiToolCredentialFields = (tool: Record<string, any>) => {
-  const fields = apiToolKeyOf(tool)?.credential_fields || []
-  return fields.length ? fields.join(', ') : '-'
-}
-
-const apiToolHasCredential = (tool: Record<string, any>) =>
-  Boolean(apiToolKeyOf(tool)?.has_credentials)
-
 const filteredKeys = computed(() => {
   if (!filterKeyKind.value) return keys.value
   return keys.value.filter((key) => keyKindOf(key) === filterKeyKind.value)
@@ -260,7 +249,7 @@ const stats = computed(() => {
     modelEnabled: modelOnly.filter((item) => item.status === 'active').length,
     keyTotal: keys.value.length,
     tierTotal: tiers.value.length,
-    apiToolTotal: apiToolProviders.value.length,
+    apiToolTotal: keys.value.filter((key) => keyKindOf(key) === 'api_tool').length,
   }
 })
 
@@ -1404,48 +1393,6 @@ onMounted(() => {
         </div>
       </a-tab-pane>
 
-      <a-tab-pane key="api_tools" :title="t('admin.models.tabs.apiTools')">
-        <div class="overflow-hidden rounded-lg border bg-white">
-          <table class="w-full text-left text-sm">
-            <thead class="bg-gray-50 text-gray-500">
-              <tr>
-                <th class="p-3">{{ t('admin.models.apiToolColumns.name') }}</th>
-                <th class="p-3">{{ t('admin.models.apiToolColumns.description') }}</th>
-                <th class="p-3">{{ t('admin.models.apiToolColumns.headers') }}</th>
-                <th class="p-3">{{ t('admin.models.apiToolColumns.credential') }}</th>
-                <th class="p-3">{{ t('admin.models.apiToolColumns.actions') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-if="!apiToolProviders.length">
-                <td class="p-6 text-center text-gray-400" colspan="5">
-                  {{ t('admin.models.empty.apiTools') }}
-                </td>
-              </tr>
-              <tr v-for="tool in apiToolProviders" :key="String(tool.id)" class="border-t">
-                <td class="p-3 font-medium">{{ tool.name || '-' }}</td>
-                <td class="p-3 max-w-[320px] truncate">{{ tool.description || '-' }}</td>
-                <td class="p-3 font-mono text-xs">{{ apiToolCredentialFields(tool) }}</td>
-                <td class="p-3">
-                  <a-tag :color="apiToolHasCredential(tool) ? 'green' : 'gray'">
-                    {{
-                      apiToolHasCredential(tool)
-                        ? t('admin.models.apiToolConfigured')
-                        : t('admin.models.apiToolUnconfigured')
-                    }}
-                  </a-tag>
-                </td>
-                <td class="p-3">
-                  <a-button size="mini" @click="goManageApiTools">
-                    {{ t('admin.models.apiToolManage') }}
-                  </a-button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </a-tab-pane>
-
       <a-tab-pane key="keys" :title="t('admin.models.tabs.apiKeys')">
         <div class="mb-3 flex items-center justify-between gap-3">
           <a-tabs v-model:active-key="filterKeyKind" type="rounded" size="small" class="flex-1">
@@ -2086,7 +2033,7 @@ onMounted(() => {
         <a-form-item :label="t('admin.models.fields.boundModel')" field="model_id">
           <a-select v-model="keyForm.model_id" allow-search allow-clear :placeholder="t('admin.models.keyModal.placeholders.modelId')">
             <a-option value="" :label="t('admin.models.keyModal.options.unlimitedModel')" />
-            <a-option v-for="m in models" :key="m.id" :value="m.id" :label="`${m.display_name || m.model_name} (${m.provider})`" />
+            <a-option v-for="m in modelOnlyList" :key="m.id" :value="m.id" :label="`${m.display_name || m.model_name} (${m.provider})`" />
           </a-select>
         </a-form-item>
         <a-form-item :label="t('admin.models.fields.effectiveRange')" field="date_range">
@@ -2125,7 +2072,7 @@ onMounted(() => {
             allow-clear
             placeholder="选择允许的模型（留空则不限制）"
           >
-            <a-option v-for="m in models" :key="m.id" :value="m.id">
+            <a-option v-for="m in modelOnlyList" :key="m.id" :value="m.id">
               {{ m.display_name || m.model_name }} ({{ m.provider }})
             </a-option>
           </a-select>
@@ -2137,7 +2084,7 @@ onMounted(() => {
             allow-clear
             placeholder="选择默认模型"
           >
-            <a-option v-for="m in models" :key="m.id" :value="m.id">
+            <a-option v-for="m in modelOnlyList" :key="m.id" :value="m.id">
               {{ m.display_name || m.model_name }} ({{ m.provider }})
             </a-option>
           </a-select>
