@@ -842,6 +842,13 @@ watch(
 )
 
 const keyModalVisible = ref(false)
+const apiToolKeyModalVisible = ref(false)
+const apiToolKeyForm = ref({
+  provider: '',
+  credential_field: 'Authorization',
+  key_value: '',
+  tenant_quota: '0.0000',
+})
 const keyForm = ref({
   provider: 'openai',
   key_alias: '',
@@ -1104,6 +1111,53 @@ const openCreateKey = () => {
   keyForm.value = { provider: providerOptions.value[0]?.name || '', key_alias: '', key_value: '', tenant_quota: '0.0000', model_id: '', effective_at: '', expires_at: '' }
   keyDateRange.value = []
   keyModalVisible.value = true
+}
+
+const openCreateApiToolKey = () => {
+  const firstTool = apiToolProviders.value[0]
+  apiToolKeyForm.value = {
+    provider: firstTool ? `api_tool:${String(firstTool.id)}` : '',
+    credential_field: 'Authorization',
+    key_value: '',
+    tenant_quota: '0.0000',
+  }
+  apiToolKeyModalVisible.value = true
+}
+
+const openCreateKeyForCurrentTab = () => {
+  if (filterKeyKind.value === 'api_tool') openCreateApiToolKey()
+  else openCreateKey()
+}
+
+const submitApiToolKey = async () => {
+  if (!apiToolKeyForm.value.provider) {
+    Message.error(t('admin.models.apiToolKey.toolRequired'))
+    return
+  }
+  if (!apiToolKeyForm.value.key_value.trim()) {
+    Message.error(t('admin.models.apiToolKey.valueRequired'))
+    return
+  }
+  actionLoading.value = true
+  try {
+    const tool = apiToolProviders.value.find(
+      (item) => `api_tool:${String(item.id)}` === apiToolKeyForm.value.provider,
+    )
+    await createModelKey({
+      provider: apiToolKeyForm.value.provider,
+      key_alias: String(tool?.name || 'API 工具凭证'),
+      credential_field: apiToolKeyForm.value.credential_field || 'Authorization',
+      key_value: apiToolKeyForm.value.key_value,
+      tenant_quota: apiToolKeyForm.value.tenant_quota || '0.0000',
+    })
+    Message.success(t('admin.models.messages.keyCreated'))
+    apiToolKeyModalVisible.value = false
+    await loadAll()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.models.messages.createKeyFailed')))
+  } finally {
+    actionLoading.value = false
+  }
 }
 
 const submitKey = async () => {
@@ -1399,7 +1453,7 @@ onMounted(() => {
             <a-tab-pane key="model" :title="t('admin.models.keyKindModel')" />
             <a-tab-pane key="api_tool" :title="t('admin.models.keyKindApiTool')" />
           </a-tabs>
-          <a-button type="primary" @click="openCreateKey">{{ t('admin.models.actions.createKey') }}</a-button>
+          <a-button type="primary" @click="openCreateKeyForCurrentTab">{{ t('admin.models.actions.createKey') }}</a-button>
         </div>
         <a-spin :loading="loading" class="block">
           <div class="overflow-hidden rounded-lg border bg-white">
@@ -2001,6 +2055,46 @@ onMounted(() => {
           <a-button type="primary" :loading="pricingPreviewLoading" @click="applyPricingSuggest">{{ t('admin.models.pricingMode.applyBtn') }}</a-button>
         </div>
       </template>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="apiToolKeyModalVisible"
+      :title="t('admin.models.apiToolKey.title')"
+      :ok-loading="actionLoading"
+      :mask-closable="false"
+      @ok="submitApiToolKey"
+    >
+      <a-form :model="apiToolKeyForm" layout="vertical">
+        <a-form-item :label="t('admin.models.apiToolKey.tool')" field="provider">
+          <a-select v-model="apiToolKeyForm.provider">
+            <a-option
+              v-for="tool in apiToolProviders"
+              :key="String(tool.id)"
+              :value="`api_tool:${String(tool.id)}`"
+            >
+              {{ tool.name }}
+            </a-option>
+          </a-select>
+          <p v-if="!apiToolProviders.length" class="mt-1 text-xs text-orange-500">
+            {{ t('admin.models.apiToolKey.noTools') }}
+          </p>
+        </a-form-item>
+        <a-form-item :label="t('admin.models.apiToolKey.field')" field="credential_field">
+          <a-input
+            v-model="apiToolKeyForm.credential_field"
+            :placeholder="t('admin.models.apiToolKey.fieldPlaceholder')"
+          />
+        </a-form-item>
+        <a-form-item :label="t('admin.models.apiToolKey.value')" field="key_value">
+          <a-input-password
+            v-model="apiToolKeyForm.key_value"
+            :placeholder="t('admin.models.apiToolKey.valuePlaceholder')"
+          />
+        </a-form-item>
+        <a-form-item :label="t('admin.models.columns.tenantQuota')" field="tenant_quota">
+          <a-input v-model="apiToolKeyForm.tenant_quota" placeholder="0.0000" />
+        </a-form-item>
+      </a-form>
     </a-modal>
 
     <a-modal

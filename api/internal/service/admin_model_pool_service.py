@@ -599,14 +599,56 @@ class AdminModelPoolService:
             },
         }
 
+    def _create_api_tool_key(self, payload: dict) -> dict:
+        """创建/覆盖 API 工具凭证（多字段存 KEY 池，复用额度/熔断/轮换）。"""
+        from internal.model.model_pool_entity import ModelPoolConfig
+
+        provider_name = str(payload.get("provider") or "").strip()
+        resource = (
+            self.session.query(ModelPoolConfig)
+            .filter(
+                ModelPoolConfig.provider == provider_name,
+                ModelPoolConfig.model_type == "api_tool",
+            )
+            .one_or_none()
+        )
+        if resource is None:
+            raise NotFoundException("API 工具资源不存在，请先在 API 工具管理中创建工具")
+        key_value = str(payload.get("key_value") or "").strip()
+        if not key_value:
+            raise ValidateErrorException("凭证值不能为空")
+        field_name = str(payload.get("credential_field") or "Authorization").strip() or "Authorization"
+        key = ModelKeyConfig(
+            provider=provider_name,
+            key_alias=str(payload.get("key_alias") or resource.model_name or "API 工具凭证"),
+            key_value_encrypted="",
+            resource_kind="api_tool",
+            credential_schema=[{"name": field_name, "secret": True}],
+            credentials_encrypted={field_name: encrypt_key_value(key_value)},
+            tenant_quota=self._decimal(payload.get("tenant_quota"), "0.0000"),
+            status=payload.get("status") or "active",
+            model_id=str(resource.id),
+            effective_at=self._parse_datetime(payload.get("effective_at")),
+            expires_at=self._parse_datetime(payload.get("expires_at")),
+            used_credits=self._decimal(payload.get("used_credits"), "0.0000"),
+        )
+        self.session.add(key)
+        self.session.commit()
+        return self._serialize_key(key)
+
     def create_key(self, payload: dict) -> dict:
         self._require_fields(
             payload,
             {"provider": "供应商", "key_alias": "Key 别名", "key_value": "Key 值"},
         )
+        # API 工具凭证：provider 命名空间为 api_tool:<provider_id>，
+        # 不走模型供应商校验；资源行已由 ApiToolResourceService 建好。
+        provider_name = str(payload["provider"])
+        if provider_name.startswith("api_tool:"):
+            return self._create_api_tool_key(payload)
+
         # 校验 provider 存在且 active
         from internal.model.model_provider_entity import ModelProviderConfig
-        provider_name = str(payload["provider"])
         provider = self.session.query(ModelProviderConfig).filter_by(
             name=provider_name, status="active"
         ).first()

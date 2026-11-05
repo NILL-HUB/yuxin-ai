@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -165,10 +166,11 @@ def sync_provider_resource(
     return str(resource.id)
 
 
-def resolve_header_map(provider) -> list[dict[str, str]]:
-    """运行时解析 API 工具请求头（明文）：KEY 池认证头 + resource_config 普通头。
+def resolve_credential(provider) -> tuple[list[dict[str, str]], str]:
+    """运行时解析 API 工具请求头（明文）并返回命中的 KEY id。
 
-    `resource_id` 为空时回退旧 headers 解密（迁移期）。
+    返回 `(headers, key_id)`：`key_id` 供调用方记录成功/失败（额度累计、熔断）。
+    `resource_id` 为空时回退旧 headers 解密（迁移期，key_id 为空）。
     """
     resource_id = str(getattr(provider, "resource_id", "") or "").strip()
     if resource_id:
@@ -176,22 +178,57 @@ def resolve_header_map(provider) -> list[dict[str, str]]:
         resource = (
             session.query(ModelPoolConfig).filter(ModelPoolConfig.id == resource_id).one_or_none()
         )
-        key = (
+        # 复用 KEY 池的动态路由语义：只选 active、未生效前/未过期、额度未耗尽的 key，
+        # 按 used_credits 升序轮换（与 RuntimeModelPoolService.select_key 同口径）。
+        now = datetime.now(UTC).replace(tzinfo=None)
+        candidates = (
             session.query(ModelKeyConfig)
             .filter(ModelKeyConfig.model_id == resource_id)
-            .order_by(ModelKeyConfig.used_credits.asc(), ModelKeyConfig.created_at.asc())
-            .first()
+            .all()
         )
+        eligible = []
+        for candidate in candidates:
+            if str(getattr(candidate, "status", "")) != "active":
+                continue
+            effective_at = getattr(candidate, "effective_at", None)
+            if effective_at is not None and effective_at > now:
+                continue
+            expires_at = getattr(candidate, "expires_at", None)
+            if expires_at is not None and expires_at <= now:
+                continue
+            quota = float(getattr(candidate, "tenant_quota", 0) or 0)
+            used = float(getattr(candidate, "used_credits", 0) or 0)
+            if quota > 0 and used >= quota:
+                continue
+            eligible.append(candidate)
+        eligible.sort(
+            key=lambda item: (
+                float(getattr(item, "used_credits", 0) or 0),
+                getattr(item, "created_at", None) or now,
+            )
+        )
+        key = eligible[0] if eligible else None
         merged: dict[str, str] = {}
         merged.update(_plain_headers_of(resource))
         merged.update(_decrypt_key_credentials(key))
         if merged:
-            return [{"key": name, "value": value} for name, value in merged.items()]
-    return [
-        {"key": str(item.get("key")), "value": str(item.get("value"))}
-        for item in decrypt_headers(getattr(provider, "headers", None))
-        if isinstance(item, dict) and item.get("key")
-    ]
+            return (
+                [{"key": name, "value": value} for name, value in merged.items()],
+                str(getattr(key, "id", "") or ""),
+            )
+    return (
+        [
+            {"key": str(item.get("key")), "value": str(item.get("value"))}
+            for item in decrypt_headers(getattr(provider, "headers", None))
+            if isinstance(item, dict) and item.get("key")
+        ],
+        "",
+    )
+
+
+def resolve_header_map(provider) -> list[dict[str, str]]:
+    """兼容入口：只返回明文请求头。"""
+    return resolve_credential(provider)[0]
 
 
 def ensure_api_tool_resources() -> int:

@@ -229,6 +229,17 @@ export default  {
       apiToolConfigured: '已配置',
       apiToolUnconfigured: '未配置',
       apiToolManage: '去工具页管理',
+      apiToolKey: {
+        title: '新建 API 工具凭证',
+        tool: 'API 工具',
+        field: '认证请求头',
+        fieldPlaceholder: '如 Authorization / X-Api-Key',
+        value: '凭证值',
+        valuePlaceholder: '填写真实密钥（保存后只显示掩码）',
+        toolRequired: '请选择 API 工具',
+        valueRequired: '请填写凭证值',
+        noTools: '暂无可配置凭证的 API 工具，请先在「API工具管理」创建',
+      },
       modelModal: {
         editTitle: '编辑模型',
         placeholders: {

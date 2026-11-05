@@ -231,6 +231,17 @@ export default  {
       apiToolConfigured: 'Configured',
       apiToolUnconfigured: 'Not configured',
       apiToolManage: 'Manage in Tools',
+      apiToolKey: {
+        title: 'New API tool credential',
+        tool: 'API tool',
+        field: 'Auth header',
+        fieldPlaceholder: 'e.g. Authorization / X-Api-Key',
+        value: 'Credential value',
+        valuePlaceholder: 'Enter the real secret (masked after save)',
+        toolRequired: 'Select an API tool',
+        valueRequired: 'Enter the credential value',
+        noTools: 'No API tools yet. Create one in "API Tools" first.',
+      },
       modelModal: {
         editTitle: 'Edit Model',
         placeholders: {

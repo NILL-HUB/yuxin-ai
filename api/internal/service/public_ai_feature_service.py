@@ -407,6 +407,17 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "fallback_tier": "1",
         "billable": True,
     },
+    {
+        # API 工具按次计费开关：billable=True 时由用户承担；
+        # 凭证在模型池 KEY 池（额度/熔断/轮换复用），价格在 api_tool 资源行。
+        "feature_key": "api_tool",
+        "feature_name": "API 工具调用",
+        "feature_category": "tool",
+        "feature_description": "自定义 API 工具按次计费；凭证在模型池 KEY 池，价格在 api_tool 资源行",
+        "model_type": "api_tool",
+        "fallback_tier": "1",
+        "billable": True,
+    },
 ]
 
 

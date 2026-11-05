@@ -2663,7 +2663,7 @@ class AssistantAgentService(BaseService):
                     logger.warning("api 工具记录未找到: %s", entity_id)
                     return None
                 from internal.core.tools.api_tools.entities import ToolEntity
-                from internal.service.api_tool_resource_service import resolve_header_map
+                from internal.service.api_tool_resource_service import resolve_credential
 
                 api_provider = api_tool_record.provider
                 tool_entity = ToolEntity(
@@ -2673,7 +2673,8 @@ class AssistantAgentService(BaseService):
                     method=api_tool_record.method,
                     description=api_tool_record.description or "",
                     # 凭证统一从模型池 KEY 池解析；旧数据回退 api_tool_provider.headers
-                    headers=resolve_header_map(api_provider) if api_provider else [],
+                    headers=(resolve_credential(api_provider)[0] if api_provider else []),
+                    credential_key_id=(resolve_credential(api_provider)[1] if api_provider else ""),
                     parameters=api_tool_record.parameters or [],
                     resource_id=str(getattr(api_provider, "resource_id", "") or ""),
                     account_id=str(account_id or ""),

@@ -13,3 +13,4 @@ class ToolEntity(BaseModel):
     resource_id: str = Field(default="",description="模型池资源行ID（按次计价与凭证来源）")
     account_id: str = Field(default="",description="用户账号ID；为空表示平台承担、不扣费")
     task_id: str = Field(default="",description="任务/消息ID，用于计费幂等")
+    credential_key_id: str = Field(default="",description="命中的 KEY 池行ID（失败熔断/额度累计）")

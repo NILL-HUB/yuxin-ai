@@ -711,7 +711,7 @@ class AppConfigService(BaseService):
                 api_tool = self.get(ApiTool, tool["tool"]["id"])
                 if not api_tool:
                     continue
-                from internal.service.api_tool_resource_service import resolve_header_map
+                from internal.service.api_tool_resource_service import resolve_credential
 
                 api_provider = api_tool.provider
                 instance = self.api_provider_manager.get_tool(
@@ -721,7 +721,8 @@ class AppConfigService(BaseService):
                         url=api_tool.url,
                         method=api_tool.method,
                         description=api_tool.description,
-                        headers=resolve_header_map(api_provider) if api_provider else [],
+                        headers=(resolve_credential(api_provider)[0] if api_provider else []),
+                    credential_key_id=(resolve_credential(api_provider)[1] if api_provider else ""),
                         parameters=api_tool.parameters,
                         resource_id=str(getattr(api_provider, "resource_id", "") or ""),
                         account_id=str(account_id or ""),

@@ -59,7 +59,26 @@ class ApiProviderManager(BaseModel):
                 cookies=parameters[ParameterIn.COOKIE],
                 timeout=DEFAULT_API_TOOL_TIMEOUT_SECONDS,
             )
-            # 7.按次计费：与 web_search 一致，成功调用后扣费并写对账事件；
+            # 7.KEY 池动态路由：成功累计额度、失败熔断（与 LLM 调用同一套 KEY 池语义）
+            try:
+                from internal.extension.database_extension import db
+                from internal.service.runtime_model_pool_service import RuntimeModelPoolService
+
+                pool = RuntimeModelPoolService(db=db)
+                if tool_entity.credential_key_id:
+                    if response.ok:
+                        pool.record_key_success(tool_entity.credential_key_id, credits_used=1)
+                    else:
+                        pool.record_key_failure(
+                            tool_entity.credential_key_id,
+                            immediate=response.status_code in (401, 403, 404),
+                        )
+            except Exception:
+                logger.warning(
+                    "API 工具 KEY 健康度记录失败 provider=%s", tool_entity.id, exc_info=True
+                )
+
+            # 8.按次计费：与 web_search 一致，成功调用后扣费并写对账事件；
             # 无账号/无定价行/特性不可计费时由计费服务自行跳过。
             if response.ok:
                 try:
