@@ -82,6 +82,8 @@ type ModelKeyRecord = {
   key_mask: string
   // 后端权威字段：chat/embedding/web_search/api_tool...
   resource_kind?: string
+  has_credentials?: boolean
+  credential_fields?: string[]
   tenant_quota: string
   status: string
   failure_count: number
@@ -209,7 +211,8 @@ const filteredModels = computed(() => {
 /** Key 的资源类型直接读后端字段，不再按 provider 前缀/模型行反推。 */
 const keyKindOf = (key: ModelKeyRecord) => {
   const kind = String(key.resource_kind || 'chat')
-  return kind === 'web_search' ? 'search' : kind === 'api_tool' ? 'api_tool' : 'model'
+  // 搜索供应商本身就是模型池里的资源行，归入「模型池」页签，不单开 tab
+  return kind === 'api_tool' ? 'api_tool' : 'model'
 }
 
 /** Key 的来源名称：API 工具显示工具名，不显示 api_tool:<uuid> 前缀。 */
@@ -223,6 +226,18 @@ const keySourceName = (key: ModelKeyRecord) => {
 const goManageApiTools = () => {
   window.location.href = '/admin/tools'
 }
+
+/** API 工具对应的 KEY 行（provider 命名空间固定为 api_tool:<provider_id>）。 */
+const apiToolKeyOf = (tool: Record<string, any>) =>
+  keys.value.find((key) => String(key.provider) === `api_tool:${String(tool.id)}`)
+
+const apiToolCredentialFields = (tool: Record<string, any>) => {
+  const fields = apiToolKeyOf(tool)?.credential_fields || []
+  return fields.length ? fields.join(', ') : '-'
+}
+
+const apiToolHasCredential = (tool: Record<string, any>) =>
+  Boolean(apiToolKeyOf(tool)?.has_credentials)
 
 const filteredKeys = computed(() => {
   if (!filterKeyKind.value) return keys.value
@@ -1410,17 +1425,11 @@ onMounted(() => {
               <tr v-for="tool in apiToolProviders" :key="String(tool.id)" class="border-t">
                 <td class="p-3 font-medium">{{ tool.name || '-' }}</td>
                 <td class="p-3 max-w-[320px] truncate">{{ tool.description || '-' }}</td>
-                <td class="p-3 font-mono text-xs">
-                  {{
-                    Array.isArray(tool.headers) && tool.headers.length
-                      ? tool.headers.map((h: any) => h.key).join(', ')
-                      : '-'
-                  }}
-                </td>
+                <td class="p-3 font-mono text-xs">{{ apiToolCredentialFields(tool) }}</td>
                 <td class="p-3">
-                  <a-tag :color="Array.isArray(tool.headers) && tool.headers.length ? 'green' : 'gray'">
+                  <a-tag :color="apiToolHasCredential(tool) ? 'green' : 'gray'">
                     {{
-                      Array.isArray(tool.headers) && tool.headers.length
+                      apiToolHasCredential(tool)
                         ? t('admin.models.apiToolConfigured')
                         : t('admin.models.apiToolUnconfigured')
                     }}
@@ -1441,7 +1450,6 @@ onMounted(() => {
         <div class="mb-3 flex items-center justify-between gap-3">
           <a-tabs v-model:active-key="filterKeyKind" type="rounded" size="small" class="flex-1">
             <a-tab-pane key="model" :title="t('admin.models.keyKindModel')" />
-            <a-tab-pane key="search" :title="t('admin.models.keyKindSearch')" />
             <a-tab-pane key="api_tool" :title="t('admin.models.keyKindApiTool')" />
           </a-tabs>
           <a-button type="primary" @click="openCreateKey">{{ t('admin.models.actions.createKey') }}</a-button>

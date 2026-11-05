@@ -1050,6 +1050,12 @@ class AdminModelPoolService:
             "provider": key.provider,
             "key_alias": key.key_alias,
             "resource_kind": str(getattr(key, "resource_kind", "") or "chat"),
+            "has_credentials": bool(key.credentials_encrypted) or bool(key.key_value_encrypted),
+            "credential_fields": [
+                str(item.get("name"))
+                for item in (key.credential_schema or [])
+                if isinstance(item, dict) and item.get("name")
+            ],
             "key_mask": _mask_key_value(raw_value),
             "tenant_quota": f"{Decimal(str(key.tenant_quota or 0)):.4f}",
             "status": key.status,

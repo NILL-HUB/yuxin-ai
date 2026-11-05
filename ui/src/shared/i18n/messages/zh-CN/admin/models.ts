@@ -217,8 +217,7 @@ export default  {
       filterTierPlaceholder: '按档位筛选',
       filterTierAll: '全部档位',
       filterKeyKindAll: '全部类型',
-      keyKindModel: '模型',
-      keyKindSearch: '搜索',
+      keyKindModel: '模型池',
       keyKindApiTool: 'API 工具',
       apiToolColumns: {
         name: '工具名',

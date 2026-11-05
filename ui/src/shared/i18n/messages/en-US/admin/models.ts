@@ -219,8 +219,7 @@ export default  {
       filterTierPlaceholder: 'Filter by tier',
       filterTierAll: 'All tiers',
       filterKeyKindAll: 'All types',
-      keyKindModel: 'Model',
-      keyKindSearch: 'Search',
+      keyKindModel: 'Model pool',
       keyKindApiTool: 'API Tool',
       apiToolColumns: {
         name: 'Tool',
