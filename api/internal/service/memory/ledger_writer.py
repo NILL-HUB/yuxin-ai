@@ -151,10 +151,15 @@ def touch_memory_access(
     owner_key: str,
     node_ids: list[str],
 ) -> int:
-    """批量回写访问反馈（``access_count`` / ``last_accessed``）。
+    """批量回写访问反馈（节点计数 + Episode/Diary 出边强化）。
 
     供检索层在返回最终结果后调用；只更新属于该主体且命中的节点。
     调用方负责吞异常——访问反馈失败绝不能影响召回。
+
+    **为什么必须同时刷新边**：赫布衰减按边的 ``last_accessed_at`` 计算权重，
+    而历史上检索只回写节点、从不刷新边——于是每条边都从创建时刻起**单调衰减**，
+    与是否被使用无关，最终全库降级为 cold、BM25 通道静默失效。这里把
+    「召回即强化」补到边上，让用过的记忆在下一轮巩固里保持 hot/warm（用进废退）。
 
     Returns:
         实际命中的节点数；驱动不可用时返回 0。
@@ -163,21 +168,49 @@ def touch_memory_access(
     if not ids or driver is None:
         return 0
     owner = MemoryOwnerKey.parse(owner_key)
-    cypher = f"""
+    now = datetime.now(UTC).isoformat()
+    # 节点 node_id 有 MemoryNode 索引（neo4j_extension），不要再用 `OR n.id` ——
+    # OR 会让计划器放弃索引，退化为全图扫描。
+    node_cypher = f"""
     MATCH (n:MemoryNode)
-    WHERE (n.node_id IN $node_ids OR n.id IN $node_ids)
+    WHERE n.node_id IN $node_ids
       AND {owner.neo4j_filter_condition("n")}
     SET n.access_count = coalesce(n.access_count, 0) + 1,
         n.last_accessed = $now
     RETURN count(n) AS touched
     """
+    # 只强化 Episode/Diary 的出边：Entity 的出边跨记忆共享，单次召回的实体
+    # 不能把「引用该实体的所有记忆」整体续命（那会变成事实上的永不遗忘）。
+    edge_cypher = f"""
+    MATCH (s:Episode)-[r]->()
+    WHERE s.node_id IN $node_ids
+      AND {owner.neo4j_filter_condition("s")}
+      AND coalesce(r.is_active, true) <> false
+    SET r.last_accessed_at = $now,
+        r.access_count = coalesce(r.access_count, 0) + 1
+    RETURN count(r) AS touched
+    UNION ALL
+    MATCH (s:Diary)-[r]->()
+    WHERE s.node_id IN $node_ids
+      AND {owner.neo4j_filter_condition("s")}
+      AND coalesce(r.is_active, true) <> false
+    SET r.last_accessed_at = $now,
+        r.access_count = coalesce(r.access_count, 0) + 1
+    RETURN count(r) AS touched
+    """
     with driver.session() as session:
         record = session.run(
-            cypher,
+            node_cypher,
             node_ids=ids,
-            now=datetime.now(UTC).isoformat(),
+            now=now,
             **owner.neo4j_props(),
         ).single()
+        session.run(
+            edge_cypher,
+            node_ids=ids,
+            now=now,
+            **owner.neo4j_props(),
+        ).consume()
     if not record:
         return 0
     return int(record.get("touched", 0) or 0)

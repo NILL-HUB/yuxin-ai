@@ -43,6 +43,7 @@ def init_app(app) -> None:
     # 创建全文索引和约束（幂等，已存在则跳过）
     if neo4j_driver is not None:
         _ensure_constraints_and_indexes(neo4j_driver)
+        _normalize_legacy_labels(neo4j_driver)
 
 
 def _ensure_constraints_and_indexes(driver: Driver) -> None:
@@ -52,6 +53,10 @@ def _ensure_constraints_and_indexes(driver: Driver) -> None:
         "CREATE CONSTRAINT episode_node_id IF NOT EXISTS FOR (n:Episode) REQUIRE n.node_id IS UNIQUE",
         # node_id 唯一约束（Entity）
         "CREATE CONSTRAINT entity_node_id IF NOT EXISTS FOR (n:Entity) REQUIRE (n.name, n.user_id) IS UNIQUE",
+        # node_id 通用索引（MemoryNode 覆盖 Episode/Diary/Entity/SemanticMemory）。
+        # 召回链路按 node_id 回表（图扩展实体化、访问反馈回写）——没有它只能全图扫描，
+        # 记忆规模上来后每次召回都随节点数线性变慢。
+        "CREATE INDEX memorynode_node_id_idx IF NOT EXISTS FOR (n:MemoryNode) ON (n.node_id)",
         # 全文索引：与 migration/neo4j_init.cypher 对齐（检索器词法通道依赖这三个名字）
         # ⚠️ 历史漂移：此处曾把 memoryFullText 建在 Episode 上，而 init.cypher 建在 MemoryNode 上——
         #    同名索引配 IF NOT EXISTS，谁先跑谁生效，会让 Entity/SemanticMemory 的正文在部分
@@ -83,6 +88,27 @@ def _ensure_constraints_and_indexes(driver: Driver) -> None:
             logger.info("Neo4j 索引/约束创建成功: %s", stmt[:60])
         except Exception as e:
             logger.warning("Neo4j 索引/约束创建失败（可能已存在）: %s", e)
+
+
+def _normalize_legacy_labels(driver: Driver) -> None:
+    """补齐历史 Episode 节点的 ``:MemoryNode`` 标签（幂等，启动时执行一次）。
+
+    写入链路在 2026 年某次改造后统一创建 ``:Episode:MemoryNode``；更早的节点
+    只有 ``:Episode``。检索/访问反馈/全文索引都按 ``:MemoryNode`` 标签工作，
+    标签缺失会让这部分记忆**静默不可见**（实测 13 个历史节点）。
+    这里做一次数据归一，而不是在每条读取路径上加兼容分支。
+    """
+    try:
+        with driver.session() as session:
+            record = session.run(
+                "MATCH (n:Episode) WHERE NOT n:MemoryNode "
+                "SET n:MemoryNode RETURN count(n) AS fixed"
+            ).single()
+        fixed = int((record or {}).get("fixed") or 0)
+        if fixed:
+            logger.info("Neo4j 历史 Episode 标签补齐: %d 个节点", fixed)
+    except Exception:
+        logger.warning("Neo4j 历史 Episode 标签补齐失败（不影响启动）", exc_info=True)
 
 
 def get_driver() -> Optional[Driver]:

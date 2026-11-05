@@ -45,6 +45,19 @@ from internal.service.memory.metrics import MetricsCollector
 logger = logging.getLogger(__name__)
 
 
+def _coerce_datetime(value) -> Optional[datetime]:
+    """把 Neo4j 返回的时间（datetime / ISO 字符串 / None）统一成带时区 datetime。"""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
 class ConsolidationEngine:
     """五阶段巩固引擎。
 
@@ -663,55 +676,199 @@ class ConsolidationEngine:
     def _phase3_weight_scan(self, owner_key: str) -> dict:
         """阶段 3：HebbianDecay.batch_update_weights + tier 降级。
 
+        层级变更同步镜像到 ``user_memory.metadata.storage_tier``：向量召回读的是
+        PG 投影，不镜像的话「冷层」只对 BM25 生效，语义通道仍能召回已遗忘的记忆。
+
         Args:
             owner_key: 记忆主体键（用户主体为裸 UUID）
 
         Returns:
             ``{"edges_scanned": int, "tier_migrations": {"hot": n, "warm": m, "cold": k}}``
         """
+        empty = {
+            "edges_scanned": 0,
+            "tier_migrations": {"hot": 0, "warm": 0, "cold": 0},
+        }
         driver = self._driver or self._get_driver()
         if driver is None:
-            return {"edges_scanned": 0, "tier_migrations": {"hot": 0, "warm": 0, "cold": 0}}
+            return empty
 
         # 读取用户所有边
         try:
             edges = self._query_user_edges(driver, owner_key)
         except Exception:
             logger.warning("_phase3: 查询边失败", exc_info=True)
-            return {"edges_scanned": 0, "tier_migrations": {"hot": 0, "warm": 0, "cold": 0}}
+            return empty
 
         if not edges:
-            return {"edges_scanned": 0, "tier_migrations": {"hot": 0, "warm": 0, "cold": 0}}
+            return empty
 
         # 调用 HebbianDecay.batch_update_weights
         try:
             from internal.service.memory.hebbian_decay import HebbianDecay
 
             decay = HebbianDecay()
-            tier_counts = decay.batch_update_weights(edges, driver)
+            result = decay.batch_update_weights(edges, driver)
         except Exception:
             logger.warning("_phase3: 权重更新失败", exc_info=True)
-            return {"edges_scanned": len(edges), "tier_migrations": {"hot": 0, "warm": 0, "cold": 0}}
+            return {**empty, "edges_scanned": len(edges)}
 
-        # 转换 tier_counts 为 dict
-        tier_migrations = {
-            "hot": tier_counts.get("hot", 0) if isinstance(tier_counts, dict) else 0,
-            "warm": tier_counts.get("warm", 0) if isinstance(tier_counts, dict) else 0,
-            "cold": tier_counts.get("cold", 0) if isinstance(tier_counts, dict) else 0,
-        }
-
-        # 处理 StorageTier 枚举键
-        if tier_counts and not isinstance(tier_counts, dict):
-            tier_migrations = {"hot": 0, "warm": 0, "cold": 0}
-            for tier, count in (tier_counts.items() if hasattr(tier_counts, 'items') else []):
-                key = tier.value if hasattr(tier, 'value') else str(tier)
-                if key in tier_migrations:
-                    tier_migrations[key] = count
+        tier_counts = result.get("tier_counts") or {}
+        node_tiers = dict(result.get("node_tiers") or {})
+        node_tiers.update(self._apply_node_time_tiers(driver, owner_key, decay, node_tiers))
+        self._sync_projection_tiers(node_tiers)
 
         return {
             "edges_scanned": len(edges),
-            "tier_migrations": tier_migrations,
+            "tier_migrations": {
+                "hot": int(tier_counts.get("hot", 0) or 0),
+                "warm": int(tier_counts.get("warm", 0) or 0),
+                "cold": int(tier_counts.get("cold", 0) or 0),
+            },
         }
+
+    def _apply_node_time_tiers(
+        self,
+        driver,
+        owner_key: str,
+        decay,
+        edge_tiers: dict[str, str],
+    ) -> dict[str, str]:
+        """按「节点自身最后使用时间」补算层级，只写发生变化的节点。
+
+        边扫描覆盖不到无关联记忆（实测 qatest 29 条 Episode 中 24 条无边），
+        这些记忆本来永不衰减；这里用同一套 λ 与类别豁免按节点时间计算 tier，
+        与边 tier 取**较强**者：边提供共现增强，节点时间提供「最近用过」。
+        """
+        owner = MemoryOwnerKey.parse(owner_key)
+        from internal.service.memory.hebbian_decay import TIER_RANK
+
+        limit = 5000
+        cypher = f"""
+        MATCH (n:Episode)
+        WHERE {owner.neo4j_filter_condition("n")}
+          AND coalesce(n.is_active, true) <> false
+        RETURN n.node_id AS node_id,
+               n.explicit_category AS explicit_category,
+               n.last_accessed AS last_accessed,
+               n.created_at AS created_at,
+               n.storage_tier AS current_tier
+        LIMIT {limit}
+        UNION ALL
+        MATCH (n:Diary)
+        WHERE {owner.neo4j_filter_condition("n")}
+          AND coalesce(n.is_active, true) <> false
+        RETURN n.node_id AS node_id,
+               n.explicit_category AS explicit_category,
+               n.last_accessed AS last_accessed,
+               n.created_at AS created_at,
+               n.storage_tier AS current_tier
+        LIMIT {limit}
+        """
+        now = datetime.now(UTC)
+        to_write: dict[str, str] = {}
+        try:
+            with driver.session() as session:
+                rows = list(session.run(cypher, {**owner.neo4j_props()}))
+        except Exception:
+            logger.warning("_apply_node_time_tiers: 查询节点失败", exc_info=True)
+            return {}
+
+        for row in rows:
+            node_id = str(row.get("node_id") or "")
+            if not node_id:
+                continue
+            time_tier = decay.compute_node_tier(
+                row.get("explicit_category"),
+                _coerce_datetime(row.get("last_accessed")),
+                _coerce_datetime(row.get("created_at")),
+                now=now,
+            ).value
+            current = str(row.get("current_tier") or "hot")
+            edge_tier = edge_tiers.get(node_id)
+            if edge_tier is None:
+                # 本轮没有边结果（无关联记忆 / 边全部失效）→ 以节点自身时间为唯一判据，
+                # 否则「当前 tier」会永久锁住旧值，孤儿记忆永远不衰减。
+                strongest = time_tier
+            else:
+                strongest = edge_tier
+                if TIER_RANK.get(time_tier, -1) > TIER_RANK.get(edge_tier, -1):
+                    strongest = time_tier
+            if strongest != current:
+                to_write[node_id] = strongest
+
+        if len(rows) >= limit * 2:
+            logger.warning(
+                "_apply_node_time_tiers: 节点数触达扫描上限 owner=%s rows=%d，"
+                "部分记忆本轮未参与衰减（容量治理待补）",
+                owner_key,
+                len(rows),
+            )
+        if not to_write:
+            return {}
+        try:
+            return decay.apply_node_tiers(driver, to_write)
+        except Exception:
+            logger.warning("_apply_node_time_tiers: 写入层级失败", exc_info=True)
+            return {}
+
+    def _sync_projection_tiers(self, node_tiers: dict[str, str]) -> int:
+        """把图节点层级镜像到 PG 读模型（``user_memory.metadata.storage_tier``）。
+
+        图是权威源、投影是读模型；这里只做单向镜像，不回读 PG 覆盖图。
+        失败只记 warning：分层镜像失败不应让整轮巩固失败（下次扫描会重试）。
+        """
+        if not node_tiers:
+            return 0
+
+        by_tier: dict[str, list[str]] = {}
+        for node_id, tier in node_tiers.items():
+            by_tier.setdefault(str(tier), []).append(str(node_id))
+
+        from sqlalchemy import bindparam, text
+
+        updated = 0
+        try:
+            for tier, ids in by_tier.items():
+                for start in range(0, len(ids), 500):
+                    chunk = ids[start : start + 500]
+                    stmt = text(
+                        "UPDATE user_memory "
+                        "SET metadata = jsonb_set("
+                        "coalesce(metadata, '{}'::jsonb), "
+                        "'{storage_tier}', to_jsonb(CAST(:tier AS text)), true) "
+                        "WHERE embedding_node_id IN :ids"
+                    ).bindparams(bindparam("ids", expanding=True))
+                    updated += int(
+                        db.session.execute(
+                            stmt, {"tier": tier, "ids": chunk}
+                        ).rowcount
+                        or 0
+                    )
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.warning(
+                "_sync_projection_tiers: 层级镜像失败（下次扫描重试）",
+                exc_info=True,
+            )
+            return 0
+        return updated
+
+    def run_tier_scan(self, owner_key: str) -> dict:
+        """只执行阶段 3（层级扫描），供每 6 小时的 weight-scan 定时任务使用。
+
+        与 ``run_consolidation`` 区分：后者跑全部七阶段（含 LLM 抽取），
+        不能每 6 小时跑一次；层级扫描只做图属性更新 + PG 镜像，成本恒定。
+        """
+        try:
+            return self._phase3_weight_scan(owner_key)
+        except Exception:
+            logger.warning("run_tier_scan: 层级扫描失败 owner=%s", owner_key, exc_info=True)
+            return {
+                "edges_scanned": 0,
+                "tier_migrations": {"hot": 0, "warm": 0, "cold": 0},
+            }
 
     def purge_expired_diary(self, owner_key: str) -> dict:
         """清理超过留存期的日记（PG + 图），返回 ``{"deleted_rows", "deleted_nodes"}``。
@@ -741,7 +898,11 @@ class ConsolidationEngine:
                 ).rowcount
                 or 0
             )
+            # 历史缺陷：只 execute 不 commit，Celery 任务结束时 session 回滚 →
+            # 留存期清理**从未真正落库**（实测 242 条 30 天以上的日记仍在）。
+            db.session.commit()
         except Exception:
+            db.session.rollback()
             logger.warning("purge_expired_diary: PG 清理失败", exc_info=True)
 
         deleted_nodes = 0
@@ -751,12 +912,18 @@ class ConsolidationEngine:
                 cypher = f"""
                 MATCH (d:Diary)
                 WHERE {owner.neo4j_filter_condition("d")}
-                  AND d.created_at < $cutoff
+                  AND datetime(d.created_at) < datetime($cutoff)
                 DETACH DELETE d
                 RETURN count(d) AS deleted
                 """
                 with driver.session() as session:
-                    record = session.run(cypher, {"cutoff": cutoff.isoformat()}).single()
+                    # 历史缺陷：只绑 cutoff，owner 谓词引用的 $user_id /
+                    # $admin_user_id / $agent_id 全缺失 → 每次清理都抛
+                    # ParameterMissing，图节点永远删不掉。
+                    record = session.run(
+                        cypher,
+                        {"cutoff": cutoff.isoformat(), **owner.neo4j_props()},
+                    ).single()
                     deleted_nodes = int((record or {}).get("deleted") or 0)
             except Exception:
                 logger.warning("purge_expired_diary: 图节点清理失败", exc_info=True)
@@ -1161,7 +1328,14 @@ class ConsolidationEngine:
     # =========================================================
 
     def _query_user_edges(self, driver, owner_key: str) -> list[MemoryEdge]:
-        """查询主体所有活跃边，构造 MemoryEdge 列表。"""
+        """查询主体所有活跃边，构造 MemoryEdge 列表。
+
+        ``last_accessed_at`` 取「边自身」与「源节点（记忆）」两者较晚者：
+        历史上检索只回写节点访问时间、从不刷新边，若只看边属性，所有存量记忆
+        会在上线后第一轮扫描里被**一次性集体打入冷层**（明明一直被使用）。
+        节点访问时间就是「这条记忆最后一次被用」的真实信号，二者取 max 后，
+        历史数据与新增数据都能得到同一条遗忘曲线；之后边也会被召回刷新。
+        """
         owner = MemoryOwnerKey.parse(owner_key)
         cypher = f"""
         MATCH (s)-[r]->(t)
@@ -1173,6 +1347,7 @@ class ConsolidationEngine:
                r.weight AS weight,
                r.created_at AS created_at,
                r.last_accessed_at AS last_accessed_at,
+               s.last_accessed AS source_last_accessed,
                r.access_count AS access_count,
                r.cooccurrence_count AS cooccurrence_count
         """
@@ -1181,6 +1356,12 @@ class ConsolidationEngine:
             edges = []
             for record in result:
                 try:
+                    last_accessed = record.get("last_accessed_at") or datetime.now(UTC)
+                    source_accessed = _coerce_datetime(record.get("source_last_accessed"))
+                    if source_accessed is not None:
+                        edge_accessed = _coerce_datetime(last_accessed)
+                        if edge_accessed is None or source_accessed > edge_accessed:
+                            last_accessed = source_accessed
                     edge = MemoryEdge(
                         edge_id=record.get("edge_id") or uuid4(),
                         source_id=record.get("source_id"),
@@ -1190,7 +1371,7 @@ class ConsolidationEngine:
                         # float(None)/int(None) 抛错 → 整条边被丢弃（历史缺陷）。
                         weight=float(record.get("weight") or 1.0),
                         created_at=record.get("created_at") or datetime.now(UTC),
-                        last_accessed_at=record.get("last_accessed_at") or datetime.now(UTC),
+                        last_accessed_at=last_accessed,
                         access_count=int(record.get("access_count") or 0),
                         cooccurrence_count=int(record.get("cooccurrence_count") or 0),
                     )

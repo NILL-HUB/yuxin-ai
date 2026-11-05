@@ -128,7 +128,8 @@ def test_vector_recall_scopes_by_admin_agent_owner(monkeypatch):
     sql_text = " ".join(s for s, _ in db.session.statements)
     assert "owner_type = 'admin'" in sql_text
     assert "owner_agent_id = :owner_agent_id" in sql_text
-    assert "IS NULL" not in sql_text
+    # owner 谓词本身不得放宽成 NULL（层级过滤允许 IS NULL，那是另一层语义）
+    assert "owner_agent_id IS NULL" not in sql_text
     bound = db.session.statements[0][1]
     assert bound["owner_admin_user_id"] == admin_id
     assert bound["owner_agent_id"] == agent_id

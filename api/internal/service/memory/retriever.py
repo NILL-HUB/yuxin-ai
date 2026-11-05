@@ -657,6 +657,22 @@ class MemoryRetriever:
         parts = " OR ".join(f"{alias}:`{lbl}`" for lbl in labels)
         return f"AND ({parts})"
 
+    @staticmethod
+    def _recallable_clause(alias: str) -> str:
+        """图节点「可召回」判据（遗忘的唯一权威谓词）。
+
+        所有走 Neo4j 的分支（BM25 / 社区主题 / 图扩展节点实体化）必须复用本谓词：
+        冷层（``storage_tier='cold'``）、已失效、已取代/废弃、软删的节点一律不可召回。
+        历史上只有 BM25 分支带 tier 过滤，图扩展与社区分支可以绕过——冷记忆会从
+        旁路重新进入结果，遗忘等于没发生。
+        """
+        return (
+            f"coalesce({alias}.is_active, true) <> false "
+            f"AND {alias}.t_invalidated_at IS NULL "
+            f"AND ({alias}.status IS NULL OR NOT ({alias}.status IN ['superseded', 'deprecated'])) "
+            f"AND ({alias}.storage_tier IS NULL OR {alias}.storage_tier IN ['hot', 'warm'])"
+        )
+
     # =========================================================
     # System 1: Digest 缓存快速路径
     # =========================================================
@@ -910,10 +926,7 @@ class MemoryRetriever:
             CALL db.index.fulltext.queryNodes("memoryFullText", $query)
             YIELD node, score
             WHERE {owner.neo4j_filter_condition("node")}
-              AND (node.storage_tier IS NULL OR node.storage_tier IN ['hot', 'warm'])
-              AND node.is_active <> false
-              AND node.t_invalidated_at IS NULL
-              AND (node.status IS NULL OR NOT (node.status IN ['superseded', 'deprecated']))
+              AND {self._recallable_clause("node")}
               {label_clause}
               {time_clause}
             WITH node, score
@@ -1063,6 +1076,10 @@ class MemoryRetriever:
                 JOIN user_memory um ON v.memory_id = um.id
                 WHERE {owner_where}
                   AND um.status = 'active'
+                  -- 遗忘的 PG 侧判据：层级由巩固任务镜像进 metadata，缺省视为 hot。
+                  -- 不加这条时，冷层只对 BM25 生效，语义通道仍会召回「已遗忘」的记忆。
+                  AND (um.metadata->>'storage_tier' IS NULL
+                       OR um.metadata->>'storage_tier' IN ('hot', 'warm'))
                   {type_clause}
                   {time_clause}
                 ORDER BY v.embedding <=> CAST(:embedding AS vector)
@@ -1193,6 +1210,9 @@ class MemoryRetriever:
             WHERE {owner.neo4j_filter_condition("node")}
               AND node.is_active <> false
               AND (node.status IS NULL OR node.status IN ['candidate', 'active'])
+              // 冷层同样不可召回（与 _recallable_clause 的 tier 规则一致；
+              // 主题另有 candidate/active 状态约束，故不整段复用）
+              AND (node.storage_tier IS NULL OR node.storage_tier IN ['hot', 'warm'])
               {time_clause}
             WITH node, score
             ORDER BY score DESC
@@ -1466,8 +1486,9 @@ class MemoryRetriever:
                 owner_predicate = owner.neo4j_filter_condition("n")
                 owner_binds = dict(owner.neo4j_props())
             cypher = f"""
-            MATCH (n {{node_id: $node_id}})
+            MATCH (n:MemoryNode {{node_id: $node_id}})
             WHERE {owner_predicate}
+              AND {self._recallable_clause("n")}
             RETURN n.content AS content,
                    n.summary AS summary,
                    n.memory_type AS memory_type,

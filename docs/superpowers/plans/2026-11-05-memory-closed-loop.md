@@ -86,6 +86,12 @@
 - [x] 规模基准（141→2,961 条）与文档
 - [x] 杏仁核显著性接入召回排序（`salience_score` 落库 + 融合分 +0~15%，不绕过主题过滤）
 - [x] Hebbian 层级迁移覆盖 Episode/Diary 源/目标两端，Entity 不降级
+- [x] 遗忘闭环：召回刷新 Episode/Diary 出边（用进废退）；孤儿记忆按节点时间衰减；
+      节点层级取「最强边 vs 节点时间」较大者，类别豁免一致
+- [x] 层级镜像到 `user_memory.metadata.storage_tier`，向量 SQL 与图分支统一按 hot|warm 过滤
+- [x] 巩固 PG 写入补 commit、日记清理补 owner 绑定（此前两处均失效）、
+      weight-scan 任务改为无参可调度且只跑层级扫描
+- [x] 历史 Episode 补 `:MemoryNode` 标签（启动时幂等归一）+ `node_id` 通用索引
 
 ### P1（在途）
 

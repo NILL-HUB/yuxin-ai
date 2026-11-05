@@ -83,6 +83,16 @@
 >   Episode 永远 hot（实测 552/572）。改为 `float(... or 1.0)` 后恢复降级。
 > - **日记留存**：每日巩固对每个主体调用 `purge_expired_diary`（PG + 图），
 >   删除超过 `diary_retention_days`（默认 30 天）的日记；日记不参与巩固聚类。
+> - **2026-11-05 修复**：上述留存此前**两处都失效**——PG 侧 `DELETE` 后不 commit
+>   （任务结束 session 回滚），图侧只绑 `$cutoff`、缺 owner 参数导致每次
+>   `ParameterMissing`；实测 242 条 30 天以上的日记仍在。现已补 commit/rollback 与
+>   owner 绑定，并用 `datetime(d.created_at)` 兼容字符串时间。清理在 qatest 实测
+>   删除 65 条（PG 与图一致）。
+> - **`run_weight_scan` 调度修复**：beat 每 6 小时无参触发，但任务签名要求
+>   `user_id` → 每次 `TypeError`；且内部调用的是**全量** `run_consolidation`（含 LLM）。
+>   现签名改为可选 `user_ids`，只调用 `run_tier_scan`（阶段 3 + PG 镜像）。
+> - **层级扫描补全**：边扫描后追加节点时间衰减（孤儿记忆），节点层级取较强者，
+>   并把结果镜像到 `user_memory.metadata.storage_tier`。
 >
 > **v5.1 设计更新（2026-07-09）**
 >

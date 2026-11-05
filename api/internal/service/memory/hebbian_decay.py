@@ -51,6 +51,9 @@ _DECAY_EXEMPTION_MAP: dict[str, float] = {
     ExplicitCategory.META_INSTRUCTION.value: 1.0,
 }
 
+# tier 强弱序：一个节点有多条入射边时取最强的那条（hot > warm > cold）。
+TIER_RANK: dict[str, int] = {"hot": 2, "warm": 1, "cold": 0}
+
 
 class HebbianDecay:
     """赫布权重衰减器。
@@ -178,6 +181,67 @@ class HebbianDecay:
             return StorageTier.WARM
         return StorageTier.COLD
 
+    def compute_node_tier(
+        self,
+        explicit_category: Optional[str],
+        last_accessed: Optional[datetime],
+        created_at: Optional[datetime] = None,
+        now: Optional[datetime] = None,
+    ) -> StorageTier:
+        """按「节点自身最后使用时间」计算保留层级（与边无关）。
+
+        为什么需要它：边只覆盖有关联的记忆。实测 qatest 29 条 Episode 里 24 条
+        **没有任何边**（实体抽取为空 / 关系未克隆），这些记忆永远不进
+        ``batch_update_weights``，于是永不衰减——「遗忘」只对少数记忆生效。
+        节点自身的时间衰减补上这一块，并天然覆盖「最近被召回但边很旧」的情况。
+
+        衰减沿用与边一致的公式与豁免：weight = exp(-λ * exemption * Δt_days)。
+        ``last_accessed`` 缺失时回退 ``created_at``；两者都缺失按「刚访问」处理
+        （宽容放行，不因数据缺字段而误删可召回性）。
+        """
+        if now is None:
+            now = datetime.now(UTC)
+        reference = last_accessed or created_at
+        if reference is None:
+            reference = now
+        if reference.tzinfo is None:
+            reference = reference.replace(tzinfo=timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
+        delta_days = max((now - reference).total_seconds() / 86400.0, 0.0)
+        exemption = self._get_exemption_factor(explicit_category)
+        weight = math.exp(-self._config.lambda_decay * exemption * delta_days)
+        return self.determine_tier(weight)
+
+    def apply_node_tiers(self, driver, node_tiers: dict[str, str]) -> dict[str, str]:
+        """把节点 → tier 映射写入图（只写 Episode/Diary），返回实际命中的子集。"""
+        if not node_tiers:
+            return {}
+
+        node_updates = [
+            {"node_id": node_id, "tier": tier}
+            for node_id, tier in node_tiers.items()
+        ]
+        node_cypher = """
+        UNWIND $node_updates AS u
+        MATCH (n:Episode {node_id: u.node_id})
+        SET n.storage_tier = u.tier
+        RETURN n.node_id AS node_id
+        UNION ALL
+        UNWIND $node_updates AS u
+        MATCH (n:Diary {node_id: u.node_id})
+        SET n.storage_tier = u.tier
+        RETURN n.node_id AS node_id
+        """
+        applied: dict[str, str] = {}
+        with driver.session() as session:
+            for record in session.run(node_cypher, {"node_updates": node_updates}):
+                node_id = record.get("node_id")
+                if node_id in node_tiers:
+                    applied[node_id] = node_tiers[node_id]
+        return applied
+
     # =========================================================
     # 批量更新
     # =========================================================
@@ -192,22 +256,31 @@ class HebbianDecay:
 
         按 batch_size 分组，对每批执行 UNWIND Cypher 批量 SET。
 
+        **节点 tier 取「最强入射边」**：一个 Episode 通常有多条 CONTAINS 边，
+        历史实现按边逐条 SET 节点 tier，最终结果取决于哪条边最后写入
+        （非确定性，且一条陈旧实体边就能把高关联 Episode 打进冷层）。现在先按
+        节点聚合出 hot > warm > cold 的最强层级，再一次性写回，结果与边顺序无关。
+
         Args:
             edges: 待更新的边列表
             neo4j_driver: Neo4j 驱动，None 时尝试从 current_app 获取
             batch_size: 每批处理数量
 
         Returns:
-            各层级迁移计数 ``{StorageTier.HOT: n, StorageTier.WARM: m, StorageTier.COLD: k}``
+            ``{"tier_counts": {"hot": n, "warm": m, "cold": k},
+               "node_tiers": {node_id: tier}}``
+            —— ``tier_counts`` 按**节点**计数（不再是边），``node_tiers`` 供
+            调用方把层级镜像到 PG 读模型（user_memory.metadata.storage_tier）。
         """
-        tier_counts: dict[StorageTier, int] = {
-            StorageTier.HOT: 0,
-            StorageTier.WARM: 0,
-            StorageTier.COLD: 0,
+        tier_counts: dict[str, int] = {
+            StorageTier.HOT.value: 0,
+            StorageTier.WARM.value: 0,
+            StorageTier.COLD.value: 0,
         }
+        node_tiers: dict[str, str] = {}
 
         if not edges:
-            return tier_counts
+            return {"tier_counts": tier_counts, "node_tiers": node_tiers}
 
         # 获取驱动
         if neo4j_driver is None:
@@ -215,7 +288,7 @@ class HebbianDecay:
 
         if neo4j_driver is None:
             logger.warning("batch_update_weights: Neo4j 不可用，跳过批量更新")
-            return tier_counts
+            return {"tier_counts": tier_counts, "node_tiers": node_tiers}
 
         now = datetime.now(UTC)
 
@@ -228,7 +301,6 @@ class HebbianDecay:
                 try:
                     weight = self.compute_weight(edge, now)
                     tier = self.determine_tier(weight)
-                    tier_counts[tier] += 1
                     updates.append(
                         {
                             "edge_id": str(edge.edge_id),
@@ -251,7 +323,7 @@ class HebbianDecay:
                 continue
 
             try:
-                self._batch_cypher_update(neo4j_driver, updates)
+                self._batch_cypher_update(neo4j_driver, updates, node_tiers)
             except Exception:
                 logger.warning(
                     "batch_update_weights: Cypher 批量更新失败（batch %d-%d）",
@@ -260,7 +332,11 @@ class HebbianDecay:
                     exc_info=True,
                 )
 
-        return tier_counts
+        for tier in node_tiers.values():
+            if tier in tier_counts:
+                tier_counts[tier] += 1
+
+        return {"tier_counts": tier_counts, "node_tiers": node_tiers}
 
     # =========================================================
     # 内部方法
@@ -354,38 +430,52 @@ class HebbianDecay:
             logger.error("manual_decay: 执行失败 memory=%s", memory_id, exc_info=True)
             return None
 
-    def _batch_cypher_update(self, driver, updates: list[dict]) -> None:
-        """执行 Cypher 批量 SET 语句。
+    def _batch_cypher_update(
+        self,
+        driver,
+        updates: list[dict],
+        node_tiers: Optional[dict[str, str]] = None,
+    ) -> dict[str, str]:
+        """执行 Cypher 批量 SET，返回节点 → 最强 tier 的映射。
 
-        更新边的 weight、storage_tier、last_accessed_at，
-        同时更新源/目标节点的 tier。
+        边与节点分开写：
+        - 边：weight / storage_tier / last_accessed_at；
+        - 节点：只对 Episode/Diary 写 tier（Entity 跨记忆共享，单条边衰减不得
+          把实体整体打进冷层），且按节点聚合「最强入射边」后再写。
         """
-        cypher = """
-        UNWIND $updates AS u
+        aggregated: dict[str, str] = {}
+        for update in updates:
+            tier = update.get("tier")
+            if tier not in TIER_RANK:
+                continue
+            for node_id in (update.get("source_id"), update.get("target_id")):
+                if not node_id:
+                    continue
+                current = aggregated.get(node_id)
+                if current is None or TIER_RANK[tier] > TIER_RANK[current]:
+                    aggregated[node_id] = tier
+
+        edge_cypher = """
+        UNWIND $edge_updates AS u
         MATCH (s {node_id: u.source_id})-[r]->(t {node_id: u.target_id})
         WHERE r.edge_id = u.edge_id
         SET r.weight = u.weight,
             r.storage_tier = u.tier,
             r.last_accessed_at = u.now
-        // 只对 Episode/Diary 做层级迁移：Entity 节点跨记忆共享，单条边衰减
-        // 不能把实体整体打进冷层（否则一条旧边会让所有引用该实体的记忆失联）。
-        SET s.storage_tier = CASE
-            WHEN s:Episode OR s:Diary THEN
-                CASE WHEN u.tier = 'hot' THEN 'hot'
-                     WHEN u.tier = 'warm' THEN 'warm'
-                     ELSE 'cold' END
-            ELSE coalesce(s.storage_tier, 'hot')
-        END
-        SET t.storage_tier = CASE
-            WHEN t:Episode OR t:Diary THEN
-                CASE WHEN u.tier = 'hot' THEN 'hot'
-                     WHEN u.tier = 'warm' THEN 'warm'
-                     ELSE 'cold' END
-            ELSE coalesce(t.storage_tier, 'hot')
-        END
         """
+
+        applied: dict[str, str] = {}
         with driver.session() as session:
-            session.run(cypher, {"updates": updates}).consume()
+            session.run(edge_cypher, {"edge_updates": updates}).consume()
+
+        applied = self.apply_node_tiers(driver, aggregated)
+
+        if node_tiers is not None:
+            for node_id, tier in applied.items():
+                current = node_tiers.get(node_id)
+                if current is None or TIER_RANK[tier] > TIER_RANK[current]:
+                    node_tiers[node_id] = tier
+        return applied
 
     def _get_driver(self):
         """获取 Neo4j 驱动，不可用时返回 None。"""

@@ -90,16 +90,17 @@ class TestHebbianDecayComputeWeight:
 
 class TestHebbianDecayBatchUpdate:
     def test_batch_update_should_return_tier_counts_when_no_edges(self):
-        """空列表应返回各层级 0 计数。"""
+        """空列表应返回各层级 0 计数与空节点映射。"""
         from internal.model.memory_models import StorageTier
 
         decay = HebbianDecay()
         result = decay.batch_update_weights([], neo4j_driver=None)
 
-        # 返回 {StorageTier.HOT: 0, StorageTier.WARM: 0, StorageTier.COLD: 0}
-        assert result[StorageTier.HOT] == 0
-        assert result[StorageTier.WARM] == 0
-        assert result[StorageTier.COLD] == 0
+        counts = result["tier_counts"]
+        assert counts[StorageTier.HOT.value] == 0
+        assert counts[StorageTier.WARM.value] == 0
+        assert counts[StorageTier.COLD.value] == 0
+        assert result["node_tiers"] == {}
 
     def test_batch_update_should_degrade_gracefully_without_driver(self):
         """无 Neo4j 驱动时应降级返回而不抛异常。"""
@@ -110,6 +111,7 @@ class TestHebbianDecayBatchUpdate:
 
         result = decay.batch_update_weights(edges, neo4j_driver=None)
 
-        # 无驱动时返回 tier 计数字典（全 0），不抛异常
+        # 无驱动时返回 tier 计数（全 0）+ 空节点映射，不抛异常
         assert isinstance(result, dict)
-        assert StorageTier.HOT in result
+        assert result["tier_counts"][StorageTier.HOT.value] == 0
+        assert result["node_tiers"] == {}

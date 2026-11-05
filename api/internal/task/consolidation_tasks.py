@@ -156,37 +156,49 @@ def run_daily_consolidation(self, user_ids: list[str] | None = None):
     max_retries=3,
     default_retry_delay=60,
 )
-def run_weight_scan(self, user_id: str):
-    """Celery 任务：单用户权重扫描。
+def run_weight_scan(self, user_ids: list[str] | None = None):
+    """Celery 任务：层级扫描（只跑阶段 3，不跑 LLM 全量巩固）。
 
-    max_retries=3, default_retry_delay=60s（1 分钟）。
-    执行 ``ConsolidationEngine.run_consolidation``，仅取阶段 3（TIER）结果。
+    每 6 小时由 beat 触发（无参数 → 扫描全部活跃主体）。历史缺陷：任务签名
+    ``run_weight_scan(user_id)`` 必填，而 beat 调度不带参数，每次触发都
+    ``TypeError`` 直接失败；且内部调用的是**全量** ``run_consolidation``，
+    即便传参也会每 6 小时跑一遍 LLM 抽取。现在改为只执行层级扫描。
 
     Args:
-        user_id: 用户标识
+        user_ids: 主体标识列表；None 时扫描所有活跃主体（与每日巩固同一来源）
 
     Returns:
-        阶段 3（weight_scan / tier）结果字典
+        ``{subject: {"edges_scanned": n, "tier_migrations": {...}}}``
     """
     try:
-        from internal.model.memory_models import ConsolidationPhase
         from internal.service.memory.consolidation_engine import ConsolidationEngine
 
         engine = ConsolidationEngine()
-        # 主体键：裸 UUID → 用户主体（逐字节等价）；admin:{...} → admin 主体
-        owner_key = _subject_key_of(user_id)
-        report = engine.run_consolidation(owner_key)
+        subjects = user_ids if user_ids is not None else _query_active_subjects()
 
-        # 仅返回阶段 3（TIER）结果
-        phase_key = ConsolidationPhase.TIER.value
-        # 权重扫描可能触发 tier 变更 → 失效 Digest 缓存
-        if report.is_success and report.total_items_processed > 0:
-            _invalidate_digest_cache(owner_key)
-        return report.phases.get(phase_key, {})
+        results: dict[str, dict] = {}
+        for uid in subjects:
+            owner_key = _subject_key_of(uid)
+            try:
+                result = engine.run_tier_scan(owner_key)
+                results[str(uid)] = result
+                migrations = result.get("tier_migrations") or {}
+                if any(int(v or 0) > 0 for v in migrations.values()):
+                    # 层级变化会改变召回可见集 → 失效 Digest 缓存
+                    _invalidate_digest_cache(owner_key)
+            except Exception:
+                logger.warning(
+                    "run_weight_scan: 主体 %s 层级扫描失败", uid, exc_info=True
+                )
+                results[str(uid)] = {
+                    "edges_scanned": 0,
+                    "tier_migrations": {"hot": 0, "warm": 0, "cold": 0},
+                }
+        return results
     except Exception as exc:
         logger.error(
-            "run_weight_scan: 用户 %s 权重扫描异常，触发重试: %s",
-            user_id,
+            "run_weight_scan: 整体异常，触发重试: %s",
+            user_ids,
             exc,
             exc_info=True,
         )

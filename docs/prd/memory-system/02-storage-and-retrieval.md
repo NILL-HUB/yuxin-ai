@@ -329,6 +329,20 @@ class StorageTier(enum.IntEnum):
 > **显著性注意力**：写入时的 `salience_score` 会落到 Episode 节点属性与
 > `user_memory.metadata`；召回融合分 = `hybrid * time_decay * (1 + 0.15 * salience)`。
 > 上限 15%，只做同等相关性下的排序微调，主题相关性过滤仍然优先。
+>
+> **强化与遗忘闭环（2026-11-05 补齐）**：
+> - **用进废退**：召回命中后 `touch_memory_access` 同时回写节点 `last_accessed` 与
+>   `Episode`/`Diary` 出边的 `last_accessed_at`/`access_count`。此前只回写节点、
+>   从不刷新边，边权重与「是否被使用」无关地单调衰减，最终全库降为 cold。
+> - **无关联记忆也遗忘**：`compute_node_tier` 按节点自身 `last_accessed`（回退
+>   `created_at`）用同一 λ 与类别豁免计算层级；最终 tier = **max(边层级, 节点时间层级)**。
+>   覆盖「实体抽取为空 / 关系未写入」的孤儿记忆（实测 qatest 29 条 Episode 中 24 条无边）。
+> - **节点层级取最强入射边**：同一 Episode 多条边时先聚合 `hot > warm > cold` 再写一次，
+>   消除「最后一条边决定层级」的非确定性；`Entity` 不写 tier。
+> - **投影镜像**：巩固任务把节点层级写回 `user_memory.metadata.storage_tier`；向量召回
+>   SQL 与图分支（`MemoryRetriever._recallable_clause`，BM25/社区/图扩展共用）都按
+>   `hot|warm` 过滤，冷记忆不会从语义或图扩展旁路重新进入结果。
+> - **P1 在途**：热集合硬上限、容量快照；当前按主体每次最多扫描 5000 个节点，触顶会告警。
 
 #### 5.2.1 节点删除与编辑策略（配合图可视化）
 

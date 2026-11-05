@@ -84,13 +84,21 @@ def test_admin_level_key_has_no_agent_segment(monkeypatch):
 
 
 def test_exception_is_swallowed_returns_empty(monkeypatch):
-    """召回异常必须 fail-open（不得让 admin 对话挂掉）。"""
+    """召回异常必须 fail-open（不得让 admin 对话挂掉）。
+
+    深检异常时允许返回已就绪的 Digest 摘要（分档兜底是刻意设计），
+    这里把摘要兜底也置空，断言「无任何可用结果时返回空串」。
+    """
     from internal.service.memory import admin_memory_recall
+    from internal.service.memory import user_memory_recall
 
     def _boom(*args, **kwargs):
         raise RuntimeError("neo4j down")
 
     monkeypatch.setattr(admin_memory_recall, "_retrieve_memory", _boom)
+    monkeypatch.setattr(
+        user_memory_recall, "digest_partial_outcome", lambda *a, **k: ""
+    )
 
     assert (
         admin_memory_recall.recall_admin_agent_memory_for_chat(
