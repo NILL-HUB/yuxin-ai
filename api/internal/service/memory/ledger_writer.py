@@ -730,28 +730,54 @@ class LedgerWriter:
         event: MemoryEvent,
         content: str,
         owner_key: Optional[MemoryOwnerKey] = None,
+        digest_kind: str = "raw",
+        period_start: Optional[str] = None,
+        period_end: Optional[str] = None,
+        source_ids: Optional[list[str]] = None,
+        retention: str = "normal",
+        day: Optional[str] = None,
     ) -> dict:
-        """日记路径（2026-10-19）：记录「今天用户干了什么」，**不参与长期召回**。
+        """日记路径（2026-10-19）：记录「今天用户干了什么」，**不参与常规召回**。
 
         与 Episode 的区别（这也是用户要求的双维度）：
         - 不抽取实体/关系、不生成向量（无 LLM、无 embedding）→ 成本几乎为零；
         - 图节点用独立标签 ``Diary``（``memory_type='diary'``），`episodes` 视图
-          只认 ``Episode``，因此**不会被常规记忆召回命中**；
-        - 只按时间读（`day` 属性 / PG created_at），有留存期（默认 30 天）。
+          只认 ``Episode``，因此**不会被常规事实召回命中**；
+        - 只按时间读（`day` / `period_start`），按 ``digest_kind`` 分层保留：
+          raw 流水、daily/weekly/monthly 摘要；monthly 用 ``retention='permanent'``。
 
         PG 与图使用**同一类型名** `diary`（历史缺陷：同一条记录两套类型）。
         """
         with observe_latency(lambda s: MetricsCollector.record_write(s)):
-            return self._write_diary_path_impl(event, content, owner_key)
+            return self._write_diary_path_impl(
+                event,
+                content,
+                owner_key,
+                digest_kind=digest_kind,
+                period_start=period_start,
+                period_end=period_end,
+                source_ids=source_ids,
+                retention=retention,
+                day=day,
+            )
 
     def _write_diary_path_impl(
         self,
         event: MemoryEvent,
         content: str,
         owner_key: Optional[MemoryOwnerKey] = None,
+        *,
+        digest_kind: str = "raw",
+        period_start: Optional[str] = None,
+        period_end: Optional[str] = None,
+        source_ids: Optional[list[str]] = None,
+        retention: str = "normal",
+        day: Optional[str] = None,
     ) -> dict:
         now = datetime.now(UTC)
-        day = now.strftime("%Y-%m-%d")
+        day = day or now.strftime("%Y-%m-%d")
+        period_start = period_start or day
+        period_end = period_end or day
         node_id: Optional[str] = None
         driver = self._get_driver()
         if driver is None:
@@ -766,7 +792,14 @@ class LedgerWriter:
                     content_override=content,
                     node_label="Diary",
                     memory_type="diary",
-                    extra_props={"day": day},
+                    extra_props={
+                        "day": day,
+                        "digest_kind": digest_kind,
+                        "period_start": period_start,
+                        "period_end": period_end,
+                        "source_ids": list(source_ids or []),
+                        "retention": retention,
+                    },
                 )
             except Exception:
                 logger.warning("write_diary_path: 创建 Diary 节点失败，仅落 PG", exc_info=True)
@@ -779,6 +812,11 @@ class LedgerWriter:
                 "tier": "hot",
                 "timestamp": now.isoformat(),
                 "day": day,
+                "digest_kind": digest_kind,
+                "period_start": period_start,
+                "period_end": period_end,
+                "source_ids": list(source_ids or []),
+                "retention": retention,
                 "content": content,
                 "node_id": node_id or "",
                 "session_id": event.session_id,
@@ -820,6 +858,9 @@ class LedgerWriter:
             "diary_node_id": node_id,
             "projection_id": memory_id,
             "day": day,
+            "digest_kind": digest_kind,
+            "period_start": period_start,
+            "period_end": period_end,
         }
 
     # =========================================================

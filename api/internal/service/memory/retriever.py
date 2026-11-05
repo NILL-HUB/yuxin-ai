@@ -253,10 +253,83 @@ class MemoryRetriever:
         results = self._system2_deep_search(query, owner_key, options)
         if plan is not None:
             results = self.apply_recall_plan(plan, results)
+            results = self._append_cold_recall(
+                query, owner_key, options, plan, results
+            )
         # 访问反馈：只对最终返回集回写（System 1 的 Digest 文本不涉及具体节点）
         self._touch_access_best_effort(results, owner_key)
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
         return results
+
+    def _append_cold_recall(
+        self,
+        query: str,
+        owner_key: str,
+        options: RetrievalOptions,
+        plan,
+        results: list[RetrievalResult],
+    ) -> list[RetrievalResult]:
+        """显式深回忆：第二段只查 cold 层（2026-11-05）。
+
+        触发条件（plan 是唯一权威）：
+        - ``cold_priority``：查询明确指向远期（「很久以前/曾经/去年」），
+          即使 hot/warm 有结果也查冷层；
+        - 否则仅当首轮结果少于 ``cold_min_results`` 时兜底。
+
+        cold 结果**不吃 min_score**：冷层的时间衰减分数必然低，用常规门槛会
+        把唯一可用的远期记忆全部滤掉；这里只做主题相关性过滤（plan 同一判据）。
+        """
+        if not getattr(plan, "allow_cold", False):
+            return results
+        cold_priority = bool(getattr(plan, "cold_priority", False))
+        cold_min = int(getattr(plan, "cold_min_results", 2) or 2)
+        if not cold_priority and len(results) >= cold_min:
+            return results
+
+        cold_options = options.model_copy(
+            update={
+                "tier_mode": "cold",
+                "top_k": max(int(getattr(plan, "cold_top_k", 3) or 3), 1),
+                # 冷层不再扩候选：只需少量远期证据，避免拖慢预算
+                "prefer_deep": True,
+            }
+        )
+        try:
+            cold_results = self._system2_deep_search(query, owner_key, cold_options)
+        except Exception:
+            logger.warning("_append_cold_recall: 冷层检索失败（不影响主结果）", exc_info=True)
+            return results
+
+        seen = {item.memory_id for item in results}
+        picked: list[RetrievalResult] = []
+        for item in cold_results:
+            if item.memory_id in seen:
+                continue
+            if not cold_priority and not plan.matches_query_topic(
+                str(getattr(item, "content", "") or ""),
+                float(getattr(item, "score", 0.0) or 0.0),
+            ):
+                continue
+            item.metadata = {
+                **(item.metadata or {}),
+                "memory_tier": "cold",
+                "is_old_memory": True,
+            }
+            picked.append(item)
+            seen.add(item.memory_id)
+            if len(picked) >= cold_options.top_k:
+                break
+
+        if not picked:
+            return results
+        logger.info(
+            "_append_cold_recall: 冷层补召回 %d 条 owner=%s query=%r",
+            len(picked),
+            owner_key,
+            str(query or "")[:40],
+        )
+        # 明确问「很久以前」时，远期证据应该排在近期流水之前
+        return picked + results if cold_priority else results + picked
 
     @staticmethod
     def _result_memory_type(result) -> str:
@@ -482,7 +555,10 @@ class MemoryRetriever:
             relevant = [
                 item
                 for item, score in zip(candidates, scores)
+                # 冷层结果不参与分数门槛：时间衰减必然低分，但它是显式
+                # 深回忆的唯一证据（是否允许 cold 已由 plan 决定）
                 if score >= threshold
+                or (getattr(item, "metadata", None) or {}).get("is_old_memory")
             ]
             allowed, withheld = self._split_confidential(relevant, access)
             if status is not None:
@@ -491,6 +567,16 @@ class MemoryRetriever:
                 status["relevant_count"] = len(relevant)
                 status["score_threshold"] = threshold
             return allowed, withheld
+
+        # 时间/回顾类查询走确定性时间线（2026-11-05）：日记/摘要与查询文本
+        # 没有共同词，BM25 短语召回恒空（实测「我昨天做了什么」= 0 条）。
+        if route.intent in ("temporal", "reflection") and time_window:
+            timeline_text = self._timeline_text(owner_key, time_window, query)
+            if timeline_text:
+                if status is not None:
+                    status["timeline_days"] = time_window
+                    status["withheld"] = []
+                return timeline_text[:max_chars]
 
         if route.prefer_deep:
             allowed, withheld = _collect(
@@ -588,12 +674,21 @@ class MemoryRetriever:
 
     @staticmethod
     def _assemble_text(results, max_chars: int, per_item: int = 600) -> str:
-        """把检索结果组装为可注入文本（保留命中原文，逐条截断）。"""
-        lines = [
-            str(getattr(item, "content", "") or "").strip()[:per_item]
-            for item in (results or [])[:5]
-        ]
-        return "\n".join(line for line in lines if line)[:max_chars]
+        """把检索结果组装为可注入文本（保留命中原文，逐条截断）。
+
+        cold 层命中加「（较早记忆）」前缀：让模型知道这是远期证据，不能当成
+        当前事实/现状直接断言（冷层由显式深回忆第二段召回，见 ``_append_cold_recall``）。
+        """
+        lines = []
+        for item in (results or [])[:5]:
+            text = str(getattr(item, "content", "") or "").strip()[:per_item]
+            if not text:
+                continue
+            metadata = getattr(item, "metadata", None) or {}
+            if metadata.get("is_old_memory"):
+                text = f"（较早记忆）{text}"
+            lines.append(text)
+        return "\n".join(lines)[:max_chars]
 
     @staticmethod
     def _resolve_view_filter(
@@ -658,11 +753,15 @@ class MemoryRetriever:
         return f"AND ({parts})"
 
     @staticmethod
-    def _recallable_clause(alias: str) -> str:
+    def _recallable_clause(alias: str, tier_mode: str = "hot_warm") -> str:
         """图节点「可召回」判据（遗忘的唯一权威谓词）。
 
         所有走 Neo4j 的分支（BM25 / 社区主题 / 图扩展节点实体化）必须复用本谓词：
-        冷层（``storage_tier='cold'``）、已失效、已取代/废弃、软删的节点一律不可召回。
+        已失效、已取代/废弃、软删的节点一律不可召回。
+        ``tier_mode`` 是层级范围的唯一开关：
+        - ``hot_warm``（默认）：冷层不参与常规召回；
+        - ``cold``：只取冷层（显式深回忆第二段）；
+        - ``all``：不限层级（内部诊断/测试）。
         历史上只有 BM25 分支带 tier 过滤，图扩展与社区分支可以绕过——冷记忆会从
         旁路重新进入结果，遗忘等于没发生。
         """
@@ -670,8 +769,53 @@ class MemoryRetriever:
             f"coalesce({alias}.is_active, true) <> false "
             f"AND {alias}.t_invalidated_at IS NULL "
             f"AND ({alias}.status IS NULL OR NOT ({alias}.status IN ['superseded', 'deprecated'])) "
-            f"AND ({alias}.storage_tier IS NULL OR {alias}.storage_tier IN ['hot', 'warm'])"
+            f"AND {MemoryRetriever._tier_clause(alias, tier_mode)}"
         )
+
+    @staticmethod
+    def _tier_clause(alias: str, tier_mode: str = "hot_warm") -> str:
+        """层级范围谓词（唯一开关；图分支与 SQL 分支共用同一语义）。"""
+        return {
+            "cold": f"{alias}.storage_tier = 'cold'",
+            "all": "true",
+        }.get(
+            tier_mode,
+            f"({alias}.storage_tier IS NULL OR {alias}.storage_tier IN ['hot', 'warm'])",
+        )
+
+    def _timeline_text(
+        self, owner_key: str, days: int, query: str = "", max_chars: int = 900
+    ) -> str:
+        """按时间窗读取日记/摘要（时间线通道，单一实现）。
+
+        「昨天/今天/前天」用**精确单日**而非窗口：时间窗规则里「昨天」=2 天
+        是为了覆盖跨零点，但回答「昨天做了什么」不该把今天的记录也带出来。
+        """
+        try:
+            from datetime import timedelta
+
+            from internal.service.memory.diary_timeline import DiaryTimeline
+
+            timeline = DiaryTimeline(self._driver or self._get_driver())
+            today = datetime.now(UTC).date()
+            text = str(query or "")
+            start_day = end_day = None
+            if "昨天" in text or "昨日" in text:
+                start_day = end_day = (today - timedelta(days=1)).isoformat()
+            elif "今天" in text or "今日" in text:
+                start_day = end_day = today.isoformat()
+            elif "前天" in text:
+                start_day = end_day = (today - timedelta(days=2)).isoformat()
+            entries = timeline.query(
+                owner_key,
+                days=days,
+                start_day=start_day,
+                end_day=end_day,
+            )
+            return timeline.assemble(entries, max_chars=max_chars)
+        except Exception:
+            logger.warning("_timeline_text: 时间线读取失败（回退语义检索）", exc_info=True)
+            return ""
 
     # =========================================================
     # System 1: Digest 缓存快速路径
@@ -752,6 +896,7 @@ class MemoryRetriever:
         """
         top_k = options.top_k
         recall_k = top_k * 2
+        tier_mode = str(getattr(options, "tier_mode", "hot_warm") or "hot_warm")
         # 视图限制（PolicyRouter.select_views 产出；None = 不限）
         view_filter = self._resolve_view_filter(options.view_names)
         # 时间窗（REST / 调用方显式设置；None = 不限）
@@ -759,7 +904,9 @@ class MemoryRetriever:
 
         # ① TKG BM25 粗召回
         all_candidates: dict[str, RetrievalResult] = {}
-        tkg_results = self._tkg_recall(query, owner_key, recall_k, view_filter, time_cutoff)
+        tkg_results = self._tkg_recall(
+            query, owner_key, recall_k, view_filter, time_cutoff, tier_mode
+        )
         for result in tkg_results:
             all_candidates[result.memory_id] = result
 
@@ -767,7 +914,7 @@ class MemoryRetriever:
         query_embedding = self._embed_query(query)
         if query_embedding:
             vector_results = self._vector_recall(
-                query_embedding, owner_key, recall_k, view_filter, time_cutoff
+                query_embedding, owner_key, recall_k, view_filter, time_cutoff, tier_mode
             )
             for result in vector_results:
                 mem_id = result.memory_id
@@ -795,7 +942,7 @@ class MemoryRetriever:
         # ③ Community 主题级召回（P5 新皮层）：命中主题时一并纳入候选，
         #     后续图扩展从主题沿 TOPIC_OF/MEMBER_OF 拉起其成员作为间接证据。
         community_results = self._community_recall(
-            query, owner_key, recall_k, view_filter, time_cutoff
+            query, owner_key, recall_k, view_filter, time_cutoff, tier_mode
         )
         for result in community_results:
             if result.memory_id not in all_candidates:
@@ -808,7 +955,9 @@ class MemoryRetriever:
             for node_id, activation in spread_results:
                 if node_id not in all_candidates:
                     # 获取节点数据（带主体谓词，防跨主体取到他人节点）
-                    node_data = self._get_node_data(node_id, owner_key=owner_key)
+                    node_data = self._get_node_data(
+                        node_id, owner_key=owner_key, tier_mode=tier_mode
+                    )
                     if not node_data:
                         continue
                     # 视图限制与时间窗同样作用于扩展节点：不允许有分支绕过；
@@ -879,6 +1028,7 @@ class MemoryRetriever:
         top_k: int,
         view_filter: Optional[tuple[set[str], set[str]]] = None,
         time_cutoff: Optional[datetime] = None,
+        tier_mode: str = "hot_warm",
     ) -> list[RetrievalResult]:
         """Neo4j 全文索引 BM25 粗召回。
 
@@ -926,7 +1076,7 @@ class MemoryRetriever:
             CALL db.index.fulltext.queryNodes("memoryFullText", $query)
             YIELD node, score
             WHERE {owner.neo4j_filter_condition("node")}
-              AND {self._recallable_clause("node")}
+              AND {self._recallable_clause("node", tier_mode)}
               {label_clause}
               {time_clause}
             WITH node, score
@@ -1001,6 +1151,7 @@ class MemoryRetriever:
         top_k: int,
         view_filter: Optional[tuple[set[str], set[str]]] = None,
         time_cutoff: Optional[datetime] = None,
+        tier_mode: str = "hot_warm",
     ) -> list[RetrievalResult]:
         """pgvector 向量检索精召回（按维度分表，HNSW 索引 + ``<=>`` 余弦距离）。
 
@@ -1040,6 +1191,16 @@ class MemoryRetriever:
             time_clause = " AND um.created_at >= :cutoff"
             time_binds["cutoff"] = time_cutoff
 
+        if tier_mode == "cold":
+            tier_clause = " AND um.metadata->>'storage_tier' = 'cold'"
+        elif tier_mode == "all":
+            tier_clause = ""
+        else:
+            tier_clause = (
+                " AND (um.metadata->>'storage_tier' IS NULL"
+                " OR um.metadata->>'storage_tier' IN ('hot', 'warm'))"
+            )
+
         db = self._db or self._get_db()
         if db is None:
             logger.warning("_vector_recall: 数据库不可用")
@@ -1077,9 +1238,8 @@ class MemoryRetriever:
                 WHERE {owner_where}
                   AND um.status = 'active'
                   -- 遗忘的 PG 侧判据：层级由巩固任务镜像进 metadata，缺省视为 hot。
-                  -- 不加这条时，冷层只对 BM25 生效，语义通道仍会召回「已遗忘」的记忆。
-                  AND (um.metadata->>'storage_tier' IS NULL
-                       OR um.metadata->>'storage_tier' IN ('hot', 'warm'))
+                  -- tier_mode=cold 时只查冷层（显式深回忆第二段）。
+                  {tier_clause}
                   {type_clause}
                   {time_clause}
                 ORDER BY v.embedding <=> CAST(:embedding AS vector)
@@ -1165,6 +1325,7 @@ class MemoryRetriever:
         top_k: int = 10,
         view_filter: Optional[tuple[set[str], set[str]]] = None,
         time_cutoff: Optional[datetime] = None,
+        tier_mode: str = "hot_warm",
     ) -> list[RetrievalResult]:
         """Community 主题级召回（P5 新皮层枢纽）。
 
@@ -1210,9 +1371,8 @@ class MemoryRetriever:
             WHERE {owner.neo4j_filter_condition("node")}
               AND node.is_active <> false
               AND (node.status IS NULL OR node.status IN ['candidate', 'active'])
-              // 冷层同样不可召回（与 _recallable_clause 的 tier 规则一致；
-              // 主题另有 candidate/active 状态约束，故不整段复用）
-              AND (node.storage_tier IS NULL OR node.storage_tier IN ['hot', 'warm'])
+              // 层级规则与 _recallable_clause 同源（主题另有 candidate/active 约束）
+              AND {self._tier_clause("node", tier_mode)}
               {time_clause}
             WITH node, score
             ORDER BY score DESC
@@ -1466,7 +1626,9 @@ class MemoryRetriever:
             logger.warning("_embed_query: 查询向量化失败", exc_info=True)
             return None
 
-    def _get_node_data(self, node_id: str, owner_key: str = "") -> Optional[dict]:
+    def _get_node_data(
+        self, node_id: str, owner_key: str = "", tier_mode: str = "hot_warm"
+    ) -> Optional[dict]:
         """从 Neo4j 获取节点数据（content、timestamp 等）。
 
         ADMIN-P3c-4（缺口一）：传 ``owner_key`` 时按主体谓词约束节点归属，
@@ -1488,7 +1650,7 @@ class MemoryRetriever:
             cypher = f"""
             MATCH (n:MemoryNode {{node_id: $node_id}})
             WHERE {owner_predicate}
-              AND {self._recallable_clause("n")}
+              AND {self._recallable_clause("n", tier_mode)}
             RETURN n.content AS content,
                    n.summary AS summary,
                    n.memory_type AS memory_type,

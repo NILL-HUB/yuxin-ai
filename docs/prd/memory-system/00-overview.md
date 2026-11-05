@@ -52,7 +52,12 @@
 > 不刷新边，边权重与使用无关地单调衰减；无关联记忆则永不衰减。现在召回同时刷新
 > Episode/Diary 出边，节点层级取「最强边层级 vs 节点自身时间衰减」的较大者
 > （类别豁免一致），并把层级镜像到 `user_memory.metadata.storage_tier`，供向量召回与
-> 图分支统一按 `hot|warm` 过滤。冷记忆仍保留在库中，可由管理端恢复。
+> 图分支统一按 `hot|warm` 过滤。冷记忆不是永久删除：显式回忆时由第二段
+> cold-only 检索召回，并标注「（较早记忆）」；命中后按访问时间自然升温。
+>
+> **2026-11-05 时间线**：日记改为 raw → daily → weekly → monthly 四层（monthly 永久），
+> temporal/reflection 查询改走 `DiaryTimeline` 按 `day` 读取，不再依赖 BM25 短语
+> （实测「我昨天做了什么」此前恒 0 条）。
 
 ### 16.3 最小闭包抽象：(Ledger, Views, Policy)
 

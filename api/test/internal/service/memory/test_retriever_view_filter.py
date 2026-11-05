@@ -261,13 +261,13 @@ class TestDeepSearchViewConsistency:
         monkeypatch.setattr(
             MemoryRetriever,
             "_tkg_recall",
-            lambda self, q, o, k, vf=None, tc=None: [
+            lambda self, q, o, k, vf=None, tc=None, tier_mode="hot_warm": [
                 RetrievalResult(memory_id="seed", content="种子", score=1.0, source="bm25")
             ],
         )
         monkeypatch.setattr(MemoryRetriever, "_embed_query", lambda self, q: None)
         monkeypatch.setattr(
-            MemoryRetriever, "_community_recall", lambda self, q, o, k, vf=None, tc=None: []
+            MemoryRetriever, "_community_recall", lambda self, q, o, k, vf=None, tc=None, tier_mode="hot_warm": []
         )
         monkeypatch.setattr(
             MemoryRetriever,
@@ -277,7 +277,7 @@ class TestDeepSearchViewConsistency:
         monkeypatch.setattr(
             MemoryRetriever,
             "_get_node_data",
-            lambda self, node_id, owner_key="": {
+            lambda self, node_id, owner_key="", tier_mode="hot_warm": {
                 "content": "实体内容",
                 "timestamp": datetime.now(UTC),
                 "labels": ["Entity", "MemoryNode"],
@@ -565,13 +565,13 @@ class TestTimeRangeFilter:
         monkeypatch.setattr(
             MemoryRetriever,
             "_tkg_recall",
-            lambda self, q, o, k, vf=None, tc=None: [
+            lambda self, q, o, k, vf=None, tc=None, tier_mode="hot_warm": [
                 RetrievalResult(memory_id="seed", content="种子", score=1.0, source="bm25")
             ],
         )
         monkeypatch.setattr(MemoryRetriever, "_embed_query", lambda self, q: None)
         monkeypatch.setattr(
-            MemoryRetriever, "_community_recall", lambda self, q, o, k, vf=None, tc=None: []
+            MemoryRetriever, "_community_recall", lambda self, q, o, k, vf=None, tc=None, tier_mode="hot_warm": []
         )
         monkeypatch.setattr(
             MemoryRetriever,
@@ -581,7 +581,7 @@ class TestTimeRangeFilter:
         monkeypatch.setattr(
             MemoryRetriever,
             "_get_node_data",
-            lambda self, node_id, owner_key="": {
+            lambda self, node_id, owner_key="", tier_mode="hot_warm": {
                 "content": "很久以前的节点",
                 "timestamp": datetime.now(UTC) - timedelta(days=30),
                 "labels": ["Episode", "MemoryNode"],

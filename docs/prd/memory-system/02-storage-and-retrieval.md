@@ -343,6 +343,17 @@ class StorageTier(enum.IntEnum):
 >   SQL 与图分支（`MemoryRetriever._recallable_clause`，BM25/社区/图扩展共用）都按
 >   `hot|warm` 过滤，冷记忆不会从语义或图扩展旁路重新进入结果。
 > - **P1 在途**：热集合硬上限、容量快照；当前按主体每次最多扫描 5000 个节点，触顶会告警。
+>
+> **冷层深召回与曲线校准（2026-11-05 确认）**：
+> - 阈值校准为 **hot≈7 天 / warm≈7–92 天 / cold≈92 天+**（λ=0.05，
+>   `warm_threshold=0.01`）。历史值 0.3 会在 24 天进冷，与本文 L2「7–90 天」不符。
+> - `salience_decay_relief=0.5`：`λ_eff = λ * (1 - 0.5 * salience)`，高显著记忆衰减更慢；
+>   显著性不再只影响召回排序，也参与巩固强度。
+> - **cold 不是永久删除**：`MemoryRecallPlan.allow_cold` 在显式回忆（很久以前/曾经/还记得）
+>   或首轮结果不足时触发第二段 cold-only 检索（`tier_mode='cold'`），结果标注
+>   「（较早记忆）」并跳过 `min_score`（时间衰减必然低分）；命中后下一轮巩固按访问
+>   时间自然升温。cold 只在常规检索中默认不注入，不是不可读。
+> - **monthly 摘要** `retention='permanent'`：不参与自动降级/清理，可被容量治理下沉 cold。
 
 #### 5.2.1 节点删除与编辑策略（配合图可视化）
 

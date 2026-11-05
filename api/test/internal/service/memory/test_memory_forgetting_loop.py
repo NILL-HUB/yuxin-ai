@@ -179,11 +179,19 @@ def test_compute_node_tier_covers_orphan_memories_and_exemptions():
     decay = HebbianDecay()
     now = datetime.now(UTC)
 
-    old = now - timedelta(days=40)
-    # 普通记忆 40 天未使用：exp(-0.05*40)=0.135 → cold
-    assert decay.compute_node_tier(None, old, now=now) == StorageTier.COLD
+    old_40d = now - timedelta(days=40)
+    old_100d = now - timedelta(days=100)
+    # 90 天曲线：40 天未用 = warm（exp(-2)=0.135；cold 阈值 0.01）
+    assert decay.compute_node_tier(None, old_40d, now=now) == StorageTier.WARM
+    # 100 天未用 = cold（exp(-5)=0.0067）
+    assert decay.compute_node_tier(None, old_100d, now=now) == StorageTier.COLD
     # preference 强豁免（×0.1）：exp(-0.05*0.1*40)=0.82 → hot
-    assert decay.compute_node_tier("preference", old, now=now) == StorageTier.HOT
+    assert decay.compute_node_tier("preference", old_40d, now=now) == StorageTier.HOT
+    # 显著性调节：100 天 + salience=1 → λ_eff=0.025 → exp(-2.5)=0.082 → warm
+    assert (
+        decay.compute_node_tier(None, old_100d, now=now, salience_score=1.0)
+        == StorageTier.WARM
+    )
     # 最近使用：hot
     assert decay.compute_node_tier(None, now - timedelta(days=1), now=now) == StorageTier.HOT
     # 缺时间字段时宽容放行（按刚访问），不因数据缺失误降级
@@ -235,7 +243,9 @@ def test_purge_expired_diary_binds_owner_and_commits(monkeypatch):
 
     result = engine.purge_expired_diary(owner_key)
 
-    assert result["deleted_rows"] == 2
+    # 三层各删 2 行（fake rowcount），raw/daily/weekly 分别执行
+    assert result["deleted_rows"] == 6
+    assert set(result["by_kind"]) == {"raw", "daily", "weekly"}
     assert captured.get("committed") is True
     assert captured.get("rolled_back") is None
     # 图删除必须绑定 owner 参数（历史缺陷：只绑 cutoff → ParameterMissing）

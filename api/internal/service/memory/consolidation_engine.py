@@ -116,6 +116,7 @@ class ConsolidationEngine:
         # 阶段定义（日记提炼在最前：先把流水压成要点，再参与后续巩固）
         phases = [
             (ConsolidationPhase.DIARY.value, self._phase_diary_digest),
+            (ConsolidationPhase.DIARY_ROLLUP.value, self._phase_diary_rollup),
             (ConsolidationPhase.REPEAT.value, self._phase_repeat_detection),
             (ConsolidationPhase.ATTRIBUTION.value, self._phase_failure_attribution),
             (ConsolidationPhase.AGENT_GAP.value, self._phase_agent_gap_proposal),
@@ -159,20 +160,18 @@ class ConsolidationEngine:
     # =========================================================
 
     def _phase_diary_digest(self, owner_key: str) -> dict:
-        """近 N 天未处理日记 → LLM 提炼 → 一条 **Diary 摘要**。
+        """近 N 天未处理 **原始日记** → 按日 LLM 提炼 → daily 摘要。
 
-        日记是「用户问 + 助手答」的流水，不直接进长期记忆；每日巩固把流水
-        压缩成要点。2026-10-24 修正：摘要**不能写成 Episode**——它把视频、
-        周报、天气等多个主题压进同一条记录，会变成“什么查询都能命中”的
-        万能记忆（真机：新闻查询召回抄经视频偏好）。现在写回 Diary 层：
-        只按时间窗供「今天/最近做了什么」读取，不参与常规事实/情景召回。
+        分层（2026-11-05）：
+        - raw 流水只作为原料，按天聚合后写 ``digest_kind='daily'``；
+        - 摘要写回 Diary 层（不是 Episode），只按时间窗读取、不参与事实召回；
+        - 提炼结果不带 explicit_category——系统归纳不得进入画像；
+        - 无论是否提炼出内容都标记 raw 已处理，避免寒暄流水反复消耗 LLM。
 
-        提炼结果**不带 explicit_category**——它是系统归纳而非用户明确陈述，
-        不得进入画像（警戒线：记忆污染）。无论是否提炼出内容都标记已处理，
-        避免寒暄流水每天重复消耗 LLM；摘要自身也要标记 processed，防止
-        下一轮把它当新日记再次提炼（递归摘要）。
+        旧实现把 7 天流水压成一条摘要：无法回答「某天做了什么」，且摘要
+        直接参与下一轮提炼（递归摘要）。现在按天分组，天然支持时间线。
         """
-        empty = {"count": 0, "diary_scanned": 0, "digests_written": 0}
+        empty = {"count": 0, "diary_scanned": 0, "digests_written": 0, "days": 0}
         driver = self._get_driver()
         if driver is None:
             return empty
@@ -181,25 +180,237 @@ class ConsolidationEngine:
         if not entries:
             return empty
 
-        node_ids = [str(e.get("node_id")) for e in entries if e.get("node_id")]
-        digest = self._distill_diary(entries)
-        written = 0
-        if digest:
-            digest_node_id = self._write_diary_digest(owner_key, digest, entries)
-            if digest_node_id:
-                written = 1
-                # 摘要本身也是 Diary：标记 processed，避免下一轮被再次提炼。
-                node_ids.append(digest_node_id)
+        groups: dict[str, list[dict]] = {}
+        for entry in entries:
+            day = self._entry_day(entry)
+            groups.setdefault(day, []).append(entry)
 
-        self._mark_diary_processed(driver, owner_key, node_ids)
+        written = 0
+        for day, day_entries in sorted(groups.items()):
+            digest = self._distill_diary(day_entries)
+            if digest:
+                digest_node_id = self._write_diary_digest(
+                    owner_key,
+                    digest,
+                    day_entries,
+                    digest_kind="daily",
+                    period_start=day,
+                    period_end=day,
+                )
+                if digest_node_id:
+                    written += 1
+            # 无论是否产出摘要，都标记 raw 已处理：寒暄/失败流水不重复消耗 LLM
+            self._mark_diary_processed(
+                driver,
+                owner_key,
+                [str(e.get("node_id")) for e in day_entries if e.get("node_id")],
+            )
+
         return {
             "count": len(entries),
             "diary_scanned": len(entries),
             "digests_written": written,
+            "days": len(groups),
         }
 
+    @staticmethod
+    def _entry_day(entry: dict) -> str:
+        """从日记得出归属日（优先节点 day，回退 created_at 前 10 位）。"""
+        day = str(entry.get("day") or "").strip()
+        if day:
+            return day[:10]
+        created = _coerce_datetime(entry.get("created_at"))
+        return (created or datetime.now(UTC)).strftime("%Y-%m-%d")
+
+    def _phase_diary_rollup(self, owner_key: str) -> dict:
+        """daily → weekly → monthly 逐级聚合（2026-11-05）。
+
+        只处理**完整周期**：当周/当月不提前聚合，避免后续几天的日记被漏掉。
+        monthly 写 ``retention='permanent'``，不参与自动降级与清理（可下沉 cold）。
+        """
+        empty = {
+            "daily_rolled": 0,
+            "weekly_written": 0,
+            "weekly_rolled": 0,
+            "monthly_written": 0,
+        }
+        driver = self._get_driver()
+        if driver is None:
+            return empty
+
+        today = datetime.now(UTC).date()
+        result = dict(empty)
+
+        # ── daily → weekly：按 ISO 周分组，只处理已结束的周 ──
+        daily = self._query_unrolled_digests(driver, owner_key, "daily", limit=400)
+        week_groups: dict[tuple[str, str], list[dict]] = {}
+        for entry in daily:
+            start = str(entry.get("period_start") or entry.get("day") or "")[:10]
+            if not start:
+                continue
+            start_date = datetime.strptime(start, "%Y-%m-%d").date()
+            week_start = start_date - timedelta(days=start_date.weekday())
+            week_end = week_start + timedelta(days=6)
+            if week_end >= today:
+                continue  # 本周未结束，等下周再聚合
+            week_groups.setdefault(
+                (week_start.isoformat(), week_end.isoformat()), []
+            ).append(entry)
+
+        for (week_start, week_end), entries in sorted(week_groups.items()):
+            digest = self._distill_diary(entries)
+            if digest:
+                node_id = self._write_diary_digest(
+                    owner_key,
+                    digest,
+                    entries,
+                    digest_kind="weekly",
+                    period_start=week_start,
+                    period_end=week_end,
+                )
+                if node_id:
+                    result["weekly_written"] += 1
+            count = self._mark_diary_rolled_up(
+                driver,
+                owner_key,
+                [str(e.get("node_id")) for e in entries if e.get("node_id")],
+            )
+            result["daily_rolled"] += count
+
+        # ── weekly → monthly：按自然月聚合**该月全部周摘要**，只处理已结束的月 ──
+        # 不用「未滚动的 weekly」作为输入：否则同一个月每周都会生成一个新的月摘要。
+        weekly = self._query_weekly_for_months(driver, owner_key)
+        month_groups: dict[str, list[dict]] = {}
+        current_month = today.strftime("%Y-%m")
+        for entry in weekly:
+            start = str(entry.get("period_start") or entry.get("day") or "")[:10]
+            if not start:
+                continue
+            month = start[:7]
+            if month >= current_month:
+                continue  # 本月未结束
+            month_groups.setdefault(month, []).append(entry)
+
+        for month, entries in sorted(month_groups.items()):
+            month_start, month_end = self._month_bounds(month)
+            already = self._monthly_exists(driver, owner_key, month_start)
+            if not already:
+                digest = self._distill_diary(entries)
+                if digest:
+                    node_id = self._write_diary_digest(
+                        owner_key,
+                        digest,
+                        entries,
+                        digest_kind="monthly",
+                        period_start=month_start,
+                        period_end=month_end,
+                        retention="permanent",
+                    )
+                    if node_id:
+                        result["monthly_written"] += 1
+            else:
+                logger.info(
+                    "_phase_diary_rollup: %s 月摘要已存在，跳过重复生成 owner=%s",
+                    month,
+                    owner_key,
+                )
+            count = self._mark_diary_rolled_up(
+                driver,
+                owner_key,
+                [str(e.get("node_id")) for e in entries if e.get("node_id")],
+            )
+            result["weekly_rolled"] += count
+
+        return result
+
+    def _query_weekly_for_months(self, driver, owner_key: str) -> list[dict]:
+        """查询近 400 天的 weekly 摘要（含已滚动），供按月聚合。"""
+        owner = MemoryOwnerKey.parse(owner_key)
+        cutoff = (datetime.now(UTC) - timedelta(days=400)).strftime("%Y-%m-%d")
+        cypher = f"""
+        MATCH (d:Diary)
+        WHERE {owner.neo4j_filter_condition("d")}
+          AND coalesce(d.digest_kind, 'raw') = 'weekly'
+          AND d.period_start >= $cutoff
+          AND coalesce(d.is_active, true) = true
+        RETURN d.node_id AS node_id, d.content AS content,
+               d.period_start AS period_start, d.period_end AS period_end
+        ORDER BY d.period_start ASC
+        """
+        with driver.session() as session:
+            return [
+                {
+                    "node_id": record.get("node_id"),
+                    "content": record.get("content") or "",
+                    "period_start": record.get("period_start"),
+                    "period_end": record.get("period_end"),
+                }
+                for record in session.run(
+                    cypher, cutoff=cutoff, **owner.neo4j_props()
+                )
+            ]
+
+    def _monthly_exists(self, driver, owner_key: str, month_start: str) -> bool:
+        """该月是否已有 monthly 摘要（幂等守卫）。"""
+        owner = MemoryOwnerKey.parse(owner_key)
+        cypher = f"""
+        MATCH (d:Diary)
+        WHERE {owner.neo4j_filter_condition("d")}
+          AND coalesce(d.digest_kind, 'raw') = 'monthly'
+          AND d.period_start = $month_start
+        RETURN count(d) AS c
+        """
+        with driver.session() as session:
+            record = session.run(
+                cypher, month_start=month_start, **owner.neo4j_props()
+            ).single()
+        return bool((record or {}).get("c"))
+
+    @staticmethod
+    def _month_bounds(month: str) -> tuple[str, str]:
+        """``YYYY-MM`` → (当月第一天, 当月最后一天)。"""
+        start = datetime.strptime(f"{month}-01", "%Y-%m-%d").date()
+        next_month = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+        end = next_month - timedelta(days=1)
+        return start.isoformat(), end.isoformat()
+
+    def _query_unrolled_digests(
+        self, driver, owner_key: str, kind: str, *, limit: int = 200
+    ) -> list[dict]:
+        """查询尚未向上聚合的摘要节点（daily/weekly）。"""
+        owner = MemoryOwnerKey.parse(owner_key)
+        cutoff = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
+        cypher = f"""
+        MATCH (d:Diary)
+        WHERE {owner.neo4j_filter_condition("d")}
+          AND coalesce(d.digest_kind, 'raw') = $kind
+          AND d.rolled_up IS NULL
+          AND d.period_start <= $cutoff
+          AND coalesce(d.is_active, true) = true
+        RETURN d.node_id AS node_id, d.content AS content,
+               d.period_start AS period_start, d.period_end AS period_end
+        ORDER BY d.period_start ASC
+        LIMIT $limit
+        """
+        with driver.session() as session:
+            return [
+                {
+                    "node_id": record.get("node_id"),
+                    "content": record.get("content") or "",
+                    "period_start": record.get("period_start"),
+                    "period_end": record.get("period_end"),
+                }
+                for record in session.run(
+                    cypher,
+                    kind=kind,
+                    cutoff=cutoff,
+                    limit=max(int(limit), 1),
+                    **owner.neo4j_props(),
+                )
+            ]
+
     def _query_unprocessed_diary(self, driver, owner_key: str) -> list[dict]:
-        """查询近 N 天未提炼的 Diary 节点（时间升序，限流）。"""
+        """查询近 N 天未提炼的 **raw** 日记（时间升序，限流）。"""
         days = max(int(getattr(self._config, "diary_digest_days", 7) or 7), 1)
         limit = max(int(getattr(self._config, "diary_digest_max_entries", 40) or 40), 1)
         owner = MemoryOwnerKey.parse(owner_key)
@@ -209,8 +420,10 @@ class ConsolidationEngine:
         WHERE {owner.neo4j_filter_condition("d")}
           AND d.created_at >= $cutoff
           AND d.processed IS NULL
+          AND coalesce(d.digest_kind, 'raw') = 'raw'
           AND coalesce(d.is_active, true) = true
-        RETURN d.node_id AS node_id, d.content AS content, d.created_at AS created_at
+        RETURN d.node_id AS node_id, d.content AS content,
+               d.created_at AS created_at, d.day AS day
         ORDER BY d.created_at ASC
         LIMIT $limit
         """
@@ -220,8 +433,11 @@ class ConsolidationEngine:
                     "node_id": record.get("node_id"),
                     "content": record.get("content") or "",
                     "created_at": record.get("created_at"),
+                    "day": record.get("day"),
                 }
-                for record in session.run(cypher, cutoff=cutoff, limit=limit, **owner.neo4j_props())
+                for record in session.run(
+                    cypher, cutoff=cutoff, limit=limit, **owner.neo4j_props()
+                )
             ]
 
     def _distill_diary(self, entries: list[dict]) -> Optional[str]:
@@ -274,9 +490,20 @@ class ConsolidationEngine:
         return content if len(content) > 5 else None
 
     def _write_diary_digest(
-        self, owner_key: str, digest: str, entries: list[dict]
+        self,
+        owner_key: str,
+        digest: str,
+        entries: list[dict],
+        *,
+        digest_kind: str = "daily",
+        period_start: Optional[str] = None,
+        period_end: Optional[str] = None,
+        retention: str = "normal",
     ) -> str | None:
         """把日记要点写成一条 **Diary**（不抽实体、不写向量、不进 Episode 召回）。
+
+        ``digest_kind`` 必须落库（节点属性 + PG metadata）：否则无法区分
+        raw/daily/weekly/monthly，也无法按层清理与时间线读取。
 
         Returns:
             新 Diary 的 node_id；写入失败返回 None。
@@ -286,15 +513,19 @@ class ConsolidationEngine:
         from internal.service.memory.ledger_writer import LedgerWriter
 
         owner = MemoryOwnerKey.parse(owner_key)
+        source_ids = [
+            str(e.get("node_id")) for e in entries if e.get("node_id")
+        ][:40]
         event = MemoryEvent(
             content=digest,
             source=EventSource.SYSTEM_OBSERVATION,
             user_id=str(owner.owner_account_id or owner_key),
             metadata={
-                "digest_kind": "diary_digest",
-                "source_diary_ids": [
-                    str(e.get("node_id")) for e in entries if e.get("node_id")
-                ][:40],
+                "digest_kind": digest_kind,
+                "period_start": period_start,
+                "period_end": period_end,
+                "source_diary_ids": source_ids,
+                "retention": retention,
             },
         )
         try:
@@ -303,6 +534,12 @@ class ConsolidationEngine:
                 event=event,
                 content=digest,
                 owner_key=owner,
+                digest_kind=digest_kind,
+                period_start=period_start,
+                period_end=period_end,
+                source_ids=source_ids,
+                retention=retention,
+                day=period_start,
             )
             return str(result.get("diary_node_id") or "") or None
         except Exception:
@@ -321,6 +558,28 @@ class ConsolidationEngine:
           AND d.node_id IN $node_ids
         SET d.processed = true,
             d.processed_at = $now
+        """
+        with driver.session() as session:
+            session.run(
+                cypher,
+                node_ids=ids,
+                now=datetime.now(UTC).isoformat(),
+                **owner.neo4j_props(),
+            ).consume()
+        return len(ids)
+
+    def _mark_diary_rolled_up(self, driver, owner_key: str, node_ids: list[str]) -> int:
+        """标记摘要已向上聚合（daily→weekly / weekly→monthly），防止重复提炼。"""
+        ids = [str(i) for i in node_ids if i]
+        if not ids:
+            return 0
+        owner = MemoryOwnerKey.parse(owner_key)
+        cypher = f"""
+        MATCH (d:Diary)
+        WHERE {owner.neo4j_filter_condition("d")}
+          AND d.node_id IN $node_ids
+        SET d.rolled_up = true,
+            d.rolled_up_at = $now
         """
         with driver.session() as session:
             session.run(
@@ -752,7 +1011,9 @@ class ConsolidationEngine:
                n.explicit_category AS explicit_category,
                n.last_accessed AS last_accessed,
                n.created_at AS created_at,
-               n.storage_tier AS current_tier
+               n.storage_tier AS current_tier,
+               n.salience_score AS salience_score,
+               coalesce(n.retention, 'normal') AS retention
         LIMIT {limit}
         UNION ALL
         MATCH (n:Diary)
@@ -762,7 +1023,9 @@ class ConsolidationEngine:
                n.explicit_category AS explicit_category,
                n.last_accessed AS last_accessed,
                n.created_at AS created_at,
-               n.storage_tier AS current_tier
+               n.storage_tier AS current_tier,
+               n.salience_score AS salience_score,
+               coalesce(n.retention, 'normal') AS retention
         LIMIT {limit}
         """
         now = datetime.now(UTC)
@@ -778,11 +1041,15 @@ class ConsolidationEngine:
             node_id = str(row.get("node_id") or "")
             if not node_id:
                 continue
+            # 永久层（月摘要）不参与自动降级；只有容量治理可显式下沉 cold。
+            if str(row.get("retention") or "normal") == "permanent":
+                continue
             time_tier = decay.compute_node_tier(
                 row.get("explicit_category"),
                 _coerce_datetime(row.get("last_accessed")),
                 _coerce_datetime(row.get("created_at")),
                 now=now,
+                salience_score=row.get("salience_score"),
             ).value
             current = str(row.get("current_tier") or "hot")
             edge_tier = edge_tiers.get(node_id)
@@ -871,63 +1138,106 @@ class ConsolidationEngine:
             }
 
     def purge_expired_diary(self, owner_key: str) -> dict:
-        """清理超过留存期的日记（PG + 图），返回 ``{"deleted_rows", "deleted_nodes"}``。
+        """按层清理日记（PG + 图）：raw / daily / weekly；monthly 永不自动删。
 
-        日记是"今天干了什么"的流水，按用户要求不进长期记忆；这里只做留存边界，
-        不影响 Episode/Semantic 等长期记忆。
+        2026-11-05 分层：
+        - raw 流水：``diary_retention_days``（默认 30 天）
+        - daily 摘要：``diary_daily_retention_days``（默认 90 天）
+        - weekly 摘要：``diary_weekly_retention_days``（默认 365 天）
+        - monthly 摘要：``retention='permanent'``，不参与自动清理（容量治理另行下沉 cold）
+
+        旧实现不区分类型，摘要也会在 30 天后被删——「某天干了什么」永久丢失。
         """
         from datetime import timedelta
 
         from sqlalchemy import text as _sql_text
 
-        days = max(int(getattr(self._config, "diary_retention_days", 30) or 30), 1)
-        cutoff = datetime.now(UTC) - timedelta(days=days)
         owner = MemoryOwnerKey.parse(owner_key)
-
+        tiers = (
+            ("raw", int(getattr(self._config, "diary_retention_days", 30) or 30)),
+            ("daily", int(getattr(self._config, "diary_daily_retention_days", 90) or 90)),
+            (
+                "weekly",
+                int(getattr(self._config, "diary_weekly_retention_days", 365) or 365),
+            ),
+        )
         deleted_rows = 0
+        deleted_nodes = 0
+        deleted_by_kind: dict[str, dict[str, int]] = {}
+
+        driver = self._driver or self._get_driver()
+        for kind, days in tiers:
+            days = max(days, 1)
+            cutoff = datetime.now(UTC) - timedelta(days=days)
+            cutoff_day = cutoff.strftime("%Y-%m-%d")
+            row_count = 0
+            node_count = 0
+
+            try:
+                owner_where, owner_bind = owner.pg_sql_predicate("um")
+                row_count = int(
+                    db.session.execute(
+                        _sql_text(
+                            "DELETE FROM user_memory um "
+                            "WHERE um.memory_type = 'diary' "
+                            "AND coalesce(um.metadata->>'digest_kind', 'raw') = :kind "
+                            "AND um.created_at < :cutoff "
+                            f"AND {owner_where}"
+                        ),
+                        {**owner_bind, "kind": kind, "cutoff": cutoff},
+                    ).rowcount
+                    or 0
+                )
+            except Exception:
+                db.session.rollback()
+                logger.warning(
+                    "purge_expired_diary: PG 清理失败 kind=%s", kind, exc_info=True
+                )
+
+            if driver is not None:
+                try:
+                    cypher = f"""
+                    MATCH (d:Diary)
+                    WHERE {owner.neo4j_filter_condition("d")}
+                      AND coalesce(d.digest_kind, 'raw') = $kind
+                      AND coalesce(d.day, substring(toString(d.created_at), 0, 10)) < $cutoff_day
+                    DETACH DELETE d
+                    RETURN count(d) AS deleted
+                    """
+                    with driver.session() as session:
+                        # owner 谓词引用的 $user_id/$admin_user_id/$agent_id 必须绑定，
+                        # 否则每次清理都 ParameterMissing（历史缺陷）
+                        record = session.run(
+                            cypher,
+                            {
+                                "kind": kind,
+                                "cutoff_day": cutoff_day,
+                                **owner.neo4j_props(),
+                            },
+                        ).single()
+                        node_count = int((record or {}).get("deleted") or 0)
+                except Exception:
+                    logger.warning(
+                        "purge_expired_diary: 图节点清理失败 kind=%s", kind, exc_info=True
+                    )
+
+            deleted_by_kind[kind] = {"rows": row_count, "nodes": node_count}
+            deleted_rows += row_count
+            deleted_nodes += node_count
+
         try:
-            owner_where, owner_bind = owner.pg_sql_predicate("um")
-            deleted_rows = int(
-                db.session.execute(
-                    _sql_text(
-                        "DELETE FROM user_memory um "
-                        "WHERE um.memory_type = 'diary' AND um.created_at < :cutoff "
-                        f"AND {owner_where}"
-                    ),
-                    {**owner_bind, "cutoff": cutoff},
-                ).rowcount
-                or 0
-            )
             # 历史缺陷：只 execute 不 commit，Celery 任务结束时 session 回滚 →
-            # 留存期清理**从未真正落库**（实测 242 条 30 天以上的日记仍在）。
+            # 留存期清理从未真正落库（实测 242 条 30 天以上的日记仍在）。
             db.session.commit()
         except Exception:
             db.session.rollback()
-            logger.warning("purge_expired_diary: PG 清理失败", exc_info=True)
+            logger.warning("purge_expired_diary: 提交失败", exc_info=True)
 
-        deleted_nodes = 0
-        driver = self._driver or self._get_driver()
-        if driver is not None:
-            try:
-                cypher = f"""
-                MATCH (d:Diary)
-                WHERE {owner.neo4j_filter_condition("d")}
-                  AND datetime(d.created_at) < datetime($cutoff)
-                DETACH DELETE d
-                RETURN count(d) AS deleted
-                """
-                with driver.session() as session:
-                    # 历史缺陷：只绑 cutoff，owner 谓词引用的 $user_id /
-                    # $admin_user_id / $agent_id 全缺失 → 每次清理都抛
-                    # ParameterMissing，图节点永远删不掉。
-                    record = session.run(
-                        cypher,
-                        {"cutoff": cutoff.isoformat(), **owner.neo4j_props()},
-                    ).single()
-                    deleted_nodes = int((record or {}).get("deleted") or 0)
-            except Exception:
-                logger.warning("purge_expired_diary: 图节点清理失败", exc_info=True)
-        return {"deleted_rows": deleted_rows, "deleted_nodes": deleted_nodes}
+        return {
+            "deleted_rows": deleted_rows,
+            "deleted_nodes": deleted_nodes,
+            "by_kind": deleted_by_kind,
+        }
 
     # =========================================================
     # Phase 4: 冗余合并

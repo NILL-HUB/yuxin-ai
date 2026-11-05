@@ -81,6 +81,14 @@ _OPEN_ENDED_RECALL_MARKERS = (
     "关于我", "我的偏好", "我的画像", "我的资料", "我的目标", "我的习惯",
     "我是谁", "我叫什么", "我住哪",
 )
+# 冷层深回忆（2026-11-05）：明确指向远期记忆的 cue 视为 cold_priority，
+# 即使 hot/warm 有结果也要查冷层；其余回忆类 query 只在首轮结果不足时兜底。
+_COLD_PRIORITY_MARKERS = (
+    "很久以前", "很久之前", "多年前", "小时候", "去年", "前年", "过去", "从前", "曾经",
+)
+_COLD_ALLOW_MARKERS = _COLD_PRIORITY_MARKERS + (
+    "以前", "还记得", "记得", "上次", "当年", "早年",
+)
 # 任务型祈使句（「帮我写一个快速排序」）：句中的「我写」只是主语，不是
 # 「关于我的记忆」——不得因此放行整份 Digest（P1 真机缺陷：无关任务查询
 # 命中 "我写" 被判为自我指涉，System1 直接把整份摘要当召回结果返回）。
@@ -116,6 +124,13 @@ class MemoryRecallPlan:
     # 因为答案本来就是"关于我的所有相关记忆"。普通第一人称属性问句
     # （「我最喜欢喝什么」）仍要过主题相关性，否则同一批偏好会被整批注入。
     open_ended_recall: bool = False
+    # 冷层深回忆（2026-11-05）：默认不召回 cold；显式回忆过去或首轮结果不足时，
+    # 允许第二段 cold-only 检索。cold_priority=True 表示「很久以前/曾经」这类
+    # 明确指向远期记忆的查询，即使首轮有结果也要查冷层。
+    allow_cold: bool = False
+    cold_priority: bool = False
+    cold_min_results: int = 2
+    cold_top_k: int = 3
 
     def digest_allowed(self, digest_text: str) -> bool:
         """整份 Digest 是否可作为本次查询的命中（System 1 闸门）。
@@ -206,6 +221,13 @@ class MemoryRecallPolicy:
         profile_only = cls._is_external_info_query(text)
         self_reference = cls._is_self_referential(text)
         open_ended_recall = cls._is_open_ended_recall(text)
+        lowered = text.lower()
+        cold_priority = any(marker in lowered for marker in _COLD_PRIORITY_MARKERS)
+        allow_cold = bool(
+            cold_priority
+            or intent_value in ("reflection", "meta")
+            or any(marker in lowered for marker in _COLD_ALLOW_MARKERS)
+        )
         if profile_only:
             return MemoryRecallPlan(
                 query=text,
@@ -222,6 +244,8 @@ class MemoryRecallPolicy:
                 allow_digest_fallback=False,
                 self_reference=self_reference,
                 open_ended_recall=open_ended_recall,
+                # 外部资讯不需要翻冷层：5s 预算优先保证画像响应
+                allow_cold=False,
             )
 
         return MemoryRecallPlan(
@@ -237,6 +261,8 @@ class MemoryRecallPolicy:
             allow_digest_fallback=True,
             self_reference=self_reference,
             open_ended_recall=open_ended_recall,
+            allow_cold=allow_cold,
+            cold_priority=cold_priority,
         )
 
     @staticmethod

@@ -271,7 +271,7 @@ class TestDiaryDigest:
         monkeypatch.setattr(
             engine,
             "_write_diary_digest",
-            lambda owner, digest, es: written.append((owner, digest)) or "digest-node",
+            lambda owner, digest, es, **kw: written.append((owner, digest, kw)) or "digest-node",
         )
         marked = []
         monkeypatch.setattr(
@@ -284,9 +284,11 @@ class TestDiaryDigest:
 
         assert report["diary_scanned"] == 2
         assert report["digests_written"] == 1
-        # 源日记 + 摘要自身都要标记，避免摘要下一轮被再次提炼。
-        assert marked == ["d1", "d2", "digest-node"]
-        assert written == [("owner-1", "用户计划每周发布三条横屏短视频")]
+        # 只标记 raw 源日记；摘要写 digest_kind='daily'，不会被 raw 查询再次选中
+        assert marked == ["d1", "d2"]
+        assert written[0][0] == "owner-1"
+        assert written[0][1] == "用户计划每周发布三条横屏短视频"
+        assert written[0][2]["digest_kind"] == "daily"
 
     def test_write_diary_digest_uses_diary_path(self, monkeypatch):
         """日记摘要必须写 Diary 层，不能再写长期 Episode。"""
@@ -297,10 +299,11 @@ class TestDiaryDigest:
         captured: dict = {}
 
         class _FakeWriter:
-            def write_diary_path(self, *, event, content, owner_key=None):
+            def write_diary_path(self, *, event, content, owner_key=None, **kwargs):
                 captured["event"] = event
                 captured["content"] = content
                 captured["owner_key"] = owner_key
+                captured["kwargs"] = kwargs
                 return {"diary_node_id": "diary-node", "memory_id": "m"}
 
         class _FakeInjector:
@@ -314,6 +317,7 @@ class TestDiaryDigest:
         assert node_id == "diary-node"
         assert captured["content"] == "日记摘要"
         assert captured["event"].source == EventSource.SYSTEM_OBSERVATION
+        assert captured["kwargs"]["digest_kind"] == "daily"
 
     def test_should_skip_llm_when_no_diary(self, monkeypatch):
         engine = self._engine(monkeypatch)
@@ -324,7 +328,12 @@ class TestDiaryDigest:
         report = engine._phase_diary_digest("owner-1")
 
         assert called == []
-        assert report == {"count": 0, "diary_scanned": 0, "digests_written": 0}
+        assert report == {
+            "count": 0,
+            "diary_scanned": 0,
+            "digests_written": 0,
+            "days": 0,
+        }
 
     def test_should_mark_processed_even_without_digest(self, monkeypatch):
         engine = self._engine(monkeypatch)

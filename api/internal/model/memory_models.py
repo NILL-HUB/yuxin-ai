@@ -174,6 +174,7 @@ class ConsolidationPhase(str, Enum):
     """巩固引擎执行阶段。"""
 
     DIARY = "diary_digest"  # 日记→日记摘要（写回 Diary 层，2026-10-24 收回长期 Episode）
+    DIARY_ROLLUP = "diary_rollup"  # 日摘要→周摘要→月摘要（2026-11-05 分层）
     REPEAT = "repeat_detection"  # 重问检测：相似提问→前一条判未解决（阶段 0a，2026-10-24）
     ATTRIBUTION = "failure_attribution"  # LLM 失败归因：补空归因（阶段 0a2，2026-10-24）
     AGENT_GAP = "agent_gap_proposal"  # 失败聚类→Agent 创建提案（阶段 0a3，2026-10-26）
@@ -511,6 +512,13 @@ class RetrievalOptions(BaseModel):
     prefer_deep: bool = Field(
         default=False,
         description="跳过 System 1 摘要快路径、直连深度检索（策略路由判定 prefer_deep 时使用）",
+    )
+    tier_mode: str = Field(
+        default="hot_warm",
+        description=(
+            "存储层级范围：hot_warm=只召回热/温层（默认）；"
+            "cold=只召回冷层（显式深回忆第二段）；all=不限层级"
+        ),
     )
 
 

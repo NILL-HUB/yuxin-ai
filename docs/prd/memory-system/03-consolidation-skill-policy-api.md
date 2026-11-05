@@ -93,6 +93,14 @@
 >   现签名改为可选 `user_ids`，只调用 `run_tier_scan`（阶段 3 + PG 镜像）。
 > - **层级扫描补全**：边扫描后追加节点时间衰减（孤儿记忆），节点层级取较强者，
 >   并把结果镜像到 `user_memory.metadata.storage_tier`。
+> - **日记分层（2026-11-05）**：raw 流水 → daily（按日聚合）→ weekly（按 ISO 周）
+>   → monthly（自然月，`retention='permanent'`）。`digest_kind/period_start/period_end/
+>   source_ids/retention` 落图节点与 PG metadata；同月 monthly 幂等（已存在跳过）。
+>   保留期：raw 30 天 / daily 90 天 / weekly 365 天 / monthly 永久；`purge_expired_diary`
+>   按 `coalesce(metadata->>'digest_kind','raw')` 分层清理。
+> - **时间线读取**：`DiaryTimeline` 按 `day` 时间窗查询（不依赖 BM25/向量），
+>   temporal/reflection 意图在 `retrieve_for_chat` 中优先注入「最近活动」；
+>   「昨天/今天/前天」用精确单日，历史日期优先摘要、今天优先 raw。
 >
 > **v5.1 设计更新（2026-07-09）**
 >

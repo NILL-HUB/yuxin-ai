@@ -133,8 +133,13 @@ class DecayConfig(BaseModel):
     # 共现统计时间窗（小时），默认一周
     cooccurrence_window_hours: int = 168
     # 热度分级阈值
+    # λ=0.05 时：hot≈7 天、warm≈7–92 天、cold≈92 天+（与设计文档 L2 7–90 天对齐）。
+    # 历史值 warm_threshold=0.3 会让 24 天就进 cold，与文档的 90 天严重不符。
     hot_threshold: float = 0.7
-    warm_threshold: float = 0.3
+    warm_threshold: float = 0.01
+    # 显著性调节：λ_eff = λ * (1 - relief * salience)。
+    # 高显著（情绪强/目标相关）记忆衰减更慢，避免重要事件和闲聊同速遗忘。
+    salience_decay_relief: float = 0.5
 
 
 class RetrievalConfig(BaseModel):
@@ -184,9 +189,11 @@ class ConsolidationConfig(BaseModel):
 
     # 情节记忆转化为语义记忆的最小年龄（天）
     episode_age_days: int = 7
-    # 日记留存天数（2026-10-19）：日记只是"今天干了什么"的流水，不参与长期召回，
-    # 到期由每日巩固顺手清理（保护用户可预期的留存边界，也避免无限膨胀）。
+    # 日记留存（2026-11-05 分层）：raw 流水短期保留；daily/weekly 摘要逐级加长；
+    # monthly 永久层 `retention='permanent'` 不参与自动清理与层级降级。
     diary_retention_days: int = 30
+    diary_daily_retention_days: int = 90
+    diary_weekly_retention_days: int = 365
     # 日记反哺（2026-10-21）：近 N 天的日记流水聚合提炼为一条长期 Episode。
     # 只提炼用户侧的事实/偏好/目标，不把助手解释当记忆；单次最多处理条数用于限流。
     diary_digest_days: int = 7

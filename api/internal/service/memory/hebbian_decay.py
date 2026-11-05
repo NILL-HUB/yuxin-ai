@@ -187,6 +187,7 @@ class HebbianDecay:
         last_accessed: Optional[datetime],
         created_at: Optional[datetime] = None,
         now: Optional[datetime] = None,
+        salience_score: Optional[float] = None,
     ) -> StorageTier:
         """按「节点自身最后使用时间」计算保留层级（与边无关）。
 
@@ -195,7 +196,11 @@ class HebbianDecay:
         ``batch_update_weights``，于是永不衰减——「遗忘」只对少数记忆生效。
         节点自身的时间衰减补上这一块，并天然覆盖「最近被召回但边很旧」的情况。
 
-        衰减沿用与边一致的公式与豁免：weight = exp(-λ * exemption * Δt_days)。
+        衰减沿用与边一致的公式与豁免，并叠加杏仁核显著性：
+        ``λ_eff = λ * exemption * (1 - relief * salience)``。
+        高显著事件（情绪强/目标相关/结果影响大）衰减更慢，符合「重要的事记得久」；
+        relief 由 ``DecayConfig.salience_decay_relief`` 控制，缺失/非法按 0 处理。
+
         ``last_accessed`` 缺失时回退 ``created_at``；两者都缺失按「刚访问」处理
         （宽容放行，不因数据缺字段而误删可召回性）。
         """
@@ -211,7 +216,20 @@ class HebbianDecay:
 
         delta_days = max((now - reference).total_seconds() / 86400.0, 0.0)
         exemption = self._get_exemption_factor(explicit_category)
-        weight = math.exp(-self._config.lambda_decay * exemption * delta_days)
+        try:
+            salience = float(salience_score or 0.0)
+        except (TypeError, ValueError):
+            salience = 0.0
+        salience = max(0.0, min(1.0, salience))
+        relief = max(
+            0.0,
+            min(
+                1.0,
+                float(getattr(self._config, "salience_decay_relief", 0.0) or 0.0),
+            ),
+        )
+        effective_lambda = self._config.lambda_decay * exemption * (1.0 - relief * salience)
+        weight = math.exp(-effective_lambda * delta_days)
         return self.determine_tier(weight)
 
     def apply_node_tiers(self, driver, node_tiers: dict[str, str]) -> dict[str, str]:
