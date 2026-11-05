@@ -51,8 +51,10 @@ export default  {
       addHeader: 'Add parameter',
       headerKeyPlaceholder: 'Enter header key',
       headerValuePlaceholder: 'Enter header value',
+      credentialColumn: 'Secret',
+      credentialConfiguredPlaceholder: 'Configured (leave blank to keep)',
       credentialPoolHint:
-        'Credentials are stored in the model pool KEY pool (quota, circuit breaker and billing apply there). Configured values are masked; leave blank to keep unchanged.',
+        'Checked "Secret": encrypted into the model pool KEY pool (quota/circuit breaker/billing apply); configured values are not filled back, leave blank to keep. Unchecked: stored as a plain header.',
       delete: 'Delete',
       cancel: 'Cancel',
       save: 'Save',

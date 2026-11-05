@@ -606,24 +606,42 @@ class AdminModelPoolService:
         )
         # 校验 provider 存在且 active
         from internal.model.model_provider_entity import ModelProviderConfig
+        provider_name = str(payload["provider"])
         provider = self.session.query(ModelProviderConfig).filter_by(
-            name=payload["provider"], status="active"
+            name=provider_name, status="active"
         ).first()
         if not provider:
-            raise NotFoundException(f"供应商 {payload['provider']} 不存在或已禁用")
+            raise NotFoundException(f"供应商 {provider_name} 不存在或已禁用")
 
         # 若填了 model_id，校验模型存在且 provider 一致
+        model = None
         if payload.get("model_id"):
             model = self.session.query(ModelPoolConfig).filter_by(id=payload["model_id"]).first()
             if not model:
                 raise NotFoundException("关联模型不存在")
-            if model.provider != payload["provider"]:
+            if model.provider != provider_name:
                 raise ConflictException("模型的供应商与 Key 的供应商不一致")
 
+        # 资源类型：KEY 行自带权威字段，创建时确定，列表不再反推
+        if provider_name.startswith("api_tool:"):
+            resource_kind = "api_tool"
+        elif model is not None:
+            resource_kind = str(model.model_type or "chat")
+        else:
+            same_provider_model = (
+                self.session.query(ModelPoolConfig)
+                .filter_by(provider=provider_name)
+                .first()
+            )
+            resource_kind = str(
+                (same_provider_model.model_type if same_provider_model else "chat") or "chat"
+            )
+
         key = ModelKeyConfig(
-            provider=payload["provider"],
+            provider=provider_name,
             key_alias=payload["key_alias"],
             key_value_encrypted=encrypt_key_value(payload.get("key_value") or ""),
+            resource_kind=resource_kind,
             tenant_quota=self._decimal(payload.get("tenant_quota"), "0.0000"),
             status=payload.get("status") or "active",
             model_id=payload.get("model_id") or None,
@@ -1031,6 +1049,7 @@ class AdminModelPoolService:
             "id": str(key.id),
             "provider": key.provider,
             "key_alias": key.key_alias,
+            "resource_kind": str(getattr(key, "resource_kind", "") or "chat"),
             "key_mask": _mask_key_value(raw_value),
             "tenant_quota": f"{Decimal(str(key.tenant_quota or 0)):.4f}",
             "status": key.status,

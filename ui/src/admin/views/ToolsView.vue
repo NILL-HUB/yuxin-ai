@@ -36,7 +36,7 @@ type ApiToolProviderListItem = {
   name: string
   icon: string
   description: string
-  headers: Array<{ key: string; value: string }>
+  headers: Array<{ key: string; value: string; secret?: boolean }>
   tools: Array<{ name: string; description: string }>
   creator_name: string
   creator_avatar: string
@@ -355,10 +355,15 @@ const openEditModal = async (record: ApiToolProviderListItem) => {
       : []
     form.value.name = detail.name || ''
     form.value.openapi_schema = detail.openapi_schema || ''
-    form.value.headers = (detail.headers || []).map((h) => ({
-      key: h.key as string,
-      value: h.value as string,
-    }))
+    form.value.headers = (detail.headers || []).map((h) => {
+      const secret = h.secret !== false
+      return {
+        key: h.key as string,
+        // 认证凭证不回填掩码：留空表示不修改（后端沿用原密文）；普通头明文回填
+        value: secret ? '' : (h.value as string) || '',
+        secret,
+      }
+    })
     showUpdateModal.value = true
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.toolsAdmin.loadFailed')))
@@ -1032,6 +1037,9 @@ onMounted(() => {
                     <tr class="border-b border-gray-200">
                       <th class="p-2 pl-3 font-medium">{{ t('space.tools.columns.key') }}</th>
                       <th class="p-2 pl-3 font-medium">{{ t('space.tools.columns.value') }}</th>
+                      <th class="p-2 pl-3 font-medium w-[72px]">
+                        {{ t('space.tools.credentialColumn') }}
+                      </th>
                       <th class="p-2 pl-3 font-medium w-[50px]">
                         {{ t('space.tools.columns.action') }}
                       </th>
@@ -1049,8 +1057,15 @@ onMounted(() => {
                       <td class="p-2 pl-3">
                         <a-input
                           v-model="header.value"
-                          :placeholder="t('space.tools.headerValuePlaceholder')"
+                          :placeholder="
+                            header.secret !== false
+                              ? t('space.tools.credentialConfiguredPlaceholder')
+                              : t('space.tools.headerValuePlaceholder')
+                          "
                         />
+                      </td>
+                      <td class="p-2 pl-3">
+                        <a-checkbox v-model="header.secret" />
                       </td>
                       <td class="p-2 pl-3">
                         <a-button
@@ -1070,7 +1085,7 @@ onMounted(() => {
                 <a-button
                   size="mini"
                   class="rounded ml-3 mb-3 !text-gray-700"
-                  @click="form.headers.push({ key: '', value: '' })"
+                  @click="form.headers.push({ key: '', value: '', secret: true })"
                 >
                   <template #icon>
                     <icon-plus />

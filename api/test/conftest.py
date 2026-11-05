@@ -143,6 +143,7 @@ CREATE TABLE model_key_config (
     provider VARCHAR(128) NOT NULL,
     key_alias VARCHAR(255) NOT NULL,
     key_value_encrypted TEXT NOT NULL DEFAULT '',
+    resource_kind VARCHAR(32) NOT NULL DEFAULT 'chat',
     credential_schema TEXT NOT NULL DEFAULT '[]',
     credentials_encrypted TEXT NOT NULL DEFAULT '{}',
     tenant_quota NUMERIC NOT NULL DEFAULT 0,

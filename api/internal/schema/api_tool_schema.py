@@ -43,9 +43,13 @@ class CreateApiToolReq(Form):
         for header in field.data:
             if not isinstance(header,dict):
                 raise ValidationError("headers里的每一格元素都必须是字典")
-            if set(header.keys()) != {"key", "value"}:
-                # header = {"key": "Content-Type", "value": "application/json"}
-                raise ValidationError("headers里的每一格元素都必须包含key和value两个属性 不允许有其他属性")
+            # secret=false 表示普通请求头（明文）；缺省/true 表示认证凭证（加密）
+            if set(header.keys()) not in ({"key", "value"}, {"key", "value", "secret"}):
+                raise ValidationError(
+                    "headers 的元素必须包含 key、value，可选 secret（布尔）"
+                )
+            if "secret" in header and not isinstance(header.get("secret"), bool):
+                raise ValidationError("headers 的 secret 必须是布尔值")
 
     def validate_task_keywords(self, field):
         """校验 task_keywords 必须是字符串列表。"""
@@ -81,9 +85,13 @@ class UpdateApiToolProviderReq(Form):
         for header in field.data:
             if not isinstance(header, dict):
                 raise ValidationError("headers里的每一格元素都必须是字典")
-            if set(header.keys()) != {"key", "value"}:
-                # header = {"key": "Content-Type", "value": "application/json"}
-                raise ValidationError("headers里的每一格元素都必须包含key和value两个属性 不允许有其他属性")
+            # secret=false 表示普通请求头（明文）；缺省/true 表示认证凭证（加密）
+            if set(header.keys()) not in ({"key", "value"}, {"key", "value", "secret"}):
+                raise ValidationError(
+                    "headers 的元素必须包含 key、value，可选 secret（布尔）"
+                )
+            if "secret" in header and not isinstance(header.get("secret"), bool):
+                raise ValidationError("headers 的 secret 必须是布尔值")
 
     def validate_task_keywords(self, field):
         """校验 task_keywords 必须是字符串列表。"""

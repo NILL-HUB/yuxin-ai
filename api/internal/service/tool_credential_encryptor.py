@@ -156,6 +156,10 @@ def encrypt_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]
             continue
         new_item = dict(item)
         value = new_item.get("value")
+        # secret=False 表示普通请求头（Content-Type/Accept 等），明文存储不加密
+        if new_item.get("secret") is False:
+            result.append(new_item)
+            continue
         if isinstance(value, str) and value:
             if value.startswith(_ENCRYPTED_PREFIX):
                 logger.warning("encrypt_headers 收到已加密的 value，已跳过；请确认数据来源是否正确")
@@ -177,6 +181,9 @@ def decrypt_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]
         if not isinstance(item, dict):
             continue
         new_item = dict(item)
+        if new_item.get("secret") is False:
+            result.append(new_item)
+            continue
         value = new_item.get("value")
         if isinstance(value, str) and value:
             new_item["value"] = decrypt_value(value)
@@ -196,6 +203,9 @@ def mask_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         new_item = dict(item)
+        if new_item.get("secret") is False:
+            result.append(new_item)
+            continue
         value = new_item.get("value")
         if isinstance(value, str) and value:
             real_value = decrypt_value(value)

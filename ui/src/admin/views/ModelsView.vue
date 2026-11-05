@@ -80,6 +80,8 @@ type ModelKeyRecord = {
   provider: string
   key_alias: string
   key_mask: string
+  // 后端权威字段：chat/embedding/web_search/api_tool...
+  resource_kind?: string
   tenant_quota: string
   status: string
   failure_count: number
@@ -204,15 +206,10 @@ const filteredModels = computed(() => {
   return list
 })
 
-/** Key 归属的资源类型：api_tool 前缀 / 模型池行的 web_search / 其余为模型。 */
+/** Key 的资源类型直接读后端字段，不再按 provider 前缀/模型行反推。 */
 const keyKindOf = (key: ModelKeyRecord) => {
-  const provider = String(key.provider || '')
-  if (provider.startsWith('api_tool:')) return 'api_tool'
-  const model = models.value.find(
-    (m) => m.id === key.model_id || (!key.model_id && m.provider === provider),
-  )
-  if ((model?.model_type || '') === 'web_search') return 'search'
-  return 'model'
+  const kind = String(key.resource_kind || 'chat')
+  return kind === 'web_search' ? 'search' : kind === 'api_tool' ? 'api_tool' : 'model'
 }
 
 const filteredKeys = computed(() => {

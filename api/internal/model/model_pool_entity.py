@@ -137,6 +137,9 @@ class ModelKeyConfig(Base):
     provider = Column(String(128), nullable=False)
     key_alias = Column(String(255), nullable=False)
     key_value_encrypted = Column(Text, nullable=False, server_default=text("''::text"))
+    # 资源类型（chat/embedding/web_search/api_tool...）：KEY 行自带，列表直接展示，
+    # 前端不再按 provider 前缀反推（那是推断，不是权威）。
+    resource_kind = Column(String(32), nullable=False, server_default=text("'chat'::character varying"))
     # 多字段凭证：schema 声明字段（name/label/secret），credentials_encrypted 存逐字段密文。
     # 单 secret 资源（LLM/搜索）继续用 key_value_encrypted，保持兼容。
     credential_schema = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
