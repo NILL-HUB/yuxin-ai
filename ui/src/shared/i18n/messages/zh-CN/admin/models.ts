@@ -307,6 +307,7 @@ export default  {
         rerank: '重排序',
         visual_embedding: '视觉编码',
         web_search: '网页搜索',
+        api_tool: 'API 工具',
       },
       compatibleApiOptions: {
         openai: 'OpenAI 兼容',

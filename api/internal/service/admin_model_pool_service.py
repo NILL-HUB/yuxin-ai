@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 # 无上下文概念的模型类型：不展示也不校验 token 上限，后端自动置 0
 CONTEXT_LESS_MODEL_TYPES = frozenset(
-    {"image_generation", "video_generation", "tts", "asr", "ocr", "visual_embedding"}
+    {"image_generation", "video_generation", "tts", "asr", "ocr", "visual_embedding", "api_tool"}
 )
 
 # OpenAI 兼容 Chat 类接口的路径后缀，完整地址模式下需要剥离，避免 langchain 重复追加

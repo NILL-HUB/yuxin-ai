@@ -37,6 +37,8 @@ class ApiToolProvider(Base):
     description = Column(Text, nullable=False, server_default=text("''::text"))
     openapi_schema = Column(Text, nullable=False, server_default=text("''::text"))
     headers = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    # 资源池行（model_pool_config.id, model_type='api_tool'）；为空时运行时回退旧 headers
+    resource_id = Column(String(36), nullable=True)
     updated_at = Column(
         DateTime,
         nullable=False,

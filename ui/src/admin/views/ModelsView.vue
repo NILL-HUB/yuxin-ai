@@ -105,12 +105,13 @@ const { t } = useI18n()
 const ALL_MODEL_TYPES = [
   'chat', 'embedding', 'multimodal',
   'image_generation', 'video_generation', 'ocr', 'tts', 'asr', 'rerank',
-  'visual_embedding', 'web_search',
+  'visual_embedding', 'web_search', 'api_tool',
 ]
 const COMPATIBLE_APIS = ['openai', 'claude']
 // 无上下文概念的模型类型：不展示也不校验 token 上限
 const CONTEXT_LESS_MODEL_TYPES = [
   'image_generation', 'video_generation', 'tts', 'asr', 'ocr', 'visual_embedding', 'web_search',
+  'api_tool',
 ]
 // 上下文长度预设值，点击即填入；同时支持手动输入自定义值
 const MAX_TOKENS_PRESETS = [

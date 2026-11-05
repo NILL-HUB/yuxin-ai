@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass
 from typing import Type, Optional, Callable
 from injector import inject
@@ -5,6 +6,8 @@ import requests
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel,create_model, Field
 from internal.core.tools.api_tools.entities import ToolEntity,ParameterTypeMap, ParameterIn
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_API_TOOL_TIMEOUT_SECONDS = 30
 
@@ -28,11 +31,13 @@ class ApiProviderManager(BaseModel):
             }
             # 2.更改参数结构映射
             parameter_map = {parameter.get("name"): parameter for parameter in tool_entity.parameters}
-            # 运行时解密 headers：DB 中存储的是加密 token
-            from internal.service.tool_credential_encryptor import decrypt_headers
-
-            decrypted_headers = decrypt_headers(tool_entity.headers)
-            header_map = {header.get("key"): header.get("value") for header in decrypted_headers}
+            # headers 已由 ApiToolResourceService 解析为明文（凭证优先来自模型池 KEY 池），
+            # 运行时不再直接解密 api_tool_provider.headers。
+            header_map = {
+                header.get("key"): header.get("value")
+                for header in tool_entity.headers
+                if isinstance(header, dict) and header.get("key")
+            }
 
             # 3.循环遍历传递的所有字段并校验
             for key, value in kwargs.items():
@@ -45,7 +50,7 @@ class ApiProviderManager(BaseModel):
                 parameters[parameter.get("in", ParameterIn.QUERY)][key] = value
 
             # 6.构建request请求并返回采集的内容
-            return requests.request(
+            response = requests.request(
                 method=tool_entity.method,
                 url=tool_entity.url.format(**parameters[ParameterIn.PATH]),
                 params=parameters[ParameterIn.QUERY],
@@ -53,7 +58,28 @@ class ApiProviderManager(BaseModel):
                 headers={**header_map,**parameters[ParameterIn.HEADER]},
                 cookies=parameters[ParameterIn.COOKIE],
                 timeout=DEFAULT_API_TOOL_TIMEOUT_SECONDS,
-            ).text
+            )
+            # 7.按次计费：与 web_search 一致，成功调用后扣费并写对账事件；
+            # 无账号/无定价行/特性不可计费时由计费服务自行跳过。
+            if response.ok:
+                try:
+                    from internal.service.api_tool_billing_service import charge_api_tool
+
+                    charge_api_tool(
+                        tool_entity.account_id or None,
+                        model_id=tool_entity.resource_id,
+                        task_id=tool_entity.task_id,
+                        provider=tool_entity.id,
+                        tool_name=tool_entity.name,
+                    )
+                except Exception:
+                    logger.warning(
+                        "API 工具计费失败 provider=%s tool=%s",
+                        tool_entity.id,
+                        tool_entity.name,
+                        exc_info=True,
+                    )
+            return response.text
 
         return tool_func
     @classmethod

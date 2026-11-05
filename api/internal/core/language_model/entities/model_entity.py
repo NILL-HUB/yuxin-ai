@@ -99,6 +99,7 @@ class ModelType(str, Enum):
     RERANK = "rerank"  # 重排序模型
     VISUAL_EMBEDDING = "visual_embedding"  # 视觉编码模型（关键帧以图搜图）
     WEB_SEARCH = "web_search"  # 搜索供应商（按次计价的能力行，执行适配器见 web_tools/web_search.py）
+    API_TOOL = "api_tool"  # API 工具资源（按次计价，执行适配器见 api_tools/providers/api_provider_manager）
 
 
 class ModelParameterType(str, Enum):

@@ -102,6 +102,11 @@ class ModelPoolConfig(Base):
     max_output_tokens = Column(Integer, nullable=False, server_default=text("0"))
     status = Column(String(64), nullable=False, server_default=text("'active'::character varying"))
     model_type = Column(String(32), nullable=False, server_default=text("'chat'::character varying"))
+    # 资源作用域：platform=平台级（所有账号可用）；account=账号私有（如用户创建的 API 工具）
+    scope = Column(String(16), nullable=False, server_default=text("'platform'::character varying"))
+    account_id = Column(UUID, nullable=True)
+    # 非模型资源的定义（OpenAPI schema / 非敏感 header / 命令等）；模型资源为空对象
+    resource_config = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     compatible_api = Column(String(32), nullable=False, server_default=text("'openai'::character varying"))
     fallback_model_id = Column(String(36), nullable=True)
     priority = Column(Integer, nullable=False, server_default=text("0"))
@@ -132,6 +137,10 @@ class ModelKeyConfig(Base):
     provider = Column(String(128), nullable=False)
     key_alias = Column(String(255), nullable=False)
     key_value_encrypted = Column(Text, nullable=False, server_default=text("''::text"))
+    # 多字段凭证：schema 声明字段（name/label/secret），credentials_encrypted 存逐字段密文。
+    # 单 secret 资源（LLM/搜索）继续用 key_value_encrypted，保持兼容。
+    credential_schema = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    credentials_encrypted = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     tenant_quota = Column(Numeric(12, 4), nullable=False, server_default=text("0.0000"))
     status = Column(String(64), nullable=False, server_default=text("'active'::character varying"))
     failure_count = Column(Integer, nullable=False, server_default=text("0"))

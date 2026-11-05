@@ -66,6 +66,16 @@ class _SessionStub:
     def delete(self, entity):
         self.deleted_entities.append(entity)
 
+    def add(self, entity):
+        self.added_entities = getattr(self, "added_entities", [])
+        self.added_entities.append(entity)
+
+    def flush(self):
+        return None
+
+    def commit(self):
+        return None
+
 
 class _DBStub:
     def __init__(self, session):
@@ -318,7 +328,9 @@ class TestApiToolService:
         def _fake_create(model, **kwargs):
             create_calls.append((model, kwargs))
             if model is ApiToolProvider:
-                return SimpleNamespace(id=provider_id)
+                return SimpleNamespace(
+                    id=provider_id, resource_id=None, name="天气工具", account_id=None
+                )
             return SimpleNamespace(id=uuid4(), **kwargs)
 
         monkeypatch.setattr(service, "create", _fake_create)

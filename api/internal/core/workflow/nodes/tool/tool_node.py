@@ -83,14 +83,18 @@ class ToolNode(BaseNode):
             from internal.core.tools.api_tools.providers import ApiProviderManager
             api_provider_manager = injector.get(ApiProviderManager)
 
+            from internal.service.api_tool_resource_service import resolve_header_map
+
+            api_provider = api_tool.provider
             self._tool = api_provider_manager.get_tool(ToolEntity(
                 id=str(api_tool.id),
                 name=api_tool.name,
                 url=api_tool.url,
                 method=api_tool.method,
                 description=api_tool.description,
-                headers=api_tool.provider.headers,
+                headers=resolve_header_map(api_provider) if api_provider else [],
                 parameters=api_tool.parameters,
+                resource_id=str(getattr(api_provider, "resource_id", "") or ""),
             ))
 
     def invoke(self, state: WorkflowState, config: Optional[RunnableConfig] = None) -> WorkflowState:

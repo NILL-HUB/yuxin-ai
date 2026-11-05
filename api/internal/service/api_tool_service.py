@@ -91,6 +91,16 @@ class ApiToolService(BaseService):
             openapi_schema=req.openapi_schema.data,
         )
 
+        # 6.1 同步到模型池资源池（掩码/空值沿用 KEY 池原值）
+        from internal.service.api_tool_resource_service import sync_provider_resource
+
+        resource_id = sync_provider_resource(
+            provider=api_tool_provider,
+            plain_headers=req.headers.data,
+            openapi_schema=req.openapi_schema.data,
+        )
+        self.update(api_tool_provider, resource_id=resource_id)
+
         # 7.新增工具信息从而完成覆盖更新（task_keywords 透传到每个工具）
         task_keywords = req.task_keywords.data or []
         for path, path_item in openapi_schema.paths.items():
@@ -195,6 +205,17 @@ class ApiToolService(BaseService):
             openapi_schema=req.openapi_schema.data,
             headers=encrypt_headers(req.headers.data)
         )
+
+        # 3.1 同步到模型池资源池：secret 进 KEY 池，资源定义进 resource_config；
+        # 旧 headers 列保留迁移期兼容，运行时优先读资源池。
+        from internal.service.api_tool_resource_service import sync_provider_resource
+
+        resource_id = sync_provider_resource(
+            provider=api_tool_provider,
+            plain_headers=req.headers.data,
+            openapi_schema=req.openapi_schema.data,
+        )
+        self.update(api_tool_provider, resource_id=resource_id)
 
         # 4.创建api工具并关联api_tool_provider（task_keywords 透传到每个工具）
         task_keywords = req.task_keywords.data or []
@@ -590,6 +611,16 @@ class ApiToolService(BaseService):
             description=openapi_schema.description,
             openapi_schema=req.openapi_schema.data,
         )
+
+        # 6.1 同步到模型池资源池（掩码/空值沿用 KEY 池原值）
+        from internal.service.api_tool_resource_service import sync_provider_resource
+
+        resource_id = sync_provider_resource(
+            provider=api_tool_provider,
+            plain_headers=req.headers.data,
+            openapi_schema=req.openapi_schema.data,
+        )
+        self.update(api_tool_provider, resource_id=resource_id)
 
         # 7.新增工具信息从而完成覆盖更新（沿用提供者归属的账号）
         for path, path_item in openapi_schema.paths.items():

@@ -14,6 +14,8 @@ MODEL_TYPES = [
     "visual_embedding",
     # 搜索供应商（按次计价的能力行；执行适配器见 web_search.SEARCH_PROVIDER_ADAPTERS）
     "web_search",
+    # API 工具资源（按次计价；执行适配器见 api_tools/providers/api_provider_manager）
+    "api_tool",
 ]
 COMPATIBLE_APIS = ["openai", "claude"]
 

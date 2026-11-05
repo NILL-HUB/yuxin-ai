@@ -312,6 +312,7 @@ export default  {
         rerank: 'Rerank',
         visual_embedding: 'Visual Embedding',
         web_search: 'Web Search',
+        api_tool: 'API Tool',
       },
       compatibleApiOptions: {
         openai: 'OpenAI Compatible',
