@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminChangePassword, adminLogout } from '@/shared/services/admin-auth'
-import { getWorkspaceInboxCounts } from '@/shared/services/admin-workspace'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
 import { useTheme } from '@/shared/theme'
@@ -18,29 +17,9 @@ const router = useRouter()
 const route = useRoute()
 const adminStore = useAdminStore()
 
-// 工作台待办角标：轻量轮询（30s），不新增 admin WS 基础设施；
-// 失败运行/新草稿会在下一次轮询后出现，满足前台提醒的最小闭环。
-const inboxCount = ref(0)
-let inboxTimer: ReturnType<typeof setInterval> | null = null
-const loadInboxBadge = async () => {
-  if (!adminStore.hasPermission('admin_workspace:read')) return
-  try {
-    const data = await getWorkspaceInboxCounts()
-    inboxCount.value = Number(data.total || 0)
-  } catch {
-    // 角标失败静默，不影响导航。
-  }
-}
-onMounted(() => {
-  void loadInboxBadge()
-  inboxTimer = setInterval(loadInboxBadge, 30000)
-})
-onUnmounted(() => {
-  if (inboxTimer) clearInterval(inboxTimer)
-})
-
 // 编辑器路由（工作流/应用编排画布）需要 fluid 布局：取消 padding，让画布填满 topbar 下方区域
 const isFluidRoute = computed(() => Boolean(route.meta.fluid))
+
 const passwordModalVisible = ref(false)
 const passwordLoading = ref(false)
 const passwordForm = ref({ currentPassword: '', newPassword: '', confirmPassword: '' })
@@ -72,7 +51,7 @@ const toggleGroup = (title: string) => {
   storage.set('admin_collapsed_groups', Array.from(set))
 }
 
-// 子路由高亮：/admin/workspace/chat/:id 也要点亮「对话」。
+// 子路由高亮：例如 /admin/apps/:id 也要点亮父级菜单。
 // 只对 /admin 下的多级入口生效，避免 /admin 本身把全部菜单点亮。
 const isMenuPrefixActive = (to: string) => {
   if (to === '/admin') return false
@@ -95,19 +74,6 @@ type MenuGroup = {
 }
 
 const menuGroups = computed(() => ([
-  {
-    title: t('admin.adminLayout.menu.workspace'),
-    icon: 'M4 4h16v4H4zM4 10h16v10H4zM8 14h8v2H8z',
-    items: [
-      { to: '/admin/workspace/overview', label: t('admin.workspace.nav.overview'), permission: 'admin_workspace:read' },
-      { to: '/admin/workspace/chat', label: t('admin.workspace.nav.chat'), permission: 'admin_workspace:read' },
-      { to: '/admin/workspace/agents', label: t('admin.workspace.nav.agents'), permission: 'agent_pool:read' },
-      { to: '/admin/workspace/inbox', label: t('admin.workspace.nav.inbox'), permission: 'admin_workspace:read' },
-      { to: '/admin/workspace/schedules', label: t('admin.workspace.nav.schedules'), permission: 'admin_workspace:read' },
-      { to: '/admin/workspace/runs', label: t('admin.workspace.nav.runs'), permission: 'admin_workspace:read' },
-      { to: '/admin/workspace/capabilities', label: t('admin.workspace.nav.capabilities'), permission: 'admin_workspace:read' },
-    ],
-  },
   {
     title: t('admin.adminLayout.menu.overview'),
     icon: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
@@ -311,9 +277,6 @@ const handleLogout = async () => {
                 :class="{ 'menu-item--prefix-active': isMenuPrefixActive(item.to) }"
               >
                 <span class="menu-item-label">{{ item.label }}</span>
-                <span v-if="item.to === '/admin/workspace/inbox' && inboxCount > 0" class="menu-badge">
-                  {{ inboxCount > 99 ? '99+' : inboxCount }}
-                </span>
               </router-link>
             </div>
           </template>
@@ -587,18 +550,6 @@ const handleLogout = async () => {
   text-overflow: ellipsis;
 }
 
-.menu-badge {
-  margin-left: auto;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--color-danger-6);
-  color: #fff;
-  font-size: 10px;
-  line-height: 17px;
-  text-align: center;
-}
 
 .group-icon-only {
   display: flex;

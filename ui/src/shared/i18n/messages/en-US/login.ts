@@ -67,6 +67,7 @@ export default  {
     registerCodeSent: 'A verification code has been sent to your email. Please check your inbox.',
     sendCodeFailed: 'Failed to send the verification code. Please try again later.',
     loginSuccess: 'Signed in successfully',
+    adminSwitch: 'Admin login',
     loginSuccessRedirecting: 'Signed in successfully, redirecting',
     loginFailed: 'Sign-in failed. Please check your email and password and try again.',
     registerFailed: 'Registration failed. Please try again later.',

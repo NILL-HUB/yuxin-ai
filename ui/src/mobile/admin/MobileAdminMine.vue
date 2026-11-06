@@ -21,11 +21,23 @@ const handleLogout = async () => {
   loggingOut.value = true
   try {
     await adminLogout()
-    await router.replace('/admin/login')
+    await router.replace('/admin/m/login')
   } catch (err) {
     Message.error(getErrorMessage(err, t('admin.workspace.common.retry')))
   } finally {
     loggingOut.value = false
+  }
+}
+
+const switchToUser = async () => {
+  loggingOut.value = true
+  try {
+    await adminLogout()
+  } catch {
+    // 切回用户端是本地身份切换；服务端注销失败不阻塞退出。
+  } finally {
+    loggingOut.value = false
+    await router.replace('/m/chat')
   }
 }
 </script>
@@ -46,12 +58,15 @@ const handleLogout = async () => {
     </section>
 
     <section class="mm-panel">
-      <p class="mm-label">{{ t('admin.workspace.nav.capabilities') }}</p>
-      <button class="mm-link" @click="router.push('/admin/workspace/capabilities')">
-        {{ t('admin.workspace.capabilities.title') }} ›
+      <p class="mm-label">{{ t('admin.workspace.mobile.consoleTitle') }}</p>
+      <button class="mm-link" @click="router.push('/admin/m/agents')">
+        {{ t('admin.workspace.mobile.agents.manage') }} ›
       </button>
-      <button class="mm-link" @click="router.push('/admin/workspace/runs')">
+      <button class="mm-link" @click="router.push('/admin/m/runs')">
         {{ t('admin.workspace.runs.title') }} ›
+      </button>
+      <button class="mm-link" @click="switchToUser">
+        {{ t('admin.workspace.mobile.switchUser') }} ›
       </button>
     </section>
 
@@ -132,10 +147,10 @@ const handleLogout = async () => {
 
 .mm-logout {
   height: 40px;
-  border: 1px solid var(--color-danger-light-3);
+  border: 1px solid var(--aicss-danger);
   border-radius: 10px;
-  background: var(--color-danger-light-1);
-  color: var(--color-danger-6);
+  background: var(--aicss-danger-soft);
+  color: var(--aicss-danger);
   font-size: 14px;
 }
 </style>

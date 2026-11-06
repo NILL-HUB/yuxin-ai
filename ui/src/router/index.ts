@@ -203,6 +203,13 @@ const router = createRouter({
       ],
     },
     {
+      // 管理员移动端登录：独立于用户登录页与桌面 /admin/login 的 admin 控制台入口。
+      path: '/admin/m/login',
+      name: 'mobile-admin-login',
+      component: () => import('@/mobile/admin/MobileAdminLogin.vue'),
+      meta: { adminRequired: true, realm: 'admin' },
+    },
+    {
       // 管理员移动端工作台：与桌面 /admin 同一套 admin token/权限/主题，
       // 但使用独立移动壳（桌面 AdminLayout 的固定 252px 侧栏在手机上不可用）。
       // 路由刻意放在 /admin/m（而不是 /m/admin），复用既有 isAdminPath 守卫。
@@ -227,6 +234,11 @@ const router = createRouter({
           component: () => import('@/mobile/admin/MobileAdminInbox.vue'),
         },
         {
+          path: 'agents',
+          name: 'mobile-admin-agents',
+          component: () => import('@/mobile/admin/MobileAdminAgents.vue'),
+        },
+        {
           path: 'chat',
           name: 'mobile-admin-chat-picker',
           component: () => import('@/mobile/admin/MobileAdminChat.vue'),
@@ -235,6 +247,11 @@ const router = createRouter({
           path: 'chat/:agentId',
           name: 'mobile-admin-chat',
           component: () => import('@/mobile/admin/MobileAdminChat.vue'),
+        },
+        {
+          path: 'runs',
+          name: 'mobile-admin-runs',
+          component: () => import('@/mobile/admin/MobileAdminRuns.vue'),
         },
         {
           path: 'schedules',
@@ -563,63 +580,14 @@ const router = createRouter({
               },
             },
             {
+              // 管理员 Agent 工作台只保留移动端远程控制台。
+              // 桌面遗留地址统一收口到 /admin/m，避免维护第二套桌面 UI。
               path: 'workspace',
-              component: () => import('@/admin/views/workspace/WorkspaceLayout.vue'),
-              redirect: '/admin/workspace/overview',
-              meta: {
-                adminRequired: true,
-                requiresAuth: true,
-                realm: 'admin',
-                permissions: ['admin_workspace:read'],
-              },
-              children: [
-                {
-                  path: 'overview',
-                  name: 'admin-workspace-overview',
-                  component: () => import('@/admin/views/workspace/OverviewView.vue'),
-                },
-                {
-                  path: 'chat',
-                  name: 'admin-workspace-chat-picker',
-                  component: () => import('@/admin/views/workspace/AgentPickerView.vue'),
-                },
-                {
-                  path: 'chat/:id',
-                  name: 'admin-workspace-chat',
-                  component: () => import('@/admin/views/agents/ChatView.vue'),
-                  meta: { fluid: true },
-                },
-                {
-                  path: 'agents',
-                  name: 'admin-workspace-agents',
-                  component: () => import('@/admin/views/agents/ListView.vue'),
-                },
-                {
-                  path: 'inbox',
-                  name: 'admin-workspace-inbox',
-                  component: () => import('@/admin/views/workspace/InboxView.vue'),
-                },
-                {
-                  path: 'schedules',
-                  name: 'admin-workspace-schedules',
-                  component: () => import('@/user/views/space/schedules/ListView.vue'),
-                },
-                {
-                  path: 'schedules/runs/:task_id',
-                  name: 'admin-workspace-schedules-runs',
-                  component: () => import('@/user/views/space/schedules/RunsView.vue'),
-                },
-                {
-                  path: 'runs',
-                  name: 'admin-workspace-runs',
-                  component: () => import('@/admin/views/workspace/RunsView.vue'),
-                },
-                {
-                  path: 'capabilities',
-                  name: 'admin-workspace-capabilities',
-                  component: () => import('@/admin/views/workspace/CapabilitiesView.vue'),
-                },
-              ],
+              redirect: '/admin/m/overview',
+            },
+            {
+              path: 'workspace/:pathMatch(.*)*',
+              redirect: '/admin/m/overview',
             },
             {
               path: 'agent-pool',
@@ -628,7 +596,7 @@ const router = createRouter({
             {
               path: 'agent-proposals',
               name: 'admin-agent-proposals',
-              redirect: { path: '/admin/workspace/inbox', query: { type: 'agent_proposal' } },
+              redirect: { path: '/admin/m/inbox', query: { type: 'agent_proposal' } },
             },
             {
               path: 'tool-catalog',
@@ -639,17 +607,17 @@ const router = createRouter({
             {
               path: 'tool-proposals',
               name: 'admin-tool-proposals',
-              redirect: { path: '/admin/workspace/inbox', query: { type: 'tool_proposal' } },
+              redirect: { path: '/admin/m/inbox', query: { type: 'tool_proposal' } },
             },
             {
               path: 'agents',
               name: 'admin-agents',
-              redirect: '/admin/workspace/agents',
+              redirect: '/admin/m/chat',
             },
             {
               path: 'agents/:id/chat',
               name: 'admin-agents-chat',
-              redirect: (to) => `/admin/workspace/chat/${String(to.params.id || '')}`,
+              redirect: (to) => `/admin/m/chat/${String(to.params.id || '')}`,
             },
             {
               path: 'sub-pool-definition',
@@ -692,12 +660,12 @@ const router = createRouter({
             {
               path: 'schedules',
               name: 'admin-schedules',
-              redirect: (to) => ({ path: '/admin/workspace/schedules', query: to.query }),
+              redirect: (to) => ({ path: '/admin/m/schedules', query: to.query }),
             },
             {
               path: 'schedules/runs/:task_id',
               name: 'admin-schedules-runs',
-              redirect: (to) => `/admin/workspace/schedules/runs/${String(to.params.task_id || '')}`,
+              redirect: '/admin/m/schedules',
             },
           ],
         },
@@ -818,9 +786,15 @@ export const getAdminAuthGuardRedirect = ({
   requiredRoles?: string[]
 }) => {
   if (routeName === 'admin-login') {
-    return isAdminLoggedIn
-      ? { path: shouldUseMobileShell() ? '/admin/m' : '/admin' }
-      : null
+    if (isAdminLoggedIn) {
+      return { path: shouldUseMobileShell() ? '/admin/m' : '/admin' }
+    }
+    // 手机浏览器不再走桌面管理端登录页，统一进管理员移动控制台登录。
+    return shouldUseMobileShell() ? { path: '/admin/m/login' } : null
+  }
+  if (routeName === 'mobile-admin-login') {
+    // 移动端管理员登录页必须未登录也可访问；已登录则直接进远程控制台。
+    return isAdminLoggedIn ? { path: '/admin/m/overview' } : null
   }
   if (!isAdminPath(path)) {
     return null

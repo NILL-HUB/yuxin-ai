@@ -221,7 +221,7 @@ P2 安全写（supervised）：
 
 ## 9. 落地状态（2026-11-06）
 
-- 已完成：P0 安全修复、`admin_agent_run`/`admin_work_item`/draft 增列迁移、工作台 BFF、桌面 7 页、旧路由重定向、移动端 `/admin/m`、只读板块 app/workflow/audit/memory、工作台待办角标轮询。
+- 已完成：P0 安全修复、`admin_agent_run`/`admin_work_item`/draft 增列迁移、工作台 BFF、移动端 `/admin/m`（总览/待办/Agent 权限/对话/任务/我的）、独立管理员登录页、只读板块 app/workflow/audit/memory。**2026-11-06 修订：管理员工作台定位为手机远程遥控，桌面工作台 UI 已移除，旧桌面路径统一重定向 `/admin/m`。**
 - 未做（P2）：admin WS 实时房间、原生推送、职责分离「创建者不可自审」开关、ops 巡检 Agent、跨管理员共享 Agent。
 
 ## 10. 原始待确认项（已按推荐默认落地，保留供追溯）

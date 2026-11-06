@@ -137,8 +137,8 @@ onMounted(load)
   margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  background: var(--color-danger-light-1);
-  color: var(--color-danger-6);
+  background: var(--aicss-danger-soft);
+  color: var(--aicss-danger);
   font-size: 12px;
 }
 
@@ -173,7 +173,7 @@ onMounted(load)
 
 .ms-state {
   font-size: 11px;
-  color: var(--color-primary-6);
+  color: var(--aicss-accent);
 }
 
 .ms-state.is-off {

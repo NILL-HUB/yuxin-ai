@@ -219,9 +219,9 @@ onMounted(load)
 }
 
 .ma-chip.is-on {
-  border-color: var(--color-primary-light-4);
-  background: var(--color-primary-light-1);
-  color: var(--color-primary-6);
+  border-color: var(--aicss-accent);
+  background: var(--aicss-accent-soft);
+  color: var(--aicss-accent);
   font-weight: 600;
 }
 
@@ -229,8 +229,8 @@ onMounted(load)
   margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  background: var(--color-danger-light-1);
-  color: var(--color-danger-6);
+  background: var(--aicss-danger-soft);
+  color: var(--aicss-danger);
   font-size: 12px;
 }
 
@@ -260,7 +260,7 @@ onMounted(load)
 
 .ma-type {
   font-size: 11px;
-  color: var(--color-primary-6);
+  color: var(--aicss-accent);
   font-weight: 600;
 }
 
@@ -300,8 +300,8 @@ onMounted(load)
 }
 
 .ma-btn--primary {
-  border-color: var(--color-primary-6);
-  background: var(--color-primary-6);
+  border-color: var(--aicss-accent);
+  background: var(--aicss-accent);
   color: #fff;
 }
 

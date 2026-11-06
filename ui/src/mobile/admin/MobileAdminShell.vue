@@ -3,9 +3,15 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getWorkspaceInboxCounts } from '@/shared/services/admin-workspace'
+import { useAdminStore } from '@/shared/stores/admin'
 
 const { t } = useI18n()
 const route = useRoute()
+const adminStore = useAdminStore()
+
+const adminName = computed(
+  () => adminStore.admin.name || adminStore.admin.username || adminStore.admin.email || '-',
+)
 
 const badgeCount = ref(0)
 let timer: ReturnType<typeof setInterval> | null = null
@@ -41,6 +47,14 @@ onUnmounted(() => {
 
 <template>
   <div class="ma-shell">
+    <header class="ma-console-bar">
+      <div class="ma-console-brand">
+        <span class="ma-console-dot" />
+        <span class="ma-console-badge">{{ t('admin.workspace.mobile.consoleBadge') }}</span>
+        <span class="ma-console-title">{{ t('admin.workspace.mobile.consoleTitle') }}</span>
+      </div>
+      <span class="ma-console-user">{{ adminName }}</span>
+    </header>
     <main class="ma-content">
       <router-view />
     </main>
@@ -80,6 +94,60 @@ onUnmounted(() => {
   -webkit-overflow-scrolling: touch;
 }
 
+.ma-console-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--color-neutral-10);
+  color: var(--color-white);
+  box-shadow: 0 1px 0 var(--color-border-2);
+}
+
+.ma-console-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ma-console-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aicss-accent);
+  box-shadow: 0 0 0 3px var(--aicss-accent-soft);
+  flex: 0 0 6px;
+}
+
+.ma-console-badge {
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  font-weight: 700;
+  color: var(--aicss-accent);
+  white-space: nowrap;
+}
+
+.ma-console-title {
+  font-size: 11px;
+  color: var(--color-white);
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ma-console-user {
+  font-size: 11px;
+  color: var(--color-white);
+  opacity: 0.72;
+  max-width: 36%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ma-tabbar {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -100,7 +168,7 @@ onUnmounted(() => {
 }
 
 .ma-tab.is-on {
-  color: var(--color-primary-6);
+  color: var(--aicss-accent);
   font-weight: 600;
 }
 
@@ -118,7 +186,7 @@ onUnmounted(() => {
   height: 15px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--color-danger-6);
+  background: var(--aicss-danger);
   color: #fff;
   font-size: 9px;
   line-height: 15px;

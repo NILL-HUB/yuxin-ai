@@ -64,6 +64,7 @@ export default  {
     registerCodeSent: '验证码已发送到您的邮箱,请查收',
     sendCodeFailed: '验证码发送失败，请稍后重试',
     loginSuccess: '登录成功',
+    adminSwitch: '管理员登录',
     loginSuccessRedirecting: '登录成功，正在跳转',
     loginFailed: '登录失败，请检查邮箱和密码后重试',
     registerFailed: '注册失败，请稍后重试',

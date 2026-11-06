@@ -92,9 +92,14 @@ onMounted(loadAgents)
 <template>
   <div class="mc-page">
     <template v-if="!agentId">
-      <header class="mc-head">
-        <h1>{{ t('admin.workspace.chat.selectTitle') }}</h1>
-        <p>{{ t('admin.workspace.chat.selectHint') }}</p>
+      <header class="mc-head mc-head--picker">
+        <div>
+          <h1>{{ t('admin.workspace.chat.selectTitle') }}</h1>
+          <p>{{ t('admin.workspace.chat.selectHint') }}</p>
+        </div>
+        <button class="mc-manage" @click="router.push('/admin/m/agents')">
+          {{ t('admin.workspace.mobile.agents.manage') }}
+        </button>
       </header>
       <p v-if="error" class="mc-error">{{ error }}</p>
       <p v-if="!loading && !agents.length" class="mc-empty">{{ t('admin.workspace.chat.empty') }}</p>
@@ -160,6 +165,23 @@ onMounted(loadAgents)
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--color-text-3);
+}
+
+.mc-head--picker {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mc-manage {
+  flex: 0 0 auto;
+  border: 1px solid var(--color-border-2);
+  border-radius: 8px;
+  background: var(--color-bg-2);
+  color: var(--color-text-2);
+  padding: 6px 10px;
+  font-size: 11px;
 }
 
 .mc-head--chat {
@@ -255,7 +277,7 @@ onMounted(loadAgents)
 
 .mc-msg--user {
   align-self: flex-end;
-  background: var(--color-primary-6);
+  background: var(--aicss-accent);
   color: #fff;
 }
 
@@ -277,8 +299,8 @@ onMounted(loadAgents)
   margin: 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--color-danger-light-1);
-  color: var(--color-danger-6);
+  background: var(--aicss-danger-soft);
+  color: var(--aicss-danger);
   font-size: 12px;
 }
 
@@ -305,7 +327,7 @@ onMounted(loadAgents)
   padding: 0 14px;
   border: none;
   border-radius: 10px;
-  background: var(--color-primary-6);
+  background: var(--aicss-accent);
   color: #fff;
   font-size: 13px;
 }

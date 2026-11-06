@@ -58,7 +58,7 @@ onMounted(load)
         <span>{{ t('admin.workspace.overview.pendingInbox') }}</span>
         <strong>{{ overview?.inbox.pending ?? 0 }}</strong>
       </button>
-      <button class="ma-stat" @click="router.push('/admin/m/chat')">
+      <button class="ma-stat" @click="router.push('/admin/m/agents')">
         <span>{{ t('admin.workspace.overview.agentsEnabled') }}</span>
         <strong>{{ overview?.agents.enabled ?? 0 }}</strong>
       </button>
@@ -87,7 +87,7 @@ onMounted(load)
     <section class="ma-panel">
       <div class="ma-panel-head">
         <span>{{ t('admin.workspace.overview.recentRuns') }}</span>
-        <button @click="router.push('/admin/workspace/runs')">{{ t('admin.workspace.overview.viewRuns') }}</button>
+        <button @click="router.push('/admin/m/runs')">{{ t('admin.workspace.overview.viewRuns') }}</button>
       </div>
       <p v-if="!overview?.recent_runs?.length" class="ma-empty">{{ t('admin.workspace.overview.emptyRuns') }}</p>
       <div v-for="run in overview?.recent_runs || []" :key="run.id" class="ma-run-row">
@@ -132,8 +132,8 @@ onMounted(load)
   margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  background: var(--color-danger-light-1);
-  color: var(--color-danger-6);
+  background: var(--aicss-danger-soft);
+  color: var(--aicss-danger);
   font-size: 12px;
 }
 
@@ -167,7 +167,7 @@ onMounted(load)
 }
 
 .ma-stat strong.danger {
-  color: var(--color-danger-6);
+  color: var(--aicss-danger);
 }
 
 .ma-panel {
@@ -191,7 +191,7 @@ onMounted(load)
 .ma-panel-head button {
   border: none;
   background: transparent;
-  color: var(--color-primary-6);
+  color: var(--aicss-accent);
   font-size: 12px;
 }
 

@@ -12,6 +12,7 @@ import {
 import { useProvider } from '@/shared/hooks/use-oauth'
 import { type LoginAuthorizationData, type LoginChallengeChannel } from '@/shared/models/auth'
 import { adminLogin } from '@/shared/services/admin-auth'
+import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
 import {
   emailCodeLogin,
   getLoginMethods,
@@ -1199,6 +1200,10 @@ const googleLogin = async () => {
   window.location.href = redirect_url.value
 }
 
+const goAdminLogin = () => {
+  void router.push('/admin/m/login')
+}
+
 const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError> | undefined }) => {
   if (errors) return
 
@@ -1207,6 +1212,7 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
       errorMessage.value = ''
       await adminLogin(loginForm.value.identifier.trim(), loginForm.value.password)
       Message.success(t('login.loginSuccess'))
+      await router.replace(shouldUseMobileShell() ? '/admin/m/overview' : '/admin')
       emits('success')
     } catch (error: unknown) {
       errorMessage.value = getUserFriendlyErrorMessage(error, t('login.loginFailed'))
@@ -1534,6 +1540,16 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
             {{ $t('login.registerEntry') }}
           </a-link>
         </div>
+
+        <button
+          v-if="route.query.mode !== 'admin'"
+          type="button"
+          class="admin-entry"
+          @click="goAdminLogin"
+        >
+          <icon-safe />
+          {{ $t('login.adminSwitch') }}
+        </button>
 
         <!-- 第三方登录按钮暂时隐藏；后续重新启用 Google/GitHub 登录时，将 SHOW_THIRD_PARTY_LOGIN 改为 true 并确认 OAuth 配置可用。 -->
         <div v-if="SHOW_THIRD_PARTY_LOGIN" class="grid grid-cols-2 gap-2 mt-5">
@@ -2177,5 +2193,27 @@ const handleSubmit = async ({ errors }: { errors: Record<string, ValidatedError>
 .challenge-channel-card--active {
   border-color: var(--aicss-accent);
   box-shadow: 0 0 0 2px var(--aicss-accent-soft);
+}
+
+.admin-entry {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--aicss-border);
+  border-radius: var(--aicss-radius);
+  background: transparent;
+  color: var(--aicss-text-muted, var(--aicss-text));
+  font-size: 13px;
+}
+
+/* 管理员入口只服务 H5 移动端；桌面管理端继续走 /admin/login。 */
+@media (min-width: 769px) {
+  .admin-entry {
+    display: none;
+  }
 }
 </style>

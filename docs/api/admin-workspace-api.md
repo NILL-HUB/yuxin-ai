@@ -76,9 +76,16 @@
 一项，否则该 binding 不装配。未声明这两个字段的 binding 对用户端仍按原逻辑
 工作，对管理端 Agent 一律跳过。
 
-## 5. 前端入口
+## 5. 前端入口（仅移动端）
 
-- 桌面：`/admin/workspace/*`（总览、对话、Agent、待处理、定时任务、运行与审计、能力配置）；
-- 移动：`/admin/m/*`（总览、待办、对话、任务、我的），复用同一组 API 与 admin token；
-- 旧路径 `/admin/agents`、`/admin/agents/:id/chat`、`/admin/agent-proposals`、
-  `/admin/tool-proposals`、`/admin/schedules` 均重定向到工作台，不保留第二份页面。
+管理员工作台是**手机远程遥控**，不维护桌面工作台 UI：
+
+- 唯一界面：`/admin/m/*`（总览、待办、Agent 权限、对话、任务、运行记录、我的），复用同一组 API 与 admin token；
+- 登录：用户端 H5 登录页底部「管理员登录」→ `/admin/m/login`（独立 admin 控制台样式）；
+  手机浏览器访问 `/admin/login` 也会自动转到 `/admin/m/login`；
+- 旧桌面路径 `/admin/workspace/*` 统一重定向 `/admin/m/overview`；
+  `/admin/agents` → `/admin/m/chat`，`/admin/agents/:id/chat` → `/admin/m/chat/:id`，
+  `/admin/agent-proposals`、`/admin/tool-proposals` → `/admin/m/inbox`，
+  `/admin/schedules` → `/admin/m/schedules`；
+- 管理员壳与用户壳完全分离：顶部 `ADMIN REMOTE` 控制台条 + 底部 5 项管理员导航，
+  用户端「我的」自动审批 live hook 不会在管理员壳启动。
