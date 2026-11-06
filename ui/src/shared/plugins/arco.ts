@@ -134,6 +134,7 @@ import Skeleton from '@arco-design/web-vue/es/skeleton'
 import Slider from '@arco-design/web-vue/es/slider'
 import Space from '@arco-design/web-vue/es/space'
 import Spin from '@arco-design/web-vue/es/spin'
+import Popconfirm from '@arco-design/web-vue/es/popconfirm'
 import Steps from '@arco-design/web-vue/es/steps'
 import Switch from '@arco-design/web-vue/es/switch'
 import Table from '@arco-design/web-vue/es/table'
@@ -177,6 +178,7 @@ const arcoComponents = [
   Slider,
   Space,
   Spin,
+  Popconfirm,
   Steps,
   Switch,
   Table,

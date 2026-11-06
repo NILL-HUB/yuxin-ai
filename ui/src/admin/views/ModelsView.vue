@@ -211,7 +211,7 @@ const stats = computed(() => {
   }
 })
 
-const keySourceName = (key: ModelKeyRecord) => String(key.key_alias || key.provider || '')
+const keySourceName = (key: ModelKeyRecord) => String(key.provider || '')
 
 const modelModalVisible = ref(false)
 const modelEditMode = ref(false)
@@ -1417,7 +1417,10 @@ onMounted(() => {
                   <td class="p-6 text-center text-gray-400" colspan="7">{{ t('admin.models.empty.keys') }}</td>
                 </tr>
                 <tr v-for="key in keys" :key="key.id" class="border-t">
-                  <td class="p-3">{{ keySourceName(key) }}</td>
+                  <td class="p-3">
+                    <div>{{ keySourceName(key) }}</div>
+                    <div v-if="key.key_alias && key.key_alias !== key.provider" class="text-xs text-gray-400">{{ key.key_alias }}</div>
+                  </td>
                   <td class="p-3">{{ key.key_alias }}</td>
                   <td class="p-3 font-mono">{{ key.key_mask }}</td>
                   <td class="p-3">{{ key.tenant_quota }}</td>

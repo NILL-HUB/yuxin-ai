@@ -125,7 +125,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div>
+  <div class="min-h-[240px]">
     <div class="mb-3 flex items-center justify-between gap-3">
       <p class="text-xs text-gray-500">{{ t('admin.toolsAdmin.apiCredentialHint') }}</p>
       <div class="flex gap-2">
