@@ -216,6 +216,8 @@ def register_routes(quart_app):
             provider=a._field(request.args.get("provider") or "", ""),
             tier=a._field(request.args.get("tier") or "", ""),
             status=a._field(request.args.get("status") or "", ""),
+            model_type=a._field(request.args.get("model_type") or "", ""),
+            exclude_model_type=a._field(request.args.get("exclude_model_type") or "", ""),
             current_page=a._field(_int_arg("current_page", 1), 1),
             page_size=a._field(_int_arg("page_size", 20), 20),
         )
@@ -225,6 +227,8 @@ def register_routes(quart_app):
             provider=req.provider.data,
             tier=req.tier.data,
             status=req.status.data,
+            model_type=req.model_type.data,
+            exclude_model_type=req.exclude_model_type.data,
             current_page=req.current_page.data,
             page_size=req.page_size.data,
         )
@@ -399,6 +403,8 @@ def register_routes(quart_app):
         req = a.SimpleNamespace(
             provider=a._field(request.args.get("provider") or "", ""),
             status=a._field(request.args.get("status") or "", ""),
+            resource_kind=a._field(request.args.get("resource_kind") or "", ""),
+            exclude_resource_kind=a._field(request.args.get("exclude_resource_kind") or "", ""),
             current_page=a._field(_int_arg("current_page", 1), 1),
             page_size=a._field(_int_arg("page_size", 20), 20),
         )
@@ -406,6 +412,8 @@ def register_routes(quart_app):
             a._get_service(AdminModelPoolService).list_keys,
             provider=req.provider.data,
             status=req.status.data,
+            resource_kind=req.resource_kind.data,
+            exclude_resource_kind=req.exclude_resource_kind.data,
             current_page=req.current_page.data,
             page_size=req.page_size.data,
         )

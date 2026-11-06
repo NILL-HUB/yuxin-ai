@@ -4,6 +4,10 @@ export default  {
       tabApi: 'API 工具',
       tabBuiltin: '内置工具',
       tabCredentials: '凭证配置',
+      apiCredentialHint: 'API 工具凭证独立管理：一个工具一条凭证，支持多字段；熔断/额度/轮换复用底层 KEY 池。',
+      apiCredentialEmpty: '暂无 API 工具凭证，点击「新建 Key」配置',
+      tabApiCredentials: 'API 工具凭证',
+      tabBuiltinCredentials: '内置工具凭证',
       tabBilling: 'API 工具计费',
       apiBillingHint: 'API 工具计费：只统计 API 工具调用；凭证在「凭证配置 → API 工具凭证」。',
       credentialHint:

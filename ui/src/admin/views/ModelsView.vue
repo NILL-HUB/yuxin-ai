@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { listAdminApiTools } from '@/shared/services/admin-tools'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -171,9 +170,7 @@ const activeTab = ref('models')
 
 const models = ref<ModelRecord[]>([])
 const keys = ref<ModelKeyRecord[]>([])
-const apiToolProviders = ref<Array<Record<string, any>>>([])
 // Key 池按资源类型筛选：''=全部 / model / search / api_tool
-const filterKeyKind = ref('model')
 const tiers = ref<TierPolicy[]>([])
 
 type PoolPaginator = {
@@ -202,47 +199,6 @@ const modelOnlyList = computed(() =>
   models.value.filter((m) => (m.model_type || 'chat') !== 'api_tool'),
 )
 
-// 模型配置页只列模型类资源（api_tool 走独立 Tab），再按类型 + 档位筛选
-const filteredModels = computed(() => {
-  let list = models.value.filter((m) => (m.model_type || 'chat') !== 'api_tool')
-  if (filterModelType.value) {
-    list = list.filter((m) => (m.model_type || 'chat') === filterModelType.value)
-  }
-  if (filterTier.value) {
-    list = list.filter((m) => m.tier === filterTier.value)
-  }
-  return list
-})
-
-/** Key 的资源类型直接读后端字段，不再按 provider 前缀/模型行反推。 */
-const keyKindOf = (key: ModelKeyRecord) => {
-  const kind = String(key.resource_kind || 'chat')
-  // 搜索供应商本身就是模型池里的资源行，归入「模型池」页签，不单开 tab
-  return kind === 'api_tool' ? 'api_tool' : 'model'
-}
-
-/** Key 的来源名称：API 工具显示工具名，不显示 api_tool:<uuid> 前缀。 */
-const keySourceName = (key: ModelKeyRecord) => {
-  if (keyKindOf(key) !== 'api_tool') return key.provider
-  const providerId = String(key.provider || '').replace(/^api_tool:/, '')
-  const tool = apiToolProviders.value.find((item) => String(item.id) === providerId)
-  return String(tool?.name || 'API 工具')
-}
-
-const filteredKeys = computed(() => {
-  if (!filterKeyKind.value) return keys.value
-  return keys.value.filter((key) => keyKindOf(key) === filterKeyKind.value)
-})
-
-const loadApiToolProviders = async () => {
-  try {
-    const page = await listAdminApiTools({ current_page: 1, page_size: 50 })
-    apiToolProviders.value = (page.list || []) as Array<Record<string, any>>
-  } catch {
-    apiToolProviders.value = []
-  }
-}
-
 const stats = computed(() => {
   const modelOnly = models.value.filter((item) => (item.model_type || 'chat') !== 'api_tool')
   return {
@@ -250,9 +206,10 @@ const stats = computed(() => {
     modelEnabled: modelOnly.filter((item) => item.status === 'active').length,
     keyTotal: keys.value.length,
     tierTotal: tiers.value.length,
-    apiToolTotal: keys.value.filter((key) => keyKindOf(key) === 'api_tool').length,
   }
 })
+
+const keySourceName = (key: ModelKeyRecord) => String(key.key_alias || key.provider || '')
 
 const modelModalVisible = ref(false)
 const modelEditMode = ref(false)
@@ -296,6 +253,7 @@ const modelForm = ref({
   price_per_call: 0,
   cost_per_call: 0,
   pricing_mode: 'token',
+  billing_unit: 'call',
   peak_price_per_call: 0,
   peak_cost_per_call: 0,
   valley_price_per_call: 0,
@@ -843,13 +801,6 @@ watch(
 )
 
 const keyModalVisible = ref(false)
-const apiToolKeyModalVisible = ref(false)
-const apiToolKeyForm = ref({
-  provider: '',
-  credential_field: 'Authorization',
-  key_value: '',
-  tenant_quota: '0.0000',
-})
 const keyForm = ref({
   provider: 'openai',
   key_alias: '',
@@ -876,8 +827,18 @@ const loadAll = async () => {
   loading.value = true
   try {
     const [modelResult, keyResult, tierResult, optionsResult] = await Promise.all([
-      listModels({ current_page: modelPaginator.value.current_page, page_size: modelPaginator.value.page_size }),
-      listModelKeys({ current_page: keyPaginator.value.current_page, page_size: keyPaginator.value.page_size }),
+      listModels({
+        exclude_model_type: 'api_tool',
+        model_type: filterModelType.value || undefined,
+        tier: filterTier.value || undefined,
+        current_page: modelPaginator.value.current_page,
+        page_size: modelPaginator.value.page_size,
+      }),
+      listModelKeys({
+        exclude_resource_kind: 'api_tool',
+        current_page: keyPaginator.value.current_page,
+        page_size: keyPaginator.value.page_size,
+      }),
       listTierPolicies(),
       listProviderOptions(),
     ]) as [
@@ -898,6 +859,11 @@ const loadAll = async () => {
     loading.value = false
   }
 }
+watch([filterModelType, filterTier], () => {
+  modelPaginator.value.current_page = 1
+  loadAll()
+})
+
 const { page: modelPage, pageSize: modelPageSize } = paginationFromState(modelPaginator)
 const modelTotal = computed(() => modelPaginator.value.total_record)
 const { onPageChange: onModelPageChange, onPageSizeChange: onModelPageSizeChange } = usePagination({
@@ -962,6 +928,7 @@ const openCreateModel = () => {
     price_per_call: 0,
     cost_per_call: 0,
     pricing_mode: 'token',
+    billing_unit: 'call',
     peak_price_per_call: 0,
     peak_cost_per_call: 0,
     valley_price_per_call: 0,
@@ -1013,6 +980,7 @@ const openEditModel = (model: ModelRecord) => {
     priority: model.priority ?? 0,
     price_per_call: Number(model.price_per_call || 0) || 0,
     cost_per_call: Number(model.cost_per_call || 0) || 0,
+    billing_unit: String(model.billing_unit || 'call'),
     pricing_mode: String(
       model.pricing_mode
         || (Number(model.price_per_call || 0) > 0 ? 'per_call' : 'token'),
@@ -1112,53 +1080,6 @@ const openCreateKey = () => {
   keyForm.value = { provider: providerOptions.value[0]?.name || '', key_alias: '', key_value: '', tenant_quota: '0.0000', model_id: '', effective_at: '', expires_at: '' }
   keyDateRange.value = []
   keyModalVisible.value = true
-}
-
-const openCreateApiToolKey = () => {
-  const firstTool = apiToolProviders.value[0]
-  apiToolKeyForm.value = {
-    provider: firstTool ? `api_tool:${String(firstTool.id)}` : '',
-    credential_field: 'Authorization',
-    key_value: '',
-    tenant_quota: '0.0000',
-  }
-  apiToolKeyModalVisible.value = true
-}
-
-const openCreateKeyForCurrentTab = () => {
-  if (filterKeyKind.value === 'api_tool') openCreateApiToolKey()
-  else openCreateKey()
-}
-
-const submitApiToolKey = async () => {
-  if (!apiToolKeyForm.value.provider) {
-    Message.error(t('admin.models.apiToolKey.toolRequired'))
-    return
-  }
-  if (!apiToolKeyForm.value.key_value.trim()) {
-    Message.error(t('admin.models.apiToolKey.valueRequired'))
-    return
-  }
-  actionLoading.value = true
-  try {
-    const tool = apiToolProviders.value.find(
-      (item) => `api_tool:${String(item.id)}` === apiToolKeyForm.value.provider,
-    )
-    await createModelKey({
-      provider: apiToolKeyForm.value.provider,
-      key_alias: String(tool?.name || 'API 工具凭证'),
-      credential_field: apiToolKeyForm.value.credential_field || 'Authorization',
-      key_value: apiToolKeyForm.value.key_value,
-      tenant_quota: apiToolKeyForm.value.tenant_quota || '0.0000',
-    })
-    Message.success(t('admin.models.messages.keyCreated'))
-    apiToolKeyModalVisible.value = false
-    await loadAll()
-  } catch (error) {
-    Message.error(getErrorMessage(error, t('admin.models.messages.createKeyFailed')))
-  } finally {
-    actionLoading.value = false
-  }
 }
 
 const submitKey = async () => {
@@ -1277,7 +1198,6 @@ const removeTier = async (tier: TierPolicy) => {
 
 onMounted(() => {
   loadAll()
-  loadApiToolProviders()
 })
 </script>
 
@@ -1304,10 +1224,6 @@ onMounted(() => {
       <article class="rounded-lg border bg-white p-4">
         <p class="text-sm text-gray-500">{{ t('admin.models.stats.tierTotal') }}</p>
         <strong class="text-xl">{{ stats.tierTotal }}</strong>
-      </article>
-      <article class="rounded-lg border bg-white p-4">
-        <p class="text-sm text-gray-500">{{ t('admin.models.stats.apiToolTotal') }}</p>
-        <strong class="text-xl">{{ stats.apiToolTotal }}</strong>
       </article>
     </div>
 
@@ -1365,10 +1281,10 @@ onMounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!filteredModels.length">
+                <tr v-if="!models.length">
                   <td class="p-6 text-center text-gray-400" colspan="12">{{ t('admin.models.empty.models') }}</td>
                 </tr>
-                <tr v-for="model in filteredModels" :key="model.id" class="border-t">
+                <tr v-for="model in models" :key="model.id" class="border-t">
                   <td class="p-3">{{ model.provider }}</td>
                   <td class="p-3">{{ model.model_name }}</td>
                   <td class="p-3">{{ model.display_name || '-' }}</td>
@@ -1450,11 +1366,7 @@ onMounted(() => {
 
       <a-tab-pane key="keys" :title="t('admin.models.tabs.apiKeys')">
         <div class="mb-3 flex items-center justify-between gap-3">
-          <a-tabs v-model:active-key="filterKeyKind" type="rounded" size="small" class="flex-1">
-            <a-tab-pane key="model" :title="t('admin.models.keyKindModel')" />
-            <a-tab-pane key="api_tool" :title="t('admin.models.keyKindApiTool')" />
-          </a-tabs>
-          <a-button type="primary" @click="openCreateKeyForCurrentTab">{{ t('admin.models.actions.createKey') }}</a-button>
+          <a-button type="primary" @click="openCreateKey">{{ t('admin.models.actions.createKey') }}</a-button>
         </div>
         <a-spin :loading="loading" class="block">
           <div class="overflow-hidden rounded-lg border bg-white">
@@ -1471,10 +1383,10 @@ onMounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!filteredKeys.length">
+                <tr v-if="!keys.length">
                   <td class="p-6 text-center text-gray-400" colspan="7">{{ t('admin.models.empty.keys') }}</td>
                 </tr>
-                <tr v-for="key in filteredKeys" :key="key.id" class="border-t">
+                <tr v-for="key in keys" :key="key.id" class="border-t">
                   <td class="p-3">{{ keySourceName(key) }}</td>
                   <td class="p-3">{{ key.key_alias }}</td>
                   <td class="p-3 font-mono">{{ key.key_mask }}</td>
@@ -1613,6 +1525,19 @@ onMounted(() => {
               <a-radio value="token">{{ t('admin.models.groups.pricingModeToken') }}</a-radio>
               <a-radio value="per_call">{{ t('admin.models.groups.pricingModePerCall') }}</a-radio>
             </a-radio-group>
+          </a-form-item>
+          <a-form-item
+            v-if="modelForm.pricing_mode === 'per_call'"
+            :label="t('admin.models.groups.billingUnit')"
+            field="billing_unit"
+          >
+            <a-select v-model="modelForm.billing_unit" style="width: 200px">
+              <a-option value="call">{{ t('admin.models.pricing.units.call') }}</a-option>
+              <a-option value="second">{{ t('admin.models.pricing.units.second') }}</a-option>
+              <a-option value="minute">{{ t('admin.models.pricing.units.minute') }}</a-option>
+              <a-option value="image">{{ t('admin.models.pricing.units.image') }}</a-option>
+              <a-option value="video">{{ t('admin.models.pricing.units.video') }}</a-option>
+            </a-select>
           </a-form-item>
         </div>
         <div class="form-group">
@@ -2056,46 +1981,6 @@ onMounted(() => {
           <a-button type="primary" :loading="pricingPreviewLoading" @click="applyPricingSuggest">{{ t('admin.models.pricingMode.applyBtn') }}</a-button>
         </div>
       </template>
-    </a-modal>
-
-    <a-modal
-      v-model:visible="apiToolKeyModalVisible"
-      :title="t('admin.models.apiToolKey.title')"
-      :ok-loading="actionLoading"
-      :mask-closable="false"
-      @ok="submitApiToolKey"
-    >
-      <a-form :model="apiToolKeyForm" layout="vertical">
-        <a-form-item :label="t('admin.models.apiToolKey.tool')" field="provider">
-          <a-select v-model="apiToolKeyForm.provider">
-            <a-option
-              v-for="tool in apiToolProviders"
-              :key="String(tool.id)"
-              :value="`api_tool:${String(tool.id)}`"
-            >
-              {{ tool.name }}
-            </a-option>
-          </a-select>
-          <p v-if="!apiToolProviders.length" class="mt-1 text-xs text-orange-500">
-            {{ t('admin.models.apiToolKey.noTools') }}
-          </p>
-        </a-form-item>
-        <a-form-item :label="t('admin.models.apiToolKey.field')" field="credential_field">
-          <a-input
-            v-model="apiToolKeyForm.credential_field"
-            :placeholder="t('admin.models.apiToolKey.fieldPlaceholder')"
-          />
-        </a-form-item>
-        <a-form-item :label="t('admin.models.apiToolKey.value')" field="key_value">
-          <a-input-password
-            v-model="apiToolKeyForm.key_value"
-            :placeholder="t('admin.models.apiToolKey.valuePlaceholder')"
-          />
-        </a-form-item>
-        <a-form-item :label="t('admin.models.columns.tenantQuota')" field="tenant_quota">
-          <a-input v-model="apiToolKeyForm.tenant_quota" placeholder="0.0000" />
-        </a-form-item>
-      </a-form>
     </a-modal>
 
     <a-modal

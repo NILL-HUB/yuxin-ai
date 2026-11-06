@@ -891,11 +891,15 @@ onMounted(() => {
         </a-drawer>
       </a-tab-pane>
 
+      <a-tab-pane key="api-credentials" :title="t('admin.toolsAdmin.tabApiCredentials')">
+        <ApiToolCredentialPanel />
+      </a-tab-pane>
+
       <a-tab-pane key="billing" :title="t('admin.toolsAdmin.tabBilling')">
         <ToolBillingPanel />
       </a-tab-pane>
 
-      <a-tab-pane key="credentials" :title="t('admin.toolsAdmin.tabCredentials')">
+      <a-tab-pane key="credentials" :title="t('admin.toolsAdmin.tabBuiltinCredentials')">
         <div class="space-y-4">
           <div class="text-xs text-gray-500 leading-5">
             {{ t('admin.toolsAdmin.credentialHint') }}

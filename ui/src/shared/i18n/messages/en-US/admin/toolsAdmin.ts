@@ -4,6 +4,10 @@ export default  {
       tabApi: 'API Tools',
       tabBuiltin: 'Built-in Tools',
       tabCredentials: 'Credentials',
+      apiCredentialHint: 'API tool credentials are managed here: one record per tool, multi-field; circuit breaker/quota/rotation reuse the shared key pool.',
+      apiCredentialEmpty: 'No API tool credentials yet. Click "New Key" to configure.',
+      tabApiCredentials: 'API tool credentials',
+      tabBuiltinCredentials: 'Builtin tool credentials',
       tabBilling: 'API tool billing',
       apiBillingHint: 'API tool billing only. Credentials are under Credentials → API tool credentials.',
       credentialHint:

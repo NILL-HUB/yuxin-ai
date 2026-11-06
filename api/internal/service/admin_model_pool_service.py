@@ -263,7 +263,9 @@ class AdminModelPoolService:
                 return None
         return None
 
-    def list_models(self, *, search: str = "", provider: str = "", tier: str = "", status: str = "", current_page: int = 1, page_size: int = 20) -> dict:
+    def list_models(self, *, search: str = "", provider: str = "", tier: str = "", status: str = "",
+                    model_type: str = "", exclude_model_type: str = "",
+                    current_page: int = 1, page_size: int = 20) -> dict:
         current_page, page_size = clamp_pagination(current_page, page_size)
         query = self.session.query(ModelPoolConfig)
         search = (search or "").strip()
@@ -279,6 +281,10 @@ class AdminModelPoolService:
             query = query.filter(ModelPoolConfig.tier == tier)
         if status:
             query = query.filter(ModelPoolConfig.status == status)
+        if model_type:
+            query = query.filter(ModelPoolConfig.model_type == model_type)
+        if exclude_model_type:
+            query = query.filter(ModelPoolConfig.model_type != exclude_model_type)
         total = query.count()
         models = query.order_by(ModelPoolConfig.created_at.desc()).offset((current_page - 1) * page_size).limit(page_size).all()
         return {
@@ -364,6 +370,7 @@ class AdminModelPoolService:
             price_per_call=self._decimal(payload.get("price_per_call")),
             cost_per_call=self._decimal(payload.get("cost_per_call")),
             pricing_mode=self._pricing_mode(payload),
+            billing_unit=str(payload.get("billing_unit") or self._default_billing_unit(model_type))[:32],
             peak_price_per_call=self._decimal(payload.get("peak_price_per_call")),
             peak_cost_per_call=self._decimal(payload.get("peak_cost_per_call")),
             valley_price_per_call=self._decimal(payload.get("valley_price_per_call")),
@@ -389,6 +396,17 @@ class AdminModelPoolService:
         # embedding 模型维度变更时失效 EmbeddingsService 和 EmbeddingTableRouter 缓存
         self._invalidate_embedding_caches()
         return self._serialize_model(model)
+
+    @staticmethod
+    def _default_billing_unit(model_type: str) -> str:
+        return {
+            "image_generation": "image",
+            "video_generation": "video",
+            "tts": "second",
+            "asr": "second",
+            "ocr": "image",
+            "digital_human": "second",
+        }.get(str(model_type or ""), "call")
 
     def update_model(self, model_id: UUID, payload: dict) -> dict:
         model = self._get_model_or_raise(model_id)
@@ -582,13 +600,18 @@ class AdminModelPoolService:
             self._invalidate_embedding_caches()
         return self._serialize_model(model)
 
-    def list_keys(self, *, provider: str = "", status: str = "", current_page: int = 1, page_size: int = 20) -> dict:
+    def list_keys(self, *, provider: str = "", status: str = "", resource_kind: str = "",
+                  exclude_resource_kind: str = "", current_page: int = 1, page_size: int = 20) -> dict:
         current_page, page_size = clamp_pagination(current_page, page_size)
         query = self.session.query(ModelKeyConfig)
         if provider:
             query = query.filter(ModelKeyConfig.provider == provider)
         if status:
             query = query.filter(ModelKeyConfig.status == status)
+        if resource_kind:
+            query = query.filter(ModelKeyConfig.resource_kind == resource_kind)
+        if exclude_resource_kind:
+            query = query.filter(ModelKeyConfig.resource_kind != exclude_resource_kind)
         total = query.count()
         keys = query.order_by(ModelKeyConfig.created_at.desc()).offset((current_page - 1) * page_size).limit(page_size).all()
         return {
@@ -616,25 +639,72 @@ class AdminModelPoolService:
         )
         if resource is None:
             raise NotFoundException("API 工具资源不存在，请先在 API 工具管理中创建工具")
-        key_value = str(payload.get("key_value") or "").strip()
-        if not key_value:
-            raise ValidateErrorException("凭证值不能为空")
-        field_name = str(payload.get("credential_field") or "Authorization").strip() or "Authorization"
-        key = ModelKeyConfig(
-            provider=provider_name,
-            key_alias=str(payload.get("key_alias") or resource.model_name or "API 工具凭证"),
-            key_value_encrypted="",
-            resource_kind="api_tool",
-            credential_schema=[{"name": field_name, "secret": True}],
-            credentials_encrypted={field_name: encrypt_key_value(key_value)},
-            tenant_quota=self._decimal(payload.get("tenant_quota"), "0.0000"),
-            status=payload.get("status") or "active",
-            model_id=str(resource.id),
-            effective_at=self._parse_datetime(payload.get("effective_at")),
-            expires_at=self._parse_datetime(payload.get("expires_at")),
-            used_credits=self._decimal(payload.get("used_credits"), "0.0000"),
+        submitted = payload.get("credentials")
+        fields: dict[str, str] = {}
+        if isinstance(submitted, list):
+            for item in submitted:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                value = str(item.get("value") or "").strip()
+                if name and value:
+                    fields[name] = value
+        else:
+            key_value = str(payload.get("key_value") or "").strip()
+            if key_value:
+                field_name = str(payload.get("credential_field") or "Authorization").strip() or "Authorization"
+                fields[field_name] = key_value
+        if not fields:
+            raise ValidateErrorException("至少填写一个凭证字段")
+
+        key = (
+            self.session.query(ModelKeyConfig)
+            .filter(
+                ModelKeyConfig.model_id == str(resource.id),
+                ModelKeyConfig.resource_kind == "api_tool",
+            )
+            .order_by(ModelKeyConfig.created_at.asc())
+            .first()
         )
-        self.session.add(key)
+        from internal.service.admin_model_pool_service import decrypt_key_value
+
+        if key is None:
+            key = ModelKeyConfig(
+                provider=provider_name,
+                key_alias=str(payload.get("key_alias") or resource.model_name or "API 工具凭证"),
+                key_value_encrypted="",
+                resource_kind="api_tool",
+                credential_schema=[],
+                credentials_encrypted={},
+                tenant_quota=self._decimal(payload.get("tenant_quota"), "0.0000"),
+                status=payload.get("status") or "active",
+                model_id=str(resource.id),
+                effective_at=self._parse_datetime(payload.get("effective_at")),
+                expires_at=self._parse_datetime(payload.get("expires_at")),
+                used_credits=self._decimal(payload.get("used_credits"), "0.0000"),
+            )
+            self.session.add(key)
+        else:
+            if payload.get("key_alias"):
+                key.key_alias = str(payload["key_alias"])
+            if payload.get("tenant_quota") is not None:
+                key.tenant_quota = self._decimal(payload.get("tenant_quota"), "0.0000")
+            if payload.get("status"):
+                key.status = payload["status"]
+            key.effective_at = self._parse_datetime(payload.get("effective_at")) or key.effective_at
+            key.expires_at = self._parse_datetime(payload.get("expires_at")) or key.expires_at
+
+        merged: dict[str, str] = {}
+        for name, encrypted in (key.credentials_encrypted or {}).items():
+            try:
+                merged[str(name)] = decrypt_key_value(str(encrypted))
+            except Exception:
+                continue
+        merged.update(fields)
+        key.credentials_encrypted = {name: encrypt_key_value(value) for name, value in merged.items()}
+        key.credential_schema = [{"name": name, "secret": True} for name in merged]
+        key.resource_kind = "api_tool"
+        key.provider = provider_name
         self.session.commit()
         return self._serialize_key(key)
 
