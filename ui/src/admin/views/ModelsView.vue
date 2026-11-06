@@ -1344,7 +1344,7 @@ onMounted(() => {
                   <td class="p-3">
                     <a-space>
                       <a-button size="mini" @click="openEditModel(model)">{{ t('admin.models.actions.edit') }}</a-button>
-                      <a-button size="mini" status="danger" @click="removeModel(model)">{{ t('admin.models.actions.delete') }}</a-button>
+                      <a-popconfirm :content="t('admin.models.messages.deleteModelConfirm')" @ok="removeModel(model)"><a-button size="mini" status="danger" @click="removeModel(model)">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
                     </a-space>
                   </td>
                 </tr>
@@ -1400,7 +1400,7 @@ onMounted(() => {
                     />
                   </td>
                   <td class="p-3">
-                    <a-button size="mini" status="danger" @click="removeKey(key)">{{ t('admin.models.actions.delete') }}</a-button>
+                    <a-popconfirm :content="t('admin.models.messages.deleteKeyConfirm')" @ok="removeKey(key)"><a-button size="mini" status="danger" @click="removeKey(key)">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
                   </td>
                 </tr>
               </tbody>
@@ -1456,7 +1456,7 @@ onMounted(() => {
                   <td class="p-3">
                     <a-space>
                       <a-button size="mini" @click="openEditTier(tier)">{{ t('admin.models.actions.edit') }}</a-button>
-                      <a-button size="mini" status="danger" @click="removeTier(tier)">{{ t('admin.models.actions.delete') }}</a-button>
+                      <a-popconfirm :content="t('admin.models.messages.deleteTierConfirm')" @ok="removeTier(tier)"><a-button size="mini" status="danger" @click="removeTier(tier)">{{ t('admin.models.actions.delete') }}</a-button></a-popconfirm>
                     </a-space>
                   </td>
                 </tr>
@@ -1932,10 +1932,19 @@ onMounted(() => {
           <template #extra>{{ t('admin.models.embeddingDimensionHints.autoProbeHint') }}</template>
         </a-form-item>
         <a-form-item :label="t('admin.models.fields.fallbackModelId')" field="fallback_model_id">
-          <a-input v-model="modelForm.fallback_model_id" :placeholder="t('admin.models.modelModal.placeholders.fallbackModelId')" />
+          <a-select v-model="modelForm.fallback_model_id" allow-clear allow-search>
+            <a-option
+              v-for="option in modelOnlyList.filter((item) => item.id !== editingModelId)"
+              :key="option.id"
+              :value="option.id"
+            >
+              {{ option.display_name || option.model_name }}
+            </a-option>
+          </a-select>
         </a-form-item>
         <a-form-item :label="t('admin.models.fields.priority')" field="priority">
           <a-input-number v-model="modelForm.priority" :min="0" :step="1" />
+          <template #extra>{{ t('admin.models.fields.priorityHint') }}</template>
         </a-form-item>
       </a-form>
     </a-modal>
