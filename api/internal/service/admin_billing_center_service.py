@@ -45,6 +45,20 @@ def _parse_day(value: str, *, end: bool = False):
     return day + timedelta(days=1) if end else day
 
 
+def _uuid_strings(values) -> list[str]:
+    """只保留合法 UUID 字符串：历史模型事件的 model_id 是模型名（如 deepseek/...），
+    直接塞进 UUID 列的 IN 查询会触发 invalid input syntax for type uuid。"""
+    from uuid import UUID
+
+    result = []
+    for value in values:
+        try:
+            result.append(str(UUID(str(value))))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return result
+
+
 def _decimal_str(value, digits: int = 6) -> str:
     return f"{Decimal(str(value or 0)):.{digits}f}"
 
@@ -346,7 +360,7 @@ class AdminBillingCenterService:
         rows = query.all()
 
         names = {}
-        ids = [str(r.rid) for r in rows if r.rid]
+        ids = _uuid_strings([r.rid for r in rows if r.rid])
         if ids:
             for resource in (
                 self.session.query(ModelPoolConfig)
@@ -418,10 +432,11 @@ class AdminBillingCenterService:
                 accounts[account.id] = account
         resource_ids = [str(r.resource_id or r.model_id or "") for r in rows]
         resources = {}
-        if resource_ids:
+        uuid_resource_ids = _uuid_strings(resource_ids)
+        if uuid_resource_ids:
             for resource in (
                 self.session.query(ModelPoolConfig)
-                .filter(ModelPoolConfig.id.in_([i for i in resource_ids if i]))
+                .filter(ModelPoolConfig.id.in_(uuid_resource_ids))
                 .all()
             ):
                 resources[str(resource.id)] = resource
