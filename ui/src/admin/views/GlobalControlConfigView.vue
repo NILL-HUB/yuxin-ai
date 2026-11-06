@@ -99,6 +99,22 @@ const form = reactive({
     account_cap_max_gb: 20,
     account_cap_min_gb: 1,
   },
+  tool_lifecycle: {
+    enabled: true,
+    catalog_stale_days: 30,
+    max_probe_failures: 3,
+    idle_warn_days: 30,
+    idle_retire_days: 90,
+    min_success_sample: 20,
+    min_success_rate: 0.6,
+    usage_warmup_days: 14,
+    sweep_dry_run: false,
+  },
+  tool_catalog: {
+    mcp_registry_enabled: true,
+    smithery_enabled: false,
+    sync_page_limit: 200,
+  },
 })
 
 const apiOrigin = ref('')
@@ -190,6 +206,8 @@ const loadConfig = async () => {
     form.recycle_bin.account_cap_min_gb = Math.round(
       (configs.recycle_bin?.account_cap_min_bytes ?? 1073741824) / 1073741824,
     )
+    Object.assign(form.tool_lifecycle, configs.tool_lifecycle || {})
+    Object.assign(form.tool_catalog, configs.tool_catalog || {})
     apiOrigin.value = desktop.api_origin || ''
     updateFeedUrl.value = desktop.update_feed_url || ''
     updateEnabled.value = Boolean(desktop.update_enabled)
@@ -389,6 +407,19 @@ const handleSave = async () => {
         account_cap_min_bytes: Math.round(
           form.recycle_bin.account_cap_min_gb * 1073741824,
         ),
+      }),
+      saveGlobalControlSection('tool_lifecycle', {
+        ...form.tool_lifecycle,
+        catalog_stale_days: Math.round(form.tool_lifecycle.catalog_stale_days),
+        max_probe_failures: Math.round(form.tool_lifecycle.max_probe_failures),
+        idle_warn_days: Math.round(form.tool_lifecycle.idle_warn_days),
+        idle_retire_days: Math.round(form.tool_lifecycle.idle_retire_days),
+        min_success_sample: Math.round(form.tool_lifecycle.min_success_sample),
+        usage_warmup_days: Math.round(form.tool_lifecycle.usage_warmup_days),
+      }),
+      saveGlobalControlSection('tool_catalog', {
+        ...form.tool_catalog,
+        sync_page_limit: Math.round(form.tool_catalog.sync_page_limit),
       }),
       saveDesktopClientConfig({
         api_origin: apiOrigin.value.trim(),
@@ -982,6 +1013,142 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.recycleBinHint') }}</p>
+        </section>
+
+        <!-- 工具生命周期淘汰：目录 stale / 实例失联 / 零调用下架阈值 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.toolLifecycle.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.toolLifecycle.description') }}</p>
+          </div>
+          <a-form :model="form.tool_lifecycle" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.lifecycleEnabled')"
+              field="enabled"
+            >
+              <a-switch v-model="form.tool_lifecycle.enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.lifecycleDryRun')"
+              field="sweep_dry_run"
+            >
+              <a-switch v-model="form.tool_lifecycle.sweep_dry_run" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.catalogStaleDays')"
+              field="catalog_stale_days"
+            >
+              <a-input-number
+                v-model="form.tool_lifecycle.catalog_stale_days"
+                :min="1"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.maxProbeFailures')"
+              field="max_probe_failures"
+            >
+              <a-input-number
+                v-model="form.tool_lifecycle.max_probe_failures"
+                :min="1"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.idleWarnDays')"
+              field="idle_warn_days"
+            >
+              <a-input-number
+                v-model="form.tool_lifecycle.idle_warn_days"
+                :min="1"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.idleRetireDays')"
+              field="idle_retire_days"
+            >
+              <a-input-number
+                v-model="form.tool_lifecycle.idle_retire_days"
+                :min="1"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.minSuccessSample')"
+              field="min_success_sample"
+            >
+              <a-input-number
+                v-model="form.tool_lifecycle.min_success_sample"
+                :min="1"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.minSuccessRate')"
+              field="min_success_rate"
+            >
+              <a-input-number
+                v-model="form.tool_lifecycle.min_success_rate"
+                :min="0"
+                :max="1"
+                :step="0.05"
+                class="w-full"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.usageWarmupDays')"
+              field="usage_warmup_days"
+            >
+              <a-input-number
+                v-model="form.tool_lifecycle.usage_warmup_days"
+                :min="1"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.toolLifecycleHint') }}</p>
+        </section>
+
+        <!-- 外部工具目录源开关 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.toolCatalog.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.toolCatalog.description') }}</p>
+          </div>
+          <a-form :model="form.tool_catalog" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.mcpRegistryEnabled')"
+              field="mcp_registry_enabled"
+            >
+              <a-switch v-model="form.tool_catalog.mcp_registry_enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.smitheryEnabled')"
+              field="smithery_enabled"
+            >
+              <a-switch v-model="form.tool_catalog.smithery_enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.syncPageLimit')"
+              field="sync_page_limit"
+            >
+              <a-input-number
+                v-model="form.tool_catalog.sync_page_limit"
+                :min="1"
+                :max="1000"
+                :precision="0"
+                class="w-full"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.toolCatalogHint') }}</p>
         </section>
 
         <!-- 桌面客户端：连接地址 + 更新推送 -->

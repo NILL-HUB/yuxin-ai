@@ -126,6 +126,26 @@ export interface RecycleBinConfig {
   account_cap_min_bytes: number
 }
 
+/** 工具生命周期淘汰阈值（sweep 每日读取；关闭后只告警不下架） */
+export interface ToolLifecycleConfig {
+  enabled: boolean
+  catalog_stale_days: number
+  max_probe_failures: number
+  idle_warn_days: number
+  idle_retire_days: number
+  min_success_sample: number
+  min_success_rate: number
+  usage_warmup_days: number
+  sweep_dry_run: boolean
+}
+
+/** 外部工具目录源开关 */
+export interface ToolCatalogConfig {
+  mcp_registry_enabled: boolean
+  smithery_enabled: boolean
+  sync_page_limit: number
+}
+
 export interface GlobalControlConfigs {
   runtime_fallback: RuntimeFallbackConfig
   media_fetch: MediaFetchConfig
@@ -142,6 +162,8 @@ export interface GlobalControlConfigs {
   runtime_limits: RuntimeLimitsConfig
   model_routing: ModelRoutingConfig
   recycle_bin: RecycleBinConfig
+  tool_lifecycle: ToolLifecycleConfig
+  tool_catalog: ToolCatalogConfig
 }
 
 export const getGlobalControlConfigs = async (): Promise<GlobalControlConfigs> => {

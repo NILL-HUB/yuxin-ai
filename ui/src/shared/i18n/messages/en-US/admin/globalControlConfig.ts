@@ -74,6 +74,16 @@ export default {
       description:
         'Account-level recycle bin cap with oldest-first auto-purge. When the cap is reached, the oldest items are destroyed first to make room; an item that exceeds the cap by itself is permanently deleted immediately.',
     },
+    toolLifecycle: {
+      title: 'Tool Lifecycle Retirement',
+      description:
+        'Daily sweep thresholds for stale catalog entries, repeatedly unreachable MCP instances, long-idle tools and low success rates. Until usage data reaches the warmup period, the sweep only warns.',
+    },
+    toolCatalog: {
+      title: 'External Tool Catalog Sources',
+      description:
+        'Sources synced hourly. The official Registry explicitly allows downstream aggregation; Smithery terms are unconfirmed and its entries are reference-only, so it is disabled by default.',
+    },
     desktopClient: {
       title: 'Desktop Client',
       description:
@@ -150,6 +160,22 @@ export default {
       'Cap = min(total quota × percent, ceiling), and never below the floor. Only cloud content deleted by the user or an Agent counts; local files are excluded. When auto-purge is off, usage is recorded but nothing is deleted automatically.',
     recycleBinInvalid: 'Recycle bin cap values must be greater than 0',
     recycleBinRangeInvalid: 'The ceiling must not be lower than the floor',
+    lifecycleEnabled: 'Enable automatic retirement',
+    lifecycleDryRun: 'Dry run only (count, no writes)',
+    catalogStaleDays: 'Catalog stale days',
+    maxProbeFailures: 'Max consecutive probe failures',
+    idleWarnDays: 'Idle warning days',
+    idleRetireDays: 'Idle retirement days',
+    minSuccessSample: 'Minimum success sample',
+    minSuccessRate: 'Minimum success rate (0-1)',
+    usageWarmupDays: 'Usage warmup days',
+    toolLifecycleHint:
+      'Retirement days must exceed warning days. System/platform tools may be retired automatically; user-owned tools are only warned. Until the warmup period completes, the sweep only warns.',
+    mcpRegistryEnabled: 'Enable official MCP Registry',
+    smitheryEnabled: 'Enable Smithery catalog (reference only)',
+    syncPageLimit: 'Max pages per sync',
+    toolCatalogHint:
+      'The catalog stores metadata only: it never installs or connects to third parties. Installation always goes through tool acquisition proposal approval.',
     assistantFallbackTier: 'Fallback tier when no main model is bound',
     tierLight: 'Tier 1 · lightweight',
     tierStandard: 'Tier 2 · standard',

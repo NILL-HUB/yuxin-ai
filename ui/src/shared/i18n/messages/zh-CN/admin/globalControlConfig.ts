@@ -74,6 +74,16 @@ export default {
       description:
         '账号回收站的占用上限与最旧优先自动清理。达到上限时先彻底销毁最旧条目为新删除腾空间；单条本身超过上限则直接永久删除。',
     },
+    toolLifecycle: {
+      title: '工具生命周期淘汰',
+      description:
+        '每日自动扫描：目录条目失效、MCP 实例连续失联、工具长期零调用或成功率过低时的处置阈值。统计未满观察期时只告警不淘汰。',
+    },
+    toolCatalog: {
+      title: '外部工具目录源',
+      description:
+        '每小时同步的工具目录来源。官方 Registry 明确允许下游聚合；Smithery 条款未确认且只提供参考信息，默认关闭。',
+    },
     desktopClient: {
       title: '桌面客户端',
       description: '配置桌面客户端的 API 服务器地址与更新推送（更新包地址、是否推送）。',
@@ -149,6 +159,22 @@ export default {
       '上限 = min(总容量 × 比例, 封顶)，且不低于下限；仅统计用户删除与 Agent 代删的云端内容，本机文件不计入。关闭自动清理后只记录占用，不自动删除。',
     recycleBinInvalid: '回收站上限参数必须为大于 0 的数值',
     recycleBinRangeInvalid: '封顶必须不小于下限',
+    lifecycleEnabled: '启用自动淘汰',
+    lifecycleDryRun: '仅试跑（只统计不落库）',
+    catalogStaleDays: '目录失效判定天数',
+    maxProbeFailures: '实例连续失联次数上限',
+    idleWarnDays: '零调用告警天数',
+    idleRetireDays: '零调用下架天数',
+    minSuccessSample: '成功率最小样本',
+    minSuccessRate: '成功率门槛（0-1）',
+    usageWarmupDays: '统计观察期（天）',
+    toolLifecycleHint:
+      '下架天数必须大于告警天数；系统级与平台级工具可自动下架，用户私有工具只告警。统计未满观察期时全部只告警。',
+    mcpRegistryEnabled: '启用官方 MCP Registry',
+    smitheryEnabled: '启用 Smithery 目录（参考用）',
+    syncPageLimit: '单次同步页数上限',
+    toolCatalogHint:
+      '目录只存元数据，不安装、不连接第三方服务；安装必须经工具获取提案审批。',
     assistantFallbackTier: '主模型未绑定时的兜底档位',
     tierLight: '1 档 · 轻量省钱',
     tierStandard: '2 档 · 标准',

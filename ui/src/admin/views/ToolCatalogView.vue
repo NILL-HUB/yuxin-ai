@@ -8,6 +8,8 @@ import AppEmpty from '@/shared/components/AppEmpty.vue'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import ToolLifecyclePanel from '@/admin/components/ToolLifecyclePanel.vue'
+import ToolProposalHistoryPanel from '@/admin/components/ToolProposalHistoryPanel.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 import {
   getToolCatalogStats,
@@ -32,6 +34,7 @@ interface CatalogItem {
 }
 
 const { t } = useI18n()
+const activeTab = ref<'catalog' | 'proposals' | 'lifecycle'>('catalog')
 const loading = ref(false)
 const syncing = ref(false)
 const acting = ref('')
@@ -154,6 +157,9 @@ onMounted(load)
         </div>
       </header>
 
+      <a-tabs v-model:active-key="activeTab" type="rounded">
+        <a-tab-pane key="catalog" :title="t('admin.toolMarket.tabs.catalog')">
+          <div class="flex flex-col gap-4">
       <div class="grid gap-3 sm:grid-cols-3">
         <AppCard variant="outline" padding="medium">
           <div class="text-xs text-subtle">{{ t('admin.toolMarket.stats.total') }}</div>
@@ -276,6 +282,15 @@ onMounted(load)
         @change="onPageChange"
         @page-size-change="onPageSizeChange"
       />
+          </div>
+        </a-tab-pane>
+        <a-tab-pane key="proposals" :title="t('admin.toolMarket.tabs.proposals')">
+          <ToolProposalHistoryPanel />
+        </a-tab-pane>
+        <a-tab-pane key="lifecycle" :title="t('admin.toolMarket.tabs.lifecycle')">
+          <ToolLifecyclePanel />
+        </a-tab-pane>
+      </a-tabs>
     </div>
   </AppPageScroll>
 </template>
