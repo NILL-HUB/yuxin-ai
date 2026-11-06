@@ -49,7 +49,7 @@ type ApiToolProviderFormValues = {
   icon: string
   name: string
   openapi_schema: string
-  headers: Array<{ key: string; value: string }>
+  headers: Array<{ key: string; value: string; secret?: boolean }>
 }
 
 type ToolPaginator = {
