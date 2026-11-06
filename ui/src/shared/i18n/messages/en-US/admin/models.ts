@@ -13,7 +13,6 @@ export default  {
         apiKeys: 'API Keys',
         modelTiers: 'Tier Policies',
         costPolicies: 'Cost Policies',
-        apiTools: 'API Tools',
         pricing: 'Model billing',
       },
       pricing: {
@@ -262,8 +261,7 @@ export default  {
         keys: 'No key data',
         tiers: 'No tier policies',
         costPolicies: 'No cost policies',
-        apiTools: 'No API tools',
-      },
+          },
       filterTierPlaceholder: 'Filter by tier',
       filterTierAll: 'All tiers',
       filterKeyKindAll: 'All types',

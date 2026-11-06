@@ -3626,6 +3626,10 @@ class AssistantAgentService(BaseService):
                     decision=decision,
                     failure_reason=failure_reason,
                     resource_id=f"{conversation_id}:{message_id}:{tool_name}",
+                    tool_id=str(getattr(item, "tool_id", "") or tool_name),
+                    runtime_name=tool_name,
+                    source_type=str(getattr(item, "source_type", "") or ""),
+                    latency_ms=int(getattr(item, "latency", 0) or 0),
                 )
                 written += 1
             if written:

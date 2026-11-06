@@ -68,13 +68,31 @@ class ToolInvocationAuditService:
         failure_reason: str = "",
         resource_id: str = "",
         commit: bool = True,
+        tool_id: str = "",
+        runtime_name: str = "",
+        source_type: str = "",
+        latency_ms: int = 0,
     ) -> Any:
+        # 与 tool_usage_daily 聚合契约对齐：聚合按 after_data['tool_id'] 分组、
+        # 按 after_data['status'] 统计成功率。历史版本只写 tool_name/decision，
+        # 导致每日统计恒为 0（表长期为空），此处补齐标准字段。
+        normalized_decision = str(decision or "").strip().lower()
+        status = (
+            "success"
+            if normalized_decision in {"approved", "allow", "allowed", "success", "ok", "completed"}
+            else "failed"
+        )
         after_data = {
             "account_id": str(account_id or ""),
             "tool_name": str(tool_name or ""),
+            "tool_id": str(tool_id or tool_name or ""),
+            "runtime_name": str(runtime_name or tool_name or ""),
+            "source_type": str(source_type or "builtin"),
+            "latency_ms": max(int(latency_ms or 0), 0),
             "risk_level": str(risk_level or ""),
             "input": self._input_summary(input_data or {}),
             "decision": str(decision or ""),
+            "status": status,
             "failure_reason": str(failure_reason or ""),
             "action": str(action or ""),
         }

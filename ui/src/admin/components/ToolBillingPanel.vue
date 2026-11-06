@@ -3,7 +3,6 @@ import { onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import {
-  createPricingResource,
   listPricingResources,
   updateModel,
 } from '@/admin/services/admin-model-pool'
@@ -31,8 +30,6 @@ const rows = ref<ToolResource[]>([])
 const editVisible = ref(false)
 const saving = ref(false)
 const editForm = ref({ id: '', display_name: '', billing_unit: 'call', price_per_call: '0.000000', cost_per_call: '0.000000' })
-const createVisible = ref(false)
-const createForm = ref({ provider: '', model_type: 'mcp', display_name: '', billing_unit: 'call', price_per_call: '0.000000', cost_per_call: '0.000000' })
 
 const load = async () => {
   loading.value = true
@@ -68,24 +65,6 @@ const submitEdit = async () => {
     })
     Message.success(t('admin.models.pricing.saved'))
     editVisible.value = false
-    await load()
-  } catch (error) {
-    Message.error(getErrorMessage(error, t('admin.models.pricing.saveFailed')))
-  } finally {
-    saving.value = false
-  }
-}
-
-const submitCreate = async () => {
-  if (!createForm.value.provider.trim()) {
-    Message.error(t('admin.models.pricing.providerRequired'))
-    return
-  }
-  saving.value = true
-  try {
-    await createPricingResource({ ...createForm.value })
-    Message.success(t('admin.models.pricing.created'))
-    createVisible.value = false
     await load()
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.models.pricing.saveFailed')))

@@ -13,7 +13,6 @@ export default  {
         apiKeys: 'Key 管理',
         modelTiers: '档位策略',
         costPolicies: '成本策略',
-        apiTools: 'API 工具',
         pricing: '模型计费',
       },
       pricing: {
@@ -260,8 +259,7 @@ export default  {
         keys: '暂无 Key 数据',
         tiers: '暂无档位策略',
         costPolicies: '暂无成本策略',
-        apiTools: '暂无 API 工具',
-      },
+          },
       filterTierPlaceholder: '按档位筛选',
       filterTierAll: '全部档位',
       filterKeyKindAll: '全部类型',
