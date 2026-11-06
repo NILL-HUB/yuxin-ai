@@ -1,6 +1,6 @@
 # 工具获取与治理：从「看着多」到「真实可用、可淘汰、可自动审批」
 
-- 状态：**P0–P2 已落地（2026-11-05），P3 部分落地**（观察期转正/回滚已实现；统一审批收件箱未做，现为「工具目录」「工具获取提案」两个独立页面）
+- 状态：**P0–P2 已落地，P3 已由管理员工作台收件箱承接（2026-11-07）**：观察期转正/回滚、生命周期淘汰面板、淘汰阈值 admin 可编辑、目录多源聚合均已落地；统一审批收件箱由 `AdminWorkspaceService` 实现（实时投影 + 决议分派），旧提案页已删除并重定向。
 - 日期：2026-11-05
 - 关联：`docs/prd/extensibility-design.md`（第三方能力接入）、`docs/prd/modules/01-agent-tool-pool.md`（工具池）、`docs/prd/modules/03-orchestration-infra.md`（编排与治理）
 - 结论摘要：**先修管道，再上目录，最后才自动收录**。当前瓶颈不是工具数量，而是「真实可用率 54%、8 类来源里 5 类的治理标识失效、零工具级效果数据」。在此基础上接外部广场，只会把噪声自动化。
@@ -411,31 +411,42 @@
 | MCP 候选改读 `mcp_tool` | `_collect_mcp_tools` | 候选池 MCP 从 23 降到 2（仅 ready 工具） |
 | 可达性门禁 | `_is_skill_runnable` + provider `sync_status=failed`/探测失败 ≥3 跳过 | 候选池 254 → **213** |
 | 治理审计 | `AdminToolGovernanceService._audit` | create/update/delete/set_enabled/batch-risk 全带 before/after |
-| 三层淘汰 | `ToolLifecycleService` + `sweep_tool_lifecycle`（每日 04:30） | 统计未满 14 天只告警；用户私有资源不下架 |
-| 外部目录 | `tool_source_catalog` + `ToolCatalogService.sync_mcp_registry` + `sync_tool_catalog`（每小时 20 分） | 实测 2 页 99 条写入；只存元数据 |
+| 三层淘汰 | `ToolLifecycleService` + `sweep_tool_lifecycle`（每日 04:30） | 统计未满观察期只告警；用户私有资源不下架 |
+| 外部目录 | `tool_source_catalog` + `ToolCatalogService`（多源）+ `sync_tool_catalog`（每小时 20 分） | 官方 Registry 实测 99 条/2 页；只存元数据 |
 | 能力缺口 | `capability_gap_event` + `record_gap`（request_more_tools 未命中 / capability_gap 归因） | `task_episode` 路径按 episode 幂等 |
 | 获取提案 | `tool_acquisition_proposal` + `ToolAcquisitionService` + `sweep_tool_acquisitions`（每日 02:40） | A/B 自动安装+观察期，C 人工，D 拒绝 |
 | 防重 | `normalize_gap_key` + `_find_duplicate` | 实测重复提案返回 `denied_duplicate/keyword_duplicate/1.0` |
 | 观察期 | `finalize_observations` + `rollback` | 到期按 14 天调用量/成功率转正或回滚 |
-| admin 入口 | `/admin/tool-catalog`、`/admin/tool-proposals`、`/admin/capability-gaps`；前端两页 | 权限复用 `tool_governance:read/manage` |
+| admin 入口 | `/admin/tool-catalog`、`/admin/tool-proposals`、`/admin/capability-gaps`、`/admin/tool-lifecycle/*`；前端三页签 | 权限复用 `tool_governance:read/manage` |
+
+#### 12.1.1 2026-11-07 增量（对齐新架构）
+
+| 项 | 落点 | 说明 |
+|---|---|---|
+| 淘汰阈值 admin 可编辑 | `global_control_config.tool_lifecycle` + `GlobalControlConfigService.get_tool_lifecycle()` | 阈值全部收编，`tool_lifecycle_service.py` 不再有本地常量副本；`idle_retire_days > idle_warn_days` 交叉校验 |
+| 目录源开关 | `global_control_config.tool_catalog` | `mcp_registry_enabled`（默认开）/ `smithery_enabled`（默认关）/ `sync_page_limit` |
+| 多源聚合 | `ToolCatalogAdapter` 协议 + `McpRegistryAdapter` / `SmitheryAdapter` + `sync_all_sources()` | 新增来源只注册 adapter；Smithery 条目标 `reference_only`，规则引擎判 C 档（无直连 endpoint） |
+| 生命周期 API | `GET /admin/tool-lifecycle/records`、`POST /admin/tool-lifecycle/sweep`、`GET /admin/tool-lifecycle/config` | 写配置统一走 `/admin/global-control-config`（不新增平行配置入口） |
+| 前端三页签 | `ToolCatalogView`（目录）+ `ToolProposalHistoryPanel`（提案历史/缺口）+ `ToolLifecyclePanel`（阈值只读/试跑/记录） | 审批决议统一走管理员工作台收件箱（`/admin/m/inbox?type=tool_proposal`），历史页不提供第二套审批入口 |
+| 统一收件箱 | **由新架构 `AdminWorkspaceService` 实现**（实时投影 `tool_proposal` + 决议分派回 `ToolAcquisitionService`） | 2026-11-06 提交 `2d846652`/`1afcdfa2` 已完成；旧 `AgentProposalsView`/`ToolProposalsView` 已删除并重定向 |
 
 ### 12.2 偏差与未做
 
 | 项 | 状态 | 原因 |
 |---|---|---|
-| 统一 admin 审批收件箱（P3-2） | **未做** | 现为「工具目录」「工具获取提案」两个独立页面；Agent 提案仍在原 `AgentProposalsView`。收件箱属于跨板块改造，需单独排期 |
 | 真回滚执行器（P3-3） | **部分做** | MCP 维度可完整回滚（禁用 provider/tools/policy）；`api_tool`/`workflow`/`knowledge` 属用户资源，只告警不下架也不回滚 |
-| 淘汰阈值 admin 可编辑 | **未做** | 阈值集中在 `tool_lifecycle_service.py` 常量（`CATALOG_STALE_DAYS` 等），尚未接入 `global_control_config` |
-| 目录多源聚合 | **未做** | 只接官方 Registry；Smithery 需逐家确认条款，Glama 明确禁止转载 |
 | 目录条目 → 提案的语义召回 | **关键词匹配** | `_search_catalog` 用 ILIKE 多关键词；未用向量粗排（候选量小，够用） |
-| 前端淘汰面板 | **未做** | 淘汰结果写入 `audit_log`（`tool_lifecycle.*`），暂通过审计页查看 |
+| Smithery 一键安装 | **不支持（设计如此）** | 目录不提供直连 endpoint，只能作为发现/参考；安装需人工确认 |
+| 容器出网受限 | **环境问题，非代码** | 2026-11-07 实测容器仅能访问国内站点（baidu 200；GitHub / Smithery / MCP Registry 均连接失败），目录同步的真实抓取无法在本机复现；失败会写入 `tool_catalog_source_state.last_error` |
+| 目录多源聚合（第三源起） | **未接** | Glama 明确禁止批量转载；PulseMCP 需 key 且条款不可读；国内平台无公开 API |
 
 ### 12.3 验证记录
 
-- 单测：`test_tool_governance_foundation.py` 14 项 + `test_runtime_tool_governance_gate.py` 28 项 = **42 passed**。
-- 迁移：`alembic heads` → `t5u6v7w8x9y0 (head)`，单 head。
-- 端到端：目录同步 `{pages:2, upserted:99, error:''}`；候选池 `213`（builtin 72 / skill 135 / mcp 2 / cli 1 / knowledge 3）；SCF 仅 4 个已部署进入候选；重复提案 `denied_duplicate`。
+- 单测：`test_tool_governance_foundation.py` 14 + `test_tool_market_multisource.py` 10 + `test_runtime_tool_governance_gate.py` 28 + `test_admin_tool_governance_service.py` 4 = **56 passed**。
+- 迁移：`alembic heads` → `t5u6v7w8x9y0 (head)`，单 head（本轮无新迁移）。
+- 端到端：目录同步 `{pages:2, upserted:99, error:''}`（2026-11-05）；候选池 `213`（builtin 72 / skill 135 / mcp 2 / cli 1 / knowledge 3）；SCF 仅 4 个已部署进入候选；重复提案 `denied_duplicate`；配置写入/读回/交叉校验实测通过；`tool-lifecycle` 路由重启后 401（已注册，需鉴权）。
 - 前端：`vue-tsc --build --force` 通过；i18n parity 7 项通过。
+- 已知运维点：改后端后 DEV_RELOAD 未自动生效时需 `docker restart llmops-api`（本轮实测：新路由在 restart 前 404、restart 后 401）。
 
 ---
 
