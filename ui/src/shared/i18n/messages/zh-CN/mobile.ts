@@ -131,6 +131,12 @@ export default {
     navDrawer: '抽屉',
     devices: '我的设备',
     replayOnboarding: '重看新手引导',
+    logout: '退出登录',
+    logoutConfirmTitle: '退出登录？',
+    logoutConfirmContent: '退出后需要重新输入账号密码才能继续使用。',
+    logoutAction: '退出登录',
+    logoutSuccess: '已退出登录',
+    cancel: '取消',
   },
   devices: {
     title: '我的设备',

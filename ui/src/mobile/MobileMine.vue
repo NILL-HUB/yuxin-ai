@@ -83,6 +83,10 @@
     <button type="button" class="m-cta" @click="restartOnboarding">
       {{ t('mobile.mine.replayOnboarding') }}
     </button>
+
+    <button type="button" class="m-cta m-cta--danger" :disabled="loggingOut" @click="confirmLogout">
+      {{ t('mobile.mine.logout') }}
+    </button>
   </div>
 </template>
 
@@ -97,10 +101,13 @@
 import { computed, inject, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { Message, Modal } from '@arco-design/web-vue'
 import { useAccountStore } from '@/shared/stores/account'
 import { getConversationPlacements } from '@/shared/services/conversation'
 import { getCurrentUser } from '@/shared/services/account'
 import { getMembershipSummary } from '@/shared/services/billing'
+import { logout } from '@/shared/services/auth'
+import { useCredentialStore } from '@/shared/stores/credential'
 import type { ConversationPlacement } from '@/shared/services/conversation'
 import { useTheme } from '@/shared/theme'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
@@ -108,6 +115,7 @@ import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 const { t } = useI18n()
 const router = useRouter()
 const accountStore = useAccountStore()
+const credentialStore = useCredentialStore()
 const context = inject(MOBILE_SHELL_CONTEXT, null)
 const openDrawer = context?.openDrawer
 const { nav, setNav, setPlace } = useMobileShell()
@@ -182,6 +190,34 @@ const goDevices = () => {
 
 const restartOnboarding = () => {
   void router.push({ path: '/m/onboarding' })
+}
+
+const loggingOut = ref(false)
+
+const handleLogout = async () => {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    await logout()
+  } catch {
+    // 服务端吊销失败不阻塞本地退出：本地凭证必须清掉，避免用户被留在半登录态。
+  } finally {
+    credentialStore.clear()
+    accountStore.clear()
+    await router.replace('/auth/login')
+    Message.success(t('mobile.mine.logoutSuccess'))
+    loggingOut.value = false
+  }
+}
+
+const confirmLogout = () => {
+  Modal.confirm({
+    title: t('mobile.mine.logoutConfirmTitle'),
+    content: t('mobile.mine.logoutConfirmContent'),
+    okText: t('mobile.mine.logoutAction'),
+    cancelText: t('mobile.mine.cancel'),
+    onOk: () => handleLogout(),
+  })
 }
 
 onMounted(() => {
@@ -333,5 +369,10 @@ onMounted(() => {
   color: var(--aicss-muted);
   cursor: pointer;
   font-size: 12.5px;
+}
+
+.m-cta--danger {
+  color: var(--aicss-danger);
+  border-color: color-mix(in srgb, var(--aicss-danger) 35%, transparent);
 }
 </style>

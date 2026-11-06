@@ -132,6 +132,12 @@ export default {
     navDrawer: 'Drawer',
     devices: 'My devices',
     replayOnboarding: 'Replay onboarding',
+    logout: 'Sign out',
+    logoutConfirmTitle: 'Sign out?',
+    logoutConfirmContent: 'You will need to sign in again to continue.',
+    logoutAction: 'Sign out',
+    logoutSuccess: 'Signed out',
+    cancel: 'Cancel',
   },
   devices: {
     title: 'My devices',
