@@ -15,6 +15,7 @@ import {
   setModelKeyStatus,
   setModelStatus,
   updateModel,
+  updateModelKey,
   updateTierPolicy,
 } from '@/admin/services/admin-model-pool'
 import { listProviderOptions } from '@/admin/services/admin-model-providers'
@@ -80,6 +81,7 @@ type ModelKeyRecord = {
   key_alias: string
   key_mask: string
   // 后端权威字段：chat/embedding/web_search/api_tool...
+  model_id?: string
   resource_kind?: string
   has_credentials?: boolean
   credential_fields?: string[]
@@ -370,7 +372,8 @@ const marginOf = (record: ModelRecord) => {
   const { peak: costOut } = pricingDimOf(record, 'cost', 'output')
   const { peak: sellIn } = pricingDimOf(record, 'price', 'input')
   const { peak: sellOut } = pricingDimOf(record, 'price', 'output')
-  const sell = sellIn * 3 + sellOut
+  const fallback = num(record.price_per_1k_tokens)
+  const sell = sellIn * 3 + sellOut || fallback
   const cost = costIn * 3 + costOut
   if (sell <= 0) return cost > 0 ? -100 : 0
   return ((sell - cost) / sell) * 100
@@ -811,6 +814,8 @@ const keyForm = ref({
   expires_at: '',
 })
 const keyDateRange = ref<number[]>([])
+const keyEditMode = ref(false)
+const editingKeyId = ref('')
 
 const tierModalVisible = ref(false)
 const tierEditMode = ref(false)
@@ -1077,8 +1082,28 @@ const removeModel = async (model: ModelRecord) => {
 }
 
 const openCreateKey = () => {
+  keyEditMode.value = false
+  editingKeyId.value = ''
   keyForm.value = { provider: providerOptions.value[0]?.name || '', key_alias: '', key_value: '', tenant_quota: '0.0000', model_id: '', effective_at: '', expires_at: '' }
   keyDateRange.value = []
+  keyModalVisible.value = true
+}
+
+const openEditKey = (key: ModelKeyRecord) => {
+  keyEditMode.value = true
+  editingKeyId.value = key.id
+  keyForm.value = {
+    provider: key.provider,
+    key_alias: key.key_alias || '',
+    key_value: '',
+    tenant_quota: String(key.tenant_quota || '0.0000'),
+    model_id: String(key.model_id || ''),
+    effective_at: String(key.effective_at || ''),
+    expires_at: String(key.expires_at || ''),
+  }
+  const start = key.effective_at ? Number(key.effective_at) * 1000 : NaN
+  const end = key.expires_at ? Number(key.expires_at) * 1000 : NaN
+  keyDateRange.value = [Number.isFinite(start) ? start : 0, Number.isFinite(end) ? end : 0]
   keyModalVisible.value = true
 }
 
@@ -1090,8 +1115,13 @@ const submitKey = async () => {
       payload.effective_at = keyDateRange.value[0] ? String(Math.floor(keyDateRange.value[0] / 1000)) : ''
       payload.expires_at = keyDateRange.value[1] ? String(Math.floor(keyDateRange.value[1] / 1000)) : ''
     }
-    await createModelKey(payload)
-    Message.success(t('admin.models.messages.keyCreated'))
+    if (keyEditMode.value) {
+      await updateModelKey(editingKeyId.value, payload)
+      Message.success(t('admin.models.messages.keyUpdated'))
+    } else {
+      await createModelKey(payload)
+      Message.success(t('admin.models.messages.keyCreated'))
+    }
     keyModalVisible.value = false
     await loadAll()
   } catch (error) {
@@ -1478,6 +1508,12 @@ onMounted(() => {
         <a-alert v-for="err in pricingErrors" :key="err" type="error" show-icon class="mb-3">{{ err }}</a-alert>
         <a-form-item :label="t('admin.models.columns.provider')" field="provider">
           <a-select v-model="modelForm.provider" allow-search>
+            <a-option
+              v-if="modelForm.provider && !providerOptions.some((item) => item.name === modelForm.provider)"
+              :value="modelForm.provider"
+            >
+              {{ modelForm.provider }}（{{ t('admin.models.fields.providerDisabled') }}）
+            </a-option>
             <a-option v-for="p in providerOptions" :key="p.id" :value="p.name">
               <a-tooltip :content="p.description || t('admin.models.noDescription')" position="tr" mini>
                 <div>{{ p.label || p.name }}</div>
@@ -1525,6 +1561,14 @@ onMounted(() => {
               <a-radio value="token">{{ t('admin.models.groups.pricingModeToken') }}</a-radio>
               <a-radio value="per_call">{{ t('admin.models.groups.pricingModePerCall') }}</a-radio>
             </a-radio-group>
+          </a-form-item>
+          <a-form-item
+            v-if="modelForm.pricing_mode === 'token'"
+            :label="t('admin.models.fields.fallbackPrice')"
+            field="price_per_1k_tokens"
+          >
+            <a-input-number v-model="modelForm.price_per_1k_tokens" :min="0" :precision="6" class="w-40" />
+            <template #extra>{{ t('admin.models.fields.fallbackPriceHint') }}</template>
           </a-form-item>
           <a-form-item
             v-if="modelForm.pricing_mode === 'per_call'"
@@ -1994,7 +2038,7 @@ onMounted(() => {
 
     <a-modal
       v-model:visible="keyModalVisible"
-      :title="t('admin.models.actions.createKey')"
+      :title="keyEditMode ? t('admin.models.actions.edit') : t('admin.models.actions.createKey')"
       :ok-loading="actionLoading"
       :mask-closable="false"
       @ok="submitKey"
@@ -2013,7 +2057,10 @@ onMounted(() => {
           <a-input v-model="keyForm.key_alias" :placeholder="t('admin.models.keyModal.placeholders.alias')" />
         </a-form-item>
         <a-form-item :label="t('admin.models.fields.keyValue')" field="key_value">
-          <a-input v-model="keyForm.key_value" :placeholder="t('admin.models.keyModal.placeholders.keyValue')" />
+          <a-input
+            v-model="keyForm.key_value"
+            :placeholder="keyEditMode ? t('admin.models.keyModal.placeholders.keyValueKeep') : t('admin.models.keyModal.placeholders.keyValue')"
+          />
         </a-form-item>
         <a-form-item :label="t('admin.models.columns.tenantQuota')" field="tenant_quota">
           <a-input v-model="keyForm.tenant_quota" :placeholder="t('admin.models.keyModal.placeholders.tenantQuota')" />

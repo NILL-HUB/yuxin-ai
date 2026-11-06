@@ -2327,3 +2327,18 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 | `digital_human`（小狐狸/百炼口播） | 已接入 | 提交按文稿估算预扣、Celery 完成后按 `duration_sec` 多退少补、失败全退 |
 | 模型 token / 媒体模型 | 账本已接入 | 模型事件写 `billing_usage_event`（`resource_kind='model'`），计费中心可聚合 |
 | MCP / CLI / Skill / 内置工具 | 已接线（需配置价格） | `tool_billing_wrapper` 在工具构造唯一入口包装；admin 需在「资源定价 → 新建资源」按 `mcp:<provider_id>` / `cli:<provider_id>` / `skill:<source_key>` / `builtin:<provider_name>` 建行并定价。**未配置价格的资源不扣费**；异步工具暂不包装；工作流/管理端无账号上下文的路径只记成本不扣用户 |
+
+
+### 两套计价口径与入口（2026-11-06 最终形态）
+
+| | 模型计费 | 工具计费 |
+|---|---|---|
+| 对象 | chat / embedding / rerank / 多模态 / 图片 / 视频 / TTS / ASR / OCR / 数字人 | web_search / api_tool / MCP / CLI / Skill / 内置工具 |
+| 计价 | 按 token（输入/输出/缓存/峰谷）或按量（张/秒/条） | 按次（call）或按量（秒/张） |
+| 配置入口 | 模型池 → 模型配置 / Key 管理 | API 工具管理 → API 工具 / API 工具凭证 / API 工具计费；其他工具在各自板块 |
+| 实际账 | 计费中心 → 模型计费 | 计费中心 → 工具计费 |
+| 凭证写入口 | 仅模型池 Key 管理 | 仅 API 工具凭证 Tab（一个工具一条 KEY，多字段合并） |
+
+底层不复制：凭证同表 `model_key_config`，熔断/额度/轮换复用 `RuntimeModelPoolService`；
+计费同内核 `charge_resource` → `PricingEngine` → `CreditService` → `billing_usage_event`。
+列表过滤（`exclude_model_type` / `resource_kind`）已下推 SQL，前端不再「先分页再过滤」。
