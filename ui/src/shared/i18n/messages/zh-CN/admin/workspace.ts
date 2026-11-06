@@ -66,6 +66,7 @@ export default {
     },
     empty: '没有待处理事项',
     live: '实时',
+    noPermission: '无审批权限',
   },
   runs: {
     title: '运行与审计',

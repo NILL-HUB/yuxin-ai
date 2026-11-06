@@ -14,9 +14,22 @@ import {
 } from '@/shared/services/admin-workspace'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatAgentTime } from '@/admin/utils/admin-agent-display'
+import { useAdminStore } from '@/shared/stores/admin'
 
 const { t } = useI18n()
 const route = useRoute()
+const adminStore = useAdminStore()
+
+const RESOLVE_PERMISSION: Record<string, string> = {
+  agent_draft: 'agent_pool:manage',
+  failed_run: 'agent_pool:manage',
+  agent_proposal: 'app:update',
+  tool_proposal: 'tool_governance:manage',
+  workflow_version: 'workflow:update',
+}
+
+const canResolve = (item: WorkspaceWorkItem) =>
+  adminStore.hasPermission(RESOLVE_PERMISSION[item.type] || '')
 
 const filters = [
   { value: '', label: 'admin.workspace.common.all' },
@@ -149,32 +162,35 @@ onMounted(load)
         </div>
         <p v-if="item.summary" class="inbox-card-summary">{{ item.summary }}</p>
         <div class="inbox-card-actions">
-          <AppButton
-            v-if="canDismiss(item)"
-            variant="text"
-            size="small"
-            :loading="actionId === `${item.id}:dismiss`"
-            @click="resolve(item, 'dismiss')"
-          >
-            {{ t('admin.workspace.inbox.dismiss') }}
-          </AppButton>
-          <AppButton
-            v-if="item.type !== 'failed_run'"
-            variant="outline"
-            size="small"
-            :loading="actionId === `${item.id}:reject`"
-            @click="resolve(item, 'reject')"
-          >
-            {{ t('admin.workspace.inbox.reject') }}
-          </AppButton>
-          <AppButton
-            variant="primary"
-            size="small"
-            :loading="actionId === `${item.id}:approve`"
-            @click="resolve(item, 'approve')"
-          >
-            {{ t('admin.workspace.inbox.approve') }}
-          </AppButton>
+          <template v-if="canResolve(item)">
+            <AppButton
+              v-if="canDismiss(item)"
+              variant="text"
+              size="small"
+              :loading="actionId === `${item.id}:dismiss`"
+              @click="resolve(item, 'dismiss')"
+            >
+              {{ t('admin.workspace.inbox.dismiss') }}
+            </AppButton>
+            <AppButton
+              v-if="item.type !== 'failed_run'"
+              variant="outline"
+              size="small"
+              :loading="actionId === `${item.id}:reject`"
+              @click="resolve(item, 'reject')"
+            >
+              {{ t('admin.workspace.inbox.reject') }}
+            </AppButton>
+            <AppButton
+              variant="primary"
+              size="small"
+              :loading="actionId === `${item.id}:approve`"
+              @click="resolve(item, 'approve')"
+            >
+              {{ t('admin.workspace.inbox.approve') }}
+            </AppButton>
+          </template>
+          <AppTag v-else variant="neutral">{{ t('admin.workspace.inbox.noPermission') }}</AppTag>
         </div>
       </AppCard>
     </div>

@@ -5,8 +5,21 @@ import { useI18n } from 'vue-i18n'
 import { listWorkspaceInbox, resolveWorkspaceItem, type WorkspaceWorkItem } from '@/shared/services/admin-workspace'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatAgentTime } from '@/admin/utils/admin-agent-display'
+import { useAdminStore } from '@/shared/stores/admin'
 
 const { t } = useI18n()
+const adminStore = useAdminStore()
+
+const RESOLVE_PERMISSION: Record<string, string> = {
+  agent_draft: 'agent_pool:manage',
+  failed_run: 'agent_pool:manage',
+  agent_proposal: 'app:update',
+  tool_proposal: 'tool_governance:manage',
+  workflow_version: 'workflow:update',
+}
+
+const canResolve = (item: WorkspaceWorkItem) =>
+  adminStore.hasPermission(RESOLVE_PERMISSION[item.type] || '')
 
 const loading = ref(false)
 const error = ref('')
@@ -121,29 +134,32 @@ onMounted(load)
       <h2>{{ item.title }}</h2>
       <p v-if="item.summary" class="ma-summary">{{ item.summary }}</p>
       <div class="ma-actions">
-        <button
-          v-if="item.type === 'failed_run'"
-          class="ma-btn"
-          :disabled="actionId === `${item.id}:dismiss`"
-          @click="resolve(item, 'dismiss')"
-        >
-          {{ t('admin.workspace.inbox.dismiss') }}
-        </button>
-        <button
-          v-if="item.type !== 'failed_run'"
-          class="ma-btn"
-          :disabled="actionId === `${item.id}:reject`"
-          @click="resolve(item, 'reject')"
-        >
-          {{ t('admin.workspace.inbox.reject') }}
-        </button>
-        <button
-          class="ma-btn ma-btn--primary"
-          :disabled="actionId === `${item.id}:approve`"
-          @click="resolve(item, 'approve')"
-        >
-          {{ t('admin.workspace.inbox.approve') }}
-        </button>
+        <template v-if="canResolve(item)">
+          <button
+            v-if="item.type === 'failed_run'"
+            class="ma-btn"
+            :disabled="actionId === `${item.id}:dismiss`"
+            @click="resolve(item, 'dismiss')"
+          >
+            {{ t('admin.workspace.inbox.dismiss') }}
+          </button>
+          <button
+            v-if="item.type !== 'failed_run'"
+            class="ma-btn"
+            :disabled="actionId === `${item.id}:reject`"
+            @click="resolve(item, 'reject')"
+          >
+            {{ t('admin.workspace.inbox.reject') }}
+          </button>
+          <button
+            class="ma-btn ma-btn--primary"
+            :disabled="actionId === `${item.id}:approve`"
+            @click="resolve(item, 'approve')"
+          >
+            {{ t('admin.workspace.inbox.approve') }}
+          </button>
+        </template>
+        <span v-else class="ma-no-permission">{{ t('admin.workspace.inbox.noPermission') }}</span>
       </div>
     </article>
   </div>
@@ -287,5 +303,10 @@ onMounted(load)
   border-color: var(--color-primary-6);
   background: var(--color-primary-6);
   color: #fff;
+}
+
+.ma-no-permission {
+  font-size: 11px;
+  color: var(--color-text-3);
 }
 </style>

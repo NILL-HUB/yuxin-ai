@@ -66,6 +66,7 @@ export default {
     },
     empty: 'Nothing pending',
     live: 'Live',
+    noPermission: 'No approval permission',
   },
   runs: {
     title: 'Runs & audit',
