@@ -31,6 +31,9 @@ def talking_video_generate_task(self, account_id: str, params: dict):
     payload = dict(params or {})
     message_id = str(payload.pop("message_id", "") or "")
     conversation_id = str(payload.pop("conversation_id", "") or "")
+    billing_task_id = str(payload.pop("billing_task_id", "") or "")
+    billing_resource_id = str(payload.pop("billing_resource_id", "") or "")
+    precharged_credits = int(payload.pop("precharged_credits", 0) or 0)
     name = str(payload.get("name") or "口播视频")
 
     try:
@@ -38,6 +41,7 @@ def talking_video_generate_task(self, account_id: str, params: dict):
         result = injector.get(TalkingVideoService).generate(account=account, **payload)
     except Exception as exc:  # noqa: BLE001 - 任务层统一转可读失败通知
         logger.warning("口播视频生成失败 account_id=%s", account_id, exc_info=True)
+        _settle(account_id, billing_task_id, billing_resource_id, precharged_credits, False, 0)
         notify_video_edit_failed(
             account_id=str(account_id),
             name=name,
@@ -46,6 +50,14 @@ def talking_video_generate_task(self, account_id: str, params: dict):
         )
         return {"ok": False, "error": str(exc)}
 
+    _settle(
+        account_id,
+        billing_task_id,
+        billing_resource_id,
+        precharged_credits,
+        True,
+        result.duration_sec,
+    )
     _notify_artifact(
         account_id=str(account_id),
         message_id=message_id,
@@ -62,3 +74,22 @@ def talking_video_generate_task(self, account_id: str, params: dict):
         "duration_sec": result.duration_sec,
         "segments": result.segments,
     }
+
+
+def _settle(account_id, task_id, resource_id, precharged_credits, ok, duration_sec):
+    """按真实时长结算（幂等；失败只告警，不阻断成片回填）。"""
+    if not task_id:
+        return
+    try:
+        from internal.service.talking_video_billing_service import settle
+
+        settle(
+            account_id,
+            task_id=task_id,
+            ok=ok,
+            duration_sec=duration_sec,
+            resource_id=resource_id,
+            precharged_credits=precharged_credits,
+        )
+    except Exception:
+        logger.warning("口播视频计费结算失败 task_id=%s", task_id, exc_info=True)

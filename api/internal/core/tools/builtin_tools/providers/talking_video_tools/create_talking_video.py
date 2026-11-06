@@ -132,6 +132,21 @@ class CreateTalkingVideoTool(BaseTool):
         if resolution_value not in _RESOLUTIONS:
             return _fail("分辨率仅支持 720P 或 1080P")
 
+        # 按秒预扣：异步任务提交前先冻结算力，余额不足直接拒单（防无限白嫖）。
+        # 完成后由 Celery 任务按真实 duration_sec 多退少补，失败全额退回。
+        from uuid import uuid4
+
+        from internal.service.talking_video_billing_service import precharge
+
+        billing_task_id = str(
+            kwargs.get("task_id") or kwargs.get("message_id") or uuid4()
+        )
+        pre = precharge(account_id, task_id=billing_task_id, script=normalized_script)
+        if not pre.get("allowed"):
+            return _fail(
+                "算力不足：口播视频按秒计费，当前算力不足以支付本次预扣，请充值后重试"
+            )
+
         try:
             async_result = _load_task().delay(
                 account_id,
@@ -152,6 +167,9 @@ class CreateTalkingVideoTool(BaseTool):
                     "conversation_id": str(
                         kwargs.get("conversation_id") or self.conversation_id or ""
                     ),
+                    "billing_task_id": billing_task_id,
+                    "billing_resource_id": str(pre.get("resource_id") or ""),
+                    "precharged_credits": int(pre.get("precharged_credits") or 0),
                 },
             )
         except Exception as exc:  # noqa: BLE001

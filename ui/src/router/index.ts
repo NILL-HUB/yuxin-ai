@@ -353,6 +353,12 @@ const router = createRouter({
               meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['plan:read', 'redeem_code:read'] },
             },
             {
+              path: 'billing-center',
+              name: 'admin-billing-center',
+              component: () => import('@/admin/views/BillingCenterView.vue'),
+              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['plan:read'] },
+            },
+            {
               path: 'billing-reconciliations',
               name: 'admin-billing-reconciliations',
               component: () => import('@/admin/views/BillingReconciliationView.vue'),

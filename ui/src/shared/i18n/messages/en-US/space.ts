@@ -53,6 +53,7 @@ export default  {
       headerValuePlaceholder: 'Enter header value',
       credentialColumn: 'Secret',
       credentialConfiguredPlaceholder: 'Configured (leave blank to keep)',
+    credentialManagedInPool: 'Credentials are managed in Model pool → Keys',
       credentialPoolHint:
         'Checked "Secret": encrypted into the model pool KEY pool (quota/circuit breaker/billing apply); configured values are not filled back, leave blank to keep. Unchecked: stored as a plain header.',
       delete: 'Delete',

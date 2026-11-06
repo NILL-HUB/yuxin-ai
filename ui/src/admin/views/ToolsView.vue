@@ -1056,13 +1056,13 @@ onMounted(() => {
                       </td>
                       <td class="p-2 pl-3">
                         <a-input
+                          v-if="header.secret === false"
                           v-model="header.value"
-                          :placeholder="
-                            header.secret !== false
-                              ? t('space.tools.credentialConfiguredPlaceholder')
-                              : t('space.tools.headerValuePlaceholder')
-                          "
+                          :placeholder="t('space.tools.headerValuePlaceholder')"
                         />
+                        <span v-else class="text-xs text-gray-400">
+                          {{ t('space.tools.credentialManagedInPool') }}
+                        </span>
                       </td>
                       <td class="p-2 pl-3">
                         <a-checkbox v-model="header.secret" />
@@ -1085,7 +1085,7 @@ onMounted(() => {
                 <a-button
                   size="mini"
                   class="rounded ml-3 mb-3 !text-gray-700"
-                  @click="form.headers.push({ key: '', value: '', secret: true })"
+                  @click="form.headers.push({ key: '', value: '', secret: false })"
                 >
                   <template #icon>
                     <icon-plus />

@@ -127,7 +127,8 @@ class PricingEngine:
         return "valley"
 
     def plan_usage(self, model_id: str, *, input_tokens: int, output_tokens: int,
-                   cached_input_tokens: int = 0, moment=None, quantity: int = 1) -> BillingPlan:
+                   cached_input_tokens: int = 0, moment=None, quantity: int = 1,
+                   unit: str = "") -> BillingPlan:
         input_tokens = max(int(input_tokens or 0), 0)
         output_tokens = max(int(output_tokens or 0), 0)
         cached_input_tokens = max(int(cached_input_tokens or 0), 0)
@@ -176,13 +177,20 @@ class PricingEngine:
                 cost_call = int(
                     (cost_dec * qty * cpy).to_integral_value(rounding=ROUND_CEILING)
                 )
+                # 计量单位优先级：调用方显式传入 > 资源行 billing_unit > model_type 推导。
+                # 数字人按秒计费时资源行 billing_unit='second'，价格列口径为「元/秒」。
+                effective_unit = (
+                    str(unit or "").strip()
+                    or str(getattr(model, "billing_unit", "") or "").strip()
+                    or _per_call_unit(getattr(model, "model_type", None))
+                )
                 plan = BillingPlan(
                     sell_credits=max(sell_call, 0),
                     cost_credits=max(cost_call, 0),
                     margin_credits=sell_call - cost_call,
                     billing_basis="per_call",
                     quantity=qty,
-                    unit=_per_call_unit(getattr(model, "model_type", None)),
+                    unit=effective_unit,
                     price_tier=tier,
                 )
                 logger.info(

@@ -1110,3 +1110,8 @@ api/internal/core/prompts/
 本章为整体内容，包含演进路径总结（主路径 + 社区与创作者经济支线）与后续推荐路径。
 
 详见子文档：[modules/05-security-risk-decisions.md](./modules/05-security-risk-decisions.md)
+
+
+## 计费链路（2026-11-06）
+
+资源定价在「模型池 → 资源定价」，运行时统一走 `resource_billing_service.charge_resource`（PricingEngine → CreditService → billing_usage_event），展示分两本账：用户端会员中心（个人算力余额/流水）与 admin 计费中心（模型计费 / API 计费两分区）。用户端不可创建工具或资源，所有资源均为平台资源。

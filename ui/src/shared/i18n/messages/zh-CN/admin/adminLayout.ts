@@ -49,6 +49,7 @@ export default  {
         plans: '套餐中心',
         billing: '套餐卡密',
         costStats: '成本面板',
+        billingCenter: '计费中心',
         commerceOps: '商务运营',
         orders: '订单管理',
         refunds: '售后管理',

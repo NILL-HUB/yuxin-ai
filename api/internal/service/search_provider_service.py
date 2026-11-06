@@ -14,7 +14,7 @@ import hashlib
 import logging
 from decimal import Decimal
 from typing import Any
-from uuid import NAMESPACE_DNS, UUID, uuid4, uuid5
+from uuid import UUID
 
 logger = logging.getLogger(__name__)
 
@@ -200,18 +200,9 @@ def _as_uuid(value: Any) -> UUID:
 
 def feature_billable() -> bool:
     """搜索特性是否计费（PublicAIFeatureConfig.billable）；缺行时默认不计费。"""
-    from internal.model.public_ai_feature_config import PublicAIFeatureConfig
+    from internal.service.resource_billing_service import feature_billable as _feature_billable
 
-    try:
-        row = (
-            _session()
-            .query(PublicAIFeatureConfig)
-            .filter(PublicAIFeatureConfig.feature_key == SEARCH_FEATURE_KEY)
-            .one_or_none()
-        )
-    except Exception:
-        return False
-    return bool(row.billable) if row is not None else False
+    return _feature_billable(SEARCH_FEATURE_KEY)
 
 
 def charge_search(
@@ -222,86 +213,26 @@ def charge_search(
     provider: str,
     query: str,
 ) -> dict:
-    """按次计费（用户承担）：PricingEngine 按次分支 → CreditService.consume_units。
+    """按次计费（用户承担）：统一内核 `charge_resource`。
 
     只在搜索**返回非空结果**后由调用方触发（零结果/失败不计费）。
-    幂等键 = uuid5(task_id:search:provider:sha1(query)) —— 同一任务内重复同一查询
-    （含 Agent 重试）只扣一次。account_id 为空或特性 billable=False 时不扣费。
+    幂等键 = task_id:search:provider:sha1(query) —— 同一任务内重复同一查询
+    （含 Agent 重试）只扣一次；无账号/特性不计费时仍记成本（系统承担）。
     """
-    if not account_id:
-        return {"skipped": True, "reason": "no_account"}
-    if not feature_billable():
-        return {"skipped": True, "reason": "system_borne"}
-
-    from internal.core.billing.pricing_engine import PricingEngine
-    from internal.service.credit_service import CreditService
-
-    engine = PricingEngine()
-    plan = engine.plan_usage(model_id, input_tokens=0, output_tokens=0, quantity=1)
-    if plan.sell_credits <= 0:
-        return {"skipped": True, "reason": "zero_units", "billing_basis": plan.billing_basis}
+    from internal.service.resource_billing_service import charge_resource
 
     digest = hashlib.sha1(str(query or "").encode("utf-8")).hexdigest()[:16]
-    source_id = uuid5(NAMESPACE_DNS, f"{task_id}:search:{provider}:{digest}")
-    try:
-        account_uuid = account_id if isinstance(account_id, UUID) else UUID(str(account_id))
-    except (ValueError, AttributeError, TypeError):
-        return {"skipped": True, "reason": "invalid_account"}
-    service = CreditService(pricing_engine=engine)
-    result = service.consume_units(
-        account_uuid,
-        source_id,
-        compute_units=plan.sell_credits,
-        description=f"{SEARCH_CONSUME_DESCRIPTION}（{provider}）",
-        source="feature",
-    )
-    result["billing_basis"] = plan.billing_basis
-    result["quantity"] = plan.quantity
-    result["unit"] = plan.unit
-    result["cost_credits"] = plan.cost_credits
-    result["margin_credits"] = plan.margin_credits
-    _record_usage_event(
+    return charge_resource(
+        account_id,
+        resource_id=model_id,
+        quantity=1,
+        source_type=SEARCH_USAGE_SOURCE,
+        feature_key=SEARCH_FEATURE_KEY,
+        resource_kind=SEARCH_USAGE_SOURCE,
         task_id=task_id,
-        model_id=model_id,
-        plan=plan,
-        charged_credits=result.get("actual_compute_units"),
+        idempotency_key=f"{task_id}:search:{provider}:{digest}",
+        description=f"{SEARCH_CONSUME_DESCRIPTION}（{provider}）",
+        tool_name="web_search",
+        provider=provider,
     )
-    return result
 
-
-def _record_usage_event(*, task_id: str, model_id: str, plan, charged_credits) -> None:
-    """按次对账事件（billing_usage_event）：source_type='web_search'，quantity/unit 记通用计量。
-
-    与模型调用共用同一张对账表，使毛利（estimated − cost）可按能力聚合；
-    失败仅告警不影响主流程（扣费与流水已由 CreditTransaction 保障）。
-    """
-    from datetime import UTC, datetime
-
-    from internal.model.billing import BillingUsageEvent
-
-    now = datetime.now(UTC).replace(tzinfo=None)
-    try:
-        _session().add(
-            BillingUsageEvent(
-                # billing.py 各表 id/created_at 统一依赖 pg 服务端默认（uuid_generate_v4 /
-                # CURRENT_TIMESTAMP），无 Python 侧默认；此处显式赋值，保证 sqlite（测试）
-                # 与 pg（生产）行为一致
-                id=uuid4(),
-                created_at=now,
-                task_id=str(task_id or ""),
-                model_id=str(model_id),
-                source_type=SEARCH_USAGE_SOURCE,
-                billing_basis=plan.billing_basis,
-                quantity=plan.quantity,
-                unit=plan.unit,
-                is_estimated=False,
-                estimated_credits=plan.sell_credits,
-                actual_credits=int(charged_credits or 0),
-                cost_credits=plan.cost_credits,
-                moment=now,
-            )
-        )
-        _session().commit()
-    except Exception:
-        _session().rollback()
-        logger.warning("搜索对账事件写入失败 task_id=%s", task_id, exc_info=True)

@@ -67,8 +67,10 @@ class CreateAdminModelReq(Form):
     # 按次计价（元/次）：按次形态模型（image/video/tts/asr/ocr）与搜索供应商（web_search）
     price_per_call = StringField("price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     cost_per_call = StringField("cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
-    # 计价形态：token（常规，按 token）/ per_call（单次）；单次同样支持峰/谷档
+    # 计价形态：token（常规，按 token）/ per_call（按量）；单次同样支持峰/谷档
     pricing_mode = StringField("pricing_mode", default="token", validators=[Optional(), AnyOf(["token", "per_call"])])
+    # 按量单位：call / second / image / minute；per_call 时价格列口径为「元/该单位」
+    billing_unit = StringField("billing_unit", default="call", validators=[Optional(), Length(max=32)])
     peak_price_per_call = StringField("peak_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     peak_cost_per_call = StringField("peak_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_price_per_call = StringField("valley_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
@@ -110,8 +112,10 @@ class UpdateAdminModelReq(Form):
     # 按次计价（元/次）：按次形态模型（image/video/tts/asr/ocr）与搜索供应商（web_search）
     price_per_call = StringField("price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     cost_per_call = StringField("cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
-    # 计价形态：token（常规，按 token）/ per_call（单次）；单次同样支持峰/谷档
+    # 计价形态：token（常规，按 token）/ per_call（按量）；单次同样支持峰/谷档
     pricing_mode = StringField("pricing_mode", default="token", validators=[Optional(), AnyOf(["token", "per_call"])])
+    # 按量单位：call / second / image / minute；per_call 时价格列口径为「元/该单位」
+    billing_unit = StringField("billing_unit", default="call", validators=[Optional(), Length(max=32)])
     peak_price_per_call = StringField("peak_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     peak_cost_per_call = StringField("peak_cost_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
     valley_price_per_call = StringField("valley_price_per_call", default="0.000000", validators=[Optional(), Length(max=32)])
@@ -202,6 +206,7 @@ class AdminModelResp(Schema):
     price_per_call = fields.String()
     cost_per_call = fields.String()
     pricing_mode = fields.String()
+    billing_unit = fields.String()
     peak_price_per_call = fields.String()
     peak_cost_per_call = fields.String()
     valley_price_per_call = fields.String()

@@ -41,6 +41,7 @@ import refunds from './refunds'
 import withdrawals from './withdrawals'
 import paymentConfig from './paymentConfig'
 import costStats from './costStats'
+import billingCenter from './billingCenter'
 import auditLogs from './auditLogs'
 import memory from './memory'
 import customerUsers from './customerUsers'
@@ -90,6 +91,7 @@ export default {
   withdrawals,
   paymentConfig,
   costStats,
+  billingCenter,
   auditLogs,
   memory,
   customerUsers,

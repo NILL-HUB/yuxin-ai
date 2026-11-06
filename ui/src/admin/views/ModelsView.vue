@@ -12,6 +12,7 @@ import {
   deleteTierPolicy,
   listModelKeys,
   listModels,
+  listPricingResources,
   listTierPolicies,
   setModelKeyStatus,
   setModelStatus,
@@ -167,6 +168,90 @@ const providerOptions = ref<ProviderOption[]>([])
 const loading = ref(false)
 const actionLoading = ref(false)
 const activeTab = ref('models')
+
+type PricingResource = {
+  id: string
+  provider: string
+  model_name: string
+  display_name: string
+  model_type: string
+  billing_group: 'model' | 'api'
+  pricing_mode: string
+  billing_unit: string
+  price_per_call: string
+  cost_per_call: string
+  price_per_1k_tokens: string
+  status: string
+  billable: boolean
+  calls: number
+  quantity: number
+  sell_credits: number
+  actual_credits: number
+  cost_credits: number
+  margin_credits: number
+}
+const pricingResources = ref<PricingResource[]>([])
+const pricingSummary = ref<Record<string, { resource_count: number; calls: number; sell_credits: number; actual_credits: number; cost_credits: number; margin_credits: number }>>({})
+const pricingGroup = ref<'' | 'model' | 'api'>('')
+const pricingLoading = ref(false)
+const pricingEditVisible = ref(false)
+const pricingSaving = ref(false)
+const pricingEditForm = ref({
+  id: '',
+  display_name: '',
+  billing_unit: 'call',
+  price_per_call: '0.000000',
+  cost_per_call: '0.000000',
+})
+
+const loadPricingResources = async () => {
+  pricingLoading.value = true
+  try {
+    const result = await listPricingResources({
+      group: pricingGroup.value,
+    }) as { data?: { list?: PricingResource[]; summary?: typeof pricingSummary.value } }
+    pricingResources.value = result.data?.list || []
+    pricingSummary.value = result.data?.summary || {}
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.models.messages.loadFailed')))
+  } finally {
+    pricingLoading.value = false
+  }
+}
+
+const openPricingEdit = (item: PricingResource) => {
+  pricingEditForm.value = {
+    id: item.id,
+    display_name: item.display_name,
+    billing_unit: item.billing_unit || 'call',
+    price_per_call: item.price_per_call,
+    cost_per_call: item.cost_per_call,
+  }
+  pricingEditVisible.value = true
+}
+
+const submitPricingEdit = async () => {
+  pricingSaving.value = true
+  try {
+    await updateModel(pricingEditForm.value.id, {
+      pricing_mode: 'per_call',
+      billing_unit: pricingEditForm.value.billing_unit,
+      price_per_call: pricingEditForm.value.price_per_call,
+      cost_per_call: pricingEditForm.value.cost_per_call,
+    })
+    Message.success(t('admin.models.pricing.saved'))
+    pricingEditVisible.value = false
+    await Promise.all([loadPricingResources(), loadAll()])
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.models.pricing.saveFailed')))
+  } finally {
+    pricingSaving.value = false
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'pricing' && !pricingResources.value.length) loadPricingResources()
+})
 
 const models = ref<ModelRecord[]>([])
 const keys = ref<ModelKeyRecord[]>([])
@@ -1506,6 +1591,92 @@ onMounted(() => {
         </div>
       </a-tab-pane>
 
+      <a-tab-pane key="pricing" :title="t('admin.models.tabs.pricing')">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <a-radio-group v-model="pricingGroup" type="button" size="small">
+            <a-radio value="">{{ t('admin.models.pricing.groupAll') }}</a-radio>
+            <a-radio value="model">{{ t('admin.models.pricing.groupModel') }}</a-radio>
+            <a-radio value="api">{{ t('admin.models.pricing.groupApi') }}</a-radio>
+          </a-radio-group>
+          <a-button size="small" @click="loadPricingResources">
+            {{ t('admin.models.pricing.refresh') }}
+          </a-button>
+        </div>
+        <div class="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div class="rounded-lg border bg-white p-3">
+            <div class="text-xs text-gray-500">{{ t('admin.models.pricing.calls') }}</div>
+            <div class="mt-1 text-xl font-semibold">{{ pricingSummary.all?.calls || 0 }}</div>
+          </div>
+          <div class="rounded-lg border bg-white p-3">
+            <div class="text-xs text-gray-500">{{ t('admin.models.pricing.sell') }}</div>
+            <div class="mt-1 text-xl font-semibold">{{ pricingSummary.all?.sell_credits || 0 }}</div>
+          </div>
+          <div class="rounded-lg border bg-white p-3">
+            <div class="text-xs text-gray-500">{{ t('admin.models.pricing.cost') }}</div>
+            <div class="mt-1 text-xl font-semibold">{{ pricingSummary.all?.cost_credits || 0 }}</div>
+          </div>
+          <div class="rounded-lg border bg-white p-3">
+            <div class="text-xs text-gray-500">{{ t('admin.models.pricing.margin') }}</div>
+            <div class="mt-1 text-xl font-semibold" :class="(pricingSummary.all?.margin_credits || 0) >= 0 ? 'text-green-600' : 'text-red-600'">
+              {{ pricingSummary.all?.margin_credits || 0 }}
+            </div>
+          </div>
+        </div>
+        <a-spin :loading="pricingLoading" class="block">
+          <div class="overflow-x-auto rounded-lg border bg-white">
+            <table class="w-full min-w-[1100px] text-left text-sm">
+              <thead class="bg-gray-50 text-gray-500">
+                <tr>
+                  <th class="p-3">{{ t('admin.models.pricing.resource') }}</th>
+                  <th class="p-3">{{ t('admin.models.modelType') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.group') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.mode') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.price') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.unit') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.calls') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.sell') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.cost') }}</th>
+                  <th class="p-3">{{ t('admin.models.pricing.margin') }}</th>
+                  <th class="p-3">{{ t('admin.models.columns.status') }}</th>
+                  <th class="p-3">{{ t('admin.models.columns.actions') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in pricingResources" :key="item.id" class="border-t">
+                  <td class="p-3">
+                    <div class="font-medium">{{ item.display_name }}</div>
+                    <div class="text-xs text-gray-400">{{ item.provider }}</div>
+                  </td>
+                  <td class="p-3">{{ item.model_type }}</td>
+                  <td class="p-3">
+                    <a-tag :color="item.billing_group === 'model' ? 'arcoblue' : 'orange'" size="small">
+                      {{ item.billing_group === 'model' ? t('admin.models.pricing.groupModel') : t('admin.models.pricing.groupApi') }}
+                    </a-tag>
+                  </td>
+                  <td class="p-3">{{ item.pricing_mode === 'per_call' ? t('admin.models.pricing.perUnit') : t('admin.models.pricing.perToken') }}</td>
+                  <td class="p-3">{{ item.pricing_mode === 'per_call' ? item.price_per_call : item.price_per_1k_tokens }}</td>
+                  <td class="p-3">{{ item.pricing_mode === 'per_call' ? item.billing_unit : '1k token' }}</td>
+                  <td class="p-3">{{ item.calls }}</td>
+                  <td class="p-3">{{ item.sell_credits }}</td>
+                  <td class="p-3">{{ item.cost_credits }}</td>
+                  <td class="p-3" :class="item.margin_credits >= 0 ? 'text-green-600' : 'text-red-600'">{{ item.margin_credits }}</td>
+                  <td class="p-3">
+                    <a-tag :color="item.status === 'active' ? 'green' : 'gray'" size="small">{{ item.status }}</a-tag>
+                    <a-tag v-if="!item.billable" color="gray" size="small">{{ t('admin.models.pricing.systemBorne') }}</a-tag>
+                  </td>
+                  <td class="p-3">
+                    <a-button size="mini" @click="openPricingEdit(item)">{{ t('admin.models.pricing.edit') }}</a-button>
+                  </td>
+                </tr>
+                <tr v-if="!pricingResources.length">
+                  <td colspan="12" class="p-6 text-center text-gray-400">{{ t('admin.models.pricing.empty') }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </a-spin>
+      </a-tab-pane>
+
       <a-tab-pane key="tiers" :title="t('admin.models.tabs.modelTiers')">
         <div class="mb-3 flex justify-end">
           <a-button type="primary" @click="openCreateTier">创建档位</a-button>
@@ -2055,6 +2226,33 @@ onMounted(() => {
           <a-button type="primary" :loading="pricingPreviewLoading" @click="applyPricingSuggest">{{ t('admin.models.pricingMode.applyBtn') }}</a-button>
         </div>
       </template>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="pricingEditVisible"
+      :title="t('admin.models.pricing.editTitle', { name: pricingEditForm.display_name })"
+      :ok-loading="pricingSaving"
+      :mask-closable="false"
+      @ok="submitPricingEdit"
+    >
+      <a-form :model="pricingEditForm" layout="vertical">
+        <a-form-item :label="t('admin.models.pricing.price')" field="price_per_call">
+          <a-input v-model="pricingEditForm.price_per_call" placeholder="0.000000" />
+          <p class="mt-1 text-xs text-gray-400">{{ t('admin.models.pricing.priceHint') }}</p>
+        </a-form-item>
+        <a-form-item :label="t('admin.models.pricing.cost')" field="cost_per_call">
+          <a-input v-model="pricingEditForm.cost_per_call" placeholder="0.000000" />
+        </a-form-item>
+        <a-form-item :label="t('admin.models.pricing.unit')" field="billing_unit">
+          <a-select v-model="pricingEditForm.billing_unit">
+            <a-option value="call">{{ t('admin.models.pricing.units.call') }}</a-option>
+            <a-option value="second">{{ t('admin.models.pricing.units.second') }}</a-option>
+            <a-option value="minute">{{ t('admin.models.pricing.units.minute') }}</a-option>
+            <a-option value="image">{{ t('admin.models.pricing.units.image') }}</a-option>
+            <a-option value="video">{{ t('admin.models.pricing.units.video') }}</a-option>
+          </a-select>
+        </a-form-item>
+      </a-form>
     </a-modal>
 
     <a-modal

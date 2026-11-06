@@ -693,6 +693,10 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         return "model_pool:read" if method == "GET" else "model_pool:manage"
     if _admin_match(segments, ("admin", "model-pools")):
         return "model_pool:manage"
+    if _admin_match(segments, ("admin", "model-pool")):
+        return "model_pool:read" if method == "GET" else "model_pool:update"
+    if _admin_match(segments, ("admin", "billing-center")):
+        return "plan:read"
 
     # 调度平台。
     if _admin_match(segments, ("admin", "schedule-tasks")):

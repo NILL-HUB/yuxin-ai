@@ -468,6 +468,8 @@ class AdminModelPoolService:
             model.cost_per_call = self._decimal(payload.get("cost_per_call"))
         if "pricing_mode" in payload:
             model.pricing_mode = self._pricing_mode(payload)
+        if "billing_unit" in payload:
+            model.billing_unit = str(payload.get("billing_unit") or "call").strip()[:32] or "call"
         if "peak_price_per_call" in payload:
             model.peak_price_per_call = self._decimal(payload.get("peak_price_per_call"))
         if "peak_cost_per_call" in payload:
@@ -1069,6 +1071,7 @@ class AdminModelPoolService:
             "price_per_call": f"{Decimal(str(model.price_per_call or 0)):.6f}",
             "cost_per_call": f"{Decimal(str(model.cost_per_call or 0)):.6f}",
             "pricing_mode": str(getattr(model, "pricing_mode", "token") or "token"),
+            "billing_unit": str(getattr(model, "billing_unit", "call") or "call"),
             "peak_price_per_call": f"{Decimal(str(model.peak_price_per_call or 0)):.6f}",
             "peak_cost_per_call": f"{Decimal(str(model.peak_cost_per_call or 0)):.6f}",
             "valley_price_per_call": f"{Decimal(str(model.valley_price_per_call or 0)):.6f}",

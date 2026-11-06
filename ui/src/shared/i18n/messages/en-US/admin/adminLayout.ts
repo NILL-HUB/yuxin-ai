@@ -49,6 +49,7 @@ export default  {
         plans: 'Plan Center',
         billing: 'Plans & Redeem Codes',
         costStats: 'Cost Dashboard',
+        billingCenter: 'Billing center',
         commerceOps: 'Commerce Ops',
         orders: 'Orders',
         refunds: 'Refunds',

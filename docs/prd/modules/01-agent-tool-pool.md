@@ -2296,3 +2296,34 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 - 前端不再扫描**任意**工具 observation 中的图片 URL；只有 `computer_action`（屏幕截图）和图片生成/编辑工具（生成图片）的 observation 才提取内联图片；
 - `execute_code` 返回的网页 HTML 里的 `og:image` 不再被挂成“生成图片”；
 - 图片画廊标题按产物名区分「生成图片」/「屏幕截图」（`chat.gallery.screenshots`）。
+
+## 统一计费（2026-11-06）
+
+### 定位
+
+用户端不能创建工具/模型，所有资源由 admin 配置、用户只使用。因此计费对象唯一：**发起调用的登录账号**（JWT `sub` → `credit_account`）。访客/系统调用只记成本、不扣用户。
+
+### 三层结构
+
+| 层 | 唯一入口 | 说明 |
+|---|---|---|
+| 资源定价（配置态） | 模型池 →「资源定价」Tab（`GET /admin/model-pool/pricing-resources`，价格编辑走 `PATCH /admin/models/<id>`） | 所有资源行（模型 / 媒体 / 搜索 / API 工具 / 数字人）的售价、成本、`billing_unit`、今日实际调用/收入/成本/毛利 |
+| 计量扣费（运行时） | `internal/service/resource_billing_service.py::charge_resource` | `PricingEngine` 计价 → `CreditService.consume_units` → `billing_usage_event`；成本必记、收入按 `public_ai_feature_config.billable` |
+| 账本（展示态） | 用户端会员中心（个人算力）；admin「计费中心」（`/admin/billing-center`） | 计费中心只分**模型计费 / API 计费**两个分区，含总账、按资源、按账号、调用流水 |
+
+### 计量与计价
+
+- `model_pool_config.pricing_mode='per_call'` 的口径是「元 / `billing_unit`」，不再固定为「元/次」；
+  数字人按秒：`billing_unit='second'`、`price_per_call=0.9` 表示 0.9 元/秒。
+- `PricingEngine.plan_usage(..., quantity, unit)` 支持显式单位，优先级：调用方 > 资源行 `billing_unit` > `model_type` 推导。
+- `billing_usage_event` 已补 `account_id / resource_id / resource_kind / tool_name`，计费中心按资源与账号聚合不依赖空表的 `tool_usage_daily`。
+
+### 已接入与未接入
+
+| 类型 | 计费 | 说明 |
+|---|---|---|
+| `web_search` | 已接入 | `charge_search` → 统一内核 |
+| `api_tool` | 已接入 | 成功调用后按次扣费；参数摘要参与幂等 |
+| `digital_human`（小狐狸/百炼口播） | 已接入 | 提交按文稿估算预扣、Celery 完成后按 `duration_sec` 多退少补、失败全退 |
+| 模型 token / 媒体模型 | 账本已接入 | 模型事件写 `billing_usage_event`（`resource_kind='model'`），计费中心可聚合 |
+| MCP / CLI / Skill / 其余内置工具 | **能力已提供、未接线** | 统一内核已就绪，但尚无资源行与执行包装；这些调用当前仍不计费（平台承担成本） |

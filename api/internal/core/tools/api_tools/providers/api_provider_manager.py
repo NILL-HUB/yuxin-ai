@@ -84,12 +84,21 @@ class ApiProviderManager(BaseModel):
                 try:
                     from internal.service.api_tool_billing_service import charge_api_tool
 
+                    import hashlib as _hashlib
+                    import json as _json
+
+                    params_digest = _hashlib.sha1(
+                        _json.dumps(
+                            kwargs, sort_keys=True, ensure_ascii=False, default=str
+                        ).encode("utf-8")
+                    ).hexdigest()[:16]
                     charge_api_tool(
                         tool_entity.account_id or None,
                         model_id=tool_entity.resource_id,
                         task_id=tool_entity.task_id,
                         provider=tool_entity.id,
                         tool_name=tool_entity.name,
+                        params_digest=params_digest,
                     )
                 except Exception:
                     logger.warning(

@@ -115,6 +115,7 @@ class BillingUsageAggregator:
                 "cached_input_tokens": max(int(cached_input_tokens or 0), 0),
                 "output_tokens": max(output_tokens, 0),
                 "estimated_credits": sell_credits,
+                "cost_credits": int(getattr(plan, "cost_credits", 0) or 0) if self.pricing_engine is not None else 0,
                 "billing_basis": billing_basis,
                 "quantity": plan_quantity,
                 "unit": plan_unit,
@@ -290,7 +291,6 @@ class BillingUsageAggregator:
         # P2：对账回调——把事件落库并结算（幂等）
         if (
             reconciliation_service is not None
-            and self.account_id is not None
             and self.usage_event_buf
         ):
             try:
@@ -304,15 +304,23 @@ class BillingUsageAggregator:
                         output_tokens=ev.get("output_tokens", 0),
                         billing_basis=ev.get("billing_basis", "provider_usage"),
                         estimated_credits=ev.get("estimated_credits", 0),
+                        cost_credits=ev.get("cost_credits", 0),
                         is_estimated=ev.get("is_estimated", False),
+                        quantity=ev.get("quantity", 0),
+                        unit=ev.get("unit", ""),
                         price_tier=ev.get("price_tier", ""),
                         moment=ev.get("moment") or None,
+                        account_id=self.account_id,
+                        resource_id=ev.get("model_id"),
+                        resource_kind="model",
                     )
-                reconciliation_service.settle(
-                    task_id=self.task_id,
-                    account_id=self.account_id,
-                    events=self.usage_event_buf,
-                )
+                # 无账号（访客/系统承担）时只记成本事件，不做退补结算。
+                if self.account_id is not None:
+                    reconciliation_service.settle(
+                        task_id=self.task_id,
+                        account_id=self.account_id,
+                        events=self.usage_event_buf,
+                    )
             except Exception:
                 # B3：对账失败不再静默。预扣（final 前半段）已按真实模型价完成，
                 # 此处失败只会导致"多退少补"未执行，用户余额停留在预扣值。

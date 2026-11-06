@@ -243,6 +243,14 @@ class BillingUsageEvent(Base):
     # task_id: 对账聚合单元键（message.id / 编排 task_id）
     task_id = Column(String(128), nullable=False, server_default=text("''::character varying"))
     model_id = Column(String(64), nullable=True)
+    # 计费归属：扣谁的算力（访客/系统承担时为空，但成本仍记账）
+    account_id = Column(UUID, nullable=True)
+    # 资源池行 id（model_pool_config.id）：模型事件等于 model_id，工具事件指向资源行
+    resource_id = Column(String(64), nullable=True)
+    # 资源类型：model / api_tool / web_search / digital_human / mcp / cli / skill / builtin
+    resource_kind = Column(String(32), nullable=False, server_default=text("''::character varying"))
+    # 具体工具名（工具类事件填运行时名称，模型事件为空）
+    tool_name = Column(String(128), nullable=False, server_default=text("''::character varying"))
     source_type = Column(String(64), nullable=False, server_default=text("''::character varying"))
     input_tokens = Column(Integer, nullable=False, server_default=text("0"))
     # 缓存命中输入 token 数

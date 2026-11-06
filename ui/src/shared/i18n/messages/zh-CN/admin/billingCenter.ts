@@ -1,0 +1,45 @@
+export default {
+  title: '计费中心',
+  subtitle: '模型计费与 API 计费的实际收入、成本与毛利（按区间统计）',
+  start: '开始日期',
+  end: '结束日期',
+  refresh: '刷新',
+  groups: {
+    all: '全部',
+    model: '模型计费',
+    api: 'API 计费',
+  },
+  presets: {
+    today: '今天',
+    week: '近 7 天',
+    month: '近 30 天',
+  },
+  cards: {
+    calls: '调用数',
+    sell: '收入（算力）',
+    cost: '成本（算力）',
+    margin: '毛利（算力）',
+  },
+  sections: {
+    resources: '按资源',
+    accounts: '按账号',
+    events: '调用流水',
+  },
+  columns: {
+    resource: '资源',
+    kind: '类型',
+    group: '分区',
+    account: '账号',
+    tool: '工具',
+    time: '时间',
+    calls: '调用数',
+    quantity: '用量',
+    sell: '应扣算力',
+    actual: '实扣算力',
+    cost: '成本算力',
+    margin: '毛利算力',
+  },
+  messages: {
+    loadFailed: '加载计费数据失败',
+  },
+}

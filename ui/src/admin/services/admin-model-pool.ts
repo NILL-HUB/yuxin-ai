@@ -32,3 +32,6 @@ export const createTierPolicy = (data: Record<string, unknown>) =>
 export const updateTierPolicy = (tierCode: string, data: Record<string, unknown>) =>
   put(`/admin/model-tiers/${tierCode}`, data)
 export const deleteTierPolicy = (tierCode: string) => del(`/admin/model-tiers/${tierCode}`)
+
+export const listPricingResources = (params?: Record<string, unknown>) =>
+  get('/admin/model-pool/pricing-resources', { params })

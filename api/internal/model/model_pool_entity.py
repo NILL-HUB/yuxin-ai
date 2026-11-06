@@ -52,10 +52,16 @@ class ModelPoolConfig(Base):
     # 与搜索供应商（model_type=web_search）使用；>0 时计价引擎走按次分支，忽略 token 价格列
     price_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
     cost_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))
-    # 计价形态：token=按 token（常规）/ per_call=按次。显式字段，不再靠 model_type 推断；
-    # 切换形态后另一形态的价格列保留但不参与计费。
+    # 计价形态：token=按 token（常规）/ per_call=按量（单价 × billing_unit）。显式字段，
+    # 不再靠 model_type 推断；切换形态后另一形态的价格列保留但不参与计费。
     pricing_mode = Column(
         String(16), nullable=False, server_default=text("'token'::character varying")
+    )
+    # 按量计价的计量单位：call（次）/ second（秒）/ image（张）/ minute（分钟）等。
+    # per_call 模式下 price_per_call/cost_per_call 的口径是「元/billing_unit」，
+    # 例如数字人按秒：billing_unit=second、price_per_call=0.9（元/秒）。
+    billing_unit = Column(
+        String(32), nullable=False, server_default=text("'call'::character varying")
     )
     # 按次计价的峰/谷档价格（元/次）；未配置时回退 price_per_call/cost_per_call
     peak_price_per_call = Column(Numeric(12, 6), nullable=False, server_default=text("0.000000"))

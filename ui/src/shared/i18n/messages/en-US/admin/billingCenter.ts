@@ -1,0 +1,45 @@
+export default {
+  title: 'Billing center',
+  subtitle: 'Actual revenue, cost and margin for model and API billing',
+  start: 'Start date',
+  end: 'End date',
+  refresh: 'Refresh',
+  groups: {
+    all: 'All',
+    model: 'Model billing',
+    api: 'API billing',
+  },
+  presets: {
+    today: 'Today',
+    week: 'Last 7 days',
+    month: 'Last 30 days',
+  },
+  cards: {
+    calls: 'Calls',
+    sell: 'Revenue (credits)',
+    cost: 'Cost (credits)',
+    margin: 'Margin (credits)',
+  },
+  sections: {
+    resources: 'By resource',
+    accounts: 'By account',
+    events: 'Usage events',
+  },
+  columns: {
+    resource: 'Resource',
+    kind: 'Kind',
+    group: 'Group',
+    account: 'Account',
+    tool: 'Tool',
+    time: 'Time',
+    calls: 'Calls',
+    quantity: 'Usage',
+    sell: 'Estimated credits',
+    actual: 'Charged credits',
+    cost: 'Cost credits',
+    margin: 'Margin credits',
+  },
+  messages: {
+    loadFailed: 'Failed to load billing data',
+  },
+}

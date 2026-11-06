@@ -418,6 +418,16 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "fallback_tier": "1",
         "billable": True,
     },
+    {
+        # 数字人口播按秒计费：提交预扣、完成结算；售价/成本在资源行（billing_unit=second）。
+        "feature_key": "digital_human",
+        "feature_name": "数字人口播（按秒）",
+        "feature_category": "chat",
+        "feature_description": "口播视频按实际时长计费，提交预扣、完成多退少补",
+        "model_type": "digital_human",
+        "fallback_tier": "1",
+        "billable": True,
+    },
 ]
 
 

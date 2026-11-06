@@ -30,12 +30,21 @@ class BillingReconciliationService:
     def persist_event(self, *, task_id: str, model_id, source_type: str, input_tokens: int,
                       output_tokens: int, billing_basis: str, estimated_credits: int,
                       actual_credits: int = 0, cost_credits: int = 0, is_estimated: bool = False,
-                      cached_input_tokens: int = 0, price_tier: str = "", moment=None) -> BillingUsageEvent:
+                      cached_input_tokens: int = 0, price_tier: str = "", moment=None,
+                      account_id=None, resource_id=None, resource_kind: str = "model",
+                      tool_name: str = "", quantity: int = 0, unit: str = "") -> BillingUsageEvent:
         event = BillingUsageEvent(
-            task_id=task_id, model_id=model_id or None, source_type=source_type,
+            task_id=task_id, model_id=model_id or None,
+            account_id=self._uuid_or_none(account_id),
+            resource_id=str(resource_id or model_id or "") or None,
+            resource_kind=str(resource_kind or "")[:32],
+            tool_name=str(tool_name or "")[:128],
+            source_type=source_type,
             input_tokens=max(int(input_tokens or 0), 0),
             cached_input_tokens=max(int(cached_input_tokens or 0), 0),
             output_tokens=max(int(output_tokens or 0), 0),
+            quantity=max(int(quantity or 0), 0),
+            unit=str(unit or "")[:32],
             billing_basis=billing_basis or "provider_usage",
             is_estimated=bool(is_estimated),
             estimated_credits=max(int(estimated_credits or 0), 0),
@@ -46,6 +55,19 @@ class BillingReconciliationService:
         )
         self.session.add(event)
         return event
+
+    @staticmethod
+    def _uuid_or_none(value):
+        if not value:
+            return None
+        from uuid import UUID
+
+        if isinstance(value, UUID):
+            return value
+        try:
+            return UUID(str(value))
+        except (ValueError, AttributeError, TypeError):
+            return None
 
     @staticmethod
     def _cache_hit_rate(cached_tokens: int, prompt_tokens: int) -> float:
@@ -200,10 +222,18 @@ class BillingReconciliationService:
                 "output_tokens": 0,
                 "cached_input_tokens": 0,
                 "moment": None,
+                "billing_basis": "",
+                "quantity": 0,
+                "unit": "",
             })
             group["input_tokens"] += max(int(ev.get("input_tokens") or 0), 0)
             group["output_tokens"] += max(int(ev.get("output_tokens") or 0), 0)
             group["cached_input_tokens"] += max(int(ev.get("cached_input_tokens") or 0), 0)
+            group["quantity"] += max(int(ev.get("quantity") or 0), 0)
+            if ev.get("billing_basis"):
+                group["billing_basis"] = str(ev.get("billing_basis"))
+            if ev.get("unit"):
+                group["unit"] = str(ev.get("unit"))
             if group["moment"] is None or (moment is not None and moment > group["moment"]):
                 group["moment"] = moment
 
@@ -213,6 +243,20 @@ class BillingReconciliationService:
         for model_id, group in merged.items():
             input_tokens = group["input_tokens"]
             output_tokens = group["output_tokens"]
+            # 按量事件（per_call）不能按 token 重算：必须按计量数量（秒/次/张）重算，
+            # 否则成本会被算成 1 次、毛利完全失真。
+            if group["billing_basis"] == "per_call":
+                plan = self.pricing_engine.plan_usage(
+                    model_id,
+                    input_tokens=0,
+                    output_tokens=0,
+                    quantity=max(group["quantity"], 1),
+                    unit=group["unit"],
+                    moment=group["moment"],
+                )
+                total_actual += plan.sell_credits
+                total_cost += plan.cost_credits
+                continue
             plan = self.pricing_engine.plan_usage(
                 model_id,
                 input_tokens=input_tokens,

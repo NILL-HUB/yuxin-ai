@@ -11,13 +11,42 @@ import pytest
 from internal.model.model_pool_entity import ModelKeyConfig, ModelPoolConfig
 from internal.service import search_provider_service as svc
 from internal.service.admin_model_pool_service import encrypt_key_value
+from internal.service import resource_billing_service as rbs
 from internal.service.credit_service import CreditService
 
 
 @pytest.fixture(autouse=True)
 def _service_uses_test_session(model_pool_db, monkeypatch):
     monkeypatch.setattr(svc, "_session", lambda: model_pool_db.session)
+    # 统一计费内核使用自己的 _session；不 patch 会落到真实 PG 库。
+    monkeypatch.setattr(rbs, "_session", lambda: model_pool_db.session)
     yield
+
+
+def _web_search_row(model_pool_db, **overrides):
+    values = dict(
+        provider="bocha", model_name="web-search", display_name="博查",
+        description="", tier="0", capabilities=[], model_type="web_search",
+        status="active", priority=50, price_per_call=Decimal("0.020000"),
+        cost_per_call=Decimal("0.003600"), pricing_mode="per_call",
+        max_input_tokens=0, max_output_tokens=0,
+    )
+    values.update(overrides)
+    row = ModelPoolConfig(**values)
+    model_pool_db.session.add(row)
+    model_pool_db.session.commit()
+    return row
+
+
+def _patch_pricing(monkeypatch, row):
+    from internal.core.billing.pricing_engine import PricingEngine
+
+    monkeypatch.setattr(PricingEngine, "_load_model", lambda self, model_id: row)
+    monkeypatch.setattr(
+        PricingEngine,
+        "_config",
+        lambda self, code, default: {"credits_per_yuan": 100, "credits_per_1k_tokens": 1}.get(code, default),
+    )
 
 
 def test_ensure_provider_rows_idempotent(model_pool_db):
@@ -101,30 +130,41 @@ def test_record_key_success_increments_and_disables_at_quota(model_pool_db):
     assert refreshed.status == "disabled"               # 达额度自动禁用
 
 
-def test_charge_search_skips_without_account(model_pool_db):
-    result = svc.charge_search(None, model_id="m", task_id="t", provider="bocha", query="q")
-    assert result == {"skipped": True, "reason": "no_account"}
+def test_charge_search_skips_without_account(model_pool_db, monkeypatch):
+    """无账号不扣用户，但**成本必记**（account_id 为空、actual=0、cost>0）。"""
+    row = _web_search_row(model_pool_db)
+    _patch_pricing(monkeypatch, row)
+    result = svc.charge_search(None, model_id=str(row.id), task_id="t", provider="bocha", query="q")
+    assert result["skipped"] is True
+    assert result["reason"] == "no_account"
+
+    from internal.model.billing import BillingUsageEvent
+
+    events = model_pool_db.session.query(BillingUsageEvent).filter_by(source_type="web_search").all()
+    assert len(events) == 1
+    assert events[0].account_id is None
+    assert events[0].actual_credits == 0
+    assert events[0].cost_credits >= 1
+    assert events[0].resource_kind == "web_search"
 
 
 def test_charge_search_skips_when_system_borne(model_pool_db, monkeypatch):
-    """billable=False（系统承担）时不扣用户。"""
-    monkeypatch.setattr(svc, "feature_billable", lambda: False)
-    result = svc.charge_search("acc", model_id="m", task_id="t", provider="bocha", query="q")
-    assert result == {"skipped": True, "reason": "system_borne"}
+    """billable=False（系统承担）时不扣用户，但仍记成本。"""
+    row = _web_search_row(model_pool_db)
+    _patch_pricing(monkeypatch, row)
+    monkeypatch.setattr(rbs, "feature_billable", lambda key: False)
+    result = svc.charge_search(
+        "11111111-1111-1111-1111-111111111111",
+        model_id=str(row.id), task_id="t", provider="bocha", query="q",
+    )
+    assert result["skipped"] is True
+    assert result["reason"] == "system_borne"
 
 
 def test_charge_search_charges_per_call_units_and_is_idempotent(model_pool_db, monkeypatch):
     """按次计费：0.02 元/次 × credits_per_yuan(100) = 2 算力；幂等键稳定。"""
-    monkeypatch.setattr(svc, "feature_billable", lambda: True)
-    row = ModelPoolConfig(
-        provider="bocha", model_name="web-search", display_name="博查",
-        description="", tier="0", capabilities=[], model_type="web_search",
-        status="active", priority=50, price_per_call=Decimal("0.020000"),
-        cost_per_call=Decimal("0.003600"), pricing_mode="per_call",
-        max_input_tokens=0, max_output_tokens=0,
-    )
-    model_pool_db.session.add(row)
-    model_pool_db.session.commit()
+    monkeypatch.setattr(rbs, "feature_billable", lambda key: True)
+    row = _web_search_row(model_pool_db)
 
     captured = {}
 

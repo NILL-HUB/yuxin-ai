@@ -546,3 +546,88 @@ def register_routes(quart_app):
             a._get_service(AdminModelPoolService).delete_tier_policy, tier_code
         )
         return a._ok_msg("删除档位策略成功")
+
+    # ── 资源定价 / 计费中心（2026-11-06 统一计费）────────────────────────
+    @quart_app.get("/admin/model-pool/pricing-resources")
+    async def admin_pricing_resources():
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.admin_billing_center_service import AdminBillingCenterService
+
+        result = await a._to_thread(
+            a._get_service(AdminBillingCenterService).pricing_resources,
+            group=(request.args.get("group") or "").strip(),
+            search=(request.args.get("search") or "").strip(),
+            start=(request.args.get("start") or "").strip(),
+            end=(request.args.get("end") or "").strip(),
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/billing-center/summary")
+    async def admin_billing_center_summary():
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.admin_billing_center_service import AdminBillingCenterService
+
+        result = await a._to_thread(
+            a._get_service(AdminBillingCenterService).summary,
+            start=(request.args.get("start") or "").strip(),
+            end=(request.args.get("end") or "").strip(),
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/billing-center/resources")
+    async def admin_billing_center_resources():
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.admin_billing_center_service import AdminBillingCenterService
+
+        result = await a._to_thread(
+            a._get_service(AdminBillingCenterService).resource_breakdown,
+            group=(request.args.get("group") or "").strip(),
+            start=(request.args.get("start") or "").strip(),
+            end=(request.args.get("end") or "").strip(),
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/billing-center/events")
+    async def admin_billing_center_events():
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.admin_billing_center_service import AdminBillingCenterService
+
+        result = await a._to_thread(
+            a._get_service(AdminBillingCenterService).usage_events,
+            group=(request.args.get("group") or "").strip(),
+            source_type=(request.args.get("source_type") or "").strip(),
+            account_id=(request.args.get("account_id") or "").strip(),
+            start=(request.args.get("start") or "").strip(),
+            end=(request.args.get("end") or "").strip(),
+            current_page=_int_arg("current_page", 1),
+            page_size=_int_arg("page_size", 20),
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/billing-center/accounts")
+    async def admin_billing_center_accounts():
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.admin_billing_center_service import AdminBillingCenterService
+
+        result = await a._to_thread(
+            a._get_service(AdminBillingCenterService).account_breakdown,
+            group=(request.args.get("group") or "").strip(),
+            start=(request.args.get("start") or "").strip(),
+            end=(request.args.get("end") or "").strip(),
+        )
+        return a._ok(result)
