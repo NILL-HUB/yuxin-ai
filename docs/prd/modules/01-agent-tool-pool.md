@@ -2326,4 +2326,4 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 | `api_tool` | 已接入 | 成功调用后按次扣费；参数摘要参与幂等 |
 | `digital_human`（小狐狸/百炼口播） | 已接入 | 提交按文稿估算预扣、Celery 完成后按 `duration_sec` 多退少补、失败全退 |
 | 模型 token / 媒体模型 | 账本已接入 | 模型事件写 `billing_usage_event`（`resource_kind='model'`），计费中心可聚合 |
-| MCP / CLI / Skill / 其余内置工具 | **能力已提供、未接线** | 统一内核已就绪，但尚无资源行与执行包装；这些调用当前仍不计费（平台承担成本） |
+| MCP / CLI / Skill / 内置工具 | 已接线（需配置价格） | `tool_billing_wrapper` 在工具构造唯一入口包装；admin 需在「资源定价 → 新建资源」按 `mcp:<provider_id>` / `cli:<provider_id>` / `skill:<source_key>` / `builtin:<provider_name>` 建行并定价。**未配置价格的资源不扣费**；异步工具暂不包装；工作流/管理端无账号上下文的路径只记成本不扣用户 |
