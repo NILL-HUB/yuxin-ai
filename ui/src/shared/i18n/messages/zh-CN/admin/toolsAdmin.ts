@@ -4,6 +4,7 @@ export default  {
       tabApi: 'API 工具',
       tabBuiltin: '内置工具',
       tabCredentials: '凭证配置',
+      tabBilling: '工具计费',
       credentialHint:
         '为内置工具配置第三方密钥（如搜索类）。已配置的值加密存储、仅显示掩码；留空并保存表示清除该键。运行时读取优先级：此处配置 > 环境变量。',
       credentialLoadFailed: '加载凭证配置失败',

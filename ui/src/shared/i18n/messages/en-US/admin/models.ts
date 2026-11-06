@@ -14,7 +14,7 @@ export default  {
         modelTiers: 'Tier Policies',
         costPolicies: 'Cost Policies',
         apiTools: 'API Tools',
-        pricing: 'Resource pricing',
+        pricing: 'Model billing',
       },
       pricing: {
         groupAll: 'All resources',
@@ -38,6 +38,8 @@ export default  {
         priceHint: 'Per-unit price is CNY per selected unit, e.g. 0.9 CNY/second for digital humans.',
         saved: 'Pricing saved',
         saveFailed: 'Save failed',
+        toolHint: 'Only search, API tools, MCP, CLI, Skill and builtin tools. Models and digital humans are billed in the model pool.',
+        resourceKeyHint: 'mcp:<provider_id> / skill:<source_key> / builtin:<provider>',
         create: 'New resource',
         createTitle: 'New billing resource',
         providerRequired: 'Resource key is required',

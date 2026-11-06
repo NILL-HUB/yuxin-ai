@@ -193,7 +193,7 @@ type PricingResource = {
 }
 const pricingResources = ref<PricingResource[]>([])
 const pricingSummary = ref<Record<string, { resource_count: number; calls: number; sell_credits: number; actual_credits: number; cost_credits: number; margin_credits: number }>>({})
-const pricingGroup = ref<'' | 'model' | 'api'>('')
+const pricingGroup = ref<'model'>('model')
 const pricingLoading = ref(false)
 const pricingEditVisible = ref(false)
 const pricingCreateVisible = ref(false)
@@ -235,7 +235,7 @@ const loadPricingResources = async () => {
   pricingLoading.value = true
   try {
     const result = await listPricingResources({
-      group: pricingGroup.value,
+      group: 'model',
     }) as { data?: { list?: PricingResource[]; summary?: typeof pricingSummary.value } }
     pricingResources.value = result.data?.list || []
     pricingSummary.value = result.data?.summary || {}
@@ -1620,11 +1620,6 @@ onMounted(() => {
 
       <a-tab-pane key="pricing" :title="t('admin.models.tabs.pricing')">
         <div class="mb-3 flex items-center justify-between gap-3">
-          <a-radio-group v-model="pricingGroup" type="button" size="small">
-            <a-radio value="">{{ t('admin.models.pricing.groupAll') }}</a-radio>
-            <a-radio value="model">{{ t('admin.models.pricing.groupModel') }}</a-radio>
-            <a-radio value="api">{{ t('admin.models.pricing.groupApi') }}</a-radio>
-          </a-radio-group>
           <div class="flex items-center gap-2">
             <a-button size="small" @click="loadPricingResources">
               {{ t('admin.models.pricing.refresh') }}

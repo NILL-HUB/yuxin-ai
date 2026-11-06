@@ -891,6 +891,10 @@ onMounted(() => {
         </a-drawer>
       </a-tab-pane>
 
+      <a-tab-pane key="billing" :title="t('admin.toolsAdmin.tabBilling')">
+        <ToolBillingPanel />
+      </a-tab-pane>
+
       <a-tab-pane key="credentials" :title="t('admin.toolsAdmin.tabCredentials')">
         <div class="space-y-4">
           <div class="text-xs text-gray-500 leading-5">

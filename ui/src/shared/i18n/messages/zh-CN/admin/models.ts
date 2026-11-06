@@ -14,7 +14,7 @@ export default  {
         modelTiers: '档位策略',
         costPolicies: '成本策略',
         apiTools: 'API 工具',
-        pricing: '资源定价',
+        pricing: '模型计费',
       },
       pricing: {
         groupAll: '全部资源',
@@ -38,6 +38,8 @@ export default  {
         priceHint: '按量计价时单价口径为「元/所选单位」，例如数字人 0.9 元/秒。',
         saved: '定价已保存',
         saveFailed: '保存失败',
+        toolHint: '只展示搜索、API 工具、MCP、CLI、Skill、内置工具；模型与数字人在模型池计费。',
+        resourceKeyHint: 'mcp:<provider_id> / skill:<source_key> / builtin:<provider>',
         create: '新建资源',
         createTitle: '新建计费资源',
         providerRequired: '请填写资源标识',
