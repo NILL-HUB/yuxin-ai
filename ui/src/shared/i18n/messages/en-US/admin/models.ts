@@ -38,6 +38,12 @@ export default  {
         priceHint: 'Per-unit price is CNY per selected unit, e.g. 0.9 CNY/second for digital humans.',
         saved: 'Pricing saved',
         saveFailed: 'Save failed',
+        create: 'New resource',
+        createTitle: 'New billing resource',
+        providerRequired: 'Resource key is required',
+        displayName: 'Display name',
+        resourceKey: 'Resource key (with type prefix)',
+        created: 'Resource created',
         empty: 'No resources',
         units: {
           call: 'Call',

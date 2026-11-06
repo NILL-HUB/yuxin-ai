@@ -13,6 +13,7 @@ import {
   listModelKeys,
   listModels,
   listPricingResources,
+  createPricingResource,
   listTierPolicies,
   setModelKeyStatus,
   setModelStatus,
@@ -195,6 +196,32 @@ const pricingSummary = ref<Record<string, { resource_count: number; calls: numbe
 const pricingGroup = ref<'' | 'model' | 'api'>('')
 const pricingLoading = ref(false)
 const pricingEditVisible = ref(false)
+const pricingCreateVisible = ref(false)
+const pricingCreateForm = ref({
+  provider: '',
+  model_type: 'mcp',
+  display_name: '',
+  billing_unit: 'call',
+  price_per_call: '0.000000',
+  cost_per_call: '0.000000',
+})
+const submitPricingCreate = async () => {
+  if (!pricingCreateForm.value.provider.trim()) {
+    Message.error(t('admin.models.pricing.providerRequired'))
+    return
+  }
+  pricingSaving.value = true
+  try {
+    await createPricingResource({ ...pricingCreateForm.value })
+    Message.success(t('admin.models.pricing.created'))
+    pricingCreateVisible.value = false
+    await loadPricingResources()
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.models.pricing.saveFailed')))
+  } finally {
+    pricingSaving.value = false
+  }
+}
 const pricingSaving = ref(false)
 const pricingEditForm = ref({
   id: '',
@@ -1598,9 +1625,14 @@ onMounted(() => {
             <a-radio value="model">{{ t('admin.models.pricing.groupModel') }}</a-radio>
             <a-radio value="api">{{ t('admin.models.pricing.groupApi') }}</a-radio>
           </a-radio-group>
-          <a-button size="small" @click="loadPricingResources">
-            {{ t('admin.models.pricing.refresh') }}
-          </a-button>
+          <div class="flex items-center gap-2">
+            <a-button size="small" @click="loadPricingResources">
+              {{ t('admin.models.pricing.refresh') }}
+            </a-button>
+            <a-button size="small" type="primary" @click="pricingCreateVisible = true">
+              {{ t('admin.models.pricing.create') }}
+            </a-button>
+          </div>
         </div>
         <div class="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div class="rounded-lg border bg-white p-3">
@@ -2226,6 +2258,43 @@ onMounted(() => {
           <a-button type="primary" :loading="pricingPreviewLoading" @click="applyPricingSuggest">{{ t('admin.models.pricingMode.applyBtn') }}</a-button>
         </div>
       </template>
+    </a-modal>
+
+    <a-modal
+      v-model:visible="pricingCreateVisible"
+      :title="t('admin.models.pricing.createTitle')"
+      :ok-loading="pricingSaving"
+      :mask-closable="false"
+      @ok="submitPricingCreate"
+    >
+      <a-form :model="pricingCreateForm" layout="vertical">
+        <a-form-item :label="t('admin.models.pricing.resourceKey')" field="provider">
+          <a-input v-model="pricingCreateForm.provider" placeholder="mcp:<provider_id> / skill:<source_key>" />
+        </a-form-item>
+        <a-form-item :label="t('admin.models.modelType')" field="model_type">
+          <a-select v-model="pricingCreateForm.model_type">
+            <a-option value="mcp">MCP</a-option>
+            <a-option value="cli">CLI</a-option>
+            <a-option value="skill">Skill</a-option>
+            <a-option value="builtin">内置工具</a-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item :label="t('admin.models.pricing.displayName')" field="display_name">
+          <a-input v-model="pricingCreateForm.display_name" />
+        </a-form-item>
+        <a-form-item :label="t('admin.models.pricing.unit')" field="billing_unit">
+          <a-select v-model="pricingCreateForm.billing_unit">
+            <a-option value="call">{{ t('admin.models.pricing.units.call') }}</a-option>
+            <a-option value="second">{{ t('admin.models.pricing.units.second') }}</a-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item :label="t('admin.models.pricing.price')" field="price_per_call">
+          <a-input v-model="pricingCreateForm.price_per_call" placeholder="0.000000" />
+        </a-form-item>
+        <a-form-item :label="t('admin.models.pricing.cost')" field="cost_per_call">
+          <a-input v-model="pricingCreateForm.cost_per_call" placeholder="0.000000" />
+        </a-form-item>
+      </a-form>
     </a-modal>
 
     <a-modal

@@ -434,10 +434,16 @@ class McpToolFactory:
 
         return snapshots
 
-    def get_tools(self, mcp_bindings: list[dict[str, Any]] | None, mcp_tool_snapshots: list[dict[str, Any]] | None = None) -> list[BaseTool]:
-        """根据 MCP 绑定列表构建 LangChain 工具列表。"""
+    def get_tools(self, mcp_bindings: list[dict[str, Any]] | None, mcp_tool_snapshots: list[dict[str, Any]] | None = None,
+                  billing_context: dict[str, Any] | None = None) -> list[BaseTool]:
+        """根据 MCP 绑定列表构建 LangChain 工具列表。
+
+        `billing_context` 传入 account_id/task_id 后，为配置了价格的 MCP/CLI 资源
+        挂统一计费包装；不传则保持原行为（工作流/管理端无账号上下文）。
+        """
         if mcp_tool_snapshots is not None:
-            return self._get_tools_from_snapshots(mcp_bindings, mcp_tool_snapshots)
+            tools = self._get_tools_from_snapshots(mcp_bindings, mcp_tool_snapshots)
+            return self._apply_billing(tools, billing_context)
 
         tools: list[BaseTool] = []
         for binding in mcp_bindings or []:
@@ -476,7 +482,31 @@ class McpToolFactory:
                 except Exception as exc:
                     logging.exception("构建 MCP 工具失败，已跳过: %s", exc)
 
-        return tools
+        return self._apply_billing(tools, billing_context)
+
+    def _apply_billing(self, tools: list[BaseTool], billing_context: dict[str, Any] | None) -> list[BaseTool]:
+        ctx = billing_context or {}
+        account_id = ctx.get("account_id")
+        if not account_id:
+            return tools
+        from internal.service.tool_billing_wrapper import wrap_langchain_tool
+
+        wrapped_tools = []
+        for tool in tools:
+            metadata = getattr(tool, "metadata", {}) or {}
+            source_type = str(metadata.get("source_type") or "mcp").lower()
+            resource_kind = "cli" if source_type == "cli" else "mcp"
+            source_key = str(metadata.get("source_key") or metadata.get("binding_name") or "")
+            wrapped_tools.append(
+                wrap_langchain_tool(
+                    tool,
+                    account_id=account_id,
+                    provider_key=f"{resource_kind}:{source_key}",
+                    resource_kind=resource_kind,
+                    task_id=str(ctx.get("task_id") or ""),
+                )
+            )
+        return wrapped_tools
 
     def _get_tools_from_snapshots(
         self,

@@ -565,6 +565,22 @@ def register_routes(quart_app):
         )
         return a._ok(result)
 
+    @quart_app.post("/admin/model-pool/pricing-resources")
+    async def admin_pricing_resource_create():
+        from app.http import asgi_app as a
+        account, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        from internal.service.admin_billing_center_service import AdminBillingCenterService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        result, error_resp = await _to_thread_or_validate(
+            a._get_service(AdminBillingCenterService).create_pricing_resource, payload
+        )
+        if error_resp is not None:
+            return error_resp
+        return a._ok(result)
+
     @quart_app.get("/admin/billing-center/summary")
     async def admin_billing_center_summary():
         from app.http import asgi_app as a

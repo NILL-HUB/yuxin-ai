@@ -2834,7 +2834,9 @@ class AssistantAgentService(BaseService):
                 })
             if not mcp_bindings or self.app_config_service is None:
                 return []
-            return self.app_config_service.get_langchain_tools_by_mcp_bindings(mcp_bindings)
+            return self.app_config_service.get_langchain_tools_by_mcp_bindings(
+                mcp_bindings, billing_context={"account_id": account_id}
+            )
         except Exception:
             logger.warning("按 provider_id 加载 MCP 工具失败", exc_info=True)
             return []

@@ -35,3 +35,6 @@ export const deleteTierPolicy = (tierCode: string) => del(`/admin/model-tiers/${
 
 export const listPricingResources = (params?: Record<string, unknown>) =>
   get('/admin/model-pool/pricing-resources', { params })
+
+export const createPricingResource = (data: Record<string, unknown>) =>
+  post('/admin/model-pool/pricing-resources', { body: data })

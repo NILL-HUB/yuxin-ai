@@ -41,7 +41,26 @@ def build_builtin_tool(
     call_params = dict(params or {})
     if account_id and "account_id" not in call_params and accepts_keyword(tool_cls, "account_id"):
         call_params["account_id"] = account_id
-    return tool_cls(**call_params)
+    instance = tool_cls(**call_params)
+
+    # 统一计费挂载：从模块路径解析 provider（...providers.<provider>.<tool>）。
+    # 资源行未配置价格时原样返回，不影响现有工具行为。
+    module_parts = str(getattr(tool_cls, "__module__", "")).split(".")
+    provider_name = ""
+    if "providers" in module_parts:
+        index = module_parts.index("providers")
+        if index + 1 < len(module_parts):
+            provider_name = module_parts[index + 1]
+    if provider_name:
+        from internal.service.tool_billing_wrapper import wrap_builtin_tool
+
+        instance = wrap_builtin_tool(
+            instance,
+            account_id=account_id,
+            provider_name=provider_name,
+            task_id=str((params or {}).get("task_id") or (params or {}).get("message_id") or ""),
+        )
+    return instance
 
 
 @inject

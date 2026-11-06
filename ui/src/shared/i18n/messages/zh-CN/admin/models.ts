@@ -38,6 +38,12 @@ export default  {
         priceHint: '按量计价时单价口径为「元/所选单位」，例如数字人 0.9 元/秒。',
         saved: '定价已保存',
         saveFailed: '保存失败',
+        create: '新建资源',
+        createTitle: '新建计费资源',
+        providerRequired: '请填写资源标识',
+        displayName: '显示名称',
+        resourceKey: '资源标识（带类型前缀）',
+        created: '资源已创建',
         empty: '暂无资源',
         units: {
           call: '次',

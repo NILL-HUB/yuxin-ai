@@ -68,13 +68,30 @@ class SkillToolFactory:
                 continue
 
             try:
-                tools.append(
-                    self._build_single_tool(
-                        package_payload=package_payload,
-                        tool_definition=tool_definition,
-                        runtime_context=runtime_context or {},
-                    )
+                tool = self._build_single_tool(
+                    package_payload=package_payload,
+                    tool_definition=tool_definition,
+                    runtime_context=runtime_context or {},
                 )
+                # 统一计费挂载：资源行 provider=skill:<source_key>；未配置价格时原样返回。
+                account_id = (runtime_context or {}).get("account_id")
+                if account_id:
+                    from internal.service.tool_billing_wrapper import wrap_langchain_tool
+
+                    source_key = str(
+                        package_payload.get("source_key")
+                        or package_payload.get("name")
+                        or package_payload.get("skill_id")
+                        or ""
+                    )
+                    tool = wrap_langchain_tool(
+                        tool,
+                        account_id=account_id,
+                        provider_key=f"skill:{source_key}",
+                        resource_kind="skill",
+                        task_id=str((runtime_context or {}).get("task_id") or ""),
+                    )
+                tools.append(tool)
             except Exception as exc:
                 logger.exception("构建技能工具失败，已跳过: %s", exc)
 

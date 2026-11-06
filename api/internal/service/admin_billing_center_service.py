@@ -223,6 +223,58 @@ class AdminBillingCenterService:
             "api": _group(api_items),
         }
 
+    def create_pricing_resource(self, payload: dict) -> dict:
+        """admin 为 MCP/CLI/Skill/内置工具等新建计费资源行（价格 0 起步）。"""
+        from uuid import uuid4
+
+        from internal.model.model_pool_entity import ModelPoolConfig
+
+        provider = str((payload or {}).get("provider") or "").strip()
+        model_type = str((payload or {}).get("model_type") or "").strip()
+        if not provider or not model_type:
+            from internal.exception import ValidateErrorException
+
+            raise ValidateErrorException(
+                message="provider 与 model_type 必填",
+                data={"provider": "必填", "model_type": "必填"},
+            )
+        existing = (
+            self.session.query(ModelPoolConfig)
+            .filter(
+                ModelPoolConfig.provider == provider,
+                ModelPoolConfig.model_type == model_type,
+            )
+            .one_or_none()
+        )
+        if existing is not None:
+            from internal.exception import ConflictException
+
+            raise ConflictException("该类型下已存在同名资源")
+        row = ModelPoolConfig(
+            id=uuid4(),
+            provider=provider,
+            model_name=str((payload or {}).get("model_name") or provider),
+            display_name=str((payload or {}).get("display_name") or provider),
+            model_type=model_type,
+            scope="platform",
+            account_id=None,
+            pricing_mode="per_call",
+            billing_unit=str((payload or {}).get("billing_unit") or "call"),
+            price_per_call=Decimal(str((payload or {}).get("price_per_call") or 0)),
+            cost_per_call=Decimal(str((payload or {}).get("cost_per_call") or 0)),
+            status="active",
+            max_input_tokens=0,
+            max_output_tokens=0,
+            capabilities=[],
+        )
+        self.session.add(row)
+        self.session.commit()
+        return {
+            "id": str(row.id),
+            "provider": row.provider,
+            "model_type": row.model_type,
+        }
+
     # ── 计费中心 ────────────────────────────────────────────────────────
     def summary(self, *, start: str = "", end: str = "") -> dict:
         from internal.model.billing import BillingUsageEvent

@@ -582,7 +582,11 @@ class AppConfigService(BaseService):
         if not isinstance(mcp_bindings, list):
             return []
         bindings = self._enrich_mcp_bindings_with_provider_id(mcp_bindings)
-        return McpToolFactory().get_tools(bindings, mcp_tool_snapshots=mcp_tool_snapshots)
+        return McpToolFactory().get_tools(
+            bindings,
+            mcp_tool_snapshots=mcp_tool_snapshots,
+            billing_context=billing_context,
+        )
 
     def _enrich_mcp_bindings_with_provider_id(self, mcp_bindings: list[dict]) -> list[dict]:
         """为缺少 provider_id 的 MCP 绑定回填 provider UUID（best-effort，查询失败不阻断）。"""
