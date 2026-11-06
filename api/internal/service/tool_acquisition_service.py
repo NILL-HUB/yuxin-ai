@@ -439,6 +439,12 @@ class ToolAcquisitionService:
             return TIER_DENY, "high", "来源被标记为禁止聚合"
         if action == "enable_existing":
             return TIER_AUTO, "low", "启用本地已有工具，零外部依赖"
+        if hints.get("reference_only") or candidate.get("transport_kind") == "reference":
+            return (
+                TIER_MANUAL,
+                "medium",
+                "目录仅提供参考信息（无直连 endpoint），安装方式需人工确认",
+            )
         if requires_credentials:
             return TIER_MANUAL, "high", "需要凭证/授权，必须人工确认密钥来源"
         if local_execution:

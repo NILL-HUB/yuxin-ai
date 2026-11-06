@@ -17,7 +17,8 @@ logger = logging.getLogger(__name__)
     max_retries=1,
     default_retry_delay=600,
 )
-def sweep_tool_lifecycle(self, dry_run: bool = False):
+def sweep_tool_lifecycle(self, dry_run: bool | None = None):
+    """`dry_run=None` 时取 admin 配置的 `tool_lifecycle.sweep_dry_run`。"""
     try:
         from internal.service.tool_lifecycle_service import ToolLifecycleService
 

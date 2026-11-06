@@ -737,6 +737,8 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         return "tool_governance:read" if method == "GET" else "tool_governance:manage"
     if _admin_match(segments, ("admin", "capability-gaps")):
         return "tool_governance:read"
+    if _admin_match(segments, ("admin", "tool-lifecycle")):
+        return "tool_governance:read" if method == "GET" else "tool_governance:manage"
 
     # 提示词、内置工具、公开 AI 能力。
     if _admin_match(segments, ("admin", "prompt-templates")):

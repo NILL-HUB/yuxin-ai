@@ -58,9 +58,16 @@ def register_routes(quart_app):
         from internal.service.tool_catalog_service import ToolCatalogService
 
         payload = await request.get_json(force=True, silent=True) or {}
-        max_pages = int(payload.get("max_pages") or 200)
+        raw_sources = payload.get("sources")
+        sources = (
+            [str(item).strip() for item in raw_sources if str(item).strip()]
+            if isinstance(raw_sources, list)
+            else None
+        )
+        max_pages = int(payload.get("max_pages") or 0) or None
         result = await a._to_thread(
-            a._get_service(ToolCatalogService).sync_mcp_registry,
+            a._get_service(ToolCatalogService).sync_all_sources,
+            sources=sources,
             max_pages=max_pages,
         )
         return a._ok(result)
@@ -213,4 +220,52 @@ def register_routes(quart_app):
             reason=str(payload.get("reason") or "manual"),
             admin_user_id=getattr(account, "id", None),
         )
+        return a._ok(result)
+
+    # ===================== 生命周期淘汰 =====================
+
+    @quart_app.get("/admin/tool-lifecycle/records")
+    async def admin_tool_lifecycle_records():
+        from app.http import asgi_app as a
+        from internal.service.tool_lifecycle_service import ToolLifecycleService
+
+        result = await a._to_thread(
+            a._get_service(ToolLifecycleService).list_records,
+            current_page=_int_arg("current_page", 1),
+            page_size=_int_arg("page_size", 20),
+            action=request.args.get("action") or "",
+            tool_id=request.args.get("tool_id") or "",
+        )
+        return a._ok(result)
+
+    @quart_app.post("/admin/tool-lifecycle/sweep")
+    async def admin_tool_lifecycle_sweep():
+        """手动触发一轮淘汰扫描；`dry_run` 为空时取 admin 配置的 sweep_dry_run。"""
+        from app.http import asgi_app as a
+        from internal.service.tool_lifecycle_service import ToolLifecycleService
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        raw_dry_run = payload.get("dry_run")
+        dry_run = bool(raw_dry_run) if isinstance(raw_dry_run, bool) else None
+        result = await a._to_thread(
+            a._get_service(ToolLifecycleService).sweep,
+            dry_run=dry_run,
+        )
+        return a._ok(result)
+
+    @quart_app.get("/admin/tool-lifecycle/config")
+    async def admin_tool_lifecycle_config():
+        """只读展示当前阈值与目录源开关；写入统一走 /admin/global-control-config。"""
+        from app.http import asgi_app as a
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        def _read():
+            return {
+                "tool_lifecycle": GlobalControlConfigService.get_tool_lifecycle(),
+                "tool_catalog": GlobalControlConfigService.get_tool_catalog(),
+            }
+
+        result = await a._to_thread(_read)
         return a._ok(result)

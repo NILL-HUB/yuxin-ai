@@ -18,11 +18,15 @@ logger = logging.getLogger(__name__)
     max_retries=2,
     default_retry_delay=600,
 )
-def sync_tool_catalog(self, max_pages: int = 200):
+def sync_tool_catalog(self, max_pages: int = 0, sources: list[str] | None = None):
+    """同步启用的目录源（默认按 admin 配置；`max_pages=0` 取配置上限）。"""
     try:
         from internal.service.tool_catalog_service import ToolCatalogService
 
-        result = ToolCatalogService().sync_mcp_registry(max_pages=max_pages)
+        result = ToolCatalogService().sync_all_sources(
+            sources=sources or None,
+            max_pages=max_pages or None,
+        )
         logger.info("工具目录同步: %s", result)
         return result
     except Exception:

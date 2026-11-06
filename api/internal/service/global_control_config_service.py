@@ -116,6 +116,27 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "account_cap_max_bytes": 20 * 1024 ** 3,
         "account_cap_min_bytes": 1 * 1024 ** 3,
     },
+    # 工具生命周期淘汰阈值（2026-11-07 从 ToolLifecycleService 常量收编到 admin）：
+    # 目录 stale 判定、实例连续探测失败上限、零调用告警/下架天数、成功率门槛与
+    # 统计观察期。`enabled=False` 时 sweep 只告警不落任何状态。
+    "tool_lifecycle": {
+        "enabled": True,
+        "catalog_stale_days": 30,
+        "max_probe_failures": 3,
+        "idle_warn_days": 30,
+        "idle_retire_days": 90,
+        "min_success_sample": 20,
+        "min_success_rate": 0.6,
+        "usage_warmup_days": 14,
+        "sweep_dry_run": False,
+    },
+    # 外部工具目录源开关（2026-11-07 多源聚合）：官方 Registry 默认开、
+    # Smithery 因条款未确认默认关；单次同步页数上限防止误拉全量。
+    "tool_catalog": {
+        "mcp_registry_enabled": True,
+        "smithery_enabled": False,
+        "sync_page_limit": 200,
+    },
     # 会话上下文治理（2026-10-29）：预算比例、压缩阈值、checkpoint TTL 与
     # 请求级数据保留。所有项都是运行时读取，禁止再散落 env。
     "context_budget": {
@@ -210,6 +231,22 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "account_cap_max_bytes": int,
         "account_cap_min_bytes": int,
     },
+    "tool_lifecycle": {
+        "enabled": bool,
+        "catalog_stale_days": int,
+        "max_probe_failures": int,
+        "idle_warn_days": int,
+        "idle_retire_days": int,
+        "min_success_sample": int,
+        "min_success_rate": float,
+        "usage_warmup_days": int,
+        "sweep_dry_run": bool,
+    },
+    "tool_catalog": {
+        "mcp_registry_enabled": bool,
+        "smithery_enabled": bool,
+        "sync_page_limit": int,
+    },
 }
 
 # 取值须落在 [0, 1] 区间的字段（浮点置信度阈值）
@@ -218,6 +255,7 @@ _UNIT_INTERVAL_FIELDS: dict[str, tuple[str, ...]] = {
         "task_classification_min_confidence",
         "intent_recognition_min_confidence",
     ),
+    "tool_lifecycle": ("min_success_rate",),
 }
 
 SUPPORTED_SECTIONS = frozenset(DEFAULT_CONFIGS)
@@ -374,6 +412,40 @@ class GlobalControlConfigService:
     def _invalidate_recycle_bin_cache(cls) -> None:
         cls._recycle_bin_cache.clear()
 
+    # 工具生命周期淘汰（sweep 每日一次，读取频次低；仍用同一 30s 缓存模式）
+    _tool_lifecycle_cache: dict = {}
+
+    @classmethod
+    def get_tool_lifecycle(cls) -> dict:
+        """读取工具生命周期阈值（admin 权威，失败回内置默认）。
+
+        `sweep_dry_run=True` 时所有淘汰动作只统计、不落库，供管理员先观察一轮。
+        """
+        value = cls._get_section_cached("tool_lifecycle", cls._tool_lifecycle_cache)
+        merged = dict(DEFAULT_CONFIGS["tool_lifecycle"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
+
+    @classmethod
+    def _invalidate_tool_lifecycle_cache(cls) -> None:
+        cls._tool_lifecycle_cache.clear()
+
+    # 外部工具目录源开关
+    _tool_catalog_cache: dict = {}
+
+    @classmethod
+    def get_tool_catalog(cls) -> dict:
+        value = cls._get_section_cached("tool_catalog", cls._tool_catalog_cache)
+        merged = dict(DEFAULT_CONFIGS["tool_catalog"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
+
+    @classmethod
+    def _invalidate_tool_catalog_cache(cls) -> None:
+        cls._tool_catalog_cache.clear()
+
     @classmethod
     def _invalidate_context_compression_cache(cls) -> None:
         cls._context_compression_cache.clear()
@@ -469,6 +541,11 @@ class GlobalControlConfigService:
             if not 0.0 <= cfg[key] <= 1.0:
                 raise ValueError(f"{key} 必须在 0 到 1 之间")
 
+        if section == "tool_lifecycle" and int(cfg["idle_retire_days"]) <= int(
+            cfg["idle_warn_days"]
+        ):
+            raise ValueError("下架天数必须大于告警天数，否则工具刚告警就被下架")
+
         row = self._row()
         all_configs = dict(row.configs or {})
         all_configs[section] = cfg
@@ -489,6 +566,10 @@ class GlobalControlConfigService:
             self._invalidate_recycle_bin_cache()
         if section == "context_budget":
             self._invalidate_context_budget_cache()
+        if section == "tool_lifecycle":
+            self._invalidate_tool_lifecycle_cache()
+        if section == "tool_catalog":
+            self._invalidate_tool_catalog_cache()
         logger.info("global control config updated section=%s keys=%s", section, list(cfg.keys()))
         return cfg
 

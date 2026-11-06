@@ -1,18 +1,20 @@
-"""外部工具目录同步（当前接入官方 MCP Registry）。
+"""外部工具目录同步（多源聚合：官方 MCP Registry / Smithery）。
 
 定位：**只同步元数据**。不下载代码、不连接第三方服务、不保存任何凭证。
 「安装」是审批通过后的独立动作（`ToolAcquisitionService.apply`）。
 
-官方 Registry 的 Aggregators 指南明确鼓励下游 marketplace 消费（建议低频拉取），
-因此本服务是「索引」而不是「镜像执行」。Glama 等明确禁止批量转载的源不接入。
+源开关与页数上限来自 admin `global_control_config.tool_catalog`：
+- 官方 Registry 默认开启（Aggregators 指南明确鼓励下游 marketplace 消费）；
+- Smithery 默认关闭（条款未确认，且目录条目不直接提供可直连 endpoint，
+  只能作为「发现/参考」来源，安装仍需人工确认）。
 
-API：``GET https://registry.modelcontextprotocol.io/v0/servers?limit=100&cursor=...``
-匿名可用；返回版本记录，``_meta.isLatest`` 标记最新版本。
+新增来源只需实现 `ToolCatalogAdapter` 并注册到 `ADAPTERS`，不改同步主流程。
 """
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
+from uuid import uuid4
 
 import requests
 from sqlalchemy import func, or_
@@ -25,7 +27,11 @@ from internal.model import ToolCatalogSourceState, ToolSourceCatalog
 logger = logging.getLogger(__name__)
 
 MCP_REGISTRY_SOURCE = "mcp_registry"
+SMITHERY_SOURCE = "smithery"
+
 MCP_REGISTRY_BASE_URL = "https://registry.modelcontextprotocol.io/v0/servers"
+SMITHERY_BASE_URL = "https://api.smithery.ai/servers"
+
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MAX_PAGES = 200
 REQUEST_TIMEOUT_SECONDS = 30
@@ -35,141 +41,69 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-class ToolCatalogService:
-    def __init__(self, session=None):
-        self.session = session or db.session
+class ToolCatalogAdapter(Protocol):
+    """目录源适配器：只负责「拉一页 + 归一化」，不落库、不安装。"""
 
-    # ------------------------------------------------------------------ 同步
+    source: str
 
-    def sync_mcp_registry(
-        self,
-        *,
-        max_pages: int = DEFAULT_MAX_PAGES,
-        page_size: int = DEFAULT_PAGE_SIZE,
-    ) -> dict[str, Any]:
-        """增量全量拉取官方 Registry 的最新版本条目（幂等 upsert）。"""
-        cursor = ""
-        pages = 0
-        upserted = 0
-        skipped = 0
-        error = ""
-        try:
-            while pages < max_pages:
-                params: dict[str, Any] = {"limit": page_size, "version": "latest"}
-                if cursor:
-                    params["cursor"] = cursor
-                response = requests.get(
-                    MCP_REGISTRY_BASE_URL,
-                    params=params,
-                    timeout=REQUEST_TIMEOUT_SECONDS,
-                )
-                if response.status_code != 200:
-                    error = f"HTTP {response.status_code}: {response.text[:300]}"
-                    break
-                payload = response.json() or {}
-                servers = payload.get("servers") or []
-                for item in servers:
-                    if self._upsert_server(item):
-                        upserted += 1
-                    else:
-                        skipped += 1
-                meta = payload.get("metadata") or {}
-                cursor = str(meta.get("nextCursor") or "")
-                pages += 1
-                if not cursor or not servers:
-                    break
-            self._save_state(
-                source=MCP_REGISTRY_SOURCE,
-                cursor=cursor,
-                error=error,
-                item_count=upserted,
-            )
-            logger.info(
-                "工具目录同步完成 source=%s pages=%s upserted=%s skipped=%s error=%s",
-                MCP_REGISTRY_SOURCE,
-                pages,
-                upserted,
-                skipped,
-                error,
-            )
-            return {
-                "source": MCP_REGISTRY_SOURCE,
-                "pages": pages,
-                "upserted": upserted,
-                "skipped": skipped,
-                "error": error,
-            }
-        except Exception as exc:
-            logger.exception("工具目录同步失败")
-            self._save_state(
-                source=MCP_REGISTRY_SOURCE,
-                cursor=cursor,
-                error=str(exc)[:2000],
-                item_count=upserted,
-            )
-            return {
-                "source": MCP_REGISTRY_SOURCE,
-                "pages": pages,
-                "upserted": upserted,
-                "skipped": skipped,
-                "error": str(exc),
-            }
+    def fetch_page(self, *, cursor: str, page_size: int) -> tuple[list[dict[str, Any]], str]:
+        """返回 `(entries, next_cursor)`；next_cursor 为空表示到底。"""
 
-    def _upsert_server(self, item: dict[str, Any]) -> bool:
-        server = (item or {}).get("server") or {}
+
+class McpRegistryAdapter:
+    """官方 MCP Registry（匿名可读，cursor 分页，明确鼓励下游聚合）。"""
+
+    source = MCP_REGISTRY_SOURCE
+
+    def fetch_page(self, *, cursor: str, page_size: int) -> tuple[list[dict[str, Any]], str]:
+        params: dict[str, Any] = {"limit": page_size, "version": "latest"}
+        if cursor:
+            params["cursor"] = cursor
+        response = requests.get(
+            MCP_REGISTRY_BASE_URL, params=params, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+        payload = response.json() or {}
+        entries = [
+            self._normalize(item)
+            for item in (payload.get("servers") or [])
+            if isinstance(item, dict)
+        ]
+        meta = payload.get("metadata") or {}
+        return [entry for entry in entries if entry], str(meta.get("nextCursor") or "")
+
+    def _normalize(self, item: dict[str, Any]) -> dict[str, Any] | None:
+        server = item.get("server") or {}
         external_id = str(server.get("name") or "").strip()
         if not external_id:
-            return False
-        meta = (item or {}).get("_meta") or {}
+            return None
+        meta = item.get("_meta") or {}
         official_meta = meta.get("io.modelcontextprotocol.registry/official") or {}
         if official_meta.get("isLatest") is False:
-            return False
+            return None
         if str(official_meta.get("status") or "active") != "active":
-            return False
+            return None
 
         remotes = server.get("remotes") if isinstance(server.get("remotes"), list) else []
         packages = server.get("packages") if isinstance(server.get("packages"), list) else []
         repository = server.get("repository") if isinstance(server.get("repository"), dict) else {}
-        transport_kind = "remote" if remotes else ("package" if packages else "")
-        values = {
-            "source": MCP_REGISTRY_SOURCE,
+        return {
+            "source": self.source,
             "external_id": external_id,
             "name": external_id,
             "title": str(server.get("title") or "")[:256],
             "description": str(server.get("description") or ""),
-            "transport_kind": transport_kind,
+            "transport_kind": "remote" if remotes else ("package" if packages else ""),
             "transport_spec": {"remotes": remotes, "packages": packages},
             "repository_url": str(repository.get("url") or "")[:512],
             "version": str(server.get("version") or "")[:64],
             "is_latest": bool(official_meta.get("isLatest", True)),
-            # 命名空间归属验证 ≠ 安全审计：这里保持 False，避免把「能发版」误读成「可信」
+            # 命名空间归属验证 ≠ 安全审计：保持 False，避免把「能发版」误读成「可信」
             "publisher_verified": False,
             "publisher_name": external_id.split("/")[0][:256] if "/" in external_id else "",
             "risk_hints": self._build_risk_hints(remotes, packages),
-            "license_note": "",
-            "last_seen_at": _utcnow_naive(),
-            "fetched_at": _utcnow_naive(),
         }
-        statement = pg_insert(ToolSourceCatalog).values(**values)
-        statement = statement.on_conflict_do_update(
-            constraint="uq_tool_source_catalog_source_external",
-            set_={
-                "name": statement.excluded.name,
-                "title": statement.excluded.title,
-                "description": statement.excluded.description,
-                "transport_kind": statement.excluded.transport_kind,
-                "transport_spec": statement.excluded.transport_spec,
-                "repository_url": statement.excluded.repository_url,
-                "version": statement.excluded.version,
-                "is_latest": statement.excluded.is_latest,
-                "risk_hints": statement.excluded.risk_hints,
-                "last_seen_at": statement.excluded.last_seen_at,
-                "fetched_at": statement.excluded.fetched_at,
-                "updated_at": _utcnow_naive(),
-            },
-        )
-        self.session.execute(statement)
-        return True
 
     @staticmethod
     def _build_risk_hints(remotes: list, packages: list) -> dict[str, Any]:
@@ -194,6 +128,7 @@ class ToolCatalogService:
             "requires_credentials": requires_credentials,
             "local_execution": local_execution,
             "has_remote": bool(remotes),
+            "has_package": bool(packages),
             "remote_transports": sorted(
                 {
                     str(remote.get("type") or "")
@@ -203,10 +138,242 @@ class ToolCatalogService:
             ),
         }
 
+
+class SmitheryAdapter:
+    """Smithery 目录（匿名可读）。
+
+    注意：该源不返回可直接使用的 transport 配置（remote 布尔 + 平台托管），
+    因此条目只能作为「发现/参考」；落入提案时规则引擎会判 C 档（人工确认安装方式）。
+    """
+
+    source = SMITHERY_SOURCE
+
+    def fetch_page(self, *, cursor: str, page_size: int) -> tuple[list[dict[str, Any]], str]:
+        try:
+            page = int(cursor or "1")
+        except (TypeError, ValueError):
+            page = 1
+        response = requests.get(
+            SMITHERY_BASE_URL,
+            params={"page": page, "pageSize": min(page_size, 100)},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+        payload = response.json() or {}
+        entries = [
+            entry
+            for entry in (self._normalize(item) for item in (payload.get("servers") or []))
+            if entry
+        ]
+        pagination = payload.get("pagination") or {}
+        total_pages = int(pagination.get("totalPages") or 0)
+        next_cursor = str(page + 1) if page < total_pages else ""
+        return entries, next_cursor
+
+    def _normalize(self, item: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(item, dict):
+            return None
+        external_id = str(item.get("qualifiedName") or item.get("id") or "").strip()
+        if not external_id:
+            return None
+        if bool(item.get("inactive")) or bool(item.get("unlisted")):
+            return None
+        remote = bool(item.get("remote"))
+        spec = {
+            "remotes": [],
+            "packages": [],
+            "smithery": {
+                "remote": remote,
+                "is_deployed": bool(item.get("isDeployed")),
+                "use_count": int(item.get("useCount") or 0),
+                "homepage": str(item.get("homepage") or "")[:512],
+                "by_smithery": bool(item.get("bySmithery")),
+            },
+        }
+        return {
+            "source": self.source,
+            "external_id": external_id,
+            "name": str(item.get("displayName") or external_id)[:256],
+            "title": str(item.get("displayName") or "")[:256],
+            "description": str(item.get("description") or ""),
+            # 无直连 endpoint：标成 reference，安装时必须人工确认
+            "transport_kind": "reference",
+            "transport_spec": spec,
+            "repository_url": str(item.get("homepage") or "")[:512],
+            "version": "",
+            "is_latest": True,
+            "publisher_verified": bool(item.get("verified")),
+            "publisher_name": str(item.get("namespace") or "")[:256],
+            "risk_hints": {
+                "requires_credentials": False,
+                "local_execution": False,
+                "has_remote": False,
+                "has_package": False,
+                "reference_only": True,
+            },
+        }
+
+
+ADAPTERS: dict[str, ToolCatalogAdapter] = {
+    MCP_REGISTRY_SOURCE: McpRegistryAdapter(),
+    SMITHERY_SOURCE: SmitheryAdapter(),
+}
+
+
+class ToolCatalogService:
+    def __init__(self, session=None):
+        self.session = session or db.session
+
+    # ------------------------------------------------------------------ 同步
+
+    def enabled_sources(self) -> list[str]:
+        """按 admin 配置返回启用的目录源。"""
+        try:
+            from internal.service.global_control_config_service import (
+                GlobalControlConfigService,
+            )
+
+            cfg = GlobalControlConfigService.get_tool_catalog()
+        except Exception:
+            logger.warning("tool_catalog 配置读取失败，仅启用官方 Registry", exc_info=True)
+            cfg = {"mcp_registry_enabled": True, "smithery_enabled": False}
+        sources = []
+        if bool(cfg.get("mcp_registry_enabled", True)):
+            sources.append(MCP_REGISTRY_SOURCE)
+        if bool(cfg.get("smithery_enabled", False)):
+            sources.append(SMITHERY_SOURCE)
+        return sources
+
+    def sync_all_sources(
+        self,
+        *,
+        sources: list[str] | None = None,
+        max_pages: int | None = None,
+        page_size: int = DEFAULT_PAGE_SIZE,
+    ) -> dict[str, Any]:
+        """遍历启用的目录源逐个同步；单源失败不影响其它源。"""
+        selected = sources or self.enabled_sources()
+        limit = int(max_pages or self._configured_page_limit())
+        results = []
+        for source in selected:
+            adapter = ADAPTERS.get(source)
+            if adapter is None:
+                results.append({"source": source, "error": "unknown_source", "upserted": 0})
+                continue
+            results.append(
+                self._sync_one(adapter, max_pages=limit, page_size=page_size)
+            )
+        return {"sources": selected, "results": results}
+
+    def _configured_page_limit(self) -> int:
+        try:
+            from internal.service.global_control_config_service import (
+                GlobalControlConfigService,
+            )
+
+            return int(GlobalControlConfigService.get_tool_catalog().get("sync_page_limit") or DEFAULT_MAX_PAGES)
+        except Exception:
+            return DEFAULT_MAX_PAGES
+
+    def _sync_one(
+        self,
+        adapter: ToolCatalogAdapter,
+        *,
+        max_pages: int,
+        page_size: int,
+    ) -> dict[str, Any]:
+        cursor = ""
+        pages = 0
+        upserted = 0
+        skipped = 0
+        error = ""
+        try:
+            while pages < max_pages:
+                entries, cursor = adapter.fetch_page(cursor=cursor, page_size=page_size)
+                for entry in entries:
+                    if self._upsert_entry(entry):
+                        upserted += 1
+                    else:
+                        skipped += 1
+                pages += 1
+                if not cursor or not entries:
+                    break
+        except Exception as exc:
+            logger.exception("工具目录同步失败 source=%s", adapter.source)
+            error = str(exc)[:2000]
+        finally:
+            self._save_state(
+                source=adapter.source, cursor=cursor, error=error, item_count=upserted
+            )
+        logger.info(
+            "工具目录同步 source=%s pages=%s upserted=%s skipped=%s error=%s",
+            adapter.source,
+            pages,
+            upserted,
+            skipped,
+            error,
+        )
+        return {
+            "source": adapter.source,
+            "pages": pages,
+            "upserted": upserted,
+            "skipped": skipped,
+            "error": error,
+        }
+
+    def _upsert_entry(self, entry: dict[str, Any]) -> bool:
+        external_id = str(entry.get("external_id") or "").strip()
+        source = str(entry.get("source") or "").strip()
+        if not external_id or not source:
+            return False
+        values = {
+            "id": uuid4(),
+            "source": source,
+            "external_id": external_id,
+            "name": str(entry.get("name") or external_id)[:256],
+            "title": str(entry.get("title") or "")[:256],
+            "description": str(entry.get("description") or ""),
+            "transport_kind": str(entry.get("transport_kind") or "")[:32],
+            "transport_spec": entry.get("transport_spec") or {},
+            "repository_url": str(entry.get("repository_url") or "")[:512],
+            "version": str(entry.get("version") or "")[:64],
+            "is_latest": bool(entry.get("is_latest", True)),
+            "publisher_verified": bool(entry.get("publisher_verified", False)),
+            "publisher_name": str(entry.get("publisher_name") or "")[:256],
+            "risk_hints": entry.get("risk_hints") or {},
+            "license_note": str(entry.get("license_note") or ""),
+            "last_seen_at": _utcnow_naive(),
+            "fetched_at": _utcnow_naive(),
+        }
+        statement = pg_insert(ToolSourceCatalog).values(**values)
+        statement = statement.on_conflict_do_update(
+            constraint="uq_tool_source_catalog_source_external",
+            set_={
+                "name": statement.excluded.name,
+                "title": statement.excluded.title,
+                "description": statement.excluded.description,
+                "transport_kind": statement.excluded.transport_kind,
+                "transport_spec": statement.excluded.transport_spec,
+                "repository_url": statement.excluded.repository_url,
+                "version": statement.excluded.version,
+                "is_latest": statement.excluded.is_latest,
+                "publisher_verified": statement.excluded.publisher_verified,
+                "publisher_name": statement.excluded.publisher_name,
+                "risk_hints": statement.excluded.risk_hints,
+                "last_seen_at": statement.excluded.last_seen_at,
+                "fetched_at": statement.excluded.fetched_at,
+                "updated_at": _utcnow_naive(),
+            },
+        )
+        self.session.execute(statement)
+        return True
+
     def _save_state(
         self, *, source: str, cursor: str, error: str, item_count: int
     ) -> None:
         try:
+            self.session.commit()
             state = (
                 self.session.query(ToolCatalogSourceState)
                 .filter(ToolCatalogSourceState.source == source)
@@ -221,7 +388,7 @@ class ToolCatalogService:
             state.item_count = int(item_count or 0)
             self.session.commit()
         except Exception:
-            logger.warning("工具目录同步状态写入失败", exc_info=True)
+            logger.warning("工具目录同步状态写入失败 source=%s", source, exc_info=True)
             self.session.rollback()
 
     # ------------------------------------------------------------------ 读取
@@ -285,23 +452,23 @@ class ToolCatalogService:
             .group_by(ToolSourceCatalog.source)
             .all()
         )
-        state = (
-            self.session.query(ToolCatalogSourceState)
-            .filter(ToolCatalogSourceState.source == MCP_REGISTRY_SOURCE)
-            .one_or_none()
-        )
+        states = self.session.query(ToolCatalogSourceState).all()
         return {
             "total": int(total),
             "status_distribution": {str(status): int(count) for status, count in status_rows},
             "source_distribution": {str(source): int(count) for source, count in source_rows},
-            "last_sync": {
-                "source": MCP_REGISTRY_SOURCE,
-                "last_synced_at": int(state.last_synced_at.replace(tzinfo=UTC).timestamp())
-                if state and state.last_synced_at
-                else None,
-                "last_error": str(state.last_error or "") if state else "",
-                "item_count": int(state.item_count or 0) if state else 0,
-            },
+            "enabled_sources": self.enabled_sources(),
+            "sources": [
+                {
+                    "source": state.source,
+                    "last_synced_at": int(state.last_synced_at.replace(tzinfo=UTC).timestamp())
+                    if state.last_synced_at
+                    else None,
+                    "last_error": str(state.last_error or ""),
+                    "item_count": int(state.item_count or 0),
+                }
+                for state in states
+            ],
         }
 
     def set_status(self, catalog_id, status: str, *, admin_user_id=None) -> dict[str, Any]:
