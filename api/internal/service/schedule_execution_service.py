@@ -169,12 +169,12 @@ class ScheduleExecutionService(BaseService):
                     schedule_task.task_type == "admin_agent_chat"
                     and schedule_task.admin_agent_id
                 ):
-                    answer = self._run_admin_agent_chat(schedule_task)
+                    answer = self._run_admin_agent_chat(schedule_task, schedule_run=run)
                 elif (
                     schedule_task.task_type == "admin_agent_execution"
                     and schedule_task.admin_agent_id
                 ):
-                    answer = self._run_admin_agent(schedule_task)
+                    answer = self._run_admin_agent(schedule_task, schedule_run=run)
                 elif schedule_task.task_type == "app_execution" and schedule_task.app_id:
                     answer = self._run_bound_app(schedule_task)
                 else:
@@ -239,7 +239,9 @@ end
             logger.warning("检查账号并发额度失败，放行 account_id=%s", account_id, exc_info=True)
             return True
 
-    def _run_admin_agent(self, schedule_task: ScheduleTask) -> str:
+    def _run_admin_agent(
+        self, schedule_task: ScheduleTask, *, schedule_run=None
+    ) -> str:
         """以管理端 Agent 身份按绑定板块动作周期执行，返回执行结果摘要（ADMIN-P4 T3）。
 
         流程：查 admin_agent → 重算执行身份（归属 admin_user + 权限重算）→
@@ -280,10 +282,45 @@ end
             raise NotFoundException("管理端 Agent 不可用")
 
         execution = _build_admin_agent_execution()
-        result = execution.run(principal, board=board, action=action, payload=payload)
+        from internal.service.admin_agent_run_service import AdminAgentRunService
+
+        run_service = AdminAgentRunService(db=self.db)
+        agent_run = run_service.start(
+            agent_id=agent.id,
+            admin_user_id=principal.admin_user_id,
+            trigger="schedule",
+            schedule_run_id=getattr(schedule_run, "id", None),
+            summary={"board": str(board), "action": str(action)},
+        )
+        try:
+            result = execution.run(principal, board=board, action=action, payload=payload)
+        except Exception as exc:
+            run_service.finish(
+                agent_run,
+                status="failed",
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+            )
+            raise
+        run_service.finish(
+            agent_run,
+            status=(
+                "drafted"
+                if str(result.get("outcome") or "") == "drafted"
+                else "success"
+            ),
+            summary={
+                "board": str(board),
+                "action": str(action),
+                "outcome": str(result.get("outcome") or ""),
+                "draft_id": str(result.get("draft_id") or ""),
+            },
+        )
         return json.dumps(result, ensure_ascii=False)
 
-    def _run_admin_agent_chat(self, schedule_task: ScheduleTask) -> str:
+    def _run_admin_agent_chat(
+        self, schedule_task: ScheduleTask, *, schedule_run=None
+    ) -> str:
         """以管理端 Agent 身份跑一次带记忆的多步骤对话（L2）。
 
         与 ``_run_admin_agent`` 的区别：走 ``AdminAgentChatService.chat``，
@@ -334,6 +371,8 @@ end
             admin_permissions=list(principal.effective_permissions or []),
             query=schedule_task.prompt or "",
             conversation_id=None,
+            trigger="schedule",
+            schedule_run_id=getattr(schedule_run, "id", None),
         ):
             if "event: answer" in frame:
                 data_part = frame.split("data:", 1)[1] if "data:" in frame else ""

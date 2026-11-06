@@ -1,5 +1,6 @@
 export default  {
       menu: {
+        workspace: 'Workspace',
         overview: 'Overview',
         dashboard: 'Dashboard',
         rbacManagement: 'RBAC Management',

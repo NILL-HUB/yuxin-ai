@@ -109,6 +109,12 @@ class PolicyChangeDraftModel(Base):
             "status",
             "created_at",
         ),
+        # 管理端 Agent 工作台：按 Agent 拉待处理草稿（此前只能全表后在内存过滤）
+        Index(
+            "policy_change_draft_status_agent_idx",
+            "status",
+            "agent_id",
+        ),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
@@ -120,6 +126,10 @@ class PolicyChangeDraftModel(Base):
     after_config = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     diff = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     impact = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    # 管理端 Agent 工作台：草稿归属显式列（impact 里的同名字段仅作历史回填来源）
+    agent_id = Column(UUID, nullable=True)
+    admin_user_id = Column(UUID, nullable=True)
+    risk = Column(String(16), nullable=False, server_default=text("'medium'::character varying"))
     status = Column(String(64), nullable=False, server_default=text("'pending'"))
     applied_by = Column(UUID, nullable=True)
     applied_at = Column(DateTime, nullable=True)

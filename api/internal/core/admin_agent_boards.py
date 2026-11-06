@@ -90,6 +90,17 @@ BOARD_ACTIONS: tuple[BoardAction, ...] = (
         "schedule_task:delete",
         "删除定时任务（进回收站可恢复）",
     ),
+    # -------- 应用 / 工作流（只读：先让 Agent 能看清现状）--------
+    _a("app", "list", "read", "app:read", "列出平台应用与发布状态"),
+    _a("app", "get", "read", "app:read", "查看单个应用的配置与状态"),
+    _a("workflow", "list", "read", "workflow:read", "列出平台工作流与发布状态"),
+    _a("workflow", "get", "read", "workflow:read", "查看单个工作流的配置与状态"),
+    # -------- 审计（只读：无人值守巡检的事实来源）--------
+    _a("audit", "list", "read", "audit_log:read", "列出审计日志（可按动作/资源筛选）"),
+    _a("audit", "overview", "read", "audit_log:read", "查看审计概览与趋势"),
+    # -------- 记忆（只读：查看当前 Agent 记得什么）--------
+    _a("memory", "stats", "read", "memory:read", "查看当前 Agent 的记忆规模"),
+    _a("memory", "list", "read", "memory:read", "分页查看当前 Agent 的记忆片段"),
 )
 
 BOARD_IDS: tuple[str, ...] = tuple(sorted({a.board for a in BOARD_ACTIONS}))

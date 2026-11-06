@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminLogin } from '@/shared/services/admin-auth'
 import { getErrorMessage } from '@/shared/utils/error'
+import { isMobileUserAgent } from '@/mobile/use-mobile-shell'
 import AdminLoginBackground from '@/admin/components/AdminLoginBackground.vue'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
 
@@ -55,7 +56,7 @@ async function handleLogin() {
       localStorage.removeItem('admin_remember_identifier')
     }
 
-    await router.replace('/admin')
+    await router.replace(isMobileUserAgent() ? '/admin/m' : '/admin')
   } catch (error) {
     errorMessage.value = getErrorMessage(error, t('login.errors.loginFailed'))
     Message.error(errorMessage.value)

@@ -240,3 +240,29 @@ class TestListDrafts:
         d2 = _draft(status="applied")
         svc, _ = _service([d1, d2])
         assert len(svc.list_drafts()) == 2
+
+
+class TestRejectDraft:
+    """工作台统一待办：pending 草稿的「驳回」不能复用 applied 回滚状态机。"""
+
+    def test_reject_pending_marks_rolled_back_with_reason(self):
+        draft = _draft(status="pending")
+        svc, session = _service([draft])
+        rejected = svc.reject_draft(
+            draft_id=draft.id, rejected_by=uuid4(), reason="不采纳"
+        )
+        assert rejected.status == DraftStatus.ROLLED_BACK.value
+        assert rejected.rollback_reason == "不采纳"
+        assert rejected.rolled_back_at is not None
+        assert session.commits >= 1
+
+    def test_reject_rejects_non_pending_draft(self):
+        draft = _draft(status="applied")
+        svc, _ = _service([draft])
+        with pytest.raises(ValueError, match="仅 pending 状态可驳回"):
+            svc.reject_draft(draft_id=draft.id, rejected_by=uuid4())
+
+    def test_reject_raises_not_found_for_unknown_draft(self):
+        svc, _ = _service([])
+        with pytest.raises(NotFoundException):
+            svc.reject_draft(draft_id=uuid4(), rejected_by=uuid4())

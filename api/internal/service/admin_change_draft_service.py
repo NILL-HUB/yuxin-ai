@@ -79,6 +79,9 @@ class AdminChangeDraftService:
             after_config=after_config or {},
             diff=diff or {},
             impact=merged_impact,
+            agent_id=agent_id,
+            admin_user_id=created_by,
+            risk=str((impact or {}).get("risk") or "medium"),
             status=DraftStatus.PENDING.value,
             rollback_reason="",
         )
@@ -91,13 +94,19 @@ class AdminChangeDraftService:
         *,
         status: str = "",
         policy_type: str = "",
+        agent_id: UUID | None = None,
+        admin_user_id: UUID | None = None,
     ) -> list[PolicyChangeDraftModel]:
-        """按状态与板块列出草稿（两者都为空则返回全部）。"""
+        """按状态/板块/Agent/管理员列出草稿。"""
         query = self.db.session.query(PolicyChangeDraftModel)
         if status:
             query = query.filter(PolicyChangeDraftModel.status == status)
         if policy_type:
             query = query.filter(PolicyChangeDraftModel.policy_type == policy_type)
+        if agent_id is not None:
+            query = query.filter(PolicyChangeDraftModel.agent_id == agent_id)
+        if admin_user_id is not None:
+            query = query.filter(PolicyChangeDraftModel.admin_user_id == admin_user_id)
         return query.order_by(PolicyChangeDraftModel.created_at.desc()).all()
 
     def get_draft(self, draft_id: UUID) -> PolicyChangeDraftModel:
@@ -149,6 +158,29 @@ class AdminChangeDraftService:
         draft.status = DraftStatus.ROLLED_BACK.value
         draft.rolled_back_at = _utcnow_naive()
         draft.rollback_reason = reason or ""
+        with self.db.auto_commit():
+            self.db.session.add(draft)
+        return draft
+
+    def reject_draft(
+        self,
+        *,
+        draft_id: UUID,
+        rejected_by: UUID,
+        reason: str = "",
+    ) -> PolicyChangeDraftModel:
+        """驳回一条 pending 草稿（不执行变更，直接终结）。
+
+        为什么复用 ``rolled_back`` 终态：既有状态机只有 pending/applied/rolled_back，
+        新增 ``rejected`` 会让所有按 status 过滤的旧调用方漏掉它。驳回与回滚在
+        「变更未生效」语义上一致，差异由 ``rollback_reason`` 与审计动作区分。
+        """
+        draft = self.get_draft(draft_id)
+        if draft.status != DraftStatus.PENDING.value:
+            raise ValueError(f"仅 pending 状态可驳回，当前为 {draft.status}")
+        draft.status = DraftStatus.ROLLED_BACK.value
+        draft.rolled_back_at = _utcnow_naive()
+        draft.rollback_reason = reason or "管理员驳回"
         with self.db.auto_commit():
             self.db.session.add(draft)
         return draft

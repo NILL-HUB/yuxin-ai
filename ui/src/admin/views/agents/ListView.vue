@@ -267,7 +267,7 @@ const handleDelete = (agent: AdminAgent) => {
 // ---------- 对话入口 ----------
 
 const openChat = (agent: AdminAgent) => {
-  router.push(`/admin/agents/${agent.id}/chat`)
+  router.push(`/admin/workspace/chat/${agent.id}`)
 }
 
 // ---------- 定时任务 ----------

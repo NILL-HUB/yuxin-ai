@@ -13,7 +13,6 @@ Quart async 端点（挂载到 asgi_app.quart_app）：
 """
 
 import logging
-from dataclasses import replace
 import json as _json
 import os as _os
 
@@ -593,12 +592,48 @@ def register_routes(quart_app):
                 draft_service=_build_draft_service(a),
                 audit_log_service=_build_audit_service(),
             )
-            return execution.run(
-                principal,
-                board=req["board"],
-                action=req["action"],
-                payload=req.get("payload") or {},
+            from internal.service.admin_agent_run_service import AdminAgentRunService
+
+            run_service = a._get_service(AdminAgentRunService)
+            run = run_service.start(
+                agent_id=agent_id,
+                admin_user_id=admin_user_id,
+                trigger="invoke",
+                summary={
+                    "board": str(req["board"]),
+                    "action": str(req["action"]),
+                },
             )
+            try:
+                outcome = execution.run(
+                    principal,
+                    board=req["board"],
+                    action=req["action"],
+                    payload=req.get("payload") or {},
+                )
+            except Exception as exc:
+                run_service.finish(
+                    run,
+                    status="failed",
+                    error_code=type(exc).__name__,
+                    error_message=str(exc),
+                )
+                raise
+            run_service.finish(
+                run,
+                status=(
+                    "drafted"
+                    if str(outcome.get("outcome") or "") == "drafted"
+                    else "success"
+                ),
+                summary={
+                    "board": str(req["board"]),
+                    "action": str(req["action"]),
+                    "outcome": str(outcome.get("outcome") or ""),
+                    "draft_id": str(outcome.get("draft_id") or ""),
+                },
+            )
+            return outcome
 
         try:
             result = await a._to_thread(_run)
@@ -670,14 +705,18 @@ def register_routes(quart_app):
             )
             if agent is None:
                 return None
-            rows = _build_draft_service(a).list_drafts(status="pending")
-            # 草稿表用 impact.agent_id 记录提议者，据此做归属隔离
-            mine = [
-                d
-                for d in rows
-                if str((d.impact or {}).get("agent_id") or "") == str(agent_id)
-            ]
-            return {"items": [_dump_draft(d) for d in mine]}
+            # 新列优先（索引可查）；历史草稿由迁移从 impact.agent_id 回填。
+            rows = _build_draft_service(a).list_drafts(
+                status="pending", agent_id=agent_id
+            )
+            if not rows:
+                legacy = _build_draft_service(a).list_drafts(status="pending")
+                rows = [
+                    d
+                    for d in legacy
+                    if str((d.impact or {}).get("agent_id") or "") == str(agent_id)
+                ]
+            return {"items": [_dump_draft(d) for d in rows]}
 
         try:
             result = await a._to_thread(_run)
@@ -708,51 +747,20 @@ def register_routes(quart_app):
 
         from uuid import UUID
 
-        from internal.entity.admin_agent_entity import AutomationLevel
-        from internal.service.admin_agent_board_tools import BoardToolExecutor
-        from internal.service.admin_agent_service import AdminAgentService
+        from internal.service.admin_workspace_service import AdminWorkspaceService
 
         admin_user_id = UUID(str(admin.get("id")))
         admin_permissions = list(admin.get("permissions") or [])
 
         def _run():
-            agent = a._get_service(AdminAgentService).get_agent(
-                agent_id=agent_id, admin_user_id=admin_user_id
-            )
-            if agent is None:
-                return None, None
-            draft = _build_draft_service(a).get_draft(draft_id)
-            # 归属隔离：只允许应用本 Agent 提议的草稿
-            if str((draft.impact or {}).get("agent_id") or "") not in ("", str(agent_id)):
-                raise PermissionError("该草稿不属于此 Agent")
-            if str(draft.status) != "pending":
-                raise ValueError(f"仅 pending 状态可应用，当前为 {draft.status}")
-            board = str((draft.impact or {}).get("board") or draft.policy_type or "")
-            action = str((draft.impact or {}).get("action") or "")
-            if not board or not action:
-                raise ValueError("草稿缺少 board/action 信息，无法执行")
-            payload = dict(draft.after_config or {})
-
-            # 身份与权限交集由服务层唯一权威构造（路由不重算三重交集）
-            principal = a._get_service(AdminAgentService).get_principal(
-                agent_id=agent_id,
+            # 执行逻辑收口到 AdminWorkspaceService（工作台 BFF 与旧草稿路由共用，
+            # 禁止两套「应用草稿」实现）。
+            return a._get_service(AdminWorkspaceService).apply_draft(
                 admin_user_id=admin_user_id,
                 admin_permissions=admin_permissions,
+                agent_id=agent_id,
+                draft_id=draft_id,
             )
-            if principal is None:
-                return None, None
-            # 人工「应用」即人工授权：本次按 autonomous 执行（不再二次转草稿）
-            principal = replace(
-                principal,
-                automation_policy={board: AutomationLevel.AUTONOMOUS},
-            )
-            applied = _build_draft_service(a).apply_draft(
-                draft_id=draft_id, applied_by=admin_user_id
-            )
-            result = BoardToolExecutor().execute(
-                principal, board=board, action=action, payload=payload
-            )
-            return _dump_draft(applied), result
 
         try:
             dumped, result = await a._to_thread(_run)
@@ -802,6 +810,14 @@ def register_routes(quart_app):
                 raise PermissionError("该草稿不属于此 Agent")
             rolled = _build_draft_service(a).rollback_draft(
                 draft_id=draft_id, rolled_back_by=admin_user_id, reason=reason
+            )
+            _build_audit_service().record(
+                admin_user_id=admin_user_id,
+                action="admin_agent.draft.rolled_back",
+                resource_type=str(rolled.policy_type or ""),
+                resource_id=str(rolled.id),
+                after_data={"reason": reason},
+                agent_id=getattr(rolled, "agent_id", None),
             )
             return _dump_draft(rolled)
 

@@ -1,5 +1,6 @@
 export default  {
       menu: {
+        workspace: '工作台',
         overview: '概览',
         dashboard: '仪表盘',
         rbacManagement: 'RBAC 管理',

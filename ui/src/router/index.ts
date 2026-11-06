@@ -203,6 +203,52 @@ const router = createRouter({
       ],
     },
     {
+      // 管理员移动端工作台：与桌面 /admin 同一套 admin token/权限/主题，
+      // 但使用独立移动壳（桌面 AdminLayout 的固定 252px 侧栏在手机上不可用）。
+      // 路由刻意放在 /admin/m（而不是 /m/admin），复用既有 isAdminPath 守卫。
+      path: '/admin/m',
+      component: () => import('@/mobile/admin/MobileAdminShell.vue'),
+      meta: {
+        adminRequired: true,
+        requiresAuth: true,
+        realm: 'admin',
+        permissions: ['admin_workspace:read'],
+      },
+      children: [
+        { path: '', redirect: '/admin/m/overview' },
+        {
+          path: 'overview',
+          name: 'mobile-admin-overview',
+          component: () => import('@/mobile/admin/MobileAdminOverview.vue'),
+        },
+        {
+          path: 'inbox',
+          name: 'mobile-admin-inbox',
+          component: () => import('@/mobile/admin/MobileAdminInbox.vue'),
+        },
+        {
+          path: 'chat',
+          name: 'mobile-admin-chat-picker',
+          component: () => import('@/mobile/admin/MobileAdminChat.vue'),
+        },
+        {
+          path: 'chat/:agentId',
+          name: 'mobile-admin-chat',
+          component: () => import('@/mobile/admin/MobileAdminChat.vue'),
+        },
+        {
+          path: 'schedules',
+          name: 'mobile-admin-schedules',
+          component: () => import('@/mobile/admin/MobileAdminSchedules.vue'),
+        },
+        {
+          path: 'mine',
+          name: 'mobile-admin-mine',
+          component: () => import('@/mobile/admin/MobileAdminMine.vue'),
+        },
+      ],
+    },
+    {
       path: '/',
       component: BlankLayout,
       children: [
@@ -517,14 +563,72 @@ const router = createRouter({
               },
             },
             {
+              path: 'workspace',
+              component: () => import('@/admin/views/workspace/WorkspaceLayout.vue'),
+              redirect: '/admin/workspace/overview',
+              meta: {
+                adminRequired: true,
+                requiresAuth: true,
+                realm: 'admin',
+                permissions: ['admin_workspace:read'],
+              },
+              children: [
+                {
+                  path: 'overview',
+                  name: 'admin-workspace-overview',
+                  component: () => import('@/admin/views/workspace/OverviewView.vue'),
+                },
+                {
+                  path: 'chat',
+                  name: 'admin-workspace-chat-picker',
+                  component: () => import('@/admin/views/workspace/AgentPickerView.vue'),
+                },
+                {
+                  path: 'chat/:id',
+                  name: 'admin-workspace-chat',
+                  component: () => import('@/admin/views/agents/ChatView.vue'),
+                  meta: { fluid: true },
+                },
+                {
+                  path: 'agents',
+                  name: 'admin-workspace-agents',
+                  component: () => import('@/admin/views/agents/ListView.vue'),
+                },
+                {
+                  path: 'inbox',
+                  name: 'admin-workspace-inbox',
+                  component: () => import('@/admin/views/workspace/InboxView.vue'),
+                },
+                {
+                  path: 'schedules',
+                  name: 'admin-workspace-schedules',
+                  component: () => import('@/user/views/space/schedules/ListView.vue'),
+                },
+                {
+                  path: 'schedules/runs/:task_id',
+                  name: 'admin-workspace-schedules-runs',
+                  component: () => import('@/user/views/space/schedules/RunsView.vue'),
+                },
+                {
+                  path: 'runs',
+                  name: 'admin-workspace-runs',
+                  component: () => import('@/admin/views/workspace/RunsView.vue'),
+                },
+                {
+                  path: 'capabilities',
+                  name: 'admin-workspace-capabilities',
+                  component: () => import('@/admin/views/workspace/CapabilitiesView.vue'),
+                },
+              ],
+            },
+            {
               path: 'agent-pool',
               redirect: { path: '/admin/pool-governance', query: { tab: 'agents' } },
             },
             {
               path: 'agent-proposals',
               name: 'admin-agent-proposals',
-              component: () => import('@/admin/views/AgentProposalsView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['app:read'] },
+              redirect: { path: '/admin/workspace/inbox', query: { type: 'agent_proposal' } },
             },
             {
               path: 'tool-catalog',
@@ -535,20 +639,17 @@ const router = createRouter({
             {
               path: 'tool-proposals',
               name: 'admin-tool-proposals',
-              component: () => import('@/admin/views/ToolProposalsView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['tool_governance:read'] },
+              redirect: { path: '/admin/workspace/inbox', query: { type: 'tool_proposal' } },
             },
             {
               path: 'agents',
               name: 'admin-agents',
-              component: () => import('@/admin/views/agents/ListView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['agent_pool:read'] },
+              redirect: '/admin/workspace/agents',
             },
             {
               path: 'agents/:id/chat',
               name: 'admin-agents-chat',
-              component: () => import('@/admin/views/agents/ChatView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['agent_pool:read'], fluid: true },
+              redirect: (to) => `/admin/workspace/chat/${String(to.params.id || '')}`,
             },
             {
               path: 'sub-pool-definition',
@@ -591,14 +692,12 @@ const router = createRouter({
             {
               path: 'schedules',
               name: 'admin-schedules',
-              component: () => import('@/user/views/space/schedules/ListView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['schedule_task:read'] },
+              redirect: (to) => ({ path: '/admin/workspace/schedules', query: to.query }),
             },
             {
               path: 'schedules/runs/:task_id',
               name: 'admin-schedules-runs',
-              component: () => import('@/user/views/space/schedules/RunsView.vue'),
-              meta: { adminRequired: true, requiresAuth: true, realm: 'admin', permissions: ['schedule_task:read'] },
+              redirect: (to) => `/admin/workspace/schedules/runs/${String(to.params.task_id || '')}`,
             },
           ],
         },
@@ -719,7 +818,9 @@ export const getAdminAuthGuardRedirect = ({
   requiredRoles?: string[]
 }) => {
   if (routeName === 'admin-login') {
-    return isAdminLoggedIn ? { path: '/admin' as const } : null
+    return isAdminLoggedIn
+      ? { path: shouldUseMobileShell() ? '/admin/m' : '/admin' }
+      : null
   }
   if (!isAdminPath(path)) {
     return null

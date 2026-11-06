@@ -46,6 +46,7 @@
 - [A2A 入站协议（JSON-RPC 2.0）](api/a2a-protocol.md)
 - [审计日志 API](api/audit-log-api.md)
 - [管理端 Agent API](api/admin-agents-api.md)
+- [管理员 Agent 工作台 API](api/admin-workspace-api.md)：统一总览/待办/运行记录 BFF、待办类型与决议权限、chat/invoke/schedule 三类 run、桌面与移动入口
 - [存储容量 API（用户端）](api/storage-api.md)：`/space/storage/usage` 四分类（含回收站）、按知识库拆分（独占/共享）、回收站 `size_bytes` 与账号级上限
 - [浏览器会话画面 API（用户端）](api/browser-session-api.md)：`/space/browser-sessions/<conversation_id>` 只读截图与关闭会话；右侧工作台浏览器作业面、按会话归属校验、无会话不新建 Chromium
 
@@ -78,7 +79,7 @@
 - [superpowers plans & specs](superpowers/)：**仅保留尚未落地或仍在途**的实现计划与规格
   - [**记忆系统闭环与抗退化设计（2026-11-05）**](superpowers/plans/2026-11-05-memory-closed-loop.md)：**P0 已落地**——召回预算分档（开放式 10s/普通 6s/外部 5s，按启动时刻起算）、query embedding Redis 缓存（实测 p50 秒级→75–160ms）、超预算返回已就绪 Digest、`memory_recall_timeout_total` 与 `/memory/health.recall` 快照；P1 在途：热集合硬上限+强制冷归档、容量快照、按 p95 自适应预算、阶段级 deadline、embedding 故障切换；P2：评估集/索引重建/冷数据 TTL
   - [**冷存储独立桶与管理端记忆图谱（2026-11-05）**](superpowers/plans/2026-11-05-cold-bucket-and-admin-memory-graph.md)：**已落地**——`/admin/storage` 配置独立 COS 冷桶（cold_bucket/region/storage_class/prefix，未配置回退主存储）；旧格式记忆一次性归一（删 25 条不兼容旧摘要、回填 615 条 raw/314 条 Episode/755 行 PG）；`/admin/memory` 按「我的记忆/用户账号/我的 Agent」可视化记忆图谱（memory:read/manage）
-  - [**管理员 Agent 自动化工作台实施计划（2026-11-06）**](superpowers/plans/2026-11-06-admin-agent-workspace.md)：**待确认**——一级「工作台」下辖总览/对话/Agent/待处理/定时任务/运行审计/能力配置；新增 `AdminWorkspaceService` BFF、`admin_agent_run`、`admin_work_item`、draft 增列；P0 先修 MCP 权限绕过/跨管理员定时任务/草稿审计，P1 扩展只读+安全写板块、admin WS/通知、移动端 `/admin/m`（总览/待办/对话/定时任务）；含权限矩阵、迁移守卫、测试与验收标准
+  - [**管理员 Agent 自动化工作台实施计划（2026-11-06）**](superpowers/plans/2026-11-06-admin-agent-workspace.md)：**已落地**——一级「工作台」7 页 + 旧入口重定向；`AdminWorkspaceService` BFF、`admin_agent_run`/`admin_work_item`、draft 增列；P0 安全修复（MCP 过滤/定时任务归属/草稿审计）；只读板块 app/workflow/audit/memory；移动端 `/admin/m` 总览/待办/对话/任务/我的；工作台待办角标轮询。**未做**：admin WS 实时房间、原生推送、职责分离开关、ops 巡检 Agent
   - [**脑启发记忆架构（2026-11-05）**](superpowers/plans/2026-11-05-brain-inspired-memory-architecture.md)：**已落地**——`EncodingPolicy` 单点编码闸门（非显式高情绪/损失事件也进长期记忆，丢手机实测 milestone）、`RetentionPolicy` 单条连续遗忘曲线（删除 7 天半衰期第二套）、milestone 永久保留+时间线置顶、cold 命中再巩固升热、当前画像时间加权 + `ProfileAsOfService` 历史画像（「三年前的我」）
   - [**记忆遗忘与时间线（2026-11-05）**](superpowers/plans/2026-11-05-memory-forgetting-and-timeline.md)：**已落地**——冷层可深召回（显式回忆/首轮不足时第二段 cold-only，标注「较早记忆」）、遗忘曲线校准为 hot≈7 天 / warm≈7–92 天 / cold≈92 天+、显著性调制衰减（relief 0.5）、日记 raw→daily→weekly→monthly 四层（monthly 永久）、`DiaryTimeline` 按 `day` 时间窗读取（实测「我昨天做了什么」0→昨日摘要）、按 kind 分层清理
   - [**工具获取与治理提案（2026-11-05）**](superpowers/plans/2026-11-05-tool-acquisition-and-governance.md)：**P0–P2 已落地、P3 部分落地**。实测工具真实可用率仅 54%（名义 294 → 严格可用约 160；MCP 候选 23 个、验证可用 0），归因为来源/目录/实例/使用四层断裂而非数量不足；已落地：全来源 `tool_id` 精确注入 + 策略唯一约束、`tool_usage_daily` 日聚合（ToolRanker 55% 权重不再是常量）、`mcp_tool` 成为 MCP 候选唯一事实源、候选可达性门禁（254→213）、治理 CRUD 审计、三层淘汰 `ToolLifecycleService`（目录 stale / 实例连续探测失败 / 使用 30 天告警·90 天下架）、`tool_source_catalog` + 官方 MCP Registry 同步（实测 99 条/2 页，只存元数据）、`capability_gap_event` 双落库、`tool_acquisition_proposal` 四档审批（A/B 自动+观察期、C 人工，**不设配额，关键词+语义防重命中即拒**）；未做：统一 admin 审批收件箱、淘汰阈值接 `global_control_config`、目录多源聚合、前端淘汰面板

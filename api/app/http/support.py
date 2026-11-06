@@ -578,6 +578,11 @@ def _admin_route_permission(method: str, path: str) -> str | None:
         if method == "DELETE":
             return "role:delete"
         return None
+    # 管理员 Agent 工作台（BFF）：入口只要求工作台只读权限；
+    # 决议动作在服务层再按待办类型校验底层权限（agent_pool:manage / app:update /
+    # tool_governance:manage / workflow:update），不在这里用单一权限放大。
+    if _admin_match(segments, ("admin", "workspace")):
+        return "admin_workspace:read"
     # 管理端 Agent 治理（设计 §4）。查询用 agent_pool:read；
     # 创建/更新/删除用 agent_pool:manage。
     # assignable-permissions 属只读查询 → read。

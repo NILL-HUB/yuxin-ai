@@ -73,7 +73,7 @@ const memoryPage = ref(1)
 const memoryPageSize = ref(10)
 const memoryClearLoading = ref(false)
 
-const goBack = () => router.push('/admin/agents')
+const goBack = () => router.push('/admin/workspace/agents')
 
 const loadAgent = async () => {
   try {

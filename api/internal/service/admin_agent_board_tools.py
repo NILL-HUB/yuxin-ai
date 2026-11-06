@@ -286,7 +286,9 @@ class BoardToolExecutor:
         service = self._schedule_task_service()
 
         if action == "list":
-            tasks, total = service.list_tasks(None, 1, 50, owner_type="admin")
+            tasks, total = service.list_tasks(
+                None, 1, 50, owner_type="admin", agent_id=principal.agent_id
+            )
             return {
                 "board": "schedule_task",
                 "action": "list",
@@ -330,7 +332,9 @@ class BoardToolExecutor:
             task_id = payload.get("task_id")
             if not task_id:
                 raise FailException("delete 需要 task_id")
-            service.delete_task(task_id, None, owner_type="admin")
+            service.delete_task(
+                task_id, None, owner_type="admin", agent_id=principal.agent_id
+            )
             return {
                 "board": "schedule_task",
                 "action": "delete",
@@ -338,6 +342,127 @@ class BoardToolExecutor:
             }
 
         raise FailException(f"schedule_task 未实现 action: {action}")
+
+    # ------------------------------------------------------------------
+    # app / workflow / audit / memory（只读巡检板块）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _uuid_or_fail(value, field: str):
+        from uuid import UUID
+
+        try:
+            return UUID(str(value))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise FailException(f"{field} 必须为合法 UUID") from exc
+
+    def _do_app(self, principal: AdminAgentPrincipal, *, action: str, payload: dict) -> dict:
+        """应用板块只读：复用 AdminAppService 的分页/详情。"""
+        from internal.service.admin_app_service import AdminAppService
+
+        service = AdminAppService()
+        if action == "list":
+            result = service.list_apps(
+                search=str(payload.get("search") or ""),
+                status=str(payload.get("status") or "all"),
+                current_page=int(payload.get("page") or 1),
+                page_size=int(payload.get("page_size") or 20),
+            )
+            return {"board": "app", "action": "list", **result}
+        if action == "get":
+            app_id = self._uuid_or_fail(payload.get("app_id"), "app_id")
+            return {
+                "board": "app",
+                "action": "get",
+                "item": service.get_app(app_id),
+            }
+        raise FailException(f"app 未实现 action: {action}")
+
+    def _do_workflow(
+        self, principal: AdminAgentPrincipal, *, action: str, payload: dict
+    ) -> dict:
+        """工作流板块只读：复用 AdminWorkflowService 的分页/详情。"""
+        from internal.service.admin_workflow_service import AdminWorkflowService
+
+        service = AdminWorkflowService()
+        if action == "list":
+            result = service.list_workflows(
+                search=str(payload.get("search") or ""),
+                status=str(payload.get("status") or "all"),
+                current_page=int(payload.get("page") or 1),
+                page_size=int(payload.get("page_size") or 20),
+            )
+            return {"board": "workflow", "action": "list", **result}
+        if action == "get":
+            workflow_id = self._uuid_or_fail(
+                payload.get("workflow_id"), "workflow_id"
+            )
+            return {
+                "board": "workflow",
+                "action": "get",
+                "item": service.get_workflow(workflow_id),
+            }
+        raise FailException(f"workflow 未实现 action: {action}")
+
+    def _do_audit(self, principal: AdminAgentPrincipal, *, action: str, payload: dict) -> dict:
+        """审计板块只读：Agent 巡检的事实来源（不提供写/删除）。"""
+        from internal.service.audit_log_service import AuditLogService
+
+        service = AuditLogService()
+        if action == "list":
+            result = service.list_audit_logs(
+                action=str(payload.get("action_filter") or ""),
+                resource_type=str(payload.get("resource_type") or ""),
+                admin_user_id=str(payload.get("admin_user_id") or ""),
+                account_id=str(payload.get("account_id") or ""),
+                start_time=payload.get("start_time"),
+                end_time=payload.get("end_time"),
+                current_page=int(payload.get("page") or 1),
+                page_size=int(payload.get("page_size") or 20),
+            )
+            return {"board": "audit", "action": "list", **result}
+        if action == "overview":
+            return {
+                "board": "audit",
+                "action": "overview",
+                **service.overview(
+                    action=str(payload.get("action_filter") or ""),
+                    resource_type=str(payload.get("resource_type") or ""),
+                    start_time=payload.get("start_time"),
+                    end_time=payload.get("end_time"),
+                ),
+            }
+        raise FailException(f"audit 未实现 action: {action}")
+
+    def _do_memory(
+        self, principal: AdminAgentPrincipal, *, action: str, payload: dict
+    ) -> dict:
+        """记忆板块只读：主体固定为「当前管理员 + 当前 Agent」，不可越权查询他人。"""
+        from internal.service.memory.admin_memory_read import AdminMemoryReadService
+
+        service = AdminMemoryReadService()
+        if action == "stats":
+            return {
+                "board": "memory",
+                "action": "stats",
+                **service.memory_stats(
+                    admin_user_id=principal.admin_user_id,
+                    agent_id=principal.agent_id,
+                ),
+            }
+        if action == "list":
+            return {
+                "board": "memory",
+                "action": "list",
+                **service.list_memories(
+                    admin_user_id=principal.admin_user_id,
+                    agent_id=principal.agent_id,
+                    page=int(payload.get("page") or 1),
+                    page_size=int(payload.get("page_size") or 20),
+                    memory_type=str(payload.get("memory_type") or "episode"),
+                ),
+            }
+        raise FailException(f"memory 未实现 action: {action}")
 
 
 def available_boards() -> tuple[str, ...]:

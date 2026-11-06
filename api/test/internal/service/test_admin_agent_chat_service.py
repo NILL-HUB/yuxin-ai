@@ -661,6 +661,10 @@ def test_build_tools_assembles_mcp_tools_with_identity_when_configured(monkeypat
                         "transport": "streamable_http",
                         "url": "https://mcp.example.com",
                         "enabled": True,
+                        # 管理端 Agent 安全闸门（2026-11-06）：MCP 必须显式声明
+                        # 「已验证 principal + 所需权限」，否则默认不装配。
+                        "admin_agent_principal_verified": True,
+                        "admin_agent_required_permission": "builtin_tool:read",
                     }
                 ]
             }
@@ -940,3 +944,44 @@ def test_system_prompt_includes_remaining_per_run_budget(monkeypatch):
     system_prompt = llm.invocations[0][0].content
     assert "4000" in system_prompt, f"剩余额度须注入提示词，实际：{system_prompt}"
     assert "下次唤醒" in system_prompt, f"须提示可安排下次唤醒，实际：{system_prompt}"
+
+
+def test_build_tools_skips_mcp_binding_without_principal_verification(monkeypatch):
+    """未声明 admin_agent_principal_verified 的全局 MCP 不得装配。
+
+    P0 安全断链：管理端 Agent 曾无条件装配全局 ASSISTANT_MCP_BINDINGS，
+    使用静态凭证绕过 granted_permissions；此测试锁定 fail-closed 行为。
+    """
+    import internal.context as ctx
+    from internal.core.tools.mcp_tools.providers.mcp_tool_factory import McpToolFactory
+
+    calls = []
+
+    def _fake_get_tools(self, mcp_bindings, mcp_tool_snapshots=None):
+        calls.append(mcp_bindings)
+        return []
+
+    monkeypatch.setattr(McpToolFactory, "get_tools", _fake_get_tools)
+    monkeypatch.setattr(
+        ctx,
+        "_app_container",
+        SimpleNamespace(
+            config={
+                "ASSISTANT_MCP_BINDINGS": [
+                    {
+                        "name": "unverified-mcp",
+                        "transport": "streamable_http",
+                        "url": "https://mcp.example.com",
+                        "enabled": True,
+                    }
+                ]
+            }
+        ),
+    )
+
+    service = AdminAgentChatService.__new__(AdminAgentChatService)
+    service.db = SimpleNamespace(session=object())
+    tools = service._build_tools(_principal())
+
+    assert calls == [], "未验证 principal 的 MCP 必须跳过装配"
+    assert all(not getattr(tool, "name", "").startswith("mcp__") for tool in tools)

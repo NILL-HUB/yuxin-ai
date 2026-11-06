@@ -236,6 +236,7 @@ UI 过滤只是体验，**不是安全边界**。三层各自独立成立：
 
 - 表 `admin_agent`（迁移 `s5f6a7b8c9d0_add_admin_agent_table`）：归属 `admin_user`（`ON DELETE CASCADE`），**不归属 `account`**；含 `granted_permissions` / `automation_policy` / `budget_config`（JSONB，均有空默认值）。
 - 路由 `/admin/agents*` 登记在 `api/app/http/support.py` 的 `_admin_route_permission`：`GET → agent_pool:read`，`POST/PATCH/PUT/DELETE → agent_pool:manage`，**未登记方法 fail closed 返回 `None`**。新路由必须登记，否则 `test_admin_rbac_guard.py::test_every_registered_admin_route_has_a_permission` 失败。
+- 工作台 BFF 路由 `/admin/workspace*` 统一登记为 `admin_workspace:read`（新增权限点，super_admin/operator/viewer 默认授予）；决议动作在 `AdminWorkspaceService.resolve` 内按待办类型再校验底层权限（`agent_pool:manage` / `app:update` / `tool_governance:manage` / `workflow:update`），避免用单一入口权限放大写能力。
 
 ### 9.7 板块工具与执行分流（P1b）
 

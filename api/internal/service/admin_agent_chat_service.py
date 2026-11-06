@@ -57,6 +57,8 @@ class AdminAgentChatService:
         admin_permissions,
         query: str,
         conversation_id=None,
+        trigger: str = "chat",
+        schedule_run_id=None,
     ) -> Generator[str, None, None]:
         """执行一轮对话，逐帧 yield SSE 字符串。
 
@@ -73,6 +75,9 @@ class AdminAgentChatService:
         # 预初始化：`except Exception` 分支要记录 agent_id，若身份解析阶段就抛错，
         # 直接引用 `principal.agent_id` 会 UnboundLocalError（历史缺陷）。
         principal: AdminAgentPrincipal | None = None
+        # 运行台账：principal/会话就绪后创建，所有退出路径都要落终态。
+        run = None
+        usage_state: dict = {"tokens": 0}
         # 工具事件在循环**进行中**逐条累加（供 assistant 落库）并即时 yield 帧，
         # 而不是等循环结束再一次性补帧——否则最长 6 轮期间客户端只见 keep-alive。
         tool_events: list[dict] = []
@@ -105,6 +110,14 @@ class AdminAgentChatService:
                 conversation_id=conversation.id,
                 role=AdminAgentMessageRole.USER.value,
                 content=text,
+            )
+            # 运行台账只做投影，失败不得中断对话。
+            run = self._start_run(
+                agent_id=principal.agent_id,
+                admin_user_id=principal.admin_user_id,
+                conversation_id=conversation.id,
+                trigger=trigger,
+                schedule_run_id=schedule_run_id,
             )
 
             agent = self._load_agent(principal.agent_id, admin_user_id)
@@ -157,7 +170,7 @@ class AdminAgentChatService:
             # 帧（"边跑边推"），最后一帧 ("answer", text) 作为最终答复。循环最长
             # 6 轮，若等循环结束再一次性补帧，客户端在此期间只见 keep-alive。
             # L1：token 累计容器按调用创建（本服务是 injector 单例，不可挂 self）
-            usage_state: dict = {"tokens": 0}
+            # 已在方法入口预初始化，供异常路径读取已消耗 token。
             # L1：把本轮累计 token 写回预算闸门——放 finally，保证工具循环因
             # 超轮次上限或未来单次预算中断（提前退出循环）时已消耗的 token
             # 仍被记账，否则成本统计会漏掉中断那一段。执行次数已在入口
@@ -191,21 +204,25 @@ class AdminAgentChatService:
                 )
         except FailException as exc:
             # 业务结论（含工具循环超轮次不收敛）：统一以 error 帧结束，不上抛
+            self._fail_run(run, exc)
             yield self._frame(AdminAgentChatEvent.ERROR, {"error": str(exc)})
             return
         except CustomException as exc:
             # NotFound/Forbidden/Validate 等同族：同样转 error 帧（HTTP 层保持
             # 200 + text/event-stream，客户端据帧内容判定失败）。
+            self._fail_run(run, exc)
             yield self._frame(AdminAgentChatEvent.ERROR, {"error": str(exc)})
             return
         except PermissionError as exc:
             # 非属主/已停用 Agent（AdminAgentService 契约）
+            self._fail_run(run, exc)
             yield self._frame(AdminAgentChatEvent.ERROR, {"error": str(exc)})
             return
         except AdminAgentBudgetExceeded as exc:
             # 预算闸门拒绝（ADMIN-P4 T2）：额度耗尽不是链路故障，原样透出
             # 闸门文案（管理员据此知道"哪个周期额度用完"），不得被兜底的
             # `except Exception` 改写成"对话失败：…"。
+            self._fail_run(run, exc)
             yield self._frame(AdminAgentChatEvent.ERROR, {"error": str(exc)})
             return
         except Exception as exc:
@@ -213,6 +230,7 @@ class AdminAgentChatService:
                 "管理端 Agent 对话失败 agent_id=%s",
                 getattr(principal, "agent_id", None),
             )
+            self._fail_run(run, exc)
             yield self._frame(AdminAgentChatEvent.ERROR, {"error": f"对话失败：{exc}"})
             return
 
@@ -221,6 +239,12 @@ class AdminAgentChatService:
             role=AdminAgentMessageRole.ASSISTANT.value,
             content=answer,
             tool_calls=[e["call"] for e in tool_events],
+        )
+        self._finish_run(
+            run,
+            status="success",
+            tokens=int(usage_state.get("tokens") or 0),
+            summary={"tools": len(tool_events), "answer_chars": len(answer)},
         )
         # 对话后写入记忆（ADMIN-P3c-2）：异步 + 吞错，不影响已产出的答复。
         try:
@@ -235,6 +259,62 @@ class AdminAgentChatService:
             logger.warning("管理端 Agent 记忆写入失败，静默降级", exc_info=True)
         yield self._frame(AdminAgentChatEvent.ANSWER, {"answer": answer})
         yield self._frame(AdminAgentChatEvent.END, {})
+
+    # ------------------------------------------------------------------
+    # 运行台账（失败不阻断对话）
+    # ------------------------------------------------------------------
+
+    def _run_service(self):
+        from internal.service.admin_agent_run_service import AdminAgentRunService
+
+        return AdminAgentRunService(db=self.db)
+
+    def _start_run(
+        self,
+        *,
+        agent_id,
+        admin_user_id,
+        conversation_id,
+        trigger: str,
+        schedule_run_id=None,
+    ):
+        try:
+            return self._run_service().start(
+                agent_id=agent_id,
+                admin_user_id=admin_user_id,
+                trigger=trigger,
+                conversation_id=conversation_id,
+                schedule_run_id=schedule_run_id,
+            )
+        except Exception:
+            logger.warning("创建管理端 Agent 运行记录失败", exc_info=True)
+            return None
+
+    def _fail_run(self, run, exc: Exception) -> None:
+        if run is None:
+            return
+        try:
+            self._run_service().finish(
+                run,
+                status="failed",
+                error_code=type(exc).__name__,
+                error_message=str(exc),
+            )
+        except Exception:
+            logger.warning("写入管理端 Agent 失败运行记录失败", exc_info=True)
+
+    def _finish_run(self, run, *, status: str, tokens: int = 0, summary=None) -> None:
+        if run is None:
+            return
+        try:
+            self._run_service().finish(
+                run,
+                status=status,
+                tokens=tokens,
+                summary=summary or {},
+            )
+        except Exception:
+            logger.warning("写入管理端 Agent 运行记录失败", exc_info=True)
 
     # ------------------------------------------------------------------
     # 工具循环
@@ -382,10 +462,21 @@ class AdminAgentChatService:
             else []
         )
         if isinstance(mcp_bindings, list) and mcp_bindings:
-            runtime_bindings = build_runtime_bindings_with_identity(
-                mcp_bindings, principal
-            )
-            tools.extend(McpToolFactory().get_tools(runtime_bindings))
+            # 管理端 Agent 的 MCP 必须显式声明权限并证明 server 会校验 principal；
+            # 否则全局静态凭证会让零授权 Agent 绕过三重权限（P0 安全断链）。
+            allowed_bindings = [
+                binding
+                for binding in mcp_bindings
+                if isinstance(binding, dict)
+                and binding.get("admin_agent_principal_verified") is True
+                and str(binding.get("admin_agent_required_permission") or "")
+                in set(principal.effective_permissions or ())
+            ]
+            if allowed_bindings:
+                runtime_bindings = build_runtime_bindings_with_identity(
+                    allowed_bindings, principal
+                )
+                tools.extend(McpToolFactory().get_tools(runtime_bindings))
         return tools
 
     def _build_draft_service(self):

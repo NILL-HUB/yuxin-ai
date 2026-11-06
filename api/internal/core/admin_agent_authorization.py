@@ -27,13 +27,15 @@ BANNED_PERMISSION_CODES = frozenset({
     "permission:read",
 })
 
-# 仅只读可下放：写操作影响真实用户，归为禁区。
-READ_ONLY_ASSIGNABLE_RESOURCES = frozenset({"user"})
+# 仅只读可下放：写操作影响真实用户/记忆，归为禁区。
+# memory: 工作台需要让 Agent 读取自身记忆做巡检，但降权/删除属写操作，
+# 只开放 memory:read，不开放 memory:manage。
+READ_ONLY_ASSIGNABLE_RESOURCES = frozenset({"user", "memory"})
 
 # 可下放白名单（显式登记制，见下方 fail-closed 说明）。
 ASSIGNABLE_RESOURCES = frozenset({
     "agent_pool", "app", "audit_log", "builtin_tool", "cost_stats", "dataset",
-    "mcp", "model_pool", "model_provider", "openapi", "orchestration_flag",
+    "mcp", "memory", "model_pool", "model_provider", "openapi", "orchestration_flag",
     "orchestration_release", "order", "payment_config", "plan", "prompt_template",
     "public_ai_feature", "recycle_bin", "redeem_code", "refund", "routing_log",
     "routing_quality", "schedule_task", "setting", "skill", "storage",

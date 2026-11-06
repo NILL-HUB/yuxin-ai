@@ -637,6 +637,9 @@ class ScheduleTaskService(BaseService):
         agent_id=None,
     ) -> None:
         task = self.get_task(task_id, account, owner_type=owner_type)
+        if owner_type == "admin" and agent_id is not None:
+            if str(task.admin_agent_id or "") != str(agent_id):
+                raise NotFoundException("定时任务不存在")
         # 进入平台回收站：快照任务 + 运行记录，物理删除原表，留存期内可在回收站恢复
         from internal.service.recycle_bin_service import RecycleBinService
 
