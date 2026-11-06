@@ -106,7 +106,7 @@ class AdminBillingCenterService:
 
     # ── 资源定价 ────────────────────────────────────────────────────────
     def pricing_resources(
-        self, *, group: str = "", search: str = "", start: str = "", end: str = ""
+        self, *, group: str = "", kind: str = "", search: str = "", start: str = "", end: str = ""
     ) -> dict:
         from internal.model.billing import BillingUsageEvent
         from internal.model.model_pool_entity import ModelPoolConfig
@@ -134,6 +134,8 @@ class AdminBillingCenterService:
         stats = {str(row.rid): row for row in stats_rows if row.rid}
 
         query = self.session.query(ModelPoolConfig)
+        if kind:
+            query = query.filter(ModelPoolConfig.model_type == kind)
         term = str(search or "").strip()
         if term:
             like = f"%{term}%"

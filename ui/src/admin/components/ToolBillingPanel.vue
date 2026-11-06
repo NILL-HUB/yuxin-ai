@@ -37,7 +37,7 @@ const createForm = ref({ provider: '', model_type: 'mcp', display_name: '', bill
 const load = async () => {
   loading.value = true
   try {
-    const result = (await listPricingResources({ group: 'api' })) as { data?: { list?: ToolResource[] } }
+    const result = (await listPricingResources({ kind: 'api_tool' })) as { data?: { list?: ToolResource[] } }
     rows.value = result.data?.list || []
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.models.messages.loadFailed')))
@@ -100,10 +100,10 @@ onMounted(load)
 <template>
   <div>
     <div class="mb-3 flex items-center justify-between gap-3">
-      <p class="text-xs text-gray-500">{{ t('admin.models.pricing.toolHint') }}</p>
+      <p class="text-xs text-gray-500">{{ t('admin.toolsAdmin.apiBillingHint') }}</p>
       <div class="flex gap-2">
         <a-button size="small" @click="load">{{ t('admin.models.pricing.refresh') }}</a-button>
-        <a-button size="small" type="primary" @click="createVisible = true">{{ t('admin.models.pricing.create') }}</a-button>
+
       </div>
     </div>
     <a-spin :loading="loading" class="block">
@@ -161,21 +161,5 @@ onMounted(load)
       </a-form>
     </a-modal>
 
-    <a-modal v-model:visible="createVisible" :title="t('admin.models.pricing.createTitle')" :ok-loading="saving" :mask-closable="false" @ok="submitCreate">
-      <a-form :model="createForm" layout="vertical">
-        <a-form-item :label="t('admin.models.pricing.resourceKey')"><a-input v-model="createForm.provider" :placeholder="t('admin.models.pricing.resourceKeyHint')" /></a-form-item>
-        <a-form-item :label="t('admin.models.modelType')">
-          <a-select v-model="createForm.model_type">
-            <a-option value="mcp">MCP</a-option>
-            <a-option value="cli">CLI</a-option>
-            <a-option value="skill">Skill</a-option>
-            <a-option value="builtin">内置工具</a-option>
-          </a-select>
-        </a-form-item>
-        <a-form-item :label="t('admin.models.pricing.displayName')"><a-input v-model="createForm.display_name" /></a-form-item>
-        <a-form-item :label="t('admin.models.pricing.price')"><a-input v-model="createForm.price_per_call" /></a-form-item>
-        <a-form-item :label="t('admin.models.pricing.cost')"><a-input v-model="createForm.cost_per_call" /></a-form-item>
-      </a-form>
-    </a-modal>
   </div>
 </template>

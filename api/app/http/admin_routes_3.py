@@ -559,6 +559,7 @@ def register_routes(quart_app):
         result = await a._to_thread(
             a._get_service(AdminBillingCenterService).pricing_resources,
             group=(request.args.get("group") or "").strip(),
+            kind=(request.args.get("kind") or "").strip(),
             search=(request.args.get("search") or "").strip(),
             start=(request.args.get("start") or "").strip(),
             end=(request.args.get("end") or "").strip(),

@@ -4,7 +4,8 @@ export default  {
       tabApi: 'API Tools',
       tabBuiltin: 'Built-in Tools',
       tabCredentials: 'Credentials',
-      tabBilling: 'Tool billing',
+      tabBilling: 'API tool billing',
+      apiBillingHint: 'API tool billing only. Credentials are under Credentials → API tool credentials.',
       credentialHint:
         'Configure third-party keys for built-in tools (e.g. search). Stored values are encrypted and shown masked; clearing a field and saving removes that key. Runtime precedence: configured here > environment variable.',
       credentialLoadFailed: 'Failed to load credential config',
