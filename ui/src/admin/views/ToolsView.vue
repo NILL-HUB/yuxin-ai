@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import ApiToolCredentialPanel from '@/admin/components/ApiToolCredentialPanel.vue'
+import ToolBillingPanel from '@/admin/components/ToolBillingPanel.vue'
 import { Message, type FileItem, type ValidatedError, Form } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { apiPrefix } from '@/shared/config'
