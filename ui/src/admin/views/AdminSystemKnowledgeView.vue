@@ -5,6 +5,9 @@ import { useI18n } from 'vue-i18n'
 import { del } from '@/shared/utils/request'
 import type { BaseResponse } from '@/shared/models/base'
 import CardGridSkeleton from '@/admin/components/skeletons/CardGridSkeleton.vue'
+import AdminStorageSectionCard from '@/admin/components/AdminStorageSectionCard.vue'
+import { getStorageUsageSummary } from '@/admin/services/admin-storage'
+import type { AdminStorageUsageSummary } from '@/admin/models/admin-storage'
 import ResourceCardDescription from '@/shared/components/ResourceCardDescription.vue'
 import RecycleBinDeleteModal from '@/admin/components/RecycleBinDeleteModal.vue'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -62,6 +65,9 @@ const loading = ref(false)
 const submitting = ref(false)
 // 服务端分页：records 仅保存当前页数据
 const records = ref<SystemKnowledgeRecord[]>([])
+const storageUsage = ref<AdminStorageUsageSummary | null>(null)
+const storageUsageLoading = ref(false)
+const storageUsageFailed = ref(false)
 const searchWord = ref('')
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -791,8 +797,22 @@ watch(activeTab, (tab) => {
   }
 })
 
+const loadStorageUsage = async () => {
+  storageUsageLoading.value = true
+  storageUsageFailed.value = false
+  try {
+    const resp = await getStorageUsageSummary()
+    storageUsage.value = resp.data
+  } catch {
+    storageUsageFailed.value = true
+  } finally {
+    storageUsageLoading.value = false
+  }
+}
+
 onMounted(() => {
   void loadList()
+  void loadStorageUsage()
 })
 
 onBeforeUnmount(() => {
@@ -813,6 +833,15 @@ onBeforeUnmount(() => {
       <!-- ==================== 知识库页签 ==================== -->
       <a-tab-pane key="knowledge" :title="t('admin.systemKnowledge.title')">
         <section class="space-y-5 pt-4">
+          <AdminStorageSectionCard
+            section="knowledge"
+            :bytes="storageUsage?.cloud?.knowledge_bytes || 0"
+            :count="storageUsage?.cloud?.knowledge_count || 0"
+            :platform-bytes="storageUsage?.total_bytes || 0"
+            :loading="storageUsageLoading"
+            :failed="storageUsageFailed"
+            @refresh="loadStorageUsage"
+          />
           <section class="flex flex-wrap items-center justify-between gap-3">
             <a-button v-if="canWrite" type="primary" @click="openCreateModal">
               {{ t('admin.systemKnowledge.createBtn') }}

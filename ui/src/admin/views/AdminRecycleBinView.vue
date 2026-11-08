@@ -10,6 +10,9 @@ import {
   restoreRecycleBinItem,
   type RecycleBinOverviewData,
 } from '@/admin/services/admin-recycle-bin'
+import { getStorageUsageSummary } from '@/admin/services/admin-storage'
+import type { AdminStorageUsageSummary } from '@/admin/models/admin-storage'
+import AdminStorageSectionCard from '@/admin/components/AdminStorageSectionCard.vue'
 import type { RecycleBinItem } from '@/shared/models/recycle-bin'
 import { getErrorMessage } from '@/shared/utils/error'
 import { useAdminStore } from '@/shared/stores/admin'
@@ -32,6 +35,9 @@ const overview = ref<RecycleBinOverviewData>({
   by_resource_type: [],
   by_deleted_by_type: [],
 })
+const storageUsage = ref<AdminStorageUsageSummary | null>(null)
+const storageUsageLoading = ref(false)
+const storageUsageFailed = ref(false)
 const searchWord = ref('')
 const resourceTypeFilter = ref('')
 const deletedByTypeFilter = ref('admin')
@@ -375,8 +381,22 @@ const handleCleanExpired = async () => {
   }
 }
 
+const loadStorageUsage = async () => {
+  storageUsageLoading.value = true
+  storageUsageFailed.value = false
+  try {
+    const resp = await getStorageUsageSummary()
+    storageUsage.value = resp.data
+  } catch {
+    storageUsageFailed.value = true
+  } finally {
+    storageUsageLoading.value = false
+  }
+}
+
 onMounted(() => {
   void reloadAll()
+  void loadStorageUsage()
 })
 </script>
 
@@ -389,6 +409,16 @@ onMounted(() => {
       </div>
       <a-alert type="info" :title="t('admin.recycleBin.cannotEmpty')" class="max-w-md" />
     </header>
+
+    <AdminStorageSectionCard
+      section="recycle"
+      :bytes="storageUsage?.recycle?.bytes || 0"
+      :count="storageUsage?.recycle?.count || 0"
+      :platform-bytes="storageUsage?.total_bytes || 0"
+      :loading="storageUsageLoading"
+      :failed="storageUsageFailed"
+      @refresh="loadStorageUsage"
+    />
 
     <section class="space-y-4">
       <div class="flex items-end justify-between gap-4">

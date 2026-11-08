@@ -23,6 +23,8 @@ import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 import { Message } from '@arco-design/web-vue'
 import { getUserAvatarUrl } from '@/shared/utils/helper'
 import { getErrorMessage } from '@/shared/utils/error'
+import StorageUsageCard from '@/user/components/StorageUsageCard.vue'
+import { useStorageUsage } from '@/user/hooks/use-storage-usage'
 import {
   notifyRecycleDeleteReceipt,
   type RecycleDeleteReceipt,
@@ -42,6 +44,12 @@ type DatasetListItem = GetKnowledgeBasesWithPageResponse['data']['list'][number]
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+const {
+  usage: storageUsage,
+  loading: storageUsageLoading,
+  failed: storageUsageFailed,
+  refresh: refreshStorageUsage,
+} = useStorageUsage()
 const accountStore = useAccountStore()
 const updateDatasetID = ref('')
 const { knowledgeBase: dataset, loadKnowledgeBase: loadDataset } = useGetKnowledgeBase()
@@ -298,6 +306,7 @@ watch(
 // 9.页面DOM加载后加载数据
 onMounted(() => {
   loadDatasets(true, search_word.value)
+  void refreshStorageUsage()
 })
 
 // 10.定义卡片点击处理器
@@ -370,6 +379,18 @@ const handleCardClick = (datasetId: string) => {
       >
         <!-- 内容列 -->
         <div class="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:px-8">
+          <!-- 容量占用（当前账号，含配额上限与扩容入口） -->
+          <StorageUsageCard
+            variant="panel"
+            class="mb-4"
+            :usage="storageUsage"
+            :loading="storageUsageLoading"
+            :failed="storageUsageFailed"
+            show-upgrade
+            @refresh="refreshStorageUsage"
+            @upgrade="router.push({ name: 'membership-index' })"
+          />
+
           <!-- ① 统计卡：真实聚合 -->
           <section aria-label="统计概览" class="kb-stats-grid">
             <article class="stat-card">

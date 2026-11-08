@@ -191,6 +191,19 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
 > 每小时维护任务（`enforce_account_caps`，每账号单轮 20 条、单轮最多 50 个账号）继续收敛；
 > 账号总配额仍是最终硬约束。
 
+### 容量卡片与板块统计（2026-11-08）
+
+- **管理端**：`GET /admin/storage/usage` 新增 `recycle: { bytes, count }`（全部 `status='pending'` 回收站条目；
+  对象已移出 `upload_file`，不计入 `total_bytes`，用于展示「彻底删除后可释放」的占用）。
+  `AdminStorageUsageCard` 的空间构成加入「回收站留存」分项，构成条分母 = 对象总量 + 回收站；
+  `AdminStorageSectionCard` 放在「回收站」「知识库」板块页顶部，展示当前板块占用与占平台比例——
+  管理端不做容量上限/计费。
+- **用户端**：`StorageUsageCard` 的 `variant="panel"` 是完整容量卡（已用/配额进度、云端四分类含回收站、
+  本机统计、升级入口）；文件中心、回收站、知识库三个板块页顶部统一使用，`show-upgrade` 跳转
+  `membership-index`（存储扩展包在会员页购买）。`variant="inline"` 仅保留给需要单行摘要的既有位置。
+- **口径差异**：用户端回收站只统计 `deleted_by_type` 为 `user` / `agent` 的条目（账号自身可见，admin 回收站
+  与账号删除不计入）；管理端统计全部 `pending` 条目。
+
 ### 17.5 后端实现
 
 #### 17.5.1 LocalStorageService（本地文件存储）

@@ -18,6 +18,10 @@ const summary: AdminStorageUsageSummary = {
     total_bytes: 1792,
     total_files: 3,
   },
+  recycle: {
+    bytes: 512,
+    count: 2,
+  },
   local: {
     desktop_bytes: 256,
     desktop_count: 1,
@@ -47,6 +51,8 @@ describe('AdminStorageUsageCard', () => {
     expect(text).toContain('用户本机文件')
     expect(text).toContain('腾讯云 COS')
     expect(text).toContain('用户设备本机')
+    expect(text).toContain('回收站留存')
+    expect(text).toContain('彻底删除可释放')
     expect(text).toContain('NILL')
     expect(text).toContain('未知账号')
     expect(text).toContain('2.0 KB')

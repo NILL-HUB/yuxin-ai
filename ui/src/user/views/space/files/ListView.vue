@@ -9,6 +9,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppConfirmModal from '@/shared/components/AppConfirmModal.vue'
 import AppEmpty from '@/shared/components/AppEmpty.vue'
@@ -36,6 +37,7 @@ import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
 const { t } = useI18n()
+const router = useRouter()
 
 type ViewKey = 'browse' | 'all' | 'local'
 const activeView = ref<ViewKey>('browse')
@@ -487,14 +489,16 @@ onMounted(() => {
 <template>
   <AppPageScroll class="file-center-page" padding="none">
     <StorageUsageCard
-      variant="inline"
-      class="mb-2"
+      variant="panel"
+      class="mb-4"
       :usage="storageUsage"
       :local-file-center="isDesktopEnv ? localFileCenter : null"
       :loading="storageUsageLoading"
       :failed="storageUsageFailed"
+      show-upgrade
       data-test="file-usage"
       @refresh="refreshStorageUsage"
+      @upgrade="router.push({ name: 'membership-index' })"
     />
     <a-tabs v-model:active-key="activeView" class="file-center-tabs">
       <!-- 我的文件：目录浏览 -->

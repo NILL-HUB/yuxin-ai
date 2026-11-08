@@ -118,6 +118,11 @@ export type AdminStorageUsageSummary = {
     total_bytes: number
     total_files: number
   }
+  /** 回收站留存占用（对象已移出 upload_file，仍占存储；彻底删除后释放） */
+  recycle: {
+    bytes: number
+    count: number
+  }
   local: {
     desktop_bytes: number
     desktop_count: number

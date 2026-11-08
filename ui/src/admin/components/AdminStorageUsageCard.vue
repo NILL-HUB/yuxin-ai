@@ -47,6 +47,10 @@ const localTotalFiles = computed(
     Number(local.value?.desktop_count || 0) +
     Number(local.value?.server_local_count || 0),
 )
+const recycleBytes = computed(() => Number(props.summary?.recycle?.bytes || 0))
+const recycleCount = computed(() => Number(props.summary?.recycle?.count || 0))
+/** 构成条分母含回收站留存：这部分对象不在 total_bytes 里，但仍占存储。 */
+const compositionTotalBytes = computed(() => totalBytes.value + recycleBytes.value)
 
 /** 占比统一按 0-100 计算；total 为 0 时返回 0，避免 NaN。 */
 const percent = (part: number, total: number) =>
@@ -84,6 +88,12 @@ const compositionRows = computed(() => {
       label: t('admin.storage.usage.localTitle'),
       bytes: localTotalBytes.value,
       count: localTotalFiles.value,
+    },
+    {
+      key: 'recycle',
+      label: t('admin.storage.usage.recycle'),
+      bytes: recycleBytes.value,
+      count: recycleCount.value,
     },
   ]
   return rows.filter((row) => row.bytes > 0 || row.count > 0)
@@ -208,6 +218,12 @@ const topAccountShare = computed(() => {
                 local: formatBytes(localTotalBytes),
               }) }}
             </span>
+            <span v-if="recycleBytes > 0" class="metric-sub">
+              {{ t('admin.storage.usage.recycleHint', {
+                size: formatBytes(recycleBytes),
+                count: recycleCount,
+              }) }}
+            </span>
           </div>
           <div class="metric">
             <span class="metric-label">{{ t('admin.storage.usage.objects') }}</span>
@@ -231,7 +247,12 @@ const topAccountShare = computed(() => {
         <section class="usage-block">
           <div class="block-head">
             <h4>{{ t('admin.storage.usage.composition') }}</h4>
-            <span class="block-meta">{{ formatBytes(totalBytes) }}</span>
+            <span class="block-meta">
+              {{ formatBytes(totalBytes) }}
+              <template v-if="recycleBytes > 0">
+                + {{ t('admin.storage.usage.recycle') }} {{ formatBytes(recycleBytes) }}
+              </template>
+            </span>
           </div>
           <div class="stack-bar" role="img" :aria-label="t('admin.storage.usage.composition')">
             <span
@@ -239,8 +260,8 @@ const topAccountShare = computed(() => {
               :key="row.key"
               class="stack-seg"
               :class="`stack-seg--${index % 4}`"
-              :style="{ width: `${percent(row.bytes, totalBytes)}%` }"
-              :title="`${row.label} ${formatBytes(row.bytes)} ${percentText(row.bytes, totalBytes)}`"
+              :style="{ width: `${percent(row.bytes, compositionTotalBytes)}%` }"
+              :title="`${row.label} ${formatBytes(row.bytes)} ${percentText(row.bytes, compositionTotalBytes)}`"
             />
           </div>
           <div class="legend">
@@ -248,7 +269,7 @@ const topAccountShare = computed(() => {
               <span class="legend-dot" :class="`stack-seg--${index % 4}`" />
               <span class="legend-label">{{ row.label }}</span>
               <span class="legend-value">{{ formatBytes(row.bytes) }}</span>
-              <span class="legend-percent">{{ percentText(row.bytes, totalBytes) }}</span>
+              <span class="legend-percent">{{ percentText(row.bytes, compositionTotalBytes) }}</span>
             </div>
           </div>
         </section>

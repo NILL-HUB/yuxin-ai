@@ -18,6 +18,7 @@ from sqlalchemy import func, text, true
 
 from internal.exception import ValidateErrorException
 from internal.model import Account, StorageConfig, UploadFile
+from internal.model.recycle_bin import RecycleBin
 from pkg.sqlalchemy import SQLAlchemy
 
 logger = logging.getLogger(__name__)
@@ -164,7 +165,8 @@ class StorageConfigService:
         """平台级存储占用概览（管理端，不做容量计费）。
 
         对象统计口径与用户端分类一致：文件中心优先于知识库，upload_file.id 去重；
-        不包含回收站留存期间的对象（upload_file 行在删除时已物理移除）。
+        回收站留存期间的对象（upload_file 行已物理移除）单独统计为 ``recycle``，
+        由管理端展示「彻底删除后可释放」的占用，不并入 ``total_bytes`` 口径。
         """
         by_backend = self.get_storage_stats()
         buckets: dict[str, dict[str, int]] = {}
@@ -219,6 +221,24 @@ class StorageConfigService:
         except Exception:
             logger.warning("平台存储账号统计失败（降级为空）", exc_info=True)
 
+        # 回收站留存占用：对象已从 upload_file 移除（不计入 total_bytes），
+        # 但仍占存储，管理端需要看到这部分可释放空间。
+        recycle_bytes = 0
+        recycle_count = 0
+        try:
+            recycle_total, recycle_rows = (
+                self.db.session.query(
+                    func.coalesce(func.sum(RecycleBin.size_bytes), 0),
+                    func.count(RecycleBin.id),
+                )
+                .filter(RecycleBin.status == "pending")
+                .one()
+            )
+            recycle_bytes = int(recycle_total or 0)
+            recycle_count = int(recycle_rows or 0)
+        except Exception:
+            logger.warning("平台回收站占用统计失败（降级为 0）", exc_info=True)
+
         desktop = by_backend.get("desktop_local", {})
         server_local = by_backend.get("local", {})
         return {
@@ -234,6 +254,10 @@ class StorageConfigService:
                 "other_count": int(buckets.get("cloud_other", {}).get("count", 0)),
                 "total_bytes": cloud_total_bytes,
                 "total_files": cloud_total_files,
+            },
+            "recycle": {
+                "bytes": recycle_bytes,
+                "count": recycle_count,
             },
             "local": {
                 "desktop_bytes": int(desktop.get("size") or 0),

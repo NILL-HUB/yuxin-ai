@@ -8,6 +8,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import {
   cleanupExpiredUserRecycleBin,
   getUserRecycleBinOverview,
@@ -23,8 +24,11 @@ import AppButton from '@/shared/components/AppButton.vue'
 import { formatBytes } from '@/shared/utils/format-bytes'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import StorageUsageCard from '@/user/components/StorageUsageCard.vue'
+import { useStorageUsage } from '@/user/hooks/use-storage-usage'
 
 const { t } = useI18n()
+const router = useRouter()
 
 const loading = ref(false)
 const overviewLoading = ref(false)
@@ -32,6 +36,12 @@ const restoringId = ref<number | null>(null)
 const cleaning = ref(false)
 const items = ref<RecycleBinItem[]>([])
 const totalRecord = ref(0)
+const {
+  usage: storageUsage,
+  loading: storageUsageLoading,
+  failed: storageUsageFailed,
+  refresh: refreshStorageUsage,
+} = useStorageUsage()
 const overview = ref<UserRecycleBinOverviewData>({
   total: 0,
   pending_total: 0,
@@ -374,6 +384,7 @@ const handleCleanExpired = async () => {
 
 onMounted(() => {
   void reloadAll()
+  void refreshStorageUsage()
 })
 </script>
 
@@ -401,6 +412,18 @@ onMounted(() => {
           {{ t('userRecycleBin.description') }}
         </p>
       </header>
+
+      <!-- 容量占用（当前账号，含配额上限与扩容入口） -->
+      <StorageUsageCard
+        variant="panel"
+        class="mt-6"
+        :usage="storageUsage"
+        :loading="storageUsageLoading"
+        :failed="storageUsageFailed"
+        show-upgrade
+        @refresh="refreshStorageUsage"
+        @upgrade="router.push({ name: 'membership-index' })"
+      />
 
       <!-- 提示条 -->
       <div role="status" class="mt-6 flex items-start gap-3 rounded-[var(--aicss-radius)] bg-surface-2 px-4 py-3.5 text-sm text-text-2">
