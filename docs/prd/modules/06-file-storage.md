@@ -203,11 +203,13 @@ used_bytes  = account_storage_usage.used_bytes   （上传 add_usage / 物理销
   `membership-index`（存储扩展包在会员页购买）。`variant="inline"` 仅保留给需要单行摘要的既有位置。
 - **口径差异**：用户端回收站只统计 `deleted_by_type` 为 `user` / `agent` 的条目（账号自身可见，admin 回收站
   与账号删除不计入）；管理端统计全部 `pending` 条目。
-- **环境 gate（2026-11-08）**：本机磁盘相关内容**只在桌面客户端渲染**——容量卡的本机区块（`showLocal`）、
-  文件中心「本机文件」页签、知识库「本机存储」选项与本机目录、文档「导入本机文件」按钮。
+- **环境 gate（2026-11-08）**：**用户端**本机磁盘相关内容**只在桌面客户端渲染**——容量卡的本机区块
+  （`showLocal`）、文件中心「本机文件」页签、知识库「本机存储」选项与本机目录、文档「导入本机文件」按钮。
   统一判断入口 `isDesktopClient()`（`ui/src/shared/config`，探测 Electron 注入的 `__DESKTOP_CONFIG__`），
-  `App.vue` / `router` 的桌面判断也收敛到该函数，禁止页面各自探测 window/bridge；Web 端不展示任何
-  本机磁盘统计或入口。管理端卡片同样去掉「本机 / 服务器本地」分项（admin 恒为 Web）。
+  `App.vue` / `router` 的桌面判断也收敛到该函数，禁止页面各自探测 window/bridge；用户端 Web 不展示任何
+  本机磁盘统计或入口。
+  **管理端例外**：admin 只有 Web 入口，定位是查看与管理，因此 `AdminStorageUsageCard` 保留
+  「本机 / 服务器本地」分项（用户本机文件、服务器本地存储）用于掌握各端占用；管理端不做容量上限/计费。
 
 ### 17.5 后端实现
 

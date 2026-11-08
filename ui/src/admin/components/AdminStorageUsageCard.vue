@@ -36,6 +36,17 @@ const totalFiles = computed(() => Number(props.summary?.total_files || 0))
 const accountCount = computed(() => Number(props.summary?.account_count || 0))
 
 const cloud = computed(() => props.summary?.cloud)
+const local = computed(() => props.summary?.local)
+const localTotalBytes = computed(
+  () =>
+    Number(local.value?.desktop_bytes || 0) +
+    Number(local.value?.server_local_bytes || 0),
+)
+const localTotalFiles = computed(
+  () =>
+    Number(local.value?.desktop_count || 0) +
+    Number(local.value?.server_local_count || 0),
+)
 const recycleBytes = computed(() => Number(props.summary?.recycle?.bytes || 0))
 const recycleCount = computed(() => Number(props.summary?.recycle?.count || 0))
 /** 构成条分母含回收站留存：这部分对象不在 total_bytes 里，但仍占存储。 */
@@ -73,6 +84,12 @@ const compositionRows = computed(() => {
       count: Number(cloudData?.other_count || 0),
     },
     {
+      key: 'local',
+      label: t('admin.storage.usage.localTitle'),
+      bytes: localTotalBytes.value,
+      count: localTotalFiles.value,
+    },
+    {
       key: 'recycle',
       label: t('admin.storage.usage.recycle'),
       bytes: recycleBytes.value,
@@ -103,6 +120,25 @@ const cloudRows = computed(() => {
       label: t('admin.storage.usage.cloudOther'),
       bytes: Number(cloudData.other_bytes || 0),
       count: Number(cloudData.other_count || 0),
+    },
+  ]
+})
+
+const localRows = computed(() => {
+  const localData = local.value
+  if (!localData) return []
+  return [
+    {
+      key: 'desktop',
+      label: t('admin.storage.usage.desktopFiles'),
+      bytes: Number(localData.desktop_bytes || 0),
+      count: Number(localData.desktop_count || 0),
+    },
+    {
+      key: 'serverLocal',
+      label: t('admin.storage.usage.serverLocal'),
+      bytes: Number(localData.server_local_bytes || 0),
+      count: Number(localData.server_local_count || 0),
     },
   ]
 })
@@ -177,7 +213,10 @@ const topAccountShare = computed(() => {
             <span class="metric-label">{{ t('admin.storage.usage.usedSpace') }}</span>
             <strong class="metric-value">{{ formatBytes(totalBytes) }}</strong>
             <span class="metric-sub">
-              {{ t('admin.storage.usage.cloudOnly', { cloud: formatBytes(cloudTotalBytes) }) }}
+              {{ t('admin.storage.usage.cloudLocalSplit', {
+                cloud: formatBytes(cloudTotalBytes),
+                local: formatBytes(localTotalBytes),
+              }) }}
             </span>
             <span v-if="recycleBytes > 0" class="metric-sub">
               {{ t('admin.storage.usage.recycleHint', {
@@ -235,7 +274,7 @@ const topAccountShare = computed(() => {
           </div>
         </section>
 
-        <div class="detail-grid detail-grid--single">
+        <div class="detail-grid">
           <section class="detail-card">
             <div class="block-head">
               <h4>{{ t('admin.storage.usage.cloudTitle') }}</h4>
@@ -261,6 +300,30 @@ const topAccountShare = computed(() => {
             </div>
           </section>
 
+          <section class="detail-card">
+            <div class="block-head">
+              <h4>{{ t('admin.storage.usage.localTitle') }}</h4>
+              <span class="block-meta">
+                {{ formatBytes(localTotalBytes) }} · {{ t('admin.storage.usage.filesShort', { count: localTotalFiles }) }}
+              </span>
+            </div>
+            <div v-for="row in localRows" :key="row.key" class="detail-row">
+              <div class="detail-row-head">
+                <span class="detail-label">{{ row.label }}</span>
+                <span class="detail-value">{{ formatBytes(row.bytes) }}</span>
+              </div>
+              <div class="track">
+                <span
+                  class="track-fill track-fill--local"
+                  :style="{ width: `${percent(row.bytes, localTotalBytes)}%` }"
+                />
+              </div>
+              <div class="detail-row-foot">
+                <span>{{ t('admin.storage.usage.filesShort', { count: row.count }) }}</span>
+                <span>{{ percentText(row.bytes, localTotalBytes) }}</span>
+              </div>
+            </div>
+          </section>
         </div>
 
         <section class="usage-block">
@@ -460,9 +523,6 @@ const topAccountShare = computed(() => {
   gap: 16px;
   margin-top: 20px;
 }
-.detail-grid--single {
-  grid-template-columns: minmax(0, 1fr);
-}
 .detail-card {
   padding: 14px 16px;
   border: 1px solid var(--aicss-border);
@@ -508,6 +568,9 @@ const topAccountShare = computed(() => {
 }
 .track-fill--cloud {
   opacity: 0.9;
+}
+.track-fill--local {
+  opacity: 0.55;
 }
 .track-fill--account {
   opacity: 0.8;
