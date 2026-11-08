@@ -7,12 +7,11 @@ import { restoreCredentialFromDesktop } from '@/shared/utils/desktop-credential-
 import DefaultLayout from '@/user/layouts/DefaultLayout.vue'
 import BlankLayout from '@/user/layouts/BlankLayout.vue'
 import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
+import { isDesktopClient } from '@/shared/config'
 
 // 桌面端（Electron 内嵌，经 window.__DESKTOP_CONFIG__ 标记）以自定义协议/hash 加载，
 // history 路由在 file:// 或自定义协议下无法依赖服务器 rewrite，改用 hash history。
-const isDesktop =
-  typeof window !== 'undefined' &&
-  Boolean((window as unknown as { __DESKTOP_CONFIG__?: unknown }).__DESKTOP_CONFIG__)
+const isDesktop = isDesktopClient()
 
 // 桌面安装包不携带管理端代码（vite.config.ts 的 desktop-exclude-admin 会把 @/admin/**
 // 解析为空模块）。此时 /admin 路由指向空组件，必须直接拦掉——管理后台走浏览器 Web 入口。

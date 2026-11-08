@@ -86,6 +86,18 @@ type DesktopRuntimeConfig = {
 **单一权威**：请求头 X-Device-Id（本地知识库=设备私有可见性）、创建本机库、
 对话默认绑定本机设备三处都从这里取值——散落读取会让“桌面环境判定”漂移。
 */
+/** 是否运行在桌面客户端（Electron 注入 `__DESKTOP_CONFIG__`）。
+ *
+ * 所有「仅桌面端可见」的本地能力（本机磁盘、本机目录、设备侧导入）统一用
+ * 这一个判断，禁止在页面里各自探测 window/bridge，避免 Web 端漏 gate。
+ */
+export const isDesktopClient = (): boolean => {
+  if (typeof window === 'undefined') return false
+  return Boolean(
+    (window as unknown as { __DESKTOP_CONFIG__?: unknown }).__DESKTOP_CONFIG__,
+  )
+}
+
 export const getDesktopDeviceId = (): string => {
   if (typeof window === 'undefined') return ''
   const cfg = (window as unknown as { __DESKTOP_CONFIG__?: DesktopRuntimeConfig })

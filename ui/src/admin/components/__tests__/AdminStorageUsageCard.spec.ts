@@ -48,7 +48,9 @@ describe('AdminStorageUsageCard', () => {
     expect(text).toContain('平台存储占用')
     expect(text).toContain('云端文件中心')
     expect(text).toContain('云端知识库')
-    expect(text).toContain('用户本机文件')
+    // 管理端是 Web：不展示本机磁盘相关分项
+    expect(text).not.toContain('用户本机')
+    expect(text).not.toContain('服务器本地')
     expect(text).toContain('腾讯云 COS')
     expect(text).toContain('用户设备本机')
     expect(text).toContain('回收站留存')

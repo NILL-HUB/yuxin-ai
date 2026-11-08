@@ -20,13 +20,12 @@ import arcoEnUS from '@arco-design/web-vue/es/locale/lang/en-us'
 import arcoZhCN from '@arco-design/web-vue/es/locale/lang/zh-cn'
 import { useActiveTheme } from '@/shared/theme'
 import { useRealm } from '@/shared/hooks/use-realm'
+import { isDesktopClient } from '@/shared/config'
 
 
 // 桌面环境（Electron）：窗口采用 titleBarStyle:hidden，自绘标题栏占 44px。
 // Web 部署无标题栏，CSS 变量归零，布局不受影响。
-const isDesktop =
-  typeof window !== 'undefined' &&
-  Boolean((window as unknown as { __DESKTOP_CONFIG__?: unknown }).__DESKTOP_CONFIG__)
+const isDesktop = isDesktopClient()
 const titlebarHeight = computed(() => (isDesktop ? '44px' : '0px'))
 
 // 获取通知组件的引用

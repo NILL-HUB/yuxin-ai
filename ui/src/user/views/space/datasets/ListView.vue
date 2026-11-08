@@ -13,7 +13,7 @@ import {
 } from '@/user/hooks/use-knowledge-base'
 import { deleteKnowledgeBase } from '@/shared/services/knowledge-base'
 import AppTag from '@/shared/components/AppTag.vue'
-import { getDesktopDeviceId } from '@/shared/config'
+import { isDesktopClient } from '@/shared/config'
 import RecycleBinDeleteModal from '@/user/components/recycle-bin/UserRecycleBinDeleteModal.vue'
 import ExternalDataSourceModal from './components/ExternalDataSourceModal.vue'
 import { useUploadImage } from '@/shared/hooks/use-upload-file'
@@ -225,7 +225,7 @@ const handleUpdate = (dataset_id: string) => {
 }
 
 // 「本机」知识库仅桌面端可建（内容存在本机；web/手机无本机身份，后端也会拒绝）
-const isDesktopEnv = computed(() => getDesktopDeviceId() !== '')
+const isDesktopEnv = computed(() => isDesktopClient())
 
 // 选择本机库的自定义存储目录（桌面端目录对话框；取消则保持原值）
 const pickStorageDir = async () => {
@@ -381,11 +381,11 @@ const handleCardClick = (datasetId: string) => {
         <div class="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:px-8">
           <!-- 容量占用（当前账号，含配额上限与扩容入口） -->
           <StorageUsageCard
-            variant="panel"
             class="mb-4"
             :usage="storageUsage"
             :loading="storageUsageLoading"
             :failed="storageUsageFailed"
+            :show-local="isDesktopEnv"
             show-upgrade
             @refresh="refreshStorageUsage"
             @upgrade="router.push({ name: 'membership-index' })"
@@ -631,13 +631,14 @@ const handleCardClick = (datasetId: string) => {
           <a-form-item field="storage_location" :label="t('space.datasets.storage.label')">
             <a-radio-group v-model="form.storage_location" data-testid="kb-storage-location">
               <a-radio value="cloud">{{ t('space.datasets.storage.cloud') }}</a-radio>
-              <a-radio value="local" :disabled="!isDesktopEnv">
+              <!-- 本机存储只在桌面客户端出现：Web 端没有本机磁盘，不展示该选项 -->
+              <a-radio v-if="isDesktopEnv" value="local">
                 {{ t('space.datasets.storage.local') }}
               </a-radio>
             </a-radio-group>
-            <template #extra>
+            <template v-if="isDesktopEnv" #extra>
               <span class="dataset-storage-hint">
-                {{ isDesktopEnv ? t('space.datasets.storage.hint') : t('space.datasets.storage.desktopOnly') }}
+                {{ t('space.datasets.storage.hint') }}
               </span>
             </template>
           </a-form-item>

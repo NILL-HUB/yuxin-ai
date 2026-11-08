@@ -22,6 +22,7 @@ import { getErrorCode, getErrorMessage, getErrorResponseData } from '@/shared/ut
 import AppPagination from '@/shared/components/AppPagination.vue'
 import AppButton from '@/shared/components/AppButton.vue'
 import { formatBytes } from '@/shared/utils/format-bytes'
+import { isDesktopClient } from '@/shared/config'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import StorageUsageCard from '@/user/components/StorageUsageCard.vue'
@@ -29,6 +30,7 @@ import { useStorageUsage } from '@/user/hooks/use-storage-usage'
 
 const { t } = useI18n()
 const router = useRouter()
+const isDesktopEnv = computed(() => isDesktopClient())
 
 const loading = ref(false)
 const overviewLoading = ref(false)
@@ -415,11 +417,11 @@ onMounted(() => {
 
       <!-- 容量占用（当前账号，含配额上限与扩容入口） -->
       <StorageUsageCard
-        variant="panel"
         class="mt-6"
         :usage="storageUsage"
         :loading="storageUsageLoading"
         :failed="storageUsageFailed"
+        :show-local="isDesktopEnv"
         show-upgrade
         @refresh="refreshStorageUsage"
         @upgrade="router.push({ name: 'membership-index' })"

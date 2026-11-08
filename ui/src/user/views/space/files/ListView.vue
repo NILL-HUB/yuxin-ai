@@ -28,7 +28,7 @@ import type { FileCenterAllFile, FileCenterEntry } from '@/shared/models/file-ce
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatBytes } from '@/shared/utils/format-bytes'
 import { notifyRecycleDeleteReceipt } from '@/shared/utils/recycle-delete-feedback'
-import { getDesktopDeviceId } from '@/shared/config'
+import { isDesktopClient } from '@/shared/config'
 import { openWorkbench } from '@/shared/views/workbench'
 import StorageUsageCard from '@/user/components/StorageUsageCard.vue'
 import { useStorageUsage } from '@/user/hooks/use-storage-usage'
@@ -76,7 +76,7 @@ const desktopLocalApi = (
   window as unknown as { yujianwoDesktop?: DesktopLocalFileApi }
 ).yujianwoDesktop
 const isDesktopEnv = computed(
-  () => Boolean(getDesktopDeviceId()) && typeof desktopLocalApi?.listLocalFiles === 'function',
+  () => isDesktopClient() && typeof desktopLocalApi?.listLocalFiles === 'function',
 )
 const localLoading = ref(false)
 const localUploading = ref(false)
@@ -489,12 +489,12 @@ onMounted(() => {
 <template>
   <AppPageScroll class="file-center-page" padding="none">
     <StorageUsageCard
-      variant="panel"
       class="mb-4"
       :usage="storageUsage"
       :local-file-center="isDesktopEnv ? localFileCenter : null"
       :loading="storageUsageLoading"
       :failed="storageUsageFailed"
+      :show-local="isDesktopEnv"
       show-upgrade
       data-test="file-usage"
       @refresh="refreshStorageUsage"

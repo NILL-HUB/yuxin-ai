@@ -19,7 +19,7 @@ import {
   notifyRecycleDeleteReceipt,
   type RecycleDeleteReceipt,
 } from '@/shared/utils/recycle-delete-feedback'
-import { getDesktopDeviceId } from '@/shared/config'
+import { isDesktopClient } from '@/shared/config'
 import { importLocalKnowledgeDocuments } from '@/shared/services/knowledge-base'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 
@@ -114,7 +114,7 @@ const desktopLocalKbApi = (
 ).yujianwoDesktop
 const isDesktopEnv = computed(
   () =>
-    Boolean(getDesktopDeviceId()) &&
+    isDesktopClient() &&
     typeof desktopLocalKbApi?.copyLocalKbFile === 'function',
 )
 const localImporting = ref(false)
@@ -317,12 +317,10 @@ watch(
  <div class="flex flex-col gap-2 lg:items-end">
  <div class="flex flex-wrap items-center justify-end gap-3">
  <a-button
- v-if="dataset?.storage_location === 'local'"
+ v-if="dataset?.storage_location === 'local' && isDesktopEnv"
  type="primary"
  class="rounded-xl px-4"
  :loading="localImporting"
- :disabled="!isDesktopEnv"
- :title="isDesktopEnv ? '' : t('space.datasets.documents.importLocalDesktopOnly')"
  @click="importLocalFiles"
  >
  <template #icon>

@@ -23,16 +23,17 @@ const props = withDefaults(
     localFileCenter?: LocalFileCenterUsage | null
     loading?: boolean
     failed?: boolean
-    variant?: 'panel' | 'inline'
     showRefresh?: boolean
     showUpgrade?: boolean
+    /** 仅桌面客户端展示本机磁盘统计；Web 端整块隐藏 */
+    showLocal?: boolean
   }>(),
   {
     usage: null,
     localFileCenter: null,
     loading: false,
     failed: false,
-    variant: 'panel',
+    showLocal: false,
   },
 )
 
@@ -45,9 +46,8 @@ const { t } = useI18n()
 
 defineOptions({ inheritAttrs: false })
 
-const isPanel = computed(() => props.variant === 'panel')
-const shouldShowRefresh = computed(() => props.showRefresh ?? isPanel.value)
-const shouldShowUpgrade = computed(() => props.showUpgrade ?? isPanel.value)
+const shouldShowRefresh = computed(() => props.showRefresh !== false)
+const shouldShowUpgrade = computed(() => props.showUpgrade !== false)
 const percent = computed(() => {
   const raw = Number(props.usage?.usage_percent ?? 0)
   return Number.isFinite(raw) ? Math.max(0, raw) : 0
@@ -122,7 +122,6 @@ const countLabel = (count: number, type: 'files' | 'documents') => {
 
 <template>
   <AppCard
-    v-if="isPanel"
     variant="surface"
     padding="medium"
     v-bind="$attrs"
@@ -214,7 +213,7 @@ const countLabel = (count: number, type: 'files' | 'documents') => {
 
       <div class="border-t border-border-c/60" />
 
-      <div class="flex flex-col gap-1.5">
+      <div v-if="showLocal" class="flex flex-col gap-1.5">
         <div class="flex items-center justify-between gap-3">
           <span class="text-xs font-semibold text-text">{{ t('storageUsage.localTitle') }}</span>
           <span class="text-[11px] text-muted">{{ t('storageUsage.localHint') }}</span>
@@ -256,37 +255,6 @@ const countLabel = (count: number, type: 'files' | 'documents') => {
       <div class="h-2 w-1/2 animate-pulse rounded bg-surface-2" />
     </div>
   </AppCard>
-
-  <div
-    v-else
-    v-bind="$attrs"
-    class="storage-usage-inline flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
-    data-testid="storage-usage-card"
-    data-variant="inline"
-  >
-    <span class="text-xs font-semibold text-text">{{ t('storageUsage.title') }}</span>
-    <template v-if="usage">
-      <span class="text-xs text-text-2">{{ usedOfTotal }}</span>
-      <span class="text-xs text-muted">{{ percent.toFixed(1) }}%</span>
-      <AppTag
-        v-if="status !== 'normal'"
-        :variant="status === 'danger' ? 'danger' : 'warning'"
-        size="small"
-      >
-        {{ statusLabel }}
-      </AppTag>
-    </template>
-    <span v-else-if="failed" class="text-xs text-muted">
-      {{ t('storageUsage.loadFailed') }}
-    </span>
-    <span v-else class="text-xs text-muted">{{ t('storageUsage.loading') }}</span>
-    <span class="ml-auto text-xs text-muted">
-      <template v-if="localAvailable">
-        {{ t('storageUsage.localFileCenter') }} {{ formatBytes(localFileBytes) }}
-      </template>
-      <template v-else>{{ t('storageUsage.localUnavailable') }}</template>
-    </span>
-  </div>
 
   <KnowledgeStorageBreakdownModal v-model:visible="showKnowledgeBreakdown" />
 </template>
