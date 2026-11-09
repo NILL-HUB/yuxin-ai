@@ -757,3 +757,44 @@ def test_physical_delete_knowledge_base_uses_di_vector_service(monkeypatch):
     handlers.physical_delete_knowledge_base("kb-1")
 
     assert removed == ["seg-1"], "删知识库必须经 DI 助手清向量（无参构造会被静默吞掉）"
+
+
+def test_row_to_dict_converts_pgvector_ndarray_to_list():
+    """pgvector 的 embedding 列是 ndarray：快照必须转 list，否则入回收站写 JSONB 失败。
+
+    2026-11-08 实测缺陷：带向量的记忆删除时报
+    ``Object of type ndarray is not JSON serializable`` → 用户点了删除却删不掉。
+    """
+    import numpy as np
+
+    class _Row:
+        pass
+
+    row = _Row()
+    row.embedding = np.array([0.1, 0.2, 0.3], dtype="float32")
+    row.content = "用户喜欢喝美式咖啡"
+    row.id = uuid4()
+    row.metadata_ = {"k": "v"}
+
+    class _Col:
+        def __init__(self, key):
+            self.key = key
+
+    class _Mapper:
+        column_attrs = [_Col("embedding"), _Col("content"), _Col("id"), _Col("metadata_")]
+
+    class _Inspect:
+        mapper = _Mapper()
+
+    original = handlers.inspect
+    handlers.inspect = lambda _cls: _Inspect()
+    try:
+        out = handlers._row_to_dict(row)
+    finally:
+        handlers.inspect = original
+
+    assert isinstance(out["embedding"], list)
+    assert len(out["embedding"]) == 3
+    assert out["embedding"][0] == pytest.approx(0.1)
+    assert out["content"] == "用户喜欢喝美式咖啡"
+    assert out["metadata_"] == {"k": "v"}

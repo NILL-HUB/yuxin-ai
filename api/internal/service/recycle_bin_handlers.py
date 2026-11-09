@@ -126,6 +126,12 @@ def _row_to_dict(row) -> dict[str, Any]:
             result[key] = None
         elif isinstance(value, (datetime, date)):
             result[key] = value.isoformat()
+        elif hasattr(value, "tolist"):
+            # numpy ndarray（pgvector 的 embedding 列）：JSONB 不接受 ndarray，
+            # 不转 list 会让**所有带向量的记忆**入回收站时报
+            # `Object of type ndarray is not JSON serializable` → 用户点了删除
+            # 却删不掉（2026-11-08 实测：21 条清理里 7 条因此失败）。
+            result[key] = value.tolist()
         elif hasattr(value, "hex"):  # UUID
             result[key] = str(value)
         else:
