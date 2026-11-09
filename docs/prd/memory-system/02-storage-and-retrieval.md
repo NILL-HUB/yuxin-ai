@@ -14,6 +14,24 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.22 显式画像陈述直接升级记忆类型（2026-11-10）**
+>
+> 实测：对话写入路径只产 `episode` + `diary`，画像类型只能由 Agent `memory_add` 产生——
+> 纯对话用户的 `profile` 视图**永远是空的**，而约 90% 的查询被判成 factual
+> （视图 = profile + knowledge），只能靠 episode 补召兜底。
+>
+> 处置：`MemoryWriteService._upgrade_to_profile_type` — 显式检测命中
+> `preference/habit/identity/goal/aversion/capability` 时，把这条记忆的 `memory_type`
+> **原地升级**为该类型（Neo4j 节点 + PG 投影同步），而不是再写一条画像记忆。
+>
+> 为什么不是「另写一条」：那会给同一件事造出两个 Episode / 两行投影，形成两套并行表示。
+> 视图层本来就支持「`Episode` 标签 + 画像 memory_type」
+> （`PREDEFINED_VIEWS["profile"].episode_memory_types`），改类型即可被 profile 视图与
+> 向量/词面分支命中，`ProfileGraphService` 仍会据此派生 Trait/Preference。
+>
+> 已验证（端到端真实写入）：三条显式陈述分别落成
+> `preference` / `habit` / `identity`，不再全是 episode。
+
 > **v5.21 记忆锚点：触发词 + 记忆点（2026-11-09/10）**
 >
 > 真实写入链路语料暴露的核心缺口：direct 98.5% 但 **colloquial 5.8%**——用户口语用

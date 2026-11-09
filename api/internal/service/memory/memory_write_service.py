@@ -564,7 +564,77 @@ class MemoryWriteService:
             salience_source=salience_source,
         )
         self._attach_anchors(result, event, owner_key)
+        self._upgrade_to_profile_type(result, event, explicit_detection, owner_key)
         return result
+
+    _PROFILE_TYPES = frozenset(
+        {"preference", "habit", "identity", "goal", "aversion", "capability"}
+    )
+
+    def _upgrade_to_profile_type(
+        self, result, event, explicit_detection, owner_key
+    ) -> None:
+        """显式画像陈述：把这条记忆的 ``memory_type`` 直接**升级**为画像类型。
+
+        为什么（2026-11-09 实测）：对话写入路径只产 ``episode`` + ``diary``，画像类型
+        只能由 Agent ``memory_add`` 产生——纯对话用户的 profile 视图永远是空的，而
+        90% 的查询被判成 factual（视图=profile+knowledge），只能靠 episode 补召兜底。
+
+        为什么是「改类型」而不是「再写一条画像记忆」：后者会给同一件事造出
+        两个 Episode / 两行投影，形成两套并行表示（用户明确禁止）。视图层本来就支持
+        「Episode 标签 + 画像 memory_type」（``PREDEFINED_VIEWS['profile']
+        .episode_memory_types``），改类型即可被 profile 视图与向量分支命中，
+        且 ProfileGraphService 仍会据此派生 Trait/Preference。
+
+        失败静默，不影响写入主流程。
+        """
+        try:
+            category = str(
+                getattr(getattr(explicit_detection, "category", None), "value", "") or ""
+            )
+            if category not in self._PROFILE_TYPES:
+                return
+            if not isinstance(result, dict):
+                return
+            node_id = str(result.get("memory_id") or "")
+            if not node_id:
+                return
+
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from internal.extension.neo4j_extension import neo4j_driver
+            from sqlalchemy import text as sql
+
+            key = owner_key or MemoryOwnerKey.for_user(str(event.user_id))
+            owner = MemoryOwnerKey.parse(key.to_key())
+
+            if neo4j_driver is not None:
+                cond = owner.neo4j_filter_condition("e") if owner else "true"
+                with neo4j_driver.session() as session:
+                    session.run(
+                        f"""MATCH (e:Episode)
+                            WHERE (e.node_id = $nid OR e.id = $nid) AND {cond}
+                            SET e.memory_type = $t""",
+                        nid=node_id,
+                        t=category,
+                        **(owner.neo4j_props() if owner else {}),
+                    ).consume()
+
+            db.session.execute(
+                sql(
+                    """UPDATE user_memory
+                       SET memory_type = :t
+                       WHERE id::text = :nid OR embedding_node_id = :nid"""
+                ),
+                {"t": category, "nid": node_id},
+            )
+            db.session.commit()
+        except Exception:
+            logger.warning("画像类型升级失败（忽略）", exc_info=True)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
 
     def _attach_anchors(self, result, event, owner_key) -> None:
         """写入成功后补生成「触发词 + 记忆点」（失败静默，不影响主流程）。"""
