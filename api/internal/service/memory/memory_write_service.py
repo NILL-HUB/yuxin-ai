@@ -563,7 +563,26 @@ class MemoryWriteService:
             retention=retention,
             salience_source=salience_source,
         )
+        self._attach_anchors(result, event, owner_key)
         return result
+
+    def _attach_anchors(self, result, event, owner_key) -> None:
+        """写入成功后补生成「触发词 + 记忆点」（失败静默，不影响主流程）。"""
+        try:
+            if not isinstance(result, dict):
+                return
+            # FULL/SUMMARY 的返回里 memory_id 是**图节点 id**，projection_id 才是
+            # user_memory 行 id；两者都试（attach 侧按 id OR embedding_node_id 匹配）。
+            memory_id = result.get("projection_id") or result.get("memory_id")
+            if not memory_id:
+                return
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.service.memory.memory_anchor_service import MemoryAnchorService
+
+            key = owner_key or MemoryOwnerKey.for_user(str(event.user_id))
+            MemoryAnchorService().attach(str(memory_id), key.to_key(), event.content)
+        except Exception:
+            logger.warning("记忆锚点挂载失败（忽略）", exc_info=True)
 
     def _write_summary(
         self,
@@ -605,6 +624,7 @@ class MemoryWriteService:
             retention=retention,
             salience_source=salience_source,
         )
+        self._attach_anchors(result, event, owner_key)
         return result
 
     @staticmethod

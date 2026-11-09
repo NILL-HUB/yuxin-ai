@@ -89,6 +89,18 @@ class LexicalRecallService:
                             if not _ok(mid):
                                 continue
                             score[mid] = score.get(mid, 0.0) + float(idf.get(key, 1.0)) * 0.5
+        # 触发词子串匹配：别名出现在查询里即命中（单字别名权重减半，抑制误召回）
+        alias_map = index.get("aliases") or {}
+        if alias_map:
+            qlow = str(query or "")
+            for alias, mids in alias_map.items():
+                if not alias or alias not in qlow:
+                    continue
+                weight = 1.0 if len(alias) >= 2 else 0.5
+                for mid in mids:
+                    if not _ok(mid):
+                        continue
+                    score[mid] = score.get(mid, 0.0) + weight
         if not score:
             return []
         ranked = sorted(score.items(), key=lambda kv: -kv[1])[:top_k]
@@ -131,7 +143,9 @@ class LexicalRecallService:
             where, binds = owner.pg_sql_predicate("um")
             rows = db.session.execute(
                 text(
-                    f"""SELECT um.id::text AS id, um.content, um.memory_type
+                    f"""SELECT um.id::text AS id, um.content, um.memory_type,
+                               coalesce(um.metadata->>'aliases', '') AS aliases,
+                               coalesce(um.metadata->>'memory_point', '') AS memory_point
                         FROM user_memory um
                         WHERE {where} AND um.status='active'
                           AND um.memory_type NOT IN ('diary', 'secret')"""
@@ -141,15 +155,39 @@ class LexicalRecallService:
             if not rows:
                 return {"inv": {}, "idf": {}, "docs": {}, "n": 0}
             inv: dict[str, list[str]] = {}
+            alias_inv: dict[str, list[str]] = {}
             docs: dict[str, dict] = {}
-            for mid, content, mtype in rows:
+            for mid, content, mtype, aliases_raw, point in rows:
                 text = str(content or "")
                 docs[mid] = {"c": text[:300], "t": str(mtype or "")}
-                for tok in self._tokens(text)[:_MAX_TOKENS_PER_DOC]:
+                # 索引三类文本：原文要点 + 触发词（别名）+ 记忆点（原文细节句）。
+                # 触发词解决「用户口语用上位词/别称」的对不上（2026-11-09 实测：
+                # 真实链路语料 direct 98.5% / colloquial 5.8%，差的就是这一层）。
+                alias_text = ""
+                if aliases_raw:
+                    try:
+                        alias_text = " ".join(str(x) for x in json.loads(aliases_raw))
+                    except Exception:
+                        alias_text = str(aliases_raw)
+                for a in (alias_text.split() if alias_text else []):
+                    key = str(a).strip()
+                    if 1 <= len(key) <= 6:
+                        alias_inv.setdefault(key, []).append(mid)
+                indexed = " ".join([text, alias_text, str(point or "")])
+                for tok in self._tokens(indexed)[:_MAX_TOKENS_PER_DOC]:
                     inv.setdefault(tok, []).append(mid)
             total = max(len(rows), 1)
             idf = {tok: round(math.log(1 + total / len(ids)), 4) for tok, ids in inv.items()}
-            return {"inv": inv, "idf": idf, "docs": docs, "n": len(rows)}
+            # 触发词单独一张表，按**子串**匹配（Lorebook 语义）：用户口语里最常用的是
+            # 单字上位词（「菜」「钱」），分词后会被当成单字丢掉（2026-11-09 实测：
+            # 「这周菜还够吃吗」分词只剩「周菜/够吃」，与别名「买菜/食材」完全对不上）。
+            return {
+                "inv": inv,
+                "idf": idf,
+                "docs": docs,
+                "aliases": alias_inv,
+                "n": len(rows),
+            }
         except Exception:
             logger.warning("词面索引构建失败（该通道跳过）", exc_info=True)
             return None

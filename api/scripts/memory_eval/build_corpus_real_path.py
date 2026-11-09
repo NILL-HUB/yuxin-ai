@@ -89,6 +89,8 @@ def main() -> None:
     ap.add_argument("--personas", type=int, default=3)
     ap.add_argument("--per", type=int, default=120)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--domain", default="realpath.local", help="账号邮箱域名（区分批次）")
+    ap.add_argument("--suffix", default="", help="输出文件后缀（区分批次产物）")
     args = ap.parse_args()
 
     with app.app_context():
@@ -118,7 +120,7 @@ def main() -> None:
             p.setdefault("family", "独居")
             p.setdefault("interests", ["跑步", "做饭", "看剧"])
             p.setdefault("domains", ["饮食", "工作", "家庭", "出行"])
-            p["email"] = f"realpath_p{i}{DOMAIN}"
+            p["email"] = f"realpath_p{i}@{args.domain}"
             row = db.session.execute(
                 text("SELECT id::text FROM account WHERE email=:e"), {"e": p["email"]}
             ).fetchone()
@@ -237,7 +239,10 @@ def main() -> None:
                 flush=True,
             )
 
-        CORPUS.write_text(json.dumps({"personas": personas}, ensure_ascii=False, indent=2), encoding="utf-8")
+        corpus_path = OUT_DIR / ("realpath_corpus%s.json" % args.suffix)
+        corpus_path.write_text(
+            json.dumps({"personas": personas}, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
         # 5) 从**落库文本**生成问法
         def gen_q(p, m):
@@ -267,7 +272,10 @@ def main() -> None:
                     futs.append(pool.submit(gen_q, p, m))
             for f in as_completed(futs):
                 items.extend(f.result())
-        QUERIES.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+        queries_path = OUT_DIR / ("realpath_queries%s.json" % args.suffix)
+        queries_path.write_text(
+            json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         kinds = Counter(x["kind"] for x in items)
         print("queries=%d %s" % (len(items), dict(kinds)), flush=True)
 

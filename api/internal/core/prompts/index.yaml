@@ -41,3 +41,7 @@
 - key: memory_coreference
   category: memory
   file: memory/coreference.yaml
+
+- key: memory_anchor
+  category: memory
+  file: memory/memory_anchor.yaml

@@ -1,0 +1,128 @@
+"""记忆检索锚点：触发词（别名）+ 记忆点。
+
+借鉴情感陪伴类产品的 Lorebook（SillyTavern World Info）：记忆不只靠「语义相似」被找回，
+还靠**一组触发词**被激活。
+
+为什么需要（2026-11-09 实测，真实写入链路语料）：
+- direct（带实体词）召回 98.5%，**colloquial（口语改写）只有 5.8%**；
+- 根因是口语用上位词/别称：记忆「在盒马买西兰花、胡萝卜、鸡胸肉」，用户问「这周菜还够吃吗」——
+  零共享词，向量也拉不回来。
+
+做法：写入后为每条记忆生成
+- ``aliases``：2–3 个「用户可能怎么称呼这件事」的词（买菜/食材/囤菜）；
+- ``memory_point``：原话里最有画面感的一句（逐字），既是检索锚点也是「它真的记得」的证据。
+
+两者都写进 ``user_memory.metadata``（不改变 content，不影响其它通道），
+由 ``LexicalRecallService`` 在建倒排时一并索引。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Optional
+
+from internal.config.memory_settings import settings
+
+logger = logging.getLogger(__name__)
+
+PROMPT_KEY = "memory_anchor"
+_NL = chr(10)
+
+
+class MemoryAnchorService:
+    """为记忆生成触发词与记忆点，并落到 PG metadata（失败静默，不影响写入）。"""
+
+    # ------------------------------------------------------------------
+    def extract(self, text: str) -> dict:
+        """返回 ``{"aliases": [...], "memory_point": "..."}``；失败返回空结构。"""
+        cfg = getattr(settings, "anchor", None)
+        if cfg is None or not getattr(cfg, "enabled", False):
+            return {"aliases": [], "memory_point": ""}
+        raw_text = str(text or "").strip()
+        if len(raw_text) < 8:
+            return {"aliases": [], "memory_point": ""}
+        try:
+            from internal.service.language_model_service import LanguageModelService
+            from internal.service.prompt_sync_service import PromptSyncService
+
+            prompt = PromptSyncService.get_prompt(PROMPT_KEY, text=raw_text[:400])
+            if not prompt:
+                return {"aliases": [], "memory_point": ""}
+            model = LanguageModelService.get_feature_model("memory_entity_extraction")
+            content = str(getattr(model.invoke(prompt), "content", "") or "").strip()
+            data = self._parse(content)
+        except Exception:
+            logger.warning("记忆锚点生成失败（忽略）", exc_info=True)
+            return {"aliases": [], "memory_point": ""}
+        return data
+
+    # ------------------------------------------------------------------
+    def attach(self, memory_id: str, owner_key: str, text: str) -> dict:
+        """生成并写入 metadata；返回写入的锚点（失败返回空结构）。
+
+        只更新已有行，不新建；任何异常都吞掉——锚点是增强项，绝不影响写入主流程。
+        """
+        anchors = self.extract(text)
+        if not anchors["aliases"] and not anchors["memory_point"]:
+            return anchors
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from sqlalchemy import text as sql
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            where, binds = owner.pg_sql_predicate("um")
+            db.session.execute(
+                sql(
+                    f"""UPDATE user_memory um
+                        SET metadata = coalesce(um.metadata, '{{}}'::jsonb)
+                                       || CAST(:patch AS jsonb)
+                        WHERE (um.id::text = :mid OR um.embedding_node_id = :mid) AND {where}"""
+                ),
+                {
+                    "patch": json.dumps(
+                        {
+                            "aliases": anchors["aliases"],
+                            "memory_point": anchors["memory_point"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "mid": memory_id,
+                    **binds,
+                },
+            )
+            db.session.commit()
+        except Exception:
+            logger.warning("记忆锚点写入失败（忽略） memory=%s", memory_id, exc_info=True)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+        return anchors
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _parse(content: str) -> dict:
+        raw = str(content or "").strip()
+        m = re.search(r"```(?:json)?\s*(.*?)```", raw, re.S)
+        if m:
+            raw = m.group(1).strip()
+        s, e = raw.find("{"), raw.rfind("}")
+        if s < 0 or e <= s:
+            return {"aliases": [], "memory_point": ""}
+        try:
+            data = json.loads(raw[s : e + 1])
+        except Exception:
+            return {"aliases": [], "memory_point": ""}
+        aliases = []
+        for item in (data.get("aliases") or [])[:3]:
+            token = str(item).strip()[:12]
+            if 2 <= len(token) <= 12 and token not in aliases:
+                aliases.append(token)
+        point = str(data.get("memory_point") or "").strip()[:60]
+        return {"aliases": aliases, "memory_point": point}
+
+
+__all__ = ["MemoryAnchorService", "PROMPT_KEY"]

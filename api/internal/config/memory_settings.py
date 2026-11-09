@@ -360,6 +360,15 @@ class RerankConfig(BaseModel):
     escalate_below: float = 0.001
 
 
+class AnchorConfig(BaseModel):
+    """记忆检索锚点（触发词 + 记忆点）配置。"""
+
+    # 总开关；关闭后写入不再生成锚点（召回退回纯语义/词面）
+    enabled: bool = True
+    # 单次生成超时（秒）；失败静默，不影响写入主流程
+    timeout_seconds: float = 8.0
+
+
 class LexicalConfig(BaseModel):
     """词面/实体召回通道（jieba + IDF，按主体建倒排，Redis 缓存）。"""
 
@@ -432,6 +441,7 @@ class Settings(BaseSettings):
         default_factory=lambda: QueryRewriteConfig()
     )
     lexical: "LexicalConfig" = Field(default_factory=lambda: LexicalConfig())
+    anchor: "AnchorConfig" = Field(default_factory=lambda: AnchorConfig())
 
     @model_validator(mode="before")
     @classmethod
