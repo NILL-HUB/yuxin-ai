@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   softDeleteMemory: vi.fn(),
   hardDeleteMemory: vi.fn(),
   decayMemory: vi.fn(),
+  getMemoryTimeline: vi.fn(),
   messageSuccess: vi.fn(),
   messageError: vi.fn(),
 }))
@@ -28,6 +29,7 @@ vi.mock('@/user/services/memory-graph', () => ({
   softDeleteMemory: mocks.softDeleteMemory,
   hardDeleteMemory: mocks.hardDeleteMemory,
   decayMemory: mocks.decayMemory,
+  getMemoryTimeline: mocks.getMemoryTimeline,
 }))
 
 vi.mock('@/shared/services/privacy', () => ({
@@ -193,9 +195,7 @@ describe('MemoryView', () => {
       cached: true,
     })
 
-    const digestTab = wrapper
-      .findAll('button')
-      .find((btn) => btn.text().includes('摘要 Digest'))
+    const digestTab = wrapper.find('[data-testid="mem-tab-digest"]')
     expect(digestTab).toBeTruthy()
     await digestTab!.trigger('click')
     await flushPromises()
@@ -204,5 +204,24 @@ describe('MemoryView', () => {
     expect(card.exists()).toBe(true)
     expect(card.html()).toContain('<h1')
     expect(card.html()).toContain('<h2')
+  })
+})
+
+describe('MemoryView timeline tab', () => {
+  it('renders day groups from /memory/timeline', async () => {
+    mocks.getMemoryTimeline.mockResolvedValue({
+      days: [
+        { date: '2026-11-09', items: [{ memory_id: 'm1', content: '去公园走了两圈', created_at: null }] },
+      ],
+      total: 1,
+    })
+    const wrapper = await renderView()
+    await flushPromises()
+    const tab = wrapper.find('[data-testid="mem-tab-timeline"]')
+    expect(tab.exists()).toBe(true)
+    await tab.trigger('click')
+    await flushPromises()
+    expect(mocks.getMemoryTimeline).toHaveBeenCalled()
+    expect(wrapper.findAll('[data-testid="mem-timeline-item"]').length).toBe(1)
   })
 })

@@ -30,6 +30,27 @@ export const retrieveMemory = (data: MemoryRetrieveReq) =>
     ...memoryAuth(),
   }).then((res) => res.data)
 
+// 记忆时间线（按天聚合日记；用户侧「最近我做了什么」的回看入口）
+export interface MemoryTimelineItem {
+  memory_id: string
+  content: string
+  created_at: string | null
+}
+export interface MemoryTimelineDay {
+  date: string
+  items: MemoryTimelineItem[]
+}
+export interface MemoryTimelineResp {
+  days: MemoryTimelineDay[]
+  total: number
+}
+
+export const getMemoryTimeline = (days = 14) =>
+  get<BaseResponse<MemoryTimelineResp>>('/memory/timeline', {
+    params: { days: String(days) },
+    ...memoryAuth(),
+  }).then((res) => res.data)
+
 // 获取记忆 Digest（默认走缓存；refresh=true 时强制重新生成，仅在用户主动刷新时使用）
 export const getMemoryDigest = (userId: string, refresh = false) =>
   get<BaseResponse<MemoryDigestResp>>(`/memory/digest/${userId}`, {

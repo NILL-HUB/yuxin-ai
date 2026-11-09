@@ -17,11 +17,13 @@ import {
   getMemoryGraph,
   hardDeleteMemory,
   listSkills,
+  getMemoryTimeline,
   softDeleteMemory,
   triggerConsolidation,
 } from '@/user/services/memory-graph'
 import type {
   ClusterSubgraph,
+  MemoryTimelineDay,
   MemoryDetail,
   MemoryGraphData,
   SkillInfo,
@@ -85,6 +87,10 @@ const handlePrivacyUnlock = async () => {
 
 // Tab 切换：graph / digest / skills
 const activeTab = ref('graph')
+// 时间线（缺口 4）：按天回看日记层；只在首次切换时拉取
+const timelineDays = ref<MemoryTimelineDay[]>([])
+const timelineLoading = ref(false)
+const timelineLoaded = ref(false)
 
 // ============ 图谱视图状态 ============
 const graphData = ref<MemoryGraphData | null>(null)
@@ -387,8 +393,24 @@ const skillStatusLabel = (status: string): string => {
 }
 
 // Tab 切换时按需加载
+const loadTimeline = async () => {
+  if (timelineLoaded.value || timelineLoading.value) return
+  timelineLoading.value = true
+  try {
+    const resp = await getMemoryTimeline(14)
+    timelineDays.value = resp.days || []
+    timelineLoaded.value = true
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('memory.graph.loadFailed')))
+  } finally {
+    timelineLoading.value = false
+  }
+}
+
 const handleTabChange = (key: string) => {
-  if (key === 'digest') {
+  if (key === 'timeline') {
+    loadTimeline()
+  } else if (key === 'digest') {
     loadDigest()
   } else if (key === 'skills' && skills.value.length === 0) {
     loadSkills()
@@ -503,37 +525,84 @@ watch(
         <button
           type="button"
           role="tab"
+          data-testid="mem-tab-graph"
           class="mem-tab"
           :class="{ 'mem-tab-active': activeTab === 'graph' }"
           @click="activeTab = 'graph'; handleTabChange('graph')"
         >
           <icon-share-alt class="mem-tab-ico" />
-          图谱
+          {{ t('memory.graph.graphTab') }}
           <span v-if="activeTab === 'graph'" class="mem-tab-underline" aria-hidden="true"></span>
         </button>
         <button
           type="button"
           role="tab"
+          data-testid="mem-tab-digest"
           class="mem-tab"
           :class="{ 'mem-tab-active': activeTab === 'digest' }"
           @click="activeTab = 'digest'; handleTabChange('digest')"
         >
           <icon-file class="mem-tab-ico" />
-          摘要 Digest
+          {{ t('memory.graph.digestTab') }}
           <span v-if="activeTab === 'digest'" class="mem-tab-underline" aria-hidden="true"></span>
         </button>
         <button
           type="button"
           role="tab"
+          data-testid="mem-tab-skills"
           class="mem-tab"
           :class="{ 'mem-tab-active': activeTab === 'skills' }"
           @click="activeTab = 'skills'; handleTabChange('skills')"
         >
           <icon-bulb class="mem-tab-ico" />
-          技能
+          {{ t('memory.graph.skillsTab') }}
           <span v-if="activeTab === 'skills'" class="mem-tab-underline" aria-hidden="true"></span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="mem-tab-timeline"
+          class="mem-tab"
+          :class="{ 'mem-tab-active': activeTab === 'timeline' }"
+          @click="activeTab = 'timeline'; handleTabChange('timeline')"
+        >
+          <icon-clock-circle class="mem-tab-ico" />
+          {{ t('memory.graph.timelineTab') }}
+          <span v-if="activeTab === 'timeline'" class="mem-tab-underline" aria-hidden="true"></span>
+        </button>
       </div>
+
+      <!-- ===== 时间线 Tab ===== -->
+      <section v-if="activeTab === 'timeline'" class="mem-panel">
+        <div class="mb-3">
+          <p class="text-sm font-medium text-text">{{ t('memory.graph.timelineTitle') }}</p>
+          <p class="mt-1 text-xs text-muted">{{ t('memory.graph.timelineHint') }}</p>
+        </div>
+        <a-spin v-if="timelineLoading" :loading="true" class="block py-8" />
+        <div v-else-if="!timelineDays.length" class="py-10 text-center text-sm text-muted">
+          {{ t('memory.graph.timelineEmpty') }}
+        </div>
+        <div v-else class="space-y-4">
+          <div v-for="day in timelineDays" :key="day.date" class="mem-timeline-day">
+            <div class="mb-2 flex items-center justify-between">
+              <span class="text-sm font-medium text-text">{{ day.date }}</span>
+              <span class="text-xs text-muted">
+                {{ t('memory.graph.timelineDayCount', { count: day.items.length }) }}
+              </span>
+            </div>
+            <ul class="space-y-2">
+              <li
+                v-for="item in day.items"
+                :key="item.memory_id"
+                data-testid="mem-timeline-item"
+                class="mem-timeline-item"
+              >
+                <PlainTextBlock :text="item.content" />
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
 
       <!-- ===== 图谱 Tab ===== -->
       <section v-if="activeTab === 'graph'" class="mem-panel">

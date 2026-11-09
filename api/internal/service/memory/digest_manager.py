@@ -196,6 +196,7 @@ class DigestManager:
         # 现在日记走独立 Diary 层（按时间查询、不进 Digest），长期 Episode 只在
         # 深检/情景类问题里检索。Digest 只保留稳定画像与任务。
         profile = self._fetch_profile(owner_key)
+        relationship = self._fetch_relationship(owner_key)
         skills = self._fetch_skills(owner_key)
         # 近期事件段只留一句指引（不再把最近 10 条对话摘要塞进来，避免与 history 重复）
         events = "（近期活动按时间记录在日记中；需要回顾时直接问「我今天/最近做了什么」）"
@@ -203,7 +204,9 @@ class DigestManager:
         themes = self._fetch_themes(owner_key)
 
         # 2. 渲染 Digest
-        digest_text = self._render_digest(profile, skills, events, tasks, themes)
+        digest_text = self._render_digest(
+            profile, skills, events, tasks, themes, relationship
+        )
 
         # 3. Token 计数与截断（enforce_token_limit=False 时不截断，用户体验优先）
         token_count = self._count_tokens(digest_text)
@@ -656,6 +659,70 @@ class DigestManager:
             logger.warning("_fetch_memory_contents: 查询失败", exc_info=True)
             return ""
 
+    def _fetch_relationship(self, owner_key: str) -> str:
+        """查「关系与近况」：相处方式偏好 + 最近一条高情绪日记。
+
+        为什么需要（2026-11-10）：Digest 是**常驻注入块**，但此前只有画像/技能/任务——
+        缺少陪伴类产品最在意的两块：**用户希望怎么被对待**（称呼、回答风格等
+        ``meta_instruction`` 类偏好）与**最近的情绪状态**（近期日记里的一次具体经历）。
+        两者都从既有数据派生，不新建表、不新增写路径。
+
+        无数据返回 "暂无关系与近况记录"。
+        """
+        lines: list[str] = []
+        # 1) 相处方式偏好（显式 meta_instruction → preference 行）
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from sqlalchemy import text as sql
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            where, binds = owner.pg_sql_predicate("um")
+            rows = db.session.execute(
+                sql(
+                    f"""SELECT um.content FROM user_memory um
+                        WHERE {where} AND um.status='active'
+                          AND um.memory_type='preference'
+                          AND um.metadata->>'explicit_category' = 'meta_instruction'
+                        ORDER BY um.created_at DESC LIMIT 3"""
+                ),
+                binds,
+            ).fetchall()
+            for (content,) in rows:
+                text_value = str(content or "").strip()
+                if text_value:
+                    lines.append(f"- 相处方式：{text_value[:80]}")
+        except Exception:
+            logger.warning("_fetch_relationship: 相处方式查询失败", exc_info=True)
+
+        # 2) 最近一条日记（近 3 天，作为「近况」）
+        try:
+            from datetime import UTC, datetime, timedelta
+
+            from internal.entity.memory_owner_entity import MemoryOwnerKey as _Key
+            from internal.extension.database_extension import db as _db
+            from sqlalchemy import text as _sql
+
+            owner = _Key.parse(owner_key)
+            where, binds = owner.pg_sql_predicate("um")
+            cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=3)
+            row = _db.session.execute(
+                _sql(
+                    f"""SELECT um.content, um.created_at FROM user_memory um
+                        WHERE {where} AND um.status='active'
+                          AND um.memory_type='diary' AND um.created_at >= :cutoff
+                        ORDER BY um.created_at DESC LIMIT 1"""
+                ),
+                {**binds, "cutoff": cutoff},
+            ).fetchone()
+            if row and row[0]:
+                day = row[1].date().isoformat() if row[1] else "近期"
+                lines.append(f"- 近况（{day}）：{str(row[0])[:80]}")
+        except Exception:
+            logger.warning("_fetch_relationship: 近况查询失败", exc_info=True)
+
+        return chr(10).join(lines) if lines else "暂无关系与近况记录"
+
     def _fetch_tasks(self, owner_key: str) -> str:
         """查任务状态（Entity 节点中 type='task'）。
 
@@ -757,6 +824,7 @@ class DigestManager:
         events: str,
         tasks: str,
         themes: str = "",
+        relationship: str = "",
     ) -> str:
         """渲染 Digest 为结构化文本。
 
@@ -771,6 +839,7 @@ class DigestManager:
         text = digest_template.format(
             updated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M"),
             profile=profile,
+            relationship=relationship or "暂无关系与近况记录",
             skills=skills,
             events=events,
             tasks=tasks,
@@ -798,7 +867,7 @@ class DigestManager:
             content = getattr(result, "content", None)
             if content and len(content) > 50:
                 if is_markdown_digest(content):
-                    return content
+                    return self._ensure_relationship_section(content, relationship)
                 logger.warning(
                     "_render_digest: LLM 精炼结果不满足 Markdown 契约（缺标题或含旧格式标记），"
                     "回退模板结果",
@@ -811,7 +880,35 @@ class DigestManager:
         except Exception:
             logger.warning("_render_digest: LLM 精炼失败，使用模板结果", exc_info=True)
 
-        return text
+        return self._ensure_relationship_section(text, relationship)
+
+    @staticmethod
+    def _ensure_relationship_section(text: str, relationship: str) -> str:
+        """保证「关系与近况」段存在。
+
+        为什么需要（2026-11-10 实测）：模板里已经有这一段，但**LLM 精炼会把它合并进
+        「近期事件」**——精炼 prompt 只要求「保留 Markdown 结构」，模型会把相近段落
+        合并掉，导致陪伴类最关心的「相处方式 + 近况」在最终摘要里消失。
+        精炼结果里缺这一段时，这里按原文补回（放在「用户画像」之后）。
+        """
+        body = str(text or "")
+        value = str(relationship or "").strip()
+        if not value or value.startswith("暂无") or "关系与近况" in body:
+            return body
+        block = "## 关系与近况" + chr(10) + chr(10) + value + chr(10) + chr(10)
+        marker = "## 用户画像"
+        idx = body.find(marker)
+        if idx < 0:
+            # 没有画像段：插在标题后的第一行空行之后
+            first_blank = body.find(chr(10) + chr(10))
+            if first_blank < 0:
+                return body + chr(10) + chr(10) + block
+            return body[: first_blank + 2] + block + body[first_blank + 2 :]
+        # 找到画像段的下一段起点
+        next_idx = body.find(chr(10) + "## ", idx + len(marker))
+        if next_idx < 0:
+            return body + chr(10) + chr(10) + block
+        return body[: next_idx + 1] + block + body[next_idx + 1 :]
 
     # =========================================================
     # 辅助方法

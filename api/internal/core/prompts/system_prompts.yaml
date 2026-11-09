@@ -1163,7 +1163,7 @@ prompts:
 
   - key: memory_digest_template
     name: 记忆摘要渲染模板
-    description: 用户记忆摘要视图渲染模板（Markdown 标题 + 列表；含 updated_at/profile/skills/events/tasks/themes 占位符）
+    description: 用户记忆摘要视图渲染模板（Markdown 标题 + 列表；含 updated_at/profile/relationship/skills/events/tasks/themes 占位符）
     content: |
       # 用户记忆摘要
 
@@ -1172,6 +1172,10 @@ prompts:
       ## 用户画像
 
       {profile}
+
+      ## 关系与近况
+
+      {relationship}
 
       ## 已习得技能
 

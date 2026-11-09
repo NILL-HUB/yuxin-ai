@@ -26,6 +26,7 @@ _SERVICE_START_TIME = time.time()
 _MEMORY_RESERVED_SUBPATHS = frozenset({
     "search", "confirmations", "digest", "graph", "consolidate", "skills",
     "retrieve", "write", "health", "edit", "soft-delete", "hard-delete", "decay",
+    "timeline",
 })
 
 _registered = False
@@ -735,6 +736,74 @@ def register_routes(quart_app):
             return a._ok(ClusterSubgraphResp().dump({
                 "nodes": [], "edges": [], "truncated": False,
             }))
+
+    @quart_app.get("/memory/timeline")
+    async def memory_timeline():
+        """记忆时间线：按天聚合日记（用户侧「最近我做了什么」的回看入口）。
+
+        为什么要单独一个接口（2026-11-10）：图谱只能按 memory_type 聚类看，
+        **没有时间维度**——而陪伴类产品的核心体验之一就是「回看我们聊过什么」。
+        数据源复用现有 `user_memory` 的 `diary` 行（日记层本就是按时间记录的流水），
+        不新建表、不新增写路径。
+
+        Query:
+            days: 回看天数（1–90，默认 14）
+            limit: 最多返回条数（默认 200，上限 500）
+        """
+        from app.http import asgi_app as a
+
+        account, err = await a._resolve_account()
+        if err is not None:
+            return err
+        privacy_err = await _privacy_unlock_error(a, account)
+        if privacy_err is not None:
+            return privacy_err
+
+        days = max(1, min(_int_arg("days", 14), 90))
+        limit = max(1, min(_int_arg("limit", 200), 500))
+
+        def _query():
+            from datetime import UTC, datetime, timedelta
+
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from sqlalchemy import text
+
+            owner = MemoryOwnerKey.parse(MemoryOwnerKey.for_user(account.id).to_key())
+            where, binds = owner.pg_sql_predicate("um")
+            cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
+            rows = db.session.execute(
+                text(
+                    f"""SELECT um.id::text, um.content, um.created_at
+                        FROM user_memory um
+                        WHERE {where} AND um.status='active'
+                          AND um.memory_type='diary'
+                          AND um.created_at >= :cutoff
+                        ORDER BY um.created_at DESC
+                        LIMIT :limit"""
+                ),
+                {**binds, "cutoff": cutoff, "limit": limit},
+            ).fetchall()
+            buckets: dict[str, list] = {}
+            for mid, content, created in rows:
+                day = (created.date().isoformat() if created else "")
+                buckets.setdefault(day, []).append(
+                    {
+                        "memory_id": mid,
+                        "content": str(content or "")[:500],
+                        "created_at": created.isoformat() if created else None,
+                    }
+                )
+            return [
+                {"date": day, "items": buckets[day]} for day in sorted(buckets, reverse=True)
+            ]
+
+        try:
+            timeline = await a._to_thread(_query)
+        except Exception:
+            return a._ok({"days": [], "total": 0})
+        total = sum(len(d["items"]) for d in timeline)
+        return a._ok({"days": timeline, "total": total})
 
     @quart_app.get("/memory/<string:memory_id>")
     async def memory_get_memory_detail(memory_id):
