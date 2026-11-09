@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -33,6 +34,16 @@ from internal.model.memory_models import (
 from internal.service.memory.salience_scorer import SalienceScorer
 
 logger = logging.getLogger(__name__)
+
+# 任务配置类请求（「帮我设每天 9 点的提醒」「创建一个定时推送」）是**操作指令**，
+# 不是用户画像/事实：它们由定时任务系统管理，写进长期记忆只会在召回时变成
+# 「每天 9 点提醒喝水」这类自然问句永远命中不了的噪声（2026-11-07 实测：
+# 943 条评估集里 16 条完全召不回的记忆，一半是任务配置）。
+# 保守判定：祈使词 + 任务词同时出现才命中，避免误伤「我喜欢每天 9 点被提醒」。
+_TASK_CONFIG_RE = re.compile(
+    r"(帮我|请|设置|创建|添加|开启|关闭|设个|设一个|定个).{0,16}"
+    r"(提醒|定时|推送|站内信|每天.{0,4}点|每周.{0,4}|每月.{0,4})"
+)
 
 
 # 零成本预筛：命中任一信号才值得花 LLM 评分。
@@ -102,6 +113,19 @@ class EncodingPolicy:
                 retention="normal",
                 explicit=bool(getattr(detection, "is_explicit", False)),
                 reason="background_event_only_diary",
+            )
+
+        # 任务配置类请求只进日记：操作指令不是用户画像/事实，不该进长期记忆
+        # （「帮我设每天 9 点的提醒」写进长期记忆后，自然问句永远召不回）。
+        if _TASK_CONFIG_RE.search(self._user_text(event)):
+            return EncodingDecision(
+                write_path=WritePath.DIARY,
+                salience_score=0.0,
+                salience_reasons="task_config_only_diary",
+                importance="normal",
+                retention="normal",
+                explicit=bool(getattr(detection, "is_explicit", False)),
+                reason="task_config_only_diary",
             )
 
         if getattr(detection, "is_explicit", False):

@@ -148,6 +148,26 @@ class MemoryWriteService:
         except Exception:
             logger.debug("检查 Agent 策展标记失败（继续系统写入）", exc_info=True)
 
+        # 定时任务会话（invoke_from=schedule）的执行消息不是用户主动对话：
+        # 任务指令/执行结果由定时任务系统管理，写进长期记忆会变成
+        # 「现在是定时任务的执行时刻…」这类自然问句永远召不回的噪声
+        # （2026-11-07 实测：库中 85 条任务配置/执行类记忆，占完全召不回样本的一半）。
+        try:
+            from internal.model import Conversation
+
+            conv = (
+                self.db.session.query(Conversation)
+                .filter(Conversation.id == conversation_id)
+                .first()
+            )
+            if conv is not None and str(getattr(conv, "invoke_from", "") or "") == "schedule":
+                logger.info(
+                    "定时任务会话不写长期记忆 conv=%s", conversation_id
+                )
+                return {"status": "skipped", "reason": "schedule_session"}
+        except Exception:
+            logger.debug("检查会话来源失败（继续系统写入）", exc_info=True)
+
         if not query or not ai_response:
             return None
 

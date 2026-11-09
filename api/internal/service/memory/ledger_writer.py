@@ -614,6 +614,10 @@ class LedgerWriter:
                 summary_extra_props = {
                     "importance": importance,
                     "retention": retention,
+                    # 原文留档（2026-11-07）：SUMMARY 路径的 content 是「提优后的
+                    # 可检索表述」，原文放 raw_content 仅供审计/追溯，不参与召回、
+                    # 不进向量。提优不得失真，原文必须可回查。
+                    "raw_content": event.content,
                 }
                 if salience_score is not None:
                     summary_extra_props["salience_score"] = float(salience_score)

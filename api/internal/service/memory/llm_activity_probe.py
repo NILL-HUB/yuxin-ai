@@ -551,7 +551,13 @@ class LLMActivityProbe:
                 type(final_result).__name__,
                 exc,
             )
-            return structured.invoke(prompt)
+            # 2026-11-07 修复：回退 invoke 也可能返回 AIMessage（provider 不支持
+            # with_structured_output 时 fallback 链返回原始消息），必须再做一次
+            # 归一化，否则调用方会拿到 AIMessage 并触发
+            # `'AIMessage' object has no attribute 'confidence'`。
+            return LLMActivityProbe._coerce_structured_result(
+                structured.invoke(prompt), response_model
+            )
 
     @staticmethod
     def _coerce_structured_result(result: Any, response_model: type) -> Any:

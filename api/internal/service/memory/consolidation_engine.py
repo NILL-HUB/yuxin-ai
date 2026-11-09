@@ -1502,7 +1502,7 @@ class ConsolidationEngine:
               AND (peer.storage_tier IS NULL OR peer.storage_tier = 'hot')
               AND peer.is_active <> false
             WITH peer, count(DISTINCT en) AS shared
-            WHERE shared >= 2
+            WHERE shared >= 1
             RETURN peer.node_id AS node_id,
                    peer.content AS content,
                    peer.summary AS summary,
@@ -1513,7 +1513,15 @@ class ConsolidationEngine:
             LIMIT 10
             """
             with driver.session() as session:
-                cluster = [dict(record) for record in session.run(cypher, {"ep_id": ep_id})]
+                # 2026-11-07 修复：Cypher 里的 owner 谓词需要 user_id 参数，
+                # 此前只传 ep_id → 每次抛 ParameterMissing → 被 except 吞掉后
+                # 回退内容匹配 → 簇永远只有自己 → SemanticMemory 0 产出。
+                cluster = [
+                    dict(record)
+                    for record in session.run(
+                        cypher, {"ep_id": ep_id, **owner.neo4j_props()}
+                    )
+                ]
         except Exception:
             logger.warning("_find_similar_cluster: 实体重叠聚类失败，回退内容匹配", exc_info=True)
             cluster = self._fallback_content_match(driver, owner_key, ep_id, content)
