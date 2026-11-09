@@ -145,7 +145,8 @@ class LexicalRecallService:
                 text(
                     f"""SELECT um.id::text AS id, um.content, um.memory_type,
                                coalesce(um.metadata->>'aliases', '') AS aliases,
-                               coalesce(um.metadata->>'memory_point', '') AS memory_point
+                               coalesce(um.metadata->>'memory_point', '') AS memory_point,
+                               coalesce(um.metadata->>'raw_content', '') AS raw_content
                         FROM user_memory um
                         WHERE {where} AND um.status='active'
                           AND um.memory_type NOT IN ('diary', 'secret')"""
@@ -157,7 +158,7 @@ class LexicalRecallService:
             inv: dict[str, list[str]] = {}
             alias_inv: dict[str, list[str]] = {}
             docs: dict[str, dict] = {}
-            for mid, content, mtype, aliases_raw, point in rows:
+            for mid, content, mtype, aliases_raw, point, raw_content in rows:
                 text = str(content or "")
                 docs[mid] = {"c": text[:300], "t": str(mtype or "")}
                 # 索引三类文本：原文要点 + 触发词（别名）+ 记忆点（原文细节句）。
@@ -173,7 +174,11 @@ class LexicalRecallService:
                     key = str(a).strip()
                     if 1 <= len(key) <= 6:
                         alias_inv.setdefault(key, []).append(mid)
-                indexed = " ".join([text, alias_text, str(point or "")])
+                # 原始对话文本（用户原话）也进索引：这是「写入侧与召回侧对应」的关键——
+                # 用户复述自己说过的话时，字面就落在 raw_content 里（摘要会抹掉这些词）。
+                # 摘要/别名/记忆点/原话四者叠加，覆盖「结论式」「口语别称」「原话复述」三种问法。
+                raw_text = str(raw_content or "")[:300]
+                indexed = " ".join([text, alias_text, str(point or ""), raw_text])
                 for tok in self._tokens(indexed)[:_MAX_TOKENS_PER_DOC]:
                     inv.setdefault(tok, []).append(mid)
             total = max(len(rows), 1)
