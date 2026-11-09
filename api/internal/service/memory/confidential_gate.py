@@ -47,6 +47,7 @@ def gated_recall(
     query: str,
     max_chars: int,
     is_read_confirmation,
+    history=None,
 ) -> MemoryRecallOutcome:
     """带机密闸门的对话召回：返回文本 + 待确认条目 + 确认 id。"""
     access = resolve_confidential_access(
@@ -63,6 +64,7 @@ def gated_recall(
         max_chars=max_chars,
         access=access,
         status=status,
+        history=history,
     )
     outcome = MemoryRecallOutcome(text=text or "")
     withheld = list(status.get("withheld") or [])

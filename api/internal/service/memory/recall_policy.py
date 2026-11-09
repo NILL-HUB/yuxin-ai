@@ -31,8 +31,13 @@ from internal.service.memory.policy_router import PolicyRouter
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MIN_SCORE = 0.35
-DEFAULT_SCORE_RATIO = 0.95
+DEFAULT_MIN_SCORE = 0.20
+# 相对门槛 0.95 → 0.80（2026-11-06）：0.95 只留「几乎同分」的 top1，
+# 多相关画像（「文件名固定」+「不重建已有文件」）会被截掉。0.80 保留 top
+# 附近的相关条目；更远的噪声仍由 min_score 与 top_k 挡住。
+DEFAULT_SCORE_RATIO = 0.80
+# 外部资讯的绝对门槛保持 0.35：记忆只是画像增强，宁可不用也不要注入无关画像。
+EXTERNAL_MIN_SCORE = 0.35
 # 对话召回总预算（从召回启动时刻算起，下游指挥/装配耗时自动抵扣）：
 # - 开放式记忆追问：记忆就是答案，允许更长等待；
 # - 外部资讯：记忆只是画像增强，短预算避免拖慢；
@@ -246,6 +251,7 @@ class MemoryRecallPolicy:
                 open_ended_recall=open_ended_recall,
                 # 外部资讯不需要翻冷层：5s 预算优先保证画像响应
                 allow_cold=False,
+                min_score=EXTERNAL_MIN_SCORE,
             )
 
         return MemoryRecallPlan(

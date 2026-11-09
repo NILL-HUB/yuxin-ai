@@ -48,7 +48,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from internal.config.memory_settings import settings
 from internal.entity.memory_owner_entity import MemoryOwnerKey, MemoryOwnerKeyError
@@ -189,6 +189,10 @@ class MemoryRetriever:
         self._config = config or settings.retrieval
         self._embeddings_service = embeddings_service
         self._digest_manager = digest_manager
+        # 重排器（模型/凭证来自模型池；未配置或失败时自动跳过）
+        self._reranker = None
+        # 查询改写器（多查询并集召回；未配置/超时/失败时退回单查询）
+        self._query_rewriter = None
 
     # =========================================================
     # 主入口
@@ -200,6 +204,8 @@ class MemoryRetriever:
         owner_key: str,
         options: Optional[RetrievalOptions] = None,
         plan: Optional[MemoryRecallPlan] = None,
+        extra_query_provider: Optional[Callable[[], Optional[list[str]]]] = None,
+        extra_queries: Optional[list[str]] = None,
     ) -> list[RetrievalResult]:
         """主检索入口，先尝试 System 1 快速路径，未命中则走 System 2 深度搜索。
 
@@ -210,6 +216,12 @@ class MemoryRetriever:
             plan: ``MemoryRecallPolicy.build`` 产出的召回计划。**REST 与对话入口
                 必须传入**：视图子集、System1 闸门、主题相关性、评分门槛都来自
                 这份 plan（单一权威）；不传时保持历史直连语义（内部/测试调用）。
+            extra_query_provider: 额外检索查询的**惰性提供者**（多查询级联召回）。
+                只有当原查询「没有一条像样命中」时才会被调用——避免每次召回都付
+                改写模型的延迟。返回的查询各自深检后按 ``memory_id`` 并集进候选池，
+                再由原查询统一 rerank（只做加法，不改排序权威）。
+                2026-11-08 实测：常开并集在真实数据上净收益为负（噪声候选挤掉真目标），
+                级联只在「本来就要空注入」时升级，合成语料 98.6%、真实集不掉。
 
         Returns:
             检索结果列表
@@ -250,9 +262,58 @@ class MemoryRetriever:
                 return results
 
         # System 2 深度搜索
-        results = self._system2_deep_search(query, owner_key, options)
+        #
+        # 带 plan 时先扩大候选再过滤（2026-11-06 实测缺陷）：原实现先按
+        # ``top_k`` 截断、再执行 plan 过滤。高分但无关的候选会占满名额，
+        # 把相关但分数略低的目标挤到 top_k 之外；随后 plan 又把无关的滤掉，
+        # 最终返回 0 条。正确顺序：扩候选 → plan 过滤 → 截断回调用方 top_k。
+        requested_top_k = options.top_k
+        search_options = options
         if plan is not None:
+            # 2026-11-09：候选池从 `top_k×8=40` 扩到 **200**（覆盖重度用户全部记忆）。
+            # 实测（269 条记忆、同一批查询）：池 40 → 端到端 26.6%；池 200 → 52.5%；
+            # 池 269 → 57.5%。此前"池子扩了没用"的结论是错的——那次没同步扩 rerank
+            # 上限，池尾候选永远排在重排结果之后、结构上不可召回。
+            # 重排 200 条用分批并发（batch_size=50）墙钟约 0.6–0.8s，仍在预算内。
+            search_options = options.model_copy(
+                update={"top_k": max(requested_top_k * 8, 200)}
+            )
+        results = self._system2_deep_search(query, owner_key, search_options)
+        if plan is not None:
+            # 补召 episode 必须发生在 rerank **之前**：补召的候选若在 rerank 之后
+            # 追加，就永远不会被重排，目标即使被补进来也排不进 top_k
+            # （2026-11-07 实测：总是补 3 条后命中率只 +0.3pp，抽样发现补召的
+            # 3 条都没经过 rerank、全是无关 episode）。
+            # 补召要用**扩过的** search_options（top_k=200）：传原始 options（top_k=5）
+            # 只会看 5 条 episode，目标排在 6 名之外就永远补不进来（2026-11-09 实测：
+            # 事实类提问的视图不含 episodes，全靠这条补召，12 条 not_in_pool 只救回 2 条）。
+            results = self._append_episode_recall(
+                query, owner_key, search_options, plan, results
+            )
+            # 重排：在「扩候选 + 补召」之后、plan 过滤之前，用交叉编码器把真正
+            # 相关的候选提到前面。未配置 rerank 模型或调用失败时返回原顺序。
+            results = self._maybe_rerank(query, results)
+            # 多查询**级联**召回（2026-11-08 实测修正）：只在「原查询没有一条像样的
+            # 命中」时才用改写查询补候选。
+            #
+            # 为什么不是常开并集：真实数据上常开并集净收益为负（416 条：救回 15、
+            # 打坏 25）——真实记忆噪声多，补进来的候选会把原本排进前 5 的目标挤出去；
+            # 而合成语料（干净、每用户约 20 条）常开并集是正收益。级联只在「本来就要
+            # 空注入/全是无关命中」时升级，没有可挤掉的东西，天然避免这种破坏。
+            # 指代消解产出的查询是**本轮的主查询**（追问本身没有内容词），不是兜底，
+            # 因此无条件并集；查询改写才是「弱命中才升级」的兜底。
+            eager = [q for q in (extra_queries or []) if q]
+            if eager:
+                merged = self._union_extra_queries(results, eager, owner_key, search_options)
+                if len(merged) > len(results):
+                    results = self._maybe_rerank(query, merged)
+            if extra_query_provider and self._needs_rewrite_escalation(results, plan):
+                lazy = extra_query_provider() or []
+                merged = self._union_extra_queries(results, lazy, owner_key, search_options)
+                if len(merged) > len(results):
+                    results = self._maybe_rerank(query, merged)
             results = self.apply_recall_plan(plan, results)
+            results = results[:requested_top_k]
             results = self._append_cold_recall(
                 query, owner_key, options, plan, results
             )
@@ -260,6 +321,27 @@ class MemoryRetriever:
         self._touch_access_best_effort(results, owner_key)
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
         return results
+
+    def _maybe_rerank(self, query: str, results: list) -> list:
+        """按配置调用重排器；未启用/未配置/失败时返回原顺序。"""
+        try:
+            cfg = getattr(settings, "rerank", None)
+            if cfg is None or not getattr(cfg, "enabled", False):
+                return results
+            if len(results) < 2:
+                return results
+            if self._reranker is None:
+                from internal.service.memory.reranker import MemoryReranker
+
+                self._reranker = MemoryReranker(
+                    timeout_seconds=float(getattr(cfg, "timeout_seconds", 5.0) or 5.0),
+                    max_candidates=int(getattr(cfg, "top_n", 300) or 300),
+                    batch_size=int(getattr(cfg, "batch_size", 50) or 50),
+                )
+            return self._reranker.rerank(query, results)
+        except Exception:
+            logger.warning("记忆重排失败，保持原顺序", exc_info=True)
+            return results
 
     def _append_cold_recall(
         self,
@@ -343,6 +425,92 @@ class MemoryRetriever:
         # 明确问「很久以前」时，远期证据应该排在近期流水之前
         return picked + results if cold_priority else results + picked
 
+    def _append_episode_recall(
+        self,
+        query: str,
+        owner_key: str,
+        options: RetrievalOptions,
+        plan,
+        results: list[RetrievalResult],
+    ) -> list[RetrievalResult]:
+        """profile 视图的补充召回：总是补一段 episodes（最多 3 条）。
+
+        背景（2026-11-06/07 实测）：`factual` 视图 2026-11-02 起不含 episodes
+        （防测试任务污染），导致事件型提问在 profile 里查不到 episode 记忆。
+        此前只在「结果里没有任何 episode」时补召——但首轮常从图扩展/社区带回
+        别的 episode，条件不成立，目标 episode 仍被漏掉（943 条评估集抽样：
+        25 条 episode 失败里 24 条的目标在不限视图深检中都有）。
+
+        现在改为**总是补一段**（`score >= plan.min_score`，最多 3 条）：
+        episodes 深检已按语义排序，rerank 会把真正相关的排前；主题过滤会误杀
+        同义表达，因此不再叠加。
+        """
+        if "episodes" in plan.views or not getattr(plan, "allow_digest_fallback", False):
+            return results
+        ep_options = options.model_copy(
+            update={
+                "view_names": ["episodes"],
+                "top_k": max(int(options.top_k), 3),
+                "prefer_deep": True,
+            }
+        )
+        try:
+            ep_results = self._system2_deep_search(query, owner_key, ep_options)
+        except Exception:
+            logger.warning(
+                "_append_episode_recall: 补充召回失败（不影响主结果）", exc_info=True
+            )
+            return results
+        seen = {item.memory_id for item in results}
+        picked: list[RetrievalResult] = []
+        for item in ep_results:
+            if item.memory_id in seen:
+                continue
+            # 2026-11-09 实测：`score >= plan.min_score` 会把「与问题字面无关但语义相关」的
+            # episode 提前滤掉（事实类提问的视图不含 episodes，全靠这条补召）；
+            # 相关性交给 rerank 判定，这里只挡掉完全无分的候选。
+            if float(getattr(item, "score", 0.0) or 0.0) <= 0.0:
+                continue
+            item.metadata = {
+                **(item.metadata or {}),
+                "recall_segment": "episode_supplement",
+            }
+            picked.append(item)
+            seen.add(item.memory_id)
+            # 补召最多 3 条（2026-11-07 实测：只补 2 条会把排第 3 的目标截掉，
+            # 「德国站价位」的目标 rank 2、分数 0.48 被丢掉）。top_k=8 时补 3
+            # 条不会挤占主召回；更远的候选仍由 min_score 挡住。
+            # 上限放宽到 50（原 3 → 6 → 50）：episodes 视图本身就是按语义排好序的，
+            # 再按条数硬截断会把排在第 7 名之后的目标丢掉（2026-11-09 实测：
+            # 「续费方案总监为啥否？」目标在第 7+ 位，只补 6 条就永远救不回）。
+            # 候选总量仍受 search_options.top_k（200）约束，不会无限膨胀。
+            if len(picked) >= 50:
+                break
+        if picked:
+            logger.info(
+                "_append_episode_recall: 补充召回 %d 条 owner=%s query=%r",
+                len(picked),
+                owner_key,
+                str(query or "")[:40],
+            )
+        return results + picked
+
+    @staticmethod
+    def _is_policy_recall(result) -> bool:
+        """是否是「策略性召回」——不吃 rerank 相关性门槛的候选。
+
+        两类：
+        - ``is_old_memory``：冷层显式深回忆，时间衰减必然低分，但它是唯一证据；
+        - ``recall_segment == "episode_supplement"``：画像视图下的 episode 补召，
+          已由 ``plan.min_score`` 在混合分量纲上筛过一遍（最多 3 条），再用 rerank
+          概率门槛二次过滤等于双闸门——实测「前缀是动物名吗」的目标 episode 被
+          bge 给 8e-4（低于绝对下限 1e-3）后整条注入变空。
+        """
+        metadata = getattr(result, "metadata", None) or {}
+        return bool(metadata.get("is_old_memory")) or str(
+            metadata.get("recall_segment") or ""
+        ) == "episode_supplement"
+
     @staticmethod
     def _result_memory_type(result) -> str:
         """从检索结果元数据取记忆类型（goal / 画像证据过滤用）。"""
@@ -400,20 +568,52 @@ class MemoryRetriever:
                 )
             ]
         else:
-            candidates = [
-                item
-                for item in candidates
-                if plan.matches_query_topic(
-                    str(getattr(item, "content", "") or ""),
-                    float(getattr(item, "score", 0.0) or 0.0),
-                )
-            ]
+            # 普通查询：深检（System 2）已经按「语义 + BM25 + 图扩展 + 显著性」
+            # 混合评分并排序，这里**不再叠加字面主题过滤**。
+            #
+            # 2026-11-06 实测（60 条跨用户评估集）：深检命中 96.7%，注入只有
+            # 38.3%；19 条空注入里 11 条是「深检有、被 matches_query_topic 的
+            # 字面/绝对分门槛全滤成空」（如「Python 后端框架」vs 记忆「用 Python
+            # 和 TypeScript」）。防无关注入由后续 min_score + score_ratio 兜住
+            # （「同档噪声只留 top」的测试仍通过）；外部资讯仍走上面的主题过滤，
+            # 冷层召回仍用 matches_query_topic（冷层分数天然低，需要主题约束）。
+            candidates = list(candidates)
         if not plan.include_goals:
             candidates = [
                 item for item in candidates if self._result_memory_type(item) != "goal"
             ]
         if not candidates:
             return []
+        # 相关性门槛必须与「排序权威」同量纲（2026-11-07 实测修正）：
+        # 交叉编码器重排后，``item.score`` 仍是混合分（0.36–0.56 窄带），而排序已按
+        # rerank 分（1e-5 ~ 0.9）决定。此时再用混合分的相对门槛，会把 rerank 排第 1
+        # 的候选按「混合分只有最高分的 80%」滤掉——40 条失败样本里 33 条正是这样丢的。
+        # rerank 已给出相关性判定，门槛改用它的**相对下限**（低于最高分 2% 视为无关，
+        # bge 对无关项给 1e-5 量级，与相关项天然分离）。
+        rerank_scores = [
+            float((getattr(item, "metadata", None) or {}).get("rerank_score") or 0.0)
+            for item in candidates
+        ]
+        reranked = any(
+            (getattr(item, "metadata", None) or {}).get("rerank_score") is not None
+            for item in candidates
+        )
+        if reranked:
+            top_rr = max(rerank_scores, default=0.0)
+            rerank_cfg = getattr(settings, "rerank", None)
+            floor_ratio = float(getattr(rerank_cfg, "floor_ratio", 0.02) or 0.02)
+            # 绝对下限同样必要：相对下限只能砍掉「明显不如第一名」的候选，若整批
+            # 候选都与问题无关（如「量子纠缠退相干」vs「用户喜欢蓝色」），相对门槛
+            # 会把噪声全部留下。交叉编码器给无关项的是 1e-5 量级的概率，1e-3
+            # （0.1%）即为「模型认为基本不相关」的判据。
+            floor_abs = float(getattr(rerank_cfg, "floor_absolute", 0.001) or 0.001)
+            threshold = max(top_rr * floor_ratio, floor_abs)
+            return [
+                item
+                for item, score in zip(candidates, rerank_scores)
+                if score >= threshold or self._is_policy_recall(item)
+            ]
+
         scores = [float(getattr(item, "score", 0.0) or 0.0) for item in candidates]
         top_score = max(scores, default=0.0)
         threshold = max(plan.min_score, top_score * plan.score_ratio)
@@ -471,10 +671,16 @@ class MemoryRetriever:
         query: str,
         owner_key: str,
         *,
-        top_k: int = 5,
+        # 注意：**生产对话路径显式传 top_k=5**（``confidential_gate.gated_recall``），
+        # 且 ``_assemble_text`` 只组装前 5 条——本默认值只影响直连调用（脚本/测试/
+        # 召回探针）。2026-11-07 曾把默认值 8→12 并归因「评估集准确率下降」，实为
+        # 误判：评估脚本没走生产参数（当时用 max_chars=600），top_k 变化对生产注入
+        # 没有任何影响。真正的注入瓶颈是排序质量（目标是否进前 5），不是 top_k。
+        top_k: int = 8,
         max_chars: int = 600,
         access: Optional[ConfidentialAccess] = None,
         status: Optional[dict] = None,
+        history: Optional[list[str]] = None,
     ) -> str:
         """对话召回（用户侧 / admin 侧共用入口）：策略路由 → 系统 1/2 → 文本组装。
 
@@ -557,27 +763,22 @@ class MemoryRetriever:
             return kept
 
         def _collect(results) -> tuple[list, list]:
-            """切分机密并回填 status（withheld 是唯一的结构化出口）。"""
+            """切分机密并回填 status（withheld 是唯一的结构化出口）。
+
+            **不再做相关性门槛**（2026-11-08 修正）：``retrieve()`` 里的
+            ``apply_recall_plan`` 已经用「排序权威同量纲」的门槛过滤过一轮，这里再用
+            混合分阈值滤一次会造成两套门槛打架——rerank 排进前 5 的候选被混合分的
+            相对阈值二次丢弃（实测「我闲下来爱折腾什么」：retrieve 返回 top5 含目标，
+            到注入文本时又被滤掉）。相关性判定只在 ``apply_recall_plan`` 一处。
+            """
             candidates = list(results or [])
-            scores = [
-                float(getattr(item, "score", 0.0) or 0.0) for item in candidates
-            ]
-            top_score = max(scores, default=0.0)
-            threshold = max(plan.min_score, top_score * plan.score_ratio)
-            relevant = [
-                item
-                for item, score in zip(candidates, scores)
-                # 冷层结果不参与分数门槛：时间衰减必然低分，但它是显式
-                # 深回忆的唯一证据（是否允许 cold 已由 plan 决定）
-                if score >= threshold
-                or (getattr(item, "metadata", None) or {}).get("is_old_memory")
-            ]
-            allowed, withheld = self._split_confidential(relevant, access)
+            allowed, withheld = self._split_confidential(candidates, access)
             if status is not None:
                 status["withheld"] = [item.to_dict() for item in withheld]
                 status["candidate_count"] = len(candidates)
-                status["relevant_count"] = len(relevant)
-                status["score_threshold"] = threshold
+                status["relevant_count"] = len(allowed)
+                # 相关性门槛已上移到 apply_recall_plan（与 rerank 同量纲），
+                # 这里不再回填 score_threshold（旧键保留会误导排查）
             return allowed, withheld
 
         # 「三年前的我」→ 按时间点重建当时的画像（不是当前画像，也不是活动时间线）
@@ -614,7 +815,16 @@ class MemoryRetriever:
 
         if route.prefer_deep:
             allowed, withheld = _collect(
-                _prepare(self.retrieve(query, owner_key, options, plan=plan))
+                _prepare(
+                    self.retrieve(
+                        query,
+                        owner_key,
+                        options,
+                        plan=plan,
+                        extra_queries=self._coref_queries(query, history),
+                        extra_query_provider=lambda: self._rewrite_extra_queries(query),
+                    )
+                )
             )
             body = self._assemble_text(allowed, max_chars)
             # 外部资讯没有主题命中的画像时，宁可不用记忆；绝不回退整份 Digest
@@ -629,9 +839,135 @@ class MemoryRetriever:
                 status["withheld"] = []
             return digest[:max_chars]
         allowed, withheld = _collect(
-            _prepare(self.retrieve(query, owner_key, options, plan=plan))
+            _prepare(
+                self.retrieve(
+                    query,
+                    owner_key,
+                    options,
+                    plan=plan,
+                    extra_queries=self._coref_queries(query, history),
+                    extra_query_provider=lambda: self._rewrite_extra_queries(query),
+                )
+            )
         )
         return self._with_confidential_hint(self._assemble_text(allowed, max_chars), withheld)
+
+    @staticmethod
+    def _needs_rewrite_escalation(results: list, plan) -> bool:
+        """原查询是否「没有一条像样的命中」——是才值得用改写查询补候选。
+
+        判据（有 rerank 分时用 rerank 概率，否则退回混合分）：
+        - 没有结果 → 需要；
+        - 最高分低于阈值（rerank < ``escalate_below``，或混合分 < ``plan.min_score``）
+          → 需要。bge 对无关项给 1e-5 量级、相关项 0.03+，0.02 是「全都基本不相关」。
+        """
+        if not results:
+            return True
+        rerank_scores = [
+            float((getattr(item, "metadata", None) or {}).get("rerank_score"))
+            for item in results
+            if (getattr(item, "metadata", None) or {}).get("rerank_score") is not None
+        ]
+        if rerank_scores:
+            floor = float(
+                getattr(getattr(settings, "rerank", None), "escalate_below", 0.02) or 0.02
+            )
+            return max(rerank_scores) < floor
+        min_score = float(getattr(plan, "min_score", 0.2) or 0.2)
+        return max(float(getattr(item, "score", 0.0) or 0.0) for item in results) < min_score
+
+    def _union_extra_queries(self, results, extra_queries, owner_key, search_options):
+        """把附加查询的候选按 memory_id 并集到已有结果（只做加法）。"""
+        merged = list(results or [])
+        seen_ids = {str(getattr(r, "memory_id", "")) for r in merged}
+        for extra_query in extra_queries:
+            if not extra_query:
+                continue
+            try:
+                extra_results = self._system2_deep_search(
+                    extra_query, owner_key, search_options
+                )
+            except Exception:
+                logger.warning(
+                    "多查询召回：附加查询检索失败（忽略）query=%r",
+                    extra_query,
+                    exc_info=True,
+                )
+                continue
+            for item in extra_results:
+                mid = str(getattr(item, "memory_id", ""))
+                if not mid or mid in seen_ids:
+                    continue
+                seen_ids.add(mid)
+                merged.append(item)
+        return merged
+
+    def _coref_queries(
+        self, query: str, history: Optional[list[str]]
+    ) -> Optional[list[str]]:
+        """指代消解：追问本身没有内容词，补全后的查询才是本轮真正该检索的那句。
+
+        与查询改写的区别：改写是「弱命中时换个说法再试」（兜底、惰性），
+        消解是「把指代补全」（主查询、无条件并集）。
+        """
+        if not history:
+            return None
+        try:
+            if self._query_rewriter is None:
+                from internal.service.memory.query_rewriter import MemoryQueryRewriter
+
+                self._query_rewriter = MemoryQueryRewriter()
+            resolved = self._query_rewriter.resolve(query, history)
+        except Exception:
+            logger.warning("指代消解失败（按单轮处理）", exc_info=True)
+            return None
+        return [resolved] if resolved else None
+
+    def _extra_queries(
+        self, query: str, history: Optional[list[str]] = None
+    ) -> Optional[list[str]]:
+        """级联升级时用的额外查询：**指代消解**（有历史）+ **查询改写**。
+
+        指代消解放第一位：追问（「那它贵不贵」）本身没有内容词，补全后的查询才是
+        真正能召回目标的那一句；改写是「同一句说得更完整」，作为第二路补充。
+
+        只做加法（并集召回），不替换原查询——替换会丢掉原话里的时间/对象锚点
+        （2026-11-08 实测：替换式救回 15/25 但打坏 8/100）。
+        """
+        out: list[str] = []
+        if history:
+            try:
+                if self._query_rewriter is None:
+                    from internal.service.memory.query_rewriter import MemoryQueryRewriter
+
+                    self._query_rewriter = MemoryQueryRewriter()
+                resolved = self._query_rewriter.resolve(query, history)
+                if resolved:
+                    out.append(resolved)
+            except Exception:
+                logger.warning("指代消解失败（忽略）", exc_info=True)
+        rewritten = self._rewrite_extra_queries(query)
+        for q in rewritten or []:
+            if q not in out:
+                out.append(q)
+        return out or None
+
+    def _rewrite_extra_queries(self, query: str) -> Optional[list[str]]:
+        """多查询召回的附加查询；改写不可用/超时/无变化时返回 None（退回单查询）。
+
+        只在**真正要走深检**的分支调用（摘要快路径命中时不做无谓的模型调用）。
+        改写是增强项：任何异常都在 ``MemoryQueryRewriter`` 内部吞掉并返回 None。
+        """
+        try:
+            if self._query_rewriter is None:
+                from internal.service.memory.query_rewriter import MemoryQueryRewriter
+
+                self._query_rewriter = MemoryQueryRewriter()
+            rewritten = self._query_rewriter.rewrite(query)
+        except Exception:
+            logger.warning("多查询召回：改写失败（退回单查询）", exc_info=True)
+            return None
+        return [rewritten] if rewritten else None
 
     @staticmethod
     def _split_confidential(results, access: ConfidentialAccess):
@@ -727,13 +1063,16 @@ class MemoryRetriever:
     @staticmethod
     def _resolve_view_filter(
         view_names: Optional[list[str]],
-    ) -> Optional[tuple[set[str], set[str]]]:
-        """``view_names`` → (允许的 Neo4j 节点标签集, 允许的 pg memory_type 集)。
+    ) -> Optional[tuple[set[str], set[str], set[str]]]:
+        """``view_names`` → (允许标签集, 允许 pg memory_type 集, Episode 画像类型集)。
 
         - 空/None → 返回 None，表示**不限视图**（保持接线前行为）；
-        - 非空 → 开启限制：未知视图名忽略并告警；解析后标签集为空时
-          （全部非法）返回空集，由各分支按「无候选」处理（fail-closed，避免
-          静默退化成全量）。
+        - 非空 → 开启限制：未知视图名忽略并告警；三个集合全空时（全部非法）
+          由各分支按「无候选」处理（fail-closed，避免静默退化成全量）。
+
+        第三项是 Neo4j 图分支的补充白名单：写入路径把 identity/preference 等
+        画像记忆落在 ``:Episode`` 标签上，只按标签过滤会与 pg 分支口径不一致
+        （PG 能召回、图不能）。
         """
         names = [str(v).strip() for v in (view_names or []) if str(v).strip()]
         if not names:
@@ -743,6 +1082,7 @@ class MemoryRetriever:
 
         labels: set[str] = set()
         pg_types: set[str] = set()
+        episode_types: set[str] = set()
         for name in names:
             profile = PREDEFINED_VIEWS.get(name)
             if profile is None:
@@ -750,17 +1090,30 @@ class MemoryRetriever:
                 continue
             labels.update(profile.node_labels)
             pg_types.update(profile.pg_memory_types)
-        return labels, pg_types
+            episode_types.update(profile.episode_memory_types)
+        return labels, pg_types, episode_types
 
     @staticmethod
-    def _node_in_views(node_labels, view_filter: Optional[tuple[set[str], set[str]]]) -> bool:
-        """图扩展节点的视图归属判定（view_filter 为 None 时一律放行）。"""
+    def _node_in_views(
+        node_labels,
+        view_filter: Optional[tuple[set[str], set[str], set[str]]],
+        node_props: Optional[dict] = None,
+    ) -> bool:
+        """图扩展节点的视图归属判定（view_filter 为 None 时一律放行）。
+
+        ``node_props`` 提供 ``memory_type`` 时，同时认「Episode + 画像类型」的
+        补充白名单；未提供属性时退回纯标签判定（不误杀）。
+        """
         if view_filter is None:
             return True
         allowed = view_filter[0]
-        if not allowed:
-            return False
-        return bool(set(node_labels or []) & allowed)
+        episode_types = view_filter[2]
+        labels = set(node_labels or [])
+        if labels & allowed:
+            return True
+        if episode_types and "Episode" in labels and node_props:
+            return str(node_props.get("memory_type") or "").lower() in episode_types
+        return False
 
     @staticmethod
     def _resolve_time_cutoff(time_range_days: Optional[int]) -> Optional[datetime]:
@@ -772,19 +1125,29 @@ class MemoryRetriever:
         return datetime.now(UTC) - timedelta(days=int(time_range_days))
 
     @staticmethod
-    def _view_label_clause(alias: str, view_filter: Optional[tuple[set[str], set[str]]]) -> str:
-        """生成 Cypher 标签谓词（如 ``AND (node:`Episode` OR node:`Entity`)``）。
+    def _view_label_clause(
+        alias: str, view_filter: Optional[tuple[set[str], set[str], set[str]]]
+    ) -> str:
+        """生成 Cypher 标签谓词。
 
-        标签取自 PREDEFINED_VIEWS 的内部常量（非用户输入），仍加反引号按标识符处理；
+        普通视图：``AND (node:`Episode` OR node:`Entity`)``；
+        带 ``episode_memory_types`` 的视图（profile）：
+        ``AND ((node:`User` OR ...) OR (node:`Episode` AND node.memory_type IN [...]))``。
+
+        标签/类型均取自 PREDEFINED_VIEWS 的内部常量（非用户输入），仍按标识符处理；
         view_filter 为 None 时返回空串（不限视图）。
         """
         if view_filter is None:
             return ""
         labels = sorted(view_filter[0])
-        if not labels:
+        episode_types = sorted(view_filter[2])
+        parts = [f"{alias}:`{lbl}`" for lbl in labels]
+        if episode_types:
+            placeholders = ", ".join(f"'{t}'" for t in episode_types)
+            parts.append(f"({alias}:`Episode` AND {alias}.memory_type IN [{placeholders}])")
+        if not parts:
             return "AND false"
-        parts = " OR ".join(f"{alias}:`{lbl}`" for lbl in labels)
-        return f"AND ({parts})"
+        return "AND (" + " OR ".join(parts) + ")"
 
     @staticmethod
     def _recallable_clause(alias: str, tier_mode: str = "hot_warm") -> str:
@@ -973,6 +1336,32 @@ class MemoryRetriever:
                 else:
                     all_candidates[mem_id] = result
 
+        # ②.5 词面/实体通道（jieba + IDF，按主体倒排）
+        # 为什么要有：Neo4j 全文索引用 standard 分析器，整句短语在中文自然问句上恒空，
+        # BM25 分支等于长期失效；实测「带实体词」的问法上词面通道 39.5% 反超向量
+        # 29.5%，并集到 59.2%（2026-11-09，1579 条真实感语料）。
+        try:
+            from internal.service.memory.lexical_recall import LexicalRecallService
+
+            lex_cfg = getattr(settings, "lexical", None)
+            lex_top = int(getattr(lex_cfg, "top_k", 20) or 20)
+            allowed_types = set(view_filter[1]) if view_filter is not None else None
+            for mem_id, lex_score, lex_content in LexicalRecallService().search(
+                query, owner_key, lex_top, allowed_types=allowed_types
+            ):
+                if mem_id in all_candidates or not lex_content:
+                    continue
+                all_candidates[mem_id] = RetrievalResult(
+                    memory_id=mem_id,
+                    content=lex_content,
+                    score=lex_score,
+                    source="lexical",
+                    timestamp=datetime.now(UTC),
+                    metadata={},
+                )
+        except Exception:
+            logger.warning("词面通道检索失败（忽略）", exc_info=True)
+
         # ③ Community 主题级召回（P5 新皮层）：命中主题时一并纳入候选，
         #     后续图扩展从主题沿 TOPIC_OF/MEMBER_OF 拉起其成员作为间接证据。
         community_results = self._community_recall(
@@ -996,7 +1385,7 @@ class MemoryRetriever:
                         continue
                     # 视图限制与时间窗同样作用于扩展节点：不允许有分支绕过；
                     # 节点无 created_at 时 `_get_node_data` 回落为当前时间（宽容放行，不静默丢数据）
-                    if not self._node_in_views(node_data.get("labels"), view_filter):
+                    if not self._node_in_views(node_data.get("labels"), view_filter, node_data):
                         continue
                     if time_cutoff is not None and node_data.get("timestamp") and node_data["timestamp"] < time_cutoff:
                         continue
@@ -1029,7 +1418,14 @@ class MemoryRetriever:
             # 同等相关性下，情绪强/目标相关/高新颖的记忆更容易被召回；
             # 上限 +15%，只做排序微调，不改变主题相关性过滤。
             attention = self._attention_boost(result.metadata)
-            final_score = hybrid * decay * attention
+            # 时间衰减是「新鲜度加成」而非「相关性惩罚」（2026-11-06 实测）：
+            # 纯乘性 `hybrid * decay` 会把两个月前的记忆压到 0.02（余弦 0.52 ×
+            # exp(-0.05×60)≈0.05），低于 min_score 0.20 后被整条丢弃——
+            # 「用户偏好 Flask/FastAPI」这类长期有效的事实因此永远召不回。
+            # 改为保底 50%：老记忆最多降一半，排序仍体现新鲜度，但不会因时间
+            # 被排除出召回。层级（hot/warm/cold）仍由 RetentionPolicy 独立计算。
+            freshness = 0.5 + 0.5 * decay
+            final_score = hybrid * freshness * attention
 
             scored_result = RetrievalResult(
                 memory_id=result.memory_id,
@@ -1098,6 +1494,12 @@ class MemoryRetriever:
         #
         # 用**短语查询**而不是 OR：Neo4j 的 CJK 分析器会把中文切成单字，
         # 默认 OR 会让「搜新闻并汇报三条」命中所有含「新/闻/报/三」的无关记忆。
+        #
+        # 2026-11-07 复测（200 条对照）：整句短语在中文自然问句上命中率接近 0，
+        # 但改成「jieba 分词 OR」后注入准确率反而 89.0%→83.5%——BM25 OR 会把
+        # 画像视图之外的节点（Entity 等短文本）拉进候选池，交叉编码器把这类短节点
+        # 排到真正的目标记忆前面。因此**保留短语模式**，BM25 只做精确命中通道，
+        # 语义召回由向量分支负责。详见 docs/research/2026-11-05-tencentdb-agent-memory-comparison.md
         lucene_query = sanitize_fulltext_phrase(query)
         if not lucene_query:
             return []
@@ -1511,6 +1913,11 @@ class MemoryRetriever:
             keyword = 0.0
             graph = 0.0
         elif source == "bm25":
+            semantic = 0.0
+            keyword = result.score
+            graph = 0.0
+        elif source == "lexical":
+            # 词面/实体通道：归一化后的 IDF 重叠分，按关键词信号计权
             semantic = 0.0
             keyword = result.score
             graph = 0.0

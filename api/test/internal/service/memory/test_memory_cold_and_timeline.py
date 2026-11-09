@@ -110,7 +110,8 @@ def test_retrieve_appends_cold_when_priority(monkeypatch):
     cold = _result("cold-1", "很久以前的记忆", 0.01)
 
     def _fake_deep(query, owner_key, options):
-        calls.append(options.tier_mode)
+        # 记录 (层级, 视图)：非 episodes 视图会额外补召一段 episodes（2026-11-07）
+        calls.append((options.tier_mode, tuple(options.view_names or ())))
         if options.tier_mode == "cold":
             return [cold]
         return [hot]
@@ -126,7 +127,9 @@ def test_retrieve_appends_cold_when_priority(monkeypatch):
         plan=plan,
     )
 
-    assert calls == ["hot_warm", "cold"]
+    # ① 主深检 ② episodes 补充召回（plan 视图不含 episodes 时总会补）③ 冷层
+    assert [c[0] for c in calls] == ["hot_warm", "hot_warm", "cold"]
+    assert calls[1][1] == ("episodes",)
     assert [r.memory_id for r in results] == ["cold-1", "hot-1"]
     assert results[0].metadata.get("is_old_memory") is True
     assert "（较早记忆）" in MemoryRetriever._assemble_text(results, 500)
@@ -137,13 +140,16 @@ def test_retrieve_skips_cold_when_not_needed(monkeypatch):
     calls = []
 
     def _fake_deep(query, owner_key, options):
-        calls.append(options.tier_mode)
+        # 记录 (层级, 视图)：非 episodes 视图会额外补召一段 episodes（2026-11-07）
+        calls.append((options.tier_mode, tuple(options.view_names or ())))
         return [
             _result("hot-1", "第一条", 0.9),
             _result("hot-2", "第二条", 0.9),
         ]
 
     monkeypatch.setattr(retriever, "_system2_deep_search", _fake_deep)
+    # 关掉真实重排：本用例只验证冷层触发条件，不依赖外部模型服务
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
     owner = str(uuid4())
     plan = MemoryRecallPolicy.build("你记得我喜欢什么吗", owner)
 
@@ -154,7 +160,8 @@ def test_retrieve_skips_cold_when_not_needed(monkeypatch):
         plan=plan,
     )
 
-    assert calls == ["hot_warm"]
+    # 只跑主深检：视图已含 episodes（不补召），结果数 ≥ cold_min（不查冷层）
+    assert [c[0] for c in calls] == ["hot_warm"]
 
 
 def test_diary_timeline_query_and_assemble():

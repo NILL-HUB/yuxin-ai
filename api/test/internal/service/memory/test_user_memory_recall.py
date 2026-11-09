@@ -39,7 +39,7 @@ def test_owner_key_is_user_scoped(monkeypatch):
     account_id = uuid4()
     captured = {}
 
-    def _fake_text(*, owner_key, query, max_chars):
+    def _fake_text(*, owner_key, query, max_chars, conversation_id=""):
         captured["owner_key"] = owner_key
         return MemoryRecallOutcome(text="召回文本")
 
@@ -60,7 +60,7 @@ def test_char_budget_derived_from_max_tokens(monkeypatch):
 
     captured = {}
 
-    def _fake_text(*, owner_key, query, max_chars):
+    def _fake_text(*, owner_key, query, max_chars, conversation_id=""):
         captured["max_chars"] = max_chars
         return MemoryRecallOutcome()
 

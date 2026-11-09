@@ -223,7 +223,10 @@ class ConsolidationConfig(BaseModel):
     behavior_digest_max_items: int = 3
     # 主动式个性化的按周衰减半衰期（天）：越近的活跃/反馈权重越高
     personalization_half_life_days: int = 7
-    semantic_min_examples: int = 3
+    # 语义提炼簇门槛：3 → 2（2026-11-07 实测：全库只有 5 条 ≥7 天的 active
+    # Episode，3 条相似的簇永远凑不满 → SemanticMemory 0 产出、巩固空转）。
+    # 2 条 + 共享实体 ≥1 让少量老 Episode 也能提炼；LLM 仍会判断是否真有共性。
+    semantic_min_examples: int = 2
     semantic_similarity_threshold: float = 0.8
     # 冲突检测参数
     conflict_check_batch_size: int = 50
@@ -316,6 +319,66 @@ class ColdStorageConfig(BaseModel):
     min_support: int = 3
 
 
+class RerankConfig(BaseModel):
+    """记忆召回重排配置（模型与凭证来自模型池，不在代码里硬编码）。"""
+
+    # 总开关；任何失败自动降级为原顺序，不影响召回
+    enabled: bool = True
+    # 单次 rerank 超时（秒），需小于对话召回预算（普通 6s）。
+    # 2026-11-07 实测：Qwen3-Reranker-8B 处理 20 条候选要 6–35s（3s 超时下约 30%
+    # 查询静默 fail-open，rerank 形同关闭）；换成 bge-reranker-v2-m3 后 20 条约
+    # 0.4s，5s 超时留足余量，仍在 6s 召回预算内。
+    timeout_seconds: float = 5.0
+    # 最多重排多少条候选（其余保持原顺序追加）。
+    # 2026-11-09 实测：**池子越大越好**——同一批查询在 269 条记忆上
+    #   池 40 → 端到端 26.6%；池 100 → 25%（池内 40%×62.5%）；池 200 → **52.5%**
+    #   （池内 72.5%×72.4%）；池 269 → **57.5%**（池内 97.5%×59%）。
+    # 所以这里放到能覆盖「一个重度用户的全部记忆」，用分批并发把延迟压回 1s 内。
+    top_n: int = 300
+    # 单批候选数；>0 时按批并发调用（200 条单次 2.1–2.8s → 4×50 并发约 0.6–0.8s）
+    batch_size: int = 50
+    # 相关性相对下限（占最高 rerank 分的比例）：低于它的候选视为无关。
+    # 不能沿用混合分的 min_score/score_ratio——两者量纲不同（混合分 0.36–0.56
+    # 窄带，rerank 分 1e-5~0.9），混用会把 rerank 排第 1 的候选滤掉。
+    #
+    # 2026-11-08 实测改为 0（只用绝对下限）：交叉编码器分不跨查询校准——多查询并集
+    # 里只要出现一条 0.9 的强候选，2% 的相对门槛（0.018）就会把其余 0.005 级的
+    # 相关候选全部滤掉（416 条真实问法里 14 条因此从「有注入」变成「空注入」）。
+    floor_ratio: float = 0.0
+    # 绝对下限（rerank 概率）：交叉编码器对无关项给 1e-5 量级，1e-3 = 0.1% 概率
+    # 即「模型认为基本不相关」。没有它时，整批候选都无关的查询仍会注入噪声。
+    floor_absolute: float = 0.001
+    # 多查询级联的升级阈值：原查询最高 rerank 分低于它才用改写查询补候选。
+    # 2026-11-08 实测定为 0.001（= 绝对下限）：只有「按门槛一条都留不下、本来就要
+    # 空注入」时才升级。常开并集在真实数据上净收益为负（416 条：救回 15、打坏 25），
+    # 放宽到 0.02 仍会挤掉弱命中——升级只在**没有可挤掉的东西**时发生才安全。
+    escalate_below: float = 0.001
+
+
+class LexicalConfig(BaseModel):
+    """词面/实体召回通道（jieba + IDF，按主体建倒排，Redis 缓存）。"""
+
+    # 总开关；关闭后与 2026-11-09 之前行为一致
+    enabled: bool = True
+    # 该通道进入候选池的条数上限（与向量/BM25 同一合并池）
+    top_k: int = 20
+    # 倒排索引缓存 TTL（秒）：写入新记忆后最多这么久才可见
+    index_ttl_seconds: int = 600
+
+
+class QueryRewriteConfig(BaseModel):
+    """记忆检索的多查询改写配置（改写模型来自公共 AI 配置 ``memory_query_rewrite``）。"""
+
+    # 总开关；关闭后只走原查询（与 2026-11-07 行为一致）
+    enabled: bool = True
+    # 改写调用超时（秒）。改写与首轮检索**串行**执行，本值直接计入召回预算：
+    # 普通意图预算 6s，单查询检索实测 1.43s、并集检索 1.60s，留 2.5s 给改写仍有余量。
+    # 超时/异常一律退回单查询（fail-open），绝不因改写失败降低召回。
+    timeout_seconds: float = 2.5
+    # 查询文本截断长度（超长输入会拖慢小模型并降低改写质量）
+    max_query_chars: int = 120
+
+
 class CeleryConfig(BaseModel):
     """Celery 异步任务队列配置。
 
@@ -359,6 +422,11 @@ class Settings(BaseSettings):
     funnel: FunnelConfig = Field(default_factory=FunnelConfig)
     cold_storage: ColdStorageConfig = Field(default_factory=ColdStorageConfig)
     celery: CeleryConfig = Field(default_factory=CeleryConfig)
+    rerank: "RerankConfig" = Field(default_factory=lambda: RerankConfig())
+    query_rewrite: "QueryRewriteConfig" = Field(
+        default_factory=lambda: QueryRewriteConfig()
+    )
+    lexical: "LexicalConfig" = Field(default_factory=lambda: LexicalConfig())
 
     @model_validator(mode="before")
     @classmethod

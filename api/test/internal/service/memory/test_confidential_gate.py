@@ -38,7 +38,9 @@ class _FakeRetriever:
         self.seen_access: ConfidentialAccess | None = None
         self.seen_status: dict | None = None
 
-    def retrieve_for_chat(self, query, owner_key, *, top_k, max_chars, access=None, status=None):
+    def retrieve_for_chat(
+        self, query, owner_key, *, top_k, max_chars, access=None, status=None, history=None
+    ):
         self.seen_access = access
         self.seen_status = status
         if status is not None:

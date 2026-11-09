@@ -160,7 +160,10 @@ def start_user_memory_recall(
     def _do_retrieve() -> None:
         try:
             box["outcome"] = _retrieve_memory(
-                owner_key=owner_key, query=query, max_chars=char_budget
+                owner_key=owner_key,
+                query=query,
+                max_chars=char_budget,
+                conversation_id=conversation_id,
             )
         except Exception:
             logger.warning("对话记忆召回失败，静默降级（不影响主流程）", exc_info=True)
@@ -240,7 +243,57 @@ def recall_user_memory_for_chat(
     ).result(max_wait_seconds)
 
 
-def _retrieve_memory(*, owner_key: str, query: str, max_chars: int) -> MemoryRecallOutcome:
+def _recent_user_queries(conversation_id: str, limit: int = 2) -> list[str]:
+    """取该会话最近 ``limit`` 条**用户提问**（不含本轮），用于指代消解。
+
+    失败一律返回空列表（fail-open）：没有历史就按单轮处理，绝不影响召回。
+    """
+    if not conversation_id:
+        return []
+    try:
+        from internal.extension.database_extension import db
+        from internal.model.conversation import Message
+        from sqlalchemy import desc
+
+        rows = (
+            db.session.query(Message.query)
+            .filter(
+                Message.conversation_id == conversation_id,
+                Message.is_deleted.is_(False),
+            )
+            .order_by(desc(Message.created_at))
+            .limit(limit + 1)
+            .all()
+        )
+        out = [str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()]
+        # 最近一条通常就是本轮（消息先落库再召回），去掉与当前问题相同的首条
+        return out[1:] if out else []
+    except Exception:
+        logger.warning("读取会话历史失败（按单轮处理）", exc_info=True)
+        return []
+
+
+def _resolve_coreference(query: str, conversation_id: str) -> str:
+    """多轮指代消解：有历史才调用，失败/超时用原句（fail-open）。"""
+    history = _recent_user_queries(conversation_id)
+    if not history:
+        return query
+    try:
+        from internal.service.memory.query_rewriter import MemoryQueryRewriter
+
+        resolved = MemoryQueryRewriter().resolve(query, history)
+    except Exception:
+        logger.warning("指代消解失败（用原句检索）", exc_info=True)
+        return query
+    if resolved and resolved != query:
+        logger.info("指代消解：%r -> %r（history=%r）", query, resolved, history[-1:])
+        return resolved
+    return query
+
+
+def _retrieve_memory(
+    *, owner_key: str, query: str, max_chars: int, conversation_id: str = ""
+) -> MemoryRecallOutcome:
     """对话召回：策略路由与机密闸门都由共享入口决定，本函数只做依赖装配。
 
     ``DigestManager`` / ``MemoryReadConfirmationService`` 依赖注入，必须经 DI 取得
@@ -270,4 +323,5 @@ def _retrieve_memory(*, owner_key: str, query: str, max_chars: int) -> MemoryRec
             query=query,
             max_chars=max_chars,
             is_read_confirmation=is_read_confirmation,
+            history=_recent_user_queries(conversation_id),
         )

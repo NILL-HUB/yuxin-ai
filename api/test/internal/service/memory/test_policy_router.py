@@ -79,10 +79,14 @@ class TestPolicyRouterSelectViews:
         assert "episodes" in views and "profile" in views
 
     def test_temporal_prioritizes_diary_then_episodes(self):
-        """时间类提问先看日记（活动流水），再看长期事件（2026-10-19 双维度）。"""
+        """时间类提问先看日记（活动流水）与长期事件，**同时**允许画像记忆。
+
+        2026-11-07：「你固定哪天出门采买」被判成 temporal，答案是习惯记忆
+        「每周六早上去镇上赶集」——只查 diary/episodes 会让这类问题结构上不可召回。
+        """
         router = PolicyRouter(llm_available=False)
         intent = IntentClassification(intent=ConversationIntent.TEMPORAL, confidence=0.9)
-        assert router.select_views(intent, "user1") == ["diary", "episodes"]
+        assert router.select_views(intent, "user1") == ["diary", "episodes", "profile"]
 
 
 class TestPolicyRouterShouldUseSystem2:
@@ -141,7 +145,7 @@ class TestPredefinedViews:
         assert PREDEFINED_VIEWS["episodes"].pg_memory_types == ["episode"]
         assert PREDEFINED_VIEWS["relations"].pg_memory_types == ["entity"]
         assert set(PREDEFINED_VIEWS["profile"].pg_memory_types) == {
-            "preference", "habit", "identity", "goal", "capability"
+            "preference", "habit", "identity", "goal", "capability", "aversion"
         }
         assert PREDEFINED_VIEWS["skills"].pg_memory_types == []
         assert PREDEFINED_VIEWS["knowledge"].pg_memory_types == []

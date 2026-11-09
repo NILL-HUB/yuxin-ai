@@ -88,23 +88,33 @@ class TestResolveViewFilter:
         assert MemoryRetriever._resolve_view_filter(None) is None
 
     def test_single_view_maps_labels_and_pg_types(self):
-        labels, pg = MemoryRetriever._resolve_view_filter(["episodes"])
+        labels, pg, epi = MemoryRetriever._resolve_view_filter(["episodes"])
         assert labels == {"Episode"}
         assert pg == {"episode"}
+        assert epi == set()
 
     def test_skills_has_no_pg_types(self):
-        labels, pg = MemoryRetriever._resolve_view_filter(["skills"])
+        labels, pg, epi = MemoryRetriever._resolve_view_filter(["skills"])
         assert labels == {"Skill"}
         assert pg == set()
+        assert epi == set()
 
     def test_unknown_view_is_fail_closed(self):
-        labels, pg = MemoryRetriever._resolve_view_filter(["nope"])
-        assert labels == set() and pg == set()
+        labels, pg, epi = MemoryRetriever._resolve_view_filter(["nope"])
+        assert labels == set() and pg == set() and epi == set()
 
     def test_mixed_known_and_unknown_keeps_known(self):
-        labels, pg = MemoryRetriever._resolve_view_filter(["episodes", "nope"])
+        labels, pg, epi = MemoryRetriever._resolve_view_filter(["episodes", "nope"])
         assert labels == {"Episode"}
         assert pg == {"episode"}
+        assert epi == set()
+
+    def test_profile_includes_typed_episodes(self):
+        """profile 的图分支必须认「Episode + 画像 memory_type」，与 pg 分支同口径。"""
+        labels, pg, epi = MemoryRetriever._resolve_view_filter(["profile"])
+        assert labels == {"User", "Trait", "Preference"}
+        assert epi == {"preference", "habit", "identity", "goal", "capability", "aversion"}
+        assert pg == epi
 
 
 class TestViewLabelClause:
@@ -112,11 +122,20 @@ class TestViewLabelClause:
         assert MemoryRetriever._view_label_clause("node", None) == ""
 
     def test_restricted_lists_all_labels(self):
-        clause = MemoryRetriever._view_label_clause("node", ({"Episode", "Entity"}, set()))
+        clause = MemoryRetriever._view_label_clause("node", ({"Episode", "Entity"}, set(), set()))
         assert "node:`Episode`" in clause and "node:`Entity`" in clause
 
     def test_empty_labels_is_never_true(self):
-        assert MemoryRetriever._view_label_clause("node", (set(), set())) == "AND false"
+        assert MemoryRetriever._view_label_clause("node", (set(), set(), set())) == "AND false"
+
+    def test_profile_clause_includes_typed_episode_branch(self):
+        clause = MemoryRetriever._view_label_clause(
+            "node",
+            ({"User", "Trait", "Preference"}, {"identity"}, {"preference", "identity"}),
+        )
+        assert "node:`User`" in clause
+        assert "node:`Episode`" in clause
+        assert "node.memory_type IN ['identity', 'preference']" in clause
 
 
 class TestNodeInViews:
@@ -125,15 +144,22 @@ class TestNodeInViews:
 
     def test_matching_label_allowed(self):
         assert (
-            MemoryRetriever._node_in_views(["Episode", "MemoryNode"], ({"Episode"}, set()))
+            MemoryRetriever._node_in_views(["Episode", "MemoryNode"], ({"Episode"}, set(), set()))
             is True
         )
 
     def test_non_matching_label_rejected(self):
-        assert MemoryRetriever._node_in_views(["Entity"], ({"Episode"}, set())) is False
+        assert MemoryRetriever._node_in_views(["Entity"], ({"Episode"}, set(), set())) is False
 
     def test_empty_allow_set_rejects(self):
-        assert MemoryRetriever._node_in_views(["Episode"], (set(), set())) is False
+        assert MemoryRetriever._node_in_views(["Episode"], (set(), set(), set())) is False
+
+    def test_typed_episode_allowed_by_extra_whitelist(self):
+        vf = ({"User"}, {"identity"}, {"identity", "preference"})
+        assert MemoryRetriever._node_in_views(["Episode"], vf, {"memory_type": "identity"}) is True
+        assert MemoryRetriever._node_in_views(["Episode"], vf, {"memory_type": "episode"}) is False
+        # 没有属性时不误杀：退回纯标签判定
+        assert MemoryRetriever._node_in_views(["Episode"], vf) is False
 
 
 # ---------------------------------------------------------------- 四个召回分支
@@ -143,7 +169,7 @@ class TestTkgRecallViewFilter:
     def test_cypher_contains_label_predicate(self):
         driver = _RecDriver()
         retriever = MemoryRetriever(neo4j_driver=driver, db=None)
-        retriever._tkg_recall("q", OWNER, 10, ({"Episode"}, {"episode"}))
+        retriever._tkg_recall("q", OWNER, 10, ({"Episode"}, {"episode"}, set()))
 
         cypher, _params = driver.session_obj.calls[0]
         assert "node:`Episode`" in cypher
@@ -159,7 +185,7 @@ class TestTkgRecallViewFilter:
     def test_empty_allow_set_short_circuits(self):
         driver = _RecDriver()
         retriever = MemoryRetriever(neo4j_driver=driver, db=None)
-        assert retriever._tkg_recall("q", OWNER, 10, (set(), set())) == []
+        assert retriever._tkg_recall("q", OWNER, 10, (set(), set(), set())) == []
         assert driver.session_obj is None  # 未触达 Neo4j
 
 
@@ -170,7 +196,7 @@ class TestVectorRecallViewFilter:
                 raise AssertionError("视图无向量行时不应触达数据库")
 
         retriever = MemoryRetriever(neo4j_driver=None, db=_BoomDb())
-        assert retriever._vector_recall([0.1] * 8, OWNER, 10, ({"Skill"}, set())) == []
+        assert retriever._vector_recall([0.1] * 8, OWNER, 10, ({"Skill"}, set(), set())) == []
 
     @staticmethod
     def _patch_embedding_router(monkeypatch):
@@ -208,7 +234,7 @@ class TestVectorRecallViewFilter:
             session = _Session()
 
         retriever = MemoryRetriever(neo4j_driver=None, db=_Db())
-        retriever._vector_recall([0.1] * 8, OWNER, 10, ({"Episode"}, {"episode"}))
+        retriever._vector_recall([0.1] * 8, OWNER, 10, ({"Episode"}, {"episode"}, set()))
 
         assert "um.memory_type IN" in captured["sql"]
         assert captured["params"]["mt_0"] == "episode"
@@ -243,13 +269,13 @@ class TestCommunityRecallViewFilter:
     def test_skips_when_view_excludes_themes(self):
         driver = _RecDriver()
         retriever = MemoryRetriever(neo4j_driver=driver, db=None)
-        assert retriever._community_recall("q", OWNER, 10, ({"Episode"}, {"episode"})) == []
+        assert retriever._community_recall("q", OWNER, 10, ({"Episode"}, {"episode"}, set())) == []
         assert driver.session_obj is None  # 未触达 Neo4j
 
     def test_runs_when_view_includes_themes(self):
         driver = _RecDriver()
         retriever = MemoryRetriever(neo4j_driver=driver, db=None)
-        retriever._community_recall("q", OWNER, 10, ({"Community"}, set()))
+        retriever._community_recall("q", OWNER, 10, ({"Community"}, set(), set()))
         assert driver.session_obj is not None
 
 
@@ -335,7 +361,7 @@ class TestRoutePolicy:
         [
             ("你好", "greeting", ["profile"], False),
             # 2026-10-19 双维度：时间类问题先看日记（活动流水）
-            ("上周我做了什么", "temporal", ["diary", "episodes"], True),
+            ("上周我做了什么", "temporal", ["diary", "episodes", "profile"], True),
             ("他是我认识的人吗", "relational", ["relations"], True),
             ("帮我创建一个提醒", "action", ["profile", "skills"], False),
             (
@@ -344,8 +370,9 @@ class TestRoutePolicy:
                 ["profile", "diary", "episodes", "knowledge", "themes"],
                 True,
             ),
-            # FACTUAL 现含 profile/episodes（事实型提问常关于用户自己），默认 0.5 → 深检
-            ("数据库索引", "factual", ["profile", "episodes", "knowledge"], True),
+            # FACTUAL 只查 profile/knowledge（2026-11-02 用户实测反馈后移除 episodes：
+            # 测试任务也会落成 Episode，注入普通问答会产生「我记得你在做抄经视频」）
+            ("数据库索引", "factual", ["profile", "knowledge"], True),
         ],
     )
     def test_rule_routing(self, query, intent, views, prefer_deep):
@@ -395,7 +422,7 @@ class TestRetrieveForChat:
         text = retriever.retrieve_for_chat("上周我做了什么", OWNER, max_chars=500)
 
         assert text == "片段内容"
-        assert captured["views"] == ["diary", "episodes"]
+        assert captured["views"] == ["diary", "episodes", "profile"]
         assert captured["prefer_deep"] is True
         assert digest.calls == 0  # 深检优先：未读摘要
 
@@ -429,13 +456,23 @@ class TestRetrieveForChat:
         assert "视频" not in text
 
     def test_relative_threshold_keeps_only_top_match(self, monkeypatch):
-        """同一批偏好分差很小时，只保留接近最高分的条目，避免同档噪声一起注入。"""
+        """无 rerank 时的相对门槛 0.80：保留 top 附近，滤掉明显低分噪声。
+
+        2026-11-06：门槛从 0.95 放宽到 0.80（0.95 只留 top1，多相关画像被截掉）。
+        2026-11-08：**有 rerank 分时不再用混合分门槛**（量纲不同，会把 rerank 排第 1
+        的候选滤掉）；精确性由「交叉编码器排序 + top_k」承担。本用例覆盖无 rerank
+        的降级路径（模型未配置/超时 fail-open）。
+        """
         captured: dict = {}
+        # 关掉真实重排：模拟「未配置 rerank 模型」的降级路径
+        monkeypatch.setattr(
+            MemoryRetriever, "_maybe_rerank", lambda self, q, r: r, raising=False
+        )
         self._patch_deep(
             monkeypatch,
             [
                 RetrievalResult(memory_id="top", content="高分周报偏好", score=0.50, source="hybrid"),
-                RetrievalResult(memory_id="noise", content="低分视频偏好", score=0.45, source="hybrid"),
+                RetrievalResult(memory_id="noise", content="低分视频偏好", score=0.20, source="hybrid"),
             ],
             captured,
         )
@@ -455,7 +492,7 @@ class TestRetrieveForChat:
         text = retriever.retrieve_for_chat("上周我做了什么", OWNER, max_chars=500)
 
         assert "用户记忆摘要" in text  # 回退到 Digest
-        assert captured["views"] == ["diary", "episodes"]
+        assert captured["views"] == ["diary", "episodes", "profile"]
 
     def test_digest_first_for_greeting(self, monkeypatch):
         captured = {"deep_called": False}

@@ -1,0 +1,127 @@
+"""多轮指代消解的回归测试。
+
+守住三条语义：
+1. **无历史 → 原句直通**（不调用模型，零额外延迟）；
+2. **消解失败/超时 → 原句直通**（fail-open，绝不让追问变成空召回）；
+3. **消解成功 → 用补全后的问题检索**（历史里的实体能被带回查询）。
+"""
+
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from internal.model.memory_models import RetrievalOptions, RetrievalResult
+from internal.service.memory.query_rewriter import MemoryQueryRewriter
+from internal.service.memory.retriever import MemoryRetriever
+
+OWNER = str(uuid4())
+
+
+def _result(memory_id: str, content: str) -> RetrievalResult:
+    return RetrievalResult(
+        memory_id=memory_id,
+        content=content,
+        score=0.5,
+        source="hybrid",
+        timestamp=datetime.now(UTC),
+        metadata={},
+    )
+
+
+class _FakeModel:
+    def __init__(self, content, delay: float = 0.0):
+        self._content = content
+        self._delay = delay
+
+    def invoke(self, prompt):  # noqa: ARG002
+        import time
+
+        if self._delay:
+            time.sleep(self._delay)
+        return type("Msg", (), {"content": self._content})()
+
+
+def _patch(monkeypatch, model, timeout: float = 0.3):
+    from internal.config.memory_settings import settings
+
+    monkeypatch.setattr(MemoryQueryRewriter, "_model", model, raising=False)
+    monkeypatch.setattr(
+        MemoryQueryRewriter,
+        "_build_prompt",
+        staticmethod(lambda query: "rewrite:" + query),
+    )
+    monkeypatch.setattr(
+        "internal.service.prompt_sync_service.PromptSyncService.get_prompt",
+        staticmethod(lambda key, **kw: "coref:" + kw.get("history", "") + "|" + kw.get("query", "")),
+    )
+    monkeypatch.setattr(settings.query_rewrite, "timeout_seconds", timeout, raising=False)
+    monkeypatch.setattr(settings.query_rewrite, "enabled", True, raising=False)
+
+
+def test_resolve_without_history_returns_none(monkeypatch):
+    _patch(monkeypatch, _FakeModel("我常喝的美式咖啡多少钱"))
+    assert MemoryQueryRewriter().resolve("那它贵不贵", []) is None
+
+
+def test_resolve_with_history_returns_self_contained_query(monkeypatch):
+    _patch(monkeypatch, _FakeModel("我常喝的美式咖啡贵不贵"))
+    out = MemoryQueryRewriter().resolve("那它贵不贵", ["我平时喝什么咖啡"])
+    assert out == "我常喝的美式咖啡贵不贵"
+
+
+def test_resolve_timeout_returns_none(monkeypatch):
+    _patch(monkeypatch, _FakeModel("我常喝的美式咖啡贵不贵", delay=0.6), timeout=0.1)
+    assert MemoryQueryRewriter().resolve("那它贵不贵", ["我平时喝什么咖啡"]) is None
+
+
+def test_resolve_disabled_returns_none(monkeypatch):
+    from internal.config.memory_settings import settings
+
+    _patch(monkeypatch, _FakeModel("x"))
+    monkeypatch.setattr(settings.query_rewrite, "enabled", False, raising=False)
+    assert MemoryQueryRewriter().resolve("那它贵不贵", ["我平时喝什么咖啡"]) is None
+
+
+def test_resolve_coreference_falls_back_on_error(monkeypatch):
+    """resolver 抛错时返回原句（fail-open），不影响召回。"""
+    from internal.service.memory import user_memory_recall as umr
+
+    monkeypatch.setattr(
+        umr, "_recent_user_queries", lambda conversation_id, limit=2: ["我平时喝什么咖啡"]
+    )
+
+    class _Boom:
+        def resolve(self, q, h):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        "internal.service.memory.query_rewriter.MemoryQueryRewriter", lambda: _Boom()
+    )
+
+    assert umr._resolve_coreference("那它贵不贵", "conv-1") == "那它贵不贵"
+
+
+def test_resolve_coreference_without_history_skips_model(monkeypatch):
+    from internal.service.memory import user_memory_recall as umr
+
+    monkeypatch.setattr(umr, "_recent_user_queries", lambda conversation_id, limit=2: [])
+    assert umr._resolve_coreference("那它贵不贵", "conv-1") == "那它贵不贵"
+
+
+def test_retrieve_for_chat_uses_resolved_query(monkeypatch):
+    """消解后的查询进入检索：历史里的实体能把目标记忆带回来。"""
+    seen: list[str] = []
+
+    def _fake_deep(self, query, owner_key, options):
+        seen.append(query)
+        if "咖啡" in query:
+            return [_result("m-coffee", "我常喝的美式咖啡一杯 22 元")]
+        return []
+
+    monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    retriever = MemoryRetriever(neo4j_driver=None, db=None)
+
+    text = retriever.retrieve_for_chat("我常喝的美式咖啡贵不贵", OWNER, max_chars=2000)
+
+    assert "咖啡" in " ".join(seen)
+    assert "22 元" in text

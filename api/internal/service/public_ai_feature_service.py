@@ -327,6 +327,19 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,
     },
     {
+        # 多查询召回：把用户口语提问改写成一句完整检索查询（不编造事实），
+        # 与原查询**并集**召回后统一 rerank。实测（2026-11-08，717 条合成语料）
+        # 未命中救回 23/25、已命中零破坏；必须绑 1s 级小模型（9B 级），
+        # 大模型（5.3s）会吃掉对话召回预算 → 未绑定时按 tier 1 兜底并受 2.5s 超时保护。
+        "feature_key": "memory_query_rewrite",
+        "feature_name": "记忆检索查询改写",
+        "feature_category": "memory",
+        "feature_description": "召回前把口语问句改写成完整检索查询，与原查询并集召回（超时/失败自动退回单查询）",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": False,
+    },
+    {
         "feature_key": "memory_explicit_detection",
         "feature_name": "显式陈述检测",
         "feature_category": "memory",

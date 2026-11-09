@@ -72,6 +72,11 @@ class ViewProfile(BaseModel):
     # pgvector 侧：user_memory.memory_type 的允许取值；空列表 = 该视图没有向量行
     # （如 skills / knowledge / themes 只存在于图内），向量分支直接返回空。
     pg_memory_types: list[str] = Field(default_factory=list)
+    # Neo4j 图分支的补充白名单：写入路径把 identity/preference 等画像记忆落在
+    # ``:Episode`` 标签上（``Episode:MemoryNode``），只按 ``node_labels`` 过滤会与
+    # pg 分支口径分裂（PG 能召回、图不能）。这里声明「Episode 标签下也算本视图」
+    # 的 memory_type 取值；空列表 = 该视图不额外放行任何 Episode 类型。
+    episode_memory_types: list[str] = Field(default_factory=list)
 
 
 # =========================================================
@@ -84,10 +89,18 @@ class ViewProfile(BaseModel):
 PREDEFINED_VIEWS: dict[str, ViewProfile] = {
     "profile": ViewProfile(
         view_name="profile",
-        description="用户画像视图（落库的 User/Trait/Preference）",
+        description="用户画像视图（落库的 User/Trait/Preference + Episode 上的画像类型）",
         node_labels=["User", "Trait", "Preference"],
         edge_types=["HAS_TRAIT", "HAS_PREFERENCE", "HAS_EXPLICIT_MEMORY"],
-        pg_memory_types=["preference", "habit", "identity", "goal", "capability"],
+        pg_memory_types=["preference", "habit", "identity", "goal", "capability", "aversion"],
+        episode_memory_types=[
+            "preference",
+            "habit",
+            "identity",
+            "goal",
+            "capability",
+            "aversion",
+        ],
     ),
     "episodes": ViewProfile(
         view_name="episodes",
@@ -235,7 +248,10 @@ class PolicyRouter:
             ConversationIntent.FACTUAL: ["profile", "knowledge"],
             # 时间类提问（"今天/上周做了什么"）先看**日记**（按时间记录的活动流水），
             # 再看长期事件记忆（高价值 Episode）。
-            ConversationIntent.TEMPORAL: ["diary", "episodes"],
+            # 2026-11-07 复测（门槛修正后）：时间类意图不等于只问事件流水。
+            # 「你固定哪天出门采买」被判成 temporal（「哪天」），答案是习惯记忆
+            # 「我每周六早上去镇上赶集」——只查 diary/episodes 会结构上不可召回。
+            ConversationIntent.TEMPORAL: ["diary", "episodes", "profile"],
             ConversationIntent.RELATIONAL: ["relations"],
             ConversationIntent.ACTION: ["profile", "skills"],
             # REFLECTION（自省/总结）额外纳入 themes：回顾类提问需要主题层聚合证据

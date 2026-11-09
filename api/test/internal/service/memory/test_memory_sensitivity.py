@@ -259,7 +259,7 @@ class TestConfidentialRecallGate:
         status: dict = {}
         retriever.retrieve_for_chat("上周我做了什么", OWNER, max_chars=100, status=status)
         assert status["intent"] == "temporal"
-        assert status["views"] == ["diary", "episodes"]
+        assert status["views"] == ["diary", "episodes", "profile"]
         assert status["prefer_deep"] is True
 
 

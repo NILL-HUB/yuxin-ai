@@ -82,13 +82,21 @@ def test_related_preference_query_hits_preference(monkeypatch):
 
 
 def test_unrelated_science_query_does_not_inject_profile(monkeypatch):
-    _deep(
-        monkeypatch,
-        [
-            _result("m-blue", "用户最喜欢的颜色是蓝色", 0.47, explicit="meta_instruction"),
-            _result("m-code", "用户设定暗号为蓝鲸-7391", 0.46, explicit="meta_instruction"),
-        ],
-    )
+    """无关查询：交叉编码器判为无关（rerank 概率 ~1e-5）的候选必须被滤掉。
+
+    2026-11-07 起「防无关注入」的唯一权威是 rerank 分（绝对下限 1e-3）：
+    混合分在 0.36–0.56 的窄带里，单靠它的相对门槛挡不住噪声（本用例两条候选
+    0.47/0.46 都会通过 0.8×max），而交叉编码器给无关项的是 1e-5 量级。
+    """
+    noise = [
+        _result("m-blue", "用户最喜欢的颜色是蓝色", 0.47, explicit="meta_instruction"),
+        _result("m-code", "用户设定暗号为蓝鲸-7391", 0.46, explicit="meta_instruction"),
+    ]
+    for item in noise:
+        item.metadata["rerank_score"] = 0.00001  # 交叉编码器：基本不相关
+    # 关掉真实重排：本用例验证「门槛如何消费 rerank 分」，不应依赖外部模型服务
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    _deep(monkeypatch, noise)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
     plan = MemoryRecallPolicy.build("量子纠缠退相干", OWNER)
 

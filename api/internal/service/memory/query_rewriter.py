@@ -1,0 +1,207 @@
+"""记忆检索的查询改写（多查询并集召回的第一路）。
+
+为什么需要
+----------
+用户的口语提问与记忆原文常常字面差很远（「你固定哪天出门采买」vs「我每周六早上会去
+镇上赶集」）。交叉编码器 rerank 已经是排序权威，但它只能在**候选池**里排序——这类
+问法连候选都排不进前 5。2026-11-08 实测（717 条合成语料）：把问句改写成完整检索查询
+后与原查询**并集**召回，未命中救回 23/25、已命中零破坏。
+
+为什么是「并集」不是「替换」
+--------------------------
+替换式实测救回 15/25 但打坏 8/100（改写丢掉时间/对象锚点，rerank 就排不上来），
+外推 717 条净收益为负。并集只做加法，零破坏。
+
+为什么必须带超时
+--------------
+召回跑在守护线程里、受对话预算约束（普通意图 6s）。改写是**增强项**：超时/异常/空结果
+一律退回单查询（fail-open），绝不因为改写慢而让整轮召回变空。1s 级小模型（9B）实测
+0.34s，大模型（5.3s）会吃掉预算——所以这里用线程池 + 硬超时 + 背压跳过，而不是直接 await。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
+from typing import Optional
+
+from internal.config.memory_settings import settings
+
+logger = logging.getLogger(__name__)
+
+# 改写 prompt 的 YAML 键（api/internal/core/prompts/memory/query_rewrite.yaml）
+PROMPT_KEY = "memory_query_rewrite"
+# 指代消解 prompt 的 YAML 键（api/internal/core/prompts/memory/coreference.yaml）
+COREFERENCE_PROMPT_KEY = "memory_coreference"
+# 公共 AI 配置里的 feature_key（admin 可绑模型）
+FEATURE_KEY = "memory_query_rewrite"
+
+# 线程池上限：改写是 CPU/网络混合的小任务，4 个并发足够；超过阈值直接跳过改写，
+# 避免慢模型把线程池堵死（背压）。
+_MAX_WORKERS = 4
+_MAX_INFLIGHT = 8
+
+_QUOTE_CHARS = "「」\"'“”‘’《》"
+
+
+class MemoryQueryRewriter:
+    """把用户提问改写成一句完整检索查询；不可用时返回 None（调用方退回单查询）。"""
+
+    _executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="mem-rw")
+    _inflight = 0
+    _lock = threading.Lock()
+    _model = None
+
+    # ------------------------------------------------------------------
+    def rewrite(self, query: str) -> Optional[str]:
+        cfg = getattr(settings, "query_rewrite", None)
+        if cfg is None or not getattr(cfg, "enabled", False):
+            return None
+        text = str(query or "").strip()
+        if not text:
+            return None
+
+        model = self._get_model()
+        if model is None:
+            return None
+        prompt = self._build_prompt(text[: int(cfg.max_query_chars or 120)])
+        if not prompt:
+            return None
+
+        with self._lock:
+            if self._inflight >= _MAX_INFLIGHT:
+                # 背压：改写只是增强项，宁可这次不做，也不排队拖垮召回预算
+                logger.info("记忆查询改写跳过：并发已满")
+                return None
+            type(self)._inflight += 1
+        try:
+            future = self._executor.submit(self._invoke, model, prompt)
+            raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
+        except FuturesTimeout:
+            logger.info("记忆查询改写超时（%.1fs），退回单查询", cfg.timeout_seconds)
+            return None
+        except Exception:
+            logger.warning("记忆查询改写失败，退回单查询", exc_info=True)
+            return None
+        return self._normalize(raw, text)
+
+    # ------------------------------------------------------------------
+    def resolve(self, query: str, history: list[str] | None) -> Optional[str]:
+        """多轮指代消解：把「上一轮问题 + 本轮追问」合成自包含检索问题。
+
+        为什么需要（2026-11-08 实测）：追问（「那它贵不贵」）本身不含目标信息，
+        直接检索命中率只有 12%，而这类问法占真实问法的约 1/4。
+
+        与 ``rewrite`` 的区别：改写是「把一句话说得更完整」，消解是「补上指代对象」；
+        两者共用同一个模型与线程池，但提示词不同（``memory_coreference``）。
+
+        Returns:
+            补全后的问题；无历史 / 不可用 / 超时 / 结果无效时返回 None（调用方用原句）。
+        """
+        cfg = getattr(settings, "query_rewrite", None)
+        if cfg is None or not getattr(cfg, "enabled", False):
+            return None
+        text = str(query or "").strip()
+        prev = [str(h).strip() for h in (history or []) if str(h).strip()]
+        if not text or not prev:
+            return None
+
+        model = self._get_model()
+        if model is None:
+            return None
+        try:
+            from internal.service.prompt_sync_service import PromptSyncService
+
+            prompt = PromptSyncService.get_prompt(
+                COREFERENCE_PROMPT_KEY,
+                history=" / ".join(prev[-2:])[:200],
+                query=text[:120],
+            )
+        except Exception:
+            logger.warning("指代消解 prompt 读取失败", exc_info=True)
+            return None
+        if not prompt:
+            logger.info("指代消解 prompt 未就绪，跳过")
+            return None
+
+        with self._lock:
+            if self._inflight >= _MAX_INFLIGHT:
+                return None
+            type(self)._inflight += 1
+        try:
+            future = self._executor.submit(self._invoke, model, prompt)
+            raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
+        except FuturesTimeout:
+            logger.info("指代消解超时（%.1fs），用原句检索", cfg.timeout_seconds)
+            return None
+        except Exception:
+            logger.warning("指代消解失败，用原句检索", exc_info=True)
+            return None
+        return self._normalize(raw, text)
+
+    # ------------------------------------------------------------------
+    def _invoke(self, model, prompt: str):
+        """真正调用模型；无论成败都归还并发计数。"""
+        try:
+            return model.invoke(prompt)
+        finally:
+            with self._lock:
+                type(self)._inflight -= 1
+
+    @classmethod
+    def _get_model(cls):
+        """成功才缓存：未绑定/取模型失败时下次重试（admin 绑好后无需重启）。"""
+        if cls._model is not None:
+            return cls._model
+        try:
+            from internal.service.language_model_service import LanguageModelService
+
+            cls._model = LanguageModelService.get_feature_model(FEATURE_KEY)
+        except Exception:
+            logger.info("记忆查询改写模型未绑定，跳过改写")
+            cls._model = None
+        return cls._model
+
+    @staticmethod
+    def _build_prompt(query: str) -> Optional[str]:
+        try:
+            from internal.service.prompt_sync_service import PromptSyncService
+
+            prompt = PromptSyncService.get_prompt(PROMPT_KEY, query=query)
+        except Exception:
+            logger.warning("记忆查询改写 prompt 读取失败", exc_info=True)
+            return None
+        if not prompt:
+            # prompt 未同步（YAML 未登记/服务未重启）：不改写，绝不硬编码兜底文案
+            logger.info("记忆查询改写 prompt 未就绪，跳过改写")
+            return None
+        return prompt
+
+    @staticmethod
+    def _normalize(raw, original: str) -> Optional[str]:
+        """取第一行、去引号/标点、限长；与原句相同或空则视为无效。"""
+        content = getattr(raw, "content", raw)
+        if isinstance(content, list):
+            content = "\n".join(
+                str(part.get("text", "") if isinstance(part, dict) else part)
+                for part in content
+            )
+        text = str(content or "").strip().split("\n")[0].strip()
+        text = text.strip(_QUOTE_CHARS + "？?。.，, ")
+        text = re.sub(r"\s+", " ", text)
+        if not text or len(text) < 4:
+            return None
+        if text == original.strip():
+            return None
+        return text[:80]
+
+
+__all__ = [
+    "MemoryQueryRewriter",
+    "PROMPT_KEY",
+    "COREFERENCE_PROMPT_KEY",
+    "FEATURE_KEY",
+]

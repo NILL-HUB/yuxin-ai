@@ -33,3 +33,11 @@
 - key: agent_evolution_signature_match
   category: agent_evolution
   file: agent_evolution/signature_match.yaml
+
+- key: memory_query_rewrite
+  category: memory
+  file: memory/query_rewrite.yaml
+
+- key: memory_coreference
+  category: memory
+  file: memory/coreference.yaml
