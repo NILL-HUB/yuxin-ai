@@ -1043,14 +1043,17 @@ class MemoryRetriever:
         return (text + joiner + hint) if text else hint
 
     @staticmethod
-    def _assemble_text(results, max_chars: int, per_item: int = 600) -> str:
+    def _assemble_text(
+        results, max_chars: int, per_item: int = 600, max_items: int = 0
+    ) -> str:
         """把检索结果组装为可注入文本（保留命中原文，逐条截断）。
 
         cold 层命中加「（较早记忆）」前缀：让模型知道这是远期证据，不能当成
         当前事实/现状直接断言（冷层由显式深回忆第二段召回，见 ``_append_cold_recall``）。
         """
+        limit = int(max_items or getattr(settings.retrieval, "assemble_max_items", 12) or 12)
         lines = []
-        for item in (results or [])[:5]:
+        for item in (results or [])[:limit]:
             text = str(getattr(item, "content", "") or "").strip()[:per_item]
             if not text:
                 continue

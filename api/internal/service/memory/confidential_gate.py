@@ -57,10 +57,12 @@ def gated_recall(
         is_read_confirmation=is_read_confirmation,
     )
     status: dict = {}
+    from internal.config.memory_settings import settings as _mem_settings
+
     text = retriever.retrieve_for_chat(
         query,
         owner_key,
-        top_k=5,
+        top_k=int(getattr(_mem_settings.retrieval, "assemble_max_items", 12) or 12),
         max_chars=max_chars,
         access=access,
         status=status,

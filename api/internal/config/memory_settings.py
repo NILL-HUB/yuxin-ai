@@ -172,6 +172,11 @@ class RetrievalConfig(BaseModel):
     # 早停参数：命中 top_k 后若分数差距不足 gap 则提前停止
     early_stop_top_k: int = 10
     early_stop_score_gap: float = 0.15
+    # 单次注入的最大记忆条数（2026-11-09 实测定为 12）：
+    # 原为 5，实测冲突/多跳类问题答对率只有 60–73%——需要的证据经常排在第 6 条之后。
+    # 同行对照：Mem0 检索 top_200、单查询约 7k tokens；我们注入 12 条约 1–2k 字符，
+    # 仍受 max_chars（6000）约束。
+    assemble_max_items: int = 12
 
 
 class DigestConfig(BaseModel):

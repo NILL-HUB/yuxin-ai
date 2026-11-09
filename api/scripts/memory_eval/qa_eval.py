@@ -89,6 +89,29 @@ def _json(raw: str):
         return {}
 
 
+_UPDATE_RE = re.compile(
+    r"原来(?P<old>[^，。；]{2,20})[，,]?(?:现在)?(?:改成|改为|变成|是|用)(?P<new>[^。；]{2,30})"
+)
+
+
+def _annotate_updates(text: str) -> str:
+    """把记忆里的更新句标注成「（当前）新值；（原为）旧值 已作废」。
+
+    确定性改写，不调模型：只处理「原来A…现在改成B」这类显式更新句式。
+    目的：让模型不必自己推断哪句是当前状态（实测冲突题答对率只有 75%，
+    失败样本多数是「选了旧值」或「把多个相似记忆并列」）。
+    """
+
+    def _sub(m):
+        old, new = m.group("old").strip(), m.group("new").strip()
+        return "（当前）%s；（原为）%s（已作废）" % (new, old)
+
+    out = []
+    for line in str(text or "").split(NL):
+        out.append(_UPDATE_RE.sub(_sub, line))
+    return NL.join(out)
+
+
 def _yes(resp) -> bool:
     return bool(re.match(r"^[\s`*\"']*(yes|是)", _text(resp).strip().lower()))
 
@@ -99,6 +122,11 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=120)
     ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--out", default="")
+    ap.add_argument(
+        "--annotate",
+        action="store_true",
+        help="注入前把「原来A现在改成B」标注成「（当前）B；（原为）A 已作废」",
+    )
     args = ap.parse_args()
 
     corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
@@ -221,9 +249,14 @@ def main() -> None:
             with app.app_context():
                 r = MemoryRetriever(digest_manager=dm)
                 try:
-                    ctx = r.retrieve_for_chat(t["query"], t["owner"], top_k=5, max_chars=6000)
+                    # 与生产一致：gated_recall 现在按 assemble_max_items（12）取
+                    ctx = r.retrieve_for_chat(
+                        t["query"], t["owner"], top_k=12, max_chars=6000
+                    )
                 except Exception:
                     ctx = ""
+                if args.annotate:
+                    ctx = _annotate_updates(ctx or "")
                 covered = sum(1 for mid in t["need"] if content.get(mid, "")[:40] in (ctx or ""))
                 try:
                     ans = _text(
