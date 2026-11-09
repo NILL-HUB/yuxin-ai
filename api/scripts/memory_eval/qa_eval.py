@@ -89,6 +89,33 @@ def _json(raw: str):
         return {}
 
 
+def _format_lines(text: str, type_of: dict, labels: dict, mode: str) -> str:
+    """给注入条目加序号/类型前缀，帮模型在相似记忆之间指认。
+
+    动机（2026-11-09）：冲突题失败样本多是「多条相似记忆并存，模型挑错」——
+    例如同时注入「支付宝账本」「随手记」「飞书表格」三条记账记忆。
+    加类型前缀与序号让它有可引用的坐标，而不是在一堆并列句里猜。
+    """
+    out = []
+    for i, line in enumerate(str(text or "").split(NL), 1):
+        raw = line.strip()
+        if not raw:
+            continue
+        prefix = ""
+        if mode in ("num", "both"):
+            prefix += "%d. " % i
+        if mode in ("type", "both"):
+            mtype = ""
+            for content, t in type_of.items():
+                if content[:30] and content[:30] in raw:
+                    mtype = labels.get(t, t)
+                    break
+            if mtype:
+                prefix += "[" + mtype + "] "
+        out.append(prefix + raw)
+    return NL.join(out)
+
+
 _UPDATE_RE = re.compile(
     r"原来(?P<old>[^，。；]{2,20})[，,]?(?:现在)?(?:改成|改为|变成|是|用)(?P<new>[^。；]{2,30})"
 )
@@ -127,6 +154,12 @@ def main() -> None:
         action="store_true",
         help="注入前把「原来A现在改成B」标注成「（当前）B；（原为）A 已作废」",
     )
+    ap.add_argument(
+        "--format",
+        choices=["plain", "type", "num", "both"],
+        default="plain",
+        help="注入格式：plain=现状；type=前缀记忆类型；num=加序号；both=两者都加",
+    )
     args = ap.parse_args()
 
     corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
@@ -134,6 +167,14 @@ def main() -> None:
     owner_of = {m["memory_id"]: p["account_id"] for p in corpus["personas"] for m in p["landed"]}
     content = {m["memory_id"]: m["content"] for m in mems}
     queries = json.loads(QUERIES.read_text(encoding="utf-8"))
+    type_of: dict[str, str] = {m["content"]: m["type"] for m in mems}
+    TYPE_LABEL = {
+        "preference": "偏好",
+        "habit": "习惯",
+        "identity": "身份",
+        "goal": "目标",
+        "episode": "事件",
+    }
     rng = random.Random(20261109)
 
     with app.app_context():
@@ -255,6 +296,8 @@ def main() -> None:
                     )
                 except Exception:
                     ctx = ""
+                if args.format != "plain":
+                    ctx = _format_lines(ctx or "", type_of, TYPE_LABEL, args.format)
                 if args.annotate:
                     ctx = _annotate_updates(ctx or "")
                 covered = sum(1 for mid in t["need"] if content.get(mid, "")[:40] in (ctx or ""))
