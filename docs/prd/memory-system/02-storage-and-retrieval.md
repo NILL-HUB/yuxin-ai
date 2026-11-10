@@ -14,6 +14,36 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.29 时间线分层：日摘要为主、流水折叠、周/月摘要独立（2026-11-10）**
+>
+> 修两处展示错位（用户侧时间线页签）：
+> 1. **混排**：`GET /memory/timeline` 此前不筛 `digest_kind`，raw 流水与
+>    daily/weekly/monthly 摘要在同一条时间线里重复呈现（同一天「原始流水 + 当天摘要」）；
+> 2. **日期错位**：按 `created_at` 分组，而 daily/weekly 是**次日/次周**由 consolidation
+>    生成的，摘要被挂到「生成那天」而不是它总结的那几天。
+>
+> 改动：
+> - 路由改为复用 `DiaryTimeline.query`（此前在路由里重写了一套 SQL 做时间窗聚合，
+>   属于第二套实现，已删除）；分组抽成模块级 `_group_diary_timeline` 以便单测。
+> - 返回结构：`days[].summary`（当天 daily 摘要，无则 null）、`days[].items`（当天 raw）、
+>   `periods`（weekly/monthly，跨期 → 前端「阶段回顾」小节）。
+> - 分组日期用 `period_start`（缺省回退 `day`）；时间窗按 `period_end` 判重叠
+>   （周/月摘要的 start 可能早于窗口，但覆盖到窗口内就该显示）。
+> - `milestone` 归**当天条目**（它是「那天发生的事」）：此前塞进「阶段回顾」，
+>   语义错位且会把里程碑堆满一节。
+> - `DiaryTimeline.query` 补返回 `created_at`：同日多条 daily（consolidation 重跑）
+>   按时间保留最新一条——此前新旧不可知，只能碰运气。
+> - 前端：日摘要常显 + 流水默认折叠（「展开 N 条流水」）+ 阶段回顾小节 + 里程碑标签；
+>   i18n 双语键同步（`timelinePeriods/Daily/Weekly/Monthly/Milestone/Expand/Collapse`）。
+>
+> 实测（真实账号：17 raw + 1 daily + 6 milestone）：分层前 = 一天 24 条混排；
+> 分层后 = `days[{2026-11-09, total=24, summary=<daily>, items=23}]`、`periods=[]`。
+>
+> **已知局限（不掩盖）**：daily 摘要的覆盖度取决于 consolidation 的 `_distill_diary`
+> ——实测 17 条不同主题的 raw 只提炼出一句话（只覆盖其中一件）。所以前端把 raw 流水
+> 做成可展开而不是丢弃：摘要不完整时用户仍能看到明细。要提升摘要覆盖率，应改
+> `_distill_diary` 的 prompt 让它按主题分条输出（属 consolidation 侧改动，本版未做）。
+
 > **v5.28 diary 也挂锚点：写入侧与召回侧在「当天说的话」上对齐（2026-11-10）**
 >
 > v5.27 的 99.1% 只覆盖 episode/画像类型（评估语料显式排除了 diary）。用**真实
