@@ -197,7 +197,7 @@ class MemoryAnchorService:
         except Exception:
             return {"aliases": [], "memory_point": "", "questions": []}
         aliases = []
-        for item in (data.get("aliases") or [])[:8]:
+        for item in (data.get("aliases") or [])[:10]:
             token = str(item).strip()[:12]
             if 2 <= len(token) <= 12 and token not in aliases:
                 aliases.append(token)

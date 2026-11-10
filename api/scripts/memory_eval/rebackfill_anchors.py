@@ -1,5 +1,8 @@
 """按最新 prompt 重建指定语料域的检索锚点（别名 + 记忆点 + 问法 + 问法向量）。
 
+覆盖所有 memory_type（**包括 diary**）：diary 自 2026-11-10 起也挂锚点，
+回填时必须一起处理，否则「当天说的话」在 prompt 升级后仍是旧锚点。
+
 为什么需要：锚点是**写入时**生成的产物，prompt 升级后历史记忆不会自动更新；
 评估语料必须与「新写入」同源，否则测的是旧锚点。真实用户升级后由
 admin/运维按需重跑本脚本（幂等：按 memory_id 覆盖 metadata 与问法向量）。
@@ -37,7 +40,6 @@ def main() -> None:
                 """SELECT um.id::text, um.owner_account_id::text, um.content
                    FROM user_memory um JOIN account a ON a.id = um.owner_account_id
                    WHERE a.email LIKE :p AND um.status='active'
-                     AND um.memory_type <> 'diary'
                    ORDER BY um.created_at"""
             ),
             {"p": "%@" + args.domain},
