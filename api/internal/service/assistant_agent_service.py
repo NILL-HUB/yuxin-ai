@@ -5,6 +5,32 @@ import re
 import sys
 import time
 
+# =========================================================
+# 记忆召回等待预算（按指挥官复杂度分档）
+# =========================================================
+# 召回在会话开始处**已启动**（见 chat 的「记忆召回早启动」），这里只决定
+# 「最多再等多久」。语义是**从启动时刻算起的总预算**——指挥官决策/工具装配
+# 已经消耗的时间会被自动抵扣，所以复杂任务不会在已等待时长上再叠一整份超时。
+#
+# 为什么按复杂度分档（2026-11-11）：
+# - ``simple``（直达回答）：记忆只是锦上添花，2.5s 拿不到就先用画像摘要兜底，
+#   绝不为记忆拖慢直答；
+# - ``moderate``：沿用原通用档 6s；
+# - ``complex``（多 Agent / 长任务）：任务本身要跑很久，记忆多等几秒用户感知不到，
+#   而复杂任务恰恰最依赖长期记忆（目标 / 偏好 / 约束 / 历史结论）。
+_RECALL_WAIT_BUDGET_BY_COMPLEXITY: dict[str, float] = {
+    "simple": 2.5,
+    "moderate": 6.0,
+    "medium": 6.0,  # 占位/兼容旧值（指挥官占位决策写的是 medium）
+    "complex": 10.0,
+}
+
+
+def _recall_wait_budget_for_complexity(complexity) -> float | None:
+    """复杂度 → 记忆召回等待预算（秒）；未知返回 None（沿用 plan 自带的预算）。"""
+    return _RECALL_WAIT_BUDGET_BY_COMPLEXITY.get(str(complexity or "").strip().lower())
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -3321,7 +3347,17 @@ class AssistantAgentService(BaseService):
         # 5.1 记忆读回闭环：对话时召回用户长期记忆（Digest/记忆检索）注入 Agent。
         # 采用"尽力而为、绝不阻塞"策略：召回在会话开始处已启动（见 2.2），此处只取回；
         # 记忆引擎关闭、Neo4j/向量库不可用、检索超时均静默降级为空，不影响主回复流。
-        memory_recall = memory_recall_handle.result()
+        # 等待预算按指挥官复杂度动态放宽：simple 2.5s / moderate 6s / complex 10s。
+        # 未知复杂度传 None → 沿用 MemoryRecallPolicy 按提问类型算出的预算。
+        recall_wait_budget = _recall_wait_budget_for_complexity(
+            None if routing_decision is None else routing_decision.get("complexity")
+        )
+        logger.info(
+            "记忆召回等待预算 %.1fs（复杂度=%s）",
+            recall_wait_budget if recall_wait_budget is not None else -1.0,
+            None if routing_decision is None else routing_decision.get("complexity"),
+        )
+        memory_recall = memory_recall_handle.result(recall_wait_budget)
         user_memory_text = memory_recall.text
         # P1-7：活跃长期目标进入上下文，让 Agent 能围绕目标主动对齐。
         # 外部资讯查询（新闻/天气/搜索等）不注入目标：否则目标进展会被拼进

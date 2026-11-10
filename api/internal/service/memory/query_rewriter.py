@@ -64,29 +64,8 @@ class MemoryQueryRewriter:
         if not text:
             return None
 
-        model = self._get_model()
-        if model is None:
-            return None
         prompt = self._build_prompt(text[: int(cfg.max_query_chars or 120)])
-        if not prompt:
-            return None
-
-        with self._lock:
-            if self._inflight >= _MAX_INFLIGHT:
-                # 背压：改写只是增强项，宁可这次不做，也不排队拖垮召回预算
-                logger.info("记忆查询改写跳过：并发已满")
-                return None
-            type(self)._inflight += 1
-        try:
-            future = self._executor.submit(self._invoke, model, prompt)
-            raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
-        except FuturesTimeout:
-            logger.info("记忆查询改写超时（%.1fs），退回单查询", cfg.timeout_seconds)
-            return None
-        except Exception:
-            logger.warning("记忆查询改写失败，退回单查询", exc_info=True)
-            return None
-        return self._normalize(raw, text)
+        return self._complete(prompt, text, tag="查询改写")
 
     # ------------------------------------------------------------------
     def resolve(self, query: str, history: list[str] | None) -> Optional[str]:
@@ -126,22 +105,42 @@ class MemoryQueryRewriter:
         if not prompt:
             logger.info("指代消解 prompt 未就绪，跳过")
             return None
+        return self._complete(prompt, text, tag="指代消解")
+
+    # ------------------------------------------------------------------
+    def _complete(self, prompt: Optional[str], original: str, *, tag: str) -> Optional[str]:
+        """统一的「一次 LLM 补全 → 规范化」执行器（rewrite/resolve/expand 共用）。
+
+        三条路共用一个线程池、一个并发闸（背压）和同一套超时语义：任何失败都
+        返回 None，调用方退回原查询——增强项绝不能把召回拖死。
+        """
+        cfg = getattr(settings, "query_rewrite", None)
+        if cfg is None or not getattr(cfg, "enabled", False):
+            return None
+        if not prompt:
+            return None
+        model = self._get_model()
+        if model is None:
+            return None
 
         with self._lock:
             if self._inflight >= _MAX_INFLIGHT:
+                # 背压：增强项宁可这次不做，也不排队拖垮召回预算
+                logger.info("记忆%s跳过：并发已满", tag)
                 return None
             type(self)._inflight += 1
         try:
             future = self._executor.submit(self._invoke, model, prompt)
             raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
         except FuturesTimeout:
-            logger.info("指代消解超时（%.1fs），用原句检索", cfg.timeout_seconds)
+            logger.info("记忆%s超时（%.1fs），退回原查询", tag, cfg.timeout_seconds)
             return None
         except Exception:
-            logger.warning("指代消解失败，用原句检索", exc_info=True)
+            logger.warning("记忆%s失败，退回原查询", tag, exc_info=True)
             return None
-        return self._normalize(raw, text)
+        return self._normalize(raw, original)
 
+    # ------------------------------------------------------------------
     # ------------------------------------------------------------------
     def _invoke(self, model, prompt: str):
         """真正调用模型；无论成败都归还并发计数。"""

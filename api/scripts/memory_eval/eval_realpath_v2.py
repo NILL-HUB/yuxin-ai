@@ -65,6 +65,11 @@ def main() -> None:
     ap.add_argument("--queries-out", default="", help="把本次生成的查询集落盘用于后续对比")
     ap.add_argument("--equiv-threshold", default="0.88", help="同义记忆判定的余弦阈值")
     ap.add_argument("--details-out", default="", help="逐条明细（含注入内容）落盘路径")
+    ap.add_argument(
+        "--with-provider",
+        action="store_true",
+        help="与生产一致：传 extra_query_provider（级联改写/画像展开）",
+    )
     args = ap.parse_args()
 
     with app.app_context():
@@ -162,6 +167,11 @@ def main() -> None:
                     plan=p,
                     # 与生产一致：追问先做指代消解，消解结果作为无条件并集
                     extra_queries=r._coref_queries(it["query"], it.get("history")),
+                    extra_query_provider=(
+                        (lambda: r._rewrite_extra_queries(it["query"], it["owner"]))
+                        if args.with_provider
+                        else None
+                    ),
                 )
                 ids = [str(x.memory_id) for x in res]
                 return {
