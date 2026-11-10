@@ -14,6 +14,31 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.28 diary 也挂锚点：写入侧与召回侧在「当天说的话」上对齐（2026-11-10）**
+>
+> v5.27 的 99.1% 只覆盖 episode/画像类型（评估语料显式排除了 diary）。用**真实
+> `write_from_conversation`** 实测发现写成 `diary` 的轮次 `aliases/questions` 全空、
+> `qvec=0`——而 `EncodingPolicy` 会把日常大多数轮次短路进日记。后果：用户当天说的事
+> 换个说法追问就召不回（「学陶艺」三条口语 probe 全 miss）。
+>
+> 修法（**不做第二条写入路径**，全部复用既有入口）：
+> - `write_diary_path(embedding=...)`：日记改用 `upsert_memory_projection` 的幂等投影写向量
+>   （与其它记忆同一套分表逻辑）；失败只记日志，不回滚已落库的日记。
+> - `MemoryWriteService._write_diary`：生成 summary 向量 + 调 `_attach_anchors`（传 summary，
+>   因为它已 strip 系统失败段落并截断）。三条写入路径（full/summary/diary）现在都挂锚点。
+> - `MemoryRetriever._append_diary_recall`：**只补时间窗内（7 天）**的 diary，窗口外仍靠
+>   consolidation 提炼成 Episode（那时它有长期锚点）。补召实现与 episode 补召共用
+>   `_append_view_recall`（唯一实现，不是第二条通道）。
+> - `_append_view_recall` 在**聚合处**统一做时间窗兜底：各通道对 `time_cutoff` 的支持不一致
+>   （词面倒排没有时间维度），不能让某个分支绕过窗口。
+> - `_question_vector_recall` 补上 `time_cutoff`（此前该分支没接，会绕过时间窗）。
+>
+> 实测（真实写入链路，一条全新的日记）：
+> `aliases=6`（手工/玩泥巴/捏泥/解压/周末活动/手艺课）、`questions=9`、`qvec=9`；
+> probe「捏泥巴还顺利吗」「周末那个手工课怎么样了」「城西那家工作室好玩吗」**3/3 命中**
+> （改前 0/3）。回归：单轮严格口径仍 **99.1%**（direct 100 / colloquial 97.4 / followup 100），
+> 平均注入 4.2 条。
+
 > **v5.27 问法向量通道 + 召回链路的四个结构性缺陷（2026-11-10，以代码为准）**
 >
 > 本版把「写入侧锚点」真正接进召回，并修掉四个让端到端分数与候选级严重背离的缺陷。
