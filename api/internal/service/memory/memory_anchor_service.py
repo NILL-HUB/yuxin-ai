@@ -39,23 +39,23 @@ class MemoryAnchorService:
         """返回 ``{"aliases": [...], "memory_point": "..."}``；失败返回空结构。"""
         cfg = getattr(settings, "anchor", None)
         if cfg is None or not getattr(cfg, "enabled", False):
-            return {"aliases": [], "memory_point": ""}
+            return {"aliases": [], "memory_point": "", "questions": []}
         raw_text = str(text or "").strip()
         if len(raw_text) < 8:
-            return {"aliases": [], "memory_point": ""}
+            return {"aliases": [], "memory_point": "", "questions": []}
         try:
             from internal.service.language_model_service import LanguageModelService
             from internal.service.prompt_sync_service import PromptSyncService
 
             prompt = PromptSyncService.get_prompt(PROMPT_KEY, text=raw_text[:400])
             if not prompt:
-                return {"aliases": [], "memory_point": ""}
+                return {"aliases": [], "memory_point": "", "questions": []}
             model = LanguageModelService.get_feature_model("memory_entity_extraction")
             content = str(getattr(model.invoke(prompt), "content", "") or "").strip()
             data = self._parse(content)
         except Exception:
             logger.warning("记忆锚点生成失败（忽略）", exc_info=True)
-            return {"aliases": [], "memory_point": ""}
+            return {"aliases": [], "memory_point": "", "questions": []}
         return data
 
     # ------------------------------------------------------------------
@@ -65,7 +65,7 @@ class MemoryAnchorService:
         只更新已有行，不新建；任何异常都吞掉——锚点是增强项，绝不影响写入主流程。
         """
         anchors = self.extract(text)
-        if not anchors["aliases"] and not anchors["memory_point"]:
+        if not anchors["aliases"] and not anchors["memory_point"] and not anchors["questions"]:
             return anchors
         try:
             from internal.entity.memory_owner_entity import MemoryOwnerKey
@@ -86,6 +86,7 @@ class MemoryAnchorService:
                         {
                             "aliases": anchors["aliases"],
                             "memory_point": anchors["memory_point"],
+                            "questions": anchors["questions"],
                         },
                         ensure_ascii=False,
                     ),
@@ -111,18 +112,23 @@ class MemoryAnchorService:
             raw = m.group(1).strip()
         s, e = raw.find("{"), raw.rfind("}")
         if s < 0 or e <= s:
-            return {"aliases": [], "memory_point": ""}
+            return {"aliases": [], "memory_point": "", "questions": []}
         try:
             data = json.loads(raw[s : e + 1])
         except Exception:
-            return {"aliases": [], "memory_point": ""}
+            return {"aliases": [], "memory_point": "", "questions": []}
         aliases = []
         for item in (data.get("aliases") or [])[:8]:
             token = str(item).strip()[:12]
             if 2 <= len(token) <= 12 and token not in aliases:
                 aliases.append(token)
         point = str(data.get("memory_point") or "").strip()[:60]
-        return {"aliases": aliases, "memory_point": point}
+        questions = []
+        for item in (data.get("questions") or [])[:5]:
+            q = str(item).strip()[:30]
+            if 4 <= len(q) <= 30 and q not in questions:
+                questions.append(q)
+        return {"aliases": aliases, "memory_point": point, "questions": questions}
 
 
 __all__ = ["MemoryAnchorService", "PROMPT_KEY"]
