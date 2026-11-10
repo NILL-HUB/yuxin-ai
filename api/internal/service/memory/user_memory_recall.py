@@ -291,24 +291,6 @@ def _recent_dialogue(conversation_id: str, rounds: int = 3) -> list[str]:
         return []
 
 
-def _resolve_coreference(query: str, conversation_id: str) -> str:
-    """多轮指代消解：有历史才调用，失败/超时用原句（fail-open）。"""
-    history = _recent_dialogue(conversation_id)
-    if not history:
-        return query
-    try:
-        from internal.service.memory.query_rewriter import MemoryQueryRewriter
-
-        resolved = MemoryQueryRewriter().resolve(query, history)
-    except Exception:
-        logger.warning("指代消解失败（用原句检索）", exc_info=True)
-        return query
-    if resolved and resolved != query:
-        logger.info("指代消解：%r -> %r（history=%r）", query, resolved, history[-1:])
-        return resolved
-    return query
-
-
 def _retrieve_memory(
     *, owner_key: str, query: str, max_chars: int, conversation_id: str = ""
 ) -> MemoryRecallOutcome:

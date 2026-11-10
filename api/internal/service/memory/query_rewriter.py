@@ -194,7 +194,10 @@ class MemoryQueryRewriter:
         text = re.sub(r"\s+", " ", text)
         if not text or len(text) < 4:
             return None
-        if text == original.strip():
+        # 比较前给原句做同样的去标点：否则「那条线住哪方便？」与模型返回的
+        # 「那条线住哪方便」不相等，被当成有效改写（实际零改动），白白多跑一次检索。
+        original_norm = str(original or "").strip().strip(_QUOTE_CHARS + "？?。.，, ")
+        if text == original_norm:
             return None
         return text[:80]
 

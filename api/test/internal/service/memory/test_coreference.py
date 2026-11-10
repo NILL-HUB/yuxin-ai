@@ -1,9 +1,10 @@
 """多轮指代消解的回归测试。
 
-守住三条语义：
+守住四条语义：
 1. **无历史 → 原句直通**（不调用模型，零额外延迟）；
 2. **消解失败/超时 → 原句直通**（fail-open，绝不让追问变成空召回）；
-3. **消解成功 → 用补全后的问题检索**（历史里的实体能被带回查询）。
+3. **消解无产出 → 确定性兜底**（「上一轮用户提问 + 本轮追问」拼接，只带回复述已有词）；
+4. **消解成功 → 用补全后的问题检索**（历史里的实体能被带回查询）。
 """
 
 from datetime import UTC, datetime
@@ -81,30 +82,36 @@ def test_resolve_disabled_returns_none(monkeypatch):
     assert MemoryQueryRewriter().resolve("那它贵不贵", ["我平时喝什么咖啡"]) is None
 
 
-def test_resolve_coreference_falls_back_on_error(monkeypatch):
-    """resolver 抛错时返回原句（fail-open），不影响召回。"""
-    from internal.service.memory import user_memory_recall as umr
+def test_coref_queries_deterministic_fallback_when_resolve_returns_none(monkeypatch):
+    """消解无产出时用「上一轮用户提问 + 本轮追问」兜底（不生成新事实）。
 
-    monkeypatch.setattr(
-        umr, "_recent_dialogue", lambda conversation_id, rounds=3: ["用户：我平时喝什么咖啡"]
+    追问本身无内容词（「那条线住哪方便？」），原句检索必然空手；拼接至少把上一轮
+    已有的实体带回来，且只是并集召回、不替换主查询。
+    """
+    _patch(monkeypatch, _FakeModel("那条线住哪方便"))  # 与原句相同 → 视为无效
+    retriever = MemoryRetriever(neo4j_driver=None, db=None)
+
+    out = retriever._coref_queries(
+        "那条线住哪方便？", ["用户：周边自驾去哪好？", "助手：莫干山周末预算2000"]
     )
 
-    class _Boom:
-        def resolve(self, q, h):
-            raise RuntimeError("boom")
+    assert out == ["周边自驾去哪好？ 那条线住哪方便？"]
 
-    monkeypatch.setattr(
-        "internal.service.memory.query_rewriter.MemoryQueryRewriter", lambda: _Boom()
+
+def test_coref_queries_prefers_resolved_over_fallback(monkeypatch):
+    _patch(monkeypatch, _FakeModel("莫干山那条线住哪方便"))
+    retriever = MemoryRetriever(neo4j_driver=None, db=None)
+
+    out = retriever._coref_queries(
+        "那条线住哪方便？", ["用户：周边自驾去哪好？", "助手：莫干山周末预算2000"]
     )
 
-    assert umr._resolve_coreference("那它贵不贵", "conv-1") == "那它贵不贵"
+    assert out == ["莫干山那条线住哪方便"]
 
 
-def test_resolve_coreference_without_history_skips_model(monkeypatch):
-    from internal.service.memory import user_memory_recall as umr
-
-    monkeypatch.setattr(umr, "_recent_dialogue", lambda conversation_id, rounds=3: [])
-    assert umr._resolve_coreference("那它贵不贵", "conv-1") == "那它贵不贵"
+def test_coref_queries_no_history_returns_none(monkeypatch):
+    _patch(monkeypatch, _FakeModel("x"))
+    assert MemoryRetriever(neo4j_driver=None, db=None)._coref_queries("那它贵不贵", None) is None
 
 
 def test_retrieve_for_chat_uses_resolved_query(monkeypatch):

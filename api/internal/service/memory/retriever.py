@@ -1093,8 +1093,27 @@ class MemoryRetriever:
             resolved = self._query_rewriter.resolve(query, history)
         except Exception:
             logger.warning("指代消解失败（按单轮处理）", exc_info=True)
-            return None
-        return [resolved] if resolved else None
+            resolved = None
+        if resolved:
+            return [resolved]
+        # 确定性兜底（2026-11-10 实测）：消解可能「无产出」——模型认为无需改写、
+        # 输出与原句相同（`_normalize` 视为无效）、超时或并发超限。此时追问本身
+        # 常无内容词（「那条线住哪方便？」「那留存怎么拆？」），直接拿原句检索必然
+        # 空手。用「上一轮用户提问 + 本轮追问」拼一个查询：只带回复述上一轮已有的
+        # 词，**不生成任何新事实**，作为附加查询并集召回（不替换主查询）。
+        prev = next(
+            (
+                h.split("：", 1)[1].strip()
+                for h in reversed(history or [])
+                if isinstance(h, str) and h.startswith("用户：") and "：" in h
+            ),
+            "",
+        )
+        if not prev and history:
+            prev = str(history[-1] or "").strip()
+        if prev and prev != str(query or "").strip():
+            return [f"{prev} {str(query or '').strip()}".strip()]
+        return None
 
     def _extra_queries(
         self, query: str, history: Optional[list[str]] = None
