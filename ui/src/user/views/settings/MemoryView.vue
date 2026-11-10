@@ -616,7 +616,7 @@ watch(
                   </template>
                 </span>
               </div>
-              <PlainTextBlock :text="period.content" />
+              <PlainTextBlock :content="period.content" />
             </div>
           </div>
 
@@ -638,7 +638,7 @@ watch(
                   {{ t('memory.graph.timelineDaily') }}
                 </AppTag>
               </div>
-              <PlainTextBlock :text="day.summary.content" />
+              <PlainTextBlock :content="day.summary.content" />
             </div>
             <div v-if="day.items.length" class="mt-2">
               <button
@@ -665,7 +665,7 @@ watch(
                       {{ t('memory.graph.timelineMilestone') }}
                     </AppTag>
                   </div>
-                  <PlainTextBlock :text="item.content" />
+                  <PlainTextBlock :content="item.content" />
                 </li>
               </ul>
             </div>
@@ -797,7 +797,7 @@ watch(
       </section>
 
       <!-- ===== 技能 Tab ===== -->
-      <section v-else class="mem-panel">
+      <section v-else-if="activeTab === 'skills'" class="mem-panel">
         <a-spin :loading="skillsLoading" class="block">
           <div v-if="!skillsLoading && skills.length === 0" class="flex flex-col items-center justify-center py-20 text-muted">
             <icon-bulb class="mem-empty-ico" />
@@ -1425,6 +1425,11 @@ watch(
     font-size: 13px;
   }
 }
+/* ---- 时间线：中文正文行高（1.15 倍偏挤，读长句费劲） ---- */
+.mem-timeline-item {
+  line-height: 1.7;
+}
+
 /* ---- 时间线：流水折叠按钮（只用主题 token） ---- */
 .mem-timeline-toggle {
   padding: 0;

@@ -241,14 +241,20 @@ describe('MemoryView timeline tab', () => {
     await flushPromises()
 
     expect(mocks.getMemoryTimeline).toHaveBeenCalled()
-    // 摘要直接可见
-    expect(wrapper.find('[data-testid="mem-timeline-summary"]').exists()).toBe(true)
+    // 摘要直接可见（断言**正文真的渲染**：曾因把 prop 写成 :text 导致内容一直是空的）
+    const summary = wrapper.find('[data-testid="mem-timeline-summary"]')
+    expect(summary.exists()).toBe(true)
+    expect(summary.text()).toContain('当天摘要：学陶艺')
     // raw 流水默认折叠
     expect(wrapper.findAll('[data-testid="mem-timeline-item"]').length).toBe(0)
 
     await wrapper.find('[data-testid="mem-timeline-toggle-2026-11-09"]').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('[data-testid="mem-timeline-item"]').length).toBe(1)
+    const items = wrapper.findAll('[data-testid="mem-timeline-item"]')
+    expect(items.length).toBe(1)
+    expect(items[0].text()).toContain('去公园走了两圈')
+    // 时间线 tab 不应泄漏技能 tab 的空状态（曾因 skills 用 v-else 挂在别的链上）
+    expect(wrapper.text()).not.toContain('暂无涌现技能')
   })
 
   it('renders weekly / monthly summaries in the period section', async () => {
