@@ -170,7 +170,7 @@ export default  {
       timelineEmpty: 'Nothing recorded in this period',
       timelineDayCount: '{count} items',
       timelinePeriods: 'Period review',
-      timelineDaily: 'Daily summary',
+      timelineDaily: 'Memory summary',
       timelineWeekly: 'Weekly summary',
       timelineMonthly: 'Monthly summary',
       timelineMilestone: 'Milestone',

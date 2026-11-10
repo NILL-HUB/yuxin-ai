@@ -163,7 +163,7 @@ export default  {
       timelineEmpty: '这段时间还没有记录',
       timelineDayCount: '{count} 条',
       timelinePeriods: '阶段回顾',
-      timelineDaily: '当日摘要',
+      timelineDaily: '记忆摘要',
       timelineWeekly: '周摘要',
       timelineMonthly: '月摘要',
       timelineMilestone: '里程碑',
