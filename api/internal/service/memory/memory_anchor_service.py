@@ -124,7 +124,7 @@ class MemoryAnchorService:
                 aliases.append(token)
         point = str(data.get("memory_point") or "").strip()[:60]
         questions = []
-        for item in (data.get("questions") or [])[:5]:
+        for item in (data.get("questions") or [])[:8]:
             q = str(item).strip()[:30]
             if 4 <= len(q) <= 30 and q not in questions:
                 questions.append(q)
