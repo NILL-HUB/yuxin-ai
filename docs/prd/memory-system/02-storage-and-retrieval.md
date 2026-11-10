@@ -14,6 +14,26 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.32 时间线浏览器冒烟：两个前端 bug（2026-11-11）**
+>
+> 冒烟方式（可复用）：`docker/ui-dev.sh` 切 dev → 宿主 Playwright（`chromium.launch({channel:'chrome'})`，
+> 不走容器内的 browser-worker，它拒本机地址）→ 打开 `/` 后用
+> `localStorage.setItem('credential', JSON.stringify({access_token, expire_at}))` 注入登录态
+> → 访问 `/memory` → 点 `[data-testid="mem-tab-timeline"]`。dev 模式 API 走 `/api` 前缀
+> （Vite proxy 剥掉后再转后端），生产 nginx 同前缀。
+>
+> 查出并修：
+> 1. **时间线正文从未渲染**（存量）：`PlainTextBlock` 的 prop 是 `content`，时间线一直写
+>    `:text` → 摘要与流水只有标签/按钮、没有正文。前端单测只数元素个数、不查内容，
+>    所以一直没发现。三处全改 `:content`，并给测试补「正文真的在里面」的断言。
+> 2. **技能空状态串到时间线 tab**：技能 `<section>` 用 `v-else` 挂在 digest 的
+>    `v-if/v-else-if` 链上，切到时间线（独立 `v-if`）时链条全 false → 技能区块也显示。
+>    改为 `v-else-if="activeTab === 'skills'"`。
+> 3. 顺带给 `.mem-timeline-item` 设 `line-height: 1.7`（继承的 1.15 倍对中文长句偏挤）。
+>
+> 冒烟结果（1280×950，novice 账号）：记忆摘要 5 行正文 +「展开 17 条流水」，点开 17 条，
+> 无 JS 错误、无 skills 泄漏；dev 与重新构建的生产 UI（HTTP 200）两份都验过。
+
 > **v5.31 别名保留核心实体 + 评估口径的一次波动说明（2026-11-11）**
 >
 > `memory_anchor.yaml` 的 aliases 改为**五类、核心实体优先且不可省**（详见下条
