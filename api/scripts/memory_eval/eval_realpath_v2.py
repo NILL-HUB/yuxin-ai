@@ -59,6 +59,12 @@ def main() -> None:
     ap.add_argument("--domain", default="realpath2.local")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default=str(OUT_DIR / "eval_realpath_v2.json"))
+    # 查询集必须冻结：否则每跑一次 LLM 重新生成一批问法，两次分数不可比，
+    # 无法判断某条通道是净收益还是净损失（2026-11-10 踩过）。
+    ap.add_argument("--queries-in", default="", help="读入已冻结的查询集（跳过生成）")
+    ap.add_argument("--queries-out", default="", help="把本次生成的查询集落盘用于后续对比")
+    ap.add_argument("--equiv-threshold", default="0.88", help="同义记忆判定的余弦阈值")
+    ap.add_argument("--details-out", default="", help="逐条明细（含注入内容）落盘路径")
     args = ap.parse_args()
 
     with app.app_context():
@@ -77,7 +83,8 @@ def main() -> None:
         rows = db.session.execute(
             text(
                 """SELECT um.owner_account_id::text, um.id::text, um.memory_type, um.content,
-                          coalesce(um.metadata->>'aliases','') AS aliases
+                          coalesce(um.metadata->>'aliases','') AS aliases,
+                          um.embedding_node_id::text AS node_id
                    FROM user_memory um JOIN account a ON a.id = um.owner_account_id
                    WHERE a.email LIKE :p AND um.status='active'
                      AND um.memory_type = ANY(:types)
@@ -92,6 +99,7 @@ def main() -> None:
                 "type": str(r[2]),
                 "content": str(r[3]),
                 "aliases": str(r[4] or ""),
+                "node_id": str(r[5] or ""),
             }
             for r in rows
         ]
@@ -114,10 +122,31 @@ def main() -> None:
             return out
 
         items = []
-        with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            for fut in as_completed([pool.submit(gen, m) for m in mems]):
-                items.extend(fut.result())
-        print("queries=%d %s" % (len(items), dict(Counter(x["kind"] for x in items))), flush=True)
+        if args.queries_in:
+            frozen = json.loads(Path(args.queries_in).read_text(encoding="utf-8"))
+            by_id = {m["memory_id"]: m for m in mems}
+            for it in frozen:
+                mem = by_id.get(it["memory_id"])
+                if mem is None:
+                    continue  # 语料已变（记忆被删），跳过该问法
+                items.append({**mem, "kind": it["kind"], "query": it["query"],
+                              "history": it.get("history") or []})
+            print("queries=%d (frozen) %s" % (len(items), dict(Counter(x["kind"] for x in items))), flush=True)
+        else:
+            with ThreadPoolExecutor(max_workers=args.workers) as pool:
+                for fut in as_completed([pool.submit(gen, m) for m in mems]):
+                    items.extend(fut.result())
+            print("queries=%d %s" % (len(items), dict(Counter(x["kind"] for x in items))), flush=True)
+            if args.queries_out:
+                Path(args.queries_out).write_text(
+                    json.dumps(
+                        [{"memory_id": x["memory_id"], "owner": x["owner"],
+                          "type": x["type"], "kind": x["kind"],
+                          "query": x["query"], "history": x.get("history") or []} for x in items],
+                        ensure_ascii=False, indent=2,
+                    ),
+                    encoding="utf-8",
+                )
 
         def work(it):
             with app.app_context():
@@ -135,12 +164,51 @@ def main() -> None:
                     extra_queries=r._coref_queries(it["query"], it.get("history")),
                 )
                 ids = [str(x.memory_id) for x in res]
-                return {"kind": it["kind"], "type": it["type"], "hit": it["memory_id"] in ids}
+                return {
+                    "kind": it["kind"],
+                    "type": it["type"],
+                    "query": it["query"],
+                    "memory_id": it["memory_id"],
+                    "content": it["content"],
+                    # 归一到 node_id 后，retrieve 返回 node_id；target 两种身份都认
+                    "hit": it["memory_id"] in ids
+                    or (bool(it.get("node_id")) and it["node_id"] in ids),
+                    "ids": ids,
+                    "injected": [
+                        str(getattr(x, "content", "") or "")[:200] for x in res
+                    ],
+                }
 
         results = []
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             for fut in as_completed([pool.submit(work, it) for it in items]):
                 results.append(fut.result())
+
+        # 内容级判定：id 级未命中时，注入集合里是否已有**同义记忆**（同一句话被
+        # 写成两条、或两条记忆描述同一事实）。id 级口径会把这种情况算失败，但
+        # 对用户而言信息已经注入——两种口径必须同时报告，不能用内容级替代 id 级。
+        eq_threshold = float(args.equiv_threshold)
+        misses = [x for x in results if not x["hit"] and x["injected"]]
+        if misses:
+            try:
+                from internal.service.embeddings_service import EmbeddingsService
+
+                emb = a._get_service(EmbeddingsService).embeddings
+                for item in misses:
+                    vecs = emb.embed_documents([item["content"]] + item["injected"])
+                    tgt, cands = vecs[0], vecs[1:]
+                    best_i, best_s = -1, 0.0
+                    for i, v in enumerate(cands):
+                        sim = sum(x * y for x, y in zip(tgt, v))
+                        if sim > best_s:
+                            best_i, best_s = i, sim
+                    item["equiv_sim"] = round(best_s, 4)
+                    item["equiv_hit"] = best_s >= eq_threshold
+                    item["equiv_content"] = (
+                        item["injected"][best_i] if best_i >= 0 else ""
+                    )
+            except Exception:
+                print("内容级判定失败（忽略）", flush=True)
 
     def rate(sub):
         return round(sum(1 for x in sub if x["hit"]) / max(len(sub), 1) * 100, 1)
@@ -150,9 +218,20 @@ def main() -> None:
         "memories": len(mems),
         "queries": len(results),
         "overall": rate(results),
+        "overall_equivalent": round(
+            sum(1 for x in results if x["hit"] or x.get("equiv_hit")) / max(len(results), 1) * 100,
+            1,
+        ),
+        "inject_avg": round(
+            sum(len(x.get("ids") or []) for x in results) / max(len(results), 1), 1
+        ),
         "by_kind": {
             k: {"n": len([x for x in results if x["kind"] == k]),
-                "rate": rate([x for x in results if x["kind"] == k])}
+                "rate": rate([x for x in results if x["kind"] == k]),
+                "equivalent": round(
+                    sum(1 for x in results
+                        if x["kind"] == k and (x["hit"] or x.get("equiv_hit")))
+                    / max(len([x for x in results if x["kind"] == k]), 1) * 100, 1)}
             for k in sorted({x["kind"] for x in results})
         },
         "by_type": {
@@ -162,6 +241,10 @@ def main() -> None:
         },
     }
     Path(args.out).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.details_out:
+        Path(args.details_out).write_text(
+            json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
