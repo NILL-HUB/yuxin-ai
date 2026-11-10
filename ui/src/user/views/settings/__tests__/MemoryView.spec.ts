@@ -208,12 +208,30 @@ describe('MemoryView', () => {
 })
 
 describe('MemoryView timeline tab', () => {
-  it('renders day groups from /memory/timeline', async () => {
+  it('renders daily summary first and folds raw entries', async () => {
     mocks.getMemoryTimeline.mockResolvedValue({
       days: [
-        { date: '2026-11-09', items: [{ memory_id: 'm1', content: '去公园走了两圈', created_at: null }] },
+        {
+          date: '2026-11-09',
+          summary: {
+            memory_id: 'd1',
+            content: '当天摘要：学陶艺',
+            created_at: '2026-11-10T01:00:00',
+            digest_kind: 'daily',
+          },
+          items: [
+            {
+              memory_id: 'm1',
+              content: '去公园走了两圈',
+              created_at: null,
+              digest_kind: 'raw',
+            },
+          ],
+          total: 2,
+        },
       ],
-      total: 1,
+      periods: [],
+      total: 2,
     })
     const wrapper = await renderView()
     await flushPromises()
@@ -221,7 +239,39 @@ describe('MemoryView timeline tab', () => {
     expect(tab.exists()).toBe(true)
     await tab.trigger('click')
     await flushPromises()
+
     expect(mocks.getMemoryTimeline).toHaveBeenCalled()
+    // 摘要直接可见
+    expect(wrapper.find('[data-testid="mem-timeline-summary"]').exists()).toBe(true)
+    // raw 流水默认折叠
+    expect(wrapper.findAll('[data-testid="mem-timeline-item"]').length).toBe(0)
+
+    await wrapper.find('[data-testid="mem-timeline-toggle-2026-11-09"]').trigger('click')
+    await flushPromises()
     expect(wrapper.findAll('[data-testid="mem-timeline-item"]').length).toBe(1)
+  })
+
+  it('renders weekly / monthly summaries in the period section', async () => {
+    mocks.getMemoryTimeline.mockResolvedValue({
+      days: [],
+      periods: [
+        {
+          memory_id: 'w1',
+          content: '这一周：学陶艺、逛公园',
+          created_at: '2026-11-10T02:00:00',
+          digest_kind: 'weekly',
+          period_start: '2026-11-03',
+          period_end: '2026-11-09',
+        },
+      ],
+      total: 1,
+    })
+    const wrapper = await renderView()
+    await flushPromises()
+    await wrapper.find('[data-testid="mem-tab-timeline"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="mem-timeline-periods"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="mem-timeline-period"]').length).toBe(1)
   })
 })

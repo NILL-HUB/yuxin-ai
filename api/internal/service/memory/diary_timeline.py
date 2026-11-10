@@ -87,7 +87,8 @@ class DiaryTimeline:
                coalesce(d.digest_kind, 'raw') AS digest_kind,
                d.period_start AS period_start,
                d.period_end AS period_end,
-               d.content AS content
+               d.content AS content,
+               d.created_at AS created_at
         ORDER BY d.day DESC
         LIMIT $limit
         """
@@ -113,6 +114,8 @@ class DiaryTimeline:
                 "period_start": str(row.get("period_start") or row.get("day") or ""),
                 "period_end": str(row.get("period_end") or row.get("day") or ""),
                 "content": str(row.get("content") or "").strip(),
+                # 供上层判断「同一天多条摘要」的新旧（consolidation 重跑会产生多条）
+                "created_at": str(row.get("created_at") or ""),
             }
             for row in rows
         ]
@@ -147,7 +150,8 @@ class DiaryTimeline:
                'milestone' AS digest_kind,
                substring(toString(n.created_at), 0, 10) AS period_start,
                substring(toString(n.created_at), 0, 10) AS period_end,
-               n.content AS content
+               n.content AS content,
+               n.created_at AS created_at
         ORDER BY n.created_at DESC
         LIMIT $limit
         """

@@ -137,6 +137,62 @@ async def _memory_confirmation_decision(confirmation_id: str, *, approve: bool):
         return a._json_resp(code="not_found", message=str(exc), status=404)
 
 
+def _group_diary_timeline(entries: list[dict]) -> tuple[list[dict], list[dict]]:
+    """把 DiaryTimeline 的条目分成「按天」与「阶段」两组（时间线接口唯一实现）。
+
+    分层规则（2026-11-10）：
+    - ``daily`` → 当天的 ``summary``（同日多条取第一条，DiaryTimeline 已按
+      raw→daily 排序，重复摘要来自 consolidation 重跑）；
+    - ``weekly`` / ``monthly`` → ``periods``（跨天，不属于某一天）；
+    - ``milestone`` → 当天的 ``items``（里程碑是「那天发生的事」，不是跨期摘要）；
+    - ``raw`` → 当天的 ``items``（前端默认折叠，摘要已覆盖要点）。
+
+    分组日期用 ``period_start``（摘要按其覆盖区间归位），缺省回退 ``day``。
+    为什么不能直接用 ``created_at``：daily/weekly 是**次日/次周**生成的，
+    用它分组会把摘要挂到「生成那天」，日期标签整体错位。
+    """
+    days_bucket: dict[str, dict] = {}
+    periods: list[dict] = []
+    for entry in entries or []:
+        item = {
+            "memory_id": entry.get("node_id") or "",
+            "content": str(entry.get("content") or "")[:500],
+            "created_at": (
+                str(entry.get("created_at") or "")
+                or (f"{entry.get('day')}T00:00:00" if entry.get("day") else None)
+            ),
+            "digest_kind": str(entry.get("digest_kind") or "raw"),
+            "period_start": entry.get("period_start") or None,
+            "period_end": entry.get("period_end") or None,
+        }
+        kind = item["digest_kind"]
+        if kind in ("weekly", "monthly"):
+            periods.append(item)
+            continue
+        day = str(item["period_start"] or entry.get("day") or "")
+        if not day:
+            continue
+        bucket = days_bucket.setdefault(
+            day, {"date": day, "summary": None, "items": []}
+        )
+        if kind == "daily":
+            # 同日多条 daily（consolidation 重跑）保留**最新**一条
+            existing = bucket["summary"]
+            if existing is None or str(item["created_at"] or "") >= str(
+                existing["created_at"] or ""
+            ):
+                bucket["summary"] = item
+        else:
+            bucket["items"].append(item)
+
+    out_days = []
+    for day in sorted(days_bucket, reverse=True):
+        bucket = days_bucket[day]
+        bucket["total"] = len(bucket["items"]) + (1 if bucket["summary"] else 0)
+        out_days.append(bucket)
+    return out_days, periods
+
+
 def register_routes(quart_app):
     global _registered
     if _registered:
@@ -746,6 +802,16 @@ def register_routes(quart_app):
         数据源复用现有 `user_memory` 的 `diary` 行（日记层本就是按时间记录的流水），
         不新建表、不新增写路径。
 
+        分层（2026-11-10 修正，两个真实缺陷）：
+        - 此前不筛 ``digest_kind``：raw 流水与 daily/weekly/monthly 摘要**混排**，
+          同一天出现「原始流水 + 当天摘要」重复内容；
+        - 此前按 ``created_at`` 分组：daily/weekly 摘要实际是**之后**生成的，会被归到
+          「生成那天」而不是「它总结的那几天」，日期标签错位。
+
+        现在：``days[].summary`` = 当天的 daily 摘要（没有则 null，前端只显示流水）；
+        ``days[].items`` = 当天 raw 流水；``periods`` = weekly/monthly 摘要（跨天，
+        单独一节「阶段回顾」）。分组日期用 ``period_start``，缺省回退 ``created_at``。
+
         Query:
             days: 回看天数（1–90，默认 14）
             limit: 最多返回条数（默认 200，上限 500）
@@ -763,47 +829,24 @@ def register_routes(quart_app):
         limit = max(1, min(_int_arg("limit", 200), 500))
 
         def _query():
-            from datetime import UTC, datetime, timedelta
-
             from internal.entity.memory_owner_entity import MemoryOwnerKey
-            from internal.extension.database_extension import db
-            from sqlalchemy import text
+            from internal.service.memory.diary_timeline import DiaryTimeline
 
-            owner = MemoryOwnerKey.parse(MemoryOwnerKey.for_user(account.id).to_key())
-            where, binds = owner.pg_sql_predicate("um")
-            cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
-            rows = db.session.execute(
-                text(
-                    f"""SELECT um.id::text, um.content, um.created_at
-                        FROM user_memory um
-                        WHERE {where} AND um.status='active'
-                          AND um.memory_type='diary'
-                          AND um.created_at >= :cutoff
-                        ORDER BY um.created_at DESC
-                        LIMIT :limit"""
-                ),
-                {**binds, "cutoff": cutoff, "limit": limit},
-            ).fetchall()
-            buckets: dict[str, list] = {}
-            for mid, content, created in rows:
-                day = (created.date().isoformat() if created else "")
-                buckets.setdefault(day, []).append(
-                    {
-                        "memory_id": mid,
-                        "content": str(content or "")[:500],
-                        "created_at": created.isoformat() if created else None,
-                    }
-                )
-            return [
-                {"date": day, "items": buckets[day]} for day in sorted(buckets, reverse=True)
-            ]
+            entries = DiaryTimeline(_flask_ext("neo4j")).query(
+                MemoryOwnerKey.for_user(account.id).to_key(),
+                days=days,
+                limit=limit,
+            )
+            return _group_diary_timeline(entries)
 
         try:
-            timeline = await a._to_thread(_query)
+            timeline_days, timeline_periods = await a._to_thread(_query)
         except Exception:
-            return a._ok({"days": [], "total": 0})
-        total = sum(len(d["items"]) for d in timeline)
-        return a._ok({"days": timeline, "total": total})
+            return a._ok({"days": [], "periods": [], "total": 0})
+        total = sum(d["total"] for d in timeline_days) + len(timeline_periods)
+        return a._ok(
+            {"days": timeline_days, "periods": timeline_periods, "total": total}
+        )
 
     @quart_app.get("/memory/<string:memory_id>")
     async def memory_get_memory_detail(memory_id):

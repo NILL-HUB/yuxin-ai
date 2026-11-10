@@ -24,6 +24,7 @@ import {
 import type {
   ClusterSubgraph,
   MemoryTimelineDay,
+  MemoryTimelineItem,
   MemoryDetail,
   MemoryGraphData,
   SkillInfo,
@@ -31,6 +32,7 @@ import type {
 import { getPrivacyStatus, verifyPrivacyPin } from '@/shared/services/privacy'
 import { getPrivacyToken, setPrivacyEnabled, setPrivacyUnlock } from '@/shared/stores/privacy'
 import AppPageScroll from '@/shared/components/AppPageScroll.vue'
+import AppTag from '@/shared/components/AppTag.vue'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 import PlainTextBlock from '@/shared/components/markdown/PlainTextBlock.vue'
 
@@ -87,10 +89,17 @@ const handlePrivacyUnlock = async () => {
 
 // Tab 切换：graph / digest / skills
 const activeTab = ref('graph')
-// 时间线（缺口 4）：按天回看日记层；只在首次切换时拉取
+// 时间线（缺口 4）：按天回看日记层；只在首次切换时拉取。
+// 分层展示：daily 摘要为主、raw 流水折叠；weekly/monthly 单独一节「阶段回顾」。
 const timelineDays = ref<MemoryTimelineDay[]>([])
+const timelinePeriods = ref<MemoryTimelineItem[]>([])
 const timelineLoading = ref(false)
 const timelineLoaded = ref(false)
+// 哪些日期的流水被展开（默认收起：摘要已覆盖当天要点）
+const expandedDays = ref<Record<string, boolean>>({})
+const toggleDay = (date: string) => {
+  expandedDays.value = { ...expandedDays.value, [date]: !expandedDays.value[date] }
+}
 
 // ============ 图谱视图状态 ============
 const graphData = ref<MemoryGraphData | null>(null)
@@ -399,6 +408,7 @@ const loadTimeline = async () => {
   try {
     const resp = await getMemoryTimeline(14)
     timelineDays.value = resp.days || []
+    timelinePeriods.value = resp.periods || []
     timelineLoaded.value = true
   } catch (error) {
     Message.error(getErrorMessage(error, t('memory.graph.loadFailed')))
@@ -579,27 +589,86 @@ watch(
           <p class="mt-1 text-xs text-muted">{{ t('memory.graph.timelineHint') }}</p>
         </div>
         <a-spin v-if="timelineLoading" :loading="true" class="block py-8" />
-        <div v-else-if="!timelineDays.length" class="py-10 text-center text-sm text-muted">
+        <div
+          v-else-if="!timelineDays.length && !timelinePeriods.length"
+          class="py-10 text-center text-sm text-muted"
+        >
           {{ t('memory.graph.timelineEmpty') }}
         </div>
         <div v-else class="space-y-4">
+          <!-- 阶段回顾：weekly / monthly 摘要（跨天，不属于某一天） -->
+          <div v-if="timelinePeriods.length" class="space-y-2" data-testid="mem-timeline-periods">
+            <p class="text-sm font-medium text-text">{{ t('memory.graph.timelinePeriods') }}</p>
+            <div
+              v-for="period in timelinePeriods"
+              :key="period.memory_id"
+              data-testid="mem-timeline-period"
+              class="mem-timeline-item"
+            >
+              <div class="mb-1 flex flex-wrap items-center gap-2">
+                <AppTag variant="info" size="small">
+                  {{ t(period.digest_kind === 'monthly' ? 'memory.graph.timelineMonthly' : 'memory.graph.timelineWeekly') }}
+                </AppTag>
+                <span class="text-xs text-muted">
+                  {{ period.period_start || period.created_at?.slice(0, 10) }}
+                  <template v-if="period.period_end && period.period_end !== period.period_start">
+                    ~ {{ period.period_end }}
+                  </template>
+                </span>
+              </div>
+              <PlainTextBlock :text="period.content" />
+            </div>
+          </div>
+
+          <!-- 逐日：有 daily 摘要就用摘要，raw 流水折叠在下面 -->
           <div v-for="day in timelineDays" :key="day.date" class="mem-timeline-day">
             <div class="mb-2 flex items-center justify-between">
               <span class="text-sm font-medium text-text">{{ day.date }}</span>
               <span class="text-xs text-muted">
-                {{ t('memory.graph.timelineDayCount', { count: day.items.length }) }}
+                {{ t('memory.graph.timelineDayCount', { count: day.total }) }}
               </span>
             </div>
-            <ul class="space-y-2">
-              <li
-                v-for="item in day.items"
-                :key="item.memory_id"
-                data-testid="mem-timeline-item"
-                class="mem-timeline-item"
+            <div
+              v-if="day.summary"
+              data-testid="mem-timeline-summary"
+              class="mem-timeline-item"
+            >
+              <div class="mb-1">
+                <AppTag variant="brand" size="small">
+                  {{ t('memory.graph.timelineDaily') }}
+                </AppTag>
+              </div>
+              <PlainTextBlock :text="day.summary.content" />
+            </div>
+            <div v-if="day.items.length" class="mt-2">
+              <button
+                type="button"
+                class="mem-timeline-toggle"
+                :data-testid="`mem-timeline-toggle-${day.date}`"
+                @click="toggleDay(day.date)"
               >
-                <PlainTextBlock :text="item.content" />
-              </li>
-            </ul>
+                {{
+                  expandedDays[day.date]
+                    ? t('memory.graph.timelineCollapse')
+                    : t('memory.graph.timelineExpand', { count: day.items.length })
+                }}
+              </button>
+              <ul v-if="expandedDays[day.date]" class="mt-2 space-y-2">
+                <li
+                  v-for="item in day.items"
+                  :key="item.memory_id"
+                  data-testid="mem-timeline-item"
+                  class="mem-timeline-item"
+                >
+                  <div v-if="item.digest_kind === 'milestone'" class="mb-1">
+                    <AppTag variant="warning" size="small">
+                      {{ t('memory.graph.timelineMilestone') }}
+                    </AppTag>
+                  </div>
+                  <PlainTextBlock :text="item.content" />
+                </li>
+              </ul>
+            </div>
           </div>
         </div>
       </section>
@@ -1355,5 +1424,17 @@ watch(
     padding: 0 12px;
     font-size: 13px;
   }
+}
+/* ---- 时间线：流水折叠按钮（只用主题 token） ---- */
+.mem-timeline-toggle {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--aicss-accent, var(--primary-6));
+}
+.mem-timeline-toggle:hover {
+  text-decoration: underline;
 }
 </style>
