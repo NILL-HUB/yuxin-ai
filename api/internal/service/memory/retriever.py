@@ -300,6 +300,12 @@ class MemoryRetriever:
             results = self._append_episode_recall(
                 effective_query, owner_key, search_options, plan, results
             )
+            # 近期日记补召（2026-11-10）：日常轮次大多写进 diary，普通事实视图不含
+            # 它 → 当天说的事换个说法就召不回。只在时间窗内补，窗口外靠 consolidation
+            # 提炼成 Episode。同样必须在 rerank 之前。
+            results = self._append_diary_recall(
+                effective_query, owner_key, search_options, plan, results
+            )
             # 重排：在「扩候选 + 补召」之后、plan 过滤之前，用交叉编码器把真正
             # 相关的候选提到前面。未配置 rerank 模型或调用失败时返回原顺序。
             results = self._maybe_rerank(effective_query, results, owner_key)
@@ -606,7 +612,7 @@ class MemoryRetriever:
         plan,
         results: list[RetrievalResult],
     ) -> list[RetrievalResult]:
-        """profile 视图的补充召回：总是补一段 episodes（最多 3 条）。
+        """profile 视图的补充召回：总是补一段 episodes。
 
         背景（2026-11-06/07 实测）：`factual` 视图 2026-11-02 起不含 episodes
         （防测试任务污染），导致事件型提问在 profile 里查不到 episode 记忆。
@@ -614,12 +620,10 @@ class MemoryRetriever:
         别的 episode，条件不成立，目标 episode 仍被漏掉（943 条评估集抽样：
         25 条 episode 失败里 24 条的目标在不限视图深检中都有）。
 
-        现在改为**总是补一段**（`score >= plan.min_score`，最多 3 条）：
-        episodes 深检已按语义排序，rerank 会把真正相关的排前；主题过滤会误杀
-        同义表达，因此不再叠加。
+        现在改为**总是补一段**：episodes 深检已按语义排序，rerank 会把真正相关的
+        排前；主题过滤会误杀同义表达，因此不再叠加。上限 50（2026-11-09 实测：
+        只补 6 条会把排第 7 的目标丢掉）。
         """
-        if "episodes" in plan.views or not getattr(plan, "allow_digest_fallback", False):
-            return results
         ep_options = options.model_copy(
             update={
                 "view_names": ["episodes"],
@@ -627,41 +631,117 @@ class MemoryRetriever:
                 "prefer_deep": True,
             }
         )
+        return self._append_view_recall(
+            query,
+            owner_key,
+            ep_options,
+            plan,
+            results,
+            view="episodes",
+            segment="episode_supplement",
+            max_items=50,
+        )
+
+    # 近期日记补召的时间窗（天）。窗口外的日记仍只走时间线 / consolidation 提炼，
+    # 避免几个月前的生活流水在事实提问里抢占名额。
+    _DIARY_SUPPLEMENT_DAYS = 7
+
+    def _append_diary_recall(
+        self,
+        query: str,
+        owner_key: str,
+        options: RetrievalOptions,
+        plan,
+        results: list[RetrievalResult],
+    ) -> list[RetrievalResult]:
+        """近期日记补召：只补**时间窗内**的 diary，避免历史流水污染事实召回。
+
+        为什么需要（2026-11-10 实测）：diary 承载「用户当天说了什么」，而普通事实
+        提问的视图不含 diary → 当天说的事第二天换个说法就召不回。diary 现在也有
+        向量与锚点（`MemoryWriteService._write_diary` 挂），因此可以在时间窗内参与
+        语义召回；窗口外仍靠 consolidation 提炼成 Episode（那时它有长期锚点）。
+        """
+        diary_options = options.model_copy(
+            update={
+                "view_names": ["diary"],
+                "top_k": max(int(options.top_k), 3),
+                "prefer_deep": True,
+                "time_range_days": self._DIARY_SUPPLEMENT_DAYS,
+            }
+        )
+        return self._append_view_recall(
+            query,
+            owner_key,
+            diary_options,
+            plan,
+            results,
+            view="diary",
+            segment="diary_supplement",
+            max_items=5,
+            max_age_days=self._DIARY_SUPPLEMENT_DAYS,
+        )
+
+    def _append_view_recall(
+        self,
+        query: str,
+        owner_key: str,
+        options: RetrievalOptions,
+        plan,
+        results: list[RetrievalResult],
+        *,
+        view: str,
+        segment: str,
+        max_items: int,
+        max_age_days: Optional[int] = None,
+    ) -> list[RetrievalResult]:
+        """补充召回的唯一实现（episode / diary 共用）。
+
+        视图外的记忆在「主视图不含它」时由这里补：深检按语义排序，相关性交给
+        rerank 判定，这里只挡掉完全无分的候选与（可选）超出时间窗的候选。
+        """
+        if view in plan.views or not getattr(plan, "allow_digest_fallback", False):
+            return results
         try:
-            ep_results = self._system2_deep_search(query, owner_key, ep_options)
+            extra = self._system2_deep_search(query, owner_key, options)
         except Exception:
             logger.warning(
-                "_append_episode_recall: 补充召回失败（不影响主结果）", exc_info=True
+                "_append_view_recall(%s): 补充召回失败（不影响主结果）", view, exc_info=True
             )
             return results
+        cutoff = None
+        if max_age_days:
+            from datetime import timedelta
+
+            cutoff = datetime.now(UTC) - timedelta(days=int(max_age_days))
         seen = {item.memory_id for item in results}
         picked: list[RetrievalResult] = []
-        for item in ep_results:
+        for item in extra:
             if item.memory_id in seen:
                 continue
-            # 2026-11-09 实测：`score >= plan.min_score` 会把「与问题字面无关但语义相关」的
-            # episode 提前滤掉（事实类提问的视图不含 episodes，全靠这条补召）；
+            # 2026-11-09 实测：`score >= plan.min_score` 会把「与问题字面无关但语义相关」
+            # 的候选提前滤掉（事实类提问的视图不含 episodes，全靠这条补召）；
             # 相关性交给 rerank 判定，这里只挡掉完全无分的候选。
             if float(getattr(item, "score", 0.0) or 0.0) <= 0.0:
                 continue
-            item.metadata = {
-                **(item.metadata or {}),
-                "recall_segment": "episode_supplement",
-            }
+            # 时间窗在**聚合处**统一兜底：各通道对 time_cutoff 的支持不一致
+            # （词面倒排没有时间维度、问法向量通道此前也没接），不能让某个分支
+            # 绕过时间窗。
+            ts = getattr(item, "timestamp", None)
+            if cutoff is not None and isinstance(ts, datetime):
+                ts_aware = ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+                if ts_aware < cutoff:
+                    continue
+            item.metadata = {**(item.metadata or {}), "recall_segment": segment}
             picked.append(item)
             seen.add(item.memory_id)
-            # 补召最多 3 条（2026-11-07 实测：只补 2 条会把排第 3 的目标截掉，
-            # 「德国站价位」的目标 rank 2、分数 0.48 被丢掉）。top_k=8 时补 3
-            # 条不会挤占主召回；更远的候选仍由 min_score 挡住。
-            # 上限放宽到 50（原 3 → 6 → 50）：episodes 视图本身就是按语义排好序的，
-            # 再按条数硬截断会把排在第 7 名之后的目标丢掉（2026-11-09 实测：
-            # 「续费方案总监为啥否？」目标在第 7+ 位，只补 6 条就永远救不回）。
-            # 候选总量仍受 search_options.top_k（200）约束，不会无限膨胀。
-            if len(picked) >= 50:
+            # episode 上限 50（2026-11-09 实测：只补 6 条会把排第 7 的目标丢掉）；
+            # diary 上限 5（近期流水同质化高，补太多会挤占主召回）。
+            if len(picked) >= max_items:
                 break
         if picked:
             logger.info(
-                "_append_episode_recall: 补充召回 %d 条 owner=%s query=%r",
+                "_append_view_recall(%s): 补充召回 %d 条 owner=%s query=%r",
+                view,
                 len(picked),
                 owner_key,
                 str(query or "")[:40],
@@ -1561,7 +1641,8 @@ class MemoryRetriever:
         if query_embedding:
             try:
                 qv_results = self._question_vector_recall(
-                    query_embedding, owner_key, recall_k, view_filter, tier_mode
+                    query_embedding, owner_key, recall_k, view_filter, tier_mode,
+                    time_cutoff=time_cutoff,
                 )
                 for result in qv_results:
                     if result.memory_id not in all_candidates:
@@ -1811,6 +1892,7 @@ class MemoryRetriever:
         top_k: int,
         view_filter: Optional[tuple[set[str], set[str], set[str]]] = None,
         tier_mode: str = "hot_warm",
+        time_cutoff: Optional[datetime] = None,
     ) -> list[RetrievalResult]:
         """问法向量召回：用「查询 ↔ 写入时生成的问法」相似度找记忆。
 
@@ -1850,6 +1932,9 @@ class MemoryRetriever:
                 placeholders = ", ".join(f":mt_{i}" for i in range(len(pg_types)))
                 type_clause = f" AND um.memory_type IN ({placeholders})"
                 type_binds = {f"mt_{i}": t for i, t in enumerate(pg_types)}
+            # 时间窗与其它通道同源（此前该分支没接 time_cutoff：主召回与近期日记
+            # 补召的时间约束都会被它绕过，2026-11-10 修）
+            time_clause = " AND um.created_at >= :cutoff" if time_cutoff is not None else ""
             rows = db.session.execute(
                 text(
                     f"""
@@ -1864,6 +1949,7 @@ class MemoryRetriever:
                     WHERE {owner_where}
                       AND um.status = 'active'
                       {type_clause}
+                      {time_clause}
                     GROUP BY um.id, um.content, um.memory_type, um.created_at, um.embedding_node_id
                     ORDER BY score DESC
                     LIMIT :top_k
@@ -1872,6 +1958,11 @@ class MemoryRetriever:
                 {
                     **owner_bind,
                     **type_binds,
+                    **(
+                        {"cutoff": time_cutoff}
+                        if time_cutoff is not None
+                        else {}
+                    ),
                     "embedding": query_embedding,
                     "top_k": max(int(top_k), 1),
                 },

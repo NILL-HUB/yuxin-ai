@@ -127,9 +127,11 @@ def test_retrieve_appends_cold_when_priority(monkeypatch):
         plan=plan,
     )
 
-    # ① 主深检 ② episodes 补充召回（plan 视图不含 episodes 时总会补）③ 冷层
-    assert [c[0] for c in calls] == ["hot_warm", "hot_warm", "cold"]
+    # ① 主深检 ② episodes 补充召回（plan 视图不含 episodes 时总会补）
+    # ③ 近期日记补充召回（2026-11-10：diary 也挂锚点，窗口内参与召回）④ 冷层
+    assert [c[0] for c in calls] == ["hot_warm", "hot_warm", "hot_warm", "cold"]
     assert calls[1][1] == ("episodes",)
+    assert calls[2][1] == ("diary",)
     assert [r.memory_id for r in results] == ["cold-1", "hot-1"]
     assert results[0].metadata.get("is_old_memory") is True
     assert "（较早记忆）" in MemoryRetriever._assemble_text(results, 500)

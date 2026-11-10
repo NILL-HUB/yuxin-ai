@@ -1,0 +1,149 @@
+"""diary 写入锚点 + 近期日记补召的回归测试。
+
+对应 2026-11-10 的真实缺陷：日常轮次大多写进 diary，而锚点只挂在 FULL/SUMMARY
+路径上 → 用户当天说的事换个说法追问就召不回（实测三条口语 probe 全 miss）。
+"""
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from internal.model.memory_models import RetrievalOptions, RetrievalResult
+from internal.service.memory.recall_policy import MemoryRecallPolicy
+from internal.service.memory.retriever import MemoryRetriever
+
+OWNER = str(uuid4())
+
+
+def _result(memory_id: str, content: str, ts: datetime | None = None):
+    return RetrievalResult(
+        memory_id=memory_id,
+        content=content,
+        score=0.5,
+        source="hybrid",
+        timestamp=ts or datetime.now(UTC),
+        metadata={"memory_type": "diary"},
+    )
+
+
+# =========================================================
+# 1. diary 写入：向量 + 锚点都挂上
+# =========================================================
+
+
+def test_write_diary_path_forwards_embedding_and_upserts_projection(monkeypatch):
+    from internal.service.memory.ledger_writer import LedgerWriter
+
+    calls = {}
+
+    def _fake_impl(self, event, content, owner_key=None, **kw):
+        calls["content"] = content
+        return {"memory_id": "node-1", "projection_id": "proj-1", "day": "2026-11-10"}
+
+    def _fake_upsert(self, **kw):
+        calls["upsert"] = kw
+        return kw.get("point_id")
+
+    monkeypatch.setattr(LedgerWriter, "_write_diary_path_impl", _fake_impl)
+    monkeypatch.setattr(LedgerWriter, "upsert_memory_projection", _fake_upsert)
+    writer = LedgerWriter.__new__(LedgerWriter)  # 不跑真实 __init__（需要 db/driver）
+    from internal.model.memory_models import EventSource, MemoryEvent
+
+    event = MemoryEvent(
+        user_id=str(uuid4()),
+        session_id="s1",
+        content="用户：x；助手：y",
+        source=EventSource.USER_MESSAGE,
+    )
+    out = writer.write_diary_path(
+        event=event, content="用户：x；助手：y", embedding=[0.1] * 4
+    )
+
+    # impl 只负责落库；向量投影由公开方法编排（有 embedding 就写）
+    upsert = calls["upsert"]
+    assert upsert["vector"] == [0.1] * 4
+    assert upsert["memory_type"] == "diary"
+    assert upsert["point_id"] == "node-1"
+    assert out["projection_id"] == "proj-1"
+
+
+def test_write_diary_attaches_anchors_with_summary(monkeypatch):
+    """日记写完要挂锚点，且锚点输入是 summary（已 strip 系统失败段落）。"""
+    from internal.service.memory.memory_write_service import MemoryWriteService
+
+    seen = {}
+
+    class _Ledger:
+        def write_diary_path(self, **kw):
+            seen["embedding"] = kw.get("embedding")
+            return {"memory_id": "node-1", "projection_id": "proj-1"}
+
+    svc = MemoryWriteService.__new__(MemoryWriteService)
+    svc.ledger_writer = _Ledger()
+    svc._embed_text = lambda text: [0.2] * 4  # type: ignore[assignment]
+    svc._attach_anchors = (  # type: ignore[assignment]
+        lambda result, event, owner_key, text="": seen.update(
+            {"anchor_text": text, "projection": result.get("projection_id")}
+        )
+    )
+
+    from internal.model.memory_models import EventSource, MemoryEvent
+
+    event = MemoryEvent(
+        user_id=str(uuid4()),
+        session_id="s1",
+        content="用户：我想学陶艺；助手：好的",
+        source=EventSource.USER_MESSAGE,
+        metadata={"query": "我想学陶艺", "answer": "好的"},
+    )
+    svc._write_diary(event=event, owner_key=None, salience_score=0.1)
+
+    assert seen["embedding"] == [0.2] * 4
+    assert seen["projection"] == "proj-1"
+    assert "陶艺" in seen["anchor_text"]
+
+
+# =========================================================
+# 2. 近期日记补召
+# =========================================================
+
+
+def test_append_diary_recall_adds_recent_and_drops_old(monkeypatch):
+    retriever = MemoryRetriever(db=None)
+    recent = _result("d-recent", "用户：我最近在学陶艺", datetime.now(UTC) - timedelta(days=1))
+    old = _result("d-old", "用户：两年前学过陶艺", datetime.now(UTC) - timedelta(days=60))
+
+    seen_opts = {}
+
+    def _fake_deep(self, query, owner_key, options):
+        seen_opts["views"] = tuple(options.view_names or ())
+        seen_opts["days"] = options.time_range_days
+        return [recent, old]
+
+    monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
+
+    plan = MemoryRecallPolicy.build("捏泥巴还顺利吗", OWNER)
+    out = MemoryRetriever._append_diary_recall(
+        retriever, "捏泥巴还顺利吗", OWNER, RetrievalOptions(top_k=12), plan, []
+    )
+
+    assert seen_opts["views"] == ("diary",)
+    assert seen_opts["days"] == MemoryRetriever._DIARY_SUPPLEMENT_DAYS
+    # 时间窗在聚合处兜底：窗口外的 diary 即使被通道召回也不进结果
+    assert [x.memory_id for x in out] == ["d-recent"]
+    assert out[0].metadata.get("recall_segment") == "diary_supplement"
+
+
+def test_append_diary_recall_skipped_when_view_already_has_diary(monkeypatch):
+    retriever = MemoryRetriever(db=None)
+
+    def _boom(*a, **k):
+        raise AssertionError("视图已含 diary 时不应再补召")
+
+    monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _boom)
+    plan = MemoryRecallPolicy.build("我昨天做了什么", OWNER)
+    assert "diary" in plan.views  # 时间类意图本来就看 diary
+
+    out = MemoryRetriever._append_diary_recall(
+        retriever, "我昨天做了什么", OWNER, RetrievalOptions(top_k=12), plan, []
+    )
+    assert out == []

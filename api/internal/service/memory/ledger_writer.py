@@ -781,20 +781,27 @@ class LedgerWriter:
         retention: str = "normal",
         day: Optional[str] = None,
         salience_score: Optional[float] = None,
+        embedding: Optional[list[float]] = None,
     ) -> dict:
-        """日记路径（2026-10-19）：记录「今天用户干了什么」，**不参与常规召回**。
+        """日记路径（2026-10-19）：记录「今天用户干了什么」。
 
         与 Episode 的区别（这也是用户要求的双维度）：
-        - 不抽取实体/关系、不生成向量（无 LLM、无 embedding）→ 成本几乎为零；
+        - 不抽取实体/关系（无 LLM）→ 成本低；
         - 图节点用独立标签 ``Diary``（``memory_type='diary'``），`episodes` 视图
-          只认 ``Episode``，因此**不会被常规事实召回命中**；
+          只认 ``Episode``，因此**不会被常规事实视图命中**；只能由
+          「近期日记补召」（`retriever._append_diary_recall`，时间窗内）与时间线读取；
         - 只按时间读（`day` / `period_start`），按 ``digest_kind`` 分层保留：
           raw 流水、daily/weekly/monthly 摘要；monthly 用 ``retention='permanent'``。
+
+        ``embedding``（2026-11-10 起）：为「当天说的、换说法追问也要能召回」补上
+        向量。此前日记明确不生成向量，导致用户当天说的事第二天换说法问就召不回
+        （实测三条口语 probe 全 miss）。向量写入复用 ``upsert_memory_projection``
+        的幂等投影，与其它记忆同一套分表逻辑。
 
         PG 与图使用**同一类型名** `diary`（历史缺陷：同一条记录两套类型）。
         """
         with observe_latency(lambda s: MetricsCollector.record_write(s)):
-            return self._write_diary_path_impl(
+            result = self._write_diary_path_impl(
                 event,
                 content,
                 owner_key,
@@ -806,6 +813,33 @@ class LedgerWriter:
                 day=day,
                 salience_score=salience_score,
             )
+            # 向量投影（2026-11-10）：日记行已落库后再写向量，复用幂等投影
+            # （按 embedding_node_id 查重 → 复用已有 user_memory 行，只补向量分表）。
+            # 放在公开方法里而不是 impl 内：impl 只负责落库（PG + 图节点），
+            # 投影编排归编排——这样也可以在不连库的情况下测到「有 embedding 就写」。
+            # 失败只记日志：日记本身已可用（时间线/字面召回），不能因向量失败回滚它。
+            if embedding:
+                try:
+                    self.upsert_memory_projection(
+                        point_id=str(result.get("memory_id") or ""),
+                        content=content,
+                        memory_type="diary",
+                        vector=embedding,
+                        owner_key=owner_key or MemoryOwnerKey.for_user(event.user_id),
+                        metadata={
+                            "day": result.get("day") or day,
+                            "digest_kind": result.get("digest_kind") or digest_kind,
+                            "period_start": result.get("period_start") or period_start,
+                            "period_end": result.get("period_end") or period_end,
+                            "created_from": "memory_system",
+                            "owner": (owner_key or MemoryOwnerKey.for_user(event.user_id)).to_key(),
+                        },
+                    )
+                except Exception:
+                    logger.warning(
+                        "write_diary_path: 日记向量写入失败（日记本身已落库）", exc_info=True
+                    )
+            return result
 
     def _write_diary_path_impl(
         self,

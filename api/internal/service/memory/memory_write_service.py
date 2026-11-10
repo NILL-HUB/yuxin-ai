@@ -496,15 +496,23 @@ class MemoryWriteService:
         else:
             summary = f"用户：{query[:100]}；本次未完成".strip("；")
         try:
-            return self.ledger_writer.write_diary_path(
+            embedding = self._embed_text(summary)
+            result = self.ledger_writer.write_diary_path(
                 event=event,
                 content=summary,
                 owner_key=owner_key,
                 salience_score=salience_score,
+                embedding=embedding or None,
             )
         except Exception:
             logger.warning("日记写入失败（不阻断主流程）", exc_info=True)
             return None
+        # 日记也挂锚点（2026-11-10）：此前只有 FULL/SUMMARY 挂，而日常大多数轮次
+        # 被 EncodingPolicy 短路进日记 → 用户当天说的事第二天换说法问就召不回
+        # （实测三条口语 probe 全 miss）。用 summary 而不是 event.content：
+        # summary 已 strip 系统失败段落并截断，更适合生成「用户可能怎么问」。
+        self._attach_anchors(result, event, owner_key, text=summary)
+        return result
 
     # =========================================================
     # 三条写入路径
@@ -636,8 +644,12 @@ class MemoryWriteService:
             except Exception:
                 pass
 
-    def _attach_anchors(self, result, event, owner_key) -> None:
-        """写入成功后补生成「触发词 + 记忆点」（失败静默，不影响主流程）。"""
+    def _attach_anchors(self, result, event, owner_key, text: str = "") -> None:
+        """写入成功后补生成「触发词 + 记忆点 + 问法」（失败静默，不影响主流程）。
+
+        ``text`` 为空时用 ``event.content``（FULL/SUMMARY）；日记传已经 strip 过
+        系统失败段落的 summary（见 ``_write_diary``）。
+        """
         try:
             if not isinstance(result, dict):
                 return
@@ -650,7 +662,9 @@ class MemoryWriteService:
             from internal.service.memory.memory_anchor_service import MemoryAnchorService
 
             key = owner_key or MemoryOwnerKey.for_user(str(event.user_id))
-            MemoryAnchorService().attach(str(memory_id), key.to_key(), event.content)
+            MemoryAnchorService().attach(
+                str(memory_id), key.to_key(), text or event.content
+            )
         except Exception:
             logger.warning("记忆锚点挂载失败（忽略）", exc_info=True)
 
