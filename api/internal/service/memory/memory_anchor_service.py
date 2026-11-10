@@ -113,6 +113,13 @@ class MemoryAnchorService:
     ) -> None:
         """把问法向量写入 ``user_memory_question_embedding_1536``（失败静默）。
 
+        **入参 id 可能是两种身份**（2026-11-10 实测事故）：
+        - FULL/SUMMARY 路径返回的 ``memory_id`` 是**图节点 id**；
+        - diary 路径返回的 ``projection_id`` 是 ``user_memory.id``。
+        问法表的 ``memory_id`` 外键指向 ``user_memory.id``，直接用节点 id 插入会
+        ``ForeignKeyViolation``，而异常被静默吞掉 → 真实生产写入的 question 向量
+        **一直是空的**（只有回填和 diary 路径有）。所以这里先解析成 PG 行 id。
+
         先按 memory_id 删除旧行再插入：锚点可能被重建（回填/改 prompt），
         保留旧问法会让召回命中过时表述。
         """
@@ -129,6 +136,20 @@ class MemoryAnchorService:
             owner_id = getattr(owner, "owner_account_id", None)
             if owner_id is None:
                 return  # 只对用户主体建问法向量（admin/agent 主体无同一套召回路径）
+            # 把「节点 id 或 PG id」统一解析成 user_memory.id（外键要求）
+            where, binds = owner.pg_sql_predicate("um")
+            pg_id = db.session.execute(
+                sql(
+                    f"""SELECT um.id::text FROM user_memory um
+                        WHERE {where}
+                          AND (um.id::text = :mid OR um.embedding_node_id = :mid)
+                        LIMIT 1"""
+                ),
+                {"mid": str(memory_id), **binds},
+            ).scalar()
+            if not pg_id:
+                logger.info("问法向量跳过：解析不到 user_memory 行 memory=%s", memory_id)
+                return
             embeddings = a._get_service(EmbeddingsService).embeddings
             vectors = embeddings.embed_documents(questions)
             if not vectors or len(vectors) != len(questions):
@@ -139,7 +160,7 @@ class MemoryAnchorService:
                 return
             db.session.execute(
                 sql("DELETE FROM user_memory_question_embedding_1536 WHERE memory_id = :m"),
-                {"m": memory_id},
+                {"m": str(pg_id)},
             )
             for idx, (q, vec) in enumerate(zip(questions, vectors)):
                 db.session.execute(
@@ -148,7 +169,7 @@ class MemoryAnchorService:
                            (memory_id, owner_account_id, q_index, question, embedding)
                            VALUES (:m, :o, :i, :q, CAST(:v AS vector))"""
                     ),
-                    {"m": memory_id, "o": str(owner_id), "i": idx, "q": q,
+                    {"m": str(pg_id), "o": str(owner_id), "i": idx, "q": q,
                      "v": str(list(vec))},
                 )
             db.session.commit()

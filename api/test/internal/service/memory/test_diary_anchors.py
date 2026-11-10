@@ -147,3 +147,76 @@ def test_append_diary_recall_skipped_when_view_already_has_diary(monkeypatch):
         retriever, "我昨天做了什么", OWNER, RetrievalOptions(top_k=12), plan, []
     )
     assert out == []
+
+
+# =========================================================
+# 3. 问法向量：节点 id 必须先解析成 user_memory.id（外键要求）
+# =========================================================
+
+
+def test_upsert_question_vectors_resolves_node_id_to_pg_id(monkeypatch):
+    """回归（2026-11-10 真实走查事故）：FULL/SUMMARY 传的是图节点 id，
+    直接插入问法表会违反外键且被静默吞掉——必须先解析成 PG 行 id。"""
+    from internal.service.memory.memory_anchor_service import MemoryAnchorService
+
+    node_id = "5e423a69-8e6c-42da-873f-95a02d7b427e"
+    pg_id = "ce6db951-c0e1-4c4c-9843-f20f717a4286"
+    executed: list[tuple[str, dict]] = []
+
+    class _Session:
+        def execute(self, sql, params):
+            executed.append((str(sql), dict(params)))
+
+            class _R:
+                @staticmethod
+                def scalar():
+                    return pg_id
+            return _R()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    class _DB:
+        session = _Session()
+
+    class _Emb:
+        @staticmethod
+        def embed_documents(texts):
+            return [[0.1] * 1536 for _ in texts]
+
+    class _Svc:
+        embeddings = _Emb()
+
+    monkeypatch.setattr(
+        "app.http.asgi_app._get_service", staticmethod(lambda cls: _Svc())
+    )
+    import internal.extension.database_extension as _dbext
+
+    monkeypatch.setattr(_dbext, "db", _DB())
+
+    MemoryAnchorService()._upsert_question_vectors(node_id, OWNER, ["车胎还跑气吗？"])
+
+    inserts = [(s, p) for s, p in executed if "INSERT INTO user_memory_question_embedding" in s]
+    assert inserts, "应当写问法向量"
+    assert inserts[0][1]["m"] == pg_id, "问法表外键必须写 user_memory.id，不是节点 id"
+
+
+def test_append_diary_recall_caps_at_twenty(monkeypatch):
+    """回归：补召条数上限 20（曾为 5，导致目标进不了 rerank，真实走查只 60%）。"""
+    retriever = MemoryRetriever(db=None)
+    many = [
+        _result(f"d{i}", f"日记 {i}", datetime.now(UTC) - timedelta(hours=i))
+        for i in range(40)
+    ]
+
+    monkeypatch.setattr(
+        MemoryRetriever, "_system2_deep_search", lambda self, q, o, opts: list(many)
+    )
+    plan = MemoryRecallPolicy.build("猫又拆家了咋办", OWNER)
+    out = MemoryRetriever._append_diary_recall(
+        retriever, "猫又拆家了咋办", OWNER, RetrievalOptions(top_k=12), plan, []
+    )
+    assert len(out) == 20

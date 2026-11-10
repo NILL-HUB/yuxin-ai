@@ -677,7 +677,10 @@ class MemoryRetriever:
             results,
             view="diary",
             segment="diary_supplement",
-            max_items=5,
+            # 20 而不是 5（2026-11-10 真实走查实测）：同一用户的近期日记条目多、
+            # 内容同质（都是「用户：…；助手：…」），目标常常排在 6 名之外——
+            # 只补 5 条会让目标连 rerank 都进不去（8 条失败里 8 条是 rank=0）。
+            max_items=20,
             max_age_days=self._DIARY_SUPPLEMENT_DAYS,
         )
 
