@@ -86,7 +86,7 @@ def test_resolve_coreference_falls_back_on_error(monkeypatch):
     from internal.service.memory import user_memory_recall as umr
 
     monkeypatch.setattr(
-        umr, "_recent_user_queries", lambda conversation_id, limit=2: ["我平时喝什么咖啡"]
+        umr, "_recent_dialogue", lambda conversation_id, rounds=3: ["用户：我平时喝什么咖啡"]
     )
 
     class _Boom:
@@ -103,7 +103,7 @@ def test_resolve_coreference_falls_back_on_error(monkeypatch):
 def test_resolve_coreference_without_history_skips_model(monkeypatch):
     from internal.service.memory import user_memory_recall as umr
 
-    monkeypatch.setattr(umr, "_recent_user_queries", lambda conversation_id, limit=2: [])
+    monkeypatch.setattr(umr, "_recent_dialogue", lambda conversation_id, rounds=3: [])
     assert umr._resolve_coreference("那它贵不贵", "conv-1") == "那它贵不贵"
 
 
@@ -118,7 +118,7 @@ def test_retrieve_for_chat_uses_resolved_query(monkeypatch):
         return []
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
 
     text = retriever.retrieve_for_chat("我常喝的美式咖啡贵不贵", OWNER, max_chars=2000)

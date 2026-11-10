@@ -95,7 +95,7 @@ def test_unrelated_science_query_does_not_inject_profile(monkeypatch):
     for item in noise:
         item.metadata["rerank_score"] = 0.00001  # 交叉编码器：基本不相关
     # 关掉真实重排：本用例验证「门槛如何消费 rerank 分」，不应依赖外部模型服务
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     _deep(monkeypatch, noise)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
     plan = MemoryRecallPolicy.build("量子纠缠退相干", OWNER)

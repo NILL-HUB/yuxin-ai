@@ -297,6 +297,32 @@ class MemoryRecallPolicy:
         return cls.recall_budget_for_plan(plan)
 
     @classmethod
+    def with_query(cls, plan: "MemoryRecallPlan", query: str) -> "MemoryRecallPlan":
+        """把 plan 的「查询侧判定」切到更完整的查询（追问经指代消解后的句子）。
+
+        为什么需要（2026-11-10 实测）：追问「那它多少钱？」本身没有主题词，
+        ``topic_terms`` 只剩「钱」这类泛词甚至为空，``matches_query_topic`` 会把
+        真正相关的记忆按「无字面命中」整批挡掉——followup 候选级能到 81.6%，
+        端到端却只有 52.6%，差距全在 plan 过滤。
+
+        只重算**依赖查询文本**的判定（topic_terms / self_reference /
+        open_ended_recall），保留调用方显式指定的 views / min_score /
+        profile_only 等——那些是入口语义，不能被一次消解改写。
+        """
+        from dataclasses import replace
+
+        text = str(query or "").strip()
+        if not text:
+            return plan
+        return replace(
+            plan,
+            query=text,
+            topic_terms=frozenset(cls._query_topic_terms(text)),
+            self_reference=cls._is_self_referential(text),
+            open_ended_recall=cls._is_open_ended_recall(text),
+        )
+
+    @classmethod
     def recall_budget_for_plan(cls, plan: "MemoryRecallPlan") -> float:
         """按已构建的 plan 取预算，避免调用方重复 build。"""
         if plan.open_ended_recall:

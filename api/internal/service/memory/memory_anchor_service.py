@@ -101,7 +101,65 @@ class MemoryAnchorService:
                 db.session.rollback()
             except Exception:
                 pass
+            return anchors
+
+        # 问法也做向量：召回时用「查询 ↔ 问法」的语义相似度直接命中
+        # （2026-11-10 实测：只做字面时口语改写卡在 44.7%，问法向量并集后到 94.7%）
+        self._upsert_question_vectors(memory_id, owner_key, anchors["questions"])
         return anchors
+
+    def _upsert_question_vectors(
+        self, memory_id: str, owner_key: str, questions: list[str]
+    ) -> None:
+        """把问法向量写入 ``user_memory_question_embedding_1536``（失败静默）。
+
+        先按 memory_id 删除旧行再插入：锚点可能被重建（回填/改 prompt），
+        保留旧问法会让召回命中过时表述。
+        """
+        if not questions:
+            return
+        try:
+            from app.http import asgi_app as a
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from internal.service.embeddings_service import EmbeddingsService
+            from sqlalchemy import text as sql
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            owner_id = getattr(owner, "owner_account_id", None)
+            if owner_id is None:
+                return  # 只对用户主体建问法向量（admin/agent 主体无同一套召回路径）
+            embeddings = a._get_service(EmbeddingsService).embeddings
+            vectors = embeddings.embed_documents(questions)
+            if not vectors or len(vectors) != len(questions):
+                return
+            dim = len(vectors[0])
+            if dim != 1536:
+                logger.info("问法向量维度 %d != 1536，跳过写入", dim)
+                return
+            db.session.execute(
+                sql("DELETE FROM user_memory_question_embedding_1536 WHERE memory_id = :m"),
+                {"m": memory_id},
+            )
+            for idx, (q, vec) in enumerate(zip(questions, vectors)):
+                db.session.execute(
+                    sql(
+                        """INSERT INTO user_memory_question_embedding_1536
+                           (memory_id, owner_account_id, q_index, question, embedding)
+                           VALUES (:m, :o, :i, :q, CAST(:v AS vector))"""
+                    ),
+                    {"m": memory_id, "o": str(owner_id), "i": idx, "q": q,
+                     "v": str(list(vec))},
+                )
+            db.session.commit()
+        except Exception:
+            logger.warning("问法向量写入失败（忽略） memory=%s", memory_id, exc_info=True)
+            try:
+                from internal.extension.database_extension import db as _db
+
+                _db.session.rollback()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -124,7 +182,7 @@ class MemoryAnchorService:
                 aliases.append(token)
         point = str(data.get("memory_point") or "").strip()[:60]
         questions = []
-        for item in (data.get("questions") or [])[:8]:
+        for item in (data.get("questions") or [])[:10]:
             q = str(item).strip()[:30]
             if 4 <= len(q) <= 30 and q not in questions:
                 questions.append(q)

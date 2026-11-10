@@ -278,7 +278,17 @@ class MemoryRetriever:
             search_options = options.model_copy(
                 update={"top_k": max(requested_top_k * 8, 200)}
             )
-        results = self._system2_deep_search(query, owner_key, search_options)
+        # 追问的「有效查询」：指代消解产出的句子才是本轮真正该检索的那一句。
+        # 原句（「那它多少钱？」）没有内容词——既召不回目标，也会让 plan 的主题
+        # 判定把相关记忆整批当「无字面命中」挡掉（2026-11-10 实测：followup
+        # 候选级 81.6%，端到端只有 52.6%）。消解句由 ``extra_queries`` 唯一提供，
+        # 只有追问场景才存在，普通查询不受影响。
+        effective_query = query
+        if extra_queries:
+            effective_query = next((q for q in extra_queries if q), query) or query
+        if plan is not None and effective_query != query:
+            plan = MemoryRecallPolicy.with_query(plan, effective_query)
+        results = self._system2_deep_search(effective_query, owner_key, search_options)
         if plan is not None:
             # 补召 episode 必须发生在 rerank **之前**：补召的候选若在 rerank 之后
             # 追加，就永远不会被重排，目标即使被补进来也排不进 top_k
@@ -288,11 +298,11 @@ class MemoryRetriever:
             # 只会看 5 条 episode，目标排在 6 名之外就永远补不进来（2026-11-09 实测：
             # 事实类提问的视图不含 episodes，全靠这条补召，12 条 not_in_pool 只救回 2 条）。
             results = self._append_episode_recall(
-                query, owner_key, search_options, plan, results
+                effective_query, owner_key, search_options, plan, results
             )
             # 重排：在「扩候选 + 补召」之后、plan 过滤之前，用交叉编码器把真正
             # 相关的候选提到前面。未配置 rerank 模型或调用失败时返回原顺序。
-            results = self._maybe_rerank(query, results)
+            results = self._maybe_rerank(effective_query, results, owner_key)
             # 多查询**级联**召回（2026-11-08 实测修正）：只在「原查询没有一条像样的
             # 命中」时才用改写查询补候选。
             #
@@ -306,30 +316,41 @@ class MemoryRetriever:
             if eager:
                 merged = self._union_extra_queries(results, eager, owner_key, search_options)
                 if len(merged) > len(results):
-                    results = self._maybe_rerank(query, merged)
+                    # 重排必须用**消解后的句子**：追问本身（「那它多少钱？」）没有内容词，
+                    # 拿它去问交叉编码器，所有候选都像不相关，排序退化成随机、目标被挤出
+                    # top_k（2026-11-10 实测：followup 候选级 73.7%，端到端只有 52.6%）。
+                    results = self._maybe_rerank(eager[0], merged, owner_key)
             if extra_query_provider and self._needs_rewrite_escalation(results, plan):
-                lazy = extra_query_provider() or []
+                lazy = [q for q in (extra_query_provider() or []) if q]
                 merged = self._union_extra_queries(results, lazy, owner_key, search_options)
                 if len(merged) > len(results):
-                    results = self._maybe_rerank(query, merged)
+                    # 同上：改写后的句子才是本轮的有效检索意图
+                    results = self._maybe_rerank(lazy[0] if lazy else query, merged, owner_key)
             results = self.apply_recall_plan(plan, results)
             results = results[:requested_top_k]
             results = self._append_cold_recall(
-                query, owner_key, options, plan, results
+                effective_query, owner_key, options, plan, results
             )
         # 访问反馈：只对最终返回集回写（System 1 的 Digest 文本不涉及具体节点）
         self._touch_access_best_effort(results, owner_key)
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
         return results
 
-    def _maybe_rerank(self, query: str, results: list) -> list:
-        """按配置调用重排器；未启用/未配置/失败时返回原顺序。"""
+    def _maybe_rerank(self, query: str, results: list, owner_key: str = "") -> list:
+        """按配置调用重排器；未启用/未配置/失败时返回原顺序。
+
+        重排前统一补齐「检索表示」锚点（见 ``_attach_search_anchors``）：各召回分支
+        的 SELECT 列不一致，不能让「rerank 能不能看到问法/触发词」取决于候选来自
+        哪条通道——那会变成按通道分叉的第二套逻辑。
+        """
         try:
             cfg = getattr(settings, "rerank", None)
             if cfg is None or not getattr(cfg, "enabled", False):
                 return results
             if len(results) < 2:
                 return results
+            if owner_key:
+                self._attach_search_anchors(results, owner_key)
             if self._reranker is None:
                 from internal.service.memory.reranker import MemoryReranker
 
@@ -342,6 +363,158 @@ class MemoryRetriever:
         except Exception:
             logger.warning("记忆重排失败，保持原顺序", exc_info=True)
             return results
+
+    def _attach_search_anchors(self, results: list, owner_key: str) -> list:
+        """为候选统一补 ``aliases`` / ``questions`` / ``memory_point``（供 rerank 用）。
+
+        为什么在聚合处统一补、而不是各召回分支各自 SELECT（2026-11-10）：
+        分支的 SELECT 列表彼此独立，逐条加列极易漏（历史上 ``frame_url`` 就是这样
+        在聚合层被静默丢掉的）。这里按 memory_id / embedding_node_id 批量查一次，
+        所有现有与未来的通道自动获得同一份「检索表示」。
+        """
+        if not results:
+            return results
+        ids = list(
+            {str(getattr(x, "memory_id", "") or "") for x in results} - {""}
+        )
+        if not ids:
+            return results
+        db = self._db or self._get_db()
+        if db is None:
+            return results
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from sqlalchemy import text
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            owner_where, owner_bind = owner.pg_sql_predicate("um")
+            placeholders = ", ".join(f":a{i}" for i in range(len(ids)))
+            rows = db.session.execute(
+                text(
+                    f"""
+                    SELECT um.id::text AS mid,
+                           um.embedding_node_id AS nid,
+                           um.metadata
+                    FROM user_memory um
+                    WHERE {owner_where}
+                      AND um.status = 'active'
+                      AND (um.id::text IN ({placeholders})
+                           OR um.embedding_node_id IN ({placeholders}))
+                    """
+                ),
+                {**owner_bind, **{f"a{i}": v for i, v in enumerate(ids)}},
+            ).fetchall()
+        except Exception:
+            logger.warning("_attach_search_anchors: 查询失败（忽略）", exc_info=True)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            return results
+
+        by_key: dict[str, dict] = {}
+        for row in rows:
+            metadata = row.metadata
+            if isinstance(metadata, str):
+                try:
+                    import json as _json
+
+                    metadata = _json.loads(metadata)
+                except Exception:
+                    metadata = {}
+            if not isinstance(metadata, dict):
+                metadata = {}
+            entry = {
+                "aliases": [
+                    str(x).strip()
+                    for x in (metadata.get("aliases") or [])
+                    if str(x).strip()
+                ][:8],
+                "questions": [
+                    str(x).strip()
+                    for x in (metadata.get("questions") or [])
+                    if str(x).strip()
+                ][:10],
+                "memory_point": str(metadata.get("memory_point") or "").strip()[:60],
+            }
+            if not (entry["aliases"] or entry["questions"] or entry["memory_point"]):
+                continue
+            by_key[str(row.mid)] = entry
+            if row.nid:
+                by_key[str(row.nid)] = entry
+        for item in results:
+            entry = by_key.get(str(getattr(item, "memory_id", "") or ""))
+            if entry:
+                item.metadata = {**(getattr(item, "metadata", None) or {}), **entry}
+        return results
+
+    def _canonicalize_candidate_ids(
+        self, candidates: dict[str, RetrievalResult], owner_key: str
+    ) -> dict[str, RetrievalResult]:
+        """把候选 ID 统一到 Neo4j node_id（``embedding_node_id``）并去重。
+
+        为什么会有两套 ID（2026-11-10 实测）：``_tkg_recall`` / ``_vector_recall`` /
+        ``_graph_spread`` 返回 Neo4j node_id，而 ``LexicalRecallService`` 与
+        ``_question_vector_recall`` 从 PG 读，返回 ``user_memory.id``。同一条记忆
+        因此在候选池里出现两次、内容完全相同，12 条注入里实测有 6 对重复 ——
+        top_k 被悄悄砍半，是「候选够但注入条数不够」的隐藏原因。
+
+        归一方向选 node_id：访问反馈 ``touch_memory_access`` 按 ``n.node_id`` 匹配，
+        图扩展与证据链也以它为主键；归一到 PG uuid 会让这三处静默失效。
+
+        重复项**不重算分数/来源**（保持既有「先到先得」的通道权重语义），只补空
+        字段与 metadata——改分数会改变混合评分分布，属于另一类改动。
+        """
+        if not candidates:
+            return candidates
+        db = self._db or self._get_db()
+        if db is None:
+            return candidates
+        ids = list(candidates.keys())
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from sqlalchemy import text
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            owner_where, owner_bind = owner.pg_sql_predicate("um")
+            placeholders = ", ".join(f":c{i}" for i in range(len(ids)))
+            rows = db.session.execute(
+                text(
+                    f"""
+                    SELECT um.id::text AS mid, um.embedding_node_id AS nid
+                    FROM user_memory um
+                    WHERE {owner_where}
+                      AND (um.id::text IN ({placeholders})
+                           OR um.embedding_node_id IN ({placeholders}))
+                    """
+                ),
+                {**owner_bind, **{f"c{i}": v for i, v in enumerate(ids)}},
+            ).fetchall()
+        except Exception:
+            logger.warning("_canonicalize_candidate_ids: 查询失败（保留原 ID）", exc_info=True)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            return candidates
+
+        uuid_to_node = {str(r.mid): str(r.nid) for r in rows if r.nid}
+        if not uuid_to_node:
+            return candidates
+
+        merged: dict[str, RetrievalResult] = {}
+        for mem_id, item in candidates.items():
+            key = uuid_to_node.get(str(mem_id), str(mem_id))
+            existing = merged.get(key)
+            if existing is None:
+                if key != item.memory_id:
+                    item.memory_id = key
+                merged[key] = item
+                continue
+            if not existing.content and item.content:
+                existing.content = item.content
+            existing.metadata = {**item.metadata, **existing.metadata}
+        return merged
 
     def _append_cold_recall(
         self,
@@ -1365,6 +1538,18 @@ class MemoryRetriever:
         except Exception:
             logger.warning("词面通道检索失败（忽略）", exc_info=True)
 
+        # ②.6 问法向量召回（写入时生成的「用户可能怎么问」）
+        if query_embedding:
+            try:
+                qv_results = self._question_vector_recall(
+                    query_embedding, owner_key, recall_k, view_filter, tier_mode
+                )
+                for result in qv_results:
+                    if result.memory_id not in all_candidates:
+                        all_candidates[result.memory_id] = result
+            except Exception:
+                logger.warning("问法向量召回失败（忽略）", exc_info=True)
+
         # ③ Community 主题级召回（P5 新皮层）：命中主题时一并纳入候选，
         #     后续图扩展从主题沿 TOPIC_OF/MEMBER_OF 拉起其成员作为间接证据。
         community_results = self._community_recall(
@@ -1408,6 +1593,15 @@ class MemoryRetriever:
 
         if not all_candidates:
             return []
+
+        # ④.5 ID 空间归一 + 去重（2026-11-10 实测缺陷）
+        # 同一条记忆在不同通道以**不同 ID** 暴露：BM25/向量/图扩展返回 Neo4j
+        # node_id（= ``user_memory.embedding_node_id``），词面通道与问法向量通道
+        # 返回 PG uuid（``user_memory.id``）。不归一的话同一条记忆占两个候选名额，
+        # 实测 12 条注入里有 6 对内容完全相同 —— 实际只注入 6 条不同记忆，top_k
+        # 被悄悄砍半。归一到 node_id：访问反馈按 ``n.node_id`` 匹配，图扩展与
+        # 证据链也以它为主键。
+        all_candidates = self._canonicalize_candidate_ids(all_candidates, owner_key)
 
         # ⑤ 混合评分 + 时间衰减
         query_text = query
@@ -1590,6 +1784,103 @@ class MemoryRetriever:
         except Exception:
             logger.warning("_tkg_recall: 全文检索失败", exc_info=True)
             return []
+
+    def _question_vector_recall(
+        self,
+        query_embedding: list[float],
+        owner_key: str,
+        top_k: int,
+        view_filter: Optional[tuple[set[str], set[str], set[str]]] = None,
+        tier_mode: str = "hot_warm",
+    ) -> list[RetrievalResult]:
+        """问法向量召回：用「查询 ↔ 写入时生成的问法」相似度找记忆。
+
+        为什么需要（2026-11-10 实测，真实写入链路语料）：只做字面锚点时口语改写类
+        问法卡在 44.7%；把每条记忆的「可能问法」分别向量化后，查询直接与问法比相似度
+        （而不是与摘要比），候选级并集把这批问法拉到 **94.7%**——因为问法的句式与意图
+        （「够不够」「要多久」）与用户真实提问更接近。
+
+        每条记忆取所有问法里的**最高相似度**（等价于「用户这句话最像它哪个问法」），
+        再按该分数排序取 top_k。视图/层级过滤与其它召回分支同源。
+        """
+        if not query_embedding:
+            return []
+        db = self._db or self._get_db()
+        if db is None:
+            return []
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.service.embedding_table_router import EmbeddingTableRouter
+            from sqlalchemy import text
+
+            router = EmbeddingTableRouter.get_instance()
+            dimension = router.resolve_system_default_dimension()
+            if int(dimension) != 1536:
+                return []  # 问法向量表固定 1536 维；换维度需同步建表
+            owner = MemoryOwnerKey.parse(owner_key)
+            # 别名必须是 um（user_memory）：owner 谓词生成的是 owner_type /
+            # owner_account_id 等 user_memory 列，而 SQL 里 q 是**问法表**的别名，
+            # 写成 "q" 会得到 "column q.owner_type does not exist"（2026-11-10 实测）。
+            owner_where, owner_bind = owner.pg_sql_predicate("um")
+            type_clause = ""
+            type_binds: dict = {}
+            if view_filter is not None:
+                pg_types = sorted(view_filter[1])
+                if not pg_types:
+                    return []
+                placeholders = ", ".join(f":mt_{i}" for i in range(len(pg_types)))
+                type_clause = f" AND um.memory_type IN ({placeholders})"
+                type_binds = {f"mt_{i}": t for i, t in enumerate(pg_types)}
+            rows = db.session.execute(
+                text(
+                    f"""
+                    SELECT um.id::text AS memory_id,
+                           um.content,
+                           um.memory_type,
+                           um.created_at,
+                           um.embedding_node_id,
+                           MAX(1 - (q.embedding <=> CAST(:embedding AS vector))) AS score
+                    FROM user_memory_question_embedding_1536 q
+                    JOIN user_memory um ON um.id = q.memory_id
+                    WHERE {owner_where}
+                      AND um.status = 'active'
+                      {type_clause}
+                    GROUP BY um.id, um.content, um.memory_type, um.created_at, um.embedding_node_id
+                    ORDER BY score DESC
+                    LIMIT :top_k
+                    """
+                ),
+                {
+                    **owner_bind,
+                    **type_binds,
+                    "embedding": query_embedding,
+                    "top_k": max(int(top_k), 1),
+                },
+            ).fetchall()
+        except Exception:
+            logger.warning("_question_vector_recall: 查询失败（忽略该分支）", exc_info=True)
+            # 必须回滚：一次 SQL 报错会让 PG 事务进入 aborted 状态，随后同一
+            # session 上的**所有**检索都会失败（2026-11-10 实测：问法通道报错
+            # 导致整轮召回全挂，端到端从 95% 掉到 57%）。
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            return []
+
+        results: list[RetrievalResult] = []
+        for row in rows:
+            results.append(
+                RetrievalResult(
+                    memory_id=str(row.memory_id),
+                    content=str(row.content or ""),
+                    score=float(row.score or 0.0),
+                    source="question_vector",
+                    timestamp=row.created_at or datetime.now(UTC),
+                    metadata={"memory_type": str(row.memory_type or "")},
+                )
+            )
+        return results
 
     def _vector_recall(
         self,
@@ -1918,6 +2209,11 @@ class MemoryRetriever:
         elif source == "bm25":
             semantic = 0.0
             keyword = result.score
+            graph = 0.0
+        elif source == "question_vector":
+            # 问法向量：本质是「查询 ↔ 问法」的语义相似度，按语义信号计权
+            semantic = result.score
+            keyword = 0.0
             graph = 0.0
         elif source == "lexical":
             # 词面/实体通道：归一化后的 IDF 重叠分，按关键词信号计权

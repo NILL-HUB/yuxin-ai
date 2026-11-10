@@ -65,6 +65,45 @@ class MemoryReranker:
         return base + "/v1/rerank" if base else ""
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _document_text(item) -> str:
+        """构造 rerank 的「文档表示」——文档构造的**唯一入口**。
+
+        为什么不能只用 ``content``（2026-11-10 实测）：写入侧把用户原话压成要点时
+        会剥掉表层词，而用户提问用的正是那些表层词（「这周菜还够吃吗」↔「在盒马买
+        西兰花…」）。只拿 content 送交叉编码器，问法通道辛苦捞回的候选会被打成低分、
+        在 top_k 截断时丢掉——实测并集候选 82.5%，重排后只剩 78.9%。
+
+        文档 = 摘要（语义主体）+ 写入时生成的锚点（用户视角表述）：可能问法、
+        触发词、原文细节句。三者同源（prompt 硬约束「不得引入原文没有的事实」）。
+        """
+        content = str(getattr(item, "content", "") or "")[:600]
+        metadata = getattr(item, "metadata", None) or {}
+        if not isinstance(metadata, dict):
+            return content
+        parts = [content] if content else []
+        raw_questions = metadata.get("questions")
+        questions = (
+            [str(x).strip() for x in raw_questions if str(x).strip()][:10]
+            if isinstance(raw_questions, (list, tuple))
+            else []
+        )
+        if questions:
+            parts.append("可能问法：" + "；".join(questions))
+        raw_aliases = metadata.get("aliases")
+        aliases = (
+            [str(x).strip() for x in raw_aliases if str(x).strip()][:8]
+            if isinstance(raw_aliases, (list, tuple))
+            else []
+        )
+        if aliases:
+            parts.append("触发词：" + "、".join(aliases))
+        point = str(metadata.get("memory_point") or "").strip()
+        if point:
+            parts.append("细节：" + point)
+        return "。".join(parts)[:1000]
+
+    # ------------------------------------------------------------------
     def rerank(self, query: str, results: list) -> list:
         """按相关性重排；失败返回原列表（调用方无需 try/except）。"""
         if not query or len(results) < 2:
@@ -75,7 +114,7 @@ class MemoryReranker:
 
         candidates = list(results)[: self._max_candidates]
         tail = list(results)[self._max_candidates :]
-        documents = [str(getattr(x, "content", "") or "")[:1000] for x in candidates]
+        documents = [self._document_text(x) for x in candidates]
         if not any(documents):
             return results
 

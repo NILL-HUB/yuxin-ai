@@ -47,7 +47,7 @@ def test_retrieve_unions_extra_query_candidates(monkeypatch):
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
     # 关掉真实 rerank：本用例只验证并集，不依赖外部模型服务
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
     plan = MemoryRecallPolicy.build("你固定哪天出门采买", OWNER)
 
@@ -69,7 +69,7 @@ def test_retrieve_dedupes_same_memory_from_extra_query(monkeypatch):
         return [_result("m-1", "同一条记忆", 0.5)]
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
     plan = MemoryRecallPolicy.build("我喜欢什么", OWNER)
 
@@ -91,7 +91,7 @@ def test_retrieve_ignores_failing_extra_query(monkeypatch):
         return [_result("m-1", "正常记忆", 0.5)]
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
     plan = MemoryRecallPolicy.build("我喜欢什么", OWNER)
 
@@ -180,7 +180,7 @@ def test_retrieve_for_chat_uses_rewrite(monkeypatch):
         return []
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     monkeypatch.setattr(
         MemoryRetriever,
         "_rewrite_extra_queries",
@@ -205,7 +205,7 @@ def test_strong_base_result_does_not_escalate(monkeypatch):
         return [strong]
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
     plan = MemoryRecallPolicy.build("我哪天去赶集", OWNER)
 
@@ -232,7 +232,7 @@ def test_extra_query_noise_is_filtered_by_rerank_floor(monkeypatch):
         return []
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     retriever = MemoryRetriever(neo4j_driver=None, db=None)
     plan = MemoryRecallPolicy.build("量子纠缠退相干", OWNER)
 

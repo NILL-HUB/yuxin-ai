@@ -149,7 +149,7 @@ def test_retrieve_skips_cold_when_not_needed(monkeypatch):
 
     monkeypatch.setattr(retriever, "_system2_deep_search", _fake_deep)
     # 关掉真实重排：本用例只验证冷层触发条件，不依赖外部模型服务
-    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r: r)
+    monkeypatch.setattr(MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r)
     owner = str(uuid4())
     plan = MemoryRecallPolicy.build("你记得我喜欢什么吗", owner)
 

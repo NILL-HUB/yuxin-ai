@@ -243,8 +243,13 @@ def recall_user_memory_for_chat(
     ).result(max_wait_seconds)
 
 
-def _recent_user_queries(conversation_id: str, limit: int = 2) -> list[str]:
-    """取该会话最近 ``limit`` 条**用户提问**（不含本轮），用于指代消解。
+def _recent_dialogue(conversation_id: str, rounds: int = 3) -> list[str]:
+    """取该会话最近 ``rounds`` 轮对话（用户提问 **+ 助手回复**），用于指代消解。
+
+    为什么必须带助手回复（2026-11-10 实测）：实体通常落在**助手上一句回答**里，
+    而用户追问会省略它。只喂用户提问时，「A→B→C」链条在 B 处就断了——
+    例如「我想去大理住5天，洱海边能做饭的民宿」→（助手回答民宿名）→
+    「走路到湖边要多久？」；只给用户提问，消解只能得到原句，召回必然空手。
 
     失败一律返回空列表（fail-open）：没有历史就按单轮处理，绝不影响召回。
     """
@@ -256,18 +261,31 @@ def _recent_user_queries(conversation_id: str, limit: int = 2) -> list[str]:
         from sqlalchemy import desc
 
         rows = (
-            db.session.query(Message.query)
+            db.session.query(Message.query, Message.answer)
             .filter(
                 Message.conversation_id == conversation_id,
                 Message.is_deleted.is_(False),
             )
             .order_by(desc(Message.created_at))
-            .limit(limit + 1)
+            .limit(rounds + 1)
             .all()
         )
-        out = [str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()]
-        # 最近一条通常就是本轮（消息先落库再召回），去掉与当前问题相同的首条
-        return out[1:] if out else []
+        pairs: list[list[str]] = []
+        for query, answer in rows:
+            turn = []
+            if query and str(query).strip():
+                turn.append("用户：" + str(query).strip()[:100])
+            if answer and str(answer).strip():
+                # 助手回复只留开头：实体/结论通常在最前面，长尾是解释
+                turn.append("助手：" + str(answer).strip()[:160])
+            if turn:
+                pairs.append(turn)
+        # 最近一条通常就是本轮（消息先落库再召回），去掉
+        pairs = pairs[1:]
+        ordered: list[str] = []
+        for turn in reversed(pairs):
+            ordered.extend(turn)
+        return ordered
     except Exception:
         logger.warning("读取会话历史失败（按单轮处理）", exc_info=True)
         return []
@@ -275,7 +293,7 @@ def _recent_user_queries(conversation_id: str, limit: int = 2) -> list[str]:
 
 def _resolve_coreference(query: str, conversation_id: str) -> str:
     """多轮指代消解：有历史才调用，失败/超时用原句（fail-open）。"""
-    history = _recent_user_queries(conversation_id)
+    history = _recent_dialogue(conversation_id)
     if not history:
         return query
     try:
@@ -323,5 +341,5 @@ def _retrieve_memory(
             query=query,
             max_chars=max_chars,
             is_read_confirmation=is_read_confirmation,
-            history=_recent_user_queries(conversation_id),
+            history=_recent_dialogue(conversation_id),
         )

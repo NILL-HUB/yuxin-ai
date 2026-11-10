@@ -466,7 +466,7 @@ class TestRetrieveForChat:
         captured: dict = {}
         # 关掉真实重排：模拟「未配置 rerank 模型」的降级路径
         monkeypatch.setattr(
-            MemoryRetriever, "_maybe_rerank", lambda self, q, r: r, raising=False
+            MemoryRetriever, "_maybe_rerank", lambda self, q, r, owner_key="": r, raising=False
         )
         self._patch_deep(
             monkeypatch,

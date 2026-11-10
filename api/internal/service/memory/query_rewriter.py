@@ -117,7 +117,7 @@ class MemoryQueryRewriter:
 
             prompt = PromptSyncService.get_prompt(
                 COREFERENCE_PROMPT_KEY,
-                history=" / ".join(prev[-2:])[:200],
+                history=" / ".join(prev[-6:])[:400],
                 query=text[:120],
             )
         except Exception:
