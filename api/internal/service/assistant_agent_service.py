@@ -2002,6 +2002,11 @@ class AssistantAgentService(BaseService):
         自动挑默认设备——由 AgentConfig.execution_target 决定云端（禁止设备）
         或设备（只走指定设备）。
         """
+
+        # 预挂载工具统一注入标准 tool_id（审计/统计/淘汰按它归因）；
+        # 与候选池 `builtin:{provider}:{tool}` 同源，禁止只写工具名。
+        def _stamp(tool, provider: str, tool_name: str):
+            return stamp_tool_id(tool, make_tool_id("builtin", provider, tool_name))
         search_public_agents_tool = (
             self.public_agent_registry_service.convert_public_agent_search_to_tool()
             if self.public_agent_registry_service
@@ -2054,14 +2059,16 @@ class AssistantAgentService(BaseService):
                         )
                     )
                     if os_tool_factory is not None and _is_prebound_builtin("host_os", tool_name):
-                        tools.append(
+                        tools.append(_stamp(
                             os_tool_factory(
                                 requester=str(account_id),
                                 session_id=session_id,
                                 conversation_turn=conversation_turn,
                                 device_id=device_id,
-                            )
-                        )
+                            ),
+                            "host_os",
+                            tool_name,
+                        ))
             except Exception:
                 logger.warning("构建本机 OS 文件操作工具失败，不影响其他工具", exc_info=True)
 
@@ -2074,7 +2081,7 @@ class AssistantAgentService(BaseService):
                     )
                 )
                 if fc_tool_factory is not None:
-                    tools.append(fc_tool_factory(requester=str(account_id)))
+                    tools.append(_stamp(fc_tool_factory(requester=str(account_id)), "file_center", "file_center"))
             except Exception:
                 logger.warning("构建文件中心工具失败，不影响其他工具", exc_info=True)
 
@@ -2101,14 +2108,16 @@ class AssistantAgentService(BaseService):
                     if web_tool_factory is None:
                         continue
                     if tool_name == "web_search":
-                        tools.append(
+                        tools.append(_stamp(
                             web_tool_factory(
                                 account_id=str(account_id),
                                 task_id=message_id or "",
-                            )
-                        )
+                            ),
+                            "web_tools",
+                            tool_name,
+                        ))
                     else:
-                        tools.append(web_tool_factory())
+                        tools.append(_stamp(web_tool_factory(), "web_tools", tool_name))
             except Exception:
                 logger.warning("构建网页工具失败，不影响其他工具", exc_info=True)
 
@@ -2125,7 +2134,7 @@ class AssistantAgentService(BaseService):
                         "execute_code",
                     )
                     if code_tool_factory is not None:
-                        tools.append(
+                        tools.append(_stamp(
                             code_tool_factory(
                                 tool_registry={
                                     getattr(tool, "name", str(tool)): tool
@@ -2133,8 +2142,10 @@ class AssistantAgentService(BaseService):
                                 },
                                 # 账号用于把沙箱内生成的产物存入该账号的文件中心
                                 account_id=str(account_id),
-                            )
-                        )
+                            ),
+                            "code_execution_tool",
+                            "execute_code",
+                        ))
             except Exception:
                 logger.warning("构建代码执行工具失败，不影响其他工具", exc_info=True)
 
@@ -2146,7 +2157,7 @@ class AssistantAgentService(BaseService):
                     "todo",
                 )
                 if todo_tool_factory is not None:
-                    tools.append(todo_tool_factory())
+                    tools.append(_stamp(todo_tool_factory(), "todo_tool", "todo"))
             except Exception:
                 logger.warning("构建任务清单工具失败，不影响其他工具", exc_info=True)
 
@@ -3692,6 +3703,17 @@ class AssistantAgentService(BaseService):
                 if event_name not in tool_event_names:
                     continue
                 tool_name = str(getattr(item, "tool", "") or "").strip() or event_name
+                # 标准 tool_id：优先取执行侧透传的 metadata；缺失时按名反查兜底
+                # （预挂载/包装器等漏网路径否则只能落裸工具名，统计与淘汰无法归因）。
+                tool_id_value = str(getattr(item, "tool_id", "") or "").strip()
+                if ":" not in tool_id_value:
+                    from internal.service.tool_inventory_service import (
+                        resolve_standard_tool_id,
+                    )
+
+                    tool_id_value = (
+                        resolve_standard_tool_id(tool_name) or tool_id_value or tool_name
+                    )
                 decision, failure_reason = progress_index.get(
                     str(getattr(item, "id", "") or ""), ("unknown", "")
                 )
@@ -3704,7 +3726,7 @@ class AssistantAgentService(BaseService):
                     decision=decision,
                     failure_reason=failure_reason,
                     resource_id=f"{conversation_id}:{message_id}:{tool_name}",
-                    tool_id=str(getattr(item, "tool_id", "") or tool_name),
+                    tool_id=tool_id_value,
                     runtime_name=tool_name,
                     source_type=str(getattr(item, "source_type", "") or ""),
                     # AgentThought.latency 是「秒」（执行侧 perf_counter 差值），审计是毫秒；

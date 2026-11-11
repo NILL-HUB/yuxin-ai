@@ -985,3 +985,59 @@ class CrossPoolToolSubsetBuilder:
             "candidates": result,
             "filtered_out_tools": filtered["filtered_out_tools"],
         }
+
+
+# 工具名 → 标准 tool_id 的反查缓存（审计兜底用；60s TTL，与候选收集同口径）
+_TOOL_ID_RESOLVE_CACHE: dict[str, tuple[float, str]] = {}
+_TOOL_ID_RESOLVE_TTL = 60.0
+
+
+def resolve_standard_tool_id(runtime_name: str, *, session=None) -> str:
+    """按运行时工具名反查标准 tool_id（审计兜底，非首选路径）。
+
+    首选仍是构建处注入 metadata（`internal.lib.tool_identity.stamp_tool_id`）；
+    本函数只覆盖「工具对象没带 metadata」的漏网路径（如第三方包装器、
+    自定义预挂载分支），保证 audit_log/统计/淘汰至少能归因到正确工具，
+    而不是退化成裸工具名。
+
+    匹配顺序：builtin（provider.name + tool.name）→ mcp（provider_id + tool.name）。
+    """
+    name = str(runtime_name or "").strip()
+    if not name:
+        return ""
+    now = time.monotonic()
+    cached = _TOOL_ID_RESOLVE_CACHE.get(name)
+    if cached is not None and (now - cached[0]) < _TOOL_ID_RESOLVE_TTL:
+        return cached[1]
+    resolved = ""
+    try:
+        session = session or db.session
+        from internal.model import BuiltinTool, BuiltinToolProvider, McpTool
+
+        builtin_row = (
+            session.query(BuiltinTool, BuiltinToolProvider)
+            .join(BuiltinToolProvider, BuiltinTool.provider_id == BuiltinToolProvider.id)
+            .filter(BuiltinTool.name == name)
+            .order_by(BuiltinTool.created_at.asc())
+            .first()
+        )
+        if builtin_row is not None:
+            provider, tool = builtin_row[1], builtin_row[0]
+            resolved = build_tool_id("builtin", provider.name, tool.name)
+        else:
+            mcp_row = (
+                session.query(McpTool)
+                .filter(McpTool.name == name)
+                .order_by(McpTool.created_at.asc())
+                .first()
+            )
+            if mcp_row is not None:
+                resolved = build_tool_id("mcp", str(mcp_row.provider_id), mcp_row.name)
+    except Exception:
+        logger.debug("tool_id 反查失败 name=%s", name, exc_info=True)
+        resolved = ""
+    if resolved:
+        if len(_TOOL_ID_RESOLVE_CACHE) > 512:
+            _TOOL_ID_RESOLVE_CACHE.clear()
+        _TOOL_ID_RESOLVE_CACHE[name] = (now, resolved)
+    return resolved
