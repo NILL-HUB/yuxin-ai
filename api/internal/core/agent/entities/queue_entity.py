@@ -40,6 +40,9 @@ class QueueEvent(str, Enum):
     # 机密记忆读取确认（结构化确认卡片）：召回命中机密记忆但未获授权时，
     # 由对话入口在开流前发出；用户点「允许读取」后同一批记忆即可注入。
     MEMORY_CONFIRMATION_REQUIRED = "memory_confirmation_required"
+    # 模糊提问澄清卡片（结构化三选一）：召回判不出用户指哪件事时，下发 A/B 候选，
+    # 第三个入口是用户自定义输入（前端渲染，不落消息表）。
+    MEMORY_CLARIFY_REQUIRED = "memory_clarify_required"
     # 子任务进度事件（多智能体 DAG 执行专用）
     SUBTASK_STARTED = "subtask_started"
     SUBTASK_RUNNING = "subtask_running"

@@ -154,7 +154,21 @@ class AdminAgentChatService:
             # 命中机密记忆（身份证/手机号/密码等）且未获授权：先发结构化确认卡片。
             # payload 形状与用户端同源（MemoryRecallOutcome.confirmation_payload），
             # 事件名走 admin 侧枚举（两条链路契约独立，不共用 QueueEvent）。
-            if memory_recall.needs_confirmation:
+            # 模糊提问澄清优先于机密确认（同用户端）：判不出指哪件事时既不要
+            # 注入记忆正文，也不要顺手要机密授权，否则用户会同时看到两张卡。
+            clarify_hint = ""
+            if memory_recall.needs_clarify:
+                clarify = memory_recall.clarify_payload()
+                labels = [str(o.get("label") or "") for o in clarify.get("options") or []]
+                clarify_hint = (
+                    "用户这句话指代不明，记忆里有多件可能相关的事。"
+                    "本轮**先反问确认**，不要猜着回答：用一句话问清他指的是哪件事，"
+                    "并列出这两个选项：" + " / ".join(labels) + "。"
+                )
+                yield self._frame(
+                    AdminAgentChatEvent.MEMORY_CLARIFY_REQUIRED, clarify
+                )
+            elif memory_recall.needs_confirmation:
                 yield self._frame(
                     AdminAgentChatEvent.MEMORY_CONFIRMATION_REQUIRED,
                     memory_recall.confirmation_payload(),
@@ -162,7 +176,9 @@ class AdminAgentChatService:
             system_prompt = self._build_system_prompt(
                 principal,
                 getattr(agent, "prompt_key", None),
-                memory_text=memory_recall.text,
+                memory_text=(chr(10) * 2).join(
+                    part for part in (memory_recall.text, clarify_hint) if part
+                ),
                 remaining_run_tokens=per_run_limit,
             )
             llm = self._build_model()

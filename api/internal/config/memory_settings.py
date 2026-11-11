@@ -177,6 +177,12 @@ class RetrievalConfig(BaseModel):
     # 同行对照：Mem0 检索 top_200、单查询约 7k tokens；我们注入 12 条约 1–2k 字符，
     # 仍受 max_chars（6000）约束。
     assemble_max_items: int = 12
+    # 模糊提问澄清（2026-11-11 实测）：rerank top1 低于该值时，召回的「最相关那条」
+    # 也基本是错的——正常召回 top1 在 0.02–0.9，而模糊指代（「这样搭配着行吗」
+    # 0.0011、「最近最要紧的事顺吗」0.0064）只有千分位。此时不猜，改为反问。
+    clarify_top1_max: float = 0.01
+    # 澄清候选数（两个：A/B，第三个入口是用户自定义输入）
+    clarify_options: int = 2
 
 
 class DigestConfig(BaseModel):

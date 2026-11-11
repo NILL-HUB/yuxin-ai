@@ -68,7 +68,10 @@ def gated_recall(
         status=status,
         history=history,
     )
-    outcome = MemoryRecallOutcome(text=text or "")
+    outcome = MemoryRecallOutcome(
+        text=text or "",
+        clarify=dict(status.get("clarify") or {}),
+    )
     withheld = list(status.get("withheld") or [])
     if withheld:
         outcome.withheld = withheld

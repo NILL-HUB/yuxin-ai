@@ -76,10 +76,30 @@ class MemoryRecallOutcome:
     text: str = ""
     withheld: list[dict] = field(default_factory=list)
     confirmation_id: str = ""
+    # 模糊提问澄清（2026-11-11）：召回判不出用户指哪件事（rerank top1 极低）时，
+    # 带出两个候选 + 自定义入口，由前端渲染三选一卡片。
+    clarify: dict = field(default_factory=dict)
 
     @property
     def needs_confirmation(self) -> bool:
         return bool(self.confirmation_id) and bool(self.withheld)
+
+    @property
+    def needs_clarify(self) -> bool:
+        return bool(self.clarify.get("options"))
+
+    def clarify_payload(self) -> dict:
+        """澄清卡片的线协议（用户端与管理端共用同一形状）。
+
+        只带**结构化选项**，不带任何展示文案：标题/按钮由前端按 i18n 渲染
+        （``reason`` 只做语义标识，如 ``ambiguous_query``），避免后端产出中文文案。
+        """
+        return {
+            "reason": str(self.clarify.get("reason") or "ambiguous_query"),
+            # 原问题一起带出：前端拼「关于「X」，原问题」时不再猜哪个是本轮提问
+            "query": str(self.clarify.get("query") or ""),
+            "options": list(self.clarify.get("options") or []),
+        }
 
     def confirmation_payload(self) -> dict:
         """确认卡片的线协议（用户端与管理端**共用同一形状**，避免两侧发散）。

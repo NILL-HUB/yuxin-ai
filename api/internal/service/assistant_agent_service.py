@@ -1865,6 +1865,22 @@ class AssistantAgentService(BaseService):
             f"data:{json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
         )
 
+    @staticmethod
+    def _memory_clarify_frame(memory_recall) -> str:
+        """模糊提问澄清卡片帧（用户端事件 ``QueueEvent.MEMORY_CLARIFY_REQUIRED``）。
+
+        payload 形状由 ``MemoryRecallOutcome.clarify_payload()`` 单点定义，
+        前端只依赖这一处契约（禁止在此另拼一份字段）。
+        """
+        from internal.core.agent.entities.queue_entity import QueueEvent
+
+        payload = memory_recall.clarify_payload()
+        nl = chr(10)
+        return (
+            f"event: {QueueEvent.MEMORY_CLARIFY_REQUIRED.value}{nl}"
+            f"data:{json.dumps(payload, ensure_ascii=False, default=str)}{nl}{nl}"
+        )
+
     def _write_memory_from_conversation(
         self, account, query, ai_response, conversation_id, invoke_from: str = "",
         message_id: str = "",
@@ -3378,9 +3394,25 @@ class AssistantAgentService(BaseService):
                     )
         except Exception:
             logger.warning("注入长期目标上下文失败（不影响对话）", exc_info=True)
-        # 命中机密记忆（身份证/手机号/密码等）且未获授权：先发结构化确认卡片，
-        # 用户点「允许读取」后同一批记忆在 TTL 内可直接注入（见 confidential_gate）。
-        if memory_recall.needs_confirmation:
+        # 模糊提问（rerank top1 < 1%，召回里最相关那条也是错的）：不硬猜，
+        # 下发 A/B 澄清卡片；同时把「先反问确认」的指令放进记忆段，让回复本身
+        # 就是一个问句（卡片只是快捷入口，第三个是用户自定义输入）。
+        #
+        # **澄清优先于机密确认**（2026-11-11 冒烟实测）：两者同时弹会让用户面对
+        # 「选哪件事」和「是否允许读取密码」两张卡，模型还会追问机密授权。
+        # 既然当前根本判不出指哪件事，就不该顺手注入任何记忆正文、也不该要授权。
+        if memory_recall.needs_clarify:
+            clarify = memory_recall.clarify_payload()
+            labels = [str(o.get("label") or "") for o in clarify.get("options") or []]
+            user_memory_text = (
+                "用户这句话指代不明，记忆里有多件可能相关的事。"
+                "本轮**先反问确认**，不要猜着回答：用一句话问清他指的是哪件事，"
+                "并列出这两个选项：" + " / ".join(labels) + "。"
+            )
+            yield self._memory_clarify_frame(memory_recall)
+        elif memory_recall.needs_confirmation:
+            # 命中机密记忆（身份证/手机号/密码等）且未获授权：先发结构化确认卡片，
+            # 用户点「允许读取」后同一批记忆在 TTL 内可直接注入（见 confidential_gate）。
             yield self._memory_confirmation_frame(memory_recall)
 
         # 6.构建首页助手运行时工具

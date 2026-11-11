@@ -206,6 +206,7 @@ class MemoryRetriever:
         plan: Optional[MemoryRecallPlan] = None,
         extra_query_provider: Optional[Callable[[], Optional[list[str]]]] = None,
         extra_queries: Optional[list[str]] = None,
+        status: Optional[dict] = None,
     ) -> list[RetrievalResult]:
         """主检索入口，先尝试 System 1 快速路径，未命中则走 System 2 深度搜索。
 
@@ -337,6 +338,14 @@ class MemoryRetriever:
             results = self._append_cold_recall(
                 effective_query, owner_key, options, plan, results
             )
+        # 模糊提问澄清（2026-11-11）：rerank top1 极低说明「最相关那条也是错的」，
+        # 不猜——把 top2 作为 A/B 候选交给上层出卡片（用户选完再检索）。
+        if status is not None:
+            try:
+                status["clarify"] = self._detect_clarify(query, results, plan)
+            except Exception:
+                logger.warning("识别模糊提问失败（忽略）", exc_info=True)
+
         # 访问反馈：只对最终返回集回写（System 1 的 Digest 文本不涉及具体节点）
         self._touch_access_best_effort(results, owner_key)
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
@@ -752,6 +761,66 @@ class MemoryRetriever:
         return results + picked
 
     @staticmethod
+    def _clarify_label(content: str) -> str:
+        """把一条记忆内容压成卡片上的短标签（≤28 字）。"""
+        text = str(content or "").strip()
+        if text.startswith("用户："):
+            text = text.split("；助手：")[0][3:]
+        text = " ".join(text.split())
+        return text[:28]
+
+    def _detect_clarify(self, query: str, results: list, plan) -> dict:
+        """判断「这句提问是否模糊到该反问」，是则给出 A/B 候选。
+
+        为什么这么做（2026-11-11 实测）：rerank top1 低于 1% 时，召回列表里
+        **最相关的那条也是错的**（正常召回 top1 在 2%–90%）。此时硬猜一个答案只会
+        误导，反问 + 三选一更接近人的行为。
+
+        只给**候选标签**（mememory 内容的短版本），不带任何展示文案：标题与按钮
+        由前端按 i18n 渲染；点击后前端把「关于「标签」，原问题」作为新消息发送。
+        """
+        if not results or plan is None:
+            return {}
+        # 寒暄/元问题/自省不需要澄清（本来就不针对某件事）
+        intent = str(getattr(plan, "intent", "") or "")
+        if intent in ("greeting", "meta", "reflection"):
+            return {}
+        text = str(query or "").strip()
+        if not text or len(text) > 24:
+            return {}
+        # temporal 只排除**真正的回顾问句**（「我昨天做了什么」直接走时间线）；
+        # 不能整体排除——「最近最要紧的事顺吗」含「最近」也被判成 temporal，
+        # 但它问的是「事情顺不顺」，正是需要澄清的模糊指代。
+        if intent == "temporal" and any(
+            marker in text
+            for marker in ("做了什么", "干了什么", "聊了什么", "说了什么", "发生过什么")
+        ):
+            return {}
+        scores = [
+            float((getattr(r, "metadata", None) or {}).get("rerank_score") or 0.0)
+            for r in results
+        ]
+        if not any(score > 0 for score in scores):
+            return {}  # rerank 没跑（未配置/失败）→ 不做判断
+        cfg = getattr(settings, "retrieval", None)
+        top1_max = float(getattr(cfg, "clarify_top1_max", 0.01) or 0.01)
+        want = int(getattr(cfg, "clarify_options", 2) or 2)
+        if max(scores) >= top1_max:
+            return {}
+        ranked = sorted(zip(scores, results), key=lambda pair: -pair[0])
+        options: list[dict] = []
+        for _, item in ranked:
+            label = self._clarify_label(str(getattr(item, "content", "") or ""))
+            if not label or any(o["label"] == label for o in options):
+                continue
+            options.append({"id": chr(ord("A") + len(options)), "label": label})
+            if len(options) >= want:
+                break
+        if len(options) < 2:
+            return {}
+        return {"reason": "ambiguous_query", "query": text, "options": options}
+
+    @staticmethod
     def _is_policy_recall(result) -> bool:
         """是否是「策略性召回」——不吃 rerank 相关性门槛的候选。
 
@@ -1079,6 +1148,7 @@ class MemoryRetriever:
                         plan=plan,
                         extra_queries=self._coref_queries(query, history),
                         extra_query_provider=lambda: self._rewrite_extra_queries(query),
+                        status=status,
                     )
                 )
             )
@@ -1103,6 +1173,7 @@ class MemoryRetriever:
                     plan=plan,
                     extra_queries=self._coref_queries(query, history),
                     extra_query_provider=lambda: self._rewrite_extra_queries(query),
+                    status=status,
                 )
             )
         )

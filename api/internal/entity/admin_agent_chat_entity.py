@@ -24,5 +24,6 @@ class AdminAgentChatEvent(str, Enum):
     # `MemoryRecallOutcome.confirmation_payload()` 一致，事件名各自独立
     # （两条链路的前端契约不同，见类 docstring）。
     MEMORY_CONFIRMATION_REQUIRED = "memory_confirmation_required"
+    MEMORY_CLARIFY_REQUIRED = "memory_clarify_required"
     ERROR = "error"       # 链路异常（已可读化）
     END = "end"           # 流结束
