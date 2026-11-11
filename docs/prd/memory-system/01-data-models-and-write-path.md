@@ -624,6 +624,36 @@ Neo4j 走**属性级分离**谓词（`neo4j_filter_condition` / `neo4j_props`：
    并校验 PG 归属列（`owner_type='user'` / `owner_account_id=A` / `owner_admin_user_id=NULL`），
    完成后定向清理。2026-11-11 实测：`self=True cross=True admin=True`（A 命中、B 与 admin 均不命中）。
 
+### 1.12 三主体问法向量（admin / Agent 也要有语义通道，2026-11-11）
+
+审计发现一处真实断链：**问法向量表只有 `owner_account_id` 一个归属列**，导致
+`_upsert_question_vectors` 对 admin/agent 主体直接 return。实测 admin 主体的 8 条记忆
+锚点能写（aliases 9 / questions 10），但 `qvec_rows=0`——管理端与 Agent 对话的召回
+因此缺了一整条语义通道（只剩字面 + 文档向量）。
+
+迁移 `z7f8a9b0c1d2` 把表补齐到与 `user_memory` 同构：
+
+| 列 | 语义 |
+|---|---|
+| `owner_type` | `user` / `admin`（NOT NULL，存量默认 user） |
+| `owner_account_id` | 用户主体；**放宽为可空**（admin 行没有 account） |
+| `owner_admin_user_id` | 管理员主体 |
+| `owner_agent_id` | Agent 两级隔离（与 `user_memory` 同口径，管理员级为 NULL） |
+
+CHECK 约束 `ck_qvec_owner_scope` 保证「user 必有 account、admin 必有 admin_user_id」
+二者互斥；索引 `(owner_type, owner_admin_user_id, owner_agent_id)` 支持按主体直查。
+
+代码侧：
+- `_upsert_question_vectors` 用 `MemoryOwnerKey.pg_kwargs()` 写四列（与 `user_memory`
+  同一套主体映射，不再有 admin 分支的特殊 return）；
+- `_question_vector_recall` 的 owner 谓词改打**问法表**（别名 `q`）——表已有 owner 列，
+  写 `um` 只会命中用户主体，admin/agent 的问法行会被漏掉；
+- `rebackfill_anchors.py` 新增 `--owner-type user|admin|all`（admin 分支按
+  `owner_admin_user_id` + `owner_agent_id` 重建主体键）。
+
+实测（回填 8 条 admin 记忆后）：平均别名 9.5 / 问法 9.4、75 行问法向量；
+admin 主体问法召回命中 2 条（0.78 / 0.38），**与用户主体召回零重叠**（跨主体隔离成立）。
+
 ## 2. 写入路径
 
 写入路径描述事件从 SalienceScorer 评分到 LedgerWriter 持久化的完整流程。**SalienceScorer 评分后根据分数自动决定写入路径，无需用户逐条确认**。写入完成后，用户可通过图可视化界面事后管理自己的记忆（查看、编辑、删除），详见 [02-storage-and-retrieval.md](./02-storage-and-retrieval.md) §图可视化。
