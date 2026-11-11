@@ -49,7 +49,9 @@ class _HardStopTool:
 
 
 class _ShouldNotRunTool:
-    name = "execute_code"
+    # 用不会触发确认链路的工具名：本用例只验证「同批剩余工具不执行」，
+    # 用 execute_code 会先走确认创建（依赖真实 account 外键）而干扰断言。
+    name = "desktop_probe_pending"
 
     def __init__(self):
         self.invocations = []
@@ -109,7 +111,7 @@ def test_hard_stop_ends_turn_and_skips_remaining_tools(monkeypatch):
                 content="",
                 tool_calls=[
                     {"id": "call-1", "name": "desktop_probe", "args": {}},
-                    {"id": "call-2", "name": "execute_code", "args": {"code": "1"}},
+                    {"id": "call-2", "name": "desktop_probe_pending", "args": {}},
                 ],
             )
         ],

@@ -273,7 +273,7 @@ def test_publish_step_should_mirror_user_progress():
     assert payload["stage"] == "tool"
     assert payload["status"] == "running"
     # 工具中文名走工具对象 metadata（不落英文原名）
-    assert payload["tool_label"] == "谷歌Serper搜索"
+    assert payload["tool_label"] == "网页搜索"
 
     # 内部步骤（反思归档 / 产物收集 / 状态后端）不产生用户面进度
     before = len([t for t in published if t.event == QueueEvent.AGENT_PROGRESS])

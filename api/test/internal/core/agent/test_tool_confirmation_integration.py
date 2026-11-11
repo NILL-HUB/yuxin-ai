@@ -134,6 +134,16 @@ class TestToolConfirmationIntegration:
             session = SimpleNamespace(add=lambda confirmation: captured.update(confirmation=confirmation))
             yield session
 
+        # 只验证「user_id 透传到确认创建」，不落真实表：外键收紧后假 account_id
+        # 会造成 ForeignKeyViolation（既有测试债）。
+        def _fake_create_confirmation(_self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(id=uuid4(), status="pending", **kwargs)
+
+        monkeypatch.setattr(
+            "internal.service.tool_confirmation_service.ToolConfirmationService.create_confirmation",
+            _fake_create_confirmation,
+        )
         monkeypatch.setattr(db, "sync_auto_commit", _fake_auto_commit)
         _patch_session_scope(monkeypatch)
         user_id = uuid4()
@@ -156,8 +166,8 @@ class TestToolConfirmationIntegration:
         )
 
         assert result is not None
-        assert captured["confirmation"].owner_account_id == user_id
-        assert captured["confirmation"].tool_name == "send_email"
+        assert captured["account"].id == user_id
+        assert captured["tool_name"] == "send_email"
 
     def test_wait_for_confirmation_should_resume_after_user_confirms(self, monkeypatch):
         account_id = uuid4()
