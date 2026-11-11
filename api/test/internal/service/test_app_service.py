@@ -37,6 +37,26 @@ class _DummyQuery:
     def delete(self):
         self.deleted = True
 
+    # 补齐 SQLAlchemy Query 的常用终止方法：debug_chat 现在会经 ContextSegmentService
+    # 查会话分段（.order_by(...).first()），桩缺方法会直接 AttributeError。
+    def first(self):
+        return None
+
+    def one_or_none(self):
+        return None
+
+    def all(self):
+        return []
+
+    def scalar(self):
+        return None
+
+    def count(self):
+        return 0
+
+    def limit(self, *_args):
+        return self
+
 
 class _DummySession:
     def __init__(self):
@@ -510,7 +530,7 @@ class TestAppService:
     def test_get_debug_conversation_summary_should_raise_when_long_term_memory_disabled(self, monkeypatch):
         service = _build_service()
         debug_service = _new_app_debug_service(app_service=service)
-        app = SimpleNamespace(debug_conversation=SimpleNamespace(summary="old"))
+        app = SimpleNamespace(debug_conversation_id=uuid4(), debug_conversation=SimpleNamespace(summary="old"))
         monkeypatch.setattr(service, "get_app", lambda *_args, **_kwargs: app)
         monkeypatch.setattr(
             service,
@@ -524,35 +544,49 @@ class TestAppService:
     def test_get_debug_conversation_summary_should_return_summary_when_enabled(self, monkeypatch):
         service = _build_service()
         debug_service = _new_app_debug_service(app_service=service)
-        app = SimpleNamespace(debug_conversation=SimpleNamespace(summary="new-summary"))
+        conv_id = uuid4()
+        app = SimpleNamespace(debug_conversation_id=conv_id, debug_conversation=SimpleNamespace(id=conv_id, summary="new-summary"))
         monkeypatch.setattr(service, "get_app", lambda *_args, **_kwargs: app)
         monkeypatch.setattr(
             service,
             "get_draft_app_config",
             lambda *_args, **_kwargs: {"long_term_memory": {"enable": True}},
+        )
+        # 摘要已改为从 ContextSegmentService 读（不再读 conversation.summary）
+        from internal.service.context_segment_service import ContextSegmentService
+
+        seen = {}
+        monkeypatch.setattr(
+            ContextSegmentService,
+            "latest_summary",
+            lambda self, cid: seen.setdefault("cid", cid) and "new-summary",
         )
 
         result = debug_service.get_debug_conversation_summary(uuid4(), SimpleNamespace(id=uuid4()))
 
         assert result == "new-summary"
+        assert seen["cid"] == conv_id
 
     def test_update_debug_conversation_summary_should_update_when_enabled(self, monkeypatch):
         service = _build_service()
         debug_service = _new_app_debug_service(app_service=service)
-        debug_conversation = SimpleNamespace(summary="old-summary")
-        app = SimpleNamespace(debug_conversation=debug_conversation)
+        conv_id = uuid4()
+        debug_conversation = SimpleNamespace(id=conv_id, summary="old-summary")
+        app = SimpleNamespace(debug_conversation_id=conv_id, debug_conversation=debug_conversation)
         monkeypatch.setattr(service, "get_app", lambda *_args, **_kwargs: app)
         monkeypatch.setattr(
             service,
             "get_draft_app_config",
             lambda *_args, **_kwargs: {"long_term_memory": {"enable": True}},
         )
+        # 摘要写入已改为 ContextSegmentService.set_manual_summary（段落模型）
+        from internal.service.context_segment_service import ContextSegmentService
 
         updates = []
         monkeypatch.setattr(
-            debug_service,
-            "update",
-            lambda target, **kwargs: updates.append((target, kwargs)) or target,
+            ContextSegmentService,
+            "set_manual_summary",
+            lambda self, cid, summary: updates.append((cid, summary)),
         )
 
         result = debug_service.update_debug_conversation_summary(
@@ -562,8 +596,7 @@ class TestAppService:
         )
 
         assert result is debug_conversation
-        assert updates[0][0] is debug_conversation
-        assert updates[0][1]["summary"] == "fresh-summary"
+        assert updates == [(conv_id, "fresh-summary")]
 
     def test_update_debug_conversation_summary_should_raise_when_long_term_memory_disabled(self, monkeypatch):
         service = _build_service()
@@ -1842,6 +1875,9 @@ class TestAppService:
                     "confirmation_id": self.confirmation_id,
                     "confirmation_status": self.confirmation_status,
                     "execution_summary": self.execution_summary,
+                    # AgentThought 新增字段（确认卡风险等级 / 是否可授权）
+                    "risk_level": "",
+                    "grantable": False,
                 }
                 if include is None:
                     return payload
@@ -1873,9 +1909,10 @@ class TestAppService:
             get_langchain_tools_by_tools_config=lambda _tools, *_args, **_kwargs: [],
             get_langchain_tools_by_workflow_ids=lambda _workflow_ids, **_kwargs: [],
         )
+        # 上下文构建 2026-10 起为 ContextOrchestrator（原 TokenBufferMemory 已移除）
         monkeypatch.setattr(
-            "internal.service.app_debug_service.TokenBufferMemory",
-            lambda **_kwargs: SimpleNamespace(get_history_prompt_messages=lambda **_args: []),
+            "internal.core.context.ContextOrchestrator",
+            lambda **_kwargs: SimpleNamespace(build_history=lambda **_args: []),
         )
         monkeypatch.setattr("internal.service.app_runtime_service.FunctionCallAgent", _Agent)
         save_calls = []
@@ -1925,12 +1962,20 @@ class TestAppService:
             load_language_model=lambda _config: SimpleNamespace(features=["tool_call"])
         )
         monkeypatch.setattr(
-            "internal.service.app_debug_service.TokenBufferMemory",
-            lambda **_kwargs: SimpleNamespace(get_history_prompt_messages=lambda **_args: []),
+            "internal.core.context.ContextOrchestrator",
+            lambda **_kwargs: SimpleNamespace(build_history=lambda **_args: []),
         )
         monkeypatch.setattr(
             "internal.service.app_debug_service.recall_user_memory_for_chat",
             lambda **_kwargs: MemoryRecallOutcome(text="用户偏好简洁回答"),
+        )
+        # long_term_memory 段来自 ContextSegmentService.latest_summary（原 conversation.summary）
+        from internal.service.context_segment_service import ContextSegmentService
+
+        monkeypatch.setattr(
+            ContextSegmentService,
+            "latest_summary",
+            lambda self, _cid: "会话摘要",
         )
 
         def _capture_stream(**kwargs):
@@ -1993,8 +2038,8 @@ class TestAppService:
             or ["workflow-tool"],
         )
         monkeypatch.setattr(
-            "internal.service.app_debug_service.TokenBufferMemory",
-            lambda **_kwargs: SimpleNamespace(get_history_prompt_messages=lambda **_args: ["history"]),
+            "internal.core.context.ContextOrchestrator",
+            lambda **_kwargs: SimpleNamespace(build_history=lambda **_args: ["history"]),
         )
         monkeypatch.setattr(
             "internal.service.app_runtime_service.AgentConfig",
@@ -2100,8 +2145,8 @@ class TestAppService:
             get_langchain_tools_by_workflow_ids=lambda _workflow_ids, **_kwargs: [],
         )
         monkeypatch.setattr(
-            "internal.service.app_debug_service.TokenBufferMemory",
-            lambda **_kwargs: SimpleNamespace(get_history_prompt_messages=lambda **_args: []),
+            "internal.core.context.ContextOrchestrator",
+            lambda **_kwargs: SimpleNamespace(build_history=lambda **_args: []),
         )
 
         task_id = uuid4()
@@ -2196,9 +2241,9 @@ class TestAppService:
             or SimpleNamespace(llm=llm, capabilities=capabilities)
         )
         monkeypatch.setattr(
-            "internal.service.app_debug_service.TokenBufferMemory",
+            "internal.core.context.ContextOrchestrator",
             lambda **_kwargs: SimpleNamespace(
-                get_history_prompt_messages=lambda **_args: ["history"]
+                build_history=lambda **_args: ["history"]
             ),
         )
         monkeypatch.setattr(

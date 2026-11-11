@@ -331,6 +331,9 @@ class TestFrameFilesReleasedOnPurge:
                     id=uuid4(), metadata_={"frame_url": "frames/f1.jpg"},
                 )]
 
+            def all(self):
+                return []
+
             def delete(self, **kwargs):
                 deleted_segments.append(True)
 
@@ -351,6 +354,9 @@ class TestFrameFilesReleasedOnPurge:
             def filter(self, *args, **kwargs):
                 self.filters.append(args)
                 return self
+
+            def all(self):
+                return []
 
             def delete(self, **kwargs):
                 deleted_uploads.append(self.filters)

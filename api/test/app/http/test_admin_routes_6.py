@@ -964,7 +964,7 @@ class _FakeAdminToolGovernanceService:
         )
         return self.page_result
 
-    def create_policy(self, payload):
+    def create_policy(self, payload, *, admin_user_id=None):
         self.calls.append(("create_policy", payload))
         return dict(self.policy)
 
@@ -972,18 +972,18 @@ class _FakeAdminToolGovernanceService:
         self.calls.append(("get_policy", policy_id))
         return dict(self.policy)
 
-    def update_policy(self, policy_id, payload):
+    def update_policy(self, policy_id, payload, *, admin_user_id=None):
         self.calls.append(("update_policy", policy_id, payload))
         return dict(self.policy)
 
-    def delete_policy(self, policy_id):
+    def delete_policy(self, policy_id, *, admin_user_id=None):
         self.calls.append(("delete_policy", policy_id))
 
-    def set_enabled(self, policy_id, enabled):
+    def set_enabled(self, policy_id, enabled, *, admin_user_id=None):
         self.calls.append(("set_enabled", policy_id, enabled))
         return dict(self.policy)
 
-    def batch_update_risk(self, policy_ids, risk_level):
+    def batch_update_risk(self, policy_ids, risk_level, *, admin_user_id=None):
         self.calls.append(("batch_update_risk", policy_ids, risk_level))
         return {"updated": len(policy_ids), "risk_level": risk_level}
 

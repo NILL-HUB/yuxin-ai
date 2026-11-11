@@ -351,82 +351,37 @@ class TestDraftApplyRoutes:
             == "agent_pool:manage"
         )
 
-    def test_apply_executes_board_action_after_marking_draft(self, monkeypatch):
-        """应用顺序必须是「先落台账、再执行板块动作」（审计顺序，与执行服务一致）。"""
+    def test_apply_delegates_to_workspace_service(self, monkeypatch):
+        """应用草稿已收口到 AdminWorkspaceService（工作台 BFF 与旧路由共用同一实现）。
+
+        历史：本用例曾逐一 mock AgentService/DraftService/BoardExecutor 并断言
+        「先 apply 再 execute」——该编排已上移到 workspace 服务，路由只做委托与
+        错误码映射（PermissionError→403 / LookupError→404 / ValueError→400）。
+        """
         admin_id = uuid4()
         draft_id = uuid4()
         calls: list[tuple] = []
 
-        class _AgentService:
+        class _WorkspaceService:
             @staticmethod
-            def get_agent(**_kwargs):
-                return SimpleNamespace(
-                    id=admin_id,
-                    name="运维 Agent",
-                    enabled=True,
-                    granted_permissions=["builtin_tool:update"],
-                    automation_policy={},
+            def apply_draft(*, admin_user_id, admin_permissions, agent_id, draft_id):
+                calls.append(
+                    ("apply_draft", str(admin_user_id), str(agent_id), str(draft_id))
                 )
-
-            @staticmethod
-            def get_principal(**_kwargs):
-                from internal.entity.admin_agent_entity import AdminAgentPrincipal
-
-                return AdminAgentPrincipal(
-                    admin_user_id=admin_id,
-                    agent_id=admin_id,
-                    agent_name="运维 Agent",
-                    effective_permissions=frozenset({"builtin_tool:update"}),
-                    automation_policy={},
+                return (
+                    {"id": str(draft_id), "status": "applied"},
+                    {"enabled": False},
                 )
-
-        class _DraftService:
-            @staticmethod
-            def get_draft(_draft_id):
-                return SimpleNamespace(
-                    id=draft_id,
-                    policy_type="builtin_tool",
-                    status="pending",
-                    after_config={"name": "url_shortener", "enabled": False},
-                    impact={"board": "builtin_tool", "action": "update_enabled", "agent_id": str(admin_id)},
-                )
-
-            @staticmethod
-            def apply_draft(*, draft_id, applied_by):
-                calls.append(("apply", str(draft_id), str(applied_by)))
-                return SimpleNamespace(
-                    id=draft_id,
-                    policy_type="builtin_tool",
-                    target_id="",
-                    before_config={},
-                    after_config={},
-                    diff={},
-                    impact={},
-                    status="applied",
-                    created_at=datetime(2026, 1, 1),
-                )
-
-        class _BoardExecutor:
-            @staticmethod
-            def execute(principal, *, board, action, payload):
-                calls.append(("execute", board, action, dict(payload)))
-                return {"board": board, "action": action, "enabled": False}
 
         monkeypatch.setattr(
-            "internal.service.admin_agent_service.AdminAgentService", _AgentService
+            support, "_resolve_admin_permission", _admin_ctx(admin_id, ["agent_pool:manage"])
         )
-        monkeypatch.setattr(
-            "internal.service.admin_agent_board_tools.BoardToolExecutor", _BoardExecutor
-        )
-        monkeypatch.setattr(
-            "internal.service.admin_change_draft_service.AdminChangeDraftService",
-            _DraftService,
-        )
-        monkeypatch.setattr(support, "_resolve_admin_permission", _admin_ctx(admin_id, ["agent_pool:manage"]))
         monkeypatch.setattr(
             support,
             "_get_service",
-            lambda cls: _DraftService() if "Draft" in cls.__name__ else _AgentService(),
+            lambda cls: _WorkspaceService()
+            if cls.__name__ == "AdminWorkspaceService"
+            else None,
         )
 
         resp, body = _req(
@@ -434,36 +389,28 @@ class TestDraftApplyRoutes:
         )
 
         assert resp.status_code == 200, body
-        assert body["data"]["result"]["enabled"] is False
-        assert [call[0] for call in calls] == ["apply", "execute"]
-        assert calls[1][1:] == ("builtin_tool", "update_enabled", {"name": "url_shortener", "enabled": False})
+        assert body["data"]["result"] == {"enabled": False}
+        assert body["data"]["draft"]["status"] == "applied"
+        assert calls == [("apply_draft", str(admin_id), str(admin_id), str(draft_id))]
 
     def test_apply_rejects_non_pending_draft(self, monkeypatch):
         admin_id = uuid4()
         draft_id = uuid4()
 
-        class _AgentService:
+        class _WorkspaceService:
             @staticmethod
-            def get_agent(**_kwargs):
-                return SimpleNamespace(id=admin_id, name="a", enabled=True, granted_permissions=[], automation_policy={})
+            def apply_draft(**_kwargs):
+                raise ValueError("草稿状态不是 pending，无法应用")
 
-        class _DraftService:
-            @staticmethod
-            def get_draft(_draft_id):
-                return SimpleNamespace(
-                    id=draft_id, policy_type="builtin_tool", status="applied",
-                    after_config={}, impact={"board": "builtin_tool", "action": "update_enabled"},
-                )
-
-        monkeypatch.setattr("internal.service.admin_agent_service.AdminAgentService", _AgentService)
         monkeypatch.setattr(
-            "internal.service.admin_change_draft_service.AdminChangeDraftService", _DraftService
+            support, "_resolve_admin_permission", _admin_ctx(admin_id, ["agent_pool:manage"])
         )
-        monkeypatch.setattr(support, "_resolve_admin_permission", _admin_ctx(admin_id, ["agent_pool:manage"]))
         monkeypatch.setattr(
             support,
             "_get_service",
-            lambda cls: _DraftService() if "Draft" in cls.__name__ else _AgentService(),
+            lambda cls: _WorkspaceService()
+            if cls.__name__ == "AdminWorkspaceService"
+            else None,
         )
 
         resp, body = _req("POST", f"/admin/agents/{admin_id}/drafts/{draft_id}/apply", {})

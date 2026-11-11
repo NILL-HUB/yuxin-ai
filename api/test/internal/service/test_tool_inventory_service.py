@@ -398,7 +398,7 @@ def test_build_uses_injected_collector_and_policy_filter():
             return [candidate]
 
     class _Filter:
-        def filter(self, candidates, *, allow_confirmation=False):
+        def filter(self, candidates, *, allow_confirmation=False, account_id=None):
             return {"candidates": list(candidates), "filtered_out_tools": []}
 
     collector, policy_filter = _Collector(), _Filter()

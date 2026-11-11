@@ -71,10 +71,10 @@ class _StubExecutionService:
 
 
 class _StubDraftService:
-    def list_drafts(self, *, status="", policy_type=""):
+    def list_drafts(self, *, status="", policy_type="", agent_id=None):
         from types import SimpleNamespace
 
-        return [
+        rows = [
             SimpleNamespace(
                 id="11111111-1111-1111-1111-111111111111",
                 policy_type="builtin_tool",
@@ -98,6 +98,14 @@ class _StubDraftService:
                 created_at=None,
             ),
         ]
+        # 服务层按 agent_id 过滤（实现的新列优先路径依赖它）：替身必须同样过滤，
+        # 否则跨 Agent 的草稿会被当成"本 Agent 的"返回。
+        if agent_id:
+            rows = [
+                r for r in rows
+                if str((r.impact or {}).get("agent_id") or "") == str(agent_id)
+            ]
+        return rows
 
 
 def _wire(monkeypatch, admin_id, permissions, principal="default", execution=None):
@@ -120,9 +128,17 @@ def _wire(monkeypatch, admin_id, permissions, principal="default", execution=Non
     agent_svc = _StubAgentService(principal)
     exec_svc = execution or _StubExecutionService()
     draft_svc = _StubDraftService()
+    # AdminAgentRunService 是后加的执行台账（start/finish），测试用轻量替身
+    from types import SimpleNamespace as _NS
+
+    run_svc = _NS(
+        start=lambda **kw: _NS(id="run-1", **kw),
+        finish=lambda run, **kw: None,
+    )
     services = {
         "AdminAgentService": agent_svc,
         "AdminChangeDraftService": draft_svc,
+        "AdminAgentRunService": run_svc,
     }
     monkeypatch.setattr(support, "_get_service", lambda cls: services[cls.__name__])
 

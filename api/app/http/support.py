@@ -483,7 +483,9 @@ async def _resolve_admin_operator():
     admin, err = await _resolve_admin_permission(None)
     if err is not None:
         return None, err
-    return SimpleNamespace(id=admin.get("id")), None
+    # 兼容两种形态：真实链路返回 dict，测试替身常用 SimpleNamespace
+    admin_id = admin.get("id") if isinstance(admin, dict) else getattr(admin, "id", None)
+    return SimpleNamespace(id=admin_id), None
 
 
 async def _resolve_admin_account():

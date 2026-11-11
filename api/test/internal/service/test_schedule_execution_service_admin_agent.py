@@ -53,7 +53,12 @@ def _task(agent_id, input_params=None):
 
 
 class _FakePrincipal:
-    pass
+    # 实现会读这些字段（身份/审计）；空类会让执行路径 AttributeError
+    admin_user_id = None
+    agent_id = None
+    agent_name = "fake-agent"
+    effective_permissions = frozenset()
+    automation_policy = {}
 
 
 class TestRunAdminAgent:
@@ -336,7 +341,7 @@ class TestExecuteTaskDispatch:
         task = _task(agent_id)
         monkeypatch.setattr(svc, "_account_under_concurrency_limit", lambda aid: True)
         ran = {}
-        monkeypatch.setattr(svc, "_create_run", lambda t: SimpleNamespace(id=uuid4()))
+        monkeypatch.setattr(svc, "_create_run", lambda t, **k: SimpleNamespace(id=uuid4()))
         monkeypatch.setattr(svc, "_finish_run", lambda *a, **k: None)
         monkeypatch.setattr(
             svc,

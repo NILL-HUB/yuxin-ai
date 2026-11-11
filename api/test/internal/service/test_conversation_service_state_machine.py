@@ -104,9 +104,9 @@ def _build_service(monkeypatch, conversation, message):
                 setattr(target, key, value)
         return target
 
-    def _summary(**kwargs):
+    def _summary(*args, **kwargs):
         with lock:
-            summary_calls.append(dict(kwargs))
+            summary_calls.append({**dict(kwargs), "args": args})
 
     def _rename(**kwargs):
         with lock:
@@ -118,7 +118,8 @@ def _build_service(monkeypatch, conversation, message):
     monkeypatch.setattr(service, "get", _get)
     monkeypatch.setattr(service, "create", _create)
     monkeypatch.setattr(service, "update", _update)
-    monkeypatch.setattr(service, "_generate_summary_and_update", _summary)
+    # 分段摘要已迁到 ContextSegmentService，入口是 _schedule_segment_close
+    monkeypatch.setattr(service, "_schedule_segment_close", _summary)
     monkeypatch.setattr(service, "_generate_conversation_name_and_update", _rename)
 
     return service, create_calls, update_calls, summary_calls, rename_calls
@@ -135,7 +136,8 @@ def _simulate_expected_state(
 
     现行契约（2026-10-09 性能修复后）：
     - AGENT_MESSAGE 的统计更新**每轮一次**（取最后一条 chunk），而非逐条 update；
-    - 长期记忆汇总 / 会话命名**每轮各一次**，且都在 thought 循环之外。
+    - 分段摘要（原「长期记忆汇总」）/ 会话命名**每轮各一次**，且都在 thought 循环之外；
+      分段摘要已迁到 ContextSegmentService，与长期记忆开关解耦。
     历史缺陷：这两步原在循环内逐条 AGENT_MESSAGE 执行，长回答（数百 chunk）会触发
     数百次摘要 LLM 调用，流末尾数分钟不结束（前端一直停在「回答中」）。
     """
@@ -167,7 +169,9 @@ def _simulate_expected_state(
 
     total_latency = summarize_agent_thoughts(agent_thoughts).latency
     message_latencies = [total_latency] * len(message_answers)
-    summary_count = 1 if (saw_agent_message and long_term_memory_enabled) else 0
+    # 分段摘要自 2026-10 起**不再依赖长期记忆开关**（它是上下文治理的核心能力，
+    # 关闭长期记忆不应导致 20 轮后失忆），只要本轮有回答就会触发一次。
+    summary_count = 1 if saw_agent_message else 0
     rename_count = (
         1
         if (

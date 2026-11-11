@@ -122,7 +122,7 @@ class _FakeWorkflowService:
     def update_draft_graph_for_admin(self, workflow_id, draft_graph_dict):
         self.calls.append(("draft_update", workflow_id, draft_graph_dict))
 
-    def publish_workflow_for_admin(self, workflow_id, summary=""):
+    def publish_workflow_for_admin(self, workflow_id, summary="", *, admin_user_id=None):
         self.calls.append(("publish", workflow_id, summary))
 
     def get_workflow_versions_for_admin(self, workflow_id):

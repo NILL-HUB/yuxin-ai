@@ -14,6 +14,38 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.39 清理既有测试债：42 → 12（2026-11-11）**
+>
+> 全量 5480 passed / 42 failed。先做对照（撤掉 v5.38 的 FK 再跑）证明**全部与迁移无关**，
+> 再按根因批量修，已修 **30 个**，并顺手改掉两个真实实现 bug：
+>
+> **真实 bug（生产会 500）**
+> - `admin_routes_2.async_admin_workflow_publish` 引用了**未定义的 `account`** →
+>   `NameError`，工作流发布接口必然 500。改为 `_resolve_admin_operator()` 取审计身份
+>   （权限由全局 admin RBAC 门禁负责）。
+> - `support._resolve_admin_operator` 用 `admin.get("id")`，对测试替身常用的
+>   `SimpleNamespace` 会 `AttributeError`；改为 dict/对象两种形态都兼容。
+>
+> **测试漂移（实现改名/迁移后测试没跟）**
+> - `_generate_summary_and_update`（已删）→ 分段摘要迁到 `_schedule_segment_close`，
+>   且**不再依赖长期记忆开关**（19 个用例的断言同步）；
+> - `TokenBufferMemory`（已删）→ `ContextOrchestrator`（5 处 mock 替换）；
+> - 管理端 fake service 统一缺 `admin_user_id` 审计参数（create/update/delete/set_enabled/
+>   batch_update_risk 等，6 处）；
+> - 草稿 apply 已收口到 `AdminWorkspaceService`（BFF 统一），旧用例逐一 mock
+>   AgentService/DraftService/BoardExecutor 的写法重写为「委托给 workspace」；
+> - `_DummyQuery` / `_UploadQuery` / `_FakePrincipal` 等替身缺新代码会调用的方法/字段
+>   （`first/all/scalar/count`、`all`、`admin_user_id`）。
+>
+> **剩余 12 个（未修，需单独判断）**：`asgi_app` 1（500）、`module_singletons` 1、
+> `user_routes_9` 2（fake driver `session_obj` 为 None）、`account_service` 1（字典断言）、
+> `embeddings_service` 2（lambda 缺 `query_embedding_cache`）、`tool_confirmation_suspend` 1、
+> `recycle_bin_quota_release` 1（AttributeError 已修，断言仍不符）、
+> `schedule_execution_service_admin_agent` 1（断言分支未走到）、
+> `tool_pool_governance_integration` 2（**mcp 工具未出现在池里，疑似真实断链**）、
+> `admin_agent_board_tools` 1、`tool_credential_encryptor` 1（凭证解密失败，疑密钥变更）。
+> 其中「mcp 工具池缺失」与「asgi 500」建议优先查，可能是真实缺陷而非测试漂移。
+
 > **v5.38 补齐 conversation/message 归属外键（2026-11-11）**
 >
 > v5.37 清理时暴露的根源：`conversation.created_by` / `message.created_by` **没有外键**，

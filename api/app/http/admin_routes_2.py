@@ -242,13 +242,19 @@ def register_routes(quart_app):
         from app.http import asgi_app as a
         from internal.service import WorkflowService
 
+        # 管理端身份从 JWT 解析：此前直接引用了未定义的 `account`，
+        # 该接口必然 NameError → 500（测试暴露）。权限由全局 admin RBAC 门禁负责，
+        # 这里只需要「谁在操作」用于审计，故用 _resolve_admin_operator。
+        operator, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
         payload = await request.get_json(force=True, silent=True) or {}
         summary = str(payload.get("summary") or "")
         await a._to_thread(
             a._get_service(WorkflowService).publish_workflow_for_admin,
             workflow_id,
             summary=summary,
-            admin_user_id=str(account.id) if account is not None else None,
+            admin_user_id=str(getattr(operator, "id", None) or "") or None,
         )
         return a._ok_msg("发布工作流成功")
 
