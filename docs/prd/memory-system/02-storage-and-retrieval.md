@@ -14,6 +14,34 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.37 账号清理：147 → 4（2026-11-11）**
+>
+> 记忆清空后账号列表仍有 147 个（93 个 email 为空），继续按主体清理到 **4 个**：
+>
+> | 保留 | 用途 |
+> |---|---|
+> | `admin@example.com`（超级管理员） | 管理后台登录 |
+> | `nill.accept@example.com`（NILL） | 常用测试用户，11 条真实画像 |
+> | `realpath_p0@realpath2.local`（林小雨） | 召回评估基线 41 条 |
+> | `xiaobai@novice.local`（小白用户） | 真实走查 21 条 |
+>
+> 删除 **143 个账号 + 2008 行关联数据**，并清孤儿对话 579 / 消息 760
+> （`conversation.created_by` / `message.created_by` **没有 FK 到 account**，
+> 删账号不会自动清，会在对话列表留下空壳——这一步必须显式做）。
+>
+> 删除顺序按依赖分层（否则 FK 报错）：
+> 1. **二级子表**（无 account 列，需经父表子查询）：`work_item_event`、
+>    `knowledge_segment_embedding_1024/1536`；
+> 2. **直接引用 account 的表**（子→父）：知识库 segment/document/base → 工作项
+>    mandate/item → 定时任务 run/task → 记忆 → app → 审计/路由日志 → 平台草稿/会话；
+> 3. 最后删 account；
+> 4. 清孤儿对话/消息。
+>
+> 归档 `purge_non_production_accounts.py`：必须显式 `--keep-email` 才允许执行，
+> 默认 dry-run 会列出每个账号的 KEEP/DROP 与各表待删行数。
+> 最终：accounts 147→**4**、conversations 746→167、messages 1295→535、
+> memories_active **73**、Neo4j 记忆节点 76、问法向量 666 行、图孤儿 0。
+
 > **v5.36 彻底重置：全库 2640 → 73 条，从新规范重新开始（2026-11-11）**
 >
 > 前提：当前无真实用户在用，历史数据里压测/自动化测试/一次性验证产生的记忆占比极高。
