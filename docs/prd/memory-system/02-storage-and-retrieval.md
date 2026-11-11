@@ -14,6 +14,27 @@
 > - best-effort：失败只记日志，绝不影响召回结果。
 > - 意义：为 SalienceScorer 的复述强化与 Hebbian 衰减提供真实读取信号。
 
+> **v5.38 补齐 conversation/message 归属外键（2026-11-11）**
+>
+> v5.37 清理时暴露的根源：`conversation.created_by` / `message.created_by` **没有外键**，
+> `message` 表更是一条 FK 都没有（连 `conversation_id` 都无约束）。
+> 后果：删账号既不报错也不级联 → 对话/消息变成指向不存在账号的空壳，仍留在列表里
+> （本次清出孤儿对话 579 / 孤儿消息 760）；删对话也不会删消息。
+>
+> 迁移 `z9c1b2a3d4e5` 补三条 FK（全部 `ON DELETE CASCADE`），并清理加约束前的存量孤儿：
+>
+> | 约束 | 语义 |
+> |---|---|
+> | `fk_message_conversation_id` | `message.conversation_id → conversation(id)`：删对话即删消息（根治孤儿消息） |
+> | `fk_message_created_by` | `message.created_by → account(id)`：删账号即删消息 |
+> | `fk_conversation_created_by` | `conversation.created_by → account(id)`：删账号即删对话（该列可空，访客/系统会话不受影响） |
+>
+> 配套三个索引（级联删除与按人查询都依赖）。迁移图守卫 5 passed。
+>
+> 实测级联：建账号+对话+消息后删账号 → 对话 0 / 消息 0；建对话+消息后删对话 →
+> 该对话消息 0。以后删账号不再需要手动清孤儿（`purge_non_production_accounts.py`
+> 里的孤儿清理保留为兜底，覆盖历史残留）。
+
 > **v5.37 账号清理：147 → 4（2026-11-11）**
 >
 > 记忆清空后账号列表仍有 147 个（93 个 email 为空），继续按主体清理到 **4 个**：
