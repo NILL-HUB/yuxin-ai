@@ -327,12 +327,11 @@ class TestFrameFilesReleasedOnPurge:
                 return self
 
             def all(self):
+                # 分段带 frame_url：帧记录收集依赖它（此前误写成两个 all()，
+                # 后一个返回 [] 覆盖了前者，导致帧未被收集、删除次数恒为 1）
                 return [SimpleNamespace(
                     id=uuid4(), metadata_={"frame_url": "frames/f1.jpg"},
                 )]
-
-            def all(self):
-                return []
 
             def delete(self, **kwargs):
                 deleted_segments.append(True)

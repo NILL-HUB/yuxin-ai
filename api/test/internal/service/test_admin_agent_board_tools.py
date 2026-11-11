@@ -384,14 +384,16 @@ class TestScheduleTaskActions:
         executor = _schedule_executor(monkeypatch, service)
         assert isinstance(executor, BoardToolExecutor)
 
+        principal = _schedule_principal()
         result = executor.execute(
-            _schedule_principal(),
+            principal,
             board="schedule_task",
             action="list",
             payload={},
         )
 
-        assert service.calls == [("list", None, 1, 50, "admin", None)]
+        # 实现按 Agent 隔离：owner_type=admin + 当前 principal 的 agent_id
+        assert service.calls == [("list", None, 1, 50, "admin", principal.agent_id)]
         assert result["action"] == "list"
         assert result["total"] == 1
         assert result["items"][0]["name"] == "每日巡检"

@@ -804,12 +804,34 @@ class TestMemoryReadEndpointsSubjectized:
         token_ok=True,
     ):
         driver = _RecordingDriver(result=record, records=records)
-        monkeypatch.setitem(asgi_app.flask_app.extensions, "neo4j", driver)
+
+        # 图端点已收口到 MemoryGraphService（不再在路由里内联 Cypher）。
+        # 本组测试的目的是「主体键语义」：断言路由把**用户态 owner_key**（裸 UUID，
+        # 不带 admin: 前缀）传给服务，而不是把 admin 属性带进用户读路径。
+        calls: list[str] = []
+
+        class _FakeGraphService:
+            @staticmethod
+            def clusters(owner_key):
+                calls.append(owner_key)
+                return {"clusters": [], "total_nodes": 0}
+
+            @staticmethod
+            def subgraph(owner_key, cluster_type):
+                calls.append(owner_key)
+                return {"nodes": [], "edges": [], "truncated": False}
+
+        monkeypatch.setattr(
+            "app.http.user_routes_9._flask_ext",
+            lambda name: driver if name == "neo4j" else None,
+        )
         # 避免命中无依赖降级分支
         monkeypatch.setattr(
             "internal.service.memory.degradation_manager._degradation_manager", None
         )
         from internal.service.account_setting_service import AccountSettingService
+
+        from internal.service.memory.memory_graph_service import MemoryGraphService
 
         monkeypatch.setattr(
             support,
@@ -820,8 +842,18 @@ class TestMemoryReadEndpointsSubjectized:
             if cls is AccountSettingService
             else None,
         )
+        # 路由用 asgi_app._get_service（injector），这里同时接管 MemoryGraphService
+        _orig_get_service = asgi_app._get_service
+
+        def _get_service(cls):
+            if cls is MemoryGraphService:
+                return _FakeGraphService()
+            return _orig_get_service(cls)
+
+        monkeypatch.setattr(asgi_app, "_get_service", _get_service)
         account = SimpleNamespace(id=uuid4())
         _mock_resolve_account(monkeypatch, account)
+        driver.owner_calls = calls
         return driver, account
 
     def test_memory_graph_requires_privacy_unlock(self, monkeypatch):
@@ -838,6 +870,7 @@ class TestMemoryReadEndpointsSubjectized:
         assert payload["code"] == "privacy_locked"
 
     def test_memory_graph_binds_user_id_literal(self, monkeypatch):
+        """路由必须把**用户态裸 UUID** 主体键传给图服务（不得带 admin 前缀/属性）。"""
         driver, account = self._recording_setup(monkeypatch)
 
         async def _run():
@@ -846,9 +879,8 @@ class TestMemoryReadEndpointsSubjectized:
                 return resp, await resp.json
 
         _run_coro(_run())
-        cypher, params = driver.session_obj.calls[0]
-        assert "n.user_id = $user_id" in cypher
-        assert params["user_id"] == str(account.id)
+        assert driver.owner_calls == [str(account.id)]
+        assert not driver.owner_calls[0].startswith("admin:")
 
     def test_memory_cluster_binds_user_id_literal(self, monkeypatch):
         driver, account = self._recording_setup(monkeypatch)
@@ -861,9 +893,8 @@ class TestMemoryReadEndpointsSubjectized:
                 return resp, await resp.json
 
         _run_coro(_run())
-        cypher, params = driver.session_obj.calls[0]
-        assert "n.user_id = $user_id" in cypher
-        assert params["user_id"] == str(account.id)
+        assert driver.owner_calls == [str(account.id)]
+        assert not driver.owner_calls[0].startswith("admin:")
 
     def test_memory_detail_keeps_is_null_exemption(self, monkeypatch):
         driver, account = self._recording_setup(monkeypatch, records=[{"n": {}, "related": []}])

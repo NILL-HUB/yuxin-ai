@@ -48,7 +48,7 @@ class TestEmbeddingsService:
         monkeypatch.setattr("internal.service.embeddings_service.OpenAIEmbeddings", lambda **kwargs: embeddings)
         monkeypatch.setattr(
             "internal.service.embeddings_service.CacheBackedEmbeddings.from_bytes_store",
-            staticmethod(lambda _embeddings, _store, namespace, key_encoder: cache_embeddings),
+            staticmethod(lambda _embeddings, _store, namespace, key_encoder, **kwargs: cache_embeddings),
         )
         from internal.service.language_model_service import LanguageModelService
         monkeypatch.setattr(

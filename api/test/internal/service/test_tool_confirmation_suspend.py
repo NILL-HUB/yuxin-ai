@@ -118,6 +118,16 @@ class _QueryStub:
     def all(self):
         return self._rows
 
+    def first(self):
+        # work_item_service.get_by_ref 用 .first()（审批工作项去重）
+        return self._rows[0] if self._rows else None
+
+    def scalar(self):
+        return None
+
+    def count(self):
+        return len(self._rows)
+
 
 class _SessionStub:
     def __init__(self, rows=None):
@@ -132,6 +142,15 @@ class _SessionStub:
 
     def commit(self):
         pass
+
+    def flush(self):
+        # work_item_service.create 会 flush 拿 id
+        for value in self.added:
+            if getattr(value, "id", None) is None:
+                value.id = uuid4()
+
+    def refresh(self, *_a, **_k):
+        return None
 
 
 class _DBStub:
@@ -172,8 +191,18 @@ def test_create_confirmation_sets_expiry_and_notifies(monkeypatch):
     session = _SessionStub()
     service = tcs.ToolConfirmationService.__new__(tcs.ToolConfirmationService)
     service.db = _DBStub(session)
-    notified = []
-    monkeypatch.setattr(tcs, "notify_confirmation_required", lambda c: notified.append(c))
+    # 审批提醒已改为「入队 EffectService 异步投递」（不再同步调 notify_confirmation_required）
+    enqueued = []
+    monkeypatch.setattr(
+        tcs.EffectService,
+        "enqueue",
+        lambda self, kind, key, payload, **kw: enqueued.append((kind, key, payload)),
+    )
+    # 审批工作项是 create_confirmation 的副作用（内部 try/except 吞错），
+    # 本用例验证的是「过期时间 + 通知」；隔离它避免为了 fake session 不断补桩。
+    monkeypatch.setattr(
+        tcs.ToolConfirmationService, "_attach_work_item", lambda self, *a, **k: None
+    )
 
     account = SimpleNamespace(id=uuid4())
     confirmation = service.create_confirmation(
@@ -188,7 +217,10 @@ def test_create_confirmation_sets_expiry_and_notifies(monkeypatch):
     assert confirmation.expires_at is not None
     expected_min = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=tcs.CONFIRMATION_RETENTION_DAYS - 1)
     assert confirmation.expires_at > expected_min
-    assert notified == [confirmation]
+    assert len(enqueued) == 1
+    kind, key, payload = enqueued[0]
+    assert key == f"tool-confirmation:{confirmation.id}:notify"
+    assert payload["confirmation_id"] == str(confirmation.id)
 
 
 def test_scan_task_delegates_to_service(monkeypatch):

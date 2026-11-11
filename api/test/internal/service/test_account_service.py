@@ -2436,6 +2436,8 @@ class TestAccountService:
             "email_enabled": True,
             "phone_enabled": False,
             "challenge_enabled": True,
+            # 2026 新增：注册需邀请码（login_methods 一并下发，前端据此显示邀请码输入）
+            "invite_required": True,
         }
 
     def test_mask_email_should_delegate_to_mask_utils(self):

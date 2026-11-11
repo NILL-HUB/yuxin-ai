@@ -34,7 +34,7 @@ def _build_injector_with_stubbed_infra(monkeypatch):
     monkeypatch.setattr(
         "internal.service.embeddings_service.CacheBackedEmbeddings.from_bytes_store",
         staticmethod(
-            lambda _embeddings, _store, namespace, key_encoder: fake_cache_backed_embeddings
+            lambda _embeddings, _store, namespace, key_encoder, **kwargs: fake_cache_backed_embeddings
         ),
     )
     monkeypatch.setattr(

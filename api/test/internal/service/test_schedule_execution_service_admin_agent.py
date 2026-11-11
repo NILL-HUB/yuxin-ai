@@ -346,7 +346,7 @@ class TestExecuteTaskDispatch:
         monkeypatch.setattr(
             svc,
             "_run_admin_agent",
-            lambda t: ran.update({"called": True, "task": t}) or '{"ok": true}',
+            lambda t, **k: ran.update({"called": True, "task": t}) or '{"ok": true}',
         )
 
         run = svc.execute_task(task)

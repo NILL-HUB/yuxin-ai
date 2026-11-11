@@ -3226,7 +3226,7 @@ class _FakeScheduleTaskService:
 
 
 class _FakeScheduleExecutionService:
-    def execute_task(self, task):
+    def execute_task(self, task, **kwargs):
         import datetime as _dt
 
         return SimpleNamespace(

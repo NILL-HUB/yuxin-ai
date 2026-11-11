@@ -25,6 +25,7 @@ from internal.model import (
     ExternalDataSource,
     KnowledgeBase,
     McpProvider,
+    McpTool,
     SkillPackage,
     Workflow,
 )
@@ -116,6 +117,22 @@ def _make_mcp_provider(*, provider_id=None, tool_names=None, is_public=False):
     )
 
 
+def _make_mcp_tool(*, provider_id, name="create_issue", enabled=True, sync_status="ready"):
+    """造一条 mcp_tool 行（采集器的唯一事实源；不再读 provider.tool_names）。"""
+    return SimpleNamespace(
+        id=uuid4(),
+        provider_id=provider_id,
+        name=name,
+        title="",
+        description="创建一个 issue",
+        enabled=enabled,
+        sync_status=sync_status,
+        task_keywords=[],
+        annotations={},
+        input_schema={"type": "object", "properties": {}},
+    )
+
+
 def _make_builtin_tool_service():
     """构造 BuiltinToolService 桩，返回 1 个 provider 含 1 个工具。"""
     return SimpleNamespace(
@@ -193,6 +210,7 @@ def test_tool_id_format_unified_across_six_source_types():
     session = _SessionStub({
         ApiTool: [api_tool],
         McpProvider: [mcp_provider],
+        McpTool: [_make_mcp_tool(provider_id=mcp_provider.id, name="create_issue")],
         KnowledgeBase: [knowledge_base],
         SkillPackage: [skill_package],
         Workflow: [workflow],
@@ -348,6 +366,10 @@ def test_tool_id_globally_unique_after_collect():
     session = _SessionStub({
         ApiTool: [api_tool],
         McpProvider: [mcp_a, mcp_b],
+        McpTool: [
+            _make_mcp_tool(provider_id=mcp_a.id, name="create_issue"),
+            _make_mcp_tool(provider_id=mcp_b.id, name="shared_tool"),
+        ],
         KnowledgeBase: [],
         SkillPackage: [skill_a, skill_b],
         Workflow: [],
