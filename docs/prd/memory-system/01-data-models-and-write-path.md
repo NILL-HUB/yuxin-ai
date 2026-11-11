@@ -593,6 +593,37 @@ Neo4j 走**属性级分离**谓词（`neo4j_filter_condition` / `neo4j_props`：
 
 ---
 
+### 1.11 入口归属矩阵（谁的记忆归谁，2026-11-11 全链路审计）
+
+**结论：所有对话入口都以「登录用户账号」为记忆主体**；管理端与 Agent 是**独立的第二主体**
+（`admin:{admin_uuid}[:{agent_uuid}]`），与任何 C 端用户天然隔离——这不是"例外"，而是
+`MemoryOwnerKey` 设计的三类主体互斥（见 1.10）。身份一律从 JWT / `event.user_id` 解析，
+**从不信任客户端传入的 account_id**。
+
+| 入口 | 召回主体 | 写入主体 | 隔离/防污染机制 |
+|---|---|---|---|
+| 首页助手（`assistant_agent_service.chat`） | `for_user(account.id)` | `for_user(event.user_id)` | 子会话（`session_kind != chat`）跳过写入；`SCHEDULE` 只写日记 |
+| 我的应用 / App 对话（`app_runtime_service`） | 同上 | 同上 | 同一套 service，主体随登录态 |
+| 应用内对话（`web_app_service.web_app_chat`） | `recall_user_memory_for_chat(account.id)` | `write_from_conversation(account)` | `account` 是**当前登录用户**（WebApp 需登录），非 App 创建者 |
+| App 调试（`app_debug_service.debug_chat`） | `recall_user_memory_for_chat(account.id)` | **不写**（只召回） | 调试行为不污染任何人画像 |
+| 管理端对话（`admin_agent_chat_service.chat`） | `for_admin(admin_id, agent_id)` | `write_admin_conversation(for_admin)` | 每 Agent 一份记忆，跨 Agent/跨管理员一律 404 |
+| 定时任务·用户任务 | `for_user(schedule_task.account_id)`（走用户助手） | 同左 | 任务归属账号来自 `schedule_task.account_id`（FK NOT NULL） |
+| 定时任务·admin agent | `for_admin(admin_id, agent_id)` | 同左 | 与管理员自身记忆隔离 |
+| 定时任务·应用执行（`_run_bound_app`） | App 创建者账号 | **不写** | 执行不产生新记忆 |
+| 主动动态（`proactive_feed_service`） | `for_user(item.owner_account_id)` | —（只读） | 每条动态带自己的 owner |
+| MCP/内置工具 `memory_add` | `for_user(self.account_id)` | 同左 | 工具实例由会话创建时绑定账号 |
+| REST `POST /memory/write` | JWT 解析（`_resolve_memory_write_owner`） | 同左 | 用户 JWT → `for_user`；admin JWT → `for_admin`，可选 `agent_id` 必须属于该管理员 |
+| 巩固 / 冷存储 / 画像 | `for_user` 与 `for_admin` 分别处理 | 同左 | `*_owner_scope` 系列单测逐服务守住 |
+
+**两层验证**：
+1. **契约层（单测）**：`test_memory_owner_entity.py`（40+ 用例）守住 `MemoryOwnerKey`
+   在 key / PG 谓词 / Neo4j 属性三层的主体互斥与坏输入拒绝；`test_*_owner_scope.py`
+   逐服务断言查询都带 owner 谓词。
+2. **运行时层（脚本）**：`api/scripts/memory_eval/verify_owner_isolation.py` —— A 账号走真实
+   写入链路写一条独特内容，再用 A / B / admin 主体分别召回同一问题，断言**只有 A 命中**，
+   并校验 PG 归属列（`owner_type='user'` / `owner_account_id=A` / `owner_admin_user_id=NULL`），
+   完成后定向清理。2026-11-11 实测：`self=True cross=True admin=True`（A 命中、B 与 admin 均不命中）。
+
 ## 2. 写入路径
 
 写入路径描述事件从 SalienceScorer 评分到 LedgerWriter 持久化的完整流程。**SalienceScorer 评分后根据分数自动决定写入路径，无需用户逐条确认**。写入完成后，用户可通过图可视化界面事后管理自己的记忆（查看、编辑、删除），详见 [02-storage-and-retrieval.md](./02-storage-and-retrieval.md) §图可视化。
