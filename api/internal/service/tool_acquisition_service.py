@@ -503,7 +503,7 @@ class ToolAcquisitionService:
         before = self._serialize(proposal)
 
         if action == "enable_existing":
-            self._enable_existing(candidate)
+            self._enable_existing(proposal, candidate)
         elif action == "install_mcp":
             self._install_mcp(proposal, candidate)
         else:
@@ -520,10 +520,13 @@ class ToolAcquisitionService:
         self._audit("tool_acquisition.apply", proposal, before, admin_user_id=admin_user_id)
         return self._serialize(proposal)
 
-    def _enable_existing(self, candidate: dict) -> None:
+    def _enable_existing(
+        self, proposal: ToolAcquisitionProposal, candidate: dict
+    ) -> None:
         source_type = str(candidate.get("source_type") or "")
         provider_id = str(candidate.get("provider_id") or "")
         tool_name = str(candidate.get("title") or "")
+        enabled = False
         if source_type == "mcp":
             row = (
                 self.session.query(McpTool)
@@ -532,10 +535,18 @@ class ToolAcquisitionService:
             )
             if row is not None:
                 row.enabled = True
+                enabled = True
         elif source_type == "skill":
             row = self.session.query(SkillPackage).filter(SkillPackage.id == UUID(provider_id)).one_or_none()
             if row is not None:
                 row.enabled = True
+                enabled = True
+        if not enabled:
+            raise ValueError("候选工具已不存在，无法启用")
+        # 回填安装标识：观察期判定读的是 `installed_tool_id`，缺失会恒判「未达标→回滚」
+        proposal.installed_source_type = source_type
+        proposal.installed_provider_id = provider_id
+        proposal.installed_tool_id = str(candidate.get("tool_id") or "")
         self.session.commit()
 
     def _install_mcp(self, proposal: ToolAcquisitionProposal, candidate: dict) -> None:
