@@ -54,6 +54,26 @@ def _json(raw: str):
         return {}
 
 
+def _latency(results: list) -> dict:
+    """召回耗时（毫秒）均值与分位：规模压测要看延迟怎么随记忆量涨。"""
+    import statistics
+
+    ms = sorted(float(x.get("ms") or 0.0) for x in results)
+    if not ms:
+        return {}
+    n = len(ms)
+
+    def _pct(p):
+        return round(ms[min(n - 1, int(n * p))], 1)
+
+    return {
+        "avg": round(statistics.mean(ms), 1),
+        "p50": _pct(0.5),
+        "p95": _pct(0.95),
+        "max": round(ms[-1], 1),
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--domain", default="realpath2.local")
@@ -160,6 +180,9 @@ def main() -> None:
                 opts = RetrievalOptions(
                     top_k=12, prefer_deep=True, view_names=list(p.views)
                 )
+                import time as _t
+
+                _t0 = _t.perf_counter()
                 res = r.retrieve(
                     it["query"],
                     it["owner"],
@@ -173,6 +196,7 @@ def main() -> None:
                         else None
                     ),
                 )
+                elapsed_ms = (_t.perf_counter() - _t0) * 1000.0
                 ids = [str(x.memory_id) for x in res]
                 return {
                     "kind": it["kind"],
@@ -184,6 +208,7 @@ def main() -> None:
                     "hit": it["memory_id"] in ids
                     or (bool(it.get("node_id")) and it["node_id"] in ids),
                     "ids": ids,
+                    "ms": round(elapsed_ms, 1),
                     "injected": [
                         str(getattr(x, "content", "") or "")[:200] for x in res
                     ],
@@ -232,6 +257,7 @@ def main() -> None:
             sum(1 for x in results if x["hit"] or x.get("equiv_hit")) / max(len(results), 1) * 100,
             1,
         ),
+        "latency_ms": _latency(results),
         "inject_avg": round(
             sum(len(x.get("ids") or []) for x in results) / max(len(results), 1), 1
         ),

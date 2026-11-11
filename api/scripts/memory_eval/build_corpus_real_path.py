@@ -142,26 +142,39 @@ def main() -> None:
 
         # 2) 生成「用户会说的话」
         def gen_utts(p):
-            prompt = UTTER_PROMPT.format(
-                name=p["name"],
-                age=p["age"],
-                city=p["city"],
-                job=p["job"],
-                family=p["family"],
-                interests="、".join(p["interests"]),
-                domains="、".join(p["domains"]),
-                n=args.per,
-            )
-            try:
-                data = _json(_text(llm.invoke(prompt)), "[") or []
-            except Exception:
-                data = []
-            out = []
-            for item in data:
-                s = str(item).strip()
-                if 15 <= len(s) <= 90 and not EXCLUDE.search(s):
-                    out.append(s)
-            return out
+            """分批生成：单次让模型写 300 条会被输出上限截断（实测卡住/只回几十条）。"""
+            out: list[str] = []
+            seen: set[str] = set()
+            remaining = max(int(args.per), 1)
+            batch = 25
+            while remaining > 0:
+                n = min(batch, remaining)
+                prompt = UTTER_PROMPT.format(
+                    name=p["name"],
+                    age=p["age"],
+                    city=p["city"],
+                    job=p["job"],
+                    family=p["family"],
+                    interests="、".join(p["interests"]),
+                    domains="、".join(p["domains"]),
+                    n=n,
+                )
+                try:
+                    data = _json(_text(llm.invoke(prompt)), "[") or []
+                except Exception:
+                    data = []
+                got = 0
+                for item in data:
+                    s = str(item).strip()
+                    if 15 <= len(s) <= 90 and not EXCLUDE.search(s) and s not in seen:
+                        seen.add(s)
+                        out.append(s)
+                        got += 1
+                if got == 0:
+                    break  # 连续无产出，避免死循环
+                remaining -= n
+                print("  utts=%d/%d" % (len(out), args.per), flush=True)
+            return out[: args.per]
 
         with ThreadPoolExecutor(max_workers=len(personas)) as pool:
             futs = {pool.submit(gen_utts, p): p for p in personas}

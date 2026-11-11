@@ -63,9 +63,35 @@ class MemoryAnchorService:
         """生成并写入 metadata；返回写入的锚点（失败返回空结构）。
 
         只更新已有行，不新建；任何异常都吞掉——锚点是增强项，绝不影响写入主流程。
+
+        与 ``attach_precomputed`` 的关系（2026-11-12）：**本方法 = extract + 后者**，
+        不重复任何写入逻辑。需要把 LLM 生成与主写入并行的调用方
+        （``MemoryWriteService._parallel_extract``）直接调 ``attach_precomputed``，
+        避免两次生成。
         """
         anchors = self.extract(text)
-        if not anchors["aliases"] and not anchors["memory_point"] and not anchors["questions"]:
+        return self.attach_precomputed(memory_id, owner_key, anchors)
+
+    # ------------------------------------------------------------------
+    def attach_precomputed(
+        self, memory_id: str, owner_key: str, anchors: dict
+    ) -> dict:
+        """写入**已生成**的锚点（省掉 LLM 生成，供并行编排复用）。
+
+        Args:
+            memory_id: ``user_memory.id`` 或图节点 id（内部统一解析成 PG 行 id）
+            owner_key: 主体键（``MemoryOwnerKey.to_key()``）
+            anchors: ``{"aliases": [...], "memory_point": str, "questions": [...]}``
+
+        Returns:
+            传入的 anchors（失败也原样返回，调用方无需判断）。
+
+        失败静默：锚点是增强项，绝不影响写入主流程。
+        """
+        anchors = anchors or {"aliases": [], "memory_point": "", "questions": []}
+        if not anchors.get("aliases") and not anchors.get("memory_point") and not anchors.get(
+            "questions"
+        ):
             return anchors
         try:
             from internal.entity.memory_owner_entity import MemoryOwnerKey
@@ -84,9 +110,9 @@ class MemoryAnchorService:
                 {
                     "patch": json.dumps(
                         {
-                            "aliases": anchors["aliases"],
-                            "memory_point": anchors["memory_point"],
-                            "questions": anchors["questions"],
+                            "aliases": anchors.get("aliases") or [],
+                            "memory_point": anchors.get("memory_point") or "",
+                            "questions": anchors.get("questions") or [],
                         },
                         ensure_ascii=False,
                     ),
@@ -105,7 +131,7 @@ class MemoryAnchorService:
 
         # 问法也做向量：召回时用「查询 ↔ 问法」的语义相似度直接命中
         # （2026-11-10 实测：只做字面时口语改写卡在 44.7%，问法向量并集后到 94.7%）
-        self._upsert_question_vectors(memory_id, owner_key, anchors["questions"])
+        self._upsert_question_vectors(memory_id, owner_key, anchors.get("questions") or [])
         return anchors
 
     def _upsert_question_vectors(

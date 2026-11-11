@@ -541,23 +541,21 @@ class MemoryWriteService:
             owner_key: 可选主体键（ADMIN-P3c-2），透传给 LedgerWriter
             salience_score: 杏仁核显著性总分（0-1）；写入节点/投影供召回加权
         """
-        # 1. 提炼要点（与 SUMMARY 同一实现，避免两套摘要口径）
-        summary = self.entity_extractor.generate_summary(event.content)
+        # 1-3. 三路并行：摘要 / 实体关系 / 检索锚点（三者都只依赖原文）
+        # 阶段剖析实测（2026-11-12，16 并发）：summary 8.8s + entities 26.4s +
+        # anchor 48.2s，串行占单条 85s 的 88%；并行后单条 ≈ 最慢一路。
+        summary, entities, relations, anchors = self._parallel_extract(event.content)
         if not summary:
             summary = self._points_fallback(event)
 
-        # 2. 向量基于**要点**（召回质量取决于嵌入内容，嵌入全文会把无关细节带进相似度）
+        # 4. 向量基于**要点**（依赖 summary，不能并行）
+        # 召回质量取决于嵌入内容，嵌入全文会把无关细节带进相似度
         embedding = self._embed_text(summary)
         if not embedding:
             logger.warning("FULL 路径：向量生成失败，降级为空向量")
             embedding = []
 
-        # 3. 抽取实体与关系（FULL 不截断）
-        entities, relations = self.entity_extractor.extract_entities_and_relations(
-            event.content
-        )
-
-        # 4. 写入：节点/投影内容 = 要点，原文进 raw_content 留档
+        # 5. 写入：节点/投影内容 = 要点，原文进 raw_content 留档
         result = self.ledger_writer.write_full_path(
             event=event,
             entities=entities,
@@ -571,9 +569,84 @@ class MemoryWriteService:
             retention=retention,
             salience_source=salience_source,
         )
-        self._attach_anchors(result, event, owner_key)
+        self._attach_anchors(result, event, owner_key, anchors=anchors)
         self._upgrade_to_profile_type(result, event, explicit_detection, owner_key)
         return result
+
+    # ------------------------------------------------------------------
+    # 并行抽取编排（单一权威：FULL/SUMMARY 都走这里，不各写一套）
+    # ------------------------------------------------------------------
+    # 单条记忆内三次 LLM 调用**互不依赖**（都只读原文），必须并行。串行时它们
+    # 占单条写入 88% 的耗时（见 `scripts/memory_eval/profile_write_stages.py`）。
+    _EXTRACT_WORKERS = 3
+
+    def _parallel_extract(
+        self, content: str, max_entities: Optional[int] = None
+    ) -> tuple[str, list[dict], list[dict], dict]:
+        """并行生成摘要 / 实体关系 / 检索锚点。
+
+        每个子任务都包 ``run_in_app_context``：三者内部都要查 prompt 库（DB），
+        若共享调用方的 scoped session，SQLAlchemy Session 非线程安全会让并发
+        退化成串行（甚至破坏正在写的事务）。该包装器同时保证线程退出归还 session。
+
+        Returns:
+            ``(summary, entities, relations, anchors)``；任一路失败只让该路
+            退化为空值，绝不影响其余两路与写入主流程。
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        from internal.config.memory_settings import settings as memory_settings
+        from internal.lib.runtime_context import run_in_app_context
+        from internal.service.memory.memory_anchor_service import MemoryAnchorService
+
+        empty_anchors = {"aliases": [], "memory_point": "", "questions": []}
+        anchor_service = MemoryAnchorService()
+        # 锚点总开关关闭时不提交该路（`AnchorConfig.enabled`）：既省一个线程，
+        # 也让测试可以全局关掉锚点 LLM（conftest `_disable_memory_anchors`），
+        # 避免任何走 _write_full 的用例去打真实模型。
+        anchor_cfg = getattr(memory_settings, "anchor", None)
+        anchor_enabled = bool(getattr(anchor_cfg, "enabled", False))
+
+        def _safe(fut, default):
+            try:
+                return fut.result()
+            except Exception:
+                logger.warning("记忆抽取子任务失败（该路退化为空，不影响写入）", exc_info=True)
+                return default
+
+        # ⚠️ 每个 submit 都必须新建 wrapper（run_in_app_context 在包装时快照
+        # contextvars，且同一个 Context 不能被并发进入）。
+        with ThreadPoolExecutor(
+            max_workers=self._EXTRACT_WORKERS if anchor_enabled else 2,
+            thread_name_prefix="mem-extract",
+        ) as pool:
+            f_summary = pool.submit(
+                run_in_app_context(self.entity_extractor.generate_summary), content
+            )
+            f_entities = pool.submit(
+                run_in_app_context(self.entity_extractor.extract_entities_and_relations),
+                content,
+                max_entities,
+            )
+            f_anchors = (
+                pool.submit(run_in_app_context(anchor_service.extract), content)
+                if anchor_enabled
+                else None
+            )
+
+            summary = _safe(f_summary, "") or ""
+            pair = _safe(f_entities, ())
+            anchors = _safe(f_anchors, empty_anchors) if f_anchors else dict(empty_anchors)
+
+        if isinstance(pair, tuple) and len(pair) == 2:
+            entities, relations = pair[0] or [], pair[1] or []
+        else:
+            entities, relations = [], []
+        if not isinstance(anchors, dict):
+            anchors = dict(empty_anchors)
+        else:
+            anchors = {**empty_anchors, **(anchors or {})}
+        return summary, list(entities), list(relations), anchors
 
     _PROFILE_TYPES = frozenset(
         {"preference", "habit", "identity", "goal", "aversion", "capability"}
@@ -644,11 +717,17 @@ class MemoryWriteService:
             except Exception:
                 pass
 
-    def _attach_anchors(self, result, event, owner_key, text: str = "") -> None:
-        """写入成功后补生成「触发词 + 记忆点 + 问法」（失败静默，不影响主流程）。
+    def _attach_anchors(
+        self, result, event, owner_key, text: str = "", anchors: Optional[dict] = None
+    ) -> None:
+        """写入成功后补「触发词 + 记忆点 + 问法」（失败静默，不影响主流程）。
 
-        ``text`` 为空时用 ``event.content``（FULL/SUMMARY）；日记传已经 strip 过
-        系统失败段落的 summary（见 ``_write_diary``）。
+        Args:
+            text: 锚点生成用的文本；为空时用 ``event.content``（FULL/SUMMARY），
+                日记传已 strip 系统失败段落的 summary（见 ``_write_diary``）。
+            anchors: **已生成**的锚点（``_parallel_extract`` 的产出）。传入时
+                跳过 LLM 生成直接写入——这是把三次 LLM 并行的关键，不能再生成一次；
+                ``None`` 时走 ``attach``（extract + 写入）。
         """
         try:
             if not isinstance(result, dict):
@@ -662,9 +741,11 @@ class MemoryWriteService:
             from internal.service.memory.memory_anchor_service import MemoryAnchorService
 
             key = owner_key or MemoryOwnerKey.for_user(str(event.user_id))
-            MemoryAnchorService().attach(
-                str(memory_id), key.to_key(), text or event.content
-            )
+            service = MemoryAnchorService()
+            if anchors is None:
+                service.attach(str(memory_id), key.to_key(), text or event.content)
+            else:
+                service.attach_precomputed(str(memory_id), key.to_key(), anchors)
         except Exception:
             logger.warning("记忆锚点挂载失败（忽略）", exc_info=True)
 
@@ -678,24 +759,20 @@ class MemoryWriteService:
         salience_source: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """SUMMARY 路径：生成摘要 + embed 摘要 + 截断实体/关系(≤5) + 写入。"""
-        # 1. 生成摘要
-        summary = self.entity_extractor.generate_summary(event.content)
+        # 1-3. 三路并行（与 FULL 同一编排，仅实体截断为 5）
+        summary, entities, relations, anchors = self._parallel_extract(
+            event.content, max_entities=5
+        )
         if not summary:
             summary = self._points_fallback(event)
 
-        # 2. 生成摘要向量
+        # 4. 生成摘要向量（依赖 summary）
         embedding = self._embed_text(summary)
         if not embedding:
             logger.warning("SUMMARY 路径：向量生成失败，降级为空向量")
             embedding = []
 
-        # 3. 抽取实体与关系（截断为 5）
-        entities, relations = self.entity_extractor.extract_entities_and_relations(
-            event.content,
-            max_entities=5,
-        )
-
-        # 4. 写入
+        # 5. 写入
         result = self.ledger_writer.write_summary_path(
             event=event,
             summary=summary,
@@ -708,7 +785,7 @@ class MemoryWriteService:
             retention=retention,
             salience_source=salience_source,
         )
-        self._attach_anchors(result, event, owner_key)
+        self._attach_anchors(result, event, owner_key, anchors=anchors)
         return result
 
     @staticmethod

@@ -54,6 +54,25 @@ def _reset_socketio_state():
 
 
 @pytest.fixture(autouse=True)
+def _disable_memory_anchors(monkeypatch):
+    """测试默认关闭记忆锚点生成（`AnchorConfig.enabled`）。
+
+    为什么必须默认关（2026-11-12 实测）：三路并行改造后，锚点**生成**提前到
+    写入之前（`MemoryWriteService._parallel_extract`），任何走 `_write_full` /
+    `_write_summary` 的用例都会真的去打一次锚点 LLM（prompt 库查 DB + 模型调用），
+    实测把 `test_memory_write_service_owner.py` 挂死 10 分钟以上。
+
+    需要验证锚点的用例（`test_diary_anchors.py` / `test_write_parallel_extract.py`）
+    自己替换 `MemoryAnchorService` 或显式把 `settings.anchor.enabled` 置回 True，
+    不受本 fixture 影响。
+    """
+    from internal.config.memory_settings import settings
+
+    monkeypatch.setattr(settings.anchor, "enabled", False, raising=False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _allow_admin_rbac_in_tests(monkeypatch):
     """路由测试默认放行管理端 RBAC；专项鉴权测试可在用例内覆盖该替身。"""
     from app.http import support
