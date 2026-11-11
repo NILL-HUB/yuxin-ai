@@ -220,3 +220,63 @@ def test_append_diary_recall_caps_at_twenty(monkeypatch):
         retriever, "猫又拆家了咋办", OWNER, RetrievalOptions(top_k=12), plan, []
     )
     assert len(out) == 20
+
+
+def test_upsert_question_vectors_writes_admin_owner_columns(monkeypatch):
+    """回归（2026-11-11）：admin/agent 主体也要有问法向量，且归属列写对。
+
+    此前 `_upsert_question_vectors` 对 admin 直接 return（表只有 owner_account_id），
+    管理端与 Agent 对话因此缺一整条语义通道（实测 admin 记忆 qvec_rows=0）。
+    """
+    from internal.service.memory.memory_anchor_service import MemoryAnchorService
+
+    node_id = "5e423a69-8e6c-42da-873f-95a02d7b427e"
+    pg_id = "ce6db951-c0e1-4c4c-9843-f20f717a4286"
+    admin_id = "a2c88e02-7afd-4da3-9c55-4aea4d238c49"
+    agent_id = "1428df17-a5ab-4c04-94a0-870ba029ad3b"
+    executed: list[tuple[str, dict]] = []
+
+    class _Session:
+        def execute(self, sql, params):
+            executed.append((str(sql), dict(params)))
+
+            class _R:
+                @staticmethod
+                def scalar():
+                    return pg_id
+            return _R()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    class _DB:
+        session = _Session()
+
+    class _Emb:
+        @staticmethod
+        def embed_documents(texts):
+            return [[0.1] * 1536 for _ in texts]
+
+    class _Svc:
+        embeddings = _Emb()
+
+    monkeypatch.setattr(
+        "app.http.asgi_app._get_service", staticmethod(lambda cls: _Svc())
+    )
+    import internal.extension.database_extension as _dbext
+
+    monkeypatch.setattr(_dbext, "db", _DB())
+
+    owner_key = f"admin:{admin_id}:{agent_id}"
+    MemoryAnchorService()._upsert_question_vectors(node_id, owner_key, ["活动还空着吗？"])
+
+    inserts = [(s, p) for s, p in executed if "INSERT INTO user_memory_question_embedding" in s]
+    assert inserts, "admin 主体也必须写问法向量"
+    params = inserts[0][1]
+    assert params["ot"] == "admin"
+    assert params["oa"] is None
+    assert str(params["oadm"]) == admin_id
+    assert str(params["oag"]) == agent_id

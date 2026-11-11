@@ -25,6 +25,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--domain", default="realpath2.local")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument(
+        "--owner-type",
+        choices=("user", "admin", "all"),
+        default="user",
+        help="回填哪类主体：user（按域名）/ admin（管理端与 Agent 记忆）/ all",
+    )
     args = ap.parse_args()
 
     with app.app_context():
@@ -35,16 +41,34 @@ def main() -> None:
         synced = PromptSyncService().sync_yaml_to_db()
         print("prompt_sync:", synced, flush=True)
 
-        rows = db.session.execute(
-            text(
-                """SELECT um.id::text, um.owner_account_id::text, um.content
-                   FROM user_memory um JOIN account a ON a.id = um.owner_account_id
-                   WHERE a.email LIKE :p AND um.status='active'
-                   ORDER BY um.created_at"""
-            ),
-            {"p": "%@" + args.domain},
-        ).fetchall()
-        items = [(r[0], r[1], str(r[2] or "")) for r in rows]
+        items: list[tuple[str, str, str]] = []
+        if args.owner_type in ("user", "all"):
+            rows = db.session.execute(
+                text(
+                    """SELECT um.id::text, um.owner_account_id::text, um.content
+                       FROM user_memory um JOIN account a ON a.id = um.owner_account_id
+                       WHERE a.email LIKE :p AND um.status='active'
+                       ORDER BY um.created_at"""
+                ),
+                {"p": "%@" + args.domain},
+            ).fetchall()
+            items.extend((r[0], r[1], str(r[2] or "")) for r in rows)
+        if args.owner_type in ("admin", "all"):
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+
+            rows = db.session.execute(
+                text(
+                    """SELECT um.id::text, um.owner_admin_user_id::text,
+                              um.owner_agent_id::text, um.content
+                       FROM user_memory um
+                       WHERE um.owner_type='admin' AND um.status='active'
+                         AND um.owner_admin_user_id IS NOT NULL
+                       ORDER BY um.created_at"""
+                )
+            ).fetchall()
+            for mid, admin_id, agent_id, content in rows:
+                owner = MemoryOwnerKey.for_admin(admin_id, agent_id=agent_id).to_key()
+                items.append((mid, owner, str(content or "")))
         print("memories=%d" % len(items), flush=True)
 
     def work(item):

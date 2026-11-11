@@ -1993,10 +1993,13 @@ class MemoryRetriever:
             if int(dimension) != 1536:
                 return []  # 问法向量表固定 1536 维；换维度需同步建表
             owner = MemoryOwnerKey.parse(owner_key)
-            # 别名必须是 um（user_memory）：owner 谓词生成的是 owner_type /
-            # owner_account_id 等 user_memory 列，而 SQL 里 q 是**问法表**的别名，
-            # 写成 "q" 会得到 "column q.owner_type does not exist"（2026-11-10 实测）。
-            owner_where, owner_bind = owner.pg_sql_predicate("um")
+            # owner 谓词打在**问法表**（别名 q）上：该表自 2026-11-11 起与 user_memory
+            # 同构（owner_type / owner_account_id / owner_admin_user_id / owner_agent_id），
+            # 因此用户、管理员、Agent 三类主体都能查到自己的问法向量。
+            # 注意历史坑（2026-11-10）：曾写成 "q" 时该表还没有 owner 列，导致
+            # "column q.owner_type does not exist"；现在列已存在，反过来不能再写 "um"
+            # （会漏掉 admin 主体的问法行）。
+            owner_where, owner_bind = owner.pg_sql_predicate("q")
             type_clause = ""
             type_binds: dict = {}
             if view_filter is not None:

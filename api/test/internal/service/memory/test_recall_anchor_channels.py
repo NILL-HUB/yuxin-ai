@@ -56,8 +56,13 @@ def _patch_dimension_1536(monkeypatch):
     monkeypatch.setattr(router, "resolve_system_default_dimension", lambda: 1536)
 
 
-def test_question_vector_recall_uses_um_alias_for_owner_predicate(monkeypatch):
-    """回归：owner 谓词别名不能是问法表别名 q，否则 SQL 直接报列不存在。"""
+def test_question_vector_recall_pins_owner_scope_on_question_table(monkeypatch):
+    """回归：owner 谓词打在**问法表**（别名 q）上。
+
+    2026-11-10 的坑是反过来的——当时问法表还没有 owner 列，写 q 会报
+    "column q.owner_type does not exist"；2026-11-11 迁移补上三主体归属列后，
+    必须写 q 才能查到 admin/agent 主体的问法行（写 um 只会命中用户主体）。
+    """
     _patch_dimension_1536(monkeypatch)
     captured = _CapturedSQL()
 
@@ -76,8 +81,9 @@ def test_question_vector_recall_uses_um_alias_for_owner_predicate(monkeypatch):
 
     assert captured.statements, "应当发出查询"
     sql = captured.statements[0]
-    assert "um.owner_type" in sql
-    assert "q.owner_type" not in sql
+    assert "q.owner_type" in sql
+    assert "q.owner_account_id" in sql
+    assert "um.owner_type" not in sql
     assert "user_memory_question_embedding_1536 q" in sql
 
 

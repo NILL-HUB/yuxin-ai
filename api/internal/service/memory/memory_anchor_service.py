@@ -133,10 +133,8 @@ class MemoryAnchorService:
             from sqlalchemy import text as sql
 
             owner = MemoryOwnerKey.parse(owner_key)
-            owner_id = getattr(owner, "owner_account_id", None)
-            if owner_id is None:
-                return  # 只对用户主体建问法向量（admin/agent 主体无同一套召回路径）
-            # 把「节点 id 或 PG id」统一解析成 user_memory.id（外键要求）
+            # 把「节点 id 或 PG id」统一解析成 user_memory.id（问法表 FK 要求），
+            # 用 owner 谓词同时锁主体：绝不让 A 主体的锚点写到 B 主体的记忆上。
             where, binds = owner.pg_sql_predicate("um")
             pg_id = db.session.execute(
                 sql(
@@ -162,15 +160,28 @@ class MemoryAnchorService:
                 sql("DELETE FROM user_memory_question_embedding_1536 WHERE memory_id = :m"),
                 {"m": str(pg_id)},
             )
+            # 四列主体归属与 user_memory 同构（user / admin / admin+agent），
+            # 管理端与 Agent 对话因此也有问法通道（此前只有用户主体能建）。
+            owner_cols = owner.pg_kwargs()
             for idx, (q, vec) in enumerate(zip(questions, vectors)):
                 db.session.execute(
                     sql(
                         """INSERT INTO user_memory_question_embedding_1536
-                           (memory_id, owner_account_id, q_index, question, embedding)
-                           VALUES (:m, :o, :i, :q, CAST(:v AS vector))"""
+                           (memory_id, owner_type, owner_account_id,
+                            owner_admin_user_id, owner_agent_id,
+                            q_index, question, embedding)
+                           VALUES (:m, :ot, :oa, :oadm, :oag, :i, :q, CAST(:v AS vector))"""
                     ),
-                    {"m": str(pg_id), "o": str(owner_id), "i": idx, "q": q,
-                     "v": str(list(vec))},
+                    {
+                        "m": str(pg_id),
+                        "ot": owner_cols["owner_type"],
+                        "oa": owner_cols["owner_account_id"],
+                        "oadm": owner_cols["owner_admin_user_id"],
+                        "oag": owner_cols["owner_agent_id"],
+                        "i": idx,
+                        "q": q,
+                        "v": str(list(vec)),
+                    },
                 )
             db.session.commit()
         except Exception:
