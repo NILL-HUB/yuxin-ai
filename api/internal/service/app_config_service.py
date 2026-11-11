@@ -572,6 +572,7 @@ class AppConfigService(BaseService):
         self,
         mcp_bindings: list[dict],
         mcp_tool_snapshots: list[dict] | None = None,
+        billing_context: dict | None = None,
     ) -> list[BaseTool]:
         """根据传递的 MCP 绑定列表获取 LangChain 工具。
 
@@ -585,6 +586,9 @@ class AppConfigService(BaseService):
         return McpToolFactory().get_tools(
             bindings,
             mcp_tool_snapshots=mcp_tool_snapshots,
+            # 计费上下文（account_id/task_id）：MCP/CLI 工具按次计费需要它。
+            # 此前这里引用了未定义的 billing_context → 调用方传了会 TypeError、
+            # 不传会 NameError，两条路都静默吞掉（MCP 工具加载不出来）。
             billing_context=billing_context,
         )
 
