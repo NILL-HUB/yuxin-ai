@@ -94,6 +94,22 @@ from internal.core.language_model.entities.model_entity import prune_message_ima
 logger = logging.getLogger(__name__)
 
 
+def tool_identity_of(tool: Any) -> tuple[str, str]:
+    """从工具对象读取标准标识 `(tool_id, source_type)`。
+
+    审计流水按它归因（治理/统计/淘汰/观察期都用同一个 tool_id）。工具对象在
+    构建时由 `internal.lib.tool_identity.stamp_tool_id` 注入；拿不到时返回空串，
+    由审计侧退回 tool_name（旧行为），不阻断执行。
+    """
+    metadata = getattr(tool, "metadata", None)
+    if not isinstance(metadata, dict):
+        return "", ""
+    tool_id = str(metadata.get("tool_id") or "").strip()
+    if not tool_id or ":" not in tool_id:
+        return "", ""
+    return tool_id, tool_id.split(":", 1)[0]
+
+
 def _confirmation_suspend_enabled() -> bool:
     """续跑/挂起功能开关（admin 全局控制配置优先、env 兜底、默认关）。
 
@@ -2634,6 +2650,7 @@ class FunctionCallAgent(BaseAgent):
                 }
                 else QueueEvent.AGENT_ACTION.value
             )
+            tool_id_value, tool_source_type = tool_identity_of(tool)
             self.agent_queue_manager.publish(state["task_id"], AgentThought(
                 id=id,
                 task_id=state["task_id"],
@@ -2641,6 +2658,8 @@ class FunctionCallAgent(BaseAgent):
                 observation=user_visible_tool_result,
                 tool=tool_call["name"],
                 tool_input=tool_call["args"],
+                tool_id=tool_id_value,
+                source_type=tool_source_type,
                 confirmation_id=confirmation_id or "",
                 latency=(time.perf_counter() - start_at),
             ))

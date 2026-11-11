@@ -69,6 +69,10 @@ class AgentThought(BaseModel):
     # 工具相关的字段
     tool: str = ""  # 调用工具的名字
     tool_input: dict = Field(default_factory=dict)  # 工具的输入
+    # 标准工具标识（`{source_type}:{parts}`），由执行侧从工具 metadata 透传。
+    # 缺失时审计只能退回 tool_name，与候选池/治理/统计的 tool_id 对不上。
+    tool_id: str = ""
+    source_type: str = ""
 
     # 消息相关的数据
     message: list[dict] = Field(default_factory=dict)  # 推理使用的消息列表

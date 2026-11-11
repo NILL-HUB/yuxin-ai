@@ -95,6 +95,7 @@ from internal.core.language_model.entities.model_entity import ModelFeature
 from internal.entity.conversation_entity import InvokeFrom, MessageStatus
 from internal.entity.execution_target_entity import ExecutionTarget
 from internal.lib.helper import datetime_to_timestamp
+from internal.lib.tool_identity import make_tool_id, stamp_tool_id
 from internal.model import Account, Conversation, Message
 from internal.schema.assistant_agent_schema import (
     AssistantAgentChat,
@@ -2687,11 +2688,18 @@ class AssistantAgentService(BaseService):
                 # 产物类工具（图片/视频/沙箱产物）靠 account_id 把结果落进文件中心；
                 # 其余上下文（device_id/session_id/message_id/conversation_id/requester）
                 # 按工厂签名过滤后透传——与预挂载路径同一口径，按需挂载不再"残废"。
-                return build_builtin_tool(
+                instance = build_builtin_tool(
                     builtin_tool_cls,
                     account_id=account_id,
                     params=_filter_tool_factory_params(builtin_tool_cls, tool_context or {}),
                 )
+                # 注入标准 tool_id：审计/治理/统计/观察期都用它归因。
+                # descriptor 已带 tool_id 时优先用它（与候选池同源）。
+                stamp_tool_id(
+                    instance,
+                    tool_id or make_tool_id("builtin", provider_name, tool_name),
+                )
+                return instance
 
             if source_type in ("api", "api_tool"):
                 # api 工具 ID 格式: "api_tool:{api_tool_uuid}"
@@ -2726,7 +2734,9 @@ class AssistantAgentService(BaseService):
                         or ""
                     ),
                 )
-                return self.app_config_service.api_provider_manager.get_tool(tool_entity)
+                api_instance = self.app_config_service.api_provider_manager.get_tool(tool_entity)
+                stamp_tool_id(api_instance, tool_id or make_tool_id("api_tool", entity_id))
+                return api_instance
 
             if source_type == "skill":
                 return self._load_skill_tools(descriptor, account_id=account_id)
@@ -3697,7 +3707,9 @@ class AssistantAgentService(BaseService):
                     tool_id=str(getattr(item, "tool_id", "") or tool_name),
                     runtime_name=tool_name,
                     source_type=str(getattr(item, "source_type", "") or ""),
-                    latency_ms=int(getattr(item, "latency", 0) or 0),
+                    # AgentThought.latency 是「秒」（执行侧 perf_counter 差值），审计是毫秒；
+                    # 此前直接 int() 会把亚秒调用一律记成 0。
+                    latency_ms=int(float(getattr(item, "latency", 0) or 0) * 1000),
                 )
                 written += 1
             if written:
