@@ -3,10 +3,12 @@ import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import BillingUsageIndicator from '@/user/components/BillingUsageIndicator.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ChatClarifyCard from '@/shared/components/chat/ChatClarifyCard.vue'
 import ExecutionLocationChip from '@/shared/components/ExecutionLocationChip.vue'
 import DesktopDevicePanel from '@/user/components/DesktopDevicePanel.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import MemoryConfirmationCard from '@/shared/components/MemoryConfirmationCard.vue'
+import type { ClarifyOption, MemoryClarifyPrompt } from '@/shared/models/memory-clarify'
 import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
 import RunFailureBanner from '@/user/components/RunFailureBanner.vue'
 import TaskDock from '@/user/components/TaskDock.vue'
@@ -239,6 +241,8 @@ const currentRoundCredits = computed(() => {
 })
 const toolConfirmationPrompt = ref<ToolConfirmationPrompt | null>(null)
 const memoryConfirmationPrompt = ref<MemoryConfirmationPrompt | null>(null)
+// 模糊提问澄清（后端 memory_clarify_required）：A/B 候选 + 自定义入口
+const clarifyPrompt = ref<MemoryClarifyPrompt | null>(null)
 const memoryConfirmationLoading = ref(false)
 const memoryPrivacyEnabled = ref(false)
 
@@ -1668,6 +1672,9 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
           if (streamResult.state.memoryConfirmationPrompt) {
             memoryConfirmationPrompt.value = streamResult.state.memoryConfirmationPrompt
           }
+          if (streamResult.state.clarifyPrompt) {
+            clarifyPrompt.value = streamResult.state.clarifyPrompt
+          }
           scheduleScrollToBottom()
         }
   }
@@ -1905,6 +1912,25 @@ const handleSelectRecommendedAgent = (agent: HomeIntentRecommendedAgent) => {
   const name = String(agent?.name || '').trim()
   if (!name) return
   void handleSubmitQuestion(name)
+}
+
+// 模糊提问澄清：选 A/B → 拼成自包含问题直接发送；选「都不是」→ 回填原问题让用户补充
+const handleSelectClarify = async (option: ClarifyOption) => {
+  const prompt = clarifyPrompt.value
+  if (!prompt) return
+  const text = t('memory.clarify.sendAbout', {
+    label: option.label,
+    query: prompt.query || '',
+  })
+  clarifyPrompt.value = null
+  await handleSubmitQuestion(text)
+}
+
+const handleCustomClarify = () => {
+  const prompt = clarifyPrompt.value
+  clarifyPrompt.value = null
+  // 回填原问题：用户在这个基础上说清楚即可，不用重打一遍
+  if (prompt?.query) query.value = prompt.query
 }
 
 // 7.定义问题提交函数
@@ -2418,6 +2444,16 @@ onUnmounted(() => {
       </div>
       <!-- 对话输入框 -->
       <div class="w-full flex flex-col shrink-0 pb-2 pt-2 gap-3">
+        <div
+          v-if="clarifyPrompt"
+          class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"
+        >
+          <ChatClarifyCard
+            :prompt="clarifyPrompt"
+            @select="handleSelectClarify"
+            @custom="handleCustomClarify"
+          />
+        </div>
         <div
           v-if="memoryConfirmationPrompt"
           class="w-full max-w-[600px] mx-auto px-2 sm:px-4 flex justify-center"

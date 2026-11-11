@@ -254,4 +254,11 @@ export default  {
         deprecated: '已废弃',
       },
     },
+    // 模糊提问澄清卡片（ChatClarifyCard.vue）
+    clarify: {
+      title: '你是指下面哪件事？',
+      hint: '选一个我直接答；都不是就自己说清楚',
+      custom: '都不是，我自己说',
+      sendAbout: '关于「{label}」，{query}',
+    },
   }

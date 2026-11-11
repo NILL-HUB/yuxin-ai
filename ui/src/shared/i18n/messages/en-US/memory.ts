@@ -262,4 +262,11 @@ export default  {
         deprecated: 'Deprecated',
       },
     },
+    // Ambiguous-question clarify card (ChatClarifyCard.vue)
+    clarify: {
+      title: 'Which one do you mean?',
+      hint: 'Pick one and I will answer it; or tell me yourself',
+      custom: 'Neither, let me explain',
+      sendAbout: 'About "{label}": {query}',
+    },
   }

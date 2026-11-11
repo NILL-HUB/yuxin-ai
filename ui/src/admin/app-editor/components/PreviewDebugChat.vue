@@ -3,6 +3,8 @@ import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
+import ChatClarifyCard from '@/shared/components/chat/ChatClarifyCard.vue'
+import type { ClarifyOption, MemoryClarifyPrompt } from '@/shared/models/memory-clarify'
 import RoutingDecisionCard from '@/admin/components/RoutingDecisionCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ScrollNavigator from '@/admin/components/ScrollNavigation/ScrollNavigator.vue'
@@ -479,6 +481,8 @@ const handleScroll = async (event: UIEvent) => {
 }
 
 // 5.定义输入框提交函数
+const clarifyPrompt = ref<MemoryClarifyPrompt | null>(null)
+
 const handleSubmit = async () => {
   // 5.1 检测是否录入了query，如果没有则结束
   if (query.value.trim() === '') {
@@ -527,6 +531,7 @@ const handleSubmit = async () => {
   })
 
   // 5.5 初始化推理过程数据，并清空输入数据
+  clarifyPrompt.value = null
   let streamState: StreamState = {
     position: 0,
     message_id: message_id.value,
@@ -554,6 +559,9 @@ const handleSubmit = async () => {
 
         const streamResult = applyChatStreamEvent(currentMessage, event_response, streamState)
         streamState = streamResult.state
+        if (streamResult.state.clarifyPrompt) {
+          clarifyPrompt.value = streamResult.state.clarifyPrompt
+        }
 
         if (streamResult.state.routingDecision && !routingDecision.value) {
           routingDecision.value = streamResult.state.routingDecision
@@ -664,6 +672,24 @@ const handleSubmitQuestion = async (question: string) => {
 
   // 2.触发handleSubmit函数
   await handleSubmit()
+}
+
+// 模糊提问澄清：与用户端同一组件；选 A/B 直接发送，选自定义回填原问题
+const handleSelectClarify = async (option: ClarifyOption) => {
+  const prompt = clarifyPrompt.value
+  if (!prompt) return
+  const text = t('memory.clarify.sendAbout', {
+    label: option.label,
+    query: prompt.query || '',
+  })
+  clarifyPrompt.value = null
+  await handleSubmitQuestion(text)
+}
+
+const handleCustomClarify = () => {
+  const prompt = clarifyPrompt.value
+  clarifyPrompt.value = null
+  if (prompt?.query) query.value = prompt.query
 }
 
 // 10.开始录音处理器
@@ -885,6 +911,16 @@ onUnmounted(() => {
         </div>
         <!-- 对话输入框 -->
         <div class="w-full flex flex-col shrink-0">
+          <div
+            v-if="clarifyPrompt"
+            class="w-full max-w-[600px] mx-auto px-6 pb-2 flex justify-center"
+          >
+            <ChatClarifyCard
+              :prompt="clarifyPrompt"
+              @select="handleSelectClarify"
+              @custom="handleCustomClarify"
+            />
+          </div>
           <div
             v-if="toolConfirmationPrompt"
             class="w-full max-w-[600px] mx-auto px-6 pb-2 flex justify-center"

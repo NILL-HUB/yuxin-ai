@@ -229,5 +229,6 @@ export const QueueEvent = {
   subtaskCompleted: 'subtask_completed',
   toolConfirmationRequired: 'tool_confirmation_required',
   memoryConfirmationRequired: 'memory_confirmation_required',
+  memoryClarifyRequired: 'memory_clarify_required',
   scheduleSuggestion: 'schedule_suggestion',
 }

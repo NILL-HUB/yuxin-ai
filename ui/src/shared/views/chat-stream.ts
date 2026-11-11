@@ -5,6 +5,7 @@ import type { ToolConfirmationPrompt } from '@/shared/models/tool-confirmation'
 export type { ToolConfirmationPrompt }
 import type { MemoryConfirmationPrompt } from '@/shared/models/memory-confirmation'
 export type { MemoryConfirmationPrompt }
+import { normalizeMemoryClarifyPrompt, type MemoryClarifyPrompt } from '@/shared/models/memory-clarify'
 import { normalizeMemoryConfirmationPrompt } from '@/shared/models/memory-confirmation'
 import {
   buildChatOutputParts,
@@ -333,6 +334,8 @@ export type StreamState = {
   toolConfirmationPrompt?: ToolConfirmationPrompt | null
   // 机密记忆读取确认（memory_confirmation_required 事件，随流开始时到达）
   memoryConfirmationPrompt?: MemoryConfirmationPrompt | null
+  // 模糊提问澄清（memory_clarify_required 事件）：A/B 候选 + 自定义入口
+  clarifyPrompt?: MemoryClarifyPrompt | null
   // 结果合成元数据（agent_message 事件附加）
   synthesisMeta?: SynthesisMeta | null
 }
@@ -685,6 +688,13 @@ export const applyChatStreamEvent = (
     appendAskNarration(thoughts, nextState, String(nextState.toolConfirmationPrompt?.id || 'tool'), {
       ask_kind: 'tool',
     })
+    return { state: nextState, didUpdate: true }
+  } else if (event === QueueEvent.memoryClarifyRequired) {
+    // 模糊提问澄清：payload 由后端 clarify_payload() 单点定义（reason + options）。
+    // 不做 ask_narration：进度区不该为「反问」加一步，卡片本身就是交互入口。
+    nextState.clarifyPrompt = normalizeMemoryClarifyPrompt(
+      data as unknown as Record<string, unknown>,
+    )
     return { state: nextState, didUpdate: true }
   } else if (event === QueueEvent.memoryConfirmationRequired) {
     // 机密记忆确认卡片：payload 由后端 confirmation_payload() 单点定义，
