@@ -381,12 +381,24 @@ class ToolAcquisitionService:
         return results
 
     def _search_catalog(self, keywords: list[str]) -> list[dict]:
+        """目录检索：先按关键词粗筛，再按**命中质量**排序。
+
+        历史问题：只按 `last_seen_at` 排序，`keyword="search"` 会命中上万个条目，
+        最新同步的无关条目排在真正目标前面（实测把 "exa web search" 匹配到
+        `fr.missionmuseaux/annonces`）。这里改为：
+        1) external_id 命中关键词（强信号）优先；
+        2) 命中关键词数量多者优先；
+        3) 远程可直连（has_remote）优先于本地包；
+        4) 最后才看最近同步时间。
+        """
         if not keywords:
             return []
+        lowered = [keyword.lower() for keyword in keywords[:6]]
         clause = or_(*[
             or_(
                 ToolSourceCatalog.external_id.ilike(f"%{keyword}%"),
                 ToolSourceCatalog.title.ilike(f"%{keyword}%"),
+                ToolSourceCatalog.name.ilike(f"%{keyword}%"),
                 ToolSourceCatalog.description.ilike(f"%{keyword}%"),
             )
             for keyword in keywords[:6]
@@ -398,10 +410,25 @@ class ToolAcquisitionService:
                 ToolSourceCatalog.status.in_(("discovered", "approved")),
                 ToolSourceCatalog.is_latest.is_(True),
             )
-            .order_by(ToolSourceCatalog.last_seen_at.desc())
-            .limit(8)
+            .limit(300)
             .all()
         )
+
+        def _score(row: ToolSourceCatalog) -> tuple:
+            external_id = (row.external_id or "").lower()
+            title = (row.title or row.name or "").lower()
+            description = (row.description or "").lower()
+            external_hits = sum(1 for keyword in lowered if keyword in external_id)
+            title_hits = sum(1 for keyword in lowered if keyword in title)
+            body_hits = sum(1 for keyword in lowered if keyword in description)
+            hints = row.risk_hints or {}
+            remote = 1 if hints.get("has_remote") else 0
+            # 强→弱：engine_id 命中 > 标题命中 > 描述命中 > 可直连 > 最近同步
+            return (external_hits, title_hits, body_hits, remote, row.last_seen_at)
+
+        scored = [(row, _score(row)) for row in rows]
+        scored = [item for item in scored if item[1][0] + item[1][1] + item[1][2] > 0]
+        scored.sort(key=lambda item: item[1], reverse=True)
         return [
             {
                 "source": "catalog",
@@ -414,7 +441,7 @@ class ToolAcquisitionService:
                 "transport_spec": row.transport_spec or {},
                 "risk_hints": row.risk_hints or {},
             }
-            for row in rows
+            for row, _score_value in scored[:8]
         ]
 
     def assess_tier(self, candidate: dict | None) -> tuple[str, str, str]:
@@ -550,6 +577,9 @@ class ToolAcquisitionService:
         self.session.commit()
 
     def _install_mcp(self, proposal: ToolAcquisitionProposal, candidate: dict) -> None:
+        # McpService 是 DI 注入的 dataclass（db/provider_manager/icon_generator），
+        # 直接 `McpService()` 会 TypeError —— 自动安装曾因此 100% 失败转人工。
+        from app.http.module import injector
         from internal.service.mcp_service import McpService
 
         catalog_id = candidate.get("catalog_id")
@@ -601,7 +631,18 @@ class ToolAcquisitionService:
         self.session.add(provider)
         self.session.commit()
 
-        sync_result = McpService().sync_mcp_tools(provider.id)
+        sync_result = injector.get(McpService).sync_mcp_tools(provider.id)
+        if str(sync_result.get("status") or "") in {"failed", "not_configured"}:
+            # 同步失败 = 实际不可用（常见于目录未声明但服务端要 OAuth/Key）。
+            # 必须回滚已创建的 provider，否则会留下「已安装但不可用」的脏实例。
+            self.session.delete(provider)
+            self.session.commit()
+            raise ValueError(
+                "MCP 同步失败（{status}）：{error}".format(
+                    status=sync_result.get("status") or "",
+                    error=(sync_result.get("error") or "")[:300],
+                )
+            )
         proposal.installed_source_type = "mcp"
         proposal.installed_provider_id = str(provider.id)
         proposal.installed_tool_id = make_tool_id("mcp", str(provider.id))
@@ -690,7 +731,16 @@ class ToolAcquisitionService:
         tool_id = proposal.installed_tool_id or ""
         if not tool_id:
             return {"call_count": 0, "success_rate": 0.0}
-        stats = ToolUsageService(self.session).tool_summary(tool_id, days=14)
+        service = ToolUsageService(self.session)
+        stats = service.tool_summary(tool_id, days=14)
+        # MCP 安装是 provider 粒度（mcp:{provider_id}），真实调用是工具粒度
+        # （mcp:{provider_id}:{tool}）：精确匹配为空时改按前缀聚合。
+        if (
+            int(stats.get("call_count") or 0) == 0
+            and tool_id.startswith("mcp:")
+            and tool_id.count(":") == 1
+        ):
+            stats = service.summary_for_prefix(f"{tool_id}:", days=14)
         return {
             "call_count": int(stats.get("call_count") or 0),
             "success_rate": float(stats.get("success_rate") or 0.0),

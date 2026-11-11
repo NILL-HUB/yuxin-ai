@@ -200,6 +200,44 @@ class ToolUsageService:
             },
         )
 
+    def summary_for_prefix(self, prefix: str, *, days: int = 30) -> dict[str, Any]:
+        """按 tool_id 前缀聚合（provider 级工具的观察期判定用）。
+
+        MCP 安装是 provider 粒度（`mcp:{provider_id}`），而真实调用统计是工具粒度
+        （`mcp:{provider_id}:{tool_name}`）；不按前缀聚合会让观察期永远读不到数据。
+        """
+        prefix = str(prefix or "")
+        if not prefix:
+            return self.tool_summary("", days=days)
+        since = _utcnow_naive().date() - timedelta(days=max(int(days), 1))
+        row = (
+            self.session.query(
+                func.sum(ToolUsageDaily.call_count).label("call_count"),
+                func.sum(ToolUsageDaily.success_count).label("success_count"),
+                func.sum(ToolUsageDaily.failure_count).label("failure_count"),
+                func.sum(ToolUsageDaily.avg_latency_ms * ToolUsageDaily.call_count).label("latency_weighted"),
+                func.max(ToolUsageDaily.last_called_at).label("last_called_at"),
+            )
+            .filter(
+                ToolUsageDaily.tool_id.like(f"{prefix}%"),
+                ToolUsageDaily.stat_date >= since,
+            )
+            .one()
+        )
+        call_count = int(row.call_count or 0)
+        success_count = int(row.success_count or 0)
+        failure_count = int(row.failure_count or 0)
+        sample = success_count + failure_count
+        return {
+            "call_count": call_count,
+            "success_count": success_count,
+            "failure_count": failure_count,
+            "success_rate": round(success_count / sample, 4) if sample else 0.0,
+            "avg_latency": int(float(row.latency_weighted or 0) / call_count) if call_count else 0,
+            "last_called_at": row.last_called_at,
+            "health_status": self._health_status(call_count, failure_count),
+        }
+
     def idle_tool_ids(self, *, days: int, limit: int = 200) -> list[str]:
         """有统计记录、但最近 N 天完全没有调用的工具（供淘汰扫描使用）。
 
