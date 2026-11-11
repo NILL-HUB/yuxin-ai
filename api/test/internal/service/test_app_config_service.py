@@ -165,7 +165,18 @@ class TestAppConfigService:
             method="get",
             description="查询天气",
             parameters=[{"name": "city"}],
-            provider=SimpleNamespace(headers=[{"key": "Authorization", "value": "Bearer x"}]),
+            # 凭证统一加密存储（2026 安全约束）：明文会被解密器判为坏数据。
+            provider=SimpleNamespace(
+                headers=[
+                    {
+                        "key": "Authorization",
+                        "value": __import__(
+                            "internal.service.tool_credential_encryptor",
+                            fromlist=["encrypt_value"],
+                        ).encrypt_value("Bearer x"),
+                    }
+                ]
+            ),
         )
         monkeypatch.setattr(
             service,
