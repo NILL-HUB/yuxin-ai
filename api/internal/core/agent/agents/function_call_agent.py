@@ -2492,9 +2492,16 @@ class FunctionCallAgent(BaseAgent):
                 # 换工具，而不是反复调用同一个失败工具（实测案例：同一失败工具连调
                 # 4 次把迭代预算耗尽）。只披露、不自动替换——是否该换依赖任务语义，
                 # 交模型判断；且替代从**已挂载**工具中选，零新增权限面。
-                tool_result = self._append_alternative_tool_hint(
-                    str(tool_result), str(tool_call.get("name") or "")
-                )
+                #
+                # 例外：工具明确声明 hard_stop（依赖能力不可用）时不追加——
+                # str(tool_result) 会把结构化 payload 变成 repr，导致后续
+                # _extract_hard_stop_answer 解析失败、整轮继续跑（实测：hard_stop
+                # 信号被吞掉、同批剩余工具照常执行、hard_stop 断言失败）。
+                # 「停止」语义优先于「换工具」。
+                if not self._extract_hard_stop_answer(tool_result):
+                    tool_result = self._append_alternative_tool_hint(
+                        str(tool_result), str(tool_call.get("name") or "")
+                    )
 
             # 用户面进度：工具执行结果（与上面 running 同一 event_id）
             if tool_failed or invoke_started_at is not None:
@@ -3856,7 +3863,15 @@ class FunctionCallAgent(BaseAgent):
             try:
                 payload = json.loads(payload)
             except Exception:
-                return ""
+                # 兜底：部分路径会把 dict 结果 str() 成 Python repr（单引号），
+                # 标准 JSON 解析失败但仍是合法字面量。不加这层时 hard_stop
+                # 信号会被静默吞掉（实测同批剩余工具继续执行）。
+                try:
+                    import ast
+
+                    payload = ast.literal_eval(payload)
+                except Exception:
+                    return ""
         if not isinstance(payload, dict) or not payload.get("hard_stop"):
             return ""
         error = str(payload.get("error") or "").strip()
