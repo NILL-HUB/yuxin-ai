@@ -123,7 +123,11 @@ class MemoryReranker:
             if not scores:
                 return results
         except Exception:
-            logger.warning("MemoryReranker: rerank 调用失败，保持原顺序", exc_info=True)
+            # error 级（原 warning 会被日志洪流淹没）：这是**静默降级**——
+            # 重排失效、结果退回原顺序，用户侧不可见但记忆质量下降。
+            logger.error(
+                "MemoryReranker: rerank 调用失败，已静默降级为原顺序（精度下降）", exc_info=True
+            )
             return results
 
         for idx, item in enumerate(candidates):
@@ -187,10 +191,14 @@ class MemoryReranker:
         429/5xx 必须重试（2026-11-09 实测）：高并发压测时 SiliconFlow 会返回 429，
         而 rerank 是 fail-open 的——不重试就会**静默退回原顺序**，线上表现为
         「多会话并发时记忆质量悄悄下降」，且没有任何用户可见症状。
-        退避 0.2s/0.6s 两轮，最坏多花 0.8s，仍在召回预算内。
+
+        退避梯度（2026-11-12 加强）：8 并发评测实测 1500 条里 83 次 429 在
+        0.2/0.6s 两轮内仍恢复不了（供应商按秒限流），最终 fail-open。
+        改为 4 次尝试、0.3/0.9/2.0s（最坏多花 3.2s，仍在召回预算内）。
         """
+        _backoff = (0.3, 0.9, 2.0)
         last_exc: Optional[Exception] = None
-        for attempt in range(3):
+        for attempt in range(len(_backoff) + 1):
             try:
                 with httpx.Client(timeout=self._timeout) as client:
                     resp = client.post(
@@ -204,17 +212,19 @@ class MemoryReranker:
                             "return_documents": False,
                         },
                     )
-                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
-                        time.sleep(0.2 if attempt == 0 else 0.6)
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < len(
+                        _backoff
+                    ):
+                        time.sleep(_backoff[attempt])
                         continue
                     resp.raise_for_status()
                     payload = resp.json()
                 break
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
-                if attempt >= 2:
+                if attempt >= len(_backoff):
                     raise
-                time.sleep(0.2 if attempt == 0 else 0.6)
+                time.sleep(_backoff[attempt])
         else:  # pragma: no cover - 循环必然 break 或 raise
             raise last_exc or RuntimeError("rerank 调用失败")
         out = [0.0] * len(documents)
