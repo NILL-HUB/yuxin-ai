@@ -128,6 +128,12 @@ class MemoryReranker:
             logger.error(
                 "MemoryReranker: rerank 调用失败，已静默降级为原顺序（精度下降）", exc_info=True
             )
+            try:
+                from internal.service.memory.recall_stats import record_rerank_degraded
+
+                record_rerank_degraded()
+            except Exception:
+                pass
             return results
 
         for idx, item in enumerate(candidates):

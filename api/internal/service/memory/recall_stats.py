@@ -17,6 +17,9 @@ from typing import Deque, Dict, List
 _MAX_SAMPLES = 200
 _lock = threading.Lock()
 _samples: Deque[Dict[str, object]] = deque(maxlen=_MAX_SAMPLES)
+# rerank 静默降级计数（进程级累计）：重排失败时结果退回原顺序，**用户侧不可见
+# 但记忆质量下降**。此前只有 error 日志，无法在 /memory/health 上监控。
+_rerank_degraded = 0
 
 
 def record_recall(
@@ -36,6 +39,26 @@ def record_recall(
                 "has_text": bool(has_text),
             }
         )
+
+
+def record_rerank_degraded() -> None:
+    """记录一次 rerank 静默降级（fail-open 退回原顺序）。"""
+    global _rerank_degraded
+    with _lock:
+        _rerank_degraded += 1
+
+
+def rerank_degraded_count() -> int:
+    """进程级累计的 rerank 降级次数。"""
+    with _lock:
+        return _rerank_degraded
+
+
+def reset_rerank_degraded() -> None:
+    """测试用：清零计数。"""
+    global _rerank_degraded
+    with _lock:
+        _rerank_degraded = 0
 
 
 def _percentile(values: List[float], p: float) -> float:
@@ -58,6 +81,7 @@ def snapshot() -> Dict[str, object]:
             "timeout_rate": 0.0,
             "empty_rate": 0.0,
             "by_intent": {},
+            "rerank_degraded": rerank_degraded_count(),
         }
     durations = [float(item["duration_ms"]) for item in items]
     timeouts = sum(1 for item in items if item["timed_out"])
@@ -73,4 +97,5 @@ def snapshot() -> Dict[str, object]:
         "timeout_rate": round(timeouts / len(items), 3),
         "empty_rate": round(empties / len(items), 3),
         "by_intent": by_intent,
+        "rerank_degraded": rerank_degraded_count(),
     }

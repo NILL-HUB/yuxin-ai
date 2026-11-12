@@ -119,7 +119,7 @@ followup 3.8s（均 4.2s）。**注意**：高并发评测会让精度与延迟�
 | 空召回率（注入了 0 条） | `recall_stats.record_recall(has_text=False)` | 持续 >10% 需排查 |
 | 超预算率 | 同上 `timed_out=True` | 持续 >5% 说明预算/通道变慢 |
 | 召回 p95 | 同上 `duration_ms` | 对比离线 4.2s 基线 |
-| rerank 静默降级 | `MemoryReranker` error 日志「已静默降级」 | **必须为 0**（出现即降质） |
+| rerank 静默降级 | `/memory/health` 的 `rerank_degraded`（进程级累计，2026-11-12 新增）+ error 日志 | **必须为 0**（出现即降质） |
 | clarify（模糊反问）占比 | `MemoryRecallOutcome.clarify` | 突增说明覆盖不足 |
 | 用户反馈 | 「它没记住/记错了」类反馈 | 抽样复核 |
 

@@ -32,3 +32,15 @@ def test_ring_buffer_caps_samples():
             intent="general", duration_ms=10, timed_out=False, has_text=True
         )
     assert recall_stats.snapshot()["samples"] == recall_stats._MAX_SAMPLES
+
+
+def test_rerank_degraded_counter_is_exposed_in_snapshot():
+    """rerank 静默降级必须能在 /memory/health 上看到（否则降质不可观测）。"""
+    recall_stats.reset_rerank_degraded()
+    recall_stats.record_recall(intent="factual", duration_ms=100.0, timed_out=False, has_text=True)
+
+    assert recall_stats.snapshot()["rerank_degraded"] == 0
+    recall_stats.record_rerank_degraded()
+    recall_stats.record_rerank_degraded()
+    assert recall_stats.snapshot()["rerank_degraded"] == 2
+    recall_stats.reset_rerank_degraded()
