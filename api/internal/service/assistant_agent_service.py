@@ -1901,74 +1901,25 @@ class AssistantAgentService(BaseService):
             if not memory_settings.memory_engine_enabled:
                 logger.warning("记忆引擎已禁用，跳过写入")
             elif ai_response:
-                from internal.service.memory.memory_write_service import MemoryWriteService
+                from internal.entity.conversation_entity import InvokeFrom
+                from internal.service.memory.memory_write_dispatcher import (
+                    MemoryWriteDispatcher,
+                )
 
-                # 捕获 Flask app 引用，供后台线程 push app context
-                flask_app = current_app._get_current_object()
-                account_id = account.id
-
-                def _bg_write():
-                    """后台线程：进入 app context 后执行记忆写入。
-
-                    必须用 app_session_scope 而非裸 `flask_app.app_context()`：
-                    线程内 `self.db.session.get(...)` 会开启事务，线程退出若不
-                    `db.session.remove()`，连接会停在 idle in transaction 直至
-                    连接池耗尽（这是实测到的泄漏元凶）。
-                    """
-                    from internal.lib.runtime_context import app_session_scope
-
-                    with app_session_scope():
-                        try:
-                            from app.http.app import injector
-                            # 重新查询 account 对象，避免使用请求结束后变为 detached 的实例
-                            account_obj = self.db.session.get(Account, account_id)
-                            if account_obj is None:
-                                logger.warning("记忆写入后台线程跳过: account 不存在 id=%s", account_id)
-                                return
-                            # 子会话（任务会话）的过程不写用户日记/长期记忆：
-                            # 只有主会话（session_kind=chat）的事实才属于用户。
-                            conversation_obj = self.db.session.get(Conversation, conversation_id)
-                            if conversation_obj is not None and str(
-                                getattr(conversation_obj, "session_kind", "chat") or "chat"
-                            ) != "chat":
-                                logger.debug(
-                                    "子会话跳过记忆写入 conversation=%s kind=%s",
-                                    conversation_id,
-                                    conversation_obj.session_kind,
-                                )
-                                return
-                            memory_write_service = injector.get(MemoryWriteService)
-                            from internal.entity.conversation_entity import InvokeFrom
-
-                            memory_write_service.write_from_conversation(
-                                account=account_obj,
-                                query=query,
-                                ai_response=ai_response,
-                                conversation_id=conversation_id,
-                                allow_long_term=(str(invoke_from or "") != InvokeFrom.SCHEDULE.value),
-                            )
-                            # ── 基因1+5: 对话后即时技能涌现 + Nudge 评估（§8.5 §2.6）──
-                            # 在 app context 中调用 maybe_trigger_emergence，内部异步执行
-                            # 复用 memory_settings 配置，避免重复构造
-                            try:
-                                from internal.service.memory.post_execution_hook import PostExecutionHook
-                                hook = PostExecutionHook(
-                                    config=memory_settings.skill,
-                                    write_config=memory_settings.write,
-                                )
-                                hook.maybe_trigger_emergence(
-                                    user_id=str(account_id),
-                                    query=query,
-                                    ai_response=ai_response,
-                                    conversation_id=str(conversation_id),
-                                    current_message_id=str(message_id or ""),
-                                )
-                            except Exception:
-                                logger.warning("即时技能涌现钩子调度失败，不影响主流程", exc_info=True)
-                        except Exception:
-                            logger.warning("后台记忆写入失败，不影响主流程", exc_info=True)
-
-                Thread(target=_bg_write, daemon=True).start()
+                # 统一走持久队列（Celery `memory` 队列 + 专用 worker）。
+                # 此前是裸 `Thread(daemon=True)`：进程重启即丢、LLM 429 无重试、
+                # 线程数无上限。账号/子会话校验与技能涌现钩子已随任务一起迁移
+                # （见 internal/task/memory_write_tasks.py），此处只负责派发。
+                MemoryWriteDispatcher.enqueue_user(
+                    account_id=str(account.id),
+                    query=query,
+                    ai_response=ai_response,
+                    conversation_id=str(conversation_id),
+                    allow_long_term=(
+                        str(invoke_from or "") != InvokeFrom.SCHEDULE.value
+                    ),
+                    message_id=str(message_id or ""),
+                )
         except Exception:
             logger.warning("记忆写入调度失败，不影响主流程", exc_info=True)
 

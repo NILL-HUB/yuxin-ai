@@ -568,9 +568,9 @@ class AdminAgentChatService:
     ) -> None:
         """对话后写入 admin/Agent 主体记忆（后台线程 + 吞错）。
 
-        与用户端 ``AssistantAgentService._write_memory_from_conversation`` 同策：
-        记忆写入涉及 LLM（实体抽取/显著性评分），放后台线程避免阻塞响应流；
-        线程内必须用 ``app_session_scope``（否则连接停在 idle in transaction）。
+        与用户端同策，统一走 `MemoryWriteDispatcher`（Celery `memory` 队列）：
+        此前是与首页助手**重复实现**的裸 daemon 线程，同样存在进程重启丢记忆、
+        LLM 429 无重试、线程数无上限的问题（2026-11-12 收敛）。
         """
         if not ai_response:
             return
@@ -580,29 +580,20 @@ class AdminAgentChatService:
         if not memory_settings.memory_engine_enabled:
             return
 
-        def _bg_write() -> None:
-            from internal.lib.runtime_context import app_session_scope
+        try:
+            from internal.service.memory.memory_write_dispatcher import (
+                MemoryWriteDispatcher,
+            )
 
-            with app_session_scope():
-                try:
-                    from app.http.app import injector
-                    from internal.service.memory.memory_write_service import (
-                        MemoryWriteService,
-                    )
-
-                    injector.get(MemoryWriteService).write_admin_conversation(
-                        admin_user_id=admin_user_id,
-                        agent_id=agent_id,
-                        query=query,
-                        ai_response=ai_response,
-                        conversation_id=conversation_id,
-                    )
-                except Exception:
-                    logger.warning("管理端 Agent 记忆写入失败", exc_info=True)
-
-        from threading import Thread
-
-        Thread(target=_bg_write, daemon=True).start()
+            MemoryWriteDispatcher.enqueue_admin(
+                admin_user_id=str(admin_user_id),
+                agent_id=str(agent_id) if agent_id else None,
+                query=query,
+                ai_response=ai_response,
+                conversation_id=str(conversation_id),
+            )
+        except Exception:
+            logger.warning("管理端 Agent 记忆写入调度失败", exc_info=True)
 
     def get_principal(self, *, agent_id, admin_user_id, admin_permissions):
         from internal.service.admin_agent_service import AdminAgentService

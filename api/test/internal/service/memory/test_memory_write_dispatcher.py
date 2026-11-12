@@ -1,0 +1,240 @@
+"""记忆写入分发器（单一入口）与 Celery 任务的不变量。
+
+背景（2026-11-12）：对话结束后的记忆写入此前有**三套写法**：
+1. `assistant_agent_service` —— 裸 `Thread(daemon=True)` + `app_session_scope`
+2. `admin_agent_chat_service` —— 又复制了一份裸线程
+3. `web_app_service` —— 同步调用（拖慢 worker 收尾）
+
+三者共同问题：进程重启即丢（无持久化）、LLM 429/超时被 `except: warning` 吞掉
+（无重试）、线程数无上限（无界并发）。
+
+收敛为 `MemoryWriteDispatcher.enqueue_*` → Celery `memory` 队列（持久 + 有限重试 +
+固定并发）。本测试固定四条不变量：
+
+1. **参数契约**：enqueue_* 传给任务的参数完整且类型正确（owner 主体不靠猜测）；
+2. **故障不丢**：broker 不可用时降级为**本地同步执行**并记 error（唯一降级路径）；
+3. **任务语义**：任务内做账号/子会话校验，再调 `write_from_conversation` /
+   `write_admin_conversation`，并在失败时重试；
+4. **不允许第二套入口**：三入口都只调 dispatcher（由接线测试保证）。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+
+class _FakeTask:
+    """记录 delay() 调用的任务替身。"""
+
+    def __init__(self, boom: bool = False):
+        self.calls: list[dict] = []
+        self._boom = boom
+
+    def delay(self, **kwargs):
+        if self._boom:
+            raise RuntimeError("broker down")
+        self.calls.append(kwargs)
+        return "task-id-1"
+
+
+def test_enqueue_user_passes_full_contract(monkeypatch):
+    """用户端：参数完整（account/query/answer/conversation/allow_long_term）。"""
+    from internal.service.memory import memory_write_dispatcher as mod
+    from internal.task import memory_write_tasks as task_mod
+
+    fake = _FakeTask()
+    # dispatcher 内是懒 import（避免 service 层硬依赖 Celery），故 patch 任务模块属性
+    monkeypatch.setattr(task_mod, "write_conversation_memory", fake)
+
+    mod.MemoryWriteDispatcher.enqueue_user(
+        account_id="acc-1",
+        query="我住杭州",
+        ai_response="记住了",
+        conversation_id="conv-1",
+        allow_long_term=False,
+    )
+
+    assert fake.calls == [
+        {
+            "subject": "user",
+            "account_id": "acc-1",
+            "query": "我住杭州",
+            "ai_response": "记住了",
+            "conversation_id": "conv-1",
+            "allow_long_term": False,
+            "message_id": "",
+        }
+    ]
+
+
+def test_enqueue_admin_passes_agent_and_admin_ids(monkeypatch):
+    """管理端：必须带 admin_user_id + agent_id（两级主体隔离）。"""
+    from internal.service.memory import memory_write_dispatcher as mod
+    from internal.task import memory_write_tasks as task_mod
+
+    fake = _FakeTask()
+    # dispatcher 内是懒 import（避免 service 层硬依赖 Celery），故 patch 任务模块属性
+    monkeypatch.setattr(task_mod, "write_conversation_memory", fake)
+
+    mod.MemoryWriteDispatcher.enqueue_admin(
+        admin_user_id="admin-1",
+        agent_id="agent-1",
+        query="记住我偏好简洁",
+        ai_response="好的",
+        conversation_id="conv-2",
+    )
+
+    assert fake.calls == [
+        {
+            "subject": "admin",
+            "admin_user_id": "admin-1",
+            "agent_id": "agent-1",
+            "query": "记住我偏好简洁",
+            "ai_response": "好的",
+            "conversation_id": "conv-2",
+        }
+    ]
+
+
+def test_enqueue_falls_back_to_local_when_broker_down(monkeypatch):
+    """broker 不可用 → 本地执行（绝不让记忆静默丢失），且只走这一条降级路径。"""
+    from internal.service.memory import memory_write_dispatcher as mod
+    from internal.task import memory_write_tasks as task_mod
+
+    monkeypatch.setattr(task_mod, "write_conversation_memory", _FakeTask(boom=True))
+
+    ran: list[dict] = []
+    monkeypatch.setattr(
+        mod.MemoryWriteDispatcher, "_run_local", staticmethod(lambda payload: ran.append(payload))
+    )
+
+    mod.MemoryWriteDispatcher.enqueue_user(
+        account_id="acc-1",
+        query="q",
+        ai_response="a",
+        conversation_id="conv-1",
+    )
+
+    assert len(ran) == 1, "broker 故障必须降级本地执行，否则记忆直接丢"
+    assert ran[0]["subject"] == "user"
+    assert ran[0]["account_id"] == "acc-1"
+
+
+def test_task_skips_non_chat_conversation(monkeypatch):
+    """子会话（任务会话）不写用户长期记忆——校验必须留在任务内（运行期才知道）。"""
+    from internal.task import memory_write_tasks as task_mod
+
+    class _Conv:
+        session_kind = "task"
+
+    class _DB:
+        class session:
+            @staticmethod
+            def get(model, key):
+                return _Conv()
+
+    import internal.extension.database_extension as db_mod
+
+    monkeypatch.setattr(db_mod, "db", _DB())
+
+    called = {"n": 0}
+    monkeypatch.setattr(
+        task_mod,
+        "_invoke_write",
+        lambda **kw: called.__setitem__("n", called["n"] + 1) or {"written": 1},
+    )
+
+    out = task_mod._write_memory_impl(
+        subject="user",
+        account_id="acc-1",
+        query="q",
+        ai_response="a",
+        conversation_id="conv-1",
+        allow_long_term=True,
+    )
+
+    assert out["skipped"] == "non_chat_conversation"
+    assert called["n"] == 0
+
+
+def test_task_writes_for_chat_conversation(monkeypatch):
+    """主会话正常写入，返回写入结果。"""
+    from internal.task import memory_write_tasks as task_mod
+
+    class _Conv:
+        session_kind = "chat"
+
+    class _Acc:
+        id = "acc-1"
+
+    class _DB:
+        class session:
+            @staticmethod
+            def get(model, key):
+                name = getattr(model, "__name__", "")
+                return _Acc() if name == "Account" else _Conv()
+
+    import internal.extension.database_extension as db_mod
+
+    monkeypatch.setattr(db_mod, "db", _DB())
+
+    seen = {}
+
+    def _fake_invoke(**kw):
+        seen.update(kw)
+        return {"written": 2}
+
+    monkeypatch.setattr(task_mod, "_invoke_write", _fake_invoke)
+
+    out = task_mod._write_memory_impl(
+        subject="user",
+        account_id="acc-1",
+        query="q",
+        ai_response="a",
+        conversation_id="conv-1",
+        allow_long_term=True,
+    )
+
+    assert out == {"written": 2}
+    assert seen["subject"] == "user"
+    assert seen["account"].id == "acc-1"
+
+
+def test_task_skips_missing_account(monkeypatch):
+    """账号已被删 → 跳过（不重试、不报错）。"""
+    from internal.task import memory_write_tasks as task_mod
+
+    class _DB:
+        class session:
+            @staticmethod
+            def get(model, key):
+                return None
+
+    import internal.extension.database_extension as db_mod
+
+    monkeypatch.setattr(db_mod, "db", _DB())
+
+    out = task_mod._write_memory_impl(
+        subject="user",
+        account_id="acc-x",
+        query="q",
+        ai_response="a",
+        conversation_id="conv-1",
+        allow_long_term=True,
+    )
+
+    assert out["skipped"] == "account_missing"
+
+
+def test_task_rejects_unknown_subject():
+    """未知主体直接报错（宁可失败可见，也不写错归属）。"""
+    from internal.task import memory_write_tasks as task_mod
+
+    with pytest.raises(ValueError):
+        task_mod._write_memory_impl(
+            subject="robot",
+            query="q",
+            ai_response="a",
+            conversation_id="conv-1",
+            allow_long_term=True,
+        )

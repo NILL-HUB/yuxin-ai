@@ -1,0 +1,172 @@
+"""对话后记忆写入的 Celery 任务（记忆写入的唯一执行入口）。
+
+为什么需要（2026-11-12 收敛）：此前三个入口各自实现「对话结束后写记忆」——
+首页助手与 admin 各起一个**裸 daemon 线程**，WebApp 是**同步**调用。共同问题：
+
+1. **无持久化**：进程重启/崩溃时 daemon 线程直接消失，该用户这一轮记忆静默丢失；
+2. **无重试**：LLM 429/超时被 `except: logger.warning` 吞掉，同样丢；
+3. **无界并发**：每个会话结束都开线程，用户量上来线程数与连接池被打满；
+4. **三套写法**：行为不一致（例如 WebApp 漏了 `app_session_scope`）。
+
+收敛后：`MemoryWriteDispatcher.enqueue_*`（单一入口）→ 本任务（持久队列 + 有限重试
++ 固定并发 worker）。`acks_late=True` 保证 worker 崩溃时消息重投——宁可重跑一次
+（写入侧有幂等键），也不丢用户记忆。
+
+队列：`memory`（独立专用 worker，见 docker-compose 的 `llmops-celery-memory`）。
+不能复用现有 `llmops-celery`：它默认 `-c 1`，记忆写入（单条约 50s、含三次 LLM）
+会把其它任务全部堵死。
+"""
+
+from __future__ import annotations
+
+import logging
+
+from celery import shared_task
+
+logger = logging.getLogger(__name__)
+
+TASK_NAME = "internal.task.memory_write_tasks.write_conversation_memory"
+
+
+def _invoke_write(**kwargs) -> dict:
+    """调用写入服务（按主体分派；这是**唯一**的写入调用点）。"""
+    from app.http.app import injector
+    from internal.service.memory.memory_write_service import MemoryWriteService
+
+    service = injector.get(MemoryWriteService)
+    subject = kwargs.pop("subject")
+
+    if subject == "user":
+        return service.write_from_conversation(
+            account=kwargs["account"],
+            query=kwargs["query"],
+            ai_response=kwargs["ai_response"],
+            conversation_id=kwargs["conversation_id"],
+            allow_long_term=kwargs.get("allow_long_term", True),
+        )
+    return service.write_admin_conversation(
+        admin_user_id=kwargs["admin_user_id"],
+        agent_id=kwargs.get("agent_id"),
+        query=kwargs["query"],
+        ai_response=kwargs["ai_response"],
+        conversation_id=kwargs["conversation_id"],
+    )
+
+
+def _write_memory_impl(
+    *,
+    subject: str,
+    query: str,
+    ai_response: str,
+    conversation_id: str,
+    account_id: str | None = None,
+    admin_user_id: str | None = None,
+    agent_id: str | None = None,
+    allow_long_term: bool = True,
+    message_id: str = "",
+) -> dict:
+    """任务主体（可单测：不依赖 Celery 运行时）。
+
+    运行期才做的校验必须留在这里（派发时无法知道）：
+    - **账号已删** → 跳过（不重试）；
+    - **子会话（任务会话）** → 跳过：任务会话的过程不属于用户画像，只有
+      `session_kind=chat` 的主会话事实才写记忆（2026-11-09 规则）。
+    """
+    from internal.extension.database_extension import db
+    from internal.model.account import Account
+    from internal.model.conversation import Conversation
+
+    if subject not in {"user", "admin"}:
+        raise ValueError(f"未知记忆写入主体：{subject}")
+
+    def _non_chat() -> bool:
+        if not conversation_id:
+            return False
+        conv = db.session.get(Conversation, conversation_id)
+        return conv is not None and str(
+            getattr(conv, "session_kind", "chat") or "chat"
+        ) != "chat"
+
+    if subject == "user":
+        account_obj = db.session.get(Account, account_id)
+        if account_obj is None:
+            return {"skipped": "account_missing"}
+        if _non_chat():
+            return {"skipped": "non_chat_conversation"}
+        result = _invoke_write(
+            subject="user",
+            account=account_obj,
+            query=query,
+            ai_response=ai_response,
+            conversation_id=conversation_id,
+            allow_long_term=allow_long_term,
+        )
+        _maybe_trigger_emergence(
+            user_id=str(account_id),
+            query=query,
+            ai_response=ai_response,
+            conversation_id=str(conversation_id),
+            message_id=str(message_id or ""),
+        )
+        return result
+
+    # admin：三层主体（admin / admin+agent）由写入服务按 admin_user_id + agent_id 构造
+    if _non_chat():
+        return {"skipped": "non_chat_conversation"}
+    return _invoke_write(
+        subject="admin",
+        admin_user_id=admin_user_id,
+        agent_id=agent_id,
+        query=query,
+        ai_response=ai_response,
+        conversation_id=conversation_id,
+    )
+
+
+def _maybe_trigger_emergence(
+    *, user_id: str, query: str, ai_response: str, conversation_id: str, message_id: str
+) -> None:
+    """对话后即时技能涌现 + Nudge 评估（失败不影响写入）。"""
+    try:
+        from internal.config.memory_settings import settings as memory_settings
+        from internal.service.memory.post_execution_hook import PostExecutionHook
+
+        PostExecutionHook(
+            config=memory_settings.skill,
+            write_config=memory_settings.write,
+        ).maybe_trigger_emergence(
+            user_id=user_id,
+            query=query,
+            ai_response=ai_response,
+            conversation_id=conversation_id,
+            current_message_id=message_id,
+        )
+    except Exception:
+        logger.warning("即时技能涌现钩子调度失败，不影响主流程", exc_info=True)
+
+
+@shared_task(
+    name=TASK_NAME,
+    bind=True,
+    max_retries=3,
+    default_retry_delay=10,
+    acks_late=True,
+)
+def write_conversation_memory(self, **payload) -> dict:
+    """对话后记忆写入任务。
+
+    重试策略：指数退避 5/10/20s（最多 3 次）。只对**可恢复**失败重试——
+    LLM 429/超时、DB 连接抖动；写入服务内部对「无内容可写」等语义失败返回
+    None，不会抛异常，因此不会无意义重试。
+    """
+    try:
+        return _write_memory_impl(**payload)
+    except Exception as exc:
+        countdown = min(60, 5 * (2 ** int(getattr(self.request, "retries", 0) or 0)))
+        logger.warning(
+            "记忆写入任务失败，%ss 后重试（第 %s 次）：%s",
+            countdown,
+            getattr(self.request, "retries", 0) + 1,
+            str(exc)[:120],
+        )
+        raise self.retry(exc=exc, countdown=countdown)

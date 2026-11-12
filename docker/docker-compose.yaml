@@ -116,6 +116,46 @@ services:
       llmops-redis:
         condition: service_healthy
 
+  # 记忆写入 worker：独占消费 memory 队列。
+  # 为什么必须单独一个服务（2026-11-12）：一条记忆写入约 50s（摘要 / 实体抽取 /
+  # 锚点三次 LLM 并行 + 图写），而 llmops-celery 默认 CELERY_WORKER_AMOUNT=1——
+  # 混在一起会让「一次对话的记忆写入」把邮件、巩固、定时任务全部堵死。
+  # 并发取 4：4C4G 单机上每进程约 200MB；实测单机 16 并发写入无上游限流，
+  # 4 进程已够 ~10 个活跃用户（每条约 50s → 约 4.8 条/分钟）。积压时优先调大此值，
+  # 不要再回到「每个会话一个裸线程」的无界并发。
+  llmops-celery-memory:
+    image: llmops-api:${IMAGE_VERSION:-0.1.0}
+    build:
+      context: ../api
+      dockerfile: Dockerfile
+    container_name: llmops-celery-memory
+    restart: always
+    volumes:
+      - ../api:/app/api
+      - ./volumes/app/storage:/app/api/storage
+    env_file:
+      - ../api/.env
+    environment:
+      APP_ENV: production
+      APP_DEBUG: '0'
+      SQLALCHEMY_ECHO: 'false'
+      MODE: celery
+      MIGRATION_ENABLED: 'false'
+      # 只消费 memory：不设则本 worker 会捞走全部队列，隔离失效。
+      CELERY_QUEUES: memory
+      CELERY_WORKER_AMOUNT: '4'
+      POSTGRES_HOST: llmops-db
+      POSTGRES_PORT: 5432
+      REDIS_HOST: llmops-redis
+      REDIS_PORT: 6379
+      NEO4J_URI: bolt://llmops-neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+    depends_on:
+      llmops-db:
+        condition: service_healthy
+      llmops-redis:
+        condition: service_healthy
+
   # 渲染 worker：独占消费 render 队列。
   # 为什么单独一个服务：渲染是分钟级长任务，且渲染镜像要塞进 Node24+Chromium+ffmpeg，
   # 体积与资源占用都远大于业务 worker；混在一起会抢占业务槽位（设计 §3.2）。

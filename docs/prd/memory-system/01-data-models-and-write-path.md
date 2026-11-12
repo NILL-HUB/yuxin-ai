@@ -615,6 +615,34 @@ Neo4j 走**属性级分离**谓词（`neo4j_filter_condition` / `neo4j_props`：
 | REST `POST /memory/write` | JWT 解析（`_resolve_memory_write_owner`） | 同左 | 用户 JWT → `for_user`；admin JWT → `for_admin`，可选 `agent_id` 必须属于该管理员 |
 | 巩固 / 冷存储 / 画像 | `for_user` 与 `for_admin` 分别处理 | 同左 | `*_owner_scope` 系列单测逐服务守住 |
 
+### 1.12 写入派发：单一入口 + 持久队列（2026-11-12 收敛）
+
+**写入执行不再由各入口自行起线程**，统一经 `MemoryWriteDispatcher`
+（`api/internal/service/memory/memory_write_dispatcher.py`）投递到 Celery `memory` 队列，
+由专用 worker `llmops-celery-memory` 执行（`api/internal/task/memory_write_tasks.py`）：
+
+| 入口 | 派发调用 | 队列 / 执行 |
+|---|---|---|
+| 首页助手 / 我的应用 / WebApp | `enqueue_user(account_id, query, ai_response, conversation_id, allow_long_term, message_id)` | `memory` → `llmops-celery-memory`（`CELERY_WORKER_AMOUNT=4`） |
+| 管理端 Agent 对话 | `enqueue_admin(admin_user_id, agent_id, ...)` | 同上 |
+| broker 不可用 | —— | **降级本地同步执行**（`_run_local` + `app_session_scope`，记 error） |
+
+为什么收敛（此前三套写法）：
+- 首页助手与 admin 各起一个**裸 `Thread(daemon=True)`**，WebApp 是**同步调用**；
+- 裸线程的三种失效：进程重启即丢、LLM 429 无重试（异常被 `warning` 吞）、线程数无上限；
+- 任务侧保障：`acks_late=True`（worker 崩溃消息重投）、`max_retries=3` 指数退避 5/10/20s；
+- **运行期校验留在任务内**（派发时无法知道）：账号已删 → `skipped=account_missing`；
+  子会话（`session_kind != chat`）→ `skipped=non_chat_conversation`；技能涌现钩子
+  `PostExecutionHook.maybe_trigger_emergence` 随任务一并执行。
+
+为什么必须独立 worker：一条写入约 50s（摘要 / 实体抽取 / 锚点三次 LLM 并行 + 图写），
+而 `llmops-celery` 默认 `CELERY_WORKER_AMOUNT=1` —— 混用会让邮件、巩固、定时任务
+全部被记忆写入堵死。积压时调大 `llmops-celery-memory` 的并发，**不要**回到
+「每个会话一个裸线程」的无界并发。
+
+**禁止**在调用方直接调用 `write_from_conversation` / `write_admin_conversation` 或
+自行起线程：那会绕过持久化与重试（全仓调用点只剩任务层）。
+
 **两层验证**：
 1. **契约层（单测）**：`test_memory_owner_entity.py`（40+ 用例）守住 `MemoryOwnerKey`
    在 key / PG 谓词 / Neo4j 属性三层的主体互斥与坏输入拒绝；`test_*_owner_scope.py`
@@ -1952,7 +1980,7 @@ def _levenshtein_distance(s1: str, s2: str) -> int:
 
 #### 设计思路
 
-当前记忆写入是**系统自动记录**（`AssistantAgentService._write_memory_from_conversation` 每次对话后后台线程触发 `MemoryWriteService`），Agent 本身没有"什么值得记"的自主权。吸纳 Hermes 的 Agent-Curated 机制，形成"系统自动记录（兜底快路径）+ Agent 自主记忆（精准路径）"双通道。
+当前记忆写入是**系统自动记录**（各对话入口每次对话后经 `MemoryWriteDispatcher` 投递到 Celery `memory` 队列，由 `llmops-celery-memory` 触发 `MemoryWriteService`），Agent 本身没有"什么值得记"的自主权。吸纳 Hermes 的 Agent-Curated 机制，形成"系统自动记录（兜底快路径）+ Agent 自主记忆（精准路径）"双通道。
 
 **修正说明**：钰见我 已有 `user_memory_retriever` 检索工具（让 Agent 检索用户记忆），以下新增的是**写入工具**，与检索工具配套形成完整的 memory tool 家族。
 
@@ -1960,7 +1988,7 @@ def _levenshtein_distance(s1: str, s2: str) -> int:
 
 ```
 现有路径（保持不变）:
-  对话结束 → 后台线程 → MemoryWriteService.write_from_event()
+  对话结束 → MemoryWriteDispatcher（memory 队列）→ MemoryWriteService.write_from_event()
   → SalienceScorer 评分 → LedgerWriter 写入（系统自动记录）
 
 新增路径（Agent-Curated）:

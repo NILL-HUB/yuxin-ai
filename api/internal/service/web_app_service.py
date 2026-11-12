@@ -409,28 +409,29 @@ class WebAppService(BaseService):
                     # 无论客户端是否断线，worker 都会在任务真正结束后落库。
                     _persist_thoughts(agent_thoughts)
                     sse_queue.put(_SENTINEL)
-                    # 应用内对话写入记忆：WebApp 需登录，account 即当前登录用户，
-                    # 与首页助手一致；先结束 SSE 再写入，避免拖慢用户侧收尾。
+                    # 应用内对话写入记忆：WebApp 需登录，account 即当前登录用户。
+                    # 统一走 MemoryWriteDispatcher（Celery `memory` 队列）：此前是
+                    # **同步**调用，既拖慢 worker 收尾、又缺少持久化与重试——三入口里
+                    # 唯一与另两个不一致的写法（2026-11-12 收敛）。
                     try:
                         answer_text = "".join(
                             str(getattr(thought, "answer", "") or "")
                             for thought in agent_thoughts.values()
                         ).strip()
                         if answer_text:
-                            from app.http.app import injector
-                            from internal.service.memory.memory_write_service import (
-                                MemoryWriteService,
+                            from internal.service.memory.memory_write_dispatcher import (
+                                MemoryWriteDispatcher,
                             )
 
-                            injector.get(MemoryWriteService).write_from_conversation(
-                                account,
-                                req.query.data,
-                                answer_text,
-                                str(conversation.id),
+                            MemoryWriteDispatcher.enqueue_user(
+                                account_id=str(account.id),
+                                query=req.query.data,
+                                ai_response=answer_text,
+                                conversation_id=str(conversation.id),
                             )
                     except Exception:
                         logger.warning(
-                            "WebApp 记忆写入失败（不影响对话），conversation_id=%s",
+                            "WebApp 记忆写入调度失败（不影响对话），conversation_id=%s",
                             conversation.id,
                             exc_info=True,
                         )

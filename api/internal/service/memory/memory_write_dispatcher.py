@@ -1,0 +1,123 @@
+"""记忆写入分发器：对话结束后写记忆的**唯一派发入口**。
+
+为什么收敛（2026-11-12）：三个入口此前各写一套——
+`assistant_agent_service`（裸 daemon 线程）、`admin_agent_chat_service`（又复制一份）、
+`web_app_service`（同步调用）。共同缺陷：无持久化（重启丢）、无重试（429 丢）、
+无界并发（线程数无上限）。细节见 `internal/task/memory_write_tasks.py` 模块注释。
+
+用法（调用方只需两行）::
+
+    from internal.service.memory.memory_write_dispatcher import MemoryWriteDispatcher
+    MemoryWriteDispatcher.enqueue_user(
+        account_id=..., query=..., ai_response=..., conversation_id=..., message_id=...,
+    )
+
+**禁止**再在调用方起线程或直接 `write_from_conversation`：那会绕过持久化与重试。
+"""
+
+from __future__ import annotations
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class MemoryWriteDispatcher:
+    """把「对话后写记忆」投递到持久队列（Celery `memory` 队列）。
+
+    所有方法都是 classmethod（无状态）：调用方不需要持有实例，也就不存在
+    「谁拿到的是不是同一个实例」这类问题。
+    """
+
+    # ------------------------------------------------------------------
+    @classmethod
+    def enqueue_user(
+        cls,
+        *,
+        account_id: str,
+        query: str,
+        ai_response: str,
+        conversation_id: str,
+        allow_long_term: bool = True,
+        message_id: str = "",
+    ) -> str | None:
+        """用户端（首页助手 / WebApp）对话结束后写记忆。
+
+        Args:
+            account_id: 账号 id（字符串，跨进程安全的唯一主体标识）
+            allow_long_term: 定时任务/后台执行产生的是运维日志，传 False 只写日记
+            message_id: 本轮助手消息 id（技能涌现钩子用；可空）
+        """
+        return cls._dispatch(
+            {
+                "subject": "user",
+                "account_id": str(account_id),
+                "query": query,
+                "ai_response": ai_response,
+                "conversation_id": str(conversation_id),
+                "allow_long_term": bool(allow_long_term),
+                "message_id": str(message_id or ""),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    @classmethod
+    def enqueue_admin(
+        cls,
+        *,
+        admin_user_id: str,
+        agent_id: str | None,
+        query: str,
+        ai_response: str,
+        conversation_id: str,
+    ) -> str | None:
+        """管理端 Agent 对话结束后写记忆（三层主体：admin / admin+agent）。"""
+        return cls._dispatch(
+            {
+                "subject": "admin",
+                "admin_user_id": str(admin_user_id),
+                "agent_id": str(agent_id) if agent_id else None,
+                "query": query,
+                "ai_response": ai_response,
+                "conversation_id": str(conversation_id),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    @classmethod
+    def _dispatch(cls, payload: dict) -> str | None:
+        """投递到 Celery；broker 不可用时**降级为本地执行**（绝不静默丢记忆）。
+
+        为什么允许这一条降级路径：记忆是用户资产，broker 抖动时直接丢弃等于
+        「用户说的事没被记住」且无任何补偿。降级执行虽有进程退出丢的风险，
+        但显著优于必然丢弃；同时记 error 便于运维发现 broker 故障。
+        """
+        from internal.task.memory_write_tasks import write_conversation_memory
+
+        try:
+            return write_conversation_memory.delay(**payload)
+        except Exception:
+            logger.error(
+                "记忆写入任务投递失败（broker 不可用），降级为本地执行: subject=%s",
+                payload.get("subject"),
+                exc_info=True,
+            )
+            try:
+                cls._run_local(payload)
+            except Exception:
+                logger.error("记忆写入本地降级执行失败（本条记忆丢失）", exc_info=True)
+            return None
+
+    # ------------------------------------------------------------------
+    @classmethod
+    def _run_local(cls, payload: dict) -> None:
+        """本地同步执行（仅 broker 故障降级用）。
+
+        必须自带 `app_session_scope`：调用方可能是请求线程（已有 app context），
+        也可能是后台线程（没有）——统一由作用域保证 session 归还，避免连接泄漏。
+        """
+        from internal.lib.runtime_context import app_session_scope
+        from internal.task.memory_write_tasks import _write_memory_impl
+
+        with app_session_scope():
+            _write_memory_impl(**payload)

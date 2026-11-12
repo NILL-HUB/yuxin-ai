@@ -73,6 +73,27 @@ def _disable_memory_anchors(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _stub_memory_write_dispatch(monkeypatch):
+    """测试默认**不真派发**记忆写入任务。
+
+    2026-11-12 收敛后三入口统一走 `MemoryWriteDispatcher` → Celery `memory` 队列。
+    测试里不能真的 `.delay()`：broker 可用时会堆任务（被 worker 消费 → 打真实 LLM
+    并写脏数据），broker 不可用时会走降级分支同步执行（同样是真实 LLM + 写库）。
+
+    需要验证派发行为的用例（`test_memory_write_dispatcher.py`）会在用例内再次
+    monkeypatch 同名属性，覆盖本替身。
+    """
+    from internal.task import memory_write_tasks as task_mod
+
+    class _StubTask:
+        def delay(self, **kwargs):
+            return "test-task-id"
+
+    monkeypatch.setattr(task_mod, "write_conversation_memory", _StubTask())
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _allow_admin_rbac_in_tests(monkeypatch):
     """路由测试默认放行管理端 RBAC；专项鉴权测试可在用例内覆盖该替身。"""
     from app.http import support

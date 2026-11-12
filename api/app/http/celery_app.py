@@ -112,6 +112,7 @@ TASK_MODULES = [
     "internal.task.routing_log_tasks",
     "internal.task.data_retention_tasks",
     "internal.task.assistant_agent_tasks",
+    "internal.task.memory_write_tasks",
     "internal.task.effect_tasks",
     "internal.task.work_item_tasks",
     "internal.task.proactive_assessment_tasks",
@@ -267,6 +268,9 @@ task_routes.update(
         "internal.task.recycle_bin_tasks.*": {"queue": "consolidation"},
         "internal.task.external_data_source_tasks.*": {"queue": "consolidation"},
         "internal.task.render_tasks.*": {"queue": "render"},
+        # 记忆写入独立队列：单条约 50s（三次 LLM），必须与其它任务隔离，
+        # 否则会堵死单并发的 llmops-celery（见 memory_write_tasks 模块注释）。
+        "internal.task.memory_write_tasks.*": {"queue": "memory"},
     }
 )
 celery_app.conf.task_routes = task_routes
