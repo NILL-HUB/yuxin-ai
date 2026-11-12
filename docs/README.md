@@ -36,6 +36,7 @@
 - [数据模型与写入路径](prd/memory-system/01-data-models-and-write-path.md)
 - [存储层与读取路径](prd/memory-system/02-storage-and-retrieval.md)
 - [巩固引擎、技能池、Policy 层与 API](prd/memory-system/03-consolidation-skill-policy-api.md)
+- [精度测量方法论](prd/memory-system/04-accuracy-measurement.md)：为什么合成语料测不了规模精度、针毡测试怎么测、上线后看哪些在线指标
 
 ## 接口与规范
 
