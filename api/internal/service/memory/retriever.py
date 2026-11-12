@@ -648,7 +648,10 @@ class MemoryRetriever:
             results,
             view="episodes",
             segment="episode_supplement",
-            max_items=50,
+            # 2026-11-12：50 太小——同质语料下噪声的混合分与目标接近，目标排第 51
+            # 就被砍掉、rerank 看不到。补召上限与主候选池（top_k*8, min 200）对齐，
+            # 筛选交给 rerank 与 plan 门槛（唯一权威）。
+            max_items=max(200, int(options.top_k)),
         )
 
     # 近期日记补召的时间窗（天）。窗口外的日记仍只走时间线 / consolidation 提炼，
@@ -1816,9 +1819,16 @@ class MemoryRetriever:
             )
             scored.append(scored_result)
 
-        # ⑥ 排序 + 早停截断
+        # ⑥ 排序（**不做早停截断**）
+        #
+        # 2026-11-12 实测缺陷：这里原本调 `_apply_early_stop`（cutoff=10，
+        # 分数差 >0.15 即截断到 10 条），而它在 **rerank 之前**——
+        # 混合分只有 0.36–0.56 的窄带（本文件 913 行注释已写明），用它提前截断
+        # 等于让非权威打分器做筛选决策。500 条规模实测：一条在问法通道排第 1 的
+        # 目标记忆，因混合分排在第 11 名被砍掉，rerank 从未看到它，
+        # 针召回率从 42 条规模的 100% 掉到 40%。
+        # 正确的筛选权威是 rerank（+ apply_recall_plan 的门槛），这里只负责排序。
         scored.sort(key=lambda x: x.score, reverse=True)
-        scored = self._apply_early_stop(scored, top_k)
 
         return scored[:top_k]
 
