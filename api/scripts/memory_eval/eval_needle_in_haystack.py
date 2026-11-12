@@ -133,6 +133,11 @@ def main() -> None:
     ap.add_argument("--domain", default="niah.local")
     ap.add_argument("--skip-write", action="store_true", help="只生成问法并评测（复用已写数据）")
     ap.add_argument("--reset", action="store_true", help="评测前清空该账号的记忆（重复试跑用）")
+    ap.add_argument(
+        "--reuse-queries",
+        action="store_true",
+        help="复用已落盘的问法（严格对比：同一批问法，只改锚点/prompt 后重测）",
+    )
     args = ap.parse_args()
 
     with app.app_context():
@@ -342,6 +347,12 @@ def main() -> None:
         node_by_id = dict(needle_pairs)
         print("needle_rows=%d total_rows=%d" % (len(needle_ids), len(content_by_id)), flush=True)
 
+        qpath = OUT_DIR / f"{args.domain}_needle_queries.json"
+        reused_items = None
+        if args.reuse_queries and qpath.exists():
+            reused_items = json.loads(qpath.read_text(encoding="utf-8"))
+            print("reused_queries=%d" % len(reused_items), flush=True)
+
         def gen_q(mid: str):
             content = content_by_id[mid]
             data = _json(_llm_text(QUERY_PROMPT.format(content=content[:180]), 90), "{") or {}
@@ -362,18 +373,21 @@ def main() -> None:
                 out.append({**base, "kind": "followup", "query": q, "history": [prev]})
             return out
 
-        items = []
-        with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            for fut in as_completed([pool.submit(gen_q, mid) for mid in needle_ids]):
-                items.extend(fut.result())
+        if reused_items is not None:
+            items = reused_items
+        else:
+            items = []
+            with ThreadPoolExecutor(max_workers=args.workers) as pool:
+                for fut in as_completed([pool.submit(gen_q, mid) for mid in needle_ids]):
+                    items.extend(fut.result())
         from collections import Counter
 
         print(
             "needle_queries=%d %s" % (len(items), dict(Counter(x["kind"] for x in items))),
             flush=True,
         )
-        qpath = OUT_DIR / f"{args.domain}_needle_queries.json"
-        qpath.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+        if reused_items is None:
+            qpath.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
 
         # ── 5) 召回（串行，避免改写池/rerank 限流污染度量）──
         from internal.model.memory_models import RetrievalOptions
@@ -383,11 +397,44 @@ def main() -> None:
 
         dm = a._get_service(DigestManager)
         r = MemoryRetriever(digest_manager=dm)
+
+        # 逐条记录 target 在两个关键节点的位置（定量归因用）：
+        #   pool_rank = 进入 rerank 前在候选池的排名（None = 没进候选池）
+        #   rr         = rerank 后 target 的分数（None = 没参与 rerank）
+        probe: dict = {"targets": set(), "pool_rank": None, "rr": None, "after_rank": None}
+        _orig_rerank = r._maybe_rerank
+
+        def _wrapped_rerank(q, results, owner_key=""):
+            tgt = probe["targets"]
+            pos = [i for i, x in enumerate(results) if str(x.memory_id) in tgt]
+            if pos and probe["pool_rank"] is None:
+                probe["pool_rank"] = pos[0]
+            out = _orig_rerank(q, results, owner_key)
+            pos2 = [i for i, x in enumerate(out) if str(x.memory_id) in tgt]
+            if pos2:
+                probe["after_rank"] = pos2[0]
+                if probe["rr"] is None:
+                    for x in out:
+                        if str(x.memory_id) in tgt:
+                            probe["rr"] = round(
+                                float((getattr(x, "metadata", None) or {}).get("rerank_score") or 0), 4
+                            )
+                            break
+            return out
+
+        r._maybe_rerank = _wrapped_rerank
         by_kind: dict[str, list[float]] = {}
         hits_12 = hits_5 = 0
         latencies = []
         for it in items:
             import time as _t
+            probe.update(
+                targets={str(it["memory_id"])}
+                | ({str(it["node_id"])} if it.get("node_id") else set()),
+                pool_rank=None,
+                rr=None,
+                after_rank=None,
+            )
 
             p = MemoryRecallPolicy.build(it["query"], it["owner"])
             opts = RetrievalOptions(top_k=12, prefer_deep=True, view_names=list(p.views))
@@ -412,8 +459,14 @@ def main() -> None:
                 if min(positions) < 5:
                     hits_5 += 1
             print(
-                "  %-10s %-8s %s"
-                % (it["kind"], "HIT" if hit else "MISS", it["query"][:24]),
+                "  %-10s %-8s pool=%-5s rr=%-7s %s"
+                % (
+                    it["kind"],
+                    "HIT" if hit else "MISS",
+                    probe["pool_rank"] if probe["pool_rank"] is not None else "-",
+                    probe["rr"] if probe["rr"] is not None else "-",
+                    it["query"][:22],
+                ),
                 flush=True,
             )
 

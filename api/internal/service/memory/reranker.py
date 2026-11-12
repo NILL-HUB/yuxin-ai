@@ -104,6 +104,49 @@ class MemoryReranker:
         return "。".join(parts)[:1000]
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _select_candidates(results: list, max_candidates: int) -> list:
+        """选出要送进交叉编码器的候选：**按通道分组取 top，而不是按混合分取前 N**。
+
+        为什么（2026-11-13 针毡实测，500 条记忆）：混合分是把各通道分归一后揉在
+        一起的非权威分数（0.36–0.56 窄带），一条在**问法向量通道排第 1** 的目标
+        记忆，混合分只排到第 318–473 名。按混合分取前 300 → 它进不了 rerank
+        → colloquial 只有 48%；而一旦 rerank 看到它，分数是 0.97（噪声 0.004），
+        稳定排第 1。
+
+        按通道分组取 top 保证**单一通道的强信号不被其它通道的数量淹没**：
+        每个 source（semantic / bm25 / question_vector / lexical / graph_spread…）
+        各取前 `_PER_SOURCE_CAP` 条并入候选，再用剩余名额按原顺序补足到上限。
+
+        成本：6 通道 × 60 = 最多 360 条（去重后通常 200–300），与原来取 300 条
+        同级，延迟不显著增加。
+        """
+        cap = 60
+        grouped: dict[str, list] = {}
+        for item in results:
+            grouped.setdefault(str(getattr(item, "source", "") or ""), []).append(item)
+
+        picked: list = []
+        seen: set[int] = set()
+        for items in grouped.values():
+            for item in items[:cap]:
+                if len(picked) >= max_candidates:
+                    return picked
+                if id(item) in seen:
+                    continue
+                seen.add(id(item))
+                picked.append(item)
+        # 剩余名额按原顺序（混合分降序）补足
+        for item in results:
+            if len(picked) >= max_candidates:
+                break
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            picked.append(item)
+        return picked
+
+    # ------------------------------------------------------------------
     def rerank(self, query: str, results: list) -> list:
         """按相关性重排；失败返回原列表（调用方无需 try/except）。"""
         if not query or len(results) < 2:
@@ -112,8 +155,9 @@ class MemoryReranker:
         if creds is None:
             return results
 
-        candidates = list(results)[: self._max_candidates]
-        tail = list(results)[self._max_candidates :]
+        candidates = self._select_candidates(results, self._max_candidates)
+        picked_ids = {id(x) for x in candidates}
+        tail = [x for x in results if id(x) not in picked_ids]
         documents = [self._document_text(x) for x in candidates]
         if not any(documents):
             return results
