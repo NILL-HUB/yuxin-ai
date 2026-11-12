@@ -386,7 +386,9 @@ class TestExecutionLockReleasedAfterRun:
             app_id=None,
         )
         monkeypatch.setattr(service, "_account_under_concurrency_limit", lambda _aid: True)
-        monkeypatch.setattr(service, "_create_run", lambda _t: SimpleNamespace(id=uuid4()))
+        monkeypatch.setattr(
+            service, "_create_run", lambda _t, **_kw: SimpleNamespace(id=uuid4())
+        )
         monkeypatch.setattr(service, "_finish_run", lambda *a, **kw: None)
         monkeypatch.setattr(service, "_run_assistant_chat", lambda _t: "ok")
 
@@ -412,7 +414,9 @@ class TestExecutionLockReleasedAfterRun:
             app_id=None,
         )
         monkeypatch.setattr(service, "_account_under_concurrency_limit", lambda _aid: True)
-        monkeypatch.setattr(service, "_create_run", lambda _t: SimpleNamespace(id=uuid4()))
+        monkeypatch.setattr(
+            service, "_create_run", lambda _t, **_kw: SimpleNamespace(id=uuid4())
+        )
         monkeypatch.setattr(service, "_finish_run", lambda *a, **kw: None)
 
         def _boom(_t):

@@ -23,6 +23,20 @@ def _patch_task(monkeypatch):
             return _FakeAsyncResult()
 
     monkeypatch.setattr(tasks_module, "talking_video_generate_task", _FakeTask)
+
+    # 按秒预扣是提交前置（2026-11-06 计费落地）：测试账号不存在时必须替身放行，
+    # 否则走 _fail("算力不足...")，测不到参数归一化这条主链路。
+    import internal.service.talking_video_billing_service as billing_module
+
+    monkeypatch.setattr(
+        billing_module,
+        "precharge",
+        lambda *a, **k: {
+            "allowed": True,
+            "resource_id": "res-1",
+            "precharged_credits": 10,
+        },
+    )
     return captured
 
 

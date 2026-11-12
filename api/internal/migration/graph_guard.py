@@ -120,7 +120,17 @@ def find_cycles(parents: dict[str, list[str]]) -> list[list[str]]:
 
 
 def tracked_version_files() -> list[str] | None:
-    """git 跟踪的迁移文件（仓库根相对路径）；非 git 仓库/缺少 git 时返回 None。"""
+    """git 跟踪的迁移文件（仓库根相对路径）。
+
+    **非 git 环境回退到文件系统扫描**（2026-11-12 修复）：此前直接返回 None，
+    导致容器内（`/app/api` 只有挂载、没有 `.git`）运行
+    `scripts/verify_migration_upgrade.py` 永远抛「无法读取 git 跟踪的迁移文件」,
+    迁移守卫形同虚设，对应的 2 条测试也常年红。
+
+    回退后仍能检出**重复 revision id / 悬空 down_revision / 环 / head 数量**——
+    这四类事故都只看文件内容，与 git 无关；只有「未跟踪文件」检查会失效
+    （容器内本就无法得知，`untracked_version_files()` 在非 git 环境返回 None）。
+    """
     try:
         result = subprocess.run(
             ["git", "ls-files", VERSIONS_RELATIVE],
@@ -129,11 +139,23 @@ def tracked_version_files() -> list[str] | None:
             text=True,
             timeout=30,
         )
+        if result.returncode == 0:
+            return [
+                line.strip()
+                for line in result.stdout.splitlines()
+                if line.strip().endswith(".py")
+            ]
     except (OSError, subprocess.SubprocessError):
+        pass
+
+    versions_dir = REPO_ROOT / VERSIONS_RELATIVE
+    if not versions_dir.is_dir():
         return None
-    if result.returncode != 0:
-        return None
-    return [line.strip() for line in result.stdout.splitlines() if line.strip().endswith(".py")]
+    return [
+        str(path.relative_to(REPO_ROOT)).replace("\\", "/")
+        for path in sorted(versions_dir.glob("*.py"))
+        if path.name != "__init__.py"
+    ]
 
 
 def untracked_version_files() -> list[str] | None:

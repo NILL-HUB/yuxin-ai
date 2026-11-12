@@ -1,5 +1,7 @@
 import json
 from types import SimpleNamespace
+
+from internal.service.tool_credential_encryptor import encrypt_value
 from uuid import uuid4
 
 import pytest
@@ -497,7 +499,7 @@ class TestToolNode:
                     method="post",
                     description="tool-desc",
                     provider=SimpleNamespace(
-                        headers=[{"key": "x-api-key", "value": "abc"}]
+                        headers=[{"key": "x-api-key", "value": encrypt_value("abc")}]
                     ),
                     parameters=[
                         {
@@ -644,7 +646,7 @@ class TestHttpRequestNode:
             captured["headers"] = headers
             captured["params"] = params
             captured["timeout"] = timeout
-            return SimpleNamespace(text="ok-get", status_code=200)
+            return SimpleNamespace(text="ok-get", status_code=200, ok=True)
 
         monkeypatch.setattr(
             "internal.core.workflow.nodes.http_request.http_request_node.requests.get",
@@ -694,7 +696,7 @@ class TestHttpRequestNode:
             captured["params"] = params
             captured["data"] = data
             captured["timeout"] = timeout
-            return SimpleNamespace(text="ok-post", status_code=201)
+            return SimpleNamespace(text="ok-post", status_code=201, ok=True)
 
         monkeypatch.setattr(
             "internal.core.workflow.nodes.http_request.http_request_node.requests.post",
@@ -1020,7 +1022,7 @@ class TestCodeNode:
         _patch_http_sandbox(
             monkeypatch,
             post=lambda *_args, **_kwargs: SimpleNamespace(
-                status_code=200, json=lambda: {"result": {"x": 1}}
+                status_code=200, ok=True, json=lambda: {"result": {"x": 1}}
             ),
         )
 
@@ -1036,7 +1038,7 @@ class TestCodeNode:
         def _fake_post(_url, *args, **kwargs):
             captured["payload"] = kwargs["json"]
             return SimpleNamespace(
-                status_code=200, json=lambda: {"result": {"ok": True}}
+                status_code=200, ok=True, json=lambda: {"result": {"ok": True}}
             )
 
         _patch_http_sandbox(monkeypatch, post=_fake_post)
@@ -1056,7 +1058,7 @@ class TestCodeNode:
         def _fake_post(_url, *args, **kwargs):
             captured["payload"] = kwargs["json"]
             return SimpleNamespace(
-                status_code=200, json=lambda: {"result": {"ok": True}}
+                status_code=200, ok=True, json=lambda: {"result": {"ok": True}}
             )
 
         _patch_http_sandbox(monkeypatch, post=_fake_post)

@@ -39,10 +39,12 @@ COREFERENCE_PROMPT_KEY = "memory_coreference"
 # 公共 AI 配置里的 feature_key（admin 可绑模型）
 FEATURE_KEY = "memory_query_rewrite"
 
-# 线程池上限：改写是 CPU/网络混合的小任务，4 个并发足够；超过阈值直接跳过改写，
-# 避免慢模型把线程池堵死（背压）。
-_MAX_WORKERS = 4
-_MAX_INFLIGHT = 8
+# 线程池上限（2026-11-12 调整）：原 4/8 在实测中不足——一次召回最多调 3 次改写
+# （resolve / rewrite / expand），workers=2 的并发评测就会撞 8 的上限，导致 followup
+# 的指代消解被整体跳过（精度被静默压低下限）。改写是短小的网络调用，8 线程/16 在途
+# 仍远小于上游允许的并发；上限的意义是「慢模型时快速跳过」，不是节省资源。
+_MAX_WORKERS = 8
+_MAX_INFLIGHT = 16
 
 _QUOTE_CHARS = "「」\"'“”‘’《》"
 
@@ -129,26 +131,31 @@ class MemoryQueryRewriter:
                 logger.info("记忆%s跳过：并发已满", tag)
                 return None
             type(self)._inflight += 1
+        # 计数必须在**本函数**归还：此前放在子线程 `_invoke` 的 finally 里，
+        # 一旦 submit 抛异常或 `_invoke` 卡死（LLM 挂起），计数永不归还 →
+        # 泄漏满上限后所有改写/指代消解被永久跳过（线上表现为「追问慢慢变差」）。
         try:
             future = self._executor.submit(self._invoke, model, prompt)
-            raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
-        except FuturesTimeout:
-            logger.info("记忆%s超时（%.1fs），退回原查询", tag, cfg.timeout_seconds)
-            return None
+            try:
+                raw = future.result(timeout=float(cfg.timeout_seconds or 2.5))
+            except FuturesTimeout:
+                # 超时的任务若还没开始执行就取消，别让它继续排队挤占后续请求
+                future.cancel()
+                logger.info("记忆%s超时（%.1fs），退回原查询", tag, cfg.timeout_seconds)
+                return None
         except Exception:
             logger.warning("记忆%s失败，退回原查询", tag, exc_info=True)
             return None
+        finally:
+            with self._lock:
+                type(self)._inflight -= 1
         return self._normalize(raw, original)
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
     def _invoke(self, model, prompt: str):
-        """真正调用模型；无论成败都归还并发计数。"""
-        try:
-            return model.invoke(prompt)
-        finally:
-            with self._lock:
-                type(self)._inflight -= 1
+        """真正调用模型（并发计数由 ``_complete`` 统一归还，这里不再管理）。"""
+        return model.invoke(prompt)
 
     @classmethod
     def _get_model(cls):

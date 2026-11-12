@@ -82,7 +82,7 @@ def test_api_provider_manager_should_create_tool_function_and_dispatch_parameter
         captured["headers"] = headers
         captured["cookies"] = cookies
         captured["timeout"] = timeout
-        return SimpleNamespace(text="tool-response")
+        return SimpleNamespace(text="tool-response", status_code=200, ok=True)
 
     monkeypatch.setattr(
         "internal.core.tools.api_tools.providers.api_provider_manager.requests.request",
@@ -95,7 +95,9 @@ def test_api_provider_manager_should_create_tool_function_and_dispatch_parameter
         url="https://api.example.com/items/{item_id}",
         method="post",
         description="desc",
-        headers=encrypt_headers([{"key": "x-api-key", "value": "fixed"}]),
+        # 契约：ApiToolResourceService 已把凭证解密成明文，api_provider_manager
+        # 运行时不再解密（见其 34-35 行注释）——这里直接造明文。
+        headers=[{"key": "x-api-key", "value": "fixed"}],
         parameters=[
             {"name": "item_id", "in": ParameterIn.PATH, "type": ParameterType.STR},
             {"name": "keyword", "in": ParameterIn.QUERY, "type": ParameterType.STR},

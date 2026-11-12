@@ -82,7 +82,7 @@ def test_api_tool_header_validator_should_enforce_dict_and_exact_keys(form_reque
             CreateApiToolReq.validate_headers(create_form, create_form.headers)
 
         create_form.headers.data = [{"key": "Authorization", "value": "Bearer token", "extra": 1}]
-        with pytest.raises(ValidationError, match="headers里的每一格元素都必须包含key和value两个属性"):
+        with pytest.raises(ValidationError, match="headers 的元素必须包含 key、value，可选 secret（布尔）"):
             CreateApiToolReq.validate_headers(create_form, create_form.headers)
 
         update_form = UpdateApiToolProviderReq(formdata=build_formdata(), meta={"csrf": False})
@@ -94,7 +94,7 @@ def test_api_tool_header_validator_should_enforce_dict_and_exact_keys(form_reque
             UpdateApiToolProviderReq.validate_headers(update_form, update_form.headers)
 
         update_form.headers.data = [{"key": "k", "value": "v", "extra": 1}]
-        with pytest.raises(ValidationError, match="headers里的每一格元素都必须包含key和value两个属性"):
+        with pytest.raises(ValidationError, match="headers 的元素必须包含 key、value，可选 secret（布尔）"):
             UpdateApiToolProviderReq.validate_headers(update_form, update_form.headers)
 
 
