@@ -18,9 +18,28 @@ DEFAULT_KEYS = {
     "default_sender": "",
     "from_name": "",
     "timeout": "30",
+    # 收信（IMAP）：主动式 Agent 的邮件回复入口。与 SMTP 同页配置，
+    # 默认关闭；开启后由 Celery 定时拉取未读回复。
+    "imap_host": "",
+    "imap_port": "993",
+    "imap_ssl": True,
+    "imap_username": "",
+    "imap_password": "",
+    "imap_folder": "INBOX",
+    "imap_enabled": False,
+    # 主动动态邮件通知总开关（默认关；开启后 L2+ 动态发邮件）
+    "proactive_notify_enabled": False,
 }
 
-_BOOL_KEYS = {"use_tls", "use_ssl"}
+_BOOL_KEYS = {
+    "use_tls",
+    "use_ssl",
+    "imap_ssl",
+    "imap_enabled",
+    "proactive_notify_enabled",
+}
+
+_SECRET_KEYS = ("password", "imap_password")
 
 # 密钥掩码哨兵：与 sms/push 配置保持同一约定（固定 "******"）。
 # 对外读取（GET /admin/mail-config）只返回哨兵；回传哨兵表示“不修改”，
@@ -61,7 +80,8 @@ class MailConfigService:
     @staticmethod
     def _mask_password(cfg: dict) -> dict:
         masked = dict(cfg)
-        masked["password"] = MASK if str(cfg.get("password") or "") else ""
+        for key in _SECRET_KEYS:
+            masked[key] = MASK if str(cfg.get(key) or "") else ""
         return masked
 
     def update_config(self, payload: dict) -> dict:
@@ -72,11 +92,11 @@ class MailConfigService:
             val = payload[k]
             if k in _BOOL_KEYS:
                 cfg[k] = str(val).lower() in ("true", "1", "yes", "on")
-            elif k == "password":
+            elif k in _SECRET_KEYS:
                 text = "" if val is None else str(val).strip()
                 # 掩码回传/空值都表示“保持原密码”，避免展示值把真实凭据覆盖掉。
                 if text and text != MASK:
-                    cfg["password"] = text
+                    cfg[k] = text
             elif val is not None and str(val).strip() != "":
                 cfg[k] = str(val).strip()
         host = cfg.get("smtp_host", "")
@@ -109,11 +129,22 @@ def _resolve_sender(cfg: dict):
     return formataddr((name, sender)) if name else sender
 
 
-def send_smtp(cfg: dict, *, recipients: list[str], subject: str, body: str, html: str | None = None) -> dict:
+def send_smtp(
+    cfg: dict,
+    *,
+    recipients: list[str],
+    subject: str,
+    body: str,
+    html: str | None = None,
+    headers: dict | None = None,
+) -> dict:
     """用 DB 配置发送邮件；成功返回 {"server": host, "recipients": n}。
 
     ``cfg`` 必须是 ``MailConfigService.get_send_config()`` 的结果（password 为真实值）。
     展示配置的掩码 ``******`` 不得传入本函数。
+
+    ``headers`` 用于主动通知：``Message-ID`` / ``Reply-To`` 是邮件回复匹配的依据，
+    必须由调用方传入（默认不设置，保持验证码邮件行为不变）。
     """
     host = cfg.get("smtp_host") or ""
     if not host:
@@ -130,6 +161,9 @@ def send_smtp(cfg: dict, *, recipients: list[str], subject: str, body: str, html
     msg["Subject"] = subject
     msg["From"] = _resolve_sender(cfg)
     msg["To"] = ", ".join(recipients)
+    for key, value in (headers or {}).items():
+        if value:
+            msg[key] = value
 
     if use_ssl:
         smtp = smtplib.SMTP_SSL(host, port, timeout=timeout)

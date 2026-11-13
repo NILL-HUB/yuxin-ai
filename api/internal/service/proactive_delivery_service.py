@@ -87,6 +87,13 @@ class ProactiveDeliveryService:
                 outcome.channels.append("ws")
             else:
                 outcome.skipped["ws"] = reason
+            # 邮件通道：APP 推送需资质、短信风控严格，邮件是当前最易落地的可达方式。
+            # 开关/收件人/发信参数统一由 mail_config 管理；失败只记录，不影响动态落库。
+            email_ok, email_reason = self._deliver_email(item)
+            if email_ok:
+                outcome.channels.append("email")
+            elif email_reason:
+                outcome.skipped["email"] = email_reason
 
         self._record(item, outcome)
         return outcome
@@ -142,6 +149,18 @@ class ProactiveDeliveryService:
         except Exception as exc:  # 通道不可用 → 降级为纯动态流
             logger.warning("主动动态 WS 投递失败: %s", exc, exc_info=True)
             return False, "ws_unavailable"
+
+    def _deliver_email(self, item: Any) -> tuple[bool, str]:
+        """邮件通道（单一实现：ProactiveEmailService.notify）。"""
+        try:
+            from internal.service.proactive_email_service import (
+                ProactiveEmailService,
+            )
+
+            return ProactiveEmailService(session=self.session).notify(item)
+        except Exception:
+            logger.warning("主动动态邮件投递失败", exc_info=True)
+            return False, "email_unavailable"
 
     @staticmethod
     def _iso(value: Any) -> str:

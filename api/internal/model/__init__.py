@@ -32,6 +32,7 @@ from .video_draft import VideoDraft, VideoDraftRevision
 from .tag import Tag, AppTag, WorkflowTag
 from .tool_confirmation import ToolConfirmation
 from .proactive_feed import ProactiveFeedItem
+from .proactive_email import ProactiveEmailInbound, ProactiveEmailOutbox
 from .work_item import WorkItem, WorkItemEvent, WorkMandate
 from .effect import Effect
 from .agent_action import AgentActionReview, AgentUndoEntry

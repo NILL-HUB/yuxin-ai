@@ -17,6 +17,14 @@ const form = reactive<MailConfigPayload>({
   default_sender: '',
   from_name: '',
   timeout: 30,
+  imap_host: '',
+  imap_port: 993,
+  imap_ssl: true,
+  imap_username: '',
+  imap_password: '',
+  imap_folder: 'INBOX',
+  imap_enabled: false,
+  proactive_notify_enabled: false,
 })
 
 const loading = ref(false)
@@ -46,6 +54,7 @@ const loadConfig = async () => {
     Object.assign(form, {
       ...configs,
       smtp_port: configs.smtp_port ? Number(configs.smtp_port) : 587,
+      imap_port: configs.imap_port ? Number(configs.imap_port) : 993,
       timeout: configs.timeout ? Number(configs.timeout) : 30,
     })
   } catch (error) {
@@ -129,6 +138,34 @@ onMounted(loadConfig)
           </a-form-item>
           <a-form-item :label="t('admin.messageConfig.mail.timeout')" field="timeout">
             <a-input-number v-model="form.timeout" :min="1" :max="300" :style="{ width: '220px' }" />
+          </a-form-item>
+
+          <a-divider>{{ t('admin.messageConfig.mail.imapSection') }}</a-divider>
+          <a-form-item :label="t('admin.messageConfig.mail.imapEnabled')">
+            <a-switch v-model="form.imap_enabled" />
+            <span class="security-label">{{ t('admin.messageConfig.mail.imapEnabledHint') }}</span>
+          </a-form-item>
+          <a-form-item :label="t('admin.messageConfig.mail.imapHost')" field="imap_host">
+            <a-input v-model="form.imap_host" :placeholder="t('admin.messageConfig.mail.imapHostPlaceholder')" />
+          </a-form-item>
+          <a-form-item :label="t('admin.messageConfig.mail.imapPort')" field="imap_port">
+            <a-input-number v-model="form.imap_port" :min="1" :max="65535" :style="{ width: '220px' }" />
+          </a-form-item>
+          <a-form-item :label="t('admin.messageConfig.mail.imapSsl')">
+            <a-switch v-model="form.imap_ssl" />
+          </a-form-item>
+          <a-form-item :label="t('admin.messageConfig.mail.imapUsername')" field="imap_username">
+            <a-input v-model="form.imap_username" :placeholder="t('admin.messageConfig.mail.imapUsernamePlaceholder')" />
+          </a-form-item>
+          <a-form-item :label="t('admin.messageConfig.mail.imapPassword')" field="imap_password">
+            <a-input-password v-model="form.imap_password" :placeholder="t('admin.messageConfig.mail.imapPasswordPlaceholder')" autocomplete="new-password" />
+          </a-form-item>
+          <a-form-item :label="t('admin.messageConfig.mail.imapFolder')" field="imap_folder">
+            <a-input v-model="form.imap_folder" :placeholder="'INBOX'" />
+          </a-form-item>
+          <a-form-item :label="t('admin.messageConfig.mail.proactiveNotify')">
+            <a-switch v-model="form.proactive_notify_enabled" />
+            <span class="security-label">{{ t('admin.messageConfig.mail.proactiveNotifyHint') }}</span>
           </a-form-item>
         </a-form>
       </a-spin>

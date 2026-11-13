@@ -11,6 +11,16 @@ export interface MailConfigPayload {
   default_sender: string
   from_name: string
   timeout: number
+  // 收信（IMAP）：主动式 Agent 的邮件回复入口
+  imap_host: string
+  imap_port: number
+  imap_ssl: boolean
+  imap_username: string
+  imap_password: string
+  imap_folder: string
+  imap_enabled: boolean
+  // 主动动态邮件通知总开关
+  proactive_notify_enabled: boolean
 }
 
 export interface SmsConfigPayload {

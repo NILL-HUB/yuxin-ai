@@ -116,6 +116,7 @@ TASK_MODULES = [
     "internal.task.effect_tasks",
     "internal.task.work_item_tasks",
     "internal.task.proactive_assessment_tasks",
+    "internal.task.proactive_email_tasks",
     "internal.task.tool_usage_tasks",
     "internal.task.tool_lifecycle_tasks",
     "internal.task.tool_catalog_tasks",
@@ -148,6 +149,7 @@ import internal.task.assistant_agent_tasks as _task_assistant_agent  # noqa: F40
 import internal.task.effect_tasks as _task_effect  # noqa: F401,E402
 import internal.task.work_item_tasks as _task_work_item  # noqa: F401,E402
 import internal.task.proactive_assessment_tasks as _task_proactive_assessment  # noqa: F401,E402
+import internal.task.proactive_email_tasks as _task_proactive_email  # noqa: F401,E402
 import internal.task.tool_usage_tasks as _task_tool_usage  # noqa: F401,E402
 import internal.task.tool_lifecycle_tasks as _task_tool_lifecycle  # noqa: F401,E402
 import internal.task.tool_catalog_tasks as _task_tool_catalog  # noqa: F401,E402
@@ -203,6 +205,12 @@ beat_schedule.update(
             # （第三方长等待 = 线程被占死）；异步化后长等待彻底消失。
             "task": "internal.task.bailian_video_tasks.poll_ai_video_jobs",
             "schedule": crontab(minute="*"),  # 每分钟一次
+            "args": [],
+        },
+        # 主动邮件回复轮询：用户直接回复通知邮件，2 分钟内进入小钰继续执行。
+        "proactive-email-poll": {
+            "task": "internal.task.proactive_email_tasks.poll_proactive_email_replies",
+            "schedule": crontab(minute="*/2"),
             "args": [],
         },
         "schedule-stale-run-cleanup": {
