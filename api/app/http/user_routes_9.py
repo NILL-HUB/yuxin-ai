@@ -444,11 +444,16 @@ def register_routes(quart_app):
             overall = "degraded"
 
         try:
-            from internal.service.memory.recall_stats import snapshot as recall_snapshot
+            from internal.service.memory.recall_stats import (
+                snapshot as recall_snapshot,
+                wait_snapshot,
+            )
 
             recall_stats = recall_snapshot()
+            recall_wait = wait_snapshot()
         except Exception:
             recall_stats = {}
+            recall_wait = {}
 
         return a._ok({
             "status": overall,
@@ -459,6 +464,8 @@ def register_routes(quart_app):
             "uptime_seconds": round(time.time() - _SERVICE_START_TIME, 2),
             # 当前进程视角的召回 SLO 快照：p50/p95、超预算率、空注入率、意图分布。
             "recall": recall_stats,
+            # 召回**实际等待**：hidden_ratio 高 = 召回被上游掩盖、用户感知不到延迟。
+            "recall_wait": recall_wait,
         })
 
     @quart_app.get("/memory/user-model/predict")

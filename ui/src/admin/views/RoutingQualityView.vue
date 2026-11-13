@@ -11,6 +11,7 @@ import {
   getAdminRoutingQualityMetrics,
   listAdminRoutingQualitySuggestions,
 } from '@/admin/services/admin-routing-quality'
+import { getMemoryRecallHealth } from '@/admin/services/admin-memory-health'
 import {
   acceptSuggestion,
   dismissSuggestion,
@@ -25,6 +26,7 @@ import { formatMilliseconds } from '@/shared/utils/duration'
 
 const { t } = useI18n()
 const loading = ref(false)
+const memoryHealth = ref<Awaited<ReturnType<typeof getMemoryRecallHealth>> | null>(null)
 const metrics = ref<AdminRoutingQualityMetrics | null>(null)
 const suggestions = ref<AdminRoutingOptimizationSuggestion[]>([])
 const activeRange = ref('30d')
@@ -65,7 +67,43 @@ const rangeParams = (range: string): { start_at?: string; end_at?: string } | un
   return { start_at: String(now - days * 86400), end_at: String(now) }
 }
 
+const memoryHealthCards = computed(() => {
+  const recall = memoryHealth.value?.recall ?? {}
+  const wait = memoryHealth.value?.recall_wait ?? {}
+  return [
+    {
+      key: 'p50',
+      label: t('admin.routingQuality.memoryHealth.recallP50'),
+      value: `${Math.round(Number(recall.p50_ms ?? 0))} ms`,
+    },
+    {
+      key: 'hidden',
+      label: t('admin.routingQuality.memoryHealth.hiddenRatio'),
+      value: `${Math.round(Number(wait.hidden_ratio ?? 0) * 100)}%`,
+    },
+    {
+      key: 'degraded',
+      label: t('admin.routingQuality.memoryHealth.rerankDegraded'),
+      value: String(recall.rerank_degraded ?? 0),
+    },
+    {
+      key: 'deep',
+      label: t('admin.routingQuality.memoryHealth.deepRecall'),
+      value: String(wait.deep_recall_count ?? 0),
+    },
+  ]
+})
+
+const loadMemoryHealth = async () => {
+  try {
+    memoryHealth.value = await getMemoryRecallHealth()
+  } catch {
+    memoryHealth.value = null
+  }
+}
+
 const loadData = async () => {
+  void loadMemoryHealth()
   const token = ++requestToken.value
   const params = rangeParams(activeRange.value)
   loading.value = true
@@ -498,6 +536,24 @@ const suggestionActionKeys = (suggestion: AdminRoutingOptimizationSuggestion): s
         </button>
       </div>
     </header>
+
+    <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="text-sm font-medium text-slate-500">
+          {{ t('admin.routingQuality.memoryHealth.title') }}
+        </h2>
+        <span class="text-xs text-slate-400">{{ t('admin.routingQuality.memoryHealth.hint') }}</span>
+      </div>
+      <dl class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div v-for="card in memoryHealthCards" :key="card.key">
+          <dt class="text-xs text-slate-500">{{ card.label }}</dt>
+          <dd class="mt-1 text-xl font-semibold tracking-tight text-slate-900">{{ card.value }}</dd>
+        </div>
+      </dl>
+      <p class="mt-3 text-xs leading-5 text-slate-500">
+        {{ t('admin.routingQuality.memoryHealth.judgement') }}
+      </p>
+    </section>
 
     <section class="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
       <article

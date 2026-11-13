@@ -20,6 +20,10 @@ _samples: Deque[Dict[str, object]] = deque(maxlen=_MAX_SAMPLES)
 # rerank 静默降级计数（进程级累计）：重排失败时结果退回原顺序，**用户侧不可见
 # 但记忆质量下降**。此前只有 error 日志，无法在 /memory/health 上监控。
 _rerank_degraded = 0
+# 「召回实际等待时长」样本（2026-11-14）：召回是**早启动、晚 join**的，用户真正
+# 多等的只是 `handle.result(budget)` 的耗时。这个值 ≈0 说明召回已被上游
+# （指挥官决策等 LLM 调用）完全掩盖——用它回答「召回延迟用户能不能感觉到」。
+_wait_samples: Deque[Dict[str, object]] = deque(maxlen=_MAX_SAMPLES)
 
 
 def record_recall(
@@ -54,11 +58,66 @@ def rerank_degraded_count() -> int:
         return _rerank_degraded
 
 
+def record_recall_wait(
+    *, recall_wait_ms: float, budget_s: float | None, deep_recall: bool = False
+) -> None:
+    """记录一次召回的**实际等待**时长（`result()` 耗时，不是检索总耗时）。"""
+    with _lock:
+        _wait_samples.append(
+            {
+                "wait_ms": max(float(recall_wait_ms or 0.0), 0.0),
+                "budget_s": float(budget_s or 0.0),
+                "deep": bool(deep_recall),
+            }
+        )
+
+
+def wait_snapshot() -> Dict[str, object]:
+    """召回等待快照：回答「召回延迟是否被上游掩盖」。
+
+    - ``hidden_ratio``：wait < 100ms 的占比。召回早启动、晚 join，若 join 时
+      已经跑完，用户额外等待≈0 → 该比例高说明**召回延迟用户感知不到**；
+    - ``exhausted_ratio``：wait 达到预算 95% 以上的占比（说明被预算截断，
+      此时召回质量可能不完整）；
+    - ``deep_recall_count``：深回忆请求数（用户显式要求翻记忆的次数）。
+    """
+    with _lock:
+        items = list(_wait_samples)
+    if not items:
+        return {
+            "samples": 0,
+            "wait_p50_ms": 0.0,
+            "wait_p95_ms": 0.0,
+            "hidden_ratio": 0.0,
+            "exhausted_ratio": 0.0,
+            "deep_recall_count": 0,
+        }
+    waits = [float(x["wait_ms"]) for x in items]
+    hidden = sum(1 for w in waits if w < 100.0)
+    exhausted = 0
+    for x in items:
+        budget_ms = float(x["budget_s"] or 0.0) * 1000.0
+        if budget_ms > 0 and float(x["wait_ms"]) >= budget_ms * 0.95:
+            exhausted += 1
+    return {
+        "samples": len(items),
+        "wait_p50_ms": _percentile(waits, 0.5),
+        "wait_p95_ms": _percentile(waits, 0.95),
+        "hidden_ratio": round(hidden / len(items), 3),
+        "exhausted_ratio": round(exhausted / len(items), 3),
+        "deep_recall_count": sum(1 for x in items if x["deep"]),
+    }
+
+
 def reset_rerank_degraded() -> None:
     """测试用：清零计数。"""
     global _rerank_degraded
     with _lock:
         _rerank_degraded = 0
+# 「召回实际等待时长」样本（2026-11-14）：召回是**早启动、晚 join**的，用户真正
+# 多等的只是 `handle.result(budget)` 的耗时。这个值 ≈0 说明召回已被上游
+# （指挥官决策等 LLM 调用）完全掩盖——用它回答「召回延迟用户能不能感觉到」。
+_wait_samples: Deque[Dict[str, object]] = deque(maxlen=_MAX_SAMPLES)
 
 
 def _percentile(values: List[float], p: float) -> float:

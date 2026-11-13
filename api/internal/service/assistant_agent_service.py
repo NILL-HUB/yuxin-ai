@@ -3355,6 +3355,7 @@ class AssistantAgentService(BaseService):
         # 记忆引擎关闭、Neo4j/向量库不可用、检索超时均静默降级为空，不影响主回复流。
         # 等待预算按指挥官复杂度动态放宽：simple 2.5s / moderate 6s / complex 10s。
         # 未知复杂度传 None → 沿用 MemoryRecallPolicy 按提问类型算出的预算。
+        _deep_recall_requested = False
         recall_wait_budget = _recall_wait_budget_for_complexity(
             None if routing_decision is None else routing_decision.get("complexity")
         )
@@ -3368,7 +3369,8 @@ class AssistantAgentService(BaseService):
                 MemoryRecallPolicy,
             )
 
-            if MemoryRecallPolicy.is_deep_recall(req.query.data):
+            _deep_recall_requested = MemoryRecallPolicy.is_deep_recall(req.query.data)
+            if _deep_recall_requested:
                 recall_wait_budget = DEEP_RECALL_BUDGET_SECONDS
                 logger.info(
                     "记忆召回：用户显式要求深回忆，等待预算提升到 %.0fs",
@@ -3381,7 +3383,20 @@ class AssistantAgentService(BaseService):
             recall_wait_budget if recall_wait_budget is not None else -1.0,
             None if routing_decision is None else routing_decision.get("complexity"),
         )
+        _recall_join_started = time.perf_counter()
         memory_recall = memory_recall_handle.result(recall_wait_budget)
+        # 观测（2026-11-14）：记录「join 的实际等待」——≈0 说明召回在指挥官决策
+        # 期间已跑完，用户额外等待为零。指标见 /memory/health 的 recall_wait。
+        try:
+            from internal.service.memory.recall_stats import record_recall_wait
+
+            record_recall_wait(
+                recall_wait_ms=(time.perf_counter() - _recall_join_started) * 1000.0,
+                budget_s=recall_wait_budget,
+                deep_recall=bool(_deep_recall_requested),
+            )
+        except Exception:
+            logger.debug("召回等待指标上报失败（忽略）", exc_info=True)
         user_memory_text = memory_recall.text
         # P1-7：活跃长期目标进入上下文，让 Agent 能围绕目标主动对齐。
         # 外部资讯查询（新闻/天气/搜索等）不注入目标：否则目标进展会被拼进

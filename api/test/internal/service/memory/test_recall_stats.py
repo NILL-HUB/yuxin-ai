@@ -44,3 +44,32 @@ def test_rerank_degraded_counter_is_exposed_in_snapshot():
     recall_stats.record_rerank_degraded()
     assert recall_stats.snapshot()["rerank_degraded"] == 2
     recall_stats.reset_rerank_degraded()
+
+
+def test_wait_snapshot_separates_hidden_and_exhausted():
+    """召回等待指标：hidden_ratio 高 = 被上游掩盖（用户无感）；exhausted = 被预算截断。"""
+    from internal.service.memory import recall_stats
+
+    recall_stats._wait_samples.clear()
+
+    # 三次：两次几乎瞬间返回（被掩盖）、一次吃满预算（被截断）
+    recall_stats.record_recall_wait(recall_wait_ms=5.0, budget_s=6.0, deep_recall=False)
+    recall_stats.record_recall_wait(recall_wait_ms=12.0, budget_s=6.0, deep_recall=True)
+    recall_stats.record_recall_wait(recall_wait_ms=5900.0, budget_s=6.0, deep_recall=False)
+
+    snap = recall_stats.wait_snapshot()
+
+    assert snap["samples"] == 3
+    assert snap["hidden_ratio"] == round(2 / 3, 3), "两条 <100ms 应算被掩盖"
+    assert snap["exhausted_ratio"] == round(1 / 3, 3)
+    assert snap["deep_recall_count"] == 1
+    assert snap["wait_p50_ms"] > 0
+
+
+def test_wait_snapshot_empty():
+    from internal.service.memory import recall_stats
+
+    recall_stats._wait_samples.clear()
+    snap = recall_stats.wait_snapshot()
+    assert snap["samples"] == 0
+    assert snap["hidden_ratio"] == 0.0

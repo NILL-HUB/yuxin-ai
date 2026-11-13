@@ -1,5 +1,15 @@
 export default  {
       title: '路由质量',
+      memoryHealth: {
+        title: '记忆召回健康（当前进程）',
+        hint: '早启动、晚取回：命中即时返回说明召回被上游掩盖、用户无额外等待',
+        recallP50: '召回耗时 p50',
+        hiddenRatio: '被掩盖比例',
+        rerankDegraded: '重排降级次数',
+        deepRecall: '深回忆请求数',
+        judgement:
+          '「被掩盖比例」高说明召回延迟用户感知不到，无需优化；若「重排降级次数」>0，说明 rerank 调用失败后退回原顺序，需检查上游限流。',
+      },
       description: '查看路由质量指标与半自动调优建议',
       totalCount: '总调用数',
       totalCountHint: '所选时间范围内产生的路由调用总数',

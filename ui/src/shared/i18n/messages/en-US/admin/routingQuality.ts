@@ -1,5 +1,15 @@
 export default  {
       title: 'Routing quality',
+      memoryHealth: {
+        title: 'Memory recall health (this process)',
+        hint: 'Started early, joined late: near-zero wait means recall is hidden behind upstream work',
+        recallP50: 'Recall p50',
+        hiddenRatio: 'Hidden ratio',
+        rerankDegraded: 'Rerank degradations',
+        deepRecall: 'Deep recall requests',
+        judgement:
+          'A high hidden ratio means users cannot perceive recall latency, so optimizing it is unnecessary. If rerank degradations > 0, rerank failed and fell back to the original order — check upstream throttling.',
+      },
       description: 'Review routing quality metrics and tuning suggestions',
       totalCount: 'Total calls',
       totalCountHint: 'Routing calls produced within the selected time range',

@@ -150,8 +150,6 @@ def touch_memory_access(
     driver,
     owner_key: str,
     node_ids: list[str],
-    *,
-    promote_cold: bool = False,
 ) -> int:
     """批量回写访问反馈（节点计数 + Episode/Diary 出边强化）。
 
@@ -178,11 +176,7 @@ def touch_memory_access(
     WHERE n.node_id IN $node_ids
       AND {owner.neo4j_filter_condition("n")}
     SET n.access_count = coalesce(n.access_count, 0) + 1,
-        n.last_accessed = $now,
-        n.storage_tier = CASE
-            WHEN $promote_cold AND n.storage_tier = 'cold' THEN 'hot'
-            ELSE n.storage_tier
-        END
+        n.last_accessed = $now
     RETURN count(n) AS touched
     """
     # 只强化 Episode/Diary 的出边：Entity 的出边跨记忆共享，单次召回的实体

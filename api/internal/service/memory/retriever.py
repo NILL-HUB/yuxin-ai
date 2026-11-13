@@ -357,12 +357,21 @@ class MemoryRetriever:
                 logger.warning("识别模糊提问失败（忽略）", exc_info=True)
 
         # 访问反馈：只对最终返回集回写（System 1 的 Digest 文本不涉及具体节点）
-        self._touch_access_best_effort(
-            results,
-            owner_key,
-            # 深回忆命中冷层 → 抽回 hot（用户明确要它，说明它是长期相关的）
-            promote_cold=bool(plan is not None and getattr(plan, "deep_recall", False)),
-        )
+        self._touch_access_best_effort(results, owner_key)
+        # 深回忆命中冷层 → 「再巩固」抽回热层。
+        # 复用既有 `reconsolidate_cold_nodes`（它还会做显著性 +0.1 与 PG 投影同步，
+        # 比在 touch_memory_access 里加一个 tier CASE 更完整）；该方法内部只处理
+        # storage_tier='cold' 的 Episode/Diary，其余节点无副作用。
+        if plan is not None and getattr(plan, "deep_recall", False):
+            try:
+                from app.http.app import injector
+                from internal.service.memory.ledger_writer import LedgerWriter
+
+                injector.get(LedgerWriter).reconsolidate_cold_nodes(
+                    owner_key, [r.memory_id for r in results if r.memory_id != "digest"]
+                )
+            except Exception:
+                logger.warning("深回忆再巩固失败（不影响召回）", exc_info=True)
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
         return results
 
@@ -964,9 +973,7 @@ class MemoryRetriever:
             item for item, score in zip(candidates, scores) if score >= threshold
         ]
 
-    def _touch_access_best_effort(
-        self, results, owner_key: str, *, promote_cold: bool = False
-    ) -> None:
+    def _touch_access_best_effort(self, results, owner_key: str) -> None:
         """回写命中节点的访问计数；失败只记日志，绝不影响召回。"""
         node_ids = [
             result.memory_id
@@ -976,9 +983,7 @@ class MemoryRetriever:
         if not node_ids:
             return
         try:
-            touch_memory_access(
-                self._get_driver(), owner_key, node_ids, promote_cold=promote_cold
-            )
+            touch_memory_access(self._get_driver(), owner_key, node_ids)
         except Exception:
             logger.warning(
                 "记忆访问反馈回写失败（不影响召回）owner=%s", owner_key, exc_info=True

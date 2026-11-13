@@ -85,8 +85,24 @@ def test_with_query_recomputes_deep_recall():
     assert upgraded.deep_recall is True
 
 
-def test_touch_access_promotes_cold_only_when_asked():
-    """抽热只在 promote_cold=True 时发生（普通召回不能把冷层全抽干）。"""
-    from internal.service.memory.ledger_writer import touch_memory_access
+def test_deep_recall_reuses_existing_reconsolidate():
+    """抽热必须复用既有 `reconsolidate_cold_nodes`，不能再写一套 tier 提升。
 
-    assert touch_memory_access(None, "user:00000000-0000-0000-0000-000000000001", ["n1"]) == 0
+    既有实现还做「显著性 +0.1」与「PG 投影 tier 同步」，只改图节点 storage_tier
+    会让两边不一致（常规召回读 PG 侧 tier 时仍看到 cold）。
+    """
+    import inspect
+
+    from internal.service.memory import retriever as retriever_mod
+    from internal.service.memory.ledger_writer import LedgerWriter
+
+    assert hasattr(LedgerWriter, "reconsolidate_cold_nodes")
+    src = inspect.getsource(retriever_mod.MemoryRetriever.retrieve)
+    assert "reconsolidate_cold_nodes" in src, (
+        "深回忆必须在 retrieve 里调用 reconsolidate_cold_nodes（复用），"
+        "而不是在 touch_memory_access 里另写 tier CASE"
+    )
+    # 反证：touch_memory_access 不再有 promote_cold 参数（避免第二套）
+    from internal.service.memory import ledger_writer as lw_mod
+
+    assert "promote_cold" not in inspect.getsource(lw_mod.touch_memory_access)
