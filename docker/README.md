@@ -23,7 +23,13 @@ api/
 
 docker/
 ├── docker-compose.yaml     # 生产环境服务编排
-├── docker-compose.ui-dev.yaml # UI 开发模式覆盖（唯一规范，配合 ui-dev.ps1/sh）
+├── docker-compose.ui-dev.yaml    # UI 开发模式覆盖（唯一规范，配合 ui-dev.ps1/sh）
+├── docker-compose.api-dev.yaml   # 后端开发模式覆盖（DEV_RELOAD=1，配合 api-dev.ps1/sh）
+├── docker-compose.api-prod.yaml  # 后端生产模式覆盖（DEV_RELOAD=0，配合 api-prod.ps1/sh）
+├── ui-dev.ps1 / ui-dev.sh        # UI 切开发模式
+├── ui-prod.ps1 / ui-prod.sh      # UI 切生产模式
+├── api-dev.ps1 / api-dev.sh      # 后端切开发模式（热重载）
+├── api-prod.ps1 / api-prod.sh    # 后端切生产模式（不热重载）
 ├── start.sh                # 交互式启动脚本
 ├── security-check.sh       # 敏感信息安全检查
 ├── nginx/                  # Nginx 反向代理（entrypoint.sh 动态生成配置）
@@ -195,26 +201,42 @@ docker/ui-prod.sh         # 或 Windows: docker\ui-prod.ps1
 - `llmops-ui` 以 dev 镜像运行 Vite 开发服务器（http://localhost:3000，热更新，源码挂载，保存即生效）
 - 不变更 `container_name` 与端口，外层 `llmops-nginx`（http://localhost:80）无需改动即透传
 
-### 方式三：后端热重载（DEV_RELOAD，配合源码挂载）
+### 方式三：后端开发 / 生产套件（一键切换，唯一规范路径）
 
-> 后端源码虽以 volume 挂载（`../api → /app/api`），但 **Python 模块不会自动重载**。
-> 在 `api/.env` 里设 `DEV_RELOAD=1` 即可让 API / Celery / Beat 改代码后自动生效，
-> **无需重建镜像、无需手动 restart**（默认 `0`，**生产必须保持 `0`**）。
+> 后端与前端采用同一套切换模式：**开发套件**打开 `DEV_RELOAD`（改 `.py` 自动重启），
+> **生产套件**显式关闭（多 worker、进程稳定）。两套都用 `docker/api-dev.*` /
+> `docker/api-prod.*` 一键切换。
+>
+> **不要手改 `api/.env` 的 `DEV_RELOAD` 期望切模式**：`.env` 只作为缺省值，
+> 脚本叠加的 compose 覆盖（`docker-compose.api-dev.yaml` / `api-prod.yaml`）才是
+> 当前生效值——这样不会出现「以为切了生产、其实 .env 还是 1」的假象。
 
-```bash
-# api/.env
-DEV_RELOAD=1
-```
+开发模式（热重载）：
 
 ```bash
 cd docker
-docker compose up -d llmops-api llmops-celery llmops-celery-beat   # 让开关生效
+docker/api-dev.sh          # 或 Windows: docker\api-dev.ps1
 ```
 
-- `MODE=asgi` → `uvicorn --reload --reload-dir /app/api`（**强制单 worker**，忽略 `ASGI_WORKER_AMOUNT`）
-- `MODE=celery` / `celery-beat` → 由 `watchfiles` 托管（`api/scripts/dev_reload.py`），`.py` 变更即重启进程树
-- 忽略目录：`DEV_RELOAD_SKIP_DIRS`（冒号分隔，默认 `/app/api/test`）——改测试用例不会触发重启
-- **reload 覆盖不到、仍需手动处理**：alembic 迁移（改迁移需 `docker restart llmops-api`）；入口脚本 `api/docker/entrypoint.sh` 与依赖 `requirements.txt`（需 `docker compose build llmops-api` 重建镜像）；`browser-worker` / `computer-worker`（由 compose `command:` 启动，不在热重载范围）
+- `llmops-api`：`uvicorn --reload --reload-dir /app/api`（**强制单 worker**，忽略 `ASGI_WORKER_AMOUNT`）
+- `llmops-celery` / `llmops-celery-memory` / `llmops-celery-beat`：由 `watchfiles` 托管（`api/scripts/dev_reload.py`），`.py` 变更即重启进程树
+- 覆盖四个常驻服务；云端渲染 worker（`llmops-render-worker`，profile 默认关闭）若在运行会一并切换
+- 忽略目录：`DEV_RELOAD_SKIP_DIRS`（冒号分隔，默认 `/app/api/test:/app/api/tmp`）——改测试/临时文件不会触发重启
+- ⚠️ 热重载会因 `api/` 下**任何** `.py` 变更重启（包括并行开发中的其它模块）。跑长任务/验收（视频渲染、数字人口播、批处理）前先切生产
+
+生产模式（不热重载）：
+
+```bash
+cd docker
+docker/api-prod.sh         # 或 Windows: docker\api-prod.ps1
+```
+
+- `DEV_RELOAD=0`：API 走 `ASGI_WORKER_AMOUNT`（默认 2）多 worker；Celery/Beat 不随代码变更重启
+- 改 Python 代码后需重启对应容器才生效；继续开发运行 `docker/api-dev.sh`
+
+**唯一入口约束**：后端模式切换只允许 `docker/docker-compose.api-dev.yaml` + `docker-compose.api-prod.yaml` + `docker/api-dev.*` / `api-prod.*` 这一套；**禁止再新建第二个 dev/prod 覆盖文件**（与 UI 的 `ui-dev` 规则同源）。
+
+**reload 覆盖不到、仍需手动处理**：alembic 迁移（只在容器启动执行，改迁移需 `docker restart llmops-api`）；入口脚本 `api/docker/entrypoint.sh` 与依赖 `requirements.txt`（需 `docker compose build llmops-api` 重建镜像）；`browser-worker` / `computer-worker`（由 compose `command:` 启动，不在热重载范围）。
 
 ## 常见场景
 
@@ -312,8 +334,9 @@ docker compose ps
 
 `llmops-api` / `llmops-celery` **默认不热重载**：源码挂载只对「运行时读取的文件」（如 `api/internal/core/prompts/*.yaml`、技能包）即时生效，**Python 模块改动必须重启进程**。典型症状：新增的 admin 路由/权限被全局 RBAC 门禁 fail-closed 成 `403 无权限访问该管理接口`，而角色与权限配置完全正确（根因只是进程还是旧代码）。
 
-- 快速修复：`docker compose restart llmops-api llmops-celery llmops-celery-beat`
-- 长期开发：在 `api/.env` 设 `DEV_RELOAD=1`（见「本地开发 → 方式三」），此后改 `.py` 自动生效
+- 快速修复：`docker compose restart llmops-api llmops-celery llmops-celery-beat llmops-celery-memory`
+- 长期开发：运行 `docker/api-dev.sh`（见「本地开发 → 方式三：后端开发 / 生产套件」），此后改 `.py` 自动生效
+- 长任务/验收：运行 `docker/api-prod.sh` 关闭热重载，避免被并行开发的代码变更反复重启中断
 
 ### API Key 无效 / LangSmith 403 刷屏
 

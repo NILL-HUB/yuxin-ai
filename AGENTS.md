@@ -332,19 +332,30 @@
 - **dev 模式下源码改动不 rebuild**：`llmops-ui` 运行 Vite 时源码经 volume 挂载（`ui/src` 等），保存即 HMR，无需重建；依赖变更（`package.json`）才需重建 dev 镜像。
 - **OAuth 回调端口**：`api/.env(.example)` 的 `*_REDIRECT_URI` 指向**规范 dev 端口 3000**（nginx 统一入口），与 `5173` 等旧端口无关，改动前端端口时同步核对。
 
-## 后端开发热重载（DEV_RELOAD）
+## 后端开发 / 生产套件（DEV_RELOAD）
 
-后端源码以 volume 挂载（`../api → /app/api`），但 **Python 模块不会自动重载**；历史上因此出现过「磁盘上是新代码、跑起来是旧代码」的迷惑故障——典型症状：新增的 admin 路由/权限被全局 RBAC 门禁 fail-closed 成 403「无权限访问该管理接口」，而功能与权限本身完全正确（根因只是运行中的进程仍是旧代码）。为此提供**单一开关** `DEV_RELOAD`。
+### 两套套件（切换只走脚本，唯一入口）
 
-- **开关位置**：`api/.env`（经 compose `env_file` 注入；本机文件，已 gitignore）。默认 `0`，模板见 `api/.env.example`。**生产必须保持 `0`**。
-- **生效方式**（仅改 `api/docker/entrypoint.sh`，无第二套机制）：
-  - `MODE=asgi` → `uvicorn --reload --reload-dir /app/api`（**强制单 worker**，忽略 `ASGI_WORKER_AMOUNT`）。
-  - `MODE=celery` / `celery-beat` → 由 `api/scripts/dev_reload.py`（watchfiles 的 `run_process`）托管，`.py` 变更即重启进程树。
-- **reload 覆盖不到、仍需手动处理的场景**：
-  - 改了 **alembic 迁移**（迁移只在容器启动时执行一次）→ `docker restart llmops-api`；
-  - 改了 **入口脚本**（`entrypoint.sh` 是镜像内文件、非挂载）或 **依赖**（`requirements.txt`）→ 需 `docker compose build llmops-api` 重建镜像；
-  - `browser-worker` / `computer-worker` 由 compose `command:` 启动（不走 entrypoint 分发），不在热重载范围内。
+后端与前端 UI 采用同一套切换模式，**两套部署套件并存、按需切换**：
+
+| 模式 | 入口 | 生效值 | 行为 |
+|---|---|---|---|
+| 开发 | `docker/api-dev.sh` / `docker/api-dev.ps1` | `DEV_RELOAD=1` | API `uvicorn --reload`（单 worker）；Celery / Beat / 记忆 worker 由 watchfiles 托管，改 `.py` 即重启进程树 |
+| 生产 | `docker/api-prod.sh` / `docker/api-prod.ps1` | `DEV_RELOAD=0` | API 多 worker（`ASGI_WORKER_AMOUNT`）；Celery / Beat 进程稳定，不随代码变更重启 |
+
+- **覆盖文件**：`docker/docker-compose.api-dev.yaml`、`docker/docker-compose.api-prod.yaml`（**唯一**后端 dev/prod 覆盖，禁止再建第三个）。
+- **覆盖服务**：`llmops-api`、`llmops-celery`、`llmops-celery-memory`、`llmops-celery-beat`；`llmops-render-worker`（profile 默认关闭）在运行时一并切换。
+- **`.env` 只是缺省值**：`api/.env` 的 `DEV_RELOAD` 仅作为不叠加覆盖文件时的默认值；**不要靠手改 `.env` 切换模式**——脚本叠加的 compose `environment` 才是当前生效值，避免「以为切了生产、其实 `.env` 还是 1」。
+- **长任务/验收必须切生产**：热重载会因 `api/` 下**任何** `.py` 变更重启（包括并行开发中的其它模块），视频渲染、数字人口播、批处理等长任务会被反复中断。跑验收前 `docker/api-prod.sh`，验收完 `docker/api-dev.sh` 恢复开发。
+
+### 生效机制（entrypoint.sh 单一权威，无第二套）
+
+后端源码以 volume 挂载（`../api → /app/api`），但 **Python 模块不会自动重载**；历史上因此出现过「磁盘上是新代码、跑起来是旧代码」的迷惑故障——典型症状：新增的 admin 路由/权限被全局 RBAC 门禁 fail-closed 成 403「无权限访问该管理接口」，而功能与权限本身完全正确（根因只是运行中的进程仍是旧代码）。实现只有 `api/docker/entrypoint.sh` + `DEV_RELOAD` 一条链路：
+
+- `MODE=asgi` → `uvicorn --reload --reload-dir /app/api`（**强制单 worker**，忽略 `ASGI_WORKER_AMOUNT`）。
+- `MODE=celery` / `celery-beat` → 由 `api/scripts/dev_reload.py`（watchfiles 的 `run_process`）托管，`.py` 变更即重启进程树。
+- **reload 覆盖不到、仍需手动处理**：alembic 迁移（只在容器启动时执行一次）→ `docker restart llmops-api`；入口脚本（镜像内文件、非挂载）或依赖（`requirements.txt`）→ `docker compose build llmops-api` 重建镜像；`browser-worker` / `computer-worker` 由 compose `command:` 启动，不在热重载范围。
 - **依赖**：`watchfiles`（已入 `requirements.txt`）。`uvicorn` 自带 `StatReload` 可兜底，但 watchfiles 走 inotify，避免大目录轮询开销。
-- **忽略目录**：`DEV_RELOAD_SKIP_DIRS`（冒号分隔的**绝对路径前缀**，默认 `${DEV_RELOAD_WATCH_DIR}/test`）。uvicorn 侧经 `--reload-exclude`（其 `FileFilter` 以 `exclude_dir in path.parents` 判定，**必须传绝对目录**，glob 对 `test/internal/...` 无效）；celery/beat 侧经 `dev_reload.py` 的自定义过滤器。两侧同语义：**改测试用例不再触发重启**。
-- **规则**：**禁止再引入第二条「后端 dev 覆盖文件」**（与上方 UI 的「唯一 dev 覆盖」同源）；开关与分发一律收敛到 `entrypoint.sh` + `DEV_RELOAD`。
+- **忽略目录**：`DEV_RELOAD_SKIP_DIRS`（冒号分隔的**绝对路径前缀**，默认 `${DEV_RELOAD_WATCH_DIR}/test:${DEV_RELOAD_WATCH_DIR}/tmp`）。uvicorn 侧经 `--reload-exclude`（其 `FileFilter` 以 `exclude_dir in path.parents` 判定，**必须传绝对目录**，glob 对 `test/internal/...` 无效）；celery/beat 侧经 `dev_reload.py` 的自定义过滤器。两侧同语义：**改测试/临时文件不触发重启**。
+- **规则**：**禁止再引入第二条「后端 dev/prod 覆盖路径」**（与上方 UI 的「唯一 dev 覆盖」同源）；开关与分发一律收敛到 `entrypoint.sh` + `DEV_RELOAD` + 这四个切换脚本。
 

@@ -1,0 +1,41 @@
+# =============================================================================
+# 后端「开发模式」覆盖文件（配合 docker-compose.yaml 使用）
+#
+# 用途：打开 DEV_RELOAD，API / Celery / Beat / 记忆 worker 改 Python 代码即生效，
+#       无需重建镜像、无需手动 restart：
+#         - MODE=asgi        → uvicorn --reload（强制单 worker）
+#         - MODE=celery/beat → watchfiles 托管，.py 变更即重启进程树
+#
+# 与前端 docker-compose.ui-dev.yaml 对称：**唯一**后端 dev 覆盖文件，
+# 切换只走 docker/api-dev.ps1|sh；禁止再新建第二个 dev 覆盖文件。
+#
+# ⚠️ 热重载会因 api/ 下**任何** .py 变更重启进程（包括并行开发中的其它模块）。
+#    跑长任务/验收（视频渲染、数字人口播、批处理、大文件导出）前，先切生产套件：
+#      docker/api-prod.sh（Windows: docker\api-prod.ps1）
+#
+# 启动开发模式：
+#   docker compose -f docker/docker-compose.yaml \
+#                  -f docker/docker-compose.api-dev.yaml up -d \
+#                  llmops-api llmops-celery llmops-celery-memory llmops-celery-beat
+# =============================================================================
+services:
+  llmops-api:
+    environment:
+      DEV_RELOAD: '1'
+
+  llmops-celery:
+    environment:
+      DEV_RELOAD: '1'
+
+  llmops-celery-memory:
+    environment:
+      DEV_RELOAD: '1'
+
+  llmops-celery-beat:
+    environment:
+      DEV_RELOAD: '1'
+
+  # 云端渲染 worker（profile 默认关闭）；启用时同样跟随热重载开关。
+  llmops-render-worker:
+    environment:
+      DEV_RELOAD: '1'

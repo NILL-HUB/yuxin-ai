@@ -1,0 +1,34 @@
+# =============================================================================
+# 后端「生产模式」覆盖文件（配合 docker-compose.yaml 使用）
+#
+# 用途：显式关闭 DEV_RELOAD。即使 api/.env 里残留 DEV_RELOAD=1，切到生产套件
+#       后也不会热重载——避免「以为关了、其实还在被并行开发的改动重启」。
+#
+# 与前端 ui-prod 套件对称：切回生产只走 docker/api-prod.ps1|sh。
+#
+# 生产模式语义：
+#   - MODE=asgi        → uvicorn 多 worker（ASGI_WORKER_AMOUNT，默认 2）
+#   - MODE=celery/beat → 无 watchfiles 托管，进程稳定不重启
+#   - 改 Python 代码后需重启对应容器才生效（开发请切回 docker/api-dev.sh）
+# =============================================================================
+services:
+  llmops-api:
+    environment:
+      DEV_RELOAD: '0'
+
+  llmops-celery:
+    environment:
+      DEV_RELOAD: '0'
+
+  llmops-celery-memory:
+    environment:
+      DEV_RELOAD: '0'
+
+  llmops-celery-beat:
+    environment:
+      DEV_RELOAD: '0'
+
+  # 云端渲染 worker（profile 默认关闭）；启用时同样关闭热重载。
+  llmops-render-worker:
+    environment:
+      DEV_RELOAD: '0'
