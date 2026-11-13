@@ -40,13 +40,18 @@ class MemoryWriteDispatcher:
         conversation_id: str,
         allow_long_term: bool = True,
         message_id: str = "",
+        invoke_from: str = "",
     ) -> str | None:
         """用户端（首页助手 / WebApp）对话结束后写记忆。
 
         Args:
             account_id: 账号 id（字符串，跨进程安全的唯一主体标识）
-            allow_long_term: 定时任务/后台执行产生的是运维日志，传 False 只写日记
+            allow_long_term: 后台执行产生的是运维日志，传 False 只写日记
             message_id: 本轮助手消息 id（技能涌现钩子用；可空）
+            invoke_from: 会话来源（`schedule` 表示定时任务）。定时任务执行内容
+                不属于用户经历，**整轮跳过**——必须随消息携带，不能只靠执行时
+                回查会话行：定时任务会话可能已被清理，回查不到就会漏判并把
+                「现在是定时任务的执行时刻…」写成日记（2026-11-13 实测）。
         """
         return cls._dispatch(
             {
@@ -57,6 +62,7 @@ class MemoryWriteDispatcher:
                 "conversation_id": str(conversation_id),
                 "allow_long_term": bool(allow_long_term),
                 "message_id": str(message_id or ""),
+                "invoke_from": str(invoke_from or ""),
             }
         )
 

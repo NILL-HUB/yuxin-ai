@@ -63,8 +63,62 @@ def test_enqueue_user_passes_full_contract(monkeypatch):
             "conversation_id": "conv-1",
             "allow_long_term": False,
             "message_id": "",
+            "invoke_from": "",
         }
     ]
+
+
+def test_enqueue_user_carries_invoke_from(monkeypatch):
+    """定时任务来源必须随消息携带：执行期回查会话行可能因会话已清理而漏判。"""
+    from internal.service.memory import memory_write_dispatcher as mod
+    from internal.task import memory_write_tasks as task_mod
+
+    fake = _FakeTask()
+    monkeypatch.setattr(task_mod, "write_conversation_memory", fake)
+
+    mod.MemoryWriteDispatcher.enqueue_user(
+        account_id="acc-1",
+        query="现在是定时任务的执行时刻",
+        ai_response="今天是 2026-11-13 星期五",
+        conversation_id="conv-1",
+        allow_long_term=False,
+        invoke_from="schedule",
+    )
+
+    assert fake.calls[0]["invoke_from"] == "schedule"
+
+
+def test_task_skips_schedule_source_without_conversation_lookup(monkeypatch):
+    """schedule 来源整轮跳过（含日记），且不依赖会话行是否仍存在。"""
+    from internal.task import memory_write_tasks as task_mod
+
+    class _DB:
+        class session:
+            @staticmethod
+            def get(model, key):
+                raise AssertionError("schedule 来源不应再回查会话行")
+
+    import internal.extension.database_extension as db_mod
+
+    monkeypatch.setattr(db_mod, "db", _DB())
+    called = {"n": 0}
+    monkeypatch.setattr(
+        task_mod,
+        "_invoke_write",
+        lambda **kw: called.__setitem__("n", called["n"] + 1) or {"written": 1},
+    )
+
+    out = task_mod._write_memory_impl(
+        subject="user",
+        account_id="acc-1",
+        query="现在是定时任务的执行时刻",
+        ai_response="今天是 2026-11-13 星期五",
+        conversation_id="conv-1",
+        invoke_from="schedule",
+    )
+
+    assert out["skipped"] == "schedule_session"
+    assert called["n"] == 0
 
 
 def test_enqueue_admin_passes_agent_and_admin_ids(monkeypatch):

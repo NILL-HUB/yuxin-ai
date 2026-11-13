@@ -1919,6 +1919,7 @@ class AssistantAgentService(BaseService):
                         str(invoke_from or "") != InvokeFrom.SCHEDULE.value
                     ),
                     message_id=str(message_id or ""),
+                    invoke_from=str(invoke_from or ""),
                 )
         except Exception:
             logger.warning("记忆写入调度失败，不影响主流程", exc_info=True)
@@ -1975,6 +1976,11 @@ class AssistantAgentService(BaseService):
             # 能力缺口提案：只写提案，不创建；管理员审批后由系统自动创建发布
             tools.append(self.convert_propose_agent_creation_to_tool(account_id))
 
+        logger.debug(
+            "assistant runtime tools: app_config_service=%s has_app=%s",
+            self.app_config_service is not None,
+            has_app_context(),
+        )
         if self.app_config_service is not None:
             assistant_mcp_bindings = (
                 current_app.config.get("ASSISTANT_MCP_BINDINGS", [])
@@ -1983,9 +1989,16 @@ class AssistantAgentService(BaseService):
             )
             if not isinstance(assistant_mcp_bindings, list):
                 assistant_mcp_bindings = []
-            tools.extend(
-                self.app_config_service.get_langchain_tools_by_mcp_bindings(assistant_mcp_bindings)
+            logger.debug(
+                "assistant MCP bindings: has_app=%s count=%s",
+                has_app_context(),
+                len(assistant_mcp_bindings),
             )
+            mcp_tools = self.app_config_service.get_langchain_tools_by_mcp_bindings(
+                assistant_mcp_bindings
+            )
+            logger.debug("assistant MCP tools loaded=%s", len(mcp_tools))
+            tools.extend(mcp_tools)
 
         # 本机 OS 操作：通过宿主机 worker（/file、/recycle、/snapshot、/exec 端点）执行。
         # 删除类操作（os_recycle_bin / 纯删除补丁）已全部走本机回收站，可随时恢复；

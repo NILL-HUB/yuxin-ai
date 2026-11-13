@@ -64,13 +64,17 @@ def _write_memory_impl(
     agent_id: str | None = None,
     allow_long_term: bool = True,
     message_id: str = "",
+    invoke_from: str = "",
 ) -> dict:
     """任务主体（可单测：不依赖 Celery 运行时）。
 
     运行期才做的校验必须留在这里（派发时无法知道）：
     - **账号已删** → 跳过（不重试）；
     - **子会话（任务会话）** → 跳过：任务会话的过程不属于用户画像，只有
-      `session_kind=chat` 的主会话事实才写记忆（2026-11-09 规则）。
+      `session_kind=chat` 的主会话事实才写记忆（2026-11-09 规则）；
+    - **定时任务来源** → 整轮跳过（含日记）。此前只靠回查会话行判断，而定时
+      任务会话可能已被清理 → 回查不到 → 把「现在是定时任务的执行时刻…」
+      写成日记并进入日记摘要（2026-11-13 实测）。来源随消息携带后不再依赖回查。
     """
     from internal.extension.database_extension import db
     from internal.model.account import Account
@@ -88,6 +92,9 @@ def _write_memory_impl(
         ) != "chat"
 
     if subject == "user":
+        if str(invoke_from or "").strip() == "schedule":
+            logger.info("定时任务来源，跳过记忆写入 conv=%s", conversation_id)
+            return {"skipped": "schedule_session"}
         account_obj = db.session.get(Account, account_id)
         if account_obj is None:
             return {"skipped": "account_missing"}
