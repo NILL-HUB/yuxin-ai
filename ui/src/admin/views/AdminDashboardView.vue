@@ -63,6 +63,13 @@ const summary = ref<AdminDashboardSummary>({
 
 const adminPermissions = computed(() => adminStore.admin.permissions)
 
+/**
+ * 首屏数据是否仍在加载。`loadedAt === 0` 表示尚未成功拿到任何快照，
+ * 此时所有指标统一显示占位符「—」，禁止用 0 / 0.0% / 0B 冒充真实数据
+ * （2026-11-13 实测：首屏 0~5s 满屏零值，用户误以为系统无数据）。
+ */
+const pending = computed(() => loading.value || loadedAt.value === 0)
+
 const formatNumber = (value: number) => Number(value || 0).toLocaleString()
 
 // 平均延迟：毫秒 → 统一「秒」口径（utils/duration.ts 单一权威实现）
@@ -415,7 +422,9 @@ onMounted(() => {
           <div v-if="card.details.length" class="mt-3 flex flex-wrap gap-x-4 gap-y-1">
             <span v-for="detail in card.details" :key="detail.label" class="text-sm text-slate-500">
               {{ detail.label }}
-              <strong class="font-semibold text-slate-700">{{ formatNumber(detail.value) }}</strong>
+              <strong class="font-semibold text-slate-700">{{
+                pending ? '—' : formatNumber(detail.value)
+              }}</strong>
             </span>
           </div>
         </article>
@@ -484,38 +493,38 @@ onMounted(() => {
           <div>
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.totalRequests') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
-              formatNumber(summary.routingStats.total_count)
+              pending ? '—' : formatNumber(summary.routingStats.total_count)
             }}</strong>
           </div>
           <div>
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.successRate') }}</p>
             <strong class="mt-1 block text-xl text-green-600">{{
-              (summary.routingStats.success_rate * 100).toFixed(1)
-            }}%</strong>
+              pending ? '—' : `${(summary.routingStats.success_rate * 100).toFixed(1)}%`
+            }}</strong>
           </div>
           <div>
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.fallbackRate') }}</p>
             <strong class="mt-1 block text-xl text-amber-600">{{
-              (summary.routingStats.fallback_rate * 100).toFixed(1)
-            }}%</strong>
+              pending ? '—' : `${(summary.routingStats.fallback_rate * 100).toFixed(1)}%`
+            }}</strong>
           </div>
           <div>
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.avgLatency') }}</p>
-            <strong class="mt-1 block text-xl text-slate-900"
-              >{{ formatLatency(summary.routingStats.avg_latency_ms) }}</strong
-            >
+            <strong class="mt-1 block text-xl text-slate-900">{{
+              pending ? '—' : formatLatency(summary.routingStats.avg_latency_ms)
+            }}</strong>
           </div>
           <div>
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.totalCredits') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
-              formatNumber(summary.routingStats.total_credits)
+              pending ? '—' : formatNumber(summary.routingStats.total_credits)
             }}</strong>
           </div>
           <div>
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.agentPoolHitRate') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
-              (summary.routingStats.agent_pool_hit_rate * 100).toFixed(1)
-            }}%</strong>
+              pending ? '—' : `${(summary.routingStats.agent_pool_hit_rate * 100).toFixed(1)}%`
+            }}</strong>
           </div>
         </div>
       </article>
@@ -542,15 +551,21 @@ onMounted(() => {
         <dl class="mt-4 space-y-3 text-sm">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2">
             <dt class="text-slate-500">{{ t('admin.dashboard.activeBackend') }}</dt>
-            <dd class="font-medium text-slate-800">{{ summary.storage.active_backend || '-' }}</dd>
+            <dd class="font-medium text-slate-800">
+              {{ pending ? '—' : summary.storage.active_backend || '-' }}
+            </dd>
           </div>
           <div class="flex items-center justify-between border-b border-slate-100 pb-2">
             <dt class="text-slate-500">{{ t('admin.dashboard.storedFiles') }}</dt>
-            <dd class="font-medium text-slate-800">{{ formatNumber(summary.storage.files) }}</dd>
+            <dd class="font-medium text-slate-800">
+              {{ pending ? '—' : formatNumber(summary.storage.files) }}
+            </dd>
           </div>
           <div class="flex items-center justify-between">
             <dt class="text-slate-500">{{ t('admin.dashboard.storedSize') }}</dt>
-            <dd class="font-medium text-slate-800">{{ formatSize(summary.storage.size) }}</dd>
+            <dd class="font-medium text-slate-800">
+              {{ pending ? '—' : formatSize(summary.storage.size) }}
+            </dd>
           </div>
         </dl>
       </article>
@@ -580,25 +595,25 @@ onMounted(() => {
           <div v-if="canReadRecycle">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.pendingRecycle') }}</p>
             <strong class="mt-1 block text-xl text-rose-600">{{
-              formatNumber(summary.recycleBin)
+              pending ? '—' : formatNumber(summary.recycleBin)
             }}</strong>
           </div>
           <div v-if="canReadCost">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.costCredits') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
-              formatNumber(summary.costs.total_credits)
+              pending ? '—' : formatNumber(summary.costs.total_credits)
             }}</strong>
           </div>
           <div v-if="canReadCost">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.costRequests') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
-              formatNumber(summary.costs.total_requests)
+              pending ? '—' : formatNumber(summary.costs.total_requests)
             }}</strong>
           </div>
           <div v-if="canReadCost">
             <p class="text-xs text-slate-500">{{ t('admin.dashboard.costAvg') }}</p>
             <strong class="mt-1 block text-xl text-slate-900">{{
-              summary.costs.avg_cost_per_request
+              pending ? '—' : summary.costs.avg_cost_per_request
             }}</strong>
           </div>
         </div>

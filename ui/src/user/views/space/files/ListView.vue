@@ -27,6 +27,9 @@ import {
 import type { FileCenterAllFile, FileCenterEntry } from '@/shared/models/file-center'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatBytes } from '@/shared/utils/format-bytes'
+import {
+  formatFileCenterTimestamp,
+} from './utils/file-time'
 import { notifyRecycleDeleteReceipt } from '@/shared/utils/recycle-delete-feedback'
 import { isDesktopClient } from '@/shared/config'
 import { openWorkbench } from '@/shared/views/workbench'
@@ -193,7 +196,9 @@ const onUploadPicked = async (event: Event) => {
   try {
     await uploadFileCenterFile(file, currentParentId.value)
     Message.success(t('fileCenter.uploadSuccess'))
-    refresh()
+    // 上传成功同时刷新目录列表与容量用量：只刷列表会让「已用/文件数」停留在旧值，
+    // 用户必须手动刷新页面才看到变化（2026-11-13 实测）。
+    await Promise.all([loadEntries(), refreshStorageUsage()])
   } catch (error) {
     Message.error(getErrorMessage(error, t('fileCenter.uploadFailed')))
   } finally {
@@ -701,7 +706,7 @@ onMounted(() => {
               <template #meta>
                 <span class="text-xs text-muted">
                   {{ entry.is_dir ? t('fileCenter.typeFolder') : formatBytes(entry.size) }}
-                  · {{ new Date(entry.mtime).toLocaleString() }}
+                  · {{ formatFileCenterTimestamp(entry.mtime) }}
                 </span>
               </template>
               <template #actions>

@@ -1,7 +1,8 @@
 export default  {
     title: '我的应用',
     description: '你从应用商店添加的应用。',
-    empty: '暂无应用，请前往应用商店添加',
+    empty: '暂无应用',
+    goToStore: '去应用商店',
     loadFailed: '加载我的应用失败',
     sendFailed: '发送消息失败',
     sourceForked: '商店添加',

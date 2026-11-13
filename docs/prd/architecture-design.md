@@ -1056,7 +1056,7 @@ api/internal/core/prompts/
 
 | 操作 | API | 说明 |
 |---|---|---|
-| 列表 | GET /admin/prompt-templates | 支持分类/启用状态过滤 |
+| 列表 | GET /admin/prompt-templates | 支持分类过滤；只返回元数据 + `content_preview`（200 字），不返回全量 content（详情按需拉取，避免首屏 138KB） |
 | 详情 | GET /admin/prompt-templates/{prompt_key} | 返回完整 content |
 | 编辑 | PATCH /admin/prompt-templates/{prompt_key} | 更新 content/description/enabled，source 标记为 custom |
 | 重置 | POST /admin/prompt-templates/{prompt_key}/reset | 从 source_path 指向的 YAML 文件重新加载，source 改回 catalog |

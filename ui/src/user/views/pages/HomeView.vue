@@ -333,6 +333,8 @@ const introductionTotalTokenCount = ref(0)
 // 从 localStorage 恢复播放状态，防止刷新后重复播放
 const hasIntroductionAutoPlayed = ref(storage.get(HOME_INTRO_AUDIO_PLAYED_KEY, false))
 const defaultAssistantIntroduction = computed(() => {
+  // 建议问题只由 AiMessage 下方的可点击按钮渲染（opening_questions）；
+  // 开场白正文不再重复列一遍同样的三条问题（2026-11-13 实测：先列表后按钮重复展示）。
   return [
     `### Hi，${userDisplayName.value}`,
     '',
@@ -341,11 +343,6 @@ const defaultAssistantIntroduction = computed(() => {
     `- ${t('home.defaultIntroduction.capability1')}`,
     `- ${t('home.defaultIntroduction.capability2')}`,
     `- ${t('home.defaultIntroduction.capability3')}`,
-    '',
-    `**${t('home.defaultIntroduction.tryTitle')}**`,
-    `- ${t('home.defaultIntroduction.tryQuestion1')}`,
-    `- ${t('home.defaultIntroduction.tryQuestion2')}`,
-    `- ${t('home.defaultIntroduction.tryQuestion3')}`,
   ].join('\n')
 })
 const assistantIntroduction = ref('')

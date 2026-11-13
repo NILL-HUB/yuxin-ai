@@ -93,8 +93,12 @@ const { onPageChange, onPageSizeChange } = usePagination({
 })
 
 const handleSearch = async (value: string) => {
-  keyword.value = value
-  filters.value.search = value
+  const nextValue = String(value ?? '')
+  keyword.value = nextValue
+  // 回车与放大镜可能同时触发 search / press-enter：同一关键词请求进行中时去重，
+  // 避免一次回车打两次列表接口。
+  if (loading.value && filters.value.search === nextValue) return
+  filters.value.search = nextValue
   filters.value.current_page = 1
   await loadApps()
 }
@@ -442,6 +446,7 @@ onMounted(() => {
           allow-clear
           style="max-width: 360px"
           @search="handleSearch"
+          @press-enter="handleSearch(keyword)"
         />
         <a-select
           :model-value="filters.status"

@@ -7,10 +7,10 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import moment from 'moment'
 import AppButton from '@/shared/components/AppButton.vue'
 import AppCard from '@/shared/components/AppCard.vue'
 import AppTag from '@/shared/components/AppTag.vue'
+import { formatFileCenterShort } from '../utils/file-time'
 
 const props = withDefaults(
   defineProps<{
@@ -73,11 +73,8 @@ const sizeText = computed(() => {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 })
 
-/** 入树时间（简短展示） */
-const timeText = computed(() => {
-  if (!props.createdAt) return ''
-  return moment(props.createdAt).format('MM-DD HH:mm')
-})
+/** 入树时间（简短展示，后端 UTC-naive 时间统一按 UTC 解析后转本地时区） */
+const timeText = computed(() => formatFileCenterShort(props.createdAt))
 </script>
 
 <template>

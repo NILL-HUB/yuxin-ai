@@ -156,6 +156,7 @@ export default  {
         customized: 'Customized',
         catalog: 'System Default',
         updatedAt: 'Updated',
+        totalItems: '{total} prompts',
         variables: 'Variables',
         reset: 'Reset to Default',
         resetSuccess: 'Restored to system default version',

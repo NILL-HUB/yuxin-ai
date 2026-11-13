@@ -14,6 +14,7 @@ import {
 import { getErrorMessage } from '@/shared/utils/error'
 import { type CustomerUser, type CustomerUserStatus } from '@/admin/models/admin-customer-user'
 import { useAdminStore } from '@/shared/stores/admin'
+import AppConfirmModal from '@/shared/components/AppConfirmModal.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 
@@ -93,16 +94,34 @@ const handleSearch = async () => {
   await loadUsers()
 }
 
-const handleDisable = async (user: CustomerUser) => {
-  actionLoading.value = true
+const handleDisable = (user: CustomerUser) => {
+  // 禁用会立即踢下线，必须二次确认并说明影响（复用统一确认弹窗基座）。
+  disableTarget.value = user
+  disableVisible.value = true
+}
+
+const disableVisible = ref(false)
+const disableTarget = ref<CustomerUser | null>(null)
+const disableSubmitting = ref(false)
+const disableTargetName = computed(() => {
+  const target = disableTarget.value
+  return target ? target.name || target.email || target.id : ''
+})
+
+const submitDisable = async () => {
+  const user = disableTarget.value
+  if (!user) return
+  disableSubmitting.value = true
   try {
     await disableCustomerUser(user.id, t('admin.customerUsers.disableReason'))
     Message.success(t('admin.customerUsers.userDisabled'))
+    disableVisible.value = false
+    disableTarget.value = null
     await loadUsers()
   } catch (error) {
     Message.error(getErrorMessage(error, t('admin.customerUsers.disableFailed')))
   } finally {
-    actionLoading.value = false
+    disableSubmitting.value = false
   }
 }
 
@@ -435,6 +454,17 @@ onMounted(async () => {
         </a-form-item>
       </a-form>
     </a-modal>
+
+    <AppConfirmModal
+      v-model:visible="disableVisible"
+      :title="t('admin.customerUsers.disableTitle')"
+      :message="t('admin.customerUsers.disableDesc', { name: disableTargetName })"
+      :confirm-text="t('admin.customerUsers.disable')"
+      :cancel-text="t('admin.customerUsers.cancel')"
+      :loading="disableSubmitting"
+      confirm-variant="danger"
+      @confirm="submitDisable"
+    />
   </section>
 </template>
 

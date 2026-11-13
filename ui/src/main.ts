@@ -28,10 +28,13 @@ app.use(router)
 installArco(app)
 
 // 全局登录态失效处理：任一接口返回 401（token 过期/被清）时统一跳登录页，
-// 不再由各布局弹登录弹窗。redirectToLogin 内部会过滤已在登录页/已登录场景。
+// 不再由各布局弹登录弹窗。redirectToLogin 内部会过滤已在登录页/已登录场景，
+// 并按 realm 分流（管理端回 /admin/login，用户端回 /auth/login）。
 if (typeof window !== 'undefined') {
-  window.addEventListener(AUTH_REQUIRED_EVENT, () => {
-    redirectToLogin()
+  window.addEventListener(AUTH_REQUIRED_EVENT, (event) => {
+    const detail = (event as CustomEvent<{ redirect?: string; realm?: 'admin' | 'user' }>)
+      .detail
+    redirectToLogin(detail?.redirect, detail?.realm)
   })
 }
 

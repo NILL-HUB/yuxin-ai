@@ -60,6 +60,7 @@ const overviewCards = computed(() => [
 const dimensionOptions = computed(() => [
   { value: 'user', label: t('admin.costStats.user') },
   { value: 'model', label: t('admin.costStats.model') },
+  { value: 'model_tier', label: t('admin.costStats.modelTier') },
   { value: 'status', label: t('admin.costStats.status') },
   { value: 'agent_pool', label: t('admin.costStats.agentPool') },
   { value: 'source', label: t('admin.costStats.source') },
@@ -73,10 +74,10 @@ const dimensionValueLabel = (value: string) => {
   if (dimension.value === 'source') {
     return semanticLabel('invoke_from', value, value)
   }
-  if (dimension.value === 'agent_pool' || dimension.value === 'model') {
-    // 池名/模型名为英文标记，保留原值；悬停说明由外层 tooltip 提供
-    return value
+  if (dimension.value === 'model_tier') {
+    return semanticLabel('model_tier', value, value)
   }
+  // 池名/模型名为英文标记，保留原值
   return value
 }
 

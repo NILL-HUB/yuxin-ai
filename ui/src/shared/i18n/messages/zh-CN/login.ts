@@ -115,6 +115,7 @@ export default  {
     heroPanelText: '使用管理员身份完成登录后，可进入配置、审计、角色与系统级管理操作。',
     headerBadge: 'SECURE',
     verifying: '正在验证...',
+    sessionExpired: '登录已失效，请重新登录管理后台',
     errors: {
       missingCredentials: '请输入管理员账号或邮箱和密码',
       loginFailed: '登录失败，请检查账号或邮箱和密码',

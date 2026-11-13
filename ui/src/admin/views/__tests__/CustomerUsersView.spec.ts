@@ -184,11 +184,20 @@ describe('CustomerUsersView', () => {
     expect(mocks.listCustomerUsers).toHaveBeenLastCalledWith({ keyword: 'demo', status: '', current_page: 1, page_size: 20 })
   })
 
-  it('disables active users and reloads list', async () => {
+  it('disables active users only after confirm and reloads list', async () => {
     mocks.disableCustomerUser.mockResolvedValue({ data: { ...user, status: 'disabled' } })
     const wrapper = await renderView()
 
-    await wrapper.findAll('button').find((button) => button.text() === '禁用')?.trigger('click')
+    const disableButtons = wrapper.findAll('button').filter((button) => button.text() === '禁用')
+    await disableButtons[0].trigger('click')
+    await flushPromises()
+
+    // 二次确认未点之前不得调用禁用接口
+    expect(mocks.disableCustomerUser).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('禁用后「User One」将无法登录')
+
+    const confirmButtons = wrapper.findAll('button').filter((button) => button.text() === '禁用')
+    await confirmButtons[confirmButtons.length - 1].trigger('click')
     await flushPromises()
 
     expect(mocks.disableCustomerUser).toHaveBeenCalledWith('user-1', '后台管理员禁用')

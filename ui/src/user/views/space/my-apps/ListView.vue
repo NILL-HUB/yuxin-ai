@@ -11,6 +11,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import AppButton from '@/shared/components/AppButton.vue'
 import AppPagination from '@/shared/components/AppPagination.vue'
 import { usePagination } from '@/shared/hooks/use-pagination'
 import { listMyApps } from '@/user/services/my-apps'
@@ -21,6 +23,7 @@ import AppPageScroll from '@/shared/components/AppPageScroll.vue'
 import MarkdownContent from '@/shared/components/markdown/MarkdownContent.vue'
 
 const { t } = useI18n()
+const router = useRouter()
 
 const apps = ref<MyApp[]>([])
 const loading = ref(false)
@@ -140,6 +143,15 @@ onMounted(loadApps)
           <p class="my-apps-subtitle mt-4 text-lg font-bold">
             {{ searchKeyword ? t('common.status.noRecord') : t('myApps.empty') }}
           </p>
+          <AppButton
+            v-if="!searchKeyword"
+            class="mt-5"
+            variant="primary"
+            size="small"
+            @click="router.push({ name: 'store-public-apps-list' })"
+          >
+            {{ t('myApps.goToStore') }}
+          </AppButton>
         </div>
 
         <!-- 应用卡片 -->

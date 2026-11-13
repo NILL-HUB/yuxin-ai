@@ -35,6 +35,7 @@ import {
   uploadAdminKnowledgeDocument,
 } from '@/shared/services/admin-system-knowledge'
 import {
+  getPromptTemplate,
   listPromptTemplates,
   updatePromptTemplate,
   resetPromptTemplate,
@@ -648,8 +649,11 @@ const runHitTest = async () => {
 const promptLoading = ref(false)
 const promptSaving = ref(false)
 const promptResetting = ref(false)
+const promptEditLoading = ref(false)
 const promptTemplates = ref<PromptTemplateItem[]>([])
 const promptCategoryFilter = ref('')
+const promptPage = ref(1)
+const promptPageSize = ref(20)
 const editingPromptKey = ref<string | null>(null)
 const editingPromptItem = ref<PromptTemplateItem | null>(null)
 const promptEditForm = ref({
@@ -676,13 +680,25 @@ const filteredPromptTemplates = computed(() => {
   return promptTemplates.value.filter(tp => tp.category === promptCategoryFilter.value)
 })
 
+const promptTemplateTotal = computed(() => filteredPromptTemplates.value.length)
+const { onPageChange: onPromptPageChange, onPageSizeChange: onPromptPageSizeChange, resetPage: resetPromptPage, paginateLocal: paginatePromptTemplates } = usePagination({
+  page: promptPage,
+  pageSize: promptPageSize,
+  total: promptTemplateTotal,
+  reload: () => {},
+})
+const pagedPromptTemplates = computed(() => paginatePromptTemplates(filteredPromptTemplates.value))
+watch(promptCategoryFilter, () => resetPromptPage())
+
 const promptContentChanged = computed(() => promptEditForm.value.content !== originalPromptContent.value)
 
 const loadPromptTemplates = async () => {
   promptLoading.value = true
   try {
+    // 列表只拉元数据（content 为空 + content_preview），详情在编辑时按需拉取
     const res = await listPromptTemplates()
     promptTemplates.value = res.items
+    resetPromptPage()
   } catch (e) {
     Message.error(getErrorMessage(e, t('common.loadFailed')))
   } finally {
@@ -690,14 +706,22 @@ const loadPromptTemplates = async () => {
   }
 }
 
-const startEditPrompt = (item: PromptTemplateItem) => {
-  editingPromptItem.value = item
-  editingPromptKey.value = item.prompt_key
-  promptEditForm.value = {
-    content: item.content,
-    description: item.description,
+const startEditPrompt = async (item: PromptTemplateItem) => {
+  promptEditLoading.value = true
+  try {
+    const detail = await getPromptTemplate(item.prompt_key)
+    editingPromptItem.value = detail
+    editingPromptKey.value = detail.prompt_key
+    promptEditForm.value = {
+      content: detail.content,
+      description: detail.description,
+    }
+    originalPromptContent.value = detail.content
+  } catch (e) {
+    Message.error(getErrorMessage(e, t('common.loadFailed')))
+  } finally {
+    promptEditLoading.value = false
   }
-  originalPromptContent.value = item.content
 }
 
 const closePromptEdit = () => {
@@ -1004,12 +1028,13 @@ onBeforeUnmount(() => {
 
           <card-grid-skeleton v-if="promptLoading && promptTemplates.length === 0" :count="4" />
 
-          <div v-else-if="filteredPromptTemplates.length" class="space-y-3">
-            <div
-              v-for="tp in filteredPromptTemplates"
-              :key="tp.prompt_key"
-              class="rounded-xl border border-slate-200 bg-white p-4 hover:shadow-sm transition-shadow"
-            >
+          <template v-else-if="filteredPromptTemplates.length">
+            <div class="space-y-3">
+              <div
+                v-for="tp in pagedPromptTemplates"
+                :key="tp.prompt_key"
+                class="rounded-xl border border-slate-200 bg-white p-4 hover:shadow-sm transition-shadow"
+              >
               <div class="flex items-start justify-between gap-3">
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2 mb-1 flex-wrap">
@@ -1065,11 +1090,16 @@ onBeforeUnmount(() => {
                     </span>
                   </div>
                   <div class="mt-2 text-xs font-mono bg-gray-50 rounded p-2 text-gray-500 line-clamp-2">
-                    {{ tp.content.slice(0, 200) }}{{ tp.content.length > 200 ? '...' : '' }}
+                    {{ tp.content_preview || '' }}{{ (tp.content_preview || '').length >= 200 ? '...' : '' }}
                   </div>
                 </div>
                 <div class="flex flex-col gap-2 shrink-0" v-if="canWrite">
-                  <a-button size="mini" type="outline" @click="startEditPrompt(tp)">
+                  <a-button
+                    size="mini"
+                    type="outline"
+                    :loading="promptEditLoading && editingPromptKey === tp.prompt_key"
+                    @click="startEditPrompt(tp)"
+                  >
                     {{ t('admin.systemKnowledge.editBtn') }}
                   </a-button>
                   <a-popconfirm
@@ -1091,6 +1121,24 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+
+          <footer
+            v-if="promptTemplateTotal > 0"
+            class="flex flex-wrap items-center justify-between gap-3"
+          >
+            <span class="text-xs text-slate-400">
+              {{ t('admin.systemKnowledge.prompt.totalItems', { total: promptTemplateTotal }) }}
+            </span>
+            <AppPagination
+              :show-total="false"
+              :current="promptPage"
+              :page-size="promptPageSize"
+              :total="promptTemplateTotal"
+              @change="onPromptPageChange"
+              @page-size-change="onPromptPageSizeChange"
+            />
+          </footer>
+          </template>
 
           <section
             v-else

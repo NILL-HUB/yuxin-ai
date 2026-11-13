@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   adminLogin: vi.fn(),
   routerReplace: vi.fn(),
   messageError: vi.fn(),
+  messageWarning: vi.fn(),
+  routeQuery: {} as Record<string, string>,
 }))
 
 vi.mock('@/shared/services/admin-auth', () => ({
@@ -16,11 +18,15 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({
     replace: mocks.routerReplace,
   }),
+  useRoute: () => ({
+    query: mocks.routeQuery,
+  }),
 }))
 
 vi.mock('@arco-design/web-vue', () => ({
   Message: {
     error: mocks.messageError,
+    warning: mocks.messageWarning,
   },
 }))
 
@@ -56,6 +62,7 @@ describe('AdminLoginView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    mocks.routeQuery = {}
   })
 
   it('renders redesigned admin login layout', () => {
@@ -105,6 +112,20 @@ describe('AdminLoginView', () => {
     await submitForm(wrapper)
 
     expect(mocks.messageError).toHaveBeenCalled()
+  })
+
+  it('prompts session expired and returns to redirect target after login', async () => {
+    mocks.routeQuery = { reason: 'expired', redirect: '/admin/apps' }
+    mocks.adminLogin.mockResolvedValue({ data: { access_token: 'admin-token' } })
+    const wrapper = renderView()
+
+    expect(mocks.messageWarning).toHaveBeenCalledWith('登录已失效，请重新登录管理后台')
+
+    await wrapper.find('input[placeholder="输入管理员账号或邮箱"]').setValue('admin')
+    await wrapper.find('input[placeholder="输入管理员密码"]').setValue('Root123456')
+    await submitForm(wrapper)
+
+    expect(mocks.routerReplace).toHaveBeenCalledWith('/admin/apps')
   })
 
   it('remembers identifier when remember is checked', async () => {

@@ -143,16 +143,22 @@ const normalizeUnknownError = (error: unknown, fallback: string) => {
 
 export const AUTH_REQUIRED_EVENT = 'llmops:auth-required'
 
-const emitAuthRequired = (redirect: string) => {
+type AuthRealm = 'admin' | 'user'
+
+const emitAuthRequired = (redirect: string, realm: AuthRealm) => {
   if (typeof window === 'undefined') return
   window.dispatchEvent(
     new CustomEvent(AUTH_REQUIRED_EVENT, {
-      detail: { redirect },
+      detail: { redirect, realm },
     }),
   )
 }
 
-const handleUnauthorized = (clearCredential: () => void, hadToken = true) => {
+const handleUnauthorized = (
+  clearCredential: () => void,
+  hadToken = true,
+  realm: AuthRealm = 'user',
+) => {
   // 只有**确实带了 token** 的请求收到 401 才说明凭证失效；无 token 的 401 只是
   // 「尚未登录」，此时清凭证会把桌面端主进程 safeStorage 里的**有效**凭证一并
   // 删掉并吊销本机设备（2026-10-13 实测冷启动竞态：UI 首批请求早于凭证回填）。
@@ -160,7 +166,7 @@ const handleUnauthorized = (clearCredential: () => void, hadToken = true) => {
     clearCredential()
   }
   const currentRoute = router.currentRoute.value
-  emitAuthRequired(currentRoute.fullPath)
+  emitAuthRequired(currentRoute.fullPath, realm)
 }
 
 const NO_PROMPT_PUBLIC_GET_ROUTE_NAMES = new Set([
@@ -334,7 +340,11 @@ const baseFetch = async <T>(url: string, fetchOptions: FetchOptionType): Promise
     if (json.code === httpCode.unauthorized) {
       const routeName = String(router.currentRoute.value.name || '')
       if (shouldPromptLoginForMethod(method, routeName)) {
-        handleUnauthorized(clearCredential, Boolean(accessToken))
+        handleUnauthorized(
+          clearCredential,
+          Boolean(accessToken),
+          isAdminApiRequest(url) ? 'admin' : 'user',
+        )
       } else if (accessToken) {
         clearCredential()
       }
@@ -529,6 +539,7 @@ export const ssePost = async <TData = unknown, TResponse = unknown>(
         onData,
         clearCredential,
         accessToken,
+        isAdminApiRequest(url) ? 'admin' : 'user',
       )
     } finally {
       clearTimeout(timer)
@@ -542,6 +553,7 @@ export const ssePost = async <TData = unknown, TResponse = unknown>(
     onData,
     clearCredential,
     accessToken,
+    isAdminApiRequest(url) ? 'admin' : 'user',
   )
 }
 
@@ -552,6 +564,7 @@ const doSseFetch = async <TData, TResponse>(
   onData: (data: StreamEventPayload<TData>) => void,
   clearCredential: () => void,
   accessToken: string,
+  realm: AuthRealm,
 ): Promise<TResponse | void> => {
   if (normalizedBody !== undefined) {
     requestInit.body = normalizedBody
@@ -565,7 +578,7 @@ const doSseFetch = async <TData, TResponse>(
   const response = await globalThis.fetch(requestUrl, requestInit)
 
   if (response.status === 401) {
-    handleUnauthorized(clearCredential, Boolean(accessToken))
+    handleUnauthorized(clearCredential, Boolean(accessToken), realm)
     throw createRequestError({
       message: 'unauthorized',
       code: httpCode.unauthorized,
@@ -577,7 +590,7 @@ const doSseFetch = async <TData, TResponse>(
   if (contentType?.includes('application/json')) {
     const json: unknown = await response.json()
     if (isApiResponse(json) && json.code === httpCode.unauthorized) {
-      handleUnauthorized(clearCredential, Boolean(accessToken))
+      handleUnauthorized(clearCredential, Boolean(accessToken), realm)
       throw createRequestError({
         message: 'unauthorized',
         code: json.code,
@@ -670,7 +683,11 @@ export const upload = <T>(url: string, options: UploadOptions = {}): Promise<T> 
       }
 
       if (response.code === httpCode.unauthorized) {
-        handleUnauthorized(clearCredential)
+        handleUnauthorized(
+          clearCredential,
+          true,
+          isAdminApiRequest(url) ? 'admin' : 'user',
+        )
         reject(
           createRequestError({
             message: 'unauthorized',

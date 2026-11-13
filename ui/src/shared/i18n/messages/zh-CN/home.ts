@@ -15,7 +15,6 @@ export default  {
       capability2:
         '我支持根据你的需求执行 `function call`，自动调用工具并生成垂直 Agent 的后端能力代码与配置。',
       capability3: '你可以把应用一键发布到 钰见我 平台、微信等多个渠道，也可以部署到你自己的网站。',
-      tryTitle: '试试这些问题：',
       tryQuestion1: '我想做一个应用',
       tryQuestion2: '帮我创建一个天气智能体',
       tryQuestion3: '你能做什么？',

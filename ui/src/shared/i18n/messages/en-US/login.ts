@@ -124,6 +124,7 @@ export default  {
       'After signing in as admin, you can access configuration, audit, roles, and system-level management.',
     headerBadge: 'SECURE',
     verifying: 'Verifying...',
+    sessionExpired: 'Your session has expired. Please sign in to the admin console again.',
     errors: {
       missingCredentials: 'Please enter admin account or email and password',
       loginFailed: 'Sign-in failed, please check your account or email and password',

@@ -152,6 +152,7 @@ export default  {
         customized: '已自定义',
         catalog: '系统预置',
         updatedAt: '更新时间',
+        totalItems: '共 {total} 条',
         variables: '变量',
         reset: '恢复默认',
         resetSuccess: '已恢复为系统预置版本',

@@ -202,3 +202,40 @@ def test_dimension_expression_maps_agent_pool_and_provider():
     provider_expr = str(service._dimension_expression("provider"))
     assert "model_pool_config" in provider_expr
     assert "model_selection->>'model_display_name'" in provider_expr
+
+
+def test_dimension_expression_separates_model_from_model_tier():
+    """「模型」与「模型档位」是两个独立维度，不得互相串值。
+
+    历史缺陷：agent_pool 维度被前端标成「模型档位」，真实档位维度缺失；
+    同时 model 维度回退 model_tier，导致模型名列表里混入档位数字。
+    """
+    service = _make_service()
+
+    model_expr = str(service._dimension_expression("model"))
+    assert "model_display_name" in model_expr
+    assert "model_tier" not in model_expr
+
+    tier_expr = str(service._dimension_expression("model_tier"))
+    assert "recommended_model_tier" in tier_expr
+    assert "model_selection->>'model_tier'" in tier_expr
+
+
+def test_by_dimension_model_tier_returns_numeric_tiers():
+    """模型档位维度按 0-5 数字反查，不再返回 agent 池名。"""
+    service = _make_service()
+    rows = [
+        SimpleNamespace(name="2", total_credits=300, request_count=5),
+        SimpleNamespace(name="1", total_credits=200, request_count=3),
+    ]
+    service.db.session.query.return_value = _mock_query_result(rows)
+    service.db.session.query.return_value.filter.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.group_by.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.order_by.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.limit.return_value = service.db.session.query.return_value
+    service.db.session.query.return_value.first.return_value = SimpleNamespace(total_credits=500)
+
+    result = service.by_dimension(dimension="model_tier")
+
+    assert result["dimension"] == "model_tier"
+    assert [item["name"] for item in result["items"]] == ["2", "1"]

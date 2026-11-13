@@ -7,6 +7,8 @@ class PromptTemplateItemSchema(Schema):
     category = fields.String()
     description = fields.String()
     content = fields.String()
+    # 列表仅返回 200 字预览（全量 content 在详情接口按需拉取）
+    content_preview = fields.String()
     variables = fields.Dict()
     source = fields.String()
     version = fields.Integer()

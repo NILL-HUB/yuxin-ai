@@ -6,6 +6,9 @@ export default  {
       statusRecycled: '回收站中',
       loadFailed: '加载用户失败',
       disableReason: '后台管理员禁用',
+      disableTitle: '禁用用户',
+      disableDesc:
+        '禁用后「{name}」将无法登录，当前已登录的会话会被立即踢下线；后续可随时解禁。确定禁用吗？',
       userDisabled: '用户已禁用',
       disableFailed: '禁用用户失败',
       userEnabled: '用户已解禁',

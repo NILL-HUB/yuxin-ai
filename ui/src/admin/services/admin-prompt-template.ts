@@ -6,7 +6,10 @@ export interface PromptTemplateItem {
   name: string
   category: string
   description: string
+  /** 列表接口返回空串（不再传输全量正文）；编辑时按需拉取详情 */
   content: string
+  /** 列表元数据里的 200 字预览 */
+  content_preview?: string
   variables: Record<string, unknown>
   source: string
   version: number

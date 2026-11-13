@@ -6,6 +6,9 @@ export default  {
       statusRecycled: 'In Recycle Bin',
       loadFailed: 'Failed to load users',
       disableReason: 'Disabled by admin',
+      disableTitle: 'Disable User',
+      disableDesc:
+        'After disabling, "{name}" will not be able to sign in and all active sessions will be revoked immediately. You can enable the account again at any time. Disable this user?',
       userDisabled: 'User disabled',
       disableFailed: 'Failed to disable user',
       userEnabled: 'User enabled',

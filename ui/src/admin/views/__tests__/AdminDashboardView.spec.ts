@@ -201,6 +201,17 @@ describe('AdminDashboardView', () => {
     expect(wrapper.text()).not.toContain('最近路由')
   })
 
+  it('shows placeholders instead of fake zeros while loading', () => {
+    // 永不 resolve：模拟首屏 0~5s 的加载窗口
+    mocks.getAdminDashboardSummary.mockReturnValue(new Promise(() => {}))
+
+    const wrapper = mountDashboard()
+
+    expect(wrapper.text()).toContain('—')
+    expect(wrapper.text()).not.toContain('0.0%')
+    expect(wrapper.text()).not.toContain('0 B')
+  })
+
   it('shows error message when summary loading fails', async () => {
     mocks.getAdminDashboardSummary.mockRejectedValue(new Error('boom'))
 

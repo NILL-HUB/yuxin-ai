@@ -18,6 +18,7 @@ from .routing_log_service import invoke_from_expr, invoke_from_label
 SUPPORTED_DIMENSIONS = (
     "user",
     "model",
+    "model_tier",
     "status",
     "agent_pool",
     "source",
@@ -266,11 +267,19 @@ class CostStatsService(BaseService):
         if dimension == "user":
             return RoutingLog.account_id.cast(Text()).label("name")
         if dimension == "model":
-            # 实际数据主要写 execution_model / model_display_name，model_id 可能为空
+            # 实际数据主要写 execution_model / model_display_name，model_id 可能为空。
+            # 注意：这里**不能**回退 model_tier——否则「模型」维度会混进 0-5 档位数字，
+            # 与「模型档位」维度语义冲突（2026-11-13 实测：成本面板选「模型档位」
+            # 返回的是 agent 池名，真实档位维度缺失）。
             return self._dimension_value_expr(
                 "COALESCE(NULLIF(model_selection->>'model_display_name', ''), "
                 "NULLIF(model_selection->>'model_id', ''), "
-                "NULLIF(model_selection->>'execution_model', ''), "
+                "NULLIF(model_selection->>'execution_model', ''))"
+            ).label("name")
+        if dimension == "model_tier":
+            # 模型档位（0-5）：路由推荐档位优先，其次实际执行档位。
+            return self._dimension_value_expr(
+                "COALESCE(NULLIF(routing_decision->>'recommended_model_tier', ''), "
                 "NULLIF(model_selection->>'model_tier', ''))"
             ).label("name")
         if dimension == "status":

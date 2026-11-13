@@ -960,7 +960,7 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 成本键读取顺序为 `estimated_credits → actual_credits → total_credits → credits`（`RoutingLogService._build_summary` 与 `cost_stats_service` 同源）；列表 `summary` 也按该顺序取第一个非空值。
 - 时间戳统一为秒级；`_normalize_window` 同时接受秒级时间戳/字符串/`datetime` 输入并归一为 naive UTC。
 - 审计与回收站 overview 沿用各表既有索引（`created_at`/`status`/`resource_type`），分布均为 Top N 截断（15/8 等），保证大表下查询可控。
-- **首页仪表盘按权限渲染，不共用「全零占位」**（2026-11-03）：仪表盘数据本身是全局公共数据（各管理员看到同一份），但各域请求与区块显示按当前角色权限门控——无 `routing_log:read` 不显示「路由与成本」，无 `storage:read` 不显示「内容存储」，无 `recycle_bin:read` / `cost_stats:read` 不显示运营卡。财务角色额外展示「套餐 / 卡密」两张卡（`plan:read` / `redeem_code:read`）。历史缺陷是无权限区块仍渲染 0 值，finance 管理员登录后误以为「后台数据不共通或坏了」。
+- **首页仪表盘按权限渲染，不共用「全零占位」**（2026-11-03）：仪表盘数据本身是全局公共数据（各管理员看到同一份），但各域请求与区块显示按当前角色权限门控——无 `routing_log:read` 不显示「路由与成本」，无 `storage:read` 不显示「内容存储」，无 `recycle_bin:read` / `cost_stats:read` 不显示运营卡。财务角色额外展示「套餐 / 卡密」两张卡（`plan:read` / `redeem_code:read`）。历史缺陷是无权限区块仍渲染 0 值，finance 管理员登录后误以为「后台数据不共通或坏了」。**加载期同样不渲染 0**：首屏快照未返回前（`loadedAt=0` 或请求中）所有指标统一显示 `—`，避免用户把「正在加载」误读为「系统无数据」（2026-11-13 修复）。
 
 #### 15.4.1 调优建议持久化与可操作闭环（2026-09 修复）
 
@@ -1036,8 +1036,8 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 `CostStatsService`（接口 `GET /admin/cost-stats/overview|by-dimension|timeseries`）：
 
 - **token**：`overview` 不再恒返回 0；`total_input_tokens = Σ cost_summary.message_token_count`、`total_output_tokens = Σ cost_summary.answer_token_count`。取值用 `_token_col()` 的 SQL 正则守卫（`^[0-9]+(\.[0-9]+)?$`），非法/缺失按 0，不抛 SQL 错误。
-- **维度白名单** `SUPPORTED_DIMENSIONS = user / model / status / agent_pool / source / channel / provider`；非法维度 → `ValueError` → 路由 400 `validate_error`。`source` 与 `channel` 同义（均为 `invoke_from`），保留两个名字兼容不同调用方。
-- **维度取值**：`model` 依次取 `model_display_name → model_id → execution_model → model_tier`；`provider` 不在 routing_log 中，按模型名回查 `model_pool_config`（`model_type='chat'`，子查询 limit 1），查不到归 `unknown`。
+- **维度白名单** `SUPPORTED_DIMENSIONS = user / model / model_tier / status / agent_pool / source / channel / provider`；非法维度 → `ValueError` → 路由 400 `validate_error`。`source` 与 `channel` 同义（均为 `invoke_from`），保留两个名字兼容不同调用方。
+- **维度取值**：`model` 依次取 `model_display_name → model_id → execution_model`（**不再回退 model_tier**，避免模型名混入档位数字）；`model_tier` 取 `routing_decision.recommended_model_tier → model_selection.model_tier`（0-5 档位）；`agent_pool` 取首个 `agent_pool_hits[*].agent_pool`（否则 `metadata.primary_pool`），返回 `general/coding/...` 等池名；`provider` 不在 routing_log 中，按模型名回查 `model_pool_config`（`model_type='chat'`，子查询 limit 1），查不到归 `unknown`。前端「模型档位」对应 `model_tier`，「Agent 池」对应 `agent_pool`，两者不得混用（2026-11-13 修复）。
 - **枚举语义**：`source/channel` 的名称经 `invoke_from_label` 输出中文语义（`assistant_agent→助手`、`web_app→Web 应用`、`debugger→调试`、`schedule→定时任务`、`service_api→开放 API`、`sms→短信`；未登记代码原样，空/unknown→`未知`），不把 Python repr 直接给前端。
 - **粒度**：`timeseries` 仅接受 `day` / `hour`（`SUPPORTED_GRANULARITIES`），其余 → 400；`by_dimension` 的 `limit` 夹紧到 1~200。
 

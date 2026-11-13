@@ -1,7 +1,8 @@
 export default  {
     title: 'My Apps',
     description: 'Apps you added from the App Store.',
-    empty: 'No apps yet. Add one from the App Store.',
+    empty: 'No apps yet',
+    goToStore: 'Browse App Store',
     loadFailed: 'Failed to load my apps',
     sendFailed: 'Failed to send message',
     sourceForked: 'From Store',

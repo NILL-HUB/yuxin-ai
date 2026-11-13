@@ -39,6 +39,9 @@ _SYSTEM_PROMPTS_YAML_PATH = os.path.abspath(
     )
 )
 
+# 用于区分「调用方未传」与「显式传 None（确实没有该行）」
+_UNSET = object()
+
 
 class SystemPromptLibraryService:
     """系统提示词库的读取与种子初始化服务。"""
@@ -169,15 +172,60 @@ class SystemPromptLibraryService:
 
         与 PromptSyncService.list_prompts 返回结构保持一致，便于管理界面合并展示。
         已停用（enabled=False）的提示词也返回，供界面重新启用。
+
+        列表只返回元数据 + 200 字预览，**不返回全量 content**（详情按需
+        ``get_managed_prompt_detail`` 拉取），避免管理端首屏传输/渲染 138KB。
+
+        性能：批量预取文档与首条 segment（原实现每个 key 各查 2 次 DB + 读 1 次
+        YAML，75 条约 225 次 IO，实测 8s+）。现在固定为 2 次 DB 查询 + 1 次文件读。
         """
         yaml_prompts = self.load_yaml_prompts()
+        yaml_meta_map = self._load_yaml_meta_map()
         base = self._get_library_base()
+        doc_by_name: dict[str, KnowledgeDocument] = {}
+        seg_by_doc_id: dict[object, KnowledgeSegment] = {}
+        if base is not None:
+            documents = (
+                db.session.query(KnowledgeDocument)
+                .filter(
+                    KnowledgeDocument.knowledge_base_id == base.id,
+                    KnowledgeDocument.source_type == SYSTEM_PROMPT_DOC_SOURCE_TYPE,
+                )
+                .all()
+            )
+            doc_by_name = {str(doc.name): doc for doc in documents}
+            doc_ids = [doc.id for doc in documents]
+            if doc_ids:
+                segments = (
+                    db.session.query(KnowledgeSegment)
+                    .filter(KnowledgeSegment.knowledge_document_id.in_(doc_ids))
+                    .order_by(
+                        KnowledgeSegment.knowledge_document_id.asc(),
+                        KnowledgeSegment.position.asc(),
+                    )
+                    .all()
+                )
+                for segment in segments:
+                    seg_by_doc_id.setdefault(segment.knowledge_document_id, segment)
+
         items: list[dict] = []
         for key, content in yaml_prompts.items():
             cat = self._infer_category(key)
             if category and cat != category:
                 continue
-            items.append(self._build_managed_item(key, content, base))
+            doc = doc_by_name.get(str(key))
+            segment = seg_by_doc_id.get(doc.id) if doc is not None else None
+            item = self._build_managed_item(
+                key,
+                content,
+                base,
+                yaml_meta=yaml_meta_map.get(key),
+                doc=doc,
+                seg=segment,
+            )
+            item["content_preview"] = str(item.get("content", "") or "")[:200]
+            item["content"] = ""
+            items.append(item)
         return items
 
     def get_managed_prompt_detail(self, prompt_key: str) -> dict | None:
@@ -289,13 +337,28 @@ class SystemPromptLibraryService:
     # ------------------------------------------------------------------
     # 内部工具方法
     # ------------------------------------------------------------------
-    def _build_managed_item(self, key: str, default_content: str, base, detail: bool = False) -> dict:
-        """把 YAML 默认值 + 知识库可管理内容组装为管理界面条目。"""
+    def _build_managed_item(
+        self,
+        key: str,
+        default_content: str,
+        base,
+        detail: bool = False,
+        *,
+        yaml_meta: dict | None = None,
+        doc=_UNSET,
+        seg=_UNSET,
+    ) -> dict:
+        """把 YAML 默认值 + 知识库可管理内容组装为管理界面条目。
+
+        ``yaml_meta`` / ``doc`` / ``seg`` 可传入批量预取结果，避免列表场景 N+1；
+        不传时按 key 单查（详情/更新等单条路径）。
+        """
+        meta_info = yaml_meta if yaml_meta is not None else self._yaml_prompt_meta(key)
         item = {
             "prompt_key": key,
-            "name": self._yaml_prompt_meta(key).get("name", key),
+            "name": meta_info.get("name", key),
             "category": self._infer_category(key),
-            "description": self._yaml_prompt_meta(key).get("description", ""),
+            "description": meta_info.get("description", ""),
             "content": default_content,
             "variables": self._extract_variables(default_content),
             "source": _SOURCE_CATALOG,
@@ -309,10 +372,12 @@ class SystemPromptLibraryService:
             item["created_at"] = 0
         if base is None:
             return item
-        doc = self._get_prompt_document(base.id, key)
+        if doc is _UNSET:
+            doc = self._get_prompt_document(base.id, key)
         if doc is None:
             return item
-        seg = self._get_first_segment(doc.id)
+        if seg is _UNSET:
+            seg = self._get_first_segment(doc.id)
         meta = dict(doc.metadata_ or {})
         if seg is not None:
             item["content"] = seg.content or default_content
@@ -343,16 +408,25 @@ class SystemPromptLibraryService:
             .first()
         )
 
-    def _yaml_prompt_meta(self, key: str) -> dict:
+    def _load_yaml_meta_map(self) -> dict[str, dict]:
+        """一次性读取 YAML 中全部 key 的 name/description（列表场景避免逐 key 读文件）。"""
         try:
             with open(_SYSTEM_PROMPTS_YAML_PATH, encoding="utf-8") as f:
                 data = yaml.safe_load(f) or {}
-            for item in data.get("prompts") or []:
-                if item.get("key") == key:
-                    return {"name": item.get("name", key), "description": item.get("description", "")}
+            return {
+                str(item.get("key")): {
+                    "name": item.get("name", item.get("key")),
+                    "description": item.get("description", ""),
+                }
+                for item in data.get("prompts") or []
+                if item.get("key")
+            }
         except Exception:
-            logger.debug("读取 system_prompts.yaml 元数据失败 key=%s", key, exc_info=True)
-        return {"name": key, "description": ""}
+            logger.debug("批量读取 system_prompts.yaml 元数据失败", exc_info=True)
+            return {}
+
+    def _yaml_prompt_meta(self, key: str) -> dict:
+        return self._load_yaml_meta_map().get(key, {"name": key, "description": ""})
 
     @staticmethod
     def _infer_category(key: str) -> str:

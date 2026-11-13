@@ -203,7 +203,12 @@ class PromptSyncService:
             return content
 
     def list_prompts(self, category: str | None = None) -> list[dict[str, Any]]:
-        """列出所有 prompt 模板（供 admin 后台展示）。"""
+        """列出所有 prompt 模板（供 admin 后台展示）。
+
+        列表只返回元数据 + 200 字预览，**不返回全量 content**：
+        79 条提示词全量 content 约 138KB，管理端首屏一次拉取会白屏约 10s
+        （2026-11-13 实测）。详情/编辑统一走 ``get_prompt_detail`` 按需拉取。
+        """
         query = db.session.query(PromptTemplate).filter_by(enabled=True)
         if category:
             query = query.filter_by(category=category)
@@ -211,20 +216,24 @@ class PromptSyncService:
             PromptTemplate.category.asc(),
             PromptTemplate.prompt_key.asc(),
         ).all()
-        return [
-            {
-                "prompt_key": p.prompt_key,
-                "name": p.name,
-                "category": p.category,
-                "description": p.description,
-                "content": p.content,
-                "variables": p.variables or {},
-                "source": p.source,
-                "version": p.version,
-                "updated_at": _to_timestamp(p.updated_at),
-            }
-            for p in prompts
-        ]
+        items: list[dict[str, Any]] = []
+        for p in prompts:
+            content = p.content or ""
+            items.append(
+                {
+                    "prompt_key": p.prompt_key,
+                    "name": p.name,
+                    "category": p.category,
+                    "description": p.description,
+                    "content": "",
+                    "content_preview": content[:200],
+                    "variables": p.variables or {},
+                    "source": p.source,
+                    "version": p.version,
+                    "updated_at": _to_timestamp(p.updated_at),
+                }
+            )
+        return items
 
     def get_prompt_detail(self, prompt_key: str) -> dict[str, Any] | None:
         """获取单个 prompt 详情。"""

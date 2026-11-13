@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Message } from '@arco-design/web-vue'
 import { adminLogin } from '@/shared/services/admin-auth'
 import { getErrorMessage } from '@/shared/utils/error'
+import { resolveLoginRedirect } from '@/shared/utils/login-path'
 import { isMobileUserAgent } from '@/mobile/use-mobile-shell'
 import AdminLoginBackground from '@/admin/components/AdminLoginBackground.vue'
 import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
@@ -12,6 +13,7 @@ import IconYujianwo from '@/shared/components/icons/IconYujianwo.vue'
 defineOptions({ name: 'AdminLoginView' })
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const identifier = ref('')
 const password = ref('')
@@ -56,7 +58,12 @@ async function handleLogin() {
       localStorage.removeItem('admin_remember_identifier')
     }
 
-    await router.replace(isMobileUserAgent() ? '/admin/m' : '/admin')
+    const fallback = isMobileUserAgent() ? '/admin/m' : '/admin'
+    const redirect = resolveLoginRedirect(
+      typeof route.query.redirect === 'string' ? route.query.redirect : '',
+      fallback,
+    )
+    await router.replace(redirect)
   } catch (error) {
     errorMessage.value = getErrorMessage(error, t('login.errors.loginFailed'))
     Message.error(errorMessage.value)
@@ -67,6 +74,10 @@ async function handleLogin() {
 
 onMounted(() => {
   restoreRememberedIdentifier()
+  // 失效凭证自动跳转到本页时，明确告知用户"登录已失效"，避免误以为被随意踢出。
+  if (route.query.reason === 'expired') {
+    Message.warning(t('login.sessionExpired'))
+  }
 })
 </script>
 

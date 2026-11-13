@@ -16,7 +16,6 @@ export default  {
         'I support `function call` based on your needs, automatically invoking tools and generating backend capability code and configuration for vertical agents.',
       capability3:
         'You can publish apps to 钰见我, WeChat, and other channels with one click, or deploy them to your own website.',
-      tryTitle: 'Try these questions:',
       tryQuestion1: 'I want to build an app',
       tryQuestion2: 'Help me create a weather agent',
       tryQuestion3: 'What can you do?',
