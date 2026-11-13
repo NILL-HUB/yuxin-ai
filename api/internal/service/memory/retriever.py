@@ -270,6 +270,10 @@ class MemoryRetriever:
         # 最终返回 0 条。正确顺序：扩候选 → plan 过滤 → 截断回调用方 top_k。
         requested_top_k = options.top_k
         search_options = options
+        if plan is not None and getattr(plan, "deep_recall", False):
+            # 无预算深检：tier 扩到 cold（hot+warm+cold 全域），
+            # 配合 plan.cold_top_k=10 把冷层召回量放大。
+            search_options = search_options.model_copy(update={"tier_mode": "all"})
         if plan is not None:
             # 候选池大小：`top_k×8` 与 **500** 取大（2026-11-13 再次上调）。
             #
@@ -282,7 +286,7 @@ class MemoryRetriever:
             # 关键：**rerank 的 top_n 已是 300**，只要候选池能把它送进去，rerank 就会
             # 把它排到第 1（实测 0.971 vs 噪声 0.004）。所以池子扩到 500 不增加
             # rerank 成本（仍只重排前 300），只是让边界候选有资格参与裁决。
-            search_options = options.model_copy(
+            search_options = search_options.model_copy(
                 update={"top_k": max(requested_top_k * 8, 500)}
             )
         # 追问的「有效查询」：指代消解产出的句子才是本轮真正该检索的那一句。
@@ -353,7 +357,12 @@ class MemoryRetriever:
                 logger.warning("识别模糊提问失败（忽略）", exc_info=True)
 
         # 访问反馈：只对最终返回集回写（System 1 的 Digest 文本不涉及具体节点）
-        self._touch_access_best_effort(results, owner_key)
+        self._touch_access_best_effort(
+            results,
+            owner_key,
+            # 深回忆命中冷层 → 抽回 hot（用户明确要它，说明它是长期相关的）
+            promote_cold=bool(plan is not None and getattr(plan, "deep_recall", False)),
+        )
         MetricsCollector.record_retrieve(_time.perf_counter() - start, len(results))
         return results
 
@@ -955,7 +964,9 @@ class MemoryRetriever:
             item for item, score in zip(candidates, scores) if score >= threshold
         ]
 
-    def _touch_access_best_effort(self, results, owner_key: str) -> None:
+    def _touch_access_best_effort(
+        self, results, owner_key: str, *, promote_cold: bool = False
+    ) -> None:
         """回写命中节点的访问计数；失败只记日志，绝不影响召回。"""
         node_ids = [
             result.memory_id
@@ -965,7 +976,9 @@ class MemoryRetriever:
         if not node_ids:
             return
         try:
-            touch_memory_access(self._get_driver(), owner_key, node_ids)
+            touch_memory_access(
+                self._get_driver(), owner_key, node_ids, promote_cold=promote_cold
+            )
         except Exception:
             logger.warning(
                 "记忆访问反馈回写失败（不影响召回）owner=%s", owner_key, exc_info=True

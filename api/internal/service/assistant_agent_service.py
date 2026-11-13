@@ -3358,6 +3358,24 @@ class AssistantAgentService(BaseService):
         recall_wait_budget = _recall_wait_budget_for_complexity(
             None if routing_decision is None else routing_decision.get("complexity")
         )
+        # 深回忆覆盖（2026-11-14）：用户**显式**说「你是不是忘了 / 再仔细想想 /
+        # 我说过什么」时，用深回忆预算（20s）而不是复杂度档（2.5–10s）——
+        # 用户让你好好想，却被 2.5s 截断，等于没想。判定走 MemoryRecallPolicy
+        # 的单一权威 `is_deep_recall`，此处不得另写关键词表。
+        try:
+            from internal.service.memory.recall_policy import (
+                DEEP_RECALL_BUDGET_SECONDS,
+                MemoryRecallPolicy,
+            )
+
+            if MemoryRecallPolicy.is_deep_recall(req.query.data):
+                recall_wait_budget = DEEP_RECALL_BUDGET_SECONDS
+                logger.info(
+                    "记忆召回：用户显式要求深回忆，等待预算提升到 %.0fs",
+                    recall_wait_budget,
+                )
+        except Exception:
+            logger.warning("深回忆预算判定失败（沿用复杂度档）", exc_info=True)
         logger.info(
             "记忆召回等待预算 %.1fs（复杂度=%s）",
             recall_wait_budget if recall_wait_budget is not None else -1.0,

@@ -46,6 +46,10 @@ EXTERNAL_MIN_SCORE = 0.35
 MEMORY_CENTRIC_RECALL_BUDGET_SECONDS = 10.0
 GENERAL_RECALL_BUDGET_SECONDS = 6.0
 EXTERNAL_RECALL_BUDGET_SECONDS = 5.0
+# 「无预算深检」：用户**明确**要求回头翻记忆（"你是不是忘了""再仔细想想"）时，
+# 允许一次全域检索（hot+warm+cold），并把命中的冷层记忆抽回 hot。
+# 20s 是「用户明确要求、且过程区有展示」时的可接受上限——普通提问绝不到这一档。
+DEEP_RECALL_BUDGET_SECONDS = 20.0
 # 外部资讯的「无字面命中」语义兜底。2026-10-27 真机复测：无关组合
 # （「上海周末天气怎么样」× 新闻偏好）实测相似度 0.551，旧的 0.55 门槛会把
 # 完全不相关的偏好放进来；因此与一般查询统一采用 0.65 高置信门槛。
@@ -94,6 +98,16 @@ _COLD_PRIORITY_MARKERS = (
 _COLD_ALLOW_MARKERS = _COLD_PRIORITY_MARKERS + (
     "以前", "还记得", "记得", "上次", "当年", "早年",
 )
+# 「无预算深检」的显式指令（2026-11-14）：用户**直接指出系统没记住**、
+# 要求回头找。这类请求不能用 2.5–10s 的常规预算截断——截断就等于
+# 「用户让你好好想，你只想了 2.5 秒」。命中的冷层记忆会被抽回 hot（见 retriever）。
+# 注意与 `_COLD_ALLOW_MARKERS` 的区别：那里是「提到了过去」，这里是
+# **对遗忘的元指涉**（"你忘了""再想想"），强度更高。
+_DEEP_RECALL_MARKERS = (
+    "你是不是忘了", "你忘了", "忘了吗", "忘了什么", "没记住", "记错了",
+    "再想想", "仔细想想", "好好想想", "想一下", "翻一下", "翻翻",
+    "找找以前", "之前说过", "我说过", "我提过",
+)
 # 任务型祈使句（「帮我写一个快速排序」）：句中的「我写」只是主语，不是
 # 「关于我的记忆」——不得因此放行整份 Digest（P1 真机缺陷：无关任务查询
 # 命中 "我写" 被判为自我指涉，System1 直接把整份摘要当召回结果返回）。
@@ -136,6 +150,9 @@ class MemoryRecallPlan:
     cold_priority: bool = False
     cold_min_results: int = 2
     cold_top_k: int = 3
+    # 无预算深检（2026-11-14）：用户显式要求「回头翻记忆」时为 True。
+    # 效果：不做预算截断、tier 扩到 cold、冷层召回量放大、命中冷层抽回 hot。
+    deep_recall: bool = False
 
     def digest_allowed(self, digest_text: str) -> bool:
         """整份 Digest 是否可作为本次查询的命中（System 1 闸门）。
@@ -227,7 +244,11 @@ class MemoryRecallPolicy:
         self_reference = cls._is_self_referential(text)
         open_ended_recall = cls._is_open_ended_recall(text)
         lowered = text.lower()
-        cold_priority = any(marker in lowered for marker in _COLD_PRIORITY_MARKERS)
+        deep_recall = cls.is_deep_recall(lowered)
+        # 深回忆必然要求冷层优先（否则「仔细想想」只翻了 hot/warm）
+        cold_priority = deep_recall or any(
+            marker in lowered for marker in _COLD_PRIORITY_MARKERS
+        )
         allow_cold = bool(
             cold_priority
             or intent_value in ("reflection", "meta")
@@ -249,8 +270,12 @@ class MemoryRecallPolicy:
                 allow_digest_fallback=False,
                 self_reference=self_reference,
                 open_ended_recall=open_ended_recall,
-                # 外部资讯不需要翻冷层：5s 预算优先保证画像响应
-                allow_cold=False,
+                # 外部资讯不需要翻冷层：5s 预算优先保证画像响应。
+                # 但「你是不是忘了…」这类深回忆即使命中外部资讯词，也必须能翻冷层。
+                allow_cold=deep_recall,
+                cold_priority=cold_priority,
+                deep_recall=deep_recall,
+                cold_top_k=10 if deep_recall else 3,
                 min_score=EXTERNAL_MIN_SCORE,
             )
 
@@ -269,6 +294,9 @@ class MemoryRecallPolicy:
             open_ended_recall=open_ended_recall,
             allow_cold=allow_cold,
             cold_priority=cold_priority,
+            deep_recall=deep_recall,
+            # 深回忆时放大冷层召回量（默认 3 太少，「仔细想想」要翻得动）
+            cold_top_k=10 if deep_recall else 3,
         )
 
     @staticmethod
@@ -320,16 +348,30 @@ class MemoryRecallPolicy:
             topic_terms=frozenset(cls._query_topic_terms(text)),
             self_reference=cls._is_self_referential(text),
             open_ended_recall=cls._is_open_ended_recall(text),
+            deep_recall=cls.is_deep_recall(text),
         )
 
     @classmethod
     def recall_budget_for_plan(cls, plan: "MemoryRecallPlan") -> float:
         """按已构建的 plan 取预算，避免调用方重复 build。"""
+        if plan.deep_recall:
+            # 用户明确要求翻记忆：不做常规截断（见常量注释）
+            return DEEP_RECALL_BUDGET_SECONDS
         if plan.open_ended_recall:
             return MEMORY_CENTRIC_RECALL_BUDGET_SECONDS
         if plan.profile_only:
             return EXTERNAL_RECALL_BUDGET_SECONDS
         return GENERAL_RECALL_BUDGET_SECONDS
+
+    @staticmethod
+    def is_deep_recall(text: str) -> bool:
+        """用户是否**显式**要求回头翻记忆（"你是不是忘了""再仔细想想""我说过什么"）。
+
+        单一权威：`build()`、`with_query()`、对话入口的等待预算都用它，
+        禁止在别处再维护一份关键词表。
+        """
+        lowered = str(text or "").strip().lower()
+        return bool(lowered) and any(m in lowered for m in _DEEP_RECALL_MARKERS)
 
     @staticmethod
     def _is_open_ended_recall(text: str) -> bool:
