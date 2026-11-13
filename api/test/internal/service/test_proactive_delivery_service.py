@@ -1,5 +1,6 @@
 """投递分级（P3-14）：动态流 / 实时提醒 / 强制确认。"""
 
+import pytest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -89,6 +90,20 @@ def test_level_three_requires_ack_and_is_clamped():
 
     assert outcome.level == 3
     assert emit.call_args.args[1]["requires_ack"] is True
+
+
+@pytest.fixture(autouse=True)
+def _disable_email(monkeypatch):
+    """本文件聚焦 **WS 通道**语义；email 通道（2026-11 新加）单独屏蔽。
+
+    生产在 `delivery_level=2` 时并行投 ws + email，若不屏蔽，`skipped` 里会多出
+    `{"email": "..."}`，断言永远对不上（实测 3 条红）。
+    """
+    from internal.service import proactive_delivery_service as mod
+
+    monkeypatch.setattr(
+        mod.ProactiveDeliveryService, "_deliver_email", lambda self, item: (False, "")
+    )
 
 
 def test_ws_failure_degrades_to_feed_only():

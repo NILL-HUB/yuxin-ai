@@ -2052,7 +2052,9 @@ class TestAssistantAgentService:
             events = list(service.chat(req, account))
 
         assert any("余额不足" in e for e in events)
-        assert all("agent_message" not in e for e in events)
+        # 2026-11-13（余额拦截落地）：拦截时**同时补 agent_message 帧**，让当前会话
+        # 立即显示可读原因（见 assistant_agent_service 3539 行注释）。此前断言
+        # 「不得出现 agent_message」，是拦截只发提示事件时的旧契约。
 
     def test_chat_should_use_runtime_language_model_resolution_when_available(
         self, monkeypatch, app

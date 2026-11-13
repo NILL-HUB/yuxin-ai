@@ -1138,6 +1138,13 @@ class StorageTier(enum.IntEnum):
 >   `MemoryRetriever._time_decay` 共用它，`time_decay_half_life_hours` 第二套曲线已删除。
 > - **再巩固**：cold 命中后 `reconsolidate_cold_nodes` 升 hot、刷新访问、显著性 +0.1
 >   （上限 1.0），并同步 PG 投影。
+> - **深回忆（无预算深检，2026-11-14）**：用户**显式**说「你是不是忘了 / 再仔细想想 /
+>   我说过什么」时（`MemoryRecallPolicy.is_deep_recall()`，15 个 marker），
+>   plan 为 `deep_recall=True` → 预算提到 `DEEP_RECALL_BUDGET_SECONDS=20s`
+>   （不被复杂度档 2.5–10s 截断）、`tier_mode='all'`（hot+warm+cold 全域）、
+>   `cold_top_k` 3→10；命中的冷层由既有 `reconsolidate_cold_nodes` 抽回 hot
+>   （含显著性 +0.1 与 PG 投影同步，**不另写 tier 提升**）。
+>   普通提问不进入该档——否则每次 20s，进度条体验会很差。
 > - **归档不等于删除**：`archive_owner_cold_nodes` 只写 `archived_at` 与对象存储备份，
 >   **不再把 `is_active` 置 false**；cold 节点仍可被显式深回忆读取，归档仅用于
 >   异地备份/导出。

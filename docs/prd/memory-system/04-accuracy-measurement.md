@@ -172,6 +172,8 @@ followup 3.8s（均 4.2s）。**注意**：高并发评测会让精度与延迟�
 | 空召回率（注入了 0 条） | `recall_stats.record_recall(has_text=False)` | 持续 >10% 需排查 |
 | 超预算率 | 同上 `timed_out=True` | 持续 >5% 说明预算/通道变慢 |
 | 召回 p95 | 同上 `duration_ms` | 对比离线基线：真实密度下 2.5s |
+| **召回实际等待** | `/memory/health` 的 `recall_wait.hidden_ratio`（2026-11-14 新增） | **hidden_ratio 高 = 召回被上游掩盖、用户零额外等待**；`exhausted_ratio` 高说明被预算截断、结果可能不完整 |
+| 深回忆请求数 | 同上 `recall_wait.deep_recall_count` | 突增说明用户频繁觉得「你没记住」，需查写入侧 |
 | rerank 静默降级 | `/memory/health` 的 `rerank_degraded`（进程级累计，2026-11-12 新增）+ error 日志 | **必须为 0**（出现即降质） |
 | clarify（模糊反问）占比 | `MemoryRecallOutcome.clarify` | 突增说明覆盖不足 |
 | 用户反馈 | 「它没记住/记错了」类反馈 | 抽样复核 |

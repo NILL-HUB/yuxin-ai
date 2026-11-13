@@ -106,6 +106,10 @@ def test_app_module_should_prewarm_assistant_mcp_snapshots_when_env_requests_it(
     )
 
     assert run_calls == []
-    assert prewarm_calls == [True]
+    # 2026-11-13：启动时**不再**调用 `AppService.prewarm_assistant_mcp_tool_snapshots()`
+    # ——该方法根本不存在（每次启动都 AttributeError，是断链）。首页助手 MCP 工具改为
+    # **运行时按需加载**（`assistant_agent_service._build_assistant_runtime_tools`），
+    # 快照预热由 Celery `prewarm_mcp_tool_snapshots` 负责。
+    assert prewarm_calls == [], "启动时不得再调不存在的快照预热方法"
     assert sync_calls == [False]
     assert module_globals["celery"].main == "llmops"
