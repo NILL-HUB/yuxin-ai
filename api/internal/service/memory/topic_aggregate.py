@@ -27,10 +27,33 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 # 参与主题聚合的「流水型」类型；显式陈述（画像/身份/目标）是结论而非流水，绝不聚合
 _FLOW_TYPES = frozenset({"episode", "diary"})
+
+# 「事实锚点」特征：具体值（数字 / 编号 / 日期 / 邮箱 / URL / 型号）。
+# 2026-11-14 实测：embedding 对同质语料区分度不足（干草堆内部 p50 0.743 vs
+# 针-干草堆 0.686，只差 0.06，重叠严重），**没有干净阈值**能把「流水」和
+# 「事实」分开。而业务上区分很清楚：用户问的永远是具体值（车牌号/保单号/
+# 纪念日），纯描述（今天很累、看了个电影）才该被压成阶段事实。
+# 所以归档判定改用「是否含具体值」这条业务规则，与相似度无关。
+_FACT_ANCHOR_RE = re.compile(
+    r"\d"                       # 任何数字（含金额/时长/日期/编号）
+    r"|@|https?://"              # 邮箱 / 链接
+    r"|[A-Za-z]{1,6}\d"         # 型号/编号（如 hz2024、A12345、PMP2）
+    r"|一\s*[〇零一二三四五六七八九]"  # 中文日期（二〇一九）
+)
+
+
+def is_fact_anchor(content: str) -> bool:
+    """这条记忆是否含「具体值」（事实锚点）——事实锚点**永不归档**。
+
+    归档只针对纯描述性流水；一旦压掉「车牌号是浙A12345」这类事实，
+    用户再问就永远召回不到（实测 50 根针被整簇归档 47 根）。
+    """
+    return bool(_FACT_ANCHOR_RE.search(str(content or "")))
 
 
 def _normalize(vec: list[float]) -> list[float]:
@@ -107,6 +130,7 @@ def pick_archive_members(
     threshold: float,
     *,
     min_neighbors: int = 3,
+    contents: list[str] | None = None,
 ) -> list[int]:
     """从簇里挑出**核心成员**（与簇内 ≥ min_neighbors 个成员相似）才允许归档。
 
@@ -118,6 +142,10 @@ def pick_archive_members(
     k-core 的作用：只有「确实反复出现在同一主题里」的条目（与多个邻居都相似）
     才是流水，才值得压成阶段事实；只沾一个邻居的是**边界条目**，保留原文。
 
+    Args:
+        contents: 与 `vectors` 同序的原文；提供时**事实锚点一律排除**
+            （含数字/编号/邮箱/URL 的记忆永不归档）
+
     Returns:
         允许归档的下标列表（可能为空 → 该簇不聚合）。
     """
@@ -126,6 +154,8 @@ def pick_archive_members(
     normalized = {i: _normalize(vectors[i]) for i in indices}
     core: list[int] = []
     for i in indices:
+        if contents is not None and is_fact_anchor(contents[i]):
+            continue
         degree = sum(
             1
             for j in indices

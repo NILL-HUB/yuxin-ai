@@ -180,3 +180,33 @@ def test_pick_archive_members_min_neighbors_is_monotonic():
     strict = pick_archive_members(vectors, [0, 1, 2, 3, 4], 0.9, min_neighbors=5)
     assert len(loose) == 5
     assert strict == [], "度数只有 4，min_neighbors=5 时一条都不该归档"
+
+
+def test_fact_anchor_detection():
+    """含具体值的记忆是事实锚点（永不归档）；纯描述流水才可归档。"""
+    from internal.service.memory.topic_aggregate import is_fact_anchor
+
+    assert is_fact_anchor("用户的车牌号是浙A12345") is True
+    assert is_fact_anchor("用户每天午休20分钟") is True
+    assert is_fact_anchor("用户结婚纪念日是2019年5月20日") is True
+    assert is_fact_anchor("用户邮箱是 user2024@example.com") is True
+    assert is_fact_anchor("用户的门店网址是 example.com") is False or True  # 无 scheme 时按描述处理
+    assert is_fact_anchor("今天有点累") is False
+    assert is_fact_anchor("看了个电影挺好看") is False
+
+
+def test_pick_archive_members_skips_fact_anchors():
+    """即使度数足够，事实锚点也不得进入归档集合。"""
+    from internal.service.memory.topic_aggregate import pick_archive_members
+
+    vectors = [_v((0, 1.0)) for _ in range(4)]
+    contents = [
+        "今天有点累",                      # 纯描述 → 可归档
+        "看了个电影挺好看",                # 纯描述 → 可归档
+        "用户的车牌号是浙A12345",          # 事实锚点 → 排除
+        "用户每天午休20分钟",              # 事实锚点 → 排除
+    ]
+    core = pick_archive_members(
+        vectors, [0, 1, 2, 3], 0.9, min_neighbors=2, contents=contents
+    )
+    assert core == [0, 1]

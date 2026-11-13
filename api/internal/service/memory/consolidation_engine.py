@@ -961,6 +961,8 @@ class ConsolidationEngine:
                 idxs,
                 0.70 if _raw_thr is None else float(_raw_thr),
                 min_neighbors=3 if _raw_neighbors is None else int(_raw_neighbors),
+                # 事实锚点（含具体值）永不归档——用户问的正是这些
+                contents=[r["content"] for r in rows],
             )
             members = [
                 rows[i]
