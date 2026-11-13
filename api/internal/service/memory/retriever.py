@@ -1523,7 +1523,11 @@ class MemoryRetriever:
         return (
             f"coalesce({alias}.is_active, true) <> false "
             f"AND {alias}.t_invalidated_at IS NULL "
-            f"AND ({alias}.status IS NULL OR NOT ({alias}.status IN ['superseded', 'deprecated'])) "
+            # `aggregated`（2026-11-13）：已并入「阶段性事实」的流水条目。它们仍作为
+            # 证据保留（story/timeline 视图可见），但**不得参与常规召回**——否则
+            # 主题聚合等于没做（密度不降、目标继续被同主题流水淹没）。
+            f"AND ({alias}.status IS NULL OR NOT ({alias}.status IN "
+            f"['superseded', 'deprecated', 'aggregated'])) "
             f"AND {MemoryRetriever._tier_clause(alias, tier_mode)}"
         )
 

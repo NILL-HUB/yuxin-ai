@@ -122,6 +122,9 @@ class ConsolidationEngine:
             (ConsolidationPhase.AGENT_GAP.value, self._phase_agent_gap_proposal),
             (ConsolidationPhase.BEHAVIOR.value, self._phase_behavior_digest),
             (ConsolidationPhase.EXTRACT.value, self._phase1_episodic_to_semantic),
+            # 主题聚合紧接语义提取：前者并近重复（原条目保留），后者压同主题簇
+            # 并把原条目归档——这是「记忆越多越不准」的唯一解（见 phase 内注释）。
+            (ConsolidationPhase.TOPIC_AGGREGATE.value, self._phase_topic_aggregate),
             (ConsolidationPhase.COMMUNITY.value, self._phase_community_induction),
             (ConsolidationPhase.RESOLVE.value, self._phase2_conflict_detection),
             (ConsolidationPhase.TIER.value, self._phase3_weight_scan),
@@ -140,6 +143,8 @@ class ConsolidationEngine:
                     report.conflicts_resolved = phase_result.get("count", 0)
                 elif phase_name == ConsolidationPhase.MERGE.value:
                     report.merged_count = phase_result.get("merged", 0)
+                elif phase_name == ConsolidationPhase.TOPIC_AGGREGATE.value:
+                    report.merged_count += phase_result.get("aggregated", 0)
                 elif phase_name == ConsolidationPhase.SKILL.value:
                     # 修复：skills_emerged 从 SKILL 阶段获取真实技能涌现数
                     report.skills_emerged = phase_result.get("skills_emerged", 0)
@@ -891,6 +896,284 @@ class ConsolidationEngine:
                 logger.warning("_phase1: 创建 SemanticMemory 失败", exc_info=True)
 
         return {"count": count, "semantics_created": semantics_created}
+
+    # =========================================================
+    # Phase 1c: 同主题流水 → 阶段性事实（主题聚合，2026-11-13）
+    # =========================================================
+
+    def _phase_topic_aggregate(self, owner_key: str) -> dict:
+        """同主题、跨多天的一簇流水 → 一条「阶段性事实」，原条目置 aggregated。
+
+        与 Phase 1（EXTRACT）的分工：Phase 1 阈值 0.8 只做**近重复**提炼
+        （产出 SemanticMemory，原条目保留）；本阶段用 0.70 + 规模/跨度双门槛做
+        **主题**聚合，并且**归档原条目**——这是「密度不降」的唯一解。
+
+        为什么必须归档（2026-11-13 针毡实测）：密度 219 的 500 条语料下，目标
+        记忆被同主题流水淹没，针召回只有 74%；密度降到 6.4 时是 98%。原条目只改
+        状态不删除，`story`/timeline 视图与证据链仍可取回。
+        """
+        cfg = self._config
+        if not bool(getattr(cfg, "topic_aggregate_enabled", True)):
+            return {"clusters": 0, "aggregated": 0, "archived": 0, "skipped": "disabled"}
+
+        driver = self._driver or self._get_driver()
+        if driver is None:
+            return {"clusters": 0, "aggregated": 0, "archived": 0, "skipped": "no_driver"}
+
+        from internal.service.memory.topic_aggregate import (
+            build_aggregate_metadata,
+            cluster_by_cosine,
+            is_cluster_eligible,
+            is_member_eligible,
+            pick_archive_members,
+        )
+
+        rows = self._load_flow_memories(owner_key)
+        min_size = int(getattr(cfg, "topic_min_cluster", 5) or 5)
+        if len(rows) < min_size:
+            return {"clusters": 0, "aggregated": 0, "archived": 0, "candidates": len(rows)}
+
+        _raw_thr = getattr(cfg, "topic_similarity_threshold", 0.70)
+        _raw_cap = getattr(cfg, "topic_max_cluster_size", 20)
+        clusters = cluster_by_cosine(
+            [r["vector"] for r in rows],
+            0.70 if _raw_thr is None else float(_raw_thr),
+            max_size=20 if _raw_cap is None else int(_raw_cap),
+        )
+
+        aggregated = archived = 0
+        # ⚠️ 不能用 `getattr(...) or 默认值`：0 是**合法值**（0 天跨度=允许一次性
+        # 批量语料聚合；0 簇=禁用本阶段），而 `0 or 8` 会返回 8。历史上这里正因
+        # 此把验收参数 --min-span-days 0 吞成 7，导致 500 条批量语料一条都聚不起来
+        # 且没有任何报错。
+        _raw_max = getattr(cfg, "topic_max_clusters", 8)
+        max_clusters = 8 if _raw_max is None else int(_raw_max)
+        _raw_span = getattr(cfg, "topic_min_span_days", 7)
+        min_span = 7.0 if _raw_span is None else float(_raw_span)
+        for idxs in clusters:
+            if aggregated >= max_clusters:
+                break
+            # k-core：只有与簇内 ≥N 个成员相似的「核心流水」才归档。
+            # 只沾一个邻居的边界条目（通常是独特事实，如车牌号/保单号）保留原文。
+            _raw_neighbors = getattr(cfg, "topic_min_neighbors", 3)
+            core_idx = pick_archive_members(
+                [r["vector"] for r in rows],
+                idxs,
+                0.70 if _raw_thr is None else float(_raw_thr),
+                min_neighbors=3 if _raw_neighbors is None else int(_raw_neighbors),
+            )
+            members = [
+                rows[i]
+                for i in core_idx
+                if is_member_eligible(
+                    memory_type=rows[i]["memory_type"],
+                    explicit_category=(rows[i]["metadata"] or {}).get("explicit_category"),
+                )
+            ]
+            if not is_cluster_eligible(
+                [m["ts"] for m in members], min_size=min_size, min_span_days=min_span
+            ):
+                continue
+
+            start = datetime.fromtimestamp(min(m["ts"] for m in members), tz=UTC).isoformat()
+            end = datetime.fromtimestamp(max(m["ts"] for m in members), tz=UTC).isoformat()
+            content = self._extract_topic_summary(members, start, end)
+            if not content:
+                continue
+
+            metadata = build_aggregate_metadata(
+                member_ids=[m["id"] for m in members],
+                timestamps=[m["ts"] for m in members],
+                similarity=0.70 if _raw_thr is None else float(_raw_thr),
+                owner_type="user",
+            )
+            node_id = self._persist_topic_aggregate(
+                driver, owner_key, content, members, metadata
+            )
+            if not node_id:
+                continue
+            archived += self._archive_aggregate_members(
+                owner_key, [m["id"] for m in members]
+            )
+            aggregated += 1
+
+        return {
+            "clusters": len(clusters),
+            "aggregated": aggregated,
+            "archived": archived,
+            "candidates": len(rows),
+        }
+
+    def _load_flow_memories(self, owner_key: str) -> list[dict]:
+        """读取可参与主题聚合的流水（episode/diary、active、带向量）。"""
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from sqlalchemy import text
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            where, binds = owner.pg_sql_predicate("um")
+            rows = db.session.execute(
+                text(
+                    f"""SELECT um.id::text, coalesce(um.embedding_node_id,''),
+                               um.content, um.memory_type, um.metadata,
+                               extract(epoch from um.created_at),
+                               e.embedding::text
+                        FROM user_memory um
+                        JOIN user_memory_embedding_1536 e ON e.memory_id = um.id
+                        WHERE {where}
+                          AND um.status = 'active'
+                          AND um.memory_type IN ('episode', 'diary')"""
+                ),
+                binds,
+            ).fetchall()
+        except Exception:
+            logger.warning("_phase_topic_aggregate: 读取流水失败", exc_info=True)
+            return []
+
+        out: list[dict] = []
+        for mid, nid, content, mtype, meta, ts, vec in rows:
+            text_val = str(content or "").strip()
+            if not text_val or not vec:
+                continue
+            try:
+                vector = [float(x) for x in str(vec).strip("[]").split(",")]
+            except Exception:
+                continue
+            out.append(
+                {
+                    "id": str(mid),
+                    "node_id": str(nid or ""),
+                    "content": text_val,
+                    "memory_type": str(mtype or ""),
+                    "metadata": meta if isinstance(meta, dict) else {},
+                    "ts": float(ts or 0.0),
+                    "vector": vector,
+                }
+            )
+        return out
+
+    def _extract_topic_summary(
+        self, members: list[dict], start: str, end: str
+    ) -> Optional[str]:
+        """LLM 把一簇流水压成一条阶段性事实（prompt 走提示词库，不硬编码）。"""
+        from internal.service.language_model_service import LanguageModelService
+        from internal.service.memory.llm_activity_probe import LLMActivityProbe
+        from internal.service.system_prompt_library_service import SystemPromptLibraryService
+
+        body = "\n".join(f"- {m['content'][:200]}" for m in members)
+        if not body.strip():
+            return None
+        try:
+            prompt = SystemPromptLibraryService().get_prompt_or_default(
+                "memory_topic_aggregate_prompt"
+            ).format(members=body, start=start, end=end, count=len(members))
+            llm = LanguageModelService.get_feature_model("memory_consolidation")
+            result = LLMActivityProbe.invoke_with_probe(
+                llm, prompt, feature_key="memory_consolidation"
+            )
+            content = str(getattr(result, "content", "") or "").strip()
+            return content or None
+        except Exception:
+            logger.warning("_phase_topic_aggregate: LLM 提炼失败（跳过该簇）", exc_info=True)
+            return None
+
+    def _persist_topic_aggregate(
+        self,
+        driver,
+        owner_key: str,
+        content: str,
+        members: list[dict],
+        metadata: dict,
+    ) -> Optional[str]:
+        """聚合体三处落地：图节点 + 证据边 + PG 投影（含向量）+ 检索锚点。
+
+        PG 投影不可省：`_create_semantic_memory` 只建图节点，PG 侧没有行时
+        向量/词面/问法三个通道都看不到它——而原条目又被归档，等于两头落空。
+        """
+        from app.http.app import injector
+        from internal.entity.memory_owner_entity import MemoryOwnerKey
+        from internal.service.embeddings_service import EmbeddingsService
+        from internal.service.memory.ledger_writer import LedgerWriter
+        from internal.service.memory.memory_anchor_service import MemoryAnchorService
+
+        owner = MemoryOwnerKey.parse(owner_key)
+        node_id = str(uuid4())
+        now = datetime.now(UTC).isoformat()
+        try:
+            with driver.session() as session:
+                session.run(
+                    """CREATE (s:SemanticMemory:MemoryNode {
+                        node_id: $nid, id: $nid, content: $content, summary: $content,
+                        storage_tier: 'hot', memory_type: 'semantic', is_active: true,
+                        created_at: $now, updated_at: $now, source: 'topic_aggregate'
+                    }) SET s += $props""",
+                    {
+                        "nid": node_id,
+                        "content": content[:1000],
+                        "now": now,
+                        "props": owner.neo4j_props(),
+                    },
+                ).consume()
+
+            member_nodes = [m["node_id"] for m in members if m.get("node_id")]
+            if member_nodes:
+                with driver.session() as session:
+                    session.run(
+                        """MATCH (s:SemanticMemory {node_id: $sid})
+                           MATCH (n:MemoryNode) WHERE n.node_id IN $members
+                           MERGE (s)-[:AGGREGATED_FROM {created_at: $now}]->(n)
+                           RETURN count(*) AS c""",
+                        {"sid": node_id, "members": member_nodes, "now": now},
+                    ).consume()
+
+            vector = injector.get(EmbeddingsService).embeddings.embed_query(content)
+            injector.get(LedgerWriter).upsert_memory_projection(
+                point_id=node_id,
+                content=content,
+                memory_type="semantic",
+                vector=vector,
+                owner_key=owner,
+                metadata=metadata,
+            )
+            MemoryAnchorService().attach(node_id, owner.to_key(), content)
+            return node_id
+        except Exception:
+            logger.warning("_phase_topic_aggregate: 持久化聚合体失败", exc_info=True)
+            return None
+
+    def _archive_aggregate_members(self, owner_key: str, member_ids: list[str]) -> int:
+        """把原条目置为 `aggregated`（常规召回排除，证据保留）。
+
+        图侧的 `is_active=false` 已在上一步的证据边里一并设置。
+        """
+        if not member_ids:
+            return 0
+        try:
+            from internal.entity.memory_owner_entity import MemoryOwnerKey
+            from internal.extension.database_extension import db
+            from sqlalchemy import text
+
+            owner = MemoryOwnerKey.parse(owner_key)
+            where, binds = owner.pg_sql_predicate("um")
+            n = db.session.execute(
+                text(
+                    f"UPDATE user_memory um SET status = 'aggregated' "
+                    f"WHERE {where} AND um.id::text = ANY(:ids)"
+                ),
+                {**binds, "ids": member_ids},
+            ).rowcount
+            db.session.commit()
+            return int(n or 0)
+        except Exception:
+            logger.warning("_phase_topic_aggregate: 归档原条目失败", exc_info=True)
+            try:
+                from internal.extension.database_extension import db as _db
+
+                _db.session.rollback()
+            except Exception:
+                pass
+            return 0
 
     # =========================================================
     # Phase 1b: 语义/实体 → Community 主题（P5 新皮层）

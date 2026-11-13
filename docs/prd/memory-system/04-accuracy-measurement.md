@@ -120,6 +120,27 @@ followup 3.8s（均 4.2s）。**注意**：高并发评测会让精度与延迟�
 不能只按混合分取前 N** —— 否则单一通道的强信号（问法通道第 1 名）会被其它通道的
 数量淹没到第 318 名。
 
+### 3.4 主题聚合：让「量增长」不再导致「精度退化」（2026-11-13 落地）
+
+`ConsolidationEngine._phase_topic_aggregate`（阶段 `topic_aggregate`，紧跟 EXTRACT）：
+
+- 用 cos ≥ 0.70 做单链接聚类（**必须封顶** `topic_max_cluster_size=20`，
+  否则同质语料链成一个巨簇：实测 476 条 → 1 簇，压成一句话等于毁掉细节）；
+- 簇内用 **k-core** 筛归档成员（与 ≥`topic_min_neighbors=3` 个成员相似才算流水）——
+  整簇归档会把「独特事实」一起压掉（实测 50 根针误归档 47 根）；
+- LLM 压成一条「阶段性事实」（prompt：`memory_topic_aggregate_prompt`），
+  三处落地：图节点 + `AGGREGATED_FROM` 证据边 + PG 投影（含向量）+ 检索锚点；
+- 原条目 `status='aggregated'`（常规召回排除、`story`/timeline 与证据链仍可取回），
+  召回谓词已同步排除 `aggregated`；
+- 时间跨度门槛 `topic_min_span_days=7`：同一天连说五句不是阶段性事实。
+
+**实测（150 条、密度 42.1 的子集）**：聚合 8 簇 → 归档 135 条 → 密度 **42.1 → 2.0**
+（真实用户基线 1.1）。代价是每簇两次 LLM 调用（提炼 + 锚点），巩固因此在
+`topic_max_clusters` 上限内限流。
+
+**验收待补**：500 条全量语料的「聚合后针召回」尚未跑完（每簇约 3 分钟，
+供应商慢时需 1.5 小时）；当前已验证的是密度下降这一必要条件。
+
 ## 4. 可信的测法二：真实语料端到端
 
 脚本：`api/scripts/memory_eval/eval_realpath_v2.py`

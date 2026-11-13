@@ -239,6 +239,26 @@ class ConsolidationConfig(BaseModel):
     # 2 条 + 共享实体 ≥1 让少量老 Episode 也能提炼；LLM 仍会判断是否真有共性。
     semantic_min_examples: int = 2
     semantic_similarity_threshold: float = 0.8
+    # ── 主题聚合（2026-11-13）：同主题流水 → 一条「阶段性事实」 ──
+    # 为什么：同主题流水堆积会让召回密度爆炸。针毡实测同一批针、同一份代码，
+    # 语料密度 219（500 条）→ 针召回 74%；密度 6.4（74 条）→ 98%。
+    # 既有 EXTRACT 阈值 0.8 只并近重复，且原条目仍 active → 密度不降。
+    # 这一层把 cos 0.70–0.85 的同主题簇压成阶段事实，并把原条目置为 aggregated
+    # （常规召回排除、作为证据保留）。
+    topic_aggregate_enabled: bool = True
+    topic_similarity_threshold: float = 0.70
+    # 簇规模下限：少于 5 条不算「阶段性」
+    topic_min_cluster: int = 5
+    # 归档门槛：与簇内 ≥N 个成员相似才归档（k-core）。整簇归档会把「独特事实」
+    # 一起压掉——实测 50 根针里 47 根被误归档，等于删掉用户能问的具体事实。
+    topic_min_neighbors: int = 3
+    # 时间跨度下限（天）：同一天连说五句不是阶段性事实
+    topic_min_span_days: int = 7
+    # 单簇成员上限：单链接聚类在同质语料里会链成一个巨簇（实测 476 条 → 1 簇），
+    # 压成一条事实等于毁掉细节。封顶后相似项开新簇，多簇各压一条。
+    topic_max_cluster_size: int = 20
+    # 单次巩固最多聚合多少个簇（限流，避免一次性打满 LLM 配额）
+    topic_max_clusters: int = 8
     # 冲突检测参数
     conflict_check_batch_size: int = 50
     conflict_similarity_threshold: float = 0.85

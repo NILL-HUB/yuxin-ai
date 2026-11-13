@@ -1,0 +1,182 @@
+"""主题聚合（topic aggregate）的核心不变量。
+
+## 背景与问题（2026-11-13 实测）
+
+现有 `_phase1_episodic_to_semantic` 用 `semantic_similarity_threshold=0.8` +
+`min_examples=2` 做「近重复"提炼，且**原 Episode 不归档**。后果：
+
+- cos 0.70–0.80 的同主题流水（"每天记饮食"这类）永远聚不起来；
+- 即使聚成语义节点，原条目仍 `status='active'` 参与召回 → **密度不降**。
+
+针毡实测：密度 219 的 500 条语料，目标记忆在任何单一排序里都排不进前列，
+针召回只有 74%；密度 6.4 时是 98%。所以「记忆越多越笨」的根因是
+**蒸馏速度跟不上写入速度**。
+
+## 本模块负责什么
+
+把同主题的一簇 episode 压成一条「阶段性事实」（semantic），并把原条目
+`status='aggregated'`（常规召回排除、作为证据保留）。
+
+三条不变量：
+
+1. **聚类确定性**：同输入同输出，簇内 cos 均 ≥ 阈值（不引入随机性，
+   否则同一份数据两次巩固结果不同，无法审计）；
+2. **聚合门槛**：簇规模 ≥ min_size **且** 时间跨度 ≥ min_span_days
+   （防止把"今天连说五句"误当阶段性事实）；
+3. **证据不丢**：聚合体必须带 `aggregated_from`（原条目 id 列表）与
+   `time_range`，且原条目状态从 active 变为 aggregated 而非删除。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+
+def _v(*pairs: tuple[int, float]) -> list[float]:
+    """构造 8 维向量（稀疏指定维度，其余 0），便于手算余弦。"""
+    vec = [0.0] * 8
+    for idx, val in pairs:
+        vec[idx] = val
+    return vec
+
+
+def test_cosine_cluster_groups_similar_and_separates_distinct():
+    from internal.service.memory.topic_aggregate import cluster_by_cosine
+
+    # a/b 在维度 0 上接近（cos≈1）；c 在维度 1 上（与 a/b cos=0）
+    vectors = [
+        _v((0, 1.0)),
+        _v((0, 0.95), (1, 0.31)),   # 与 a 的 cos ≈ 0.95
+        _v((1, 1.0)),               # 与 a/b cos = 0
+        _v((0, 1.0)),               # 与 a 完全相同
+    ]
+
+    clusters = cluster_by_cosine(vectors, threshold=0.90)
+    # a/b/d 同簇（连通），c 独立
+    sizes = sorted(len(c) for c in clusters)
+    assert sizes == [1, 3], "相似项必须聚在一起、无关项必须分开"
+
+
+def test_cluster_is_deterministic():
+    from internal.service.memory.topic_aggregate import cluster_by_cosine
+
+    vectors = [_v((0, 1.0)), _v((0, 1.0)), _v((1, 1.0))]
+    first = cluster_by_cosine(vectors, 0.9)
+    second = cluster_by_cosine(vectors, 0.9)
+    assert first == second, "巩固结果必须可复现（同输入同输出），否则无法审计"
+
+
+def test_cluster_threshold_boundary():
+    from internal.service.memory.topic_aggregate import cluster_by_cosine
+
+    # cos = 0.5 的两条：阈值 0.70 下必须分开，0.40 下必须合并
+    vectors = [_v((0, 1.0)), _v((0, 0.5), (1, 0.866))]
+    assert len(cluster_by_cosine(vectors, 0.70)) == 2
+    assert len(cluster_by_cosine(vectors, 0.40)) == 1
+
+
+def test_eligibility_requires_size_and_span():
+    from internal.service.memory.topic_aggregate import is_cluster_eligible
+
+    # 5 条、跨 10 天 → 合格
+    ts_ok = [1000.0, 1000.0 + 86400, 1000.0 + 86400 * 5, 1000.0 + 86400 * 9, 1000.0 + 86400 * 10]
+    assert is_cluster_eligible(ts_ok, min_size=5, min_span_days=7) is True
+
+    # 4 条 → 规模不足
+    assert is_cluster_eligible(ts_ok[:4], min_size=5, min_span_days=7) is False
+
+    # 5 条但都在同一天（连续说五句）→ 不算阶段性事实
+    ts_same_day = [1000.0 + i * 60 for i in range(5)]
+    assert is_cluster_eligible(ts_same_day, min_size=5, min_span_days=7) is False
+
+
+def test_build_aggregate_metadata_keeps_evidence():
+    from internal.service.memory.topic_aggregate import build_aggregate_metadata
+
+    meta = build_aggregate_metadata(
+        member_ids=["m1", "m2", "m3"],
+        timestamps=[1000.0, 2000.0, 3000.0],
+        similarity=0.78,
+        owner_type="user",
+    )
+
+    assert meta["aggregated_from"] == ["m1", "m2", "m3"], "证据链必须完整（可回溯到原文）"
+    assert meta["cluster_size"] == 3
+    assert meta["time_range"]["start"] <= meta["time_range"]["end"]
+    assert meta["aggregation_similarity"] == 0.78
+    assert meta["source"] == "topic_aggregate"
+
+
+@pytest.mark.parametrize(
+    "memory_type,explicit_category,expected",
+    [
+        ("episode", None, True),      # 流水：可聚合
+        ("diary", None, True),        # 日记流水：可聚合
+        ("preference", None, False),  # 显式偏好：是画像，不聚合
+        ("identity", None, False),
+        ("goal", None, False),
+        ("episode", "preference", False),  # 显式陈述即使标签是 episode 也不聚合
+    ],
+)
+def test_member_eligibility_rules(memory_type, explicit_category, expected):
+    """只有「流水型」参与聚合：显式陈述（画像/身份/目标）绝不能压成阶段事实。"""
+    from internal.service.memory.topic_aggregate import is_member_eligible
+
+    assert (
+        is_member_eligible(memory_type=memory_type, explicit_category=explicit_category)
+        is expected
+    )
+
+
+def test_recall_clause_excludes_aggregated():
+    """聚合后的原条目必须从常规召回中排除（否则密度不降，等于没聚合）。"""
+    from internal.service.memory.retriever import MemoryRetriever
+
+    clause = MemoryRetriever._recallable_clause("node")
+    assert "aggregated" in clause, (
+        "status='aggregated' 的原条目若不被召回谓词排除，密度不会下降——"
+        "500 条针毡实测的根因正是原条目仍参与召回"
+    )
+
+
+def test_cluster_size_is_capped():
+    """单链接聚类必须封顶：同质语料会链成一个巨簇，压成一条事实等于毁掉细节。"""
+    from internal.service.memory.topic_aggregate import cluster_by_cosine
+
+    # 20 条完全相同的向量 + max_size=5 → 必须切成 4 簇，而不是 1 个 20 条的巨簇
+    vectors = [_v((0, 1.0)) for _ in range(20)]
+    clusters = cluster_by_cosine(vectors, 0.9, max_size=5)
+
+    assert len(clusters) == 4, f"应切成 4 簇（5/5/5/5），实际 {[len(c) for c in clusters]}"
+    assert max(len(c) for c in clusters) <= 5
+
+
+def test_pick_archive_members_uses_degree_threshold():
+    """归档必须按「簇内度数」筛：链式构造下两端只沾一个邻居，中间沾两个。
+
+    真实事故（2026-11-13）：整簇归档把 50 根针里的 47 根也压掉了——
+    独特事实与某条干草堆 cos ≥0.70 就被拉进簇。k-core 用度数把它们挡在外面。
+    """
+    from internal.service.memory.topic_aggregate import pick_archive_members
+
+    # 链式：v0~v1~v2~v3（相邻 cos≈0.75），v0 与 v3 不相似
+    vectors = [
+        _v((0, 1.0)),
+        _v((0, 0.75), (1, 0.66)),
+        _v((0, 0.5), (1, 0.87)),
+        _v((1, 1.0)),
+    ]
+    # 度数：v0=1、v1=2、v2=2、v3=1
+    assert pick_archive_members(vectors, [0, 1, 2, 3], 0.70, min_neighbors=3) == []
+    assert pick_archive_members(vectors, [0, 1, 2, 3], 0.70, min_neighbors=2) == [1, 2]
+
+
+def test_pick_archive_members_min_neighbors_is_monotonic():
+    """min_neighbors 越大，能归档的成员越少（k-core 的单调性）。"""
+    from internal.service.memory.topic_aggregate import pick_archive_members
+
+    vectors = [_v((0, 1.0)) for _ in range(5)]
+    loose = pick_archive_members(vectors, [0, 1, 2, 3, 4], 0.9, min_neighbors=1)
+    strict = pick_archive_members(vectors, [0, 1, 2, 3, 4], 0.9, min_neighbors=5)
+    assert len(loose) == 5
+    assert strict == [], "度数只有 4，min_neighbors=5 时一条都不该归档"

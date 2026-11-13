@@ -51,7 +51,19 @@ class MemoryAnchorService:
             if not prompt:
                 return {"aliases": [], "memory_point": "", "questions": []}
             model = LanguageModelService.get_feature_model("memory_entity_extraction")
-            content = str(getattr(model.invoke(prompt), "content", "") or "").strip()
+            # 接 AnchorConfig.timeout_seconds（此前是死配置）：探针以
+            # 「多久没有新 token」判定死机，而不是总耗时上限——正常调用要 45s，
+            # 按总耗时截断会误杀锚点。
+            from internal.service.memory.llm_activity_probe import LLMActivityProbe
+
+            # 探针返回聚合后的 AIMessage（非 str），必须取 .content
+            message = LLMActivityProbe.invoke_with_probe(
+                model,
+                prompt,
+                feature_key="memory_anchor",
+                probe_interval=max(1, int(getattr(cfg, "timeout_seconds", 60.0) or 60.0)),
+            )
+            content = str(getattr(message, "content", message) or "").strip()
             data = self._parse(content)
         except Exception:
             logger.warning("记忆锚点生成失败（忽略）", exc_info=True)

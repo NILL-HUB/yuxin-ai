@@ -180,6 +180,7 @@ class ConsolidationPhase(str, Enum):
     AGENT_GAP = "agent_gap_proposal"  # 失败聚类→Agent 创建提案（阶段 0a3，2026-10-26）
     BEHAVIOR = "behavior_digest"  # 行为→偏好（阶段 0b，2026-10-21）
     EXTRACT = "extract"    # 提取：情景→语义
+    TOPIC_AGGREGATE = "topic_aggregate"  # 主题聚合：同主题流水→阶段事实（2026-11-13）
     COMMUNITY = "community"  # 归纳：语义/实体簇→Community 高层主题（P5 新皮层层）
     RESOLVE = "resolve"    # 冲突解决
     MERGE = "merge"        # 冗余合并
