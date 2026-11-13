@@ -17,6 +17,10 @@ docker compose \
   -f "$SCRIPT_DIR/docker-compose.api-prod.yaml" \
   up -d "${SERVICES[@]}"
 
+# API 容器重建后 IP 会变化：UI 生产镜像内部 nginx 缓存旧上游，不重启 UI 会
+# 让 3000 端口的 /api 返回 502（2026-11-14 实测）。重启 UI 只刷新代理，不重建镜像。
+docker restart llmops-ui >/dev/null 2>&1 || true
+
 echo ""
 echo "后端生产模式已启用（DEV_RELOAD=0）："
 echo "  API:  uvicorn 多 worker（ASGI_WORKER_AMOUNT，默认 2）"

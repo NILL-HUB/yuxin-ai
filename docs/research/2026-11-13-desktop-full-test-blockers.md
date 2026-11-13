@@ -26,9 +26,11 @@
 | 编号 | 模块 | 根因与修复 | 验证 |
 |---|---|---|---|
 | B-02 | 记忆隐私锁 | 用户提供测试 PIN 后解锁；记忆摘要生成、日记读取、删除恢复均正常 | 记忆页解锁后摘要 742 字、日记/图谱可读 |
-| B-04 | 口播数字人 | ① 小狐狸 lipsync **不接受带 query 的 COS 预签名 URL**（errno=1「创建任务失败」）；改为复制临时公有读副本（`tmp-public/`，对象级 public-read），任务结束即删。② 生成前 `self.db` 属性不存在导致释放事务失败；改用模块级 `db.session`。③ 扣费内核不提交导致 `credit_account` 行锁被长任务持有，结算 `statement timeout`；扣费/调账改为写流水后立即提交 | 同步调用端到端成功：3.54 秒成品、1080×1920、成品库文档 `61b1009b…`、artifact 1.19MB；`tmp-public/` 用后清空；`FOR UPDATE NOWAIT` 验证行锁已释放、settle 0.02s |
+| B-04 | 口播数字人 | ① 小狐狸 lipsync **不接受带 query 的 COS 预签名 URL**（errno=1「创建任务失败」）；改为复制临时公有读副本（`tmp-public/`，对象级 public-read），任务结束即删。② 生成前 `self.db` 属性不存在导致释放事务失败；改用模块级 `db.session`。③ 扣费内核不提交导致 `credit_account` 行锁被长任务持有，结算 `statement timeout`；扣费/调账改为写流水后立即提交 | 同步调用与 Celery 异步任务均成功：异步任务 **1 分 21 秒**完成、成品库文档 `a5c32932…`、消息回填 artifact、结算按实际 4 秒扣 360 退 180、无 timeout；`tmp-public/` 用后清空 |
 | B-05 | WindowsMCP | 本机 `windows-mcp` 服务安装并启动（streamable-http/stateless 127.0.0.1:8790）；admin 内重新保存 provider 凭证并同步 20 个工具；`ASSISTANT_MCP_BINDINGS` 注入 API/Celery 后装配成功；详情 tool_count 改为按已同步结果回显；启动预热调用不存在的 `AppService.prewarm_assistant_mcp_tool_snapshots()` 已删除 | Celery 内真实调用 `DisplayInventory` 成功（1 屏 2560×1440 / 125%） |
-| — | 记忆摘要污染 | 定时任务执行 prompt 被写成日记并进入摘要：原守卫依赖回查会话行，而定时任务会话可能已清理 → 漏判。`enqueue_user` 新增 `invoke_from` 随消息携带，`_write_memory_impl` 对 `schedule` 来源整轮跳过；3 条历史污染日记已定向删除 | 单测覆盖「schedule 不查会话行直接 skipped」 |
+| — | 记忆摘要污染 | ① 定时任务执行 prompt 被写成日记并进入摘要：原守卫依赖回查会话行，而定时任务会话可能已清理 → 漏判；`enqueue_user` 新增 `invoke_from` 随消息携带，`_write_memory_impl` 对 `schedule` 来源整轮跳过。② 带 `entry_id`/UUID 的执行指令被编码为长期记忆（摘要出现「视频生成：用 entry_id…」）；`EncodingPolicy` 新增内部标识判定，命中即只写日记 | 单测覆盖 schedule 跳过与执行指令过滤；3 条测试污染记忆经 hard-delete 清理，摘要 727 字无 `entry_id`/定时任务 |
+| — | 0 算力仍可对话 | `CostPolicyService.minimum_balance_credits` 默认 0（`0 < 0` 为假）→ 余额 0 也放行；且拦截只发 error 帧、正文不落库、run 误判 completed。默认阈值改为 1（`RequestContextBuilder` 引用同一权威）；错误帧补 `error/error_code`；补 `agent_message` 帧并持久化正文 | 新建零余额账号：run=`failed`、`message.answer` 落库「账户余额不足…」；NILL 正常对话 completed；单测 28 项通过 |
+| — | 周报无最终回答 | 历史个例无法追溯（run 存 Redis、日志已滚动）；当前链路复现正常 | 复现「帮我写一封一分钟周报邮件」：run completed，返回可用的四段式邮件模板与补全引导 |
 | — | 计费失败分支 NameError | `BillingUsageAggregator` 失败日志引用未绑定的 `exc`，扣费失败后 session 进入 aborted，后续 settle 报 `InFailedSqlTransaction`；已绑定异常并回滚 session | 计费单测 66 项通过 |
 
 ## 已判定为非阻塞但需知会

@@ -13,6 +13,10 @@ if (docker ps --format "{{.Names}}" | Select-String -Quiet "^llmops-render-worke
 
 docker compose @profileArgs -f "$Root/docker/docker-compose.yaml" -f "$Root/docker/docker-compose.api-dev.yaml" up -d @services
 
+# API 容器重建后 IP 会变化：UI 生产镜像内部 nginx 缓存旧上游，不重启 UI 会
+# 让 3000 端口的 /api 返回 502（2026-11-14 实测）。重启 UI 只刷新代理，不重建镜像。
+docker restart llmops-ui 2>$null | Out-Null
+
 Write-Host ""
 Write-Host "后端开发模式已启动（DEV_RELOAD=1）："
 Write-Host "  API:  uvicorn --reload（强制单 worker）"

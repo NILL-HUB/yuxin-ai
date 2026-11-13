@@ -233,6 +233,7 @@ docker/api-prod.sh         # 或 Windows: docker\api-prod.ps1
 
 - `DEV_RELOAD=0`：API 走 `ASGI_WORKER_AMOUNT`（默认 2）多 worker；Celery/Beat 不随代码变更重启
 - 改 Python 代码后需重启对应容器才生效；继续开发运行 `docker/api-dev.sh`
+- 两个脚本末尾都会自动 `docker restart llmops-ui`：API 容器重建后 IP 会变化，UI 生产镜像内部 nginx 缓存旧上游，不重启 UI 会让 3000 端口的 `/api` 返回 502（2026-11-14 实测）
 
 **唯一入口约束**：后端模式切换只允许 `docker/docker-compose.api-dev.yaml` + `docker-compose.api-prod.yaml` + `docker/api-dev.*` / `api-prod.*` 这一套；**禁止再新建第二个 dev/prod 覆盖文件**（与 UI 的 `ui-dev` 规则同源）。
 

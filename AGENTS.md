@@ -346,6 +346,7 @@
 - **覆盖文件**：`docker/docker-compose.api-dev.yaml`、`docker/docker-compose.api-prod.yaml`（**唯一**后端 dev/prod 覆盖，禁止再建第三个）。
 - **覆盖服务**：`llmops-api`、`llmops-celery`、`llmops-celery-memory`、`llmops-celery-beat`；`llmops-render-worker`（profile 默认关闭）在运行时一并切换。
 - **`.env` 只是缺省值**：`api/.env` 的 `DEV_RELOAD` 仅作为不叠加覆盖文件时的默认值；**不要靠手改 `.env` 切换模式**——脚本叠加的 compose `environment` 才是当前生效值，避免「以为切了生产、其实 `.env` 还是 1」。
+- **切换必须刷新 UI 上游**：API 容器重建后 IP 会变化，UI 生产镜像内部 nginx 缓存旧上游 → 3000 端口 `/api` 返回 502。两个切换脚本末尾已内置 `docker restart llmops-ui`（仅刷新代理，不重建镜像），不要删。
 - **长任务/验收必须切生产**：热重载会因 `api/` 下**任何** `.py` 变更重启（包括并行开发中的其它模块），视频渲染、数字人口播、批处理等长任务会被反复中断。跑验收前 `docker/api-prod.sh`，验收完 `docker/api-dev.sh` 恢复开发。
 
 ### 生效机制（entrypoint.sh 单一权威，无第二套）
