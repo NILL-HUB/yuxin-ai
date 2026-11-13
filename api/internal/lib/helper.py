@@ -43,6 +43,39 @@ _RAW_IMAGE_URL_PATTERN = re.compile(
 _TRAILING_URL_PUNCTUATION = ".,;)]}"
 _DEFAULT_IMAGE_GROUP_NAME = "生成图片"
 
+# 生成类工具名判定用的词表（`_is_generation_tool` 是唯一判断入口）。
+# 只有生成类工具的「纯文本/JSON 裸媒体 URL」才可能是本轮产物；读取类工具
+# （file_center / os_terminal / read_* / list_* 等）返回的是历史文件列表，
+# 其中的图片 URL 属于被查询到的已有资源，不能回填到本轮消息。
+_GENERATION_ACTION_TOKENS = frozenset(
+    {
+        "generate", "generation", "render", "draw", "paint", "poster",
+        "talking", "qrcode", "t2i", "i2i", "t2v", "i2v", "v2v",
+    }
+)
+_GENERATION_MEDIA_TOKENS = frozenset(
+    {
+        "image", "video", "img", "photo", "picture", "art", "cover",
+        "avatar", "sticker", "chart", "diagram",
+    }
+)
+# 读取/检索/整理动作：命中即判定为非生成类（优先于媒体名词），
+# 避免 `video_get_draft`、`image_analyze` 这类「带媒体名但只做读取」的工具误判。
+_NON_GENERATION_ACTION_TOKENS = frozenset(
+    {
+        "read", "list", "get", "query", "search", "find", "scan", "inspect",
+        "analyze", "analyse", "check", "view", "show", "open", "browse",
+        "preview", "status", "info", "clean", "trim", "concat", "merge",
+        "split", "extract", "transcribe", "subtitle", "learn", "delete",
+        "remove", "move", "rename", "copy", "upload", "download", "import",
+        "export", "save", "draft", "plan", "center", "terminal",
+        # 识别/理解类（如 skill__image-vision__recognize_image）：图片是输入，
+        # 返回文本里的图片 URL 属于被分析对象，不是本轮产物。
+        "recognize", "recognise", "describe", "caption", "detect", "identify",
+        "classify", "ocr", "compare", "parse",
+    }
+)
+
 
 def dynamic_import(module_name: str, symbol_name: str) -> Any:
     """动态导入特定模块下的特定功能"""
@@ -335,6 +368,36 @@ def _read_object_field(value, field, default):
     return getattr(value, field, default)
 
 
+def _is_generation_tool(tool_name) -> bool:
+    """判断工具是否属于「生成类」——唯一判定入口。
+
+    为什么需要：`extract_output_artifacts` 的第三兜底会扫描工具 thought/observation
+    文本里的裸图片 URL。该兜底原本对**所有工具**生效，导致 `file_center`（recent/list）
+    与 `os_terminal`（ls/dir）返回的历史图片列表被当成本轮生成产物（2026-11-12 实测：
+    一封周报邮件带出 10 张历史图片）。裸 URL 本身无法区分「刚生成」与「被查询到」，
+    因此只能按工具语义收敛：只有生成类工具的输出才可能是本轮产物。
+
+    判定规则（按顺序）：
+    1. 命中生成动作词（generate/render/talking/qrcode/t2i 等）→ 生成类；
+    2. 命中读取/检索/整理动作词（read/list/get/search/analyze/trim/draft 等）→ 非生成类；
+    3. 仅含媒体名词（image/video/picture 等）且无上述动作词 → 生成类
+       （覆盖 `qwen_image_text_to_image`、`atlascloud_*_text_to_video` 等命名）；
+    4. 空工具名 → 非生成类（无法证明来自本轮生成，宁可不回填）。
+
+    显式产物（`tool_input.artifact` / observation 的 `artifact|artifacts`）不经过本函数，
+    对全部工具生效——显式声明才是可信来源。
+    """
+    normalized = str(tool_name or "").strip().lower()
+    if not normalized:
+        return False
+    tokens = {token for token in re.split(r"[^a-z0-9]+", normalized) if token}
+    if tokens & _GENERATION_ACTION_TOKENS:
+        return True
+    if tokens & _NON_GENERATION_ACTION_TOKENS:
+        return False
+    return bool(tokens & _GENERATION_MEDIA_TOKENS)
+
+
 def extract_output_artifacts(agent_thoughts):
     """从推理事件中提取稳定的多模态附件输出。"""
     artifacts_by_url = {}
@@ -374,6 +437,12 @@ def extract_output_artifacts(agent_thoughts):
                     artifacts_from_thought.append(deep_artifact)
 
         if not artifacts_from_thought:
+            # 第三兜底（文本/JSON 裸图片 URL 扫描）只对生成类工具生效：读取类工具
+            # （file_center / os_terminal / read_* / list_* 等）返回的是历史文件列表，
+            # 其中的图片 URL 属于被查询到的已有资源，不是本轮生成的产物。
+            if not _is_generation_tool(_read_object_field(agent_thought, "tool", "")):
+                continue
+
             combined_text = "\n".join(
                 [
                     str(_read_object_field(agent_thought, "thought", "") or "").strip(),
