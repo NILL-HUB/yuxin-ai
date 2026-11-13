@@ -70,6 +70,19 @@ def test_cost_policy_should_reject_when_balance_is_insufficient():
     }
 
 
+def test_cost_policy_should_reject_zero_balance_by_default():
+    """默认阈值必须拦住 0 算力账号（历史缺陷：默认 0 → 0 算力仍可无限对话扣 0）。"""
+    policy = CostPolicyService().build_policy(
+        task_complexity="simple",
+        budget_level="normal",
+        balance_credits=0,
+        reasoning_effort="low",
+    )
+
+    assert policy["allowed"] is False
+    assert policy["reason"] == "insufficient_balance"
+
+
 def test_cost_policy_should_use_standard_model_for_medium_task():
     policy = CostPolicyService().build_policy(
         task_complexity="medium",

@@ -660,12 +660,17 @@ class AssistantAgentService(BaseService):
             entrypoint=LanguageModelService.ENTRYPOINT_ASSISTANT_AGENT,
         )
 
-    def _stream_insufficient_balance(self):
+    def _stream_insufficient_balance(self, text: str = ""):
         """余额不足时返回提示事件。"""
         import json
+        message_text = str(text or "").strip() or "账户余额不足，无法执行此任务"
         payload = {
             "event": "error",
-            "message": "账户余额不足，无法执行此任务",
+            "message": message_text,
+            # run 状态机读取 observation/error 判定 failed；只给 message 会被当成
+            # 正常完成（2026-11-14 实测：0 算力拦截后 run 仍显示 completed）。
+            "error": message_text,
+            "error_code": "insufficient_balance",
         }
         yield f"event: error\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -3495,12 +3500,26 @@ class AssistantAgentService(BaseService):
 
         if routing_decision is not None:
             if not routing_decision.get("cost_policy", {}).get("allowed", True):
-                yield from self._stream_insufficient_balance()
+                insufficient_text = "账户余额不足，无法执行此任务。请充值或兑换会员后再试。"
+                yield from self._stream_insufficient_balance(insufficient_text)
+                # 消息正文必须落库：只发 error 帧时刷新后消息为空白（2026-11-14 实测）。
+                # 同时补 agent_message 帧，让当前会话立即显示可读原因。
+                yield f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': insufficient_text, 'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
                 # 补上 AGENT_END 事件和持久化，避免孤儿 Message
                 yield f"event: {QueueEvent.AGENT_END.value}\ndata:{json.dumps({'id': str(message.id), 'conversation_id': str(conversation.id), 'message_id': str(message.id)}, ensure_ascii=False)}\n\n"
                 self._persist_assistant_thoughts(
-                    account, assistant_agent_id, conversation, message, {}, routing_decision,
-                    _chat_started_at, resolved_model_name=resolved_model_name,
+                    account, assistant_agent_id, conversation, message,
+                    [{
+                        "id": str(message.id),
+                        "task_id": str(message.id),
+                        "event": QueueEvent.AGENT_MESSAGE.value,
+                        "thought": "assistant_agent",
+                        "observation": insufficient_text,
+                        "answer": insufficient_text,
+                        "latency": round(time.perf_counter() - _chat_started_at, 3) if _chat_started_at else 0,
+                        "total_token_count": 0,
+                    }],
+                    routing_decision, _chat_started_at, resolved_model_name=resolved_model_name,
                 )
                 return
             if execution_mode == "direct_answer":

@@ -5,7 +5,11 @@ from internal.entity.orchestrator_entity import normalize_reasoning_effort
 
 @dataclass
 class CostPolicyService:
-    minimum_balance_credits: float = 0
+    # 最低可用余额（算力值）：<=0 会把「余额为 0」也判定为允许，额度耗尽的账号
+    # 仍可继续对话并扣 0（2026-11-14 实测：0 算力账号可无限对话）。
+    # 默认 1 = 至少 1 算力才允许发起任务；余额 0 由调用方返回充值提示。
+    # 该数字是**唯一权威**：RequestContextBuilder 的余额门槛引用本类，不再维护第二份。
+    minimum_balance_credits: float = 1
 
     def build_policy(
         self,

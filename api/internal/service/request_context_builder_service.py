@@ -4,12 +4,15 @@ from injector import inject
 
 from internal.entity.orchestrator_entity import RequestContext, normalize_reasoning_effort
 from internal.model.billing import CreditAccount
+from internal.service.cost_policy_service import CostPolicyService
 from pkg.sqlalchemy import SQLAlchemy
 
 
 logger = logging.getLogger(__name__)
 
-MINIMUM_BALANCE_FOR_AGENT = 1
+# 余额门槛的唯一权威在 CostPolicyService（默认 1 算力）；此处引用它，
+# 不再维护第二份数字，避免「一边拦、一边放」。
+MINIMUM_BALANCE_FOR_AGENT = CostPolicyService().minimum_balance_credits
 
 
 @inject
