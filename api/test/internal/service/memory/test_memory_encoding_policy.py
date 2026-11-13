@@ -167,3 +167,35 @@ def test_retention_permanent_and_salience_relief():
     plain = policy.score(last_accessed=old, now=now)
     salient = policy.score(last_accessed=old, salience_score=1.0, now=now)
     assert salient > plain
+
+
+def test_execution_instruction_with_internal_id_goes_to_diary_without_llm():
+    """带 entry_id/UUID 的执行指令不是画像：只写日记，且不花 LLM 评分。"""
+    scorer = _FakeScorer(_result(0.9, WritePath.FULL))
+    policy = EncodingPolicy(scorer)
+
+    decision = policy.assess(
+        _event(
+            "请用文件中心的视频素材（entry_id: 34139ab1-b919-4942-8204-3d343bbe4421）"
+            "生成口播视频。文稿：大家好。通道用 workai，直接生成。"
+        ),
+        _detection(explicit=False),
+    )
+
+    assert decision.write_path == WritePath.DIARY
+    assert decision.reason == "execution_instruction_only_diary"
+    assert scorer.calls == 0
+
+
+def test_explicit_statement_with_internal_id_still_goes_to_diary():
+    """即使是显式陈述句式，带内部标识也只写日记（避免任务参数进入画像）。"""
+    scorer = _FakeScorer(_result(0.9, WritePath.FULL))
+    policy = EncodingPolicy(scorer)
+
+    decision = policy.assess(
+        _event("把知识库 knowledge_base_id 4cae8f 里的文件导出成 PDF"),
+        _detection(explicit=True, confidence=1.0),
+    )
+
+    assert decision.write_path == WritePath.DIARY
+    assert decision.reason == "execution_instruction_only_diary"

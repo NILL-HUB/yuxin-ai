@@ -45,6 +45,16 @@ _TASK_CONFIG_RE = re.compile(
     r"(提醒|定时|推送|站内信|每天.{0,4}点|每周.{0,4}|每月.{0,4})"
 )
 
+# 带内部标识的执行指令（用户把工具入参原文发给系统）也不是用户画像：
+# `entry_id` / UUID / `upload_file_id` 等只对本次执行有意义，写进长期记忆会变成
+# 「视频生成：用文件中心视频素材（entry_id: …）」这类召回永远用不上的噪声
+# （2026-11-14 实测：摘要里出现该条，来自一次口播视频指令）。
+_INTERNAL_ID_RE = re.compile(
+    r"(\bentry_id\b|\bupload_file_id\b|\bknowledge_base_id\b|\bconversation_id\b|"
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)",
+    re.IGNORECASE,
+)
+
 
 # 零成本预筛：命中任一信号才值得花 LLM 评分。
 # 注意只匹配**用户侧文本**（metadata.query），不匹配助手回答，避免把助手的
@@ -115,17 +125,24 @@ class EncodingPolicy:
                 reason="background_event_only_diary",
             )
 
-        # 任务配置类请求只进日记：操作指令不是用户画像/事实，不该进长期记忆
-        # （「帮我设每天 9 点的提醒」写进长期记忆后，自然问句永远召不回）。
-        if _TASK_CONFIG_RE.search(self._user_text(event)):
+        # 任务配置/带内部标识的执行指令只进日记：操作指令不是用户画像/事实，
+        # 不该进长期记忆（「帮我设每天 9 点的提醒」「用 entry_id: … 生成口播」
+        # 写进长期记忆后，自然问句永远召不回，还会污染摘要）。
+        user_text = self._user_text(event)
+        instruction_reason = ""
+        if _TASK_CONFIG_RE.search(user_text):
+            instruction_reason = "task_config_only_diary"
+        elif _INTERNAL_ID_RE.search(user_text):
+            instruction_reason = "execution_instruction_only_diary"
+        if instruction_reason:
             return EncodingDecision(
                 write_path=WritePath.DIARY,
                 salience_score=0.0,
-                salience_reasons="task_config_only_diary",
+                salience_reasons=instruction_reason,
                 importance="normal",
                 retention="normal",
                 explicit=bool(getattr(detection, "is_explicit", False)),
-                reason="task_config_only_diary",
+                reason=instruction_reason,
             )
 
         if getattr(detection, "is_explicit", False):
