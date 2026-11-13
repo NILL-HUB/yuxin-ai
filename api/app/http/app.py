@@ -149,10 +149,15 @@ def run_startup_sync_initialization() -> None:
 
     assistant_mcp_bindings = app.config.get("ASSISTANT_MCP_BINDINGS", [])
     if isinstance(assistant_mcp_bindings, list) and assistant_mcp_bindings:
-        try:
-            injector.get(__import__("internal.service", fromlist=["AppService"]).AppService).prewarm_assistant_mcp_tool_snapshots()
-        except Exception:
-            logging.exception("启动时预热首页助手 MCP 快照失败")
+        # 首页助手 MCP 工具在请求执行时按需加载（assistant_agent_service
+        # ._build_assistant_runtime_tools）；快照预热需要具体 app_id/config_type，
+        # 由 Celery 任务 prewarm_mcp_tool_snapshots 负责。此前启动时调用了
+        # 不存在的 AppService.prewarm_assistant_mcp_tool_snapshots()，
+        # 每次启动/worker 拉起都会报 AttributeError（断链，2026-11-13 修复）。
+        logging.info(
+            "首页助手 MCP 绑定已配置 %s 个，运行时按需加载",
+            len(assistant_mcp_bindings),
+        )
 
     if os.getenv("MODE", "api") != "celery" and _is_truthy_env("ADMIN_BOOTSTRAP_ENABLED", "1"):
         try:

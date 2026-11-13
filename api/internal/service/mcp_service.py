@@ -379,8 +379,12 @@ class McpService(BaseService):
             else:
                 tools, tool_sync_error = [], bind_reason
             provider_dict["tools"] = tools
-            provider_dict["tool_count"] = len(tools)
-        provider_dict["tool_sync_error"] = tool_sync_error
+            # 探测失败/远端暂时不可达时不能把「已同步入库的工具数」覆盖成 0：
+            # mcp_tool 表与 tool_names 才是同步结果的权威来源。
+            provider_dict["tool_count"] = max(len(tool_names or []), len(tools))
+        # 同步状态为 ready 说明最近一次同步成功；不要让详情页的实时探测失败
+        # 继续展示旧的「凭证解密失败」错误（历史错误在同步成功后已不再成立）。
+        provider_dict["tool_sync_error"] = "" if (sync_status or "") == "ready" else tool_sync_error
         # 顶级 headers/env 字段对外展示需脱敏（已加密值会先解密再脱敏）
         provider_dict["headers"] = mask_headers(provider_dict.get("headers") or [])
         provider_dict["env"] = mask_env(provider_dict.get("env") or {})
