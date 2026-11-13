@@ -201,6 +201,9 @@ const router = createRouter({
         },
       ],
     },
+    // 移动端管理台属于管理端代码面：桌面安装包面向普通用户，构建时整段排除，
+    // 避免打包出 MobileAdmin* 页面 chunk（与 @/admin 的 desktop-exclude-admin 同源）。
+    ...(excludesAdminInBuild ? [] : [
     {
       // 管理员移动端登录：独立于用户登录页与桌面 /admin/login 的 admin 控制台入口。
       path: '/admin/m/login',
@@ -264,6 +267,7 @@ const router = createRouter({
         },
       ],
     },
+    ]),
     {
       path: '/',
       component: BlankLayout,
@@ -780,6 +784,7 @@ export const getAdminAuthGuardRedirect = ({
   requiredPermissions,
   anyPermissions,
   requiredRoles,
+  sessionExpired = false,
 }: {
   path: string
   routeName: string
@@ -789,6 +794,7 @@ export const getAdminAuthGuardRedirect = ({
   requiredPermissions?: string[]
   anyPermissions?: string[]
   requiredRoles?: string[]
+  sessionExpired?: boolean
 }) => {
   if (routeName === 'admin-login') {
     if (isAdminLoggedIn) {
@@ -805,7 +811,12 @@ export const getAdminAuthGuardRedirect = ({
     return null
   }
   if (!isAdminLoggedIn) {
-    return { path: '/admin/login' as const, query: { redirect: path } }
+    return {
+      path: '/admin/login' as const,
+      query: sessionExpired
+        ? { redirect: path, reason: 'expired' }
+        : { redirect: path },
+    }
   }
   if (requiredRoles && requiredRoles.length > 0) {
     const hasRole = requiredRoles.some((role) => adminRoles.includes(role))
@@ -852,13 +863,15 @@ router.beforeEach(async (to) => {
 
   // 已登录的管理员：每次导航前刷新资料/权限快照，保证新增权限
   // （如 storage:read）与角色调整即时生效，无需重新登录。
-  // /admin/auth/me 失败（如 token 失效）时静默忽略，由下方守卫统一拦截。
+  // /admin/auth/me 失败（如 token 失效）时标记登录失效，由下方守卫统一拦截
+  // 并带上 reason=expired，管理端登录页据此提示「登录已失效」。
+  let adminSessionExpired = false
   if (isAdminPath(path) && isAdminCredentialLoggedIn(getStoredAdminCredential())) {
     try {
       const { getCurrentAdmin } = await import('@/shared/services/admin-auth')
       await getCurrentAdmin()
     } catch {
-      /* 忽略，交由后续守卫处理 */
+      adminSessionExpired = true
     }
   }
 
@@ -871,6 +884,7 @@ router.beforeEach(async (to) => {
     requiredPermissions: to.meta?.permissions as string[] | undefined,
     anyPermissions: to.meta?.anyPermissions as string[] | undefined,
     requiredRoles: to.meta?.roles as string[] | undefined,
+    sessionExpired: adminSessionExpired,
   })
 
   if (adminRedirect) {

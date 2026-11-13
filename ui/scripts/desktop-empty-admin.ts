@@ -7,3 +7,14 @@
  * 但桌面端路由守卫会在到达前把 /admin 重定向到首页。
  */
 export default {}
+
+/**
+ * 移动端管理页（`src/mobile/admin/*`）会引用 `@/admin/utils/admin-agent-display`
+ * 的展示工具。桌面构建把这些页面一并打包，但管理端路由在桌面端不可达，
+ * 因此这里提供最小安全实现，保证模块可解析、不会产出真实管理端逻辑。
+ */
+export const formatAgentTime = (_value?: number | null, placeholder = '-') => placeholder
+
+export const getAgentAvatarStyle = (_seed?: string) => ({})
+
+export const getAgentAvatarText = (_name?: string) => ''
