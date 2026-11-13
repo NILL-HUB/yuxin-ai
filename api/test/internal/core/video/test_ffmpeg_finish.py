@@ -297,6 +297,24 @@ class TestLoudnessNormalize:
         chain = cmd[cmd.index("-af") + 1]
         assert "volume=6.00dB" in chain  # 响度 +6 比峰值上限 +6.5 更严
 
+    def test_silent_measured_values_do_not_produce_infinite_gain(self):
+        """纯静音成片（无 BGM 的图片/静音视频）：loudnorm 报 -inf，增益必须为 0。
+
+        2026-11 实测缺陷：`float("-inf")` 是合法浮点，参与 min() 后得到
+        `volume=infdB`，ffmpeg 编出的“静音”音轨是满幅直流（-1.5dB RMS）→ 爆音。
+        """
+        for payload in (
+            {"input_i": "-inf", "input_tp": "-inf"},
+            {"input_i": "nan", "input_tp": "nan"},
+            {"input_i": "-110.0", "input_tp": "-90.0"},
+        ):
+            cmd = build_loudness_normalize_command(
+                "ffmpeg", source="/w/in.mp4", output="/w/out.mp4", measured=payload,
+            )
+            chain = cmd[cmd.index("-af") + 1]
+            assert "volume=0.00dB" in chain, chain
+            assert "inf" not in chain and "nan" not in chain
+
     def test_report_parser_returns_full_block(self):
         stderr = (
             "[Parsed_loudnorm_0 @ 0x1] \n{\n"
@@ -864,3 +882,189 @@ class TestEstimateOutputSeconds:
             transitions={"type": "fade", "duration_sec": 1.0},
         ))
         assert estimate_output_seconds(plan) == 0.0
+
+
+class TestImageClipNormalize:
+    """图片（静帧）素材进成片：循环铺满 + 静音音轨。
+
+    2026-11 真机缺陷：纯图片草稿（1080×1920、1 段 in=0/out=15）渲染失败——
+    图片没有 15 秒时长，`trim=start=0:end=15` 只留下单帧（≈0.04s），
+    `build_finish_command` 实测总时长 <0.5s 直接报「成片时长过短」。
+    """
+
+    @staticmethod
+    def _clip(**overrides):
+        clip = {
+            "document_id": "img", "in_sec": 0.0, "out_sec": 15.0, "speed": 1.0,
+            "speed_curve": None, "interpolate": "none", "grade": "none",
+            "stabilize": True, "denoise": True, "gain_db": 0,
+        }
+        clip.update(overrides)
+        return clip
+
+    def test_image_command_loops_for_planned_window(self):
+        cmd = build_clip_normalize_command(
+            "ffmpeg", source="card.png", output="norm.mp4",
+            clip=self._clip(), width=1080, height=1920, fps=30,
+            source_is_image=True, source_has_audio=False,
+        )
+        joined = " ".join(cmd)
+        # 单帧循环铺满计划窗口，而不是 trim 单帧
+        assert "-loop" in cmd and "1" in cmd
+        assert "-framerate" in cmd and "30" in cmd
+        assert "-t" in cmd and "15.000" in cmd
+        assert "trim=start" not in joined
+        assert "atempo" not in joined
+        # 静音音轨（装配遍按 [i:a] 拼接，缺音轨会失败）
+        assert "anullsrc" in joined
+        # 与视频片段同规格
+        assert "scale=1080:1920" in joined and "fps=30" in joined and "format=yuv420p" in joined
+        # 防抖对静帧无意义：不得注入 vidstab
+        assert "vidstabtransform" not in joined
+
+    def test_image_requires_positive_window(self):
+        with pytest.raises(ValueError, match="out_sec"):
+            build_clip_normalize_command(
+                "ffmpeg", source="card.png", output="norm.mp4",
+                clip=self._clip(out_sec=None), width=1080, height=1920, fps=30,
+                source_is_image=True,
+            )
+
+    def test_video_command_keeps_trim_and_vf(self):
+        """普通视频（有音轨）行为不变：仍走 trim/变速 + -vf/-af。"""
+        cmd = build_clip_normalize_command(
+            "ffmpeg", source="in.mp4", output="out.mp4",
+            clip=self._clip(in_sec=1.0, out_sec=6.0, speed=2.0, stabilize=False),
+            width=1080, height=1920, fps=30,
+        )
+        joined = " ".join(cmd)
+        assert "trim=start=1.000:end=6.000" in joined
+        assert "setpts=(PTS-STARTPTS)/2.0000" in joined
+        assert "-vf" in cmd and "-af" in cmd
+        assert "-loop" not in cmd and "anullsrc" not in joined
+
+    def test_silent_video_gets_silent_audio_track(self):
+        cmd = build_clip_normalize_command(
+            "ffmpeg", source="in.mp4", output="out.mp4",
+            clip=self._clip(stabilize=False), width=1080, height=1920, fps=30,
+            source_has_audio=False,
+        )
+        joined = " ".join(cmd)
+        assert "anullsrc" in joined and "-shortest" in cmd
+        assert "-filter_complex" in cmd
+        assert "trim=start=0.000:end=15.000" in joined  # 视频仍按计划窗口裁剪
+
+    def test_estimate_uses_window_for_image(self):
+        plan = normalize_plan(_plan(
+            clips=[{"document_id": "i1", "in_sec": 0.0, "out_sec": 15.0,
+                    "speed": 2.0, "source_kind": "image"}],
+            transitions={"type": "none", "duration_sec": 0.0},
+        ))
+        assert plan["clips"][0]["source_kind"] == "image"
+        # 变速对图片不生效：按窗口铺满 15s（不是 7.5s）
+        assert estimate_output_seconds(plan) == pytest.approx(15.0, abs=0.01)
+
+    def test_normalize_plan_drops_unknown_source_kind(self):
+        plan = normalize_plan(_plan(
+            clips=[{"document_id": "d1", "in_sec": 0, "out_sec": 2, "source_kind": "pdf"}]
+        ))
+        assert "source_kind" not in plan["clips"][0]
+
+    def test_real_ffmpeg_image_clip_is_full_window_with_audio(self):
+        """真实 ffmpeg：单张 PNG 归一后时长 == 计划窗口，且带音轨。"""
+        import os
+        import subprocess
+        import tempfile
+
+        from internal.core.vision.vision_invoke import _resolve_ffmpeg_exe, probe_duration_sec
+
+        exe = _resolve_ffmpeg_exe()
+        work = tempfile.mkdtemp(prefix="image-clip-test-")
+        src_image = os.path.join(work, "card.png")
+        subprocess.run(
+            [exe, "-y", "-f", "lavfi", "-i", "color=c=white:s=320x480",
+             "-frames:v", "1", "-update", "1", src_image],
+            check=True, capture_output=True, timeout=120,
+        )
+        out_video = os.path.join(work, "out.mp4")
+        cmd = build_clip_normalize_command(
+            exe, source=src_image, output=out_video,
+            clip=self._clip(out_sec=2.0, stabilize=False), width=320, height=480, fps=30,
+            source_is_image=True, source_has_audio=False,
+        )
+        subprocess.run(cmd, check=True, capture_output=True, timeout=180)
+        real_sec = probe_duration_sec(out_video)
+        assert real_sec == pytest.approx(2.0, abs=0.2), f"图片应按窗口铺满 2s，实测 {real_sec:.2f}s"
+        probe = subprocess.run([exe, "-i", out_video], capture_output=True, timeout=60)
+        assert b"Audio:" in (probe.stderr or b""), "图片片段必须补静音音轨"
+
+
+class TestMixedImageVideoAssembly:
+    """混合「图片 + 视频」草稿：两段都能归一，装配总时长 = Σ段 − 转场重叠。"""
+
+    def test_real_ffmpeg_mixed_assembly_duration(self):
+        import os
+        import subprocess
+        import tempfile
+
+        from internal.core.vision.vision_invoke import _resolve_ffmpeg_exe, probe_duration_sec
+
+        exe = _resolve_ffmpeg_exe()
+        work = tempfile.mkdtemp(prefix="mixed-assembly-test-")
+        src_image = os.path.join(work, "card.png")
+        src_video = os.path.join(work, "clip.mp4")
+        subprocess.run(
+            [exe, "-y", "-f", "lavfi", "-i", "color=c=white:s=320x480",
+             "-frames:v", "1", "-update", "1", src_image],
+            check=True, capture_output=True, timeout=120,
+        )
+        subprocess.run(
+            [exe, "-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x480:rate=30",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+             "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", src_video],
+            check=True, capture_output=True, timeout=120,
+        )
+        image_norm = os.path.join(work, "img-norm.mp4")
+        video_norm = os.path.join(work, "vid-norm.mp4")
+        subprocess.run(
+            build_clip_normalize_command(
+                exe, source=src_image, output=image_norm,
+                clip={"document_id": "i", "in_sec": 0.0, "out_sec": 1.0, "speed": 1.0,
+                      "speed_curve": None, "interpolate": "none", "grade": "none",
+                      "stabilize": False, "denoise": True, "gain_db": 0},
+                width=320, height=480, fps=30,
+                source_is_image=True, source_has_audio=False,
+            ),
+            check=True, capture_output=True, timeout=180,
+        )
+        subprocess.run(
+            build_clip_normalize_command(
+                exe, source=src_video, output=video_norm,
+                clip={"document_id": "v", "in_sec": 0.0, "out_sec": 1.0, "speed": 1.0,
+                      "speed_curve": None, "interpolate": "none", "grade": "none",
+                      "stabilize": False, "denoise": False, "gain_db": 0},
+                width=320, height=480, fps=30,
+            ),
+            check=True, capture_output=True, timeout=180,
+        )
+        image_sec, video_sec = probe_duration_sec(image_norm), probe_duration_sec(video_norm)
+        assert image_sec == pytest.approx(1.0, abs=0.2)
+        assert video_sec == pytest.approx(1.0, abs=0.2)
+
+        plan = normalize_plan({
+            "clips": [
+                {"document_id": "i", "in_sec": 0.0, "out_sec": 1.0, "source_kind": "image"},
+                {"document_id": "v", "in_sec": 0.0, "out_sec": 1.0, "source_kind": "video"},
+            ],
+            "transitions": {"type": "fade", "duration_sec": 0.2},
+            "output": {"width": 320, "height": 480, "fps": 30},
+        })
+        assert estimate_output_seconds(plan) == pytest.approx(1.8, abs=0.01)
+        out = os.path.join(work, "final.mp4")
+        cmd = build_finish_command(
+            exe, clip_paths=[image_norm, video_norm], clip_durations=[image_sec, video_sec],
+            plan=plan, output=out,
+        )
+        subprocess.run(cmd, check=True, capture_output=True, timeout=240)
+        final_sec = probe_duration_sec(out)
+        assert final_sec == pytest.approx(1.8, abs=0.25), f"混合成片应约 1.8s，实测 {final_sec:.2f}s"

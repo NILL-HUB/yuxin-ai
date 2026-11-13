@@ -642,3 +642,85 @@ def test_store_local_artifact_to_cloud_base_still_requires_bytes(monkeypatch):
             name="成片",
             base=SimpleNamespace(storage_location="cloud"),
         )
+
+
+# ── 成片负载：素材类型透传（图片=静帧，2026-11 真机缺陷守卫） ────────────────
+
+
+def _finish_service(monkeypatch, docs_by_id):
+    svc = VideoEditService.__new__(VideoEditService)
+    monkeypatch.setattr(
+        svc, "_resolve_item_refs",
+        lambda *, account_id, kb_ref, document_ref: (kb_ref or "kb", document_ref),
+    )
+    monkeypatch.setattr(
+        svc, "_load_source_documents",
+        lambda *, account, knowledge_base_id, document_ids: [docs_by_id[document_ids[0]]],
+    )
+    monkeypatch.setattr(
+        svc, "_document_download_url",
+        lambda doc: f"http://assets/{getattr(doc, 'id', 'x')}",
+    )
+    return svc
+
+
+def _plan_for(document_id):
+    return {
+        "clips": [{"document_id": document_id, "in_sec": 0.0, "out_sec": 15.0}],
+        "transitions": {"type": "fade", "duration_sec": 0.3},
+        "output": {"width": 1080, "height": 1920, "fps": 30},
+    }
+
+
+def test_build_finish_payload_marks_image_clip(monkeypatch):
+    doc = SimpleNamespace(id="img1", media_type="image", upload_file=SimpleNamespace(extension="png"))
+    svc = _finish_service(monkeypatch, {"img1": doc})
+    payload = svc.build_finish_payload(
+        account=SimpleNamespace(id="acct"), knowledge_base_id="kb", plan=_plan_for("img1"),
+    )
+    assert payload["plan"]["clips"][0]["source_kind"] == "image"
+    assert payload["clips"] == ["http://assets/img1"]
+
+
+def test_build_finish_payload_falls_back_to_extension(monkeypatch):
+    """media_type 缺失时用 upload_file.extension 反查（同一 media_type_for_extension）。"""
+    doc = SimpleNamespace(id="img2", media_type="", upload_file=SimpleNamespace(extension="PNG"))
+    svc = _finish_service(monkeypatch, {"img2": doc})
+    payload = svc.build_finish_payload(
+        account=SimpleNamespace(id="acct"), knowledge_base_id="kb", plan=_plan_for("img2"),
+    )
+    assert payload["plan"]["clips"][0]["source_kind"] == "image"
+
+
+def test_build_finish_payload_marks_video_clip(monkeypatch):
+    doc = SimpleNamespace(id="v1", media_type="video", upload_file=SimpleNamespace(extension="mp4"))
+    svc = _finish_service(monkeypatch, {"v1": doc})
+    payload = svc.build_finish_payload(
+        account=SimpleNamespace(id="acct"), knowledge_base_id="kb", plan=_plan_for("v1"),
+    )
+    assert payload["plan"]["clips"][0]["source_kind"] == "video"
+
+
+def test_build_finish_payload_treats_legacy_document_media_type_as_video(monkeypatch):
+    """该列上线时无回填：存量视频 media_type 仍是默认值 document，必须按扩展名纠正。"""
+    doc = SimpleNamespace(id="v2", media_type="document", upload_file=SimpleNamespace(extension="mp4"))
+    svc = _finish_service(monkeypatch, {"v2": doc})
+    payload = svc.build_finish_payload(
+        account=SimpleNamespace(id="acct"), knowledge_base_id="kb", plan=_plan_for("v2"),
+    )
+    assert payload["plan"]["clips"][0]["source_kind"] == "video"
+
+
+def test_build_finish_payload_rejects_image_without_out_sec(monkeypatch):
+    doc = SimpleNamespace(id="img3", media_type="image", upload_file=SimpleNamespace(extension="png"))
+    svc = _finish_service(monkeypatch, {"img3": doc})
+    plan = {"clips": [{"document_id": "img3", "in_sec": 0.0}], "output": {"fps": 30}}
+    with pytest.raises(VideoEditError, match="out_sec"):
+        svc.build_finish_payload(account=SimpleNamespace(id="acct"), knowledge_base_id="kb", plan=plan)
+
+
+def test_build_finish_payload_rejects_audio_clip(monkeypatch):
+    doc = SimpleNamespace(id="a1", media_type="audio", upload_file=SimpleNamespace(extension="mp3"))
+    svc = _finish_service(monkeypatch, {"a1": doc})
+    with pytest.raises(VideoEditError, match="视频或图片"):
+        svc.build_finish_payload(account=SimpleNamespace(id="acct"), knowledge_base_id="kb", plan=_plan_for("a1"))

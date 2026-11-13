@@ -278,6 +278,31 @@ def _probe_seconds(ffprobe_exe: str, path: str) -> float:
         return 0.0
 
 
+def _probe_has_audio(ffprobe_exe: str, path: str) -> bool:
+    """探测源素材是否含音轨；**探测失败按「有音轨」处理**（保持既有行为）。
+
+    为什么需要：装配遍按 ``[i:a]`` 做 acrossfade/concat，输入缺音轨时 ffmpeg
+    直接报 "Stream specifier ':a' ... matches no streams"。静音视频（录屏/动图
+    转出的 mp4）并不少见，归一阶段补静音比在装配阶段逐段判空更稳。
+    """
+    try:
+        result = subprocess.run(
+            [
+                ffprobe_exe, "-v", "error",
+                "-select_streams", "a",
+                "-show_entries", "stream=index",
+                "-of", "csv=p=0",
+                path,
+            ],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        if getattr(result, "returncode", 0) != 0:
+            return True
+        return bool(str(getattr(result, "stdout", "") or "").strip())
+    except Exception:  # noqa: BLE001 - 探测失败不阻断出片
+        return True
+
+
 def _measure_loudness(ffmpeg_exe: str, path: str) -> float | None:
     """测素材整体响度（LUFS）用于**段间对齐**；失败返回 None。"""
     from internal.core.video.ffmpeg_finish import (
@@ -365,10 +390,18 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
         durations: list[float] = []
         for index, clip in enumerate(normalized["clips"]):
             source = sources[index]
-            gain = gain_for_loudness(_measure_loudness(ffmpeg_exe, str(source)), target_loudness)
+            # 图片 = 静帧（服务端按 knowledge_document.media_type 写入 source_kind）：
+            # 没有自身时长，不能 trim（只会剩 ≈0.04s 单帧），按计划窗口循环铺满。
+            is_image = str(clip.get("source_kind") or "") == "image"
+            has_audio = (not is_image) and _probe_has_audio(ffprobe_exe, str(source))
+            gain = 0.0
+            if not is_image and has_audio:
+                gain = gain_for_loudness(
+                    _measure_loudness(ffmpeg_exe, str(source)), target_loudness
+                )
             normalized["clips"][index]["gain_db"] = gain
             transform_file: str | None = None
-            if clip["stabilize"]:
+            if clip["stabilize"] and not is_image:
                 candidate = str(work_dir / f"stab-{index}.trf")
                 detect = build_stabilize_detect_command(
                     ffmpeg_exe, source=str(source), transform_file=candidate
@@ -379,6 +412,12 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
                 except Exception:  # noqa: BLE001 - 防抖失败不阻断出片
                     transform_file = None
             normalized_clip = work_dir / f"norm-{index}.mp4"
+            if is_image:
+                logger.info(
+                    "第 %d 段为图片静帧：按窗口 %.2fs 循环铺满（不 trim / 不变速）",
+                    index + 1,
+                    max(0.0, float(clip.get("out_sec") or 0.0) - float(clip.get("in_sec") or 0.0)),
+                )
             normalize_cmd = build_clip_normalize_command(
                 ffmpeg_exe,
                 source=str(source),
@@ -388,6 +427,8 @@ def _run_finish(payload: dict[str, Any]) -> dict[str, Any]:
                 height=normalized["output"]["height"],
                 fps=normalized["output"]["fps"],
                 transform_file=transform_file,
+                source_is_image=is_image,
+                source_has_audio=has_audio,
             )
             proc = subprocess.run(normalize_cmd, capture_output=True, timeout=1800, check=False)
             if proc.returncode != 0 or not normalized_clip.is_file():

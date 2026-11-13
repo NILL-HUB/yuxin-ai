@@ -426,6 +426,24 @@ class VideoEditService:
             raise VideoEditError(f"素材不存在或缺少存储对象：document_id={getattr(doc, 'id', '')}")
         return injector.get(RuntimeStorageProxy).get_file_url(key)
 
+    @staticmethod
+    def _source_media_kind(document: Any) -> str:
+        """素材媒体类型（image / video / audio / document）。
+
+        **单一权威**：优先读 ``knowledge_document.media_type``（上传时由
+        ``media_type_for_extension`` 定档）；缺省或历史默认值 ``document``
+        （该列上线时无回填，存量视频会停在这个默认值）时，回退到**同一个**
+        ``media_type_for_extension`` 对 ``upload_file.extension`` 反查，
+        不在这里另写一套扩展名表。
+        """
+        from internal.entity.upload_file_entity import media_type_for_extension
+
+        kind = str(getattr(document, "media_type", "") or "").strip().lower()
+        if kind in {"image", "video", "audio"}:
+            return kind
+        upload_file = getattr(document, "upload_file", None)
+        return media_type_for_extension(str(getattr(upload_file, "extension", "") or ""))
+
     def build_finish_payload(
         self, *, account: Any, knowledge_base_id: str, plan: dict[str, Any], name: str = "",
     ) -> dict[str, Any]:
@@ -434,13 +452,17 @@ class VideoEditService:
         服务端只做编排（解析引用、签名 URL、渲染 ASS）——重活（解码/编码/防抖/混音）
         在用户设备的 render worker 上执行（与 composition 渲染同通道）。
         段间响度增益由 worker 侧测量（服务端无需下载素材）。
+
+        每个 clip 会按素材真实类型写入 ``source_kind``（image/video）：图片是静帧、
+        没有自身时长，worker 必须按 ``out_sec-in_sec`` 循环铺满而不是 trim 单帧
+        （2026-11 实测缺陷：纯图片草稿被 trim 成 ≈0.04s，报「成片时长过短」）。
         """
         normalized = normalize_plan(plan)
         account_id = str(getattr(account, "id", "") or "")
         default_kb = str(knowledge_base_id or "").strip()
 
         clip_urls: list[str] = []
-        for clip in normalized["clips"]:
+        for index, clip in enumerate(normalized["clips"]):
             kb_uuid, doc_uuid = self._resolve_item_refs(
                 account_id=account_id,
                 kb_ref=str(clip.get("knowledge_base_id") or default_kb),
@@ -451,7 +473,22 @@ class VideoEditService:
             )
             if not docs:
                 raise VideoEditError(f"素材不存在：document_id={clip['document_id']}")
-            clip_urls.append(self._document_download_url(docs[0]))
+            document = docs[0]
+            source_kind = self._source_media_kind(document)
+            if source_kind not in {"video", "image"}:
+                raise VideoEditError(
+                    f"成片片段只支持视频或图片素材：document_id={clip['document_id']}"
+                    f"（当前类型：{source_kind or '未知'}）"
+                )
+            if source_kind == "image":
+                span = float(clip.get("out_sec") or 0.0) - float(clip.get("in_sec") or 0.0)
+                if span <= 0:
+                    raise VideoEditError(
+                        f"图片素材没有自身时长：clips[{index}] 必须给出 out_sec"
+                        f"（按该区间循环铺满），document_id={clip['document_id']}"
+                    )
+            normalized["clips"][index]["source_kind"] = source_kind
+            clip_urls.append(self._document_download_url(document))
 
         bgm_url = ""
         bgm_plan = normalized["audio"]["bgm"]

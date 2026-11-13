@@ -1716,7 +1716,7 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 
 | 阶段 | 内容 | 为什么 |
 | --- | --- | --- |
-| 逐段归一 | `vidstabdetect` → `vidstabtransform`+`unsharp` → trim 掐头去尾 → 变速（setpts+atempo）→ 统一规格 → 调色 → 音频高通/`afftdn` 降噪/段间响度对齐 | 防抖与规格统一各只做一次；单段内存峰值低 |
+| 逐段归一 | `vidstabdetect` → `vidstabtransform`+`unsharp` → trim 掐头去尾 → 变速（setpts+atempo）→ 统一规格 → 调色 → 音频高通/`afftdn` 降噪/段间响度对齐。**图片（静帧）例外**：按 `out_sec-in_sec` 用 `-loop 1 -framerate N` 循环铺满 + `anullsrc` 静音音轨（见 §11D.7） | 防抖与规格统一各只做一次；单段内存峰值低 |
 | 装配 | `xfade` 转场 + 首尾 `fade` → 安全区字幕（显式 ASS）→ `acrossfade` → BGM（取片段/循环 + `sidechaincompress` 侧链压低 + `amix`）→ 真峰护栏 `alimiter` | 一次编码完成全部合成 |
 | 成片级响度归一 | 实测 I/TP → 确定性线性增益 `volume` + `alimiter` → `-ar 48000`；`-c:v copy` | 段间对齐与 BGM 混音都会改变整体响度，只有成片后可测；视频流复制、只重编码音频（21.8s 片 <3s） |
 
@@ -1775,6 +1775,26 @@ Agent 只能当场执行一次，无法创建周期任务，「主动帮用户�
 | 图片/音频放不进素材库 | 素材库是 `video` 板块（硬约束只允许视频扩展名），png/m4a 被拒 | 导演规范明确「生成/下载的图片、抽出的音频放进 **mixed** 板块库（可 `create_knowledge_base` 新建「视频创作素材」）」；板块拒绝文案补「改用混合板块」的可执行提示 |
 | 小钰选中已废弃的 `dalle3` | 旧版 DALLE 工具要求裸 `OPENAI_API_KEY` 环境变量（违反配置走 admin），加载即抛错，白耗迭代 | **下线该 provider**（代码目录 + `providers.yaml` + 迁移 `e9a0b1c2d3f4` 清理 DB 行，同步服务只增不删故必须写迁移） |
 | 桌面端在线却「本机能力不可用」 | ① 注册用 `setImmediate` 早于 bridge `listen` 回调 → 被守卫静默拦下且无重试；② 本地 IPC 读 env/默认端口，而 worker 因端口被占已顺延 → 打到**旧实例的孤儿 worker**（旧 token） | 注册移入 `listen` 回调；`workerPorts` 作为本次运行实际端口的**单一权威**（本地 IPC 全部改读它）；所有前置守卫补可读日志（静默 early-return 是本类故障长期查不出的原因）；瞬时失败（timeout/network_error）10s 快速重试 |
+
+### 11D.7 图片（静帧）素材与无音轨素材（2026-11-13 真机缺陷修复）
+
+**缺陷**：纯图片素材 + 字幕的竖屏草稿渲染失败（`last_error="成片时长过短（<0.5s）"`）。
+根因是逐段归一固定执行 `trim=start=in_sec:end=out_sec`——图片没有 15 秒时长，trim 后只剩
+单帧（≈0.04s）；`build_finish_command` 用归一产物**实测时长**算总时长，`total<=0.5` 直接拒绝。
+
+**修复（单一权威：素材类型随 clip 走）**：
+
+| 环节 | 实现 |
+| --- | --- |
+| 类型判定 | `VideoEditService.build_finish_payload` 按 `knowledge_document.media_type` 写入 `plan.clips[i].source_kind`（`image`/`video`）；缺失或历史默认值 `document`（该列上线时无回填）时回退 `media_type_for_extension(upload_file.extension)`（同一权威，不另写扩展名表）。`normalize_plan` 白名单透传该字段 |
+| 图片归一 | `build_clip_normalize_command(source_is_image=True)`：`-loop 1 -framerate <fps>` + 输出 `-t (out_sec-in_sec)`，`speed/speed_curve/stabilize` 不适用；`anullsrc` 生成静音 AAC（装配遍要求每段都有 `[i:a]`）；分辨率/帧率/pix_fmt 与实际视频片段同规格 |
+| 静音视频 | worker 用 ffprobe 探测源音轨（`_probe_has_audio`）；无音轨时同样补 `anullsrc`，`-shortest` 以视频流为准 |
+| 时长 | `clip_durations` 仍取归一产物**实测**时长（图片应≈plan 窗口）；`estimate_output_seconds` 对 `source_kind=image` 按窗口计（忽略 speed） |
+| 静音成片响度 | `build_loudness_normalize_command` 对 `-inf`/`nan`/≤-70 LUFS 的实测值给 **0dB** 增益（历史缺陷：`float("-inf")` 合法 → `volume=infdB` → 成片音轨变成满幅直流/爆音） |
+
+守卫用例：`TestImageClipNormalize`（含真实 ffmpeg：图片归一 2s + 有音轨）、
+`TestMixedImageVideoAssembly`（图片+视频混合装配时长）、`test_silent_measured_values_do_not_produce_infinite_gain`、
+`test_run_finish_marks_image_clip_and_skips_loudness`。
 
 ---
 ## 11E. 内置工具：素材加工 `video_asset_clean`（去水印 / 提清晰度 / 抽音频）

@@ -9,6 +9,9 @@ build_finish_payload``：解析引用 / 签名直链 / 渲染 ASS）与落库
 一次编码完成（避免多轮重编码累积画质损失）：
 
 1. 每段：trim(in/out) → 变速(setpts) → 统一分辨率/帧率/像素格式 → 调色预设 → 可选防抖（前置两遍预处理）
+   **图片素材（静帧）例外**：没有自身时长，按 clip 的 ``out_sec-in_sec`` 用
+   ``-loop 1`` + ``-t`` 循环铺满，并补 ``anullsrc`` 静音音轨（否则装配遍的
+   ``[i:a]`` 直接失败；历史缺陷：图片被 trim 成单帧 ≈0.04s → 「成片时长过短」）
 2. 音频：trim → atempo → 高通 80Hz → afftdn 降噪 → **段间响度对齐**（按分析所得增益）→ 拼接(acrossfade)
 3. BGM：按成片长度取片段/循环（`aloop`）→ 增益/淡入淡出 → **侧链压缩**（原声出现时自动压低 BGM）→ amix
 4. 整轨：loudnorm(I=-14) 响度归一 + 首尾 afade
@@ -24,6 +27,7 @@ amix / afade / aloop / highpass / unsharp / delogo 均可用。
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -85,6 +89,8 @@ _NORMALIZE_PRESET = "veryfast"
 _NORMALIZE_CRF = "17"
 _AUDIO_BITRATE = "192k"
 _SAMPLE_RATE = 48000
+# 近静音判定（LUFS）：loudnorm 对纯静音输出 -inf/极小值，任何增益都只会放大底噪
+_SILENCE_LUFS = -70.0
 
 # 短视频平台安全区经验值（视频号/小红书底部 UI 会遮挡约 12% 高度）
 _SUBTITLE_FONT_RATIO = 0.032  # FontSize ≈ 输出高度 × 3.2%
@@ -110,6 +116,9 @@ _INTERPOLATE_ALIASES = {
     "flow": "optical_flow", "光流": "optical_flow", "补帧": "optical_flow",
     "interpolate": "optical_flow",
 }
+# 素材类型（随 clip 传递，服务端按 knowledge_document.media_type 覆盖写入）：
+# image = 静帧（无自身时长，按计划窗口循环铺满），video = 有自身时长的视频。
+_SOURCE_KINDS = ("image", "video")
 # 转场枚举（xfade 支持的常用集；别名归一否则严格拒绝）
 _TRANSITION_TYPES = (
     "none", "fade", "dissolve", "fadeblack", "fadewhite",
@@ -332,21 +341,27 @@ def normalize_plan(plan: Any) -> dict[str, Any]:
             raise ValueError(
                 f"clips[{index}].grade 非法：{grade}（可选 {sorted(GRADE_PRESETS)}）"
             )
-        clips.append(
-            {
-                "document_id": document_id,
-                # 允许逐段指定知识库（素材分散在多个库时用；缺省用工具级 knowledge_base_id）
-                "knowledge_base_id": str(raw.get("knowledge_base_id") or "").strip(),
-                "in_sec": max(0.0, start),
-                "out_sec": end,
-                "speed": speed,
-                "speed_curve": speed_curve,
-                "interpolate": interpolate,
-                "stabilize": bool(raw.get("stabilize", False)),
-                "denoise": bool(raw.get("denoise", True)),
-                "grade": grade,
-            }
-        )
+        # 素材类型（image/video）由服务端按素材真实归属写入并覆盖；
+        # 这里只做白名单归一（未知值丢弃，不猜测），供 worker 判断是否按静帧循环。
+        source_kind = str(raw.get("source_kind") or "").strip().lower()
+        if source_kind not in _SOURCE_KINDS:
+            source_kind = ""
+        clip_plan = {
+            "document_id": document_id,
+            # 允许逐段指定知识库（素材分散在多个库时用；缺省用工具级 knowledge_base_id）
+            "knowledge_base_id": str(raw.get("knowledge_base_id") or "").strip(),
+            "in_sec": max(0.0, start),
+            "out_sec": end,
+            "speed": speed,
+            "speed_curve": speed_curve,
+            "interpolate": interpolate,
+            "stabilize": bool(raw.get("stabilize", False)),
+            "denoise": bool(raw.get("denoise", True)),
+            "grade": grade,
+        }
+        if source_kind:
+            clip_plan["source_kind"] = source_kind
+        clips.append(clip_plan)
 
     transitions = plan.get("transitions") or {}
     transition_type = str(transitions.get("type") or "fade").strip().lower() or "fade"
@@ -711,7 +726,7 @@ def parse_loudness_json(text: str) -> float | None:
     except (TypeError, ValueError):
         return None
     # loudnorm 对静音/极低电平会给 -inf 或极小值 → 视为不可用
-    if value <= -70:
+    if value <= _SILENCE_LUFS:
         return None
     return value
 
@@ -744,11 +759,17 @@ def estimate_output_seconds(plan: dict[str, Any]) -> float:
     与 `build_finish_command` 的 `total = sum(durations) - transition*(n-1)` **同源公式**，
     差别只在段时长来源：渲染用**实测**的归一后片段时长，这里按 `in/out` 与 `speed` /
     曲线推导——素材本身短于区间时实测会更短，故该值是**上界估算**（够用：让 Agent 算得清）。
+
+    图片（`source_kind=image`）没有自身时长，变速对它不生效：按窗口长度铺满，
+    不能按 `span/speed` 估算（否则 planned_sec 与实测对不上）。
     """
     clips = plan.get("clips") or []
     total = 0.0
     for clip in clips:
         span = max(0.0, float(clip.get("out_sec") or 0.0) - float(clip.get("in_sec") or 0.0))
+        if str(clip.get("source_kind") or "") == "image":
+            total += span
+            continue
         curve = normalize_speed_curve(clip.get("speed_curve"))
         if curve:
             total += curve_output_time(curve, span, span)
@@ -773,12 +794,23 @@ def build_clip_normalize_command(
     height: int,
     fps: int,
     transform_file: str | None = None,
+    source_is_image: bool = False,
+    source_has_audio: bool = True,
 ) -> list[str]:
     """逐段归一（独立一遍，低内存）：防抖变换 + 掐头去尾 + 变速 + 调色 + 统一规格 + 音频降噪/增益。
 
     为什么拆成独立一遍：把多路 1440×2560 原片塞进同一个 filter_complex 做
     trim/scale/xfade/字幕，ffmpeg 会在各 link 上缓冲大量原始帧——实测在 5.8G 宿主上
     被 SIGKILL（exit -9）。逐段归一后，装配只面对**统一小规格**输入，内存可控。
+
+    Args:
+        source_is_image: 源是**静帧图片**（服务端按 ``knowledge_document.media_type``
+            判定）。图片没有自身时长：``trim=end`` 只会留下约 0.04s 的单帧
+            （2026-11 实测：图片草稿因此报「成片时长过短」），故改为
+            ``-loop 1 -framerate N`` 循环铺满 ``out_sec-in_sec``，``speed`` 不适用。
+        source_has_audio: 源视频是否含音轨。缺音轨时用 ``anullsrc`` 补静音
+            （装配遍按 ``[i:a]`` 做 acrossfade/concat，缺音轨会直接报
+            "matches no streams"）。
     """
     speed = float(clip["speed"])
     start = float(clip["in_sec"])
@@ -788,6 +820,40 @@ def build_clip_normalize_command(
     has_curve = bool(curve) and span > 0
     grade = GRADE_PRESETS.get(clip["grade"], "")
     trim_range = f":end={float(end):.3f}" if end is not None else ""
+
+    encode_tail = [
+        "-c:v", _VIDEO_ENCODER, "-preset", _NORMALIZE_PRESET, "-crf", _NORMALIZE_CRF,
+        "-pix_fmt", "yuv420p",
+        "-c:a", _AUDIO_ENCODER, "-b:a", _AUDIO_BITRATE, "-ar", str(_SAMPLE_RATE), "-ac", "2",
+        "-movflags", "+faststart",
+        str(output),
+    ]
+
+    if source_is_image:
+        # 静帧：clip 的 in/out 只表达「在成片里占多久」，没有可 trim 的时间轴。
+        if span <= 0:
+            raise ValueError("图片素材没有自身时长，clip 必须给出 out_sec（按该区间循环铺满）")
+        still = [
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease",
+            "setsar=1",
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2",
+            f"fps={fps}",
+            "format=yuv420p",
+        ]
+        if grade:
+            still.append(grade)
+        # 静音音轨与视频在同一次编码里生成（装配遍要求每段都有 [i:a]）：
+        # anullsrc 无限长，由输出侧 `-t span` 与视频一起收敛到窗口长度。
+        silence = f"anullsrc=channel_layout=stereo:sample_rate={_SAMPLE_RATE},aresample={_SAMPLE_RATE}"
+        filter_complex = f"[0:v]{','.join(still)}[vout];{silence}[aout]"
+        return [
+            ffmpeg_exe, "-y",
+            "-loop", "1", "-framerate", str(fps), "-i", str(source),
+            "-filter_complex", filter_complex,
+            "-map", "[vout]", "-map", "[aout]",
+            "-t", f"{span:.3f}",
+            *encode_tail,
+        ]
 
     video: list[str] = []
     if transform_file:
@@ -830,13 +896,18 @@ def build_clip_normalize_command(
         audio_tail.append(f"volume={gain:.2f}dB")
     audio_tail.append(f"aresample={_SAMPLE_RATE}")
 
-    encode_tail = [
-        "-c:v", _VIDEO_ENCODER, "-preset", _NORMALIZE_PRESET, "-crf", _NORMALIZE_CRF,
-        "-pix_fmt", "yuv420p",
-        "-c:a", _AUDIO_ENCODER, "-b:a", _AUDIO_BITRATE, "-ar", str(_SAMPLE_RATE), "-ac", "2",
-        "-movflags", "+faststart",
-        str(output),
-    ]
+    if not source_has_audio:
+        # 静音视频：源没有音轨，装配遍却按 [i:a] 拼接。用 anullsrc 补齐；
+        # `-shortest` 以视频流为准（不改变成片时长语义）。
+        silence = f"anullsrc=channel_layout=stereo:sample_rate={_SAMPLE_RATE},aresample={_SAMPLE_RATE}"
+        filter_complex = f"[0:v]{','.join(video)}[vout];{silence}[aout]"
+        return [
+            ffmpeg_exe, "-y", "-i", str(source),
+            "-filter_complex", filter_complex,
+            "-map", "[vout]", "-map", "[aout]",
+            "-shortest",
+            *encode_tail,
+        ]
 
     if has_curve:
         # 音频分段 atempo + concat（段边界=曲线点位；段平均速度=段素材时长/段输出时长，
@@ -903,16 +974,27 @@ def build_loudness_normalize_command(
     视频流 `-c:v copy` 直接复制，只重编码音频——画质零影响。采样率在此显式落回
     48kHz（loudnorm 链路曾把音轨写成 96kHz）。
     """
-    def _num(key: str, default: float) -> float:
+    def _num(key: str, default: float | None) -> float | None:
         try:
-            return float(measured.get(key))
+            value = float(measured.get(key))
         except (TypeError, ValueError):
             return default
+        # loudnorm 对**纯静音**给出 "-inf"/"nan"：float() 能解析 -inf，
+        # 直接参与运算会得到 `volume=infdB` → 成片音轨变成满幅直流（实测 -1.5dB
+        # RMS 的“静音”），听感是爆音。非有限值一律按「不可用」处理。
+        if not math.isfinite(value):
+            return default
+        return value
 
-    gain_db = min(
-        target_lufs - _num("input_i", target_lufs),
-        target_tp - _num("input_tp", target_tp),
-    )
+    measured_i = _num("input_i", None)
+    measured_tp = _num("input_tp", None)
+    if measured_i is None or measured_i <= _SILENCE_LUFS:
+        # 近静音（无 BGM 的图片/静音视频）：不放大底噪，保持静音
+        gain_db = 0.0
+    else:
+        # 真峰不可用时只按响度约束（不因缺 TP 就放弃提升）
+        peak_gain = float("inf") if measured_tp is None else target_tp - measured_tp
+        gain_db = min(target_lufs - measured_i, peak_gain)
     chain = (
         f"volume={gain_db:.2f}dB,"
         f"alimiter=limit={target_tp:.2f}dB:level=0,"

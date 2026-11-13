@@ -417,7 +417,8 @@ def test_run_finish_downloads_overlays_and_passes_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(render_worker, "_probe_seconds", lambda exe, src: 3.0)
 
     def fake_normalize_command(exe, *, source, output, clip, width, height, fps,
-                               transform_file=None):
+                               transform_file=None, source_is_image=False,
+                               source_has_audio=True):
         return ["ffmpeg", "-y", str(output)]
 
     import internal.core.video.ffmpeg_finish as ffmpeg_finish_mod
@@ -476,7 +477,8 @@ def test_run_finish_without_overlays_passes_empty_list(monkeypatch):
     import internal.core.video.ffmpeg_finish as ffmpeg_finish_mod
     monkeypatch.setattr(
         ffmpeg_finish_mod, "build_clip_normalize_command",
-        lambda exe, *, source, output, clip, width, height, fps, transform_file=None:
+        lambda exe, *, source, output, clip, width, height, fps, transform_file=None,
+        source_is_image=False, source_has_audio=True:
         ["ffmpeg", "-y", str(output)],
     )
     captured: dict = {}
@@ -508,3 +510,87 @@ def test_run_finish_without_overlays_passes_empty_list(monkeypatch):
     result = render_worker._run_finish(payload)
     assert result["ok"] is True, result
     assert captured["overlay_paths"] == []
+
+
+# ── 图片（静帧）素材：归一必须循环铺满 + 补静音（2026-11 真机缺陷守卫） ──────
+
+
+def test_probe_has_audio_reads_ffprobe_stdout(monkeypatch):
+    monkeypatch.setattr(
+        render_worker.subprocess, "run",
+        lambda cmd, **kw: type("P", (), {"returncode": 0, "stdout": "0\n"})(),
+    )
+    assert render_worker._probe_has_audio("ffprobe", "x.mp4") is True
+    monkeypatch.setattr(
+        render_worker.subprocess, "run",
+        lambda cmd, **kw: type("P", (), {"returncode": 0, "stdout": ""})(),
+    )
+    assert render_worker._probe_has_audio("ffprobe", "x.mp4") is False
+
+
+def test_probe_has_audio_defaults_true_on_failure(monkeypatch):
+    monkeypatch.setattr(
+        render_worker.subprocess, "run",
+        lambda cmd, **kw: type("P", (), {"returncode": 1, "stdout": ""})(),
+    )
+    assert render_worker._probe_has_audio("ffprobe", "x.mp4") is True
+
+
+def test_run_finish_marks_image_clip_and_skips_loudness(monkeypatch):
+    """plan.clip.source_kind=image 必须传到归一命令（source_is_image），
+    且不做响度测量/防抖（静帧无音轨、无运动）。"""
+    monkeypatch.setenv("HYPERFRAMES_FFMPEG_PATH", "ffmpeg")
+    monkeypatch.setenv("HYPERFRAMES_FFPROBE_PATH", "ffprobe")
+    monkeypatch.setattr(render_worker, "_download_asset",
+                        lambda url, dest: Path(dest).write_bytes(b"asset"))
+    monkeypatch.setattr(render_worker, "_probe_seconds", lambda exe, src: 15.0)
+    loudness_calls: list[str] = []
+    monkeypatch.setattr(
+        render_worker, "_measure_loudness",
+        lambda exe, src: loudness_calls.append(src) or -14.0,
+    )
+
+    captured: dict = {}
+
+    def fake_normalize_command(exe, *, source, output, clip, width, height, fps,
+                               transform_file=None, source_is_image=False,
+                               source_has_audio=True):
+        captured.update(
+            source_is_image=source_is_image, source_has_audio=source_has_audio,
+            transform_file=transform_file,
+        )
+        return ["ffmpeg", "-y", str(output)]
+
+    import internal.core.video.ffmpeg_finish as ffmpeg_finish_mod
+    monkeypatch.setattr(ffmpeg_finish_mod, "build_clip_normalize_command", fake_normalize_command)
+
+    def fake_finish_command(exe, **kwargs):
+        Path(kwargs["output"]).write_bytes(b"FIN")
+        return ["ffmpeg", "-y", str(kwargs["output"])]
+
+    monkeypatch.setattr(ffmpeg_finish_mod, "build_finish_command", fake_finish_command)
+
+    def fake_run(cmd, **kw):
+        target = str(cmd[-1])
+        if not target.startswith("-"):
+            Path(target).write_bytes(b"step")
+        return type("P", (), {"returncode": 0, "stderr": b""})()
+
+    monkeypatch.setattr(render_worker.subprocess, "run", fake_run)
+    payload = {
+        "finish": {
+            "plan": {
+                "clips": [{"document_id": "img", "in_sec": 0, "out_sec": 15,
+                           "source_kind": "image", "stabilize": True}],
+                "output": {"width": 1080, "height": 1920, "fps": 30},
+            },
+            "clips": ["http://x/card.png"],
+            "ass": "",
+        },
+    }
+    result = render_worker._run_finish(payload)
+    assert result["ok"] is True, result
+    assert captured["source_is_image"] is True
+    assert captured["source_has_audio"] is False
+    assert captured["transform_file"] is None
+    assert loudness_calls == []  # 图片不测响度
