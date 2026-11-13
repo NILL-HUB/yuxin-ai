@@ -82,7 +82,9 @@ _EXPLICIT: dict[str, tuple[str, bool]] = {
 _OPERATION_TOOLS: dict[str, tuple[tuple[str, ...], frozenset[str], str]] = {
     "computer_action": (
         ("action", "operation", "op"),
-        frozenset({"screenshot", "capture", "list_apps", "list_windows"}),
+        frozenset(
+            {"screenshot", "capture", "list_apps", "list_windows", "dump", "current_app"}
+        ),
         CONSEQUENCE_WRITE_LOCAL,
     ),
     # 浏览器自动化：打开页面/读取快照/滚动/截图是只读；click/type/press 视为

@@ -88,7 +88,16 @@ _DEFAULT_DANGEROUS_TOOL_NAMES = (
 # 与文件读取同档（免确认）。其余 GUI 动作（click/type/press/launch_app 等）会改变
 # GUI 状态，仍按高风险逐次（轮内首次）确认。
 _COMPUTER_OBSERVATION_ACTIONS: frozenset[str] = frozenset(
-    {"screenshot", "capture", "list_apps", "list_windows"}
+    {"screenshot", "capture", "list_apps", "list_windows", "dump", "current_app"}
+)
+
+# 手机端敏感 GUI 动作：拨号/短信/装包/卸包/改设置/清数据。
+# 这些动作可能产生资金、对外通信或不可逆影响，必须逐次人工确认（不进后果授权）。
+_COMPUTER_SENSITIVE_ACTIONS: frozenset[str] = frozenset(
+    {
+        "dial", "call", "sms", "send_sms", "install", "install_app",
+        "uninstall", "uninstall_app", "settings", "clear_data",
+    }
 )
 
 # 本机磁盘类工具的纯观察动作：只读、零写入，与文件读取同档（免确认）。
@@ -188,11 +197,17 @@ class ToolPolicy(BaseModel):
         # 高/中风险工具都免确认，避免 GUI/磁盘任务每一步观察都被打断。
         if normalized == "computer_action":
             actions = (tool_input or {}).get("actions") or []
-            if actions and all(
-                isinstance(action, dict)
-                and str(action.get("action") or "").strip().lower()
-                in _COMPUTER_OBSERVATION_ACTIONS
+            action_names = [
+                str(action.get("action") or "").strip().lower()
                 for action in actions
+                if isinstance(action, dict)
+            ]
+            # 手机敏感动作（拨号/短信/安装/卸载/改设置/清数据）必须确认，
+            # 不能被"纯观察动作"或后果授权豁免
+            if any(name in _COMPUTER_SENSITIVE_ACTIONS for name in action_names):
+                return True
+            if action_names and all(
+                name in _COMPUTER_OBSERVATION_ACTIONS for name in action_names
             ):
                 return False
         observation_ops = _DISK_TOOL_OBSERVATION_OPS.get(normalized)

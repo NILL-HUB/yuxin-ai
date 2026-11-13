@@ -26,6 +26,20 @@ logger = logging.getLogger(__name__)
 class ComputerActionInput(BaseModel):
     """计算机操作输入。"""
 
+    target: str = Field(
+        default="desktop",
+        description=(
+            "控制目标：desktop（默认，用户电脑）| android（连接的安卓手机/模拟器）"
+            "| android:<serial>（多设备时指定序列号）。"
+        ),
+    )
+    annotate: bool = Field(
+        default=False,
+        description=(
+            "capture/screenshot 时是否在截图上叠加元素编号（Set-of-Mark）。"
+            "开启后可直接看图选号再 click(element_index=N)。"
+        ),
+    )
     actions: list[dict[str, Any]] = Field(
         ...,
         description=(
@@ -137,14 +151,21 @@ class ComputerActionTool(BaseTool):
 
     name: str = "computer_action"
     description: str = (
-        "在用户授权的主机执行计算机控制，遵循「观察-行动」循环："
-        "先用 capture 获取目标窗口可访问性元素树（tree_markdown，含 element_index），"
+        "在用户授权的主机执行 GUI 控制，遵循「观察-行动」循环。"
+        "**target** 指定控制目标：desktop（默认，用户电脑）| android（连接的安卓手机/模拟器）| android:<serial>（多设备时指定序列号）。"
+        "桌面端先用 capture 获取目标窗口可访问性元素树（tree_markdown，含 element_index），"
         "再按 element_index 元素寻址执行 click/set_value/type 等动作"
         "（cua 后台执行，不抢焦点、不移动真实鼠标）；"
         "回执 verified/effect/escalation 用于判断执行效果，"
         "仅当被结构化拒绝时才升级前台坐标方式。"
         "也支持前台坐标动作（move/click/scroll/type/press/hotkey/screenshot）"
         "与应用管理（list_apps/list_windows/launch_app）。"
+        "**安卓（target=android）**：capture 返回 uiautomator 元素树与截图，"
+        "动作支持 tap/click/swipe/scroll/type/set_value/press(back/home/recents/enter...)/"
+        "launch_app(package)/list_apps/current_app/wait_for；元素寻址用 element_index。"
+        "**视觉模式**：capture/screenshot 传 annotate=true 时，截图会叠加元素编号"
+        "（Set-of-Mark），可直接看图选号再 click(element_index=N)，不必自己算坐标。"
+        "注意：安卓文本输入经 adb 仅支持 ASCII，中文需 P1 原生 agent 或 ADBKeyboard。"
         "复杂交互已支持：wait_for 等待界面条件（等窗口/元素出现再操作，替代盲目等待）；"
         "multi_select/multi_edit 批量勾选与批量填表（逐项回执，单项失败不中断）；"
         "focus_window/resize_window 窗口置前与缩放（先 list_windows 取 pid/window_id）；"
@@ -153,8 +174,8 @@ class ComputerActionTool(BaseTool):
         "往终端窗口输入命令等）——文件操作一律走 os_file_task / os_recycle_bin / os_terminal"
         "（有写前快照与回收站治理、可回滚），本工具仅用于没有命令行等价物的 GUI 操作；"
         "GUI 操作没有快照兜底，破坏不可恢复。"
-        "⚠️ 需要账号有在线桌面设备，或已配置服务端控制通道（容器内虚拟桌面，非用户真实电脑）；"
-        "操作用户真实电脑的执行端为桌面客户端，两者皆无时返回不可用。按高风险审批。"
+        "⚠️ 桌面目标需要账号有在线桌面设备；安卓目标需要执行端可访问 adb 且设备已开启调试"
+        "（产品形态由手机原生 agent 承接，两者皆无时返回不可用）。"
     )
     args_schema: type[BaseModel] = ComputerActionInput
     requester: str = ""
@@ -165,6 +186,10 @@ class ComputerActionTool(BaseTool):
             "actions": list(kwargs.get("actions") or []),
             "requester": _normalize_text(self.requester or kwargs.get("requester")),
             "device_id": _normalize_text(kwargs.get("device_id") or self.device_id),
+            # 控制目标：desktop（默认）| android | android:<serial>
+            # 透传到 worker，由 gui_drivers 的 driver 注册表按平台分发
+            "target": _normalize_text(kwargs.get("target")) or "desktop",
+            "annotate": bool(kwargs.get("annotate")),
         }
         result = _replace_screenshot(_call_worker(payload), str(payload["requester"]))
         result = annotate_desktop_unavailable(result)

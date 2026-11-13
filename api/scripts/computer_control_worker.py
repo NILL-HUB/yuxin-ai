@@ -93,12 +93,34 @@ def _resolve_backend(explicit: str = "") -> str:
     return "pyautogui"
 
 
-def _validate_actions(actions: Any) -> tuple[list[dict[str, Any]], str]:
-    """校验动作序列，返回 (规范化动作, 错误信息)。"""
+# Android 动作白名单：详细参数校验由 gui_drivers.AdbDriver 负责（平台语义内聚）
+_ANDROID_ALLOWED_ACTIONS = frozenset({
+    "capture", "screenshot", "dump", "click", "tap", "type", "set_value",
+    "swipe", "scroll", "press", "keyevent", "launch_app", "list_apps",
+    "current_app", "wait_for",
+})
+
+
+def _validate_actions(actions: Any, *, target: str = "") -> tuple[list[dict[str, Any]], str]:
+    """校验动作序列，返回 (规范化动作, 错误信息)。
+
+    `target` 以 android 开头时只做基础校验（非空/数量/动作白名单），参数级校验交给
+    `AdbDriver`——避免把手机语义硬塞进桌面校验分支，形成第二套规则。
+    """
     if not isinstance(actions, list) or not actions:
         return [], "actions 不能为空"
     if len(actions) > MAX_ACTIONS:
         return [], f"actions 数量超过上限 {MAX_ACTIONS}"
+    if _is_android_target(target):
+        normalized_android: list[dict[str, Any]] = []
+        for index, raw in enumerate(actions):
+            if not isinstance(raw, dict):
+                return [], f"actions[{index}] 必须是对象"
+            action = str(raw.get("action") or "").strip().lower()
+            if action not in _ANDROID_ALLOWED_ACTIONS:
+                return [], f"actions[{index}] 不支持的 Android 动作: {action or '(空)'}"
+            normalized_android.append({**raw, "action": action})
+        return normalized_android, ""
     normalized: list[dict[str, Any]] = []
     for index, raw in enumerate(actions):
         if not isinstance(raw, dict):
@@ -702,8 +724,26 @@ def _run_actions_pyautogui(actions: list[dict[str, Any]]) -> dict[str, Any]:
     return {"ok": True, "backend": "pyautogui", "results": results, "screenshot_base64": screenshot_base64}
 
 
-def _run_actions(actions: list[dict[str, Any]]) -> dict[str, Any]:
-    """执行已校验的计算机动作序列（按 backend 路由）。"""
+def _is_android_target(target: str) -> bool:
+    return str(target or "").strip().lower().startswith("android")
+
+
+def _run_actions(
+    actions: list[dict[str, Any]],
+    *,
+    target: str = "",
+    annotate: bool = False,
+) -> dict[str, Any]:
+    """执行已校验的动作序列（按 target / backend 路由）。
+
+    `target="android"` / `"android:<serial>"` 走 Android 驱动（ADB，开发/测试通道；
+    P1 的原生无障碍 agent 复用同一驱动协议与动作词汇）；其余走桌面 cua/pyautogui。
+    """
+    if _is_android_target(target):
+        from gui_drivers import AdbDriver
+
+        return AdbDriver().execute(actions, target=target, annotate=annotate)
+
     # 动作含 cua 专有能力，或显式要求 cua，或 auto 解析为 cua → 走 cua 后端
     needs_cua = any(item["action"] in _CUA_ONLY_ACTIONS for item in actions)
     if needs_cua and not cua_driver_client.is_available():
@@ -753,11 +793,15 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             self._json_response({"ok": False, "error": "invalid json"}, status=400)
             return
-        actions, error = _validate_actions(payload.get("actions"))
+        target = str(payload.get("target") or "").strip()
+        annotate = bool(payload.get("annotate"))
+        actions, error = _validate_actions(payload.get("actions"), target=target)
         if error:
             self._json_response({"ok": False, "error": error}, status=400)
             return
-        self._json_response(_run_actions(actions))
+        self._json_response(
+            _run_actions(actions, target=target, annotate=annotate)
+        )
 
     def _json_response(self, data: dict, status: int = 200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")

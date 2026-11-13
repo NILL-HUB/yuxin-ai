@@ -94,6 +94,11 @@ from internal.core.language_model.entities.model_entity import prune_message_ima
 logger = logging.getLogger(__name__)
 
 
+# 单轮最多把几张工具截图提升为图片块：GUI/浏览器连续截图会迅速撑爆上下文，
+# 2 张足够「看当前屏 + 看目标屏」，历史图由 prune_message_images 统一裁剪。
+MAX_TOOL_IMAGES_PER_TURN = 2
+
+
 def tool_identity_of(tool: Any) -> tuple[str, str]:
     """从工具对象读取标准标识 `(tool_id, source_type)`。
 
@@ -1608,6 +1613,8 @@ class FunctionCallAgent(BaseAgent):
         """工具执行节点"""
         # 1.将工具列表转换成字典，便于调用指定的工具
         tool_policy = getattr(self.agent_config, "tool_policy", None) or ToolPolicy()
+        # 视觉闭环预算：每轮最多把 2 张工具截图提升为图片块（防 token 膨胀）
+        tool_image_budget = {"remaining": MAX_TOOL_IMAGES_PER_TURN}
         tools_by_name = {tool.name: tool for tool in self.agent_config.tools}
         tools_by_alias = {}
         for tool in self.agent_config.tools:
@@ -2639,9 +2646,13 @@ class FunctionCallAgent(BaseAgent):
             )
 
             # 7.将工具消息添加到消息列表中
+            # 视觉闭环：GUI/浏览器/绘图类工具返回的截图提升为图片块（受每轮预算限制），
+            # 模型才能"看图选号"；不支持视觉的模型自动退化为纯文本。
             messages.append(ToolMessage(
                 tool_call_id=tool_call["id"],
-                content=serialized_tool_result,
+                content=self._build_tool_message_content(
+                    serialized_tool_result, budget=tool_image_budget
+                ),
                 name=tool_call["name"],
             ))
 
@@ -2908,6 +2919,46 @@ class FunctionCallAgent(BaseAgent):
         if label:
             return label
         return "执行一项需要你确认的操作"
+
+    def _build_tool_message_content(self, content: Any, *, budget: dict) -> Any:
+        """把工具结果里的截图提升为图片块（视觉闭环，仅当模型支持且有预算）。
+
+        为什么要做：GUI 截图此前只作为文本 URL 进入 ToolMessage，主模型看不到图，
+        只能靠文字元素树推断；自绘界面/图标按钮因此只能"猜坐标"。
+        提升为 image block 后，模型可以直接看图选号（配合 annotate 的元素编号）。
+
+        安全边界：只接受 http(s)；每轮预算 2 张；模型不支持 IMAGE_INPUT 时原样返回。
+        """
+        if not isinstance(content, str) or int(budget.get("remaining") or 0) <= 0:
+            return content
+        features = getattr(getattr(self, "llm", None), "features", None) or []
+        if ModelFeature.IMAGE_INPUT.value not in features:
+            return content
+        try:
+            from internal.core.language_model.entities.model_entity import (
+                _normalize_image_url_for_llm,
+            )
+            from internal.lib.tool_result_images import extract_tool_result_image_urls
+
+            urls = extract_tool_result_image_urls(
+                content, limit=int(budget["remaining"])
+            )
+        except Exception:
+            logger.debug("工具结果图片提取失败，按纯文本处理", exc_info=True)
+            return content
+        if not urls:
+            return content
+        budget["remaining"] = int(budget["remaining"]) - len(urls)
+        return [
+            {"type": "text", "text": content},
+            *[
+                {
+                    "type": "image_url",
+                    "image_url": {"url": _normalize_image_url_for_llm(url)},
+                }
+                for url in urls
+            ],
+        ]
 
     @staticmethod
     def _build_user_visible_tool_result(tool_name: str, serialized_result: str) -> str:
