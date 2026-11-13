@@ -87,8 +87,7 @@ class TestAdminModelPoolKeyEncryption:
         raw = model_pool_db.session.query(ModelKeyConfig).filter(ModelKeyConfig.id == UUID(created["id"])).one()
         assert raw.key_value_encrypted != "sk-real-secret-1234567890"
         assert decrypt_key_value(raw.key_value_encrypted) == "sk-real-secret-1234567890"
-        assert created["key_mask"].startswith("sk-r")
-        assert "*" in created["key_mask"]
+        assert created["key_mask"] == "******"
         assert created["key_mask"] != "sk-real-secret-1234567890"
 
     def test_list_keys_should_return_masked_keys_without_raw_secret(self, model_pool_db):
@@ -106,8 +105,8 @@ class TestAdminModelPoolKeyEncryption:
         serialized = result["list"][0]
         assert serialized["key_alias"] == "k1"
         assert "key_value" not in serialized
-        assert serialized["key_mask"] != "sk-real-secret-1234567890"
-        assert "*" in serialized["key_mask"]
+        assert serialized["key_mask"] == "******"
+        assert len(serialized["key_mask"]) == 6
 
     def test_update_key_should_re_encrypt_new_value(self, model_pool_db):
         _seed_provider(model_pool_db)

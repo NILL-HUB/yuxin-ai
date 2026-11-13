@@ -74,6 +74,8 @@
 - 普通用户不可创建 Agent。
 - 普通用户不可直接调用敏感工具。
 - 普通用户不可查看路由日志。
+- 用户面会话列表（`/conversations/recent`、会话搜索等）只允许 `created_by == 当前账号`：公开应用预览会话（`invoke_from=service_api`）归**应用所有者**，OpenAPI/微信终端用户会话归 `end_user`，均不得跨账号混入。
+- 凭证/密钥展示一律使用**固定掩码 `******`**（`tool_credential_encryptor.mask_value`），不得按原文长度生成 `*`（泄露长度、撑高管理页）；保存时 `******` 视为未修改，不得当真实值加密入库。
 - Agent 不可绕过 ToolPolicy 调用工具。
 - 前端状态不能作为安全依据。
 

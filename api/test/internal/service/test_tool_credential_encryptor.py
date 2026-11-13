@@ -18,10 +18,27 @@ def test_value_primitives_round_trip():
     assert enc.is_encrypted("plain") is False
 
 
-def test_mask_value_keeps_edges_and_masks_middle():
+def test_mask_value_uses_fixed_sentinel_without_leaking_length():
     assert enc.mask_value("") == ""
-    assert enc.mask_value("sk-real") == "*******"          # len<=8：整体掩码
-    assert enc.mask_value("plain-value-123") == "plai*******-123"  # 保留首尾 4 位
+    assert enc.mask_value("sk-real") == enc.MASK_SENTINEL
+    assert enc.mask_value("plain-value-123") == enc.MASK_SENTINEL
+    # 超长密钥（如 1703 字符的应用私钥）掩码长度仍固定，不泄露原文长度
+    long_key = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ" * 48
+    assert len(long_key) > 1600
+    masked = enc.mask_value(long_key)
+    assert masked == enc.MASK_SENTINEL
+    assert len(masked) == 6
+    assert enc.mask_value("a") == enc.mask_value("a" * 4096)
+
+
+def test_is_masked_value_recognizes_only_the_fixed_sentinel():
+    assert enc.is_masked_value(enc.MASK_SENTINEL) is True
+    assert enc.is_masked_value(f"  {enc.MASK_SENTINEL}  ") is True
+    assert enc.is_masked_value("") is False
+    assert enc.is_masked_value("sk-real") is False
+    # 历史按长度生成的掩码不再是当前哨兵（离线开发不保留旧数据兼容分支）
+    assert enc.is_masked_value("plai*******-123") is False
+    assert enc.is_masked_value(None) is False
 
 
 def test_encrypt_fields_only_touches_secret_keys():
@@ -68,7 +85,7 @@ def test_mask_fields_masks_both_plaintext_and_ciphertext_identically():
     encrypted = enc.encrypt_fields(plain, secret_keys=SECRETS)
     masked_plain = enc.mask_fields(plain, secret_keys=SECRETS)
     masked_cipher = enc.mask_fields(encrypted, secret_keys=SECRETS)
-    assert masked_plain["app_secret"] == "plai*******-123"
+    assert masked_plain["app_secret"] == enc.MASK_SENTINEL
     assert masked_cipher["app_secret"] == masked_plain["app_secret"]
     assert masked_plain["folder_path"] == "/docs"
 
@@ -76,12 +93,12 @@ def test_mask_fields_masks_both_plaintext_and_ciphertext_identically():
 def test_mask_fields_keeps_non_secret_values():
     result = enc.mask_fields({"folder_path": "/docs", "api_key": "k-12345679"}, secret_keys=SECRETS)
     assert result["folder_path"] == "/docs"
-    assert result["api_key"] == "k-12**5679"
+    assert result["api_key"] == enc.MASK_SENTINEL
 
 
 def test_env_helpers_round_trip():
     encrypted = enc.encrypt_env({"API_KEY": "v1", "DEBUG": "true"})
     assert enc.decrypt_env(encrypted) == {"API_KEY": "v1", "DEBUG": "true"}
     masked = enc.mask_env(encrypted)
-    assert masked["API_KEY"] == "**"
-    assert masked["DEBUG"] == "****"
+    assert masked["API_KEY"] == enc.MASK_SENTINEL
+    assert masked["DEBUG"] == enc.MASK_SENTINEL

@@ -125,8 +125,8 @@
 | `POST /admin/withdrawals/:id/approve\|reject` | withdraw:manage | `{note?}` 审核（通过=线下打款；驳回=金额回余额，写审计） |
 | `GET /admin/refunds?status&...` | refund:view | 退款申请列表 |
 | `POST /admin/refunds/:id/approve\|reject` | refund:manage | `{note?}`；通过=资金回补+权益回收+**佣金回扣**（上级余额不足→订单 `refund_hold` 人工） |
-| `GET /admin/payment-configs` | payment_config:read | 渠道列表（密钥脱敏；未配置自动补占位行） |
-| `PUT /admin/payment-configs/:provider` | payment_config:manage | `{name?, configs{app_id,mch_id,mch_key,...}}`；密钥 Fernet 加密落库 |
+| `GET /admin/payment-configs` | payment_config:read | 渠道列表（密钥固定掩码 `******`，不暴露原文长度；未配置自动补占位行） |
+| `PUT /admin/payment-configs/:provider` | payment_config:manage | `{name?, configs{app_id,mch_id,mch_key,...}}`；密钥 Fernet 加密落库；未提交/`******` 字段沿用原密文，显式空串清除 |
 | `POST /admin/payment-configs/:provider/enabled` | payment_config:manage | `{enabled}` 渠道启停 |
 
 ## 三、佣金规则速查

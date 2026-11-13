@@ -133,13 +133,27 @@ def decrypt_value(token: str) -> str:
         raise ValueError("凭证解密失败，可能密钥已变更或数据未迁移") from exc
 
 
+# 脱敏哨兵：所有凭证/密钥的展示掩码**固定**为该值。
+# 固定形态的理由：
+# 1. 按原文长度生成 `*` 会把密钥长度泄露给查看者；
+# 2. 超长密钥（如 1703 字符的应用私钥）会把管理页撑高到整屏不可用；
+# 3. 统一哨兵让「保存时区分掩码与真实值」只有一个判定标准（`is_masked_value`）。
+MASK_SENTINEL = "******"
+
+
 def mask_value(value: str) -> str:
-    """脱敏显示：保留首尾 4 字符，中间用 * 替换。"""
+    """脱敏显示：非空值一律返回固定哨兵，不暴露原文长度/首尾字符。
+
+    空值仍返回空串（前端据此区分「未配置」与「已配置」）。
+    """
     if not value:
         return ""
-    if len(value) <= 8:
-        return "*" * len(value)
-    return value[:4] + "*" * (len(value) - 8) + value[-4:]
+    return MASK_SENTINEL
+
+
+def is_masked_value(value: object) -> bool:
+    """判断值是否为脱敏哨兵（保存路径不得把掩码当真实凭证加密入库）。"""
+    return isinstance(value, str) and value.strip() == MASK_SENTINEL
 
 
 def encrypt_headers(headers: list[dict[str, Any]] | None) -> list[dict[str, Any]]:

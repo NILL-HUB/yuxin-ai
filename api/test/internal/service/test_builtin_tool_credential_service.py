@@ -95,8 +95,7 @@ def test_update_encrypts_and_masks():
     result = svc.update_provider_credentials("tavily", {"TAVILY_API_KEY": "tvly-secret-123456"})
     # 落库为密文，返回为掩码
     assert provider.credentials["TAVILY_API_KEY"].startswith("gAAAAA")
-    assert result["credentials"]["TAVILY_API_KEY"].startswith("tvly")
-    assert "*" in result["credentials"]["TAVILY_API_KEY"]
+    assert result["credentials"]["TAVILY_API_KEY"] == "******"
 
 
 def test_update_empty_value_clears_key():

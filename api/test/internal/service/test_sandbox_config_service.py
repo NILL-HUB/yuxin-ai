@@ -347,7 +347,7 @@ def test_serialize_config_masks_credentials_and_declares_keys():
     row = service.get_config(CAPABILITY_CODE_INTERPRETER, BACKEND_BAIDU_CFC)
     view = service.serialize_config(row)
     assert "k-secret-value-1234" not in str(view)  # 绝不回明文
-    assert view["credentials"]["E2B_API_KEY"].startswith("k-se")  # 掩码保留首尾
+    assert view["credentials"]["E2B_API_KEY"] == "******"  # 固定掩码，不暴露长度/首尾
     assert "E2B_API_KEY" in view["credential_keys"]
 
 

@@ -93,7 +93,8 @@ class PaymentConfigService:
         if provider not in SUPPORTED_PROVIDERS:
             raise ValueError(f"不支持的支付渠道: {provider}")
         config = self.get(provider)
-        encrypted = self._encrypt_payload(configs)
+        existing_configs = dict(config.configs or {}) if config is not None else {}
+        encrypted = self._encrypt_payload(configs, existing_configs=existing_configs)
         if config is None:
             config = PaymentProviderConfig(
                 provider=provider,
@@ -167,14 +168,28 @@ class PaymentConfigService:
             strict=True,
         )
 
-    def _encrypt_payload(self, configs: dict) -> dict:
-        """加密密钥字段（白名单外字段丢弃；幂等：已加密值跳过）。"""
-        filtered = {
-            key: (str(value) if key in SECRET_CONFIG_KEYS and value else value)
-            for key, value in dict(configs or {}).items()
-            if key in (SECRET_CONFIG_KEYS | PLAIN_CONFIG_KEYS)
+    def _encrypt_payload(self, configs: dict, *, existing_configs: dict | None = None) -> dict:
+        """加密密钥字段（白名单外字段丢弃；幂等：已加密值跳过）。
+
+        保存语义（与 admin 表单「密钥留空=不修改」一致）：
+        - 未提交的键沿用既有值，编辑单个字段不会清空其他已保存密钥；
+        - 脱敏哨兵（`******`）视为「未修改」，沿用既有密文，绝不当真实凭证加密；
+        - 显式空串表示清除该键。
+        """
+        allowed = SECRET_CONFIG_KEYS | PLAIN_CONFIG_KEYS
+        merged = {
+            key: value
+            for key, value in dict(existing_configs or {}).items()
+            if key in allowed
         }
-        return tool_credential_encryptor.encrypt_fields(filtered, secret_keys=SECRET_CONFIG_KEYS)
+        for key, value in dict(configs or {}).items():
+            if key not in allowed:
+                continue
+            if key in SECRET_CONFIG_KEYS and tool_credential_encryptor.is_masked_value(value):
+                # 编辑弹窗回填的掩码不是新凭证，保留库中原密文
+                continue
+            merged[key] = str(value) if key in SECRET_CONFIG_KEYS and value else value
+        return tool_credential_encryptor.encrypt_fields(merged, secret_keys=SECRET_CONFIG_KEYS)
 
     def _sanitize(self, config: PaymentProviderConfig) -> dict:
         sanitized = tool_credential_encryptor.mask_fields(

@@ -21,6 +21,7 @@ from internal.model.model_pool_entity import (
     ModelPoolConfig,
     ModelTierPolicy,
 )
+from internal.service.tool_credential_encryptor import mask_value
 from pkg.paginator.paginator import clamp_pagination
 
 
@@ -87,14 +88,6 @@ def decrypt_key_value(token: str) -> str:
         return _FERNET.decrypt(token.encode("utf-8")).decode("utf-8")
     except (InvalidToken, ValueError):
         return ""
-
-
-def _mask_key_value(value: str) -> str:
-    if not value:
-        return ""
-    if len(value) <= 8:
-        return "*" * len(value)
-    return value[:4] + "*" * (len(value) - 8) + value[-4:]
 
 
 class AdminModelPoolService:
@@ -1171,7 +1164,7 @@ class AdminModelPoolService:
                 for item in (key.credential_schema or [])
                 if isinstance(item, dict) and item.get("name")
             ],
-            "key_mask": _mask_key_value(raw_value),
+            "key_mask": mask_value(raw_value),
             "tenant_quota": f"{Decimal(str(key.tenant_quota or 0)):.4f}",
             "status": key.status,
             "failure_count": int(key.failure_count or 0),

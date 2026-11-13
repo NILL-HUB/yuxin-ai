@@ -544,7 +544,7 @@ class ApiToolService(BaseService):
     ) -> list[dict]:
         """合并编辑提交的 headers：掩码/空值沿用原密文，避免把脱敏值当新凭证。
 
-        admin 详情的 headers 是脱敏后的展示值（保留首尾 4 字符、中间 ****）；
+        admin 详情的 headers 是脱敏后的展示值（固定 `******`）；
         若原样加密保存，会把真实密钥替换成「掩码字符串的密文」，编辑一次即失效。
         真实新值才重新加密，原密文（gAAAAA 前缀）原样保留。
         """

@@ -883,7 +883,12 @@ class ConversationService(BaseService):
     def get_recent_conversations(
         self, account: Account, limit: int = 20, device_scope: str | None = None
     ) -> list[dict]:
-        """获取当前账号最近会话列表（包含辅助Agent与应用调试会话）。
+        """获取当前账号最近会话列表（包含辅助Agent、应用调试与公开应用预览会话）。
+
+        归属口径：**所有条目都必须 `created_by == account.id`**。公开应用预览会话
+        （service_api）由 `PublicAgentA2AService` 以 `app.account_id` 创建，因此只有
+        应用所有者能看到自己的预览会话；OpenAPI / 微信等终端用户会话的 created_by
+        是 end_user id，不会进入任何账号的最近列表。
 
         `device_scope`：移动端「按执行位置分区」的过滤——
         `"cloud"` 仅云端会话（`desktop_device_id IS NULL`）；具体设备 id 仅该设备
@@ -892,8 +897,14 @@ class ConversationService(BaseService):
         safe_limit = max(1, min(limit, 1000))
         message_scan_limit = max(80, safe_limit * 30)
 
-        # 1.查询当前账号的私有最近消息，并按会话去重
-        private_recent_messages = (
+        # 1.查询当前账号的最近消息，并按会话去重。
+        #    归属口径：`Message.created_by == account.id` 是**唯一权威过滤**。
+        #    公开应用预览会话（service_api）的 created_by 是**应用所有者**
+        #    （`PublicAgentA2AService` 创建时写入 `app.account_id`），因此只有
+        #    所有者能在自己的最近列表看到；其他账号绝不可见。历史实现把
+        #    service_api 消息单独**全量**查询后混排，导致任何新账号都能看到
+        #    超级管理员的公开应用预览会话（跨账号会话与全文泄漏）。
+        recent_messages = (
             self.db.session.query(Message)
             .filter(
                 Message.created_by == account.id,
@@ -901,6 +912,7 @@ class ConversationService(BaseService):
                     [
                         InvokeFrom.ASSISTANT_AGENT.value,
                         InvokeFrom.DEBUGGER.value,
+                        InvokeFrom.SERVICE_API.value,
                         # 定时任务会话**不再逐条进最近列表**：它们按任务聚合展示
                         # （`list_schedule_groups`），逐条列出会把列表灌满且无法归属。
                     ]
@@ -914,22 +926,8 @@ class ConversationService(BaseService):
             .all()
         )
 
-        # 2.查询公开广场产生的最近消息，并按会话去重
-        public_recent_messages = (
-            self.db.session.query(Message)
-            .filter(
-                Message.invoke_from == InvokeFrom.SERVICE_API.value,
-                Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
-                Message.answer != "",
-                ~Message.is_deleted,
-            )
-            .order_by(desc(Message.created_at))
-            .limit(message_scan_limit)
-            .all()
-        )
-
         message_by_conversation = OrderedDict()
-        for message in private_recent_messages + public_recent_messages:
+        for message in recent_messages:
             if message.conversation_id in message_by_conversation:
                 continue
             message_by_conversation[message.conversation_id] = message
@@ -941,15 +939,13 @@ class ConversationService(BaseService):
 
         conversation_ids = list(message_by_conversation.keys())
 
-        # 3.批量查询会话数据，只允许当前账号私有会话或公开服务会话进入列表
+        # 2.批量查询会话数据：账号归属是唯一放行条件（defense in depth，
+        #    即使消息侧过滤未来被改动，也不会把他人会话带进列表）。
         conversations = (
             self.db.session.query(Conversation)
             .filter(
                 Conversation.id.in_(conversation_ids),
-                (
-                    (Conversation.created_by == account.id)
-                    | (Conversation.invoke_from == InvokeFrom.SERVICE_API.value)
-                ),
+                Conversation.created_by == account.id,
                 ~Conversation.is_deleted,
                 # 嵌套任务会话不进最近会话列表（在主会话任务树里查看）。
                 Conversation.parent_conversation_id.is_(None),
@@ -959,7 +955,7 @@ class ConversationService(BaseService):
         )
         conversation_map = {conversation.id: conversation for conversation in conversations}
 
-        # 4.为调试会话、公开应用会话批量查询应用信息，以及为assistant_agent查询应用名称
+        # 3.为调试会话、公开应用会话批量查询应用信息，以及为assistant_agent查询应用名称
         app_ids = {
             message.app_id
             for message in message_by_conversation.values()
@@ -983,7 +979,7 @@ class ConversationService(BaseService):
         )
         app_map = {app.id: app for app in apps}
 
-        # 5.组装响应列表（共享纯逻辑，供同步/异步版本复用）
+        # 4.组装响应列表（共享纯逻辑，供同步/异步版本复用）
         return self._build_recent_conversation_results(
             message_by_conversation,
             conversation_map,
@@ -1056,6 +1052,8 @@ class ConversationService(BaseService):
                 }
             )
 
+        # 响应契约：最近活跃的会话在最前（前端日期分组依赖此顺序的稳定语义）。
+        results.sort(key=lambda item: item["latest_message_at"], reverse=True)
         return results
 
     async def get_recent_conversations_async(
@@ -1079,7 +1077,9 @@ class ConversationService(BaseService):
         message_scan_limit = max(80, safe_limit * 30)
 
         async with session as session:
-            private_recent_messages = list(
+            # 与同步版同一权威口径：`Message.created_by == account.id` 过滤。
+            # service_api（公开应用预览）会话的所有者是应用所有者，只有所有者可见。
+            recent_messages = list(
                 (
                     await session.scalars(
                         select(Message)
@@ -1089,6 +1089,7 @@ class ConversationService(BaseService):
                                 [
                                     InvokeFrom.ASSISTANT_AGENT.value,
                                     InvokeFrom.DEBUGGER.value,
+                                    InvokeFrom.SERVICE_API.value,
                                     # 同同步版：定时任务会话不进最近列表（改按任务聚合）
                                 ]
                             ),
@@ -1103,26 +1104,9 @@ class ConversationService(BaseService):
                     )
                 ).all()
             )
-            public_recent_messages = list(
-                (
-                    await session.scalars(
-                        select(Message)
-                        .where(
-                            Message.invoke_from == InvokeFrom.SERVICE_API.value,
-                            Message.status.in_(
-                                [MessageStatus.STOP.value, MessageStatus.NORMAL.value]
-                            ),
-                            Message.answer != "",
-                            ~Message.is_deleted,
-                        )
-                        .order_by(desc(Message.created_at))
-                        .limit(message_scan_limit)
-                    )
-                ).all()
-            )
 
             message_by_conversation = OrderedDict()
-            for message in private_recent_messages + public_recent_messages:
+            for message in recent_messages:
                 if message.conversation_id in message_by_conversation:
                     continue
                 message_by_conversation[message.conversation_id] = message
@@ -1140,13 +1124,7 @@ class ConversationService(BaseService):
                         select(Conversation)
                         .where(
                             Conversation.id.in_(conversation_ids),
-                            (
-                                (Conversation.created_by == account.id)
-                                | (
-                                    Conversation.invoke_from
-                                    == InvokeFrom.SERVICE_API.value
-                                )
-                            ),
+                            Conversation.created_by == account.id,
                             ~Conversation.is_deleted,
                             # 嵌套任务会话不进最近会话列表（与同步版一致）。
                             Conversation.parent_conversation_id.is_(None),
@@ -1193,7 +1171,8 @@ class ConversationService(BaseService):
         - **云端置顶**，设备按最近活跃降序。
 
         口径与 `get_recent_conversations` 严格一致（统计有有效消息且答案非空的
-        会话，含公开广场会话），保证入口上的计数与点进去看到的列表一致。
+        会话，含**本账号作为所有者**的公开应用预览会话），保证入口上的计数
+        与点进去看到的列表一致。
         """
         valid_message = (
             self.db.session.query(Message.conversation_id)

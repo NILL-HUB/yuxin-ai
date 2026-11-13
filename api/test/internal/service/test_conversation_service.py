@@ -1662,6 +1662,195 @@ class TestConversationServiceBasics:
         assert conversations[0]["id"] == str(conversations_data[0].id)
         assert conversations[-1]["id"] == str(conversations_data[-1].id)
 
+    def test_get_recent_conversations_should_only_include_account_owned_public_app_conversations(
+        self, app_ctx
+    ):
+        """最近会话必须严格按 `created_by` 归属，且按最近活跃混合排序。
+
+        回归背景（P0）：历史实现把 `invoke_from=service_api` 的消息**全量**查出
+        后混入列表，会话查询又用 `created_by == me OR invoke_from == service_api`
+        放行，导致任何账号都能看到超级管理员的公开应用预览会话（含全文）。
+        修复后：消息与会话两级都只允许 `created_by == 当前账号`。
+        """
+        service = self._build_service()
+        account_id = uuid4()
+        other_account_id = uuid4()
+        app_id = uuid4()
+        base = datetime(2026, 3, 1, tzinfo=UTC)
+        private_old = SimpleNamespace(
+            id=uuid4(),
+            name="旧助手会话",
+            created_by=account_id,
+            is_deleted=False,
+            created_at=base,
+            invoke_from=None,
+            desktop_device_id=None,
+        )
+        private_new = SimpleNamespace(
+            id=uuid4(),
+            name="新助手会话",
+            created_by=account_id,
+            is_deleted=False,
+            created_at=base,
+            invoke_from=None,
+            desktop_device_id=None,
+        )
+        own_public_newest = SimpleNamespace(
+            id=uuid4(),
+            name="本人公开应用预览会话",
+            created_by=account_id,
+            is_deleted=False,
+            created_at=base,
+            invoke_from=InvokeFrom.SERVICE_API.value,
+            desktop_device_id=None,
+        )
+        foreign_public = SimpleNamespace(
+            id=uuid4(),
+            name="他人公开应用预览会话",
+            created_by=other_account_id,
+            is_deleted=False,
+            created_at=base,
+            invoke_from=InvokeFrom.SERVICE_API.value,
+            desktop_device_id=None,
+        )
+        app = SimpleNamespace(id=app_id, name="公开应用")
+        messages_data = [
+            SimpleNamespace(
+                id=uuid4(),
+                conversation_id=private_old.id,
+                created_by=account_id,
+                invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+                app_id=None,
+                query="old",
+                answer="old",
+                created_at=base.replace(hour=9),
+            ),
+            SimpleNamespace(
+                id=uuid4(),
+                conversation_id=private_new.id,
+                created_by=account_id,
+                invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+                app_id=None,
+                query="new",
+                answer="new",
+                created_at=base.replace(hour=11),
+            ),
+            SimpleNamespace(
+                id=uuid4(),
+                conversation_id=own_public_newest.id,
+                created_by=account_id,
+                invoke_from=InvokeFrom.SERVICE_API.value,
+                app_id=app_id,
+                query="own public",
+                answer="own public",
+                created_at=base.replace(hour=13),
+            ),
+            SimpleNamespace(
+                id=uuid4(),
+                conversation_id=foreign_public.id,
+                created_by=other_account_id,
+                invoke_from=InvokeFrom.SERVICE_API.value,
+                app_id=app_id,
+                query="foreign public",
+                answer="foreign public",
+                created_at=base.replace(hour=15),
+            ),
+        ]
+        conversations_data = [private_old, private_new, own_public_newest, foreign_public]
+
+        def _created_by_filter_value(filter_args):
+            for clause in filter_args:
+                if getattr(getattr(clause, "left", None), "key", None) != "created_by":
+                    continue
+                value = getattr(getattr(clause, "right", None), "value", None)
+                if value is not None:
+                    return value
+            return None
+
+        class _Query:
+            def __init__(self, rows):
+                self._rows = rows
+                self._limit = None
+                self.filter_calls = []
+
+            def filter(self, *filter_args):
+                self.filter_calls.append(filter_args)
+                created_by = _created_by_filter_value(filter_args)
+                if created_by is not None:
+                    self._rows = [
+                        row for row in self._rows if getattr(row, "created_by", None) == created_by
+                    ]
+                return self
+
+            def order_by(self, *_args, **_kwargs):
+                # 模拟 SQL `order_by(desc(Message.created_at))`
+                self._rows = sorted(
+                    self._rows,
+                    key=lambda row: getattr(row, "created_at", None) or datetime.min.replace(tzinfo=UTC),
+                    reverse=True,
+                )
+                return self
+
+            def limit(self, value):
+                self._limit = int(value)
+                return self
+
+            def all(self):
+                return self._rows if self._limit is None else self._rows[: self._limit]
+
+        class _Session:
+            def __init__(self):
+                self.message_query = None
+                self.conversation_query = None
+
+            def query(self, model):
+                model_name = getattr(model, "__name__", "")
+                if model_name == "Message":
+                    self.message_query = _Query(list(messages_data))
+                    return self.message_query
+                if model_name == "Conversation":
+                    self.conversation_query = _Query(list(conversations_data))
+                    return self.conversation_query
+                if model_name == "App":
+                    return _Query([app])
+                raise AssertionError(f"unexpected query model: {model_name}")
+
+        account = SimpleNamespace(id=account_id, assistant_agent_conversation_id=None)
+
+        session = _Session()
+        service.db = SimpleNamespace(session=session)
+        conversations = service.get_recent_conversations(account, limit=10)
+
+        # 消息与会话两级都必须带 created_by 过滤（任一级缺失都会重新打开越权入口）
+        assert _created_by_filter_value(session.message_query.filter_calls[0]) == account_id
+        assert _created_by_filter_value(session.conversation_query.filter_calls[0]) == account_id
+        # 会话查询不得再出现 invoke_from=service_api 的 OR 放行
+        assert all(
+            "invoke_from" not in str(clause)
+            for clause in session.conversation_query.filter_calls[0]
+        )
+
+        # 本人公开应用预览会话保留并参与混合排序；他人会话不出现
+        assert [item["id"] for item in conversations] == [
+            str(own_public_newest.id),
+            str(private_new.id),
+            str(private_old.id),
+        ]
+        assert conversations[0]["source_type"] == "public_app"
+        assert conversations[0]["app_name"] == "公开应用"
+        assert conversations[0]["human_message"] == "own public"
+        assert foreign_public.id not in {item["id"] for item in conversations}
+        assert [item["latest_message_at"] for item in conversations] == [
+            int(base.replace(hour=13).timestamp()),
+            int(base.replace(hour=11).timestamp()),
+            int(base.replace(hour=9).timestamp()),
+        ]
+
+        # limit 截断也必须保留最新的本人会话
+        service.db = SimpleNamespace(session=_Session())
+        conversations = service.get_recent_conversations(account, limit=1)
+        assert [item["id"] for item in conversations] == [str(own_public_newest.id)]
+
     def test_get_recent_conversations_should_skip_missing_conversation_and_missing_debugger_app(self, app_ctx):
         service = self._build_service()
         account_id = uuid4()
