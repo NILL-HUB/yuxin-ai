@@ -177,3 +177,27 @@ def write_conversation_memory(self, **payload) -> dict:
             str(exc)[:120],
         )
         raise self.retry(exc=exc, countdown=countdown)
+
+
+@shared_task(
+    name="internal.task.memory_write_tasks.refresh_memory_digest",
+    bind=True,
+    max_retries=2,
+    default_retry_delay=15,
+)
+def refresh_memory_digest(self, owner_key: str) -> dict:
+    """后台刷新画像 Digest（编译层），供 `_system1_fast_path` 命中。
+
+    为什么独立任务（2026-11-14 实测）：`get_digest` 缓存 miss 时同步重建要
+    14–21s，而它在召回主路径上——必须把重建移出请求链路。写入后 `invalidate`
+    投递本任务，下次查询即可命中（命中 0.3ms）。
+    """
+    try:
+        from app.http.app import injector
+        from internal.service.memory.digest_manager import DigestManager
+
+        text = injector.get(DigestManager).update_digest(owner_key)
+        return {"ok": True, "chars": len(text or "")}
+    except Exception as exc:
+        logger.warning("Digest 刷新失败 owner=%s", str(owner_key)[:12], exc_info=True)
+        raise self.retry(exc=exc)

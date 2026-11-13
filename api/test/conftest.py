@@ -90,6 +90,7 @@ def _stub_memory_write_dispatch(monkeypatch):
             return "test-task-id"
 
     monkeypatch.setattr(task_mod, "write_conversation_memory", _StubTask())
+    monkeypatch.setattr(task_mod, "refresh_memory_digest", _StubTask())
     yield
 
 

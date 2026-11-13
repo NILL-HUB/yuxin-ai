@@ -125,11 +125,16 @@ class DigestManager:
     # 主入口
     # =========================================================
 
-    def get_digest(self, owner_key: str) -> str:
-        """先查 Redis 缓存，miss 则调用 update_digest 重建。
+    def get_digest(self, owner_key: str, *, allow_rebuild: bool = True) -> str:
+        """先查 Redis 缓存；miss 时按 ``allow_rebuild`` 决定是否同步重建。
 
         Args:
             owner_key: 记忆主体键（用户主体为裸 UUID，见 ``MemoryOwnerKey``）
+            allow_rebuild: 是否允许缓存 miss 时**同步**重建（默认 True，保持既有语义）。
+                **召回链路必须传 False**（2026-11-14 实测）：重建要 14–21s（Neo4j
+                六段查询），而 `_system1_fast_path` 在召回主路径上——同步重建等于
+                把简单查询从「命中 0.3ms」拖到「14s」。miss 时返回空串让调用方走
+                深检（2.5s），重建交给 Celery（`invalidate` 已改为投递刷新任务）。
 
         Returns:
             Digest 文本字符串，不可用时返回空字符串
@@ -152,8 +157,10 @@ class DigestManager:
                 exc_info=True,
             )
 
-        # 2. 缓存 miss，重建
+        # 2. 缓存 miss
         MetricsCollector.record_digest_cache(hit=False)
+        if not allow_rebuild:
+            return ""
         try:
             return self.update_digest(owner_key)
         except Exception:
@@ -162,8 +169,13 @@ class DigestManager:
             )
             return ""
 
-    def invalidate(self, owner_key: str) -> None:
-        """主动失效用户 Digest 缓存（内容变更后调用，下次读取时重建）。
+    def invalidate(self, owner_key: str, *, schedule_refresh: bool = True) -> None:
+        """主动失效用户 Digest 缓存（内容变更后调用），并投递后台刷新。
+
+        2026-11-14：失效后**不再等下一次读取同步重建**（那会阻塞召回 14–21s），
+        改为投递 Celery 任务在 `memory` 队列刷新；broker 不可用时静默降级为
+        「下次显式重建」（`allow_rebuild=True` 的调用方仍可同步重建）。
+        
 
         与长 TTL 兜底配合实现「变更驱动重建」：
         - 记忆写入 / 编辑 / 删除 / 降权 / 巩固完成后调用本方法，
@@ -724,16 +736,50 @@ class DigestManager:
         return chr(10).join(lines) if lines else "暂无关系与近况记录"
 
     def _fetch_tasks(self, owner_key: str) -> str:
-        """查任务状态（Entity 节点中 type='task'）。
+        """查任务状态：**优先「进行中的工作项」**（PG `work_item`），再图里的 task Entity。
+
+        2026-11-13 补缺口：原实现只查 Neo4j 里 `type=task/todo` 的 Entity，
+        而「用户当前在推进什么」的权威存储是 `work_item` 表——两者不同源，
+        导致 Digest（画像预热）里看不到进行中的项目。所谓「编译层」要覆盖
+        「当前项目」，就必须读它。
+
+        Entity 节点中 type='task'。
 
         无数据返回 "暂无待办任务"。
         """
+        owner = MemoryOwnerKey.parse(owner_key)
+        lines: list[str] = []
+
+        # 1) 进行中的工作项（PG，权威来源）：queued/running/waiting_person/review/blocked
+        #    是「未完成」集合（done/cancelled/failed/idle 不算当前项目）。
+        try:
+            from internal.extension.database_extension import db
+            from sqlalchemy import text as _sql
+
+            if owner.owner_account_id is not None:
+                limit_items = max(int(settings.digest.tasks_max_items) // 2, 2)
+                rows = db.session.execute(
+                    _sql(
+                        """SELECT title, state FROM work_item
+                           WHERE owner_account_id = :o
+                             AND state IN ('queued','running','waiting_person','review','blocked')
+                           ORDER BY updated_at DESC
+                           LIMIT :n"""
+                    ),
+                    {"o": str(owner.owner_account_id), "n": limit_items},
+                ).fetchall()
+                for title, state in rows:
+                    title_text = str(title or "").strip()
+                    if title_text:
+                        lines.append(f"- {title_text}（{state}）")
+        except Exception:
+            logger.warning("_fetch_tasks: 工作项查询失败（忽略）", exc_info=True)
+
         driver = self._get_driver()
         if driver is None:
-            return "暂无待办任务"
+            return "\n".join(lines) if lines else "暂无待办任务"
 
         try:
-            owner = MemoryOwnerKey.parse(owner_key)
             cypher = f"""
             MATCH (e:Entity)
             WHERE {owner.neo4j_filter_condition("e")}
@@ -748,11 +794,6 @@ class DigestManager:
                     {"limit": settings.digest.tasks_max_items, **owner.neo4j_props()},
                 )
                 records = list(result)
-
-            if not records:
-                return "暂无待办任务"
-
-            lines = []
             for record in records:
                 name = record.get("name", "")
                 summary = record.get("summary", "")

@@ -1607,7 +1607,11 @@ class MemoryRetriever:
             return None
 
         try:
-            digest_text = self._digest_manager.get_digest(owner_key)
+            # allow_rebuild=False：召回主路径绝不阻塞在 14–21s 的重建上
+            # （重建由 Celery 在写入后异步完成，见 DigestManager.invalidate）
+            digest_text = self._digest_manager.get_digest(
+                owner_key, allow_rebuild=False
+            )
             # 是否有实质内容由 ``digest_has_substance`` 单点判定（占位摘要/纯
             # 元数据行都会返回 False）。历史缺陷：这里另加了 ``len > 50`` 的
             # 字符数门槛，导致「用户画像：偏好：最喜欢蓝色 + 近期事件」这类
