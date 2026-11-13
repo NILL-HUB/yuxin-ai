@@ -99,3 +99,34 @@ def test_estimate_cues_splits_duration_by_text_length():
     assert cues[0]["start"] == 0.0
     assert cues[-1]["end"] == 4.0
     assert all(cue["end"] > cue["start"] for cue in cues)
+
+
+def test_prepare_lipsync_video_keeps_unsigned_url():
+    url, temp_key = TalkingVideoService._prepare_lipsync_video(
+        "https://cdn.example.com/videos/demo.mp4"
+    )
+
+    assert url == "https://cdn.example.com/videos/demo.mp4"
+    assert temp_key == ""
+
+
+def test_prepare_lipsync_video_publicizes_presigned_url(monkeypatch):
+    captured = {}
+
+    def _fake_copy(key: str):
+        captured["key"] = key
+        return "https://cos.example.com/tmp-public/x.mp4", "tmp-public/x.mp4"
+
+    from internal.service.cos_service import CosService
+
+    monkeypatch.setattr(
+        CosService, "create_public_temp_copy", staticmethod(_fake_copy)
+    )
+
+    url, temp_key = TalkingVideoService._prepare_lipsync_video(
+        "https://cos.example.com/2026/01/01/demo.mp4?q-signature=abc"
+    )
+
+    assert captured["key"] == "2026/01/01/demo.mp4"
+    assert url == "https://cos.example.com/tmp-public/x.mp4"
+    assert temp_key == "tmp-public/x.mp4"

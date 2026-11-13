@@ -634,3 +634,63 @@ class TestCosService:
         service = self._build_service()
 
         assert service._is_object_already_exists_error(RuntimeError("network timeout")) is False
+
+    def test_create_public_temp_copy_should_copy_then_set_public_read(self, monkeypatch):
+        captured = {}
+
+        class _Client:
+            @staticmethod
+            def copy_object(**kwargs):
+                captured["copy"] = kwargs
+
+            @staticmethod
+            def put_object_acl(**kwargs):
+                captured["acl"] = kwargs
+
+        monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "cos")
+        monkeypatch.setattr("internal.service.cos_service._load_cos_configs", lambda: {})
+        monkeypatch.setattr(CosService, "_get_client", classmethod(lambda cls: _Client()))
+        monkeypatch.setattr(CosService, "_get_bucket", classmethod(lambda cls: "test-bucket"))
+        monkeypatch.setenv("COS_DOMAIN", "https://cos.example.com")
+        monkeypatch.setenv("COS_REGION", "ap-shanghai")
+
+        url, temp_key = CosService.create_public_temp_copy("2026/01/01/demo.mp4")
+
+        assert temp_key.startswith("tmp-public/")
+        assert temp_key.endswith(".mp4")
+        assert url == f"https://cos.example.com/{temp_key}"
+        assert captured["copy"]["CopySource"]["Key"] == "2026/01/01/demo.mp4"
+        assert captured["acl"]["Key"] == temp_key
+        assert captured["acl"]["ACL"] == "public-read"
+
+    def test_create_public_temp_copy_should_cleanup_when_acl_fails(self, monkeypatch):
+        deleted = {}
+
+        class _Client:
+            @staticmethod
+            def copy_object(**_kwargs):
+                return None
+
+            @staticmethod
+            def put_object_acl(**_kwargs):
+                raise RuntimeError("acl denied")
+
+            @staticmethod
+            def delete_object(Bucket, Key):
+                deleted["key"] = Key
+
+        monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "cos")
+        monkeypatch.setattr("internal.service.cos_service._load_cos_configs", lambda: {})
+        monkeypatch.setattr(CosService, "_get_client", classmethod(lambda cls: _Client()))
+        monkeypatch.setattr(CosService, "_get_bucket", classmethod(lambda cls: "test-bucket"))
+
+        with pytest.raises(RuntimeError):
+            CosService.create_public_temp_copy("2026/01/01/demo.mp4")
+
+        assert deleted["key"].startswith("tmp-public/")
+
+    def test_create_public_temp_copy_should_reject_non_cos_backend(self, monkeypatch):
+        monkeypatch.setattr("internal.service.cos_service._load_active_backend", lambda: "oss")
+
+        with pytest.raises(FailException, match="百炼"):
+            CosService.create_public_temp_copy("2026/01/01/demo.mp4")

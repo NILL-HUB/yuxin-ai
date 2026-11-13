@@ -27,12 +27,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from injector import inject
 
 from internal.core.video.ffmpeg_edit import _escape_subtitle_path
 from internal.core.video.ffmpeg_finish import render_ass
 from internal.exception import FailException, ValidateErrorException
+from internal.extension.database_extension import db
 from internal.service.audio_service import AudioService
 from internal.service.bailian_video_service import BailianVideoService
 from internal.service.file_center_service import FileCenterService
@@ -131,6 +133,13 @@ class TalkingVideoService:
         if str(bgm_entry_id or "").strip():
             bgm_url = self._resolve_media(account, bgm_entry_id).get("url") or ""
 
+        # 素材解析已拿到 URL；长耗时 TTS/对口型/ffmpeg 期间不得持有 DB 事务，
+        # 否则结算时 account 行锁等待会触发 statement timeout（2026-11-13 实测）。
+        try:
+            db.session.rollback()
+        except Exception:
+            logger.warning("口播视频生成前释放只读事务失败", exc_info=True)
+
         workdir = Path(tempfile.mkdtemp(prefix="talking-video-"))
         try:
             if provider_name == "workai":
@@ -175,6 +184,25 @@ class TalkingVideoService:
         raise FailException(
             "未配置口播视频凭证：请在管理后台配置小狐狸 WORKAI_API_KEY 或百炼 DASHSCOPE_API_KEY"
         )
+
+    @staticmethod
+    def _prepare_lipsync_video(url: str) -> tuple[str, str]:
+        """返回小狐狸可直接拉取的视频直链：`(url, 临时公开对象 key)`。
+
+        预签名 URL 带 `?q-signature=...` 等 query，小狐狸创建任务时会判为无效
+        （errno=1「创建任务失败」）。带 query 的地址一律转成临时公有读副本；
+        无 query 的地址（已公开的直链）原样返回，不产生副本。
+        """
+        link = str(url or "").strip()
+        parsed = urlparse(link)
+        if not link or not parsed.query:
+            return link, ""
+        key = unquote(parsed.path.lstrip("/"))
+        if not key:
+            raise FailException("视频素材地址无效，无法生成小狐狸可访问直链")
+        from internal.service.cos_service import CosService
+
+        return CosService.create_public_temp_copy(key)
 
     def _generate_bailian(
         self,
@@ -289,10 +317,20 @@ class TalkingVideoService:
         if duration <= 0:
             raise FailException("小狐狸配音时长为 0，请重试")
 
-        lipsync_task = self.workai_service.submit_lipsync(source["url"], audio_url)
-        result = self.workai_service.wait_task(
-            "lipsync", lipsync_task, timeout=_WORKAI_LIPSYNC_TIMEOUT
-        )
+        # 小狐狸只接受无签名的公网直链：私有桶的预签名 URL 会在创建任务时被
+        # 判为无效（errno=1「创建任务失败」，2026-11-13 实测）。这里把素材复制成
+        # 临时公开副本，任务结束后立即删除，把公开窗口压到最短。
+        lipsync_video_url, temp_public_key = self._prepare_lipsync_video(source["url"])
+        try:
+            lipsync_task = self.workai_service.submit_lipsync(lipsync_video_url, audio_url)
+            result = self.workai_service.wait_task(
+                "lipsync", lipsync_task, timeout=_WORKAI_LIPSYNC_TIMEOUT
+            )
+        finally:
+            if temp_public_key:
+                from internal.service.cos_service import CosService
+
+                CosService.delete_public_temp_copy(temp_public_key)
         video_url = str(result.get("video_url") or "").strip()
         if not video_url:
             raise FailException("小狐狸对口型未返回视频地址")

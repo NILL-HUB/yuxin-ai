@@ -202,6 +202,12 @@ def settle(
     from internal.service.credit_service import CreditService
 
     session = _session()
+    # 调用方（Celery 任务）可能仍持有生成前的长事务；先释放，避免结算写
+    # account/credit_account 时锁等待触发 statement timeout（2026-11-13 实测）。
+    try:
+        session.rollback()
+    except Exception:
+        pass
     existing = (
         session.query(BillingUsageEvent)
         .filter(

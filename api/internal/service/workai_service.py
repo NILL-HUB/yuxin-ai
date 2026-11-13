@@ -182,9 +182,17 @@ class WorkAIService:
         audio = str(audio_url or "").strip()
         if not video.startswith("http") or not audio.startswith("http"):
             raise FailException("小狐狸对口型需要可公网访问的视频与音频 URL")
-        data = self._post(
-            "/api/v1/lipsync", {"video_url": video, "audio_url": audio}
-        )
+        try:
+            data = self._post(
+                "/api/v1/lipsync", {"video_url": video, "audio_url": audio}
+            )
+        except FailException as exc:
+            if "创建任务失败" in str(exc):
+                raise FailException(
+                    "小狐狸无法创建对口型任务：视频/音频地址需公网可直接访问"
+                    "（不要使用带签名的临时链接），视频需为常见格式且小于 300M、音频需大于 2 秒"
+                ) from None
+            raise
         task_id = str(data.get("task_id") or "").strip()
         if not task_id:
             raise FailException("小狐狸对口型未返回 task_id")

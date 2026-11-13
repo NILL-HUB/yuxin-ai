@@ -6,6 +6,7 @@ import time
 import unicodedata
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import quote
 
 from injector import inject
@@ -30,6 +31,10 @@ UPLOAD_SIZE_LIMIT_MB = MAX_UPLOAD_FILE_BYTES // (1024 * 1024)
 
 # 预签名失败告警只打一次，避免列表页批量生成 URL 时刷屏
 _presign_fallback_warned = False
+
+# 第三方拉取服务（小狐狸口型驱动）不接受带签名的预签名 URL：其创建任务时
+# 会返回 errno=1「创建任务失败」。临时公开副本统一放在该前缀下，调用方用完即删。
+_PUBLIC_TEMP_PREFIX = "tmp-public/"
 
 
 def read_upload_file_content(file) -> bytes:
@@ -402,16 +407,7 @@ class CosService:
         if str(key or "").startswith("local/"):
             raise FailException("本地文件存储已禁用，请重新上传")
 
-        configs = _load_cos_configs()
-        cos_domain = configs.get("domain") or os.getenv("COS_DOMAIN")
-
-        if not cos_domain:
-            bucket = configs.get("bucket") or os.getenv("COS_BUCKET")
-            scheme = configs.get("scheme") or os.getenv("COS_SCHEME", "https")
-            region = configs.get("region") or os.getenv("COS_REGION")
-            cos_domain = f"{scheme}://{bucket}.cos.{region}.myqcloud.com"
-
-        url = f"{cos_domain}/{key}"
+        url = cls.build_anonymous_url(key)
 
         presigned_expires = cls._get_int_env(
             "COS_PRESIGNED_DOWNLOAD_URL_EXPIRE_SECONDS",
@@ -439,6 +435,68 @@ class CosService:
         except Exception:
             _warn_presign_fallback_once(key)
             return url
+
+    @classmethod
+    def _resolve_cos_domain(cls, configs: dict | None = None) -> str:
+        """解析 COS 公网域名：admin 存储配置优先 → 环境变量 → 按 bucket/region 拼装。"""
+        configs = _load_cos_configs() if configs is None else configs
+        cos_domain = configs.get("domain") or os.getenv("COS_DOMAIN")
+        if cos_domain:
+            return str(cos_domain).rstrip("/")
+        bucket = configs.get("bucket") or os.getenv("COS_BUCKET")
+        scheme = configs.get("scheme") or os.getenv("COS_SCHEME", "https")
+        region = configs.get("region") or os.getenv("COS_REGION")
+        return f"{scheme}://{bucket}.cos.{region}.myqcloud.com"
+
+    @classmethod
+    def build_anonymous_url(cls, key: str) -> str:
+        """构造无签名对象直链（是否可匿名读取取决于对象 / 桶 ACL）。"""
+        return f"{cls._resolve_cos_domain()}/{str(key or '').lstrip('/')}"
+
+    @classmethod
+    def create_public_temp_copy(cls, key: str) -> tuple[str, str]:
+        """把私有对象复制成「临时公有读副本」，返回 `(匿名直链, 临时 key)`。
+
+        第三方拉取服务（小狐狸口型驱动）不接受带 query 的预签名 URL：实测预签名
+        直链会让 `POST /api/v1/lipsync` 返回 errno=1「创建任务失败」，无签名直链
+        可正常建任务（2026-11-13）。副本按对象级 ACL 置为 public-read，调用方
+        **必须**在使用结束后调用 `delete_public_temp_copy` 把公开窗口压到最短。
+        """
+        if _load_active_backend() != "cos":
+            raise FailException("小狐狸通道需要 COS 临时公开直链，请改用百炼通道")
+        source_key = str(key or "").strip().lstrip("/")
+        if not source_key:
+            raise FailException("素材对象 key 为空，无法生成小狐狸可访问直链")
+
+        temp_key = f"{_PUBLIC_TEMP_PREFIX}{uuid.uuid4().hex}{Path(source_key).suffix.lower()}"
+        client = cls._get_client()
+        bucket = cls._get_bucket()
+        region = _load_cos_configs().get("region") or os.getenv("COS_REGION")
+        client.copy_object(
+            Bucket=bucket,
+            Key=temp_key,
+            CopySource={"Bucket": bucket, "Key": source_key, "Region": region},
+        )
+        try:
+            client.put_object_acl(Bucket=bucket, Key=temp_key, ACL="public-read")
+        except Exception:
+            # 副本已创建但未公开：立即清理，避免留下无用对象。
+            cls.delete_public_temp_copy(temp_key)
+            raise
+        return cls.build_anonymous_url(temp_key), temp_key
+
+    @classmethod
+    def delete_public_temp_copy(cls, temp_key: str) -> bool:
+        """删除临时公开副本（幂等）；删除即撤销匿名访问。"""
+        key = str(temp_key or "").strip()
+        if not key:
+            return False
+        try:
+            cls._get_client().delete_object(Bucket=cls._get_bucket(), Key=key)
+            return True
+        except Exception:
+            logging.warning("删除临时公开素材失败 key=%s", key, exc_info=True)
+            return False
 
     @classmethod
     def _get_client(cls) -> CosS3Client:
