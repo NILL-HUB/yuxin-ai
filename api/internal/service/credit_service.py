@@ -192,19 +192,32 @@ class CreditService:
         )
         self.session.add(transaction)
         self._maybe_check_auto_renew(account_id)
-        return {
-            "id": str(transaction.id),
-            "amount": -total_used,
-            "balance_after": after_available,
-            "compute_units": compute_units,
-            "actual_compute_units": total_used,
-            "quota_used": result["quota_used"],
-            "permanent_used": result["permanent_used"],
-            "insufficient": result["insufficient"],
-            "reason": result.get("reason"),
-            "before_available": before_available,
-            "idempotent": False,
-        }
+        # 扣费必须独立落库：`_get_credit_account_for_update()` 拿到的行锁会一直
+        # 持有到事务结束，而调用方（对话 Agent、数字人工具）可能在同一 session
+        # 上继续跑几十秒到几十分钟。不在此提交时，其他 worker 的预扣/结算会在
+        # credit_account 行上等到 statement timeout（2026-11-13 实测：口播结算
+        # 与对话扣费双双超时）。
+        try:
+            # 先 flush 拿到 server_default 生成的流水 id，再提交释放行锁。
+            self.session.flush()
+            result = {
+                "id": str(transaction.id),
+                "amount": -total_used,
+                "balance_after": after_available,
+                "compute_units": compute_units,
+                "actual_compute_units": total_used,
+                "quota_used": result["quota_used"],
+                "permanent_used": result["permanent_used"],
+                "insufficient": result["insufficient"],
+                "reason": result.get("reason"),
+                "before_available": before_available,
+                "idempotent": False,
+            }
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+        return result
 
     def consume_units(
         self,
@@ -377,13 +390,22 @@ class CreditService:
             description=description or "对账多退少补",
         )
         self.session.add(transaction)
-        return {
-            "id": str(transaction.id),
-            "amount": amount,
-            "balance_after": credit_account.available_tokens,
-            "reconciliation": True,
-            "idempotent": False,
-        }
+        # 与 `_consume_units_core` 同源：对账调账也必须立即提交，释放
+        # credit_account 行锁，避免其他 worker 的预扣/结算等待到 statement timeout。
+        try:
+            self.session.flush()
+            result = {
+                "id": str(transaction.id),
+                "amount": amount,
+                "balance_after": credit_account.available_tokens,
+                "reconciliation": True,
+                "idempotent": False,
+            }
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+        return result
 
     def _maybe_check_auto_renew(self, account_id: UUID) -> None:
         """消费后触发算力包余量自动续费检测；失败静默，不阻断主链路。"""

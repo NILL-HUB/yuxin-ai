@@ -36,8 +36,17 @@ class BillingUsageAggregator:
     # 单元测试（fake service/fake session）置 False 跳过真实 commit
     _should_commit: bool = True
 
-    def started(self) -> BillingUsageDelta:
-        return self._record(
+    def _rollback_session(self) -> None:
+        """回滚计费会话，清掉 aborted 事务（失败路径专用，静默）。"""
+        session = getattr(self.credit_service, "session", None)
+        if session is None:
+            return
+        try:
+            session.rollback()
+        except Exception:
+            pass
+
+    def started(self) -> BillingUsageDelta:        return self._record(
             BillingEventType.STARTED.value,
             "summary",
             "billing",
@@ -266,7 +275,11 @@ class BillingUsageAggregator:
                     if isinstance(consume_result, dict) and consume_result.get("insufficient"):
                         insufficient = True
                         insufficient_reason = str(consume_result.get("reason") or "")
-            except Exception:
+            except Exception as exc:
+                # 扣费失败会让 session 进入 aborted 状态（例如 credit_account
+                # 行锁等待超时）；不回滚的话，后续对账 settle 的查询会直接以
+                # InFailedSqlTransaction 失败（2026-11-13 实测）。
+                self._rollback_session()
                 logger.warning(
                     "BillingUsageAggregator 扣费失败 task_id=%s", self.task_id, exc_info=True
                 )
@@ -321,10 +334,11 @@ class BillingUsageAggregator:
                         account_id=self.account_id,
                         events=self.usage_event_buf,
                     )
-            except Exception:
+            except Exception as exc:
                 # B3：对账失败不再静默。预扣（final 前半段）已按真实模型价完成，
                 # 此处失败只会导致"多退少补"未执行，用户余额停留在预扣值。
                 # 提升为 error 级结构化日志，便于运维巡检与告警接入。
+                self._rollback_session()
                 logger.error(
                     "billing_reconciliation_failed task_id=%s account_id=%s "
                     "events=%d phase=settle error_type=%s error=%s",
