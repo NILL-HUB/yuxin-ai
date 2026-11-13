@@ -104,7 +104,15 @@ def sanitize_predictions(
         raw_evidence = item.get("evidence")
         if not isinstance(raw_evidence, (list, tuple)):
             continue
-        evidence = tuple(str(x) for x in raw_evidence if str(x).strip())
+        # 模型常把 id 包成 "[m1]" / "（m1）" / "m1," —— 统一剥掉包装再校验，
+        # 否则「格式差异」会被误判成「编造证据」，把好候选整条丢掉（实测返回 0 条）。
+        evidence = tuple(
+            cleaned
+            for cleaned in (
+                str(x).strip().strip("[]（）()「」,，.。'\"") for x in raw_evidence
+            )
+            if cleaned
+        )
         if not evidence or any(e not in valid for e in evidence):
             continue
         seen.add(action_type)
@@ -187,7 +195,8 @@ class UserModelPredictor:
                       AND (um.memory_type IN
                              ('preference','habit','identity','goal','capability','aversion')
                            OR um.created_at >= :since)
-                    ORDER BY um.salience_score DESC NULLS LAST, um.created_at DESC
+                    ORDER BY (um.metadata->>'salience_score')::float8 DESC NULLS LAST,
+                             um.created_at DESC
                     LIMIT :limit"""
             ),
             {

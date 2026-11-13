@@ -74,7 +74,7 @@ class _DigestStub:
         self.text = text
         self.calls = 0
 
-    def get_digest(self, owner_key: str) -> str:
+    def get_digest(self, owner_key: str, **kwargs) -> str:  # allow_rebuild 新契约
         self.calls += 1
         return self.text
 

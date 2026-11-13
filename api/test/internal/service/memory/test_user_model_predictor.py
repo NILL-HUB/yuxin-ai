@@ -93,3 +93,18 @@ def test_dedupes_action_type_and_respects_limit():
 def test_non_list_payload_returns_empty():
     assert sanitize_predictions(None, valid_memory_ids=VALID_IDS) == []
     assert sanitize_predictions({"a": 1}, valid_memory_ids=VALID_IDS) == []
+
+
+def test_evidence_with_brackets_is_normalized():
+    """模型常输出 "[m1]"/"（m1）"——必须剥掉包装后匹配，而不是当成编造证据。"""
+    raw = [
+        {
+            "action_type": "remind",
+            "label": "明天体检",
+            "confidence": 0.9,
+            "evidence": ["[m1]", "（m2）"],
+        }
+    ]
+    out = sanitize_predictions(raw, valid_memory_ids=VALID_IDS)
+    assert len(out) == 1
+    assert out[0].evidence == ("m1", "m2")
