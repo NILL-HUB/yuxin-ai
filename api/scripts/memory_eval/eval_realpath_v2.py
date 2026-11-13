@@ -86,6 +86,13 @@ def main() -> None:
     ap.add_argument("--equiv-threshold", default="0.88", help="同义记忆判定的余弦阈值")
     ap.add_argument("--details-out", default="", help="逐条明细（含注入内容）落盘路径")
     ap.add_argument(
+        "--sample",
+        type=int,
+        default=0,
+        help="每类抽样 N 条（0=全量）。高并发评测会让 rerank 撞 SiliconFlow 429 后 "
+        "fail-open 静默退回原顺序（实测 8 并发 1500 条里 83 次），污染精度数字",
+    )
+    ap.add_argument(
         "--with-provider",
         action="store_true",
         help="与生产一致：传 extra_query_provider（级联改写/画像展开）",
@@ -214,10 +221,24 @@ def main() -> None:
                     ],
                 }
 
+        if args.sample and args.sample > 0 and len(items) > args.sample:
+            buckets: dict[str, list] = {}
+            for it in items:
+                buckets.setdefault(it["kind"], []).append(it)
+            items = [x for k in sorted(buckets) for x in buckets[k][: args.sample]]
+            print(
+                "sampled=%d %s" % (len(items), dict(Counter(x["kind"] for x in items))),
+                flush=True,
+            )
+
         results = []
+        _done = 0
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             for fut in as_completed([pool.submit(work, it) for it in items]):
                 results.append(fut.result())
+                _done += 1
+                if _done % 20 == 0 or _done == len(items):
+                    print("  progress %d/%d" % (_done, len(items)), flush=True)
 
         # 内容级判定：id 级未命中时，注入集合里是否已有**同义记忆**（同一句话被
         # 写成两条、或两条记忆描述同一事实）。id 级口径会把这种情况算失败，但

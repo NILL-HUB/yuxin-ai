@@ -57,10 +57,6 @@ QUERY_PROMPT = """下面是一条用户记忆：
 _NL = chr(10)
 
 
-def _text(resp) -> str:
-    return str(getattr(resp, "content", resp) or "")
-
-
 def _json(raw: str, opener: str):
     raw = str(raw or "").strip()
     m = re.search(r"```(?:json)?\s*(.*?)```", raw, re.S)
@@ -117,31 +113,61 @@ def main() -> None:
 
         llm = LanguageModelService.get_feature_model("memory_entity_extraction")
 
-        # 1) 分批生成「用户自述事实」
+        def _llm_text(prompt: str, timeout: int = 120, feature: str = "scale_corpus") -> str:
+            """带活性探针的 LLM 调用：超过 timeout 秒无新 token 即放弃。
+
+            2026-11-12 实测：裸 ``llm.invoke`` 在 provider 抖动时会无限挂起
+            （facts 生成卡在 125/425 超过 5 分钟无任何输出），必须用项目既有的
+            LLMActivityProbe 兜底，失败返回空串由调用方跳过该批。
+            """
+            from internal.service.memory.llm_activity_probe import LLMActivityProbe
+
+            try:
+                msg = LLMActivityProbe.invoke_with_probe(
+                    llm, prompt, feature_key=feature, probe_interval=timeout
+                )
+                return str(getattr(msg, "content", msg) or "")
+            except Exception as exc:
+                print("  llm_err=%s" % str(exc)[:90], flush=True)
+                return ""
+
+        # 1) 分批生成「用户自述事实」（落盘 + 断点续跑：进程中断不丢已生成部分）
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        facts_path = OUT_DIR / f"{args.domain}_facts.jsonl"
         facts: list[str] = []
+        if facts_path.exists():
+            for line in facts_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    facts.append(str(json.loads(line)["content"]))
+                except Exception:
+                    continue
+            print("  resume_facts=%d" % len(facts), flush=True)
         seen_desc = ""
         guard = 0
         while len(facts) < args.per and guard < args.per * 3:
             guard += 1
             n = min(args.batch, args.per - len(facts))
-            try:
-                data = _json(
-                    _text(llm.invoke(FACT_PROMPT.format(n=n, seen=seen_desc[-1200:] or "（无）"))),
-                    "[",
-                ) or []
-            except Exception:
-                data = []
-            got = 0
+            data = _json(
+                _llm_text(FACT_PROMPT.format(n=n, seen=seen_desc[-1200:] or "（无）")), "["
+            ) or []
+            fresh = []
             for item in data:
-                s = str(item).strip()
-                if 10 <= len(s) <= 80 and s not in facts:
-                    facts.append(s)
-                    got += 1
-            seen_desc += _NL + _NL.join(facts[-n:])
-            if got == 0:
+                item_s = str(item).strip()
+                if 10 <= len(item_s) <= 80 and item_s not in facts and item_s not in fresh:
+                    fresh.append(item_s)
+            if not fresh:
+                print("  no fresh facts, stop", flush=True)
                 break
+            facts.extend(fresh)
+            with facts_path.open("a", encoding="utf-8") as fh:
+                for item_s in fresh:
+                    fh.write(json.dumps({"content": item_s}, ensure_ascii=False) + _NL)
+            seen_desc += _NL + _NL.join(fresh)
             print("  facts=%d/%d" % (len(facts), args.per), flush=True)
-        print("facts_total=%d" % len(facts), flush=True)
+        print("facts_total=%d path=%s" % (len(facts), facts_path), flush=True)
 
         # 2) 并发走真实写入核心（_write_full：摘要/实体/向量/图/锚点）
         #
@@ -213,7 +239,14 @@ def main() -> None:
 
         def gen_q(m):
             try:
-                data = _json(_text(llm.invoke(QUERY_PROMPT.format(content=m["content"][:140]))), "{") or {}
+                data = _json(
+                    _llm_text(
+                        QUERY_PROMPT.format(content=m["content"][:140]),
+                        timeout=90,
+                        feature="scale_queries",
+                    ),
+                    "{",
+                ) or {}
             except Exception:
                 data = {}
             base = {"owner": m["owner"], "memory_id": m["memory_id"], "type": m["type"]}

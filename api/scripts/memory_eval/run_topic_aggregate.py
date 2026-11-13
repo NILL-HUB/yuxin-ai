@@ -41,6 +41,13 @@ def main() -> None:
     ap.add_argument("--max-clusters", type=int, default=20)
     ap.add_argument("--min-cluster", type=int, default=5)
     ap.add_argument("--threshold", type=float, default=0.70)
+    ap.add_argument(
+        "--max-cluster-size",
+        type=int,
+        default=20,
+        help="单簇成员上限。验收时调大（如 50）可把簇数压到 ~10 个，"
+        "用 20 次 LLM 换一次完整验收（供应商慢时的取舍）",
+    )
     args = ap.parse_args()
 
     with app.app_context():
@@ -86,6 +93,7 @@ def main() -> None:
                 "topic_max_clusters": args.max_clusters,
                 "topic_min_cluster": args.min_cluster,
                 "topic_similarity_threshold": args.threshold,
+                "topic_max_cluster_size": args.max_cluster_size,
             }
         )
         engine = ConsolidationEngine(config=cfg)
