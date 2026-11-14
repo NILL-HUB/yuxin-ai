@@ -38,3 +38,24 @@ export const operateRunningTask = (
     `/assistant-agent/conversations/${conversationId}/running-tasks/${kind}/${encodeURIComponent(taskId)}/${action}`,
   )
 }
+
+/** 继续一个已结束的子任务（在它的子会话里发起新一轮执行）。 */
+export const resumeSubtask = (conversationId: string, taskId: string, instruction = '') => {
+  return post<
+    BaseResponse<{ ok: boolean; run_id?: string; conversation_id?: string; error?: string }>
+  >(`/conversations/${conversationId}/tasks/${encodeURIComponent(taskId)}/resume`, {
+    body: { instruction },
+  })
+}
+
+/** 给子任务追加消息（运行中排队，任务结束后由「继续」消费）。 */
+export const queueSubtaskMessage = (
+  conversationId: string,
+  taskId: string,
+  message: string,
+) => {
+  return post<BaseResponse<{ ok: boolean; queued?: number; error?: string }>>(
+    `/conversations/${conversationId}/tasks/${encodeURIComponent(taskId)}/messages`,
+    { body: { message } },
+  )
+}

@@ -86,7 +86,10 @@ const form = reactive({
     agent_listen_timeout_seconds: 86400,
     agent_max_iterations: 60,
     agent_max_iterations_limit: 500,
-    agent_max_runtime_seconds: 1800,
+    // 0 = 不设绝对硬上限（默认，对齐 ZCode：长任务可合法跑很久）
+    agent_hard_runtime_seconds: 0,
+    // 无进展提醒阈值：只提醒、不终止
+    agent_stall_warning_seconds: 900,
     tool_confirmation_wait_seconds: 1200,
     midturn_redirect_ttl_seconds: 600,
     schedule_stale_run_hours: 8,
@@ -188,8 +191,10 @@ const loadConfig = async () => {
       configs.runtime_limits?.agent_max_iterations ?? 60
     form.runtime_limits.agent_max_iterations_limit =
       configs.runtime_limits?.agent_max_iterations_limit ?? 500
-    form.runtime_limits.agent_max_runtime_seconds =
-      configs.runtime_limits?.agent_max_runtime_seconds ?? 1800
+    form.runtime_limits.agent_hard_runtime_seconds =
+      configs.runtime_limits?.agent_hard_runtime_seconds ?? 0
+    form.runtime_limits.agent_stall_warning_seconds =
+      configs.runtime_limits?.agent_stall_warning_seconds ?? 900
     form.runtime_limits.tool_confirmation_wait_seconds =
       configs.runtime_limits?.tool_confirmation_wait_seconds ?? 1200
     form.runtime_limits.midturn_redirect_ttl_seconds =
@@ -252,12 +257,20 @@ const handleSave = async () => {
     'agent_listen_timeout_seconds',
     'agent_max_iterations',
     'agent_max_iterations_limit',
-    'agent_max_runtime_seconds',
+    'agent_stall_warning_seconds',
     'tool_confirmation_wait_seconds',
     'midturn_redirect_ttl_seconds',
     'schedule_stale_run_hours',
   ] as const
   if (runtimeLimitKeys.some((key) => !Number.isFinite(form.runtime_limits[key]) || form.runtime_limits[key] <= 0)) {
+    Message.error(t('admin.globalControlConfig.fields.runtimeLimitInvalid'))
+    return
+  }
+  // 绝对硬上限允许 0（= 不设上限，默认），只拒绝负数/非数字。
+  if (
+    !Number.isFinite(form.runtime_limits.agent_hard_runtime_seconds)
+    || form.runtime_limits.agent_hard_runtime_seconds < 0
+  ) {
     Message.error(t('admin.globalControlConfig.fields.runtimeLimitInvalid'))
     return
   }
@@ -388,8 +401,11 @@ const handleSave = async () => {
         agent_max_iterations_limit: Math.round(
           form.runtime_limits.agent_max_iterations_limit,
         ),
-        agent_max_runtime_seconds: Math.round(
-          form.runtime_limits.agent_max_runtime_seconds,
+        agent_hard_runtime_seconds: Math.round(
+          form.runtime_limits.agent_hard_runtime_seconds,
+        ),
+        agent_stall_warning_seconds: Math.round(
+          form.runtime_limits.agent_stall_warning_seconds,
         ),
         tool_confirmation_wait_seconds: Math.round(
           form.runtime_limits.tool_confirmation_wait_seconds,
@@ -723,13 +739,24 @@ onMounted(() => {
               />
             </a-form-item>
             <a-form-item
-              :label="t('admin.globalControlConfig.fields.agentMaxRuntimeSeconds')"
-              field="agent_max_runtime_seconds"
+              :label="t('admin.globalControlConfig.fields.agentHardRuntimeSeconds')"
+              field="agent_hard_runtime_seconds"
             >
               <a-input-number
-                v-model="form.runtime_limits.agent_max_runtime_seconds"
-                :min="60"
+                v-model="form.runtime_limits.agent_hard_runtime_seconds"
+                :min="0"
                 :step="300"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.agentStallWarningSeconds')"
+              field="agent_stall_warning_seconds"
+            >
+              <a-input-number
+                v-model="form.runtime_limits.agent_stall_warning_seconds"
+                :min="60"
+                :step="60"
                 :precision="0"
               />
             </a-form-item>

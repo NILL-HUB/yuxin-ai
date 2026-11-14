@@ -173,19 +173,25 @@ def _execute_chat_run(
     last_preview_flush = time.monotonic()
     last_touch = time.monotonic()
     last_cancel_check = 0.0
-    # 墙钟死线：即使执行器卡住/没有新帧，也必须在阈值内把 run 收口，
-    # 否则前端会一直停在 running，用户点停止也没有终态可等。
+    # 生命周期（对齐 ZCode）：
+    # - 默认没有墙钟硬顶（长任务可以合法跑很久）；
+    # - 无进展只标 stalled 提醒，不终止；
+    # - admin 显式配置 agent_hard_runtime_seconds>0 时才启用绝对硬截止。
     from internal.core.agent.entities.agent_entity import (
-        resolve_agent_max_runtime_seconds,
+        resolve_agent_hard_runtime_seconds,
+        resolve_agent_stall_warning_seconds,
     )
 
-    max_runtime_seconds = resolve_agent_max_runtime_seconds()
+    hard_runtime_seconds = resolve_agent_hard_runtime_seconds()
+    stall_warning_seconds = resolve_agent_stall_warning_seconds()
     timeout_error = (
-        f"任务超过最长执行时间（{max_runtime_seconds} 秒），已强制停止。"
-        "可在管理端调整运行时限，或把任务拆小后重试。"
+        f"任务超过绝对硬上限（{hard_runtime_seconds} 秒），已强制停止。"
+        "该上限由管理员显式配置；默认不设硬顶。"
     )
     timeout_event = threading.Event()
     timed_out = {"value": False}
+    # 真实进展 = 收到执行帧；watchdog 自己写 status 不算进展。
+    progress_state = {"last_frame_at": time.monotonic(), "stalled": False}
 
     def _publish_preview(force: bool = False) -> None:
         nonlocal last_preview_flush
@@ -211,7 +217,8 @@ def _execute_chat_run(
         )
 
         def _watch_timeout() -> None:
-            if timeout_event.wait(max_runtime_seconds):
+            """绝对硬上限（仅 admin 显式配置 >0 时启用）。"""
+            if timeout_event.wait(hard_runtime_seconds):
                 return
             try:
                 current = run_service.get(run_id) or {}
@@ -223,9 +230,9 @@ def _execute_chat_run(
                     return
                 timed_out["value"] = True
                 logger.warning(
-                    "对话 run 超过最长执行时间，强制收口 run_id=%s limit=%ss",
+                    "对话 run 超过绝对硬上限，强制收口 run_id=%s limit=%ss",
                     run_id,
-                    max_runtime_seconds,
+                    hard_runtime_seconds,
                 )
                 run_service.request_cancel(run_id)
                 run_service.append_frame(
@@ -241,13 +248,49 @@ def _execute_chat_run(
             except Exception:
                 logger.warning("运行超时看门狗执行失败 run_id=%s", run_id, exc_info=True)
 
+        if hard_runtime_seconds > 0:
+            threading.Thread(
+                target=_watch_timeout,
+                name=f"chat-run-timeout-{run_id[:8]}",
+                daemon=True,
+            ).start()
+
+        def _watch_stall() -> None:
+            """无进展提醒：只标 stalled，不终止（ZCode background-stall 同语义）。"""
+            interval = max(30.0, min(stall_warning_seconds / 3.0, 300.0))
+            while not timeout_event.wait(interval):
+                try:
+                    current = run_service.get(run_id) or {}
+                    if str(current.get("status") or "") in {
+                        "completed",
+                        "failed",
+                        "cancelled",
+                    }:
+                        return
+                    idle = time.monotonic() - progress_state["last_frame_at"]
+                    if idle >= stall_warning_seconds and not progress_state["stalled"]:
+                        progress_state["stalled"] = True
+                        run_service.update_progress(run_id, stalled=True)
+                        logger.warning(
+                            "对话 run 无进展 %ss，标记 stalled（不终止） run_id=%s",
+                            int(idle),
+                            run_id,
+                        )
+                    elif progress_state["stalled"] and idle < stall_warning_seconds:
+                        progress_state["stalled"] = False
+                        run_service.update_progress(run_id, stalled=False)
+                except Exception:
+                    logger.debug("stall 监测失败 run_id=%s", run_id, exc_info=True)
+
         threading.Thread(
-            target=_watch_timeout,
-            name=f"chat-run-timeout-{run_id[:8]}",
+            target=_watch_stall,
+            name=f"chat-run-stall-{run_id[:8]}",
             daemon=True,
         ).start()
 
         for frame in chat_stream:
+            # 真实进展：收到执行帧即刷新 stall 计时（watchdog 自己写状态不算）。
+            progress_state["last_frame_at"] = time.monotonic()
             event, data = _parse_frame(frame)
             run_service.append_frame(run_id, frame)
             now = time.monotonic()
@@ -379,6 +422,22 @@ def _execute_chat_run(
         return {"executed": False, "reason": "exception", "error": str(exc)}
     finally:
         timeout_event.set()
+        # run 终态兜底：若子任务已结束但父 run 先结束（异常/超时/提前返回），
+        # 在这里补一次唤醒；与协调器线程自己的 maybe_wake 幂等（Redis 锁）。
+        if conversation_id and message_id:
+            try:
+                from app.http.module import injector
+
+                from internal.service.background_task_wake_service import (
+                    BackgroundTaskWakeService,
+                )
+
+                injector.get(BackgroundTaskWakeService).maybe_wake(
+                    conversation_id=conversation_id,
+                    parent_message_id=message_id,
+                )
+            except Exception:
+                logger.debug("run 收尾唤醒后台任务失败（忽略）", exc_info=True)
         if conversation_id and service is not None:
             try:
                 service.unmark_conversation_running(conversation_id)

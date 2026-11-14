@@ -301,7 +301,7 @@ def test_execute_chat_run_timeout_watchdog_force_finishes(monkeypatch):
     from internal.task.assistant_agent_tasks import _execute_chat_run
 
     monkeypatch.setattr(
-        agent_entity, "resolve_agent_max_runtime_seconds", lambda: 0.2
+        agent_entity, "resolve_agent_hard_runtime_seconds", lambda: 0.2
     )
 
     class _BlockingChatService(_ChatService):
@@ -326,7 +326,7 @@ def test_execute_chat_run_timeout_watchdog_force_finishes(monkeypatch):
 
     assert run.forced is not None
     assert run.forced["status"] == "failed"
-    assert "最长执行时间" in run.forced["error"]
+    assert "硬上限" in run.forced["error"]
     assert run.cancel is True
     assert result["status"] == "failed"
     assert result["conversation_id"] == "c-1"

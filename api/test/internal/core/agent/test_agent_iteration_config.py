@@ -2,10 +2,11 @@ from uuid import uuid4
 
 from internal.core.agent.entities.agent_entity import (
     DEFAULT_AGENT_MAX_ITERATIONS,
-    DEFAULT_AGENT_MAX_RUNTIME_SECONDS,
+    DEFAULT_AGENT_STALL_WARNING_SECONDS,
     AgentConfig,
+    resolve_agent_hard_runtime_seconds,
     resolve_agent_max_iterations,
-    resolve_agent_max_runtime_seconds,
+    resolve_agent_stall_warning_seconds,
 )
 from internal.service.global_control_config_service import (
     DEFAULT_CONFIGS,
@@ -61,26 +62,39 @@ def test_runtime_limit_overrides_default_and_clamps_to_admin_limit(monkeypatch):
     assert resolve_agent_max_iterations() == 800
 
 
-def test_runtime_seconds_defaults_overrides_and_clamps(monkeypatch):
-    """单轮墙钟上限：默认 30 分钟，admin 可调，并钳制在 60s–24h。"""
-    assert DEFAULT_AGENT_MAX_RUNTIME_SECONDS == 1800
-    assert (
-        DEFAULT_CONFIGS["runtime_limits"]["agent_max_runtime_seconds"]
-        == DEFAULT_AGENT_MAX_RUNTIME_SECONDS
-    )
+def test_hard_runtime_and_stall_warning_defaults(monkeypatch):
+    """硬上限默认关闭（0）；无进展提醒默认 15 分钟，二者都可被 admin 调整。"""
+    assert DEFAULT_AGENT_STALL_WARNING_SECONDS == 900
+    assert resolve_agent_hard_runtime_seconds() == 0
 
-    def _with(value):
+    def _hard(value):
+        monkeypatch.setattr(
+            GlobalControlConfigService,
+            "get_config",
+            classmethod(
+                lambda cls, section: {"agent_hard_runtime_seconds": value}
+            ),
+        )
+        return resolve_agent_hard_runtime_seconds()
+
+    assert _hard(0) == 0
+    assert _hard(600) == 600
+    assert _hard(999999) == 86400
+
+    def _stall(value):
         monkeypatch.setattr(
             GlobalControlConfigService,
             "get_runtime_limit",
-            classmethod(lambda cls, key: value if key == "agent_max_runtime_seconds" else None),
+            classmethod(
+                lambda cls, key: value if key == "agent_stall_warning_seconds" else None
+            ),
         )
-        return resolve_agent_max_runtime_seconds()
+        return resolve_agent_stall_warning_seconds()
 
-    assert _with(600) == 600
-    assert _with(10) == 60
-    assert _with(999999) == 86400
-    assert _with(None) == DEFAULT_AGENT_MAX_RUNTIME_SECONDS
+    assert _stall(600) == 600
+    assert _stall(10) == 60
+    assert _stall(999999) == 86400
+    assert _stall(None) == DEFAULT_AGENT_STALL_WARNING_SECONDS
 
 
 def test_browser_login_intent_is_detected():

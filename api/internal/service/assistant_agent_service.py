@@ -72,8 +72,8 @@ from internal.core.agent.agents import (
 )
 from internal.core.agent.entities.agent_entity import (
     AgentConfig,
+    resolve_agent_hard_runtime_seconds,
     resolve_agent_max_iterations,
-    resolve_agent_max_runtime_seconds,
 )
 from internal.core.agent.entities.queue_entity import QueueEvent
 from internal.core.agent.failure_utils import (
@@ -3221,21 +3221,29 @@ class AssistantAgentService(BaseService):
         # 外部检查接 Redis 停止标记：任务化后「停止」请求在 API 进程，而 Agent
         # 在 Celery 进程执行，仅靠内存 Event 取消不到；LLM 流/工具循环通过
         # is_cancelled() 的节流外部检查即可跨进程收口。
-        # 同时带墙钟死线：步数上限挡不住「每步都慢/卡住」的长任务。
-        max_runtime_seconds = resolve_agent_max_runtime_seconds()
+        # 墙钟死线（可选）：默认 0 = 不设硬上限（对齐 ZCode——长程任务可以合法
+        # 跑很久，硬顶会误杀构建/仿真/批量任务）。只有 admin 明确配置
+        # `agent_hard_runtime_seconds > 0` 时才启用；无进展由 stall 提醒负责。
+        hard_runtime_seconds = resolve_agent_hard_runtime_seconds()
         chat_started_at = time.monotonic()
-        chat_deadline = chat_started_at + max_runtime_seconds
-        # 软预算（80%）：只提示模型收尾，不打断；硬截止仍由 CancelToken/看门狗负责。
-        soft_deadline = chat_started_at + max_runtime_seconds * 0.8
+        chat_deadline = (
+            chat_started_at + hard_runtime_seconds if hard_runtime_seconds > 0 else 0.0
+        )
+        # 软预算（80%）：只在配置了硬上限时提示模型收尾；默认无硬顶 = 无软截止。
+        soft_deadline = (
+            chat_started_at + hard_runtime_seconds * 0.8
+            if hard_runtime_seconds > 0
+            else 0.0
+        )
 
         def _external_cancel_check() -> bool:
             if self._is_stop_requested(message.id):
                 return True
-            if time.monotonic() > chat_deadline:
+            if chat_deadline and time.monotonic() > chat_deadline:
                 logger.warning(
-                    "Agent 超过最长执行时间，触发停止: message_id=%s limit=%ss",
+                    "Agent 超过绝对硬上限（admin 显式配置），触发停止: message_id=%s limit=%ss",
                     message.id,
-                    max_runtime_seconds,
+                    hard_runtime_seconds,
                 )
                 return True
             return False

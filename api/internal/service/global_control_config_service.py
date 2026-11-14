@@ -48,9 +48,13 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "agent_max_iterations": 60,
         # 管理员允许配置的上限；运行时实际步数超过它时按它钳制
         "agent_max_iterations_limit": 500,
-        # 单轮 Agent 最长墙钟时间（秒，默认 30 分钟）：防止卡在浏览器/网络/死循环
-        # 时按步数上限也停不下来（2026-11-01 实测一次任务跑了约 4 小时）
-        "agent_max_runtime_seconds": 1800,
+        # 单轮 Agent 的绝对硬上限（秒）：0 = 不设上限（默认，对齐 ZCode：
+        # 长程任务可以合法跑很久；硬顶会误杀构建/仿真/批量任务）。
+        # 只有部署方明确需要「到点强制收口」时才配 >0。
+        "agent_hard_runtime_seconds": 0,
+        # 无进展提醒阈值（秒，默认 15 分钟）：只提醒、不终止任务。
+        # 进展 = 新的模型请求/回复或工具开始/结束；等待审批不算停滞。
+        "agent_stall_warning_seconds": 900,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
@@ -174,7 +178,8 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "agent_listen_timeout_seconds": int,
         "agent_max_iterations": int,
         "agent_max_iterations_limit": int,
-        "agent_max_runtime_seconds": int,
+        "agent_hard_runtime_seconds": int,
+        "agent_stall_warning_seconds": int,
         "tool_confirmation_wait_seconds": int,
         "midturn_redirect_ttl_seconds": int,
         "schedule_stale_run_hours": int,

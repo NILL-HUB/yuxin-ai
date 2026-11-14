@@ -540,6 +540,33 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 - **后续（P1，未实现）**：子代理后台托管（父 run 结束后继续执行）+ idle wake
   （完成后自动发起一轮父会话续跑）、运行中向子代理注入消息、从 child session 恢复。
 
+### 13.0.5 长任务生命周期与后台结果回报（2026-11-15，对齐 ZCode）
+
+**主 run 不设硬顶**：`runtime_limits.agent_hard_runtime_seconds` 默认 **0 = 不设上限**
+（长程任务可以合法跑很久；硬顶会误杀构建/仿真/批量任务），只有管理员显式配 >0
+才启用绝对硬截止。`agent_stall_warning_seconds`（默认 900s）只做**无进展提醒**：
+`_execute_chat_run` 的 stall watchdog 以「收到执行帧」为进展（watchdog 自己写状态
+不算），超过阈值写 `ChatRunService` 的 `stalled=True`，任务坞显示「疑似停滞」，
+**不终止、不改变 run 状态**。
+
+**后台子任务结果回报（idle wake）**：`BackgroundTaskWakeService` 在协调器线程
+结束与 run `finally` 两处幂等调用（Redis 锁 `agent:bgwake:parent:<message_id>`）：
+- 父回复尚未生成（异常/超时/中断）→ 把未通知的终态子任务结果作为
+  `[后台任务完成]` 输入发起新一轮 run，交回主代理继续处理；
+- 父回复已生成（正常完成，结果已由协调器聚合）→ 只标记 `notified`，**不重复注入**。
+
+**继续与运行中消息**：
+- `POST /conversations/<id>/tasks/<task_session_id>/resume`：在子会话（必要时先
+  detach 提升）继续执行，可带 `instruction`；
+- `POST /conversations/<id>/tasks/<task_session_id>/messages`：把补充消息排队到
+  `task_session.result_payload.pending_messages`（最多 10 条），下一轮 resume 消费；
+- `mark_running` 会清理上一轮 `notified/wake_run_id` 但保留 pending 消息；
+  `mark_completed` 合并而非覆盖 `result_payload`，避免排队消息被任务结束冲掉。
+
+**边界**：后台子任务仍是 Celery 进程内线程（ZCode P0 同样不跨进程恢复运行中的
+background subagent）；进程重启后未收尾任务由 `sweep_orphans` 收敛为 `lost`，
+结果与子会话仍可回查。
+
 ### 13.0.4 进化 App 的确定性复用（2026-10-29）
 
 Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环：`ConductorService.plan()`

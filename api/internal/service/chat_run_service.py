@@ -222,6 +222,7 @@ class ChatRunService:
         conversation_id: str = "",
         message_id: str = "",
         answer_preview: str = "",
+        stalled: bool | None = None,
     ) -> Optional[dict]:
         status = self.get(run_id)
         if status is None:
@@ -232,6 +233,9 @@ class ChatRunService:
             status["message_id"] = str(message_id)
         if answer_preview:
             status["answer_preview"] = answer_preview[-2000:]
+        if stalled is not None:
+            # 只做「无进展提醒」，不改变 run 状态、不终止执行（对齐 ZCode stall）。
+            status["stalled"] = bool(stalled)
         return self._save(status)
 
     def finish(

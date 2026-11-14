@@ -62,15 +62,35 @@ def resolve_agent_max_iterations() -> int:
     return DEFAULT_AGENT_MAX_ITERATIONS
 
 
-DEFAULT_AGENT_MAX_RUNTIME_SECONDS = 1800
+DEFAULT_AGENT_STALL_WARNING_SECONDS = 900
 
 
-def resolve_agent_max_runtime_seconds() -> int:
-    """单轮 Agent 最长墙钟时间（admin runtime_limits 权威，默认 30 分钟）。
+def resolve_agent_hard_runtime_seconds() -> int:
+    """单轮 Agent 的绝对硬上限（秒）；0 = 不设上限（默认，对齐 ZCode）。
 
-    步数上限无法阻止「每步都慢/卡在浏览器或网络」的任务烧几个小时；
-    2026-11-01 实测一次登录任务跑了约 4 小时、541 条 thought、244 万 token。
-    这里给任务一个可调的硬截止时间，超时后由 CancelToken/运行看门狗收口。
+    硬顶不可靠：长程任务（构建、仿真、批量抓取）会被误杀。只在部署方明确
+    需要「到点强制收口」时，由 admin runtime_limits.agent_hard_runtime_seconds
+    配一个 >0 的值作为最后防线。
+    """
+    try:
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        raw = GlobalControlConfigService().get_config("runtime_limits").get(
+            "agent_hard_runtime_seconds"
+        )
+        if raw is None:
+            return 0
+        return max(0, min(int(raw), 86400))
+    except Exception:
+        return 0
+
+
+def resolve_agent_stall_warning_seconds() -> int:
+    """无进展提醒阈值（秒，默认 15 分钟）：只提醒，不终止任务。
+
+    进展 = 新的模型请求/回复、工具开始或结束；等待用户审批不算停滞。
     """
     try:
         from internal.service.global_control_config_service import (
@@ -78,13 +98,13 @@ def resolve_agent_max_runtime_seconds() -> int:
         )
 
         value = GlobalControlConfigService.get_runtime_limit(
-            "agent_max_runtime_seconds"
+            "agent_stall_warning_seconds"
         )
         if value and value > 0:
             return max(60, min(int(value), 86400))
     except Exception:
         pass
-    return DEFAULT_AGENT_MAX_RUNTIME_SECONDS
+    return DEFAULT_AGENT_STALL_WARNING_SECONDS
 
 
 class AgentConfig(BaseModel):

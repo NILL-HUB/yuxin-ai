@@ -169,6 +169,21 @@ class MultiAgentExecutor:
                     sse_queue.put((_ERROR_MARKER, e))
                 finally:
                     sse_queue.put(_SENTINEL)
+                    # 后台任务完成回报：父 run 已结束时（异常/超时/提前返回），
+                    # 把未通知的子任务结果作为新一轮输入唤醒父会话；父 run 仍
+                    # 活跃时不重复注入（由协调器的 results 聚合）。
+                    try:
+                        from app.http.module import injector
+                        from internal.service.background_task_wake_service import (
+                            BackgroundTaskWakeService,
+                        )
+
+                        injector.get(BackgroundTaskWakeService).maybe_wake(
+                            conversation_id=conversation_id,
+                            parent_message_id=message_id,
+                        )
+                    except Exception:
+                        logger.debug("后台任务完成唤醒失败（不影响主流程）", exc_info=True)
 
             # run_in_app_context：进入 app 上下文并在退出时归还 session
             # （自建线程不在 HTTP teardown / Celery after_return 的回收范围内）。

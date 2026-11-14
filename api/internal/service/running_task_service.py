@@ -156,13 +156,18 @@ class RunningTaskService(BaseService):
                 continue
             message_id = str(status.get("message_id") or "")
             paused = self.is_paused(message_id) if message_id else False
+            stalled = bool(status.get("stalled")) and not paused
             items.append(
                 {
                     "id": run_id,
                     "kind": KIND_CHAT_RUN,
                     "title": str(status.get("answer_preview") or "").strip()
                     or "主任务",
-                    "status": "suspended" if paused else run_status or "running",
+                    "status": (
+                        "stalled"
+                        if stalled
+                        else ("suspended" if paused else run_status or "running")
+                    ),
                     "started_at": _timestamp(status.get("started_at"))
                     or _timestamp(status.get("created_at")),
                     "conversation_id": conversation_id,

@@ -88,6 +88,27 @@ class TaskSessionService(BaseService):
                 logger.debug("注册 task_session 失败 task=%s", task_id, exc_info=True)
 
     def mark_running(self, root_conversation_id: UUID, parent_message_id: UUID, task_id: str, **fields) -> None:
+        # 重新运行（重试/继续）时清除上一次的通知标记，否则新结果永远不会唤醒父会话；
+        # 运行中排队的消息保留，等这一轮结束再消费。
+        try:
+            from internal.model import TaskSession
+
+            row = (
+                self.db.session.query(TaskSession)
+                .filter(
+                    TaskSession.root_conversation_id == root_conversation_id,
+                    TaskSession.parent_message_id == parent_message_id,
+                    TaskSession.task_id == str(task_id),
+                )
+                .first()
+            )
+            if row is not None:
+                payload = dict(row.result_payload or {})
+                for key in ("notified", "notified_at", "wake_run_id"):
+                    payload.pop(key, None)
+                fields["result_payload"] = payload
+        except Exception:
+            logger.debug("清理子任务通知标记失败 task=%s", task_id, exc_info=True)
         self._update(
             root_conversation_id, parent_message_id, task_id,
             status="running", **fields,
@@ -104,13 +125,32 @@ class TaskSessionService(BaseService):
         tokens: int = 0,
         cost: float = 0,
     ) -> None:
+        # 合并而不是覆盖：运行中排队的消息（pending_messages）与通知元数据
+        # 必须活到任务结束之后，否则「继续」无法消费用户补充（2026-11-15）。
+        existing_payload: dict = {}
+        try:
+            from internal.model import TaskSession
+
+            row = (
+                self.db.session.query(TaskSession)
+                .filter(
+                    TaskSession.root_conversation_id == root_conversation_id,
+                    TaskSession.parent_message_id == parent_message_id,
+                    TaskSession.task_id == str(task_id),
+                )
+                .first()
+            )
+            if row is not None and isinstance(row.result_payload, dict):
+                existing_payload = dict(row.result_payload)
+        except Exception:
+            logger.debug("读取子任务既有结果失败 task=%s", task_id, exc_info=True)
         self._update(
             root_conversation_id,
             parent_message_id,
             task_id,
             status="completed",
             summary=summary[:4000],
-            result_payload=result or {},
+            result_payload={**existing_payload, **(result or {})},
             tokens=int(tokens or 0),
             cost=cost,
             ended_at=_utcnow_naive(),

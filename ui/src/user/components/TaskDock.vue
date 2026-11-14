@@ -7,6 +7,7 @@ import AppEmpty from '@/shared/components/AppEmpty.vue'
 import {
   listRunningTasks,
   operateRunningTask,
+  resumeSubtask,
   type RunningTaskAction,
   type RunningTaskItem,
 } from '@/shared/services/running-tasks'
@@ -228,8 +229,27 @@ const onDocumentKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') close()
 }
 
-const act = async (item: RunningTaskItem, action: RunningTaskAction) => {
-  if (acting.value) return
+// 继续执行一个已结束的子任务（在它的子会话里发起新一轮）
+const resuming = ref('')
+const resumeItem = async (item: RunningTaskItem) => {
+  if (resuming.value) return
+  resuming.value = item.id
+  try {
+    const resp = await resumeSubtask(props.conversationId, item.id)
+    if (resp.data?.ok === false) {
+      Message.error(resp.data?.error || t('taskDock.actionFailed'))
+    } else {
+      Message.success(t('taskDock.actionDone'))
+      await load()
+    }
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('taskDock.actionFailed')))
+  } finally {
+    resuming.value = ''
+  }
+}
+
+const act = async (item: RunningTaskItem, action: RunningTaskAction) => {  if (acting.value) return
   acting.value = `${item.id}:${action}`
   try {
     const resp = await operateRunningTask(props.conversationId, item.kind, item.id, action)
@@ -422,6 +442,16 @@ onBeforeUnmount(() => {
                 @click="act(item, 'cancel')"
               >
                 {{ t('taskDock.actions.cancel') }}
+              </AppButton>
+              <AppButton
+                v-if="item.kind === 'subtask' && !ACTIVE_STATUSES.includes(item.status)"
+                variant="text"
+                size="mini"
+                :loading="resuming === item.id"
+                :title="t('taskDock.hints.continueTask')"
+                @click="resumeItem(item)"
+              >
+                {{ t('taskDock.actions.continueTask') }}
               </AppButton>
               <AppButton
                 v-if="childConversationId(item)"
