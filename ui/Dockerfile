@@ -23,6 +23,12 @@ RUN VITE_API_PREFIX="$(node ./scripts/read-dotenv-value.mjs /app/api/.env VITE_A
     && export VITE_API_PREFIX \
     && npm run build
 
+# 产物断言（2026-11-14 白屏事故）：Windows/Git Bash 的 MSYS 路径转换会把
+# VITE_API_PREFIX=/api/ 变成 C:/Program Files/Git/api/ 并内联进 bundle，
+# 浏览器运行时校验失败 → 整页白屏（HTTP 仍是 200，极难从服务端发现）。
+# 这里在构建阶段直接失败，坏包绝不进入镜像。
+RUN ! grep -rl "Program Files/Git" /app/web/dist
+
 # 二阶段使用 Nginx 来部署 Vue 静态页面+
 FROM nginx:1.30-alpine AS production
 COPY --from=builder /app/web/dist /usr/share/nginx/html

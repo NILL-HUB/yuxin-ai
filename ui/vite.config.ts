@@ -89,6 +89,25 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const isDesktopBuild = env.VITE_DESKTOP_BUILD === '1'
 
+  // VITE_API_PREFIX 构建期校验（2026-11-14 白屏事故）：
+  // 在 Git Bash 里 `VITE_API_PREFIX=/api/ npm run build` 会被 MSYS 转成
+  // `C:/Program Files/Git/api/`（或 `/c/...`）并内联进 bundle；浏览器运行时
+  // shared/config 校验失败 → 整页白屏（body 为空），而 HTTP 仍是 200。
+  // 这里让构建直接失败，绝不产出「能打开但白屏」的包。
+  // 值可能来自 .env（loadEnv）或 shell/Dockerfile 的 export（process.env），两者都校验。
+  const apiPrefix = String(process.env.VITE_API_PREFIX || env.VITE_API_PREFIX || '').trim()
+  const looksLikeWindowsPath = /^[a-zA-Z]:[\\/]/.test(apiPrefix) || /^\/[a-zA-Z]\//.test(apiPrefix)
+  if (
+    apiPrefix
+    && !/^https?:\/\//i.test(apiPrefix)
+    && (!apiPrefix.startsWith('/') || looksLikeWindowsPath)
+  ) {
+    throw new Error(
+      `VITE_API_PREFIX 非法：${apiPrefix}。必须是 http(s) URL 或以 / 开头的路径；`
+      + 'Git Bash 下请改用 api/.env / .env 文件提供该值，避免 MSYS 路径转换。',
+    )
+  }
+
   // 桌面构建不携带管理端代码：桌面安装包面向普通用户分发，把 /admin 的页面、
   // 表单与配置界面一起打进去只会扩大攻击面（后端 JWT 鉴权仍然生效，但页面代码
   // 可被逆向）。用 alias 正则把整棵 `@/admin/**` 指向占位模块，路由入口切断后
