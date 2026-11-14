@@ -108,7 +108,17 @@ screenshot / capture(annotate=true)
 - 模型不支持 `IMAGE_INPUT` 时自动退化为纯文本（元素树 + 标注说明）；
 - 单轮工具图片上限 2 张（避免 token 爆炸）。
 
-### 3.4 审批分级
+### 3.4 终端形态决策（2026-11-14）
+
+| 端 | 形态 | 原因 |
+|---|---|---|
+| 遥控端（发任务/看进度/审批/产物/设备列表） | **H5 / PWA** | 现有移动 Web 已覆盖；iOS 也能用，免装、免审核 |
+| Android 被控端（GUI 自动化） | **Capacitor 壳 + 自研原生插件** | 无障碍/截图/前台服务必须原生；UI 复用同一套 Vue |
+| iOS 被控端 | **不做** | iOS 无第三方跨 App 读屏/点击 API（XCUITest 仅限开发测试）；侧载需 App Store 审核或欧盟受控市场（门槛极高），投入产出不成立 |
+
+结论：**只做一个 Android 被控端 App + 一个 H5 遥控端**；不为 iOS 单独出包。
+
+### 3.5 审批分级
 
 | 类别 | 动作 | 分级 |
 |---|---|---|
@@ -125,7 +135,7 @@ screenshot / capture(annotate=true)
 | **P0（本次）** | GuiDriver 抽象 + registry；AdbDriver；`computer_action.target`；元素标注；视觉闭环；手机敏感动作审批；提示词；单测 + 模拟器端到端 | 本机 adb + AVD `Medium_Phone_API_36` |
 | P1 | 手机原生 agent（Capacitor 插件：无障碍/录屏/前台服务/网关客户端）；手机自注册为设备；gateway-only 解析；`device_type/capabilities/transport` 字段 | 需 Android 真机/模拟器 + 打包 |
 | P2 | 通用设备屏 viewer（截图轮询 + 触控映射 + 返回/Home/启动应用）；人工接管 | UI + API |
-| P3 | iOS（WDA/XCUITest，需 Mac） | 独立立项 |
+| P3 | **iOS 被控端不可行**：iOS 没有 Android 无障碍的等价能力（第三方 App 无法读取其他 App 的 UI 树、无法模拟点击其他 App；XCUITest/WDA 仅限开发测试环境）。iOS 只定位「遥控端 + 审批端 + 云端会话端」，或依赖目标 App 提供 App Intents/Shortcuts 做有限自动化 | 需产品决策 |
 
 ---
 

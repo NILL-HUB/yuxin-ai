@@ -1,6 +1,8 @@
 # 钰见我 手机 App
 
-基于 Capacitor 封装现有 Vue3 Web UI，目标平台 Android / iOS（后续）。
+基于 Capacitor 封装现有 Vue3 Web UI。**定位：Android 被控端**（本机 GUI 自动化需要无障碍/截图/前台服务，必须打包）。
+
+遥控端（对话/任务/审批/产物/设备列表）走 **H5/PWA**，iOS 用户同样走 H5——iOS 无跨 App GUI 自动化能力且分发受限，不做原生产品。
 
 ## 开发
 
@@ -15,7 +17,6 @@ npm run sync
 ```bash
 cd mobile
 npm run android
-# 或 npm run ios
 ```
 
 ## 能力说明
