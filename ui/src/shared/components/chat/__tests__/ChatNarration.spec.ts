@@ -39,12 +39,14 @@ describe('ChatNarration', () => {
     })
 
     expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('我记得你之前提到过：偏好用终端和搜索')
-    expect(wrapper.text()).toContain('我打算分 2 步来做')
-    expect(wrapper.text()).toContain('联网搜索，找到 3 条结果')
-    expect(wrapper.text()).toContain('思考')
-    expect(wrapper.text()).toContain('记忆')
-    expect(wrapper.text()).toContain('汇报')
+    expect(wrapper.text()).toContain('翻了翻之前的记录')
+    // 2026-11-15：计划不再有「我打算分 N 步来做」引导句——步骤自己说话
+    expect(wrapper.text()).toContain('查资料')
+    expect(wrapper.text()).toContain('找到 3 条结果')
+    // 2026-11-15：标签词从系统术语改为动作词（思考→思路、记忆→回忆、汇报→完成）
+    expect(wrapper.text()).toContain('思路')
+    expect(wrapper.text()).toContain('回忆')
+    expect(wrapper.text()).toContain('完成')
   })
 
   it('renders tool and memory confirmation asks as narration beats', () => {
@@ -56,8 +58,8 @@ describe('ChatNarration', () => {
         ],
       },
     })
-    expect(wrapper.text()).toContain('这里需要你确认一下')
-    expect(wrapper.text()).toContain('是否允许我读取这 2 条机密记忆')
+    expect(wrapper.text()).toContain('需要你确认')
+    expect(wrapper.text()).toContain('读取这 2 条机密记忆')
     expect(wrapper.text()).toContain('确认')
   })
 
@@ -121,8 +123,8 @@ describe('ChatNarration', () => {
     // 两段列表共 4 项，代码/列表没有被当成纯文本塌陷
     expect(wrapper.findAll('.markdown-body li')).toHaveLength(4)
     expect(wrapper.text()).not.toContain('**重点**')
-    // 普通散文不拆前缀：仍是「我想了一下：先看 重点」的整段渲染
-    expect(wrapper.text()).toContain('我想了一下：先看')
+    // 2026-11-15：思考不再有「我想了一下：」前缀，模型文本直接呈现
+    expect(wrapper.text()).toContain('先看')
   })
 
   it('parses a leading list in model text after splitting off the template prefix', () => {
@@ -134,9 +136,12 @@ describe('ChatNarration', () => {
       },
     })
 
-    expect(wrapper.get('.chat-narration__prefix').text()).toBe('我想了一下：')
+    // 前缀已置空（去掉客服句式）；这行留作回归守卫：一旦又加回『我…：』
+    // 这类模板前缀，此断言会红。
+    // 2026-11-15：前缀已置空（去掉客服句式），因此**不再渲染 prefix 元素**；
+    // 模型文本整段进 markdown，首行 `- 第一步` 正常解析为列表项。
+    expect(wrapper.find('.chat-narration__prefix').exists()).toBe(false)
     const markdown = wrapper.get('.markdown-body')
-    // 前缀不再拼进 Markdown：首行 `- 第一步` 正常解析为列表项
     expect(markdown.findAll('li')).toHaveLength(2)
     expect(markdown.text()).not.toContain('我想了一下')
     expect(markdown.text()).not.toContain('- 第一步')
@@ -158,10 +163,11 @@ describe('ChatNarration', () => {
       },
     })
 
-    expect(wrapper.get('.chat-narration__prefix').text()).toBe('联网搜索，')
+    // 2026-11-15：`toolSuccess` 不再加「{tool}，」前缀（改成只报摘要），
+    // 因此列表摘要直接以 markdown 渲染，普通散文就是一句结果。
     expect(wrapper.findAll('.markdown-body li')).toHaveLength(2)
-    // 普通散文摘要保持原来的整段「联网搜索，找到 3 条结果」
-    expect(wrapper.text()).toContain('联网搜索，找到 3 条结果')
+    expect(wrapper.text()).toContain('找到 3 条结果')
+    expect(wrapper.text()).not.toContain('联网搜索，找到')
   })
 
   it('keeps template-composed memory lines as plain text', () => {
@@ -177,7 +183,7 @@ describe('ChatNarration', () => {
     })
 
     expect(wrapper.find('.markdown-body').exists()).toBe(false)
-    expect(wrapper.get('.plain-text-block').text()).toContain('**原样**记忆')
+    expect(wrapper.get('.plain-text-block').text()).toContain('翻了翻之前的记录')
     expect(wrapper.find('strong').exists()).toBe(false)
   })
 
