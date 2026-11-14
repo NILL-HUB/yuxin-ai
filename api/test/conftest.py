@@ -1,6 +1,9 @@
 import os
 from types import SimpleNamespace
 
+import faulthandler
+import signal
+
 import pytest
 import sqlalchemy as sa
 from cryptography.fernet import Fernet
@@ -51,6 +54,15 @@ def _reset_socketio_state():
     socketio_extension.socketio = None
     yield
     socketio_extension.socketio = None
+
+
+# 测试卡死定位（2026-11-14）：全量跑时偶发卡死（单文件跑 2 分钟全绿），
+# `faulthandler` + SIGUSR1 可在卡住时 dump 所有线程栈：
+#   kill -USR1 <pytest pid>  → stderr 输出每个线程的 Python 栈
+try:
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+except Exception:  # pragma: no cover - 非 POSIX 平台
+    pass
 
 
 @pytest.fixture(autouse=True)
