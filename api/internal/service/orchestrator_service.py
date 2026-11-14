@@ -18,6 +18,7 @@ from internal.service.routing_event_logger import RoutingEventLogger
 from internal.service.routing_log_service import RoutingLogService
 from internal.service.routing_observability_service import RoutingObservabilityService
 from internal.service.tool_selector_service import ToolSelectorService
+from pkg.sqlalchemy import SQLAlchemy
 from .tool_inventory_service import CrossPoolToolSubsetBuilder
 from .conductor_service import ConductorService
 
@@ -35,6 +36,7 @@ class OrchestratorService:
         tool_subset_builder: CrossPoolToolSubsetBuilder | None = None,
         cost_policy_service: CostPolicyService | None = None,
         conductor_service: ConductorService | None = None,
+        db: SQLAlchemy = None,
     ):
         self.feature_flag_service = feature_flag_service
         self.event_logger = event_logger
@@ -45,6 +47,7 @@ class OrchestratorService:
         self.tool_subset_builder = tool_subset_builder
         self.cost_policy_service = cost_policy_service
         self.conductor_service = conductor_service
+        self.db = db
 
     def decide(self, query: str, **context) -> RoutingDecision:
         """统一路由入口：Conductor 是唯一决策引擎。
@@ -122,6 +125,12 @@ class OrchestratorService:
                         allow_multi_agent=self._flag_enabled(
                             "ENABLE_MULTI_AGENT_EXECUTION", default=True
                         ),
+                        # 会话事实是决策输入：指挥官看不到「上一轮列出的文件」就只能
+                        # 判成需澄清/拒绝，执行层再带历史也补救不了（2026-11-14 实测）。
+                        conversation_summary=self._resolve_conversation_summary(
+                            ctx, context.get("conversation_summary")
+                        )
+                        or None,
                     )
                 decision = RoutingDecision.from_dict(decision_data)
 
@@ -183,6 +192,34 @@ class OrchestratorService:
                 status="fallback", fallback_reason=decision.reason,
             )
             return decision
+
+    def _resolve_conversation_summary(self, ctx, explicit=None) -> str:
+        """决策层会话事实：显式传入优先，否则按 conversation_id 取最近几轮原文。
+
+        单一权威在这里：所有决策入口（主对话/OpenAPI/微信/WebApp/调试）不各写
+        一套历史读取；主对话已从 ContextOrchestrator 构建过上下文时直接传文本，
+        避免同一次请求重复查询。
+        """
+        text = str(explicit or "").strip()
+        if text:
+            return text
+        conversation_id = getattr(ctx, "conversation_id", "") or ""
+        if not conversation_id or self.db is None:
+            return ""
+        try:
+            from internal.core.context.orchestrator import (
+                ContextOrchestrator,
+                format_history_text,
+            )
+
+            orchestrator = ContextOrchestrator(db=self.db)
+            messages = orchestrator.build_history(
+                message_limit=10, max_token_limit=2000
+            )
+            return format_history_text(messages)
+        except Exception:
+            logger.debug("决策层会话摘要读取失败（不影响路由）", exc_info=True)
+            return ""
 
     def _simple_fallback_decision(
         self, reason: str, query: str = ""

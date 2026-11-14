@@ -224,3 +224,63 @@ class ContextOrchestrator:
             self.db.session.commit()
         except Exception:
             logger.debug("持久化 context_ledger 失败", exc_info=True)
+
+
+def format_history_text(
+    messages: list[Any] | None,
+    *,
+    max_chars: int = 2400,
+    max_turns: int = 6,
+) -> str:
+    """把近期原文压成「用户：…/助手：…」文本，供指挥官判断指代与上下文。
+
+    为什么指挥官需要历史：像「上一轮你列出的第一个文件是什么」这类请求，
+    决策层看不到上一轮内容时只能判成「需澄清/无法回答」，执行层再怎么带
+    历史也补救不了（2026-11-14 实测：该轮被判 reject_or_confirm）。
+
+    放在模块级（而非 ContextOrchestrator 静态方法）：主对话链路会在测试
+    或其他入口替换 ``ContextOrchestrator`` 名称，格式化是纯函数，不应被
+    构造替身牵连。
+    """
+    if not messages:
+        return ""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    def _text(content: Any) -> str:
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if isinstance(block, str):
+                    parts.append(block)
+                elif isinstance(block, dict) and block.get("type") == "text":
+                    parts.append(str(block.get("text") or ""))
+            return "\n".join(part for part in parts if part).strip()
+        return str(content or "").strip()
+
+    pairs: list[tuple[str, str]] = []
+    pending_user = ""
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            if pending_user:
+                pairs.append((pending_user, ""))
+            pending_user = _text(message.content)
+        elif isinstance(message, AIMessage):
+            pairs.append((pending_user, _text(message.content)))
+            pending_user = ""
+    if pending_user:
+        pairs.append((pending_user, ""))
+    if not pairs:
+        return ""
+
+    pairs = pairs[-max_turns:]
+    per_item = max(max_chars // max(len(pairs) * 2, 1) - 8, 80)
+    lines: list[str] = []
+    for user_text, ai_text in pairs:
+        if user_text:
+            lines.append(f"用户：{user_text[:per_item]}")
+        if ai_text:
+            lines.append(f"助手：{ai_text[:per_item]}")
+    text = "\n".join(lines)
+    return text[-max_chars:] if len(text) > max_chars else text

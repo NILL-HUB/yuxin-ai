@@ -827,7 +827,7 @@ class AssistantAgentService(BaseService):
             f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
         )
 
-    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None):
+    def _stream_direct_answer(self, req, account, conversation, message, routing_decision=None, _chat_started_at: float = 0, llm=None, tools=None, user_memory_text: str = "", invoke_from: str = "", cancel_token: CancelToken | None = None, history: list | None = None, distant_summary: str = ""):
         """direct_answer 路径：真流式 LLM 调用，逐 token yield SSE 事件。
 
         如果指挥官已给出 direct_answer 内容（routing_decision.task_plan_summary.direct_answer），
@@ -839,7 +839,11 @@ class AssistantAgentService(BaseService):
                 传入时 DirectAnswerExecutor 直接使用，避免独立解析到不可用模型。
                 未传入时 DirectAnswerExecutor 走 get_feature_model() 自行解析（向后兼容）。
             tools: 知识库检索等工具（BaseTool 列表），direct_answer 阶段也能检索系统知识库。
-            user_memory_text: 外层召回的长期记忆文本，注入 system prompt 使简单问答不失忆。
+            user_memory_text: 外层召回的长期记忆文本，拼进用户消息使简单问答不失忆。
+            history: ContextOrchestrator 产出的会话历史（近期原文）。直答与工具路径
+                必须消费同一份上下文：缺乏历史的直答会把「上一轮你列出的文件」答成
+                「没拿到上一轮内容」（2026-11-14 实测）。
+            distant_summary: ContextOrchestrator 产出的远期摘要；长会话压缩后直答同样需要。
             cancel_token: 用户点击「停止」时由 stop_chat 取消；流式循环逐帧检查，
                 命中后立即停止继续输出（已生成片段保留并落库）。
         """
@@ -882,6 +886,13 @@ class AssistantAgentService(BaseService):
         stopped = False
         token_usage = None
         try:
+            # 可观测性：直答路径必须消费与工具路径同一份上下文。条数为 0 说明
+            # 历史确实为空（首轮），而不是被某层静默丢弃。
+            logger.info(
+                "direct_answer 上下文注入：history=%d 条，distant_summary=%d 字",
+                len(history or []),
+                len(distant_summary or ""),
+            )
             executor = DirectAnswerExecutor(
                 language_model_service=self.language_model_service,
                 credit_service=self.credit_service,
@@ -891,6 +902,8 @@ class AssistantAgentService(BaseService):
                 system_prompt_override=self._build_assistant_system_prompt(routing_decision),
                 user_memory_text=user_memory_text,
                 image_urls=req.image_urls.data,
+                history=history or [],
+                distant_summary=distant_summary,
             )
             # 真流式改造：逐帧转发 executor.stream()，LLM 生成时即可逐 token yield
             # 绕过 coordinator.execute() 的同步收集，避免"等完整答案再假分块"的延迟
@@ -903,7 +916,6 @@ class AssistantAgentService(BaseService):
             # 命中后关闭上游生成器，已 yield 的片段保留。
             stream = executor.stream(
                 query=getattr(req, "agent_query", req.query.data),
-                history=None,
                 conversation_id=str(conversation.id),
                 message_id=str(message.id),
             )
@@ -3278,6 +3290,31 @@ class AssistantAgentService(BaseService):
                 "reason": "从断点继续执行（不重新规划）",
                 "cost_policy": {"allowed": True},
             }
+        # 5.构建三层混合上下文（近期原文层/远期摘要层/关键事实层）
+        # 记忆检索不发送 progress thought，直接融入到 Agent 上下文
+        # 单一权威：所有入口只经 ContextOrchestrator 取上下文。
+        # 顺序要求：上下文必须在**指挥官决策之前**构建——指挥官要判断「上一轮那个文件」
+        # 之类的指代，看不到历史就只能判成需澄清/拒绝（2026-11-14 实测）。
+        orchestrator = ContextOrchestrator(
+            db=self.db,
+            conversation=conversation,
+            model_instance=llm,
+            language_model_service=self.language_model_service,
+        )
+        bundle = orchestrator.build_turn(
+            conversation.id,
+            req.query.data,
+            account,
+            message_id=str(message.id),
+        )
+        history = bundle.recent_messages
+        distant_summary = bundle.distant_summary
+        # 模块级纯函数（不是 ContextOrchestrator 的静态方法）：格式化不依赖实例，
+        # 也不应被入口处的构造替身牵连。
+        from internal.core.context.orchestrator import format_history_text
+
+        conversation_summary = format_history_text(history)
+
         # 路由统一入口：不再在此直连 conductor.plan()。旧实现（直连 plan +
         # to_routing_decision_dict）会丢失 tool_subset / 成本策略 /
         # 路由日志，构成与 OrchestratorService 并行的第二套实现（违反"禁止平行机制"）。
@@ -3304,6 +3341,7 @@ class AssistantAgentService(BaseService):
                         message_id=message.id,
                         image_urls=req.image_urls.data,
                         invoke_from=invoke_from or InvokeFrom.ASSISTANT_AGENT.value,
+                        conversation_summary=conversation_summary,
                     )
                 routing_log_id = getattr(decision_result, "routing_log_id", None)
                 routing_decision = decision_result.to_dict()
@@ -3331,24 +3369,6 @@ class AssistantAgentService(BaseService):
                 yield "event: schedule_suggestion\ndata:" + json.dumps(suggestion) + "\n\n"
         except Exception as dedup_exc:
             logger.debug("定时任务建议检测跳过: %s", dedup_exc)
-
-        # 5.构建三层混合上下文（近期原文层/远期摘要层/关键事实层）
-        # 记忆检索不发送 progress thought，直接融入到 Agent 上下文
-        # 单一权威：所有入口只经 ContextOrchestrator 取上下文。
-        orchestrator = ContextOrchestrator(
-            db=self.db,
-            conversation=conversation,
-            model_instance=llm,
-            language_model_service=self.language_model_service,
-        )
-        bundle = orchestrator.build_turn(
-            conversation.id,
-            req.query.data,
-            account,
-            message_id=str(message.id),
-        )
-        history = bundle.recent_messages
-        distant_summary = bundle.distant_summary
 
         # 5.1 记忆读回闭环：对话时召回用户长期记忆（Digest/记忆检索）注入 Agent。
         # 采用"尽力而为、绝不阻塞"策略：召回在会话开始处已启动（见 2.2），此处只取回；
@@ -3556,7 +3576,7 @@ class AssistantAgentService(BaseService):
                 )
                 return
             if execution_mode == "direct_answer":
-                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "", cancel_token=cancel_token)
+                yield from self._stream_direct_answer(req, account, conversation, message, routing_decision, _chat_started_at, llm=llm, tools=tools, user_memory_text=user_memory_text, invoke_from=invoke_from or "", cancel_token=cancel_token, history=history, distant_summary=distant_summary)
                 # 与 single_agent 分支一致：从 message._collected_thoughts 读取流式期间
                 # 收集的 AgentThought（推理链/工具调用等），避免 reload 时思考内容丢失
                 collected_thoughts = getattr(message, '_collected_thoughts', None) or []

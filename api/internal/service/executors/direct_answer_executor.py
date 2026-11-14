@@ -45,7 +45,7 @@ class DirectAnswerExecutor:
     # 工具调用最大轮数（首轮可能出工具，随后带工具结果再请求，最多再请求 2 次）
     MAX_TOOL_ROUNDS = 2
 
-    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text="", image_urls=None):
+    def __init__(self, language_model_service=None, credit_service=None, account_id=None, llm=None, tools=None, system_prompt_override=None, user_memory_text="", image_urls=None, history=None, distant_summary=""):
         self.language_model_service = language_model_service
         self.credit_service = credit_service
         self.account_id = account_id
@@ -55,8 +55,14 @@ class DirectAnswerExecutor:
         self.tools = list(tools or [])
         # 外层传入的系统提示词（首页助手路径会注入系统知识库身份认知内容）
         self.system_prompt_override = system_prompt_override
-        # 外层召回的长期记忆文本：拼进 system prompt，避免 direct_answer 路径"失忆"
+        # 外层召回的长期记忆文本：拼进用户消息（system 保持稳定前缀）
         self.user_memory_text = str(user_memory_text or "").strip()
+        # 会话历史（ContextOrchestrator 的 recent_messages）：直答路径同样必须带。
+        # 历史缺陷：指挥官把「上一轮你列出的第一个文件是什么」判成 direct_answer，
+        # 而这里从未接收历史 → 模型只看当前问题，答「没拿到上一轮内容」（2026-11-14 实测）。
+        self.history = self._normalize_history(history)
+        # 远期摘要（ContextOrchestrator 的 distant_summary）：长会话压缩后直答也要有。
+        self.distant_summary = str(distant_summary or "").strip()
         # 本轮用户图片输入：直答路径同样要把图片带给模型（否则带图提问只剩文字）
         self.image_urls = list(image_urls or [])
         # 流式调用后填充，供外层做计费和持久化
@@ -67,6 +73,39 @@ class DirectAnswerExecutor:
         # 直答路径的结构化澄清：request_clarification 调用后本轮立刻结束，不继续瞎猜。
         self._clarification_requested = False
         self._clarification_question = ""
+
+    @staticmethod
+    def _normalize_history(history) -> list:
+        """把历史消息归一化为 LangChain 消息列表（单一格式）。
+
+        接受 LangChain 消息列表或 OpenAI dict 列表；两者都在这里收敛，
+        后续 ``stream``（转 OpenAI chunks）与 ``execute``（LangChain stream）
+        都从同一份归一化结果取，避免两条路径各写一套格式判断。
+        """
+        if not history:
+            return []
+        try:
+            from langchain_core.messages import BaseMessage, convert_to_messages
+
+            messages = list(history)
+            if all(isinstance(message, BaseMessage) for message in messages):
+                return messages
+            return convert_to_messages(messages)
+        except Exception:
+            logger.warning("直答历史消息归一化失败，按无历史处理", exc_info=True)
+            return []
+
+    def _openai_history(self) -> list[dict]:
+        """历史消息转 OpenAI chunks（``stream`` 走原生 client）。"""
+        if not self.history:
+            return []
+        try:
+            from langchain_core.messages import convert_to_openai_messages
+
+            return convert_to_openai_messages(self.history)
+        except Exception:
+            logger.warning("直答历史消息转 OpenAI 格式失败，按无历史处理", exc_info=True)
+            return []
 
     def _resolve_system_prompt(self) -> str:
         """从系统提示词库读取可管理的 direct_answer system prompt，未配置时回退 YAML 内置默认。
@@ -103,10 +142,13 @@ class DirectAnswerExecutor:
         return system_prompt
 
     def _build_turn_context(self) -> str:
-        """本轮动态上下文（用户记忆 + 当前时间）：拼在用户消息里而非 system。"""
+        """本轮动态上下文（远期摘要 + 用户记忆 + 当前时间）：拼在用户消息里而非 system。"""
         from internal.core.agent.turn_context import build_turn_context
 
-        return build_turn_context(user_memory=self.user_memory_text)
+        return build_turn_context(
+            long_term_memory=self.distant_summary,
+            user_memory=self.user_memory_text,
+        )
 
     def _build_user_content(self, query: str, llm):
         """构造 user 消息内容：带图且模型支持视觉时返回多模态分块，否则返回纯文本。
@@ -538,7 +580,7 @@ class DirectAnswerExecutor:
             f"data:{json.dumps(payload, ensure_ascii=False)}\n\n"
         )
 
-    def stream(self, query, history=None, conversation_id="", message_id=""):
+    def stream(self, query, conversation_id="", message_id=""):
         """真流式生成：逐 token yield AGENT_MESSAGE 事件 + 推理过程流式显示。
 
         使用 ChatOpenAI 底层原生 client 直接流式调用（绕过 langchain 的
@@ -578,7 +620,7 @@ class DirectAnswerExecutor:
             system_prompt = self._system_prompt()
             messages = (
                 [{"role": "system", "content": system_prompt}]
-                + (history or [])
+                + self._openai_history()
                 + [{"role": "user", "content": self._build_user_message_content(query, reasoning_llm)}]
             )
             tool_schemas = self._build_tool_schemas()
@@ -759,6 +801,7 @@ class DirectAnswerExecutor:
 
             messages = (
                 [SystemMessage(content=self._system_prompt())]
+                + list(self.history)
                 + [HumanMessage(content=self._build_user_message_content(query, llm))]
             )
             # 使用流式调用，收集完整 answer 和 token 用量

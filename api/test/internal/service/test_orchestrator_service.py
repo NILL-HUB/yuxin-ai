@@ -88,6 +88,87 @@ def _decision_dict(**overrides):
     return base
 
 
+def test_conversation_summary_is_passed_to_conductor():
+    """指挥官必须拿到会话事实：否则「上一轮你列出的文件」会被判成需澄清/拒绝。"""
+    conductor = _Conductor(result=_decision_dict())
+    service = OrchestratorService(
+        conductor_service=conductor,
+        feature_flag_service=_Flags(),
+    )
+
+    service.decide(
+        "上一轮你列出的第一个文件是什么",
+        conversation_summary="用户：列出文件中心根目录\n助手：1. 产物\n2. _ref_doc.txt",
+    )
+
+    assert conductor.kwargs["conversation_summary"] == (
+        "用户：列出文件中心根目录\n助手：1. 产物\n2. _ref_doc.txt"
+    )
+
+
+def test_blank_conversation_summary_becomes_none():
+    """空摘要不传 None 之外的占位文本，避免指挥官 prompt 出现空小节。"""
+    conductor = _Conductor(result=_decision_dict())
+    service = OrchestratorService(
+        conductor_service=conductor,
+        feature_flag_service=_Flags(),
+    )
+
+    service.decide("你好", conversation_summary="   ")
+
+    assert conductor.kwargs["conversation_summary"] is None
+
+
+def test_conversation_summary_falls_back_to_history_lookup(monkeypatch):
+    """未显式传摘要时，决策入口自己取最近几轮（OpenAPI/微信/WebApp 等入口共用）。"""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from internal.core.context.orchestrator import ContextOrchestrator
+
+    conductor = _Conductor(result=_decision_dict())
+    service = OrchestratorService(
+        conductor_service=conductor,
+        feature_flag_service=_Flags(),
+        db=object(),
+    )
+    monkeypatch.setattr(
+        ContextOrchestrator,
+        "build_history",
+        lambda self, **_kwargs: [
+            HumanMessage(content="列出文件"),
+            AIMessage(content="1. 产物"),
+        ],
+    )
+
+    service.decide("上一轮第一个文件是什么", conversation_id="conv-1")
+
+    assert "产物" in conductor.kwargs["conversation_summary"]
+
+
+def test_explicit_conversation_summary_skips_history_lookup(monkeypatch):
+    """主对话已构建上下文时不得重复查库（同一次请求只有一次上下文读取）。"""
+    from internal.core.context.orchestrator import ContextOrchestrator
+
+    def _should_not_be_called(self, **_kwargs):
+        raise AssertionError("显式摘要存在时不应再查历史")
+
+    conductor = _Conductor(result=_decision_dict())
+    service = OrchestratorService(
+        conductor_service=conductor,
+        feature_flag_service=_Flags(),
+        db=object(),
+    )
+    monkeypatch.setattr(ContextOrchestrator, "build_history", _should_not_be_called)
+
+    service.decide(
+        "你好",
+        conversation_id="conv-1",
+        conversation_summary="用户：你好",
+    )
+
+    assert conductor.kwargs["conversation_summary"] == "用户：你好"
+
+
 def test_orchestrator_disabled_returns_direct_answer_without_calling_conductor():
     conductor = _Conductor(result=_decision_dict())
     service = OrchestratorService(

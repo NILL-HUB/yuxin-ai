@@ -166,24 +166,61 @@ class TestDirectAnswerExecutor:
         assert TIME_CONTEXT in invoked_messages[-1]["content"]
 
     def test_stream_success_includes_history_messages(self):
+        """直答路径必须带上会话历史：指挥官会把「上一轮…」判成 direct_answer。"""
+        from langchain_core.messages import AIMessage, HumanMessage
+
         llm = MagicMock()
         llm.client.create.return_value = [_FakeChunk(content="好的")]
-        executor = self._build_executor(llm)
-        history = [
-            {"role": "user", "content": "上一轮问题"},
-            {"role": "assistant", "content": "上一轮回答"},
-        ]
+        executor = DirectAnswerExecutor(
+            llm=llm,
+            history=[
+                HumanMessage(content="上一轮问题"),
+                AIMessage(content="上一轮回答"),
+            ],
+        )
 
         with _patch_prompts():
-            list(executor.stream(query="继续", history=history, conversation_id="c", message_id="m"))
+            list(executor.stream(query="继续", conversation_id="c", message_id="m"))
 
         invoked_messages = llm.client.create.call_args.kwargs["messages"]
         assert len(invoked_messages) == 4
         assert invoked_messages[0] == {"role": "system", "content": EXPECTED_SYSTEM}
-        assert invoked_messages[1] is history[0]
-        assert invoked_messages[2] is history[1]
+        assert invoked_messages[1] == {"role": "user", "content": "上一轮问题"}
+        assert invoked_messages[2] == {"role": "assistant", "content": "上一轮回答"}
         assert invoked_messages[3]["role"] == "user"
         assert invoked_messages[3]["content"].endswith("继续")
+
+    def test_stream_accepts_openai_dict_history(self):
+        """历史也允许是 OpenAI dict 列表（兼容直接构造执行器的调用方）。"""
+        llm = MagicMock()
+        llm.client.create.return_value = [_FakeChunk(content="好的")]
+        executor = DirectAnswerExecutor(
+            llm=llm,
+            history=[
+                {"role": "user", "content": "第一轮问题"},
+                {"role": "assistant", "content": "第一轮回答"},
+            ],
+        )
+
+        with _patch_prompts():
+            list(executor.stream(query="继续", conversation_id="c", message_id="m"))
+
+        invoked_messages = llm.client.create.call_args.kwargs["messages"]
+        assert invoked_messages[1] == {"role": "user", "content": "第一轮问题"}
+        assert invoked_messages[2] == {"role": "assistant", "content": "第一轮回答"}
+
+    def test_stream_injects_distant_summary_into_user_message(self):
+        """远期摘要（长会话压缩结果）也必须进入直答上下文，否则压缩后直答失忆。"""
+        llm = MagicMock()
+        llm.client.create.return_value = [_FakeChunk(content="好的")]
+        executor = DirectAnswerExecutor(llm=llm, distant_summary="更早的对话摘要：用户在整理文件中心")
+
+        with _patch_prompts():
+            list(executor.stream(query="继续", conversation_id="c", message_id="m"))
+
+        invoked_user = llm.client.create.call_args.kwargs["messages"][-1]["content"]
+        assert "<长期记忆>" in invoked_user
+        assert "更早的对话摘要：用户在整理文件中心" in invoked_user
 
     def test_stream_should_inject_user_memory_into_user_message(self):
         """direct_answer 流式路径必须把召回的长期记忆注入用户消息（记忆读回闭环）"""
@@ -229,6 +266,29 @@ class TestDirectAnswerExecutor:
         assert "<用户长期记忆>" not in invoked_messages[0].content
         assert "<用户长期记忆>" in invoked_messages[-1].content
         assert "用户偏好简洁回答" in invoked_messages[-1].content
+
+    def test_execute_injects_context_history(self):
+        """coordinator execute 路径与 stream 同源同一份历史（不能有一条路径失忆）。"""
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        llm = MagicMock()
+        llm.stream.return_value = [_FakeChunk(content="好的")]
+        executor = DirectAnswerExecutor(
+            llm=llm,
+            history=[
+                HumanMessage(content="上一轮问题"),
+                AIMessage(content="上一轮回答"),
+            ],
+        )
+        item = SimpleNamespace(description="继续", task_id="task-1", title="标题")
+
+        with _patch_prompts():
+            executor.execute(item)
+
+        invoked_messages = llm.stream.call_args.args[0]
+        assert invoked_messages[1].content == "上一轮问题"
+        assert invoked_messages[2].content == "上一轮回答"
+        assert invoked_messages[-1].content.endswith("继续")
 
     def test_stream_error_yields_error_event(self):
         llm = MagicMock()

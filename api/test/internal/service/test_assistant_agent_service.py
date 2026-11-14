@@ -1780,7 +1780,7 @@ class TestAssistantAgentService:
             def __init__(self, **_kwargs):
                 pass
 
-            def stream(self, query, history=None, conversation_id="", message_id=""):
+            def stream(self, query, conversation_id="", message_id=""):
                 return iter([
                     f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps({'answer': '答案', 'id': message_id, 'conversation_id': conversation_id, 'message_id': message_id})}\n\n",
                 ])

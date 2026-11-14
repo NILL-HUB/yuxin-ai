@@ -33,6 +33,24 @@ def test_conductor_decide_leaves_tool_subset_to_orchestrator():
     assert decision["cost_policy"]["allowed"] is True
 
 
+def test_conductor_decide_passes_conversation_summary_to_plan():
+    """decide 不能把会话摘要丢掉：它是指挥官判断指代的关键输入。"""
+    service = _service()
+    plan = ConductorPlan(
+        execution_mode=ConductorMode.SINGLE_AGENT.value,
+        intent="follow_up",
+        complexity="simple",
+        reason="test",
+    )
+
+    with patch.object(service, "plan", return_value=plan) as plan_mock:
+        service.decide("上一轮的文件", conversation_summary="用户：列文件\n助手：产物")
+
+    assert plan_mock.call_args.kwargs["conversation_summary"] == (
+        "用户：列文件\n助手：产物"
+    )
+
+
 def test_conductor_should_not_depend_on_tool_selection():
     """指挥官只派活 + 定档位，永不接触工具清单：构造不再依赖工具选择组件。"""
     service = _service()

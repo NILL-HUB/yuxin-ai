@@ -453,6 +453,18 @@ UI 展示原则：
 3. `_llm_node` 发送 `state["messages"]`，并做两道裁剪：历史图片按预算裁剪、
    **单次 prompt 字符安全阀**（`model_routing.context_prompt_max_chars`，默认 200k 字符；
    超限保留系统提示与最近消息，丢弃开头的孤立工具结果——不切断工具调用组）。
+4. **决策层与执行层消费同一份会话事实（2026-11-14）**：`ContextOrchestrator.format_history_text`
+   把 `build_turn` 的近期原文压成「用户：…／助手：…」文本（默认最近 6 轮、2400 字），
+   由 `chat()` 在**指挥官决策之前**构建并作为 `conversation_summary` 传入
+   `OrchestratorService.decide → ConductorService.decide → plan()`，拼进指挥官 prompt 的
+   「## 会话上下文摘要」。未显式传入时 `OrchestratorService._resolve_conversation_summary`
+   按 `conversation_id` 用 `build_history(10 条 / 2000 tokens)` 自动补齐——OpenAPI / 微信 /
+   WebApp / 调试入口共用这一条，不再各自读历史。
+
+   根因案例（实测）：指挥官看不到上一轮内容时，把「上一轮你列出的第一个文件是什么」
+   判成 `reject_or_confirm`（reason：我当前无法获取那段上下文，需要用户补充或确认），
+   该轮 `routing_log.execution_mode=reject_or_confirm`；修复后同一问题判 `direct_answer`
+   （reason：纯上下文回忆且信息已在会话历史中，直接回答即可），回答正确。
 
 **事故与修复（会话上下文串联）**：启用会话级 checkpoint（`thread_id=conv:<id>`）后，
 recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，而 state 跨轮持久化 →
@@ -567,13 +579,23 @@ Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环�
 
 ### 13.2 快速路径（direct_answer）
 
-指挥官判定为简单问题时，直接在 `ConductorPlan.direct_answer` 字段中给出完整回复，不经 Agent 执行：
+指挥官判定为简单问题时，`execution_mode=direct_answer` 不进入 Agent 池和工具池，
+由 `DirectAnswerExecutor.stream()` 直接流式调用 LLM（指挥官预生成的
+`ConductorPlan.direct_answer` 文本不再直接分块下发，统一走执行器以获得推理过程
+流式显示，避免「丢个答案」现象）：
 
 ```text
-用户请求 -> 指挥官 LLM（direct_answer）-> BillingUsageAggregator -> SSE 直接返回
+用户请求 -> 指挥官 LLM（路由决策）-> DirectAnswerExecutor（system + 会话历史 + 当前消息）-> BillingUsageAggregator -> SSE
 ```
 
-不进入 Agent 池和工具池。指挥官 LLM 成本由系统承担，不扣用户额度，避免双重计费。
+**直答必须消费会话历史（2026-11-14）**：执行器接收 `ContextOrchestrator` 的
+`history`（近期原文）与 `distant_summary`（远期摘要），与 single_agent 路径同源；
+历史缺陷是 `_stream_direct_answer` 硬编码 `history=None`，导致「上一轮你列出的
+第一个文件是什么」被判成 direct_answer 后，模型只看当前问题、回答「我这边没有
+拿到上一轮的文件清单」（实测第四轮）；`DirectAnswerExecutor.execute()`
+（coordinator 协议）与 `stream()` 消费同一份历史，两条路径不再各自失忆。
+
+指挥官 LLM 成本由系统承担，不扣用户额度，避免双重计费。
 
 ### 13.3 复杂路径
 

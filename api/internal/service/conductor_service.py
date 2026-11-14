@@ -1074,6 +1074,7 @@ class ConductorService:
         balance_credits: float = float("inf"),
         image_url_count: int = 0,
         allow_multi_agent: bool = True,
+        conversation_summary: str | None = None,
     ) -> dict:
         """生成可直接消费的 RoutingDecision（补齐成本策略）。
 
@@ -1082,6 +1083,7 @@ class ConductorService:
         """
         plan = self.plan(
             query,
+            conversation_summary=conversation_summary,
             budget_level=budget_level,
             balance_credits=balance_credits,
             image_url_count=image_url_count,
