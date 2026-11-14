@@ -35,6 +35,7 @@ import { DEFAULT_LOCALE, type AppLocale, isSupportedLocale, setAppLocale } from 
 import AppPagination from '@/shared/components/AppPagination.vue'
 import ThemePicker from '@/shared/components/ThemePicker.vue'
 import DeviceListPanel from '@/user/components/DeviceListPanel.vue'
+import WebPushToggle from '@/shared/components/WebPushToggle.vue'
 import type { DesktopDeviceItem } from '@/shared/services/desktop-device'
 import { paginationFromState, usePagination } from '@/shared/hooks/use-pagination'
 import {
@@ -1617,6 +1618,9 @@ onBeforeUnmount(() => {
           <div class="text-xl font-bold text-text mb-2">{{ $t('devices.title') }}</div>
           <div class="text-sm text-muted mb-6">{{ $t('devices.subtitle') }}</div>
           <DeviceListPanel @use-device="handleUseDeviceFromSettings" />
+          <div class="mt-4">
+            <WebPushToggle />
+          </div>
         </template>
 
         <template v-else>

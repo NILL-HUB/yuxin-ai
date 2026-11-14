@@ -220,4 +220,22 @@ export default  {
     history: {
       statusAll: 'All Statuses',
     },
-  }
+    webPush: {
+    title: 'Browser Notifications',
+    on: 'On',
+    off: 'Off',
+    hint: 'Receive approval and task alerts even after the page is closed (iOS requires 16.4+ and adding to Home Screen).',
+    iosTip: 'On iPhone/iPad, tap "Share → Add to Home Screen" in Safari first, then open this page from the Home Screen to enable notifications.',
+    iosStandaloneHint: 'Add this site to your Home Screen first, then open it from there to enable notifications.',
+    unsupported: 'This browser does not support Web Push notifications.',
+    permissionDenied: 'Notification permission was denied. Allow notifications for this site in your browser settings.',
+    serverDisabled: 'The server has not enabled browser notifications yet.',
+    enabled: 'Browser notifications enabled',
+    disabled: 'Browser notifications disabled',
+    failed: 'Failed to enable notifications. Please try again.',
+    sendTest: 'Send test notification',
+    testSent: 'Test notification sent',
+    testSkipped: 'Not sent ({reason})',
+    testFailed: 'Failed to send test notification',
+  },
+}

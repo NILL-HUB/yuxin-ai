@@ -208,4 +208,22 @@ export default  {
     history: {
       statusAll: '全部状态',
     },
-  }
+    webPush: {
+    title: '浏览器通知',
+    on: '已开启',
+    off: '未开启',
+    hint: '关闭页面后仍能收到审批与任务提醒（iOS 需 16.4+ 并添加到主屏幕）。',
+    iosTip: 'iPhone/iPad 请先在 Safari 中「分享 → 添加到主屏幕」，再从主屏幕打开本页开启通知。',
+    iosStandaloneHint: '请先添加到主屏幕，再从主屏幕打开后开启通知。',
+    unsupported: '当前浏览器不支持 Web Push 通知。',
+    permissionDenied: '通知权限被拒绝，请在浏览器设置中允许本网站发送通知。',
+    serverDisabled: '平台尚未开启浏览器通知通道。',
+    enabled: '浏览器通知已开启',
+    disabled: '浏览器通知已关闭',
+    failed: '开启失败，请稍后重试',
+    sendTest: '发送测试通知',
+    testSent: '测试通知已发送',
+    testSkipped: '未发送（{reason}）',
+    testFailed: '测试通知发送失败',
+  },
+}

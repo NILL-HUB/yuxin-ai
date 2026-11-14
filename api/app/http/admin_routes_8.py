@@ -1992,6 +1992,27 @@ def register_routes(quart_app):
             return a._json_resp(code="validate_error", message=str(exc), data={"configs": [str(exc)]}, status=400)
         return a._ok({"configs": cfg})
 
+    @quart_app.post("/admin/push-config/vapid")
+    async def admin_push_config_vapid():
+        """生成/轮换 Web Push VAPID 密钥。
+
+        轮换会使所有既有浏览器订阅失效（公钥变化），调用方需提示用户重新开启通知。
+        """
+        from app.http import asgi_app as a
+
+        admin, err = await a._resolve_admin_permission("system_config:manage")
+        if err is not None:
+            return err
+
+        payload = await request.get_json(force=True, silent=True) or {}
+        from internal.service.push_config_service import PushConfigService
+
+        result = await a._to_thread(
+            a._get_service(PushConfigService).ensure_vapid_keys,
+            force=bool(payload.get("rotate")),
+        )
+        return a._ok(result)
+
     @quart_app.post("/admin/push-config/test")
     async def admin_push_config_test():
         from app.http import asgi_app as a

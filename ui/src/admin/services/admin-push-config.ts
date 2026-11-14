@@ -16,12 +16,20 @@ export interface UmengConfigPayload {
   production_mode: boolean
 }
 
+export interface WebPushConfigPayload {
+  enabled: boolean
+  subject: string
+  public_key: string
+  private_key: string
+}
+
 export interface PushConfigPayload {
   enabled: boolean
   primary_provider: PushProvider
   fallback_enabled: boolean
   getui: GetuiConfigPayload
   umeng: UmengConfigPayload
+  webpush: WebPushConfigPayload
 }
 
 export interface PushTestResult {
@@ -51,5 +59,16 @@ export const testPushSend = async (
   const response = await post<BaseResponse<PushTestResult>>('/admin/push-config/test', {
     body: { provider, device_token: deviceToken },
   })
+  return response.data
+}
+
+// 生成/轮换 Web Push VAPID 密钥（rotate=true 会让既有浏览器订阅全部失效）
+export const rotateVapidKeys = async (
+  rotate: boolean,
+): Promise<{ public_key: string; rotated: boolean }> => {
+  const response = await post<BaseResponse<{ public_key: string; rotated: boolean }>>(
+    '/admin/push-config/vapid',
+    { body: { rotate } },
+  )
   return response.data
 }

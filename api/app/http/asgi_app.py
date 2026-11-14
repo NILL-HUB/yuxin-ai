@@ -351,6 +351,7 @@ from app.http.admin_routes_7 import register_routes as _register_admin_routes_7
 from app.http.admin_routes_8 import register_routes as _register_admin_routes_8
 from app.http.admin_workspace_routes import register_routes as _register_admin_workspace_routes
 from app.http.admin_tool_market_routes import register_routes as _register_admin_tool_market_routes
+from app.http.web_push_routes import register_routes as _register_web_push_routes
 from app.http.user_routes_9 import register_routes as _register_user_routes_9
 
 from app.http.account_auth_routes import register_routes as _register_account_auth_routes
@@ -388,6 +389,7 @@ _register_admin_routes_7(quart_app)
 _register_admin_routes_8(quart_app)
 _register_admin_workspace_routes(quart_app)
 _register_admin_tool_market_routes(quart_app)
+_register_web_push_routes(quart_app)
 _register_user_routes_9(quart_app)
 
 _register_chat_routes(quart_app)

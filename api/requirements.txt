@@ -32,6 +32,7 @@ cos_python_sdk_v5==1.9.36
 coverage==7.13.4
 crcmod==1.7
 cryptography==46.0.5
+pywebpush==2.0.3
 dataclasses-json==0.6.7
 ddgs==9.10.0
 decorator==5.2.1

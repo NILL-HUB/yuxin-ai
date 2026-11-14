@@ -6,9 +6,13 @@
 """
 from __future__ import annotations
 
+import logging
+
 from internal.extension.database_extension import db
 from internal.model.push_channel import PushConfig
 from .tool_credential_encryptor import decrypt_value, encrypt_value
+
+logger = logging.getLogger(__name__)
 
 # 密钥掩码：get_config 用它替换已设置的密文（前端提交该值表示“不修改”）
 MASK = "******"
@@ -20,6 +24,14 @@ DEFAULT_KEYS = {
     "fallback_enabled": True,
     "getui": {"app_id": "", "app_key": "", "app_secret": "", "master_secret": ""},
     "umeng": {"app_key": "", "app_master_secret": "", "production_mode": True},
+    # Web Push（PWA / 浏览器）：VAPID 密钥首次读取时自动生成；
+    # public_key 需下发前端（订阅时作为 applicationServerKey），private_key 加密存储。
+    "webpush": {
+        "enabled": False,
+        "subject": "mailto:no-reply@yujianwo.local",
+        "public_key": "",
+        "private_key": "",
+    },
 }
 
 _GLOBAL_BOOL_KEYS = ("enabled", "fallback_enabled")
@@ -27,6 +39,8 @@ _GETUI_STR_KEYS = ("app_id", "app_key")
 _GETUI_SECRET_KEYS = ("app_secret", "master_secret")
 _UMENG_STR_KEYS = ("app_key",)
 _UMENG_SECRET_KEYS = ("app_master_secret",)
+_WEBPUSH_STR_KEYS = ("subject", "public_key")
+_WEBPUSH_SECRET_KEYS = ("private_key",)
 
 
 def _normalize_bool(value) -> bool:
@@ -76,6 +90,18 @@ class PushConfigService:
         )
         for key in _UMENG_SECRET_KEYS:
             cfg["umeng"][key] = MASK if str(umeng_stored.get(key) or "") else ""
+        webpush_stored = dict(stored.get("webpush") or {})
+        cfg["webpush"] = {
+            "enabled": _normalize_bool(
+                webpush_stored.get("enabled", DEFAULT_KEYS["webpush"]["enabled"])
+            ),
+            "subject": str(
+                webpush_stored.get("subject") or DEFAULT_KEYS["webpush"]["subject"]
+            ),
+            "public_key": str(webpush_stored.get("public_key") or ""),
+        }
+        for key in _WEBPUSH_SECRET_KEYS:
+            cfg["webpush"][key] = MASK if str(webpush_stored.get(key) or "") else ""
         return cfg
 
     # ------------------------------------------------------------------ 写
@@ -123,6 +149,21 @@ class PushConfigService:
                         current[key] = encrypt_value(raw)
             stored["umeng"] = current
 
+        if isinstance(payload.get("webpush"), dict):
+            incoming = payload["webpush"]
+            current = dict(stored.get("webpush") or {})
+            if "enabled" in incoming:
+                current["enabled"] = _normalize_bool(incoming["enabled"])
+            for key in _WEBPUSH_STR_KEYS:
+                if key in incoming and str(incoming.get(key) or "").strip():
+                    current[key] = str(incoming.get(key) or "").strip()
+            for key in _WEBPUSH_SECRET_KEYS:
+                if key in incoming:
+                    raw = str(incoming.get(key) or "").strip()
+                    if raw and raw != MASK:
+                        current[key] = encrypt_value(raw)
+            stored["webpush"] = current
+
         if stored.get("primary_provider") not in PROVIDERS:
             stored["primary_provider"] = DEFAULT_KEYS["primary_provider"]
 
@@ -154,6 +195,15 @@ class PushConfigService:
         cfg["umeng"]["production_mode"] = _normalize_bool(umeng_stored.get("production_mode", True))
         for key in _UMENG_SECRET_KEYS:
             cfg["umeng"][key] = self._safe_decrypt(umeng_stored.get(key))
+        webpush_stored = dict(stored.get("webpush") or {})
+        cfg["webpush"] = {
+            "enabled": _normalize_bool(webpush_stored.get("enabled", False)),
+            "subject": str(
+                webpush_stored.get("subject") or DEFAULT_KEYS["webpush"]["subject"]
+            ),
+            "public_key": str(webpush_stored.get("public_key") or ""),
+            "private_key": self._safe_decrypt(webpush_stored.get("private_key")),
+        }
         return cfg
 
     @staticmethod
@@ -165,3 +215,54 @@ class PushConfigService:
             return decrypt_value(raw)
         except Exception:
             return ""
+
+    # ------------------------------------------------------------------ VAPID
+
+    def ensure_vapid_keys(self, *, force: bool = False) -> dict:
+        """确保 VAPID 密钥存在；首次调用自动生成并持久化（私钥加密）。
+
+        返回 `{"public_key": str, "rotated": bool}`。
+        `force=True` 用于轮换：旧公钥作废，所有既有订阅都会推送失败（上层需清空订阅）。
+        """
+        stored = dict(self._row().configs or {})
+        webpush = dict(stored.get("webpush") or {})
+        public_key = str(webpush.get("public_key") or "").strip()
+        private_key = str(webpush.get("private_key") or "").strip()
+        if public_key and private_key and not force:
+            return {"public_key": public_key, "rotated": False}
+
+        import base64
+
+        from cryptography.hazmat.primitives import serialization
+        from py_vapid import Vapid
+
+        vapid = Vapid()
+        vapid.generate_keys()
+        private_pem = vapid.private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("ascii")
+        # py_vapid 不同版本 public_key 可能是 str 或 ECPublicKey；统一转
+        # base64url（无 padding）——这是前端 applicationServerKey 要求的格式
+        public_key_obj = vapid.public_key
+        if isinstance(public_key_obj, str):
+            public_b64 = public_key_obj
+        else:
+            public_b64 = base64.urlsafe_b64encode(
+                public_key_obj.public_bytes(
+                    encoding=serialization.Encoding.X962,
+                    format=serialization.PublicFormat.UncompressedPoint,
+                )
+            ).decode("ascii").rstrip("=")
+
+        webpush["public_key"] = public_b64
+        webpush["private_key"] = encrypt_value(private_pem)
+        webpush.setdefault("enabled", DEFAULT_KEYS["webpush"]["enabled"])
+        webpush.setdefault("subject", DEFAULT_KEYS["webpush"]["subject"])
+        stored["webpush"] = webpush
+        row = self._row()
+        row.configs = stored
+        self.session.commit()
+        logger.info("Web Push VAPID 密钥已%s", "轮换" if force else "生成")
+        return {"public_key": public_b64, "rotated": bool(force)}

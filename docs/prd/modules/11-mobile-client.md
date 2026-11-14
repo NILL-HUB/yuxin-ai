@@ -71,6 +71,7 @@
 ## 4. 未完成 / 后续
 
 - **终端形态决策（2026-11-14）**：**不做 iOS 原生产品**。iOS 没有 Android 无障碍的等价能力（第三方 App 不能读取/点击其他 App，XCUITest 仅限开发测试环境），且侧载需 App Store 审核或欧盟受控市场（运营者门槛极高），投入产出不成立。iOS 用户走 **H5/PWA 遥控端**（现有移动 Web 已覆盖对话/任务/审批/产物/设备列表）。
+- **浏览器通知（Web Push）已落地（2026-11-14）**：`web_push_subscription` 订阅表 + VAPID 密钥（admin 推送配置页生成/轮换）+ `/push/vapid-public-key|web-subscribe|web-unsubscribe|web-status|web-test` + `WebPushService`（410/404 立即停用、连续失败 5 次停用）；与原生推送（个推/友盟）在 `PushGatewayService.notify_account` 合并，任一通道成功即视为送达。**覆盖范围**：iOS 16.4+ Safari（需添加到主屏幕，走 APNs）与海外 Android/Firefox（Mozilla autopush）；**国内 Android 的 Chrome 走 FCM 通常不可达**，由 Android 被控端 App 的原生推送承接。
 - **Capacitor 原生壳的定位收窄为「Android 被控端」**：只在需要本机 GUI 自动化（无障碍/截图/前台服务）时打包，UI 复用同一套 Vue；**遥控端不需要壳**。推送 SDK / 厂商通道资质（离屏通知）、原生文件保存/分享、深链仍待做，见落地计划阶段 3–4；当前移动审批/动态只在**应用内前台**实时（WS + 轮询），页面关闭后没有系统推送（Android Chrome/PWA 可用 Web Push；iOS 需 16.4+ 且添加到主屏幕）。
 - **设备网关长连接**（P1：离线派发、断网续传、审批挂起-复活）仍未实现；当前手机驱动电脑依赖设备在线 + 服务端按 `device_id` 解析 bridge 的短连接链路；
 - 更多主动事件类型按需接入动态流（动态流本身已是统一收件箱，不需要另建通知表）；

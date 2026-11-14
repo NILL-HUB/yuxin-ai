@@ -157,7 +157,41 @@ class PushGatewayService(BaseService):
         click_url: str = "",
         data: dict | None = None,
     ) -> dict:
-        """向账号已注册的推送令牌发送通知（主备自动切换）。
+        """统一推送入口：原生通道（个推/友盟）+ Web Push（PWA/浏览器）合并结果。
+
+        两条通道各自有独立开关；任一通道成功即视为送达，全部跳过时保持 skipped 语义。
+        Web Push 异常不影响原生推送（推送是旁路能力）。
+        """
+        native = self._notify_native(
+            account_id, title=title, body=body, click_url=click_url, data=data
+        )
+        webpush_result: dict = {"ok": False, "skipped": True, "reason": "", "results": []}
+        try:
+            from .web_push_service import WebPushService
+
+            webpush_result = WebPushService(self.db).notify_account(
+                account_id, title=title, body=body, click_url=click_url, data=data
+            )
+        except Exception:
+            logger.warning("Web Push 通道发送失败（不影响原生推送）", exc_info=True)
+        results = list(native.get("results") or []) + list(webpush_result.get("results") or [])
+        ok = bool(native.get("ok") or webpush_result.get("ok"))
+        skipped = bool(native.get("skipped") and webpush_result.get("skipped")) and not ok
+        reason = ""
+        if skipped:
+            reason = str(native.get("reason") or webpush_result.get("reason") or "")
+        return {"ok": ok, "skipped": skipped, "reason": reason, "results": results}
+
+    def _notify_native(
+        self,
+        account_id: Any,
+        *,
+        title: str,
+        body: str,
+        click_url: str = "",
+        data: dict | None = None,
+    ) -> dict:
+        """原生推送通道（个推主 / 友盟备）。
 
         返回 {"ok": bool, "skipped": bool, "reason": str, "results": [...]}；
         任何异常都不抛出——推送是旁路能力，失败只记录（不阻断调用方业务主流程）。

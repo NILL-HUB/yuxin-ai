@@ -79,6 +79,36 @@
     </section>
 
     <section class="config-card">
+      <h3>{{ t('admin.pushConfig.webPushTitle') }}</h3>
+      <p class="hint">{{ t('admin.pushConfig.webPushDescription') }}</p>
+      <a-form :model="form.webpush" layout="vertical">
+        <a-form-item :label="t('admin.pushConfig.webPushEnabled')" field="webpush.enabled">
+          <a-switch v-model="form.webpush.enabled" />
+          <span class="field-hint">{{ t('admin.pushConfig.webPushEnabledHint') }}</span>
+        </a-form-item>
+        <div class="grid">
+          <a-form-item :label="t('admin.pushConfig.webPushSubject')" field="webpush.subject">
+            <a-input v-model="form.webpush.subject" placeholder="mailto:no-reply@example.com" />
+          </a-form-item>
+          <a-form-item :label="t('admin.pushConfig.webPushPublicKey')" field="webpush.public_key">
+            <a-input :model-value="form.webpush.public_key" readonly />
+            <span class="field-hint">{{ t('admin.pushConfig.webPushPublicKeyHint') }}</span>
+          </a-form-item>
+        </div>
+      </a-form>
+      <div class="action-row">
+        <a-popconfirm
+          :content="t('admin.pushConfig.webPushRotateConfirm')"
+          @ok="handleRotateVapid"
+        >
+          <a-button status="warning" :loading="rotating">
+            {{ t('admin.pushConfig.webPushRotate') }}
+          </a-button>
+        </a-popconfirm>
+      </div>
+    </section>
+
+    <section class="config-card">
       <h3>{{ t('admin.pushConfig.testTitle') }}</h3>
       <div class="action-row">
         <a-radio-group v-model="testProvider" type="button">
@@ -112,6 +142,7 @@ import { useI18n } from 'vue-i18n'
 import { getErrorMessage } from '@/shared/utils/error'
 import {
   getPushConfig,
+  rotateVapidKeys,
   savePushConfig,
   testPushSend,
   type PushConfigPayload,
@@ -127,11 +158,13 @@ const form = reactive<PushConfigPayload>({
   fallback_enabled: true,
   getui: { app_id: '', app_key: '', app_secret: '', master_secret: '' },
   umeng: { app_key: '', app_master_secret: '', production_mode: true },
+  webpush: { enabled: false, subject: 'mailto:no-reply@yujianwo.local', public_key: '', private_key: '' },
 })
 
 const loading = ref(false)
 const saving = ref(false)
 const testing = ref(false)
+const rotating = ref(false)
 const testProvider = ref<PushProvider>('getui')
 const testDeviceToken = ref('')
 const testResult = ref<PushTestResult | null>(null)
@@ -159,6 +192,19 @@ const handleSave = async () => {
     Message.error(getErrorMessage(error, t('admin.pushConfig.saveFailed')))
   } finally {
     saving.value = false
+  }
+}
+
+const handleRotateVapid = async () => {
+  rotating.value = true
+  try {
+    const result = await rotateVapidKeys(true)
+    form.webpush.public_key = result.public_key
+    Message.success(t('admin.pushConfig.webPushRotated'))
+  } catch (error) {
+    Message.error(getErrorMessage(error, t('admin.pushConfig.saveFailed')))
+  } finally {
+    rotating.value = false
   }
 }
 
