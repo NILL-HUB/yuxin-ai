@@ -100,7 +100,6 @@ export default  {
     footer: {
       icpLabel: '桂ICP备',
       publicSecurityLabel: '桂公网安备',
-      github: 'GitHub',
     },
     theme: {
       switchToLight: '切换到浅色主题',

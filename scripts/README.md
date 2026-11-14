@@ -21,8 +21,7 @@
 # 在服务器上运行
 sudo bash scripts/deploy-server.sh
 
-# 或者远程执行
-bash <(curl -fsSL https://raw.githubusercontent.com/NILL-HUB/yujianwo/main/scripts/deploy-server.sh)
+# 闭源 SaaS：代码不在公开仓库，请先从内部代码仓库获取本仓库后执行
 ```
 
 **注意事项**:
@@ -108,27 +107,6 @@ bash scripts/verify_plugins.sh
 
 ---
 
-### 🔄 Git 相关
-
-#### `push-to-github.sh`
-**用途**: GitHub 推送指南脚本
-
-**功能**:
-- 显示 GitHub 推送步骤
-- 提供三种推送方式：
-  1. Personal Access Token
-  2. SSH 密钥
-  3. GitHub CLI
-
-**使用方法**:
-```bash
-bash scripts/push-to-github.sh
-```
-
-**注意**: 这是一个指南脚本，不会自动推送代码，需要手动执行显示的命令。
-
----
-
 ## 🎯 使用场景
 
 ### 场景 1: 首次部署到服务器
@@ -151,16 +129,6 @@ bash scripts/verify_password_rules.sh
 # 验证插件
 bash scripts/verify_plugins.sh
 ```
-
-### 场景 3: 推送代码到 GitHub
-```bash
-# 查看推送指南
-bash scripts/push-to-github.sh
-
-# 然后按照提示操作
-```
-
----
 
 ## 📝 脚本开发规范
 
@@ -197,7 +165,7 @@ bash scripts/push-to-github.sh
 1. 检查脚本执行权限
 2. 查看错误输出信息
 3. 确认依赖工具已安装（Docker、Git、curl 等）
-4. 提交 Issue 到 GitHub
+4. 提交 Issue 到内部 Issue 跟踪系统
 
 ---
 

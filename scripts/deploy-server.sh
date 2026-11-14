@@ -17,9 +17,15 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# 配置
-REPO_URL="https://github.com/NILL-HUB/yujianwo.git"
+# 配置：闭源 SaaS，代码仓库不对外公开；部署时由运维通过环境变量提供内部仓库地址
+REPO_URL="${REPO_URL:-}"
 INSTALL_DIR="/opt/llmops"
+
+if [ -z "$REPO_URL" ]; then
+    echo "❌ 请通过环境变量提供内部代码仓库地址："
+    echo "   REPO_URL=<内部仓库地址> sudo -E bash scripts/deploy-server.sh"
+    exit 1
+fi
 
 # 1. 检查是否为 root 用户
 if [ "$EUID" -ne 0 ]; then

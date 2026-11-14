@@ -102,7 +102,6 @@ export default  {
     footer: {
       icpLabel: 'Guangxi ICP',
       publicSecurityLabel: 'Guangxi Public Security',
-      github: 'GitHub',
     },
     theme: {
       switchToLight: 'Switch to light theme',
