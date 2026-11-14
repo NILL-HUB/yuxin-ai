@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import smtplib
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
@@ -157,7 +158,14 @@ def send_smtp(
     password = cfg.get("password") or None
     timeout = int(cfg.get("timeout") or 30)
 
-    msg = MIMEText(html or body, "html" if html else "plain", "utf-8")
+    # 同时给纯文本与 HTML 时用 multipart/alternative：不支持 HTML 的客户端
+    # 自动回退纯文本，支持的客户端显示品牌化 HTML（验证码邮件/小钰回信共用）。
+    if html:
+        msg = MIMEMultipart("alternative")
+        msg.attach(MIMEText(body or "", "plain", "utf-8"))
+        msg.attach(MIMEText(html, "html", "utf-8"))
+    else:
+        msg = MIMEText(body, "plain", "utf-8")
     msg["Subject"] = subject
     msg["From"] = _resolve_sender(cfg)
     msg["To"] = ", ".join(recipients)

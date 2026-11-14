@@ -113,12 +113,32 @@ def test_match_outbox_returns_none_when_no_match():
     assert service._match_outbox(msg=msg, subject=str(msg["Subject"])) is None
 
 
-def test_render_body_contains_reply_hint_and_token():
+def test_render_body_contains_reply_hint_without_token():
     item = type("Item", (), {"title": "周报提醒", "summary": "该写周报了", "reason": "每周五", "priority": "high"})()
-    body = mod.ProactiveEmailService._render_body(item, "abcd1234")
+    body = mod.ProactiveEmailService._render_body(item)
 
-    assert "周报提醒" in body and "该写周报了" in body and "XY-abcd1234" in body
+    assert "周报提醒" in body and "该写周报了" in body
     assert "直接回复" in body
+    assert "XY-" not in body
+
+
+def test_render_markdown_html_renders_and_escapes():
+    html = mod.ProactiveEmailService._render_markdown_html(
+        """**加粗**
+
+- 第一项
+- 第二项
+
+`code`
+
+<script>alert(1)</script>"""
+    )
+
+    assert "<strong>加粗</strong>" in html
+    assert "<ul>" in html and "<li>第一项</li>" in html
+    assert "<code>code</code>" in html
+    assert "<script>" not in html
+    assert "钰见我" in html
 
 
 def test_self_sent_notification_is_ignored_not_executed(monkeypatch):
@@ -292,8 +312,9 @@ def test_send_agent_reply_prefers_triggering_message_id(monkeypatch):
     class _OutboxRow:
         id = uuid4()
         to_email = "u@example.com"
-        subject = "【钰见我】测试 [XY-abcd1234]"
+        subject = "【钰见我】测试"
         token = "abcd1234"
+        message_id_header = "<proactive-root@example.com>"
         last_inbound_message_id = "<latest@example.com>"
         last_agent_message_id = ""
         conversation_id = None
@@ -326,6 +347,10 @@ def test_send_agent_reply_prefers_triggering_message_id(monkeypatch):
 
     assert ok
     assert captured["headers"]["In-Reply-To"] == "<trigger@example.com>"
+    assert captured["headers"]["X-Yujianwo-Thread"] == "abcd1234"
+    assert "<proactive" not in captured["subject"]
+    assert "XY-" not in captured["subject"]
+    assert "<proactive-root@example.com>" in captured["headers"]["References"]
     assert captured["recipients"] == ["u@example.com"]
 
 

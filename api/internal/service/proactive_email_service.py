@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import email
 import hashlib
+import html as html_lib
 import imaplib
 import logging
 import re
@@ -91,13 +92,15 @@ class ProactiveEmailService:
         if not getattr(account, "email_verified_at", None):
             return False, "email_unverified"
 
-        # 128 bit 随机 token：旧 8 位（32 bit）在主题中泄露后可被枚举/猜测，
-        # 配合可伪造的 From 即可越权触发他人账号的 Agent。
+        # 128 bit 随机 token：**只放在隐藏邮件头** X-Yujianwo-Thread 中，
+        # 不再写进主题（主题带 token 既丑又随转发泄露，2026-11-14 按产品要求调整）。
+        # 匹配主路径是 References 线程链，隐藏头是辅助。
         token = secrets.token_hex(16)
         message_id = f"<proactive-{uuid4().hex}@{self._mail_domain(cfg)}>"
         title = str(getattr(item, "title", "") or "小钰有新动态").strip()
-        subject = f"【钰见我·小钰动态】{title[:80]} [XY-{token}]"
-        body = self._render_body(item, token)
+        subject = f"【钰见我·小钰动态】{title[:80]}"
+        body = self._render_body(item)
+        html = self._render_notification_html(item)
         reply_to = str(cfg.get("default_sender") or cfg.get("username") or "").strip()
 
         try:
@@ -106,7 +109,12 @@ class ProactiveEmailService:
                 recipients=[to_email],
                 subject=subject,
                 body=body,
-                headers={"Message-ID": message_id, "Reply-To": reply_to},
+                html=html,
+                headers={
+                    "Message-ID": message_id,
+                    "Reply-To": reply_to,
+                    "X-Yujianwo-Thread": token,
+                },
             )
         except Exception as exc:  # 旁路失败：不影响动态本身
             logger.warning("主动动态邮件发送失败 account=%s", account.id, exc_info=True)
@@ -538,28 +546,38 @@ class ProactiveEmailService:
         if not subject.lower().startswith("re:"):
             subject = f"Re: {subject}"
         token = str(outbox.token or "").strip()
-        if token and f"[XY-{token}]" not in subject:
-            subject = f"{subject} [XY-{token}]"
 
         message_id = f"<agent-reply-{uuid4().hex}@{self._mail_domain(cfg)}>"
         headers = {
             "Message-ID": message_id,
             "Reply-To": str(cfg.get("default_sender") or cfg.get("username") or ""),
         }
+        if token:
+            # token 只放隐藏头，不进主题（避免泄露/难看）；匹配主路径是 References。
+            headers["X-Yujianwo-Thread"] = token
         # 优先串到「触发本次 run 的那封用户邮件」：并发/连续多封回复时，
         # outbox.last_inbound_message_id 会被后一封覆盖，直接用它会把多封回信
         # 错挂到同一封用户邮件下（2026-11-14 实测）。
         reply_to = str(reply_to or outbox.last_inbound_message_id or "").strip()
+        thread_root = str(outbox.message_id_header or "").strip()
         if reply_to:
             headers["In-Reply-To"] = reply_to
-            headers["References"] = reply_to
+        elif thread_root:
+            headers["In-Reply-To"] = thread_root
+        # References 同时带「线程根（首封通知）」与「触发邮件」：
+        # 用户回复小钰回信时，客户端会继承 References，系统靠线程根匹配回 outbox。
+        references = " ".join(x for x in (thread_root, reply_to) if x)
+        if references:
+            headers["References"] = references
 
+        html = self._render_markdown_html(text)
         try:
             send_smtp(
                 cfg,
                 recipients=[to_email],
                 subject=subject,
                 body=text,
+                html=html,
                 headers=headers,
             )
         except Exception:
@@ -606,6 +624,13 @@ class ProactiveEmailService:
                 header = str(outbox.message_id_header or "").strip()
                 if header and header in references:
                     return outbox
+        # 隐藏线程头：部分客户端回复时保留自定义头（主路径是 References，头是辅助）。
+        thread_token = str(msg.get("X-Yujianwo-Thread") or "").strip().lower()
+        if thread_token:
+            for outbox in recent:
+                if str(outbox.token or "").lower() == thread_token:
+                    return outbox
+        # 旧邮件主题 token 兜底（新邮件不再带，仅兼容尚未闭环的历史线程）。
         match = _MAILBOX_TOKEN_RE.search(subject or "")
         if match:
             token = match.group(1).lower()
@@ -827,7 +852,7 @@ class ProactiveEmailService:
             raise
 
     @staticmethod
-    def _render_body(item, token: str) -> str:
+    def _render_body(item) -> str:
         title = str(getattr(item, "title", "") or "").strip() or "小钰有新动态"
         summary = str(getattr(item, "summary", "") or "").strip()
         reason = str(getattr(item, "reason", "") or "").strip()
@@ -845,10 +870,110 @@ class ProactiveEmailService:
             "",
             "——",
             "直接回复这封邮件，回复内容会作为指令交给小钰继续处理。",
-            f"回复时请保留主题里的 [XY-{token}]（系统靠它匹配到这次对话）。",
             f"优先级：{priority}",
         ]
         return "\n".join(lines)
+
+    @classmethod
+    def _render_notification_html(cls, item) -> str:
+        """通知邮件的品牌化 HTML（纯文本走 `_render_body` 作为 fallback）。"""
+        title = html_lib.escape(
+            str(getattr(item, "title", "") or "小钰有新动态").strip()
+        )
+        summary = html_lib.escape(
+            str(getattr(item, "summary", "") or "").strip()
+        ).replace("\n", "<br>")
+        reason = html_lib.escape(
+            str(getattr(item, "reason", "") or "").strip()
+        ).replace("\n", "<br>")
+        priority = html_lib.escape(str(getattr(item, "priority", "") or "normal").strip())
+        parts = []
+        if summary:
+            parts.append(f'<p style="margin:0 0 14px;">{summary}</p>')
+        if reason:
+            parts.append(
+                '<p style="margin:0 0 14px;color:#6b7280;font-size:14px;">'
+                f"为什么现在告诉你：{reason}</p>"
+            )
+        parts.append(
+            '<div style="margin-top:18px;padding:14px 16px;background:#f7f8fa;'
+            'border-radius:10px;font-size:14px;line-height:1.7;color:#4b5563;">'
+            "直接回复这封邮件即可继续，例如「帮我处理一下」「告诉我现在几点」。</div>"
+        )
+        return cls._wrap_email_html(
+            eyebrow="钰见我 · 小钰动态",
+            title=title,
+            body_html="".join(parts),
+            footer_note=f"优先级：{priority}",
+        )
+
+    @classmethod
+    def _render_markdown_html(cls, text: str) -> str:
+        """把小钰的 Markdown 回复渲染成品牌化 HTML。
+
+        先 markdown → HTML，再用 bleach 白名单清洗（防 HTML 注入），
+        避免邮件客户端里出现裸 `**`、`-`、反引号等 Markdown 字符。
+        """
+        import bleach
+        import markdown
+
+        raw = markdown.markdown(
+            str(text or ""),
+            extensions=["extra", "sane_lists", "nl2br"],
+        )
+        allowed_tags = [
+            "p", "br", "hr", "strong", "em", "b", "i", "u",
+            "ul", "ol", "li", "code", "pre", "blockquote",
+            "a", "h1", "h2", "h3", "h4",
+            "table", "thead", "tbody", "tr", "th", "td",
+        ]
+        allowed_attrs = {
+            "a": ["href", "title"],
+            "code": ["class"],
+            "pre": ["class"],
+            "th": ["align"],
+            "td": ["align"],
+        }
+        safe = bleach.clean(
+            raw,
+            tags=allowed_tags,
+            attributes=allowed_attrs,
+            protocols=["http", "https", "mailto"],
+            strip=True,
+        )
+        return cls._wrap_email_html(
+            eyebrow="钰见我 · 小钰回复",
+            title="小钰的回复",
+            body_html=safe or "<p>（无文字内容）</p>",
+            footer_note="直接回复这封邮件即可继续对话。",
+        )
+
+    @staticmethod
+    def _wrap_email_html(
+        *, eyebrow: str, title: str, body_html: str, footer_note: str = ""
+    ) -> str:
+        return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;">
+    <tr><td align="center" style="padding:28px 12px;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:14px;box-shadow:0 1px 3px rgba(0,0,0,0.06);overflow:hidden;">
+        <tr><td style="height:4px;background:linear-gradient(90deg,#ec4899,#8b5cf6);"></td></tr>
+        <tr><td style="padding:26px 30px 6px;">
+          <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#9ca3af;">{html_lib.escape(eyebrow)}</div>
+          <h1 style="margin:8px 0 0;font-size:21px;line-height:1.4;color:#111827;font-weight:600;">{html_lib.escape(title)}</h1>
+        </td></tr>
+        <tr><td style="padding:14px 30px 26px;font-size:15px;line-height:1.75;color:#374151;">
+          {body_html}
+        </td></tr>
+        <tr><td style="padding:16px 30px;border-top:1px solid #f0f1f3;background:#fafafa;">
+          <div style="font-size:13px;color:#6b7280;">{html_lib.escape(footer_note) if footer_note else ""}</div>
+          <div style="margin-top:6px;font-size:11px;color:#b0b7c3;">© 2026 钰见我 · openllm.cloud</div>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>"""
 
     @staticmethod
     def _mail_domain(cfg: dict) -> str:
