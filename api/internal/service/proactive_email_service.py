@@ -36,7 +36,7 @@ from internal.extension.database_extension import db
 
 logger = logging.getLogger(__name__)
 
-_MAILBOX_TOKEN_RE = re.compile(r"\[XY-([0-9a-f]{8})\]", re.IGNORECASE)
+_MAILBOX_TOKEN_RE = re.compile(r"\[XY-([A-Za-z0-9_-]{8,64})\]", re.IGNORECASE)
 _MAX_REPLY_CHARS = 4000
 _OUTBOX_LOOKBACK_DAYS = 14
 _AUTO_SUBJECT_HINTS = (
@@ -86,8 +86,14 @@ class ProactiveEmailService:
         to_email = str(getattr(account, "email", "") or "").strip() if account else ""
         if not to_email:
             return False, "no_email"
+        # 只有**已验证**的邮箱才能接收可执行通知：否则任何人都能把别人的邮箱
+        # 填进账号设置，再伪造回复驱动 Agent（账号归属与授权边界，2026-11-14）。
+        if not getattr(account, "email_verified_at", None):
+            return False, "email_unverified"
 
-        token = secrets.token_hex(4)
+        # 128 bit 随机 token：旧 8 位（32 bit）在主题中泄露后可被枚举/猜测，
+        # 配合可伪造的 From 即可越权触发他人账号的 Agent。
+        token = secrets.token_hex(16)
         message_id = f"<proactive-{uuid4().hex}@{self._mail_domain(cfg)}>"
         title = str(getattr(item, "title", "") or "小钰有新动态").strip()
         subject = f"【钰见我·小钰动态】{title[:80]} [XY-{token}]"
@@ -287,8 +293,10 @@ class ProactiveEmailService:
             )
             return "ignored"
 
-        text = self._strip_quoted(body_text)
-        if not text:
+        # 一次性授权：一封通知只接受第一封回复。此前同一 outbox 可以被多封回复
+        # 反复触发（2026-11-14 实测一次回 3 封就执行了 3 次），等于一次授权
+        # 变成无限次执行。
+        if str(outbox.status or "") == "replied":
             self._record_inbound(
                 message_id=message_id,
                 account_id=outbox.account_id,
@@ -297,7 +305,7 @@ class ProactiveEmailService:
                 subject=subject,
                 body_text=body_text,
                 status="ignored",
-                error="empty_body",
+                error="already_replied",
             )
             return "ignored"
 
@@ -313,11 +321,65 @@ class ProactiveEmailService:
                 outbox_id=outbox.id,
                 from_email=from_email,
                 subject=subject,
-                body_text=text,
+                body_text=body_text,
                 status="failed",
                 error="account_missing",
             )
             return "failed"
+        # 只有已验证邮箱才具备“发指令”的资格：未验证邮箱可被任意填写，
+        # 不能作为账号归属与授权依据。
+        if not getattr(account, "email_verified_at", None):
+            self._record_inbound(
+                message_id=message_id,
+                account_id=account.id,
+                outbox_id=outbox.id,
+                from_email=from_email,
+                subject=subject,
+                body_text=body_text,
+                status="ignored",
+                error="email_unverified",
+            )
+            return "ignored"
+        # 限频：邮件通道没有验证码，必须防止暴力/循环触发（每账号每小时 5 次）。
+        if not self._consume_reply_quota(account.id):
+            self._record_inbound(
+                message_id=message_id,
+                account_id=account.id,
+                outbox_id=outbox.id,
+                from_email=from_email,
+                subject=subject,
+                body_text=body_text,
+                status="ignored",
+                error="rate_limited",
+            )
+            return "ignored"
+
+        text = self._strip_quoted(body_text)
+        if not text:
+            self._record_inbound(
+                message_id=message_id,
+                account_id=outbox.account_id,
+                outbox_id=outbox.id,
+                from_email=from_email,
+                subject=subject,
+                body_text=body_text,
+                status="ignored",
+                error="empty_body",
+            )
+            return "ignored"
+
+        # 邮件认证结果只记录不强制：163/QQ 等个人邮箱的转发链常常缺失
+        # Authentication-Results，强制会导致真实回复被误杀；但它必须可追溯。
+        auth_results = str(
+            msg.get("Authentication-Results") or msg.get("Received-SPF") or ""
+        ).strip()
+        logger.info(
+            "邮件回复命中 outbox=%s account=%s from=%s auth=%s",
+            outbox.id,
+            account.id,
+            from_email,
+            auth_results[:200] or "(no auth header)",
+        )
 
         inbound = self._record_inbound(
             message_id=message_id,
@@ -489,6 +551,25 @@ class ProactiveEmailService:
     # ------------------------------------------------------------------
     # 基础设施
     # ------------------------------------------------------------------
+    @staticmethod
+    def _consume_reply_quota(account_id, *, limit: int = 5) -> bool:
+        """每账号每小时最多 N 次邮件触发（Redis 滑动窗口近似：固定 1 小时桶）。
+
+        邮件通道没有验证码/二次确认，必须防止脚本循环触发导致算力被刷。
+        Redis 不可用时放行（可用性优先），但记录告警。
+        """
+        try:
+            from internal.extension.redis_extension import redis_client
+
+            key = f"proactive_email:reply_rate:{account_id}"
+            count = int(redis_client.incr(key))
+            if count == 1:
+                redis_client.expire(key, 3600)
+            return count <= limit
+        except Exception:
+            logger.warning("邮件回复限频检查失败（放行）", exc_info=True)
+            return True
+
     def _connect_imap(self, cfg: dict):
         host = str(cfg.get("imap_host") or "").strip()
         port = int(cfg.get("imap_port") or 993)

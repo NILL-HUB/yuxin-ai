@@ -152,3 +152,102 @@ def test_extract_from_email_handles_non_standard_header():
     assert mod._extract_from_email("User <A@B.com>") == "a@b.com"
     assert mod._extract_from_email("a@b.com") == "a@b.com"
     assert mod._extract_from_email("") == ""
+
+
+def test_mailbox_token_regex_accepts_long_random_token():
+    token = "a" * 32
+    assert mod._MAILBOX_TOKEN_RE.search(f"Re: 小钰动态 [XY-{token}]")
+
+
+def test_reply_quota_blocks_after_limit(monkeypatch):
+    class _Redis:
+        def __init__(self):
+            self.values = {}
+
+        def incr(self, key):
+            self.values[key] = self.values.get(key, 0) + 1
+            return self.values[key]
+
+        def expire(self, key, seconds):
+            return True
+
+    monkeypatch.setattr(
+        "internal.extension.redis_extension.redis_client", _Redis()
+    )
+
+    results = [mod.ProactiveEmailService._consume_reply_quota("acc-1") for _ in range(6)]
+    assert results == [True, True, True, True, True, False]
+
+
+class _FakeQueryOne:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def filter(self, *_a, **_k):
+        return self
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def one_or_none(self):
+        return self._rows[0] if len(self._rows) == 1 else None
+
+
+class _SessionByModel:
+    def __init__(self, account):
+        self.account = account
+
+    def query(self, model, *_a, **_k):
+        from internal.model import Account
+
+        if model is Account:
+            return _FakeQueryOne([self.account])
+        return _FakeQueryOne([])
+
+
+def _account_for(outbox, *, verified: bool):
+    from datetime import datetime
+
+    return type(
+        "Account",
+        (),
+        {
+            "id": outbox.account_id,
+            "email_verified_at": datetime(2026, 11, 1) if verified else None,
+        },
+    )()
+
+
+def test_reply_to_already_answered_outbox_is_ignored(monkeypatch):
+    """一封通知只执行一次：已 replied 的 outbox 后续回复一律忽略。"""
+    outbox = _Outbox(token="abcd1234", header="<proactive-10@example.com>")
+    outbox.status = "replied"
+    service = mod.ProactiveEmailService(session=_SessionByModel(_account_for(outbox, verified=True)))
+    recorded = {}
+    monkeypatch.setattr(service, "_match_outbox", lambda **_k: outbox)
+    monkeypatch.setattr(service, "_record_inbound", lambda **kw: recorded.update(kw) or object())
+    monkeypatch.setattr(service, "_trigger_agent", lambda **_k: (_ for _ in ()).throw(AssertionError("must not run")))
+
+    outcome = service._handle_message(
+        _reply(subject="Re: [XY-abcd1234]", body="继续", in_reply_to="<proactive-10@example.com>").as_bytes()
+    )
+
+    assert outcome == "ignored"
+    assert recorded["error"] == "already_replied"
+
+
+def test_reply_from_unverified_email_is_ignored(monkeypatch):
+    """未验证邮箱不能作为“发指令”的授权依据。"""
+    outbox = _Outbox(token="abcd1234", header="<proactive-11@example.com>")
+    outbox.status = "sent"
+    service = mod.ProactiveEmailService(session=_SessionByModel(_account_for(outbox, verified=False)))
+    recorded = {}
+    monkeypatch.setattr(service, "_match_outbox", lambda **_k: outbox)
+    monkeypatch.setattr(service, "_record_inbound", lambda **kw: recorded.update(kw) or object())
+
+    outcome = service._handle_message(
+        _reply(subject="Re: [XY-abcd1234]", body="继续", in_reply_to="<proactive-11@example.com>").as_bytes()
+    )
+
+    assert outcome == "ignored"
+    assert recorded["error"] == "email_unverified"

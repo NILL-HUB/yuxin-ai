@@ -528,7 +528,7 @@ v2.0 起改为按五层能力栈组织（§七），原八项能力分别归入�
 | 站内通知（WS + 轮询兜底） | ⚠️ 语义受限 | `notification_service.py` 只支持 `document` / `agent` 两类语义，存 Redis（7 天 TTL）；主动动态已改走独立通道，不复用该语义 |
 | 系统推送（个推/友盟） | ⚠️ 后端完整、客户端断链 | 服务端 `push_service.py` 已实现，`tool_confirmation_service.py` 与 `schedule_execution_service.py` 已调用；但**全仓无客户端调用 `/push/devices/register`**，没有设备令牌，实际稳定走 `no_device` 静默跳过 |
 | 短信 | ✅ 可用但仅审批 | 唯一触发点 `notify_confirmation_required`；支持 Y/N 上行 |
-| 邮件 | ✅ 通知 + 回复闭环（2026-11-14） | `proactive_email_service.py`：L2 起投递通知邮件（账号已绑邮箱 + 管理端开关 `proactive_notify_enabled`），主题带 `[XY-xxxxxxxx]` 与 RFC `Message-ID`；Celery 每 2 分钟经 IMAP 拉未读回复，按 `In-Reply-To`/主题 token 匹配 outbox、校验回复人、忽略自动回复与自寄通知，命中即创建 chat run 交给小钰继续执行（新表 `proactive_email_outbox` / `proactive_email_inbound`；有效期 14 天，按邮件 Message-ID 去重）。配置入口：管理端「系统配置 → 邮件发送配置」SMTP + IMAP 两段 |
+| 邮件 | ✅ 通知 + 回复闭环（2026-11-14） | `proactive_email_service.py`：L2 起投递通知邮件（账号已绑邮箱 + 管理端开关 `proactive_notify_enabled`），主题带 `[XY-xxxxxxxx]` 与 RFC `Message-ID`；Celery 每 2 分钟经 IMAP 拉未读回复，按 `In-Reply-To`/主题 token 匹配 outbox、校验回复人、忽略自动回复与自寄通知，命中即创建 chat run 交给小钰继续执行（新表 `proactive_email_outbox` / `proactive_email_inbound`；有效期 14 天，按邮件 Message-ID 去重）。配置入口：管理端「系统配置 → 邮件发送配置」SMTP + IMAP 两段。**安全边界（2026-11-14 加固）**：① 仅账号 `email_verified_at` 非空的已验证邮箱可接收通知与下发指令；② 主题 token 为 128 bit 随机值（旧 8 位已废弃）；③ **一封通知只接受第一封回复**（一次性授权，重复回复 ignored）；④ From 必须严格等于 outbox 收件人；⑤ 每账号每小时最多 5 次邮件触发；⑥ 触发后的 run 完全以该 outbox 归属账号身份执行，消耗该账号算力/权限；⑦ 邮件认证头（Authentication-Results/SPF）只记录不强制（个人邮箱转发链常缺失）。⚠️ 高风险工具（删除/对外发送/花钱）的邮件侧二次确认尚未实现，当前与站内对话同权限 |
 | 桌面 toast（`os_notify`） | ✅ 但要求设备在线 | `providers/host_os/os_notify.py` |
 | 定时任务结果 | ⚠️ 有产出、无实时接收 | 结果会进入动态流（L1）；专用 WS 事件 `schedule_task_result` 前端仍无监听者 |
 
