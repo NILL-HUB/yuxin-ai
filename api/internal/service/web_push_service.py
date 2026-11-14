@@ -224,15 +224,22 @@ class WebPushService:
         subject: str,
     ) -> tuple[bool, str, int]:
         try:
-            from pywebpush import WebPushException, webpush
+            from py_vapid import Vapid
+            from pywebpush import webpush
 
+            # pywebpush 2.x 的 `vapid_private_key` 字符串会被当作**文件路径**，
+            # PEM 内容必须转成 Vapid 实例传入（否则报 "Could not deserialize key data"）。
+            if private_key.lstrip().startswith("-----BEGIN"):
+                vapid = Vapid.from_pem(private_key.encode("utf-8"))
+            else:
+                vapid = private_key  # 兼容：调用方直接给了 Vapid 或路径
             webpush(
                 subscription_info={
                     "endpoint": row.endpoint,
                     "keys": {"p256dh": row.p256dh, "auth": row.auth},
                 },
                 data=json.dumps(payload, ensure_ascii=False),
-                vapid_private_key=private_key,
+                vapid_private_key=vapid,
                 vapid_claims={"sub": subject or "mailto:no-reply@yujianwo.local"},
                 ttl=DEFAULT_TTL_SECONDS,
                 timeout=DEFAULT_TIMEOUT_SECONDS,
