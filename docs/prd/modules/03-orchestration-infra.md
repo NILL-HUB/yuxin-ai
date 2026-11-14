@@ -113,7 +113,7 @@ Key 池管理（并入模型池体系，`ModelKeyConfig`）：
 
 挂起/终止语义：
 - **主任务**：挂起 = 写 `assistant:task:pause:<message_id>`，`FunctionCallAgent._llm_node` 在节点边界等待恢复（协作式，不丢上下文、不重放步骤）；终止 = `request_cancel + stop_chat`。
-- **子代理**：挂起 = 写 `<request_id>:<task_session_id>`，`ExecutionCoordinatorService._safe_execute_item` 在子任务开始前等待（当前子任务跑完即停）；终止 = 取消整轮（单子任务无独立执行句柄，最坏延迟一个子任务边界）。
+- **子代理**：挂起 = 写 `<request_id>:<task_session_id>`，`ExecutionCoordinatorService._safe_execute_item` 在子任务开始前等待（当前子任务跑完即停）；终止 = **只取消该子任务**（`SubtaskRegistryService.request_task_cancel` 写 Redis 标记，执行器事件回调 1s 节流读取后抛 `SubtaskCancelledError` → 该任务落 `cancelled`，同轮其它子任务与主 turn 继续）。任务坞保留最近一轮主消息的全部子任务（`completed / failed / cancelled / lost`），可展开结果摘要、打开子会话；`stalled` 只是「长时间无进展」的展示提醒（来自 registry 的 `last_activity_at`），**不改变任务状态、不自动终止**。
 - **终端**：挂起 = worker `/exec_pause`（psutil 进程树 `suspend()`，Windows NtSuspendProcess / POSIX SIGSTOP），恢复 = `/exec_resume`；终止 = `/exec_kill` 杀进程树。设备离线或不支持时返回明确错误，前端不伪装成功。
 - **待审批**：只展示与跳转，不在任务坞内决策（审批必须走确认卡/审批中心）。
 
@@ -529,6 +529,16 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
   当前子任务不会在 detach 后实时改跑子会话，实时执行仍发生在主会话链路。
 - **边界**：子会话不进最近会话列表；`session_kind != chat` 的消息不写用户日记/长期记忆；
   父会话回收站彻底销毁时级联删除子会话与 artifact。
+- **生命周期归属（2026-11-15，对齐 ZCode）**：主 run 是子任务 owner。主 run 结束
+  （正常/异常/停止/超时）时级联收尾：用户停止 → `cancelled`；正常/异常 → 未收尾的
+  子任务 `lost`（执行已中断，结果与子会话仍可回查，不判失败）。
+- **无硬超时，只收敛无主任务**：`TaskSessionService.sweep_orphans(active_message_ids)`
+  只收敛「主 run 已不在活跃集合」的 `pending/running`（`ChatRunService.list_active_message_ids()`
+  是唯一判据，每 15 分钟由 `cleanup_stale_chat_runs` 执行）。**不设任务时长上限**——
+  长程任务（构建/仿真/批量抓取）可以合法运行数小时；长时间无进展只由 `stalled`
+  提醒（registry `last_activity_at`，阈值 120s），由用户或主代理决定是否终止。
+- **后续（P1，未实现）**：子代理后台托管（父 run 结束后继续执行）+ idle wake
+  （完成后自动发起一轮父会话续跑）、运行中向子代理注入消息、从 child session 恢复。
 
 ### 13.0.4 进化 App 的确定性复用（2026-10-29）
 
