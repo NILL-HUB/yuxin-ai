@@ -3777,6 +3777,24 @@ class AssistantAgentService(BaseService):
         except Exception:
             logger.warning("工具调用审计写入失败（不影响主流程）", exc_info=True)
 
+    @staticmethod
+    def _finish_subtasks_for_message(
+        conversation_id, message_id, *, status: str = "cancelled", reason: str = ""
+    ) -> None:
+        """级联收尾某一轮主消息下所有未终态的子任务（失败只记日志）。"""
+        try:
+            from internal.extension.database_extension import db as _db
+            from internal.service.task_session_service import TaskSessionService
+
+            TaskSessionService(db=_db).finish_message(
+                UUID(str(conversation_id)),
+                UUID(str(message_id)),
+                status=status,
+                reason=reason,
+            )
+        except Exception:
+            logger.debug("子任务级联收尾失败（不影响主流程）", exc_info=True)
+
     def _persist_assistant_thoughts(
         self, account, assistant_agent_id, conversation, message, agent_thoughts,
         routing_decision, _chat_started_at: float = 0, resolved_model_name: str = "",
@@ -3787,6 +3805,22 @@ class AssistantAgentService(BaseService):
         ``skip_summary``：本轮被用户停止时置 True——半截回答不应写长期记忆摘要，
         且摘要是一次额外的 LLM 调用（实测约 8-10s），会把停止后的 SSE 收尾拖慢。
         """
+        # 生命周期契约：主 run 结束（正常/异常/停止/超时）时级联收尾本轮子任务。
+        # - 用户停止 = 明确取消 → cancelled；
+        # - 正常/异常结束但仍有未收尾的子任务 → lost（执行已中断，不是失败判定），
+        #   已有结果与子会话保留可回查。
+        # 不按运行时长判定：长程子任务可以合法地跑很久（见 ZCode background subagent
+        # 的 stall 设计：只提醒、不硬杀）。
+        self._finish_subtasks_for_message(
+            conversation.id,
+            message.id,
+            status="cancelled" if skip_summary else "lost",
+            reason=(
+                "用户停止，未完成的子任务已取消。"
+                if skip_summary
+                else "主任务已结束，未收尾的子任务已中断（结果可回查）。"
+            ),
+        )
         try:
             # 若 agent_thoughts 为空，从 Message 表读取已持久化的 answer 构造伪 thought，
             # 让 save_agent_thoughts 能更新 Message 状态并触发计费

@@ -25,6 +25,7 @@ from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 from .work_item_service import (
     KIND_TASK_SESSION,
+    STATE_CANCELLED,
     STATE_DONE,
     STATE_FAILED,
     STATE_QUEUED,
@@ -125,6 +126,134 @@ class TaskSessionService(BaseService):
             ended_at=_utcnow_naive(),
         )
 
+    def mark_cancelled(
+        self, root_conversation_id: UUID, parent_message_id: UUID, task_id: str, reason: str = ""
+    ) -> None:
+        self._update(
+            root_conversation_id,
+            parent_message_id,
+            task_id,
+            status="cancelled",
+            summary=reason[:4000],
+            ended_at=_utcnow_naive(),
+        )
+
+    def finish_message(
+        self,
+        root_conversation_id: UUID,
+        parent_message_id: UUID,
+        *,
+        status: str = "cancelled",
+        reason: str = "",
+    ) -> int:
+        """把某一轮主消息下所有未终态的子任务批量收尾，返回收尾条数。
+
+        生命周期契约（2026-11-15）：主 run 是子任务的 owner。主 run 无论正常
+        结束、异常、用户停止还是超时，都必须调用本方法——否则执行线程一旦被
+        遗弃（daemon 线程 / Celery 进程退出），task_session 会永久停在
+        pending/running，任务坞里就成了「跑了几百小时的僵尸子代理」。
+        """
+        from internal.model import TaskSession
+
+        final_status = (
+            status
+            if status in {"cancelled", "failed", "completed", "lost"}
+            else "cancelled"
+        )
+        try:
+            query = self.db.session.query(TaskSession).filter(
+                TaskSession.root_conversation_id == root_conversation_id,
+                TaskSession.parent_message_id == parent_message_id,
+                TaskSession.status.in_(("pending", "running")),
+            )
+            rows = query.all()
+            if not rows:
+                return 0
+            with self.db.auto_commit():
+                query.update(
+                    {
+                        "status": final_status,
+                        "summary": reason[:4000],
+                        "ended_at": _utcnow_naive(),
+                    },
+                    synchronize_session=False,
+                )
+            for row in rows:
+                self._sync_work_item(
+                    root_conversation_id,
+                    parent_message_id,
+                    row.task_id,
+                    status=final_status,
+                    summary=reason,
+                )
+            logger.info(
+                "子任务收尾 root=%s message=%s status=%s count=%d",
+                root_conversation_id,
+                parent_message_id,
+                final_status,
+                len(rows),
+            )
+            return len(rows)
+        except Exception:
+            logger.warning(
+                "批量收尾子任务失败 root=%s message=%s",
+                root_conversation_id,
+                parent_message_id,
+                exc_info=True,
+            )
+            return 0
+
+    def sweep_orphans(
+        self,
+        active_message_ids: set[str] | None = None,
+        *,
+        grace_seconds: int = 300,
+    ) -> int:
+        """巡检兜底：把「主任务已结束、子任务却仍在 pending/running」的记录收敛为 lost。
+
+        判定只看**所有者是否还有活跃 run**（``active_message_ids`` 是当前确实在跑的
+        主消息集合），不按运行时长——长程任务可以合法地跑很久（ZCode 的 background
+        subagent 同样没有硬超时，只有无进展提醒）。孤儿判定为 ``lost`` 而不是 failed：
+        执行进程已经不在，但已有的子会话与部分结果应保留可回查。
+
+        ``grace_seconds`` 只用于避开「run 刚创建、尚未登记进活跃集合」的极小窗口，
+        不是任务时长上限（长任务不会因它被清理）。
+        """
+        from datetime import timedelta
+
+        from internal.model import TaskSession
+
+        active = {str(item) for item in (active_message_ids or set())}
+        try:
+            query = self.db.session.query(TaskSession).filter(
+                TaskSession.status.in_(("pending", "running")),
+                TaskSession.created_at
+                < _utcnow_naive() - timedelta(seconds=max(0, int(grace_seconds))),
+            )
+            if active:
+                query = query.filter(
+                    ~TaskSession.parent_message_id.in_(
+                        [UUID(message_id) for message_id in active]
+                    )
+                )
+            count = query.count()
+            if not count:
+                return 0
+            with self.db.auto_commit():
+                query.update(
+                    {
+                        "status": "lost",
+                        "summary": "执行进程已结束，子任务中断（已有结果仍可回查）",
+                        "ended_at": _utcnow_naive(),
+                    },
+                    synchronize_session=False,
+                )
+            logger.warning("巡检收敛 %d 条无主任务（lost）", count)
+            return count
+        except Exception:
+            logger.warning("巡检收敛无主子任务失败", exc_info=True)
+            return 0
+
     def _update(self, root_conversation_id, parent_message_id, task_id, **fields) -> None:
         from internal.model import TaskSession
 
@@ -188,7 +317,14 @@ class TaskSessionService(BaseService):
     ) -> None:
         from internal.model import TaskSession
 
-        mapping = {"running": STATE_RUNNING, "completed": STATE_DONE, "failed": STATE_FAILED}
+        mapping = {
+            "running": STATE_RUNNING,
+            "completed": STATE_DONE,
+            "failed": STATE_FAILED,
+            "cancelled": STATE_CANCELLED,
+            # lost = 执行进程已不在、结果可能不完整：工作项按失败收敛。
+            "lost": STATE_FAILED,
+        }
         target = mapping.get(status)
         if target is None:
             return
@@ -232,6 +368,9 @@ class TaskSessionService(BaseService):
             {
                 "id": str(row.id),
                 "task_id": row.task_id,
+                # 所属主消息：任务坞的父子关系与挂起/终止都必须用它，
+                # 不能用 task_id（t1/t2），否则取消会打到不存在的 scope（2026-11-15 实测）。
+                "parent_message_id": str(row.parent_message_id),
                 "agent_id": row.agent_id,
                 "agent_name": row.agent_name,
                 "status": row.status,

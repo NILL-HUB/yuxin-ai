@@ -420,6 +420,28 @@ class ChatRunService:
     # cleanup
     # ------------------------------------------------------------------
 
+    def list_active_message_ids(self) -> set[str]:
+        """当前仍有执行的主消息集合（活跃 run 且未终态）。
+
+        子任务孤儿巡检的唯一判据：只看「所有者还在不在」，不按运行时长判断。
+        """
+        try:
+            raw_ids = self.redis_client.zrange(ACTIVE_RUNS_KEY, 0, -1) or []
+        except Exception:
+            logger.warning("读取活动 run 列表失败", exc_info=True)
+            return set()
+        active: set[str] = set()
+        for raw in raw_ids:
+            status = self.get(_decode(raw))
+            if not status:
+                continue
+            if str(status.get("status") or "") in TERMINAL_STATUSES:
+                continue
+            message_id = str(status.get("message_id") or "").strip()
+            if message_id:
+                active.add(message_id)
+        return active
+
     def cleanup_stale_runs(self, *, max_age_seconds: int = DEFAULT_STALE_SECONDS) -> int:
         """把超过阈值没有心跳的 queued/running 僵尸 run 标记 failed。
 
@@ -466,5 +488,31 @@ class ChatRunService:
                 conversation_id=str(status.get("conversation_id") or ""),
                 message_id=str(status.get("message_id") or ""),
             )
+            # 生命周期契约：僵尸 run 收口时，同步收尾它名下未终态的子任务——
+            # 否则子代理会一直挂在任务坞里（2026-11-15 实测：470+ 分钟）。
+            self._finish_message_subtasks(
+                str(status.get("conversation_id") or ""),
+                str(status.get("message_id") or ""),
+            )
             cleaned += 1
         return cleaned
+
+    @staticmethod
+    def _finish_message_subtasks(conversation_id: str, message_id: str) -> None:
+        """把某一轮主消息名下未终态的子任务收敛为 failed（失败只记日志）。"""
+        if not conversation_id or not message_id:
+            return
+        try:
+            from internal.extension.database_extension import db as _db
+            from internal.service.task_session_service import TaskSessionService
+
+            TaskSessionService(db=_db).finish_message(
+                UUID(conversation_id),
+                UUID(message_id),
+                status="lost",
+                reason="任务执行中断（worker 异常或超时），子任务已中断，可回查已有结果",
+            )
+        except Exception:
+            logger.debug(
+                "僵尸 run 收尾子任务失败 message=%s", message_id, exc_info=True
+            )

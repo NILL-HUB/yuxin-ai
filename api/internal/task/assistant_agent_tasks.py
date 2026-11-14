@@ -461,11 +461,20 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
 
 @shared_task(name="internal.task.assistant_agent_tasks.cleanup_stale_chat_runs")
 def cleanup_stale_chat_runs() -> dict:
-    """周期清理僵尸 run（worker 崩溃/消息丢失导致的 queued/running 残留）。"""
+    """周期清理僵尸 run 与未收尾子任务（worker 崩溃/消息丢失导致的残留）。"""
     from app.http.module import injector
+    from internal.extension.database_extension import db as _db
     from internal.service.chat_run_service import ChatRunService
+    from internal.service.task_session_service import TaskSessionService
 
     cleaned = injector.get(ChatRunService).cleanup_stale_runs()
     if cleaned:
         logger.warning("已清理 %d 个僵尸对话 run", cleaned)
-    return {"cleaned": cleaned}
+    # 孤儿收敛：只按「主 run 是否还有活跃执行」判定，不按子任务运行时长——
+    # 长程任务可以合法跑很久；ZCode 对 background subagent 同样没有硬超时，
+    # 只有无进展提醒（stall），停不停由主代理/用户决定。
+    active_message_ids = injector.get(ChatRunService).list_active_message_ids()
+    swept = TaskSessionService(db=_db).sweep_orphans(active_message_ids)
+    if swept:
+        logger.warning("已收敛 %d 条无主子任务（lost）", swept)
+    return {"cleaned": cleaned, "swept": swept}

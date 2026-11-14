@@ -31,8 +31,17 @@ const POLL_OPEN_MS = 2000
 const clockTick = ref(0)
 
 const count = computed(() => items.value.length)
+const ACTIVE_STATUSES = [
+  'running',
+  'queued',
+  'suspended',
+  'waiting_person',
+  'killing',
+  'stalled',
+]
+// 运行中（用于触发按钮/自动弹出）；终态子代理保留在面板里可回看（ZCode 式胶囊）。
 const runningItems = computed(() =>
-  items.value.filter((item) => ['running', 'queued', 'suspended'].includes(item.status)),
+  items.value.filter((item) => ACTIVE_STATUSES.includes(item.status)),
 )
 const primaryTask = computed(() => runningItems.value[0] || null)
 const extraCount = computed(() => Math.max(0, runningItems.value.length - 1))
@@ -51,6 +60,11 @@ const STATUS_KEYS: Record<string, string> = {
   suspended: 'taskDock.status.suspended',
   waiting_person: 'taskDock.status.waiting_person',
   killing: 'taskDock.status.killing',
+  completed: 'taskDock.status.completed',
+  failed: 'taskDock.status.failed',
+  cancelled: 'taskDock.status.cancelled',
+  stalled: 'taskDock.status.stalled',
+  lost: 'taskDock.status.lost',
 }
 
 const statusLabel = (status: string) => {
@@ -59,8 +73,11 @@ const statusLabel = (status: string) => {
 }
 
 const statusClass = (status: string) => {
+  if (status === 'stalled') return 'bg-amber-600'
   if (status === 'suspended') return 'bg-amber-500'
   if (status === 'waiting_person') return 'bg-orange-500'
+  if (status === 'failed') return 'bg-red-500'
+  if (status === 'lost' || status === 'cancelled') return 'bg-slate-500'
   if (status === 'queued' || status === 'killing') return 'bg-slate-400'
   return 'bg-emerald-500'
 }
@@ -79,6 +96,32 @@ const formatElapsed = (startedAt: number) => {
 const elapsedLabel = (startedAt: number) => {
   void clockTick.value
   return formatElapsed(startedAt)
+}
+
+// 终态子代理的结果摘要展开状态（key = kind:id）
+const expanded = ref<Set<string>>(new Set())
+const itemKey = (item: RunningTaskItem) => `${item.kind}:${item.id}`
+const isExpanded = (item: RunningTaskItem) => expanded.value.has(itemKey(item))
+const toggleExpand = (item: RunningTaskItem) => {
+  const next = new Set(expanded.value)
+  if (next.has(itemKey(item))) next.delete(itemKey(item))
+  else next.add(itemKey(item))
+  expanded.value = next
+}
+const resultPreview = (item: RunningTaskItem) => {
+  const value = item.detail?.result_preview
+  return typeof value === 'string' ? value.trim() : ''
+}
+const childConversationId = (item: RunningTaskItem) => {
+  const value = item.detail?.child_conversation_id
+  return typeof value === 'string' ? value : ''
+}
+const durationLabel = (item: RunningTaskItem) => {
+  const value = item.detail?.duration_seconds
+  if (typeof value !== 'number' || value <= 0) return ''
+  const minutes = Math.floor(value / 60)
+  const seconds = value % 60
+  return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`
 }
 
 /** 用「ID + 状态 + 标题」判断数据是否变化；不变时不替换数组引用。 */
@@ -314,10 +357,36 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-subtle">
                   <span>{{ statusLabel(item.status) }}</span>
-                  <span v-if="item.started_at">{{ elapsedLabel(item.started_at) }}</span>
+                  <span v-if="item.started_at">
+                    {{
+                      ACTIVE_STATUSES.includes(item.status)
+                        ? elapsedLabel(item.started_at)
+                        : durationLabel(item)
+                    }}
+                  </span>
                   <span v-if="item.kind === 'terminal' && item.detail?.cwd" class="truncate">
                     {{ item.detail.cwd }}
                   </span>
+                </div>
+                <div
+                  v-if="resultPreview(item)"
+                  class="mt-1.5 rounded-md bg-surface-3/40 px-2 py-1 text-[11px] leading-relaxed text-muted"
+                >
+                  <p :class="isExpanded(item) ? 'whitespace-pre-wrap' : 'line-clamp-2'">
+                    {{ resultPreview(item) }}
+                  </p>
+                  <button
+                    v-if="resultPreview(item).length > 80"
+                    type="button"
+                    class="mt-0.5 text-[11px] text-accent hover:underline"
+                    @click="toggleExpand(item)"
+                  >
+                    {{
+                      isExpanded(item)
+                        ? t('taskDock.actions.collapse')
+                        : t('taskDock.actions.expand')
+                    }}
+                  </button>
                 </div>
               </div>
             </div>
@@ -353,6 +422,20 @@ onBeforeUnmount(() => {
                 @click="act(item, 'cancel')"
               >
                 {{ t('taskDock.actions.cancel') }}
+              </AppButton>
+              <AppButton
+                v-if="childConversationId(item)"
+                variant="text"
+                size="mini"
+                :title="t('taskDock.hints.openChild')"
+                @click="
+                  $router.push({
+                    path: '/home',
+                    query: { conversation_id: childConversationId(item) },
+                  })
+                "
+              >
+                {{ t('taskDock.actions.openChild') }}
               </AppButton>
               <AppButton
                 v-if="item.kind === 'confirmation'"

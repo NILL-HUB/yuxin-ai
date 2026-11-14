@@ -90,6 +90,63 @@ class SubtaskRegistryService:
         self._memory_runs: dict[str, dict[str, SubtaskStatus]] = {}
         self._memory_meta: dict[str, dict[str, Any]] = {}
         self._cancel_tokens: dict[str, Any] = {}
+        # 按子任务取消（跨进程）：API 进程写 Redis，执行进程带节流读取。
+        self._cancelled_tasks: set[str] = set()
+        self._cancel_checked_at: dict[str, float] = {}
+
+    @classmethod
+    def _cancel_key(cls, request_id: str, task_id: str) -> str:
+        return f"agent:subtask:cancel:{request_id}:{task_id}"
+
+    def request_task_cancel(self, request_id: str, task_id: str) -> bool:
+        """请求取消单个子任务（不影响同轮其它子任务）。
+
+        ZCode 的 TaskStop 语义：只停指定任务；主 turn / 其它子代理继续。
+        """
+        request_id = str(request_id or "")
+        task_id = str(task_id or "")
+        if not request_id or not task_id:
+            return False
+        pair = f"{request_id}:{task_id}"
+        self._cancelled_tasks.add(pair)
+        client = self._client()
+        if client is not None:
+            try:
+                client.setex(self._cancel_key(request_id, task_id), self._TTL_SECONDS, "1")
+            except Exception:
+                logger.warning("写入子任务取消标记失败 task=%s", task_id, exc_info=True)
+        return True
+
+    def is_task_cancelled(
+        self, request_id: str, task_id: str, *, refresh_seconds: float = 1.0
+    ) -> bool:
+        """是否已请求取消该子任务。
+
+        跨进程场景下执行者需要读 Redis，但事件回调频率很高；同一任务最多每
+        ``refresh_seconds`` 读一次，避免每个 thought 都打 Redis。
+        """
+        request_id = str(request_id or "")
+        task_id = str(task_id or "")
+        if not request_id or not task_id:
+            return False
+        pair = f"{request_id}:{task_id}"
+        if pair in self._cancelled_tasks:
+            return True
+        client = self._client()
+        if client is None:
+            return False
+        now = time.time()
+        last = self._cancel_checked_at.get(pair, 0.0)
+        if now - last < refresh_seconds:
+            return False
+        self._cancel_checked_at[pair] = now
+        try:
+            if client.exists(self._cancel_key(request_id, task_id)):
+                self._cancelled_tasks.add(pair)
+                return True
+        except Exception:
+            logger.debug("读取子任务取消标记失败 task=%s", task_id, exc_info=True)
+        return False
 
     @classmethod
     def _meta_key(cls, request_id: str) -> str:

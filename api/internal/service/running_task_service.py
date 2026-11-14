@@ -66,6 +66,15 @@ def _timestamp(value: Any) -> int:
         return 0
 
 
+def _duration_seconds(started_at: Any, ended_at: Any) -> int:
+    """任务耗时（终态取 ended_at，运行中按当前时间）；解析失败返回 0。"""
+    start = _timestamp(started_at)
+    if not start:
+        return 0
+    end = _timestamp(ended_at) or int(datetime.now(UTC).timestamp())
+    return max(0, end - start)
+
+
 def is_scope_paused(scope: str) -> bool:
     """协作式暂停标记的唯一读取入口（Agent/协调器也走这里，禁止各读各的 key）。"""
     scope = str(scope or "").strip()
@@ -176,15 +185,54 @@ class RunningTaskService(BaseService):
         except Exception:
             logger.warning("读取子任务列表失败 conversation=%s", conversation_id, exc_info=True)
             return []
+        if not tasks:
+            return []
+
+        # 只展示最近一轮主消息的子代理：历史轮次不占任务坞；本轮包含终态——
+        # 子代理完成后不再从坞里凭空消失，可展开结果/进入子会话（ZCode 式胶囊）。
+        latest_parent = ""
+        for task in reversed(tasks):
+            latest_parent = str(task.get("parent_message_id") or "")
+            if latest_parent:
+                break
+        recent = [
+            task
+            for task in tasks
+            if str(task.get("parent_message_id") or "") == latest_parent
+        ][-10:]
+
+        # 活跃度事实来自 SubtaskRegistry（执行态权威）：它记录最后一次真实进展
+        # （模型请求/工具开始结束），比 DB 的 created_at 更能区分「在跑」与「卡住」。
+        # 这里只用于**展示** stalled 提醒，绝不据此终止任务（ZCode 同语义：
+        # 无进展只提醒主代理，停不停由主代理/用户决定）。
+        live_snapshots: dict[str, dict] = {}
+        if latest_parent:
+            try:
+                from internal.service.subtask_registry_service import SubtaskRegistryService
+
+                snapshot = SubtaskRegistryService().snapshot(latest_parent)
+                for item in (snapshot or {}).get("items") or []:
+                    if isinstance(item, dict) and item.get("task_id"):
+                        live_snapshots[str(item["task_id"])] = item
+            except Exception:
+                logger.debug("读取子任务活跃快照失败（仅影响停滞提示）", exc_info=True)
 
         items: list[dict] = []
-        for task in tasks:
+        for task in recent:
             status = str(task.get("status") or "")
-            if status not in ("pending", "running"):
-                continue
+            active = status in ("pending", "running")
             task_id = str(task.get("id") or "")
-            parent_id = str(task.get("task_id") or "")  # 主任务 message_id
-            paused = self.is_paused(f"{parent_id}:{task_id}") if parent_id else False
+            parent_id = str(task.get("parent_message_id") or "")  # 主任务 message_id
+            paused = self.is_paused(f"{parent_id}:{task_id}") if parent_id and active else False
+            payload = task.get("result_payload") or {}
+            result_preview = ""
+            if isinstance(payload, dict):
+                result_preview = str(payload.get("answer") or "").strip()
+            live = live_snapshots.get(str(task.get("task_id") or "")) or {}
+            stalled = bool(active and live.get("stall_warning"))
+            display_status = (
+                "stalled" if stalled else ("suspended" if paused else status or "pending")
+            )
             items.append(
                 {
                     "id": task_id,
@@ -192,18 +240,26 @@ class RunningTaskService(BaseService):
                     "title": str(task.get("agent_name") or "").strip()
                     or str(task.get("summary") or "").strip()
                     or "子代理",
-                    "status": "suspended" if paused else status,
+                    "status": display_status,
                     "started_at": _timestamp(task.get("created_at")),
                     "conversation_id": conversation_id,
                     "message_id": parent_id,
                     "parent_id": parent_id,
-                    "suspendable": bool(parent_id) and not paused,
+                    "suspendable": bool(parent_id) and active and not paused,
                     "resumable": paused,
-                    "cancellable": True,
+                    "cancellable": active,
                     "detail": {
                         "task_id": task.get("task_id"),
                         "agent_id": task.get("agent_id"),
                         "summary": task.get("summary"),
+                        "result_preview": result_preview[:500],
+                        "child_conversation_id": task.get("child_conversation_id"),
+                        "ended_at": task.get("ended_at"),
+                        "duration_seconds": _duration_seconds(
+                            task.get("created_at"), task.get("ended_at")
+                        ),
+                        "last_activity_at": live.get("last_activity_at"),
+                        "stall_warning": stalled,
                     },
                 }
             )
@@ -342,7 +398,20 @@ class RunningTaskService(BaseService):
             task = self._find_subtask(conversation_id, task_id)
             if not task:
                 return {"ok": False, "error": "子任务不存在"}
-            parent_id = str(task.get("task_id") or "")
+            parent_id = str(task.get("parent_message_id") or "")
+            if not parent_id:
+                return {"ok": False, "error": "子任务缺少所属主任务，无法挂起"}
+            if self._active_run_for_message(account, conversation_id, parent_id) is None:
+                # owner 已结束：执行进程早已不在，挂起只会制造「假暂停」——
+                # 直接把僵尸收敛为终态并明确告知（2026-11-15 实测诉求）。
+                self._finish_subtask(
+                    conversation_id,
+                    parent_id,
+                    task,
+                    status="failed",
+                    reason="所属主任务已结束，子任务未收尾（自动收敛）",
+                )
+                return {"ok": False, "error": "任务已结束，无法挂起（已自动收尾）"}
             self.set_paused(f"{parent_id}:{task_id}", True)
             return {"ok": True, "status": "suspended"}
         if kind == KIND_TERMINAL:
@@ -365,7 +434,7 @@ class RunningTaskService(BaseService):
             task = self._find_subtask(conversation_id, task_id)
             if not task:
                 return {"ok": False, "error": "子任务不存在"}
-            parent_id = str(task.get("task_id") or "")
+            parent_id = str(task.get("parent_message_id") or "")
             self.set_paused(f"{parent_id}:{task_id}", False)
             return {"ok": True, "status": "running"}
         if kind == KIND_TERMINAL:
@@ -391,18 +460,30 @@ class RunningTaskService(BaseService):
             task = self._find_subtask(conversation_id, task_id)
             if not task:
                 return {"ok": False, "error": "子任务不存在"}
-            parent_id = str(task.get("task_id") or "")
+            parent_id = str(task.get("parent_message_id") or "")
+            if not parent_id:
+                return {"ok": False, "error": "子任务缺少所属主任务，无法终止"}
             self.set_paused(f"{parent_id}:{task_id}", False)
-            # 子任务没有独立执行句柄：取消整轮并在本波结束生效（与现有 /subtasks/cancel 一致）
+            # 只取消该子任务（ZCode TaskStop 语义），不终止主 turn/其它子代理。
+            # 跨进程：API 进程写 Redis 标记，执行进程在事件回调里带节流读取。
             try:
                 from internal.service.subtask_registry_service import SubtaskRegistryService
 
-                registry = SubtaskRegistryService()
-                cancelled = registry.cancel(parent_id) if parent_id else False
+                SubtaskRegistryService().request_task_cancel(
+                    parent_id, str(task.get("task_id") or "")
+                )
             except Exception:
-                logger.warning("取消子任务失败 task=%s", task_id, exc_info=True)
-                cancelled = False
-            return {"ok": True, "status": "cancelling", "cancelled": bool(cancelled)}
+                logger.warning("请求子任务取消失败 task=%s", task_id, exc_info=True)
+            # 立即落终态：不等执行线程自然退出，任务坞下一次轮询即消失；
+            # 执行侧读到标记后也会把该任务收为 cancelled（幂等）。
+            self._finish_subtask(
+                conversation_id,
+                parent_id,
+                task,
+                status="cancelled",
+                reason="用户终止子代理",
+            )
+            return {"ok": True, "status": "cancelled"}
         if kind == KIND_TERMINAL:
             return self._worker_action(account, "/exec_kill", task_id)
         return {"ok": False, "error": f"不支持终止类型: {kind}"}
@@ -416,6 +497,50 @@ class RunningTaskService(BaseService):
             if str(task.get("id") or "") == task_id:
                 return task
         return None
+
+    def _active_run_for_message(
+        self, account, conversation_id: str, message_id: str
+    ) -> dict | None:
+        """该主消息是否仍有活跃 run（判断子任务是否还有执行者）。"""
+        target = str(message_id or "").strip()
+        if not target:
+            return None
+        for item in self._chat_runs(account, conversation_id):
+            if str(item.get("message_id") or "") == target:
+                return item
+        return None
+
+    def _finish_subtask(
+        self,
+        conversation_id: str,
+        parent_message_id: str,
+        task: dict,
+        *,
+        status: str,
+        reason: str,
+    ) -> None:
+        """把一个子任务落为终态（失败只记日志，不影响接口返回）。"""
+        try:
+            root_id = UUID(conversation_id)
+            parent_id = UUID(parent_message_id)
+            task_key = str(task.get("task_id") or "")
+            if not task_key:
+                return
+            if status == "failed":
+                self.task_session_service.mark_failed(
+                    root_id, parent_id, task_key, reason
+                )
+            else:
+                self.task_session_service.mark_cancelled(
+                    root_id, parent_id, task_key, reason
+                )
+        except Exception:
+            logger.warning(
+                "子任务终态写入失败 conversation=%s task=%s",
+                conversation_id,
+                task.get("id"),
+                exc_info=True,
+            )
 
     @staticmethod
     def _worker_action(account, purpose: str, task_id: str) -> dict:

@@ -97,6 +97,8 @@ class MultiAgentExecutor:
         conversation_id = str(conversation.id)
         message_id = str(message.id)
         routing_decision = routing_decision or {}
+        # 协调器线程句柄：异常路径也要能取消/等待它，避免子代理变孤儿。
+        thread = None
         try:
             plan = self._build_plan(query, execution_mode, routing_decision)
             # task_session 持久投影（执行态仍以 SubtaskRegistry 为准）。
@@ -224,11 +226,39 @@ class MultiAgentExecutor:
                     conversation_id,
                     message_id,
                 )
+            # 生命周期收尾：正常结束也要等协调器线程退出（通常是立即返回），
+            # 避免线程里的 mark_* 在 SSE 结束之后才落库、与任务坞轮询赛跑。
+            self._shutdown_coordinator_thread(thread, cancel=False)
             yield self._agent_end_sse(conversation_id, message_id)
         except Exception as e:
             logger.warning("MultiAgentExecutor 执行失败: %s", e, exc_info=True)
+            # 异常/停止：取消协调器并等待线程收口，绝不让子代理成为无人管理的孤儿。
+            self._shutdown_coordinator_thread(thread, cancel=True)
             yield self._fallback_sse(conversation_id, message_id)
             yield self._agent_end_sse(conversation_id, message_id)
+
+    def _shutdown_coordinator_thread(self, thread, *, cancel: bool) -> None:
+        """取消并等待协调器线程退出（幂等；失败只记日志）。
+
+        历史缺陷：协调器跑在 daemon 线程里，用户停止/异常/进程退出时主流程直接
+        返回，线程被遗弃——子任务状态永远停在 running，任务坞显示几百分钟。
+        """
+        if cancel:
+            try:
+                if self.cancel_token is not None:
+                    self.cancel_token.cancel()
+            except Exception:
+                logger.debug("取消协调器令牌失败", exc_info=True)
+        if thread is None:
+            return
+        try:
+            thread.join(timeout=5.0)
+            if thread.is_alive():
+                logger.warning(
+                    "协调器线程 5s 内未退出（已放弃等待） message=%s", self.message_id
+                )
+        except Exception:
+            logger.debug("等待协调器线程失败", exc_info=True)
 
     def _build_plan(self, query, execution_mode, routing_decision: dict) -> TaskPlan:
         mode = execution_mode if execution_mode in _MULTI_AGENT_MODES else "multi_agent_parallel"
@@ -535,6 +565,10 @@ class MultiAgentExecutor:
         return f"event: {QueueEvent.AGENT_MESSAGE.value}\ndata:{json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+class SubtaskCancelledError(Exception):
+    """用户取消了单个子代理（只终止该任务，同轮其它子任务继续）。"""
+
+
 class _SubtaskTaskExecutor:
     """ExecutionCoordinator 的 TaskExecutor 适配：每个子任务包一层实时事件。
 
@@ -782,6 +816,19 @@ class _SubtaskTaskExecutor:
 
             def _event_emitter_with_activity(thought: AgentThought) -> None:
                 if self.host.subtask_registry is not None:
+                    # 按子任务取消：只停当前任务（ZCode TaskStop 语义），
+                    # 不影响同轮其它子代理。标记由 API 进程写 Redis，这里带节流读取。
+                    try:
+                        if self.host.subtask_registry.is_task_cancelled(
+                            self.message_id, item.task_id
+                        ):
+                            raise SubtaskCancelledError(
+                                f"子任务已取消: {item.task_id}"
+                            )
+                    except SubtaskCancelledError:
+                        raise
+                    except Exception:
+                        logger.debug("检查子任务取消标记失败", exc_info=True)
                     try:
                         self.host.subtask_registry.mark_activity(
                             self.message_id,
@@ -867,6 +914,29 @@ class _SubtaskTaskExecutor:
                 item,
                 status=ProgressStatus.ERROR if errors else ProgressStatus.SUCCESS,
                 text=self._result_preview(result),
+            )
+            return result
+        except SubtaskCancelledError as e:
+            # 只终止当前子代理：落 cancelled（不是 failed），其它子任务继续。
+            logger.info("子任务按用户请求取消 task=%s", item.task_id)
+            self._emit_agent_progress(item, status=ProgressStatus.CANCELLED)
+            self._mark_task_cancelled(item, str(e))
+            result = {
+                "agent_id": item.agent_id or item.task_id,
+                "task_id": item.task_id,
+                "answer": "",
+                "errors": [],
+                "warnings": ["subtask_cancelled"],
+                "confidence": 0,
+                "cancelled": True,
+            }
+            self.sse_queue.put(
+                MultiAgentExecutor._subtask_completed_sse(
+                    item,
+                    result,
+                    self.conversation_id,
+                    self.message_id,
+                )
             )
             return result
         except Exception as e:  # noqa: BLE001
@@ -973,6 +1043,15 @@ class _SubtaskTaskExecutor:
             )
         except Exception:
             logger.debug("task_session failed 更新失败", exc_info=True)
+
+    def _mark_task_cancelled(self, item, reason: str) -> None:
+        try:
+            root_id, message_id = self._task_ids()
+            self._task_service().mark_cancelled(
+                root_id, message_id, str(item.task_id), reason
+            )
+        except Exception:
+            logger.debug("task_session cancelled 更新失败", exc_info=True)
 
     @staticmethod
     def _result_preview(result: dict) -> str:
