@@ -199,6 +199,7 @@ docker/ui-prod.sh         # 或 Windows: docker\ui-prod.ps1
 ```
 
 - `llmops-ui` 以 dev 镜像运行 Vite 开发服务器（http://localhost:3000，热更新，源码挂载，保存即生效）
+- 生产 UI 镜像内部 nginx 的 `/api`、`/api/socket.io/` 必须用 `resolver 127.0.0.11 + 变量 proxy_pass` 动态解析上游；静态 `proxy_pass http://llmops-api:5001` 会在 Docker 重启/重建后缓存旧 IP（3000 端口 502）。脚本里的 `docker restart llmops-ui` 只是切换后端套件时的兜底，不覆盖 Docker 整体重启
 - 不变更 `container_name` 与端口，外层 `llmops-nginx`（http://localhost:80）无需改动即透传
 
 ### 方式三：后端开发 / 生产套件（一键切换，唯一规范路径）

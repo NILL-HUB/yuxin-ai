@@ -329,6 +329,7 @@
 - **唯一 dev 覆盖**：前端开发模式只允许叠加 `docker/docker-compose.ui-dev.yaml`（保留 nginx、端口一致、src 挂载 HMR）。`docker/docker-compose.dev.yaml`（禁用 nginx / 5173）已**删除**，禁止重建或另造第二个 dev 覆盖文件。
 - **切换只走脚本**：进入/退出开发模式一律用 `docker/ui-dev.{ps1,sh}` / `docker/ui-prod.{ps1,sh}`（命令带 `--build`）；不手动 `docker compose up` 某个分支而绕过脚本。
 - **nginx 必须重启**：UI 镜像重建（尤其 `ui-prod` 切换）后必须 `docker restart llmops-nginx` 重新生成其上游配置；脚本已内置，勿删。
+- **UI 内部 nginx 必须动态解析上游**：`ui/docker/nginx/nginx.conf` 的 `/api`、`/api/socket.io/` 只允许 `resolver 127.0.0.11 valid=10s + 变量 proxy_pass`，禁止静态 `proxy_pass http://llmops-api:5001`。静态写法只在容器启动时解析一次 IP；Docker 重启/重建顺序不定时（UI 先于 API 恢复）会一直指向旧 IP，表现为 3000 端口用户端/管理端全部 502（2026-11-14 实测）。脚本里的 `docker restart llmops-ui` 只是切换后端套件时的兜底，不覆盖 Docker 整体重启。
 - **dev 模式下源码改动不 rebuild**：`llmops-ui` 运行 Vite 时源码经 volume 挂载（`ui/src` 等），保存即 HMR，无需重建；依赖变更（`package.json`）才需重建 dev 镜像。
 - **OAuth 回调端口**：`api/.env(.example)` 的 `*_REDIRECT_URI` 指向**规范 dev 端口 3000**（nginx 统一入口），与 `5173` 等旧端口无关，改动前端端口时同步核对。
 
