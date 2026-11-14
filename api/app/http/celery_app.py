@@ -116,6 +116,7 @@ TASK_MODULES = [
     "internal.task.effect_tasks",
     "internal.task.work_item_tasks",
     "internal.task.proactive_assessment_tasks",
+    "internal.task.proactive_user_model_tasks",
     "internal.task.proactive_email_tasks",
     "internal.task.tool_usage_tasks",
     "internal.task.tool_lifecycle_tasks",
@@ -263,6 +264,13 @@ beat_schedule.update(
         "work-item-cleanup": {
             "task": "internal.task.work_item_tasks.cleanup_work_items",
             "schedule": crontab(hour=4, minute=50),  # 每日 04:50 清理 30 天前终态工作项
+            "args": [],
+        },
+        "user-model-shadow-suggestions": {
+            # 每日 09:10：用户模型预测写**影子**动态（delivery_level=0，不投递）。
+            # 目的是积累样本 + 审计证据链，准确率验证后再决定是否接入投递。
+            "task": "internal.task.proactive_user_model_tasks.generate_user_model_suggestions",
+            "schedule": crontab(hour=9, minute=10),
             "args": [],
         },
     }

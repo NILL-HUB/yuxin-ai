@@ -155,11 +155,22 @@ class UserModelPredictor:
 
     # ------------------------------------------------------------------
     def predict(
-        self, owner_key: str, *, now: Optional[Any] = None, limit: int = 3
+        self,
+        owner_key: str,
+        *,
+        now: Optional[Any] = None,
+        limit: int = 3,
+        as_of: Optional[Any] = None,
     ) -> list[PredictedNeed]:
-        """返回 ≤`limit` 个候选；任何环节失败都返回空列表（绝不抛给调用方）。"""
+        """返回 ≤`limit` 个候选；任何环节失败都返回空列表（绝不抛给调用方）。
+
+        Args:
+            as_of: **历史时刻快照**（严谨离线回放用）。非空时只读
+                ``created_at <= as_of`` 的记忆，模拟「当时的记忆状态」——
+                否则用最终记忆去预测历史某轮会泄漏未来信息，指标虚高。
+        """
         try:
-            signals = self._collect_signals(owner_key, now=now)
+            signals = self._collect_signals(owner_key, now=now, as_of=as_of)
         except Exception:
             logger.warning("user_model_predict: 收集信号失败", exc_info=True)
             return []
@@ -172,8 +183,18 @@ class UserModelPredictor:
         )
 
     # ------------------------------------------------------------------
-    def _collect_signals(self, owner_key: str, *, now: Optional[Any] = None) -> dict:
-        """收集三类信号：画像记忆、近期流水、时间上下文。"""
+    def _collect_signals(
+        self,
+        owner_key: str,
+        *,
+        now: Optional[Any] = None,
+        as_of: Optional[Any] = None,
+    ) -> dict:
+        """收集三类信号：画像记忆、近期流水、时间上下文。
+
+        ``as_of`` 非空时：只取 ``created_at <= as_of`` 的记忆（历史切片），
+        且「近 N 天」也以 as_of 为基准——这是离线回放不泄漏未来信息的唯一保证。
+        """
         from datetime import UTC, datetime, timedelta
 
         from internal.entity.memory_owner_entity import MemoryOwnerKey
@@ -184,6 +205,7 @@ class UserModelPredictor:
         owner = MemoryOwnerKey.parse(owner_key)
         where, binds = owner.pg_sql_predicate("um")
         current = now or datetime.now(UTC)
+        cutoff = as_of or current
 
         rows = db.session.execute(
             _sql(
@@ -192,6 +214,7 @@ class UserModelPredictor:
                     FROM user_memory um
                     WHERE {where}
                       AND um.status = 'active'
+                      AND um.created_at <= :cutoff
                       AND (um.memory_type IN
                              ('preference','habit','identity','goal','capability','aversion')
                            OR um.created_at >= :since)
@@ -201,7 +224,8 @@ class UserModelPredictor:
             ),
             {
                 **binds,
-                "since": current - timedelta(days=self.RECENT_DAYS),
+                "cutoff": cutoff,
+                "since": cutoff - timedelta(days=self.RECENT_DAYS),
                 "limit": self.MAX_PROFILE_SIGNALS,
             },
         ).fetchall()
