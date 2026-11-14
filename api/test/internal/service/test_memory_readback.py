@@ -151,6 +151,14 @@ class TestRetrieveUserMemoryForChat:
 
     def test_system1_digest_hit_returns_digest(self, monkeypatch):
         _patch_deps(monkeypatch, digest_text="用户喜欢 Python", engine_enabled=True)
+        # 召回判定门显式判 full（"帮我写代码"属通用任务 → 需要画像摘要；
+        # 不 mock 会让测试依赖真实 LLM 是否可用）
+        from internal.service.memory.recall_gate import RecallNeed
+
+        monkeypatch.setattr(
+            "internal.service.memory.recall_gate.MemoryRecallGate.judge",
+            lambda self, q: RecallNeed("full", "test", source="test"),
+        )
         service = _service()
         outcome = service._start_user_memory_recall(
             account_id=_TEST_ACCOUNT_ID, query="帮我写代码", conversation_id="c1"

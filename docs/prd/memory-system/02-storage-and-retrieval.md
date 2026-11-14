@@ -1138,6 +1138,16 @@ class StorageTier(enum.IntEnum):
 >   `MemoryRetriever._time_decay` 共用它，`time_decay_half_life_hours` 第二套曲线已删除。
 > - **再巩固**：cold 命中后 `reconsolidate_cold_nodes` 升 hot、刷新访问、显著性 +0.1
 >   （上限 1.0），并同步 PG 投影。
+> - **召回需求判定门（2026-11-15，`memory/recall_gate.py`）**：每条用户消息在检索**之前**
+>   先判三档——`none`（寒暄/时间/纯任务 → **什么都不注入**）/ `profile`（只注入画像）/
+>   `full`（完整召回）。规则快路径只判「确定无个人指涉」的寒暄与时间（毫秒级，省一次 LLM），
+>   其余交 cheap LLM（2.5s 超时，**超时/失败 fail-open 到 full**，绝不因判定失败而失忆），
+>   结果按 query 缓存 5 分钟。判定与检索**并行**（`none` 时丢弃检索结果），
+>   总延迟 ≈ max(判定, 检索)。此前无此门，导致「问现在几点」也召回画像流水。
+> - **日记只记用户侧（2026-11-15）**：`_write_diary` 的 content 改为 `用户问过：{query}`，
+>   **不再拼助手回答**（助手回答是生成结果，注入 system prompt 后模型会复述
+>   「我记得你之前提到过：用户：…；助手：…」）。日记召回同时收窄到
+>   `intent ∈ (reflection, meta)` 或 `open_ended_recall`（原实现任何查询都补 20 条）。
 > - **深回忆（无预算深检，2026-11-14）**：用户**显式**说「你是不是忘了 / 再仔细想想 /
 >   我说过什么」时（`MemoryRecallPolicy.is_deep_recall()`，15 个 marker），
 >   plan 为 `deep_recall=True` → 预算提到 `DEEP_RECALL_BUDGET_SECONDS=20s`
