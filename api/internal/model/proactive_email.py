@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -60,10 +61,19 @@ class ProactiveEmailOutbox(Base):
     subject = Column(
         String(512), nullable=False, server_default=text("''::character varying")
     )
-    # sent / replied / failed
+    # sent / replied（首次回复后置 replied，但**不阻断后续轮次**）
     status = Column(
         String(32), nullable=False, server_default=text("'sent'::character varying")
     )
+    # 邮件线程：用户最近一封回复 / 小钰最近一封回信的 RFC Message-ID。
+    # 同一主题允许多轮往返，回信靠 In-Reply-To 串到用户上一封邮件上。
+    last_inbound_message_id = Column(
+        String(512), nullable=False, server_default=text("''::character varying")
+    )
+    last_agent_message_id = Column(
+        String(512), nullable=False, server_default=text("''::character varying")
+    )
+    turn_count = Column(Integer, nullable=False, server_default=text("0"))
     error = Column(Text, nullable=False, server_default=text("''::text"))
     sent_at = Column(
         DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP(0)")

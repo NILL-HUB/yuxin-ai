@@ -175,8 +175,9 @@ def test_reply_quota_blocks_after_limit(monkeypatch):
         "internal.extension.redis_extension.redis_client", _Redis()
     )
 
-    results = [mod.ProactiveEmailService._consume_reply_quota("acc-1") for _ in range(6)]
-    assert results == [True, True, True, True, True, False]
+    results = [mod.ProactiveEmailService._consume_reply_quota("acc-1") for _ in range(7)]
+    assert results[:6] == [(True, "")] * 6
+    assert results[6] == (False, "burst_limited_1m")
 
 
 class _FakeQueryOne:
@@ -204,6 +205,15 @@ class _SessionByModel:
             return _FakeQueryOne([self.account])
         return _FakeQueryOne([])
 
+    def add(self, _obj):
+        return None
+
+    def commit(self):
+        return None
+
+    def rollback(self):
+        return None
+
 
 def _account_for(outbox, *, verified: bool):
     from datetime import datetime
@@ -218,22 +228,27 @@ def _account_for(outbox, *, verified: bool):
     )()
 
 
-def test_reply_to_already_answered_outbox_is_ignored(monkeypatch):
-    """一封通知只执行一次：已 replied 的 outbox 后续回复一律忽略。"""
+def test_reply_to_answered_outbox_is_allowed_for_multi_turn(monkeypatch):
+    """同一主题允许多轮往返：已 replied 的 outbox 仍接受后续回复。"""
     outbox = _Outbox(token="abcd1234", header="<proactive-10@example.com>")
     outbox.status = "replied"
+    outbox.turn_count = 1
     service = mod.ProactiveEmailService(session=_SessionByModel(_account_for(outbox, verified=True)))
     recorded = {}
+    triggered = {}
     monkeypatch.setattr(service, "_match_outbox", lambda **_k: outbox)
-    monkeypatch.setattr(service, "_record_inbound", lambda **kw: recorded.update(kw) or object())
-    monkeypatch.setattr(service, "_trigger_agent", lambda **_k: (_ for _ in ()).throw(AssertionError("must not run")))
+    monkeypatch.setattr(service, "_record_inbound", lambda **kw: recorded.update(kw) or type("Inbound", (), {})())
+    monkeypatch.setattr(service, "_consume_reply_quota", lambda *_a, **_k: (True, ""))
+    monkeypatch.setattr(service, "_trigger_agent", lambda **kw: triggered.update(kw) or "run-1")
 
     outcome = service._handle_message(
         _reply(subject="Re: [XY-abcd1234]", body="继续", in_reply_to="<proactive-10@example.com>").as_bytes()
     )
 
-    assert outcome == "ignored"
-    assert recorded["error"] == "already_replied"
+    assert outcome == "processed"
+    assert recorded["status"] == "processed"
+    assert triggered["text"] == "继续"
+    assert outbox.turn_count == 2
 
 
 def test_reply_from_unverified_email_is_ignored(monkeypatch):

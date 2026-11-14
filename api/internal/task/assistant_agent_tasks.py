@@ -66,6 +66,54 @@ def _start_work_item(work_item_id: str) -> None:
         logger.warning("同步对话工作项开始状态失败 work_item=%s", work_item_id, exc_info=True)
 
 
+def _send_email_reply_if_needed(
+    email_outbox_id: str,
+    *,
+    message_id: str,
+    conversation_id: str,
+    status_code: str,
+    error: str = "",
+) -> None:
+    """邮件触发的 run 完成后，把结果回信到同一邮件线程。
+
+    用户回复邮件 → 小钰执行 → 小钰回信 → 用户可继续回复，形成多轮闭环。
+    失败只记录，不影响 run 本身。
+    """
+    outbox_id = str(email_outbox_id or "").strip()
+    if not outbox_id:
+        return
+    answer = ""
+    if message_id:
+        try:
+            from uuid import UUID
+
+            from internal.extension.database_extension import db
+            from internal.model import Message
+
+            msg = (
+                db.session.query(Message)
+                .filter(Message.id == UUID(str(message_id)))
+                .one_or_none()
+            )
+            if msg is not None:
+                answer = str(msg.answer or "")
+        except Exception:
+            logger.warning(
+                "读取邮件任务回答失败 message_id=%s", message_id, exc_info=True
+            )
+    try:
+        from internal.service.proactive_email_service import ProactiveEmailService
+
+        ProactiveEmailService().send_agent_reply(
+            outbox_id=outbox_id,
+            answer=answer,
+            error=error if status_code != "completed" else "",
+            conversation_id=str(conversation_id or ""),
+        )
+    except Exception:
+        logger.warning("邮件任务回信失败 outbox=%s", outbox_id, exc_info=True)
+
+
 def _finish_work_item(work_item_id: str, status: str, error: str = "") -> None:
     """把 chat run 终态同步到工作项；失败只记录，不影响 run 本身。"""
     if not work_item_id:
@@ -105,6 +153,7 @@ def _execute_chat_run(
     run_id: str,
     resume: bool = False,
     work_item_id: str = "",
+    email_outbox_id: str = "",
 ) -> dict:
     """把一次 chat 生成器消费到终态（可单测的纯执行段）。"""
     from internal.entity.conversation_entity import InvokeFrom
@@ -289,6 +338,13 @@ def _execute_chat_run(
             finish_kwargs["resume_token"] = last_resume_token
         run_service.finish(run_id, status_code, **finish_kwargs)
         _finish_work_item(work_item_id, status_code, error=error)
+        _send_email_reply_if_needed(
+            email_outbox_id=email_outbox_id,
+            message_id=message_id,
+            conversation_id=conversation_id,
+            status_code=status_code,
+            error=error,
+        )
         return {
             "executed": True,
             "status": status_code,
@@ -308,6 +364,13 @@ def _execute_chat_run(
             retryable=False,
         )
         _finish_work_item(work_item_id, "failed", error=str(exc))
+        _send_email_reply_if_needed(
+            email_outbox_id=email_outbox_id,
+            message_id=message_id,
+            conversation_id=conversation_id,
+            status_code="failed",
+            error=str(exc),
+        )
         return {"executed": False, "reason": "exception", "error": str(exc)}
     finally:
         timeout_event.set()
@@ -385,6 +448,7 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
         run_id=run_id,
         resume=bool(payload.get("resume")),
         work_item_id=str(payload.get("work_item_id") or ""),
+        email_outbox_id=str(payload.get("email_outbox_id") or ""),
     )
 
 

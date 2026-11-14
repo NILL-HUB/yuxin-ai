@@ -293,21 +293,10 @@ class ProactiveEmailService:
             )
             return "ignored"
 
-        # 一次性授权：一封通知只接受第一封回复。此前同一 outbox 可以被多封回复
-        # 反复触发（2026-11-14 实测一次回 3 封就执行了 3 次），等于一次授权
-        # 变成无限次执行。
-        if str(outbox.status or "") == "replied":
-            self._record_inbound(
-                message_id=message_id,
-                account_id=outbox.account_id,
-                outbox_id=outbox.id,
-                from_email=from_email,
-                subject=subject,
-                body_text=body_text,
-                status="ignored",
-                error="already_replied",
-            )
-            return "ignored"
+        # 同一主题允许多轮往返：用户回复 → 小钰执行并回信 → 用户继续回复，
+        # 直到用户主动不回复。这里**不做**「一封通知只执行一次」的门禁——
+        # 那会把正常的多轮对话截断成单次任务（2026-11-14 按产品要求调整）。
+        # 防滥用改由突发限流承担（短时间高频才判定异常）。
 
         account = (
             self.session.query(Account)
@@ -340,8 +329,9 @@ class ProactiveEmailService:
                 error="email_unverified",
             )
             return "ignored"
-        # 限频：邮件通道没有验证码，必须防止暴力/循环触发（每账号每小时 5 次）。
-        if not self._consume_reply_quota(account.id):
+        # 突发限流：正常多轮对话不受总次数限制，只有「短时间高频」才判定异常。
+        allowed, quota_reason = self._consume_reply_quota(account.id)
+        if not allowed:
             self._record_inbound(
                 message_id=message_id,
                 account_id=account.id,
@@ -350,7 +340,7 @@ class ProactiveEmailService:
                 subject=subject,
                 body_text=body_text,
                 status="ignored",
-                error="rate_limited",
+                error=quota_reason,
             )
             return "ignored"
 
@@ -396,6 +386,8 @@ class ProactiveEmailService:
 
         outbox.status = "replied"
         outbox.replied_at = _utcnow()
+        outbox.turn_count = int(outbox.turn_count or 0) + 1
+        outbox.last_inbound_message_id = message_id
         self.session.add(outbox)
         self.session.commit()
 
@@ -440,6 +432,11 @@ class ProactiveEmailService:
                 "resume": False,
                 "new_conversation": not bool(conversation_id),
                 "work_item_id": "",
+                # 邮件线程上下文：run 完成后由任务回信给用户，用户可继续回复。
+                "email_outbox_id": str(outbox.id),
+                "email_reply_to": str(outbox.last_inbound_message_id or ""),
+                "email_token": str(outbox.token or ""),
+                "email_subject": str(outbox.subject or ""),
             },
         )
         logger.info(
@@ -453,6 +450,95 @@ class ProactiveEmailService:
     # ------------------------------------------------------------------
     # 匹配与解析
     # ------------------------------------------------------------------
+    def send_agent_reply(
+        self,
+        *,
+        outbox_id,
+        answer: str = "",
+        error: str = "",
+        conversation_id: str = "",
+    ) -> bool:
+        """小钰完成邮件任务后，把结果回信到同一邮件线程。
+
+        用户收到回信后可直接继续回复，形成「小钰报告 → 用户回复 → 小钰执行并回信」
+        的多轮闭环；主题保留 ``[XY-token]``，后续回复仍能匹配到同一 outbox。
+        """
+        from internal.model import ProactiveEmailOutbox
+        from internal.service.mail_config_service import MailConfigService, send_smtp
+
+        outbox = None
+        try:
+            outbox = (
+                self.session.query(ProactiveEmailOutbox)
+                .filter(ProactiveEmailOutbox.id == UUID(str(outbox_id)))
+                .one_or_none()
+            )
+        except Exception:
+            logger.warning("读取邮件 outbox 失败 outbox=%s", outbox_id, exc_info=True)
+        if outbox is None:
+            return False
+
+        cfg = MailConfigService().get_send_config()
+        if not str(cfg.get("smtp_host") or "").strip():
+            return False
+        to_email = str(outbox.to_email or "").strip()
+        if not to_email:
+            return False
+
+        text = str(answer or "").strip()
+        if not text:
+            text = "这次执行没有产出文字结果。"
+            if error:
+                text += f"\n原因：{str(error)[:300]}"
+        max_chars = 8000
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n\n（内容较长，其余结果请在应用内查看）"
+
+        subject = str(outbox.subject or "小钰动态")
+        if not subject.lower().startswith("re:"):
+            subject = f"Re: {subject}"
+        token = str(outbox.token or "").strip()
+        if token and f"[XY-{token}]" not in subject:
+            subject = f"{subject} [XY-{token}]"
+
+        message_id = f"<agent-reply-{uuid4().hex}@{self._mail_domain(cfg)}>"
+        headers = {
+            "Message-ID": message_id,
+            "Reply-To": str(cfg.get("default_sender") or cfg.get("username") or ""),
+        }
+        reply_to = str(outbox.last_inbound_message_id or "").strip()
+        if reply_to:
+            headers["In-Reply-To"] = reply_to
+            headers["References"] = reply_to
+
+        try:
+            send_smtp(
+                cfg,
+                recipients=[to_email],
+                subject=subject,
+                body=text,
+                headers=headers,
+            )
+        except Exception:
+            logger.warning("小钰邮件回信发送失败 outbox=%s", outbox.id, exc_info=True)
+            return False
+
+        outbox.last_agent_message_id = message_id
+        if conversation_id and not outbox.conversation_id:
+            try:
+                outbox.conversation_id = UUID(str(conversation_id))
+            except (ValueError, TypeError):
+                pass
+        self.session.add(outbox)
+        self.session.commit()
+        logger.info(
+            "小钰邮件回信已发送 outbox=%s turn=%s to=%s",
+            outbox.id,
+            outbox.turn_count,
+            to_email,
+        )
+        return True
+
     def _match_outbox(self, *, msg, subject: str):
         from internal.model import ProactiveEmailOutbox
 
@@ -552,23 +638,35 @@ class ProactiveEmailService:
     # 基础设施
     # ------------------------------------------------------------------
     @staticmethod
-    def _consume_reply_quota(account_id, *, limit: int = 5) -> bool:
-        """每账号每小时最多 N 次邮件触发（Redis 滑动窗口近似：固定 1 小时桶）。
+    def _consume_reply_quota(
+        account_id, *, per_minute: int = 6, per_ten_minutes: int = 40
+    ) -> tuple[bool, str]:
+        """突发限流：正常多轮对话不受总次数限制，只有短时间高频才判定异常。
 
-        邮件通道没有验证码/二次确认，必须防止脚本循环触发导致算力被刷。
+        阈值：1 分钟 >6 次 或 10 分钟 >40 次 → 拒绝并标记 burst_limited_*。
+        正常「用户回复 → 小钰回信」一轮只消耗 1 次，6 次/分钟足够 6 轮快速往返；
+        不设「每小时 N 次」的硬上限，避免正常长对话被截断。
         Redis 不可用时放行（可用性优先），但记录告警。
         """
         try:
             from internal.extension.redis_extension import redis_client
 
-            key = f"proactive_email:reply_rate:{account_id}"
-            count = int(redis_client.incr(key))
-            if count == 1:
-                redis_client.expire(key, 3600)
-            return count <= limit
+            key_1m = f"proactive_email:burst:1m:{account_id}"
+            key_10m = f"proactive_email:burst:10m:{account_id}"
+            count_1m = int(redis_client.incr(key_1m))
+            if count_1m == 1:
+                redis_client.expire(key_1m, 60)
+            count_10m = int(redis_client.incr(key_10m))
+            if count_10m == 1:
+                redis_client.expire(key_10m, 600)
+            if count_1m > per_minute:
+                return False, "burst_limited_1m"
+            if count_10m > per_ten_minutes:
+                return False, "burst_limited_10m"
+            return True, ""
         except Exception:
-            logger.warning("邮件回复限频检查失败（放行）", exc_info=True)
-            return True
+            logger.warning("邮件回复突发限流检查失败（放行）", exc_info=True)
+            return True, ""
 
     def _connect_imap(self, cfg: dict):
         host = str(cfg.get("imap_host") or "").strip()
