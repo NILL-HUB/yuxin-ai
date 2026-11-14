@@ -266,6 +266,45 @@ class ProactiveEmailService:
                 error="self_sent_notification",
             )
             return "ignored"
+        if outbox is not None:
+            # 小钰自己的回信（<agent-reply-...>）与系统发件人发出的邮件都不是用户回复。
+            # 163 自测时回信会落回同一收件箱：若不拦截，系统会把回信当新指令再执行、
+            # 再回信，形成「自己回复自己」的无限循环（2026-11-14 实测大量重复邮件）。
+            if message_id.startswith("<agent-reply-") or (
+                str(outbox.last_agent_message_id or "").strip() == message_id
+            ):
+                self._record_inbound(
+                    message_id=message_id,
+                    account_id=outbox.account_id,
+                    outbox_id=outbox.id,
+                    from_email=from_email,
+                    subject=subject,
+                    body_text=body_text,
+                    status="ignored",
+                    error="self_sent_agent_reply",
+                )
+                return "ignored"
+            try:
+                from internal.service.mail_config_service import MailConfigService
+
+                cfg = MailConfigService().get_send_config()
+                system_sender = str(
+                    cfg.get("default_sender") or cfg.get("username") or ""
+                ).strip().lower()
+            except Exception:
+                system_sender = ""
+            if system_sender and from_email == system_sender:
+                self._record_inbound(
+                    message_id=message_id,
+                    account_id=outbox.account_id,
+                    outbox_id=outbox.id,
+                    from_email=from_email,
+                    subject=subject,
+                    body_text=body_text,
+                    status="ignored",
+                    error="self_sent_sender",
+                )
+                return "ignored"
         if outbox is None:
             self._record_inbound(
                 message_id=message_id,

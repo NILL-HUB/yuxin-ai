@@ -27,6 +27,8 @@ class _Outbox:
         self.to_email = to_email
         self.account_id = uuid4()
         self.conversation_id = None
+        self.last_agent_message_id = ""
+        self.turn_count = 0
 
 
 class _FakeQuery:
@@ -325,3 +327,44 @@ def test_send_agent_reply_prefers_triggering_message_id(monkeypatch):
     assert ok
     assert captured["headers"]["In-Reply-To"] == "<trigger@example.com>"
     assert captured["recipients"] == ["u@example.com"]
+
+
+def test_agent_reply_message_is_ignored(monkeypatch):
+    """小钰自己的回信落回收件箱时，不能当作用户回复再次执行（防自循环）。"""
+    outbox = _Outbox(token="abcd1234", header="<proactive-12@example.com>")
+    outbox.status = "replied"
+    outbox.last_agent_message_id = ""
+    service = mod.ProactiveEmailService(session=_SessionByModel(_account_for(outbox, verified=True)))
+    recorded = {}
+    monkeypatch.setattr(service, "_match_outbox", lambda **_k: outbox)
+    monkeypatch.setattr(service, "_record_inbound", lambda **kw: recorded.update(kw) or object())
+
+    msg = _reply(subject="Re: [XY-abcd1234]", body="这是小钰的回信内容", from_addr="u@example.com")
+    msg.replace_header("Message-ID", "<agent-reply-deadbeef@example.com>")
+
+    outcome = service._handle_message(msg.as_bytes())
+
+    assert outcome == "ignored"
+    assert recorded["error"] == "self_sent_agent_reply"
+
+
+def test_system_sender_message_is_ignored(monkeypatch):
+    """From 等于系统发件人的邮件一律忽略（163 自测时与系统邮箱同址）。"""
+    outbox = _Outbox(token="abcd1234", header="<proactive-13@example.com>")
+    outbox.status = "sent"
+    outbox.last_agent_message_id = ""
+    service = mod.ProactiveEmailService(session=_SessionByModel(_account_for(outbox, verified=True)))
+    recorded = {}
+    monkeypatch.setattr(service, "_match_outbox", lambda **_k: outbox)
+    monkeypatch.setattr(service, "_record_inbound", lambda **kw: recorded.update(kw) or object())
+    monkeypatch.setattr(
+        "internal.service.mail_config_service.MailConfigService.get_send_config",
+        lambda self: {"default_sender": "sys@example.com", "smtp_host": "smtp.test"},
+    )
+
+    msg = _reply(subject="Re: [XY-abcd1234]", body="系统自己的回信", from_addr="sys@example.com")
+
+    outcome = service._handle_message(msg.as_bytes())
+
+    assert outcome == "ignored"
+    assert recorded["error"] == "self_sent_sender"
