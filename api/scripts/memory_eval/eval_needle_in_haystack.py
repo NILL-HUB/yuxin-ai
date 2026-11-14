@@ -249,8 +249,10 @@ def main() -> None:
                     for line in fp.read_text(encoding="utf-8").splitlines():
                         if line.strip():
                             pool.append(json.loads(line)["content"])
-            haystack = pool[: args.haystack]
-            hay_path.write_text(json.dumps(haystack, ensure_ascii=False), encoding="utf-8")
+        # 计数截断必须在 if 之外：否则缓存文件条数多于本次要求时
+        # （如复用 450 条缓存、本次只要 100 条）会**静默沿用全量**。
+        haystack = haystack[: args.haystack]
+        hay_path.write_text(json.dumps(haystack, ensure_ascii=False), encoding="utf-8")
         print("haystack=%d" % len(haystack), flush=True)
 
         # ── 3) 写入（真实路径；针与干草堆同批并发）──
