@@ -690,6 +690,31 @@ class MemoryRetriever:
         plan,
         results: list[RetrievalResult],
     ) -> list[RetrievalResult]:
+        """近期日记补召：**只在回顾/自我指涉类查询时启用**（2026-11-15 收窄）。
+
+        为什么收窄（NILL 实测）：日记内容是「用户做了/问了什么」的**流水**，
+        此前对**任何**查询都无条件补 20 条 —— 用户问「现在几点」，也会把
+        「第三轮：列出文件中心前 3 个文件名」当成记忆注入，模型复述成
+        「我记得你之前提到过：用户：…」，牛头不对马嘴。
+
+        日记职责是「今天干了什么」（时间线页签 + 回顾类提问）；事实类提问走
+        episode/semantic（由 EncodingPolicy 判值得记的内容）。两套数据分层，
+        不再让流水冒充事实。
+        """
+        intent = str(getattr(plan, "intent", "") or "")
+        open_ended = bool(getattr(plan, "open_ended_recall", False))
+        if intent not in ("reflection", "meta") and not open_ended:
+            return results
+        return self._append_diary_recall_impl(query, owner_key, options, plan, results)
+
+    def _append_diary_recall_impl(
+        self,
+        query: str,
+        owner_key: str,
+        options: RetrievalOptions,
+        plan,
+        results: list[RetrievalResult],
+    ) -> list[RetrievalResult]:
         """近期日记补召：只补**时间窗内**的 diary，避免历史流水污染事实召回。
 
         为什么需要（2026-11-10 实测）：diary 承载「用户当天说了什么」，而普通事实

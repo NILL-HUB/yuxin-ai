@@ -491,10 +491,14 @@ class MemoryWriteService:
         from internal.core.agent.failure_policy import strip_system_failure_text
 
         answer = strip_system_failure_text(answer)
-        if answer:
-            summary = f"用户：{query[:100]}；助手：{answer[:160]}".strip("；")
-        else:
-            summary = f"用户：{query[:100]}；本次未完成".strip("；")
+        # 2026-11-15（NILL 实测缺陷）：日记此前写成「用户：query；助手：answer」。
+        # 而日记会经 `_append_diary_recall` 参与召回、原样进 system prompt ——
+        # 模型于是复述成「我记得你之前提到过：用户：…；助手：…」，人机感极强；
+        # 更荒谬的是**助手回答是生成结果、不属于用户事实**（问「现在几点」，
+        # 助手答「18:11」，这条流水被召回后模型就说「我记得你提过 18:11」）。
+        # 日记只记**用户侧**（他说了什么/要什么）；助手结论若值得长期记住，
+        # 由 EncodingPolicy 判成 FULL/SUMMARY 走长期记忆，不靠日记兜底。
+        summary = f"用户问过：{query[:120]}" if query else answer[:120]
         try:
             embedding = self._embed_text(summary)
             result = self.ledger_writer.write_diary_path(

@@ -4,6 +4,7 @@
 路径上 → 用户当天说的事换个说法追问就召不回（实测三条口语 probe 全 miss）。
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -121,7 +122,11 @@ def test_append_diary_recall_adds_recent_and_drops_old(monkeypatch):
 
     monkeypatch.setattr(MemoryRetriever, "_system2_deep_search", _fake_deep)
 
-    plan = MemoryRecallPolicy.build("捏泥巴还顺利吗", OWNER)
+    # 2026-11-15：日记补召已收窄到回顾/自我指涉类查询；本用例测的是
+    # 「补召的时间窗与上限」，故显式标注为回顾类意图，而非依赖关键词分类。
+    plan = replace(
+        MemoryRecallPolicy.build("捏泥巴还顺利吗", OWNER), intent="reflection"
+    )
     out = MemoryRetriever._append_diary_recall(
         retriever, "捏泥巴还顺利吗", OWNER, RetrievalOptions(top_k=12), plan, []
     )
@@ -215,7 +220,9 @@ def test_append_diary_recall_caps_at_twenty(monkeypatch):
     monkeypatch.setattr(
         MemoryRetriever, "_system2_deep_search", lambda self, q, o, opts: list(many)
     )
-    plan = MemoryRecallPolicy.build("猫又拆家了咋办", OWNER)
+    plan = replace(
+        MemoryRecallPolicy.build("猫又拆家了咋办", OWNER), intent="reflection"
+    )
     out = MemoryRetriever._append_diary_recall(
         retriever, "猫又拆家了咋办", OWNER, RetrievalOptions(top_k=12), plan, []
     )

@@ -147,8 +147,10 @@ def test_diary_line_parses_dialogue_without_metadata():
 
     service._write_diary(event)
 
-    assert calls["diary"] == "用户：帮我把表格按金额排序；助手：已按金额降序排好。"
-    assert "用户：；" not in calls["diary"]
+    # 2026-11-15：日记只记用户侧（助手回答不进记忆——它是生成结果，
+    # 注入 system prompt 后模型会复述成「我记得你之前提到过：用户：…；助手：…」）
+    assert calls["diary"] == "用户问过：帮我把表格按金额排序"
+    assert "助手" not in calls["diary"]
 
 
 # ── 召回视图：时间/回顾类看日记 ─────────────────────────────────────────

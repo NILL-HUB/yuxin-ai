@@ -159,12 +159,38 @@ def start_user_memory_recall(
 
     def _do_retrieve() -> None:
         try:
-            box["outcome"] = _retrieve_memory(
-                owner_key=owner_key,
-                query=query,
-                max_chars=char_budget,
-                conversation_id=conversation_id,
-            )
+            # 召回需求判定与检索**并行**（2026-11-15，用户要求）：
+            # 此前每条消息都检索并注入，导致「问你好/问几点」也召回画像流水，
+            # 模型复述成「我记得你之前提到过…」，牛头不对马嘴。
+            # 现在先判 need（none / profile / full）：none 直接丢弃检索结果。
+            # 并行保证总延迟 ≈ max(判定, 检索)，而不是两者相加。
+            from concurrent.futures import ThreadPoolExecutor
+
+            from internal.service.memory.recall_gate import MemoryRecallGate
+
+            gate = MemoryRecallGate()
+            with ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="mem-recall"
+            ) as pool:
+                f_gate = pool.submit(gate.judge, query)
+                f_recall = pool.submit(
+                    _retrieve_memory,
+                    owner_key=owner_key,
+                    query=query,
+                    max_chars=char_budget,
+                    conversation_id=conversation_id,
+                )
+                need = f_gate.result()
+                if need.skip:
+                    logger.info(
+                        "召回需求判定 none，跳过注入 query=%r reason=%s",
+                        str(query or "")[:30],
+                        need.reason,
+                    )
+                    box["outcome"] = MemoryRecallOutcome(text="")
+                    f_recall.cancel()
+                    return
+                box["outcome"] = f_recall.result()
         except Exception:
             logger.warning("对话记忆召回失败，静默降级（不影响主流程）", exc_info=True)
 
