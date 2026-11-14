@@ -354,6 +354,97 @@ def test_send_agent_reply_prefers_triggering_message_id(monkeypatch):
     assert captured["recipients"] == ["u@example.com"]
 
 
+def test_agent_reply_subject_strips_legacy_token(monkeypatch):
+    """历史 outbox 主题带 [XY-token] 时，回信主题必须清洗掉（用户可见位置不泄露）。"""
+    from uuid import uuid4
+
+    class _OutboxRow:
+        id = uuid4()
+        to_email = "u@example.com"
+        subject = "【钰见我·小钰动态】QQ 真实链路测试 [XY-fdfbc68c54ed15a6c8e69f9181f810f1]"
+        token = "fdfbc68c54ed15a6c8e69f9181f810f1"
+        message_id_header = "<proactive-root@example.com>"
+        last_inbound_message_id = "<trigger@example.com>"
+        last_agent_message_id = ""
+        conversation_id = None
+        turn_count = 2
+
+    outbox = _OutboxRow()
+    service = mod.ProactiveEmailService(session=_SessionWithOutbox(outbox))
+    captured = {}
+    monkeypatch.setattr(
+        "internal.service.mail_config_service.MailConfigService.get_send_config",
+        lambda self: {
+            "smtp_host": "smtp.test",
+            "smtp_port": "465",
+            "use_ssl": True,
+            "username": "sys@test.com",
+            "password": "x",
+            "default_sender": "sys@test.com",
+            "timeout": "30",
+        },
+    )
+    monkeypatch.setattr(
+        "internal.service.mail_config_service.send_smtp",
+        lambda cfg, **kw: captured.update(kw) or {"server": "smtp.test"},
+    )
+
+    assert service.send_agent_reply(outbox_id=outbox.id, answer="产物", reply_to="<trigger@example.com>")
+    assert captured["subject"] == "Re: 【钰见我·小钰动态】QQ 真实链路测试"
+    assert "XY-" not in captured["subject"]
+
+
+def test_agent_reply_plain_body_has_no_markdown_marks(monkeypatch):
+    """纯文本 part 不能是 Markdown 原文：QQ 客户端展示 text/plain 时会露出裸标记。"""
+    from uuid import uuid4
+
+    class _OutboxRow:
+        id = uuid4()
+        to_email = "u@example.com"
+        subject = "【钰见我·小钰动态】结论"
+        token = "abcd1234"
+        message_id_header = "<proactive-root@example.com>"
+        last_inbound_message_id = "<trigger@example.com>"
+        last_agent_message_id = ""
+        conversation_id = None
+        turn_count = 1
+
+    outbox = _OutboxRow()
+    service = mod.ProactiveEmailService(session=_SessionWithOutbox(outbox))
+    captured = {}
+    monkeypatch.setattr(
+        "internal.service.mail_config_service.MailConfigService.get_send_config",
+        lambda self: {
+            "smtp_host": "smtp.test",
+            "smtp_port": "465",
+            "use_ssl": True,
+            "username": "sys@test.com",
+            "password": "x",
+            "default_sender": "sys@test.com",
+            "timeout": "30",
+        },
+    )
+    monkeypatch.setattr(
+        "internal.service.mail_config_service.send_smtp",
+        lambda cfg, **kw: captured.update(kw) or {"server": "smtp.test"},
+    )
+
+    assert service.send_agent_reply(
+        outbox_id=outbox.id,
+        answer="**加粗结论**\n- 第一项\n- `code`",
+        reply_to="<trigger@example.com>",
+    )
+    plain = captured["body"]
+    assert "**" not in plain
+    assert "`" not in plain
+    assert "- 第一项" not in plain
+    assert "加粗结论" in plain
+    assert "· 第一项" in plain
+    assert "code" in plain
+    # HTML part 同源：紧贴段落的列表也被识别为真正的 <ul>
+    assert "<ul>" in captured["html"] and "<li>第一项</li>" in captured["html"]
+
+
 def test_agent_reply_message_is_ignored(monkeypatch):
     """小钰自己的回信落回收件箱时，不能当作用户回复再次执行（防自循环）。"""
     outbox = _Outbox(token="abcd1234", header="<proactive-12@example.com>")

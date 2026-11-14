@@ -509,7 +509,8 @@ class ProactiveEmailService:
         """小钰完成邮件任务后，把结果回信到同一邮件线程。
 
         用户收到回信后可直接继续回复，形成「小钰报告 → 用户回复 → 小钰执行并回信」
-        的多轮闭环；主题保留 ``[XY-token]``，后续回复仍能匹配到同一 outbox。
+        的多轮闭环；匹配主路径是 References / 隐藏头 ``X-Yujianwo-Thread``，
+        主题里的旧版 ``[XY-token]`` 会在回信前清洗掉（用户不可见）。
         """
         from internal.model import ProactiveEmailOutbox
         from internal.service.mail_config_service import MailConfigService, send_smtp
@@ -542,7 +543,7 @@ class ProactiveEmailService:
         if len(text) > max_chars:
             text = text[:max_chars] + "\n\n（内容较长，其余结果请在应用内查看）"
 
-        subject = str(outbox.subject or "小钰动态")
+        subject = self._clean_reply_subject(outbox.subject)
         if not subject.lower().startswith("re:"):
             subject = f"Re: {subject}"
         token = str(outbox.token or "").strip()
@@ -571,12 +572,15 @@ class ProactiveEmailService:
             headers["References"] = references
 
         html = self._render_markdown_html(text)
+        # 纯文本 part 也必须是「去标记后的正文」：QQ 等客户端展示 text/plain 时，
+        # 直接把 markdown 原文塞进去会露出 `**`、`##`、反引号（2026-11-14 实测）。
+        plain = self._markdown_to_plain(text) or text
         try:
             send_smtp(
                 cfg,
                 recipients=[to_email],
                 subject=subject,
-                body=text,
+                body=plain,
                 html=html,
                 headers=headers,
             )
@@ -599,6 +603,17 @@ class ProactiveEmailService:
             to_email,
         )
         return True
+
+    @staticmethod
+    def _clean_reply_subject(subject: str) -> str:
+        """清洗旧版主题里的 ``[XY-token]``，避免回信主题把 token 又带回给用户。
+
+        新建通知已不再往主题写 token；但历史 outbox 的 subject 仍带着它，
+        ``Re: <subject>`` 会原样继承——所以回信前必须按同一模式清洗一次。
+        """
+        text = _MAILBOX_TOKEN_RE.sub("", str(subject or ""))
+        text = re.sub(r"\s{2,}", " ", text).strip()
+        return text.strip(" -_|") or "小钰动态"
 
     def _match_outbox(self, *, msg, subject: str):
         from internal.model import ProactiveEmailOutbox
@@ -914,11 +929,37 @@ class ProactiveEmailService:
         先 markdown → HTML，再用 bleach 白名单清洗（防 HTML 注入），
         避免邮件客户端里出现裸 `**`、`-`、反引号等 Markdown 字符。
         """
+        safe = cls._render_markdown_fragment(text)
+        return cls._wrap_email_html(
+            eyebrow="钰见我 · 小钰回复",
+            title="小钰的回复",
+            body_html=safe or "<p>（无文字内容）</p>",
+            footer_note="直接回复这封邮件即可继续对话。",
+        )
+
+    @staticmethod
+    def _normalize_markdown(text: str) -> str:
+        """给标题/列表前补空行：模型常把列表紧跟在段落下一行，markdown
+        不识别时会原样保留 ``- ``（HTML 和纯文本都露出列表符，2026-11-14 实测）。
+        """
+        lines = str(text or "").splitlines()
+        block_start = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|#{1,6}\s+)")
+        normalized: list[str] = []
+        for line in lines:
+            if block_start.match(line) and normalized and normalized[-1].strip():
+                if not block_start.match(normalized[-1]):
+                    normalized.append("")
+            normalized.append(line)
+        return "\n".join(normalized)
+
+    @classmethod
+    def _render_markdown_fragment(cls, text: str) -> str:
+        """markdown → 白名单 HTML 正文片段（不含邮件外壳），供 HTML/纯文本共用。"""
         import bleach
         import markdown
 
         raw = markdown.markdown(
-            str(text or ""),
+            cls._normalize_markdown(text),
             extensions=["extra", "sane_lists", "nl2br"],
         )
         allowed_tags = [
@@ -934,19 +975,60 @@ class ProactiveEmailService:
             "th": ["align"],
             "td": ["align"],
         }
-        safe = bleach.clean(
+        return bleach.clean(
             raw,
             tags=allowed_tags,
             attributes=allowed_attrs,
             protocols=["http", "https", "mailto"],
             strip=True,
         )
-        return cls._wrap_email_html(
-            eyebrow="钰见我 · 小钰回复",
-            title="小钰的回复",
-            body_html=safe or "<p>（无文字内容）</p>",
-            footer_note="直接回复这封邮件即可继续对话。",
-        )
+
+    @classmethod
+    def _markdown_to_plain(cls, text: str) -> str:
+        """把 Markdown 回复转成干净的纯文本（纯文本邮件客户端不再显示裸标记）。
+
+        与 HTML 版本共用同一份 ``_render_markdown_fragment``：markdown 只解析一次，
+        两条 part 不会出现「HTML 渲染了、纯文本还是 `**`/反引号」的不一致
+        （2026-11-14 实测：QQ 邮件客户端展示 text/plain，用户看到裸反引号）。
+        """
+        fragment = cls._render_markdown_fragment(text)
+        if not fragment:
+            return ""
+
+        from html.parser import HTMLParser
+
+        class _TextExtractor(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.parts: list[str] = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "li":
+                    self.parts.append("\n· ")
+                elif tag in {"p", "br", "tr", "blockquote", "pre", "h1", "h2", "h3", "h4"}:
+                    self.parts.append("\n")
+                elif tag in {"td", "th"}:
+                    self.parts.append(" | ")
+
+            def handle_endtag(self, tag):
+                if tag in {"p", "li", "tr", "blockquote", "pre", "h1", "h2", "h3", "h4"}:
+                    self.parts.append("\n")
+
+            def handle_startendtag(self, tag, attrs):
+                if tag == "br":
+                    self.parts.append("\n")
+
+            def handle_data(self, data):
+                self.parts.append(data)
+
+        extractor = _TextExtractor()
+        extractor.feed(fragment)
+        plain = "".join(extractor.parts)
+        # 未被 markdown 识别的行首列表符也换成可读的圆点，避免纯文本里露出 `- `。
+        plain = re.sub(r"(?m)^\s*[-*+]\s+", "· ", plain)
+        plain = re.sub(r"[ \t]+\n", "\n", plain)
+        plain = re.sub(r"\n{3,}", "\n\n", plain)
+        return plain.strip()
 
     @staticmethod
     def _wrap_email_html(
