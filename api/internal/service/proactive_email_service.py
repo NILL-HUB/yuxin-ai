@@ -457,6 +457,7 @@ class ProactiveEmailService:
         answer: str = "",
         error: str = "",
         conversation_id: str = "",
+        reply_to: str = "",
     ) -> bool:
         """小钰完成邮件任务后，把结果回信到同一邮件线程。
 
@@ -506,7 +507,10 @@ class ProactiveEmailService:
             "Message-ID": message_id,
             "Reply-To": str(cfg.get("default_sender") or cfg.get("username") or ""),
         }
-        reply_to = str(outbox.last_inbound_message_id or "").strip()
+        # 优先串到「触发本次 run 的那封用户邮件」：并发/连续多封回复时，
+        # outbox.last_inbound_message_id 会被后一封覆盖，直接用它会把多封回信
+        # 错挂到同一封用户邮件下（2026-11-14 实测）。
+        reply_to = str(reply_to or outbox.last_inbound_message_id or "").strip()
         if reply_to:
             headers["In-Reply-To"] = reply_to
             headers["References"] = reply_to

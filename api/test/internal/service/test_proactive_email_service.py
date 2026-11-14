@@ -266,3 +266,62 @@ def test_reply_from_unverified_email_is_ignored(monkeypatch):
 
     assert outcome == "ignored"
     assert recorded["error"] == "email_unverified"
+
+
+class _SessionWithOutbox:
+    def __init__(self, outbox):
+        self.outbox = outbox
+
+    def query(self, model, *_a, **_k):
+        return _FakeQueryOne([self.outbox])
+
+    def add(self, _obj):
+        return None
+
+    def commit(self):
+        return None
+
+
+def test_send_agent_reply_prefers_triggering_message_id(monkeypatch):
+    """回信线程必须串到「触发本次 run 的那封邮件」，而不是被后一封覆盖的 last_inbound。"""
+    from datetime import datetime
+    from uuid import uuid4
+
+    class _OutboxRow:
+        id = uuid4()
+        to_email = "u@example.com"
+        subject = "【钰见我】测试 [XY-abcd1234]"
+        token = "abcd1234"
+        last_inbound_message_id = "<latest@example.com>"
+        last_agent_message_id = ""
+        conversation_id = None
+        turn_count = 1
+
+    outbox = _OutboxRow()
+    service = mod.ProactiveEmailService(session=_SessionWithOutbox(outbox))
+    captured = {}
+
+    monkeypatch.setattr(
+        "internal.service.mail_config_service.MailConfigService.get_send_config",
+        lambda self: {
+            "smtp_host": "smtp.test",
+            "smtp_port": "465",
+            "use_ssl": True,
+            "username": "sys@test.com",
+            "password": "x",
+            "default_sender": "sys@test.com",
+            "timeout": "30",
+        },
+    )
+    monkeypatch.setattr(
+        "internal.service.mail_config_service.send_smtp",
+        lambda cfg, **kw: captured.update(kw) or {"server": "smtp.test", "recipients": 1},
+    )
+
+    ok = service.send_agent_reply(
+        outbox_id=outbox.id, answer="回答", reply_to="<trigger@example.com>"
+    )
+
+    assert ok
+    assert captured["headers"]["In-Reply-To"] == "<trigger@example.com>"
+    assert captured["recipients"] == ["u@example.com"]

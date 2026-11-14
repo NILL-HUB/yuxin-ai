@@ -73,6 +73,7 @@ def _send_email_reply_if_needed(
     conversation_id: str,
     status_code: str,
     error: str = "",
+    reply_to: str = "",
 ) -> None:
     """邮件触发的 run 完成后，把结果回信到同一邮件线程。
 
@@ -109,6 +110,7 @@ def _send_email_reply_if_needed(
             answer=answer,
             error=error if status_code != "completed" else "",
             conversation_id=str(conversation_id or ""),
+            reply_to=str(reply_to or ""),
         )
     except Exception:
         logger.warning("邮件任务回信失败 outbox=%s", outbox_id, exc_info=True)
@@ -154,6 +156,7 @@ def _execute_chat_run(
     resume: bool = False,
     work_item_id: str = "",
     email_outbox_id: str = "",
+    email_reply_to: str = "",
 ) -> dict:
     """把一次 chat 生成器消费到终态（可单测的纯执行段）。"""
     from internal.entity.conversation_entity import InvokeFrom
@@ -344,6 +347,7 @@ def _execute_chat_run(
             conversation_id=conversation_id,
             status_code=status_code,
             error=error,
+            reply_to=email_reply_to,
         )
         return {
             "executed": True,
@@ -370,6 +374,7 @@ def _execute_chat_run(
             conversation_id=conversation_id,
             status_code="failed",
             error=str(exc),
+            reply_to=email_reply_to,
         )
         return {"executed": False, "reason": "exception", "error": str(exc)}
     finally:
@@ -449,6 +454,7 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
         resume=bool(payload.get("resume")),
         work_item_id=str(payload.get("work_item_id") or ""),
         email_outbox_id=str(payload.get("email_outbox_id") or ""),
+        email_reply_to=str(payload.get("email_reply_to") or ""),
     )
 
 
