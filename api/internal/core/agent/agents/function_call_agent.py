@@ -233,14 +233,15 @@ class FunctionCallAgent(BaseAgent):
             # 子代理只把记忆用于推理，不再推一条「我记得你…」——主代理已有一条，
             # 两条重复会让用户以为系统重复记忆（2026-11-02 实测）。
             if not getattr(self.agent_config, "is_subagent", False):
-                self.agent_queue_manager.publish(
-                    state["task_id"],
-                    build_memory_progress_thought(
-                        task_id=state["task_id"],
-                        memory_text=user_memory,
-                        long_term_memory=long_term_memory,
-                    ),
+                memory_progress = build_memory_progress_thought(
+                    task_id=state["task_id"],
+                    memory_text=user_memory,
+                    long_term_memory=long_term_memory,
                 )
+                # None = 没有任何可展示的记忆条目（召回判定门判 none / 空召回）：
+                # 不发进度帧，否则前端会显示「已回忆相关信息」而正文没用到记忆。
+                if memory_progress is not None:
+                    self.agent_queue_manager.publish(state["task_id"], memory_progress)
 
         # 2.构建预设消息列表：system 只保留**每轮不变**的内容（身份模板 + preset + 黑盒）。
         # 记忆与当前时间移到当前用户消息（见 _build_turn_context）：它们每轮都会变，

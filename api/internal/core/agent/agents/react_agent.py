@@ -44,14 +44,14 @@ class ReACTAgent(FunctionCallAgent):
                 observation=long_term_memory,
             ))
             # 用户面进度：记忆召回也属于用户可见的任务步骤（带真实记忆摘要）
-            self.agent_queue_manager.publish(
-                state["task_id"],
-                build_memory_progress_thought(
-                    task_id=state["task_id"],
-                    memory_text=user_memory,
-                    long_term_memory=long_term_memory,
-                ),
+            memory_progress = build_memory_progress_thought(
+                task_id=state["task_id"],
+                memory_text=user_memory,
+                long_term_memory=long_term_memory,
             )
+            # None = 无任何可展示记忆条目（召回判定门判 none / 空召回）→ 不发帧
+            if memory_progress is not None:
+                self.agent_queue_manager.publish(state["task_id"], memory_progress)
 
         # 3.检测是否支持AGENT_THOUGHT，如果不支持，则使用没有工具描述的prompt
         user_memory = state.get("user_memory", "") or ""

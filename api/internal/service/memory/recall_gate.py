@@ -100,8 +100,11 @@ def parse_need(raw: str) -> tuple[str, str]:
 class MemoryRecallGate:
     """判断一条用户消息需要哪一档记忆（none / profile / full）。"""
 
-    #: LLM 判定超时（秒）。用户接受多一次调用，但不接受无限等。
-    TIMEOUT_SECONDS = 2.5
+    #: LLM 判定超时（秒）。实测 deepseek-v4.1-flash 判定一次约 **5.6s**
+    #: （reasoning 阶段占大头，`max_tokens=24` 会把额度全耗在 reasoning 上、
+    #: content 返回空——这是实测踩过的坑，所以**不要**限制输出长度）。
+    #: 8s 留余量；超时则 fail-open 到 full（宁可多召回，不失忆）。
+    TIMEOUT_SECONDS = 8.0
     #: 同 query 判定结果缓存 TTL（秒）—— 重复提问不重复判定
     CACHE_TTL_SECONDS = 300
 
@@ -145,7 +148,13 @@ class MemoryRecallGate:
             query=query[:200],
             history=" / ".join(h for h in history[-3:] if h)[:200] or "（无）",
         )
-        llm = self._llm or LanguageModelService.get_cheap_chat_model()
+        # 用记忆链路既有的 feature model，而不是 `get_cheap_chat_model()`
+        # （后者走模型池 tier 1；未绑定时抛异常 → 判定永远 fail-open 到 full，
+        # 2026-11-15 实测四条 query 全部 fallback）。
+        # 判定门属于记忆链路，模型归属也放在记忆链路，不新增 tier 依赖。
+        llm = self._llm or LanguageModelService.get_feature_model(
+            "memory_entity_extraction"
+        )
         raw = self._invoke_with_timeout(llm, prompt)
         return parse_need(raw)
 
@@ -156,6 +165,8 @@ class MemoryRecallGate:
 
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="recall-gate")
         try:
+            # 不要限制 max_tokens：实测 `max_tokens=24` 时 reasoning 阶段把额度
+            # 吃光、content 返回空串（3.3s 白等）。不限制时 5.6s 正常返回 JSON。
             fut = pool.submit(lambda: llm.invoke(prompt))
             msg = fut.result(timeout=self.TIMEOUT_SECONDS)
             return str(getattr(msg, "content", msg) or "")

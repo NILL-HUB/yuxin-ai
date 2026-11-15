@@ -482,6 +482,9 @@ class DirectAnswerExecutor:
             task_id=resolve_task_uuid(message_id),
             memory_text=self.user_memory_text,
         )
+        # None = 有注入文本但抽不出可展示条目 → 同样不发空卡
+        if thought is None:
+            return ""
         payload = {
             "id": str(thought.id),
             "task_id": str(thought.task_id),

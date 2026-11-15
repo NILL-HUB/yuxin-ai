@@ -1090,17 +1090,23 @@ def build_memory_progress_thought(
     status: ProgressStatus | str = ProgressStatus.SUCCESS,
     memory_text: str = "",
     long_term_memory: str = "",
-) -> AgentThought:
-    """记忆召回进度 + 具体「我记得你…」条目。
+) -> Optional[AgentThought]:
+    """记忆召回进度 + 具体「我记得你…」条目；**没有可展示内容时返回 None**。
 
     ``memory_text`` 是注入模型的 user_memory 原文；这里只抽取 1~2 条可读摘要
     （已脱敏/截断）供前端展示，绝不把整段系统注入文本或 PII 原文带到用户面。
-    没有可展示条目时仍发事件（前端据此显示通用回忆状态），但 narration 不生成，
-    避免编造“我记得”的内容。
+
+    2026-11-15（NILL 实测缺陷）：此前「没有条目也发一条空白 success 帧」，
+    召回判定门判 `none`（问「现在几点了」）时前端仍渲染「已回忆相关信息」，
+    用户看到的是「它说回忆了，答的却牛头不对马嘴」。**无内容即无事件**：
+    判据收敛在本函数内，所有调用方（function_call_agent / react_agent /
+    direct_answer_executor）无需各自判断。
     """
     items = extract_memory_items(memory_text)
     if not items and long_term_memory:
         items = extract_memory_items(long_term_memory, limit=1)
+    if not items:
+        return None
     return build_progress_thought(
         task_id=task_id,
         event_id=event_id,

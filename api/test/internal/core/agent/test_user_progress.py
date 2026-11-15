@@ -139,7 +139,9 @@ class TestBuildProgressThought:
 
     def test_memory_and_plan_stages(self):
         task_id = uuid.uuid4()
-        memory = build_memory_progress_thought(task_id=task_id)
+        memory = build_memory_progress_thought(
+            task_id=task_id, memory_text="偏好要点式周报"
+        )
         assert _progress(memory)["stage"] == "memory"
         assert _progress(memory)["status"] == "success"
 
@@ -249,7 +251,9 @@ class TestStampAgentProgress:
         assert stamp_agent_progress(thought, agent_id="t1") is thought
         assert not is_progress_thought(thought)
         assert is_progress_thought(
-            build_memory_progress_thought(task_id=uuid.uuid4())
+            build_memory_progress_thought(
+                task_id=uuid.uuid4(), memory_text="偏好要点式周报"
+            )
         )
 
 
@@ -576,9 +580,13 @@ class TestNarrationPayload:
         assert items[0].startswith("用户每周五写周报")
         assert all("小红书" not in item for item in items)
 
-    def test_memory_without_text_does_not_fabricate_narration(self):
-        thought = build_memory_progress_thought(task_id=uuid.uuid4())
-        assert "narration" not in _progress(thought)
+    def test_memory_without_text_emits_no_event(self):
+        """无记忆内容时**不产生事件**：前端据此不再显示「已回忆相关信息」。
+
+        2026-11-15 NILL 实测：召回判定门判 none（问「现在几点了」）时仍发
+        空白 success 帧，前端渲染「已回忆相关信息」，与正文完全对不上。
+        """
+        assert build_memory_progress_thought(task_id=uuid.uuid4()) is None
 
     def test_plan_narration_lists_steps(self):
         thought = build_plan_progress_thought(
