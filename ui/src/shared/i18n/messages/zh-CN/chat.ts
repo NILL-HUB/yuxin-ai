@@ -52,7 +52,11 @@ export default  {
       toolRunningPrefix: '{tool} 运行中：',
       toolSuccess: '{summary}',
       toolSuccessPrefix: '',
-      toolSuccessNoSummary: '完成',
+      // 无执行摘要时不要只写「完成」：四个工具连着来就是四个一模一样的「完成」，
+      // 用户看不出发生了什么（2026-11-15 NILL 实测截图）。至少报出工具名。
+      toolSuccessNoSummary: '{tool}',
+      // 连续多个「无摘要的成功工具」合并成一句，避免逐条刷屏
+      toolGroup: '{tools} 都跑完了',
       toolError: '重试了一下（{summary}）',
       toolPending: '准备 {tool}',
       dispatch: '{count} 项并行',
@@ -60,8 +64,7 @@ export default  {
       agentSuccess: '{name} 完成',
       agentError: '{name} 未完成，已接手',
       ask: '需要你确认',
-      askClarify: '{question}',
-      askClarifyPrefix: '',
+      askClarify: '需要你确认一下',
       askAction: '需要你操作',
       askMemory: '读取这 {count} 条机密记忆需要你确认',
       expand: '展开过程',
@@ -148,8 +151,6 @@ export default  {
       reason: {
         error: '执行时出错了',
       },
-      memoryRunning: '正在回忆相关信息',
-      memorySuccess: '已回忆相关信息',
       subagentRunning: '正在处理子任务',
       subagentSuccess: '子任务已完成',
       actionLoginHint: '需要先登录{platform}，我才能读你账号里的作品（或帮你发布）。',

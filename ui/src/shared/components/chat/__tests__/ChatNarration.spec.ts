@@ -49,8 +49,43 @@ describe('ChatNarration', () => {
     expect(wrapper.text()).toContain('完成')
   })
 
-  it('renders tool and memory confirmation asks as narration beats', () => {
+  it('merges consecutive tools without summary into one readable line', () => {
+    // 2026-11-15 NILL 实测：一次闲聊触发 Screenshot / 本机终端 / Snapshot，
+    // 过程区刷出多个一模一样的「完成」，看不出发生了什么。
     const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry({ kind: 'tool', status: 'success', tool_label: 'Screenshot' }, 0),
+          entry({ kind: 'tool', status: 'success', tool_label: '本机终端' }, 1),
+          entry({ kind: 'tool', status: 'success', tool_label: 'Snapshot' }, 2),
+        ],
+      },
+    })
+
+    expect(wrapper.findAll('.chat-narration__line')).toHaveLength(1)
+    const text = wrapper.text()
+    expect(text).toContain('Screenshot')
+    expect(text).toContain('本机终端')
+    expect(text).toContain('Snapshot')
+    expect(text).toContain('都跑完了')
+  })
+
+  it('keeps a tool with summary as its own line', () => {
+    const wrapper = mount(ChatNarration, {
+      props: {
+        entries: [
+          entry({ kind: 'tool', status: 'success', tool_label: '联网搜索', summary: '找到 3 条结果' }, 0),
+          entry({ kind: 'tool', status: 'success', tool_label: 'Snapshot' }, 1),
+        ],
+      },
+    })
+
+    expect(wrapper.findAll('.chat-narration__line')).toHaveLength(2)
+    expect(wrapper.text()).toContain('找到 3 条结果')
+    expect(wrapper.text()).toContain('Snapshot')
+  })
+
+  it('renders tool and memory confirmation asks as narration beats', () => {    const wrapper = mount(ChatNarration, {
       props: {
         entries: [
           entry({ kind: 'ask', status: 'pending', ask_kind: 'tool' }, 0),
@@ -92,7 +127,7 @@ describe('ChatNarration', () => {
     expect(wrapper.find('[data-test="chat-narration"]').exists()).toBe(false)
   })
 
-  it('renders model-generated thought and clarify question as markdown', () => {
+  it('renders model thought as markdown and keeps clarify terse', () => {
     const wrapper = mount(ChatNarration, {
       props: {
         entries: [
@@ -117,12 +152,16 @@ describe('ChatNarration', () => {
       },
     })
 
+    // 只有思考是 Markdown；追问只报一句「需要你确认一下」，
+    // 不复述问题全文（正文/追问卡片已经展示过，重复贴一遍读起来像复读机）
     const markdownLines = wrapper.findAll('.markdown-body')
-    expect(markdownLines).toHaveLength(2)
+    expect(markdownLines).toHaveLength(1)
     expect(wrapper.find('strong').text()).toBe('重点')
-    // 两段列表共 4 项，代码/列表没有被当成纯文本塌陷
-    expect(wrapper.findAll('.markdown-body li')).toHaveLength(4)
+    // 列表没有被当成纯文本塌陷
+    expect(wrapper.findAll('.markdown-body li')).toHaveLength(2)
     expect(wrapper.text()).not.toContain('**重点**')
+    expect(wrapper.text()).toContain('需要你确认一下')
+    expect(wrapper.text()).not.toContain('A 方案')
     // 2026-11-15：思考不再有「我想了一下：」前缀，模型文本直接呈现
     expect(wrapper.text()).toContain('先看')
   })

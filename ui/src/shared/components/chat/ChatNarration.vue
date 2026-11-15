@@ -41,8 +41,12 @@ const renderLine = (narration: Narration): string => {
     return t('chat.narration.thought', { text })
   }
   if (kind === 'memory') {
-    const items = joinItems(narration.memory_items)
-    return items ? t('chat.narration.memory', { items }) : ''
+    // 2026-11-15（NILL 实测）：此前把召回的**原文**拼进固定话术
+    // （「我记得你之前提到过：用户：…；助手：…」），在聊天流里读起来像复读机，
+    // 且原文本身可能是对话流水（不该当事实展示）。这里只报条数，
+    // 具体记忆去「记忆」页看（那里有完整上下文与来源）。
+    const count = (narration.memory_items || []).filter((x) => String(x || '').trim()).length
+    return count ? t('chat.narration.memory', { count }) : ''
   }
   if (kind === 'plan') {
     const steps = (narration.steps || []).map((step) => String(step || '').trim()).filter(Boolean)
@@ -81,8 +85,9 @@ const renderLine = (narration: Narration): string => {
       })
     }
     if (askKind === 'clarify') {
-      const question = String(narration.question || '').trim()
-      return question ? t('chat.narration.askClarify', { question }) : t('chat.narration.ask')
+      // 不复述问题全文：追问正文 / ChatClarifyCard 已经展示了一遍，
+      // 过程区再贴一遍就是同一段话出现两次（2026-11-15 浏览器实测）。
+      return t('chat.narration.askClarify')
     }
     if (askKind === 'action') return t('chat.narration.askAction')
     return t('chat.narration.ask')
@@ -103,6 +108,10 @@ type NarrationLine = {
   status: string
   text: string
   label: string
+  /** 该行是否来自「无执行摘要的成功工具」（可被合并成一句） */
+  toolWithoutSummary?: boolean
+  /** 工具展示名（合并时用于拼接「A、B、C 都跑完了」） */
+  toolName?: string
   /** 模型生成、可能含 Markdown（列表/代码/多行）的叙述才按 Markdown 渲染 */
   markdown: boolean
   /**
@@ -132,12 +141,6 @@ const isMarkdownNarration = (narration: Narration): boolean => {
   }
   if (kind === 'tool') {
     return status !== 'pending' && Boolean(String(narration.summary || '').trim())
-  }
-  if (kind === 'ask') {
-    return (
-      String(narration.ask_kind || '') === 'clarify'
-      && Boolean(String(narration.question || '').trim())
-    )
   }
   return false
 }
@@ -177,10 +180,6 @@ const markdownParts = (narration: Narration): { prefix: string; body: string } |
       : t('chat.narration.toolRunningPrefix', { tool })
     return splitNarration(prefix, summary)
   }
-  if (kind === 'ask' && String(narration.ask_kind || '') === 'clarify') {
-    const question = String(narration.question || '').trim()
-    return question ? splitNarration(t('chat.narration.askClarifyPrefix'), question) : null
-  }
   return null
 }
 
@@ -191,6 +190,7 @@ const lines = computed<NarrationLine[]>(() =>
       const narration = entry.payload.narration as Narration
       const kind = String(narration.kind || '')
       const status = String(narration.status || '')
+      const tool = String(narration.tool_label || t('chat.progress.fallbackTool'))
       const parts = markdownParts(narration)
       let label =
         kind === 'thought' && String(narration.source || '') === 'async_summary'
@@ -207,6 +207,8 @@ const lines = computed<NarrationLine[]>(() =>
       } else if (kind === 'dispatch') label = t('chat.narration.labels.dispatch')
       else if (kind === 'agent') label = t('chat.narration.labels.agent')
       else if (kind === 'ask') label = t('chat.narration.labels.ask')
+      const toolWithoutSummary =
+        kind === 'tool' && status === 'success' && !String(narration.summary || '').trim()
       return {
         key: entry.key,
         kind,
@@ -216,20 +218,63 @@ const lines = computed<NarrationLine[]>(() =>
         markdown: isMarkdownNarration(narration),
         prefix: parts?.prefix,
         body: parts?.body,
+        toolWithoutSummary,
+        toolName: kind === 'tool' ? tool : undefined,
       }
     })
     .filter((line) => line.text),
 )
 
+/**
+ * 连续「无执行摘要的成功工具」合并成一句。
+ *
+ * 2026-11-15 NILL 实测：一次闲聊触发了 Screenshot / 本机终端 / Snapshot 三步，
+ * 过程区刷出 4 行一模一样的「完成」，看不出发生了什么。合并后读作
+ * 「Screenshot、本机终端、Snapshot 都跑完了」；展开过程仍逐条可见。
+ */
+const mergeToolRuns = (items: NarrationLine[]): NarrationLine[] => {
+  const out: NarrationLine[] = []
+  let run: NarrationLine[] = []
+  const flush = () => {
+    if (run.length === 1) {
+      out.push(run[0])
+    } else if (run.length > 1) {
+      const names = run.map((line) => line.toolName || '').filter(Boolean)
+      out.push({
+        key: `toolgroup:${run.map((line) => line.key).join(',')}`,
+        kind: 'tool',
+        status: 'success',
+        text: names.length
+          ? t('chat.narration.toolGroup', { tools: names.join(itemSeparator.value) })
+          : t('chat.narration.toolGroup', { tools: '…' }),
+        label: t('chat.narration.labels.toolDone'),
+        markdown: false,
+      })
+    }
+    run = []
+  }
+  for (const line of items) {
+    if (line.toolWithoutSummary) {
+      run.push(line)
+      continue
+    }
+    flush()
+    out.push(line)
+  }
+  flush()
+  return out
+}
+
 const visibleLines = computed(() => {
   if (expanded.value) return lines.value
+  const merged = mergeToolRuns(lines.value)
   // 默认视图优先保留「思考/记忆/计划/分工/帮手」这条叙事主线，
   // 工具执行只取最近 3 条，避免连续 10 次「网页内容提取」把记忆和思考挤掉。
   const narrativeKinds = new Set(['thought', 'memory', 'plan', 'dispatch', 'agent', 'ask'])
-  const narrative = lines.value.filter((line) => narrativeKinds.has(line.kind)).slice(-4)
-  const tools = lines.value.filter((line) => line.kind === 'tool').slice(-3)
+  const narrative = merged.filter((line) => narrativeKinds.has(line.kind)).slice(-4)
+  const tools = merged.filter((line) => line.kind === 'tool').slice(-3)
   const keep = new Set([...narrative, ...tools].map((line) => line.key))
-  return lines.value.filter((line) => keep.has(line.key))
+  return merged.filter((line) => keep.has(line.key))
 })
 const canExpand = computed(() => lines.value.length > visibleLines.value.length)
 </script>

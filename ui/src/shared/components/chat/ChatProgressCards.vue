@@ -98,25 +98,10 @@ const taskMeta = computed(
 const entries = computed(() => collectProgressEntries(props.thoughts))
 const grouped = computed(() => groupProgressEntries(entries.value))
 
-/** 新数据带 narration（具体偏好/口语叙述）；老数据的 memory 事件回退到通用文案。 */
-const hasMemoryNarration = computed(() =>
-  grouped.value.memoryEntries.some(
-    (entry) => String(entry.payload.narration?.kind || '') === 'memory',
-  ),
-)
-
-const memoryLines = computed(() =>
-  hasMemoryNarration.value
-    ? []
-    : grouped.value.memoryEntries.map((entry) => ({
-        key: entry.key,
-        status: String(entry.payload.status || 'running'),
-        text:
-          String(entry.payload.status || '') === 'running'
-            ? t('chat.progress.memoryRunning')
-            : t('chat.progress.memorySuccess'),
-      })),
-)
+// 记忆召回的用户面表达**只有一处**：ChatNarration 的 memory 叙述行
+// （带真实条目时才显示）。这里不再有「已回忆相关信息」的通用回退文案——
+// 2026-11-15 NILL 实测：后端无内容时也发过一个空 memory 帧，前端据此显示
+// 「已回忆相关信息」，而正文根本没用到记忆，读起来像人机复读。
 
 const narrationEntries = computed(() =>
   entries.value.filter((entry) => String(entry.payload.narration?.kind || '')),
@@ -126,7 +111,6 @@ const hasContent = computed(
   () =>
     narrationEntries.value.length > 0 ||
     grouped.value.planEntries.length > 0 ||
-    memoryLines.value.length > 0 ||
     grouped.value.mainStepEntries.length > 0 ||
     grouped.value.agentCards.length > 0,
 )
@@ -238,13 +222,6 @@ onUnmounted(() => {
       :status="String(plan.payload.status || 'success')"
     />
 
-    <div v-if="memoryLines.length > 0" class="chat-progress-cards__lines">
-      <div v-for="line in memoryLines" :key="line.key" class="chat-progress-cards__line">
-        <span class="chat-progress-cards__dot" :class="`chat-progress-cards__dot--${line.status}`" />
-        <span>{{ line.text }}</span>
-      </div>
-    </div>
-
     <!-- 磁盘作业卡：工具声明 disk_card 时，用带现状数据与操作按钮的卡片替代通用工具卡
          （清理/搬家/整理三形态，见 ChatDiskToolCard）；按钮点击把用户选择变成一条对话指令发回。 -->
     <template v-for="entry in grouped.mainStepEntries" :key="entry.key">
@@ -318,60 +295,6 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 6px;
   width: 100%;
-}
-
-.chat-progress-cards__lines {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.chat-progress-cards__line {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 2px;
-  color: var(--aicss-muted);
-  font-size: 12.5px;
-}
-
-.chat-progress-cards__dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--aicss-muted);
-}
-
-.chat-progress-cards__dot--running {
-  background: var(--aicss-accent);
-  animation: chat-progress-pulse 1.4s ease infinite;
-}
-
-.chat-progress-cards__dot--success {
-  background: var(--aicss-success);
-}
-
-.chat-progress-cards__dot--error {
-  background: var(--aicss-danger);
-}
-
-@keyframes chat-progress-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.4;
-    transform: scale(0.8);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-progress-cards__dot--running {
-    animation: none;
-  }
 }
 
 .chat-task-detail {

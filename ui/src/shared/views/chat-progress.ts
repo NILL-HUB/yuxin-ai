@@ -28,7 +28,6 @@ export type ChatAgentCardData = {
 
 export type GroupedProgress = {
   planEntries: ProgressEntry[]
-  memoryEntries: ProgressEntry[]
   mainStepEntries: ProgressEntry[]
   agentCards: ChatAgentCardData[]
 }
@@ -91,7 +90,6 @@ export const groupProgressEntries = (entries: ProgressEntry[]): GroupedProgress 
   const planEntries = entries.filter(
     (entry) => entry.payload.stage === 'plan' && (entry.payload.steps || []).length > 0,
   )
-  const memoryEntries = entries.filter((entry) => entry.payload.stage === 'memory')
   const mainStepEntries = entries.filter(
     (entry) =>
       ['tool', 'subagent'].includes(String(entry.payload.stage)) &&
@@ -129,7 +127,6 @@ export const groupProgressEntries = (entries: ProgressEntry[]): GroupedProgress 
 
   return {
     planEntries,
-    memoryEntries,
     mainStepEntries,
     agentCards: [...cards.values()],
   }

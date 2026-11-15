@@ -98,7 +98,6 @@ describe('chat-progress 数据装配', () => {
     const grouped = groupProgressEntries(entries)
 
     expect(grouped.planEntries).toHaveLength(1)
-    expect(grouped.memoryEntries).toHaveLength(1)
     expect(grouped.mainStepEntries.map((entry) => entry.key)).toEqual(['main-tool'])
     // roster 按 order 排序，且卡内明细只归属到对应智能体
     expect(grouped.agentCards.map((card) => card.id)).toEqual(['task-1', 'task-2'])
