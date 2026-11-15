@@ -74,6 +74,7 @@ class DiaryTimeline:
         MATCH (d:Diary)
         WHERE {owner.neo4j_filter_condition("d")}
           AND coalesce(d.is_active, true) <> false
+          AND coalesce(d.status, 'active') IN ['candidate', 'active']
           AND coalesce(d.digest_kind, 'raw') IN $kinds
           AND (
             (coalesce(d.digest_kind, 'raw') = 'raw'
