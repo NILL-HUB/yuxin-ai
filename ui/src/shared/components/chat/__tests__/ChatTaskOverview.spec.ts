@@ -55,6 +55,31 @@ describe('ChatTaskOverview', () => {
   })
 
 
+  it('renders nothing for a single successful tool (no redundant 做完了)', () => {
+    // 2026-11-15 浏览器实测：只调了一次屏幕快照，过程区已写「完成 | 截屏」，
+    // 总览再播一句「做完了」就是重复噪音。
+    const wrapper = mount(ChatTaskOverview, {
+      props: {
+        entries: [
+          entry({ stage: 'tool', status: 'success', event_id: 't1', tool_label: '截屏' }, 0),
+        ],
+      },
+    })
+    expect(wrapper.find('[data-test="chat-task-overview"]').exists()).toBe(false)
+  })
+
+  it('renders nothing for multiple successful tools without a plan', () => {
+    const wrapper = mount(ChatTaskOverview, {
+      props: {
+        entries: [
+          entry({ stage: 'tool', status: 'success', event_id: 't1', tool_label: '截屏' }, 0),
+          entry({ stage: 'tool', status: 'success', event_id: 't2', tool_label: '屏幕快照' }, 1),
+        ],
+      },
+    })
+    expect(wrapper.find('[data-test="chat-task-overview"]').exists()).toBe(false)
+  })
+
   it('renders nothing when only memory/thought narration exists', () => {
     const wrapper = mount(ChatTaskOverview, {
       props: {

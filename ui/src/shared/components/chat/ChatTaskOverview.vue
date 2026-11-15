@@ -63,6 +63,19 @@ const hasTaskData = computed(
   () => toolEntries.value.length > 0 || runningAgentCount.value > 0 || totalSteps.value > 0,
 )
 
+/**
+ * 只在「还在跑 / 有任务拆解 / 有失败」时显示总览。
+ *
+ * 单步或纯成功的收尾不需要总览：过程区已经逐条说明（「完成 | 截屏」），
+ * 再播一句「做完了」是重复噪音。2026-11-15 浏览器实测：只调了一次 Snapshot
+ * 也弹出「做完了」，与过程区/工具卡三处重复。
+ */
+const showOverview = computed(
+  () =>
+    hasTaskData.value
+    && (isRunning.value || totalSteps.value > 0 || failedTools.value > 0),
+)
+
 const isRunning = computed(() => runningTools.value > 0 || runningAgentCount.value > 0)
 
 const parts = computed(() => {
@@ -92,7 +105,7 @@ const percent = computed(() =>
 
 <template>
   <div
-    v-if="entries.length > 0 && hasTaskData"
+    v-if="entries.length > 0 && showOverview"
     class="task-overview"
     :class="{ 'task-overview--running': isRunning }"
     data-test="chat-task-overview"
