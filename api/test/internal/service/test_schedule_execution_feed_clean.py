@@ -18,14 +18,14 @@ def test_failure_only_result_is_downgraded():
 def test_mixed_answer_keeps_real_output_and_drops_failure_paragraph():
     success, summary, _ = ScheduleExecutionService._clean_feed_result(
         True,
-        "本周已整理 3 条要点。\n\n任务已停止：不会再用终端、沙箱或静态抓取替代执行。"
-        "请先在桌面端启动并登录后重试，或告诉我改用其他方案。",
+        "本周已整理 3 条要点。\n\n这一轮我先停在这里，不会绕开它硬做。"
+        "你准备好后告诉我继续。",
         "",
     )
 
     assert success is True
     assert "3 条要点" in summary
-    assert "任务已停止" not in summary
+    assert "我先停在这里" not in summary
 
 
 def test_real_error_is_kept_when_it_is_not_system_narration():

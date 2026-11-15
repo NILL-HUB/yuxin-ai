@@ -155,8 +155,8 @@ def test_strip_system_failure_text_returns_empty_when_only_failure():
     from internal.core.agent.failure_policy import strip_system_failure_text
 
     cleaned = strip_system_failure_text(
-        "任务已停止：不会再用终端、沙箱或静态抓取替代执行。"
-        "请先在桌面端启动并登录后重试，或告诉我改用其他方案。"
+        "这一轮我先停在这里，不会绕开它硬做。"
+        "你准备好后告诉我继续。"
     )
 
     assert cleaned == ""

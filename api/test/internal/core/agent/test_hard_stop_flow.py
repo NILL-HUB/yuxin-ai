@@ -134,7 +134,7 @@ def test_hard_stop_ends_turn_and_skips_remaining_tools(monkeypatch):
         thought
         for thought in events
         if str(getattr(thought.event, "value", thought.event)) == QueueEvent.AGENT_MESSAGE.value
-        and "任务已停止" in str(thought.answer)
+        and "这一轮我先停在这里" in str(thought.answer)
     ]
     assert answer_events
     assert any(
@@ -155,7 +155,7 @@ def test_extract_hard_stop_answer_parses_serialized_tool_result():
     )
 
     assert "桌面端离线" in answer
-    assert "任务已停止" in answer
+    assert "这一轮我先停在这里" in answer
     # 工具卡已完整展示错误原因，最终回答不重复【停止】后的长指令
     assert "【停止】" not in answer
 
