@@ -74,6 +74,8 @@ class TestResolveToolLabel:
         assert resolve_tool_label("mcp__windows-mcp__Screenshot", tool) == "截屏"
         tool2 = SimpleNamespace(metadata={"tool_title": "Snapshot"})
         assert resolve_tool_label("mcp__windows-mcp__Snapshot", tool2) == "屏幕快照"
+        tool3 = SimpleNamespace(metadata={"tool_title": "PowerShell"})
+        assert resolve_tool_label("mcp__windows-mcp__PowerShell", tool3) == "本机终端"
 
     def test_mcp_unknown_tail_keeps_metadata_label(self):
         """末段查不到中文名时仍用元数据标签（不把可读名字降级成「工具」）。"""
@@ -462,6 +464,73 @@ class TestToolDisplayPayload:
         )
         assert display["summary"] == "已创建 3 条记录"
         assert display.get("command") is None
+
+    def test_mcp_sse_wrapped_result_yields_screen_summary(self):
+        """MCP 结果被 SSE 包装（`event: message` + `data: {...}`）时也要出摘要。
+
+        2026-11-15 浏览器实测：屏幕快照/截屏的 summary 恒为空，过程区只能显示
+        「完成 | 屏幕快照」。根因是 `_parse_payload` 只认以 `{` 开头的字符串。
+        """
+        raw = (
+            'event: message\n'
+            'data: {"jsonrpc":"2.0","id":"x","result":{"content":[{"type":"text",'
+            '"text":"Cursor Position: (1808, 1280)\\nScreenshot Original Size: (2560,1440)\\n'
+            'Screenshot Coordinate Scale: 1.333333"}]}}\n'
+        )
+        display = build_tool_display_payload("mcp__windows-mcp__Snapshot", raw)
+        assert display["tool_kind"] == "screen"
+        assert display["summary"] == "截了一张 2560×1440 的屏幕"
+
+    def test_mcp_jsonrpc_dict_result_is_unwrapped(self):
+        """jsonrpc 信封要摊平：content[].text 作为 text 暴露给摘要分支。"""
+        display = build_tool_display_payload(
+            "mcp__filesystem__read_text_file",
+            {
+                "jsonrpc": "2.0",
+                "id": "y",
+                "result": {"content": [{"type": "text", "text": "配置文件共 3 行"}]},
+            },
+        )
+        assert display["summary"] == "配置文件共 3 行"
+
+    def test_screen_tool_without_size_falls_back_to_generic_phrase(self):
+        display = build_tool_display_payload(
+            "mcp__windows-mcp__Screenshot", {"ok": True, "text": "done"}
+        )
+        assert display["tool_kind"] == "screen"
+        assert display["summary"] == "看了一眼屏幕"
+
+    def test_mcp_multi_data_lines_uses_first_parsable(self):
+        """SSE 里可能有多条 `data:`（文本 + 图片），逐行尝试解析。"""
+        raw = (
+            'event: message\n'
+            'data: [DONE]\n'
+            '\n'
+            'event: message\n'
+            'data: {"jsonrpc":"2.0","id":"z","result":{"content":[{"type":"text",'
+            '"text":"Visible Displays: 0:\\\\\\\\.\\\\DISPLAY1 (0,0,1920,1080) primary"}]}}\n'
+        )
+        display = build_tool_display_payload("mcp__windows-mcp__Snapshot", raw)
+        assert display["summary"] == "截了一张 1920×1080 的屏幕"
+
+    def test_snapshot_visible_display_size_is_extracted(self):
+        """Snapshot 的尺寸在 `Visible Displays` 里，不在 `Screenshot Original Size`。"""
+        display = build_tool_display_payload(
+            "mcp__windows-mcp__Snapshot",
+            {
+                "jsonrpc": "2.0",
+                "id": "w",
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Visible Displays: 0:\\\\.\\DISPLAY1 (0,0,2560,1440) primary",
+                        }
+                    ]
+                },
+            },
+        )
+        assert display["summary"] == "截了一张 2560×1440 的屏幕"
 
     def test_progress_thought_carries_display_and_batch_fields(self):
         thought = build_tool_progress_thought(

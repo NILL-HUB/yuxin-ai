@@ -89,6 +89,7 @@ _INTERNAL_TOOL_LABELS: dict[str, str] = {
     # 直接展示就是「完成 | Screenshot」（2026-11-15 浏览器实测）。
     "screenshot": "截屏",
     "snapshot": "屏幕快照",
+    "powershell": "本机终端",
 }
 
 _FALLBACK_TOOL_LABEL = "工具"
@@ -279,6 +280,16 @@ _FILE_TOOL_NAMES = {
     "os_snapshot",
 }
 
+#: 屏幕类工具的**末段名**（MCP 形如 `mcp__windows-mcp__Snapshot`）。
+#: 与 `os_snapshot`（本仓库的「系统快照」文件类工具）不同：前者是"看一眼屏幕"。
+_SCREEN_TOOL_TAILS = {"screenshot", "snapshot"}
+#: 屏幕尺寸的两种来源：截屏结果里的 `Screenshot Original Size: (W,H)`，
+#: 快照结果里的 `Visible Displays: 0:\\.\DISPLAY1 (0,0,W,H) primary`。
+_SCREEN_SIZE_PATTERNS = (
+    re.compile(r"Screenshot Original Size:\s*\((\d+)\s*,\s*(\d+)\)", re.IGNORECASE),
+    re.compile(r"Visible Displays:[^\n]*?\(\s*\d+\s*,\s*\d+\s*,\s*(\d+)\s*,\s*(\d+)\s*\)", re.IGNORECASE),
+)
+
 _OUTPUT_PREVIEW_MAX_CHARS = 2000
 _OUTPUT_PREVIEW_MAX_LINES = 20
 _COMMAND_PREVIEW_MAX_CHARS = 1200
@@ -302,6 +313,11 @@ def _tool_kind(tool_name: str) -> str:
         return "search"
     if name in _FILE_TOOL_NAMES:
         return "file"
+    # 屏幕类（本机截屏/快照）：MCP 名形如 `mcp__windows-mcp__Snapshot`，
+    # 按末段判定；摘要从结果文本里的屏幕尺寸生成（见 build_tool_display_payload）。
+    tail = name.rsplit("__", 1)[-1].strip().lower() if "__" in name else name.lower()
+    if tail in _SCREEN_TOOL_TAILS:
+        return "screen"
     return "tool"
 
 
@@ -338,18 +354,57 @@ def _first_meaningful_line(value: Any, limit: int = _SUMMARY_MAX_CHARS) -> str:
     return ""
 
 
+def _unwrap_mcp_result(payload: dict[str, Any]) -> dict[str, Any]:
+    """把 MCP JSON-RPC 信封（``{"jsonrpc","id","result":{...}}``）摊平成结果体。
+
+    摊平后 ``result.content[].text`` 里的文本作为 ``text`` 字段暴露，
+    通用摘要分支即可抽出一句话——否则所有远程 MCP 工具都永远没有摘要
+    （2026-11-15 实测：屏幕快照/截屏的 ``summary`` 一直是空串）。
+    """
+    if "jsonrpc" not in payload or not isinstance(payload.get("result"), dict):
+        return payload
+    result = dict(payload["result"])
+    texts: list[str] = []
+    for item in result.get("content") or []:
+        if isinstance(item, dict):
+            value = item.get("text")
+            if isinstance(value, str) and value.strip():
+                texts.append(value.strip())
+    if texts and not result.get("text"):
+        result["text"] = "\n".join(texts)
+    return result
+
+
 def _parse_payload(tool_result: Any) -> dict[str, Any] | None:
     if isinstance(tool_result, dict):
-        return tool_result
+        return _unwrap_mcp_result(tool_result)
     if isinstance(tool_result, str):
         text = tool_result.strip()
+        # MCP 工具结果常被 SSE 包装（`event: message` + 一条或多条 `data: {...}`）：
+        # 逐行尝试解析，取第一条能解成 dict 的 data 行。此前只认以 `{` 开头的字符串，
+        # 整类远程工具的 payload 恒为空、摘要恒为「」（2026-11-15 浏览器实测）。
+        if "data:" in text and not text.startswith("{"):
+            for line in text.splitlines():
+                candidate = line.strip()
+                if not candidate.startswith("data:"):
+                    continue
+                payload_text = candidate.split("data:", 1)[1].strip()
+                if not payload_text.startswith("{"):
+                    continue
+                try:
+                    payload = json.loads(payload_text)
+                except Exception:  # noqa: BLE001 - 该行不是完整 JSON，继续下一条
+                    continue
+                if isinstance(payload, dict):
+                    return _unwrap_mcp_result(payload)
+            return None
         if text.startswith("{"):
             try:
                 payload = json.loads(text)
             except Exception:  # noqa: BLE001 - 非 JSON 结果没有结构化字段
                 return None
             if isinstance(payload, dict):
-                return payload
+                return _unwrap_mcp_result(payload)
     return None
 
 
@@ -490,6 +545,22 @@ def build_tool_display_payload(
             output_truncated=True if truncated else None,
             summary=_truncate_text(summary, _SUMMARY_MAX_CHARS),
         )
+
+    if kind == "screen":
+        # 屏幕类工具的返回是 MCP content 文本（含光标位置、屏幕尺寸、缩放比例）。
+        # 用户只想知道「看了没、看到多大一块」，不必把坐标念给他听。
+        # 注意：尺寸直接在**原始结果文本**上匹配，不依赖 JSON 解析成功——
+        # MCP 结果可能是被截断的 SSE 包装串，解析会失败，但尺寸文本仍在
+        # （2026-11-15 实测：解析出空 payload 时摘要恒为「看了一眼屏幕」）。
+        raw_text = f"{tool_result or ''}\n{payload.get('text') or ''}"
+        size = next((m for m in (_p.search(raw_text) for _p in _SCREEN_SIZE_PATTERNS) if m), None)
+        if size:
+            summary = f"截了一张 {size.group(1)}×{size.group(2)} 的屏幕"
+        elif ok is False and error:
+            summary = f"截屏失败：{error}"
+        else:
+            summary = "看了一眼屏幕"
+        return _display_fields(tool_kind=kind, summary=_truncate_text(summary, _SUMMARY_MAX_CHARS))
 
     if kind == "search":
         results = payload.get("results") or payload.get("items") or payload.get("data")
