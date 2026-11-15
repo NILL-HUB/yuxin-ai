@@ -160,6 +160,10 @@ def main() -> None:
             ],
         }
         os.makedirs(os.path.dirname(args.backup), exist_ok=True)
+        # 文件名带时间戳：重复执行时不能覆盖上一次的备份（2026-11-16 踩过：
+        # 第二次 --apply 把第一次的 118 行备份覆盖成空 rows）
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+        args.backup = args.backup.replace(".json", f"_{stamp}.json")
         with open(args.backup, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         print(f"backup_written={args.backup} rows={len(payload['rows'])}")
