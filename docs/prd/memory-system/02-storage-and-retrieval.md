@@ -1147,6 +1147,14 @@ class StorageTier(enum.IntEnum):
 >   总延迟 ≈ max(判定, 检索)。此前无此门，导致「问现在几点」也召回画像流水。
 >   **不要给判定调用加 `max_tokens`**：实测 `max_tokens=24` 时 reasoning 阶段把额度吃光、
 >   content 恒为空 → 五条 query 全部 fallback 到 `full`（等于判定门失效）。
+> - **三档在注入链路上真的不同（2026-11-15 修正）**：`start_user_memory_recall._do_retrieve` 里
+>   `none` → 空；`profile` → `_profile_only_outcome` 只读编译层摘要（`DigestManager.get_digest`，
+>   实测该账号 739 字画像、零多通道检索）；`full` → 完整检索。此前 profile 与 full 走同一条
+>   检索，三档只实现了两档：通用任务（「帮我写个快速排序」）召回一堆历史片段，正文却用不上，
+>   过程区还报「翻了翻之前的记录」。注意 `_profile_only_outcome` **刻意不走** `digest_allowed`
+>   的主题闸门——画像注入不要求与当前问题同主题；Digest 是编译层产物（画像/摘要，非对话流水）。
+>   Digest 缓存 miss **不在召回路径重建**（实测重建 47s），交给 Celery `refresh_memory_digest`；
+>   拿不到摘要时注入空，不编造。
 > - **无召回 → 不发记忆进度帧（2026-11-15）**：`build_memory_progress_thought` 在抽不出任何
 >   可展示条目时返回 `None`，`function_call_agent` / `react_agent` / `direct_answer_executor`
 >   三个调用方都不发帧。否则前端会在 `stage=memory` 事件上渲染「已回忆相关信息」，
