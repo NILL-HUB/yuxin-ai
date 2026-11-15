@@ -123,6 +123,7 @@ export default {
     agentMaxIterationsInvalid: '单轮最大执行步数不能超过可调上限',
     agentHardRuntimeSeconds: '绝对硬上限（秒，0 = 不设）',
     agentStallWarningSeconds: '无进展提醒阈值（秒）',
+    autoResumeLostSubtasks: '进程重启后自动恢复中断的子任务',
     toolConfirmationWaitSeconds: '审批等待窗口 (秒)',
     midturnRedirectTtlSeconds: '纠偏消息有效期 (秒)',
     scheduleStaleRunHours: '僵尸任务判定 (小时)',

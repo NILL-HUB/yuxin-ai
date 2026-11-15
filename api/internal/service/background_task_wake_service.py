@@ -104,7 +104,7 @@ class BackgroundTaskWakeService(BaseService):
         self,
         *,
         task_session_id: str,
-        account,
+        account=None,
         instruction: str = "",
     ) -> dict[str, Any]:
         """在一个子任务的子会话里发起新一轮执行（对齐 ZCode /tasks resume）。
@@ -160,9 +160,23 @@ class BackgroundTaskWakeService(BaseService):
         if instruction:
             prompt += f"用户补充：{instruction[:4000]}\n\n"
         prompt += "请基于当前子会话的上下文继续完成，并把最终结果完整给出。"
+        account_id = str(getattr(account, "id", "") or "")
+        if not account_id:
+            # 自动恢复（巡检/进程重启）没有账号上下文：从根会话取创建者。
+            from internal.model import Conversation
+
+            try:
+                conversation = (
+                    self.db.session.query(Conversation)
+                    .filter(Conversation.id == task.root_conversation_id)
+                    .one_or_none()
+                )
+                account_id = str(getattr(conversation, "created_by", "") or "")
+            except Exception:
+                logger.debug("读取子任务所属账号失败 task=%s", task_session_id, exc_info=True)
         try:
             run_id = self._dispatch_run(
-                account_id=str(getattr(account, "id", "") or ""),
+                account_id=account_id,
                 conversation_id=child_id,
                 text=prompt,
             )

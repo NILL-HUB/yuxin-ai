@@ -31,6 +31,46 @@ _EVENT_AGENT_START = "agent_start"
 _EVENT_AGENT_MESSAGE = "agent_message"
 
 
+def _stall_transition(
+    *,
+    idle_seconds: float,
+    stalled: bool,
+    has_pending_confirmation: bool,
+    threshold: float,
+) -> bool | None:
+    """stall 状态迁移：True=标记 stalled，False=清除，None=保持不变。
+
+    等待用户审批不算无进展（ZCode waitingForPermission 同语义）；只有真实
+    无帧且非审批等待才标记。纯函数便于测试（无需等 15 分钟真机）。
+    """
+    if has_pending_confirmation:
+        return False if stalled else None
+    if idle_seconds >= threshold:
+        return True if not stalled else None
+    return False if stalled else None
+
+
+def _has_pending_confirmation(message_id: str) -> bool:
+    """该消息是否有等待用户处理的审批（等待审批不算“无进展”）。"""
+    if not message_id:
+        return False
+    try:
+        from internal.extension.database_extension import db as _db
+        from internal.model import ToolConfirmation
+
+        row = (
+            _db.session.query(ToolConfirmation.id)
+            .filter(
+                ToolConfirmation.message_id == UUID(str(message_id)),
+                ToolConfirmation.status == "pending",
+            )
+            .first()
+        )
+        return row is not None
+    except Exception:
+        return False
+
+
 def _parse_frame(frame: str) -> tuple[str, dict[str, Any]]:
     """把一帧 SSE 解析成 (event, data)；解析失败返回 ('', {})。"""
     event = ""
@@ -268,7 +308,14 @@ def _execute_chat_run(
                     }:
                         return
                     idle = time.monotonic() - progress_state["last_frame_at"]
-                    if idle >= stall_warning_seconds and not progress_state["stalled"]:
+                    pending = _has_pending_confirmation(message_id)
+                    decision = _stall_transition(
+                        idle_seconds=idle,
+                        stalled=bool(progress_state["stalled"]),
+                        has_pending_confirmation=pending,
+                        threshold=stall_warning_seconds,
+                    )
+                    if decision is True:
                         progress_state["stalled"] = True
                         run_service.update_progress(run_id, stalled=True)
                         logger.warning(
@@ -276,7 +323,7 @@ def _execute_chat_run(
                             int(idle),
                             run_id,
                         )
-                    elif progress_state["stalled"] and idle < stall_warning_seconds:
+                    elif decision is False:
                         progress_state["stalled"] = False
                         run_service.update_progress(run_id, stalled=False)
                 except Exception:
@@ -533,7 +580,31 @@ def cleanup_stale_chat_runs() -> dict:
     # 长程任务可以合法跑很久；ZCode 对 background subagent 同样没有硬超时，
     # 只有无进展提醒（stall），停不停由主代理/用户决定。
     active_message_ids = injector.get(ChatRunService).list_active_message_ids()
-    swept = TaskSessionService(db=_db).sweep_orphans(active_message_ids)
+    task_service = TaskSessionService(db=_db)
+    # 自动恢复（可配置，默认关闭）：进程重启后对最近的无主任务从子会话继续；
+    # 关闭时只收敛为 lost，任务坞可手动「继续」（避免自动重跑重复副作用）。
+    from internal.service.global_control_config_service import GlobalControlConfigService
+
+    auto_resume = bool(
+        GlobalControlConfigService()
+        .get_config("runtime_limits")
+        .get("auto_resume_lost_subtasks")
+    )
+    orphan_ids = task_service.list_orphan_task_ids(active_message_ids) if auto_resume else []
+    swept = task_service.sweep_orphans(active_message_ids)
     if swept:
         logger.warning("已收敛 %d 条无主子任务（lost）", swept)
-    return {"cleaned": cleaned, "swept": swept}
+    resumed = 0
+    if auto_resume and orphan_ids:
+        from internal.service.background_task_wake_service import (
+            BackgroundTaskWakeService,
+        )
+
+        wake_service = injector.get(BackgroundTaskWakeService)
+        for task_id in orphan_ids:
+            result = wake_service.resume_task(task_session_id=task_id)
+            if result.get("ok"):
+                resumed += 1
+        if resumed:
+            logger.warning("自动恢复 %d 条无主子任务（从子会话继续）", resumed)
+    return {"cleaned": cleaned, "swept": swept, "resumed": resumed}

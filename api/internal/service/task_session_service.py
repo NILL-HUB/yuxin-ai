@@ -294,6 +294,45 @@ class TaskSessionService(BaseService):
             logger.warning("巡检收敛无主子任务失败", exc_info=True)
             return 0
 
+    def list_orphan_task_ids(
+        self,
+        active_message_ids: set[str] | None = None,
+        *,
+        grace_seconds: int = 300,
+        limit: int = 3,
+    ) -> list[str]:
+        """与 ``sweep_orphans`` 同一判定条件，返回待收敛任务 id（供自动恢复用）。
+
+        只取最近 ``limit`` 条：自动恢复是「进程重启后兜底」，不应把历史积压
+        一次性全部重跑（会产生大量重复副作用与算力消耗）。
+        """
+        from datetime import timedelta
+
+        from internal.model import TaskSession
+
+        active = {str(item) for item in (active_message_ids or set())}
+        try:
+            query = self.db.session.query(TaskSession.id).filter(
+                TaskSession.status.in_(("pending", "running")),
+                TaskSession.created_at
+                < _utcnow_naive() - timedelta(seconds=max(0, int(grace_seconds))),
+            )
+            if active:
+                query = query.filter(
+                    ~TaskSession.parent_message_id.in_(
+                        [UUID(message_id) for message_id in active]
+                    )
+                )
+            rows = (
+                query.order_by(TaskSession.created_at.desc())
+                .limit(max(1, int(limit)))
+                .all()
+            )
+            return [str(row[0]) for row in rows]
+        except Exception:
+            logger.warning("查询无主子任务失败", exc_info=True)
+            return []
+
     def _update(self, root_conversation_id, parent_message_id, task_id, **fields) -> None:
         from internal.model import TaskSession
 

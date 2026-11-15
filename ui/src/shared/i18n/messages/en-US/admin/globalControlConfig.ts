@@ -124,6 +124,7 @@ export default {
     agentMaxIterationsInvalid: 'Max steps per turn cannot exceed the adjustable cap',
     agentHardRuntimeSeconds: 'Absolute hard cap (seconds; 0 = none)',
     agentStallWarningSeconds: 'No-progress warning threshold (seconds)',
+    autoResumeLostSubtasks: 'Auto-resume interrupted sub-tasks after a restart',
     toolConfirmationWaitSeconds: 'Approval wait window (seconds)',
     midturnRedirectTtlSeconds: 'Redirect message TTL (seconds)',
     scheduleStaleRunHours: 'Stale run threshold (hours)',

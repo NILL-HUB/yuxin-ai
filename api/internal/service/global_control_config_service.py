@@ -55,6 +55,10 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         # 无进展提醒阈值（秒，默认 15 分钟）：只提醒、不终止任务。
         # 进展 = 新的模型请求/回复或工具开始/结束；等待审批不算停滞。
         "agent_stall_warning_seconds": 900,
+        # 进程重启/中断后，是否自动从子会话恢复无主（lost）子任务。
+        # 默认关闭：自动重跑可能重复工具副作用（写文件/发消息/扣费），
+        # 由管理员显式开启；关闭时任务坞仍可手动「继续」。
+        "auto_resume_lost_subtasks": False,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,
@@ -180,6 +184,7 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "agent_max_iterations_limit": int,
         "agent_hard_runtime_seconds": int,
         "agent_stall_warning_seconds": int,
+        "auto_resume_lost_subtasks": bool,
         "tool_confirmation_wait_seconds": int,
         "midturn_redirect_ttl_seconds": int,
         "schedule_stale_run_hours": int,

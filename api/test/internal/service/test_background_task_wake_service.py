@@ -211,3 +211,19 @@ def test_take_pending_messages_clears_queue():
 
     assert service.take_pending_messages(str(task.id)) == ["a", "b"]
     assert task.result_payload["pending_messages"] == []
+
+
+def test_resume_task_without_account_uses_conversation_owner(monkeypatch):
+    """自动恢复没有账号上下文时，从根会话的创建者取账号。"""
+    task = _task(status="lost")
+    conversation = SimpleNamespace(id=task.root_conversation_id, created_by=uuid4())
+    service = _service([task], conversation=conversation)
+    captured = {}
+    monkeypatch.setattr(
+        service, "_dispatch_run", lambda **kwargs: captured.update(kwargs) or "run-3"
+    )
+
+    result = service.resume_task(task_session_id=str(task.id))
+
+    assert result["ok"] is True
+    assert captured["account_id"] == str(conversation.created_by)

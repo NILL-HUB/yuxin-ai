@@ -90,6 +90,8 @@ const form = reactive({
     agent_hard_runtime_seconds: 0,
     // 无进展提醒阈值：只提醒、不终止
     agent_stall_warning_seconds: 900,
+    // 进程重启后自动从子会话恢复无主子任务（默认关闭，避免重复副作用）
+    auto_resume_lost_subtasks: false,
     tool_confirmation_wait_seconds: 1200,
     midturn_redirect_ttl_seconds: 600,
     schedule_stale_run_hours: 8,
@@ -195,6 +197,8 @@ const loadConfig = async () => {
       configs.runtime_limits?.agent_hard_runtime_seconds ?? 0
     form.runtime_limits.agent_stall_warning_seconds =
       configs.runtime_limits?.agent_stall_warning_seconds ?? 900
+    form.runtime_limits.auto_resume_lost_subtasks =
+      configs.runtime_limits?.auto_resume_lost_subtasks ?? false
     form.runtime_limits.tool_confirmation_wait_seconds =
       configs.runtime_limits?.tool_confirmation_wait_seconds ?? 1200
     form.runtime_limits.midturn_redirect_ttl_seconds =
@@ -406,6 +410,9 @@ const handleSave = async () => {
         ),
         agent_stall_warning_seconds: Math.round(
           form.runtime_limits.agent_stall_warning_seconds,
+        ),
+        auto_resume_lost_subtasks: Boolean(
+          form.runtime_limits.auto_resume_lost_subtasks,
         ),
         tool_confirmation_wait_seconds: Math.round(
           form.runtime_limits.tool_confirmation_wait_seconds,
@@ -759,6 +766,12 @@ onMounted(() => {
                 :step="60"
                 :precision="0"
               />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.autoResumeLostSubtasks')"
+              field="auto_resume_lost_subtasks"
+            >
+              <a-switch v-model="form.runtime_limits.auto_resume_lost_subtasks" />
             </a-form-item>
             <a-form-item
               :label="t('admin.globalControlConfig.fields.toolConfirmationWaitSeconds')"

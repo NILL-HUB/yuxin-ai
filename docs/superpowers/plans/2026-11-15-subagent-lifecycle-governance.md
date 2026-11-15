@@ -54,17 +54,26 @@
 - [x] 按子任务取消：`SubtaskRegistryService.request_task_cancel/is_task_cancelled`（Redis 标记，执行侧 1s 节流读取）；`_SubtaskTaskExecutor` 在事件回调命中后抛 `SubtaskCancelledError` → 该任务 `cancelled`，同轮其它任务继续；`RunningTaskService.cancel(subtask)` 不再调用 `stop_chat(parent)`。
 - [x] 任务坞保留终态：`_subtasks` 返回最近一轮主消息的全部子任务（含终态、结果摘要、子会话 id），上限 10；前端新增 `stalled/lost` 状态、结果展开、「查看子会话」。
 
-## 五、后续（P1，需单独立项）
+## 五、后续（P1，已落地，2026-11-15）
 
-- [ ] **子代理后台托管**：把协调器从 daemon 线程迁到独立 Celery 任务（或常驻 worker），父 run 结束后子任务继续跑，完成后写 artifact + notification；对齐 ZCode 的「父 turn finish 不影响后台子代理」。
-- [ ] **idle wake**：父 run 已结束时，子任务完成自动发起一轮 model-only 续跑（结果回到父会话），而非只留在坞里。
-- [ ] **子代理消息注入**（ZCode `/tasks message`）：运行中给子代理追加指令。
-- [ ] **从 child session 恢复**（`/tasks resume`）：失败/中断的子任务可基于已保存会话续跑。
+- [x] **后台托管（进程内）**：协调器线程在父 run 结束后不再被取消/遗弃，继续执行到终态；
+      正常完成时 join，异常/超时后线程继续（Celery 进程常驻期间有效）。
+- [x] **idle wake**：`BackgroundTaskWakeService` 在协调器结束与 run 收尾幂等唤醒父会话；
+      父回复已生成时只标记 `notified`（防重复回复），未生成时以 `[后台任务完成]` 续跑。
+- [x] **子代理消息**：`/tasks/<id>/messages` 排队到 `result_payload.pending_messages`，
+      下一轮 resume 消费；`mark_completed` 合并 payload 不冲掉排队消息。
+- [x] **从 child session 恢复**：`/tasks/<id>/resume` 在子会话续跑；
+      `auto_resume_lost_subtasks`（默认关）开启后巡检自动恢复最近 3 条无主任务。
+- [ ] **跨进程真断点恢复**（愿景）：进程重启后从 LangGraph checkpoint 续跑而不重放；
+      需要子任务执行上下文可重建 + 副作用幂等，ZCode P0 同样不做（其 P0 明确
+      “进程重启后恢复正在运行的 background subagent”为非目标）。
 
 ## 六、验收
 
-- [ ] 长任务（>2h）不被巡检/收尾杀掉；只有无主或用户明确终止才结束。
-- [ ] 用户终止单个子代理：该任务 3 秒内消失，其它子代理与主 turn 继续。
-- [ ] 主 run 崩溃/重启：子任务进入 `lost`，结果与子会话仍可查看。
-- [ ] 无进展 >2 分钟：任务坞显示「疑似停滞」，任务继续运行。
+- [x] 长任务不被巡检/收尾杀掉；只有无主或用户明确终止才结束（无时长闸门）。
+- [x] 用户终止单个子代理：该任务立即消失，其它子代理与主 turn 继续（QQ 邮件链路实测）。
+- [x] 主 run 崩溃/重启：子任务进入 `lost`，结果与子会话仍可查看。
+- [x] 无进展：`stalled` 提醒（纯函数 `_stall_transition` 单测覆盖，含审批等待不误报）；
+      任务继续运行、不被终止。
+- [x] 任务坞：终态子任务可展开结果、打开子会话、点「继续」。
 - [ ] 任务坞可展开已完成子代理结果，并可打开其子会话。

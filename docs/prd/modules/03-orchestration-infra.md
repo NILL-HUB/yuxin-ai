@@ -567,6 +567,11 @@ recall 节点**只删除当前 human 消息、再把 preset 追加进 state**，
 background subagent）；进程重启后未收尾任务由 `sweep_orphans` 收敛为 `lost`，
 结果与子会话仍可回查。
 
+**进程重启后的自动恢复（可配置，默认关闭）**：`runtime_limits.auto_resume_lost_subtasks`
+开启后，`cleanup_stale_chat_runs`（每 15 分钟）对最近最多 3 条无主任务先收敛为
+`lost`，再从子会话 `resume` 一轮（**重跑**而非内存恢复，可能重复工具副作用，故
+默认关闭）；关闭时任务坞可手动「继续」。等待用户审批不算无进展（stall 不会误报）。
+
 ### 13.0.4 进化 App 的确定性复用（2026-10-29）
 
 Conductor 成为唯一决策引擎后，补上了「已沉淀能力」的闭环：`ConductorService.plan()`
