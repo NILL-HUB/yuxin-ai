@@ -1141,9 +1141,18 @@ class StorageTier(enum.IntEnum):
 > - **召回需求判定门（2026-11-15，`memory/recall_gate.py`）**：每条用户消息在检索**之前**
 >   先判三档——`none`（寒暄/时间/纯任务 → **什么都不注入**）/ `profile`（只注入画像）/
 >   `full`（完整召回）。规则快路径只判「确定无个人指涉」的寒暄与时间（毫秒级，省一次 LLM），
->   其余交 cheap LLM（2.5s 超时，**超时/失败 fail-open 到 full**，绝不因判定失败而失忆），
+>   其余交 LLM（`memory_entity_extraction` 的 feature model，实测一次约 5.6s，
+>   **超时 8s**，**超时/失败 fail-open 到 full**，绝不因判定失败而失忆），
 >   结果按 query 缓存 5 分钟。判定与检索**并行**（`none` 时丢弃检索结果），
 >   总延迟 ≈ max(判定, 检索)。此前无此门，导致「问现在几点」也召回画像流水。
+>   **不要给判定调用加 `max_tokens`**：实测 `max_tokens=24` 时 reasoning 阶段把额度吃光、
+>   content 恒为空 → 五条 query 全部 fallback 到 `full`（等于判定门失效）。
+> - **无召回 → 不发记忆进度帧（2026-11-15）**：`build_memory_progress_thought` 在抽不出任何
+>   可展示条目时返回 `None`，`function_call_agent` / `react_agent` / `direct_answer_executor`
+>   三个调用方都不发帧。否则前端会在 `stage=memory` 事件上渲染「已回忆相关信息」，
+>   而正文根本没用到记忆——用户看到「它说回忆了，答得却牛头不对马嘴」。
+>   用户面的记忆表达**只有一处**：`ChatNarration` 的 memory 叙述行
+>   （「翻了翻之前的记录」，带真实条目时才显示）；`ChatProgressCards` 里的通用回忆文案已删除。
 > - **日记只记用户侧（2026-11-15）**：`_write_diary` 的 content 改为 `用户问过：{query}`，
 >   **不再拼助手回答**（助手回答是生成结果，注入 system prompt 后模型会复述
 >   「我记得你之前提到过：用户：…；助手：…」）。日记召回同时收窄到
