@@ -166,7 +166,7 @@ def start_user_memory_recall(
             # 并行保证总延迟 ≈ max(判定, 检索)，而不是两者相加。
             from concurrent.futures import ThreadPoolExecutor
 
-            from internal.service.memory.recall_gate import MemoryRecallGate
+            from internal.service.memory.recall_gate import NEED_PROFILE, MemoryRecallGate
 
             gate = MemoryRecallGate()
             with ThreadPoolExecutor(
@@ -188,6 +188,21 @@ def start_user_memory_recall(
                         need.reason,
                     )
                     box["outcome"] = MemoryRecallOutcome(text="")
+                    f_recall.cancel()
+                    return
+                if need.need == NEED_PROFILE:
+                    # profile = **只注入画像**（用户 2026-11-15 明确要求）：
+                    # 读编译层摘要即可，不做多通道检索。此前 profile 与 full
+                    # 走同一条检索，三档实际只实现了两档——通用任务
+                    # （「帮我写个快速排序」）会召回一堆历史片段，正文却用不上。
+                    logger.info(
+                        "召回需求判定 profile，只注入画像 query=%r reason=%s",
+                        str(query or "")[:30],
+                        need.reason,
+                    )
+                    box["outcome"] = _profile_only_outcome(
+                        owner_key=owner_key, max_chars=char_budget
+                    )
                     f_recall.cancel()
                     return
                 box["outcome"] = f_recall.result()
@@ -267,6 +282,31 @@ def recall_user_memory_for_chat(
         conversation_id=conversation_id,
         max_tokens=max_tokens,
     ).result(max_wait_seconds)
+
+
+def _profile_only_outcome(*, owner_key: str, max_chars: int) -> MemoryRecallOutcome:
+    """画像档：只读编译层摘要（用户画像/偏好），不做多通道检索。
+
+    判定门 ``profile`` 的语义就是「只在上下文中注入用户画像」（用户 2026-11-15
+    原话）。这里**刻意不走** ``digest_allowed`` 的主题闸门：画像注入本就不要求
+    与当前问题同主题（写代码时同样需要知道用户偏好），而 Digest 是编译层产物、
+    只含画像/摘要而非对话流水，注入不会带进无关事实。
+
+    空摘要 → 空结果（新用户还没画像时，不编造）。
+    """
+    try:
+        from app.http import asgi_app as a
+        from internal.service.memory.digest_manager import DigestManager
+
+        digest = a._get_service(DigestManager).get_digest(
+            owner_key, allow_rebuild=False
+        ) or ""
+        if not digest:
+            return MemoryRecallOutcome()
+        return MemoryRecallOutcome(text=str(digest)[:max_chars])
+    except Exception:
+        logger.warning("画像档读取编译层摘要失败，降级为空", exc_info=True)
+        return MemoryRecallOutcome()
 
 
 def _recent_dialogue(conversation_id: str, rounds: int = 3) -> list[str]:

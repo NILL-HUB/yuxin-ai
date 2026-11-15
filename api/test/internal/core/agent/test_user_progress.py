@@ -64,6 +64,22 @@ class TestResolveToolLabel:
         assert resolve_tool_label("some_unknown_tool") == "工具"
         assert resolve_tool_label("") == "工具"
 
+    def test_mcp_tail_label_wins_over_english_tool_title(self):
+        """MCP 工具的英文 tool_title 不能盖过中文能力名。
+
+        2026-11-15 浏览器实测：过程区显示「完成 | Screenshot」「完成 | Snapshot」，
+        来源就是 `_metadata_label` 返回的远端英文 tool_title。
+        """
+        tool = SimpleNamespace(metadata={"tool_title": "Screenshot"})
+        assert resolve_tool_label("mcp__windows-mcp__Screenshot", tool) == "截屏"
+        tool2 = SimpleNamespace(metadata={"tool_title": "Snapshot"})
+        assert resolve_tool_label("mcp__windows-mcp__Snapshot", tool2) == "屏幕快照"
+
+    def test_mcp_unknown_tail_keeps_metadata_label(self):
+        """末段查不到中文名时仍用元数据标签（不把可读名字降级成「工具」）。"""
+        tool = SimpleNamespace(metadata={"tool_title": "Click"})
+        assert resolve_tool_label("mcp__windows-mcp__Click", tool) == "Click"
+
 
 class TestNormalizePlanSteps:
     def test_normalizes_todo_status(self):

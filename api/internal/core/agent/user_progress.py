@@ -84,6 +84,11 @@ _INTERNAL_TOOL_LABELS: dict[str, str] = {
     "account_change_password": "修改密码",
     "computer_action": "电脑操作",
     "browser_action": "浏览器操作",
+    # 远端 MCP 工具按**末段小写**命中（`mcp__windows-mcp__Screenshot` → screenshot）。
+    # 只收实测出现过、且语义明确的：MCP 的 tool_title 是英文原名，
+    # 直接展示就是「完成 | Screenshot」（2026-11-15 浏览器实测）。
+    "screenshot": "截屏",
+    "snapshot": "屏幕快照",
 }
 
 _FALLBACK_TOOL_LABEL = "工具"
@@ -217,13 +222,21 @@ def resolve_tool_label(tool_name: str, tool: Any = None) -> str:
     name = str(tool_name or "").strip()
     if not name:
         return _FALLBACK_TOOL_LABEL
+    # MCP/远端工具名形如 `mcp__<server>__<Tool>`：先按**末段小写**查中文能力名。
+    # 远端 tool_title 是英文原名（Screenshot/Snapshot），优先它等于放弃中文化，
+    # 用户面只会看到「完成 | Snapshot」（2026-11-15 浏览器实测）。
+    if "__" in name:
+        tail = name.rsplit("__", 1)[-1].strip().lower()
+        tail_label = _INTERNAL_TOOL_LABELS.get(tail, "")
+        if tail_label:
+            return neutralize_tool_label(name, tail_label)
     label = _metadata_label(tool)
     if label:
         return neutralize_tool_label(name, label)
     label = _builtin_tool_label(name)
     if label:
         return neutralize_tool_label(name, label)
-    label = _INTERNAL_TOOL_LABELS.get(name, "")
+    label = _INTERNAL_TOOL_LABELS.get(name) or _INTERNAL_TOOL_LABELS.get(name.lower(), "")
     if label:
         return neutralize_tool_label(name, label)
     # 自定义工具（API 工具等）注册名本身可读时原样使用
