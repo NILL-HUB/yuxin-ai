@@ -102,9 +102,23 @@ worker 必须持有持久页面：
 > （`desktop/main.js` 的 `randomBytes(24)`），只有注册到 `desktop_device` 才能解析到；
 > 因此在**未配静态 env 的纯动态注册场景**下，「agent 删了本机文件 → 用户在平台回收站
 > 里恢复/销毁」必然失败（统一报 `desktop_bridge_resolver.DESKTOP_UNAVAILABLE_MESSAGE`：
-> 「未找到可用的本机连接……请安装并登录桌面端」，见 `api/internal/service/desktop_bridge_resolver.py`），
+> 「没找到可用的本机连接……」），见 `api/internal/service/desktop_bridge_resolver.py`），
 > 而同一账号的 Agent 工具却能正常工作。回归测试见
 > `api/test/internal/service/test_recycle_bin_handlers.py::TestWorkerRecycleEndpointResolution`。
+
+**设备相关用户面文案（2026-11-15 精简）**：三条统一文案从「技术公报」改为
+「在哪执行 + 下一步点哪」，并且**不再向用户暴露内部 env 名**
+（`OS_AUTOMATION_URL` / `DESKTOP_BRIDGE_URL` 只留给管理员/文档）：
+
+| 常量 | 场景 | 文案 |
+|---|---|---|
+| `CLOUD_DEVICE_REQUIRED_MESSAGE` | 云端会话调本机工具、未选设备 | 这一步需要在你的电脑上执行：请先在设备列表里选一台设备，或打开桌面客户端。 |
+| `DESKTOP_UNAVAILABLE_MESSAGE` | 账号没有在线设备 | 没找到可用的本机连接：这个账号还没有在线的桌面设备。请打开桌面客户端并保持登录，或先在设备列表里选一台设备。 |
+| `DESKTOP_DEVICE_OFFLINE_MESSAGE` | 绑定的设备离线/解绑 | 指定的设备当前不可用（离线或已解绑）。请确认它在设备列表里在线，或换一台设备重试。 |
+
+`failure_policy.SYSTEM_FAILURE_MARKERS` 是识别「系统失败/交接文本」的单一权威，
+**改上述任一文案必须同步它**，否则日记/首页意图会把交接句当成用户经历
+（2026-11-02 历史 bug）。
 
 平台容器运行在 Docker 内，默认不直接接触宿主机磁盘。宿主机侧常驻轻量 HTTP worker，
 以 `Bearer <OS_AUTOMATION_TOKEN>` 鉴权，所有文件操作限制在安全根目录内

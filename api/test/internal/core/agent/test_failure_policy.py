@@ -142,15 +142,13 @@ def test_strip_system_failure_text_keeps_user_goal_and_real_output():
 
     text = (
         "已经为你生成两版小红书封面图。\n\n"
-        "当前会话在云端执行，但你还没有选择桌面设备。本机操作必须先选择一台桌面设备"
-        "（或使用桌面客户端）后重试；云端只会执行浏览器等云端能力，不会自动挑一台电脑"
-        "代替你操作。"
+        "这一步需要在你的电脑上执行：请先在设备列表里选一台设备，或打开桌面客户端。"
     )
 
     cleaned = strip_system_failure_text(text)
 
     assert "两版小红书封面图" in cleaned
-    assert "桌面设备" not in cleaned
+    assert "你的电脑上执行" not in cleaned
 
 
 def test_strip_system_failure_text_returns_empty_when_only_failure():

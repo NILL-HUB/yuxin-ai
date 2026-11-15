@@ -6,8 +6,7 @@ from internal.service.schedule_execution_service import ScheduleExecutionService
 def test_failure_only_result_is_downgraded():
     success, summary, error = ScheduleExecutionService._clean_feed_result(
         True,
-        "当前会话在云端执行，但你还没有选择桌面设备。本机操作必须先选择一台设备"
-        "（或使用桌面客户端）后重试；云端只会执行浏览器等云端能力。",
+        "这一步需要在你的电脑上执行：请先在设备列表里选一台设备，或打开桌面客户端。",
         "",
     )
 
