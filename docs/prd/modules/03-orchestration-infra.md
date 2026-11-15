@@ -1248,6 +1248,24 @@ ResultSynthesizer 在合成最终回答时，需要融合两类记忆上下文�
 - 事件名归一：`chat-stream.ts` 的 `resolveThoughtEvent` 在 payload 无 `event` 字段时回填 SSE 事件行的事件名——单/多智能体执行器的 payload 不含 `event`，此前实时流期间按事件类型过滤的渲染（深度轨迹/产物/进度）认不出类型（仅刷新后正常）。
 - 旧页面级子任务看板 `SubtaskProgressPanel.vue` 及其状态（`StreamState.subtasks` / `taskPlan`）已删除；`subtask_started/running/completed` 事件仅保留在协议面（`GET /subtasks/<request_id>` 实时状态查询），前端显式识别并忽略，不再落进 `agent_thoughts`。
 
+**去人机感与真实摘要（2026-11-15，浏览器实测驱动）**：
+
+- **工具摘要是"看见发生了什么"的唯一来源**：`_parse_payload` 现在支持 MCP 的 SSE 包装
+  （`event: message` + 一条或多条 `data: {...}`）与 jsonrpc 信封（摊平 `result.content[].text`）。
+  此前只认以 `{` 开头的字符串 → 整类远程工具的 payload 恒空、`display.summary` 恒为「」。
+- **screen 工具类**（`mcp__*__Screenshot/Snapshot`，按末段判定）：摘要直接对**原始结果文本**
+  匹配屏幕尺寸（`Screenshot Original Size` / `Visible Displays`），输出
+  「截了一张 2560×1440 的屏幕」；拿不到尺寸时「看了一眼屏幕」。尺寸不依赖 JSON 解析成功
+  —— 落库/截断后的包装串解析会失败，但尺寸文本仍在。
+- **无摘要的工具也要报出工具名**（`toolSuccessNoSummary: '{tool}'`），并把**连续多个无摘要的成功工具
+  合并成一句**（「屏幕快照；本机终端；文件中心 都跑完了」），不再刷出多个一模一样的「完成」。
+- **远端 MCP 工具名中文化**：`resolve_tool_label` 按 `mcp__<server>__<Tool>` 的**末段小写**查
+  `_INTERNAL_TOOL_LABELS`（screenshot→截屏、snapshot→屏幕快照、powershell→本机终端）；
+  末段查不到时仍用元数据标签，不把可读名字降级成「工具」。
+- **追问不复述**：`ask_kind=clarify` 的过程区只报「需要你确认一下」——问题全文已由正文与
+  `ChatClarifyCard` 展示过，再贴一遍就是复读机。
+- **单步/纯成功不播报「做完了」**：`ChatTaskOverview` 只在「还在跑 / 有任务拆解 / 有失败」时显示。
+
 ### 15.8 流末尾持久化 N× 缺陷修复（2026-10-09，前端「卡在回答中」）
 
 **症状**（用户实测）：回答内容已完整显示，但消息底部光标一直闪、输入区仍显示"回答中"、无法发起新提问；切换会话后光标消失但仍卡在回答中（全局 loading 未复位）。等价于 **SSE 流迟迟不关闭**——前端 `handleStream` 只在响应体结束时 resolve，`loading` 也就一直为 true。
