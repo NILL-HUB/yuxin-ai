@@ -40,6 +40,7 @@ import {
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
 import {
@@ -285,8 +286,10 @@ const runFailureHint = ref('')
 // 其他会话仍在后台收尾时不能把新会话的发送按钮变成停止（实测会把新消息吞掉）。
 const isCurrentConversationStreaming = computed(
   () =>
-    assistantAgentChatLoading.value &&
-    activeStreamConversationId.value === selectedConversationId.value,
+    (assistantAgentChatLoading.value &&
+      activeStreamConversationId.value === selectedConversationId.value) ||
+    // 服务端派发/外部 run：本端没有自己的流，但当前会话确实在执行
+    Boolean(chatQueueActiveRunId.value),
 )
 // 失败 run 的断点续跑令牌（仅存在 pending checkpoint 时由后端下发）
 const runResumeToken = ref<Record<string, string> | null>(null)
@@ -372,6 +375,8 @@ const { handleStopAssistantAgentChat } = useStopAssistantAgentChat()
 const roundStoppedByUser = ref(false)
 const chatQueue = useChatQueue({
   scope: 'home',
+  // 小钰是 run 化入口：下一条由服务端派发，本端不再认领（避免多端各发一次）。
+  enableClientDispatch: false,
   getConversationId: () => selectedConversationId.value,
   isRunning: () =>
     assistantAgentChatLoading.value &&
@@ -384,6 +389,8 @@ const {
   paused: chatQueuePaused,
   claiming: chatQueueClaiming,
   choiceVisible: chatQueueChoiceVisible,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
 } = chatQueue
 const {
   loading: getAssistantAgentMessagesWithPageLoading,
@@ -1007,7 +1014,10 @@ const waitForRunTerminal = async (runId: string, timeoutMs = 10000): Promise<boo
 }
 
 const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
-  if (!assistantAgentChatLoading.value || stopRequestPending.value) return
+  const externalRunning = Boolean(chatQueueActiveRunId.value)
+  if ((!assistantAgentChatLoading.value && !externalRunning) || stopRequestPending.value) {
+    return
+  }
   // 用户点「停止」= 整个任务停下来：排队队列同步冻结（跨端一致）；
   // 「立即发送（打断）」由排队选择弹窗显式传 pauseQueue=false，队列继续在下一轮消费。
   const pauseQueue = options.pauseQueue !== false
@@ -1016,7 +1026,8 @@ const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
   stopRequestPending.value = true
   // 停止后不再保留待确认卡：后端已把确认记录收口为 cancelled，卡片留着只会误导
   toolConfirmationPrompt.value = null
-  const runId = activeRunId
+  // 本轮流 id 优先；没有本端流时停止服务端派发的外部 run。
+  const runId = activeRunId || String(chatQueueActiveRunId.value || '')
   const stoppedConversationId = selectedConversationId.value
   const controller = activeStreamAbortController
   let stopAccepted = false
@@ -1543,13 +1554,16 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
   // 5.2 检测上次提问是否结束：仅在**当前会话**仍有未结束的轮次时拦截。
   // 用户切换/新建会话后，上一轮仍在后台收尾（已放弃展示），不应阻塞新会话的提问
   // （历史行为：全局 loading 单值 → 上一轮不结束则全站发不出消息）。
-  if (shouldBlockSubmit({
-    isChatLoading: assistantAgentChatLoading.value,
-    activeRequestId: activeStreamRequestId.value,
-    activeConversationId: activeStreamConversationId.value,
-    selectedConversationId: selectedConversationId.value,
-  })) {
-    // 当前会话仍在执行：不直接拦截，让用户选择「立即发送（打断）」或「排队等待」。
+  if (
+    Boolean(chatQueueActiveRunId.value) ||
+    shouldBlockSubmit({
+      isChatLoading: assistantAgentChatLoading.value,
+      activeRequestId: activeStreamRequestId.value,
+      activeConversationId: activeStreamConversationId.value,
+      selectedConversationId: selectedConversationId.value,
+    })
+  ) {
+    // 当前会话仍在执行（含服务端派发的外部 run）：弹「立即发送 / 排队等待」。
     if (!options?.fromQueue) {
       chatQueue.openChoice({ query: query.value, imageUrls: [...image_urls.value] })
     } else {
@@ -1839,17 +1853,110 @@ const handleQueueChoice = async () => {
   Message.success(t('chat.queue.enqueued'))
 }
 
-/** 选择「立即发送（打断）」：停止当前任务（不暂停队列）→ 等收口 → 发送新消息。 */
+/** 选择「立即发送（打断）」：冻结队列 → 停止当前任务 → 等收口 → 恢复标记 → 发送新消息。 */
 const handleQueueInterrupt = async () => {
   const pending = chatQueue.consumePending()
   if (!pending) return
   query.value = pending.query
   image_urls.value = [...(pending.imageUrls || [])]
-  await handleStop({ pauseQueue: false })
+  // 先暂停：旧 run 收口时服务端不会抢先派发下一条；新 run 结束再由服务端派发。
+  await handleStop()
   await waitForRef(assistantAgentChatLoading)
+  await chatQueue.resume()
   roundStoppedByUser.value = false
   await handleSubmit()
 }
+
+// 服务端派发的排队任务：本端打开该会话时逐字接管（与手动发送同一套事件渲染）。
+// 运行中创建空占位并 after=0 回放；结束时 reload 历史替换占位。
+let externalRunConversationId = ''
+
+useExternalRunStream({
+  getConversationId: () => selectedConversationId.value,
+  isOwnStreaming: () =>
+    assistantAgentChatLoading.value &&
+    activeStreamConversationId.value === selectedConversationId.value,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
+  ensureMessage: async ({ runId, messageId }) => {
+    const cid = String(selectedConversationId.value || '').trim()
+    if (!cid) return null
+    const existing = messages.value.find(
+      (item) => String(item.id || '') === messageId,
+    )
+    if (existing) return null
+    let queryText = ''
+    try {
+      const status = (await getChatRunStatus(runId)).data as
+        | { query?: string }
+        | undefined
+      queryText = String(status?.query || '')
+    } catch {
+      // 取不到原始目标时用占位文案，不影响流式渲染
+    }
+    const placeholder = withChatRenderId(
+      {
+        id: messageId,
+        conversation_id: cid,
+        query: queryText,
+        image_urls: [],
+        input_parts: [],
+        answer: '',
+        answer_parts: [],
+        artifacts: [],
+        total_token_count: 0,
+        latency: 0,
+        agent_thoughts: [],
+        suggested_questions: [],
+        created_at: 0,
+      },
+      'external-run',
+    )
+    externalRunConversationId = cid
+    messages.value.unshift(placeholder as never)
+    await nextTick()
+    startAutoScrollTicker()
+    scheduleScrollToBottom()
+    return placeholder as unknown as Record<string, unknown>
+  },
+  onEvent: (event, message, state) => {
+    const streamResult = applyChatStreamEvent(
+      message as never,
+      event as never,
+      state,
+    )
+    if (streamResult.didUpdate) {
+      billingEvents.value = streamResult.state.billingEvents
+      if (streamResult.state.toolConfirmationPrompt) {
+        toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
+      }
+      if (streamResult.state.memoryConfirmationPrompt) {
+        memoryConfirmationPrompt.value =
+          streamResult.state.memoryConfirmationPrompt
+      }
+      if (streamResult.state.clarifyPrompt) {
+        clarifyPrompt.value = streamResult.state.clarifyPrompt
+      }
+      scheduleScrollToBottom()
+    }
+    return streamResult.state
+  },
+  onFinished: async () => {
+    if (
+      !externalRunConversationId ||
+      externalRunConversationId !== selectedConversationId.value
+    ) {
+      externalRunConversationId = ''
+      return
+    }
+    try {
+      await reloadAssistantMessages(true, selectedConversationId.value)
+    } catch {
+      // 刷新失败时保留已渲染内容；下次进入会话会重新加载
+    }
+    externalRunConversationId = ''
+  },
+})
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
@@ -2610,6 +2717,7 @@ onUnmounted(() => {
               :queued-messages="chatQueueItems"
               :queue-paused="chatQueuePaused"
               :queue-claiming="chatQueueClaiming"
+              :queue-active="Boolean(chatQueueActiveRunId)"
               :clear-title="t('home.messages.clearConversation')"
               :placeholder="t('home.messages.sendPlaceholder')"
               @stop="() => handleStop()"

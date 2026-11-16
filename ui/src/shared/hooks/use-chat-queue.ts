@@ -37,15 +37,28 @@ export interface UseChatQueueOptions {
   pollIntervalMs?: number
   /** 队列接口面：默认用户侧路由；管理端调试传入 admin 版本。 */
   api?: ChatQueueApi
+  /**
+   * 是否允许由本端认领并发送（默认 true）。
+   * run 化入口（小钰）设为 false：下一条由服务端自动派发，本端只负责展示/接管。
+   */
+  enableClientDispatch?: boolean
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 4000
+
+const intOrZero = (value: unknown): number => {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0
+}
 
 export const useChatQueue = (options: UseChatQueueOptions) => {
   const { t } = useI18n()
   const items = ref<ChatQueueItem[]>([])
   const paused = ref(false)
   const serverRunning = ref(false)
+  const activeRunId = ref('')
+  const activeMessageId = ref('')
+  const activeFrameCount = ref(0)
   const refreshing = ref(false)
   const claiming = ref(false)
   const choiceVisible = ref(false)
@@ -91,6 +104,9 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
       items.value = Array.isArray(data?.items) ? data.items : []
       paused.value = Boolean(data?.paused)
       serverRunning.value = Boolean(data?.running)
+      activeRunId.value = String(data?.active_run_id || '')
+      activeMessageId.value = String(data?.active_message_id || '')
+      activeFrameCount.value = intOrZero(data?.active_frame_count)
     } catch {
       // 轮询失败静默：网络抖动不应反复弹错误提示
     } finally {
@@ -101,6 +117,8 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
   }
 
   const maybeDispatch = async (): Promise<void> => {
+    // run 化入口：下一条由服务端派发，本端不再认领，避免两端各发一次。
+    if (options.enableClientDispatch === false) return
     if (dispatching || !canDispatch()) return
     const cid = conversationId()
     dispatching = true
@@ -194,6 +212,11 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
       await refresh()
       return
     }
+    if (options.enableClientDispatch === false) {
+      // 只清暂停标记；服务端会在当前 run 结束时自动派发下一条。
+      await refresh()
+      return
+    }
     await maybeDispatch()
   }
 
@@ -249,6 +272,9 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
     items.value = []
     paused.value = false
     serverRunning.value = false
+    activeRunId.value = ''
+    activeMessageId.value = ''
+    activeFrameCount.value = 0
     choiceVisible.value = false
     pendingPayload.value = null
   }
@@ -258,6 +284,9 @@ export const useChatQueue = (options: UseChatQueueOptions) => {
     items,
     paused,
     serverRunning,
+    activeRunId,
+    activeMessageId,
+    activeFrameCount,
     refreshing,
     claiming,
     hasQueued,

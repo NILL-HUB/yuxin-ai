@@ -9,6 +9,9 @@ export interface ChatQueueItem {
   image_urls: string[]
   device_id: string | null
   reasoning_effort: string
+  /** 执行器类型（后端按会话来源补全，前端只读展示/调试） */
+  entry_kind?: string
+  entry_payload?: Record<string, unknown>
   created_by: string
   created_at: string
 }
@@ -17,6 +20,10 @@ export interface ChatQueueSnapshot {
   items: ChatQueueItem[]
   paused: boolean
   running: boolean
+  /** 服务端派发/外部 run：当前执行中的 run（用于「执行中」状态与逐字接管） */
+  active_run_id?: string
+  active_message_id?: string
+  active_frame_count?: number
 }
 
 export interface ChatQueueClaimResult {

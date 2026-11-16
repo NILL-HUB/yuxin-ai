@@ -557,6 +557,72 @@ export const ssePost = async <TData = unknown, TResponse = unknown>(
   )
 }
 
+/**
+ * 基于 GET 的 SSE 订阅（用于 `/assistant-agent/chat/runs/<id>/stream` 这类
+ * 只读事件流：外部 run 接管 / 断线重连回放）。
+ */
+export const sseGet = async <TData = unknown, TResponse = unknown>(
+  url: string,
+  fetchOptions: FetchOptionType = {},
+  onData: (data: StreamEventPayload<TData>) => void,
+  timeoutMs = 0,
+): Promise<TResponse | void> => {
+  const options = buildRequestOptions(fetchOptions, 'GET')
+  const { accessToken, clearCredential } = resolveCredentialContext(url)
+  if (accessToken) {
+    options.headers.set('Authorization', `Bearer ${accessToken}`)
+    const deviceId = getDesktopDeviceId()
+    if (deviceId) options.headers.set('X-Device-Id', deviceId)
+  }
+
+  const { params, ...rawRequestInit } = options
+  let requestUrl = resolveApiUrl(url)
+  if (params) {
+    const search = new URLSearchParams()
+    for (const [key, value] of Object.entries(
+      params as Record<string, unknown>,
+    )) {
+      if (value !== undefined && value !== null) search.set(key, String(value))
+    }
+    const query = search.toString()
+    if (query) requestUrl += `${requestUrl.includes('?') ? '&' : '?'}${query}`
+  }
+
+  const requestInit: RequestInit = {
+    ...rawRequestInit,
+    method: 'GET',
+  }
+
+  if (timeoutMs > 0) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    requestInit.signal = controller.signal
+    try {
+      return await doSseFetch<TData, TResponse>(
+        requestUrl,
+        requestInit,
+        null,
+        onData,
+        clearCredential,
+        accessToken,
+        isAdminApiRequest(url) ? 'admin' : 'user',
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return await doSseFetch<TData, TResponse>(
+    requestUrl,
+    requestInit,
+    null,
+    onData,
+    clearCredential,
+    accessToken,
+    isAdminApiRequest(url) ? 'admin' : 'user',
+  )
+}
+
 const doSseFetch = async <TData, TResponse>(
   requestUrl: string,
   requestInit: RequestInit,

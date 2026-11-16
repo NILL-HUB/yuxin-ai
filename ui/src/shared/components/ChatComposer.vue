@@ -58,6 +58,8 @@ const props = defineProps({
   },
   queuePaused: { type: Boolean, default: false },
   queueClaiming: { type: Boolean, default: false },
+  /** 会话有执行中的 run（即使队列已空也展示队列条状态） */
+  queueActive: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -195,10 +197,11 @@ const handleBlur = (event: FocusEvent) => {
     >
       <!-- 排队消息（服务端队列，多端一致） -->
       <ChatQueueBar
-        v-if="queuedMessages.length > 0"
+        v-if="queuedMessages.length > 0 || queueActive"
         :items="queuedMessages"
         :paused="queuePaused"
         :claiming="queueClaiming"
+        :active="queueActive"
         @remove="$emit('remove-queued', $event)"
         @resume="$emit('resume-queue')"
       />

@@ -93,6 +93,7 @@
         :queued-messages="chatQueueItems"
         :queue-paused="chatQueuePaused"
         :queue-claiming="chatQueueClaiming"
+        :queue-active="Boolean(chatQueueActiveRunId)"
         size="default"
         @submit="send"
         @stop="() => stop()"
@@ -149,6 +150,7 @@ import {
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { forceStopChatRun, getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
@@ -185,6 +187,9 @@ const chatTitle = ref('')
 // 对话排队：与桌面共用服务端队列（跨设备可见可管理）。
 const chatQueue = useChatQueue({
   scope: 'mobile',
+  // 小钰 run 化入口：下一条由服务端派发，本端只负责展示/接管
+  enableClientDispatch: false,
+  pollIntervalMs: 2000,
   getConversationId: () => conversationId.value,
   isRunning: () => busy.value,
   sendQueued: (item) => sendQueuedMessage(item),
@@ -195,6 +200,8 @@ const {
   paused: chatQueuePaused,
   claiming: chatQueueClaiming,
   choiceVisible: chatQueueChoiceVisible,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
 } = chatQueue
 // 图片附件：与桌面 HomeView 共用 useChatImageUpload / uploadImage
 const imageUrls = ref<string[]>([])
@@ -244,7 +251,9 @@ let activeStreamAbortController: AbortController | null = null
 // 任务化对话：SSE 断开后任务仍在跑，用 run_id 轮询状态并回填结果
 const runId = ref('')
 const runPolling = ref(false)
-const busy = computed(() => chatLoading.value || runPolling.value)
+const busy = computed(
+  () => chatLoading.value || runPolling.value || Boolean(chatQueueActiveRunId.value),
+)
 let runPollTimer: ReturnType<typeof setInterval> | null = null
 let runPollStartedAt = 0
 let activeStreamingMessage: { answer: string; loading?: boolean } | null = null
@@ -513,8 +522,10 @@ const stop = async (options: { pauseQueue?: boolean } = {}) => {
   activeStreamAbortController?.abort()
   activeStreamAbortController = null
   if (activeStreamingMessage) activeStreamingMessage.loading = false
-  if (runId.value) {
-    const stoppingRunId = runId.value
+  // 本轮流优先；没有本端流时停止服务端派发的外部 run
+  const targetRunId = runId.value || String(chatQueueActiveRunId.value || '')
+  if (targetRunId) {
+    const stoppingRunId = targetRunId
     try {
       await stopChatRun(stoppingRunId, { pauseQueue })
     } catch {
@@ -581,7 +592,7 @@ const handleQueueInterrupt = async () => {
   if (!pending) return
   query.value = pending.query
   imageUrls.value = [...(pending.imageUrls || [])]
-  await stop({ pauseQueue: false })
+  await stop()
   const idle = await waitForIdleOrTimeout(() => busy.value, 8000)
   if (!idle) {
     // 收口超时：本地强制复位，保证新消息立即发出（后端已收到停止标记）
@@ -596,8 +607,80 @@ const handleQueueInterrupt = async () => {
     activeStreamingMessage = null
     runId.value = ''
   }
+  await chatQueue.resume()
   await send()
 }
+
+// 服务端派发的排队任务：逐字接管（与手动发送同一套事件处理）。
+let externalRunConversationId = ''
+
+useExternalRunStream({
+  getConversationId: () => conversationId.value,
+  isOwnStreaming: () => chatLoading.value || runPolling.value,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
+  ensureMessage: async ({ runId: externalRunId, messageId }) => {
+    const cid = String(conversationId.value || '').trim()
+    if (!cid) return null
+    const existing = (messages.value as Array<Record<string, unknown>>).find(
+      (item) => String(item.id || '') === messageId,
+    )
+    if (existing) return null
+    let queryText = ''
+    try {
+      const status = (await getChatRunStatus(externalRunId)).data as
+        | { query?: string }
+        | undefined
+      queryText = String(status?.query || '')
+    } catch {
+      // 取不到原始目标时用占位文案
+    }
+    const placeholder = {
+      id: messageId,
+      conversation_id: cid,
+      query: queryText,
+      image_urls: [],
+      answer: '',
+      answer_parts: [] as unknown[],
+      artifacts: [] as unknown[],
+      agent_thoughts: [],
+      latency: 0,
+      total_token_count: 0,
+      loading: true,
+      render_id: createChatRenderId('external-run'),
+    }
+    externalRunConversationId = cid
+    messages.value = [placeholder as never, ...(messages.value as never[])]
+    await scrollToBottom()
+    return placeholder as unknown as Record<string, unknown>
+  },
+  onEvent: (event, message, state) => {
+    const result = applyChatStreamEvent(message as never, event as never, state)
+    if (
+      String(event?.event || '') === QueueEvent.agentEnd &&
+      (message as { loading?: boolean })
+    ) {
+      ;(message as { loading?: boolean }).loading = false
+    }
+    void scrollToBottom()
+    return result.state
+  },
+  onFinished: async () => {
+    if (
+      !externalRunConversationId ||
+      externalRunConversationId !== conversationId.value
+    ) {
+      externalRunConversationId = ''
+      return
+    }
+    try {
+      await loadConversationMessagesWithPage(externalRunConversationId, true)
+    } catch {
+      // 保留当前内容
+    }
+    externalRunConversationId = ''
+  },
+})
 
 const pickerVisible = ref(false)
 

@@ -24,6 +24,7 @@ export default  {
     queue: {
       title: '排队 {count} 条',
       paused: '已暂停',
+      running: '执行中',
       resume: '继续发送',
       remove: '删除排队消息',
       claiming: '正在发送…',

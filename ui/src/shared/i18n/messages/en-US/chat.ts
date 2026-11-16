@@ -24,6 +24,7 @@ export default  {
     queue: {
       title: 'Queued: {count}',
       paused: 'Paused',
+      running: 'Running',
       resume: 'Resume queue',
       remove: 'Remove queued message',
       claiming: 'Sending…',

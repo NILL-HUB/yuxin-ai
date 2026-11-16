@@ -193,6 +193,34 @@ describe('useChatQueue', () => {
     expect(options.onError).toHaveBeenCalled()
   })
 
+  it('服务端派发模式不认领，并同步执行中 run', async () => {
+    serviceMocks.api.get.mockResolvedValue({
+      data: {
+        items: [queueItem('q1', 'x')],
+        paused: false,
+        running: true,
+        active_run_id: 'run-1',
+        active_message_id: 'msg-1',
+        active_frame_count: 5,
+      },
+    })
+    const { queue } = createHarness({ enableClientDispatch: false })
+    await queue.refresh()
+    await flushPromises()
+
+    expect(queue.activeRunId.value).toBe('run-1')
+    expect(queue.activeMessageId.value).toBe('msg-1')
+    expect(queue.activeFrameCount.value).toBe(5)
+    expect(serviceMocks.api.claim).not.toHaveBeenCalled()
+  })
+
+  it('服务端派发模式下 resume 只清暂停不认领', async () => {
+    const { queue } = createHarness({ enableClientDispatch: false })
+    await queue.resume()
+    expect(serviceMocks.api.setPaused).toHaveBeenCalledWith('conv-1', false)
+    expect(serviceMocks.api.claim).not.toHaveBeenCalled()
+  })
+
   it('resume 清除暂停并立即尝试认领', async () => {
     const item = queueItem('q1', 'x')
     serviceMocks.api.get.mockResolvedValue(snapshot([item], true))

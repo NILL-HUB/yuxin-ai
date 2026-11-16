@@ -1,0 +1,116 @@
+import { defineComponent, nextTick, ref } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const sseGetMock = vi.hoisted(() => vi.fn())
+vi.mock('@/shared/utils/request', () => ({ sseGet: sseGetMock }))
+
+import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
+
+const createHarness = (overrides: Record<string, unknown> = {}) => {
+  const activeRunId = ref('')
+  const activeMessageId = ref('')
+  const ensureMessage = vi.fn(() => ({ id: 'msg-1' }))
+  const onEvent = vi.fn(() => ({ position: 1 }))
+  const onFinished = vi.fn()
+
+  mount(
+    defineComponent({
+      setup() {
+        useExternalRunStream({
+          getConversationId: () => 'conv-1',
+          isOwnStreaming: () => false,
+          activeRunId,
+          activeMessageId,
+          ensureMessage,
+          onEvent,
+          onFinished,
+          ...overrides,
+        })
+        return {}
+      },
+      template: '<div />',
+    }),
+  )
+
+  return { activeRunId, activeMessageId, ensureMessage, onEvent, onFinished }
+}
+
+describe('useExternalRunStream', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    sseGetMock.mockResolvedValue(undefined)
+  })
+
+  it('发现外部 run 后订阅 /runs/<id>/stream 并透传事件', async () => {
+    let emit: ((event: unknown) => void) | null = null
+    sseGetMock.mockImplementation(
+      (_url: string, _options: unknown, onData: (event: unknown) => void) => {
+        emit = onData
+        return Promise.resolve()
+      },
+    )
+    const { activeRunId, activeMessageId, ensureMessage, onEvent } =
+      createHarness()
+
+    activeRunId.value = 'run-1'
+    activeMessageId.value = 'msg-1'
+    await nextTick()
+    await flushPromises()
+
+    expect(ensureMessage).toHaveBeenCalledWith({
+      runId: 'run-1',
+      messageId: 'msg-1',
+    })
+    expect(sseGetMock).toHaveBeenCalledTimes(1)
+    const [url, options] = sseGetMock.mock.calls[0]!
+    expect(String(url)).toContain('/assistant-agent/chat/runs/run-1/stream')
+    expect(options).toMatchObject({ params: { after: 0 } })
+
+    emit?.({ event: 'agent_message', data: { answer: 'hi' } })
+    expect(onEvent).toHaveBeenCalledTimes(1)
+    const [, message, state] = onEvent.mock.calls[0]!
+    expect(message).toMatchObject({ id: 'msg-1' })
+    expect(state).toMatchObject({ message_id: 'msg-1', conversation_id: 'conv-1' })
+  })
+
+  it('同一 run 的快照更新不重复订阅', async () => {
+    const { activeRunId, activeMessageId } = createHarness()
+    activeRunId.value = 'run-1'
+    activeMessageId.value = 'msg-1'
+    await nextTick()
+    await flushPromises()
+
+    activeRunId.value = 'run-1'
+    activeMessageId.value = 'msg-1'
+    await nextTick()
+    await flushPromises()
+
+    expect(sseGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('本端已有自己的流时不接管', async () => {
+    const { activeRunId, activeMessageId, ensureMessage } = createHarness({
+      isOwnStreaming: () => true,
+    })
+    activeRunId.value = 'run-1'
+    activeMessageId.value = 'msg-1'
+    await nextTick()
+    await flushPromises()
+
+    expect(ensureMessage).not.toHaveBeenCalled()
+    expect(sseGetMock).not.toHaveBeenCalled()
+  })
+
+  it('拿不到占位消息时不订阅', async () => {
+    const { activeRunId, activeMessageId } = createHarness({
+      ensureMessage: () => null,
+    })
+    activeRunId.value = 'run-1'
+    activeMessageId.value = 'msg-1'
+    await nextTick()
+    await flushPromises()
+
+    expect(sseGetMock).not.toHaveBeenCalled()
+  })
+})

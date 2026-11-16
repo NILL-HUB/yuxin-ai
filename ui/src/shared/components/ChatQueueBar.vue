@@ -14,8 +14,10 @@ withDefaults(
     items: ChatQueueItem[]
     paused?: boolean
     claiming?: boolean
+    /** 会话有执行中的 run（服务端派发/外部 run） */
+    active?: boolean
   }>(),
-  { paused: false, claiming: false },
+  { paused: false, claiming: false, active: false },
 )
 
 const emit = defineEmits<{
@@ -42,6 +44,9 @@ const { t } = useI18n()
         {{ t('chat.queue.title', { count: items.length }) }}
       </span>
       <span v-if="paused" class="chat-queue__badge">{{ t('chat.queue.paused') }}</span>
+      <span v-else-if="active" class="chat-queue__badge chat-queue__badge--active">
+        {{ t('chat.queue.running') }}
+      </span>
       <span v-else-if="claiming" class="chat-queue__badge chat-queue__badge--active">
         {{ t('chat.queue.claiming') }}
       </span>
