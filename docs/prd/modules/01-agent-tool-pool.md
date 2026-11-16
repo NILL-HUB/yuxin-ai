@@ -2390,16 +2390,21 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 - 客户端发送成功 `ack`（移除 processing + 释放锁）；失败 `release`（回队首）；崩溃/断网超 60s 由 `purge_stale_processing` 回队首。
 - 单会话上限 100 条（防误刷的安全阈值，非配额）；TTL 7 天。
 
-### 驱动模型与边界
+### 驱动模型（服务端派发，2026-11-17 升级）
 
-服务端只负责**存储、暂停与原子认领**；下一条由「打开着该会话的前端」认领后走各入口**既有发送链路**
-（`/assistant-agent/chat`、`/my/apps/<id>/chat`、`/web-apps/<token>/chat`、debug 接口），
-因此流式渲染、计费、工具确认、断点续跑全部复用，不需要第二套 run 渲染管线。
+下一条由**服务端统一派发**，不再依赖客户端认领：
 
-**边界**：所有端都关闭时队列停住（不会无人执行）；重新打开会话后由 4s 轮询自动继续。
-公开应用预览（`service_api`，匿名访客、会话归属应用所有者）不接入排队，保持只读预览语义；
-管理端应用调试走 `/admin/apps/<app_id>/conversations/<id>/queue`（admin token 不允许访问用户端接口），
-复用同一 `ChatQueueService`。
+- run 正常/异常收口后，worker 调用 `ChatRunDispatchService.dispatch_next_from_queue`：
+  检查暂停 → 检查会话运行标记 → `SET NX agent:conv-dispatch:<cid>`（30s）→ 原子 `LPOP` → 创建并投递下一个 run；
+- 派发失败把队首放回，连续 3 次自动暂停队列（避免无人时无限重试）；
+- 前端不再认领（`enableClientDispatch=false`），只负责轮询展示与**逐字接管**：
+  发现 `active_run_id` 后用 `GET /runs/<id>/stream?after=0` 订阅，运行中创建空占位并回放，结束后 reload 历史替换占位；
+- 多端同时打开时各端独立订阅同一 run（像多端同步聊天），不会重复派发/重复扣费；
+- 执行位置在入队时按会话绑定固化（`conversation.desktop_device_id`），排队后其他端切换位置不影响已排队任务。
+
+**边界**：所有端关闭时队列仍由服务端继续执行（无人值守已支持）。公开应用预览（`service_api`，匿名访客）
+不接入排队；管理端应用调试走 `/admin/apps/<app_id>/conversations/<id>/queue`（admin token 不允许访问
+用户端接口），复用同一 `ChatQueueService`。
 
 ### 接口
 

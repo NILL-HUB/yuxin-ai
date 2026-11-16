@@ -1142,7 +1142,13 @@ api/internal/core/prompts/
   发送成功 ack，失败 release 回队首，认领后 60s 未确认自动回收。
 - **停止 = 暂停队列**：`/assistant-agent/chat/runs/<id>/stop` 的 `pause_queue`（默认 true）冻结队列；
   用户点「继续发送」清除暂停并立即认领。
-- **边界**：服务端不主动派发（不新增 run 渲染管线）；所有端关闭时队列停住，重新打开会话后由前端轮询自动继续。
-  公开应用预览（匿名 `service_api`）不接入；管理端调试走 `/admin` 前缀的同一队列服务。
+- **服务端派发（2026-11-17）**：run 收口后由 worker 调 `ChatRunDispatchService.dispatch_next_from_queue`
+  自动创建并投递下一条（暂停/会话运行中/派发锁三重检查），因此**所有端关闭时队列也会继续执行**；
+  派发失败回退队首，连续 3 次自动暂停队列。
+- **前端逐字接管**：run 化入口不再客户端认领，改为轮询 `active_run_id` 后订阅
+  `GET /runs/<id>/stream?after=0`，运行中创建空占位回放、结束后 reload 历史；多端各自订阅同一 run
+  （多端同步展示，不重复派发/扣费）。帧计数 `frame_count` 供增量订阅去重。
+- **执行位置**：队列项在入队时固化会话绑定（`conversation.desktop_device_id`），排队后其他端切换位置不影响。
+- **边界**：公开应用预览（匿名 `service_api`）不接入；管理端调试走 `/admin` 前缀的同一队列服务。
 
 单一权威：后端 `ChatQueueService`，前端 `useChatQueue` + `ChatComposer` 内的队列条/选择弹窗。
