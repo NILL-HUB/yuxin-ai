@@ -6,12 +6,19 @@ const sseGetMock = vi.hoisted(() => vi.fn())
 vi.mock('@/shared/utils/request', () => ({ sseGet: sseGetMock }))
 
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
+import type { StreamState } from '@/shared/views/chat-stream'
 
 const createHarness = (overrides: Record<string, unknown> = {}) => {
   const activeRunId = ref('')
   const activeMessageId = ref('')
   const ensureMessage = vi.fn(() => ({ id: 'msg-1' }))
-  const onEvent = vi.fn<any>(() => ({ position: 1 }))
+  const onEvent = vi.fn(
+    (
+      _event: Record<string, unknown>,
+      _message: Record<string, unknown>,
+      _state: unknown,
+    ) => ({ position: 1 }) as unknown as StreamState,
+  )
   const onFinished = vi.fn()
 
   mount(
@@ -43,10 +50,10 @@ describe('useExternalRunStream', () => {
   })
 
   it('发现外部 run 后订阅 /runs/<id>/stream 并透传事件', async () => {
-    let emit: ((event: unknown) => void) | null = null
+    const captured: { emit?: (event: unknown) => void } = {}
     sseGetMock.mockImplementation(
       (_url: string, _options: unknown, onData: (event: unknown) => void) => {
-        emit = onData
+        captured.emit = onData
         return Promise.resolve()
       },
     )
@@ -67,7 +74,7 @@ describe('useExternalRunStream', () => {
     expect(String(url)).toContain('/assistant-agent/chat/runs/run-1/stream')
     expect(options).toMatchObject({ params: { after: 0 } })
 
-    emit?.({ event: 'agent_message', data: { answer: 'hi' } })
+    captured.emit?.({ event: 'agent_message', data: { answer: 'hi' } })
     expect(onEvent).toHaveBeenCalledTimes(1)
     const [, message, state] = onEvent.mock.calls[0]!
     expect(message).toMatchObject({ id: 'msg-1' })
