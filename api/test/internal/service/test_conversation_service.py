@@ -2065,6 +2065,9 @@ class TestConversationCreditsSummary:
         def filter(self, *_args, **_kwargs):
             return self
 
+        def join(self, *_args, **_kwargs):
+            return self
+
         def group_by(self, *_args, **_kwargs):
             return self
 
@@ -2072,22 +2075,19 @@ class TestConversationCreditsSummary:
             return self._rows
 
     class _SessionStub:
-        def __init__(self, message_rows, aggregate_rows):
-            self._message_rows = message_rows
+        def __init__(self, aggregate_rows):
             self._aggregate_rows = aggregate_rows
             self.calls = 0
 
         def query(self, *_args, **_kwargs):
+            # JOIN 改造后只有一次聚合查询（不再预查全量 message id）。
             self.calls += 1
-            # 第 1 次取会话内消息 id，第 2 次取按消息聚合的消费额
-            if self.calls == 1:
-                return TestConversationCreditsSummary._QueryStub(self._message_rows)
             return TestConversationCreditsSummary._QueryStub(self._aggregate_rows)
 
-    def _build(self, monkeypatch, aggregate_rows, message_ids=()):
+    def _build(self, monkeypatch, aggregate_rows):
         account = SimpleNamespace(id=uuid4())
         conversation_id = uuid4()
-        session = self._SessionStub([(mid,) for mid in message_ids], aggregate_rows)
+        session = self._SessionStub(aggregate_rows)
         service = ConversationService(db=SimpleNamespace(session=session))
         monkeypatch.setattr(
             service,
@@ -2101,7 +2101,6 @@ class TestConversationCreditsSummary:
         service, conversation_id, account = self._build(
             monkeypatch,
             [(message_a, -3), (message_b, -2), (None, -99)],
-            message_ids=(message_a, message_b),
         )
 
         result = service.summarize_conversation_credits(conversation_id, account)
@@ -2111,7 +2110,7 @@ class TestConversationCreditsSummary:
         assert result["total_credits"] == 5
 
     def test_returns_zero_when_conversation_has_no_messages(self, monkeypatch):
-        service, conversation_id, account = self._build(monkeypatch, [], message_ids=())
+        service, conversation_id, account = self._build(monkeypatch, [])
 
         assert service.summarize_conversation_credits(conversation_id, account) == {
             "total_credits": 0,

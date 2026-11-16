@@ -64,6 +64,14 @@ const form = reactive({
     compact_buffer_tokens: 13000,
     microcompact_keep_recent_groups: 5,
     checkpoint_ttl_minutes: 4320,
+    segment_close_max_messages: 60,
+    segment_close_max_tokens: 8000,
+    segment_close_max_age_hours: 24,
+    segment_recall_scan: 40,
+    summary_max_chars: 1600,
+    rotation_enabled: true,
+    rotation_max_turns: 300,
+    rotation_idle_hours: 0,
     agent_thought_prompt_days: 7,
     agent_thought_days: 90,
   },
@@ -168,6 +176,22 @@ const loadConfig = async () => {
       configs.context_budget?.microcompact_keep_recent_groups ?? 5
     form.context_budget.checkpoint_ttl_minutes =
       configs.context_budget?.checkpoint_ttl_minutes ?? 4320
+    form.context_budget.segment_close_max_messages =
+      configs.context_budget?.segment_close_max_messages ?? 60
+    form.context_budget.segment_close_max_tokens =
+      configs.context_budget?.segment_close_max_tokens ?? 8000
+    form.context_budget.segment_close_max_age_hours =
+      configs.context_budget?.segment_close_max_age_hours ?? 24
+    form.context_budget.segment_recall_scan =
+      configs.context_budget?.segment_recall_scan ?? 40
+    form.context_budget.summary_max_chars =
+      configs.context_budget?.summary_max_chars ?? 1600
+    form.context_budget.rotation_enabled =
+      configs.context_budget?.rotation_enabled ?? true
+    form.context_budget.rotation_max_turns =
+      configs.context_budget?.rotation_max_turns ?? 300
+    form.context_budget.rotation_idle_hours =
+      configs.context_budget?.rotation_idle_hours ?? 0
     form.context_budget.agent_thought_prompt_days =
       configs.context_budget?.agent_thought_prompt_days ?? 7
     form.context_budget.agent_thought_days =
@@ -310,11 +334,24 @@ const handleSave = async () => {
     form.context_budget.compact_buffer_tokens,
     form.context_budget.microcompact_keep_recent_groups,
     form.context_budget.checkpoint_ttl_minutes,
+    form.context_budget.segment_recall_scan,
+    form.context_budget.summary_max_chars,
     form.context_budget.agent_thought_prompt_days,
     form.context_budget.agent_thought_days,
   ]
   if (budgetNumbers.some((value) => !Number.isFinite(value) || value <= 0)) {
     Message.error(t('admin.globalControlConfig.fields.contextBudgetInvalid'))
+    return
+  }
+  const budgetZeroAllowed = [
+    form.context_budget.segment_close_max_messages,
+    form.context_budget.segment_close_max_tokens,
+    form.context_budget.segment_close_max_age_hours,
+    form.context_budget.rotation_max_turns,
+    form.context_budget.rotation_idle_hours,
+  ]
+  if (budgetZeroAllowed.some((value) => !Number.isFinite(value) || value < 0)) {
+    Message.error(t('admin.globalControlConfig.fields.contextBudgetZeroInvalid'))
     return
   }
   if (
@@ -382,6 +419,20 @@ const handleSave = async () => {
           form.context_budget.microcompact_keep_recent_groups,
         ),
         checkpoint_ttl_minutes: Math.round(form.context_budget.checkpoint_ttl_minutes),
+        segment_close_max_messages: Math.round(
+          form.context_budget.segment_close_max_messages,
+        ),
+        segment_close_max_tokens: Math.round(
+          form.context_budget.segment_close_max_tokens,
+        ),
+        segment_close_max_age_hours: Math.round(
+          form.context_budget.segment_close_max_age_hours,
+        ),
+        segment_recall_scan: Math.round(form.context_budget.segment_recall_scan),
+        summary_max_chars: Math.round(form.context_budget.summary_max_chars),
+        rotation_enabled: form.context_budget.rotation_enabled,
+        rotation_max_turns: Math.round(form.context_budget.rotation_max_turns),
+        rotation_idle_hours: Math.round(form.context_budget.rotation_idle_hours),
         agent_thought_prompt_days: Math.round(
           form.context_budget.agent_thought_prompt_days,
         ),
@@ -908,6 +959,89 @@ onMounted(() => {
                 v-model="form.context_budget.agent_thought_days"
                 :min="2"
                 :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.segmentCloseMaxMessages')"
+              field="segment_close_max_messages"
+            >
+              <a-input-number
+                v-model="form.context_budget.segment_close_max_messages"
+                :min="0"
+                :step="10"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.segmentCloseMaxTokens')"
+              field="segment_close_max_tokens"
+            >
+              <a-input-number
+                v-model="form.context_budget.segment_close_max_tokens"
+                :min="0"
+                :step="500"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.segmentCloseMaxAgeHours')"
+              field="segment_close_max_age_hours"
+            >
+              <a-input-number
+                v-model="form.context_budget.segment_close_max_age_hours"
+                :min="0"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.segmentRecallScan')"
+              field="segment_recall_scan"
+            >
+              <a-input-number
+                v-model="form.context_budget.segment_recall_scan"
+                :min="1"
+                :step="5"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.summaryMaxChars')"
+              field="summary_max_chars"
+            >
+              <a-input-number
+                v-model="form.context_budget.summary_max_chars"
+                :min="100"
+                :step="100"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.rotationEnabled')"
+              field="rotation_enabled"
+            >
+              <a-switch v-model="form.context_budget.rotation_enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.rotationMaxTurns')"
+              field="rotation_max_turns"
+            >
+              <a-input-number
+                v-model="form.context_budget.rotation_max_turns"
+                :min="0"
+                :step="50"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.rotationIdleHours')"
+              field="rotation_idle_hours"
+            >
+              <a-input-number
+                v-model="form.context_budget.rotation_idle_hours"
+                :min="0"
+                :step="12"
                 :precision="0"
               />
             </a-form-item>

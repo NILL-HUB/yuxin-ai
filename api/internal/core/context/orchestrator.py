@@ -102,6 +102,9 @@ class ContextOrchestrator:
                 query,
                 max_tokens=budget.summary,
                 recall_limit=3,
+                recall_scan=int(
+                    (budget.configured or {}).get("segment_recall_scan") or 40
+                ),
             )
             if conversation_id
             else ""

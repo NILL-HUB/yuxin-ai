@@ -162,6 +162,15 @@ DEFAULT_CONFIGS: dict[str, dict] = {
         "prompt_safety_ratio": 60,
         "checkpoint_ttl_minutes": 4320,
         "checkpoint_keep_last": 50,
+        # 单会话长期使用：分段触发 / 跨段召回 / 轮换（0 = 关闭该条件）
+        "segment_close_max_messages": 60,
+        "segment_close_max_tokens": 8000,
+        "segment_close_max_age_hours": 24,
+        "segment_recall_scan": 40,
+        "summary_max_chars": 1600,
+        "rotation_enabled": True,
+        "rotation_max_turns": 300,
+        "rotation_idle_hours": 0,
         # 请求级数据保留：思考步骤全文（prompt 快照）先瘦身，再按天删除。
         "agent_thought_prompt_days": 7,
         "agent_thought_days": 90,
@@ -224,6 +233,14 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "prompt_safety_ratio": int,
         "checkpoint_ttl_minutes": int,
         "checkpoint_keep_last": int,
+        "segment_close_max_messages": int,
+        "segment_close_max_tokens": int,
+        "segment_close_max_age_hours": int,
+        "segment_recall_scan": int,
+        "summary_max_chars": int,
+        "rotation_enabled": bool,
+        "rotation_max_turns": int,
+        "rotation_idle_hours": int,
         "agent_thought_prompt_days": int,
         "agent_thought_days": int,
     },
@@ -269,6 +286,17 @@ _UNIT_INTERVAL_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 SUPPORTED_SECTIONS = frozenset(DEFAULT_CONFIGS)
+
+# 允许 0 的整数字段：0 表示「关闭该条件/不启用」，与「必须大于 0」的数值旋钮不同。
+_ZERO_ALLOWED_FIELDS: dict[str, set[str]] = {
+    "context_budget": {
+        "segment_close_max_messages",
+        "segment_close_max_tokens",
+        "segment_close_max_age_hours",
+        "rotation_max_turns",
+        "rotation_idle_hours",
+    },
+}
 
 # 可选值枚举约束
 _POLICY_OPTIONS = {"strict", "auto_upgrade"}
@@ -526,8 +554,11 @@ class GlobalControlConfigService:
             elif expected is int:
                 if isinstance(value, bool) or not isinstance(value, int):
                     raise ValueError(f"{key} 必须是整数")
-                if value <= 0:
-                    raise ValueError(f"{key} 必须大于 0")
+                allow_zero = key in _ZERO_ALLOWED_FIELDS.get(section, set())
+                if value < 0 or (value == 0 and not allow_zero):
+                    # 保持既有旋钮的错误文案不变；仅新增的「0=关闭」字段提示可为 0。
+                    suffix = "大于等于 0" if allow_zero else "大于 0"
+                    raise ValueError(f"{key} 必须{suffix}")
                 cfg[key] = value
             elif expected is str:
                 if not isinstance(value, str):

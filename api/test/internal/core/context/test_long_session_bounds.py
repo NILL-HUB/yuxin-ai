@@ -57,7 +57,7 @@ def test_context_text_reads_bounded_segments_only(monkeypatch):
             return _Query(segments)
 
     service = ContextSegmentService(db=SimpleNamespace(session=_Session()))
-    monkeypatch.setattr(service, "_render_facts", lambda _cid: "")
+    monkeypatch.setattr(service, "_render_memory_blocks", lambda _cid: ("", ""))
 
     text = service.context_text(uuid4(), "之前提到的偏好", max_tokens=1500, recall_limit=3)
 

@@ -259,6 +259,7 @@ def test_runtime_limits_section_registered_with_defaults():
         # 硬上限默认关闭（0）；无进展提醒默认 15 分钟（2026-11-15 对齐 ZCode）
         "agent_hard_runtime_seconds": 0,
         "agent_stall_warning_seconds": 900,
+        "auto_resume_lost_subtasks": False,
         "tool_confirmation_wait_seconds": 1200,
         "midturn_redirect_ttl_seconds": 600,
         "schedule_stale_run_hours": 8,

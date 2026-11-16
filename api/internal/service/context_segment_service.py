@@ -23,6 +23,7 @@ from injector import inject
 from sqlalchemy import desc
 from sqlalchemy.exc import IntegrityError
 
+from internal.core.memory.token_estimate import estimate_text_tokens
 from pkg.sqlalchemy import SQLAlchemy
 from .base_service import BaseService
 
@@ -31,8 +32,165 @@ logger = logging.getLogger(__name__)
 FACT_LEDGER_MAX_ITEMS = 40
 FACT_VALUE_MAX_CHARS = 200
 FACT_LEDGER_MAX_CHARS = 3000
-DEFAULT_MIN_MESSAGES = 60
-DEFAULT_ACTIVE_RATIO = 0.85
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_WORD_RE = re.compile(r"[A-Za-z0-9_]{2,}")
+
+
+@dataclass(frozen=True)
+class SegmentCloseDecision:
+    """一次关段判定的结果（纯数据，便于调用方记录 trigger 与日志）。"""
+
+    close: bool
+    reason: str = ""
+
+
+def estimate_batch_tokens(messages: list) -> int:
+    """估算一批待摘要消息的 token（query + answer，口径与上下文预算一致）。"""
+    total = 0
+    for message in messages or []:
+        total += estimate_text_tokens(getattr(message, "query", "") or "")
+        total += estimate_text_tokens(getattr(message, "answer", "") or "")
+    return total
+
+
+def decide_segment_close(
+    message_count: int,
+    est_tokens: int,
+    age_hours: float,
+    *,
+    max_messages: int,
+    max_tokens: int,
+    max_age_hours: int,
+    force: bool = False,
+) -> SegmentCloseDecision:
+    """条数 / token / 时间三选一触发关段；任一阈值为 0 表示关闭该条件。
+
+    时间条件要求至少 2 条有回答的消息：否则「问一句就离开」的会话会被切成
+    大量碎段，既浪费摘要调用，也让后续召回变碎。
+    """
+    if force:
+        return SegmentCloseDecision(True, "force")
+    if max_messages and int(message_count) >= int(max_messages):
+        return SegmentCloseDecision(True, "messages")
+    if max_tokens and int(est_tokens) >= int(max_tokens):
+        return SegmentCloseDecision(True, "tokens")
+    if (
+        max_age_hours
+        and int(message_count) >= 2
+        and float(age_hours) >= float(max_age_hours)
+    ):
+        return SegmentCloseDecision(True, "age")
+    return SegmentCloseDecision(False, "")
+
+
+def _recall_terms(text: str) -> tuple[set[str], set[str], set[str]]:
+    """提取召回用词面特征：中文单字、中文 2-gram、英文/数字词。"""
+    raw = str(text or "")
+    singles = set(_CJK_RE.findall(raw))
+    words = {word.lower() for word in _WORD_RE.findall(raw)}
+    bigrams = {
+        raw[index : index + 2]
+        for index in range(len(raw) - 1)
+        if _CJK_RE.match(raw[index]) and _CJK_RE.match(raw[index + 1])
+    }
+    return singles, words, bigrams
+
+
+def select_recalled_summaries(
+    query: str, segments: list, *, pick: int = 3
+) -> list[str]:
+    """从候选段中挑与 query 最相关的摘要（词面级 + 轻微新近度）。
+
+    刻意不引入 LLM / 向量：目标是保证「早期内容能被取到」，语义排序是后续
+    独立演进项；本函数是纯函数，便于矩阵测试与跨入口复用。
+    """
+    if pick <= 0:
+        return []
+    candidates = [
+        segment
+        for segment in (segments or [])
+        if (getattr(segment, "summary", "") or "").strip()
+    ]
+    if not candidates:
+        return []
+
+    q_single, q_words, q_bigrams = _recall_terms(query)
+    max_seq = max(int(getattr(segment, "seq", 0) or 0) for segment in candidates) or 1
+
+    scored: list[tuple[float, int, str]] = []
+    for segment in candidates:
+        summary = str(segment.summary)
+        s_single, s_words, s_bigrams = _recall_terms(summary)
+        score = 0.0
+        if q_single or q_words:
+            score += 2.0 * len(q_bigrams & s_bigrams)
+            score += 1.0 * len(q_single & s_single)
+            score += 1.5 * len(q_words & s_words)
+        seq = int(getattr(segment, "seq", 0) or 0)
+        # 新近度只做微弱加成（0–0.5），避免相关性被时间完全压制。
+        score += 0.5 * (seq / max_seq)
+        scored.append((score, seq, summary))
+
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [summary for _, _, summary in scored[:pick]]
+
+
+def build_fallback_summary(
+    messages: list,
+    *,
+    max_chars: int = 1600,
+    keep_recent: int = 12,
+    per_item: int = 120,
+) -> str:
+    """摘要模型失败时的确定性降级摘要（保留最近内容，从尾部截断）。
+
+    目的不是「好摘要」，而是**让分段边界能推进**：否则下一轮上下文会退化为
+    读取整个会话（历史最大 P0 风险）。
+    """
+    recent = list(messages or [])[-max(keep_recent, 1) :]
+    lines: list[str] = []
+    for message in recent:
+        query = str(getattr(message, "query", "") or "").strip()
+        answer = str(getattr(message, "answer", "") or "").strip()
+        if query:
+            lines.append(f"用户：{query[:per_item]}")
+        if answer:
+            lines.append(f"助手：{answer[:per_item]}")
+    text = "\n".join(lines)
+    if max_chars > 0 and len(text) > max_chars:
+        return text[-max_chars:]
+    return text
+
+
+def _truncate_head(text: str, max_tokens: int) -> str:
+    """按 token 截断并保留开头（召回段按相关度排序，开头最重要）。"""
+    if not text or max_tokens <= 0:
+        return ""
+    if _count_tokens(text) <= max_tokens:
+        return text
+    try:
+        import tiktoken
+
+        enc = tiktoken.get_encoding("cl100k_base")
+        return enc.decode(enc.encode(text)[:max_tokens])
+    except Exception:
+        return text[: max_tokens * 3]
+
+
+def _truncate_tail(text: str, max_tokens: int) -> str:
+    """按 token 截断并保留尾部（增量总结的最新结论在末尾）。"""
+    if not text or max_tokens <= 0:
+        return ""
+    if _count_tokens(text) <= max_tokens:
+        return text
+    try:
+        import tiktoken
+
+        enc = tiktoken.get_encoding("cl100k_base")
+        return enc.decode(enc.encode(text)[-max_tokens:])
+    except Exception:
+        return text[-(max_tokens * 3) :]
 
 
 def _utcnow_naive() -> datetime:
@@ -81,50 +239,64 @@ class ContextSegmentService(BaseService):
         *,
         max_tokens: int = 1500,
         recall_limit: int = 3,
+        recall_scan: int = 40,
     ) -> str:
-        """最近段摘要 + 召回的历史段摘要 + 事实台账（有界）。"""
-        from internal.model import Conversation, ConversationSegment
+        """事实台账 + 上一段摘要 + 召回的历史段摘要 + 交接摘要（有界）。
 
+        预算分配（顺序即优先级）：
+        1. 事实台账与轮换交接摘要先占（短、稳定）；
+        2. 上一段摘要保底；
+        3. 剩余预算给「更早的召回段」，按相关度顺序截断。
+
+        历史缺陷：早期实现把召回段放最前、再对全文做尾部裁剪，预算紧张时
+        **召回内容永远先被丢掉**，与「跨段召回」的目标直接冲突。
+        """
+        from internal.model import ConversationSegment
+
+        scan = max(int(recall_scan or 0), max(1, recall_limit) + 2)
         segments = (
             self.db.session.query(ConversationSegment)
             .filter(ConversationSegment.conversation_id == conversation_id)
             .order_by(desc(ConversationSegment.seq))
-            .limit(max(1, recall_limit) + 2)
+            .limit(scan)
             .all()
         )
+        handoff, facts = self._render_memory_blocks(conversation_id)
+        fixed_parts = [part for part in (handoff, facts) if part]
         if not segments:
-            return self._render_facts(conversation_id)
+            return "\n\n".join(fixed_parts).strip()
+
         latest = segments[0]
-        older = segments[1:]
-        # 简易召回：按 query 与摘要的共现字符打分；同分按新→旧。
-        query_terms = {ch for ch in str(query or "") if not ch.isspace()}
-        scored = []
-        for seg in older:
-            summary = seg.summary or ""
-            overlap = len(query_terms & set(summary)) if query_terms else 0
-            scored.append((overlap, seg.seq, summary))
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        picked = [item[2] for item in scored[: max(0, recall_limit - 1)] if item[2]]
+        picked = select_recalled_summaries(
+            query, segments[1:], pick=max(0, recall_limit - 1)
+        )
+        fixed_text = "\n\n".join(fixed_parts)
+        fixed_tokens = _count_tokens(fixed_text)
+        remaining = max(max_tokens - fixed_tokens, 0)
 
-        parts: list[str] = []
-        if picked:
-            parts.append("【更早的对话摘要】\n" + "\n".join(picked))
-        if latest.summary:
-            parts.append("【上一段对话摘要】\n" + latest.summary)
-        facts = self._render_facts(conversation_id)
-        if facts:
-            parts.append(facts)
-        text = "\n\n".join(parts).strip()
-        # 保留尾部（最新摘要与台账），避免旧段挤掉当前上下文。
-        if _count_tokens(text) > max_tokens:
-            try:
-                import tiktoken
+        # 召回段预留固定比例预算（默认 35%）：避免「上一段摘要很长」时把跨段
+        # 召回挤成 0——这正是「单会话越用越记不住」的根因之一。
+        recalled_text = ""
+        if picked and remaining > 0:
+            recalled_budget = max(int(remaining * 0.35), 0)
+            if recalled_budget > 0:
+                recalled_text = _truncate_head(
+                    "【更早的对话摘要】\n" + "\n".join(picked), recalled_budget
+                )
+        recalled_tokens = _count_tokens(recalled_text)
 
-                enc = tiktoken.get_encoding("cl100k_base")
-                text = enc.decode(enc.encode(text)[-max_tokens:])
-            except Exception:
-                text = text[-(max_tokens * 3):]
-        return text
+        latest_budget = max(remaining - recalled_tokens, 0)
+        latest_text = ""
+        if latest.summary and latest_budget > 0:
+            # 前缀单独保留：截断只作用于摘要本体，避免把「上一段对话摘要」标题裁掉。
+            prefix = "【上一段对话摘要】\n"
+            body_budget = max(latest_budget - _count_tokens(prefix), 0)
+            body = _truncate_tail(latest.summary, body_budget)
+            if body:
+                latest_text = prefix + body
+
+        parts = [part for part in (recalled_text, latest_text, fixed_text) if part]
+        return "\n\n".join(parts).strip()
 
     # ------------------------------------------------------------------
     # 写入：事实台账
@@ -172,7 +344,8 @@ class ContextSegmentService(BaseService):
             if key and value
         ]
 
-    def _render_facts(self, conversation_id: UUID) -> str:
+    def _render_memory_blocks(self, conversation_id: UUID) -> tuple[str, str]:
+        """一次查询返回 (轮换交接摘要块, 事实台账块)，避免重复读会话行。"""
         from internal.model import Conversation
 
         conversation = (
@@ -180,15 +353,21 @@ class ContextSegmentService(BaseService):
             .filter(Conversation.id == conversation_id)
             .first()
         )
+        if conversation is None:
+            return "", ""
+        handoff = ""
+        summary = str(getattr(conversation, "handoff_summary", "") or "").strip()
+        if summary:
+            handoff = "【轮换前的会话摘要】\n" + summary
         items = list((getattr(conversation, "fact_ledger", None) or {}).get("items") or [])
         if not items:
-            return ""
+            return handoff, ""
         lines = [
             f"- {item.get('key')}: {item.get('value')}"
             for item in items
             if isinstance(item, dict)
         ]
-        return "【已确认的事实】\n" + "\n".join(lines)
+        return handoff, "【已确认的事实】\n" + "\n".join(lines)
 
     # ------------------------------------------------------------------
     # 写入：关段
@@ -269,14 +448,26 @@ class ContextSegmentService(BaseService):
         conversation_id: UUID,
         *,
         account_id: UUID | None = None,
-        min_messages: int = DEFAULT_MIN_MESSAGES,
-        active_ratio: float = DEFAULT_ACTIVE_RATIO,
         force: bool = False,
-        trigger: str = "pressure",
+        trigger: str = "",
         custom_instructions: str | None = None,
     ) -> dict[str, Any] | None:
-        """在用户轮边界判断是否需要关段；需要时生成摘要并写入。"""
+        """在用户轮边界判断是否需要关段；需要时生成摘要并写入。
+
+        触发阈值来自 admin ``global_control_config.context_budget``：
+        ``segment_close_max_messages`` / ``segment_close_max_tokens`` /
+        ``segment_close_max_age_hours``（任一为 0 表示关闭该条件）。
+        """
         from internal.model import Conversation, Message
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        cfg = GlobalControlConfigService.get_context_budget()
+        max_messages = int(cfg.get("segment_close_max_messages") or 0)
+        max_tokens = int(cfg.get("segment_close_max_tokens") or 0)
+        max_age_hours = int(cfg.get("segment_close_max_age_hours") or 0)
+        summary_max_chars = int(cfg.get("summary_max_chars") or 0)
 
         conversation = (
             self.db.session.query(Conversation)
@@ -307,8 +498,24 @@ class ContextSegmentService(BaseService):
         if len(messages) < 2:
             return None
 
-        if not force and len(messages) < min_messages:
+        # 时间条件以「上一段结束」为基准；没有段时以最早待摘要消息为基准。
+        anchor = end_created_at or getattr(messages[0], "created_at", None)
+        age_hours = 0.0
+        if anchor is not None:
+            age_hours = max((_utcnow_naive() - anchor).total_seconds() / 3600, 0.0)
+
+        decision = decide_segment_close(
+            len(messages),
+            estimate_batch_tokens(messages),
+            age_hours,
+            max_messages=max_messages,
+            max_tokens=max_tokens,
+            max_age_hours=max_age_hours,
+            force=force,
+        )
+        if not decision.close:
             return None
+        effective_trigger = trigger or decision.reason
 
         previous_summary = (latest.summary or "") if latest else ""
         new_summary = self._summarize_batch(
@@ -317,12 +524,24 @@ class ContextSegmentService(BaseService):
             account_id=account_id,
             custom_instructions=custom_instructions,
         )
-        if not new_summary:
+        if new_summary:
+            if summary_max_chars > 0 and len(new_summary) > summary_max_chars:
+                # 尾部截断：增量总结的最新结论在末尾，从头部截会丢最新决策
+                # （与 handoff_summary 的截断方向保持一致）。
+                new_summary = new_summary[-summary_max_chars:]
+        else:
+            # 摘要模型不可用时不能停在这里：边界不推进会让下一轮上下文退化为
+            # 读取整个会话（历史 P0 风险）。用确定性摘要兜底，保证边界必然推进。
+            new_summary = build_fallback_summary(
+                messages, max_chars=summary_max_chars or 1600
+            )
+            effective_trigger = "degraded"
             logger.warning(
-                "分段摘要为空，保留原文 conversation=%s pending=%s",
+                "分段摘要为空，改用降级摘要推进边界 conversation=%s pending=%s",
                 conversation_id,
                 len(messages),
             )
+        if not new_summary:
             return None
         facts = self._extract_facts(messages, account_id=account_id)
         segment = self.close_segment(
@@ -330,13 +549,14 @@ class ContextSegmentService(BaseService):
             summary=new_summary,
             facts=facts,
             end_message_id=messages[-1].id,
-            trigger=trigger,
+            trigger=effective_trigger,
         )
         return {
             "segment_seq": getattr(segment, "seq", None),
             "summarized_messages": len(messages),
             "summary_tokens": _count_tokens(new_summary),
             "facts": len(facts or []),
+            "trigger": effective_trigger,
         }
 
     # ------------------------------------------------------------------

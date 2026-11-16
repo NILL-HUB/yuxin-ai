@@ -754,22 +754,18 @@ class ConversationService(BaseService):
         """
         self.get_conversation(conversation_id, account)
 
-        message_ids = [
-            row[0]
-            for row in self.db.session.query(Message.id)
-            .filter(Message.conversation_id == conversation_id)
-            .all()
-        ]
-        if not message_ids:
-            return {"total_credits": 0, "message_credits": {}}
+        # JOIN 直接用会话条件筛交易：避免把全量 message id 装进 IN 列表
+        # （数万轮长会话会触发驱动参数上限/超大查询，是单会话先崩的接口）。
+        # 不额外过滤 Message.is_deleted：与旧口径一致（软删消息的消耗仍计入）。
         rows = (
             self.db.session.query(
                 CreditTransaction.source_id,
                 func.sum(CreditTransaction.amount),
             )
+            .join(Message, Message.id == CreditTransaction.source_id)
             .filter(
+                Message.conversation_id == conversation_id,
                 CreditTransaction.transaction_type == "consume",
-                CreditTransaction.source_id.in_(message_ids),
             )
             .group_by(CreditTransaction.source_id)
             .all()
