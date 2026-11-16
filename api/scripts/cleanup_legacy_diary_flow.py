@@ -209,6 +209,64 @@ def main() -> None:
             )
             db.session.commit()
             print(f"pg_deprecated_window={window.rowcount} since={args.purge_since}")
+            # 窗口行同样要废弃图节点，否则 DiaryTimeline 仍会读出来
+            win_nodes = [
+                r[0]
+                for r in win_rows
+                if r[1]
+            ]
+            if win_nodes:
+                try:
+                    from neo4j import GraphDatabase
+
+                    _d = GraphDatabase.driver(
+                        os.getenv("NEO4J_URI", "bolt://llmops-neo4j:7687"),
+                        auth=(os.getenv("NEO4J_USER", "neo4j"), os.getenv("NEO4J_PASSWORD", "")),
+                    )
+                    try:
+                        with _d.session() as _s:
+                            rec = _s.run(
+                                "MATCH (d:Diary) WHERE d.id IN $ids "
+                                "SET d.status='deprecated', d.is_active=false "
+                                "RETURN count(d) AS n",
+                                ids=[str(x) for x in win_nodes],
+                            ).single()
+                        print(f"neo4j_window_deprecated={rec['n'] if rec else 0}")
+                    finally:
+                        _d.close()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"neo4j_window_failed={type(exc).__name__}: {exc}")
+
+        # 2c. 归一行的**图节点 content 必须同步**：DiaryTimeline 从 Neo4j 读
+        # `d.content`，只改 PG 会出现「库里干净了、召回仍是旧文本」（2026-11-16 实测踩到）。
+        try:
+            from neo4j import GraphDatabase
+
+            normalized_rows = db.session.execute(
+                text(
+                    "SELECT embedding_node_id, content FROM user_memory "
+                    "WHERE memory_type='diary' AND status='active' "
+                    "AND content LIKE '用户提到：%' AND embedding_node_id IS NOT NULL"
+                )
+            ).fetchall()
+            if normalized_rows:
+                _drv = GraphDatabase.driver(
+                    os.getenv("NEO4J_URI", "bolt://llmops-neo4j:7687"),
+                    auth=(os.getenv("NEO4J_USER", "neo4j"), os.getenv("NEO4J_PASSWORD", "")),
+                )
+                try:
+                    with _drv.session() as _s:
+                        for _nid, _content in normalized_rows:
+                            _s.run(
+                                "MATCH (d:Diary) WHERE d.id = $id SET d.content = $c",
+                                id=str(_nid),
+                                c=str(_content),
+                            )
+                    print(f"neo4j_content_synced={len(normalized_rows)}")
+                finally:
+                    _drv.close()
+        except Exception as exc:  # noqa: BLE001 - 图不可用时如实报告
+            print(f"neo4j_content_sync_failed={type(exc).__name__}: {exc}")
 
         # 3. Neo4j：只处理被删行对应节点（归一的行节点仍有效，不碰）
         id_to_node = {

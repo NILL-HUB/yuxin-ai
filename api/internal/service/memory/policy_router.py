@@ -150,8 +150,21 @@ PREDEFINED_VIEWS: dict[str, ViewProfile] = {
 # 规则分类关键词表
 # =========================================================
 
+#: 时间词：**单独不构成**时间线意图。「最近 / 什么时候 / 几号 / 哪天」出现在普通事实
+#: 提问里很常见（「我女儿最近在玩什么」「我们什么时候认识的」），判成 temporal 会把
+#: 时间线日记硬塞进答案——2026-11-16 实测：问「我女儿最近在玩什么」召回
+#: 「帮我写一封一分钟周报邮件」，牛头不对马嘴。
+_TEMPORAL_TIME_WORDS: tuple[str, ...] = (
+    "昨天", "昨日", "前天", "上周", "本周", "这周", "今天", "今日", "去年", "最近", "近期",
+)
+#: 活动回顾词：与时间词**同时出现**才说明用户在回顾自己的活动。
+#: 刻意不收「安排」——它与 ACTION 意图冲突（「帮我安排明天的会议」不是回顾）。
+_TEMPORAL_ACTIVITY_WORDS: tuple[str, ...] = (
+    "做了什么", "干了什么", "做什么", "忙什么", "在做什么",
+    "去了哪", "去哪儿", "去哪了", "日记", "记录", "回顾", "进度",
+)
+
 _RULE_KEYWORDS: list[tuple[ConversationIntent, float, list[str]]] = [
-    (ConversationIntent.TEMPORAL, 0.7, ["昨天", "上周", "前天", "最近", "什么时候", "几号", "哪天", "去年", "今天", "明天"]),
     (ConversationIntent.RELATIONAL, 0.7, ["关系", "认识", "朋友", "同事", "谁是", "谁认识", "联系人"]),
     (ConversationIntent.ACTION, 0.8, ["帮我", "安排", "设置", "提醒", "创建", "删除", "修改", "添加"]),
     (ConversationIntent.REFLECTION, 0.7, ["我最近", "总结", "回顾", "我的", "忙什么", "做了什么", "干了什么", "在做什么", "进度", "日记", "记录"]),
@@ -321,6 +334,17 @@ class PolicyRouter:
             IntentClassification 分类结果
         """
         query_lower = query.lower()
+
+        # 时间线意图 = 时间词 **且** 活动回顾词（见 _TEMPORAL_TIME_WORDS 注释）
+        if any(word in query_lower for word in _TEMPORAL_TIME_WORDS) and any(
+            word in query_lower for word in _TEMPORAL_ACTIVITY_WORDS
+        ):
+            return IntentClassification(
+                intent=ConversationIntent.TEMPORAL,
+                confidence=0.75,
+                entities=[],
+                time_reference=None,
+            )
 
         for intent, confidence, keywords in _RULE_KEYWORDS:
             for kw in keywords:

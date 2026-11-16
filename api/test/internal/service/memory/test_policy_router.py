@@ -19,6 +19,25 @@ class TestPolicyRouterRuleClassify:
         assert result.intent == ConversationIntent.TEMPORAL
         assert result.confidence >= 0.7
 
+    def test_temporal_needs_activity_recall_signal(self):
+        """只有时间词不构成时间线意图。
+
+        2026-11-16 实测：问「我女儿最近在玩什么」含「最近」→ 被判 temporal →
+        走时间线通道，返回最近日记「帮我写一封一分钟周报邮件」，答非所问。
+        """
+        router = PolicyRouter(llm_available=False)
+        for query in (
+            "我女儿最近在玩什么",
+            "最近有什么新闻",
+            "我们什么时候认识的",
+            "这台电脑几号买的",
+        ):
+            assert router.classify_query(query).intent != ConversationIntent.TEMPORAL, query
+        # 「最近」单独不等于时间线；与活动回顾词同时出现才算
+        assert (
+            router.classify_query("我最近在忙什么").intent == ConversationIntent.TEMPORAL
+        )
+
     def test_relational_intent(self):
         router = PolicyRouter(llm_available=False)
         result = router.classify_query("你认识张三吗")
