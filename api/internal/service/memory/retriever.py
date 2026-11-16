@@ -683,6 +683,17 @@ class MemoryRetriever:
     _DIARY_SUPPLEMENT_DAYS = 7
     #: 事实类提问补 diary 的相对分数门槛：只留与最高分 ≥80% 的条目
     _DIARY_FACTUAL_RATIO = 0.8
+    #: 事实类提问补 diary 的候选池大小（比宽松模式小：只取 3 条，扩太多没收益）
+    _DIARY_FACTUAL_POOL = 20
+    #: LLM 相关性判定开关——**实测收益 0，默认关闭**（2026-11-16 A/B，10 条真实 query）：
+    #:   A 相对分数门槛：hit 0/10，平均 4057ms
+    #:   B LLM 判定：    hit 0/10，平均 7476ms（+3.4s / +85%）
+    #: 判定模块本身是有效的（单元验证：能在候选里挑中「恐龙拼图」、排除「快递单号」），
+    #: 失败原因是**候选池本身只有 11 条且不含目标**（嵌入召回的 top_k 之外）——
+    #: 池里没有的东西，LLM 判定救不回来。
+    #: 换更强中文 embedding 之后，可用 `scripts/memory_eval/eval_relevance_judge.py`
+    #: 重测，再把这个开关打开。
+    _DIARY_JUDGE_ENABLED = False
 
     def _append_diary_recall(
         self,
@@ -739,7 +750,9 @@ class MemoryRetriever:
         diary_options = options.model_copy(
             update={
                 "view_names": ["diary"],
-                "top_k": max(int(options.top_k), 3),
+                # 严格模式（事实类提问）把候选池扩到 50：嵌入模型对中文口语的细粒度
+                # 语义不够（目标常排在向量 top12 之外），靠一次 LLM 判定从池里挑。
+                "top_k": self._DIARY_FACTUAL_POOL if strict else max(int(options.top_k), 3),
                 "prefer_deep": True,
                 "time_range_days": self._DIARY_SUPPLEMENT_DAYS,
             }
@@ -759,6 +772,7 @@ class MemoryRetriever:
             max_items=3 if strict else 20,
             max_age_days=self._DIARY_SUPPLEMENT_DAYS,
             min_relative_ratio=self._DIARY_FACTUAL_RATIO if strict else None,
+            judge_llm=strict and self._DIARY_JUDGE_ENABLED,
         )
 
     def _append_view_recall(
@@ -774,6 +788,7 @@ class MemoryRetriever:
         max_items: int,
         max_age_days: Optional[int] = None,
         min_relative_ratio: Optional[float] = None,
+        judge_llm: bool = False,
     ) -> list[RetrievalResult]:
         """补充召回的唯一实现（episode / diary 共用）。
 
@@ -803,6 +818,28 @@ class MemoryRetriever:
         if min_relative_ratio is not None and extra:
             top = max(float(getattr(item, "score", 0.0) or 0.0) for item in extra)
             strict_threshold = top * float(min_relative_ratio)
+        # LLM 相关性判定（一次调用）：嵌入模型对中文口语区分度不够时，从扩大后的
+        # 候选池里按语义挑。**失败返回 None → 回退上面的相对分数门槛**（不静默漏召）。
+        if judge_llm and extra:
+            from internal.service.memory.relevance_judge import MemoryRelevanceJudge
+
+            judged = MemoryRelevanceJudge().pick(
+                query,
+                [
+                    (str(item.memory_id), str(getattr(item, "content", "") or ""))
+                    for item in extra
+                ],
+            )
+            if judged is not None:
+                extra = [item for item in extra if str(item.memory_id) in judged]
+                # 判过了就不再叠加分数门槛：LLM 已按语义确认过相关性
+                strict_threshold = 0.0
+                logger.info(
+                    "_append_view_recall(%s): LLM 判定保留 %d/%d 条",
+                    view,
+                    len(extra),
+                    len(judged),
+                )
         for item in extra:
             if item.memory_id in seen:
                 continue
