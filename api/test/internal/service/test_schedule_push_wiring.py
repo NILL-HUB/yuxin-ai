@@ -11,8 +11,16 @@ class _FakeGateway:
     def __init__(self):
         self.calls = []
 
-    def notify_account(self, account_id, *, title, body, data=None):
-        self.calls.append({"account_id": str(account_id), "title": title, "body": body, "data": data or {}})
+    def notify_account(self, account_id, *, title, body, click_url="", data=None):
+        self.calls.append(
+            {
+                "account_id": str(account_id),
+                "title": title,
+                "body": body,
+                "click_url": click_url,
+                "data": data or {},
+            }
+        )
         return {"ok": True}
 
 
@@ -46,6 +54,8 @@ def test_push_notification_fans_out_to_system_push(monkeypatch):
     assert ws_calls[0]["event"] == "schedule_task_result"
 
     assert len(gateway.calls) == 1
+    # 手机锁屏点通知落到移动端「待你处理」
+    assert gateway.calls[0]["click_url"] == "/m/approvals"
     call = gateway.calls[0]
     assert call["account_id"] == str(task.account_id)
     assert "每日报表" in call["title"]
