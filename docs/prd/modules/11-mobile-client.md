@@ -1,6 +1,6 @@
 # 移动端客户端（APP 标准与落地状态）
 
-> 更新日期：2026-10-31
+> 更新日期：2026-11-17
 > 定位：**云端优先的对话入口 + 设备按需**（**H5 与 App 同源同功能**：免装即可跨 iOS/Android 使用）——手机打开即对话（搜索/文档/生成/剪辑等云端能力全可达），涉及本机操作时按需切到某台设备，不做完整管理面移植。
 > 主文档：[architecture-design.md](../architecture-design.md)
 > 相关模块：[09-desktop-client.md](./09-desktop-client.md)（设备宿主与网关）｜ 设计规格：[2026-10-03-mobile-remote-control-multi-device-design.md](../../superpowers/specs/2026-10-03-mobile-remote-control-multi-device-design.md) ｜ 落地计划：[mobile-app-landing.md](../../superpowers/plans/mobile-app-landing.md)
@@ -8,19 +8,32 @@
 ## 1. 形态标准（2026-10-14 定稿）
 
 ### 1.1 新手引导（首次进入）
-两步，均可事后在「我的」修改：① **选导航形态**（抽屉式 / 底部标签，带小预览；两套都已实现）② **选主题**（芭比粉 / 芭比暗夜 / 商务经典 / 商务暗夜，与网页端同一套 `THEME_OPTIONS`），点底部「开始使用」完成引导并进入 `/m/chat`。
+**选主题 + 4 步教程**，完成后进入极简首屏 `/m/home`：
+1. **选主题**（芭比粉 / 芭比暗夜 / 商务经典 / 商务暗夜，与网页端同一套 `THEME_OPTIONS`）；
+2. **怎么开口**：按住说话 / 点「打字」，说「你会什么」可让助手自我介绍；
+3. **语音手势**：右滑锁定持续收听（松手不停）、左滑进实时对话（可打断）；
+4. **会话记录在哪**：右上角胶囊是所有对话（先位置、后时间）；在这里说话默认开新对话，说「上次那个…」会自动续接；
+5. **提醒与我的**：铃铛只在需要你确认时出现；头像进「我的」（会话管理 / 设备 / 外观 / 重播教程）。
 
-### 1.2 会话列表（对话标签的主界面，`/m/chat`）
-- **云端 + 所有设备的会话统一排列**（跨设备/云端，区别于 ZCode 手机端的单设备排列）；
-- **时间分区**：今天 / 昨天 / 本周 / 更早；组内按所选字段倒序；
-- **卡片**：标题（最多两行）+ 副标题「位置 · 相对时间」（如「云端 · 6分」）+ 右侧**状态徽标**；
-- **状态徽标**：运行中（蓝色 + 旋转指示）/ 已完成（绿色 + 对勾），由服务端执行态驱动；
-- **排序切换**：默认按**更新时间**，一键切换**创建时间**；
-- **新建会话**在右上角 **+**：先弹「选择执行环境」（云端 / 任意已绑定设备，离线标注、已吊销不可选），选定后进入新会话；
-- **定时任务会话**：新版会话结构把定时任务按任务聚合（桌面侧栏 `ScheduleGroupCard`），移动端新增「定时任务」区块，点任务看运行记录，点某次运行进入对应会话；
-- `?place=cloud|<device_id>` 时只看该位置（「我的 → 会话」板块入口，同一组件筛选，不留第二套列表）。
+引导可跳过，之后可在「我的 → 重新播放新手教程」重播（同一组件 `MobileOnboarding.vue`）。
 
-### 1.3 消息流（`/m/session/:id`；`new` = 空白新会话）
+### 1.2 极简首屏（`/m/home`，默认入口）
+- **一屏一件事**：问候 + 「直接说，我来办」+ 按住说话 / 打字 + 一句规则提示；**无底部标签**（`MobileShell` 在首屏隐藏 tabbar）；
+- **顶栏三件事**：①「会话记录」胶囊（→ `/m/chat`，带会话总数）② 待处理铃铛（**仅有待办时出现** → `/m/approvals`）③ 头像（→ `/m/mine`）；
+- **发消息默认新会话**：先调 `POST /assistant-agent/home-route`（只读、不建会话、不调模型当无指代）：
+  - `resume` → 直达旧会话，原句经 `?draft=` 交给 `MobileChat` 自动发送；
+  - `new` → 弹「这次在哪做」（云端 / 设备；**「这台手机」置灰**，本地执行能力未接入），选定后进入 `/m/session/new`；
+  - `clarify` → 首屏内联候选卡，点选直达旧会话或「都不是，新开一个」；
+- **精度优先**：指代检测 → 最近会话词面检索 top3 → 轻量模型精判（默认阈值 0.85、超时 2.5s、目标必须在候选内）；无指代**零额外延迟**；未绑定模型 / 超时 / 低置信一律转反问，不静默跳错会话；
+- 语音：按住录音 → `/audio/audio-to-text` → 同一路由流程；录音权限失败给可执行提示。
+
+### 1.3 会话记录（`/m/chat`，按执行位置聚合）
+- **先位置、后时间**：首层按 `GET /conversations/placements` 列出「有会话的位置」（云端置顶、设备按最近活跃；某位置清零后自动消失）；点入 `?place=cloud|<device_id>` 再看该位置的会话；
+- 组内按时间分区（今天 / 昨天 / 本周 / 更早），卡片=标题 + 「位置 · 相对时间」+ 运行/完成徽标；支持更新时间 / 创建时间排序切换；
+- 右上 **+** 新建会话（先选执行环境，与首屏共用 `MobilePlacePicker`）；位置视图右上「管理」→ `/m/sessions/manage`；
+- **会话管理**（`/m/sessions/manage`）：多选删除（进回收站 7 天）/ 单条重命名；**不做置顶**（后端无接口）。
+
+### 1.4 消息流（`/m/session/:id`；`new` = 空白新会话）
 移动端专属页面（不再跳桌面 `/home`）：顶栏（返回 / 会话名 / 新建会话）+ **执行位置条**（云端 / 在 XX 上执行，运行中显示徽标）+ 任务进度卡 + 消息流 + 输入区。历史加载与流式处理**全部复用共享实现**（`useGetConversationMessagesWithPage`、`applyChatStreamEvent`、`useStopAssistantAgentChat`），与桌面 HomeView 同源。
 
 输入区已接：**图片上传**（与桌面同一 `useChatImageUpload`，按模型 `image_input` 能力禁用）、**语音输入**（`js-audio-recorder` → `/audio/audio-to-text`，录音即打断当前回答）、**产物预览**（移动端弹窗复用 `FilePreviewPanel`，不再依赖桌面右侧工作台）。任务进度卡里的「任务详情」抽屉在移动端按 `100vw` 展开，能看到 `task_session` 的 trace 与 detached 子会话消息。
@@ -29,11 +42,11 @@
 
 **执行位置语义（2026-11-01）**：云端会话未选设备时只允许云端能力（浏览器走容器 worker）；本机文件/终端/电脑控制必须显式选择设备，后端不再隐式挑默认设备。移动端的位置选择器（云端/设备）与 `?device_id=` 契约不变，只是后端开始严格执行。
 
-### 1.4 「我的」（`/m/mine`）
-用户卡 + **会话板块**（按执行位置分区的入口）+ 偏好（主题与外观 / 导航形态 / 我的设备 / 重看新手引导）。
+### 1.5 「我的」（头像入口，`/m/mine`）
+用户卡 + **会话板块**（按执行位置分区的入口）+ **会话管理**（`/m/sessions/manage`，多选删除/重命名）+ 偏好（主题与外观 / 导航形态 / 我的设备 / 重新播放新手教程）。
 **会话板块规则**：只有产生过会话的位置才出现（自动绑定但没用过的设备不出现）；清空某位置全部会话后自动消失；**云端默认置顶**。
 
-### 1.5 设备（`/m/devices`）与审批（`/m/approvals`）
+### 1.6 设备（`/m/devices`）与审批（`/m/approvals`）
 - 设备：状态 + 「会话」入口（**仅对有会话的设备出现**，与位置聚合同源）+ 绑定说明；设备绑定/重命名/解绑仍在桌面端或网页端完成；
 - **审批中心**（原「通知」页签升级）：
   - **待处理**：普通工具确认卡（风险等级、执行摘要、可展开参数/目标/影响/回滚、记住授权、确认/取消、来源会话）＋ **小钰需要你决定**（决策内核 `confirm` 类动态，可直接「去处理」或「知道了」）；
@@ -50,7 +63,7 @@
   `?shell=desktop` 可强制留在桌面端。**H5 与 App 加载同一份前端**，因此内容与
   功能完全一致（App 仅为容器）。
 - **复用**（逻辑层 100% 共用）：`services/`、`models/`、`i18n`、组件基座（AppButton/AppCard/…）、**对话组件层**（AiMessage/HumanMessage/ChatComposer/ChatProgressCards…）、共享流处理 `views/shared/chat-stream.ts`；主动动态的 WebSocket 与未读状态已上移到 `shared/hooks/`，桌面侧栏与移动端共用同一实现。
-- **两套导航**：`drawer`（左上角 ☰ 唤出抽屉）/ `tabs`（底部常驻四入口：对话 / 审批 / 设备 / 我的），偏好持久化于 `localStorage`；主题复用 `useTheme`（`barbie` / `barbie-dark`，与网页端同键持久化）。
+- **导航**：极简首屏（`/m/home`）**无底部标签**；二级页沿用 `drawer`（左上角 ☰）或 `tabs` 形态（偏好持久化于 `localStorage`，可在「我的」切换）。`/m` 默认重定向 `/m/home`；`/m/chat`、`/m/approvals`、`/m/devices`、`/m/mine`、`/m/sessions/manage` 保留（深链/推送直达）。主题复用 `useTheme`（`barbie` / `barbie-dark`，与网页端同键持久化）。
 - **执行位置**：`useMobileShell().place` 单一状态——会话列表按 `place` 筛选；新会话的环境选择（`MobilePlacePicker`，列表与会话内共用）决定 `device_id`（云端=不绑设备）；打开已有会话时列表把 `desktop_device_id` 作为 `?device_id=` 带过去，会话页据此展示位置并在后续请求中保持绑定。
 
 ## 3. 服务端支撑（本模块新增/扩展）
@@ -59,6 +72,7 @@
 |---|---|---|
 | 会话位置聚合 | `GET /conversations/placements` | 只返回产生过会话的位置（云端置顶、设备按最近活跃），计数与列表口径一致 |
 | 会话位置过滤 | `GET /conversations/recent?device_id=cloud\|<id>` | 缺省为既有混排（桌面端行为不变） |
+| 主页会话路由 | `POST /assistant-agent/home-route` | 只读：指代检测 + 最近会话词面检索 + 轻量模型精判，返回 `new/resume/clarify` 与候选；不创建会话；阈值/超时在 admin `home_routing` |
 | 列表字段 | `recent` 返回 `desktop_device_id` + `is_running` | 移动端位置标识与运行徽标的数据源 |
 | 执行态标记 | Redis `agent:conv-running:<id>`（TTL 600s） | 写入/清除由 **Celery 对话任务**负责（任务拿到 conversation_id 后 mark，finally unmark）；不再由 SSE 生命周期控制 |
 | 对话 run | `POST /assistant-agent/chat`、`POST /assistant-agent/chat/background`、`GET /assistant-agent/chat/runs/<run_id>`、`GET .../runs/<run_id>/stream?after=N`、`POST .../runs/<run_id>/stop` | 创建 run + Celery 执行 + Redis 事件日志；SSE 只是订阅，断线不取消；`after` 支持回放 |
@@ -66,10 +80,11 @@
 | 任务会话 | `GET /conversations/<id>/tasks`、`GET .../tasks/<task_session_id>`、`POST .../detach` | 移动端进度卡的任务详情抽屉直接复用，子会话消息按需展示 |
 | 动态实时 | Socket.IO `proactive_feed_notification`（房间 `proactive:<account_id>`） | 移动壳与审批页共享单例连接；断线时 30s 轮询兜底角标 |
 
-**已知边界**：全新会话的**首轮**对话，服务端要到流的中后段才下发会话 id，首轮「运行中」标记窗口较短（第二轮起即时准确）。
+**已知边界**：全新会话的**首轮**对话，服务端要到流的中后段才下发会话 id，首轮「运行中」标记窗口较短（第二轮起即时准确）。指代路由的精度依赖标题质量与精判模型：标题在首轮后自动生成（query + 首轮回答摘要），上线前需用 50–100 条指代句评估，以用户点「不是这个」的撤销率为负向指标；「这台手机」执行位置置灰（本地执行能力未接入）。
 
 ## 4. 未完成 / 后续
 
+- **首页指代路由评估集**（50–100 条指代句）与阈值调优（admin `home_routing` 已可调）；「这台手机」本地执行能力待接入。
 - **终端形态决策（2026-11-14）**：**不做 iOS 原生产品**。iOS 没有 Android 无障碍的等价能力（第三方 App 不能读取/点击其他 App，XCUITest 仅限开发测试环境），且侧载需 App Store 审核或欧盟受控市场（运营者门槛极高），投入产出不成立。iOS 用户走 **H5/PWA 遥控端**（现有移动 Web 已覆盖对话/任务/审批/产物/设备列表）。
 - **浏览器通知（Web Push）已落地（2026-11-14）**：`web_push_subscription` 订阅表 + VAPID 密钥（admin 推送配置页生成/轮换）+ `/push/vapid-public-key|web-subscribe|web-unsubscribe|web-status|web-test` + `WebPushService`（410/404 立即停用、连续失败 5 次停用）；与原生推送（个推/友盟）在 `PushGatewayService.notify_account` 合并，任一通道成功即视为送达。**覆盖范围**：iOS 16.4+ Safari（需添加到主屏幕，走 APNs）与海外 Android/Firefox（Mozilla autopush）；**国内 Android 的 Chrome 走 FCM 通常不可达**，由 Android 被控端 App 的原生推送承接。
 - **Capacitor 原生壳的定位收窄为「Android 被控端」**：只在需要本机 GUI 自动化（无障碍/截图/前台服务）时打包，UI 复用同一套 Vue；**遥控端不需要壳**。推送 SDK / 厂商通道资质（离屏通知）、原生文件保存/分享、深链仍待做，见落地计划阶段 3–4；当前移动审批/动态只在**应用内前台**实时（WS + 轮询），页面关闭后没有系统推送（Android Chrome/PWA 可用 Web Push；iOS 需 16.4+ 且添加到主屏幕）。

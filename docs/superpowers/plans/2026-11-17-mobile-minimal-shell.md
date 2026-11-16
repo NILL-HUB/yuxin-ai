@@ -1,7 +1,7 @@
 # 移动端极简首屏改造（对话优先 + 位置聚合 + 指代续接）
 
 - 日期：2026-11-17
-- 状态：P0 后端已落地（2026-11-17）；前端壳、语音手势待做
+- 状态：P0 后端 + P1 前端壳已落地（2026-11-17）；语音手势（P2）、推送深链与评估集待做
 - 关联原型：`ui/prototypes/mobile-minimal-v2.html`（18 屏）
 - 关联设计：`docs/superpowers/specs/2026-10-03-mobile-remote-control-multi-device-design.md`（设备显式选择、手机不直连设备）
 
@@ -98,10 +98,10 @@
 | P0-2 | 自动标题增强（query + 首轮回答摘要） | 后端 | 已完成 |
 | P0-3 | `HomeSessionRouter` 两阶段 + `POST /assistant-agent/home-route` | 后端 | 已完成 |
 | P0-4 | `home_routing` admin 配置 + i18n | 后端/前端 | 已完成 |
-| P1-1 | 移动端新壳（主界面 + 会话记录按位置 + 我的抽屉） | 前端 | 待做 |
-| P1-2 | 设备选择弹窗 + 执行位置写入 | 前端/后端 | 待做 |
-| P1-3 | 首次主题 + 4 步教程 | 前端 | 待做 |
-| P1-4 | 组内会话管理（多选删除/重命名） | 前端 | 待做 |
+| P1-1 | 移动端新壳（`/m/home` + 会话记录按位置 + 我的入口） | 前端 | 已完成 |
+| P1-2 | 设备选择弹窗 + 执行位置写入（复用 MobilePlacePicker + `?device_id=`） | 前端/后端 | 已完成 |
+| P1-3 | 首次主题 + 4 步教程（MobileOnboarding 重写） | 前端 | 已完成 |
+| P1-4 | 组内会话管理（`/m/sessions/manage`，多选删除/重命名） | 前端 | 已完成 |
 | P2-1 | 语音三态手势 + 实时打断 | 前端 | 待做 |
 | P2-2 | 推送深链（应用内先行） | 前端/后端 | 待做 |
 | P3 | 评估集 + 精度回归 | 测试 | 待做 |
@@ -112,7 +112,17 @@
 - 并行提交 `433dcbb9` 曾把 `/assistant-agent/home-route` 路由带入 HEAD 但缺少 `home_session_router` 模块（import 断链）；本提交已补齐，HEAD 恢复一致。
 - 位置聚合与 `device_id` 过滤**已存在**（`get_conversation_placements` / `get_recent_conversations(device_scope)`），前端直接复用，不再新增接口。
 
-## 9. 验收
+## 9. P1 实施记录（2026-11-17，提交 ea96d354）
+
+- 新增 `MobileHome.vue`（首屏）：按住说话/打字 → `home-route`；resume 经 `?draft=` 交给 `MobileChat` 自动发送；new 走 `MobilePlacePicker`；clarify 内联候选卡。
+- 会话记录：`MobileSessions` 改为位置聚合（首层位置、组内时间），位置视图加「管理」；新增 `MobileSessionManage.vue`（多选删除/重命名）。
+- 我的：新增「会话管理」入口（汇总会话数）；重播教程复用 `MobileOnboarding`。
+- 引导重写：选主题 + 4 步教程；移除旧导航形态步骤与死键。
+- 路由：`/m` → `/m/home`；首屏隐藏底栏；新增 `/m/sessions/manage`。
+- 验证：`vue-tsc --noEmit` 通过；i18n parity 7 项通过；移动端单测 12 项通过；UI 生产构建成功（产物含新文案）。
+- 推送说明修正：Web Push 已于 2026-11-14 落地（iOS 16.4+ / 海外 Android）；国内 Android Chrome 通常不可达，原生推送仍待做（见模块文档 §4）。
+
+## 10. 验收
 
 - 后端单测：位置聚合口径、标题生成输入、路由决策矩阵（new/resume/clarify/降级）、超时降级。
 - 移动端真机/浏览器：新会话默认 + 指代续接 + 反问；设备弹窗取消不丢消息；会话记录按位置；组内多选删除进回收站。
