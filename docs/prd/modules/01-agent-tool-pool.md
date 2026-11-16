@@ -2362,3 +2362,58 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 底层不复制：凭证同表 `model_key_config`，熔断/额度/轮换复用 `RuntimeModelPoolService`；
 计费同内核 `charge_resource` → `PricingEngine` → `CreditService` → `billing_usage_event`。
 列表过滤（`exclude_model_type` / `resource_kind`）已下推 SQL，前端不再「先分页再过滤」。
+
+## 对话中途插话、打断与排队（2026-11-17）
+
+### 交互语义
+
+运行中提交不再被拦截，而是弹选择：
+
+| 选择 | 行为 |
+| --- | --- |
+| 排队等待（默认推荐） | 消息写入服务端队列；当前任务正常结束后自动发送下一条（FIFO，不限条数） |
+| 立即发送（打断） | 停止当前 run（等待终态，超时 force-stop）→ 以新消息发起新一轮；**不暂停队列**；被打断任务已生成内容保留为上下文 |
+
+用户点「停止生成」= 结束当前任务 **并冻结队列**（`agent:chat-queue-paused:<conversation_id>`），
+队列条显示「已暂停 · 继续发送」；点继续后清除暂停并立即认领队首。
+
+### 后端（单一权威：`api/internal/service/chat_queue_service.py`）
+
+| Redis key | 类型 | 用途 |
+| --- | --- | --- |
+| `agent:chat-queue:<conversation_id>` | list | 待发送项（RPUSH 入队 / LPOP 出队 = FIFO） |
+| `agent:chat-queue-processing:<conversation_id>` | zset | 已认领未确认项（score=认领时间） |
+| `agent:chat-queue-paused:<conversation_id>` | string | `1` = 暂停 |
+| `agent:chat-queue-active:<conversation_id>` | string | 认领锁（TTL 10 分钟），防多端重复消费 |
+
+- 认领 `claim_next`：`SET NX` 抢 active 锁 → `LPOP` 出队 → 写 processing；多端同时触发只有一端成功。
+- 客户端发送成功 `ack`（移除 processing + 释放锁）；失败 `release`（回队首）；崩溃/断网超 60s 由 `purge_stale_processing` 回队首。
+- 单会话上限 100 条（防误刷的安全阈值，非配额）；TTL 7 天。
+
+### 驱动模型与边界
+
+服务端只负责**存储、暂停与原子认领**；下一条由「打开着该会话的前端」认领后走各入口**既有发送链路**
+（`/assistant-agent/chat`、`/my/apps/<id>/chat`、`/web-apps/<token>/chat`、debug 接口），
+因此流式渲染、计费、工具确认、断点续跑全部复用，不需要第二套 run 渲染管线。
+
+**边界**：所有端都关闭时队列停住（不会无人执行）；重新打开会话后由 4s 轮询自动继续。
+公开应用预览（`service_api`，匿名访客、会话归属应用所有者）不接入排队，保持只读预览语义；
+管理端应用调试走 `/admin/apps/<app_id>/conversations/<id>/queue`（admin token 不允许访问用户端接口），
+复用同一 `ChatQueueService`。
+
+### 接口
+
+- `GET    /assistant-agent/conversations/<id>/queue` → `{items, paused, running}`
+- `POST   /assistant-agent/conversations/<id>/queue` → 入队
+- `DELETE /assistant-agent/conversations/<id>/queue/<item_id>`
+- `POST   /assistant-agent/conversations/<id>/queue/pause|claim|ack|release`
+- 管理端同构：`/admin/apps/<app_id>/conversations/<id>/queue/*`
+
+### 前端（单一权威：`ui/src/shared/hooks/use-chat-queue.ts`）
+
+`ChatQueueBar`（队列条）与 `ChatSubmitChoiceModal`（运行中选择弹窗）挂在共用的
+`ChatComposer` 内，所有对话入口自动获得同一视觉与交互；`useChatQueue` 负责轮询、
+选择弹窗、认领 → 调用入口 `sendQueued` → ack/release。「立即发送」由各入口执行自己的停止
+动作（共享 `waitForIdleOrTimeout` 8s 收口超时兜底）。
+
+接入入口：小钰首页、移动端、我的应用对话、公开 Web App、管理端应用调试。

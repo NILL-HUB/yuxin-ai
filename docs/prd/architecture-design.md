@@ -1131,3 +1131,18 @@ api/internal/core/prompts/
 ## 计费链路（2026-11-06）
 
 资源定价在「模型池 → 资源定价」，运行时统一走 `resource_billing_service.charge_resource`（PricingEngine → CreditService → billing_usage_event），展示分两本账：用户端会员中心（个人算力余额/流水）与 admin 计费中心（模型计费 / API 计费两分区）。用户端不可创建工具或资源，所有资源均为平台资源。
+
+## 对话排队与打断（2026-11-17）
+
+交互式对话新增「运行中提交」两条支路，队列状态放服务端 Redis，跨设备/跨入口一致：
+
+- **立即发送（打断）**：前端先停止当前 run（`pause_queue=false`），等终态收口（8s 超时后 force-stop）再走原发送链路。
+- **排队等待**：写入 `agent:chat-queue:<conversation_id>`（Redis list，FIFO，上限 100），
+  当前轮结束后由在线端原子认领（`SET NX` active 锁 + processing zset）并走**各入口既有发送链路**；
+  发送成功 ack，失败 release 回队首，认领后 60s 未确认自动回收。
+- **停止 = 暂停队列**：`/assistant-agent/chat/runs/<id>/stop` 的 `pause_queue`（默认 true）冻结队列；
+  用户点「继续发送」清除暂停并立即认领。
+- **边界**：服务端不主动派发（不新增 run 渲染管线）；所有端关闭时队列停住，重新打开会话后由前端轮询自动继续。
+  公开应用预览（匿名 `service_api`）不接入；管理端调试走 `/admin` 前缀的同一队列服务。
+
+单一权威：后端 `ChatQueueService`，前端 `useChatQueue` + `ChatComposer` 内的队列条/选择弹窗。
