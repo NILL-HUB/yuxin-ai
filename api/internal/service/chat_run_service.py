@@ -92,6 +92,10 @@ class ChatRunService:
     def _lock_key(cls, run_id: str) -> str:
         return f"{cls._base(run_id)}{LOCK_SUFFIX}"
 
+    @classmethod
+    def _frame_count_key(cls, run_id: str) -> str:
+        return f"{cls._base(run_id)}:frame_count"
+
     def _save(self, status: dict) -> dict:
         status["updated_at"] = _now_iso()
         self.redis_client.setex(
@@ -105,12 +109,18 @@ class ChatRunService:
     # create / read
     # ------------------------------------------------------------------
 
-    def create(self, account_id: UUID | str) -> dict:
+    def create(
+        self,
+        account_id: UUID | str,
+        *,
+        entry_kind: str = "assistant_agent",
+    ) -> dict:
         run_id = str(uuid4())
         now = _now_iso()
         status = {
             "run_id": run_id,
             "account_id": str(account_id),
+            "entry_kind": str(entry_kind or "assistant_agent"),
             "status": "queued",
             "conversation_id": "",
             "message_id": "",
@@ -142,7 +152,48 @@ class ChatRunService:
         except Exception:
             logger.warning("解析 run 状态失败: %s", run_id, exc_info=True)
             return None
-        return status if isinstance(status, dict) else None
+        if not isinstance(status, dict):
+            return None
+        # 帧计数单独 key（INCR 原子），读取时合并，避免每帧读改写 status。
+        try:
+            status["frame_count"] = int(
+                _decode(self.redis_client.get(self._frame_count_key(run_id)) or 0)
+            )
+        except Exception:
+            status["frame_count"] = 0
+        return status
+
+    def get_active_for_conversation(self, conversation_id: str) -> Optional[dict]:
+        """返回该会话当前非终态 run（外部 run 接管/队列执行中状态的数据源）。"""
+        conversation_id = str(conversation_id or "").strip()
+        if not conversation_id:
+            return None
+        try:
+            run_ids = self.redis_client.zrange(ACTIVE_RUNS_KEY, 0, -1) or []
+        except Exception:
+            logger.warning("读取活动 run 集合失败（按无活跃处理）", exc_info=True)
+            return None
+        for raw in run_ids:
+            run_id = _decode(raw)
+            status = self.get(run_id)
+            if status is None:
+                continue
+            if str(status.get("status") or "") in TERMINAL_STATUSES:
+                continue
+            if str(status.get("conversation_id") or "") != conversation_id:
+                continue
+            return status
+        return None
+
+    def set_dispatch_info(self, run_id: str, **fields) -> Optional[dict]:
+        """记录派发来源（队列项 id / 触发来源），供审计与重复派发排查。"""
+        status = self.get(run_id)
+        if status is None:
+            return None
+        for key, value in fields.items():
+            if value is not None:
+                status[str(key)] = value
+        return self._save(status)
 
     def get_for_account(self, run_id: str, account_id) -> Optional[dict]:
         status = self.get(run_id)
@@ -340,6 +391,11 @@ class ChatRunService:
         try:
             self.redis_client.rpush(self._events_key(run_id), text)
             self.redis_client.expire(self._events_key(run_id), DEFAULT_TTL_SECONDS)
+            # 帧计数独立 key：外部 run 接管时用 after=frame_count 做增量订阅，
+            # 避免重放已落库内容导致答案/计费重复。
+            count_key = self._frame_count_key(run_id)
+            self.redis_client.incr(count_key)
+            self.redis_client.expire(count_key, DEFAULT_TTL_SECONDS)
         except Exception:
             logger.warning("追加 run 事件失败: %s", run_id, exc_info=True)
 

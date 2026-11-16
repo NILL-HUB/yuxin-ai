@@ -700,7 +700,7 @@ def register_routes(quart_app):
     # ------------------------------------------------------------------
 
     async def _admin_chat_queue_service(app_id, conversation_id):
-        """校验「该应用的调试会话」归属，返回队列服务（以应用归属账号为口径）。"""
+        """校验「该应用的调试会话」归属，返回 `(队列服务, 会话)`。"""
         from app.http import asgi_app as a
         from internal.exception import NotFoundException
         from internal.service import ConversationService
@@ -716,10 +716,10 @@ def register_routes(quart_app):
                 conversation.invoke_from or ""
             ) != "debugger":
                 raise NotFoundException("该会话不是该应用的调试会话")
-            return owner
+            return conversation
 
-        await a._to_thread(_load)
-        return a._get_service(ChatQueueService)
+        conversation = await a._to_thread(_load)
+        return a._get_service(ChatQueueService), conversation
 
     @quart_app.get(
         "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue"
@@ -732,12 +732,26 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        service = await _admin_chat_queue_service(app_id, conversation_id)
+        service, _conversation = await _admin_chat_queue_service(app_id, conversation_id)
         key = str(conversation_id)
         items = await a._to_thread(service.list_items, key)
         paused = await a._to_thread(service.is_paused, key)
         running = await _conversation_is_running(key)
-        return a._ok({"items": items, "paused": paused, "running": running})
+        from internal.service.chat_run_service import ChatRunService
+
+        active = await a._to_thread(
+            a._get_service(ChatRunService).get_active_for_conversation, key
+        )
+        return a._ok(
+            {
+                "items": items,
+                "paused": paused,
+                "running": running,
+                "active_run_id": str((active or {}).get("run_id") or ""),
+                "active_message_id": str((active or {}).get("message_id") or ""),
+                "active_frame_count": int((active or {}).get("frame_count") or 0),
+            }
+        )
 
     @quart_app.post(
         "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue"
@@ -751,7 +765,7 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        service = await _admin_chat_queue_service(app_id, conversation_id)
+        service, _conversation = await _admin_chat_queue_service(app_id, conversation_id)
         payload = await request.get_json(force=True, silent=True) or {}
         query = str(payload.get("query") or "").strip()
         if not query:
@@ -760,11 +774,13 @@ def register_routes(quart_app):
             item = await a._to_thread(
                 service.enqueue,
                 str(conversation_id),
-                "",
+                str(_conversation.created_by or ""),
                 query=query,
                 image_urls=list(payload.get("image_urls") or []),
-                device_id=payload.get("device_id"),
+                device_id=_conversation.desktop_device_id,
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
+                entry_kind="admin_debug",
+                entry_payload={"app_id": str(app_id)},
             )
         except ChatQueueFullError as exc:
             return a._json_resp(
@@ -783,7 +799,7 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        service = await _admin_chat_queue_service(app_id, conversation_id)
+        service, _conversation = await _admin_chat_queue_service(app_id, conversation_id)
         removed = await a._to_thread(
             service.remove, str(conversation_id), str(item_id)
         )
@@ -799,7 +815,7 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        service = await _admin_chat_queue_service(app_id, conversation_id)
+        service, _conversation = await _admin_chat_queue_service(app_id, conversation_id)
         payload = await request.get_json(force=True, silent=True) or {}
         paused = bool(payload.get("paused", True))
         await a._to_thread(service.set_paused, str(conversation_id), paused)
@@ -815,7 +831,7 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        service = await _admin_chat_queue_service(app_id, conversation_id)
+        service, _conversation = await _admin_chat_queue_service(app_id, conversation_id)
         claimed = await a._to_thread(service.claim_next, str(conversation_id))
         return a._ok(claimed or {"item": None, "claim_token": ""})
 
@@ -829,7 +845,7 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        service = await _admin_chat_queue_service(app_id, conversation_id)
+        service, _conversation = await _admin_chat_queue_service(app_id, conversation_id)
         payload = await request.get_json(force=True, silent=True) or {}
         removed = await a._to_thread(
             service.ack,
@@ -849,7 +865,7 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        service = await _admin_chat_queue_service(app_id, conversation_id)
+        service, _conversation = await _admin_chat_queue_service(app_id, conversation_id)
         payload = await request.get_json(force=True, silent=True) or {}
         restored = await a._to_thread(
             service.release,

@@ -1,0 +1,224 @@
+import importlib
+import json
+import time
+from uuid import uuid4
+
+import pytest
+
+from internal.service.chat_queue_service import ChatQueueService
+from internal.service.chat_run_dispatch_service import (
+    CONVERSATION_RUNNING_KEY_PREFIX,
+    ChatRunDispatchService,
+)
+from internal.service.chat_run_service import ChatRunService
+
+
+class _FakeRedis:
+    """最小 Redis 替身：覆盖 run/队列/派发锁用到的操作。"""
+
+    def __init__(self):
+        self.store = {}
+        self.zsets = {}
+
+    @staticmethod
+    def _encode(value):
+        return value if isinstance(value, bytes) else str(value).encode("utf-8")
+
+    def setex(self, key, ttl, value):
+        self.store[key] = self._encode(value)
+        return True
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.store:
+            return None
+        self.store[key] = self._encode(value)
+        return True
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def delete(self, *keys):
+        for key in keys:
+            self.store.pop(key, None)
+            self.zsets.pop(key, None)
+
+    def exists(self, key):
+        return 1 if key in self.store or key in self.zsets else 0
+
+    def incr(self, key):
+        current = int(self.store.get(key) or 0) + 1
+        self.store[key] = self._encode(current)
+        return current
+
+    def expire(self, key, ttl):
+        return True
+
+    def rpush(self, key, value):
+        self.store.setdefault(key, []).append(self._encode(value))
+
+    def lpush(self, key, value):
+        self.store.setdefault(key, []).insert(0, self._encode(value))
+
+    def lpop(self, key):
+        values = self.store.get(key)
+        return values.pop(0) if values else None
+
+    def lrange(self, key, start, end):
+        values = list(self.store.get(key, []))
+        return values[start:] if int(end) < 0 else values[start : int(end) + 1]
+
+    def llen(self, key):
+        return len(self.store.get(key, []))
+
+    def lrem(self, key, count, value):
+        values = self.store.get(key, [])
+        encoded = self._encode(value)
+        self.store[key] = [row for row in values if row != encoded]
+        return len(values) - len(self.store[key])
+
+    def zadd(self, key, mapping):
+        self.zsets.setdefault(key, {}).update(mapping)
+
+    def zrem(self, key, member):
+        rows = self.zsets.get(key, {})
+        rows.pop(str(member), None)
+
+    def zrange(self, key, start, end, withscores=False):
+        rows = sorted(self.zsets.get(key, {}).items(), key=lambda item: item[1])
+        sliced = rows[start:] if int(end) < 0 else rows[start : int(end) + 1]
+        if withscores:
+            return sliced
+        return [member.encode("utf-8") for member, _ in sliced]
+
+    def zrangebyscore(self, key, minimum, maximum):
+        return [
+            member.encode("utf-8")
+            for member, score in self.zsets.get(key, {}).items()
+            if float(minimum) <= float(score) <= float(maximum)
+        ]
+
+
+@pytest.fixture()
+def redis_client():
+    return _FakeRedis()
+
+
+def _mock_delay(monkeypatch):
+    calls = []
+
+    def _fake_delay(**kwargs):
+        calls.append(kwargs)
+
+    tasks = importlib.import_module("internal.task.assistant_agent_tasks")
+    monkeypatch.setattr(tasks.run_assistant_agent_chat, "delay", _fake_delay)
+    return calls
+
+
+def _enqueue(redis_client, conversation_id="conv-1", entry_kind="assistant_agent"):
+    service = ChatQueueService(redis_client=redis_client)
+    return service.enqueue(
+        conversation_id,
+        uuid4(),
+        query="排队任务",
+        device_id="device-1",
+        entry_kind=entry_kind,
+        entry_payload={"app_id": "app-1"},
+    )
+
+
+def test_dispatch_next_from_queue_creates_run_and_pops(monkeypatch, redis_client):
+    calls = _mock_delay(monkeypatch)
+    item = _enqueue(redis_client)
+    service = ChatRunDispatchService(db=None, redis_client=redis_client)
+
+    result = service.dispatch_next_from_queue("conv-1")
+
+    assert result is not None
+    assert result["item"]["id"] == item["id"]
+    assert len(calls) == 1
+    assert calls[0]["payload"]["conversation_id"] == "conv-1"
+    assert calls[0]["payload"]["device_id"] == "device-1"
+    run = ChatRunService(redis_client=redis_client).get(result["run_id"])
+    assert run["entry_kind"] == "assistant_agent"
+    assert run["queue_item_id"] == item["id"]
+    assert ChatQueueService(redis_client=redis_client).list_items("conv-1") == []
+
+
+def test_dispatch_next_skips_when_paused(monkeypatch, redis_client):
+    calls = _mock_delay(monkeypatch)
+    _enqueue(redis_client)
+    queue_service = ChatQueueService(redis_client=redis_client)
+    queue_service.set_paused("conv-1", True)
+
+    result = ChatRunDispatchService(db=None, redis_client=redis_client).dispatch_next_from_queue(
+        "conv-1"
+    )
+
+    assert result is None
+    assert calls == []
+    assert len(queue_service.list_items("conv-1")) == 1
+
+
+def test_dispatch_next_skips_when_conversation_running(monkeypatch, redis_client):
+    calls = _mock_delay(monkeypatch)
+    _enqueue(redis_client)
+    redis_client.setex(f"{CONVERSATION_RUNNING_KEY_PREFIX}conv-1", 600, "1")
+
+    result = ChatRunDispatchService(db=None, redis_client=redis_client).dispatch_next_from_queue(
+        "conv-1"
+    )
+
+    assert result is None
+    assert calls == []
+
+
+def test_dispatch_failure_restores_item_and_pauses_after_three(monkeypatch, redis_client):
+    def _boom(**kwargs):
+        raise RuntimeError("broker down")
+
+    tasks = importlib.import_module("internal.task.assistant_agent_tasks")
+    monkeypatch.setattr(tasks.run_assistant_agent_chat, "delay", _boom)
+    _enqueue(redis_client)
+    service = ChatRunDispatchService(db=None, redis_client=redis_client)
+    queue_service = ChatQueueService(redis_client=redis_client)
+
+    for _ in range(3):
+        assert service.dispatch_next_from_queue("conv-1") is None
+
+    # 每次失败都回退到队首；连续 3 次后暂停队列，避免无限重试
+    assert len(queue_service.list_items("conv-1")) == 1
+    assert queue_service.is_paused("conv-1") is True
+
+
+def test_dispatch_skips_not_yet_run_migrated_entry(monkeypatch, redis_client):
+    calls = _mock_delay(monkeypatch)
+    _enqueue(redis_client, entry_kind="app_debug")
+
+    result = ChatRunDispatchService(db=None, redis_client=redis_client).dispatch_next_from_queue(
+        "conv-1"
+    )
+
+    assert result is None
+    assert calls == []
+    # 未 run 化入口的项放回队列，等在线客户端认领
+    assert len(ChatQueueService(redis_client=redis_client).list_items("conv-1")) == 1
+
+
+def test_chat_run_frame_count_and_active_lookup(redis_client):
+    service = ChatRunService(redis_client=redis_client)
+    run = service.create(uuid4(), entry_kind="app_debug")
+    run_id = run["run_id"]
+    service.set_request(run_id, query="q", conversation_id="conv-9")
+    service.append_frame(run_id, "event: ping\ndata:{}\n\n")
+    service.append_frame(run_id, "event: agent_message\ndata:{}\n\n")
+
+    status = service.get(run_id)
+    assert status["entry_kind"] == "app_debug"
+    assert status["frame_count"] == 2
+
+    active = service.get_active_for_conversation("conv-9")
+    assert active is not None
+    assert active["run_id"] == run_id
+
+    service.finish(run_id, "completed")
+    assert service.get_active_for_conversation("conv-9") is None

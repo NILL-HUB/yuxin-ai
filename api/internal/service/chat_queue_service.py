@@ -134,8 +134,14 @@ class ChatQueueService:
         image_urls: Optional[list[str]] = None,
         device_id: Optional[str] = None,
         reasoning_effort: str = "",
+        entry_kind: str = "assistant_agent",
+        entry_payload: Optional[dict] = None,
     ) -> dict:
-        """追加一条排队消息（FIFO 尾部）。"""
+        """追加一条排队消息（FIFO 尾部）。
+
+        ``entry_kind`` / ``entry_payload`` 由后端按请求来源补全（前端不传），
+        服务端派发时据此选择执行器。
+        """
         conversation_id = str(conversation_id)
         text = str(query or "").strip()
         if not text:
@@ -157,12 +163,33 @@ class ChatQueueService:
             "image_urls": [str(url) for url in (image_urls or []) if str(url).strip()],
             "device_id": str(device_id) if device_id else None,
             "reasoning_effort": str(reasoning_effort or ""),
+            "entry_kind": str(entry_kind or "assistant_agent"),
+            "entry_payload": dict(entry_payload or {}),
             "created_by": str(account_id),
             "created_at": _now_iso(),
         }
         self.redis_client.rpush(queue_key, self._dump(item))
         self.redis_client.expire(queue_key, QUEUE_TTL_SECONDS)
         return item
+
+    def pop_next(self, conversation_id: str) -> Optional[dict]:
+        """服务端派发用：暂停中不出队，否则取队首（不走客户端 claim 锁）。"""
+        conversation_id = str(conversation_id)
+        if self.is_paused(conversation_id):
+            return None
+        raw = self.redis_client.lpop(self._queue_key(conversation_id))
+        if raw is None:
+            return None
+        return self._load(raw)
+
+    def push_front(self, conversation_id: str, item: dict) -> bool:
+        """派发失败时把队列项放回队首（LPUSH，与 pop_next 的 LPOP 对齐）。"""
+        conversation_id = str(conversation_id)
+        if not isinstance(item, dict) or not item.get("id"):
+            return False
+        self.redis_client.lpush(self._queue_key(conversation_id), self._dump(item))
+        self.redis_client.expire(self._queue_key(conversation_id), QUEUE_TTL_SECONDS)
+        return True
 
     def list_items(self, conversation_id: str) -> list[dict]:
         """按 FIFO 顺序返回待发送项（队首=下一条要发的）。"""

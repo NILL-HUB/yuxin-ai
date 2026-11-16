@@ -466,7 +466,13 @@ def _execute_chat_run(
             error=str(exc),
             reply_to=email_reply_to,
         )
-        return {"executed": False, "reason": "exception", "error": str(exc)}
+        return {
+            "executed": False,
+            "reason": "exception",
+            "error": str(exc),
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+        }
     finally:
         timeout_event.set()
         # run 终态兜底：若子任务已结束但父 run 先结束（异常/超时/提前返回），
@@ -551,7 +557,7 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
         _finish_work_item(str(payload.get("work_item_id") or ""), "failed", error=f"执行器不可用：{exc}")
         return {"executed": False, "reason": "service_unavailable"}
 
-    return _execute_chat_run(
+    result = _execute_chat_run(
         run_service=run_service,
         service=service,
         account=account,
@@ -562,6 +568,33 @@ def run_assistant_agent_chat(self, run_id: str, account_id: str, payload: dict) 
         email_outbox_id=str(payload.get("email_outbox_id") or ""),
         email_reply_to=str(payload.get("email_reply_to") or ""),
     )
+    # 本轮已终态且 finally 已收口（会话运行标记已清）：自动派发队列下一条。
+    # 用户停止/暂停时队列已冻结，dispatch_next_from_queue 会直接返回。
+    _dispatch_next_queue_item(result)
+    return result
+
+
+def _dispatch_next_queue_item(result: dict) -> None:
+    """run 收口后自动派发会话队列（服务端唯一派发者）。"""
+    conversation_id = str((result or {}).get("conversation_id") or "").strip()
+    if not conversation_id:
+        return
+    try:
+        from app.http.module import injector
+
+        from internal.service.chat_run_dispatch_service import (
+            ChatRunDispatchService,
+        )
+
+        injector.get(ChatRunDispatchService).dispatch_next_from_queue(
+            conversation_id
+        )
+    except Exception:
+        logger.warning(
+            "队列自动派发失败 conversation=%s",
+            conversation_id,
+            exc_info=True,
+        )
 
 
 

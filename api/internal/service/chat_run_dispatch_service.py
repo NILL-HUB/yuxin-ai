@@ -1,0 +1,218 @@
+"""对话 run 的服务端派发（单一权威）。
+
+背景
+----
+此前 run 只能由 HTTP 请求创建（`_create_chat_run`）或后台任务唤醒
+（`BackgroundTaskWakeService._dispatch_run`）/ 工作项恢复（`_resume_chat_run`）
+各自拼一遍 create + delay。本服务把这些收敛为唯一入口，并承担「会话队列的
+服务端自动派发」：
+
+- 前端在线时：仍可走客户端认领（非 run 化入口）；
+- 无客户端在线时：run 正常结束后由 worker 调用 `dispatch_next_from_queue`，
+  自动创建并投递下一条 run，做到「关页面也继续跑」。
+
+串行与防重复
+------------
+- 会话运行标记 `agent:conv-running:<cid>` 存在时不派发（上一轮尚未收口）；
+- `SET NX agent:conv-dispatch:<cid>`（30s）防止多个触发点同时派发；
+- 派发失败把队首放回，连续失败 3 次自动暂停队列（避免无限重试烧资源）。
+
+公开应用预览（匿名 service_api 会话）不参与：没有登录身份，无法跨设备管理。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Optional
+from uuid import UUID
+
+from injector import inject
+from redis import Redis
+
+from pkg.sqlalchemy import SQLAlchemy
+from .base_service import BaseService
+from .chat_queue_service import ChatQueueService
+from .chat_run_service import ChatRunService
+
+logger = logging.getLogger(__name__)
+
+CONVERSATION_RUNNING_KEY_PREFIX = "agent:conv-running:"
+DISPATCH_LOCK_PREFIX = "agent:conv-dispatch:"
+DISPATCH_LOCK_SECONDS = 30
+FAILURE_KEY_PREFIX = "agent:conv-dispatch-failures:"
+MAX_CONSECUTIVE_FAILURES = 3
+
+# 阶段 1 仅派发已 run 化的入口；debugger/web_app 在 run 化完成后加入。
+DISPATCHABLE_ENTRY_KINDS = {"assistant_agent"}
+
+
+@inject
+@dataclass
+class ChatRunDispatchService(BaseService):
+    """创建并投递 run；run 结束后消费会话队列的下一条。"""
+
+    db: SQLAlchemy
+    redis_client: Redis
+
+    # ------------------------------------------------------------------
+    # 基础派发
+    # ------------------------------------------------------------------
+    def dispatch(
+        self,
+        *,
+        account_id: UUID | str,
+        conversation_id: str,
+        query: str,
+        entry_kind: str = "assistant_agent",
+        image_urls: Optional[list[str]] = None,
+        device_id: Optional[str] = None,
+        reasoning_effort: str = "",
+        queue_item_id: str = "",
+        dispatch_source: str = "api",
+        work_item_id: str = "",
+    ) -> str:
+        """创建 run 并投递 Celery，返回 run_id。"""
+        from internal.task.assistant_agent_tasks import run_assistant_agent_chat
+
+        account_text = str(account_id or "").strip()
+        if not account_text:
+            raise RuntimeError("账号为空，无法派发对话任务")
+        query = str(query or "")
+
+        run_service = ChatRunService(redis_client=self.redis_client)
+        run = run_service.create(account_text, entry_kind=entry_kind)
+        run_id = str(run["run_id"])
+        run_service.set_request(
+            run_id,
+            query=query,
+            conversation_id=str(conversation_id or ""),
+        )
+        run_service.set_dispatch_info(
+            run_id,
+            dispatch_source=str(dispatch_source or ""),
+            queue_item_id=str(queue_item_id or ""),
+        )
+        run_assistant_agent_chat.delay(
+            run_id=run_id,
+            account_id=account_text,
+            payload={
+                "query": query,
+                "conversation_id": str(conversation_id or ""),
+                "image_urls": list(image_urls or []),
+                "device_id": device_id,
+                "reasoning_effort": str(reasoning_effort or ""),
+                "new_conversation": False,
+                "work_item_id": str(work_item_id or ""),
+            },
+        )
+        logger.info(
+            "派发对话 run run=%s conversation=%s kind=%s source=%s",
+            run_id,
+            conversation_id,
+            entry_kind,
+            dispatch_source,
+        )
+        return run_id
+
+    # ------------------------------------------------------------------
+    # 队列派发（run 结束后由 worker 触发）
+    # ------------------------------------------------------------------
+    def dispatch_next_from_queue(self, conversation_id: str) -> Optional[dict]:
+        """会话空闲且队列未暂停时，派发队首；返回 `{item, run_id}` 或 None。"""
+        conversation_id = str(conversation_id or "").strip()
+        if not conversation_id:
+            return None
+
+        queue_service = ChatQueueService(redis_client=self.redis_client)
+        if queue_service.is_paused(conversation_id):
+            return None
+        try:
+            if self.redis_client.exists(
+                f"{CONVERSATION_RUNNING_KEY_PREFIX}{conversation_id}"
+            ):
+                # 上一轮尚未收口（正常情况下 run finish 后 finally 已清除）。
+                return None
+        except Exception:
+            logger.warning(
+                "查询会话运行标记失败（跳过本轮派发） conversation=%s",
+                conversation_id,
+                exc_info=True,
+            )
+            return None
+
+        lock_key = f"{DISPATCH_LOCK_PREFIX}{conversation_id}"
+        if not self.redis_client.set(lock_key, "1", nx=True, ex=DISPATCH_LOCK_SECONDS):
+            return None
+
+        item = None
+        try:
+            item = queue_service.pop_next(conversation_id)
+            if item is None:
+                return None
+            entry_kind = str(item.get("entry_kind") or "assistant_agent")
+            if entry_kind not in DISPATCHABLE_ENTRY_KINDS:
+                # 尚未 run 化的入口：放回队首，等在线客户端认领（阶段 2 扩展）。
+                queue_service.push_front(conversation_id, item)
+                return None
+
+            run_id = self.dispatch(
+                account_id=str(item.get("created_by") or ""),
+                conversation_id=conversation_id,
+                query=str(item.get("query") or ""),
+                entry_kind=entry_kind,
+                image_urls=list(item.get("image_urls") or []),
+                device_id=item.get("device_id"),
+                reasoning_effort=str(item.get("reasoning_effort") or ""),
+                queue_item_id=str(item.get("id") or ""),
+                dispatch_source="queue",
+            )
+        except Exception:
+            logger.warning(
+                "队列派发失败 conversation=%s item=%s",
+                conversation_id,
+                (item or {}).get("id"),
+                exc_info=True,
+            )
+            if item is not None:
+                queue_service.push_front(conversation_id, item)
+            self._record_failure(conversation_id)
+            return None
+        finally:
+            try:
+                self.redis_client.delete(lock_key)
+            except Exception:
+                pass
+
+        self._reset_failures(conversation_id)
+        return {"item": item, "run_id": run_id}
+
+    # ------------------------------------------------------------------
+    # 连续失败治理
+    # ------------------------------------------------------------------
+    def _failure_key(self, conversation_id: str) -> str:
+        return f"{FAILURE_KEY_PREFIX}{conversation_id}"
+
+    def _record_failure(self, conversation_id: str) -> None:
+        try:
+            key = self._failure_key(conversation_id)
+            count = int(self.redis_client.incr(key))
+            self.redis_client.expire(key, 24 * 60 * 60)
+            if count >= MAX_CONSECUTIVE_FAILURES:
+                ChatQueueService(redis_client=self.redis_client).set_paused(
+                    conversation_id, True
+                )
+                self.redis_client.delete(key)
+                logger.warning(
+                    "队列连续派发失败 %s 次，已暂停 conversation=%s",
+                    count,
+                    conversation_id,
+                )
+        except Exception:
+            logger.warning("记录队列派发失败次数失败", exc_info=True)
+
+    def _reset_failures(self, conversation_id: str) -> None:
+        try:
+            self.redis_client.delete(self._failure_key(conversation_id))
+        except Exception:
+            pass

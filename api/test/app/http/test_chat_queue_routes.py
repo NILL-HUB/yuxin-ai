@@ -1,6 +1,7 @@
 """对话排队路由：入队 / 列表 / 暂停 / 删除 / 认领 / 确认。"""
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,7 +98,11 @@ def queue_client(monkeypatch):
         return account, None
 
     async def _fake_resolve_queue_conversation(_account, _conversation_id):
-        return None
+        return SimpleNamespace(
+            desktop_device_id=None,
+            app_id=None,
+            invoke_from="assistant_agent",
+        )
 
     async def _fake_running(_conversation_id):
         return False
@@ -115,6 +120,9 @@ def queue_client(monkeypatch):
         queue_routes, "_resolve_queue_conversation", _fake_resolve_queue_conversation
     )
     monkeypatch.setattr(queue_routes, "_conversation_is_running", _fake_running)
+    monkeypatch.setattr(
+        queue_routes, "_active_run_for_conversation", lambda _cid: None
+    )
     monkeypatch.setattr(queue_routes, "_get_service", _fake_get_service)
     return service, account
 

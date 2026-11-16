@@ -195,6 +195,23 @@ async def _pause_chat_queue_for_conversation(conversation_id: str) -> None:
         )
 
 
+def _active_run_for_conversation(conversation_id: str):
+    """该会话当前非终态 run（队列「执行中」与外部 run 接管的数据源）。"""
+    from internal.service.chat_run_service import ChatRunService
+
+    return _get_service(ChatRunService).get_active_for_conversation(conversation_id)
+
+
+def _infer_queue_entry_kind(conversation) -> str:
+    """按会话来源推断队列执行器（服务端派发时选择对应 run 化入口）。"""
+    invoke_from = str(getattr(conversation, "invoke_from", "") or "")
+    if invoke_from == "debugger":
+        return "app_debug"
+    if invoke_from == "web_app":
+        return "web_app"
+    return "assistant_agent"
+
+
 _registered = False
 
 
@@ -676,7 +693,7 @@ def register_routes(quart_app):
 
     @quart_app.get("/assistant-agent/conversations/<uuid:conversation_id>/queue")
     async def async_list_chat_queue(conversation_id) -> Response:
-        """读取会话排队：items（FIFO）、paused、running。"""
+        """读取会话排队：items（FIFO）、paused、running、执行中的 run。"""
         account, err = await _resolve_account()
         if err is not None:
             return err
@@ -689,11 +706,25 @@ def register_routes(quart_app):
         items = await _to_thread(service.list_items, conversation_key)
         paused = await _to_thread(service.is_paused, conversation_key)
         running = await _conversation_is_running(conversation_key)
-        return _ok({"items": items, "paused": paused, "running": running})
+        active = await _to_thread(_active_run_for_conversation, conversation_key)
+        return _ok(
+            {
+                "items": items,
+                "paused": paused,
+                "running": running,
+                "active_run_id": str((active or {}).get("run_id") or ""),
+                "active_message_id": str((active or {}).get("message_id") or ""),
+                "active_frame_count": int((active or {}).get("frame_count") or 0),
+            }
+        )
 
     @quart_app.post("/assistant-agent/conversations/<uuid:conversation_id>/queue")
     async def async_enqueue_chat_queue(conversation_id) -> Response:
-        """追加一条排队消息（当前任务结束后自动发送）。"""
+        """追加一条排队消息（当前任务结束后由服务端自动发送）。
+
+        执行位置以**会话当前绑定**为准（`conversation.desktop_device_id`），
+        入队时固化，排队后其他端切换执行位置不影响已排队任务。
+        """
         account, err = await _resolve_account()
         if err is not None:
             return err
@@ -704,7 +735,7 @@ def register_routes(quart_app):
             ChatQueueService,
         )
 
-        await _resolve_queue_conversation(account, conversation_id)
+        conversation = await _resolve_queue_conversation(account, conversation_id)
         payload = await request.get_json(force=True, silent=True) or {}
         query = str(payload.get("query") or "").strip()
         if not query:
@@ -718,8 +749,13 @@ def register_routes(quart_app):
                 account.id,
                 query=query,
                 image_urls=list(payload.get("image_urls") or []),
-                device_id=payload.get("device_id"),
+                device_id=conversation.desktop_device_id,
                 reasoning_effort=str(payload.get("reasoning_effort") or ""),
+                entry_kind=_infer_queue_entry_kind(conversation),
+                entry_payload={
+                    "app_id": str(conversation.app_id or ""),
+                    "invoke_from": str(conversation.invoke_from or ""),
+                },
             )
         except ChatQueueFullError as exc:
             return _json_resp(
