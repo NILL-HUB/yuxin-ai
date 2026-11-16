@@ -124,8 +124,15 @@ def test_factual_query_does_not_supplement_diaries(monkeypatch):
 
     retriever, Policy = _retriever_with_diaries(monkeypatch)
     plan = Policy.build("现在几点了", OWNER)
-    # 强制标注为事实类，排除关键词分类的不确定性
-    plan = replace(plan, intent="factual", open_ended_recall=False, deep_recall=False)
+    # 强制标注为事实类且**无主题词**：寒暄/时间类由最上游的召回判定门拦成 none，
+    # 这里验证「即便漏到这一层，没有主题词也不补日记」。
+    plan = replace(
+        plan,
+        intent="factual",
+        open_ended_recall=False,
+        deep_recall=False,
+        topic_terms=(),
+    )
 
     out = retriever._append_diary_recall(
         "现在几点了", OWNER, RetrievalOptions(top_k=12), plan, []
@@ -157,6 +164,82 @@ def test_reflection_query_supplements_diaries(monkeypatch):
 
     assert out, "主视图不含 diary 时，回顾类查询必须能补到日记"
     assert all(x.metadata.get("recall_segment") == "diary_supplement" for x in out)
+
+
+def test_factual_with_topic_supplements_diary_strictly(monkeypatch):
+    """事实类提问有明确主题时，也允许补 diary（严格模式）。
+
+    2026-11-16 实测：日记里存着「我给她买了一个32片的恐龙拼图」，但 factual
+    视图不含 diary → 问「我女儿最近在玩什么」只能答「没有记录」（漏召）。
+    """
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from internal.model.memory_models import RetrievalOptions
+    from internal.service.memory.recall_policy import MemoryRecallPolicy
+    from internal.service.memory.retriever import MemoryRetriever
+
+    retriever = MemoryRetriever(db=None)
+    now = datetime.now(UTC)
+
+    class _R:
+        def __init__(self, mid, content, score):
+            self.memory_id = mid
+            self.content = content
+            self.score = score
+            self.source = "semantic"
+            self.timestamp = now
+            self.metadata = {}
+            self.evidence_chain = None
+
+    candidates = [
+        _R("d1", "用户提到：我给她买了一个32片的恐龙拼图", 0.9),
+        _R("d2", "用户提到：我最近在研究杭州到厦门的高铁", 0.3),
+    ]
+    monkeypatch.setattr(
+        MemoryRetriever, "_system2_deep_search", lambda self, q, o, opts: candidates
+    )
+    plan = replace(
+        MemoryRecallPolicy.build("我女儿最近在玩什么", OWNER),
+        intent="factual",
+        open_ended_recall=False,
+        deep_recall=False,
+        views=("profile", "knowledge"),
+        topic_terms=("女儿", "玩"),
+        allow_digest_fallback=True,
+    )
+
+    out = retriever._append_diary_recall(
+        "我女儿最近在玩什么", OWNER, RetrievalOptions(top_k=12), plan, []
+    )
+
+    # 只留与最高分接近的（0.9 → 门槛 0.72，0.3 被滤）
+    assert [x.memory_id for x in out] == ["d1"]
+    assert out[0].metadata.get("recall_segment") == "diary_supplement"
+
+
+def test_factual_without_topic_does_not_supplement_diary(monkeypatch):
+    """没有明确主题词的事实提问不补 diary（防「问几句闲话也塞流水」）。"""
+    from dataclasses import replace
+
+    from internal.model.memory_models import RetrievalOptions
+    from internal.service.memory.recall_policy import MemoryRecallPolicy
+
+    retriever, _Policy = _retriever_with_diaries(monkeypatch)
+    plan = replace(
+        MemoryRecallPolicy.build("帮我看看", OWNER),
+        intent="factual",
+        open_ended_recall=False,
+        deep_recall=False,
+        views=("profile", "knowledge"),
+        topic_terms=(),
+        allow_digest_fallback=True,
+    )
+
+    out = retriever._append_diary_recall(
+        "帮我看看", OWNER, RetrievalOptions(top_k=12), plan, []
+    )
+    assert out == []
 
 
 def test_diary_in_main_views_means_no_supplement(monkeypatch):

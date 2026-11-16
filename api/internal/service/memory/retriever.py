@@ -681,6 +681,8 @@ class MemoryRetriever:
     # 近期日记补召的时间窗（天）。窗口外的日记仍只走时间线 / consolidation 提炼，
     # 避免几个月前的生活流水在事实提问里抢占名额。
     _DIARY_SUPPLEMENT_DAYS = 7
+    #: 事实类提问补 diary 的相对分数门槛：只留与最高分 ≥80% 的条目
+    _DIARY_FACTUAL_RATIO = 0.8
 
     def _append_diary_recall(
         self,
@@ -703,9 +705,19 @@ class MemoryRetriever:
         """
         intent = str(getattr(plan, "intent", "") or "")
         open_ended = bool(getattr(plan, "open_ended_recall", False))
-        if intent not in ("reflection", "meta") and not open_ended:
-            return results
-        return self._append_diary_recall_impl(query, owner_key, options, plan, results)
+        if intent in ("reflection", "meta") or open_ended:
+            return self._append_diary_recall_impl(query, owner_key, options, plan, results)
+        # 事实类提问也允许补 diary，但只走**严格模式**：必须有明确主题词，
+        # 且只保留与最高分接近的条目。为什么（2026-11-16 实测）：日记里存着
+        # 「我给她买了一个32片的恐龙拼图」这类生活事实，factual 视图不含 diary
+        # → 问「我女儿最近在玩什么」只能答「没有记录」（漏召）。
+        # 为什么必须严格：放宽会退回「问现在几点也召回兔子」的老毛病。
+        topic_terms = tuple(getattr(plan, "topic_terms", ()) or ())
+        if intent == "factual" and topic_terms:
+            return self._append_diary_recall_impl(
+                query, owner_key, options, plan, results, strict=True
+            )
+        return results
 
     def _append_diary_recall_impl(
         self,
@@ -714,6 +726,8 @@ class MemoryRetriever:
         options: RetrievalOptions,
         plan,
         results: list[RetrievalResult],
+        *,
+        strict: bool = False,
     ) -> list[RetrievalResult]:
         """近期日记补召：只补**时间窗内**的 diary，避免历史流水污染事实召回。
 
@@ -741,8 +755,10 @@ class MemoryRetriever:
             # 20 而不是 5（2026-11-10 真实走查实测）：同一用户的近期日记条目多、
             # 内容同质（都是「用户：…；助手：…」），目标常常排在 6 名之外——
             # 只补 5 条会让目标连 rerank 都进不去（8 条失败里 8 条是 rank=0）。
-            max_items=20,
+            # 严格模式（事实类提问）只取前 3 条且要求分数接近最高分。
+            max_items=3 if strict else 20,
             max_age_days=self._DIARY_SUPPLEMENT_DAYS,
+            min_relative_ratio=self._DIARY_FACTUAL_RATIO if strict else None,
         )
 
     def _append_view_recall(
@@ -757,6 +773,7 @@ class MemoryRetriever:
         segment: str,
         max_items: int,
         max_age_days: Optional[int] = None,
+        min_relative_ratio: Optional[float] = None,
     ) -> list[RetrievalResult]:
         """补充召回的唯一实现（episode / diary 共用）。
 
@@ -779,13 +796,23 @@ class MemoryRetriever:
             cutoff = datetime.now(UTC) - timedelta(days=int(max_age_days))
         seen = {item.memory_id for item in results}
         picked: list[RetrievalResult] = []
+        # 严格模式：只保留与最高分接近的候选（事实类提问补 diary 时用）。
+        # 用**相对**比例而不是绝对 min_score——不同通道分数语义不同（向量 cos /
+        # BM25 / rerank），绝对值不可比。
+        strict_threshold = 0.0
+        if min_relative_ratio is not None and extra:
+            top = max(float(getattr(item, "score", 0.0) or 0.0) for item in extra)
+            strict_threshold = top * float(min_relative_ratio)
         for item in extra:
             if item.memory_id in seen:
                 continue
             # 2026-11-09 实测：`score >= plan.min_score` 会把「与问题字面无关但语义相关」
             # 的候选提前滤掉（事实类提问的视图不含 episodes，全靠这条补召）；
             # 相关性交给 rerank 判定，这里只挡掉完全无分的候选。
-            if float(getattr(item, "score", 0.0) or 0.0) <= 0.0:
+            score = float(getattr(item, "score", 0.0) or 0.0)
+            if score <= 0.0:
+                continue
+            if strict_threshold > 0.0 and score < strict_threshold:
                 continue
             # 时间窗在**聚合处**统一兜底：各通道对 time_cutoff 的支持不一致
             # （词面倒排没有时间维度、问法向量通道此前也没接），不能让某个分支
