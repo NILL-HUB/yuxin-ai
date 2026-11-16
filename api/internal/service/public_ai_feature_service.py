@@ -52,6 +52,17 @@ _BUILTIN_FEATURES: list[dict[str, Any]] = [
         "billable": False,     # 主对话按 token 计费，这里只负责选模型
     },
     {
+        # 主页会话路由：判断「上次那个视频」是续接旧会话还是新话题。
+        # 精度优先：模型未绑定/超时/低置信时，服务端返回 clarify 让用户点选。
+        "feature_key": "home_session_route",
+        "feature_name": "主页会话路由",
+        "feature_category": "routing",
+        "feature_description": "判断主页新消息是否指代历史会话（resume/new/clarify）；未绑定时降级为反问，不猜",
+        "model_type": "chat",
+        "fallback_tier": "1",
+        "billable": False,
+    },
+    {
         # 异步思考摘要：只把本轮已完成的工具动作压成一句第一人称旁白，
         # 不参与主回答、不向用户计费；默认走最便宜的 tier 1，管理员可单独绑定小模型。
         "feature_key": "thought_summary",

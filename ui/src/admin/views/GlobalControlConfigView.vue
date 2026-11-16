@@ -75,6 +75,12 @@ const form = reactive({
     agent_thought_prompt_days: 7,
     agent_thought_days: 90,
   },
+  home_routing: {
+    enabled: true,
+    confidence_threshold: 0.85,
+    llm_timeout_ms: 2500,
+    max_candidates: 3,
+  },
   tool_selector: {
     vector_recall_enabled: true,
     vector_top_k: 80,
@@ -196,6 +202,11 @@ const loadConfig = async () => {
       configs.context_budget?.agent_thought_prompt_days ?? 7
     form.context_budget.agent_thought_days =
       configs.context_budget?.agent_thought_days ?? 90
+    form.home_routing.enabled = configs.home_routing?.enabled ?? true
+    form.home_routing.confidence_threshold =
+      configs.home_routing?.confidence_threshold ?? 0.85
+    form.home_routing.llm_timeout_ms = configs.home_routing?.llm_timeout_ms ?? 2500
+    form.home_routing.max_candidates = configs.home_routing?.max_candidates ?? 3
     form.tool_selector.vector_recall_enabled =
       configs.tool_selector?.vector_recall_enabled ?? true
     form.tool_selector.vector_top_k = configs.tool_selector?.vector_top_k ?? 80
@@ -355,6 +366,23 @@ const handleSave = async () => {
     return
   }
   if (
+    !Number.isFinite(form.home_routing.confidence_threshold) ||
+    form.home_routing.confidence_threshold <= 0 ||
+    form.home_routing.confidence_threshold > 1
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.routeThresholdInvalid'))
+    return
+  }
+  if (
+    !Number.isFinite(form.home_routing.llm_timeout_ms) ||
+    form.home_routing.llm_timeout_ms <= 0 ||
+    !Number.isFinite(form.home_routing.max_candidates) ||
+    form.home_routing.max_candidates <= 0
+  ) {
+    Message.error(t('admin.globalControlConfig.fields.homeRoutingInvalid'))
+    return
+  }
+  if (
     !Number.isFinite(form.recycle_bin.account_cap_percent) ||    form.recycle_bin.account_cap_percent <= 0 ||
     !Number.isFinite(form.recycle_bin.account_cap_max_gb) ||
     form.recycle_bin.account_cap_max_gb <= 0 ||
@@ -437,6 +465,12 @@ const handleSave = async () => {
           form.context_budget.agent_thought_prompt_days,
         ),
         agent_thought_days: Math.round(form.context_budget.agent_thought_days),
+      }),
+      saveGlobalControlSection('home_routing', {
+        enabled: form.home_routing.enabled,
+        confidence_threshold: form.home_routing.confidence_threshold,
+        llm_timeout_ms: Math.round(form.home_routing.llm_timeout_ms),
+        max_candidates: Math.round(form.home_routing.max_candidates),
       }),
       saveGlobalControlSection('tool_selector', {
         vector_recall_enabled: form.tool_selector.vector_recall_enabled,
@@ -1047,6 +1081,58 @@ onMounted(() => {
             </a-form-item>
           </a-form>
           <p class="hint-text">{{ t('admin.globalControlConfig.fields.contextBudgetHint') }}</p>
+        </section>
+
+        <!-- 主页会话路由 -->
+        <section class="config-card">
+          <div class="card-header">
+            <h3>{{ t('admin.globalControlConfig.sections.homeRouting.title') }}</h3>
+            <p>{{ t('admin.globalControlConfig.sections.homeRouting.description') }}</p>
+          </div>
+          <a-form :model="form.home_routing" layout="vertical">
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.enabled')"
+              field="enabled"
+            >
+              <a-switch v-model="form.home_routing.enabled" />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.routeConfidenceThreshold')"
+              field="confidence_threshold"
+            >
+              <a-input-number
+                v-model="form.home_routing.confidence_threshold"
+                :min="0.5"
+                :max="1"
+                :step="0.05"
+                :precision="2"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.routeLlmTimeoutMs')"
+              field="llm_timeout_ms"
+            >
+              <a-input-number
+                v-model="form.home_routing.llm_timeout_ms"
+                :min="500"
+                :step="500"
+                :precision="0"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('admin.globalControlConfig.fields.routeMaxCandidates')"
+              field="max_candidates"
+            >
+              <a-input-number
+                v-model="form.home_routing.max_candidates"
+                :min="1"
+                :max="5"
+                :step="1"
+                :precision="0"
+              />
+            </a-form-item>
+          </a-form>
+          <p class="hint-text">{{ t('admin.globalControlConfig.fields.homeRoutingHint') }}</p>
         </section>
 
         <!-- 工具选择器（向量召回） -->

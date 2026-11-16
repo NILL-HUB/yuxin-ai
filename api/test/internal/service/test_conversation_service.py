@@ -2144,3 +2144,29 @@ def test_partial_progress_thoughts_are_not_persisted():
     assert _is_partial_progress_thought(partial) is True
     assert _is_partial_progress_thought(final) is False
     assert _is_partial_progress_thought(other_event) is False
+
+
+def test_build_conversation_name_input_includes_answer_preview():
+    from internal.service.conversation_service import build_conversation_name_input
+
+    text = build_conversation_name_input(
+        "帮我看看这个合同", "合同有三处风险：付款紧、违约金高、无验收标准"
+    )
+
+    assert "帮我看看这个合同" in text
+    assert "付款紧" in text
+
+
+def test_build_conversation_name_input_caps_answer_preview():
+    from internal.service.conversation_service import build_conversation_name_input
+
+    text = build_conversation_name_input("帮我总结", "答" * 500)
+
+    assert "答" * 300 in text
+    assert "答" * 301 not in text
+
+
+def test_build_conversation_name_input_without_answer_returns_query():
+    from internal.service.conversation_service import build_conversation_name_input
+
+    assert build_conversation_name_input("  帮我写周报  ", "") == "帮我写周报"

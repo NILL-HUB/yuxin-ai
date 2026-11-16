@@ -139,6 +139,21 @@ def _business_date_key(moment, tz) -> str:
     return moment.astimezone(tz).strftime("%Y-%m-%d")
 
 
+def build_conversation_name_input(query: str, answer_preview: str = "") -> str:
+    """会话命名输入：首条 query + 首轮回答摘要（有界）。
+
+    标题是可被用户口头指代的「索引」：「上次那个秋日穿搭视频」要能命中标题。
+    只喂首条 query 时，开场白（「帮我看看这个」）会生成无指代性的标题；把回答
+    要点一起喂进去，标题更容易带上对象与结果。摘要截断 300 字，避免把整轮回答
+    塞进命名请求。
+    """
+    base = str(query or "").strip()
+    answer = str(answer_preview or "").strip()
+    if not answer:
+        return base
+    return f"{base}\n\n[助手首轮回答摘要]\n{answer[:300]}"
+
+
 @inject
 @dataclass
 class ConversationService(BaseService):
@@ -316,8 +331,20 @@ class ConversationService(BaseService):
         return LanguageModelService.get_feature_model("conversation_summary")
 
     @classmethod
-    def generate_conversation_name(cls, query: str, account_id: UUID | None = None) -> str:
-        """根据传递的query生成对应的会话名字，并且语言与用户的输入保持一致"""
+    def generate_conversation_name(
+        cls,
+        query: str,
+        account_id: UUID | None = None,
+        *,
+        answer_preview: str = "",
+    ) -> str:
+        """根据 query（+ 首轮回答摘要）生成会话名，语言与用户输入保持一致。
+
+        为什么要带回答摘要：只喂首条 query 时，像「帮我看看这个」这类开场白
+        会得到无指代性的标题，导致「上次那个视频」检索不到。把首轮回答要点
+        一起喂进去，标题更容易包含对象与结果（如「合同总结」「秋日穿搭视频」），
+        这是主页指代路由精确度的基础。
+        """
         # 1.创建prompt
         prompt = ChatPromptTemplate.from_messages([
             ("system", SystemPromptLibraryService().get_prompt_or_default("conversation_name_template")),
@@ -332,14 +359,17 @@ class ConversationService(BaseService):
         # 3.构建链应用
         chain = prompt | structured_llm
 
-        # 4.提取并整理query，截取长度过长的部分；并脱敏邮箱/密码等敏感信息，
+        # 4.提取并整理输入，截取长度过长的部分；并脱敏邮箱/密码等敏感信息，
         #    避免会话标题成为 PII 泄漏点（侧边栏标题对全站可见）。
+        #    answer_preview 同样脱敏：模型可能复述用户提供的手机号/邮箱。
         from internal.security.text_redaction import redact_sensitive_text
 
         query = redact_sensitive_text(cls._normalize_conversation_name_query(query))
+        answer_preview = redact_sensitive_text(str(answer_preview or "").strip())
+        naming_input = build_conversation_name_input(query, answer_preview)
 
         # 5.调用链并获取会话信息，同时捕获 token 用量用于计费
-        invoke_input = {"query": query}
+        invoke_input = {"query": naming_input}
         try:
             if get_openai_callback is not None:
                 with get_openai_callback() as cb:
@@ -620,6 +650,7 @@ class ConversationService(BaseService):
                     conversation_id=conversation.id,
                     query=message.query,
                     account_id=account_id,
+                    answer_preview=message.answer or "",
                 )
 
         if usage_summary.total_token_count > 0 and self.credit_service is not None:
@@ -704,8 +735,10 @@ class ConversationService(BaseService):
             conversation_id: UUID,
             query: str,
             account_id: UUID | None = None,
+            *,
+            answer_preview: str = "",
     ) -> None:
-        """生成会话名字并更新"""
+        """生成会话名字并更新（首轮回答要点参与命名，见 generate_conversation_name）"""
         # 1.根据会话id获取会话
         conversation = self.get(Conversation, conversation_id)
         normalized_query = self._normalize_conversation_name_query(query)
@@ -724,7 +757,11 @@ class ConversationService(BaseService):
             return
 
         # 3.同query无缓存时，调用模型重新生成主题并写入临时缓存
-        new_conversation_name = self.generate_conversation_name(normalized_query, account_id=account_id)
+        new_conversation_name = self.generate_conversation_name(
+            normalized_query,
+            account_id=account_id,
+            answer_preview=answer_preview,
+        )
         self._set_cached_conversation_name(
             conversation_id=conversation_id,
             normalized_query=normalized_query,

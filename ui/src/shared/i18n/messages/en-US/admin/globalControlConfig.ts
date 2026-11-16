@@ -55,6 +55,11 @@ export default {
       description:
         "Compression applied before long tool results enter the conversation context: oversized JSON arrays are sampled structurally, logs are folded by template, and overlong text is head/tail truncated. Prevents the context from being blown up by large results. Enabled by default.",
     },
+    homeRouting: {
+      title: 'Home session routing',
+      description:
+        'Decides whether a home-screen message continues an old session or starts a new one. Precision first: ask the user when unsure; plain new topics pay no extra latency.',
+    },
     contextBudget: {
       title: 'Session Context Governance',
       description:
@@ -158,6 +163,13 @@ export default {
       'A segment can close on any of: message count, tokens, or idle hours (0 disables that condition). A larger recall scan makes earlier content easier to retrieve. Automatic rotation hands off the fact ledger, latest summary and device binding to the new conversation without the user noticing. Thought prompts are slimmed to empty first, then deleted after the retention period.',
     contextBudgetInvalid: 'Context governance values must be integers greater than 0',
     contextBudgetZeroInvalid: 'Segment/rotation thresholds must be integers greater than or equal to 0',
+    routeConfidenceThreshold: 'Auto-resume confidence threshold (0-1)',
+    routeLlmTimeoutMs: 'Judge timeout (ms)',
+    routeMaxCandidates: 'Max candidate sessions',
+    routeThresholdInvalid: 'Home routing confidence threshold must be between 0 and 1',
+    homeRoutingInvalid: 'Home routing timeout and candidate count must be integers greater than 0',
+    homeRoutingHint:
+      'Only reference phrases (last time / earlier / continue...) trigger retrieval and judging. If the routing model is unbound or times out, the user is asked to pick a candidate instead of silently jumping.',
     vectorRecallEnabled: 'Enable vector recall',
     vectorTopK: 'Candidate cap after narrowing (top-k)',
     vectorRecallHint:

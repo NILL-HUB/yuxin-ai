@@ -55,6 +55,11 @@ export default {
       description:
         '工具返回的长内容进入对话上下文前的压缩：超长 JSON 数组按结构采样、日志按模板折叠、超长文本头尾截断，防止上下文被大结果撑爆。默认开启。',
     },
+    homeRouting: {
+      title: '主页会话路由',
+      description:
+        '判断主页新消息是续接旧会话还是新话题：精度优先，不确定时反问用户点选；普通新话题不产生额外延迟。',
+    },
     contextBudget: {
       title: '会话上下文治理',
       description:
@@ -157,6 +162,13 @@ export default {
       '关段可由消息数 / token / 空闲时间任一条件触发（0 表示关闭该条件）；跨段召回扫描越多越容易取到早期内容。会话自动轮换会把事实台账、最新摘要与设备绑定交接给新会话，用户无感知。思考全文先瘦身为空、再按删除天数物理清理。',
     contextBudgetInvalid: '上下文治理数值必须为大于 0 的整数',
     contextBudgetZeroInvalid: '关段/轮换阈值必须为大于等于 0 的整数',
+    routeConfidenceThreshold: '自动续接置信度阈值（0-1）',
+    routeLlmTimeoutMs: '精判超时（毫秒）',
+    routeMaxCandidates: '候选会话数上限',
+    routeThresholdInvalid: '主页路由置信度阈值必须在 0 到 1 之间',
+    homeRoutingInvalid: '主页路由超时与候选数必须为大于 0 的整数',
+    homeRoutingHint:
+      '只有出现指代词（上次/之前/继续…）才会检索并精判；未绑定「主页会话路由」模型或超时时会转反问，不会静默跳错会话。',
     vectorRecallEnabled: '启用向量召回',
     vectorTopK: '候选缩窄条数上限 (top-k)',
     vectorRecallHint:

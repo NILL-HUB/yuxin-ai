@@ -118,6 +118,13 @@ DEFAULT_CONFIGS: dict[str, dict] = {
     # 回收站容量管理：账号级上限 + 最旧优先自动彻底销毁。
     # 上限 = clamp(总配额 × percent, min_bytes, max_bytes)；仅 user/agent 来源参与，
     # admin 回收站与账号删除（account）不设上限。关闭 auto_purge 后只记账不自动清理。
+    "home_routing": {
+        # 主页会话路由（指代旧会话）：精度优先；模型未配置/超时时转反问
+        "enabled": True,
+        "confidence_threshold": 0.85,
+        "llm_timeout_ms": 2500,
+        "max_candidates": 3,
+    },
     "recycle_bin": {
         "auto_purge_enabled": True,
         "account_cap_percent": 20,
@@ -252,6 +259,12 @@ _SECTION_FIELD_TYPES: dict[str, dict[str, type]] = {
         "tool_awareness_hard_ceiling": int,
         "tool_awareness_desc_chars": int,
     },
+    "home_routing": {
+        "enabled": bool,
+        "confidence_threshold": float,
+        "llm_timeout_ms": int,
+        "max_candidates": int,
+    },
     "recycle_bin": {
         "auto_purge_enabled": bool,
         "account_cap_percent": int,
@@ -283,6 +296,7 @@ _UNIT_INTERVAL_FIELDS: dict[str, tuple[str, ...]] = {
         "intent_recognition_min_confidence",
     ),
     "tool_lifecycle": ("min_success_rate",),
+    "home_routing": ("confidence_threshold",),
 }
 
 SUPPORTED_SECTIONS = frozenset(DEFAULT_CONFIGS)
@@ -357,6 +371,7 @@ class GlobalControlConfigService:
     _context_compression_cache: dict = {}
     _tool_selector_cache: dict = {}
     _context_budget_cache: dict = {}
+    _home_routing_cache: dict = {}
 
     @classmethod
     def _get_section_cached(cls, section: str, cache: dict) -> dict | None:
@@ -395,6 +410,15 @@ class GlobalControlConfigService:
         """读取 context_budget 板块（30s 缓存；DB 不可用时回内置默认）。"""
         value = cls._get_section_cached("context_budget", cls._context_budget_cache)
         merged = dict(DEFAULT_CONFIGS["context_budget"])
+        if isinstance(value, dict):
+            merged.update({k: v for k, v in value.items() if v is not None})
+        return merged
+
+    @classmethod
+    def get_home_routing(cls) -> dict:
+        """读取 home_routing 板块（30s 缓存；DB 不可用时回内置默认）。"""
+        value = cls._get_section_cached("home_routing", cls._home_routing_cache)
+        merged = dict(DEFAULT_CONFIGS["home_routing"])
         if isinstance(value, dict):
             merged.update({k: v for k, v in value.items() if v is not None})
         return merged
@@ -495,6 +519,10 @@ class GlobalControlConfigService:
     @classmethod
     def _invalidate_context_budget_cache(cls) -> None:
         cls._context_budget_cache.clear()
+
+    @classmethod
+    def _invalidate_home_routing_cache(cls) -> None:
+        cls._home_routing_cache.clear()
 
     @classmethod
     def _invalidate_model_routing_cache(cls) -> None:
@@ -607,6 +635,8 @@ class GlobalControlConfigService:
             self._invalidate_recycle_bin_cache()
         if section == "context_budget":
             self._invalidate_context_budget_cache()
+        if section == "home_routing":
+            self._invalidate_home_routing_cache()
         if section == "tool_lifecycle":
             self._invalidate_tool_lifecycle_cache()
         if section == "tool_catalog":
