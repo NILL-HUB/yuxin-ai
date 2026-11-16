@@ -482,19 +482,31 @@
 5. 支持跨领域任务，例如同时涉及图片、代码、文档、数据分析。
 6. 保持 MCP 与 A2A 的职责边界：MCP 是工具池能力，A2A 是 Agent 协作通道。
 
-### 5.6 会话上下文与任务会话层（2026-10-29）
+### 5.6 会话上下文与任务会话层（2026-10-29，2026-11-16 强化）
 
-长会话（用户长期不换会话）由三层承托：
+长会话（用户长期不换会话）由四层承托：
 
 1. **上下文编排器（单一权威）**：`internal/core/context/ContextOrchestrator` 统一产出
    `PromptBundle`（近期原文 + 分段摘要 + 事实台账）与 `context_ledger`。assistant /
    direct_answer / app_debug / intent / openapi / wechat / web_app 均经它取上下文，
    禁止调用点自行 `trim_messages` 或摘要。预算来自 admin `context_budget`。
 2. **分段摘要 + 事实台账**：`conversation_segment` 持久化「边界 + 章摘要 + 本段事实」；
-   轮后异步检查（默认 60 条消息）关段，摘要失败保留原文；`conversation.fact_ledger`
-   存用户明确说过的姓名/偏好/约束/ID/路径/决策，永不参与压缩；历史段按关键词 + 新近度
-   召回 top-M（向量召回为后续增强）。
-3. **嵌套任务会话**：`task_session` 是子任务的持久投影（执行态权威仍是
+   轮后异步检查，关段条件为**消息数 / token / 空闲小时任一达标**（admin
+   `context_budget` 的 `segment_close_max_messages|tokens|age_hours`，0=关闭该条件；
+   默认 60 条 / 8000 token / 24 小时）。摘要提示词上限 1200–1600 字，生成后按
+   `summary_max_chars` 截断；**摘要模型失败时用确定性降级摘要（`trigger=degraded`）
+   推进边界**，避免下一轮退化为读全量历史。历史段按「扫描最近 40 段
+   （`segment_recall_scan`）+ 中文 2-gram/单字/英文词 + 新近度」重排取 3 段注入；召回段在
+   summary 预算内预留 35%，且摘要截断统一保留尾部（最新结论），避免「召回内容被
+   尾部裁剪丢掉」。
+   `conversation.fact_ledger` 存用户明确说过的姓名/偏好/约束/ID/路径/决策，永不参与压缩。
+3. **自动轮换 + 交接（2026-11-16）**：`AssistantAgentService._maybe_rotate_conversation`
+   在每轮解析助手会话时判定；`rotation_max_turns`（默认 300 轮）或
+   `rotation_idle_hours`（默认 0=关闭）达标即新建会话，交接 `fact_ledger` /
+   最新段摘要（写入 `handoff_summary`）/ `desktop_device_id`，并用
+   `previous_conversation_id` 指回旧会话。旧会话不删除、可在完整面板回看；
+   SSE 首帧回传新 `conversation_id`，前端零改动。手动「新对话」不交接，只记录指针。
+4. **嵌套任务会话**：`task_session` 是子任务的持久投影（执行态权威仍是
    `SubtaskRegistryService`）。默认 inline（只有卡片，不建会话）；长任务/手动触发时可
    `POST /conversations/<root>/tasks/<id>/detach` 提升为子会话。只读详情
    `GET /conversations/<root>/tasks/<id>` 从 `message_agent_thought` 回看过程。
@@ -505,8 +517,12 @@
 checkpoint 有 TTL（默认 3 天）+ 单线程保留最近 50 个，会话彻底销毁时清理。
 
 **已知边界**：detach 后子任务不会在子会话里实时重跑（当前在完成时写回结果供回看）；
-向量召回、子会话计费 roll-up、子会话内容从用户检索中排除仍为后续项；详见
-[实施计划](../superpowers/plans/2026-10-29-session-context-and-nested-sessions.md)。
+向量召回、子会话计费 roll-up、子会话内容从用户检索中排除仍为后续项；跨段召回当前是
+词面级重排（非语义）。**合成 1000 轮 soak（2026-11-16，`api/scripts/session_soak_bench.py`）**
+实测上下文 1173 → 1250 字符（+6.6%，有界）、7 段、credits 汇总 p95 47.9ms；真实账号
+跨月 soak 仍待做。详见
+[实施计划](../superpowers/plans/2026-10-29-session-context-and-nested-sessions.md) 与
+[单会话强化计划](../superpowers/plans/2026-11-16-single-session-context-ab.md)。
 
 
 
