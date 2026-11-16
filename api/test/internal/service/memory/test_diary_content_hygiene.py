@@ -258,3 +258,40 @@ def test_diary_in_main_views_means_no_supplement(monkeypatch):
         "我今天做了什么", OWNER, RetrievalOptions(top_k=12), plan, []
     )
     assert out == []
+
+# ---------------------------------------------------------------------------
+# 查询侧指令前缀（Qwen3-Embedding）
+# ---------------------------------------------------------------------------
+
+
+class _RecordingEmbeddings:
+    def __init__(self, model: str):
+        self.model = model
+        self.seen: list[str] = []
+
+    def embed_query(self, text: str):
+        self.seen.append(text)
+        return [0.1] * 4
+
+
+class _RecordingService:
+    def __init__(self, model: str):
+        self.embeddings = _RecordingEmbeddings(model)
+
+
+def test_embed_query_prefixes_qwen3_only():
+    """Qwen3-Embedding 查询侧要带 Instruct 前缀；bge-m3 不能带（实测加了更差）。"""
+    from internal.service.memory.retriever import MemoryRetriever
+
+    qwen = _RecordingService("Qwen/Qwen3-Embedding-8B")
+    retriever = MemoryRetriever(db=None)
+    retriever._embeddings_service = qwen
+    retriever._embed_query("我女儿最近在玩什么")
+    assert qwen.embeddings.seen[0].startswith("Instruct:")
+    assert qwen.embeddings.seen[0].endswith("我女儿最近在玩什么")
+
+    bge = _RecordingService("BAAI/bge-m3")
+    retriever2 = MemoryRetriever(db=None)
+    retriever2._embeddings_service = bge
+    retriever2._embed_query("我女儿最近在玩什么")
+    assert bge.embeddings.seen[0] == "我女儿最近在玩什么"

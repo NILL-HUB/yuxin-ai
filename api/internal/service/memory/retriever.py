@@ -694,6 +694,11 @@ class MemoryRetriever:
     #: 换更强中文 embedding 之后，可用 `scripts/memory_eval/eval_relevance_judge.py`
     #: 重测，再把这个开关打开。
     _DIARY_JUDGE_ENABLED = False
+    #: Qwen3-Embedding 查询指令（官方用法：查询侧带任务指令，文档侧不带）。
+    #: 2026-11-16 A/B：top1 2/10→5/10、avg_rank 4.1→2.8；bge-m3 加了反而变差。
+    _QWEN_QUERY_INSTRUCT = (
+        "Instruct: 给定用户的问题，检索能回答它的个人记忆片段" + chr(10) + "Query: "
+    )
 
     def _append_diary_recall(
         self,
@@ -2679,13 +2684,24 @@ class MemoryRetriever:
         """将查询文本转为向量。
 
         通过 EmbeddingsService.embeddings.embed_query() 获取向量。
+
+        **Qwen3-Embedding 加查询指令前缀**（2026-11-16 A/B 实测，41 条真实记忆 +
+        10 条查询）：指令感知模型不带 `Instruct:` 会损失精度——top1 命中 2→5、
+        平均排名 4.1→2.8。bge-m3 相反（加前缀 top1 5→3），所以**只对 Qwen 加**。
+        只加在**查询侧**：文档向量不带前缀（官方用法），不需要重建。
         """
         embeddings_service = self._embeddings_service or self._get_embeddings_service()
         if embeddings_service is None:
             return None
 
         try:
-            return embeddings_service.embeddings.embed_query(query)
+            text = str(query or "")
+            model_name = str(
+                getattr(getattr(embeddings_service, "embeddings", None), "model", "") or ""
+            ).lower()
+            if "qwen3-embedding" in model_name:
+                text = self._QWEN_QUERY_INSTRUCT + text
+            return embeddings_service.embeddings.embed_query(text)
         except Exception:
             logger.warning("_embed_query: 查询向量化失败", exc_info=True)
             return None
