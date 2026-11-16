@@ -1149,6 +1149,9 @@ api/internal/core/prompts/
   `GET /runs/<id>/stream?after=0`，运行中创建空占位回放、结束后 reload 历史；多端各自订阅同一 run
   （多端同步展示，不重复派发/扣费）。帧计数 `frame_count` 供增量订阅去重。
 - **执行位置**：队列项在入队时固化会话绑定（`conversation.desktop_device_id`），排队后其他端切换位置不影响。
+- **外部入口 run 化（2026-11-17）**：我的应用 / Web App / 管理端调试的同步 SSE 提交改为
+  「run + `run_external_chat` 任务 + 帧日志」，按 `entry_kind` 分派到既有 service 生成器；
+  会话「执行中」标记收敛到 `conversation_running` 单一权威。管理端 run 订阅/停止走 `/admin/chat-runs/*`。
 - **边界**：公开应用预览（匿名 `service_api`）不接入；管理端调试走 `/admin` 前缀的同一队列服务。
 
 单一权威：后端 `ChatQueueService`，前端 `useChatQueue` + `ChatComposer` 内的队列条/选择弹窗。

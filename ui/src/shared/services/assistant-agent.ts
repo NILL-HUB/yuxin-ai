@@ -242,3 +242,20 @@ export const homeRoute = (query: string) => {
     body: { query },
   })
 }
+
+/** 管理端 run 状态（admin token 不能访问用户端 run 接口）。 */
+export const getAdminChatRunStatus = (run_id: string) => {
+  return get<BaseResponse<Record<string, unknown>>>(
+    `/admin/chat-runs/${encodeURIComponent(run_id)}`,
+  )
+}
+
+/** 管理端停止 run。 */
+export const stopAdminChatRun = (
+  run_id: string,
+  options: { pauseQueue?: boolean } = {},
+) => {
+  return post<BaseResponse<Record<string, unknown>>>(
+    `/admin/chat-runs/${encodeURIComponent(run_id)}/stop`,
+  )
+}

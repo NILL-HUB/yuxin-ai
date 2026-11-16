@@ -19,8 +19,10 @@ import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
+import { getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
 import { chatWithMyApp, stopMyAppChat } from '@/user/services/my-apps'
 import { postToolConfirmationCancel, postToolConfirmationConfirm } from '@/shared/services/tool-confirmation'
 import { uploadImage } from '@/shared/services/upload-file'
@@ -81,6 +83,9 @@ const timelineRef = ref<{ scrollToBottom?: () => void } | null>(null)
 // 对话排队：应用对话（debugger 会话）与助手共用同一套服务端队列。
 const chatQueue = useChatQueue({
   scope: 'my-app',
+  // 服务端派发：下一条由 worker 自动发起，本端只展示/接管
+  enableClientDispatch: false,
+  pollIntervalMs: 2000,
   getConversationId: () => conversationId.value,
   isRunning: () => loading.value,
   sendQueued: (item) => sendQueuedMessage(item),
@@ -91,7 +96,11 @@ const {
   paused: chatQueuePaused,
   claiming: chatQueueClaiming,
   choiceVisible: chatQueueChoiceVisible,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
 } = chatQueue
+// 本轮 run_id（由流帧回写；停止优先走 run stop）
+const activeRunId = ref('')
 const image_urls = ref<string[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploadFileLoading = ref(false)
@@ -150,6 +159,7 @@ let userStopped = false
 const handleSubmit = async () => {
   const currentQuery = query.value.trim()
   if (!currentQuery) return
+  activeRunId.value = ''
   if (loading.value) {
     // 运行中提交：弹「立即发送（打断）/ 排队等待」，不直接丢弃。
     chatQueue.openChoice({ query: currentQuery, imageUrls: [...image_urls.value] })
@@ -179,6 +189,10 @@ const handleSubmit = async () => {
       String(props.app?.id),
       { query: currentQuery, image_urls: submitImageUrls, conversation_id: conversationId.value },
       (eventResponse) => {
+        const eventData = eventResponse as { data?: { run_id?: string } }
+        if (eventData?.data?.run_id) {
+          activeRunId.value = String(eventData.data.run_id)
+        }
         const streamResult = applyChatStreamEvent(
           currentMessage,
           eventResponse as StreamEventResponse,
@@ -203,6 +217,7 @@ const handleSubmit = async () => {
   } finally {
     loading.value = false
     taskId.value = ''
+    activeRunId.value = ''
   }
 
   // 流结束后生成建议追问（与其他对话入口一致），挂到本轮消息上渲染
@@ -240,18 +255,92 @@ const handleQueueInterrupt = async () => {
   if (!pending) return
   query.value = pending.query
   image_urls.value = [...(pending.imageUrls || [])]
-  await handleStop({ pauseQueue: false })
+  await handleStop()
   const idle = await waitForIdleOrTimeout(() => loading.value, 8000)
   if (!idle) loading.value = false
+  await chatQueue.resume()
   await handleSubmit()
 }
 
+// 服务端派发的排队任务：逐字接管（应用对话面板无历史分页，保留占位作为最终内容）。
+let externalRunConversationId = ''
+
+useExternalRunStream({
+  getConversationId: () => conversationId.value,
+  isOwnStreaming: () => loading.value,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
+  ensureMessage: async ({ runId: externalRunId, messageId }) => {
+    const cid = String(conversationId.value || '').trim()
+    if (!cid) return null
+    if (messages.value.some((item) => String(item.id || '') === messageId)) {
+      return null
+    }
+    let queryText = ''
+    try {
+      const status = (await getChatRunStatus(externalRunId)).data as
+        | { query?: string }
+        | undefined
+      queryText = String(status?.query || '')
+    } catch {
+      // 取不到原始目标时用占位文案
+    }
+    const placeholder: MyAppChatMessage = withChatRenderId(
+      {
+        id: messageId,
+        conversation_id: cid,
+        query: queryText,
+        image_urls: [],
+        input_parts: [],
+        answer: '',
+        answer_parts: [],
+        artifacts: [],
+        total_token_count: 0,
+        latency: 0,
+        agent_thoughts: [],
+        suggested_questions: [],
+        created_at: 0,
+      },
+      'external-run',
+    ) as never
+    externalRunConversationId = cid
+    messages.value.unshift(placeholder)
+    await nextTick()
+    void timelineRef.value?.scrollToBottom?.()
+    return placeholder as unknown as Record<string, unknown>
+  },
+  onEvent: (event, message, state) => {
+    const streamResult = applyChatStreamEvent(
+      message as never,
+      event as never,
+      state,
+    )
+    if (streamResult.state.toolConfirmationPrompt) {
+      toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
+    }
+    void timelineRef.value?.scrollToBottom?.()
+    return streamResult.state
+  },
+  onFinished: () => {
+    externalRunConversationId = ''
+  },
+})
+
 /** 停止生成：与 chat 同一道使用权校验（fork 应用的使用者也能停） */
 const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
-  if (!taskId.value || !loading.value) return
+  const targetRunId = activeRunId.value || String(chatQueueActiveRunId.value || '')
+  if (!targetRunId && (!taskId.value || !loading.value)) return
   const pauseQueue = options.pauseQueue !== false
   userStopped = true
   if (pauseQueue) void chatQueue.pause()
+  if (targetRunId) {
+    try {
+      await stopChatRun(targetRunId, { pauseQueue })
+    } catch {
+      // 任务可能刚好自然结束
+    }
+    return
+  }
   try {
     await stopMyAppChat(String(props.app?.id), taskId.value)
   } catch {
@@ -418,6 +507,7 @@ onUnmounted(() => {
           :queued-messages="chatQueueItems"
           :queue-paused="chatQueuePaused"
           :queue-claiming="chatQueueClaiming"
+          :queue-active="Boolean(chatQueueActiveRunId)"
           :clear-title="t('myApps.clearSession')"
           :placeholder="t('myApps.inputPlaceholder')"
           @clear="resetConversation"

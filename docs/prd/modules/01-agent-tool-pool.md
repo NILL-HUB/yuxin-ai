@@ -2422,3 +2422,9 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 动作（共享 `waitForIdleOrTimeout` 8s 收口超时兜底）。
 
 接入入口：小钰首页、移动端、我的应用对话、公开 Web App、管理端应用调试。
+
+**外部入口 run 化（2026-11-17 阶段 2）**：我的应用 / Web App / 管理端调试的提交路由改为
+「创建 run → `run_external_chat` Celery 任务 → 写帧 → SSE 订阅」，执行器按 `entry_kind`
+（`app_debug` / `web_app` / `admin_debug`）调用既有 service 生成器（业务逻辑零重写）；
+外部入口的流不一定有 `agent_start` 帧，会话/消息 id 从任意帧首次出现时捕获。
+管理端订阅/停止走 `/admin/chat-runs/<run_id>/(status|stream|stop)`（admin token 不访问用户端接口）。

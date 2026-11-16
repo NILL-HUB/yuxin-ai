@@ -1,7 +1,7 @@
 # 对话排队升级：服务端自动派发 + 全入口 run 化 + 逐字流式接管
 
 - 日期：2026-11-17
-- 状态：阶段 1 已完成（2026-11-17）；阶段 2/3 实施中
+- 状态：阶段 1、阶段 2 已完成（2026-11-17）；阶段 3（多端收口/通知）待续
 - 前置：`docs/archive/superpowers-plans/2026-11-17-chat-interrupt-queue.md`（运行中插话/打断/排队 P0 已落地）
 
 ## 1. 目标与已确认取舍
@@ -103,6 +103,16 @@
 | 2.4 管理端订阅 | `/admin/chat-runs/<id>/status|stream`（admin token 不能访问用户端 run 接口） |
 | 2.5 前端接线 | 各入口拿 run_id 走统一停止；队列 `entry_kind` 对应派发 |
 | 2.6 验证 | 各入口排队 2 条 + 关页面自动执行 + 重连回放 |
+
+## 4A. 阶段 2 落地结果（2026-11-17）
+
+- 通用执行器 `internal/task/chat_run_tasks.py::run_external_chat`：按 `entry_kind` 调用
+  `AppDebugService.debug_chat` / `debug_chat_for_admin` / `WebAppService.web_app_chat`，写帧/终态/停止/自动派发；
+- 提交路由 run 化：`POST /my/apps/<id>/chat`、`POST /web-apps/<token>/chat`、`POST /admin/apps/<id>/conversations`；
+- 管理端 run 订阅/停止：`GET /admin/chat-runs/<id>`、`GET /admin/chat-runs/<id>/stream`、`POST /admin/chat-runs/<id>/stop`；
+- 会话运行标记收敛到 `internal/service/conversation_running.py`（assistant 与外部入口共用）；
+- 前端三入口 `enableClientDispatch=false` + run_id 停止 + 外部逐字接管；
+- 真实验证：app_debug / admin_debug 完整跑通（conversation/message/answer 正确）；web_app 帧写入/停止正常（该应用执行本身较慢）。
 
 ## 5. 阶段 3：全入口逐字接管收口
 

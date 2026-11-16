@@ -12,6 +12,7 @@ import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import {
@@ -35,6 +36,7 @@ import { useAccountStore } from '@/shared/stores/account'
 import { Message } from '@arco-design/web-vue'
 import AudioRecorder from 'js-audio-recorder'
 import type { GetWebAppConversationsResponse } from '@/shared/models/web-app'
+import { getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
 import {
   applyChatStreamEvent,
   withChatRenderId,
@@ -124,6 +126,8 @@ const { handleStopWebAppChat } = useStopWebAppChat()
 // 对话排队：与助手共用服务端队列（web_app 会话由当前账号创建）。
 const chatQueue = useChatQueue({
   scope: 'web-app',
+  enableClientDispatch: false,
+  pollIntervalMs: 2000,
   getConversationId: () => {
     const id = String(selectedConversation.value || '')
     return id === 'new_conversation' ? '' : id
@@ -137,8 +141,11 @@ const {
   paused: chatQueuePaused,
   claiming: chatQueueClaiming,
   choiceVisible: chatQueueChoiceVisible,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
 } = chatQueue
 let userStopped = false
+const activeRunId = ref('')
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
 const can_image_input = computed(() => {
   if (web_app.value) {
@@ -326,6 +333,7 @@ const handleScroll = async (event: UIEvent) => {
 // 11.定义输入框提交函数
 const handleSubmit = async () => {
   userStopped = false
+  activeRunId.value = ''
   // 11.1 检测是否录入了query，如果没有则结束
   if (query.value.trim() === '') {
     Message.warning('用户提问不能为空')
@@ -406,6 +414,10 @@ const handleSubmit = async () => {
   let chatSucceeded = false
   try {
     await handleWebAppChat(String(route.params?.token), req, (event_response) => {
+      const eventData = event_response as { data?: { run_id?: string } }
+      if (eventData?.data?.run_id) {
+        activeRunId.value = String(eventData.data.run_id)
+      }
       const currentMessage = messages.value[0] as StreamMessage | undefined
       if (!currentMessage) return
 
@@ -500,13 +512,22 @@ const changeConversation = async (conversation_id: string) => {
 
 // 13.定义停止会话函数
 const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
-  // 13.1 如果没有任务id或者未在加载中，则直接停止
-  if (task_id.value === '' || !webAppChatLoading.value) return
+  const targetRunId = activeRunId.value || String(chatQueueActiveRunId.value || '')
+  // 13.1 没有 run 且没有任务 id / 未在加载中：直接停止
+  if (!targetRunId && (task_id.value === '' || !webAppChatLoading.value)) return
   const pauseQueue = options.pauseQueue !== false
   userStopped = true
   if (pauseQueue) void chatQueue.pause()
 
-  // 13.2 调用api接口中断请求
+  // 13.2 优先按 run 取消（run 化后的统一停止语义）
+  if (targetRunId) {
+    try {
+      await stopChatRun(targetRunId, { pauseQueue })
+    } catch {
+      // 任务可能刚好自然结束
+    }
+    return
+  }
   await handleStopWebAppChat(String(route.params?.token), task_id.value)
 }
 
@@ -533,11 +554,90 @@ const handleQueueInterrupt = async () => {
   if (!pending) return
   query.value = pending.query
   image_urls.value = [...(pending.imageUrls || [])]
-  await handleStop({ pauseQueue: false })
+  await handleStop()
   const idle = await waitForIdleOrTimeout(() => webAppChatLoading.value, 8000)
   if (!idle) webAppChatLoading.value = false
+  await chatQueue.resume()
   await handleSubmit()
 }
+
+// 服务端派发的排队任务：逐字接管。
+let externalRunConversationId = ''
+
+useExternalRunStream({
+  getConversationId: () => {
+    const current = String(selectedConversation.value || '')
+    return current === 'new_conversation' ? '' : current
+  },
+  isOwnStreaming: () => webAppChatLoading.value,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
+  ensureMessage: async ({ runId: externalRunId, messageId }) => {
+    const cid = String(selectedConversation.value || '').trim()
+    if (!cid || cid === 'new_conversation') return null
+    if (messages.value.some((item) => String(item.id || '') === messageId)) {
+      return null
+    }
+    let queryText = ''
+    try {
+      const status = (await getChatRunStatus(externalRunId)).data as
+        | { query?: string }
+        | undefined
+      queryText = String(status?.query || '')
+    } catch {
+      // 取不到原始目标时用占位文案
+    }
+    const placeholder = withChatRenderId(
+      {
+        id: messageId,
+        conversation_id: cid,
+        query: queryText,
+        image_urls: [],
+        input_parts: [],
+        answer: '',
+        answer_parts: [],
+        artifacts: [],
+        total_token_count: 0,
+        latency: 0,
+        agent_thoughts: [],
+        suggested_questions: [],
+        created_at: 0,
+      },
+      'external-run',
+    )
+    externalRunConversationId = cid
+    messages.value.unshift(placeholder as never)
+    await nextTick(() => scroller.value?.scrollToBottom?.())
+    return placeholder as unknown as Record<string, unknown>
+  },
+  onEvent: (event, message, state) => {
+    const streamResult = applyChatStreamEvent(
+      message as never,
+      event as never,
+      state,
+    )
+    if (streamResult.state.toolConfirmationPrompt) {
+      toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
+    }
+    scroller.value?.scrollToBottom?.()
+    return streamResult.state
+  },
+  onFinished: async () => {
+    if (
+      !externalRunConversationId ||
+      externalRunConversationId !== selectedConversation.value
+    ) {
+      externalRunConversationId = ''
+      return
+    }
+    try {
+      await loadConversationMessagesWithPage(externalRunConversationId, true)
+    } catch {
+      // 保留当前内容
+    }
+    externalRunConversationId = ''
+  },
+})
 
 const handleConfirmTool = async (id: string, remember = false) => {
   try {
@@ -952,6 +1052,7 @@ onUnmounted(() => {
             :queued-messages="chatQueueItems"
             :queue-paused="chatQueuePaused"
             :queue-claiming="chatQueueClaiming"
+            :queue-active="Boolean(chatQueueActiveRunId)"
             clear-title="新增会话"
             :placeholder="`给 &quot;${web_app?.name ?? '聊天机器人'}&quot; 发送消息`"
             @clear="addConversation"

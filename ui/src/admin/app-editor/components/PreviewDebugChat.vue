@@ -14,8 +14,15 @@ import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { adminChatQueueApi, chatQueueApi, type ChatQueueItem } from '@/shared/services/chat-queue'
+import {
+  getAdminChatRunStatus,
+  getChatRunStatus,
+  stopAdminChatRun,
+  stopChatRun,
+} from '@/shared/services/assistant-agent'
 import {
   useDebugChat,
   useDeleteDebugConversation,
@@ -158,6 +165,8 @@ const { handleStopDebugChat } = useStopDebugChat({
 // 对话排队：管理端调试走 /admin 前缀的同一队列服务（admin token 不能访问用户端接口）。
 const chatQueue = useChatQueue({
   scope: props.adminMode ? 'admin-app-debug' : 'app-debug',
+  enableClientDispatch: false,
+  pollIntervalMs: 2000,
   getConversationId: () => selectedConversationId.value,
   isRunning: () => debugChatLoading.value,
   sendQueued: (item) => sendQueuedMessage(item),
@@ -171,8 +180,11 @@ const {
   paused: chatQueuePaused,
   claiming: chatQueueClaiming,
   choiceVisible: chatQueueChoiceVisible,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
 } = chatQueue
 let userStopped = false
+const activeRunId = ref('')
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
 const { loading: audioToTextLoading, text, handleAudioToText } = useAudioToText()
 const { startAudioStream, stopAudioStream } = useAudioPlayer()
@@ -508,6 +520,7 @@ const clarifyPrompt = ref<MemoryClarifyPrompt | null>(null)
 
 const handleSubmit = async () => {
   userStopped = false
+  activeRunId.value = ''
   // 5.1 检测是否录入了query，如果没有则结束
   if (query.value.trim() === '') {
     Message.warning(t('appStudio.debug.emptyQuery'))
@@ -664,21 +677,117 @@ const handleQueueInterrupt = async () => {
   if (!pending) return
   query.value = pending.query
   image_urls.value = [...(pending.imageUrls || [])]
-  await handleStop({ pauseQueue: false })
+  await handleStop()
   const idle = await waitForIdleOrTimeout(() => debugChatLoading.value, 8000)
   if (!idle) debugChatLoading.value = false
+  await chatQueue.resume()
   await handleSubmit()
 }
 
+// 服务端派发的排队任务：逐字接管。
+let externalRunConversationId = ''
+
+useExternalRunStream({
+  getConversationId: () => selectedConversationId.value,
+  isOwnStreaming: () => debugChatLoading.value,
+  activeRunId: chatQueueActiveRunId,
+  activeMessageId: chatQueueActiveMessageId,
+  ensureMessage: async ({ runId: externalRunId, messageId }) => {
+    const cid = String(selectedConversationId.value || '').trim()
+    if (!cid) return null
+    if (messages.value.some((item) => String(item.id || '') === messageId)) {
+      return null
+    }
+    let queryText = ''
+    try {
+      const response = props.adminMode
+        ? await getAdminChatRunStatus(externalRunId)
+        : await getChatRunStatus(externalRunId)
+      queryText = String((response.data as { query?: string })?.query || '')
+    } catch {
+      // 取不到原始目标时用占位文案
+    }
+    const placeholder = withChatRenderId(
+      {
+        id: messageId,
+        conversation_id: cid,
+        query: queryText,
+        image_urls: [],
+        input_parts: [],
+        answer: '',
+        answer_parts: [],
+        artifacts: [],
+        total_token_count: 0,
+        latency: 0,
+        agent_thoughts: [],
+        suggested_questions: [],
+        created_at: 0,
+      },
+      'external-run',
+    )
+    externalRunConversationId = cid
+    messages.value.unshift(placeholder as never)
+    await nextTick()
+    startAutoScrollTicker()
+    scrollChatToBottom()
+    return placeholder as unknown as Record<string, unknown>
+  },
+  onEvent: (event, message, state) => {
+    const streamResult = applyChatStreamEvent(
+      message as never,
+      event as never,
+      state,
+    )
+    if (streamResult.didUpdate) {
+      if (streamResult.state.toolConfirmationPrompt) {
+        toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
+      }
+      if (streamResult.state.clarifyPrompt) {
+        clarifyPrompt.value = streamResult.state.clarifyPrompt
+      }
+      scheduleScrollToBottom()
+    }
+    return streamResult.state
+  },
+  onFinished: async () => {
+    if (
+      !externalRunConversationId ||
+      externalRunConversationId !== selectedConversationId.value
+    ) {
+      externalRunConversationId = ''
+      return
+    }
+    try {
+      await loadConversationMessages(true)
+    } catch {
+      // 保留当前内容
+    }
+    externalRunConversationId = ''
+  },
+})
+
 // 6.定义停止调试会话函数
 const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
-  // 6.1 如果没有任务id或者未在加载中，则直接停止
-  if (task_id.value === '' || !debugChatLoading.value) return
+  const targetRunId = activeRunId.value || String(chatQueueActiveRunId.value || '')
+  // 6.1 没有 run 且没有任务 id / 未在加载中：直接停止
+  if (!targetRunId && (task_id.value === '' || !debugChatLoading.value)) return
   const pauseQueue = options.pauseQueue !== false
   userStopped = true
   if (pauseQueue) void chatQueue.pause()
 
-  // 6.2 调用api接口中断请求
+  // 6.2 优先按 run 取消（run 化后的统一停止语义）
+  if (targetRunId) {
+    try {
+      if (props.adminMode) {
+        await stopAdminChatRun(targetRunId, { pauseQueue })
+      } else {
+        await stopChatRun(targetRunId, { pauseQueue })
+      }
+    } catch {
+      // 任务可能刚好自然结束
+    }
+    return
+  }
   await handleStopDebugChat(props.app?.id, task_id.value)
 }
 
@@ -1014,6 +1123,7 @@ onUnmounted(() => {
               :queued-messages="chatQueueItems"
               :queue-paused="chatQueuePaused"
               :queue-claiming="chatQueueClaiming"
+              :queue-active="Boolean(chatQueueActiveRunId)"
               :clear-title="t('appStudio.debug.clearSession')"
               :placeholder="t('appStudio.debug.placeholder')"
               @clear="handleClearConversation"

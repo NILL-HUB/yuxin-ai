@@ -11,7 +11,7 @@ const createHarness = (overrides: Record<string, unknown> = {}) => {
   const activeRunId = ref('')
   const activeMessageId = ref('')
   const ensureMessage = vi.fn(() => ({ id: 'msg-1' }))
-  const onEvent = vi.fn(() => ({ position: 1 }))
+  const onEvent = vi.fn<any>(() => ({ position: 1 }))
   const onFinished = vi.fn()
 
   mount(
