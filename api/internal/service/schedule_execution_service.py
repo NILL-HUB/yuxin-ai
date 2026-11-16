@@ -842,6 +842,8 @@ end
                 task.account_id,
                 title=f"定时任务「{task.name}」{'执行成功' if run.status == ScheduleRunStatus.SUCCESS.value else '执行失败'}",
                 body=str(run.result_summary or run.error_message or "")[:200],
+                # 手机点通知先落到「待你处理」；运行详情入口在会话/任务树内
+                click_url="/m/approvals",
                 data={"type": "schedule_task", "task_id": str(task.id), "run_id": str(run.id), "status": run.status},
             )
         except Exception as exc:

@@ -29,6 +29,7 @@ def test_has_reference_marker_detects_common_phrases():
     assert has_reference_marker("上次说的合同") is True
     assert has_reference_marker("继续搞报销单") is True
     assert has_reference_marker("帮我把这份合同总结成三条") is False
+    assert has_reference_marker("视频导出完了吗") is True
     assert has_reference_marker("") is False
 
 

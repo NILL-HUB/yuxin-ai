@@ -1,7 +1,7 @@
 # 移动端极简首屏改造（对话优先 + 位置聚合 + 指代续接）
 
 - 日期：2026-11-17
-- 状态：P0 后端 + P1 前端壳已落地（2026-11-17）；语音手势（P2）、推送深链与评估集待做
+- 状态：P0 后端 + P1 前端壳 + P2 语音手势/推送深链/评估基线已落地（2026-11-17）；审批页卡片高亮与真机验收待做
 - 关联原型：`ui/prototypes/mobile-minimal-v2.html`（18 屏）
 - 关联设计：`docs/superpowers/specs/2026-10-03-mobile-remote-control-multi-device-design.md`（设备显式选择、手机不直连设备）
 
@@ -102,9 +102,9 @@
 | P1-2 | 设备选择弹窗 + 执行位置写入（复用 MobilePlacePicker + `?device_id=`） | 前端/后端 | 已完成 |
 | P1-3 | 首次主题 + 4 步教程（MobileOnboarding 重写） | 前端 | 已完成 |
 | P1-4 | 组内会话管理（`/m/sessions/manage`，多选删除/重命名） | 前端 | 已完成 |
-| P2-1 | 语音三态手势 + 实时打断 | 前端 | 待做 |
-| P2-2 | 推送深链（应用内先行） | 前端/后端 | 待做 |
-| P3 | 评估集 + 精度回归 | 测试 | 待做 |
+| P2-1 | 语音三态手势（右滑锁定 / 左滑实时，复用 RealtimeVoiceDock） | 前端 | 已完成 |
+| P2-2 | 推送深链：审批/定时任务推送带 `click_url`，SW notificationclick 打开 `/m/approvals…` | 前端/后端 | 已完成（审批卡高亮待做） |
+| P3 | 指代路由离线评估（`scripts/home_route_eval.py`，合成 37 条） | 测试 | 已完成（真实语料待做） |
 
 ## 8. 实施记录（2026-11-17）
 
@@ -122,7 +122,14 @@
 - 验证：`vue-tsc --noEmit` 通过；i18n parity 7 项通过；移动端单测 12 项通过；UI 生产构建成功（产物含新文案）。
 - 推送说明修正：Web Push 已于 2026-11-14 落地（iOS 16.4+ / 海外 Android）；国内 Android Chrome 通常不可达，原生推送仍待做（见模块文档 §4）。
 
-## 10. 验收
+## 10. P2 落地记录（2026-11-17）
+
+- 语音手势：`MobileHome` 增加三态（录音 / 锁定 / 实时），按住后右滑锁定、左滑打开 `RealtimeVoiceDock` 全屏层、上滑取消；手势判定抽为纯函数 `voice-gesture.ts`（5 项单测）。
+- 自动化验证：headless + fake mic 下锁定手势通过（`.mh__lock-hint` / 结束按钮出现）；左滑实时层因 headless 麦克风并发限制未跑通自动化，代码路径与锁定同源（纯函数覆盖）。
+- 推送深链：`tool_confirmation_service` 推送 `click_url=/m/approvals?confirmation_id=…`；定时任务 `click_url=/m/approvals`；`push-sw.js` 已在 notificationclick 中打开该路径。
+- 指代路由评估：`api/scripts/home_route_eval.py`（合成 12 会话 / 37 用例）——明确 25 条 top1 96% / top3 100% / 高置信 resume 100%；歧义 6 条 clarify 100%；无关 6 条 new 100%；编造 id 防护通过。指代词表补「完了吗/好了吗/进度」等省略式完成态疑问。
+
+## 11. 验收
 
 - 后端单测：位置聚合口径、标题生成输入、路由决策矩阵（new/resume/clarify/降级）、超时降级。
 - 移动端真机/浏览器：新会话默认 + 指代续接 + 反问；设备弹窗取消不丢消息；会话记录按位置；组内多选删除进回收站。

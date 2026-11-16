@@ -87,6 +87,8 @@ def notify_confirmation_required(confirmation: "ToolConfirmation") -> None:
                 owner_id,
                 title=f"需要你确认：{payload['tool_name'] or '高风险操作'}",
                 body=payload["summary"] or "Agent 正在等待你的确认后继续执行。",
+                # 手机锁屏点通知直达移动端审批页（带确认 id，落地后高亮对应卡片）
+                click_url=f"/m/approvals?confirmation_id={confirmation_id}",
                 data={
                     "type": "tool_confirmation",
                     "confirmation_id": confirmation_id,

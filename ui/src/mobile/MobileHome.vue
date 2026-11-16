@@ -37,11 +37,26 @@
 
       <p v-if="routing" class="mh__routing">{{ t('mobile.home.routing') }}</p>
 
-      <div v-if="isRecording" class="mh__rec">
+      <div v-if="voiceMode === 'recording' || voiceMode === 'locked'" class="mh__rec">
         <div class="mh__wave">
           <i v-for="bar in 9" :key="bar" :style="{ height: `${10 + ((bar * 7) % 34)}px` }" />
         </div>
-        <p>{{ t('mobile.home.listening') }}</p>
+        <p v-if="voiceMode === 'locked'" class="mh__lock-hint">
+          {{ t('mobile.home.lockHint') }}
+        </p>
+        <p v-else>{{ t('mobile.home.listening') }}</p>
+        <div v-if="voiceMode === 'recording'" class="mh__gesture">
+          <span>{{ t('mobile.home.gestureLive') }}</span>
+          <span>{{ t('mobile.home.gestureLock') }}</span>
+        </div>
+        <div v-else class="mh__lock-actions">
+          <button type="button" class="mh__lock-cancel" @click="abortRecording">
+            {{ t('mobile.home.cancelRecording') }}
+          </button>
+          <button type="button" class="mh__lock-finish" @click="finishRecording(true)">
+            {{ t('mobile.home.lockFinish') }}
+          </button>
+        </div>
       </div>
       <template v-else>
         <button
@@ -49,9 +64,6 @@
           class="mh__mic"
           :disabled="routing"
           @pointerdown.prevent="onPressStart"
-          @pointerup.prevent="onPressEnd"
-          @pointerleave="onPressCancel"
-          @pointercancel="onPressCancel"
         >
           <svg
             viewBox="0 0 24 24"
@@ -140,6 +152,23 @@
       </div>
     </main>
 
+    <div v-if="voiceMode === 'live'" class="mh__live">
+      <div class="mh__live-head">
+        <span class="mh__live-title">{{ t('mobile.home.liveTitle') }}</span>
+        <button type="button" class="mh__live-close" @click="exitLive">
+          {{ t('mobile.home.liveClose') }}
+        </button>
+      </div>
+      <div class="mh__live-body">
+        <RealtimeVoiceDock
+          active
+          @update:active="exitLive"
+          @error="handleLiveError"
+        />
+        <p class="mh__live-hint">{{ t('mobile.home.liveHint') }}</p>
+      </div>
+    </div>
+
     <MobilePlacePicker v-model:visible="pickerVisible" @select="onPlaceSelected" />
   </div>
 </template>
@@ -163,6 +192,8 @@ import { homeRoute } from '@/shared/services/assistant-agent'
 import { getConversationPlacements } from '@/shared/services/conversation'
 import { useAudioToText } from '@/shared/hooks/use-audio'
 
+import RealtimeVoiceDock from '@/user/components/RealtimeVoiceDock.vue'
+import { resolveVoiceGesture } from './voice-gesture'
 import { useMobileApprovalsLive } from './use-mobile-approvals-live'
 import MobilePlacePicker from './MobilePlacePicker.vue'
 
@@ -185,17 +216,21 @@ const { text: audioText, handleAudioToText } = useAudioToText()
 const { badgeCount, start: startApprovalsLive, stop: stopApprovalsLive } =
   useMobileApprovalsLive()
 
+type VoiceMode = 'idle' | 'recording' | 'locked' | 'live'
+
 const draft = ref('')
 const typing = ref(false)
 const routing = ref(false)
-const isRecording = ref(false)
+const voiceMode = ref<VoiceMode>('idle')
+const gesture = ref<'none' | 'lock' | 'live' | 'cancel'>('none')
 const candidates = ref<HomeRouteCandidate[]>([])
 const pickerVisible = ref(false)
 const pendingText = ref('')
 const conversationCount = ref(0)
 
 let recorder: RecorderLike | null = null
-let pressActive = false
+let pressStartX = 0
+let pressStartY = 0
 
 const initial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
 const displayName = computed(
@@ -271,30 +306,80 @@ const onPlaceSelected = (payload: { type: 'cloud' | 'device'; deviceId: string }
   void router.push({ path: '/m/session/new', query })
 }
 
-const onPressStart = async () => {
-  if (routing.value || isRecording.value) return
-  pressActive = true
+const attachPressListeners = () => {
+  window.addEventListener('pointermove', onPressMove, { passive: true })
+  window.addEventListener('pointerup', onPressEnd)
+  window.addEventListener('pointercancel', onPressCancel)
+}
+
+const detachPressListeners = () => {
+  window.removeEventListener('pointermove', onPressMove)
+  window.removeEventListener('pointerup', onPressEnd)
+  window.removeEventListener('pointercancel', onPressCancel)
+}
+
+const onPressStart = async (event: PointerEvent) => {
+  if (routing.value || voiceMode.value !== 'idle') return
+  pressStartX = event.clientX
+  pressStartY = event.clientY
+  gesture.value = 'none'
   recorder = new AudioRecorder() as unknown as RecorderLike
   try {
-    isRecording.value = true
+    voiceMode.value = 'recording'
+    attachPressListeners()
     await recorder.start()
   } catch {
-    isRecording.value = false
+    detachPressListeners()
+    voiceMode.value = 'idle'
     recorder = null
-    pressActive = false
     Message.error(t('mobile.home.recordFailed'))
   }
 }
 
-const finishRecording = async () => {
+/** 按住后左滑=实时对话；右滑=锁定持续收听；上滑=取消（判定见 voice-gesture.ts）。 */
+const onPressMove = (event: PointerEvent) => {
+  if (voiceMode.value !== 'recording') return
+  const next = resolveVoiceGesture(
+    event.clientX - pressStartX,
+    event.clientY - pressStartY,
+  )
+  if (next === 'none' || next === gesture.value) return
+  gesture.value = next
+  if (next === 'cancel') return
+  if (next === 'lock') {
+    voiceMode.value = 'locked'
+    return
+  }
+  voiceMode.value = 'live'
+  void abortRecording()
+}
+
+const abortRecording = async () => {
+  detachPressListeners()
+  const current = recorder
+  recorder = null
+  if (current) {
+    try {
+      await current.stop()
+    } catch {
+      /* 丢弃录音失败不阻断 */
+    }
+  }
+  if (voiceMode.value !== 'live') voiceMode.value = 'idle'
+}
+
+const finishRecording = async (send = true) => {
+  detachPressListeners()
   const current = recorder
   recorder = null
   if (!current) {
-    isRecording.value = false
+    if (voiceMode.value !== 'live') voiceMode.value = 'idle'
     return
   }
   try {
     await current.stop()
+    if (voiceMode.value !== 'live') voiceMode.value = 'idle'
+    if (!send) return
     const blob = current.getWAVBlob()
     await handleAudioToText(blob)
     const text = String(audioText.value || '').trim()
@@ -302,20 +387,34 @@ const finishRecording = async () => {
   } catch {
     Message.error(t('mobile.home.recordFailed'))
   } finally {
-    isRecording.value = false
+    if (voiceMode.value !== 'live') voiceMode.value = 'idle'
   }
 }
 
 const onPressEnd = async () => {
-  if (!pressActive) return
-  pressActive = false
-  await finishRecording()
+  detachPressListeners()
+  if (voiceMode.value !== 'recording') return
+  if (gesture.value === 'cancel') {
+    await abortRecording()
+    Message.info(t('mobile.home.recordCancelled'))
+    return
+  }
+  await finishRecording(true)
 }
 
 const onPressCancel = async () => {
-  if (!pressActive) return
-  pressActive = false
-  await finishRecording()
+  detachPressListeners()
+  if (voiceMode.value !== 'recording') return
+  await abortRecording()
+}
+
+const exitLive = () => {
+  voiceMode.value = 'idle'
+}
+
+const handleLiveError = () => {
+  voiceMode.value = 'idle'
+  Message.error(t('mobile.home.recordFailed'))
 }
 
 onMounted(async () => {
@@ -332,6 +431,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  detachPressListeners()
   stopApprovalsLive()
   if (recorder) {
     try {
@@ -516,6 +616,100 @@ onUnmounted(() => {
   margin: 0;
   font-size: 12px;
   color: var(--aicss-muted);
+}
+
+.mh__lock-hint {
+  color: var(--aicss-accent-text) !important;
+  font-weight: 600;
+}
+
+.mh__gesture {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--aicss-subtle);
+}
+.mh__gesture span {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+}
+
+.mh__lock-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.mh__lock-cancel {
+  appearance: none;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border-strong);
+  background: var(--aicss-surface);
+  color: var(--aicss-text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.mh__lock-finish {
+  appearance: none;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--aicss-accent);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 实时对话全屏层 */
+.mh__live {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px calc(20px + env(safe-area-inset-bottom, 0));
+  background: var(--aicss-bg);
+  color: var(--aicss-text);
+}
+.mh__live-head {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 4px 2px 10px;
+}
+.mh__live-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.mh__live-close {
+  appearance: none;
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-subtle);
+  font-size: 12px;
+  padding: 6px;
+  cursor: pointer;
+}
+.mh__live-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+}
+.mh__live-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--aicss-subtle);
 }
 .mh__wave {
   display: flex;
