@@ -138,6 +138,63 @@ async def _create_chat_run(account, payload: dict):
     return run, run_service, None
 
 
+# 允许使用服务端排队队列的会话来源。公开应用预览（service_api）是匿名访客的
+# 只读预览，会话 created_by 是应用所有者，不提供排队语义。
+_QUEUE_ALLOWED_INVOKE_FROM = {"assistant_agent", "schedule", "debugger", "web_app"}
+
+
+async def _resolve_queue_conversation(account, conversation_id):
+    """队列接口的会话归属校验（创建者 + 允许的调用来源为统一口径）。"""
+    from internal.exception import ForbiddenException
+    from internal.service import ConversationService
+
+    service = _get_service(ConversationService)
+
+    def _load():
+        conversation = service.get_conversation(conversation_id, account)
+        if str(conversation.invoke_from or "") not in _QUEUE_ALLOWED_INVOKE_FROM:
+            raise ForbiddenException("该会话不支持排队消息")
+        return conversation
+
+    return await _to_thread(_load)
+
+
+async def _conversation_is_running(conversation_id: str) -> bool:
+    """会话是否仍有 run 在执行（复用 agent:conv-running 标记，单一权威）。"""
+    from redis import Redis
+
+    from app.http.module import injector
+    from internal.service.conversation_service import (
+        CONVERSATION_RUNNING_KEY_PREFIX,
+    )
+
+    def _check():
+        redis = injector.get(Redis)
+        return bool(redis.exists(f"{CONVERSATION_RUNNING_KEY_PREFIX}{conversation_id}"))
+
+    try:
+        return await _to_thread(_check)
+    except Exception:
+        logger.warning("查询会话运行状态失败（按空闲处理）", exc_info=True)
+        return False
+
+
+async def _pause_chat_queue_for_conversation(conversation_id: str) -> None:
+    """用户停止任务时冻结该会话的排队队列（失败不影响停止本身）。"""
+    from internal.service.chat_queue_service import ChatQueueService
+
+    try:
+        await _to_thread(
+            _get_service(ChatQueueService).set_paused, str(conversation_id), True
+        )
+    except Exception:
+        logger.warning(
+            "暂停会话排队失败（不影响停止）conversation=%s",
+            conversation_id,
+            exc_info=True,
+        )
+
+
 _registered = False
 
 
@@ -507,6 +564,53 @@ def register_routes(quart_app):
         )
         return _ok({"capabilities": capabilities})
 
+    @quart_app.post("/assistant-agent/home-route")
+    async def async_home_route() -> Response:
+        """主页会话路由（只读）：判断新消息是续接旧会话还是新话题。
+
+        移动端主界面发消息前调用，用返回的 decision 决定：
+        - resume → 直接发到 `conversation_id`（不弹执行位置选择）；
+        - new → 弹「这次在哪做」后再发送；
+        - clarify → 展示候选卡让用户点选，不静默猜。
+
+        本接口不创建会话、不写库，只做检索与精判。
+        """
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        payload = await request.get_json(silent=True) or {}
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            return _json_resp(
+                code="invalid_param", message="query 不能为空", data={}, status=400
+            )
+
+        from internal.service.home_session_router import HomeSessionRouter
+
+        decision = await _to_thread(
+            _get_service(HomeSessionRouter).resolve, account, query
+        )
+        return _ok(
+            {
+                "decision": decision.decision,
+                "conversation_id": decision.conversation_id,
+                "confidence": decision.confidence,
+                "reason": decision.reason,
+                "candidates": [
+                    {
+                        "conversation_id": item.get("conversation_id"),
+                        "title": item.get("title") or "",
+                        "summary": str(
+                            item.get("summary") or item.get("recent_text") or ""
+                        )[:120],
+                        "score": item.get("score"),
+                    }
+                    for item in decision.candidates
+                ],
+            }
+        )
+
     @quart_app.post("/assistant-agent/chat/<uuid:task_id>/stop")
     async def async_stop_assistant_agent_chat(task_id) -> Response:
         """async 停止与辅助智能体的对话聊天。"""
@@ -565,6 +669,163 @@ def register_routes(quart_app):
         else:
             return _ok({"ok": False, "error": f"不支持的操作: {action}"})
         return _ok(result)
+
+    # ------------------------------------------------------------------
+    # 对话排队（运行中插话的「排队等待」）
+    # ------------------------------------------------------------------
+
+    @quart_app.get("/assistant-agent/conversations/<uuid:conversation_id>/queue")
+    async def async_list_chat_queue(conversation_id) -> Response:
+        """读取会话排队：items（FIFO）、paused、running。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_queue_service import ChatQueueService
+
+        await _resolve_queue_conversation(account, conversation_id)
+        service = _get_service(ChatQueueService)
+        conversation_key = str(conversation_id)
+        items = await _to_thread(service.list_items, conversation_key)
+        paused = await _to_thread(service.is_paused, conversation_key)
+        running = await _conversation_is_running(conversation_key)
+        return _ok({"items": items, "paused": paused, "running": running})
+
+    @quart_app.post("/assistant-agent/conversations/<uuid:conversation_id>/queue")
+    async def async_enqueue_chat_queue(conversation_id) -> Response:
+        """追加一条排队消息（当前任务结束后自动发送）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.exception import ValidateErrorException
+        from internal.service.chat_queue_service import (
+            ChatQueueFullError,
+            ChatQueueService,
+        )
+
+        await _resolve_queue_conversation(account, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            raise ValidateErrorException("排队消息不能为空")
+
+        service = _get_service(ChatQueueService)
+        try:
+            item = await _to_thread(
+                service.enqueue,
+                str(conversation_id),
+                account.id,
+                query=query,
+                image_urls=list(payload.get("image_urls") or []),
+                device_id=payload.get("device_id"),
+                reasoning_effort=str(payload.get("reasoning_effort") or ""),
+            )
+        except ChatQueueFullError as exc:
+            return _json_resp(
+                code="conflict",
+                message=str(exc),
+                data={},
+                status=409,
+            )
+        return _ok({"item": item})
+
+    @quart_app.delete(
+        "/assistant-agent/conversations/<uuid:conversation_id>/queue/<string:item_id>"
+    )
+    async def async_remove_chat_queue_item(conversation_id, item_id) -> Response:
+        """删除一条排队消息（任意在线端均可操作）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_queue_service import ChatQueueService
+
+        await _resolve_queue_conversation(account, conversation_id)
+        service = _get_service(ChatQueueService)
+        removed = await _to_thread(
+            service.remove, str(conversation_id), str(item_id)
+        )
+        return _ok({"removed": removed})
+
+    @quart_app.post(
+        "/assistant-agent/conversations/<uuid:conversation_id>/queue/pause"
+    )
+    async def async_pause_chat_queue(conversation_id) -> Response:
+        """暂停 / 恢复队列（用户点「停止」时暂停，点「继续发送」时恢复）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_queue_service import ChatQueueService
+
+        await _resolve_queue_conversation(account, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        paused = bool(payload.get("paused", True))
+        service = _get_service(ChatQueueService)
+        await _to_thread(service.set_paused, str(conversation_id), paused)
+        return _ok({"paused": paused})
+
+    @quart_app.post(
+        "/assistant-agent/conversations/<uuid:conversation_id>/queue/claim"
+    )
+    async def async_claim_chat_queue(conversation_id) -> Response:
+        """原子认领队首。多端同时触发时只有一端能拿到（active 锁）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_queue_service import ChatQueueService
+
+        await _resolve_queue_conversation(account, conversation_id)
+        service = _get_service(ChatQueueService)
+        claimed = await _to_thread(service.claim_next, str(conversation_id))
+        return _ok(claimed or {"item": None, "claim_token": ""})
+
+    @quart_app.post(
+        "/assistant-agent/conversations/<uuid:conversation_id>/queue/ack"
+    )
+    async def async_ack_chat_queue(conversation_id) -> Response:
+        """确认认领项已成功发起（从 processing 移除并释放 active 锁）。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_queue_service import ChatQueueService
+
+        await _resolve_queue_conversation(account, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        service = _get_service(ChatQueueService)
+        removed = await _to_thread(
+            service.ack,
+            str(conversation_id),
+            str(payload.get("item_id") or ""),
+            str(payload.get("claim_token") or ""),
+        )
+        return _ok({"acknowledged": removed})
+
+    @quart_app.post(
+        "/assistant-agent/conversations/<uuid:conversation_id>/queue/release"
+    )
+    async def async_release_chat_queue(conversation_id) -> Response:
+        """发送失败时把认领项放回队首。"""
+        account, err = await _resolve_account()
+        if err is not None:
+            return err
+
+        from internal.service.chat_queue_service import ChatQueueService
+
+        await _resolve_queue_conversation(account, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        service = _get_service(ChatQueueService)
+        restored = await _to_thread(
+            service.release,
+            str(conversation_id),
+            str(payload.get("item_id") or ""),
+            str(payload.get("claim_token") or ""),
+        )
+        return _ok({"released": restored})
+
 
     @quart_app.get("/assistant-agent/messages")
     async def async_get_assistant_agent_messages_with_page() -> Response:
@@ -823,7 +1084,11 @@ def register_routes(quart_app):
 
     @quart_app.post("/assistant-agent/chat/runs/<uuid:run_id>/stop")
     async def async_assistant_agent_chat_run_stop(run_id) -> Response:
-        """显式取消一个 run（只有这里和旧 stop 接口会取消任务）。"""
+        """显式取消一个 run（只有这里和旧 stop 接口会取消任务）。
+
+        ``pause_queue``（默认 true）：用户点「停止」= 整个任务停下来，排队队列
+        同步冻结；「立即发送（打断）」由前端显式传 false，队列继续在下一轮消费。
+        """
         account, err = await _resolve_account()
         if err is not None:
             return err
@@ -840,6 +1105,12 @@ def register_routes(quart_app):
                 status=404,
             )
         await _to_thread(run_service.request_cancel, str(run_id))
+
+        body = await request.get_json(force=True, silent=True) or {}
+        pause_queue = bool(body.get("pause_queue", True))
+        conversation_id = str(status.get("conversation_id") or "").strip()
+        if pause_queue and conversation_id:
+            await _pause_chat_queue_for_conversation(conversation_id)
 
         message_id = str(status.get("message_id") or "").strip()
         if message_id:
@@ -881,6 +1152,12 @@ def register_routes(quart_app):
                 status=404,
             )
         await _to_thread(run_service.request_cancel, str(run_id))
+        # force-stop 是「停止」的兜底路径，与普通 stop 一样默认冻结队列。
+        body = await request.get_json(force=True, silent=True) or {}
+        pause_queue = bool(body.get("pause_queue", True))
+        conversation_id = str(status.get("conversation_id") or "").strip()
+        if pause_queue and conversation_id:
+            await _pause_chat_queue_for_conversation(conversation_id)
         message_id = str(status.get("message_id") or "").strip()
         if message_id:
             from internal.service import AssistantAgentService

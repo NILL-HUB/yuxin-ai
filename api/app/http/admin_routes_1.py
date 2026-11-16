@@ -694,6 +694,171 @@ def register_routes(quart_app):
             return a._ok(response.data)
         return a._ok(response)
 
+    # ------------------------------------------------------------------
+    # 管理端应用调试 · 对话排队
+    # （admin token 不允许访问用户端接口，这里走 /admin 前缀复用同一队列服务）
+    # ------------------------------------------------------------------
+
+    async def _admin_chat_queue_service(app_id, conversation_id):
+        """校验「该应用的调试会话」归属，返回队列服务（以应用归属账号为口径）。"""
+        from app.http import asgi_app as a
+        from internal.exception import NotFoundException
+        from internal.service import ConversationService
+        from internal.service.app_service import AppService
+        from internal.service.chat_queue_service import ChatQueueService
+
+        def _load():
+            owner = a._get_service(AppService).get_app_owner_account_for_admin(app_id)
+            conversation = a._get_service(ConversationService).get_conversation(
+                conversation_id, owner
+            )
+            if str(conversation.app_id or "") != str(app_id) or str(
+                conversation.invoke_from or ""
+            ) != "debugger":
+                raise NotFoundException("该会话不是该应用的调试会话")
+            return owner
+
+        await a._to_thread(_load)
+        return a._get_service(ChatQueueService)
+
+    @quart_app.get(
+        "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue"
+    )
+    async def admin_app_chat_queue_list(app_id, conversation_id):
+        from app.http import asgi_app as a
+        from app.http.schedule_assistant_routes import _conversation_is_running
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        service = await _admin_chat_queue_service(app_id, conversation_id)
+        key = str(conversation_id)
+        items = await a._to_thread(service.list_items, key)
+        paused = await a._to_thread(service.is_paused, key)
+        running = await _conversation_is_running(key)
+        return a._ok({"items": items, "paused": paused, "running": running})
+
+    @quart_app.post(
+        "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue"
+    )
+    async def admin_app_chat_queue_enqueue(app_id, conversation_id):
+        from app.http import asgi_app as a
+        from internal.exception import ValidateErrorException
+        from internal.service.chat_queue_service import ChatQueueFullError
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        service = await _admin_chat_queue_service(app_id, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        query = str(payload.get("query") or "").strip()
+        if not query:
+            raise ValidateErrorException("排队消息不能为空")
+        try:
+            item = await a._to_thread(
+                service.enqueue,
+                str(conversation_id),
+                "",
+                query=query,
+                image_urls=list(payload.get("image_urls") or []),
+                device_id=payload.get("device_id"),
+                reasoning_effort=str(payload.get("reasoning_effort") or ""),
+            )
+        except ChatQueueFullError as exc:
+            return a._json_resp(
+                code="conflict", message=str(exc), data={}, status=409
+            )
+        return a._ok({"item": item})
+
+    @quart_app.delete(
+        "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue/"
+        "<string:item_id>"
+    )
+    async def admin_app_chat_queue_remove(app_id, conversation_id, item_id):
+        from app.http import asgi_app as a
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        service = await _admin_chat_queue_service(app_id, conversation_id)
+        removed = await a._to_thread(
+            service.remove, str(conversation_id), str(item_id)
+        )
+        return a._ok({"removed": removed})
+
+    @quart_app.post(
+        "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue/pause"
+    )
+    async def admin_app_chat_queue_pause(app_id, conversation_id):
+        from app.http import asgi_app as a
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        service = await _admin_chat_queue_service(app_id, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        paused = bool(payload.get("paused", True))
+        await a._to_thread(service.set_paused, str(conversation_id), paused)
+        return a._ok({"paused": paused})
+
+    @quart_app.post(
+        "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue/claim"
+    )
+    async def admin_app_chat_queue_claim(app_id, conversation_id):
+        from app.http import asgi_app as a
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        service = await _admin_chat_queue_service(app_id, conversation_id)
+        claimed = await a._to_thread(service.claim_next, str(conversation_id))
+        return a._ok(claimed or {"item": None, "claim_token": ""})
+
+    @quart_app.post(
+        "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue/ack"
+    )
+    async def admin_app_chat_queue_ack(app_id, conversation_id):
+        from app.http import asgi_app as a
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        service = await _admin_chat_queue_service(app_id, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        removed = await a._to_thread(
+            service.ack,
+            str(conversation_id),
+            str(payload.get("item_id") or ""),
+            str(payload.get("claim_token") or ""),
+        )
+        return a._ok({"acknowledged": removed})
+
+    @quart_app.post(
+        "/admin/apps/<uuid:app_id>/conversations/<uuid:conversation_id>/queue/release"
+    )
+    async def admin_app_chat_queue_release(app_id, conversation_id):
+        from app.http import asgi_app as a
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+
+        service = await _admin_chat_queue_service(app_id, conversation_id)
+        payload = await request.get_json(force=True, silent=True) or {}
+        restored = await a._to_thread(
+            service.release,
+            str(conversation_id),
+            str(payload.get("item_id") or ""),
+            str(payload.get("claim_token") or ""),
+        )
+        return a._ok({"released": restored})
+
     @quart_app.post("/admin/apps/<uuid:app_id>/workflow/debug")
     async def admin_app_debug_workflow(app_id):
         from app.http import asgi_app as a
