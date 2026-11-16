@@ -3,6 +3,7 @@ import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import BillingUsageIndicator from '@/user/components/BillingUsageIndicator.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ChatSubmitChoiceModal from '@/shared/components/ChatSubmitChoiceModal.vue'
 import ChatClarifyCard from '@/shared/components/chat/ChatClarifyCard.vue'
 import ExecutionLocationChip from '@/shared/components/ExecutionLocationChip.vue'
 import DesktopDevicePanel from '@/user/components/DesktopDevicePanel.vue'
@@ -38,6 +39,8 @@ import {
   useGetAssistantAgentMessagesWithPage,
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
+import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
 import {
   stopChatRun,
@@ -363,6 +366,25 @@ const {
 } = useGetAssistantAgentCapabilities()
 const { loading: assistantAgentChatLoading, handleAssistantAgentChat } = useAssistantAgentChat()
 const { handleStopAssistantAgentChat } = useStopAssistantAgentChat()
+
+// 对话排队（服务端队列）：运行中插话 → 选择「立即发送（打断）/ 排队等待」；
+// 当前轮结束后由本端认领并自动发送下一条。队列跨设备共享（手机可管理电脑排的队）。
+const roundStoppedByUser = ref(false)
+const chatQueue = useChatQueue({
+  scope: 'home',
+  getConversationId: () => selectedConversationId.value,
+  isRunning: () =>
+    assistantAgentChatLoading.value &&
+    activeStreamConversationId.value === selectedConversationId.value,
+  sendQueued: (item) => sendQueuedMessage(item),
+  onError: (message) => Message.warning(message),
+})
+const {
+  items: chatQueueItems,
+  paused: chatQueuePaused,
+  claiming: chatQueueClaiming,
+  choiceVisible: chatQueueChoiceVisible,
+} = chatQueue
 const {
   loading: getAssistantAgentMessagesWithPageLoading,
   messages,
@@ -767,7 +789,11 @@ const initializeHomeAfterLogin = async () => {
 }
 
 watch(isAuthenticated, (loggedIn) => {
-  if (loggedIn) return
+  if (loggedIn) {
+    chatQueue.startPolling()
+    return
+  }
+  chatQueue.stopPolling()
   accountStore.clear()
   messages.value = []
   resetSessionCredits()
@@ -806,6 +832,8 @@ watch(
     // 切到别的会话：放弃展示旧轮次（不停止后端任务），其事件不再写入新会话界面，
     // 新会话可以立即提问；切回旧会话时从历史恢复完整内容。
     abandonActiveStream()
+    // 排队队列按会话存储：切会话后立即同步新会话的队列（不等下一轮轮询）。
+    void chatQueue.refresh()
     if (hasHomeNewConversationQuery(route.query)) return
     if (!isAuthenticated.value || !isHomeRoute.value) return
 
@@ -978,8 +1006,13 @@ const waitForRunTerminal = async (runId: string, timeoutMs = 10000): Promise<boo
   return false
 }
 
-const handleStop = async () => {
+const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
   if (!assistantAgentChatLoading.value || stopRequestPending.value) return
+  // 用户点「停止」= 整个任务停下来：排队队列同步冻结（跨端一致）；
+  // 「立即发送（打断）」由排队选择弹窗显式传 pauseQueue=false，队列继续在下一轮消费。
+  const pauseQueue = options.pauseQueue !== false
+  roundStoppedByUser.value = true
+  if (pauseQueue) void chatQueue.pause()
   stopRequestPending.value = true
   // 停止后不再保留待确认卡：后端已把确认记录收口为 cancelled，卡片留着只会误导
   toolConfirmationPrompt.value = null
@@ -993,7 +1026,7 @@ const handleStop = async () => {
     if (runId) {
       // 停止请求本身也加超时：API/DB 抖动时不能让按钮永远停在“正在停止”。
       await Promise.race([
-        stopChatRun(runId).catch(() => null),
+        stopChatRun(runId, { pauseQueue }).catch(() => null),
         new Promise((resolve) => setTimeout(resolve, 4000)),
       ])
       stopAccepted = true
@@ -1033,7 +1066,7 @@ const handleStop = async () => {
           // 后端卡在外部调用/持久化时，普通 stop 可能迟迟不落终态；
           // 强制收口状态机，至少让 UI 和轮询不再停留在 running。
           try {
-            await forceStopChatRun(runId)
+            await forceStopChatRun(runId, { pauseQueue })
             Message.warning(t('home.execution.forceStopped'))
           } catch {
             // 强制收口也失败：继续走本地断流兜底
@@ -1485,11 +1518,12 @@ const handleScroll = (event: Event) => {
 }
 
 // 5.定义输入框提交函数
-const handleSubmit = async (options?: { resumeRunId?: string }) => {
+const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolean }) => {
   // 新一轮开始：关闭上一轮的失败提示（未点「继续执行」也视为放弃）
   runFailureHint.value = ''
   runResumeToken.value = null
   runFailureRunId.value = ''
+  roundStoppedByUser.value = false
   // 5.1 检测是否录入了query，如果没有则结束（断点续跑不要求用户输入）
   if (!options?.resumeRunId && query.value.trim() === '') {
     Message.warning(t('home.messages.emptyQueryWarning'))
@@ -1515,7 +1549,12 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
     activeConversationId: activeStreamConversationId.value,
     selectedConversationId: selectedConversationId.value,
   })) {
-    Message.warning(t('home.messages.pendingQueryWarning'))
+    // 当前会话仍在执行：不直接拦截，让用户选择「立即发送（打断）」或「排队等待」。
+    if (!options?.fromQueue) {
+      chatQueue.openChoice({ query: query.value, imageUrls: [...image_urls.value] })
+    } else {
+      Message.warning(t('home.messages.pendingQueryWarning'))
+    }
     return
   }
   if (image_urls.value.length > 0 && !canAssistantImageInput.value) {
@@ -1774,6 +1813,42 @@ const handleSubmit = async (options?: { resumeRunId?: string }) => {
 
   // 回复完成不再自动朗读（2026-10-07 按产品要求改为**手动**）：朗读只经消息上的
   // 播放按钮触发（startAudioStream 保留，供手动播放）。实时语音模式仍由语音会话自行朗读。
+
+  // 队列驱动：本轮结束（正常完成/失败）后自动发送下一条排队消息；
+  // 用户主动停止不自动续跑（队列已在停止时冻结，需显式点「继续发送」）。
+  chatQueue.notifyRoundFinished({ stoppedByUser: roundStoppedByUser.value })
+}
+
+// 5.8 对话排队：消费下一条（hook 已认领，这里只负责复用既有发送链路）
+const sendQueuedMessage = (item: ChatQueueItem): boolean => {
+  // hook 只在空闲时认领；这里再兜底一次，避免与用户手动发送撞在一起。
+  if (assistantAgentChatLoading.value) return false
+  query.value = item.query
+  image_urls.value = [...(item.image_urls || [])]
+  // 不等待整轮结束：SSE 建立即视为已发起（hook 随后 ack）。
+  void handleSubmit({ fromQueue: true }).catch(() => {})
+  return true
+}
+
+/** 选择「排队等待」：入队成功后清空输入（内容已安全落到服务端队列）。 */
+const handleQueueChoice = async () => {
+  const ok = await chatQueue.chooseQueue()
+  if (!ok) return
+  query.value = ''
+  image_urls.value = []
+  Message.success(t('chat.queue.enqueued'))
+}
+
+/** 选择「立即发送（打断）」：停止当前任务（不暂停队列）→ 等收口 → 发送新消息。 */
+const handleQueueInterrupt = async () => {
+  const pending = chatQueue.consumePending()
+  if (!pending) return
+  query.value = pending.query
+  image_urls.value = [...(pending.imageUrls || [])]
+  await handleStop({ pauseQueue: false })
+  await waitForRef(assistantAgentChatLoading)
+  roundStoppedByUser.value = false
+  await handleSubmit()
 }
 
 const handleConfirmTool = async (id: string, remember = false) => {
@@ -2157,6 +2232,7 @@ onMounted(async () => {
   restoreHomeQueryDraft()
   resetAssistantIntroduction()
   resetOpeningQuestions()
+  if (isAuthenticated.value) chatQueue.startPolling()
 
   if (isAuthenticated.value) {
     void loadMemoryPrivacyStatus()
@@ -2228,6 +2304,7 @@ onDeactivated(() => {
 onUnmounted(() => {
   clearInputBreathTimer()
   typingBreathing.value = false
+  chatQueue.stopPolling()
   introductionAbortController.value?.abort()
   introductionAbortController.value = null
   stopAutoScrollObserver()
@@ -2529,9 +2606,15 @@ onUnmounted(() => {
               :audio-to-text-loading="audioToTextLoading"
               :is-recording="isRecording"
               :is-input-breathing="isInputBreathing"
+              :allow-submit-while-streaming="true"
+              :queued-messages="chatQueueItems"
+              :queue-paused="chatQueuePaused"
+              :queue-claiming="chatQueueClaiming"
               :clear-title="t('home.messages.clearConversation')"
               :placeholder="t('home.messages.sendPlaceholder')"
-              @stop="handleStop"
+              @stop="() => handleStop()"
+              @remove-queued="chatQueue.remove"
+              @resume-queue="chatQueue.resume"
               @clear="handleClearConversation"
               @upload="handleTriggerFileInput"
               @file-change="(event) => handleFileChange(event)"
@@ -2554,6 +2637,11 @@ onUnmounted(() => {
               @turn-start="handleVoiceTurnStart"
               @stream-event="handleVoiceStreamEvent"
               @turn-complete="handleVoiceTurnComplete"
+            />
+            <ChatSubmitChoiceModal
+              :visible="chatQueueChoiceVisible"
+              @queue="handleQueueChoice"
+              @interrupt="handleQueueInterrupt"
             />
           </div>
         </div>

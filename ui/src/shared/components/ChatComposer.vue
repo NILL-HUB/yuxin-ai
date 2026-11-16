@@ -8,6 +8,8 @@
  */
 import { computed, ref, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ChatQueueBar from '@/shared/components/ChatQueueBar.vue'
+import type { ChatQueueItem } from '@/shared/services/chat-queue'
 
 type ComposerSize = 'default' | 'compact'
 
@@ -49,6 +51,13 @@ const props = defineProps({
   stopping: { type: Boolean, default: false },
   /** 流式中是否允许发送（默认不允许，交由停止按钮） */
   allowSubmitWhileStreaming: { type: Boolean, default: false },
+  /** 排队消息（服务端队列快照；为空时不渲染队列条） */
+  queuedMessages: {
+    type: Array as PropType<ChatQueueItem[]>,
+    default: () => [],
+  },
+  queuePaused: { type: Boolean, default: false },
+  queueClaiming: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -66,6 +75,8 @@ const emit = defineEmits([
   'focus',
   'blur',
   'file-change',
+  'remove-queued',
+  'resume-queue',
 ])
 const { t } = useI18n()
 
@@ -81,9 +92,17 @@ const resolvedUploadDisabledTitle = computed(
 )
 const resolvedClearTitle = computed(() => props.clearTitle || t('chat.composer.clearConversation'))
 const isStopMode = computed(() => props.streaming && !props.allowSubmitWhileStreaming)
-const canSubmit = computed(() =>
-  isStopMode.value ? !props.stopping : !props.submitLoading,
+/** 流式中允许发送：主按钮始终是发送，停止以次按钮并列保留（可中断/可插话）。 */
+const showSendButton = computed(() => !isStopMode.value)
+const showInlineStopButton = computed(
+  () => props.streaming && props.allowSubmitWhileStreaming,
 )
+const canSubmit = computed(() => {
+  // 流式中允许插话时，"本轮仍在执行"不再禁止发送（否则插话入口永远点不动）；
+  // 是否真正发送由页面决定（弹「立即发送 / 排队等待」选择）。
+  if (props.streaming && props.allowSubmitWhileStreaming) return true
+  return isStopMode.value ? !props.stopping : !props.submitLoading
+})
 const stopLabel = computed(() =>
   props.stopping ? t('chat.composer.stopping') : t('chat.composer.stopResponse'),
 )
@@ -162,14 +181,6 @@ const handleBlur = (event: FocusEvent) => {
   isFocused.value = false
   emit('blur', event)
 }
-
-const handleSubmitClick = () => {
-  if (isStopMode.value) {
-    emit('stop')
-    return
-  }
-  emit('submit')
-}
 </script>
 
 <template>
@@ -182,6 +193,16 @@ const handleSubmitClick = () => {
       @dragleave.prevent="handleDragLeave"
       @drop.prevent="handleDrop"
     >
+      <!-- 排队消息（服务端队列，多端一致） -->
+      <ChatQueueBar
+        v-if="queuedMessages.length > 0"
+        :items="queuedMessages"
+        :paused="queuePaused"
+        :claiming="queueClaiming"
+        @remove="$emit('remove-queued', $event)"
+        @resume="$emit('resume-queue')"
+      />
+
       <!-- 附件预览（图片缩略图 + 移除） -->
       <div
         v-if="showImagePreviews && imageUrls.length > 0"
@@ -347,26 +368,47 @@ const handleSubmitClick = () => {
         </div>
 
         <div class="chat-composer__toolbar-group">
+          <!-- 流式中允许发送时，停止降为次按钮，发送主按钮保留（可插话/可打断） -->
           <button
+            v-if="showInlineStopButton"
+            type="button"
+            :disabled="stopping"
+            class="chat-composer__submit-btn chat-composer__submit-btn--stop chat-composer__submit-btn--inline"
+            :title="stopLabel"
+            :aria-label="stopLabel"
+            data-test="chat-composer-stop"
+            @click.stop="emit('stop')"
+          >
+            <svg :class="iconSizeClass" fill="currentColor" viewBox="0 0 24 24">
+              <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+            </svg>
+          </button>
+          <button
+            v-if="showSendButton"
             type="button"
             :disabled="!canSubmit"
             class="chat-composer__submit-btn"
-            :class="{ 'chat-composer__submit-btn--stop': isStopMode }"
-            :title="isStopMode ? stopLabel : t('chat.composer.sendMessage')"
-            :aria-label="isStopMode ? stopLabel : t('chat.composer.sendMessage')"
-            :data-test="isStopMode ? 'chat-composer-stop' : 'chat-composer-send'"
-            @click.stop="handleSubmitClick"
+            :title="t('chat.composer.sendMessage')"
+            :aria-label="t('chat.composer.sendMessage')"
+            data-test="chat-composer-send"
+            @click.stop="emit('submit')"
           >
-            <svg
-              v-if="isStopMode"
-              :class="iconSizeClass"
-              fill="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
-            </svg>
-            <svg v-else :class="iconSizeClass" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg :class="iconSizeClass" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="M12 19V5m0 0l-6 6m6-6l6 6" />
+            </svg>
+          </button>
+          <button
+            v-else
+            type="button"
+            :disabled="!canSubmit"
+            class="chat-composer__submit-btn chat-composer__submit-btn--stop"
+            :title="stopLabel"
+            :aria-label="stopLabel"
+            data-test="chat-composer-stop"
+            @click.stop="emit('stop')"
+          >
+            <svg :class="iconSizeClass" fill="currentColor" viewBox="0 0 24 24">
+              <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
             </svg>
           </button>
         </div>
@@ -562,6 +604,16 @@ const handleSubmitClick = () => {
 
 .chat-composer__submit-btn--stop:hover:not(:disabled) {
   background: color-mix(in srgb, var(--aicss-danger) 86%, var(--aicss-text));
+}
+
+/* 流式中并列的次按钮：淡底红字，避免与主发送按钮抢视觉 */
+.chat-composer__submit-btn--stop.chat-composer__submit-btn--inline {
+  background: var(--aicss-danger-soft);
+  color: var(--aicss-danger);
+}
+
+.chat-composer__submit-btn--stop.chat-composer__submit-btn--inline:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--aicss-danger-soft) 70%, var(--aicss-danger));
 }
 
 @keyframes chat-composer-breathe {

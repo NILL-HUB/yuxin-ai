@@ -11,19 +11,23 @@
  *  停止为 `POST /my/apps/<app_id>/chat/<task_id>/stop`，与 chat 同一道使用权校验）。
  */
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ChatSubmitChoiceModal from '@/shared/components/ChatSubmitChoiceModal.vue'
 import ChatMessageTimeline from '@/shared/components/chat/ChatMessageTimeline.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
+import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
+import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { chatWithMyApp, stopMyAppChat } from '@/user/services/my-apps'
 import { postToolConfirmationCancel, postToolConfirmationConfirm } from '@/shared/services/tool-confirmation'
 import { uploadImage } from '@/shared/services/upload-file'
 import { useAccountStore } from '@/shared/stores/account'
 import { Message } from '@arco-design/web-vue'
 import AudioRecorder from 'js-audio-recorder'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   applyChatStreamEvent,
@@ -73,6 +77,21 @@ const taskId = ref('')
 const conversationId = ref('')
 const toolConfirmationPrompt = ref<ToolConfirmationPrompt | null>(null)
 const timelineRef = ref<{ scrollToBottom?: () => void } | null>(null)
+
+// 对话排队：应用对话（debugger 会话）与助手共用同一套服务端队列。
+const chatQueue = useChatQueue({
+  scope: 'my-app',
+  getConversationId: () => conversationId.value,
+  isRunning: () => loading.value,
+  sendQueued: (item) => sendQueuedMessage(item),
+  onError: (message) => Message.warning(message),
+})
+const {
+  items: chatQueueItems,
+  paused: chatQueuePaused,
+  claiming: chatQueueClaiming,
+  choiceVisible: chatQueueChoiceVisible,
+} = chatQueue
 const image_urls = ref<string[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploadFileLoading = ref(false)
@@ -126,9 +145,17 @@ const resetConversation = () => {
   image_urls.value = []
 }
 
+let userStopped = false
+
 const handleSubmit = async () => {
   const currentQuery = query.value.trim()
-  if (!currentQuery || loading.value) return
+  if (!currentQuery) return
+  if (loading.value) {
+    // 运行中提交：弹「立即发送（打断）/ 排队等待」，不直接丢弃。
+    chatQueue.openChoice({ query: currentQuery, imageUrls: [...image_urls.value] })
+    return
+  }
+  userStopped = false
 
   const currentMessage = createStreamMessage(currentQuery)
   messages.value.unshift(currentMessage)
@@ -186,11 +213,45 @@ const handleSubmit = async () => {
       currentMessage.suggested_questions = [...suggested_questions.value]
     }
   }
+  // 队列驱动：本轮结束自动发送下一条；用户停止不自动续跑。
+  chatQueue.notifyRoundFinished({ stoppedByUser: userStopped })
+}
+
+/* ---------------- 对话排队（与助手同源） ---------------- */
+
+const sendQueuedMessage = (item: ChatQueueItem): boolean => {
+  if (loading.value) return false
+  query.value = item.query
+  image_urls.value = [...(item.image_urls || [])]
+  void handleSubmit().catch(() => {})
+  return true
+}
+
+const handleQueueChoice = async () => {
+  const ok = await chatQueue.chooseQueue()
+  if (!ok) return
+  query.value = ''
+  image_urls.value = []
+  Message.success(t('chat.queue.enqueued'))
+}
+
+const handleQueueInterrupt = async () => {
+  const pending = chatQueue.consumePending()
+  if (!pending) return
+  query.value = pending.query
+  image_urls.value = [...(pending.imageUrls || [])]
+  await handleStop({ pauseQueue: false })
+  const idle = await waitForIdleOrTimeout(() => loading.value, 8000)
+  if (!idle) loading.value = false
+  await handleSubmit()
 }
 
 /** 停止生成：与 chat 同一道使用权校验（fork 应用的使用者也能停） */
-const handleStop = async () => {
+const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
   if (!taskId.value || !loading.value) return
+  const pauseQueue = options.pauseQueue !== false
+  userStopped = true
+  if (pauseQueue) void chatQueue.pause()
   try {
     await stopMyAppChat(String(props.app?.id), taskId.value)
   } catch {
@@ -281,11 +342,19 @@ watch(query, () => adjustQueryTextareaHeight())
 // 切换应用时重置会话，避免把上一个应用的上下文带过来
 watch(
   () => String(props.app?.id ?? ''),
-  () => resetConversation(),
+  () => {
+    resetConversation()
+    void chatQueue.refresh()
+  },
 )
 
 onMounted(() => {
   void nextTick(() => adjustQueryTextareaHeight())
+  chatQueue.startPolling()
+})
+
+onUnmounted(() => {
+  chatQueue.stopPolling()
 })
 </script>
 
@@ -345,10 +414,16 @@ onMounted(() => {
           :streaming="loading"
           :audio-to-text-loading="audioToTextLoading"
           :is-recording="isRecording"
+          :allow-submit-while-streaming="true"
+          :queued-messages="chatQueueItems"
+          :queue-paused="chatQueuePaused"
+          :queue-claiming="chatQueueClaiming"
           :clear-title="t('myApps.clearSession')"
           :placeholder="t('myApps.inputPlaceholder')"
           @clear="resetConversation"
-          @stop="handleStop"
+          @stop="() => handleStop()"
+          @remove-queued="chatQueue.remove"
+          @resume-queue="chatQueue.resume"
           @upload="triggerFileInput"
           @file-change="(event) => handleFileChange(event)"
           @remove-image="(index) => { image_urls.splice(index, 1) }"
@@ -357,6 +432,11 @@ onMounted(() => {
           @input="() => adjustQueryTextareaHeight()"
           @keydown="(event) => handleQueryKeydown(event)"
           @submit="handleSubmit"
+        />
+        <ChatSubmitChoiceModal
+          :visible="chatQueueChoiceVisible"
+          @queue="handleQueueChoice"
+          @interrupt="handleQueueInterrupt"
         />
       </div>
       <div class="text-center text-muted text-xs py-4">

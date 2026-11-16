@@ -89,14 +89,25 @@
         :upload-disabled-title="t('chat.composer.uploadDisabled')"
         :audio-to-text-loading="audioToTextLoading"
         :is-recording="isRecording"
+        :allow-submit-while-streaming="true"
+        :queued-messages="chatQueueItems"
+        :queue-paused="chatQueuePaused"
+        :queue-claiming="chatQueueClaiming"
         size="default"
         @submit="send"
-        @stop="stop"
+        @stop="() => stop()"
+        @remove-queued="chatQueue.remove"
+        @resume-queue="chatQueue.resume"
         @upload="triggerFileInput"
         @file-change="onFileChange"
         @remove-image="removeImage"
         @start-record="startRecord"
         @stop-record="stopRecord"
+      />
+      <ChatSubmitChoiceModal
+        :visible="chatQueueChoiceVisible"
+        @queue="handleQueueChoice"
+        @interrupt="handleQueueInterrupt"
       />
       <input ref="fileInput" type="file" accept="image/*" class="m-hidden" @change="onFileChange" />
     </div>
@@ -131,12 +142,16 @@ import { ASSISTANT_APP } from '@/shared/config/brand'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ChatSubmitChoiceModal from '@/shared/components/ChatSubmitChoiceModal.vue'
 import {
   useAssistantAgentChat,
   useGetAssistantAgentCapabilities,
   useStopAssistantAgentChat,
 } from '@/shared/hooks/use-assistant-agent'
-import { getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
+import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import type { ChatQueueItem } from '@/shared/services/chat-queue'
+import { forceStopChatRun, getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
+import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
@@ -166,6 +181,21 @@ const streamEl = ref<HTMLElement | null>(null)
 const conversationId = ref('')
 const taskId = ref('')
 const chatTitle = ref('')
+
+// 对话排队：与桌面共用服务端队列（跨设备可见可管理）。
+const chatQueue = useChatQueue({
+  scope: 'mobile',
+  getConversationId: () => conversationId.value,
+  isRunning: () => busy.value,
+  sendQueued: (item) => sendQueuedMessage(item),
+  onError: (message) => Message.warning(message),
+})
+const {
+  items: chatQueueItems,
+  paused: chatQueuePaused,
+  claiming: chatQueueClaiming,
+  choiceVisible: chatQueueChoiceVisible,
+} = chatQueue
 // 图片附件：与桌面 HomeView 共用 useChatImageUpload / uploadImage
 const imageUrls = ref<string[]>([])
 const uploadFileLoading = ref(false)
@@ -349,6 +379,8 @@ const pollRunOnce = async () => {
     }
     activeStreamingMessage = null
     runId.value = ''
+    // 轮询到终态才算本轮结束：正常完成触发下一条排队消息；用户停止不自动续跑。
+    chatQueue.notifyRoundFinished({ stoppedByUser: userStopped })
   }
 }
 
@@ -373,7 +405,12 @@ const startRunPolling = () => {
 /** 发送（流式处理与桌面同源：applyChatStreamEvent）。 */
 const send = async () => {
   const text = query.value.trim()
-  if ((!text && imageUrls.value.length === 0) || busy.value) return
+  if (!text && imageUrls.value.length === 0) return
+  if (busy.value) {
+    // 运行中提交：不直接丢弃，弹「立即发送（打断）/ 排队等待」。
+    chatQueue.openChoice({ query: text, imageUrls: [...imageUrls.value] })
+    return
+  }
   const sendingImages = [...imageUrls.value]
   userStopped = false
   runId.value = ''
@@ -463,19 +500,23 @@ const send = async () => {
     } else {
       activeStreamingMessage = null
       if (sawAgentEnd) runId.value = ''
+      // 本轮已收口（正常结束/停止）：交给队列驱动下一条。
+      chatQueue.notifyRoundFinished({ stoppedByUser: userStopped })
     }
   }
 }
 
-const stop = async () => {
+const stop = async (options: { pauseQueue?: boolean } = {}) => {
+  const pauseQueue = options.pauseQueue !== false
   userStopped = true
+  if (pauseQueue) void chatQueue.pause()
   activeStreamAbortController?.abort()
   activeStreamAbortController = null
   if (activeStreamingMessage) activeStreamingMessage.loading = false
   if (runId.value) {
     const stoppingRunId = runId.value
     try {
-      await stopChatRun(stoppingRunId)
+      await stopChatRun(stoppingRunId, { pauseQueue })
     } catch {
       // 任务可能刚好自然结束；run 状态查询会给出终态
     }
@@ -495,6 +536,47 @@ const stop = async () => {
 
 const goBack = () => {
   void router.push({ path: '/m/chat' })
+}
+
+/* ---------------- 对话排队（与桌面同源） ---------------- */
+
+const sendQueuedMessage = (item: ChatQueueItem): boolean => {
+  if (busy.value) return false
+  query.value = item.query
+  imageUrls.value = [...(item.image_urls || [])]
+  void send().catch(() => {})
+  return true
+}
+
+const handleQueueChoice = async () => {
+  const ok = await chatQueue.chooseQueue()
+  if (!ok) return
+  query.value = ''
+  imageUrls.value = []
+  Message.success(t('chat.queue.enqueued'))
+}
+
+const handleQueueInterrupt = async () => {
+  const pending = chatQueue.consumePending()
+  if (!pending) return
+  query.value = pending.query
+  imageUrls.value = [...(pending.imageUrls || [])]
+  await stop({ pauseQueue: false })
+  const idle = await waitForIdleOrTimeout(() => busy.value, 8000)
+  if (!idle) {
+    // 收口超时：本地强制复位，保证新消息立即发出（后端已收到停止标记）
+    if (runId.value) {
+      try {
+        await forceStopChatRun(runId.value, { pauseQueue: false })
+      } catch {
+        // 后台可能已自然结束
+      }
+    }
+    stopRunPolling()
+    activeStreamingMessage = null
+    runId.value = ''
+  }
+  await send()
 }
 
 const pickerVisible = ref(false)
@@ -622,13 +704,18 @@ onMounted(() => {
   void loadCapabilities()
   void loadDevice()
   void openSession()
+  chatQueue.startPolling()
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 watch(() => route.params.id, openSession)
 watch(deviceId, loadDevice)
+watch(conversationId, () => {
+  void chatQueue.refresh()
+})
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   stopRunPolling()
+  chatQueue.stopPolling()
   if (recorder) {
     try {
       void recorder.stop()

@@ -178,16 +178,25 @@ export const getChatRunStatus = (run_id: string) => {
   )
 }
 
-export const stopChatRun = (run_id: string) => {
+/** 停止 run。pauseQueue=false 用于「立即发送（打断）」：队列继续在下一轮消费。 */
+export const stopChatRun = (
+  run_id: string,
+  options: { pauseQueue?: boolean } = {},
+) => {
   return post<BaseResponse<Record<string, unknown>>>(
     `/assistant-agent/chat/runs/${encodeURIComponent(run_id)}/stop`,
+    { body: { pause_queue: options.pauseQueue !== false } },
   )
 }
 
 /** 停止超时兜底：强制把 run 状态机收口到 cancelled。 */
-export const forceStopChatRun = (run_id: string) => {
+export const forceStopChatRun = (
+  run_id: string,
+  options: { pauseQueue?: boolean } = {},
+) => {
   return post<BaseResponse<Record<string, unknown>>>(
     `/assistant-agent/chat/runs/${encodeURIComponent(run_id)}/force-stop`,
+    { body: { pause_queue: options.pauseQueue !== false } },
   )
 }
 

@@ -2,6 +2,7 @@
 import AiDynamicBackground from '@/shared/components/AiDynamicBackground.vue'
 import AiMessage from '@/shared/components/AiMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ChatSubmitChoiceModal from '@/shared/components/ChatSubmitChoiceModal.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import ChatClarifyCard from '@/shared/components/chat/ChatClarifyCard.vue'
 import type { ClarifyOption, MemoryClarifyPrompt } from '@/shared/models/memory-clarify'
@@ -12,6 +13,9 @@ import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversa
 import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
+import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
+import { adminChatQueueApi, chatQueueApi, type ChatQueueItem } from '@/shared/services/chat-queue'
 import {
   useDebugChat,
   useDeleteDebugConversation,
@@ -150,6 +154,25 @@ const { loading: debugChatLoading, handleDebugChat } = useDebugChat({ admin: pro
 const { handleStopDebugChat } = useStopDebugChat({
   admin: props.adminMode,
 })
+
+// 对话排队：管理端调试走 /admin 前缀的同一队列服务（admin token 不能访问用户端接口）。
+const chatQueue = useChatQueue({
+  scope: props.adminMode ? 'admin-app-debug' : 'app-debug',
+  getConversationId: () => selectedConversationId.value,
+  isRunning: () => debugChatLoading.value,
+  sendQueued: (item) => sendQueuedMessage(item),
+  onError: (message) => Message.warning(message),
+  api: props.adminMode
+    ? adminChatQueueApi(String(props.app?.id || ''))
+    : chatQueueApi,
+})
+const {
+  items: chatQueueItems,
+  paused: chatQueuePaused,
+  claiming: chatQueueClaiming,
+  choiceVisible: chatQueueChoiceVisible,
+} = chatQueue
+let userStopped = false
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
 const { loading: audioToTextLoading, text, handleAudioToText } = useAudioToText()
 const { startAudioStream, stopAudioStream } = useAudioPlayer()
@@ -484,15 +507,16 @@ const handleScroll = async (event: UIEvent) => {
 const clarifyPrompt = ref<MemoryClarifyPrompt | null>(null)
 
 const handleSubmit = async () => {
+  userStopped = false
   // 5.1 检测是否录入了query，如果没有则结束
   if (query.value.trim() === '') {
     Message.warning(t('appStudio.debug.emptyQuery'))
     return
   }
 
-  // 5.2 检测上次提问是否结束，如果没结束不能发起新提问
+  // 5.2 检测上次提问是否结束：运行中提交弹「立即发送（打断）/ 排队等待」
   if (debugChatLoading.value) {
-    Message.warning(t('appStudio.debug.previousRequestPending'))
+    chatQueue.openChoice({ query: query.value.trim(), imageUrls: [...image_urls.value] })
     return
   }
   if (image_urls.value.length > 0 && !canImageInput.value) {
@@ -612,12 +636,47 @@ const handleSubmit = async () => {
   if (props.text_to_speech.enable && props.text_to_speech.auto_play && message_id.value) {
     startAudioStream(message_id.value)
   }
+
+  // 队列驱动：本轮结束自动发送下一条；用户停止不自动续跑。
+  chatQueue.notifyRoundFinished({ stoppedByUser: userStopped })
+}
+
+/* ---------------- 对话排队 ---------------- */
+
+const sendQueuedMessage = (item: ChatQueueItem): boolean => {
+  if (debugChatLoading.value) return false
+  query.value = item.query
+  image_urls.value = [...(item.image_urls || [])]
+  void handleSubmit().catch(() => {})
+  return true
+}
+
+const handleQueueChoice = async () => {
+  const ok = await chatQueue.chooseQueue()
+  if (!ok) return
+  query.value = ''
+  image_urls.value = []
+  Message.success(t('chat.queue.enqueued'))
+}
+
+const handleQueueInterrupt = async () => {
+  const pending = chatQueue.consumePending()
+  if (!pending) return
+  query.value = pending.query
+  image_urls.value = [...(pending.imageUrls || [])]
+  await handleStop({ pauseQueue: false })
+  const idle = await waitForIdleOrTimeout(() => debugChatLoading.value, 8000)
+  if (!idle) debugChatLoading.value = false
+  await handleSubmit()
 }
 
 // 6.定义停止调试会话函数
-const handleStop = async () => {
+const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
   // 6.1 如果没有任务id或者未在加载中，则直接停止
   if (task_id.value === '' || !debugChatLoading.value) return
+  const pauseQueue = options.pauseQueue !== false
+  userStopped = true
+  if (pauseQueue) void chatQueue.pause()
 
   // 6.2 调用api接口中断请求
   await handleStopDebugChat(props.app?.id, task_id.value)
@@ -749,6 +808,7 @@ onMounted(async () => {
     scrollChatToBottom()
   }
   adjustQueryTextareaHeight()
+  chatQueue.startPolling()
 })
 
 watch(
@@ -783,6 +843,7 @@ onUnmounted(() => {
   isStreamingResponse.value = false
   stopAutoScrollTicker()
   stopAudioStream()
+  chatQueue.stopPolling()
 })
 </script>
 
@@ -949,9 +1010,15 @@ onUnmounted(() => {
               :streaming="debugChatLoading"
               :audio-to-text-loading="audioToTextLoading"
               :is-recording="isRecording"
+              :allow-submit-while-streaming="true"
+              :queued-messages="chatQueueItems"
+              :queue-paused="chatQueuePaused"
+              :queue-claiming="chatQueueClaiming"
               :clear-title="t('appStudio.debug.clearSession')"
               :placeholder="t('appStudio.debug.placeholder')"
               @clear="handleClearConversation"
+              @remove-queued="chatQueue.remove"
+              @resume-queue="chatQueue.resume"
               @upload="triggerFileInput"
               @file-change="(event) => handleFileChange(event)"
               @input="() => adjustQueryTextareaHeight()"
@@ -963,8 +1030,13 @@ onUnmounted(() => {
               "
               @start-record="handleStartRecord"
               @stop-record="handleStopRecord"
-              @stop="handleStop"
+              @stop="() => handleStop()"
               @submit="handleSubmit"
+            />
+            <ChatSubmitChoiceModal
+              :visible="chatQueueChoiceVisible"
+              @queue="handleQueueChoice"
+              @interrupt="handleQueueInterrupt"
             />
           </div>
           <!-- 底部提示信息 -->

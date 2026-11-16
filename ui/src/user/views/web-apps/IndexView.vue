@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AiMessage from '@/shared/components/AiMessage.vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import ChatSubmitChoiceModal from '@/shared/components/ChatSubmitChoiceModal.vue'
 import ToolConfirmationCard from '@/shared/components/ToolConfirmationCard.vue'
 import HumanMessage from '@/shared/components/HumanMessage.vue'
 import ChatConversationSkeleton from '@/shared/components/skeletons/ChatConversationSkeleton.vue'
@@ -10,6 +11,9 @@ import { useGenerateSuggestedQuestions } from '@/shared/hooks/use-ai'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
 import { useAudioPlayer, useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
+import { useChatQueue } from '@/shared/hooks/use-chat-queue'
+import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
+import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import {
   useDeleteConversation,
   useGetConversationMessagesWithPage,
@@ -44,6 +48,7 @@ import {
 } from '@/shared/views/chat-message-size'
 import { normalizeMessageMetrics, type MessageMetrics } from '@/shared/views/chat-metrics'
 import { cloneDeep } from 'lodash'
+import { useI18n } from 'vue-i18n'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { DynamicScroller, DynamicScrollerItem } from 'vue-virtual-scroller'
@@ -52,6 +57,7 @@ import UpdateNameModal from './components/UpdateNameModal.vue'
 
 // 1.定义页面所需数据
 const route = useRoute()
+const { t } = useI18n()
 const updateConversationNameModalVisible = ref(false)
 const updateConversationNameId = ref('')
 type ConversationSummary = GetWebAppConversationsResponse['data'][number]
@@ -114,6 +120,25 @@ const {
 const { handleUpdateConversationIsPinned } = useUpdateConversationIsPinned()
 const { loading: webAppChatLoading, handleWebAppChat } = useWebAppChat()
 const { handleStopWebAppChat } = useStopWebAppChat()
+
+// 对话排队：与助手共用服务端队列（web_app 会话由当前账号创建）。
+const chatQueue = useChatQueue({
+  scope: 'web-app',
+  getConversationId: () => {
+    const id = String(selectedConversation.value || '')
+    return id === 'new_conversation' ? '' : id
+  },
+  isRunning: () => webAppChatLoading.value,
+  sendQueued: (item) => sendQueuedMessage(item),
+  onError: (message) => Message.warning(message),
+})
+const {
+  items: chatQueueItems,
+  paused: chatQueuePaused,
+  claiming: chatQueueClaiming,
+  choiceVisible: chatQueueChoiceVisible,
+} = chatQueue
+let userStopped = false
 const { suggested_questions, handleGenerateSuggestedQuestions } = useGenerateSuggestedQuestions()
 const can_image_input = computed(() => {
   if (web_app.value) {
@@ -300,6 +325,7 @@ const handleScroll = async (event: UIEvent) => {
 
 // 11.定义输入框提交函数
 const handleSubmit = async () => {
+  userStopped = false
   // 11.1 检测是否录入了query，如果没有则结束
   if (query.value.trim() === '') {
     Message.warning('用户提问不能为空')
@@ -322,7 +348,8 @@ const handleSubmit = async () => {
       }
       return
     }
-    Message.warning('上一次提问还未结束，请稍等')
+    // 非工具确认期：运行中提交弹「立即发送（打断）/ 排队等待」。
+    chatQueue.openChoice({ query: query.value.trim(), imageUrls: [...image_urls.value] })
     return
   }
   if (image_urls.value.length > 0 && !can_image_input.value) {
@@ -455,6 +482,9 @@ const handleSubmit = async () => {
       startAudioStream(message_id.value)
     }
   }
+
+  // 队列驱动：本轮结束自动发送下一条；用户停止不自动续跑。
+  chatQueue.notifyRoundFinished({ stoppedByUser: userStopped })
 }
 
 // 12.定义切换会话处理器
@@ -469,12 +499,44 @@ const changeConversation = async (conversation_id: string) => {
 }
 
 // 13.定义停止会话函数
-const handleStop = async () => {
+const handleStop = async (options: { pauseQueue?: boolean } = {}) => {
   // 13.1 如果没有任务id或者未在加载中，则直接停止
   if (task_id.value === '' || !webAppChatLoading.value) return
+  const pauseQueue = options.pauseQueue !== false
+  userStopped = true
+  if (pauseQueue) void chatQueue.pause()
 
   // 13.2 调用api接口中断请求
   await handleStopWebAppChat(String(route.params?.token), task_id.value)
+}
+
+/* ---------------- 对话排队（与助手同源） ---------------- */
+
+const sendQueuedMessage = (item: ChatQueueItem): boolean => {
+  if (webAppChatLoading.value) return false
+  query.value = item.query
+  image_urls.value = [...(item.image_urls || [])]
+  void handleSubmit().catch(() => {})
+  return true
+}
+
+const handleQueueChoice = async () => {
+  const ok = await chatQueue.chooseQueue()
+  if (!ok) return
+  query.value = ''
+  image_urls.value = []
+  Message.success(t('chat.queue.enqueued'))
+}
+
+const handleQueueInterrupt = async () => {
+  const pending = chatQueue.consumePending()
+  if (!pending) return
+  query.value = pending.query
+  image_urls.value = [...(pending.imageUrls || [])]
+  await handleStop({ pauseQueue: false })
+  const idle = await waitForIdleOrTimeout(() => webAppChatLoading.value, 8000)
+  if (!idle) webAppChatLoading.value = false
+  await handleSubmit()
 }
 
 const handleConfirmTool = async (id: string, remember = false) => {
@@ -595,11 +657,18 @@ onMounted(async () => {
   // 16.3 默认新增空白会话
   addConversation()
   await nextTick(() => adjustQueryTextareaHeight())
+  chatQueue.startPolling()
+})
+
+// 会话切换：立即同步该会话的排队队列
+watch(selectedConversation, () => {
+  void chatQueue.refresh()
 })
 
 // 18.页面卸载后停止播放
 onUnmounted(() => {
   stopAudioStream()
+  chatQueue.stopPolling()
 })
 </script>
 
@@ -879,6 +948,10 @@ onUnmounted(() => {
             :audio-to-text-loading="audioToTextLoading"
             :is-recording="isRecording"
             :is-input-breathing="isInputBreathing"
+            :allow-submit-while-streaming="true"
+            :queued-messages="chatQueueItems"
+            :queue-paused="chatQueuePaused"
+            :queue-claiming="chatQueueClaiming"
             clear-title="新增会话"
             :placeholder="`给 &quot;${web_app?.name ?? '聊天机器人'}&quot; 发送消息`"
             @clear="addConversation"
@@ -893,8 +966,15 @@ onUnmounted(() => {
             "
             @start-record="handleStartRecord"
             @stop-record="handleStopRecord"
-            @stop="handleStop"
+            @stop="() => handleStop()"
+            @remove-queued="chatQueue.remove"
+            @resume-queue="chatQueue.resume"
             @submit="handleSubmit"
+          />
+          <ChatSubmitChoiceModal
+            :visible="chatQueueChoiceVisible"
+            @queue="handleQueueChoice"
+            @interrupt="handleQueueInterrupt"
           />
         </div>
         <!-- 底部提示信息 -->
