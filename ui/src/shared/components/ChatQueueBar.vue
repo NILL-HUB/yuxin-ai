@@ -41,7 +41,11 @@ const { t } = useI18n()
         </svg>
       </span>
       <span class="chat-queue__title">
-        {{ t('chat.queue.title', { count: items.length }) }}
+        {{
+          items.length > 0
+            ? t('chat.queue.title', { count: items.length })
+            : t('chat.queue.titleGeneric')
+        }}
       </span>
       <span v-if="paused" class="chat-queue__badge">{{ t('chat.queue.paused') }}</span>
       <span v-else-if="active" class="chat-queue__badge chat-queue__badge--active">

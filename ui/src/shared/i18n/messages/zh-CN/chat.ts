@@ -23,6 +23,7 @@ export default  {
     },
     queue: {
       title: '排队 {count} 条',
+      titleGeneric: '排队任务',
       paused: '已暂停',
       running: '执行中',
       resume: '继续发送',

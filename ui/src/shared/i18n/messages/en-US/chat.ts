@@ -23,6 +23,7 @@ export default  {
     },
     queue: {
       title: 'Queued: {count}',
+      titleGeneric: 'Queued task',
       paused: 'Paused',
       running: 'Running',
       resume: 'Resume queue',
