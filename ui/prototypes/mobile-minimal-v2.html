@@ -1,0 +1,1503 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>钰见我 · 手机端极简首屏 v2（会话动态路由）</title>
+<style>
+  /* ============================================================
+     移动端 v2：现有手机端拆分 + 极简首屏
+     - 主界面说话/打字 = 默认新建会话
+     - 右上角「会话记录」胶囊 = 原会话列表
+     - 待处理角标只在有待办时显示；头像展开「我的」
+     - 指代句（"之前的图片怎么样了"）自动续接到旧会话
+     ============================================================ */
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --st-run: #2d6bff; --st-run-soft: rgba(45,107,255,.10);
+    --st-wait: #e08a00; --st-wait-soft: rgba(224,138,0,.12);
+    --st-done: #0e9f6e; --st-done-soft: rgba(14,159,110,.12);
+  }
+  .t-biz {
+    --bg: #f4f6fa; --surface: #ffffff; --surface2: #eef2f7;
+    --brand: #2d6bff; --brand-soft: #e8efff; --brand-text: #1d4ed8;
+    --border: #e2e8f0; --border-strong: #cbd5e1;
+    --text: #0f172a; --text2: #334155; --muted: #64748b; --subtle: #94a3b8;
+    --radius: 16px;
+    --shadow-card: 0 1px 2px rgba(15,23,42,.04), 0 8px 22px rgba(15,23,42,.06);
+    --glow: radial-gradient(680px 320px at 50% -40px, rgba(45,107,255,.12), transparent 72%);
+  }
+  .t-barbie {
+    --bg: #fff5f9; --surface: #fffafc; --surface2: #fff0f6;
+    --brand: #e91e63; --brand-soft: #fce4ec; --brand-text: #c2185b;
+    --border: #f8d8e6; --border-strong: #f0bcd2;
+    --text: #310015; --text2: #5a1f3a; --muted: #a64b74; --subtle: #c988a6;
+    --radius: 22px;
+    --shadow-card: 0 2px 8px rgba(233,30,99,.06), 0 8px 22px rgba(233,30,99,.08);
+    --glow: radial-gradient(680px 320px at 50% -40px, rgba(233,30,99,.12), transparent 72%);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font-family: var(--font); background: #e9edf3; color: #0f172a; -webkit-font-smoothing: antialiased; }
+
+  .proto-bar {
+    position: sticky; top: 0; z-index: 50;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; background: #111827; color: #e5e7eb; font-size: 13px;
+  }
+  .proto-bar strong { color: #fff; }
+  .proto-bar .sep { width: 1px; height: 18px; background: #374151; }
+  .proto-bar button {
+    font: inherit; cursor: pointer; border: 1px solid #374151; background: #1f2937; color: #d1d5db;
+    padding: 5px 12px; border-radius: 999px;
+  }
+  .proto-bar button.on { background: #fff; color: #111827; border-color: #fff; }
+
+  .stage { padding: 30px 24px 70px; display: flex; justify-content: center; }
+  .grid { display: grid; grid-template-columns: repeat(3, 412px); gap: 44px 44px; }
+  .cell { width: 412px; padding: 12px; }
+  .cap { margin: 0 2px 12px; padding: 0 2px; font-size: 12.5px; color: #475569; line-height: 1.5; }
+  .cap b { display: block; font-size: 13.5px; color: #0f172a; margin-bottom: 2px; }
+
+  .phone {
+    position: relative; width: 390px; height: 844px; border-radius: 46px;
+    background: var(--bg); overflow: hidden;
+    display: flex; flex-direction: column; color: var(--text);
+    box-shadow: 0 0 0 10px #0f172a, 0 0 0 11.5px #3b4759, 0 26px 60px rgba(15,23,42,.22);
+  }
+  .phone::before { content: ""; position: absolute; inset: 0; background: var(--glow); pointer-events: none; }
+  .i { width: 18px; height: 18px; display: block; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .i.s12 { width: 12px; height: 12px; }
+  .i.s14 { width: 14px; height: 14px; }
+  .i.s16 { width: 16px; height: 16px; }
+  .i.s20 { width: 20px; height: 20px; }
+
+  .statusbar {
+    position: relative; z-index: 2; height: 44px; flex: none;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 28px 0 32px; font-size: 13px; font-weight: 700;
+  }
+  .sb-icons { display: flex; align-items: center; gap: 6px; }
+  .sb-battery { width: 20px; height: 11px; border: 1.4px solid currentColor; border-radius: 3px; position: relative; }
+  .sb-battery::after { content: ""; position: absolute; inset: 1.5px 5px 1.5px 1.5px; background: currentColor; border-radius: 1.5px; }
+
+  /* 顶栏：品牌 + 会话胶囊 + 条件角标 + 头像 */
+  .m-top {
+    position: relative; z-index: 2; height: 50px; flex: none;
+    display: flex; align-items: center; gap: 6px; padding: 0 14px;
+  }
+  .m-brand { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .m-brand-mark {
+    width: 24px; height: 24px; border-radius: 8px; background: var(--brand); color: #fff;
+    font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--brand) 32%, transparent);
+  }
+  .m-brand-name { font-size: 13px; font-weight: 700; }
+  .m-top-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+
+  .chat-pill {
+    display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+    height: 30px; padding: 0 10px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 11.5px; font-weight: 600; color: var(--text2);
+    box-shadow: 0 1px 2px rgba(15,23,42,.04);
+  }
+  .chat-pill .i { color: var(--muted); }
+  .chat-pill .n { color: var(--subtle); font-weight: 600; }
+
+  .bell-btn {
+    position: relative; width: 30px; height: 30px; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    color: var(--muted);
+  }
+  .bell-btn .num {
+    position: absolute; top: -1px; right: -1px; min-width: 15px; height: 15px; padding: 0 4px;
+    border-radius: 999px; background: var(--st-wait); color: #fff;
+    font-size: 9px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+    border: 1.5px solid var(--bg);
+  }
+
+  .m-avatar {
+    position: relative; width: 30px; height: 30px; border-radius: 50%; flex: none; cursor: pointer;
+    background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 45%, #fff));
+    color: #fff; font-size: 11.5px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  .m-body { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .home-indicator {
+    position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+    width: 134px; height: 5px; border-radius: 3px; background: var(--text); opacity: .22; z-index: 25;
+  }
+
+  /* 首屏 */
+  .m-center {
+    flex: 1; min-height: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 0 24px 64px; text-align: center;
+  }
+  .m-presence { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .m-orb {
+    width: 26px; height: 26px; border-radius: 50%;
+    background: radial-gradient(circle at 32% 30%, color-mix(in srgb, var(--brand) 55%, #fff), var(--brand) 72%);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 10%, transparent), 0 6px 16px color-mix(in srgb, var(--brand) 28%, transparent);
+  }
+  .m-presence span { font-size: 12px; color: var(--muted); }
+  .m-presence b { color: var(--text2); font-weight: 600; }
+  .m-title { font-size: 26px; font-weight: 700; letter-spacing: -.4px; margin: 0 0 24px; line-height: 1.3; }
+  .m-title .soft { color: var(--muted); font-weight: 600; }
+
+  .m-talk { display: flex; flex-direction: column; align-items: center; gap: 13px; }
+  .mic-big {
+    width: 92px; height: 92px; border-radius: 50%; cursor: pointer;
+    background: var(--brand); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow:
+      0 0 0 12px color-mix(in srgb, var(--brand) 10%, transparent),
+      0 0 0 26px color-mix(in srgb, var(--brand) 5%, transparent),
+      0 16px 38px color-mix(in srgb, var(--brand) 34%, transparent);
+  }
+  .m-talk .hint { font-size: 12.5px; color: var(--muted); }
+  .m-kb {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    height: 32px; padding: 0 13px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 11.5px; color: var(--subtle);
+  }
+  .m-hint { margin-top: 20px; font-size: 11.5px; color: var(--subtle); line-height: 1.65; }
+  .m-hint b { color: var(--muted); font-weight: 600; }
+  .m-foot { flex: none; padding: 0 0 26px; text-align: center; font-size: 10px; color: var(--subtle); }
+
+  /* 语音态 */
+  .voice-phone { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .voice-phone::before {
+    content: ""; position: absolute; inset: -50px 0 0; pointer-events: none;
+    background: radial-gradient(560px 460px at 50% 34%, color-mix(in srgb, var(--brand) 22%, transparent), transparent 72%);
+  }
+  .voice-body {
+    position: relative; z-index: 1; flex: 1; min-height: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 0 30px 40px; text-align: center;
+  }
+  .voice-state { font-size: 11.5px; color: var(--muted); margin-bottom: 22px; }
+  .voice-wave { display: flex; align-items: center; gap: 4.5px; height: 56px; margin-bottom: 26px; }
+  .voice-wave i {
+    width: 5px; border-radius: 999px; display: block;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 55%, #fff), var(--brand));
+  }
+  .voice-text { font-size: 18.5px; line-height: 1.55; font-weight: 650; letter-spacing: -.2px; max-width: 320px; }
+  .voice-text .pending { color: var(--subtle); font-weight: 600; }
+  .voice-tip { margin-top: 14px; font-size: 11px; color: var(--subtle); }
+  .voice-foot { position: relative; z-index: 1; flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px; padding-bottom: 34px; }
+  .voice-mic {
+    width: 68px; height: 68px; border-radius: 50%; background: var(--brand); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 0 11px color-mix(in srgb, var(--brand) 12%, transparent), 0 14px 34px color-mix(in srgb, var(--brand) 34%, transparent);
+  }
+  .voice-foot .t { font-size: 11px; color: var(--muted); }
+  .voice-foot .t b { color: var(--text2); }
+
+  /* 语音手势提示 */
+  .gesture-row { display: flex; justify-content: center; gap: 10px; margin-top: 18px; }
+  .gesture {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10px; color: var(--subtle);
+    background: var(--surface); border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 999px;
+  }
+  .gesture .i { color: var(--muted); }
+  .voice-state.is-lock { color: var(--brand-text); font-weight: 700; display: inline-flex; align-items: center; gap: 5px; }
+  .voice-state.is-lock .i { color: var(--brand-text); }
+  .mic-lock { position: relative; }
+  .mic-lock .lock-badge {
+    position: absolute; right: -3px; bottom: -2px; width: 24px; height: 24px; border-radius: 50%;
+    background: var(--surface); border: 1px solid var(--border-strong); color: var(--brand-text);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 6px rgba(15,23,42,.12);
+  }
+
+  /* 实时对话（全双工） */
+  .rt-body {
+    position: relative; z-index: 1; flex: 1; min-height: 0;
+    padding: 8px 16px 0; display: flex; flex-direction: column; gap: 9px; overflow: hidden;
+  }
+  .rt-turn { font-size: 10px; color: var(--subtle); margin-top: 5px; }
+  .rt-turn.user { align-self: flex-end; }
+  .rt-bubble { max-width: 86%; padding: 10px 13px; border-radius: 16px; font-size: 13.5px; line-height: 1.6; }
+  .rt-bubble.ai {
+    background: var(--surface); border: 1px solid var(--border);
+    border-bottom-left-radius: 4px; box-shadow: var(--shadow-card);
+  }
+  .rt-bubble.user { background: var(--brand-soft); margin-left: auto; border-bottom-right-radius: 4px; }
+  .rt-foot { position: relative; z-index: 1; flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 0 34px; }
+  .rt-status { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); }
+  .rt-status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); }
+  .rt-status .dot.speaking { background: var(--brand); }
+  .rt-mic {
+    width: 64px; height: 64px; border-radius: 50%; background: var(--brand); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 0 10px color-mix(in srgb, var(--brand) 12%, transparent), 0 12px 30px color-mix(in srgb, var(--brand) 32%, transparent);
+  }
+  .rt-foot .t { font-size: 10.5px; color: var(--subtle); }
+
+  /* 会话管理 */
+  .manage-all { display: flex; align-items: center; gap: 8px; padding: 10px 4px; font-size: 12px; color: var(--text2); border-bottom: 1px solid var(--border); }
+  .manage-count { margin-left: auto; font-size: 10.5px; color: var(--subtle); }
+  .manage-row { display: flex; align-items: center; gap: 10px; padding: 12px 4px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .manage-main { flex: 1; min-width: 0; }
+  .check {
+    width: 22px; height: 22px; border-radius: 50%; flex: none;
+    border: 1.5px solid var(--border-strong); color: transparent;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .check.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .check .i { width: 12px; height: 12px; }
+  .manage-actions { flex: none; display: flex; gap: 10px; padding: 10px 14px 28px; }
+  .manage-act {
+    flex: 1; height: 44px; border-radius: 12px;
+    border: 1px solid var(--border-strong); background: var(--surface);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 600; color: var(--text2);
+  }
+  .manage-act.danger { color: #dc2626; border-color: rgba(220,38,38,.35); }
+  .clarify-new { display: block; margin-top: 12px; font-size: 11.5px; color: var(--brand-text); text-decoration: underline; }
+
+  /* 对话流 */
+  .m-thread { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .m-thread-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 6px 16px 0; }
+  .m-msg-user { display: flex; justify-content: flex-end; margin-bottom: 15px; }
+  .m-msg-user .bubble {
+    max-width: 82%; background: var(--brand-soft); color: var(--text);
+    padding: 10px 13px; border-radius: 16px 16px 4px 16px;
+    font-size: 13.5px; line-height: 1.55;
+  }
+  .m-msg-ai { display: flex; gap: 8px; margin-bottom: 14px; }
+  .m-ai-avatar {
+    width: 22px; height: 22px; border-radius: 8px; flex: none; margin-top: 2px;
+    background: var(--brand); color: #fff; font-size: 9.5px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .m-ai-body { min-width: 0; flex: 1; font-size: 13.5px; line-height: 1.65; }
+  .m-ai-body p { margin: 0 0 6px; }
+  .m-ai-body p:last-child { margin-bottom: 0; }
+  .m-ai-body strong { font-weight: 650; }
+
+  .m-card {
+    margin-top: 9px; padding: 12px 13px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-card);
+  }
+  .m-card-head { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 700; color: var(--muted); }
+  .m-card-head .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-run); }
+  .m-card-head.wait { color: var(--st-wait); }
+  .m-card-head.wait .dot { background: var(--st-wait); }
+  .m-card-title { font-size: 13px; font-weight: 650; margin-top: 5px; }
+  .m-card-desc { font-size: 11px; line-height: 1.55; color: var(--muted); margin-top: 2px; }
+  .m-bar { height: 4.5px; border-radius: 999px; background: var(--surface2); overflow: hidden; margin-top: 8px; }
+  .m-bar > i { display: block; height: 100%; border-radius: 999px; background: var(--st-run); }
+  .m-say {
+    display: inline-flex; align-items: center; gap: 5px;
+    margin-top: 8px; font-size: 10.5px; color: var(--muted);
+    background: var(--surface2); border-radius: 999px; padding: 4px 9px;
+  }
+  .m-say .i { color: var(--brand-text); }
+
+  .m-dock { flex: none; padding: 10px 14px 28px; }
+  .m-composer {
+    display: flex; align-items: center; gap: 8px;
+    min-height: 50px; padding: 8px 9px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 999px; box-shadow: var(--shadow-card);
+  }
+  .m-mic-btn {
+    width: 34px; height: 34px; border-radius: 50%; flex: none; cursor: pointer;
+    background: var(--brand-soft); color: var(--brand-text);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .m-composer .ph { flex: 1; min-width: 0; font-size: 12.5px; color: var(--subtle); }
+  .m-send {
+    width: 34px; height: 34px; border-radius: 50%; flex: none; cursor: pointer;
+    background: var(--brand); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 30%, transparent);
+  }
+
+  /* 二级页顶栏 */
+  .m-nav {
+    position: relative; z-index: 2; height: 48px; flex: none;
+    display: flex; align-items: center; gap: 10px; padding: 0 12px;
+  }
+  .m-back {
+    width: 32px; height: 32px; border-radius: 10px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; color: var(--text2);
+  }
+  .m-nav-title { font-size: 15px; font-weight: 700; }
+  .m-nav-right { margin-left: auto; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .device-mini {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 26px; padding: 0 8px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 10.5px; font-weight: 600; color: var(--text2);
+  }
+  .device-mini .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--st-done); }
+
+  /* 会话记录页 */
+  .m-page { position: relative; z-index: 1; flex: 1; min-height: 0; overflow: hidden; padding: 4px 16px 0; }
+  .page-hint { font-size: 11px; color: var(--subtle); margin: 2px 2px 12px; line-height: 1.55; }
+  .sess-group-title { font-size: 10.5px; font-weight: 700; color: var(--subtle); margin: 12px 2px 7px; letter-spacing: .2px; }
+  .sess-row {
+    display: flex; align-items: flex-start; gap: 10px; cursor: pointer;
+    padding: 12px 13px; margin-bottom: 8px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-card);
+  }
+  .sess-ico {
+    width: 32px; height: 32px; border-radius: 10px; flex: none;
+    background: var(--brand-soft); color: var(--brand-text);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .sess-main { flex: 1; min-width: 0; }
+  .sess-title { font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 6px; }
+  .sess-desc { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sess-meta { font-size: 10px; color: var(--subtle); margin-top: 5px; }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+  .status-dot.run { background: var(--st-run); }
+  .status-dot.wait { background: var(--st-wait); }
+  .sess-tag { font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 999px; }
+  .sess-tag.wait { color: var(--st-wait); background: var(--st-wait-soft); }
+  .sess-tag.run { color: var(--st-run); background: var(--st-run-soft); }
+
+  /* 路由提示条 */
+  .route-toast {
+    display: flex; align-items: center; gap: 6px;
+    margin: 2px 2px 10px; padding: 7px 9px;
+    font-size: 10.5px; color: var(--brand-text);
+    background: var(--brand-soft); border-radius: 9px;
+  }
+  .route-toast b { font-weight: 700; }
+  .route-toast .undo { margin-left: auto; color: var(--muted); text-decoration: underline; }
+
+  /* 审批列表 */
+  .approve-card {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 13px 13px; margin-bottom: 10px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-card);
+  }
+  .approve-main { flex: 1; min-width: 0; }
+  .approve-tag { font-size: 10px; font-weight: 700; color: var(--st-wait); background: var(--st-wait-soft); padding: 2px 7px; border-radius: 999px; }
+  .approve-tag.done { color: var(--st-done); background: var(--st-done-soft); }
+  .approve-title { font-size: 13px; font-weight: 650; margin-top: 5px; }
+  .approve-desc { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.5; }
+  .approve-time { font-size: 10px; color: var(--subtle); margin-top: 5px; }
+
+  /* 我的抽屉 */
+  .sheet-mask { position: absolute; inset: 0; z-index: 20; background: rgba(15,23,42,.45); }
+  .sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 21;
+    background: var(--surface); border-radius: 24px 24px 0 0;
+    padding: 18px 18px 30px; box-shadow: 0 -12px 40px rgba(15,23,42,.18);
+  }
+  .sheet-grip { width: 36px; height: 4px; border-radius: 2px; background: var(--border-strong); margin: 0 auto 14px; }
+  .sheet-title { font-size: 18px; font-weight: 700; }
+  .sheet-desc { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.6; }
+  .me-head { display: flex; align-items: center; gap: 11px; padding-bottom: 14px; }
+  .me-avatar {
+    width: 46px; height: 46px; border-radius: 50%;
+    background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 45%, #fff));
+    color: #fff; font-size: 17px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .me-name { font-size: 15px; font-weight: 700; }
+  .me-plan { font-size: 10.5px; color: var(--muted); margin-top: 3px; }
+  .me-list { border-top: 1px solid var(--border); }
+  .me-row { display: flex; align-items: center; gap: 10px; padding: 12px 2px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .me-row:last-child { border-bottom: 0; }
+  .me-row .i { color: var(--muted); }
+  .me-row .label { flex: 1; font-size: 12.5px; }
+  .me-row .value { font-size: 10.5px; color: var(--subtle); }
+  .me-row.danger .label { color: #dc2626; }
+  .dev-state { font-size: 10.5px; color: var(--muted); }
+  .dev-state .green { color: var(--st-done); font-weight: 600; }
+
+  /* 新会话：执行位置选择 */
+  .dev-list { margin-top: 14px; display: flex; flex-direction: column; }
+  .dev-row {
+    display: flex; align-items: center; gap: 11px; padding: 11px 2px;
+    border-bottom: 1px solid var(--border); cursor: pointer;
+  }
+  .dev-row:last-child { border-bottom: 0; }
+  .dev-ico {
+    width: 36px; height: 36px; border-radius: 11px; flex: none;
+    background: var(--surface2); color: var(--text2);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .dev-ico.on { background: var(--brand-soft); color: var(--brand-text); }
+  .dev-main { flex: 1; min-width: 0; }
+  .dev-name { font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 6px; }
+  .dev-check { color: var(--brand-text); }
+  .dev-row.is-disabled { opacity: .55; cursor: not-allowed; }
+  .soon {
+    font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+    color: var(--subtle); background: var(--surface2);
+  }
+  .sheet-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+  .sheet-cancel {
+    width: 96px; height: 46px; border-radius: 14px; flex: none;
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text2);
+    font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .sheet-start {
+    flex: 1; height: 46px; border-radius: 14px;
+    background: var(--brand); color: #fff; font-size: 14px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 8px 22px color-mix(in srgb, var(--brand) 28%, transparent);
+  }
+  .sheet-note { margin-top: 10px; font-size: 10px; color: var(--subtle); line-height: 1.5; }
+
+  /* 主题选择 */
+  .theme-body { position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 26px 24px 0; }
+  .theme-hello { font-size: 12px; color: var(--muted); }
+  .theme-title { font-size: 24px; font-weight: 700; letter-spacing: -.3px; margin: 8px 0 6px; }
+  .theme-desc { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  .theme-cards { display: flex; gap: 12px; margin-top: 26px; }
+  .theme-card {
+    flex: 1; border-radius: 18px; overflow: hidden; cursor: pointer;
+    border: 2px solid var(--border); background: var(--surface);
+  }
+  .theme-card.on { border-color: var(--brand); box-shadow: 0 10px 26px color-mix(in srgb, var(--brand) 20%, transparent); }
+  .theme-preview { height: 150px; padding: 12px; display: flex; flex-direction: column; gap: 7px; }
+  .theme-preview.biz { background: #f4f6fa; }
+  .theme-preview.barbie { background: #fff5f9; }
+  .tp-bar { height: 8px; border-radius: 4px; }
+  .tp-card { flex: 1; border-radius: 10px; }
+  .theme-name { padding: 11px 12px 12px; font-size: 12.5px; font-weight: 650; display: flex; align-items: center; gap: 6px; }
+  .theme-name .check { margin-left: auto; color: var(--brand-text); }
+  .theme-foot { margin-top: auto; padding: 0 0 30px; }
+  .theme-start {
+    height: 50px; border-radius: 16px; background: var(--brand); color: #fff;
+    font-size: 14px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 10px 26px color-mix(in srgb, var(--brand) 30%, transparent);
+  }
+  .theme-tip { text-align: center; font-size: 10.5px; color: var(--subtle); margin-top: 12px; }
+
+  /* 教程 */
+  .tour-mask { position: absolute; inset: 0; z-index: 30; border-radius: 46px; overflow: hidden; }
+  .tour-spot { position: absolute; border-radius: 20px; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(15,23,42,.55); }
+  .tour-card {
+    position: absolute; left: 24px; right: 24px;
+    background: var(--surface); border-radius: 16px; padding: 15px 16px 14px;
+    box-shadow: 0 22px 54px rgba(15,23,42,.35);
+  }
+  .tour-step { font-size: 10px; font-weight: 700; letter-spacing: .4px; color: var(--brand-text); }
+  .tour-title { font-size: 15px; font-weight: 700; margin: 5px 0 4px; }
+  .tour-desc { font-size: 11.5px; line-height: 1.65; color: var(--muted); }
+  .tour-desc b { color: var(--text2); }
+  .tour-dots { display: flex; gap: 5px; margin: 11px 0 12px; }
+  .tour-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); display: block; }
+  .tour-dots i.on { width: 17px; border-radius: 999px; background: var(--brand); }
+  .tour-actions { display: flex; align-items: center; }
+  .tour-skip { font-size: 11.5px; color: var(--subtle); }
+  .tour-next {
+    margin-left: auto; height: 32px; padding: 0 14px; border-radius: 9px;
+    background: var(--brand); color: #fff; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+
+  /* 锁屏 */
+  .lock {
+    position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;
+    background: linear-gradient(165deg, #1b2436 0%, #0e1524 52%, #1a1023 100%);
+    color: #e5e7eb;
+  }
+  .lock::before {
+    content: ""; position: absolute; inset: 0;
+    background: radial-gradient(420px 300px at 70% 8%, rgba(76,141,255,.18), transparent 70%);
+  }
+  .lock-top { position: relative; z-index: 1; text-align: center; padding: 30px 0 0; }
+  .lock-date { font-size: 13px; color: #cbd5e1; }
+  .lock-time { font-size: 62px; font-weight: 700; letter-spacing: -2px; line-height: 1.05; margin-top: 4px; }
+  .lock-note {
+    position: relative; z-index: 1; margin: 34px 14px 0; padding: 13px 14px;
+    background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.16);
+    border-radius: 18px; backdrop-filter: blur(14px);
+  }
+  .lock-note-head { display: flex; align-items: center; gap: 7px; font-size: 10.5px; color: #cbd5e1; }
+  .lock-app-ico {
+    width: 17px; height: 17px; border-radius: 5px; background: var(--brand);
+    color: #fff; font-size: 9px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  }
+  .lock-note-head .now { margin-left: auto; }
+  .lock-note-title { font-size: 13px; font-weight: 650; margin-top: 7px; color: #fff; }
+  .lock-note-body { font-size: 11.5px; color: #cbd5e1; margin-top: 3px; line-height: 1.5; }
+  .lock-foot { margin-top: auto; padding: 0 0 26px; text-align: center; font-size: 11px; color: #94a3b8; }
+
+  /* 说明区 */
+  .notes {
+    width: 1290px; max-width: 100%; margin: 0 auto 60px;
+    background: #0f172a; color: #e2e8f0; border-radius: 18px; padding: 26px 30px;
+    font-size: 13px; line-height: 1.75;
+  }
+  .notes h2 { margin: 0 0 8px; font-size: 16px; color: #fff; }
+  .notes h3 { margin: 20px 0 8px; font-size: 13.5px; color: #fff; }
+  .notes p { margin: 0 0 8px; color: #cbd5e1; }
+  .notes ul, .notes ol { margin: 4px 0 8px; padding-left: 20px; color: #cbd5e1; }
+  .notes li { margin: 4px 0; }
+  .notes table { width: 100%; border-collapse: collapse; margin: 6px 0 4px; font-size: 12.5px; }
+  .notes th, .notes td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+  .notes th { color: #93c5fd; font-weight: 600; }
+  .notes code { background: #1e293b; padding: 1px 6px; border-radius: 5px; font-size: 12px; color: #fca5a5; }
+</style>
+</head>
+<body>
+
+<div class="proto-bar">
+  <strong>钰见我 · 手机端极简首屏 v2</strong>
+  <span class="sep"></span>
+  <div style="display:flex;gap:6px;align-items:center">
+    <span style="color:#9ca3af">主题</span>
+    <button data-theme-btn="t-biz" class="on">商务白</button>
+    <button data-theme-btn="t-barbie">柔粉</button>
+  </div>
+  <span class="sep"></span>
+  <span style="color:#6b7280">390×844 · 18 屏 · 原型未落地</span>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.8 9.8 0 0 1-3.2-.6L3 21l1.7-5.1A8.4 8.4 0 1 1 21 11.5Z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8.5a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5"/><path d="M10.3 20a2 2 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="3" y="6.5" width="18" height="11" rx="2.4"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 13.4h.01M11 13.4h6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.4" rx="2.6"/><path d="M10.6 5.4h2.8"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18.5h9a4 4 0 0 0 .6-7.96A6 6 0 0 0 5.6 9.7 4.4 4.4 0 0 0 7.5 18.5Z"/></symbol>
+  <symbol id="i-computer" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2.2"/><path d="M8 20h8M12 16.5V20"/></symbol>
+  <symbol id="i-question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2 1-1.2 1.8"/><circle cx="12" cy="16.8" r=".6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.8 9l5.5 1.8-5.5 1.8L12 18l-1.8-5.4L4.7 10.8 10.2 9 12 3.5Z"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+</svg>
+
+<div class="stage">
+  <div class="grid">
+
+    <!-- ============ 1 首次进入 · 选主题 ============ -->
+    <div class="cell">
+      <div class="cap"><b>1 · 首次进入：选主题</b>第一次打开先选皮肤；之后可在「我的 → 外观」更换</div>
+      <div class="phone t-biz" id="phone-tour-1">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+        </div>
+        <div class="theme-body">
+          <div class="theme-hello">欢迎，小雅</div>
+          <div class="theme-title">先挑一个顺眼的</div>
+          <div class="theme-desc">两种皮肤功能完全一样，只改颜色；之后随时能换。</div>
+
+          <div class="theme-cards">
+            <div class="theme-card on">
+              <div class="theme-preview biz">
+                <div class="tp-bar" style="width:60%;background:#2d6bff"></div>
+                <div class="tp-bar" style="width:38%;background:#cbd5e1"></div>
+                <div class="tp-card" style="background:#fff;border:1px solid #e2e8f0;padding:9px;display:flex;flex-direction:column;gap:6px;justify-content:flex-end">
+                  <div style="height:7px;width:70%;border-radius:4px;background:#e8efff;margin-left:auto"></div>
+                  <div style="height:7px;width:86%;border-radius:4px;background:#eef2f7"></div>
+                </div>
+                <div class="tp-bar" style="width:46%;background:#e8efff"></div>
+              </div>
+              <div class="theme-name">商务白<span class="check"><svg class="i s16"><use href="#i-check"/></svg></span></div>
+            </div>
+            <div class="theme-card">
+              <div class="theme-preview barbie">
+                <div class="tp-bar" style="width:60%;background:#e91e63"></div>
+                <div class="tp-bar" style="width:38%;background:#f0bcd2"></div>
+                <div class="tp-card" style="background:#fffafc;border:1px solid #f8d8e6;padding:9px;display:flex;flex-direction:column;gap:6px;justify-content:flex-end">
+                  <div style="height:7px;width:70%;border-radius:4px;background:#fce4ec;margin-left:auto"></div>
+                  <div style="height:7px;width:86%;border-radius:4px;background:#fff0f6"></div>
+                </div>
+                <div class="tp-bar" style="width:46%;background:#fce4ec"></div>
+              </div>
+              <div class="theme-name">柔粉</div>
+            </div>
+          </div>
+
+          <div class="theme-foot">
+            <div class="theme-start">开始使用</div>
+            <div class="theme-tip">下一步会用 3 张卡片告诉你功能都在哪</div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 2 教程 1/4：说 ============ -->
+    <div class="cell">
+      <div class="cap"><b>2 · 新手教程 1/3：怎么开口</b>先教"说"，再教"找历史"和"在哪看通知"</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+          <div class="m-top-right">
+            <div class="chat-pill"><svg class="i s14"><use href="#i-list"/></svg>会话记录</div>
+            <div class="bell-btn"><svg class="i s16"><use href="#i-bell"/></svg><span class="num">2</span></div>
+            <div class="m-avatar">雅</div>
+          </div>
+        </div>
+        <div class="m-body">
+          <div class="m-center">
+            <div class="m-presence"><div class="m-orb"></div><span>下午好，<b>小雅</b> · 小钰在</span></div>
+            <h1 class="m-title">直接说，<span class="soft">我来办</span></h1>
+            <div class="m-talk">
+              <div class="mic-big"><svg class="i s20" style="width:30px;height:30px"><use href="#i-mic"/></svg></div>
+              <div class="hint">按住说话</div>
+            </div>
+            <div class="m-kb"><svg class="i s14"><use href="#i-keyboard"/></svg>打字</div>
+            <div class="m-hint">在这里说一句话，就会<b>开一个新对话</b></div>
+          </div>
+          <div class="m-foot">小钰也会出错，重要信息请核实</div>
+        </div>
+        <div class="tour-mask">
+          <div class="tour-spot"></div>
+          <div class="tour-card">
+            <div class="tour-step">新手引导 · 1 / 4</div>
+            <div class="tour-title">按住说话，或点「打字」</div>
+            <div class="tour-desc">说「帮我总结这份合同」「周一提醒我交周报」都行。不知道能做什么，就说<b>「你会什么」</b>。</div>
+            <div class="tour-dots"><i class="on"></i><i></i><i></i><i></i></div>
+            <div class="tour-actions">
+              <div class="tour-skip">跳过</div>
+              <div class="tour-next">下一步<svg class="i s12"><use href="#i-chevron"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+
+    <!-- ============ 3 教程 2/4：语音手势 ============ -->
+    <div class="cell">
+      <div class="cap"><b>3 · 新手教程 2/4：语音手势</b>右滑锁定持续收听；左滑进实时对话，像打电话</div>
+      <div class="phone t-biz" id="phone-tour-2">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+          <div class="m-top-right">
+            <div class="chat-pill"><svg class="i s14"><use href="#i-list"/></svg>会话记录</div>
+            <div class="bell-btn"><svg class="i s16"><use href="#i-bell"/></svg><span class="num">2</span></div>
+            <div class="m-avatar">雅</div>
+          </div>
+        </div>
+        <div class="m-body">
+          <div class="m-center">
+            <div class="m-presence"><div class="m-orb"></div><span>下午好，<b>小雅</b> · 小钰在</span></div>
+            <h1 class="m-title">直接说，<span class="soft">我来办</span></h1>
+            <div class="m-talk">
+              <div class="mic-big"><svg class="i s20" style="width:30px;height:30px"><use href="#i-mic"/></svg></div>
+              <div class="hint">按住说话</div>
+            </div>
+            <div class="m-kb"><svg class="i s14"><use href="#i-keyboard"/></svg>打字</div>
+            <div class="m-hint">在这里说一句话，就会<b>开一个新对话</b></div>
+          </div>
+          <div class="m-foot">小钰也会出错，重要信息请核实</div>
+        </div>
+        <div class="tour-mask">
+          <div class="tour-spot"></div>
+          <div class="tour-card">
+            <div class="tour-step">新手引导 · 2 / 4</div>
+            <div class="tour-title">说长一点，或者直接聊</div>
+            <div class="tour-desc">按住说话后：<b>右滑锁定</b>，松手也能继续录，适合一次交代很多事；<b>左滑进实时对话</b>，像打电话一样，你随时能打断我。</div>
+            <div class="tour-dots"><i></i><i class="on"></i><i></i><i></i></div>
+            <div class="tour-actions">
+              <div class="tour-skip">跳过</div>
+              <div class="tour-next">下一步<svg class="i s12"><use href="#i-chevron"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+    <!-- ============ 4 教程 3/4：会话记录 ============ -->
+    <div class="cell">
+      <div class="cap"><b>4 · 新手教程 2/3：会话记录</b>右上角胶囊=所有对话；在这里说话默认开新对话</div>
+      <div class="phone t-biz" id="phone-tour-3">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+          <div class="m-top-right">
+            <div class="chat-pill"><svg class="i s14"><use href="#i-list"/></svg>会话记录</div>
+            <div class="bell-btn"><svg class="i s16"><use href="#i-bell"/></svg><span class="num">2</span></div>
+            <div class="m-avatar">雅</div>
+          </div>
+        </div>
+        <div class="m-body">
+          <div class="m-center">
+            <div class="m-presence"><div class="m-orb"></div><span>下午好，<b>小雅</b> · 小钰在</span></div>
+            <h1 class="m-title">直接说，<span class="soft">我来办</span></h1>
+            <div class="m-talk">
+              <div class="mic-big"><svg class="i s20" style="width:30px;height:30px"><use href="#i-mic"/></svg></div>
+              <div class="hint">按住说话</div>
+            </div>
+            <div class="m-kb"><svg class="i s14"><use href="#i-keyboard"/></svg>打字</div>
+            <div class="m-hint">在这里说一句话，就会<b>开一个新对话</b></div>
+          </div>
+          <div class="m-foot">小钰也会出错，重要信息请核实</div>
+        </div>
+        <div class="tour-mask">
+          <div class="tour-spot"></div>
+          <div class="tour-card">
+            <div class="tour-step">新手引导 · 3 / 4</div>
+            <div class="tour-title">以前的对话都在这里</div>
+            <div class="tour-desc">右上角「会话记录」是所有对话。你在这里说话会<b>自动开新对话</b>；想接着以前的聊，说「上次那个视频怎么样了」会自动带你回去，也可以点这个胶囊自己找。</div>
+            <div class="tour-dots"><i></i><i></i><i></i><i class="on"></i><i></i></div>
+            <div class="tour-actions">
+              <div class="tour-skip">跳过</div>
+              <div class="tour-next">下一步<svg class="i s12"><use href="#i-chevron"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 5 教程 4/4：提醒与我的 ============ -->
+    <div class="cell">
+      <div class="cap"><b>5 · 新手教程 3/3：提醒与我的</b>有待办才亮角标；头像是设置/设备/主题</div>
+      <div class="phone t-biz" id="phone-tour-4">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+          <div class="m-top-right">
+            <div class="chat-pill"><svg class="i s14"><use href="#i-list"/></svg>会话记录</div>
+            <div class="bell-btn"><svg class="i s16"><use href="#i-bell"/></svg><span class="num">2</span></div>
+            <div class="m-avatar">雅</div>
+          </div>
+        </div>
+        <div class="m-body">
+          <div class="m-center">
+            <div class="m-presence"><div class="m-orb"></div><span>下午好，<b>小雅</b> · 小钰在</span></div>
+            <h1 class="m-title">直接说，<span class="soft">我来办</span></h1>
+            <div class="m-talk">
+              <div class="mic-big"><svg class="i s20" style="width:30px;height:30px"><use href="#i-mic"/></svg></div>
+              <div class="hint">按住说话</div>
+            </div>
+            <div class="m-kb"><svg class="i s14"><use href="#i-keyboard"/></svg>打字</div>
+            <div class="m-hint">在这里说一句话，就会<b>开一个新对话</b></div>
+          </div>
+          <div class="m-foot">小钰也会出错，重要信息请核实</div>
+        </div>
+        <div class="tour-mask">
+          <div class="tour-spot"></div>
+          <div class="tour-card">
+            <div class="tour-step">新手引导 · 4 / 4</div>
+            <div class="tour-title">需要你时才提醒，设置在这里</div>
+            <div class="tour-desc"><b>只有需要你确认的事</b>，铃铛才会亮（现在是 2 件）。点右上角头像是「我的」：设备管理、换皮肤、重新播放这次教程。</div>
+            <div class="tour-dots"><i></i><i></i><i class="on"></i></div>
+            <div class="tour-actions">
+              <div class="tour-skip">跳过</div>
+              <div class="tour-next">开始用<svg class="i s12"><use href="#i-chevron"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 6 主界面（有待办） ============ -->
+    <div class="cell">
+      <div class="cap"><b>6 · 主界面（有待办时）</b>顶栏三件事：会话记录、待处理铃铛、头像；无待办时铃铛隐藏。说话后：新会话先问「在哪做」</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+          <div class="m-top-right">
+            <div class="chat-pill"><svg class="i s14"><use href="#i-list"/></svg>会话记录<span class="n">12</span></div>
+            <div class="bell-btn"><svg class="i s16"><use href="#i-bell"/></svg><span class="num">2</span></div>
+            <div class="m-avatar">雅</div>
+          </div>
+        </div>
+        <div class="m-body">
+          <div class="m-center">
+            <div class="m-presence"><div class="m-orb"></div><span>下午好，<b>小雅</b> · 小钰在</span></div>
+            <h1 class="m-title">直接说，<span class="soft">我来办</span></h1>
+            <div class="m-talk">
+              <div class="mic-big"><svg class="i s20" style="width:30px;height:30px"><use href="#i-mic"/></svg></div>
+              <div class="hint">按住说话</div>
+            </div>
+            <div class="m-kb"><svg class="i s14"><use href="#i-keyboard"/></svg>打字</div>
+            <div class="m-hint">在这里说话会开新对话；想接着上次，说<b>「上次那个…」</b></div>
+            <div class="m-examples">
+              <div class="m-example" style="display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 11px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:11px;color:var(--text2)"><svg class="i s12" style="color:var(--brand)"><use href="#i-spark"/></svg>上次那个视频怎么样了？</div>
+              <div class="m-example" style="display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 11px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:11px;color:var(--text2)"><svg class="i s12" style="color:var(--brand)"><use href="#i-spark"/></svg>我有哪些资料？</div>
+            </div>
+          </div>
+          <div class="m-foot">小钰也会出错，重要信息请核实</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 7 语音进行中 ============ -->
+    <div class="cell">
+      <div class="cap"><b>7 · 按住说话</b>松开发送、上滑取消；右滑锁定持续收听，左滑进入实时对话</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-x"/></svg></div>
+          <div class="m-nav-title">语音对话</div>
+          <div class="m-nav-right"><svg class="i s14"><use href="#i-keyboard"/></svg>改用打字</div>
+        </div>
+        <div class="voice-phone">
+          <div class="voice-body">
+            <div class="voice-state">我在听 · 说完会自动发送</div>
+            <div class="voice-wave">
+              <i style="height:14px"></i><i style="height:26px"></i><i style="height:40px"></i>
+              <i style="height:52px"></i><i style="height:34px"></i><i style="height:46px"></i>
+              <i style="height:24px"></i><i style="height:48px"></i><i style="height:36px"></i>
+              <i style="height:18px"></i><i style="height:30px"></i><i style="height:12px"></i>
+            </div>
+            <div class="voice-text">之前那个秋日穿搭的视频，<span class="pending">做得怎么样了？</span></div>
+            <div class="voice-tip">这句话会被认出来是「接着旧对话」</div>
+            <div class="gesture-row">
+              <div class="gesture"><svg class="i s12"><use href="#i-arrow-left"/></svg>左滑：实时对话</div>
+              <div class="gesture">右滑：锁定持续收听<svg class="i s12"><use href="#i-arrow-right"/></svg></div>
+            </div>
+          </div>
+          <div class="voice-foot">
+            <div class="voice-mic"><svg class="i s20" style="width:26px;height:26px"><use href="#i-mic"/></svg></div>
+            <div class="t"><b>松开发送</b> · 上滑取消</div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+
+
+    <!-- ============ 8 语音锁定：持续收听 ============ -->
+    <div class="cell">
+      <div class="cap"><b>8 · 右滑锁定：持续收听</b>松手也不停；点「结束」或说「停」才发送</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-x"/></svg></div>
+          <div class="m-nav-title">持续收听</div>
+          <div class="m-nav-right"><svg class="i s14"><use href="#i-keyboard"/></svg>改用打字</div>
+        </div>
+        <div class="voice-phone">
+          <div class="voice-body">
+            <div class="voice-state is-lock"><svg class="i s14"><use href="#i-lock"/></svg>已锁定 · 松手也不会停</div>
+            <div class="voice-wave">
+              <i style="height:16px"></i><i style="height:30px"></i><i style="height:44px"></i>
+              <i style="height:56px"></i><i style="height:38px"></i><i style="height:50px"></i>
+              <i style="height:28px"></i><i style="height:52px"></i><i style="height:40px"></i>
+              <i style="height:20px"></i><i style="height:34px"></i><i style="height:14px"></i>
+            </div>
+            <div class="voice-text">帮我看看今天的安排，<span class="pending">顺便把报销单…</span></div>
+            <div class="voice-tip">说完点下面的按钮，或者说「停」</div>
+          </div>
+          <div class="voice-foot">
+            <div class="voice-mic mic-lock">
+              <svg class="i s20" style="width:26px;height:26px"><use href="#i-mic"/></svg>
+              <span class="lock-badge"><svg class="i s12"><use href="#i-lock"/></svg></span>
+            </div>
+            <div class="t"><b>点一下结束并发送</b></div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 9 左滑：实时对话 ============ -->
+    <div class="cell">
+      <div class="cap"><b>9 · 左滑：实时对话</b>全双工常开；你说话时小钰会停下来听，可随时打断</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-x"/></svg></div>
+          <div class="m-nav-title">实时对话</div>
+          <div class="m-nav-right">字幕：开</div>
+        </div>
+        <div class="rt-body">
+          <div class="rt-bubble ai">下午好。今天有 3 件事：报销单要确认、视频导出完成、还有一条消息等你回。</div>
+          <div class="rt-turn user">你 · 刚刚</div>
+          <div class="rt-bubble user">先看报销单。</div>
+          <div class="rt-turn">小钰 · 现在</div>
+          <div class="rt-bubble ai">打车 ¥380，标准是 ¥200。<strong>按标准改成 ¥200 吗？</strong></div>
+        </div>
+        <div class="rt-foot">
+          <div class="rt-status"><span class="dot speaking"></span>我在说 · 你随时可以打断</div>
+          <div class="rt-mic"><svg class="i s20" style="width:26px;height:26px"><use href="#i-mic"/></svg></div>
+          <div class="t">直接说话就行，不用按住</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+    <!-- ============ 10 新会话：选择执行位置 ============ -->
+    <div class="cell">
+      <div class="cap"><b>10 · 新会话先问：这次在哪做？</b>路由判定为新会话时弹出；「这台手机」置灰保留入口，能力就绪后开放</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+          <div class="m-top-right">
+            <div class="chat-pill"><svg class="i s14"><use href="#i-list"/></svg>会话记录<span class="n">12</span></div>
+            <div class="bell-btn"><svg class="i s16"><use href="#i-bell"/></svg><span class="num">2</span></div>
+            <div class="m-avatar">雅</div>
+          </div>
+        </div>
+        <div class="m-body">
+          <div class="m-center">
+            <div class="m-presence"><div class="m-orb"></div><span>下午好，<b>小雅</b> · 小钰在</span></div>
+            <h1 class="m-title">直接说，<span class="soft">我来办</span></h1>
+            <div class="m-talk">
+              <div class="mic-big"><svg class="i s20" style="width:30px;height:30px"><use href="#i-mic"/></svg></div>
+              <div class="hint">按住说话</div>
+            </div>
+            <div class="m-kb"><svg class="i s14"><use href="#i-keyboard"/></svg>打字</div>
+            <div class="m-hint">在这里说话会开新对话；想接着上次，说<b>「上次那个…」</b></div>
+          </div>
+          <div class="m-foot">小钰也会出错，重要信息请核实</div>
+        </div>
+
+        <div class="sheet-mask"></div>
+        <div class="sheet">
+          <div class="sheet-grip"></div>
+          <div class="sheet-title">这次在哪做？</div>
+          <div class="sheet-desc">选好后，这次对话的任务都在那里执行；之后可在对话页顶部随时更换。</div>
+          <div class="dev-list">
+            <div class="dev-row">
+              <div class="dev-ico"><svg class="i s16"><use href="#i-cloud"/></svg></div>
+              <div class="dev-main">
+                <div class="dev-name">云端</div>
+                <div class="dev-state">不占用你的设备 · 需要联网</div>
+              </div>
+            </div>
+            <div class="dev-row">
+              <div class="dev-ico on"><svg class="i s16"><use href="#i-computer"/></svg></div>
+              <div class="dev-main">
+                <div class="dev-name">我的电脑 <span class="dev-state" style="margin:0"><span class="green">在线</span></span></div>
+                <div class="dev-state">3 分钟前活跃 · 可跑浏览器与本地文件</div>
+              </div>
+              <div class="dev-check"><svg class="i s16"><use href="#i-check"/></svg></div>
+            </div>
+            <div class="dev-row is-disabled">
+              <div class="dev-ico"><svg class="i s16"><use href="#i-phone"/></svg></div>
+              <div class="dev-main">
+                <div class="dev-name">这台手机 <span class="soon">即将支持</span></div>
+                <div class="dev-state">本地执行能力接入后开放；现在请选云端或电脑</div>
+              </div>
+            </div>
+          </div>
+          <div class="sheet-actions">
+            <div class="sheet-cancel">取消</div>
+            <div class="sheet-start">开始</div>
+          </div>
+          <div class="sheet-note">默认选中你上次用的位置；电脑离线时会置灰并说明原因。取消后消息保留在输入框，不会丢。</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+    <!-- ============ 11 新会话对话页 ============ -->
+    <div class="cell">
+      <div class="cap"><b>11 · 新对话（默认）</b>主界面说一句话 = 新会话；顶栏显示自动命名的会话名</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-back"/></svg></div>
+          <div class="m-nav-title">合同总结</div>
+          <div class="m-nav-right"><div class="device-mini"><span class="dot"></span><svg class="i s12"><use href="#i-computer"/></svg>电脑</div></div>
+        </div>
+        <div class="m-thread">
+          <div class="m-thread-scroll">
+            <div class="m-msg-user"><div class="bubble">帮我把这份合同总结成三条要点，用大白话</div></div>
+            <div class="m-msg-ai">
+              <div class="m-ai-avatar">钰</div>
+              <div class="m-ai-body">
+                <p>读完了。这份合同有三处要留意：</p>
+                <p><strong>1）付款太紧</strong>：签完 3 天内付全款，一般给 15 天。<br/><strong>2）违约金偏高</strong>：单方毁约赔 30%，常见 10%–15%。<br/><strong>3）没写验收标准</strong>：对方交什么算合格没说清。</p>
+                <div class="m-card">
+                  <div class="m-card-head"><span class="dot"></span>新对话</div>
+                  <div class="m-card-title">已自动命名为「合同总结」</div>
+                  <div class="m-card-desc">下次说「上次那个合同」就能回到这里</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="m-dock">
+            <div class="m-composer">
+              <div class="m-mic-btn"><svg class="i s16"><use href="#i-mic"/></svg></div>
+              <div class="ph">继续说，或者告诉我下一步…</div>
+              <div class="m-send"><svg class="i s14"><use href="#i-send"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 12 会话记录：按位置 ============ -->
+    <div class="cell">
+      <div class="cap"><b>12 · 会话记录（按位置）</b>先选位置（云端 / 电脑），点进去再按时间看；与「会话管理」共用同一套聚合</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-back"/></svg></div>
+          <div class="m-nav-title">会话记录</div>
+          <div class="m-nav-right"><svg class="i s14"><use href="#i-question"/></svg></div>
+        </div>
+        <div class="m-page">
+          <div class="page-hint">只有产生过会话的位置才出现；点位置进去继续聊。</div>
+
+          <div class="sess-row">
+            <div class="sess-ico"><svg class="i s16"><use href="#i-cloud"/></svg></div>
+            <div class="sess-main">
+              <div class="sess-title">云端</div>
+              <div class="sess-desc">不占用你的设备 · 35 个会话</div>
+            </div>
+            <svg class="i s14" style="color:var(--subtle);margin-top:8px"><use href="#i-chevron"/></svg>
+          </div>
+
+          <div class="sess-row">
+            <div class="sess-ico"><svg class="i s16"><use href="#i-computer"/></svg></div>
+            <div class="sess-main">
+              <div class="sess-title">WIN-SKJR7V57HO7</div>
+              <div class="sess-desc">我的电脑 · 10 个会话</div>
+            </div>
+            <svg class="i s14" style="color:var(--subtle);margin-top:8px"><use href="#i-chevron"/></svg>
+          </div>
+
+          <div class="page-hint" style="margin-top:14px">云端默认置顶；清空某个位置的全部会话后，这里会自动消失。</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 13 设备内：按时间管理 ============ -->
+    <div class="cell">
+      <div class="cap"><b>13 · 进入位置：按时间管理</b>分组内仍按今天 / 昨天 / 更早；批量删除或重命名</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-back"/></svg></div>
+          <div class="m-nav-title">云端</div>
+          <div class="m-nav-right" style="color:var(--brand-text);font-weight:600">完成</div>
+        </div>
+        <div class="m-page">
+          <div class="page-hint">删除的会话进回收站，7 天内可恢复。</div>
+          <div class="manage-all">
+            <span class="check"></span>
+            <span>全选</span>
+            <span class="manage-count">已选 2 / 35</span>
+          </div>
+
+          <div class="sess-group-title">今天</div>
+          <div class="manage-row">
+            <span class="check on"><svg class="i"><use href="#i-check"/></svg></span>
+            <div class="manage-main">
+              <div class="sess-title">核报销单</div>
+              <div class="sess-meta">今天 9:38 · 待你确认</div>
+            </div>
+          </div>
+          <div class="manage-row">
+            <span class="check on"><svg class="i"><use href="#i-check"/></svg></span>
+            <div class="manage-main">
+              <div class="sess-title">合同总结</div>
+              <div class="sess-meta">今天 9:05</div>
+            </div>
+          </div>
+
+          <div class="sess-group-title">昨天</div>
+          <div class="manage-row">
+            <span class="check"></span>
+            <div class="manage-main">
+              <div class="sess-title">周报改成老板爱看的版本</div>
+              <div class="sess-meta">昨天 18:24</div>
+            </div>
+          </div>
+          <div class="manage-row">
+            <span class="check"></span>
+            <div class="manage-main">
+              <div class="sess-title">面试陪练 · 产品经理</div>
+              <div class="sess-meta">昨天 10:12</div>
+            </div>
+          </div>
+        </div>
+        <div class="manage-actions">
+          <div class="manage-act">重命名</div>
+          <div class="manage-act danger">删除（2）</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 14 指代自动续接 ============ -->
+    <div class="cell">
+      <div class="cap"><b>14 · 指代句自动续接</b>在主页说「上次那个视频怎么样了」→ 自动回到旧会话，顶部轻提示可撤销</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-back"/></svg></div>
+          <div class="m-nav-title">秋日穿搭视频</div>
+          <div class="m-nav-right"><div class="device-mini"><span class="dot"></span><svg class="i s12"><use href="#i-computer"/></svg>电脑</div></div>
+        </div>
+        <div class="m-thread">
+          <div class="m-thread-scroll">
+            <div class="route-toast">
+              <svg class="i s14"><use href="#i-spark"/></svg>
+              已接着<b>「秋日穿搭视频」</b>继续<span class="undo">不是这个</span>
+            </div>
+
+            <div class="m-msg-user"><div class="bubble">之前那个秋日穿搭的视频，做得怎么样了？</div></div>
+            <div class="m-msg-ai">
+              <div class="m-ai-avatar">钰</div>
+              <div class="m-ai-body">
+                <p>还在导出，<strong>68%</strong>，预计还要 2 分钟。好了我在这里通知你。</p>
+                <div class="m-card">
+                  <div class="m-card-head"><span class="dot"></span>正在办</div>
+                  <div class="m-card-title">导出视频《秋日穿搭》</div>
+                  <div class="m-card-desc">无需你操作，导出完可以直接预览</div>
+                  <div class="m-bar"><i style="width:68%"></i></div>
+                  <div class="m-say"><svg class="i s12"><use href="#i-mic"/></svg>说「停」我就停</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="m-msg-user"><div class="bubble">好，导出完直接发我微信</div></div>
+            <div class="m-msg-ai">
+              <div class="m-ai-avatar">钰</div>
+              <div class="m-ai-body">
+                <p>记下了。导出完成后我会发到你的微信「文件传输助手」。</p>
+              </div>
+            </div>
+          </div>
+          <div class="m-dock">
+            <div class="m-composer">
+              <div class="m-mic-btn"><svg class="i s16"><use href="#i-mic"/></svg></div>
+              <div class="ph">继续说，或者告诉我下一步…</div>
+              <div class="m-send"><svg class="i s14"><use href="#i-send"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+
+    <!-- ============ 15 指代不确定：先问再跳 ============ -->
+    <div class="cell">
+      <div class="cap"><b>15 · 指代不确定：先问再跳</b>中置信不猜；点候选才切换，或「都不是」新开</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-back"/></svg></div>
+          <div class="m-nav-title">新对话</div>
+          <div class="m-nav-right"><div class="device-mini"><span class="dot"></span><svg class="i s12"><use href="#i-computer"/></svg>电脑</div></div>
+        </div>
+        <div class="m-thread">
+          <div class="m-thread-scroll">
+            <div class="m-msg-user"><div class="bubble">上次那个视频怎么样了？</div></div>
+            <div class="m-msg-ai">
+              <div class="m-ai-avatar">钰</div>
+              <div class="m-ai-body">
+                <p>我找到两个像的，你是指哪一个？</p>
+                <div class="m-card" style="cursor:pointer;display:flex;align-items:center;gap:8px">
+                  <div style="flex:1;min-width:0">
+                    <div class="m-card-title">秋日穿搭视频</div>
+                    <div class="m-card-desc">导出 68% · 今天 9:12</div>
+                  </div>
+                  <svg class="i s14" style="color:var(--subtle)"><use href="#i-chevron"/></svg>
+                </div>
+                <div class="m-card" style="cursor:pointer;display:flex;align-items:center;gap:8px">
+                  <div style="flex:1;min-width:0">
+                    <div class="m-card-title">视频脚本 · 秋日穿搭</div>
+                    <div class="m-card-desc">已给三版脚本 · 昨天 18:24</div>
+                  </div>
+                  <svg class="i s14" style="color:var(--subtle)"><use href="#i-chevron"/></svg>
+                </div>
+                <div class="m-say"><svg class="i s12"><use href="#i-mic"/></svg>也可以说「第一个」</div>
+                <div class="clarify-new">都不是，新开一个</div>
+              </div>
+            </div>
+          </div>
+          <div class="m-dock">
+            <div class="m-composer">
+              <div class="m-mic-btn"><svg class="i s16"><use href="#i-mic"/></svg></div>
+              <div class="ph">告诉我你指的是哪一个…</div>
+              <div class="m-send"><svg class="i s14"><use href="#i-send"/></svg></div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+    <!-- ============ 16 审批二级页 ============ -->
+    <div class="cell">
+      <div class="cap"><b>16 · 待你处理（点铃铛）</b>只在有待办时出现；点卡片回到对话里处理</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-nav">
+          <div class="m-back"><svg class="i s20"><use href="#i-back"/></svg></div>
+          <div class="m-nav-title">待你处理</div>
+          <div class="m-nav-right"><span class="sess-tag wait">2 件</span></div>
+        </div>
+        <div class="m-page">
+          <div class="page-hint">点开就会回到那条对话，在原来的位置继续处理。</div>
+
+          <div class="approve-card">
+            <div class="approve-main">
+              <span class="approve-tag">需要你确认</span>
+              <div class="approve-title">打车报销按标准改？</div>
+              <div class="approve-desc">实际 ¥380，标准 ¥200；确认后小钰会改完并回传</div>
+              <div class="approve-time">3 分钟前 · 来自「核报销单」</div>
+            </div>
+            <svg class="i s16" style="color:var(--subtle);margin-top:4px"><use href="#i-chevron"/></svg>
+          </div>
+
+          <div class="approve-card">
+            <div class="approve-main">
+              <span class="approve-tag done">已完成</span>
+              <div class="approve-title">视频《秋日穿搭》导出完成</div>
+              <div class="approve-desc">可以直接预览或下载；不满意说「再来一版」</div>
+              <div class="approve-time">今天 16:52 · 来自「秋日穿搭视频」</div>
+            </div>
+            <svg class="i s16" style="color:var(--subtle);margin-top:4px"><use href="#i-chevron"/></svg>
+          </div>
+
+          <div class="page-hint" style="margin-top:14px">没有其他需要你处理的事了 · 去忙你的吧</div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 17 我的抽屉 ============ -->
+    <div class="cell">
+      <div class="cap"><b>17 · 我的（点头像展开）</b>设备、重播教程、换皮肤、会员都在这里</div>
+      <div class="phone t-biz">
+        <div class="statusbar"><span>9:41</span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="m-top">
+          <div class="m-brand"><div class="m-brand-mark">钰</div><div class="m-brand-name">钰见我</div></div>
+          <div class="m-top-right">
+            <div class="chat-pill"><svg class="i s14"><use href="#i-list"/></svg>会话记录<span class="n">12</span></div>
+            <div class="bell-btn"><svg class="i s16"><use href="#i-bell"/></svg><span class="num">2</span></div>
+            <div class="m-avatar">雅</div>
+          </div>
+        </div>
+        <div class="m-body">
+          <div class="m-center">
+            <div class="m-presence"><div class="m-orb"></div><span>下午好，<b>小雅</b> · 小钰在</span></div>
+            <h1 class="m-title">直接说，<span class="soft">我来办</span></h1>
+            <div class="m-talk">
+              <div class="mic-big"><svg class="i s20" style="width:30px;height:30px"><use href="#i-mic"/></svg></div>
+              <div class="hint">按住说话</div>
+            </div>
+            <div class="m-kb"><svg class="i s14"><use href="#i-keyboard"/></svg>打字</div>
+          </div>
+          <div class="m-foot">小钰也会出错，重要信息请核实</div>
+        </div>
+
+        <div class="sheet-mask"></div>
+        <div class="sheet">
+          <div class="sheet-grip"></div>
+          <div class="me-head">
+            <div class="me-avatar">雅</div>
+            <div>
+              <div class="me-name">小雅</div>
+              <div class="me-plan">标准会员 · 有效期到 2027-03-01</div>
+            </div>
+          </div>
+          <div class="me-list">
+            <div class="me-row">
+              <svg class="i s16"><use href="#i-computer"/></svg>
+              <div class="label">设备管理</div>
+              <div class="value">我的电脑 · <span class="green">在线</span></div>
+              <svg class="i s14" style="color:var(--subtle)"><use href="#i-chevron"/></svg>
+            </div>
+            <div class="me-row">
+              <svg class="i s16"><use href="#i-list"/></svg>
+              <div class="label">会话管理</div>
+              <div class="value">12 个</div>
+              <svg class="i s14" style="color:var(--subtle)"><use href="#i-chevron"/></svg>
+            </div>
+            <div class="me-row">
+              <svg class="i s16"><use href="#i-question"/></svg>
+              <div class="label">重新播放新手教程</div>
+              <svg class="i s14" style="color:var(--subtle)"><use href="#i-chevron"/></svg>
+            </div>
+            <div class="me-row">
+              <svg class="i s16"><use href="#i-spark"/></svg>
+              <div class="label">外观</div>
+              <div class="value">商务白</div>
+              <svg class="i s14" style="color:var(--subtle)"><use href="#i-chevron"/></svg>
+            </div>
+            <div class="me-row">
+              <svg class="i s16"><use href="#i-user"/></svg>
+              <div class="label">会员中心</div>
+              <svg class="i s14" style="color:var(--subtle)"><use href="#i-chevron"/></svg>
+            </div>
+            <div class="me-row danger">
+              <svg class="i s16" style="color:#dc2626"><use href="#i-x"/></svg>
+              <div class="label">退出登录</div>
+            </div>
+          </div>
+        </div>
+        <div class="home-indicator"></div>
+      </div>
+    </div>
+
+    <!-- ============ 18 锁屏推送 ============ -->
+    <div class="cell">
+      <div class="cap"><b>18 · 锁屏推送</b>看不到角标时靠推送；点开直达那条对话的待确认卡</div>
+      <div class="phone t-biz" style="background:#0e1524">
+        <div class="statusbar" style="color:#e5e7eb"><span></span><span class="sb-icons"><svg class="i s14"><use href="#i-bell"/></svg><span class="sb-battery"></span></span></div>
+        <div class="lock">
+          <div class="lock-top">
+            <div class="lock-date">11月17日 星期二</div>
+            <div class="lock-time">9:41</div>
+          </div>
+          <div class="lock-note">
+            <div class="lock-note-head">
+              <span class="lock-app-ico">钰</span>
+              <span>钰见我 · 小钰</span>
+              <span class="now">现在</span>
+            </div>
+            <div class="lock-note-title">报销单需要你确认</div>
+            <div class="lock-note-body">打车 ¥380 超标准，点一下就能处理；也可以说「按标准改」。</div>
+          </div>
+          <div class="lock-foot">向上轻扫以打开</div>
+        </div>
+        <div class="home-indicator" style="background:#e5e7eb;opacity:.5"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<section class="notes">
+  <h2>手机端 v2：现有功能怎么拆进极简首屏</h2>
+  <table>
+    <tr><th>现有移动端</th><th>v2 位置</th><th>行为</th></tr>
+    <tr><td>会话列表（chat tab）</td><td>右上角「会话记录」胶囊</td><td>点开先按位置分组（云端 / 各设备），点进去再按时间看；主界面说话/打字默认新建会话</td></tr>
+    <tr><td>审批 tab</td><td>顶栏铃铛角标</td><td>只有存在待处理时才显示；点开二级页，点卡片回到对话原位置</td></tr>
+    <tr><td>设备 tab</td><td>「我的」抽屉 → 设备管理；对话页顶栏迷你「在哪做」</td><td>设备仍由用户显式选择</td></tr>
+    <tr><td>我的 tab</td><td>右上角头像 → 底部抽屉</td><td>设备管理 / <b>会话管理（按位置聚合 → 组内按时间管理，批量删除、重命名）</b> / 重播教程 / 换皮肤 / 会员 / 退出</td></tr>
+    <tr><td>—</td><td>首次进入：选主题 + <b>4 步教程</b></td><td>怎么开口 / 语音手势 / 会话在哪 / 提醒与我的</td></tr>
+  </table>
+
+  <h3>指代路由：精度优先，延迟第二（按你的决定）</h3>
+  <p>目标不是"尽量自动跳"，而是<strong>跳得对</strong>；不确定时必须问，不能静默猜。判定分三段，只有中段才付出延迟：</p>
+  <table>
+    <tr><th>阶段</th><th>做什么</th><th>延迟</th><th>失败/不确定</th></tr>
+    <tr><td>0 · 显式指令</td><td>「打开秋日穿搭那个对话」且标题精确命中 → 直接续接</td><td>≈0</td><td>—</td></tr>
+    <tr><td>1 · 规则 + 检索预筛</td><td>检测指代词 + 在最近 30 条会话的标题/最近消息/段摘要里做词面打分，取 top3</td><td>50–100ms</td><td>无指代且无强命中 → 直接新建（不进入阶段 2）</td></tr>
+    <tr><td>2 · LLM 精判</td><td>把这句话 + top3 候选摘要交给轻量模型，输出 <code>{resume|new|clarify, conversation_id, confidence}</code></td><td>0.5–2s（超时 2.5s）</td><td>超时/低置信 → 转 clarify 反问，不猜</td></tr>
+  </table>
+  <ul>
+    <li><strong>只有高置信才自动跳</strong>：<code>confidence ≥ 0.85</code> 且候选唯一；否则一律反问「你是指『A』还是『B』，还是新开一个？」。</li>
+    <li><strong>延迟预算</strong>：普通新话题 0 额外延迟；指代词场景前端显示「正在找上次的对话…」，总耗时控制在 2.5s 内。</li>
+    <li><strong>可评测</strong>：记录每次判定的候选与置信度，并以用户点「不是这个」的比例作为精度指标；建立 50–100 条指代句评估集，阈值可 admin 配置。</li>
+    <li><strong>只判定一次</strong>：只在主界面发出的第一条消息判定；会话内消息永不触发。</li>
+  </ul>
+
+  <h3>语音三态：按住说 / 右滑锁定 / 左滑实时</h3>
+  <table>
+    <tr><th>手势</th><th>行为</th><th>结束方式</th></tr>
+    <tr><td>按住麦克风</td><td>开始录音，边说边转写</td><td>松开发送；上滑取消</td></tr>
+    <tr><td>按住后右滑</td><td><b>锁定持续收听</b>：松手也不停，适合长指令 / 多句交代</td><td>点「结束并发送」或说「停」</td></tr>
+    <tr><td>按住后左滑</td><td><b>实时对话</b>：全双工常开，小钰语音回应；你说话时她会停下并听</td><td>点挂断退出</td></tr>
+  </table>
+  <ul>
+    <li>手势提示只在录音态出现（第 6 屏），不占首屏空间；首次使用由教程第 1 步顺带说明。</li>
+    <li>锁定态与实时态的麦克风都有状态标识（锁 / 呼吸点），避免用户不知道"现在还在录"。</li>
+    <li>实时模式复用现有实时语音通道；需要确认移动端支持"打断"（用户说话时停止 TTS 播报）。</li>
+  </ul>
+
+  <h3>新会话先选「这次在哪做」</h3>
+  <table>
+    <tr><th>时机</th><th>弹窗</th><th>默认选中</th></tr>
+    <tr><td>路由判定为「新会话」（语音/打字）</td><td>底部弹窗：云端 / 我的电脑 / 这台手机</td><td>上次使用的位置，一键「开始」即可</td></tr>
+    <tr><td>路由判定为「续接旧会话」</td><td>不弹窗</td><td>沿用旧会话的执行位置，可在对话页顶部随时改</td></tr>
+    <tr><td>对话进行中想换位置</td><td>点对话页顶部「在哪做」胶囊</td><td>同一个弹窗，改完从下一条消息生效</td></tr>
+  </table>
+  <ul>
+    <li><strong>设备在线态实时显示</strong>：电脑离线时置灰并写明「电脑离线」，避免用户选了才失败。</li>
+    <li><strong>取消不丢消息</strong>：点「取消」回到首屏，消息保留在输入框，可改完再发。</li>
+    <li><strong>「这台手机」本期置灰</strong>：入口保留、标注「即将支持」，等移动端本地执行能力接入后再开放；当前只提供云端 / 电脑。</li>
+  </ul>
+
+  <h3>会话动态路由：怎么做到「默认新会话，指代时自动续接」</h3>
+  <p>单一权威入口 <code>HomeSessionRouter</code>（建议落在服务层，前端只带 <code>home_entry=true</code>）：</p>
+  <table>
+    <tr><th>信号</th><th>判定</th><th>动作</th></tr>
+    <tr><td>无指代、无强命中</td><td>默认</td><td>新建会话（现行为）</td></tr>
+    <tr><td>指代词（之前 / 上次 / 刚才 / 继续 / 那个 / 怎么样了…）+ 检索强命中</td><td>高置信</td><td>直接续接旧会话；SSE 首帧返回旧 conversation_id，前端自动切页 + 顶部轻提示「已接着『X』继续」</td></tr>
+    <tr><td>指代词 + 检索弱命中 / 多候选</td><td>中置信</td><td>在当前新会话里反问一句「你是指『A』还是『B』？」（卡片选择，不静默猜）</td></tr>
+    <tr><td>无指代词但有强命中</td><td>低置信</td><td>仍新建，但回复里附一条「要接着『X』聊吗？」的轻提示</td></tr>
+  </table>
+  <ul>
+    <li><strong>检索范围</strong>：最近 30 条会话的标题 + 最近两条消息 + 最新段摘要；词面相关度（复用 <code>select_recalled_summaries</code> 的中文 2-gram/单字 + 新近度），不额外调 LLM，低延迟。</li>
+    <li><strong>可撤销</strong>：轻提示右侧「不是这个」→ 立即新建会话，并把这句话带过去。</li>
+    <li><strong>防误伤</strong>：只在「主界面发出的第一条消息」判定一次；会话内消息永不触发路由。</li>
+    <li><strong>可观测</strong>：路由结果写日志（new / resume / clarify + 候选分 + 原因），可在 admin 排查误判。</li>
+  </ul>
+
+  <h3>与之前方案的关系</h3>
+  <ul>
+    <li>会话列表<strong>保留</strong>：原「会话」tab 的内容整体搬到「会话记录」胶囊，不删除任何能力。</li>
+    <li>设备胶囊从顶栏移到「我的」抽屉 + 对话页 mini 胶囊，顶栏只留三件事：会话记录、待处理铃铛、头像。</li>
+    <li>手机仍不提供「极简/完整面板」切换；完整管理能力在二级页与「我的」里。</li>
+  </ul>
+</section>
+
+<script>
+
+  // 教程高亮：按真实元素测量（麦克风 / 会话胶囊 / 铃铛+头像）
+  (function () {
+    function placeTour(phoneId, targets, pad) {
+      const phone = document.getElementById(phoneId)
+      if (!phone) return
+      const spot = phone.querySelector('.tour-spot')
+      const card = phone.querySelector('.tour-card')
+      if (!spot || !card) return
+      const rects = targets
+        .map((sel) => phone.querySelector(sel))
+        .filter(Boolean)
+        .map((el) => el.getBoundingClientRect())
+      if (!rects.length) return
+      const p = phone.getBoundingClientRect()
+      const left = Math.min.apply(null, rects.map((r) => r.left))
+      const right = Math.max.apply(null, rects.map((r) => r.right))
+      const top = Math.min.apply(null, rects.map((r) => r.top))
+      const bottom = Math.max.apply(null, rects.map((r) => r.bottom))
+      spot.style.left = left - p.left - pad + 'px'
+      spot.style.top = top - p.top - pad + 'px'
+      spot.style.width = right - left + pad * 2 + 'px'
+      spot.style.height = bottom - top + pad * 2 + 'px'
+      spot.style.borderRadius = targets.length === 1 && targets[0] === '.mic-big' ? '50%' : '14px'
+      card.style.top = bottom - p.top + 16 + 'px'
+    }
+    placeTour('phone-tour-1', ['.mic-big'], 16)
+    placeTour('phone-tour-2', ['.mic-big'], 16)
+    placeTour('phone-tour-3', ['.chat-pill'], 10)
+    placeTour('phone-tour-4', ['.bell-btn', '.m-avatar'], 10)
+  })()
+  document.querySelectorAll('[data-theme-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-theme-btn]').forEach((b) => b.classList.toggle('on', b === btn));
+      const theme = btn.getAttribute('data-theme-btn');
+      document.querySelectorAll('.phone').forEach((phone) => {
+        phone.className = 'phone ' + theme;
+        if (phone.querySelector('.lock')) phone.style.background = '#0e1524';
+      });
+    });
+  });
+</script>
+</body>
+</html>

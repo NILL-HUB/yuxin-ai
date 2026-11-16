@@ -1,0 +1,1518 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>钰见我 · 极简交互面板原型 v1</title>
+<style>
+  /* ============================================================
+     原型说明：
+     - 仅用于评审，不参与构建，不引用项目其它文件。
+     - 色值取自 ui/src/shared/theme/theme.css 的 business / barbie 两套 token。
+     - 状态色（进行中/需要你/完成）固定不随主题变化，保证语义稳定。
+     ============================================================ */
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    /* 状态色：语义固定 */
+    --st-run: #2d6bff;
+    --st-run-soft: rgba(45, 107, 255, .10);
+    --st-wait: #e08a00;
+    --st-wait-soft: rgba(224, 138, 0, .12);
+    --st-done: #0e9f6e;
+    --st-done-soft: rgba(14, 159, 110, .12);
+  }
+  /* 商务白 */
+  .t-biz {
+    --bg: #f4f6fa;
+    --surface: #ffffff;
+    --surface2: #eef2f7;
+    --brand: #2d6bff;
+    --brand-hover: #1d4ed8;
+    --brand-soft: #e8efff;
+    --brand-text: #1d4ed8;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --text2: #334155;
+    --muted: #64748b;
+    --subtle: #94a3b8;
+    --radius: 14px;
+    --radius-lg: 20px;
+    --shadow-card: 0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.06);
+    --shadow-pop: 0 2px 6px rgba(15,23,42,.06), 0 16px 40px rgba(15,23,42,.10);
+    --glow: radial-gradient(1200px 420px at 50% -140px, rgba(45,107,255,.10), transparent 70%);
+  }
+  /* 柔粉白 */
+  .t-barbie {
+    --bg: #fff5f9;
+    --surface: #fffafc;
+    --surface2: #fff0f6;
+    --brand: #e91e63;
+    --brand-hover: #d81b60;
+    --brand-soft: #fce4ec;
+    --brand-text: #c2185b;
+    --border: #f8d8e6;
+    --border-strong: #f0bcd2;
+    --text: #310015;
+    --text2: #5a1f3a;
+    --muted: #a64b74;
+    --subtle: #c988a6;
+    --radius: 22px;
+    --radius-lg: 26px;
+    --shadow-card: 0 2px 8px rgba(233,30,99,.06), 0 8px 24px rgba(233,30,99,.08);
+    --shadow-pop: 0 4px 10px rgba(233,30,99,.08), 0 20px 48px rgba(233,30,99,.12);
+    --glow: radial-gradient(1200px 420px at 50% -140px, rgba(233,30,99,.10), transparent 70%);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    font-family: var(--font);
+    background: #e9edf3;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- 原型工具条（不属于产品 UI） ---------- */
+  .proto-bar {
+    position: sticky; top: 0; z-index: 50;
+    display: flex; align-items: center; gap: 16px;
+    padding: 12px 24px;
+    background: #111827; color: #e5e7eb;
+    font-size: 13px;
+  }
+  .proto-bar strong { font-weight: 600; color: #fff; }
+  .proto-bar .sep { width: 1px; height: 18px; background: #374151; }
+  .proto-bar .seg { display: flex; gap: 6px; align-items: center; }
+  .proto-bar button {
+    font: inherit; cursor: pointer; border: 1px solid #374151; background: #1f2937; color: #d1d5db;
+    padding: 5px 12px; border-radius: 999px;
+  }
+  .proto-bar button.on { background: #fff; color: #111827; border-color: #fff; }
+  .proto-bar a { color: #93c5fd; text-decoration: none; }
+  .proto-bar a:hover { text-decoration: underline; }
+
+  .stage { padding: 28px 24px 64px; display: flex; flex-direction: column; align-items: center; gap: 28px; }
+  .board-wrap { width: 1440px; max-width: 100%; }
+  .board-cap {
+    display: flex; align-items: baseline; gap: 10px;
+    margin: 0 2px 10px; font-size: 13px; color: #475569;
+  }
+  .board-cap b { font-size: 14px; color: #0f172a; }
+  .board-cap span { color: #64748b; }
+
+  /* ---------- 画板 ---------- */
+  .board {
+    width: 1440px; height: 900px; overflow: hidden;
+    display: flex;
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 18px;
+    box-shadow: 0 30px 80px rgba(15,23,42,.16), 0 2px 8px rgba(15,23,42,.08);
+    position: relative;
+  }
+  .board::before {
+    content: ""; position: absolute; inset: 0;
+    background: var(--glow); pointer-events: none;
+  }
+  .i { width: 18px; height: 18px; display: block; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .i.s14 { width: 14px; height: 14px; }
+  .i.s16 { width: 16px; height: 16px; }
+  .i.s20 { width: 20px; height: 20px; }
+
+  /* ---------- 侧栏 ---------- */
+  .side {
+    position: relative; z-index: 1;
+    width: 236px; flex: none;
+    display: flex; flex-direction: column;
+    padding: 14px 12px 12px;
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    border-right: 1px solid var(--border);
+    backdrop-filter: blur(10px);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 4px 8px 14px; }
+  .brand-mark {
+    width: 26px; height: 26px; border-radius: 9px;
+    background: var(--brand); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 700;
+    box-shadow: 0 4px 10px color-mix(in srgb, var(--brand) 35%, transparent);
+  }
+  .brand-name { font-size: 14.5px; font-weight: 700; letter-spacing: .2px; }
+  .brand-sub { font-size: 10.5px; color: var(--subtle); margin-left: -1px; }
+
+  .new-chat {
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    height: 40px; border-radius: calc(var(--radius) - 4px);
+    background: var(--brand); color: #fff;
+    font-size: 13.5px; font-weight: 600; cursor: pointer;
+    box-shadow: 0 6px 16px color-mix(in srgb, var(--brand) 26%, transparent);
+  }
+  .nav { margin-top: 16px; display: flex; flex-direction: column; gap: 2px; }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    height: 38px; padding: 0 10px; border-radius: 10px;
+    font-size: 13.5px; color: var(--text2); cursor: pointer;
+  }
+  .nav-item .i { color: var(--muted); }
+  .nav-item:hover { background: var(--surface2); }
+  .nav-item.on { background: var(--brand-soft); color: var(--brand-text); font-weight: 600; }
+  .nav-item.on .i { color: var(--brand-text); }
+  .nav-item .badge {
+    margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px;
+    border-radius: 999px; background: var(--st-wait-soft); color: var(--st-wait);
+    font-size: 10.5px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  }
+
+  .side-sep { height: 1px; background: var(--border); margin: 14px 4px 10px; }
+  .side-label {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px 8px; font-size: 11.5px; font-weight: 600; color: var(--subtle);
+    letter-spacing: .3px;
+  }
+  .side-label .i { color: var(--subtle); }
+
+  .convo { display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
+  .convo-row {
+    display: flex; align-items: center; gap: 9px;
+    padding: 8px 10px; border-radius: 9px; cursor: pointer;
+  }
+  .convo-row .i { color: var(--subtle); }
+  .convo-row:hover { background: var(--surface2); }
+  .convo-txt { min-width: 0; flex: 1; }
+  .convo-title { font-size: 12.5px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .convo-time { font-size: 10.5px; color: var(--subtle); margin-top: 1px; }
+
+  .side-foot { margin-top: 0; display: flex; flex-direction: column; gap: 2px; }
+  .side-user {
+    display: flex; align-items: center; gap: 9px; padding: 8px 8px;
+    border-radius: 11px; cursor: pointer;
+  }
+  .side-user:hover { background: var(--surface2); }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 50%; flex: none;
+    background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 50%, #ffffff));
+    color: #fff; font-size: 12px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .side-user-name { font-size: 12.5px; font-weight: 600; }
+  .side-user-plan { font-size: 10.5px; color: var(--subtle); }
+  .side-user .i { margin-left: auto; color: var(--subtle); }
+
+  /* ---------- 主区 ---------- */
+  .main { position: relative; z-index: 1; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: 56px; flex: none;
+    display: flex; align-items: center; gap: 12px;
+    padding: 0 24px 0 28px;
+  }
+  .topbar-title { font-size: 13.5px; font-weight: 600; color: var(--text2); }
+  .topbar-spacer { flex: 1; }
+  .top-chip {
+    display: flex; align-items: center; gap: 6px;
+    height: 30px; padding: 0 11px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 12px; color: var(--text2); cursor: pointer;
+    box-shadow: var(--shadow-card);
+  }
+  .top-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--st-run); }
+  .icon-btn {
+    width: 34px; height: 34px; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); cursor: pointer; position: relative;
+  }
+  .icon-btn:hover { background: var(--surface2); color: var(--text); }
+  .icon-btn .num {
+    position: absolute; top: 4px; right: 3px;
+    min-width: 15px; height: 15px; padding: 0 4px;
+    border-radius: 999px; background: var(--st-wait); color: #fff;
+    font-size: 9.5px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+    border: 1.5px solid var(--bg);
+  }
+
+  /* ---------- 首屏 ---------- */
+  .home {
+    flex: 1; min-height: 0;
+    display: flex; flex-direction: column;
+    align-items: center;
+    padding: 0 40px;
+    overflow: hidden;
+  }
+  .home-inner { width: 100%; max-width: 720px; display: flex; flex-direction: column; }
+  .home-spacer-a { height: 84px; flex: none; }
+  .hello { font-size: 13px; color: var(--muted); margin: 0 0 10px 2px; }
+  .hello b { color: var(--text2); font-weight: 600; }
+  .ask-title {
+    font-size: 30px; line-height: 1.25; font-weight: 700; letter-spacing: -.3px;
+    margin: 0 0 22px 1px;
+  }
+  .ask-title .soft { color: var(--muted); font-weight: 600; }
+
+  .composer {
+    display: flex; align-items: center; gap: 10px;
+    min-height: 62px; padding: 10px 10px 10px 16px;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: calc(var(--radius) + 4px);
+    box-shadow: var(--shadow-card);
+  }
+  .composer.focus { border-color: color-mix(in srgb, var(--brand) 55%, var(--border)); box-shadow: var(--shadow-pop); }
+  .composer .i { color: var(--subtle); }
+  .composer-input { flex: 1; min-width: 0; font-size: 14.5px; color: var(--subtle); }
+  .composer-input.typed { color: var(--text); }
+  .composer-actions { display: flex; align-items: center; gap: 2px; }
+  .send-btn {
+    width: 38px; height: 38px; border-radius: 50%; flex: none;
+    background: var(--brand); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 32%, transparent);
+  }
+  .hint-line { margin: 10px 2px 0; font-size: 12px; color: var(--subtle); }
+
+  .quick { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  .quick-btn {
+    display: flex; align-items: center; gap: 7px;
+    height: 36px; padding: 0 13px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 999px; font-size: 12.5px; color: var(--text2); cursor: pointer;
+    box-shadow: 0 1px 2px rgba(15,23,42,.03);
+  }
+  .quick-btn .i { color: var(--brand); }
+  .quick-btn:hover { border-color: var(--brand); background: var(--brand-soft); }
+
+  .section { margin-top: 36px; }
+  .sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .sec-title { font-size: 12.5px; font-weight: 700; color: var(--muted); letter-spacing: .2px; }
+  .sec-count {
+    font-size: 10.5px; font-weight: 700; color: var(--muted);
+    background: var(--surface2); padding: 2px 7px; border-radius: 999px;
+  }
+  .sec-more { margin-left: auto; font-size: 12px; color: var(--subtle); display: flex; align-items: center; gap: 3px; cursor: pointer; }
+  .sec-more:hover { color: var(--brand-text); }
+
+  /* 事项卡 */
+  .thing-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .thing {
+    display: flex; flex-direction: column; gap: 7px; justify-content: space-between;
+    padding: 13px 14px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-card);
+  }
+  .thing-top { display: flex; align-items: center; gap: 7px; }
+  .status {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; font-weight: 700; padding: 2.5px 8px; border-radius: 999px;
+  }
+  .status .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .status.wait { color: var(--st-wait); background: var(--st-wait-soft); }
+  .status.wait .dot { background: var(--st-wait); }
+  .status.run { color: var(--st-run); background: var(--st-run-soft); }
+  .status.run .dot { background: var(--st-run); }
+  .status.done { color: var(--st-done); background: var(--st-done-soft); }
+  .status.done .dot { background: var(--st-done); }
+  .thing-title { font-size: 13.5px; font-weight: 650; color: var(--text); }
+  .thing-desc { font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+  .thing-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+  .thing-bar { flex: 1; height: 5px; border-radius: 999px; background: var(--surface2); overflow: hidden; }
+  .thing-bar > i { display: block; height: 100%; border-radius: 999px; background: var(--st-run); }
+  .thing-act {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 3px;
+    font-size: 12px; font-weight: 600; color: var(--brand-text); cursor: pointer;
+    padding: 4px 2px;
+  }
+  .thing-act:hover { text-decoration: underline; }
+
+  /* 最近对话 */
+  .recent-list { display: flex; flex-direction: column; }
+  .recent-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 2px; border-bottom: 1px solid var(--border); cursor: pointer;
+  }
+  .recent-row:last-child { border-bottom: 0; }
+  .recent-row:hover .recent-title { color: var(--brand-text); }
+  .recent-row .i { color: var(--subtle); }
+  .recent-title { font-size: 12.5px; color: var(--text2); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .recent-time { font-size: 11px; color: var(--subtle); flex: none; }
+
+  .foot-note {
+    margin-top: auto; padding: 10px 0 14px;
+    font-size: 10.5px; color: var(--subtle); text-align: center;
+  }
+  .foot-note span { margin: 0 6px; }
+
+  /* ---------- 模式切换条（极简 ↔ 完整） ---------- */
+  .mode-switch {
+    display: flex; align-items: center; gap: 9px;
+    margin: auto 0 8px; padding: 9px 10px;
+    border-radius: 11px; cursor: pointer;
+    background: var(--brand-soft);
+    border: 1px solid color-mix(in srgb, var(--brand) 18%, transparent);
+  }
+  .mode-switch:hover { border-color: color-mix(in srgb, var(--brand) 40%, transparent); }
+  .mode-switch > .i { color: var(--brand-text); }
+  .ms-t { font-size: 12px; font-weight: 650; color: var(--brand-text); }
+  .ms-s { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+  .mode-switch .chev { margin-left: auto; color: var(--brand-text); }
+
+  /* ---------- 新手教程浮层 ---------- */
+  .tour-mask { position: absolute; inset: 0; z-index: 30; border-radius: 18px; overflow: hidden; }
+  .tour-spot {
+    position: absolute; border-radius: 13px;
+    border: 2px solid #fff;
+    box-shadow: 0 0 0 9999px rgba(15, 23, 42, .55);
+  }
+  .tour-card {
+    position: absolute; width: 328px;
+    background: var(--surface); border-radius: 16px;
+    padding: 16px 17px 15px;
+    box-shadow: 0 24px 64px rgba(15, 23, 42, .35);
+  }
+  .tour-step { font-size: 10.5px; font-weight: 700; letter-spacing: .5px; color: var(--brand-text); }
+  .tour-title { font-size: 15px; font-weight: 700; margin: 6px 0 5px; }
+  .tour-desc { font-size: 12px; line-height: 1.65; color: var(--muted); }
+  .tour-dots { display: flex; gap: 5px; margin: 13px 0 14px; }
+  .tour-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); display: block; }
+  .tour-dots i.on { width: 18px; border-radius: 999px; background: var(--brand); }
+  .tour-actions { display: flex; align-items: center; gap: 12px; }
+  .tour-skip { font-size: 12px; color: var(--subtle); cursor: pointer; }
+  .tour-skip:hover { color: var(--text2); }
+  .tour-next {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 4px;
+    height: 32px; padding: 0 14px; border-radius: 9px;
+    background: var(--brand); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+
+  /* ---------- 完整面板（画板 6） ---------- */
+  .hero-big { font-size: 38px; font-weight: 700; letter-spacing: -.5px; margin: 0 0 10px; }
+  .hero-title { font-size: 28px; font-weight: 700; letter-spacing: -.3px; line-height: 1.35; margin: 0 0 8px; }
+  .hero-desc { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+  .intro-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 15px 17px;
+    box-shadow: var(--shadow-card);
+  }
+  .intro-card p { margin: 0 0 12px; font-size: 13px; line-height: 1.7; color: var(--text2); }
+  .sugg { display: flex; flex-wrap: wrap; gap: 7px; }
+  .sugg span { font-size: 11.5px; color: var(--brand-text); background: var(--brand-soft); padding: 5px 10px; border-radius: 999px; }
+  .rec-label { font-size: 10.5px; font-weight: 700; color: var(--subtle); margin: 13px 0 7px; letter-spacing: .3px; }
+  .rec-tags { display: flex; gap: 7px; flex-wrap: wrap; }
+  .rec-tag { font-size: 11.5px; color: var(--text2); background: var(--surface); border: 1px solid var(--border); padding: 6px 10px; border-radius: 9px; }
+  .exec-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 5px 10px; }
+  .nav .nav-item { height: 34px; font-size: 12.5px; }
+  .nav-title { font-size: 10.5px; font-weight: 700; color: var(--subtle); letter-spacing: .3px; padding: 16px 10px 6px; }
+
+  /* ---------- 对话中 ---------- */
+  .thread { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .thread-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 8px 40px 0; }
+  .thread-inner { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+  .msg-user { display: flex; justify-content: flex-end; }
+  .msg-user .bubble {
+    max-width: 74%;
+    background: var(--brand-soft); color: var(--text);
+    padding: 11px 15px; border-radius: 16px 16px 4px 16px;
+    font-size: 14px; line-height: 1.55;
+  }
+  .msg-ai { display: flex; gap: 11px; }
+  .ai-avatar {
+    width: 26px; height: 26px; border-radius: 9px; flex: none; margin-top: 2px;
+    background: var(--brand); color: #fff; font-size: 11px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--brand) 28%, transparent);
+  }
+  .ai-body { min-width: 0; flex: 1; font-size: 14px; line-height: 1.7; color: var(--text); }
+  .ai-body p { margin: 0 0 8px; }
+  .ai-body p:last-child { margin-bottom: 0; }
+  .ai-body strong { font-weight: 650; }
+  .ai-body ol { margin: 4px 0 8px; padding-left: 20px; }
+  .ai-body li { margin: 3px 0; }
+  .tool-line {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; color: var(--muted);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 999px; padding: 4px 10px; margin-bottom: 10px;
+  }
+  .tool-line .ok { color: var(--st-done); }
+  .clarify {
+    margin-top: 12px; padding: 13px 14px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-card);
+  }
+  .clarify-q { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+  .clarify-hint { font-size: 11.5px; color: var(--muted); margin-bottom: 10px; }
+  .clarify-opts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .opt {
+    font-size: 12.5px; padding: 7px 13px; border-radius: 999px;
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text2); cursor: pointer;
+  }
+  .opt.fill { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+
+  .dock-input { flex: none; width: 100%; max-width: 720px; margin: 0 auto; padding: 14px 0 12px; }
+  .dock-input .composer { min-height: 54px; }
+  .dock-input .composer-input { font-size: 13.5px; color: var(--muted); }
+  .mini-meta {
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+    margin-top: 8px; font-size: 10.5px; color: var(--subtle);
+  }
+  .mini-meta .m { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .mini-meta .m:hover { color: var(--text2); }
+
+  /* ---------- 我的东西 ---------- */
+  .page-head {
+    padding: 18px 40px 0; display: flex; align-items: flex-end; gap: 14px;
+  }
+  .page-title { font-size: 24px; font-weight: 700; letter-spacing: -.2px; margin: 0; }
+  .page-sub { font-size: 12.5px; color: var(--muted); padding-bottom: 3px; }
+  .page-head .grow { flex: 1; }
+  .btn-primary {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 36px; padding: 0 14px; border-radius: 10px;
+    background: var(--brand); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    box-shadow: 0 6px 16px color-mix(in srgb, var(--brand) 24%, transparent);
+  }
+  .tabs { display: flex; gap: 22px; padding: 16px 40px 0; border-bottom: 1px solid var(--border); }
+  .tab {
+    padding: 0 2px 11px; font-size: 13px; color: var(--muted); cursor: pointer; position: relative;
+  }
+  .tab.on { color: var(--text); font-weight: 650; }
+  .tab.on::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+    background: var(--brand); border-radius: 2px;
+  }
+  .tab .n { font-size: 10.5px; color: var(--subtle); margin-left: 4px; }
+
+  .page-body { flex: 1; min-height: 0; padding: 18px 40px 0; overflow: hidden; }
+  .toolrow { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+  .searchbox {
+    flex: 1; max-width: 340px;
+    display: flex; align-items: center; gap: 8px;
+    height: 36px; padding: 0 12px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; font-size: 12.5px; color: var(--subtle);
+  }
+  .seg-filter { display: flex; gap: 4px; margin-left: auto; }
+  .seg-filter span {
+    font-size: 11.5px; color: var(--muted); padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  }
+  .seg-filter span.on { background: var(--surface); border: 1px solid var(--border); color: var(--text2); }
+
+  .kb-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .kb-card {
+    padding: 15px 16px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-card);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .kb-icon {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: var(--brand-soft); color: var(--brand-text);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .kb-name { font-size: 13.5px; font-weight: 650; }
+  .kb-meta { font-size: 11.5px; color: var(--muted); }
+  .kb-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+  .kb-tag { font-size: 10.5px; color: var(--muted); background: var(--surface2); padding: 3px 8px; border-radius: 999px; }
+  .kb-more { margin-left: auto; color: var(--subtle); }
+
+  .file-table { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow-card); }
+  .file-head, .file-row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; }
+  .file-head { background: var(--surface2); font-size: 11px; color: var(--muted); font-weight: 600; }
+  .file-row { border-top: 1px solid var(--border); font-size: 12.5px; }
+  .file-row .name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .file-row .name .i { color: var(--subtle); }
+  .file-row .col { width: 110px; color: var(--muted); font-size: 11.5px; }
+  .file-row .col.w2 { width: 90px; }
+  .file-row .col.w3 { width: 44px; text-align: right; color: var(--subtle); }
+
+  /* ---------- 设计说明（不截图） ---------- */
+  .notes {
+    width: 1440px; max-width: 100%; margin-top: 8px;
+    background: #0f172a; color: #e2e8f0;
+    border-radius: 18px; padding: 28px 32px;
+    font-size: 13px; line-height: 1.75;
+  }
+  .notes h2 { margin: 0 0 6px; font-size: 17px; color: #fff; }
+  .notes h3 { margin: 22px 0 8px; font-size: 13.5px; color: #fff; }
+  .notes p { margin: 0 0 8px; color: #cbd5e1; }
+  .notes ol, .notes ul { margin: 4px 0 8px; padding-left: 20px; color: #cbd5e1; }
+  .notes li { margin: 3px 0; }
+  .notes table { width: 100%; border-collapse: collapse; margin: 6px 0 4px; font-size: 12.5px; }
+  .notes th, .notes td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+  .notes th { color: #93c5fd; font-weight: 600; }
+  .notes code { background: #1e293b; padding: 1px 6px; border-radius: 5px; font-size: 12px; color: #fca5a5; }
+  .notes .swatches { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+  .notes .sw { display: flex; align-items: center; gap: 7px; background: #1e293b; padding: 6px 10px; border-radius: 8px; font-size: 11.5px; }
+  .notes .sw i { width: 12px; height: 12px; border-radius: 4px; display: block; }
+</style>
+</head>
+<body>
+
+<!-- ======================= 原型工具条 ======================= -->
+<div class="proto-bar">
+  <strong>钰见我 · 极简交互面板原型 v1</strong>
+  <span class="sep"></span>
+  <div class="seg">
+    <span style="color:#9ca3af">主题</span>
+    <button data-theme-btn="t-biz" class="on">商务白</button>
+    <button data-theme-btn="t-barbie">柔粉</button>
+  </div>
+  <span class="sep"></span>
+  <div class="seg">
+    <span style="color:#9ca3af">画板</span>
+    <a href="#b1">1 首屏·空</a>
+    <a href="#b2">2 首屏·有任务</a>
+    <a href="#b3">3 对话中</a>
+    <a href="#b4">4 我的东西</a>
+    <a href="#b5">5 新手教程</a>
+    <a href="#b6">6 完整面板</a>
+  </div>
+  <span class="sep"></span>
+  <span style="color:#6b7280">1440×900 · 仅评审用，不参与构建</span>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.8 9.8 0 0 1-3.2-.6L3 21l1.7-5.1A8.4 8.4 0 1 1 21 11.5Z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.2l1.8 2.2h8A2.5 2.5 0 0 1 21 9.7v7.8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5v-10Z"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M8 3.5v3M16 3.5v3M3.5 10h17"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8.5a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5"/><path d="M10.3 20a2 2 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m20.5 11.5-8.9 8.9a5.6 5.6 0 0 1-7.9-7.9l8.9-8.9a3.7 3.7 0 0 1 5.3 5.3l-8.9 8.9a1.9 1.9 0 0 1-2.7-2.7l8.2-8.2"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10.2 9.2 4.6 2.8-4.6 2.8V9.2Z"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3.5h8L19 8.5v12H6v-17Z"/><path d="M14 3.5v5h5"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.8 9l5.5 1.8-5.5 1.8L12 18l-1.8-5.4L4.7 10.8 10.2 9 12 3.5Z"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
+  <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15M9.5 12h11"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></symbol>
+  <symbol id="i-delete" viewBox="0 0 24 24"><path d="M4 6.5h16M9.5 6.5V4.6h5v1.9M6.5 6.5l1 13.4h9l1-13.4M10.3 10.5v5.5M13.7 10.5v5.5"/></symbol>
+  <symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></symbol>
+</svg>
+
+<div class="stage">
+
+  <!-- ======================= 画板 1：首屏 · 空状态 ======================= -->
+  <div class="board-wrap">
+    <div class="board-cap"><b>画板 1 · 首屏（新用户 / 新对话）</b><span>商务白 · 只回答三个问题：能说什么、我的事到哪了、上次聊到哪</span></div>
+    <div class="board t-biz" id="b1">
+      <!-- 侧栏 -->
+      <aside class="side">
+        <div class="brand">
+          <div class="brand-mark">钰</div>
+          <div>
+            <div class="brand-name">钰见我</div>
+            <div class="brand-sub">小钰 在这里</div>
+          </div>
+        </div>
+        <div class="new-chat"><svg class="i s16"><use href="#i-plus"/></svg>新对话</div>
+
+        <nav class="nav">
+          <div class="nav-item on"><svg class="i s16"><use href="#i-chat"/></svg>对话</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-folder"/></svg>我的东西</div>
+          <div class="nav-item">
+            <svg class="i s16"><use href="#i-calendar"/></svg>安排
+            <span class="badge">1</span>
+          </div>
+        </nav>
+
+        <div class="side-sep"></div>
+        <div class="side-label">最近对话<svg class="i s14"><use href="#i-search"/></svg></div>
+        <div class="convo">
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">把周报改成给老板看的版本</div>
+              <div class="convo-time">昨天 18:24</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">这份合同有哪些坑？</div>
+              <div class="convo-time">11月14日</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">秋日穿搭视频脚本</div>
+              <div class="convo-time">11月12日</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <svg class="i s16"><use href="#i-layout"/></svg>
+          <div>
+            <div class="ms-t">极简模式</div>
+            <div class="ms-s">需要更多功能？切到完整面板</div>
+          </div>
+          <svg class="i s14 chev"><use href="#i-chevron-right"/></svg>
+        </div>
+        <div class="side-foot">
+          <div class="side-user">
+            <div class="avatar">雅</div>
+            <div>
+              <div class="side-user-name">小雅</div>
+              <div class="side-user-plan">标准会员</div>
+            </div>
+            <svg class="i s16"><use href="#i-settings"/></svg>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 主区 -->
+      <div class="main">
+        <div class="topbar">
+          <div class="topbar-title">对话</div>
+          <div class="topbar-spacer"></div>
+          <div class="icon-btn"><svg class="i s20"><use href="#i-search"/></svg></div>
+          <div class="icon-btn">
+            <svg class="i s20"><use href="#i-bell"/></svg>
+            <span class="num">2</span>
+          </div>
+          <div class="avatar" style="width:30px;height:30px">雅</div>
+        </div>
+
+        <div class="home">
+          <div class="home-inner">
+            <div class="home-spacer-a"></div>
+            <div class="hello">下午好，<b>小雅</b></div>
+            <h1 class="ask-title">想让小钰<br/><span class="soft">做什么？</span></h1>
+
+            <div class="composer">
+              <svg class="i s20"><use href="#i-clip"/></svg>
+              <div class="composer-input">说一句话就行，比如：把这份 PDF 总结成三条要点</div>
+              <div class="composer-actions">
+                <div class="icon-btn"><svg class="i s20"><use href="#i-mic"/></svg></div>
+                <div class="send-btn"><svg class="i s20"><use href="#i-send"/></svg></div>
+              </div>
+            </div>
+            <div class="hint-line">支持拖入文件、图片、表格</div>
+
+            <div class="quick">
+              <div class="quick-btn"><svg class="i s16"><use href="#i-play"/></svg>做个视频</div>
+              <div class="quick-btn"><svg class="i s16"><use href="#i-search"/></svg>查查资料</div>
+              <div class="quick-btn"><svg class="i s16"><use href="#i-folder"/></svg>整理文件</div>
+              <div class="quick-btn"><svg class="i s16"><use href="#i-clock"/></svg>定时提醒</div>
+            </div>
+
+            <div class="section">
+              <div class="sec-head">
+                <div class="sec-title">我的事</div>
+                <div class="sec-count">2 件</div>
+                <div class="sec-more">全部<svg class="i s14"><use href="#i-chevron-right"/></svg></div>
+              </div>
+              <div class="thing-grid">
+                <div class="thing">
+                  <div class="thing-top">
+                    <span class="status wait"><span class="dot"></span>需要你</span>
+                  </div>
+                  <div class="thing-title">确认报销单</div>
+                  <div class="thing-desc">小钰算好了金额 ¥1,280，等你点一下确认</div>
+                  <div class="thing-foot">
+                    <div class="thing-act">去确认<svg class="i s14"><use href="#i-arrow-right"/></svg></div>
+                  </div>
+                </div>
+                <div class="thing">
+                  <div class="thing-top">
+                    <span class="status run"><span class="dot"></span>进行中</span>
+                  </div>
+                  <div class="thing-title">导出视频《秋日穿搭》</div>
+                  <div class="thing-desc">预计还要 2 分钟，好了会通知你</div>
+                  <div class="thing-foot">
+                    <div class="thing-bar"><i style="width:68%"></i></div>
+                    <div class="thing-act">查看<svg class="i s14"><use href="#i-arrow-right"/></svg></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="section">
+              <div class="sec-head">
+                <div class="sec-title">上次聊到</div>
+                <div class="sec-more">搜索<svg class="i s14"><use href="#i-search"/></svg></div>
+              </div>
+              <div class="recent-list">
+                <div class="recent-row">
+                  <svg class="i s16"><use href="#i-chat"/></svg>
+                  <div class="recent-title">把周报改成给老板看的版本</div>
+                  <div class="recent-time">昨天 18:24</div>
+                </div>
+                <div class="recent-row">
+                  <svg class="i s16"><use href="#i-chat"/></svg>
+                  <div class="recent-title">这份合同有哪些坑？</div>
+                  <div class="recent-time">11月14日</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="foot-note">
+              <span>小钰也会出错，重要信息请核实</span>·
+              <span>ICP备2026003219号</span>·
+              <span>© 2026 钰见我</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= 画板 2：首屏 · 有任务 ======================= -->
+  <div class="board-wrap">
+    <div class="board-cap"><b>画板 2 · 首屏（有任务在跑 / 无待办）</b><span>柔粉 · 无待办时不占位；进行中卡片最多 3 张，超出的进"全部"</span></div>
+    <div class="board t-barbie" id="b2">
+      <aside class="side">
+        <div class="brand">
+          <div class="brand-mark">钰</div>
+          <div>
+            <div class="brand-name">钰见我</div>
+            <div class="brand-sub">小钰 在这里</div>
+          </div>
+        </div>
+        <div class="new-chat"><svg class="i s16"><use href="#i-plus"/></svg>新对话</div>
+
+        <nav class="nav">
+          <div class="nav-item on"><svg class="i s16"><use href="#i-chat"/></svg>对话</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-folder"/></svg>我的东西</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-calendar"/></svg>安排</div>
+        </nav>
+
+        <div class="side-sep"></div>
+        <div class="side-label">最近对话<svg class="i s14"><use href="#i-search"/></svg></div>
+        <div class="convo">
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">帮我写 3 条小红书文案</div>
+              <div class="convo-time">刚刚</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">秋日穿搭视频脚本</div>
+              <div class="convo-time">今天 15:02</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">把周报改成给老板看的版本</div>
+              <div class="convo-time">昨天 18:24</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <svg class="i s16"><use href="#i-layout"/></svg>
+          <div>
+            <div class="ms-t">极简模式</div>
+            <div class="ms-s">需要更多功能？切到完整面板</div>
+          </div>
+          <svg class="i s14 chev"><use href="#i-chevron-right"/></svg>
+        </div>
+        <div class="side-foot">
+          <div class="side-user">
+            <div class="avatar">雅</div>
+            <div>
+              <div class="side-user-name">小雅</div>
+              <div class="side-user-plan">标准会员</div>
+            </div>
+            <svg class="i s16"><use href="#i-settings"/></svg>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <div class="topbar">
+          <div class="topbar-title">对话</div>
+          <div class="topbar-spacer"></div>
+          <div class="top-chip"><span class="dot"></span>3 件事在做</div>
+          <div class="icon-btn"><svg class="i s20"><use href="#i-search"/></svg></div>
+          <div class="icon-btn"><svg class="i s20"><use href="#i-bell"/></svg></div>
+          <div class="avatar" style="width:30px;height:30px">雅</div>
+        </div>
+
+        <div class="home">
+          <div class="home-inner">
+            <div class="home-spacer-a" style="height:56px"></div>
+            <div class="hello">晚上好，<b>小雅</b></div>
+            <h1 class="ask-title">想让小钰<br/><span class="soft">做什么？</span></h1>
+
+            <div class="composer">
+              <svg class="i s20"><use href="#i-clip"/></svg>
+              <div class="composer-input">说一句话就行，比如：帮我写 3 条小红书文案</div>
+              <div class="composer-actions">
+                <div class="icon-btn"><svg class="i s20"><use href="#i-mic"/></svg></div>
+                <div class="send-btn"><svg class="i s20"><use href="#i-send"/></svg></div>
+              </div>
+            </div>
+            <div class="hint-line">支持拖入文件、图片、表格</div>
+
+            <div class="quick">
+              <div class="quick-btn"><svg class="i s16"><use href="#i-play"/></svg>做个视频</div>
+              <div class="quick-btn"><svg class="i s16"><use href="#i-search"/></svg>查查资料</div>
+              <div class="quick-btn"><svg class="i s16"><use href="#i-folder"/></svg>整理文件</div>
+              <div class="quick-btn"><svg class="i s16"><use href="#i-clock"/></svg>定时提醒</div>
+            </div>
+
+            <div class="section">
+              <div class="sec-head">
+                <div class="sec-title">我的事</div>
+                <div class="sec-count">3 件</div>
+                <div class="sec-more">全部<svg class="i s14"><use href="#i-chevron-right"/></svg></div>
+              </div>
+              <div class="thing-grid">
+                <div class="thing">
+                  <div class="thing-top"><span class="status run"><span class="dot"></span>进行中</span></div>
+                  <div class="thing-title">写 3 条小红书文案</div>
+                  <div class="thing-desc">小钰正在写，预计 1 分钟</div>
+                  <div class="thing-foot">
+                    <div class="thing-bar"><i style="width:42%"></i></div>
+                    <div class="thing-act">查看<svg class="i s14"><use href="#i-arrow-right"/></svg></div>
+                  </div>
+                </div>
+                <div class="thing">
+                  <div class="thing-top"><span class="status run"><span class="dot"></span>进行中</span></div>
+                  <div class="thing-title">导出视频《秋日穿搭》</div>
+                  <div class="thing-desc">预计还要 2 分钟，好了会通知你</div>
+                  <div class="thing-foot">
+                    <div class="thing-bar"><i style="width:68%"></i></div>
+                    <div class="thing-act">查看<svg class="i s14"><use href="#i-arrow-right"/></svg></div>
+                  </div>
+                </div>
+                <div class="thing">
+                  <div class="thing-top"><span class="status run"><span class="dot"></span>已安排</span></div>
+                  <div class="thing-title">周一 9:00 提醒交周报</div>
+                  <div class="thing-desc">到时间我会在这里提醒你</div>
+                  <div class="thing-foot">
+                    <div class="thing-act">改时间<svg class="i s14"><use href="#i-arrow-right"/></svg></div>
+                  </div>
+                </div>
+                <div class="thing" style="border-style:dashed;background:transparent;box-shadow:none;align-items:center;justify-content:center;min-height:104px;">
+                  <div class="thing-desc" style="text-align:center">没有要你处理的事了<br/>小钰在后台干活，去忙你的吧</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="section">
+              <div class="sec-head">
+                <div class="sec-title">上次聊到</div>
+                <div class="sec-more">搜索<svg class="i s14"><use href="#i-search"/></svg></div>
+              </div>
+              <div class="recent-list">
+                <div class="recent-row">
+                  <svg class="i s16"><use href="#i-chat"/></svg>
+                  <div class="recent-title">秋日穿搭视频脚本</div>
+                  <div class="recent-time">今天 15:02</div>
+                </div>
+                <div class="recent-row">
+                  <svg class="i s16"><use href="#i-chat"/></svg>
+                  <div class="recent-title">把周报改成给老板看的版本</div>
+                  <div class="recent-time">昨天 18:24</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="foot-note">
+              <span>小钰也会出错，重要信息请核实</span>·
+              <span>ICP备2026003219号</span>·
+              <span>© 2026 钰见我</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= 画板 3：对话中 ======================= -->
+  <div class="board-wrap">
+    <div class="board-cap"><b>画板 3 · 对话中</b><span>商务白 · 确认/澄清放进消息流，输入框上方不再堆卡片；技术细节默认折叠</span></div>
+    <div class="board t-biz" id="b3">
+      <aside class="side">
+        <div class="brand">
+          <div class="brand-mark">钰</div>
+          <div>
+            <div class="brand-name">钰见我</div>
+            <div class="brand-sub">小钰 在这里</div>
+          </div>
+        </div>
+        <div class="new-chat"><svg class="i s16"><use href="#i-plus"/></svg>新对话</div>
+
+        <nav class="nav">
+          <div class="nav-item on"><svg class="i s16"><use href="#i-chat"/></svg>对话</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-folder"/></svg>我的东西</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-calendar"/></svg>安排</div>
+        </nav>
+
+        <div class="side-sep"></div>
+        <div class="side-label">最近对话<svg class="i s14"><use href="#i-search"/></svg></div>
+        <div class="convo">
+          <div class="convo-row" style="background:var(--surface2)">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">总结一下这份合同</div>
+              <div class="convo-time">刚刚</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">帮我写 3 条小红书文案</div>
+              <div class="convo-time">今天 16:40</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">把周报改成给老板看的版本</div>
+              <div class="convo-time">昨天 18:24</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <svg class="i s16"><use href="#i-layout"/></svg>
+          <div>
+            <div class="ms-t">极简模式</div>
+            <div class="ms-s">需要更多功能？切到完整面板</div>
+          </div>
+          <svg class="i s14 chev"><use href="#i-chevron-right"/></svg>
+        </div>
+        <div class="side-foot">
+          <div class="side-user">
+            <div class="avatar">雅</div>
+            <div>
+              <div class="side-user-name">小雅</div>
+              <div class="side-user-plan">标准会员</div>
+            </div>
+            <svg class="i s16"><use href="#i-settings"/></svg>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <div class="topbar">
+          <div class="topbar-title">总结一下这份合同</div>
+          <div class="topbar-spacer"></div>
+          <div class="top-chip"><span class="dot"></span>1 个任务进行中</div>
+          <div class="icon-btn"><svg class="i s20"><use href="#i-bell"/></svg></div>
+          <div class="avatar" style="width:30px;height:30px">雅</div>
+        </div>
+
+        <div class="thread">
+          <div class="thread-scroll">
+            <div class="thread-inner">
+              <div class="msg-user">
+                <div class="bubble">帮我把「合同.pdf」总结成三条要点，用大白话</div>
+              </div>
+
+              <div class="msg-ai">
+                <div class="ai-avatar">钰</div>
+                <div class="ai-body">
+                  <div class="tool-line"><svg class="i s14 ok"><use href="#i-check"/></svg>已读完 合同.pdf · 2 页 · 用时 3 秒</div>
+                  <p>读完了。这份合同有三处要留意：</p>
+                  <ol>
+                    <li><strong>付款时间太紧</strong>：签完 3 天内要付全款，一般给 15 天。</li>
+                    <li><strong>违约金偏高</strong>：单方毁约要赔 30%，行业常见是 10%–15%。</li>
+                    <li><strong>没有写验收标准</strong>：对方交什么算合格没说清，容易扯皮。</li>
+                  </ol>
+                  <p>另外这份合同还有 2 处小问题，要我一起标出来吗？</p>
+
+                  <div class="clarify">
+                    <div class="clarify-q">要不要把风险条款标在原文上？</div>
+                    <div class="clarify-hint">标出来后你可以直接发给对方修改，也可以先看看再决定</div>
+                    <div class="clarify-opts">
+                      <div class="opt fill">好，标出来</div>
+                      <div class="opt">先不用</div>
+                      <div class="opt">只看那 2 处小问题</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dock-input">
+            <div class="composer">
+              <svg class="i s20"><use href="#i-clip"/></svg>
+              <div class="composer-input">继续问，或者直接说下一步…</div>
+              <div class="composer-actions">
+                <div class="icon-btn"><svg class="i s20"><use href="#i-mic"/></svg></div>
+                <div class="send-btn"><svg class="i s20"><use href="#i-send"/></svg></div>
+              </div>
+            </div>
+            <div class="mini-meta">
+              <span class="m"><svg class="i s14"><use href="#i-spark"/></svg>自动选择在哪做</span>
+              <span>·</span>
+              <span class="m">小钰也会出错，重要信息请核实</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= 画板 4：我的东西 ======================= -->
+  <div class="board-wrap">
+    <div class="board-cap"><b>画板 4 · 我的东西（原 5 个侧栏入口 → 1 个页面 4 个页签）</b><span>商务白 · 资料=小钰能读懂并回答的；文件=单纯存放；回收站收进这里</span></div>
+    <div class="board t-biz" id="b4">
+      <aside class="side">
+        <div class="brand">
+          <div class="brand-mark">钰</div>
+          <div>
+            <div class="brand-name">钰见我</div>
+            <div class="brand-sub">小钰 在这里</div>
+          </div>
+        </div>
+        <div class="new-chat"><svg class="i s16"><use href="#i-plus"/></svg>新对话</div>
+
+        <nav class="nav">
+          <div class="nav-item"><svg class="i s16"><use href="#i-chat"/></svg>对话</div>
+          <div class="nav-item on"><svg class="i s16"><use href="#i-folder"/></svg>我的东西</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-calendar"/></svg>安排</div>
+        </nav>
+
+        <div class="side-sep"></div>
+        <div class="side-label">最近对话<svg class="i s14"><use href="#i-search"/></svg></div>
+        <div class="convo">
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">总结一下这份合同</div>
+              <div class="convo-time">刚刚</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">帮我写 3 条小红书文案</div>
+              <div class="convo-time">今天 16:40</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">把周报改成给老板看的版本</div>
+              <div class="convo-time">昨天 18:24</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <svg class="i s16"><use href="#i-layout"/></svg>
+          <div>
+            <div class="ms-t">极简模式</div>
+            <div class="ms-s">需要更多功能？切到完整面板</div>
+          </div>
+          <svg class="i s14 chev"><use href="#i-chevron-right"/></svg>
+        </div>
+        <div class="side-foot">
+          <div class="side-user">
+            <div class="avatar">雅</div>
+            <div>
+              <div class="side-user-name">小雅</div>
+              <div class="side-user-plan">标准会员</div>
+            </div>
+            <svg class="i s16"><use href="#i-settings"/></svg>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <div class="topbar">
+          <div class="topbar-spacer"></div>
+          <div class="icon-btn"><svg class="i s20"><use href="#i-bell"/></svg></div>
+          <div class="avatar" style="width:30px;height:30px">雅</div>
+        </div>
+
+        <div class="page-head">
+          <h1 class="page-title">我的东西</h1>
+          <div class="page-sub">资料、文件、应用都在这里</div>
+          <div class="grow"></div>
+          <div class="btn-primary"><svg class="i s16"><use href="#i-plus"/></svg>上传资料</div>
+        </div>
+
+        <div class="tabs">
+          <div class="tab on">资料<span class="n">3</span></div>
+          <div class="tab">文件<span class="n">18</span></div>
+          <div class="tab">应用<span class="n">5</span></div>
+          <div class="tab">回收站</div>
+        </div>
+
+        <div class="page-body">
+          <div class="toolrow">
+            <div class="searchbox"><svg class="i s16"><use href="#i-search"/></svg>搜资料名…</div>
+            <div class="seg-filter">
+              <span class="on">全部</span><span>我建的</span><span>共享给我的</span>
+            </div>
+          </div>
+
+          <div class="kb-grid">
+            <div class="kb-card">
+              <div style="display:flex;align-items:flex-start;gap:10px">
+                <div class="kb-icon"><svg class="i s20"><use href="#i-doc"/></svg></div>
+                <div style="flex:1;min-width:0">
+                  <div class="kb-name">工作资料</div>
+                  <div class="kb-meta">24 个文件 · 昨天更新</div>
+                </div>
+                <svg class="i s16 kb-more"><use href="#i-more"/></svg>
+              </div>
+              <div class="kb-foot">
+                <span class="kb-tag">小钰已读懂</span>
+                <span class="thing-act">去提问<svg class="i s14"><use href="#i-arrow-right"/></svg></span>
+              </div>
+            </div>
+
+            <div class="kb-card">
+              <div style="display:flex;align-items:flex-start;gap:10px">
+                <div class="kb-icon"><svg class="i s20"><use href="#i-doc"/></svg></div>
+                <div style="flex:1;min-width:0">
+                  <div class="kb-name">产品知识</div>
+                  <div class="kb-meta">8 个文件 · 11月10日</div>
+                </div>
+                <svg class="i s16 kb-more"><use href="#i-more"/></svg>
+              </div>
+              <div class="kb-foot">
+                <span class="kb-tag">小钰已读懂</span>
+                <span class="thing-act">去提问<svg class="i s14"><use href="#i-arrow-right"/></svg></span>
+              </div>
+            </div>
+
+            <div class="kb-card">
+              <div style="display:flex;align-items:flex-start;gap:10px">
+                <div class="kb-icon"><svg class="i s20"><use href="#i-doc"/></svg></div>
+                <div style="flex:1;min-width:0">
+                  <div class="kb-name">私人笔记</div>
+                  <div class="kb-meta">6 个文件 · 11月2日</div>
+                </div>
+                <svg class="i s16 kb-more"><use href="#i-more"/></svg>
+              </div>
+              <div class="kb-foot">
+                <span class="kb-tag">仅自己可见</span>
+                <span class="thing-act">去提问<svg class="i s14"><use href="#i-arrow-right"/></svg></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="section" style="margin-top:20px">
+            <div class="sec-head">
+              <div class="sec-title">最近上传</div>
+              <div class="sec-more">全部文件<svg class="i s14"><use href="#i-chevron-right"/></svg></div>
+            </div>
+            <div class="file-table">
+              <div class="file-head">
+                <div style="flex:1">名称</div>
+                <div class="col">上传时间</div>
+                <div class="col w2">大小</div>
+                <div class="col w3"></div>
+              </div>
+              <div class="file-row">
+                <div class="name"><svg class="i s16"><use href="#i-doc"/></svg>合同.pdf</div>
+                <div class="col">今天 16:52</div>
+                <div class="col w2">1.2 MB</div>
+                <div class="col w3">⋯</div>
+              </div>
+              <div class="file-row">
+                <div class="name"><svg class="i s16"><use href="#i-doc"/></svg>秋日穿搭脚本.docx</div>
+                <div class="col">今天 15:02</div>
+                <div class="col w2">86 KB</div>
+                <div class="col w3">⋯</div>
+              </div>
+              <div class="file-row">
+                <div class="name"><svg class="i s16"><use href="#i-doc"/></svg>周报-第45周.xlsx</div>
+                <div class="col">昨天 18:10</div>
+                <div class="col w2">24 KB</div>
+                <div class="col w3">⋯</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= 画板 5：新手教程 ======================= -->
+  <div class="board-wrap">
+    <div class="board-cap"><b>画板 5 · 新手教程（首次进入极简模式自动出现，3 步可跳过）</b><span>此处展示第 3 步：把"完整面板还在"讲明白，避免老用户以为功能被砍</span></div>
+    <div class="board t-biz" id="b5"></div>
+  </div>
+
+  <!-- ======================= 画板 6：完整面板 ======================= -->
+  <div class="board-wrap">
+    <div class="board-cap"><b>画板 6 · 完整面板（供切换，能力全保留）</b><span>商务白 · 侧栏底部同样有"切回极简面板"；两套模式共享同一份数据</span></div>
+    <div class="board t-biz" id="b6">
+      <aside class="side">
+        <div class="brand">
+          <div class="brand-mark">钰</div>
+          <div>
+            <div class="brand-name">钰见我</div>
+            <div class="brand-sub">完整面板</div>
+          </div>
+        </div>
+        <div class="new-chat"><svg class="i s16"><use href="#i-plus"/></svg>新对话</div>
+
+        <div class="nav-title">工作区</div>
+        <nav class="nav">
+          <div class="nav-item"><svg class="i s16"><use href="#i-search"/></svg>搜索会话</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-spark"/></svg>我的记忆</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-doc"/></svg>我的资料</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-layout"/></svg>我的应用</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-folder"/></svg>文件中心</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-delete"/></svg>回收站</div>
+          <div class="nav-item">
+            <svg class="i s16"><use href="#i-check"/></svg>待我审批
+            <span class="badge">1</span>
+          </div>
+        </nav>
+
+        <div class="nav-title">服务</div>
+        <nav class="nav">
+          <div class="nav-item"><svg class="i s16"><use href="#i-calendar"/></svg>定时任务</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-user"/></svg>会员中心</div>
+          <div class="nav-item"><svg class="i s16"><use href="#i-apps"/></svg>应用商店</div>
+        </nav>
+
+        <div class="side-sep"></div>
+        <div class="side-label">最近对话<svg class="i s14"><use href="#i-search"/></svg></div>
+        <div class="convo">
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">总结一下这份合同</div>
+              <div class="convo-time">刚刚</div>
+            </div>
+          </div>
+          <div class="convo-row">
+            <svg class="i s14"><use href="#i-chat"/></svg>
+            <div class="convo-txt">
+              <div class="convo-title">把周报改成给老板看的版本</div>
+              <div class="convo-time">昨天 18:24</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <svg class="i s16"><use href="#i-layout"/></svg>
+          <div>
+            <div class="ms-t">完整模式</div>
+            <div class="ms-s">切回极简面板</div>
+          </div>
+          <svg class="i s14 chev"><use href="#i-chevron-right"/></svg>
+        </div>
+        <div class="side-foot">
+          <div class="side-user">
+            <div class="avatar">雅</div>
+            <div>
+              <div class="side-user-name">小雅</div>
+              <div class="side-user-plan">标准会员</div>
+            </div>
+            <svg class="i s16"><use href="#i-settings"/></svg>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <div class="topbar">
+          <div class="topbar-spacer"></div>
+          <div class="icon-btn"><svg class="i s20"><use href="#i-search"/></svg></div>
+          <div class="icon-btn">
+            <svg class="i s20"><use href="#i-bell"/></svg>
+            <span class="num">2</span>
+          </div>
+          <div class="avatar" style="width:30px;height:30px">雅</div>
+        </div>
+
+        <div class="home">
+          <div class="home-inner" style="padding-top:30px">
+            <div class="hero-big">Hi，小雅</div>
+            <div class="hero-title">我是小钰，你的<span style="color:var(--brand-text)">专属 AI 助手</span></div>
+            <div class="hero-desc">做视频、查资料、管文件，还能按时替你办事。说一句话就行。</div>
+
+            <div class="intro-card">
+              <p>我可以直接调动 200+ 工具，也能记住你的偏好和习惯。不知道从哪开始？点下面任一问题试试。</p>
+              <div class="sugg">
+                <span>帮我写 3 条小红书文案</span>
+                <span>总结这份 PDF 的要点</span>
+                <span>把周报改成老板爱看的样子</span>
+                <span>每周一提醒我交周报</span>
+              </div>
+            </div>
+
+            <div class="rec-label">推荐智能体</div>
+            <div class="rec-tags">
+              <span class="rec-tag">视频导演 · 从脚本到成片</span>
+              <span class="rec-tag">合同审阅 · 标出风险条款</span>
+              <span class="rec-tag">周报助手 · 按你的口吻写</span>
+            </div>
+
+            <div class="rec-label">可用工具</div>
+            <div class="rec-tags">
+              <span class="rec-tag">网页搜索</span>
+              <span class="rec-tag">文档解析</span>
+              <span class="rec-tag">Excel 处理</span>
+              <span class="rec-tag">视频生成</span>
+              <span class="rec-tag">定时任务</span>
+            </div>
+
+            <div style="display:flex;justify-content:flex-end;margin-top:16px">
+              <div class="exec-chip"><svg class="i s14"><use href="#i-spark"/></svg>自动选择在哪做</div>
+            </div>
+            <div class="composer" style="margin-top:6px">
+              <svg class="i s20"><use href="#i-clip"/></svg>
+              <div class="composer-input">有什么可以帮你？</div>
+              <div class="composer-actions">
+                <div class="icon-btn"><svg class="i s20"><use href="#i-mic"/></svg></div>
+                <div class="send-btn"><svg class="i s20"><use href="#i-send"/></svg></div>
+              </div>
+            </div>
+            <div class="hint-line">支持拖入文件、图片、表格</div>
+
+            <div class="foot-note">
+              <span>小钰也会出错，重要信息请核实</span>·
+              <span>ICP备2026003219号</span>·
+              <span>© 2026 钰见我</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= 设计说明 ======================= -->
+  <div class="notes">
+    <h2>设计说明 · 为什么这样改</h2>
+    <p>目标：一个没看过任何说明的小白用户，打开就能知道「我现在能说什么、我的事到哪了、上次聊到哪」，不需要理解 Agent、工具、执行目标、知识库这些词。</p>
+
+    <h3>1. 双模式：默认极简，完整能力随时可回（本次新增，评审重点）</h3>
+    <table>
+      <tr><th>规则</th><th>设计</th><th>为什么</th></tr>
+      <tr><td>默认模式</td><td>新用户与升级用户首次进入，一律先看到极简面板</td><td>小白的第一印象决定能不能用起来；先给能立刻上手的一屏，而不是功能清单</td></tr>
+      <tr><td>切换入口</td><td>侧栏底部常驻「极简模式 / 需要更多功能？切到完整面板」；完整模式对称显示「切回极简面板」；头像菜单里也有同一入口</td><td>入口固定可见（不是藏在设置里），又不会像第 4 个主导航那样抢占首屏注意力</td></tr>
+      <tr><td>新手教程</td><td>首次进入极简模式自动播放 3 步引导：① 说一句话就能干活（高亮输入框）→ ② 进度都在「我的事」（高亮事项区）→ ③ 要更多功能就切完整面板（高亮切换入口）。可跳过，可勾选"不再提示"，设置里可重看</td><td>老用户升级后最容易困惑「功能去哪了」，第 3 步专门解决这个；教程只教 3 件事，不念功能清单</td></tr>
+      <tr><td>模式记忆</td><td>选择存到账号（与主题同一套账号设置），跨设备一致；不跟随设备</td><td>用户在哪台设备都保持自己熟悉的界面</td></tr>
+      <tr><td>数据关系</td><td>两套模式共享同一份对话、任务、资料、设置，只切换「导航壳 + 首屏形态」，不做两套功能</td><td>避免出现"切过去东西不见了"；避免维护两套页面</td></tr>
+      <tr><td>极简模式下的完整功能</td><td>极简只减少入口，不删能力：审批、定时任务、知识库详情、文件管理都能从「我的东西 / 安排 / 我的事 → 全部」进入</td><td>极简 = 低门槛起点，不是阉割版</td></tr>
+    </table>
+    <p style="margin-top:10px">教程三步文案（初稿，可再打磨）：</p>
+    <ol>
+      <li><strong>第 1 步 · 说一句就行</strong>：「直接说你想做什么，比如『把这份 PDF 总结成三条』。不用选功能，也不用学命令。」</li>
+      <li><strong>第 2 步 · 进度在这看</strong>：「小钰在后台干活时，进度都会出现在『我的事』里；需要你确认的会标成橙色。」</li>
+      <li><strong>第 3 步 · 要更多功能？</strong>：「切到『完整面板』，知识库、我的应用、定时任务、审批等全部功能都在那边。随时能切回来，对话和资料都不会丢。」</li>
+    </ol>
+
+    <h3>2. 首屏只回答三个问题（其余全部降级）</h3>
+    <ul>
+      <li><strong>能说什么</strong> → 一个大输入框 + 4 个动词短语快捷入口 + 一行真实例子（可点击填入）。</li>
+      <li><strong>我的事到哪了</strong> → 「我的事」区，只显示需要你 / 进行中 / 已安排；没有待办时不占位。</li>
+      <li><strong>上次聊到哪</strong> → 最近 2–3 条对话，可搜索。</li>
+    </ul>
+
+    <h3>3. 与现状的差异（删除项）</h3>
+    <table>
+      <tr><th>现状（HomeView.vue）</th><th>极简版处理</th><th>原因</th></tr>
+      <tr><td>粒子 + 网格动态背景</td><td>去掉，只留一层极淡光晕</td><td>动画持续吸引注意力，长期使用疲劳</td></tr>
+      <tr><td>40px「Hi，xxx」+ 30px 三行 hero 标语</td><td>一行问候 + 一行功能性问句</td><td>营销式文案对"用什么"零帮助</td></tr>
+      <tr><td>AI 开场白 + 5 个推荐问题</td><td>4 个快捷动词 + 输入框示例文案</td><td>开场白是又一段要读的文字；例子点一下就能用</td></tr>
+      <tr><td>推荐 Agent / 推荐工具（英文工具名标签）</td><td>不进首屏，由小钰在对话里按需选用</td><td>小白不知道"工具"是什么，也没有选择依据</td></tr>
+      <tr><td>澄清卡 / 记忆确认 / 工具确认 / 定时建议 / 计费指示叠在输入框上方</td><td>确认与澄清放进消息流；计费收进会话详情</td><td>5 张卡同时出现会撑爆首屏，且和当前对话无关</td></tr>
+      <tr><td>执行位置 chip（云端 / 我的设备）</td><td>收进输入框下方"自动选择在哪做"，默认自动</td><td>属于概念负担，99% 场景不需要手动选</td></tr>
+      <tr><td>侧栏 10 个一级入口</td><td>极简模式 3 个一级入口 + 最近对话；点「切到完整面板」即回到 10 项</td><td>入口越多越像后台系统；完整入口不删除，只是默认不展示</td></tr>
+    </table>
+
+    <h3>4. 侧栏信息架构（极简 / 完整对照）</h3>
+    <table>
+      <tr><th>一级入口</th><th>包含什么</th><th>原入口去向</th></tr>
+      <tr><td>对话</td><td>首屏 / 会话流</td><td>—</td></tr>
+      <tr><td>我的东西</td><td>资料（知识库）、文件、应用、回收站</td><td>记忆、知识库、我的应用、文件中心、回收站</td></tr>
+      <tr><td>安排</td><td>定时任务、待你处理（审批 / 确认）、小钰动态</td><td>定时任务、审批</td></tr>
+      <tr><td>（头像菜单）</td><td>设置、会员、商店、设备、退出</td><td>会员、商店、设备、设置</td></tr>
+      <tr><td>完整面板（切换后）</td><td>搜索会话、我的记忆、我的资料、我的应用、文件中心、回收站、待我审批、定时任务、会员中心、应用商店</td><td>全部保留，仅默认不展示</td></tr>
+    </table>
+
+    <h3>5. 交互规则（防呆 + 可靠感）</h3>
+    <ol>
+      <li><strong>状态只有三种颜色</strong>：需要你=橙、进行中=蓝、完成=绿；颜色不随皮肤变化，语义永远一致。</li>
+      <li><strong>一张卡只有一个主动作</strong>：去确认 / 查看 / 改时间；其它操作收进「⋯」。</li>
+      <li><strong>任务卡永远用人话写结果</strong>：「预期还要 2 分钟」「到时间我会在这里提醒你」，不说"任务 ID / 队列 / 状态码"。</li>
+      <li><strong>危险操作才二次确认</strong>：删除资料、清空会话、扣费操作；其余（停止生成、取消提醒）一键即可，可撤销。</li>
+      <li><strong>失败给可执行出口</strong>：不写"出错了"，写"网络断了，已自动重试 2 次" + 「再试一次」/「换个方式」。</li>
+      <li><strong>空状态不写营销文案</strong>：只给例子与下一步动作。</li>
+      <li><strong>技术细节默认折叠</strong>：工具调用、耗时、token 都在"详情"里，默认只显示"已读完 合同.pdf · 2 页"。</li>
+    </ol>
+
+    <h3>6. 视觉规范（沿用现有 token，不新增色板）</h3>
+    <div class="swatches">
+      <div class="sw"><i style="background:#2d6bff"></i>brand #2d6bff（business）</div>
+      <div class="sw"><i style="background:#e8efff"></i>brand-soft #e8efff</div>
+      <div class="sw"><i style="background:#e91e63"></i>brand #e91e63（barbie）</div>
+      <div class="sw"><i style="background:#e08a00"></i>需要你 #e08a00</div>
+      <div class="sw"><i style="background:#2d6bff"></i>进行中 #2d6bff</div>
+      <div class="sw"><i style="background:#0e9f6e"></i>完成 #0e9f6e</div>
+    </div>
+    <ul>
+      <li>圆角：business 14–20px、barbie 22–26px（跟随现有 --aicss-radius）。</li>
+      <li>字号：问候 13、问句 30/700、输入框 14.5、卡片标题 13.5/650、说明 11.5。</li>
+      <li>阴影：只用现有 --aicss-shadow-card 一级，不叠加多层发光。</li>
+      <li>输入框是全页唯一"重"元素（白底 + 阴影 + 品牌色聚焦描边），让视线第一时间落在这里。</li>
+    </ul>
+
+    <h3>7. 名词对照（面向用户只说左边）</h3>
+    <table>
+      <tr><th>用户看到的词</th><th>内部概念</th></tr>
+      <tr><td>小钰</td><td>助手 Agent / 指挥官</td></tr>
+      <tr><td>我的事</td><td>运行中任务 + 审批 + 定时任务</td></tr>
+      <tr><td>资料</td><td>知识库</td></tr>
+      <tr><td>文件</td><td>文件中心 / 对象存储</td></tr>
+      <tr><td>在哪做</td><td>执行目标（云端 / 我的设备）</td></tr>
+      <tr><td>做个视频 / 查资料 / 整理文件 / 定时提醒</td><td>内置工具与 App 能力</td></tr>
+    </table>
+
+    <h3>8. 落地范围提示（评审通过后再展开）</h3>
+    <ul>
+      <li>本期只改「首页 + 侧栏 + 我的东西聚合页 + 模式切换 + 新手教程」，对话内核、消息渲染、工作台均不动；完整面板 = 现有布局原样保留（零改造）。</li>
+      <li>账号设置新增 <code>panel_mode</code>（minimal / full，默认 minimal）与 <code>panel_tour_done</code>，与主题同走账号设置、跨设备同步。</li>
+      <li>新手教程用现有弹层基座实现：遮罩挖洞 + 3 步气泡，可跳过、可"不再提示"、可在设置里重看。</li>
+      <li>首页的「我的事」直接复用现有任务坞 / 审批 / 定时任务的接口聚合，不新建数据表。</li>
+      <li>首屏快捷入口先映射现有内置能力，不做能力发现。</li>
+      <li>移动端另议，不在本原型范围。</li>
+    </ul>
+  </div>
+
+</div>
+
+<script>
+  // 画板 5：复用画板 1 的首屏 DOM，叠加新手教程第 3 步（关闭教程后该画板即等于画板 1）
+  document.getElementById('b5').innerHTML = document.getElementById('b1').innerHTML + `
+    <div class="tour-mask">
+      <div class="tour-spot" style="left:8px;bottom:62px;width:220px;height:52px"></div>
+      <div class="tour-card" style="left:252px;bottom:70px">
+        <div class="tour-step">新手引导 · 3 / 3</div>
+        <div class="tour-title">需要更多功能？</div>
+        <div class="tour-desc">切到「完整面板」，资料、应用、定时任务、审批等全部功能都在那边。随时能切回来，对话和资料都不会丢。</div>
+        <div class="tour-dots"><i></i><i></i><i class="on"></i></div>
+        <div class="tour-actions">
+          <div class="tour-skip">跳过</div>
+          <div class="tour-next">去完整面板<svg class="i s14"><use href="#i-arrow-right"/></svg></div>
+        </div>
+      </div>
+    </div>`
+
+  // 主题切换：仅原型演示用（画板 2 固定粉色用于对比）
+  document.querySelectorAll('[data-theme-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-theme-btn]').forEach(b => b.classList.toggle('on', b === btn));
+      const theme = btn.getAttribute('data-theme-btn');
+      ['b1', 'b3', 'b4', 'b5', 'b6'].forEach(id => {
+        document.getElementById(id).className = 'board ' + theme;
+      });
+    });
+  });
+</script>
+</body>
+</html>
