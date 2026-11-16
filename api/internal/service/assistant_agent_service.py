@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import logging
@@ -62,7 +63,7 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, desc
+from sqlalchemy import and_, desc, func
 from sqlalchemy.orm import selectinload
 
 from internal.core.agent.agents import (
@@ -569,7 +570,9 @@ class AssistantAgentService(BaseService):
         if not force_new and account.assistant_agent_conversation_id:
             existing = self.get(Conversation, account.assistant_agent_conversation_id)
             if _is_valid(existing):
-                return existing
+                # B 方案：单会话用久了自动轮换（用户无感知，仍是同一条对话流）。
+                rotated = self._maybe_rotate_conversation(account, existing)
+                return rotated or existing
 
         with self.db.auto_commit():
             locked_account = (
@@ -584,17 +587,118 @@ class AssistantAgentService(BaseService):
                 if _is_valid(existing):
                     return existing
 
+            # 手动「新对话」不交接上下文（尊重用户重新开始的预期），但保留
+            # 上一会话指针，便于完整面板追溯。
+            previous_conversation_id = (
+                target.assistant_agent_conversation_id if force_new else None
+            )
             assistant_agent_id = resolve_assistant_agent_app_id(self.db)
             conversation = Conversation(
                 app_id=assistant_agent_id,
                 name="New Conversation",
                 invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
                 created_by=target.id,
+                previous_conversation_id=previous_conversation_id,
             )
             self.db.session.add(conversation)
             self.db.session.flush()
             target.assistant_agent_conversation_id = conversation.id
 
+        return conversation
+
+    def _maybe_rotate_conversation(
+        self, account: Account, conversation: Conversation
+    ) -> Conversation | None:
+        """自动轮换判定（B 方案）：只在解析助手会话时调用一次。
+
+        阈值来自 admin ``global_control_config.context_budget``：
+        ``rotation_enabled`` / ``rotation_max_turns`` / ``rotation_idle_hours``。
+        """
+        from internal.service.conversation_rotation import should_rotate_conversation
+        from internal.service.global_control_config_service import (
+            GlobalControlConfigService,
+        )
+
+        cfg = GlobalControlConfigService.get_context_budget()
+        if not bool(cfg.get("rotation_enabled", True)):
+            return None
+        max_turns = int(cfg.get("rotation_max_turns") or 0)
+        idle_hours = int(cfg.get("rotation_idle_hours") or 0)
+        if not max_turns and not idle_hours:
+            return None
+
+        last_message_at = None
+        if idle_hours:
+            last_message_at = (
+                self.db.session.query(func.max(Message.created_at))
+                .filter(Message.conversation_id == conversation.id)
+                .scalar()
+            )
+        if not should_rotate_conversation(
+            message_seq=int(getattr(conversation, "message_seq", 0) or 0),
+            last_message_at=last_message_at,
+            now=datetime.now(UTC).replace(tzinfo=None),
+            max_turns=max_turns,
+            idle_hours=idle_hours,
+        ):
+            return None
+        return self._rotate_conversation(account, conversation, cfg)
+
+    def _rotate_conversation(
+        self, account: Account, old_conversation: Conversation, cfg: dict
+    ) -> Conversation:
+        """创建新会话并交接：事实台账 / 最新段摘要 / 设备绑定 / 上一会话指针。
+
+        旧会话保持原样（不删除、不归档），可继续在完整面板「最近对话」回看。
+        """
+        from internal.service.context_segment_service import ContextSegmentService
+        from internal.service.conversation_rotation import build_handoff_summary
+
+        handoff = build_handoff_summary(
+            ContextSegmentService(db=self.db).latest_summary(old_conversation.id),
+            max_chars=int(cfg.get("summary_max_chars") or 1600),
+        )
+        with self.db.auto_commit():
+            locked_account = (
+                self.db.session.query(Account)
+                .filter(Account.id == account.id)
+                .with_for_update()
+                .one_or_none()
+            )
+            target = locked_account or account
+            # 并发双检：另一个请求可能已轮换完成，直接复用其结果。
+            current_id = target.assistant_agent_conversation_id
+            if current_id and current_id != old_conversation.id:
+                current = self.get(Conversation, current_id)
+                if current is not None and not current.is_deleted:
+                    return current
+
+            assistant_agent_id = resolve_assistant_agent_app_id(self.db)
+            conversation = Conversation(
+                app_id=assistant_agent_id,
+                name="New Conversation",
+                invoke_from=InvokeFrom.ASSISTANT_AGENT.value,
+                created_by=target.id,
+                previous_conversation_id=old_conversation.id,
+                handoff_summary=handoff,
+                desktop_device_id=getattr(
+                    old_conversation, "desktop_device_id", None
+                ),
+                fact_ledger=copy.deepcopy(
+                    dict(getattr(old_conversation, "fact_ledger", None) or {})
+                ),
+            )
+            self.db.session.add(conversation)
+            self.db.session.flush()
+            target.assistant_agent_conversation_id = conversation.id
+
+        logger.info(
+            "会话自动轮换完成 old=%s new=%s turns=%s handoff_chars=%s",
+            old_conversation.id,
+            conversation.id,
+            getattr(old_conversation, "message_seq", 0),
+            len(handoff),
+        )
         return conversation
 
     def _apply_conversation_device_binding(

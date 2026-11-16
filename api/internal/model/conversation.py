@@ -42,6 +42,9 @@ class Conversation(Base):
         ),
         Index("conversation_parent_conversation_idx", "parent_conversation_id"),
         Index("conversation_root_conversation_idx", "root_conversation_id"),
+        Index(
+            "conversation_previous_conversation_idx", "previous_conversation_id"
+        ),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
@@ -50,6 +53,12 @@ class Conversation(Base):
     # 消息计数缓存：长会话每轮 COUNT(*) 会随消息数线性变慢，改用计数器；
     # 未接入自增的入口在读取时回退 COUNT 并回填（仅缓存，不是数据源）。
     message_seq = Column(Integer, nullable=False, server_default=text("0"))
+    # 自动轮换：新会话指回被轮换的上一条会话（便于「上次聊到哪」追溯）。
+    previous_conversation_id = Column(UUID, nullable=True)
+    # 轮换交接摘要：上一条会话最新段摘要（有界），避免轮换后短期失忆。
+    handoff_summary = Column(
+        Text, nullable=False, server_default=text("''::text")
+    )
     # 嵌套任务会话（默认单会话）：root 为 NULL；子会话指回父/根，深度上限 2。
     parent_conversation_id = Column(UUID, nullable=True)
     root_conversation_id = Column(UUID, nullable=True)
@@ -89,7 +98,16 @@ class Conversation(Base):
 
     @property
     def is_new(self) -> bool:
-        """只读属性，用于判断该会话是否是第一次创建"""
+        """只读属性，用于判断该会话是否第一次创建。
+
+        优先读 ``message_seq`` 计数器（O(1)）；为 0 表示历史会话未回填，
+        回退 COUNT 保持旧行为，避免把有历史消息的会话误判为「新」。
+        """
+        cached = int(self.message_seq or 0)
+        if cached > 1:
+            return False
+        if cached == 1:
+            return True
         message_count = db.session.query(func.count(Message.id)).filter(
             Message.conversation_id == self.id,
             Message.is_deleted == False,
@@ -106,6 +124,12 @@ class Message(Base):
         Index("message_app_id_idx", "app_id"),
         Index("message_conversation_id_idx", "conversation_id"),
         Index("message_created_by_idx", "created_by"),
+        # 最近会话列表按「账号 + 时间」排序/去重；缺此索引时随消息总量线性变慢。
+        Index(
+            "message_created_by_created_at_idx",
+            "created_by",
+            text("created_at DESC"),
+        ),
     )
 
     id = Column(UUID, nullable=False, server_default=text("uuid_generate_v4()"))
@@ -268,7 +292,7 @@ class ConversationSegment(Base):
     summary = Column(Text, nullable=False, server_default=text("''::text"))
     facts = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     token_count = Column(Integer, nullable=False, server_default=text("0"))
-    # pressure / manual / topic_switch / model_downshift / migration
+    # pressure / messages / tokens / age / force / manual / degraded / migration
     trigger = Column(String(32), nullable=False, server_default=text("''"))
     created_at = Column(
         DateTime, nullable=False, server_default=text('CURRENT_TIMESTAMP(0)')
