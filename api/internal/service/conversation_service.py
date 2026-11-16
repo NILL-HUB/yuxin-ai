@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 # 会话执行中标记的 Redis 键前缀（值为占位 "1"，TTL 见写入方）。
 # 单一权威：写入/清除在 assistant_agent_service.chat()，读取在 recent 的批量判定。
-CONVERSATION_RUNNING_KEY_PREFIX = "agent:conv-running:"
+from internal.service.conversation_running import CONVERSATION_RUNNING_KEY_PREFIX  # noqa: E402
 
 
 def _is_partial_progress_thought(agent_thought: AgentThought) -> bool:
@@ -1733,6 +1733,46 @@ class ConversationService(BaseService):
             logger.warning("会话入回收站失败 id=%s", conversation_id, exc_info=True)
 
         return conversation
+
+    def batch_delete_conversations(
+        self,
+        conversation_ids: list[UUID],
+        account: Account,
+        *,
+        retention_days: int | None = None,
+    ) -> dict:
+        """批量删除会话（逐个复用 `delete_conversation`，保证清理口径一致）。
+
+        复用单条删除而不是写一条 SQL：活跃会话指针清理、会话名缓存清理、
+        回收站登记这三件事都在单条链路里，批量走同一入口才不会漏。
+
+        权限与容错：只删除当前账号自己的会话；不存在 / 已删除 / 无权访问的
+        id 跳过并在 `failed_ids` 中返回，不因单个失败中断整批。
+        """
+        if not conversation_ids:
+            raise ValidateErrorException("请选择要删除的会话")
+        if len(conversation_ids) > 200:
+            raise ValidateErrorException("单次最多删除 200 个会话")
+
+        deleted_ids: list[str] = []
+        failed_ids: list[str] = []
+        seen: set[UUID] = set()
+        for conversation_id in conversation_ids:
+            if conversation_id in seen:
+                continue
+            seen.add(conversation_id)
+            try:
+                self.delete_conversation(
+                    conversation_id,
+                    account,
+                    retention_days=retention_days,
+                )
+            except NotFoundException:
+                failed_ids.append(str(conversation_id))
+                continue
+            deleted_ids.append(str(conversation_id))
+
+        return {"deleted_count": len(deleted_ids), "failed_ids": failed_ids}
 
     def delete_message(self, conversation_id: UUID, message_id: UUID, account: Account) -> Message:
         """根据传递的会话id+消息id删除指定的消息记录"""

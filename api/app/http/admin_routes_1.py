@@ -665,8 +665,9 @@ def register_routes(quart_app):
         if err is not None:
             return err
 
-        from internal.service.app_debug_service import AppDebugService
-        from pkg.response import Response as PkgResponse
+        from internal.service.app_service import AppService
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
+        from internal.service.chat_run_service import ChatRunService
 
         payload = await request.get_json(force=True, silent=True) or {}
         query = str(payload.get("query") or "").strip()
@@ -677,22 +678,114 @@ def register_routes(quart_app):
                 data={"query": ["用户提问query不能为空"]},
                 status=400,
             )
-        req = a.SimpleNamespace(
-            query=a._field(query),
-            conversation_id=a._field(str(payload.get("conversation_id") or "")),
-            image_urls=a._field(payload.get("image_urls") or []),
-            reasoning_effort=a._field(str(payload.get("reasoning_effort") or "")),
+        owner = await a._to_thread(
+            a._get_service(AppService).get_app_owner_account_for_admin, app_id
         )
-        response = await a._to_thread(
-            a._get_service(AppDebugService).debug_chat_for_admin,
-            app_id,
-            req,
-        )
-        if a._is_sync_iterator(response):
-            return a._sse_response(response)
-        if isinstance(response, PkgResponse):
-            return a._ok(response.data)
-        return a._ok(response)
+        dispatcher = a._get_service(ChatRunDispatchService)
+        run_service = a._get_service(ChatRunService)
+        try:
+            run_id = await a._to_thread(
+                dispatcher.dispatch,
+                account_id=owner.id,
+                conversation_id=str(payload.get("conversation_id") or ""),
+                query=query,
+                entry_kind="admin_debug",
+                entry_payload={"app_id": str(app_id)},
+                image_urls=list(payload.get("image_urls") or []),
+                reasoning_effort=str(payload.get("reasoning_effort") or ""),
+                dispatch_source="admin_debug",
+            )
+        except Exception as exc:
+            return a._json_resp(
+                code="service_unavailable",
+                message=f"任务队列不可用，请稍后重试：{exc}",
+                data={},
+                status=503,
+            )
+        return a._sse_response(run_service.iter_frames(run_id))
+
+    # ------------------------------------------------------------------
+    # 管理端 · run 订阅/停止（admin token 不能访问用户端 run 接口）
+    # ------------------------------------------------------------------
+
+    @quart_app.get("/admin/chat-runs/<uuid:run_id>")
+    async def admin_chat_run_status(run_id):
+        from app.http import asgi_app as a
+        from internal.service.chat_run_service import ChatRunService
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        status = await a._to_thread(a._get_service(ChatRunService).get, str(run_id))
+        if status is None:
+            return a._json_resp(
+                code="not_found", message="任务不存在或已过期", data={}, status=404
+            )
+        return a._ok(status)
+
+    @quart_app.get("/admin/chat-runs/<uuid:run_id>/stream")
+    async def admin_chat_run_stream(run_id):
+        from app.http import asgi_app as a
+        from internal.service.chat_run_service import ChatRunService
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        run_service = a._get_service(ChatRunService)
+        status = await a._to_thread(run_service.get, str(run_id))
+        if status is None:
+            return a._json_resp(
+                code="not_found", message="任务不存在或已过期", data={}, status=404
+            )
+        after = a._int_arg("after", 0)
+        return a._sse_response(run_service.iter_frames(str(run_id), after=after))
+
+    @quart_app.post("/admin/chat-runs/<uuid:run_id>/stop")
+    async def admin_chat_run_stop(run_id):
+        from app.http import asgi_app as a
+        from internal.extension.database_extension import db
+        from internal.model import Account
+        from internal.service.chat_run_service import ChatRunService
+
+        _admin, err = await a._resolve_admin_operator()
+        if err is not None:
+            return err
+        run_service = a._get_service(ChatRunService)
+        status = await a._to_thread(run_service.get, str(run_id))
+        if status is None:
+            return a._json_resp(
+                code="not_found", message="任务不存在或已过期", data={}, status=404
+            )
+        await a._to_thread(run_service.request_cancel, str(run_id))
+        message_id = str(status.get("message_id") or "").strip()
+        account_id = str(status.get("account_id") or "").strip()
+        if message_id and account_id:
+            from internal.service import AssistantAgentService
+
+            def _stop():
+                account = (
+                    db.session.query(Account)
+                    .filter(Account.id == UUID(account_id))
+                    .one_or_none()
+                )
+                if account is not None:
+                    AssistantAgentService.stop_chat(
+                        UUID(message_id),
+                        account,
+                        a._get_service(AssistantAgentService),
+                    )
+
+            try:
+                await a._to_thread(_stop)
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "admin run stop 调用 stop_chat 失败 run_id=%s",
+                    run_id,
+                    exc_info=True,
+                )
+        return a._ok({"run_id": str(run_id), "cancel_requested": True})
 
     # ------------------------------------------------------------------
     # 管理端应用调试 · 对话排队

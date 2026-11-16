@@ -112,6 +112,7 @@ TASK_MODULES = [
     "internal.task.routing_log_tasks",
     "internal.task.data_retention_tasks",
     "internal.task.assistant_agent_tasks",
+    "internal.task.chat_run_tasks",
     "internal.task.memory_write_tasks",
     "internal.task.effect_tasks",
     "internal.task.work_item_tasks",
@@ -147,6 +148,7 @@ import internal.task.bailian_video_tasks as _task_bailian_video  # noqa: F401,E4
 import internal.task.routing_log_tasks as _task_routing_log  # noqa: F401,E402
 import internal.task.data_retention_tasks as _task_data_retention  # noqa: F401,E402
 import internal.task.assistant_agent_tasks as _task_assistant_agent  # noqa: F401,E402
+import internal.task.chat_run_tasks as _task_chat_run  # noqa: F401,E402
 import internal.task.effect_tasks as _task_effect  # noqa: F401,E402
 import internal.task.work_item_tasks as _task_work_item  # noqa: F401,E402
 import internal.task.proactive_assessment_tasks as _task_proactive_assessment  # noqa: F401,E402

@@ -1,0 +1,232 @@
+"""外部对话入口的 run 化执行器（我的应用 / Web App / 管理端调试）。
+
+背景
+----
+这三个入口此前是「HTTP 请求内直接跑同步 SSE 生成器」：请求断开执行即消失，
+没有 run 状态/帧日志，服务端无法为它们自动派发队列下一条。本任务把它们统一到
+run 执行底座：
+
+- 提交路由创建 run 并返回 `iter_frames`（与 `/assistant-agent/chat` 同一套订阅/停止/重连）；
+- 本任务按 `entry_kind` 调用既有 service 生成器（**业务逻辑零重写**），
+  把帧写入 run 事件日志；
+- 收口后与会话队列联动（自动派发下一条）。
+
+与 `assistant_agent_tasks._execute_chat_run` 的差异：这里不含邮箱回复、工作项、
+断点续跑与后台唤醒，只做「流 → 帧 → 终态」的最小闭环。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from types import SimpleNamespace
+from typing import Any, Generator
+from uuid import UUID
+
+from celery import shared_task
+
+from .assistant_agent_tasks import _dispatch_next_queue_item, _parse_frame
+
+logger = logging.getLogger(__name__)
+
+# 取消检查间隔（秒）；测试可覆盖为 0 让每帧都检查
+_CANCEL_CHECK_INTERVAL_SECONDS = 1.0
+
+
+class _Field:
+    """兼容 service 期望的 schema field（`.data`）形态。"""
+
+    def __init__(self, data: Any):
+        self.data = data
+
+
+def _build_req(payload: dict) -> SimpleNamespace:
+    return SimpleNamespace(
+        query=_Field(str(payload.get("query") or "")),
+        conversation_id=_Field(str(payload.get("conversation_id") or "")),
+        image_urls=_Field(list(payload.get("image_urls") or [])),
+        reasoning_effort=_Field(str(payload.get("reasoning_effort") or "")),
+    )
+
+
+def _build_stream(payload: dict, account) -> Generator:
+    """按入口类型构造既有的 SSE 生成器。"""
+    from app.http.module import injector
+
+    entry_kind = str(payload.get("entry_kind") or "")
+    entry_payload = dict(payload.get("entry_payload") or {})
+    req = _build_req(payload)
+
+    if entry_kind == "app_debug":
+        from internal.service.app_debug_service import AppDebugService
+
+        app_id = UUID(str(entry_payload.get("app_id") or ""))
+        return injector.get(AppDebugService).debug_chat(
+            app_id,
+            req,
+            account,
+            skip_owner_check=bool(entry_payload.get("skip_owner_check")),
+        )
+    if entry_kind == "admin_debug":
+        from internal.service.app_debug_service import AppDebugService
+
+        app_id = UUID(str(entry_payload.get("app_id") or ""))
+        return injector.get(AppDebugService).debug_chat_for_admin(app_id, req)
+    if entry_kind == "web_app":
+        from internal.service import WebAppService
+
+        token = str(entry_payload.get("token") or "")
+        return injector.get(WebAppService).web_app_chat(token, req, account)
+    raise ValueError(f"不支持的入口类型: {entry_kind}")
+
+
+def _consume_stream(run_service, run_id: str, chat_stream, entry_kind: str) -> dict:
+    """消费生成器并写入 run 事件日志（最小闭环：帧/停止/终态）。"""
+    from internal.service.conversation_running import (
+        mark_conversation_running,
+        unmark_conversation_running,
+    )
+
+    conversation_id = ""
+    message_id = ""
+    answer_preview = ""
+    last_cancel_check = 0.0
+    last_progress_at = 0.0
+    saw_stop = False
+    last_error = ""
+    try:
+        for frame in chat_stream:
+            event, data = _parse_frame(frame)
+            run_service.append_frame(run_id, frame)
+
+            # 外部入口不一定发 agent_start（debug/web_app 首帧是 orchestrator_routing），
+            # 因此会话/消息 id 从任意帧里首次出现时捕获。
+            if not message_id:
+                candidate_conv = str(data.get("conversation_id") or "")
+                candidate_msg = str(
+                    data.get("message_id") or data.get("task_id") or ""
+                )
+                if candidate_conv and candidate_msg:
+                    conversation_id = candidate_conv
+                    message_id = candidate_msg
+                    run_service.mark_running(
+                        run_id,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                    )
+                    mark_conversation_running(conversation_id)
+
+            if event == "agent_message":
+                chunk = str(data.get("answer") or data.get("thought") or "")
+                if chunk:
+                    answer_preview = f"{answer_preview}{chunk}"
+
+            if event in ("stop", "billing_cancelled"):
+                saw_stop = True
+            elif event == "error":
+                last_error = str(
+                    data.get("observation") or data.get("error") or ""
+                )[:1000]
+
+            now = time.monotonic()
+            if answer_preview and now - last_progress_at >= 1.0:
+                last_progress_at = now
+                run_service.update_progress(
+                    run_id,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    answer_preview=answer_preview,
+                )
+            if now - last_cancel_check >= _CANCEL_CHECK_INTERVAL_SECONDS:
+                last_cancel_check = now
+                if run_service.is_cancel_requested(run_id):
+                    saw_stop = True
+                    close_stream = getattr(chat_stream, "close", None)
+                    if callable(close_stream):
+                        try:
+                            close_stream()
+                        except Exception:
+                            logger.warning(
+                                "关闭对话生成器失败 run_id=%s", run_id, exc_info=True
+                            )
+                    break
+    except Exception as exc:
+        logger.exception("外部入口 run 执行失败 run_id=%s", run_id)
+        run_service.append_frame(run_id, run_service.error_frame(f"任务执行失败：{exc}"))
+        status_code = "failed"
+        last_error = str(exc)
+    else:
+        if run_service.is_cancel_requested(run_id) or saw_stop:
+            status_code = "cancelled"
+        elif last_error:
+            status_code = "failed"
+        else:
+            status_code = "completed"
+    finally:
+        unmark_conversation_running(conversation_id)
+
+    run_service.finish(
+        run_id,
+        status_code,
+        error=last_error,
+        conversation_id=conversation_id,
+        message_id=message_id,
+    )
+    return {
+        "executed": True,
+        "status": status_code,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "entry_kind": entry_kind,
+    }
+
+
+@shared_task(
+    name="internal.task.chat_run_tasks.run_external_chat",
+    bind=True,
+    max_retries=0,
+    acks_late=False,
+)
+def run_external_chat(self, run_id: str, account_id: str, payload: dict) -> dict:
+    """执行一次外部入口 run（我的应用 / Web App / 管理端调试）。"""
+    from app.http.module import injector
+    from internal.extension.database_extension import db
+    from internal.model import Account
+    from internal.service.chat_run_service import ChatRunService
+
+    run_service = injector.get(ChatRunService)
+    if not run_service.claim(run_id):
+        logger.info("外部入口 run 已被消费或已终态，跳过: %s", run_id)
+        return {"executed": False, "reason": "claimed_or_terminal"}
+
+    entry_kind = str((payload or {}).get("entry_kind") or "")
+    if run_service.is_cancel_requested(run_id):
+        run_service.finish(run_id, "cancelled", error="任务在开始前被取消")
+        return {"executed": False, "reason": "cancelled_before_start"}
+
+    try:
+        account_uuid = UUID(str(account_id))
+    except Exception:
+        run_service.finish(run_id, "failed", error="账号 id 非法")
+        return {"executed": False, "reason": "invalid_account"}
+
+    account = db.session.query(Account).filter(Account.id == account_uuid).one_or_none()
+    if account is None:
+        run_service.finish(run_id, "failed", error="账号不存在")
+        return {"executed": False, "reason": "account_not_found"}
+
+    try:
+        chat_stream = _build_stream(payload or {}, account)
+    except Exception as exc:
+        run_service.append_frame(
+            run_id, run_service.error_frame(f"执行器不可用：{exc}")
+        )
+        run_service.finish(run_id, "failed", error=f"执行器不可用：{exc}")
+        _dispatch_next_queue_item(
+            {"conversation_id": str((payload or {}).get("conversation_id") or "")}
+        )
+        return {"executed": False, "reason": "stream_unavailable", "error": str(exc)}
+
+    result = _consume_stream(run_service, run_id, chat_stream, entry_kind)
+    _dispatch_next_queue_item(result)
+    return result

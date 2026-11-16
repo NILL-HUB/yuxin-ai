@@ -4543,6 +4543,29 @@ class _FakeMyAppService:
         return []
 
 
+class _FakeChatDispatcher:
+    """run 化后的派发替身：记录 dispatch 参数并返回 run_id。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def dispatch(self, **kwargs):
+        self.calls.append(kwargs)
+        return str(uuid4())
+
+
+class _FakeChatRunService:
+    """run 订阅替身：返回可读事件流。"""
+
+    @staticmethod
+    def iter_frames(run_id, after=0):
+        def gen():
+            yield "event: ping\ndata:{}\n\n"
+            yield "event: message\ndata:run-1\n\n"
+
+        return gen()
+
+
 class TestAsgiWebAppOpenApi:
     def _setup(self, monkeypatch):
         """默认鉴权方式：直接替换 _resolve_account（文件既有 mock 登录惯例）。"""
@@ -4554,6 +4577,8 @@ class TestAsgiWebAppOpenApi:
         """仅挂载 service 替身，不做任何鉴权 mock；由用例自选登录模拟方式。"""
         from internal.service import OpenAPIService, WebAppService
         from internal.service.app_debug_service import AppDebugService
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
+        from internal.service.chat_run_service import ChatRunService
         from internal.service.my_app_service import MyAppService
 
         account = SimpleNamespace(id=uuid4())
@@ -4567,6 +4592,8 @@ class TestAsgiWebAppOpenApi:
             WebAppService: webapp_service,
             OpenAPIService: openapi_service,
             MyAppService: my_app_service,
+            ChatRunDispatchService: _FakeChatDispatcher(),
+            ChatRunService: _FakeChatRunService(),
         }
         monkeypatch.setattr(support, "_get_service", lambda cls: services.get(cls))
         return account, webapp_service, my_app_service
@@ -4615,10 +4642,15 @@ class TestAsgiWebAppOpenApi:
 
         resp, body = asyncio.run(_run())
 
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
+
         assert resp.status_code == 200
         assert resp.mimetype == "text/event-stream"
-        assert "webapp-1" in body
-        assert webapp_service.calls[0] == ("chat", "token-abc", "你好")
+        assert "run-1" in body
+        dispatcher = support._get_service(ChatRunDispatchService)
+        assert dispatcher.calls[0]["entry_kind"] == "web_app"
+        assert dispatcher.calls[0]["query"] == "你好"
+        assert dispatcher.calls[0]["entry_payload"] == {"token": "token-abc"}
 
     def test_stop_web_app_chat(self, monkeypatch):
         account, webapp_service, _ = self._setup_services(monkeypatch)
@@ -4703,9 +4735,18 @@ class TestAsgiWebAppOpenApi:
 
         resp, body = asyncio.run(_run())
 
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
+
         assert resp.status_code == 200
         assert resp.mimetype == "text/event-stream"
+        assert "run-1" in body
         assert my_app_service.calls[0][0] == "user"
+        dispatcher = support._get_service(ChatRunDispatchService)
+        assert dispatcher.calls[0]["entry_kind"] == "app_debug"
+        assert dispatcher.calls[0]["entry_payload"] == {
+            "app_id": str(app_id),
+            "skip_owner_check": True,
+        }
 
     def test_my_app_chat_stop_uses_usage_check_and_skips_owner_check(self, monkeypatch):
         """停止「我的应用」会话：与 chat 同一道使用权校验，停止侧跳过所有者校验。

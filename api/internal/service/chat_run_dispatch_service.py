@@ -65,6 +65,7 @@ class ChatRunDispatchService(BaseService):
         conversation_id: str,
         query: str,
         entry_kind: str = "assistant_agent",
+        entry_payload: Optional[dict] = None,
         image_urls: Optional[list[str]] = None,
         device_id: Optional[str] = None,
         reasoning_effort: str = "",
@@ -73,8 +74,6 @@ class ChatRunDispatchService(BaseService):
         work_item_id: str = "",
     ) -> str:
         """创建 run 并投递 Celery，返回 run_id。"""
-        from internal.task.assistant_agent_tasks import run_assistant_agent_chat
-
         account_text = str(account_id or "").strip()
         if not account_text:
             raise RuntimeError("账号为空，无法派发对话任务")
@@ -93,19 +92,33 @@ class ChatRunDispatchService(BaseService):
             dispatch_source=str(dispatch_source or ""),
             queue_item_id=str(queue_item_id or ""),
         )
-        run_assistant_agent_chat.delay(
-            run_id=run_id,
-            account_id=account_text,
-            payload={
-                "query": query,
-                "conversation_id": str(conversation_id or ""),
-                "image_urls": list(image_urls or []),
-                "device_id": device_id,
-                "reasoning_effort": str(reasoning_effort or ""),
-                "new_conversation": False,
-                "work_item_id": str(work_item_id or ""),
-            },
-        )
+        task_payload = {
+            "query": query,
+            "conversation_id": str(conversation_id or ""),
+            "image_urls": list(image_urls or []),
+            "device_id": device_id,
+            "reasoning_effort": str(reasoning_effort or ""),
+            "new_conversation": False,
+            "work_item_id": str(work_item_id or ""),
+        }
+        if entry_kind == "assistant_agent":
+            from internal.task.assistant_agent_tasks import run_assistant_agent_chat
+
+            run_assistant_agent_chat.delay(
+                run_id=run_id,
+                account_id=account_text,
+                payload=task_payload,
+            )
+        else:
+            from internal.task.chat_run_tasks import run_external_chat
+
+            task_payload["entry_kind"] = entry_kind
+            task_payload["entry_payload"] = dict(entry_payload or {})
+            run_external_chat.delay(
+                run_id=run_id,
+                account_id=account_text,
+                payload=task_payload,
+            )
         logger.info(
             "派发对话 run run=%s conversation=%s kind=%s source=%s",
             run_id,
@@ -161,6 +174,7 @@ class ChatRunDispatchService(BaseService):
                 conversation_id=conversation_id,
                 query=str(item.get("query") or ""),
                 entry_kind=entry_kind,
+                entry_payload=dict(item.get("entry_payload") or {}),
                 image_urls=list(item.get("image_urls") or []),
                 device_id=item.get("device_id"),
                 reasoning_effort=str(item.get("reasoning_effort") or ""),

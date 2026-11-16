@@ -4501,33 +4501,15 @@ class AssistantAgentService(BaseService):
         TTL 600s 兜底：进程异常退出等极端情况下最迟 10 分钟自动消失，
         避免永久误报；正常结束（含客户端断开）由 finally 立即清除。
         """
-        try:
-            from redis import Redis
+        from internal.service.conversation_running import mark_conversation_running
 
-            from app.http.module import injector
-            from internal.service.conversation_service import (
-                CONVERSATION_RUNNING_KEY_PREFIX,
-            )
-
-            redis = injector.get(Redis)
-            redis.setex(f"{CONVERSATION_RUNNING_KEY_PREFIX}{conversation_id}", 600, "1")
-        except Exception:
-            logger.warning("标记会话执行中失败（不影响执行）", exc_info=True)
+        mark_conversation_running(conversation_id)
 
     def unmark_conversation_running(self, conversation_id) -> None:
         """清除会话执行标记（与 `mark_conversation_running` 成对）。"""
-        try:
-            from redis import Redis
+        from internal.service.conversation_running import unmark_conversation_running
 
-            from app.http.module import injector
-            from internal.service.conversation_service import (
-                CONVERSATION_RUNNING_KEY_PREFIX,
-            )
-
-            redis = injector.get(Redis)
-            redis.delete(f"{CONVERSATION_RUNNING_KEY_PREFIX}{conversation_id}")
-        except Exception:
-            logger.warning("清除会话执行标记失败（靠 TTL 兜底）", exc_info=True)
+        unmark_conversation_running(conversation_id)
 
     @staticmethod
     def _prune_checkpoint_thread(thread_id: str) -> None:

@@ -1,4 +1,5 @@
 """应用路由模块（从 asgi_app.py 拆分）：/apps*、/my/apps*、/web-apps*。"""
+import logging
 from dataclasses import asdict
 from types import SimpleNamespace
 from uuid import UUID
@@ -19,6 +20,8 @@ from app.http.support import (
     _to_thread,
 )
 from internal.service.app_service import AppService
+
+logger = logging.getLogger(__name__)
 
 _registered = False
 
@@ -555,22 +558,32 @@ def register_routes(quart_app):
                 data={"query": ["用户提问query不能为空"]},
                 status=400,
             )
-        req = SimpleNamespace(
-            query=_field(query),
-            conversation_id=_field(str(payload.get("conversation_id") or "")),
-            image_urls=_field(payload.get("image_urls") or []),
-            reasoning_effort=_field(str(payload.get("reasoning_effort") or "")),
-        )
-        response = await _to_thread(
-            _get_service(AppDebugService).debug_chat,
-            app_id,
-            req,
-            account,
-            skip_owner_check=True,
-        )
-        if _is_sync_iterator(response):
-            return _sse_response(response)
-        return _ok(response.data)
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
+        from internal.service.chat_run_service import ChatRunService
+
+        dispatcher = _get_service(ChatRunDispatchService)
+        run_service = _get_service(ChatRunService)
+        try:
+            run_id = await _to_thread(
+                dispatcher.dispatch,
+                account_id=account.id,
+                conversation_id=str(payload.get("conversation_id") or ""),
+                query=query,
+                entry_kind="app_debug",
+                entry_payload={"app_id": str(app_id), "skip_owner_check": True},
+                image_urls=list(payload.get("image_urls") or []),
+                reasoning_effort=str(payload.get("reasoning_effort") or ""),
+                dispatch_source="my_app",
+            )
+        except Exception as exc:
+            logger.exception("创建我的应用对话 run 失败 app=%s", app_id)
+            return _json_resp(
+                code="service_unavailable",
+                message=f"任务队列不可用，请稍后重试：{exc}",
+                data={},
+                status=503,
+            )
+        return _sse_response(run_service.iter_frames(run_id))
 
     @quart_app.post("/my/apps/<uuid:app_id>/chat/<uuid:task_id>/stop")
     async def async_stop_my_app_chat(app_id, task_id) -> Response:
@@ -621,18 +634,32 @@ def register_routes(quart_app):
                 data={"query": ["用户提问query不能为空"]},
                 status=400,
             )
-        req = SimpleNamespace(
-            query=_field(query),
-            conversation_id=_field(str(payload.get("conversation_id") or "")),
-            image_urls=_field(payload.get("image_urls") or []),
-            reasoning_effort=_field(str(payload.get("reasoning_effort") or "")),
-        )
-        response = await _to_thread(
-            _get_service(WebAppService).web_app_chat, token, req, account
-        )
-        if _is_sync_iterator(response):
-            return _sse_response(response)
-        return _ok(response.data)
+        from internal.service.chat_run_dispatch_service import ChatRunDispatchService
+        from internal.service.chat_run_service import ChatRunService
+
+        dispatcher = _get_service(ChatRunDispatchService)
+        run_service = _get_service(ChatRunService)
+        try:
+            run_id = await _to_thread(
+                dispatcher.dispatch,
+                account_id=account.id,
+                conversation_id=str(payload.get("conversation_id") or ""),
+                query=query,
+                entry_kind="web_app",
+                entry_payload={"token": str(token)},
+                image_urls=list(payload.get("image_urls") or []),
+                reasoning_effort=str(payload.get("reasoning_effort") or ""),
+                dispatch_source="web_app",
+            )
+        except Exception as exc:
+            logger.exception("创建 WebApp 对话 run 失败 token=%s", token)
+            return _json_resp(
+                code="service_unavailable",
+                message=f"任务队列不可用，请稍后重试：{exc}",
+                data={},
+                status=503,
+            )
+        return _sse_response(run_service.iter_frames(run_id))
 
     @quart_app.post("/web-apps/<string:token>/chat/<uuid:task_id>/stop")
     async def async_stop_web_app_chat(token, task_id) -> Response:
