@@ -2,7 +2,16 @@
   <div class="m-page">
     <header class="m-page__head">
       <button
-        v-if="nav === 'drawer'"
+        v-if="scopedPlace"
+        type="button"
+        class="m-iconbtn"
+        :aria-label="t('mobile.sessions.backLocations')"
+        @click="backToLocations"
+      >
+        <icon-left />
+      </button>
+      <button
+        v-else-if="nav === 'drawer'"
         type="button"
         class="m-iconbtn"
         :aria-label="t('mobile.shell.openNav')"
@@ -25,6 +34,14 @@
       <button type="button" class="m-iconbtn" :aria-label="t('mobile.common.refresh')" @click="load">
         <icon-refresh />
       </button>
+      <button
+        v-if="scopedPlace"
+        type="button"
+        class="m-managebtn"
+        @click="openManage"
+      >
+        {{ t('mobile.sessions.manage') }}
+      </button>
       <!-- 新建会话：先选执行环境（云端 / 某台设备）再进入新会话 -->
       <button
         type="button"
@@ -39,69 +56,68 @@
     <p v-if="loading" class="m-state">{{ t('mobile.common.loading') }}</p>
 
     <template v-else>
-      <!-- 定时任务：新版会话结构按任务聚合，不再混在 recent 里逐条出现 -->
-      <section v-if="scheduleGroups.length && !scopedPlace" class="m-group">
-        <h2 class="m-group__title">{{ t('mobile.schedules.title') }}</h2>
+      <!-- 未选位置：按执行位置聚合（云端 / 各设备） -->
+      <section v-if="!scopedPlace" class="m-group">
+        <h2 class="m-group__title">{{ t('mobile.sessions.locationsTitle') }}</h2>
         <button
-          v-for="group in scheduleGroups"
-          :key="group.schedule_task_id"
-          type="button"
-          class="m-card m-card--schedule"
-          @click="openScheduleGroup(group)"
-        >
-          <span class="m-card__main">
-            <span class="m-card__title">{{ group.task_name }}</span>
-            <span class="m-card__meta">
-              {{ t('mobile.schedules.runCount', { count: group.run_count }) }}
-              <template v-if="group.last_run_at"> · {{ t('mobile.schedules.latest', { time: relativeTime(group.last_run_at) }) }}</template>
-            </span>
-          </span>
-          <span v-if="!group.enabled" class="m-badge m-badge--muted">{{ t('mobile.schedules.disabled') }}</span>
-          <icon-right v-else class="m-card__chev" />
-        </button>
-      </section>
-
-      <!-- 时间分区：今天 / 昨天 / 本周 / 更早（组内按所选字段倒序） -->
-      <section v-for="group in groups" :key="group.key" class="m-group">
-        <h2 class="m-group__title">{{ group.label }}</h2>
-        <button
-          v-for="item in group.items"
-          :key="item.id"
+          v-for="place in placements"
+          :key="`${place.type}:${place.device_id || ''}`"
           type="button"
           class="m-card"
-          @click="openConversation(item)"
+          @click="openPlace(place)"
         >
           <span class="m-card__main">
-            <span class="m-card__title">{{ displayName(item) }}</span>
+            <span class="m-card__title">
+              {{ place.type === 'cloud' ? t('mobile.place.cloud') : place.name || t('mobile.place.unknownDevice') }}
+            </span>
             <span class="m-card__meta">
-              {{ placeTag(item.desktop_device_id) }} · {{ relativeTime(sortTs(item)) }}
+              {{ t('mobile.sessions.count', { count: place.count }) }}
             </span>
           </span>
-          <!-- 状态徽标：运行中（进行中）/ 已完成 -->
-          <span class="m-badge" :class="item.is_running ? 'is-running' : 'is-done'">
-            <span v-if="item.is_running" class="m-badge__spinner" aria-hidden="true" />
-            <icon-check v-else class="m-badge__icon" aria-hidden="true" />
-            {{ item.is_running ? t('mobile.sessions.statusRunning') : t('mobile.sessions.statusDone') }}
-          </span>
+          <icon-right class="m-card__chev" />
         </button>
+        <p class="m-page__hint">{{ t('mobile.sessions.locationsHint') }}</p>
+        <div v-if="!placements.length" class="m-empty">
+          <icon-message class="m-empty__icon" />
+          <p class="m-empty__title">{{ t('mobile.sessions.emptyAll') }}</p>
+          <p class="m-empty__hint">{{ t('mobile.sessions.emptyHint') }}</p>
+        </div>
       </section>
 
-      <div v-if="!groups.length && !scheduleGroups.length" class="m-empty">
-        <icon-message class="m-empty__icon" />
-        <p class="m-empty__title">
-          {{ scopedPlace ? t('mobile.sessions.empty') : t('mobile.sessions.emptyAll') }}
-        </p>
-        <p class="m-empty__hint">{{ t('mobile.sessions.emptyHint') }}</p>
-      </div>
+      <!-- 已选位置：时间分区（今天 / 昨天 / 本周 / 更早） -->
+      <template v-else>
+        <section v-for="group in groups" :key="group.key" class="m-group">
+          <h2 class="m-group__title">{{ group.label }}</h2>
+          <button
+            v-for="item in group.items"
+            :key="item.id"
+            type="button"
+            class="m-card"
+            @click="openConversation(item)"
+          >
+            <span class="m-card__main">
+              <span class="m-card__title">{{ displayName(item) }}</span>
+              <span class="m-card__meta">
+                {{ placeTag(item.desktop_device_id) }} · {{ relativeTime(sortTs(item)) }}
+              </span>
+            </span>
+            <span class="m-badge" :class="item.is_running ? 'is-running' : 'is-done'">
+              <span v-if="item.is_running" class="m-badge__spinner" aria-hidden="true" />
+              <icon-check v-else class="m-badge__icon" aria-hidden="true" />
+              {{ item.is_running ? t('mobile.sessions.statusRunning') : t('mobile.sessions.statusDone') }}
+            </span>
+          </button>
+        </section>
 
+        <div v-if="!groups.length" class="m-empty">
+          <icon-message class="m-empty__icon" />
+          <p class="m-empty__title">{{ t('mobile.sessions.empty') }}</p>
+          <p class="m-empty__hint">{{ t('mobile.sessions.emptyHint') }}</p>
+        </div>
+      </template>
     </template>
 
     <MobilePlacePicker v-model:visible="pickerVisible" @select="onPickPlace" />
-    <MobileScheduleGroupSheet
-      v-model:visible="scheduleSheetVisible"
-      :group="activeScheduleGroup"
-      @open="openScheduleRun"
-    />
   </div>
 </template>
 
@@ -123,12 +139,11 @@ import { useI18n } from 'vue-i18n'
 import {
   getConversationPlacements,
   getRecentConversations,
-  getScheduleGroups,
 } from '@/shared/services/conversation'
-import type { RecentConversation, ScheduleGroup } from '@/shared/models/conversation'
+import type { ConversationPlacement } from '@/shared/services/conversation'
+import type { RecentConversation } from '@/shared/models/conversation'
 import { MOBILE_SHELL_CONTEXT, useMobileShell } from './use-mobile-shell'
 import MobilePlacePicker from './MobilePlacePicker.vue'
-import MobileScheduleGroupSheet from './MobileScheduleGroupSheet.vue'
 import {
   DEFAULT_CONVERSATION_NAME,
   displayConversationName,
@@ -144,9 +159,7 @@ const openDrawer = context?.openDrawer
 const { nav } = useMobileShell()
 
 const items = ref<SessionItem[]>([])
-const scheduleGroups = ref<ScheduleGroup[]>([])
-const scheduleSheetVisible = ref(false)
-const activeScheduleGroup = ref<ScheduleGroup | null>(null)
+const placements = ref<ConversationPlacement[]>([])
 const loading = ref(false)
 const deviceNames = ref<Record<string, string>>({})
 /** 排序字段：默认按更新时间（与 ZCode 手机端默认一致） */
@@ -216,23 +229,25 @@ const load = async () => {
   try {
     try {
       const placementResp = await getConversationPlacements()
+      placements.value = (placementResp.data || []) as ConversationPlacement[]
       deviceNames.value = Object.fromEntries(
-        (placementResp.data || [])
+        placements.value
           .filter((p) => p.type === 'device' && p.device_id)
           .map((p) => [String(p.device_id), p.name || '']),
       )
     } catch {
+      placements.value = []
       deviceNames.value = {}
     }
-    const [recentResp, scheduleResp] = await Promise.all([
-      getRecentConversations(50, scopedPlace.value || undefined),
-      scopedPlace.value ? Promise.resolve({ data: [] }) : getScheduleGroups(20).catch(() => ({ data: [] })),
-    ])
+    if (!scopedPlace.value) {
+      items.value = []
+      return
+    }
+    const recentResp = await getRecentConversations(50, scopedPlace.value)
     items.value = (recentResp.data || []) as SessionItem[]
-    scheduleGroups.value = (scheduleResp.data || []) as ScheduleGroup[]
   } catch {
     items.value = []
-    scheduleGroups.value = []
+    placements.value = []
   } finally {
     loading.value = false
   }
@@ -246,13 +261,24 @@ const openConversation = (item: SessionItem) => {
   })
 }
 
-const openScheduleGroup = (group: ScheduleGroup) => {
-  activeScheduleGroup.value = group
-  scheduleSheetVisible.value = true
+const openPlace = (place: ConversationPlacement) => {
+  void router.push({
+    path: '/m/chat',
+    query: {
+      place: place.type === 'cloud' ? 'cloud' : String(place.device_id || ''),
+    },
+  })
 }
 
-const openScheduleRun = (conversationId: string) => {
-  void router.push({ path: `/m/session/${conversationId}` })
+const backToLocations = () => {
+  void router.push({ path: '/m/chat' })
+}
+
+const openManage = () => {
+  void router.push({
+    path: '/m/sessions/manage',
+    query: scopedPlace.value ? { place: scopedPlace.value } : {},
+  })
 }
 
 const pickerVisible = ref(false)
@@ -312,6 +338,26 @@ watch(() => route.query.place, load)
   flex: 0 0 auto;
 }
 .m-iconbtn:hover { background: var(--aicss-surface-2); }
+
+/* 管理入口（位置视图） */
+.m-managebtn {
+  appearance: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--aicss-accent-text);
+  border: 0;
+  background: transparent;
+  padding: 6px 4px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.m-page__hint {
+  margin: 10px 4px 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--aicss-subtle);
+}
 
 /* 排序切换（显示当前排序字段，点击切换） */
 .m-sortbtn {

@@ -5,7 +5,11 @@
     </main>
 
     <!-- 底部标签（tabs 形态；drawer 形态由左上角 ☰ 唤起抽屉） -->
-    <nav v-if="nav === 'tabs'" class="m-tabbar" aria-label="主导航">
+    <nav
+      v-if="nav === 'tabs' && route.path !== '/m/home'"
+      class="m-tabbar"
+      aria-label="主导航"
+    >
       <RouterLink
         v-for="item in navItems"
         :key="item.key"

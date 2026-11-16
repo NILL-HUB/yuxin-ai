@@ -58,6 +58,17 @@
       <p class="m-emptycard__hint">{{ t('mobile.mine.sessionsEmptyHint') }}</p>
     </div>
 
+    <!-- 整理：会话管理（按位置聚合 → 组内按时间） -->
+    <div class="m-sectitle">{{ t('mobile.mine.manageSection') }}</div>
+    <button type="button" class="m-row m-row--clickable" @click="goSessionManage">
+      <icon-message class="m-row__icon" />
+      <span class="m-row__label">{{ t('mobile.mine.sessionManage') }}</span>
+      <span v-if="totalConversations" class="m-row__value">
+        {{ t('mobile.mine.sessionCount', { count: totalConversations }) }}
+      </span>
+      <icon-right class="m-row__chev" />
+    </button>
+
     <!-- 偏好 -->
     <div class="m-sectitle">{{ t('mobile.mine.prefSection') }}</div>
     <button type="button" class="m-row m-row--clickable" @click="toggleTheme">
@@ -156,6 +167,14 @@ const loadAccountSummary = async () => {
     membershipLabel.value = t('mobile.mine.freeUser')
     creditsLabel.value = ''
   }
+}
+
+const totalConversations = computed(() =>
+  placements.value.reduce((sum, item) => sum + (item.count || 0), 0),
+)
+
+const goSessionManage = () => {
+  void router.push({ path: '/m/sessions/manage' })
 }
 
 const goSettings = () => {

@@ -1,0 +1,660 @@
+<template>
+  <div class="mh">
+    <header class="mh__top">
+      <div class="mh__brand">
+        <span class="mh__mark">钰</span>
+        <span class="mh__name">{{ t('mobile.home.brand') }}</span>
+      </div>
+      <div class="mh__actions">
+        <button type="button" class="mh__pill" @click="go('/m/chat')">
+          <icon-message />
+          <span>{{ t('mobile.home.sessions') }}</span>
+          <span v-if="conversationCount > 0" class="mh__count">
+            {{ conversationCount > 99 ? '99+' : conversationCount }}
+          </span>
+        </button>
+        <button
+          v-if="badgeCount > 0"
+          type="button"
+          class="mh__bell"
+          :aria-label="t('mobile.home.approvals')"
+          @click="go('/m/approvals')"
+        >
+          <icon-notification />
+          <span class="mh__badge">{{ badgeCount > 99 ? '99+' : badgeCount }}</span>
+        </button>
+        <button type="button" class="mh__avatar" @click="go('/m/mine')">
+          {{ initial }}
+        </button>
+      </div>
+    </header>
+
+    <main class="mh__body">
+      <p class="mh__hello">{{ t('mobile.home.hello', { name: displayName }) }}</p>
+      <h1 class="mh__title">
+        {{ t('mobile.home.title') }}<span>{{ t('mobile.home.titleAccent') }}</span>
+      </h1>
+
+      <p v-if="routing" class="mh__routing">{{ t('mobile.home.routing') }}</p>
+
+      <div v-if="isRecording" class="mh__rec">
+        <div class="mh__wave">
+          <i v-for="bar in 9" :key="bar" :style="{ height: `${10 + ((bar * 7) % 34)}px` }" />
+        </div>
+        <p>{{ t('mobile.home.listening') }}</p>
+      </div>
+      <template v-else>
+        <button
+          type="button"
+          class="mh__mic"
+          :disabled="routing"
+          @pointerdown.prevent="onPressStart"
+          @pointerup.prevent="onPressEnd"
+          @pointerleave="onPressCancel"
+          @pointercancel="onPressCancel"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="26"
+            height="26"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+          </svg>
+        </button>
+        <p class="mh__mic-hint">{{ t('mobile.home.holdToTalk') }}</p>
+      </template>
+
+      <form v-if="typing" class="mh__composer" @submit.prevent="submitText">
+        <input
+          v-model="draft"
+          :placeholder="t('mobile.home.placeholder')"
+          :disabled="routing"
+          enterkeyhint="send"
+        />
+        <button
+          type="submit"
+          class="mh__send"
+          :disabled="!draft.trim() || routing"
+          :aria-label="t('mobile.home.send')"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 19V5M6 11l6-6 6 6" />
+          </svg>
+        </button>
+      </form>
+      <button v-else type="button" class="mh__kb" @click="focusTyping">
+        <svg
+          viewBox="0 0 24 24"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="6.5" width="18" height="11" rx="2.4" />
+          <path d="M7 10h.01M11 10h.01M15 10h.01M7 13.4h.01M11 13.4h6" />
+        </svg>
+        {{ t('mobile.home.typing') }}
+      </button>
+
+      <p class="mh__hint">{{ t('mobile.home.hint') }}</p>
+
+      <div v-if="candidates.length" class="mh__clarify">
+        <p class="mh__clarify-title">{{ t('mobile.home.clarifyTitle') }}</p>
+        <button
+          v-for="item in candidates"
+          :key="item.conversation_id"
+          type="button"
+          class="mh__cand"
+          @click="pickCandidate(item)"
+        >
+          <span class="mh__cand-main">
+            <span class="mh__cand-title">{{ item.title || t('mobile.home.untitled') }}</span>
+            <span class="mh__cand-sub">{{ item.summary }}</span>
+          </span>
+          <icon-right class="mh__chev" />
+        </button>
+        <button type="button" class="mh__none" @click="startNewFromClarify">
+          {{ t('mobile.home.noneOfThem') }}
+        </button>
+      </div>
+    </main>
+
+    <MobilePlacePicker v-model:visible="pickerVisible" @select="onPlaceSelected" />
+  </div>
+</template>
+
+<script setup lang="ts">
+/**
+ * 移动端极简首屏（对话优先）：
+ * - 按住说话 / 打字 → `POST /assistant-agent/home-route` 判定路由；
+ * - resume → 直达旧会话（草案经 `?draft=` 交给 MobileChat 自动发送）；
+ * - new → 先选执行位置（MobilePlacePicker）再进入新会话；
+ * - clarify → 内联候选卡，点选或「都不是」新开。
+ */
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { Message } from '@arco-design/web-vue'
+import AudioRecorder from 'js-audio-recorder'
+
+import { useAccountStore } from '@/shared/stores/account'
+import { homeRoute } from '@/shared/services/assistant-agent'
+import { getConversationPlacements } from '@/shared/services/conversation'
+import { useAudioToText } from '@/shared/hooks/use-audio'
+
+import { useMobileApprovalsLive } from './use-mobile-approvals-live'
+import MobilePlacePicker from './MobilePlacePicker.vue'
+
+type RecorderLike = {
+  start: () => Promise<void>
+  stop: () => Promise<void>
+  getWAVBlob: () => Blob
+}
+
+type HomeRouteCandidate = {
+  conversation_id: string
+  title: string
+  summary: string
+}
+
+const router = useRouter()
+const { t } = useI18n()
+const accountStore = useAccountStore()
+const { text: audioText, handleAudioToText } = useAudioToText()
+const { badgeCount, start: startApprovalsLive, stop: stopApprovalsLive } =
+  useMobileApprovalsLive()
+
+const draft = ref('')
+const typing = ref(false)
+const routing = ref(false)
+const isRecording = ref(false)
+const candidates = ref<HomeRouteCandidate[]>([])
+const pickerVisible = ref(false)
+const pendingText = ref('')
+const conversationCount = ref(0)
+
+let recorder: RecorderLike | null = null
+let pressActive = false
+
+const initial = computed(() => (accountStore.account.name || '?').trim().charAt(0))
+const displayName = computed(
+  () => accountStore.account.name || t('mobile.home.friend'),
+)
+
+const go = (path: string) => {
+  void router.push(path)
+}
+
+const focusTyping = async () => {
+  typing.value = true
+  await nextTick()
+  const input = document.querySelector<HTMLInputElement>('.mh__composer input')
+  input?.focus()
+}
+
+const submitText = () => {
+  const text = draft.value.trim()
+  if (!text || routing.value) return
+  draft.value = ''
+  typing.value = false
+  void routeAndSend(text)
+}
+
+const routeAndSend = async (text: string) => {
+  routing.value = true
+  try {
+    const response = await homeRoute(text)
+    const data = response.data
+    if (data.decision === 'resume' && data.conversation_id) {
+      void router.push({
+        path: `/m/session/${data.conversation_id}`,
+        query: { draft: text },
+      })
+      return
+    }
+    if (data.decision === 'clarify' && data.candidates?.length) {
+      candidates.value = data.candidates
+      pendingText.value = text
+      return
+    }
+    pendingText.value = text
+    pickerVisible.value = true
+  } catch {
+    Message.error(t('mobile.home.routeFailed'))
+  } finally {
+    routing.value = false
+  }
+}
+
+const pickCandidate = (item: HomeRouteCandidate) => {
+  const text = pendingText.value
+  candidates.value = []
+  pendingText.value = ''
+  void router.push({
+    path: `/m/session/${item.conversation_id}`,
+    query: text ? { draft: text } : {},
+  })
+}
+
+const startNewFromClarify = () => {
+  candidates.value = []
+  pickerVisible.value = true
+}
+
+const onPlaceSelected = (payload: { type: 'cloud' | 'device'; deviceId: string }) => {
+  const text = pendingText.value
+  pendingText.value = ''
+  const query: Record<string, string> = {}
+  if (text) query.draft = text
+  if (payload.type === 'device' && payload.deviceId) query.device_id = payload.deviceId
+  void router.push({ path: '/m/session/new', query })
+}
+
+const onPressStart = async () => {
+  if (routing.value || isRecording.value) return
+  pressActive = true
+  recorder = new AudioRecorder() as unknown as RecorderLike
+  try {
+    isRecording.value = true
+    await recorder.start()
+  } catch {
+    isRecording.value = false
+    recorder = null
+    pressActive = false
+    Message.error(t('mobile.home.recordFailed'))
+  }
+}
+
+const finishRecording = async () => {
+  const current = recorder
+  recorder = null
+  if (!current) {
+    isRecording.value = false
+    return
+  }
+  try {
+    await current.stop()
+    const blob = current.getWAVBlob()
+    await handleAudioToText(blob)
+    const text = String(audioText.value || '').trim()
+    if (text) void routeAndSend(text)
+  } catch {
+    Message.error(t('mobile.home.recordFailed'))
+  } finally {
+    isRecording.value = false
+  }
+}
+
+const onPressEnd = async () => {
+  if (!pressActive) return
+  pressActive = false
+  await finishRecording()
+}
+
+const onPressCancel = async () => {
+  if (!pressActive) return
+  pressActive = false
+  await finishRecording()
+}
+
+onMounted(async () => {
+  startApprovalsLive()
+  try {
+    const response = await getConversationPlacements()
+    conversationCount.value = (response.data || []).reduce(
+      (sum, item) => sum + (item.count || 0),
+      0,
+    )
+  } catch {
+    conversationCount.value = 0
+  }
+})
+
+onUnmounted(() => {
+  stopApprovalsLive()
+  if (recorder) {
+    try {
+      void recorder.stop()
+    } catch {
+      /* 卸载时停止录音失败不阻断页面销毁 */
+    }
+    recorder = null
+  }
+})
+</script>
+
+<style scoped>
+.mh {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--aicss-bg);
+}
+.mh__top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 4px;
+}
+.mh__brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.mh__mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--aicss-accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mh__name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--aicss-text);
+}
+.mh__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mh__pill {
+  appearance: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  color: var(--aicss-text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.mh__count {
+  color: var(--aicss-subtle);
+  font-weight: 600;
+}
+.mh__bell {
+  appearance: none;
+  cursor: pointer;
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--aicss-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mh__badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--aicss-warning, #e08a00);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--aicss-bg);
+}
+.mh__avatar {
+  appearance: none;
+  cursor: pointer;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--aicss-accent);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.mh__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 24px 42px;
+  text-align: center;
+}
+.mh__hello {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--aicss-muted);
+}
+.mh__title {
+  margin: 0 0 24px;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  color: var(--aicss-text);
+}
+.mh__title span {
+  color: var(--aicss-muted);
+  font-weight: 600;
+}
+.mh__routing {
+  margin: -10px 0 14px;
+  font-size: 11.5px;
+  color: var(--aicss-accent-text);
+}
+.mh__mic {
+  appearance: none;
+  cursor: pointer;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--aicss-accent);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow:
+    0 0 0 12px color-mix(in srgb, var(--aicss-accent) 10%, transparent),
+    0 0 0 26px color-mix(in srgb, var(--aicss-accent) 5%, transparent),
+    0 16px 38px color-mix(in srgb, var(--aicss-accent) 34%, transparent);
+}
+.mh__mic:disabled {
+  opacity: 0.6;
+}
+.mh__mic-hint {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: var(--aicss-muted);
+}
+.mh__rec {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.mh__rec p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--aicss-muted);
+}
+.mh__wave {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 46px;
+}
+.mh__wave i {
+  width: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--aicss-accent) 55%, #fff),
+    var(--aicss-accent)
+  );
+  display: block;
+}
+.mh__kb {
+  appearance: none;
+  cursor: pointer;
+  margin-top: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  color: var(--aicss-subtle);
+  font-size: 11.5px;
+}
+.mh__composer {
+  margin-top: 14px;
+  width: 100%;
+  max-width: 320px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  background: var(--aicss-surface);
+  border: 1px solid var(--aicss-border);
+  border-radius: 999px;
+  box-shadow: var(--aicss-shadow-card);
+}
+.mh__composer input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  color: var(--aicss-text);
+}
+.mh__send {
+  appearance: none;
+  cursor: pointer;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--aicss-accent);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.mh__send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.mh__hint {
+  margin: 18px 0 0;
+  font-size: 11px;
+  color: var(--aicss-subtle);
+  line-height: 1.6;
+}
+.mh__clarify {
+  margin-top: 18px;
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.mh__clarify-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--aicss-text-2);
+}
+.mh__cand {
+  appearance: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--aicss-border);
+  background: var(--aicss-surface);
+  box-shadow: var(--aicss-shadow-card);
+  text-align: left;
+}
+.mh__cand-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mh__cand-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--aicss-text);
+}
+.mh__cand-sub {
+  font-size: 11px;
+  color: var(--aicss-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mh__chev {
+  color: var(--aicss-subtle);
+  flex: 0 0 auto;
+}
+.mh__none {
+  appearance: none;
+  cursor: pointer;
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 11.5px;
+  color: var(--aicss-accent-text);
+  text-decoration: underline;
+}
+</style>

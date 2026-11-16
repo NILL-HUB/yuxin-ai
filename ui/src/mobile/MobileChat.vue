@@ -540,6 +540,26 @@ const goBack = () => {
 
 /* ---------------- 对话排队（与桌面同源） ---------------- */
 
+/**
+ * 首屏把待发消息经 `?draft=` 带进对话页：消费一次后立即从 query 移除，
+ * 避免刷新/返回时重复发送。进入新会话（/m/session/new）时同样适用。
+ */
+const consumeDraft = () => {
+  const raw = String(route.query.draft || '').trim()
+  if (!raw) return
+  let text = raw
+  try {
+    text = decodeURIComponent(raw)
+  } catch {
+    /* 非法编码时保留原值 */
+  }
+  const nextQuery = { ...route.query }
+  delete nextQuery.draft
+  void router.replace({ path: route.path, query: nextQuery })
+  query.value = text
+  void send()
+}
+
 const sendQueuedMessage = (item: ChatQueueItem): boolean => {
   if (busy.value) return false
   query.value = item.query
@@ -703,11 +723,13 @@ const onVisibilityChange = () => {
 onMounted(() => {
   void loadCapabilities()
   void loadDevice()
-  void openSession()
+  void openSession().then(consumeDraft)
   chatQueue.startPolling()
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
-watch(() => route.params.id, openSession)
+watch(() => route.params.id, () => {
+  void openSession().then(consumeDraft)
+})
 watch(deviceId, loadDevice)
 watch(conversationId, () => {
   void chatQueue.refresh()

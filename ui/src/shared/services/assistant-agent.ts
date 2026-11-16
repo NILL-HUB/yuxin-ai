@@ -220,3 +220,25 @@ export const getAssistantAgentConversations = (limit: number = 20) => {
 export const deleteAssistantAgentConversation = () => {
   return post<BaseResponse<Record<string, unknown>>>(`/assistant-agent/delete-conversation`)
 }
+
+/** 主页会话路由（移动端首屏）：判断新消息是续接旧会话还是新话题。 */
+export interface HomeRouteCandidate {
+  conversation_id: string
+  title: string
+  summary: string
+  score?: number
+}
+
+export interface HomeRouteResponse {
+  decision: 'new' | 'resume' | 'clarify'
+  conversation_id?: string | null
+  confidence?: number
+  reason?: string
+  candidates: HomeRouteCandidate[]
+}
+
+export const homeRoute = (query: string) => {
+  return post<BaseResponse<HomeRouteResponse>>('/assistant-agent/home-route', {
+    body: { query },
+  })
+}
