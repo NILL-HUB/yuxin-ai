@@ -195,9 +195,9 @@ const pickMode = (dark: boolean) => {
   gap: 8px;
 }
 .tp-group__label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--aicss-muted);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--aicss-subtle);
   letter-spacing: 0.02em;
 }
 .tp-group__row {
@@ -213,8 +213,8 @@ const pickMode = (dark: boolean) => {
 }
 .tp-card {
   display: flex;
-  gap: 12px;
-  padding: 10px;
+  gap: 10px;
+  padding: 8px;
   text-align: left;
   border: 1px solid var(--aicss-border);
   border-radius: var(--aicss-radius);
@@ -240,8 +240,8 @@ const pickMode = (dark: boolean) => {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 76px;
-  height: 56px;
+  width: 64px;
+  height: 48px;
   border-radius: var(--aicss-radius-sm);
   border: 1px solid var(--aicss-border);
   overflow: hidden;
@@ -277,9 +277,10 @@ const pickMode = (dark: boolean) => {
 .tp-card__title {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13.5px;
+  gap: 4px;
+  font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .tp-card__check {
   color: var(--aicss-accent);
