@@ -939,6 +939,10 @@ class ConversationService(BaseService):
         #    超级管理员的公开应用预览会话（跨账号会话与全文泄漏）。
         recent_messages = (
             self.db.session.query(Message)
+            # 位置过滤必须**在消息截断之前**生效：先取最近 N 条消息、再按设备过滤会话，
+            # 会让「设备会话较旧 + 云端消息很多」的账号永远查不到设备会话
+            # （入口显示 N 个会话、点进去空列表，2026-11-17 修复）。
+            .join(Conversation, Conversation.id == Message.conversation_id)
             .filter(
                 Message.created_by == account.id,
                 Message.invoke_from.in_(
@@ -953,6 +957,10 @@ class ConversationService(BaseService):
                 Message.status.in_([MessageStatus.STOP.value, MessageStatus.NORMAL.value]),
                 Message.answer != "",
                 ~Message.is_deleted,
+                Conversation.created_by == account.id,
+                ~Conversation.is_deleted,
+                Conversation.parent_conversation_id.is_(None),
+                *self._device_scope_filters(device_scope),
             )
             .order_by(desc(Message.created_at))
             .limit(message_scan_limit)
@@ -1116,6 +1124,8 @@ class ConversationService(BaseService):
                 (
                     await session.scalars(
                         select(Message)
+                        # 同同步版：位置过滤在消息截断前生效（否则设备旧会话会被挤出扫描窗口）
+                        .join(Conversation, Conversation.id == Message.conversation_id)
                         .where(
                             Message.created_by == account.id,
                             Message.invoke_from.in_(
@@ -1131,6 +1141,10 @@ class ConversationService(BaseService):
                             ),
                             Message.answer != "",
                             ~Message.is_deleted,
+                            Conversation.created_by == account.id,
+                            ~Conversation.is_deleted,
+                            Conversation.parent_conversation_id.is_(None),
+                            *self._device_scope_filters(device_scope),
                         )
                         .order_by(desc(Message.created_at))
                         .limit(message_scan_limit)
