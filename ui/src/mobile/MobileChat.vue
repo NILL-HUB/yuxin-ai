@@ -154,6 +154,7 @@ import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { forceStopChatRun, getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
+import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { useGetConversationMessagesWithPage } from '@/shared/hooks/use-conversation'
 import { useAudioToText, waitForRef } from '@/shared/hooks/use-audio'
 import { useChatImageUpload } from '@/shared/hooks/use-chat-image-upload'
@@ -458,13 +459,11 @@ const send = async () => {
   const controller = new AbortController()
   activeStreamAbortController = controller
   let sawAgentEnd = false
+  // 已消费的原始帧数：SSE 断开后用 after=该值断点续传（合成引导帧不计）
+  let consumedFrames = 0
 
-  try {
-    await handleAssistantAgentChat(
-      text,
-      sendingImages,
-      conversationId.value,
-      (eventResponse) => {
+  const handleStreamEvent = (eventResponse: Record<string, unknown>) => {
+        if (!isSyntheticFrame(eventResponse)) consumedFrames += 1
         // run 引导帧是 ping 事件，data 里带 run_id；所有事件都检查一次，
         // 兼容重连时服务端在后续帧里补发 run_id 的情况。
         const eventData = eventResponse.data as { run_id?: string } | undefined
@@ -491,7 +490,14 @@ const send = async () => {
           streaming.loading = false
           streaming.latency = Math.round((Date.now() - startedAt) / 100) / 10
         }
-      },
+  }
+
+  try {
+    await handleAssistantAgentChat(
+      text,
+      sendingImages,
+      conversationId.value,
+      handleStreamEvent,
       controller.signal,
       undefined,
       !conversationId.value,
@@ -504,8 +510,29 @@ const send = async () => {
     }
     streaming.loading = false
     if (!sawAgentEnd && !userStopped && runId.value) {
-      // SSE 断开但任务仍在 Celery 里跑：改为轮询 run 状态，直到终态再重拉历史
-      startRunPolling()
+      // SSE 断开但 run 已创建：优先按游标断点续传；不可用再退回轮询终态。
+      const resumed = await connectRunStream({
+        runId: runId.value,
+        after: consumedFrames,
+        signal: controller.signal,
+        onEvent: handleStreamEvent,
+        onCursor: (cursor) => {
+          consumedFrames = cursor
+        },
+      })
+      if (resumed.reason === 'finished') {
+        activeStreamingMessage = null
+        runId.value = ''
+        if (conversationId.value) {
+          try {
+            await loadConversationMessagesWithPage(conversationId.value, true)
+          } catch {
+            /* 保留已展示内容 */
+          }
+        }
+      } else if (resumed.reason !== 'aborted') {
+        startRunPolling()
+      }
     } else {
       activeStreamingMessage = null
       if (sawAgentEnd) runId.value = ''

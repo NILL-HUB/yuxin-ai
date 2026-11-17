@@ -21,6 +21,7 @@ export default  {
       recordingStarted: '开始录音',
       recordingFailed: '录音失败，请重试',
     },
+    streamInterrupted: '连接中断，任务仍在后台执行，稍后会自动刷新结果',
     queue: {
       title: '排队 {count} 条',
       titleGeneric: '排队任务',

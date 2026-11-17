@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const sseGetMock = vi.hoisted(() => vi.fn())
 vi.mock('@/shared/utils/request', () => ({ sseGet: sseGetMock }))
+vi.mock('@/shared/services/assistant-agent', () => ({
+  getChatRunStatus: vi.fn(async () => ({ data: { status: 'completed' } })),
+}))
 
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import type { StreamState } from '@/shared/views/chat-stream'

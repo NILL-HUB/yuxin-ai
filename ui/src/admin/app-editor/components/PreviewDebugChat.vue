@@ -16,6 +16,7 @@ import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
+import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import { adminChatQueueApi, chatQueueApi, type ChatQueueItem } from '@/shared/services/chat-queue'
 import {
   getAdminChatRunStatus,
@@ -583,14 +584,10 @@ const handleSubmit = async () => {
   query.value = ''
   image_urls.value = []
 
-  // 5.6 调用hooks发起请求
-  try {
-    await handleDebugChat(
-      props.app?.id,
-      humanQuery,
-      humanImageUrls,
-      selectedConversationId.value,
-      (event_response) => {
+  // 5.6 调用hooks发起请求（断网后按游标断点续传）
+  let consumedFrames = 0
+  const handleStreamEvent = (event_response: Record<string, unknown>) => {
+        if (!isSyntheticFrame(event_response)) consumedFrames += 1
         const currentMessage = messages.value[0] as StreamMessage | undefined
         if (!currentMessage) return
 
@@ -630,8 +627,40 @@ const handleSubmit = async () => {
         if (streamResult.didUpdate) {
           scheduleScrollToBottom()
         }
-      },
+  }
+
+  try {
+    await handleDebugChat(
+      props.app?.id,
+      humanQuery,
+      humanImageUrls,
+      selectedConversationId.value,
+      handleStreamEvent,
     )
+  } catch {
+    if (activeRunId.value && !userStopped) {
+      // run 已创建：按游标断点续传（管理端走 /admin/chat-runs 流）
+      const resumed = await connectRunStream({
+        runId: activeRunId.value,
+        after: consumedFrames,
+        onEvent: handleStreamEvent,
+        onCursor: (cursor) => {
+          consumedFrames = cursor
+        },
+        streamUrl: props.adminMode
+          ? (id: string) => `/admin/chat-runs/${encodeURIComponent(id)}/stream`
+          : undefined,
+        getStatus: props.adminMode
+          ? async (id: string) => {
+              const response = await getAdminChatRunStatus(id)
+              return (response.data as { status?: string }) || null
+            }
+          : undefined,
+      })
+      if (resumed.reason === 'exhausted' || resumed.reason === 'gone') {
+        Message.warning(t('chat.streamInterrupted'))
+      }
+    }
   } finally {
     isStreamingResponse.value = false
     stopAutoScrollTicker()

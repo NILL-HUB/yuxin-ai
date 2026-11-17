@@ -41,6 +41,10 @@ import {
 } from '@/shared/hooks/use-assistant-agent'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
+import {
+  connectRunStream,
+  isSyntheticFrame,
+} from '@/shared/utils/run-stream'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { useAudioToText, useAudioPlayer, waitForRef } from '@/shared/hooks/use-audio'
 import {
@@ -1656,7 +1660,10 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
   activeStreamAbortController = abortController
 
   // 5.6 发起请求（普通提交 / 断点续跑共用同一套流处理）
+  // 已消费的原始帧数：流断开后用 after=该值断点续传（合成引导帧不计）。
+  let consumedFrames = 0
   const onStreamEvent = (event_response: Record<string, unknown>) => {
+        if (!isSyntheticFrame(event_response)) consumedFrames += 1
         // run 引导帧（event: ping）与后续任意帧都可能带 run_id：必须最先捕获，
         // 不能依赖「当前消息是否还在列表里」——切会话/历史刷新可能短暂替换列表，
         // 漏掉 run_id 会让停止退化到旧接口（只能等模型自己停）。
@@ -1749,8 +1756,24 @@ const handleSubmit = async (options?: { resumeRunId?: string; fromQueue?: boolea
       )
     }
   } catch (error) {
-    // 用户主动停止导致的 AbortError 是预期路径，不作为请求失败提示
-    if (!abortController.signal.aborted) throw error
+    // 用户主动停止导致的 AbortError 是预期路径，不作为请求失败提示。
+    if (!abortController.signal.aborted && activeRunId) {
+      // 断网/连接中断：run 已创建，用游标断点续传（复用 GET /runs/<id>/stream）。
+      const resumed = await connectRunStream({
+        runId: activeRunId,
+        after: consumedFrames,
+        signal: abortController.signal,
+        onEvent: onStreamEvent,
+        onCursor: (cursor) => {
+          consumedFrames = cursor
+        },
+      })
+      if (resumed.reason === 'exhausted' || resumed.reason === 'gone') {
+        Message.warning(t('home.execution.streamInterrupted'))
+      }
+    } else if (!abortController.signal.aborted) {
+      throw error
+    }
   } finally {
     if (activeStreamAbortController === abortController) {
       activeStreamAbortController = null

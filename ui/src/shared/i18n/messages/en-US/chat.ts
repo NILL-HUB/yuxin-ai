@@ -21,6 +21,7 @@ export default  {
       recordingStarted: 'Recording started',
       recordingFailed: 'Recording failed, please retry',
     },
+    streamInterrupted: 'Connection lost. The task is still running in the background; results will refresh automatically.',
     queue: {
       title: 'Queued: {count}',
       titleGeneric: 'Queued task',

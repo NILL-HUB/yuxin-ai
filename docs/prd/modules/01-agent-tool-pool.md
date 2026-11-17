@@ -2406,6 +2406,20 @@ Turnstile 拦截后仍不结束，点停止也无终态。根因有三层：模�
 不接入排队；管理端应用调试走 `/admin/apps/<app_id>/conversations/<id>/queue`（admin token 不允许访问
 用户端接口），复用同一 `ChatQueueService`。
 
+### 断点重连与断网重试（2026-11-17）
+
+手动发送与自动派发的 run 共用同一套断点续传能力：
+
+- 后端 `GET /assistant-agent/chat/runs/<run_id>/stream?after=N` 按**原始帧下标**回放；
+  每次订阅先发的引导 ping 帧带 `synthetic: true`，不占游标（前端计数需跳过）。
+- 前端 `ui/src/shared/utils/run-stream.ts::connectRunStream`：维护已消费游标；
+  SSE 断开/异常结束后查 run 状态，未终态则指数退避（1s/2s/4s，最多 3 次）用新游标重连；
+  管理端传 `streamUrl`/`getStatus` 走 `/admin/chat-runs/*`。
+- 接入：小钰首页/移动端/我的应用/Web App/管理端调试的**手动发送**在拿到 run_id 后断线续传；
+  **自动派发**的外部 run 接管（`useExternalRunStream`）同样用游标续传，不再从头重放。
+- 发送请求本身失败（run 尚未创建）**不自动重发**：重发会造成重复消息/重复扣费，仍由用户手动重试；
+  只要 run 已创建（拿到 run_id），断线一律可续传。
+
 ### 接口
 
 - `GET    /assistant-agent/conversations/<id>/queue` → `{items, paused, running}`

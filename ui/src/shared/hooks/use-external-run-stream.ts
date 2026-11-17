@@ -13,7 +13,7 @@
  * - 本端已有自己的活跃流时不接管，避免双渲染。
  */
 import { ref, watch, type Ref } from 'vue'
-import { sseGet } from '@/shared/utils/request'
+import { connectRunStream } from '@/shared/utils/run-stream'
 import type { StreamState } from '@/shared/views/chat-stream'
 
 export interface ExternalRunMessage {
@@ -42,6 +42,9 @@ export interface ExternalRunStreamOptions {
   onFinished?: () => Promise<void> | void
   /** 发现外部 run 但无法展示时的提示（可选） */
   onError?: (message: string) => void
+  /** 管理端 run 的流地址/状态查询（默认用户端接口） */
+  streamUrl?: (runId: string) => string
+  getStatus?: (runId: string) => Promise<{ status?: string } | null>
 }
 
 const readValue = <T,>(source: Ref<T> | (() => T)): T => {
@@ -81,10 +84,13 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
       billingEvents: [],
     }
     try {
-      await sseGet<Record<string, unknown>>(
-        `/assistant-agent/chat/runs/${encodeURIComponent(runId)}/stream`,
-        { params: { after: 0 }, signal: current.signal },
-        (event) => {
+      await connectRunStream({
+        runId,
+        after: 0,
+        signal: current.signal,
+        // 断线由 connectRunStream 用游标续传，不再从头重放（避免答案/计费重复）
+        onCursor: () => {},
+        onEvent: (event) => {
           const next = options.onEvent(
             event as unknown as Record<string, unknown>,
             message,
@@ -92,7 +98,9 @@ export const useExternalRunStream = (options: ExternalRunStreamOptions) => {
           )
           if (next) state = next
         },
-      )
+        streamUrl: options.streamUrl,
+        getStatus: options.getStatus,
+      })
     } catch {
       // 主动 detach/网络断开：由 finally 统一收尾
     } finally {

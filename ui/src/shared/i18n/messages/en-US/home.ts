@@ -50,6 +50,7 @@ export default  {
       loadFailed: 'Failed to read execution location',
       updateFailed: 'Failed to switch execution location',
       updateSuccess: 'Execution location updated',
+      streamInterrupted: 'Connection lost. The task is still running in the background; results will refresh automatically.',
       forceStopped: 'Task force-stopped; the worker may still be cleaning up',
       failureTitle: 'Task interrupted',
       resumeAction: 'Continue',

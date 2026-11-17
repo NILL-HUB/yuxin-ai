@@ -21,6 +21,7 @@ import { useChatQueryInput } from '@/shared/hooks/use-chat-query-input'
 import { useChatQueue } from '@/shared/hooks/use-chat-queue'
 import { useExternalRunStream } from '@/shared/hooks/use-external-run-stream'
 import { waitForIdleOrTimeout } from '@/shared/utils/wait-for-idle'
+import { connectRunStream, isSyntheticFrame } from '@/shared/utils/run-stream'
 import type { ChatQueueItem } from '@/shared/services/chat-queue'
 import { getChatRunStatus, stopChatRun } from '@/shared/services/assistant-agent'
 import { chatWithMyApp, stopMyAppChat } from '@/user/services/my-apps'
@@ -184,11 +185,9 @@ const handleSubmit = async () => {
   image_urls.value = []
   suggested_questions.value = []
   loading.value = true
-  try {
-    await chatWithMyApp(
-      String(props.app?.id),
-      { query: currentQuery, image_urls: submitImageUrls, conversation_id: conversationId.value },
-      (eventResponse) => {
+  let consumedFrames = 0
+  const handleStreamEvent = (eventResponse: Record<string, unknown>) => {
+        if (!isSyntheticFrame(eventResponse)) consumedFrames += 1
         const eventData = eventResponse as { data?: { run_id?: string } }
         if (eventData?.data?.run_id) {
           activeRunId.value = String(eventData.data.run_id)
@@ -210,10 +209,31 @@ const handleSubmit = async () => {
           toolConfirmationPrompt.value = streamResult.state.toolConfirmationPrompt
         }
         void timelineRef.value?.scrollToBottom?.()
-      },
+  }
+
+  try {
+    await chatWithMyApp(
+      String(props.app?.id),
+      { query: currentQuery, image_urls: submitImageUrls, conversation_id: conversationId.value },
+      handleStreamEvent,
     )
   } catch (error: unknown) {
-    Message.error(error instanceof Error ? error.message : t('myApps.sendFailed'))
+    if (activeRunId.value && !userStopped) {
+      // run 已创建：按游标断点续传（复用 GET /runs/<id>/stream）
+      const resumed = await connectRunStream({
+        runId: activeRunId.value,
+        after: consumedFrames,
+        onEvent: handleStreamEvent,
+        onCursor: (cursor) => {
+          consumedFrames = cursor
+        },
+      })
+      if (resumed.reason === 'exhausted' || resumed.reason === 'gone') {
+        Message.warning(t('chat.streamInterrupted'))
+      }
+    } else {
+      Message.error(error instanceof Error ? error.message : t('myApps.sendFailed'))
+    }
   } finally {
     loading.value = false
     taskId.value = ''

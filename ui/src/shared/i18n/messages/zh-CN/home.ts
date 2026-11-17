@@ -49,6 +49,7 @@ export default  {
       loadFailed: '读取执行位置失败',
       updateFailed: '切换执行位置失败',
       updateSuccess: '执行位置已切换',
+      streamInterrupted: '连接中断，任务仍在后台执行，稍后会自动刷新结果',
       forceStopped: '任务已强制结束；后台可能仍在收尾，已停止展示与计费',
       failureTitle: '任务中断',
       resumeAction: '继续执行',
