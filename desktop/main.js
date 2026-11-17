@@ -25,6 +25,13 @@ const { createTray } = require('./tray')
 const { resolveAppIconPath } = require('./tray-icon')
 const { setupUpdater, configureUpdater, checkForUpdates, schedulePeriodicChecks, autoUpdater } = require('./updater')
 const { computeWindowOptions, loadState, saveState } = require('./window-state')
+const {
+  WIDGET,
+  loadAppMode,
+  normalizeMode,
+  sanitizeWidgetPosition,
+  saveAppMode,
+} = require('./app-mode')
 const { createDeviceGateway } = require('./device-gateway')
 const {
   PLATFORM_LOGIN_POLL_INTERVAL_MS,
@@ -64,6 +71,12 @@ let desktopConfigCache = null
 let serverConfigCachePath = null
 let serverConfigRefreshing = false
 let windowStateFilePath = null
+let appModeFilePath = null
+/** PC 客户端形态：widget（组件，默认）| full（完整面板）；两者互斥显示。 */
+let appModeState = { mode: 'widget', chosen: false, tutorialDone: false, widgetPosition: null }
+let widgetWindow = null
+let widgetExpanded = false
+let widgetMoveTimer = null
 let deviceIdFilePath = null
 let bridgeAccessInfo = null
 // 设备网关（云端 → 设备 常驻下行通道）：注册成功后启动，登出/退出时停止。
@@ -87,7 +100,7 @@ if (!hasSingleInstanceLock) {
   app.on('second-instance', () => {
     // 第一个实例可能还在启动（尚未 whenReady）：它会在 ready-to-show 时自行显示窗口，
     // 这里只处理已就绪的场景，避免在 app ready 之前创建 BrowserWindow。
-    if (app.isReady()) showMainWindow()
+    if (app.isReady()) showActiveWindow()
   })
 }
 
@@ -126,6 +139,183 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
+}
+
+/**
+ * 显示「当前模式」对应的窗口（托盘点击 / 二次启动统一入口）。
+ * 组件模式下主窗口保持隐藏，反之亦然——同一时刻只允许一个窗口可见。
+ */
+function showActiveWindow() {
+  if (appModeState.mode === 'widget') {
+    createWidgetWindow()
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      widgetWindow.show()
+      widgetWindow.focus()
+    }
+    return
+  }
+  showMainWindow()
+}
+
+function persistAppMode() {
+  if (!appModeFilePath) return
+  saveAppMode(appModeFilePath, appModeState)
+}
+
+function appModePayload() {
+  return {
+    mode: appModeState.mode,
+    chosen: appModeState.chosen,
+    tutorialDone: appModeState.tutorialDone,
+  }
+}
+
+function broadcastAppMode() {
+  const payload = appModePayload()
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('app:mode-changed', payload)
+  }
+}
+
+/** 组件窗口：无边框置顶悬浮胶囊；位置可拖动并记住（越界回落主屏顶部居中）。 */
+function createWidgetWindow() {
+  if (widgetWindow && !widgetWindow.isDestroyed()) return
+  const displays = screen.getAllDisplays()
+  const position = sanitizeWidgetPosition(appModeState.widgetPosition, displays)
+  // 首次启动（未选择形态）与未完成新手教程时必须展开：选择卡/教程需要面板空间，
+  // 54px 的胶囊会把它们裁到窗口外（用户看到"空白窗口"）。
+  const needsOnboarding = !appModeState.chosen || !appModeState.tutorialDone
+  if (needsOnboarding) widgetExpanded = true
+  widgetWindow = new BrowserWindow({
+    x: position.x,
+    y: position.y,
+    width: WIDGET.width,
+    height: widgetExpanded ? WIDGET.expandedHeight : WIDGET.collapsedHeight,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: true,
+    show: false,
+    title: '钰见我组件',
+    icon: resolveAppIconPath(__dirname),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  // floating 层级：普通置顶之上但不抢全屏演示/游戏
+  widgetWindow.setAlwaysOnTop(true, 'floating')
+
+  widgetWindow.on('move', () => {
+    if (widgetMoveTimer) clearTimeout(widgetMoveTimer)
+    widgetMoveTimer = setTimeout(() => {
+      widgetMoveTimer = null
+      if (!widgetWindow || widgetWindow.isDestroyed()) return
+      const { x, y } = widgetWindow.getBounds()
+      appModeState.widgetPosition = { x, y }
+      persistAppMode()
+    }, 300)
+  })
+  widgetWindow.on('closed', () => {
+    widgetWindow = null
+  })
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL
+  if (devUrl) {
+    widgetWindow.loadURL(`${devUrl.replace(/\/$/, '')}#/widget`)
+  } else {
+    widgetWindow.loadFile(resolveUiIndex(), { hash: '/widget' })
+  }
+  widgetWindow.on('ready-to-show', () => {
+    if (appModeState.mode === 'widget') widgetWindow.show()
+  })
+}
+
+/** 切到完整面板时打开指定路由（组件内点会话/新对话用；切换与导航必须原子）。 */
+function openInFullPanel(target) {
+  switchAppMode('full')
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const payload = typeof target === 'string' ? { path: target } : target || { path: '/home' }
+  const send = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app:navigate', payload)
+    }
+  }
+  if (mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.once('did-finish-load', send)
+  } else {
+    send()
+  }
+}
+
+/** 展开/收起组件窗口（宽度不变，高度在胶囊与面板之间切换）。 */
+function setWidgetExpanded(expanded) {
+  widgetExpanded = expanded === true
+  if (!widgetWindow || widgetWindow.isDestroyed()) return widgetExpanded
+  const current = widgetWindow.getBounds()
+  const height = widgetExpanded ? WIDGET.expandedHeight : WIDGET.collapsedHeight
+  const displays = screen.getAllDisplays()
+  // 展开后可能超出屏幕底部：按所在显示器的 workArea 上移，避免面板跑到屏幕外
+  const display =
+    screen.getDisplayMatching({ x: current.x, y: current.y, width: current.width, height }) ||
+    screen.getPrimaryDisplay()
+  const area = display.workArea
+  const y = Math.max(area.y, Math.min(current.y, area.y + area.height - height))
+  widgetWindow.setBounds({ x: current.x, y, width: WIDGET.width, height })
+  return widgetExpanded
+}
+
+/**
+ * 形态切换的**唯一实现**（渲染进程/托盘都调它）：显示目标窗口 + 隐藏另一个。
+ * 禁止在别处各自 hide/show，否则会出现两个窗口同时可见。
+ */
+function switchAppMode(nextMode) {
+  const mode = normalizeMode(nextMode, appModeState.mode)
+  appModeState = { ...appModeState, mode, chosen: true }
+  persistAppMode()
+  if (mode === 'widget') {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+    createWidgetWindow()
+    // 灵动岛默认收起；首次选择/教程未完成时保持展开（否则引导被裁掉）
+    setWidgetExpanded(!appModeState.chosen || !appModeState.tutorialDone)
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      widgetWindow.show()
+      widgetWindow.focus()
+    }
+  } else {
+    if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.hide()
+    showMainWindow()
+  }
+  broadcastAppMode()
+  return mode
+}
+
+/** 托盘「重新播放新手教程」：回到组件并让组件窗口重新走 4 步。 */
+function replayAppTutorial() {
+  appModeState = { ...appModeState, tutorialDone: false }
+  persistAppMode()
+  switchAppMode('widget')
+  setWidgetExpanded(true)
+  if (!widgetWindow || widgetWindow.isDestroyed()) return
+  const send = () => {
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      widgetWindow.webContents.send('app:replay-tutorial')
+    }
+  }
+  if (widgetWindow.webContents.isLoading()) {
+    widgetWindow.webContents.once('did-finish-load', send)
+  } else {
+    send()
+  }
 }
 
 function workerStatusSnapshot() {
@@ -1141,7 +1331,7 @@ function createWindow() {
   // 幂等：second-instance 与 whenReady 收尾可能同时到达，重复 new BrowserWindow
   // 会多开一个窗口（且两个窗口共用一个 mainWindow 引用，后一个会顶掉前一个）。
   if (mainWindow) {
-    showMainWindow()
+    showActiveWindow()
     return
   }
   const savedState = loadState(windowStateFilePath)
@@ -1175,7 +1365,8 @@ function createWindow() {
   }
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+    // 组件模式下主窗口只加载不显示（切回时秒开）；显示由 switchAppMode 统一裁决
+    if (appModeState.mode === 'full') mainWindow.show()
   })
   mainWindow.on('maximize', broadcastWindowState)
   mainWindow.on('unmaximize', broadcastWindowState)
@@ -1205,6 +1396,12 @@ function resolveUiIndex() {
   if (fs.existsSync(packaged)) {
     return packaged
   }
+  // 开发模式：桌面构建产物是 ui/dist-desktop（base './'）。ui/dist 是 Web 构建（base '/'），
+  // 在 file:// 下 assets 绝对路径全部 ERR_FILE_NOT_FOUND → 白屏（2026-11-18 实测）。
+  const desktopBuild = path.join(__dirname, '..', 'ui', 'dist-desktop', 'index.html')
+  if (fs.existsSync(desktopBuild)) {
+    return desktopBuild
+  }
   return path.join(__dirname, '..', 'ui', 'dist', 'index.html')
 }
 
@@ -1231,6 +1428,8 @@ app.whenReady().then(async () => {
   })
   serverConfigCachePath = path.join(app.getPath('userData'), 'server-config.json')
   windowStateFilePath = path.join(app.getPath('userData'), 'window-state.json')
+  appModeFilePath = path.join(app.getPath('userData'), 'app-mode.json')
+  appModeState = loadAppMode(appModeFilePath)
   deviceIdFilePath = path.join(app.getPath('userData'), 'device-id')
 
   // renderer 以 file:// 加载（Origin: null），对配置的 API origin 放宽 CORS，
@@ -1654,6 +1853,28 @@ app.whenReady().then(async () => {
     stopWorker('wake')
     return true
   })
+  // PC 客户端形态切换（完整 ↔ 组件）：渲染进程与托盘共用同一实现
+  ipcMain.handle('app:get-mode', () => appModePayload())
+  ipcMain.handle('app:switch-mode', (_event, mode) => switchAppMode(mode))
+  ipcMain.handle('app:complete-onboarding', (_event, payload = {}) => {
+    appModeState = {
+      ...appModeState,
+      mode: normalizeMode(payload.mode, appModeState.mode),
+      chosen: true,
+      tutorialDone: payload.tutorialDone !== false,
+    }
+    persistAppMode()
+    broadcastAppMode()
+    // 选择完成且教程结束 → 收成胶囊；仍在教程中 → 保持展开显示 coach
+    setWidgetExpanded(!appModeState.tutorialDone)
+    return appModePayload()
+  })
+  ipcMain.handle('widget:set-expanded', (_event, expanded) => setWidgetExpanded(expanded))
+  ipcMain.handle('widget:open-in-full', (_event, target) => {
+    openInFullPanel(target)
+    return true
+  })
+
   ipcMain.handle('shell:openExternal', (_event, url) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
       shell.openExternal(url)
@@ -1661,13 +1882,16 @@ app.whenReady().then(async () => {
   })
 
   tray = createTray({
-    onShow: showMainWindow,
+    onShow: showActiveWindow,
     onQuit: () => {
       isQuitting = true
       app.quit()
     },
     getStatus: workerStatusSnapshot,
     onCheckUpdates: () => checkForUpdates({ manual: true }),
+    getAppMode: () => appModeState.mode,
+    onSwitchMode: (mode) => switchAppMode(mode),
+    onReplayTutorial: () => replayAppTutorial(),
   })
 
   // 更新检查前先读取服务端门控清单（admin 可关推送 / 切换更新包地址）
@@ -1725,6 +1949,8 @@ app.whenReady().then(async () => {
   })
 
   createWindow()
+  // 默认组件：主窗口加载但隐藏，只显示顶部胶囊
+  showActiveWindow()
 })
 
 app.on('window-all-closed', () => {

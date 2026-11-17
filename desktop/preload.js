@@ -59,6 +59,30 @@ contextBridge.exposeInMainWorld('yujianwoDesktop', {
   getWorkerVersions: () => ipcRenderer.invoke('desktop:worker-versions'),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('desktop:set-launch-at-login', enabled),
   getLaunchAtLogin: () => ipcRenderer.invoke('desktop:get-launch-at-login'),
+  // PC 客户端形态（完整面板 ↔ 组件，互斥）：渲染进程只调这一组，不各自 hide/show
+  getAppMode: () => ipcRenderer.invoke('app:get-mode'),
+  switchAppMode: (mode) => ipcRenderer.invoke('app:switch-mode', mode),
+  completeAppOnboarding: (payload) => ipcRenderer.invoke('app:complete-onboarding', payload),
+  setWidgetExpanded: (expanded) => ipcRenderer.invoke('widget:set-expanded', expanded),
+  openInFullPanel: (target) => ipcRenderer.invoke('widget:open-in-full', target),
+  onAppModeChanged: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('app:mode-changed', listener)
+    return () => ipcRenderer.removeListener('app:mode-changed', listener)
+  },
+  onReplayTutorial: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = () => callback()
+    ipcRenderer.on('app:replay-tutorial', listener)
+    return () => ipcRenderer.removeListener('app:replay-tutorial', listener)
+  },
+  onNavigate: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('app:navigate', listener)
+    return () => ipcRenderer.removeListener('app:navigate', listener)
+  },
   checkForUpdates: () => ipcRenderer.invoke('desktop:check-for-updates'),
   quitAndInstall: () => ipcRenderer.invoke('desktop:quit-and-install'),
   onUpdateStatus: (callback) => {

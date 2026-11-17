@@ -46,6 +46,7 @@
       "assets/**",
       "updater.js",
       "window-state.js",
+      "app-mode.js",
       "render-runtime.js",
       "render-worker.js",
       "platform-login.js",

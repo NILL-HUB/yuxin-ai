@@ -1,0 +1,94 @@
+const fs = require('node:fs')
+const path = require('node:path')
+
+/**
+ * PC 客户端两种形态：完整面板（full）与组件（widget）。
+ *
+ * 互斥显示由 main.js 的 switchAppMode 唯一实现；本模块只负责**纯数据**：
+ * 模式合法性、组件默认位置、越界回落与持久化（可单测，不依赖 Electron）。
+ */
+const MODES = ['widget', 'full']
+const DEFAULT_MODE = 'widget'
+
+/** 组件窗口尺寸：收起为胶囊条，展开为面板。 */
+const WIDGET = { width: 470, collapsedHeight: 54, expandedHeight: 640 }
+
+/** 至少保留这么多像素可见，避免显示器拔出后组件拖不回来。 */
+const MIN_VISIBLE = 48
+
+const linear = (value) => typeof value === 'number' && Number.isFinite(value)
+
+function normalizeMode(value, fallback = DEFAULT_MODE) {
+  return MODES.includes(value) ? value : fallback
+}
+
+/** 默认位置：主屏工作区顶部居中。 */
+function defaultWidgetPosition(display) {
+  const area = (display && display.workArea) || { x: 0, y: 0, width: 1920, height: 1080 }
+  return {
+    x: Math.round(area.x + (area.width - WIDGET.width) / 2),
+    y: Math.round(area.y + 12),
+  }
+}
+
+/**
+ * 位置合法性：至少在某个屏幕上有 MIN_VISIBLE 可见；否则回落到主屏顶部居中。
+ * 注意只校验左上角坐标与最小可见面积——宽度固定 470，展开高度由主进程控制。
+ */
+function sanitizeWidgetPosition(raw, displays) {
+  const list = Array.isArray(displays) ? displays : []
+  const primary = list.find((display) => display && display.workArea) || null
+  const fallback = defaultWidgetPosition(primary)
+  if (!raw || !linear(raw.x) || !linear(raw.y)) return fallback
+  const visible = list.some(({ workArea: area } = {}) => {
+    if (!area) return false
+    const overlapX = Math.min(raw.x + WIDGET.width, area.x + area.width) - Math.max(raw.x, area.x)
+    const overlapY =
+      Math.min(raw.y + WIDGET.collapsedHeight, area.y + area.height) - Math.max(raw.y, area.y)
+    return overlapX >= MIN_VISIBLE && overlapY >= MIN_VISIBLE
+  })
+  return visible ? { x: Math.round(raw.x), y: Math.round(raw.y) } : fallback
+}
+
+/** 读取模式配置；文件缺失/损坏一律按默认（widget、未选择）处理。 */
+function loadAppMode(filePath) {
+  let raw = null
+  try {
+    raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+  } catch {
+    raw = null
+  }
+  const state = raw && typeof raw === 'object' ? raw : {}
+  const position = state.widgetPosition
+  return {
+    mode: normalizeMode(state.mode),
+    chosen: state.chosen === true,
+    tutorialDone: state.tutorialDone === true,
+    widgetPosition:
+      position && linear(position.x) && linear(position.y)
+        ? { x: Math.round(position.x), y: Math.round(position.y) }
+        : null,
+  }
+}
+
+function saveAppMode(filePath, state) {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true })
+    fs.writeFileSync(filePath, JSON.stringify(state, null, 2), 'utf-8')
+    return true
+  } catch {
+    return false
+  }
+}
+
+module.exports = {
+  DEFAULT_MODE,
+  MIN_VISIBLE,
+  MODES,
+  WIDGET,
+  defaultWidgetPosition,
+  loadAppMode,
+  normalizeMode,
+  sanitizeWidgetPosition,
+  saveAppMode,
+}

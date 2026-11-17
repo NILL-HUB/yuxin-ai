@@ -28,9 +28,11 @@ test('单实例锁：第二个进程退出，并唤起已运行实例的窗口',
   assert.ok(mainSrc.includes("app.on('second-instance'"), '缺少 second-instance 唤醒入口')
   const handlerStart = mainSrc.indexOf("app.on('second-instance'")
   const handler = mainSrc.slice(handlerStart, handlerStart + 400)
+  // 2026-11-18：改为按当前形态显示（完整面板 ↔ 组件互斥）。
+  // 组件模式下 second-instance 必须弹组件而不是主窗口，否则会出现两个窗口同时可见。
   assert.ok(
-    handler.includes('showMainWindow()'),
-    'second-instance 必须调用 showMainWindow（托盘隐藏时把已有页面弹出来）'
+    handler.includes('showActiveWindow()'),
+    'second-instance 必须调用 showActiveWindow（按当前形态统一显示，避免双窗口）'
   )
   assert.ok(
     mainSrc.includes('if (!hasSingleInstanceLock) return'),
