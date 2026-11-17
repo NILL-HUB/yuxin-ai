@@ -1,6 +1,6 @@
 # PC 客户端：完整面板 ↔ 组件（互斥切换）
 
-> 状态：**原型评审中（未实现）**　｜　原型：[desktop-client-modes-v1.html](../../../ui/prototypes/desktop-client-modes-v1.html)
+> 状态：**已落地（2026-11-18，P0–P2）**　｜　原型：[desktop-client-modes-v1.html](../../../ui/prototypes/desktop-client-modes-v1.html)
 > 日期：2026-11-18　｜　范围：**仅 PC 客户端（Electron）**；Web 端不变（手机 → 移动端 `/m/*`；桌面浏览器 → 完整面板）
 
 ## 1. 目标与边界
@@ -82,3 +82,13 @@
 3. **切回完整面板**：托盘右键菜单 + 组件上按钮（底部「展开完整面板」/ 胶囊右侧）均可。
 4. **新手教程完整**：首次启动 4 步（选择形态 → 在哪/拖动 → 怎么说话/指代续接 → 完整面板与切回），可跳过、可在托盘「重新播放教程」重播。
 5. 组件模式下点会话：切完整面板打开（保持只有两种形态）。
+
+## 7. 落地记录（2026-11-18）
+
+- 主进程：`desktop/app-mode.js`（模式/位置纯逻辑）+ `main.js` 的 `switchAppMode` / `widgetWindow` / IPC；托盘菜单三入口；preload 形态桥接。
+- 渲染：`ui/src/widget/WidgetShell.vue`（`/widget`，非 Electron 守卫回 `/home`）；完整面板账号菜单「切换到组件」；首次二选一 + 4 步教程。
+- **实现偏差（有意）**：
+  1. 组件内输入经 `homeRoute` 判定后写首页草稿并**切完整面板**发送/查看，不在组件内渲染对话流（保持"只有两种形态"）。
+  2. 组件语音为「按住录音 → 转写填输入框」，不做移动端的上滑/左右滑手势（手势属于手机端）。
+  3. 教程 4 步在组件窗口内完成；第 4 步解释完整面板与切回，不叠加主窗口 coach。
+- 顺带修复：`resolveUiIndex` 开发模式误加载 Web 构建（`ui/dist`，base `/`）导致 `file://` 下白屏，改优先 `ui/dist-desktop`。
