@@ -1,0 +1,41 @@
+/**
+ * PC 客户端形态（完整面板 ↔ 组件，互斥）的渲染侧桥接。
+ *
+ * 唯一入口：主进程 `switchAppMode`（IPC `app:switch-mode`）。
+ * 渲染进程禁止自行 hide/show 窗口——Web 端没有该桥接，所有入口都据此判断是否显示。
+ */
+export type DesktopAppMode = 'widget' | 'full'
+
+export type DesktopAppModeState = {
+  mode: DesktopAppMode
+  chosen: boolean
+  tutorialDone: boolean
+}
+
+export type DesktopNavigateTarget = {
+  path: string
+  query?: Record<string, string>
+}
+
+export interface DesktopAppModeBridge {
+  getAppMode?: () => Promise<DesktopAppModeState>
+  switchAppMode?: (mode: DesktopAppMode) => Promise<DesktopAppMode>
+  completeAppOnboarding?: (payload: {
+    mode?: DesktopAppMode
+    tutorialDone?: boolean
+  }) => Promise<DesktopAppModeState>
+  setWidgetExpanded?: (expanded: boolean) => Promise<boolean>
+  openInFullPanel?: (target: DesktopNavigateTarget | string) => Promise<boolean>
+  onAppModeChanged?: (callback: (payload: DesktopAppModeState) => void) => () => void
+  onReplayTutorial?: (callback: () => void) => () => void
+  onNavigate?: (callback: (payload: DesktopNavigateTarget) => void) => () => void
+}
+
+export const getDesktopAppModeBridge = (): DesktopAppModeBridge | null => {
+  const bridge = (window as unknown as { yujianwoDesktop?: DesktopAppModeBridge }).yujianwoDesktop
+  return bridge || null
+}
+
+/** 是否具备形态切换能力（仅 Electron 桌面客户端；Web 构建永远为 false）。 */
+export const isDesktopAppModeAvailable = (): boolean =>
+  Boolean(getDesktopAppModeBridge()?.switchAppMode)

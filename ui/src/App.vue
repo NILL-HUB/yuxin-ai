@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted, type Ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import DocumentIndexNotification from '@/shared/components/DocumentIndexNotification.vue'
 import AgentNotification from '@/shared/components/AgentNotification.vue'
 import DesktopTitleBar from '@/shared/components/DesktopTitleBar.vue'
@@ -26,12 +27,20 @@ import { isDesktopClient } from '@/shared/config'
 // 桌面环境（Electron）：窗口采用 titleBarStyle:hidden，自绘标题栏占 44px。
 // Web 部署无标题栏，CSS 变量归零，布局不受影响。
 const isDesktop = isDesktopClient()
-const titlebarHeight = computed(() => (isDesktop ? '44px' : '0px'))
+const route = useRoute()
+const router = useRouter()
+// 组件窗口（/widget）不渲染标题栏，也不占标题栏高度（无边框透明窗口）
+const isWidgetRoute = computed(() => route.path === '/widget')
+const titlebarHeight = computed(() => (isDesktop && !isWidgetRoute.value ? '44px' : '0px'))
 
 // 获取通知组件的引用
 const documentNotificationRef = ref<InstanceType<typeof DocumentIndexNotification>>()
 const agentNotificationRef = ref<InstanceType<typeof AgentNotification>>()
 const POLLING_FALLBACK_DELAY = 3000
+// 组件（/widget）切回完整面板时的导航请求：主进程 app:navigate → 主窗口路由跳转。
+// 只在主窗口生效（组件窗口没有这个监听）。
+let offDesktopNavigate: (() => void) | null = null
+
 const { locale } = useI18n()
 const arcoLocale = computed(() => (locale.value === 'en-US' ? arcoEnUS : arcoZhCN))
 
@@ -170,6 +179,19 @@ const stopAgentPollingFallback = createPollingFallbackController(
 )
 
 onMounted(() => {
+  const desktopBridge = (
+    window as unknown as {
+      yujianwoDesktop?: {
+        onNavigate?: (cb: (payload: { path?: string; query?: Record<string, string> }) => void) => () => void
+      }
+    }
+  ).yujianwoDesktop
+  offDesktopNavigate =
+    desktopBridge?.onNavigate?.((payload) => {
+      const path = String(payload?.path || '/home')
+      void router.push({ path, query: payload?.query || {} })
+    }) || null
+
   // 订阅文档索引完成通知（WebSocket 优先）
   subscribeToNotifications((notification: DocumentNotificationType) => {
     documentNotificationRef.value?.addNotification(notification)
@@ -190,6 +212,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  offDesktopNavigate?.()
+  offDesktopNavigate = null
+
   stopDocumentPollingFallback()
   stopAgentPollingFallback()
 })
@@ -211,9 +236,9 @@ onUnmounted(() => {
       <router-view />
     </div>
     <!-- 桌面自绘标题栏：fixed 悬浮于窗口顶部（仅 Electron 环境渲染） -->
-    <desktop-title-bar v-if="isDesktop" />
+    <desktop-title-bar v-if="isDesktop && !isWidgetRoute" />
     <!-- 桌面端更新弹窗：发现新版本时展示版本与更新历程（下载/安装由主进程自动完成） -->
-    <desktop-update-modal v-if="isDesktop" />
+    <desktop-update-modal v-if="isDesktop && !isWidgetRoute" />
   </a-config-provider>
 </template>
 

@@ -33,6 +33,7 @@ import semantic from './semantic'
 import desktopTitleBar from './desktopTitleBar'
 import configEditors from './configEditors'
 import mobile from './mobile'
+import widget from './widget'
 import workbench from './workbench'
 
 export default {
@@ -71,5 +72,6 @@ export default {
   desktopTitleBar,
   configEditors,
   mobile,
+  widget,
   workbench,
 }

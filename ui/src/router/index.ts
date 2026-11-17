@@ -7,6 +7,7 @@ import { restoreCredentialFromDesktop } from '@/shared/utils/desktop-credential-
 import DefaultLayout from '@/user/layouts/DefaultLayout.vue'
 import BlankLayout from '@/user/layouts/BlankLayout.vue'
 import { shouldUseMobileShell } from '@/mobile/use-mobile-shell'
+import { isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
 import { isDesktopClient } from '@/shared/config'
 
 // 桌面端（Electron 内嵌，经 window.__DESKTOP_CONFIG__ 标记）以自定义协议/hash 加载，
@@ -152,6 +153,15 @@ const router = createRouter({
         { path: 'user/devices', redirect: { path: '/home', query: { settings: 'account', tab: 'myDevices' } } },
         { path: 'user/memory-graph', redirect: '/memory' },
       ],
+    },
+    {
+      // PC 客户端组件（Electron 无边框置顶窗口，主进程 loadFile hash=/widget）。
+      // Web 构建没有形态切换能力：直接访问会被守卫弹回完整面板首页，不暴露该页面。
+      path: '/widget',
+      name: 'desktop-widget',
+      component: () => import('@/widget/WidgetShell.vue'),
+      meta: { requiresAuth: true },
+      beforeEnter: () => (isDesktopAppModeAvailable() ? true : { path: '/home' }),
     },
     {
       // 移动端（独立布局壳，与桌面 DefaultLayout 互不影响）。

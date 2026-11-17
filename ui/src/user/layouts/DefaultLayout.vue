@@ -5,6 +5,7 @@ import { Message } from '@arco-design/web-vue'
 import { useI18n } from 'vue-i18n'
 import { useLogout } from '@/shared/hooks/use-auth'
 import LayoutSidebar from './components/LayoutSidebar.vue'
+import { getDesktopAppModeBridge, isDesktopAppModeAvailable } from '@/shared/utils/desktop-app-mode'
 import WorkbenchDock from './components/WorkbenchDock.vue'
 import RecentConversationsGlobalPopover from './components/RecentConversationsGlobalPopover.vue'
 import { useGetCurrentUser } from '@/shared/hooks/use-account'
@@ -59,6 +60,12 @@ const RECENT_CONVERSATIONS_POPOVER_MARGIN = 12
 const OAUTH_RESULT_STORAGE_KEY = 'account_oauth_result'
 const router = useRouter()
 const route = useRoute()
+// PC 客户端形态切换（仅 Electron）：完整面板 → 组件；Web 构建不显示该入口
+const desktopAppModeBridge = getDesktopAppModeBridge()
+const desktopAppModeAvailable = isDesktopAppModeAvailable()
+const switchToWidget = () => {
+  void desktopAppModeBridge?.switchAppMode?.('widget')
+}
 
 /**
  * 工作台作用域 = 当前上下文：
@@ -455,6 +462,12 @@ watch(settingModalVisible, async (visible) => {
               </span>
             </div>
             <template #content>
+              <a-doption v-if="desktopAppModeAvailable" @click="switchToWidget">
+                <template #icon>
+                  <icon-computer />
+                </template>
+                {{ $t('layout.account.switchToWidget') }}
+              </a-doption>
               <a-doption @click="settingModalVisible = true">
                 <template #icon>
                   <icon-settings />
