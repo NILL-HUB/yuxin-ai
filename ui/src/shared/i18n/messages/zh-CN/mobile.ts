@@ -46,6 +46,12 @@ export default {
     liveClose: '关闭',
     liveHint: '直接说话，随时可以打断',
     recordCancelled: '已取消',
+    trackLive: '实时对话',
+    trackLock: '锁定',
+    slideHint: '按住说话；右滑锁定，左滑实时，上滑取消',
+    releaseToLock: '松开锁定，继续录音',
+    releaseToLive: '松开进入实时对话',
+    releaseToCancel: '松开取消',
   },
   sessionManage: {
     title: '会话管理',

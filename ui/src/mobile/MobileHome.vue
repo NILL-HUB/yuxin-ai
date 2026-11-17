@@ -45,9 +45,31 @@
           {{ t('mobile.home.lockHint') }}
         </p>
         <p v-else>{{ t('mobile.home.listening') }}</p>
-        <div v-if="voiceMode === 'recording'" class="mh__gesture">
-          <span>{{ t('mobile.home.gestureLive') }}</span>
-          <span>{{ t('mobile.home.gestureLock') }}</span>
+        <div
+          v-if="voiceMode === 'recording'"
+          class="mh__track"
+          :class="{
+            'is-live': gesture === 'live',
+            'is-lock': gesture === 'lock',
+            'is-cancel': gesture === 'cancel',
+          }"
+        >
+          <div class="mh__track-head">
+            <span class="mh__track-side is-left">{{ t('mobile.home.trackLive') }}</span>
+            <span class="mh__track-side is-right">{{ t('mobile.home.trackLock') }}</span>
+          </div>
+          <div class="mh__track-rail">
+            <i
+              class="mh__track-thumb"
+              :style="{ transform: `translateX(${thumbX}px)` }"
+            />
+          </div>
+          <p class="mh__track-hint">
+            <template v-if="gesture === 'cancel'">{{ t('mobile.home.releaseToCancel') }}</template>
+            <template v-else-if="gesture === 'lock'">{{ t('mobile.home.releaseToLock') }}</template>
+            <template v-else-if="gesture === 'live'">{{ t('mobile.home.releaseToLive') }}</template>
+            <template v-else>{{ t('mobile.home.slideHint') }}</template>
+          </p>
         </div>
         <div v-else class="mh__lock-actions">
           <button type="button" class="mh__lock-cancel" @click="abortRecording">
@@ -83,7 +105,11 @@
         <p class="mh__mic-hint">{{ t('mobile.home.holdToTalk') }}</p>
       </template>
 
-      <form v-if="typing" class="mh__composer" @submit.prevent="submitText">
+      <form
+        v-if="typing && voiceMode === 'idle'"
+        class="mh__composer"
+        @submit.prevent="submitText"
+      >
         <input
           v-model="draft"
           :placeholder="t('mobile.home.placeholder')"
@@ -111,7 +137,12 @@
           </svg>
         </button>
       </form>
-      <button v-else type="button" class="mh__kb" @click="focusTyping">
+      <button
+        v-else-if="voiceMode === 'idle'"
+        type="button"
+        class="mh__kb"
+        @click="focusTyping"
+      >
         <svg
           viewBox="0 0 24 24"
           width="15"
@@ -223,6 +254,15 @@ const typing = ref(false)
 const routing = ref(false)
 const voiceMode = ref<VoiceMode>('idle')
 const gesture = ref<'none' | 'lock' | 'live' | 'cancel'>('none')
+const dragX = ref(0)
+const dragY = ref(0)
+/** 轨道滑块位置（clamp 到轨道内，避免拇指跑出轨道）。 */
+const thumbX = computed(() => Math.max(-100, Math.min(100, dragX.value)))
+const resetDrag = () => {
+  dragX.value = 0
+  dragY.value = 0
+  gesture.value = 'none'
+}
 const candidates = ref<HomeRouteCandidate[]>([])
 const pickerVisible = ref(false)
 const pendingText = ref('')
@@ -337,25 +377,22 @@ const onPressStart = async (event: PointerEvent) => {
 }
 
 /** 按住后左滑=实时对话；右滑=锁定持续收听；上滑=取消（判定见 voice-gesture.ts）。 */
+/**
+ * 拖动过程只做可视化（轨道 + 方向高亮），**不在拖动中切换模式**：
+ * 2026-11-17 反馈“容易误触”——松手时才按最终位移执行，避免滑到一半就被锁定/进实时。
+ */
 const onPressMove = (event: PointerEvent) => {
   if (voiceMode.value !== 'recording') return
-  const next = resolveVoiceGesture(
-    event.clientX - pressStartX,
-    event.clientY - pressStartY,
-  )
-  if (next === 'none' || next === gesture.value) return
-  gesture.value = next
-  if (next === 'cancel') return
-  if (next === 'lock') {
-    voiceMode.value = 'locked'
-    return
-  }
-  voiceMode.value = 'live'
-  void abortRecording()
+  const dx = event.clientX - pressStartX
+  const dy = event.clientY - pressStartY
+  dragX.value = Math.max(-120, Math.min(120, dx))
+  dragY.value = dy
+  gesture.value = resolveVoiceGesture(dx, dy)
 }
 
 const abortRecording = async () => {
   detachPressListeners()
+  resetDrag()
   const current = recorder
   recorder = null
   if (current) {
@@ -370,6 +407,7 @@ const abortRecording = async () => {
 
 const finishRecording = async (send = true) => {
   detachPressListeners()
+  resetDrag()
   const current = recorder
   recorder = null
   if (!current) {
@@ -394,9 +432,20 @@ const finishRecording = async (send = true) => {
 const onPressEnd = async () => {
   detachPressListeners()
   if (voiceMode.value !== 'recording') return
-  if (gesture.value === 'cancel') {
+  const decided = gesture.value
+  resetDrag()
+  if (decided === 'cancel') {
     await abortRecording()
     Message.info(t('mobile.home.recordCancelled'))
+    return
+  }
+  if (decided === 'lock') {
+    voiceMode.value = 'locked'
+    return
+  }
+  if (decided === 'live') {
+    voiceMode.value = 'live'
+    void abortRecording()
     return
   }
   await finishRecording(true)
@@ -404,6 +453,7 @@ const onPressEnd = async () => {
 
 const onPressCancel = async () => {
   detachPressListeners()
+  resetDrag()
   if (voiceMode.value !== 'recording') return
   await abortRecording()
 }
@@ -584,6 +634,7 @@ onUnmounted(() => {
 .mh__mic {
   appearance: none;
   cursor: pointer;
+  margin-top: 72px;
   width: 92px;
   height: 92px;
   border-radius: 50%;
@@ -600,6 +651,27 @@ onUnmounted(() => {
 }
 .mh__mic:disabled {
   opacity: 0.6;
+  animation: none;
+}
+
+/* 语音按钮呼吸（待机提示可按住；录音/禁用/减少动效时停止） */
+@keyframes mh-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.045);
+  }
+}
+.mh__mic {
+  animation: mh-breathe 3.6s ease-in-out infinite;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mh__mic {
+    animation: none;
+  }
 }
 .mh__mic-hint {
   margin: 12px 0 0;
@@ -611,12 +683,116 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   gap: 10px;
+  margin-top: 72px;
+}
+@media (max-height: 720px) {
+  .mh__mic,
+  .mh__rec {
+    margin-top: 36px;
+  }
 }
 .mh__rec p {
   margin: 0;
   font-size: 12px;
   color: var(--aicss-muted);
 }
+/* 滑动轨道（录音态）：左=实时、右=锁定、上滑=取消；松手才生效 */
+.mh__track {
+  width: 300px;
+  max-width: 86vw;
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: transform 0.16s ease;
+}
+.mh__track.is-cancel {
+  transform: translateY(-10px);
+}
+.mh__track-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--aicss-subtle);
+}
+.mh__track-side {
+  transition: color 0.15s ease;
+}
+.mh__track.is-live .is-left,
+.mh__track.is-lock .is-right {
+  color: var(--aicss-accent-text);
+  font-weight: 700;
+}
+.mh__track-rail {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--aicss-surface-2);
+  transition: background 0.18s ease;
+}
+.mh__track-rail::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--aicss-border);
+  transform: translateX(-50%);
+}
+.mh__track.is-live .mh__track-rail {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--aicss-accent) 24%, var(--aicss-surface-2)),
+    var(--aicss-surface-2)
+  );
+}
+.mh__track.is-lock .mh__track-rail {
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--aicss-accent) 24%, var(--aicss-surface-2)),
+    var(--aicss-surface-2)
+  );
+}
+.mh__track.is-cancel .mh__track-rail {
+  background: color-mix(in srgb, #dc2626 18%, var(--aicss-surface-2));
+}
+.mh__track-thumb {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  display: block;
+  background: var(--aicss-accent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--aicss-accent) 42%, transparent);
+  transition: transform 0.08s linear, background 0.15s ease;
+}
+.mh__track.is-cancel .mh__track-thumb {
+  background: #dc2626;
+  box-shadow: 0 2px 10px rgba(220, 38, 38, 0.42);
+}
+.mh__track-hint {
+  margin: 0;
+  min-height: 14px;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--aicss-subtle);
+  transition: color 0.15s ease;
+}
+.mh__track.is-live .mh__track-hint,
+.mh__track.is-lock .mh__track-hint {
+  color: var(--aicss-accent-text);
+  font-weight: 600;
+}
+.mh__track.is-cancel .mh__track-hint {
+  color: #dc2626;
+  font-weight: 600;
+}
+
 
 .mh__lock-hint {
   color: var(--aicss-accent-text) !important;

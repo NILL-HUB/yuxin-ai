@@ -46,6 +46,12 @@ export default {
     liveClose: 'Close',
     liveHint: 'Just talk; you can interrupt anytime',
     recordCancelled: 'Cancelled',
+    trackLive: 'Live talk',
+    trackLock: 'Lock',
+    slideHint: 'Hold to talk; swipe right to lock, left for live, up to cancel',
+    releaseToLock: 'Release to lock and keep recording',
+    releaseToLive: 'Release to start live talk',
+    releaseToCancel: 'Release to cancel',
   },
   sessionManage: {
     title: 'Session management',
