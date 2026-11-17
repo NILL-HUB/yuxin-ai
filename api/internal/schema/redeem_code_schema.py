@@ -19,6 +19,9 @@ class PlanResp(Schema):
 class MembershipResp(Schema):
     id = fields.String()
     status = fields.String()
+    # 生效判定必须透出：服务层 resolve_current_membership 已解析出「当前生效会员」，
+    # 前端（移动端我的页/会员中心）据此决定身份标识；缺失会被误判为免费用户。
+    is_active = fields.Boolean()
     started_at = fields.Integer(allow_none=True)
     expires_at = fields.Integer(allow_none=True)
     source = fields.String()

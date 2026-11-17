@@ -84,6 +84,7 @@ class _FakeRedeemCodeService:
             "membership": {
                 "id": str(uuid4()),
                 "status": "active",
+                "is_active": True,
                 "started_at": 1710000000,
                 "expires_at": 1712592000,
                 "source": "redeem_code",
@@ -109,6 +110,7 @@ class _FakeRedeemCodeService:
             "membership": {
                 "id": str(uuid4()),
                 "status": "active",
+                "is_active": True,
                 "started_at": 1710000000,
                 "expires_at": 1712592000,
                 "source": "redeem_code",
@@ -195,6 +197,8 @@ class TestRedeemCodeRoutes:
         resp, payload = _run_coro(_run())
         assert resp.status_code == 200
         assert payload["data"]["credit_account"]["balance"] == 100
+        # 契约守卫：is_active 必须透出（缺失会让移动端把生效会员显示成免费用户）
+        assert payload["data"]["membership"]["is_active"] is True
         assert service.calls[0] == ("summary",)
 
     def test_membership_redeem_records(self, monkeypatch):
