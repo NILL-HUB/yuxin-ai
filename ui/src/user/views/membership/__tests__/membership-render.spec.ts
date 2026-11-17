@@ -12,13 +12,13 @@ vi.mock('@/shared/services/billing', () => ({
   redeemCode: vi.fn(),
 }))
 
-vi.mock('@/user/services/balance', () => ({
+vi.mock('@/shared/services/balance', () => ({
   getBalanceProfile: vi.fn().mockResolvedValue({ balance: 0, commission_balance: 0 }),
   listWithdrawals: vi.fn().mockResolvedValue({ list: [] }),
   createWithdrawal: vi.fn(),
 }))
 
-vi.mock('@/user/services/commerce', () => ({
+vi.mock('@/shared/services/commerce', () => ({
   listOrders: vi.fn().mockResolvedValue({ list: [] }),
   listAutoRenewals: vi.fn().mockResolvedValue({ list: [] }),
   listPlans: vi.fn().mockResolvedValue({ list: [] }),
@@ -29,7 +29,7 @@ vi.mock('@/user/services/commerce', () => ({
   setAutoRenewalStatus: vi.fn(),
 }))
 
-vi.mock('@/user/services/distribution', () => ({
+vi.mock('@/shared/services/distribution', () => ({
   getMyDistribution: vi.fn().mockResolvedValue({ commission_rate: '0', referral_code: '', share_url: '', superior: null, subordinate_count: 0, high_rate_locked: false }),
   listSubordinates: vi.fn().mockResolvedValue({ list: [] }),
   listMyCommissions: vi.fn().mockResolvedValue({ list: [] }),
